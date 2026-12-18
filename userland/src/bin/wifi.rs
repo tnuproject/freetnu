@@ -153,6 +153,13 @@ fn status(dev: &str) -> i32 {
 
 /// Explains why a radio cannot work yet (missing firmware, driver stopped).
 fn driver_hint(s: &Status) -> bool {
+    if s.driver.contains("waiting for iwx-firmware") && fs::read_dir("/lib/firmware/iwx").map_or(false, |d| !d.is_empty()) {
+        // the package is there but the running kernel does not load it
+        // (kernels before cae5bdc read it from interrupt context)
+        println!("  \x1b[33mthe Intel firmware is installed but this kernel cannot load it:\x1b[0m update FreeTNU");
+        println!("    sudo tnu-update apply      (or boot a newer FreeTNU ISO)");
+        return true;
+    }
     if s.driver.contains("waiting for iwx-firmware") {
         println!("  \x1b[33mthe Intel firmware is not installed:\x1b[0m connect with ethernet/USB tethering, then run");
         println!("    sudo tpkg install iwx-firmware");
@@ -181,9 +188,20 @@ fn do_scan(dev: &str) -> Result<Status, i64> {
     Ok(s)
 }
 
+/// A scan request failed: ENETDOWN means the radio is not ready yet
+/// (firmware missing or stopped), so explain why instead of waiting.
+fn scan_error(dev: &str, e: i64) {
+    if e == -100 || e == 100 {
+        match get(dev) {
+            Ok(st) if driver_hint(&st) => {}
+            _ => eprintln!("wifi: {} is not ready yet (details: dmesg | grep -i wlan)", dev),
+        }
+    } else { eprintln!("wifi: {}", sys::strerror(e)); }
+}
+
 fn scan(dev: &str, legacy: bool) -> i32 {
     if !legacy { println!("Scanning on {}...", dev); }
-    let s = match do_scan(dev) { Ok(s) => s, Err(e) => { eprintln!("wifi: {}", sys::strerror(e)); return 1; } };
+    let s = match do_scan(dev) { Ok(s) => s, Err(e) => { scan_error(dev, e); return 1; } };
     if s.scan.is_empty() {
         if !driver_hint(&s) { println!("No networks found."); }
         return 0;
@@ -339,7 +357,7 @@ fn auto(dev: &str, quiet: bool) -> i32 {
 fn menu(dev: &str) -> i32 {
     loop {
         println!("\x1b[1mFreeTNU WiFi\x1b[0m — {}", dev);
-        let s = match do_scan(dev) { Ok(s) => s, Err(e) => { eprintln!("wifi: {}", sys::strerror(e)); return 1; } };
+        let s = match do_scan(dev) { Ok(s) => s, Err(e) => { scan_error(dev, e); return 1; } };
         if connected(&s) { println!("  connected to \x1b[32m{}\x1b[0m", s.ssid); }
         for (i, n) in s.scan.iter().enumerate() {
             println!("  {:>2}) {:<32} {} {:<5}", i + 1, if n.ssid.is_empty() { "(hidden)" } else { &n.ssid }, bars(n.rssi), n.sec);

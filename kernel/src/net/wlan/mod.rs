@@ -37,6 +37,8 @@ pub trait WlanDriver {
     /// True once after the radio was reset (firmware crash, rfkill): the
     /// association is gone and the stack must reconnect.
     fn lost(&mut self) -> bool { false }
+    /// False while the radio cannot scan (firmware missing or stopped).
+    fn ready(&self) -> bool { true }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -170,6 +172,7 @@ pub fn join(n: &mut NetState, idx: u32, ssid: &str, pass: Option<&str>) -> i64 {
 
 pub fn scan(n: &mut NetState, idx: u32) -> i64 {
     let Some(i) = n.ifp_mut(idx) else { return -19 };
+    if !i.driver.wlan().map_or(true, |w| w.ready()) { return -100; } // ENETDOWN: say why at once
     let Some(v) = i.wlan.as_mut() else { return -95 };
     if v.state == State::Run || v.state == State::Handshake { v.want_scan = true; return 0; }
     v.state = State::Scan; v.scan_ch = 0; v.scan_next = 0;

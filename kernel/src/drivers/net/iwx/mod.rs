@@ -1739,6 +1739,7 @@ impl WlanDriver for Iwx {
         }
     }
     fn scanning(&self) -> bool { self.scanning }
+    fn ready(&self) -> bool { self.st == St::Ready }
     fn join_bss(&mut self, bssid: &[u8; 6], channel: u8, beacon_int: u16) -> bool {
         if self.st != St::Ready || channel == 0 { return false; }
         if self.sta_active || self.phy_active { self.teardown(); }
