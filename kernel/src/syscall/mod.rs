@@ -5,7 +5,7 @@ mod fs;
 mod mem;
 mod net;
 mod process;
-mod anon;
+pub mod anon;
 
 use crate::arch::idt::TrapFrame;
 use crate::fs::file::{FileRef, Io};

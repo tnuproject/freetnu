@@ -1,0 +1,5 @@
+[Service]
+Description=Login and seat manager (tnu-logind)
+Type=simple
+Restart=on-failure
+Exec=/bin/tsh /etc/bootd/scripts/logind.sh

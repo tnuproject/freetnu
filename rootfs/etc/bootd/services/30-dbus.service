@@ -1,0 +1,5 @@
+[Service]
+Description=D-Bus system message bus
+Type=simple
+Restart=on-failure
+Exec=/bin/tsh /etc/bootd/scripts/dbus.sh

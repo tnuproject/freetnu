@@ -322,11 +322,39 @@ pub fn ioctl(f: &FileRef, req: u64, arg: u64) -> i64 {
     let nr = (req & 0xff) as u32;
     let size = ((req >> 16) & 0x3fff) as usize;
     let mut b = if size > 0 { match uslice(arg, size) { Ok(s) => s.to_vec(), Err(e) => return e } } else { Vec::new() };
-    let r = handle(key, nr, &mut b);
+    let r = match nr { 0x2d | 0x2e => prime(key, nr, &mut b), _ => handle(key, nr, &mut b) };
     if r >= 0 && size > 0 && req & (2 << 30) != 0 {
         if let Err(e) = put_bytes(arg, &b) { return e; }
     }
     r
+}
+
+/// PRIME: dumb buffers as dma-buf descriptors (struct drm_prime_handle
+/// { u32 handle; u32 flags; s32 fd; }). KWin's QPainter renderer exports its
+/// buffers and imports them again to make framebuffers.
+fn prime(key: usize, nr: u32, b: &mut [u8]) -> i64 {
+    if b.len() < 12 { return -22; }
+    if nr == 0x2d {
+        let h = r32(b, 0);
+        let flags = r32(b, 4);
+        let Some(obj) = STATE.lock().dumbs.get(&h).map(|d| d.obj.clone()) else { return -2 };
+        let fd = crate::syscall::anon::dmabuf_fd(obj, flags & 0o2000000 != 0);
+        if fd < 0 { return fd; }
+        w32(b, 8, fd as u32);
+        0
+    } else {
+        let fd = r32(b, 8) as i32;
+        if fd < 0 { return -9; }
+        let obj = match crate::syscall::anon::shm_of_fd(fd as u64) { Ok(o) => o, Err(e) => return e };
+        let mut s = STATE.lock();
+        let found = s.dumbs.iter().find(|(_, d)| Arc::ptr_eq(&d.obj, &obj)).map(|(h, _)| *h);
+        let h = match found {
+            Some(h) => h,
+            None => { let h = s.next_handle; s.next_handle += 1; s.dumbs.insert(h, Dumb { obj, owner: key }); h }
+        };
+        w32(b, 0, h);
+        0
+    }
 }
 
 fn handle(key: usize, nr: u32, b: &mut [u8]) -> i64 {
@@ -354,7 +382,7 @@ fn handle(key: usize, nr: u32, b: &mut [u8]) -> i64 {
                 0x1 => 1,       // DUMB_BUFFER
                 0x3 => 24,      // DUMB_PREFERRED_DEPTH
                 0x4 => 1,       // DUMB_PREFER_SHADOW (scanout copies anyway)
-                0x5 => 0,       // PRIME: none
+                0x5 => 3,       // PRIME: import | export
                 0x6 => 1,       // TIMESTAMP_MONOTONIC
                 0x8 | 0x9 => 64, // CURSOR_WIDTH/HEIGHT
                 0x10 => 1,      // ADDFB2_MODIFIERS
@@ -384,7 +412,6 @@ fn handle(key: usize, nr: u32, b: &mut [u8]) -> i64 {
             w64(b, 16, now % 1_000_000);
             0
         }
-        0x2d | 0x2e => -95, // PRIME_HANDLE_TO_FD / FD_TO_HANDLE
         0xA0 => getresources(b),
         0xA1 => { // GETCRTC
             need!(104);

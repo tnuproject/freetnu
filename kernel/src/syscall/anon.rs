@@ -33,6 +33,26 @@ fn memfd_create(name: u64, flags: u32) -> i64 {
     alloc_fd(f, flags & 1 != 0) // MFD_CLOEXEC
 }
 
+/// A dma-buf for a DRM buffer: a shared-memory file on the same object (it
+/// can be mmapped, passed to other processes and imported again).
+pub fn dmabuf_fd(obj: Arc<crate::mm::shm::ShmObj>, cloexec: bool) -> i64 {
+    let (uid, gid) = creds();
+    let node = Node::new(Kind::Shm(obj), 0o666, uid, gid);
+    node.inner.lock().nlink = 0;
+    let f = file::open_node(node, alloc::string::String::from("/dmabuf:"), file::O_RDWR);
+    alloc_fd(f, cloexec)
+}
+
+/// The shared-memory object behind a descriptor (dma-buf, memfd, /dev/shm).
+pub fn shm_of_fd(fd: u64) -> Result<Arc<crate::mm::shm::ShmObj>, i64> {
+    let f = get_fd(fd)?;
+    let g = f.lock();
+    match &g.kind {
+        FileKind::Node(node) => match &node.inner.lock().kind { Kind::Shm(o) => Ok(o.clone()), _ => Err(EINVAL) },
+        _ => Err(EINVAL),
+    }
+}
+
 // ------------------------------------------------------------ timerfd
 
 fn get_timerfd(fd: u64) -> Result<Arc<spin::Mutex<TimerFd>>, i64> {

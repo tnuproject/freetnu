@@ -213,6 +213,9 @@ def main():
     if os.path.exists(STAGE): shutil.rmtree(STAGE)
     shutil.copytree(os.path.join(ROOT, "rootfs"), STAGE, symlinks=True)
     for d in EMPTY_DIRS: os.makedirs(os.path.join(STAGE, d), exist_ok=True)
+    # /var/run and /var/lock point into /run, like on Linux (dbus, seatd, sddm use them)
+    for l, t in [("var/run", "../run"), ("var/lock", "../run/lock")]:
+        if not os.path.lexists(os.path.join(STAGE, l)): os.symlink(t, os.path.join(STAGE, l))
     install("bootd", f"{STAGE}/sbin/bootd")
     install("bootctl", f"{STAGE}/usr/bin/bootctl")
     for n in ["poweroff", "reboot", "halt", "shutdown"]: os.symlink("/usr/bin/bootctl", f"{STAGE}/sbin/{n}")
@@ -236,6 +239,7 @@ def main():
     os.makedirs(f"{STAGE}/var/mail", exist_ok=True)
     hardlink(f"{STAGE}/usr/bin/wifi", f"{STAGE}/sbin/wlanctl")
     install("tnu-update", f"{STAGE}/usr/sbin/tnu-update")
+    install("tnu-logind", f"{STAGE}/usr/libexec/tnu-logind")
     install("sysinstall", f"{STAGE}/usr/sbin/sysinstall")
     install_limine()
     install_terminfo()
