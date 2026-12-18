@@ -1,0 +1,107 @@
+//! Buffered stdout/stderr, line readers.
+use crate::sys;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt::{self, Write};
+use spin::Mutex;
+
+struct Out { buf: Vec<u8>, tty: Option<bool> }
+static STDOUT: Mutex<Out> = Mutex::new(Out { buf: Vec::new(), tty: None });
+
+pub fn write_all(fd: i32, mut b: &[u8]) -> bool {
+    while !b.is_empty() {
+        let n = sys::write(fd, b);
+        if n <= 0 { return false; }
+        b = &b[n as usize..];
+    }
+    true
+}
+
+pub fn is_tty(fd: i32) -> bool { crate::term::tcgetattr(fd).is_some() }
+
+pub fn flush() {
+    let mut o = STDOUT.lock();
+    if !o.buf.is_empty() { let b = core::mem::take(&mut o.buf); write_all(1, &b); }
+}
+
+pub struct Stdout;
+impl Write for Stdout {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let mut o = STDOUT.lock();
+        if o.tty.is_none() { o.tty = Some(is_tty(1)); }
+        o.buf.extend_from_slice(s.as_bytes());
+        if o.buf.len() > 8192 || (o.tty == Some(true) && s.contains('\n')) {
+            let b = core::mem::take(&mut o.buf);
+            drop(o);
+            write_all(1, &b);
+        }
+        Ok(())
+    }
+}
+
+pub struct Stderr;
+impl Write for Stderr {
+    fn write_str(&mut self, s: &str) -> fmt::Result { flush(); write_all(2, s.as_bytes()); Ok(()) }
+}
+
+pub fn _print(a: fmt::Arguments) { let _ = Stdout.write_fmt(a); }
+pub fn _eprint(a: fmt::Arguments) { let _ = Stderr.write_fmt(a); }
+
+#[macro_export] macro_rules! print { ($($t:tt)*) => { $crate::io::_print(format_args!($($t)*)) } }
+#[macro_export] macro_rules! println { () => { $crate::print!("\n") }; ($($t:tt)*) => { $crate::io::_print(format_args!("{}\n", format_args!($($t)*))) } }
+#[macro_export] macro_rules! eprint { ($($t:tt)*) => { $crate::io::_eprint(format_args!($($t)*)) } }
+#[macro_export] macro_rules! eprintln { () => { $crate::eprint!("\n") }; ($($t:tt)*) => { $crate::io::_eprint(format_args!("{}\n", format_args!($($t)*))) } }
+
+/// Buffered reader over a file descriptor.
+pub struct Reader { fd: i32, buf: Vec<u8>, pos: usize, eof: bool }
+
+impl Reader {
+    pub fn new(fd: i32) -> Self { Reader { fd, buf: Vec::new(), pos: 0, eof: false } }
+    fn fill(&mut self) -> bool {
+        if self.eof { return false; }
+        let mut tmp = [0u8; 4096];
+        let n = sys::read(self.fd, &mut tmp);
+        if n <= 0 { self.eof = true; return false; }
+        self.buf.drain(..self.pos);
+        self.pos = 0;
+        self.buf.extend_from_slice(&tmp[..n as usize]);
+        true
+    }
+    /// Next line without the trailing newline; None at EOF.
+    pub fn read_line(&mut self) -> Option<String> {
+        loop {
+            if let Some(i) = self.buf[self.pos..].iter().position(|&c| c == b'\n') {
+                let line = String::from_utf8_lossy(&self.buf[self.pos..self.pos + i]).into_owned();
+                self.pos += i + 1;
+                return Some(line);
+            }
+            if !self.fill() {
+                if self.pos < self.buf.len() {
+                    let line = String::from_utf8_lossy(&self.buf[self.pos..]).into_owned();
+                    self.pos = self.buf.len();
+                    return Some(line);
+                }
+                return None;
+            }
+        }
+    }
+    pub fn read_all(&mut self) -> Vec<u8> {
+        while self.fill() {}
+        let v = self.buf[self.pos..].to_vec();
+        self.pos = self.buf.len();
+        v
+    }
+}
+
+/// Read one line from the terminal (canonical mode).
+pub fn read_line_stdin() -> Option<String> {
+    let mut line = Vec::new();
+    let mut b = [0u8; 1];
+    loop {
+        let n = sys::read(0, &mut b);
+        if n <= 0 { return if line.is_empty() { None } else { Some(String::from_utf8_lossy(&line).into_owned()) }; }
+        if b[0] == b'\n' { break; }
+        line.push(b[0]);
+    }
+    Some(String::from_utf8_lossy(&line).into_owned())
+}

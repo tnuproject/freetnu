@@ -1,0 +1,11 @@
+
+  Welcome to FreeTNU 0.1.0 "Genesis" — live system
+
+   * Install to disk ........ sudo sysinstall
+   * Packages ............... tpkg search | tpkg install hello cowsay fortune
+   * System updates (OTA) ... tnu-update check  /  sudo tnu-update apply
+   * Snapshots .............. sudo tnusnap create | list | rollback <id>
+   * Services ............... bootctl list
+   * System info ............ fetch, top, dmesg, lspci, free -h
+   * Keyboard layout ........ sudo loadkeys it
+

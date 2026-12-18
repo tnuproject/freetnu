@@ -1,0 +1,59 @@
+//! login — console login (getty + login in one).
+#![no_std]
+#![no_main]
+use tnu::prelude::*;
+use tnu::{fs, sys, term, users};
+
+tnu::entry!(main);
+
+fn issue() {
+    let u = sys::uname();
+    let text = fs::read_to_string("/etc/issue").unwrap_or_else(|_| String::from("FreeTNU \\r (\\l)\n"));
+    let text = text.replace("\\n", &u.nodename).replace("\\r", &u.release).replace("\\m", &u.machine)
+        .replace("\\s", &u.sysname).replace("\\l", "tty0");
+    print!("{}", text);
+}
+
+fn main() -> i32 {
+    term::cooked();
+    println!();
+    issue();
+    loop {
+        let host = sys::uname().nodename;
+        print!("{} login: ", host);
+        tnu::io::flush();
+        let Some(name) = tnu::io::read_line_stdin() else { sys::sleep_ms(500); continue };
+        let name = name.trim().to_string();
+        if name.is_empty() { continue; }
+        let user = users::by_name(&name);
+        let ok = match &user {
+            Some(_) if !users::has_password(&name) => true,
+            _ => { let pw = users::read_password("Password: "); users::check_password(&name, &pw) && user.is_some() }
+        };
+        if !ok {
+            sys::sleep_ms(1500);
+            println!("\nLogin incorrect");
+            continue;
+        }
+        let u = user.unwrap();
+        let (_, nsec) = sys::clock_realtime();
+        let _ = nsec;
+        let last = format!("/var/log/lastlog.{}", u.name);
+        if let Ok(prev) = fs::read_to_string(&last) { println!("Last login: {} on tty0", prev.trim()); }
+        let _ = fs::write(&last, tnu::time::format_date(tnu::time::now()).as_bytes());
+        if let Ok(m) = fs::read_to_string("/etc/motd") { print!("{}", m); }
+        tnu::io::flush();
+        sys::setgid(u.gid);
+        sys::setuid(u.uid);
+        if sys::chdir(&u.home) < 0 { sys::chdir("/"); }
+        let path = if u.uid == 0 { "PATH=/bin:/sbin:/usr/bin:/usr/sbin:/Applications/.bin" } else { "PATH=/bin:/usr/bin:/Applications/.bin" };
+        let env = vec![
+            format!("HOME={}", u.home), format!("USER={}", u.name), format!("LOGNAME={}", u.name),
+            format!("SHELL={}", u.shell), String::from(path), String::from("TERM=freetnu"), String::from("LANG=C.UTF-8"),
+        ];
+        let argv0 = format!("-{}", fs::basename(&u.shell));
+        let r = sys::execve(&u.shell, &[&argv0], &env);
+        eprintln!("login: cannot execute {}: {}", u.shell, sys::strerror(r));
+        return 1;
+    }
+}

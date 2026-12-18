@@ -1,0 +1,188 @@
+//! NVMe driver: admin queue + one I/O queue pair per controller, polled
+//! completions, PRP lists over a contiguous bounce buffer. Every wait is
+//! bounded so a misbehaving drive can never hang the boot.
+use super::{register, Disk};
+use crate::arch::pit;
+use crate::drivers::net::{bar, enable, map_mmio, Dma};
+use crate::drivers::pci::{self, PciDevice};
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::sync::Arc;
+use core::ptr::{read_volatile, write_volatile};
+use spin::Mutex;
+
+const QD: u16 = 64;
+const XFER: usize = 128 * 1024;
+
+#[inline] fn r32(a: u64) -> u32 { unsafe { read_volatile(a as *const u32) } }
+#[inline] fn w32(a: u64, v: u32) { unsafe { write_volatile(a as *mut u32, v) } }
+#[inline] fn r64(a: u64) -> u64 { r32(a) as u64 | (r32(a + 4) as u64) << 32 }
+#[inline] fn w64(a: u64, v: u64) { w32(a, v as u32); w32(a + 4, (v >> 32) as u32); }
+
+fn wait(mut f: impl FnMut() -> bool, ms: u64) -> bool {
+    let start = pit::uptime_us();
+    while pit::uptime_us() - start < ms * 1000 { if f() { return true; } core::hint::spin_loop(); }
+    f()
+}
+
+struct Queue { sq: Dma, cq: Dma, tail: u16, head: u16, phase: u32, sq_db: u64, cq_db: u64, cid: u16 }
+
+impl Queue {
+    fn new(mmio: u64, qid: u64, dstrd: u64) -> Option<Queue> {
+        Some(Queue { sq: Dma::new(QD as usize * 64)?, cq: Dma::new(QD as usize * 16)?, tail: 0, head: 0, phase: 1,
+            sq_db: mmio + 0x1000 + (2 * qid) * (4 << dstrd), cq_db: mmio + 0x1000 + (2 * qid + 1) * (4 << dstrd), cid: 0 })
+    }
+    /// Submit and poll for the completion; returns the status field (0 = success) and dword 0.
+    fn submit(&mut self, mut cmd: [u32; 16], ms: u64) -> Option<(u16, u32)> {
+        self.cid = self.cid.wrapping_add(1);
+        let cid = self.cid;
+        cmd[0] = (cmd[0] & 0xFFFF) | (cid as u32) << 16;
+        unsafe {
+            let e = self.sq.at::<u32>(self.tail as usize * 64);
+            for i in 0..16 { write_volatile(e.add(i), cmd[i]); }
+        }
+        self.tail = (self.tail + 1) % QD;
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        w32(self.sq_db, self.tail as u32);
+        let start = pit::uptime_us();
+        loop {
+            let c = self.cq.at::<u32>(self.head as usize * 16);
+            let dw3 = unsafe { read_volatile(c.add(3)) };
+            if (dw3 >> 16) & 1 == self.phase {
+                let dw0 = unsafe { read_volatile(c) };
+                self.head = (self.head + 1) % QD;
+                if self.head == 0 { self.phase ^= 1; }
+                w32(self.cq_db, self.head as u32);
+                if dw3 as u16 != cid { continue; } // stale completion
+                return Some((((dw3 >> 17) & 0x7FF) as u16, dw0));
+            }
+            if pit::uptime_us() - start > ms * 1000 { return None; }
+            core::hint::spin_loop();
+        }
+    }
+}
+
+pub struct Ctrl { admin: Queue, io: Queue, buf: Dma, prp: Dma, max_xfer: usize }
+unsafe impl Send for Ctrl {}
+
+pub struct NvmeNs { ctrl: Arc<Mutex<Ctrl>>, nsid: u32, sectors: u64, ss: usize, model: String }
+
+pub fn probe() {
+    let devs: alloc::vec::Vec<PciDevice> = pci::DEVICES.lock().iter().filter(|d| d.class == 0x01 && d.subclass == 0x08 && d.prog_if == 0x02).cloned().collect();
+    for d in devs { unsafe { attach(&d); } }
+    if pci::DEVICES.lock().iter().any(|d| d.vendor == 0x8086 && matches!(d.device, 0x201D | 0x467F | 0x4C3D | 0x7D0B | 0x9A0B | 0xA77F | 0xAD0B | 0x0B26 | 0x28C0)) {
+        crate::klog!("nvme: Intel VMD controller present: NVMe drives behind it are hidden; disable VMD (\"RST\") in the firmware setup");
+    }
+}
+
+unsafe fn attach(d: &PciDevice) {
+    enable(d);
+    let (base, io) = bar(d, 0);
+    if io || base == 0 { return; }
+    let mmio = map_mmio(base, 0x4000);
+    let cap = r64(mmio);
+    let dstrd = (cap >> 32) & 0xF;
+    let to_ms = (((cap >> 24) & 0xFF) * 500).clamp(500, 10_000);
+    let vs = r32(mmio + 8);
+    if (cap >> 48) & 0xF != 0 { crate::klog!("nvme: controller does not support 4 KiB pages"); return; }
+    // disable
+    w32(mmio + 0x14, r32(mmio + 0x14) & !1);
+    if !wait(|| r32(mmio + 0x1C) & 1 == 0, to_ms) { crate::klog!("nvme {:02x}:{:02x}.{}: reset timed out", d.bus, d.dev, d.func); return; }
+    let Some(mut admin) = Queue::new(mmio, 0, dstrd) else { return };
+    w32(mmio + 0x24, ((QD as u32 - 1) << 16) | (QD as u32 - 1));
+    w64(mmio + 0x28, admin.sq.phys);
+    w64(mmio + 0x30, admin.cq.phys);
+    w32(mmio + 0x0C, 0xFFFF_FFFF); // mask interrupts
+    w32(mmio + 0x14, 1 | (6 << 16) | (4 << 20));
+    if !wait(|| r32(mmio + 0x1C) & 3 != 0, to_ms) || r32(mmio + 0x1C) & 2 != 0 {
+        crate::klog!("nvme {:02x}:{:02x}.{}: controller failed to become ready (CSTS {:#x})", d.bus, d.dev, d.func, r32(mmio + 0x1C)); return;
+    }
+    let Some(buf) = Dma::new(XFER) else { return };
+    let Some(prp) = Dma::new(4096) else { return };
+    // identify controller
+    let mut c = [0u32; 16];
+    c[0] = 0x06; c[6] = buf.phys as u32; c[7] = (buf.phys >> 32) as u32; c[10] = 1;
+    match admin.submit(c, 2000) { Some((0, _)) => {} r => { crate::klog!("nvme: identify failed ({:?})", r.map(|x| x.0)); return; } }
+    let id = buf.slice(0, 4096);
+    let model = String::from(core::str::from_utf8(&id[24..64]).unwrap_or("NVMe").trim());
+    let mdts = id[77];
+    let nn = u32::from_le_bytes(id[516..520].try_into().unwrap());
+    let max_xfer = if mdts == 0 { XFER } else { (4096usize << mdts).min(XFER) };
+    crate::klog!("nvme {:02x}:{:02x}.{}: {} (NVMe {}.{}), {} namespace(s)", d.bus, d.dev, d.func, model, vs >> 16, (vs >> 8) & 0xFF, nn);
+    // I/O queues (qid 1)
+    let Some(io) = Queue::new(mmio, 1, dstrd) else { return };
+    let mut c = [0u32; 16];
+    c[0] = 0x05; c[6] = io.cq.phys as u32; c[7] = (io.cq.phys >> 32) as u32; c[10] = ((QD as u32 - 1) << 16) | 1; c[11] = 1;
+    if !matches!(admin.submit(c, 2000), Some((0, _))) { crate::klog!("nvme: create I/O CQ failed"); return; }
+    let mut c = [0u32; 16];
+    c[0] = 0x01; c[6] = io.sq.phys as u32; c[7] = (io.sq.phys >> 32) as u32; c[10] = ((QD as u32 - 1) << 16) | 1; c[11] = (1 << 16) | 1;
+    if !matches!(admin.submit(c, 2000), Some((0, _))) { crate::klog!("nvme: create I/O SQ failed"); return; }
+    let ctrl = Arc::new(Mutex::new(Ctrl { admin, io, buf, prp, max_xfer }));
+    for nsid in 1..=nn.min(8) {
+        let mut g = ctrl.lock();
+        let mut c = [0u32; 16];
+        c[0] = 0x06; c[1] = nsid; c[6] = g.buf.phys as u32; c[7] = (g.buf.phys >> 32) as u32; c[10] = 0;
+        if !matches!(g.admin.submit(c, 2000), Some((0, _))) { continue; }
+        let ns = g.buf.slice(0, 4096);
+        let nsze = u64::from_le_bytes(ns[0..8].try_into().unwrap());
+        if nsze == 0 { continue; }
+        let fmt = (ns[26] & 0xF) as usize;
+        let lbads = ns[128 + fmt * 4 + 2];
+        let ms = u16::from_le_bytes([ns[128 + fmt * 4], ns[128 + fmt * 4 + 1]]);
+        if !(9..=12).contains(&lbads) || ms != 0 { crate::klog!("nvme: namespace {} uses an unsupported LBA format", nsid); continue; }
+        drop(g);
+        register(Box::new(NvmeNs { ctrl: ctrl.clone(), nsid, sectors: nsze, ss: 1 << lbads, model: model.clone() }), true);
+    }
+}
+
+impl NvmeNs {
+    fn rw(&mut self, lba: u64, n: usize, write: bool) -> bool {
+        let mut g = self.ctrl.lock();
+        let bytes = n * self.ss;
+        let pages = (bytes + 4095) / 4096;
+        let phys = g.buf.phys;
+        let prp2 = if pages <= 1 { 0 } else if pages == 2 { phys + 4096 } else {
+            let l = g.prp.at::<u64>(0);
+            for i in 1..pages { unsafe { write_volatile(l.add(i - 1), phys + 4096 * i as u64); } }
+            g.prp.phys
+        };
+        let mut c = [0u32; 16];
+        c[0] = if write { 0x01 } else { 0x02 };
+        c[1] = self.nsid;
+        c[6] = phys as u32; c[7] = (phys >> 32) as u32;
+        c[8] = prp2 as u32; c[9] = (prp2 >> 32) as u32;
+        c[10] = lba as u32; c[11] = (lba >> 32) as u32;
+        c[12] = (n as u32 - 1) & 0xFFFF;
+        match g.io.submit(c, 8000) {
+            Some((0, _)) => true,
+            r => { crate::klog!("nvme: {} lba {} x{} failed ({:?})", if write { "write" } else { "read" }, lba, n, r.map(|x| x.0)); false }
+        }
+    }
+}
+
+impl Disk for NvmeNs {
+    fn sector_size(&self) -> usize { self.ss }
+    fn sectors(&self) -> u64 { self.sectors }
+    fn max_xfer(&self) -> usize { self.ctrl.lock().max_xfer }
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> bool {
+        let n = buf.len() / self.ss;
+        if n == 0 || lba + n as u64 > self.sectors { return false; }
+        if !self.rw(lba, n, false) { return false; }
+        buf[..n * self.ss].copy_from_slice(self.ctrl.lock().buf.slice(0, n * self.ss));
+        true
+    }
+    fn write(&mut self, lba: u64, buf: &[u8]) -> bool {
+        let n = buf.len() / self.ss;
+        if n == 0 || lba + n as u64 > self.sectors { return false; }
+        self.ctrl.lock().buf.slice_mut(0, n * self.ss).copy_from_slice(&buf[..n * self.ss]);
+        self.rw(lba, n, true)
+    }
+    fn flush(&mut self) -> bool {
+        let mut g = self.ctrl.lock();
+        let mut c = [0u32; 16];
+        c[0] = 0x00; c[1] = self.nsid;
+        matches!(g.io.submit(c, 8000), Some((0, _)))
+    }
+    fn model(&self) -> String { self.model.clone() }
+    fn kind(&self) -> &'static str { "NVMe" }
+}

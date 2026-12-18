@@ -1,0 +1,16 @@
+# /etc/profile — read by tsh at startup
+PATH=/usr/local/bin:$PATH
+export PATH HOME USER SHELL TERM
+export EDITOR=nano
+export PAGER=more
+if [ "$USER" = "root" ]; then
+  PS1='\[\e[1;31m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]# '
+else
+  PS1='\[\e[1;32m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]$ '
+fi
+alias ll='ls -lh'
+alias la='ls -A'
+alias l='ls -CF'
+alias ..='cd ..'
+alias grep='grep'
+alias update='sudo tnu-update apply'

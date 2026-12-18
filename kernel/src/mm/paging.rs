@@ -1,0 +1,473 @@
+//! 4-level paging: kernel half shared by every address space, per-process
+//! lower half.
+use super::{phys_to_virt, pmm, PAGE_SIZE};
+use crate::arch::cpu;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+pub const P: u64 = 1;
+pub const W: u64 = 2;
+pub const U: u64 = 4;
+pub const PWT: u64 = 8;
+pub const PCD: u64 = 0x10;
+pub const PS: u64 = 0x80;
+pub const NX: u64 = 1 << 63;
+const ADDR: u64 = 0x000f_ffff_ffff_f000;
+
+pub static NX_ON: AtomicBool = AtomicBool::new(false);
+static KERNEL_PML4: AtomicU64 = AtomicU64::new(0);
+
+pub fn kernel_pml4() -> u64 { KERNEL_PML4.load(Ordering::Relaxed) }
+pub fn nx() -> u64 { if NX_ON.load(Ordering::Relaxed) { NX } else { 0 } }
+
+#[inline] fn table(phys: u64) -> &'static mut [u64; 512] { unsafe { &mut *(phys_to_virt(phys) as *mut [u64; 512]) } }
+
+pub fn init() {
+    let pml4 = cpu::read_cr3() & ADDR;
+    KERNEL_PML4.store(pml4, Ordering::Relaxed);
+    // Pre-populate every upper-half slot so later kernel mappings are visible
+    // in all address spaces (they all share these PDPTs).
+    let t = table(pml4);
+    for i in 256..512 {
+        if t[i] & P == 0 {
+            let f = pmm::alloc_zeroed().expect("paging: out of memory");
+            t[i] = f | P | W;
+        }
+    }
+}
+
+/// Walk to the PTE for `virt`, creating intermediate tables when `create`.
+/// Returns None if a huge page covers the address or tables are missing.
+fn walk(pml4: u64, virt: u64, create: bool, user: bool) -> Option<&'static mut u64> {
+    let idx = [(virt >> 39) & 511, (virt >> 30) & 511, (virt >> 21) & 511];
+    let mut t = table(pml4);
+    for &i in &idx {
+        let e = &mut t[i as usize];
+        if *e & P == 0 {
+            if !create { return None; }
+            let f = pmm::alloc_zeroed()?;
+            *e = f | P | W | if user { U } else { 0 };
+        } else if *e & PS != 0 {
+            return None;
+        } else if user {
+            *e |= U;
+        }
+        t = table(*e & ADDR);
+    }
+    Some(&mut t[((virt >> 12) & 511) as usize])
+}
+
+fn is_mapped(pml4: u64, virt: u64) -> bool {
+    let idx = [(virt >> 39) & 511, (virt >> 30) & 511, (virt >> 21) & 511, (virt >> 12) & 511];
+    let mut t = table(pml4);
+    for (lvl, &i) in idx.iter().enumerate() {
+        let e = t[i as usize];
+        if e & P == 0 { return false; }
+        if lvl == 3 || e & PS != 0 { return true; }
+        t = table(e & ADDR);
+    }
+    true
+}
+
+pub fn map(pml4: u64, virt: u64, phys: u64, flags: u64) -> bool {
+    match walk(pml4, virt, true, flags & U != 0) {
+        Some(pte) => { *pte = (phys & ADDR) | flags | P; unsafe { cpu::invlpg(virt); } true }
+        None => false,
+    }
+}
+
+pub fn translate(pml4: u64, virt: u64) -> Option<u64> {
+    let pte = walk(pml4, virt, false, false)?;
+    if *pte & P == 0 { return None; }
+    Some((*pte & ADDR) | (virt & 0xfff))
+}
+
+/// Make a physical range (MMIO, ACPI tables) reachable through the HHDM.
+pub fn map_phys(phys: u64, len: u64, uncached: bool) {
+    let pml4 = kernel_pml4();
+    let start = super::align_down(phys, PAGE_SIZE);
+    let end = super::align_up(phys + len, PAGE_SIZE);
+    let mut p = start;
+    while p < end {
+        let v = p + super::hhdm();
+        if !is_mapped(pml4, v) {
+            map(pml4, v, p, W | nx() | if uncached { PCD | PWT } else { 0 });
+        }
+        p += PAGE_SIZE;
+    }
+}
+
+/// Is `virt` mapped user-accessible (and writable if `write`) in `pml4`?
+pub fn user_ok(pml4: u64, virt: u64, write: bool) -> bool {
+    if virt >= 0x0000_8000_0000_0000 { return false; }
+    match walk(pml4, virt, false, false) {
+        Some(pte) => *pte & (P | U) == (P | U) && (!write || *pte & W != 0),
+        None => false,
+    }
+}
+
+// ------------------------------------------------------------ address spaces
+
+/// Software PTE bit: the frame is not owned by the address space (MMIO,
+/// framebuffer) and must never be freed.
+pub const NOFREE: u64 = 1 << 9;
+
+pub const PROT_READ: u32 = 1;
+pub const PROT_WRITE: u32 = 2;
+pub const PROT_EXEC: u32 = 4;
+
+#[derive(Clone)]
+pub enum Backing {
+    Anon,
+    /// Private file mapping: page contents come from the node at `offset`.
+    File { node: alloc::sync::Arc<crate::fs::vfs::Node>, offset: u64 },
+    /// Physical memory (framebuffer): never freed, write-combining off.
+    Phys { base: u64 },
+}
+
+#[derive(Clone)]
+pub struct Vma { pub start: u64, pub end: u64, pub prot: u32, pub backing: Backing, pub name: &'static str }
+
+pub struct AddressSpace { pub pml4: u64, pub vmas: spin::Mutex<alloc::vec::Vec<Vma>> }
+
+pub fn prot_flags(prot: u32) -> u64 {
+    let mut f = U;
+    if prot & PROT_WRITE != 0 { f |= W; }
+    if prot & PROT_EXEC == 0 { f |= nx(); }
+    f
+}
+
+pub const MMAP_TOP: u64 = 0x0000_7f00_0000_0000;
+pub const MMAP_BOTTOM: u64 = 0x0000_1000_0000_0000;
+
+impl AddressSpace {
+    pub fn new() -> Option<Self> {
+        let f = pmm::alloc_zeroed()?;
+        let k = table(kernel_pml4());
+        let t = table(f);
+        t[256..512].copy_from_slice(&k[256..512]);
+        Some(Self { pml4: f, vmas: spin::Mutex::new(alloc::vec::Vec::new()) })
+    }
+
+    /// Map fresh zeroed user pages covering [virt, virt+len) right away.
+    pub fn map_user(&self, virt: u64, len: u64, flags: u64) -> bool {
+        let start = super::align_down(virt, PAGE_SIZE);
+        let end = super::align_up(virt + len, PAGE_SIZE);
+        let mut v = start;
+        while v < end {
+            if translate(self.pml4, v).is_none() {
+                let Some(f) = pmm::alloc_zeroed() else { return false };
+                if !map(self.pml4, v, f, flags | U) { pmm::free(f); return false; }
+            } else if let Some(pte) = walk(self.pml4, v, false, true) {
+                // widen permissions if segments share a page
+                if flags & W != 0 { *pte |= W; }
+                if flags & NX == 0 { *pte &= !NX; }
+            }
+            v += PAGE_SIZE;
+        }
+        true
+    }
+
+    /// Free the frames of [virt, virt+len) (page tables are kept).
+    pub fn unmap_pages(&self, virt: u64, len: u64) {
+        let mut v = super::align_down(virt, PAGE_SIZE);
+        let end = super::align_up(virt + len, PAGE_SIZE);
+        while v < end {
+            if let Some(pte) = walk(self.pml4, v, false, false) {
+                if *pte & (P | (1 << 10)) != 0 {
+                    if *pte & NOFREE == 0 && *pte & ADDR != 0 { pmm::free(*pte & ADDR); }
+                    *pte = 0;
+                    unsafe { cpu::invlpg(v); }
+                }
+            }
+            v += PAGE_SIZE;
+        }
+    }
+
+    pub fn unmap_user(&self, virt: u64, len: u64) { self.unmap_pages(virt, len); }
+
+    // ---------------------------------------------------------------- VMAs
+
+    pub fn add_vma(&self, vma: Vma) {
+        let mut v = self.vmas.lock();
+        let pos = v.iter().position(|x| x.start > vma.start).unwrap_or(v.len());
+        v.insert(pos, vma);
+    }
+
+    /// Remove [start, end) from the VMA list (splitting as needed) and free
+    /// the pages.
+    pub fn munmap(&self, start: u64, end: u64) {
+        {
+            let mut v = self.vmas.lock();
+            let mut out = alloc::vec::Vec::with_capacity(v.len() + 1);
+            for m in v.drain(..) {
+                if m.end <= start || m.start >= end { out.push(m); continue; }
+                if m.start < start {
+                    let mut a = m.clone(); a.end = start; out.push(a);
+                }
+                if m.end > end {
+                    let mut b = m.clone();
+                    if let Backing::File { offset, .. } = &mut b.backing { *offset += end - m.start; }
+                    if let Backing::Phys { base } = &mut b.backing { *base += end - m.start; }
+                    b.start = end; out.push(b);
+                }
+            }
+            *v = out;
+        }
+        self.unmap_pages(start, end - start);
+    }
+
+    pub fn mprotect(&self, start: u64, end: u64, prot: u32) -> bool {
+        let mut v = self.vmas.lock();
+        let mut out = alloc::vec::Vec::with_capacity(v.len() + 2);
+        let mut covered = 0u64;
+        for m in v.drain(..) {
+            if m.end <= start || m.start >= end { out.push(m); continue; }
+            let (s, e) = (m.start.max(start), m.end.min(end));
+            covered += e - s;
+            if m.start < s { let mut a = m.clone(); a.end = s; out.push(a); }
+            let mut mid = m.clone();
+            if let Backing::File { offset, .. } = &mut mid.backing { *offset += s - m.start; }
+            if let Backing::Phys { base } = &mut mid.backing { *base += s - m.start; }
+            mid.start = s; mid.end = e; mid.prot = prot; out.push(mid);
+            if m.end > e {
+                let mut b = m.clone();
+                if let Backing::File { offset, .. } = &mut b.backing { *offset += e - m.start; }
+                if let Backing::Phys { base } = &mut b.backing { *base += e - m.start; }
+                b.start = e; out.push(b);
+            }
+        }
+        *v = out;
+        drop(v);
+        let flags = prot_flags(prot);
+        let mut a = start;
+        while a < end {
+            if let Some(pte) = walk(self.pml4, a, false, false) {
+                if *pte & P != 0 {
+                    let keep = *pte & (ADDR | NOFREE | PCD | PWT | (1 << 7));
+                    *pte = if prot == 0 { keep & !P } else { keep | flags | P };
+                    if prot == 0 { *pte |= 1 << 10; } // PROT_NONE but frame kept
+                    unsafe { cpu::invlpg(a); }
+                } else if *pte & (1 << 10) != 0 && prot != 0 {
+                    *pte = (*pte & (ADDR | NOFREE | PCD | PWT | (1 << 7))) | flags | P;
+                    unsafe { cpu::invlpg(a); }
+                }
+            }
+            a += PAGE_SIZE;
+        }
+        covered > 0
+    }
+
+    pub fn find_vma(&self, addr: u64) -> Option<Vma> {
+        self.vmas.lock().iter().find(|m| addr >= m.start && addr < m.end).cloned()
+    }
+
+    /// Find a free gap of `len` bytes, top-down below MMAP_TOP.
+    pub fn find_free(&self, len: u64) -> Option<u64> {
+        let v = self.vmas.lock();
+        let mut top = MMAP_TOP;
+        for m in v.iter().rev() {
+            if m.start >= top { continue; }
+            if m.end <= top && top - m.end >= len { return Some(top - len); }
+            top = top.min(m.start);
+        }
+        if top >= MMAP_BOTTOM + len { Some(top - len) } else { None }
+    }
+
+    pub fn range_free(&self, start: u64, end: u64) -> bool {
+        !self.vmas.lock().iter().any(|m| m.start < end && m.end > start)
+    }
+
+    /// Demand paging: populate the page containing `addr` if a VMA allows
+    /// the access. Returns false for a genuine fault (SIGSEGV).
+    pub fn fault(&self, addr: u64, write: bool) -> bool {
+        let page = addr & !0xfff;
+        let Some(m) = self.find_vma(addr) else { return false };
+        if m.prot == 0 || (write && m.prot & PROT_WRITE == 0) { return false; }
+        if let Some(pte) = walk(self.pml4, page, false, false) {
+            if *pte & P != 0 {
+                // present but not writable: permissions were widened later
+                if write && *pte & W == 0 && m.prot & PROT_WRITE != 0 { *pte |= W; unsafe { cpu::invlpg(page); } return true; }
+                return *pte & U != 0 && (!write || *pte & W != 0);
+            }
+        }
+        let flags = prot_flags(m.prot);
+        match &m.backing {
+            Backing::Phys { base } => {
+                let phys = base + (page - m.start);
+                map(self.pml4, page, phys, flags | NOFREE | wc_bits())
+            }
+            Backing::Anon => {
+                let Some(f) = pmm::alloc_zeroed() else { return false };
+                map(self.pml4, page, f, flags)
+            }
+            Backing::File { node, offset } => {
+                let Some(f) = pmm::alloc_zeroed() else { return false };
+                let foff = offset + (page - m.start);
+                {
+                    let g = node.inner.lock();
+                    if let crate::fs::vfs::Kind::File(d) = &g.kind {
+                        let s = (foff as usize).min(d.len());
+                        let e = (foff as usize + PAGE_SIZE as usize).min(d.len());
+                        unsafe { core::ptr::copy_nonoverlapping(d[s..e].as_ptr(), phys_to_virt(f), e - s); }
+                    }
+                }
+                map(self.pml4, page, f, flags)
+            }
+        }
+    }
+
+    /// Copy bytes into this address space (works whether or not it is active).
+    pub fn write(&self, virt: u64, data: &[u8]) -> bool {
+        let mut off = 0usize;
+        while off < data.len() {
+            let v = virt + off as u64;
+            let p = match translate(self.pml4, v) {
+                Some(p) => p,
+                None => { if !self.fault(v, true) { return false; } match translate(self.pml4, v) { Some(p) => p, None => return false } }
+            };
+            let n = ((PAGE_SIZE - (v & 0xfff)) as usize).min(data.len() - off);
+            unsafe { core::ptr::copy_nonoverlapping(data.as_ptr().add(off), phys_to_virt(p), n); }
+            off += n;
+        }
+        true
+    }
+
+    /// Copy bytes out of this address space.
+    pub fn read(&self, virt: u64, out: &mut [u8]) -> bool {
+        let mut off = 0usize;
+        while off < out.len() {
+            let v = virt + off as u64;
+            let p = match translate(self.pml4, v) {
+                Some(p) => p,
+                None => { if !self.fault(v, false) { return false; } match translate(self.pml4, v) { Some(p) => p, None => return false } }
+            };
+            let n = ((PAGE_SIZE - (v & 0xfff)) as usize).min(out.len() - off);
+            unsafe { core::ptr::copy_nonoverlapping(phys_to_virt(p), out.as_mut_ptr().add(off), n); }
+            off += n;
+        }
+        true
+    }
+
+    /// Deep copy of the user half (fork). Device mappings are shared.
+    pub fn clone_user(&self) -> Option<AddressSpace> {
+        let new = AddressSpace::new()?;
+        *new.vmas.lock() = self.vmas.lock().clone();
+        let l4 = table(self.pml4);
+        for i in 0..256 {
+            if l4[i] & P == 0 { continue; }
+            let l3 = table(l4[i] & ADDR);
+            for j in 0..512 {
+                if l3[j] & P == 0 { continue; }
+                let l2 = table(l3[j] & ADDR);
+                for k in 0..512 {
+                    if l2[k] & P == 0 { continue; }
+                    let l1 = table(l2[k] & ADDR);
+                    for l in 0..512 {
+                        let e = l1[l];
+                        if e & (P | (1 << 10)) == 0 { continue; }
+                        let virt = ((i as u64) << 39) | ((j as u64) << 30) | ((k as u64) << 21) | ((l as u64) << 12);
+                        let pte = walk(new.pml4, virt, true, true)?;
+                        if e & NOFREE != 0 { *pte = e; continue; }
+                        let f = pmm::alloc()?;
+                        unsafe { core::ptr::copy_nonoverlapping(phys_to_virt(e & ADDR), phys_to_virt(f), PAGE_SIZE as usize); }
+                        *pte = f | (e & !ADDR);
+                    }
+                }
+            }
+        }
+        Some(new)
+    }
+
+    /// Resident set size in pages.
+    pub fn rss(&self) -> u64 {
+        let l4 = table(self.pml4);
+        let mut n = 0;
+        for i in 0..256 {
+            if l4[i] & P == 0 { continue; }
+            let l3 = table(l4[i] & ADDR);
+            for j in 0..512 {
+                if l3[j] & P == 0 { continue; }
+                let l2 = table(l3[j] & ADDR);
+                for k in 0..512 {
+                    if l2[k] & P == 0 { continue; }
+                    let l1 = table(l2[k] & ADDR);
+                    n += l1.iter().filter(|e| **e & P != 0 && **e & NOFREE == 0).count() as u64;
+                }
+            }
+        }
+        n
+    }
+
+    pub fn activate(&self) { unsafe { cpu::write_cr3(self.pml4); } }
+}
+
+impl Drop for AddressSpace {
+    fn drop(&mut self) {
+        let l4 = table(self.pml4);
+        for i in 0..256 {
+            if l4[i] & P == 0 { continue; }
+            let l3p = l4[i] & ADDR;
+            let l3 = table(l3p);
+            for j in 0..512 {
+                if l3[j] & P == 0 { continue; }
+                let l2p = l3[j] & ADDR;
+                let l2 = table(l2p);
+                for k in 0..512 {
+                    if l2[k] & P == 0 { continue; }
+                    let l1p = l2[k] & ADDR;
+                    let l1 = table(l1p);
+                    for l in 0..512 {
+                        let e = l1[l];
+                        if e & (P | (1 << 10)) != 0 && e & NOFREE == 0 && e & ADDR != 0 { pmm::free(e & ADDR); }
+                    }
+                    pmm::free(l1p);
+                }
+                pmm::free(l2p);
+            }
+            pmm::free(l3p);
+        }
+        pmm::free(self.pml4);
+    }
+}
+
+/// PTE cache bits selecting the write-combining PAT entry (set up on first use).
+static WC_BITS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(u64::MAX);
+const PTE_PWT: u64 = 1 << 3; const PTE_PCD: u64 = 1 << 4; const PTE_PAT: u64 = 1 << 7;
+
+pub fn wc_bits() -> u64 {
+    let b = WC_BITS.load(Ordering::Relaxed);
+    if b != u64::MAX { return b; }
+    let has_pat = cpu::cpuid(1, 0).edx & (1 << 16) != 0;
+    let bits = if !has_pat { PCD | PWT } else {
+        unsafe {
+            let mut pat = cpu::rdmsr(0x277);
+            // reuse an existing WC entry (Limine programs one), else turn entry 7 into WC
+            let idx = (0..8).find(|i| (pat >> (i * 8)) & 7 == 1).unwrap_or_else(|| {
+                pat = (pat & !(0xff << 56)) | (1u64 << 56);
+                cpu::wrmsr(0x277, pat);
+                7
+            });
+            (if idx & 1 != 0 { PTE_PWT } else { 0 }) | (if idx & 2 != 0 { PTE_PCD } else { 0 }) | (if idx & 4 != 0 { PTE_PAT } else { 0 })
+        }
+    };
+    WC_BITS.store(bits, Ordering::Relaxed);
+    bits
+}
+
+const WC_WINDOW: u64 = 0xffff_e000_0000_0000;
+static WC_NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(WC_WINDOW);
+
+/// Map a physical range (framebuffer) write-combining in a dedicated kernel window.
+pub fn map_wc(phys: u64, len: u64) -> u64 {
+    let pml4 = kernel_pml4();
+    let bits = wc_bits();
+    let start = super::align_down(phys, PAGE_SIZE);
+    let end = super::align_up(phys + len, PAGE_SIZE);
+    let base = WC_NEXT.fetch_add(super::align_up(end - start, 0x20_0000) + 0x20_0000, Ordering::Relaxed);
+    let mut p = start;
+    while p < end {
+        map(pml4, base + (p - start), p, W | nx() | bits);
+        p += PAGE_SIZE;
+    }
+    base + (phys - start)
+}

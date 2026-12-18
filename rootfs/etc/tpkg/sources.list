@@ -1,0 +1,10 @@
+# repo <name> <url> [suite] [options]
+#
+# universev2 — the default FreeTNU repository. The signed index lives in the
+# git repository (dists/<suite>/Packages + Packages.sig) and the packages are
+# GitHub Release assets; tpkg verifies the Ed25519 signature with the keys in
+# /etc/tpkg/keys and the SHA-256 of every package.
+repo universe https://github.com/tnuproject/universev2 stable
+
+# Offline packages shipped on the live medium.
+repo local file:///var/tpkg/repo stable [trusted]

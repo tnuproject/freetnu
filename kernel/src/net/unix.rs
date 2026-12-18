@@ -1,0 +1,239 @@
+//! AF_UNIX (local) sockets: stream, datagram and seqpacket, filesystem and
+//! abstract names, socketpair, SO_PEERCRED and SCM_RIGHTS descriptor passing.
+use super::socket::{Datagram, Domain, RecvResult, SoState, EAGAIN, EINVAL, ENOENT, ENOTCONN, SOCK_DGRAM, SOCK_STREAM};
+use super::{NetState, SockAddr};
+use crate::fs::file::{FileRef, POLLHUP, POLLIN, POLLOUT};
+use alloc::string::String;
+use alloc::vec::Vec;
+
+const ECONNREFUSED: i64 = -111;
+const EADDRINUSE: i64 = -98;
+const EPIPE: i64 = -32;
+const STREAM_CAP: usize = 256 * 1024;
+
+fn parse_path(sa: &[u8]) -> Result<String, i64> {
+    if sa.len() < 3 { return Err(EINVAL); }
+    let p = &sa[2..];
+    if p[0] == 0 {
+        // abstract namespace
+        let name: Vec<u8> = p[1..].to_vec();
+        return Ok(alloc::format!("@{}", String::from_utf8_lossy(&name).trim_end_matches('\0')));
+    }
+    let end = p.iter().position(|&c| c == 0).unwrap_or(p.len());
+    core::str::from_utf8(&p[..end]).map(String::from).map_err(|_| EINVAL)
+}
+
+/// sockaddr_un for a (possibly unnamed) socket.
+pub fn sockaddr(path: Option<String>) -> Vec<u8> {
+    let mut b = alloc::vec![1u8, 0];
+    if let Some(p) = path {
+        if let Some(a) = p.strip_prefix('@') { b.push(0); b.extend_from_slice(a.as_bytes()); }
+        else {
+            let virt = crate::fs::vfs::unchroot_path(&p, &crate::proc::CUR_ROOT.try_lock().map(|r| r.clone()).unwrap_or_default());
+            b.extend_from_slice(virt.as_bytes()); b.push(0);
+        }
+    }
+    b
+}
+
+fn resolve(path: &str) -> String {
+    if path.starts_with('@') { return String::from(path); }
+    let (cwd, _) = crate::proc::PROCS.try_lock().and_then(|p| p.get(&crate::proc::current_pid()).map(|c| (c.cwd.clone(), ()))).unwrap_or((String::from("/"), ()));
+    crate::fs::vfs::chroot_path(&crate::fs::vfs::normalize(&cwd, path))
+}
+
+pub fn bind(n: &mut NetState, id: usize, sa: &[u8]) -> i64 {
+    let path = match parse_path(sa) { Ok(p) => p, Err(e) => return e };
+    let real = resolve(&path);
+    if n.sockets.values().any(|s| s.domain == Domain::Unix && s.unix_path.as_deref() == Some(real.as_str())) {
+        if real.starts_with('@') { return EADDRINUSE; }
+    }
+    if !real.starts_with('@') {
+        let (uid, gid) = n.sockets.get(&id).map(|s| (s.uid, s.gid)).unwrap_or((0, 0));
+        if crate::fs::vfs::lookup(&real, false).is_ok() { return EADDRINUSE; }
+        if let Err(e) = crate::fs::vfs::create(&real, crate::fs::vfs::Kind::Socket(id), 0o777 & !0o022, uid, gid) { return e; }
+    }
+    let Some(so) = n.sockets.get_mut(&id) else { return -9 };
+    so.unix_path = Some(real);
+    so.bound = true;
+    0
+}
+
+pub fn listen(n: &mut NetState, id: usize, backlog: i32) -> i64 {
+    let Some(so) = n.sockets.get_mut(&id) else { return -9 };
+    if so.stype == SOCK_DGRAM { return -95; }
+    if !so.bound { return EINVAL; }
+    so.state = SoState::Listening;
+    so.backlog = backlog.clamp(1, 4096) as usize;
+    0
+}
+
+fn find_bound(n: &NetState, real: &str) -> Option<usize> {
+    if !real.starts_with('@') {
+        let node = crate::fs::vfs::lookup(real, true).ok()?;
+        if let crate::fs::vfs::Kind::Socket(id) = node.inner.lock().kind { if n.sockets.contains_key(&id) { return Some(id); } }
+        return None;
+    }
+    n.sockets.iter().find(|(_, s)| s.domain == Domain::Unix && s.unix_path.as_deref() == Some(real)).map(|(k, _)| *k)
+}
+
+pub fn connect(n: &mut NetState, id: usize, sa: &[u8]) -> Result<i64, i64> {
+    let path = parse_path(sa)?;
+    let real = resolve(&path);
+    let target = find_bound(n, &real).ok_or(if real.starts_with('@') { ECONNREFUSED } else { ENOENT })?;
+    let (stype, uid, pid, gid) = { let s = n.sockets.get(&id).ok_or(-9i64)?; (s.stype, s.uid, s.pid, s.gid) };
+    if stype == SOCK_DGRAM {
+        let so = n.sockets.get_mut(&id).unwrap();
+        so.peer = Some(target);
+        so.connected = true;
+        so.state = SoState::Connected;
+        return Ok(0);
+    }
+    if n.sockets.get(&id).map(|s| s.state == SoState::Connected).unwrap_or(false) { return Err(super::socket::EISCONN); }
+    let (tstate, ttype, tq, tbl, tcred) = { let t = n.sockets.get(&target).unwrap(); (t.state, t.stype, t.accept_q.len(), t.backlog, (t.pid, t.uid, t.gid)) };
+    if tstate != SoState::Listening || ttype != stype { return Err(ECONNREFUSED); }
+    if tq >= tbl * 2 + 4 { return Err(EAGAIN); }
+    // server side endpoint, queued for accept()
+    let sid = n.new_socket(Domain::Unix, stype, 0, tcred.1);
+    let tpath = n.sockets.get(&target).and_then(|t| t.unix_path.clone());
+    {
+        let s = n.sockets.get_mut(&sid).unwrap();
+        s.peer = Some(id); s.state = SoState::Connected; s.connected = true; s.unix_path = tpath; s.listen_parent = Some(target);
+        s.peer_cred = (pid, uid, gid);
+        s.pid = tcred.0; s.gid = tcred.2;
+    }
+    {
+        let c = n.sockets.get_mut(&id).unwrap();
+        c.peer = Some(sid); c.state = SoState::Connected; c.connected = true;
+        c.peer_cred = tcred;
+    }
+    n.sockets.get_mut(&target).unwrap().accept_q.push_back(sid);
+    Ok(0)
+}
+
+pub fn socketpair(n: &mut NetState, stype: u32, uid: u32, pid: u32, gid: u32) -> (usize, usize) {
+    let a = n.new_socket(Domain::Unix, stype, 0, uid);
+    let b = n.new_socket(Domain::Unix, stype, 0, uid);
+    for (x, y) in [(a, b), (b, a)] {
+        let s = n.sockets.get_mut(&x).unwrap();
+        s.peer = Some(y); s.state = SoState::Connected; s.connected = true; s.refs = 1; s.pid = pid; s.gid = gid;
+        s.peer_cred = (pid, uid, gid);
+    }
+    (a, b)
+}
+
+pub fn send(n: &mut NetState, id: usize, data: &[u8], to: Option<&[u8]>, fds: Vec<FileRef>) -> Result<i64, i64> {
+    let so = n.sockets.get(&id).ok_or(-9i64)?;
+    if so.shut_wr { return Err(EPIPE); }
+    let stype = so.stype;
+    let from = so.unix_path.clone();
+    let target = match to {
+        Some(t) if t.len() > 2 && stype == SOCK_DGRAM => { let p = parse_path(t)?; find_bound(n, &resolve(&p)).ok_or(ECONNREFUSED)? }
+        _ => match so.peer { Some(p) => p, None => return Err(if stype == SOCK_DGRAM { super::socket::EDESTADDRREQ } else { ENOTCONN }) },
+    };
+    let Some(peer) = n.sockets.get_mut(&target) else { return Err(if stype == SOCK_STREAM { EPIPE } else { ECONNREFUSED }) };
+    if peer.shut_rd || peer.peer_closed && stype == SOCK_STREAM { return Err(EPIPE); }
+    if stype == SOCK_STREAM {
+        let space = STREAM_CAP.saturating_sub(peer.stream.len());
+        if space == 0 { return Err(EAGAIN); }
+        let k = space.min(data.len());
+        peer.stream.extend(&data[..k]);
+        if !fds.is_empty() { peer.unix_fds.push_back(fds); }
+        Ok(k as i64)
+    } else {
+        if peer.rq_bytes + data.len() > peer.rcvbuf { return Err(EAGAIN); }
+        peer.rq_bytes += data.len();
+        let path_addr = from.map(|p| p.into_bytes()).unwrap_or_default();
+        let mut sa = SockAddr::any4();
+        sa.port = 0;
+        let mut d = Datagram { from: sa, data: data.to_vec(), fds, ifindex: 0, dst: super::IpAddr::V4([0; 4]) };
+        // stash the sender path in `dst`-less form: encode length in ifindex and keep bytes in front of data? keep simple:
+        d.ifindex = path_addr.len() as u32;
+        let mut payload = path_addr;
+        payload.extend_from_slice(&d.data);
+        d.data = payload;
+        peer.rq.push_back(d);
+        Ok(data.len() as i64)
+    }
+}
+
+pub fn recv(n: &mut NetState, id: usize, buf: &mut [u8], flags: u32) -> Result<RecvResult, i64> {
+    let peek = flags & super::socket::MSG_PEEK != 0;
+    let so = n.sockets.get_mut(&id).ok_or(-9i64)?;
+    if so.state == SoState::Listening { return Err(EINVAL); }
+    if so.stype == SOCK_STREAM {
+        if so.stream.is_empty() {
+            if so.peer_closed || so.shut_rd { return Ok(RecvResult { n: 0, from: None, fds: Vec::new(), truncated: false, pktinfo: None }); }
+            if so.peer.is_none() { return Err(ENOTCONN); }
+            return Err(EAGAIN);
+        }
+        let k = buf.len().min(so.stream.len());
+        for (i, b) in so.stream.iter().take(k).enumerate() { buf[i] = *b; }
+        let fds = if peek { Vec::new() } else { so.stream.drain(..k); so.unix_fds.pop_front().unwrap_or_default() };
+        return Ok(RecvResult { n: k as i64, from: None, fds, truncated: false, pktinfo: None });
+    }
+    let Some(d) = (if peek { so.rq.front().map(|d| Datagram { from: d.from, data: d.data.clone(), fds: Vec::new(), ifindex: d.ifindex, dst: d.dst }) } else { so.rq.pop_front() }) else {
+        if so.peer_closed && so.stype != SOCK_DGRAM { return Ok(RecvResult { n: 0, from: None, fds: Vec::new(), truncated: false, pktinfo: None }); }
+        return Err(EAGAIN);
+    };
+    if !peek { so.rq_bytes = so.rq_bytes.saturating_sub(d.data.len() - d.ifindex as usize); }
+    let plen = d.ifindex as usize;
+    let path = if plen > 0 { Some(String::from_utf8_lossy(&d.data[..plen]).into_owned()) } else { None };
+    let data = &d.data[plen..];
+    let k = data.len().min(buf.len());
+    buf[..k].copy_from_slice(&data[..k]);
+    let total = data.len();
+    Ok(RecvResult { n: if flags & super::socket::MSG_TRUNC != 0 { total as i64 } else { k as i64 }, from: Some(sockaddr(path)), fds: d.fds, truncated: k < total, pktinfo: None })
+}
+
+pub fn poll(n: &NetState, id: usize) -> u16 {
+    let Some(so) = n.sockets.get(&id) else { return POLLHUP };
+    let mut r = 0;
+    match so.state {
+        SoState::Listening => { if !so.accept_q.is_empty() { r |= POLLIN; } return r; }
+        _ => {}
+    }
+    if so.stype == SOCK_STREAM {
+        if !so.stream.is_empty() || so.peer_closed || so.shut_rd { r |= POLLIN; }
+        if so.peer_closed { r |= POLLHUP; }
+        match so.peer.and_then(|p| n.sockets.get(&p)) {
+            Some(p) if p.stream.len() < STREAM_CAP => r |= POLLOUT,
+            None if so.state == SoState::Connected => r |= POLLHUP | POLLOUT,
+            _ => {}
+        }
+        if so.peer.is_none() && so.state != SoState::Connected { r |= POLLOUT | POLLHUP; }
+    } else {
+        if !so.rq.is_empty() { r |= POLLIN; }
+        r |= POLLOUT;
+        if so.peer_closed && so.stype != SOCK_DGRAM { r |= POLLHUP | POLLIN; }
+    }
+    r
+}
+
+pub fn shutdown_write(n: &mut NetState, id: usize) {
+    let peer = n.sockets.get(&id).and_then(|s| s.peer);
+    if let Some(p) = peer { if let Some(ps) = n.sockets.get_mut(&p) { ps.peer_closed = true; } }
+}
+
+pub fn close(n: &mut NetState, id: usize) {
+    let (peer, path, accept) = match n.sockets.get_mut(&id) {
+        Some(s) => (s.peer, s.unix_path.clone(), core::mem::take(&mut s.accept_q)),
+        None => return,
+    };
+    if let Some(p) = peer {
+        if let Some(ps) = n.sockets.get_mut(&p) { ps.peer_closed = true; if ps.stype != SOCK_DGRAM { ps.peer = None; } }
+    }
+    // unaccepted connections of a listener
+    for c in accept {
+        let cp = n.sockets.get(&c).and_then(|s| s.peer);
+        if let Some(cp) = cp { if let Some(s) = n.sockets.get_mut(&cp) { s.peer_closed = true; s.peer = None; } }
+        n.sockets.remove(&c);
+    }
+    // a listening/bound socket leaves its filesystem entry behind (like Unix);
+    // datagram receivers drop their peers' association
+    let is_listener = n.sockets.get(&id).map(|s| s.state == SoState::Listening || s.stype == SOCK_DGRAM).unwrap_or(false);
+    if is_listener {
+        for s in n.sockets.values_mut() { if s.peer == Some(id) { s.peer = None; s.peer_closed = true; } }
+    }
+    let _ = path;
+}

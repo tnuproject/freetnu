@@ -1,0 +1,58 @@
+//! Kernel log: Linux-style timestamped messages to the framebuffer console,
+//! the serial port and an in-memory ring (read by `dmesg`).
+use alloc::collections::VecDeque;
+use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicBool, Ordering};
+use spin::Mutex;
+
+const DMESG_CAP: usize = 128 * 1024;
+static DMESG: Mutex<VecDeque<u8>> = Mutex::new(VecDeque::new());
+pub static QUIET: AtomicBool = AtomicBool::new(false);
+static HEAP_READY: AtomicBool = AtomicBool::new(false);
+
+pub fn heap_ready() { HEAP_READY.store(true, Ordering::Relaxed); }
+
+pub struct KWriter { pub to_console: bool }
+
+impl Write for KWriter {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        crate::drivers::serial::write_str(s);
+        if self.to_console { crate::drivers::console::write_kernel(s.as_bytes()); }
+        if HEAP_READY.load(Ordering::Relaxed) {
+            let mut d = DMESG.lock();
+            for b in s.bytes() {
+                if d.len() >= DMESG_CAP { d.pop_front(); }
+                d.push_back(b);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn _print(args: fmt::Arguments) {
+    let _ = KWriter { to_console: true }.write_fmt(args);
+}
+
+pub fn _log(args: fmt::Arguments) {
+    let us = crate::arch::pit::uptime_us();
+    let console = !QUIET.load(Ordering::Relaxed);
+    let mut w = KWriter { to_console: console };
+    let _ = write!(w, "\x1b[32m[{:5}.{:06}]\x1b[0m ", us / 1_000_000, us % 1_000_000);
+    let _ = w.write_fmt(args);
+    let _ = w.write_str("\n");
+}
+
+pub fn dmesg(out: &mut [u8]) -> usize {
+    let d = DMESG.lock();
+    let n = out.len().min(d.len());
+    let skip = d.len() - n;
+    for (i, b) in d.iter().skip(skip).enumerate() { out[i] = *b; }
+    n
+}
+
+#[macro_export]
+macro_rules! kprint { ($($a:tt)*) => { $crate::log::_print(format_args!($($a)*)) } }
+#[macro_export]
+macro_rules! kprintln { () => { $crate::kprint!("\n") }; ($($a:tt)*) => { $crate::log::_print(format_args!("{}\n", format_args!($($a)*))) } }
+#[macro_export]
+macro_rules! klog { ($($a:tt)*) => { $crate::log::_log(format_args!($($a)*)) } }

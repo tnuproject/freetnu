@@ -1,0 +1,4 @@
+[Service]
+Description=Kernel log snapshot to /var/log/boot.log
+Type=oneshot
+Exec=/bin/tsh /etc/bootd/scripts/syslog.sh

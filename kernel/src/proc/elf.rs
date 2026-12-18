@@ -1,0 +1,153 @@
+//! ELF64 loader: static (ET_EXEC) and position independent / dynamically
+//! linked (ET_DYN + PT_INTERP) executables, System V initial stack with the
+//! auxiliary vector expected by musl/glibc dynamic loaders.
+use super::{USER_STACK_SIZE, USER_STACK_TOP};
+use crate::mm::paging::{AddressSpace, Backing, Vma, PROT_EXEC, PROT_READ, PROT_WRITE};
+use alloc::string::String;
+use alloc::vec::Vec;
+
+pub struct Image { pub entry: u64, pub rsp: u64, pub brk: u64 }
+
+pub struct Creds { pub uid: u32, pub euid: u32, pub gid: u32, pub egid: u32, pub secure: bool }
+
+fn u16_at(d: &[u8], o: usize) -> u16 { u16::from_le_bytes([d[o], d[o + 1]]) }
+fn u32_at(d: &[u8], o: usize) -> u32 { u32::from_le_bytes(d[o..o + 4].try_into().unwrap()) }
+fn u64_at(d: &[u8], o: usize) -> u64 { u64::from_le_bytes(d[o..o + 8].try_into().unwrap()) }
+
+pub fn is_elf(d: &[u8]) -> bool { d.len() >= 64 && &d[0..4] == b"\x7fELF" }
+
+const ENOEXEC: i64 = -8;
+const PIE_BASE: u64 = 0x0000_5555_5555_4000;
+const INTERP_BASE: u64 = 0x0000_7f7f_f000_0000;
+
+struct Loaded { base: u64, entry: u64, phdr: u64, phnum: u64, phent: u64, end: u64, interp: Option<String> }
+
+fn load_segments(space: &AddressSpace, d: &[u8], want_base: u64) -> Result<Loaded, i64> {
+    if !is_elf(d) || d[4] != 2 || d[5] != 1 { return Err(ENOEXEC); }
+    if u16_at(d, 18) != 0x3E { return Err(ENOEXEC); }
+    let etype = u16_at(d, 16);
+    if etype != 2 && etype != 3 { return Err(ENOEXEC); }
+    let phoff = u64_at(d, 32) as usize;
+    let phent = u16_at(d, 54) as usize;
+    let phnum = u16_at(d, 56) as usize;
+    if phoff + phent * phnum > d.len() { return Err(ENOEXEC); }
+    // lowest vaddr for ET_DYN bias
+    let mut lo = u64::MAX;
+    for i in 0..phnum {
+        let o = phoff + i * phent;
+        if u32_at(d, o) == 1 { lo = lo.min(u64_at(d, o + 16) & !0xfff); }
+    }
+    if lo == u64::MAX { return Err(ENOEXEC); }
+    let bias = if etype == 3 { want_base.wrapping_sub(lo) } else { 0 };
+    let mut end = 0u64;
+    let mut phdr = 0u64;
+    let mut interp = None;
+    for i in 0..phnum {
+        let o = phoff + i * phent;
+        let ptype = u32_at(d, o);
+        let off = u64_at(d, o + 8) as usize;
+        let vaddr = u64_at(d, o + 16).wrapping_add(bias);
+        let filesz = u64_at(d, o + 32) as usize;
+        let memsz = u64_at(d, o + 40);
+        match ptype {
+            3 => { // PT_INTERP
+                if off + filesz > d.len() { return Err(ENOEXEC); }
+                let s = &d[off..off + filesz];
+                let s = s.split(|&c| c == 0).next().unwrap_or(&[]);
+                interp = Some(String::from(core::str::from_utf8(s).map_err(|_| ENOEXEC)?));
+            }
+            6 => phdr = vaddr, // PT_PHDR
+            1 => {
+                let flags = u32_at(d, o + 4);
+                if vaddr >= 0x0000_8000_0000_0000 || vaddr < 0x1000 || off + filesz > d.len() || memsz < filesz as u64 { return Err(ENOEXEC); }
+                let mut prot = 0;
+                if flags & 4 != 0 { prot |= PROT_READ; }
+                if flags & 2 != 0 { prot |= PROT_WRITE; }
+                if flags & 1 != 0 { prot |= PROT_EXEC; }
+                let pstart = vaddr & !0xfff;
+                let pend = (vaddr + memsz + 0xfff) & !0xfff;
+                // map writable first so we can fill it, then set the final protection
+                if !space.map_user(pstart, pend - pstart, crate::mm::paging::prot_flags(prot | PROT_WRITE)) { return Err(-12); }
+                if !space.write(vaddr, &d[off..off + filesz]) { return Err(-14); }
+                space.add_vma(Vma { start: pstart, end: pend, prot, backing: Backing::Anon, name: "elf" });
+                if prot & PROT_WRITE == 0 { space.mprotect(pstart, pend, prot); }
+                if off == 0 || (phoff >= off && phoff < off + filesz) { if phdr == 0 { phdr = vaddr + (phoff - off) as u64; } }
+                end = end.max(vaddr + memsz);
+            }
+            _ => {}
+        }
+    }
+    Ok(Loaded { base: bias.wrapping_add(lo), entry: u64_at(d, 24).wrapping_add(bias), phdr, phnum: phnum as u64, phent: phent as u64, end, interp })
+}
+
+/// Load `d` into `space`. `read_interp` resolves the PT_INTERP path.
+pub fn load(space: &AddressSpace, d: &[u8], argv: &[String], envp: &[String], execfn: &str, cr: &Creds,
+            read_interp: &dyn Fn(&str) -> Result<Vec<u8>, i64>) -> Result<Image, i64> {
+    let main = load_segments(space, d, PIE_BASE)?;
+    let mut entry = main.entry;
+    let mut at_base = 0;
+    if let Some(ip) = &main.interp {
+        let idata = read_interp(ip)?;
+        let li = load_segments(space, &idata, INTERP_BASE)?;
+        if li.interp.is_some() { return Err(ENOEXEC); }
+        entry = li.entry;
+        at_base = li.base;
+    }
+
+    // stack: demand paged, the top 64 KiB populated now
+    let stack_base = USER_STACK_TOP - USER_STACK_SIZE;
+    space.add_vma(Vma { start: stack_base, end: USER_STACK_TOP, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "stack" });
+    if !space.map_user(USER_STACK_TOP - 0x10000, 0x10000, crate::mm::paging::prot_flags(PROT_READ | PROT_WRITE)) { return Err(-12); }
+    let mut sp = USER_STACK_TOP;
+    let push_bytes = |b: &[u8], sp: &mut u64| -> u64 {
+        *sp -= b.len() as u64;
+        space.write(*sp, b);
+        *sp
+    };
+    let push_str = |s: &str, sp: &mut u64| -> u64 {
+        let mut b = Vec::with_capacity(s.len() + 1);
+        b.extend_from_slice(s.as_bytes());
+        b.push(0);
+        push_bytes(&b, sp)
+    };
+    let execfn_p = push_str(execfn, &mut sp);
+    let platform = push_str("x86_64", &mut sp);
+    let mut rnd = [0u8; 16];
+    crate::fs::file::random_bytes(&mut rnd);
+    let random = push_bytes(&rnd, &mut sp);
+    let mut env_ptrs = Vec::new();
+    for e in envp { env_ptrs.push(push_str(e, &mut sp)); }
+    let mut arg_ptrs = Vec::new();
+    for a in argv { arg_ptrs.push(push_str(a, &mut sp)); }
+    sp &= !0xF;
+    let hwcap = crate::arch::cpu::cpuid(1, 0).edx as u64;
+    let auxv: [(u64, u64); 19] = [
+        (3, main.phdr), (4, main.phent), (5, main.phnum), (6, 4096), (7, at_base), (8, 0), (9, main.entry),
+        (11, cr.uid as u64), (12, cr.euid as u64), (13, cr.gid as u64), (14, cr.egid as u64),
+        (16, hwcap), (17, 100), (23, cr.secure as u64), (25, random), (31, execfn_p), (15, platform),
+        (51, 2048), // AT_MINSIGSTKSZ
+        (0, 0),
+    ];
+    let mut table: Vec<u64> = Vec::new();
+    table.push(arg_ptrs.len() as u64);
+    table.extend(&arg_ptrs);
+    table.push(0);
+    table.extend(&env_ptrs);
+    table.push(0);
+    for (k, v) in auxv.iter() { table.push(*k); table.push(*v); }
+    if table.len() % 2 == 1 { sp -= 8; }
+    sp -= (table.len() * 8) as u64;
+    let bytes: Vec<u8> = table.iter().flat_map(|w| w.to_le_bytes()).collect();
+    if USER_STACK_TOP - sp > 0x10000 - 0x100 {
+        // large environments: make sure the pages exist
+        if !space.map_user(sp & !0xfff, USER_STACK_TOP - 0x10000 - (sp & !0xfff), crate::mm::paging::prot_flags(PROT_READ | PROT_WRITE)) { return Err(-7); }
+    }
+    if !space.write(sp, &bytes) { return Err(-14); }
+    if USER_STACK_TOP - sp > USER_STACK_SIZE / 4 { return Err(-7); } // E2BIG
+
+    let brk = (main.end + 0xfff) & !0xfff;
+    // a little randomisation-free gap after the image, like Linux
+    let brk = brk + 0x1000;
+    space.add_vma(Vma { start: brk, end: brk, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "heap" });
+    Ok(Image { entry, rsp: sp, brk })
+}

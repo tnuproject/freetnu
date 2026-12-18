@@ -1,0 +1,282 @@
+//! FreeTNU network stack.
+//!
+//! The architecture follows the 4.4BSD / FreeBSD design: network interfaces
+//! (`ifnet`) with a link layer (`ether`, ARP `llinfo` and IPv6 neighbor
+//! discovery), `ip_input`/`ip_output` and `ip6_input`/`ip6_output`, protocol
+//! control blocks for UDP and TCP (`inpcb`, `tcpcb` with the BSD/RFC 793
+//! state machine, Jacobson/Karels RTT estimation and NewReno congestion
+//! control), a routing table with longest prefix match, and a socket layer
+//! (`uipc_socket`) on top that also implements AF_UNIX and AF_PACKET.
+//!
+//! The whole stack is protected by one lock (`NET`), like the "Giant" lock
+//! of early SMP FreeBSD: on this kernel interrupts are disabled while in
+//! kernel mode, so the lock is never contended by interrupt handlers.
+//! Received frames are pulled from the NIC rings by `poll()` on every timer
+//! tick (1 kHz), which is also where protocol timers run.
+pub mod addr;
+pub mod ether;
+pub mod iface;
+pub mod ioctl;
+pub mod ip;
+pub mod ip6;
+pub mod netlink;
+pub mod route;
+pub mod socket;
+pub mod tcp;
+pub mod udp;
+pub mod unix;
+pub mod wlan;
+
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::string::String;
+use alloc::vec::Vec;
+use spin::Mutex;
+
+pub use addr::{IpAddr, SockAddr};
+pub use netlink::request as netlink_request;
+
+pub struct NetState {
+    pub ifs: Vec<iface::Ifnet>,
+    pub arp: ether::ArpTable,
+    pub nd: ip6::NeighborTable,
+    pub routes: route::Table,
+    pub sockets: BTreeMap<usize, socket::Socket>,
+    pub next_sock: usize,
+    pub tcp: BTreeMap<usize, tcp::TcpCb>, // keyed by socket id
+    pub next_port: u16,
+    pub ip_id: u16,
+    pub loopq: VecDeque<(u32, Vec<u8>)>,
+    pub frags: ip::Reassembly,
+    pub stats: Stats,
+    pub dns6: Vec<[u8; 16]>,
+    pub hostname_hint: String,
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct Stats {
+    pub ip_in: u64, pub ip_out: u64, pub ip_bad: u64, pub icmp_in: u64, pub icmp_out: u64,
+    pub tcp_in: u64, pub tcp_out: u64, pub tcp_rexmt: u64, pub tcp_conn: u64, pub tcp_accepts: u64,
+    pub udp_in: u64, pub udp_out: u64, pub udp_noport: u64,
+}
+
+pub static NET: Mutex<Option<NetState>> = Mutex::new(None);
+
+pub fn with<R>(f: impl FnOnce(&mut NetState) -> R) -> R {
+    let mut g = NET.lock();
+    let n = g.as_mut().expect("net: not initialized");
+    let r = f(n);
+    n.drain_loopback();
+    r
+}
+
+pub fn now_ms() -> u64 { crate::arch::pit::uptime_ms() }
+
+/// Bring up the stack: loopback, then probe NIC drivers.
+pub fn init() {
+    *NET.lock() = Some(NetState {
+        ifs: Vec::new(), arp: ether::ArpTable::new(), nd: ip6::NeighborTable::new(), routes: route::Table::new(),
+        sockets: BTreeMap::new(), next_sock: 1, tcp: BTreeMap::new(), next_port: 49152 + (crate::arch::cpu::rdtsc() % 8000) as u16,
+        ip_id: crate::arch::cpu::rdtsc() as u16, loopq: VecDeque::new(), frags: ip::Reassembly::new(), stats: Stats::default(),
+        dns6: Vec::new(), hostname_hint: String::new(),
+    });
+    with(|n| {
+        let lo = n.attach(iface::Ifnet::new("lo0", [0; 6], 65536, iface::IFF_LOOPBACK, alloc::boxed::Box::new(iface::Loopback)));
+        n.add_addr4(lo, [127, 0, 0, 1], 8);
+        n.add_addr6(lo, addr::LOOPBACK6, 128, 0);
+        n.set_up(lo, true);
+    });
+    if !wlan::crypto::selftest() { crate::klog!("net: WARNING: 802.11 crypto self-test FAILED"); }
+    crate::klog!("net: BSD-style TCP/IP stack: IPv4, IPv6 (SLAAC), ICMP, UDP, TCP (NewReno), AF_UNIX, AF_PACKET");
+    crate::drivers::net::probe();
+}
+
+/// Timer tick: receive frames, run protocol timers.
+pub fn poll() {
+    let Some(mut g) = NET.try_lock() else { return };
+    let Some(n) = g.as_mut() else { return };
+    let mut budget = 256;
+    for i in 0..n.ifs.len() {
+        while budget > 0 {
+            let Some(frame) = n.ifs[i].driver.receive() else { break };
+            budget -= 1;
+            let idx = n.ifs[i].index;
+            n.ifs[i].stats.ipackets += 1;
+            n.ifs[i].stats.ibytes += frame.len() as u64;
+            if n.ifs[i].flags & iface::IFF_UP == 0 { continue; }
+            n.input(idx, &frame);
+        }
+        n.ifs[i].driver.poll_link();
+    }
+    let t = crate::arch::pit::ticks();
+    if t % 10 == 0 { tcp::timers(n); }
+    if t % 100 == 0 { wlan::periodic(n); }
+    if t % 1000 == 0 { n.arp.expire(); n.nd.expire(); n.frags.expire(); ip6::periodic(n); }
+    n.drain_loopback();
+}
+
+impl NetState {
+    pub fn drain_loopback(&mut self) {
+        let mut guard = 0;
+        while let Some((idx, pkt)) = self.loopq.pop_front() {
+            guard += 1;
+            if guard > 10000 { break; }
+            if pkt.first().map(|b| b >> 4) == Some(6) { ip6::input(self, idx, &pkt); } else { ip::input(self, idx, &pkt); }
+        }
+    }
+
+    /// Frame received on interface `idx`.
+    pub fn input(&mut self, idx: u32, frame: &[u8]) {
+        let kind = self.ifp(idx).map(|i| i.kind);
+        match kind {
+            Some(iface::IfKind::Loopback) => {
+                if frame.first().map(|b| b >> 4) == Some(6) { ip6::input(self, idx, frame); } else { ip::input(self, idx, frame); }
+            }
+            Some(iface::IfKind::Wlan) => {
+                if let Some(eth) = wlan::to_ether(self, idx, frame) { ether::input(self, idx, &eth); }
+            }
+            Some(_) => ether::input(self, idx, frame),
+            None => {}
+        }
+    }
+
+    pub fn ifp(&self, idx: u32) -> Option<&iface::Ifnet> { self.ifs.iter().find(|i| i.index == idx) }
+    pub fn ifp_mut(&mut self, idx: u32) -> Option<&mut iface::Ifnet> { self.ifs.iter_mut().find(|i| i.index == idx) }
+    pub fn ifindex(&self, name: &str) -> Option<u32> { self.ifs.iter().find(|i| i.name == name).map(|i| i.index) }
+
+    pub fn alloc_port(&mut self) -> u16 {
+        for _ in 0..16384 {
+            let p = self.next_port;
+            self.next_port = if self.next_port >= 65535 { 49152 } else { self.next_port + 1 };
+            if !self.port_in_use(p) { return p; }
+        }
+        0
+    }
+
+    pub fn port_in_use(&self, port: u16) -> bool {
+        self.sockets.values().any(|s| s.local.port == port && matches!(s.domain, socket::Domain::Inet | socket::Domain::Inet6))
+    }
+}
+
+// ------------------------------------------------------------ checksums
+
+pub fn csum_add(mut sum: u32, data: &[u8]) -> u32 {
+    let mut i = 0;
+    while i + 1 < data.len() { sum += u16::from_be_bytes([data[i], data[i + 1]]) as u32; i += 2; }
+    if i < data.len() { sum += (data[i] as u32) << 8; }
+    sum
+}
+
+pub fn csum_fold(mut sum: u32) -> u16 {
+    while sum >> 16 != 0 { sum = (sum & 0xffff) + (sum >> 16); }
+    !(sum as u16)
+}
+
+pub fn checksum(data: &[u8]) -> u16 { csum_fold(csum_add(0, data)) }
+
+/// Transport checksum with the IPv4/IPv6 pseudo header.
+pub fn pseudo_checksum(src: &IpAddr, dst: &IpAddr, proto: u8, seg: &[u8]) -> u16 {
+    let mut sum = 0u32;
+    match (src, dst) {
+        (IpAddr::V4(s), IpAddr::V4(d)) => {
+            sum = csum_add(sum, s); sum = csum_add(sum, d);
+            sum += proto as u32; sum += seg.len() as u32;
+        }
+        (IpAddr::V6(s), IpAddr::V6(d)) => {
+            sum = csum_add(sum, s); sum = csum_add(sum, d);
+            sum += (seg.len() as u32 >> 16) + (seg.len() as u32 & 0xffff); sum += proto as u32;
+        }
+        _ => {}
+    }
+    csum_fold(csum_add(sum, seg))
+}
+
+// ------------------------------------------------------------ /proc/net
+
+pub fn procfs(p: crate::fs::vfs::ProcFile, s: &mut String) {
+    use crate::fs::vfs::ProcFile as P;
+    use core::fmt::Write;
+    let g = NET.lock();
+    let Some(n) = g.as_ref() else { return };
+    match p {
+        P::NetDev => {
+            let _ = writeln!(s, "Inter-|   Receive                                                |  Transmit");
+            let _ = writeln!(s, " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed");
+            for i in &n.ifs {
+                let st = &i.stats;
+                let _ = writeln!(s, "{:>6}: {:>8} {:>7} {:>4} {:>4}    0     0          0         0 {:>8} {:>7} {:>4} {:>4}    0     0       0          0",
+                    i.name, st.ibytes, st.ipackets, st.ierrors, st.idrops, st.obytes, st.opackets, st.oerrors, st.odrops);
+            }
+        }
+        P::NetRoute => {
+            let _ = writeln!(s, "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT");
+            for r in n.routes.v4.iter() {
+                let name = n.ifp(r.ifindex).map(|i| i.name.as_str()).unwrap_or("?");
+                let mask = addr::mask4(r.prefix);
+                let hx = |a: [u8; 4]| u32::from_le_bytes(a);
+                let flags = 1 | if r.gateway.is_some() { 2 } else { 0 } | if r.prefix == 32 { 4 } else { 0 };
+                let _ = writeln!(s, "{}\t{:08X}\t{:08X}\t{:04X}\t0\t0\t{}\t{:08X}\t0\t0\t0", name, hx(r.dst), hx(r.gateway.unwrap_or([0; 4])), flags, r.metric, hx(mask));
+            }
+        }
+        P::NetIpv6Route => {
+            for r in n.routes.v6.iter() {
+                let name = n.ifp(r.ifindex).map(|i| i.name.as_str()).unwrap_or("?");
+                let hx = |a: &[u8; 16]| { let mut t = String::new(); for b in a { let _ = write!(t, "{:02x}", b); } t };
+                let flags = 1 | if r.gateway.is_some() { 2 } else { 0 };
+                let _ = writeln!(s, "{} {:02x} 00000000000000000000000000000000 00 {} {:08x} 00000000 00000000 {:08x} {:>8}",
+                    hx(&r.dst), r.prefix, hx(&r.gateway.unwrap_or([0; 16])), r.metric, flags, name);
+            }
+        }
+        P::NetArp => {
+            let _ = writeln!(s, "IP address       HW type     Flags       HW address            Mask     Device");
+            for e in n.arp.entries.iter() {
+                let name = n.ifp(e.ifindex).map(|i| i.name.as_str()).unwrap_or("?");
+                let _ = writeln!(s, "{:<16} 0x1         {:<11} {}     *        {}", addr::fmt4(&e.ip), if e.mac.is_some() { "0x2" } else { "0x0" },
+                    addr::fmt_mac(&e.mac.unwrap_or([0; 6])), name);
+            }
+        }
+        P::NetIfInet6 => {
+            for i in &n.ifs {
+                for a in &i.v6 {
+                    let mut hx = String::new();
+                    for b in a.addr.iter() { let _ = write!(hx, "{:02x}", b); }
+                    let scope = if a.addr[0] == 0xfe && a.addr[1] & 0xc0 == 0x80 { 0x20 } else if a.addr == addr::LOOPBACK6 { 0x10 } else { 0 };
+                    let _ = writeln!(s, "{} {:02x} {:02x} {:02x} {:02x} {:>8}", hx, i.index, a.prefix, scope, 0x80, i.name);
+                }
+            }
+        }
+        P::NetTcp | P::NetTcp6 => {
+            let v6 = matches!(p, P::NetTcp6);
+            let _ = writeln!(s, "  sl  local_address                         rem_address                           st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode");
+            for (k, (id, cb)) in n.tcp.iter().enumerate() {
+                if cb.local.ip.is_v6() != v6 { continue; }
+                let uid = n.sockets.get(id).map(|so| so.uid).unwrap_or(0);
+                let _ = writeln!(s, "{:>4}: {}:{:04X} {}:{:04X} {:02X} {:08X}:{:08X} 00:00000000 00000000 {:>5}        0 {}",
+                    k, addr::proc_hex(&cb.local.ip), cb.local.port, addr::proc_hex(&cb.remote.ip), cb.remote.port, cb.state.linux_code(),
+                    cb.sndbuf.len(), cb.rcvbuf.len(), uid, id);
+            }
+        }
+        P::NetUdp | P::NetUdp6 => {
+            let v6 = matches!(p, P::NetUdp6);
+            let _ = writeln!(s, "  sl  local_address                         rem_address                           st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode");
+            for (k, (id, so)) in n.sockets.iter().filter(|(_, so)| so.stype == socket::SOCK_DGRAM && matches!(so.domain, socket::Domain::Inet | socket::Domain::Inet6)).enumerate() {
+                if so.local.ip.is_v6() != v6 { continue; }
+                let _ = writeln!(s, "{:>4}: {}:{:04X} {}:{:04X} 07 00000000:{:08X} 00:00000000 00000000 {:>5}        0 {}",
+                    k, addr::proc_hex(&so.local.ip), so.local.port, addr::proc_hex(&so.remote.ip), so.remote.port, so.rq_bytes, so.uid, id);
+            }
+        }
+        P::NetUnix => {
+            let _ = writeln!(s, "Num       RefCount Protocol Flags    Type St Inode Path");
+            for (id, so) in n.sockets.iter().filter(|(_, so)| matches!(so.domain, socket::Domain::Unix)) {
+                let _ = writeln!(s, "{:016x}: 00000002 00000000 00010000 {:04X} 01 {} {}", id, so.stype, id, so.unix_path.as_deref().unwrap_or(""));
+            }
+        }
+        P::NetWireless => {
+            let _ = writeln!(s, "Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE\n face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22");
+            for i in n.ifs.iter().filter(|i| i.kind == iface::IfKind::Wlan) {
+                let (link, level) = wlan::quality(i);
+                let _ = writeln!(s, "{:>6}: 0000   {:>3}.  {:>4}.  -256        0      0      0      0      0        0", i.name, link, level);
+            }
+        }
+        _ => {}
+    }
+}

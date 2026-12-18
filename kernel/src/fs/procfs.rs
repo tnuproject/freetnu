@@ -1,0 +1,166 @@
+//! /proc: files whose contents are generated when opened.
+use super::vfs::{self, Kind, Node, ProcFile};
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt::Write;
+
+pub fn init() {
+    let _ = vfs::mkdir_p("/proc", 0o555, 0, 0);
+    for (name, p) in [
+        ("meminfo", ProcFile::Meminfo), ("uptime", ProcFile::Uptime), ("cpuinfo", ProcFile::Cpuinfo),
+        ("version", ProcFile::Version), ("cmdline", ProcFile::Cmdline), ("mounts", ProcFile::Mounts),
+        ("pci", ProcFile::Pci), ("loadavg", ProcFile::Loadavg), ("stat", ProcFile::Stat),
+        ("filesystems", ProcFile::Filesystems), ("interrupts", ProcFile::Interrupts), ("swaps", ProcFile::Swaps), ("partitions", ProcFile::Partitions), ("rootimage", ProcFile::RootImage),
+    ] {
+        let _ = vfs::create(&format!("/proc/{}", name), Kind::Proc(p), 0o444, 0, 0);
+    }
+    let _ = vfs::mkdir_p("/proc/net", 0o555, 0, 0);
+    for (name, p) in [
+        ("dev", ProcFile::NetDev), ("route", ProcFile::NetRoute), ("arp", ProcFile::NetArp), ("tcp", ProcFile::NetTcp),
+        ("udp", ProcFile::NetUdp), ("tcp6", ProcFile::NetTcp6), ("udp6", ProcFile::NetUdp6), ("if_inet6", ProcFile::NetIfInet6),
+        ("ipv6_route", ProcFile::NetIpv6Route), ("unix", ProcFile::NetUnix), ("wireless", ProcFile::NetWireless),
+    ] {
+        let _ = vfs::create(&format!("/proc/net/{}", name), Kind::Proc(p), 0o444, 0, 0);
+    }
+    let _ = vfs::mkdir_p("/proc/sys/kernel", 0o555, 0, 0);
+    let _ = vfs::write_file("/proc/sys/kernel/ostype", b"FreeTNU\n", 0o444);
+    let _ = vfs::write_file("/proc/sys/kernel/osrelease", alloc::format!("{}\n", crate::RELEASE).as_bytes(), 0o444);
+    let _ = vfs::write_file("/proc/sys/kernel/pid_max", b"4194304\n", 0o444);
+    let _ = vfs::mkdir_p("/proc/sys/vm", 0o555, 0, 0);
+    let _ = vfs::write_file("/proc/sys/vm/overcommit_memory", b"0\n", 0o444);
+    let _ = vfs::mkdir_p("/proc/sys/net/ipv4", 0o555, 0, 0);
+    let _ = vfs::write_file("/proc/sys/net/ipv4/ip_forward", b"0\n", 0o444);
+    if let Ok(n) = vfs::lookup("/proc", true) { vfs::PROC_ROOT_INO.store(n.ino, core::sync::atomic::Ordering::Relaxed); }
+}
+
+/// /proc/self and /proc/<pid>: generated on lookup.
+pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
+    use crate::proc::{PROCS, current_pid};
+    let procs = PROCS.lock();
+    let pid = match name {
+        "self" | "thread-self" => procs.get(&current_pid()).map(|p| p.tgid)?,
+        n => { let pid: u32 = n.parse().ok()?; procs.get(&pid)?; pid }
+    };
+    let p = procs.get(&pid)?;
+    let root = procs.get(&current_pid()).map(|c| c.root.clone()).unwrap_or_default();
+    let (uid, gid) = (p.uid, p.gid);
+    let exe = vfs::unchroot_path(&p.exe, &root);
+    let cwd = vfs::unchroot_path(&vfs::chroot_join(&p.root, &p.cwd), &root);
+    let proot = vfs::unchroot_path(&p.root, &root);
+    let fds: alloc::vec::Vec<(usize, String)> = p.files.lock().fds.iter().enumerate()
+        .filter_map(|(i, f)| f.as_ref().map(|f| (i, crate::fs::file::describe(f)))).collect();
+    drop(procs);
+    let dir = Node::new_dir(0o555, uid, gid);
+    {
+        let mut g = dir.inner.lock();
+        let Kind::Dir(m) = &mut g.kind else { return None };
+        let mut add = |n: &str, k: Kind, mode: u32| { m.insert(String::from(n), Node::new(k, mode, uid, gid)); };
+        add("exe", Kind::Symlink(exe), 0o777);
+        add("cwd", Kind::Symlink(cwd), 0o777);
+        add("root", Kind::Symlink(proot), 0o777);
+        add("stat", Kind::Proc(ProcFile::PidStat(pid)), 0o444);
+        add("status", Kind::Proc(ProcFile::PidStatus(pid)), 0o444);
+        add("cmdline", Kind::Proc(ProcFile::PidCmdline(pid)), 0o444);
+        add("comm", Kind::Proc(ProcFile::PidComm(pid)), 0o444);
+        add("maps", Kind::Proc(ProcFile::PidMaps(pid)), 0o444);
+        add("environ", Kind::Proc(ProcFile::PidEnviron(pid)), 0o400);
+        add("mounts", Kind::Proc(ProcFile::PidMounts(pid)), 0o444);
+        let fd = Node::new_dir(0o500, uid, gid);
+        if let Kind::Dir(fm) = &mut fd.inner.lock().kind {
+            for (i, d) in fds { fm.insert(format!("{}", i), Node::new(Kind::Symlink(d), 0o700, uid, gid)); }
+        }
+        m.insert(String::from("fd"), fd);
+    }
+    Some(dir)
+}
+
+pub fn generate(p: ProcFile) -> Vec<u8> {
+    let mut s = String::new();
+    match p {
+        ProcFile::Meminfo => {
+            let (total, free) = crate::mm::pmm::stats();
+            let (hs, hu) = crate::mm::heap::stats();
+            let _ = writeln!(s, "MemTotal:     {:>10} kB", total * 4 + hs as u64 / 1024);
+            let _ = writeln!(s, "MemFree:      {:>10} kB", free * 4 + (hs - hu) as u64 / 1024);
+            let _ = writeln!(s, "MemAvailable: {:>10} kB", free * 4 + (hs - hu) as u64 / 1024);
+            let _ = writeln!(s, "KernelHeap:   {:>10} kB", hs / 1024);
+            let _ = writeln!(s, "KernelHeapUsed:{:>9} kB", hu / 1024);
+        }
+        ProcFile::Uptime => {
+            let us = crate::arch::pit::uptime_us();
+            let _ = writeln!(s, "{}.{:02} 0.00", us / 1_000_000, (us / 10_000) % 100);
+        }
+        ProcFile::Cpuinfo => {
+            let mut b = [0u8; 48]; let mut v = [0u8; 12];
+            let _ = writeln!(s, "processor\t: 0");
+            let _ = writeln!(s, "vendor_id\t: {}", crate::arch::cpu::vendor(&mut v));
+            let _ = writeln!(s, "model name\t: {}", crate::arch::cpu::brand_string(&mut b));
+            let _ = writeln!(s, "cpu MHz\t\t: {}", crate::arch::pit::tsc_mhz());
+            let _ = writeln!(s, "cpus online\t: {} (SMP bring-up pending)", 1);
+        }
+        ProcFile::Version => { let _ = writeln!(s, "{}", crate::VERSION_STRING); }
+        ProcFile::Cmdline => { let _ = writeln!(s, "{}", crate::cmdline()); }
+        ProcFile::Mounts | ProcFile::PidMounts(_) => {
+            let _ = writeln!(s, "rootfs / tnuramfs rw 0 0\nproc /proc proc rw,nosuid,nodev,noexec 0 0\ndevfs /dev devtmpfs rw,nosuid 0 0\nsysfs /sys sysfs ro 0 0");
+            for m in vfs::MOUNTS.lock().iter() { let _ = writeln!(s, "{} {} {} rw 0 0", m.source, m.target, m.fstype); }
+        }
+        ProcFile::Stat => {
+            let up = crate::arch::pit::uptime_ms() / 10;
+            let _ = writeln!(s, "cpu  {} 0 0 {} 0 0 0 0 0 0", up / 20, up);
+            let _ = writeln!(s, "cpu0 {} 0 0 {} 0 0 0 0 0 0", up / 20, up);
+            let _ = writeln!(s, "btime {}\nprocesses {}\nprocs_running 1\nprocs_blocked 0", crate::time::boot_time(), crate::proc::count());
+        }
+        ProcFile::Filesystems => { let _ = write!(s, "nodev\ttnuramfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\tsysfs\nnodev\ttmpfs\n\ttnufs\n"); }
+        ProcFile::Interrupts => { let _ = writeln!(s, "           CPU0\n  0: {:>10}   IO-APIC   2-edge      timer", crate::arch::pit::ticks()); }
+        ProcFile::Partitions => { s.push_str(&crate::drivers::block::proc_partitions()); }
+        ProcFile::RootImage => { s.push_str(&crate::fs::persist::status()); }
+        ProcFile::Swaps => { let _ = writeln!(s, "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority"); }
+        ProcFile::NetDev | ProcFile::NetRoute | ProcFile::NetArp | ProcFile::NetTcp | ProcFile::NetUdp | ProcFile::NetTcp6
+        | ProcFile::NetUdp6 | ProcFile::NetIfInet6 | ProcFile::NetIpv6Route | ProcFile::NetUnix | ProcFile::NetWireless => {
+            crate::net::procfs(p, &mut s);
+        }
+        ProcFile::PidStat(pid) | ProcFile::PidStatus(pid) | ProcFile::PidCmdline(pid) | ProcFile::PidComm(pid)
+        | ProcFile::PidMaps(pid) | ProcFile::PidEnviron(pid) => {
+            let procs = crate::proc::PROCS.lock();
+            if let Some(pr) = procs.get(&pid) {
+                let st = match pr.state { crate::proc::State::Zombie(_) => 'Z', crate::proc::State::Blocked(_) => 'S', _ => 'R' };
+                match p {
+                    ProcFile::PidStat(_) => {
+                        let _ = writeln!(s, "{} ({}) {} {} {} {} 0 {} 0 0 0 0 0 {} 0 0 0 20 0 1 0 {} {} {} 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0",
+                            pid, pr.name, st, pr.ppid, pr.pgid, pr.sid, pr.pgid, pr.cpu_ms / 10, pr.start_ms / 10,
+                            pr.mem_kb() * 1024, pr.mem_kb() / 4);
+                    }
+                    ProcFile::PidStatus(_) => {
+                        let threads = procs.values().filter(|t| t.tgid == pr.tgid).count();
+                        let _ = write!(s, "Name:\t{}\nState:\t{}\nTgid:\t{}\nPid:\t{}\nPPid:\t{}\nUid:\t{}\t{}\t{}\t{}\nGid:\t{}\t{}\t{}\t{}\nVmRSS:\t{} kB\nThreads:\t{}\nSigPnd:\t{:016x}\nSigBlk:\t{:016x}\n",
+                            pr.name, st, pr.tgid, pr.pid, pr.ppid, pr.ruid, pr.uid, pr.suid, pr.uid, pr.rgid, pr.gid, pr.gid, pr.gid,
+                            pr.mem_kb(), threads, pr.sig.pending, pr.sig.mask);
+                    }
+                    ProcFile::PidCmdline(_) => { for a in &pr.cmdline { s.push_str(a); s.push('\0'); } }
+                    ProcFile::PidComm(_) => { let _ = writeln!(s, "{}", pr.name); }
+                    ProcFile::PidMaps(_) => {
+                        if let Some(sp) = &pr.space {
+                            for v in sp.vmas.lock().iter() {
+                                let r = if v.prot & 1 != 0 { 'r' } else { '-' };
+                                let w = if v.prot & 2 != 0 { 'w' } else { '-' };
+                                let x = if v.prot & 4 != 0 { 'x' } else { '-' };
+                                let name = match v.name { "stack" => "[stack]", "heap" => "[heap]", "elf" => pr.exe.as_str(), _ => "" };
+                                let _ = writeln!(s, "{:012x}-{:012x} {}{}{}p 00000000 00:00 0          {}", v.start, v.end, r, w, x, name);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        ProcFile::Loadavg => { let _ = writeln!(s, "0.00 0.00 0.00 1/{} 0", crate::proc::count()); }
+        ProcFile::Pci => {
+            for d in crate::drivers::pci::DEVICES.lock().iter() {
+                let _ = writeln!(s, "{:02x}:{:02x}.{} {:04x}:{:04x} {:02x}{:02x}{:02x} {}", d.bus, d.dev, d.func, d.vendor, d.device,
+                    d.class, d.subclass, d.prog_if, crate::drivers::pci::class_name(d.class, d.subclass, d.prog_if));
+            }
+        }
+    }
+    s.into_bytes()
+}

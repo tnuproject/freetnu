@@ -1,0 +1,337 @@
+//! Disk formatting helpers for sysinstall: GPT partition tables and a
+//! FAT32 image builder (for the EFI System Partition).
+use crate::sys;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+pub const GUID_BIOS_BOOT: &str = "21686148-6449-6e6f-744e-656564454649";
+pub const GUID_ESP: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
+/// FreeTNU root image partition type.
+pub const GUID_FREETNU_ROOT: &str = "3e1f4b52-9a8d-4c07-b0e9-46524545544e";
+
+pub fn crc32(d: &[u8]) -> u32 {
+    let mut c: u32 = 0xFFFF_FFFF;
+    for &b in d {
+        c ^= b as u32;
+        for _ in 0..8 { c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 }; }
+    }
+    !c
+}
+
+pub fn guid_parse(s: &str) -> [u8; 16] {
+    let h: Vec<u8> = s.bytes().filter(|c| c.is_ascii_hexdigit()).collect();
+    let mut raw = [0u8; 16];
+    for i in 0..16 { raw[i] = u8::from_str_radix(core::str::from_utf8(&h[i * 2..i * 2 + 2]).unwrap_or("0"), 16).unwrap_or(0); }
+    // mixed endian: first three fields little endian
+    [raw[3], raw[2], raw[1], raw[0], raw[5], raw[4], raw[7], raw[6], raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15]]
+}
+
+pub fn guid_fmt(g: &[u8; 16]) -> String {
+    alloc::format!("{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        g[3], g[2], g[1], g[0], g[5], g[4], g[7], g[6], g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15])
+}
+
+pub fn random_guid() -> [u8; 16] {
+    let mut g = [0u8; 16];
+    let fd = sys::open("/dev/urandom", 0, 0);
+    if fd >= 0 { sys::read(fd as i32, &mut g); sys::close(fd as i32); }
+    g[7] = (g[7] & 0x0F) | 0x40; // version 4 (byte 7 = high byte of field 3)
+    g[8] = (g[8] & 0x3F) | 0x80;
+    g
+}
+
+pub struct Part { pub name: String, pub type_guid: &'static str, pub start: u64, pub sectors: u64, pub guid: [u8; 16] }
+
+pub fn pwrite(fd: i32, off: u64, data: &[u8]) -> Result<(), String> {
+    if sys::lseek(fd, off as i64, 0) < 0 { return Err(String::from("seek failed")); }
+    let mut done = 0;
+    while done < data.len() {
+        let n = sys::write(fd, &data[done..]);
+        if n <= 0 { return Err(alloc::format!("write failed at {} ({})", off + done as u64, sys::strerror(n))); }
+        done += n as usize;
+    }
+    Ok(())
+}
+
+/// Write a protective MBR + primary and backup GPT.
+pub fn write_gpt(fd: i32, ss: u64, total: u64, parts: &[Part], disk_guid: [u8; 16]) -> Result<(), String> {
+    let n_ent = 128u64;
+    let ent_sectors = (n_ent * 128 + ss - 1) / ss;
+    let last = total - 1;
+    let first_usable = 2 + ent_sectors;
+    let last_usable = last - 1 - ent_sectors;
+    // entries
+    let mut ents = vec![0u8; (ent_sectors * ss) as usize];
+    for (i, p) in parts.iter().enumerate() {
+        let e = &mut ents[i * 128..(i + 1) * 128];
+        e[0..16].copy_from_slice(&guid_parse(p.type_guid));
+        e[16..32].copy_from_slice(&p.guid);
+        e[32..40].copy_from_slice(&p.start.to_le_bytes());
+        e[40..48].copy_from_slice(&(p.start + p.sectors - 1).to_le_bytes());
+        for (k, u) in p.name.encode_utf16().take(36).enumerate() { e[56 + k * 2..58 + k * 2].copy_from_slice(&u.to_le_bytes()); }
+    }
+    let ents_crc = crc32(&ents[..(n_ent * 128) as usize]);
+    let hdr = |my: u64, alt: u64, ent_lba: u64| {
+        let mut h = vec![0u8; ss as usize];
+        h[0..8].copy_from_slice(b"EFI PART");
+        h[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+        h[12..16].copy_from_slice(&92u32.to_le_bytes());
+        h[24..32].copy_from_slice(&my.to_le_bytes());
+        h[32..40].copy_from_slice(&alt.to_le_bytes());
+        h[40..48].copy_from_slice(&first_usable.to_le_bytes());
+        h[48..56].copy_from_slice(&last_usable.to_le_bytes());
+        h[56..72].copy_from_slice(&disk_guid);
+        h[72..80].copy_from_slice(&ent_lba.to_le_bytes());
+        h[80..84].copy_from_slice(&(n_ent as u32).to_le_bytes());
+        h[84..88].copy_from_slice(&128u32.to_le_bytes());
+        h[88..92].copy_from_slice(&ents_crc.to_le_bytes());
+        let c = crc32(&h[..92]);
+        h[16..20].copy_from_slice(&c.to_le_bytes());
+        h
+    };
+    let mut mbr = vec![0u8; ss as usize];
+    let e = &mut mbr[446..462];
+    e[1] = 0; e[2] = 2; e[3] = 0; e[4] = 0xEE; e[5] = 0xFF; e[6] = 0xFF; e[7] = 0xFF;
+    e[8..12].copy_from_slice(&1u32.to_le_bytes());
+    e[12..16].copy_from_slice(&((total - 1).min(0xFFFF_FFFF) as u32).to_le_bytes());
+    mbr[510] = 0x55; mbr[511] = 0xAA;
+    // wipe the old backup GPT area first, then write everything
+    pwrite(fd, 0, &mbr)?;
+    pwrite(fd, ss, &hdr(1, last, 2))?;
+    pwrite(fd, 2 * ss, &ents)?;
+    pwrite(fd, (last - ent_sectors) * ss, &ents)?;
+    pwrite(fd, last * ss, &hdr(last, 1, last - ent_sectors))?;
+    Ok(())
+}
+
+// ------------------------------------------------------------------ FAT32
+
+pub enum FatNode { Dir(Vec<(String, FatNode)>), File(Vec<u8>) }
+
+impl FatNode {
+    pub fn dir() -> FatNode { FatNode::Dir(Vec::new()) }
+    /// Insert a file at a slash separated path, creating directories.
+    pub fn add(&mut self, path: &str, data: Vec<u8>) {
+        let comps: Vec<&str> = path.split('/').filter(|c| !c.is_empty()).collect();
+        let mut cur = self;
+        for (i, c) in comps.iter().enumerate() {
+            let last = i + 1 == comps.len();
+            let FatNode::Dir(v) = cur else { return };
+            let pos = match v.iter().position(|(n, _)| n.eq_ignore_ascii_case(c)) {
+                Some(p) => p,
+                None => { v.push((String::from(*c), if last { FatNode::File(Vec::new()) } else { FatNode::dir() })); v.len() - 1 }
+            };
+            if last { v[pos].1 = FatNode::File(data); return; }
+            cur = &mut v[pos].1;
+        }
+    }
+}
+
+struct Fat { ss: u64, spc: u64, fat: Vec<u32>, next: u32, writes: Vec<(u32, Vec<u8>)>, date: u16, time: u16 }
+
+impl Fat {
+    fn csize(&self) -> usize { (self.ss * self.spc) as usize }
+    fn alloc(&mut self, bytes: usize) -> u32 {
+        let n = ((bytes + self.csize() - 1) / self.csize()).max(1) as u32;
+        let first = self.next;
+        for i in 0..n {
+            let c = first + i;
+            self.fat[c as usize] = if i + 1 == n { 0x0FFF_FFFF } else { c + 1 };
+        }
+        self.next += n;
+        first
+    }
+}
+
+fn short_name(name: &str, idx: usize) -> [u8; 11] {
+    let mut s = [b' '; 11];
+    let up: String = name.chars().map(|c| c.to_ascii_uppercase()).collect();
+    let (base, ext) = match up.rfind('.') { Some(p) if p > 0 => (&up[..p], &up[p + 1..]), _ => (&up[..], "") };
+    let clean = |x: &str| -> Vec<u8> { x.bytes().filter(|b| b.is_ascii_alphanumeric() || b"_-~".contains(b)).collect() };
+    let b = clean(base); let e = clean(ext);
+    let fits = b.len() <= 8 && e.len() <= 3 && b.len() == base.len() && e.len() == ext.len();
+    if fits {
+        s[..b.len()].copy_from_slice(&b);
+    } else {
+        let tail = alloc::format!("~{}", idx + 1);
+        let keep = (8 - tail.len()).min(b.len());
+        s[..keep].copy_from_slice(&b[..keep]);
+        s[keep..keep + tail.len()].copy_from_slice(tail.as_bytes());
+    }
+    let ek = e.len().min(3);
+    s[8..8 + ek].copy_from_slice(&e[..ek]);
+    s
+}
+
+fn lfn_sum(s: &[u8; 11]) -> u8 { let mut c: u8 = 0; for &b in s { c = (c >> 1 | c << 7).wrapping_add(b); } c }
+
+fn dirent(out: &mut Vec<u8>, sn: &[u8; 11], attr: u8, cl: u32, size: u32, date: u16, time: u16) {
+    let mut e = [0u8; 32];
+    e[..11].copy_from_slice(sn);
+    e[11] = attr;
+    e[14..16].copy_from_slice(&time.to_le_bytes()); e[16..18].copy_from_slice(&date.to_le_bytes());
+    e[18..20].copy_from_slice(&date.to_le_bytes());
+    e[20..22].copy_from_slice(&((cl >> 16) as u16).to_le_bytes());
+    e[22..24].copy_from_slice(&time.to_le_bytes()); e[24..26].copy_from_slice(&date.to_le_bytes());
+    e[26..28].copy_from_slice(&(cl as u16).to_le_bytes());
+    e[28..32].copy_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&e);
+}
+
+fn lfn(out: &mut Vec<u8>, name: &str, sn: &[u8; 11]) {
+    let u: Vec<u16> = name.encode_utf16().collect();
+    let n = (u.len() + 12) / 13;
+    let sum = lfn_sum(sn);
+    for k in (0..n).rev() {
+        let mut e = [0xFFu8; 32];
+        e[0] = (k + 1) as u8 | if k + 1 == n { 0x40 } else { 0 };
+        e[11] = 0x0F; e[12] = 0; e[13] = sum; e[26] = 0; e[27] = 0;
+        let offs = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+        for (j, &o) in offs.iter().enumerate() {
+            let i = k * 13 + j;
+            let v: u16 = if i < u.len() { u[i] } else if i == u.len() { 0 } else { 0xFFFF };
+            e[o..o + 2].copy_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&e);
+    }
+}
+
+/// Lay out a directory: returns its first cluster.
+fn layout(f: &mut Fat, items: &mut Vec<(String, FatNode)>, me: u32, parent: u32) -> u32 {
+    // size of the directory: '.', '..', and per entry LFN + short
+    let mut bytes = if me == 2 { 0 } else { 64 };
+    for (n, _) in items.iter() { bytes += 32 * (1 + (n.encode_utf16().count() + 12) / 13); }
+    let dir_cl = if me == 0 { f.alloc(bytes + 32) } else { me };
+    let mut out = Vec::new();
+    if dir_cl != 2 {
+        let mut dot = [b' '; 11]; dot[0] = b'.';
+        dirent(&mut out, &dot, 0x10, dir_cl, 0, f.date, f.time);
+        let mut dd = [b' '; 11]; dd[0] = b'.'; dd[1] = b'.';
+        dirent(&mut out, &dd, 0x10, if parent == 2 { 0 } else { parent }, 0, f.date, f.time);
+    }
+    let mut used: Vec<[u8; 11]> = Vec::new();
+    for (i, (name, node)) in items.iter_mut().enumerate() {
+        let mut sn = short_name(name, i);
+        let mut k = i;
+        while used.contains(&sn) { k += 1; sn = short_name(&alloc::format!("{}x", name), k); }
+        used.push(sn);
+        lfn(&mut out, name, &sn);
+        match node {
+            FatNode::Dir(v) => {
+                let c = layout(f, v, 0, dir_cl);
+                dirent(&mut out, &sn, 0x10, c, 0, f.date, f.time);
+            }
+            FatNode::File(d) => {
+                let len = d.len();
+                let c = if len == 0 { 0 } else { f.alloc(len) };
+                if c != 0 { f.writes.push((c, core::mem::take(d))); }
+                dirent(&mut out, &sn, 0x20, c, len as u32, f.date, f.time);
+            }
+        }
+    }
+    let cs = f.csize();
+    let mut have = 1usize; let mut tail = dir_cl;
+    while f.fat[tail as usize] != 0x0FFF_FFFF { tail = f.fat[tail as usize]; have += 1; }
+    let want = (out.len() + 32 + cs - 1) / cs; // room for an end marker
+    if want > have { let extra = f.alloc((want - have) * cs); f.fat[tail as usize] = extra; have = want; }
+    out.resize(have * cs, 0);
+    f.writes.push((dir_cl, out));
+    dir_cl
+}
+
+/// Format the partition at byte offset `part_off` (sectors of `ss`) as FAT32 and write the tree.
+pub fn write_fat32(fd: i32, part_off: u64, part_lba: u64, sectors: u64, ss: u64, label: &str, mut root: FatNode, now: u64) -> Result<(), String> {
+    let spc = (4096 / ss).max(1);
+    let reserved: u64 = 32;
+    let mut fatsz: u64 = 1;
+    let mut clusters = 0;
+    for _ in 0..8 {
+        clusters = (sectors - reserved - 2 * fatsz) / spc;
+        fatsz = ((clusters + 2) * 4 + ss - 1) / ss;
+    }
+    if clusters < 65525 { return Err(String::from("ESP too small for FAT32")); }
+    // DOS date/time
+    let days = now / 86400;
+    let (y, m, d) = civil(days as i64);
+    let date = (((y - 1980).max(0) as u16) << 9) | ((m as u16) << 5) | d as u16;
+    let secs = now % 86400;
+    let time = (((secs / 3600) as u16) << 11) | ((((secs / 60) % 60) as u16) << 5) | ((secs % 60) / 2) as u16;
+    let mut f = Fat { ss, spc, fat: vec![0u32; (clusters + 2) as usize], next: 3, writes: Vec::new(), date, time };
+    f.fat[0] = 0x0FFF_FFF8; f.fat[1] = 0x0FFF_FFFF; f.fat[2] = 0x0FFF_FFFF;
+    let FatNode::Dir(ref mut items) = root else { return Err(String::from("root must be a directory")) };
+    layout(&mut f, items, 2, 2);
+    if f.next as u64 >= clusters + 2 { return Err(String::from("files do not fit in the ESP")); }
+    let data_start = reserved + 2 * fatsz;
+    // boot sector
+    let mut bs = vec![0u8; ss as usize];
+    bs[0] = 0xEB; bs[1] = 0x58; bs[2] = 0x90;
+    bs[3..11].copy_from_slice(b"FREETNU ");
+    bs[11..13].copy_from_slice(&(ss as u16).to_le_bytes());
+    bs[13] = spc as u8;
+    bs[14..16].copy_from_slice(&(reserved as u16).to_le_bytes());
+    bs[16] = 2;
+    bs[21] = 0xF8;
+    bs[24..26].copy_from_slice(&63u16.to_le_bytes());
+    bs[26..28].copy_from_slice(&255u16.to_le_bytes());
+    bs[28..32].copy_from_slice(&(part_lba as u32).to_le_bytes());
+    bs[32..36].copy_from_slice(&(sectors as u32).to_le_bytes());
+    bs[36..40].copy_from_slice(&(fatsz as u32).to_le_bytes());
+    bs[44..48].copy_from_slice(&2u32.to_le_bytes());
+    bs[48..50].copy_from_slice(&1u16.to_le_bytes());
+    bs[50..52].copy_from_slice(&6u16.to_le_bytes());
+    bs[64] = 0x80; bs[66] = 0x29;
+    bs[67..71].copy_from_slice(&(now as u32 ^ 0x5EED_F00D).to_le_bytes());
+    let mut lab = [b' '; 11];
+    for (i, b) in label.bytes().take(11).enumerate() { lab[i] = b.to_ascii_uppercase(); }
+    bs[71..82].copy_from_slice(&lab);
+    bs[82..90].copy_from_slice(b"FAT32   ");
+    bs[510] = 0x55; bs[511] = 0xAA;
+    let mut fsi = vec![0u8; ss as usize];
+    fsi[0..4].copy_from_slice(&0x4161_5252u32.to_le_bytes());
+    fsi[484..488].copy_from_slice(&0x6141_7272u32.to_le_bytes());
+    fsi[488..492].copy_from_slice(&((clusters + 2 - f.next as u64) as u32).to_le_bytes());
+    fsi[492..496].copy_from_slice(&f.next.to_le_bytes());
+    fsi[508..512].copy_from_slice(&0xAA55_0000u32.to_le_bytes());
+    let mut res = vec![0u8; (reserved * ss) as usize];
+    res[..ss as usize].copy_from_slice(&bs);
+    res[ss as usize..2 * ss as usize].copy_from_slice(&fsi);
+    res[(6 * ss) as usize..(7 * ss) as usize].copy_from_slice(&bs);
+    res[(7 * ss) as usize..(8 * ss) as usize].copy_from_slice(&fsi);
+    pwrite(fd, part_off, &res)?;
+    let mut fatb = vec![0u8; (fatsz * ss) as usize];
+    for (i, v) in f.fat.iter().enumerate() { fatb[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes()); }
+    pwrite(fd, part_off + reserved * ss, &fatb)?;
+    pwrite(fd, part_off + (reserved + fatsz) * ss, &fatb)?;
+    let cs = f.csize() as u64;
+    for (c, data) in f.writes.iter() {
+        let mut cl = *c;
+        let mut off = 0usize;
+        while off < data.len() {
+            let start = cl;
+            let mut run = 1u32;
+            while off + ((run as u64 * cs) as usize) < data.len() && f.fat[(start + run - 1) as usize] == start + run { run += 1; }
+            let len = ((run as u64 * cs) as usize).min(data.len() - off);
+            let mut chunk = data[off..off + len].to_vec();
+            if chunk.len() % ss as usize != 0 { chunk.resize((chunk.len() + ss as usize - 1) / ss as usize * ss as usize, 0); }
+            pwrite(fd, part_off + (data_start + (start as u64 - 2) * spc) * ss, &chunk)?;
+            off += len;
+            cl = f.fat[(start + run - 1) as usize];
+            if cl >= 0x0FFF_FFF8 { break; }
+        }
+    }
+    Ok(())
+}
+
+fn civil(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}

@@ -1,0 +1,4 @@
+[Service]
+Description=Network configuration (DHCP, SLAAC, wireless)
+Type=simple
+Exec=/bin/tsh /etc/bootd/scripts/network.sh

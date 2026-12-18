@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Stage the FreeTNU live root filesystem and pack it as the initramfs.
+
+* installs userland binaries (+ hard links for multi-call binaries)
+* generates /etc/shadow (live root password: "freetnu", liveuser: none)
+* builds the sample tpkg repository and the sample OTA bundle
+* writes build/initrd.tar with correct ownership and permissions
+"""
+import gzip, hashlib, io, os, shutil, subprocess, sys, tarfile, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIN = os.path.join(ROOT, "userland/target/x86_64-unknown-none/release")
+STAGE = os.path.join(ROOT, "build/rootfs")
+OUT = os.path.join(ROOT, "build/initrd.tar")
+UNIVERSE = os.path.join(ROOT, "universev2")
+UNIVERSE_OUT = os.path.join(UNIVERSE, "out")
+# preinstalled from universev2 (curl gives tpkg its HTTPS transport)
+BASE_PKGS = ["curl", "ca-certificates-bundle", "ncurses-terminfo-base"]
+# offline repository on the live medium (works without network)
+OFFLINE_PKGS = ["hello", "cowsay", "fortune", "fortune-data", "tuxjail", "nano", "ncurses-libs"]
+
+COREUTILS = ["arch", "base64", "basename", "cal", "cat", "chmod", "chown", "clear", "cmp", "cp", "cut", "date", "df", "diff",
+    "dirname", "dmesg", "du", "echo", "env", "expr", "false", "fetch", "file", "find", "free", "grep", "groups", "head", "hexdump",
+    "hostname", "id", "kill", "killall", "less", "ln", "loadkeys", "logname", "ls", "lsblk", "lspci", "mkdir", "mktemp", "more",
+    "mount", "mv", "nl", "nproc", "printenv", "printf", "ps", "pwd", "readlink", "realpath", "reset", "rev", "rm", "rmdir", "seq",
+    "sha256sum", "sleep", "sort", "stat", "stty", "sync", "tail", "tar", "tee", "test", "[", "top", "touch", "tr", "true", "tty",
+    "umount", "uname", "uniq", "uptime", "users", "watch", "wc", "which", "who", "whoami", "xargs", "xxd", "yes"]
+
+def install(src, dst, mode=0o755):
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copyfile(os.path.join(BIN, src), dst)
+    os.chmod(dst, mode)
+
+def hardlink(src, dst):
+    if os.path.lexists(dst): os.remove(dst)
+    os.link(src, dst)
+
+def stanza(fields):
+    return "".join(f"{k}: {v}\n" for k, v in fields.items() if v is not None)
+
+def tar_bytes(entries):
+    """entries: list of (path, data|None for dir, mode)"""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as t:
+        for path, data, mode in entries:
+            ti = tarfile.TarInfo(path)
+            ti.mtime = int(time.time()); ti.mode = mode; ti.uid = ti.gid = 0; ti.uname = ti.gname = "root"
+            if data is None:
+                ti.type = tarfile.DIRTYPE; t.addfile(ti)
+            else:
+                ti.size = len(data); t.addfile(ti, io.BytesIO(data))
+    return buf.getvalue()
+
+def parse_index(text):
+    out = {}
+    for block in text.split("\n\n"):
+        m = dict(l.split(": ", 1) for l in block.splitlines() if ": " in l)
+        if "Package" in m: out[m["Package"]] = m
+    return out
+
+def universe_index():
+    p = os.path.join(UNIVERSE_OUT, "Packages")
+    return parse_index(open(p).read()) if os.path.exists(p) else {}
+
+def closure(names, idx):
+    seen, todo = [], list(names)
+    while todo:
+        n = todo.pop(0)
+        if n in seen or n not in idx: continue
+        seen.append(n)
+        todo += [d.strip().split()[0] for d in idx[n].get("Depends", "").split(",") if d.strip()]
+    return seen
+
+def preinstall(names, idx):
+    """Unpack universev2 packages into the live root and register them with tpkg."""
+    for n in closure(names, idx):
+        m = idx[n]
+        data = open(os.path.join(UNIVERSE_OUT, m["Filename"]), "rb").read()
+        if data[:2] == b"\x1f\x8b": data = gzip.decompress(data)
+        files, manifest = [], b""
+        with tarfile.open(fileobj=io.BytesIO(data)) as t:
+            for ti in t.getmembers():
+                if ti.name == "TPKG/manifest": manifest = t.extractfile(ti).read(); continue
+                if not ti.name.startswith("files/"): continue
+                rel = ti.name[6:].rstrip("/")
+                if not rel: continue
+                dest = os.path.join(STAGE, rel)
+                if ti.isdir(): os.makedirs(dest, exist_ok=True); continue
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                if os.path.lexists(dest) and not os.path.isdir(dest): os.remove(dest)
+                if ti.issym(): os.symlink(ti.linkname, dest)
+                elif ti.isfile():
+                    open(dest, "wb").write(t.extractfile(ti).read()); os.chmod(dest, ti.mode & 0o7777)
+                files.append("/" + rel)
+        db = os.path.join(STAGE, "var/tpkg/installed", n)
+        os.makedirs(db, exist_ok=True)
+        open(os.path.join(db, "manifest"), "wb").write(manifest)
+        open(os.path.join(db, "files"), "w").write("\n".join(files) + "\n")
+        open(os.path.join(db, "origin"), "w").write("universe")
+        print(f"  preinstalled {n} {m['Version']}")
+
+def build_repo():
+    """Offline repository on the live medium (file:///var/tpkg/repo)."""
+    repo = os.path.join(STAGE, "var/tpkg/repo")
+    os.makedirs(repo, exist_ok=True)
+    idx = universe_index()
+    if not idx:
+        print("  warning: universev2/out not built (run universev2/tools/build.py): offline repository is empty")
+        return idx
+    entries = []
+    for n in closure(OFFLINE_PKGS, idx):
+        m = dict(idx[n])
+        src = os.path.join(UNIVERSE_OUT, m["Filename"])
+        os.makedirs(os.path.join(repo, os.path.dirname(m["Filename"])), exist_ok=True)
+        shutil.copyfile(src, os.path.join(repo, m["Filename"]))
+        entries.append("".join(f"{k}: {v}\n" for k, v in m.items()))
+    open(os.path.join(repo, "Packages"), "w").write("\n".join(entries))
+    os.makedirs(os.path.join(STAGE, "var/tpkg/lists"), exist_ok=True)
+    open(os.path.join(STAGE, "var/tpkg/lists/local.Packages"), "w").write("\n".join(entries))
+    # the full universe index too, so `tpkg search` works before the first `tpkg update`
+    shutil.copyfile(os.path.join(UNIVERSE_OUT, "Packages"), os.path.join(STAGE, "var/tpkg/lists/universe.Packages"))
+    return idx
+
+def build_update():
+    incoming = os.path.join(STAGE, "var/tnu-update/incoming")
+    os.makedirs(incoming, exist_ok=True)
+    osr = open(os.path.join(STAGE, "etc/os-release")).read()
+    osr = osr.replace('VERSION="0.1.0 (Genesis)"', 'VERSION="0.1.1 (Genesis)"').replace("VERSION_ID=0.1.0", "VERSION_ID=0.1.1") \
+             .replace('PRETTY_NAME="FreeTNU 0.1.0 Genesis"', 'PRETTY_NAME="FreeTNU 0.1.1 Genesis"')
+    notes = "Example OTA bundle: bumps os-release to 0.1.1 and ships release notes."
+    data = tar_bytes([
+        ("UPDATE/", None, 0o755),
+        ("UPDATE/manifest", f"Version: 0.1.1\nCodename: Genesis\nReleased: {time.strftime('%Y-%m-%d')}\nNotes: {notes}\n".encode(), 0o644),
+        ("UPDATE/post-update", b"#!/bin/tsh\necho '      post-update: refreshed /etc/issue'\n", 0o755),
+        ("system/etc/os-release", osr.encode(), 0o644),
+        ("system/usr/share/doc/freetnu/CHANGELOG-0.1.1", b"FreeTNU 0.1.1\n- demonstration OTA update applied with tnu-update\n", 0o644),
+    ])
+    p = os.path.join(incoming, "freetnu-0.1.1.tnuup")
+    open(p, "wb").write(data)
+    open(p + ".sha256", "w").write(hashlib.sha256(data).hexdigest() + "  freetnu-0.1.1.tnuup\n")
+
+def install_limine():
+    """Boot loader files sysinstall copies to the target disk. The `limine`
+    host tool (for BIOS installs) is built as a static Linux binary and runs
+    through FreeTNU's Linux ABI."""
+    lim = os.path.join(ROOT, "third_party/limine")
+    dst = f"{STAGE}/usr/share/limine"
+    os.makedirs(dst, exist_ok=True)
+    for f in ["BOOTX64.EFI", "BOOTIA32.EFI", "limine-bios.sys"]:
+        if os.path.exists(os.path.join(lim, f)):
+            shutil.copy(os.path.join(lim, f), os.path.join(dst, f))
+    tool = os.path.join(lim, "limine-linux")
+    if not os.path.exists(tool) and shutil.which("zig"):
+        subprocess.run(["zig", "cc", "-target", "x86_64-linux-musl", "-static", "-O2", "-s", "-std=c99", "-D_GNU_SOURCE",
+                        os.path.join(lim, "limine.c"), "-o", tool], check=False)
+    if os.path.exists(tool):
+        shutil.copy(tool, os.path.join(dst, "limine"))
+        os.chmod(os.path.join(dst, "limine"), 0o755)
+    else:
+        print("warning: limine-linux not built (zig missing): installed disks will boot on UEFI only")
+
+def shadow_hash(pw):
+    salt = os.urandom(8).hex()
+    return f"$tnu${salt}${hashlib.sha256((salt + pw).encode()).hexdigest()}"
+
+def main():
+    if os.path.exists(STAGE): shutil.rmtree(STAGE)
+    shutil.copytree(os.path.join(ROOT, "rootfs"), STAGE, symlinks=True)
+    install("bootd", f"{STAGE}/sbin/bootd")
+    install("bootctl", f"{STAGE}/usr/bin/bootctl")
+    for n in ["poweroff", "reboot", "halt", "shutdown"]: os.symlink("/usr/bin/bootctl", f"{STAGE}/sbin/{n}")
+    install("login", f"{STAGE}/sbin/login")
+    install("tsh", f"{STAGE}/bin/tsh")
+    for n in ["sh", "bash"]: os.symlink("tsh", f"{STAGE}/bin/{n}")
+    install("coreutils", f"{STAGE}/bin/coreutils")
+    for n in COREUTILS: hardlink(f"{STAGE}/bin/coreutils", f"{STAGE}/bin/{n}")
+    install("tnu-auth", f"{STAGE}/usr/bin/tnu-auth", 0o4755)
+    for n in ["su", "sudo", "passwd"]: hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/bin/{n}")
+    for n in ["useradd", "userdel", "adduser"]: hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/sbin/{n}") if os.makedirs(f"{STAGE}/usr/sbin", exist_ok=True) is None else None
+    install("netutils", f"{STAGE}/sbin/netutils")
+    for n in ["ifconfig", "route", "dhclient", "wlanctl", "arp"]: hardlink(f"{STAGE}/sbin/netutils", f"{STAGE}/sbin/{n}")
+    for n in ["ping", "ping6", "netstat", "host", "nslookup", "nc", "httpget"]: hardlink(f"{STAGE}/sbin/netutils", f"{STAGE}/bin/{n}")
+    install("tpkg", f"{STAGE}/usr/bin/tpkg")
+    install("tnusnap", f"{STAGE}/usr/sbin/tnusnap")
+    install("tnu-update", f"{STAGE}/usr/sbin/tnu-update")
+    install("sysinstall", f"{STAGE}/usr/sbin/sysinstall")
+    install_limine()
+    for doc in ["README.md", "ROADMAP.md"]:
+        if os.path.exists(os.path.join(ROOT, doc)): shutil.copyfile(os.path.join(ROOT, doc), f"{STAGE}/usr/share/doc/freetnu/{doc}")
+    with open(f"{STAGE}/etc/shadow", "w") as f:
+        f.write(f"root:{shadow_hash('freetnu')}:0:0:99999:7:::\nliveuser::0:0:99999:7:::\nnobody:!:0:0:99999:7:::\n")
+    idx = build_repo()
+    if idx: preinstall(BASE_PKGS, idx)
+    os.makedirs(f"{STAGE}/etc/tpkg/keys", exist_ok=True)
+    pub = os.path.join(UNIVERSE, "keys/universev2.pub")
+    if os.path.exists(pub): shutil.copyfile(pub, f"{STAGE}/etc/tpkg/keys/universev2.pub")
+    build_update()
+
+    special = {"etc/shadow": 0o600, "root": 0o700, "tmp": 0o1777, "usr/bin/tnu-auth": 0o4755, "usr/sbin/tuxjail": 0o4755}
+    def filt(ti):
+        rel = ti.name[2:] if ti.name.startswith("./") else ti.name
+        ti.uid = ti.gid = 0; ti.uname = ti.gname = "root"
+        if rel == "home/liveuser" or rel.startswith("home/liveuser/"):
+            ti.uid = ti.gid = 1000; ti.uname = ti.gname = "liveuser"
+        if rel in special: ti.mode = special[rel]
+        ti.mtime = int(time.time())
+        return ti
+    with tarfile.open(OUT, "w", format=tarfile.USTAR_FORMAT) as t:
+        t.add(STAGE, arcname=".", filter=filt)
+    print(f"initrd: {OUT} ({os.path.getsize(OUT) // 1024} KiB)")
+
+if __name__ == "__main__":
+    main()

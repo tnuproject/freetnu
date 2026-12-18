@@ -1,0 +1,27 @@
+[package]
+name = "freetnu-kernel"
+version = "0.1.0"
+edition = "2021"
+description = "FreeTNU kernel"
+publish = false
+
+[[bin]]
+name = "freetnu"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+spin = "0.9"
+linked_list_allocator = "0.10"
+noto-sans-mono-bitmap = { version = "0.3", default-features = false, features = ["regular", "bold", "size_16", "unicode-basic-latin", "unicode-latin-1-supplement", "unicode-specials"] }
+
+[profile.dev]
+panic = "abort"
+opt-level = 1
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+debug = false
+codegen-units = 4

@@ -1,0 +1,40 @@
+//! libtnu — FreeTNU's native userspace runtime (syscalls, allocator, I/O,
+//! process, filesystem and terminal helpers). Every FreeTNU program links it.
+#![no_std]
+
+extern crate alloc;
+
+pub mod sys;
+pub mod io;
+pub mod fs;
+pub mod process;
+pub mod env;
+pub mod term;
+pub mod time;
+pub mod users;
+pub mod sha256;
+pub mod tar;
+pub mod util;
+pub mod snap;
+pub mod tui;
+pub mod net;
+pub mod inflate;
+pub mod sign;
+pub mod diskfmt;
+mod rt;
+
+pub use alloc::{borrow::ToOwned, boxed::Box, collections, format, string::{String, ToString}, vec, vec::Vec};
+
+pub mod prelude {
+    pub use crate::{print, println, eprint, eprintln};
+    pub use alloc::{borrow::ToOwned, boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
+}
+
+/// Declare the program entry point: `tnu::entry!(main);` with `fn main() -> i32`.
+#[macro_export]
+macro_rules! entry {
+    ($main:path) => {
+        #[no_mangle]
+        pub extern "C" fn tnu_main() -> i32 { $main() }
+    };
+}

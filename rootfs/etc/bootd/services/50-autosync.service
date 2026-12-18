@@ -1,0 +1,5 @@
+[Service]
+Description=Save the root filesystem to disk periodically
+Type=simple
+Exec=/bin/tsh /etc/bootd/scripts/autosync.sh
+Restart=always

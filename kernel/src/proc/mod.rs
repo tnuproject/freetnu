@@ -1,0 +1,547 @@
+//! Processes, threads, signals and the round-robin preemptive scheduler.
+//!
+//! Every task owns a kernel stack; its saved context is the `TrapFrame` that
+//! was pushed when it last entered the kernel. Switching tasks is returning a
+//! different frame pointer from the trap dispatcher. Blocking syscalls rewind
+//! RIP to the `syscall` instruction and are simply re-executed when the block
+//! condition can be satisfied (restartable syscalls, no kernel continuations).
+//!
+//! Threads (clone with CLONE_VM|CLONE_THREAD) are tasks sharing an address
+//! space, a file table and a thread group id (tgid). getpid() returns the
+//! tgid, gettid() the task id, like Linux.
+pub mod elf;
+pub mod signal;
+
+use crate::arch::idt::TrapFrame;
+use crate::arch::{gdt, pit, syscall_entry};
+use crate::fs::file::{FileRef, PipeRef};
+use crate::mm::paging::{self, AddressSpace};
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
+use spin::Mutex;
+
+pub const KSTACK_SIZE: usize = 64 * 1024;
+pub const MAX_FDS: usize = 1024;
+pub const USER_STACK_TOP: u64 = 0x0000_7fff_ffff_0000;
+pub const USER_STACK_SIZE: u64 = 8 * 1024 * 1024;
+const TIMESLICE: u64 = 10; // ms
+
+pub enum Block {
+    Tty,
+    PipeRead(PipeRef),
+    PipeWrite(PipeRef),
+    Child(i64),
+    Until(u64), // uptime ms
+    /// poll/select/epoll/sockets: wake when any file is ready or at deadline (0 = none)
+    Files(Vec<(FileRef, u16)>, u64),
+    Futex(u64, u64, u64), // (address-space pml4, user address, deadline ms or 0)
+    Vfork(u32),
+    Forever,
+}
+
+pub enum State { Ready, Running, Blocked(Block), Zombie(i32) }
+
+pub struct Files { pub fds: Vec<Option<FileRef>>, pub cloexec: Vec<bool> }
+pub type FilesRef = Arc<Mutex<Files>>;
+
+impl Files {
+    pub fn new() -> FilesRef { Arc::new(Mutex::new(Files { fds: Vec::new(), cloexec: Vec::new() })) }
+    pub fn duplicate(&self) -> FilesRef { Arc::new(Mutex::new(Files { fds: self.fds.clone(), cloexec: self.cloexec.clone() })) }
+}
+
+#[repr(C, align(16))]
+#[derive(Clone)]
+pub struct Fpu(pub [u8; 512]);
+
+pub struct Process {
+    pub pid: u32,
+    pub tgid: u32,
+    pub ppid: u32,
+    pub pgid: u32,
+    pub sid: u32,
+    pub uid: u32,
+    pub ruid: u32,
+    pub suid: u32,
+    pub gid: u32,
+    pub rgid: u32,
+    pub groups: Vec<u32>,
+    pub name: String,
+    pub exe: String,
+    pub cmdline: Vec<String>,
+    pub state: State,
+    pub kstack: Box<[u8]>,
+    pub frame: u64,
+    pub space: Option<Arc<AddressSpace>>,
+    pub files: FilesRef,
+    pub cwd: String,
+    pub root: String,
+    pub umask: u32,
+    pub brk_start: u64,
+    pub brk: u64,
+    pub start_ms: u64,
+    pub cpu_ms: u64,
+    pub deadline: u64,
+    pub fpu: Box<Fpu>,
+    pub fs_base: u64,
+    pub sig: signal::SigState,
+    pub clear_tid: u64,
+    pub futex_woken: bool,
+    pub interrupted: bool,
+    pub autoreap: bool,
+    pub exit_signal: u32,
+    pub alarm_ms: u64,
+    pub vfork_parent: u32,
+}
+
+impl Process {
+    pub fn kstack_top(&self) -> u64 { (self.kstack.as_ptr() as u64 + self.kstack.len() as u64) & !0xF }
+    pub fn mem_kb(&self) -> u64 { self.space.as_ref().map(|s| s.rss() * 4).unwrap_or(0) }
+    pub fn is_leader(&self) -> bool { self.pid == self.tgid }
+}
+
+pub static PROCS: Mutex<BTreeMap<u32, Process>> = Mutex::new(BTreeMap::new());
+static CURRENT: AtomicU32 = AtomicU32::new(0);
+static NEXT_PID: AtomicU32 = AtomicU32::new(1);
+static SLICE_START: AtomicU32 = AtomicU32::new(0);
+static FPU_INIT: Mutex<Option<Fpu>> = Mutex::new(None);
+/// Root directory (chroot) of the running task, used by path resolution.
+pub static CUR_ROOT: Mutex<String> = Mutex::new(String::new());
+
+pub fn current_pid() -> u32 { CURRENT.load(Ordering::Relaxed) }
+pub fn count() -> usize { PROCS.lock().values().filter(|p| p.pid != 0 && p.is_leader()).count() }
+
+/// Run `f` with the current process.
+pub fn with_current<R>(f: impl FnOnce(&mut Process) -> R) -> R {
+    let mut p = PROCS.lock();
+    let cur = p.get_mut(&current_pid()).expect("no current process");
+    f(cur)
+}
+
+pub fn current_space() -> Option<Arc<AddressSpace>> { with_current(|p| p.space.clone()) }
+
+fn new_kstack() -> Box<[u8]> { vec![0u8; KSTACK_SIZE].into_boxed_slice() }
+
+fn push_frame(kstack: &mut [u8], tf: &TrapFrame) -> u64 {
+    let top = (kstack.as_ptr() as u64 + kstack.len() as u64) & !0xF;
+    let at = top - core::mem::size_of::<TrapFrame>() as u64;
+    unsafe { *(at as *mut TrapFrame) = *tf; }
+    at
+}
+
+extern "C" fn idle_loop() -> ! {
+    loop { crate::arch::cpu::sti(); crate::arch::cpu::hlt(); }
+}
+
+// ------------------------------------------------------------ FPU / SSE
+
+#[inline] fn fxsave(f: &mut Fpu) { unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) f.0.as_mut_ptr(), options(nostack)); } }
+#[inline] fn fxrstor(f: &Fpu) { unsafe { core::arch::asm!("fxrstor64 [{}]", in(reg) f.0.as_ptr(), options(nostack)); } }
+pub fn fxsave_current(f: &mut Fpu) { fxsave(f); }
+pub fn fxrstor_from(f: &Fpu) { fxrstor(f); }
+
+/// Enable SSE for user mode (the kernel itself is soft-float and never
+/// touches vector registers) and capture a clean initial FPU image.
+pub fn fpu_init() {
+    unsafe {
+        let mut cr0 = crate::arch::cpu::read_cr0();
+        cr0 &= !(1 << 2); // EM
+        cr0 |= 1 << 1;    // MP
+        cr0 &= !(1 << 3); // TS
+        crate::arch::cpu::write_cr0(cr0);
+        crate::arch::cpu::write_cr4(crate::arch::cpu::read_cr4() | (1 << 9) | (1 << 10)); // OSFXSR, OSXMMEXCPT
+        core::arch::asm!("fninit", options(nostack));
+        let mxcsr: u32 = 0x1F80;
+        core::arch::asm!("ldmxcsr [{}]", in(reg) &mxcsr, options(nostack));
+    }
+    let mut f = Fpu([0; 512]);
+    fxsave(&mut f);
+    *FPU_INIT.lock() = Some(f);
+}
+
+pub fn fresh_fpu() -> Box<Fpu> { Box::new(FPU_INIT.lock().clone().unwrap_or(Fpu([0; 512]))) }
+
+// ------------------------------------------------------------ creation
+
+fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
+    Process {
+        pid, tgid: pid, ppid: 0, pgid: pid, sid: pid, uid: 0, ruid: 0, suid: 0, gid: 0, rgid: 0, groups: Vec::new(),
+        name: String::from(name), exe: String::new(), cmdline: Vec::new(),
+        state: State::Ready, kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), root: String::from("/"),
+        umask: 0o022, brk_start: 0, brk: 0, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
+        fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: false, interrupted: false,
+        autoreap: false, exit_signal: 17, alarm_ms: 0, vfork_parent: 0,
+    }
+}
+
+/// Create PID 0 (idle, ring 0) and make it current.
+pub fn init() {
+    fpu_init();
+    let mut kstack = new_kstack();
+    let mut tf = TrapFrame {
+        rip: idle_loop as *const () as u64, cs: gdt::KERNEL_CS as u64, ss: gdt::KERNEL_DS as u64,
+        rflags: 0x202, rsp: 0, ..Default::default()
+    };
+    tf.rsp = (kstack.as_ptr() as u64 + KSTACK_SIZE as u64 - 0x1000) & !0xF;
+    let frame = push_frame(&mut kstack, &tf);
+    let mut idle = blank(0, "idle", kstack, frame);
+    idle.state = State::Running;
+    idle.pgid = 0; idle.sid = 0;
+    PROCS.lock().insert(0, idle);
+    CURRENT.store(0, Ordering::Relaxed);
+    *CUR_ROOT.lock() = String::from("/");
+}
+
+/// Spawn the first user process (PID 1) from a path in the VFS.
+pub fn spawn_init(path: &str, args: &[&str]) -> Result<u32, i64> {
+    let data = crate::fs::vfs::read_file(path).ok_or(-2i64)?;
+    let space = AddressSpace::new().ok_or(-12i64)?;
+    let argv: Vec<String> = args.iter().map(|s| String::from(*s)).collect();
+    let envp = vec![String::from("PATH=/bin:/sbin:/usr/bin:/usr/sbin"), String::from("HOME=/root"), String::from("TERM=linux")];
+    let cr = elf::Creds { uid: 0, euid: 0, gid: 0, egid: 0, secure: false };
+    let img = elf::load(&space, &data, &argv, &envp, path, &cr, &|p| crate::fs::vfs::read_file(p).ok_or(-2))?;
+    let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
+    let mut kstack = new_kstack();
+    let tf = TrapFrame {
+        rip: img.entry, cs: gdt::USER_CS as u64, ss: gdt::USER_DS as u64, rflags: 0x202, rsp: img.rsp,
+        rdi: img.rsp, ..Default::default()
+    };
+    let frame = push_frame(&mut kstack, &tf);
+    let con = crate::fs::file::console();
+    let mut p = blank(pid, path.rsplit('/').next().unwrap_or(path), kstack, frame);
+    p.space = Some(Arc::new(space));
+    p.files = Arc::new(Mutex::new(Files { fds: vec![Some(con.clone()), Some(con.clone()), Some(con)], cloexec: vec![false; 3] }));
+    p.brk_start = img.brk; p.brk = img.brk;
+    p.exe = String::from(path);
+    p.cmdline = argv;
+    PROCS.lock().insert(pid, p);
+    Ok(pid)
+}
+
+pub const CLONE_VM: u64 = 0x100;
+pub const CLONE_FS: u64 = 0x200;
+pub const CLONE_FILES: u64 = 0x400;
+pub const CLONE_SIGHAND: u64 = 0x800;
+pub const CLONE_VFORK: u64 = 0x4000;
+pub const CLONE_PARENT: u64 = 0x8000;
+pub const CLONE_THREAD: u64 = 0x10000;
+pub const CLONE_SETTLS: u64 = 0x80000;
+pub const CLONE_PARENT_SETTID: u64 = 0x100000;
+pub const CLONE_CHILD_CLEARTID: u64 = 0x200000;
+pub const CLONE_CHILD_SETTID: u64 = 0x1000000;
+
+/// fork()/vfork()/clone(). `tf` is the parent's syscall frame.
+pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> i64 {
+    let mut procs = PROCS.lock();
+    let parent = procs.get(&current_pid()).unwrap();
+    let share_vm = flags & CLONE_VM != 0 && flags & CLONE_VFORK == 0;
+    let space = if share_vm { parent.space.clone() } else {
+        match parent.space.as_ref().and_then(|s| s.clone_user()) { Some(s) => Some(Arc::new(s)), None => return -12 }
+    };
+    let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
+    let mut kstack = new_kstack();
+    let mut ctf = *tf;
+    ctf.rax = 0;
+    if stack != 0 { ctf.rsp = stack; }
+    let frame = push_frame(&mut kstack, &ctf);
+    let thread = flags & CLONE_THREAD != 0;
+    let mut fpu = Box::new(Fpu([0; 512]));
+    fxsave(&mut fpu); // parent is current: live registers are its state
+    let child = Process {
+        pid, tgid: if thread { parent.tgid } else { pid },
+        ppid: if thread || flags & CLONE_PARENT != 0 { parent.ppid } else { parent.tgid },
+        pgid: parent.pgid, sid: parent.sid, uid: parent.uid, ruid: parent.ruid, suid: parent.suid, gid: parent.gid, rgid: parent.rgid,
+        groups: parent.groups.clone(), name: parent.name.clone(), exe: parent.exe.clone(), cmdline: parent.cmdline.clone(),
+        state: State::Ready, kstack, frame, space,
+        files: if flags & CLONE_FILES != 0 { parent.files.clone() } else { parent.files.lock().duplicate() },
+        cwd: parent.cwd.clone(), root: parent.root.clone(), umask: parent.umask,
+        brk_start: parent.brk_start, brk: parent.brk, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
+        fpu, fs_base: if flags & CLONE_SETTLS != 0 { tls } else { parent.fs_base },
+        sig: parent.sig.inherit(), clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 },
+        futex_woken: false, interrupted: false, autoreap: thread,
+        exit_signal: if thread { 0 } else { (flags & 0xff) as u32 }, alarm_ms: 0,
+        vfork_parent: if flags & CLONE_VFORK != 0 { parent.pid } else { 0 },
+    };
+    let child_space = child.space.clone();
+    let parent_space = parent.space.clone();
+    procs.insert(pid, child);
+    drop(procs);
+    if flags & CLONE_PARENT_SETTID != 0 && ptid != 0 {
+        if let Some(s) = &parent_space { s.write(ptid, &(pid as i32).to_le_bytes()); }
+    }
+    if flags & CLONE_CHILD_SETTID != 0 && ctid != 0 {
+        if let Some(s) = &child_space { s.write(ctid, &(pid as i32).to_le_bytes()); }
+    }
+    pid as i64
+}
+
+pub fn fork(tf: &TrapFrame) -> i64 { clone(tf, 17, 0, 0, 0, 0) }
+
+/// Mark a task dead. Resources still in use (address space, kernel stack)
+/// are released when it is reaped. `status` is a Linux wait status.
+pub fn exit_locked(procs: &mut BTreeMap<u32, Process>, pid: u32, status: i32) {
+    let Some(p) = procs.get_mut(&pid) else { return };
+    if matches!(p.state, State::Zombie(_)) { return; }
+    p.state = State::Zombie(status);
+    p.files = Files::new();
+    let (tgid, ppid, leader, clear_tid, space, exit_signal, vfork_parent) =
+        (p.tgid, p.ppid, p.pid == p.tgid, p.clear_tid, p.space.clone(), p.exit_signal, p.vfork_parent);
+    p.clear_tid = 0;
+    if clear_tid != 0 {
+        if let Some(s) = &space {
+            s.write(clear_tid, &0u32.to_le_bytes());
+            futex_wake_locked(procs, s.pml4, clear_tid, 1);
+        }
+    }
+    if vfork_parent != 0 { wake_vfork_locked(procs, pid); }
+    if !leader { return; }
+    // reparent orphans to init
+    for q in procs.values_mut() { if q.ppid == tgid && q.tgid != tgid { q.ppid = 1; } }
+    if pid == 1 {
+        crate::klog!("\x1b[31mbootd (PID 1) exited with status {:#x} - system halted\x1b[0m", status);
+    }
+    if exit_signal != 0 { signal::send_locked(procs, ppid, exit_signal); }
+}
+
+/// Exit every task of a thread group (exit_group, fatal signals).
+pub fn exit_group_locked(procs: &mut BTreeMap<u32, Process>, tgid: u32, status: i32) {
+    let members: Vec<u32> = procs.values().filter(|p| p.tgid == tgid && p.pid != tgid).map(|p| p.pid).collect();
+    for m in members {
+        if let Some(p) = procs.get_mut(&m) { p.autoreap = true; }
+        exit_locked(procs, m, status);
+    }
+    exit_locked(procs, tgid, status);
+}
+
+pub fn exit_current(code: i32) {
+    let mut procs = PROCS.lock();
+    let pid = current_pid();
+    let tgid = procs.get(&pid).map(|p| p.tgid).unwrap_or(pid);
+    exit_group_locked(&mut procs, tgid, (code & 0xff) << 8);
+}
+
+/// exit(2): only the calling thread, unless it is the last one.
+pub fn exit_thread(code: i32) {
+    let mut procs = PROCS.lock();
+    let pid = current_pid();
+    let tgid = procs.get(&pid).map(|p| p.tgid).unwrap_or(pid);
+    let others = procs.values().any(|p| p.tgid == tgid && p.pid != pid && !matches!(p.state, State::Zombie(_)));
+    if others && pid != tgid {
+        exit_locked(&mut procs, pid, (code & 0xff) << 8);
+    } else {
+        exit_group_locked(&mut procs, tgid, (code & 0xff) << 8);
+    }
+}
+
+/// Kill a process group by signal (terminal ^C etc).
+pub fn signal_group(pgid: u32, sig: u32) {
+    let mut procs = PROCS.lock();
+    let pids: Vec<u32> = procs.values().filter(|p| p.pgid == pgid && p.pid > 1 && p.is_leader()).map(|p| p.pid).collect();
+    for pid in pids { signal::send_locked(&mut procs, pid, sig); }
+}
+
+/// wait4 semantics: Some((pid, status)) if a zombie child was reaped,
+/// Err(-ECHILD) if there is nothing to wait for, Ok(None) would block.
+pub fn try_wait(target: i64, reap: bool) -> Result<Option<(u32, i32)>, i64> {
+    let mut procs = PROCS.lock();
+    let me = procs.get(&current_pid()).map(|p| p.tgid).unwrap_or(0);
+    let my_pgid = procs.get(&current_pid()).map(|p| p.pgid).unwrap_or(0);
+    let mut has_child = false;
+    let mut found = None;
+    for p in procs.values() {
+        if p.ppid != me || p.tgid == me || !p.is_leader() { continue; }
+        if target > 0 && p.pid as i64 != target { continue; }
+        if target == 0 && p.pgid != my_pgid { continue; }
+        if target < -1 && p.pgid as i64 != -target { continue; }
+        has_child = true;
+        if let State::Zombie(st) = p.state {
+            // a group leader is reapable once every thread is gone
+            if procs.values().any(|t| t.tgid == p.pid && t.pid != p.pid && !matches!(t.state, State::Zombie(_))) { continue; }
+            found = Some((p.pid, st)); break;
+        }
+    }
+    if let Some((pid, st)) = found {
+        if reap {
+            let threads: Vec<u32> = procs.values().filter(|t| t.tgid == pid).map(|t| t.pid).collect();
+            for t in threads { if t != current_pid() { procs.remove(&t); } }
+        }
+        return Ok(Some((pid, st)));
+    }
+    if has_child { Ok(None) } else { Err(-10) }
+}
+
+// ------------------------------------------------------------ futex / vfork
+
+pub fn futex_wake_locked(procs: &mut BTreeMap<u32, Process>, pml4: u64, addr: u64, n: u32) -> u32 {
+    let mut woken = 0;
+    for p in procs.values_mut() {
+        if woken >= n { break; }
+        if let State::Blocked(Block::Futex(s, a, _)) = &p.state {
+            if *s == pml4 && *a == addr { p.state = State::Ready; p.futex_woken = true; woken += 1; }
+        }
+    }
+    woken
+}
+
+pub fn futex_wake(addr: u64, n: u32) -> u32 {
+    let mut procs = PROCS.lock();
+    let pml4 = procs.get(&current_pid()).and_then(|p| p.space.as_ref().map(|s| s.pml4)).unwrap_or(0);
+    futex_wake_locked(&mut procs, pml4, addr, n)
+}
+
+fn wake_vfork_locked(procs: &mut BTreeMap<u32, Process>, child: u32) {
+    let parent = procs.get(&child).map(|c| c.vfork_parent).unwrap_or(0);
+    if let Some(c) = procs.get_mut(&child) { c.vfork_parent = 0; }
+    if let Some(p) = procs.get_mut(&parent) {
+        if let State::Blocked(Block::Vfork(c)) = p.state { if c == child { p.state = State::Ready; } }
+    }
+}
+
+/// execve finished in a vfork child: let the parent run again.
+pub fn vfork_release(pid: u32) { let mut procs = PROCS.lock(); wake_vfork_locked(&mut procs, pid); }
+
+// ------------------------------------------------------------ scheduling
+
+fn condition_met(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
+    match &p.state {
+        State::Ready | State::Running => true,
+        State::Zombie(_) => false,
+        State::Blocked(b) => match b {
+            Block::Tty => crate::tty::has_input(),
+            Block::PipeRead(pp) => { let g = pp.lock(); !g.buf.is_empty() || g.writers == 0 }
+            Block::PipeWrite(pp) => { let g = pp.lock(); g.buf.len() < crate::fs::file::PIPE_CAP || g.readers == 0 }
+            Block::Until(t) => pit::uptime_ms() >= *t,
+            Block::Files(fs, dl) => (*dl != 0 && pit::uptime_ms() >= *dl) || fs.iter().any(|(f, ev)| crate::fs::file::poll(f) & (*ev | 0x18) != 0),
+            Block::Futex(_, _, dl) => *dl != 0 && pit::uptime_ms() >= *dl,
+            Block::Forever => false,
+            Block::Vfork(c) => !procs.contains_key(c),
+            Block::Child(target) => procs.values().any(|c| {
+                c.ppid == p.tgid && c.tgid != p.tgid && c.is_leader()
+                    && (*target <= 0 || c.pid as i64 == *target)
+                    && matches!(c.state, State::Zombie(_))
+            }) || !procs.values().any(|c| c.ppid == p.tgid && c.tgid != p.tgid),
+        },
+    }
+}
+
+fn runnable(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
+    if condition_met(p, procs) { return true; }
+    matches!(p.state, State::Blocked(_)) && p.sig.deliverable() != 0
+}
+
+/// Block the current task; the syscall will be restarted.
+pub fn block_current(tf: &mut TrapFrame, b: Block) {
+    tf.rip -= 2; // re-execute `syscall`
+    with_current(|p| p.state = State::Blocked(b));
+}
+
+pub fn needs_resched() -> bool {
+    let procs = PROCS.lock();
+    let cur = current_pid();
+    let Some(p) = procs.get(&cur) else { return true };
+    if !matches!(p.state, State::Running) { return true; }
+    if cur == 0 { return procs.values().any(|q| q.pid != 0 && runnable(q, &procs)); }
+    let now = pit::uptime_ms() as u32;
+    now.wrapping_sub(SLICE_START.load(Ordering::Relaxed)) as u64 >= TIMESLICE
+}
+
+/// Timer bookkeeping: alarm(2) expiry.
+pub fn tick() {
+    if pit::ticks() % 10 != 0 { return; }
+    let Some(mut procs) = PROCS.try_lock() else { return };
+    let now = pit::uptime_ms();
+    let due: Vec<u32> = procs.values().filter(|p| p.alarm_ms != 0 && now >= p.alarm_ms).map(|p| p.pid).collect();
+    for pid in due {
+        if let Some(p) = procs.get_mut(&pid) { p.alarm_ms = 0; }
+        signal::send_locked(&mut procs, pid, 14);
+    }
+}
+
+pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
+    let mut procs = PROCS.lock();
+    let cur = current_pid();
+    let now = pit::uptime_ms();
+    if let Some(p) = procs.get_mut(&cur) {
+        p.frame = frame as u64;
+        let ran = now.wrapping_sub(SLICE_START.load(Ordering::Relaxed) as u64) & 0xffff_ffff;
+        p.cpu_ms += ran.min(1000);
+        if matches!(p.state, State::Running) { p.state = State::Ready; }
+        if cur != 0 { fxsave(&mut p.fpu); }
+    }
+    // reap finished threads (never the one whose stack we are on)
+    let dead: Vec<u32> = procs.values().filter(|p| p.autoreap && matches!(p.state, State::Zombie(_)) && p.pid != cur).map(|p| p.pid).collect();
+    for d in dead { procs.remove(&d); }
+
+    // round robin: first runnable pid after `cur`, wrapping, idle last
+    let mut next = None;
+    {
+        let wrap = if cur >= 1 { procs.range(1..=cur) } else { procs.range(1..1) };
+        for (&pid, p) in procs.range(cur + 1..).chain(wrap) {
+            if pid != 0 && runnable(p, &procs) { next = Some(pid); break; }
+        }
+    }
+    let next = next.unwrap_or(0);
+    let met = procs.get(&next).map(|p| condition_met(p, &procs)).unwrap_or(true);
+    let p = procs.get_mut(&next).unwrap();
+    if !met { p.interrupted = true; } // woken by a signal, not by its condition
+    p.state = State::Running;
+    CURRENT.store(next, Ordering::Relaxed);
+    SLICE_START.store(now as u32, Ordering::Relaxed);
+    let top = p.kstack_top();
+    gdt::set_kernel_stack(top);
+    syscall_entry::set_kernel_stack(top);
+    let cr3 = match &p.space { Some(s) => s.pml4, None => paging::kernel_pml4() };
+    if crate::arch::cpu::read_cr3() & !0xfff != cr3 { unsafe { crate::arch::cpu::write_cr3(cr3); } }
+    if next != 0 {
+        fxrstor(&p.fpu);
+        unsafe { crate::arch::cpu::wrmsr(0xC000_0100, p.fs_base); }
+    }
+    {
+        let mut r = CUR_ROOT.lock();
+        if *r != p.root { *r = p.root.clone(); }
+    }
+    p.frame as *mut TrapFrame
+}
+
+/// Demand paging entry point for the current task.
+pub fn handle_fault(addr: u64, write: bool) -> bool {
+    if addr >= 0x0000_8000_0000_0000 { return false; }
+    match PROCS.try_lock() {
+        Some(procs) => {
+            let space = procs.get(&current_pid()).and_then(|p| p.space.clone());
+            drop(procs);
+            space.map(|s| s.fault(addr, write)).unwrap_or(false)
+        }
+        None => false,
+    }
+}
+
+#[repr(C)]
+pub struct ProcInfo {
+    pub pid: u32, pub ppid: u32, pub uid: u32, pub pgid: u32,
+    pub state: u8, pub _pad: [u8; 7],
+    pub cpu_ms: u64, pub mem_kb: u64, pub start_ms: u64,
+    pub name: [u8; 32],
+}
+
+pub fn list(out: &mut [ProcInfo]) -> usize {
+    let procs = PROCS.lock();
+    let mut n = 0;
+    for p in procs.values() {
+        if p.pid == 0 || !p.is_leader() || n >= out.len() { continue; }
+        let mut name = [0u8; 32];
+        let b = p.name.as_bytes();
+        name[..b.len().min(31)].copy_from_slice(&b[..b.len().min(31)]);
+        out[n] = ProcInfo {
+            pid: p.pid, ppid: p.ppid, uid: p.uid, pgid: p.pgid,
+            state: match p.state { State::Running => b'R', State::Ready => b'R', State::Blocked(_) => b'S', State::Zombie(_) => b'Z' },
+            _pad: [0; 7], cpu_ms: p.cpu_ms, mem_kb: p.mem_kb(), start_ms: p.start_ms, name,
+        };
+        n += 1;
+    }
+    n
+}

@@ -1,0 +1,80 @@
+# universev2 — Alpine Linux (v3.21, musl, x86_64) packages ported to FreeTNU.
+# Every entry is pulled in together with its full dependency closure.
+# Native FreeTNU packages live in recipes/ (doomgeneric, freedoom, tuxjail, ...).
+
+# --- required set
+nano
+bash
+curl
+wget
+git
+python3
+gcc
+musl-dev
+xorg-server
+firefox
+
+# --- X11 desktop pieces
+xinit
+xf86-video-fbdev
+xf86-input-libinput
+xterm
+twm
+xeyes
+xclock
+xauth
+font-misc-misc
+font-dejavu
+i3wm
+dmenu
+
+# --- shells and editors
+zsh
+fish
+vim
+micro
+less
+
+# --- system and network tools
+htop
+tmux
+tree
+file
+jq
+rsync
+openssh-client
+ca-certificates-bundle
+iproute2-minimal
+bind-tools
+nmap
+iperf3
+tcpdump
+lynx
+fastfetch
+
+# --- archives
+zip
+unzip
+xz
+zstd
+p7zip
+
+# --- development
+make
+cmake
+binutils
+gdb
+strace
+pkgconf
+lua5.4
+perl
+nodejs
+npm
+sqlite
+py3-pip
+
+# --- fun
+nethack
+figlet
+cmatrix
+sl

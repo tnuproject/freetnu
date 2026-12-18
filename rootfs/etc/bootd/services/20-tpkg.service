@@ -1,0 +1,4 @@
+[Service]
+Description=Package database check
+Type=oneshot
+Exec=/usr/bin/tpkg --quiet rebuild-index

@@ -1,0 +1,299 @@
+//! IPv6 (ip6_input / ip6_output), ICMPv6, Neighbor Discovery (RFC 4861)
+//! and stateless address autoconfiguration (RFC 4862) with RDNSS (RFC 8106).
+use super::addr::{self, IpAddr};
+use super::ether::{self, ETHERTYPE_IPV6};
+use super::iface::{IfKind, IFF_UP, IN6_IFF_AUTOCONF};
+use super::{pseudo_checksum, NetState};
+use alloc::vec::Vec;
+
+const ALL_NODES: [u8; 16] = [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+const ALL_ROUTERS: [u8; 16] = [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
+const REACHABLE_MS: u64 = 30_000;
+
+pub struct Neighbor { pub ip: [u8; 16], pub ifindex: u32, pub mac: Option<[u8; 6]>, pub expires: u64, pub asked: u32, pub last_ask: u64, pub hold: Vec<Vec<u8>>, pub router: bool }
+pub struct NeighborTable { pub entries: Vec<Neighbor> }
+
+impl NeighborTable {
+    pub fn new() -> Self { NeighborTable { entries: Vec::new() } }
+    pub fn expire(&mut self) {
+        let now = super::now_ms();
+        self.entries.retain(|e| (e.mac.is_some() && e.expires + 10 * REACHABLE_MS > now) || (e.mac.is_none() && e.asked < 5));
+        for e in self.entries.iter_mut() { if e.mac.is_none() && now - e.last_ask > 1000 { e.asked += 1; } }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct OutOpts6 { pub hops: u8, pub ifindex: u32 }
+
+fn scoped(a: &[u8; 16]) -> bool { (a[0] == 0xfe && a[1] & 0xc0 == 0x80) || (a[0] == 0xff && a[1] & 0x0f <= 2) }
+
+pub fn route(n: &NetState, dst: &[u8; 16], ifhint: u32) -> Result<(u32, [u8; 16]), i64> {
+    if n.is_local(&IpAddr::V6(*dst)) {
+        let lo = n.ifs.iter().find(|i| i.kind == IfKind::Loopback).map(|i| i.index).unwrap_or(1);
+        return Ok((lo, *dst));
+    }
+    if scoped(dst) {
+        let idx = if ifhint != 0 { ifhint } else {
+            n.ifs.iter().find(|i| i.kind != IfKind::Loopback && i.flags & IFF_UP != 0).map(|i| i.index).ok_or(super::ip::ENETUNREACH)?
+        };
+        return Ok((idx, *dst));
+    }
+    match n.routes.lookup6(dst) {
+        Some(r) => Ok((r.ifindex, r.gateway.unwrap_or(*dst))),
+        None => Err(super::ip::ENETUNREACH),
+    }
+}
+
+pub fn source_for(n: &NetState, dst: &[u8; 16], ifhint: u32) -> Option<[u8; 16]> {
+    let (idx, _) = route(n, dst, ifhint).ok()?;
+    let i = n.ifp(idx)?;
+    if i.kind == IfKind::Loopback { return Some(if *dst == addr::LOOPBACK6 { *dst } else { *dst }); }
+    i.source6(dst)
+}
+
+pub fn output(n: &mut NetState, src: Option<[u8; 16]>, dst: [u8; 16], nh: u8, payload: &[u8], o: OutOpts6) -> Result<(), i64> {
+    let (idx, nexthop) = route(n, &dst, o.ifindex)?;
+    let src = match src { Some(s) if s != addr::UNSPEC6 => s, _ => source_for(n, &dst, o.ifindex).unwrap_or(addr::UNSPEC6) };
+    let mtu = n.ifp(idx).map(|i| i.mtu).unwrap_or(1500);
+    if payload.len() + 40 > mtu { return Err(super::ip::EMSGSIZE); }
+    let mut pkt = Vec::with_capacity(40 + payload.len());
+    pkt.extend_from_slice(&[0x60, 0, 0, 0]);
+    pkt.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    pkt.push(nh);
+    pkt.push(if o.hops != 0 { o.hops } else if dst[0] == 0xff { 1 } else { 64 });
+    pkt.extend_from_slice(&src);
+    pkt.extend_from_slice(&dst);
+    pkt.extend_from_slice(payload);
+    n.stats.ip_out += 1;
+    match n.ifp(idx).map(|i| i.kind) {
+        Some(IfKind::Loopback) => { n.loopq.push_back((idx, pkt)); Ok(()) }
+        Some(_) => { output_link(n, idx, nexthop, pkt); Ok(()) }
+        None => Err(super::ip::ENETUNREACH),
+    }
+}
+
+fn output_link(n: &mut NetState, idx: u32, nexthop: [u8; 16], pkt: Vec<u8>) {
+    if nexthop[0] == 0xff { ether::output_raw(n, idx, addr::multicast_mac6(&nexthop), ETHERTYPE_IPV6, &pkt); return; }
+    let now = super::now_ms();
+    if let Some(e) = n.nd.entries.iter_mut().find(|e| e.ifindex == idx && e.ip == nexthop) {
+        if let Some(mac) = e.mac { ether::output_raw(n, idx, mac, ETHERTYPE_IPV6, &pkt); return; }
+        if e.hold.len() < 16 { e.hold.push(pkt); }
+        if now - e.last_ask >= 1000 { e.last_ask = now; e.asked += 1; send_ns(n, idx, nexthop); }
+        return;
+    }
+    n.nd.entries.push(Neighbor { ip: nexthop, ifindex: idx, mac: None, expires: 0, asked: 1, last_ask: now, hold: alloc::vec![pkt], router: false });
+    send_ns(n, idx, nexthop);
+}
+
+fn icmp6_send(n: &mut NetState, idx: u32, src: Option<[u8; 16]>, dst: [u8; 16], mut m: Vec<u8>, hops: u8) {
+    let s = match src { Some(s) => s, None => source_for(n, &dst, idx).unwrap_or(addr::UNSPEC6) };
+    m[2] = 0; m[3] = 0;
+    let c = pseudo_checksum(&IpAddr::V6(s), &IpAddr::V6(dst), 58, &m);
+    m[2..4].copy_from_slice(&c.to_be_bytes());
+    n.stats.icmp_out += 1;
+    let _ = output(n, Some(s), dst, 58, &m, OutOpts6 { hops, ifindex: idx });
+}
+
+fn send_ns(n: &mut NetState, idx: u32, target: [u8; 16]) {
+    let Some(i) = n.ifp(idx) else { return };
+    let mac = i.mac;
+    let mut m = alloc::vec![135u8, 0, 0, 0, 0, 0, 0, 0];
+    m.extend_from_slice(&target);
+    m.extend_from_slice(&[1, 1]);
+    m.extend_from_slice(&mac);
+    icmp6_send(n, idx, None, addr::solicited_node(&target), m, 255);
+}
+
+fn send_rs(n: &mut NetState, idx: u32) {
+    let Some(i) = n.ifp(idx) else { return };
+    let mac = i.mac;
+    let src = addr::link_local(&mac);
+    let mut m = alloc::vec![133u8, 0, 0, 0, 0, 0, 0, 0];
+    m.extend_from_slice(&[1, 1]);
+    m.extend_from_slice(&mac);
+    icmp6_send(n, idx, Some(src), ALL_ROUTERS, m, 255);
+}
+
+/// Router solicitations after an interface comes up.
+pub fn periodic(n: &mut NetState) {
+    let now = super::now_ms();
+    let due: Vec<u32> = n.ifs.iter().filter(|i| i.kind != IfKind::Loopback && i.flags & IFF_UP != 0 && i.rs_sent < 3 && now >= i.rs_next
+        && !i.v6.iter().any(|a| a.flags & IN6_IFF_AUTOCONF != 0)).map(|i| i.index).collect();
+    for idx in due {
+        if let Some(i) = n.ifp_mut(idx) { i.rs_sent += 1; i.rs_next = now + 4000; }
+        send_rs(n, idx);
+    }
+    // expire autoconfigured addresses
+    for i in n.ifs.iter_mut() { i.v6.retain(|a| a.valid_until == 0 || a.valid_until > now); }
+}
+
+pub fn input(n: &mut NetState, idx: u32, p: &[u8]) {
+    n.stats.ip_in += 1;
+    if p.len() < 40 || p[0] >> 4 != 6 { return; }
+    let plen = u16::from_be_bytes([p[4], p[5]]) as usize;
+    if 40 + plen > p.len() { return; }
+    let mut nh = p[6];
+    let hops = p[7];
+    let src: [u8; 16] = p[8..24].try_into().unwrap();
+    let dst: [u8; 16] = p[24..40].try_into().unwrap();
+    let loopback = n.ifp(idx).map(|i| i.kind == IfKind::Loopback).unwrap_or(false);
+    let ours = loopback || dst[0] == 0xff || n.ifp(idx).map(|i| i.has_addr(&IpAddr::V6(dst))).unwrap_or(false) || n.is_local(&IpAddr::V6(dst));
+    if !ours { return; }
+    let mut off = 40;
+    let end = 40 + plen;
+    // skip extension headers
+    loop {
+        match nh {
+            0 | 43 | 60 => {
+                if off + 8 > end { return; }
+                let len = (p[off + 1] as usize + 1) * 8;
+                nh = p[off];
+                off += len;
+            }
+            44 => return, // fragments not supported (rare for host traffic)
+            _ => break,
+        }
+    }
+    if off > end { return; }
+    let data = &p[off..end];
+    let (s, d) = (IpAddr::V6(src), IpAddr::V6(dst));
+    super::socket::raw_input(n, &s, nh, &p[..end], data);
+    match nh {
+        58 => icmp6_input(n, idx, &src, &dst, hops, data),
+        6 => super::tcp::input(n, idx, &s, &d, data),
+        17 => super::udp::input(n, idx, &s, &d, data, &p[..end]),
+        _ => {}
+    }
+}
+
+fn opt_lladdr(opts: &[u8], want: u8) -> Option<[u8; 6]> {
+    let mut i = 0;
+    while i + 2 <= opts.len() {
+        let len = opts[i + 1] as usize * 8;
+        if len == 0 || i + len > opts.len() { break; }
+        if opts[i] == want && len >= 8 { return Some(opts[i + 2..i + 8].try_into().unwrap()); }
+        i += len;
+    }
+    None
+}
+
+fn learn(n: &mut NetState, idx: u32, ip: [u8; 16], mac: [u8; 6], router: bool, create: bool) {
+    let now = super::now_ms();
+    let mut held = Vec::new();
+    if let Some(e) = n.nd.entries.iter_mut().find(|e| e.ifindex == idx && e.ip == ip) {
+        e.mac = Some(mac); e.expires = now + REACHABLE_MS; e.asked = 0; e.router |= router;
+        held = core::mem::take(&mut e.hold);
+    } else if create {
+        n.nd.entries.push(Neighbor { ip, ifindex: idx, mac: Some(mac), expires: now + REACHABLE_MS, asked: 0, last_ask: 0, hold: Vec::new(), router });
+    }
+    for pkt in held { ether::output_raw(n, idx, mac, ETHERTYPE_IPV6, &pkt); }
+}
+
+fn icmp6_input(n: &mut NetState, idx: u32, src: &[u8; 16], dst: &[u8; 16], hops: u8, m: &[u8]) {
+    n.stats.icmp_in += 1;
+    if m.len() < 4 || pseudo_checksum(&IpAddr::V6(*src), &IpAddr::V6(*dst), 58, m) != 0 { return; }
+    match m[0] {
+        128 => {
+            let mut r = m.to_vec();
+            r[0] = 129;
+            let from = if dst[0] == 0xff { None } else { Some(*dst) };
+            icmp6_send(n, idx, from, *src, r, 0);
+        }
+        129 => { if m.len() >= 8 { super::socket::ping_input(n, &IpAddr::V6(*src), u16::from_be_bytes([m[4], m[5]]), m); } }
+        135 if hops == 255 && m.len() >= 24 => {
+            let target: [u8; 16] = m[8..24].try_into().unwrap();
+            if let Some(mac) = opt_lladdr(&m[24..], 1) { if *src != addr::UNSPEC6 { learn(n, idx, *src, mac, false, true); } }
+            let Some(i) = n.ifp(idx) else { return };
+            if !i.has_addr(&IpAddr::V6(target)) { return; }
+            let mac = i.mac;
+            let mut a = alloc::vec![136u8, 0, 0, 0, 0x60, 0, 0, 0]; // solicited + override
+            a.extend_from_slice(&target);
+            a.extend_from_slice(&[2, 1]);
+            a.extend_from_slice(&mac);
+            let to = if *src == addr::UNSPEC6 { ALL_NODES } else { *src };
+            icmp6_send(n, idx, Some(target), to, a, 255);
+        }
+        136 if hops == 255 && m.len() >= 24 => {
+            let target: [u8; 16] = m[8..24].try_into().unwrap();
+            let router = m[4] & 0x80 != 0;
+            if let Some(mac) = opt_lladdr(&m[24..], 2) { learn(n, idx, target, mac, router, false); }
+        }
+        134 if hops == 255 && m.len() >= 16 && src[0] == 0xfe => router_advert(n, idx, src, m),
+        1 | 2 | 3 if m.len() >= 8 + 40 + 8 => {
+            let inner = &m[8..];
+            let inh = inner[6];
+            let idst: [u8; 16] = inner[24..40].try_into().unwrap();
+            let sport = u16::from_be_bytes([inner[40], inner[41]]);
+            let dport = u16::from_be_bytes([inner[42], inner[43]]);
+            let err = match (m[0], m[1]) { (1, 4) => -111, (2, _) => super::ip::EMSGSIZE, (1, _) => super::ip::EHOSTUNREACH, _ => -110 };
+            super::socket::icmp_error(n, inh, &IpAddr::V6(idst), sport, dport, err, m[0] == 1 && m[1] == 4);
+            super::socket::ping_error(n, &IpAddr::V6(*src), m);
+        }
+        _ => {}
+    }
+}
+
+fn router_advert(n: &mut NetState, idx: u32, src: &[u8; 16], m: &[u8]) {
+    let lifetime = u16::from_be_bytes([m[6], m[7]]) as u64;
+    let opts = &m[16..];
+    if let Some(mac) = opt_lladdr(opts, 1) { learn(n, idx, *src, mac, true, true); }
+    if lifetime > 0 {
+        n.routes.del6([0; 16], 0, idx);
+        n.routes.add6([0; 16], 0, Some(*src), idx, 1024);
+    } else {
+        n.routes.del6([0; 16], 0, idx);
+    }
+    let now = super::now_ms();
+    let mut i = 0;
+    while i + 2 <= opts.len() {
+        let len = opts[i + 1] as usize * 8;
+        if len == 0 || i + len > opts.len() { break; }
+        let o = &opts[i..i + len];
+        match o[0] {
+            3 if len >= 32 => {
+                let plen = o[2];
+                let flags = o[3];
+                let valid = u32::from_be_bytes([o[4], o[5], o[6], o[7]]) as u64;
+                let mut prefix: [u8; 16] = o[16..32].try_into().unwrap();
+                if prefix[0] == 0xfe && prefix[1] & 0xc0 == 0x80 { i += len; continue; }
+                if flags & 0x80 != 0 { n.routes.add6(prefix, plen, None, idx, 256); }
+                if flags & 0x40 != 0 && plen == 64 && valid > 0 {
+                    let mac = n.ifp(idx).map(|i| i.mac).unwrap_or([0; 6]);
+                    addr::eui64(&mut prefix, &mac);
+                    let until = if valid == 0xffff_ffff { 0 } else { now + valid * 1000 };
+                    let fresh = !n.ifp(idx).map(|i| i.has_addr(&IpAddr::V6(prefix))).unwrap_or(true);
+                    n.add_addr6(idx, prefix, 64, IN6_IFF_AUTOCONF);
+                    if let Some(ifp) = n.ifp_mut(idx) { if let Some(a) = ifp.v6.iter_mut().find(|a| a.addr == prefix) { a.valid_until = until; } }
+                    if fresh {
+                        let name = n.ifp(idx).map(|i| i.name.clone()).unwrap_or_default();
+                        crate::klog!("{}: SLAAC address {}/64 (router {})", name, addr::fmt6(&prefix), addr::fmt6(src));
+                    }
+                }
+            }
+            25 if len >= 24 => {
+                let cnt = (len - 8) / 16;
+                for k in 0..cnt {
+                    let a: [u8; 16] = o[8 + k * 16..24 + k * 16].try_into().unwrap();
+                    if !n.dns6.contains(&a) { n.dns6.push(a); }
+                }
+            }
+            5 if len >= 8 => {
+                let mtu = u32::from_be_bytes([o[4], o[5], o[6], o[7]]) as usize;
+                if (1280..=9000).contains(&mtu) { if let Some(ifp) = n.ifp_mut(idx) { ifp.mtu = ifp.mtu.min(mtu); } }
+            }
+            _ => {}
+        }
+        i += len;
+    }
+}
+
+/// ICMPv6 port unreachable for an unwanted UDP datagram.
+pub fn port_unreachable(n: &mut NetState, orig: &[u8]) {
+    if orig.len() < 40 { return; }
+    let src: [u8; 16] = orig[8..24].try_into().unwrap();
+    let dst: [u8; 16] = orig[24..40].try_into().unwrap();
+    if dst[0] == 0xff { return; }
+    let mut m = alloc::vec![1u8, 4, 0, 0, 0, 0, 0, 0];
+    m.extend_from_slice(&orig[..orig.len().min(1232)]);
+    icmp6_send(n, 0, Some(dst), src, m, 0);
+}

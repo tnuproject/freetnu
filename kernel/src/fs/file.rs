@@ -1,0 +1,353 @@
+//! Open file descriptions: VFS nodes, pipes, sockets, eventfd, epoll and
+//! devices. Generic read/write/poll paths.
+use super::vfs::{self, Device, Kind, Node};
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use spin::Mutex;
+
+pub const O_RDONLY: u32 = 0;
+pub const O_WRONLY: u32 = 1;
+pub const O_RDWR: u32 = 2;
+pub const O_ACCMODE: u32 = 3;
+pub const O_CREAT: u32 = 0o100;
+pub const O_EXCL: u32 = 0o200;
+pub const O_NOCTTY: u32 = 0o400;
+pub const O_TRUNC: u32 = 0o1000;
+pub const O_APPEND: u32 = 0o2000;
+pub const O_NONBLOCK: u32 = 0o4000;
+pub const O_DIRECTORY: u32 = 0o200000;
+pub const O_NOFOLLOW: u32 = 0o400000;
+pub const O_CLOEXEC: u32 = 0o2000000;
+pub const O_PATH: u32 = 0o10000000;
+
+pub const POLLIN: u16 = 1;
+pub const POLLPRI: u16 = 2;
+pub const POLLOUT: u16 = 4;
+pub const POLLERR: u16 = 8;
+pub const POLLHUP: u16 = 0x10;
+pub const POLLNVAL: u16 = 0x20;
+pub const POLLRDHUP: u16 = 0x2000;
+
+pub const PIPE_CAP: usize = 64 * 1024;
+
+pub struct Pipe {
+    pub buf: VecDeque<u8>,
+    pub readers: usize,
+    pub writers: usize,
+}
+
+pub type PipeRef = Arc<Mutex<Pipe>>;
+
+pub struct EventFd { pub count: u64, pub semaphore: bool }
+
+pub struct EpollItem { pub file: FileRef, pub events: u32, pub data: u64 }
+pub struct Epoll { pub items: BTreeMap<i32, EpollItem> }
+
+pub enum FileKind {
+    Node(Arc<Node>),
+    Snapshot(Vec<u8>),
+    PipeRead(PipeRef),
+    PipeWrite(PipeRef),
+    Socket(crate::net::socket::SocketRef),
+    EventFd(Arc<Mutex<EventFd>>),
+    Epoll(Arc<Mutex<Epoll>>),
+}
+
+pub struct OpenFile {
+    pub kind: FileKind,
+    pub offset: u64,
+    pub flags: u32,
+    pub path: String,
+}
+
+pub type FileRef = Arc<Mutex<OpenFile>>;
+
+impl Drop for OpenFile {
+    fn drop(&mut self) {
+        match &self.kind {
+            FileKind::PipeRead(p) => { p.lock().readers -= 1; }
+            FileKind::PipeWrite(p) => { p.lock().writers -= 1; }
+            FileKind::Socket(s) => { crate::net::socket::release(s); }
+            FileKind::Node(n) => {
+                if matches!(n.inner.lock().kind, Kind::Dev(Device::Kbd)) { crate::drivers::keyboard::raw_close(); }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn new_file(kind: FileKind, flags: u32, path: &str) -> FileRef {
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path: String::from(path) }))
+}
+
+pub fn new_pipe() -> (FileRef, FileRef) {
+    let p = Arc::new(Mutex::new(Pipe { buf: VecDeque::new(), readers: 1, writers: 1 }));
+    let r = new_file(FileKind::PipeRead(p.clone()), O_RDONLY, "pipe:");
+    let w = new_file(FileKind::PipeWrite(p), O_WRONLY, "pipe:");
+    (r, w)
+}
+
+/// Result of an I/O attempt: Ok(n), Err(errno) or Block (retry later).
+pub enum Io { Done(i64), Block(crate::proc::Block) }
+
+static RNG: Mutex<[u64; 2]> = Mutex::new([0x9E3779B97F4A7C15, 0xD1B54A32D192ED03]);
+/// xorshift128+ reseeded from the TSC (and RDRAND when available).
+pub fn random_bytes(buf: &mut [u8]) {
+    let mut s = RNG.lock();
+    s[0] ^= crate::arch::cpu::rdtsc();
+    if let Some(r) = crate::arch::cpu::rdrand() { s[1] ^= r; }
+    for chunk in buf.chunks_mut(8) {
+        let mut x = s[0]; let y = s[1];
+        s[0] = y; x ^= x << 23; s[1] = x ^ y ^ (x >> 17) ^ (y >> 26);
+        let v = s[1].wrapping_add(y).to_le_bytes();
+        chunk.copy_from_slice(&v[..chunk.len()]);
+    }
+}
+
+fn would_block(flags: u32, b: crate::proc::Block) -> Io {
+    if flags & O_NONBLOCK != 0 { Io::Done(-11) } else { Io::Block(b) }
+}
+
+pub fn read(f: &FileRef, buf: &mut [u8]) -> Io {
+    let mut of = f.lock();
+    let off = of.offset as usize;
+    let flags = of.flags;
+    let (io, adv) = match &of.kind {
+        FileKind::Snapshot(data) => {
+            let n = buf.len().min(data.len().saturating_sub(off));
+            buf[..n].copy_from_slice(&data[off..off + n]);
+            (Io::Done(n as i64), n)
+        }
+        FileKind::PipeRead(p) => {
+            let mut pp = p.lock();
+            if pp.buf.is_empty() {
+                if pp.writers == 0 { (Io::Done(0), 0) }
+                else { (would_block(flags, crate::proc::Block::PipeRead(p.clone())), 0) }
+            } else {
+                let n = buf.len().min(pp.buf.len());
+                for (i, c) in pp.buf.drain(..n).enumerate() { buf[i] = c; }
+                (Io::Done(n as i64), 0)
+            }
+        }
+        FileKind::PipeWrite(_) | FileKind::Epoll(_) => (Io::Done(-9), 0),
+        FileKind::Socket(s) => {
+            let s = s.clone();
+            drop(of);
+            return crate::net::socket::read(&s, f, buf, flags);
+        }
+        FileKind::EventFd(e) => {
+            if buf.len() < 8 { return Io::Done(-22); }
+            let mut g = e.lock();
+            if g.count == 0 { drop(g); drop(of); return would_block(flags, crate::proc::Block::Files(alloc::vec![(f.clone(), POLLIN)], 0)); }
+            let v = if g.semaphore { 1 } else { g.count };
+            g.count -= v;
+            buf[..8].copy_from_slice(&v.to_le_bytes());
+            (Io::Done(8), 0)
+        }
+        FileKind::Node(node) => {
+            let g = node.inner.lock();
+            match &g.kind {
+                Kind::File(d) => {
+                    let n = buf.len().min(d.len().saturating_sub(off));
+                    buf[..n].copy_from_slice(&d[off..off + n]);
+                    (Io::Done(n as i64), n)
+                }
+                Kind::Dir(_) => (Io::Done(-21), 0),
+                Kind::Dev(dev) => match *dev {
+                    Device::Console => {
+                        drop(g);
+                        match crate::tty::read(buf) {
+                            Some(n) => (Io::Done(n as i64), 0),
+                            None => (would_block(flags, crate::proc::Block::Tty), 0),
+                        }
+                    }
+                    Device::Null => (Io::Done(0), 0),
+                    Device::Zero => { buf.fill(0); (Io::Done(buf.len() as i64), 0) }
+                    Device::Full => { buf.fill(0); (Io::Done(buf.len() as i64), 0) }
+                    Device::Random => { random_bytes(buf); (Io::Done(buf.len() as i64), 0) }
+                    Device::Kmsg => {
+                        let mut tmp = alloc::vec![0u8; 128 * 1024];
+                        let n = crate::log::dmesg(&mut tmp);
+                        let k = buf.len().min(n.saturating_sub(off));
+                        buf[..k].copy_from_slice(&tmp[off..off + k]);
+                        (Io::Done(k as i64), k)
+                    }
+                    Device::Kbd => {
+                        drop(g);
+                        let n = crate::drivers::keyboard::raw_read(buf);
+                        if n == 0 { drop(of); return would_block(flags, crate::proc::Block::Files(alloc::vec![(f.clone(), POLLIN)], 0)); }
+                        (Io::Done(n as i64), 0)
+                    }
+                    Device::Fb => {
+                        drop(g);
+                        let n = crate::drivers::fbdev::read(off, buf);
+                        (Io::Done(n as i64), n)
+                    }
+                    Device::Tun => (Io::Done(-22), 0),
+                    Device::Blk(b) => {
+                        drop(g);
+                        let n = crate::drivers::block::read(b as usize, off as u64, buf);
+                        (Io::Done(n), if n > 0 { n as usize } else { 0 })
+                    }
+                    Device::BootFile(i) => {
+                        let d = crate::fs::persist::boot_file(i);
+                        let n = buf.len().min(d.len().saturating_sub(off));
+                        buf[..n].copy_from_slice(&d[off..off + n]);
+                        (Io::Done(n as i64), n)
+                    }
+                },
+                Kind::Proc(_) | Kind::Symlink(_) | Kind::Socket(_) => (Io::Done(-22), 0),
+            }
+        }
+    };
+    of.offset += adv as u64;
+    io
+}
+
+pub fn write(f: &FileRef, data: &[u8]) -> Io {
+    let mut of = f.lock();
+    let flags = of.flags;
+    let cur = of.offset as usize;
+    let (io, newoff) = match &of.kind {
+        FileKind::Snapshot(_) | FileKind::PipeRead(_) | FileKind::Epoll(_) => (Io::Done(-9), None),
+        FileKind::PipeWrite(p) => {
+            let mut pp = p.lock();
+            if pp.readers == 0 { (Io::Done(-32), None) }
+            else {
+                let space = PIPE_CAP.saturating_sub(pp.buf.len());
+                if space == 0 { (would_block(flags, crate::proc::Block::PipeWrite(p.clone())), None) }
+                else {
+                    let n = space.min(data.len());
+                    pp.buf.extend(&data[..n]);
+                    (Io::Done(n as i64), None)
+                }
+            }
+        }
+        FileKind::Socket(s) => {
+            let s = s.clone();
+            drop(of);
+            return crate::net::socket::write(&s, f, data, flags);
+        }
+        FileKind::EventFd(e) => {
+            if data.len() < 8 { return Io::Done(-22); }
+            let v = u64::from_le_bytes(data[..8].try_into().unwrap());
+            if v == u64::MAX { return Io::Done(-22); }
+            let mut g = e.lock();
+            g.count = g.count.saturating_add(v);
+            (Io::Done(8), None)
+        }
+        FileKind::Node(node) => {
+            let mut g = node.inner.lock();
+            match &mut g.kind {
+                Kind::File(d) => {
+                    let off = if flags & O_APPEND != 0 { d.len() } else { cur };
+                    if off + data.len() > d.len() { d.resize(off + data.len(), 0); }
+                    d[off..off + data.len()].copy_from_slice(data);
+                    g.mtime = crate::time::now();
+                    crate::fs::persist::touch();
+                    (Io::Done(data.len() as i64), Some((off + data.len()) as u64))
+                }
+                Kind::Dev(Device::Console) => { drop(g); crate::tty::write(data); (Io::Done(data.len() as i64), None) }
+                Kind::Dev(Device::Kmsg) => {
+                    drop(g);
+                    if let Ok(s) = core::str::from_utf8(data) { crate::klog!("{}", s.trim_end()); }
+                    (Io::Done(data.len() as i64), None)
+                }
+                Kind::Dev(Device::Full) => (Io::Done(-28), None),
+                Kind::Dev(Device::Fb) => {
+                    drop(g);
+                    let n = crate::drivers::fbdev::write(cur, data);
+                    (Io::Done(n as i64), Some((cur + n) as u64))
+                }
+                Kind::Dev(Device::Blk(b)) => {
+                    let b = *b as usize;
+                    drop(g);
+                    let n = crate::drivers::block::write(b, cur as u64, data);
+                    (Io::Done(n), if n > 0 { Some(cur as u64 + n as u64) } else { None })
+                }
+                Kind::Dev(Device::BootFile(_)) => (Io::Done(-30), None),
+                Kind::Dev(_) => (Io::Done(data.len() as i64), None),
+                Kind::Dir(_) => (Io::Done(-21), None),
+                _ => (Io::Done(-22), None),
+            }
+        }
+    };
+    if let Some(o) = newoff { of.offset = o; }
+    io
+}
+
+/// Readiness mask (POLLIN/POLLOUT/POLLHUP/POLLERR) without blocking.
+pub fn poll(f: &FileRef) -> u16 {
+    let of = f.lock();
+    match &of.kind {
+        FileKind::Snapshot(_) => POLLIN | POLLOUT,
+        FileKind::PipeRead(p) => {
+            let g = p.lock();
+            let mut r = 0;
+            if !g.buf.is_empty() { r |= POLLIN; }
+            if g.writers == 0 { r |= POLLHUP | POLLIN; }
+            r
+        }
+        FileKind::PipeWrite(p) => {
+            let g = p.lock();
+            if g.readers == 0 { POLLERR | POLLOUT } else if g.buf.len() < PIPE_CAP { POLLOUT } else { 0 }
+        }
+        FileKind::Socket(s) => { let s = s.clone(); drop(of); crate::net::socket::poll(&s) }
+        FileKind::EventFd(e) => { let c = e.lock().count; POLLOUT | if c > 0 { POLLIN } else { 0 } }
+        FileKind::Epoll(e) => {
+            let items: Vec<FileRef> = e.lock().items.values().map(|i| i.file.clone()).collect();
+            drop(of);
+            if items.iter().any(|i| !Arc::ptr_eq(i, f) && poll(i) & (POLLIN | POLLOUT) != 0) { POLLIN } else { 0 }
+        }
+        FileKind::Node(n) => {
+            let k = match &n.inner.lock().kind { Kind::Dev(d) => Some(*d), _ => None };
+            match k {
+                Some(Device::Console) => POLLOUT | if crate::tty::has_input() { POLLIN } else { 0 },
+                Some(Device::Kbd) => if crate::drivers::keyboard::raw_available() { POLLIN } else { 0 },
+                _ => POLLIN | POLLOUT,
+            }
+        }
+    }
+}
+
+pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
+    let proc_kind = if let Kind::Proc(p) = node.inner.lock().kind { Some(p) } else { None };
+    let dev = if let Kind::Dev(d) = node.inner.lock().kind { Some(d) } else { None };
+    if dev == Some(Device::Kbd) { crate::drivers::keyboard::raw_open(); }
+    let kind = match proc_kind {
+        Some(p) => FileKind::Snapshot(super::procfs::generate(p)),
+        None => FileKind::Node(node),
+    };
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path }))
+}
+
+pub fn is_tty(f: &FileRef) -> bool {
+    if let FileKind::Node(n) = &f.lock().kind {
+        return matches!(n.inner.lock().kind, Kind::Dev(Device::Console));
+    }
+    false
+}
+
+pub fn node_of(f: &FileRef) -> Option<Arc<Node>> {
+    if let FileKind::Node(n) = &f.lock().kind { Some(n.clone()) } else { None }
+}
+
+/// Text for /proc/<pid>/fd/N symlinks.
+pub fn describe(f: &FileRef) -> String {
+    let g = f.lock();
+    match &g.kind {
+        FileKind::Node(n) => if g.path.is_empty() { alloc::format!("anon_inode:[{}]", n.ino) } else { g.path.clone() },
+        FileKind::Snapshot(_) => g.path.clone(),
+        FileKind::PipeRead(p) | FileKind::PipeWrite(p) => alloc::format!("pipe:[{}]", Arc::as_ptr(p) as usize & 0xffffff),
+        FileKind::Socket(s) => alloc::format!("socket:[{}]", Arc::as_ptr(s) as usize & 0xffffff),
+        FileKind::EventFd(_) => String::from("anon_inode:[eventfd]"),
+        FileKind::Epoll(_) => String::from("anon_inode:[eventpoll]"),
+    }
+}
+
+pub fn console() -> FileRef {
+    let n = vfs::lookup("/dev/console", true).expect("no /dev/console");
+    open_node(n, String::from("/dev/console"), O_RDWR)
+}

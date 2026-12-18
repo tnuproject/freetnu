@@ -1,0 +1,492 @@
+//! tpkg — the FreeTNU package manager (APT-like).
+//!
+//! * Type `app` packages install into /Applications/<Name>/ (launchers are
+//!   linked into /Applications/.bin, which is on $PATH).
+//! * Type `legacy` packages are classic POSIX software installed into the
+//!   usual hierarchy (/bin, /usr/bin, /usr/share, ...).
+#![no_std]
+#![no_main]
+use tnu::prelude::*;
+use tnu::collections::BTreeMap;
+use tnu::{env, fs, sys, tar, util};
+
+tnu::entry!(main);
+
+const STATE: &str = "/var/tpkg";
+const SOURCES: &str = "/etc/tpkg/sources.list";
+
+#[derive(Clone, Default, Debug)]
+struct Pkg { name: String, version: String, kind: String, arch: String, depends: Vec<String>, desc: String, size: u64, sha256: String, filename: String, repo: String, app_name: String, section: String }
+
+fn parse_stanzas(text: &str) -> Vec<Pkg> {
+    let mut out = Vec::new();
+    for block in text.split("\n\n") {
+        let mut p = Pkg::default();
+        for l in block.lines() {
+            let Some((k, v)) = l.split_once(':') else { continue };
+            let v = v.trim().to_string();
+            match k.trim() {
+                "Package" => p.name = v, "Version" => p.version = v, "Type" => p.kind = v, "Architecture" => p.arch = v,
+                "Depends" => p.depends = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+                "Description" => p.desc = v, "Size" => p.size = v.parse().unwrap_or(0), "SHA256" => p.sha256 = v,
+                "Filename" => p.filename = v, "App-Name" => p.app_name = v, "Section" => p.section = v, _ => {}
+            }
+        }
+        if !p.name.is_empty() { out.push(p); }
+    }
+    out
+}
+
+fn vercmp(a: &str, b: &str) -> core::cmp::Ordering {
+    let num = |x: &str| -> u64 { let d: String = x.chars().filter(|c| c.is_ascii_digit()).collect(); d.parse().unwrap_or(0) };
+    let pa: Vec<u64> = a.split(|c| c == '.' || c == '-' || c == '_').map(num).collect();
+    let pb: Vec<u64> = b.split(|c| c == '.' || c == '-' || c == '_').map(num).collect();
+    pa.cmp(&pb)
+}
+
+fn available() -> BTreeMap<String, Pkg> {
+    let mut m: BTreeMap<String, Pkg> = BTreeMap::new();
+    for e in fs::read_dir(&format!("{}/lists", STATE)).unwrap_or_default() {
+        let repo = e.name.trim_end_matches(".Packages").to_string();
+        for mut p in parse_stanzas(&fs::read_to_string(&format!("{}/lists/{}", STATE, e.name)).unwrap_or_default()) {
+            p.repo = repo.clone();
+            match m.get(&p.name) { Some(old) if vercmp(&old.version, &p.version) != core::cmp::Ordering::Less => {} _ => { m.insert(p.name.clone(), p); } }
+        }
+    }
+    m
+}
+
+fn installed() -> BTreeMap<String, Pkg> {
+    let mut m = BTreeMap::new();
+    for e in fs::read_dir(&format!("{}/installed", STATE)).unwrap_or_default() {
+        if let Some(mut p) = parse_stanzas(&fs::read_to_string(&format!("{}/installed/{}/manifest", STATE, e.name)).unwrap_or_default()).into_iter().next() {
+            p.repo = fs::read_to_string(&format!("{}/installed/{}/origin", STATE, e.name)).unwrap_or_default();
+            m.insert(p.name.clone(), p);
+        }
+    }
+    m
+}
+
+/// A configured repository: `repo <name> <url> [suite] [options]`.
+#[derive(Clone)]
+struct Source { name: String, url: String, suite: String, insecure: bool }
+
+fn sources() -> Vec<Source> {
+    let mut v = Vec::new();
+    let mut text = fs::read_to_string(SOURCES).unwrap_or_default();
+    for e in fs::read_dir("/etc/tpkg/sources.list.d").unwrap_or_default() {
+        if e.name.ends_with(".list") { text.push('\n'); text.push_str(&fs::read_to_string(&format!("/etc/tpkg/sources.list.d/{}", e.name)).unwrap_or_default()); }
+    }
+    for l in text.lines() {
+        let l = l.trim(); if l.is_empty() || l.starts_with('#') { continue; }
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if f.len() >= 3 && f[0] == "repo" {
+            let suite = f.get(3).filter(|x| !x.starts_with('[')).map(|x| x.to_string()).unwrap_or(String::from("stable"));
+            v.push(Source { name: f[1].to_string(), url: f[2].trim_end_matches('/').to_string(), suite, insecure: f.iter().any(|x| *x == "[insecure]" || *x == "[trusted]") });
+        }
+    }
+    v
+}
+
+/// GitHub-hosted repositories keep the signed index in git and the
+/// packages as release assets: github.com/<owner>/<repo>.
+fn github(url: &str) -> Option<(String, String)> {
+    let rest = url.strip_prefix("https://github.com/")?;
+    let mut it = rest.trim_end_matches(".git").splitn(3, '/');
+    Some((it.next()?.to_string(), it.next()?.to_string()))
+}
+
+fn index_url(s: &Source, file: &str) -> String {
+    match github(&s.url) {
+        Some((o, r)) => format!("https://raw.githubusercontent.com/{}/{}/main/dists/{}/{}", o, r, s.suite, file),
+        None => format!("{}/{}", s.url, file),
+    }
+}
+
+fn package_url(s: &Source, filename: &str) -> String {
+    if filename.starts_with("https://") || filename.starts_with("http://") { return filename.to_string(); }
+    match github(&s.url) {
+        Some((o, r)) => format!("https://github.com/{}/{}/releases/download/{}", o, r, filename),
+        None => format!("{}/{}", s.url, filename),
+    }
+}
+
+fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    if let Some(p) = url.strip_prefix("file://") { return fs::read(p).map_err(|e| format!("{}: {}", p, sys::strerror(e))); }
+    if url.starts_with("https://") || url.starts_with("http://") {
+        // TLS comes from curl (universev2 package, preinstalled in the base system)
+        if let Some(curl) = tnu::process::find_in_path("curl") {
+            let tmp = format!("/tmp/.tpkg-dl-{}", sys::getpid());
+            let code = match tnu::process::spawn(&curl, &["curl", "-fsSL", "--retry", "3", "--connect-timeout", "15", "-A", "tpkg/0.2 (FreeTNU)", "-o", &tmp, url], &env::vars()) {
+                Ok(pid) => tnu::process::wait(pid), Err(_) => 126,
+            };
+            let r = fs::read(&tmp);
+            sys::unlink(&tmp);
+            return match (code, r) {
+                (0, Ok(d)) => Ok(d),
+                (22, _) => Err(format!("{}: HTTP error (not found?)", url)),
+                (6, _) => Err(format!("{}: could not resolve host (is the network up? try: dhclient)", url)),
+                (7, _) | (28, _) => Err(format!("{}: could not connect", url)),
+                (c, _) => Err(format!("{}: download failed (curl exit {})", url, c)),
+            };
+        }
+        if let Some(rest) = url.strip_prefix("http://") { return http_get(rest); }
+        return Err(String::from("https needs curl: install it with 'tpkg install curl' from a local repository"));
+    }
+    Err(format!("unsupported URL scheme: {}", url))
+}
+
+/// Minimal native HTTP/1.1 client (plain http mirrors, no curl needed).
+fn http_get(rest: &str) -> Result<Vec<u8>, String> {
+    let (hostport, path) = match rest.find('/') { Some(i) => (&rest[..i], &rest[i..]), None => (rest, "/") };
+    let (h, port) = match hostport.rsplit_once(':') { Some((h, p)) => (h, p.parse().unwrap_or(80)), None => (hostport, 80) };
+    let fd = tnu::net::tcp_connect(h, port)?;
+    let req = format!("GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: tpkg/0.2 (FreeTNU)\r\nConnection: close\r\n\r\n", path, hostport);
+    tnu::net::write_all(fd, req.as_bytes());
+    let mut data = Vec::new(); let mut b = vec![0u8; 65536];
+    loop { let n = sys::read(fd, &mut b); if n <= 0 { break; } data.extend_from_slice(&b[..n as usize]); }
+    sys::close(fd);
+    let hend = data.windows(4).position(|w| w == b"\r\n\r\n").ok_or("malformed HTTP response")?;
+    let head = String::from_utf8_lossy(&data[..hend]).into_owned();
+    let status: u32 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    if (300..400).contains(&status) {
+        if let Some(loc) = head.lines().find_map(|l| l.strip_prefix("Location: ").or_else(|| l.strip_prefix("location: "))) { return fetch(loc.trim()); }
+    }
+    if status != 200 { return Err(format!("HTTP {}", status)); }
+    let body = data[hend + 4..].to_vec();
+    if !head.to_ascii_lowercase().contains("transfer-encoding: chunked") { return Ok(body); }
+    let mut out = Vec::new(); let mut i = 0;
+    while i < body.len() {
+        let Some(e) = body[i..].windows(2).position(|w| w == b"\r\n") else { break };
+        let sz = usize::from_str_radix(core::str::from_utf8(&body[i..i + e]).unwrap_or("0").split(';').next().unwrap_or("0").trim(), 16).unwrap_or(0);
+        if sz == 0 { break; }
+        let st = i + e + 2; out.extend_from_slice(&body[st..(st + sz).min(body.len())]); i = st + sz + 2;
+    }
+    Ok(out)
+}
+
+/// Check `Packages.sig` (hex Ed25519 signature) against /etc/tpkg/keys/*.pub.
+fn verify_index(data: &[u8], sig_hex: &str) -> Option<String> {
+    let sig = tnu::sign::hex_decode(sig_hex.split_whitespace().next().unwrap_or(""))?;
+    for e in fs::read_dir("/etc/tpkg/keys").unwrap_or_default() {
+        let Ok(k) = fs::read_to_string(&format!("/etc/tpkg/keys/{}", e.name)) else { continue };
+        let Some(kb) = tnu::sign::hex_decode(k.lines().find(|l| !l.starts_with('#')).unwrap_or("")) else { continue };
+        let Ok(kb): Result<[u8; 32], _> = kb.try_into() else { continue };
+        if tnu::sign::verify(&kb, data, &sig) { return Some(e.name.clone()); }
+    }
+    None
+}
+
+fn need_root() -> bool { if sys::geteuid() != 0 { eprintln!("tpkg: this operation requires root (try: sudo tpkg ...)"); return false; } true }
+
+fn confirm(yes: bool, q: &str) -> bool {
+    if yes { return true; }
+    print!("{} [Y/n] ", q); tnu::io::flush();
+    let a = tnu::io::read_line_stdin().unwrap_or_default();
+    let a = a.trim().to_lowercase();
+    a.is_empty() || a == "y" || a == "yes" || a == "s" || a == "si"
+}
+
+fn update() -> i32 {
+    if !need_root() { return 1; }
+    let _ = fs::mkdir_p(&format!("{}/lists", STATE), 0o755);
+    let mut st = 0;
+    for src in sources() {
+        let url = index_url(&src, "Packages");
+        match fetch(&url) {
+            Ok(d) => {
+                let remote = !src.url.starts_with("file://");
+                match fetch(&index_url(&src, "Packages.sig")) {
+                    Ok(sig) => match verify_index(&d, &String::from_utf8_lossy(&sig)) {
+                        Some(k) => println!("\x1b[32mSig\x1b[0m {}: good Ed25519 signature ({})", src.name, k),
+                        None => { println!("\x1b[31mErr\x1b[0m {}: BAD signature on the package index, ignoring repository", src.name); st = 1; continue; }
+                    },
+                    Err(_) if remote && !src.insecure => { println!("\x1b[31mErr\x1b[0m {}: index is not signed (add [insecure] to trust it)", src.name); st = 1; continue; }
+                    Err(_) => {}
+                }
+                let n = parse_stanzas(&String::from_utf8_lossy(&d)).len();
+                let _ = fs::write(&format!("{}/lists/{}.Packages", STATE, src.name), &d);
+                println!("\x1b[32mHit\x1b[0m {} {} {} [{} packages]", src.name, src.url, src.suite, n);
+            }
+            Err(e) => { println!("\x1b[31mErr\x1b[0m {} {}: {}", src.name, src.url, e); st = 1; }
+        }
+    }
+    let up = upgradable().len();
+    println!("Reading package lists... Done");
+    if up > 0 { println!("{} package(s) can be upgraded. Run 'tpkg list --upgradable' to see them.", up); } else { println!("All packages are up to date."); }
+    st
+}
+
+fn upgradable() -> Vec<(Pkg, Pkg)> {
+    let av = available();
+    installed().into_values().filter_map(|i| av.get(&i.name).filter(|a| vercmp(&a.version, &i.version) == core::cmp::Ordering::Greater).map(|a| (i, a.clone()))).collect()
+}
+
+fn resolve(names: &[String], av: &BTreeMap<String, Pkg>, inst: &BTreeMap<String, Pkg>) -> Result<Vec<Pkg>, String> {
+    let mut order: Vec<Pkg> = Vec::new();
+    fn visit(n: &str, av: &BTreeMap<String, Pkg>, inst: &BTreeMap<String, Pkg>, order: &mut Vec<Pkg>, stack: &mut Vec<String>, explicit: bool) -> Result<(), String> {
+        let n = n.split_whitespace().next().unwrap_or(n);
+        if order.iter().any(|p| p.name == n) { return Ok(()); }
+        if !explicit && inst.contains_key(n) { return Ok(()); }
+        if stack.iter().any(|s| s == n) { return Ok(()); }
+        let p = av.get(n).ok_or_else(|| format!("unable to locate package {}", n))?;
+        stack.push(n.to_string());
+        for d in &p.depends { visit(d, av, inst, order, stack, false)?; }
+        stack.pop();
+        order.push(p.clone());
+        Ok(())
+    }
+    for n in names { visit(n, av, inst, &mut order, &mut Vec::new(), true)?; }
+    Ok(order)
+}
+
+fn install_archive(data: &[u8], origin: &str) -> Result<Pkg, String> {
+    let unz;
+    let data = if tnu::inflate::is_gzip(data) { unz = tnu::inflate::gunzip(data).map_err(String::from)?; &unz[..] } else { data };
+    let entries = tar::read(data);
+    let man = entries.iter().find(|e| e.path == "TPKG/manifest").ok_or("not a tpkg package (missing TPKG/manifest)")?;
+    let p = parse_stanzas(&String::from_utf8_lossy(&man.data)).into_iter().next().ok_or("invalid manifest")?;
+    if !p.arch.is_empty() && p.arch != "x86_64" && p.arch != "all" { return Err(format!("{}: architecture {} not supported", p.name, p.arch)); }
+    let app_dir = format!("/Applications/{}", if p.app_name.is_empty() { cap(&p.name) } else { p.app_name.clone() });
+    let root = if p.kind == "app" { app_dir.clone() } else { String::new() };
+    // remove files from a previous version first
+    if installed().contains_key(&p.name) { let _ = remove_files(&p.name, false); }
+    let mut files = Vec::new();
+    for e in &entries {
+        let Some(rel) = e.path.strip_prefix("files/") else { continue };
+        if rel.is_empty() { continue; }
+        let dest = format!("{}/{}", root, rel.trim_end_matches('/'));
+        match e.kind {
+            b'5' => { let _ = fs::mkdir_p(&dest, 0o755); }
+            b'2' => {
+                let _ = fs::mkdir_p(&fs::dirname(&dest), 0o755);
+                if sys::lstat(&dest).map(|s| s.is_dir()).unwrap_or(false) { continue; } // keep real directories
+                sys::unlink(&dest); sys::symlink(&e.link, &dest); files.push(dest);
+            }
+            b'1' => {
+                let target = format!("{}/{}", root, e.link.trim_start_matches("./").strip_prefix("files/").unwrap_or(&e.link));
+                let _ = fs::mkdir_p(&fs::dirname(&dest), 0o755);
+                sys::unlink(&dest);
+                if sys::link(&target, &dest) < 0 { if let Ok(d) = fs::read(&target) { let _ = fs::write_mode(&dest, &d, e.mode & 0o7777); } }
+                files.push(dest);
+            }
+            _ => {
+                fs::mkdir_p(&fs::dirname(&dest), 0o755).map_err(|er| format!("{}: {}", dest, sys::strerror(er)))?;
+                // never write through a symlink left by another package (e.g. /bin/bash -> tsh)
+                if sys::lstat(&dest).map(|s| s.is_link()).unwrap_or(false) { sys::unlink(&dest); }
+                fs::write_mode(&dest, &e.data, e.mode & 0o7777).map_err(|er| format!("{}: {}", dest, sys::strerror(er)))?;
+                sys::chmod(&dest, e.mode & 0o7777);
+                files.push(dest);
+            }
+        }
+    }
+    if p.kind == "app" {
+        let _ = fs::mkdir_p("/Applications/.bin", 0o755);
+        for b in fs::read_dir(&format!("{}/bin", app_dir)).unwrap_or_default() {
+            let link = format!("/Applications/.bin/{}", b.name);
+            sys::unlink(&link);
+            sys::symlink(&format!("{}/bin/{}", app_dir, b.name), &link);
+            files.push(link);
+        }
+        files.push(app_dir.clone());
+    }
+    let db = format!("{}/installed/{}", STATE, p.name);
+    let _ = fs::mkdir_p(&db, 0o755);
+    let _ = fs::write(&format!("{}/manifest", db), &man.data);
+    let _ = fs::write(&format!("{}/files", db), (files.join("\n") + "\n").as_bytes());
+    let _ = fs::write(&format!("{}/origin", db), origin.as_bytes());
+    if let Some(post) = entries.iter().find(|e| e.path == "TPKG/postinst") {
+        let tmp = format!("/tmp/{}.postinst", p.name);
+        let _ = fs::write_mode(&tmp, &post.data, 0o755);
+        tnu::process::run(&["/bin/tsh", &tmp]);
+        sys::unlink(&tmp);
+    }
+    Ok(p)
+}
+
+fn cap(s: &str) -> String { let mut c = s.chars(); match c.next() { Some(f) => f.to_uppercase().collect::<String>() + c.as_str(), None => String::new() } }
+
+fn remove_files(name: &str, verbose: bool) -> Result<usize, String> {
+    let db = format!("{}/installed/{}", STATE, name);
+    let list = fs::read_to_string(&format!("{}/files", db)).map_err(|_| format!("package {} is not installed", name))?;
+    let mut n = 0;
+    let mut dirs = Vec::new();
+    for f in list.lines().rev() {
+        if f.is_empty() { continue; }
+        if fs::is_dir(f) && sys::lstat(f).map(|s| !s.is_link()).unwrap_or(false) { dirs.push(f.to_string()); continue; }
+        if sys::unlink(f) == 0 { n += 1; if verbose { println!("  removed {}", f); } }
+    }
+    for d in dirs { let _ = fs::remove_all(&d); }
+    Ok(n)
+}
+
+fn auto_snapshot(what: &str) {
+    let conf = fs::read_to_string("/etc/tpkg/tpkg.conf").unwrap_or_default();
+    if conf.lines().any(|l| l.trim() == "AutoSnapshot=yes") {
+        print!("Creating pre-transaction snapshot ");
+        match tnu::snap::create(&format!("pre-{}", what), "pre-tpkg", &format!("before tpkg {}", what), |_| { print!("."); tnu::io::flush(); }) {
+            Ok(s) => println!(" #{}", s.id), Err(e) => println!(" failed: {}", e),
+        }
+    }
+}
+
+fn install(names: &[String], yes: bool, reinstall: bool) -> i32 {
+    if !need_root() { return 1; }
+    let mut local: Vec<String> = names.iter().filter(|n| n.ends_with(".tpkg") || n.contains('/')).cloned().collect();
+    let repo: Vec<String> = names.iter().filter(|n| !local.contains(n)).cloned().collect();
+    let av = available();
+    let inst = installed();
+    let plan = match resolve(&repo, &av, &if reinstall { BTreeMap::new() } else { inst.clone() }) { Ok(p) => p, Err(e) => { eprintln!("E: {}", e); return 100; } };
+    let plan: Vec<Pkg> = plan.into_iter().filter(|p| reinstall || inst.get(&p.name).map_or(true, |i| vercmp(&p.version, &i.version) == core::cmp::Ordering::Greater)).collect();
+    if plan.is_empty() && local.is_empty() { for n in &repo { if let Some(i) = inst.get(n) { println!("{} is already the newest version ({}).", n, i.version); } } return 0; }
+    if !plan.is_empty() {
+        println!("The following packages will be \x1b[1minstalled\x1b[0m:");
+        println!("  {}", plan.iter().map(|p| format!("{} ({}) [{}]", p.name, p.version, p.kind)).collect::<Vec<_>>().join("\n  "));
+        let total: u64 = plan.iter().map(|p| p.size).sum();
+        println!("Need to get {} of archives.", util::human_size(total));
+        if !confirm(yes, "Do you want to continue?") { println!("Abort."); return 1; }
+    }
+    auto_snapshot("install");
+    let srcs: BTreeMap<String, Source> = sources().into_iter().map(|s| (s.name.clone(), s)).collect();
+    for p in &plan {
+        let url = match srcs.get(&p.repo) { Some(s) => package_url(s, &p.filename), None => { eprintln!("E: {}: repository '{}' is no longer configured", p.name, p.repo); return 100; } };
+        print!("Get: {} {} [{}] ", p.name, p.version, util::human_size(p.size)); tnu::io::flush();
+        let data = match fetch(&url) { Ok(d) => d, Err(e) => { println!("\n\x1b[31mE:\x1b[0m {}", e); return 100; } };
+        if !p.sha256.is_empty() && tnu::sha256::hex(&data) != p.sha256 { println!("\n\x1b[31mE:\x1b[0m checksum mismatch for {}", p.name); return 100; }
+        println!("\x1b[32m✓ verified\x1b[0m");
+        let _ = fs::mkdir_p(&format!("{}/cache", STATE), 0o755);
+        let cache_name = p.filename.rsplit('/').next().unwrap_or(&p.filename);
+        if fs::read_to_string("/etc/tpkg/tpkg.conf").unwrap_or_default().lines().any(|l| l.trim() == "KeepCache=yes") { let _ = fs::write(&format!("{}/cache/{}", STATE, cache_name), &data); }
+        match install_archive(&data, &p.repo) {
+            Ok(q) => println!("Setting up {} ({}) {}", q.name, q.version, if q.kind == "app" { format!("→ /Applications/{}", if q.app_name.is_empty() { cap(&q.name) } else { q.app_name.clone() }) } else { String::from("→ /") }),
+            Err(e) => { eprintln!("\x1b[31mE:\x1b[0m {}", e); return 100; }
+        }
+    }
+    for f in local.drain(..) {
+        match fs::read(&f) {
+            Ok(d) => match install_archive(&d, "local") { Ok(q) => println!("Setting up {} ({}) from {}", q.name, q.version, f), Err(e) => { eprintln!("E: {}: {}", f, e); return 100; } },
+            Err(e) => { eprintln!("E: {}: {}", f, sys::strerror(e)); return 100; }
+        }
+    }
+    0
+}
+
+fn remove(names: &[String], yes: bool) -> i32 {
+    if !need_root() { return 1; }
+    let inst = installed();
+    let mut st = 0;
+    let targets: Vec<&String> = names.iter().filter(|n| { if !inst.contains_key(*n) { eprintln!("Package '{}' is not installed, so not removed", n); st = 1; false } else { true } }).collect();
+    if targets.is_empty() { return st; }
+    for n in &targets {
+        let users: Vec<&String> = inst.values().filter(|p| p.depends.iter().any(|d| d.split_whitespace().next() == Some(n.as_str())) && !targets.contains(&&p.name)).map(|p| &p.name).collect();
+        if !users.is_empty() { eprintln!("E: {} is required by: {}", n, users.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")); return 1; }
+    }
+    println!("The following packages will be \x1b[1mREMOVED\x1b[0m:\n  {}", targets.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" "));
+    if !confirm(yes, "Do you want to continue?") { println!("Abort."); return 1; }
+    auto_snapshot("remove");
+    for n in targets {
+        match remove_files(n, false) { Ok(c) => { let _ = fs::remove_all(&format!("{}/installed/{}", STATE, n)); println!("Removing {} ({} files)", n, c); } Err(e) => { eprintln!("E: {}", e); st = 1; } }
+    }
+    st
+}
+
+fn build(dir: &str, out: Option<&String>) -> i32 {
+    let man = match fs::read_to_string(&fs::join(dir, "TPKG/manifest")) { Ok(m) => m, Err(_) => { eprintln!("tpkg build: {}/TPKG/manifest not found", dir); return 1; } };
+    let Some(p) = parse_stanzas(&man).into_iter().next() else { eprintln!("tpkg build: invalid manifest"); return 1 };
+    let mut ar = Vec::new();
+    fn add(ar: &mut Vec<u8>, base: &str, rel: &str) {
+        let full = fs::join(base, rel);
+        let Ok(s) = sys::lstat(&full) else { return };
+        if s.is_dir() { tar::write_entry(ar, &format!("{}/", rel), 0o755, b'5', &[]); for e in fs::read_dir(&full).unwrap_or_default() { add(ar, base, &format!("{}/{}", rel, e.name)); } }
+        else { tar::write_entry(ar, rel, s.mode & 0o7777, b'0', &fs::read(&full).unwrap_or_default()); }
+    }
+    add(&mut ar, dir, "TPKG");
+    add(&mut ar, dir, "files");
+    tar::finish(&mut ar);
+    let name = out.cloned().unwrap_or_else(|| format!("{}_{}.tpkg", p.name, p.version));
+    if let Err(e) = fs::write(&name, &ar) { eprintln!("tpkg build: {}: {}", name, sys::strerror(e)); return 1; }
+    println!("Built {} ({}, sha256 {})", name, util::human_size(ar.len() as u64), &tnu::sha256::hex(&ar)[..16]);
+    0
+}
+
+fn usage() -> i32 {
+    println!("tpkg 0.2.0 — FreeTNU package manager (default repository: universev2)\n");
+    println!("Usage: tpkg <command> [options] [packages]\n");
+    println!("  update                  refresh package lists from repositories");
+    println!("  upgrade                 upgrade all upgradable packages");
+    println!("  install <pkg|file.tpkg> install packages (with dependencies)");
+    println!("  reinstall <pkg>         reinstall packages");
+    println!("  remove <pkg>            remove packages");
+    println!("  search <term>           search package names and descriptions");
+    println!("  show <pkg>              show package details");
+    println!("  list [--installed|--upgradable|--apps|--legacy]");
+    println!("  files <pkg>             list files installed by a package");
+    println!("  build <dir> [out.tpkg]  build a package from a directory");
+    println!("  clean                   clear the download cache\n");
+    println!("Options: -y/--yes assume yes.  App packages go to /Applications, legacy packages to /bin, /usr, ...");
+    0
+}
+
+fn main() -> i32 {
+    let a = env::args();
+    let yes = a.iter().any(|x| x == "-y" || x == "--yes");
+    let quiet = a.iter().any(|x| x == "--quiet" || x == "-q");
+    let args: Vec<String> = a.iter().skip(1).filter(|x| !x.starts_with('-')).cloned().collect();
+    let flags: Vec<&String> = a.iter().skip(1).filter(|x| x.starts_with("--")).collect();
+    let Some(cmd) = args.first() else { return usage() };
+    let rest = &args[1..];
+    match cmd.as_str() {
+        "update" => update(),
+        "upgrade" | "full-upgrade" | "dist-upgrade" => {
+            let ups = upgradable();
+            if ups.is_empty() { println!("0 upgraded, 0 newly installed, 0 to remove."); return 0; }
+            for (i, n) in &ups { println!("  {} {} → {}", i.name, i.version, n.version); }
+            let names: Vec<String> = ups.iter().map(|u| u.0.name.clone()).collect();
+            install(&names, yes, false)
+        }
+        "install" => { if rest.is_empty() { eprintln!("E: no packages specified"); return 1; } install(rest, yes, false) }
+        "reinstall" => install(rest, yes, true),
+        "remove" | "purge" | "uninstall" => remove(rest, yes),
+        "search" => {
+            let q = rest.join(" ").to_lowercase();
+            let inst = installed();
+            for p in available().values() {
+                if p.name.contains(&q) || p.desc.to_lowercase().contains(&q) {
+                    println!("\x1b[1;32m{}\x1b[0m/{} {} {} [{}]{}", p.name, p.repo, p.version, p.arch, p.kind, if inst.contains_key(&p.name) { " \x1b[36m[installed]\x1b[0m" } else { "" });
+                    println!("  {}\n", p.desc);
+                }
+            }
+            0
+        }
+        "show" | "info" => {
+            let av = available(); let inst = installed();
+            let mut st = 0;
+            for n in rest {
+                let Some(p) = av.get(n).or(inst.get(n)) else { eprintln!("E: no package {}", n); st = 1; continue };
+                println!("Package: {}\nVersion: {}\nType: {} ({})\nArchitecture: {}\nDepends: {}\nSize: {}\nRepository: {}\nInstalled: {}\nDescription: {}\n",
+                    p.name, p.version, p.kind, if p.kind == "app" { "/Applications" } else { "legacy POSIX hierarchy" }, p.arch, p.depends.join(", "), util::human_size(p.size), p.repo,
+                    inst.get(n).map(|i| i.version.clone()).unwrap_or(String::from("no")), p.desc);
+            }
+            st
+        }
+        "list" => {
+            let inst = installed();
+            let up: Vec<String> = upgradable().into_iter().map(|u| u.0.name).collect();
+            let show_inst = flags.iter().any(|f| *f == "--installed"); let show_up = flags.iter().any(|f| *f == "--upgradable");
+            let apps = flags.iter().any(|f| *f == "--apps"); let legacy = flags.iter().any(|f| *f == "--legacy");
+            let src: Vec<Pkg> = if show_inst || show_up { inst.values().cloned().collect() } else { let mut m = available(); for (k, v) in &inst { m.entry(k.clone()).or_insert(v.clone()); } m.into_values().collect() };
+            for p in src {
+                if show_up && !up.contains(&p.name) { continue; }
+                if apps && p.kind != "app" { continue; } if legacy && p.kind != "legacy" { continue; }
+                let tag = if up.contains(&p.name) { " [upgradable]" } else if inst.contains_key(&p.name) { " [installed]" } else { "" };
+                println!("\x1b[32m{}\x1b[0m/{} {} {} [{}]\x1b[36m{}\x1b[0m", p.name, if p.repo.is_empty() { "local" } else { &p.repo }, inst.get(&p.name).map(|i| i.version.clone()).unwrap_or(p.version.clone()), p.arch, p.kind, tag);
+            }
+            0
+        }
+        "files" => { for n in rest { print!("{}", fs::read_to_string(&format!("{}/installed/{}/files", STATE, n)).unwrap_or_else(|_| format!("package {} is not installed\n", n))); } 0 }
+        "build" => match rest.first() { Some(d) => build(d, rest.get(1)), None => { eprintln!("usage: tpkg build <dir> [out.tpkg]"); 1 } },
+        "clean" => { if !need_root() { return 1; } let _ = fs::remove_all(&format!("{}/cache", STATE)); let _ = fs::mkdir_p(&format!("{}/cache", STATE), 0o755); println!("Cache cleaned."); 0 }
+        "rebuild-index" => { let n = installed().len(); if !quiet { println!("{} packages installed", n); } 0 }
+        _ => { eprintln!("E: invalid operation {}", cmd); usage(); 1 }
+    }
+}
