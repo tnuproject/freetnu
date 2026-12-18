@@ -81,6 +81,7 @@ extern "C" fn kmain() -> ! {
             mm::pmm::add_region(e.base, e.length);
         }
     }
+    match mm::pmm::dma_pool() { Some(b) => klog!("mm: DMA pool of 16 MiB at {:#x}", b), None => klog!("mm: no DMA pool (no large region below 4 GiB)") }
 
     // ------------------------------------------------------------- console
     let mut fb_info = None;
