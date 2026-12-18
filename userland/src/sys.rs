@@ -42,6 +42,8 @@ pub fn brk(addr: u64) -> u64 { unsafe { syscall3(SYS_BRK, addr, 0, 0) as u64 } }
 pub fn ioctl(fd: i32, req: u64, arg: u64) -> i64 { unsafe { syscall3(SYS_IOCTL, fd as u64, req, arg) } }
 pub fn pipe() -> Result<(i32, i32), i64> { let mut fds = [0i32; 2]; let r = unsafe { syscall3(SYS_PIPE, fds.as_mut_ptr() as u64, 0, 0) }; if r < 0 { Err(r) } else { Ok((fds[0], fds[1])) } }
 pub fn dup(fd: i32) -> i64 { unsafe { syscall3(SYS_DUP, fd as u64, 0, 0) } }
+/// syslog(2)/klogctl: 6 = kernel messages off the console, 7 = on.
+pub fn klogctl(action: i32, len: i64) -> i64 { unsafe { syscall3(103, action as u64, 0, len as u64) } }
 pub fn dup2(a: i32, b: i32) -> i64 { unsafe { syscall3(SYS_DUP2, a as u64, b as u64, 0) } }
 pub fn sched_yield() { unsafe { syscall3(SYS_YIELD, 0, 0, 0); } }
 pub fn sleep_ms(ms: u64) { let ts = [ms / 1000, (ms % 1000) * 1_000_000]; unsafe { syscall3(SYS_NANOSLEEP, ts.as_ptr() as u64, 0, 0); } }

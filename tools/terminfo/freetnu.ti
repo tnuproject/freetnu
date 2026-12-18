@@ -1,0 +1,8 @@
+# FreeTNU framebuffer console: Linux console keys, xterm 256 colours and
+# alternate screen (compiled to /etc/terminfo/f/freetnu by the build).
+freetnu|FreeTNU framebuffer console,
+	colors#256, pairs#32767,
+	setaf=\E[%?%p1%{8}%<%t3%p1%d%e%p1%{16}%<%t9%p1%{8}%-%d%e38;5;%p1%d%;m,
+	setab=\E[%?%p1%{8}%<%t4%p1%d%e%p1%{16}%<%t10%p1%{8}%-%d%e48;5;%p1%d%;m,
+	smcup=\E[?1049h, rmcup=\E[?1049l,
+	use=linux,

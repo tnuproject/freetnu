@@ -40,6 +40,29 @@ pub struct Inner {
     pub gid: u32,
     pub mtime: u64,
     pub nlink: u32,
+    /// Change version (bumped on every content or metadata change) and the
+    /// first byte of file data changed since the last save: both drive the
+    /// incremental root journal in fs::persist.
+    pub ver: u64,
+    pub dirty_from: usize,
+}
+
+/// `dirty_from` value of a node whose data is saved.
+pub const CLEAN: usize = usize::MAX;
+static NEXT_VER: AtomicU64 = AtomicU64::new(1);
+
+impl Inner {
+    /// File data changed from byte `from` on.
+    pub fn mark(&mut self, from: usize) {
+        self.ver = NEXT_VER.fetch_add(1, Ordering::Relaxed);
+        if from < self.dirty_from { self.dirty_from = from; }
+        crate::fs::persist::touch();
+    }
+    /// Only metadata (mode, owner, times) changed.
+    pub fn mark_meta(&mut self) {
+        self.ver = NEXT_VER.fetch_add(1, Ordering::Relaxed);
+        crate::fs::persist::touch();
+    }
 }
 
 pub struct Node {
@@ -53,7 +76,7 @@ impl Node {
     pub fn new(kind: Kind, mode: u32, uid: u32, gid: u32) -> Arc<Node> {
         Arc::new(Node {
             ino: NEXT_INO.fetch_add(1, Ordering::Relaxed),
-            inner: Mutex::new(Inner { kind, mode, uid, gid, mtime: crate::time::now(), nlink: 1 }),
+            inner: Mutex::new(Inner { kind, mode, uid, gid, mtime: crate::time::now(), nlink: 1, ver: NEXT_VER.fetch_add(1, Ordering::Relaxed), dirty_from: 0 }),
         })
     }
     pub fn new_dir(mode: u32, uid: u32, gid: u32) -> Arc<Node> { Node::new(Kind::Dir(BTreeMap::new()), mode, uid, gid) }
@@ -325,7 +348,9 @@ pub fn write_file(abs: &str, data: &[u8], mode: u32) -> Result<(), i64> {
         Ok(n) => n,
         Err(_) => create(abs, Kind::File(Vec::new()), mode, 0, 0)?,
     };
-    if let Kind::File(d) = &mut node.inner.lock().kind { d.clear(); d.extend_from_slice(data); }
+    let mut g = node.inner.lock();
+    if let Kind::File(d) = &mut g.kind { d.clear(); d.extend_from_slice(data); }
+    g.mark(0);
     Ok(())
 }
 

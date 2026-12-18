@@ -269,7 +269,7 @@ pub fn write(f: &FileRef, data: &[u8]) -> Io {
                     if off + data.len() > d.len() { d.resize(off + data.len(), 0); }
                     d[off..off + data.len()].copy_from_slice(data);
                     g.mtime = crate::time::now();
-                    crate::fs::persist::touch();
+                    g.mark(off);
                     (Io::Done(data.len() as i64), Some((off + data.len()) as u64))
                 }
                 Kind::Dev(Device::Console) => { drop(g); crate::tty::write(data); (Io::Done(data.len() as i64), None) }

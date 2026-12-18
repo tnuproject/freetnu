@@ -93,6 +93,17 @@ fn start(u: &mut Unit) {
     if pid == 0 {
         sys::setpgid(0, 0);
         if u.foreground { term::set_foreground(sys::getpid()); }
+        if !u.foreground {
+            // background services never write on the console (it belongs to
+            // the login prompt and the shell): their output goes to a log
+            let _ = fs::mkdir_p("/var/log/bootd", 0o755);
+            let null = sys::open("/dev/null", sys::O_RDWR, 0);
+            let log = sys::open(&format!("/var/log/bootd/{}.log", u.name), sys::O_WRONLY | sys::O_CREAT | sys::O_APPEND, 0o640);
+            if null >= 0 { sys::dup2(null as i32, 0); }
+            if log >= 0 { sys::dup2(log as i32, 1); sys::dup2(log as i32, 2); }
+            if null > 2 { sys::close(null as i32); }
+            if log > 2 { sys::close(log as i32); }
+        }
         if u.user != 0 { sys::setgid(u.user); sys::setuid(u.user); }
         let argv: Vec<&str> = u.exec.iter().map(|s| s.as_str()).collect();
         let r = sys::execve(argv[0], &argv, &env);
@@ -167,7 +178,7 @@ fn main() -> i32 {
     status(INFO, &format!("Loaded {} service units.", units.len()));
 
     for u in units.iter_mut() {
-        if !u.enabled { continue; }
+        if !u.enabled || u.foreground { continue; }
         if u.kind == Kind::Oneshot {
             start(u);
             if u.pid > 0 {
@@ -178,11 +189,20 @@ fn main() -> i32 {
             }
             if u.state == St::Exited { status(OK, &format!("Finished {}.", u.desc)); } else { status(FAIL, &format!("Failed to start {}.", u.desc)); }
         } else {
-            if u.foreground { status(OK, &format!("Started {}.", u.desc)); println!(); tnu::io::flush(); start(u); }
-            else { start(u); status(if u.state == St::Running { OK } else { FAIL }, &format!("Started {}.", u.desc)); }
+            start(u);
+            status(if u.state == St::Running { OK } else { FAIL }, &format!("Started {}.", u.desc));
         }
     }
     status(OK, "Reached target Multi-User System.");
+    // From here on the console belongs to the login prompt and the shell:
+    // kernel messages only go to dmesg (boot with `debug` to keep them).
+    if !fs::read_to_string("/proc/cmdline").unwrap_or_default().split_whitespace().any(|a| a == "debug") { sys::klogctl(6, 0); }
+    for u in units.iter_mut().filter(|u| u.enabled && u.foreground) {
+        status(OK, &format!("Started {}.", u.desc));
+        println!();
+        tnu::io::flush();
+        start(u);
+    }
     write_status(&units);
 
     let ctl = "/run/bootd/control";

@@ -95,7 +95,7 @@ fn candidates() -> Vec<Bundle> {
 
 fn curl(url: &str, out: &str, quiet: bool) -> Result<(), String> {
     let Some(curl) = tnu::process::find_in_path("curl") else { return Err(String::from("curl is not installed (tpkg install curl)")) };
-    let mut args = vec!["curl", "-fsSL", "--retry", "2", "--connect-timeout", "10", "-A", "tnu-update/0.2 (FreeTNU)", "-o", out, url];
+    let mut args = vec!["curl", if quiet { "-fsL" } else { "-fsSL" }, "--retry", "2", "--connect-timeout", "10", "-A", "tnu-update/0.2 (FreeTNU)", "-o", out, url];
     if !quiet && url.ends_with(".tnuup") { args[1] = "-fL"; args.insert(2, "--progress-bar"); }
     let code = match tnu::process::spawn(&curl, &args, &env::vars()) {
         Ok(pid) => tnu::process::wait(pid),
@@ -222,16 +222,24 @@ fn restore_boot() -> Result<bool, String> {
 
 // ------------------------------------------------------------------ commands
 
+/// The boot check leaves a note that login shows (it never prints on the console).
+fn notice(text: &str) {
+    let _ = fs::mkdir_p("/run/motd.d", 0o755);
+    let _ = fs::write("/run/motd.d/50-update", format!("{}\n", text).as_bytes());
+}
+
 fn check(boot: bool) -> i32 {
     let cur = os_field("VERSION_ID");
     if !boot { println!("Current system: {} {} (channel: {})", os_field("NAME"), cur, conf("Channel")); }
     if let Some(b) = candidates().into_iter().filter(|b| newer(&b.version)).last() {
+        if boot { notice(&format!("  * FreeTNU {} is available: sudo tnu-update apply", b.version)); return 0; }
         println!("\x1b[1;32mUpdate available:\x1b[0m FreeTNU {} \"{}\" ({}) — run 'sudo tnu-update apply'", b.version, b.codename, b.released);
         if !boot && !b.notes.is_empty() { println!("  {}", b.notes); }
         return 0;
     }
     match remote(true) {
         Ok(r) if newer(&r.version) => {
+            if boot { notice(&format!("  * FreeTNU {} is available ({}): sudo tnu-update apply", r.version, util::human_size(r.size))); return 0; }
             println!("\x1b[1;32mUpdate available:\x1b[0m FreeTNU {} \"{}\" ({}, {}) — run 'sudo tnu-update apply'", r.version, r.codename, r.released, util::human_size(r.size));
             if !boot && !r.notes.is_empty() { println!("  {}", r.notes); }
         }

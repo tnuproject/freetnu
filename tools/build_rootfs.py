@@ -191,6 +191,26 @@ def install_limine():
     else:
         print("warning: limine-linux not built (needs zig or musl-gcc): installed disks will boot on UEFI only")
 
+def install_terminfo():
+    """Compile the `freetnu` terminfo entry (TERM of the console), so ncurses
+    programs such as nano work. Without tic, login falls back to TERM=linux."""
+    src = os.path.join(ROOT, "tools/terminfo/freetnu.ti")
+    tic = shutil.which("tic")
+    if not tic:
+        print("warning: tic not found: no terminfo entry for TERM=freetnu (login will use TERM=linux)")
+        return
+    tmp = os.path.join(ROOT, "build/terminfo")
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    r = subprocess.run([tic, "-o", tmp, src], capture_output=True, text=True)
+    built = [os.path.join(d, f) for d, _, fs in os.walk(tmp) for f in fs if f == "freetnu"]
+    if r.returncode != 0 or not built:
+        print("warning: tic failed: " + r.stderr.strip()); return
+    for base in ("etc/terminfo", "usr/share/terminfo"):
+        dst = os.path.join(STAGE, base, "f")
+        os.makedirs(dst, exist_ok=True)
+        shutil.copyfile(built[0], os.path.join(dst, "freetnu"))
+
 def shadow_hash(pw):
     salt = os.urandom(8).hex()
     return f"$tnu${salt}${hashlib.sha256((salt + pw).encode()).hexdigest()}"
@@ -224,6 +244,7 @@ def main():
     install("tnu-update", f"{STAGE}/usr/sbin/tnu-update")
     install("sysinstall", f"{STAGE}/usr/sbin/sysinstall")
     install_limine()
+    install_terminfo()
     for doc in ["README.md", "ROADMAP.md"]:
         if os.path.exists(os.path.join(ROOT, doc)): shutil.copyfile(os.path.join(ROOT, doc), f"{STAGE}/usr/share/doc/freetnu/{doc}")
     with open(f"{STAGE}/etc/shadow", "w") as f:

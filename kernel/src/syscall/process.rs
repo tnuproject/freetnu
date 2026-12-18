@@ -91,6 +91,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         // FreeTNU private calls
         500 => sys_proclist(a, b),
         501 => match uslice_mut(a, b as usize) { Ok(s) => crate::log::dmesg(s) as i64, Err(e) => e },
+        103 => sys_syslog(a as i32, b, c as i64),
         502 => sys_keymap(a, b),
         503 => match uslice_mut(a, b as usize) { Ok(s) => { let l = crate::drivers::keyboard::layout().as_bytes(); let k = l.len().min(s.len()); s[..k].copy_from_slice(&l[..k]); k as i64 } Err(e) => e },
         504 => match uslice(a, b as usize) { Ok(s) => { if let Ok(t) = core::str::from_utf8(s) { crate::klog!("{}", t.trim_end()); } 0 } Err(e) => e },
@@ -377,6 +378,26 @@ fn sys_uname(out: u64) -> i64 {
         u[i][..b.len().min(64)].copy_from_slice(&b[..b.len().min(64)]);
     }
     match put(out, u) { Ok(()) => 0, Err(e) => e }
+}
+
+/// syslog(2)/klogctl: read the ring buffer, and turn kernel messages on the
+/// console off (6) / on (7) / set the console level (8, 1..=8).
+fn sys_syslog(action: i32, buf: u64, len: i64) -> i64 {
+    use core::sync::atomic::Ordering::Relaxed;
+    match action {
+        0 | 1 => 0,
+        2 | 3 | 4 => match uslice_mut(buf, len.max(0) as usize) { Ok(s) => crate::log::dmesg(s) as i64, Err(e) => e },
+        5 => 0,
+        6 | 7 | 8 => {
+            if !is_root() { return EPERM; }
+            let on = match action { 6 => false, 7 => true, _ => len > 1 };
+            crate::log::QUIET.store(!on, Relaxed);
+            0
+        }
+        9 => 0,
+        10 => 128 * 1024,
+        _ => EINVAL,
+    }
 }
 
 fn sys_setname(m: &Mutex<String>, p: u64, len: u64) -> i64 {

@@ -42,6 +42,10 @@ fn main() -> i32 {
         if let Ok(prev) = fs::read_to_string(&last) { println!("Last login: {} on tty0", prev.trim()); }
         let _ = fs::write(&last, tnu::time::format_date(tnu::time::now()).as_bytes());
         if let Ok(m) = fs::read_to_string("/etc/motd") { print!("{}", m); }
+        // notes left by services (update available, ...)
+        let mut notes: Vec<String> = fs::read_dir("/run/motd.d").unwrap_or_default().into_iter().map(|e| e.name).collect();
+        notes.sort();
+        for n in notes { if let Ok(t) = fs::read_to_string(&format!("/run/motd.d/{}", n)) { print!("{}", t); } }
         tnu::io::flush();
         sys::setgid(u.gid);
         sys::setuid(u.uid);
@@ -49,7 +53,7 @@ fn main() -> i32 {
         let path = if u.uid == 0 { "PATH=/bin:/sbin:/usr/bin:/usr/sbin:/Applications/.bin" } else { "PATH=/bin:/usr/bin:/Applications/.bin" };
         let env = vec![
             format!("HOME={}", u.home), format!("USER={}", u.name), format!("LOGNAME={}", u.name),
-            format!("SHELL={}", u.shell), String::from(path), String::from("TERM=freetnu"), String::from("LANG=C.UTF-8"),
+            format!("SHELL={}", u.shell), String::from(path), String::from(if fs::exists("/etc/terminfo/f/freetnu") || fs::exists("/usr/share/terminfo/f/freetnu") { "TERM=freetnu" } else { "TERM=linux" }), String::from("LANG=C.UTF-8"),
         ];
         let argv0 = format!("-{}", fs::basename(&u.shell));
         let r = sys::execve(&u.shell, &[&argv0], &env);

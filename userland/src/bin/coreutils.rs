@@ -1035,6 +1035,13 @@ fn killall(a: &[String]) -> i32 {
 }
 
 fn dmesg(a: &[String]) -> i32 {
+    // -D / -E: kernel messages off / on the console, -n LEVEL like Linux
+    let ctl = if a.iter().any(|x| x == "-D") { Some(6) } else if a.iter().any(|x| x == "-E") { Some(7) }
+        else { a.iter().position(|x| x == "-n").and_then(|i| a.get(i + 1)).and_then(|l| l.parse::<i64>().ok()).map(|l| if l > 1 { 7 } else { 6 }) };
+    if let Some(c) = ctl {
+        if sys::klogctl(c, 0) < 0 { eprintln!("dmesg: operation not permitted (run as root)"); return 1; }
+        return 0;
+    }
     let d = sys::dmesg();
     let s = String::from_utf8_lossy(&d);
     let nocolor = !tnu::io::is_tty(1) || a.iter().any(|x| x == "--nocolor");
@@ -1181,11 +1188,16 @@ fn fetch(_: &[String]) -> i32 {
     let pkgs = fs::read_dir("/var/tpkg/installed").map(|v| v.len()).unwrap_or(0);
     let apps = fs::read_dir("/Applications").map(|v| v.into_iter().filter(|e| !e.name.starts_with('.')).count()).unwrap_or(0);
     let (c, r) = term::size();
-    let logo = [
-        "\x1b[1;96m   ______________  \x1b[0m", "\x1b[1;96m  /             /  \x1b[0m", "\x1b[1;96m /_____   _____/   \x1b[0m",
-        "\x1b[1;96m      /  /         \x1b[0m", "\x1b[1;94m     /  /  _  __   \x1b[0m", "\x1b[1;94m    /  /  / |/ /   \x1b[0m",
-        "\x1b[1;94m   /__/  /    /    \x1b[0m", "\x1b[1;95m        /_/|_/     \x1b[0m", "\x1b[1;95m        FreeTNU    \x1b[0m", "                   ",
+    // a 3D "T": top and right faces drawn with / and |
+    const T: [&str; 12] = [
+        "      ____________________  ", "     /                   /| ", "    /                   / | ",
+        "   /___________________/ /  ", "   |                   |/   ", "   |_______     _______|    ",
+        "           |   |  |         ", "           |   |  |         ", "           |   |  |         ",
+        "           |   |  |         ", "           |   | /          ", "           |___|/           ",
     ];
+    const SHADE: [&str; 12] = ["96", "96", "96", "96", "36", "36", "94", "94", "94", "34", "35", "35"];
+    let logo: Vec<String> = T.iter().zip(SHADE.iter()).map(|(l, c)| format!("\x1b[1;{}m{}\x1b[0m", c, l)).collect();
+    let blank = " ".repeat(T[0].len());
     let info = [
         format!("\x1b[1;96m{}\x1b[0m@\x1b[1;96m{}\x1b[0m", user, u.nodename), String::from("-----------------"),
         format!("\x1b[1;96mOS\x1b[0m: {} {}", pretty, u.machine), format!("\x1b[1;96mKernel\x1b[0m: {} {}", u.sysname, u.release),
@@ -1194,8 +1206,8 @@ fn fetch(_: &[String]) -> i32 {
         format!("\x1b[1;96mCPU\x1b[0m: {}", cpu), format!("\x1b[1;96mMemory\x1b[0m: {} MiB / {} MiB", (si.total_kb - si.free_kb) / 1024, si.total_kb / 1024),
     ];
     println!();
-    for i in 0..logo.len().max(info.len()) { println!("{} {}", logo.get(i).copied().unwrap_or("                   "), info.get(i).cloned().unwrap_or_default()); }
-    let mut colors = String::from("                    ");
+    for i in 0..logo.len().max(info.len()) { println!("{} {}", logo.get(i).cloned().unwrap_or_else(|| blank.clone()), info.get(i).cloned().unwrap_or_default()); }
+    let mut colors = format!("{} ", blank);
     for i in 0..8 { colors.push_str(&format!("\x1b[4{}m   ", i)); }
     println!("{}\x1b[0m\n", colors);
     0

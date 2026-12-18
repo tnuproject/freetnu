@@ -31,8 +31,9 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         33 => sys_dup3(a, b, 0, true),
         40 => sys_sendfile(tf, a, b, c, d),
         72 => sys_fcntl(a, b as u32, c),
-        162 | 306 => crate::fs::persist::sync(false), // sync, syncfs: write the root image back
-        73 | 74 | 75 | 187 | 221 | 277 => 0, // flock, fsync, fdatasync, readahead, fadvise, sync_file_range
+        // sync, syncfs, fsync, fdatasync: commit the changes to the root journal
+        162 | 306 | 74 | 75 => crate::fs::persist::sync(false),
+        73 | 187 | 221 | 277 => 0, // flock, readahead, fadvise, sync_file_range
         76 => sys_truncate(a, b as i64),
         77 => sys_ftruncate(a, b as i64),
         78 => sys_getdents(a, b, c, false),
@@ -214,7 +215,7 @@ fn sys_openat(dirfd: i64, p: u64, flags: u32, mode: u32) -> i64 {
         if !vfs::access(&node, uid, gid, want) { return EACCES; }
         if flags & O_TRUNC != 0 && acc != O_RDONLY {
             let mut g = node.inner.lock();
-            if let Kind::File(d) = &mut g.kind { d.clear(); g.mtime = crate::time::now(); }
+            if let Kind::File(d) = &mut g.kind { d.clear(); g.mtime = crate::time::now(); g.mark(0); }
         }
     }
     let dev = if let Kind::Dev(d) = node.inner.lock().kind { Some(d) } else { None };
@@ -393,7 +394,7 @@ fn truncate_node(n: &Node, len: i64) -> i64 {
     if len < 0 { return EINVAL; }
     let mut g = n.inner.lock();
     match &mut g.kind {
-        Kind::File(d) => { d.resize(len as usize, 0); g.mtime = crate::time::now(); 0 }
+        Kind::File(d) => { let from = d.len().min(len as usize); d.resize(len as usize, 0); g.mtime = crate::time::now(); g.mark(from); 0 }
         Kind::Dir(_) => EISDIR,
         _ => EINVAL,
     }
@@ -749,6 +750,7 @@ fn chmod_node(n: &Node, mode: u32) -> i64 {
     let mut g = n.inner.lock();
     if uid != 0 && g.uid != uid { return EPERM; }
     g.mode = mode & 0o7777;
+    g.mark_meta();
     0
 }
 
@@ -769,6 +771,7 @@ fn chown_node(n: &Node, nuid: u32, ngid: u32) -> i64 {
     if nuid != u32::MAX { g.uid = nuid; }
     if ngid != u32::MAX { g.gid = ngid; }
     if uid != 0 { g.mode &= !0o6000; }
+    g.mark_meta();
     0
 }
 
@@ -803,6 +806,7 @@ fn set_mtime(path: &str, follow: bool, t: Option<u64>) -> i64 {
     let mut g = n.inner.lock();
     if uid != 0 && g.uid != uid && t.is_some() { return EPERM; }
     g.mtime = t.unwrap_or_else(crate::time::now);
+    g.mark_meta();
     0
 }
 

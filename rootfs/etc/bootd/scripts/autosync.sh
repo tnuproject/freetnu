@@ -1,8 +1,9 @@
 #!/bin/tsh
-# Installed systems keep the root filesystem in RAM and save it to the
-# root partition (A/B image slots). Save every 2 minutes when something
-# changed; shutdown/reboot always save. Does nothing on the live system.
+# Installed systems keep the root filesystem in RAM. Every change is written
+# to the root partition's journal within a few seconds (sync and fsync write
+# it at once); a full image is written when the journal is half full and at
+# shutdown. Does nothing on the live system.
 while true; do
-    sleep 120
+    sleep 3
     sync
 done

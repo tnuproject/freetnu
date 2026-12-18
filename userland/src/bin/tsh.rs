@@ -861,13 +861,17 @@ fn read_line(sh: &mut Shell, keys: &mut Keys, ps: &str) -> Option<String> {
     let mut saved = String::new();
     let plen = visible_len(ps);
     let mut last_row = 0usize;
+    // Redraw without ever blanking the line first: write the prompt and the
+    // text over the old ones, then clear what is left after them. Clearing
+    // first made the prompt flicker on every key.
     fn redraw(line: &[char], cur: usize, ps: &str, plen: usize, cols: usize, last_row: &mut usize) {
         let cols = cols.max(1);
         let s: String = line.iter().collect();
-        let mut o = String::new();
+        let mut o = String::from("\x1b[?25l");
         if *last_row > 0 { o.push_str(&format!("\x1b[{}A", *last_row)); }
-        o.push_str("\r\x1b[J");
+        o.push('\r');
         o.push_str(ps); o.push_str(&s);
+        o.push_str("\x1b[J");
         let end = plen + line.len();
         let pos = plen + cur;
         let end_row = if end > 0 && end % cols == 0 { end / cols - 1 } else { end / cols };
@@ -876,7 +880,24 @@ fn read_line(sh: &mut Shell, keys: &mut Keys, ps: &str) -> Option<String> {
         if end_row > pr { o.push_str(&format!("\x1b[{}A", end_row - pr)); }
         o.push('\r');
         if pc > 0 { o.push_str(&format!("\x1b[{}C", pc)); }
+        o.push_str("\x1b[?25h");
         *last_row = pr;
+        print!("{}", o); tnu::io::flush();
+    }
+    // Cursor movement only: no text is rewritten.
+    fn move_cursor(from: usize, to: usize, plen: usize, cols: usize, len: usize, last_row: &mut usize) {
+        let cols = cols.max(1);
+        let end = plen + len;
+        let end_row = if end > 0 && end % cols == 0 { end / cols - 1 } else { end / cols };
+        let _ = from;
+        let fr = *last_row;
+        let (tr, tc) = (((plen + to) / cols).min(end_row), (plen + to) % cols);
+        let mut o = String::new();
+        if tr < fr { o.push_str(&format!("\x1b[{}A", fr - tr)); }
+        if tr > fr { o.push_str(&format!("\x1b[{}B", tr - fr)); }
+        o.push('\r');
+        if tc > 0 { o.push_str(&format!("\x1b[{}C", tc)); }
+        *last_row = tr;
         print!("{}", o); tnu::io::flush();
     }
     print!("{}", ps); tnu::io::flush();
@@ -887,7 +908,19 @@ fn read_line(sh: &mut Shell, keys: &mut Keys, ps: &str) -> Option<String> {
             Key::Eof => { result = None; break; }
             Key::Enter => { let s: String = line.iter().collect(); cur = line.len(); redraw(&line, cur, ps, plen, cols, &mut last_row); println!(); result = Some(s); break; }
             Key::Ctrl(b'd') => { if line.is_empty() { println!(); result = None; break; } if cur < line.len() { line.remove(cur); } }
-            Key::Ctrl(b'c') => { println!("^C"); line.clear(); cur = 0; sh.last = 130; last_row = 0; print!("{}", ps); tnu::io::flush(); continue; }
+            Key::Ctrl(b'c') => {
+                // one write: "^C", newline and the new prompt together
+                let e = plen + line.len();
+                let end_row = if e > 0 && e % cols.max(1) == 0 { e / cols.max(1) - 1 } else { e / cols.max(1) };
+                let down = end_row.saturating_sub(last_row);
+                let mv = if down > 0 { format!("\x1b[{}B", down) } else { String::new() };
+                let col = e % cols.max(1);
+                let right = if col > 0 { format!("\x1b[{}C", col) } else { String::new() };
+                print!("{}\r{}^C\r\n{}", mv, right, ps);
+                tnu::io::flush();
+                line.clear(); cur = 0; sh.last = 130; last_row = 0;
+                continue;
+            }
             Key::Char(c) => {
                 line.insert(cur, c); cur += 1;
                 // fast path: typing at the end of a line that does not wrap
@@ -897,10 +930,16 @@ fn read_line(sh: &mut Shell, keys: &mut Keys, ps: &str) -> Option<String> {
             }
             Key::Backspace => { if cur > 0 { cur -= 1; line.remove(cur); } }
             Key::Delete => { if cur < line.len() { line.remove(cur); } }
-            Key::Left | Key::Ctrl(b'b') => { cur = cur.saturating_sub(1); }
-            Key::Right | Key::Ctrl(b'f') => { if cur < line.len() { cur += 1; } }
-            Key::Home | Key::Ctrl(b'a') => { cur = 0; }
-            Key::End | Key::Ctrl(b'e') => { cur = line.len(); }
+            Key::Left | Key::Ctrl(b'b') | Key::Right | Key::Ctrl(b'f') | Key::Home | Key::Ctrl(b'a') | Key::End | Key::Ctrl(b'e') => {
+                let to = match k {
+                    Key::Left | Key::Ctrl(b'b') => cur.saturating_sub(1),
+                    Key::Right | Key::Ctrl(b'f') => (cur + 1).min(line.len()),
+                    Key::Home | Key::Ctrl(b'a') => 0,
+                    _ => line.len(),
+                };
+                if to != cur { move_cursor(cur, to, plen, cols, line.len(), &mut last_row); cur = to; }
+                continue;
+            }
             Key::Ctrl(b'u') => { line.drain(..cur); cur = 0; }
             Key::Ctrl(b'k') => { line.truncate(cur); }
             Key::Ctrl(b'w') => { let mut i = cur; while i > 0 && line[i - 1] == ' ' { i -= 1; } while i > 0 && line[i - 1] != ' ' { i -= 1; } line.drain(i..cur); cur = i; }
