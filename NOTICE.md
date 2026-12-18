@@ -11,9 +11,18 @@ FreeTNU's own code is under the BSD 2-Clause license (see `LICENSE`).
   names are extracted. Those systems are distributed under BSD/ISC licenses,
   © The FreeBSD Project, The OpenBSD Project, The NetBSD Foundation and the
   individual driver authors.
-- The network stack, the 802.11 layer and several drivers are original Rust
+- The network stack, the 802.11 layer and the other drivers are original Rust
   code *modelled on* the BSD designs (mbuf-free, but same state machines and
-  naming); no BSD C code is copied.
+  naming); apart from the iwx port above, no BSD C code is translated.
+- **iwx driver** (`kernel/src/drivers/net/iwx/`): a Rust port of OpenBSD's
+  `sys/dev/pci/if_iwx.c`; `layout.rs` is generated from OpenBSD's
+  `if_iwxreg.h` by `tools/iwxgen/iwxgen.py`. ISC license, © 2014, 2016 genua
+  gmbh, © 2014 Fixup Software Ltd., © 2017, 2019, 2020 Stefan Sperling,
+  © 2007-2010 Damien Bergamini; parts derived from Linux iwlwifi under its BSD
+  license, © 2017 Intel Deutschland GmbH, © 2018-2019 Intel Corporation. The
+  full notices are in `kernel/src/drivers/net/iwx/LICENSE`.
+  The Intel firmware itself is not in this repository: the universev2
+  package `iwx-firmware` ships it under Intel's redistribution licence.
 - **universev2 packages** are rebuilt from Alpine Linux packages and upstream
   sources; each keeps its own license (see the package metadata).
 - Rust crates used by the userland (`spin`, `linked_list_allocator`,

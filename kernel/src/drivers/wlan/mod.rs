@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use spin::Mutex;
 
 /// Drivers with a native FreeTNU implementation (attach in drivers::net).
-pub const PORTED: &[&str] = &[];
+pub const PORTED: &[&str] = &["iwx"];
 
 pub struct Seen { pub bus: &'static str, pub vendor: u16, pub device: u16, pub location: String, pub driver: usize, pub oses: u8 }
 

@@ -26,7 +26,7 @@ const SIOCSWLANLEAVE: u64 = 0x89F3;
 
 struct Net { bssid: String, ch: u32, rssi: i32, sec: String, ssid: String }
 
-struct Status { state: String, ssid: String, bssid: String, channel: String, security: String, signal: String, scan: Vec<Net> }
+struct Status { driver: String, state: String, ssid: String, bssid: String, channel: String, security: String, signal: String, scan: Vec<Net> }
 
 fn main() -> i32 {
     let args = tnu::env::args();
@@ -98,7 +98,7 @@ fn report(r: Result<(), i64>, ok: &str) -> i32 {
 
 fn get(dev: &str) -> Result<Status, i64> {
     let t = net::text_ioctl(SIOCGWLAN, dev, b"scan")?;
-    let mut s = Status { state: String::new(), ssid: String::new(), bssid: String::new(), channel: String::new(), security: String::new(), signal: String::new(), scan: Vec::new() };
+    let mut s = Status { driver: String::new(), state: String::new(), ssid: String::new(), bssid: String::new(), channel: String::new(), security: String::new(), signal: String::new(), scan: Vec::new() };
     let mut in_scan = false;
     for l in t.lines() {
         if in_scan {
@@ -114,7 +114,7 @@ fn get(dev: &str) -> Result<Status, i64> {
         if l.starts_with("scan results") { in_scan = true; continue; }
         if let Some((k, v)) = l.split_once(": ") {
             let v = v.trim().to_string();
-            match k { "state" => s.state = v, "ssid" => s.ssid = v, "bssid" => s.bssid = v, "channel" => s.channel = v, "security" => s.security = v, "signal" => s.signal = v, _ => {} }
+            match k { "driver" => s.driver = v, "state" => s.state = v, "ssid" => s.ssid = v, "bssid" => s.bssid = v, "channel" => s.channel = v, "security" => s.security = v, "signal" => s.signal = v, _ => {} }
         }
     }
     s.scan.sort_by(|a, b| b.rssi.cmp(&a.rssi));
@@ -131,6 +131,8 @@ fn status(dev: &str) -> i32 {
     let s = match get(dev) { Ok(s) => s, Err(e) => { eprintln!("wifi: {}: {}", dev, sys::strerror(e)); return 1; } };
     let up = net::ifinfo(dev).map(|i| i.flags & 1 != 0).unwrap_or(false);
     println!("\x1b[1m{}\x1b[0m  radio {}", dev, if up { "on" } else { "\x1b[33moff\x1b[0m" });
+    if !s.driver.is_empty() { println!("  driver {}", s.driver); }
+    if driver_hint(&s) { return 0; }
     if connected(&s) {
         let rssi: i32 = s.signal.split_whitespace().next().and_then(|x| x.parse().ok()).unwrap_or(-100);
         println!("  \x1b[32mconnected\x1b[0m to \x1b[1m{}\x1b[0m  {} {}", s.ssid, bars(rssi), s.signal);
@@ -149,16 +151,43 @@ fn status(dev: &str) -> i32 {
     0
 }
 
+/// Explains why a radio cannot work yet (missing firmware, driver stopped).
+fn driver_hint(s: &Status) -> bool {
+    if s.driver.contains("waiting for iwx-firmware") {
+        println!("  \x1b[33mthe Intel firmware is not installed:\x1b[0m connect with ethernet/USB tethering, then run");
+        println!("    sudo tpkg install iwx-firmware");
+        println!("  the adapter starts by itself a few seconds later");
+        return true;
+    }
+    if s.driver.contains(", stopped: ") {
+        println!("  \x1b[33mthe adapter is stopped\x1b[0m; it is retried automatically (details: dmesg | grep iwx)");
+        return true;
+    }
+    false
+}
+
 fn do_scan(dev: &str) -> Result<Status, i64> {
     net::text_ioctl(SIOCSWLANSCAN, dev, &[])?;
+    // softmac radios hop 2.4 + 5 GHz in ~2.5 s; firmware scans (iwx) with
+    // passive 5 GHz channels can take longer: wait until the scan is over
     sys::sleep_ms(2600);
-    get(dev)
+    let mut s = get(dev)?;
+    let mut waited = 2600;
+    while s.state.eq_ignore_ascii_case("scan") && s.ssid.is_empty() && waited < 10_000 {
+        sys::sleep_ms(400);
+        waited += 400;
+        s = get(dev)?;
+    }
+    Ok(s)
 }
 
 fn scan(dev: &str, legacy: bool) -> i32 {
     if !legacy { println!("Scanning on {}...", dev); }
     let s = match do_scan(dev) { Ok(s) => s, Err(e) => { eprintln!("wifi: {}", sys::strerror(e)); return 1; } };
-    if s.scan.is_empty() { println!("No networks found."); return 0; }
+    if s.scan.is_empty() {
+        if !driver_hint(&s) { println!("No networks found."); }
+        return 0;
+    }
     let known = saved_networks();
     println!("  {:<32} {:>4}  {:<6} {:>4}  {:<5} {}", "SSID", "SIG", "", "CH", "SEC", "");
     for n in &s.scan {

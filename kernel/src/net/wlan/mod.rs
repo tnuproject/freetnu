@@ -21,13 +21,29 @@ pub trait WlanDriver {
     fn set_channel(&mut self, ch: u8) -> bool;
     fn channels(&self) -> Vec<u8> { (1..=13).chain([36, 40, 44, 48, 149, 153, 157, 161]).collect() }
     fn last_rssi(&self) -> i8 { -60 }
+    /// Channel the last received frame arrived on (0 = unknown).
+    fn last_channel(&self) -> u8 { 0 }
+    /// Firmware-driven scan (FullMAC-style radios such as iwx). `None`
+    /// means the driver is softmac and the stack hops channels itself;
+    /// `Some(started)` otherwise. Results arrive as beacons/probe responses.
+    fn hw_scan(&mut self, _ssid: &str) -> Option<bool> { None }
+    fn scanning(&self) -> bool { false }
+    /// Prepare the radio for authenticating with `bssid` (channel, contexts).
+    fn join_bss(&mut self, _bssid: &[u8; 6], _channel: u8, _beacon_int: u16) -> bool { true }
+    /// Association succeeded with association id `aid`.
+    fn assoc_done(&mut self, _aid: u16) {}
+    /// The station left the BSS (deauth, timeout, disconnect).
+    fn leave_bss(&mut self) {}
+    /// True once after the radio was reset (firmware crash, rfkill): the
+    /// association is gone and the stack must reconnect.
+    fn lost(&mut self) -> bool { false }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State { Init, Scan, Auth, Assoc, Handshake, Run }
 
 #[derive(Clone)]
-pub struct Bss { pub bssid: [u8; 6], pub ssid: String, pub channel: u8, pub rssi: i8, pub rsn: bool, pub privacy: bool, pub seen: u64 }
+pub struct Bss { pub bssid: [u8; 6], pub ssid: String, pub channel: u8, pub rssi: i8, pub rsn: bool, pub privacy: bool, pub seen: u64, pub beacon_int: u16 }
 
 pub struct Vap {
     pub state: State,
@@ -63,6 +79,7 @@ impl Vap {
 const RSN_IE: [u8; 22] = [0x30, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 2, 0, 0];
 const RATES: [u8; 10] = [1, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24];
 const XRATES: [u8; 6] = [50, 4, 0x30, 0x48, 0x60, 0x6c];
+const RATES5: [u8; 10] = [1, 8, 0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c];
 const LLC: [u8; 6] = [0xAA, 0xAA, 0x03, 0, 0, 0];
 
 fn hdr(fc: u16, a1: &[u8; 6], a2: &[u8; 6], a3: &[u8; 6], seq: &mut u16) -> Vec<u8> {
@@ -116,7 +133,7 @@ fn send_assoc(i: &mut Ifnet) {
     f.extend_from_slice(&cap.to_le_bytes());
     f.extend_from_slice(&10u16.to_le_bytes());
     f.push(0); f.push(b.ssid.len() as u8); f.extend_from_slice(b.ssid.as_bytes());
-    f.extend_from_slice(&RATES); f.extend_from_slice(&XRATES);
+    if b.channel > 14 { f.extend_from_slice(&RATES5); } else { f.extend_from_slice(&RATES); f.extend_from_slice(&XRATES); }
     if b.rsn { f.extend_from_slice(&RSN_IE); }
     tx(i, &f);
 }
@@ -135,6 +152,7 @@ pub fn join(n: &mut NetState, idx: u32, ssid: &str, pass: Option<&str>) -> i64 {
     let Some(i) = n.ifp_mut(idx) else { return -19 };
     if i.wlan.is_none() { return -95; }
     if i.wlan.as_ref().unwrap().state == State::Run { send_deauth(i); }
+    if let Some(w) = i.driver.wlan() { w.leave_bss(); }
     let psk = pass.map(|p| {
         let mut k = [0u8; 32];
         if p.len() == 64 && p.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -161,18 +179,40 @@ pub fn scan(n: &mut NetState, idx: u32) -> i64 {
 pub fn disconnect(n: &mut NetState, idx: u32) {
     let Some(i) = n.ifp_mut(idx) else { return };
     if i.wlan.as_ref().map(|v| v.state == State::Run).unwrap_or(false) { send_deauth(i); }
+    if let Some(w) = i.driver.wlan() { w.leave_bss(); }
     if let Some(v) = i.wlan.as_mut() { v.state = State::Init; v.bss = None; v.ptk = None; v.gtk = None; v.ssid.clear(); }
 }
 
 /// 10 Hz state machine driver: scanning dwell, auth/assoc timeouts.
 pub fn periodic(n: &mut NetState) {
     let now = super::now_ms();
+    let mut down = Vec::new();
     for k in 0..n.ifs.len() {
         let i = &mut n.ifs[k];
+        if i.wlan.is_none() { continue; }
+        if i.driver.wlan().map_or(false, |w| w.lost()) {
+            let v = i.wlan.as_mut().unwrap();
+            if v.state != State::Init {
+                crate::klog!("{}: radio was reset, reconnecting", i.name);
+                v.state = State::Scan; v.scan_ch = 0; v.scan_next = now + 500; v.ptk = None; v.gtk = None;
+                down.push(i.index);
+            }
+        }
         let Some(v) = i.wlan.as_mut() else { continue };
         match v.state {
             State::Scan if now >= v.scan_next => {
-                let chans = i.driver.wlan().map(|w| w.channels()).unwrap_or_default();
+                const HW: usize = usize::MAX;
+                if v.scan_ch == 0 {
+                    let ssid = v.ssid.clone();
+                    match i.driver.wlan().and_then(|w| w.hw_scan(&ssid)) {
+                        Some(true) => { let v = i.wlan.as_mut().unwrap(); v.scan_ch = HW; v.scan_next = now + 100; continue; }
+                        Some(false) => { i.wlan.as_mut().unwrap().scan_next = now + 3000; continue; }
+                        None => {}
+                    }
+                }
+                let hw_busy = i.wlan.as_ref().unwrap().scan_ch == HW && i.driver.wlan().map_or(false, |w| w.scanning());
+                if hw_busy { i.wlan.as_mut().unwrap().scan_next = now + 100; continue; }
+                let chans = if i.wlan.as_ref().unwrap().scan_ch == HW { Vec::new() } else { i.driver.wlan().map(|w| w.channels()).unwrap_or_default() };
                 let v = i.wlan.as_mut().unwrap();
                 if v.scan_ch < chans.len() {
                     let ch = chans[v.scan_ch];
@@ -187,11 +227,11 @@ pub fn periodic(n: &mut NetState) {
                     let best = v.scan.iter().filter(|b| !v.ssid.is_empty() && b.ssid == v.ssid).max_by_key(|b| b.rssi).cloned();
                     match best {
                         Some(b) => {
-                            let ch = b.channel;
+                            let (ch, bssid, bi) = (b.channel, b.bssid, b.beacon_int);
                             v.bss = Some(b);
                             v.state = State::Auth; v.timeout = now + 300; v.tries = 0;
-                            if let Some(w) = i.driver.wlan() { w.set_channel(ch); }
-                            send_auth(i);
+                            let ok = i.driver.wlan().map_or(false, |w| { w.set_channel(ch); w.join_bss(&bssid, ch, bi) });
+                            if ok { send_auth(i); } else { let v = i.wlan.as_mut().unwrap(); v.state = State::Scan; v.scan_ch = 0; v.scan_next = now + 2000; }
                         }
                         None => { v.state = if v.ssid.is_empty() { State::Init } else { State::Scan }; v.scan_ch = 0; v.scan_next = now + 2000; }
                     }
@@ -199,23 +239,30 @@ pub fn periodic(n: &mut NetState) {
             }
             State::Auth | State::Assoc | State::Handshake if now >= v.timeout => {
                 v.tries += 1;
-                if v.tries > 4 { v.state = State::Scan; v.scan_ch = 0; v.scan_next = now; crate::klog!("{}: association timed out, rescanning", i.name); continue; }
+                if v.tries > 4 {
+                    v.state = State::Scan; v.scan_ch = 0; v.scan_next = now;
+                    crate::klog!("{}: association timed out, rescanning", i.name);
+                    if let Some(w) = i.driver.wlan() { w.leave_bss(); }
+                    continue;
+                }
                 v.timeout = now + 400;
                 match v.state { State::Auth => send_auth(i), State::Assoc => send_assoc(i), _ => {} }
             }
             _ => {}
         }
     }
+    for idx in down { link_change(n, idx, false); }
 }
 
 fn parse_bss(body: &[u8], bssid: [u8; 6], rssi: i8, now: u64) -> Option<Bss> {
     if body.len() < 12 { return None; }
     let cap = u16::from_le_bytes([body[10], body[11]]);
-    let mut b = Bss { bssid, ssid: String::new(), channel: 0, rssi, rsn: false, privacy: cap & 0x10 != 0, seen: now };
+    let mut b = Bss { bssid, ssid: String::new(), channel: 0, rssi, rsn: false, privacy: cap & 0x10 != 0, seen: now, beacon_int: u16::from_le_bytes([body[8], body[9]]) };
     for (id, d) in ies(&body[12..]) {
         match id {
             0 => b.ssid = String::from_utf8_lossy(d).into_owned(),
             3 if !d.is_empty() => b.channel = d[0],
+            61 if !d.is_empty() && b.channel == 0 => b.channel = d[0], // HT operation: primary channel
             0x30 => b.rsn = true,
             _ => {}
         }
@@ -243,13 +290,15 @@ fn to_ether_inner(i: &mut Ifnet, f: &[u8], link: &mut Option<bool>) -> Option<Ve
     let a3: [u8; 6] = f[16..22].try_into().unwrap();
     let mac = i.mac;
     let rssi = i.driver.wlan().map(|w| w.last_rssi()).unwrap_or(-60);
+    let rx_ch = i.driver.wlan().map(|w| w.last_channel()).unwrap_or(0);
     let v = i.wlan.as_mut()?;
     match ftype {
         0 => {
             let body = &f[24..];
             match sub {
                 5 | 8 => { // probe response / beacon
-                    if let Some(b) = parse_bss(body, a3, rssi, now) {
+                    if let Some(mut b) = parse_bss(body, a3, rssi, now) {
+                        if b.channel == 0 { b.channel = rx_ch; }
                         if v.bss.as_ref().map(|x| x.bssid == b.bssid).unwrap_or(false) { v.rssi = rssi; }
                         if let Some(e) = v.scan.iter_mut().find(|x| x.bssid == b.bssid) { *e = b; } else if v.scan.len() < 64 { v.scan.push(b); }
                     }
@@ -257,12 +306,22 @@ fn to_ether_inner(i: &mut Ifnet, f: &[u8], link: &mut Option<bool>) -> Option<Ve
                 11 if v.state == State::Auth && a1 == mac && body.len() >= 6 => { // authentication
                     let status = u16::from_le_bytes([body[4], body[5]]);
                     if status == 0 { v.state = State::Assoc; v.timeout = now + 400; v.tries = 0; send_assoc(i); }
-                    else { crate::klog!("{}: authentication rejected (status {})", i.name, status); v.state = State::Scan; v.scan_ch = 0; v.scan_next = now + 1000; }
+                    else {
+                        crate::klog!("{}: authentication rejected (status {})", i.name, status); v.state = State::Scan; v.scan_ch = 0; v.scan_next = now + 1000;
+                        if let Some(w) = i.driver.wlan() { w.leave_bss(); }
+                    }
                 }
                 1 | 3 if v.state == State::Assoc && a1 == mac && body.len() >= 6 => { // (re)association response
                     let status = u16::from_le_bytes([body[2], body[3]]);
-                    if status != 0 { crate::klog!("{}: association rejected (status {})", i.name, status); v.state = State::Scan; v.scan_ch = 0; v.scan_next = now + 1000; return None; }
+                    if status != 0 {
+                        crate::klog!("{}: association rejected (status {})", i.name, status); v.state = State::Scan; v.scan_ch = 0; v.scan_next = now + 1000;
+                        if let Some(w) = i.driver.wlan() { w.leave_bss(); }
+                        return None;
+                    }
                     v.aid = u16::from_le_bytes([body[4], body[5]]) & 0x3fff;
+                    let aid = v.aid;
+                    if let Some(w) = i.driver.wlan() { w.assoc_done(aid); }
+                    let v = i.wlan.as_mut()?;
                     let b = v.bss.clone().unwrap();
                     if b.rsn && v.psk.is_some() { v.state = State::Handshake; v.timeout = now + 3000; v.tries = 0; }
                     else { v.state = State::Run; }
@@ -274,6 +333,7 @@ fn to_ether_inner(i: &mut Ifnet, f: &[u8], link: &mut Option<bool>) -> Option<Ve
                     crate::klog!("{}: {} by AP (reason {}), reconnecting", i.name, if sub == 12 { "deauthenticated" } else { "disassociated" }, reason);
                     v.state = State::Scan; v.scan_ch = 0; v.scan_next = now + 500; v.ptk = None; v.gtk = None;
                     *link = Some(false);
+                    if let Some(w) = i.driver.wlan() { w.leave_bss(); }
                 }
                 _ => {}
             }
@@ -514,6 +574,7 @@ pub fn status(n: &NetState, idx: u32) -> String {
     let mut s = String::new();
     let Some(i) = n.ifp(idx) else { return s };
     let Some(v) = i.wlan.as_ref() else { return s };
+    let _ = writeln!(s, "driver: {}", i.driver.describe());
     let _ = writeln!(s, "state: {:?}", v.state);
     if let Some(b) = &v.bss { let _ = writeln!(s, "ssid: {}\nbssid: {}\nchannel: {}\nsecurity: {}\nsignal: {} dBm", b.ssid, super::addr::fmt_mac(&b.bssid), b.channel, if b.rsn { "WPA2-PSK (CCMP)" } else if b.privacy { "WEP (unsupported)" } else { "open" }, v.rssi); }
     let _ = writeln!(s, "scan results:");

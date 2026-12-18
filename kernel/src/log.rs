@@ -16,8 +16,12 @@ pub struct KWriter { pub to_console: bool }
 
 impl Write for KWriter {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        crate::drivers::serial::write_str(s);
-        if self.to_console { crate::drivers::console::write_kernel(s.as_bytes()); }
+        // after boot (QUIET), messages only reach dmesg: the serial port can
+        // mirror the user's terminal too, so it is silenced like the screen
+        if self.to_console {
+            crate::drivers::serial::write_str(s);
+            crate::drivers::console::write_kernel(s.as_bytes());
+        }
         if HEAP_READY.load(Ordering::Relaxed) {
             let mut d = DMESG.lock();
             for b in s.bytes() {

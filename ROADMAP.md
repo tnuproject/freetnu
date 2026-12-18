@@ -39,8 +39,10 @@
 2. **TNUFS on disk** (replaces the A/B root images): a copy-on-write B-tree filesystem with subvolumes
    (`@`, `@home`, `@snapshots`), checksums, O(1) snapshots and send/receive
    backups. `tnusnap` and `tnu-update` will move to native CoW snapshots.
-3. **WiFi chip drivers**: port iwm/iwx (Intel), rtwn (Realtek), athn/ath (Atheros)
-   and run(Ralink/MediaTek) from the BSDs, with firmware packages in universev2.
+3. **WiFi chip drivers**: iwx (Intel Wi-Fi 6/6E) is ported and needs testing on
+   real hardware, then HT/VHT/HE rates and aggregation; next iwm (Intel), rtwn
+   (Realtek), athn/ath (Atheros) and run (Ralink/MediaTek) from the BSDs, with
+   firmware packages in universev2.
 4. **LinuxKPI layer**: run Linux kernel drivers (audio via ALSA drivers, DRM/KMS
    GPUs, iwlwifi/ath WiFi) inside FreeTNU.
 5. **Interrupts and SMP**: LAPIC/IOAPIC, MSI-X, HPET/TSC-deadline, per-CPU

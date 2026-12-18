@@ -38,8 +38,9 @@ VAP with the station state machine (INIT → SCAN → AUTH → ASSOC → handsha
 RUN), active scanning across 2.4 and 5 GHz channels, open-system
 authentication, association with an RSN IE, an in-kernel WPA2-PSK supplicant
 (PBKDF2 passphrase → PMK, 4-way handshake, group-key handshake, AES key unwrap)
-and software CCMP. Drivers are "softmac": they move raw 802.11 frames and tune
-channels; the stack turns Ethernet frames into 802.11 data frames (LLC/SNAP)
+and software CCMP. Drivers move raw 802.11 frames; "softmac" ones (wlsim) also let
+the stack hop channels, firmware-driven ones (iwx) implement the `hw_scan`,
+`join_bss` and `assoc_done` hooks of `WlanDriver` instead; the stack turns Ethernet frames into 802.11 data frames (LLC/SNAP)
 and back, so IPv4/IPv6, DHCP, SLAAC and sockets work unchanged on `wlan0`.
 
 Supported: open networks, WPA2-Personal (CCMP). Not yet: WPA3-SAE,
@@ -66,20 +67,72 @@ Every recognized adapter is reported at boot, for example:
 
 ```
 wlan: pci 8086:2723 at 02:00.0: Intel Wi-Fi 6/6E AX200/AX201/AX210/AX211 and 9560 (802.11ax)
-      — BSD driver iwx(FreeBSD/OpenBSD), also iwlwifi; native port pending, needs iwx-firmware
+      — BSD driver iwx(FreeBSD/OpenBSD), also iwlwifi
+iwx: Intel Wi-Fi 6 AX200 (8086:2723, hw rev 0x340, rf 0x10a100), firmware iwx-cc-a0-77
 ```
 
 and listed by `wifi hw` and `/proc/wlandevs`.
 
-### Status: be aware
+## Native drivers
 
-Recognizing an adapter is not driving it. The chip drivers themselves
-(firmware loading, DMA rings, radio calibration: 3,000 to 15,000 lines of C each,
-plus binary firmware) are being ported one family at a time, and none is
-complete yet. `drivers::wlan::PORTED` lists the ones that are. The planned
-order follows how common the hardware is: iwx/iwm (Intel), rtwn/urtwn and run
-(USB dongles, which also need USB bulk transfers in the xHCI driver), athn,
-bwfm, mwx/mt76, rtw88/rtw89, qwx.
+`drivers::wlan::PORTED` lists the chip families that have a native driver;
+every other recognized adapter is reported but not driven.
+
+### iwx: Intel Wi-Fi 6 / 6E
+
+`kernel/src/drivers/net/iwx/` is a port of OpenBSD's `iwx(4)`
+(if_iwx.c, ISC licence). It drives:
+
+| Adapter | PCI IDs | Firmware |
+|---|---|---|
+| Wi-Fi 6 AX200 | 8086:2723 | `iwx-cc-a0-77` |
+| Wi-Fi 6 AX201, 9560/9461/9462 CNVi on Qu/QuZ platforms | 8086:02f0, 06f0, a0f0, 34f0, 3df0, 4df0, 43f0 | `iwx-Qu*-{hr,jf}-b0-77` (picked from the silicon and RF revisions) |
+| Wi-Fi 6E AX210 | 8086:2725 | `iwx-ty-a0-gf-a0-77` + `.pnvm` |
+| Wi-Fi 6E AX211 / AX411 / Killer 1675-1690 | 8086:2726, 51f0, 51f1, 54f0, 7a70, 7af0, 7f70 | `iwx-so-a0-gf-a0-77` (`gf4` for Killer) + `.pnvm` |
+
+Meteor Lake adapters (8086:7e40) need the newer MLD firmware interface and are
+not supported yet.
+
+The firmware is not part of the ISO. Install it once (over Ethernet or USB
+tethering):
+
+```bash
+sudo tpkg install iwx-firmware
+```
+
+The package installs Intel's redistributable images (linux-firmware tag
+20241210, SHA-256 pinned) as `/lib/firmware/iwx/iwx-*`. The driver notices
+them within a few seconds, starts the firmware and `wlan0` is ready: `wifi
+scan`, `wifi connect <ssid>`. No reboot needed.
+
+What the driver does: PCIe bring-up and power gating, firmware loading through
+the context-info DMA interface (gen2 for AX200/AX201, gen3 with image loader
+and platform NVM for AX210/AX211), the command queue, the RX ring, the
+management/data TX queue, NVM and regulatory (LAR) channel list,
+firmware-driven 2.4/5 GHz scanning (UMAC scan), PHY/MAC/binding/station
+contexts, session protection during association, power and multicast setup,
+firmware rate control (legacy OFDM/CCK rates). WPA2 runs in FreeTNU's stack
+(software CCMP), so the firmware never sees keys. A firmware crash or rfkill
+restarts the adapter and the stack reconnects by itself.
+
+Not yet: 802.11n/ac/ax rates and aggregation (throughput is limited to
+legacy rates, up to 54 Mbit/s), 6 GHz channels, hardware crypto, power
+saving, MSI-X interrupts (the driver is polled from the 1 kHz timer).
+
+**Testing status:** the driver compiles against layouts generated from
+OpenBSD's headers (`tools/iwxgen/iwxgen.py`), the firmware files and command
+versions were checked offline, and the shared 802.11 path is tested end to end
+with `wlansim`. It has **not yet run on real Intel hardware**: there is no
+emulator for these chips. If it fails on your machine, `dmesg | grep iwx`
+shows the step that failed; please open an issue with that output and
+`lspci -nn`. Boot with `iwx=off` to disable the driver.
+
+### Others
+
+The remaining families (3,000 to 15,000 lines of C each, plus firmware) are
+ported one at a time; the planned order follows how common the hardware is:
+iwm (older Intel), rtwn/urtwn and run (USB dongles, which also need USB bulk
+transfers in the xHCI driver), athn, bwfm, mwx/mt76, rtw88/rtw89, qwx.
 
 Until your chip is ported, use Ethernet, a USB Ethernet adapter, or a phone in
 USB tethering mode.

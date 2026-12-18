@@ -2,6 +2,7 @@
 //! named after the driver (vtnet0, em0, rl0, re0, wlan0) and are polled by
 //! the stack from the timer tick, so no interrupt wiring is needed.
 pub mod e1000;
+pub mod iwx;
 pub mod r8169;
 pub mod rtl8139;
 pub mod virtio_net;
@@ -79,6 +80,11 @@ pub fn probe() {
     }
     let devs: Vec<PciDevice> = pci::DEVICES.lock().iter().filter(|d| d.class == 0x02).cloned().collect();
     for d in devs {
+        if d.vendor == 0x8086 && iwx::supported(d.device) {
+            crate::drivers::wlan::pci_device(&d);
+            if let Some((mac, drv)) = iwx::attach(&d) { register("wlan", mac, drv, true); }
+            continue;
+        }
         let r: Option<(&str, [u8; 6], Box<dyn NetDriver>)> = match (d.vendor, d.device) {
             (0x1af4, 0x1000) | (0x1af4, 0x1041) => virtio_net::attach(&d).map(|(m, b)| ("vtnet", m, b)),
             (0x8086, id) if e1000::supported(id) => e1000::attach(&d).map(|(m, b)| ("em", m, b)),
