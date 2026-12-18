@@ -216,6 +216,7 @@ pub struct Iwx {
     st: St,
     why: String,
     next_try: u64,
+    pending_since: u64,
     tries: u32,
     fw: Option<Fw>,
     /// PNVM file read before bring-up (AX210 family)
@@ -321,7 +322,7 @@ pub fn attach(d: &PciDevice) -> Option<([u8; 6], Box<dyn NetDriver>)> {
     };
     let mut sc = Iwx {
         pci: *d, mmio, cfg, hw_rev, hw_rf_id, mac: [0; 6], pcie_cap, ltr_enabled: false,
-        st: St::NoFirmware, why: String::new(), next_try: 0, tries: 0, fw: None, pnvm_file: None, locks: 0,
+        st: St::NoFirmware, why: String::new(), next_try: 0, pending_since: 0, tries: 0, fw: None, pnvm_file: None, locks: 0,
         ctxt: None, scratch: None, prph_info: None, fw_dma: Vec::new(), paging: Vec::new(), iml: None, pnvm_dma: Vec::new(),
         rx: None, txq: Vec::new(), alive: None, sku_id: [0; 3], init_done: 0, resp: None, rate_v2: false,
         nvm: Nvm::default(), chans: Vec::new(), scanning: false, scan_deadline: 0,
@@ -343,9 +344,8 @@ pub fn attach(d: &PciDevice) -> Option<([u8; 6], Box<dyn NetDriver>)> {
     }
     crate::klog!("iwx: Intel {} ({:04x}:{:04x}, hw rev {:#x}, rf {:#x}), firmware {}{}",
         model(d.device), d.vendor, d.device, hw_rev, hw_rf_id, sc.cfg.fw, sc.cfg.pnvm.map(|p| format!(" + {}", p)).unwrap_or_default());
-    if fw_paths(sc.cfg.fw).iter().all(|p| crate::fs::vfs::lookup(p, true).is_err()) {
-        crate::klog!("iwx: firmware not installed yet: run `tpkg install iwx-firmware` (the adapter starts as soon as it is there)");
-    }
+    // the firmware is looked up later, from process context: at attach time
+    // the root filesystem is not there yet
     sc.next_try = now_ms() + 3000;
     Some((sc.mac, Box::new(sc)))
 }
@@ -1646,6 +1646,7 @@ impl Iwx {
             return;
         }
         self.tries += 1;
+        if self.tries == 1 && self.why != "firmware pending" { crate::klog!("iwx: starting the adapter (firmware {})", self.cfg.fw); }
         match self.bringup() {
             Ok(()) => {
                 self.st = St::Ready;
@@ -1656,6 +1657,11 @@ impl Iwx {
             Err(e) => {
                 if e == "firmware pending" {
                     // being read from disk in process context: retry soon
+                    if self.why != "firmware pending" { self.pending_since = now_ms(); }
+                    else if self.pending_since != 0 && now_ms() > self.pending_since + 15_000 {
+                        crate::klog!("iwx: the firmware files have not been read after 15 s (still waiting)");
+                        self.pending_since = 0;
+                    }
                     self.why = e;
                     self.tries -= 1;
                     self.next_try = now_ms() + 200;
