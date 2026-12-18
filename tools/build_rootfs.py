@@ -14,8 +14,9 @@ STAGE = os.path.join(ROOT, "build/rootfs")
 OUT = os.path.join(ROOT, "build/initrd.tar")
 UNIVERSE = os.path.join(ROOT, "universev2")
 UNIVERSE_OUT = os.path.join(UNIVERSE, "out")
-# preinstalled from universev2 (curl gives tpkg its HTTPS transport)
-BASE_PKGS = ["curl", "ca-certificates-bundle", "ncurses-terminfo-base"]
+# preinstalled from universev2 (curl gives tpkg its HTTPS transport; iwx-firmware
+# lets Intel Wi-Fi 6/6E adapters work out of the box)
+BASE_PKGS = ["curl", "ca-certificates-bundle", "ncurses-terminfo-base", "iwx-firmware"]
 # release builds set these (CI: from the git tag); dev builds keep rootfs/etc/os-release
 VERSION = os.environ.get("FREETNU_VERSION", "")
 CODENAME = os.environ.get("FREETNU_CODENAME", "")

@@ -211,8 +211,8 @@ See [ROADMAP.md](ROADMAP.md). Known limitations:
   complete and tested end to end on the simulated radio (`wlansim` boot entry).
   Real chips are recognized and reported (which BSD driver supports them and
   which firmware they need). Intel Wi-Fi 6/6E (AX200, AX201, AX210, AX211,
-  9560) has a native driver ported from OpenBSD's iwx (`tpkg install
-  iwx-firmware`), not yet tested on real hardware; see [docs/wifi.md](docs/wifi.md).
+  9560) has a native driver ported from OpenBSD's iwx (its firmware,
+  `iwx-firmware`, is preinstalled), not yet tested on real hardware; see [docs/wifi.md](docs/wifi.md).
   Other chips cannot connect yet: use Ethernet or a USB/PCIe Ethernet adapter.
 - Audio and GPU acceleration: none natively. Reusing Linux drivers needs a future
   LinuxKPI-style compatibility layer in the kernel. `tuxjail` runs Linux user-space,

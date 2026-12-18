@@ -93,8 +93,9 @@ every other recognized adapter is reported but not driven.
 Meteor Lake adapters (8086:7e40) need the newer MLD firmware interface and are
 not supported yet.
 
-The firmware is not part of the ISO. Install it once (over Ethernet or USB
-tethering):
+The firmware comes preinstalled (package `iwx-firmware`, on the ISO and on
+installed systems, kept up to date by OTA). If it was removed, install it again
+over Ethernet or USB tethering:
 
 ```bash
 sudo tpkg install iwx-firmware
