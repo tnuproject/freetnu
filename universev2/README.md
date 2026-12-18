@@ -1,6 +1,11 @@
 # universev2
 
-The default package repository of FreeTNU's `tpkg`.
+The default package repository of [FreeTNU](https://github.com/tnuproject/freetnu)'s `tpkg`.
+
+The build tools and recipes are under the [BSD-2-Clause license](LICENSE).
+Each package keeps its own upstream license (shown in its `License:` field).
+This repository is developed inside the FreeTNU monorepo (`universev2/`) and
+mirrored here with `git subtree`.
 
 Layout (what `tpkg` expects):
 

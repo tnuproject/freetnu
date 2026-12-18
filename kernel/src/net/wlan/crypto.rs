@@ -157,6 +157,28 @@ impl Aes128 {
     }
 }
 
+/// RFC 3394 AES key wrap (used by the test access point's authenticator).
+pub fn aes_wrap(kek: &[u8; 16], data: &[u8]) -> Vec<u8> {
+    let n = data.len() / 8;
+    let aes = Aes128::new(kek);
+    let mut a = [0xA6u8; 8];
+    let mut r: Vec<[u8; 8]> = (0..n).map(|i| { let mut x = [0u8; 8]; x.copy_from_slice(&data[i * 8..i * 8 + 8]); x }).collect();
+    for j in 0..6 {
+        for i in 0..n {
+            let mut b = [0u8; 16];
+            b[..8].copy_from_slice(&a);
+            b[8..].copy_from_slice(&r[i]);
+            aes.encrypt(&mut b);
+            let t = (n * j + i + 1) as u64;
+            a = (u64::from_be_bytes(b[..8].try_into().unwrap()) ^ t).to_be_bytes();
+            r[i].copy_from_slice(&b[8..]);
+        }
+    }
+    let mut out = a.to_vec();
+    for x in r { out.extend_from_slice(&x); }
+    out
+}
+
 /// RFC 3394 AES key unwrap.
 pub fn aes_unwrap(kek: &[u8; 16], data: &[u8]) -> Option<Vec<u8>> {
     if data.len() < 24 || data.len() % 8 != 0 { return None; }

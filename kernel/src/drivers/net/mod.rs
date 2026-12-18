@@ -5,6 +5,7 @@ pub mod e1000;
 pub mod r8169;
 pub mod rtl8139;
 pub mod virtio_net;
+pub mod wlsim;
 
 use crate::drivers::pci::{self, PciDevice};
 use crate::mm::{paging::map_phys, phys_to_virt, pmm};
@@ -53,13 +54,16 @@ pub fn spin_ms(ms: u64) {
     while crate::arch::pit::uptime_ms() < end && guard < ms * 2_000_000 { core::hint::spin_loop(); guard += 1; }
 }
 
-fn register(name_prefix: &str, mac: [u8; 6], drv: Box<dyn NetDriver>, wlan: bool) {
+pub fn register(name_prefix: &str, mac: [u8; 6], drv: Box<dyn NetDriver>, wlan: bool) {
     let desc = drv.describe();
     let mut name = alloc::string::String::new();
     crate::net::with(|n| {
         name = n.unit_name(name_prefix);
         let mut ifp = Ifnet::new(&name, mac, 1500, 0, drv);
-        if wlan { ifp.kind = crate::net::iface::IfKind::Wlan; }
+        if wlan {
+            ifp.kind = crate::net::iface::IfKind::Wlan;
+            ifp.wlan = Some(Box::new(crate::net::wlan::Vap::new()));
+        }
         let idx = n.attach(ifp);
         n.set_up(idx, true);
         let _ = IFF_UP;
@@ -69,6 +73,10 @@ fn register(name_prefix: &str, mac: [u8; 6], drv: Box<dyn NetDriver>, wlan: bool
 
 /// Scan the PCI bus for supported network controllers.
 pub fn probe() {
+    if crate::cmdline_arg("wlansim").is_some() {
+        let (sim, mac) = wlsim::attach();
+        register("wlan", mac, Box::new(sim), true);
+    }
     let devs: Vec<PciDevice> = pci::DEVICES.lock().iter().filter(|d| d.class == 0x02).cloned().collect();
     for d in devs {
         let r: Option<(&str, [u8; 6], Box<dyn NetDriver>)> = match (d.vendor, d.device) {
@@ -76,10 +84,11 @@ pub fn probe() {
             (0x8086, id) if e1000::supported(id) => e1000::attach(&d).map(|(m, b)| ("em", m, b)),
             (0x10ec, 0x8139) => rtl8139::attach(&d).map(|(m, b)| ("rl", m, b)),
             (0x10ec, 0x8168) | (0x10ec, 0x8169) | (0x10ec, 0x8161) | (0x10ec, 0x8136) | (0x1186, 0x4300) => r8169::attach(&d).map(|(m, b)| ("re", m, b)),
+            (_, _) if crate::drivers::wlan::pci_device(&d) => None,
             (v, id) => {
                 let kind = if d.subclass == 0x80 { "wireless" } else { "ethernet" };
                 crate::klog!("net: {} controller {:04x}:{:04x} at {:02x}:{:02x}.{} has no driver", kind, v, id, d.bus, d.dev, d.func);
-                if d.subclass == 0x80 { crate::klog!("net: hint: use tuxjail's Linux driver bridge or a USB/ethernet adapter"); }
+                if d.subclass == 0x80 { crate::klog!("net: hint: not in the BSD driver tables; use a USB ethernet/WiFi adapter supported by FreeTNU"); }
                 None
             }
         };

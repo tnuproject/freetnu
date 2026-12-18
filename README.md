@@ -6,7 +6,18 @@ It boots from a hybrid BIOS/UEFI ISO through Limine and starts its own init,
 set, the `tpkg` package manager, the `tnu-update` OTA updater, `tnusnap`
 snapshots and the `sysinstall` TUI installer.
 
-Release: **0.1.0 "Genesis"**.
+Release: **0.1.0 "Genesis"** (0.2 in development).
+
+FreeTNU is open source under the [BSD-2-Clause license](LICENSE)
+(see [NOTICE.md](NOTICE.md) for third-party parts and
+[CONTRIBUTING.md](CONTRIBUTING.md) to contribute).
+
+- Source: <https://github.com/tnuproject/freetnu>
+- Package repository: <https://github.com/tnuproject/universev2>
+
+Documentation: [WiFi](docs/wifi.md) · [Mail](docs/mail.md) ·
+[X11 desktop](docs/x11.md) · [KDE Plasma / Wayland status](docs/desktop-kde-wayland.md) ·
+[Testing with QEMU](docs/testing.md)
 
 ## Building
 
@@ -122,6 +133,13 @@ tools/      build_rootfs.py (initramfs, tpkg repo, OTA bundle), mkiso.sh
   `SIOC*` ioctls, `/proc/net/*`), an net80211-style WLAN layer (WPA2-PSK/CCMP)
 - Linux x86_64 ABI: unmodified musl and glibc binaries (Alpine packages,
   `tuxjail` distributions) run directly
+- WiFi: device database generated from the FreeBSD, OpenBSD and NetBSD driver
+  match tables (1462 PCI/USB/SDIO IDs, 42 drivers; `/proc/wlandevs`), plus
+  `wlsim`, a simulated radio with WPA2 and open access points for testing
+- X11 support: evdev (`/dev/input/event*`), PS/2 and USB HID mice, Unix98 ptys
+  (`/dev/ptmx`, `/dev/pts/N`), copy-on-write `fork`, framebuffer display
+  ownership, sysfs nodes for the Xorg fbdev driver
+- `ktrace`: built-in syscall tracer
 - Drivers: framebuffer console with ANSI/VT100 support, serial, PS/2 keyboard,
   **native xHCI + USB HID boot-keyboard** (BIOS handoff, hot-plug, typematic
   repeat; works on machines without i8042), ACPI poweroff/reboot, PCI, RTC
@@ -143,8 +161,13 @@ tools/      build_rootfs.py (initramfs, tpkg repo, OTA bundle), mkiso.sh
   applying an update and supports rollback and history.
 - `tnusnap`: snapshots, backups and rollback of the system trees.
 - `sysinstall`: installer for NVMe/SATA disks (TUI or `--auto`), see above.
-- Network tools: `ifconfig`, `route`, `dhclient`, `wlanctl`, `ping`/`ping6`,
+- Network tools: `ifconfig`, `route`, `dhclient`, `ping`/`ping6`,
   `netstat`, `arp`, `host`/`nslookup`, `nc`, `httpget`.
+- `wifi`: WiFi utility (`wifi scan`, `wifi connect <ssid>`, saved networks,
+  autoconnect at boot, `wifi hw` for chip lookup). See [docs/wifi.md](docs/wifi.md).
+- `mail` / `mailx`: mail client for the shell. Local mail between users
+  (`/var/mail`, setuid `mail.local`), and SMTP sending / IMAP fetching for
+  external accounts (`mail setup`). See [docs/mail.md](docs/mail.md).
 - `tuxjail`: Linux subsystem manager. `tuxjail install alpine|ubuntu` creates a
   Linux root, `tuxjail shell`, `tuxjail pkg add <pkg>`, and `tuxjail export <cmd>` /
   `tuxjail export-apps` make Linux programs available in the main system.
@@ -166,14 +189,18 @@ See [ROADMAP.md](ROADMAP.md). Known limitations:
 
 - The installed root is a RAM tree saved to A/B images (see above), not yet a
   real on-disk filesystem. Very large installs are limited by RAM.
-- WiFi: the 802.11/WPA2 layer exists, but there is no driver for a real WiFi chip
-  yet. Use Ethernet or a supported USB/PCIe Ethernet adapter.
+- WiFi: the 802.11/WPA2 stack, the `wifi` tool and the device database are
+  complete and tested end to end on the simulated radio (`wlansim` boot entry).
+  Real chips are recognized and reported (which BSD driver supports them and
+  which firmware they need), but no chip driver is ported yet, so real WiFi
+  hardware cannot connect. Use Ethernet or a USB/PCIe Ethernet adapter.
 - Audio and GPU acceleration: none natively. Reusing Linux drivers needs a future
   LinuxKPI-style compatibility layer in the kernel. `tuxjail` runs Linux user-space,
   not Linux kernel drivers.
-- Xorg and Firefox install from universev2, but X still lacks input drivers and
-  needs more kernel interfaces (evdev, DRM). Both are experimental.
-- universev2 is ready locally but must be pushed to GitHub (index in git, assets in
-  the `stable-x86_64` release) before `tpkg update` can reach it online. Until
-  then the ISO's offline repository and mirrors work.
+- X11 works with twm, xterm, xclock and xeyes on the framebuffer (`startx`).
+  Wayland, KDE Plasma and SDDM do not work yet: they need DRM/KMS and more
+  kernel interfaces, see [docs/desktop-kde-wayland.md](docs/desktop-kde-wayland.md).
+- `tpkg update` reaches universev2 online once the index is pushed and the
+  `.tpkg` assets are uploaded to the `stable-x86_64` release. The ISO's offline
+  repository and mirrors always work.
 - Single CPU, polled disk/NIC I/O.

@@ -178,10 +178,16 @@ def main():
     for n in ["su", "sudo", "passwd"]: hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/bin/{n}")
     for n in ["useradd", "userdel", "adduser"]: hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/sbin/{n}") if os.makedirs(f"{STAGE}/usr/sbin", exist_ok=True) is None else None
     install("netutils", f"{STAGE}/sbin/netutils")
-    for n in ["ifconfig", "route", "dhclient", "wlanctl", "arp"]: hardlink(f"{STAGE}/sbin/netutils", f"{STAGE}/sbin/{n}")
+    for n in ["ifconfig", "route", "dhclient", "arp"]: hardlink(f"{STAGE}/sbin/netutils", f"{STAGE}/sbin/{n}")
     for n in ["ping", "ping6", "netstat", "host", "nslookup", "nc", "httpget"]: hardlink(f"{STAGE}/sbin/netutils", f"{STAGE}/bin/{n}")
     install("tpkg", f"{STAGE}/usr/bin/tpkg")
     install("tnusnap", f"{STAGE}/usr/sbin/tnusnap")
+    install("wifi", f"{STAGE}/usr/bin/wifi")
+    install("mail", f"{STAGE}/usr/bin/mail")
+    hardlink(f"{STAGE}/usr/bin/mail", f"{STAGE}/usr/bin/mailx")
+    install("mail-local", f"{STAGE}/usr/libexec/mail.local")
+    os.makedirs(f"{STAGE}/var/mail", exist_ok=True)
+    hardlink(f"{STAGE}/usr/bin/wifi", f"{STAGE}/sbin/wlanctl")
     install("tnu-update", f"{STAGE}/usr/sbin/tnu-update")
     install("sysinstall", f"{STAGE}/usr/sbin/sysinstall")
     install_limine()
@@ -196,7 +202,7 @@ def main():
     if os.path.exists(pub): shutil.copyfile(pub, f"{STAGE}/etc/tpkg/keys/universev2.pub")
     build_update()
 
-    special = {"etc/shadow": 0o600, "root": 0o700, "tmp": 0o1777, "usr/bin/tnu-auth": 0o4755, "usr/sbin/tuxjail": 0o4755}
+    special = {"etc/shadow": 0o600, "root": 0o700, "tmp": 0o1777, "usr/bin/tnu-auth": 0o4755, "usr/sbin/tuxjail": 0o4755, "usr/libexec/mail.local": 0o4755}
     def filt(ti):
         rel = ti.name[2:] if ti.name.startswith("./") else ti.name
         ti.uid = ti.gid = 0; ti.uname = ti.gname = "root"

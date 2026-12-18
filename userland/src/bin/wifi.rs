@@ -1,0 +1,381 @@
+//! wifi — FreeTNU wireless connection manager.
+//!
+//!   wifi                         status of the wireless interface
+//!   wifi scan                    list networks in range
+//!   wifi connect <ssid> [pass]   join a network (asks for the passphrase if
+//!                                needed), get an address with DHCP, save it
+//!   wifi disconnect              leave the current network
+//!   wifi saved | forget <ssid>   saved networks (/etc/wlan.conf, mode 0600)
+//!   wifi auto [on|off]           join the best saved network (used at boot)
+//!   wifi menu                    interactive picker
+//!   wifi radio on|off            switch the radio
+//!   wifi hw [vid:pid]            wireless hardware and its BSD driver
+//!
+//! Also installed as `wlanctl` (status|scan|join|leave|auto) for scripts.
+#![no_std]
+#![no_main]
+use tnu::prelude::*;
+use tnu::{fs, net, process, sys, term};
+tnu::entry!(main);
+
+const CONF: &str = "/etc/wlan.conf";
+const SIOCSWLANSCAN: u64 = 0x89F0;
+const SIOCSWLANJOIN: u64 = 0x89F1;
+const SIOCGWLAN: u64 = 0x89F2;
+const SIOCSWLANLEAVE: u64 = 0x89F3;
+
+struct Net { bssid: String, ch: u32, rssi: i32, sec: String, ssid: String }
+
+struct Status { state: String, ssid: String, bssid: String, channel: String, security: String, signal: String, scan: Vec<Net> }
+
+fn main() -> i32 {
+    let args = tnu::env::args();
+    let prog = args.first().map(|s| s.rsplit('/').next().unwrap_or("").to_string()).unwrap_or_default();
+    let mut a: Vec<String> = args.into_iter().skip(1).collect();
+    let mut dev = String::new();
+    if let Some(p) = a.iter().position(|x| x == "-i") {
+        if p + 1 < a.len() { dev = a.remove(p + 1); }
+        a.remove(p);
+    }
+    let quiet = if let Some(p) = a.iter().position(|x| x == "-q") { a.remove(p); true } else { false };
+    if dev.is_empty() { dev = default_if().unwrap_or_default(); }
+    let cmd = a.first().cloned().unwrap_or_else(|| String::from("status"));
+    let rest: Vec<String> = a.iter().skip(1).cloned().collect();
+    let legacy = prog == "wlanctl";
+    let need_if = !matches!(cmd.as_str(), "hw" | "hardware" | "help" | "-h" | "--help" | "saved" | "list" | "forget");
+    if need_if && dev.is_empty() {
+        eprintln!("wifi: no wireless interface.");
+        eprintln!("      Run 'wifi hw' to see whether your adapter is recognized and which BSD driver it needs.");
+        return 1;
+    }
+    match cmd.as_str() {
+        "status" => status(&dev),
+        "scan" => scan(&dev, legacy),
+        "connect" | "join" => match rest.first() {
+            Some(ssid) => connect(&dev, ssid, rest.get(1).map(|s| s.as_str()), !rest.iter().any(|x| x == "--no-save"), !legacy),
+            None => { eprintln!("usage: wifi connect <ssid> [passphrase] [--no-save]"); 2 }
+        },
+        "disconnect" | "leave" | "down" => { let r = net::text_ioctl(SIOCSWLANLEAVE, &dev, &[]); drop_addr(&dev); report(r.map(|_| ()), "disconnected") }
+        "saved" | "list" => saved(),
+        "forget" => match rest.first() { Some(s) => forget(s), None => { eprintln!("usage: wifi forget <ssid>"); 2 } },
+        "auto" => match rest.first().map(|s| s.as_str()) {
+            Some("on") | Some("off") => set_auto(rest[0] == "on"),
+            _ => auto(&dev, quiet),
+        },
+        "menu" => menu(&dev),
+        "radio" => radio(&dev, rest.first().map(|s| s.as_str())),
+        "hw" | "hardware" => hw(rest.first().map(|s| s.as_str())),
+        "help" | "-h" | "--help" => { help(); 0 }
+        _ => { help(); 2 }
+    }
+}
+
+fn help() {
+    println!("usage: wifi [-i dev] <command>");
+    println!("  status                      current connection (default)");
+    println!("  scan                        networks in range");
+    println!("  connect <ssid> [pass]       join (asks for the passphrase if needed), DHCP, save");
+    println!("  disconnect                  leave the network");
+    println!("  saved | forget <ssid>       saved networks");
+    println!("  auto [on|off]               join the best saved network / enable at boot");
+    println!("  menu                        interactive picker");
+    println!("  radio on|off                switch the radio");
+    println!("  hw [vendor:device]          wireless hardware and the BSD driver for it");
+}
+
+fn default_if() -> Option<String> {
+    let ifs = net::interfaces();
+    ifs.iter().find(|n| n.starts_with("wlan")).cloned()
+        .or_else(|| ifs.into_iter().find(|n| net::text_ioctl(SIOCGWLAN, n, &[]).map(|t| t.contains("state:")).unwrap_or(false)))
+}
+
+fn report(r: Result<(), i64>, ok: &str) -> i32 {
+    match r {
+        Ok(()) => { println!("{}", ok); 0 }
+        Err(e) => { eprintln!("wifi: {}{}", sys::strerror(e), if e == -1 { " (run as root: sudo wifi ...)" } else { "" }); 1 }
+    }
+}
+
+fn get(dev: &str) -> Result<Status, i64> {
+    let t = net::text_ioctl(SIOCGWLAN, dev, b"scan")?;
+    let mut s = Status { state: String::new(), ssid: String::new(), bssid: String::new(), channel: String::new(), security: String::new(), signal: String::new(), scan: Vec::new() };
+    let mut in_scan = false;
+    for l in t.lines() {
+        if in_scan {
+            // "  02:7e:57:a0:00:06  ch   6   -48 dBm  WPA2       FreeTNU-WPA2"
+            let w: Vec<&str> = l.split_whitespace().collect();
+            if w.len() >= 6 && w[1] == "ch" {
+                let pos = l.find(w[5]).map(|p| p + w[5].len()).unwrap_or(l.len());
+                let name = l[pos..].trim().to_string();
+                s.scan.push(Net { bssid: w[0].into(), ch: w[2].parse().unwrap_or(0), rssi: w[3].parse().unwrap_or(-100), sec: w[5].into(), ssid: name });
+            }
+            continue;
+        }
+        if l.starts_with("scan results") { in_scan = true; continue; }
+        if let Some((k, v)) = l.split_once(": ") {
+            let v = v.trim().to_string();
+            match k { "state" => s.state = v, "ssid" => s.ssid = v, "bssid" => s.bssid = v, "channel" => s.channel = v, "security" => s.security = v, "signal" => s.signal = v, _ => {} }
+        }
+    }
+    s.scan.sort_by(|a, b| b.rssi.cmp(&a.rssi));
+    Ok(s)
+}
+
+fn bars(rssi: i32) -> &'static str {
+    if rssi >= -55 { "▂▄▆█" } else if rssi >= -67 { "▂▄▆_" } else if rssi >= -75 { "▂▄__" } else { "▂___" }
+}
+
+fn connected(s: &Status) -> bool { s.state.eq_ignore_ascii_case("run") }
+
+fn status(dev: &str) -> i32 {
+    let s = match get(dev) { Ok(s) => s, Err(e) => { eprintln!("wifi: {}: {}", dev, sys::strerror(e)); return 1; } };
+    let up = net::ifinfo(dev).map(|i| i.flags & 1 != 0).unwrap_or(false);
+    println!("\x1b[1m{}\x1b[0m  radio {}", dev, if up { "on" } else { "\x1b[33moff\x1b[0m" });
+    if connected(&s) {
+        let rssi: i32 = s.signal.split_whitespace().next().and_then(|x| x.parse().ok()).unwrap_or(-100);
+        println!("  \x1b[32mconnected\x1b[0m to \x1b[1m{}\x1b[0m  {} {}", s.ssid, bars(rssi), s.signal);
+        println!("  bssid {}  channel {}  security {}", s.bssid, s.channel, s.security);
+        if let Some(i) = net::ifinfo(dev) {
+            match i.addr.filter(|a| *a != [0; 4]) {
+                Some(a) => println!("  inet {}.{}.{}.{}  netmask {}.{}.{}.{}", a[0], a[1], a[2], a[3], i.mask[0], i.mask[1], i.mask[2], i.mask[3]),
+                None => println!("  no IPv4 address yet (run: dhclient {})", dev),
+            }
+        }
+    } else {
+        let st = match s.state.to_ascii_lowercase().as_str() { "scan" => "searching", "auth" => "authenticating", "assoc" => "associating", "handshake" => "WPA2 handshake", _ => "not connected" };
+        println!("  {}{}", st, if s.ssid.is_empty() { String::new() } else { format!(" ({})", s.ssid) });
+        println!("  'wifi scan' lists networks, 'wifi connect <ssid>' joins one");
+    }
+    0
+}
+
+fn do_scan(dev: &str) -> Result<Status, i64> {
+    net::text_ioctl(SIOCSWLANSCAN, dev, &[])?;
+    sys::sleep_ms(2600);
+    get(dev)
+}
+
+fn scan(dev: &str, legacy: bool) -> i32 {
+    if !legacy { println!("Scanning on {}...", dev); }
+    let s = match do_scan(dev) { Ok(s) => s, Err(e) => { eprintln!("wifi: {}", sys::strerror(e)); return 1; } };
+    if s.scan.is_empty() { println!("No networks found."); return 0; }
+    let known = saved_networks();
+    println!("  {:<32} {:>4}  {:<6} {:>4}  {:<5} {}", "SSID", "SIG", "", "CH", "SEC", "");
+    for n in &s.scan {
+        let mut tags = Vec::new();
+        if connected(&s) && n.bssid == s.bssid { tags.push("\x1b[32mconnected\x1b[0m"); }
+        if known.iter().any(|(k, _)| *k == n.ssid) { tags.push("saved"); }
+        let name = if n.ssid.is_empty() { String::from("(hidden)") } else { n.ssid.clone() };
+        println!("  {:<32} {:>4}  {} {:>4}  {:<5} {}", name, n.rssi, bars(n.rssi), n.ch, n.sec, tags.join(" "));
+    }
+    0
+}
+
+fn read_secret(prompt: &str) -> Option<String> {
+    print!("{}", prompt);
+    tnu::io::flush();
+    let old = term::get_mode();
+    term::set_mode(term::MODE_CANON | term::MODE_ISIG);
+    let r = tnu::io::read_line_stdin();
+    term::set_mode(old);
+    println!();
+    r.map(|s| s.trim_end_matches(['\n', '\r']).to_string())
+}
+
+fn connect(dev: &str, ssid: &str, pass: Option<&str>, save: bool, dhcp: bool) -> i32 {
+    let mut pass = pass.map(String::from).or_else(|| saved_networks().into_iter().find(|(k, _)| k == ssid).map(|(_, p)| p).filter(|p| !p.is_empty()));
+    if pass.is_none() {
+        // ask only if the network is protected (or unknown: scan first)
+        let s = get(dev).ok().filter(|s| s.scan.iter().any(|n| n.ssid == ssid)).or_else(|| do_scan(dev).ok());
+        let sec = s.as_ref().and_then(|s| s.scan.iter().find(|n| n.ssid == ssid).map(|n| n.sec.clone()));
+        match sec.as_deref() {
+            None => { eprintln!("wifi: '{}' is not in range (try 'wifi scan')", ssid); return 1; }
+            Some("open") => {}
+            Some("WEP") => { eprintln!("wifi: '{}' uses WEP, which is insecure and not supported", ssid); return 1; }
+            Some(_) => {
+                pass = if tnu::io::is_tty(0) {
+                    read_secret(&format!("Passphrase for '{}': ", ssid))
+                } else {
+                    // scripts: `printf 'secret\n' | wifi connect <ssid>`
+                    tnu::io::read_line_stdin().map(|s| s.trim_end_matches(['\n', '\r']).to_string()).filter(|s| !s.is_empty())
+                };
+                if pass.is_none() { eprintln!("wifi: '{}' needs a passphrase", ssid); return 1; }
+            }
+        }
+    }
+    let pass = pass.unwrap_or_default();
+    if !pass.is_empty() && (pass.len() < 8 || pass.len() > 64) { eprintln!("wifi: a WPA2 passphrase is 8-63 characters (or 64 hex digits)"); return 1; }
+    let mut d = Vec::new();
+    d.extend_from_slice(ssid.as_bytes()); d.push(0); d.extend_from_slice(pass.as_bytes()); d.push(0);
+    drop_addr(dev); // the old network's lease is not valid on the new one
+    if let Err(e) = net::text_ioctl(SIOCSWLANJOIN, dev, &d) { return report(Err(e), ""); }
+    print!("Connecting to '{}'", ssid);
+    tnu::io::flush();
+    let mut ok = false;
+    for _ in 0..40 {
+        sys::sleep_ms(400);
+        print!("."); tnu::io::flush();
+        if get(dev).map(|s| connected(&s)).unwrap_or(false) { ok = true; break; }
+    }
+    println!();
+    if !ok {
+        eprintln!("wifi: could not connect to '{}' ({})", ssid, if pass.is_empty() { "no answer from the access point" } else { "wrong passphrase or no answer" });
+        let _ = net::text_ioctl(SIOCSWLANLEAVE, dev, &[]);
+        return 1;
+    }
+    println!("\x1b[32mConnected\x1b[0m to '{}'.", ssid);
+    if save { save_network(ssid, &pass); }
+    if dhcp {
+        let r = process::run(&["/sbin/dhclient", "-b", dev]);
+        if r != 0 { eprintln!("wifi: DHCP failed; configure an address with: ifconfig {} <addr>/<prefix>", dev); return 1; }
+    }
+    0
+}
+
+fn drop_addr(dev: &str) {
+    if let Some(a) = net::ifinfo(dev).and_then(|i| i.addr).filter(|a| *a != [0; 4]) { let _ = net::del_addr(dev, a); }
+}
+
+// ---------------------------------------------------------------- saved networks
+
+/// /etc/wlan.conf: `network<TAB>ssid<TAB>passphrase` (the old `network ssid pass` form is read too)
+fn saved_networks() -> Vec<(String, String)> {
+    let mut v = Vec::new();
+    for l in fs::read_to_string(CONF).unwrap_or_default().lines() {
+        if let Some(r) = l.strip_prefix("network\t") {
+            let (s, p) = r.split_once('\t').unwrap_or((r, ""));
+            v.push((s.to_string(), p.to_string()));
+        } else if let Some(r) = l.strip_prefix("network ") {
+            let (s, p) = r.split_once(' ').unwrap_or((r, ""));
+            v.push((s.to_string(), p.to_string()));
+        }
+    }
+    v
+}
+
+fn write_conf(nets: &[(String, String)], auto: bool) {
+    let mut s = String::from("# FreeTNU saved wireless networks (managed by 'wifi'). Format: network<TAB>ssid<TAB>passphrase\n");
+    if !auto { s.push_str("autoconnect off\n"); }
+    for (k, p) in nets { s.push_str(&format!("network\t{}\t{}\n", k, p)); }
+    if fs::write_mode(CONF, s.as_bytes(), 0o600).is_err() { eprintln!("wifi: cannot write {} (run as root to save networks)", CONF); }
+}
+
+fn auto_enabled() -> bool { !fs::read_to_string(CONF).unwrap_or_default().lines().any(|l| l.trim() == "autoconnect off") }
+
+fn save_network(ssid: &str, pass: &str) {
+    let mut n: Vec<(String, String)> = saved_networks().into_iter().filter(|(k, _)| k != ssid).collect();
+    n.insert(0, (ssid.to_string(), pass.to_string()));
+    write_conf(&n, auto_enabled());
+}
+
+fn saved() -> i32 {
+    let n = saved_networks();
+    if n.is_empty() { println!("No saved networks."); return 0; }
+    println!("Saved networks (autoconnect {}):", if auto_enabled() { "on" } else { "off" });
+    for (k, p) in n { println!("  {:<32} {}", k, if p.is_empty() { "open" } else { "WPA2-PSK" }); }
+    0
+}
+
+fn forget(ssid: &str) -> i32 {
+    let n = saved_networks();
+    if !n.iter().any(|(k, _)| k == ssid) { eprintln!("wifi: '{}' is not saved", ssid); return 1; }
+    let n: Vec<(String, String)> = n.into_iter().filter(|(k, _)| k != ssid).collect();
+    write_conf(&n, auto_enabled());
+    println!("Forgot '{}'.", ssid);
+    0
+}
+
+fn set_auto(on: bool) -> i32 {
+    write_conf(&saved_networks(), on);
+    println!("Autoconnect at boot {}.", if on { "enabled" } else { "disabled" });
+    0
+}
+
+fn auto(dev: &str, quiet: bool) -> i32 {
+    if !auto_enabled() { return 0; }
+    let known = saved_networks();
+    if known.is_empty() { if !quiet { println!("wifi: no saved networks"); } return 1; }
+    let Ok(s) = do_scan(dev) else { return 1 };
+    // strongest visible saved network
+    for n in &s.scan {
+        if let Some((k, p)) = known.iter().find(|(k, _)| *k == n.ssid) {
+            if !quiet { println!("Joining saved network '{}'", k); }
+            return connect(dev, k, Some(p), false, !quiet);
+        }
+    }
+    if !quiet { println!("wifi: no saved network in range"); }
+    1
+}
+
+fn menu(dev: &str) -> i32 {
+    loop {
+        println!("\x1b[1mFreeTNU WiFi\x1b[0m — {}", dev);
+        let s = match do_scan(dev) { Ok(s) => s, Err(e) => { eprintln!("wifi: {}", sys::strerror(e)); return 1; } };
+        if connected(&s) { println!("  connected to \x1b[32m{}\x1b[0m", s.ssid); }
+        for (i, n) in s.scan.iter().enumerate() {
+            println!("  {:>2}) {:<32} {} {:<5}", i + 1, if n.ssid.is_empty() { "(hidden)" } else { &n.ssid }, bars(n.rssi), n.sec);
+        }
+        print!("Number to connect, h = hidden network, d = disconnect, r = rescan, q = quit: ");
+        tnu::io::flush();
+        let Some(l) = tnu::io::read_line_stdin() else { return 0 };
+        let l = l.trim();
+        match l {
+            "q" | "" => return 0,
+            "r" => continue,
+            "d" => { let _ = net::text_ioctl(SIOCSWLANLEAVE, dev, &[]); println!("Disconnected."); }
+            "h" => {
+                print!("SSID: "); tnu::io::flush();
+                let Some(ssid) = tnu::io::read_line_stdin() else { return 0 };
+                let p = read_secret("Passphrase (empty for an open network): ").unwrap_or_default();
+                return connect(dev, ssid.trim(), Some(&p), true, true);
+            }
+            n => match n.parse::<usize>().ok().and_then(|k| s.scan.get(k.wrapping_sub(1))) {
+                Some(net) => { let ssid = net.ssid.clone(); return connect(dev, &ssid, None, true, true); }
+                None => println!("?"),
+            },
+        }
+    }
+}
+
+fn radio(dev: &str, what: Option<&str>) -> i32 {
+    match what {
+        Some("on") => { let r = net::set_flags(dev, 1, 0); report(if r < 0 { Err(r) } else { Ok(()) }, "radio on") }
+        Some("off") => {
+            let _ = net::text_ioctl(SIOCSWLANLEAVE, dev, &[]);
+            let r = net::set_flags(dev, 0, 1);
+            report(if r < 0 { Err(r) } else { Ok(()) }, "radio off")
+        }
+        _ => { eprintln!("usage: wifi radio on|off"); 2 }
+    }
+}
+
+// ---------------------------------------------------------------- hardware
+
+fn hw(lookup: Option<&str>) -> i32 {
+    let db = fs::read_to_string("/usr/share/misc/wlandevs").unwrap_or_default();
+    if let Some(id) = lookup {
+        let id = id.to_ascii_lowercase();
+        let hits: Vec<&str> = db.lines().filter(|l| !l.starts_with('#') && l.split('\t').nth(1) == Some(id.as_str())).collect();
+        if hits.is_empty() { println!("{}: not supported by any FreeBSD/OpenBSD/NetBSD driver", id); return 1; }
+        for h in hits { let f: Vec<&str> = h.split('\t').collect(); println!("{} {}  driver {} ({})  {}", f[0], f[1], f[2], f[3], f.get(4).unwrap_or(&"")); }
+        return 0;
+    }
+    let total = db.lines().filter(|l| !l.starts_with('#')).count();
+    let found = fs::read_to_string("/proc/wlandevs").unwrap_or_default();
+    let mut any = false;
+    for l in found.lines().filter(|l| !l.starts_with('#')) {
+        let f: Vec<&str> = l.split('\t').collect();
+        if f.len() < 8 { continue; }
+        any = true;
+        println!("\x1b[1m{}\x1b[0m", f[7]);
+        println!("  {} {} at {}", f[0], f[1], f[2]);
+        println!("  BSD driver: {} ({})   firmware: {}", f[3], f[4], f[6]);
+        println!("  status: {}", if f[5] == "native" { "\x1b[32msupported natively\x1b[0m" } else { "\x1b[33mrecognized; native driver port pending\x1b[0m (use a supported USB adapter or the wlansim test radio meanwhile)" });
+    }
+    for i in net::interfaces() {
+        if net::text_ioctl(SIOCGWLAN, &i, &[]).map(|t| t.contains("state:")).unwrap_or(false) { any = true; println!("\x1b[1m{}\x1b[0m: active wireless interface", i); }
+    }
+    if !any { println!("No wireless hardware detected."); }
+    println!("\nDevice database: {} PCI/USB IDs from the FreeBSD, OpenBSD and NetBSD drivers (wifi hw <vendor:device> to look one up).", total);
+    0
+}

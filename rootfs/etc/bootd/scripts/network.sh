@@ -11,5 +11,5 @@ if [ -f /etc/network.conf ]; then
   grep '^dns ' /etc/network.conf | while read kw ns; do echo "nameserver $ns" >> /etc/resolv.conf; done
   grep -q '^dhcp no' /etc/network.conf && exit 0
 fi
-[ -f /etc/wlan.conf ] && wlanctl auto > /dev/null
+[ -f /etc/wlan.conf ] && wifi auto -q
 exec /sbin/dhclient -q

@@ -77,7 +77,7 @@ fn hdr(fc: u16, a1: &[u8; 6], a2: &[u8; 6], a3: &[u8; 6], seq: &mut u16) -> Vec<
 
 fn tx(i: &mut Ifnet, f: &[u8]) -> bool { i.driver.wlan().map(|w| w.tx80211(f)).unwrap_or(false) }
 
-fn ies(body: &[u8]) -> Vec<(u8, &[u8])> {
+pub(crate) fn ies(body: &[u8]) -> Vec<(u8, &[u8])> {
     let mut v = Vec::new();
     let mut p = 0;
     while p + 2 <= body.len() {
@@ -333,7 +333,7 @@ fn link_change(n: &mut NetState, idx: u32, up: bool) {
     }
 }
 
-fn ccmp_nonce_aad(f: &[u8], hl: usize, qos: bool, prio: u8, a2: &[u8; 6], pn: u64) -> ([u8; 13], Vec<u8>) {
+pub(crate) fn ccmp_nonce_aad(f: &[u8], hl: usize, qos: bool, prio: u8, a2: &[u8; 6], pn: u64) -> ([u8; 13], Vec<u8>) {
     let mut nonce = [0u8; 13];
     nonce[0] = prio;
     nonce[1..7].copy_from_slice(a2);
@@ -448,7 +448,7 @@ fn eapol_input(i: &mut Ifnet, p: &[u8]) {
     }
 }
 
-fn derive_ptk(pmk: &[u8; 32], aa: &[u8; 6], spa: &[u8; 6], anonce: &[u8; 32], snonce: &[u8; 32]) -> [u8; 48] {
+pub(crate) fn derive_ptk(pmk: &[u8; 32], aa: &[u8; 6], spa: &[u8; 6], anonce: &[u8; 32], snonce: &[u8; 32]) -> [u8; 48] {
     let mut data = Vec::with_capacity(76);
     let (a, b) = if aa < spa { (aa, spa) } else { (spa, aa) };
     data.extend_from_slice(a); data.extend_from_slice(b);

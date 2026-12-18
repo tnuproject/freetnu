@@ -26,6 +26,12 @@
       write-combining framebuffer, black console
 - [x] AHCI and NVMe drivers, GPT/MBR partitions, block device nodes
 - [x] Real `sysinstall`: GPT, FAT32 ESP, Limine UEFI + BIOS, A/B root images
+- [x] X11: evdev input, PS/2 + USB HID mice, ptys, COW fork, display ownership
+- [x] `ktrace` syscall tracer, QEMU test harness (`tools/qemu_script.py`)
+- [x] WiFi: `wifi` utility, BSD device database (FreeBSD/OpenBSD/NetBSD),
+      simulated WPA2/open APs, autoconnect at boot
+- [x] `mail`: local delivery, SMTP/IMAP through curl
+- [x] Open source release under BSD-2-Clause
 
 ## Next milestones
 
@@ -33,13 +39,17 @@
 2. **TNUFS on disk** (replaces the A/B root images): a copy-on-write B-tree filesystem with subvolumes
    (`@`, `@home`, `@snapshots`), checksums, O(1) snapshots and send/receive
    backups. `tnusnap` and `tnu-update` will move to native CoW snapshots.
-3. **LinuxKPI layer**: run Linux kernel drivers (audio via ALSA drivers, DRM/KMS
+3. **WiFi chip drivers**: port iwm/iwx (Intel), rtwn (Realtek), athn/ath (Atheros)
+   and run(Ralink/MediaTek) from the BSDs, with firmware packages in universev2.
+4. **LinuxKPI layer**: run Linux kernel drivers (audio via ALSA drivers, DRM/KMS
    GPUs, iwlwifi/ath WiFi) inside FreeTNU.
-4. **Interrupts and SMP**: LAPIC/IOAPIC, MSI-X, HPET/TSC-deadline, per-CPU
+5. **Interrupts and SMP**: LAPIC/IOAPIC, MSI-X, HPET/TSC-deadline, per-CPU
    scheduler run queues.
-5. **Network**: igc/ixgbe drivers, native TLS, OTA servers for `tnu-update`.
-6. **USB**: hubs, USB mass storage, HID mice; MSI-driven event rings.
-7. **Processes**: copy-on-write fork, demand paging, mmap, full POSIX
+6. **Network**: igc/ixgbe drivers, native TLS, OTA servers for `tnu-update`.
+7. **USB**: hubs, USB mass storage; MSI-driven event rings.
+8. **Processes**: demand paging, mmap, full POSIX
    signals with handlers, job control (`fg`/`bg`/^Z), threads.
-8. **Hardening**: KASLR, user-copy guards (SMAP), stack canaries, W^X audits.
-9. **Desktop**: a GOP framebuffer compositor and an input event subsystem.
+9. **Hardening**: KASLR, user-copy guards (SMAP), stack canaries, W^X audits.
+10. **Desktop (Wayland/KDE)**: simpledrm-style DRM/KMS driver, memfd_create,
+    timerfd, signalfd, inotify, uevents, seat management; then SDDM + Plasma
+    (see docs/desktop-kde-wayland.md).

@@ -1,0 +1,441 @@
+//! wlsim — a simulated 802.11 radio with two built-in access points, in the
+//! spirit of Linux's mac80211_hwsim and FreeBSD's wtap(4). It lets the whole
+//! wireless path (scan, auth, assoc, WPA2-PSK 4-way and group handshakes,
+//! CCMP, DHCP, ARP, ICMP) be exercised on machines or VMs without a radio.
+//!
+//! Enable with the kernel command line option `wlansim`. The radio appears
+//! as `wlan0` with these networks:
+//!   "FreeTNU-WPA2"  channel 6,  WPA2-PSK/CCMP, passphrase "freetnu-wifi"
+//!   "FreeTNU-Open"  channel 11, open
+//! Each AP is a tiny router at 192.168.77.1 / 192.168.78.1 that serves DHCP,
+//! answers ARP and ping, and echoes UDP on port 7.
+use crate::net::iface::NetDriver;
+use crate::net::wlan::{self, crypto, WlanDriver};
+use alloc::collections::VecDeque;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+const PASSPHRASE: &str = "freetnu-wifi";
+
+struct Ap {
+    bssid: [u8; 6],
+    ssid: &'static str,
+    channel: u8,
+    rsn: bool,
+    net: u8, // 192.168.<net>.0/24
+    pmk: [u8; 32],
+    gtk: [u8; 16],
+    sta: Option<Sta>,
+    seq: u16,
+    last_beacon: u64,
+}
+
+#[derive(Clone)]
+struct Sta {
+    mac: [u8; 6],
+    state: u8, // 1 authenticated, 2 associated (handshake running), 3 keys installed
+    anonce: [u8; 32],
+    replay: u64,
+    ptk: Option<[u8; 48]>,
+    pn: u64,
+    resend_at: u64,
+    tries: u32,
+}
+
+pub struct WlSim {
+    mac: [u8; 6],
+    channel: u8,
+    aps: [Ap; 2],
+    rx: VecDeque<Vec<u8>>,
+}
+
+const RSN_IE: [u8; 22] = [0x30, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 2, 0, 0];
+const LLC: [u8; 6] = [0xAA, 0xAA, 0x03, 0, 0, 0];
+
+pub fn attach() -> (WlSim, [u8; 6]) {
+    let mut r = [0u8; 48];
+    crate::fs::file::random_bytes(&mut r);
+    let mac = [0x02, 0x7e, 0x57, r[0], r[1], r[2]];
+    let mut pmk = [0u8; 32];
+    crypto::pbkdf2_sha1(PASSPHRASE.as_bytes(), b"FreeTNU-WPA2", 4096, &mut pmk);
+    let mut gtk = [0u8; 16];
+    gtk.copy_from_slice(&r[16..32]);
+    let aps = [
+        Ap { bssid: [0x02, 0x7e, 0x57, 0xa0, 0x00, 0x06], ssid: "FreeTNU-WPA2", channel: 6, rsn: true, net: 77, pmk, gtk, sta: None, seq: 0, last_beacon: 0 },
+        Ap { bssid: [0x02, 0x7e, 0x57, 0xa0, 0x00, 0x0b], ssid: "FreeTNU-Open", channel: 11, rsn: false, net: 78, pmk: [0; 32], gtk: [0; 16], sta: None, seq: 0, last_beacon: 0 },
+    ];
+    (WlSim { mac, channel: 1, aps, rx: VecDeque::new() }, mac)
+}
+
+fn hdr(fc: u16, a1: &[u8; 6], a2: &[u8; 6], a3: &[u8; 6], seq: &mut u16) -> Vec<u8> {
+    let mut f = Vec::with_capacity(96);
+    f.extend_from_slice(&fc.to_le_bytes());
+    f.extend_from_slice(&[0, 0]);
+    f.extend_from_slice(a1); f.extend_from_slice(a2); f.extend_from_slice(a3);
+    *seq = seq.wrapping_add(1) & 0x0fff;
+    f.extend_from_slice(&(*seq << 4).to_le_bytes());
+    f
+}
+
+fn csum(data: &[u8]) -> u16 {
+    let mut s: u32 = 0;
+    for c in data.chunks(2) { s += (c[0] as u32) << 8 | if c.len() > 1 { c[1] as u32 } else { 0 }; }
+    while s >> 16 != 0 { s = (s & 0xffff) + (s >> 16); }
+    !(s as u16)
+}
+
+fn ipv4(src: [u8; 4], dst: [u8; 4], proto: u8, payload: &[u8]) -> Vec<u8> {
+    let mut p = Vec::with_capacity(20 + payload.len());
+    p.extend_from_slice(&[0x45, 0]);
+    p.extend_from_slice(&((20 + payload.len()) as u16).to_be_bytes());
+    p.extend_from_slice(&[0, 0, 0x40, 0, 64, proto, 0, 0]);
+    p.extend_from_slice(&src); p.extend_from_slice(&dst);
+    let c = csum(&p);
+    p[10..12].copy_from_slice(&c.to_be_bytes());
+    p.extend_from_slice(payload);
+    p
+}
+
+fn udp(src: [u8; 4], dst: [u8; 4], sport: u16, dport: u16, data: &[u8]) -> Vec<u8> {
+    let mut u = Vec::with_capacity(8 + data.len());
+    u.extend_from_slice(&sport.to_be_bytes()); u.extend_from_slice(&dport.to_be_bytes());
+    u.extend_from_slice(&((8 + data.len()) as u16).to_be_bytes()); u.extend_from_slice(&[0, 0]);
+    u.extend_from_slice(data);
+    let mut ph = Vec::new();
+    ph.extend_from_slice(&src); ph.extend_from_slice(&dst); ph.extend_from_slice(&[0, 17]);
+    ph.extend_from_slice(&(u.len() as u16).to_be_bytes()); ph.extend_from_slice(&u);
+    let c = csum(&ph);
+    u[6..8].copy_from_slice(&(if c == 0 { 0xffff } else { c }).to_be_bytes());
+    ipv4(src, dst, 17, &u)
+}
+
+impl Ap {
+    fn ip(&self) -> [u8; 4] { [192, 168, self.net, 1] }
+    fn lease(&self) -> [u8; 4] { [192, 168, self.net, 100] }
+
+    fn mgmt_body(&self, probe: bool) -> Vec<u8> {
+        let mut b = Vec::with_capacity(64);
+        let ts = crate::net::now_ms() * 1000;
+        b.extend_from_slice(&ts.to_le_bytes());
+        b.extend_from_slice(&100u16.to_le_bytes());
+        let cap: u16 = 0x0001 | if self.rsn { 0x0010 } else { 0 } | 0x0400;
+        b.extend_from_slice(&cap.to_le_bytes());
+        b.push(0); b.push(self.ssid.len() as u8); b.extend_from_slice(self.ssid.as_bytes());
+        b.extend_from_slice(&[1, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24]);
+        b.extend_from_slice(&[3, 1, self.channel]);
+        if self.rsn { b.extend_from_slice(&RSN_IE); }
+        let _ = probe;
+        b
+    }
+
+    fn eapol_frame(&mut self, sta: &[u8; 6], body: &[u8], encrypt_tk: Option<([u8; 16], u64)>) -> Vec<u8> {
+        let mut payload = LLC.to_vec();
+        payload.extend_from_slice(&0x888eu16.to_be_bytes());
+        payload.extend_from_slice(body);
+        self.data_frame(sta, &self.bssid.clone(), payload, encrypt_tk)
+    }
+
+    /// FromDS data frame to the station (LLC payload already built).
+    fn data_frame(&mut self, sta: &[u8; 6], src: &[u8; 6], payload: Vec<u8>, key: Option<([u8; 16], u64)>) -> Vec<u8> {
+        let bssid = self.bssid;
+        let mut f = hdr(0x0208, sta, &bssid, src, &mut self.seq);
+        match key {
+            Some((tk, pn)) => {
+                f[1] |= 0x40;
+                f.extend_from_slice(&[pn as u8, (pn >> 8) as u8, 0, 0x20, (pn >> 16) as u8, (pn >> 24) as u8, (pn >> 32) as u8, (pn >> 40) as u8]);
+                let (nonce, aad) = wlan::ccmp_nonce_aad(&f, 24, false, 0, &bssid, pn);
+                f.extend_from_slice(&crypto::ccm_encrypt(&tk, &nonce, &aad, &payload));
+            }
+            None => f.extend_from_slice(&payload),
+        }
+        f
+    }
+
+    fn eapol_key(&self, info: u16, replay: u64, nonce: &[u8; 32], kd: &[u8], kck: Option<&[u8]>) -> Vec<u8> {
+        let mut m = Vec::with_capacity(99 + kd.len());
+        m.extend_from_slice(&[2, 3]);
+        m.extend_from_slice(&((95 + kd.len()) as u16).to_be_bytes());
+        m.push(2);
+        m.extend_from_slice(&info.to_be_bytes());
+        m.extend_from_slice(&16u16.to_be_bytes());
+        m.extend_from_slice(&replay.to_be_bytes());
+        m.extend_from_slice(nonce);
+        m.extend_from_slice(&[0; 16 + 8 + 8 + 16]);
+        m.extend_from_slice(&(kd.len() as u16).to_be_bytes());
+        m.extend_from_slice(kd);
+        if let Some(k) = kck {
+            let mic = crypto::hmac_sha1(k, &[&m]);
+            m[81..97].copy_from_slice(&mic[..16]);
+        }
+        m
+    }
+
+    fn msg1(&mut self, out: &mut VecDeque<Vec<u8>>) {
+        let Some(mut s) = self.sta.clone() else { return };
+        s.replay += 1;
+        let m = self.eapol_key(0x008A, s.replay, &s.anonce, &[], None);
+        s.resend_at = crate::net::now_ms() + 1000;
+        let mac = s.mac;
+        self.sta = Some(s);
+        let f = self.eapol_frame(&mac, &m, None);
+        out.push_back(f);
+    }
+
+    fn handle_eapol(&mut self, p: &[u8], out: &mut VecDeque<Vec<u8>>) {
+        if p.len() < 99 { return; }
+        let Some(mut s) = self.sta.clone() else { return };
+        let info = u16::from_be_bytes([p[5], p[6]]);
+        let replay = u64::from_be_bytes(p[9..17].try_into().unwrap());
+        if replay != s.replay || info & 0x0100 == 0 { return; }
+        let snonce: [u8; 32] = p[17..49].try_into().unwrap();
+        let ptk = match s.ptk { Some(k) if s.state == 3 || info & 0x0200 != 0 => k, _ => wlan::derive_ptk(&self.pmk, &self.bssid, &s.mac, &s.anonce, &snonce) };
+        let mut z = p.to_vec();
+        for b in &mut z[81..97] { *b = 0; }
+        let mic = crypto::hmac_sha1(&ptk[..16], &[&z]);
+        if mic[..16] != p[81..97] { crate::klog!("wlsim: {}: bad EAPOL MIC from station (wrong passphrase)", self.ssid); return; }
+        if info & 0x0200 == 0 {
+            // message 2/4 → send 3/4 with the RSN IE and the wrapped GTK
+            s.ptk = Some(ptk);
+            s.replay += 1;
+            let mut kd = RSN_IE.to_vec();
+            kd.extend_from_slice(&[0xdd, 22, 0x00, 0x0f, 0xac, 0x01, 0x01, 0x00]);
+            kd.extend_from_slice(&self.gtk);
+            if kd.len() % 8 != 0 { kd.push(0xdd); while kd.len() % 8 != 0 { kd.push(0); } }
+            let mut kek = [0u8; 16];
+            kek.copy_from_slice(&ptk[16..32]);
+            let wrapped = crypto::aes_wrap(&kek, &kd);
+            let m = self.eapol_key(0x13CA, s.replay, &s.anonce, &wrapped, Some(&ptk[..16]));
+            s.resend_at = crate::net::now_ms() + 1000;
+            let mac = s.mac;
+            self.sta = Some(s);
+            let f = self.eapol_frame(&mac, &m, None);
+            out.push_back(f);
+        } else {
+            // message 4/4: keys installed on both sides
+            s.state = 3;
+            s.resend_at = 0;
+            crate::klog!("wlsim: {}: station {} completed the WPA2 4-way handshake", self.ssid, crate::net::addr::fmt_mac(&s.mac));
+            self.sta = Some(s);
+        }
+    }
+
+    /// An IPv4/ARP packet (Ethernet type + payload) sent by the station.
+    fn handle_l3(&mut self, sta: [u8; 6], etype: u16, p: &[u8]) -> Option<(u16, Vec<u8>)> {
+        let me = self.ip();
+        match etype {
+            0x0806 if p.len() >= 28 && p[7] == 1 && p[24..28] == me => {
+                let mut r = p[..28].to_vec();
+                r[7] = 2;
+                r[8..14].copy_from_slice(&self.bssid); r[14..18].copy_from_slice(&me);
+                r[18..24].copy_from_slice(&sta); r[24..28].copy_from_slice(&p[14..18]);
+                Some((0x0806, r))
+            }
+            0x0800 if p.len() >= 20 => {
+                let hl = ((p[0] & 15) as usize) * 4;
+                let total = (u16::from_be_bytes([p[2], p[3]]) as usize).min(p.len());
+                if total < hl { return None; }
+                let src: [u8; 4] = p[12..16].try_into().unwrap();
+                let dst: [u8; 4] = p[16..20].try_into().unwrap();
+                let body = &p[hl..total];
+                match p[9] {
+                    1 if dst == me && body.len() >= 8 && body[0] == 8 => {
+                        let mut r = body.to_vec();
+                        r[0] = 0; r[2] = 0; r[3] = 0;
+                        let c = csum(&r);
+                        r[2..4].copy_from_slice(&c.to_be_bytes());
+                        Some((0x0800, ipv4(me, src, 1, &r)))
+                    }
+                    17 if body.len() >= 8 => {
+                        let sport = u16::from_be_bytes([body[0], body[1]]);
+                        let dport = u16::from_be_bytes([body[2], body[3]]);
+                        let data = &body[8..];
+                        if dport == 67 { return self.dhcp(sta, data).map(|r| (0x0800, r)); }
+                        if dport == 7 && dst == me { return Some((0x0800, udp(me, src, 7, sport, data))); }
+                        None
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn dhcp(&self, sta: [u8; 6], d: &[u8]) -> Option<Vec<u8>> {
+        if d.len() < 240 || d[0] != 1 || d[236..240] != [99, 130, 83, 99] { return None; }
+        let mut kind = 0;
+        let mut p = 240;
+        while p + 1 < d.len() && d[p] != 255 {
+            if d[p] == 0 { p += 1; continue; }
+            let l = d[p + 1] as usize;
+            if d[p] == 53 && l >= 1 && p + 2 < d.len() { kind = d[p + 2]; }
+            p += 2 + l;
+        }
+        let reply = match kind { 1 => 2, 3 => 5, _ => return None };
+        let mut r = alloc::vec![0u8; 240];
+        r[0] = 2; r[1] = 1; r[2] = 6;
+        r[4..8].copy_from_slice(&d[4..8]);          // xid
+        r[10..12].copy_from_slice(&d[10..12]);      // flags
+        r[16..20].copy_from_slice(&self.lease());   // yiaddr
+        r[20..24].copy_from_slice(&self.ip());      // siaddr
+        r[28..34].copy_from_slice(&sta);            // chaddr
+        r[236..240].copy_from_slice(&[99, 130, 83, 99]);
+        let me = self.ip();
+        r.extend_from_slice(&[53, 1, reply]);
+        r.extend_from_slice(&[54, 4]); r.extend_from_slice(&me);
+        r.extend_from_slice(&[51, 4, 0, 0, 0x0e, 0x10]);
+        r.extend_from_slice(&[1, 4, 255, 255, 255, 0]);
+        r.extend_from_slice(&[3, 4]); r.extend_from_slice(&me);
+        r.extend_from_slice(&[6, 4]); r.extend_from_slice(&me);
+        r.extend_from_slice(&[15, 7]); r.extend_from_slice(b"wlansim");
+        r.push(255);
+        Some(udp(me, [255, 255, 255, 255], 67, 68, &r))
+    }
+}
+
+impl WlSim {
+    fn ap_on_channel(&mut self, bssid: Option<&[u8; 6]>) -> Option<usize> {
+        let ch = self.channel;
+        self.aps.iter().position(|a| a.channel == ch && bssid.map(|b| *b == a.bssid).unwrap_or(true))
+    }
+
+    fn handle(&mut self, f: &[u8]) {
+        if f.len() < 24 { return; }
+        let fc = u16::from_le_bytes([f[0], f[1]]);
+        let (ftype, sub) = ((fc >> 2) & 3, (fc >> 4) & 0xf);
+        let a1: [u8; 6] = f[4..10].try_into().unwrap();
+        let a2: [u8; 6] = f[10..16].try_into().unwrap();
+        let a3: [u8; 6] = f[16..22].try_into().unwrap();
+        let now = crate::net::now_ms();
+        let mut out = VecDeque::new();
+        match (ftype, sub) {
+            (0, 4) => { // probe request: every AP on this channel answers
+                let ch = self.channel;
+                for ap in self.aps.iter_mut().filter(|a| a.channel == ch) {
+                    let mut ssid = "";
+                    for (id, d) in wlan::ies(&f[24..]) { if id == 0 { ssid = core::str::from_utf8(d).unwrap_or(""); } }
+                    if !ssid.is_empty() && ssid != ap.ssid { continue; }
+                    let bssid = ap.bssid;
+                    let mut r = hdr(0x0050, &a2, &bssid, &bssid, &mut ap.seq);
+                    r.extend_from_slice(&ap.mgmt_body(true));
+                    out.push_back(r);
+                }
+            }
+            (0, 11) => { // authentication (open system)
+                if let Some(k) = self.ap_on_channel(Some(&a1)) {
+                    let ap = &mut self.aps[k];
+                    ap.sta = Some(Sta { mac: a2, state: 1, anonce: [0; 32], replay: 0, ptk: None, pn: 1, resend_at: 0, tries: 0 });
+                    let bssid = ap.bssid;
+                    let mut r = hdr(0x00B0, &a2, &bssid, &bssid, &mut ap.seq);
+                    r.extend_from_slice(&[0, 0, 2, 0, 0, 0]);
+                    out.push_back(r);
+                }
+            }
+            (0, 0) | (0, 2) => { // (re)association request
+                if let Some(k) = self.ap_on_channel(Some(&a1)) {
+                    let ap = &mut self.aps[k];
+                    if ap.sta.as_ref().map(|s| s.mac != a2).unwrap_or(true) { return; }
+                    let bssid = ap.bssid;
+                    let mut r = hdr(if sub == 0 { 0x0010 } else { 0x0030 }, &a2, &bssid, &bssid, &mut ap.seq);
+                    r.extend_from_slice(&[0x01, 0x04, 0, 0, 0x01, 0xc0]); // cap, status 0, AID 1
+                    r.extend_from_slice(&[1, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24]);
+                    out.push_back(r);
+                    crate::klog!("wlsim: {}: station {} associated", ap.ssid, crate::net::addr::fmt_mac(&a2));
+                    if ap.rsn {
+                        let mut an = [0u8; 32];
+                        crate::fs::file::random_bytes(&mut an);
+                        if let Some(s) = ap.sta.as_mut() { s.state = 2; s.anonce = an; s.replay = 0; s.ptk = None; s.tries = 0; }
+                        ap.msg1(&mut out);
+                    } else if let Some(s) = ap.sta.as_mut() { s.state = 3; }
+                }
+            }
+            (0, 10) | (0, 12) => { // disassoc / deauth from the station
+                for ap in self.aps.iter_mut() { if ap.bssid == a1 { ap.sta = None; } }
+            }
+            (2, _) if fc & 0x0300 == 0x0100 => { // ToDS data
+                let Some(k) = self.aps.iter().position(|a| a.bssid == a1) else { return };
+                let ap = &mut self.aps[k];
+                let Some(sta) = ap.sta.clone() else { return };
+                if sta.mac != a2 { return; }
+                let qos = sub & 8 != 0;
+                let hl = if qos { 26 } else { 24 };
+                if sub & 4 != 0 || f.len() < hl + 8 { return; }
+                let payload = if fc & 0x4000 != 0 {
+                    let Some(ptk) = sta.ptk.filter(|_| sta.state == 3) else { return };
+                    let c = &f[hl..hl + 8];
+                    let pn = c[0] as u64 | (c[1] as u64) << 8 | (c[4] as u64) << 16 | (c[5] as u64) << 24 | (c[6] as u64) << 32 | (c[7] as u64) << 40;
+                    let mut tk = [0u8; 16];
+                    tk.copy_from_slice(&ptk[32..48]);
+                    let (nonce, aad) = wlan::ccmp_nonce_aad(f, hl, qos, if qos { f[24] & 15 } else { 0 }, &a2, pn);
+                    match crypto::ccm_decrypt(&tk, &nonce, &aad, &f[hl + 8..]) { Some(p) => p, None => { crate::klog!("wlsim: CCMP decrypt failed"); return; } }
+                } else { f[hl..].to_vec() };
+                if payload.len() < 8 || payload[..6] != LLC { return; }
+                let etype = u16::from_be_bytes([payload[6], payload[7]]);
+                if etype == 0x888e { ap.handle_eapol(&payload[8..], &mut out); }
+                else {
+                    if ap.rsn && fc & 0x4000 == 0 { return; } // plaintext data on a WPA2 network
+                    if let Some((et, reply)) = ap.handle_l3(a2, etype, &payload[8..]) {
+                        let mut llc = LLC.to_vec();
+                        llc.extend_from_slice(&et.to_be_bytes());
+                        llc.extend_from_slice(&reply);
+                        let key = if ap.rsn {
+                            let s = ap.sta.as_mut().unwrap();
+                            let pn = s.pn; s.pn += 1;
+                            let mut tk = [0u8; 16];
+                            tk.copy_from_slice(&s.ptk.unwrap()[32..48]);
+                            Some((tk, pn))
+                        } else { None };
+                        let bssid = ap.bssid;
+                        let r = ap.data_frame(&a2, &bssid, llc, key);
+                        out.push_back(r);
+                    }
+                }
+                let _ = a3;
+            }
+            _ => {}
+        }
+        let _ = now;
+        self.rx.extend(out);
+    }
+
+    fn tick(&mut self) {
+        let now = crate::net::now_ms();
+        let ch = self.channel;
+        let mut out = VecDeque::new();
+        for ap in self.aps.iter_mut() {
+            if ap.channel == ch && now >= ap.last_beacon + 102 {
+                ap.last_beacon = now;
+                let bssid = ap.bssid;
+                let mut b = hdr(0x0080, &[0xff; 6], &bssid, &bssid, &mut ap.seq);
+                b.extend_from_slice(&ap.mgmt_body(false));
+                out.push_back(b);
+            }
+            // retransmit a lost handshake message
+            let resend = ap.sta.as_ref().map(|s| s.state == 2 && s.resend_at != 0 && now >= s.resend_at).unwrap_or(false);
+            if resend {
+                let s = ap.sta.as_mut().unwrap();
+                s.tries += 1;
+                if s.tries > 4 { crate::klog!("wlsim: {}: handshake timed out", ap.ssid); ap.sta = None; continue; }
+                if s.ptk.is_none() { ap.msg1(&mut out); } else { s.resend_at = 0; }
+            }
+        }
+        if self.rx.len() < 64 { self.rx.extend(out); }
+    }
+}
+
+impl NetDriver for WlSim {
+    fn transmit(&mut self, frame: &[u8]) -> bool { self.handle(frame); true }
+    fn receive(&mut self) -> Option<Vec<u8>> {
+        if self.rx.is_empty() { self.tick(); }
+        self.rx.pop_front()
+    }
+    fn describe(&self) -> String { String::from("wlsim simulated 802.11 radio (test APs FreeTNU-WPA2, FreeTNU-Open)") }
+    fn wlan(&mut self) -> Option<&mut dyn WlanDriver> { Some(self) }
+    fn speed_mbps(&self) -> u32 { 54 }
+}
+
+impl WlanDriver for WlSim {
+    fn tx80211(&mut self, frame: &[u8]) -> bool { self.handle(frame); true }
+    fn set_channel(&mut self, ch: u8) -> bool { self.channel = ch; true }
+    fn channels(&self) -> Vec<u8> { (1..=13).collect() }
+    fn last_rssi(&self) -> i8 { if self.channel == 6 { -48 } else { -63 } }
+}

@@ -10,3 +10,4 @@ pub mod fbdev;
 pub mod net;
 pub mod block;
 pub mod input;
+pub mod wlan;

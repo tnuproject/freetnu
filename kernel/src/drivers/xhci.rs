@@ -376,6 +376,11 @@ impl Hc {
             }
             self.command([input as u32, (input >> 32) as u32, 0, (TRB_EVALUATE_CTX << 10) | ((slot as u32) << 24)])?;
         }
+        // full device descriptor: identify WiFi adapters from the BSD tables
+        if self.control(slot, &mut ep0, [0x80, 6, 0, 1, 0, 0, 18, 0], buf, 18) {
+            let (v, d) = unsafe { (u16::from_le_bytes([*bv.add(8), *bv.add(9)]), u16::from_le_bytes([*bv.add(10), *bv.add(11)])) };
+            crate::drivers::wlan::usb_device(v, d, port);
+        }
         // configuration descriptor
         if !self.control(slot, &mut ep0, [0x80, 6, 0, 2, 0, 0, 0, 1], buf, 256) { return None; }
         let cfg = unsafe { core::slice::from_raw_parts(bv, 256) };

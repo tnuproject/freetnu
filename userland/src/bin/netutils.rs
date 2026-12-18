@@ -1,5 +1,5 @@
 //! netutils — FreeTNU network tools (multi-call): ifconfig, route, ping,
-//! ping6, dhclient, netstat, arp, wlanctl, host, nslookup, nc, httpget.
+//! ping6, dhclient, netstat, arp, host, nslookup, nc, httpget.
 #![no_std]
 #![no_main]
 use tnu::prelude::*;
@@ -20,11 +20,10 @@ fn main() -> i32 {
         "dhclient" => dhclient(&rest),
         "netstat" => netstat(&rest),
         "arp" => { print!("{}", fs::read_to_string("/proc/net/arp").unwrap_or_default()); 0 }
-        "wlanctl" => wlanctl(&rest),
         "host" | "nslookup" => host(&rest),
         "nc" => nc(&rest),
         "httpget" => httpget(&rest),
-        _ => { eprintln!("netutils: commands: ifconfig route ping ping6 dhclient netstat arp wlanctl host nslookup nc httpget"); 1 }
+        _ => { eprintln!("netutils: commands: ifconfig route ping ping6 dhclient netstat arp host nslookup nc httpget"); 1 }
     }
 }
 
@@ -304,7 +303,7 @@ fn dhclient(a: &[String]) -> i32 {
         let Some(info) = net::ifinfo(ifname) else { eprintln!("dhclient: {}: no such interface", ifname); continue };
         net::set_flags(ifname, 1, 0);
         if info.flags & 0x10000 == 0 && net::text_ioctl(0x89F2, ifname, &[]).map(|s| s.contains("status: no carrier") || s.contains("not associated")).unwrap_or(false) {
-            if !quiet { println!("dhclient: {}: no carrier (wireless not associated: use wlanctl join)", ifname); }
+            if !quiet { println!("dhclient: {}: no carrier (wireless not associated: use: wifi connect <ssid>)", ifname); }
             continue;
         }
         let fd = net::socket(net::AF_INET, net::SOCK_DGRAM | net::SOCK_CLOEXEC, 0);
@@ -415,64 +414,6 @@ fn netstat(a: &[String]) -> i32 {
 
 // ------------------------------------------------------------ wireless
 
-fn wlanctl(a: &[String]) -> i32 {
-    let sub = a.first().map(|s| s.as_str()).unwrap_or("status");
-    let dev = a.iter().position(|x| x == "-i").and_then(|p| a.get(p + 1)).cloned().unwrap_or_default();
-    let pos: Vec<&String> = a.iter().enumerate().filter(|(k, x)| *k > 0 && !x.starts_with('-') && !(k > &0 && a[k - 1] == "-i")).map(|(_, x)| x).collect();
-    let r = match sub {
-        "status" => match net::text_ioctl(0x89F2, &dev, &[]) { Ok(s) => { print!("{}", s); 0 } Err(e) => e },
-        "scan" => {
-            if let Err(e) = net::text_ioctl(0x89F0, &dev, &[]) { e } else {
-                println!("Scanning...");
-                sys::sleep_ms(3000);
-                match net::text_ioctl(0x89F2, &dev, b"scan") { Ok(s) => { print!("{}", s); 0 } Err(e) => e }
-            }
-        }
-        "join" | "connect" => {
-            let Some(ssid) = pos.first() else { eprintln!("usage: wlanctl join <ssid> [passphrase] [-i wlan0]"); return 1 };
-            let pass = pos.get(1).map(|s| s.as_str()).unwrap_or("");
-            let mut d = Vec::new(); d.extend_from_slice(ssid.as_bytes()); d.push(0); d.extend_from_slice(pass.as_bytes()); d.push(0);
-            match net::text_ioctl(0x89F1, &dev, &d) {
-                Ok(_) => {
-                    println!("Associating with '{}'...", ssid);
-                    let mut ok = false;
-                    for _ in 0..30 {
-                        sys::sleep_ms(500);
-                        let s = net::text_ioctl(0x89F2, &dev, &[]).unwrap_or_default();
-                        if s.contains("state: RUN") { ok = true; print!("{}", s); break; }
-                    }
-                    if ok {
-                        let mut conf = fs::read_to_string("/etc/wlan.conf").unwrap_or_default().lines().filter(|l| !l.starts_with(&format!("network {} ", ssid))).map(|l| format!("{}\n", l)).collect::<String>();
-                        conf.push_str(&format!("network {} {}\n", ssid, pass));
-                        let _ = fs::write_mode("/etc/wlan.conf", conf.as_bytes(), 0o600);
-                        println!("Connected. Run 'dhclient {}' to configure IPv4.", if dev.is_empty() { "wlan0" } else { &dev }); 0
-                    } else { eprintln!("wlanctl: association/handshake timed out (wrong passphrase?)"); 1 }
-                }
-                Err(e) => e,
-            }
-        }
-        "leave" | "disconnect" => net::text_ioctl(0x89F3, &dev, &[]).map(|_| 0).unwrap_or_else(|e| e),
-        "auto" => {
-            // join the first known network from /etc/wlan.conf that is visible
-            let _ = net::text_ioctl(0x89F0, &dev, &[]);
-            sys::sleep_ms(3000);
-            let seen = net::text_ioctl(0x89F2, &dev, b"scan").unwrap_or_default();
-            for l in fs::read_to_string("/etc/wlan.conf").unwrap_or_default().lines() {
-                let f: Vec<&str> = l.splitn(3, ' ').collect();
-                if f.len() >= 2 && f[0] == "network" && seen.contains(f[1]) {
-                    let args = vec![String::from("join"), String::from(f[1]), String::from(*f.get(2).unwrap_or(&""))];
-                    return wlanctl(&args);
-                }
-            }
-            println!("wlanctl: no known network in range"); 1
-        }
-        _ => { eprintln!("usage: wlanctl status|scan|join <ssid> [pass]|leave|auto [-i dev]"); return 1; }
-    };
-    if r < 0 {
-        if r == -19 { eprintln!("wlanctl: no wireless interface (no supported 802.11 adapter was detected)"); } else { eprintln!("wlanctl: {}", sys::strerror(r)); }
-        1
-    } else { r as i32 }
-}
 
 // ------------------------------------------------------------ DNS / TCP tools
 

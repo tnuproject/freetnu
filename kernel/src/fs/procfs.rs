@@ -10,7 +10,7 @@ pub fn init() {
     for (name, p) in [
         ("meminfo", ProcFile::Meminfo), ("uptime", ProcFile::Uptime), ("cpuinfo", ProcFile::Cpuinfo),
         ("version", ProcFile::Version), ("cmdline", ProcFile::Cmdline), ("mounts", ProcFile::Mounts),
-        ("pci", ProcFile::Pci), ("loadavg", ProcFile::Loadavg), ("stat", ProcFile::Stat),
+        ("pci", ProcFile::Pci), ("wlandevs", ProcFile::WlanDevs), ("loadavg", ProcFile::Loadavg), ("stat", ProcFile::Stat),
         ("filesystems", ProcFile::Filesystems), ("interrupts", ProcFile::Interrupts), ("swaps", ProcFile::Swaps), ("partitions", ProcFile::Partitions), ("rootimage", ProcFile::RootImage),
     ] {
         let _ = vfs::create(&format!("/proc/{}", name), Kind::Proc(p), 0o444, 0, 0);
@@ -154,6 +154,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
                 }
             }
         }
+        ProcFile::WlanDevs => { s.push_str(&crate::drivers::wlan::proc_text()); }
         ProcFile::Loadavg => { let _ = writeln!(s, "0.00 0.00 0.00 1/{} 0", crate::proc::count()); }
         ProcFile::Pci => {
             for d in crate::drivers::pci::DEVICES.lock().iter() {
