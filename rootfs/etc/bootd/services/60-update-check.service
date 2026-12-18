@@ -1,0 +1,4 @@
+[Service]
+Description=OTA update check (GitHub releases, after the network is up)
+Type=simple
+Exec=/bin/tsh /etc/bootd/scripts/update-check.sh

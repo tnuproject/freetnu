@@ -11,6 +11,7 @@ Script lines:
   # comment
 
 The whole serial transcript is written to --out (default: serial_out.txt).
+Exit status 1 if a WAIT timed out.
 """
 import os, shlex, socket, subprocess, sys, time
 
@@ -51,6 +52,7 @@ def main():
             m.close()
         except OSError as e: print("MON error", e)
     seen = 0
+    failed = False
     try:
         for line in open(script, encoding="utf-8"):
             line = line.rstrip("\n")
@@ -64,7 +66,7 @@ def main():
                     if i >= 0: seen = i + len(arg); ok = True; break
                     if q.poll() is not None: break
                 print(f"WAIT {arg}: {'ok' if ok else 'TIMEOUT'}")
-                if not ok: break
+                if not ok: failed = True; break
             elif op == "SEND":
                 t = arg[:-2] + "\r" if arg.endswith("\\n") else arg
                 for ch in t:
@@ -82,7 +84,7 @@ def main():
         q.terminate()
         try: q.wait(5)
         except subprocess.TimeoutExpired: q.kill()
-    return 0
+    return 1 if failed else 0
 
 if __name__ == "__main__":
     sys.exit(main())

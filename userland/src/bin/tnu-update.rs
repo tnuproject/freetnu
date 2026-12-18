@@ -1,19 +1,28 @@
 //! tnu-update — FreeTNU over-the-air system updater.
 //!
-//! An update bundle (.tnuup) is a ustar archive:
+//! An update bundle (.tnuup) is a gzip-compressed ustar archive:
 //!   UPDATE/manifest      Version, Codename, Released, Notes
 //!   UPDATE/post-update   optional script run after the overlay is applied
-//!   system/...           files overlaid onto / (os-release, configs, binaries)
+//!   system/...           files overlaid onto / (binaries, libraries, system configs)
+//!   boot/freetnu         optional new kernel (written to the ESP of installed systems)
+//!   boot/initrd.tar      optional new recovery image (replaces the old one on the ESP)
+//!
+//! Online updates come from the server in /etc/tnu-update.conf, by default the
+//! GitHub releases of FreeTNU: `<Server>/<Channel>.manifest` names the newest
+//! bundle and its SHA-256, and `<Channel>.manifest.sig` is an Ed25519 signature
+//! of the manifest, checked against /etc/tnu-update/keys/*.pub. Downloaded
+//! bundles are never applied unless the signature and the checksum match.
 //! Every update is preceded by an automatic snapshot, so it can be rolled back.
 #![no_std]
 #![no_main]
 use tnu::prelude::*;
-use tnu::{env, fs, snap, sys, tar, time, util};
+use tnu::{diskfmt, env, fs, snap, sys, tar, time, util};
 
 tnu::entry!(main);
 
 const INCOMING: &str = "/var/tnu-update/incoming";
 const HISTORY: &str = "/var/tnu-update/history";
+const KEYS: &str = "/etc/tnu-update/keys";
 
 fn os_field(k: &str) -> String {
     fs::read_to_string("/etc/os-release").unwrap_or_default().lines()
@@ -23,12 +32,33 @@ fn conf(k: &str) -> String {
     fs::read_to_string("/etc/tnu-update.conf").unwrap_or_default().lines()
         .find_map(|l| l.strip_prefix(&format!("{}=", k)).map(|v| v.trim().to_string())).unwrap_or_default()
 }
+fn field(text: &str, k: &str) -> String {
+    text.lines().find_map(|l| l.strip_prefix(&format!("{}:", k)).map(|v| v.trim().to_string())).unwrap_or_default()
+}
 fn vercmp(a: &str, b: &str) -> core::cmp::Ordering {
-    let p = |s: &str| s.split('.').map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    let p = |s: &str| s.split(['.', '-']).map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
     p(a).cmp(&p(b))
 }
+fn newer(v: &str) -> bool { vercmp(v, &os_field("VERSION_ID")) == core::cmp::Ordering::Greater }
 
-struct Bundle { path: String, version: String, codename: String, notes: String, released: String, data: Vec<u8> }
+// ------------------------------------------------------------------ signatures
+
+/// Name of the key in /etc/tnu-update/keys that signed `data`, if any.
+fn verify_sig(data: &[u8], sig_hex: &str) -> Option<String> {
+    let sig = tnu::sign::hex_decode(sig_hex.split_whitespace().next().unwrap_or(""))?;
+    for e in fs::read_dir(KEYS).unwrap_or_default() {
+        if !e.name.ends_with(".pub") { continue; }
+        let Ok(k) = fs::read_to_string(&fs::join(KEYS, &e.name)) else { continue };
+        let Some(kb) = tnu::sign::hex_decode(k.lines().find(|l| !l.starts_with('#') && !l.trim().is_empty()).unwrap_or("")) else { continue };
+        let Ok(kb): Result<[u8; 32], _> = kb.try_into() else { continue };
+        if tnu::sign::verify(&kb, data, &sig) { return Some(e.name.clone()); }
+    }
+    None
+}
+
+// ------------------------------------------------------------------ bundles
+
+struct Bundle { path: String, version: String, codename: String, notes: String, released: String, signed_by: Option<String>, data: Vec<u8> }
 
 fn read_bundle(path: &str) -> Result<Bundle, String> {
     let data = fs::read(path).map_err(|e| format!("{}: {}", path, sys::strerror(e)))?;
@@ -36,11 +66,22 @@ fn read_bundle(path: &str) -> Result<Bundle, String> {
         let want = sum.split_whitespace().next().unwrap_or("");
         if tnu::sha256::hex(&data) != want { return Err(format!("{}: SHA-256 verification FAILED", path)); }
     }
+    // a downloaded bundle keeps its signed manifest next to it: both must match
+    let mut signed_by = None;
+    if let Ok(man) = fs::read(&format!("{}.manifest", path)) {
+        let sig = fs::read_to_string(&format!("{}.manifest.sig", path)).unwrap_or_default();
+        let Some(k) = verify_sig(&man, &sig) else { return Err(format!("{}: signature verification FAILED (unknown key or tampered manifest)", path)) };
+        let want = field(&String::from_utf8_lossy(&man), "SHA256");
+        if tnu::sha256::hex(&data) != want { return Err(format!("{}: SHA-256 does not match the signed manifest", path)); }
+        signed_by = Some(k);
+    }
+    // bundles are gzip-compressed ustar archives (plain ustar is accepted too)
+    let data = if tnu::inflate::is_gzip(&data) { tnu::inflate::gunzip(&data).map_err(|e| format!("{}: {}", path, e))? } else { data };
     let entries = tar::read(&data);
     let m = entries.iter().find(|e| e.path == "UPDATE/manifest").ok_or("not an update bundle (missing UPDATE/manifest)")?;
     let text = String::from_utf8_lossy(&m.data).into_owned();
-    let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(&format!("{}:", k)).map(|v| v.trim().to_string())).unwrap_or_default();
-    Ok(Bundle { path: path.to_string(), version: get("Version"), codename: get("Codename"), notes: get("Notes"), released: get("Released"), data })
+    Ok(Bundle { path: path.to_string(), version: field(&text, "Version"), codename: field(&text, "Codename"), notes: field(&text, "Notes"),
+        released: field(&text, "Released"), signed_by, data })
 }
 
 fn candidates() -> Vec<Bundle> {
@@ -50,20 +91,190 @@ fn candidates() -> Vec<Bundle> {
     v
 }
 
+// ------------------------------------------------------------------ online
+
+fn curl(url: &str, out: &str, quiet: bool) -> Result<(), String> {
+    let Some(curl) = tnu::process::find_in_path("curl") else { return Err(String::from("curl is not installed (tpkg install curl)")) };
+    let mut args = vec!["curl", "-fsSL", "--retry", "2", "--connect-timeout", "10", "-A", "tnu-update/0.2 (FreeTNU)", "-o", out, url];
+    if !quiet && url.ends_with(".tnuup") { args[1] = "-fL"; args.insert(2, "--progress-bar"); }
+    let code = match tnu::process::spawn(&curl, &args, &env::vars()) {
+        Ok(pid) => tnu::process::wait(pid),
+        Err(e) => return Err(format!("cannot start curl: {}", sys::strerror(e))),
+    };
+    match code {
+        0 => Ok(()),
+        22 => Err(format!("{}: not found on the server", url)),
+        6 => Err(String::from("could not resolve the update server (is the network up?)")),
+        7 | 28 => Err(String::from("could not connect to the update server")),
+        c => Err(format!("{}: download failed (curl exit {})", url, c)),
+    }
+}
+
+struct Remote { manifest: Vec<u8>, sig: String, version: String, codename: String, released: String, notes: String, bundle: String, size: u64 }
+
+/// Fetch and verify `<Server>/<Channel>.manifest`.
+fn remote(quiet: bool) -> Result<Remote, String> {
+    let server = conf("Server");
+    if server.is_empty() { return Err(String::from("no Server= in /etc/tnu-update.conf")); }
+    let ch = { let c = conf("Channel"); if c.is_empty() { String::from("stable") } else { c } };
+    let tmp = format!("/tmp/.tnu-update-{}", sys::getpid());
+    let base = server.trim_end_matches('/');
+    curl(&format!("{}/{}.manifest", base, ch), &tmp, quiet)?;
+    let manifest = fs::read(&tmp).unwrap_or_default();
+    let r = curl(&format!("{}/{}.manifest.sig", base, ch), &tmp, quiet);
+    let sig = fs::read_to_string(&tmp).unwrap_or_default();
+    sys::unlink(&tmp);
+    r.map_err(|_| String::from("the server has no signature for this manifest: refusing it"))?;
+    if verify_sig(&manifest, &sig).is_none() { return Err(String::from("manifest signature verification FAILED: refusing the update")); }
+    let t = String::from_utf8_lossy(&manifest).into_owned();
+    let bundle = field(&t, "Bundle");
+    if bundle.is_empty() || bundle.contains('/') || !bundle.ends_with(".tnuup") { return Err(String::from("malformed manifest")); }
+    Ok(Remote { version: field(&t, "Version"), codename: field(&t, "Codename"), released: field(&t, "Released"), notes: field(&t, "Notes"),
+        size: field(&t, "Size").parse().unwrap_or(0), bundle, manifest, sig })
+}
+
+/// Download the bundle the remote manifest names into INCOMING; returns its path.
+fn download(r: &Remote) -> Result<String, String> {
+    let _ = fs::mkdir_p(INCOMING, 0o755);
+    let dest = fs::join(INCOMING, &r.bundle);
+    if read_bundle(&dest).map(|b| b.signed_by.is_some()).unwrap_or(false) { return Ok(dest); }
+    println!("Downloading {} ({})", r.bundle, util::human_size(r.size));
+    let part = format!("{}.part", dest);
+    curl(&format!("{}/{}", conf("Server").trim_end_matches('/'), r.bundle), &part, false)?;
+    let data = fs::read(&part).map_err(|e| format!("{}: {}", part, sys::strerror(e)))?;
+    if tnu::sha256::hex(&data) != field(&String::from_utf8_lossy(&r.manifest), "SHA256") {
+        sys::unlink(&part);
+        return Err(String::from("downloaded bundle does not match the signed checksum: discarded"));
+    }
+    drop(data);
+    let _ = fs::write(&format!("{}.manifest", dest), &r.manifest);
+    let _ = fs::write(&format!("{}.manifest.sig", dest), r.sig.as_bytes());
+    sys::unlink(&format!("{}.sha256", dest));
+    if sys::rename(&part, &dest) < 0 { return Err(String::from("cannot store the bundle")); }
+    Ok(dest)
+}
+
+// ------------------------------------------------------------------ boot files on the ESP
+
+/// The disk holding the persistent root and its ESP: (disk device, sector size, ESP first LBA, ESP sectors).
+fn find_esp() -> Option<(String, u64, u64, u64)> {
+    let st = sys::persist_status();
+    let root = st.lines().find_map(|l| l.strip_prefix("device=/dev/"))?.to_string();
+    let devs = sys::block_devices();
+    let (disk, ss) = devs.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f.len() >= 4 && f[3] != "part" && root.starts_with(f[0]))
+        .max_by_key(|f| f[0].len()).map(|f| (f[0].to_string(), f[2].parse::<u64>().unwrap_or(512)))?;
+    let dev = format!("/dev/{}", disk);
+    let fd = sys::open(&dev, sys::O_RDONLY, 0);
+    if fd < 0 { return None; }
+    let parts = diskfmt::gpt_partitions(fd as i32, ss).ok();
+    sys::close(fd as i32);
+    let (_, start, len) = parts?.into_iter().find(|(n, _, _)| n == "ESP")?;
+    Some((dev, ss, start, len))
+}
+
+/// Rewrite the ESP with `change` applied to its file tree.
+fn edit_esp(change: impl FnOnce(&mut diskfmt::FatNode) -> Result<(), String>) -> Result<bool, String> {
+    let Some((dev, ss, start, len)) = find_esp() else { return Ok(false) };
+    let fd = sys::open(&dev, sys::O_RDWR, 0);
+    if fd < 0 { return Err(format!("{}: {}", dev, sys::strerror(fd))); }
+    let fd = fd as i32;
+    let r = (|| {
+        let mut tree = diskfmt::read_fat32(fd, start * ss)?;
+        change(&mut tree)?;
+        diskfmt::write_fat32(fd, start * ss, start, len, ss, "ESP", tree, time::now())
+    })();
+    sys::close(fd);
+    sys::sync();
+    r.map(|_| true)
+}
+
+/// Add a boot entry for the previous kernel (once) to a limine.conf.
+fn add_previous_entry(conf: &str) -> String {
+    if conf.contains("boot():/boot/freetnu.old") { return conf.to_string(); }
+    let cmdline = conf.split("\n/").nth(1).and_then(|e| e.lines().find_map(|l| l.trim().strip_prefix("cmdline:"))).unwrap_or(" init=/sbin/bootd").trim();
+    format!("{}\n/FreeTNU (previous kernel)\n    protocol: limine\n    path: boot():/boot/freetnu.old\n    cmdline: {}\n", conf.trim_end(), cmdline)
+}
+
+fn update_boot(kernel: &[u8], initrd: Option<&[u8]>) -> Result<bool, String> {
+    edit_esp(|t| {
+        let old = t.get("boot/freetnu").cloned();
+        if let Some(o) = old {
+            if o.as_slice() == kernel { return Ok(()); }
+            t.add("boot/freetnu.old", o);
+            for c in ["boot/limine/limine.conf", "EFI/BOOT/limine.conf"] {
+                if let Some(text) = t.get(c).map(|d| String::from_utf8_lossy(d).into_owned()) { t.add(c, add_previous_entry(&text).into_bytes()); }
+            }
+        }
+        t.add("boot/freetnu", kernel.to_vec());
+        if let Some(i) = initrd { if t.get("boot/initrd.tar").is_some() { t.add("boot/initrd.tar", i.to_vec()); } }
+        Ok(())
+    })
+}
+
+/// Put the previous kernel back (used by rollback).
+fn restore_boot() -> Result<bool, String> {
+    edit_esp(|t| {
+        let Some(old) = t.get("boot/freetnu.old").cloned() else { return Err(String::from("no previous kernel on the ESP")) };
+        t.add("boot/freetnu", old);
+        Ok(())
+    })
+}
+
+// ------------------------------------------------------------------ commands
+
 fn check(boot: bool) -> i32 {
     let cur = os_field("VERSION_ID");
     if !boot { println!("Current system: {} {} (channel: {})", os_field("NAME"), cur, conf("Channel")); }
-    let server = conf("Server");
-    if !boot && !server.is_empty() { println!("Update server: {} — \x1b[33mskipped\x1b[0m (network stack not available yet)", server); }
-    let newer: Vec<Bundle> = candidates().into_iter().filter(|b| vercmp(&b.version, &cur) == core::cmp::Ordering::Greater).collect();
-    match newer.last() {
-        Some(b) => {
-            println!("\x1b[1;32mUpdate available:\x1b[0m FreeTNU {} \"{}\" ({}) — run 'sudo tnu-update apply'", b.version, b.codename, b.released);
-            if !boot && !b.notes.is_empty() { println!("  {}", b.notes); }
+    if let Some(b) = candidates().into_iter().filter(|b| newer(&b.version)).last() {
+        println!("\x1b[1;32mUpdate available:\x1b[0m FreeTNU {} \"{}\" ({}) — run 'sudo tnu-update apply'", b.version, b.codename, b.released);
+        if !boot && !b.notes.is_empty() { println!("  {}", b.notes); }
+        return 0;
+    }
+    match remote(true) {
+        Ok(r) if newer(&r.version) => {
+            println!("\x1b[1;32mUpdate available:\x1b[0m FreeTNU {} \"{}\" ({}, {}) — run 'sudo tnu-update apply'", r.version, r.codename, r.released, util::human_size(r.size));
+            if !boot && !r.notes.is_empty() { println!("  {}", r.notes); }
         }
-        None => if !boot { println!("System is up to date."); },
+        Ok(_) => if !boot { println!("System is up to date."); },
+        Err(e) => if !boot { println!("System is up to date with the local bundles. Online check: \x1b[33m{}\x1b[0m", e); },
     }
     0
+}
+
+/// Unlink `p` unless it is a directory.
+fn clear(p: &str) { if sys::lstat(p).map(|s| !s.is_dir()).unwrap_or(false) { sys::unlink(p); } }
+
+fn apply_overlay(entries: &[tar::Entry]) -> Result<usize, String> {
+    let mut n = 0;
+    for e in entries {
+        let Some(rel) = e.path.strip_prefix("system/") else { continue };
+        let rel = rel.trim_end_matches('/');
+        if rel.is_empty() || rel.split('/').any(|c| c == "..") { continue; }
+        let dest = format!("/{}", rel);
+        let _ = fs::mkdir_p(&fs::dirname(&dest), 0o755);
+        let mode = e.mode & 0o7777;
+        match e.kind {
+            b'5' => { let _ = fs::mkdir_p(&dest, mode); }
+            b'2' => { clear(&dest); if sys::symlink(&e.link, &dest) < 0 { return Err(format!("symlink {}", dest)); } n += 1; }
+            b'1' => {
+                let target = format!("/{}", e.link.trim_start_matches("./").trim_start_matches("system/"));
+                clear(&dest);
+                if sys::link(&target, &dest) < 0 { return Err(format!("link {} -> {}", dest, target)); }
+                n += 1;
+            }
+            b'0' | b'7' => {
+                // write next to the file, then rename: running programs keep their old copy
+                let tmp = format!("{}.tnuup-new", dest);
+                if fs::write_mode(&tmp, &e.data, mode).is_err() { sys::unlink(&tmp); return Err(format!("write {}", dest)); }
+                sys::chmod(&tmp, mode);
+                clear(&dest);
+                if sys::rename(&tmp, &dest) < 0 { return Err(format!("rename {}", dest)); }
+                n += 1;
+            }
+            _ => {}
+        }
+    }
+    Ok(n)
 }
 
 fn apply(path: Option<&String>, yes: bool) -> i32 {
@@ -71,50 +282,69 @@ fn apply(path: Option<&String>, yes: bool) -> i32 {
     let cur = os_field("VERSION_ID");
     let b = match path {
         Some(p) => match read_bundle(p) { Ok(b) => b, Err(e) => { eprintln!("tnu-update: {}", e); return 1; } },
-        None => match candidates().into_iter().filter(|b| vercmp(&b.version, &cur) == core::cmp::Ordering::Greater).last() { Some(b) => b, None => { println!("System is up to date."); return 0; } },
+        None => match candidates().into_iter().filter(|b| newer(&b.version)).last() {
+            Some(b) => b,
+            None => match remote(false) {
+                Ok(r) if newer(&r.version) => match download(&r).and_then(|p| read_bundle(&p)) {
+                    Ok(b) => b,
+                    Err(e) => { eprintln!("tnu-update: {}", e); return 1; }
+                },
+                Ok(_) => { println!("System is up to date."); return 0; }
+                Err(e) => { println!("System is up to date with the local bundles (online check: {}).", e); return 0; }
+            },
+        },
     };
     println!("\x1b[1mFreeTNU system update\x1b[0m  {} → {} \"{}\"", cur, b.version, b.codename);
+    match &b.signed_by { Some(k) => println!("Signed by:     {}", k), None => println!("Signed by:     \x1b[33mnot signed\x1b[0m (local bundle)") }
     if !b.notes.is_empty() { println!("Release notes: {}", b.notes); }
     if !yes {
         print!("Apply this update? [Y/n] "); tnu::io::flush();
         let a = tnu::io::read_line_stdin().unwrap_or_default();
         if !a.trim().is_empty() && !a.trim().eq_ignore_ascii_case("y") { println!("Aborted."); return 1; }
     }
-    print!("[1/4] Creating safety snapshot ");
+    print!("[1/5] Creating safety snapshot ");
     let s = match snap::create(&format!("pre-update-{}", b.version), "pre-update", &format!("before update {} -> {}", cur, b.version), |_| { print!("."); tnu::io::flush(); }) {
         Ok(s) => { println!(" #{}", s.id); s }
         Err(e) => { println!(); eprintln!("tnu-update: snapshot failed: {} — aborting", e); return 1; }
     };
-    println!("[2/4] Applying system overlay from {}", fs::basename(&b.path));
+    println!("[2/5] Applying system overlay from {}", fs::basename(&b.path));
     let entries = tar::read(&b.data);
-    let mut n = 0;
-    for e in &entries {
-        let Some(rel) = e.path.strip_prefix("system/") else { continue };
-        if rel.is_empty() { continue; }
-        let dest = format!("/{}", rel.trim_end_matches('/'));
-        if e.kind == b'5' { let _ = fs::mkdir_p(&dest, e.mode & 0o7777); continue; }
-        let _ = fs::mkdir_p(&fs::dirname(&dest), 0o755);
-        if fs::write_mode(&dest, &e.data, e.mode & 0o7777).is_err() {
-            eprintln!("tnu-update: failed writing {} — rolling back to snapshot #{}", dest, s.id);
+    match apply_overlay(&entries) {
+        Ok(n) => println!("      {} files updated", n),
+        Err(e) => {
+            eprintln!("tnu-update: failed: {} — rolling back to snapshot #{}", e, s.id);
             let _ = snap::rollback(s.id, |_| {});
             return 1;
         }
-        sys::chmod(&dest, e.mode & 0o7777);
-        n += 1;
     }
-    println!("      {} files updated", n);
-    println!("[3/4] Running post-update hooks");
+    println!("[3/5] Updating the kernel");
+    match entries.iter().find(|e| e.path == "boot/freetnu") {
+        None => println!("      no new kernel in this bundle"),
+        Some(k) => match update_boot(&k.data, entries.iter().find(|e| e.path == "boot/initrd.tar").map(|e| e.data.as_slice())) {
+            Ok(true) => println!("      new kernel written to the EFI system partition (previous one kept as a boot entry)"),
+            Ok(false) => println!("      live system: the new kernel is used by the next ISO, nothing to write"),
+            Err(e) => {
+                eprintln!("tnu-update: could not write the kernel: {} — rolling back to snapshot #{}", e, s.id);
+                let _ = snap::rollback(s.id, |_| {});
+                return 1;
+            }
+        },
+    }
+    println!("[4/5] Running post-update hooks");
     if let Some(p) = entries.iter().find(|e| e.path == "UPDATE/post-update") {
         let _ = fs::write_mode("/tmp/post-update", &p.data, 0o755);
         tnu::process::run(&["/bin/tsh", "/tmp/post-update"]);
         sys::unlink("/tmp/post-update");
     }
-    println!("[4/4] Upgrading packages");
+    println!("[5/5] Upgrading packages");
     tnu::process::run(&["tpkg", "update"]);
     tnu::process::run(&["tpkg", "upgrade", "-y"]);
     let _ = fs::mkdir_p("/var/tnu-update", 0o755);
     let _ = fs::append(HISTORY, format!("{}\t{}\t{}\t{}\n", time::now(), cur, b.version, s.id).as_bytes());
-    println!("\n\x1b[1;32mUpdate to FreeTNU {} complete.\x1b[0m Roll back any time with: sudo tnu-update rollback", b.version);
+    sys::sync();
+    let reboot = entries.iter().any(|e| e.path == "boot/freetnu");
+    println!("\n\x1b[1;32mUpdate to FreeTNU {} complete.\x1b[0m{} Roll back any time with: sudo tnu-update rollback", b.version,
+        if reboot { " Reboot to start the new kernel." } else { "" });
     0
 }
 
@@ -124,18 +354,39 @@ fn main() -> i32 {
     let args: Vec<String> = a.iter().skip(1).filter(|x| !x.starts_with('-')).cloned().collect();
     match args.first().map(|s| s.as_str()) {
         Some("check") | None => check(a.iter().any(|x| x == "--boot")),
-        Some("apply") | Some("install") => apply(args.get(1), yes),
+        Some("apply") | Some("install") | Some("upgrade") => apply(args.get(1), yes),
+        Some("download") | Some("fetch") => {
+            if sys::geteuid() != 0 { eprintln!("tnu-update: must be run as root"); return 1; }
+            match remote(false) {
+                Ok(r) if newer(&r.version) || a.iter().any(|x| x == "--force") => match download(&r) {
+                    Ok(p) => { println!("Saved {} (signature and checksum verified). Apply with: sudo tnu-update apply", p); 0 }
+                    Err(e) => { eprintln!("tnu-update: {}", e); 1 }
+                },
+                Ok(r) => { println!("System is up to date (server has {}).", r.version); 0 }
+                Err(e) => { eprintln!("tnu-update: {}", e); 1 }
+            }
+        }
         Some("rollback") => {
             if sys::geteuid() != 0 { eprintln!("tnu-update: must be run as root"); return 1; }
             let Some(s) = snap::list().into_iter().filter(|s| s.kind == "pre-update").last() else { eprintln!("tnu-update: no pre-update snapshot found"); return 1 };
             println!("Rolling back to snapshot #{} ({})", s.id, s.desc);
-            match snap::rollback(s.id, |t| println!("  restoring {}", t)) { Ok(()) => { println!("Rollback complete: now running FreeTNU {}", os_field("VERSION_ID")); 0 } Err(e) => { eprintln!("tnu-update: {}", e); 1 } }
+            if let Err(e) = snap::rollback(s.id, |t| println!("  restoring {}", t)) { eprintln!("tnu-update: {}", e); return 1; }
+            match restore_boot() {
+                Ok(true) => println!("  previous kernel restored on the EFI system partition (reboot to use it)"),
+                Ok(false) => {}
+                Err(e) => println!("  kernel left as is: {}", e),
+            }
+            sys::sync();
+            println!("Rollback complete: now running FreeTNU {}", os_field("VERSION_ID"));
+            0
         }
         Some("status") => {
-            println!("System:   {} {} ({})", os_field("NAME"), os_field("VERSION"), os_field("VERSION_ID"));
-            println!("Channel:  {}", conf("Channel"));
-            println!("Server:   {}", conf("Server"));
-            println!("Bundles:  {} in {}", candidates().len(), INCOMING);
+            println!("System:    {} {} ({}, build {})", os_field("NAME"), os_field("VERSION"), os_field("VERSION_ID"), os_field("BUILD_ID"));
+            println!("Channel:   {}", conf("Channel"));
+            println!("Server:    {}", conf("Server"));
+            println!("Keys:      {}", fs::read_dir(KEYS).unwrap_or_default().iter().filter(|e| e.name.ends_with(".pub")).map(|e| e.name.clone()).collect::<Vec<_>>().join(", "));
+            println!("Bundles:   {} in {}", candidates().len(), INCOMING);
+            println!("Boot disk: {}", find_esp().map(|(d, _, s, _)| format!("{} (ESP at sector {})", d, s)).unwrap_or_else(|| String::from("none (live system)")));
             println!("Snapshots: {} ({} pre-update)", snap::list().len(), snap::list().iter().filter(|s| s.kind == "pre-update").count());
             0
         }
@@ -146,6 +397,6 @@ fn main() -> i32 {
             }
             0
         }
-        Some(x) => { eprintln!("Usage: tnu-update [check|apply [bundle]|rollback|status|history] [-y]\nunknown command '{}'", x); let _ = util::human_size(0); 1 }
+        Some(x) => { eprintln!("Usage: tnu-update [check|download|apply [bundle]|rollback|status|history] [-y]\nunknown command '{}'", x); 1 }
     }
 }

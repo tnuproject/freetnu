@@ -1,0 +1,117 @@
+# Build the FreeTNU ISO and the signed OTA bundle.
+#
+# - every push / pull request: build, boot-test in QEMU, upload as workflow artifacts
+# - tag vX.Y.Z (or "Run workflow" with a version): publish a GitHub release with
+#   the ISO, the OTA bundle and stable.manifest(.sig). Installed systems find it
+#   through https://github.com/tnuproject/freetnu/releases/latest/download.
+#
+# Secret FREETNU_OTA_KEY: hex Ed25519 seed (keys/freetnu-ota.key) matching
+# rootfs/etc/tnu-update/keys/freetnu-ota.pub. Required for releases.
+name: build-and-release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.2.0). Empty = build only."
+        required: false
+      codename:
+        description: "Codename (default: from os-release)"
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Version
+        id: ver
+        shell: bash
+        env:
+          IN_VERSION: ${{ inputs.version }}
+          IN_CODENAME: ${{ inputs.codename }}
+        run: |
+          if [[ -n "$IN_VERSION" && ! "$IN_VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then echo "bad version"; exit 1; fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF_NAME#v}"; release=true
+          elif [[ -n "$IN_VERSION" ]]; then
+            v="$IN_VERSION"; release=true
+          else
+            v=""; release=false
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "FREETNU_VERSION=$v" >> "$GITHUB_ENV"
+          echo "FREETNU_CODENAME=$IN_CODENAME" >> "$GITHUB_ENV"
+          echo "FREETNU_BUILD_ID=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"
+
+      - name: Host packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xorriso musl-tools qemu-system-x86 build-essential
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-none
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            kernel
+            userland
+
+      - name: universev2 packages (curl, offline repository)
+        run: make universe
+
+      - name: Build ISO
+        run: make iso
+
+      - name: OTA bundle and release files
+        env:
+          FREETNU_OTA_KEY: ${{ secrets.FREETNU_OTA_KEY }}
+        run: |
+          args=""
+          if [ "${{ steps.ver.outputs.release }}" = "true" ]; then args="--require-signature"; fi
+          python3 tools/mkota.py $args \
+            --notes "FreeTNU ${{ steps.ver.outputs.version || github.sha }} — https://github.com/${{ github.repository }}/releases"
+
+      - name: Boot test (QEMU)
+        run: |
+          if [ -w /dev/kvm ]; then extra="-enable-kvm -cpu host"; else extra="-cpu max"; fi
+          python3 tools/qemu_script.py build/freetnu.iso tools/ci/smoke.txt --out build/smoke.log --qemu-args "$extra"
+
+      - name: Boot log
+        if: always()
+        run: tail -c 20000 build/smoke.log || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: freetnu-${{ steps.ver.outputs.version || github.sha }}
+          path: build/release/
+          retention-days: 14
+
+      - name: Publish release
+        if: steps.ver.outputs.release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: FreeTNU ${{ steps.ver.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          make_latest: "true"
+          files: build/release/*

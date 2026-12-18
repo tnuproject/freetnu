@@ -36,7 +36,7 @@ these package groups from Alpine `community`: `sddm`, `plasma-desktop`,
 `kwin`, `plasma-workspace`, `breeze`, `qt6-qtwayland`, `mesa-dri-gallium`,
 `mesa-gbm`, `libinput`, `seatd`, `dbus`, `elogind` or `seatd-launch`,
 `linux-pam`, `xwayland`, `konsole`, `dolphin`, about 400 packages and 1.5 GB.
-Add them to `universev2/packages.list` and rebuild the index.
+Add them to `packages.list` in the universev2 repository and rebuild its index.
 
 ## Target configuration (for when the pieces above exist)
 

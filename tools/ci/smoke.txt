@@ -1,0 +1,12 @@
+# CI smoke test: boot the ISO, log in, check the base system and the OTA setup.
+WAIT login:
+SEND root\n
+WAIT assword:
+SEND freetnu\n
+WAIT #
+SEND uname -a; cat /etc/os-release\n
+WAIT VERSION_ID=
+SEND tnu-update status\n
+WAIT Keys:
+SEND ls /usr/bin/wifi /usr/bin/mail /usr/sbin/tnu-update && echo SMOKE-""OK\n
+WAIT SMOKE-OK

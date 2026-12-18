@@ -34,3 +34,6 @@ first two seconds.
   `wlan0` with simulated WPA2 and open access points; see `docs/wifi.md`.
 - `/proc/wlandevs`, `/proc/partitions`, `/proc/rootimage`, `/proc/pci` show
   what the drivers found.
+
+The `build-and-release` GitHub workflow runs `tools/ci/smoke.txt` against every
+build: it boots the ISO, logs in and checks `tnu-update status` and the tools.

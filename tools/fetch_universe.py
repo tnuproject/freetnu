@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Download the universev2 packages the live image needs, without building
+universev2 (used by CI and by anyone who only wants to build the ISO).
+
+    python3 tools/fetch_universe.py [--all]
+
+It reads the signed index from a universev2 checkout in ./universev2 (or
+clones it), checks the Ed25519 signature, and downloads the .tpkg release
+assets for the preinstalled and offline packages (all of them with --all)
+into universev2/out/, where tools/build_rootfs.py expects them.
+"""
+import hashlib, os, shutil, subprocess, sys, urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import build_rootfs as br  # noqa: E402
+import ed25519  # noqa: E402
+
+REPO = "https://github.com/tnuproject/universev2"
+ASSETS = REPO + "/releases/download/"
+UNI = br.UNIVERSE
+OUT = br.UNIVERSE_OUT
+
+
+def main():
+    if not os.path.isdir(os.path.join(UNI, "dists")):
+        subprocess.run(["git", "clone", "--depth", "1", REPO, UNI], check=True)
+    idx_path = os.path.join(UNI, "dists/stable/Packages")
+    text = open(idx_path, "rb").read()
+    sig = bytes.fromhex(open(idx_path + ".sig").read().split()[0])
+    pub = bytes.fromhex(open(os.path.join(UNI, "keys/universev2.pub")).read().split()[0])
+    if not ed25519.verify(pub, text, sig):
+        sys.exit("fetch_universe: index signature verification FAILED")
+    idx = br.parse_index(text.decode())
+    names = list(idx) if "--all" in sys.argv else br.closure(br.BASE_PKGS + br.OFFLINE_PKGS, idx)
+    os.makedirs(OUT, exist_ok=True)
+    shutil.copyfile(idx_path, os.path.join(OUT, "Packages"))
+    shutil.copyfile(idx_path + ".sig", os.path.join(OUT, "Packages.sig"))
+    for n in names:
+        m = idx[n]
+        dest = os.path.join(OUT, m["Filename"])
+        want = m.get("SHA256", "")
+        if os.path.exists(dest) and hashlib.sha256(open(dest, "rb").read()).hexdigest() == want:
+            continue
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        url = ASSETS + m["Filename"]
+        print(f"  fetching {m['Filename']}", flush=True)
+        with urllib.request.urlopen(url, timeout=120) as r:
+            data = r.read()
+        if want and hashlib.sha256(data).hexdigest() != want:
+            sys.exit(f"fetch_universe: {m['Filename']}: SHA-256 mismatch")
+        open(dest, "wb").write(data)
+    print(f"universev2: {len(names)} packages ready in {OUT}")
+
+
+if __name__ == "__main__":
+    main()

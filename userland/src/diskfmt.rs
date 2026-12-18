@@ -335,3 +335,120 @@ fn civil(z: i64) -> (i64, u32, u32) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
+
+// ------------------------------------------------------------------ readers (tnu-update)
+
+pub fn pread(fd: i32, off: u64, len: usize) -> Result<Vec<u8>, String> {
+    if sys::lseek(fd, off as i64, 0) < 0 { return Err(String::from("seek failed")); }
+    let mut buf = vec![0u8; len];
+    let mut done = 0;
+    while done < len {
+        let n = sys::read(fd, &mut buf[done..]);
+        if n <= 0 { return Err(alloc::format!("read failed at {} ({})", off + done as u64, sys::strerror(n))); }
+        done += n as usize;
+    }
+    Ok(buf)
+}
+
+/// A GPT partition entry: (name, first LBA, sector count).
+pub fn gpt_partitions(fd: i32, ss: u64) -> Result<Vec<(String, u64, u64)>, String> {
+    let h = pread(fd, ss, ss as usize)?;
+    if &h[0..8] != b"EFI PART" { return Err(String::from("no GPT on this disk")); }
+    let rd = |o: usize| u64::from_le_bytes(h[o..o + 8].try_into().unwrap());
+    let ent_lba = rd(72);
+    let n = u32::from_le_bytes(h[80..84].try_into().unwrap()) as usize;
+    let esz = u32::from_le_bytes(h[84..88].try_into().unwrap()) as usize;
+    if esz < 128 || n > 1024 { return Err(String::from("unsupported GPT layout")); }
+    let ents = pread(fd, ent_lba * ss, ((n * esz) as u64).div_ceil(ss) as usize * ss as usize)?;
+    let mut v = Vec::new();
+    for i in 0..n {
+        let e = &ents[i * esz..(i + 1) * esz];
+        if e[0..16].iter().all(|&b| b == 0) { continue; }
+        let first = u64::from_le_bytes(e[32..40].try_into().unwrap());
+        let last = u64::from_le_bytes(e[40..48].try_into().unwrap());
+        let name: Vec<u16> = e[56..128].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+        v.push((String::from_utf16_lossy(&name), first, last + 1 - first));
+    }
+    Ok(v)
+}
+
+/// Read a whole FAT32 file system (small, like an ESP) into a tree, so it
+/// can be changed and written back with `write_fat32`.
+pub fn read_fat32(fd: i32, part_off: u64) -> Result<FatNode, String> {
+    let bs = pread(fd, part_off, 512)?;
+    if &bs[82..87] != b"FAT32" || bs[510] != 0x55 || bs[511] != 0xAA { return Err(String::from("not a FAT32 file system")); }
+    let ss = u16::from_le_bytes([bs[11], bs[12]]) as u64;
+    let spc = bs[13] as u64;
+    let reserved = u16::from_le_bytes([bs[14], bs[15]]) as u64;
+    let nfats = bs[16] as u64;
+    let fatsz = u32::from_le_bytes(bs[36..40].try_into().unwrap()) as u64;
+    let root = u32::from_le_bytes(bs[44..48].try_into().unwrap());
+    if ss == 0 || spc == 0 { return Err(String::from("bad FAT32 boot sector")); }
+    let fatb = pread(fd, part_off + reserved * ss, (fatsz * ss) as usize)?;
+    let fat: Vec<u32> = fatb.chunks(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]) & 0x0FFF_FFFF).collect();
+    let data_start = reserved + nfats * fatsz;
+    let cs = (ss * spc) as usize;
+    let chain = |first: u32, limit: usize| -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        let mut c = first;
+        let mut guard = 0usize;
+        while (2..0x0FFF_FFF8).contains(&c) && (c as usize) < fat.len() && out.len() < limit {
+            out.extend_from_slice(&pread(fd, part_off + (data_start + (c as u64 - 2) * spc) * ss, cs)?);
+            c = fat[c as usize];
+            guard += 1;
+            if guard > fat.len() { return Err(String::from("FAT chain loop")); }
+        }
+        Ok(out)
+    };
+    fn walk(dir: &[u8], depth: usize, chain: &dyn Fn(u32, usize) -> Result<Vec<u8>, String>) -> Result<FatNode, String> {
+        let mut items = Vec::new();
+        let mut lfn: Vec<(u8, Vec<u16>)> = Vec::new();
+        for e in dir.chunks(32) {
+            if e.len() < 32 || e[0] == 0 { break; }
+            if e[0] == 0xE5 { lfn.clear(); continue; }
+            if e[11] == 0x0F {
+                let offs = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+                lfn.push((e[0] & 0x1F, offs.iter().map(|&o| u16::from_le_bytes([e[o], e[o + 1]])).collect()));
+                continue;
+            }
+            if e[11] & 0x08 != 0 || e[0] == b'.' { lfn.clear(); continue; }
+            let name = if !lfn.is_empty() {
+                lfn.sort_by_key(|(k, _)| *k);
+                let u: Vec<u16> = lfn.iter().flat_map(|(_, v)| v.iter().copied()).take_while(|&c| c != 0 && c != 0xFFFF).collect();
+                String::from_utf16_lossy(&u)
+            } else {
+                let base = core::str::from_utf8(&e[0..8]).unwrap_or("").trim_end().to_ascii_lowercase();
+                let ext = core::str::from_utf8(&e[8..11]).unwrap_or("").trim_end().to_ascii_lowercase();
+                if ext.is_empty() { base } else { alloc::format!("{}.{}", base, ext) }
+            };
+            lfn.clear();
+            let cl = ((u16::from_le_bytes([e[20], e[21]]) as u32) << 16) | u16::from_le_bytes([e[26], e[27]]) as u32;
+            let size = u32::from_le_bytes([e[28], e[29], e[30], e[31]]) as usize;
+            if e[11] & 0x10 != 0 {
+                if depth > 16 { return Err(String::from("directory tree too deep")); }
+                let sub = chain(cl, usize::MAX)?;
+                items.push((name, walk(&sub, depth + 1, chain)?));
+            } else {
+                let mut d = if size == 0 { Vec::new() } else { chain(cl, size)? };
+                if d.len() < size { return Err(alloc::format!("{}: truncated file", name)); }
+                d.truncate(size);
+                items.push((name, FatNode::File(d)));
+            }
+        }
+        Ok(FatNode::Dir(items))
+    }
+    let rootdir = chain(root, usize::MAX)?;
+    walk(&rootdir, 0, &chain)
+}
+
+impl FatNode {
+    /// Look up a file by slash separated path (case-insensitive, like FAT).
+    pub fn get(&self, path: &str) -> Option<&Vec<u8>> {
+        let mut cur = self;
+        for c in path.split('/').filter(|c| !c.is_empty()) {
+            let FatNode::Dir(v) = cur else { return None };
+            cur = &v.iter().find(|(n, _)| n.eq_ignore_ascii_case(c))?.1;
+        }
+        match cur { FatNode::File(d) => Some(d), _ => None }
+    }
+}

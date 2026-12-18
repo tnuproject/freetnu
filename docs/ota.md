@@ -1,0 +1,120 @@
+# OTA updates and releases
+
+## For users
+
+```
+tnu-update check            # is there a newer FreeTNU?
+sudo tnu-update apply       # download, verify, snapshot, install
+sudo tnu-update rollback    # back to the system before the last update
+tnu-update status           # version, server, keys, boot disk
+tnu-update history
+```
+
+`tnu-update` reads `/etc/tnu-update.conf`:
+
+```
+Channel=stable
+Server=https://github.com/tnuproject/freetnu/releases/latest/download
+AutoCheck=yes
+```
+
+`latest/download` always points at the newest FreeTNU release on GitHub, so
+`<Server>/stable.manifest` describes the newest version. With `AutoCheck=yes`
+the `60-update-check` service checks 30 seconds after boot and prints a line
+when an update is available. Nothing is installed without `apply`.
+
+What `apply` does:
+
+1. Downloads `stable.manifest` and `stable.manifest.sig`, and checks the Ed25519
+   signature against `/etc/tnu-update/keys/*.pub`. An unsigned or tampered
+   manifest is refused.
+2. Downloads the bundle the manifest names into `/var/tnu-update/incoming` and
+   checks its SHA-256 against the signed manifest.
+3. Takes a `pre-update` snapshot (`tnusnap`).
+4. Applies the system overlay: binaries, libraries, `/usr/share`, system
+   configs. It never touches `/home`, `/root`, `/var`, accounts (`passwd`,
+   `shadow`, `group`), `hostname`, `hosts`, `sudoers`, `fstab`, `resolv.conf`,
+   `wlan.conf`, `tnu-update.conf` or the tpkg sources.
+5. On installed systems, writes the new kernel (and recovery image) to the EFI
+   system partition. The previous kernel stays as `boot/freetnu.old`, with a
+   "FreeTNU (previous kernel)" entry in the boot menu. The live ISO skips this step.
+6. Runs the bundle's post-update hook, then `tpkg update && tpkg upgrade`.
+
+Reboot to start the new kernel. `rollback` restores the snapshot and puts the
+previous kernel back on the EFI partition.
+
+A bundle can also be applied from a file: `sudo tnu-update apply freetnu-0.2.1.tnuup`.
+It is checked against a `.sha256` file next to it, if there is one. Bundles
+downloaded by `tnu-update` are also checked against their signed manifest.
+
+## Bundle format
+
+`freetnu-<version>.tnuup` is a gzip-compressed ustar archive:
+
+| Path | Content |
+|---|---|
+| `UPDATE/manifest` | Version, Codename, Released, Notes |
+| `UPDATE/post-update` | optional tsh script |
+| `system/...` | files overlaid onto `/` (symlinks and hard links included) |
+| `boot/freetnu` | kernel |
+| `boot/initrd.tar` | recovery image |
+
+`stable.manifest`:
+
+```
+Version: 0.2.1
+Codename: Genesis
+Released: 2026-12-18
+Channel: stable
+Build: 1a2b3c4d5e6f
+Bundle: freetnu-0.2.1.tnuup
+Size: 18526208
+SHA256: ...
+ISO: freetnu-0.2.1-x86_64.iso
+Notes: ...
+```
+
+## Making a release (maintainers)
+
+GitHub Actions (`.github/workflows/release.yml`) does everything:
+
+- **Every push and pull request:** builds the ISO and the bundle, boots the ISO
+  in QEMU (`tools/ci/smoke.txt`), and uploads the result as a workflow artifact.
+- **A `vX.Y.Z` tag:** also publishes the GitHub release "FreeTNU X.Y.Z" with
+  the ISO, the bundle, `stable.manifest`, `stable.manifest.sig` and `SHA256SUMS`.
+  From then on, every installed FreeTNU sees the update.
+
+```
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+You can also start it from the Actions tab: "Run workflow" with a version.
+
+The release job needs the repository secret **`FREETNU_OTA_KEY`**: the hex
+Ed25519 seed in `keys/freetnu-ota.key`. Its public half is
+`rootfs/etc/tnu-update/keys/freetnu-ota.pub`, which ships in every image.
+`tools/mkota.py` refuses to sign with a key that the image would not accept.
+Keep `keys/freetnu-ota.key` private and backed up: if it is lost, already
+installed systems cannot accept new updates until the key is replaced through
+a reinstall or a manual update.
+
+To rotate the key, add the new `.pub` next to the old one, release once signed
+with the old key, then switch the secret to the new key.
+
+Local build of the same files:
+
+```
+make universe
+FREETNU_VERSION=0.2.1 make release     # -> build/release/
+```
+
+## Testing an update locally
+
+Serve `build/release` over HTTP (`python3 -m http.server 8080` in that
+directory), boot an installed FreeTNU in QEMU, and point it at the host:
+
+```
+printf 'Channel=stable\nServer=http://10.0.2.2:8080\n' > /etc/tnu-update.conf
+tnu-update check && tnu-update apply -y
+```

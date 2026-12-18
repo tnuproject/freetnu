@@ -25,8 +25,8 @@ make iso && make run        # build/freetnu.iso in QEMU
 ## Rules
 
 - Kernel code is `no_std` Rust; keep `unsafe` small and commented.
-- Never commit secrets. The universev2 signing key
-  (`universev2/keys/universev2.key`) is git-ignored on purpose.
+- Never commit secrets. The OTA signing key (`keys/freetnu-ota.key`, kept as the
+  `FREETNU_OTA_KEY` Actions secret) and the universev2 key are git-ignored on purpose.
 - Code adapted from another project must keep its license notice and be
   listed in `NOTICE.md`. BSD/ISC/MIT code is fine; GPL code is not accepted in
   the kernel.

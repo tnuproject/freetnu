@@ -6,7 +6,7 @@
 * builds the sample tpkg repository and the sample OTA bundle
 * writes build/initrd.tar with correct ownership and permissions
 """
-import gzip, hashlib, io, os, shutil, subprocess, sys, tarfile, time
+import gzip, hashlib, io, os, re, shutil, subprocess, sys, tarfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(ROOT, "userland/target/x86_64-unknown-none/release")
@@ -16,6 +16,12 @@ UNIVERSE = os.path.join(ROOT, "universev2")
 UNIVERSE_OUT = os.path.join(UNIVERSE, "out")
 # preinstalled from universev2 (curl gives tpkg its HTTPS transport)
 BASE_PKGS = ["curl", "ca-certificates-bundle", "ncurses-terminfo-base"]
+# release builds set these (CI: from the git tag); dev builds keep rootfs/etc/os-release
+VERSION = os.environ.get("FREETNU_VERSION", "")
+CODENAME = os.environ.get("FREETNU_CODENAME", "")
+BUILD_ID = os.environ.get("FREETNU_BUILD_ID", "")
+# file modes that differ from the staging tree (also used by tools/mkota.py)
+SPECIAL_MODES = {"etc/shadow": 0o600, "root": 0o700, "tmp": 0o1777, "usr/bin/tnu-auth": 0o4755, "usr/sbin/tuxjail": 0o4755, "usr/libexec/mail.local": 0o4755}
 # offline repository on the live medium (works without network)
 OFFLINE_PKGS = ["hello", "cowsay", "fortune", "fortune-data", "tuxjail", "nano", "ncurses-libs"]
 
@@ -105,7 +111,8 @@ def build_repo():
     os.makedirs(repo, exist_ok=True)
     idx = universe_index()
     if not idx:
-        print("  warning: universev2/out not built (run universev2/tools/build.py): offline repository is empty")
+        print("  warning: universev2/out is missing (clone github.com/tnuproject/universev2 into universev2/ and run"
+              " tools/fetch_universe.py, or build it): offline repository is empty")
         return idx
     entries = []
     for n in closure(OFFLINE_PKGS, idx):
@@ -121,7 +128,26 @@ def build_repo():
     shutil.copyfile(os.path.join(UNIVERSE_OUT, "Packages"), os.path.join(STAGE, "var/tpkg/lists/universe.Packages"))
     return idx
 
+def stamp_version():
+    """Write the release version into os-release and motd."""
+    if not (VERSION or BUILD_ID): return
+    osr = os.path.join(STAGE, "etc/os-release")
+    f = dict(l.split("=", 1) for l in open(osr).read().splitlines() if "=" in l)
+    ver = VERSION or f["VERSION_ID"]
+    code = CODENAME or f.get("VERSION_CODENAME", "genesis").capitalize()
+    f["VERSION"] = f'"{ver} ({code})"'; f["VERSION_ID"] = ver
+    f["VERSION_CODENAME"] = code.lower(); f["PRETTY_NAME"] = f'"FreeTNU {ver} {code}"'
+    f["HOME_URL"] = '"https://github.com/tnuproject/freetnu"'
+    if BUILD_ID: f["BUILD_ID"] = BUILD_ID
+    open(osr, "w").write("".join(f"{k}={v}\n" for k, v in f.items()))
+    motd = os.path.join(STAGE, "etc/motd")
+    if os.path.exists(motd):
+        m = re.sub(r'FreeTNU [0-9][^ ]* "[^"]*"', f'FreeTNU {ver} "{code}"', open(motd).read(), count=1)
+        open(motd, "w").write(m)
+
 def build_update():
+    """Sample OTA bundle for dev builds (shows the update flow offline)."""
+    if VERSION: return
     incoming = os.path.join(STAGE, "var/tnu-update/incoming")
     os.makedirs(incoming, exist_ok=True)
     osr = open(os.path.join(STAGE, "etc/os-release")).read()
@@ -153,11 +179,13 @@ def install_limine():
     if not os.path.exists(tool) and shutil.which("zig"):
         subprocess.run(["zig", "cc", "-target", "x86_64-linux-musl", "-static", "-O2", "-s", "-std=c99", "-D_GNU_SOURCE",
                         os.path.join(lim, "limine.c"), "-o", tool], check=False)
+    if not os.path.exists(tool) and shutil.which("musl-gcc"):  # Linux CI: apt install musl-tools
+        subprocess.run(["musl-gcc", "-static", "-O2", "-s", "-std=c99", "-D_GNU_SOURCE", os.path.join(lim, "limine.c"), "-o", tool], check=False)
     if os.path.exists(tool):
         shutil.copy(tool, os.path.join(dst, "limine"))
         os.chmod(os.path.join(dst, "limine"), 0o755)
     else:
-        print("warning: limine-linux not built (zig missing): installed disks will boot on UEFI only")
+        print("warning: limine-linux not built (needs zig or musl-gcc): installed disks will boot on UEFI only")
 
 def shadow_hash(pw):
     salt = os.urandom(8).hex()
@@ -200,9 +228,10 @@ def main():
     os.makedirs(f"{STAGE}/etc/tpkg/keys", exist_ok=True)
     pub = os.path.join(UNIVERSE, "keys/universev2.pub")
     if os.path.exists(pub): shutil.copyfile(pub, f"{STAGE}/etc/tpkg/keys/universev2.pub")
+    stamp_version()
     build_update()
 
-    special = {"etc/shadow": 0o600, "root": 0o700, "tmp": 0o1777, "usr/bin/tnu-auth": 0o4755, "usr/sbin/tuxjail": 0o4755, "usr/libexec/mail.local": 0o4755}
+    special = SPECIAL_MODES
     def filt(ti):
         rel = ti.name[2:] if ti.name.startswith("./") else ti.name
         ti.uid = ti.gid = 0; ti.uname = ti.gname = "root"

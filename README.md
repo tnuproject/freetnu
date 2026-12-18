@@ -17,7 +17,11 @@ FreeTNU is open source under the [BSD-2-Clause license](LICENSE)
 
 Documentation: [WiFi](docs/wifi.md) · [Mail](docs/mail.md) ·
 [X11 desktop](docs/x11.md) · [KDE Plasma / Wayland status](docs/desktop-kde-wayland.md) ·
-[Testing with QEMU](docs/testing.md)
+[OTA updates and releases](docs/ota.md) · [Testing with QEMU](docs/testing.md)
+
+Download: ISO images and OTA bundles are on the
+[releases page](https://github.com/tnuproject/freetnu/releases), built by
+GitHub Actions from every `vX.Y.Z` tag.
 
 ## Building
 
@@ -28,12 +32,15 @@ Requirements (macOS/Homebrew or Linux): Rust stable with the
 
 ```bash
 rustup target add x86_64-unknown-none
+make universe     # clone universev2 into universev2/ and fetch the packages the image needs
 make iso          # -> build/freetnu.iso
 make run          # QEMU, BIOS, serial on stdio
 make run-uefi     # QEMU, UEFI (OVMF)
 ```
 
-The first `make` clones the Limine v9 binary release into `third_party/limine`.
+The first `make` clones the Limine binary release (pinned, v9.6.7) into
+`third_party/limine`. `FREETNU_VERSION=0.2.0 make release` also builds the OTA
+bundle and the signed manifest in `build/release/` (see [docs/ota.md](docs/ota.md)).
 
 ## Writing to a USB stick (real hardware)
 
@@ -113,7 +120,7 @@ kernel/     Rust kernel (arch, mm, drivers, fs, proc, syscalls)
 userland/   libtnu runtime and every userspace program
 rootfs/     static files for the root filesystem (/etc, ...)
 boot/       limine.conf
-tools/      build_rootfs.py (initramfs, tpkg repo, OTA bundle), mkiso.sh
+tools/      build_rootfs.py (initramfs), mkiso.sh, mkota.py (OTA bundle), fetch_universe.py
 ```
 
 ## Kernel highlights
@@ -157,8 +164,10 @@ tools/      build_rootfs.py (initramfs, tpkg repo, OTA bundle), mkiso.sh
 - `tpkg`: an APT-like package manager. App packages (`.tpkg` type `app`) go to
   `/Applications/<Name>`. "Legacy" POSIX packages go into `/usr`, `/bin` and so on.
   It resolves dependencies, verifies SHA-256 checksums and can take an automatic snapshot.
-- `tnu-update`: OTA system updates (`.tnuup` bundles). It takes a snapshot before
-  applying an update and supports rollback and history.
+- `tnu-update`: OTA system updates from the GitHub releases (`tnu-update check`,
+  `sudo tnu-update apply`). Bundles are Ed25519-signed; it takes a snapshot
+  first, updates the kernel on the EFI partition of installed systems (keeping
+  the previous kernel as a boot entry) and supports rollback and history.
 - `tnusnap`: snapshots, backups and rollback of the system trees.
 - `sysinstall`: installer for NVMe/SATA disks (TUI or `--auto`), see above.
 - Network tools: `ifconfig`, `route`, `dhclient`, `ping`/`ping6`,
@@ -177,11 +186,12 @@ tools/      build_rootfs.py (initramfs, tpkg repo, OTA bundle), mkiso.sh
 The default `tpkg` source is `https://github.com/tnuproject/universev2` (suite
 `stable`). The signed index lives in git (`dists/stable/Packages` +
 `Packages.sig`, Ed25519) and the `.tpkg` files are GitHub Release assets (tag
-`stable-x86_64`). The repository sources are in [`universev2/`](universev2/);
-`python3 universev2/tools/build.py` rebuilds it (about 290 packages: xorg, nano,
-doomgeneric, git, curl, wget, bash, python3, gcc, firefox, tuxjail and more).
-The signing secret `universev2/keys/universev2.key` is git-ignored and must never
-be published.
+`stable-x86_64`). Its sources are a separate repository; clone it into
+`universev2/` (git-ignored here) to build the image with its packages
+(`make universe`) or to rebuild the repository (`python3 universev2/tools/build.py`,
+about 290 packages: xorg, nano, doomgeneric, git, curl, wget, bash, python3,
+gcc, firefox, tuxjail and more). Its signing secret `keys/universev2.key` is
+git-ignored and must never be published.
 
 ## Status
 

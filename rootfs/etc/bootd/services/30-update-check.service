@@ -1,4 +1,0 @@
-[Service]
-Description=OTA update check
-Type=oneshot
-Exec=/usr/sbin/tnu-update check --boot
