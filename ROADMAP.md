@@ -25,7 +25,9 @@
 - [x] Boot fixes for real hardware: robust TSC calibration, bounded xHCI,
       write-combining framebuffer, black console
 - [x] AHCI and NVMe drivers, GPT/MBR partitions, block device nodes
-- [x] Real `sysinstall`: GPT, FAT32 ESP, Limine UEFI + BIOS, A/B root images
+- [x] Real `sysinstall`: GPT, FAT32 ESP, Limine UEFI + BIOS
+- [x] On-disk root filesystem: ext3 with JBD2 journal, lazy loading, copy-on-write
+      file data, automatic conversion of 0.2 A/B root images
 - [x] X11: evdev input, PS/2 + USB HID mice, ptys, COW fork, display ownership
 - [x] `ktrace` syscall tracer, QEMU test harness (`tools/qemu_script.py`)
 - [x] WiFi: `wifi` utility, BSD device database (FreeBSD/OpenBSD/NetBSD),
@@ -36,9 +38,10 @@
 ## Next milestones
 
 1. **Storage**: interrupt/MSI-driven I/O, block cache, USB mass storage.
-2. **TNUFS on disk** (replaces the A/B root images): a copy-on-write B-tree filesystem with subvolumes
-   (`@`, `@home`, `@snapshots`), checksums, O(1) snapshots and send/receive
-   backups. `tnusnap` and `tnu-update` will move to native CoW snapshots.
+2. **Filesystems**: page cache with partial file loading (no whole-file
+   buffering), extents and htree directories (ext4 read/write), then TNUFS: a
+   copy-on-write B-tree filesystem with subvolumes, checksums, O(1) snapshots
+   and send/receive backups for `tnusnap` and `tnu-update`.
 3. **WiFi chip drivers**: iwx (Intel Wi-Fi 6/6E) is ported and needs testing on
    real hardware, then HT/VHT/HE rates and aggregation; next iwm (Intel), rtwn
    (Realtek), athn/ath (Atheros) and run (Ralink/MediaTek) from the BSDs, with

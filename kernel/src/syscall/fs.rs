@@ -173,6 +173,15 @@ fn sys_statfs(path: Option<u64>, fd: Option<u64>, out: u64) -> i64 {
     s[2] = total as i64; s[3] = free as i64; s[4] = free as i64;
     s[5] = 1 << 20; s[6] = 1 << 19;
     s[8] = 255; s[9] = 4096;
+    let on_disk = node.as_ref().map(|n| n.inner.lock().on_disk).unwrap_or(false);
+    if on_disk {
+        if let Some((bs, blocks, freeb, inodes, freei)) = crate::fs::diskroot::statfs() {
+            s[0] = 0xEF53; // EXT2/3/4_SUPER_MAGIC
+            s[1] = bs as i64; s[9] = bs as i64;
+            s[2] = blocks as i64; s[3] = freeb as i64; s[4] = freeb as i64;
+            s[5] = inodes as i64; s[6] = freei as i64;
+        }
+    }
     match put(out, s) { Ok(()) => 0, Err(e) => e }
 }
 
@@ -215,8 +224,9 @@ fn sys_openat(dirfd: i64, p: u64, flags: u32, mode: u32) -> i64 {
         if !vfs::access(&node, uid, gid, want) { return EACCES; }
         if flags & O_TRUNC != 0 && acc != O_RDONLY {
             let mut g = node.inner.lock();
-            if let Kind::File(d) = &mut g.kind { d.clear(); g.mtime = crate::time::now(); g.mark(0); }
+            if let Kind::File(d) = &mut g.kind { d.clear(); g.loaded = true; g.mtime = crate::time::now(); g.mark(0); }
         }
+        vfs::ensure(&node);
     }
     let dev = if let Kind::Dev(d) = node.inner.lock().kind { Some(d) } else { None };
     let (node, path) = match dev {
@@ -392,9 +402,10 @@ fn sys_truncate(p: u64, len: i64) -> i64 {
 
 fn truncate_node(n: &Node, len: i64) -> i64 {
     if len < 0 { return EINVAL; }
+    if len == 0 { n.inner.lock().loaded = true; } else { vfs::ensure(n); }
     let mut g = n.inner.lock();
     match &mut g.kind {
-        Kind::File(d) => { let from = d.len().min(len as usize); d.resize(len as usize, 0); g.mtime = crate::time::now(); g.mark(from); 0 }
+        Kind::File(d) => { let from = d.len().min(len as usize); if !vfs::grow(d, len as usize) { return -28; } d.truncate(len as usize); g.mtime = crate::time::now(); g.mark(from); 0 }
         Kind::Dir(_) => EISDIR,
         _ => EINVAL,
     }
@@ -608,6 +619,7 @@ fn pty_ioctl(i: u16, master: bool, req: u32, arg: u64) -> i64 {
 fn sys_getdents(fd: u64, buf: u64, len: u64, is64: bool) -> i64 {
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
     let Some(node) = file::node_of(&f) else { return ENOTDIR };
+    vfs::ensure_dir(&node);
     let mut entries: Vec<(u64, u8, String)> = {
         let g = node.inner.lock();
         let Kind::Dir(m) = &g.kind else { return ENOTDIR };

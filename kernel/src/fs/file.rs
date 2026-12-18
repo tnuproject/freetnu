@@ -153,7 +153,9 @@ pub fn read(f: &FileRef, buf: &mut [u8]) -> Io {
             (Io::Done(8), 0)
         }
         FileKind::Node(node) => {
+            super::vfs::ensure(node);
             let g = node.inner.lock();
+            if !g.loaded { return Io::Done(-5); } // could not be read from disk
             match &g.kind {
                 Kind::File(d) => {
                     let n = buf.len().min(d.len().saturating_sub(off));
@@ -262,11 +264,13 @@ pub fn write(f: &FileRef, data: &[u8]) -> Io {
             (Io::Done(8), None)
         }
         FileKind::Node(node) => {
+            super::vfs::ensure(node);
             let mut g = node.inner.lock();
+            if !g.loaded { return Io::Done(-5); }
             match &mut g.kind {
                 Kind::File(d) => {
                     let off = if flags & O_APPEND != 0 { d.len() } else { cur };
-                    if off + data.len() > d.len() { d.resize(off + data.len(), 0); }
+                    if !super::vfs::grow(d, off + data.len()) { return Io::Done(-28); }
                     d[off..off + data.len()].copy_from_slice(data);
                     g.mtime = crate::time::now();
                     g.mark(off);

@@ -1,0 +1,616 @@
+//! The installed root filesystem: an ext3 partition (fs::ext2) presented
+//! through the VFS.
+//!
+//! Directory contents and file data are read from disk the first time they
+//! are needed. Changes are made to the VFS nodes in memory and written back
+//! by `sync()` (sync(2), the periodic flush, shutdown) as one journaled
+//! transaction. Clean file data that no process has open is dropped from
+//! memory again when the cache grows past its budget, so the size of the
+//! installed system is bounded by the disk, not by RAM.
+//!
+//! RAM-only trees (/dev, /proc, /sys, /run, /tmp, ...) are grafted over their
+//! directories on disk at boot and never written.
+use super::ext2::{self, Fs, FT_DIR, FT_REG, FT_SYMLINK, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+use super::vfs::{self, Kind, Node, CLEAN};
+use crate::drivers::block;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::string::String;
+use alloc::sync::{Arc, Weak};
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use spin::Mutex;
+
+static FS: Mutex<Option<Fs>> = Mutex::new(None);
+static MOUNTED: AtomicBool = AtomicBool::new(false);
+/// ext inode -> node, so hard links share one node.
+static ICACHE: Mutex<BTreeMap<u32, Weak<Node>>> = Mutex::new(BTreeMap::new());
+/// Unlinked nodes whose inode is freed once nobody holds them open.
+static ORPHANS: Mutex<Vec<Arc<Node>>> = Mutex::new(Vec::new());
+/// Inodes to free at the next sync (subtrees moved off the disk).
+static FREE_INOS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// Entries of on-disk directories that the VFS does not show (device nodes,
+/// FIFOs and sockets created by another system), by directory node: they
+/// are kept when the directory is rewritten.
+static HIDDEN: Mutex<BTreeMap<u64, Vec<(String, u32, u8)>>> = Mutex::new(BTreeMap::new());
+/// Directories whose contents could not be read: never rewritten.
+static BROKEN: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+/// RAM trees grafted over on-disk directories at boot: (path, disk node).
+static GRAFTS: Mutex<Vec<(String, Arc<Node>)>> = Mutex::new(Vec::new());
+static SAVED_GEN: AtomicU64 = AtomicU64::new(0);
+static LAST_SYNC_ERR: AtomicU64 = AtomicU64::new(0);
+static SYNC_LOCK: Mutex<()> = Mutex::new(());
+
+/// Directories kept in RAM over the installed root.
+pub const RAM_DIRS: &[&str] = &["/dev", "/proc", "/sys", "/run", "/tmp", "/mnt", "/media", "/var/tmp", "/var/cache/tpkg/tmp"];
+
+pub fn mounted() -> bool { MOUNTED.load(Ordering::Relaxed) }
+
+fn ft_of(mode: u16) -> u8 {
+    match mode & S_IFMT { S_IFDIR => FT_DIR, S_IFREG => FT_REG, S_IFLNK => FT_SYMLINK, _ => 0 }
+}
+
+// ------------------------------------------------------------ loading
+
+/// The node for ext inode `ino` (shared with other links to it).
+fn node_for(fs: &mut Fs, ino: u32) -> ext2::R<Arc<Node>> {
+    if let Some(n) = ICACHE.lock().get(&ino).and_then(|w| w.upgrade()) { return Ok(n); }
+    let m = fs.meta(ino)?;
+    let (kind, loaded) = match m.mode & S_IFMT {
+        S_IFDIR => (Kind::Dir(BTreeMap::new()), false),
+        S_IFLNK => (Kind::Symlink(fs.read_link(ino)?), true),
+        _ => (Kind::File(Vec::new()), m.size == 0),
+    };
+    let n = Node::new(kind, (m.mode & 0o7777) as u32, m.uid, m.gid);
+    {
+        let mut g = n.inner.lock();
+        g.mtime = m.mtime as u64;
+        g.nlink = m.links as u32;
+        g.disk = ino;
+        g.on_disk = true;
+        g.loaded = loaded;
+        g.disk_size = m.size;
+        g.dirty_from = CLEAN;
+        g.saved_ver = g.ver;
+    }
+    ICACHE.lock().insert(ino, Arc::downgrade(&n));
+    Ok(n)
+}
+
+/// Read a directory's entries or a file's data from disk.
+pub fn load(node: &Node) {
+    let (ino, is_dir) = {
+        let g = node.inner.lock();
+        if g.loaded || g.disk == 0 { drop(g); node.inner.lock().loaded = true; return; }
+        (g.disk, matches!(g.kind, Kind::Dir(_)))
+    };
+    let mut guard = FS.lock();
+    let Some(fs) = guard.as_mut() else { node.inner.lock().loaded = true; return };
+    if is_dir {
+        let mut map = BTreeMap::new();
+        let mut hidden = Vec::new();
+        let res = (|| -> ext2::R<()> {
+            for (name, e, ft) in fs.read_dir(ino)? {
+                match ft {
+                    FT_REG | FT_DIR | FT_SYMLINK => { map.insert(name, node_for(fs, e)?); }
+                    _ => hidden.push((name, e, ft)),
+                }
+            }
+            Ok(())
+        })();
+        drop(guard);
+        if let Err(e) = res {
+            crate::klog!("\x1b[31mext3: cannot read directory inode {}: {}\x1b[0m", ino, e);
+            BROKEN.lock().insert(node.ino);
+        }
+        if !hidden.is_empty() { HIDDEN.lock().insert(node.ino, hidden); }
+        let mut g = node.inner.lock();
+        if let Kind::Dir(m) = &mut g.kind {
+            // entries already present (RAM grafts) win over the disk
+            for (k, v) in map { m.entry(k).or_insert(v); }
+        }
+        g.loaded = true;
+    } else {
+        let mut res = fs.read_file(ino);
+        drop(guard);
+        if matches!(res, Err("out of memory")) && reclaim() > 0 {
+            res = FS.lock().as_mut().map(|fs| fs.read_file(ino)).unwrap_or(Err("not mounted"));
+        }
+        let mut g = node.inner.lock();
+        match res {
+            Ok(d) => {
+                if let Kind::File(f) = &mut g.kind { *f = d; }
+                g.loaded = true;
+                g.dirty_from = CLEAN;
+            }
+            Err(e) => {
+                crate::klog!("\x1b[31mext3: cannot read inode {}: {}\x1b[0m", ino, e);
+                // keep the node unloaded (no partial data is ever written back)
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------ VFS hooks
+
+/// `node` lost its last name.
+pub fn orphan(node: &Arc<Node>) {
+    if !mounted() { return; }
+    let g = node.inner.lock();
+    if g.on_disk && g.disk != 0 { drop(g); ORPHANS.lock().push(node.clone()); }
+}
+
+/// A subtree moved between the disk and a RAM directory.
+pub fn convert(node: &Arc<Node>, to_disk: bool) {
+    if !mounted() { return; }
+    if !to_disk { vfs::ensure(node); }
+    let children: Vec<Arc<Node>> = {
+        let mut g = node.inner.lock();
+        let disk_kind = matches!(g.kind, Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_));
+        if to_disk {
+            if !disk_kind { return; }
+            g.on_disk = true;
+            g.disk = 0;
+            g.saved_ver = 0;
+            g.dirty_from = 0;
+            g.loaded = true;
+        } else {
+            if !g.on_disk { return; }
+            g.on_disk = false;
+            if g.disk != 0 { FREE_INOS.lock().push(g.disk); ICACHE.lock().remove(&g.disk); }
+            g.disk = 0;
+        }
+        match &g.kind { Kind::Dir(m) => m.values().cloned().collect(), _ => Vec::new() }
+    };
+    for c in children { convert(&c, to_disk); }
+}
+
+/// Can `node` move off the disk without breaking hard links?
+pub fn can_leave(node: &Arc<Node>) -> bool {
+    let g = node.inner.lock();
+    match &g.kind {
+        Kind::Dir(m) => { let c: Vec<_> = m.values().cloned().collect(); drop(g); c.iter().all(can_leave) }
+        Kind::File(_) => !g.on_disk || g.nlink <= 1,
+        _ => true,
+    }
+}
+
+// ------------------------------------------------------------ sync
+
+fn graft_original(path: &str) -> Option<Arc<Node>> {
+    if let Some((_, n)) = GRAFTS.lock().iter().find(|(p, _)| p == path) { return Some(n.clone()); }
+    vfs::MOUNTS.lock().iter().rev().find(|m| m.target == path).and_then(|m| m.original.clone())
+}
+
+fn join(dir: &str, name: &str) -> String {
+    if dir == "/" { alloc::format!("/{}", name) } else { alloc::format!("{}/{}", dir, name) }
+}
+
+/// The on-disk node behind a directory entry: the node itself, or what a
+/// RAM graft or mount covers.
+fn disk_child(path: &str, name: &str, c: &Arc<Node>) -> Option<Arc<Node>> {
+    if c.inner.lock().on_disk { return Some(c.clone()); }
+    if !c.is_dir() { return None; }
+    graft_original(&join(path, name)).filter(|o| o.inner.lock().on_disk)
+}
+
+struct Ctx { err: Option<&'static str>, files: usize, dirs: usize }
+
+fn sync_dir(fs: &mut Fs, node: &Arc<Node>, parent: u32, path: &str, cx: &mut Ctx) {
+    let (ino, loaded, changed, children) = {
+        let g = node.inner.lock();
+        let ch: Vec<(String, Arc<Node>)> = match &g.kind { Kind::Dir(m) if g.loaded => m.iter().map(|(k, v)| (k.clone(), v.clone())).collect(), _ => Vec::new() };
+        (g.disk, g.loaded, g.ver != g.saved_ver, ch)
+    };
+    let mut entries: Vec<(String, u32, u8)> = Vec::with_capacity(children.len());
+    let mut subdirs = 0u16;
+    for (name, c) in &children {
+        let Some(c) = disk_child(path, name, c) else { continue };
+        let (dir, new) = { let g = c.inner.lock(); (matches!(g.kind, Kind::Dir(_)), g.disk == 0) };
+        if dir {
+            if new {
+                let mode = S_IFDIR | (c.inner.lock().mode & 0o7777) as u16;
+                match fs.alloc_inode(mode, ino) {
+                    Ok(n) => { let mut g = c.inner.lock(); g.disk = n; g.saved_ver = 0; ICACHE.lock().insert(n, Arc::downgrade(&c)); }
+                    Err(e) => { cx.err = Some(e); continue; }
+                }
+            }
+            sync_dir(fs, &c, ino, &join(path, name), cx);
+            subdirs += 1;
+        } else {
+            sync_leaf(fs, &c, ino, cx);
+        }
+        let g = c.inner.lock();
+        if g.disk != 0 {
+            let ft = match g.kind { Kind::Dir(_) => FT_DIR, Kind::Symlink(_) => FT_SYMLINK, _ => FT_REG };
+            entries.push((name.clone(), g.disk, ft));
+        }
+    }
+    if !changed || !loaded || BROKEN.lock().contains(&node.ino) {
+        if changed && !loaded {
+            // metadata only (chmod/chown/utime on a directory never listed)
+            let g = node.inner.lock();
+            let links = fs.meta(ino).map(|m| m.links).unwrap_or(2);
+            if let Err(e) = fs.set_meta(ino, S_IFDIR | (g.mode & 0o7777) as u16, g.uid, g.gid, g.mtime as u32, links) { cx.err = Some(e); return; }
+            drop(g);
+            let mut g = node.inner.lock(); g.saved_ver = g.ver;
+        }
+        return;
+    }
+    if let Some(h) = HIDDEN.lock().get(&node.ino) {
+        for e in h { if !entries.iter().any(|x| x.0 == e.0) { entries.push(e.clone()); } }
+    }
+    if let Err(e) = fs.write_dir(ino, parent, &entries) { cx.err = Some(e); return; }
+    let g = node.inner.lock();
+    let (mode, uid, gid, mtime, ver) = (g.mode, g.uid, g.gid, g.mtime, g.ver);
+    drop(g);
+    if let Err(e) = fs.set_meta(ino, S_IFDIR | (mode & 0o7777) as u16, uid, gid, mtime as u32, 2 + subdirs) { cx.err = Some(e); return; }
+    node.inner.lock().saved_ver = ver;
+    cx.dirs += 1;
+}
+
+fn sync_leaf(fs: &mut Fs, c: &Arc<Node>, parent: u32, cx: &mut Ctx) {
+    let mut g = c.inner.lock();
+    if g.ver == g.saved_ver && g.disk != 0 { return; }
+    let new = g.disk == 0;
+    let (tbits, perm) = match g.kind { Kind::Symlink(_) => (S_IFLNK, 0o777), _ => (S_IFREG, (g.mode & 0o7777) as u16) };
+    if new {
+        match fs.alloc_inode(tbits | perm, parent) {
+            Ok(n) => { g.disk = n; ICACHE.lock().insert(n, Arc::downgrade(c)); }
+            Err(e) => { cx.err = Some(e); return; }
+        }
+    }
+    let ino = g.disk;
+    let res = match &g.kind {
+        Kind::File(d) => {
+            if g.loaded && (new || g.dirty_from != CLEAN) {
+                let from = if new { 0 } else { g.dirty_from.min(d.len()) };
+                let r = fs.write_file(ino, d, from);
+                if r.is_ok() { let l = d.len() as u64; g.disk_size = l; g.dirty_from = CLEAN; }
+                r
+            } else { Ok(()) }
+        }
+        Kind::Symlink(t) => if new { fs.write_link(ino, t) } else { Ok(()) },
+        _ => Ok(()),
+    };
+    if let Err(e) = res { cx.err = Some(e); return; }
+    let links = g.nlink.clamp(1, 65000) as u16;
+    if let Err(e) = fs.set_meta(ino, tbits | perm, g.uid, g.gid, g.mtime as u32, links) { cx.err = Some(e); return; }
+    g.saved_ver = g.ver;
+    cx.files += 1;
+}
+
+/// Memory for cached file data before clean, unopened files are dropped.
+fn cache_budget() -> usize {
+    let (heap, _) = crate::mm::heap::stats();
+    (heap / 6).clamp(16 << 20, 512 << 20)
+}
+
+/// Drop the data of clean on-disk files nobody has open. Returns the bytes
+/// still cached.
+fn evict(node: &Arc<Node>, force: bool, freed: &mut usize) -> usize {
+    // try_lock: this also runs from inside a write that holds a node lock
+    let Some(mut g) = node.inner.try_lock() else { return 0 };
+    let mut kept = 0usize;
+    let Kind::Dir(m) = &mut g.kind else { return 0 };
+    for c in m.values() {
+        let Some(mut guard) = c.inner.try_lock() else { continue };
+        let cg = &mut *guard;
+        if !cg.on_disk || !cg.loaded { continue; }
+        // only the directory holds it: no open file, mapping or other link
+        let idle = Arc::strong_count(c) == 1 && cg.nlink <= 1 && cg.dirty_from == CLEAN && cg.ver == cg.saved_ver && cg.disk != 0;
+        let is_dir = match &mut cg.kind {
+            Kind::File(d) if !d.is_empty() => {
+                if idle && force {
+                    *freed += d.len();
+                    *d = Vec::new();
+                    cg.loaded = false;
+                } else { kept += d.len(); }
+                false
+            }
+            Kind::Dir(_) => true,
+            _ => false,
+        };
+        drop(guard);
+        if is_dir { kept += evict(c, force, freed); }
+    }
+    kept
+}
+
+/// Write every change since the last sync to disk as one transaction.
+pub fn sync() -> i64 {
+    let _l = SYNC_LOCK.lock();
+    let gen = super::persist::GEN.load(Ordering::Relaxed);
+    let root = vfs::root();
+    let mut guard = FS.lock();
+    let Some(fs) = guard.as_mut() else { return 0 };
+    let mut cx = Ctx { err: None, files: 0, dirs: 0 };
+    sync_dir(fs, &root, ext2::ROOT_INO, "/", &mut cx);
+    // inodes nobody references any more
+    let mut gone: Vec<u32> = core::mem::take(&mut *FREE_INOS.lock());
+    ORPHANS.lock().retain(|n| {
+        if Arc::strong_count(n) > 1 { return true; }
+        let mut g = n.inner.lock();
+        if g.nlink == 0 && g.disk != 0 { gone.push(g.disk); ICACHE.lock().remove(&g.disk); g.disk = 0; }
+        false
+    });
+    for ino in gone { if let Err(e) = fs.free_inode(ino) { cx.err = Some(e); } }
+    // the data just written is clean now: make room for the commit if needed
+    let (heap, used) = crate::mm::heap::stats();
+    if heap.saturating_sub(used) < (16 << 20) + fs.pending_bytes() / 8 {
+        let mut freed = 0usize;
+        evict(&root, true, &mut freed);
+    }
+    let res = fs.commit();
+    drop(guard);
+    ICACHE.lock().retain(|_, w| w.strong_count() > 0);
+    if let Err(e) = res {
+        crate::klog!("\x1b[31mext3: commit failed: {}\x1b[0m", e);
+        return -5;
+    }
+    if let Some(e) = cx.err {
+        // report once per distinct failure burst
+        if LAST_SYNC_ERR.swap(gen, Ordering::Relaxed) == 0 { crate::klog!("\x1b[31mext3: sync incomplete: {}\x1b[0m", e); }
+        return if e.contains("space") || e.contains("inodes") { -28 } else { -5 };
+    }
+    LAST_SYNC_ERR.store(0, Ordering::Relaxed);
+    if super::persist::GEN.load(Ordering::Relaxed) == gen { SAVED_GEN.store(gen, Ordering::Relaxed); }
+    let mut freed = 0usize;
+    if evict(&root, false, &mut freed) > cache_budget() { evict(&root, true, &mut freed); }
+    0
+}
+
+/// Drop cached file data when it is over the budget (sync with nothing to
+/// write).
+pub fn trim() {
+    if !mounted() { return; }
+    let root = vfs::root();
+    let mut freed = 0usize;
+    if evict(&root, false, &mut freed) > cache_budget() { evict(&root, true, &mut freed); }
+}
+
+/// Memory is short: drop the data of every clean file nobody has open.
+/// Returns the bytes freed.
+pub fn reclaim() -> usize {
+    if !mounted() { return 0; }
+    let root = vfs::root();
+    let mut freed = 0usize;
+    evict(&root, true, &mut freed);
+    freed
+}
+
+pub fn dirty() -> bool { super::persist::GEN.load(Ordering::Relaxed) != SAVED_GEN.load(Ordering::Relaxed) }
+
+pub fn status() -> String {
+    let dev = FS.lock().as_ref().map(|f| f.dev);
+    let Some(d) = dev else { return String::from("device=none\n") };
+    let g = FS.lock();
+    let f = g.as_ref().unwrap();
+    alloc::format!("device=/dev/{}\nfs=ext3\nuuid={}\nlabel={}\nblock_size={}\nblocks={}\nfree_blocks={}\ninodes={}\nfree_inodes={}\njournal_blocks={}\ndirty={}\n",
+        block::name(d), f.uuid_string(), f.label, f.bs, f.blocks, f.free_blocks, f.inodes, f.free_inodes, f.journal_blocks(), dirty())
+}
+
+/// statfs numbers: (block size, blocks, free blocks, inodes, free inodes).
+pub fn statfs() -> Option<(u64, u64, u64, u64, u64)> {
+    FS.lock().as_ref().map(|f| (f.bs as u64, f.blocks as u64, f.free_blocks, f.inodes as u64, f.free_inodes as u64))
+}
+
+// ------------------------------------------------------------ mount
+
+/// Mount `dev` as the root filesystem. The RAM trees already set up under
+/// the current root (/dev, /proc, /sys) move over to the new root.
+pub fn mount_root(dev: usize) -> Result<(usize, usize), &'static str> {
+    let mut fs = Fs::mount(dev)?;
+    let root = node_for(&mut fs, ext2::ROOT_INO)?;
+    let (files, groups) = (fs.inodes - fs.free_inodes, fs.groups);
+    *FS.lock() = Some(fs);
+    MOUNTED.store(true, Ordering::Relaxed);
+    vfs::ensure(&root);
+    let old = vfs::root();
+    *vfs::ROOT.lock() = Some(root);
+    for p in RAM_DIRS {
+        let ram = vfs::lookup_in(&old, p).filter(|n| n.is_dir()).unwrap_or_else(|| Node::new_dir(0o755, 0, 0));
+        // the directory on disk the RAM tree covers (created if missing)
+        let target = match vfs::lookup(p, false) {
+            Ok(n) if n.is_dir() => n,
+            Ok(_) => { let _ = vfs::unlink(p, false); match vfs::mkdir_p(p, 0o755, 0, 0) { Ok(n) => n, Err(_) => continue } }
+            Err(_) => match vfs::mkdir_p(p, 0o755, 0, 0) { Ok(n) => n, Err(_) => continue },
+        };
+        let (parent, name) = vfs::split_parent(p);
+        let Ok(pdir) = vfs::lookup(&parent, true) else { continue };
+        if let Kind::Dir(m) = &mut pdir.inner.lock().kind { m.insert(name, ram); }
+        GRAFTS.lock().push((String::from(*p), target));
+    }
+    if let Ok(n) = vfs::lookup("/tmp", true) { n.inner.lock().mode = 0o1777; }
+    if let Ok(n) = vfs::lookup("/var/tmp", true) { n.inner.lock().mode = 0o1777; }
+    let _ = groups;
+    // write the directories created above
+    let _ = sync();
+    Ok((files as usize, block::size(dev) as usize))
+}
+
+// ------------------------------------------------------------ install
+
+fn octal(f: &[u8]) -> u64 {
+    let mut v = 0u64;
+    for &c in f {
+        if c == 0 || c == b' ' { if v > 0 { break; } else { continue; } }
+        if !(b'0'..=b'7').contains(&c) { break; }
+        v = v * 8 + (c - b'0') as u64;
+    }
+    v
+}
+fn cstr(f: &[u8]) -> String { let n = f.iter().position(|&c| c == 0).unwrap_or(f.len()); String::from_utf8_lossy(&f[..n]).into_owned() }
+
+struct Pop { ino: BTreeMap<String, u32>, kids: BTreeMap<u32, BTreeMap<String, (u32, u8)>>, parent: BTreeMap<u32, u32>, links: BTreeMap<u32, u16> }
+
+impl Pop {
+    fn dir_of(&mut self, fs: &mut Fs, path: &str, now: u32) -> ext2::R<u32> {
+        if path == "/" { return Ok(ext2::ROOT_INO); }
+        if let Some(&i) = self.ino.get(path) { return Ok(i); }
+        let (p, name) = vfs::split_parent(path);
+        let pi = self.dir_of(fs, &p, now)?;
+        let i = fs.alloc_inode(S_IFDIR | 0o755, pi)?;
+        fs.set_meta(i, S_IFDIR | 0o755, 0, 0, now, 2)?;
+        self.ino.insert(String::from(path), i);
+        self.kids.entry(pi).or_default().insert(name, (i, FT_DIR));
+        self.kids.entry(i).or_default();
+        self.parent.insert(i, pi);
+        Ok(i)
+    }
+    /// Remove an existing entry before it is replaced.
+    fn drop_entry(&mut self, fs: &mut Fs, path: &str) -> ext2::R<()> {
+        let Some(old) = self.ino.remove(path) else { return Ok(()) };
+        let (p, name) = vfs::split_parent(path);
+        if let Some(&pi) = self.ino.get(&p).or(if p == "/" { Some(&ext2::ROOT_INO) } else { None }) {
+            if let Some(k) = self.kids.get_mut(&pi) { k.remove(&name); }
+        }
+        let l = self.links.get(&old).copied().unwrap_or(1);
+        if l > 1 { self.links.insert(old, l - 1); return Ok(()); }
+        self.links.remove(&old);
+        if self.kids.contains_key(&old) {
+            // a directory replaced by a non-directory: drop the whole subtree
+            let prefix = alloc::format!("{}/", path);
+            let sub: Vec<String> = self.ino.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
+            for s in sub.iter().rev() { self.drop_entry(fs, s)?; }
+            self.kids.remove(&old);
+        }
+        fs.free_inode(old)
+    }
+}
+
+/// Write the files of a ustar image (as made by persist::build_image) into
+/// the freshly made filesystem on `dev`.
+fn populate(fs: &mut Fs, img: &[u8]) -> ext2::R<(usize, u64)> {
+    let now = crate::time::now() as u32;
+    let mut p = Pop { ino: BTreeMap::new(), kids: BTreeMap::new(), parent: BTreeMap::new(), links: BTreeMap::new() };
+    p.kids.insert(ext2::ROOT_INO, BTreeMap::new());
+    p.ino.insert(String::from("/lost+found"), 11);
+    p.kids.get_mut(&ext2::ROOT_INO).unwrap().insert(String::from("lost+found"), (11, FT_DIR));
+    p.kids.insert(11, BTreeMap::new());
+    p.parent.insert(11, ext2::ROOT_INO);
+    let (mut files, mut bytes) = (0usize, 0u64);
+    let mut off = 0usize;
+    let mut long_name: Option<String> = None;
+    let mut long_link: Option<String> = None;
+    let mut last_report = 0u64;
+    while off + 512 <= img.len() {
+        let h = &img[off..off + 512];
+        if h.iter().all(|&b| b == 0) { break; }
+        let size = octal(&h[124..136]) as usize;
+        let typ = h[156];
+        let mode = (octal(&h[100..108]) as u32 & 0o7777) as u16;
+        let uid = octal(&h[108..116]) as u32;
+        let gid = octal(&h[116..124]) as u32;
+        let mtime = octal(&h[136..148]) as u32;
+        let mut name = String::new();
+        if &h[257..262] == b"ustar" { let pre = cstr(&h[345..500]); if !pre.is_empty() { name.push_str(&pre); name.push('/'); } }
+        name.push_str(&cstr(&h[0..100]));
+        if let Some(l) = long_name.take() { name = l; }
+        let body = &img[(off + 512).min(img.len())..(off + 512 + size).min(img.len())];
+        off += 512 + ((size + 511) & !511);
+        let path = vfs::normalize("/", &name);
+        match typ {
+            b'L' => { long_name = Some(cstr(body)); continue; }
+            b'K' => { long_link = Some(cstr(body)); continue; }
+            _ => {}
+        }
+        if path == "/" {
+            if typ == b'5' { fs.set_meta(ext2::ROOT_INO, S_IFDIR | mode, uid, gid, mtime, 2)?; }
+            continue;
+        }
+        let (parent, leaf) = vfs::split_parent(&path);
+        let pi = p.dir_of(fs, &parent, now)?;
+        match typ {
+            b'5' => {
+                match p.ino.get(&path).copied() {
+                    Some(i) if p.kids.contains_key(&i) => { fs.set_meta(i, S_IFDIR | mode, uid, gid, mtime, 2)?; }
+                    _ => {
+                        p.drop_entry(fs, &path)?;
+                        let i = fs.alloc_inode(S_IFDIR | mode, pi)?;
+                        fs.set_meta(i, S_IFDIR | mode, uid, gid, mtime, 2)?;
+                        p.ino.insert(path.clone(), i);
+                        p.kids.entry(pi).or_default().insert(leaf, (i, FT_DIR));
+                        p.kids.entry(i).or_default();
+                        p.parent.insert(i, pi);
+                    }
+                }
+            }
+            b'0' | 0 | b'7' | b'2' => {
+                p.drop_entry(fs, &path)?;
+                let (tb, ft) = if typ == b'2' { (S_IFLNK, FT_SYMLINK) } else { (S_IFREG, FT_REG) };
+                let perm = if typ == b'2' { 0o777 } else { mode };
+                let i = fs.alloc_inode(tb | perm, pi)?;
+                if typ == b'2' {
+                    let t = long_link.take().unwrap_or_else(|| cstr(&h[157..257]));
+                    fs.write_link(i, &t)?;
+                } else {
+                    fs.write_file(i, body, 0)?;
+                    files += 1;
+                    bytes += body.len() as u64;
+                }
+                fs.set_meta(i, tb | perm, uid, gid, mtime, 1)?;
+                p.ino.insert(path.clone(), i);
+                p.links.insert(i, 1);
+                p.kids.entry(pi).or_default().insert(leaf, (i, ft));
+            }
+            b'1' => {
+                let target = vfs::normalize("/", &long_link.take().unwrap_or_else(|| cstr(&h[157..257])));
+                let Some(&ti) = p.ino.get(&target) else { continue };
+                if p.kids.contains_key(&ti) { continue; }
+                p.drop_entry(fs, &path)?;
+                let l = p.links.get(&ti).copied().unwrap_or(1) + 1;
+                p.links.insert(ti, l);
+                let m = fs.meta(ti)?;
+                fs.set_meta(ti, m.mode, m.uid, m.gid, m.mtime, l)?;
+                p.ino.insert(path.clone(), ti);
+                let ft = ft_of(m.mode);
+                p.kids.entry(pi).or_default().insert(leaf, (ti, ft));
+            }
+            _ => {}
+        }
+        if bytes >> 26 != last_report { last_report = bytes >> 26; crate::klog!("ext3: {} files, {} MiB written", files, bytes >> 20); }
+    }
+    // directory contents and link counts
+    let dirs: Vec<u32> = p.kids.keys().copied().collect();
+    for d in dirs {
+        let kids = p.kids.get(&d).cloned().unwrap_or_default();
+        let parent = if d == ext2::ROOT_INO { ext2::ROOT_INO } else { p.parent.get(&d).copied().unwrap_or(ext2::ROOT_INO) };
+        let entries: Vec<(String, u32, u8)> = kids.iter().map(|(n, (i, t))| (n.clone(), *i, *t)).collect();
+        let subdirs = entries.iter().filter(|e| e.2 == FT_DIR).count() as u16;
+        fs.write_dir(d, parent, &entries)?;
+        let m = fs.meta(d)?;
+        fs.set_meta(d, m.mode, m.uid, m.gid, m.mtime, 2 + subdirs)?;
+    }
+    Ok((files, bytes))
+}
+
+fn format_with(dev: usize, img: &[u8]) -> Result<(usize, u64), &'static str> {
+    ext2::mkfs(dev, "freetnu")?;
+    let mut fs = Fs::mount(dev)?;
+    let r = populate(&mut fs, img)?;
+    fs.commit()?;
+    Ok(r)
+}
+
+/// Install the running system (+ overlay, see persist::build_image) on `dev`
+/// as a new ext3 root filesystem.
+pub fn install(dev: usize, overlay: Option<&str>) -> i64 {
+    if block::size(dev) < 256 << 20 { return -28; }
+    if mounted() && FS.lock().as_ref().map(|f| f.dev) == Some(dev) { return -16; }
+    let img = super::persist::build_image(overlay);
+    crate::klog!("ext3: installing the system ({} MiB) on /dev/{}", img.len() >> 20, block::name(dev));
+    match format_with(dev, &img) {
+        Ok((files, bytes)) => { crate::klog!("ext3: installed {} files ({} MiB)", files, bytes >> 20); 0 }
+        Err(e) => { crate::klog!("\x1b[31mext3: install failed: {}\x1b[0m", e); if e.contains("space") || e.contains("inodes") { -28 } else { -5 } }
+    }
+}
+
+/// Turn a partition holding an old FreeTNU root image (already loaded into
+/// the RAM tree) into an ext3 filesystem with the same contents.
+pub fn convert_legacy(dev: usize) -> Result<(), &'static str> {
+    let img = super::persist::build_image(None);
+    crate::klog!("ext3: converting the root image on /dev/{} ({} MiB) to an ext3 filesystem; do not power off", block::name(dev), img.len() >> 20);
+    format_with(dev, &img)?;
+    crate::klog!("ext3: conversion done");
+    Ok(())
+}

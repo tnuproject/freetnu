@@ -112,7 +112,7 @@ fn main() -> i32 {
             }
             8 => {
                 let summary = format!(
-                    "Target:      {}{}\nPartitions:  GPT — {}EFI System 300 MiB (FAT32), FreeTNU root (A/B image slots)\nBoot:        Limine ({})\nKeyboard:    {}\nHostname:    {}\nTime zone:   {}\nUser:        {} {}\n\nProceed with the installation?",
+                    "Target:      {}{}\nPartitions:  GPT — {}EFI System 300 MiB (FAT32), FreeTNU root (ext3, journaled)\nBoot:        Limine ({})\nKeyboard:    {}\nHostname:    {}\nTime zone:   {}\nUser:        {} {}\n\nProceed with the installation?",
                     p.disk, if p.preview { " (preview in RAM)" } else { "  — WILL BE ERASED" }, if p.bios { "BIOS boot 1 MiB, " } else { "" }, if p.bios { "UEFI + legacy BIOS" } else { "UEFI" }, p.keymap, p.hostname, p.tz, p.user, if p.admin { "(sudo)" } else { "" });
                 match t.message("Summary", &summary, &["Install", "Back", "Cancel"]) { 0 => step = 9, 1 => step = 7, _ => { t.end(); return 1; } }
             }
@@ -120,7 +120,7 @@ fn main() -> i32 {
                 let r = install(Some(&t), &p);
                 match r {
                     Ok(()) => {
-                        let msg = if p.preview { format!("Preview installation completed in {}.\n\nExplore it with: ls {}  — this is the configuration overlay that is written on top of the system image when installing to a disk.", p.disk, p.disk) }
+                        let msg = if p.preview { format!("Preview installation completed in {}.\n\nExplore it with: ls {}  — this is the configuration overlay that is written on top of the system when installing to a disk.", p.disk, p.disk) }
                             else { String::from("FreeTNU has been installed. Remove the installation media and reboot.") };
                         let c = t.message("Installation complete", &msg, &["Reboot", "Shell", "Exit"]);
                         t.end();
@@ -150,7 +150,7 @@ fn overlay(p: &Plan, ov: &str) -> Result<(), String> {
     let _ = fs::write(&format!("{}/hostname", etc), format!("{}\n", p.hostname).as_bytes());
     let _ = fs::write(&format!("{}/vconsole.conf", etc), format!("KEYMAP={}\n", p.keymap).as_bytes());
     let _ = fs::write(&format!("{}/timezone", etc), format!("{}\n", p.tz).as_bytes());
-    let _ = fs::write(&format!("{}/fstab", etc), format!("# FreeTNU keeps / in RAM and saves it to the root partition (A/B image slots)\n# on sync, every 2 minutes when changed, and at shutdown.\n# <device>              <mount>  <type>\nPARTLABEL=FreeTNU       /        tnuimg  defaults  0 0\nPARTLABEL=ESP           /boot/efi vfat   noauto    0 2\n").as_bytes());
+    let _ = fs::write(&format!("{}/fstab", etc), format!("# / is an ext3 filesystem on the FreeTNU partition (mounted by the kernel\n# from root= on the boot command line; changes are committed every few seconds).\n# <device>              <mount>  <type>\nPARTLABEL=FreeTNU       /        ext3    defaults  0 1\nPARTLABEL=ESP           /boot/efi vfat   noauto    0 2\n").as_bytes());
     let issue = String::from("\x1b[1;36mFreeTNU\x1b[0m \\r — \\s \\m (\\l)\n\n");
     let _ = fs::write(&format!("{}/issue", etc), issue.as_bytes());
     let motd: String = fs::read_to_string("/etc/motd").unwrap_or_default().lines()
@@ -256,10 +256,10 @@ fn install(t: Option<&Tui>, p: &Plan) -> Result<(), String> {
         }
     }
 
-    stage(t, &mut log, 40, "Writing the FreeTNU root image (system + your configuration)");
+    stage(t, &mut log, 40, "Creating the ext3 root filesystem and copying the system (+ your configuration)");
     let rootdev = format!("PARTUUID={}", root_uuid);
     let r = sys::persist_install(&rootdev, Some(&ov));
-    if r < 0 { return Err(format!("writing the root image failed: {}", sys::strerror(r))); }
+    if r < 0 { return Err(format!("creating the root filesystem failed: {}", sys::strerror(r))); }
     stage(t, &mut log, 95, "Flushing disk caches");
     let fd = sys::open(&p.disk, 2, 0);
     if fd >= 0 { sys::ioctl(fd as i32, 0x1261, 0); sys::close(fd as i32); }

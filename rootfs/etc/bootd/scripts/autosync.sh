@@ -1,8 +1,8 @@
 #!/bin/tsh
-# Installed systems keep the root filesystem in RAM. Every change is written
-# to the root partition's journal within a few seconds (sync and fsync write
-# it at once); a full image is written when the journal is half full and at
-# shutdown. Does nothing on the live system.
+# Installed systems keep / on an ext3 filesystem. Changes are made in memory
+# and committed to disk as one journaled transaction every few seconds
+# (sync and fsync commit at once, and so does shutdown). Does nothing on the
+# live system.
 while true; do
     sleep 3
     sync

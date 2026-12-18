@@ -248,8 +248,32 @@ extern "C" fn kmain() -> ! {
     let mut root_loaded = false;
     if let Some(spec) = cmdline_arg("root") {
         match crate::drivers::block::find(spec) {
+            Some(b) if crate::fs::ext2::probe(b) => match crate::fs::diskroot::mount_root(b) {
+                Ok((inodes, _)) => { klog!("VFS: mounted root (ext3) from /dev/{} ({} inodes in use)", crate::drivers::block::name(b), inodes); root_loaded = true; }
+                Err(e) => klog!("\x1b[31mVFS: cannot mount root from {}: {}; falling back to the boot image\x1b[0m", spec, e),
+            },
             Some(b) => match crate::fs::persist::load(b) {
-                Ok(st) => { klog!("VFS: mounted root from /dev/{} ({} files, {} dirs, {} links)", crate::drivers::block::name(b), st.files, st.dirs, st.links); root_loaded = true; }
+                Ok(st) => {
+                    klog!("VFS: loaded the old-format root image from /dev/{} ({} files, {} dirs, {} links)", crate::drivers::block::name(b), st.files, st.dirs, st.links);
+                    root_loaded = true;
+                    // FreeTNU 0.2 kept the root as an image of a RAM tree: move it to ext3
+                    if cmdline_arg("noconvert").is_none() {
+                        match crate::fs::diskroot::convert_legacy(b) {
+                            Ok(()) => {
+                                *crate::fs::persist::ROOTDEV.lock() = None;
+                                match crate::fs::diskroot::mount_root(b) {
+                                    Ok((inodes, _)) => klog!("VFS: mounted root (ext3) from /dev/{} ({} inodes in use)", crate::drivers::block::name(b), inodes),
+                                    Err(e) => klog!("\x1b[31mVFS: cannot mount the converted root: {}\x1b[0m", e),
+                                }
+                            }
+                            Err(e) => {
+                                klog!("\x1b[31mext3: conversion failed ({}); writing the old image back\x1b[0m", e);
+                                *crate::fs::persist::ROOTDEV.lock() = Some(b);
+                                let _ = crate::fs::persist::restore_image(b);
+                            }
+                        }
+                    }
+                }
                 Err(e) => klog!("\x1b[31mVFS: cannot load root from {}: {}; falling back to the boot image\x1b[0m", spec, e),
             },
             None => klog!("\x1b[31mVFS: root device {} not found; falling back to the boot image\x1b[0m", spec),

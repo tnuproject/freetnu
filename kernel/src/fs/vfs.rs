@@ -45,6 +45,16 @@ pub struct Inner {
     /// incremental root journal in fs::persist.
     pub ver: u64,
     pub dirty_from: usize,
+    /// Installed root (fs::diskroot): the node lives on the ext3 root
+    /// filesystem as inode `disk` (0 = not written yet). `loaded` is false
+    /// while a directory's entries or a file's data are still only on disk
+    /// (`disk_size` is then the file size). `saved_ver` is the `ver` last
+    /// written.
+    pub on_disk: bool,
+    pub loaded: bool,
+    pub disk: u32,
+    pub disk_size: u64,
+    pub saved_ver: u64,
 }
 
 /// `dirty_from` value of a node whose data is saved.
@@ -76,7 +86,8 @@ impl Node {
     pub fn new(kind: Kind, mode: u32, uid: u32, gid: u32) -> Arc<Node> {
         Arc::new(Node {
             ino: NEXT_INO.fetch_add(1, Ordering::Relaxed),
-            inner: Mutex::new(Inner { kind, mode, uid, gid, mtime: crate::time::now(), nlink: 1, ver: NEXT_VER.fetch_add(1, Ordering::Relaxed), dirty_from: 0 }),
+            inner: Mutex::new(Inner { kind, mode, uid, gid, mtime: crate::time::now(), nlink: 1, ver: NEXT_VER.fetch_add(1, Ordering::Relaxed), dirty_from: 0,
+                on_disk: false, loaded: true, disk: 0, disk_size: 0, saved_ver: 0 }),
         })
     }
     pub fn new_dir(mode: u32, uid: u32, gid: u32) -> Arc<Node> { Node::new(Kind::Dir(BTreeMap::new()), mode, uid, gid) }
@@ -93,7 +104,9 @@ impl Node {
         }
     }
     pub fn size(&self) -> u64 {
-        match &self.inner.lock().kind {
+        let g = self.inner.lock();
+        match &g.kind {
+            Kind::File(_) if !g.loaded => g.disk_size,
             Kind::File(d) => d.len() as u64,
             Kind::Dir(m) => m.len() as u64,
             Kind::Symlink(s) => s.len() as u64,
@@ -142,6 +155,7 @@ pub fn mount_node(target: &str, node: Arc<Node>, source: &str, fstype: &str) -> 
     let (parent, name) = split_parent(target);
     if name.is_empty() { return Err(-16); }
     let dir = lookup(&parent, true)?;
+    ensure_dir(&dir);
     let original = {
         let mut g = dir.inner.lock();
         let Kind::Dir(m) = &mut g.kind else { return Err(-20) };
@@ -171,6 +185,48 @@ pub fn root() -> Arc<Node> { ROOT.lock().as_ref().expect("vfs: no root").clone()
 
 pub fn init() {
     *ROOT.lock() = Some(Node::new_dir(0o755, 0, 0));
+}
+
+/// Read a node's directory entries or file data from the root disk if they
+/// are not in memory yet.
+pub fn ensure(n: &Node) {
+    if !n.inner.lock().loaded { crate::fs::diskroot::load(n); }
+}
+
+/// Like `ensure`, for directories only (path walks never read file data).
+pub fn ensure_dir(n: &Node) {
+    let need = { let g = n.inner.lock(); !g.loaded && matches!(g.kind, Kind::Dir(_)) };
+    if need { crate::fs::diskroot::load(n); }
+}
+
+/// Grow file data to `len` bytes without aborting the kernel when memory
+/// runs out (the caller returns ENOSPC, like a full tmpfs).
+pub fn grow(d: &mut Vec<u8>, len: usize) -> bool {
+    if len <= d.len() { return true; }
+    let extra = len - d.len();
+    if d.try_reserve(extra).is_err() && d.try_reserve_exact(extra).is_err() {
+        // drop cached data of clean, unopened files on the root disk and retry
+        if crate::fs::diskroot::reclaim() == 0 || d.try_reserve_exact(extra).is_err() { return false; }
+    }
+    d.resize(len, 0);
+    true
+}
+
+/// A directory's entries changed.
+fn dir_changed(g: &mut Inner) {
+    g.mtime = crate::time::now();
+    g.mark_meta();
+}
+
+/// Resolve `abs` below `base` without following symlinks.
+pub fn lookup_in(base: &Arc<Node>, abs: &str) -> Option<Arc<Node>> {
+    let mut cur = base.clone();
+    for c in abs.split('/').filter(|c| !c.is_empty()) {
+        ensure_dir(&cur);
+        let next = match &cur.inner.lock().kind { Kind::Dir(m) => m.get(c).cloned()?, _ => return None };
+        cur = next;
+    }
+    Some(cur)
 }
 
 // ------------------------------------------------------------ path handling
@@ -213,6 +269,7 @@ fn lookup_depth(abs: &str, follow: bool, depth: u32) -> Result<Arc<Node>, i64> {
             match dynamic {
                 Some(n) => n,
                 None => {
+                    ensure_dir(&cur);
                     let g = cur.inner.lock();
                     match &g.kind {
                         Kind::Dir(m) => m.get(*c).cloned().ok_or(-2i64)?,
@@ -244,6 +301,7 @@ pub fn create(abs: &str, kind: Kind, mode: u32, uid: u32, gid: u32) -> Result<Ar
     if name.is_empty() { return Err(-17); }
     if name.len() > 255 { return Err(-36); }
     let dir = lookup(&parent, true)?;
+    ensure_dir(&dir);
     let node = Node::new(kind, mode, uid, gid);
     let mut g = dir.inner.lock();
     match &mut g.kind {
@@ -253,7 +311,11 @@ pub fn create(abs: &str, kind: Kind, mode: u32, uid: u32, gid: u32) -> Result<Ar
         }
         _ => return Err(-20),
     }
-    g.mtime = crate::time::now();
+    if g.on_disk {
+        let mut n = node.inner.lock();
+        if matches!(n.kind, Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_)) { n.on_disk = true; }
+    }
+    dir_changed(&mut g);
     Ok(node)
 }
 
@@ -275,16 +337,19 @@ pub fn link(abs: &str, node: Arc<Node>) -> Result<(), i64> {
     crate::fs::persist::touch();
     let (parent, name) = split_parent(abs);
     let dir = lookup(&parent, true)?;
+    ensure_dir(&dir);
     let mut g = dir.inner.lock();
+    if g.on_disk != node.inner.lock().on_disk { return Err(-18); } // EXDEV
     match &mut g.kind {
         Kind::Dir(m) => {
             if m.contains_key(&name) { return Err(-17); }
-            node.inner.lock().nlink += 1;
+            { let mut n = node.inner.lock(); n.nlink += 1; n.mark_meta(); }
             m.insert(name, node);
-            Ok(())
         }
-        _ => Err(-20),
+        _ => return Err(-20),
     }
+    dir_changed(&mut g);
+    Ok(())
 }
 
 pub fn unlink(abs: &str, want_dir: bool) -> Result<(), i64> {
@@ -292,9 +357,11 @@ pub fn unlink(abs: &str, want_dir: bool) -> Result<(), i64> {
     let (parent, name) = split_parent(abs);
     if name.is_empty() { return Err(-16); } // EBUSY (root)
     let dir = lookup(&parent, true)?;
+    ensure_dir(&dir);
+    let node = match &dir.inner.lock().kind { Kind::Dir(m) => m.get(&name).cloned().ok_or(-2i64)?, _ => return Err(-20) };
+    ensure_dir(&node);
     let mut g = dir.inner.lock();
     let Kind::Dir(m) = &mut g.kind else { return Err(-20) };
-    let node = m.get(&name).cloned().ok_or(-2i64)?;
     {
         let ni = node.inner.lock();
         match &ni.kind {
@@ -306,8 +373,15 @@ pub fn unlink(abs: &str, want_dir: bool) -> Result<(), i64> {
         }
     }
     m.remove(&name);
-    let mut ni = node.inner.lock();
-    ni.nlink = ni.nlink.saturating_sub(1);
+    dir_changed(&mut g);
+    drop(g);
+    let gone = {
+        let mut ni = node.inner.lock();
+        ni.nlink = if want_dir { 0 } else { ni.nlink.saturating_sub(1) };
+        ni.mark_meta();
+        ni.nlink == 0
+    };
+    if gone { crate::fs::diskroot::orphan(&node); }
     Ok(())
 }
 
@@ -319,14 +393,22 @@ pub fn rename(from: &str, to: &str) -> Result<(), i64> {
     let (tp, tname) = split_parent(to);
     let tdir = lookup(&tp, true)?;
     if !tdir.is_dir() { return Err(-20); }
-    // replace an existing non-directory target
+    let fdir = lookup(&fp, true)?;
+    ensure_dir(&fdir);
+    ensure_dir(&tdir);
+    let (from_disk, to_disk) = (node.inner.lock().on_disk, tdir.inner.lock().on_disk);
+    let crossing = from_disk != to_disk && matches!(node.inner.lock().kind, Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_));
+    if crossing && from_disk && !crate::fs::diskroot::can_leave(&node) { return Err(-18); }
     if let Ok(existing) = lookup(to, false) {
+        if Arc::ptr_eq(&existing, &node) { return Ok(()); }
         if existing.is_dir() { return Err(-21); }
         unlink(to, false)?;
     }
-    let fdir = lookup(&fp, true)?;
-    if let Kind::Dir(m) = &mut fdir.inner.lock().kind { m.remove(&fname); }
-    if let Kind::Dir(m) = &mut tdir.inner.lock().kind { m.insert(tname, node); }
+    { let mut g = fdir.inner.lock(); if let Kind::Dir(m) = &mut g.kind { m.remove(&fname); } dir_changed(&mut g); }
+    { let mut g = tdir.inner.lock(); if let Kind::Dir(m) = &mut g.kind { m.insert(tname, node.clone()); } dir_changed(&mut g); }
+    // a moved directory's ".." changes
+    node.inner.lock().mark_meta();
+    if crossing { crate::fs::diskroot::convert(&node, to_disk); }
     Ok(())
 }
 
@@ -349,6 +431,7 @@ pub fn write_file(abs: &str, data: &[u8], mode: u32) -> Result<(), i64> {
         Err(_) => create(abs, Kind::File(Vec::new()), mode, 0, 0)?,
     };
     let mut g = node.inner.lock();
+    g.loaded = true;
     if let Kind::File(d) = &mut g.kind { d.clear(); d.extend_from_slice(data); }
     g.mark(0);
     Ok(())
@@ -356,7 +439,9 @@ pub fn write_file(abs: &str, data: &[u8], mode: u32) -> Result<(), i64> {
 
 pub fn read_file(abs: &str) -> Option<Vec<u8>> {
     let n = lookup(abs, true).ok()?;
+    ensure(&n);
     let g = n.inner.lock();
+    if !g.loaded { return None; }
     if let Kind::File(d) = &g.kind { Some(d.clone()) } else { None }
 }
 

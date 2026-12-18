@@ -1,8 +1,8 @@
 //! System snapshots, rollback and backups.
 //!
-//! On an installed system these map onto TNUFS copy-on-write subvolume
-//! snapshots. On the live RAM filesystem they are emulated by copying the
-//! tracked trees into /.snapshots/<id>/ (same interface, same metadata).
+//! A snapshot is a copy of the tracked trees in /.snapshots/<id>/ (on the
+//! ext3 root of installed systems, in RAM on the live system). Native
+//! copy-on-write snapshots will come with TNUFS.
 use crate::{fs, sys, time};
 use alloc::format;
 use alloc::string::{String, ToString};

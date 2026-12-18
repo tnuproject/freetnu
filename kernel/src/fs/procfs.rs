@@ -102,7 +102,13 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
         ProcFile::Version => { let _ = writeln!(s, "{}", crate::VERSION_STRING); }
         ProcFile::Cmdline => { let _ = writeln!(s, "{}", crate::cmdline()); }
         ProcFile::Mounts | ProcFile::PidMounts(_) => {
-            let _ = writeln!(s, "rootfs / tnuramfs rw 0 0\nproc /proc proc rw,nosuid,nodev,noexec 0 0\ndevfs /dev devtmpfs rw,nosuid 0 0\nsysfs /sys sysfs ro 0 0");
+            let root = crate::fs::diskroot::status();
+            match root.lines().find_map(|l| l.strip_prefix("device=")).filter(|_| crate::fs::diskroot::mounted()) {
+                Some(dev) => { let _ = writeln!(s, "{} / ext3 rw,relatime 0 0", dev); }
+                None => { let _ = writeln!(s, "rootfs / tnuramfs rw 0 0"); }
+            }
+            if crate::fs::diskroot::mounted() { let _ = writeln!(s, "tmpfs /tmp tmpfs rw,nosuid,nodev 0 0\ntmpfs /run tmpfs rw,nosuid,nodev 0 0"); }
+            let _ = writeln!(s, "proc /proc proc rw,nosuid,nodev,noexec 0 0\ndevfs /dev devtmpfs rw,nosuid 0 0\nsysfs /sys sysfs ro 0 0");
             for m in vfs::MOUNTS.lock().iter() { let _ = writeln!(s, "{} {} {} rw 0 0", m.source, m.target, m.fstype); }
         }
         ProcFile::Stat => {

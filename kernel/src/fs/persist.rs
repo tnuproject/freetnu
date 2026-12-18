@@ -1,6 +1,11 @@
-//! Persistent root for installed systems ("TNU root image").
+//! Root persistence entry points and the FreeTNU 0.2 root image format.
 //!
-//! The live VFS is RAM based. On an installed machine the root partition
+//! Installed systems now keep / on an ext3 filesystem (fs::ext2 and
+//! fs::diskroot); `sync`, `status` and `install` here delegate to it, and
+//! `build_image` produces the tar stream the installer copies onto it.
+//!
+//! The rest of this file reads the old format so 0.2 installations can be
+//! loaded and converted at boot. In that format the root partition
 //! holds two image slots (A/B) with a tar snapshot of the whole tree plus a
 //! doubly-written header. At boot the newest valid slot is unpacked into the
 //! VFS; `sync(2)`, the autosync service and shutdown write the tree to the
@@ -156,6 +161,7 @@ fn excluded(path: &str, skip: &[String]) -> bool {
 /// (in the source tree) left out entirely.
 fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, skip: &[String], links: &mut BTreeMap<u64, String>, apply_volatile: bool,
         rec: &mut Option<&mut Saved>) {
+    vfs::ensure_dir(node);
     let children: Vec<(String, Arc<Node>)> = match &node.inner.lock().kind {
         Kind::Dir(m) => m.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         _ => return,
@@ -169,6 +175,7 @@ fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, ski
             continue;
         }
         if !apply_volatile && skip.iter().any(|p| *p == sp) { continue; }
+        if !child.is_dir() { vfs::ensure(&child); }
         let g = child.inner.lock();
         if let Some(r) = rec.as_mut() {
             if matches!(g.kind, Kind::Dir(_) | Kind::File(_) | Kind::Symlink(_)) { r.note(&sp, &child, &g); }
@@ -232,6 +239,12 @@ fn write_slot(dev: usize, h: &mut Header, slot: u32, img: &[u8]) -> Result<(), i
 
 /// Format `dev` as a root partition and write the current system (+overlay).
 pub fn install(dev: usize, overlay: Option<&str>) -> i64 {
+    super::diskroot::install(dev, overlay)
+}
+
+/// The pre-ext3 format: the system as a tar image in A/B slots. Kept to read
+/// partitions installed by FreeTNU 0.2 (they are converted at boot).
+fn install_image(dev: usize, overlay: Option<&str>) -> i64 {
     let _l = SYNC_LOCK.lock();
     let size = block::size(dev);
     if size < 256 << 20 { return -28; }
@@ -243,6 +256,9 @@ pub fn install(dev: usize, overlay: Option<&str>) -> i64 {
     if !write_header(dev, &h) { return -5; }
     0
 }
+
+/// Write the RAM tree back as an old-format image (a failed conversion).
+pub fn restore_image(dev: usize) -> i64 { install_image(dev, None) }
 
 /// Load the root image from `dev` into the VFS.
 pub fn load(dev: usize) -> Result<super::initrd::Stats, &'static str> {
@@ -273,6 +289,10 @@ pub fn load(dev: usize) -> Result<super::initrd::Stats, &'static str> {
 /// complete image; otherwise the changes go to the journal (a full image is
 /// written when the journal is missing or half full).
 pub fn sync(full: bool) -> i64 {
+    if super::diskroot::mounted() {
+        if !full && !super::diskroot::dirty() { super::diskroot::trim(); return 0; }
+        return super::diskroot::sync();
+    }
     let Some(dev) = *ROOTDEV.lock() else { block::flush_all(); return 0 };
     let _l = SYNC_LOCK.lock();
     let g = GEN.load(Ordering::Relaxed);
@@ -316,6 +336,7 @@ fn full_image(dev: usize, g: u64) -> i64 {
 }
 
 pub fn status() -> String {
+    if super::diskroot::mounted() { return super::diskroot::status(); }
     match *ROOTDEV.lock() {
         Some(d) => match read_header(d) {
             Some(h) => {

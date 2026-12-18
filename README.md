@@ -64,7 +64,7 @@ legacy BIOS and UEFI mode. Secure Boot must be disabled.
 Other useful options: `nodisk` (skip the AHCI/NVMe drivers), `xhci_budget=MS`
 (how long USB enumeration may delay the boot, default 2500 ms; slower ports are
 probed in the background after boot), `root=PARTUUID=...|PARTLABEL=...|/dev/sdXN`
-(boot an installed root image).
+(mount an installed ext3 root), `noconvert` (keep a 0.2 root image for this boot).
 
 ## Installing to a disk (NVMe, SATA SSD, HDD)
 
@@ -81,13 +81,18 @@ FAT32, `FreeTNU` root), copies Limine (`BOOTX64.EFI`, `limine-bios.sys`, then
 `limine bios-install` for BIOS machines), the kernel and a recovery image to the
 ESP, and writes the system plus your configuration to the root partition.
 
-How the installed root works today: `/` still lives in RAM, as on the live
-system. The root partition holds two image slots (A/B) and a header written twice.
-At boot the kernel unpacks the newest valid slot. `sync`, the `autosync` service
-(every 2 minutes when something changed) and every shutdown/reboot write the tree
-to the other slot and then flip the header. A power cut therefore loses at most
-the last unsaved changes, never the whole system. `cat /proc/rootimage` shows the
-state. A real on-disk filesystem (TNUFS) is still on the roadmap.
+The installed root is a real on-disk filesystem: the `FreeTNU` partition is
+formatted as **ext3** (4 KiB blocks, JBD2 journal) and mounted as `/` by the
+kernel. Directories and files are read from disk when first used, so the size
+of the system is limited by the disk, not by RAM. Changes are committed as one
+journaled transaction every 3 seconds (`autosync`), on `sync`/`fsync` and at
+shutdown; changed file data goes to new blocks first (copy-on-write), so after a
+power cut every file is either its old or its new version and the filesystem is
+consistent after journal replay. `/tmp`, `/run`, `/dev`, `/proc` and `/sys` stay
+in RAM. Linux and e2fsprogs (`e2fsck`, `debugfs`) can read and check the
+partition. Systems installed with FreeTNU 0.2 (A/B root images) are converted
+to ext3 automatically at their first boot with the new kernel. Details:
+[docs/rootfs.md](docs/rootfs.md). `cat /proc/rootimage` shows the state.
 
 Firmware settings: SATA mode must be **AHCI** (not RAID/RST) and **Intel VMD must
 be off**, otherwise the disks are hidden from the OS (the kernel log says so).
@@ -134,7 +139,7 @@ tools/      build_rootfs.py (initramfs), mkiso.sh, mkota.py (OTA bundle), fetch_
 - TTY line discipline (canonical/raw, echo, ^C → SIGINT to the foreground group)
 - Storage: AHCI (SATA SSD/HDD) and NVMe drivers (polled, bounded timeouts), GPT
   and MBR partitions as `/dev/sdXN` and `/dev/nvmeXnYpN`, `BLK*` ioctls,
-  `/proc/partitions`, A/B persistent root images (`root=`)
+  `/proc/partitions`, journaled ext3 root filesystem on disk (`root=`)
 - Network: BSD-style stack (ifnet, ARP, IPv4, IPv6 + SLAAC, ICMP/ICMPv6, UDP,
   TCP with retransmission and congestion control, routing table, AF_UNIX,
   `SIOC*` ioctls, `/proc/net/*`), an net80211-style WLAN layer (WPA2-PSK/CCMP)
@@ -197,8 +202,11 @@ git-ignored and must never be published.
 
 See [ROADMAP.md](ROADMAP.md). Known limitations:
 
-- The installed root is a RAM tree saved to A/B images (see above), not yet a
-  real on-disk filesystem. Very large installs are limited by RAM.
+- Root filesystem: a file that is open (or was written and not yet committed)
+  is held whole in RAM, so a single file cannot be larger than free memory;
+  clean files are dropped from memory again when the cache is over budget.
+  No extents, htree directories or ACLs/xattrs (ext3 subset, see
+  [docs/rootfs.md](docs/rootfs.md)).
 - WiFi: the 802.11/WPA2 stack, the `wifi` tool and the device database are
   complete and tested end to end on the simulated radio (`wlansim` boot entry).
   Real chips are recognized and reported (which BSD driver supports them and

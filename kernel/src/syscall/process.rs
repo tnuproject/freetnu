@@ -613,6 +613,8 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
             if depth == 0 && g.mode & 0o4000 != 0 { setuid = Some(g.uid); }
             if depth == 0 && g.mode & 0o2000 != 0 { setgid = Some(g.gid); }
         }
+        crate::fs::vfs::ensure(&node);
+        if !node.inner.lock().loaded { return -5; }
         data = match &node.inner.lock().kind { Kind::File(d) => d.clone(), _ => return EACCES };
         if data.starts_with(b"#!") {
             if depth >= 4 { return -40; }

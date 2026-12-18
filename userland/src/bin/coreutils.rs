@@ -369,7 +369,17 @@ fn df(a: &[String]) -> i32 {
     let total = si.total_kb * 1024; let used = si.fs_bytes;
     let f = |v: u64| if o.has('h') { util::human_size(v) } else { format!("{}", v / 1024) };
     println!("{:<14} {:>10} {:>10} {:>10} {:>5} {}", "Filesystem", if o.has('h') { "Size" } else { "1K-blocks" }, "Used", "Avail", "Use%", "Mounted on");
-    println!("{:<14} {:>10} {:>10} {:>10} {:>4}% {}", "tnuramfs", f(total), f(used), f(total.saturating_sub(used)), used * 100 / total.max(1), "/");
+    let root = fs::read_to_string("/proc/rootimage").unwrap_or_default();
+    let field = |k: &str| root.lines().find_map(|l| l.strip_prefix(k)).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    if root.lines().any(|l| l == "fs=ext3") {
+        let bs = field("block_size=");
+        let (t, fr) = (field("blocks=") * bs, field("free_blocks=") * bs);
+        let dev = root.lines().find_map(|l| l.strip_prefix("device=")).unwrap_or("/dev/root");
+        println!("{:<14} {:>10} {:>10} {:>10} {:>4}% {}", dev, f(t), f(t - fr), f(fr), (t - fr) * 100 / t.max(1), "/");
+        println!("{:<14} {:>10} {:>10} {:>10} {:>4}% {}", "tmpfs", f(total), f(0), f(total), 0, "/tmp");
+    } else {
+        println!("{:<14} {:>10} {:>10} {:>10} {:>4}% {}", "tnuramfs", f(total), f(used), f(total.saturating_sub(used)), used * 100 / total.max(1), "/");
+    }
     println!("{:<14} {:>10} {:>10} {:>10} {:>4}% {}", "devfs", f(0), f(0), f(0), 0, "/dev");
     println!("{:<14} {:>10} {:>10} {:>10} {:>4}% {}", "proc", f(0), f(0), f(0), 0, "/proc");
     0
@@ -1054,6 +1064,7 @@ fn lsblk(_: &[String]) -> i32 {
     println!("{:<14} {:>8} {:<5} {:<20} {}", "NAME", "SIZE", "TYPE", "MODEL/LABEL", "MOUNTPOINT");
     let root = fs::read_to_string("/proc/rootimage").unwrap_or_default();
     let rootdev = root.lines().find_map(|l| l.strip_prefix("device=/dev/")).unwrap_or("").to_string();
+    let rootlabel = if root.lines().any(|l| l == "fs=ext3") { "/ (ext3)" } else { "/ (image)" };
     let list = sys::block_devices();
     if list.is_empty() { println!("{:<14} {:>8} {:<5} {:<20} {}", "ram0", util::human_size(sys::sysinfo().total_kb * 1024), "ram", "", "/"); }
     for l in list.lines() {
@@ -1061,7 +1072,7 @@ fn lsblk(_: &[String]) -> i32 {
         if f.len() < 5 { continue; }
         let part = f[3] == "part";
         let name = if part { format!("└─{}", f[0]) } else { String::from(f[0]) };
-        let mp = if f[0] == rootdev { "/ (image)" } else { "" };
+        let mp = if f[0] == rootdev { rootlabel } else { "" };
         println!("{:<14} {:>8} {:<5} {:<20} {}", name, util::human_size(f[1].parse().unwrap_or(0)), if part { "part" } else { "disk" }, f[4], mp);
     }
     0
