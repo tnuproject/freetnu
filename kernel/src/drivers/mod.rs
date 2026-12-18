@@ -8,6 +8,7 @@ pub mod efi;
 pub mod pci;
 pub mod xhci;
 pub mod fbdev;
+pub mod firmware;
 pub mod net;
 pub mod block;
 pub mod input;

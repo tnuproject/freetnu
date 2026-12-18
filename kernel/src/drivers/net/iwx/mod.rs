@@ -218,6 +218,8 @@ pub struct Iwx {
     next_try: u64,
     tries: u32,
     fw: Option<Fw>,
+    /// PNVM file read before bring-up (AX210 family)
+    pnvm_file: Option<Vec<u8>>,
     locks: u32,
     // DMA
     ctxt: Option<Dma>,
@@ -267,9 +269,20 @@ fn fw_paths(name: &str) -> [String; 3] {
     [format!("/lib/firmware/iwx/{}", name), format!("/usr/lib/firmware/iwx/{}", name), format!("/etc/firmware/{}", name)]
 }
 
-fn load_file(name: &str) -> Option<Vec<u8>> {
-    fw_paths(name).iter().find_map(|p| crate::fs::vfs::read_file(p))
+/// Firmware lookup from the timer interrupt: Err(true) while the files are
+/// still being read in process context, Err(false) when none exists.
+fn fw_file(name: &str) -> Result<Vec<u8>, bool> {
+    let mut pending = false;
+    for p in fw_paths(name).iter() {
+        match crate::drivers::firmware::get(p) {
+            crate::drivers::firmware::Fw::Ready(d) => { let v = (*d).clone(); crate::drivers::firmware::release(p); return Ok(v); }
+            crate::drivers::firmware::Fw::Pending => pending = true,
+            crate::drivers::firmware::Fw::Missing => {}
+        }
+    }
+    Err(pending)
 }
+
 
 pub fn attach(d: &PciDevice) -> Option<([u8; 6], Box<dyn NetDriver>)> {
     if crate::cmdline_arg("iwx").map_or(false, |v| v == "off") { crate::klog!("iwx: disabled on the command line"); return None; }
@@ -308,7 +321,7 @@ pub fn attach(d: &PciDevice) -> Option<([u8; 6], Box<dyn NetDriver>)> {
     };
     let mut sc = Iwx {
         pci: *d, mmio, cfg, hw_rev, hw_rf_id, mac: [0; 6], pcie_cap, ltr_enabled: false,
-        st: St::NoFirmware, why: String::new(), next_try: 0, tries: 0, fw: None, locks: 0,
+        st: St::NoFirmware, why: String::new(), next_try: 0, tries: 0, fw: None, pnvm_file: None, locks: 0,
         ctxt: None, scratch: None, prph_info: None, fw_dma: Vec::new(), paging: Vec::new(), iml: None, pnvm_dma: Vec::new(),
         rx: None, txq: Vec::new(), alive: None, sku_id: [0; 3], init_done: 0, resp: None, rate_v2: false,
         nvm: Nvm::default(), chans: Vec::new(), scanning: false, scan_deadline: 0,
@@ -330,7 +343,7 @@ pub fn attach(d: &PciDevice) -> Option<([u8; 6], Box<dyn NetDriver>)> {
     }
     crate::klog!("iwx: Intel {} ({:04x}:{:04x}, hw rev {:#x}, rf {:#x}), firmware {}{}",
         model(d.device), d.vendor, d.device, hw_rev, hw_rf_id, sc.cfg.fw, sc.cfg.pnvm.map(|p| format!(" + {}", p)).unwrap_or_default());
-    if load_file(sc.cfg.fw).is_none() {
+    if fw_paths(sc.cfg.fw).iter().all(|p| crate::fs::vfs::lookup(p, true).is_err()) {
         crate::klog!("iwx: firmware not installed yet: run `tpkg install iwx-firmware` (the adapter starts as soon as it is there)");
     }
     sc.next_try = now_ms() + 3000;
@@ -937,7 +950,22 @@ impl Iwx {
     // ---- bring-up (iwx_init_hw) ----
 
     fn bringup(&mut self) -> Result<(), String> {
-        let raw = load_file(self.cfg.fw).ok_or_else(|| format!("firmware {} not installed (tpkg install iwx-firmware)", self.cfg.fw))?;
+        // read the optional PNVM first: both files are fetched in process
+        // context, and the PNVM is needed only after the firmware is alive
+        if let Some(n) = self.cfg.pnvm {
+            if self.pnvm_file.is_none() {
+                match fw_file(n) {
+                    Ok(d) => self.pnvm_file = Some(d),
+                    Err(true) => return Err(String::from("firmware pending")),
+                    Err(false) => {}
+                }
+            }
+        }
+        let raw = match fw_file(self.cfg.fw) {
+            Ok(d) => d,
+            Err(true) => return Err(String::from("firmware pending")),
+            Err(false) => return Err(format!("firmware {} not installed (tpkg install iwx-firmware)", self.cfg.fw)),
+        };
         let fw = parse_fw(&raw)?;
         drop(raw);
         crate::klog!("iwx: firmware {} version {}", self.cfg.fw, fw.version);
@@ -1001,7 +1029,7 @@ impl Iwx {
         if self.sku_id == [0; 3] { return Ok(()); }
         let data = match self.fw.as_ref().filter(|f| !f.pnvm.is_empty()) {
             Some(f) => Some(f.pnvm.clone()),
-            None => self.cfg.pnvm.and_then(load_file),
+            None => self.pnvm_file.clone(),
         };
         if let Some(d) = data {
             if let Some(segs) = pnvm_sections(&d, self.sku_id, self.hw_rev, self.hw_rf_id) {
@@ -1615,6 +1643,12 @@ impl Iwx {
                 crate::klog!("iwx: ready, {} channels ({} at 5 GHz), MAC {}", self.chans.len(), five, crate::net::addr::fmt_mac(&self.mac));
             }
             Err(e) => {
+                if e == "firmware pending" {
+                    // being read from disk in process context: retry soon
+                    self.tries -= 1;
+                    self.next_try = now_ms() + 200;
+                    return;
+                }
                 let missing = e.contains("not installed");
                 if !missing || self.tries == 1 { crate::klog!("iwx: {}", e); }
                 self.why = e;
