@@ -299,6 +299,7 @@ pub fn exit_locked(procs: &mut BTreeMap<u32, Process>, pid: u32, status: i32) {
     }
     if vfork_parent != 0 { wake_vfork_locked(procs, pid); }
     if !leader { return; }
+    crate::drivers::console::release_display(tgid);
     // reparent orphans to init
     for q in procs.values_mut() { if q.ppid == tgid && q.tgid != tgid { q.ppid = 1; } }
     if pid == 1 {

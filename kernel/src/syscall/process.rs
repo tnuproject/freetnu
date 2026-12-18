@@ -98,6 +98,13 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         506 => sys_persist_install(a, b),
         507 => text_out(a, b, crate::drivers::block::describe_all()),
         508 => text_out(a, b, crate::fs::persist::status()),
+        509 => {
+            if !is_root() { return EPERM; }
+            let s = if a == 0 { String::new() } else { match ustr(a) { Ok(s) => s, Err(e) => return e } };
+            super::TRACING.store(!s.is_empty(), core::sync::atomic::Ordering::Relaxed);
+            *super::TRACE_COMM.lock() = s;
+            0
+        }
         _ => ENOSYS,
     }
 }

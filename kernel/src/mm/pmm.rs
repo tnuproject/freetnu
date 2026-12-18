@@ -37,7 +37,23 @@ pub fn alloc_zeroed() -> Option<u64> {
     Some(f)
 }
 
+/// Frames shared copy-on-write between address spaces: frame -> extra references.
+static SHARED: Mutex<alloc::collections::BTreeMap<u64, u32>> = Mutex::new(alloc::collections::BTreeMap::new());
+
+/// One more address space maps `f` (copy-on-write fork).
+pub fn share(f: u64) { *SHARED.lock().entry(f).or_insert(0) += 1; }
+pub fn is_shared(f: u64) -> bool { SHARED.lock().contains_key(&f) }
+
+/// Drop one reference; the frame returns to the free list with the last one.
 pub fn free(f: u64) {
+    {
+        let mut s = SHARED.lock();
+        if let Some(n) = s.get_mut(&f) {
+            *n -= 1;
+            if *n == 0 { s.remove(&f); }
+            return;
+        }
+    }
     let mut p = PMM.lock();
     unsafe { *(phys_to_virt(f) as *mut u64) = p.head; }
     p.head = f;

@@ -21,7 +21,7 @@ const UTILS: &[(&str, Util)] = &[
     ("mv", mv), ("nl", nl), ("nproc", |_| { println!("1"); 0 }), ("printenv", printenv), ("printf", printf),
     ("ps", ps), ("pwd", |_| { println!("{}", sys::getcwd()); 0 }), ("readlink", readlink), ("realpath", realpath),
     ("reset", |_| { print!("\x1bc"); term::cooked(); 0 }), ("rev", rev), ("rm", rm), ("rmdir", rmdir), ("seq", seq),
-    ("sha256sum", sha256sum), ("sleep", sleep), ("sort", sort), ("stat", stat), ("stty", stty), ("sync", |_| { tnu::sys::sync(); 0 }),
+    ("sha256sum", sha256sum), ("sleep", sleep), ("sort", sort), ("stat", stat), ("stty", stty), ("sync", |_| { tnu::sys::sync(); 0 }), ("ktrace", ktrace),
     ("tail", tail), ("tar", tar), ("tee", tee), ("test", test), ("[", test), ("top", top), ("touch", touch),
     ("tr", tr), ("true", |_| 0), ("tty", |_| { println!("/dev/tty0"); 0 }), ("umount", |_| { eprintln!("umount: no removable filesystems mounted"); 1 }),
     ("uname", uname), ("uniq", uniq), ("uptime", uptime), ("users", whoami), ("watch", watch), ("wc", wc),
@@ -926,6 +926,16 @@ fn cal(_: &[String]) -> i32 {
     0
 }
 
+/// ktrace NAME: log every syscall of processes whose name starts with NAME
+/// to the kernel log (see dmesg). `ktrace off` stops tracing.
+fn ktrace(a: &[String]) -> i32 {
+    let Some(n) = a.get(1) else { eprintln!("usage: ktrace <command-name>|off"); return 2 };
+    let c = if n == "off" { None } else { Some(tnu::sys::cstr(n)) };
+    let r = unsafe { tnu::sys::syscall3(509, c.as_ref().map(|v| v.as_ptr() as u64).unwrap_or(0), 0, 0) };
+    if r < 0 { eprintln!("ktrace: {}", tnu::sys::strerror(r)); return 1; }
+    0
+}
+
 fn sleep(a: &[String]) -> i32 {
     let Some(s) = a.get(1) else { eprintln!("sleep: missing operand"); return 1 };
     let (num, mul) = if let Some(x) = s.strip_suffix('m') { (x, 60_000.0) } else if let Some(x) = s.strip_suffix('h') { (x, 3_600_000.0) } else { (s.trim_end_matches('s'), 1000.0) };
@@ -1034,10 +1044,19 @@ fn dmesg(a: &[String]) -> i32 {
 
 fn lspci(_: &[String]) -> i32 { let s = fs::read_to_string("/proc/pci").unwrap_or_default(); for l in s.lines() { let f: Vec<&str> = l.splitn(4, ' ').collect(); if f.len() == 4 { println!("{} {}: [{}] class {}", f[0], f[3], f[1], f[2]); } } 0 }
 fn lsblk(_: &[String]) -> i32 {
-    println!("{:<10} {:>8} {:<6} {}", "NAME", "SIZE", "TYPE", "MOUNTPOINT");
-    println!("{:<10} {:>8} {:<6} {}", "ram0", util::human_size(sys::sysinfo().total_kb * 1024), "ram", "/");
-    let disks = fs::read_dir("/dev").map(|v| v.into_iter().filter(|e| e.name.starts_with("sd") || e.name.starts_with("nvme")).count()).unwrap_or(0);
-    if disks == 0 { println!("\x1b[90m(no block devices: AHCI/NVMe drivers are on the roadmap — see /usr/share/doc/freetnu/ROADMAP)\x1b[0m"); }
+    println!("{:<14} {:>8} {:<5} {:<20} {}", "NAME", "SIZE", "TYPE", "MODEL/LABEL", "MOUNTPOINT");
+    let root = fs::read_to_string("/proc/rootimage").unwrap_or_default();
+    let rootdev = root.lines().find_map(|l| l.strip_prefix("device=/dev/")).unwrap_or("").to_string();
+    let list = sys::block_devices();
+    if list.is_empty() { println!("{:<14} {:>8} {:<5} {:<20} {}", "ram0", util::human_size(sys::sysinfo().total_kb * 1024), "ram", "", "/"); }
+    for l in list.lines() {
+        let f: Vec<&str> = l.split('\t').collect();
+        if f.len() < 5 { continue; }
+        let part = f[3] == "part";
+        let name = if part { format!("└─{}", f[0]) } else { String::from(f[0]) };
+        let mp = if f[0] == rootdev { "/ (image)" } else { "" };
+        println!("{:<14} {:>8} {:<5} {:<20} {}", name, util::human_size(f[1].parse().unwrap_or(0)), if part { "part" } else { "disk" }, f[4], mp);
+    }
     0
 }
 fn mount(_: &[String]) -> i32 { print!("{}", fs::read_to_string("/proc/mounts").unwrap_or_default()); 0 }

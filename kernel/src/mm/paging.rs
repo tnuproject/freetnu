@@ -110,6 +110,8 @@ pub fn user_ok(pml4: u64, virt: u64, write: bool) -> bool {
 /// Software PTE bit: the frame is not owned by the address space (MMIO,
 /// framebuffer) and must never be freed.
 pub const NOFREE: u64 = 1 << 9;
+/// Software bit: page shared copy-on-write (mapped read-only until written).
+pub const COW: u64 = 1 << 11;
 
 pub const PROT_READ: u32 = 1;
 pub const PROT_WRITE: u32 = 2;
@@ -243,12 +245,14 @@ impl AddressSpace {
         while a < end {
             if let Some(pte) = walk(self.pml4, a, false, false) {
                 if *pte & P != 0 {
-                    let keep = *pte & (ADDR | NOFREE | PCD | PWT | (1 << 7));
+                    let keep = *pte & (ADDR | NOFREE | PCD | PWT | (1 << 7) | COW);
                     *pte = if prot == 0 { keep & !P } else { keep | flags | P };
+                    if *pte & COW != 0 { *pte &= !W; } // write access still goes through the COW fault
                     if prot == 0 { *pte |= 1 << 10; } // PROT_NONE but frame kept
                     unsafe { cpu::invlpg(a); }
                 } else if *pte & (1 << 10) != 0 && prot != 0 {
-                    *pte = (*pte & (ADDR | NOFREE | PCD | PWT | (1 << 7))) | flags | P;
+                    *pte = (*pte & (ADDR | NOFREE | PCD | PWT | (1 << 7) | COW)) | flags | P;
+                    if *pte & COW != 0 { *pte &= !W; }
                     unsafe { cpu::invlpg(a); }
                 }
             }
@@ -286,7 +290,23 @@ impl AddressSpace {
         if let Some(pte) = walk(self.pml4, page, false, false) {
             if *pte & P != 0 {
                 // present but not writable: permissions were widened later
-                if write && *pte & W == 0 && m.prot & PROT_WRITE != 0 { *pte |= W; unsafe { cpu::invlpg(page); } return true; }
+                if write && *pte & W == 0 && m.prot & PROT_WRITE != 0 {
+                    if *pte & COW != 0 {
+                        let old = *pte & ADDR;
+                        if pmm::is_shared(old) {
+                            let Some(f) = pmm::alloc() else { return false };
+                            unsafe { core::ptr::copy_nonoverlapping(phys_to_virt(old), phys_to_virt(f), PAGE_SIZE as usize); }
+                            *pte = f | (*pte & !ADDR & !COW) | W;
+                            pmm::free(old); // drops our reference to the shared frame
+                        } else {
+                            *pte = (*pte & !COW) | W; // last user: take it over
+                        }
+                    } else {
+                        *pte |= W;
+                    }
+                    unsafe { cpu::invlpg(page); }
+                    return true;
+                }
                 return *pte & U != 0 && (!write || *pte & W != 0);
             }
         }
@@ -368,13 +388,17 @@ impl AddressSpace {
                         let virt = ((i as u64) << 39) | ((j as u64) << 30) | ((k as u64) << 21) | ((l as u64) << 12);
                         let pte = walk(new.pml4, virt, true, true)?;
                         if e & NOFREE != 0 { *pte = e; continue; }
-                        let f = pmm::alloc()?;
-                        unsafe { core::ptr::copy_nonoverlapping(phys_to_virt(e & ADDR), phys_to_virt(f), PAGE_SIZE as usize); }
-                        *pte = f | (e & !ADDR);
+                        // copy-on-write: both sides map the frame read-only
+                        let shared = (e & !W) | COW;
+                        l1[l] = shared;
+                        *pte = shared;
+                        pmm::share(e & ADDR);
                     }
                 }
             }
         }
+        // the parent's PTEs lost their write bit: flush its TLB
+        if cpu::read_cr3() & ADDR == self.pml4 { unsafe { cpu::write_cr3(cpu::read_cr3()); } }
         Some(new)
     }
 

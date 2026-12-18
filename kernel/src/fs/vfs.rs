@@ -16,7 +16,7 @@ pub const S_IFIFO: u32 = 0o010000;
 pub const S_IFBLK: u32 = 0o060000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Device { Console, Null, Zero, Random, Kmsg, Fb, Kbd, Full, Tun, Blk(u16), BootFile(u8) }
+pub enum Device { Console, Null, Zero, Random, Kmsg, Fb, Kbd, Full, Tun, Blk(u16), BootFile(u8), Input(u8), Ptmx, PtyM(u16), Pts(u16) }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Cmdline, Mounts, Pci, Loadavg, Stat, Filesystems,

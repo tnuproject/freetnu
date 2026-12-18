@@ -21,7 +21,7 @@ OFFLINE_PKGS = ["hello", "cowsay", "fortune", "fortune-data", "tuxjail", "nano",
 
 COREUTILS = ["arch", "base64", "basename", "cal", "cat", "chmod", "chown", "clear", "cmp", "cp", "cut", "date", "df", "diff",
     "dirname", "dmesg", "du", "echo", "env", "expr", "false", "fetch", "file", "find", "free", "grep", "groups", "head", "hexdump",
-    "hostname", "id", "kill", "killall", "less", "ln", "loadkeys", "logname", "ls", "lsblk", "lspci", "mkdir", "mktemp", "more",
+    "hostname", "id", "kill", "killall", "ktrace", "less", "ln", "loadkeys", "logname", "ls", "lsblk", "lspci", "mkdir", "mktemp", "more",
     "mount", "mv", "nl", "nproc", "printenv", "printf", "ps", "pwd", "readlink", "realpath", "reset", "rev", "rm", "rmdir", "seq",
     "sha256sum", "sleep", "sort", "stat", "stty", "sync", "tail", "tar", "tee", "test", "[", "top", "touch", "tr", "true", "tty",
     "umount", "uname", "uniq", "uptime", "users", "watch", "wc", "which", "who", "whoami", "xargs", "xxd", "yes"]

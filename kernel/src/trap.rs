@@ -51,6 +51,10 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             crate::drivers::keyboard::irq();
             pic::eoi(1);
         }
+        44 => {
+            crate::drivers::keyboard::irq();
+            pic::eoi(12);
+        }
         39 | 47 => {} // spurious
         34..=47 => { pic::eoi((v - 32) as u8); }
         0x80 => { crate::syscall::dispatch(tf); }

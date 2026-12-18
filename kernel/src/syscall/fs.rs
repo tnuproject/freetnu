@@ -105,9 +105,13 @@ pub struct Stat {
 fn rdev_of(d: Device) -> u64 {
     let (maj, min) = match d {
         Device::Null => (1, 3), Device::Zero => (1, 5), Device::Full => (1, 7), Device::Random => (1, 8), Device::Kmsg => (1, 11),
-        Device::Console => (5, 1), Device::Fb => (29, 0), Device::Kbd => (13, 64), Device::Tun => (10, 200),
+        Device::Console => (5, 1), Device::Fb => (29, 0), Device::Kbd => (10, 150), Device::Tun => (10, 200),
         Device::Blk(b) => return crate::drivers::block::rdev(b as usize),
         Device::BootFile(_) => return 0,
+        Device::Input(i) => (13, 64 + i as u64),
+        Device::Ptmx => (5, 2),
+        Device::PtyM(i) => (128 + (i as u64 >> 8), i as u64 & 0xff),
+        Device::Pts(i) => (136 + (i as u64 >> 8), i as u64 & 0xff),
     };
     (maj << 8) | min
 }
@@ -212,6 +216,22 @@ fn sys_openat(dirfd: i64, p: u64, flags: u32, mode: u32) -> i64 {
             let mut g = node.inner.lock();
             if let Kind::File(d) = &mut g.kind { d.clear(); g.mtime = crate::time::now(); }
         }
+    }
+    let dev = if let Kind::Dev(d) = node.inner.lock().kind { Some(d) } else { None };
+    let (node, path) = match dev {
+        // /dev/tty is the caller's controlling terminal: a pty slave if it has one
+        Some(Device::Console) if path == "/dev/tty" => match crate::pty::ctty_of(proc::with_current(|p| p.sid)) {
+            Some(i) => { let p = alloc::format!("/dev/pts/{}", i); match vfs::lookup(&p, true) { Ok(n) => (n, p), Err(_) => (node, path) } }
+            None => (node, path),
+        },
+        Some(Device::Ptmx) if flags & O_PATH == 0 => {
+            let i = match crate::pty::alloc(uid) { Ok(i) => i, Err(e) => return e };
+            (vfs::Node::new(Kind::Dev(Device::PtyM(i)), 0o620, uid, 5), path)
+        }
+        _ => (node, path),
+    };
+    if let Kind::Dev(Device::Pts(i)) = node.inner.lock().kind {
+        if flags & O_PATH == 0 && !crate::pty::slave_open(i, flags & 0o400 != 0) { return -5; } // EIO: locked or no master
     }
     let f = file::open_node(node, path, flags & !(O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC));
     alloc_fd(f, flags & O_CLOEXEC != 0)
@@ -494,6 +514,8 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
     let dev = file::node_of(&f).and_then(|n| if let Kind::Dev(d) = n.inner.lock().kind { Some(d) } else { None });
     match dev {
         Some(Device::Console) => tty_ioctl(req, arg),
+        Some(Device::PtyM(i)) => pty_ioctl(i, true, req, arg),
+        Some(Device::Pts(i)) => pty_ioctl(i, false, req, arg),
         Some(Device::Fb) => match req {
             0x4600 => match crate::drivers::fbdev::vscreeninfo() { Some(v) => match put_bytes(arg, &v) { Ok(()) => 0, Err(e) => e }, None => ENODEV },
             0x4602 => match crate::drivers::fbdev::fscreeninfo() { Some(v) => match put_bytes(arg, &v) { Ok(()) => 0, Err(e) => e }, None => ENODEV },
@@ -501,6 +523,13 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
             _ => ENOTTY,
         },
         Some(Device::Kbd) => match req { 0x4B44 => { let _ = put(arg, 0i32); 0 } 0x4B45 => 0, _ => ENOTTY },
+        Some(Device::Input(i)) => match crate::drivers::input::ioctl(i as usize, req as u64) {
+            Some((out, r)) => {
+                if r >= 0 && !out.is_empty() && (req >> 30) & 2 != 0 { if let Err(e) = put_bytes(arg, &out) { return e; } }
+                r
+            }
+            None => ENOTTY,
+        },
         Some(Device::Blk(b)) => {
             let b = b as usize;
             let ss = crate::drivers::block::info(b).map(|i| i.ss).unwrap_or(512);
@@ -544,6 +573,30 @@ fn tty_ioctl(req: u32, arg: u64) -> i64 {
         0x5601 | 0x5602 | 0x5605 | 0x5606 | 0x5607 => Ok(0),
         0x5603 => put(arg, [1u16, 0, 2]).map(|_| 0), // VT_GETSTATE
         0x5480 => Ok(0),
+        _ => Err(ENOTTY),
+    };
+    r.unwrap_or_else(|e| e)
+}
+
+fn pty_ioctl(i: u16, master: bool, req: u32, arg: u64) -> i64 {
+    use crate::pty;
+    let r = match req {
+        0x5401 => put(arg, pty::termios(i)).map(|_| 0),
+        0x5402 | 0x5403 | 0x5404 => get::<crate::tty::Termios>(arg).map(|t| { pty::set_termios(i, t, req == 0x5404); 0 }),
+        0x540F => put(arg, pty::fg(i) as i32).map(|_| 0),                        // TIOCGPGRP
+        0x5410 => get::<i32>(arg).map(|g| { pty::set_fg(i, g as u32); 0 }),       // TIOCSPGRP
+        0x5413 => { let (r, c) = pty::winsize(i); put(arg, [r, c, 0u16, 0u16]).map(|_| 0) }
+        0x5414 => get::<[u16; 4]>(arg).map(|w| { pty::set_winsize(i, w[0], w[1]); 0 }),
+        0x541B => put(arg, pty::input_pending(i, master) as i32).map(|_| 0),      // FIONREAD
+        0x540B => { pty::flush(i, arg != 1, arg != 0); Ok(0) }                     // TCFLSH
+        0x540E => { let (sid, pg) = proc::with_current(|p| (p.sid, p.pgid)); pty::set_ctty(i, sid, pg); Ok(0) } // TIOCSCTTY
+        0x5422 => { pty::clear_ctty(i); Ok(0) }                                    // TIOCNOTTY
+        0x5429 => { let s = pty::sid(i); if s == 0 { Err(ENOTTY) } else { put(arg, s as i32).map(|_| 0) } } // TIOCGSID
+        0x5409 | 0x540A | 0x5425 | 0x5427 | 0x5428 | 0x5420 | 0x5421 => Ok(0),   // TCSBRK, TCXONC, TCSBRKP, TIOCPKT, FIONBIO...
+        0x8004_5430 if master => put(arg, i as u32).map(|_| 0),                    // TIOCGPTN
+        0x4004_5431 if master => get::<i32>(arg).map(|l| { pty::set_locked(i, l != 0); 0 }), // TIOCSPTLCK
+        0x8004_5439 if master => put(arg, pty::locked(i) as i32).map(|_| 0),      // TIOCGPTLCK
+        0x4B33 => put(arg, 2u8).map(|_| 0),
         _ => Err(ENOTTY),
     };
     r.unwrap_or_else(|e| e)

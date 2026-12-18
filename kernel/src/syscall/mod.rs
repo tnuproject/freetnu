@@ -202,6 +202,7 @@ pub fn timespec_ms(ptr: u64) -> Result<i64, i64> {
 
 pub fn dispatch(tf: &mut TrapFrame) {
     let (n, a, b, c, d, e, f) = (tf.rax, tf.rdi, tf.rsi, tf.rdx, tf.r10, tf.r8, tf.r9);
+    crate::pty::deliver_pending();
     let r: i64 = match n {
         0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 32 | 33 | 40 | 72 | 73 | 74 | 75 | 76 | 77 | 78
         | 79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 132 | 133 | 137 | 138 | 161 | 162
@@ -219,5 +220,26 @@ pub fn dispatch(tf: &mut TrapFrame) {
     });
     if !blocked && n != 15 {
         tf.rax = r as u64;
+    }
+    if TRACING.load(core::sync::atomic::Ordering::Relaxed) && !blocked { trace(n, [a, b, c, d], r); }
+}
+
+/// FreeTNU syscall tracer (`ktrace <command name>`): logs every syscall of
+/// matching processes to the kernel log, with string arguments decoded.
+pub static TRACING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub static TRACE_COMM: spin::Mutex<String> = spin::Mutex::new(String::new());
+
+fn trace(n: u64, a: [u64; 4], r: i64) {
+    let name = proc::with_current(|p| p.name.clone());
+    let spec = TRACE_COMM.lock().clone();
+    // "NAME" or "NAME:n,n,..." to trace only some syscall numbers
+    let (want, nums) = match spec.split_once(':') { Some((w, l)) => (w, Some(l)), None => (spec.as_str(), None) };
+    if want.is_empty() || !name.starts_with(want) { return; }
+    if let Some(l) = nums { if !l.split(',').any(|x| x.parse::<u64>().ok() == Some(n)) { return; } }
+    let path_arg = match n { 2 | 4 | 6 | 21 | 59 | 80 | 83 | 84 | 87 | 89 | 90 | 92 | 137 | 161 => Some(a[0]), 257 | 262 | 263 | 267 | 268 | 269 | 439 => Some(a[1]), _ => None };
+    let s = path_arg.and_then(|p| if p > 0x1000 && p < 0x0000_8000_0000_0000 && crate::mm::paging::user_ok(crate::arch::cpu::read_cr3() & 0x000f_ffff_ffff_f000, p, false) { ustr(p).ok() } else { None });
+    match s {
+        Some(s) => crate::klog!("[trace {}] {}({:#x}, \"{}\", {:#x}) = {}", name, n, a[0], s, a[2], r),
+        None => crate::klog!("[trace {}] {}({:#x}, {:#x}, {:#x}, {:#x}) = {}", name, n, a[0], a[1], a[2], a[3], r),
     }
 }

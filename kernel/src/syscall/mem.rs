@@ -46,7 +46,15 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
                         if flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0 && g.flags & 3 == 0 { return EACCES; }
                         Backing::File { node: node.clone(), offset: off }
                     }
-                    1 => match crate::drivers::fbdev::info() { Some(i) => Backing::Phys { base: i.phys + off }, None => return ENODEV },
+                    1 => match crate::drivers::fbdev::info() {
+                        Some(i) => {
+                            if prot & PROT_WRITE != 0 && flags & MAP_SHARED != 0 {
+                                crate::drivers::console::claim_display(crate::proc::with_current(|p| p.tgid));
+                            }
+                            Backing::Phys { base: i.phys + off }
+                        }
+                        None => return ENODEV,
+                    },
                     2 => Backing::Anon,
                     _ => return -19,
                 }

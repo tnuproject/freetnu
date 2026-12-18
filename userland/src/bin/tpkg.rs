@@ -118,7 +118,7 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
         if let Some(curl) = tnu::process::find_in_path("curl") {
             let tmp = format!("/tmp/.tpkg-dl-{}", sys::getpid());
             let code = match tnu::process::spawn(&curl, &["curl", "-fsSL", "--retry", "3", "--connect-timeout", "15", "-A", "tpkg/0.2 (FreeTNU)", "-o", &tmp, url], &env::vars()) {
-                Ok(pid) => tnu::process::wait(pid), Err(_) => 126,
+                Ok(pid) => tnu::process::wait(pid), Err(e) => return Err(format!("{}: cannot start curl: {}", url, sys::strerror(e))),
             };
             let r = fs::read(&tmp);
             sys::unlink(&tmp);

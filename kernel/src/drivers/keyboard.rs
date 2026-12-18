@@ -56,8 +56,68 @@ fn set_leds() {
 }
 
 pub fn irq() {
-    let sc = unsafe { inb(0x60) };
-    handle_scancode(sc);
+    // the controller multiplexes both ports: bit 5 of the status says "aux"
+    let st = unsafe { inb(0x64) };
+    if st & 1 == 0 { return; }
+    let b = unsafe { inb(0x60) };
+    if st & 0x20 != 0 { mouse_byte(b); } else { handle_scancode(b); }
+}
+
+pub static MOUSE: AtomicBool = AtomicBool::new(false);
+static MPKT: spin::Mutex<([u8; 4], usize)> = spin::Mutex::new(([0; 4], 0));
+static MWHEEL: AtomicBool = AtomicBool::new(false);
+
+fn mouse_byte(b: u8) {
+    let mut g = MPKT.lock();
+    let (ref mut p, ref mut n) = *g;
+    if *n == 0 && b & 0x08 == 0 { return; } // resync: bit 3 is always set in byte 0
+    p[*n] = b; *n += 1;
+    let len = if MWHEEL.load(Ordering::Relaxed) { 4 } else { 3 };
+    if *n < len { return; }
+    *n = 0;
+    if p[0] & 0xC0 != 0 { return; } // overflow
+    let dx = p[1] as i32 - if p[0] & 0x10 != 0 { 256 } else { 0 };
+    let dy = p[2] as i32 - if p[0] & 0x20 != 0 { 256 } else { 0 };
+    let wheel = if len == 4 { -((p[3] as i8 as i32) << 28 >> 28) } else { 0 };
+    let btn = p[0] & 7;
+    drop(g);
+    crate::drivers::input::mouse(dx, -dy, wheel, btn);
+}
+
+fn aux_cmd(c: u8) -> Option<u8> {
+    unsafe {
+        if !wait_write() { return None; }
+        outb(0x64, 0xD4);
+        if !wait_write() { return None; }
+        outb(0x60, c);
+        if wait_read() { Some(inb(0x60)) } else { None }
+    }
+}
+
+/// Enable the PS/2 aux port (mouse / touchpad in PS/2 emulation) with the
+/// IntelliMouse wheel extension when available.
+pub fn init_mouse() -> bool {
+    if !PRESENT.load(Ordering::Relaxed) || crate::cmdline_arg("nomouse").is_some() { return false; }
+    unsafe {
+        wait_write(); outb(0x64, 0xA8); // enable port 2
+        wait_write(); outb(0x64, 0x20);
+        let cfg = if wait_read() { inb(0x60) } else { return false };
+        if cfg & 0x20 != 0 && { wait_write(); outb(0x64, 0x20); wait_read() && inb(0x60) & 0x20 != 0 } { return false; } // no aux clock
+        if aux_cmd(0xF6) != Some(0xFA) { return false; }
+        // IntelliMouse knock: sample rates 200, 100, 80 then read the ID
+        for r in [200u8, 100, 80] { aux_cmd(0xF3); aux_cmd(r); }
+        aux_cmd(0xF2);
+        let id = if wait_read() { inb(0x60) } else { 0 };
+        MWHEEL.store(id == 3, Ordering::Relaxed);
+        aux_cmd(0xF3); aux_cmd(100);
+        if aux_cmd(0xF4) != Some(0xFA) { return false; }
+        wait_write(); outb(0x64, 0x20);
+        let cfg = if wait_read() { inb(0x60) } else { 0x47 };
+        wait_write(); outb(0x64, 0x60);
+        wait_write(); outb(0x60, (cfg | 2) & !0x20); // IRQ12 on, aux clock on
+    }
+    MOUSE.store(true, Ordering::Relaxed);
+    true
 }
 
 fn emit(s: &[u8]) { for &b in s { crate::tty::input_byte(b); } }
@@ -75,6 +135,8 @@ pub fn raw_read(buf: &mut [u8]) -> usize {
 }
 
 pub fn handle_scancode(sc: u8) {
+    crate::drivers::input::scancode(sc);
+    if crate::drivers::input::kbd_grabbed() { return; }
     if RAW_OPEN.load(Ordering::Relaxed) > 0 {
         let mut q = RAW.lock();
         if q.len() < 4096 { q.push_back(sc); }

@@ -89,6 +89,22 @@ pub static FBINFO: Mutex<Option<FbInfo>> = Mutex::new(None);
 
 pub fn graphics() -> bool { GRAPHICS.load(core::sync::atomic::Ordering::Relaxed) }
 
+/// Process (thread group) that mapped /dev/fb0 for writing: it owns the
+/// display until it exits, like a DRM master (X servers that skip VT setup).
+pub static FB_OWNER: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+pub fn claim_display(tgid: u32) {
+    FB_OWNER.store(tgid, core::sync::atomic::Ordering::SeqCst);
+    set_graphics(true);
+}
+
+/// Called when a thread group exits.
+pub fn release_display(tgid: u32) {
+    if tgid != 0 && FB_OWNER.compare_exchange(tgid, 0, core::sync::atomic::Ordering::SeqCst, core::sync::atomic::Ordering::SeqCst).is_ok() {
+        set_graphics(false);
+    }
+}
+
 /// KD_GRAPHICS / KD_TEXT: an application owns the framebuffer.
 pub fn set_graphics(on: bool) {
     let was = GRAPHICS.swap(on, core::sync::atomic::Ordering::SeqCst);

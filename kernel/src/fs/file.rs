@@ -71,7 +71,13 @@ impl Drop for OpenFile {
             FileKind::PipeWrite(p) => { p.lock().writers -= 1; }
             FileKind::Socket(s) => { crate::net::socket::release(s); }
             FileKind::Node(n) => {
-                if matches!(n.inner.lock().kind, Kind::Dev(Device::Kbd)) { crate::drivers::keyboard::raw_close(); }
+                match n.inner.lock().kind {
+                    Kind::Dev(Device::Kbd) => crate::drivers::keyboard::raw_close(),
+                    Kind::Dev(Device::Input(i)) => crate::drivers::input::close(i as usize),
+                    Kind::Dev(Device::PtyM(i)) => crate::pty::master_close(i),
+                    Kind::Dev(Device::Pts(i)) => crate::pty::slave_close(i),
+                    _ => {}
+                }
             }
             _ => {}
         }
@@ -174,6 +180,23 @@ pub fn read(f: &FileRef, buf: &mut [u8]) -> Io {
                         buf[..k].copy_from_slice(&tmp[off..off + k]);
                         (Io::Done(k as i64), k)
                     }
+                    Device::PtyM(i) | Device::Pts(i) => {
+                        let master = matches!(dev, Device::PtyM(_));
+                        drop(g);
+                        let r = if master { crate::pty::master_read(i, buf) } else { crate::pty::slave_read(i, buf) };
+                        match r {
+                            Some(n) => (Io::Done(n), 0),
+                            None => { drop(of); return would_block(flags, crate::proc::Block::Files(alloc::vec![(f.clone(), POLLIN)], 0)); }
+                        }
+                    }
+                    Device::Ptmx => (Io::Done(-5), 0),
+                    Device::Input(i) => {
+                        drop(g);
+                        if buf.len() < 24 { return Io::Done(-22); }
+                        let n = crate::drivers::input::read(i as usize, buf);
+                        if n == 0 { drop(of); return would_block(flags, crate::proc::Block::Files(alloc::vec![(f.clone(), POLLIN)], 0)); }
+                        (Io::Done(n as i64), 0)
+                    }
                     Device::Kbd => {
                         drop(g);
                         let n = crate::drivers::keyboard::raw_read(buf);
@@ -250,6 +273,15 @@ pub fn write(f: &FileRef, data: &[u8]) -> Io {
                     (Io::Done(data.len() as i64), Some((off + data.len()) as u64))
                 }
                 Kind::Dev(Device::Console) => { drop(g); crate::tty::write(data); (Io::Done(data.len() as i64), None) }
+                Kind::Dev(Device::PtyM(i)) => { let i = *i; drop(g); (Io::Done(crate::pty::master_write(i, data)), None) }
+                Kind::Dev(Device::Pts(i)) => {
+                    let i = *i;
+                    drop(g);
+                    match crate::pty::slave_write(i, data) {
+                        Some(n) => (Io::Done(n), None),
+                        None => { drop(of); return would_block(flags, crate::proc::Block::Files(alloc::vec![(f.clone(), POLLOUT)], 0)); }
+                    }
+                }
                 Kind::Dev(Device::Kmsg) => {
                     drop(g);
                     if let Ok(s) = core::str::from_utf8(data) { crate::klog!("{}", s.trim_end()); }
@@ -306,6 +338,15 @@ pub fn poll(f: &FileRef) -> u16 {
             match k {
                 Some(Device::Console) => POLLOUT | if crate::tty::has_input() { POLLIN } else { 0 },
                 Some(Device::Kbd) => if crate::drivers::keyboard::raw_available() { POLLIN } else { 0 },
+                Some(Device::Input(i)) => if crate::drivers::input::available(i as usize) { POLLIN } else { 0 },
+                Some(Device::PtyM(i)) => {
+                    let (r, w) = crate::pty::master_poll(i);
+                    (if r { POLLIN } else { 0 }) | if w { POLLOUT } else { 0 }
+                }
+                Some(Device::Pts(i)) => {
+                    let (r, w, hup) = crate::pty::slave_poll(i);
+                    (if r { POLLIN } else { 0 }) | (if w { POLLOUT } else { 0 }) | if hup { POLLHUP | POLLIN } else { 0 }
+                }
                 _ => POLLIN | POLLOUT,
             }
         }
@@ -316,6 +357,7 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
     let proc_kind = if let Kind::Proc(p) = node.inner.lock().kind { Some(p) } else { None };
     let dev = if let Kind::Dev(d) = node.inner.lock().kind { Some(d) } else { None };
     if dev == Some(Device::Kbd) { crate::drivers::keyboard::raw_open(); }
+    if let Some(Device::Input(i)) = dev { crate::drivers::input::open(i as usize); }
     let kind = match proc_kind {
         Some(p) => FileKind::Snapshot(super::procfs::generate(p)),
         None => FileKind::Node(node),
@@ -325,7 +367,7 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
 
 pub fn is_tty(f: &FileRef) -> bool {
     if let FileKind::Node(n) = &f.lock().kind {
-        return matches!(n.inner.lock().kind, Kind::Dev(Device::Console));
+        return matches!(n.inner.lock().kind, Kind::Dev(Device::Console | Device::PtyM(_) | Device::Pts(_)));
     }
     false
 }

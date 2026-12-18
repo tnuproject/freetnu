@@ -17,6 +17,7 @@ pub mod syscall;
 pub mod time;
 pub mod trap;
 pub mod tty;
+pub mod pty;
 
 use alloc::string::String;
 use arch::{cpu, gdt, idt, pic, pit, syscall_entry};
@@ -186,7 +187,10 @@ extern "C" fn kmain() -> ! {
         klog!("  pci {:02x}:{:02x}.{} [{:04x}:{:04x}] {}", d.bus, d.dev, d.func, d.vendor, d.device, pci::class_name(d.class, d.subclass, d.prog_if));
     }
 
-    if keyboard::init() { klog!("input: AT Translated Set 2 keyboard on i8042"); }
+    if keyboard::init() {
+        klog!("input: AT Translated Set 2 keyboard on i8042 as /dev/input/event0");
+        if keyboard::init_mouse() { klog!("input: PS/2 mouse on i8042 aux port as /dev/input/event1"); }
+    }
     else { klog!("input: no i8042 controller found"); }
     let usb_kbds = crate::drivers::xhci::init();
     klog!("usb: {} HID keyboard(s) attached via native xHCI", usb_kbds);
@@ -197,7 +201,7 @@ extern "C" fn kmain() -> ! {
     for d in ["/dev", "/dev/shm", "/dev/pts", "/tmp", "/proc", "/run", "/sys"] { let _ = vfs::mkdir_p(d, 0o755, 0, 0); }
     for (name, dev) in [("console", Device::Console), ("tty", Device::Console), ("tty0", Device::Console),
         ("null", Device::Null), ("zero", Device::Zero), ("random", Device::Random), ("urandom", Device::Random), ("kmsg", Device::Kmsg),
-        ("fb0", Device::Fb), ("kbd", Device::Kbd), ("full", Device::Full), ("tty1", Device::Console), ("ptmx", Device::Null)] {
+        ("fb0", Device::Fb), ("kbd", Device::Kbd), ("full", Device::Full), ("tty1", Device::Console), ("ptmx", Device::Ptmx)] {
         let _ = vfs::create(&alloc::format!("/dev/{}", name), Kind::Dev(dev), 0o666, 0, 0);
     }
     klog!("devfs: mounted on /dev");
@@ -206,6 +210,9 @@ extern "C" fn kmain() -> ! {
     }
     if fs::vfs::lookup("/dev/net", true).is_err() { let _ = vfs::mkdir_p("/dev/net", 0o755, 0, 0); }
     let _ = vfs::create("/dev/net/tun", Kind::Dev(Device::Tun), 0o666, 0, 0);
+    let _ = vfs::mkdir_p("/dev/input", 0o755, 0, 0);
+    let _ = vfs::create("/dev/input/event0", Kind::Dev(Device::Input(0)), 0o660, 0, 13);
+    let _ = vfs::create("/dev/input/event1", Kind::Dev(Device::Input(1)), 0o660, 0, 13);
     fs::procfs::init();
     klog!("procfs: mounted on /proc");
     // minimal sysfs: what user-space graphics stacks look for (Xorg fbdevhw)
@@ -216,6 +223,15 @@ extern "C" fn kmain() -> ! {
         let _ = vfs::create(&alloc::format!("{}/dev", dev), Kind::File(alloc::vec::Vec::from(&b"29:0\n"[..])), 0o444, 0, 0);
         let _ = vfs::create(&alloc::format!("{}/name", dev), Kind::File(alloc::vec::Vec::from(&b"simplefb\n"[..])), 0o444, 0, 0);
         let _ = vfs::create("/sys/class/graphics/fb0", Kind::Symlink(String::from("../../devices/platform/simple-framebuffer.0/graphics/fb0")), 0o777, 0, 0);
+        // Linux layout: fb0/device -> the platform device, whose subsystem is the platform bus
+        let _ = vfs::create(&alloc::format!("{}/device", dev), Kind::Symlink(String::from("../../../simple-framebuffer.0")), 0o777, 0, 0);
+        let _ = vfs::create(&alloc::format!("{}/subsystem", dev), Kind::Symlink(String::from("../../../../../class/graphics")), 0o777, 0, 0);
+        let _ = vfs::mkdir_p("/sys/bus/platform/devices", 0o755, 0, 0);
+        let _ = vfs::create("/sys/devices/platform/simple-framebuffer.0/subsystem", Kind::Symlink(String::from("../../../bus/platform")), 0o777, 0, 0);
+        let _ = vfs::create("/sys/devices/platform/simple-framebuffer.0/uevent", Kind::File(alloc::vec::Vec::from(&b"DRIVER=simple-framebuffer\nOF_NAME=framebuffer\n"[..])), 0o444, 0, 0);
+        let _ = vfs::create("/sys/bus/platform/devices/simple-framebuffer.0", Kind::Symlink(String::from("../../../devices/platform/simple-framebuffer.0")), 0o777, 0, 0);
+        let _ = vfs::mkdir_p("/sys/dev/char", 0o755, 0, 0);
+        let _ = vfs::create("/sys/dev/char/29:0", Kind::Symlink(String::from("../../devices/platform/simple-framebuffer.0/graphics/fb0")), 0o777, 0, 0);
     }
     net::init();
     // ------------------------------------------------------------- storage
@@ -268,6 +284,7 @@ extern "C" fn kmain() -> ! {
     }
     pic::unmask(0);
     if keyboard::PRESENT.load(core::sync::atomic::Ordering::Relaxed) { pic::unmask(1); }
+    if keyboard::MOUSE.load(core::sync::atomic::Ordering::Relaxed) { pic::unmask(2); pic::unmask(12); }
     loop { cpu::sti(); cpu::hlt(); }
 }
 

@@ -9,3 +9,4 @@ pub mod xhci;
 pub mod fbdev;
 pub mod net;
 pub mod block;
+pub mod input;

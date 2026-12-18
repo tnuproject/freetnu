@@ -50,33 +50,128 @@ impl Termios {
     }
 }
 
-struct Tty {
-    t: Termios,
+/// A termios line discipline: canonical line editing, echo, signal keys.
+/// Used by the system console and by every pseudo-terminal slave.
+pub struct Ldisc {
+    pub t: Termios,
     line: Vec<u8>,
     ready: VecDeque<u8>,
     eof: usize,
-    winsize: Option<(u16, u16)>,
+    pub winsize: Option<(u16, u16)>,
 }
 
-static TTY: Mutex<Tty> = Mutex::new(Tty { t: Termios::default(), line: Vec::new(), ready: VecDeque::new(), eof: 0, winsize: None });
+impl Ldisc {
+    pub const fn new() -> Self { Ldisc { t: Termios::default(), line: Vec::new(), ready: VecDeque::new(), eof: 0, winsize: None } }
+
+    pub fn set_termios(&mut self, n: Termios, flush: bool) {
+        // switching from canonical to raw: hand the partial line over
+        if self.t.lflag & ICANON != 0 && n.lflag & ICANON == 0 {
+            let l = core::mem::take(&mut self.line);
+            self.ready.extend(l);
+        }
+        if flush { self.flush(); }
+        self.t = n;
+    }
+    pub fn flush(&mut self) { self.ready.clear(); self.line.clear(); }
+    pub fn available(&self) -> usize { self.ready.len() }
+    pub fn has_input(&self) -> bool {
+        !self.ready.is_empty() || self.eof > 0 || (self.t.lflag & ICANON == 0 && self.t.cc[VMIN] == 0)
+    }
+
+    /// Feed one input byte. Bytes to echo are appended to `echo` (before
+    /// output processing); returns the signal to raise (0 = none).
+    pub fn input(&mut self, mut b: u8, echo: &mut Vec<u8>) -> u32 {
+        let tc = self.t;
+        if b == b'\r' {
+            if tc.iflag & IGNCR != 0 { return 0; }
+            if tc.iflag & ICRNL != 0 { b = b'\n'; }
+        } else if b == b'\n' && tc.iflag & INLCR != 0 { b = b'\r'; }
+        let echo_on = tc.lflag & ECHO != 0;
+        if tc.lflag & ISIG != 0 && b != 0 && (b == tc.cc[VINTR] || b == tc.cc[VQUIT] || b == tc.cc[VSUSP]) {
+            self.flush();
+            let sig = if b == tc.cc[VINTR] { 2 } else if b == tc.cc[VQUIT] { 3 } else { 20 };
+            if echo_on { echo.extend_from_slice(match sig { 2 => b"^C\n", 3 => b"^\\\n", _ => b"^Z\n" }); }
+            return sig;
+        }
+        if tc.lflag & ICANON == 0 {
+            self.ready.push_back(b);
+            if echo_on { echo.push(b); }
+            return 0;
+        }
+        match b {
+            b'\n' => {
+                let mut l = core::mem::take(&mut self.line);
+                l.push(b'\n');
+                self.ready.extend(l);
+                if echo_on || tc.lflag & ECHONL != 0 { echo.push(b'\n'); }
+            }
+            c if c == tc.cc[VERASE] || c == 0x08 => {
+                if !self.line.is_empty() {
+                    while let Some(c) = self.line.pop() { if c & 0xC0 != 0x80 { break; } }
+                    if echo_on { echo.extend_from_slice(b"\x08 \x08"); }
+                }
+            }
+            c if c == tc.cc[VKILL] => {
+                let n = self.line.iter().filter(|&&c| c & 0xC0 != 0x80).count();
+                self.line.clear();
+                if echo_on { for _ in 0..n { echo.extend_from_slice(b"\x08 \x08"); } }
+            }
+            c if c == tc.cc[VWERASE] => {
+                let mut n = 0;
+                while self.line.last() == Some(&b' ') { self.line.pop(); n += 1; }
+                while let Some(&c) = self.line.last() { if c == b' ' { break; } self.line.pop(); if c & 0xC0 != 0x80 { n += 1; } }
+                if echo_on { for _ in 0..n { echo.extend_from_slice(b"\x08 \x08"); } }
+            }
+            c if c == tc.cc[VEOF] => {
+                if self.line.is_empty() { self.eof += 1; } else { let l = core::mem::take(&mut self.line); self.ready.extend(l); }
+            }
+            0x1B => { self.line.push(b); } // keep escape sequences out of echo
+            _ => {
+                self.line.push(b);
+                if echo_on && b >= 0x20 { echo.push(b); }
+            }
+        }
+        0
+    }
+
+    /// Non-blocking read; None means "would block".
+    pub fn read(&mut self, buf: &mut [u8]) -> Option<usize> {
+        let canon = self.t.lflag & ICANON != 0;
+        if self.ready.is_empty() {
+            if self.eof > 0 { self.eof -= 1; return Some(0); }
+            if !canon && self.t.cc[VMIN] == 0 { return Some(0); }
+            return None;
+        }
+        let mut n = 0;
+        while n < buf.len() {
+            let Some(c) = self.ready.pop_front() else { break };
+            buf[n] = c;
+            n += 1;
+            if canon && c == b'\n' { break; }
+        }
+        Some(n)
+    }
+}
+
+/// Output processing (OPOST/ONLCR) into a byte queue.
+pub fn opost(t: &Termios, data: &[u8], out: &mut VecDeque<u8>) {
+    let crlf = t.oflag & OPOST != 0 && t.oflag & ONLCR != 0;
+    for &c in data {
+        if c == b'\n' && crlf { out.push_back(b'\r'); }
+        out.push_back(c);
+    }
+}
+
+static TTY: Mutex<Ldisc> = Mutex::new(Ldisc::new());
 static FG_PGRP: AtomicU32 = AtomicU32::new(0);
 
 pub fn set_fg(pgrp: u32) { FG_PGRP.store(pgrp, Ordering::Relaxed); }
 pub fn fg() -> u32 { FG_PGRP.load(Ordering::Relaxed) }
 
 pub fn termios() -> Termios { TTY.lock().t }
-pub fn set_termios(n: Termios, flush: bool) {
-    let mut t = TTY.lock();
-    // switching from canonical to raw: hand the partial line over
-    if t.t.lflag & ICANON != 0 && n.lflag & ICANON == 0 {
-        let l = core::mem::take(&mut t.line);
-        t.ready.extend(l);
-    }
-    if flush { t.ready.clear(); t.line.clear(); }
-    t.t = n;
-}
-pub fn flush_input() { let mut t = TTY.lock(); t.ready.clear(); t.line.clear(); }
-pub fn available() -> usize { TTY.lock().ready.len() }
+pub fn set_termios(n: Termios, flush: bool) { TTY.lock().set_termios(n, flush); }
+pub fn flush_input() { TTY.lock().flush(); }
+pub fn available() -> usize { TTY.lock().available() }
 
 pub fn winsize() -> (u16, u16) {
     if let Some(w) = TTY.lock().winsize { return w; }
@@ -96,95 +191,21 @@ pub fn write(b: &[u8]) {
     }
 }
 
-fn echo(b: &[u8]) { write(b); }
-
 /// Called from IRQ context (keyboard / serial poll).
-pub fn input_byte(mut b: u8) {
-    let mut sig = 0u32;
-    {
-        let mut t = TTY.lock();
-        let tc = t.t;
-        if b == b'\r' {
-            if tc.iflag & IGNCR != 0 { return; }
-            if tc.iflag & ICRNL != 0 { b = b'\n'; }
-        } else if b == b'\n' && tc.iflag & INLCR != 0 { b = b'\r'; }
-        let echo_on = tc.lflag & ECHO != 0;
-        if tc.lflag & ISIG != 0 && b != 0 && (b == tc.cc[VINTR] || b == tc.cc[VQUIT] || b == tc.cc[VSUSP]) {
-            t.line.clear();
-            t.ready.clear();
-            sig = if b == tc.cc[VINTR] { 2 } else if b == tc.cc[VQUIT] { 3 } else { 20 };
-            if echo_on {
-                drop(t);
-                echo(match sig { 2 => b"^C\n", 3 => b"^\\\n", _ => b"^Z\n" });
-            }
-        } else if tc.lflag & ICANON == 0 {
-            t.ready.push_back(b);
-            if echo_on { drop(t); echo(&[b]); }
-        } else {
-            match b {
-                b'\n' => {
-                    let mut l = core::mem::take(&mut t.line);
-                    l.push(b'\n');
-                    t.ready.extend(l);
-                    if echo_on || tc.lflag & ECHONL != 0 { drop(t); echo(b"\n"); }
-                }
-                c if c == tc.cc[VERASE] || c == 0x08 => {
-                    if !t.line.is_empty() {
-                        while let Some(c) = t.line.pop() { if c & 0xC0 != 0x80 { break; } }
-                        if echo_on { drop(t); echo(b"\x08 \x08"); }
-                    }
-                }
-                c if c == tc.cc[VKILL] => {
-                    let n = t.line.iter().filter(|&&c| c & 0xC0 != 0x80).count();
-                    t.line.clear();
-                    if echo_on { drop(t); for _ in 0..n { echo(b"\x08 \x08"); } }
-                }
-                c if c == tc.cc[VWERASE] => {
-                    let mut n = 0;
-                    while t.line.last() == Some(&b' ') { t.line.pop(); n += 1; }
-                    while let Some(&c) = t.line.last() { if c == b' ' { break; } t.line.pop(); if c & 0xC0 != 0x80 { n += 1; } }
-                    if echo_on { drop(t); for _ in 0..n { echo(b"\x08 \x08"); } }
-                }
-                c if c == tc.cc[VEOF] => {
-                    if t.line.is_empty() { t.eof += 1; } else { let l = core::mem::take(&mut t.line); t.ready.extend(l); }
-                }
-                0x1B => { t.line.push(b); } // keep escape sequences out of echo
-                _ => {
-                    t.line.push(b);
-                    if echo_on && b >= 0x20 { drop(t); echo(&[b]); }
-                }
-            }
-        }
-    }
+pub fn input_byte(b: u8) {
+    let mut echo = Vec::new();
+    let sig = TTY.lock().input(b, &mut echo);
+    if !echo.is_empty() { write(&echo); }
     if sig != 0 {
         let pg = fg();
         if pg > 1 { crate::proc::signal_group(pg, sig); }
     }
 }
 
-pub fn has_input() -> bool {
-    let t = TTY.lock();
-    !t.ready.is_empty() || t.eof > 0 || (t.t.lflag & ICANON == 0 && t.t.cc[VMIN] == 0)
-}
+pub fn has_input() -> bool { TTY.lock().has_input() }
 
 /// Non-blocking read; None means "would block".
-pub fn read(buf: &mut [u8]) -> Option<usize> {
-    let mut t = TTY.lock();
-    let canon = t.t.lflag & ICANON != 0;
-    if t.ready.is_empty() {
-        if t.eof > 0 { t.eof -= 1; return Some(0); }
-        if !canon && t.t.cc[VMIN] == 0 { return Some(0); }
-        return None;
-    }
-    let mut n = 0;
-    while n < buf.len() {
-        let Some(c) = t.ready.pop_front() else { break };
-        buf[n] = c;
-        n += 1;
-        if canon && c == b'\n' { break; }
-    }
-    Some(n)
-}
+pub fn read(buf: &mut [u8]) -> Option<usize> { TTY.lock().read(buf) }
 
 /// Poll the serial port for input (headless use / automated testing).
 pub fn poll_serial() {

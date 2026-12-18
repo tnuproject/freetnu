@@ -60,7 +60,7 @@ impl Ring {
 }
 
 #[allow(dead_code)]
-struct Keyboard { slot: u8, dci: u8, ring: Ring, buf_phys: u64, prev: [u8; 8], repeat_code: u16, repeat_at: u64, port: u8 }
+struct Keyboard { slot: u8, dci: u8, ring: Ring, buf_phys: u64, prev: [u8; 8], repeat_code: u16, repeat_at: u64, port: u8, mouse: bool }
 
 #[allow(dead_code)]
 struct Hc {
@@ -114,7 +114,7 @@ pub fn init() -> usize {
                     hc.probe_port(p);
                 }
                 if !hc.deferred.is_empty() { crate::klog!("xhci: {} port(s) deferred until after boot", hc.deferred.len()); }
-                total += hc.kbds.len();
+                total += hc.kbds.iter().filter(|k| !k.mouse).count();
                 HCS.lock().push(hc);
             }
             None => crate::klog!("xhci {:02x}:{:02x}.{}: initialization failed", d.bus, d.dev, d.func),
@@ -235,7 +235,12 @@ impl Hc {
                     let code = t[2] >> 24;
                     if code == 1 || code == 13 {
                         let rep: [u8; 8] = unsafe { read_volatile(phys_to_virt(self.kbds[i].buf_phys) as *const [u8; 8]) };
-                        process_report(&mut self.kbds[i], rep);
+                        if self.kbds[i].mouse {
+                            let len = 8 - (t[2] & 0xFF_FFFF).min(8) as usize;
+                            crate::drivers::input::mouse(rep[1] as i8 as i32, rep[2] as i8 as i32, if len >= 4 { rep[3] as i8 as i32 } else { 0 }, rep[0] & 7);
+                        } else {
+                            process_report(&mut self.kbds[i], rep);
+                        }
                     }
                     let k = &mut self.kbds[i];
                     k.ring.push([k.buf_phys as u32, (k.buf_phys >> 32) as u32, 8, (TRB_NORMAL << 10) | (1 << 5)]);
@@ -335,7 +340,8 @@ impl Hc {
             crate::klog!("usb {}-{}: {}-speed device: enumeration failed or not a keyboard", 1, port, speed_name);
             return;
         }
-        crate::klog!("usb {}-{}: new {}-speed USB device: HID boot keyboard (slot {})", 1, port, speed_name, slot);
+        let kind = if self.kbds.last().map_or(false, |k| k.mouse) { "HID boot mouse" } else { "HID boot keyboard" };
+        crate::klog!("usb {}-{}: new {}-speed USB device: {} (slot {})", 1, port, speed_name, kind, slot);
     }
 
     fn setup_device(&mut self, slot: u8, port: u8, speed: u32) -> Option<()> {
@@ -377,12 +383,16 @@ impl Hc {
         let cfg_val = cfg[5];
         let (mut iface, mut ep_addr, mut ep_mps, mut ep_int) = (None, 0u8, 8u32, 10u8);
         let mut cur_kbd = false;
+        let mut is_mouse = false;
         let mut i = 0;
         while i + 2 <= total {
             let len = cfg[i] as usize;
             if len < 2 { break; }
             match cfg[i + 1] {
-                4 => { cur_kbd = cfg[i + 5] == 3 && cfg[i + 6] == 1 && cfg[i + 7] == 1; if cur_kbd && iface.is_none() { iface = Some(cfg[i + 2]); } }
+                4 => {
+                    cur_kbd = iface.is_none() && cfg[i + 5] == 3 && cfg[i + 6] == 1 && (cfg[i + 7] == 1 || cfg[i + 7] == 2);
+                    if cur_kbd { iface = Some(cfg[i + 2]); is_mouse = cfg[i + 7] == 2; }
+                }
                 5 if cur_kbd && ep_addr == 0 && cfg[i + 2] & 0x80 != 0 && cfg[i + 3] & 3 == 3 => {
                     ep_addr = cfg[i + 2]; ep_mps = (u16::from_le_bytes([cfg[i + 4], cfg[i + 5]]) & 0x7FF) as u32; ep_int = cfg[i + 6];
                 }
@@ -415,7 +425,7 @@ impl Hc {
         }
         self.command([input as u32, (input >> 32) as u32, 0, (TRB_CONFIGURE_EP << 10) | ((slot as u32) << 24)])?;
         let kbuf = pmm::alloc_zeroed()?;
-        let mut k = Keyboard { slot, dci: dci as u8, ring, buf_phys: kbuf, prev: [0; 8], repeat_code: 0, repeat_at: 0, port };
+        let mut k = Keyboard { slot, dci: dci as u8, ring, buf_phys: kbuf, prev: [0; 8], repeat_code: 0, repeat_at: 0, port, mouse: is_mouse };
         k.ring.push([kbuf as u32, (kbuf >> 32) as u32, 8, (TRB_NORMAL << 10) | (1 << 5)]);
         w32(self.db + 4 * slot as u64, dci);
         self.kbds.push(k);
