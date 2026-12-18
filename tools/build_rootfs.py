@@ -32,6 +32,10 @@ COREUTILS = ["arch", "base64", "basename", "cal", "cat", "chmod", "chown", "clea
     "sha256sum", "sleep", "sort", "stat", "stty", "sync", "tail", "tar", "tee", "test", "[", "top", "touch", "tr", "true", "tty",
     "umount", "uname", "uniq", "uptime", "users", "watch", "wc", "which", "who", "whoami", "xargs", "xxd", "yes"]
 
+# empty directories of the image (git does not store empty directories)
+EMPTY_DIRS = ["mnt", "run", "tmp", "var/log", "Applications/.bin", "usr/share/freetnu", "usr/share/doc/freetnu",
+              "var/tpkg/cache", "var/tpkg/lists", "var/tpkg/installed", "var/tnu-update/incoming"]
+
 def install(src, dst, mode=0o755):
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.copyfile(os.path.join(BIN, src), dst)
@@ -194,6 +198,7 @@ def shadow_hash(pw):
 def main():
     if os.path.exists(STAGE): shutil.rmtree(STAGE)
     shutil.copytree(os.path.join(ROOT, "rootfs"), STAGE, symlinks=True)
+    for d in EMPTY_DIRS: os.makedirs(os.path.join(STAGE, d), exist_ok=True)
     install("bootd", f"{STAGE}/sbin/bootd")
     install("bootctl", f"{STAGE}/usr/bin/bootctl")
     for n in ["poweroff", "reboot", "halt", "shutdown"]: os.symlink("/usr/bin/bootctl", f"{STAGE}/sbin/{n}")
