@@ -17,6 +17,7 @@ pub enum Fw { Ready(Arc<Vec<u8>>), Missing, Pending }
 enum Slot { Queued, Found(Arc<Vec<u8>>), Missing(u64) }
 
 static FILES: Mutex<BTreeMap<String, Slot>> = Mutex::new(BTreeMap::new());
+static LOGGED: Mutex<alloc::collections::BTreeSet<String>> = Mutex::new(alloc::collections::BTreeSet::new());
 static WORK: AtomicBool = AtomicBool::new(false);
 
 /// A missing file is looked up again after this long (the package may be
@@ -46,6 +47,14 @@ pub fn service() {
     let queued: Vec<String> = FILES.lock().iter().filter(|(_, s)| matches!(s, Slot::Queued)).map(|(p, _)| p.clone()).collect();
     for p in queued {
         let r = crate::fs::vfs::read_file(&p);
+        let first = !LOGGED.lock().contains(&p);
+        if first {
+            match &r {
+                Some(d) => crate::klog!("firmware: loaded {} ({} bytes)", p, d.len()),
+                None => crate::klog!("firmware: {} not found", p),
+            }
+            LOGGED.lock().insert(p.clone());
+        }
         let slot = match r { Some(d) => Slot::Found(Arc::new(d)), None => Slot::Missing(crate::arch::pit::uptime_ms()) };
         FILES.lock().insert(p, slot);
     }

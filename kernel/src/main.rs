@@ -25,10 +25,10 @@ use drivers::{acpi, console, fb::Framebuffer, keyboard, pci, serial};
 use fs::vfs::{self, Device, Kind};
 use spin::Once;
 
-pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
+pub const RELEASE: &str = env!("FREETNU_RELEASE");
 pub const BUILD: &str = concat!("#1 SMP PREEMPT ", env!("FREETNU_BUILD_DATE"));
 pub const VERSION_STRING: &str = concat!(
-    "FreeTNU version ", env!("CARGO_PKG_VERSION"), " (", env!("FREETNU_RUSTC"), ") #1 SMP PREEMPT ", env!("FREETNU_BUILD_DATE")
+    "FreeTNU version ", env!("FREETNU_RELEASE"), " (", env!("FREETNU_RUSTC"), ") #1 SMP PREEMPT ", env!("FREETNU_BUILD_DATE")
 );
 
 static CMDLINE: Once<String> = Once::new();

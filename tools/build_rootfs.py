@@ -3,7 +3,7 @@
 
 * installs userland binaries (+ hard links for multi-call binaries)
 * generates /etc/shadow (live root password: "freetnu", liveuser: none)
-* builds the sample tpkg repository and the sample OTA bundle
+* builds the sample tpkg repository
 * writes build/initrd.tar with correct ownership and permissions
 """
 import gzip, hashlib, io, os, re, shutil, subprocess, sys, tarfile, time
@@ -21,6 +21,19 @@ BASE_PKGS = ["curl", "ca-certificates-bundle", "ncurses-terminfo-base", "iwx-fir
 VERSION = os.environ.get("FREETNU_VERSION", "")
 CODENAME = os.environ.get("FREETNU_CODENAME", "")
 BUILD_ID = os.environ.get("FREETNU_BUILD_ID", "")
+if not VERSION:
+    # local builds: the version of the newest release tag (git describe), so a
+    # locally built ISO reports the real version instead of 0.1.0
+    try:
+        _tag = subprocess.run(["git", "describe", "--tags", "--abbrev=0"], capture_output=True, text=True,
+                              cwd=os.path.dirname(os.path.abspath(__file__))).stdout.strip()
+        if re.fullmatch(r"v?\d+\.\d+\.\d+", _tag): VERSION = _tag.lstrip("v")
+        if not BUILD_ID:
+            _rev = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
+                                  cwd=os.path.dirname(os.path.abspath(__file__))).stdout.strip()
+            if _rev: BUILD_ID = f"dev-{_rev}"
+    except OSError:
+        pass
 # file modes that differ from the staging tree (also used by tools/mkota.py)
 SPECIAL_MODES = {"etc/shadow": 0o600, "root": 0o700, "tmp": 0o1777, "usr/bin/tnu-auth": 0o4755, "usr/sbin/tuxjail": 0o4755, "usr/libexec/mail.local": 0o4755}
 # offline repository on the live medium (works without network)
@@ -150,26 +163,6 @@ def stamp_version():
         m = re.sub(r'FreeTNU [0-9][^ ]* "[^"]*"', f'FreeTNU {ver} "{code}"', open(motd).read(), count=1)
         open(motd, "w").write(m)
 
-def build_update():
-    """Sample OTA bundle for dev builds (shows the update flow offline)."""
-    if VERSION: return
-    incoming = os.path.join(STAGE, "var/tnu-update/incoming")
-    os.makedirs(incoming, exist_ok=True)
-    osr = open(os.path.join(STAGE, "etc/os-release")).read()
-    osr = osr.replace('VERSION="0.1.0 (Genesis)"', 'VERSION="0.1.1 (Genesis)"').replace("VERSION_ID=0.1.0", "VERSION_ID=0.1.1") \
-             .replace('PRETTY_NAME="FreeTNU 0.1.0 Genesis"', 'PRETTY_NAME="FreeTNU 0.1.1 Genesis"')
-    notes = "Example OTA bundle: bumps os-release to 0.1.1 and ships release notes."
-    data = tar_bytes([
-        ("UPDATE/", None, 0o755),
-        ("UPDATE/manifest", f"Version: 0.1.1\nCodename: Genesis\nReleased: {time.strftime('%Y-%m-%d')}\nNotes: {notes}\n".encode(), 0o644),
-        ("UPDATE/post-update", b"#!/bin/tsh\necho '      post-update: refreshed /etc/issue'\n", 0o755),
-        ("system/etc/os-release", osr.encode(), 0o644),
-        ("system/usr/share/doc/freetnu/CHANGELOG-0.1.1", b"FreeTNU 0.1.1\n- demonstration OTA update applied with tnu-update\n", 0o644),
-    ])
-    p = os.path.join(incoming, "freetnu-0.1.1.tnuup")
-    open(p, "wb").write(data)
-    open(p + ".sha256", "w").write(hashlib.sha256(data).hexdigest() + "  freetnu-0.1.1.tnuup\n")
-
 def install_limine():
     """Boot loader files sysinstall copies to the target disk. The `limine`
     host tool (for BIOS installs) is built as a static Linux binary and runs
@@ -256,7 +249,6 @@ def main():
     pub = os.path.join(UNIVERSE, "keys/universev2.pub")
     if os.path.exists(pub): shutil.copyfile(pub, f"{STAGE}/etc/tpkg/keys/universev2.pub")
     stamp_version()
-    build_update()
 
     special = SPECIAL_MODES
     def filt(ti):

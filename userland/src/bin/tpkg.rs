@@ -272,8 +272,11 @@ fn install_archive(data: &[u8], origin: &str) -> Result<Pkg, String> {
             }
             _ => {
                 fs::mkdir_p(&fs::dirname(&dest), 0o755).map_err(|er| format!("{}: {}", dest, sys::strerror(er)))?;
-                // never write through a symlink left by another package (e.g. /bin/bash -> tsh)
-                if sys::lstat(&dest).map(|s| s.is_link()).unwrap_or(false) { sys::unlink(&dest); }
+                // always a new inode, as dpkg and apk do: never write through a
+                // symlink (e.g. /bin/bash -> tsh) or into a hard link shared with
+                // other names (FreeTNU's multi-call coreutils: /usr/bin/groups
+                // from shadow would otherwise replace every coreutils command)
+                sys::unlink(&dest);
                 fs::write_mode(&dest, &e.data, e.mode & 0o7777).map_err(|er| format!("{}: {}", dest, sys::strerror(er)))?;
                 sys::chmod(&dest, e.mode & 0o7777);
                 files.push(dest);

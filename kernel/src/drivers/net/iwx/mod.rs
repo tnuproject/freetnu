@@ -937,6 +937,10 @@ impl Iwx {
         Ok(get32(&r, 0))
     }
 
+    /// Bring-up progress in the kernel log (first attempt only), so a hang on
+    /// real hardware shows the step it stopped at (verbose boot / dmesg).
+    fn step(&self, what: &str) { if self.tries <= 1 { crate::klog!("iwx: {}", what); } }
+
     fn wait_init(&mut self, flag: u32, ms: u64) -> bool {
         let end = now_ms() + ms;
         while now_ms() < end {
@@ -970,7 +974,9 @@ impl Iwx {
         drop(raw);
         crate::klog!("iwx: firmware {} version {}", self.cfg.fw, fw.version);
         self.fw = Some(fw);
+        self.step("allocating rings");
         self.alloc_rings()?;
+        self.step("starting the hardware");
         self.start_hw()?;
         // iwx_start_fw
         self.wr(R::CSR_INT, !0);
@@ -985,7 +991,9 @@ impl Iwx {
         self.wr(R::CSR_INT_MASK, R::CSR_INT_BIT_ALIVE | R::CSR_INT_BIT_FH_RX);
         self.alive = None;
         self.init_done = 0;
+        self.step("loading the firmware into the adapter");
         if self.ax210() { self.ctxt_info_gen3_init()?; } else { self.ctxt_info_init()?; }
+        self.step("waiting for the firmware to start");
         let start = now_ms();
         let mut kicked = false;
         while self.alive.is_none() && now_ms() < start + 1500 {
@@ -1008,6 +1016,7 @@ impl Iwx {
             Some(false) => return Err("firmware reported a bad ALIVE status".into()),
             None => return Err("firmware did not start (no ALIVE)".into()),
         }
+        self.step("firmware started");
         if self.ax210() { self.load_pnvm()?; }
         // iwx_post_alive
         self.wr(R::CSR_INT, !0);
@@ -1020,7 +1029,9 @@ impl Iwx {
         self.cmd(R::SYSTEM_GROUP << 8 | R::INIT_EXTENDED_CFG_CMD, &b, true)?;
         self.cmd(R::REGULATORY_AND_NVM_GROUP << 8 | R::NVM_ACCESS_COMPLETE, &vec![0u8; Z::NVM_ACCESS_COMPLETE_CMD], true)?;
         if !self.wait_init(INIT_COMPLETE, 2000) { return Err("firmware did not complete initialization".into()); }
+        self.step("reading the NVM");
         self.nvm_get()?;
+        self.step("configuring the firmware");
         self.init_hw()?;
         Ok(())
     }
@@ -1645,6 +1656,7 @@ impl Iwx {
             Err(e) => {
                 if e == "firmware pending" {
                     // being read from disk in process context: retry soon
+                    self.why = e;
                     self.tries -= 1;
                     self.next_try = now_ms() + 200;
                     return;
@@ -1717,7 +1729,7 @@ impl NetDriver for Iwx {
     }
     fn describe(&self) -> String {
         format!("Intel {} (iwx), firmware {}{}", model(self.pci.device), self.cfg.fw,
-            match self.st { St::Ready => String::new(), St::NoFirmware => String::from(", waiting for iwx-firmware"), St::Failed => format!(", stopped: {}", self.why) })
+            match self.st { St::Ready => String::new(), St::NoFirmware if self.why == "firmware pending" => String::from(", starting"), St::NoFirmware => String::from(", waiting for iwx-firmware"), St::Failed => format!(", stopped: {}", self.why) })
     }
     fn wlan(&mut self) -> Option<&mut dyn WlanDriver> { Some(self) }
     fn speed_mbps(&self) -> u32 { 54 }

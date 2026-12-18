@@ -128,6 +128,7 @@ fn bars(rssi: i32) -> &'static str {
 fn connected(s: &Status) -> bool { s.state.eq_ignore_ascii_case("run") }
 
 fn status(dev: &str) -> i32 {
+    wait_ready(dev);
     let s = match get(dev) { Ok(s) => s, Err(e) => { eprintln!("wifi: {}: {}", dev, sys::strerror(e)); return 1; } };
     let up = net::ifinfo(dev).map(|i| i.flags & 1 != 0).unwrap_or(false);
     println!("\x1b[1m{}\x1b[0m  radio {}", dev, if up { "on" } else { "\x1b[33moff\x1b[0m" });
@@ -151,17 +152,29 @@ fn status(dev: &str) -> i32 {
     0
 }
 
+fn fw_present() -> bool { fs::read_dir("/lib/firmware/iwx").map_or(false, |d| !d.is_empty()) }
+
+/// The adapter is loading its firmware (right after boot): wait for it
+/// instead of reporting it as missing.
+fn wait_ready(dev: &str) {
+    let mut waited = 0;
+    while waited < 15_000 {
+        let Ok(s) = get(dev) else { return };
+        if !(s.driver.contains(", starting") || (s.driver.contains("waiting for iwx-firmware") && fw_present())) { return; }
+        sys::sleep_ms(500);
+        waited += 500;
+    }
+}
+
 /// Explains why a radio cannot work yet (missing firmware, driver stopped).
 fn driver_hint(s: &Status) -> bool {
-    if s.driver.contains("waiting for iwx-firmware") && fs::read_dir("/lib/firmware/iwx").map_or(false, |d| !d.is_empty()) {
-        // the package is there but the running kernel does not load it
-        // (kernels before cae5bdc read it from interrupt context)
-        println!("  \x1b[33mthe Intel firmware is installed but this kernel cannot load it:\x1b[0m update FreeTNU");
-        println!("    sudo tnu-update apply      (or boot a newer FreeTNU ISO)");
+    if s.driver.contains("waiting for iwx-firmware") && fw_present() {
+        // the firmware is installed: the adapter has not managed to start it
+        println!("  \x1b[33mthe Intel adapter has not started yet\x1b[0m (details: dmesg | grep -i iwx)");
         return true;
     }
     if s.driver.contains("waiting for iwx-firmware") {
-        println!("  \x1b[33mthe Intel firmware is not installed:\x1b[0m connect with ethernet/USB tethering, then run");
+        println!("  \x1b[33mthe Intel firmware is not installed:\x1b[0m connect a network cable, then run");
         println!("    sudo tpkg install iwx-firmware");
         println!("  the adapter starts by itself a few seconds later");
         return true;
@@ -201,6 +214,7 @@ fn scan_error(dev: &str, e: i64) {
 
 fn scan(dev: &str, legacy: bool) -> i32 {
     if !legacy { println!("Scanning on {}...", dev); }
+    wait_ready(dev);
     let s = match do_scan(dev) { Ok(s) => s, Err(e) => { scan_error(dev, e); return 1; } };
     if s.scan.is_empty() {
         if !driver_hint(&s) { println!("No networks found."); }

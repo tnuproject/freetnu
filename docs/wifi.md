@@ -95,7 +95,7 @@ not supported yet.
 
 The firmware comes preinstalled (package `iwx-firmware`, on the ISO and on
 installed systems, kept up to date by OTA). If it was removed, install it again
-over Ethernet or USB tethering:
+over a wired Ethernet connection:
 
 ```bash
 sudo tpkg install iwx-firmware
@@ -135,8 +135,12 @@ ported one at a time; the planned order follows how common the hardware is:
 iwm (older Intel), rtwn/urtwn and run (USB dongles, which also need USB bulk
 transfers in the xHCI driver), athn, bwfm, mwx/mt76, rtw88/rtw89, qwx.
 
-Until your chip is ported, use Ethernet, a USB Ethernet adapter, or a phone in
-USB tethering mode.
+Until your chip is ported, use wired Ethernet (USB network adapters and phone
+tethering need USB bulk transfers, not supported yet).
+
+Right after boot the driver loads the firmware from disk; `wifi status` and
+`wifi scan` wait for it (a few seconds). `dmesg | grep -i firmware` shows the
+files the kernel loaded, `dmesg | grep -i iwx` how the adapter started.
 
 ## Testing without hardware: the `wlansim` radio
 
