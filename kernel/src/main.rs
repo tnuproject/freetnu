@@ -172,9 +172,12 @@ extern "C" fn kmain() -> ! {
     time::init();
     klog!("rtc: system clock set from CMOS, epoch {}", time::boot_time());
 
-    if let Some(r) = limine::RSDP.response() {
+    if crate::drivers::efi::init() { klog!("efi: runtime services available (ResetSystem fallback for reboot/poweroff)"); }
+    if cmdline_arg("acpi") == Some("off") {
+        klog!("ACPI: disabled on the command line (acpi=off)");
+    } else if let Some(r) = limine::RSDP.response() {
         match acpi::init(r.address) {
-            Some((rev, n)) => klog!("ACPI: RSDP revision {}, {} tables, S5 soft-off ready", rev, n),
+            Some((rev, n)) => klog!("ACPI: RSDP revision {}, {} tables: {}", rev, n, acpi::describe()),
             None => klog!("ACPI: invalid RSDP"),
         }
     } else {

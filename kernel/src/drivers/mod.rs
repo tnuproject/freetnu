@@ -4,6 +4,7 @@ pub mod console;
 pub mod keyboard;
 pub mod rtc;
 pub mod acpi;
+pub mod efi;
 pub mod pci;
 pub mod xhci;
 pub mod fbdev;

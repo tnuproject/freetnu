@@ -228,10 +228,6 @@ pub struct CmdlineResponse {
 #[link_section = ".limine_requests"]
 pub static CMDLINE: Request<CmdlineResponse> = Request::new(0x4b161536e598651e, 0xb390ad4a2f1f303a);
 
-#[used]
-#[link_section = ".limine_requests_end"]
-static END_MARKER: Marker<2> = Marker([0xadc0e0531bb10d03, 0x9572709f31764c62]);
-
 /// Read a NUL-terminated C string handed over by the bootloader.
 pub fn cstr(p: *const u8) -> &'static str {
     if p.is_null() {
@@ -245,3 +241,18 @@ pub fn cstr(p: *const u8) -> &'static str {
         core::str::from_utf8(core::slice::from_raw_parts(p, len)).unwrap_or("?")
     }
 }
+
+#[repr(C)]
+pub struct EfiSystemTableResponse {
+    pub revision: u64,
+    /// Physical address of the EFI system table (UEFI boots only).
+    pub address: u64,
+}
+
+#[used]
+#[link_section = ".limine_requests"]
+pub static EFI_SYSTEM_TABLE: Request<EfiSystemTableResponse> = Request::new(0x5ceba5163eaaf6d6, 0x0a6981610cf65fcc);
+
+#[used]
+#[link_section = ".limine_requests_end"]
+static END_MARKER: Marker<2> = Marker([0xadc0e0531bb10d03, 0x9572709f31764c62]);
