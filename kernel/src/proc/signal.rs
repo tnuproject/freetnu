@@ -75,7 +75,16 @@ pub fn send_locked(procs: &mut BTreeMap<u32, Process>, pid: u32, sig: u32) -> bo
     if act.handler == SIG_IGN { return true; }
     if act.handler == SIG_DFL && matches!(default_action(sig), Default::Ignore | Default::Stop) { return true; }
     p.sig.pending |= 1u64 << (sig - 1);
+    let tgid = p.tgid;
+    crate::fs::anonfd::signal_sent(tgid, sig);
     true
+}
+
+/// A signal was consumed through a signalfd: drop it from every thread of
+/// the group.
+pub fn clear_group_pending(tgid: u32, bit: u64) {
+    let mut procs = PROCS.lock();
+    for p in procs.values_mut() { if p.tgid == tgid { p.sig.pending &= !bit; } }
 }
 
 pub fn send(pid: u32, sig: u32) -> bool { let mut procs = PROCS.lock(); send_locked(&mut procs, pid, sig) }

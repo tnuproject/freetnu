@@ -83,7 +83,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         280 => sys_utimensat(a as i64, b, c, d),
         281 | 441 => sys_epoll_wait(tf, a, b, c as i32, d as i32 as i64),
         284 => sys_eventfd(a, 0),
-        285 => 0, // fallocate: memory backed, nothing to reserve
+        285 => sys_fallocate(a, b as u32, c as i64, d as i64),
         290 => sys_eventfd(a, b as u32),
         291 => sys_epoll_create(a as u32),
         292 => sys_dup3(a, b, c as u32, false),
@@ -111,6 +111,7 @@ fn rdev_of(d: Device) -> u64 {
         Device::BootFile(_) => return 0,
         Device::Input(i) => (13, 64 + i as u64),
         Device::Ptmx => (5, 2),
+        Device::Dri => (226, 0),
         Device::PtyM(i) => (128 + (i as u64 >> 8), i as u64 & 0xff),
         Device::Pts(i) => (136 + (i as u64 >> 8), i as u64 & 0xff),
     };
@@ -225,6 +226,7 @@ fn sys_openat(dirfd: i64, p: u64, flags: u32, mode: u32) -> i64 {
         if flags & O_TRUNC != 0 && acc != O_RDONLY {
             let mut g = node.inner.lock();
             if let Kind::File(d) = &mut g.kind { d.clear(); g.loaded = true; g.mtime = crate::time::now(); g.mark(0); }
+            if let Kind::Shm(o) = &g.kind { o.truncate(0); }
         }
         vfs::ensure(&node);
     }
@@ -274,7 +276,7 @@ fn sys_write(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64) -> i64 {
 
 fn seekable(f: &FileRef) -> bool {
     match &f.lock().kind {
-        FileKind::Node(n) => matches!(n.inner.lock().kind, Kind::File(_) | Kind::Dev(Device::Fb) | Kind::Dev(Device::Kmsg) | Kind::Dev(Device::Blk(_)) | Kind::Dev(Device::BootFile(_))),
+        FileKind::Node(n) => matches!(n.inner.lock().kind, Kind::File(_) | Kind::Shm(_) | Kind::Dev(Device::Fb) | Kind::Dev(Device::Kmsg) | Kind::Dev(Device::Blk(_)) | Kind::Dev(Device::BootFile(_))),
         FileKind::Snapshot(_) => true,
         _ => false,
     }
@@ -375,6 +377,7 @@ fn sys_lseek(fd: u64, off: i64, whence: u32) -> i64 {
     let size: Result<i64, i64> = match &g.kind {
         FileKind::Node(n) => match &n.inner.lock().kind {
             Kind::File(d) => Ok(d.len() as i64),
+            Kind::Shm(o) => Ok(o.size() as i64),
             Kind::Dir(_) => Ok(0),
             Kind::Dev(Device::Fb) => Ok(crate::drivers::fbdev::info().map(|i| (i.pitch * i.height) as i64).unwrap_or(0)),
             Kind::Dev(Device::Blk(b)) => Ok(crate::drivers::block::size(*b as usize) as i64),
@@ -406,9 +409,24 @@ fn truncate_node(n: &Node, len: i64) -> i64 {
     let mut g = n.inner.lock();
     match &mut g.kind {
         Kind::File(d) => { let from = d.len().min(len as usize); if !vfs::grow(d, len as usize) { return -28; } d.truncate(len as usize); g.mtime = crate::time::now(); g.mark(from); 0 }
+        Kind::Shm(o) => { o.truncate(len as u64); g.mtime = crate::time::now(); 0 }
         Kind::Dir(_) => EISDIR,
         _ => EINVAL,
     }
+}
+
+/// fallocate: storage is memory, so only the size matters: mode 0 grows
+/// the file to off+len (memfd users such as xkbcommon rely on it).
+fn sys_fallocate(fd: u64, mode: u32, off: i64, len: i64) -> i64 {
+    if off < 0 || len <= 0 { return EINVAL; }
+    let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
+    if f.lock().flags & O_ACCMODE == O_RDONLY { return EBADF; }
+    let Some(n) = file::node_of(&f) else { return -19 };
+    if mode & 1 != 0 { return 0; } // FALLOC_FL_KEEP_SIZE
+    if mode != 0 { return -95; }   // punch hole, collapse...: EOPNOTSUPP
+    let end = off.saturating_add(len);
+    let cur = match &n.inner.lock().kind { Kind::File(d) => d.len() as i64, Kind::Shm(o) => o.size() as i64, Kind::Dir(_) => return EISDIR, _ => return -19 };
+    if end > cur { truncate_node(&n, end) } else { 0 }
 }
 
 fn sys_ftruncate(fd: u64, len: i64) -> i64 {
@@ -534,6 +552,7 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
             0x4601 | 0x4606 | 0x4611 | 0x4604 | 0x4605 => 0,
             _ => ENOTTY,
         },
+        Some(Device::Dri) => crate::drivers::drm::ioctl(&f, req as u64, arg),
         Some(Device::Kbd) => match req { 0x4B44 => { let _ = put(arg, 0i32); 0 } 0x4B45 => 0, _ => ENOTTY },
         Some(Device::Input(i)) => match crate::drivers::input::ioctl(i as usize, req as u64) {
             Some((out, r)) => {
@@ -626,7 +645,7 @@ fn sys_getdents(fd: u64, buf: u64, len: u64, is64: bool) -> i64 {
         let mut v = vec![(node.ino, 4u8, String::from(".")), (node.ino, 4u8, String::from(".."))];
         for (name, n) in m.iter() {
             let t = if Arc::ptr_eq(n, &node) { 4 } else {
-                match n.inner.lock().kind { Kind::Dir(_) => 4, Kind::File(_) | Kind::Proc(_) => 8, Kind::Dev(_) => 2, Kind::Symlink(_) => 10, Kind::Socket(_) => 12 }
+                match n.inner.lock().kind { Kind::Dir(_) => 4, Kind::File(_) | Kind::Proc(_) | Kind::Shm(_) => 8, Kind::Dev(_) => 2, Kind::Symlink(_) => 10, Kind::Socket(_) => 12 }
             };
             v.push((n.ino, t, name.clone()));
         }

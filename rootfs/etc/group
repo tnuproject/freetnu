@@ -1,6 +1,13 @@
 root:x:0:
+disk:x:6:root
 wheel:x:10:liveuser
+tty:x:5:
+input:x:13:liveuser
+audio:x:18:liveuser
+video:x:27:liveuser
+seat:x:120:liveuser
+messagebus:x:101:
+sddm:x:102:sddm
 users:x:100:liveuser
 liveuser:x:1000:
-disk:x:6:root
 nobody:x:65534:

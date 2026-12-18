@@ -60,7 +60,7 @@ def main():
             op, _, arg = line.partition(" ")
             if op == "WAIT":
                 t0 = time.time(); ok = False
-                while time.time() - t0 < 300:
+                while time.time() - t0 < float(os.environ.get("QS_WAIT", "300")):
                     pump()
                     i = buf.find(arg.encode(), seen)
                     if i >= 0: seen = i + len(arg); ok = True; break

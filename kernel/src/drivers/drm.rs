@@ -1,0 +1,717 @@
+//! /dev/dri/card0: a DRM/KMS device on the firmware framebuffer, like
+//! Linux's simpledrm.
+//!
+//! One CRTC, one connector (the boot display, at its fixed mode), one
+//! encoder and one primary plane. Clients allocate dumb buffers (shared
+//! memory they mmap), wrap them in framebuffers and show them with the
+//! legacy calls (SETCRTC, PAGE_FLIP, SETPLANE, DIRTYFB) or with atomic
+//! commits. Showing a framebuffer copies it to the real framebuffer;
+//! page-flip events are paced at 60 Hz. Enough for Wayland compositors
+//! (KWin, weston, wlroots) with software rendering, and for Mesa's
+//! kms_swrast driver.
+use crate::fs::file::{FileRef, Io, POLLIN, POLLOUT};
+use crate::mm::shm::ShmObj;
+use crate::syscall::{put_bytes, uslice};
+use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
+use alloc::vec;
+use alloc::vec::Vec;
+use spin::Mutex;
+
+const CRTC: u32 = 31;
+const CONNECTOR: u32 = 32;
+const ENCODER: u32 = 33;
+const PLANE: u32 = 34;
+
+const OBJ_CRTC: u32 = 0xcccc_cccc;
+const OBJ_CONNECTOR: u32 = 0xc0c0_c0c0;
+const OBJ_ENCODER: u32 = 0xe0e0_e0e0;
+const OBJ_FB: u32 = 0xfbfb_fbfb;
+const OBJ_PLANE: u32 = 0xeeee_eeee;
+const OBJ_BLOB: u32 = 0xbbbb_bbbb;
+
+const XRGB8888: u32 = 0x3432_5258;
+const ARGB8888: u32 = 0x3432_5241;
+const XBGR8888: u32 = 0x3432_4258;
+const ABGR8888: u32 = 0x3432_4241;
+const FORMATS: [u32; 4] = [XRGB8888, ARGB8888, XBGR8888, ABGR8888];
+
+/// Offsets returned by MAP_DUMB: handle << 32 (above any real file size).
+const MAP_SHIFT: u32 = 32;
+
+// property ids
+const P_TYPE: u32 = 1;
+const P_FB_ID: u32 = 2;
+const P_CRTC_ID: u32 = 3;
+const P_SRC_X: u32 = 4;
+const P_SRC_Y: u32 = 5;
+const P_SRC_W: u32 = 6;
+const P_SRC_H: u32 = 7;
+const P_CRTC_X: u32 = 8;
+const P_CRTC_Y: u32 = 9;
+const P_CRTC_W: u32 = 10;
+const P_CRTC_H: u32 = 11;
+const P_ACTIVE: u32 = 12;
+const P_MODE_ID: u32 = 13;
+const P_DPMS: u32 = 14;
+const P_EDID: u32 = 15;
+const P_LINK: u32 = 16;
+const P_NONDESKTOP: u32 = 17;
+const P_IN_FORMATS: u32 = 18;
+
+const F_RANGE: u32 = 1 << 1;
+const F_IMMUTABLE: u32 = 1 << 2;
+const F_ENUM: u32 = 1 << 3;
+const F_BLOB: u32 = 1 << 4;
+const F_OBJECT: u32 = 1 << 6;
+const F_SIGNED: u32 = 2 << 6;
+const F_ATOMIC: u32 = 0x8000_0000;
+
+struct Dumb { obj: Arc<ShmObj>, owner: usize }
+struct Fb { obj: Arc<ShmObj>, width: u32, height: u32, pitch: u32, offset: u32, format: u32, owner: usize }
+
+struct State {
+    dumbs: BTreeMap<u32, Dumb>,
+    next_handle: u32,
+    fbs: BTreeMap<u32, Fb>,
+    next_fb: u32,
+    blobs: BTreeMap<u32, Vec<u8>>,
+    next_blob: u32,
+    crtc_fb: u32,
+    active: bool,
+    mode_blob: u32,
+    dpms: u64,
+    master: usize,
+    owner_tgid: u32,
+    events: Vec<(usize, u64, [u8; 32])>,
+    last_flip_us: u64,
+    seq: u32,
+    atomic_clients: Vec<usize>,
+}
+
+static STATE: Mutex<State> = Mutex::new(State {
+    dumbs: BTreeMap::new(), next_handle: 1, fbs: BTreeMap::new(), next_fb: 100, blobs: BTreeMap::new(), next_blob: 1000,
+    crtc_fb: 0, active: false, mode_blob: 0, dpms: 0, master: 0, owner_tgid: 0, events: Vec::new(), last_flip_us: 0, seq: 0,
+    atomic_clients: Vec::new(),
+});
+
+pub fn present() -> bool { super::fbdev::info().is_some() }
+
+/// Open files are told apart by the address of their OpenFile.
+pub fn key_of(of: &crate::fs::file::OpenFile) -> usize { of as *const _ as usize }
+
+#[inline] fn r32(b: &[u8], o: usize) -> u32 { u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) }
+#[inline] fn r64(b: &[u8], o: usize) -> u64 { u64::from_le_bytes(b[o..o + 8].try_into().unwrap()) }
+#[inline] fn w32(b: &mut [u8], o: usize, v: u32) { b[o..o + 4].copy_from_slice(&v.to_le_bytes()) }
+#[inline] fn w64(b: &mut [u8], o: usize, v: u64) { b[o..o + 8].copy_from_slice(&v.to_le_bytes()) }
+
+fn put_u32s(ptr: u64, v: &[u32]) -> Result<(), i64> {
+    let mut b = Vec::with_capacity(v.len() * 4);
+    for x in v { b.extend_from_slice(&x.to_le_bytes()); }
+    if ptr != 0 && !b.is_empty() { put_bytes(ptr, &b)?; }
+    Ok(())
+}
+fn put_u64s(ptr: u64, v: &[u64]) -> Result<(), i64> {
+    let mut b = Vec::with_capacity(v.len() * 8);
+    for x in v { b.extend_from_slice(&x.to_le_bytes()); }
+    if ptr != 0 && !b.is_empty() { put_bytes(ptr, &b)?; }
+    Ok(())
+}
+
+// ------------------------------------------------------------ the mode
+
+fn screen() -> (u32, u32) { super::fbdev::info().map(|i| (i.width as u32, i.height as u32)).unwrap_or((1024, 768)) }
+
+/// struct drm_mode_modeinfo (68 bytes) for the fixed boot mode at 60 Hz.
+fn modeinfo() -> [u8; 68] {
+    let (w, h) = screen();
+    let (ht, vt) = (w + 160, h + 30);
+    let mut m = [0u8; 68];
+    w32(&mut m, 0, (ht as u64 * vt as u64 * 60 / 1000) as u32);
+    let hs = |o: usize, v: u32, m: &mut [u8; 68]| m[o..o + 2].copy_from_slice(&(v as u16).to_le_bytes());
+    hs(4, w, &mut m); hs(6, w + 48, &mut m); hs(8, w + 80, &mut m); hs(10, ht, &mut m); hs(12, 0, &mut m);
+    hs(14, h, &mut m); hs(16, h + 3, &mut m); hs(18, h + 9, &mut m); hs(20, vt, &mut m); hs(22, 0, &mut m);
+    w32(&mut m, 24, 60);
+    w32(&mut m, 28, 0x5); // +HSYNC +VSYNC... (flags: PHSYNC 1, PVSYNC 4)
+    w32(&mut m, 32, (1 << 3) | (1 << 6)); // PREFERRED | DRIVER
+    let name = alloc::format!("{}x{}", w, h);
+    m[36..36 + name.len().min(31)].copy_from_slice(&name.as_bytes()[..name.len().min(31)]);
+    m
+}
+
+// ------------------------------------------------------------ properties
+
+struct PropDef { id: u32, name: &'static str, flags: u32, values: &'static [u64], enums: &'static [(u64, &'static str)] }
+
+const PROPS: &[PropDef] = &[
+    PropDef { id: P_TYPE, name: "type", flags: F_ENUM | F_IMMUTABLE, values: &[0, 1, 2], enums: &[(0, "Overlay"), (1, "Primary"), (2, "Cursor")] },
+    PropDef { id: P_FB_ID, name: "FB_ID", flags: F_OBJECT | F_ATOMIC, values: &[OBJ_FB as u64], enums: &[] },
+    PropDef { id: P_CRTC_ID, name: "CRTC_ID", flags: F_OBJECT | F_ATOMIC, values: &[OBJ_CRTC as u64], enums: &[] },
+    PropDef { id: P_SRC_X, name: "SRC_X", flags: F_RANGE | F_ATOMIC, values: &[0, u32::MAX as u64], enums: &[] },
+    PropDef { id: P_SRC_Y, name: "SRC_Y", flags: F_RANGE | F_ATOMIC, values: &[0, u32::MAX as u64], enums: &[] },
+    PropDef { id: P_SRC_W, name: "SRC_W", flags: F_RANGE | F_ATOMIC, values: &[0, u32::MAX as u64], enums: &[] },
+    PropDef { id: P_SRC_H, name: "SRC_H", flags: F_RANGE | F_ATOMIC, values: &[0, u32::MAX as u64], enums: &[] },
+    PropDef { id: P_CRTC_X, name: "CRTC_X", flags: F_SIGNED | F_ATOMIC, values: &[i32::MIN as i64 as u64, i32::MAX as u64], enums: &[] },
+    PropDef { id: P_CRTC_Y, name: "CRTC_Y", flags: F_SIGNED | F_ATOMIC, values: &[i32::MIN as i64 as u64, i32::MAX as u64], enums: &[] },
+    PropDef { id: P_CRTC_W, name: "CRTC_W", flags: F_RANGE | F_ATOMIC, values: &[0, i32::MAX as u64], enums: &[] },
+    PropDef { id: P_CRTC_H, name: "CRTC_H", flags: F_RANGE | F_ATOMIC, values: &[0, i32::MAX as u64], enums: &[] },
+    PropDef { id: P_ACTIVE, name: "ACTIVE", flags: F_RANGE | F_ATOMIC, values: &[0, 1], enums: &[] },
+    PropDef { id: P_MODE_ID, name: "MODE_ID", flags: F_BLOB | F_ATOMIC, values: &[], enums: &[] },
+    PropDef { id: P_DPMS, name: "DPMS", flags: F_ENUM, values: &[0, 1, 2, 3], enums: &[(0, "On"), (1, "Standby"), (2, "Suspend"), (3, "Off")] },
+    PropDef { id: P_EDID, name: "EDID", flags: F_BLOB | F_IMMUTABLE, values: &[], enums: &[] },
+    PropDef { id: P_LINK, name: "link-status", flags: F_ENUM, values: &[0, 1], enums: &[(0, "Good"), (1, "Bad")] },
+    PropDef { id: P_NONDESKTOP, name: "non-desktop", flags: F_RANGE | F_IMMUTABLE, values: &[0, 1], enums: &[] },
+    PropDef { id: P_IN_FORMATS, name: "IN_FORMATS", flags: F_BLOB | F_IMMUTABLE, values: &[], enums: &[] },
+];
+
+/// IN_FORMATS blob (struct drm_format_modifier_blob): the formats with the
+/// linear modifier.
+const IN_FORMATS_BLOB: u32 = 999;
+fn in_formats_blob() -> Vec<u8> {
+    let mut b = vec![0u8; 24];
+    w32(&mut b, 0, 1); // version
+    w32(&mut b, 8, FORMATS.len() as u32); // count_formats
+    w32(&mut b, 12, 24); // formats_offset
+    w32(&mut b, 16, 1); // count_modifiers
+    for f in FORMATS { b.extend_from_slice(&f.to_le_bytes()); }
+    while b.len() % 8 != 0 { b.push(0); }
+    let mods_off = b.len() as u32;
+    w32(&mut b, 20, mods_off);
+    // struct drm_format_modifier { u64 formats; u32 offset; u32 pad; u64 modifier; }
+    let mut m = [0u8; 24];
+    w64(&mut m, 0, (1u64 << FORMATS.len()) - 1);
+    b.extend_from_slice(&m);
+    b
+}
+
+fn object_props(s: &State, id: u32) -> Option<Vec<(u32, u64)>> {
+    let (w, h) = screen();
+    match id {
+        CRTC => Some(vec![(P_ACTIVE, s.active as u64), (P_MODE_ID, s.mode_blob as u64)]),
+        CONNECTOR => Some(vec![(P_CRTC_ID, if s.active { CRTC as u64 } else { 0 }), (P_DPMS, s.dpms), (P_EDID, 0), (P_LINK, 0), (P_NONDESKTOP, 0)]),
+        PLANE => Some(vec![
+            (P_TYPE, 1), (P_FB_ID, s.crtc_fb as u64), (P_CRTC_ID, if s.crtc_fb != 0 { CRTC as u64 } else { 0 }),
+            (P_SRC_X, 0), (P_SRC_Y, 0), (P_SRC_W, (w as u64) << 16), (P_SRC_H, (h as u64) << 16),
+            (P_CRTC_X, 0), (P_CRTC_Y, 0), (P_CRTC_W, w as u64), (P_CRTC_H, h as u64), (P_IN_FORMATS, IN_FORMATS_BLOB as u64),
+        ]),
+        ENCODER => Some(Vec::new()),
+        _ => if s.fbs.contains_key(&id) { Some(Vec::new()) } else { None },
+    }
+}
+
+// ------------------------------------------------------------ scanout
+
+/// Copy framebuffer `id` to the screen (rows `y0..y1` only, or all).
+fn scanout(s: &State, id: u32, rows: Option<(u32, u32)>) {
+    let Some(fb) = s.fbs.get(&id) else { return };
+    let Some(i) = super::fbdev::info() else { return };
+    let w = (fb.width as usize).min(i.width);
+    let h = (fb.height as usize).min(i.height);
+    let (y0, y1) = rows.map(|(a, b)| (a as usize, (b as usize).min(h))).unwrap_or((0, h));
+    let direct = i.bpp == 32 && ((i.rshift, i.gshift, i.bshift) == (16, 8, 0) && matches!(fb.format, XRGB8888 | ARGB8888));
+    let mut row = vec![0u8; w * 4];
+    let base = crate::mm::phys_to_virt(i.phys);
+    for y in y0..y1 {
+        fb.obj.read(fb.offset as u64 + y as u64 * fb.pitch as u64, &mut row);
+        let dst = unsafe { base.add(y * i.pitch) };
+        if direct {
+            unsafe { core::ptr::copy_nonoverlapping(row.as_ptr(), dst, w * 4); }
+        } else {
+            let bgr = matches!(fb.format, XBGR8888 | ABGR8888);
+            let bpp = i.bpp / 8;
+            for x in 0..w {
+                let p = &row[x * 4..x * 4 + 4];
+                let (r, g, b) = if bgr { (p[0], p[1], p[2]) } else { (p[2], p[1], p[0]) };
+                let v = (r as u32) << i.rshift | (g as u32) << i.gshift | (b as u32) << i.bshift;
+                unsafe { core::ptr::copy_nonoverlapping(v.to_le_bytes().as_ptr(), dst.add(x * bpp), bpp.min(4)); }
+            }
+        }
+    }
+}
+
+fn take_display(s: &mut State) {
+    let tgid = crate::proc::with_current(|p| p.tgid);
+    if s.owner_tgid != tgid {
+        s.owner_tgid = tgid;
+        super::console::claim_display(tgid);
+    }
+}
+
+/// Queue a flip-complete event for `owner`, paced at 60 Hz.
+fn queue_flip(s: &mut State, owner: usize, user_data: u64) {
+    let now = crate::arch::pit::uptime_us();
+    let at = now.max(s.last_flip_us + 16_667);
+    s.last_flip_us = at;
+    s.seq = s.seq.wrapping_add(1);
+    let mut e = [0u8; 32];
+    w32(&mut e, 0, 2); // DRM_EVENT_FLIP_COMPLETE
+    w32(&mut e, 4, 32);
+    w64(&mut e, 8, user_data);
+    w32(&mut e, 16, (at / 1_000_000) as u32);
+    w32(&mut e, 20, (at % 1_000_000) as u32);
+    w32(&mut e, 24, s.seq);
+    w32(&mut e, 28, CRTC);
+    s.events.push((owner, at, e));
+}
+
+fn show(s: &mut State, fb: u32) {
+    s.crtc_fb = fb;
+    if fb != 0 {
+        s.active = true;
+        take_display(s);
+        scanout(s, fb, None);
+    }
+}
+
+// ------------------------------------------------------------ file ops
+
+pub fn read(key: usize, f: &FileRef, buf: &mut [u8], nonblock: bool) -> Io {
+    let now = crate::arch::pit::uptime_us();
+    let mut s = STATE.lock();
+    let mut n = 0;
+    let mut i = 0;
+    while i < s.events.len() {
+        if s.events[i].0 == key && s.events[i].1 <= now && n + 32 <= buf.len() {
+            let e = s.events.remove(i);
+            buf[n..n + 32].copy_from_slice(&e.2);
+            n += 32;
+        } else { i += 1; }
+    }
+    if n > 0 { return Io::Done(n as i64); }
+    if nonblock { return Io::Done(-11); }
+    let next = s.events.iter().filter(|e| e.0 == key).map(|e| e.1).min().map(|t| (t + 999) / 1000).unwrap_or(0);
+    drop(s);
+    Io::Block(crate::proc::Block::Files(alloc::vec![(f.clone(), POLLIN)], next))
+}
+
+pub fn poll(key: usize) -> u16 {
+    let now = crate::arch::pit::uptime_us();
+    let s = STATE.lock();
+    POLLOUT | if s.events.iter().any(|e| e.0 == key && e.1 <= now) { POLLIN } else { 0 }
+}
+
+/// The open file `key` was closed: drop what it owned.
+pub fn close(key: usize) {
+    let mut s = STATE.lock();
+    s.events.retain(|e| e.0 != key);
+    s.atomic_clients.retain(|k| *k != key);
+    let gone: Vec<u32> = s.fbs.iter().filter(|(_, fb)| fb.owner == key).map(|(id, _)| *id).collect();
+    for id in gone { s.fbs.remove(&id); if s.crtc_fb == id { s.crtc_fb = 0; } }
+    s.dumbs.retain(|_, d| d.owner != key);
+    if s.master == key {
+        s.master = 0;
+        s.crtc_fb = 0;
+        s.active = false;
+        let t = core::mem::replace(&mut s.owner_tgid, 0);
+        drop(s);
+        super::console::release_display(t);
+    }
+}
+
+/// mmap of a MAP_DUMB offset: the dumb buffer's shared memory.
+pub fn mmap_obj(off: u64) -> Option<Arc<ShmObj>> {
+    let h = (off >> MAP_SHIFT) as u32;
+    STATE.lock().dumbs.get(&h).map(|d| d.obj.clone())
+}
+
+// ------------------------------------------------------------ ioctls
+
+pub fn ioctl(f: &FileRef, req: u64, arg: u64) -> i64 {
+    let key = key_of(&f.lock());
+    if (req >> 8) & 0xff != 0x64 { return -25; }
+    let nr = (req & 0xff) as u32;
+    let size = ((req >> 16) & 0x3fff) as usize;
+    let mut b = if size > 0 { match uslice(arg, size) { Ok(s) => s.to_vec(), Err(e) => return e } } else { Vec::new() };
+    let r = handle(key, nr, &mut b);
+    if r >= 0 && size > 0 && req & (2 << 30) != 0 {
+        if let Err(e) = put_bytes(arg, &b) { return e; }
+    }
+    r
+}
+
+fn handle(key: usize, nr: u32, b: &mut [u8]) -> i64 {
+    let need = |n: usize| if b.len() < n { Err(-22i64) } else { Ok(()) };
+    macro_rules! need { ($n:expr) => { if let Err(e) = need($n) { return e; } } }
+    match nr {
+        0x00 => { // VERSION
+            need!(64);
+            w32(b, 0, 1); w32(b, 4, 0); w32(b, 8, 0);
+            let strs: [(&[u8], usize); 3] = [(b"simpledrm", 16), (b"20200625", 32), (b"DRM driver for simple-framebuffer platform devices", 48)];
+            for (s, o) in strs {
+                let cap = r64(b, o) as usize;
+                let ptr = r64(b, o + 8);
+                if ptr != 0 && cap > 0 { let n = s.len().min(cap); if put_bytes(ptr, &s[..n]).is_err() { return -14; } }
+                w64(b, o, s.len() as u64);
+            }
+            0
+        }
+        0x01 => { need!(16); w64(b, 0, 0); 0 } // GET_UNIQUE
+        0x02 => { need!(4); w32(b, 0, 1); 0 } // GET_MAGIC
+        0x11 => 0, // AUTH_MAGIC
+        0x0c => { // GET_CAP
+            need!(16);
+            let v = match r64(b, 0) {
+                0x1 => 1,       // DUMB_BUFFER
+                0x3 => 24,      // DUMB_PREFERRED_DEPTH
+                0x4 => 1,       // DUMB_PREFER_SHADOW (scanout copies anyway)
+                0x5 => 0,       // PRIME: none
+                0x6 => 1,       // TIMESTAMP_MONOTONIC
+                0x8 | 0x9 => 64, // CURSOR_WIDTH/HEIGHT
+                0x10 => 1,      // ADDFB2_MODIFIERS
+                0x12 => 1,      // CRTC_IN_VBLANK_EVENT
+                _ => 0,
+            };
+            w64(b, 8, v);
+            0
+        }
+        0x0d => { // SET_CLIENT_CAP
+            need!(16);
+            match r64(b, 0) {
+                1 | 2 | 4 => 0, // STEREO_3D, UNIVERSAL_PLANES, ASPECT_RATIO
+                3 => { let mut s = STATE.lock(); if !s.atomic_clients.contains(&key) { s.atomic_clients.push(key); } 0 }
+                _ => -22,
+            }
+        }
+        0x1e => { STATE.lock().master = key; 0 } // SET_MASTER
+        0x1f => { let mut s = STATE.lock(); if s.master == key { s.master = 0; } 0 } // DROP_MASTER
+        0x09 => { need!(8); let h = r32(b, 0); if STATE.lock().dumbs.remove(&h).is_some() { 0 } else { -22 } } // GEM_CLOSE
+        0x3a => { // WAIT_VBLANK: answer at once with the current count and time
+            need!(24);
+            let now = crate::arch::pit::uptime_us();
+            let seq = STATE.lock().seq;
+            w32(b, 4, seq);
+            w64(b, 8, now / 1_000_000);
+            w64(b, 16, now % 1_000_000);
+            0
+        }
+        0x2d | 0x2e => -95, // PRIME_HANDLE_TO_FD / FD_TO_HANDLE
+        0xA0 => getresources(b),
+        0xA1 => { // GETCRTC
+            need!(104);
+            let s = STATE.lock();
+            if r32(b, 12) != CRTC { return -2; }
+            w32(b, 16, s.crtc_fb);
+            w32(b, 20, 0); w32(b, 24, 0);
+            w32(b, 28, 0); // gamma_size
+            w32(b, 32, s.active as u32);
+            b[36..104].copy_from_slice(&modeinfo());
+            0
+        }
+        0xA2 => { // SETCRTC
+            need!(104);
+            if r32(b, 12) != CRTC { return -2; }
+            let fb = r32(b, 16);
+            let mut s = STATE.lock();
+            if fb != 0 && !s.fbs.contains_key(&fb) { return -2; }
+            if r32(b, 8) == 0 && fb == 0 { s.crtc_fb = 0; s.active = false; return 0; }
+            show(&mut s, fb);
+            0
+        }
+        0xA3 | 0xBB => -6, // CURSOR, CURSOR2: no hardware cursor (ENXIO)
+        0xA4 => -22, // GETGAMMA: no gamma table (gamma_size 0)
+        0xA5 => 0, // SETGAMMA: accepted and ignored
+        0xA6 => { // GETENCODER
+            need!(20);
+            if r32(b, 0) != ENCODER { return -2; }
+            w32(b, 4, 0); // DRM_MODE_ENCODER_NONE
+            w32(b, 8, CRTC);
+            w32(b, 12, 1);
+            w32(b, 16, 0);
+            0
+        }
+        0xA7 => getconnector(b),
+        0xAA => getproperty(b),
+        0xAB => { need!(16); if r32(b, 12) == CONNECTOR && r32(b, 8) == P_DPMS { STATE.lock().dpms = r64(b, 0); } 0 } // SETPROPERTY
+        0xAC => { // GETPROPBLOB
+            need!(16);
+            let id = r32(b, 0);
+            let data = if id == IN_FORMATS_BLOB { Some(in_formats_blob()) } else { STATE.lock().blobs.get(&id).cloned() };
+            let Some(data) = data else { return -2 };
+            let cap = r32(b, 4) as usize;
+            let ptr = r64(b, 8);
+            if ptr != 0 && cap >= data.len() { if put_bytes(ptr, &data).is_err() { return -14; } }
+            w32(b, 4, data.len() as u32);
+            0
+        }
+        0xAE => { // ADDFB
+            need!(28);
+            let (w, h, pitch, bpp, handle) = (r32(b, 4), r32(b, 8), r32(b, 12), r32(b, 16), r32(b, 24));
+            if bpp != 32 { return -22; }
+            let depth = r32(b, 20);
+            let format = if depth == 32 { ARGB8888 } else { XRGB8888 };
+            match add_fb(key, w, h, format, handle, pitch, 0) { Ok(id) => { w32(b, 0, id); 0 } Err(e) => e }
+        }
+        0xB8 => { // ADDFB2
+            need!(104);
+            let (w, h, format) = (r32(b, 4), r32(b, 8), r32(b, 12));
+            if !FORMATS.contains(&format) { return -22; }
+            match add_fb(key, w, h, format, r32(b, 20), r32(b, 36), r32(b, 52)) { Ok(id) => { w32(b, 0, id); 0 } Err(e) => e }
+        }
+        0xAF | 0xD0 => { // RMFB, CLOSEFB
+            need!(4);
+            let id = r32(b, 0);
+            let mut s = STATE.lock();
+            if s.fbs.remove(&id).is_none() { return -2; }
+            if s.crtc_fb == id && nr == 0xAF { s.crtc_fb = 0; }
+            0
+        }
+        0xAD => { // GETFB
+            need!(28);
+            let s = STATE.lock();
+            let Some(fb) = s.fbs.get(&r32(b, 0)) else { return -2 };
+            w32(b, 4, fb.width); w32(b, 8, fb.height); w32(b, 12, fb.pitch); w32(b, 16, 32); w32(b, 20, 24); w32(b, 24, 0);
+            0
+        }
+        0xB0 => { // PAGE_FLIP
+            need!(24);
+            if r32(b, 0) != CRTC { return -2; }
+            let fb = r32(b, 4);
+            let flags = r32(b, 8);
+            let mut s = STATE.lock();
+            if !s.fbs.contains_key(&fb) { return -2; }
+            if !s.active { return -22; }
+            show(&mut s, fb);
+            if flags & 1 != 0 { queue_flip(&mut s, key, r64(b, 16)); }
+            0
+        }
+        0xB1 => { // DIRTYFB
+            need!(24);
+            let id = r32(b, 0);
+            let n = r32(b, 12) as usize;
+            let clips = r64(b, 16);
+            let s = STATE.lock();
+            if !s.fbs.contains_key(&id) { return -2; }
+            if s.crtc_fb != id { return 0; }
+            if n == 0 || clips == 0 { scanout(&s, id, None); return 0; }
+            let Ok(c) = uslice(clips, n.min(256) * 8) else { return -14 };
+            let (mut y0, mut y1) = (u32::MAX, 0u32);
+            for k in 0..n.min(256) {
+                let y1c = u16::from_le_bytes([c[k * 8 + 2], c[k * 8 + 3]]) as u32;
+                let y2c = u16::from_le_bytes([c[k * 8 + 6], c[k * 8 + 7]]) as u32;
+                y0 = y0.min(y1c); y1 = y1.max(y2c);
+            }
+            if y0 < y1 { scanout(&s, id, Some((y0, y1))); }
+            0
+        }
+        0xB2 => { // CREATE_DUMB
+            need!(32);
+            let (h, w, bpp) = (r32(b, 0), r32(b, 4), r32(b, 8));
+            if w == 0 || h == 0 || w > 16384 || h > 16384 || bpp == 0 || bpp > 32 { return -22; }
+            let pitch = (w * ((bpp + 7) / 8) + 63) & !63;
+            let size = pitch as u64 * h as u64;
+            let mut s = STATE.lock();
+            let handle = s.next_handle;
+            s.next_handle += 1;
+            s.dumbs.insert(handle, Dumb { obj: Arc::new(ShmObj::new(size)), owner: key });
+            w32(b, 16, handle);
+            w32(b, 20, pitch);
+            w64(b, 24, size);
+            0
+        }
+        0xB3 => { // MAP_DUMB
+            need!(16);
+            let h = r32(b, 0);
+            if !STATE.lock().dumbs.contains_key(&h) { return -2; }
+            w64(b, 8, (h as u64) << MAP_SHIFT);
+            0
+        }
+        0xB4 => { need!(4); let h = r32(b, 0); if STATE.lock().dumbs.remove(&h).is_some() { 0 } else { -2 } } // DESTROY_DUMB
+        0xB5 => { // GETPLANERESOURCES
+            need!(12);
+            let ptr = r64(b, 0);
+            if r32(b, 8) >= 1 && ptr != 0 { if put_u32s(ptr, &[PLANE]).is_err() { return -14; } }
+            w32(b, 8, 1);
+            0
+        }
+        0xB6 => { // GETPLANE
+            need!(32);
+            if r32(b, 0) != PLANE { return -2; }
+            let s = STATE.lock();
+            w32(b, 4, if s.crtc_fb != 0 { CRTC } else { 0 });
+            w32(b, 8, s.crtc_fb);
+            w32(b, 12, 1);
+            w32(b, 16, 0);
+            let ptr = r64(b, 24);
+            if r32(b, 20) >= FORMATS.len() as u32 && ptr != 0 { if put_u32s(ptr, &FORMATS).is_err() { return -14; } }
+            w32(b, 20, FORMATS.len() as u32);
+            0
+        }
+        0xB7 => { // SETPLANE
+            need!(48);
+            if r32(b, 0) != PLANE { return -2; }
+            let fb = r32(b, 8);
+            let mut s = STATE.lock();
+            if fb != 0 && !s.fbs.contains_key(&fb) { return -2; }
+            show(&mut s, fb);
+            0
+        }
+        0xB9 => { // OBJ_GETPROPERTIES
+            need!(32);
+            let id = r32(b, 20);
+            let s = STATE.lock();
+            let Some(props) = object_props(&s, id) else { return -2 };
+            drop(s);
+            let (pp, vp, cap) = (r64(b, 0), r64(b, 8), r32(b, 16) as usize);
+            if cap >= props.len() {
+                let ids: Vec<u32> = props.iter().map(|p| p.0).collect();
+                let vals: Vec<u64> = props.iter().map(|p| p.1).collect();
+                if put_u32s(pp, &ids).is_err() || put_u64s(vp, &vals).is_err() { return -14; }
+            }
+            w32(b, 16, props.len() as u32);
+            0
+        }
+        0xBA => { // OBJ_SETPROPERTY
+            need!(24);
+            let (val, prop, obj) = (r64(b, 0), r32(b, 8), r32(b, 12));
+            let mut s = STATE.lock();
+            if obj == CONNECTOR && prop == P_DPMS { s.dpms = val; }
+            0
+        }
+        0xBC => atomic(key, b),
+        0xBD => { // CREATEPROPBLOB
+            need!(16);
+            let (ptr, len) = (r64(b, 0), r32(b, 8) as usize);
+            if len > 1 << 20 { return -22; }
+            let Ok(d) = uslice(ptr, len) else { return -14 };
+            let mut s = STATE.lock();
+            let id = s.next_blob;
+            s.next_blob += 1;
+            s.blobs.insert(id, d.to_vec());
+            w32(b, 12, id);
+            0
+        }
+        0xBE => { need!(4); let id = r32(b, 0); STATE.lock().blobs.remove(&id); 0 } // DESTROYPROPBLOB
+        _ => -22,
+    }
+}
+
+fn add_fb(key: usize, w: u32, h: u32, format: u32, handle: u32, pitch: u32, offset: u32) -> Result<u32, i64> {
+    let mut s = STATE.lock();
+    let Some(d) = s.dumbs.get(&handle) else { return Err(-2) };
+    if w == 0 || h == 0 || pitch < w * 4 { return Err(-22); }
+    if offset as u64 + pitch as u64 * h as u64 > d.obj.size() { return Err(-22); }
+    let obj = d.obj.clone();
+    let id = s.next_fb;
+    s.next_fb += 1;
+    s.fbs.insert(id, Fb { obj, width: w, height: h, pitch, offset, format, owner: key });
+    Ok(id)
+}
+
+fn getresources(b: &mut [u8]) -> i64 {
+    if b.len() < 64 { return -22; }
+    let s = STATE.lock();
+    let fbs: Vec<u32> = s.fbs.keys().copied().collect();
+    drop(s);
+    let lists: [(usize, usize, Vec<u32>); 4] = [(0, 32, fbs), (8, 36, vec![CRTC]), (16, 40, vec![CONNECTOR]), (24, 44, vec![ENCODER])];
+    for (po, co, ids) in lists.iter() {
+        let ptr = r64(b, *po);
+        if r32(b, *co) as usize >= ids.len() && ptr != 0 { if put_u32s(ptr, ids).is_err() { return -14; } }
+        w32(b, *co, ids.len() as u32);
+    }
+    let (w, h) = screen();
+    w32(b, 48, 1); w32(b, 52, w.max(4096)); w32(b, 56, 1); w32(b, 60, h.max(4096));
+    0
+}
+
+fn getconnector(b: &mut [u8]) -> i64 {
+    if b.len() < 80 { return -22; }
+    if r32(b, 48) != CONNECTOR { return -2; }
+    let s = STATE.lock();
+    let props = object_props(&s, CONNECTOR).unwrap();
+    drop(s);
+    let (enc_p, modes_p, props_p, vals_p) = (r64(b, 0), r64(b, 8), r64(b, 16), r64(b, 24));
+    let (c_modes, c_props, c_enc) = (r32(b, 32), r32(b, 36), r32(b, 40));
+    if c_modes >= 1 && modes_p != 0 { if put_bytes(modes_p, &modeinfo()).is_err() { return -14; } }
+    if c_props as usize >= props.len() {
+        let ids: Vec<u32> = props.iter().map(|p| p.0).collect();
+        let vals: Vec<u64> = props.iter().map(|p| p.1).collect();
+        if put_u32s(props_p, &ids).is_err() || put_u64s(vals_p, &vals).is_err() { return -14; }
+    }
+    if c_enc >= 1 && enc_p != 0 { if put_u32s(enc_p, &[ENCODER]).is_err() { return -14; } }
+    w32(b, 32, 1);
+    w32(b, 36, props.len() as u32);
+    w32(b, 40, 1);
+    w32(b, 44, ENCODER);
+    w32(b, 52, 0); // DRM_MODE_CONNECTOR_Unknown
+    w32(b, 56, 1);
+    w32(b, 60, 1); // connected
+    let (w, h) = screen();
+    w32(b, 64, w * 254 / 960); // mm at 96 dpi
+    w32(b, 68, h * 254 / 960);
+    w32(b, 72, 1); // subpixel unknown
+    0
+}
+
+fn getproperty(b: &mut [u8]) -> i64 {
+    if b.len() < 64 { return -22; }
+    let id = r32(b, 16);
+    let Some(p) = PROPS.iter().find(|p| p.id == id) else { return -2 };
+    let (vals_p, enum_p) = (r64(b, 0), r64(b, 8));
+    let (c_vals, c_enum) = (r32(b, 56), r32(b, 60));
+    w32(b, 20, p.flags);
+    b[24..56].fill(0);
+    b[24..24 + p.name.len()].copy_from_slice(p.name.as_bytes());
+    if c_vals as usize >= p.values.len() { if put_u64s(vals_p, p.values).is_err() { return -14; } }
+    if c_enum as usize >= p.enums.len() && enum_p != 0 && !p.enums.is_empty() {
+        let mut e = Vec::with_capacity(p.enums.len() * 40);
+        for (v, n) in p.enums {
+            let mut x = [0u8; 40];
+            x[0..8].copy_from_slice(&v.to_le_bytes());
+            x[8..8 + n.len()].copy_from_slice(n.as_bytes());
+            e.extend_from_slice(&x);
+        }
+        if put_bytes(enum_p, &e).is_err() { return -14; }
+    }
+    w32(b, 56, p.values.len() as u32);
+    w32(b, 60, p.enums.len() as u32);
+    0
+}
+
+fn atomic(key: usize, b: &mut [u8]) -> i64 {
+    if b.len() < 56 { return -22; }
+    let flags = r32(b, 0);
+    let n = r32(b, 4) as usize;
+    if n > 16 { return -22; }
+    let (objs_p, counts_p, props_p, vals_p, user) = (r64(b, 8), r64(b, 16), r64(b, 24), r64(b, 32), r64(b, 48));
+    let Ok(objs) = uslice(objs_p, n * 4).map(|s| s.to_vec()) else { return -14 };
+    let Ok(counts) = uslice(counts_p, n * 4).map(|s| s.to_vec()) else { return -14 };
+    let total: usize = (0..n).map(|i| r32(&counts, i * 4) as usize).sum();
+    if total > 256 { return -22; }
+    let Ok(props) = uslice(props_p, total * 4).map(|s| s.to_vec()) else { return -14 };
+    let Ok(vals) = uslice(vals_p, total * 8).map(|s| s.to_vec()) else { return -14 };
+    let mut s = STATE.lock();
+    let (mut fb, mut active, mut mode) = (s.crtc_fb, s.active, s.mode_blob);
+    let mut k = 0;
+    for i in 0..n {
+        let obj = r32(&objs, i * 4);
+        for _ in 0..r32(&counts, i * 4) {
+            let (p, v) = (r32(&props, k * 4), r64(&vals, k * 8));
+            k += 1;
+            match (obj, p) {
+                (PLANE, P_FB_ID) => { if v != 0 && !s.fbs.contains_key(&(v as u32)) { return -2; } fb = v as u32; }
+                (PLANE, P_CRTC_ID) => { if v != 0 && v != CRTC as u64 { return -22; } }
+                (CRTC, P_ACTIVE) => active = v != 0,
+                (CRTC, P_MODE_ID) => {
+                    if v != 0 {
+                        let Some(m) = s.blobs.get(&(v as u32)) else { return -2 };
+                        // only the fixed mode can be set
+                        let (w, h) = screen();
+                        if m.len() < 68 || u16::from_le_bytes([m[4], m[5]]) as u32 != w || u16::from_le_bytes([m[14], m[15]]) as u32 != h { return -22; }
+                    }
+                    mode = v as u32;
+                }
+                (CONNECTOR, P_CRTC_ID) => { if v != 0 && v != CRTC as u64 { return -22; } }
+                (CONNECTOR, P_DPMS) | (CONNECTOR, P_LINK) => {}
+                (PLANE, _) | (CRTC, _) | (CONNECTOR, _) => {}
+                _ => return -2,
+            }
+        }
+    }
+    if flags & 0x100 != 0 { return 0; } // TEST_ONLY
+    s.active = active;
+    s.mode_blob = mode;
+    if active && fb != 0 { show(&mut s, fb); } else { s.crtc_fb = fb; }
+    if flags & 1 != 0 { queue_flip(&mut s, key, user); }
+    let _ = OBJ_CONNECTOR; let _ = OBJ_ENCODER; let _ = OBJ_PLANE; let _ = OBJ_BLOB;
+    0
+}

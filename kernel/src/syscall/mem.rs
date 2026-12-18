@@ -34,17 +34,34 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
     if len > 0x0000_4000_0000_0000 { return ENOMEM; }
     let sp = match space() { Ok(s) => s, Err(e) => return e };
     let prot = prot & (PROT_READ | PROT_WRITE | PROT_EXEC);
-    let backing = if flags & MAP_ANON != 0 { Backing::Anon } else {
+    let backing = if flags & MAP_ANON != 0 {
+        if flags & MAP_SHARED != 0 {
+            // shared anonymous memory stays shared with children after fork
+            Backing::Shm { obj: alloc::sync::Arc::new(crate::mm::shm::ShmObj::new(len)), offset: 0, shared: true }
+        } else { Backing::Anon }
+    } else {
         let f = match get_fd(fd as u64) { Ok(f) => f, Err(e) => return e };
         let g = f.lock();
         match &g.kind {
             FileKind::Node(node) => {
-                let k = match &node.inner.lock().kind { Kind::File(_) => 0, Kind::Dev(Device::Fb) => 1, Kind::Dev(Device::Zero) => 2, Kind::Dir(_) => 3, _ => 4 };
+                let k = match &node.inner.lock().kind { Kind::File(_) => 0, Kind::Dev(Device::Fb) => 1, Kind::Dev(Device::Zero) => 2, Kind::Dir(_) => 3, Kind::Shm(_) => 5, Kind::Dev(Device::Dri) => 6, _ => 4 };
+                if (k == 0 || k == 5) && g.flags & 3 == 1 { return EACCES; }
+                if (k == 0 || k == 5) && flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0 && g.flags & 3 == 0 { return EACCES; }
+                // a RAM file mapped shared becomes a shared memory object, so
+                // every process mapping it sees the same pages
+                if k == 0 && flags & MAP_SHARED != 0 {
+                    let mut ng = node.inner.lock();
+                    if !ng.on_disk {
+                        let obj = match &ng.kind { Kind::File(d) => crate::mm::shm::ShmObj::from_bytes(d), _ => None };
+                        match obj { Some(o) => ng.kind = Kind::Shm(alloc::sync::Arc::new(o)), None => return ENOMEM }
+                    }
+                }
+                let k = if k == 0 && matches!(node.inner.lock().kind, Kind::Shm(_)) { 5 } else { k };
                 match k {
-                    0 => {
-                        if g.flags & 3 == 1 { return EACCES; }
-                        if flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0 && g.flags & 3 == 0 { return EACCES; }
-                        Backing::File { node: node.clone(), offset: off }
+                    0 => Backing::File { node: node.clone(), offset: off },
+                    5 => {
+                        let Kind::Shm(o) = &node.inner.lock().kind else { return EINVAL };
+                        Backing::Shm { obj: o.clone(), offset: off, shared: flags & MAP_SHARED != 0 }
                     }
                     1 => match crate::drivers::fbdev::info() {
                         Some(i) => {
@@ -56,6 +73,11 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
                         None => return ENODEV,
                     },
                     2 => Backing::Anon,
+                    // DRM dumb buffer: shared pages the scanout copies from
+                    6 => match crate::drivers::drm::mmap_obj(off) {
+                        Some(obj) => Backing::Shm { obj, offset: off & 0xffff_ffff, shared: true },
+                        None => return EINVAL,
+                    },
                     _ => return -19,
                 }
             }
@@ -110,7 +132,7 @@ fn sys_mremap(old: u64, old_len: u64, new_len: u64, flags: u64, new_addr: u64) -
     // try to grow in place
     if flags & 2 == 0 && sp.range_free(old + old_len, old + new_len) {
         let mut tail = vma.clone();
-        if let Backing::File { offset, .. } = &mut tail.backing { *offset += old + old_len - vma.start; }
+        if let Backing::File { offset, .. } | Backing::Shm { offset, .. } = &mut tail.backing { *offset += old + old_len - vma.start; }
         if let Backing::Phys { base } = &mut tail.backing { *base += old + old_len - vma.start; }
         tail.start = old + old_len; tail.end = old + new_len;
         sp.add_vma(tail);
@@ -121,7 +143,7 @@ fn sys_mremap(old: u64, old_len: u64, new_len: u64, flags: u64, new_addr: u64) -
         match sp.find_free(new_len) { Some(a) => a, None => return ENOMEM }
     };
     let mut nv = vma.clone();
-    if let Backing::File { offset, .. } = &mut nv.backing { *offset += old - vma.start; }
+    if let Backing::File { offset, .. } | Backing::Shm { offset, .. } = &mut nv.backing { *offset += old - vma.start; }
     nv.start = dst; nv.end = dst + new_len;
     let anon = matches!(nv.backing, Backing::Anon);
     sp.add_vma(nv);

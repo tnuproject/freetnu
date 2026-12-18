@@ -171,7 +171,7 @@ fn overlay(p: &Plan, ov: &str) -> Result<(), String> {
         let mut f: Vec<String> = l.split(':').map(String::from).collect();
         if f.len() < 4 { continue; }
         let mut mem: Vec<String> = f[3].split(',').filter(|m| !m.is_empty() && *m != "liveuser").map(String::from).collect();
-        if f[0] == "users" || (f[0] == "wheel" && p.admin) { mem.push(p.user.clone()); }
+        if matches!(f[0].as_str(), "users" | "video" | "input" | "audio" | "seat") || (f[0] == "wheel" && p.admin) { mem.push(p.user.clone()); }
         f[3] = mem.join(",");
         group.push_str(&f.join(":")); group.push('\n');
     }

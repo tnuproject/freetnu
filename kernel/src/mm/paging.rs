@@ -112,6 +112,9 @@ pub fn user_ok(pml4: u64, virt: u64, write: bool) -> bool {
 pub const NOFREE: u64 = 1 << 9;
 /// Software bit: page shared copy-on-write (mapped read-only until written).
 pub const COW: u64 = 1 << 11;
+/// Software bit: page of a shared memory object (MAP_SHARED): fork keeps it
+/// shared and writable instead of copy-on-write.
+pub const SHM: u64 = 1 << 52;
 
 pub const PROT_READ: u32 = 1;
 pub const PROT_WRITE: u32 = 2;
@@ -124,6 +127,9 @@ pub enum Backing {
     File { node: alloc::sync::Arc<crate::fs::vfs::Node>, offset: u64 },
     /// Physical memory (framebuffer): never freed, write-combining off.
     Phys { base: u64 },
+    /// Shared memory object at byte `offset`; `shared` is false for a
+    /// MAP_PRIVATE mapping (pages are copied on fault).
+    Shm { obj: alloc::sync::Arc<super::shm::ShmObj>, offset: u64, shared: bool },
 }
 
 #[derive(Clone)]
@@ -208,7 +214,7 @@ impl AddressSpace {
                 }
                 if m.end > end {
                     let mut b = m.clone();
-                    if let Backing::File { offset, .. } = &mut b.backing { *offset += end - m.start; }
+                    if let Backing::File { offset, .. } | Backing::Shm { offset, .. } = &mut b.backing { *offset += end - m.start; }
                     if let Backing::Phys { base } = &mut b.backing { *base += end - m.start; }
                     b.start = end; out.push(b);
                 }
@@ -228,12 +234,12 @@ impl AddressSpace {
             covered += e - s;
             if m.start < s { let mut a = m.clone(); a.end = s; out.push(a); }
             let mut mid = m.clone();
-            if let Backing::File { offset, .. } = &mut mid.backing { *offset += s - m.start; }
+            if let Backing::File { offset, .. } | Backing::Shm { offset, .. } = &mut mid.backing { *offset += s - m.start; }
             if let Backing::Phys { base } = &mut mid.backing { *base += s - m.start; }
             mid.start = s; mid.end = e; mid.prot = prot; out.push(mid);
             if m.end > e {
                 let mut b = m.clone();
-                if let Backing::File { offset, .. } = &mut b.backing { *offset += e - m.start; }
+                if let Backing::File { offset, .. } | Backing::Shm { offset, .. } = &mut b.backing { *offset += e - m.start; }
                 if let Backing::Phys { base } = &mut b.backing { *base += e - m.start; }
                 b.start = e; out.push(b);
             }
@@ -245,13 +251,13 @@ impl AddressSpace {
         while a < end {
             if let Some(pte) = walk(self.pml4, a, false, false) {
                 if *pte & P != 0 {
-                    let keep = *pte & (ADDR | NOFREE | PCD | PWT | (1 << 7) | COW);
+                    let keep = *pte & (ADDR | NOFREE | PCD | PWT | (1 << 7) | COW | SHM);
                     *pte = if prot == 0 { keep & !P } else { keep | flags | P };
                     if *pte & COW != 0 { *pte &= !W; } // write access still goes through the COW fault
                     if prot == 0 { *pte |= 1 << 10; } // PROT_NONE but frame kept
                     unsafe { cpu::invlpg(a); }
                 } else if *pte & (1 << 10) != 0 && prot != 0 {
-                    *pte = (*pte & (ADDR | NOFREE | PCD | PWT | (1 << 7) | COW)) | flags | P;
+                    *pte = (*pte & (ADDR | NOFREE | PCD | PWT | (1 << 7) | COW | SHM)) | flags | P;
                     if *pte & COW != 0 { *pte &= !W; }
                     unsafe { cpu::invlpg(a); }
                 }
@@ -333,6 +339,17 @@ impl AddressSpace {
                 }
                 map(self.pml4, page, f, flags)
             }
+            Backing::Shm { obj, offset, shared } => {
+                let idx = ((offset + (page - m.start)) / PAGE_SIZE) as usize;
+                if *shared {
+                    let Some(f) = obj.map_frame(idx) else { return false };
+                    map(self.pml4, page, f, flags | SHM)
+                } else {
+                    let Some(f) = pmm::alloc_zeroed() else { return false };
+                    obj.copy_page(idx, f);
+                    map(self.pml4, page, f, flags)
+                }
+            }
         }
     }
 
@@ -388,6 +405,7 @@ impl AddressSpace {
                         let virt = ((i as u64) << 39) | ((j as u64) << 30) | ((k as u64) << 21) | ((l as u64) << 12);
                         let pte = walk(new.pml4, virt, true, true)?;
                         if e & NOFREE != 0 { *pte = e; continue; }
+                        if e & SHM != 0 { *pte = e; pmm::share(e & ADDR); continue; }
                         // copy-on-write: both sides map the frame read-only
                         let shared = (e & !W) | COW;
                         l1[l] = shared;

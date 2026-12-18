@@ -5,6 +5,7 @@ mod fs;
 mod mem;
 mod net;
 mod process;
+mod anon;
 
 use crate::arch::idt::TrapFrame;
 use crate::fs::file::{FileRef, Io};
@@ -212,6 +213,7 @@ pub fn dispatch(tf: &mut TrapFrame) {
         | 268 | 269 | 270 | 271 | 277 | 280 | 281 | 284 | 285 | 290 | 291 | 292 | 293 | 306 | 316 | 326 | 439 | 441 => fs::dispatch(tf, n, a, b, c, d, e, f),
         9 | 10 | 11 | 12 | 25 | 26 | 27 | 28 | 149 | 150 | 151 | 152 => mem::dispatch(tf, n, a, b, c, d, e, f),
         41..=55 | 288 | 299 | 307 => net::dispatch(tf, n, a, b, c, d, e, f),
+        253 | 254 | 255 | 282 | 283 | 286 | 287 | 289 | 294 | 319 => anon::dispatch(tf, n, a, b, c, d),
         _ => process::dispatch(tf, n, a, b, c, d, e, f),
     };
     // a blocked syscall keeps its registers intact for the restart

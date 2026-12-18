@@ -1,6 +1,7 @@
 pub mod pmm;
 pub mod paging;
 pub mod heap;
+pub mod shm;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 

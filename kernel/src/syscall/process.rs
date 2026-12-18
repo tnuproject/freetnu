@@ -615,7 +615,7 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
         }
         crate::fs::vfs::ensure(&node);
         if !node.inner.lock().loaded { return -5; }
-        data = match &node.inner.lock().kind { Kind::File(d) => d.clone(), _ => return EACCES };
+        data = match &node.inner.lock().kind { Kind::File(d) => d.clone(), Kind::Shm(o) => o.to_vec(), _ => return EACCES };
         if data.starts_with(b"#!") {
             if depth >= 4 { return -40; }
             let line_end = data.iter().position(|&c| c == b'\n').unwrap_or(data.len()).min(256);

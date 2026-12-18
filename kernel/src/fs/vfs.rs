@@ -16,7 +16,7 @@ pub const S_IFIFO: u32 = 0o010000;
 pub const S_IFBLK: u32 = 0o060000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Device { Console, Null, Zero, Random, Kmsg, Fb, Kbd, Full, Tun, Blk(u16), BootFile(u8), Input(u8), Ptmx, PtyM(u16), Pts(u16) }
+pub enum Device { Console, Null, Zero, Random, Kmsg, Fb, Kbd, Full, Tun, Blk(u16), BootFile(u8), Input(u8), Ptmx, PtyM(u16), Pts(u16), Dri }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Cmdline, Mounts, Pci, Loadavg, Stat, Filesystems,
@@ -31,6 +31,9 @@ pub enum Kind {
     Symlink(String),
     /// AF_UNIX socket bound to a path
     Socket(usize),
+    /// Regular file kept in shared pages (memfd, /dev/shm, RAM files mapped
+    /// MAP_SHARED): every mapping sees the same memory.
+    Shm(Arc<crate::mm::shm::ShmObj>),
 }
 
 pub struct Inner {
@@ -94,7 +97,7 @@ impl Node {
     pub fn is_dir(&self) -> bool { matches!(self.inner.lock().kind, Kind::Dir(_)) }
     pub fn type_bits(&self) -> u32 {
         match self.inner.lock().kind {
-            Kind::File(_) | Kind::Proc(_) => S_IFREG,
+            Kind::File(_) | Kind::Proc(_) | Kind::Shm(_) => S_IFREG,
             Kind::Dir(_) => S_IFDIR,
             Kind::Dev(Device::Blk(_)) => S_IFBLK,
             Kind::Dev(Device::BootFile(_)) => S_IFREG,
@@ -108,6 +111,7 @@ impl Node {
         match &g.kind {
             Kind::File(_) if !g.loaded => g.disk_size,
             Kind::File(d) => d.len() as u64,
+            Kind::Shm(o) => o.size(),
             Kind::Dir(m) => m.len() as u64,
             Kind::Symlink(s) => s.len() as u64,
             Kind::Dev(Device::Blk(b)) => crate::drivers::block::size(*b as usize),
@@ -118,6 +122,8 @@ impl Node {
 }
 
 pub static ROOT: Mutex<Option<Arc<Node>>> = Mutex::new(None);
+/// /dev/shm: regular files created there are shared memory objects.
+pub static SHM_DIR_INO: AtomicU64 = AtomicU64::new(u64::MAX);
 pub static PROC_ROOT_INO: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// Map a path as seen by the current task (inside its chroot) to a real
@@ -302,15 +308,23 @@ pub fn create(abs: &str, kind: Kind, mode: u32, uid: u32, gid: u32) -> Result<Ar
     if name.len() > 255 { return Err(-36); }
     let dir = lookup(&parent, true)?;
     ensure_dir(&dir);
+    let kind = match kind {
+        Kind::File(d) if dir.ino == SHM_DIR_INO.load(Ordering::Relaxed) => match crate::mm::shm::ShmObj::from_bytes(&d) {
+            Some(o) => Kind::Shm(Arc::new(o)),
+            None => return Err(-28),
+        },
+        k => k,
+    };
     let node = Node::new(kind, mode, uid, gid);
     let mut g = dir.inner.lock();
     match &mut g.kind {
         Kind::Dir(m) => {
             if m.contains_key(&name) { return Err(-17); }
-            m.insert(name, node.clone());
+            m.insert(name.clone(), node.clone());
         }
         _ => return Err(-20),
     }
+    crate::fs::anonfd::notify(dir.ino, &name, crate::fs::anonfd::IN_CREATE | if matches!(node.inner.lock().kind, Kind::Dir(_)) { crate::fs::anonfd::IN_ISDIR } else { 0 });
     if g.on_disk {
         let mut n = node.inner.lock();
         if matches!(n.kind, Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_)) { n.on_disk = true; }
@@ -375,6 +389,7 @@ pub fn unlink(abs: &str, want_dir: bool) -> Result<(), i64> {
     m.remove(&name);
     dir_changed(&mut g);
     drop(g);
+    crate::fs::anonfd::notify(dir.ino, &name, crate::fs::anonfd::IN_DELETE | if want_dir { crate::fs::anonfd::IN_ISDIR } else { 0 });
     let gone = {
         let mut ni = node.inner.lock();
         ni.nlink = if want_dir { 0 } else { ni.nlink.saturating_sub(1) };
@@ -405,7 +420,9 @@ pub fn rename(from: &str, to: &str) -> Result<(), i64> {
         unlink(to, false)?;
     }
     { let mut g = fdir.inner.lock(); if let Kind::Dir(m) = &mut g.kind { m.remove(&fname); } dir_changed(&mut g); }
-    { let mut g = tdir.inner.lock(); if let Kind::Dir(m) = &mut g.kind { m.insert(tname, node.clone()); } dir_changed(&mut g); }
+    { let mut g = tdir.inner.lock(); if let Kind::Dir(m) = &mut g.kind { m.insert(tname.clone(), node.clone()); } dir_changed(&mut g); }
+    crate::fs::anonfd::notify(fdir.ino, &fname, crate::fs::anonfd::IN_MOVED_FROM);
+    crate::fs::anonfd::notify(tdir.ino, &tname, crate::fs::anonfd::IN_MOVED_TO);
     // a moved directory's ".." changes
     node.inner.lock().mark_meta();
     if crossing { crate::fs::diskroot::convert(&node, to_disk); }
@@ -432,7 +449,11 @@ pub fn write_file(abs: &str, data: &[u8], mode: u32) -> Result<(), i64> {
     };
     let mut g = node.inner.lock();
     g.loaded = true;
-    if let Kind::File(d) = &mut g.kind { d.clear(); d.extend_from_slice(data); }
+    match &mut g.kind {
+        Kind::File(d) => { d.clear(); d.extend_from_slice(data); }
+        Kind::Shm(o) => { o.truncate(0); o.write(0, data); }
+        _ => {}
+    }
     g.mark(0);
     Ok(())
 }
@@ -442,7 +463,7 @@ pub fn read_file(abs: &str) -> Option<Vec<u8>> {
     ensure(&n);
     let g = n.inner.lock();
     if !g.loaded { return None; }
-    if let Kind::File(d) = &g.kind { Some(d.clone()) } else { None }
+    match &g.kind { Kind::File(d) => Some(d.clone()), Kind::Shm(o) => Some(o.to_vec()), _ => None }
 }
 
 pub fn count_nodes(node: &Arc<Node>) -> (usize, u64) {
