@@ -172,9 +172,15 @@ extern "C" fn kmain() -> ! {
     klog!("irq: 8259A PIC remapped to 0x20-0x2f, PIT at {} Hz", pit::HZ);
     // recent Intel chipsets may gate the 8254 clock: then IRQ0 never fires
     // and the local APIC timer becomes the tick (clock=lapic forces it)
-    let force = cmdline_arg("clock") == Some("lapic");
-    if force || !crate::arch::lapic::pit_counts() {
-        klog!("irq: {}; using the local APIC timer", if force { "clock=lapic" } else { "the PIT is not counting (8254 clock gated)" });
+    // The local APIC timer is the tick whenever the CPU keeps it running in
+    // idle (ARAT): on recent laptops the 8254 may be gated or deliver IRQ0
+    // far too slowly. clock=pit keeps the PIT, clock=lapic forces the APIC.
+    let clock = cmdline_arg("clock");
+    let arat = cpu::cpuid(0, 0).eax >= 6 && cpu::cpuid(6, 0).eax & (1 << 2) != 0;
+    let pit_ok = crate::arch::lapic::pit_counts();
+    let use_lapic = match clock { Some("lapic") => true, Some("pit") => !pit_ok && arat, _ => arat || !pit_ok };
+    if use_lapic {
+        klog!("irq: using the local APIC timer ({})", if clock == Some("lapic") { "clock=lapic" } else if !pit_ok { "the 8254 PIT is not counting" } else { "always-running APIC timer" });
         if pit::tsc_source() != "CPUID.15h" {
             let old = pit::tsc_mhz();
             if pit::calibrate_tsc_rtc() { klog!("tsc: re-measured against the RTC: {} MHz (was {} MHz)", pit::tsc_mhz(), old); }
@@ -394,7 +400,9 @@ extern "C" fn kmain() -> ! {
             cpu::halt_forever();
         }
     }
-    pic::unmask(0);
+    // the PIT interrupt only when it is the tick: with the APIC timer it would
+    // never get its 8259 EOI and would block the keyboard behind it
+    if !crate::arch::lapic::active() { pic::unmask(0); }
     if keyboard::PRESENT.load(core::sync::atomic::Ordering::Relaxed) { pic::unmask(1); }
     if keyboard::MOUSE.load(core::sync::atomic::Ordering::Relaxed) { pic::unmask(2); pic::unmask(12); }
     loop { cpu::sti(); cpu::hlt(); }
