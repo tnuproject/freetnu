@@ -537,8 +537,25 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
         }
         return ENOTTY;
     }
+    if req == 0x541B {
+        // FIONREAD on every readable kind (Qt's file watcher needs it on
+        // inotify, or it never drains the queue and spins at 100% CPU)
+        let g = f.lock();
+        let n: Option<usize> = match &g.kind {
+            FileKind::PipeRead(p) => Some(p.lock().buf.len()),
+            FileKind::Inotify(i) => Some(i.lock().queue.len()),
+            FileKind::EventFd(_) | FileKind::TimerFd(_) => Some(8),
+            FileKind::Snapshot(v) => Some(v.len().saturating_sub(g.offset as usize)),
+            FileKind::Node(n) => {
+                let dev = matches!(n.inner.lock().kind, Kind::Dev(_) | Kind::Dir(_) | Kind::Socket(_));
+                if dev { None } else { Some(n.size().saturating_sub(g.offset) as usize) }
+            }
+            _ => None,
+        };
+        drop(g);
+        if let Some(n) = n { return match put(arg, n.min(i32::MAX as usize) as i32) { Ok(()) => 0, Err(e) => e }; }
+    }
     match &f.lock().kind {
-        FileKind::PipeRead(p) if req == 0x541B => { let n = p.lock().buf.len() as i32; return match put(arg, n) { Ok(()) => 0, Err(e) => e }; }
         _ => {}
     }
     let dev = file::node_of(&f).and_then(|n| if let Kind::Dev(d) = n.inner.lock().kind { Some(d) } else { None });

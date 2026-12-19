@@ -217,6 +217,8 @@ pub struct Iwx {
     why: String,
     next_try: u64,
     pending_since: u64,
+    /// last "still not ready" line in the kernel log (every 30 s)
+    last_report: u64,
     tries: u32,
     fw: Option<Fw>,
     /// PNVM file read before bring-up (AX210 family)
@@ -322,7 +324,7 @@ pub fn attach(d: &PciDevice) -> Option<([u8; 6], Box<dyn NetDriver>)> {
     };
     let mut sc = Iwx {
         pci: *d, mmio, cfg, hw_rev, hw_rf_id, mac: [0; 6], pcie_cap, ltr_enabled: false,
-        st: St::NoFirmware, why: String::new(), next_try: 0, pending_since: 0, tries: 0, fw: None, pnvm_file: None, locks: 0,
+        st: St::NoFirmware, why: String::new(), next_try: 0, pending_since: 0, last_report: 0, tries: 0, fw: None, pnvm_file: None, locks: 0,
         ctxt: None, scratch: None, prph_info: None, fw_dma: Vec::new(), paging: Vec::new(), iml: None, pnvm_dma: Vec::new(),
         rx: None, txq: Vec::new(), alive: None, sku_id: [0; 3], init_done: 0, resp: None, rate_v2: false,
         nvm: Nvm::default(), chans: Vec::new(), scanning: false, scan_deadline: 0,
@@ -1728,6 +1730,12 @@ impl NetDriver for Iwx {
     fn poll_link(&mut self) {
         let now = now_ms();
         if self.st != St::Ready {
+            if self.last_report == 0 { self.last_report = now; crate::klog!("iwx: bring-up scheduler running"); }
+            else if now > self.last_report + 30_000 && self.st != St::Failed {
+                self.last_report = now;
+                crate::klog!("iwx: not ready after {} s: {} (tries {}, next in {} ms)", now / 1000,
+                    if self.why.is_empty() { "no attempt finished yet" } else { self.why.as_str() }, self.tries, self.next_try.saturating_sub(now));
+            }
             if now >= self.next_try { self.try_bringup(); }
             return;
         }

@@ -22,7 +22,48 @@ DESKTOP = os.environ.get("FREETNU_DESKTOP", "") == "1"
 DESKTOP_PKGS = ["dbus", "kwin", "plasma-workspace", "plasma-desktop", "xdg-desktop-portal-kde", "kscreen",
                 "systemsettings", "kde-cli-tools", "breeze", "breeze-icons", "breeze-cursors", "sddm", "sddm-breeze",
                 "konsole", "dolphin", "font-dejavu", "gsettings-desktop-schemas", "shared-mime-info",
-                "mesa-dri-gallium", "mesa-egl", "firefox"]
+                "mesa-dri-gallium", "mesa-egl", "firefox", "dash-binsh"]
+
+def desktop_config():
+    """SDDM on Wayland with KWin, PAM through FreeTNU's password check."""
+    def w(rel, text, mode=0o644):
+        p = os.path.join(STAGE, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        if os.path.lexists(p): os.remove(p)
+        open(p, "w").write(text); os.chmod(p, mode)
+    check = "auth     required pam_exec.so expose_authtok quiet /usr/libexec/tnu-checkpass\n"
+    allow = "account  required pam_permit.so\npassword required pam_deny.so\nsession  required pam_permit.so\n"
+    w("etc/pam.d/sddm", "# FreeTNU: passwords are checked by tnu-checkpass ($tnu$ hashes)\n" + check + allow)
+    w("etc/pam.d/sddm-autologin", "auth     required pam_permit.so\n" + allow)
+    w("etc/pam.d/sddm-greeter", "auth     required pam_permit.so\n" + allow)
+    gfx = "KWIN_COMPOSE=Q LIBGL_ALWAYS_SOFTWARE=1 XCURSOR_THEME=breeze_cursors QT_QUICK_BACKEND=software"
+    w("usr/libexec/freetnu-wayland-session", """#!/bin/sh
+# SDDM SessionCommand: the session gets FreeTNU's graphics settings before
+# anything (KWin, D-Bus activated services) starts
+for f in /etc/profile /etc/xdg/plasma-workspace/env/*.sh; do [ -r "$f" ] && . "$f"; done
+export XDG_SESSION_TYPE=wayland
+exec "$@"
+""", 0o755)
+    w("etc/sddm.conf.d/10-freetnu.conf", f"""# FreeTNU: SDDM greeter on Wayland (KWin on the boot framebuffer)
+[General]
+DisplayServer=wayland
+GreeterEnvironment=QT_WAYLAND_SHELL_INTEGRATION=layer-shell,QT_QPA_PLATFORM=wayland,{gfx.replace(' ', ',')}
+
+[Wayland]
+CompositorCommand=env {gfx} kwin_wayland --drm --no-global-shortcuts --no-kactivities --no-lockscreen --locale1
+SessionDir=/usr/share/wayland-sessions
+SessionCommand=/usr/libexec/freetnu-wayland-session
+
+[Theme]
+Current=breeze
+CursorTheme=breeze_cursors
+
+[Users]
+MinimumUid=1000
+MaximumUid=60000
+""")
+    hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/libexec/tnu-checkpass")
+    os.makedirs(f"{STAGE}/var/lib/sddm", exist_ok=True)
 # release builds set these (CI: from the git tag); dev builds keep rootfs/etc/os-release
 VERSION = os.environ.get("FREETNU_VERSION", "")
 CODENAME = os.environ.get("FREETNU_CODENAME", "")
@@ -262,6 +303,7 @@ def main():
         # caches the package triggers build (GSettings, MIME, fonts...): made on first boot
         os.makedirs(f"{STAGE}/var/tpkg", exist_ok=True)
         open(f"{STAGE}/var/tpkg/triggers-pending", "w").write("all\n")
+        if DESKTOP: desktop_config()
     os.makedirs(f"{STAGE}/etc/tpkg/keys", exist_ok=True)
     pub = os.path.join(UNIVERSE, "keys/universev2.pub")
     if os.path.exists(pub): shutil.copyfile(pub, f"{STAGE}/etc/tpkg/keys/universev2.pub")

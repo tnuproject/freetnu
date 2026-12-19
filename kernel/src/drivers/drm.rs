@@ -233,7 +233,7 @@ fn take_display(s: &mut State) {
     let tgid = crate::proc::with_current(|p| p.tgid);
     if s.owner_tgid != tgid {
         s.owner_tgid = tgid;
-        super::console::claim_display(tgid);
+        super::console::claim_display_drm(tgid);
     }
 }
 

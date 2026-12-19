@@ -98,9 +98,19 @@ pub fn claim_display(tgid: u32) {
     set_graphics(true);
 }
 
+/// A DRM compositor (KWin, weston) reads the keyboard through evdev: while it
+/// owns the display the keyboard does not also type into the text console
+/// (logind does this on Linux with KDSKBMODE K_OFF).
+pub static KBD_TO_COMPOSITOR: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub fn claim_display_drm(tgid: u32) {
+    KBD_TO_COMPOSITOR.store(true, core::sync::atomic::Ordering::SeqCst);
+    claim_display(tgid);
+}
+
 /// Called when a thread group exits.
 pub fn release_display(tgid: u32) {
     if tgid != 0 && FB_OWNER.compare_exchange(tgid, 0, core::sync::atomic::Ordering::SeqCst, core::sync::atomic::Ordering::SeqCst).is_ok() {
+        KBD_TO_COMPOSITOR.store(false, core::sync::atomic::Ordering::SeqCst);
         set_graphics(false);
     }
 }

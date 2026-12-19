@@ -11,8 +11,28 @@ fn main() -> i32 {
     match fs::basename(&a[0]) {
         "su" => su(&a), "sudo" => sudo(&a), "passwd" => passwd(&a),
         "useradd" | "adduser" => useradd(&a), "userdel" => userdel(&a),
+        "tnu-checkpass" => checkpass(),
         x => { eprintln!("tnu-auth: unknown applet {}", x); 1 }
     }
+}
+
+/// PAM helper for display managers (pam_exec.so expose_authtok): the user
+/// is in PAM_USER, the password on standard input. Only root may ask.
+fn checkpass() -> i32 {
+    if sys::getuid() != 0 && sys::geteuid() != 0 { return 1; }
+    if sys::getuid() != 0 { return 1; } // the setuid bit alone is not enough
+    let user = env::var("PAM_USER").unwrap_or_default();
+    if user.is_empty() { return 1; }
+    let mut buf = [0u8; 512];
+    let mut n = 0;
+    loop {
+        let r = sys::read(0, &mut buf[n..]);
+        if r <= 0 { break; }
+        n += r as usize;
+        if n == buf.len() { break; }
+    }
+    let pw = core::str::from_utf8(&buf[..n]).unwrap_or("").trim_end_matches(|c| c == '\0' || c == '\n');
+    if users::check_password(&user, pw) { 0 } else { sys::sleep_ms(1000); 1 }
 }
 
 fn invoker() -> users::User {

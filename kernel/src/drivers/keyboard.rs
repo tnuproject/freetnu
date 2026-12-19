@@ -120,7 +120,10 @@ pub fn init_mouse() -> bool {
     true
 }
 
-fn emit(s: &[u8]) { for &b in s { crate::tty::input_byte(b); } }
+fn emit(s: &[u8]) {
+    if super::console::KBD_TO_COMPOSITOR.load(Ordering::Relaxed) { return; }
+    for &b in s { crate::tty::input_byte(b); }
+}
 
 static RAW: spin::Mutex<alloc::collections::VecDeque<u8>> = spin::Mutex::new(alloc::collections::VecDeque::new());
 static RAW_OPEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
