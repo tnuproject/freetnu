@@ -243,7 +243,49 @@ fn read_secret(prompt: &str) -> Option<String> {
     r.map(|s| s.trim_end_matches(['\n', '\r']).to_string())
 }
 
+/// One wifi command at a time per adapter: at boot 'wifi auto' (saved
+/// network) may still be scanning or joining when the user runs 'wifi connect';
+/// both joining at once, the loser's 'leave' dropped the winner's link in the
+/// middle of DHCP.
+struct Lock(String);
+impl Drop for Lock { fn drop(&mut self) { sys::unlink(&self.0); } }
+fn lock(dev: &str) -> Lock {
+    let path = format!("/run/wifi-{}.lock", dev);
+    let mut told = false;
+    for _ in 0..400 {
+        let fd = sys::open(&path, sys::O_CREAT | sys::O_EXCL | 1, 0o644);
+        if fd >= 0 {
+            let _ = sys::write(fd as i32, format!("{}\n", sys::getpid()).as_bytes());
+            sys::close(fd as i32);
+            return Lock(path);
+        }
+        let owner = fs::read_to_string(&path).ok().and_then(|t| t.trim().parse::<i32>().ok()).unwrap_or(0);
+        let alive = owner > 0 && owner != sys::getpid() && fs::read_to_string(&format!("/proc/{}/cmdline", owner)).map_or(false, |c| c.contains("wifi"));
+        if !alive { sys::unlink(&path); continue; }
+        if !told { println!("Waiting for another wifi command (pid {}) to finish...", owner); told = true; }
+        sys::sleep_ms(300);
+    }
+    Lock(path) // 2 minutes: take it over
+}
+
 fn connect(dev: &str, ssid: &str, pass: Option<&str>, save: bool, dhcp: bool) -> i32 {
+    let _l = lock(dev);
+    connect_locked(dev, ssid, pass, save, dhcp)
+}
+
+fn connect_locked(dev: &str, ssid: &str, pass: Option<&str>, save: bool, dhcp: bool) -> i32 {
+    // already there (e.g. joined at boot by 'wifi auto' while we waited): keep the link
+    if let Ok(s) = get(dev) {
+        if connected(&s) && s.ssid == ssid {
+            println!("\x1b[32mConnected\x1b[0m to '{}'.", ssid);
+            if let Some(p) = pass { if save { save_network(ssid, p); } }
+            let has_addr = net::ifinfo(dev).and_then(|i| i.addr).map_or(false, |a| a != [0; 4]);
+            if dhcp && !has_addr {
+                if process::run(&["/sbin/dhclient", "-b", dev]) != 0 { eprintln!("wifi: DHCP failed; configure an address with: ifconfig {} <addr>/<prefix>", dev); return 1; }
+            }
+            return 0;
+        }
+    }
     let mut pass = pass.map(String::from).or_else(|| saved_networks().into_iter().find(|(k, _)| k == ssid).map(|(_, p)| p).filter(|p| !p.is_empty()));
     if pass.is_none() {
         // ask only if the network is protected (or unknown: scan first)
@@ -356,12 +398,14 @@ fn auto(dev: &str, quiet: bool) -> i32 {
     if !auto_enabled() { return 0; }
     let known = saved_networks();
     if known.is_empty() { if !quiet { println!("wifi: no saved networks"); } return 1; }
+    let _l = lock(dev);
+    if get(dev).map(|s| connected(&s)).unwrap_or(false) { return 0; } // the user got there first
     let Ok(s) = do_scan(dev) else { return 1 };
     // strongest visible saved network
     for n in &s.scan {
         if let Some((k, p)) = known.iter().find(|(k, _)| *k == n.ssid) {
             if !quiet { println!("Joining saved network '{}'", k); }
-            return connect(dev, k, Some(p), false, !quiet);
+            return connect_locked(dev, k, Some(p), false, !quiet);
         }
     }
     if !quiet { println!("wifi: no saved network in range"); }

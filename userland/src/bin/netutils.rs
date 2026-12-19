@@ -298,6 +298,19 @@ fn dhclient(a: &[String]) -> i32 {
         ifs = net::interfaces().into_iter().filter(|n| net::ifinfo(n).map(|i| i.flags & 0x8 == 0).unwrap_or(false)).collect();
     }
     if ifs.is_empty() { eprintln!("dhclient: no network interfaces"); return 1; }
+    // one client per interface: an older one (started at boot by 'wifi auto'
+    // or the network service) would compete for port 68 and the replies
+    for ifname in &ifs {
+        if let Ok(t) = fs::read_to_string(&format!("/run/dhclient-{}.pid", ifname)) {
+            if let Ok(pid) = t.trim().parse::<i32>() {
+                if pid > 1 && pid != sys::getpid() as i32 && fs::read_to_string(&format!("/proc/{}/cmdline", pid)).map_or(false, |c| c.contains("dhclient")) {
+                    sys::kill(pid, 9); // nothing to clean up: the new client takes over the lease
+                    sys::sleep_ms(200);
+                }
+            }
+            sys::unlink(&format!("/run/dhclient-{}.pid", ifname));
+        }
+    }
     let mut leases: Vec<(String, [u8; 6], Lease)> = Vec::new();
     for ifname in &ifs {
         let Some(info) = net::ifinfo(ifname) else { eprintln!("dhclient: {}: no such interface", ifname); continue };
@@ -335,6 +348,8 @@ fn dhclient(a: &[String]) -> i32 {
     if once { return 0; }
     // keep the leases: renew at T1 (lease/2); -b detaches first
     if background && sys::fork() != 0 { return 0; }
+    let me = format!("{}\n", sys::getpid());
+    for (ifname, _, _) in &leases { let _ = fs::write(&format!("/run/dhclient-{}.pid", ifname), me.as_bytes()); }
     loop {
         let wait = leases.iter().map(|l| (l.2.lease as u64 / 2).max(60)).min().unwrap_or(1800);
         sys::sleep_ms(wait * 1000);
