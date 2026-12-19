@@ -287,6 +287,10 @@ fn fw_file(name: &str) -> Result<Vec<u8>, bool> {
 }
 
 
+/// Set by the first wifi command: the adapter is brought up only then, so a
+/// bring-up problem can never stop the machine from booting.
+pub static WANTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 pub fn attach(d: &PciDevice) -> Option<([u8; 6], Box<dyn NetDriver>)> {
     if crate::cmdline_arg("iwx").map_or(false, |v| v == "off") { crate::klog!("iwx: disabled on the command line"); return None; }
     let rd = |o: u8| pci::read32(d.bus, d.dev, d.func, o);
@@ -1730,6 +1734,7 @@ impl NetDriver for Iwx {
     fn poll_link(&mut self) {
         let now = now_ms();
         if self.st != St::Ready {
+            if !WANTED.load(core::sync::atomic::Ordering::Relaxed) { return; }
             if self.last_report == 0 { self.last_report = now; crate::klog!("iwx: bring-up scheduler running"); }
             else if now > self.last_report + 30_000 && self.st != St::Failed {
                 self.last_report = now;
@@ -1743,7 +1748,9 @@ impl NetDriver for Iwx {
     }
     fn describe(&self) -> String {
         format!("Intel {} (iwx), firmware {}{}", model(self.pci.device), self.cfg.fw,
-            match self.st { St::Ready => String::new(), St::NoFirmware if self.why == "firmware pending" => String::from(", starting"), St::NoFirmware => String::from(", waiting for iwx-firmware"), St::Failed => format!(", stopped: {}", self.why) })
+            match self.st { St::Ready => String::new(),
+                St::NoFirmware if !WANTED.load(core::sync::atomic::Ordering::Relaxed) => String::from(", starting"),
+                St::NoFirmware if self.why == "firmware pending" || self.tries == 0 => String::from(", starting"), St::NoFirmware => String::from(", waiting for iwx-firmware"), St::Failed => format!(", stopped: {}", self.why) })
     }
     fn wlan(&mut self) -> Option<&mut dyn WlanDriver> { Some(self) }
     fn speed_mbps(&self) -> u32 { 54 }

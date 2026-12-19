@@ -164,3 +164,13 @@ ping 192.168.77.1
 
 This exercises the whole stack end to end, including the wrong-passphrase path
 (the AP logs a bad MIC and `wifi` reports the failure).
+
+## Intel adapters start on first use
+
+The iwx driver recognizes the adapter at boot but brings it up (loads the
+firmware into it) only at the first `wifi` command, or at boot when a network
+is saved in `/etc/wlan.conf`. A problem during bring-up can therefore not
+stop the machine from booting. If the machine still hangs at boot, the boot
+menu entry "no Intel Wi-Fi driver" (`iwx=off debug`) turns the driver off and
+keeps the kernel log on screen. While the adapter is not ready, the kernel
+log (`dmesg | grep iwx`) gets a line every 30 s saying why.

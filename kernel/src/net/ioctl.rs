@@ -170,6 +170,8 @@ fn wlan_req(n: &mut NetState, cmd: u32, b: &mut [u8]) -> i64 {
     let name = ifname(b);
     let idx = if name.is_empty() { n.ifs.iter().find(|i| i.kind == IfKind::Wlan).map(|i| i.index) } else { n.ifindex(&name) };
     let Some(idx) = idx else { return -19 };
+    // the Intel adapter starts on first use, not at boot
+    crate::drivers::net::iwx::WANTED.store(true, core::sync::atomic::Ordering::Relaxed);
     match cmd {
         SIOCWLANSCAN => super::wlan::scan(n, idx),
         SIOCWLANLEAVE => { super::wlan::disconnect(n, idx); 0 }
