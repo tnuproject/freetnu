@@ -1,95 +1,64 @@
-# SDDM + KDE Plasma on Wayland: what it takes
+# KDE Plasma, SDDM and Firefox on Wayland
 
-**Status: not possible yet.** This page lists what is missing, in order, and
-the configuration that will start SDDM with a Plasma Wayland session once the
-pieces exist. What works today is X11 with light window managers
-(see `docs/x11.md`).
+**Status:** KDE Plasma 6 starts on FreeTNU: KWin on Wayland, wallpaper,
+panel and system tray (tested in QEMU, screenshot below). The SDDM greeter
+starts through KWin. Firefox and the full login flow through SDDM are in
+progress. No GPU acceleration yet: everything renders in software.
 
-## What Plasma on Wayland needs from the kernel
+![Plasma on FreeTNU](screenshots/plasma-desktop.png)
 
-| Needed | Used by | FreeTNU today |
-|---|---|---|
-| DRM/KMS: `/dev/dri/card0` (mode setting, dumb buffers, page flips, DRM master) | KWin, SDDM's greeter | **missing**; only `/dev/fb0` |
-| Render node `/dev/dri/renderD128` + GBM | Mesa (llvmpipe/GPU), KWin OpenGL | **missing** |
-| evdev input devices | libinput | done |
-| udev: sysfs for input/drm + `NETLINK_KOBJECT_UEVENT` (or libudev-zero) | libinput, KWin, Solid | partial (static sysfs, no uevents) |
-| Seat/VT management (seatd or elogind; VT_SETMODE, KDSKBMODE) | KWin, SDDM | stubs only |
-| `memfd_create` + file sealing | Wayland shared memory buffers | sealing yes, **memfd_create missing** |
-| `timerfd`, `signalfd`, `eventfd` | Qt, KWin, wayland-server | eventfd yes; **timerfd/signalfd missing** |
-| `inotify` | KDE frameworks, Qt file watching | **missing** |
-| AF_UNIX `SCM_RIGHTS`, `SO_PEERCRED` | Wayland protocol, D-Bus | done |
-| Threads, futexes, multi-core | Qt/KDE | threads/futexes yes, single CPU (slow) |
-| Audio (PipeWire), NetworkManager | Plasma applets | none (applets just stay empty) |
+## Desktop ISO
 
-In short: the big item is a **DRM/KMS driver**. The first step is a
-`simpledrm`-style driver that exposes the firmware framebuffer as a KMS device
-with dumb buffers. KWin can then compose in software (`KWIN_COMPOSE=Q`,
-QPainter, or llvmpipe through GBM), with no GPU driver. Real GPU acceleration
-needs the GPU drivers (i915, amdgpu, nouveau) through a LinuxKPI-style layer,
-as FreeBSD does with drm-kmod. After that: memfd/timerfd/signalfd/inotify
-(small), uevents for libudev, and a seat backend.
-
-## Userland (universev2)
-
-Alpine already builds Plasma 6. Once the kernel parts exist, universev2 needs
-these package groups from Alpine `community`: `sddm`, `plasma-desktop`,
-`kwin`, `plasma-workspace`, `breeze`, `qt6-qtwayland`, `mesa-dri-gallium`,
-`mesa-gbm`, `libinput`, `seatd`, `dbus`, `elogind` or `seatd-launch`,
-`linux-pam`, `xwayland`, `konsole`, `dolphin`, about 400 packages and 1.5 GB.
-Add them to `packages.list` in the universev2 repository and rebuild its index.
-
-## Target configuration (for when the pieces above exist)
-
-`/etc/sddm.conf.d/10-wayland.conf`:
-
-```ini
-[General]
-DisplayServer=wayland
-GreeterEnvironment=QT_WAYLAND_SHELL_INTEGRATION=layer-shell
-
-[Wayland]
-CompositorCommand=kwin_wayland --drm --no-lockscreen --no-global-shortcuts --locale1
-SessionDir=/usr/share/wayland-sessions
-
-[Autologin]
-# User=alice
-# Session=plasma.desktop
+```bash
+make iso-desktop        # build/freetnu-desktop.iso, about 2.2 GB
 ```
 
-`/etc/bootd/services/60-dbus.service`:
+It contains the normal live system plus these packages, already installed:
+KWin, Plasma (workspace and desktop), SDDM with the Breeze theme, Konsole,
+Dolphin, System Settings, Firefox, Mesa (llvmpipe), D-Bus and fonts.
+At first boot `tpkg triggers` builds the caches (GSettings schemas, MIME
+database, fonts, pixbuf loaders), which takes a minute. Then bootd starts
+SDDM.
 
-```ini
-[Service]
-Description=D-Bus system message bus
-Type=simple
-Exec=/usr/bin/dbus-daemon --system --nofork --nopidfile
+Requirements: **at least 8 GB of RAM**. The live system runs from memory.
+After `sysinstall` the system is on disk and RAM matters much less.
+
+On the normal ISO you can install the same with
+`sudo tpkg install kwin plasma-desktop plasma-workspace sddm sddm-breeze firefox`.
+
+## How it fits together
+
+| Piece | On FreeTNU |
+|---|---|
+| Display | `/dev/dri/card0`: a KMS driver over the boot framebuffer (dumb buffers, page flips, PRIME export/import) |
+| Compositor | KWin with QPainter compositing (`KWIN_COMPOSE=Q`) |
+| OpenGL clients | Mesa llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`); QtQuick uses its software renderer |
+| Seat, devices | `tnu-logind`: the subset of `org.freedesktop.login1` that KWin and SDDM use (TakeControl, TakeDevice, sessions, seats, power off and reboot) |
+| D-Bus | `dbus-daemon --system`, started by bootd |
+| Input | evdev devices for libinput. While a compositor owns the display, the keyboard no longer also types into the text console |
+| Login | SDDM. PAM checks passwords through `tnu-checkpass` (FreeTNU `$tnu$` hashes). A PAM session helper creates `/run/user/<name>` (`XDG_RUNTIME_DIR`) |
+| Environment | `/etc/xdg/plasma-workspace/env/10-freetnu-graphics.sh`, also applied to SDDM sessions by `/usr/libexec/freetnu-wayland-session` |
+| Firefox | native Wayland. Its sandboxes are off: the kernel has no seccomp filters or user namespaces yet |
+
+## Starting Plasma by hand (without SDDM)
+
+From a text console as root, with the packages installed:
+
+```sh
+mkdir -p /tmp/xdg && chmod 700 /tmp/xdg && export XDG_RUNTIME_DIR=/tmp/xdg
+. /etc/xdg/plasma-workspace/env/10-freetnu-graphics.sh
+dbus-run-session startplasma-wayland
 ```
 
-`/etc/bootd/services/70-seatd.service`:
+## Known limits
 
-```ini
-[Service]
-Description=Seat management daemon
-Type=simple
-Exec=/usr/bin/seatd -g video
-```
-
-`/etc/bootd/services/80-sddm.service`, which replaces the text login on
-tty0 (remove or rename `90-getty-tty0.service`):
-
-```ini
-[Service]
-Description=SDDM display manager (Plasma Wayland)
-Type=simple
-Exec=/usr/bin/sddm
-```
-
-Then `sudo tpkg install sddm plasma-desktop kwin seatd dbus mesa-dri-gallium`
-and a reboot would bring up SDDM with "Plasma (Wayland)" as the session.
-
-## What you can do today
-
-- X11 with twm/xterm (documented and tested), or other light X11 window
-  managers from universev2.
-- No GPU acceleration and no Wayland until the kernel items above land.
-  Progress is tracked in `ROADMAP.md`.
+- Single CPU and software rendering: Plasma takes minutes to appear in QEMU
+  on an ARM Mac (x86 emulation). On real x86 hardware it is much faster, but
+  still without GPU acceleration.
+- No PipeWire (audio, screen sharing), NetworkManager, UDisks2 or UPower:
+  those applets stay empty. Use the `wifi` tool for networking.
+- Xwayland is not installed: Wayland applications only.
+- Some `kconf_update` helpers crash at exit (harmless: they are one-shot
+  settings migrations).
+- GPU drivers (i915, amdgpu, nouveau) would need a LinuxKPI-style layer in
+  the kernel. Until then there is no hardware acceleration.

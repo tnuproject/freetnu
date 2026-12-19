@@ -55,6 +55,7 @@
 8. **Processes**: demand paging, mmap, full POSIX
    signals with handlers, job control (`fg`/`bg`/^Z), threads.
 9. **Hardening**: KASLR, user-copy guards (SMAP), stack canaries, W^X audits.
-10. **Desktop (Wayland/KDE)**: simpledrm-style DRM/KMS driver, memfd_create,
-    timerfd, signalfd, inotify, uevents, seat management; then SDDM + Plasma
-    (see docs/desktop-kde-wayland.md).
+10. **Desktop (Wayland/KDE)**: done: DRM/KMS over the boot framebuffer,
+    memfd/timerfd/signalfd/inotify, tnu-logind, KWin, Plasma 6, SDDM setup.
+    Next: Firefox and SDDM login verified end to end, uevents, GPU
+    acceleration (see docs/desktop-kde-wayland.md).

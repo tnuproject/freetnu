@@ -218,8 +218,10 @@ See [ROADMAP.md](ROADMAP.md). Known limitations:
   LinuxKPI-style compatibility layer in the kernel. `tuxjail` runs Linux user-space,
   not Linux kernel drivers.
 - X11 works with twm, xterm, xclock and xeyes on the framebuffer (`startx`).
-  Wayland, KDE Plasma and SDDM do not work yet: they need DRM/KMS and more
-  kernel interfaces, see [docs/desktop-kde-wayland.md](docs/desktop-kde-wayland.md).
+  KDE Plasma 6 runs on Wayland (KWin, software rendering, no GPU
+  acceleration). `make iso-desktop` builds an ISO with Plasma, SDDM and
+  Firefox preinstalled (needs 8 GB of RAM live), see
+  [docs/desktop-kde-wayland.md](docs/desktop-kde-wayland.md).
 - `tpkg update` reaches universev2 online once the index is pushed and the
   `.tpkg` assets are uploaded to the `stable-x86_64` release. The ISO's offline
   repository and mirrors always work.

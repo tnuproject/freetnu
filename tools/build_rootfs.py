@@ -32,7 +32,20 @@ def desktop_config():
         if os.path.lexists(p): os.remove(p)
         open(p, "w").write(text); os.chmod(p, mode)
     check = "auth     required pam_exec.so expose_authtok quiet /usr/libexec/tnu-checkpass\n"
-    allow = "account  required pam_permit.so\npassword required pam_deny.so\nsession  required pam_permit.so\n"
+    # session: a private runtime directory per user, like pam_systemd/elogind
+    allow = ("account  required pam_permit.so\npassword required pam_deny.so\n"
+             "session  required pam_exec.so quiet /usr/libexec/tnu-session-dirs\n"
+             "session  required pam_env.so readenv=0 conffile=/etc/security/freetnu-session.conf\n")
+    w("usr/libexec/tnu-session-dirs", """#!/bin/sh
+# PAM session helper: /run/user/<name> owned by the user, mode 0700
+[ -n "$PAM_USER" ] || exit 0
+case "$PAM_TYPE" in open_session) ;; *) exit 0 ;; esac
+d=/run/user/$PAM_USER
+mkdir -p /run/user && chmod 755 /run/user
+[ -d "$d" ] || mkdir "$d"
+chown "$PAM_USER" "$d" && chmod 700 "$d"
+""", 0o755)
+    w("etc/security/freetnu-session.conf", "XDG_RUNTIME_DIR DEFAULT=/run/user/@{PAM_USER}\n")
     w("etc/pam.d/sddm", "# FreeTNU: passwords are checked by tnu-checkpass ($tnu$ hashes)\n" + check + allow)
     w("etc/pam.d/sddm-autologin", "auth     required pam_permit.so\n" + allow)
     w("etc/pam.d/sddm-greeter", "auth     required pam_permit.so\n" + allow)
