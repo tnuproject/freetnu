@@ -23,8 +23,22 @@ SDDM.
 Requirements: **at least 8 GB of RAM**. The live system runs from memory.
 After `sysinstall` the system is on disk and RAM matters much less.
 
-On the normal ISO you can install the same with
-`sudo tpkg install kwin plasma-desktop plasma-workspace sddm sddm-breeze firefox`.
+## Installing on a FreeTNU system (real hardware)
+
+On a system installed with `sysinstall` (or on the live system, with enough RAM):
+
+1. Connect to the network: cable, or Wi-Fi with `sudo wifi scan` then
+   `sudo wifi connect "<network name>"`.
+2. Install everything (about 830 MB from universev2):
+
+   ```sh
+   sudo desktop-install
+   ```
+
+3. `sudo reboot`. SDDM starts and you log in to "Plasma (Wayland)" with your
+   user and password. Firefox is in the application menu.
+
+To go back to the text login, remove the package: `sudo tpkg remove sddm`.
 
 ## How it fits together
 

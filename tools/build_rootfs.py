@@ -46,9 +46,25 @@ mkdir -p /run/user && chmod 755 /run/user
 chown "$PAM_USER" "$d" && chmod 700 "$d"
 """, 0o755)
     w("etc/security/freetnu-session.conf", "XDG_RUNTIME_DIR DEFAULT=/run/user/@{PAM_USER}\n")
-    w("etc/pam.d/sddm", "# FreeTNU: passwords are checked by tnu-checkpass ($tnu$ hashes)\n" + check + allow)
-    w("etc/pam.d/sddm-autologin", "auth     required pam_permit.so\n" + allow)
-    w("etc/pam.d/sddm-greeter", "auth     required pam_permit.so\n" + allow)
+    # canonical copies: bootd's sddm.sh puts them back in /etc/pam.d, since the
+    # sddm package ships Linux PAM files (pam_unix, elogind) that cannot work here
+    pam = {"sddm": "# FreeTNU: passwords are checked by tnu-checkpass ($tnu$ hashes)\n" + check + allow,
+           "sddm-autologin": "auth     required pam_permit.so\n" + allow,
+           "sddm-greeter": "auth     required pam_permit.so\n" + allow}
+    for name, text in pam.items():
+        w(f"usr/share/freetnu/pam.d/{name}", text)
+        w(f"etc/pam.d/{name}", text)
+    pkgs = " ".join(DESKTOP_PKGS)
+    w("usr/sbin/desktop-install", f"""#!/bin/tsh
+# Install KDE Plasma (Wayland), SDDM and Firefox from universev2.
+# SDDM starts at the next boot; FreeTNU's settings for it are already in place.
+echo "Installing KDE Plasma, SDDM and Firefox (about 830 MB to download)..."
+tpkg update || exit 1
+tpkg install -y {pkgs} || exit 1
+tpkg triggers
+echo ""
+echo "Done. Reboot (sudo reboot): SDDM starts and you log in to Plasma."
+""", 0o755)
     gfx = "KWIN_COMPOSE=Q LIBGL_ALWAYS_SOFTWARE=1 XCURSOR_THEME=breeze_cursors QT_QUICK_BACKEND=software"
     w("usr/libexec/freetnu-wayland-session", """#!/bin/sh
 # SDDM SessionCommand: the session gets FreeTNU's graphics settings before
@@ -76,12 +92,12 @@ CursorTheme=breeze_cursors
 MinimumUid=1000
 MaximumUid=60000
 """)
-    # live system only: straight into Plasma as the live user (sysinstall
-    # leaves this file out of the installed system, which asks for a password)
-    # live user: no automatic screen lock (it hides the desktop behind the
-    # wallpaper after a few idle minutes, and the live user has no password)
-    w("home/liveuser/.config/kscreenlockerrc", "[Daemon]\nAutolock=false\nLockOnResume=false\n")
-    w("etc/sddm.conf.d/20-live-autologin.conf", "[Autologin]\nUser=liveuser\nSession=plasma.desktop\n")
+    if DESKTOP:
+        # live system only: straight into Plasma as the live user (sysinstall
+        # leaves this file out of the installed system, which asks for a password);
+        # no automatic screen lock (it hides the desktop, and there is no password)
+        w("home/liveuser/.config/kscreenlockerrc", "[Daemon]\nAutolock=false\nLockOnResume=false\n")
+        w("etc/sddm.conf.d/20-live-autologin.conf", "[Autologin]\nUser=liveuser\nSession=plasma.desktop\n")
     hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/libexec/tnu-checkpass")
     os.makedirs(f"{STAGE}/var/lib/sddm", exist_ok=True)
 # release builds set these (CI: from the git tag); dev builds keep rootfs/etc/os-release
@@ -323,7 +339,9 @@ def main():
         # caches the package triggers build (GSettings, MIME, fonts...): made on first boot
         os.makedirs(f"{STAGE}/var/tpkg", exist_ok=True)
         open(f"{STAGE}/var/tpkg/triggers-pending", "w").write("all\n")
-        if DESKTOP: desktop_config()
+    # SDDM/PAM/session settings: inert until sddm is installed (desktop ISO
+    # or desktop-install on any FreeTNU system)
+    desktop_config()
     os.makedirs(f"{STAGE}/etc/tpkg/keys", exist_ok=True)
     pub = os.path.join(UNIVERSE, "keys/universev2.pub")
     if os.path.exists(pub): shutil.copyfile(pub, f"{STAGE}/etc/tpkg/keys/universev2.pub")
