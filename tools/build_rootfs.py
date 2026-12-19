@@ -314,7 +314,7 @@ def main():
     for n in ["su", "sudo", "passwd"]: hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/bin/{n}")
     for n in ["useradd", "userdel", "adduser"]: hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/sbin/{n}") if os.makedirs(f"{STAGE}/usr/sbin", exist_ok=True) is None else None
     install("netutils", f"{STAGE}/sbin/netutils")
-    for n in ["ifconfig", "route", "dhclient", "arp"]: hardlink(f"{STAGE}/sbin/netutils", f"{STAGE}/sbin/{n}")
+    for n in ["ifconfig", "route", "dhclient", "arp", "timesync", "ntpdate"]: hardlink(f"{STAGE}/sbin/netutils", f"{STAGE}/sbin/{n}")
     for n in ["ping", "ping6", "netstat", "host", "nslookup", "nc", "httpget"]: hardlink(f"{STAGE}/sbin/netutils", f"{STAGE}/bin/{n}")
     install("tpkg", f"{STAGE}/usr/bin/tpkg")
     install("tnusnap", f"{STAGE}/usr/sbin/tnusnap")

@@ -46,6 +46,7 @@ pub fn dup(fd: i32) -> i64 { unsafe { syscall3(SYS_DUP, fd as u64, 0, 0) } }
 pub fn klogctl(action: i32, len: i64) -> i64 { unsafe { syscall3(103, action as u64, 0, len as u64) } }
 pub fn dup2(a: i32, b: i32) -> i64 { unsafe { syscall3(SYS_DUP2, a as u64, b as u64, 0) } }
 pub fn sched_yield() { unsafe { syscall3(SYS_YIELD, 0, 0, 0); } }
+pub fn settimeofday(sec: i64, usec: i64) -> i64 { let tv = [sec, usec]; unsafe { syscall3(164, tv.as_ptr() as u64, 0, 0) } }
 pub fn sleep_ms(ms: u64) { let ts = [ms / 1000, (ms % 1000) * 1_000_000]; unsafe { syscall3(SYS_NANOSLEEP, ts.as_ptr() as u64, 0, 0); } }
 pub fn getpid() -> i32 { unsafe { syscall3(SYS_GETPID, 0, 0, 0) as i32 } }
 pub fn getppid() -> i32 { unsafe { syscall3(SYS_GETPPID, 0, 0, 0) as i32 } }

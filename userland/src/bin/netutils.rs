@@ -18,6 +18,7 @@ fn main() -> i32 {
         "ping" => ping(&rest, false),
         "ping6" => ping(&rest, true),
         "dhclient" => dhclient(&rest),
+        "timesync" | "ntpdate" => timesync(&rest),
         "netstat" => netstat(&rest),
         "arp" => { print!("{}", fs::read_to_string("/proc/net/arp").unwrap_or_default()); 0 }
         "host" | "nslookup" => host(&rest),
@@ -288,6 +289,50 @@ fn apply_lease(ifname: &str, l: &Lease, old: Option<[u8; 4]>) {
     let _ = fs::write(&format!("/var/db/dhclient.leases.{}", ifname), format!("ip {}\nmask {}\nrouter {}\nserver {}\nlease {}\n", ip4(l.ip), ip4(l.mask), l.router.map(ip4).unwrap_or_default(), ip4(l.server), l.lease).as_bytes());
 }
 
+// ---------------------------------------------------------------- SNTP
+
+/// Set the clock from the network (SNTP, RFC 4330). A PC whose CMOS clock is
+/// wrong (flat battery, reset firmware) otherwise fails every HTTPS
+/// certificate check.
+fn timesync(a: &[String]) -> i32 {
+    let quiet = a.iter().any(|x| x == "-q");
+    let only_print = a.iter().any(|x| x == "-n");
+    let mut servers: Vec<String> = a.iter().filter(|x| !x.starts_with('-')).cloned().collect();
+    if servers.is_empty() { servers = ["time.cloudflare.com", "pool.ntp.org", "time.google.com"].iter().map(|s| s.to_string()).collect(); }
+    if !only_print && sys::geteuid() != 0 { eprintln!("timesync: must be root"); return 1; }
+    for name in &servers {
+        let ips = match net::resolve(name) { Ok(v) => v, Err(_) => continue };
+        for ip in ips.into_iter().filter(|i| matches!(i, Ip::V4(_))).take(2) {
+            let fd = net::socket(net::AF_INET, net::SOCK_DGRAM | net::SOCK_CLOEXEC, 0);
+            if fd < 0 { continue; }
+            let fd = fd as i32;
+            net::set_timeout(fd, 1500);
+            let mut req = [0u8; 48];
+            req[0] = 0x23; // LI 0, version 4, client
+            let t1 = now_us();
+            if net::sendto(fd, &req, Some(&net::sockaddr(ip, 123))) < 0 { sys::close(fd); continue; }
+            let mut buf = [0u8; 128];
+            let (n, _) = net::recvfrom(fd, &mut buf);
+            let t4 = now_us();
+            sys::close(fd);
+            if n < 48 || buf[0] & 0x07 != 4 || buf[1] == 0 || buf[1] > 15 { continue; } // server mode, synchronized stratum
+            let secs = u32::from_be_bytes([buf[40], buf[41], buf[42], buf[43]]) as i64 - 2_208_988_800; // 1900 -> 1970
+            let frac = u32::from_be_bytes([buf[44], buf[45], buf[46], buf[47]]) as i64 * 1_000_000 >> 32;
+            if secs < 1_700_000_000 { continue; }
+            let t = secs * 1_000_000 + frac + (t4 - t1) / 2; // half the round trip
+            let off = (t - t4) as f64 / 1e6;
+            if only_print { println!("{}: offset {:+.3} s", name, off); return 0; }
+            if sys::settimeofday(t / 1_000_000, t % 1_000_000) < 0 { eprintln!("timesync: cannot set the clock"); return 1; }
+            if !quiet || off.abs() > 1.0 { println!("timesync: clock set from {} (was off by {:+.1} s)", name, off); }
+            return 0;
+        }
+    }
+    if !quiet { eprintln!("timesync: no time server answered"); }
+    1
+}
+
+fn now_us() -> i64 { let (s, ns) = sys::clock_realtime(); s as i64 * 1_000_000 + ns as i64 / 1000 }
+
 fn dhclient(a: &[String]) -> i32 {
     if sys::geteuid() != 0 { eprintln!("dhclient: must be root"); return 1; }
     let once = a.iter().any(|x| x == "-1");
@@ -345,6 +390,8 @@ fn dhclient(a: &[String]) -> i32 {
         sys::close(fd);
     }
     if leases.is_empty() { return 1; }
+    // the network is up: set the clock (HTTPS needs it) without holding up the caller
+    if sys::fork() == 0 { sys::exit(timesync(&[String::from("-q")])); }
     if once { return 0; }
     // keep the leases: renew at T1 (lease/2); -b detaches first
     if background && sys::fork() != 0 { return 0; }

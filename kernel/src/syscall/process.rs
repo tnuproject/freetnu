@@ -77,6 +77,8 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         204 => { let mut m = vec![0u8; (b as usize).min(128)]; if !m.is_empty() { m[0] = 1; } match put_bytes(c, &m) { Ok(()) => m.len() as i64, Err(e) => e } }
         218 => { proc::with_current(|p| p.clear_tid = a); proc::current_pid() as i64 }
         228 => sys_clock_gettime(a, b),
+        164 => sys_settime(a, 1000),         // settimeofday (timeval)
+        227 => if a == 0 { sys_settime(b, 1) } else { EINVAL }, // clock_settime(CLOCK_REALTIME)
         229 => { if b != 0 { let _ = put(b, [0i64, 1000]); } 0 }
         230 => sys_nanosleep(tf, c, d, b & 1 != 0, a),
         231 => { proc::exit_current((a & 0xff) as i32); 0 }
@@ -290,6 +292,18 @@ fn sys_gettimeofday(tv: u64) -> i64 {
     if tv == 0 { return 0; }
     let us = crate::time::now_us();
     match put(tv, [(us / 1_000_000) as i64, (us % 1_000_000) as i64]) { Ok(()) => 0, Err(e) => e }
+}
+
+/// settimeofday (timeval, second field in µs: unit 1000) and
+/// clock_settime (timespec, second field in ns: unit 1).
+fn sys_settime(ptr: u64, sub_per_us: u64) -> i64 {
+    if ptr == 0 { return 0; }
+    if proc::with_current(|p| p.uid) != 0 { return EPERM; }
+    let t: [i64; 2] = match get(ptr) { Ok(t) => t, Err(e) => return e };
+    if t[0] < 0 || t[1] < 0 { return EINVAL; }
+    let frac_us = if sub_per_us == 1000 { t[1] as u64 } else { t[1] as u64 / 1000 };
+    crate::time::set_us(t[0] as u64 * 1_000_000 + frac_us);
+    0
 }
 
 fn sys_clock_gettime(clk: u64, out: u64) -> i64 {
