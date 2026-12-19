@@ -183,7 +183,7 @@ fn overlay(p: &Plan, ov: &str) -> Result<(), String> {
     sys::chown(&home, uid, uid);
     for e in fs::read_dir(&home).unwrap_or_default() { sys::chown(&fs::join(&home, &e.name), uid, uid); }
     let _ = fs::mkdir_p(&format!("{}/var/log", ov), 0o755);
-    let _ = fs::write(&format!("{}/.whiteout", ov), b"/home/liveuser\n/var/log/sysinstall.log\n");
+    let _ = fs::write(&format!("{}/.whiteout", ov), b"/home/liveuser\n/var/log/sysinstall.log\n/etc/sddm.conf.d/20-live-autologin.conf\n");
     Ok(())
 }
 

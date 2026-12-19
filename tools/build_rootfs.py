@@ -55,7 +55,8 @@ chown "$PAM_USER" "$d" && chmod 700 "$d"
 # anything (KWin, D-Bus activated services) starts
 for f in /etc/profile /etc/xdg/plasma-workspace/env/*.sh; do [ -r "$f" ] && . "$f"; done
 export XDG_SESSION_TYPE=wayland
-exec "$@"
+# SDDM passes the session's Exec= line as one string: let the shell split it
+eval exec "$@"
 """, 0o755)
     w("etc/sddm.conf.d/10-freetnu.conf", f"""# FreeTNU: SDDM greeter on Wayland (KWin on the boot framebuffer)
 [General]
@@ -75,6 +76,9 @@ CursorTheme=breeze_cursors
 MinimumUid=1000
 MaximumUid=60000
 """)
+    # live system only: straight into Plasma as the live user (sysinstall
+    # leaves this file out of the installed system, which asks for a password)
+    w("etc/sddm.conf.d/20-live-autologin.conf", "[Autologin]\nUser=liveuser\nSession=plasma.desktop\n")
     hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/libexec/tnu-checkpass")
     os.makedirs(f"{STAGE}/var/lib/sddm", exist_ok=True)
 # release builds set these (CI: from the git tag); dev builds keep rootfs/etc/os-release
