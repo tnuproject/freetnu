@@ -274,11 +274,11 @@ fn connect(dev: &str, ssid: &str, pass: Option<&str>, save: bool, dhcp: bool) ->
 }
 
 fn connect_locked(dev: &str, ssid: &str, pass: Option<&str>, save: bool, dhcp: bool) -> i32 {
+    wait_ready(dev); // first use: the adapter is still loading its firmware
     // already there (e.g. joined at boot by 'wifi auto' while we waited): keep the link
     if let Ok(s) = get(dev) {
-        if connected(&s) && s.ssid == ssid {
+        if connected(&s) && s.ssid == ssid && pass.is_none() {
             println!("\x1b[32mConnected\x1b[0m to '{}'.", ssid);
-            if let Some(p) = pass { if save { save_network(ssid, p); } }
             let has_addr = net::ifinfo(dev).and_then(|i| i.addr).map_or(false, |a| a != [0; 4]);
             if dhcp && !has_addr {
                 if process::run(&["/sbin/dhclient", "-b", dev]) != 0 { eprintln!("wifi: DHCP failed; configure an address with: ifconfig {} <addr>/<prefix>", dev); return 1; }
@@ -315,14 +315,30 @@ fn connect_locked(dev: &str, ssid: &str, pass: Option<&str>, save: bool, dhcp: b
     print!("Connecting to '{}'", ssid);
     tnu::io::flush();
     let mut ok = false;
-    for _ in 0..40 {
+    let mut last = String::new();
+    // a full scan of both bands, authentication, association and the WPA2
+    // handshake take well over 16 s on some adapters
+    for _ in 0..90 {
         sys::sleep_ms(400);
         print!("."); tnu::io::flush();
-        if get(dev).map(|s| connected(&s)).unwrap_or(false) { ok = true; break; }
+        if let Ok(s) = get(dev) {
+            if connected(&s) { ok = true; break; }
+            let st = s.state.to_ascii_lowercase();
+            // remember the furthest step: after a few timeouts the state falls back to scan
+            let rank = |x: &str| match x { "auth" => 1, "assoc" => 2, "handshake" => 3, _ => 0 };
+            if rank(&st) >= rank(&last) { last = st; }
+        }
     }
     println!();
     if !ok {
-        eprintln!("wifi: could not connect to '{}' ({})", ssid, if pass.is_empty() { "no answer from the access point" } else { "wrong passphrase or no answer" });
+        let why = match last.as_str() {
+            "scan" => "network not found: out of range, or on a channel this adapter does not scan (see: dmesg | grep iwx)",
+            "handshake" => "WPA2 handshake failed: wrong passphrase?",
+            "auth" => "the access point did not answer the authentication",
+            "assoc" => "the access point did not answer the association",
+            _ => if pass.is_empty() { "no answer from the access point" } else { "wrong passphrase or no answer" },
+        };
+        eprintln!("wifi: could not connect to '{}' ({})", ssid, why);
         let _ = net::text_ioctl(SIOCSWLANLEAVE, dev, &[]);
         return 1;
     }
