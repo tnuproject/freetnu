@@ -493,7 +493,9 @@ impl Iwx {
     }
 
     fn start_hw(&mut self) -> Result<(), &'static str> {
+        self.step("hw: waking the card (NIC ready)");
         if !self.prepare_card_hw() { return Err("card not ready"); }
+        self.step("hw: card ready, software reset");
         if self.cfg.family == Family::F22000 {
             let hpm = self.rd_prph(R::HPM_DEBUG);
             if hpm != 0xa5a5_a5a0 && hpm & R::PERSISTENCE_BIT != 0 {
@@ -508,6 +510,7 @@ impl Iwx {
             if !self.poll_bit(R::CSR_GP_CNTRL, R::CSR_GP_CNTRL_REG_FLAG_MAC_CLOCK_READY, R::CSR_GP_CNTRL_REG_FLAG_MAC_CLOCK_READY, 25_000) {
                 return Err("timeout waiting for clock stabilization");
             }
+            self.step("hw: forcing power gating (integrated CNVi)");
             // force power gating
             let all = !0u32;
             if !self.set_bits_prph(R::HPM_HIPM_GEN_CFG, R::HPM_HIPM_GEN_CFG_CR_FORCE_ACTIVE, all) { return Err("power gating"); }
@@ -517,7 +520,9 @@ impl Iwx {
             if !self.set_bits_prph(R::HPM_HIPM_GEN_CFG, 0, !R::HPM_HIPM_GEN_CFG_CR_FORCE_ACTIVE) { return Err("power gating"); }
             self.sw_reset();
         }
+        self.step("hw: power management init (APM)");
         if !self.apm_init() { return Err("APM init failed"); }
+        self.step("hw: checking the radio switch (rfkill)");
         self.setb(R::CSR_GP_CNTRL, R::CSR_GP_CNTRL_REG_FLAG_RFKILL_WAKE_L1A_EN);
         if self.rd(R::CSR_GP_CNTRL) & R::CSR_GP_CNTRL_REG_FLAG_HW_RF_KILL_SW == 0 {
             return Err("radio is disabled by the hardware switch (rfkill); turn wireless on and it will start");
@@ -945,7 +950,7 @@ impl Iwx {
 
     /// Bring-up progress in the kernel log (first attempt only), so a hang on
     /// real hardware shows the step it stopped at (verbose boot / dmesg).
-    fn step(&self, what: &str) { if self.tries <= 1 { crate::klog!("iwx: {}", what); } }
+    fn step(&self, what: &str) { if self.tries <= 1 { crate::klog!("iwx: [{} ms] {}", now_ms(), what); } }
 
     fn wait_init(&mut self, flag: u32, ms: u64) -> bool {
         let end = now_ms() + ms;
