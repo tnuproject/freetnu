@@ -61,6 +61,8 @@ pub struct Vap {
     pub aid: u16,
     pub anonce: [u8; 32],
     pub snonce: [u8; 32],
+    /// the SNonce before the last one: message 3 may answer an earlier message 2
+    pub prev_snonce: [u8; 32],
     pub ptk: Option<[u8; 48]>,
     pub gtk: Option<(u8, [u8; 16])>,
     pub pn: u64,
@@ -73,7 +75,7 @@ pub struct Vap {
 impl Vap {
     pub fn new() -> Vap {
         Vap { state: State::Init, ssid: String::new(), psk: None, bss: None, scan: Vec::new(), scan_ch: 0, scan_next: 0, timeout: 0, tries: 0,
-            seq: 0, aid: 0, anonce: [0; 32], snonce: [0; 32], ptk: None, gtk: None, pn: 1, replay: 0, rx_pn: 0, rssi: -100, want_scan: false }
+            seq: 0, aid: 0, anonce: [0; 32], snonce: [0; 32], prev_snonce: [0; 32], ptk: None, gtk: None, pn: 1, replay: 0, rx_pn: 0, rssi: -100, want_scan: false }
     }
     fn tk(&self) -> Option<[u8; 16]> { self.ptk.map(|p| { let mut k = [0u8; 16]; k.copy_from_slice(&p[32..48]); k }) }
 }
@@ -326,6 +328,10 @@ fn to_ether_inner(i: &mut Ifnet, f: &[u8], link: &mut Option<bool>) -> Option<Ve
                     if let Some(w) = i.driver.wlan() { w.assoc_done(aid); }
                     let v = i.wlan.as_mut()?;
                     let b = v.bss.clone().unwrap();
+                    // a new association is a new handshake: the AP restarts its
+                    // replay counter, and old nonces and keys mean nothing now
+                    v.replay = 0; v.ptk = None; v.gtk = None;
+                    v.snonce = [0; 32]; v.prev_snonce = [0; 32]; v.anonce = [0; 32];
                     if b.rsn && v.psk.is_some() { v.state = State::Handshake; v.timeout = now + 3000; v.tries = 0; }
                     else { v.state = State::Run; }
                     crate::klog!("{}: associated with {} \"{}\" channel {}{}", i.name, super::addr::fmt_mac(&b.bssid), b.ssid, b.channel, if b.rsn { ", starting WPA2 handshake" } else { "" });
@@ -461,19 +467,37 @@ fn eapol_input(i: &mut Ifnet, p: &[u8]) {
     if !ack { return; }
     if v.replay != 0 && replay < v.replay { return; }
     if has_mic {
-        let Some(ptk) = v.ptk.or_else(|| if pairwise { Some(derive_ptk(&psk, &bssid, &mac, &nonce, &v.snonce)) } else { None }) else { return };
         let mut z = p.to_vec();
         for b in &mut z[81..97] { *b = 0; }
-        let mic = crypto::hmac_sha1(&ptk[..16], &[&z]);
-        if mic[..16] != p[81..97] { crate::klog!("{}: WPA2: bad MIC (wrong passphrase?)", i.name); return; }
+        let ok = |ptk: &[u8; 48]| crypto::hmac_sha1(&ptk[..16], &[&z])[..16] == p[81..97];
+        if let Some(ptk) = v.ptk {
+            if !ok(&ptk) { crate::klog!("{}: WPA2: bad MIC on a group key message", i.name); return; }
+        } else if pairwise {
+            // message 3 answers one of our messages 2: try the current SNonce,
+            // then the one before (the AP resent message 1 while ours was in flight)
+            let cur = v.snonce;
+            let prev = v.prev_snonce;
+            if ok(&derive_ptk(&psk, &bssid, &mac, &nonce, &cur)) {
+            } else if prev != [0; 32] && ok(&derive_ptk(&psk, &bssid, &mac, &nonce, &prev)) {
+                v.snonce = prev;
+            } else {
+                crate::klog!("{}: WPA2: bad MIC in message 3/4 (wrong passphrase?)", i.name);
+                return;
+            }
+        } else { return; }
     }
     v.replay = replay;
     if pairwise && !has_mic {
         // message 1/4
+        // a resent message 1 (same ANonce) gets the same SNonce, as in
+        // wpa_supplicant: the AP may already hold our first message 2
+        if v.snonce == [0; 32] || v.anonce != nonce {
+            let mut r = [0u8; 32];
+            crate::fs::file::random_bytes(&mut r);
+            v.prev_snonce = v.snonce;
+            v.snonce = r;
+        }
         v.anonce = nonce;
-        let mut r = [0u8; 32];
-        crate::fs::file::random_bytes(&mut r);
-        v.snonce = r;
         v.ptk = None;
         let ptk = derive_ptk(&psk, &bssid, &mac, &v.anonce, &v.snonce);
         let msg = eapol_key(0x010A, replay, &v.snonce, &RSN_IE, &ptk);
