@@ -86,3 +86,31 @@ pub fn udelay(us: u64) {
     let start = uptime_us();
     while uptime_us() - start < us { core::hint::spin_loop(); }
 }
+
+/// Re-measure the TSC against the CMOS RTC (one full second between two
+/// second-register changes). For machines without a counting PIT when CPUID
+/// leaf 15h does not give the crystal frequency. Takes up to ~2 s.
+pub fn calibrate_tsc_rtc() -> bool {
+    let sec = || unsafe {
+        // wait until no update is in progress, then read the seconds register
+        let mut guard = 0u32;
+        loop { outb(0x70, 0x0A); if inb(0x71) & 0x80 == 0 || guard > 1_000_000 { break; } guard += 1; }
+        outb(0x70, 0x00); inb(0x71)
+    };
+    // bound every wait by TSC cycles at a generous 6 GHz (never longer than ~3 s)
+    let limit = 6_000_000_000u64 * 3 / 2;
+    let wait_change = |from: u8| -> Option<u64> {
+        let start = rdtsc();
+        while rdtsc() - start < limit { if sec() != from { return Some(rdtsc()); } }
+        None
+    };
+    let s0 = sec();
+    let Some(t1) = wait_change(s0) else { return false };
+    let s1 = sec();
+    let Some(t2) = wait_change(s1) else { return false };
+    let per_us = (t2 - t1) / 1_000_000;
+    if !(200..20_000).contains(&per_us) { return false; }
+    TSC_PER_US.store(per_us, Ordering::Relaxed);
+    *TSC_SOURCE.lock() = "CMOS RTC";
+    true
+}

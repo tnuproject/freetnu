@@ -175,6 +175,11 @@ extern "C" fn kmain() -> ! {
     let force = cmdline_arg("clock") == Some("lapic");
     if force || !crate::arch::lapic::pit_counts() {
         klog!("irq: {}; using the local APIC timer", if force { "clock=lapic" } else { "the PIT is not counting (8254 clock gated)" });
+        if pit::tsc_source() != "CPUID.15h" {
+            let old = pit::tsc_mhz();
+            if pit::calibrate_tsc_rtc() { klog!("tsc: re-measured against the RTC: {} MHz (was {} MHz)", pit::tsc_mhz(), old); }
+            else { klog!("tsc: the RTC could not be used, keeping {} MHz", old); }
+        }
         if !crate::arch::lapic::start_timer(pit::HZ) { klog!("irq: \x1b[31mno working timer: sleeping programs will not wake up\x1b[0m"); }
     }
     time::init();
