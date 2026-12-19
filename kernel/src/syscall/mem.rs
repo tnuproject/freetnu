@@ -18,8 +18,16 @@ pub fn dispatch(_tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: 
         12 => sys_brk(a),
         25 => sys_mremap(a, b, c, d, e),
         26 | 28 | 149 | 150 | 151 | 152 => 0, // msync, madvise, mlock, munlock, mlockall, munlockall
-        27 => { // mincore: everything is "resident" from the caller's point of view
+        27 => { // mincore: ENOMEM for any page outside a mapping (Mesa and
+            // others use it to tell pointers from small integers), else resident
+            if a & 0xfff != 0 { return EINVAL; }
             let pages = ((b + 0xfff) / 0x1000) as usize;
+            let sp = match space() { Ok(s) => s, Err(e) => return e };
+            let mapped = {
+                let vmas = sp.vmas.lock();
+                (0..pages as u64).all(|i| { let p = a + i * 0x1000; vmas.iter().any(|m| m.start <= p && p < m.end) })
+            };
+            if !mapped { return ENOMEM; }
             match uslice_mut(c, pages) { Ok(s) => { s.fill(1); 0 } Err(e) => e }
         }
         _ => ENOSYS,
@@ -58,7 +66,13 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
                 }
                 let k = if k == 0 && matches!(node.inner.lock().kind, Kind::Shm(_)) { 5 } else { k };
                 match k {
-                    0 => Backing::File { node: node.clone(), offset: off },
+                    0 => {
+                        let key = alloc::sync::Arc::as_ptr(node) as usize;
+                        let mut names = crate::mm::paging::MAP_NAMES.lock();
+                        if names.len() > 4096 { names.clear(); }
+                        names.insert(key, g.path.clone());
+                        Backing::File { node: node.clone(), offset: off }
+                    }
                     5 => {
                         let Kind::Shm(o) = &node.inner.lock().kind else { return EINVAL };
                         Backing::Shm { obj: o.clone(), offset: off, shared: flags & MAP_SHARED != 0 }

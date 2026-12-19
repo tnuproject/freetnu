@@ -293,6 +293,7 @@ fn install_archive(data: &[u8], origin: &str) -> Result<Pkg, String> {
         }
         files.push(app_dir.clone());
     }
+    for f in &files { mark_triggers(f); }
     let db = format!("{}/installed/{}", STATE, p.name);
     let _ = fs::mkdir_p(&db, 0o755);
     let _ = fs::write(&format!("{}/manifest", db), &man.data);
@@ -333,7 +334,53 @@ fn auto_snapshot(what: &str) {
     }
 }
 
+// ------------------------------------------------------------------ triggers
+//
+// Caches Alpine rebuilds with apk triggers after packages change: GSettings
+// schemas (GTK, GLib programs abort without them), the MIME database (KDE
+// file types), fonts, GDK pixbuf loaders, GIO modules, desktop files.
+const TRIGGERS: &[(&str, &[&str])] = &[
+    ("/usr/share/glib-2.0/schemas/", &["glib-compile-schemas", "/usr/share/glib-2.0/schemas"]),
+    ("/usr/share/mime/packages/", &["update-mime-database", "/usr/share/mime"]),
+    ("/usr/share/fonts/", &["fc-cache", "-s"]),
+    ("/usr/lib/gdk-pixbuf-2.0/", &["gdk-pixbuf-query-loaders", "--update-cache"]),
+    ("/usr/lib/gio/modules/", &["gio-querymodules", "/usr/lib/gio/modules"]),
+    ("/usr/share/applications/", &["update-desktop-database", "-q", "/usr/share/applications"]),
+];
+static TRIGGERED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+fn mark_triggers(path: &str) {
+    for (i, (prefix, _)) in TRIGGERS.iter().enumerate() {
+        if path.starts_with(prefix) { TRIGGERED.fetch_or(1 << i, core::sync::atomic::Ordering::Relaxed); }
+    }
+}
+fn run_triggers() {
+    let set = TRIGGERED.swap(0, core::sync::atomic::Ordering::Relaxed);
+    run_trigger_set(set);
+}
+/// `tpkg triggers`: rebuild every cache (after packages were unpacked
+/// without tpkg, e.g. preinstalled in the image).
+fn all_triggers() -> i32 {
+    if !need_root() { return 1; }
+    run_trigger_set(u32::MAX);
+    sys::unlink(&format!("{}/triggers-pending", STATE));
+    0
+}
+fn run_trigger_set(set: u32) {
+    for (i, (_, cmd)) in TRIGGERS.iter().enumerate() {
+        if set & (1 << i) == 0 { continue; }
+        let Some(bin) = tnu::process::find_in_path(cmd[0]) else { continue };
+        println!("Processing triggers: {}", cmd.join(" "));
+        if let Ok(pid) = tnu::process::spawn(&bin, cmd, &env::vars()) { tnu::process::wait(pid); }
+    }
+}
+
 fn install(names: &[String], yes: bool, reinstall: bool) -> i32 {
+    let r = install_inner(names, yes, reinstall);
+    run_triggers();
+    r
+}
+
+fn install_inner(names: &[String], yes: bool, reinstall: bool) -> i32 {
     if !need_root() { return 1; }
     let mut local: Vec<String> = names.iter().filter(|n| n.ends_with(".tpkg") || n.contains('/')).cloned().collect();
     let repo: Vec<String> = names.iter().filter(|n| !local.contains(n)).cloned().collect();
@@ -449,6 +496,7 @@ fn main() -> i32 {
         }
         "install" => { if rest.is_empty() { eprintln!("E: no packages specified"); return 1; } install(rest, yes, false) }
         "reinstall" => install(rest, yes, true),
+        "triggers" => all_triggers(),
         "remove" | "purge" | "uninstall" => remove(rest, yes),
         "search" => {
             let q = rest.join(" ").to_lowercase();

@@ -26,8 +26,36 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                 if !proc::signal::fault_signal(sig, addr) {
                     let pid = proc::current_pid();
                     let name = proc::with_current(|p| p.name.clone());
-                    let extra = if v == 14 { alloc::format!(" addr={:#x}", addr) } else { alloc::string::String::new() };
+                    let mut extra = if v == 14 { alloc::format!(" addr={:#x}", addr) } else { alloc::string::String::new() };
+                    // where the faulting instruction is: file + offset
+                    let rip = tf.rip;
+                    let place = proc::with_current(|p| p.space.as_ref().and_then(|sp| sp.vmas.lock().iter().find(|m| m.start <= rip && rip < m.end)
+                        .map(|m| match (crate::mm::paging::map_name(&m.backing), &m.backing) {
+                            (Some(n), crate::mm::paging::Backing::File { offset, .. }) => alloc::format!(" in {}+{:#x}", n, rip - m.start + offset),
+                            _ => alloc::format!(" in [{}]+{:#x}", m.name, rip - m.start),
+                        })));
+                    if let Some(pl) = place { extra.push_str(&pl); }
+                    // a short backtrace: stack words that point into executable file mappings
+                    let rsp = tf.rsp;
+                    let bt: alloc::vec::Vec<alloc::string::String> = proc::with_current(|p| {
+                        let mut out = alloc::vec::Vec::new();
+                        let Some(sp) = p.space.as_ref() else { return out };
+                        let vmas = sp.vmas.lock();
+                        for i in 0..512u64 {
+                            let a = rsp + i * 8;
+                            let Some(ph) = crate::mm::paging::translate(sp.pml4, a) else { break };
+                            let v = unsafe { *(crate::mm::phys_to_virt(ph & !7) as *const u64) };
+                            if let Some(m) = vmas.iter().find(|m| m.start <= v && v < m.end && m.prot & 4 != 0) {
+                                if let (Some(n), crate::mm::paging::Backing::File { offset, .. }) = (crate::mm::paging::map_name(&m.backing), &m.backing) {
+                                    out.push(alloc::format!("{}+{:#x}", n.rsplit('/').next().unwrap_or(&n), v - m.start + offset));
+                                    if out.len() >= 8 { break; }
+                                }
+                            }
+                        }
+                        out
+                    });
                     crate::klog!("{}[{}]: {} at rip={:#x}{} err={:#x} - killed (signal {})", name, pid, EXC_NAMES[v as usize], tf.rip, extra, tf.error, sig);
+                    if !bt.is_empty() { crate::klog!("{}[{}]: stack: {}", name, pid, bt.join(" < ")); }
                     let mut procs = proc::PROCS.lock();
                     let tgid = procs.get(&pid).map(|p| p.tgid).unwrap_or(pid);
                     proc::exit_group_locked(&mut procs, tgid, sig as i32 | 0x80);

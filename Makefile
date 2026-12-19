@@ -9,7 +9,7 @@ KERNEL    := kernel/target/x86_64-unknown-none/release/freetnu
 QEMU_ARGS := -M q35 -m $(QEMU_MEM) -cdrom $(ISO) -serial stdio -no-reboot \
              -device qemu-xhci -device usb-kbd
 
-.PHONY: all kernel userland rootfs iso release universe run run-uefi run-headless clean limine
+.PHONY: all kernel userland rootfs iso iso-desktop release universe run run-uefi run-headless clean limine
 
 all: iso
 
@@ -28,6 +28,11 @@ rootfs: userland
 
 iso: third_party/limine/limine kernel rootfs
 	tools/mkiso.sh $(ISO)
+
+# live/installable image with KDE Plasma (Wayland), SDDM and Firefox preinstalled
+iso-desktop: third_party/limine/limine kernel userland
+	FREETNU_DESKTOP=1 python3 tools/build_rootfs.py
+	tools/mkiso.sh build/freetnu-desktop.iso
 
 # universev2 packages for the image (clones github.com/tnuproject/universev2 into universev2/)
 universe:

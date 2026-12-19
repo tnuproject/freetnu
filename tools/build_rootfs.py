@@ -17,6 +17,12 @@ UNIVERSE_OUT = os.path.join(UNIVERSE, "out")
 # preinstalled from universev2 (curl gives tpkg its HTTPS transport; iwx-firmware
 # lets Intel Wi-Fi 6/6E adapters work out of the box)
 BASE_PKGS = ["curl", "ca-certificates-bundle", "ncurses-terminfo-base", "iwx-firmware"]
+# FREETNU_DESKTOP=1 (make iso-desktop): KDE Plasma on Wayland, SDDM and Firefox
+DESKTOP = os.environ.get("FREETNU_DESKTOP", "") == "1"
+DESKTOP_PKGS = ["dbus", "kwin", "plasma-workspace", "plasma-desktop", "xdg-desktop-portal-kde", "kscreen",
+                "systemsettings", "kde-cli-tools", "breeze", "breeze-icons", "breeze-cursors", "sddm", "sddm-breeze",
+                "konsole", "dolphin", "font-dejavu", "gsettings-desktop-schemas", "shared-mime-info",
+                "mesa-dri-gallium", "mesa-egl", "firefox"]
 # release builds set these (CI: from the git tag); dev builds keep rootfs/etc/os-release
 VERSION = os.environ.get("FREETNU_VERSION", "")
 CODENAME = os.environ.get("FREETNU_CODENAME", "")
@@ -113,6 +119,9 @@ def preinstall(names, idx):
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
                 if os.path.lexists(dest) and not os.path.isdir(dest): os.remove(dest)
                 if ti.issym(): os.symlink(ti.linkname, dest)
+                elif ti.islnk():
+                    src = os.path.join(STAGE, ti.linkname[6:] if ti.linkname.startswith("files/") else ti.linkname)
+                    if os.path.exists(src): shutil.copyfile(src, dest); os.chmod(dest, ti.mode & 0o7777)
                 elif ti.isfile():
                     open(dest, "wb").write(t.extractfile(ti).read()); os.chmod(dest, ti.mode & 0o7777)
                 files.append("/" + rel)
@@ -248,7 +257,11 @@ def main():
     with open(f"{STAGE}/etc/shadow", "w") as f:
         f.write(f"root:{shadow_hash('freetnu')}:0:0:99999:7:::\nliveuser::0:0:99999:7:::\nnobody:!:0:0:99999:7:::\n")
     idx = build_repo()
-    if idx: preinstall(BASE_PKGS, idx)
+    if idx:
+        preinstall(BASE_PKGS + (DESKTOP_PKGS if DESKTOP else []), idx)
+        # caches the package triggers build (GSettings, MIME, fonts...): made on first boot
+        os.makedirs(f"{STAGE}/var/tpkg", exist_ok=True)
+        open(f"{STAGE}/var/tpkg/triggers-pending", "w").write("all\n")
     os.makedirs(f"{STAGE}/etc/tpkg/keys", exist_ok=True)
     pub = os.path.join(UNIVERSE, "keys/universev2.pub")
     if os.path.exists(pub): shutil.copyfile(pub, f"{STAGE}/etc/tpkg/keys/universev2.pub")

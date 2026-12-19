@@ -1,0 +1,4 @@
+[Service]
+Description=Package caches (GSettings schemas, MIME types, fonts)
+Type=oneshot
+Exec=/bin/tsh /etc/bootd/scripts/tpkg-triggers.sh

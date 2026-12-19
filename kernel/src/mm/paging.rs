@@ -132,6 +132,13 @@ pub enum Backing {
     Shm { obj: alloc::sync::Arc<super::shm::ShmObj>, offset: u64, shared: bool },
 }
 
+/// Paths of mapped files (by node address), for crash reports and
+/// /proc/<pid>/maps. Refreshed at every mmap, so a reused address is renamed.
+pub static MAP_NAMES: spin::Mutex<alloc::collections::BTreeMap<usize, alloc::string::String>> = spin::Mutex::new(alloc::collections::BTreeMap::new());
+pub fn map_name(b: &Backing) -> Option<alloc::string::String> {
+    match b { Backing::File { node, .. } => MAP_NAMES.lock().get(&(alloc::sync::Arc::as_ptr(node) as usize)).cloned(), _ => None }
+}
+
 #[derive(Clone)]
 pub struct Vma { pub start: u64, pub end: u64, pub prot: u32, pub backing: Backing, pub name: &'static str }
 

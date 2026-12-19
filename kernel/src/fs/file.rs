@@ -127,7 +127,7 @@ pub fn read(f: &FileRef, buf: &mut [u8]) -> Io {
     let (io, adv) = match &of.kind {
         FileKind::Snapshot(data) => {
             let n = buf.len().min(data.len().saturating_sub(off));
-            buf[..n].copy_from_slice(&data[off..off + n]);
+            if n > 0 { buf[..n].copy_from_slice(&data[off..off + n]); } // reading past the end gives 0 bytes
             (Io::Done(n as i64), n)
         }
         FileKind::PipeRead(p) => {
@@ -206,7 +206,7 @@ pub fn read(f: &FileRef, buf: &mut [u8]) -> Io {
             match &g.kind {
                 Kind::File(d) => {
                     let n = buf.len().min(d.len().saturating_sub(off));
-                    buf[..n].copy_from_slice(&d[off..off + n]);
+                    if n > 0 { buf[..n].copy_from_slice(&d[off..off + n]); } // reading past the end gives 0 bytes
                     (Io::Done(n as i64), n)
                 }
                 Kind::Shm(o) => { let n = o.read(off as u64, buf); (Io::Done(n as i64), n) }
@@ -273,7 +273,7 @@ pub fn read(f: &FileRef, buf: &mut [u8]) -> Io {
                     Device::BootFile(i) => {
                         let d = crate::fs::persist::boot_file(i);
                         let n = buf.len().min(d.len().saturating_sub(off));
-                        buf[..n].copy_from_slice(&d[off..off + n]);
+                        if n > 0 { buf[..n].copy_from_slice(&d[off..off + n]); } // reading past the end gives 0 bytes
                         (Io::Done(n as i64), n)
                     }
                 },

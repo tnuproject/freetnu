@@ -4,7 +4,7 @@
 usage: tools/qemu_script.py <iso|none> <script> [--out FILE] [--qemu-args "..."]
 
 Script lines:
-  WAIT <text>      wait (up to 300 s) until <text> appears on the serial console
+  WAIT <text>      wait (QS_WAIT seconds, default 300) until <text> appears on the serial console
   SEND <text>      type <text>; a trailing \\n becomes Enter
   SLEEP <seconds>  pause
   MON <command>    send a QEMU monitor command (sendkey, mouse_move, screendump ...)
@@ -37,10 +37,11 @@ def main():
     if s is None: q.kill(); print("cannot connect to serial"); return 1
     s.settimeout(0.2)
     buf = bytearray()
+    live = open(out, "wb")  # written as it arrives: the transcript survives an interrupted run
     def pump():
         try:
             d = s.recv(65536)
-            if d: buf.extend(d)
+            if d: buf.extend(d); live.write(d); live.flush()
         except socket.timeout: pass
         except OSError: pass
     def monitor(c):
@@ -80,7 +81,7 @@ def main():
         t0 = time.time()
         while time.time() - t0 < 1: pump()
     finally:
-        open(out, "wb").write(bytes(buf))
+        live.close()
         q.terminate()
         try: q.wait(5)
         except subprocess.TimeoutExpired: q.kill()
