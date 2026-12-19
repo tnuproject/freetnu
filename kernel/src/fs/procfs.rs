@@ -139,9 +139,10 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
                     }
                     ProcFile::PidStatus(_) => {
                         let threads = procs.values().filter(|t| t.tgid == pr.tgid).count();
-                        let _ = write!(s, "Name:\t{}\nState:\t{}\nTgid:\t{}\nPid:\t{}\nPPid:\t{}\nUid:\t{}\t{}\t{}\t{}\nGid:\t{}\t{}\t{}\t{}\nVmRSS:\t{} kB\nThreads:\t{}\nSigPnd:\t{:016x}\nSigBlk:\t{:016x}\n",
+                        let _ = write!(s, "Name:\t{}\nState:\t{}\nTgid:\t{}\nPid:\t{}\nPPid:\t{}\nUid:\t{}\t{}\t{}\t{}\nGid:\t{}\t{}\t{}\t{}\nVmRSS:\t{} kB\nThreads:\t{}\nSigPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{:016x}\n",
                             pr.name, st, pr.tgid, pr.pid, pr.ppid, pr.ruid, pr.uid, pr.suid, pr.uid, pr.rgid, pr.gid, pr.gid, pr.gid,
-                            pr.mem_kb(), threads, pr.sig.pending, pr.sig.mask);
+                            pr.mem_kb(), threads, pr.sig.pending, pr.sig.mask,
+                            (1..65).filter(|&i| pr.sig.actions[i].handler == 1).fold(0u64, |m, i| m | 1 << (i - 1)));
                     }
                     ProcFile::PidCmdline(_) => { for a in &pr.cmdline { s.push_str(a); s.push('\0'); } }
                     ProcFile::PidComm(_) => { let _ = writeln!(s, "{}", pr.name); }
