@@ -78,6 +78,9 @@ MaximumUid=60000
 """)
     # live system only: straight into Plasma as the live user (sysinstall
     # leaves this file out of the installed system, which asks for a password)
+    # live user: no automatic screen lock (it hides the desktop behind the
+    # wallpaper after a few idle minutes, and the live user has no password)
+    w("home/liveuser/.config/kscreenlockerrc", "[Daemon]\nAutolock=false\nLockOnResume=false\n")
     w("etc/sddm.conf.d/20-live-autologin.conf", "[Autologin]\nUser=liveuser\nSession=plasma.desktop\n")
     hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/libexec/tnu-checkpass")
     os.makedirs(f"{STAGE}/var/lib/sddm", exist_ok=True)

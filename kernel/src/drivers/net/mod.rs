@@ -82,6 +82,7 @@ pub fn probe() {
     for d in devs {
         if d.vendor == 0x8086 && iwx::supported(d.device) {
             crate::drivers::wlan::pci_device(&d);
+            if crate::cmdline_arg("iwx") == Some("off") { crate::klog!("iwx: disabled on the boot command line (iwx=off)"); continue; }
             if let Some((mac, drv)) = iwx::attach(&d) { register("wlan", mac, drv, true); }
             continue;
         }
