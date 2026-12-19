@@ -170,6 +170,13 @@ extern "C" fn kmain() -> ! {
     pic::init();
     pit::init();
     klog!("irq: 8259A PIC remapped to 0x20-0x2f, PIT at {} Hz", pit::HZ);
+    // recent Intel chipsets may gate the 8254 clock: then IRQ0 never fires
+    // and the local APIC timer becomes the tick (clock=lapic forces it)
+    let force = cmdline_arg("clock") == Some("lapic");
+    if force || !crate::arch::lapic::pit_counts() {
+        klog!("irq: {}; using the local APIC timer", if force { "clock=lapic" } else { "the PIT is not counting (8254 clock gated)" });
+        if !crate::arch::lapic::start_timer(pit::HZ) { klog!("irq: \x1b[31mno working timer: sleeping programs will not wake up\x1b[0m"); }
+    }
     time::init();
     klog!("rtc: system clock set from CMOS, epoch {}", time::boot_time());
 

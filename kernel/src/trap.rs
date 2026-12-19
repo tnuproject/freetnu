@@ -73,7 +73,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             proc::tick();
             crate::net::poll();
             crate::drivers::console::tick();
-            pic::eoi(0);
+            if crate::arch::lapic::active() { crate::arch::lapic::eoi(); } else { pic::eoi(0); }
         }
         33 => {
             crate::drivers::keyboard::irq();
