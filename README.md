@@ -106,13 +106,14 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 | **Graphics** | Native resolution through the firmware framebuffer (simpledrm-style DRM/KMS). Rendering is on the CPU (Mesa llvmpipe/lavapipe). `invidio` manages Intel iGPUs and NVIDIA Optimus (power down to D3hot), see [invidio](https://github.com/tnuproject/invidio). |
 | **Backlight** | Intel PCH PWM (LCD) and eDP AUX DPCD (OLED). ACPI `_BCM` and brightness hotkeys. |
 | **Storage** | NVMe, AHCI (SATA SSD/HDD), USB mass storage (bulk-only SCSI). GPT and MBR partitions. |
-| **Filesystems** | ext3/ext4 root (JBD2 journal, extents, page cache for large files, xattrs and POSIX ACLs). FAT12/16/32 volumes read-write with long names; ext2/ext3/ext4 volumes (USB disks, other partitions) read-only. |
+| **Filesystems** | ext3/ext4 root (JBD2 journal, extents, page cache for large files, xattrs and POSIX ACLs). FAT12/16/32 and exFAT volumes read-write with long names; ext2/ext3/ext4 volumes (USB disks, other partitions) read-only. |
 | **USB** | xHCI (USB 2/3, MSI-X), hubs at any depth, HID boot keyboards and mice, mass storage, hot-plug. Every other device is reachable from user space through usbfs (`/dev/bus/usb`, libusb): fingerprint readers (libfprint/fprintd), `lsusb`, pyusb… (no isochronous transfers yet, so no webcams or USB audio). |
 | **Input** | PS/2 keyboard and mouse, USB HID, I2C HID touchpads (Windows Precision → Linux multitouch). All FreeBSD console keymaps (`keymap=`, chosen in the installer). |
 | **Wi-Fi** | Intel AX200/AX201/AX210/AX211/9560 (iwx, ported from OpenBSD; firmware preinstalled). WPA2-PSK/CCMP, 2.4 and 5 GHz, A-MSDU. A database of 1462 PCI/USB IDs reports which other chips exist and which driver they would need. |
 | **Ethernet** | Intel e1000/e1000e/igb class, Realtek RTL8111/8168/8169 and RTL8139, virtio-net. |
 | **Audio** | Intel HD Audio (Realtek/Conexant/… codecs, speaker/headphone jack switching, analog microphone and line-in capture), exposed through ALSA (`/dev/snd/*`). DSP-attached digital microphones (SOF) are not supported. |
 | **Laptop** | Batteries and AC (`/sys/class/power_supply`), lid switch, power and sleep buttons, ASUS WMI hotkeys, keyboard backlight (`/sys/class/leds`). |
+| **Power** | Suspend-to-idle (`/sys/power/state`, Sleep in Plasma): tasks frozen, panel off, idle CPUs without a tick; wakes on a key, the touchpad, the power button or the lid. Intel HWP frequency scaling with energy/performance preferences (`/sys/devices/system/cpu/cpufreq`). No S3. |
 
 The reference machine is an ASUS Vivobook (Intel Tiger Lake + NVIDIA RTX 3050,
 AX201 Wi-Fi, OLED panel). The full system is tested in QEMU on every change.
@@ -242,11 +243,14 @@ are still simpler than Linux's:
 - **One big kernel lock.** All CPUs run programs, but kernel code runs under
   one lock, so system-call-heavy workloads scale less well than on Linux.
   NVMe and AHCI disk I/O is still synchronous (polled) inside that lock.
+- **Suspend.** Only suspend-to-idle: devices stay powered (no D3/S0ix),
+  so a sleeping laptop uses more battery than under Linux. No S3, no
+  hibernation.
 - **No GPU acceleration.** Rendering is done on the CPU (llvmpipe). A
   DRM driver for Intel Xe is planned. NVIDIA dGPUs can only be powered down.
 - **Filesystems.** ext4 filesystems with 64bit, flex_bg or metadata checksums
   (the `mkfs.ext4` default) are mounted read-only; inline data is not
-  supported. exFAT and NTFS are not supported.
+  supported. NTFS is not supported.
 - **Devices.** No Bluetooth stack, no webcams (USB isochronous transfers and
   V4L2 are missing) and no DSP microphones yet.
 - **Wi-Fi.** Only Intel iwx chips have a native driver. Others need a USB

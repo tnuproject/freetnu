@@ -463,7 +463,9 @@ fn handle(bus: &mut Bus, st: &mut State, m: &Msg) {
             }
         }
         ("org.freedesktop.login1.Manager", n) if n.starts_with("Can") => {
-            let v = if n == "CanPowerOff" || n == "CanReboot" { "yes" } else { "na" };
+            // suspend = the kernel's suspend-to-idle (/sys/power/state)
+            let can_sleep = fs::exists("/sys/power/state");
+            let v = if n == "CanPowerOff" || n == "CanReboot" || (n == "CanSuspend" && can_sleep) { "yes" } else { "na" };
             let mut w = W::new(); w.s(v); bus.reply(m, "s", &w.b, None);
         }
         ("org.freedesktop.login1.Manager", "PowerOff") | ("org.freedesktop.login1.Manager", "Reboot") => {
@@ -472,8 +474,19 @@ fn handle(bus: &mut Bus, st: &mut State, m: &Msg) {
             bus.signal(ROOT, "org.freedesktop.login1.Manager", "PrepareForShutdown", "b", &w.b);
             power(if member == "Reboot" { "reboot" } else { "poweroff" });
         }
+        ("org.freedesktop.login1.Manager", "Suspend") if fs::exists("/sys/power/state") => {
+            bus.reply(m, "", &[], None);
+            let mut w = W::new(); w.bool(true);
+            bus.signal(ROOT, "org.freedesktop.login1.Manager", "PrepareForSleep", "b", &w.b);
+            // give the screen locker a moment to cover the session
+            sys::sleep_ms(700);
+            // returns after the wake-up (every task is frozen meanwhile)
+            if fs::write("/sys/power/state", b"mem\n").is_err() { eprintln!("tnu-logind: suspend failed"); }
+            let mut w = W::new(); w.bool(false);
+            bus.signal(ROOT, "org.freedesktop.login1.Manager", "PrepareForSleep", "b", &w.b);
+        }
         ("org.freedesktop.login1.Manager", "Suspend") | ("org.freedesktop.login1.Manager", "Hibernate") | ("org.freedesktop.login1.Manager", "HybridSleep") => {
-            bus.error(m, "org.freedesktop.login1.SleepVerbNotSupported", "sleep is not supported on FreeTNU yet");
+            bus.error(m, "org.freedesktop.login1.SleepVerbNotSupported", "hibernation is not supported on FreeTNU");
         }
         // ---- Session
         ("org.freedesktop.login1.Session", "TakeControl") => {

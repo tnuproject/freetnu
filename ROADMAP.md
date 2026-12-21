@@ -67,13 +67,19 @@
 - [x] SDDM password login (PAM setcred), DRM display ownership fixes
 - [x] `dd`, `lsblk`, regex `grep`, `pgrep`/`pkill`
 
+## Done (0.4.1)
+
+- [x] exFAT volumes read-write (USB sticks, SD cards, external disks)
+- [x] Suspend-to-idle (`/sys/power/state`, logind `Suspend`)
+- [x] Intel HWP frequency scaling with EPP profiles (intel_pstate interface)
+
 ## Towards 1.0
 
 The goal of 1.0: a kernel comparable to FreeBSD, a real alternative to
 Linux, that runs Steam games through ProtonTNU (a fork of Proton-GE).
 
-- **0.4.x**: exFAT; CPU frequency scaling (Intel HWP) and s2idle; clean
-  desktop install tests; ext4 htree directories (read/write).
+- **0.4.x**: ext4 htree directories (read/write); power-profiles-daemon
+  in Plasma; runtime PM for idle PCI devices.
 - **0.5.0**: block I/O that sleeps instead of spinning, MSI for NVMe, AHCI
   and audio; finer kernel locking (the big kernel lock split up).
 - **0.5.x**: Vulkan/OpenGL acceleration for Intel Xe (DRM driver, Mesa iris

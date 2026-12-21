@@ -65,7 +65,12 @@ pub fn pause(on: bool) {
     if on { for d in [KBD, MOUSE] { DEVS[d].lock().q.clear(); } }
 }
 
+/// Input events so far (keys, pointer, switches): wake-up source for s2idle.
+static EVENTS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub fn events() -> u64 { EVENTS.load(Ordering::Relaxed) }
+
 fn push(d: usize, typ: u16, code: u16, value: i32) {
+    if typ != EV_SYN { EVENTS.fetch_add(1, Ordering::Relaxed); }
     if OPEN[d].load(Ordering::Relaxed) == 0 { return; }
     if PAUSED.load(Ordering::Relaxed) && d != BUTTONS { return; }
     let us = crate::arch::pit::uptime_us();

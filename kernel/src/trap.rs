@@ -25,6 +25,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     match v {
         32 if !bsp => {
             crate::arch::lapic::eoi();
+            crate::drivers::power::cpu_tick();
             if crate::arch::lapic::tsc_deadline() && crate::arch::smp::this().tickless_since.load(core::sync::atomic::Ordering::Relaxed) == 0 {
                 crate::arch::lapic::ap_timer_arm();
             }
@@ -86,6 +87,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         }
         32 => {
             pit::tick();
+            crate::drivers::power::cpu_tick();
+            crate::drivers::power::tick();
             crate::tty::poll_serial();
             crate::drivers::xhci::poll();
             crate::drivers::touchpad::poll();

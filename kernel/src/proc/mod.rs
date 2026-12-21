@@ -511,7 +511,7 @@ pub fn block_current(tf: &mut TrapFrame, b: Block) {
 
 /// Can `p` be picked by a CPU now?
 fn pickable(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
-    p.pid != 0 && p.on_cpu == 0 && !matches!(p.state, State::Running) && runnable(p, procs)
+    !crate::drivers::power::frozen() && p.pid != 0 && p.on_cpu == 0 && !matches!(p.state, State::Running) && runnable(p, procs)
 }
 
 pub fn needs_resched() -> bool {
@@ -519,6 +519,7 @@ pub fn needs_resched() -> bool {
     let procs = PROCS.lock();
     let cur = c.current.load(Ordering::Relaxed);
     if cur == 0 { return procs.values().any(|q| pickable(q, &procs)); }
+    if crate::drivers::power::frozen() { return true; } // s2idle: off the CPU
     let Some(p) = procs.get(&cur) else { return true };
     if !matches!(p.state, State::Running) { return true; }
     let now = pit::uptime_ms() as u32;

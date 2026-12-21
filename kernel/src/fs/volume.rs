@@ -1,5 +1,5 @@
 //! Secondary volumes mounted with mount(2): FAT12/16/32 with long file
-//! names (read-write) and ext2/ext3/ext4 (read-only), e.g. USB sticks, SD
+//! names and exFAT (read-write) and ext2/ext3/ext4 (read-only), e.g. USB sticks, SD
 //! cards, external disks, the EFI system partition. Files of 1 MiB or more
 //! are read through the page cache (only the pages in use are in memory).
 //!
@@ -78,7 +78,7 @@ pub fn mount(dev: usize, target: &str, fstype: &str, opts: Opts) -> Result<(Arc<
     let mut head = vec![0u8; 4096];
     if block::read(dev, 0, &mut head) < 2048 { return Err(-5); }
     let is_ext = le16(&head, 1024 + 56) == 0xEF53;
-    let want_fat = matches!(fstype, "vfat" | "msdos" | "fat" | "fat32" | "fat16" | "fat12");
+    let want_fat = matches!(fstype, "vfat" | "msdos" | "fat" | "fat32" | "fat16" | "fat12" | "exfat");
     let want_ext = matches!(fstype, "ext2" | "ext3" | "ext4");
     if !(want_fat || want_ext || fstype.is_empty() || fstype == "auto" || fstype == "none") { return Err(-19); }
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -89,7 +89,7 @@ pub fn mount(dev: usize, target: &str, fstype: &str, opts: Opts) -> Result<(Arc<
         }
     } else {
         match Fat::open(dev, &head) {
-            Ok(f) => (Backend::Fat(f), "vfat", opts.ro),
+            Ok(f) => { let n = if f.is_ex() { "exfat" } else { "vfat" }; (Backend::Fat(f), n, opts.ro) }
             Err(e) => { crate::klog!("mount: {}: {}", block::name(dev), e); return Err(-22); }
         }
     };
@@ -127,7 +127,9 @@ pub fn automount(dev: usize) {
     let label = if le16(&head, 1024 + 56) == 0xEF53 {
         let l = &head[1024 + 120..1024 + 136];
         String::from_utf8_lossy(&l[..l.iter().position(|&c| c == 0).unwrap_or(16)]).trim().to_string()
-    } else if le16(&head, 11).is_power_of_two() && le16(&head, 11) >= 512 && head[13] != 0 && &head[3..11] != b"NTFS    " && &head[3..11] != b"EXFAT   " {
+    } else if &head[3..11] == b"EXFAT   " {
+        String::new() // named after the volume label once mounted (below)
+    } else if le16(&head, 11).is_power_of_two() && le16(&head, 11) >= 512 && head[13] != 0 && &head[3..11] != b"NTFS    " {
         let off = if le16(&head, 22) == 0 { 71 } else { 43 };
         let l = core::str::from_utf8(&head[off..off + 11]).unwrap_or("").trim().to_string();
         if l == "NO NAME" { String::new() } else { l }
@@ -205,7 +207,7 @@ pub fn statfs(vol: u16) -> Option<(i64, u64, u64, u64)> {
     let vols = VOLS.lock();
     let v = vols.iter().find(|v| v.id == vol)?;
     match &v.be {
-        Backend::Fat(f) => Some((0x4d44, f.cs as u64, f.clusters as u64, f.free as u64)),
+        Backend::Fat(f) => Some((if f.is_ex() { 0x2011_BAB0 } else { 0x4d44 }, f.cs as u64, f.clusters as u64, f.free as u64)),
         Backend::Ext(fs) => Some((0xEF53, fs.bs as u64, fs.blocks as u64, 0)),
     }
 }
@@ -226,13 +228,15 @@ pub fn load(node: &Node) {
         let res: R<()> = match &mut v.be {
             Backend::Fat(f) => (|| {
                 let data = f.read_dir_bytes(disk)?;
-                for e in parse_dir(&data) {
+                let cs = f.cs;
+                let ents = match f.ex.as_mut() { Some(x) => parse_exdir(&data, cs, &mut x.contig), None => parse_dir(&data) };
+                for e in ents {
                     let n = if e.attr & 0x10 != 0 { Node::new_dir(dmode, uid, gid) } else { Node::new(Kind::File(Vec::new()), if e.attr & 1 != 0 { fmode & !0o222 } else { fmode }, uid, gid) };
                     {
                         let mut g = n.inner.lock();
                         g.vol = vol;
                         g.disk = e.clus;
-                        g.disk_size = if e.attr & 0x10 != 0 { 0 } else { e.size as u64 };
+                        g.disk_size = if e.attr & 0x10 != 0 { 0 } else { e.size };
                         g.loaded = e.attr & 0x10 == 0 && e.size == 0;
                         g.mtime = e.mtime;
                         g.dirty_from = CLEAN;
@@ -344,13 +348,30 @@ struct Fat {
     label: String,
     /// Cluster chain of the file read last (page cache reads).
     chain_cache: Option<(u32, Vec<u32>)>,
+    /// exFAT: allocation bitmap, up-case table, contiguous files
+    ex: Option<alloc::boxed::Box<ExFat>>,
+}
+
+/// exFAT specifics. Clusters are allocated in the bitmap (the FAT only
+/// links the clusters of fragmented files); files marked NoFatChain are one
+/// contiguous run whose FAT entries mean nothing. FreeTNU writes every file
+/// it changes with a FAT chain.
+struct ExFat {
+    bitmap: Vec<u8>,
+    bitmap_clus: u32,
+    bitmap_dirty: BTreeSet<usize>,
+    upcase: Vec<u16>,
+    /// NoFatChain files and directories: first cluster -> cluster count
+    contig: BTreeMap<u32, u32>,
+    /// the root directory's bitmap, up-case, label and GUID entries
+    root_special: Vec<[u8; 32]>,
 }
 
 const EOC: u32 = 0x0FFF_FFFF;
 
 impl Fat {
     fn open(dev: usize, b: &[u8]) -> R<Fat> {
-        if &b[3..11] == b"EXFAT   " { return Err("exFAT is not supported yet (reformat as FAT32 to use it)"); }
+        if &b[3..11] == b"EXFAT   " { return Fat::open_exfat(dev, b); }
         if &b[3..11] == b"NTFS    " { return Err("NTFS is not supported"); }
         let bps = le16(b, 11) as usize;
         let spc = b[13] as usize;
@@ -385,15 +406,113 @@ impl Fat {
             fsinfo: if bits == 32 && le16(b, 48) != 0 && le16(b, 48) != 0xFFFF { le16(b, 48) as u64 * bps64 } else { 0 },
             raw, dirty: BTreeSet::new(), next_free: 2, free: 0,
             label: if label == "NO NAME" { String::new() } else { label },
-            chain_cache: None,
+            chain_cache: None, ex: None,
         };
         f.free = (2..clusters + 2).filter(|&c| f.get(c) == 0).count() as u32;
         Ok(f)
     }
 
+    fn open_exfat(dev: usize, b: &[u8]) -> R<Fat> {
+        let bps_shift = b[108] as u32;
+        let spc_shift = b[109] as u32;
+        if !(9..=12).contains(&bps_shift) || bps_shift + spc_shift > 25 { return Err("damaged exFAT boot sector"); }
+        let bps = 1usize << bps_shift;
+        let cs = bps << spc_shift;
+        let fat_off = le32(b, 80) as u64 * bps as u64;
+        let fat_len = le32(b, 84) as u64 * bps as u64;
+        let heap = le32(b, 88) as u64 * bps as u64;
+        let clusters = le32(b, 92);
+        let root = le32(b, 96);
+        let nfats = b[110].max(1) as usize;
+        let fat_bytes = ((clusters as u64 + 2) * 4).min(fat_len) as usize;
+        if clusters == 0 || root < 2 || fat_bytes < (clusters as usize + 2) * 4 { return Err("damaged exFAT boot sector"); }
+        let mut raw = Vec::new();
+        if raw.try_reserve_exact(fat_bytes).is_err() { return Err("out of memory for the FAT"); }
+        raw.resize(fat_bytes, 0);
+        if block::read(dev, fat_off, &mut raw) != fat_bytes as i64 { return Err("cannot read the FAT"); }
+        let mut f = Fat {
+            dev, cs, bps, fat_start: fat_off, fat_bytes, nfats: 1.min(nfats), root_start: 0, root_bytes: 0,
+            data_start: heap, clusters, bits: 32, root_clus: root, fsinfo: 0, raw, dirty: BTreeSet::new(),
+            next_free: 2, free: 0, label: String::new(), chain_cache: None,
+            ex: Some(alloc::boxed::Box::new(ExFat { bitmap: Vec::new(), bitmap_clus: 0, bitmap_dirty: BTreeSet::new(), upcase: Vec::new(), contig: BTreeMap::new(), root_special: Vec::new() })),
+        };
+        // the root directory: bitmap (0x81), up-case table (0x82), label (0x83)
+        let rootd = f.read_dir_bytes(root)?;
+        let (mut bm, mut up) = (None, None);
+        let mut special = Vec::new();
+        for e in rootd.chunks_exact(32) {
+            if e[0] == 0 { break; }
+            match e[0] {
+                0x81 if e[1] & 1 == 0 => bm = Some((le32(e, 20), u64::from_le_bytes(e[24..32].try_into().unwrap()))),
+                0x82 => up = Some((le32(e, 20), u64::from_le_bytes(e[24..32].try_into().unwrap()))),
+                0x83 => {
+                    let n = (e[1] as usize).min(11);
+                    let u: Vec<u16> = (0..n).map(|i| le16(e, 2 + i * 2)).collect();
+                    f.label = char::decode_utf16(u).map(|r| r.unwrap_or('?')).collect();
+                }
+                _ => {}
+            }
+            if matches!(e[0], 0x81 | 0x82 | 0x83 | 0xA0) { let mut x = [0u8; 32]; x.copy_from_slice(e); special.push(x); }
+        }
+        let (bm_clus, bm_len) = bm.ok_or("exFAT without an allocation bitmap")?;
+        let bm_need = (clusters as usize + 7) / 8;
+        if (bm_len as usize) < bm_need { return Err("damaged exFAT allocation bitmap"); }
+        let bm_clusters = ((bm_len as usize + cs - 1) / cs) as u32;
+        // bitmap and up-case table are contiguous (their FAT entries may be unset)
+        let read_run = |f: &Fat, c: u32, len: usize| -> R<Vec<u8>> {
+            let mut d = vec![0u8; ((len + cs - 1) / cs).max(1) * cs];
+            if block::read(f.dev, f.off(c), &mut d) != d.len() as i64 { return Err("I/O error"); }
+            d.truncate(len);
+            Ok(d)
+        };
+        let bitmap = read_run(&f, bm_clus, bm_need)?;
+        let mut upcase: Vec<u16> = (0..=0xFFFFu32).map(|c| c as u16).collect();
+        if let Some((uc, ul)) = up {
+            let t = read_run(&f, uc, (ul as usize).min(256 * 1024))?;
+            let mut i = 0usize;
+            let mut c = 0usize;
+            while i + 1 < t.len() && c < 0x10000 {
+                let v = le16(&t, i);
+                i += 2;
+                if v == 0xFFFF && i + 1 < t.len() { c += le16(&t, i) as usize; i += 2; continue; }
+                upcase[c] = v;
+                c += 1;
+            }
+        }
+        {
+            let ex = f.ex.as_mut().unwrap();
+            ex.bitmap = bitmap;
+            ex.bitmap_clus = bm_clus;
+            ex.upcase = upcase;
+            ex.root_special = special;
+            ex.contig.insert(bm_clus, bm_clusters);
+        }
+        f.free = (0..clusters).filter(|&i| f.ex.as_ref().unwrap().bitmap[i as usize / 8] & (1 << (i % 8)) == 0).count() as u32;
+        Ok(f)
+    }
+
+    fn is_ex(&self) -> bool { self.ex.is_some() }
+
+    fn bit(&self, c: u32) -> bool {
+        let i = (c - 2) as usize;
+        self.ex.as_ref().map_or(false, |e| e.bitmap[i / 8] & (1 << (i % 8)) != 0)
+    }
+
+    fn set_bit(&mut self, c: u32, on: bool) {
+        let bps = self.bps;
+        let Some(e) = self.ex.as_mut() else { return };
+        let i = (c - 2) as usize;
+        let was = e.bitmap[i / 8] & (1 << (i % 8)) != 0;
+        if was == on { return; }
+        if on { e.bitmap[i / 8] |= 1 << (i % 8); } else { e.bitmap[i / 8] &= !(1 << (i % 8)); }
+        e.bitmap_dirty.insert(i / 8 / bps);
+        if on { self.free = self.free.saturating_sub(1); } else { self.free += 1; }
+    }
+
     fn describe(&self) -> String {
         let cl = if self.cs >= 1024 { format!("{} KiB", self.cs / 1024) } else { format!("{} B", self.cs) };
-        let mut s = format!("FAT{}, {} clusters, {} MiB free", self.bits, cl, self.free as u64 * self.cs as u64 >> 20);
+        let kind = if self.is_ex() { String::from("exFAT") } else { format!("FAT{}", self.bits) };
+        let mut s = format!("{}, {} clusters, {} MiB free", kind, cl, self.free as u64 * self.cs as u64 >> 20);
         if !self.label.is_empty() { s.push_str(&format!(", label '{}'", self.label)); }
         s
     }
@@ -403,6 +522,7 @@ impl Fat {
         let v = match self.bits {
             12 => { let o = n * 3 / 2; let w = le16(&self.raw, o) as u32; if n & 1 != 0 { w >> 4 } else { w & 0xFFF } }
             16 => le16(&self.raw, n * 2) as u32,
+            _ if self.ex.is_some() => { let v = le32(&self.raw, n * 4); return if v >= 0xFFFF_FFF7 { EOC } else { v }; }
             _ => le32(&self.raw, n * 4) & 0x0FFF_FFFF,
         };
         let eoc_min = match self.bits { 12 => 0xFF8, 16 => 0xFFF8, _ => 0x0FFF_FFF8 };
@@ -424,6 +544,12 @@ impl Fat {
                 self.dirty.insert((o + 1) / self.bps);
             }
             16 => { self.raw[n * 2..n * 2 + 2].copy_from_slice(&(val.min(0xFFFF) as u16).to_le_bytes()); self.dirty.insert(n * 2 / self.bps); }
+            _ if self.ex.is_some() => {
+                let v = if val == EOC { 0xFFFF_FFFF } else { val };
+                self.raw[n * 4..n * 4 + 4].copy_from_slice(&v.to_le_bytes());
+                self.dirty.insert(n * 4 / self.bps);
+                return; // free space is counted in the bitmap
+            }
             _ => {
                 let keep = le32(&self.raw, n * 4) & 0xF000_0000;
                 self.raw[n * 4..n * 4 + 4].copy_from_slice(&(keep | (val & 0x0FFF_FFFF)).to_le_bytes());
@@ -437,6 +563,9 @@ impl Fat {
     fn valid(&self, c: u32) -> bool { c >= 2 && c < self.clusters + 2 }
 
     fn chain(&self, start: u32) -> Vec<u32> {
+        if let Some(&n) = self.ex.as_ref().and_then(|e| e.contig.get(&start)) {
+            return (start..start + n).filter(|&c| self.valid(c)).collect();
+        }
         let mut v = Vec::new();
         let mut c = start;
         while self.valid(c) && v.len() <= self.clusters as usize {
@@ -448,6 +577,13 @@ impl Fat {
 
     fn alloc(&mut self) -> R<u32> {
         let total = self.clusters;
+        if self.is_ex() {
+            for i in 0..total {
+                let c = 2 + (self.next_free - 2 + i) % total;
+                if !self.bit(c) { self.set_bit(c, true); self.set(c, EOC); self.next_free = c; return Ok(c); }
+            }
+            return Err("no space left on the volume");
+        }
         for i in 0..total {
             let c = 2 + (self.next_free - 2 + i) % total;
             if self.get(c) == 0 { self.set(c, EOC); self.next_free = c; return Ok(c); }
@@ -456,7 +592,9 @@ impl Fat {
     }
 
     fn free_chain(&mut self, start: u32) {
-        for c in self.chain(start) { self.set(c, 0); }
+        let ch = self.chain(start);
+        if let Some(e) = self.ex.as_mut() { e.contig.remove(&start); }
+        for c in ch { self.set(c, 0); self.set_bit(c, false); }
     }
 
     fn off(&self, c: u32) -> u64 { self.data_start + (c as u64 - 2) * self.cs as u64 }
@@ -526,9 +664,14 @@ impl Fat {
         let need = (data.len() + self.cs - 1) / self.cs;
         let mut ch = if start != 0 { self.chain(start) } else { Vec::new() };
         if need == 0 { if start != 0 { self.free_chain(start); } return Ok(0); }
+        // exFAT: a contiguous (NoFatChain) file gets a real FAT chain
+        if start != 0 && self.ex.as_mut().map_or(false, |e| e.contig.remove(&start).is_some()) {
+            for w in ch.windows(2) { self.set(w[0], w[1]); }
+            if let Some(&l) = ch.last() { self.set(l, EOC); }
+        }
         let old_len = ch.len();
         if ch.len() > need {
-            for &c in &ch[need..] { self.set(c, 0); }
+            for &c in &ch[need..] { self.set(c, 0); self.set_bit(c, false); }
             ch.truncate(need);
             let last = ch[need - 1];
             self.set(last, EOC);
@@ -554,6 +697,18 @@ impl Fat {
     }
 
     fn flush_fat(&mut self) -> R<()> {
+        if let Some(e) = self.ex.as_mut() {
+            let secs: Vec<usize> = core::mem::take(&mut e.bitmap_dirty).into_iter().collect();
+            let (bc, bps) = (e.bitmap_clus, self.bps);
+            let base = self.data_start + (bc as u64 - 2) * self.cs as u64;
+            for sct in secs {
+                let e = self.ex.as_ref().unwrap();
+                let o = sct * bps;
+                if o >= e.bitmap.len() { continue; }
+                let end = (o + bps).min(e.bitmap.len());
+                if block::write(self.dev, base + o as u64, &e.bitmap[o..end]) != (end - o) as i64 { return Err("I/O error writing the allocation bitmap"); }
+            }
+        }
         let secs: Vec<usize> = core::mem::take(&mut self.dirty).into_iter().collect();
         for s in secs {
             let o = s * self.bps;
@@ -578,7 +733,7 @@ impl Fat {
 
 // ------------------------------------------------------------ FAT directories
 
-struct Ent { name: String, attr: u8, clus: u32, size: u32, mtime: u64 }
+struct Ent { name: String, attr: u8, clus: u32, size: u64, mtime: u64 }
 
 fn fat_time_to_unix(t: u16, d: u16) -> u64 {
     if d == 0 { return 315_532_800; } // 1980-01-01
@@ -641,7 +796,7 @@ fn parse_dir(d: &[u8]) -> Vec<Ent> {
         }
         if name == "." || name == ".." || name.is_empty() || name.contains('/') { continue; }
         let clus = (le16(e, 20) as u32) << 16 | le16(e, 26) as u32;
-        out.push(Ent { name, attr, clus, size: le32(e, 28), mtime: fat_time_to_unix(le16(e, 22), le16(e, 24)) });
+        out.push(Ent { name, attr, clus, size: le32(e, 28) as u64, mtime: fat_time_to_unix(le16(e, 22), le16(e, 24)) });
     }
     out
 }
@@ -752,6 +907,94 @@ fn build_dir(entries: &[(String, bool, u32, u32, u64, bool)], dot: Option<(u32, 
     out
 }
 
+// ------------------------------------------------------------ exFAT directories
+
+/// exFAT directory entry sets: File (0x85), Stream extension (0xC0), names
+/// (0xC1). Contiguous entries are recorded in `contig`.
+fn parse_exdir(d: &[u8], cs: usize, contig: &mut BTreeMap<u32, u32>) -> Vec<Ent> {
+    let mut out = Vec::new();
+    let ents: Vec<&[u8]> = d.chunks_exact(32).collect();
+    let mut i = 0;
+    while i < ents.len() {
+        let e = ents[i];
+        if e[0] == 0 { break; }
+        if e[0] != 0x85 { i += 1; continue; }
+        let sec = e[1] as usize;
+        if sec < 2 || i + sec >= ents.len() { i += 1; continue; }
+        let st = ents[i + 1];
+        if st[0] != 0xC0 { i += 1; continue; }
+        let attr16 = le16(e, 4);
+        let nlen = st[3] as usize;
+        let mut u: Vec<u16> = Vec::new();
+        for k in 0..sec - 1 {
+            let ne = ents[i + 2 + k];
+            if ne[0] != 0xC1 { break; }
+            for j in 0..15 { if u.len() < nlen { u.push(le16(ne, 2 + j * 2)); } }
+        }
+        i += 1 + sec;
+        let name: String = char::decode_utf16(u.iter().copied()).map(|r| r.unwrap_or('\u{FFFD}')).collect();
+        if name.is_empty() || name == "." || name == ".." || name.contains('/') { continue; }
+        let clus = le32(st, 20);
+        let size = u64::from_le_bytes(st[24..32].try_into().unwrap());
+        if st[1] & 2 != 0 && clus >= 2 && size > 0 { contig.insert(clus, ((size + cs as u64 - 1) / cs as u64) as u32); }
+        let ts = le32(e, 12);
+        let mtime = fat_time_to_unix(ts as u16, (ts >> 16) as u16);
+        let attr = (attr16 & 0x3F) as u8;
+        out.push(Ent { name, attr, clus, size: if attr & 0x10 != 0 { 0 } else { size }, mtime });
+    }
+    out
+}
+
+fn ex_name_hash(name: &[u16], up: &[u16]) -> u16 {
+    let mut h: u16 = 0;
+    for &c in name {
+        let c = up.get(c as usize).copied().unwrap_or(c);
+        for b in [c as u8, (c >> 8) as u8] { h = (if h & 1 != 0 { 0x8000u16 } else { 0 }).wrapping_add(h >> 1).wrapping_add(b as u16); }
+    }
+    h
+}
+
+/// An exFAT directory: `special` entries first (root), then one entry set
+/// per child: (name, is_dir, first cluster, length in bytes, mtime, read-only).
+fn build_exdir(entries: &[(String, bool, u32, u64, u64, bool)], special: &[[u8; 32]], up: &[u16], contig: &BTreeMap<u32, u32>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for e in special { out.extend_from_slice(e); }
+    for &(ref name, is_dir, clus, len, mtime, ro) in entries {
+        let u: Vec<u16> = name.encode_utf16().take(255).collect();
+        let nn = (u.len() + 14) / 15;
+        let mut set = vec![0u8; 32 * (2 + nn)];
+        let (t, d) = unix_to_fat(mtime);
+        let ts = (d as u32) << 16 | t as u32;
+        set[0] = 0x85;
+        set[1] = (1 + nn) as u8;
+        let attr: u16 = if is_dir { 0x10 } else { 0x20 } | if ro { 1 } else { 0 };
+        set[4..6].copy_from_slice(&attr.to_le_bytes());
+        for o in [8, 12, 16] { set[o..o + 4].copy_from_slice(&ts.to_le_bytes()); }
+        let s = &mut set[32..64];
+        s[0] = 0xC0;
+        // allocation possible; NoFatChain for contiguous files left as they were
+        s[1] = if clus != 0 && contig.contains_key(&clus) { 0x03 } else { 0x01 };
+        s[3] = u.len() as u8;
+        s[4..6].copy_from_slice(&ex_name_hash(&u, up).to_le_bytes());
+        s[8..16].copy_from_slice(&len.to_le_bytes()); // valid data length
+        s[20..24].copy_from_slice(&(if len == 0 { 0 } else { clus }).to_le_bytes());
+        s[24..32].copy_from_slice(&len.to_le_bytes());
+        for k in 0..nn {
+            let n = &mut set[64 + k * 32..96 + k * 32];
+            n[0] = 0xC1;
+            for j in 0..15 { if let Some(&c) = u.get(k * 15 + j) { n[2 + j * 2..4 + j * 2].copy_from_slice(&c.to_le_bytes()); } }
+        }
+        let mut sum: u16 = 0;
+        for (i, &b) in set.iter().enumerate() {
+            if i == 2 || i == 3 { continue; }
+            sum = (if sum & 1 != 0 { 0x8000u16 } else { 0 }).wrapping_add(sum >> 1).wrapping_add(b as u16);
+        }
+        set[2..4].copy_from_slice(&sum.to_le_bytes());
+        out.extend_from_slice(&set);
+    }
+    out
+}
+
 // ------------------------------------------------------------ FAT write-back
 
 /// Returns whether anything was written.
@@ -825,10 +1068,18 @@ fn sync_node(f: &mut Fat, n: &Arc<Node>, vol: u16, parent: u32, is_root: bool, s
                     let kg = k.inner.lock();
                     if kg.vol != vol { continue; }
                     let is_dir = matches!(kg.kind, Kind::Dir(_));
-                    let size = if is_dir { 0 } else { kg.disk_size.min(u32::MAX as u64) as u32 };
+                    // exFAT records a directory's length too (whole clusters)
+                    let size = if !is_dir { kg.disk_size } else if f.is_ex() && kg.disk != 0 { (f.chain(kg.disk).len() * f.cs) as u64 } else { 0 };
+                    if !f.is_ex() && size > u32::MAX as u64 { return Err("file too large for FAT (4 GiB limit)"); }
                     ents.push((name.clone(), is_dir, kg.disk, size, kg.mtime, kg.mode & 0o222 == 0));
                 }
-                let bytes = build_dir(&ents, if is_root { None } else { Some((me, parent, mtime)) });
+                let bytes = match f.ex.as_ref() {
+                    Some(x) => build_exdir(&ents, if is_root { &x.root_special } else { &[] }, &x.upcase, &x.contig),
+                    None => {
+                        let e32: Vec<(String, bool, u32, u32, u64, bool)> = ents.iter().map(|(n, d, c, sz, m, r)| (n.clone(), *d, *c, *sz as u32, *m, *r)).collect();
+                        build_dir(&e32, if is_root { None } else { Some((me, parent, mtime)) })
+                    }
+                };
                 if is_root && f.root_clus == 0 {
                     if bytes.len() > f.root_bytes { return Err("the root directory is full (FAT12/16 limit)"); }
                     let mut d = bytes;

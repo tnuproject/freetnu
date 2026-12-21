@@ -213,6 +213,17 @@ fn enable_power_button() {
 
 /// Called often from process context: a power button press asks init
 /// (bootd) for an orderly poweroff.
+/// s2idle: was the power button pressed? (clears it; no shutdown)
+pub fn take_power_button() -> bool {
+    if !PWRBTN.load(Relaxed) { return false; }
+    let evt = PM1A_EVT.get();
+    unsafe {
+        if reg_read(evt, 16) & (1 << 8) == 0 { return false; }
+        reg_write(evt, 16, 1 << 8);
+    }
+    true
+}
+
 pub fn poll_power_button() {
     if !PWRBTN.load(Relaxed) { return; }
     let now = crate::arch::pit::ticks();

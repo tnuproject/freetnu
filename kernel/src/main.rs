@@ -252,6 +252,7 @@ extern "C" fn kmain() -> ! {
     fs::procfs::init();
     klog!("procfs: mounted on /proc");
     drivers::gpu::init();
+    drivers::power::init();
     drivers::sound::init();
     drivers::bsod::init();
     drivers::aml::init_files();
@@ -386,6 +387,7 @@ extern "C" fn kmain() -> ! {
     if keyboard::PRESENT.load(core::sync::atomic::Ordering::Relaxed) { pic::unmask(1); }
     if keyboard::MOUSE.load(core::sync::atomic::Ordering::Relaxed) { pic::unmask(2); pic::unmask(12); }
     crate::arch::smp::start_aps();
+    drivers::power::publish_cpus(crate::arch::smp::count());
     // after the APs left the bootloader's code (they wait in it, through the
     // direct map, until start_aps hands them our entry point)
     let (wx_fixed, text) = crate::hardening::wx_audit();
