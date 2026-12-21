@@ -24,6 +24,7 @@ struct Unit {
     kind: Kind,
     restart: Restart,
     user: u32,
+    group: u32,
     enabled: bool,
     foreground: bool,
     /// runs on this virtual terminal (its own session, the VT as controlling terminal)
@@ -48,9 +49,33 @@ fn load_keymap(k: &str) {
     }
 }
 
+/// /etc/bootd/services/NAME.service, with the enable state set by bootctl
+/// (/etc/bootd/enabled/NAME, /etc/bootd/disabled/NAME) over its Enabled= line
+fn unit_file(arg: &str) -> Option<String> {
+    if arg.contains('/') || arg.is_empty() { return None; }
+    if fs::exists(&format!("/etc/bootd/services/{}.service", arg)) { return Some(String::from(arg)); }
+    let mut names: Vec<String> = fs::read_dir("/etc/bootd/services").unwrap_or_default().into_iter().map(|e| e.name).collect();
+    names.sort();
+    names.into_iter().filter_map(|n| n.strip_suffix(".service").map(String::from))
+        .find(|n| n.split_once('-').map(|(p, rest)| p.bytes().all(|b| b.is_ascii_digit()) && rest == arg).unwrap_or(false))
+}
+
+fn load_unit(name: &str) -> Option<Unit> {
+    if name.contains('/') || name.is_empty() { return None; }
+    let text = fs::read_to_string(&format!("/etc/bootd/services/{}.service", name)).ok()?;
+    let mut u = parse_unit(name, &text);
+    // markers by unit name (65-nginx) or short name (nginx)
+    let short = name.split_once('-').filter(|(p, _)| p.bytes().all(|b| b.is_ascii_digit())).map(|(_, r)| r).unwrap_or(name);
+    for n in [name, short] {
+        if fs::exists(&format!("/etc/bootd/enabled/{}", n)) { u.enabled = true; }
+        if fs::exists(&format!("/etc/bootd/disabled/{}", n)) { u.enabled = false; }
+    }
+    Some(u)
+}
+
 fn parse_unit(name: &str, text: &str) -> Unit {
     let mut u = Unit { name: String::from(name), desc: String::from(name), exec: Vec::new(), kind: Kind::Simple, restart: Restart::No,
-        user: 0, enabled: true, foreground: false, tty: None, pid: 0, state: St::Inactive, restarts: 0, last_start: 0, exit_code: 0 };
+        user: 0, group: 0, enabled: true, foreground: false, tty: None, pid: 0, state: St::Inactive, restarts: 0, last_start: 0, exit_code: 0 };
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with('[') { continue; }
@@ -61,7 +86,13 @@ fn parse_unit(name: &str, text: &str) -> Unit {
             "Exec" | "ExecStart" => u.exec = v.split_whitespace().map(String::from).collect(),
             "Type" => u.kind = if v == "oneshot" { Kind::Oneshot } else { Kind::Simple },
             "Restart" => u.restart = match v { "always" => Restart::Always, "on-failure" => Restart::OnFailure, _ => Restart::No },
-            "User" => u.user = v.parse().unwrap_or(0),
+            // User=NAME or a number; the group is the user's primary group
+            "User" => {
+                let pw = fs::read_to_string("/etc/passwd").unwrap_or_default();
+                let e = pw.lines().map(|l| l.split(':').collect::<Vec<&str>>()).find(|f| f.len() > 3 && (f[0] == v || f[2] == v));
+                match e { Some(f) => { u.user = f[2].parse().unwrap_or(0); u.group = f[3].parse().unwrap_or(u.user); }
+                          None => { u.user = v.parse().unwrap_or(65534); u.group = u.user; } }
+            }
             "Enabled" => u.enabled = v != "no" && v != "false",
             "Foreground" => u.foreground = v == "yes" || v == "true",
             "Tty" => { u.tty = Some(String::from(v)); u.foreground = true; }
@@ -125,7 +156,7 @@ fn start(u: &mut Unit) {
             if null > 2 { sys::close(null as i32); }
             if log > 2 { sys::close(log as i32); }
         }
-        if u.user != 0 { sys::setgid(u.user); sys::setuid(u.user); }
+        if u.user != 0 { sys::setgid(if u.group != 0 { u.group } else { u.user }); sys::setuid(u.user); }
         let argv: Vec<&str> = u.exec.iter().map(|s| s.as_str()).collect();
         let r = sys::execve(argv[0], &argv, &env);
         eprintln!("bootd: {}: exec {}: {}", u.name, argv[0], sys::strerror(r));
@@ -198,8 +229,7 @@ fn main() -> i32 {
     let mut names: Vec<String> = fs::read_dir(dir).map(|v| v.into_iter().map(|e| e.name).filter(|n| n.ends_with(".service")).collect()).unwrap_or_default();
     names.sort();
     for n in &names {
-        let text = fs::read_to_string(&fs::join(dir, n)).unwrap_or_default();
-        units.push(parse_unit(n.trim_end_matches(".service"), &text));
+        if let Some(u) = load_unit(n.trim_end_matches(".service")) { units.push(u); }
     }
     status(INFO, &format!("Loaded {} service units.", units.len()));
 
@@ -268,8 +298,23 @@ fn main() -> i32 {
                         "reboot" => shutdown(&mut units, sys::REBOOT_RESTART),
                         "halt" => shutdown(&mut units, sys::REBOOT_HALT),
                         "start" | "stop" | "restart" | "enable" | "disable" => {
-                            let Some(name) = arg else { continue };
+                            let Some(arg) = arg else { continue };
+                            // "nginx" names 65-nginx.service too
+                            let Some(file) = unit_file(arg) else { continue };
+                            let name = file.as_str();
+                            // a unit installed after boot (tpkg install nginx ...)
+                            if !units.iter().any(|u| u.name == name) {
+                                if let Some(u) = load_unit(name) { units.push(u); } else { continue; }
+                            }
                             let Some(u) = units.iter_mut().find(|u| u.name == name) else { continue };
+                            // enable/disable last across reboots
+                            if cmd == "enable" || cmd == "disable" {
+                                let _ = fs::mkdir_p("/etc/bootd/enabled", 0o755);
+                                let _ = fs::mkdir_p("/etc/bootd/disabled", 0o755);
+                                let short = name.split_once('-').filter(|(p, _)| p.bytes().all(|b| b.is_ascii_digit())).map(|(_, r)| r).unwrap_or(name);
+                                for n in [name, short] { sys::unlink(&format!("/etc/bootd/enabled/{}", n)); sys::unlink(&format!("/etc/bootd/disabled/{}", n)); }
+                                let _ = fs::write(&format!("/etc/bootd/{}/{}", if cmd == "enable" { "enabled" } else { "disabled" }, short), b"");
+                            }
                             if (cmd == "stop" || cmd == "restart") && u.pid > 0 {
                                 u.state = St::Stopped;
                                 sys::kill(u.pid, 15);

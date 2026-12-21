@@ -83,6 +83,8 @@ struct State {
     dpms: u64,
     master: usize,
     owner_tgid: u32,
+    /// the open file whose framebuffer is on screen
+    owner_key: usize,
     events: Vec<(usize, u64, [u8; 32])>,
     last_flip_us: u64,
     seq: u32,
@@ -91,7 +93,7 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State {
     dumbs: BTreeMap::new(), next_handle: 1, fbs: BTreeMap::new(), next_fb: 100, blobs: BTreeMap::new(), next_blob: 1000,
-    crtc_fb: 0, active: false, mode_blob: 0, dpms: 0, master: 0, owner_tgid: 0, events: Vec::new(), last_flip_us: 0, seq: 0,
+    crtc_fb: 0, active: false, mode_blob: 0, dpms: 0, master: 0, owner_tgid: 0, owner_key: 0, events: Vec::new(), last_flip_us: 0, seq: 0,
     atomic_clients: Vec::new(),
 });
 
@@ -260,6 +262,7 @@ fn show(s: &mut State, fb: u32) {
     s.crtc_fb = fb;
     if fb != 0 {
         s.active = true;
+        if let Some(o) = s.fbs.get(&fb).map(|f| f.owner) { s.owner_key = o; }
         take_display(s);
         scanout(s, fb, None);
     }
@@ -300,8 +303,12 @@ pub fn close(key: usize) {
     let gone: Vec<u32> = s.fbs.iter().filter(|(_, fb)| fb.owner == key).map(|(id, _)| *id).collect();
     for id in gone { s.fbs.remove(&id); if s.crtc_fb == id { s.crtc_fb = 0; } }
     s.dumbs.retain(|_, d| d.owner != key);
-    if s.master == key {
-        s.master = 0;
+    if s.master == key { s.master = 0; }
+    // the display goes back to the console only when the compositor showing
+    // it closes: SDDM starts the user's KWin while the greeter's KWin still
+    // runs (and was master), and stops the greeter a few seconds later
+    if s.owner_key == key {
+        s.owner_key = 0;
         s.crtc_fb = 0;
         s.active = false;
         let t = core::mem::replace(&mut s.owner_tgid, 0);

@@ -8,7 +8,8 @@ use tnu::diskfmt::{self, FatNode, Part};
 
 tnu::entry!(main);
 
-struct Plan { keymap: String, hostname: String, disk: String, preview: bool, bios: bool, root_pw: String, user: String, user_pw: String, admin: bool, tz: String }
+struct Plan { keymap: String, hostname: String, disk: String, preview: bool, bios: bool, root_pw: String, user: String, user_pw: String, admin: bool, tz: String,
+    wifi: String, mirror: bool, src: bool }
 
 struct DiskInfo { dev: String, bytes: u64, ss: u64, kind: String, model: String }
 
@@ -37,14 +38,15 @@ fn main() -> i32 {
         let p = Plan { keymap: get("--keymap").unwrap_or_else(sys::get_keymap), hostname: get("--hostname").unwrap_or_else(|| String::from("freetnu")),
             disk: if preview { String::from("/mnt/target") } else { disk }, preview, bios: !args.iter().any(|a| a == "--uefi-only"),
             root_pw: get("--root-password").unwrap_or_default(), user: get("--user").unwrap_or_else(|| String::from("user")),
-            user_pw: get("--password").unwrap_or_default(), admin: true, tz: get("--timezone").unwrap_or_else(|| String::from("UTC")) };
+            user_pw: get("--password").unwrap_or_default(), admin: true, tz: get("--timezone").unwrap_or_else(|| String::from("UTC")),
+            wifi: String::new(), mirror: args.iter().any(|a| a == "--offline-repo"), src: args.iter().any(|a| a == "--src") };
         return match install(None, &p) { Ok(()) => { println!("sysinstall: installation complete"); 0 } Err(e) => { eprintln!("sysinstall: {}", e); 1 } };
     }
     let os = fs::read_to_string("/etc/os-release").unwrap_or_default();
     let ver = os.lines().find_map(|l| l.strip_prefix("VERSION=")).map(|s| s.trim_matches('"').to_string()).unwrap_or_default();
     let mut t = Tui::new(&format!("FreeTNU {} Installer", ver));
     let mut p = Plan { keymap: sys::get_keymap(), hostname: sys::uname().nodename, disk: String::new(), preview: false, bios: true,
-        root_pw: String::new(), user: String::new(), user_pw: String::new(), admin: true, tz: String::from("UTC") };
+        root_pw: String::new(), user: String::new(), user_pw: String::new(), admin: true, tz: String::from("UTC"), wifi: String::new(), mirror: false, src: false };
     let mut step = 0;
     loop {
         t.background("↑↓ move  Tab switch  Enter select  Esc back");
@@ -62,7 +64,7 @@ fn main() -> i32 {
                 }
             }
             2 => match t.input("Hostname", "Choose a name for this computer (letters, digits and '-'):", &p.hostname, false) {
-                Some(h) if !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') => { p.hostname = h; step = 3; }
+                Some(h) if !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') => { p.hostname = h; step = 20; }
                 Some(_) => { t.message("Invalid hostname", "Use only letters, digits and '-'.", &["OK"]); }
                 None => step = 1,
             },
@@ -75,7 +77,28 @@ fn main() -> i32 {
                 match t.menu("Disk", text, &items, 0) {
                     Some(i) if items[i].0 != "preview" && ds[i].bytes < 2 << 30 => { t.message("Disk too small", "FreeTNU needs at least 2 GiB.", &["OK"]); }
                     Some(i) => { p.preview = items[i].0 == "preview"; p.disk = if p.preview { String::from("/mnt/target") } else { items[i].0.clone() }; step = 4; }
-                    None => step = 2,
+                    None => step = 21,
+                }
+            }
+            20 => { step = match network(&mut t, &mut p) { Some(true) => 21, Some(false) => 21, None => 2 }; }
+            21 => {
+                // optional distribution sets (FreeBSD style)
+                let mut cur = 0;
+                loop {
+                    let mark = |b: bool| if b { "[x]" } else { "[ ]" };
+                    let items = vec![
+                        (String::from("[x] base"), String::from("FreeTNU base system (required)")),
+                        (format!("{} repo", mark(p.mirror)), String::from("Offline package repository: every universev2 package in /var/tpkg/repo (several GB)")),
+                        (format!("{} src", mark(p.src)), String::from("FreeTNU sources (kernel, userland, tools) in /usr/src/freetnu")),
+                        (String::from("Continue"), String::new()),
+                    ];
+                    match t.menu("Distribution sets", "Choose optional components (Enter toggles). They are downloaded on the first boot of the installed system as soon as it is online (log: /var/log/firstboot-fetch.log).", &items, cur) {
+                        Some(1) => { p.mirror = !p.mirror; cur = 1; }
+                        Some(2) => { p.src = !p.src; cur = 2; }
+                        Some(3) => { step = 3; break; }
+                        Some(_) => { cur = 0; }
+                        None => { step = 20; break; }
+                    }
                 }
             }
             4 => {
@@ -114,8 +137,9 @@ fn main() -> i32 {
             }
             8 => {
                 let summary = format!(
-                    "Target:      {}{}\nPartitions:  GPT — {}EFI System 300 MiB (FAT32), FreeTNU root (ext3, journaled)\nBoot:        Limine ({})\nKeyboard:    {}\nHostname:    {}\nTime zone:   {}\nUser:        {} {}\n\nProceed with the installation?",
-                    p.disk, if p.preview { " (preview in RAM)" } else { "  — WILL BE ERASED" }, if p.bios { "BIOS boot 1 MiB, " } else { "" }, if p.bios { "UEFI + legacy BIOS" } else { "UEFI" }, p.keymap, p.hostname, p.tz, p.user, if p.admin { "(sudo)" } else { "" });
+                    "Target:      {}{}\nPartitions:  GPT — {}EFI System 300 MiB (FAT32), FreeTNU root (ext4 extents, journaled)\nBoot:        Limine ({})\nKeyboard:    {}\nHostname:    {}\nTime zone:   {}\nUser:        {} {}\nNetwork:     {}\nSets:        base{}{}\n\nProceed with the installation?",
+                    p.disk, if p.preview { " (preview in RAM)" } else { "  — WILL BE ERASED" }, if p.bios { "BIOS boot 1 MiB, " } else { "" }, if p.bios { "UEFI + legacy BIOS" } else { "UEFI" }, p.keymap, p.hostname, p.tz, p.user, if p.admin { "(sudo)" } else { "" },
+                    if p.wifi.is_empty() { String::from("wired / configure later") } else { format!("Wi-Fi \"{}\" (saved)", p.wifi) }, if p.mirror { ", offline repo" } else { "" }, if p.src { ", src" } else { "" });
                 match t.message("Summary", &summary, &["Install", "Back", "Cancel"]) { 0 => step = 9, 1 => step = 7, _ => { t.end(); return 1; } }
             }
             9 => {
@@ -158,6 +182,9 @@ fn overlay(p: &Plan, ov: &str) -> Result<(), String> {
     let motd: String = fs::read_to_string("/etc/motd").unwrap_or_default().lines()
         .filter(|l| !l.contains("sysinstall")).map(|l| l.replace(" — live system", "").replace(" - live system", "")).map(|l| format!("{}\n", l)).collect();
     let _ = fs::write(&format!("{}/motd", etc), motd.as_bytes());
+    let osr: String = fs::read_to_string("/etc/os-release").unwrap_or_default().lines()
+        .filter(|l| *l != "BUILD_ID=live").map(|l| format!("{}\n", l)).collect();
+    if !osr.is_empty() { let _ = fs::write(&format!("{}/os-release", etc), osr.as_bytes()); }
     let tmpf: String = fs::read_to_string("/etc/bootd/tmpfiles.conf").unwrap_or_default().lines().filter(|l| !l.contains("liveuser")).map(|l| format!("{}\n", l)).collect();
     let _ = fs::write(&format!("{}/bootd/tmpfiles.conf", etc), tmpf.as_bytes());
     let passwd: String = fs::read_to_string("/etc/passwd").unwrap_or_default().lines().filter(|l| !l.starts_with("liveuser:")).map(|l| format!("{}\n", l)).collect();
@@ -183,9 +210,19 @@ fn overlay(p: &Plan, ov: &str) -> Result<(), String> {
     let _ = fs::mkdir_p(&home, 0o755);
     for e in fs::read_dir("/etc/skel").unwrap_or_default() { let _ = fs::copy_tree(&fs::join("/etc/skel", &e.name), &fs::join(&home, &e.name)); }
     sys::chown(&home, uid, uid);
-    for e in fs::read_dir(&home).unwrap_or_default() { sys::chown(&fs::join(&home, &e.name), uid, uid); }
+    chown_tree(&home, uid);
     let _ = fs::mkdir_p(&format!("{}/var/log", ov), 0o755);
-    let _ = fs::write(&format!("{}/.whiteout", ov), b"/home/liveuser\n/var/log/sysinstall.log\n/etc/sddm.conf.d/20-live-autologin.conf\n");
+    if !p.wifi.is_empty() { if let Ok(c) = fs::read("/etc/wlan.conf") { let _ = fs::write_mode(&format!("{}/wlan.conf", etc), &c, 0o600); } }
+    if p.mirror || p.src {
+        let sets = format!("{}{}", if p.mirror { "mirror\n" } else { "" }, if p.src { "src\n" } else { "" });
+        let _ = fs::write(&format!("{}/firstboot-fetch", etc), sets.as_bytes());
+    }
+    // the installed system keeps no trace of the live medium or the installer
+    let _ = fs::write(&format!("{}/.whiteout", ov), b"/home/liveuser\n/var/log/sysinstall.log\n/etc/sddm.conf.d/20-live-autologin.conf\n/usr/sbin/sysinstall\n");
+    let src: String = fs::read_to_string("/etc/tpkg/sources.list").unwrap_or_default().lines()
+        .map(|l| if l.contains("live medium") { String::from("# Local repository: a mirror made with 'tpkg mirror' (offline installs).") } else { String::from(l) })
+        .map(|l| format!("{}\n", l)).collect();
+    if !src.is_empty() { let _ = fs::mkdir_p(&format!("{}/tpkg", etc), 0o755); let _ = fs::write(&format!("{}/tpkg/sources.list", etc), src.as_bytes()); }
     Ok(())
 }
 
@@ -214,7 +251,13 @@ fn install(t: Option<&Tui>, p: &Plan) -> Result<(), String> {
     let mut parts: Vec<Part> = Vec::new();
     let mut next = mib; // 1 MiB alignment
     if p.bios { parts.push(Part { name: String::from("BIOS boot"), type_guid: diskfmt::GUID_BIOS_BOOT, start: next, sectors: mib, guid: diskfmt::random_guid() }); next += mib; }
-    let esp_sectors = 300 * mib;
+    // 300 MiB, or more when the recovery image is large (the desktop edition's
+    // compressed root is ~900 MiB); on a small disk the recovery entry is left out
+    let boot_bytes = (kernel.len() + initrd.as_ref().map_or(0, |i| i.len()) + efi.len() + efi32.as_ref().map_or(0, |e| e.len())) as u64;
+    let mut esp_mib = (300u64).max((boot_bytes >> 20) * 11 / 10 + 96);
+    let disk_mib = total / mib;
+    let initrd = if esp_mib > disk_mib / 8 { esp_mib = 300; None } else { initrd };
+    let esp_sectors = esp_mib * mib;
     parts.push(Part { name: String::from("ESP"), type_guid: diskfmt::GUID_ESP, start: next, sectors: esp_sectors, guid: diskfmt::random_guid() });
     next += esp_sectors;
     let ent_sectors = (128 * 128 + ss - 1) / ss;
@@ -268,4 +311,56 @@ fn install(t: Option<&Tui>, p: &Plan) -> Result<(), String> {
     let _ = fs::write("/var/log/sysinstall.log", log.join("\n").as_bytes());
     stage(t, &mut log, 100, &format!("Done: root on {} (PARTUUID {})", p.disk, root_uuid));
     Ok(())
+}
+
+/// The network step: join a Wi-Fi network (saved for the installed system).
+/// Some(true) when connected or wired, Some(false) when skipped, None = back.
+fn network(t: &mut Tui, p: &mut Plan) -> Option<bool> {
+    let wlan = tnu::net::interfaces().into_iter().find(|n| n.starts_with("wlan"));
+    let wired = tnu::net::interfaces().into_iter().any(|n| !n.starts_with("wlan") && n != "lo" && tnu::net::ifinfo(&n).map_or(false, |i| i.addr.map_or(false, |a| a != [0; 4])));
+    let Some(dev) = wlan else {
+        let msg = if wired { "A wired network connection is active." } else { "No wireless adapter was found and no wired connection is active.\n\nYou can install without network; Wi-Fi can be set up later with 'wifi menu' (run 'wifi hw' to check your adapter)." };
+        return match t.message("Network", msg, &["Continue", "Back"]) { 0 => Some(wired), _ => None };
+    };
+    loop {
+        t.background("Scanning for wireless networks...");
+        let (_, out) = tnu::process::output(&["wifi", "-i", &dev, "scan", "--raw"]);
+        let nets: Vec<(String, String, String)> = out.lines().filter_map(|l| { let f: Vec<&str> = l.split('\t').collect(); if f.len() == 3 { Some((f[0].into(), f[1].into(), f[2].into())) } else { None } }).collect();
+        let mut items: Vec<(String, String)> = nets.iter().map(|(s, r, sec)| (s.clone(), format!("{:>5} dBm  {}", r, sec))).collect();
+        items.push((String::from("Rescan"), String::new()));
+        items.push((String::from("Hidden network..."), String::new()));
+        items.push((String::from("Skip"), String::from(if wired { "use the wired connection" } else { "set up Wi-Fi later ('wifi menu')" })));
+        let text = format!("Connect to a wireless network ({}). The network is saved in the installed system, which connects to it automatically.{}", dev, if nets.is_empty() { "\n\nNo networks found yet: choose Rescan." } else { "" });
+        let n = nets.len();
+        match t.menu("Wi-Fi", &text, &items, 0) {
+            None => return None,
+            Some(i) if i == n => continue,
+            Some(i) if i == n + 2 => return Some(wired),
+            Some(i) => {
+                let (ssid, sec) = if i == n + 1 {
+                    match t.input("Hidden network", "Network name (SSID):", "", false) { Some(s) if !s.is_empty() => (s, String::from("WPA2")), _ => continue }
+                } else { (nets[i].0.clone(), nets[i].2.clone()) };
+                let open = sec.eq_ignore_ascii_case("open") || sec == "-";
+                let pass = if open { String::new() } else {
+                    match t.input("Wi-Fi", &format!("Passphrase for \"{}\":", ssid), "", true) { Some(s) => s, None => continue }
+                };
+                t.background(&format!("Connecting to {}...", ssid));
+                let (code, out) = tnu::process::output(&["wifi", "-i", &dev, "connect", &ssid, &pass]);
+                if code == 0 {
+                    p.wifi = ssid.clone();
+                    t.message("Wi-Fi", &format!("Connected to \"{}\".\n\n{}", ssid, out.trim()), &["Continue"]);
+                    return Some(true);
+                }
+                t.message("Wi-Fi", &format!("Could not connect to \"{}\" (exit {}).\n\n{}", ssid, code, out.trim()), &["OK"]);
+            }
+        }
+    }
+}
+
+fn chown_tree(p: &str, uid: u32) {
+    for e in fs::read_dir(p).unwrap_or_default() {
+        let c = fs::join(p, &e.name);
+        sys::chown(&c, uid, uid);
+        if fs::is_dir(&c) && sys::lstat(&c).map(|s| !s.is_link()).unwrap_or(false) { chown_tree(&c, uid); }
+    }
 }

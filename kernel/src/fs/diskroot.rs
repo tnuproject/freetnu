@@ -3,10 +3,17 @@
 //!
 //! Directory contents and file data are read from disk the first time they
 //! are needed. Changes are made to the VFS nodes in memory and written back
-//! by `sync()` (sync(2), the periodic flush, shutdown) as one journaled
-//! transaction. Clean file data that no process has open is dropped from
-//! memory again when the cache grows past its budget, so the size of the
-//! installed system is bounded by the disk, not by RAM.
+//! by `sync()` (sync(2), the periodic flush, shutdown, too many dirty pages)
+//! as one journaled transaction. Clean file data that no process has open is
+//! dropped from memory again when the cache grows past its budget, so the
+//! size of the installed system is bounded by the disk, not by RAM.
+//!
+//! Files of `PAGED_MIN` bytes or more are page-cache objects (mm::shm paged
+//! objects): pages are read when touched (with read-ahead for sequential
+//! access), written pages are written back in place at the next sync, and
+//! clean pages no mapping uses are dropped when memory is short. A single
+//! file can be far larger than RAM; writing one only needs memory for the
+//! pages written since the last sync.
 //!
 //! RAM-only trees (/dev, /proc, /sys, /run, /tmp, ...) are grafted over their
 //! directories on disk at boot and never written.
@@ -18,7 +25,13 @@ use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use crate::mm::shm::{self, ShmObj};
 use spin::Mutex;
+
+/// Files at least this large are page-cache objects.
+pub const PAGED_MIN: u64 = 1 << 20;
+/// Every page-cache object (for eviction).
+static PAGED: Mutex<Vec<Weak<ShmObj>>> = Mutex::new(Vec::new());
 
 static FS: Mutex<Option<Fs>> = Mutex::new(None);
 static MOUNTED: AtomicBool = AtomicBool::new(false);
@@ -71,6 +84,7 @@ fn node_for(fs: &mut Fs, ino: u32) -> ext2::R<Arc<Node>> {
         g.disk_size = m.size;
         g.dirty_from = CLEAN;
         g.saved_ver = g.ver;
+        g.xa_disk = m.xattr;
     }
     ICACHE.lock().insert(ino, Arc::downgrade(&n));
     Ok(n)
@@ -109,6 +123,15 @@ pub fn load(node: &Node) {
             for (k, v) in map { m.entry(k).or_insert(v); }
         }
         g.loaded = true;
+    } else if node.inner.lock().disk_size >= PAGED_MIN {
+        drop(guard);
+        let size = node.inner.lock().disk_size;
+        let obj = Arc::new(ShmObj::paged(page_in, ino as u64, size));
+        register(&obj);
+        let mut g = node.inner.lock();
+        g.kind = Kind::Shm(obj);
+        g.loaded = true;
+        g.dirty_from = CLEAN;
     } else {
         let mut res = fs.read_file(ino);
         drop(guard);
@@ -130,6 +153,108 @@ pub fn load(node: &Node) {
     }
 }
 
+/// Read the extended attributes of a node's inode.
+pub fn load_xattrs(node: &Node) {
+    let ino = { let g = node.inner.lock(); if !g.xa_disk || g.disk == 0 { return; } g.disk };
+    let res = FS.lock().as_mut().map(|fs| fs.read_xattrs(ino));
+    let mut g = node.inner.lock();
+    g.xa_disk = false;
+    match res {
+        Some(Ok(list)) => {
+            // attributes set before they were read win
+            for (k, v) in list { if !g.xattrs.iter().any(|x| x.0 == k) { g.xattrs.push((k, v)); } }
+        }
+        Some(Err(e)) => crate::klog!("\x1b[31mext3: cannot read the attributes of inode {}: {}\x1b[0m", ino, e),
+        None => {}
+    }
+}
+
+/// Write a node's changed extended attributes.
+fn sync_xattrs(fs: &mut Fs, g: &mut vfs::Inner, cx: &mut Ctx) {
+    if !g.xa_dirty || g.disk == 0 { return; }
+    if g.xa_disk {
+        // never replace attributes on disk that were not read
+        if let Ok(list) = fs.read_xattrs(g.disk) {
+            for (k, v) in list { if !g.xattrs.iter().any(|x| x.0 == k) { g.xattrs.push((k, v)); } }
+        }
+        g.xa_disk = false;
+    }
+    match fs.write_xattrs(g.disk, &g.xattrs) {
+        Ok(()) => g.xa_dirty = false,
+        Err(e) => cx.err = Some(e),
+    }
+}
+
+// ------------------------------------------------------------ page cache
+
+/// Pager of the installed root: pages of inode `key` (read-ahead: `buf` may
+/// hold several pages).
+fn page_in(key: u64, idx: u64, buf: &mut [u8]) -> bool {
+    let mut g = FS.lock();
+    let Some(fs) = g.as_mut() else { return false };
+    match fs.read_pages(key as u32, idx, buf) {
+        Ok(()) => true,
+        Err(e) => { crate::klog!("\x1b[31mext3: cannot read inode {} page {}: {}\x1b[0m", key, idx, e); false }
+    }
+}
+
+pub fn register(o: &Arc<ShmObj>) {
+    let mut l = PAGED.lock();
+    if l.len() > 64 && l.len().is_power_of_two() { l.retain(|w| w.strong_count() > 0); }
+    l.push(Arc::downgrade(o));
+}
+
+/// Turn the data of a file on the installed root into a page-cache object
+/// (it grew past PAGED_MIN, or it is mapped shared). Every page counts as
+/// changed until the next sync.
+pub fn make_paged(g: &mut vfs::Inner) -> bool {
+    if !mounted() || !g.on_disk || g.vol != 0 || !g.loaded { return false; }
+    let Kind::File(d) = &g.kind else { return false };
+    let Some(o) = ShmObj::paged_from(page_in, g.disk as u64, d) else { return false };
+    let o = Arc::new(o);
+    register(&o);
+    g.kind = Kind::Shm(o);
+    g.mark(0);
+    true
+}
+
+/// Too much changed file data waits in memory: write it back now.
+pub fn writeback_needed() -> bool {
+    if !mounted() { return false; }
+    let (total, _) = crate::mm::pmm::stats();
+    let limit = ((total / 16) as usize).clamp(4096, 65536); // 16..256 MiB
+    shm::DIRTY.load(Ordering::Relaxed) > limit
+}
+
+/// Drop up to `max` clean, unmapped cached pages, least recently used
+/// files first. Returns the pages freed.
+pub fn reclaim_pages(max: usize) -> usize {
+    let mut objs: Vec<(u64, Arc<ShmObj>)> = {
+        let Some(l) = PAGED.try_lock() else { return 0 };
+        l.iter().filter_map(|w| w.upgrade()).map(|o| { let (_, used) = o.resident(); (used, o) }).collect()
+    };
+    objs.sort_by_key(|(u, _)| *u);
+    let mut freed = 0;
+    for (_, o) in objs {
+        if freed >= max { break; }
+        freed += o.evict(max - freed);
+    }
+    freed
+}
+
+/// Keep the page cache within half of memory and some memory free.
+fn trim_pages() {
+    let (total, free) = crate::mm::pmm::stats();
+    let cached = shm::CACHED.load(Ordering::Relaxed) as u64;
+    let over = cached.saturating_sub(total / 2).max((total / 16).saturating_sub(free));
+    if over > 0 { reclaim_pages(over as usize); }
+}
+
+/// Page cache numbers for /proc/meminfo: (cached, dirty) bytes.
+pub fn page_cache() -> (u64, u64) {
+    (shm::CACHED.load(Ordering::Relaxed) as u64 * 4096, shm::DIRTY.load(Ordering::Relaxed) as u64 * 4096)
+}
+
 // ------------------------------------------------------------ VFS hooks
 
 /// `node` lost its last name.
@@ -145,9 +270,18 @@ pub fn convert(node: &Arc<Node>, to_disk: bool) {
     if !to_disk { vfs::ensure(node); }
     let children: Vec<Arc<Node>> = {
         let mut g = node.inner.lock();
-        let disk_kind = matches!(g.kind, Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_));
+        let disk_kind = matches!(g.kind, Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_) | Kind::Shm(_));
+        if let Kind::Shm(o) = &g.kind {
+            if to_disk {
+                o.attach(page_in);
+                register(o);
+            } else if !o.detach() {
+                crate::klog!("\x1b[31mext3: out of memory moving a {} MiB file off the disk\x1b[0m", o.size() >> 20);
+            }
+        }
         if to_disk {
             if !disk_kind { return; }
+            g.xa_dirty = !g.xattrs.is_empty();
             g.on_disk = true;
             g.disk = 0;
             g.saved_ver = 0;
@@ -232,7 +366,9 @@ fn sync_dir(fs: &mut Fs, node: &Arc<Node>, parent: u32, path: &str, cx: &mut Ctx
             let links = fs.meta(ino).map(|m| m.links).unwrap_or(2);
             if let Err(e) = fs.set_meta(ino, S_IFDIR | (g.mode & 0o7777) as u16, g.uid, g.gid, g.mtime as u32, links) { cx.err = Some(e); return; }
             drop(g);
-            let mut g = node.inner.lock(); g.saved_ver = g.ver;
+            let mut g = node.inner.lock();
+            sync_xattrs(fs, &mut g, cx);
+            g.saved_ver = g.ver;
         }
         return;
     }
@@ -244,13 +380,16 @@ fn sync_dir(fs: &mut Fs, node: &Arc<Node>, parent: u32, path: &str, cx: &mut Ctx
     let (mode, uid, gid, mtime, ver) = (g.mode, g.uid, g.gid, g.mtime, g.ver);
     drop(g);
     if let Err(e) = fs.set_meta(ino, S_IFDIR | (mode & 0o7777) as u16, uid, gid, mtime as u32, 2 + subdirs) { cx.err = Some(e); return; }
-    node.inner.lock().saved_ver = ver;
+    let mut g = node.inner.lock();
+    sync_xattrs(fs, &mut g, cx);
+    g.saved_ver = ver;
     cx.dirs += 1;
 }
 
 fn sync_leaf(fs: &mut Fs, c: &Arc<Node>, parent: u32, cx: &mut Ctx) {
     let mut g = c.inner.lock();
-    if g.ver == g.saved_ver && g.disk != 0 { return; }
+    let pages_dirty = matches!(&g.kind, Kind::Shm(o) if o.has_dirty());
+    if g.ver == g.saved_ver && g.disk != 0 && !pages_dirty { return; }
     let new = g.disk == 0;
     let (tbits, perm) = match g.kind { Kind::Symlink(_) => (S_IFLNK, 0o777), _ => (S_IFREG, (g.mode & 0o7777) as u16) };
     if new {
@@ -273,11 +412,20 @@ fn sync_leaf(fs: &mut Fs, c: &Arc<Node>, parent: u32, cx: &mut Ctx) {
             } else { Ok(()) }
         }
         Kind::Symlink(t) => if new { fs.write_link(ino, t) } else { Ok(()) },
+        Kind::Shm(o) => {
+            if new || o.has_dirty() {
+                let o = o.clone();
+                let r = o.flush(ino as u64, &mut |pages, size| fs.write_pages(ino, pages, size));
+                if r.is_ok() { g.disk_size = o.size(); }
+                r
+            } else { Ok(()) }
+        }
         _ => Ok(()),
     };
     if let Err(e) = res { cx.err = Some(e); return; }
     let links = g.nlink.clamp(1, 65000) as u16;
     if let Err(e) = fs.set_meta(ino, tbits | perm, g.uid, g.gid, g.mtime as u32, links) { cx.err = Some(e); return; }
+    sync_xattrs(fs, &mut g, cx);
     g.saved_ver = g.ver;
     cx.files += 1;
 }
@@ -362,6 +510,7 @@ pub fn sync() -> i64 {
     if super::persist::GEN.load(Ordering::Relaxed) == gen { SAVED_GEN.store(gen, Ordering::Relaxed); }
     let mut freed = 0usize;
     if evict(&root, false, &mut freed) > cache_budget() { evict(&root, true, &mut freed); }
+    trim_pages();
     0
 }
 
@@ -372,6 +521,7 @@ pub fn trim() {
     let root = vfs::root();
     let mut freed = 0usize;
     if evict(&root, false, &mut freed) > cache_budget() { evict(&root, true, &mut freed); }
+    trim_pages();
 }
 
 /// Memory is short: drop the data of every clean file nobody has open.
@@ -381,7 +531,7 @@ pub fn reclaim() -> usize {
     let root = vfs::root();
     let mut freed = 0usize;
     evict(&root, true, &mut freed);
-    freed
+    freed + reclaim_pages(usize::MAX) * 4096
 }
 
 pub fn dirty() -> bool { super::persist::GEN.load(Ordering::Relaxed) != SAVED_GEN.load(Ordering::Relaxed) }
@@ -541,7 +691,8 @@ fn populate(fs: &mut Fs, img: &[u8]) -> ext2::R<(usize, u64)> {
                     }
                 }
             }
-            b'0' | 0 | b'7' | b'2' => {
+            b'0' | 0 | b'7' | b'2' | b'I' => {
+                let body = if typ == b'I' { super::persist::image_ref(body).ok_or("bad boot image reference")? } else { body };
                 p.drop_entry(fs, &path)?;
                 let (tb, ft) = if typ == b'2' { (S_IFLNK, FT_SYMLINK) } else { (S_IFREG, FT_REG) };
                 let perm = if typ == b'2' { 0o777 } else { mode };
@@ -603,7 +754,7 @@ fn format_with(dev: usize, img: &[u8]) -> Result<(usize, u64), &'static str> {
 pub fn install(dev: usize, overlay: Option<&str>) -> i64 {
     if block::size(dev) < 256 << 20 { return -28; }
     if mounted() && FS.lock().as_ref().map(|f| f.dev) == Some(dev) { return -16; }
-    let img = super::persist::build_image(overlay);
+    let img = super::persist::build_image_refs(overlay);
     crate::klog!("ext3: installing the system ({} MiB) on /dev/{}", img.len() >> 20, block::name(dev));
     match format_with(dev, &img) {
         Ok((files, bytes)) => { crate::klog!("ext3: installed {} files ({} MiB)", files, bytes >> 20); 0 }

@@ -50,6 +50,7 @@ fn main() -> i32 {
     }
     match cmd.as_str() {
         "status" => status(&dev),
+        "scan" if rest.first().map(|s| s.as_str()) == Some("--raw") => scan_raw(&dev),
         "scan" => scan(&dev, legacy),
         "connect" | "join" => match rest.first() {
             Some(ssid) => connect(&dev, ssid, rest.get(1).map(|s| s.as_str()), !rest.iter().any(|x| x == "--no-save"), !legacy),
@@ -241,6 +242,16 @@ fn scan(dev: &str, legacy: bool) -> i32 {
         println!("  {:<32} {:>4}  {} {:>4}  {:<5} {}", name, n.rssi, bars(n.rssi), n.ch, n.sec, tags.join(" "));
     }
     0
+}
+
+/// `wifi scan --raw`: one network per line, "SSID<TAB>RSSI<TAB>SECURITY"
+/// (for sysinstall and scripts).
+fn scan_raw(dev: &str) -> i32 {
+    wait_ready(dev);
+    match do_scan(dev) {
+        Ok(s) => { for n in &s.scan { if !n.ssid.is_empty() { println!("{}\t{}\t{}", n.ssid, n.rssi, n.sec); } } 0 }
+        Err(_) => 1,
+    }
 }
 
 fn read_secret(prompt: &str) -> Option<String> {

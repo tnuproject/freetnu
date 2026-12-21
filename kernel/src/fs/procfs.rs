@@ -90,7 +90,11 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
             let (hs, hu) = crate::mm::heap::stats();
             let _ = writeln!(s, "MemTotal:     {:>10} kB", total * 4 + hs as u64 / 1024);
             let _ = writeln!(s, "MemFree:      {:>10} kB", free * 4 + (hs - hu) as u64 / 1024);
-            let _ = writeln!(s, "MemAvailable: {:>10} kB", free * 4 + (hs - hu) as u64 / 1024);
+            let (cached, dirty) = crate::fs::diskroot::page_cache();
+            let _ = writeln!(s, "MemAvailable: {:>10} kB", free * 4 + (hs - hu) as u64 / 1024 + cached / 1024);
+            let _ = writeln!(s, "Buffers:      {:>10} kB", 0);
+            let _ = writeln!(s, "Cached:       {:>10} kB", cached / 1024);
+            let _ = writeln!(s, "Dirty:        {:>10} kB", dirty / 1024);
             let _ = writeln!(s, "KernelHeap:   {:>10} kB", hs / 1024);
             let _ = writeln!(s, "KernelHeapUsed:{:>9} kB", hu / 1024);
         }

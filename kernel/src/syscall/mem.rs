@@ -55,6 +55,9 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
                 let k = match &node.inner.lock().kind { Kind::File(_) => 0, Kind::Dev(Device::Fb) => 1, Kind::Dev(Device::Zero) => 2, Kind::Dir(_) => 3, Kind::Shm(_) => 5, Kind::Dev(Device::Dri) => 6, Kind::Dev(Device::Snd(_)) => 7, _ => 4 };
                 if (k == 0 || k == 5) && g.flags & 3 == 1 { return EACCES; }
                 if (k == 0 || k == 5) && flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0 && g.flags & 3 == 0 { return EACCES; }
+                // shared writable mappings of volume files: plain data (volumes write whole files)
+                if k == 5 && flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0 && !crate::fs::volume::unpage(&mut node.inner.lock()) { return ENOMEM; }
+                let k = if k == 5 && matches!(node.inner.lock().kind, Kind::File(_)) { 0 } else { k };
                 // a RAM file mapped shared becomes a shared memory object, so
                 // every process mapping it sees the same pages
                 if k == 0 && flags & MAP_SHARED != 0 {
@@ -62,6 +65,10 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
                     if !ng.on_disk {
                         let obj = match &ng.kind { Kind::File(d) => crate::mm::shm::ShmObj::from_bytes(d), _ => None };
                         match obj { Some(o) => ng.kind = Kind::Shm(alloc::sync::Arc::new(o)), None => return ENOMEM }
+                    } else if ng.loaded && ng.vol == 0 {
+                        // a file on the installed root: shared pages are the
+                        // page cache, written back by sync/msync
+                        crate::fs::diskroot::make_paged(&mut ng);
                     }
                 }
                 let k = if k == 0 && matches!(node.inner.lock().kind, Kind::Shm(_)) { 5 } else { k };

@@ -5,7 +5,7 @@ channel manifest, plus a versioned copy of the ISO.
     FREETNU_VERSION=0.2.0 python3 tools/mkota.py [--channel stable] [--notes TEXT] [--require-signature]
 
 Output in build/release/:
-    freetnu-<ver>-x86_64.iso         live/installer ISO
+    FreeTNU-<ver>-x86_64-<edition>.iso  live/installer ISOs (minimal, server, kde-desktop)
     freetnu-<ver>.tnuup              OTA bundle, gzip'd ustar (system overlay + kernel + recovery image)
     freetnu-<ver>.tnuup.sha256
     <channel>.manifest               Version, Bundle, Size, SHA256, Notes...
@@ -98,8 +98,13 @@ def main():
     if os.path.exists(OUT): shutil.rmtree(OUT)
     os.makedirs(OUT)
 
-    iso = f"freetnu-{version}-x86_64.iso"
-    shutil.copyfile(ISO, os.path.join(OUT, iso))
+    # every edition built (make isos): FreeTNU-<version>-x86_64-<edition>.iso;
+    # the OTA bundle carries the base system (the minimal edition's root)
+    isos = sorted(glob.glob(os.path.join(ROOT, f"build/FreeTNU-{version}-x86_64-*.iso")))
+    if not isos: isos = [os.path.realpath(ISO)]
+    for p in isos: shutil.copyfile(p, os.path.join(OUT, os.path.basename(p)))
+    iso = f"FreeTNU-{version}-x86_64-minimal.iso"
+    if not os.path.exists(os.path.join(OUT, iso)): iso = os.path.basename(isos[0])
     data = build_bundle(version, codename, notes)
     bundle = f"freetnu-{version}.tnuup"
     open(os.path.join(OUT, bundle), "wb").write(data)

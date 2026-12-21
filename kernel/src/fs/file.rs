@@ -79,6 +79,7 @@ impl Drop for OpenFile {
                     Kind::Dev(Device::Input(i)) => crate::drivers::input::close(i as usize),
                     Kind::Dev(Device::Dri) => crate::drivers::drm::close(self as *const OpenFile as usize),
                     Kind::Dev(Device::Snd(d)) => crate::drivers::sound::close(d, self as *const OpenFile as usize),
+                    Kind::Dev(Device::Usb(u)) => crate::drivers::xhci::usbfs_close(u, self as *const OpenFile as usize),
                     Kind::Dev(Device::PtyM(i)) => crate::pty::master_close(i),
                     Kind::Dev(Device::Pts(i)) => crate::pty::slave_close(i),
                     _ => {}
@@ -267,6 +268,11 @@ pub fn read(f: &FileRef, buf: &mut [u8]) -> Io {
                         return if d == 2 { crate::drivers::sound::timer_read(key, f, buf, flags & O_NONBLOCK != 0) }
                             else { crate::drivers::sound::control_read(key, f, buf, flags & O_NONBLOCK != 0) };
                     }
+                    Device::Usb(u) => {
+                        drop(g);
+                        let n = crate::drivers::xhci::usbfs_read(u, off as u64, buf);
+                        (Io::Done(n), n.max(0) as usize)
+                    }
                     Device::Tun | Device::Snd(_) => (Io::Done(-22), 0),
                     Device::Attr(id) => {
                         drop(g);
@@ -338,8 +344,33 @@ pub fn write(f: &FileRef, data: &[u8]) -> Io {
             super::vfs::ensure(node);
             let mut g = node.inner.lock();
             if !g.loaded { return Io::Done(-5); }
+            let vol = g.vol;
             match &mut g.kind {
                 Kind::File(d) => {
+                    let off = if flags & O_APPEND != 0 { d.len() } else { cur };
+                    // large files on the installed root go to the page cache
+                    // instead of one block of kernel memory
+                    let big = g.on_disk && (off + data.len()) as u64 >= crate::fs::diskroot::PAGED_MIN;
+                    if big && crate::fs::diskroot::make_paged(&mut g) {
+                        let Kind::Shm(o) = &g.kind else { unreachable!() };
+                        let n = o.write(off as u64, data);
+                        g.mtime = crate::time::now();
+                        g.mark(off);
+                        if n == 0 && !data.is_empty() { return Io::Done(-28); }
+                        (Io::Done(n as i64), Some((off + n) as u64))
+                    } else {
+                        let Kind::File(d) = &mut g.kind else { unreachable!() };
+                        if !super::vfs::grow(d, off + data.len()) { return Io::Done(-28); }
+                        d[off..off + data.len()].copy_from_slice(data);
+                        g.mtime = crate::time::now();
+                        g.mark(off);
+                        (Io::Done(data.len() as i64), Some((off + data.len()) as u64))
+                    }
+                }
+                Kind::Shm(o) if vol != 0 && o.is_paged() => {
+                    // a large file on a volume being changed: plain data again
+                    if !crate::fs::volume::unpage(&mut g) { return Io::Done(-12); }
+                    let Kind::File(d) = &mut g.kind else { return Io::Done(-5) };
                     let off = if flags & O_APPEND != 0 { d.len() } else { cur };
                     if !super::vfs::grow(d, off + data.len()) { return Io::Done(-28); }
                     d[off..off + data.len()].copy_from_slice(data);
@@ -352,6 +383,7 @@ pub fn write(f: &FileRef, data: &[u8]) -> Io {
                     let n = o.write(off as u64, data);
                     g.mtime = crate::time::now();
                     if n == 0 && !data.is_empty() { return Io::Done(-28); }
+                    g.mark(off);
                     (Io::Done(n as i64), Some((off + n) as u64))
                 }
                 Kind::Dev(d @ (Device::Console | Device::Vt(_))) => { let n = d.vt().unwrap_or(0); drop(g); crate::tty::write(n, data); (Io::Done(data.len() as i64), None) }
@@ -390,6 +422,8 @@ pub fn write(f: &FileRef, data: &[u8]) -> Io {
         }
     };
     if let Some(o) = newoff { of.offset = o; }
+    drop(of);
+    if crate::fs::diskroot::writeback_needed() { crate::fs::diskroot::sync(); }
     io
 }
 
@@ -427,6 +461,7 @@ pub fn poll(f: &FileRef) -> u16 {
                 Some(Device::Input(i)) => if crate::drivers::input::available(i as usize) { POLLIN } else { 0 },
                 Some(Device::Dri) => crate::drivers::drm::poll(crate::drivers::drm::key_of(&of)),
                 Some(Device::Snd(d)) => crate::drivers::sound::poll(d, crate::drivers::drm::key_of(&of)),
+                Some(Device::Usb(u)) => crate::drivers::xhci::usbfs_poll(u, crate::drivers::drm::key_of(&of)),
                 Some(Device::PtyM(i)) => {
                     let (r, w) = crate::pty::master_poll(i);
                     (if r { POLLIN } else { 0 }) | if w { POLLOUT } else { 0 }

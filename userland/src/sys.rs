@@ -37,6 +37,7 @@ pub fn read(fd: i32, buf: &mut [u8]) -> i64 { unsafe { syscall3(SYS_READ, fd as 
 pub fn write(fd: i32, buf: &[u8]) -> i64 { unsafe { syscall3(SYS_WRITE, fd as u64, buf.as_ptr() as u64, buf.len() as u64) } }
 pub fn open(path: &str, flags: u32, mode: u32) -> i64 { let p = cstr(path); unsafe { syscall3(SYS_OPEN, p.as_ptr() as u64, flags as u64, mode as u64) } }
 pub fn close(fd: i32) -> i64 { unsafe { syscall3(SYS_CLOSE, fd as u64, 0, 0) } }
+pub fn fsync(fd: i32) -> i64 { unsafe { syscall3(74, fd as u64, 0, 0) } }
 pub fn lseek(fd: i32, off: i64, whence: u32) -> i64 { unsafe { syscall3(SYS_LSEEK, fd as u64, off as u64, whence as u64) } }
 pub fn brk(addr: u64) -> u64 { unsafe { syscall3(SYS_BRK, addr, 0, 0) as u64 } }
 pub fn ioctl(fd: i32, req: u64, arg: u64) -> i64 { unsafe { syscall3(SYS_IOCTL, fd as u64, req, arg) } }
@@ -68,6 +69,35 @@ pub fn getgid() -> u32 { unsafe { syscall3(SYS_GETGID, 0, 0, 0) as u32 } }
 pub fn setuid(u: u32) -> i64 { unsafe { syscall3(SYS_SETUID, u as u64, 0, 0) } }
 pub fn setgid(g: u32) -> i64 { unsafe { syscall3(SYS_SETGID, g as u64, 0, 0) } }
 pub fn setsid() -> i64 { unsafe { syscall3(112, 0, 0, 0) } }
+
+// extended attributes (no-follow variants: `nofollow` true)
+pub fn setxattr(p: &str, name: &str, val: &[u8], flags: u64, nofollow: bool) -> i64 {
+    let (c, n) = (cstr(p), cstr(name));
+    unsafe { syscall6(if nofollow { 189 } else { 188 }, c.as_ptr() as u64, n.as_ptr() as u64, val.as_ptr() as u64, val.len() as u64, flags, 0) }
+}
+pub fn getxattr(p: &str, name: &str, nofollow: bool) -> Result<alloc::vec::Vec<u8>, i64> {
+    let (c, n) = (cstr(p), cstr(name));
+    let nr = if nofollow { 192 } else { 191 };
+    let len = unsafe { syscall6(nr, c.as_ptr() as u64, n.as_ptr() as u64, 0, 0, 0, 0) };
+    if len < 0 { return Err(len); }
+    let mut v = alloc::vec![0u8; len as usize];
+    let r = unsafe { syscall6(nr, c.as_ptr() as u64, n.as_ptr() as u64, v.as_mut_ptr() as u64, v.len() as u64, 0, 0) };
+    if r < 0 { Err(r) } else { v.truncate(r as usize); Ok(v) }
+}
+pub fn listxattr(p: &str, nofollow: bool) -> Result<alloc::vec::Vec<alloc::string::String>, i64> {
+    let c = cstr(p);
+    let nr = if nofollow { 195 } else { 194 };
+    let len = unsafe { syscall3(nr, c.as_ptr() as u64, 0, 0) };
+    if len < 0 { return Err(len); }
+    let mut v = alloc::vec![0u8; len as usize];
+    let r = unsafe { syscall3(nr, c.as_ptr() as u64, v.as_mut_ptr() as u64, v.len() as u64) };
+    if r < 0 { return Err(r); }
+    Ok(v[..r as usize].split(|&b| b == 0).filter(|s| !s.is_empty()).map(|s| alloc::string::String::from_utf8_lossy(s).into_owned()).collect())
+}
+pub fn removexattr(p: &str, name: &str, nofollow: bool) -> i64 {
+    let (c, n) = (cstr(p), cstr(name));
+    unsafe { syscall3(if nofollow { 198 } else { 197 }, c.as_ptr() as u64, n.as_ptr() as u64, 0) }
+}
 pub fn setpgid(pid: i32, pg: i32) -> i64 { unsafe { syscall3(SYS_SETPGID, pid as u64, pg as u64, 0) } }
 pub fn getpgid() -> i32 { unsafe { syscall3(SYS_GETPGID, 0, 0, 0) as i32 } }
 pub fn sethostname(h: &str) -> i64 { unsafe { syscall3(SYS_SETHOSTNAME, h.as_ptr() as u64, h.len() as u64, 0) } }

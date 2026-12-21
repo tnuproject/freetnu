@@ -17,8 +17,20 @@ UNIVERSE_OUT = os.path.join(UNIVERSE, "out")
 # preinstalled from universev2 (curl gives tpkg its HTTPS transport; iwx-firmware
 # lets Intel Wi-Fi 6/6E adapters work out of the box)
 BASE_PKGS = ["curl", "ca-certificates-bundle", "ncurses-terminfo-base", "iwx-firmware"]
-# FREETNU_DESKTOP=1 (make iso-desktop): KDE Plasma on Wayland, SDDM and Firefox
-DESKTOP = os.environ.get("FREETNU_DESKTOP", "") == "1"
+# Editions (FREETNU_EDITION, `make iso EDITION=...`):
+#   minimal      the base system (text console, tpkg, Wi-Fi, installer)
+#   server       minimal + OpenSSH (sshd enabled), nginx and server tools
+#   kde-desktop  minimal + KDE Plasma on Wayland, SDDM, Firefox, PipeWire
+EDITION = os.environ.get("FREETNU_EDITION", "kde-desktop" if os.environ.get("FREETNU_DESKTOP", "") == "1" else "minimal")
+if EDITION not in ("minimal", "server", "kde-desktop"):
+    sys.exit(f"unknown edition {EDITION!r} (minimal, server, kde-desktop)")
+DESKTOP = EDITION == "kde-desktop"
+SERVER = EDITION == "server"
+# server edition: remote access, a web server and the usual administration tools;
+# sshd starts at boot, nginx after `bootctl enable nginx`
+SERVER_PKGS = ["openssh", "openssh-server", "nginx", "rsync", "tmux", "htop", "git", "nano", "cronie", "logrotate",
+               "bind-tools", "jq", "ncdu", "iperf3", "sqlite", "openssl", "wget"]
+EDITION_NAMES = {"minimal": "Minimal", "server": "Server", "kde-desktop": "KDE Desktop"}
 DESKTOP_PKGS = ["dbus", "kwin", "plasma-workspace", "plasma-desktop", "xdg-desktop-portal-kde", "kscreen",
                 "systemsettings", "kde-cli-tools", "breeze", "breeze-icons", "breeze-cursors", "sddm", "sddm-breeze",
                 "konsole", "dolphin", "font-dejavu", "gsettings-desktop-schemas", "shared-mime-info",
@@ -33,7 +45,11 @@ def desktop_config():
         os.makedirs(os.path.dirname(p), exist_ok=True)
         if os.path.lexists(p): os.remove(p)
         open(p, "w").write(text); os.chmod(p, mode)
-    check = "auth     required pam_exec.so expose_authtok quiet /usr/libexec/tnu-checkpass\n"
+    # pam_permit gives pam_setcred a module that succeeds: pam_exec ignores
+    # setcred, and a stack where every module is ignored fails with "Permission
+    # denied" (SDDM went back to the greeter after every correct password)
+    check = ("auth     required pam_exec.so expose_authtok quiet /usr/libexec/tnu-checkpass\n"
+             "auth     optional pam_permit.so\n")
     # session: a private runtime directory per user, like pam_systemd/elogind
     allow = ("account  required pam_permit.so\npassword required pam_deny.so\n"
              "session  required pam_exec.so quiet /usr/libexec/tnu-session-dirs\n"
@@ -145,9 +161,9 @@ SPECIAL_MODES = {"etc/shadow": 0o600, "root": 0o700, "tmp": 0o1777, "usr/bin/tnu
 # offline repository on the live medium (works without network)
 OFFLINE_PKGS = ["hello", "cowsay", "fortune", "fortune-data", "tuxjail", "nano", "ncurses-libs"]
 
-COREUTILS = ["arch", "base64", "basename", "cal", "cat", "chmod", "chown", "clear", "cmp", "cp", "cut", "date", "df", "diff",
+COREUTILS = ["arch", "base64", "basename", "cal", "cat", "chmod", "chown", "clear", "cmp", "cp", "cut", "date", "dd", "df", "diff",
     "dirname", "dmesg", "du", "echo", "env", "expr", "false", "fetch", "file", "find", "free", "grep", "groups", "head", "hexdump",
-    "hostname", "id", "kill", "killall", "ktrace", "less", "ln", "loadkeys", "kbdmap", "tzsetup", "logname", "ls", "lsblk", "lspci", "mkdir", "mktemp", "more",
+    "hostname", "id", "kill", "killall", "ktrace", "less", "ln", "loadkeys", "kbdmap", "tzsetup", "getfattr", "setfattr", "getfacl", "setfacl", "logname", "ls", "lsblk", "lspci", "pgrep", "pkill", "egrep", "mkdir", "mktemp", "more",
     "mount", "mv", "nl", "nproc", "printenv", "printf", "ps", "pwd", "readlink", "realpath", "reset", "rev", "rm", "rmdir", "seq",
     "sha256sum", "sleep", "sort", "stat", "stty", "sync", "tail", "tar", "tee", "test", "[", "top", "touch", "tr", "true", "tty",
     "umount", "uname", "uniq", "uptime", "users", "watch", "wc", "which", "who", "whoami", "xargs", "xxd", "yes"]
@@ -254,6 +270,39 @@ def build_repo():
     # the full universe index too, so `tpkg search` works before the first `tpkg update`
     shutil.copyfile(os.path.join(UNIVERSE_OUT, "Packages"), os.path.join(STAGE, "var/tpkg/lists/universe.Packages"))
     return idx
+
+def edition_config(idx):
+    """os-release VARIANT, and the server edition's daemons: their users (the
+    packages' install scripts would add them) and sshd enabled at boot."""
+    osr = os.path.join(STAGE, "etc/os-release")
+    lines = [l for l in open(osr).read().splitlines() if not l.startswith(("VARIANT=", "VARIANT_ID="))]
+    lines += [f'VARIANT="{EDITION_NAMES[EDITION]}"', f"VARIANT_ID={EDITION}"]
+    open(osr, "w").write("\n".join(lines) + "\n")
+    if not SERVER or not idx: return
+    sys.path.insert(0, os.path.join(UNIVERSE, "tools"))
+    try:
+        import build as ubuild  # universev2/tools/build.py: SERVICES (daemon users)
+    except ImportError:
+        sys.exit("server edition: universev2/tools/build.py is missing (run make universe)")
+    users = []
+    for n in closure(SERVER_PKGS, idx):
+        sv = ubuild.SERVICES.get(n)
+        if sv and sv[2]: users.append(sv)
+    for _, user, uid, home, _ in users:
+        shell = "/bin/sh" if user == "postgres" else "/bin/false"
+        for f, line in [("etc/group", f"{user}:x:{uid}:"), ("etc/passwd", f"{user}:x:{uid}:{uid}:{user}:{home}:{shell}")]:
+            p = os.path.join(STAGE, f)
+            if not any(l.startswith(user + ":") for l in open(p).read().splitlines()):
+                open(p, "a").write(line + "\n")
+        SERVER_SHADOW.append(f"{user}:!:0:0:99999:7:::")
+    os.makedirs(os.path.join(STAGE, "etc/bootd/enabled"), exist_ok=True)
+    open(os.path.join(STAGE, "etc/bootd/enabled/sshd"), "w").close()
+    motd = os.path.join(STAGE, "etc/motd")
+    m = open(motd).read().rstrip("\n").splitlines()
+    m.insert(4, "   * Servers ................ sudo bootctl enable nginx  (sshd is on)")
+    open(motd, "w").write("\n".join(m) + "\n")
+
+SERVER_SHADOW = []
 
 def stamp_version():
     """Write the release version into os-release and motd."""
@@ -383,13 +432,15 @@ def main():
         f.write(f"root:{shadow_hash('freetnu')}:0:0:99999:7:::\nliveuser::0:0:99999:7:::\nnobody:!:0:0:99999:7:::\n")
     idx = build_repo()
     if idx:
-        preinstall(BASE_PKGS + (DESKTOP_PKGS if DESKTOP else []), idx)
+        preinstall(BASE_PKGS + (DESKTOP_PKGS if DESKTOP else []) + (SERVER_PKGS if SERVER else []), idx)
         # caches the package triggers build (GSettings, MIME, fonts...): made on first boot
         os.makedirs(f"{STAGE}/var/tpkg", exist_ok=True)
         open(f"{STAGE}/var/tpkg/triggers-pending", "w").write("all\n")
     # SDDM/PAM/session settings: inert until sddm is installed (desktop ISO
     # or desktop-install on any FreeTNU system)
     desktop_config()
+    edition_config(idx)
+    if SERVER_SHADOW: open(f"{STAGE}/etc/shadow", "a").write("\n".join(SERVER_SHADOW) + "\n")
     os.makedirs(f"{STAGE}/etc/tpkg/keys", exist_ok=True)
     pub = os.path.join(UNIVERSE, "keys/universev2.pub")
     if os.path.exists(pub): shutil.copyfile(pub, f"{STAGE}/etc/tpkg/keys/universev2.pub")

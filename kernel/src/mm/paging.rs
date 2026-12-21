@@ -353,10 +353,19 @@ impl AddressSpace {
                 let foff = offset + (page - m.start);
                 {
                     let g = node.inner.lock();
-                    if let crate::fs::vfs::Kind::File(d) = &g.kind {
-                        let s = (foff as usize).min(d.len());
-                        let e = (foff as usize + PAGE_SIZE as usize).min(d.len());
-                        unsafe { core::ptr::copy_nonoverlapping(d[s..e].as_ptr(), phys_to_virt(f), e - s); }
+                    match &g.kind {
+                        crate::fs::vfs::Kind::File(d) => {
+                            let s = (foff as usize).min(d.len());
+                            let e = (foff as usize + PAGE_SIZE as usize).min(d.len());
+                            unsafe { core::ptr::copy_nonoverlapping(d[s..e].as_ptr(), phys_to_virt(f), e - s); }
+                        }
+                        // the file became a page-cache object after it was mapped
+                        crate::fs::vfs::Kind::Shm(o) => {
+                            let o = o.clone();
+                            drop(g);
+                            o.read(foff, unsafe { core::slice::from_raw_parts_mut(phys_to_virt(f), PAGE_SIZE as usize) });
+                        }
+                        _ => {}
                     }
                 }
                 map(self.pml4, page, f, flags)
@@ -364,7 +373,7 @@ impl AddressSpace {
             Backing::Shm { obj, offset, shared } => {
                 let idx = ((offset + (page - m.start)) / PAGE_SIZE) as usize;
                 if *shared {
-                    let Some(f) = obj.map_frame(idx) else { return false };
+                    let Some(f) = obj.map_frame(idx, m.prot & 2 != 0) else { return false };
                     map(self.pml4, page, f, flags | SHM)
                 } else {
                     let Some(f) = pmm::alloc_zeroed() else { return false };
@@ -538,4 +547,22 @@ pub fn map_wc(phys: u64, len: u64) -> u64 {
         p += PAGE_SIZE;
     }
     base + (phys - start)
+}
+
+const VMAP_WINDOW: u64 = 0xffff_d000_0000_0000;
+static VMAP_NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(VMAP_WINDOW);
+
+/// `pages` frames, not necessarily contiguous, mapped one after the other in a
+/// kernel window (for a large boot-time buffer such as the unpacked initramfs).
+pub fn vmap_alloc(pages: u64) -> Option<u64> {
+    let pml4 = kernel_pml4();
+    let base = VMAP_NEXT.fetch_add(super::align_up(pages * PAGE_SIZE, 0x20_0000) + 0x20_0000, Ordering::Relaxed);
+    for i in 0..pages {
+        let Some(f) = super::pmm::alloc() else {
+            for j in 0..i { if let Some(ph) = translate(pml4, base + j * PAGE_SIZE) { super::pmm::free(ph & ADDR); } }
+            return None;
+        };
+        if !map(pml4, base + i * PAGE_SIZE, f, W | nx()) { return None; }
+    }
+    Some(base)
 }

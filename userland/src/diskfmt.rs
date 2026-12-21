@@ -137,7 +137,8 @@ impl Fat {
         let first = self.next;
         for i in 0..n {
             let c = first + i;
-            self.fat[c as usize] = if i + 1 == n { 0x0FFF_FFFF } else { c + 1 };
+            // past the end: write_fat32 reports "files do not fit" after the layout
+            if let Some(e) = self.fat.get_mut(c as usize) { *e = if i + 1 == n { 0x0FFF_FFFF } else { c + 1 }; }
         }
         self.next += n;
         first

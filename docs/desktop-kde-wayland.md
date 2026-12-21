@@ -10,7 +10,7 @@ progress. No GPU acceleration yet: everything renders in software.
 ## Desktop ISO
 
 ```bash
-make iso-desktop        # build/freetnu-desktop.iso, about 2.2 GB
+make iso-desktop        # build/FreeTNU-<version>-x86_64-kde-desktop.iso, about 900 MB (gzip-compressed root)
 ```
 
 It contains the normal live system plus these packages, already installed:

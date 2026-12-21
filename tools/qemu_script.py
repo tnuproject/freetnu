@@ -8,6 +8,8 @@ Script lines:
   SEND <text>      type <text>; a trailing \\n becomes Enter
   SLEEP <seconds>  pause
   MON <command>    send a QEMU monitor command (sendkey, mouse_move, screendump ...)
+
+Environment: QS_WAIT (seconds), QS_PORT (serial port, monitor = +1), QS_MONOUT.
   # comment
 
 The whole serial transcript is written to --out (default: serial_out.txt).
@@ -23,7 +25,7 @@ def main():
     out, extra = "serial_out.txt", []
     if "--out" in a: out = a[a.index("--out") + 1]
     if "--qemu-args" in a: extra = shlex.split(a[a.index("--qemu-args") + 1])
-    sport, mport = 4555, 4556
+    sport = int(os.environ.get("QS_PORT", "4555")); mport = sport + 1
     cmd = ["qemu-system-x86_64", "-M", "q35", "-m", "2G", "-display", "none", "-no-reboot",
            "-serial", f"tcp:127.0.0.1:{sport},server=on,wait=on",
            "-monitor", f"tcp:127.0.0.1:{mport},server=on,wait=off"]

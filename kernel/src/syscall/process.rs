@@ -390,7 +390,9 @@ fn sys_uname(out: u64) -> i64 {
     let jailed = proc::with_current(|p| p.root != "/");
     let rel = alloc::format!("6.6.0-freetnu-{}", crate::RELEASE);
     let fields = if jailed { ["Linux", host.as_str(), rel.as_str(), crate::BUILD, "x86_64", if dom.is_empty() { "(none)" } else { dom.as_str() }] }
-        else { ["FreeTNU", host.as_str(), crate::RELEASE, crate::BUILD, "x86_64", if dom.is_empty() { "(none)" } else { dom.as_str() }] };
+        // the release keeps a Linux-style version first: programs (libusb,
+        // glibc, build systems) parse it to tell which kernel features exist
+        else { ["FreeTNU", host.as_str(), rel.as_str(), crate::BUILD, "x86_64", if dom.is_empty() { "(none)" } else { dom.as_str() }] };
     for (i, f) in fields.iter().enumerate() {
         let b = f.as_bytes();
         u[i][..b.len().min(64)].copy_from_slice(&b[..b.len().min(64)]);
@@ -661,6 +663,9 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
     let img = match elf::load(&space, &data, &args, &env, &virt, &cr, &|ip| vfs::read_file(&real(ip)).ok_or(ENOENT)) { Ok(i) => i, Err(e) => return e };
     drop(data);
     let name = String::from(virt.rsplit('/').next().unwrap_or(&virt));
+    // /proc/self/exe is the file itself, symlinks resolved, as on Linux
+    // (musl and glibc expand $ORIGIN from it: /usr/bin/java -> .../jvm/.../bin/java)
+    let exe = canonical(&virt);
     let pid = proc::current_pid();
     // de-thread: other threads of the group die
     {
@@ -674,7 +679,7 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
         pr.brk_start = img.brk;
         pr.brk = img.brk;
         pr.name = name;
-        pr.exe = virt.clone();
+        pr.exe = exe.clone();
         pr.cmdline = args.clone();
         if let Some(u) = setuid { pr.uid = u; pr.suid = u; }
         if let Some(g) = setgid { pr.gid = g; }
@@ -798,4 +803,31 @@ fn text_out(buf: u64, len: u64, t: alloc::string::String) -> i64 {
         }
     }
     t.len() as i64
+}
+
+/// `path` (absolute, in the process's root) with every symlink resolved
+fn canonical(path: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut todo: alloc::collections::VecDeque<String> = path.split('/').map(String::from).collect();
+    let mut links = 0;
+    while let Some(c) = todo.pop_front() {
+        if c.is_empty() || c == "." { continue; }
+        if c == ".." { out.pop(); continue; }
+        out.push(c);
+        let cur = alloc::format!("/{}", out.join("/"));
+        let target = match vfs::lookup(&super::real(&cur), false) {
+            Ok(n) => match &n.inner.lock().kind { crate::fs::vfs::Kind::Symlink(t) => Some(t.clone()), _ => None },
+            Err(_) => return String::from(path),
+        };
+        if let Some(t) = target {
+            links += 1;
+            if links > 40 { return String::from(path); }
+            out.pop();
+            if t.starts_with('/') { out.clear(); }
+            let mut rest: alloc::collections::VecDeque<String> = t.split('/').map(String::from).collect();
+            rest.extend(todo.drain(..));
+            todo = rest;
+        }
+    }
+    alloc::format!("/{}", out.join("/"))
 }

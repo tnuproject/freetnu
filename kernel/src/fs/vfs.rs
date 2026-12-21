@@ -21,8 +21,10 @@ pub enum Device {
     Vt(u8), Console, Null, Zero, Random, Kmsg, Fb, Kbd, Full, Tun, Blk(u16), BootFile(u8), Input(u8), Ptmx, PtyM(u16), Pts(u16), Dri,
     /// a sysfs-style attribute file (text read and written whole): drivers::gpu
     Attr(u16),
-    /// ALSA: 0 /dev/snd/controlC0, 1 /dev/snd/pcmC0D0p (drivers::sound)
-    Snd(u8) }
+    /// ALSA: 0 /dev/snd/controlC0, 1 /dev/snd/pcmC0D0p, 2 timer, 3 /dev/snd/pcmC0D0c (drivers::sound)
+    Snd(u8),
+    /// usbfs /dev/bus/usb/BBB/DDD: bus << 8 | device number (drivers::xhci)
+    Usb(u16) }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Cmdline, Mounts, Pci, Loadavg, Stat, Filesystems,
@@ -71,6 +73,12 @@ pub struct Inner {
     pub img: u64,
     /// Secondary volume (fs::volume) the node belongs to; 0 = none.
     pub vol: u16,
+    /// Extended attributes ("user.x", "system.posix_acl_access" in the
+    /// Linux xattr format, ...). `xa_disk`: the inode on disk has some that
+    /// are not read yet; `xa_dirty`: changed since the last sync.
+    pub xattrs: Vec<(String, Vec<u8>)>,
+    pub xa_disk: bool,
+    pub xa_dirty: bool,
 }
 
 /// `dirty_from` value of a node whose data is saved.
@@ -104,7 +112,8 @@ impl Node {
         Arc::new(Node {
             ino: NEXT_INO.fetch_add(1, Ordering::Relaxed),
             inner: Mutex::new(Inner { kind, mode, uid, gid, mtime: crate::time::now(), nlink: 1, ver: NEXT_VER.fetch_add(1, Ordering::Relaxed), dirty_from: 0,
-                on_disk: false, loaded: true, disk: 0, disk_size: 0, saved_ver: 0, img: 0, vol: 0 }),
+                on_disk: false, loaded: true, disk: 0, disk_size: 0, saved_ver: 0, img: 0, vol: 0,
+                xattrs: Vec::new(), xa_disk: false, xa_dirty: false }),
         })
     }
     pub fn new_dir(mode: u32, uid: u32, gid: u32) -> Arc<Node> { Node::new(Kind::Dir(BTreeMap::new()), mode, uid, gid) }
@@ -219,7 +228,7 @@ pub fn ensure(n: &Node) {
 /// The boot image bytes of a live-system file that is not in memory yet.
 pub fn image_data(g: &Inner) -> Option<&'static [u8]> {
     if g.img == 0 { return None; }
-    let (base, size) = crate::fs::persist::BOOT_FILES.lock()[1];
+    let (base, size) = *crate::fs::persist::IMAGE.lock();
     let off = g.img - 1;
     if base == 0 || off + g.disk_size > size { return None; }
     Some(unsafe { core::slice::from_raw_parts((base + off) as *const u8, g.disk_size as usize) })
@@ -382,8 +391,92 @@ pub fn create(abs: &str, kind: Kind, mode: u32, uid: u32, gid: u32) -> Result<Ar
         let mut n = node.inner.lock();
         if matches!(n.kind, Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_)) { n.on_disk = true; }
     }
+    let default_acl = g.xattrs.iter().find(|(k, _)| k == "system.posix_acl_default").map(|(_, v)| v.clone());
     dir_changed(&mut g);
+    drop(g);
+    if let Some(def) = default_acl { inherit_acl(&node, &def); }
     Ok(node)
+}
+
+/// A new node in a directory with a default ACL gets it as its access ACL
+/// (restricted by the mode it was created with); directories also inherit
+/// the default ACL.
+fn inherit_acl(node: &Node, def: &[u8]) {
+    let mut g = node.inner.lock();
+    if matches!(g.kind, Kind::Symlink(_)) { return; }
+    let mode = g.mode;
+    let mut acl = def.to_vec();
+    let has_mask = acl_entries(&acl).any(|(t, _, _)| t == ACL_MASK);
+    let mut o = 4;
+    while o + 8 <= acl.len() {
+        let tag = u16::from_le_bytes([acl[o], acl[o + 1]]);
+        let shift = match tag { ACL_USER_OBJ => Some(6), ACL_MASK => Some(3), ACL_GROUP_OBJ if !has_mask => Some(3), ACL_OTHER => Some(0), _ => None };
+        if let Some(sh) = shift {
+            let p = u16::from_le_bytes([acl[o + 2], acl[o + 3]]) & ((mode >> sh) & 7) as u16;
+            acl[o + 2..o + 4].copy_from_slice(&p.to_le_bytes());
+        }
+        o += 8;
+    }
+    g.mode = (g.mode & !0o777) | acl_mode(&acl);
+    let dir = matches!(g.kind, Kind::Dir(_));
+    g.xattrs.push((String::from("system.posix_acl_access"), acl));
+    if dir { g.xattrs.push((String::from("system.posix_acl_default"), def.to_vec())); }
+    g.xa_dirty = true;
+}
+
+pub const ACL_USER_OBJ: u16 = 1;
+pub const ACL_USER: u16 = 2;
+pub const ACL_GROUP_OBJ: u16 = 4;
+pub const ACL_GROUP: u16 = 8;
+pub const ACL_MASK: u16 = 0x10;
+pub const ACL_OTHER: u16 = 0x20;
+
+/// (tag, perm, id) of each entry of a Linux xattr ACL (version 2).
+pub fn acl_entries(v: &[u8]) -> impl Iterator<Item = (u16, u32, u32)> + '_ {
+    let body = if v.len() >= 4 { &v[4..] } else { &v[..0] };
+    body.chunks_exact(8).map(|e| (u16::from_le_bytes([e[0], e[1]]), u16::from_le_bytes([e[2], e[3]]) as u32, u32::from_le_bytes([e[4], e[5], e[6], e[7]])))
+}
+
+/// A well-formed ACL: version 2, one owner/group/other entry each, a mask
+/// when there are named entries.
+pub fn acl_valid(v: &[u8]) -> bool {
+    if v.len() < 4 || (v.len() - 4) % 8 != 0 || u32::from_le_bytes([v[0], v[1], v[2], v[3]]) != 2 { return false; }
+    let (mut uo, mut go, mut ot, mut mask, mut named) = (0, 0, 0, 0, 0);
+    for (t, p, _) in acl_entries(v) {
+        if p > 7 { return false; }
+        match t { ACL_USER_OBJ => uo += 1, ACL_GROUP_OBJ => go += 1, ACL_OTHER => ot += 1, ACL_MASK => mask += 1, ACL_USER | ACL_GROUP => named += 1, _ => return false }
+    }
+    uo == 1 && go == 1 && ot == 1 && mask <= 1 && (named == 0 || mask == 1)
+}
+
+/// Permission bits an access ACL stands for (owner, mask or group, other).
+pub fn acl_mode(v: &[u8]) -> u32 {
+    let (mut u, mut g, mut m, mut o) = (0, 0, None, 0);
+    for (t, p, _) in acl_entries(v) {
+        match t { ACL_USER_OBJ => u = p, ACL_GROUP_OBJ => g = p, ACL_MASK => m = Some(p), ACL_OTHER => o = p, _ => {} }
+    }
+    (u << 6) | (m.unwrap_or(g) << 3) | o
+}
+
+/// chmod on a file with an access ACL: the ACL follows the new bits.
+pub fn acl_chmod(g: &mut Inner) {
+    let mode = g.mode;
+    let Some((_, acl)) = g.xattrs.iter_mut().find(|(k, _)| k == "system.posix_acl_access") else { return };
+    let has_mask = acl_entries(acl).any(|(t, _, _)| t == ACL_MASK);
+    let mut o = 4;
+    while o + 8 <= acl.len() {
+        let tag = u16::from_le_bytes([acl[o], acl[o + 1]]);
+        let shift = match tag { ACL_USER_OBJ => Some(6), ACL_MASK => Some(3), ACL_GROUP_OBJ if !has_mask => Some(3), ACL_OTHER => Some(0), _ => None };
+        if let Some(sh) = shift { acl[o + 2..o + 4].copy_from_slice(&(((mode >> sh) & 7) as u16).to_le_bytes()); }
+        o += 8;
+    }
+    g.xa_dirty = true;
+}
+
+/// Read a node's extended attributes from disk if they are not in memory.
+pub fn ensure_xattrs(n: &Node) {
+    let (need, vol) = { let g = n.inner.lock(); (g.xa_disk, g.vol) };
+    if need && vol == 0 { crate::fs::diskroot::load_xattrs(n); }
 }
 
 pub fn mkdir_p(abs: &str, mode: u32, uid: u32, gid: u32) -> Result<Arc<Node>, i64> {
@@ -495,8 +588,30 @@ pub fn access(node: &Node, uid: u32, gid: u32, want: u32) -> bool {
         if want & 1 != 0 && !node.is_dir() { return node.inner.lock().mode & 0o111 != 0; }
         return true;
     }
-    let g = node.inner.lock();
-    let bits = if g.uid == uid { (g.mode >> 6) & 7 } else if g.gid == gid { (g.mode >> 3) & 7 } else { g.mode & 7 };
+    ensure_xattrs(node);
+    let (ouid, ogid, mode, acl) = {
+        let g = node.inner.lock();
+        (g.uid, g.gid, g.mode, g.xattrs.iter().find(|(k, _)| k == "system.posix_acl_access").map(|(_, v)| v.clone()))
+    };
+    if ouid == uid { return ((mode >> 6) & 7) & want == want; }
+    let groups: Vec<u32> = if crate::proc::current_pid() != 0 { crate::proc::with_current(|p| p.groups.clone()) } else { Vec::new() };
+    let in_group = |x: u32| x == gid || groups.contains(&x);
+    if let Some(acl) = acl {
+        // POSIX.1e: named user, then any matching group entry, then other
+        let mask = acl_entries(&acl).find(|e| e.0 == ACL_MASK).map_or(7, |e| e.1);
+        if let Some(e) = acl_entries(&acl).find(|e| e.0 == ACL_USER && e.2 == uid) { return (e.1 & mask) & want == want; }
+        let mut matched = false;
+        for (t, p, id) in acl_entries(&acl) {
+            let hit = match t { ACL_GROUP_OBJ => in_group(ogid), ACL_GROUP => in_group(id), _ => false };
+            if hit {
+                matched = true;
+                if (p & mask) & want == want { return true; }
+            }
+        }
+        if matched { return false; }
+        return acl_entries(&acl).find(|e| e.0 == ACL_OTHER).map_or(0, |e| e.1) & want == want;
+    }
+    let bits = if in_group(ogid) { (mode >> 3) & 7 } else { mode & 7 };
     bits & want == want
 }
 

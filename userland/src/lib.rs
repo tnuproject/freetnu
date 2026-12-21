@@ -23,6 +23,7 @@ pub mod sign;
 pub mod diskfmt;
 pub mod dbus;
 pub mod kbd;
+pub mod regex;
 mod rt;
 
 pub use alloc::{borrow::ToOwned, boxed::Box, collections, format, string::{String, ToString}, vec, vec::Vec};

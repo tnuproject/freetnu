@@ -34,20 +34,29 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 | 🐧 **Linux ABI** | Linux x86_64 syscall numbers and semantics (epoll, futex, signalfd, timerfd, inotify, memfd, SysV IPC, Unix sockets…). Unmodified glibc and musl binaries run directly. |
 | 🖥️ **Desktop** | KDE Plasma 6 on Wayland (KWin), SDDM, Firefox, Dolphin, Konsole and System Settings. Network, battery, volume and brightness work in the system tray. |
 | 📶 **Networking** | BSD-style TCP/IP stack (IPv4/IPv6, TCP with congestion control, DHCP, DNS, SNTP). Native Intel Wi-Fi 6/6E driver (iwx, WPA2) and Ethernet drivers. NetworkManager D-Bus API for Plasma. |
-| 🔊 **Sound** | Intel HD Audio driver with a native ALSA interface (PCM, controls, timers). PipeWire, WirePlumber and `plasma-pa` on the desktop. |
+| 🔊 **Sound** | Intel HD Audio driver with a native ALSA interface: playback, microphone/line-in capture, controls, timers, headphone-jack switching. PipeWire, WirePlumber and `plasma-pa` on the desktop. |
 | 💻 **Laptops** | ACPI AML interpreter: battery, AC, lid, power button, Fn hotkeys, ASUS WMI, keyboard backlight. I2C HID precision touchpads (multitouch through libinput). Panel backlight for both LCD and OLED. |
-| 💾 **Storage** | NVMe, AHCI/SATA and USB mass storage (including behind hubs). Journaled ext3 root filesystem. FAT32 USB sticks are mounted automatically. |
-| 📦 **Packages and updates** | `tpkg` with Ed25519-signed repositories ([universev2](https://github.com/tnuproject/universev2), 700+ packages). Signed OTA updates with snapshots and rollback (`tnu-update`, `tnusnap`). |
+| 💾 **Storage** | NVMe, AHCI/SATA and USB mass storage (including behind hubs). Journaled ext3/ext4 root filesystem with extents, a page cache, extended attributes and POSIX ACLs. USB sticks and external disks are mounted automatically. |
+| ⚙️ **SMP** | All CPUs run programs in parallel; USB and network interrupts arrive through PCI MSI/MSI-X. |
+| 📦 **Packages and updates** | `tpkg` with Ed25519-signed repositories ([universev2](https://github.com/tnuproject/universev2), 960+ packages: GCC, Rust/Cargo, OpenJDK 21/25, VLC, mpv, Prism Launcher, a PaperMC server, nginx, Apache, MariaDB, PostgreSQL, Redis, OpenSSH…). Signed OTA updates with snapshots and rollback (`tnu-update`, `tnusnap`). |
 
 ## Quick start
 
-1. **Download** `freetnu-<version>.iso` from the
-   [releases page](https://github.com/tnuproject/freetnu/releases).
-   It is a hybrid BIOS/UEFI image.
+1. **Download** an ISO from the
+   [releases page](https://github.com/tnuproject/freetnu/releases). Every
+   release comes in three editions, named `FreeTNU-<version>-x86_64-<edition>.iso`:
+
+   | Edition | What it has | Size |
+   |---|---|---|
+   | `minimal` | the base system: text console, `tpkg`, Wi-Fi, installer | ~50 MB |
+   | `server` | minimal + OpenSSH (sshd on at boot), nginx, rsync, tmux, htop, git, cron… | ~75 MB |
+   | `kde-desktop` | minimal + KDE Plasma on Wayland, SDDM, Firefox, PipeWire | ~900 MB |
+
+   They are hybrid BIOS/UEFI images.
 2. **Write it to a USB stick.** On macOS use `/dev/rdiskN` (find it with
    `diskutil list`). Turn Secure Boot off in the firmware.
    ```bash
-   sudo dd if=freetnu.iso of=/dev/sdX bs=4M status=progress && sync
+   sudo dd if=FreeTNU-<version>-x86_64-<edition>.iso of=/dev/sdX bs=4M status=progress && sync
    ```
 3. **Boot it.** Log in as `liveuser` (no password) or `root` (password `freetnu`).
 4. **Connect to Wi-Fi.**
@@ -56,16 +65,26 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
    sudo wifi connect "MyNetwork"     # asks for the passphrase, remembered for autoconnect
    ```
 5. **Install to a disk** (NVMe or SATA). The installer creates a GPT, an ESP and
-   an ext3 root partition.
+   an ext4-extent root partition (with the ext3 journal).
    ```bash
    sudo sysinstall
    ```
-6. **Install the desktop** (KDE Plasma, SDDM, Firefox, Dolphin, Konsole,
-   PipeWire; about 850 MB), then reboot into the SDDM login screen.
+   The installed system keeps nothing of the live medium: no live user, no
+   installer, no "live system" notices.
+6. **Install the desktop** on a minimal or server install (KDE Plasma, SDDM,
+   Firefox, Dolphin, Konsole, PipeWire; about 850 MB), then reboot into the
+   SDDM login screen. The kde-desktop edition has it already.
    ```bash
    sudo desktop-install
    ```
-7. **Keep it up to date.** Updates are signed OTA bundles. A snapshot is taken
+7. **Run servers.** Every daemon in universev2 comes with a bootd unit,
+   disabled until you enable it:
+   ```bash
+   sudo tpkg install nginx mariadb php83-fpm
+   sudo bootctl enable nginx && sudo bootctl start nginx
+   bootctl list
+   ```
+8. **Keep it up to date.** Updates are signed OTA bundles. A snapshot is taken
    first, and the previous kernel stays in the boot menu.
    ```bash
    tnu-update check
@@ -82,17 +101,17 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 
 | Area | Supported |
 |---|---|
-| **CPU** | x86_64 with SSE2. AVX/AVX-512 state is saved with XSAVE. Single CPU (SMP is on the roadmap). |
+| **CPU** | x86_64 with SSE2. AVX/AVX-512 state is saved with XSAVE. SMP: every CPU runs user programs (the kernel itself is serialized by one lock). |
 | **Firmware** | BIOS and UEFI (Limine). ACPI: poweroff, reboot, AML namespace, EC queries. |
 | **Graphics** | Native resolution through the firmware framebuffer (simpledrm-style DRM/KMS). Rendering is on the CPU (Mesa llvmpipe/lavapipe). `invidio` manages Intel iGPUs and NVIDIA Optimus (power down to D3hot), see [invidio](https://github.com/tnuproject/invidio). |
 | **Backlight** | Intel PCH PWM (LCD) and eDP AUX DPCD (OLED). ACPI `_BCM` and brightness hotkeys. |
 | **Storage** | NVMe, AHCI (SATA SSD/HDD), USB mass storage (bulk-only SCSI). GPT and MBR partitions. |
-| **Filesystems** | ext3 root (JBD2 journal, copy-on-write data). FAT12/16/32 read-write with long names. ext2/ext3 volumes read-only. |
-| **USB** | xHCI (USB 2/3), hubs at any depth, HID boot keyboards and mice, mass storage, hot-plug. |
-| **Input** | PS/2 keyboard and mouse, USB HID, I2C HID touchpads (Windows Precision → Linux multitouch). Keymaps `us` and `it`. |
+| **Filesystems** | ext3/ext4 root (JBD2 journal, extents, page cache for large files, xattrs and POSIX ACLs). FAT12/16/32 volumes read-write with long names; ext2/ext3/ext4 volumes (USB disks, other partitions) read-only. |
+| **USB** | xHCI (USB 2/3, MSI-X), hubs at any depth, HID boot keyboards and mice, mass storage, hot-plug. Every other device is reachable from user space through usbfs (`/dev/bus/usb`, libusb): fingerprint readers (libfprint/fprintd), `lsusb`, pyusb… (no isochronous transfers yet, so no webcams or USB audio). |
+| **Input** | PS/2 keyboard and mouse, USB HID, I2C HID touchpads (Windows Precision → Linux multitouch). All FreeBSD console keymaps (`keymap=`, chosen in the installer). |
 | **Wi-Fi** | Intel AX200/AX201/AX210/AX211/9560 (iwx, ported from OpenBSD; firmware preinstalled). WPA2-PSK/CCMP, 2.4 and 5 GHz, A-MSDU. A database of 1462 PCI/USB IDs reports which other chips exist and which driver they would need. |
 | **Ethernet** | Intel e1000/e1000e/igb class, Realtek RTL8111/8168/8169 and RTL8139, virtio-net. |
-| **Audio** | Intel HD Audio (Realtek/Conexant/… codecs, speaker/headphone jack switching), exposed through ALSA (`/dev/snd/*`). |
+| **Audio** | Intel HD Audio (Realtek/Conexant/… codecs, speaker/headphone jack switching, analog microphone and line-in capture), exposed through ALSA (`/dev/snd/*`). DSP-attached digital microphones (SOF) are not supported. |
 | **Laptop** | Batteries and AC (`/sys/class/power_supply`), lid switch, power and sleep buttons, ASUS WMI hotkeys, keyboard backlight (`/sys/class/leds`). |
 
 The reference machine is an ASUS Vivobook (Intel Tiger Lake + NVIDIA RTX 3050,
@@ -112,7 +131,7 @@ flowchart TB
     subgraph Kernel["FreeTNU kernel (Rust, no_std)"]
         Sys["Linux x86_64 syscall layer"]
         Core["Scheduler · VM (COW, mmap, shm) · signals · futex · epoll · IPC"]
-        FS["VFS · ext3 root · FAT/ext volumes · procfs/sysfs/devfs"]
+        FS["VFS · page cache · ext3/ext4 root · FAT/ext volumes · procfs/sysfs/devfs"]
         Net["TCP/IP (BSD-style) · net80211 WLAN · Unix sockets"]
         Drv["Drivers: NVMe · AHCI · xHCI/USB · iwx · e1000/r8169 · HDA/ALSA<br/>DRM/KMS fb · ACPI AML · I2C HID · laptop platform"]
     end
@@ -166,14 +185,15 @@ sudo mount -t vfat -o uid=1000 /dev/sdb1 /mnt   # manual mount (FAT read-write, 
 | `noautomount` | Do not mount USB sticks automatically |
 | `snd.debug=1` | Log every ALSA ioctl (see `dmesg -E`) |
 | `xhci_budget=MS` | Boot-time budget for USB enumeration (default 2500 ms) |
-| `root=PARTUUID=…` | Mount a specific installed ext3 root |
+| `root=PARTUUID=…` | Mount a specific installed root filesystem |
 
 ## Documentation
 
 - [Wi-Fi](docs/wifi.md): chips, firmware, `wifi` tool, troubleshooting
 - [KDE Plasma and Wayland](docs/desktop-kde-wayland.md): how the desktop runs on FreeTNU
+- [Servers](docs/servers.md): the server edition, bootd units for nginx, Apache, MariaDB, PostgreSQL, sshd…
 - [X11](docs/x11.md): Xorg on the framebuffer
-- [Root filesystem](docs/rootfs.md): the on-disk ext3 root, journaling, crash safety
+- [Root filesystem](docs/rootfs.md): the on-disk ext3/ext4 root, journaling, page cache, xattrs/ACLs, crash safety
 - [OTA updates and releases](docs/ota.md): bundles, signing, the release workflow
 - [Mail](docs/mail.md): local delivery, SMTP and IMAP
 - [Testing with QEMU](docs/testing.md): scripted VM tests (`tools/qemu_script.py`)
@@ -191,14 +211,16 @@ Requirements (macOS/Homebrew or Linux):
 git clone --recursive https://github.com/tnuproject/freetnu && cd freetnu
 rustup target add x86_64-unknown-none
 make universe       # fetch the packages the image includes (universev2)
-make iso            # -> build/freetnu.iso
-make iso-desktop    # ISO with Plasma, SDDM and Firefox preinstalled
+make iso            # minimal edition -> build/FreeTNU-<version>-x86_64-minimal.iso
+make iso-server     # server edition
+make iso-desktop    # kde-desktop edition (Plasma, SDDM, Firefox; the root is gzip-compressed)
+make isos           # all three (build/freetnu.iso links to the last one built)
 make run            # QEMU, BIOS, serial console on stdio
 make run-uefi       # QEMU, UEFI (OVMF)
 ```
 
 Releases are built by GitHub Actions from every `vX.Y.Z` tag. Each release
-contains the ISO and a signed OTA bundle (see [docs/ota.md](docs/ota.md)).
+contains the three ISOs and a signed OTA bundle (see [docs/ota.md](docs/ota.md)).
 
 ### Repository layout
 
@@ -217,13 +239,16 @@ docs/          documentation and screenshots
 FreeTNU is a young system. Its desktop runs real KDE software, but some parts
 are still simpler than Linux's:
 
-- **One CPU.** SMP, MSI-X and per-CPU run queues are the next big kernel milestone.
+- **One big kernel lock.** All CPUs run programs, but kernel code runs under
+  one lock, so system-call-heavy workloads scale less well than on Linux.
+  NVMe and AHCI disk I/O is still synchronous (polled) inside that lock.
 - **No GPU acceleration.** Rendering is done on the CPU (llvmpipe). A
   DRM driver for Intel Xe is planned. NVIDIA dGPUs can only be powered down.
-- **Whole-file caching.** An open file is held in RAM in full, so a single
-  file cannot be larger than free memory. A page cache is planned.
-- **Filesystems.** The ext3 subset has no extents or htree directories, so it
-  can't mount ext4 volumes. exFAT and NTFS are not supported.
+- **Filesystems.** ext4 filesystems with 64bit, flex_bg or metadata checksums
+  (the `mkfs.ext4` default) are mounted read-only; inline data is not
+  supported. exFAT and NTFS are not supported.
+- **Devices.** No Bluetooth stack, no webcams (USB isochronous transfers and
+  V4L2 are missing) and no DSP microphones yet.
 - **Wi-Fi.** Only Intel iwx chips have a native driver. Others need a USB
   Ethernet adapter for now.
 - **Untested hardware paths.** These are tested in QEMU and only partly on the

@@ -9,7 +9,18 @@ impl File {
     pub fn create(path: &str, mode: u32) -> Result<File, i64> { let r = sys::open(path, sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC, mode); if r < 0 { Err(r) } else { Ok(File { fd: r as i32 }) } }
     pub fn append(path: &str) -> Result<File, i64> { let r = sys::open(path, sys::O_WRONLY | sys::O_CREAT | sys::O_APPEND, 0o644); if r < 0 { Err(r) } else { Ok(File { fd: r as i32 }) } }
     pub fn read_all(&self) -> Vec<u8> {
+        // regular files: one allocation of the right size (growing by doubling
+        // leaves the brk heap holding every smaller copy: ~2x the file)
+        let size = sys::fstat(self.fd).ok().filter(|st| st.mode & 0o170000 == 0o100000).map(|st| st.size as usize).unwrap_or(0);
         let mut out = Vec::new();
+        if size > 0 {
+            if out.try_reserve_exact(size).is_err() { return out; }
+            unsafe { out.set_len(size); }
+            let mut got = 0;
+            while got < size { let n = sys::read(self.fd, &mut out[got..]); if n <= 0 { break; } got += n as usize; }
+            out.truncate(got);
+            if got < size { return out; }
+        }
         let mut buf = alloc::vec![0u8; 16384];
         loop { let n = sys::read(self.fd, &mut buf); if n <= 0 { break; } out.extend_from_slice(&buf[..n as usize]); }
         out
@@ -89,8 +100,21 @@ pub fn remove_all(path: &str) -> Result<(), i64> {
 
 pub fn copy_file(from: &str, to: &str) -> Result<(), i64> {
     let st = sys::stat(from)?;
-    let data = read(from)?;
-    write_mode(to, &data, st.mode & 0o7777)?;
+    // streamed in 1 MiB pieces: files larger than memory copy fine
+    let src = sys::open(from, sys::O_RDONLY, 0);
+    if src < 0 { return Err(src); }
+    let dst = sys::open(to, sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC, st.mode & 0o7777);
+    if dst < 0 { sys::close(src as i32); return Err(dst); }
+    let mut buf = alloc::vec![0u8; 1 << 20];
+    let res = loop {
+        let k = sys::read(src as i32, &mut buf);
+        if k < 0 { break Err(k); }
+        if k == 0 { break Ok(()); }
+        if !crate::io::write_all(dst as i32, &buf[..k as usize]) { break Err(-28); }
+    };
+    sys::close(src as i32);
+    sys::close(dst as i32);
+    res?;
     sys::chmod(to, st.mode & 0o7777);
     if sys::geteuid() == 0 { sys::chown(to, st.uid, st.gid); }
     Ok(())

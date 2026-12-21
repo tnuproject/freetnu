@@ -6,7 +6,7 @@ universev2 (used by CI and by anyone who only wants to build the ISO).
 
 It reads the signed index from a universev2 checkout in ./universev2 (or
 clones it), checks the Ed25519 signature, and downloads the .tpkg release
-assets for the preinstalled and offline packages (all of them with --all)
+assets for the packages every edition preinstalls, the offline ones (all of them with --all)
 into universev2/out/, where tools/build_rootfs.py expects them.
 """
 import hashlib, os, shutil, subprocess, sys, urllib.request
@@ -32,7 +32,8 @@ def main():
     if not ed25519.verify(pub, text, sig):
         sys.exit("fetch_universe: index signature verification FAILED")
     idx = br.parse_index(text.decode())
-    names = list(idx) if "--all" in sys.argv else br.closure(br.BASE_PKGS + br.OFFLINE_PKGS, idx)
+    # every edition's preinstalled packages (minimal, server, kde-desktop)
+    names = list(idx) if "--all" in sys.argv else br.closure(br.BASE_PKGS + br.OFFLINE_PKGS + br.SERVER_PKGS + br.DESKTOP_PKGS, idx)
     os.makedirs(OUT, exist_ok=True)
     shutil.copyfile(idx_path, os.path.join(OUT, "Packages"))
     shutil.copyfile(idx_path + ".sig", os.path.join(OUT, "Packages.sig"))

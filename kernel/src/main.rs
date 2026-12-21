@@ -335,7 +335,18 @@ extern "C" fn kmain() -> ! {
         for (i, f) in m.modules().enumerate() {
             if i == 0 { crate::fs::persist::BOOT_FILES.lock()[1] = (f.address as u64, f.size); }
             if root_loaded { found_initrd = true; continue; }
-            let data = unsafe { core::slice::from_raw_parts(f.address, f.size as usize) };
+            let mut data = unsafe { core::slice::from_raw_parts(f.address, f.size as usize) };
+            if data.len() > 2 && data[0] == 0x1f && data[1] == 0x8b {
+                let t0 = crate::arch::pit::uptime_us();
+                match fs::initrd::gunzip(data) {
+                    Ok((a, n)) => {
+                        klog!("initramfs: unpacked {} MiB of gzip into {} MiB in {} ms", data.len() >> 20, n >> 20, (crate::arch::pit::uptime_us() - t0) / 1000);
+                        data = unsafe { core::slice::from_raw_parts(a as *const u8, n as usize) };
+                    }
+                    Err(e) => { klog!("\x1b[31minitramfs: {}\x1b[0m", e); continue; }
+                }
+            }
+            if i == 0 { *crate::fs::persist::IMAGE.lock() = (data.as_ptr() as u64, data.len() as u64); }
             let st = fs::initrd::load(data, if i == 0 { Some(0) } else { None });
             klog!("Unpacking initramfs {} ({} KiB): {} files, {} dirs, {} links",
                 limine::cstr(f.path), f.size / 1024, st.files, st.dirs, st.links);

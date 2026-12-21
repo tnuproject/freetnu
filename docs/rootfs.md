@@ -1,7 +1,7 @@
 # The installed root filesystem
 
 On an installed FreeTNU system `/` lives on the `FreeTNU` GPT partition as an
-**ext3** filesystem. The kernel mounts it from `root=PARTUUID=...` on the boot
+**ext3/ext4** filesystem (ext3 journal plus the ext4 extent format). The kernel mounts it from `root=PARTUUID=...` on the boot
 command line (written by `sysinstall`).
 
 ## On-disk format
@@ -13,17 +13,22 @@ itself (`fs/ext2.rs`, `mkfs`):
 |---|---|
 | Block size | 4 KiB, 32768 blocks per group |
 | Inodes | 256 bytes, one per 16 KiB of disk |
-| Features | `has_journal filetype sparse_super large_file uninit_bg` |
+| Features | `has_journal ext_attr filetype extent sparse_super large_file uninit_bg` |
 | Journal | JBD2 (v2 superblock) in inode 8: 16 MiB below 1 GiB, 64 MiB below 4 GiB, 128 MiB above |
-| Files | direct, indirect, double and triple indirect block maps |
+| Files | ext4 extent trees (any depth; installs made before 0.4 keep block-mapped files, which still work) |
 | Directories | linear `ext2_dir_entry_2` lists |
 | Symlinks | inline below 60 bytes |
+| Extended attributes | in the inode (256-byte inodes) and one attribute block; `user.*`, `trusted.*`, `security.*`, POSIX ACLs |
 
-`e2fsck`, `debugfs`, `dumpe2fs` and the Linux ext4 driver read it. FreeTNU can
-also mount ext2/ext3 partitions made elsewhere as long as they do not use
-ext4-only incompatible features (extents, 64bit, flex_bg, inline data).
-Directories with an htree index are read linearly and rewritten without the
-index.
+`e2fsck`, `debugfs`, `dumpe2fs` and the Linux ext4 driver read it.
+
+**Filesystems made elsewhere.** FreeTNU reads every ext2/ext3/ext4 filesystem
+that does not use inline data, meta_bg, compression or an external journal:
+extents, 64bit, flex_bg, metadata checksums, huge files... A filesystem with
+features FreeTNU does not write consistently (64bit, flex_bg, metadata_csum:
+what a default `mkfs.ext4` creates) is mounted **read-only**. Directories
+with an htree index (Linux) are read linearly; when FreeTNU rewrites one it
+drops the index (the directory stays valid; `e2fsck -D` rebuilds it).
 
 ## How it works
 
@@ -36,17 +41,36 @@ index.
   changed directories and inodes, and commits all metadata as **one
   journal transaction**: descriptor and block copies, commit block, then the
   blocks at their home location.
-* **Copy-on-write file data.** Changed data blocks go to newly allocated
-  blocks; the old blocks are freed only when the transaction commits. If the
-  power fails before the commit, the old metadata still points at intact old
-  data. After any crash each file is either entirely old or entirely new, and
-  the journal is replayed at the next mount (`dmesg | grep ext3`).
-* **Memory.** Clean file data that no process has open is dropped from memory
-  again when the cache grows beyond about 1/6 of the kernel heap, and at once
-  when an allocation would fail. A file that is open, or written but not yet
-  committed, is held whole in RAM: a single file cannot be larger than free
-  memory, and writing more dirty data than fits between two commits fails with
-  `ENOSPC`.
+* **Copy-on-write file data (files below 1 MiB).** Changed data blocks go
+  to newly allocated blocks; the old blocks are freed only when the
+  transaction commits. If the power fails before the commit, the old metadata
+  still points at intact old data: after a crash such a file is either
+  entirely old or entirely new. The journal is replayed at the next mount
+  (`dmesg | grep ext3`).
+* **Page cache (files of 1 MiB and more).** Large files are not held in
+  memory as a whole: they are page-cache objects. A page is read from disk
+  when it is first touched (sequential reads fetch 128 KiB at once), written
+  pages are remembered as dirty and written back **in place** at the next
+  commit, like ext3/ext4 `data=ordered` (data blocks first, then the
+  metadata transaction). Clean pages that no mapping uses are dropped,
+  least recently used files first, when the cache passes half of memory or
+  when memory runs short. When more than 1/16 of memory (16..256 MiB) is
+  dirty, a write triggers a commit at once. A single file can therefore be
+  far larger than RAM (tested: 1.4 GiB on a 1 GiB machine), and `MAP_SHARED`
+  writable mappings of files on disk write back to the file. After a crash
+  the pages written since the last commit may be partly old and partly new
+  (as with ext4 ordered mode); metadata is always consistent.
+* **Memory (small files).** Clean file data that no process has open is
+  dropped from memory again when the cache grows beyond about 1/6 of the
+  kernel heap, and at once when an allocation would fail. `Cached:` and
+  `Dirty:` in `/proc/meminfo` show the page cache.
+* **Extended attributes and ACLs.** `setxattr`/`getxattr`/`listxattr`/
+  `removexattr` (and their `l`/`f` variants) work on every file; on disk they
+  are stored as ext4 does it. POSIX ACLs (`system.posix_acl_access`,
+  `system.posix_acl_default`) are enforced by the permission checks (named
+  users and groups, mask, supplementary groups), follow `chmod`, and default
+  ACLs are inherited by new files and directories. Tools: `getfattr`,
+  `setfattr`, `getfacl`, `setfacl`.
 * **RAM trees.** `/dev`, `/proc`, `/sys`, `/run`, `/tmp`, `/var/tmp`, `/mnt`,
   `/media` and `/var/cache/tpkg/tmp` are RAM directories grafted over their
   (empty) directories on disk. Renaming a file between a RAM directory and the

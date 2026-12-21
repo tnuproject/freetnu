@@ -41,7 +41,7 @@ fn main() -> i32 {
             for l in st.lines() {
                 let f: Vec<&str> = l.split('\t').collect();
                 if f.len() < 7 { continue; }
-                if let Some(n) = filter { if f[0] != n { continue; } }
+                if let Some(n) = filter { let n = n.trim_end_matches(".service"); if f[0] != n && f[0].split_once('-').map(|(p, r)| !p.bytes().all(|b| b.is_ascii_digit()) || r != n).unwrap_or(true) { continue; } }
                 let color = match f[1] { "running" => "\x1b[32m", "failed" => "\x1b[31m", "exited" => "\x1b[36m", _ => "\x1b[90m" };
                 if filter.is_some() {
                     println!("\x1b[1m● {}.service\x1b[0m - {}", f[0], f[6]);

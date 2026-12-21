@@ -8,7 +8,7 @@ recipes go to <https://github.com/tnuproject/universev2>.
 
 ```bash
 rustup target add x86_64-unknown-none
-make iso && make run        # build/freetnu.iso in QEMU
+make iso && make run        # minimal edition (build/freetnu.iso) in QEMU
 ```
 
 ## Testing

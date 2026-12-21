@@ -431,7 +431,9 @@ fn handle(bus: &mut Bus, st: &mut State, m: &Msg) {
         ("org.freedesktop.login1.Manager", "GetSession") | ("org.freedesktop.login1.Manager", "GetSessionByPID") => {
             if member == "GetSessionByPID" {
                 let (_, pid, _) = args_su(&m.body);
-                if let Some(u) = pid.filter(|p| *p != 0).and_then(uid_of_pid) { if st.controller.is_empty() { st.uid = u; } }
+                // the session belongs to whoever runs it: the greeter (sddm) until a
+                // user's session starts, which happens while the greeter still runs
+                if let Some(u) = pid.filter(|p| *p != 0).and_then(uid_of_pid) { if st.controller.is_empty() || (u >= 1000 && u != st.uid) { st.uid = u; } }
             }
             let mut w = W::new(); o(&mut w, SESSION); bus.reply(m, "o", &w.b, None);
         }

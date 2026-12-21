@@ -42,6 +42,9 @@ static SYNC_LOCK: Mutex<()> = Mutex::new(());
 
 /// Kernel image and boot module, readable as /boot/freetnu and /boot/initrd.tar.
 pub static BOOT_FILES: Mutex<[(u64, u64); 2]> = Mutex::new([(0, 0); 2]);
+/// The unpacked root image live files read from: the boot module itself, or
+/// the buffer a gzip-compressed module was unpacked into.
+pub static IMAGE: Mutex<(u64, u64)> = Mutex::new((0, 0));
 
 pub fn boot_file(i: u8) -> &'static [u8] {
     let (a, s) = BOOT_FILES.lock()[i as usize & 1];
@@ -193,6 +196,16 @@ fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, ski
                     links.insert(child.ino, tp.clone());
                 }
                 let data: &[u8] = match vfs::image_data(&g) { Some(img) if !g.loaded => img, _ => d };
+                if !g.loaded && g.img != 0 && IMAGE_REFS.load(Ordering::Relaxed) && !data.is_empty() {
+                    // installer: a reference into the boot image instead of a copy
+                    // (the desktop root is 2.4 GB: copying it all into one buffer
+                    // needs that much contiguous kernel heap, twice while growing)
+                    header(out, &tp, b'I', g.mode, g.uid, g.gid, 16, g.mtime, "");
+                    out.extend_from_slice(&(g.img - 1).to_le_bytes());
+                    out.extend_from_slice(&g.disk_size.to_le_bytes());
+                    pad(out);
+                    continue;
+                }
                 header(out, &tp, b'0', g.mode, g.uid, g.gid, data.len() as u64, g.mtime, "");
                 out.extend_from_slice(data);
                 pad(out);
@@ -207,6 +220,26 @@ fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, ski
 /// such as /mnt/target) are appended afterwards and win over the live files;
 /// its `.whiteout` file lists live paths to leave out.
 pub fn build_image(overlay: Option<&str>) -> Vec<u8> { build_image_rec(overlay, None) }
+
+/// Typeflag 'I' entries: files still in the boot image are given as
+/// (offset, length) into persist::IMAGE (only for diskroot::populate).
+static IMAGE_REFS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub fn build_image_refs(overlay: Option<&str>) -> Vec<u8> {
+    IMAGE_REFS.store(true, Ordering::Relaxed);
+    let v = build_image_rec(overlay, None);
+    IMAGE_REFS.store(false, Ordering::Relaxed);
+    v
+}
+
+/// The bytes an 'I' entry refers to.
+pub fn image_ref(body: &[u8]) -> Option<&'static [u8]> {
+    if body.len() < 16 { return None; }
+    let off = u64::from_le_bytes(body[0..8].try_into().ok()?);
+    let len = u64::from_le_bytes(body[8..16].try_into().ok()?);
+    let (base, size) = *IMAGE.lock();
+    if base == 0 || off.checked_add(len)? > size { return None; }
+    Some(unsafe { core::slice::from_raw_parts((base + off) as *const u8, len as usize) })
+}
 
 fn build_image_rec(overlay: Option<&str>, mut rec: Option<&mut Saved>) -> Vec<u8> {
     let mut skip: Vec<String> = Vec::new();

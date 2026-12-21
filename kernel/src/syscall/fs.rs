@@ -12,6 +12,10 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
     match n {
         0 => sys_read(tf, a, b, c),
         1 => sys_write(tf, a, b, c),
+        188..=190 => sys_setxattr(n - 188, a, b, c, d, e),
+        191..=193 => sys_getxattr(n - 191, a, b, c, d),
+        194..=196 => sys_listxattr(n - 194, a, b, c),
+        197..=199 => sys_removexattr(n - 197, a, b),
         2 => sys_openat(AT_FDCWD, a, b as u32, c as u32),
         3 => close_fd(a),
         4 => sys_fstatat(AT_FDCWD, a, b, 0),
@@ -109,7 +113,8 @@ fn rdev_of(d: Device) -> u64 {
         Device::Console => (5, 1), Device::Vt(n) => (4, n as u64 + 1), Device::Fb => (29, 0), Device::Kbd => (10, 150), Device::Tun => (10, 200),
         Device::Blk(b) => return crate::drivers::block::rdev(b as usize),
         Device::BootFile(_) | Device::Attr(_) => return 0,
-        Device::Snd(d) => (116, match d { 0 => 0, 1 => 16, _ => 33 }),
+        Device::Snd(d) => (116, match d { 0 => 0, 1 => 16, 3 => 24, _ => 33 }),
+        Device::Usb(u) => (189, ((u >> 8) as u64).saturating_sub(1) * 128 + ((u & 0xFF) as u64).saturating_sub(1)),
         Device::Input(i) => (13, 64 + i as u64),
         Device::Ptmx => (5, 2),
         Device::Dri => (226, 0),
@@ -236,7 +241,8 @@ fn sys_openat(dirfd: i64, p: u64, flags: u32, mode: u32) -> i64 {
         if flags & O_TRUNC != 0 && acc != O_RDONLY {
             let mut g = node.inner.lock();
             if let Kind::File(d) = &mut g.kind { d.clear(); g.loaded = true; g.mtime = crate::time::now(); g.mark(0); }
-            if let Kind::Shm(o) = &g.kind { o.truncate(0); }
+            if g.vol != 0 && matches!(&g.kind, Kind::Shm(o) if o.is_paged()) { g.kind = Kind::File(Vec::new()); g.dirty_from = crate::fs::vfs::CLEAN; g.mark(0); }
+            if let Kind::Shm(o) = &g.kind { o.truncate(0); g.mtime = crate::time::now(); g.mark(0); }
         }
         vfs::ensure(&node);
     }
@@ -425,9 +431,10 @@ fn truncate_node(n: &Node, len: i64) -> i64 {
     if len < 0 { return EINVAL; }
     if len == 0 { n.inner.lock().loaded = true; } else { vfs::ensure(n); }
     let mut g = n.inner.lock();
+    if !crate::fs::volume::unpage(&mut g) { return -12; }
     match &mut g.kind {
         Kind::File(d) => { let from = d.len().min(len as usize); if !vfs::grow(d, len as usize) { return -28; } d.truncate(len as usize); g.mtime = crate::time::now(); g.mark(from); 0 }
-        Kind::Shm(o) => { o.truncate(len as u64); g.mtime = crate::time::now(); 0 }
+        Kind::Shm(o) => { o.truncate(len as u64); g.mtime = crate::time::now(); g.mark(len as usize); 0 }
         Kind::Dir(_) => EISDIR,
         _ => EINVAL,
     }
@@ -593,6 +600,13 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
             match crate::drivers::sound::ioctl(d, key, req as u64, arg, nonblock, append) {
                 crate::drivers::sound::Ioctl::Done(v) => v,
                 crate::drivers::sound::Ioctl::Block(dl) => { proc::block_current(tf, proc::Block::Files(alloc::vec![(f.clone(), 4)], dl)); 0 }
+            }
+        }
+        Some(Device::Usb(u)) => {
+            let (key, nonblock) = { let g = f.lock(); (&*g as *const crate::fs::file::OpenFile as usize, g.flags & O_NONBLOCK != 0) };
+            match crate::drivers::xhci::usbfs_ioctl(u, key, req as u64, arg, nonblock) {
+                crate::drivers::xhci::UIoctl::Done(v) => v,
+                crate::drivers::xhci::UIoctl::Block(dl) => { proc::block_current(tf, proc::Block::Files(alloc::vec![(f.clone(), 4)], dl)); 0 }
             }
         }
         Some(Device::Kbd) => match req { 0x4B44 => { let _ = put(arg, 0i32); 0 } 0x4B45 => 0, _ => ENOTTY },
@@ -828,9 +842,121 @@ fn sys_readlinkat(dirfd: i64, p: u64, buf: u64, len: u64) -> i64 {
 
 fn chmod_node(n: &Node, mode: u32) -> i64 {
     let (uid, _) = creds();
+    vfs::ensure_xattrs(n);
     let mut g = n.inner.lock();
     if uid != 0 && g.uid != uid { return EPERM; }
     g.mode = mode & 0o7777;
+    vfs::acl_chmod(&mut g);
+    g.mark_meta();
+    0
+}
+
+// ------------------------------------------------------------ extended attributes
+
+const ENODATA: i64 = -61;
+const ERANGE: i64 = -34;
+const ENOTSUP: i64 = -95;
+const XATTR_CREATE: u64 = 1;
+const XATTR_REPLACE: u64 = 2;
+
+/// The node a *xattr call names: path (following symlinks or not) or fd.
+fn xattr_node(kind: u64, a: u64) -> Result<Arc<Node>, i64> {
+    match kind {
+        2 => { let f = get_fd(a)?; file::node_of(&f).ok_or(EBADF) }
+        k => { let (_, path) = upath_at(AT_FDCWD, a)?; vfs::lookup(&path, k == 0) }
+    }
+}
+
+/// May the caller read (`write` false) or change attribute `name` of `n`?
+fn xattr_allowed(n: &Node, name: &str, write: bool) -> Result<(), i64> {
+    let (uid, gid) = creds();
+    if n.inner.lock().vol != 0 { return Err(ENOTSUP); }
+    if name.starts_with("user.") {
+        let g = n.inner.lock();
+        // user attributes only on regular files and directories
+        if !matches!(g.kind, Kind::File(_) | Kind::Shm(_) | Kind::Dir(_)) { return Err(if write { EPERM } else { ENODATA }); }
+        drop(g);
+        if !vfs::access(n, uid, gid, if write { 2 } else { 4 }) { return Err(EACCES); }
+        Ok(())
+    } else if name.starts_with("trusted.") {
+        if uid != 0 { return Err(if write { EPERM } else { ENODATA }); }
+        Ok(())
+    } else if name.starts_with("security.") {
+        if write && uid != 0 { return Err(EPERM); }
+        Ok(())
+    } else if name == "system.posix_acl_access" || name == "system.posix_acl_default" {
+        if write && uid != 0 && n.inner.lock().uid != uid { return Err(EPERM); }
+        if name.ends_with("default") && !n.is_dir() { return Err(if write { EACCES } else { ENODATA }); }
+        Ok(())
+    } else {
+        Err(ENOTSUP)
+    }
+}
+
+fn sys_setxattr(kind: u64, a: u64, name: u64, val: u64, size: u64, flags: u64) -> i64 {
+    let n = match xattr_node(kind, a) { Ok(n) => n, Err(e) => return e };
+    let name = match ustr(name) { Ok(s) => s, Err(e) => return e };
+    if name.is_empty() || name.len() > 255 { return ERANGE; }
+    if size > 65536 { return E2BIG; }
+    let v = match uslice(val, size as usize) { Ok(s) => s.to_vec(), Err(e) => return e };
+    if let Err(e) = xattr_allowed(&n, &name, true) { return e; }
+    let acl = name.starts_with("system.posix_acl_");
+    if acl && !v.is_empty() && !vfs::acl_valid(&v) { return EINVAL; }
+    vfs::ensure_xattrs(&n);
+    let mut g = n.inner.lock();
+    let pos = g.xattrs.iter().position(|x| x.0 == name);
+    if flags & XATTR_CREATE != 0 && pos.is_some() { return -17; }
+    if flags & XATTR_REPLACE != 0 && pos.is_none() { return ENODATA; }
+    if acl && v.is_empty() {
+        if let Some(i) = pos { g.xattrs.remove(i); }
+    } else {
+        match pos { Some(i) => g.xattrs[i].1 = v.clone(), None => g.xattrs.push((name.clone(), v.clone())) }
+    }
+    if name == "system.posix_acl_access" && !v.is_empty() {
+        // the owner/group/other bits follow the ACL
+        g.mode = (g.mode & !0o777) | vfs::acl_mode(&v);
+    }
+    g.xa_dirty = true;
+    g.mark_meta();
+    0
+}
+
+fn sys_getxattr(kind: u64, a: u64, name: u64, val: u64, size: u64) -> i64 {
+    let n = match xattr_node(kind, a) { Ok(n) => n, Err(e) => return e };
+    let name = match ustr(name) { Ok(s) => s, Err(e) => return e };
+    if let Err(e) = xattr_allowed(&n, &name, false) { return e; }
+    vfs::ensure_xattrs(&n);
+    let v = match n.inner.lock().xattrs.iter().find(|x| x.0 == name) { Some(x) => x.1.clone(), None => return ENODATA };
+    if size == 0 { return v.len() as i64; }
+    if (size as usize) < v.len() { return ERANGE; }
+    match put_bytes(val, &v) { Ok(()) => v.len() as i64, Err(e) => e }
+}
+
+fn sys_listxattr(kind: u64, a: u64, list: u64, size: u64) -> i64 {
+    let n = match xattr_node(kind, a) { Ok(n) => n, Err(e) => return e };
+    if n.inner.lock().vol != 0 { return 0; }
+    vfs::ensure_xattrs(&n);
+    let root = is_root();
+    let mut out = Vec::new();
+    for (k, _) in n.inner.lock().xattrs.iter() {
+        if k.starts_with("trusted.") && !root { continue; }
+        out.extend_from_slice(k.as_bytes());
+        out.push(0);
+    }
+    if size == 0 { return out.len() as i64; }
+    if (size as usize) < out.len() { return ERANGE; }
+    match put_bytes(list, &out) { Ok(()) => out.len() as i64, Err(e) => e }
+}
+
+fn sys_removexattr(kind: u64, a: u64, name: u64) -> i64 {
+    let n = match xattr_node(kind, a) { Ok(n) => n, Err(e) => return e };
+    let name = match ustr(name) { Ok(s) => s, Err(e) => return e };
+    if let Err(e) = xattr_allowed(&n, &name, true) { return e; }
+    vfs::ensure_xattrs(&n);
+    let mut g = n.inner.lock();
+    let Some(i) = g.xattrs.iter().position(|x| x.0 == name) else { return ENODATA };
+    g.xattrs.remove(i);
+    g.xa_dirty = true;
     g.mark_meta();
     0
 }

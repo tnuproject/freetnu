@@ -21,6 +21,14 @@ fn main() -> i32 {
 fn checkpass() -> i32 {
     if sys::getuid() != 0 && sys::geteuid() != 0 { return 1; }
     if sys::getuid() != 0 { return 1; } // the setuid bit alone is not enough
+    // pam_exec runs the helper for pam_setcred too (PAM_TYPE=setcred), with no
+    // password on stdin: there are no credentials to set. Failing here made
+    // SDDM report "setCred: Permission denied" after a correct password and
+    // go back to the greeter, again and again.
+    match env::var("PAM_TYPE").as_deref() {
+        Some("auth") | None => {}
+        Some(_) => return 0,
+    }
     let user = env::var("PAM_USER").unwrap_or_default();
     if user.is_empty() { return 1; }
     let mut buf = [0u8; 512];

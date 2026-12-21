@@ -1,6 +1,7 @@
 //! Secondary volumes mounted with mount(2): FAT12/16/32 with long file
-//! names (read-write) and ext2/ext3 (read-only), e.g. USB sticks, SD cards,
-//! external disks, the EFI system partition.
+//! names (read-write) and ext2/ext3/ext4 (read-only), e.g. USB sticks, SD
+//! cards, external disks, the EFI system partition. Files of 1 MiB or more
+//! are read through the page cache (only the pages in use are in memory).
 //!
 //! As with the installed root (fs::diskroot), a volume is presented through
 //! VFS nodes filled lazily: a directory's entries or a file's data are read
@@ -83,7 +84,7 @@ pub fn mount(dev: usize, target: &str, fstype: &str, opts: Opts) -> Result<(Arc<
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let (mut be, name, ro): (Backend, &'static str, bool) = if want_ext || (!want_fat && is_ext) {
         match ext2::Fs::mount(dev) {
-            Ok(fs) => (Backend::Ext(fs), if le32(&head, 1024 + 92) & 4 != 0 { "ext3" } else { "ext2" }, true),
+            Ok(fs) => (Backend::Ext(fs), if le32(&head, 1024 + 96) & 0x40 != 0 { "ext4" } else if le32(&head, 1024 + 92) & 4 != 0 { "ext3" } else { "ext2" }, true),
             Err(e) => { crate::klog!("mount: {}: {}", block::name(dev), e); return Err(-22); }
         }
     } else {
@@ -103,7 +104,7 @@ pub fn mount(dev: usize, target: &str, fstype: &str, opts: Opts) -> Result<(Arc<
     }
     if let Backend::Ext(fs) = &mut be { if let Ok(m) = fs.meta(2) { let mut g = root.inner.lock(); g.mode = (m.mode & 0o7777) as u32; g.uid = m.uid; g.gid = m.gid; g.mtime = m.mtime as u64; } }
     let opts = Opts { ro, ..opts };
-    let label = match &be { Backend::Fat(f) => f.describe(), Backend::Ext(_) => String::from("ext2/3 (read-only)") };
+    let label = match &be { Backend::Fat(f) => f.describe(), Backend::Ext(fs) => format!("{} (read-only{})", if name == "ext4" { "ext4" } else { "ext2/3" }, if fs.ro { "" } else { "" }) };
     crate::klog!("mount: {} on {} type {} ({}{})", block::name(dev), target, name, if ro { "ro" } else { "rw" }, if label.is_empty() { String::new() } else { format!(", {}", label) });
     VOLS.lock().push(Vol { id, dev, target: target.to_string(), opts, root: root.clone(), be, seen: BTreeSet::new(), broken: false });
     Ok((root, name))
@@ -269,6 +270,14 @@ pub fn load(node: &Node) {
         let mut g = node.inner.lock();
         if let Kind::Dir(m) = &mut g.kind { for (k, n) in map { m.entry(k).or_insert(n); } }
         g.loaded = true;
+    } else if size >= crate::fs::diskroot::PAGED_MIN {
+        drop(vols);
+        let obj = Arc::new(crate::mm::shm::ShmObj::paged(page_in, (vol as u64) << 40 | disk as u64, size));
+        crate::fs::diskroot::register(&obj);
+        let mut g = node.inner.lock();
+        g.kind = Kind::Shm(obj);
+        g.loaded = true;
+        g.dirty_from = CLEAN;
     } else {
         let res = match &mut v.be {
             Backend::Fat(f) => f.read_chain(disk, size as usize),
@@ -281,6 +290,34 @@ pub fn load(node: &Node) {
             Err(e) => crate::klog!("\x1b[31mvolume: cannot read a file: {}\x1b[0m", e),
         }
     }
+}
+
+/// Pager of large files on volumes: key = volume << 40 | inode or first cluster.
+fn page_in(key: u64, idx: u64, buf: &mut [u8]) -> bool {
+    let vol = (key >> 40) as u16;
+    let d = (key & 0xff_ffff_ffff) as u32;
+    let mut vols = VOLS.lock();
+    let Some(v) = vols.iter_mut().find(|v| v.id == vol) else { return false };
+    let r = match &mut v.be {
+        Backend::Fat(f) => f.read_pages(d, idx, buf),
+        Backend::Ext(fs) => fs.read_pages(d, idx, buf),
+    };
+    if let Err(e) = r { crate::klog!("\x1b[31mvolume: read error on /dev/{}: {}\x1b[0m", block::name(v.dev), e); }
+    r.is_ok()
+}
+
+/// A large file on a volume is about to change: volumes write whole files,
+/// so its pages become plain file data again. False when memory is short.
+pub fn unpage(g: &mut super::vfs::Inner) -> bool {
+    if g.vol == 0 { return true; }
+    let Kind::Shm(o) = &g.kind else { return true };
+    if !o.is_paged() { return true; }
+    let size = o.size() as usize;
+    let d = o.to_vec();
+    if d.len() != size { return false; }
+    g.kind = Kind::File(d);
+    g.dirty_from = CLEAN;
+    true
 }
 
 // ------------------------------------------------------------ FAT
@@ -305,6 +342,8 @@ struct Fat {
     next_free: u32,
     free: u32,
     label: String,
+    /// Cluster chain of the file read last (page cache reads).
+    chain_cache: Option<(u32, Vec<u32>)>,
 }
 
 const EOC: u32 = 0x0FFF_FFFF;
@@ -346,6 +385,7 @@ impl Fat {
             fsinfo: if bits == 32 && le16(b, 48) != 0 && le16(b, 48) != 0xFFFF { le16(b, 48) as u64 * bps64 } else { 0 },
             raw, dirty: BTreeSet::new(), next_free: 2, free: 0,
             label: if label == "NO NAME" { String::new() } else { label },
+            chain_cache: None,
         };
         f.free = (2..clusters + 2).filter(|&c| f.get(c) == 0).count() as u32;
         Ok(f)
@@ -370,6 +410,7 @@ impl Fat {
     }
 
     fn set(&mut self, n: u32, val: u32) {
+        self.chain_cache = None;
         let old = self.get(n);
         let n = n as usize;
         match self.bits {
@@ -427,6 +468,28 @@ impl Fat {
             match r.last_mut() { Some((s, n)) if *s + *n as u32 == c && *n < 256 => *n += 1, _ => r.push((c, 1)) }
         }
         r
+    }
+
+    /// Pages `idx..` of the file starting at cluster `start` (page cache).
+    fn read_pages(&mut self, start: u32, idx: u64, buf: &mut [u8]) -> R<()> {
+        buf.fill(0);
+        if self.chain_cache.as_ref().map_or(true, |c| c.0 != start) { self.chain_cache = Some((start, self.chain(start))); }
+        let ch = &self.chain_cache.as_ref().unwrap().1;
+        let mut pos = 0usize;
+        let mut off = idx * 4096;
+        while pos < buf.len() {
+            let ci = (off / self.cs as u64) as usize;
+            let Some(&c) = ch.get(ci) else { break };
+            let within = (off % self.cs as u64) as usize;
+            // consecutive clusters in one read
+            let mut n = 1;
+            while ci + n < ch.len() && ch[ci + n] == c + n as u32 && n * self.cs - within < buf.len() - pos { n += 1; }
+            let k = (n * self.cs - within).min(buf.len() - pos);
+            if block::read(self.dev, self.off(c) + within as u64, &mut buf[pos..pos + k]) != k as i64 { return Err("I/O error"); }
+            pos += k;
+            off += k as u64;
+        }
+        Ok(())
     }
 
     fn read_chain(&self, start: u32, len: usize) -> R<Vec<u8>> {

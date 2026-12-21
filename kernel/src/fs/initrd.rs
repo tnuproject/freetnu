@@ -89,3 +89,36 @@ pub fn load(data: &[u8], image_base: Option<u64>) -> Stats {
     }
     st
 }
+
+/// A gzip-compressed initramfs (initrd.tar.gz renamed initrd.tar): unpacked
+/// into a kernel buffer, which then stands for the boot image (live files
+/// read their data from it lazily, as from an uncompressed module).
+/// Returns the buffer (address, length).
+pub fn gunzip(gz: &[u8]) -> Result<(u64, u64), &'static str> {
+    use miniz_oxide::inflate::core::{decompress, inflate_flags, DecompressorOxide};
+    use miniz_oxide::inflate::TINFLStatus;
+    if gz.len() < 18 || gz[0] != 0x1f || gz[1] != 0x8b || gz[2] != 8 { return Err("not a gzip file"); }
+    let flg = gz[3];
+    let mut p = 10usize;
+    if flg & 4 != 0 { let x = u16::from_le_bytes([gz[p], gz[p + 1]]) as usize; p += 2 + x; }
+    if flg & 8 != 0 { while p < gz.len() && gz[p] != 0 { p += 1; } p += 1; }
+    if flg & 16 != 0 { while p < gz.len() && gz[p] != 0 { p += 1; } p += 1; }
+    if flg & 2 != 0 { p += 2; }
+    if p >= gz.len() - 8 { return Err("truncated gzip header"); }
+    // ISIZE: the size modulo 4 GiB; a size hint in the FEXTRA field is not
+    // used, so images must stay under 4 GiB unpacked
+    let isize = u32::from_le_bytes(gz[gz.len() - 4..].try_into().unwrap()) as u64;
+    let pages = (isize + 4095) / 4096 + 1;
+    let base = crate::mm::paging::vmap_alloc(pages).ok_or("not enough memory to unpack the root image")?;
+    let out = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, (pages * 4096) as usize) };
+    let mut st = alloc::boxed::Box::new(DecompressorOxide::new());
+    let flags = inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+    let (status, _inp, outn) = decompress(&mut st, &gz[p..gz.len() - 8], out, 0, flags);
+    match status {
+        TINFLStatus::Done => {}
+        TINFLStatus::HasMoreOutput => return Err("unpacked image larger than its gzip size field (over 4 GiB?)"),
+        _ => return Err("corrupt gzip data"),
+    }
+    if outn as u64 != isize { return Err("unpacked size does not match the gzip trailer"); }
+    Ok((base, outn as u64))
+}

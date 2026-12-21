@@ -1,4 +1,4 @@
-# Build the FreeTNU ISO and the signed OTA bundle.
+# Build the FreeTNU ISOs (minimal, server, kde-desktop) and the signed OTA bundle.
 #
 # - every push / pull request: build, boot-test in QEMU, upload as workflow artifacts
 # - tag vX.Y.Z (or "Run workflow" with a version): publish a GitHub release with
@@ -33,7 +33,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -82,8 +82,15 @@ jobs:
       - name: universev2 packages (curl, offline repository)
         run: make universe
 
-      - name: Build ISO
-        run: make iso
+      - name: Build ISOs (server, kde-desktop, minimal)
+        run: |
+          # the desktop edition's root is large: free the runner's disk first
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          make iso EDITION=server
+          make iso EDITION=kde-desktop
+          rm -rf build/iso_root
+          make iso EDITION=minimal
+          ls -la build/*.iso
 
       - name: OTA bundle and release files
         env:
@@ -97,7 +104,7 @@ jobs:
       - name: Boot test (QEMU)
         run: |
           if [ -w /dev/kvm ]; then extra="-enable-kvm -cpu host"; else extra="-cpu max"; fi
-          python3 tools/qemu_script.py build/freetnu.iso tools/ci/smoke.txt --out build/smoke.log --qemu-args "$extra"
+          python3 tools/qemu_script.py "$(ls build/FreeTNU-*-x86_64-minimal.iso | head -1)" tools/ci/smoke.txt --out build/smoke.log --qemu-args "$extra"
 
       - name: Boot log
         if: always()

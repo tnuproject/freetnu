@@ -39,6 +39,27 @@ pub fn wait(pid: i32) -> i32 {
     exit_code(st)
 }
 
+/// Run a command and collect its standard output (stderr is discarded).
+pub fn output(argv: &[&str]) -> (i32, String) {
+    let Some(path) = find_in_path(argv[0]) else { return (127, String::new()) };
+    let tmp = alloc::format!("/tmp/.out-{}-{}", sys::getpid(), sys::clock_monotonic_ms());
+    crate::io::flush();
+    let pid = sys::fork();
+    if pid < 0 { return (126, String::new()); }
+    if pid == 0 {
+        let fd = sys::open(&tmp, (sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC) as _, 0o600);
+        let null = sys::open("/dev/null", sys::O_WRONLY as _, 0);
+        if fd >= 0 { sys::dup2(fd as i32, 1); }
+        if null >= 0 { sys::dup2(null as i32, 2); }
+        let r = sys::execve(&path, argv, &crate::env::vars());
+        sys::exit(if r < 0 { 127 } else { 0 });
+    }
+    let code = wait(pid as i32);
+    let out = crate::fs::read_to_string(&tmp).unwrap_or_default();
+    sys::unlink(&tmp);
+    (code, out)
+}
+
 /// Run a command line synchronously, returning its exit code.
 pub fn run(argv: &[&str]) -> i32 {
     let Some(path) = find_in_path(argv[0]) else { return 127 };

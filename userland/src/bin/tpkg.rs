@@ -535,9 +535,87 @@ fn main() -> i32 {
             0
         }
         "files" => { for n in rest { print!("{}", fs::read_to_string(&format!("{}/installed/{}/files", STATE, n)).unwrap_or_else(|_| format!("package {} is not installed\n", n))); } 0 }
+        "mirror" => mirror(rest.first().map(|s| s.as_str()).unwrap_or("/var/tpkg/repo")),
+        "src" => fetch_src(rest.first().map(|s| s.as_str()).unwrap_or("/usr/src/freetnu")),
         "build" => match rest.first() { Some(d) => build(d, rest.get(1)), None => { eprintln!("usage: tpkg build <dir> [out.tpkg]"); 1 } },
         "clean" => { if !need_root() { return 1; } let _ = fs::remove_all(&format!("{}/cache", STATE)); let _ = fs::mkdir_p(&format!("{}/cache", STATE), 0o755); println!("Cache cleaned."); 0 }
         "rebuild-index" => { let n = installed().len(); if !quiet { println!("{} packages installed", n); } 0 }
         _ => { eprintln!("E: invalid operation {}", cmd); usage(); 1 }
     }
+}
+
+/// tpkg mirror [DIR]: copy the whole universe repository (signed index and
+/// every package, checked against the index) into DIR, the offline
+/// repository `repo local file:///var/tpkg/repo` reads (like FreeBSD's
+/// `pkg fetch -a`). Packages already there with the right checksum are kept.
+fn mirror(dir: &str) -> i32 {
+    if !need_root() { return 1; }
+    let Some(src) = sources().into_iter().find(|s| !s.url.starts_with("file://")) else { eprintln!("E: no remote repository configured"); return 1 };
+    let idx = match fetch(&index_url(&src, "Packages")) { Ok(d) => d, Err(e) => { eprintln!("E: {}", e); return 1; } };
+    let sig = match fetch(&index_url(&src, "Packages.sig")) { Ok(d) => d, Err(e) => { eprintln!("E: {}", e); return 1; } };
+    if verify_index(&idx, &String::from_utf8_lossy(&sig)).is_none() { eprintln!("E: bad signature on the {} index", src.name); return 1; }
+    let pkgs = parse_stanzas(&String::from_utf8_lossy(&idx));
+    let total: u64 = pkgs.iter().map(|p| p.size).sum();
+    println!("Mirroring {} ({} packages, {}) into {}", src.name, pkgs.len(), tnu::util::human_size(total), dir);
+    let _ = fs::mkdir_p(dir, 0o755);
+    let (mut got, mut kept, mut bad) = (0, 0, 0);
+    for (i, p) in pkgs.iter().enumerate() {
+        let dst = format!("{}/{}", dir, p.filename);
+        if let Ok(d) = fs::read(&dst) { if tnu::sha256::hex(&d) == p.sha256 { kept += 1; continue; } }
+        print!("\r[{}/{}] {:<40}", i + 1, pkgs.len(), p.name);
+        tnu::io::flush();
+        match fetch(&package_url(&src, &p.filename)) {
+            Ok(d) if p.sha256.is_empty() || tnu::sha256::hex(&d) == p.sha256 => {
+                if let Some((parent, _)) = dst.rsplit_once('/') { let _ = fs::mkdir_p(parent, 0o755); }
+                if fs::write(&dst, &d).is_err() { println!("\nE: cannot write {} (disk full?)", dst); return 1; }
+                got += 1;
+            }
+            Ok(_) => { println!("\nW: {}: checksum mismatch, skipped", p.name); bad += 1; }
+            Err(e) => { println!("\nW: {}", e); bad += 1; }
+        }
+    }
+    // the index last: the mirror is only advertised once it is complete
+    let _ = fs::write(&format!("{}/Packages", dir), &idx);
+    let _ = fs::write(&format!("{}/Packages.sig", dir), &sig);
+    println!("\nDone: {} downloaded, {} already present, {} failed. Offline repository: file://{}", got, kept, bad, dir);
+    if bad > 0 { 1 } else { 0 }
+}
+
+/// tpkg src [DIR]: the FreeTNU source tree of the running version (kernel,
+/// userland, tools, rootfs) from GitHub into DIR (default /usr/src/freetnu),
+/// like FreeBSD's src distribution set.
+fn fetch_src(dir: &str) -> i32 {
+    if !need_root() { return 1; }
+    let os = fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let ver = os.lines().find_map(|l| l.strip_prefix("VERSION_ID=")).or_else(|| os.lines().find_map(|l| l.strip_prefix("VERSION=")))
+        .map(|v| v.trim_matches('"').split_whitespace().next().unwrap_or("").to_string()).unwrap_or_default();
+    let urls = [format!("https://github.com/tnuproject/freetnu/archive/refs/tags/v{}.tar.gz", ver),
+                String::from("https://github.com/tnuproject/freetnu/archive/refs/heads/main.tar.gz")];
+    let mut data = None;
+    for u in urls.iter().filter(|u| !u.contains("/v.tar.gz")) {
+        println!("Fetching {}", u);
+        match fetch(u) { Ok(d) => { data = Some(d); break; } Err(e) => println!("W: {}", e) }
+    }
+    let Some(gz) = data else { eprintln!("E: could not download the sources"); return 1 };
+    let tar = match tnu::inflate::gunzip(&gz) { Ok(t) => t, Err(e) => { eprintln!("E: {}", e); return 1; } };
+    drop(gz);
+    let _ = fs::mkdir_p(dir, 0o755);
+    let mut n = 0;
+    tnu::tar::each(&tar, |e| {
+        // strip the "freetnu-<ref>/" top directory
+        let Some((_, rel)) = e.path.split_once('/') else { return };
+        if rel.is_empty() || rel.contains("..") { return; }
+        let p = format!("{}/{}", dir, rel.trim_end_matches('/'));
+        match e.kind {
+            b'5' => { let _ = fs::mkdir_p(&p, 0o755); }
+            b'2' => { sys::unlink(&p); sys::symlink(&e.link, &p); }
+            b'0' | b'7' => {
+                if let Some((parent, _)) = p.rsplit_once('/') { let _ = fs::mkdir_p(parent, 0o755); }
+                if fs::write_mode(&p, &e.data, e.mode & 0o777).is_ok() { n += 1; }
+            }
+            _ => {}
+        }
+    });
+    println!("{} files in {} (build: cd {} && make iso)", n, dir, dir);
+    0
 }

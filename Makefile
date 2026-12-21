@@ -2,6 +2,9 @@
 QEMU      ?= qemu-system-x86_64
 QEMU_MEM  ?= 1G
 OVMF      ?= $(firstword $(wildcard /opt/homebrew/share/qemu/edk2-x86_64-code.fd /usr/share/qemu/edk2-x86_64-code.fd /usr/share/OVMF/OVMF_CODE.fd))
+# editions: minimal (default), server, kde-desktop -> build/FreeTNU-<ver>-x86_64-<edition>.iso
+# (build/freetnu.iso links to the last one built)
+EDITION   ?= minimal
 ISO       := build/freetnu.iso
 # pinned: installed systems keep this limine-bios.sys, and OTA updates must match it
 LIMINE_TAG := v9.6.7-binary
@@ -9,7 +12,7 @@ KERNEL    := kernel/target/x86_64-unknown-none/release/freetnu
 QEMU_ARGS := -M q35 -m $(QEMU_MEM) -cdrom $(ISO) -serial stdio -no-reboot \
              -device qemu-xhci -device usb-kbd
 
-.PHONY: all kernel userland rootfs iso iso-desktop release universe run run-uefi run-headless clean limine
+.PHONY: all kernel userland rootfs iso iso-server iso-desktop isos release universe run run-uefi run-headless clean limine
 
 all: iso
 
@@ -24,15 +27,24 @@ userland:
 	cd userland && cargo build --release
 
 rootfs: userland
-	python3 tools/build_rootfs.py
+	FREETNU_EDITION=$(EDITION) python3 tools/build_rootfs.py
 
 iso: third_party/limine/limine kernel rootfs
-	tools/mkiso.sh $(ISO)
+	tools/mkiso.sh
 
-# live/installable image with KDE Plasma (Wayland), SDDM and Firefox preinstalled
-iso-desktop: third_party/limine/limine kernel userland
-	FREETNU_DESKTOP=1 python3 tools/build_rootfs.py
-	tools/mkiso.sh build/freetnu-desktop.iso
+# OpenSSH (on at boot), nginx and server tools preinstalled
+iso-server:
+	$(MAKE) iso EDITION=server
+
+# KDE Plasma (Wayland), SDDM, Firefox and PipeWire preinstalled
+iso-desktop:
+	$(MAKE) iso EDITION=kde-desktop
+
+# all three editions (the release set)
+isos:
+	$(MAKE) iso EDITION=server
+	$(MAKE) iso EDITION=kde-desktop
+	$(MAKE) iso EDITION=minimal
 
 # universev2 packages for the image (clones github.com/tnuproject/universev2 into universev2/)
 universe:
