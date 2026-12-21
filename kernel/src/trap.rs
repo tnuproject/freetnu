@@ -70,6 +70,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             pit::tick();
             crate::tty::poll_serial();
             crate::drivers::xhci::poll();
+            crate::drivers::touchpad::poll();
+            crate::drivers::sound::tick();
             proc::tick();
             crate::net::poll();
             crate::drivers::console::tick();

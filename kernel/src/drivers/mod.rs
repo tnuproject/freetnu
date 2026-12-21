@@ -9,6 +9,19 @@ pub mod pci;
 pub mod xhci;
 pub mod fbdev;
 pub mod drm;
+pub mod gpu;
+pub mod aml;
+pub mod laptop;
+pub mod touchpad;
+pub mod sound;
+
+/// sysfs-style attribute files (vfs Device::Attr): 0-299 gpu, 300-379 ACPI, 380+ laptop
+pub fn attr_read(id: u16) -> alloc::string::String {
+    match id { 0..=299 => gpu::attr_read(id), 300..=379 => aml::attr_read(id), 395 => touchpad::report(), 396 => sound::cards(), 397 => sound::report(), _ => laptop::attr_read(id) }
+}
+pub fn attr_write(id: u16, data: &[u8]) -> i64 {
+    match id { 0..=299 => gpu::attr_write(id, data), 300..=379 => aml::attr_write(id, data), _ => laptop::attr_write(id, data) }
+}
 pub mod firmware;
 pub mod net;
 pub mod block;

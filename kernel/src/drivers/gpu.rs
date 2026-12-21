@@ -1,0 +1,427 @@
+//! invidio, kernel side: graphics hardware discovery and the parts of GPU
+//! drivers a laptop needs before 3D acceleration.
+//!
+//! - Every display controller (PCI class 03) is identified: vendor, family
+//!   and generation (Intel Gen9 ... Xe, NVIDIA Maxwell ... Blackwell, AMD).
+//! - Intel integrated graphics: the panel backlight, as Linux's
+//!   `intel_backlight`. The firmware (GOP) has already lit the panel; we drive
+//!   its brightness through the PCH PWM (LCD panels) or, for panels that take
+//!   their brightness over the eDP AUX channel (most OLED panels), through the
+//!   VESA eDP DPCD backlight registers.
+//! - A discrete GPU without a driver (NVIDIA on Optimus laptops) can be put in
+//!   D3hot through PCI power management, as Linux does for unbound devices
+//!   with `power/control = auto`.
+//!
+//! Files: /sys/class/backlight/intel_backlight/{brightness, max_brightness,
+//! actual_brightness, bl_power, type}, /sys/bus/pci/devices/<addr>/power/
+//! {control, runtime_status}, and /proc/driver/gpu (a report for invidio).
+use crate::drivers::pci::{self, PciDevice};
+use crate::fs::vfs::{self, Device, Kind};
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt::Write;
+use spin::Mutex;
+
+pub struct Gpu {
+    pub pci: PciDevice,
+    pub vendor: &'static str,
+    pub family: &'static str,
+    /// Intel display generation (9 = Skylake..Comet Lake, 11 = Ice Lake, 12 = Tiger Lake..Raptor Lake, 14+ = Meteor Lake and later)
+    pub gen: u8,
+    /// the GPU the firmware lit the display with
+    pub boot: bool,
+    mmio: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Method { None, PwmSpt, PwmCnp, Dpcd { wide: bool } }
+
+struct Backlight { method: Method, max: u32, level: u32, on: bool }
+
+static GPUS: Mutex<Vec<Gpu>> = Mutex::new(Vec::new());
+static BL: Mutex<Backlight> = Mutex::new(Backlight { method: Method::None, max: 0, level: 0, on: true });
+/// the attribute files under /sys/bus/pci/devices: (gpu index, attribute)
+static PM: Mutex<Vec<(usize, u8)>> = Mutex::new(Vec::new());
+static NOTES: Mutex<String> = Mutex::new(String::new());
+
+fn note(s: &str) { let mut n = NOTES.lock(); n.push_str(s); n.push('\n'); }
+
+// ------------------------------------------------------------------ identification
+
+fn intel_family(id: u16) -> (&'static str, u8) {
+    match id {
+        0x1900..=0x19FF => ("Skylake (Gen9)", 9),
+        0x5900..=0x59FF | 0x87C0 | 0x87CA => ("Kaby Lake (Gen9.5)", 9),
+        0x3E90..=0x3EFF => ("Coffee Lake (Gen9.5)", 9),
+        0x9B00..=0x9BFF => ("Comet Lake (Gen9.5)", 9),
+        0x5A00..=0x5AFF | 0x3184 | 0x3185 => ("Gemini Lake / Apollo Lake", 9),
+        0x8A50..=0x8A5F | 0x8A70 | 0x8A71 => ("Ice Lake (Gen11)", 11),
+        0x4E50..=0x4E7F => ("Jasper Lake (Gen11)", 11),
+        0x9A40..=0x9AFF => ("Tiger Lake (Xe, Gen12)", 12),
+        0x4C80..=0x4C9F => ("Rocket Lake (Xe, Gen12)", 12),
+        0x4600..=0x46FF => ("Alder Lake (Xe, Gen12)", 12),
+        0xA700..=0xA7FF | 0xA780..=0xA78F => ("Raptor Lake (Xe, Gen12)", 12),
+        0x4905 | 0x4906 | 0x4907 | 0x4908 => ("DG1 (Xe)", 12),
+        0x5690..=0x56FF => ("Arc Alchemist (Xe-HPG)", 13),
+        0x7D00..=0x7DFF => ("Meteor Lake / Arrow Lake (Xe-LPG)", 14),
+        0x6400..=0x64FF => ("Lunar Lake (Xe2)", 20),
+        0xE200..=0xE2FF => ("Battlemage (Xe2)", 20),
+        _ => ("unknown Intel GPU", 0),
+    }
+}
+
+fn nvidia_family(id: u16) -> &'static str {
+    match id {
+        0x1340..=0x13FF | 0x1600..=0x17FF => "Maxwell",
+        0x1B00..=0x1DFF => "Pascal",
+        0x1D80..=0x1DBF => "Volta",
+        0x1E00..=0x1FFF | 0x2180..=0x21FF => "Turing",
+        0x2000..=0x20FF | 0x2200..=0x25FF => "Ampere",
+        0x2600..=0x28FF => "Ada Lovelace",
+        0x2900..=0x2FFF => "Blackwell",
+        _ => "unknown NVIDIA GPU",
+    }
+}
+
+fn amd_family(id: u16) -> &'static str {
+    match id {
+        0x1600..=0x17FF => "Raven / Renoir / Cezanne (Vega, integrated)",
+        0x15BF | 0x15C8 | 0x1900..=0x19FF => "Phoenix / Hawk Point (RDNA3, integrated)",
+        0x7310..=0x73FF => "Navi 1x/2x (RDNA, RDNA2)",
+        0x7400..=0x74FF | 0x7480..=0x74FF => "Navi 3x (RDNA3)",
+        _ => "AMD GPU",
+    }
+}
+
+// ------------------------------------------------------------------ Intel registers
+
+impl Gpu {
+    fn rd(&self, r: u32) -> u32 { unsafe { core::ptr::read_volatile((self.mmio + r as u64) as *const u32) } }
+    fn wr(&self, r: u32, v: u32) { unsafe { core::ptr::write_volatile((self.mmio + r as u64) as *mut u32, v) } }
+}
+
+// PCH backlight PWM. SPT/KBP (Gen9): CTL2 = period << 16 | duty.
+// CNP and later (Gen9.5 with 300-series PCH, Gen11, Gen12): CTL / FREQ / DUTY.
+const BLC_CTL1: u32 = 0xC8250;
+const BLC_CTL2_FREQ: u32 = 0xC8254;
+const BLC_DUTY: u32 = 0xC8258;
+const BLC_ENABLE: u32 = 1 << 31;
+
+// eDP AUX channel A (Gen9 .. Gen12)
+const AUX_CTL: u32 = 0x64010;
+const AUX_DATA: u32 = 0x64014;
+const AUX_BUSY: u32 = 1 << 31;
+const AUX_DONE: u32 = 1 << 30;
+const AUX_TIMEOUT: u32 = 1 << 28;
+const AUX_RX_ERR: u32 = 1 << 25;
+// Gen11+: the AUX A power well (driver request register)
+const PWR_WELL_CTL_AUX2: u32 = 0x45444;
+const PWR_WELL_CTL_AUX1: u32 = 0x45440;
+
+fn aux_xfer(g: &Gpu, msg: &[u8], reply: &mut [u8; 20]) -> Option<usize> {
+    for _ in 0..5 {
+        // wait until the channel is idle
+        let mut n = 0;
+        while g.rd(AUX_CTL) & AUX_BUSY != 0 { n += 1; if n > 100_000 { return None; } core::hint::spin_loop(); }
+        for i in 0..5 {
+            let mut w = [0u8; 4];
+            for (j, b) in w.iter_mut().enumerate() { *b = *msg.get(i * 4 + j).unwrap_or(&0); }
+            g.wr(AUX_DATA + 4 * i as u32, u32::from_be_bytes(w));
+        }
+        // timeout 4 ms (Gen11+ encoding; 1.6 ms on Gen9), fw sync 18, sync 32 pulses
+        let ctl = AUX_BUSY | AUX_DONE | AUX_TIMEOUT | (3 << 26) | AUX_RX_ERR | ((msg.len() as u32) << 20) | ((18 - 1) << 5) | (32 - 1);
+        g.wr(AUX_CTL, ctl);
+        let start = crate::arch::pit::uptime_us();
+        let mut st;
+        loop {
+            st = g.rd(AUX_CTL);
+            if st & AUX_BUSY == 0 { break; }
+            if crate::arch::pit::uptime_us() - start > 10_000 { break; }
+            core::hint::spin_loop();
+        }
+        g.wr(AUX_CTL, st | AUX_DONE | AUX_TIMEOUT | AUX_RX_ERR); // write-1-to-clear
+        if st & AUX_BUSY != 0 || st & (AUX_TIMEOUT | AUX_RX_ERR) != 0 || st & AUX_DONE == 0 { continue; }
+        let len = ((st >> 20) & 0x1F) as usize;
+        for i in 0..5 {
+            let w = g.rd(AUX_DATA + 4 * i as u32).to_be_bytes();
+            reply[i * 4..i * 4 + 4].copy_from_slice(&w);
+        }
+        // AUX_ACK = 0 in the high nibble; DEFER: try again
+        match reply[0] >> 4 { 0 => return Some(len.min(20)), 2 => { crate::drivers::net::spin_ms(1); continue; } _ => return None }
+    }
+    None
+}
+
+fn dpcd_read(g: &Gpu, addr: u32, out: &mut [u8]) -> bool {
+    let n = out.len().min(16);
+    let msg = [0x90 | ((addr >> 16) & 0xF) as u8, (addr >> 8) as u8, addr as u8, (n - 1) as u8];
+    let mut r = [0u8; 20];
+    match aux_xfer(g, &msg, &mut r) {
+        Some(len) if len > n => { out[..n].copy_from_slice(&r[1..1 + n]); true }
+        _ => false,
+    }
+}
+
+fn dpcd_write(g: &Gpu, addr: u32, data: &[u8]) -> bool {
+    let mut msg = Vec::from([0x80 | ((addr >> 16) & 0xF) as u8, (addr >> 8) as u8, addr as u8, (data.len() - 1) as u8]);
+    msg.extend_from_slice(&data[..data.len().min(16)]);
+    let mut r = [0u8; 20];
+    aux_xfer(g, &msg, &mut r).is_some()
+}
+
+/// Gen11+: make sure the AUX A power well is on (the firmware used it to
+/// light the panel, but may have dropped its request since).
+fn aux_power(g: &Gpu) {
+    if g.gen < 11 { return; }
+    let st = g.rd(PWR_WELL_CTL_AUX1) | g.rd(PWR_WELL_CTL_AUX2);
+    if st & 1 != 0 { return; }
+    g.wr(PWR_WELL_CTL_AUX2, g.rd(PWR_WELL_CTL_AUX2) | 2);
+    let start = crate::arch::pit::uptime_us();
+    while g.rd(PWR_WELL_CTL_AUX2) & 1 == 0 && crate::arch::pit::uptime_us() - start < 2000 { core::hint::spin_loop(); }
+}
+
+fn intel_backlight(g: &Gpu) {
+    let mut bl = BL.lock();
+    // 1. PCH PWM, if the firmware enabled it
+    let ctl = g.rd(BLC_CTL1);
+    if ctl & BLC_ENABLE != 0 {
+        if g.gen >= 11 || g.pci.device >= 0x3E90 && g.pci.device <= 0x3EFF || (0x9B00..=0x9BFF).contains(&g.pci.device) {
+            let (freq, duty) = (g.rd(BLC_CTL2_FREQ), g.rd(BLC_DUTY));
+            note(&format!("pwm (CNP+): ctl {:#010x} freq {} duty {}", ctl, freq, duty));
+            if freq > 0 && duty <= freq { *bl = Backlight { method: Method::PwmCnp, max: freq, level: duty, on: true }; return; }
+        }
+        let v = g.rd(BLC_CTL2_FREQ);
+        let (freq, duty) = (v >> 16, v & 0xFFFF);
+        note(&format!("pwm (SPT): ctl {:#010x} freq {} duty {}", ctl, freq, duty));
+        if freq > 0 && duty <= freq { *bl = Backlight { method: Method::PwmSpt, max: freq, level: duty, on: true }; return; }
+    } else {
+        note(&format!("pwm: disabled (ctl {:#010x})", ctl));
+    }
+    // 2. VESA eDP backlight over the AUX channel (OLED panels)
+    if g.gen < 9 || g.gen >= 14 { note("aux: not supported on this generation yet"); return; }
+    aux_power(g);
+    let mut caps = [0u8; 4];
+    if !dpcd_read(g, 0x700, &mut caps) { note("aux: no answer from the panel on AUX A"); return; }
+    note(&format!("aux: eDP DPCD 0x700 = {:02x} {:02x} {:02x} {:02x}", caps[0], caps[1], caps[2], caps[3]));
+    let mut intel = [0u8; 4];
+    if dpcd_read(g, 0x340, &mut intel) { note(&format!("aux: DPCD 0x340 (Intel HDR TCON) = {:02x} {:02x} {:02x} {:02x}", intel[0], intel[1], intel[2], intel[3])); }
+    // 0x701 bit 2: BACKLIGHT_AUX_ENABLE_CAP; 0x702 bit 1: BRIGHTNESS_AUX_SET_CAP, bit 2: 16-bit brightness
+    let aux_set = caps[2] & 0x02 != 0;
+    if !aux_set { note("aux: the panel does not take its brightness over AUX (VESA)"); return; }
+    let wide = caps[2] & 0x04 != 0;
+    let mut cur = [0u8; 4];
+    let _ = dpcd_read(g, 0x720, &mut cur);
+    note(&format!("aux: DPCD 0x720 = {:02x} {:02x} {:02x} {:02x}", cur[0], cur[1], cur[2], cur[3]));
+    let max = if wide { 0xFFFF } else { 0xFF };
+    let level = if wide { (cur[2] as u32) << 8 | cur[3] as u32 } else { cur[2] as u32 };
+    *bl = Backlight { method: Method::Dpcd { wide }, max, level: if level == 0 { max } else { level }, on: true };
+}
+
+fn apply(level: u32) -> bool {
+    let gpus = GPUS.lock();
+    let Some(g) = gpus.iter().find(|g| g.pci.vendor == 0x8086 && g.mmio != 0) else { return false };
+    let mut bl = BL.lock();
+    let level = level.min(bl.max);
+    let ok = match bl.method {
+        Method::None => false,
+        Method::PwmCnp => { g.wr(BLC_DUTY, level); true }
+        Method::PwmSpt => { let v = g.rd(BLC_CTL2_FREQ); g.wr(BLC_CTL2_FREQ, (v & 0xFFFF_0000) | level); true }
+        Method::Dpcd { wide } => {
+            // DPCD brightness mode (0x721 = 2), then the level (MSB first)
+            let _ = dpcd_write(g, 0x721, &[0x02]);
+            if wide { dpcd_write(g, 0x722, &[(level >> 8) as u8, level as u8]) } else { dpcd_write(g, 0x722, &[level as u8]) }
+        }
+    };
+    if ok { bl.level = level; }
+    ok
+}
+
+// ------------------------------------------------------------------ PCI power management
+
+fn pm_cap(d: &PciDevice) -> Option<u8> {
+    if pci::read32(d.bus, d.dev, d.func, 0x04) & (1 << 20) == 0 { return None; }
+    let mut p = (pci::read32(d.bus, d.dev, d.func, 0x34) & 0xFC) as u8;
+    for _ in 0..48 {
+        if p < 0x40 { return None; }
+        let v = pci::read32(d.bus, d.dev, d.func, p);
+        if v & 0xFF == 0x01 { return Some(p); }
+        p = ((v >> 8) & 0xFC) as u8;
+    }
+    None
+}
+
+pub fn power_state(d: &PciDevice) -> Option<u8> {
+    let c = pm_cap(d)?;
+    Some((pci::read32(d.bus, d.dev, d.func, c + 4) & 3) as u8)
+}
+
+pub fn set_power(d: &PciDevice, state: u8) -> bool {
+    let Some(c) = pm_cap(d) else { return false };
+    let v = pci::read32(d.bus, d.dev, d.func, c + 4);
+    pci::write32(d.bus, d.dev, d.func, c + 4, (v & !3) | state as u32);
+    crate::drivers::net::spin_ms(if state == 0 { 10 } else { 1 }); // D3hot -> D0 needs 10 ms
+    true
+}
+
+/// The functions of a GPU's PCI device (the GPU and its HDMI audio).
+fn functions(d: &PciDevice) -> Vec<PciDevice> {
+    pci::DEVICES.lock().iter().filter(|x| x.bus == d.bus && x.dev == d.dev).copied().collect()
+}
+
+// ------------------------------------------------------------------ files
+
+const ATTR_BRIGHTNESS: u16 = 0; const ATTR_MAX: u16 = 1; const ATTR_ACTUAL: u16 = 2; const ATTR_BLPOWER: u16 = 3; const ATTR_TYPE: u16 = 4;
+const ATTR_PM: u16 = 100;
+
+pub fn attr_read(id: u16) -> String {
+    match id {
+        ATTR_BRIGHTNESS | ATTR_ACTUAL => format!("{}\n", BL.lock().level),
+        ATTR_MAX => format!("{}\n", BL.lock().max),
+        ATTR_BLPOWER => format!("{}\n", if BL.lock().on { 0 } else { 4 }),
+        ATTR_TYPE => String::from("raw\n"),
+        n if n >= ATTR_PM => {
+            let pm = PM.lock();
+            let Some(&(gi, a)) = pm.get((n - ATTR_PM) as usize) else { return String::new() };
+            let gpus = GPUS.lock();
+            let Some(g) = gpus.get(gi) else { return String::new() };
+            let st = power_state(&g.pci);
+            match a {
+                0 => String::from(if st == Some(3) { "auto\n" } else { "on\n" }),
+                _ => String::from(match st { Some(0) => "active\n", Some(3) => "suspended\n", Some(_) => "suspending\n", None => "unsupported\n" }),
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+pub fn attr_write(id: u16, data: &[u8]) -> i64 {
+    let s = core::str::from_utf8(data).unwrap_or("").trim();
+    match id {
+        ATTR_BRIGHTNESS => {
+            let Ok(v) = s.parse::<u32>() else { return -22 };
+            if v > BL.lock().max { return -22; }
+            if apply(v) { data.len() as i64 } else { -6 }
+        }
+        ATTR_BLPOWER => {
+            let on = s == "0";
+            let saved = BL.lock().level;
+            if !apply(if on { saved.max(1) } else { 0 }) { return -6; }
+            let mut b = BL.lock();
+            b.on = on;
+            b.level = saved; // the level comes back when the panel is switched on again
+            data.len() as i64
+        }
+        n if n >= ATTR_PM => {
+            let pm = PM.lock();
+            let Some(&(gi, a)) = pm.get((n - ATTR_PM) as usize) else { return -22 };
+            if a != 0 { return -13; }
+            let gpus = GPUS.lock();
+            let Some(g) = gpus.get(gi) else { return -19 };
+            if g.boot { return -16; } // the display hangs off it
+            let state = match s { "auto" => 3, "on" => 0, _ => return -22 };
+            // audio function first when going down, GPU first when coming up
+            let mut f = functions(&g.pci);
+            if state == 3 { f.reverse(); }
+            for d in f { set_power(&d, state); }
+            crate::klog!("gpu: {:02x}:{:02x}.{} ({} {}) {}", g.pci.bus, g.pci.dev, g.pci.func, g.vendor, g.family,
+                if state == 3 { "powered down (D3hot)" } else { "powered up (D0)" });
+            data.len() as i64
+        }
+        _ => -13,
+    }
+}
+
+/// Brightness hotkeys: one step (1/16 of the range) up or down; never fully off.
+pub fn brightness_step(up: bool) -> bool {
+    let (level, max) = { let b = BL.lock(); (b.level, b.max) };
+    if max == 0 { return false; }
+    let step = (max / 16).max(1);
+    let v = if up { (level + step).min(max) } else { level.saturating_sub(step).max(max / 100).max(1) };
+    apply(v)
+}
+
+pub fn report() -> String {
+    let mut s = String::new();
+    let gpus = GPUS.lock();
+    for g in gpus.iter() {
+        let st = match power_state(&g.pci) { Some(0) => "D0", Some(1) => "D1", Some(2) => "D2", Some(3) => "D3hot", _ => "?" };
+        let _ = writeln!(s, "gpu: {:02x}:{:02x}.{} vendor={} id={:04x}:{:04x} family=\"{}\" gen={} boot_display={} power={} driver={}",
+            g.pci.bus, g.pci.dev, g.pci.func, g.vendor, g.pci.vendor, g.pci.device, g.family, g.gen, g.boot as u8, st,
+            if g.boot { "simpledrm" } else { "none" });
+    }
+    let bl = BL.lock();
+    let m = match bl.method { Method::None => "none", Method::PwmSpt => "pch-pwm", Method::PwmCnp => "pch-pwm-cnp", Method::Dpcd { .. } => "edp-aux-dpcd" };
+    let _ = writeln!(s, "backlight: method={} level={} max={}", m, bl.level, bl.max);
+    s.push_str(&NOTES.lock());
+    s
+}
+
+fn attr_file(path: &str, id: u16, mode: u32) {
+    let _ = vfs::unlink(path, false);
+    let _ = vfs::create(path, Kind::Dev(Device::Attr(id)), mode, 0, 0);
+}
+
+pub fn init() {
+    let fb = crate::drivers::fbdev::info().map(|i| i.phys).unwrap_or(0);
+    let mut list = Vec::new();
+    for d in pci::DEVICES.lock().iter().filter(|d| d.class == 0x03) {
+        let (vendor, family, gen) = match d.vendor {
+            0x8086 => { let (f, g) = intel_family(d.device); ("intel", f, g) }
+            0x10DE => ("nvidia", nvidia_family(d.device), 0),
+            0x1002 => ("amd", amd_family(d.device), 0),
+            0x1234 => ("qemu", "QEMU standard VGA", 0),
+            0x1AF4 => ("virtio", "virtio-gpu", 0),
+            0x15AD => ("vmware", "VMware SVGA", 0),
+            _ => ("other", "display controller", 0),
+        };
+        // the boot display: the framebuffer lies inside one of its BARs
+        let mut boot = false;
+        for b in 0..6u8 {
+            let (base, io) = crate::drivers::net::bar(d, b);
+            if io || base == 0 { continue; }
+            if fb >= base && fb < base + (1u64 << 32) && (fb - base) < (1 << 30) { boot = true; }
+        }
+        list.push(Gpu { pci: *d, vendor, family, gen, boot, mmio: 0 });
+    }
+    // with one GPU, it is the boot display
+    if list.len() == 1 { list[0].boot = true; }
+    for g in list.iter() {
+        crate::klog!("gpu: {:02x}:{:02x}.{} {} {} ({:04x}:{:04x}){}", g.pci.bus, g.pci.dev, g.pci.func, g.vendor, g.family, g.pci.vendor, g.pci.device,
+            if g.boot { ", boot display" } else { "" });
+    }
+    // Intel: map the register BAR and find the backlight
+    for g in list.iter_mut().filter(|g| g.vendor == "intel" && g.gen >= 9) {
+        let (base, io) = crate::drivers::net::bar(&g.pci, 0);
+        if io || base == 0 { continue; }
+        g.mmio = crate::drivers::net::map_mmio(base, 4 << 20);
+        let cmd = pci::read32(g.pci.bus, g.pci.dev, g.pci.func, 0x04);
+        if cmd & 2 == 0 { pci::write32(g.pci.bus, g.pci.dev, g.pci.func, 0x04, cmd | 2); }
+    }
+    *GPUS.lock() = list;
+    if let Some(g) = GPUS.lock().iter().find(|g| g.mmio != 0 && g.boot) { intel_backlight(g); }
+    let method = BL.lock().method;
+    if method != Method::None {
+        let dir = "/sys/class/backlight/intel_backlight";
+        let _ = vfs::mkdir_p(dir, 0o755, 0, 0);
+        attr_file(&format!("{}/brightness", dir), ATTR_BRIGHTNESS, 0o644);
+        attr_file(&format!("{}/actual_brightness", dir), ATTR_ACTUAL, 0o444);
+        attr_file(&format!("{}/max_brightness", dir), ATTR_MAX, 0o444);
+        attr_file(&format!("{}/bl_power", dir), ATTR_BLPOWER, 0o644);
+        attr_file(&format!("{}/type", dir), ATTR_TYPE, 0o444);
+        let b = BL.lock();
+        crate::klog!("gpu: panel backlight {:?}, level {} of {}", b.method, b.level, b.max);
+    }
+    // power control for GPUs that are not driving the display
+    let gpus = GPUS.lock();
+    let mut pm = PM.lock();
+    for (i, g) in gpus.iter().enumerate() {
+        if g.boot || pm_cap(&g.pci).is_none() { continue; }
+        let dir = format!("/sys/bus/pci/devices/0000:{:02x}:{:02x}.{}/power", g.pci.bus, g.pci.dev, g.pci.func);
+        let _ = vfs::mkdir_p(&dir, 0o755, 0, 0);
+        pm.push((i, 0));
+        attr_file(&format!("{}/control", dir), ATTR_PM + (pm.len() - 1) as u16, 0o644);
+        pm.push((i, 1));
+        attr_file(&format!("{}/runtime_status", dir), ATTR_PM + (pm.len() - 1) as u16, 0o444);
+    }
+}

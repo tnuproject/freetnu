@@ -323,6 +323,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
     };
     let child_space = child.space.clone();
     let parent_space = parent.space.clone();
+    let parent_tgid = parent.tgid;
     procs.insert(pid, child);
     drop(procs);
     if flags & CLONE_PARENT_SETTID != 0 && ptid != 0 {
@@ -331,6 +332,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
     if flags & CLONE_CHILD_SETTID != 0 && ctid != 0 {
         if let Some(s) = &child_space { s.write(ctid, &(pid as i32).to_le_bytes()); }
     }
+    if !share_vm && !thread { crate::syscall::ipc::fork(parent_tgid, pid); }
     pid as i64
 }
 
@@ -354,6 +356,7 @@ pub fn exit_locked(procs: &mut BTreeMap<u32, Process>, pid: u32, status: i32) {
     }
     if vfork_parent != 0 { wake_vfork_locked(procs, pid); }
     if !leader { return; }
+    crate::syscall::ipc::exit(tgid);
     crate::drivers::console::release_display(tgid);
     // reparent orphans to init
     for q in procs.values_mut() { if q.ppid == tgid && q.tgid != tgid { q.ppid = 1; } }

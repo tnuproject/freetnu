@@ -1,0 +1,3 @@
+[submodule "invidio"]
+	path = invidio
+	url = https://github.com/tnuproject/invidio

@@ -78,6 +78,7 @@ impl Drop for OpenFile {
                     Kind::Dev(Device::Kbd) => crate::drivers::keyboard::raw_close(),
                     Kind::Dev(Device::Input(i)) => crate::drivers::input::close(i as usize),
                     Kind::Dev(Device::Dri) => crate::drivers::drm::close(self as *const OpenFile as usize),
+                    Kind::Dev(Device::Snd(d)) => crate::drivers::sound::close(d, self as *const OpenFile as usize),
                     Kind::Dev(Device::PtyM(i)) => crate::pty::master_close(i),
                     Kind::Dev(Device::Pts(i)) => crate::pty::slave_close(i),
                     _ => {}
@@ -258,7 +259,21 @@ pub fn read(f: &FileRef, buf: &mut [u8]) -> Io {
                         let n = crate::drivers::fbdev::read(off, buf);
                         (Io::Done(n as i64), n)
                     }
-                    Device::Tun => (Io::Done(-22), 0),
+                    Device::Snd(d @ (0 | 2)) => {
+                        drop(g);
+                        let key = crate::drivers::drm::key_of(&of);
+                        drop(of);
+                        return if d == 2 { crate::drivers::sound::timer_read(key, f, buf, flags & O_NONBLOCK != 0) }
+                            else { crate::drivers::sound::control_read(key, f, buf, flags & O_NONBLOCK != 0) };
+                    }
+                    Device::Tun | Device::Snd(_) => (Io::Done(-22), 0),
+                    Device::Attr(id) => {
+                        drop(g);
+                        let t = crate::drivers::attr_read(id);
+                        let n = buf.len().min(t.len().saturating_sub(off));
+                        if n > 0 { buf[..n].copy_from_slice(&t.as_bytes()[off..off + n]); }
+                        (Io::Done(n as i64), n)
+                    }
                     Device::Dri => {
                         drop(g);
                         let key = crate::drivers::drm::key_of(&of);
@@ -354,6 +369,7 @@ pub fn write(f: &FileRef, data: &[u8]) -> Io {
                     (Io::Done(data.len() as i64), None)
                 }
                 Kind::Dev(Device::Full) => (Io::Done(-28), None),
+                Kind::Dev(Device::Attr(id)) => { let id = *id; drop(g); (Io::Done(crate::drivers::attr_write(id, data)), None) }
                 Kind::Dev(Device::Fb) => {
                     drop(g);
                     let n = crate::drivers::fbdev::write(cur, data);
@@ -409,6 +425,7 @@ pub fn poll(f: &FileRef) -> u16 {
                 Some(Device::Kbd) => if crate::drivers::keyboard::raw_available() { POLLIN } else { 0 },
                 Some(Device::Input(i)) => if crate::drivers::input::available(i as usize) { POLLIN } else { 0 },
                 Some(Device::Dri) => crate::drivers::drm::poll(crate::drivers::drm::key_of(&of)),
+                Some(Device::Snd(d)) => crate::drivers::sound::poll(d, crate::drivers::drm::key_of(&of)),
                 Some(Device::PtyM(i)) => {
                     let (r, w) = crate::pty::master_poll(i);
                     (if r { POLLIN } else { 0 }) | if w { POLLOUT } else { 0 }

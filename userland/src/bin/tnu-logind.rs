@@ -510,6 +510,18 @@ fn handle(bus: &mut Bus, st: &mut State, m: &Msg) {
             bus.signal(SESSION, "org.freedesktop.login1.Session", member, "", &[]);
         }
         ("org.freedesktop.login1.Session", "Terminate") => { bus.reply(m, "", &[], None); }
+        ("org.freedesktop.login1.Session", "SetBrightness") => {
+            // (subsystem "backlight" or "leds", device name, value): the session's user may set it without root
+            let mut r = R { b: &m.body, p: 0 };
+            let (sub, name, val) = (r.s().unwrap_or_default(), r.s().unwrap_or_default(), r.u().unwrap_or(0));
+            if !matches!(sub.as_str(), "backlight" | "leds") || name.is_empty() || name.contains('/') || name.starts_with('.') {
+                bus.error(m, "org.freedesktop.DBus.Error.InvalidArgs", "invalid device"); return;
+            }
+            match fs::write(&format!("/sys/class/{}/{}/brightness", sub, name), format!("{}\n", val).as_bytes()) {
+                Ok(()) => bus.reply(m, "", &[], None),
+                Err(_) => bus.error(m, "org.freedesktop.DBus.Error.Failed", &format!("cannot set the brightness of {}", name)),
+            }
+        }
         ("org.freedesktop.login1.Session", _) | ("org.freedesktop.login1.Seat", _) | ("org.freedesktop.login1.User", _)
         | ("org.freedesktop.login1.Manager", "ActivateSession") | ("org.freedesktop.login1.Manager", "LockSession")
         | ("org.freedesktop.login1.Manager", "UnlockSession") | ("org.freedesktop.login1.Manager", "ActivateSessionOnSeat") => {

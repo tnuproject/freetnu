@@ -16,11 +16,15 @@ pub const S_IFIFO: u32 = 0o010000;
 pub const S_IFBLK: u32 = 0o060000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Device { Console, Null, Zero, Random, Kmsg, Fb, Kbd, Full, Tun, Blk(u16), BootFile(u8), Input(u8), Ptmx, PtyM(u16), Pts(u16), Dri }
+pub enum Device { Console, Null, Zero, Random, Kmsg, Fb, Kbd, Full, Tun, Blk(u16), BootFile(u8), Input(u8), Ptmx, PtyM(u16), Pts(u16), Dri,
+    /// a sysfs-style attribute file (text read and written whole): drivers::gpu
+    Attr(u16),
+    /// ALSA: 0 /dev/snd/controlC0, 1 /dev/snd/pcmC0D0p (drivers::sound)
+    Snd(u8) }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Cmdline, Mounts, Pci, Loadavg, Stat, Filesystems,
-    NetDev, NetRoute, NetArp, NetTcp, NetUdp, NetTcp6, NetUdp6, NetIfInet6, NetIpv6Route, NetUnix, NetWireless, NetWlan, Interrupts, Swaps, Partitions, RootImage, WlanDevs,
+    NetDev, NetRoute, NetArp, NetTcp, NetUdp, NetTcp6, NetUdp6, NetIfInet6, NetIpv6Route, NetUnix, NetWireless, NetWlan, Gpu, AcpiDevices, SysvShm, SysvSem, Interrupts, Swaps, Partitions, RootImage, WlanDevs,
     PidStat(u32), PidStatus(u32), PidCmdline(u32), PidComm(u32), PidMaps(u32), PidEnviron(u32), PidMounts(u32) }
 
 pub enum Kind {
@@ -58,6 +62,11 @@ pub struct Inner {
     pub disk: u32,
     pub disk_size: u64,
     pub saved_ver: u64,
+    /// Live system: the file's data is still only in the boot image, at
+    /// offset `img - 1` of the initramfs module (`disk_size` bytes). It is
+    /// copied in when the file is first opened, and can be dropped again
+    /// while nobody uses it (`img` is cleared once the data is changed).
+    pub img: u64,
 }
 
 /// `dirty_from` value of a node whose data is saved.
@@ -68,6 +77,7 @@ impl Inner {
     /// File data changed from byte `from` on.
     pub fn mark(&mut self, from: usize) {
         self.ver = NEXT_VER.fetch_add(1, Ordering::Relaxed);
+        self.img = 0;
         if from < self.dirty_from { self.dirty_from = from; }
         crate::fs::persist::touch();
     }
@@ -90,7 +100,7 @@ impl Node {
         Arc::new(Node {
             ino: NEXT_INO.fetch_add(1, Ordering::Relaxed),
             inner: Mutex::new(Inner { kind, mode, uid, gid, mtime: crate::time::now(), nlink: 1, ver: NEXT_VER.fetch_add(1, Ordering::Relaxed), dirty_from: 0,
-                on_disk: false, loaded: true, disk: 0, disk_size: 0, saved_ver: 0 }),
+                on_disk: false, loaded: true, disk: 0, disk_size: 0, saved_ver: 0, img: 0 }),
         })
     }
     pub fn new_dir(mode: u32, uid: u32, gid: u32) -> Arc<Node> { Node::new(Kind::Dir(BTreeMap::new()), mode, uid, gid) }
@@ -100,7 +110,7 @@ impl Node {
             Kind::File(_) | Kind::Proc(_) | Kind::Shm(_) => S_IFREG,
             Kind::Dir(_) => S_IFDIR,
             Kind::Dev(Device::Blk(_)) => S_IFBLK,
-            Kind::Dev(Device::BootFile(_)) => S_IFREG,
+            Kind::Dev(Device::BootFile(_)) | Kind::Dev(Device::Attr(_)) => S_IFREG,
             Kind::Dev(_) => S_IFCHR,
             Kind::Symlink(_) => S_IFLNK,
             Kind::Socket(_) => 0o140000,
@@ -116,6 +126,7 @@ impl Node {
             Kind::Symlink(s) => s.len() as u64,
             Kind::Dev(Device::Blk(b)) => crate::drivers::block::size(*b as usize),
             Kind::Dev(Device::BootFile(i)) => crate::fs::persist::boot_file(*i).len() as u64,
+            Kind::Dev(Device::Attr(_)) => 4096,
             _ => 0,
         }
     }
@@ -196,7 +207,39 @@ pub fn init() {
 /// Read a node's directory entries or file data from the root disk if they
 /// are not in memory yet.
 pub fn ensure(n: &Node) {
-    if !n.inner.lock().loaded { crate::fs::diskroot::load(n); }
+    let (loaded, img) = { let g = n.inner.lock(); (g.loaded, g.img) };
+    if loaded { return; }
+    if img != 0 { load_image(n); } else { crate::fs::diskroot::load(n); }
+}
+
+/// The boot image bytes of a live-system file that is not in memory yet.
+pub fn image_data(g: &Inner) -> Option<&'static [u8]> {
+    if g.img == 0 { return None; }
+    let (base, size) = crate::fs::persist::BOOT_FILES.lock()[1];
+    let off = g.img - 1;
+    if base == 0 || off + g.disk_size > size { return None; }
+    Some(unsafe { core::slice::from_raw_parts((base + off) as *const u8, g.disk_size as usize) })
+}
+
+fn load_image(n: &Node) {
+    let mut g = n.inner.lock();
+    if g.loaded { return; }
+    let Some(src) = image_data(&g) else { g.loaded = true; return };
+    let mut d = Vec::new();
+    if d.try_reserve_exact(src.len()).is_err() {
+        // make room: drop other live files nobody has open
+        drop(g);
+        crate::fs::diskroot::reclaim();
+        g = n.inner.lock();
+        if g.loaded { return; }
+        if d.try_reserve_exact(src.len()).is_err() {
+            crate::klog!("\x1b[31mvfs: out of memory loading a {} KiB file\x1b[0m", src.len() / 1024);
+            return; // stays unloaded: reads fail with EIO
+        }
+    }
+    d.extend_from_slice(src);
+    if let Kind::File(f) = &mut g.kind { *f = d; }
+    g.loaded = true;
 }
 
 /// Like `ensure`, for directories only (path walks never read file data).

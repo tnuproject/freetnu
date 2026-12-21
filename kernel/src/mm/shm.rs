@@ -45,6 +45,13 @@ impl ShmObj {
         Some(f)
     }
 
+    /// The frame of page `idx` (allocated if needed), held by the object:
+    /// for drivers that hand the pages to a device (DMA buffers)
+    pub fn frame(&self, idx: usize) -> Option<u64> {
+        let mut g = self.inner.lock();
+        Self::frame_locked(&mut g, idx)
+    }
+
     /// Copy of page `idx` for a private mapping.
     pub fn copy_page(&self, idx: usize, dst: u64) {
         let g = self.inner.lock();

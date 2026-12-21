@@ -22,7 +22,9 @@ DESKTOP = os.environ.get("FREETNU_DESKTOP", "") == "1"
 DESKTOP_PKGS = ["dbus", "kwin", "plasma-workspace", "plasma-desktop", "xdg-desktop-portal-kde", "kscreen",
                 "systemsettings", "kde-cli-tools", "breeze", "breeze-icons", "breeze-cursors", "sddm", "sddm-breeze",
                 "konsole", "dolphin", "font-dejavu", "gsettings-desktop-schemas", "shared-mime-info",
-                "mesa-dri-gallium", "mesa-egl", "firefox", "dash-binsh"]
+                "mesa-dri-gallium", "mesa-egl", "firefox", "dash-binsh",
+                "plasma-nm", "networkmanager-cli", "kate", "ark", "gwenview", "spectacle", "kcalc", "kinfocenter",
+                "pipewire", "wireplumber", "pipewire-pulse", "pipewire-alsa", "plasma-pa", "alsa-utils"]
 
 def desktop_config():
     """SDDM on Wayland with KWin, PAM through FreeTNU's password check."""
@@ -58,7 +60,7 @@ chown "$PAM_USER" "$d" && chmod 700 "$d"
     w("usr/sbin/desktop-install", f"""#!/bin/tsh
 # Install KDE Plasma (Wayland), SDDM and Firefox from universev2.
 # SDDM starts at the next boot; FreeTNU's settings for it are already in place.
-echo "Installing KDE Plasma, SDDM and Firefox (about 830 MB to download)..."
+echo "Installing KDE Plasma, SDDM, Firefox and PipeWire sound (about 850 MB to download)..."
 tpkg update || exit 1
 tpkg install -y {pkgs} || exit 1
 tpkg triggers
@@ -74,6 +76,27 @@ export XDG_SESSION_TYPE=wayland
 # SDDM passes the session's Exec= line as one string: let the shell split it
 eval exec "$@"
 """, 0o755)
+    # sound: PipeWire (with its PulseAudio and ALSA front ends) for the session;
+    # there is no systemd --user, so Plasma's XDG autostart starts it
+    w("usr/libexec/freetnu-audio-session", """#!/bin/sh
+# PipeWire, WirePlumber and pipewire-pulse for this session (once)
+command -v pipewire >/dev/null 2>&1 || exit 0
+[ -e /dev/snd/pcmC0D0p ] || exit 0
+[ -n "$XDG_RUNTIME_DIR" ] || exit 0
+[ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && exit 0
+pipewire &
+sleep 1
+command -v wireplumber >/dev/null 2>&1 && wireplumber &
+command -v pipewire-pulse >/dev/null 2>&1 && pipewire-pulse &
+wait
+""", 0o755)
+    w("etc/xdg/autostart/freetnu-audio.desktop", """[Desktop Entry]
+Type=Application
+Name=Sound (PipeWire)
+Exec=/usr/libexec/freetnu-audio-session
+NoDisplay=true
+X-KDE-autostart-phase=1
+""")
     w("etc/sddm.conf.d/10-freetnu.conf", f"""# FreeTNU: SDDM greeter on Wayland (KWin on the boot framebuffer)
 [General]
 DisplayServer=wayland
@@ -326,6 +349,10 @@ def main():
     hardlink(f"{STAGE}/usr/bin/wifi", f"{STAGE}/sbin/wlanctl")
     install("tnu-update", f"{STAGE}/usr/sbin/tnu-update")
     install("tnu-logind", f"{STAGE}/usr/libexec/tnu-logind")
+    install("tnu-nmd", f"{STAGE}/usr/libexec/tnu-nmd")
+    install("tnu-upowerd", f"{STAGE}/usr/libexec/tnu-upowerd")
+    install("invidio", f"{STAGE}/usr/bin/invidio")
+    install("sndtest", f"{STAGE}/usr/bin/sndtest")
     install("sysinstall", f"{STAGE}/usr/sbin/sysinstall")
     install_limine()
     install_terminfo()

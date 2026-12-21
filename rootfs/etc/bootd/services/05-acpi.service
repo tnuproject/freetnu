@@ -1,0 +1,4 @@
+[Service]
+Description=ACPI platform drivers (battery, lid, hotkeys, keyboard light, touchpad)
+Type=oneshot
+Exec=/bin/tsh /etc/bootd/scripts/acpi.sh

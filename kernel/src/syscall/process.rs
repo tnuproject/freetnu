@@ -689,6 +689,7 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
     });
     drop(closed);
     drop(old_space);
+    crate::syscall::ipc::exec(proc::with_current(|p| p.tgid));
     unsafe { crate::arch::cpu::wrmsr(0xC000_0100, 0); }
     proc::fxrstor_from(&proc::fresh_fpu());
     proc::vfork_release(pid);

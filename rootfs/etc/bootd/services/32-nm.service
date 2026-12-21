@@ -1,0 +1,5 @@
+[Service]
+Description=Network manager D-Bus API for the desktop (tnu-nmd)
+Type=simple
+Restart=on-failure
+Exec=/bin/tsh /etc/bootd/scripts/nm.sh

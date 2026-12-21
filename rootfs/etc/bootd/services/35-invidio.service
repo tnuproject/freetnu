@@ -1,0 +1,4 @@
+[Service]
+Description=Graphics hardware settings (invidio: discrete GPU power, panel brightness)
+Type=oneshot
+Exec=/bin/tsh /etc/bootd/scripts/invidio.sh

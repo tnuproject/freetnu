@@ -195,6 +195,7 @@ extern "C" fn kmain() -> ! {
     if cmdline_arg("acpi") == Some("off") {
         klog!("ACPI: disabled on the command line (acpi=off)");
     } else if let Some(r) = limine::RSDP.response() {
+        drivers::aml::RSDP.store(r.address as u64, core::sync::atomic::Ordering::Relaxed);
         match acpi::init(r.address) {
             Some((rev, n)) => klog!("ACPI: RSDP revision {}, {} tables: {}", rev, n, acpi::describe()),
             None => klog!("ACPI: invalid RSDP"),
@@ -236,59 +237,17 @@ extern "C" fn kmain() -> ! {
     }
     if fs::vfs::lookup("/dev/net", true).is_err() { let _ = vfs::mkdir_p("/dev/net", 0o755, 0, 0); }
     let _ = vfs::create("/dev/net/tun", Kind::Dev(Device::Tun), 0o666, 0, 0);
-    let _ = vfs::mkdir_p("/dev/input", 0o755, 0, 0);
-    let _ = vfs::create("/dev/input/event0", Kind::Dev(Device::Input(0)), 0o660, 0, 13);
-    let _ = vfs::create("/dev/input/event1", Kind::Dev(Device::Input(1)), 0o660, 0, 13);
-    // sysfs for the evdev devices, Linux layout: libudev(-zero) enumerates
-    // /sys/dev/char and reads the capabilities to tag ID_INPUT_KEYBOARD/MOUSE
-    {
-        let file = |p: &str, d: &str| { let _ = vfs::create(p, Kind::File(alloc::vec::Vec::from(d.as_bytes())), 0o444, 0, 0); };
-        let link = |p: &str, t: &str| { let _ = vfs::create(p, Kind::Symlink(String::from(t)), 0o777, 0, 0); };
-        let _ = vfs::mkdir_p("/sys/class/input", 0o755, 0, 0);
-        let _ = vfs::mkdir_p("/sys/dev/char", 0o755, 0, 0);
-        // libudev-zero gives up enumerating when /sys/dev/block is missing
-        let _ = vfs::mkdir_p("/sys/dev/block", 0o755, 0, 0);
-        let _ = vfs::mkdir_p("/sys/bus/serio/devices", 0o755, 0, 0);
-        // (serio, name, product, ev, key, rel, msc)
-        let devs = [
-            ("serio0", "AT Translated Set 2 keyboard", "11/1/1/ab41", "100013", "ffffffffffffffff fffffffffffffffe", "0", "10"),
-            ("serio1", "ImPS/2 Generic Wheel Mouse", "11/2/2/ab41", "17", "70000 0 0 0 0", "103", "10"),
-        ];
-        for (i, (serio, name, product, ev, key, rel, msc)) in devs.iter().enumerate() {
-            let sdir = alloc::format!("/sys/devices/platform/i8042/{}", serio);
-            let idir = alloc::format!("{}/input/input{}", sdir, i);
-            let edir = alloc::format!("{}/event{}", idir, i);
-            let _ = vfs::mkdir_p(&alloc::format!("{}/capabilities", idir), 0o755, 0, 0);
-            let _ = vfs::mkdir_p(&alloc::format!("{}/id", idir), 0o755, 0, 0);
-            let _ = vfs::mkdir_p(&edir, 0o755, 0, 0);
-            file(&alloc::format!("{}/uevent", sdir), "DRIVER=atkbd\nSERIO_TYPE=06\n");
-            link(&alloc::format!("{}/subsystem", sdir), "../../../../bus/serio");
-            link(&alloc::format!("/sys/bus/serio/devices/{}", serio), &alloc::format!("../../../devices/platform/i8042/{}", serio));
-            file(&alloc::format!("{}/name", idir), &alloc::format!("{}\n", name));
-            file(&alloc::format!("{}/phys", idir), &alloc::format!("isa0060/{}/input0\n", serio));
-            file(&alloc::format!("{}/properties", idir), "0\n");
-            file(&alloc::format!("{}/uevent", idir), &alloc::format!("PRODUCT={}\nNAME=\"{}\"\nPHYS=\"isa0060/{}/input0\"\nPROP=0\nEV={}\nKEY={}\nREL={}\nMSC={}\n", product, name, serio, ev, key, rel, msc));
-            link(&alloc::format!("{}/subsystem", idir), "../../../../../../class/input");
-            link(&alloc::format!("{}/device", idir), "../..");
-            let pp: alloc::vec::Vec<&str> = product.split('/').collect();
-            for (f, v) in [("bustype", pp[0]), ("vendor", pp[1]), ("product", pp[2]), ("version", pp[3])] {
-                file(&alloc::format!("{}/id/{}", idir, f), &alloc::format!("{:0>4}\n", v));
-            }
-            for (f, v) in [("ev", *ev), ("key", *key), ("rel", *rel), ("abs", "0"), ("msc", *msc), ("led", "0"), ("snd", "0"), ("sw", "0"), ("ff", "0")] {
-                file(&alloc::format!("{}/capabilities/{}", idir, f), &alloc::format!("{}\n", v));
-            }
-            file(&alloc::format!("{}/dev", edir), &alloc::format!("13:{}\n", 64 + i));
-            file(&alloc::format!("{}/uevent", edir), &alloc::format!("MAJOR=13\nMINOR={}\nDEVNAME=input/event{}\n", 64 + i, i));
-            link(&alloc::format!("{}/subsystem", edir), "../../../../../../../class/input");
-            link(&alloc::format!("{}/device", edir), "../../input{}".replace("{}", &alloc::format!("{}", i)).as_str());
-            let rel_i = alloc::format!("../../devices/platform/i8042/{}/input/input{}", serio, i);
-            link(&alloc::format!("/sys/class/input/input{}", i), &rel_i);
-            link(&alloc::format!("/sys/class/input/event{}", i), &alloc::format!("{}/event{}", rel_i, i));
-            link(&alloc::format!("/sys/dev/char/13:{}", 64 + i), &alloc::format!("{}/event{}", rel_i, i));
-        }
-    }
+    // evdev devices and their sysfs (see drivers/input.rs)
+    drivers::input::register(drivers::input::KBD);
+    drivers::input::register(drivers::input::MOUSE);
     fs::procfs::init();
     klog!("procfs: mounted on /proc");
+    drivers::gpu::init();
+    drivers::sound::init();
+    drivers::aml::init_files();
+    if cmdline_arg("acpi.aml") == Some("1") {
+        if let Err(e) = drivers::aml::load() { klog!("\x1b[31macpi: {}\x1b[0m", e); }
+    }
     // minimal sysfs: what user-space graphics stacks look for (Xorg fbdevhw)
     if crate::drivers::fbdev::info().is_some() {
         let dev = "/sys/devices/platform/simple-framebuffer.0/graphics/fb0";
@@ -375,7 +334,7 @@ extern "C" fn kmain() -> ! {
             if i == 0 { crate::fs::persist::BOOT_FILES.lock()[1] = (f.address as u64, f.size); }
             if root_loaded { found_initrd = true; continue; }
             let data = unsafe { core::slice::from_raw_parts(f.address, f.size as usize) };
-            let st = fs::initrd::load(data);
+            let st = fs::initrd::load(data, if i == 0 { Some(0) } else { None });
             klog!("Unpacking initramfs {} ({} KiB): {} files, {} dirs, {} links",
                 limine::cstr(f.path), f.size / 1024, st.files, st.dirs, st.links);
             found_initrd = true;

@@ -108,7 +108,8 @@ fn rdev_of(d: Device) -> u64 {
         Device::Null => (1, 3), Device::Zero => (1, 5), Device::Full => (1, 7), Device::Random => (1, 8), Device::Kmsg => (1, 11),
         Device::Console => (5, 1), Device::Fb => (29, 0), Device::Kbd => (10, 150), Device::Tun => (10, 200),
         Device::Blk(b) => return crate::drivers::block::rdev(b as usize),
-        Device::BootFile(_) => return 0,
+        Device::BootFile(_) | Device::Attr(_) => return 0,
+        Device::Snd(d) => (116, match d { 0 => 0, 1 => 16, _ => 33 }),
         Device::Input(i) => (13, 64 + i as u64),
         Device::Ptmx => (5, 2),
         Device::Dri => (226, 0),
@@ -570,8 +571,15 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
             _ => ENOTTY,
         },
         Some(Device::Dri) => crate::drivers::drm::ioctl(&f, req as u64, arg),
+        Some(Device::Snd(d)) => {
+            let (key, nonblock, append) = { let g = f.lock(); (&*g as *const crate::fs::file::OpenFile as usize, g.flags & O_NONBLOCK != 0, g.flags & O_APPEND != 0) };
+            match crate::drivers::sound::ioctl(d, key, req as u64, arg, nonblock, append) {
+                crate::drivers::sound::Ioctl::Done(v) => v,
+                crate::drivers::sound::Ioctl::Block(dl) => { proc::block_current(tf, proc::Block::Files(alloc::vec![(f.clone(), 4)], dl)); 0 }
+            }
+        }
         Some(Device::Kbd) => match req { 0x4B44 => { let _ = put(arg, 0i32); 0 } 0x4B45 => 0, _ => ENOTTY },
-        Some(Device::Input(i)) => match crate::drivers::input::ioctl(i as usize, req as u64) {
+        Some(Device::Input(i)) => match crate::drivers::input::ioctl(i as usize, req as u64, super::get::<u32>(arg).unwrap_or(0)) {
             Some((out, r)) => {
                 if r >= 0 && !out.is_empty() && (req >> 30) & 2 != 0 { if let Err(e) = put_bytes(arg, &out) { return e; } }
                 r

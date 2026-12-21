@@ -21,6 +21,7 @@ pub mod net;
 pub mod inflate;
 pub mod sign;
 pub mod diskfmt;
+pub mod dbus;
 mod rt;
 
 pub use alloc::{borrow::ToOwned, boxed::Box, collections, format, string::{String, ToString}, vec, vec::Vec};

@@ -175,7 +175,8 @@ fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, ski
             continue;
         }
         if !apply_volatile && skip.iter().any(|p| *p == sp) { continue; }
-        if !child.is_dir() { vfs::ensure(&child); }
+        // live-system files still in the boot image are copied from there directly
+        if !child.is_dir() && vfs::image_data(&child.inner.lock()).is_none() { vfs::ensure(&child); }
         let g = child.inner.lock();
         if let Some(r) = rec.as_mut() {
             if matches!(g.kind, Kind::Dir(_) | Kind::File(_) | Kind::Symlink(_)) { r.note(&sp, &child, &g); }
@@ -191,8 +192,9 @@ fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, ski
                     if let Some(first) = links.get(&child.ino) { header(out, &tp, b'1', g.mode, g.uid, g.gid, 0, g.mtime, first); continue; }
                     links.insert(child.ino, tp.clone());
                 }
-                header(out, &tp, b'0', g.mode, g.uid, g.gid, d.len() as u64, g.mtime, "");
-                out.extend_from_slice(d);
+                let data: &[u8] = match vfs::image_data(&g) { Some(img) if !g.loaded => img, _ => d };
+                header(out, &tp, b'0', g.mode, g.uid, g.gid, data.len() as u64, g.mtime, "");
+                out.extend_from_slice(data);
                 pad(out);
             }
             Kind::Symlink(t) => header(out, &tp, b'2', 0o777, g.uid, g.gid, 0, g.mtime, t),
@@ -269,7 +271,7 @@ pub fn load(dev: usize) -> Result<super::initrd::Stats, &'static str> {
         let mut img = vec![0u8; len as usize];
         if block::read(dev, h.slot_off(slot), &mut img) != len as i64 { continue; }
         if fnv(&img) != h.sum[slot as usize] { crate::klog!("persist: slot {} is damaged, trying the other one", if slot == 0 { 'A' } else { 'B' }); continue; }
-        let st = super::initrd::load(&img);
+        let st = super::initrd::load(&img, None);
         drop(img);
         crate::klog!("persist: root image slot {} generation {} ({} KiB)", if slot == 0 { 'A' } else { 'B' }, h.gen, len / 1024);
         // the journal belongs to the active image only

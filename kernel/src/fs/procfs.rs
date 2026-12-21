@@ -23,6 +23,13 @@ pub fn init() {
     ] {
         let _ = vfs::create(&format!("/proc/net/{}", name), Kind::Proc(p), 0o444, 0, 0);
     }
+    let _ = vfs::mkdir_p("/proc/driver", 0o555, 0, 0);
+    let _ = vfs::create("/proc/driver/gpu", Kind::Proc(ProcFile::Gpu), 0o444, 0, 0);
+    let _ = vfs::mkdir_p("/proc/acpi", 0o555, 0, 0);
+    let _ = vfs::create("/proc/acpi/devices", Kind::Proc(ProcFile::AcpiDevices), 0o444, 0, 0);
+    let _ = vfs::mkdir_p("/proc/sysvipc", 0o555, 0, 0);
+    let _ = vfs::create("/proc/sysvipc/shm", Kind::Proc(ProcFile::SysvShm), 0o444, 0, 0);
+    let _ = vfs::create("/proc/sysvipc/sem", Kind::Proc(ProcFile::SysvSem), 0o444, 0, 0);
     let _ = vfs::mkdir_p("/proc/sys/kernel", 0o555, 0, 0);
     let _ = vfs::write_file("/proc/sys/kernel/ostype", b"FreeTNU\n", 0o444);
     let _ = vfs::write_file("/proc/sys/kernel/osrelease", alloc::format!("{}\n", crate::RELEASE).as_bytes(), 0o444);
@@ -178,6 +185,10 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
         }
         ProcFile::WlanDevs => { s.push_str(&crate::drivers::wlan::proc_text()); }
         ProcFile::Loadavg => { let _ = writeln!(s, "0.00 0.00 0.00 1/{} 0", crate::proc::count()); }
+        ProcFile::Gpu => s.push_str(&crate::drivers::gpu::report()),
+        ProcFile::AcpiDevices => s.push_str(&crate::drivers::aml::report()),
+        ProcFile::SysvShm => s.push_str(&crate::syscall::ipc::proc_shm()),
+        ProcFile::SysvSem => s.push_str(&crate::syscall::ipc::proc_sem()),
         ProcFile::Pci => {
             for d in crate::drivers::pci::DEVICES.lock().iter() {
                 let _ = writeln!(s, "{:02x}:{:02x}.{} {:04x}:{:04x} {:02x}{:02x}{:02x} {}", d.bus, d.dev, d.func, d.vendor, d.device,

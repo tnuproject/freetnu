@@ -6,6 +6,7 @@ mod mem;
 mod net;
 mod process;
 pub mod anon;
+pub mod ipc;
 
 use crate::arch::idt::TrapFrame;
 use crate::fs::file::{FileRef, Io};
@@ -205,6 +206,7 @@ pub fn dispatch(tf: &mut TrapFrame) {
     let (n, a, b, c, d, e, f) = (tf.rax, tf.rdi, tf.rsi, tf.rdx, tf.r10, tf.r8, tf.r9);
     crate::pty::deliver_pending();
     crate::drivers::acpi::poll_power_button();
+    crate::drivers::laptop::poll();
     crate::drivers::firmware::service();
     let r: i64 = match n {
         0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 32 | 33 | 40 | 72 | 73 | 74 | 75 | 76 | 77 | 78
@@ -214,6 +216,7 @@ pub fn dispatch(tf: &mut TrapFrame) {
         9 | 10 | 11 | 12 | 25 | 26 | 27 | 28 | 149 | 150 | 151 | 152 => mem::dispatch(tf, n, a, b, c, d, e, f),
         41..=55 | 288 | 299 | 307 => net::dispatch(tf, n, a, b, c, d, e, f),
         253 | 254 | 255 | 282 | 283 | 286 | 287 | 289 | 294 | 319 => anon::dispatch(tf, n, a, b, c, d),
+        29 | 30 | 31 | 64 | 65 | 66 | 67 | 220 => ipc::dispatch(tf, n, a, b, c, d),
         _ => process::dispatch(tf, n, a, b, c, d, e, f),
     };
     // a blocked syscall keeps its registers intact for the restart

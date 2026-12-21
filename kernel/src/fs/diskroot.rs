@@ -152,7 +152,7 @@ pub fn convert(node: &Arc<Node>, to_disk: bool) {
             g.disk = 0;
             g.saved_ver = 0;
             g.dirty_from = 0;
-            g.loaded = true;
+            if g.img == 0 { g.loaded = true; } // live files keep reading from the boot image
         } else {
             if !g.on_disk { return; }
             g.on_disk = false;
@@ -267,6 +267,9 @@ fn sync_leaf(fs: &mut Fs, c: &Arc<Node>, parent: u32, cx: &mut Ctx) {
                 let r = fs.write_file(ino, d, from);
                 if r.is_ok() { let l = d.len() as u64; g.disk_size = l; g.dirty_from = CLEAN; }
                 r
+            } else if new && !g.loaded {
+                // a live-system file never opened: its data is still in the boot image
+                match vfs::image_data(&g) { Some(img) => fs.write_file(ino, img, 0), None => Ok(()) }
             } else { Ok(()) }
         }
         Kind::Symlink(t) => if new { fs.write_link(ino, t) } else { Ok(()) },
@@ -295,11 +298,14 @@ fn evict(node: &Arc<Node>, force: bool, freed: &mut usize) -> usize {
     for c in m.values() {
         let Some(mut guard) = c.inner.try_lock() else { continue };
         let cg = &mut *guard;
-        if !cg.on_disk || !cg.loaded { continue; }
+        if !cg.loaded { continue; }
+        // files whose data can be read again: from the disk, or from the boot image
+        let backed = cg.on_disk || cg.img != 0;
         // only the directory holds it: no open file, mapping or other link
-        let idle = Arc::strong_count(c) == 1 && cg.nlink <= 1 && cg.dirty_from == CLEAN && cg.ver == cg.saved_ver && cg.disk != 0;
+        let idle = Arc::strong_count(c) == 1 && cg.nlink <= 1
+            && (cg.img != 0 || (cg.dirty_from == CLEAN && cg.ver == cg.saved_ver && cg.disk != 0));
         let is_dir = match &mut cg.kind {
-            Kind::File(d) if !d.is_empty() => {
+            Kind::File(d) if backed && !d.is_empty() => {
                 if idle && force {
                     *freed += d.len();
                     *d = Vec::new();
@@ -371,7 +377,7 @@ pub fn trim() {
 /// Memory is short: drop the data of every clean file nobody has open.
 /// Returns the bytes freed.
 pub fn reclaim() -> usize {
-    if !mounted() { return 0; }
+    // installed root: clean files read from disk; live system: files still in the boot image
     let root = vfs::root();
     let mut freed = 0usize;
     evict(&root, true, &mut freed);

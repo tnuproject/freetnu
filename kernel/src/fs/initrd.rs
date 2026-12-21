@@ -20,7 +20,10 @@ fn cstr(f: &[u8]) -> &str {
 
 pub struct Stats { pub files: usize, pub dirs: usize, pub links: usize, pub bytes: u64 }
 
-pub fn load(data: &[u8]) -> Stats {
+/// `image_base`: Some(offset of `data` inside the boot module recorded in
+/// persist::BOOT_FILES[1]) to reference file data there instead of copying
+/// it; None for a temporary buffer.
+pub fn load(data: &[u8], image_base: Option<u64>) -> Stats {
     let mut st = Stats { files: 0, dirs: 0, links: 0, bytes: 0 };
     let mut off = 0usize;
     let mut long_name: Option<String> = None;
@@ -48,7 +51,16 @@ pub fn load(data: &[u8]) -> Stats {
             b'0' | 0 | b'7' => {
                 if let Some(pos) = path.rfind('/') { let _ = vfs::mkdir_p(&path[..pos.max(1)], 0o755, 0, 0); }
                 let _ = vfs::unlink(&path, false);
-                if vfs::create(&path, Kind::File(Vec::from(body)), mode, uid, gid).is_ok() {
+                // the data stays in the boot image until the file is opened
+                let lazy = image_base.is_some() && size > 0 && body.len() == size;
+                let kind = Kind::File(if lazy { Vec::new() } else { Vec::from(body) });
+                if let Ok(n) = vfs::create(&path, kind, mode, uid, gid) {
+                    if lazy {
+                        let mut g = n.inner.lock();
+                        g.loaded = false;
+                        g.disk_size = size as u64;
+                        g.img = (body.as_ptr() as u64 - data.as_ptr() as u64) + image_base.unwrap_or(0) + 1;
+                    }
                     st.files += 1; st.bytes += size as u64;
                 }
             }
