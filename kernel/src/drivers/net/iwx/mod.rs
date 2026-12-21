@@ -353,6 +353,10 @@ pub fn attach(d: &PciDevice) -> Option<([u8; 6], Box<dyn NetDriver>)> {
     // the firmware is looked up later, from process context: at attach time
     // the root filesystem is not there yet
     sc.next_try = now_ms() + 3000;
+    // interrupt causes (CSR_INT, masked by CSR_INT_MASK) arrive as MSI:
+    // frames and command responses are processed right away; the timer
+    // poll stays as the fallback
+    let _ = crate::drivers::irq::request_msi(d, "iwx", |_| crate::net::poll(), 0);
     Some((sc.mac, Box::new(sc)))
 }
 

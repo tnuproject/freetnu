@@ -145,7 +145,16 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
             let _ = writeln!(s, "btime {}\nprocesses {}\nprocs_running {}\nprocs_blocked 0", crate::time::boot_time(), crate::proc::count(), running);
         }
         ProcFile::Filesystems => { let _ = write!(s, "nodev\ttnuramfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\tsysfs\nnodev\ttmpfs\n\ttnufs\n"); }
-        ProcFile::Interrupts => { let _ = writeln!(s, "           CPU0\n  0: {:>10}   IO-APIC   2-edge      timer", crate::arch::pit::ticks()); }
+        ProcFile::Interrupts => {
+            let n = crate::arch::smp::count();
+            s.push_str("     ");
+            for i in 0..n { let _ = write!(s, "      CPU{}", i); }
+            s.push('\n');
+            let _ = write!(s, "  0:");
+            for i in 0..n { let c = crate::arch::smp::cpu(i); let _ = write!(s, " {:>9}", c.busy_ticks.load(core::sync::atomic::Ordering::Relaxed) + c.idle_ticks.load(core::sync::atomic::Ordering::Relaxed)); }
+            let _ = writeln!(s, "  LAPIC     timer");
+            crate::drivers::irq::report(&mut s);
+        }
         ProcFile::Partitions => { s.push_str(&crate::drivers::block::proc_partitions()); }
         ProcFile::RootImage => { s.push_str(&crate::fs::persist::status()); }
         ProcFile::Swaps => { let _ = writeln!(s, "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority"); }

@@ -142,12 +142,25 @@ pub fn init() -> usize {
                 }
                 if !hc.deferred.is_empty() { crate::klog!("xhci: {} port(s) deferred until after boot", hc.deferred.len()); }
                 total += hc.kbds.iter().filter(|k| !k.mouse).count();
+                let (op, idx) = (hc.op, hc.index);
                 HCS.lock().push(hc);
+                // event ring interrupts: keys and transfers are handled at once
+                if crate::drivers::irq::request_msi(&d, "xhci", irq, idx).is_some() { w32(op, r32(op) | 4); } // USBCMD.INTE
+
             }
             None => crate::klog!("xhci {:02x}:{:02x}.{}: initialization failed", d.bus, d.dev, d.func),
         }
     }
     total
+}
+
+/// MSI: the event ring has new entries.
+fn irq(i: usize) {
+    let Some(mut hcs) = HCS.try_lock() else { return };
+    let Some(hc) = hcs.get_mut(i) else { return };
+    w32(hc.op + 4, 1 << 3);                      // USBSTS.EINT
+    w32(hc.rt + 0x20, r32(hc.rt + 0x20) | 1);    // IMAN.IP (IE kept)
+    hc.poll();
 }
 
 /// Called from the timer interrupt.

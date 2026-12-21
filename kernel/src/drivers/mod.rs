@@ -2,6 +2,7 @@ pub mod serial;
 pub mod fb;
 pub mod console;
 pub mod bsod;
+pub mod irq;
 pub mod keyboard;
 pub mod rtc;
 pub mod acpi;

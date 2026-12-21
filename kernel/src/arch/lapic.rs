@@ -65,8 +65,13 @@ pub fn start_timer(hz: u64) -> bool {
 /// The BSP keeps the PIT as its tick, but the other CPUs need the local
 /// APIC (IPIs, their own timers): enable it and calibrate, timer masked.
 pub fn setup_for_smp(hz: u64) -> bool {
-    if ACTIVE.load(Ordering::Relaxed) { return true; }
+    if ACTIVE.load(Ordering::Relaxed) || PER_TICK.load(Ordering::Relaxed) != 0 { return true; }
     setup(hz).is_some()
+}
+
+/// This CPU's local APIC id.
+pub fn id() -> u32 {
+    if X2.load(Ordering::Relaxed) { unsafe { rdmsr(0x802) as u32 } } else { rd(0x20) >> 24 }
 }
 
 /// Enable this CPU's local APIC and calibrate its timer (left masked).

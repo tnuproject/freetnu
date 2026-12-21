@@ -48,7 +48,9 @@ def main():
         try:
             m = socket.create_connection(("127.0.0.1", mport)); m.settimeout(1)
             time.sleep(0.2); m.sendall((c + "\n").encode()); time.sleep(0.5)
-            try: m.recv(65536)
+            try:
+                r = m.recv(65536)
+                if os.environ.get("QS_MONOUT"): sys.stdout.write(r.decode(errors="replace")); sys.stdout.flush()
             except OSError: pass
             m.close()
         except OSError as e: print("MON error", e)

@@ -7,7 +7,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-const CTRL: u64 = 0x0; const STATUS: u64 = 0x8; const EERD: u64 = 0x14; const IMC: u64 = 0xD8;
+const CTRL: u64 = 0x0; const STATUS: u64 = 0x8; const EERD: u64 = 0x14; const IMC: u64 = 0xD8; const IMS: u64 = 0xD0;
 const RCTL: u64 = 0x100; const TCTL: u64 = 0x400; const TIPG: u64 = 0x410;
 const RDBAL: u64 = 0x2800; const RDBAH: u64 = 0x2804; const RDLEN: u64 = 0x2808; const RDH: u64 = 0x2810; const RDT: u64 = 0x2818;
 const TDBAL: u64 = 0x3800; const TDBAH: u64 = 0x3804; const TDLEN: u64 = 0x3808; const TDH: u64 = 0x3810; const TDT: u64 = 0x3818;
@@ -39,6 +39,12 @@ fn eeprom(mmio: u64, addr: u8, newstyle: bool) -> Option<u16> {
         }
         None
     }
+}
+
+/// MSI handler: reading ICR acknowledges, then the stack takes the frames.
+fn irq(mmio: usize) {
+    let _ = unsafe { r32(mmio as u64 + 0xC0) };
+    crate::net::poll();
 }
 
 pub fn attach(d: &PciDevice) -> Option<([u8; 6], Box<dyn NetDriver>)> {
@@ -97,6 +103,11 @@ pub fn attach(d: &PciDevice) -> Option<([u8; 6], Box<dyn NetDriver>)> {
     e.w(TCTL, (1 << 1) | (1 << 3) | (0x10 << 4) | (0x40 << 12) | (1 << 24));
     e.w(TIPG, 0x0060_200A);
     let _ = BUF;
+    // receive interrupts through MSI where the chip has it (82571 and later)
+    if crate::drivers::irq::request_msi(d, "e1000", irq, mmio as usize).is_some() {
+        e.w(0xC4, 1000);                       // ITR: at most ~4000 interrupts/s
+        e.w(IMS, (1 << 2) | (1 << 6) | (1 << 7)); // LSC, RXO, RXT0
+    }
     Some((mac, Box::new(e)))
 }
 

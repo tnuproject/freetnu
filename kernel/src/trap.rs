@@ -25,6 +25,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     match v {
         32 if !bsp => { crate::arch::lapic::eoi(); }
         0xF1 => { crate::arch::lapic::eoi(); } // reschedule IPI: finish() picks the work up
+        0x90..=0xCF => { crate::drivers::irq::dispatch(v as u8); crate::arch::lapic::eoi(); }
         0..=31 => {
             if tf.from_user() {
                 if v == 14 {
@@ -83,6 +84,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             crate::drivers::touchpad::poll();
             crate::drivers::sound::tick();
             proc::tick();
+            crate::drivers::irq::tick();
             crate::net::poll();
             crate::drivers::console::tick();
             if crate::arch::lapic::active() { crate::arch::lapic::eoi(); } else { pic::eoi(0); }
