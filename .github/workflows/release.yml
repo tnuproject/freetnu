@@ -62,7 +62,10 @@ jobs:
 
       - name: Host packages
         run: |
-          sudo apt-get update
+          # third-party apt sources on the runner image (Microsoft, ...) sometimes
+          # answer 403: only Ubuntu's own archive is needed here
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get update || sudo apt-get update -o APT::Update::Error-Mode=any || true
           sudo apt-get install -y --no-install-recommends xorriso musl-tools qemu-system-x86 build-essential
 
       - uses: dtolnay/rust-toolchain@stable
