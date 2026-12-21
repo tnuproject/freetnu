@@ -70,7 +70,14 @@ fn is_mapped(pml4: u64, virt: u64) -> bool {
 
 pub fn map(pml4: u64, virt: u64, phys: u64, flags: u64) -> bool {
     match walk(pml4, virt, true, flags & U != 0) {
-        Some(pte) => { *pte = (phys & ADDR) | flags | P; unsafe { cpu::invlpg(virt); } true }
+        Some(pte) => {
+            let old = *pte;
+            *pte = (phys & ADDR) | flags | P;
+            unsafe { cpu::invlpg(virt); }
+            // replacing a live mapping: other CPUs may still cache it
+            if old & P != 0 && virt < 0x0000_8000_0000_0000 { crate::arch::smp::flush_tlb_others(pml4); }
+            true
+        }
         None => false,
     }
 }
@@ -186,16 +193,20 @@ impl AddressSpace {
     pub fn unmap_pages(&self, virt: u64, len: u64) {
         let mut v = super::align_down(virt, PAGE_SIZE);
         let end = super::align_up(virt + len, PAGE_SIZE);
+        let mut frames = alloc::vec::Vec::new();
         while v < end {
             if let Some(pte) = walk(self.pml4, v, false, false) {
                 if *pte & (P | (1 << 10)) != 0 {
-                    if *pte & NOFREE == 0 && *pte & ADDR != 0 { pmm::free(*pte & ADDR); }
+                    if *pte & NOFREE == 0 && *pte & ADDR != 0 { frames.push(*pte & ADDR); }
                     *pte = 0;
                     unsafe { cpu::invlpg(v); }
                 }
             }
             v += PAGE_SIZE;
         }
+        // threads on other CPUs must forget the pages before they are reused
+        if !frames.is_empty() { crate::arch::smp::flush_tlb_others(self.pml4); }
+        for f in frames { pmm::free(f); }
     }
 
     pub fn unmap_user(&self, virt: u64, len: u64) { self.unmap_pages(virt, len); }
@@ -271,6 +282,7 @@ impl AddressSpace {
             }
             a += PAGE_SIZE;
         }
+        crate::arch::smp::flush_tlb_others(self.pml4);
         covered > 0
     }
 
@@ -310,6 +322,9 @@ impl AddressSpace {
                             let Some(f) = pmm::alloc() else { return false };
                             unsafe { core::ptr::copy_nonoverlapping(phys_to_virt(old), phys_to_virt(f), PAGE_SIZE as usize); }
                             *pte = f | (*pte & !ADDR & !COW) | W;
+                            unsafe { cpu::invlpg(page); }
+                            // other threads may still read the old frame
+                            crate::arch::smp::flush_tlb_others(self.pml4);
                             pmm::free(old); // drops our reference to the shared frame
                         } else {
                             *pte = (*pte & !COW) | W; // last user: take it over
@@ -424,6 +439,7 @@ impl AddressSpace {
         }
         // the parent's PTEs lost their write bit: flush its TLB
         if cpu::read_cr3() & ADDR == self.pml4 { unsafe { cpu::write_cr3(cpu::read_cr3()); } }
+        crate::arch::smp::flush_tlb_others(self.pml4);
         Some(new)
     }
 
@@ -447,7 +463,10 @@ impl AddressSpace {
         n
     }
 
-    pub fn activate(&self) { unsafe { cpu::write_cr3(self.pml4); } }
+    pub fn activate(&self) {
+        unsafe { cpu::write_cr3(self.pml4); }
+        crate::arch::smp::this().cr3.store(self.pml4, core::sync::atomic::Ordering::Release);
+    }
 }
 
 impl Drop for AddressSpace {

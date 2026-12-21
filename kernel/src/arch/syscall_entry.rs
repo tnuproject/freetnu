@@ -2,29 +2,26 @@
 //! of the current task, so syscalls share the scheduler/return path with IRQs.
 use core::arch::global_asm;
 use super::cpu::{rdmsr, wrmsr};
-use core::sync::atomic::{AtomicU64, Ordering};
 
 pub const SYSCALL_VECTOR: u64 = 0x80;
 
-#[no_mangle]
-static KSTACK_TOP: AtomicU64 = AtomicU64::new(0);
-#[no_mangle]
-static USER_RSP_SCRATCH: AtomicU64 = AtomicU64::new(0);
-
+// SWAPGS: in ring 0 GS points at this CPU's `smp::PerCpu`
+// (gs:[0] kernel stack top, gs:[8] user rsp scratch)
 global_asm!(
     ".section .text",
     ".global syscall_entry",
     "syscall_entry:",
-    "mov [rip + USER_RSP_SCRATCH], rsp",
-    "mov rsp, [rip + KSTACK_TOP]",
+    "swapgs",
+    "mov gs:[8], rsp",
+    "mov rsp, gs:[0]",
     "push 0x1b",
-    "push qword ptr [rip + USER_RSP_SCRATCH]",
+    "push qword ptr gs:[8]",
     "push r11",
     "push 0x23",
     "push rcx",
     "push 0",
     "push 0x80",
-    "jmp trap_common",
+    "jmp trap_common_gs",
 );
 
 extern "C" { fn syscall_entry(); }
@@ -39,4 +36,4 @@ pub fn init() {
     }
 }
 
-pub fn set_kernel_stack(top: u64) { KSTACK_TOP.store(top, Ordering::Relaxed); }
+pub fn set_kernel_stack(top: u64) { super::smp::this().kstack_top = top; }

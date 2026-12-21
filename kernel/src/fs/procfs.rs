@@ -100,15 +100,10 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
         }
         ProcFile::Cpuinfo => {
             let mut b = [0u8; 48]; let mut v = [0u8; 12];
-            let _ = writeln!(s, "processor\t: 0");
-            let _ = writeln!(s, "vendor_id\t: {}", crate::arch::cpu::vendor(&mut v));
-            let _ = writeln!(s, "model name\t: {}", crate::arch::cpu::brand_string(&mut b));
-            let _ = writeln!(s, "cpu MHz\t\t: {}", crate::arch::pit::tsc_mhz());
-            let _ = writeln!(s, "cpus online\t: {} (SMP bring-up pending)", 1);
             let (c1, c7) = (crate::arch::cpu::cpuid(1, 0), crate::arch::cpu::cpuid(7, 0));
             let x = crate::proc::xcr0();
-            let mut f = String::from("fpu tsc cx8 cmov mmx fxsr sse sse2");
-            for (bit, name) in [(0, "pni"), (1, "pclmulqdq"), (9, "ssse3"), (12, "fma"), (13, "cx16"), (19, "sse4_1"), (20, "sse4_2"), (22, "movbe"), (23, "popcnt"), (25, "aes"), (29, "f16c"), (30, "rdrand")] {
+            let mut f = String::from("fpu tsc cx8 apic cmov mmx fxsr sse sse2 ht syscall nx lm");
+            for (bit, name) in [(0, "pni"), (1, "pclmulqdq"), (9, "ssse3"), (12, "fma"), (13, "cx16"), (19, "sse4_1"), (20, "sse4_2"), (21, "x2apic"), (22, "movbe"), (23, "popcnt"), (25, "aes"), (29, "f16c"), (30, "rdrand")] {
                 if c1.ecx & (1 << bit) != 0 && (bit != 12 && bit != 29 || x & 4 != 0) { f.push(' '); f.push_str(name); }
             }
             if crate::proc::xsave_on() { f.push_str(" xsave"); }
@@ -117,7 +112,14 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
             if x & 0xE0 == 0xE0 {
                 for (bit, name) in [(16, "avx512f"), (17, "avx512dq"), (28, "avx512cd"), (30, "avx512bw"), (31, "avx512vl")] { if c7.ebx & (1 << bit) != 0 { f.push(' '); f.push_str(name); } }
             }
-            let _ = writeln!(s, "flags\t\t: {}", f);
+            let vendor = String::from(crate::arch::cpu::vendor(&mut v));
+            let model = String::from(crate::arch::cpu::brand_string(&mut b));
+            let n = crate::arch::smp::count();
+            for i in 0..n {
+                let apic = crate::arch::smp::cpu(i).lapic_id;
+                let _ = writeln!(s, "processor\t: {}\nvendor_id\t: {}\ncpu family\t: {}\nmodel\t\t: {}\nmodel name\t: {}\nstepping\t: {}", i, vendor, (c1.eax >> 8) & 0xF, ((c1.eax >> 4) & 0xF) | ((c1.eax >> 12) & 0xF0), model, c1.eax & 0xF);
+                let _ = writeln!(s, "cpu MHz\t\t: {}.000\nphysical id\t: 0\nsiblings\t: {}\ncore id\t\t: {}\ncpu cores\t: {}\napicid\t\t: {}\nfpu\t\t: yes\nflags\t\t: {}\n", crate::arch::pit::tsc_mhz(), n, i, n, apic, f);
+            }
         }
         ProcFile::Version => { let _ = writeln!(s, "{}", crate::VERSION_STRING); }
         ProcFile::Cmdline => { let _ = writeln!(s, "{}", crate::cmdline()); }
@@ -132,10 +134,15 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
             for m in vfs::MOUNTS.lock().iter() { let _ = writeln!(s, "{} {} {} {} 0 0", m.source, m.target, m.fstype, crate::fs::volume::mount_opts(&m.target)); }
         }
         ProcFile::Stat => {
-            let up = crate::arch::pit::uptime_ms() / 10;
-            let _ = writeln!(s, "cpu  {} 0 0 {} 0 0 0 0 0 0", up / 20, up);
-            let _ = writeln!(s, "cpu0 {} 0 0 {} 0 0 0 0 0 0", up / 20, up);
-            let _ = writeln!(s, "btime {}\nprocesses {}\nprocs_running 1\nprocs_blocked 0", crate::time::boot_time(), crate::proc::count());
+            // USER_HZ = 100: timer ticks are 1 ms
+            use core::sync::atomic::Ordering::Relaxed;
+            let n = crate::arch::smp::count();
+            let per: alloc::vec::Vec<(u64, u64)> = (0..n).map(|i| { let c = crate::arch::smp::cpu(i); (c.busy_ticks.load(Relaxed) / 10, c.idle_ticks.load(Relaxed) / 10) }).collect();
+            let (tb, ti) = per.iter().fold((0, 0), |a, x| (a.0 + x.0, a.1 + x.1));
+            let _ = writeln!(s, "cpu  {} 0 0 {} 0 0 0 0 0 0", tb, ti);
+            for (i, (b, id)) in per.iter().enumerate() { let _ = writeln!(s, "cpu{} {} 0 0 {} 0 0 0 0 0 0", i, b, id); }
+            let running = (0..n).filter(|&i| crate::arch::smp::cpu(i).current.load(Relaxed) != 0).count().max(1);
+            let _ = writeln!(s, "btime {}\nprocesses {}\nprocs_running {}\nprocs_blocked 0", crate::time::boot_time(), crate::proc::count(), running);
         }
         ProcFile::Filesystems => { let _ = write!(s, "nodev\ttnuramfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\tsysfs\nnodev\ttmpfs\n\ttnufs\n"); }
         ProcFile::Interrupts => { let _ = writeln!(s, "           CPU0\n  0: {:>10}   IO-APIC   2-edge      timer", crate::arch::pit::ticks()); }

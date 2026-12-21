@@ -107,6 +107,9 @@ pub struct Process {
     pub exit_signal: u32,
     pub alarm_ms: u64,
     pub vfork_parent: u32,
+    /// CPU (id + 1) whose stack this task is on; 0 = none. A task is never
+    /// reaped or picked by another CPU while it is set.
+    pub on_cpu: u32,
 }
 
 impl Process {
@@ -116,14 +119,15 @@ impl Process {
 }
 
 pub static PROCS: Mutex<BTreeMap<u32, Process>> = Mutex::new(BTreeMap::new());
-static CURRENT: AtomicU32 = AtomicU32::new(0);
 static NEXT_PID: AtomicU32 = AtomicU32::new(1);
-static SLICE_START: AtomicU32 = AtomicU32::new(0);
 static FPU_INIT: Mutex<Option<Box<Fpu>>> = Mutex::new(None);
 /// Root directory (chroot) of the running task, used by path resolution.
 pub static CUR_ROOT: Mutex<String> = Mutex::new(String::new());
 
-pub fn current_pid() -> u32 { CURRENT.load(Ordering::Relaxed) }
+pub fn current_pid() -> u32 { crate::arch::smp::this().current.load(Ordering::Relaxed) }
+
+/// Dead and off every CPU: its stack and address space can go.
+fn gone(p: &Process) -> bool { matches!(p.state, State::Zombie(_)) && p.on_cpu == 0 }
 /// A live (not exited) process with this pid.
 pub fn exists(pid: u32) -> bool { PROCS.lock().get(&pid).map_or(false, |p| !matches!(p.state, State::Zombie(_))) }
 pub fn count() -> usize { PROCS.lock().values().filter(|p| p.pid != 0 && p.is_leader()).count() }
@@ -231,7 +235,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         state: State::Ready, kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), root: String::from("/"),
         umask: 0o022, brk_start: 0, brk: 0, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: false, interrupted: false,
-        autoreap: false, exit_signal: 17, alarm_ms: 0, vfork_parent: 0,
+        autoreap: false, exit_signal: 17, alarm_ms: 0, vfork_parent: 0, on_cpu: 0,
     }
 }
 
@@ -249,7 +253,7 @@ pub fn init() {
     idle.state = State::Running;
     idle.pgid = 0; idle.sid = 0;
     PROCS.lock().insert(0, idle);
-    CURRENT.store(0, Ordering::Relaxed);
+    crate::arch::smp::this().current.store(0, Ordering::Relaxed);
     *CUR_ROOT.lock() = String::from("/");
 }
 
@@ -322,6 +326,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         futex_woken: false, interrupted: false, autoreap: thread,
         exit_signal: if thread { 0 } else { (flags & 0xff) as u32 }, alarm_ms: 0,
         vfork_parent: if flags & CLONE_VFORK != 0 { parent.pid } else { 0 },
+        on_cpu: 0,
     };
     let child_space = child.space.clone();
     let parent_space = parent.space.clone();
@@ -419,9 +424,9 @@ pub fn try_wait(target: i64, reap: bool) -> Result<Option<(u32, i32)>, i64> {
         if target == 0 && p.pgid != my_pgid { continue; }
         if target < -1 && p.pgid as i64 != -target { continue; }
         has_child = true;
-        if let State::Zombie(st) = p.state {
+        if let (State::Zombie(st), true) = (&p.state, gone(p)) { let st = *st;
             // a group leader is reapable once every thread is gone
-            if procs.values().any(|t| t.tgid == p.pid && t.pid != p.pid && !matches!(t.state, State::Zombie(_))) { continue; }
+            if procs.values().any(|t| t.tgid == p.pid && t.pid != p.pid && !gone(t)) { continue; }
             found = Some((p.pid, st)); break;
         }
     }
@@ -483,7 +488,7 @@ fn condition_met(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
             Block::Child(target) => procs.values().any(|c| {
                 c.ppid == p.tgid && c.tgid != p.tgid && c.is_leader()
                     && (*target <= 0 || c.pid as i64 == *target)
-                    && matches!(c.state, State::Zombie(_))
+                    && gone(c)
             }) || !procs.values().any(|c| c.ppid == p.tgid && c.tgid != p.tgid),
         },
     }
@@ -500,14 +505,20 @@ pub fn block_current(tf: &mut TrapFrame, b: Block) {
     with_current(|p| p.state = State::Blocked(b));
 }
 
+/// Can `p` be picked by a CPU now?
+fn pickable(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
+    p.pid != 0 && p.on_cpu == 0 && !matches!(p.state, State::Running) && runnable(p, procs)
+}
+
 pub fn needs_resched() -> bool {
+    let c = crate::arch::smp::this();
     let procs = PROCS.lock();
-    let cur = current_pid();
+    let cur = c.current.load(Ordering::Relaxed);
+    if cur == 0 { return procs.values().any(|q| pickable(q, &procs)); }
     let Some(p) = procs.get(&cur) else { return true };
     if !matches!(p.state, State::Running) { return true; }
-    if cur == 0 { return procs.values().any(|q| q.pid != 0 && runnable(q, &procs)); }
     let now = pit::uptime_ms() as u32;
-    now.wrapping_sub(SLICE_START.load(Ordering::Relaxed)) as u64 >= TIMESLICE
+    now.wrapping_sub(c.slice_start.load(Ordering::Relaxed)) as u64 >= TIMESLICE
 }
 
 /// Timer bookkeeping: alarm(2) expiry.
@@ -523,49 +534,87 @@ pub fn tick() {
 }
 
 pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
+    let c = crate::arch::smp::this();
     let mut procs = PROCS.lock();
-    let cur = current_pid();
+    let cur = c.current.load(Ordering::Relaxed);
     let now = pit::uptime_ms();
-    if let Some(p) = procs.get_mut(&cur) {
+    if cur == 0 {
+        c.idle_frame = frame as u64;
+    } else if let Some(p) = procs.get_mut(&cur) {
         p.frame = frame as u64;
-        let ran = now.wrapping_sub(SLICE_START.load(Ordering::Relaxed) as u64) & 0xffff_ffff;
+        let ran = now.wrapping_sub(c.slice_start.load(Ordering::Relaxed) as u64) & 0xffff_ffff;
         p.cpu_ms += ran.min(1000);
         if matches!(p.state, State::Running) { p.state = State::Ready; }
-        if cur != 0 { fxsave(&mut p.fpu); }
+        fxsave(&mut p.fpu);
+        // still on its stack until the switch, but the kernel lock is only
+        // released after it: no other CPU can pick or reap it before
+        p.on_cpu = 0;
     }
     // reap finished threads (never the one whose stack we are on)
-    let dead: Vec<u32> = procs.values().filter(|p| p.autoreap && matches!(p.state, State::Zombie(_)) && p.pid != cur).map(|p| p.pid).collect();
+    let dead: Vec<u32> = procs.values().filter(|p| p.autoreap && gone(p) && p.pid != cur).map(|p| p.pid).collect();
     for d in dead { procs.remove(&d); }
 
     // round robin: first runnable pid after `cur`, wrapping, idle last
     let mut next = None;
+    let mut more = false;
     {
         let wrap = if cur >= 1 { procs.range(1..=cur) } else { procs.range(1..1) };
         for (&pid, p) in procs.range(cur + 1..).chain(wrap) {
-            if pid != 0 && runnable(p, &procs) { next = Some(pid); break; }
+            if !pickable(p, &procs) { continue; }
+            if next.is_none() { next = Some(pid); } else { more = true; break; }
         }
     }
-    let next = next.unwrap_or(0);
+    c.slice_start.store(now as u32, Ordering::Relaxed);
+    let Some(next) = next else {
+        // nothing to run: this CPU's idle context, in the kernel address space
+        c.current.store(0, Ordering::Release);
+        let k = paging::kernel_pml4();
+        if crate::arch::cpu::read_cr3() & !0xfff != k { unsafe { crate::arch::cpu::write_cr3(k); } }
+        c.cr3.store(k, Ordering::Release);
+        return c.idle_frame as *mut TrapFrame;
+    };
     let met = procs.get(&next).map(|p| condition_met(p, &procs)).unwrap_or(true);
     let p = procs.get_mut(&next).unwrap();
     if !met { p.interrupted = true; } // woken by a signal, not by its condition
     p.state = State::Running;
-    CURRENT.store(next, Ordering::Relaxed);
-    SLICE_START.store(now as u32, Ordering::Relaxed);
+    p.on_cpu = c.id as u32 + 1;
+    c.current.store(next, Ordering::Release);
     let top = p.kstack_top();
     gdt::set_kernel_stack(top);
     syscall_entry::set_kernel_stack(top);
     let cr3 = match &p.space { Some(s) => s.pml4, None => paging::kernel_pml4() };
     if crate::arch::cpu::read_cr3() & !0xfff != cr3 { unsafe { crate::arch::cpu::write_cr3(cr3); } }
-    if next != 0 {
-        fxrstor(&p.fpu);
-        unsafe { crate::arch::cpu::wrmsr(0xC000_0100, p.fs_base); }
-    }
+    c.cr3.store(cr3, Ordering::Release);
+    fxrstor(&p.fpu);
+    unsafe { crate::arch::cpu::wrmsr(0xC000_0100, p.fs_base); }
     {
         let mut r = CUR_ROOT.lock();
         if *r != p.root { *r = p.root.clone(); }
     }
-    p.frame as *mut TrapFrame
+    let f = p.frame as *mut TrapFrame;
+    drop(procs);
+    // more work than this CPU can take: wake an idle one
+    if more { crate::arch::smp::kick_idle(); }
+    f
+}
+
+/// On kernel entry: path resolution follows the root of the task running
+/// on this CPU (another CPU may have changed CUR_ROOT meanwhile).
+pub fn sync_root() {
+    let cur = current_pid();
+    if cur == 0 || !crate::arch::smp::started() { return; }
+    let Some(procs) = PROCS.try_lock() else { return };
+    let Some(p) = procs.get(&cur) else { return };
+    let mut r = CUR_ROOT.lock();
+    if *r != p.root { *r = p.root.clone(); }
+}
+
+/// The task on this CPU has exited (killed from another CPU while running):
+/// it must not run any more kernel code.
+pub fn current_dead() -> bool {
+    let cur = current_pid();
+    if cur == 0 { return false; }
+    PROCS.lock().get(&cur).map(|p| matches!(p.state, State::Zombie(_))).unwrap_or(true)
 }
 
 /// Demand paging entry point for the current task.

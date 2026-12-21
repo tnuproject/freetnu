@@ -253,6 +253,21 @@ pub struct EfiSystemTableResponse {
 #[link_section = ".limine_requests"]
 pub static EFI_SYSTEM_TABLE: Request<EfiSystemTableResponse> = Request::new(0x5ceba5163eaaf6d6, 0x0a6981610cf65fcc);
 
+#[repr(C)]
+pub struct MpRequest {
+    inner: Request<crate::arch::smp::MpResponse>,
+    flags: u64,
+}
+unsafe impl Sync for MpRequest {}
+impl MpRequest {
+    pub fn response(&self) -> Option<&'static crate::arch::smp::MpResponse> { self.inner.response() }
+}
+
+/// Multiprocessor request: Limine parks the APs until we hand them an entry point.
+#[used]
+#[link_section = ".limine_requests"]
+pub static MP: MpRequest = MpRequest { inner: Request::new(0x95a67b819a1b857e, 0xa0b61b723b6a73e0), flags: 0 };
+
 #[used]
 #[link_section = ".limine_requests_end"]
 static END_MARKER: Marker<2> = Marker([0xadc0e0531bb10d03, 0x9572709f31764c62]);

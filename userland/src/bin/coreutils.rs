@@ -18,7 +18,7 @@ const UTILS: &[(&str, Util)] = &[
     ("groups", groups), ("head", head), ("hexdump", xxd), ("hostname", hostname), ("id", id), ("kill", kill),
     ("killall", killall), ("less", more), ("ln", ln), ("loadkeys", loadkeys), ("kbdmap", kbdmap), ("tzsetup", tzsetup), ("logname", whoami), ("ls", ls),
     ("lsblk", lsblk), ("lspci", lspci), ("mkdir", mkdir), ("mktemp", mktemp), ("more", more), ("mount", mount),
-    ("mv", mv), ("nl", nl), ("nproc", |_| { println!("1"); 0 }), ("printenv", printenv), ("printf", printf),
+    ("mv", mv), ("nl", nl), ("nproc", |_| { println!("{}", tnu::util::ncpus()); 0 }), ("printenv", printenv), ("printf", printf),
     ("ps", ps), ("pwd", |_| { println!("{}", sys::getcwd()); 0 }), ("readlink", readlink), ("realpath", realpath),
     ("reset", |_| { print!("\x1bc"); term::cooked(); 0 }), ("rev", rev), ("rm", rm), ("rmdir", rmdir), ("seq", seq),
     ("sha256sum", sha256sum), ("sleep", sleep), ("sort", sort), ("stat", stat), ("stty", stty), ("sync", |_| { tnu::sys::sync(); 0 }), ("ktrace", ktrace),
@@ -1331,7 +1331,7 @@ fn fetch(_: &[String]) -> i32 {
         format!("\x1b[1;96mOS\x1b[0m: {} {}", pretty, u.machine), format!("\x1b[1;96mKernel\x1b[0m: {} {}", u.sysname, u.release),
         format!("\x1b[1;96mUptime\x1b[0m: {}", time::format_duration(si.uptime_ms)), format!("\x1b[1;96mPackages\x1b[0m: {} (tpkg), {} apps", pkgs, apps),
         format!("\x1b[1;96mShell\x1b[0m: tsh 0.1.0"), format!("\x1b[1;96mTerminal\x1b[0m: fbcon {}x{}", c, r),
-        format!("\x1b[1;96mCPU\x1b[0m: {}", cpu), format!("\x1b[1;96mMemory\x1b[0m: {} MiB / {} MiB", (si.total_kb - si.free_kb) / 1024, si.total_kb / 1024),
+        format!("\x1b[1;96mCPU\x1b[0m: {} ({} cores)", cpu, tnu::util::ncpus()), format!("\x1b[1;96mMemory\x1b[0m: {} MiB / {} MiB", (si.total_kb - si.free_kb) / 1024, si.total_kb / 1024),
     ];
     println!();
     for i in 0..logo.len().max(info.len()) { println!("{} {}", logo.get(i).cloned().unwrap_or_else(|| blank.clone()), info.get(i).cloned().unwrap_or_default()); }

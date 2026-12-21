@@ -14,7 +14,17 @@ const EXC_NAMES: [&str; 32] = [
 pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     let tf = unsafe { &mut *frame };
     let v = tf.vector;
+    // TLB shootdown and halt IPIs are served without the kernel lock
+    if v >= 0xF0 && v <= 0xF2 && crate::arch::smp::ipi(v) { return frame; }
+    crate::arch::smp::bkl_enter();
+    proc::sync_root();
+    // a task killed from another CPU while it ran: no more kernel work for it
+    if (v < 32 || v == 0x80) && tf.from_user() && proc::current_dead() { return finish(frame); }
+    let bsp = crate::arch::smp::id() == 0;
+    if v == 32 { crate::arch::smp::account_tick(); }
     match v {
+        32 if !bsp => { crate::arch::lapic::eoi(); }
+        0xF1 => { crate::arch::lapic::eoi(); } // reschedule IPI: finish() picks the work up
         0..=31 => {
             if tf.from_user() {
                 if v == 14 {
@@ -102,6 +112,7 @@ fn finish(frame: *mut TrapFrame) -> *mut TrapFrame {
 }
 
 fn kernel_fault(tf: &TrapFrame) -> ! {
+    crate::arch::smp::halt_others();
     unsafe { crate::drivers::console::force_unlock(); }
     kprintln!("\n\x1b[41;97m KERNEL PANIC \x1b[0m CPU exception: {} (vector {})", EXC_NAMES[tf.vector as usize], tf.vector);
     kprintln!("  RIP={:#018x} CS={:#x} RFLAGS={:#x} ERR={:#x}", tf.rip, tf.cs, tf.rflags, tf.error);

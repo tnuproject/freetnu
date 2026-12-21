@@ -1,0 +1,323 @@
+//! Symmetric multiprocessing.
+//!
+//! The application processors are started through the Limine MP request.
+//! Every CPU has a `PerCpu` block reached through GS (SWAPGS on the way in
+//! and out of ring 3), its own GDT/TSS, double-fault stack, idle context and
+//! local APIC timer.
+//!
+//! Kernel code runs under one big kernel lock (BKL), taken on every trap,
+//! interrupt and system call and released once the CPU has switched to the
+//! stack it returns on: user programs run truly in parallel on all CPUs,
+//! the kernel itself one CPU at a time (the classic "Giant" design).
+//!
+//! IPIs: TLB shootdown (0xF0, handled without the lock), reschedule (0xF1),
+//! halt (0xF2, panic).
+use super::cpu;
+use core::arch::{asm, global_asm};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+
+pub const MAX_CPUS: usize = 64;
+pub const IPI_TLB: u8 = 0xF0;
+pub const IPI_RESCHED: u8 = 0xF1;
+pub const IPI_HALT: u8 = 0xF2;
+
+/// Per-CPU block. The first fields are read by the SYSCALL entry stub
+/// (gs:[0] kernel stack, gs:[8] user rsp scratch) and by `this()` (gs:[24]).
+#[repr(C, align(64))]
+pub struct PerCpu {
+    pub kstack_top: u64,      // 0
+    pub user_rsp: u64,        // 8
+    pub id: u64,              // 16
+    pub self_ptr: u64,        // 24
+    pub current: AtomicU32,   // pid running here (0 = idle)
+    pub slice_start: AtomicU32,
+    pub cr3: AtomicU64,       // address space loaded here
+    pub flush: AtomicU32,     // TLB shootdown requested
+    pub online: AtomicBool,
+    pub lapic_id: u32,
+    pub bkl_depth: u32,
+    pub idle_frame: u64,
+    pub idle_stack_top: u64,
+    /// timer ticks spent running tasks / idle (for /proc/stat)
+    pub busy_ticks: AtomicU64,
+    pub idle_ticks: AtomicU64,
+}
+
+const fn blank() -> PerCpu {
+    PerCpu {
+        kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), slice_start: AtomicU32::new(0),
+        cr3: AtomicU64::new(0), flush: AtomicU32::new(0), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
+        idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0),
+    }
+}
+
+static mut CPUS: [PerCpu; MAX_CPUS] = [const { blank() }; MAX_CPUS];
+static READY: AtomicBool = AtomicBool::new(false);
+static COUNT: AtomicUsize = AtomicUsize::new(1);
+static STARTED: AtomicBool = AtomicBool::new(false);
+static BKL: AtomicU32 = AtomicU32::new(0);
+
+// control registers of the BSP, copied onto every AP
+static CR0: AtomicU64 = AtomicU64::new(0);
+static CR4: AtomicU64 = AtomicU64::new(0);
+static EFER: AtomicU64 = AtomicU64::new(0);
+static PAT: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+pub fn cpu(i: usize) -> &'static mut PerCpu { unsafe { &mut (*(&raw mut CPUS))[i] } }
+
+/// This CPU's block.
+#[inline]
+pub fn this() -> &'static mut PerCpu {
+    if !READY.load(Ordering::Relaxed) { return cpu(0); }
+    let p: u64;
+    unsafe { asm!("mov {}, gs:[24]", out(reg) p, options(nostack, readonly, preserves_flags)); }
+    unsafe { &mut *(p as *mut PerCpu) }
+}
+
+#[inline] pub fn id() -> usize { this().id as usize }
+/// CPUs running (1 until the APs are up).
+pub fn count() -> usize { COUNT.load(Ordering::Relaxed) }
+pub fn started() -> bool { STARTED.load(Ordering::Relaxed) }
+
+fn set_gs(c: &mut PerCpu) {
+    c.self_ptr = c as *mut PerCpu as u64;
+    unsafe {
+        cpu::wrmsr(0xC000_0101, c.self_ptr); // GS_BASE: kernel while in ring 0
+        cpu::wrmsr(0xC000_0102, 0);          // KERNEL_GS_BASE: the user's (SWAPGS)
+    }
+}
+
+/// Early on the BSP, right after the GDT: GS points at CPU 0's block.
+pub fn init_bsp() {
+    let c = cpu(0);
+    c.id = 0;
+    c.online.store(true, Ordering::Relaxed);
+    set_gs(c);
+    READY.store(true, Ordering::SeqCst);
+}
+
+// ---------------------------------------------------------------- the lock
+
+/// Take the kernel lock (nested entries only count). While waiting, TLB
+/// shootdowns addressed to this CPU are served, or the holder would wait
+/// for us forever.
+pub fn bkl_enter() {
+    let c = this();
+    if c.bkl_depth > 0 { c.bkl_depth += 1; return; }
+    let me = c.id as u32 + 1;
+    while BKL.compare_exchange_weak(0, me, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        if c.flush.load(Ordering::Acquire) != 0 { flush_local(); }
+        core::hint::spin_loop();
+    }
+    c.bkl_depth = 1;
+}
+
+/// Leave the kernel lock (called after the switch to the returning stack).
+pub fn bkl_exit() {
+    let c = this();
+    if c.bkl_depth == 0 { return; }
+    c.bkl_depth -= 1;
+    if c.bkl_depth == 0 { BKL.store(0, Ordering::Release); }
+}
+
+#[no_mangle]
+extern "C" fn trap_switched() { bkl_exit(); }
+
+/// Break the lock for the panic screen.
+pub unsafe fn bkl_force_release() { BKL.store(0, Ordering::Release); this().bkl_depth = 0; }
+
+// ---------------------------------------------------------------- IPIs
+
+fn flush_local() {
+    unsafe { cpu::write_cr3(cpu::read_cr3()); }
+    this().flush.store(0, Ordering::Release);
+}
+
+/// IPI handler for vectors 0xF0..0xF2 that must not take the lock.
+/// Returns true if the vector was handled here.
+pub fn ipi(vector: u64) -> bool {
+    match vector as u8 {
+        IPI_TLB => { flush_local(); super::lapic::eoi(); true }
+        IPI_HALT => { super::lapic::eoi(); cpu::halt_forever(); }
+        _ => false,
+    }
+}
+
+/// After changing the page tables of `pml4`: make every other CPU that runs
+/// it drop its TLB entries, and wait until they have.
+pub fn flush_tlb_others(pml4: u64) {
+    if !started() { return; }
+    let me = id();
+    let mut sent = [false; MAX_CPUS];
+    let mut any = false;
+    for i in 0..count() {
+        let c = cpu(i);
+        if i == me || !c.online.load(Ordering::Acquire) { continue; }
+        if c.cr3.load(Ordering::Acquire) & !0xfff != pml4 & !0xfff { continue; }
+        c.flush.store(1, Ordering::Release);
+        super::lapic::send_ipi(c.lapic_id, IPI_TLB);
+        sent[i] = true;
+        any = true;
+    }
+    if !any { return; }
+    let start = super::pit::uptime_us();
+    for i in 0..count() {
+        if !sent[i] { continue; }
+        while cpu(i).flush.load(Ordering::Acquire) != 0 {
+            if super::pit::uptime_us() - start > 100_000 {
+                crate::klog!("smp: CPU{} did not answer a TLB shootdown", i);
+                cpu(i).flush.store(0, Ordering::Relaxed);
+                break;
+            }
+            core::hint::spin_loop();
+        }
+    }
+}
+
+/// Wake an idle CPU (other than this one) to pick up runnable work.
+pub fn kick_idle() {
+    if !started() { return; }
+    let me = id();
+    for i in 0..count() {
+        let c = cpu(i);
+        if i != me && c.online.load(Ordering::Acquire) && c.current.load(Ordering::Acquire) == 0 {
+            super::lapic::send_ipi(c.lapic_id, IPI_RESCHED);
+            return;
+        }
+    }
+}
+
+/// Stop every other CPU (kernel panic).
+pub fn halt_others() {
+    if !started() { return; }
+    let me = id();
+    for i in 0..count() {
+        let c = cpu(i);
+        if i != me && c.online.load(Ordering::Acquire) { super::lapic::send_ipi(c.lapic_id, IPI_HALT); }
+    }
+}
+
+// ---------------------------------------------------------------- bring-up
+
+#[repr(C)]
+struct MpInfo { processor_id: u32, lapic_id: u32, _reserved: u64, goto_address: AtomicU64, extra_argument: u64 }
+
+#[repr(C)]
+pub struct MpResponse { revision: u64, flags: u32, bsp_lapic_id: u32, cpu_count: u64, cpus: *const *mut MpInfo }
+
+global_asm!(
+    ".section .text",
+    ".global ap_trampoline",
+    "ap_trampoline:",
+    "cli",
+    "mov rsp, [rdi + 24]", // extra_argument: our stack for this CPU
+    "xor rbp, rbp",
+    "call ap_main",
+    "2: hlt",
+    "jmp 2b",
+);
+extern "C" { fn ap_trampoline(); }
+
+const AP_STACK: usize = 64 * 1024;
+
+/// Start the application processors (after init is running).
+pub fn start_aps() {
+    if crate::cmdline_arg("nosmp").is_some() { crate::klog!("smp: disabled (nosmp)"); return; }
+    if !super::lapic::setup_for_smp(super::pit::HZ) { crate::klog!("smp: no usable local APIC, staying on one CPU"); return; }
+    let Some(r) = crate::limine::MP.response() else { crate::klog!("smp: the bootloader started no other CPUs"); return };
+    let max = crate::cmdline_arg("maxcpus").and_then(|v| v.parse::<usize>().ok()).unwrap_or(MAX_CPUS).clamp(1, MAX_CPUS);
+    CR0.store(cpu::read_cr0(), Ordering::SeqCst);
+    CR4.store(cpu::read_cr4(), Ordering::SeqCst);
+    EFER.store(unsafe { cpu::rdmsr(0xC000_0080) }, Ordering::SeqCst);
+    PAT.store(unsafe { cpu::rdmsr(0x277) }, Ordering::SeqCst);
+    cpu(0).lapic_id = r.bsp_lapic_id;
+    cpu(0).cr3.store(cpu::read_cr3(), Ordering::SeqCst);
+    let n = r.cpu_count as usize;
+    let mut next = 1;
+    for i in 0..n {
+        let info = unsafe { &**r.cpus.add(i) };
+        if info.lapic_id == r.bsp_lapic_id { continue; }
+        if next >= max { break; }
+        let c = cpu(next);
+        c.id = next as u64;
+        c.lapic_id = info.lapic_id;
+        let stack = alloc::vec![0u8; AP_STACK].leak();
+        let top = (stack.as_ptr() as u64 + AP_STACK as u64) & !0xF;
+        c.idle_stack_top = top;
+        let info = unsafe { &mut **r.cpus.add(i) };
+        info.extra_argument = top;
+        COUNT.store(next + 1, Ordering::SeqCst);
+        info.goto_address.store(ap_trampoline as usize as u64, Ordering::SeqCst);
+        // wait for it to come up before starting the next one
+        let t0 = super::pit::uptime_us();
+        while !c.online.load(Ordering::Acquire) && super::pit::uptime_us() - t0 < 1_000_000 { core::hint::spin_loop(); }
+        if !c.online.load(Ordering::Acquire) {
+            crate::klog!("smp: CPU{} (APIC {}) did not start", next, info.lapic_id);
+            COUNT.store(next, Ordering::SeqCst);
+            break;
+        }
+        next += 1;
+    }
+    if next > 1 { STARTED.store(true, Ordering::SeqCst); }
+    publish_sysfs();
+    crate::klog!("smp: {} CPUs online ({} reported by firmware), big kernel lock", count(), n);
+}
+
+#[no_mangle]
+extern "C" fn ap_main(info: *const MpInfo) -> ! {
+    let lapic = unsafe { (*info).lapic_id };
+    let idx = (1..count()).find(|&i| cpu(i).lapic_id == lapic).unwrap_or(0);
+    let c = cpu(idx);
+    unsafe {
+        cpu::write_cr3(crate::mm::paging::kernel_pml4());
+        cpu::wrmsr(0xC000_0080, EFER.load(Ordering::SeqCst));
+        cpu::write_cr0(CR0.load(Ordering::SeqCst));
+        cpu::write_cr4(CR4.load(Ordering::SeqCst));
+        cpu::wrmsr(0x277, PAT.load(Ordering::SeqCst));
+        if crate::proc::xsave_on() {
+            let x = crate::proc::xcr0();
+            asm!("xsetbv", in("ecx") 0u32, in("eax") x as u32, in("edx") (x >> 32) as u32, options(nostack));
+        }
+        asm!("fninit", options(nostack));
+        let mxcsr: u32 = 0x1F80;
+        asm!("ldmxcsr [{}]", in(reg) &mxcsr, options(nostack));
+    }
+    super::gdt::init_cpu(idx);
+    super::idt::load();
+    set_gs(c);
+    super::syscall_entry::init();
+    super::lapic::ap_init();
+    c.cr3.store(cpu::read_cr3(), Ordering::SeqCst);
+    c.current.store(0, Ordering::SeqCst);
+    c.online.store(true, Ordering::Release);
+    loop { cpu::sti(); cpu::hlt(); }
+}
+
+/// Account one timer tick on this CPU.
+pub fn account_tick() {
+    let c = this();
+    if c.current.load(Ordering::Relaxed) == 0 { c.idle_ticks.fetch_add(1, Ordering::Relaxed); } else { c.busy_ticks.fetch_add(1, Ordering::Relaxed); }
+}
+
+/// /sys/devices/system/cpu/{online,possible,present,cpuN} (glibc's get_nprocs
+/// and many runtimes, Java's among them, read these).
+fn publish_sysfs() {
+    use crate::fs::vfs::{self, Kind};
+    let n = count();
+    let range = if n > 1 { alloc::format!("0-{}\n", n - 1) } else { alloc::string::String::from("0\n") };
+    let base = "/sys/devices/system/cpu";
+    let _ = vfs::mkdir_p(base, 0o755, 0, 0);
+    for f in ["online", "possible", "present"] {
+        let p = alloc::format!("{}/{}", base, f);
+        let _ = vfs::unlink(&p, false);
+        let _ = vfs::create(&p, Kind::File(range.clone().into_bytes()), 0o444, 0, 0);
+    }
+    for i in 0..n {
+        let d = alloc::format!("{}/cpu{}", base, i);
+        let _ = vfs::mkdir_p(&d, 0o755, 0, 0);
+        let p = alloc::format!("{}/online", d);
+        let _ = vfs::unlink(&p, false);
+        let _ = vfs::create(&p, Kind::File(alloc::vec::Vec::from(&b"1\n"[..])), 0o444, 0, 0);
+    }
+}

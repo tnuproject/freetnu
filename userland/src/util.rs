@@ -49,3 +49,16 @@ pub fn glob_match(pat: &str, s: &str) -> bool {
     }
     m(&p, &t)
 }
+
+/// Number of online CPUs (/sys/devices/system/cpu/online, "0-3" -> 4).
+pub fn ncpus() -> usize {
+    let t = crate::fs::read_to_string("/sys/devices/system/cpu/online").unwrap_or_default();
+    let mut n = 0;
+    for part in t.trim().split(',') {
+        match part.split_once('-') {
+            Some((a, b)) => { if let (Ok(a), Ok(b)) = (a.parse::<usize>(), b.parse::<usize>()) { n += b.saturating_sub(a) + 1; } }
+            None => { if part.parse::<usize>().is_ok() { n += 1; } }
+        }
+    }
+    n.max(1)
+}

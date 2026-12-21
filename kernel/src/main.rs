@@ -155,6 +155,7 @@ extern "C" fn kmain() -> ! {
     klog!("tsc: Detected {} MHz processor (source: {})", pit::tsc_mhz(), pit::tsc_source());
 
     gdt::init();
+    crate::arch::smp::init_bsp();
     klog!("gdt: loaded, TSS with dedicated #DF stack (IST1)");
     idt::init();
     klog!("idt: 256 vectors installed");
@@ -365,6 +366,7 @@ extern "C" fn kmain() -> ! {
     if !crate::arch::lapic::active() { pic::unmask(0); }
     if keyboard::PRESENT.load(core::sync::atomic::Ordering::Relaxed) { pic::unmask(1); }
     if keyboard::MOUSE.load(core::sync::atomic::Ordering::Relaxed) { pic::unmask(2); pic::unmask(12); }
+    crate::arch::smp::start_aps();
     loop { cpu::sti(); cpu::hlt(); }
 }
 
@@ -384,6 +386,7 @@ fn onoff(b: bool) -> &'static str { if b { "on" } else { "off" } }
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     cpu::cli();
+    crate::arch::smp::halt_others();
     unsafe { console::force_unlock(); }
     kprintln!("\n\x1b[41;97m KERNEL PANIC \x1b[0m {}", info);
     let rbp: u64;

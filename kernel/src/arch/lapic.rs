@@ -8,6 +8,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static X2: AtomicBool = AtomicBool::new(false);
 static MMIO: AtomicU64 = AtomicU64::new(0);
+static PER_TICK: AtomicU64 = AtomicU64::new(0);
 
 const SVR: u32 = 0xF0;
 const EOI: u32 = 0xB0;
@@ -53,8 +54,25 @@ fn delay_us(us: u64) {
 
 /// Start the LAPIC timer at `hz`. Returns false if there is no usable APIC.
 pub fn start_timer(hz: u64) -> bool {
+    let Some(per_tick) = setup(hz) else { return false };
+    wr(LVT_TIMER, 1 << 17 | TIMER_VECTOR); // periodic, unmasked
+    wr(TMR_INIT, per_tick as u32);
+    ACTIVE.store(true, Ordering::Relaxed);
+    crate::klog!("lapic: timer tick at {} Hz ({}, {} counts per tick)", hz, if X2.load(Ordering::Relaxed) { "x2APIC" } else { "xAPIC" }, per_tick);
+    true
+}
+
+/// The BSP keeps the PIT as its tick, but the other CPUs need the local
+/// APIC (IPIs, their own timers): enable it and calibrate, timer masked.
+pub fn setup_for_smp(hz: u64) -> bool {
+    if ACTIVE.load(Ordering::Relaxed) { return true; }
+    setup(hz).is_some()
+}
+
+/// Enable this CPU's local APIC and calibrate its timer (left masked).
+fn setup(hz: u64) -> Option<u64> {
     let c = super::cpu::cpuid(1, 0);
-    if c.edx & (1 << 9) == 0 { crate::klog!("lapic: no local APIC"); return false; }
+    if c.edx & (1 << 9) == 0 { crate::klog!("lapic: no local APIC"); return None; }
     let mut base = unsafe { rdmsr(0x1B) };
     if base & (1 << 11) == 0 { base |= 1 << 11; unsafe { wrmsr(0x1B, base) }; }
     if base & (1 << 10) != 0 {
@@ -76,10 +94,37 @@ pub fn start_timer(hz: u64) -> bool {
     let elapsed = 0xFFFF_FFFFu32 - rd(TMR_CUR);
     wr(TMR_INIT, 0);
     let per_tick = (elapsed as u64 * 100 / hz).max(1);
-    if elapsed < 1000 { crate::klog!("lapic: timer does not count ({} in 10 ms)", elapsed); return false; }
-    wr(LVT_TIMER, 1 << 17 | TIMER_VECTOR); // periodic, unmasked
-    wr(TMR_INIT, per_tick as u32);
-    ACTIVE.store(true, Ordering::Relaxed);
-    crate::klog!("lapic: timer tick at {} Hz ({}, {} counts per tick)", hz, if X2.load(Ordering::Relaxed) { "x2APIC" } else { "xAPIC" }, per_tick);
-    true
+    if elapsed < 1000 { crate::klog!("lapic: timer does not count ({} in 10 ms)", elapsed); return None; }
+    PER_TICK.store(per_tick, Ordering::Relaxed);
+    Some(per_tick)
+}
+
+const ICR_LO: u32 = 0x300;
+const ICR_HI: u32 = 0x310;
+
+/// Fixed-delivery IPI to the CPU with local APIC id `dest`.
+pub fn send_ipi(dest: u32, vector: u8) {
+    if X2.load(Ordering::Relaxed) {
+        unsafe { wrmsr(0x830, (dest as u64) << 32 | 1 << 14 | vector as u64); }
+    } else {
+        // wait for the previous IPI to be delivered
+        for _ in 0..100_000 { if rd(ICR_LO) & (1 << 12) == 0 { break; } core::hint::spin_loop(); }
+        wr(ICR_HI, dest << 24);
+        wr(ICR_LO, 1 << 14 | vector as u32);
+    }
+}
+
+/// Local APIC of an application processor: same mode as the BSP, periodic
+/// timer with the BSP's calibration (the APIC timers share the bus clock).
+pub fn ap_init() {
+    let mut base = unsafe { rdmsr(0x1B) };
+    base |= 1 << 11;
+    if X2.load(Ordering::Relaxed) { base |= 1 << 10; }
+    unsafe { wrmsr(0x1B, base); }
+    wr(SVR, rd(SVR) | 0x1FF);
+    wr(LVT_LINT0, 1 << 16);
+    wr(LVT_LINT1, 0x400); // NMI
+    wr(TMR_DIV, 0x3);
+    wr(LVT_TIMER, 1 << 17 | TIMER_VECTOR);
+    wr(TMR_INIT, PER_TICK.load(Ordering::Relaxed).max(1) as u32);
 }

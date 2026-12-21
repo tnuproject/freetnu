@@ -74,7 +74,11 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         200 => sys_tgkill(0, a as u32, b as u32),
         201 => { let t = crate::time::now() as i64; if a != 0 { let _ = put(a, t); } t }
         202 => sys_futex(tf, a, b as u32, c as u32, d, e, _f as u32),
-        204 => { let mut m = vec![0u8; (b as usize).min(128)]; if !m.is_empty() { m[0] = 1; } match put_bytes(c, &m) { Ok(()) => m.len() as i64, Err(e) => e } }
+        204 => { // sched_getaffinity: every online CPU
+            let mut m = vec![0u8; (b as usize).min(128)];
+            for i in 0..crate::arch::smp::count().min(m.len() * 8) { m[i / 8] |= 1 << (i % 8); }
+            match put_bytes(c, &m) { Ok(()) => m.len() as i64, Err(e) => e }
+        }
         218 => { proc::with_current(|p| p.clear_tid = a); proc::current_pid() as i64 }
         228 => sys_clock_gettime(a, b),
         164 => sys_settime(a, 1000),         // settimeofday (timeval)
