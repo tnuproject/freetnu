@@ -1,0 +1,5 @@
+[Service]
+Description=Removable disks D-Bus API for the desktop (tnu-udisksd)
+Type=simple
+Restart=on-failure
+Exec=/bin/tsh /etc/bootd/scripts/udisks.sh

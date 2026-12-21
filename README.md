@@ -160,7 +160,7 @@ flowchart TB
 | `tuxjail` | Linux subsystems (Alpine, Ubuntu), with `export` of their programs to the main system |
 | network tools | `ifconfig`, `route`, `dhclient`, `ping`/`ping6`, `netstat`, `arp`, `host`, `nc`, `timesync` |
 | `mail` | Local mail and SMTP/IMAP accounts from the shell |
-| desktop services | `tnu-logind` (logind and brightness), `tnu-nmd` (NetworkManager API), `tnu-upowerd` (UPower and power-profiles-daemon APIs) |
+| desktop services | `tnu-logind` (logind and brightness), `tnu-nmd` (NetworkManager API), `tnu-upowerd` (UPower and power-profiles-daemon APIs), `tnu-udisksd` (UDisks2 API for USB disks) |
 
 ### USB sticks
 

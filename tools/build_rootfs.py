@@ -54,6 +54,9 @@ def desktop_config():
     allow = ("account  required pam_permit.so\npassword required pam_deny.so\n"
              "session  required pam_exec.so quiet /usr/libexec/tnu-session-dirs\n"
              "session  required pam_env.so readenv=0 conffile=/etc/security/freetnu-session.conf\n")
+    # UDisks2 is FreeTNU's tnu-udisksd (started at boot; Alpine's udisksd needs udev)
+    w("usr/share/dbus-1/system-services/org.freedesktop.UDisks2.service",
+      "[D-BUS Service]\nName=org.freedesktop.UDisks2\nExec=/usr/libexec/tnu-udisksd\nUser=root\n")
     w("usr/libexec/tnu-session-dirs", """#!/bin/sh
 # PAM session helper: /run/user/<name> owned by the user, mode 0700
 [ -n "$PAM_USER" ] || exit 0
@@ -421,6 +424,7 @@ def main():
     install("tnu-logind", f"{STAGE}/usr/libexec/tnu-logind")
     install("tnu-nmd", f"{STAGE}/usr/libexec/tnu-nmd")
     install("tnu-upowerd", f"{STAGE}/usr/libexec/tnu-upowerd")
+    install("tnu-udisksd", f"{STAGE}/usr/libexec/tnu-udisksd")
     install("invidio", f"{STAGE}/usr/bin/invidio")
     install("sndtest", f"{STAGE}/usr/bin/sndtest")
     install("sysinstall", f"{STAGE}/usr/sbin/sysinstall")

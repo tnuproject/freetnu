@@ -84,13 +84,18 @@
 - [x] Priority-inheritance futexes (FUTEX_LOCK_PI/UNLOCK_PI/TRYLOCK_PI):
   PulseAudio clients such as kded6 no longer abort
 
+## Done (0.4.3)
+
+- [x] UDisks2 API (tnu-udisksd): USB disks in Plasma's Disks & Devices,
+  Dolphin and `udisksctl` (mount, unmount, eject, power off)
+
 ## Towards 1.0
 
 The goal of 1.0: a kernel comparable to FreeBSD, a real alternative to
 Linux, that runs Steam games through ProtonTNU (a fork of Proton-GE).
 
-- **0.4.x**: runtime PM for idle PCI devices; UDisks2 API for Plasma's
-  device notifier; ext4 64bit/metadata_csum write support.
+- **0.4.x**: runtime PM for idle PCI devices; ext4 64bit/metadata_csum
+  write support.
 - **0.5.0**: block I/O that sleeps instead of spinning, MSI for NVMe, AHCI
   and audio; finer kernel locking (the big kernel lock split up).
 - **0.5.x**: Vulkan/OpenGL acceleration for Intel Xe (DRM driver, Mesa iris
