@@ -129,7 +129,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
             }
             if crate::fs::diskroot::mounted() { let _ = writeln!(s, "tmpfs /tmp tmpfs rw,nosuid,nodev 0 0\ntmpfs /run tmpfs rw,nosuid,nodev 0 0"); }
             let _ = writeln!(s, "proc /proc proc rw,nosuid,nodev,noexec 0 0\ndevfs /dev devtmpfs rw,nosuid 0 0\nsysfs /sys sysfs ro 0 0");
-            for m in vfs::MOUNTS.lock().iter() { let _ = writeln!(s, "{} {} {} rw 0 0", m.source, m.target, m.fstype); }
+            for m in vfs::MOUNTS.lock().iter() { let _ = writeln!(s, "{} {} {} {} 0 0", m.source, m.target, m.fstype, crate::fs::volume::mount_opts(&m.target)); }
         }
         ProcFile::Stat => {
             let up = crate::arch::pit::uptime_ms() / 10;

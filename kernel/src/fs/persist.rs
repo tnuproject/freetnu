@@ -291,6 +291,7 @@ pub fn load(dev: usize) -> Result<super::initrd::Stats, &'static str> {
 /// complete image; otherwise the changes go to the journal (a full image is
 /// written when the journal is missing or half full).
 pub fn sync(full: bool) -> i64 {
+    super::volume::sync_all();
     if super::diskroot::mounted() {
         if !full && !super::diskroot::dirty() { super::diskroot::trim(); return 0; }
         return super::diskroot::sync();

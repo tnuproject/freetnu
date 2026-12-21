@@ -54,19 +54,13 @@ pub fn init() -> usize {
 
 pub fn register(dev: Box<dyn Disk>, nvme: bool) {
     let mut disks = DISKS.lock();
-    let name = if nvme {
-        let k = disks.iter().filter(|d| d.name.starts_with("nvme")).count();
-        format!("nvme{}n1", k)
-    } else {
-        let k = disks.iter().filter(|d| d.name.starts_with("sd")).count();
-        let mut s = String::from("sd");
-        if k >= 26 { s.push((b'a' + (k / 26 - 1) as u8) as char); }
-        s.push((b'a' + (k % 26) as u8) as char);
-        s
-    };
-    let (major, minor_base) = if nvme { (259, disks.iter().filter(|d| d.major == 259).count() as u32 * 64) } else {
-        let k = disks.iter().filter(|d| d.major == 8).count() as u32; (8, k * 16)
-    };
+    // the lowest name not held by a disk that is still present (a removed
+    // USB disk's letter is reused, as on Linux)
+    let live: Vec<String> = { let blks = BLKS.lock(); disks.iter().enumerate().filter(|(i, _)| blks.iter().any(|b| b.disk == *i && b.part == 0 && b.count != 0)).map(|(_, d)| d.name.clone()).collect() };
+    let sd_name = |k: usize| { let mut s = String::from("sd"); if k >= 26 { s.push((b'a' + (k / 26 - 1) as u8) as char); } s.push((b'a' + (k % 26) as u8) as char); s };
+    let k = (0..).find(|&k| { let n = if nvme { format!("nvme{}n1", k) } else { sd_name(k) }; !live.contains(&n) }).unwrap_or(0);
+    let name = if nvme { format!("nvme{}n1", k) } else { sd_name(k) };
+    let (major, minor_base) = if nvme { (259, k as u32 * 64) } else { (8, k as u32 * 16) };
     let sz = dev.sectors() * dev.sector_size() as u64;
     crate::klog!("{}: {} {} [{} sectors of {} bytes, {}]", name, dev.kind(), dev.model(), dev.sectors(), dev.sector_size(), human(sz));
     let idx = disks.len();
@@ -74,6 +68,30 @@ pub fn register(dev: Box<dyn Disk>, nvme: bool) {
     disks.push(DiskEntry { dev, name: name.clone(), major, minor_base });
     drop(disks);
     add_blk(BlockDev { name, disk: idx, start: 0, count: sectors, part: 0, major, minor: minor_base, label: String::new(), uuid: String::new(), type_guid: String::new() });
+}
+
+/// A disk went away (USB unplug): drop its device nodes; I/O to it fails.
+pub fn remove_disk(d: usize) {
+    let mut blks = BLKS.lock();
+    for b in blks.iter_mut().filter(|b| b.disk == d && b.count != 0) {
+        let _ = crate::fs::vfs::unlink(&format!("/dev/{}", b.name), false);
+        b.count = 0;
+    }
+    drop(blks);
+    if let Some(e) = DISKS.lock().get(d) { crate::klog!("{}: removed", e.name); }
+}
+
+/// Partition nodes (block indices) of disk `d`, or the whole disk when it has none.
+pub fn volumes_of(d: usize) -> Vec<usize> {
+    let blks = BLKS.lock();
+    let parts: Vec<usize> = blks.iter().enumerate().filter(|(_, b)| b.disk == d && b.part != 0 && b.count != 0).map(|(i, _)| i).collect();
+    if !parts.is_empty() { return parts; }
+    blks.iter().enumerate().filter(|(_, b)| b.disk == d && b.part == 0 && b.count != 0).map(|(i, _)| i).collect()
+}
+
+/// Block indices (whole disk and partitions) of disk `d`, present or not.
+pub fn blocks_of(d: usize) -> Vec<usize> {
+    BLKS.lock().iter().enumerate().filter(|(_, b)| b.disk == d).map(|(i, _)| i).collect()
 }
 
 fn human(b: u64) -> String {

@@ -23,7 +23,7 @@ const UTILS: &[(&str, Util)] = &[
     ("reset", |_| { print!("\x1bc"); term::cooked(); 0 }), ("rev", rev), ("rm", rm), ("rmdir", rmdir), ("seq", seq),
     ("sha256sum", sha256sum), ("sleep", sleep), ("sort", sort), ("stat", stat), ("stty", stty), ("sync", |_| { tnu::sys::sync(); 0 }), ("ktrace", ktrace),
     ("tail", tail), ("tar", tar), ("tee", tee), ("test", test), ("[", test), ("top", top), ("touch", touch),
-    ("tr", tr), ("true", |_| 0), ("tty", |_| { println!("/dev/tty0"); 0 }), ("umount", |_| { eprintln!("umount: no removable filesystems mounted"); 1 }),
+    ("tr", tr), ("true", |_| 0), ("tty", |_| { println!("/dev/tty0"); 0 }), ("umount", umount),
     ("uname", uname), ("uniq", uniq), ("uptime", uptime), ("users", whoami), ("watch", watch), ("wc", wc),
     ("which", which), ("who", who), ("whoami", whoami), ("xargs", xargs), ("xxd", xxd), ("yes", yes),
 ];
@@ -382,6 +382,15 @@ fn df(a: &[String]) -> i32 {
     }
     println!("{:<14} {:>10} {:>10} {:>10} {:>4}% {}", "devfs", f(0), f(0), f(0), 0, "/dev");
     println!("{:<14} {:>10} {:>10} {:>10} {:>4}% {}", "proc", f(0), f(0), f(0), 0, "/proc");
+    // mounted volumes (USB sticks, other disks)
+    for l in fs::read_to_string("/proc/mounts").unwrap_or_default().lines() {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        if w.len() < 3 || !w[0].starts_with("/dev/") || w[1] == "/" { continue; }
+        if let Ok((bs, blocks, free)) = sys::statfs(w[1]) {
+            let (t, fr) = (blocks * bs, free * bs);
+            println!("{:<14} {:>10} {:>10} {:>10} {:>4}% {}", w[0], f(t), f(t - fr.min(t)), f(fr), (t - fr.min(t)) * 100 / t.max(1), w[1]);
+        }
+    }
     0
 }
 
@@ -1077,7 +1086,53 @@ fn lsblk(_: &[String]) -> i32 {
     }
     0
 }
-fn mount(_: &[String]) -> i32 { print!("{}", fs::read_to_string("/proc/mounts").unwrap_or_default()); 0 }
+/// mount [-t type] [-o options] [-r|-w] <device> <directory>
+/// FAT (vfat) volumes are read-write, ext2/ext3 read-only; with no type the
+/// filesystem is detected.
+fn mount(a: &[String]) -> i32 {
+    let (mut ty, mut opts, mut pos) = (String::new(), String::new(), Vec::new());
+    let mut i = 1;
+    while i < a.len() {
+        match a[i].as_str() {
+            "-t" => { i += 1; ty = a.get(i).cloned().unwrap_or_default(); }
+            "-o" => { i += 1; if !opts.is_empty() { opts.push(','); } opts.push_str(a.get(i).map(|s| s.as_str()).unwrap_or("")); }
+            "-r" => { if !opts.is_empty() { opts.push(','); } opts.push_str("ro"); }
+            "-w" => { if !opts.is_empty() { opts.push(','); } opts.push_str("rw"); }
+            "-h" | "--help" => { println!("usage: mount [-t vfat|ext2|ext3] [-o ro,uid=N,gid=N,umask=NNN] <device> <directory>\n       mount            (list mounted filesystems)"); return 0; }
+            s if s.starts_with('-') => {}
+            s => pos.push(s.to_string()),
+        }
+        i += 1;
+    }
+    if pos.is_empty() { print!("{}", fs::read_to_string("/proc/mounts").unwrap_or_default()); return 0; }
+    if pos.len() != 2 { eprintln!("mount: usage: mount [-t type] [-o options] <device> <directory>"); return 1; }
+    if ty == "auto" { ty.clear(); }
+    let ro = opts.split(',').any(|o| o == "ro");
+    let r = sys::mount_data(&pos[0], &pos[1], &ty, if ro { sys::MS_RDONLY } else { 0 }, &opts);
+    if r < 0 {
+        let why = match r { -15 => "not a block device".to_string(), -16 => "already mounted".to_string(), -19 => "unknown filesystem type".to_string(),
+            -22 => "wrong fs type, bad superblock, or unsupported filesystem (see dmesg)".to_string(), _ => sys::strerror(r).to_string() };
+        eprintln!("mount: {} on {}: {}", pos[0], pos[1], why);
+        return 32;
+    }
+    0
+}
+
+/// umount <directory|device>
+fn umount(a: &[String]) -> i32 {
+    let mut st = 0;
+    let targets: Vec<&String> = a[1..].iter().filter(|s| !s.starts_with('-')).collect();
+    if targets.is_empty() { eprintln!("umount: usage: umount <directory|device>"); return 1; }
+    let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
+    for t in targets {
+        // a device: its (last) mount point
+        let dir = mounts.lines().rev().filter_map(|l| { let mut w = l.split_whitespace(); Some((w.next()?, w.next()?)) })
+            .find(|(src, _)| *src == t.as_str()).map(|(_, d)| d.to_string()).unwrap_or_else(|| t.trim_end_matches('/').to_string());
+        let r = sys::umount(if dir.is_empty() { "/" } else { &dir });
+        if r < 0 { eprintln!("umount: {}: {}", t, if r == -22 { "not mounted" } else { sys::strerror(r) }); st = 32; }
+    }
+    st
+}
 
 fn loadkeys(a: &[String]) -> i32 {
     match a.get(1) {

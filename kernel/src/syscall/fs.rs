@@ -59,7 +59,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         137 => sys_statfs(Some(a), None, b),
         138 => sys_statfs(None, Some(a), b),
         161 => sys_chroot(a),
-        165 => sys_mount(a, b, c, d),
+        165 => sys_mount(a, b, c, d, e),
         166 => sys_umount(a),
         213 => sys_epoll_create(0),
         217 => sys_getdents(a, b, c, true),
@@ -175,6 +175,15 @@ fn sys_statfs(path: Option<u64>, fd: Option<u64>, out: u64) -> i64 {
     s[2] = total as i64; s[3] = free as i64; s[4] = free as i64;
     s[5] = 1 << 20; s[6] = 1 << 19;
     s[8] = 255; s[9] = 4096;
+    let vol = node.as_ref().map(|n| n.inner.lock().vol).unwrap_or(0);
+    if vol != 0 {
+        if let Some((magic, bs, blocks, freeb)) = crate::fs::volume::statfs(vol) {
+            s[0] = magic; s[1] = bs as i64; s[9] = bs as i64;
+            s[2] = blocks as i64; s[3] = freeb as i64; s[4] = freeb as i64;
+            s[5] = 0; s[6] = 0;
+        }
+        return match put(out, s) { Ok(()) => 0, Err(e) => e };
+    }
     let on_disk = node.as_ref().map(|n| n.inner.lock().on_disk).unwrap_or(false);
     if on_disk {
         if let Some((bs, blocks, freeb, inodes, freei)) = crate::fs::diskroot::statfs() {
@@ -904,7 +913,7 @@ fn sys_chroot(p: u64) -> i64 {
     0
 }
 
-fn sys_mount(src: u64, tgt: u64, fstype: u64, flags: u64) -> i64 {
+fn sys_mount(src: u64, tgt: u64, fstype: u64, flags: u64, data: u64) -> i64 {
     if !is_root() { return EPERM; }
     let (_, target) = match upath_at(AT_FDCWD, tgt) { Ok(x) => x, Err(e) => return e };
     if flags & 32 != 0 { return 0; } // MS_REMOUNT
@@ -919,7 +928,18 @@ fn sys_mount(src: u64, tgt: u64, fstype: u64, flags: u64) -> i64 {
             "devtmpfs" | "devfs" => match vfs::lookup("/dev", true) { Ok(n) => n, Err(e) => return e },
             "sysfs" => vfs::lookup("/sys", true).unwrap_or_else(|_| Node::new_dir(0o555, 0, 0)),
             "tmpfs" | "ramfs" | "devpts" | "mqueue" | "cgroup" | "cgroup2" | "securityfs" | "debugfs" | "binfmt_misc" => Node::new_dir(0o1777, 0, 0),
-            _ => return ENODEV,
+            _ => {
+                // a block device: FAT or ext2/3 volume
+                let (_, dev_path) = match resolve_at(AT_FDCWD, &source) { Ok(x) => x, Err(e) => return e };
+                let Some(dev) = vfs::lookup(&dev_path, true).ok().and_then(|n| match n.inner.lock().kind { Kind::Dev(crate::fs::vfs::Device::Blk(b)) => Some(b as usize), _ => None }) else { return -15 }; // ENOTBLK
+                if !matches!(vfs::lookup(&target, true), Ok(ref t) if t.is_dir()) { return ENOENT; }
+                let opts = crate::fs::volume::Opts::parse(flags, &if data != 0 { ustr(data).unwrap_or_default() } else { String::new() });
+                let (root, name) = match crate::fs::volume::mount(dev, &target, &fst, opts) { Ok(x) => x, Err(e) => return e };
+                return match vfs::mount_node(&target, root, &source, name) {
+                    Ok(()) => 0,
+                    Err(e) => { crate::fs::volume::umount(&target); e }
+                };
+            }
         }
     };
     if !node.is_dir() { return ENOTDIR; }
@@ -930,7 +950,12 @@ fn sys_mount(src: u64, tgt: u64, fstype: u64, flags: u64) -> i64 {
 fn sys_umount(tgt: u64) -> i64 {
     if !is_root() { return EPERM; }
     let (_, target) = match upath_at(AT_FDCWD, tgt) { Ok(x) => x, Err(e) => return e };
-    match vfs::umount(&target) { Ok(()) => 0, Err(e) => e }
+    if !vfs::is_mountpoint(&target) { return EINVAL; }
+    crate::fs::volume::umount(&target);
+    match vfs::umount(&target) {
+        Ok(()) => { if target.starts_with("/media/") { let _ = vfs::unlink(&target, true); } 0 }
+        Err(e) => e,
+    }
 }
 
 // ------------------------------------------------------------ poll / select / epoll / eventfd

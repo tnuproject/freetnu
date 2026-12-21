@@ -207,6 +207,7 @@ pub fn dispatch(tf: &mut TrapFrame) {
     crate::pty::deliver_pending();
     crate::drivers::acpi::poll_power_button();
     crate::drivers::laptop::poll();
+    crate::drivers::xhci::service();
     crate::drivers::firmware::service();
     let r: i64 = match n {
         0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 32 | 33 | 40 | 72 | 73 | 74 | 75 | 76 | 77 | 78

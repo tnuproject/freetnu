@@ -67,6 +67,8 @@ pub struct Inner {
     /// copied in when the file is first opened, and can be dropped again
     /// while nobody uses it (`img` is cleared once the data is changed).
     pub img: u64,
+    /// Secondary volume (fs::volume) the node belongs to; 0 = none.
+    pub vol: u16,
 }
 
 /// `dirty_from` value of a node whose data is saved.
@@ -100,7 +102,7 @@ impl Node {
         Arc::new(Node {
             ino: NEXT_INO.fetch_add(1, Ordering::Relaxed),
             inner: Mutex::new(Inner { kind, mode, uid, gid, mtime: crate::time::now(), nlink: 1, ver: NEXT_VER.fetch_add(1, Ordering::Relaxed), dirty_from: 0,
-                on_disk: false, loaded: true, disk: 0, disk_size: 0, saved_ver: 0, img: 0 }),
+                on_disk: false, loaded: true, disk: 0, disk_size: 0, saved_ver: 0, img: 0, vol: 0 }),
         })
     }
     pub fn new_dir(mode: u32, uid: u32, gid: u32) -> Arc<Node> { Node::new(Kind::Dir(BTreeMap::new()), mode, uid, gid) }
@@ -207,9 +209,9 @@ pub fn init() {
 /// Read a node's directory entries or file data from the root disk if they
 /// are not in memory yet.
 pub fn ensure(n: &Node) {
-    let (loaded, img) = { let g = n.inner.lock(); (g.loaded, g.img) };
+    let (loaded, img, vol) = { let g = n.inner.lock(); (g.loaded, g.img, g.vol) };
     if loaded { return; }
-    if img != 0 { load_image(n); } else { crate::fs::diskroot::load(n); }
+    if img != 0 { load_image(n); } else if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); }
 }
 
 /// The boot image bytes of a live-system file that is not in memory yet.
@@ -244,8 +246,8 @@ fn load_image(n: &Node) {
 
 /// Like `ensure`, for directories only (path walks never read file data).
 pub fn ensure_dir(n: &Node) {
-    let need = { let g = n.inner.lock(); !g.loaded && matches!(g.kind, Kind::Dir(_)) };
-    if need { crate::fs::diskroot::load(n); }
+    let (need, vol) = { let g = n.inner.lock(); (!g.loaded && matches!(g.kind, Kind::Dir(_)), g.vol) };
+    if need { if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); } }
 }
 
 /// Grow file data to `len` bytes without aborting the kernel when memory
@@ -358,7 +360,13 @@ pub fn create(abs: &str, kind: Kind, mode: u32, uid: u32, gid: u32) -> Result<Ar
         },
         k => k,
     };
+    let dvol = dir.inner.lock().vol;
+    if dvol != 0 {
+        if crate::fs::volume::read_only(dvol) { return Err(-30); } // EROFS
+        if !crate::fs::volume::allows(dvol, &kind) { return Err(-1); } // EPERM: FAT has no symlinks or device nodes
+    }
     let node = Node::new(kind, mode, uid, gid);
+    node.inner.lock().vol = dvol;
     let mut g = dir.inner.lock();
     match &mut g.kind {
         Kind::Dir(m) => {
@@ -396,7 +404,8 @@ pub fn link(abs: &str, node: Arc<Node>) -> Result<(), i64> {
     let dir = lookup(&parent, true)?;
     ensure_dir(&dir);
     let mut g = dir.inner.lock();
-    if g.on_disk != node.inner.lock().on_disk { return Err(-18); } // EXDEV
+    if g.on_disk != node.inner.lock().on_disk || g.vol != node.inner.lock().vol { return Err(-18); } // EXDEV
+    if g.vol != 0 { return Err(-1); } // no hard links on secondary volumes
     match &mut g.kind {
         Kind::Dir(m) => {
             if m.contains_key(&name) { return Err(-17); }
@@ -415,6 +424,7 @@ pub fn unlink(abs: &str, want_dir: bool) -> Result<(), i64> {
     if name.is_empty() { return Err(-16); } // EBUSY (root)
     let dir = lookup(&parent, true)?;
     ensure_dir(&dir);
+    { let v = dir.inner.lock().vol; if v != 0 && crate::fs::volume::read_only(v) { return Err(-30); } }
     let node = match &dir.inner.lock().kind { Kind::Dir(m) => m.get(&name).cloned().ok_or(-2i64)?, _ => return Err(-20) };
     ensure_dir(&node);
     let mut g = dir.inner.lock();
@@ -454,6 +464,9 @@ pub fn rename(from: &str, to: &str) -> Result<(), i64> {
     let fdir = lookup(&fp, true)?;
     ensure_dir(&fdir);
     ensure_dir(&tdir);
+    let (fvol, tvol) = (node.inner.lock().vol, tdir.inner.lock().vol);
+    if fvol != tvol { return Err(-18); } // EXDEV: mv copies across volumes
+    if tvol != 0 && crate::fs::volume::read_only(tvol) { return Err(-30); }
     let (from_disk, to_disk) = (node.inner.lock().on_disk, tdir.inner.lock().on_disk);
     let crossing = from_disk != to_disk && matches!(node.inner.lock().kind, Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_));
     if crossing && from_disk && !crate::fs::diskroot::can_leave(&node) { return Err(-18); }
@@ -474,6 +487,7 @@ pub fn rename(from: &str, to: &str) -> Result<(), i64> {
 
 /// Unix permission check. `want`: 4 read, 2 write, 1 exec.
 pub fn access(node: &Node, uid: u32, gid: u32, want: u32) -> bool {
+    if want & 2 != 0 { let v = node.inner.lock().vol; if v != 0 && crate::fs::volume::read_only(v) { return false; } }
     if uid == 0 {
         // root may do anything except execute files without any x bit
         if want & 1 != 0 && !node.is_dir() { return node.inner.lock().mode & 0o111 != 0; }

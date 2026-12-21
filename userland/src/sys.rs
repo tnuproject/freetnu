@@ -168,6 +168,18 @@ pub fn mount(src: &str, target: &str, fstype: &str, flags: u64) -> i64 {
     let (s, t, f) = (cstr(src), cstr(target), cstr(fstype));
     unsafe { syscall6(165, s.as_ptr() as u64, t.as_ptr() as u64, f.as_ptr() as u64, flags, 0, 0) }
 }
+pub fn mount_data(src: &str, target: &str, fstype: &str, flags: u64, data: &str) -> i64 {
+    let (s, t, f, d) = (cstr(src), cstr(target), cstr(fstype), cstr(data));
+    unsafe { syscall6(165, s.as_ptr() as u64, t.as_ptr() as u64, f.as_ptr() as u64, flags, d.as_ptr() as u64, 0) }
+}
+/// statfs(2): (block size, blocks, free blocks), or -errno
+pub fn statfs(path: &str) -> Result<(u64, u64, u64), i64> {
+    let c = cstr(path);
+    let mut buf = [0u64; 15];
+    let r = unsafe { syscall3(137, c.as_ptr() as u64, buf.as_mut_ptr() as u64, 0) };
+    if r < 0 { return Err(r); }
+    Ok((buf[1], buf[2], buf[3]))
+}
 pub fn umount(target: &str) -> i64 { let t = cstr(target); unsafe { syscall3(166, t.as_ptr() as u64, 2, 0) } }
 pub fn lchown(p: &str, uid: u32, gid: u32) -> i64 { let c = cstr(p); unsafe { syscall3(94, c.as_ptr() as u64, uid as u64, gid as u64) } }
 pub fn getegid() -> u32 { unsafe { syscall3(108, 0, 0, 0) as u32 } }
