@@ -152,7 +152,8 @@ pub fn deliver(tf: &mut TrapFrame) {
         } else {
             sp -= 128; // red zone
         }
-        sp -= 512;
+        let fsz = super::fpu_size() as u64;
+        sp -= fsz;
         sp &= !63;
         let fp_addr = sp;
         sp -= FRAME_SIZE;
@@ -161,8 +162,16 @@ pub fn deliver(tf: &mut TrapFrame) {
         let uc = frame + 8;
         let info = uc + 304;
 
-        let mut fpu = super::Fpu([0; 512]);
+        let mut fpu = super::Fpu::zeroed();
         super::fxsave_current(&mut fpu);
+        if super::xsave_on() {
+            // Linux's fpstate software area: tells libc an XSAVE image follows
+            let sw = 464;
+            fpu.0[sw..sw + 4].copy_from_slice(&0x46505853u32.to_le_bytes()); // FP_XSTATE_MAGIC1
+            fpu.0[sw + 4..sw + 8].copy_from_slice(&((fsz + 4) as u32).to_le_bytes()); // extended_size
+            fpu.0[sw + 8..sw + 16].copy_from_slice(&super::xcr0().to_le_bytes());
+            fpu.0[sw + 16..sw + 20].copy_from_slice(&(fsz as u32).to_le_bytes()); // xstate_size
+        }
         let mut buf = [0u8; FRAME_SIZE as usize];
         let w = |b: &mut [u8], off: usize, v: u64| b[off..off + 8].copy_from_slice(&v.to_le_bytes());
         w(&mut buf, 0, act.restorer);
@@ -190,7 +199,7 @@ pub fn deliver(tf: &mut TrapFrame) {
         let code: i32 = if sig == SIGSEGV && p.sig.fault_addr != 0 { 1 } else { 0 }; // SEGV_MAPERR / SI_USER
         buf[i + 8..i + 12].copy_from_slice(&code.to_le_bytes());
         if code == 1 { w(&mut buf, i + 16, p.sig.fault_addr); }
-        if !space.write(fp_addr, &fpu.0) || !space.write(frame, &buf) {
+        if !space.write(fp_addr, &fpu.0[..fsz as usize]) || !space.write(frame, &buf) {
             let tgid = p.tgid;
             crate::klog!("{}[{}]: cannot build signal frame - killed", p.name, pid);
             exit_group_locked(&mut procs, tgid, SIGSEGV as i32);
@@ -233,11 +242,10 @@ pub fn sigreturn(tf: &mut TrapFrame) -> i64 {
     tf.ss = crate::arch::gdt::USER_DS as u64;
     let fp = r(m + 184);
     if fp != 0 {
-        let mut f = super::Fpu([0; 512]);
-        if space.read(fp, &mut f.0) {
-            // sanitize MXCSR (reserved bits would #GP in fxrstor)
-            let mx = u32::from_le_bytes(f.0[24..28].try_into().unwrap()) & 0xFFFF;
-            f.0[24..28].copy_from_slice(&mx.to_le_bytes());
+        let mut f = super::Fpu::zeroed();
+        let n = super::fpu_size();
+        if space.read(fp, &mut f.0[..n]) {
+            super::sanitize_fpu(&mut f);
             super::fxrstor_from(&f);
         }
     }

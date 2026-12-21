@@ -98,6 +98,19 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
             let _ = writeln!(s, "model name\t: {}", crate::arch::cpu::brand_string(&mut b));
             let _ = writeln!(s, "cpu MHz\t\t: {}", crate::arch::pit::tsc_mhz());
             let _ = writeln!(s, "cpus online\t: {} (SMP bring-up pending)", 1);
+            let (c1, c7) = (crate::arch::cpu::cpuid(1, 0), crate::arch::cpu::cpuid(7, 0));
+            let x = crate::proc::xcr0();
+            let mut f = String::from("fpu tsc cx8 cmov mmx fxsr sse sse2");
+            for (bit, name) in [(0, "pni"), (1, "pclmulqdq"), (9, "ssse3"), (12, "fma"), (13, "cx16"), (19, "sse4_1"), (20, "sse4_2"), (22, "movbe"), (23, "popcnt"), (25, "aes"), (29, "f16c"), (30, "rdrand")] {
+                if c1.ecx & (1 << bit) != 0 && (bit != 12 && bit != 29 || x & 4 != 0) { f.push(' '); f.push_str(name); }
+            }
+            if crate::proc::xsave_on() { f.push_str(" xsave"); }
+            if x & 4 != 0 { f.push_str(" avx"); if c7.ebx & (1 << 5) != 0 { f.push_str(" avx2"); } }
+            for (bit, name) in [(3, "bmi1"), (8, "bmi2"), (19, "adx"), (29, "sha_ni")] { if c7.ebx & (1 << bit) != 0 { f.push(' '); f.push_str(name); } }
+            if x & 0xE0 == 0xE0 {
+                for (bit, name) in [(16, "avx512f"), (17, "avx512dq"), (28, "avx512cd"), (30, "avx512bw"), (31, "avx512vl")] { if c7.ebx & (1 << bit) != 0 { f.push(' '); f.push_str(name); } }
+            }
+            let _ = writeln!(s, "flags\t\t: {}", f);
         }
         ProcFile::Version => { let _ = writeln!(s, "{}", crate::VERSION_STRING); }
         ProcFile::Cmdline => { let _ = writeln!(s, "{}", crate::cmdline()); }
