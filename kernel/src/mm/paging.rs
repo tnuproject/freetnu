@@ -149,7 +149,12 @@ pub fn map_name(b: &Backing) -> Option<alloc::string::String> {
 #[derive(Clone)]
 pub struct Vma { pub start: u64, pub end: u64, pub prot: u32, pub backing: Backing, pub name: &'static str }
 
-pub struct AddressSpace { pub pml4: u64, pub vmas: spin::Mutex<alloc::vec::Vec<Vma>> }
+pub struct AddressSpace {
+    pub pml4: u64,
+    pub vmas: spin::Mutex<alloc::vec::Vec<Vma>>,
+    /// a 32-bit (i386) program: mappings stay below 4 GiB
+    pub compat: core::sync::atomic::AtomicBool,
+}
 
 pub fn prot_flags(prot: u32) -> u64 {
     let mut f = U;
@@ -160,6 +165,9 @@ pub fn prot_flags(prot: u32) -> u64 {
 
 pub const MMAP_TOP: u64 = 0x0000_7f00_0000_0000;
 pub const MMAP_BOTTOM: u64 = 0x0000_1000_0000_0000;
+/// 32-bit programs: mmap below the dynamic loader and the stack
+pub const MMAP_TOP32: u64 = 0xf7e0_0000;
+pub const MMAP_BOTTOM32: u64 = 0x1000_0000;
 
 impl AddressSpace {
     pub fn new() -> Option<Self> {
@@ -167,7 +175,7 @@ impl AddressSpace {
         let k = table(kernel_pml4());
         let t = table(f);
         t[256..512].copy_from_slice(&k[256..512]);
-        Some(Self { pml4: f, vmas: spin::Mutex::new(alloc::vec::Vec::new()) })
+        Some(Self { pml4: f, vmas: spin::Mutex::new(alloc::vec::Vec::new()), compat: core::sync::atomic::AtomicBool::new(false) })
     }
 
     /// Map fresh zeroed user pages covering [virt, virt+len) right away.
@@ -292,14 +300,20 @@ impl AddressSpace {
 
     /// Find a free gap of `len` bytes, top-down below MMAP_TOP.
     pub fn find_free(&self, len: u64) -> Option<u64> {
+        if self.compat.load(core::sync::atomic::Ordering::Relaxed) { return self.find_free_in(len, MMAP_BOTTOM32, MMAP_TOP32); }
+        self.find_free_in(len, MMAP_BOTTOM, MMAP_TOP)
+    }
+
+    /// A free gap of `len` bytes in [bottom, top), top-down.
+    pub fn find_free_in(&self, len: u64, bottom: u64, top: u64) -> Option<u64> {
         let v = self.vmas.lock();
-        let mut top = MMAP_TOP;
+        let mut top = top;
         for m in v.iter().rev() {
             if m.start >= top { continue; }
             if m.end <= top && top - m.end >= len { return Some(top - len); }
             top = top.min(m.start);
         }
-        if top >= MMAP_BOTTOM + len { Some(top - len) } else { None }
+        if top >= bottom + len { Some(top - len) } else { None }
     }
 
     pub fn range_free(&self, start: u64, end: u64) -> bool {
@@ -419,6 +433,7 @@ impl AddressSpace {
     /// Deep copy of the user half (fork). Device mappings are shared.
     pub fn clone_user(&self) -> Option<AddressSpace> {
         let new = AddressSpace::new()?;
+        new.compat.store(self.compat.load(core::sync::atomic::Ordering::Relaxed), core::sync::atomic::Ordering::Relaxed);
         *new.vmas.lock() = self.vmas.lock().clone();
         let l4 = table(self.pml4);
         for i in 0..256 {

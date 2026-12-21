@@ -685,6 +685,7 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
         if let Some(g) = setgid { pr.gid = g; }
         pr.fs_base = 0;
         pr.clear_tid = 0;
+        pr.c32 = proc::Compat { on: img.compat, ..Default::default() };
         pr.sig.exec_reset();
         // a private descriptor table, close-on-exec applied
         let mut files = pr.files.lock().duplicate();
@@ -699,11 +700,13 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
     drop(closed);
     drop(old_space);
     crate::syscall::ipc::exec(proc::with_current(|p| p.tgid));
+    crate::arch::gdt::load_user_segs(0, 0);
+    if img.compat { crate::arch::gdt::set_tls(&[0; 3]); }
     unsafe { crate::arch::cpu::wrmsr(0xC000_0100, 0); }
     proc::fxrstor_from(&proc::fresh_fpu());
     proc::vfork_release(pid);
     *tf = TrapFrame {
-        rip: img.entry, cs: crate::arch::gdt::USER_CS as u64, ss: crate::arch::gdt::USER_DS as u64,
+        rip: img.entry, cs: if img.compat { crate::arch::gdt::USER32_CS } else { crate::arch::gdt::USER_CS } as u64, ss: crate::arch::gdt::USER_DS as u64,
         rflags: 0x202, rsp: img.rsp, vector: tf.vector, ..Default::default()
     };
     0

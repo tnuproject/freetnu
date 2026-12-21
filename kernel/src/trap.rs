@@ -109,7 +109,9 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         }
         39 | 47 => {} // spurious
         34..=47 => { pic::eoi((v - 32) as u8); }
-        0x80 => { crate::syscall::dispatch(tf); }
+        0x80 => {
+            if tf.cs == crate::arch::gdt::USER32_CS as u64 { crate::syscall::compat::dispatch(tf); } else { crate::syscall::dispatch(tf); }
+        }
         _ => {}
     }
     finish(frame)

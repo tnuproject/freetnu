@@ -89,6 +89,16 @@
 - [x] UDisks2 API (tnu-udisksd): USB disks in Plasma's Disks & Devices,
   Dolphin and `udisksctl` (mount, unmount, eject, power off)
 
+## Done (0.5.0)
+
+- [x] 32-bit (i386) Linux programs: ELF32 loader (static, PIE and with a
+  dynamic loader, all below 4 GiB), `int 0x80` system calls translated to
+  the native ones (stat64, iovec, msghdr and control messages, sigaction,
+  siginfo, timespec/timeval, flock, rlimit, rusage, sysinfo, select,
+  socketcall, SysV shm, ...), the 64-bit time calls, i386 signal frames,
+  set_thread_area TLS descriptors, MAP_32BIT
+- [x] GDT laid out as Linux's (user selectors 0x23/0x2b/0x33)
+
 ## Towards 1.0
 
 The goal of 1.0: a kernel comparable to FreeBSD, a real alternative to
@@ -96,10 +106,12 @@ Linux, that runs Steam games through ProtonTNU (a fork of Proton-GE).
 
 - **0.4.x**: runtime PM for idle PCI devices; ext4 64bit/metadata_csum
   write support.
-- **0.5.0**: block I/O that sleeps instead of spinning, MSI for NVMe, AHCI
-  and audio; finer kernel locking (the big kernel lock split up).
-- **0.5.x**: Vulkan/OpenGL acceleration for Intel Xe (DRM driver, Mesa iris
-  and ANV); Steam client; **0.5.2: ProtonTNU** with Steam.
+- **0.5.1**: modify_ldt (32-bit Wine); namespaces and bubblewrap for the
+  Steam Runtime container (pressure-vessel); a 32-bit runtime.
+- **0.5.2**: Steam client; **ProtonTNU** (a fork of Proton-GE).
+- **0.5.x**: block I/O that sleeps instead of spinning, MSI for NVMe, AHCI
+  and audio; finer kernel locking (the big kernel lock split up);
+  Vulkan/OpenGL acceleration for Intel Xe (DRM driver, Mesa iris and ANV).
 - Later: S3 suspend; NVIDIA; more Wi-Fi chips (iwm, rtwn, athn, run);
   Bluetooth (HCI over USB); USB audio and UVC webcams; TNUFS, a
   copy-on-write filesystem with checksums and O(1) snapshots.

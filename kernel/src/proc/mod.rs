@@ -114,12 +114,26 @@ pub struct Process {
     /// ran on, 0 = any. A CPU runs its own tasks first and steals from the
     /// others only when it has none (cache and TLB affinity).
     pub home: u32,
+    pub c32: Compat,
 }
 
 impl Process {
     pub fn kstack_top(&self) -> u64 { (self.kstack.as_ptr() as u64 + self.kstack.len() as u64) & !0xF }
     pub fn mem_kb(&self) -> u64 { self.space.as_ref().map(|s| s.rss() * 4).unwrap_or(0) }
     pub fn is_leader(&self) -> bool { self.pid == self.tgid }
+}
+
+/// State of a 32-bit (i386) task.
+#[derive(Clone, Copy, Default)]
+pub struct Compat {
+    pub on: bool,
+    /// TLS descriptors (GDT entries 12-14, set_thread_area)
+    pub tls: [u64; 3],
+    /// the user's %fs and %gs selectors while it is off the CPU
+    pub fs: u16,
+    pub gs: u16,
+    /// per-thread scratch area below 4 GiB for converting structures
+    pub scratch: u64,
 }
 
 pub static PROCS: Mutex<BTreeMap<u32, Process>> = Mutex::new(BTreeMap::new());
@@ -239,7 +253,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         state: State::Ready, kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), root: String::from("/"),
         umask: 0o022, brk_start: 0, brk: 0, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: false, interrupted: false,
-        autoreap: false, exit_signal: 17, alarm_ms: 0, vfork_parent: 0, on_cpu: 0, home: 0,
+        autoreap: false, exit_signal: 17, alarm_ms: 0, vfork_parent: 0, on_cpu: 0, home: 0, c32: Compat::default(),
     }
 }
 
@@ -272,7 +286,7 @@ pub fn spawn_init(path: &str, args: &[&str]) -> Result<u32, i64> {
     let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
     let mut kstack = new_kstack();
     let tf = TrapFrame {
-        rip: img.entry, cs: gdt::USER_CS as u64, ss: gdt::USER_DS as u64, rflags: 0x202, rsp: img.rsp,
+        rip: img.entry, cs: if img.compat { gdt::USER32_CS } else { gdt::USER_CS } as u64, ss: gdt::USER_DS as u64, rflags: 0x202, rsp: img.rsp,
         rdi: img.rsp, ..Default::default()
     };
     let frame = push_frame(&mut kstack, &tf);
@@ -281,6 +295,7 @@ pub fn spawn_init(path: &str, args: &[&str]) -> Result<u32, i64> {
     p.space = Some(Arc::new(space));
     p.files = Arc::new(Mutex::new(Files { fds: vec![Some(con.clone()), Some(con.clone()), Some(con)], cloexec: vec![false; 3] }));
     p.brk_start = img.brk; p.brk = img.brk;
+    p.c32.on = img.compat;
     p.exe = String::from(path);
     p.cmdline = argv;
     PROCS.lock().insert(pid, p);
@@ -297,6 +312,23 @@ pub const CLONE_THREAD: u64 = 0x10000;
 pub const CLONE_SETTLS: u64 = 0x80000;
 pub const CLONE_PARENT_SETTID: u64 = 0x100000;
 pub const CLONE_CHILD_CLEARTID: u64 = 0x200000;
+/// A 32-bit task was cloned: the child gets the caller's i386 registers
+/// (the native call clobbered some), eax 0, the new stack, and the TLS
+/// descriptor of CLONE_SETTLS (`struct user_desc`).
+pub fn compat_child(pid: u32, regs: &TrapFrame, stack: u32, tls: Option<[u32; 4]>) {
+    let mut procs = PROCS.lock();
+    let Some(c) = procs.get_mut(&pid) else { return };
+    let f = unsafe { &mut *(c.frame as *mut TrapFrame) };
+    let (rip, cs, ss) = (f.rip, f.cs, f.ss);
+    *f = TrapFrame { rax: 0, rip, cs, ss, ..*regs };
+    if stack != 0 { f.rsp = stack as u64; }
+    if let Some(u) = tls {
+        let e = u[0] as usize;
+        if e >= gdt::TLS_MIN && e < gdt::TLS_MIN + 3 { c.c32.tls[e - gdt::TLS_MIN] = gdt::desc_from_user(u[1], u[2], u[3]); }
+    }
+    c.fs_base = 0;
+}
+
 pub const CLONE_CHILD_SETTID: u64 = 0x1000000;
 
 /// fork()/vfork()/clone(). `tf` is the parent's syscall frame.
@@ -331,6 +363,8 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         exit_signal: if thread { 0 } else { (flags & 0xff) as u32 }, alarm_ms: 0,
         vfork_parent: if flags & CLONE_VFORK != 0 { parent.pid } else { 0 },
         on_cpu: 0, home: 0,
+        // a 32-bit thread starts with its parent's segment registers (live: the parent is current)
+        c32: if parent.c32.on { let (f, g) = crate::arch::gdt::user_segs(); Compat { fs: f, gs: g, scratch: 0, ..parent.c32 } } else { Compat::default() },
     };
     let child_space = child.space.clone();
     let parent_space = parent.space.clone();
@@ -566,6 +600,7 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
         p.cpu_ms += ran.min(1000);
         if matches!(p.state, State::Running) { p.state = State::Ready; }
         fxsave(&mut p.fpu);
+        if p.c32.on { let (f, g) = gdt::user_segs(); p.c32.fs = f; p.c32.gs = g; }
         // still on its stack until the switch, but the kernel lock is only
         // released after it: no other CPU can pick or reap it before
         p.on_cpu = 0;
@@ -618,7 +653,15 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
     if crate::arch::cpu::read_cr3() & !0xfff != cr3 { unsafe { crate::arch::cpu::write_cr3(cr3); } }
     c.cr3.store(cr3, Ordering::Release);
     fxrstor(&p.fpu);
-    unsafe { crate::arch::cpu::wrmsr(0xC000_0100, p.fs_base); }
+    gdt::set_tls(&p.c32.tls);
+    if p.c32.on {
+        // the selectors load their bases from the descriptors
+        unsafe { crate::arch::cpu::wrmsr(0xC000_0100, p.fs_base); }
+        gdt::load_user_segs(p.c32.fs, p.c32.gs);
+    } else {
+        if gdt::user_segs() != (0, 0) { gdt::load_user_segs(0, 0); }
+        unsafe { crate::arch::cpu::wrmsr(0xC000_0100, p.fs_base); }
+    }
     {
         let mut r = CUR_ROOT.lock();
         if *r != p.root { *r = p.root.clone(); }

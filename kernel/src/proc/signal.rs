@@ -144,6 +144,14 @@ pub fn deliver(tf: &mut TrapFrame) {
             if act.flags & SA_RESTART == 0 || in_suspend { tf.rip += 2; tf.rax = (-4i64) as u64; } // EINTR
         }
         let Some(space) = p.space.clone() else { return };
+        if p.c32.on {
+            if !frame32(p, tf, &space, sig, act) {
+                let tgid = p.tgid;
+                crate::klog!("{}[{}]: cannot build signal frame - killed", p.name, pid);
+                exit_group_locked(&mut procs, tgid, SIGSEGV as i32);
+            }
+            return;
+        }
         // pick the stack
         let mut sp = tf.rsp;
         let on_alt = p.sig.alt_size != 0 && sp >= p.sig.alt_sp && sp < p.sig.alt_sp + p.sig.alt_size;
@@ -252,4 +260,110 @@ pub fn sigreturn(tf: &mut TrapFrame) -> i64 {
     let mask = r(296);
     super::with_current(|p| p.sig.mask = mask & !((1u64 << (SIGKILL - 1)) | (1u64 << (SIGSTOP - 1))));
     tf.rax as i64
+}
+
+// ------------------------------------------------------------ i386 frames
+
+/// i386 rt_sigframe: pretcode, sig, pinfo, puc, siginfo (128), ucontext
+/// (116: flags, link, stack_t, sigcontext (88), sigmask), retcode (8).
+/// Handlers without SA_SIGINFO get the same frame: they only look at `sig`,
+/// and both sigreturn calls find the ucontext from the stack pointer.
+const F32_INFO: u64 = 16;
+const F32_UC: u64 = 144;
+const F32_SIZE: u64 = 268;
+
+fn frame32(p: &mut Process, tf: &mut TrapFrame, space: &crate::mm::paging::AddressSpace, sig: u32, act: SigAction) -> bool {
+    let mut sp = tf.rsp & 0xffff_ffff;
+    let on_alt = p.sig.alt_size != 0 && sp >= p.sig.alt_sp && sp < p.sig.alt_sp + p.sig.alt_size;
+    if act.flags & SA_ONSTACK != 0 && p.sig.alt_size != 0 && p.sig.alt_flags & 2 == 0 && !on_alt {
+        sp = p.sig.alt_sp + p.sig.alt_size;
+    }
+    let fsz = super::fpu_size() as u64;
+    if sp < fsz + F32_SIZE + 128 { return false; }
+    sp -= fsz;
+    sp &= !63;
+    let fp_addr = sp;
+    sp -= F32_SIZE;
+    sp = ((sp + 4) & !15) - 4; // (esp + 4) 16-aligned at handler entry, as Linux
+    let frame = sp;
+
+    let mut fpu = super::Fpu::zeroed();
+    super::fxsave_current(&mut fpu);
+    let mut b = [0u8; F32_SIZE as usize];
+    let w = |b: &mut [u8], off: u64, v: u32| b[off as usize..off as usize + 4].copy_from_slice(&v.to_le_bytes());
+    w(&mut b, 0, act.restorer as u32);
+    w(&mut b, 4, sig);
+    w(&mut b, 8, (frame + F32_INFO) as u32);
+    w(&mut b, 12, (frame + F32_UC) as u32);
+    // siginfo
+    let mut info = [0u8; 128];
+    info[0..4].copy_from_slice(&(sig as i32).to_le_bytes());
+    let code: i32 = if sig == SIGSEGV && p.sig.fault_addr != 0 { 1 } else { 0 };
+    info[8..12].copy_from_slice(&code.to_le_bytes());
+    if code == 1 { info[16..24].copy_from_slice(&p.sig.fault_addr.to_le_bytes()); }
+    let info = crate::syscall::compat::siginfo32(&info);
+    b[F32_INFO as usize..F32_INFO as usize + 128].copy_from_slice(&info);
+    // ucontext
+    let u = F32_UC;
+    w(&mut b, u + 8, p.sig.alt_sp as u32);
+    w(&mut b, u + 12, p.sig.alt_flags | if on_alt { 1 } else { 0 });
+    w(&mut b, u + 16, p.sig.alt_size as u32);
+    let m = u + 20;
+    let (fs, gs) = crate::arch::gdt::user_segs();
+    let ds = crate::arch::gdt::USER_DS as u32;
+    for (i, v) in [gs as u32, fs as u32, ds, ds, tf.rdi as u32, tf.rsi as u32, tf.rbp as u32, tf.rsp as u32, tf.rbx as u32,
+                   tf.rdx as u32, tf.rcx as u32, tf.rax as u32, if sig == SIGSEGV { 14 } else { 0 }, 0, tf.rip as u32,
+                   tf.cs as u32, tf.rflags as u32, tf.rsp as u32, tf.ss as u32, fp_addr as u32, p.sig.mask as u32,
+                   p.sig.fault_addr as u32].iter().enumerate() {
+        w(&mut b, m + 4 * i as u64, *v);
+    }
+    let restore_mask = p.sig.saved_mask.take().unwrap_or(p.sig.mask);
+    b[(u + 108) as usize..(u + 116) as usize].copy_from_slice(&restore_mask.to_le_bytes());
+    if !space.write(fp_addr, &fpu.0[..fsz as usize]) || !space.write(frame, &b) { return false; }
+    p.sig.mask |= act.mask;
+    if act.flags & SA_NODEFER == 0 { p.sig.mask |= 1u64 << (sig - 1); }
+    p.sig.mask &= !((1u64 << (SIGKILL - 1)) | (1u64 << (SIGSTOP - 1)));
+    if act.flags & SA_RESETHAND != 0 { p.sig.actions[sig as usize] = SigAction::default(); }
+    p.sig.fault_addr = 0;
+    tf.rip = act.handler & 0xffff_ffff;
+    tf.rsp = frame;
+    tf.rax = sig as u64;
+    tf.rdx = frame + F32_INFO;
+    tf.rcx = frame + F32_UC;
+    tf.cs = crate::arch::gdt::USER32_CS as u64;
+    tf.ss = crate::arch::gdt::USER_DS as u64;
+    tf.rflags &= !(1 << 10 | 1 << 8); // DF, TF
+    super::fxrstor_from(&super::fresh_fpu());
+    true
+}
+
+/// sigreturn (119, `rt` false: the handler's `ret` and libc's `pop eax`
+/// left esp at frame + 8) and rt_sigreturn (173: esp at frame + 4).
+pub fn sigreturn32(tf: &mut TrapFrame, rt: bool) {
+    let frame = (tf.rsp & 0xffff_ffff).wrapping_sub(if rt { 4 } else { 8 });
+    let Some(space) = super::current_space() else { return };
+    let mut b = [0u8; 116];
+    if !space.read(frame + F32_UC, &mut b) { super::exit_current(SIGSEGV as i32); return; }
+    let r = |off: usize| u32::from_le_bytes(b[off..off + 4].try_into().unwrap()) as u64;
+    let m = 20;
+    tf.rdi = r(m + 16); tf.rsi = r(m + 20); tf.rbp = r(m + 24); tf.rsp = r(m + 28); tf.rbx = r(m + 32);
+    tf.rdx = r(m + 36); tf.rcx = r(m + 40); tf.rax = r(m + 44); tf.rip = r(m + 56);
+    tf.rflags = (r(m + 64) & 0x0000_0000_0024_0DD5) | 0x202;
+    tf.cs = crate::arch::gdt::USER32_CS as u64;
+    tf.ss = crate::arch::gdt::USER_DS as u64;
+    let (fs, gs) = (r(m + 4) as u16, r(m) as u16);
+    // only null or the TLS/user data selectors, with RPL 3
+    let ok = |s: u16| s == 0 || (s & 3 == 3 && (s >> 3 == 5 || ((s >> 3) as usize >= crate::arch::gdt::TLS_MIN && ((s >> 3) as usize) < crate::arch::gdt::TLS_MIN + 3)));
+    if ok(fs) && ok(gs) { crate::arch::gdt::load_user_segs(fs, gs); }
+    let fp = r(m + 76);
+    if fp != 0 {
+        let mut f = super::Fpu::zeroed();
+        let n = super::fpu_size();
+        if space.read(fp, &mut f.0[..n]) {
+            super::sanitize_fpu(&mut f);
+            super::fxrstor_from(&f);
+        }
+    }
+    let mask = u64::from_le_bytes(b[108..116].try_into().unwrap());
+    super::with_current(|p| p.sig.mask = mask & !((1u64 << (SIGKILL - 1)) | (1u64 << (SIGSTOP - 1))));
 }

@@ -1,12 +1,14 @@
 //! ELF64 loader: static (ET_EXEC) and position independent / dynamically
 //! linked (ET_DYN + PT_INTERP) executables, System V initial stack with the
-//! auxiliary vector expected by musl/glibc dynamic loaders.
+//! auxiliary vector expected by musl/glibc dynamic loaders. 32-bit i386
+//! programs (ELFCLASS32, EM_386) are loaded below 4 GiB with a 32-bit
+//! stack and auxiliary vector, and run in compatibility mode.
 use super::{USER_STACK_SIZE, USER_STACK_TOP};
 use crate::mm::paging::{AddressSpace, Backing, Vma, PROT_EXEC, PROT_READ, PROT_WRITE};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub struct Image { pub entry: u64, pub rsp: u64, pub brk: u64 }
+pub struct Image { pub entry: u64, pub rsp: u64, pub brk: u64, pub compat: bool }
 
 pub struct Creds { pub uid: u32, pub euid: u32, pub gid: u32, pub egid: u32, pub secure: bool }
 
@@ -83,6 +85,7 @@ fn load_segments(space: &AddressSpace, d: &[u8], want_base: u64) -> Result<Loade
 /// Load `d` into `space`. `read_interp` resolves the PT_INTERP path.
 pub fn load(space: &AddressSpace, d: &[u8], argv: &[String], envp: &[String], execfn: &str, cr: &Creds,
             read_interp: &dyn Fn(&str) -> Result<Vec<u8>, i64>) -> Result<Image, i64> {
+    if is_elf(d) && d.len() >= 52 && d[4] == 1 { return load32(space, d, argv, envp, execfn, cr, read_interp); }
     let main = load_segments(space, d, PIE_BASE)?;
     let mut entry = main.entry;
     let mut at_base = 0;
@@ -149,5 +152,124 @@ pub fn load(space: &AddressSpace, d: &[u8], argv: &[String], envp: &[String], ex
     // a little randomisation-free gap after the image, like Linux
     let brk = brk + 0x1000;
     space.add_vma(Vma { start: brk, end: brk, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "heap" });
-    Ok(Image { entry, rsp: sp, brk })
+    Ok(Image { entry, rsp: sp, brk, compat: false })
+}
+
+// ------------------------------------------------------------ i386
+
+const PIE_BASE32: u64 = 0x5655_6000;
+const INTERP_BASE32: u64 = 0xf7f0_0000;
+pub const STACK_TOP32: u64 = 0xffff_e000;
+
+fn load_segments32(space: &AddressSpace, d: &[u8], want_base: u64) -> Result<Loaded, i64> {
+    if !is_elf(d) || d.len() < 52 || d[4] != 1 || d[5] != 1 { return Err(ENOEXEC); }
+    if u16_at(d, 18) != 3 { return Err(ENOEXEC); } // EM_386
+    let etype = u16_at(d, 16);
+    if etype != 2 && etype != 3 { return Err(ENOEXEC); }
+    let phoff = u32_at(d, 28) as usize;
+    let phent = u16_at(d, 42) as usize;
+    let phnum = u16_at(d, 44) as usize;
+    if phent < 32 || phoff + phent * phnum > d.len() { return Err(ENOEXEC); }
+    let mut lo = u64::MAX;
+    for i in 0..phnum {
+        let o = phoff + i * phent;
+        if u32_at(d, o) == 1 { lo = lo.min(u32_at(d, o + 8) as u64 & !0xfff); }
+    }
+    if lo == u64::MAX { return Err(ENOEXEC); }
+    let bias = if etype == 3 { want_base.wrapping_sub(lo) } else { 0 };
+    let (mut end, mut phdr, mut interp) = (0u64, 0u64, None);
+    for i in 0..phnum {
+        let o = phoff + i * phent;
+        let ptype = u32_at(d, o);
+        let off = u32_at(d, o + 4) as usize;
+        let vaddr = (u32_at(d, o + 8) as u64).wrapping_add(bias);
+        let filesz = u32_at(d, o + 16) as usize;
+        let memsz = u32_at(d, o + 20) as u64;
+        match ptype {
+            3 => {
+                if off + filesz > d.len() { return Err(ENOEXEC); }
+                let s = d[off..off + filesz].split(|&c| c == 0).next().unwrap_or(&[]);
+                interp = Some(String::from(core::str::from_utf8(s).map_err(|_| ENOEXEC)?));
+            }
+            6 => phdr = vaddr,
+            1 => {
+                let flags = u32_at(d, o + 24);
+                if vaddr + memsz > STACK_TOP32 || vaddr < 0x1000 || off + filesz > d.len() || memsz < filesz as u64 { return Err(ENOEXEC); }
+                let mut prot = 0;
+                if flags & 4 != 0 { prot |= PROT_READ; }
+                if flags & 2 != 0 { prot |= PROT_WRITE; }
+                if flags & 1 != 0 { prot |= PROT_EXEC; }
+                let pstart = vaddr & !0xfff;
+                let pend = (vaddr + memsz + 0xfff) & !0xfff;
+                if !space.map_user(pstart, pend - pstart, crate::mm::paging::prot_flags(prot | PROT_WRITE)) { return Err(-12); }
+                if !space.write(vaddr, &d[off..off + filesz]) { return Err(-14); }
+                space.add_vma(Vma { start: pstart, end: pend, prot, backing: Backing::Anon, name: "elf" });
+                if prot & PROT_WRITE == 0 { space.mprotect(pstart, pend, prot); }
+                if off == 0 || (phoff >= off && phoff < off + filesz) { if phdr == 0 { phdr = vaddr + (phoff - off) as u64; } }
+                end = end.max(vaddr + memsz);
+            }
+            _ => {}
+        }
+    }
+    Ok(Loaded { base: bias.wrapping_add(lo), entry: (u32_at(d, 24) as u64).wrapping_add(bias), phdr, phnum: phnum as u64, phent: phent as u64, end, interp })
+}
+
+/// A 32-bit program: image, dynamic loader, stack and auxiliary vector below 4 GiB.
+fn load32(space: &AddressSpace, d: &[u8], argv: &[String], envp: &[String], execfn: &str, cr: &Creds,
+          read_interp: &dyn Fn(&str) -> Result<Vec<u8>, i64>) -> Result<Image, i64> {
+    space.compat.store(true, core::sync::atomic::Ordering::Relaxed);
+    let main = load_segments32(space, d, PIE_BASE32)?;
+    let mut entry = main.entry;
+    let mut at_base = 0;
+    if let Some(ip) = &main.interp {
+        let idata = read_interp(ip)?;
+        let li = load_segments32(space, &idata, INTERP_BASE32)?;
+        if li.interp.is_some() { return Err(ENOEXEC); }
+        entry = li.entry;
+        at_base = li.base;
+    }
+    let top = STACK_TOP32;
+    space.add_vma(Vma { start: top - USER_STACK_SIZE, end: top, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "stack" });
+    if !space.map_user(top - 0x10000, 0x10000, crate::mm::paging::prot_flags(PROT_READ | PROT_WRITE)) { return Err(-12); }
+    let mut sp = top;
+    let push_bytes = |b: &[u8], sp: &mut u64| -> u64 { *sp -= b.len() as u64; space.write(*sp, b); *sp };
+    let push_str = |s: &str, sp: &mut u64| -> u64 {
+        let mut b = Vec::with_capacity(s.len() + 1);
+        b.extend_from_slice(s.as_bytes());
+        b.push(0);
+        push_bytes(&b, sp)
+    };
+    let execfn_p = push_str(execfn, &mut sp);
+    let platform = push_str("i686", &mut sp);
+    let mut rnd = [0u8; 16];
+    crate::fs::file::random_bytes(&mut rnd);
+    let random = push_bytes(&rnd, &mut sp);
+    let env_ptrs: Vec<u64> = envp.iter().map(|e| push_str(e, &mut sp)).collect();
+    let arg_ptrs: Vec<u64> = argv.iter().map(|a| push_str(a, &mut sp)).collect();
+    sp &= !0xF;
+    let hwcap = crate::arch::cpu::cpuid(1, 0).edx as u64;
+    let auxv: [(u64, u64); 19] = [
+        (3, main.phdr), (4, main.phent), (5, main.phnum), (6, 4096), (7, at_base), (8, 0), (9, main.entry),
+        (11, cr.uid as u64), (12, cr.euid as u64), (13, cr.gid as u64), (14, cr.egid as u64),
+        (16, hwcap), (17, 100), (23, cr.secure as u64), (25, random), (31, execfn_p), (15, platform),
+        (51, 2048), (0, 0),
+    ];
+    let mut table: Vec<u32> = Vec::new();
+    table.push(arg_ptrs.len() as u32);
+    table.extend(arg_ptrs.iter().map(|&p| p as u32));
+    table.push(0);
+    table.extend(env_ptrs.iter().map(|&p| p as u32));
+    table.push(0);
+    for (k, v) in auxv.iter() { table.push(*k as u32); table.push(*v as u32); }
+    sp -= (table.len() * 4) as u64;
+    sp &= !0xF;
+    let bytes: Vec<u8> = table.iter().flat_map(|w| w.to_le_bytes()).collect();
+    if top - sp > 0x10000 - 0x100 {
+        if !space.map_user(sp & !0xfff, top - 0x10000 - (sp & !0xfff), crate::mm::paging::prot_flags(PROT_READ | PROT_WRITE)) { return Err(-7); }
+    }
+    if !space.write(sp, &bytes) { return Err(-14); }
+    if top - sp > USER_STACK_SIZE / 4 { return Err(-7); }
+    let brk = ((main.end + 0xfff) & !0xfff) + 0x1000;
+    space.add_vma(Vma { start: brk, end: brk, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "heap" });
+    Ok(Image { entry, rsp: sp, brk, compat: true })
 }

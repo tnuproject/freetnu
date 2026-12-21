@@ -8,6 +8,7 @@ const MAP_SHARED: u64 = 1;
 const MAP_FIXED: u64 = 0x10;
 const MAP_ANON: u64 = 0x20;
 const MAP_POPULATE: u64 = 0x8000;
+const MAP_32BIT: u64 = 0x40;
 const MAP_FIXED_NOREPLACE: u64 = 0x100000;
 
 pub fn dispatch(_tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 {
@@ -122,6 +123,12 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
         addr
     } else if addr != 0 && addr & 0xfff == 0 && addr >= MMAP_BOTTOM / 16 && addr + len <= 0x0000_7f00_0000_0000 && sp.range_free(addr, addr + len) {
         addr
+    } else if addr != 0 && addr & 0xfff == 0 && addr >= 0x10000 && addr + len <= 0x1_0000_0000 && sp.range_free(addr, addr + len)
+        && (sp.compat.load(core::sync::atomic::Ordering::Relaxed) || flags & MAP_32BIT != 0) {
+        addr // a hint below 4 GiB (32-bit programs, Wine)
+    } else if flags & MAP_32BIT != 0 {
+        // MAP_32BIT: the first 2 GiB (Wine and JITs)
+        match sp.find_free_in(len, 0x1000_0000, 0x8000_0000) { Some(a) => a, None => return ENOMEM }
     } else {
         match sp.find_free(len) { Some(a) => a, None => return ENOMEM }
     };

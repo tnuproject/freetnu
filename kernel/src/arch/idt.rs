@@ -1346,7 +1346,8 @@ pub fn init() {
         let idt = &mut *(&raw mut IDT);
         for i in 0..256 {
             let h = isr_table[i];
-            let dpl: u8 = if i == 3 { 3 } else { 0 };
+            // int3 and int 0x80 (the i386 system call) are allowed from ring 3
+            let dpl: u8 = if i == 3 || i == 0x80 { 3 } else { 0 };
             idt[i] = Gate {
                 off_lo: h as u16, sel: KERNEL_CS, ist: if i == 8 { 1 } else { 0 },
                 attr: 0x8E | (dpl << 5), off_mid: (h >> 16) as u16, off_hi: (h >> 32) as u32, _z: 0,

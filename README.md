@@ -31,7 +31,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 | | |
 |---|---|
 | 🦀 **Rust kernel** | ~30k lines of `no_std` Rust. Higher-half kernel booted by Limine (BIOS and UEFI), preemptive scheduler, copy-on-write `fork`, NX/SMEP/UMIP. |
-| 🐧 **Linux ABI** | Linux x86_64 syscall numbers and semantics (epoll, futex, signalfd, timerfd, inotify, memfd, SysV IPC, Unix sockets…). Unmodified glibc and musl binaries run directly. |
+| 🐧 **Linux ABI** | Linux x86_64 syscall numbers and semantics (epoll, futex, signalfd, timerfd, inotify, memfd, SysV IPC, Unix sockets…). Unmodified glibc and musl binaries run directly, 32-bit (i386) ones included. |
 | 🖥️ **Desktop** | KDE Plasma 6 on Wayland (KWin), SDDM, Firefox, Dolphin, Konsole and System Settings. Network, battery, volume and brightness work in the system tray. |
 | 📶 **Networking** | BSD-style TCP/IP stack (IPv4/IPv6, TCP with congestion control, DHCP, DNS, SNTP). Native Intel Wi-Fi 6/6E driver (iwx, WPA2) and Ethernet drivers. NetworkManager D-Bus API for Plasma. |
 | 🔊 **Sound** | Intel HD Audio driver with a native ALSA interface: playback, microphone/line-in capture, controls, timers, headphone-jack switching. PipeWire, WirePlumber and `plasma-pa` on the desktop. |
