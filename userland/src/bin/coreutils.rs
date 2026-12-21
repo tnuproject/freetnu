@@ -16,7 +16,7 @@ const UTILS: &[(&str, Util)] = &[
     ("diff", diff), ("dirname", dirname), ("dmesg", dmesg), ("du", du), ("echo", echo), ("env", envcmd),
     ("expr", expr), ("false", |_| 1), ("fetch", fetch), ("file", file), ("find", find), ("free", free), ("grep", grep),
     ("groups", groups), ("head", head), ("hexdump", xxd), ("hostname", hostname), ("id", id), ("kill", kill),
-    ("killall", killall), ("less", more), ("ln", ln), ("loadkeys", loadkeys), ("logname", whoami), ("ls", ls),
+    ("killall", killall), ("less", more), ("ln", ln), ("loadkeys", loadkeys), ("kbdmap", kbdmap), ("tzsetup", tzsetup), ("logname", whoami), ("ls", ls),
     ("lsblk", lsblk), ("lspci", lspci), ("mkdir", mkdir), ("mktemp", mktemp), ("more", more), ("mount", mount),
     ("mv", mv), ("nl", nl), ("nproc", |_| { println!("1"); 0 }), ("printenv", printenv), ("printf", printf),
     ("ps", ps), ("pwd", |_| { println!("{}", sys::getcwd()); 0 }), ("readlink", readlink), ("realpath", realpath),
@@ -908,8 +908,9 @@ fn who(_: &[String]) -> i32 { println!("{:<10} tty0         {}", users::name_of(
 fn date(a: &[String]) -> i32 {
     let o = opts(a, "d");
     let t = o.val('d').and_then(|d| d.trim_start_matches('@').parse().ok()).unwrap_or_else(time::now);
+    let utc = o.has('u');
+    let (tm, off, abbr) = if utc { (time::gmtime(t), 0, String::from("UTC")) } else { time::localtime(t) };
     if let Some(f) = o.rest.iter().find(|r| r.starts_with('+')) {
-        let tm = time::gmtime(t);
         let mut out = String::new(); let mut it = f[1..].chars();
         while let Some(c) = it.next() {
             if c != '%' { out.push(c); continue; }
@@ -918,16 +919,47 @@ fn date(a: &[String]) -> i32 {
                 Some('H') => out.push_str(&format!("{:02}", tm.hour)), Some('M') => out.push_str(&format!("{:02}", tm.min)), Some('S') => out.push_str(&format!("{:02}", tm.sec)),
                 Some('s') => out.push_str(&format!("{}", t)), Some('a') => out.push_str(time::WDAYS[tm.wday as usize]), Some('b') => out.push_str(time::MONTHS[tm.month as usize - 1]),
                 Some('F') => out.push_str(&format!("{}-{:02}-{:02}", tm.year, tm.month, tm.day)), Some('T') => out.push_str(&format!("{:02}:{:02}:{:02}", tm.hour, tm.min, tm.sec)),
+                Some('Z') => out.push_str(&abbr),
+                Some('z') => { let m = off.abs() / 60; out.push_str(&format!("{}{:02}{:02}", if off < 0 { '-' } else { '+' }, m / 60, m % 60)); }
+                Some('y') => out.push_str(&format!("{:02}", tm.year % 100)), Some('e') => out.push_str(&format!("{:2}", tm.day)),
+                Some('A') => out.push_str(["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][tm.wday as usize]),
+                Some('B') => out.push_str(["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][tm.month as usize - 1]),
+                Some('R') => out.push_str(&format!("{:02}:{:02}", tm.hour, tm.min)), Some('n') => out.push('\n'), Some('t') => out.push('\t'),
                 Some('%') => out.push('%'), Some(x) => { out.push('%'); out.push(x); } None => {}
             }
         }
         println!("{}", out);
-    } else { println!("{}", time::format_date(t)); }
+    } else {
+        println!("{} {} {:2} {:02}:{:02}:{:02} {} {}", time::WDAYS[tm.wday as usize], time::MONTHS[tm.month as usize - 1], tm.day, tm.hour, tm.min, tm.sec, abbr, tm.year);
+    }
     0
 }
 
+/// tzsetup [ZONE]: set the system time zone (FreeBSD's tzsetup(8)); without
+/// an argument, pick region, country and zone from menus (zone.tab).
+fn tzsetup(a: &[String]) -> i32 {
+    let set = |z: &str| -> i32 {
+        match time::set_zone("", z) {
+            Ok(()) => { println!("Time zone set to {} ({})", z, time::format_date(time::now())); 0 }
+            Err(-2) => { eprintln!("tzsetup: {}: no such zone in {}", z, time::ZONEINFO); 1 }
+            Err(e) => { eprintln!("tzsetup: {}", sys::strerror(e)); 1 }
+        }
+    };
+    match a.get(1).map(|s| s.as_str()) {
+        Some("-l") => { for (z, cc, c) in time::zones() { println!("{:<32} {}  {}", z, cc, c); } return 0; }
+        Some("-p") => { println!("{}", time::zone_name()); return 0; }
+        Some(z) => return set(z),
+        None => {}
+    }
+    let mut t = tnu::tui::Tui::new("Time zone");
+    let r = tnu::tui::zone_menu(&mut t, &time::zone_name());
+    drop(t);
+    match r { Some(z) => set(&z), None => 1 }
+}
+
+
 fn cal(_: &[String]) -> i32 {
-    let tm = time::gmtime(time::now());
+    let tm = time::localtime(time::now()).0;
     let names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     let title = format!("{} {}", names[tm.month as usize - 1], tm.year);
     println!("{:^20}", title);
@@ -966,7 +998,7 @@ fn sleep(a: &[String]) -> i32 {
 fn uptime(a: &[String]) -> i32 {
     let si = sys::sysinfo();
     if a.get(1).map(|s| s.as_str()) == Some("-p") { println!("up {}", time::format_duration(si.uptime_ms)); return 0; }
-    let tm = time::gmtime(time::now());
+    let tm = time::localtime(time::now()).0;
     println!(" {:02}:{:02}:{:02} up {},  1 user,  {} processes,  load average: 0.00, 0.00, 0.00", tm.hour, tm.min, tm.sec, time::format_duration(si.uptime_ms), si.procs);
     0
 }
@@ -1135,10 +1167,40 @@ fn umount(a: &[String]) -> i32 {
 }
 
 fn loadkeys(a: &[String]) -> i32 {
-    match a.get(1) {
-        None => { println!("current keymap: {}\navailable: us it", sys::get_keymap()); 0 }
-        Some(k) => { if sys::set_keymap(k) < 0 { eprintln!("loadkeys: unknown keymap '{}' (available: us it)", k); return 1; } let _ = fs::write("/etc/vconsole.conf", format!("KEYMAP={}\n", k).as_bytes()); println!("Loaded keymap {}", k); 0 }
+    match a.get(1).map(|s| s.as_str()) {
+        None => { println!("current keymap: {}\n(loadkeys -l lists the {} keymaps in {})", sys::get_keymap(), tnu::kbd::index("en").len(), tnu::kbd::DIR); 0 }
+        Some("-l") | Some("--list") => {
+            for (n, d) in tnu::kbd::index(&lang()) { println!("{:<14} {}", n, d); }
+            0
+        }
+        Some(k) => set_keymap(k),
     }
+}
+
+fn lang() -> String {
+    let l = tnu::env::var("LANG").unwrap_or_default();
+    String::from(l.get(..2).unwrap_or("en"))
+}
+
+fn set_keymap(k: &str) -> i32 {
+    let k = k.trim_end_matches(".kbd");
+    if let Err(e) = tnu::kbd::load(k) { eprintln!("loadkeys: {} (see loadkeys -l)", e); return 1; }
+    if sys::getuid() == 0 { let _ = fs::write("/etc/vconsole.conf", format!("KEYMAP={}\n", k).as_bytes()); }
+    println!("Loaded keymap {}", k);
+    0
+}
+
+/// kbdmap: pick the console keymap from a menu (FreeBSD's kbdmap(1)).
+fn kbdmap(a: &[String]) -> i32 {
+    if let Some(k) = a.get(1) { if k != "-r" { return set_keymap(k); } }
+    let items = tnu::kbd::index(&lang());
+    if items.is_empty() { eprintln!("kbdmap: no keymaps in {}", tnu::kbd::DIR); return 1; }
+    let cur = sys::get_keymap();
+    let start = items.iter().position(|(n, _)| *n == cur).unwrap_or(0);
+    let mut t = tnu::tui::Tui::new("Keyboard");
+    let r = t.menu("Keyboard", "Choose your keyboard layout:", &items, start);
+    drop(t);
+    match r { Some(i) => set_keymap(&items[i].0), None => 1 }
 }
 
 fn stty(a: &[String]) -> i32 {

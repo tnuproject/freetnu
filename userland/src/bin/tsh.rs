@@ -809,7 +809,7 @@ fn prompt(sh: &Shell) -> String {
             Some('u') => o.push_str(&user), Some('h') | Some('H') => o.push_str(&host), Some('w') => o.push_str(&cwd),
             Some('W') => o.push_str(fs::basename(&cwd)), Some('$') => o.push(if sys::geteuid() == 0 { '#' } else { '$' }),
             Some('e') => o.push('\x1b'), Some('n') => o.push('\n'), Some('[') | Some(']') => {},
-            Some('t') => { let t = tnu::time::gmtime(tnu::time::now()); o.push_str(&format!("{:02}:{:02}:{:02}", t.hour, t.min, t.sec)); }
+            Some('t') => { let t = tnu::time::localtime(tnu::time::now()).0; o.push_str(&format!("{:02}:{:02}:{:02}", t.hour, t.min, t.sec)); }
             Some('?') => o.push_str(&format!("{}", sh.last)),
             Some(x) => { o.push('\\'); o.push(x); } None => {}
         }

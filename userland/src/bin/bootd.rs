@@ -41,6 +41,13 @@ const INFO: &str = "\x1b[1;36m INFO \x1b[0m";
 
 fn status(tag: &str, msg: &str) { println!("[{}] {}", tag, msg); }
 
+fn load_keymap(k: &str) {
+    match tnu::kbd::load(k) {
+        Ok(()) => status(OK, &format!("Loaded keymap {}.", k)),
+        Err(e) => status(FAIL, &format!("Keymap {}: {}.", k, e)),
+    }
+}
+
 fn parse_unit(name: &str, text: &str) -> Unit {
     let mut u = Unit { name: String::from(name), desc: String::from(name), exec: Vec::new(), kind: Kind::Simple, restart: Restart::No,
         user: 0, enabled: true, foreground: false, tty: None, pid: 0, state: St::Inactive, restarts: 0, last_start: 0, exit_code: 0 };
@@ -175,8 +182,13 @@ fn main() -> i32 {
     if let Ok(v) = fs::read_to_string("/etc/vconsole.conf") {
         if let Some(k) = v.lines().find_map(|l| l.strip_prefix("KEYMAP=")) {
             let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
-            if !cmdline.contains("keymap=") { sys::set_keymap(k.trim()); status(OK, &format!("Loaded keymap {}.", k.trim())); }
+            if !cmdline.contains("keymap=") { load_keymap(k.trim()); }
         }
+    }
+    // keymap= on the command line: the kernel only knows us/it, the full
+    // FreeBSD table comes from /usr/share/vt/keymaps
+    if let Some(k) = fs::read_to_string("/proc/cmdline").unwrap_or_default().split_whitespace().find_map(|a| a.strip_prefix("keymap=")) {
+        if k != "us" { load_keymap(k); }
     }
     status(OK, "Mounted /proc, /dev, /run, /tmp.");
     status(OK, "Reached target Local File Systems.");

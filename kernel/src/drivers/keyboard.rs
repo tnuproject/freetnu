@@ -1,4 +1,5 @@
-//! PS/2 keyboard (i8042), scancode set 1, with US and IT layouts.
+//! PS/2 keyboard (i8042), scancode set 1: built-in US and IT layouts and
+//! loadable FreeBSD vt(4) keymaps (all of /usr/share/vt/keymaps).
 //! USB keyboards are handled natively by drivers::xhci, which feeds
 //! translated set-1 scancodes into `handle_scancode`.
 use crate::arch::cpu::{inb, outb};
@@ -13,14 +14,195 @@ static E0: AtomicBool = AtomicBool::new(false);
 static LAYOUT: AtomicU8 = AtomicU8::new(0); // 0 = us, 1 = it
 pub static PRESENT: AtomicBool = AtomicBool::new(false);
 
+static NUM: AtomicBool = AtomicBool::new(true);
+static SCROLL: AtomicBool = AtomicBool::new(false);
+/// pending dead key (accent index, 0 = none)
+static DEADK: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// A console keymap loaded from a FreeBSD vt(4) .kbd file (compiled by
+/// libtnu's `kbd` module): 8 columns per key (base, shift, ctrl, ctrl+shift,
+/// then the same with Alt), the lock behaviour of each key and the dead-key
+/// accent tables.
+pub struct Keymap {
+    name: [u8; 16],
+    keys: [[u32; 8]; 128],
+    locks: [u8; 128],
+    acc: alloc::vec::Vec<(u32, u32, alloc::vec::Vec<(u32, u32)>)>,
+}
+static KMAP: core::sync::atomic::AtomicPtr<Keymap> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+const SPECIAL: u32 = 0x8000_0000;
+
 pub fn set_layout(name: &str) -> bool {
-    match name {
-        "us" => { LAYOUT.store(0, Ordering::Relaxed); true }
-        "it" => { LAYOUT.store(1, Ordering::Relaxed); true }
-        _ => false,
+    let l = match name { "us" => 0, "it" => 1, _ => return false };
+    LAYOUT.store(l, Ordering::Relaxed);
+    // a replaced table is leaked on purpose: the interrupt handler may be
+    // reading it (a few KiB, only when the layout changes)
+    KMAP.store(core::ptr::null_mut(), Ordering::SeqCst);
+    true
+}
+
+/// Install a compiled keymap ("TKM1" table).
+pub fn load_table(b: &[u8]) -> bool {
+    let rd = |o: usize| -> Option<u32> { b.get(o..o + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]])) };
+    if b.len() < 4 + 16 + 128 * 32 + 128 + 4 || &b[..4] != b"TKM1" { return false; }
+    let mut km = alloc::boxed::Box::new(Keymap { name: [0; 16], keys: [[0; 8]; 128], locks: [0; 128], acc: alloc::vec::Vec::new() });
+    km.name.copy_from_slice(&b[4..20]);
+    let mut o = 20;
+    for k in 0..128 { for c in 0..8 { km.keys[k][c] = rd(o).unwrap_or(0); o += 4; } }
+    km.locks.copy_from_slice(&b[o..o + 128]);
+    o += 128;
+    let n = rd(o).unwrap_or(0).min(32);
+    o += 4;
+    for _ in 0..n {
+        let (Some(d), Some(base), Some(np)) = (rd(o), rd(o + 4), rd(o + 8)) else { return false };
+        o += 12;
+        let mut pairs = alloc::vec::Vec::new();
+        for _ in 0..np.min(256) {
+            let (Some(x), Some(y)) = (rd(o), rd(o + 4)) else { return false };
+            pairs.push((x, y));
+            o += 8;
+        }
+        km.acc.push((d, base, pairs));
+    }
+    DEADK.store(0, Ordering::Relaxed);
+    KMAP.store(alloc::boxed::Box::into_raw(km), Ordering::SeqCst);
+    true
+}
+
+pub fn layout() -> alloc::string::String {
+    let p = KMAP.load(Ordering::SeqCst);
+    if !p.is_null() {
+        let n = unsafe { &(*p).name };
+        let l = n.iter().position(|&c| c == 0).unwrap_or(16);
+        return alloc::string::String::from(core::str::from_utf8(&n[..l]).unwrap_or("custom"));
+    }
+    alloc::string::String::from(if LAYOUT.load(Ordering::Relaxed) == 1 { "it" } else { "us" })
+}
+
+/// FreeBSD keycode of a set-1 scancode (E0-prefixed keys are 89..107).
+fn keycode(ext: bool, code: u8) -> Option<usize> {
+    if !ext { return Some(code as usize); }
+    Some(match code {
+        0x1C => 89, 0x1D => 90, 0x35 => 91, 0x37 => 92, 0x38 => 93, 0x47 => 94, 0x48 => 95, 0x49 => 96,
+        0x4B => 97, 0x4D => 98, 0x4F => 99, 0x50 => 100, 0x51 => 101, 0x52 => 102, 0x53 => 103,
+        0x5B => 105, 0x5C => 106, 0x5D => 107, _ => return None,
+    })
+}
+
+struct Buf { b: [u8; 24], n: usize }
+impl Buf {
+    fn new() -> Buf { Buf { b: [0; 24], n: 0 } }
+    fn put(&mut self, s: &[u8]) { for &c in s { if self.n < 24 { self.b[self.n] = c; self.n += 1; } } }
+    fn num(&mut self, v: u32) { if v >= 10 { self.num(v / 10); } self.put(&[b'0' + (v % 10) as u8]); }
+    fn ch(&mut self, c: u32) { let mut t = [0u8; 4]; if let Some(c) = char::from_u32(c) { self.put(c.encode_utf8(&mut t).as_bytes()); } }
+    fn get(&self) -> &[u8] { &self.b[..self.n] }
+}
+
+/// Escape sequence of a FreeBSD function-key action (fkey01..fkey64).
+fn fkey(n: u32, out: &mut Buf) {
+    let shift = SHIFT.load(Ordering::Relaxed);
+    let ctrl = CTRL.load(Ordering::Relaxed);
+    match n {
+        1..=48 => {
+            let f = (n - 1) % 12;
+            let m = [0, 2, 5, 6][((n - 1) / 12) as usize];
+            const C: [u32; 8] = [15, 17, 18, 19, 20, 21, 23, 24];
+            if f < 4 {
+                if m == 0 { out.put(b"\x1bO"); } else { out.put(b"\x1b[1;"); out.num(m); }
+                out.put(&[b'P' + f as u8]);
+            } else {
+                out.put(b"\x1b["); out.num(C[f as usize - 4]);
+                if m != 0 { out.put(b";"); out.num(m); }
+                out.put(b"~");
+            }
+        }
+        52 => out.put(b"-"),
+        56 => out.put(b"+"),
+        49..=61 => {
+            let m = 1 + shift as u32 + 4 * ctrl as u32;
+            let (letter, tilde) = match n {
+                49 => (b'H', 0), 50 => (b'A', 0), 51 => (0, 5), 53 => (b'D', 0), 54 => (b'E', 0), 55 => (b'C', 0),
+                57 => (b'F', 0), 58 => (b'B', 0), 59 => (0, 6), 60 => (0, 2), _ => (0, 3),
+            };
+            out.put(b"\x1b[");
+            if letter != 0 {
+                if m > 1 { out.put(b"1;"); out.num(m); }
+                out.put(&[letter]);
+            } else {
+                out.num(tilde);
+                if m > 1 { out.put(b";"); out.num(m); }
+                out.put(b"~");
+            }
+        }
+        _ => {}
     }
 }
-pub fn layout() -> &'static str { if LAYOUT.load(Ordering::Relaxed) == 1 { "it" } else { "us" } }
+
+/// Translate a key press with a loaded keymap.
+fn translate(km: &Keymap, ext: bool, code: u8) {
+    let Some(k) = keycode(ext, code) else { return };
+    if k >= 128 { return; }
+    let lock = km.locks[k];
+    let caps = CAPS.load(Ordering::Relaxed);
+    let num = NUM.load(Ordering::Relaxed);
+    let mut shift = SHIFT.load(Ordering::Relaxed);
+    if (lock & 1 != 0 && caps) ^ (lock & 2 != 0 && num) { shift = !shift; }
+    let ctrl = CTRL.load(Ordering::Relaxed);
+    let base = shift as usize | (ctrl as usize) << 1;
+    let plain = km.keys[k][base];
+    // AltGr picks the Alt columns where they differ; any other Alt is Meta
+    // (ESC prefix), as on Linux and in xterm
+    let (a, meta) = if ALTGR.load(Ordering::Relaxed) && km.keys[k][base | 4] != plain {
+        (km.keys[k][base | 4], false)
+    } else {
+        (plain, ALT.load(Ordering::Relaxed) || ALTGR.load(Ordering::Relaxed))
+    };
+    let mut out = Buf::new();
+    if a & SPECIAL == 0 {
+        let mut c = a;
+        if k == 14 && c == 8 { c = 0x7f; } // Backspace sends DEL, like Linux (VERASE)
+        let d = DEADK.swap(0, Ordering::Relaxed);
+        if d != 0 {
+            if let Some((_, accent, pairs)) = km.acc.iter().find(|x| x.0 == d) {
+                match pairs.iter().find(|p| p.0 == c) {
+                    Some(p) => c = p.1,
+                    None => { out.ch(*accent); if c == ' ' as u32 { c = 0; } }
+                }
+            }
+        }
+        if c != 0 || k == 3 || k == 57 {
+            if meta && c < 0x80 { out.put(b"\x1b"); }
+            out.ch(c);
+        }
+        emit(out.get());
+        return;
+    }
+    let arg = a & 0xFFFF;
+    match (a >> 16) & 0x7FFF {
+        2 => {
+            match arg {
+                0 => { CAPS.fetch_xor(true, Ordering::Relaxed); }
+                1 => { NUM.fetch_xor(true, Ordering::Relaxed); }
+                2 => { SCROLL.fetch_xor(true, Ordering::Relaxed); }
+                _ => {}
+            }
+            set_leds();
+        }
+        3 => { if meta { out.put(b"\x1b"); } fkey(arg, &mut out); emit(out.get()); }
+        4 => { if arg >= 1 { crate::drivers::console::switch_vt(arg as usize - 1); } }
+        5 => {
+            let d = DEADK.swap(arg, Ordering::Relaxed);
+            if d == arg {
+                // the same dead key twice types the accent itself
+                DEADK.store(0, Ordering::Relaxed);
+                if let Some(x) = km.acc.iter().find(|x| x.0 == arg) { out.ch(x.1); emit(out.get()); }
+            }
+        }
+        6 => emit(b"\x1b[Z"),
+        _ => {}
+    }
+}
 
 fn wait_write() -> bool { for _ in 0..100_000 { if unsafe { inb(0x64) } & 2 == 0 { return true; } } false }
 fn wait_read() -> bool { for _ in 0..100_000 { if unsafe { inb(0x64) } & 1 != 0 { return true; } } false }
@@ -48,7 +230,7 @@ pub fn init() -> bool {
 
 fn set_leds() {
     if !PRESENT.load(Ordering::Relaxed) { return; }
-    let v = if CAPS.load(Ordering::Relaxed) { 4 } else { 0 };
+    let v = if CAPS.load(Ordering::Relaxed) { 4 } else { 0 } | if NUM.load(Ordering::Relaxed) { 2 } else { 0 } | SCROLL.load(Ordering::Relaxed) as u8;
     unsafe {
         if wait_write() { outb(0x60, 0xED); }
         if wait_write() { outb(0x60, v); }
@@ -167,7 +349,10 @@ pub fn handle_scancode(sc: u8) {
         return;
     }
     if grabbed || raw_owner { return; }
+    let km = KMAP.load(Ordering::SeqCst);
+    if !km.is_null() { translate(unsafe { &*km }, ext, code); return; }
     if !ext && code == 0x3A { CAPS.fetch_xor(true, Ordering::Relaxed); set_leds(); return; }
+    if !ext && code == 0x45 { NUM.fetch_xor(true, Ordering::Relaxed); set_leds(); return; }
     if ext {
         match code {
             0x48 => emit(b"\x1b[A"), 0x50 => emit(b"\x1b[B"),

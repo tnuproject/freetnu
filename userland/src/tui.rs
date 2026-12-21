@@ -3,7 +3,7 @@
 use crate::term::{self, Key, Keys};
 use crate::{print, io};
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 pub struct Tui { pub keys: Keys, pub cols: usize, pub rows: usize, old_mode: u64, pub title: String }
@@ -172,5 +172,29 @@ impl Tui {
             print!("\x1b[{};{}H\x1b[0;90;47m{:<width$}", y + 6 + i + 1, x + 2, l, width = w - 6);
         }
         io::flush();
+    }
+}
+
+/// Time zone picker: region, then zone (zone.tab with country names); "UTC" first.
+pub fn zone_menu(t: &mut Tui, cur: &str) -> Option<String> {
+    let zones = crate::time::zones();
+    let countries = crate::time::countries();
+    let mut regions: Vec<String> = Vec::new();
+    for (z, _, _) in &zones { let r = z.split('/').next().unwrap_or("").to_string(); if !regions.contains(&r) { regions.push(r); } }
+    let mut items: Vec<(String, String)> = alloc::vec![(String::from("UTC"), String::from("Coordinated Universal Time"))];
+    items.extend(regions.iter().map(|r| (r.clone(), String::new())));
+    loop {
+        let start = items.iter().position(|(r, _)| cur.starts_with(r.as_str())).unwrap_or(0);
+        let r = t.menu("Time zone", "Select a region:", &items, start)?;
+        if r == 0 { return Some(String::from("UTC")); }
+        let reg = &items[r].0;
+        let list: Vec<(String, String)> = zones.iter().filter(|(z, _, _)| z.starts_with(&alloc::format!("{}/", reg))).map(|(z, cc, c)| {
+            let country = countries.iter().find(|(k, _)| k == cc).map(|(_, n)| n.as_str()).unwrap_or(cc);
+            (z[reg.len() + 1..].to_string(), if c.is_empty() { country.to_string() } else { alloc::format!("{} — {}", country, c) })
+        }).collect();
+        let start = list.iter().position(|(z, _)| cur.ends_with(z.as_str())).unwrap_or(0);
+        if let Some(i) = t.menu("Time zone", &alloc::format!("Select a zone in {}:", reg), &list, start) {
+            return Some(alloc::format!("{}/{}", reg, list[i].0));
+        }
     }
 }

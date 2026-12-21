@@ -147,7 +147,7 @@ OFFLINE_PKGS = ["hello", "cowsay", "fortune", "fortune-data", "tuxjail", "nano",
 
 COREUTILS = ["arch", "base64", "basename", "cal", "cat", "chmod", "chown", "clear", "cmp", "cp", "cut", "date", "df", "diff",
     "dirname", "dmesg", "du", "echo", "env", "expr", "false", "fetch", "file", "find", "free", "grep", "groups", "head", "hexdump",
-    "hostname", "id", "kill", "killall", "ktrace", "less", "ln", "loadkeys", "logname", "ls", "lsblk", "lspci", "mkdir", "mktemp", "more",
+    "hostname", "id", "kill", "killall", "ktrace", "less", "ln", "loadkeys", "kbdmap", "tzsetup", "logname", "ls", "lsblk", "lspci", "mkdir", "mktemp", "more",
     "mount", "mv", "nl", "nproc", "printenv", "printf", "ps", "pwd", "readlink", "realpath", "reset", "rev", "rm", "rmdir", "seq",
     "sha256sum", "sleep", "sort", "stat", "stty", "sync", "tail", "tar", "tee", "test", "[", "top", "touch", "tr", "true", "tty",
     "umount", "uname", "uniq", "uptime", "users", "watch", "wc", "which", "who", "whoami", "xargs", "xxd", "yes"]
@@ -314,6 +314,26 @@ def install_terminfo():
         os.makedirs(dst, exist_ok=True)
         shutil.copyfile(built[0], os.path.join(dst, "freetnu"))
 
+def zoneinfo():
+    """Compile the time zone database (rootfs/usr/share/zoneinfo/tzdata.zi,
+    IANA tz, public domain) into TZif files with zic, as FreeBSD does."""
+    zi = os.path.join(STAGE, "usr/share/zoneinfo")
+    zic = shutil.which("zic") or ("/usr/sbin/zic" if os.path.exists("/usr/sbin/zic") else None)
+    if zic:
+        r = subprocess.run([zic, "-b", "fat", "-d", zi, os.path.join(zi, "tzdata.zi")], capture_output=True, text=True)
+        if r.returncode == 0 and os.path.exists(os.path.join(zi, "Europe/Rome")):
+            return
+        print("warning: zic failed: " + r.stderr.strip()[:300])
+    # no zic: copy the build host's compiled zones
+    host = "/usr/share/zoneinfo"
+    if not os.path.isdir(host):
+        print("warning: no zic and no host zoneinfo: only UTC will be available"); return
+    for d in os.listdir(host):
+        if d in ("posix", "right", "posixrules") or d.endswith(".tab") or d.endswith(".zi") or d.startswith("+"): continue
+        s, t = os.path.join(host, d), os.path.join(zi, d)
+        if os.path.isdir(s): shutil.copytree(s, t, dirs_exist_ok=True)
+        elif os.path.isfile(s): shutil.copyfile(s, t)
+
 def shadow_hash(pw):
     salt = os.urandom(8).hex()
     return f"$tnu${salt}${hashlib.sha256((salt + pw).encode()).hexdigest()}"
@@ -322,6 +342,7 @@ def main():
     if os.path.exists(STAGE): shutil.rmtree(STAGE)
     shutil.copytree(os.path.join(ROOT, "rootfs"), STAGE, symlinks=True)
     for d in EMPTY_DIRS: os.makedirs(os.path.join(STAGE, d), exist_ok=True)
+    zoneinfo()
     # /var/run and /var/lock point into /run, like on Linux (dbus, seatd, sddm use them)
     for l, t in [("var/run", "../run"), ("var/lock", "../run/lock")]:
         if not os.path.lexists(os.path.join(STAGE, l)): os.symlink(t, os.path.join(STAGE, l))

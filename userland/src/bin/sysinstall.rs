@@ -54,9 +54,11 @@ fn main() -> i32 {
                 match c { 0 => step = 1, 1 => { t.end(); println!("Type 'exit' to return to the installer."); tnu::process::run(&["/bin/tsh"]); t = Tui::new(&format!("FreeTNU {} Installer", ver)); } _ => { t.end(); return 0; } }
             }
             1 => {
-                let items = vec![(String::from("us"), String::from("English (US)")), (String::from("it"), String::from("Italiano"))];
-                match t.menu("Keyboard", "Choose the keyboard layout:", &items, if p.keymap == "it" { 1 } else { 0 }) {
-                    Some(i) => { p.keymap = items[i].0.clone(); sys::set_keymap(&p.keymap); step = 2; } None => step = 0,
+                let mut items = tnu::kbd::index("en");
+                if items.is_empty() { items = vec![(String::from("us"), String::from("English (US)")), (String::from("it"), String::from("Italiano"))]; }
+                let cur = items.iter().position(|(n, _)| *n == p.keymap).unwrap_or(0);
+                match t.menu("Keyboard", "Choose the keyboard layout (FreeBSD vt keymaps):", &items, cur) {
+                    Some(i) => { p.keymap = items[i].0.clone(); let _ = tnu::kbd::load(&p.keymap); step = 2; } None => step = 0,
                 }
             }
             2 => match t.input("Hostname", "Choose a name for this computer (letters, digits and '-'):", &p.hostname, false) {
@@ -107,8 +109,8 @@ fn main() -> i32 {
                 None => step = 5,
             },
             7 => {
-                let items = vec![(String::from("UTC"), String::from("Coordinated Universal Time")), (String::from("Europe/Rome"), String::from("Italy (CET/CEST)")), (String::from("Europe/London"), String::from("United Kingdom")), (String::from("America/New_York"), String::from("US Eastern"))];
-                match t.menu("Time zone", "Select your time zone:", &items, 0) { Some(i) => { p.tz = items[i].0.clone(); step = 8; } None => step = 6 }
+                let cur = if p.tz.is_empty() { tnu::time::zone_name() } else { p.tz.clone() };
+                match tnu::tui::zone_menu(&mut t, &cur) { Some(z) => { p.tz = z; step = 8; } None => step = 6 }
             }
             8 => {
                 let summary = format!(
@@ -149,7 +151,7 @@ fn overlay(p: &Plan, ov: &str) -> Result<(), String> {
     fs::mkdir_p(&format!("{}/bootd", etc), 0o755).map_err(|e| format!("{}: {}", ov, sys::strerror(e)))?;
     let _ = fs::write(&format!("{}/hostname", etc), format!("{}\n", p.hostname).as_bytes());
     let _ = fs::write(&format!("{}/vconsole.conf", etc), format!("KEYMAP={}\n", p.keymap).as_bytes());
-    let _ = fs::write(&format!("{}/timezone", etc), format!("{}\n", p.tz).as_bytes());
+    if tnu::time::set_zone(ov, &p.tz).is_err() { let _ = fs::write(&format!("{}/timezone", etc), format!("{}\n", p.tz).as_bytes()); }
     let _ = fs::write(&format!("{}/fstab", etc), format!("# / is an ext3 filesystem on the FreeTNU partition (mounted by the kernel\n# from root= on the boot command line; changes are committed every few seconds).\n# <device>              <mount>  <type>\nPARTLABEL=FreeTNU       /        ext3    defaults  0 1\nPARTLABEL=ESP           /boot/efi vfat   noauto    0 2\n").as_bytes());
     let issue = String::from("\x1b[1;36mFreeTNU\x1b[0m \\r — \\s \\m (\\l)\n\n");
     let _ = fs::write(&format!("{}/issue", etc), issue.as_bytes());

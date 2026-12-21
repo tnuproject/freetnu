@@ -95,7 +95,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         501 => match uslice_mut(a, b as usize) { Ok(s) => crate::log::dmesg(s) as i64, Err(e) => e },
         103 => sys_syslog(a as i32, b, c as i64),
         502 => sys_keymap(a, b),
-        503 => match uslice_mut(a, b as usize) { Ok(s) => { let l = crate::drivers::keyboard::layout().as_bytes(); let k = l.len().min(s.len()); s[..k].copy_from_slice(&l[..k]); k as i64 } Err(e) => e },
+        503 => match uslice_mut(a, b as usize) { Ok(s) => { let l = crate::drivers::keyboard::layout(); let l = l.as_bytes(); let k = l.len().min(s.len()); s[..k].copy_from_slice(&l[..k]); k as i64 } Err(e) => e },
         504 => match uslice(a, b as usize) { Ok(s) => { if let Ok(t) = core::str::from_utf8(s) { crate::klog!("{}", t.trim_end()); } 0 } Err(e) => e },
         505 => sys_sysinfo_tnu(a),
         506 => sys_persist_install(a, b),
@@ -768,6 +768,10 @@ fn sys_proclist(buf: u64, max: u64) -> i64 {
 
 fn sys_keymap(p: u64, len: u64) -> i64 {
     let s = match uslice(p, len as usize) { Ok(s) => s, Err(e) => return e };
+    if s.starts_with(b"TKM1") {
+        if !super::is_root() { return -1; }
+        return if crate::drivers::keyboard::load_table(s) { 0 } else { EINVAL };
+    }
     let Ok(name) = core::str::from_utf8(s) else { return EINVAL };
     if crate::drivers::keyboard::set_layout(name.trim()) { 0 } else { EINVAL }
 }

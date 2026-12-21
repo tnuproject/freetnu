@@ -73,7 +73,9 @@ pub fn getpgid() -> i32 { unsafe { syscall3(SYS_GETPGID, 0, 0, 0) as i32 } }
 pub fn sethostname(h: &str) -> i64 { unsafe { syscall3(SYS_SETHOSTNAME, h.as_ptr() as u64, h.len() as u64, 0) } }
 pub fn klog(msg: &str) { unsafe { syscall3(SYS_KLOG, msg.as_ptr() as u64, msg.len() as u64, 0); } }
 pub fn set_keymap(k: &str) -> i64 { unsafe { syscall3(SYS_SETKEYMAP, k.as_ptr() as u64, k.len() as u64, 0) } }
-pub fn get_keymap() -> alloc::string::String { let mut b = [0u8; 16]; let n = unsafe { syscall3(SYS_GETKEYMAP, b.as_mut_ptr() as u64, 16, 0) }; alloc::string::String::from(core::str::from_utf8(&b[..n.max(0) as usize]).unwrap_or("")) }
+/// Install a compiled console keymap (see `kbd::compile`).
+pub fn set_keymap_table(t: &[u8]) -> i64 { unsafe { syscall3(SYS_SETKEYMAP, t.as_ptr() as u64, t.len() as u64, 0) } }
+pub fn get_keymap() -> alloc::string::String { let mut b = [0u8; 32]; let n = unsafe { syscall3(SYS_GETKEYMAP, b.as_mut_ptr() as u64, 32, 0) }; alloc::string::String::from(core::str::from_utf8(&b[..n.max(0) as usize]).unwrap_or("")) }
 pub fn dmesg() -> alloc::vec::Vec<u8> { let mut v = alloc::vec![0u8; 128 * 1024]; let n = unsafe { syscall3(SYS_DMESG, v.as_mut_ptr() as u64, v.len() as u64, 0) }; v.truncate(n.max(0) as usize); v }
 
 pub const REBOOT_RESTART: u64 = 0x01234567;
