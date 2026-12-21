@@ -35,27 +35,35 @@
 - [x] `mail`: local delivery, SMTP/IMAP through curl
 - [x] Open source release under BSD-2-Clause
 
+## Done (0.3)
+
+- [x] Intel Wi-Fi 6/6E (iwx) on real hardware: scan, WPA2, 2.4/5 GHz,
+      A-MSDU, reliable DHCP and autoconnect at boot, SNTP time sync
+- [x] Desktop: KDE Plasma 6 (Wayland), SDDM, Firefox, Dolphin, Konsole,
+      System Settings; NetworkManager, UPower and logind D-Bus services
+- [x] invidio: GPU identification, Intel backlight (PWM and OLED DPCD),
+      NVIDIA Optimus power-down, Mesa/Vulkan installation
+- [x] ACPI AML interpreter, batteries, AC, lid, buttons, ASUS WMI hotkeys,
+      keyboard backlight; I2C HID precision touchpads
+- [x] Intel HD Audio with an ALSA interface (PCM, controls, timers), SysV IPC,
+      PipeWire and plasma-pa
+- [x] USB hubs, USB mass storage, FAT12/16/32 read-write and ext2/3 read-only
+      volumes, automount of USB sticks on /media
+- [x] AVX/AVX-512 for programs (XSAVE context switching)
+
 ## Next milestones
 
-1. **Storage**: interrupt/MSI-driven I/O, block cache, USB mass storage.
-2. **Filesystems**: page cache with partial file loading (no whole-file
-   buffering), extents and htree directories (ext4 read/write), then TNUFS: a
-   copy-on-write B-tree filesystem with subvolumes, checksums, O(1) snapshots
-   and send/receive backups for `tnusnap` and `tnu-update`.
-3. **WiFi chip drivers**: iwx (Intel Wi-Fi 6/6E) is ported and needs testing on
-   real hardware, then HT/VHT/HE rates and aggregation; next iwm (Intel), rtwn
-   (Realtek), athn/ath (Atheros) and run (Ralink/MediaTek) from the BSDs, with
-   firmware packages in universev2.
-4. **LinuxKPI layer**: run Linux kernel drivers (audio via ALSA drivers, DRM/KMS
-   GPUs, iwlwifi/ath WiFi) inside FreeTNU.
-5. **Interrupts and SMP**: LAPIC/IOAPIC, MSI-X, HPET/TSC-deadline, per-CPU
-   scheduler run queues.
-6. **Network**: igc/ixgbe drivers, native TLS, OTA servers for `tnu-update`.
-7. **USB**: hubs, USB mass storage; MSI-driven event rings.
-8. **Processes**: demand paging, mmap, full POSIX
-   signals with handlers, job control (`fg`/`bg`/^Z), threads.
-9. **Hardening**: KASLR, user-copy guards (SMAP), stack canaries, W^X audits.
-10. **Desktop (Wayland/KDE)**: done: DRM/KMS over the boot framebuffer,
-    memfd/timerfd/signalfd/inotify, tnu-logind, KWin, Plasma 6, SDDM setup.
-    Next: Firefox and SDDM login verified end to end, uevents, GPU
-    acceleration (see docs/desktop-kde-wayland.md).
+1. **SMP and interrupts**: bring up the other CPUs, per-CPU run queues,
+   IOAPIC/MSI-X for NVMe, xHCI, network and audio, TSC-deadline timers.
+2. **Page cache**: partial file loading instead of whole-file buffering;
+   ext4 extents and htree directories (read/write); exFAT.
+3. **GPU acceleration**: a DRM driver for Intel Xe (i915-class) with Mesa iris;
+   later NVIDIA through nouveau-class modesetting.
+4. **More Wi-Fi chips**: iwm (older Intel), rtwn (Realtek), athn (Atheros),
+   run (MediaTek) from the BSDs; HT/VHT/HE rates and aggregation.
+5. **Power management**: suspend to RAM (S3/s2idle), CPU frequency scaling,
+   runtime PM for PCI devices.
+6. **Bluetooth** (HCI over USB) and USB audio/webcams (UVC).
+7. **Hardening**: KASLR, SMAP, stack canaries, W^X audits.
+8. **TNUFS**: a copy-on-write filesystem with checksums and O(1) snapshots
+   for `tnusnap` and `tnu-update`.

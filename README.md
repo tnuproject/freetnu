@@ -1,228 +1,238 @@
+<div align="center">
+
 # FreeTNU
 
-FreeTNU is a Unix-like x86_64 kernel and base system written in Rust (`no_std`).
-It boots from a hybrid BIOS/UEFI ISO through Limine and starts its own init,
-`bootd`. Then you get a login prompt, a bash-like shell (`tsh`), a full coreutils
-set, the `tpkg` package manager, the `tnu-update` OTA updater, `tnusnap`
-snapshots and the `sysinstall` TUI installer.
+**A Unix-like operating system for x86_64, written from scratch in Rust.**
 
-Release: **0.1.0 "Genesis"** (0.2 in development).
+Its own kernel speaks the Linux system call ABI, so unmodified Linux programs
+run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 
-FreeTNU is open source under the [BSD-2-Clause license](LICENSE)
-(see [NOTICE.md](NOTICE.md) for third-party parts and
-[CONTRIBUTING.md](CONTRIBUTING.md) to contribute).
+[![build-and-release](https://github.com/tnuproject/freetnu/actions/workflows/release.yml/badge.svg)](https://github.com/tnuproject/freetnu/actions/workflows/release.yml)
+[![Latest release](https://img.shields.io/github/v/release/tnuproject/freetnu?sort=semver)](https://github.com/tnuproject/freetnu/releases)
+[![License: BSD-2-Clause](https://img.shields.io/badge/license-BSD--2--Clause-blue.svg)](LICENSE)
+![Rust](https://img.shields.io/badge/kernel-Rust%20no__std-orange)
+![Arch](https://img.shields.io/badge/arch-x86__64-lightgrey)
 
-- Source: <https://github.com/tnuproject/freetnu>
-- Package repository: <https://github.com/tnuproject/universev2>
+[Download](https://github.com/tnuproject/freetnu/releases) ·
+[Quick start](#quick-start) ·
+[Hardware](#hardware-support) ·
+[Documentation](#documentation) ·
+[Building](#building-from-source) ·
+[Roadmap](ROADMAP.md)
 
-Documentation: [WiFi](docs/wifi.md) · [Mail](docs/mail.md) ·
-[X11 desktop](docs/x11.md) · [KDE Plasma / Wayland status](docs/desktop-kde-wayland.md) ·
-[OTA updates and releases](docs/ota.md) · [Testing with QEMU](docs/testing.md)
+<img src="docs/screenshots/plasma-desktop.png" alt="KDE Plasma 6 on FreeTNU" width="80%">
 
-Download: ISO images and OTA bundles are on the
-[releases page](https://github.com/tnuproject/freetnu/releases), built by
-GitHub Actions from every `vX.Y.Z` tag.
+</div>
 
-## Building
+---
 
-Requirements (macOS/Homebrew or Linux): Rust stable with the
-`x86_64-unknown-none` target, `qemu`, `xorriso`, `python3`, `git`, `make`, and
-`zig` (used as a cross C compiler for the Linux build of the `limine` tool that
-`sysinstall` runs for BIOS installs, and for the universev2 doomgeneric port).
+## Highlights
 
-```bash
-rustup target add x86_64-unknown-none
-make universe     # clone universev2 into universev2/ and fetch the packages the image needs
-make iso          # -> build/freetnu.iso
-make run          # QEMU, BIOS, serial on stdio
-make run-uefi     # QEMU, UEFI (OVMF)
-```
-
-The first `make` clones the Limine binary release (pinned, v9.6.7) into
-`third_party/limine`. `FREETNU_VERSION=0.2.0 make release` also builds the OTA
-bundle and the signed manifest in `build/release/` (see [docs/ota.md](docs/ota.md)).
-
-## Writing to a USB stick (real hardware)
-
-```bash
-sudo dd if=build/freetnu.iso of=/dev/sdX bs=4M status=progress && sync
-```
-
-On macOS use `/dev/rdiskN` (find it with `diskutil list`). The ISO boots in both
-legacy BIOS and UEFI mode. Secure Boot must be disabled.
-
-## Boot menu
-
-| Entry | Kernel command line |
+| | |
 |---|---|
-| Live (verbose) | `init=/sbin/bootd keymap=us` |
-| Live (Italian keyboard) | `keymap=it` |
-| Live (quiet) | `quiet` |
-| Rescue shell | `init=/bin/tsh` |
-| Safe mode | `noxhci`: skip the native USB driver and keep the firmware's PS/2 emulation |
+| 🦀 **Rust kernel** | ~30k lines of `no_std` Rust. Higher-half kernel booted by Limine (BIOS and UEFI), preemptive scheduler, copy-on-write `fork`, NX/SMEP/UMIP. |
+| 🐧 **Linux ABI** | Linux x86_64 syscall numbers and semantics (epoll, futex, signalfd, timerfd, inotify, memfd, SysV IPC, Unix sockets…). Unmodified glibc and musl binaries run directly. |
+| 🖥️ **Desktop** | KDE Plasma 6 on Wayland (KWin), SDDM, Firefox, Dolphin, Konsole and System Settings. Network, battery, volume and brightness work in the system tray. |
+| 📶 **Networking** | BSD-style TCP/IP stack (IPv4/IPv6, TCP with congestion control, DHCP, DNS, SNTP). Native Intel Wi-Fi 6/6E driver (iwx, WPA2) and Ethernet drivers. NetworkManager D-Bus API for Plasma. |
+| 🔊 **Sound** | Intel HD Audio driver with a native ALSA interface (PCM, controls, timers). PipeWire, WirePlumber and `plasma-pa` on the desktop. |
+| 💻 **Laptops** | ACPI AML interpreter: battery, AC, lid, power button, Fn hotkeys, ASUS WMI, keyboard backlight. I2C HID precision touchpads (multitouch through libinput). Panel backlight for both LCD and OLED. |
+| 💾 **Storage** | NVMe, AHCI/SATA and USB mass storage (including behind hubs). Journaled ext3 root filesystem. FAT32 USB sticks are mounted automatically. |
+| 📦 **Packages and updates** | `tpkg` with Ed25519-signed repositories ([universev2](https://github.com/tnuproject/universev2), 700+ packages). Signed OTA updates with snapshots and rollback (`tnu-update`, `tnusnap`). |
 
-Other useful options: `nodisk` (skip the AHCI/NVMe drivers), `xhci_budget=MS`
-(how long USB enumeration may delay the boot, default 2500 ms; slower ports are
-probed in the background after boot), `root=PARTUUID=...|PARTLABEL=...|/dev/sdXN`
-(mount an installed ext3 root), `noconvert` (keep a 0.2 root image for this boot).
+## Quick start
 
-## Installing to a disk (NVMe, SATA SSD, HDD)
+1. **Download** `freetnu-<version>.iso` from the
+   [releases page](https://github.com/tnuproject/freetnu/releases).
+   It is a hybrid BIOS/UEFI image.
+2. **Write it to a USB stick.** On macOS use `/dev/rdiskN` (find it with
+   `diskutil list`). Turn Secure Boot off in the firmware.
+   ```bash
+   sudo dd if=freetnu.iso of=/dev/sdX bs=4M status=progress && sync
+   ```
+3. **Boot it.** Log in as `liveuser` (no password) or `root` (password `freetnu`).
+4. **Connect to Wi-Fi.**
+   ```bash
+   sudo wifi scan
+   sudo wifi connect "MyNetwork"     # asks for the passphrase, remembered for autoconnect
+   ```
+5. **Install to a disk** (NVMe or SATA). The installer creates a GPT, an ESP and
+   an ext3 root partition.
+   ```bash
+   sudo sysinstall
+   ```
+6. **Install the desktop** (KDE Plasma, SDDM, Firefox, Dolphin, Konsole,
+   PipeWire; about 850 MB), then reboot into the SDDM login screen.
+   ```bash
+   sudo desktop-install
+   ```
+7. **Keep it up to date.** Updates are signed OTA bundles. A snapshot is taken
+   first, and the previous kernel stays in the boot menu.
+   ```bash
+   tnu-update check
+   sudo tnu-update apply
+   ```
 
-`sudo sysinstall` (TUI) or, non-interactively:
+## Screenshots
+
+| SDDM | Plasma 6 (Wayland) | KWin + foot | X11 (twm) |
+|---|---|---|---|
+| <img src="docs/screenshots/sddm-greeter.png" width="200"> | <img src="docs/screenshots/plasma-desktop.png" width="200"> | <img src="docs/screenshots/kwin-wayland-foot.png" width="200"> | <img src="docs/screenshots/x11-twm-xterm.png" width="200"> |
+
+## Hardware support
+
+| Area | Supported |
+|---|---|
+| **CPU** | x86_64 with SSE2. AVX/AVX-512 state is saved with XSAVE. Single CPU (SMP is on the roadmap). |
+| **Firmware** | BIOS and UEFI (Limine). ACPI: poweroff, reboot, AML namespace, EC queries. |
+| **Graphics** | Native resolution through the firmware framebuffer (simpledrm-style DRM/KMS). Rendering is on the CPU (Mesa llvmpipe/lavapipe). `invidio` manages Intel iGPUs and NVIDIA Optimus (power down to D3hot), see [invidio](https://github.com/tnuproject/invidio). |
+| **Backlight** | Intel PCH PWM (LCD) and eDP AUX DPCD (OLED). ACPI `_BCM` and brightness hotkeys. |
+| **Storage** | NVMe, AHCI (SATA SSD/HDD), USB mass storage (bulk-only SCSI). GPT and MBR partitions. |
+| **Filesystems** | ext3 root (JBD2 journal, copy-on-write data). FAT12/16/32 read-write with long names. ext2/ext3 volumes read-only. |
+| **USB** | xHCI (USB 2/3), hubs at any depth, HID boot keyboards and mice, mass storage, hot-plug. |
+| **Input** | PS/2 keyboard and mouse, USB HID, I2C HID touchpads (Windows Precision → Linux multitouch). Keymaps `us` and `it`. |
+| **Wi-Fi** | Intel AX200/AX201/AX210/AX211/9560 (iwx, ported from OpenBSD; firmware preinstalled). WPA2-PSK/CCMP, 2.4 and 5 GHz, A-MSDU. A database of 1462 PCI/USB IDs reports which other chips exist and which driver they would need. |
+| **Ethernet** | Intel e1000/e1000e/igb class, Realtek RTL8111/8168/8169 and RTL8139, virtio-net. |
+| **Audio** | Intel HD Audio (Realtek/Conexant/… codecs, speaker/headphone jack switching), exposed through ALSA (`/dev/snd/*`). |
+| **Laptop** | Batteries and AC (`/sys/class/power_supply`), lid switch, power and sleep buttons, ASUS WMI hotkeys, keyboard backlight (`/sys/class/leds`). |
+
+The reference machine is an ASUS Vivobook (Intel Tiger Lake + NVIDIA RTX 3050,
+AX201 Wi-Fi, OLED panel). The full system is tested in QEMU on every change.
+
+**Firmware settings for real machines:** set SATA mode to AHCI (not RAID/RST),
+turn Intel VMD off (otherwise the disks are hidden), and turn Secure Boot off.
+
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph User["User space (Linux ABI)"]
+        Apps["Plasma · KWin · SDDM · Firefox · Dolphin · Konsole<br/>PipeWire · bash · curl · Linux binaries (glibc/musl)"]
+        Base["FreeTNU base: bootd (PID 1) · tsh · coreutils · tpkg · tnu-update<br/>wifi · sysinstall · tnu-logind · tnu-nmd · tnu-upowerd · invidio"]
+    end
+    subgraph Kernel["FreeTNU kernel (Rust, no_std)"]
+        Sys["Linux x86_64 syscall layer"]
+        Core["Scheduler · VM (COW, mmap, shm) · signals · futex · epoll · IPC"]
+        FS["VFS · ext3 root · FAT/ext volumes · procfs/sysfs/devfs"]
+        Net["TCP/IP (BSD-style) · net80211 WLAN · Unix sockets"]
+        Drv["Drivers: NVMe · AHCI · xHCI/USB · iwx · e1000/r8169 · HDA/ALSA<br/>DRM/KMS fb · ACPI AML · I2C HID · laptop platform"]
+    end
+    Apps --> Sys
+    Base --> Sys
+    Sys --> Core & FS & Net
+    Core --> Drv
+    FS --> Drv
+    Net --> Drv
+```
+
+## The base system
+
+| Program | What it does |
+|---|---|
+| `bootd`, `bootctl` | PID 1: services in `/etc/bootd/services/*.service`, restart policies, orderly shutdown |
+| `tsh` | Shell: pipelines, redirections, `&&`/`\|\|`, control flow, functions, `$(...)`, globbing, history, completion |
+| coreutils | One multi-call binary with more than 100 commands (`ls grep find tar ps top less mount df …`) |
+| `tpkg` | APT-like package manager: dependencies, SHA-256 checks, signed indexes, automatic snapshots |
+| `tnu-update` | Signed OTA system updates from GitHub releases, with rollback and history |
+| `tnusnap` | System snapshots, backups and rollback |
+| `sysinstall` | TUI and `--auto` installer for NVMe and SATA disks |
+| `wifi` | `scan`, `connect`, `status`, saved networks, autoconnect at boot |
+| `invidio` | GPU report, Mesa/Vulkan install, backlight, discrete GPU power |
+| `tuxjail` | Linux subsystems (Alpine, Ubuntu), with `export` of their programs to the main system |
+| network tools | `ifconfig`, `route`, `dhclient`, `ping`/`ping6`, `netstat`, `arp`, `host`, `nc`, `timesync` |
+| `mail` | Local mail and SMTP/IMAP accounts from the shell |
+| desktop services | `tnu-logind` (logind and brightness), `tnu-nmd` (NetworkManager API), `tnu-upowerd` (UPower API) |
+
+### USB sticks
+
+Sticks are mounted on `/media/<LABEL>` when plugged in. Unmount them before
+pulling them out:
 
 ```bash
-sudo sysinstall --list
-sudo sysinstall --auto /dev/nvme0n1 --user alice --password secret --root-password secret2 \
-     [--hostname box] [--keymap it] [--uefi-only]
+ls /media/MYSTICK
+umount /media/MYSTICK                       # writes pending changes, then removes the mount
+sudo mount -t vfat -o uid=1000 /dev/sdb1 /mnt   # manual mount (FAT read-write, ext2/3 read-only)
 ```
 
-The installer writes a GPT (BIOS boot 1 MiB for legacy BIOS, EFI System 300 MiB
-FAT32, `FreeTNU` root), copies Limine (`BOOTX64.EFI`, `limine-bios.sys`, then
-`limine bios-install` for BIOS machines), the kernel and a recovery image to the
-ESP, and writes the system plus your configuration to the root partition.
+## Boot options
 
-The installed root is a real on-disk filesystem: the `FreeTNU` partition is
-formatted as **ext3** (4 KiB blocks, JBD2 journal) and mounted as `/` by the
-kernel. Directories and files are read from disk when first used, so the size
-of the system is limited by the disk, not by RAM. Changes are committed as one
-journaled transaction every 3 seconds (`autosync`), on `sync`/`fsync` and at
-shutdown; changed file data goes to new blocks first (copy-on-write), so after a
-power cut every file is either its old or its new version and the filesystem is
-consistent after journal replay. `/tmp`, `/run`, `/dev`, `/proc` and `/sys` stay
-in RAM. Linux and e2fsprogs (`e2fsck`, `debugfs`) can read and check the
-partition. Systems installed with FreeTNU 0.2 (A/B root images) are converted
-to ext3 automatically at their first boot with the new kernel. Details:
-[docs/rootfs.md](docs/rootfs.md). `cat /proc/rootimage` shows the state.
+| Option | Effect |
+|---|---|
+| `quiet` | Quiet boot |
+| `keymap=it` | Keyboard layout |
+| `init=/bin/tsh` | Rescue shell |
+| `noxhci` | Skip the native USB driver (safe mode) |
+| `nodisk` | Skip the AHCI and NVMe drivers |
+| `acpi.aml=0` | Do not run the ACPI AML interpreter |
+| `noautomount` | Do not mount USB sticks automatically |
+| `snd.debug=1` | Log every ALSA ioctl (see `dmesg -E`) |
+| `xhci_budget=MS` | Boot-time budget for USB enumeration (default 2500 ms) |
+| `root=PARTUUID=…` | Mount a specific installed ext3 root |
 
-Firmware settings: SATA mode must be **AHCI** (not RAID/RST) and **Intel VMD must
-be off**, otherwise the disks are hidden from the OS (the kernel log says so).
-Secure Boot must be off.
+## Documentation
 
-## Real hardware notes
+- [Wi-Fi](docs/wifi.md): chips, firmware, `wifi` tool, troubleshooting
+- [KDE Plasma and Wayland](docs/desktop-kde-wayland.md): how the desktop runs on FreeTNU
+- [X11](docs/x11.md): Xorg on the framebuffer
+- [Root filesystem](docs/rootfs.md): the on-disk ext3 root, journaling, crash safety
+- [OTA updates and releases](docs/ota.md): bundles, signing, the release workflow
+- [Mail](docs/mail.md): local delivery, SMTP and IMAP
+- [Testing with QEMU](docs/testing.md): scripted VM tests (`tools/qemu_script.py`)
+- [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Third-party notices](NOTICE.md)
 
-- Boot time: the TSC is calibrated from CPUID leaf 15h, then from a bounded PIT
-  measurement, then from CPUID 16h. Older builds could spin forever on machines
-  whose PIT calibration failed, which is why only safe mode worked.
-- USB: xHCI enumeration has a global time budget and shorter per-command timeouts.
-  Ports that are not done in time are probed from the timer after boot.
-- The framebuffer is mapped write-combining (PAT) and scrolling is batched from a
-  RAM shadow buffer, so a verbose boot no longer crawls on real GPUs.
-- Ethernet: Intel e1000/e1000e/igb-class (`em`), Realtek RTL8111/8168/8169 (`re`),
-  RTL8139 (`rl`), virtio-net (`vtnet`). There is no native WiFi chip driver yet
-  (see Status).
+## Building from source
 
-## Logging in
+Requirements (macOS/Homebrew or Linux):
 
-| User | Password | Notes |
-|---|---|---|
-| `liveuser` | *(none)* | in `wheel`, can use `sudo` |
-| `root` | `freetnu` | |
+- Rust stable with the `x86_64-unknown-none` target
+- `qemu`, `xorriso`, `python3`, `git`, `make`
+- `zig`, used as a cross C compiler for a few helper tools
 
-## Layout
-
-```
-kernel/     Rust kernel (arch, mm, drivers, fs, proc, syscalls)
-userland/   libtnu runtime and every userspace program
-rootfs/     static files for the root filesystem (/etc, ...)
-boot/       limine.conf
-tools/      build_rootfs.py (initramfs), mkiso.sh, mkota.py (OTA bundle), fetch_universe.py
+```bash
+git clone --recursive https://github.com/tnuproject/freetnu && cd freetnu
+rustup target add x86_64-unknown-none
+make universe       # fetch the packages the image includes (universev2)
+make iso            # -> build/freetnu.iso
+make iso-desktop    # ISO with Plasma, SDDM and Firefox preinstalled
+make run            # QEMU, BIOS, serial console on stdio
+make run-uefi       # QEMU, UEFI (OVMF)
 ```
 
-## Kernel highlights
+Releases are built by GitHub Actions from every `vX.Y.Z` tag. Each release
+contains the ISO and a signed OTA bundle (see [docs/ota.md](docs/ota.md)).
 
-- Limine protocol (base revision 3), higher-half kernel, HHDM, NX/SMEP/UMIP/WP
-- Preemptive round-robin scheduler (1 kHz PIT, TSC timekeeping); per-process
-  address spaces; `fork`/`execve`/`wait4`; ELF64 loader; `#!` scripts; setuid
-- SYSCALL/SYSRET entry using Linux x86_64 syscall numbers, plus FreeTNU
-  extensions (500+)
-- VFS with devfs, procfs, symlinks, hard links, Unix permissions; ustar initramfs
-- TTY line discipline (canonical/raw, echo, ^C → SIGINT to the foreground group)
-- Storage: AHCI (SATA SSD/HDD) and NVMe drivers (polled, bounded timeouts), GPT
-  and MBR partitions as `/dev/sdXN` and `/dev/nvmeXnYpN`, `BLK*` ioctls,
-  `/proc/partitions`, journaled ext3 root filesystem on disk (`root=`)
-- Network: BSD-style stack (ifnet, ARP, IPv4, IPv6 + SLAAC, ICMP/ICMPv6, UDP,
-  TCP with retransmission and congestion control, routing table, AF_UNIX,
-  `SIOC*` ioctls, `/proc/net/*`), an net80211-style WLAN layer (WPA2-PSK/CCMP)
-- Linux x86_64 ABI: unmodified musl and glibc binaries (Alpine packages,
-  `tuxjail` distributions) run directly
-- WiFi: device database generated from the FreeBSD, OpenBSD and NetBSD driver
-  match tables (1462 PCI/USB/SDIO IDs, 42 drivers; `/proc/wlandevs`), plus
-  `wlsim`, a simulated radio with WPA2 and open access points for testing
-- X11 support: evdev (`/dev/input/event*`), PS/2 and USB HID mice, Unix98 ptys
-  (`/dev/ptmx`, `/dev/pts/N`), copy-on-write `fork`, framebuffer display
-  ownership, sysfs nodes for the Xorg fbdev driver
-- `ktrace`: built-in syscall tracer
-- Drivers: framebuffer console with ANSI/VT100 support, serial, PS/2 keyboard,
-  **native xHCI + USB HID boot-keyboard** (BIOS handoff, hot-plug, typematic
-  repeat; works on machines without i8042), ACPI poweroff/reboot, PCI, RTC
-- Keymaps: `us`, `it` (`loadkeys`, `keymap=` on the command line)
+### Repository layout
 
-## Userspace
+```
+kernel/        the kernel: arch, mm, proc, fs, net, drivers, syscall
+userland/      libtnu runtime and every base-system program
+rootfs/        static files of the root filesystem (/etc, services, D-Bus policies)
+invidio/       GPU manager (submodule)
+boot/          limine.conf
+tools/         image builders, OTA bundles, QEMU test harness
+docs/          documentation and screenshots
+```
 
-- `bootd`: PID 1. Runs services from `/etc/bootd/services/*.service`
-  (simple/oneshot, restart policies, user), manages tmpfiles and orderly
-  shutdown. Controlled with `bootctl` (`list|status|start|stop|restart|enable|disable|poweroff|reboot`).
-- `tsh`: bash-like shell with pipelines, redirections, `&&`/`||`, `if/for/while/until`,
-  functions, aliases, `$(...)`, globbing, history, tab completion, `~/.tshrc`.
-- coreutils: one multi-call binary with more than 100 commands (`ls cat grep find sort tar ps top less ...`).
-- `su`, `sudo`, `passwd`, `useradd`, `userdel`
-- `tpkg`: an APT-like package manager. App packages (`.tpkg` type `app`) go to
-  `/Applications/<Name>`. "Legacy" POSIX packages go into `/usr`, `/bin` and so on.
-  It resolves dependencies, verifies SHA-256 checksums and can take an automatic snapshot.
-- `tnu-update`: OTA system updates from the GitHub releases (`tnu-update check`,
-  `sudo tnu-update apply`). Bundles are Ed25519-signed; it takes a snapshot
-  first, updates the kernel on the EFI partition of installed systems (keeping
-  the previous kernel as a boot entry) and supports rollback and history.
-- `tnusnap`: snapshots, backups and rollback of the system trees.
-- `sysinstall`: installer for NVMe/SATA disks (TUI or `--auto`), see above.
-- Network tools: `ifconfig`, `route`, `dhclient`, `ping`/`ping6`,
-  `netstat`, `arp`, `host`/`nslookup`, `nc`, `httpget`.
-- `wifi`: WiFi utility (`wifi scan`, `wifi connect <ssid>`, saved networks,
-  autoconnect at boot, `wifi hw` for chip lookup). See [docs/wifi.md](docs/wifi.md).
-- `mail` / `mailx`: mail client for the shell. Local mail between users
-  (`/var/mail`, setuid `mail.local`), and SMTP sending / IMAP fetching for
-  external accounts (`mail setup`). See [docs/mail.md](docs/mail.md).
-- `tuxjail`: Linux subsystem manager. `tuxjail install alpine|ubuntu` creates a
-  Linux root, `tuxjail shell`, `tuxjail pkg add <pkg>`, and `tuxjail export <cmd>` /
-  `tuxjail export-apps` make Linux programs available in the main system.
+## Status and known limitations
 
-## Package repository: universev2
+FreeTNU is a young system. Its desktop runs real KDE software, but some parts
+are still simpler than Linux's:
 
-The default `tpkg` source is `https://github.com/tnuproject/universev2` (suite
-`stable`). The signed index lives in git (`dists/stable/Packages` +
-`Packages.sig`, Ed25519) and the `.tpkg` files are GitHub Release assets (tag
-`stable-x86_64`). Its sources are a separate repository; clone it into
-`universev2/` (git-ignored here) to build the image with its packages
-(`make universe`) or to rebuild the repository (`python3 universev2/tools/build.py`,
-about 290 packages: xorg, nano, doomgeneric, git, curl, wget, bash, python3,
-gcc, firefox, tuxjail and more). Its signing secret `keys/universev2.key` is
-git-ignored and must never be published.
+- **One CPU.** SMP, MSI-X and per-CPU run queues are the next big kernel milestone.
+- **No GPU acceleration.** Rendering is done on the CPU (llvmpipe). A
+  DRM driver for Intel Xe is planned. NVIDIA dGPUs can only be powered down.
+- **Whole-file caching.** An open file is held in RAM in full, so a single
+  file cannot be larger than free memory. A page cache is planned.
+- **Filesystems.** The ext3 subset has no extents or htree directories, so it
+  can't mount ext4 volumes. exFAT and NTFS are not supported.
+- **Wi-Fi.** Only Intel iwx chips have a native driver. Others need a USB
+  Ethernet adapter for now.
+- **Untested hardware paths.** These are tested in QEMU and only partly on the
+  reference laptop: HDA codecs other than QEMU's, touchpads, and other vendors'
+  ACPI quirks. Please report problems with `invidio report`, `dmesg`, and
+  `cat /proc/driver/{gpu,sound,touchpad}`.
 
-## Status
+## License
 
-See [ROADMAP.md](ROADMAP.md). Known limitations:
-
-- Root filesystem: a file that is open (or was written and not yet committed)
-  is held whole in RAM, so a single file cannot be larger than free memory;
-  clean files are dropped from memory again when the cache is over budget.
-  No extents, htree directories or ACLs/xattrs (ext3 subset, see
-  [docs/rootfs.md](docs/rootfs.md)).
-- WiFi: the 802.11/WPA2 stack, the `wifi` tool and the device database are
-  complete and tested end to end on the simulated radio (`wlansim` boot entry).
-  Real chips are recognized and reported (which BSD driver supports them and
-  which firmware they need). Intel Wi-Fi 6/6E (AX200, AX201, AX210, AX211,
-  9560) has a native driver ported from OpenBSD's iwx (its firmware,
-  `iwx-firmware`, is preinstalled), not yet tested on real hardware; see [docs/wifi.md](docs/wifi.md).
-  Other chips cannot connect yet: use Ethernet or a USB/PCIe Ethernet adapter.
-- Audio and GPU acceleration: none natively. Reusing Linux drivers needs a future
-  LinuxKPI-style compatibility layer in the kernel. `tuxjail` runs Linux user-space,
-  not Linux kernel drivers.
-- X11 works with twm, xterm, xclock and xeyes on the framebuffer (`startx`).
-  KDE Plasma 6 runs on Wayland (KWin, software rendering, no GPU
-  acceleration). `make iso-desktop` builds an ISO with Plasma, SDDM and
-  Firefox preinstalled (needs 8 GB of RAM live), see
-  [docs/desktop-kde-wayland.md](docs/desktop-kde-wayland.md).
-- `tpkg update` reaches universev2 online once the index is pushed and the
-  `.tpkg` assets are uploaded to the `stable-x86_64` release. The ISO's offline
-  repository and mirrors always work.
-- Single CPU, polled disk/NIC I/O.
+FreeTNU is released under the [BSD-2-Clause license](LICENSE). Third-party
+code (Limine, the OpenBSD iwx driver, the `acpi` crate, firmware) keeps its own
+license; see [NOTICE.md](NOTICE.md).
