@@ -23,7 +23,7 @@ const UTILS: &[(&str, Util)] = &[
     ("reset", |_| { print!("\x1bc"); term::cooked(); 0 }), ("rev", rev), ("rm", rm), ("rmdir", rmdir), ("seq", seq),
     ("sha256sum", sha256sum), ("sleep", sleep), ("sort", sort), ("stat", stat), ("stty", stty), ("sync", |_| { tnu::sys::sync(); 0 }), ("ktrace", ktrace),
     ("tail", tail), ("tar", tar), ("tee", tee), ("test", test), ("[", test), ("top", top), ("touch", touch),
-    ("tr", tr), ("true", |_| 0), ("tty", |_| { println!("/dev/tty0"); 0 }), ("umount", umount),
+    ("tr", tr), ("true", |_| 0), ("tty", |_| { match sys::readlink("/proc/self/fd/0") { Ok(p) if p.starts_with("/dev/") => { println!("{}", if p == "/dev/console" { "/dev/tty1" } else { &p }); 0 } _ => { println!("not a tty"); 1 } } }), ("umount", umount),
     ("uname", uname), ("uniq", uniq), ("uptime", uptime), ("users", whoami), ("watch", watch), ("wc", wc),
     ("which", which), ("who", who), ("whoami", whoami), ("xargs", xargs), ("xxd", xxd), ("yes", yes),
 ];

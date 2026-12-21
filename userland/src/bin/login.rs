@@ -6,11 +6,20 @@ use tnu::{fs, sys, term, users};
 
 tnu::entry!(main);
 
+/// The terminal this login runs on ("tty2"; the console is tty1).
+fn tty_name() -> String {
+    match sys::readlink("/proc/self/fd/0") {
+        Ok(p) if p.starts_with("/dev/tty") && p.len() > 8 => String::from(p.trim_start_matches("/dev/")),
+        Ok(p) if p.starts_with("/dev/pts/") => String::from(p.trim_start_matches("/dev/")),
+        _ => String::from("tty1"),
+    }
+}
+
 fn issue() {
     let u = sys::uname();
     let text = fs::read_to_string("/etc/issue").unwrap_or_else(|_| String::from("FreeTNU \\r (\\l)\n"));
     let text = text.replace("\\n", &u.nodename).replace("\\r", &u.release).replace("\\m", &u.machine)
-        .replace("\\s", &u.sysname).replace("\\l", "tty0");
+        .replace("\\s", &u.sysname).replace("\\l", &tty_name());
     print!("{}", text);
 }
 
@@ -39,8 +48,8 @@ fn main() -> i32 {
         let (_, nsec) = sys::clock_realtime();
         let _ = nsec;
         let last = format!("/var/log/lastlog.{}", u.name);
-        if let Ok(prev) = fs::read_to_string(&last) { println!("Last login: {} on tty0", prev.trim()); }
-        let _ = fs::write(&last, tnu::time::format_date(tnu::time::now()).as_bytes());
+        if let Ok(prev) = fs::read_to_string(&last) { println!("Last login: {}", prev.trim()); }
+        let _ = fs::write(&last, format!("{} on {}", tnu::time::format_date(tnu::time::now()), tty_name()).as_bytes());
         if let Ok(m) = fs::read_to_string("/etc/motd") { print!("{}", m); }
         // notes left by services (update available, ...)
         let mut notes: Vec<String> = fs::read_dir("/run/motd.d").unwrap_or_default().into_iter().map(|e| e.name).collect();

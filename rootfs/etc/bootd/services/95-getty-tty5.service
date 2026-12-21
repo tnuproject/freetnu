@@ -1,0 +1,6 @@
+[Service]
+Description=Login prompt on tty5 (Ctrl+Alt+F5)
+Type=simple
+Exec=/sbin/login
+Restart=always
+Tty=/dev/tty5

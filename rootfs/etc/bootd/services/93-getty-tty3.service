@@ -1,0 +1,6 @@
+[Service]
+Description=Login prompt on tty3 (Ctrl+Alt+F3)
+Type=simple
+Exec=/sbin/login
+Restart=always
+Tty=/dev/tty3

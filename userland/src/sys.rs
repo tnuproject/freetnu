@@ -67,6 +67,7 @@ pub fn getuid() -> u32 { unsafe { syscall3(SYS_GETUID, 0, 0, 0) as u32 } }
 pub fn getgid() -> u32 { unsafe { syscall3(SYS_GETGID, 0, 0, 0) as u32 } }
 pub fn setuid(u: u32) -> i64 { unsafe { syscall3(SYS_SETUID, u as u64, 0, 0) } }
 pub fn setgid(g: u32) -> i64 { unsafe { syscall3(SYS_SETGID, g as u64, 0, 0) } }
+pub fn setsid() -> i64 { unsafe { syscall3(112, 0, 0, 0) } }
 pub fn setpgid(pid: i32, pg: i32) -> i64 { unsafe { syscall3(SYS_SETPGID, pid as u64, pg as u64, 0) } }
 pub fn getpgid() -> i32 { unsafe { syscall3(SYS_GETPGID, 0, 0, 0) as i32 } }
 pub fn sethostname(h: &str) -> i64 { unsafe { syscall3(SYS_SETHOSTNAME, h.as_ptr() as u64, h.len() as u64, 0) } }

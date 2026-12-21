@@ -57,8 +57,17 @@ pub fn close(d: usize) { if OPEN[ix(d)].fetch_sub(1, Ordering::Relaxed) == 1 { D
 /// while the console is in graphics mode.
 pub fn kbd_grabbed() -> bool { OPEN[KBD].load(Ordering::Relaxed) > 0 && crate::drivers::console::graphics() }
 
+/// A text VT is on screen while a compositor owns another one: its input
+/// devices go quiet (the keyboard types into the text VT instead).
+static PAUSED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub fn pause(on: bool) {
+    PAUSED.store(on, Ordering::SeqCst);
+    if on { for d in [KBD, MOUSE] { DEVS[d].lock().q.clear(); } }
+}
+
 fn push(d: usize, typ: u16, code: u16, value: i32) {
     if OPEN[d].load(Ordering::Relaxed) == 0 { return; }
+    if PAUSED.load(Ordering::Relaxed) && d != BUTTONS { return; }
     let us = crate::arch::pit::uptime_us();
     let mut e = [0u8; 24];
     e[0..8].copy_from_slice(&((us / 1_000_000) as i64).to_le_bytes());

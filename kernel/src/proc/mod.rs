@@ -32,7 +32,7 @@ pub const USER_STACK_SIZE: u64 = 8 * 1024 * 1024;
 const TIMESLICE: u64 = 10; // ms
 
 pub enum Block {
-    Tty,
+    Tty(u8),
     PipeRead(PipeRef),
     PipeWrite(PipeRef),
     Child(i64),
@@ -124,6 +124,8 @@ static FPU_INIT: Mutex<Option<Box<Fpu>>> = Mutex::new(None);
 pub static CUR_ROOT: Mutex<String> = Mutex::new(String::new());
 
 pub fn current_pid() -> u32 { CURRENT.load(Ordering::Relaxed) }
+/// A live (not exited) process with this pid.
+pub fn exists(pid: u32) -> bool { PROCS.lock().get(&pid).map_or(false, |p| !matches!(p.state, State::Zombie(_))) }
 pub fn count() -> usize { PROCS.lock().values().filter(|p| p.pid != 0 && p.is_leader()).count() }
 
 /// Run `f` with the current process.
@@ -470,7 +472,7 @@ fn condition_met(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
         State::Ready | State::Running => true,
         State::Zombie(_) => false,
         State::Blocked(b) => match b {
-            Block::Tty => crate::tty::has_input(),
+            Block::Tty(n) => crate::tty::has_input(*n as usize),
             Block::PipeRead(pp) => { let g = pp.lock(); !g.buf.is_empty() || g.writers == 0 }
             Block::PipeWrite(pp) => { let g = pp.lock(); g.buf.len() < crate::fs::file::PIPE_CAP || g.readers == 0 }
             Block::Until(t) => pit::uptime_ms() >= *t,

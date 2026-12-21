@@ -1,9 +1,9 @@
-//! The system console TTY with a Linux-compatible termios line discipline
+//! The virtual terminals (tty1..tty6) with a Linux-compatible termios line discipline
 //! (canonical/raw, echo, ICRNL/ONLCR, VMIN, signal characters), keyboard and
 //! serial input.
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicUsize, Ordering};
 use spin::Mutex;
 
 // c_iflag
@@ -162,50 +162,80 @@ pub fn opost(t: &Termios, data: &[u8], out: &mut VecDeque<u8>) {
     }
 }
 
-static TTY: Mutex<Ldisc> = Mutex::new(Ldisc::new());
-static FG_PGRP: AtomicU32 = AtomicU32::new(0);
+/// Virtual terminals tty1..tty6 (index 0..5). VT 0 is also /dev/console
+/// and gets the serial console's output and input.
+pub const NVT: usize = 6;
 
-pub fn set_fg(pgrp: u32) { FG_PGRP.store(pgrp, Ordering::Relaxed); }
-pub fn fg() -> u32 { FG_PGRP.load(Ordering::Relaxed) }
+pub struct Vt { pub ld: Ldisc, pub fg: u32, pub sid: u32 }
 
-pub fn termios() -> Termios { TTY.lock().t }
-pub fn set_termios(n: Termios, flush: bool) { TTY.lock().set_termios(n, flush); }
-pub fn flush_input() { TTY.lock().flush(); }
-pub fn available() -> usize { TTY.lock().available() }
+static VTS: [Mutex<Vt>; NVT] = [const { Mutex::new(Vt { ld: Ldisc::new(), fg: 0, sid: 0 }) }; NVT];
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
-pub fn winsize() -> (u16, u16) {
-    if let Some(w) = TTY.lock().winsize { return w; }
+fn vt(n: usize) -> &'static Mutex<Vt> { &VTS[n.min(NVT - 1)] }
+
+/// The VT on screen (keyboard input goes there).
+pub fn active() -> usize { ACTIVE.load(Ordering::Relaxed) }
+pub fn set_active(n: usize) { ACTIVE.store(n.min(NVT - 1), Ordering::Relaxed); }
+
+pub fn set_fg(n: usize, pgrp: u32) { vt(n).lock().fg = pgrp; }
+pub fn fg(n: usize) -> u32 { vt(n).lock().fg }
+
+pub fn termios(n: usize) -> Termios { vt(n).lock().ld.t }
+pub fn set_termios(n: usize, t: Termios, flush: bool) { vt(n).lock().ld.set_termios(t, flush); }
+pub fn flush_input(n: usize) { vt(n).lock().ld.flush(); }
+pub fn available(n: usize) -> usize { vt(n).lock().ld.available() }
+
+pub fn winsize(n: usize) -> (u16, u16) {
+    if let Some(w) = vt(n).lock().ld.winsize { return w; }
     let (cols, rows) = crate::drivers::console::size();
     (rows as u16, cols as u16)
 }
-pub fn set_winsize(rows: u16, cols: u16) { TTY.lock().winsize = Some((rows, cols)); }
+pub fn set_winsize(n: usize, rows: u16, cols: u16) { vt(n).lock().ld.winsize = Some((rows, cols)); }
 
-pub fn write(b: &[u8]) {
-    let (opost, onlcr) = { let t = TTY.lock(); (t.t.oflag & OPOST != 0, t.t.oflag & ONLCR != 0) };
+/// The VT that is session `sid`'s controlling terminal.
+pub fn ctty_of(sid: u32) -> Option<usize> {
+    if sid == 0 { return None; }
+    (0..NVT).find(|&i| vt(i).lock().sid == sid)
+}
+/// open(2) of a VT: a session leader without a controlling terminal acquires it.
+pub fn open(n: usize, noctty: bool) {
+    let (sid, pid, pgid) = crate::proc::with_current(|p| (p.sid, p.pid, p.pgid));
+    if noctty || sid != pid || ctty_of(sid).is_some() || crate::pty::ctty_of(sid).is_some() { return; }
+    let mut v = vt(n).lock();
+    // the previous session on this VT is gone when its leader no longer exists
+    if v.sid != 0 && !crate::proc::exists(v.sid) { v.sid = 0; }
+    if v.sid == 0 { v.sid = sid; v.fg = pgid; }
+}
+pub fn set_ctty(n: usize, sid: u32, pgid: u32) { let mut v = vt(n).lock(); v.sid = sid; v.fg = pgid; }
+pub fn clear_ctty(n: usize) { vt(n).lock().sid = 0; }
+pub fn sid_of(n: usize) -> u32 { let v = vt(n).lock(); if v.sid != 0 && crate::proc::exists(v.sid) { v.sid } else { 0 } }
+
+pub fn write(n: usize, b: &[u8]) {
+    let (opost, onlcr) = { let t = vt(n).lock(); (t.ld.t.oflag & OPOST != 0, t.ld.t.oflag & ONLCR != 0) };
     let crlf = opost && onlcr;
-    crate::drivers::console::set_lf_only(!crlf);
-    crate::drivers::console::write_bytes(b);
-    for &c in b {
-        if c == b'\n' && crlf { crate::drivers::serial::write_byte(b'\r'); }
-        crate::drivers::serial::write_byte(c);
+    crate::drivers::console::write_vt(n, b, !crlf);
+    if n == 0 {
+        for &c in b {
+            if c == b'\n' && crlf { crate::drivers::serial::write_byte(b'\r'); }
+            crate::drivers::serial::write_byte(c);
+        }
     }
 }
 
-/// Called from IRQ context (keyboard / serial poll).
-pub fn input_byte(b: u8) {
+/// Keyboard input: goes to the VT on screen. Called from IRQ context.
+pub fn input_byte(b: u8) { input_vt(active(), b) }
+
+pub fn input_vt(n: usize, b: u8) {
     let mut echo = Vec::new();
-    let sig = TTY.lock().input(b, &mut echo);
-    if !echo.is_empty() { write(&echo); }
-    if sig != 0 {
-        let pg = fg();
-        if pg > 1 { crate::proc::signal_group(pg, sig); }
-    }
+    let (sig, pg) = { let mut v = vt(n).lock(); let s = v.ld.input(b, &mut echo); (s, v.fg) };
+    if !echo.is_empty() { write(n, &echo); }
+    if sig != 0 && pg > 1 { crate::proc::signal_group(pg, sig); }
 }
 
-pub fn has_input() -> bool { TTY.lock().has_input() }
+pub fn has_input(n: usize) -> bool { vt(n).lock().ld.has_input() }
 
 /// Non-blocking read; None means "would block".
-pub fn read(buf: &mut [u8]) -> Option<usize> { TTY.lock().read(buf) }
+pub fn read(n: usize, buf: &mut [u8]) -> Option<usize> { vt(n).lock().ld.read(buf) }
 
 /// Poll the serial port for input (headless use / automated testing).
 pub fn poll_serial() {
@@ -214,7 +244,7 @@ pub fn poll_serial() {
         for _ in 0..16 {
             if crate::arch::cpu::inb(0x3F8 + 5) & 1 == 0 { break; }
             let c = crate::arch::cpu::inb(0x3F8);
-            input_byte(c);
+            input_vt(0, c);
         }
     }
 }

@@ -26,6 +26,8 @@ struct Unit {
     user: u32,
     enabled: bool,
     foreground: bool,
+    /// runs on this virtual terminal (its own session, the VT as controlling terminal)
+    tty: Option<String>,
     pid: i32,
     state: St,
     restarts: u32,
@@ -41,7 +43,7 @@ fn status(tag: &str, msg: &str) { println!("[{}] {}", tag, msg); }
 
 fn parse_unit(name: &str, text: &str) -> Unit {
     let mut u = Unit { name: String::from(name), desc: String::from(name), exec: Vec::new(), kind: Kind::Simple, restart: Restart::No,
-        user: 0, enabled: true, foreground: false, pid: 0, state: St::Inactive, restarts: 0, last_start: 0, exit_code: 0 };
+        user: 0, enabled: true, foreground: false, tty: None, pid: 0, state: St::Inactive, restarts: 0, last_start: 0, exit_code: 0 };
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with('[') { continue; }
@@ -55,6 +57,7 @@ fn parse_unit(name: &str, text: &str) -> Unit {
             "User" => u.user = v.parse().unwrap_or(0),
             "Enabled" => u.enabled = v != "no" && v != "false",
             "Foreground" => u.foreground = v == "yes" || v == "true",
+            "Tty" => { u.tty = Some(String::from(v)); u.foreground = true; }
             _ => {}
         }
     }
@@ -91,8 +94,19 @@ fn start(u: &mut Unit) {
     tnu::io::flush();
     let pid = sys::fork();
     if pid == 0 {
-        sys::setpgid(0, 0);
-        if u.foreground { term::set_foreground(sys::getpid()); }
+        if let Some(t) = &u.tty {
+            // a login on another virtual terminal: new session, the VT becomes
+            // its controlling terminal and stdin/stdout/stderr
+            sys::setsid();
+            let fd = sys::open(t, sys::O_RDWR, 0);
+            if fd < 0 { sys::exit(1); }
+            for i in 0..3 { sys::dup2(fd as i32, i); }
+            if fd > 2 { sys::close(fd as i32); }
+            term::set_foreground(sys::getpid());
+        } else {
+            sys::setpgid(0, 0);
+            if u.foreground { term::set_foreground(sys::getpid()); }
+        }
         if !u.foreground {
             // background services never write on the console (it belongs to
             // the login prompt and the shell): their output goes to a log
@@ -198,6 +212,7 @@ fn main() -> i32 {
     // kernel messages only go to dmesg (boot with `debug` to keep them).
     if !fs::read_to_string("/proc/cmdline").unwrap_or_default().split_whitespace().any(|a| a == "debug") { sys::klogctl(6, 0); }
     for u in units.iter_mut().filter(|u| u.enabled && u.foreground) {
+        if u.tty.is_some() { start(u); continue; }
         status(OK, &format!("Started {}.", u.desc));
         println!();
         tnu::io::flush();
@@ -223,7 +238,7 @@ fn main() -> i32 {
                     let ran = sys::clock_monotonic_ms() - u.last_start;
                     if ran < 1000 { u.restarts += 1; } else { u.restarts = 0; }
                     if u.restarts > 5 { status(FAIL, &format!("{} is restarting too quickly, giving up.", u.desc)); u.state = St::Failed; continue; }
-                    if u.foreground { term::cooked(); }
+                    if u.foreground && u.tty.is_none() { term::cooked(); }
                     start(u);
                 }
             }

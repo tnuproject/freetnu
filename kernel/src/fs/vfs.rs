@@ -16,7 +16,9 @@ pub const S_IFIFO: u32 = 0o010000;
 pub const S_IFBLK: u32 = 0o060000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Device { Console, Null, Zero, Random, Kmsg, Fb, Kbd, Full, Tun, Blk(u16), BootFile(u8), Input(u8), Ptmx, PtyM(u16), Pts(u16), Dri,
+pub enum Device {
+    /// virtual terminal tty1..tty6 (0-based)
+    Vt(u8), Console, Null, Zero, Random, Kmsg, Fb, Kbd, Full, Tun, Blk(u16), BootFile(u8), Input(u8), Ptmx, PtyM(u16), Pts(u16), Dri,
     /// a sysfs-style attribute file (text read and written whole): drivers::gpu
     Attr(u16),
     /// ALSA: 0 /dev/snd/controlC0, 1 /dev/snd/pcmC0D0p (drivers::sound)
@@ -537,5 +539,12 @@ pub fn count_nodes(node: &Arc<Node>) -> (usize, u64) {
         }
         Kind::File(d) => (1, d.len() as u64),
         _ => (1, 0),
+    }
+}
+
+impl Device {
+    /// The virtual terminal behind a console device (/dev/console is tty1).
+    pub fn vt(&self) -> Option<usize> {
+        match self { Device::Console => Some(0), Device::Vt(n) => Some(*n as usize), _ => None }
     }
 }

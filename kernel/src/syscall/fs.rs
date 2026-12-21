@@ -106,7 +106,7 @@ pub struct Stat {
 fn rdev_of(d: Device) -> u64 {
     let (maj, min) = match d {
         Device::Null => (1, 3), Device::Zero => (1, 5), Device::Full => (1, 7), Device::Random => (1, 8), Device::Kmsg => (1, 11),
-        Device::Console => (5, 1), Device::Fb => (29, 0), Device::Kbd => (10, 150), Device::Tun => (10, 200),
+        Device::Console => (5, 1), Device::Vt(n) => (4, n as u64 + 1), Device::Fb => (29, 0), Device::Kbd => (10, 150), Device::Tun => (10, 200),
         Device::Blk(b) => return crate::drivers::block::rdev(b as usize),
         Device::BootFile(_) | Device::Attr(_) => return 0,
         Device::Snd(d) => (116, match d { 0 => 0, 1 => 16, _ => 33 }),
@@ -243,16 +243,24 @@ fn sys_openat(dirfd: i64, p: u64, flags: u32, mode: u32) -> i64 {
     let dev = if let Kind::Dev(d) = node.inner.lock().kind { Some(d) } else { None };
     let (node, path) = match dev {
         // /dev/tty is the caller's controlling terminal: a pty slave if it has one
-        Some(Device::Console) if path == "/dev/tty" => match crate::pty::ctty_of(proc::with_current(|p| p.sid)) {
-            Some(i) => { let p = alloc::format!("/dev/pts/{}", i); match vfs::lookup(&p, true) { Ok(n) => (n, p), Err(_) => (node, path) } }
-            None => (node, path),
-        },
+        Some(Device::Console) if path == "/dev/tty" => {
+            let sid = proc::with_current(|p| p.sid);
+            let p = match (crate::pty::ctty_of(sid), crate::tty::ctty_of(sid)) {
+                (Some(i), _) => Some(alloc::format!("/dev/pts/{}", i)),
+                (None, Some(v)) => Some(alloc::format!("/dev/tty{}", v + 1)),
+                _ => None,
+            };
+            match p.and_then(|p| vfs::lookup(&p, true).ok().map(|n| (n, p))) { Some(x) => x, None => (node, path) }
+        }
         Some(Device::Ptmx) if flags & O_PATH == 0 => {
             let i = match crate::pty::alloc(uid) { Ok(i) => i, Err(e) => return e };
             (vfs::Node::new(Kind::Dev(Device::PtyM(i)), 0o620, uid, 5), path)
         }
         _ => (node, path),
     };
+    if let Some(n) = { let k = node.inner.lock(); if let Kind::Dev(d) = k.kind { d.vt() } else { None } } {
+        if flags & O_PATH == 0 { crate::tty::open(n, flags & 0o400 != 0); }
+    }
     if let Kind::Dev(Device::Pts(i)) = node.inner.lock().kind {
         if flags & O_PATH == 0 && !crate::pty::slave_open(i, flags & 0o400 != 0) { return -5; } // EIO: locked or no master
     }
@@ -570,7 +578,7 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
     }
     let dev = file::node_of(&f).and_then(|n| if let Kind::Dev(d) = n.inner.lock().kind { Some(d) } else { None });
     match dev {
-        Some(Device::Console) => tty_ioctl(req, arg),
+        Some(d @ (Device::Console | Device::Vt(_))) => tty_ioctl(d.vt().unwrap_or(0), req, arg),
         Some(Device::PtyM(i)) => pty_ioctl(i, true, req, arg),
         Some(Device::Pts(i)) => pty_ioctl(i, false, req, arg),
         Some(Device::Fb) => match req {
@@ -616,27 +624,35 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
     }
 }
 
-fn tty_ioctl(req: u32, arg: u64) -> i64 {
+fn tty_ioctl(n: usize, req: u32, arg: u64) -> i64 {
     use crate::tty;
     let r = match req {
-        0x5401 => { let t = tty::termios(); put(arg, t).map(|_| 0) }
-        0x5402 | 0x5403 | 0x5404 => get::<tty::Termios>(arg).map(|t| { tty::set_termios(t, req == 0x5404); 0 }),
-        0x540F => put(arg, tty::fg() as i32).map(|_| 0),
-        0x5410 => get::<i32>(arg).map(|g| { tty::set_fg(g as u32); 0 }),
-        0x5413 => { let (rows, cols) = tty::winsize(); put(arg, [rows, cols, 0u16, 0u16]).map(|_| 0) }
-        0x5414 => get::<[u16; 4]>(arg).map(|w| { tty::set_winsize(w[0], w[1]); 0 }),
-        0x541B => put(arg, tty::available() as i32).map(|_| 0),
-        0x540B => { if arg != 1 { tty::flush_input(); } Ok(0) } // TCFLSH
-        0x5409 | 0x540A | 0x540E | 0x5422 | 0x5425 | 0x5427 | 0x5428 => Ok(0), // TCSBRK, TCXONC, TIOCSCTTY, TIOCNOTTY, TCSBRKP...
+        0x5401 => { let t = tty::termios(n); put(arg, t).map(|_| 0) }
+        0x5402 | 0x5403 | 0x5404 => get::<tty::Termios>(arg).map(|t| { tty::set_termios(n, t, req == 0x5404); 0 }),
+        0x540F => put(arg, tty::fg(n) as i32).map(|_| 0),
+        0x5410 => get::<i32>(arg).map(|g| { tty::set_fg(n, g as u32); 0 }),
+        0x5413 => { let (rows, cols) = tty::winsize(n); put(arg, [rows, cols, 0u16, 0u16]).map(|_| 0) }
+        0x5414 => get::<[u16; 4]>(arg).map(|w| { tty::set_winsize(n, w[0], w[1]); 0 }),
+        0x541B => put(arg, tty::available(n) as i32).map(|_| 0),
+        0x540B => { if arg != 1 { tty::flush_input(n); } Ok(0) } // TCFLSH
+        0x540E => { let (sid, pg) = proc::with_current(|p| (p.sid, p.pgid)); tty::set_ctty(n, sid, pg); Ok(0) } // TIOCSCTTY
+        0x5422 => { tty::clear_ctty(n); Ok(0) } // TIOCNOTTY
+        0x5409 | 0x540A | 0x5425 | 0x5427 | 0x5428 => Ok(0), // TCSBRK, TCXONC, TCSBRKP...
         0x5429 => put(arg, proc::with_current(|p| p.sid) as i32).map(|_| 0), // TIOCGSID
         0x4B33 => put(arg, 2u8).map(|_| 0), // KDGKBTYPE: KB_101
         0x4B3A => { crate::drivers::console::set_graphics(arg == 1); Ok(0) } // KDSETMODE
         0x4B3B => put(arg, if crate::drivers::console::graphics() { 1i32 } else { 0 }).map(|_| 0),
         0x4B44 => put(arg, 1i32).map(|_| 0), // KDGKBMODE: K_XLATE
         0x4B45 | 0x4B46 | 0x4B47 => Ok(0),
-        0x5600 => put(arg, 1i32).map(|_| 0), // VT_OPENQRY
-        0x5601 | 0x5602 | 0x5605 | 0x5606 | 0x5607 => Ok(0),
-        0x5603 => put(arg, [1u16, 0, 2]).map(|_| 0), // VT_GETSTATE
+        // VT_OPENQRY: the first VT without a session
+        0x5600 => put(arg, (0..tty::NVT).find(|&i| tty::sid_of(i) == 0).map(|i| i as i32 + 1).unwrap_or(-1)).map(|_| 0),
+        0x5601 | 0x5602 | 0x5605 | 0x5607 => Ok(0),
+        // VT_GETSTATE: active VT (1-based), signal, mask of VTs in use
+        0x5603 => {
+            let mask = (0..tty::NVT).filter(|&i| tty::sid_of(i) != 0).fold(1u16, |m, i| m | 1 << (i + 1));
+            put(arg, [tty::active() as u16 + 1, 0, mask]).map(|_| 0)
+        }
+        0x5606 => { if arg >= 1 && (arg as usize) <= tty::NVT { crate::drivers::console::switch_vt(arg as usize - 1); } Ok(0) } // VT_ACTIVATE
         0x5480 => Ok(0),
         _ => Err(ENOTTY),
     };

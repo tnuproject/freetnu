@@ -109,18 +109,28 @@ fn kernel_fault(tf: &TrapFrame) -> ! {
     kprintln!("  RAX={:#018x} RBX={:#018x} RCX={:#018x} RDX={:#018x}", tf.rax, tf.rbx, tf.rcx, tf.rdx);
     kprintln!("  RSI={:#018x} RDI={:#018x} RBP={:#018x} R8 ={:#018x}", tf.rsi, tf.rdi, tf.rbp, tf.r8);
     kprintln!("  current pid={}", proc::current_pid());
-    backtrace(tf.rbp);
-    kprintln!("System halted.");
+    let trace = backtrace(tf.rbp);
+    let (name, code) = crate::drivers::bsod::stop_name(tf.vector);
+    let detail = alloc::vec![
+        alloc::format!("{} at RIP {:#x}, CR2 {:#x}", EXC_NAMES[tf.vector as usize], tf.rip, cpu::read_cr2()),
+        alloc::format!("RAX {:x} RBX {:x} RCX {:x} RDX {:x}", tf.rax, tf.rbx, tf.rcx, tf.rdx),
+        alloc::format!("pid {} - call trace {}", proc::current_pid(), trace),
+    ];
+    crate::drivers::bsod::show(name, code, [cpu::read_cr2(), tf.error, tf.rip, tf.vector], &detail);
     cpu::halt_forever();
 }
 
-pub fn backtrace(mut rbp: u64) {
+/// Print the call trace; returns the first return addresses, short form.
+pub fn backtrace(mut rbp: u64) -> alloc::string::String {
     kprintln!("  Call trace:");
-    for _ in 0..16 {
+    let mut short = alloc::string::String::new();
+    for i in 0..16 {
         if rbp < 0xffff_8000_0000_0000 || rbp & 7 != 0 { break; }
         let ret = unsafe { *((rbp + 8) as *const u64) };
         if ret == 0 { break; }
         kprintln!("    [<{:#018x}>]", ret);
+        if i < 3 { short.push_str(&alloc::format!("{:x} ", ret & 0xFFFF_FFFF)); }
         rbp = unsafe { *(rbp as *const u64) };
     }
+    short
 }

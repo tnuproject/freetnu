@@ -203,6 +203,8 @@ fn object_props(s: &State, id: u32) -> Option<Vec<(u32, u64)>> {
 
 /// Copy framebuffer `id` to the screen (rows `y0..y1` only, or all).
 fn scanout(s: &State, id: u32, rows: Option<(u32, u32)>) {
+    // a text VT is on screen: the compositor keeps rendering, nothing is shown
+    if !super::console::graphics() { return; }
     let Some(fb) = s.fbs.get(&id) else { return };
     let Some(i) = super::fbdev::info() else { return };
     let w = (fb.width as usize).min(i.width);
@@ -741,4 +743,10 @@ fn atomic(key: usize, b: &mut [u8]) -> i64 {
     if flags & 1 != 0 { queue_flip(&mut s, key, user); }
     let _ = OBJ_CONNECTOR; let _ = OBJ_ENCODER; let _ = OBJ_PLANE; let _ = OBJ_BLOB;
     0
+}
+
+/// Back on the compositor's VT: show its last frame again.
+pub fn repaint() {
+    let s = STATE.lock();
+    if s.crtc_fb != 0 { scanout(&s, s.crtc_fb, None); }
 }

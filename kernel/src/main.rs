@@ -94,7 +94,7 @@ extern "C" fn kmain() -> ! {
                     addr: f.address as *mut u32, width: w, height: h, stride: f.pitch as usize / 4,
                     shadow: alloc::vec![0u32; w * h],
                     rshift: f.red_mask_shift, gshift: f.green_mask_shift, bshift: f.blue_mask_shift,
-                    dirty: false, last_flush: 0,
+                    dirty: false, last_flush: 0, hidden: false,
                 });
                 fb_info = Some((w, h, f.pitch, f.address as u64 - hhdm));
                 *console::FBINFO.lock() = Some(console::FbInfo {
@@ -224,7 +224,7 @@ extern "C" fn kmain() -> ! {
     for d in ["/dev", "/dev/shm", "/dev/pts", "/tmp", "/proc", "/run", "/sys"] { let _ = vfs::mkdir_p(d, 0o755, 0, 0); }
     for (name, dev) in [("console", Device::Console), ("tty", Device::Console), ("tty0", Device::Console),
         ("null", Device::Null), ("zero", Device::Zero), ("random", Device::Random), ("urandom", Device::Random), ("kmsg", Device::Kmsg),
-        ("fb0", Device::Fb), ("kbd", Device::Kbd), ("full", Device::Full), ("tty1", Device::Console), ("ptmx", Device::Ptmx)] {
+        ("fb0", Device::Fb), ("kbd", Device::Kbd), ("full", Device::Full), ("tty1", Device::Vt(0)), ("tty2", Device::Vt(1)), ("tty3", Device::Vt(2)), ("tty4", Device::Vt(3)), ("tty5", Device::Vt(4)), ("tty6", Device::Vt(5)), ("ptmx", Device::Ptmx)] {
         let _ = vfs::create(&alloc::format!("/dev/{}", name), Kind::Dev(dev), 0o666, 0, 0);
     }
     if let Ok(n) = vfs::lookup("/dev/shm", true) {
@@ -244,6 +244,7 @@ extern "C" fn kmain() -> ! {
     klog!("procfs: mounted on /proc");
     drivers::gpu::init();
     drivers::sound::init();
+    drivers::bsod::init();
     drivers::aml::init_files();
     if cmdline_arg("acpi.aml") == Some("1") {
         if let Err(e) = drivers::aml::load() { klog!("\x1b[31macpi: {}\x1b[0m", e); }
@@ -367,6 +368,17 @@ extern "C" fn kmain() -> ! {
     loop { cpu::sti(); cpu::hlt(); }
 }
 
+fn trace_word(rbp: u64, n: usize) -> u64 {
+    let mut r = rbp;
+    for i in 0..=n {
+        if r < 0xffff_8000_0000_0000 || r & 7 != 0 { return 0; }
+        let ret = unsafe { *((r + 8) as *const u64) };
+        if i == n { return ret; }
+        r = unsafe { *(r as *const u64) };
+    }
+    0
+}
+
 fn onoff(b: bool) -> &'static str { if b { "on" } else { "off" } }
 
 #[panic_handler]
@@ -376,6 +388,12 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     kprintln!("\n\x1b[41;97m KERNEL PANIC \x1b[0m {}", info);
     let rbp: u64;
     unsafe { core::arch::asm!("mov {}, rbp", out(reg) rbp); }
-    trap::backtrace(rbp);
+    let trace = trap::backtrace(rbp);
+    let mut detail = alloc::vec::Vec::new();
+    if let Some(l) = info.location() { detail.push(alloc::format!("{} line {}", l.file(), l.line())); }
+    let msg = alloc::format!("{}", info.message());
+    for chunk in msg.as_bytes().chunks(72).take(2) { detail.push(alloc::string::String::from_utf8_lossy(chunk).into_owned()); }
+    detail.push(alloc::format!("pid {} - call trace {}", proc::current_pid(), trace));
+    drivers::bsod::show("KERNEL_PANIC", 0x0000_00E2, [trace_word(rbp, 0), trace_word(rbp, 1), proc::current_pid() as u64, 0], &detail);
     cpu::halt_forever();
 }

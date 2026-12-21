@@ -48,7 +48,12 @@ pub struct Console {
     utf8_left: u8,
 }
 
-pub static CONSOLE: Mutex<Option<Console>> = Mutex::new(None);
+/// One screen per virtual terminal; only the active one owns the real framebuffer.
+pub static CONSOLE: Mutex<Vec<Console>> = Mutex::new(Vec::new());
+/// VT whose screen belongs to a graphical program (X, a Wayland compositor)
+static GFX_VT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(usize::MAX);
+static SAVED_KBD: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+use core::sync::atomic::Ordering as AO;
 
 pub fn init(fb: Framebuffer) {
     let cw = get_raster_width(FontWeight::Regular, RasterHeight::Size16);
@@ -66,21 +71,57 @@ pub fn init(fb: Framebuffer) {
     let bgc = c.fb.color(bg);
     let (w, h) = (c.fb.width, c.fb.height);
     c.fb.fill_rect(0, 0, w, h, bgc);
-    *CONSOLE.lock() = Some(c);
+    let mut all = Vec::new();
+    for _ in 1..crate::tty::NVT {
+        let mut o = Console {
+            fb: c.fb.detached(), cw, cols, rows, cx: 0, cy: 0, saved: (0, 0), fg, bg, bold: false, reverse: false,
+            cursor_visible: true, cursor_drawn: false,
+            grid: vec![Cell { ch: ' ', fg, bg, bold: false }; cols * rows],
+            state: State::Normal, params: [0; 8], nparams: 0, private: false, utf8_buf: 0, utf8_left: 0,
+            top: 0, bot: rows - 1, g0_gfx: false, g1_gfx: false, shift_out: false, alt: None,
+        };
+        o.fb.hidden = true;
+        all.push(o);
+    }
+    all.insert(0, c);
+    *CONSOLE.lock() = all;
 }
 
 pub fn size() -> (usize, usize) {
-    CONSOLE.lock().as_ref().map(|c| (c.cols, c.rows)).unwrap_or((80, 25))
+    CONSOLE.lock().first().map(|c| (c.cols, c.rows)).unwrap_or((80, 25))
+}
+
+/// Ctrl+Alt+F<n>: bring virtual terminal `n` (0-based) to the screen.
+pub fn switch_vt(n: usize) {
+    let cur = crate::tty::active();
+    if n == cur || n >= crate::tty::NVT { return; }
+    let gfx = GFX_VT.load(AO::SeqCst);
+    {
+        let mut all = CONSOLE.lock();
+        if n >= all.len() { return; }
+        // hand the framebuffer (and its shadow buffer) to the new VT
+        let (a, b) = if cur < n { let (l, r) = all.split_at_mut(n); (&mut l[cur], &mut r[0]) } else { let (l, r) = all.split_at_mut(cur); (&mut r[0], &mut l[n]) };
+        core::mem::swap(&mut a.fb, &mut b.fb);
+        crate::tty::set_active(n);
+        if gfx == cur {
+            GRAPHICS.store(false, AO::SeqCst);
+            SAVED_KBD.store(KBD_TO_COMPOSITOR.swap(false, AO::SeqCst), AO::SeqCst);
+            crate::drivers::input::pause(true);
+        }
+        if gfx != n { all[n].cursor_drawn = false; all[n].redraw(); }
+    }
+    if gfx == n {
+        GRAPHICS.store(true, AO::SeqCst);
+        KBD_TO_COMPOSITOR.store(SAVED_KBD.load(AO::SeqCst), AO::SeqCst);
+        crate::drivers::input::pause(false);
+        crate::drivers::drm::repaint();
+    }
 }
 
 static LF_ONLY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub fn set_lf_only(on: bool) { LF_ONLY.store(on, core::sync::atomic::Ordering::Relaxed); }
 /// Kernel log output always uses CR+LF semantics.
-pub fn write_kernel(b: &[u8]) {
-    let old = LF_ONLY.swap(false, core::sync::atomic::Ordering::Relaxed);
-    write_bytes(b);
-    LF_ONLY.store(old, core::sync::atomic::Ordering::Relaxed);
-}
+pub fn write_kernel(b: &[u8]) { write_vt(0, b, false); }
 pub static GRAPHICS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
@@ -117,41 +158,61 @@ pub fn release_display(tgid: u32) {
 
 /// KD_GRAPHICS / KD_TEXT: an application owns the framebuffer.
 pub fn set_graphics(on: bool) {
-    let was = GRAPHICS.swap(on, core::sync::atomic::Ordering::SeqCst);
-    if was && !on {
-        if let Some(c) = CONSOLE.lock().as_mut() { c.redraw(); }
+    if on {
+        GFX_VT.store(crate::tty::active(), AO::SeqCst);
+        GRAPHICS.store(true, AO::SeqCst);
+        return;
+    }
+    let gfx = GFX_VT.swap(usize::MAX, AO::SeqCst);
+    crate::drivers::input::pause(false);
+    let was = GRAPHICS.swap(false, AO::SeqCst);
+    if was || gfx == crate::tty::active() {
+        if let Some(c) = CONSOLE.lock().get_mut(crate::tty::active()) { c.redraw(); }
     }
 }
 
 /// Bytes the terminal wants to send back (DSR/DA replies).
 pub static REPLY: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
-pub fn write_bytes(b: &[u8]) {
-    if GRAPHICS.load(core::sync::atomic::Ordering::Relaxed) { return; }
+/// Output to virtual terminal `vt`. `lf_only`: the tty does not map NL to CR NL.
+pub fn write_vt(vt: usize, b: &[u8], lf_only: bool) {
+    // the VT under a graphical program keeps its text but is not drawn
+    let on_screen = vt == crate::tty::active() && !GRAPHICS.load(AO::Relaxed);
     let reply = {
-    if let Some(c) = CONSOLE.lock().as_mut() {
-        c.hide_cursor();
-        for &x in b { c.feed(x); }
-        c.show_cursor();
-        c.fb.flush(false);
-    }
-    core::mem::take(&mut *REPLY.lock())
+        let mut all = CONSOLE.lock();
+        let old = LF_ONLY.swap(lf_only, AO::Relaxed);
+        if let Some(c) = all.get_mut(vt) {
+            if on_screen { c.hide_cursor(); }
+            let hidden = c.fb.hidden;
+            if !on_screen { c.fb.hidden = true; }
+            for &x in b { c.feed(x); }
+            c.fb.hidden = hidden;
+            if on_screen { c.show_cursor(); c.fb.flush(false); }
+        }
+        LF_ONLY.store(old, AO::Relaxed);
+        core::mem::take(&mut *REPLY.lock())
     };
-    for x in reply { crate::tty::input_byte(x); }
+    for x in reply { crate::tty::input_vt(vt, x); }
 }
 
 /// Timer tick: push batched scrolls to the screen.
 pub fn tick() {
     if GRAPHICS.load(core::sync::atomic::Ordering::Relaxed) { return; }
-    if let Some(mut g) = CONSOLE.try_lock() { if let Some(c) = g.as_mut() { c.fb.flush(false); } }
+    if let Some(mut g) = CONSOLE.try_lock() { if let Some(c) = g.get_mut(crate::tty::active()) { c.fb.flush(false); } }
 }
 
 /// Flush everything now (panic, shutdown).
-pub fn sync() { if let Some(mut g) = CONSOLE.try_lock() { if let Some(c) = g.as_mut() { c.fb.flush(true); } } }
+pub fn sync() { if let Some(mut g) = CONSOLE.try_lock() { if let Some(c) = g.get_mut(crate::tty::active()) { c.fb.flush(true); } } }
 
 /// Re-point the console at a write-combining mapping of the framebuffer.
 pub fn remap_framebuffer(virt: u64) {
-    if let Some(c) = CONSOLE.lock().as_mut() { c.fb.addr = virt as *mut u32; c.fb.dirty = true; c.fb.flush(true); }
+    for c in CONSOLE.lock().iter_mut() { c.fb.addr = virt as *mut u32; c.fb.dirty = true; c.fb.flush(true); }
+}
+
+/// The framebuffer for the panic screen: (address, width, height, stride, r/g/b shifts).
+pub fn fb_raw() -> Option<(usize, usize, usize, usize, u8, u8, u8)> {
+    unsafe { CONSOLE.force_unlock(); }
+    CONSOLE.lock().first().map(|c| (c.fb.addr as usize, c.fb.width, c.fb.height, c.fb.stride, c.fb.rshift, c.fb.gshift, c.fb.bshift))
 }
 
 /// Used by the panic handler: never deadlock on the console lock.

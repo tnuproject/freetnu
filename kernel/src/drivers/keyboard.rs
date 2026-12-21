@@ -139,13 +139,16 @@ pub fn raw_read(buf: &mut [u8]) -> usize {
 
 pub fn handle_scancode(sc: u8) {
     crate::drivers::input::scancode(sc);
-    if crate::drivers::input::kbd_grabbed() { return; }
-    if RAW_OPEN.load(Ordering::Relaxed) > 0 {
+    let grabbed = crate::drivers::input::kbd_grabbed();
+    let mut raw_owner = false;
+    if !grabbed && RAW_OPEN.load(Ordering::Relaxed) > 0 {
         let mut q = RAW.lock();
         if q.len() < 4096 { q.push_back(sc); }
         // a full-screen program owns the keyboard: keep keys out of the tty
-        if crate::drivers::console::graphics() { return; }
+        raw_owner = crate::drivers::console::graphics();
     }
+    // modifiers are tracked even while a compositor reads the keyboard, so
+    // Ctrl+Alt+F<n> always switches virtual terminals
     if sc == 0xE0 { E0.store(true, Ordering::Relaxed); return; }
     let ext = E0.swap(false, Ordering::Relaxed);
     let release = sc & 0x80 != 0;
@@ -158,6 +161,12 @@ pub fn handle_scancode(sc: u8) {
         _ => {}
     }
     if release { return; }
+    if !ext && (0x3B..=0x40).contains(&code) && ALT.load(Ordering::Relaxed)
+        && (CTRL.load(Ordering::Relaxed) || !crate::drivers::console::graphics()) {
+        crate::drivers::console::switch_vt((code - 0x3B) as usize);
+        return;
+    }
+    if grabbed || raw_owner { return; }
     if !ext && code == 0x3A { CAPS.fetch_xor(true, Ordering::Relaxed); set_leds(); return; }
     if ext {
         match code {
