@@ -2,6 +2,14 @@
 //! the kernel's ACPI power supplies (/sys/class/power_supply/*) and lid
 //! (/proc/acpi/button/lid/*/state). Plasma's battery applet, PowerDevil and
 //! anything else using UPower see the laptop's batteries and AC adapter.
+//!
+//! It also answers the power-profiles-daemon API (net.hadess.PowerProfiles
+//! and org.freedesktop.UPower.PowerProfiles): the Power-saver / Balanced /
+//! Performance switch in Plasma's battery applet. Profiles map onto the
+//! kernel's cpufreq (energy/performance preference and turbo); without a
+//! frequency driver only Power-saver and Balanced are offered, as the
+//! upstream daemon's placeholder driver does. Applications can hold a
+//! profile (HoldProfile / ReleaseProfile) while they run.
 #![no_std]
 #![no_main]
 
@@ -22,6 +30,150 @@ const UP: &str = "/org/freedesktop/UPower";
 const I_UP: &str = "org.freedesktop.UPower";
 const I_DEV: &str = "org.freedesktop.UPower.Device";
 const DISPLAY: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
+
+struct Ppd {
+    /// the profile the user chose
+    chosen: String,
+    /// holds: (cookie, profile, reason, application, sender)
+    holds: Vec<(u32, String, String, String, String)>,
+    next: u32,
+    cpufreq: bool,
+}
+
+const PPD_PATHS: [(&str, &str); 2] = [("/net/hadess/PowerProfiles", "net.hadess.PowerProfiles"), ("/org/freedesktop/UPower/PowerProfiles", "org.freedesktop.UPower.PowerProfiles")];
+const POLICY: &str = "/sys/devices/system/cpu/cpufreq/policy0";
+const PPD_STATE: &str = "/var/lib/power-profiles-daemon/state";
+
+impl Ppd {
+    fn new() -> Ppd {
+        let cpufreq = fs::read_to_string(&format!("{}/energy_performance_preference", POLICY)).is_ok();
+        let saved = fs::read_to_string(PPD_STATE).unwrap_or_default().trim().to_string();
+        let mut p = Ppd { chosen: String::from("balanced"), holds: Vec::new(), next: 1, cpufreq };
+        if p.offered().contains(&saved.as_str()) { p.chosen = saved; }
+        p.apply();
+        p
+    }
+    fn offered(&self) -> Vec<&'static str> {
+        if self.cpufreq { vec!["power-saver", "balanced", "performance"] } else { vec!["power-saver", "balanced"] }
+    }
+    /// The profile in force: a hold wins (power-saver before performance).
+    fn active(&self) -> String {
+        if self.holds.iter().any(|h| h.1 == "power-saver") { return String::from("power-saver"); }
+        if self.holds.iter().any(|h| h.1 == "performance") { return String::from("performance"); }
+        self.chosen.clone()
+    }
+    fn apply(&self) {
+        if !self.cpufreq { return; }
+        let (epp, turbo) = match self.active().as_str() {
+            "power-saver" => ("power", "1"),
+            "performance" => ("performance", "0"),
+            _ => ("balance_performance", "0"),
+        };
+        let gov = if self.active() == "performance" { "performance" } else { "powersave" };
+        let _ = fs::write(&format!("{}/scaling_governor", POLICY), gov.as_bytes());
+        let _ = fs::write(&format!("{}/energy_performance_preference", POLICY), epp.as_bytes());
+        let _ = fs::write("/sys/devices/system/cpu/intel_pstate/no_turbo", turbo.as_bytes());
+    }
+    fn props(&self) -> Vec<(&'static str, Val)> {
+        let drv = if self.cpufreq { "intel_pstate" } else { "placeholder" };
+        let profiles: Vec<Val> = self.offered().into_iter().map(|p| {
+            let mut v = vec![("Profile", s(p)), ("Driver", s(drv))];
+            if self.cpufreq { v.push(("CpuDriver", s(drv))); } else { v.push(("PlatformDriver", s(drv))); }
+            asv(v)
+        }).collect();
+        let holds: Vec<Val> = self.holds.iter().map(|h| asv(vec![("ApplicationId", s(&h.3)), ("Profile", s(&h.1)), ("Reason", s(&h.2))])).collect();
+        vec![("ActiveProfile", s(&self.active())), ("PerformanceInhibited", s("")), ("PerformanceDegraded", s("")),
+            ("Profiles", Val::A("a{sv}".into(), profiles)), ("Actions", Val::A("s".into(), Vec::new())),
+            ("ActiveProfileHolds", Val::A("a{sv}".into(), holds)), ("Version", s("0.23")), ("BatteryAware", Val::B(false))]
+    }
+}
+
+fn ppd_iface(path: &str) -> Option<&'static str> { PPD_PATHS.iter().find(|p| p.0 == path).map(|p| p.1) }
+
+fn ppd_changed(bus: &mut Bus, ppd: &Ppd) {
+    for (path, iface) in PPD_PATHS {
+        let p: Vec<(&str, Val)> = ppd.props().into_iter().filter(|(k, _)| matches!(*k, "ActiveProfile" | "ActiveProfileHolds")).collect();
+        bus.props_changed(path, iface, p);
+    }
+}
+
+/// power-profiles-daemon calls; true if handled.
+fn ppd_handle(bus: &mut Bus, ppd: &mut Ppd, m: &Msg) -> bool {
+    let Some(iface) = ppd_iface(&m.path) else { return false };
+    let a = m.args();
+    let arg_s = |i: usize| a.get(i).and_then(|x| x.str()).unwrap_or("").to_string();
+    match (m.iface.as_str(), m.member.as_str()) {
+        ("org.freedesktop.DBus.Introspectable", "Introspect") | ("", "Introspect") => {
+            let mut x = String::from("<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object Introspection 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd\">\n<node>\n");
+            x.push_str(" <interface name=\"org.freedesktop.DBus.Properties\"/>\n <interface name=\"org.freedesktop.DBus.Introspectable\"/>\n");
+            x.push_str(&format!(" <interface name=\"{}\">\n", iface));
+            x.push_str("  <method name=\"HoldProfile\"><arg name=\"profile\" type=\"s\" direction=\"in\"/><arg name=\"reason\" type=\"s\" direction=\"in\"/><arg name=\"application_id\" type=\"s\" direction=\"in\"/><arg name=\"cookie\" type=\"u\" direction=\"out\"/></method>\n");
+            x.push_str("  <method name=\"ReleaseProfile\"><arg name=\"cookie\" type=\"u\" direction=\"in\"/></method>\n");
+            x.push_str("  <signal name=\"ProfileReleased\"><arg name=\"cookie\" type=\"u\"/></signal>\n");
+            for (n, v) in ppd.props() {
+                let acc = if n == "ActiveProfile" { "readwrite" } else { "read" };
+                x.push_str(&format!("  <property name=\"{}\" type=\"{}\" access=\"{}\"/>\n", n, v.sig(), acc));
+            }
+            x.push_str(" </interface>\n</node>\n");
+            bus.reply(m, &[s(&x)]);
+        }
+        ("org.freedesktop.DBus.Properties", "Get") => {
+            let n = arg_s(1);
+            match ppd.props().into_iter().find(|(k, _)| *k == n) {
+                Some((_, x)) => bus.reply(m, &[dbus::v(x)]),
+                None => bus.error(m, "org.freedesktop.DBus.Error.UnknownProperty", &format!("no property {}", n)),
+            }
+        }
+        ("org.freedesktop.DBus.Properties", "GetAll") => bus.reply(m, &[asv(ppd.props())]),
+        ("org.freedesktop.DBus.Properties", "Set") => {
+            let (n, val) = (arg_s(1), arg_s(2));
+            if n != "ActiveProfile" {
+                bus.error(m, "org.freedesktop.DBus.Error.PropertyReadOnly", &format!("{} is read-only", n));
+            } else if !ppd.offered().contains(&val.as_str()) {
+                bus.error(m, "org.freedesktop.DBus.Error.InvalidArgs", &format!("unknown profile {}", val));
+            } else {
+                // choosing a profile by hand drops the holds, as upstream
+                let released: Vec<u32> = ppd.holds.drain(..).map(|h| h.0).collect();
+                ppd.chosen = val.clone();
+                let _ = fs::mkdir_p("/var/lib/power-profiles-daemon", 0o755);
+                let _ = fs::write(PPD_STATE, val.as_bytes());
+                ppd.apply();
+                bus.reply(m, &[]);
+                for c in released { for (path, i) in PPD_PATHS { bus.signal(path, i, "ProfileReleased", &[Val::U(c)]); } }
+                sys::klog(&format!("power-profiles: {}", val));
+                ppd_changed(bus, ppd);
+            }
+        }
+        (_, "HoldProfile") => {
+            let prof = arg_s(0);
+            if prof != "power-saver" && !(prof == "performance" && ppd.cpufreq) {
+                bus.error(m, "org.freedesktop.DBus.Error.InvalidArgs", "only power-saver and performance can be held");
+            } else {
+                let c = ppd.next; ppd.next += 1;
+                ppd.holds.push((c, prof, arg_s(1), arg_s(2), m.sender.clone()));
+                ppd.apply();
+                bus.reply(m, &[Val::U(c)]);
+                ppd_changed(bus, ppd);
+            }
+        }
+        (_, "ReleaseProfile") => {
+            let c = a.first().and_then(|x| x.u32()).unwrap_or(0);
+            let n = ppd.holds.len();
+            ppd.holds.retain(|h| h.0 != c);
+            if ppd.holds.len() == n {
+                bus.error(m, "org.freedesktop.DBus.Error.InvalidArgs", "no such hold");
+            } else {
+                ppd.apply();
+                bus.reply(m, &[]);
+                for (path, i) in PPD_PATHS { bus.signal(path, i, "ProfileReleased", &[Val::U(c)]); }
+                ppd_changed(bus, ppd);
+            }
+        }
+        ("org.freedesktop.DBus.Peer", "Ping") => bus.reply(m, &[]),
+        _ => { if !m.no_reply() { bus.error(m, "org.freedesktop.DBus.Error.UnknownMethod", &format!("no method {}.{}", m.iface, m.member)); } }
+    }
+    true
+}
 
 #[derive(Clone, Default)]
 struct Supply {
@@ -255,6 +407,10 @@ fn main() -> i32 {
     }
     let Some(mut bus) = bus else { eprintln!("tnu-upowerd: cannot connect to the system bus"); return 1; };
     if !bus.own(I_UP) { eprintln!("tnu-upowerd: cannot own org.freedesktop.UPower"); return 1; }
+    let mut ppd = Ppd::new();
+    for (_, name) in PPD_PATHS { if !bus.own(name) { eprintln!("tnu-upowerd: cannot own {}", name); } }
+    // holders that leave the bus lose their hold
+    bus.add_match("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'");
     let mut st = St { sup: read_supplies(), lid: lid() };
     let mut cache: Cache = BTreeMap::new();
     publish(&mut bus, &st, &mut cache);
@@ -266,7 +422,23 @@ fn main() -> i32 {
         let wait = (last + 2000).saturating_sub(now).min(2000) as i32;
         match bus.recv(wait) {
             Err(()) => { eprintln!("tnu-upowerd: the system bus went away"); return 1; }
-            Ok(Some(m)) => { if m.kind == dbus::CALL { handle(&mut bus, &mut st, &m); } continue; }
+            Ok(Some(m)) => {
+                if m.kind == dbus::CALL {
+                    if !ppd_handle(&mut bus, &mut ppd, &m) { handle(&mut bus, &mut st, &m); }
+                } else if m.member == "NameOwnerChanged" {
+                    let a = m.args();
+                    let gone = a.first().and_then(|x| x.str()).unwrap_or("").to_string();
+                    let new_owner = a.get(2).and_then(|x| x.str()).unwrap_or("");
+                    if new_owner.is_empty() && ppd.holds.iter().any(|h| h.4 == gone) {
+                        let rel: Vec<u32> = ppd.holds.iter().filter(|h| h.4 == gone).map(|h| h.0).collect();
+                        ppd.holds.retain(|h| h.4 != gone);
+                        ppd.apply();
+                        for c in rel { for (path, i) in PPD_PATHS { bus.signal(path, i, "ProfileReleased", &[Val::U(c)]); } }
+                        ppd_changed(&mut bus, &ppd);
+                    }
+                }
+                continue;
+            }
             Ok(None) => {}
         }
         last = sys::clock_monotonic_ms();

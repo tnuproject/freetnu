@@ -457,6 +457,12 @@ pub fn futex_wake_locked(procs: &mut BTreeMap<u32, Process>, pml4: u64, addr: u6
     woken
 }
 
+/// Tasks of address space `pml4` (other than the caller) waiting on `addr`.
+pub fn futex_waiters(pml4: u64, addr: u64) -> u32 {
+    let me = current_pid();
+    PROCS.lock().iter().filter(|(pid, p)| **pid != me && matches!(&p.state, State::Blocked(Block::Futex(s, a, _)) if *s == pml4 && *a == addr)).count() as u32
+}
+
 pub fn futex_wake(addr: u64, n: u32) -> u32 {
     let mut procs = PROCS.lock();
     let pml4 = procs.get(&current_pid()).and_then(|p| p.space.as_ref().map(|s| s.pml4)).unwrap_or(0);

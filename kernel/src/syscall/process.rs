@@ -758,8 +758,66 @@ fn sys_futex(tf: &mut TrapFrame, uaddr: u64, op: u32, val: u32, timeout: u64, ua
             if c { w += proc::futex_wake(uaddr2, timeout as u32); }
             w as i64
         }
+        // FUTEX_LOCK_PI / FUTEX_LOCK_PI2 / FUTEX_TRYLOCK_PI
+        6 | 13 | 8 => futex_lock_pi(tf, uaddr, timeout, cmd, op & 256 != 0),
+        // FUTEX_UNLOCK_PI
+        7 => {
+            let me = proc::current_pid();
+            let v: u32 = match get(uaddr) { Ok(v) => v, Err(e) => return e };
+            if v & FUTEX_TID_MASK != me { return EPERM; }
+            // release, then let one waiter retry (it marks the word again
+            // when others are still queued)
+            let w = unsafe { core::sync::atomic::AtomicU32::from_ptr(uaddr as *mut u32) };
+            w.store(0, core::sync::atomic::Ordering::SeqCst);
+            proc::futex_wake(uaddr, 1);
+            0
+        }
         _ => ENOSYS,
     }
+}
+
+const FUTEX_WAITERS: u32 = 0x8000_0000;
+const FUTEX_OWNER_DIED: u32 = 0x4000_0000;
+const FUTEX_TID_MASK: u32 = 0x3fff_ffff;
+
+/// Priority-inheritance futexes (the lock word holds the owner's TID).
+/// FreeTNU does the locking part (ownership, waiters bit, dead owners,
+/// timeouts) without boosting the owner's priority. Callers block like
+/// FUTEX_WAIT and retry the whole operation when woken.
+fn futex_lock_pi(tf: &mut TrapFrame, uaddr: u64, timeout: u64, cmd: u32, clock_rt: bool) -> i64 {
+    use core::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    let me = proc::current_pid();
+    proc::with_current(|p| p.futex_woken = false);
+    // fault the word in (and check it) before touching it atomically
+    if let Err(e) = get::<u32>(uaddr) { return e; }
+    let w = unsafe { AtomicU32::from_ptr(uaddr as *mut u32) };
+    let pml4 = proc::current_space().map(|s| s.pml4).unwrap_or(0);
+    loop {
+        let v = w.load(SeqCst);
+        let owner = v & FUTEX_TID_MASK;
+        if owner == 0 || !proc::exists(owner) {
+            let died = if owner != 0 { FUTEX_OWNER_DIED } else { v & FUTEX_OWNER_DIED };
+            let waiters = if proc::futex_waiters(pml4, uaddr) > 0 { FUTEX_WAITERS } else { 0 };
+            if w.compare_exchange(v, me | died | waiters, SeqCst, SeqCst).is_ok() { return 0; }
+            continue;
+        }
+        if owner == me { return -35; } // EDEADLK
+        if cmd == 8 { return EAGAIN; }
+        if v & FUTEX_WAITERS == 0 && w.compare_exchange(v, v | FUTEX_WAITERS, SeqCst, SeqCst).is_err() { continue; }
+        break;
+    }
+    // absolute timeout: CLOCK_REALTIME for LOCK_PI, CLOCK_MONOTONIC for LOCK_PI2 (unless asked)
+    let restarted = proc::with_current(|p| p.deadline != 0);
+    let mut ms = -1i64;
+    if timeout != 0 && !restarted {
+        let t: [i64; 2] = match get(timeout) { Ok(t) => t, Err(e) => return e };
+        let at = t[0].saturating_mul(1000) + t[1] / 1_000_000;
+        let now = if cmd == 6 || clock_rt { (crate::time::now_us() / 1000) as i64 } else { crate::arch::pit::uptime_ms() as i64 };
+        ms = (at - now).max(0);
+    }
+    let dl = match wait_deadline(ms) { Ok(d) => d, Err(()) => return ETIMEDOUT };
+    proc::block_current(tf, Block::Futex(pml4, uaddr, dl));
+    0
 }
 
 // ------------------------------------------------------------ FreeTNU private

@@ -73,13 +73,24 @@
 - [x] Suspend-to-idle (`/sys/power/state`, logind `Suspend`)
 - [x] Intel HWP frequency scaling with EPP profiles (intel_pstate interface)
 
+## Done (0.4.2)
+
+- [x] ext4 htree (dir_index) directories: hashed index written for every
+  directory larger than one block, read by Linux and e2fsck
+- [x] Power profiles in Plasma (the power-profiles-daemon D-Bus API in
+  tnu-upowerd: Power-saver, Balanced, Performance; holds)
+- [x] The installed system no longer carries the live session's logs and
+  SDDM state
+- [x] Priority-inheritance futexes (FUTEX_LOCK_PI/UNLOCK_PI/TRYLOCK_PI):
+  PulseAudio clients such as kded6 no longer abort
+
 ## Towards 1.0
 
 The goal of 1.0: a kernel comparable to FreeBSD, a real alternative to
 Linux, that runs Steam games through ProtonTNU (a fork of Proton-GE).
 
-- **0.4.x**: ext4 htree directories (read/write); power-profiles-daemon
-  in Plasma; runtime PM for idle PCI devices.
+- **0.4.x**: runtime PM for idle PCI devices; UDisks2 API for Plasma's
+  device notifier; ext4 64bit/metadata_csum write support.
 - **0.5.0**: block I/O that sleeps instead of spinning, MSI for NVMe, AHCI
   and audio; finer kernel locking (the big kernel lock split up).
 - **0.5.x**: Vulkan/OpenGL acceleration for Intel Xe (DRM driver, Mesa iris

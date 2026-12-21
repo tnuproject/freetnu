@@ -218,7 +218,13 @@ fn overlay(p: &Plan, ov: &str) -> Result<(), String> {
         let _ = fs::write(&format!("{}/firstboot-fetch", etc), sets.as_bytes());
     }
     // the installed system keeps no trace of the live medium or the installer
-    let _ = fs::write(&format!("{}/.whiteout", ov), b"/home/liveuser\n/var/log/sysinstall.log\n/etc/sddm.conf.d/20-live-autologin.conf\n/usr/sbin/sysinstall\n");
+    // (logs and state written while the live system ran: the live session's
+    // SDDM log and last user, shell history, caches)
+    let _ = fs::write(&format!("{}/.whiteout", ov), concat!(
+        "/home/liveuser\n/etc/sddm.conf.d/20-live-autologin.conf\n/usr/sbin/sysinstall\n",
+        "/var/log\n/var/lib/sddm/state.conf\n/var/lib/sddm/.cache\n/var/lib/sddm/.local\n",
+        "/root/.tsh_history\n/root/.cache\n/root/.local\n/var/lib/power-profiles-daemon\n").as_bytes());
+    let _ = fs::mkdir_p(&format!("{}/var/log/bootd", ov), 0o755);
     let src: String = fs::read_to_string("/etc/tpkg/sources.list").unwrap_or_default().lines()
         .map(|l| if l.contains("live medium") { String::from("# Local repository: a mirror made with 'tpkg mirror' (offline installs).") } else { String::from(l) })
         .map(|l| format!("{}\n", l)).collect();

@@ -5,9 +5,10 @@
 //! (JBD2, inode 8) and the ext4 features FreeTNU writes: extent-mapped files
 //! (new installations; block-mapped files of older ones keep working),
 //! extended attributes (in the inode and in an attribute block; POSIX ACLs
-//! in ext4's compact format), large files. Directories are linear; htree
-//! directories written by Linux are read (their index blocks look like
-//! empty entries) and become linear again when FreeTNU rewrites them.
+//! in ext4's compact format), large files, htree directories (dir_index:
+//! a directory of more than one block gets a hash index, rebuilt whenever
+//! FreeTNU rewrites the directory; half-MD4, TEA and legacy hashes, one or
+//! two index levels).
 //! Linux, e2fsck, debugfs and dumpe2fs read and check it.
 //!
 //! Filesystems with features FreeTNU cannot update consistently (64-bit
@@ -50,6 +51,7 @@ pub const FT_SYMLINK: u8 = 7;
 
 const COMPAT_HAS_JOURNAL: u32 = 0x4;
 const COMPAT_EXT_ATTR: u32 = 0x8;
+const COMPAT_DIR_INDEX: u32 = 0x20;
 const INCOMPAT_FILETYPE: u32 = 0x2;
 const INCOMPAT_RECOVER: u32 = 0x4;
 const INCOMPAT_EXTENTS: u32 = 0x40;
@@ -1331,6 +1333,11 @@ impl Fs {
         }
         put16(&mut cur, last + 4, (bs - last) as u16);
         blocks.push(cur);
+        // more than one block on a dir_index filesystem: a hashed tree
+        let mut indexed = false;
+        if blocks.len() > 1 && le32(&self.sb, 92) & COMPAT_DIR_INDEX != 0 {
+            if let Some(b) = self.build_htree(ino, parent, entries) { blocks = b; indexed = true; }
+        }
         let mut i = self.read_inode(ino)?;
         let old_nb = (i.size() as usize + bs - 1) / bs;
         let goal = self.goal_for(ino);
@@ -1341,8 +1348,109 @@ impl Fs {
         }
         if old_nb > blocks.len() { self.truncate(&mut i, blocks.len() as u32)?; }
         i.set_size((blocks.len() * bs) as u64);
-        i.set_flags(i.flags() & !INDEX_FL);
+        i.set_flags(if indexed { i.flags() | INDEX_FL } else { i.flags() & !INDEX_FL });
         self.write_inode(ino, &i)
+    }
+
+    /// The directory hash of `name` (ext4 dirhash: hash with the low bit clear).
+    pub fn dirhash(&self, name: &[u8]) -> u32 {
+        let ver = self.sb[0xFC];
+        let unsigned = le32(&self.sb, 0x160) & 0x2 != 0;
+        let mut seed = [0u32; 4];
+        for k in 0..4 { seed[k] = le32(&self.sb, 0xEC + k * 4); }
+        dx_hash(name, ver, unsigned, &seed)
+    }
+
+    /// Directory blocks of an htree: the dx_root, index nodes when there
+    /// are more leaves than the root holds, then the leaves (entries sorted
+    /// by hash; equal hashes never straddle two leaves). None if the
+    /// directory is too large for two index levels.
+    fn build_htree(&self, ino: u32, parent: u32, entries: &[(String, u32, u8)]) -> Option<Vec<Vec<u8>>> {
+        let bs = self.bs;
+        let ft = self.filetype;
+        let mut ents: Vec<(u32, &[u8], u32, u8)> = entries.iter()
+            .filter(|(n, _, _)| !n.is_empty() && n.len() <= 255)
+            .map(|(n, e, t)| (self.dirhash(n.as_bytes()), n.as_bytes(), *e, *t)).collect();
+        ents.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(b.1)));
+        // leaves: fill to ~3/4 so later growth does not split at once (and
+        // never split a run of equal hashes)
+        let mut leaves: Vec<(u32, Vec<u8>)> = Vec::new();
+        let mut i = 0;
+        while i < ents.len() {
+            let start_hash = ents[i].0;
+            let mut blk = vec![0u8; bs];
+            let (mut off, mut last) = (0usize, 0usize);
+            while i < ents.len() {
+                // the whole run of this hash must fit
+                let h = ents[i].0;
+                let mut j = i;
+                let mut need_run = 0;
+                while j < ents.len() && ents[j].0 == h { need_run += (8 + ents[j].1.len() + 3) & !3; j += 1; }
+                if off != 0 && (off + need_run > bs || off > bs * 3 / 4) { break; }
+                if need_run > bs { return None; }
+                for k in i..j {
+                    let (_, name, e, t) = ents[k];
+                    let need = (8 + name.len() + 3) & !3;
+                    put32(&mut blk, off, e);
+                    put16(&mut blk, off + 4, need as u16);
+                    blk[off + 6] = name.len() as u8;
+                    blk[off + 7] = if ft { t } else { 0 };
+                    blk[off + 8..off + 8 + name.len()].copy_from_slice(name);
+                    last = off;
+                    off += need;
+                }
+                i = j;
+            }
+            if off == 0 { put16(&mut blk, 0, 0); put16(&mut blk, 4, bs as u16); } else { put16(&mut blk, last + 4, (bs - last) as u16); }
+            leaves.push((start_hash, blk));
+        }
+        if leaves.is_empty() { let mut b = vec![0u8; bs]; put16(&mut b, 4, bs as u16); leaves.push((0, b)); }
+        let root_limit = (bs - 32) / 8;
+        let node_limit = (bs - 8) / 8;
+        let n = leaves.len();
+        let levels = if n <= root_limit { 0 } else if n <= root_limit * node_limit { 1 } else { return None };
+        let nodes = if levels == 0 { 0 } else { (n + node_limit - 1) / node_limit };
+        // logical blocks: 0 root, 1..=nodes index nodes, then the leaves
+        let first_leaf = 1 + nodes as u32;
+        let mut root = vec![0u8; bs];
+        put32(&mut root, 0, ino);
+        put16(&mut root, 4, 12);
+        root[6] = 1; root[7] = if ft { FT_DIR } else { 0 }; root[8] = b'.';
+        put32(&mut root, 12, parent);
+        put16(&mut root, 16, (bs - 12) as u16);
+        root[18] = 2; root[19] = if ft { FT_DIR } else { 0 }; root[20] = b'.'; root[21] = b'.';
+        root[28] = self.sb[0xFC]; // hash version (signedness comes from s_flags)
+        root[29] = 8; // info length
+        root[30] = levels as u8;
+        // entries: (count, limit) + block of entry 0, then (hash, block) pairs
+        let fill = |b: &mut [u8], at: usize, limit: usize, list: &[(u32, u32)]| {
+            put16(b, at, limit as u16);
+            put16(b, at + 2, list.len() as u16);
+            put32(b, at + 4, list[0].1);
+            for (k, &(h, blk)) in list.iter().enumerate().skip(1) {
+                put32(b, at + k * 8, h);
+                put32(b, at + k * 8 + 4, blk);
+            }
+        };
+        let leaf_list: Vec<(u32, u32)> = leaves.iter().enumerate().map(|(k, l)| (l.0, first_leaf + k as u32)).collect();
+        let mut out = Vec::new();
+        if levels == 0 {
+            fill(&mut root, 32, root_limit, &leaf_list);
+            out.push(root);
+        } else {
+            let chunks: Vec<&[(u32, u32)]> = leaf_list.chunks(node_limit).collect();
+            let top: Vec<(u32, u32)> = chunks.iter().enumerate().map(|(k, c)| (c[0].0, 1 + k as u32)).collect();
+            fill(&mut root, 32, root_limit, &top);
+            out.push(root);
+            for c in &chunks {
+                let mut nb = vec![0u8; bs];
+                put16(&mut nb, 4, bs as u16); // empty fake entry covering the block
+                fill(&mut nb, 8, node_limit, c);
+                out.push(nb);
+            }
+        }
+        out.extend(leaves.into_iter().map(|l| l.1));
+        Some(out)
     }
 
     // ------------------------------------------------------------ journal
@@ -1711,7 +1819,10 @@ pub fn mkfs(dev: usize, label: &str) -> R<()> {
     put32(&mut sb, 76, 1);
     put32(&mut sb, 84, 11);
     put16(&mut sb, 88, isz as u16);
-    put32(&mut sb, 92, COMPAT_HAS_JOURNAL | COMPAT_EXT_ATTR);
+    put32(&mut sb, 92, COMPAT_HAS_JOURNAL | COMPAT_EXT_ATTR | COMPAT_DIR_INDEX);
+    // htree directories: half-MD4 with a seed derived from the UUID
+    for k in 0..4 { put32(&mut sb, 0xEC + k * 4, le32(&uuid, (k * 4) % 16) ^ 0x5bd1_e995u32.wrapping_mul(k as u32 + 1)); }
+    sb[0xFC] = 1;
     put32(&mut sb, 96, INCOMPAT_FILETYPE | INCOMPAT_EXTENTS);
     put32(&mut sb, 100, RO_SPARSE_SUPER | RO_LARGE_FILE | RO_GDT_CSUM);
     sb[104..120].copy_from_slice(&uuid);
@@ -1893,4 +2004,97 @@ fn acl_from_disk(v: &[u8]) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+// ------------------------------------------------------------ htree hashes
+
+fn str2hashbuf(msg: &[u8], unsigned: bool, num: usize) -> [u32; 8] {
+    let mut buf = [0u32; 8];
+    let len = msg.len();
+    let mut pad = (len as u32) | ((len as u32) << 8);
+    pad |= pad << 16;
+    let mut val = pad;
+    let n = len.min(num * 4);
+    let mut bi = 0;
+    let mut num = num as i32;
+    for i in 0..n {
+        let c = if unsigned { msg[i] as u32 } else { msg[i] as i8 as i32 as u32 };
+        val = c.wrapping_add(val << 8);
+        if i % 4 == 3 { buf[bi] = val; bi += 1; val = pad; num -= 1; }
+    }
+    num -= 1;
+    if num >= 0 { buf[bi] = val; bi += 1; }
+    while num > 0 { num -= 1; if bi < 8 { buf[bi] = pad; bi += 1; } }
+    buf
+}
+
+fn half_md4(buf: &mut [u32; 4], inp: &[u32; 8]) {
+    let (mut a, mut b, mut c, mut d) = (buf[0], buf[1], buf[2], buf[3]);
+    let f = |x: u32, y: u32, z: u32| z ^ (x & (y ^ z));
+    let g = |x: u32, y: u32, z: u32| (x & y).wrapping_add((x ^ y) & z);
+    let h = |x: u32, y: u32, z: u32| x ^ y ^ z;
+    const K2: u32 = 0o13240474631;
+    const K3: u32 = 0o15666365641;
+    macro_rules! r { ($f:expr, $a:ident, $b:ident, $c:ident, $d:ident, $x:expr, $s:expr) => { $a = $a.wrapping_add($f($b, $c, $d)).wrapping_add($x).rotate_left($s); } }
+    r!(f, a, b, c, d, inp[0], 3); r!(f, d, a, b, c, inp[1], 7); r!(f, c, d, a, b, inp[2], 11); r!(f, b, c, d, a, inp[3], 19);
+    r!(f, a, b, c, d, inp[4], 3); r!(f, d, a, b, c, inp[5], 7); r!(f, c, d, a, b, inp[6], 11); r!(f, b, c, d, a, inp[7], 19);
+    r!(g, a, b, c, d, inp[1].wrapping_add(K2), 3); r!(g, d, a, b, c, inp[3].wrapping_add(K2), 5); r!(g, c, d, a, b, inp[5].wrapping_add(K2), 9); r!(g, b, c, d, a, inp[7].wrapping_add(K2), 13);
+    r!(g, a, b, c, d, inp[0].wrapping_add(K2), 3); r!(g, d, a, b, c, inp[2].wrapping_add(K2), 5); r!(g, c, d, a, b, inp[4].wrapping_add(K2), 9); r!(g, b, c, d, a, inp[6].wrapping_add(K2), 13);
+    r!(h, a, b, c, d, inp[3].wrapping_add(K3), 3); r!(h, d, a, b, c, inp[7].wrapping_add(K3), 9); r!(h, c, d, a, b, inp[2].wrapping_add(K3), 11); r!(h, b, c, d, a, inp[6].wrapping_add(K3), 15);
+    r!(h, a, b, c, d, inp[1].wrapping_add(K3), 3); r!(h, d, a, b, c, inp[5].wrapping_add(K3), 9); r!(h, c, d, a, b, inp[0].wrapping_add(K3), 11); r!(h, b, c, d, a, inp[4].wrapping_add(K3), 15);
+    buf[0] = buf[0].wrapping_add(a); buf[1] = buf[1].wrapping_add(b); buf[2] = buf[2].wrapping_add(c); buf[3] = buf[3].wrapping_add(d);
+}
+
+fn tea(buf: &mut [u32; 4], inp: &[u32; 8]) {
+    let (mut b0, mut b1) = (buf[0], buf[1]);
+    let (a, b, c, d) = (inp[0], inp[1], inp[2], inp[3]);
+    let mut sum: u32 = 0;
+    for _ in 0..16 {
+        sum = sum.wrapping_add(0x9E37_79B9);
+        b0 = b0.wrapping_add(((b1 << 4).wrapping_add(a)) ^ (b1.wrapping_add(sum)) ^ ((b1 >> 5).wrapping_add(b)));
+        b1 = b1.wrapping_add(((b0 << 4).wrapping_add(c)) ^ (b0.wrapping_add(sum)) ^ ((b0 >> 5).wrapping_add(d)));
+    }
+    buf[0] = buf[0].wrapping_add(b0);
+    buf[1] = buf[1].wrapping_add(b1);
+}
+
+/// ext4's dirhash (major hash only). `ver`: 0 legacy, 1 half-MD4, 2 TEA.
+pub fn dx_hash(name: &[u8], ver: u8, unsigned: bool, seed: &[u32; 4]) -> u32 {
+    let mut buf = [0x6745_2301u32, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
+    if seed.iter().any(|&x| x != 0) { buf = *seed; }
+    let hash = match ver {
+        1 => {
+            let mut p = name;
+            loop {
+                let inp = str2hashbuf(p, unsigned, 8);
+                half_md4(&mut buf, &inp);
+                if p.len() <= 32 { break; }
+                p = &p[32..];
+            }
+            buf[1]
+        }
+        2 => {
+            let mut p = name;
+            loop {
+                let inp = str2hashbuf(p, unsigned, 4);
+                tea(&mut buf, &inp);
+                if p.len() <= 16 { break; }
+                p = &p[16..];
+            }
+            buf[0]
+        }
+        _ => {
+            let (mut h0, mut h1) = (0x12a3_fe2du32, 0x37ab_e8f9u32);
+            for &c in name {
+                let v = if unsigned { c as u32 } else { c as i8 as i32 as u32 };
+                let mut h = h1.wrapping_add(h0 ^ v.wrapping_mul(7_152_373));
+                if h & 0x8000_0000 != 0 { h = h.wrapping_sub(0x7fff_ffff); }
+                h1 = h0;
+                h0 = h;
+            }
+            h0 << 1
+        }
+    };
+    let h = hash & !1;
+    if h == 0x7fff_ffff << 1 { (0x7fff_ffff - 1) << 1 } else { h }
 }
