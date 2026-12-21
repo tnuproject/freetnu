@@ -132,7 +132,7 @@ impl NetState {
                 if frame.first().map(|b| b >> 4) == Some(6) { ip6::input(self, idx, frame); } else { ip::input(self, idx, frame); }
             }
             Some(iface::IfKind::Wlan) => {
-                if let Some(eth) = wlan::to_ether(self, idx, frame) { ether::input(self, idx, &eth); }
+                for eth in wlan::to_ether(self, idx, frame) { ether::input(self, idx, &eth); }
             }
             Some(_) => ether::input(self, idx, frame),
             None => {}
@@ -275,6 +275,15 @@ pub fn procfs(p: crate::fs::vfs::ProcFile, s: &mut String) {
             for i in n.ifs.iter().filter(|i| i.kind == iface::IfKind::Wlan) {
                 let (link, level) = wlan::quality(i);
                 let _ = writeln!(s, "{:>6}: 0000   {:>3}.  {:>4}.  -256        0      0      0      0      0        0", i.name, link, level);
+            }
+        }
+        P::NetWlan => {
+            // full wireless status per interface (the SIOCGWLAN ioctl only
+            // carries 240 bytes, too few for a real scan list)
+            for i in n.ifs.iter().filter(|i| i.kind == iface::IfKind::Wlan) {
+                let _ = writeln!(s, "interface: {}", i.name);
+                s.push_str(&wlan::status(n, i.index));
+                s.push('\n');
             }
         }
         _ => {}

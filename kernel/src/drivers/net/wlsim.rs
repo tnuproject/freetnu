@@ -138,12 +138,27 @@ impl Ap {
     /// FromDS data frame to the station (LLC payload already built).
     fn data_frame(&mut self, sta: &[u8; 6], src: &[u8; 6], payload: Vec<u8>, key: Option<([u8; 16], u64)>) -> Vec<u8> {
         let bssid = self.bssid;
+        let eapol = payload.len() >= 8 && payload[6..8] == [0x88, 0x8e];
         let mut f = hdr(0x0208, sta, &bssid, src, &mut self.seq);
+        // like a Wi-Fi 5/6 AP: every other encrypted data frame goes out as a
+        // QoS frame (TID 5) carrying a one-subframe A-MSDU
+        let amsdu = key.is_some() && !eapol && self.seq & 1 == 1;
+        let mut payload = payload;
+        if amsdu {
+            f[0] = 0x88; // QoS data
+            f.extend_from_slice(&[0x80 | 5, 0]); // A-MSDU present, TID 5
+            let mut a = Vec::with_capacity(payload.len() + 16);
+            a.extend_from_slice(sta); a.extend_from_slice(src);
+            a.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+            a.extend_from_slice(&payload);
+            payload = a;
+        }
+        let hl = f.len();
         match key {
             Some((tk, pn)) => {
                 f[1] |= 0x40;
                 f.extend_from_slice(&[pn as u8, (pn >> 8) as u8, 0, 0x20, (pn >> 16) as u8, (pn >> 24) as u8, (pn >> 32) as u8, (pn >> 40) as u8]);
-                let (nonce, aad) = wlan::ccmp_nonce_aad(&f, 24, false, 0, &bssid, pn);
+                let (nonce, aad) = wlan::ccmp_nonce_aad(&f, hl, amsdu, if amsdu { 5 } else { 0 }, &bssid, pn);
                 f.extend_from_slice(&crypto::ccm_encrypt(&tk, &nonce, &aad, &payload));
             }
             None => f.extend_from_slice(&payload),

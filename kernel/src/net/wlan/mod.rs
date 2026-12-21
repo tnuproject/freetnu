@@ -67,15 +67,23 @@ pub struct Vap {
     pub gtk: Option<(u8, [u8; 16])>,
     pub pn: u64,
     pub replay: u64,
-    pub rx_pn: u64,
+    /// receive replay counters, one per TID (802.11 9.4.2.4) plus one for
+    /// non-QoS frames, and one for group-addressed frames
+    pub rx_pn: [u64; 17],
+    pub rx_gpn: u64,
+    pub rx: RxStats,
     pub rssi: i8,
     pub want_scan: bool,
 }
 
+/// Why received data frames were kept or dropped (shown by `wifi status`).
+#[derive(Default, Clone, Copy)]
+pub struct RxStats { pub data: u64, pub ok: u64, pub no_key: u64, pub keyid: u64, pub decrypt: u64, pub replay: u64, pub clear: u64, pub llc: u64, pub amsdu: u64 }
+
 impl Vap {
     pub fn new() -> Vap {
         Vap { state: State::Init, ssid: String::new(), psk: None, bss: None, scan: Vec::new(), scan_ch: 0, scan_next: 0, timeout: 0, tries: 0,
-            seq: 0, aid: 0, anonce: [0; 32], snonce: [0; 32], prev_snonce: [0; 32], ptk: None, gtk: None, pn: 1, replay: 0, rx_pn: 0, rssi: -100, want_scan: false }
+            seq: 0, aid: 0, anonce: [0; 32], snonce: [0; 32], prev_snonce: [0; 32], ptk: None, gtk: None, pn: 1, replay: 0, rx_pn: [0; 17], rx_gpn: 0, rx: RxStats::default(), rssi: -100, want_scan: false }
     }
     fn tk(&self) -> Option<[u8; 16]> { self.ptk.map(|p| { let mut k = [0u8; 16]; k.copy_from_slice(&p[32..48]); k }) }
 }
@@ -277,14 +285,15 @@ fn parse_bss(body: &[u8], bssid: [u8; 6], rssi: i8, now: u64) -> Option<Bss> {
 
 /// Raw 802.11 frame from the driver → Ethernet frame for the stack (data)
 /// or handled here (management, EAPOL).
-pub fn to_ether(n: &mut NetState, idx: u32, f: &[u8]) -> Option<Vec<u8>> {
+pub fn to_ether(n: &mut NetState, idx: u32, f: &[u8]) -> Vec<Vec<u8>> {
     let mut link = None;
-    let r = { let i = n.ifp_mut(idx)?; to_ether_inner(i, f, &mut link) };
+    let mut out = Vec::new();
+    if let Some(i) = n.ifp_mut(idx) { to_ether_inner(i, f, &mut link, &mut out); }
     if let Some(up) = link { link_change(n, idx, up); }
-    r
+    out
 }
 
-fn to_ether_inner(i: &mut Ifnet, f: &[u8], link: &mut Option<bool>) -> Option<Vec<u8>> {
+fn to_ether_inner(i: &mut Ifnet, f: &[u8], link: &mut Option<bool>, out: &mut Vec<Vec<u8>>) -> Option<()> {
     if f.len() < 24 { return None; }
     let now = super::now_ms();
     let fc = u16::from_le_bytes([f[0], f[1]]);
@@ -330,7 +339,7 @@ fn to_ether_inner(i: &mut Ifnet, f: &[u8], link: &mut Option<bool>) -> Option<Ve
                     let b = v.bss.clone().unwrap();
                     // a new association is a new handshake: the AP restarts its
                     // replay counter, and old nonces and keys mean nothing now
-                    v.replay = 0; v.ptk = None; v.gtk = None;
+                    v.replay = 0; v.ptk = None; v.gtk = None; v.rx_pn = [0; 17]; v.rx_gpn = 0;
                     v.snonce = [0; 32]; v.prev_snonce = [0; 32]; v.anonce = [0; 32];
                     if b.rsn && v.psk.is_some() { v.state = State::Handshake; v.timeout = now + 3000; v.tries = 0; }
                     else { v.state = State::Run; }
@@ -355,6 +364,9 @@ fn to_ether_inner(i: &mut Ifnet, f: &[u8], link: &mut Option<bool>) -> Option<Ve
             let qos = sub & 8 != 0;
             let hl = if qos { 26 } else { 24 };
             if f.len() < hl + 8 || sub & 4 != 0 { return None; } // null data
+            v.rx.data += 1;
+            let tid = if qos { (f[24] & 0x0f) as usize } else { 16 };
+            let amsdu = qos && f[24] & 0x80 != 0;
             let mut payload: Vec<u8>;
             if fc & 0x4000 != 0 {
                 // CCMP
@@ -362,19 +374,45 @@ fn to_ether_inner(i: &mut Ifnet, f: &[u8], link: &mut Option<bool>) -> Option<Ve
                 let keyid = ccmp[3] >> 6;
                 let pn = ccmp[0] as u64 | (ccmp[1] as u64) << 8 | (ccmp[4] as u64) << 16 | (ccmp[5] as u64) << 24 | (ccmp[6] as u64) << 32 | (ccmp[7] as u64) << 40;
                 let group = a1[0] & 1 != 0;
-                let key = if group { v.gtk.filter(|g| g.0 == keyid).map(|g| g.1)? } else { v.tk()? };
+                let key = if group {
+                    match v.gtk { Some((k, key)) if k == keyid => key, Some(_) => { v.rx.keyid += 1; return None; } None => { v.rx.no_key += 1; return None; } }
+                } else {
+                    match v.tk() { Some(k) => k, None => { v.rx.no_key += 1; return None; } }
+                };
                 let prio = if qos { f[24] & 0x0f } else { 0 };
                 let (nonce, aad) = ccmp_nonce_aad(f, hl, qos, prio, &a2, pn);
-                payload = crypto::ccm_decrypt(&key, &nonce, &aad, &f[hl + 8..])?;
-                if !group { if pn <= v.rx_pn && v.rx_pn != 0 { return None; } v.rx_pn = pn; }
+                payload = match crypto::ccm_decrypt(&key, &nonce, &aad, &f[hl + 8..]) { Some(p) => p, None => { v.rx.decrypt += 1; return None; } };
+                let last = if group { &mut v.rx_gpn } else { &mut v.rx_pn[tid] };
+                if *last != 0 && pn <= *last { v.rx.replay += 1; return None; }
+                *last = pn;
             } else {
                 if v.ptk.is_some() && v.state == State::Run {
                     // only EAPOL may travel in the clear once keys are set
-                    if !(f.len() >= hl + 8 && f[hl + 6] == 0x88 && f[hl + 7] == 0x8e) { return None; }
+                    if !(f.len() >= hl + 8 && f[hl + 6] == 0x88 && f[hl + 7] == 0x8e) { v.rx.clear += 1; return None; }
                 }
                 payload = f[hl..].to_vec();
             }
-            if payload.len() < 8 || payload[..6] != LLC { return None; }
+            if amsdu {
+                // A-MSDU: subframes of DA, SA, length, then an LLC/SNAP MSDU, each padded to 4 bytes
+                v.rx.amsdu += 1;
+                let mut o = 0;
+                while o + 14 <= payload.len() {
+                    let len = u16::from_be_bytes([payload[o + 12], payload[o + 13]]) as usize;
+                    let body = o + 14;
+                    if body + len > payload.len() || len < 8 { break; }
+                    let msdu = &payload[body..body + len];
+                    if msdu[..6] == LLC && u16::from_be_bytes([msdu[6], msdu[7]]) != super::ether::ETHERTYPE_PAE {
+                        let mut e = Vec::with_capacity(len + 6);
+                        e.extend_from_slice(&payload[o..o + 12]); // DA, SA
+                        e.extend_from_slice(&msdu[6..]);
+                        out.push(e);
+                        v.rx.ok += 1;
+                    } else { v.rx.llc += 1; }
+                    o = (body + len + 3) & !3;
+                }
+                return None;
+            }
+            if payload.len() < 8 || payload[..6] != LLC { v.rx.llc += 1; return None; }
             let etype = u16::from_be_bytes([payload[6], payload[7]]);
             if etype == super::ether::ETHERTYPE_PAE {
                 let eapol = payload.split_off(8);
@@ -390,7 +428,9 @@ fn to_ether_inner(i: &mut Ifnet, f: &[u8], link: &mut Option<bool>) -> Option<Ve
             e.extend_from_slice(&a1);
             e.extend_from_slice(&a3);
             e.extend_from_slice(&payload[6..]);
-            Some(e)
+            i.wlan.as_mut()?.rx.ok += 1;
+            out.push(e);
+            None
         }
         _ => None,
     }
@@ -520,7 +560,8 @@ fn eapol_input(i: &mut Ifnet, p: &[u8]) {
         let v = i.wlan.as_mut().unwrap();
         v.ptk = Some(ptk);
         v.pn = 1;
-        v.rx_pn = 0;
+        v.rx_pn = [0; 17];
+        v.rx_gpn = 0;
         v.state = State::Run;
         v.timeout = 1; // signals "handshake completed" to to_ether
         crate::klog!("{}: WPA2 handshake complete, CCMP keys installed", i.name);
@@ -604,6 +645,9 @@ pub fn status(n: &NetState, idx: u32) -> String {
     let _ = writeln!(s, "driver: {}", i.driver.describe());
     let _ = writeln!(s, "state: {:?}", v.state);
     if let Some(b) = &v.bss { let _ = writeln!(s, "ssid: {}\nbssid: {}\nchannel: {}\nsecurity: {}\nsignal: {} dBm", b.ssid, super::addr::fmt_mac(&b.bssid), b.channel, if b.rsn { "WPA2-PSK (CCMP)" } else if b.privacy { "WEP (unsupported)" } else { "open" }, v.rssi); }
+    let r = &v.rx;
+    let _ = writeln!(s, "rx: {} data frames, {} delivered; dropped: {} no key, {} wrong key id, {} decrypt failed, {} replayed, {} unencrypted, {} not LLC; {} A-MSDU",
+        r.data, r.ok, r.no_key, r.keyid, r.decrypt, r.replay, r.clear, r.llc, r.amsdu);
     let _ = writeln!(s, "scan results:");
     for b in &v.scan { let _ = writeln!(s, "  {}  ch {:>3}  {:>4} dBm  {:<10} {}", super::addr::fmt_mac(&b.bssid), b.channel, b.rssi, if b.rsn { "WPA2" } else if b.privacy { "WEP" } else { "open" }, b.ssid); }
     s

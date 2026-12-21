@@ -208,11 +208,14 @@ fn ping(a: &[String], force6: bool) -> i32 {
 
 struct Lease { ip: [u8; 4], mask: [u8; 4], router: Option<[u8; 4]>, dns: Vec<[u8; 4]>, server: [u8; 4], lease: u32, domain: String, mtu: Option<u16> }
 
-fn dhcp_packet(mac: &[u8; 6], xid: u32, mtype: u8, req: Option<([u8; 4], [u8; 4])>, ciaddr: [u8; 4]) -> Vec<u8> {
+fn dhcp_packet(mac: &[u8; 6], xid: u32, mtype: u8, req: Option<([u8; 4], [u8; 4])>, ciaddr: [u8; 4], bcast: bool) -> Vec<u8> {
     let mut p = vec![0u8; 240];
     p[0] = 1; p[1] = 1; p[2] = 6;
     p[4..8].copy_from_slice(&xid.to_be_bytes());
-    if ciaddr == [0; 4] { p[10] = 0x80; } // broadcast flag: we cannot receive unicast yet
+    // broadcast flag: ask for broadcast replies. Some servers ignore it or are
+    // slow to honour it, so retries alternate (the stack accepts unicast to an
+    // interface without an address too).
+    if ciaddr == [0; 4] && bcast { p[10] = 0x80; }
     p[12..16].copy_from_slice(&ciaddr);
     p[28..34].copy_from_slice(mac);
     p[236..240].copy_from_slice(&[99, 130, 83, 99]);
@@ -260,9 +263,9 @@ fn dhcp_parse(p: &[u8], xid: u32) -> Option<(u8, Lease)> {
 
 fn dhcp_exchange(fd: i32, ifname: &str, mac: &[u8; 6], xid: u32, mtype: u8, req: Option<([u8; 4], [u8; 4])>, ciaddr: [u8; 4], want: &[u8], tries: u32) -> Option<(u8, Lease)> {
     let dst = net::sockaddr(Ip::V4(if ciaddr != [0; 4] { req.map(|r| r.1).unwrap_or([255; 4]) } else { [255; 4] }), 67);
-    let pkt = dhcp_packet(mac, xid, mtype, req, ciaddr);
     let mut buf = vec![0u8; 1500];
     for t in 0..tries {
+        let pkt = dhcp_packet(mac, xid, mtype, req, ciaddr, t % 2 == 0);
         if net::sendto(fd, &pkt, Some(&dst)) < 0 { sys::sleep_ms(500); continue; }
         let end = sys::clock_monotonic_ms() + 2000 * (1 << t.min(2));
         while sys::clock_monotonic_ms() < end {
@@ -360,7 +363,11 @@ fn dhclient(a: &[String]) -> i32 {
     for ifname in &ifs {
         let Some(info) = net::ifinfo(ifname) else { eprintln!("dhclient: {}: no such interface", ifname); continue };
         net::set_flags(ifname, 1, 0);
-        if info.flags & 0x10000 == 0 && net::text_ioctl(0x89F2, ifname, &[]).map(|s| s.contains("status: no carrier") || s.contains("not associated")).unwrap_or(false) {
+        // wireless: no DHCP before the association and WPA2 handshake are done
+        // (the replies could not get through, and the error would mislead)
+        let wl = net::text_ioctl(0x89F2, ifname, &[]).ok();
+        let wl_down = wl.as_ref().map_or(false, |s| s.lines().any(|l| l.starts_with("state: ")) && !s.lines().any(|l| l == "state: Run"));
+        if wl_down || info.flags & 0x10000 == 0 && wl.as_ref().map(|s| s.contains("status: no carrier") || s.contains("not associated")).unwrap_or(false) {
             if !quiet { println!("dhclient: {}: no carrier (wireless not associated: use: wifi connect <ssid>)", ifname); }
             continue;
         }
@@ -374,7 +381,14 @@ fn dhclient(a: &[String]) -> i32 {
         if net::bind(fd, &net::sockaddr(Ip::V4([0; 4]), 68)) < 0 { eprintln!("dhclient: bind port 68 failed"); sys::close(fd); continue; }
         let xid = (sys::clock_monotonic_ms() as u32).wrapping_mul(2654435761) ^ u32::from_be_bytes([info.mac[2], info.mac[3], info.mac[4], info.mac[5]]);
         if !quiet { println!("DHCPDISCOVER on {} to 255.255.255.255 port 67", ifname); }
-        let Some((_, offer)) = dhcp_exchange(fd, ifname, &info.mac, xid, 1, None, [0; 4], &[2], 4) else { println!("dhclient: {}: no DHCPOFFERS received", ifname); sys::close(fd); continue };
+        let Some((_, offer)) = dhcp_exchange(fd, ifname, &info.mac, xid, 1, None, [0; 4], &[2], 6) else {
+            println!("dhclient: {}: no DHCPOFFERS received", ifname);
+            // wireless: say what the radio got, so the cause shows (no group key, decrypt errors...)
+            if let Ok(st) = net::text_ioctl(0x89F2, ifname, &[]) {
+                if let Some(rx) = st.lines().find_map(|l| l.strip_prefix("rx: ")) { println!("dhclient: {}: radio {}", ifname, rx); }
+            }
+            sys::close(fd); continue
+        };
         if !quiet { println!("DHCPOFFER of {} from {}", ip4(offer.ip), ip4(offer.server)); println!("DHCPREQUEST for {} on {}", ip4(offer.ip), ifname); }
         match dhcp_exchange(fd, ifname, &info.mac, xid, 3, Some((offer.ip, offer.server)), [0; 4], &[5, 6], 3) {
             Some((5, ack)) => {

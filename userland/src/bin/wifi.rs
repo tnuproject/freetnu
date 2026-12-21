@@ -26,7 +26,7 @@ const SIOCSWLANLEAVE: u64 = 0x89F3;
 
 struct Net { bssid: String, ch: u32, rssi: i32, sec: String, ssid: String }
 
-struct Status { driver: String, state: String, ssid: String, bssid: String, channel: String, security: String, signal: String, scan: Vec<Net> }
+struct Status { driver: String, state: String, ssid: String, bssid: String, channel: String, security: String, signal: String, scan: Vec<Net>, rx: String }
 
 fn main() -> i32 {
     let args = tnu::env::args();
@@ -97,8 +97,18 @@ fn report(r: Result<(), i64>, ok: &str) -> i32 {
 }
 
 fn get(dev: &str) -> Result<Status, i64> {
-    let t = net::text_ioctl(SIOCGWLAN, dev, b"scan")?;
-    let mut s = Status { driver: String::new(), state: String::new(), ssid: String::new(), bssid: String::new(), channel: String::new(), security: String::new(), signal: String::new(), scan: Vec::new() };
+    // the whole status (with every scanned network) is in /proc/net/wlan; the
+    // ioctl reply is cut at 240 bytes and stays as the fallback
+    let t = match fs::read_to_string("/proc/net/wlan").ok().and_then(|all| {
+        let head = format!("interface: {}\n", dev);
+        let start = all.find(&head)? + head.len();
+        let rest = &all[start..];
+        Some(rest[..rest.find("\ninterface: ").map_or(rest.len(), |e| e + 1)].to_string())
+    }) {
+        Some(t) => { net::text_ioctl(SIOCGWLAN, dev, b"scan")?; t } // the ioctl still reports a missing device
+        None => net::text_ioctl(SIOCGWLAN, dev, b"scan")?,
+    };
+    let mut s = Status { rx: String::new(), driver: String::new(), state: String::new(), ssid: String::new(), bssid: String::new(), channel: String::new(), security: String::new(), signal: String::new(), scan: Vec::new() };
     let mut in_scan = false;
     for l in t.lines() {
         if in_scan {
@@ -114,7 +124,7 @@ fn get(dev: &str) -> Result<Status, i64> {
         if l.starts_with("scan results") { in_scan = true; continue; }
         if let Some((k, v)) = l.split_once(": ") {
             let v = v.trim().to_string();
-            match k { "driver" => s.driver = v, "state" => s.state = v, "ssid" => s.ssid = v, "bssid" => s.bssid = v, "channel" => s.channel = v, "security" => s.security = v, "signal" => s.signal = v, _ => {} }
+            match k { "driver" => s.driver = v, "state" => s.state = v, "ssid" => s.ssid = v, "bssid" => s.bssid = v, "channel" => s.channel = v, "security" => s.security = v, "signal" => s.signal = v, "rx" => s.rx = v, _ => {} }
         }
     }
     s.scan.sort_by(|a, b| b.rssi.cmp(&a.rssi));
@@ -138,6 +148,7 @@ fn status(dev: &str) -> i32 {
         let rssi: i32 = s.signal.split_whitespace().next().and_then(|x| x.parse().ok()).unwrap_or(-100);
         println!("  \x1b[32mconnected\x1b[0m to \x1b[1m{}\x1b[0m  {} {}", s.ssid, bars(rssi), s.signal);
         println!("  bssid {}  channel {}  security {}", s.bssid, s.channel, s.security);
+        if !s.rx.is_empty() { println!("  rx {}", s.rx); }
         if let Some(i) = net::ifinfo(dev) {
             match i.addr.filter(|a| *a != [0; 4]) {
                 Some(a) => println!("  inet {}.{}.{}.{}  netmask {}.{}.{}.{}", a[0], a[1], a[2], a[3], i.mask[0], i.mask[1], i.mask[2], i.mask[3]),
@@ -416,16 +427,41 @@ fn auto(dev: &str, quiet: bool) -> i32 {
     if known.is_empty() { if !quiet { println!("wifi: no saved networks"); } return 1; }
     let _l = lock(dev);
     if get(dev).map(|s| connected(&s)).unwrap_or(false) { return 0; } // the user got there first
-    let Ok(s) = do_scan(dev) else { return 1 };
-    // strongest visible saved network
-    for n in &s.scan {
-        if let Some((k, p)) = known.iter().find(|(k, _)| *k == n.ssid) {
-            if !quiet { println!("Joining saved network '{}'", k); }
-            return connect_locked(dev, k, Some(p), false, !quiet);
+    wait_ready(dev);
+    net::set_flags(dev, 1, 0);
+    // at boot the first scan can come back empty (radio still settling, a
+    // missed probe response): try a few times before falling back
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for attempt in 1..=3 {
+        match do_scan(dev) {
+            Ok(s) => {
+                for n in &s.scan { if let Some(k) = known.iter().find(|(k, _)| *k == n.ssid) { if !seen.contains(k) { seen.push(k.clone()); } } }
+                if !seen.is_empty() { break; }
+                log(&format!("auto: scan {} found {} networks, none saved", attempt, s.scan.len()));
+            }
+            Err(e) => log(&format!("auto: scan {} failed: {}", attempt, sys::strerror(e))),
         }
+        sys::sleep_ms(2000);
+    }
+    // strongest visible saved networks first, then the rest (hidden SSIDs or
+    // a scan that missed them): the join probes for the SSID itself
+    for (k, _) in &known { if !seen.iter().any(|(s, _)| s == k) { seen.push((k.clone(), String::new())); } }
+    for (k, _) in seen.iter().take(3) {
+        let p = known.iter().find(|(n, _)| n == k).map(|(_, p)| p.clone()).unwrap_or_default();
+        if !quiet { println!("Joining saved network '{}'", k); }
+        let r = connect_locked(dev, k, Some(&p), false, !quiet);
+        log(&format!("auto: join '{}' -> {}", k, if r == 0 { "connected" } else { "failed" }));
+        if r == 0 { return 0; }
     }
     if !quiet { println!("wifi: no saved network in range"); }
     1
+}
+
+/// Autoconnect runs at boot with -q: keep a trace for 'cat /var/log/wifi.log'.
+fn log(msg: &str) {
+    let line = format!("[{}] {}\n", sys::clock_monotonic_ms() / 1000, msg);
+    let fd = sys::open("/var/log/wifi.log", sys::O_CREAT | 1 | 0o2000, 0o644); // O_WRONLY | O_APPEND
+    if fd >= 0 { let _ = sys::write(fd as i32, line.as_bytes()); sys::close(fd as i32); }
 }
 
 fn menu(dev: &str) -> i32 {

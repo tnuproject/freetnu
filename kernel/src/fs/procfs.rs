@@ -19,7 +19,7 @@ pub fn init() {
     for (name, p) in [
         ("dev", ProcFile::NetDev), ("route", ProcFile::NetRoute), ("arp", ProcFile::NetArp), ("tcp", ProcFile::NetTcp),
         ("udp", ProcFile::NetUdp), ("tcp6", ProcFile::NetTcp6), ("udp6", ProcFile::NetUdp6), ("if_inet6", ProcFile::NetIfInet6),
-        ("ipv6_route", ProcFile::NetIpv6Route), ("unix", ProcFile::NetUnix), ("wireless", ProcFile::NetWireless),
+        ("ipv6_route", ProcFile::NetIpv6Route), ("unix", ProcFile::NetUnix), ("wireless", ProcFile::NetWireless), ("wlan", ProcFile::NetWlan),
     ] {
         let _ = vfs::create(&format!("/proc/net/{}", name), Kind::Proc(p), 0o444, 0, 0);
     }
@@ -123,7 +123,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
         ProcFile::RootImage => { s.push_str(&crate::fs::persist::status()); }
         ProcFile::Swaps => { let _ = writeln!(s, "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority"); }
         ProcFile::NetDev | ProcFile::NetRoute | ProcFile::NetArp | ProcFile::NetTcp | ProcFile::NetUdp | ProcFile::NetTcp6
-        | ProcFile::NetUdp6 | ProcFile::NetIfInet6 | ProcFile::NetIpv6Route | ProcFile::NetUnix | ProcFile::NetWireless => {
+        | ProcFile::NetUdp6 | ProcFile::NetIfInet6 | ProcFile::NetIpv6Route | ProcFile::NetUnix | ProcFile::NetWireless | ProcFile::NetWlan => {
             crate::net::procfs(p, &mut s);
         }
         ProcFile::PidStat(pid) | ProcFile::PidStatus(pid) | ProcFile::PidCmdline(pid) | ProcFile::PidComm(pid)
