@@ -16,6 +16,7 @@ pub mod proc;
 pub mod syscall;
 pub mod time;
 pub mod trap;
+mod hardening;
 pub mod tty;
 pub mod pty;
 
@@ -47,6 +48,9 @@ fn human(bytes: u64) -> (u64, &'static str) {
 #[no_mangle]
 extern "C" fn kmain() -> ! {
     cpu::cli();
+    // stack canaries: a fresh random guard before any function that checks
+    // one can return (kmain itself never returns)
+    hardening::seed_canary();
     let has_serial = serial::init();
     pit::set_boot_tsc();
 
@@ -151,7 +155,11 @@ extern "C" fn kmain() -> ! {
     klog!("CPU: {} ({})", cpu::brand_string(&mut bb), cpu::vendor(&mut vb));
     let (nx, smep, umip) = cpu::enable_features();
     mm::paging::NX_ON.store(nx, core::sync::atomic::Ordering::Relaxed);
-    klog!("CPU: protections: WP on, NX {}, SMEP {}, UMIP {}", onoff(nx), onoff(smep), onoff(umip));
+    let smap = crate::hardening::enable_smap();
+    // KASLR: the kernel is a PIE that Limine loads at a random base
+    let kaslr = crate::limine::EXECUTABLE_ADDRESS.response().map_or(false, |r| r.virtual_base != 0xffff_ffff_8000_0000);
+    klog!("KASLR: kernel image {}", if kaslr { "loaded at a random address" } else { "at the link address (KASLR off)" });
+    klog!("CPU: protections: WP on, NX {}, SMEP {}, SMAP {}, UMIP {}, stack canaries on", onoff(nx), onoff(smep), onoff(smap), onoff(umip));
     klog!("tsc: Detected {} MHz processor (source: {})", pit::tsc_mhz(), pit::tsc_source());
 
     gdt::init();
@@ -378,6 +386,10 @@ extern "C" fn kmain() -> ! {
     if keyboard::PRESENT.load(core::sync::atomic::Ordering::Relaxed) { pic::unmask(1); }
     if keyboard::MOUSE.load(core::sync::atomic::Ordering::Relaxed) { pic::unmask(2); pic::unmask(12); }
     crate::arch::smp::start_aps();
+    // after the APs left the bootloader's code (they wait in it, through the
+    // direct map, until start_aps hands them our entry point)
+    let (wx_fixed, text) = crate::hardening::wx_audit();
+    klog!("W^X: kernel mappings checked: {} KiB executable (read-only), {} MiB were writable+executable and are now NX", text * 4, wx_fixed * 4 / 1024);
     loop { cpu::sti(); cpu::hlt(); }
 }
 

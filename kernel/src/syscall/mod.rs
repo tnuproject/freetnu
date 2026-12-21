@@ -203,6 +203,14 @@ pub fn timespec_ms(ptr: u64) -> Result<i64, i64> {
 // ------------------------------------------------------------ dispatcher
 
 pub fn dispatch(tf: &mut TrapFrame) {
+    // system calls read and write user buffers directly: allow it (SMAP)
+    // for the call; the trap entry clears AC again for anything else
+    crate::hardening::stac();
+    dispatch_inner(tf);
+    crate::hardening::clac();
+}
+
+fn dispatch_inner(tf: &mut TrapFrame) {
     let (n, a, b, c, d, e, f) = (tf.rax, tf.rdi, tf.rsi, tf.rdx, tf.r10, tf.r8, tf.r9);
     crate::pty::deliver_pending();
     crate::drivers::acpi::poll_power_button();

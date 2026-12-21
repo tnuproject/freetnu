@@ -9,6 +9,11 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 static X2: AtomicBool = AtomicBool::new(false);
 static MMIO: AtomicU64 = AtomicU64::new(0);
 static PER_TICK: AtomicU64 = AtomicU64::new(0);
+/// TSC-deadline mode (CPUID.1:ECX[24]): the application processors' timers
+/// are one-shot deadlines in TSC cycles, re-armed on every tick and not
+/// armed at all while the CPU is idle (tickless idle: an IPI wakes it).
+static TSC_DL: AtomicBool = AtomicBool::new(false);
+const MSR_TSC_DEADLINE: u32 = 0x6E0;
 
 const SVR: u32 = 0xF0;
 const EOI: u32 = 0xB0;
@@ -101,6 +106,9 @@ fn setup(hz: u64) -> Option<u64> {
     let per_tick = (elapsed as u64 * 100 / hz).max(1);
     if elapsed < 1000 { crate::klog!("lapic: timer does not count ({} in 10 ms)", elapsed); return None; }
     PER_TICK.store(per_tick, Ordering::Relaxed);
+    // an invariant TSC is required too, or deadlines drift with the clock
+    let dl = super::cpu::cpuid(1, 0).ecx & (1 << 24) != 0 && crate::cmdline_arg("notscdeadline").is_none();
+    TSC_DL.store(dl, Ordering::Relaxed);
     Some(per_tick)
 }
 
@@ -119,8 +127,29 @@ pub fn send_ipi(dest: u32, vector: u8) {
     }
 }
 
-/// Local APIC of an application processor: same mode as the BSP, periodic
-/// timer with the BSP's calibration (the APIC timers share the bus clock).
+pub fn tsc_deadline() -> bool { TSC_DL.load(Ordering::Relaxed) }
+
+fn tsc_period() -> u64 { (super::pit::tsc_mhz().max(1) * 1_000_000 / super::pit::HZ).max(1000) }
+
+/// Arm this AP's timer for the next tick (TSC-deadline mode) or restart
+/// its periodic count.
+pub fn ap_timer_arm() {
+    if TSC_DL.load(Ordering::Relaxed) {
+        unsafe { wrmsr(MSR_TSC_DEADLINE, rdtsc() + tsc_period()); }
+    } else {
+        wr(TMR_INIT, PER_TICK.load(Ordering::Relaxed).max(1) as u32);
+    }
+}
+
+/// Stop this AP's timer (it is going idle).
+pub fn ap_timer_stop() {
+    if TSC_DL.load(Ordering::Relaxed) { unsafe { wrmsr(MSR_TSC_DEADLINE, 0); } } else { wr(TMR_INIT, 0); }
+}
+
+/// Local APIC of an application processor: same mode as the BSP; its timer
+/// uses TSC deadlines when the CPU has them (else the periodic mode with the
+/// BSP's calibration: the APIC timers share the bus clock). The timer is
+/// left stopped: the CPU starts idle.
 pub fn ap_init() {
     let mut base = unsafe { rdmsr(0x1B) };
     base |= 1 << 11;
@@ -130,6 +159,13 @@ pub fn ap_init() {
     wr(LVT_LINT0, 1 << 16);
     wr(LVT_LINT1, 0x400); // NMI
     wr(TMR_DIV, 0x3);
-    wr(LVT_TIMER, 1 << 17 | TIMER_VECTOR);
-    wr(TMR_INIT, PER_TICK.load(Ordering::Relaxed).max(1) as u32);
+    if TSC_DL.load(Ordering::Relaxed) {
+        wr(LVT_TIMER, 0b10 << 17 | TIMER_VECTOR);
+        // the LVT write must be visible before the first deadline (SDM 10.5.4.1)
+        unsafe { core::arch::asm!("mfence", options(nostack)); }
+        unsafe { wrmsr(MSR_TSC_DEADLINE, 0); }
+    } else {
+        wr(LVT_TIMER, 1 << 17 | TIMER_VECTOR);
+        wr(TMR_INIT, 0);
+    }
 }

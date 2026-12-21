@@ -7,6 +7,7 @@ PHDRS
     text PT_LOAD;
     rodata PT_LOAD;
     data PT_LOAD;
+    dynamic PT_DYNAMIC;
 }
 
 SECTIONS
@@ -25,9 +26,17 @@ SECTIONS
 
     . = ALIGN(0x1000);
     .rodata : { *(.rodata .rodata.*) } :rodata
+    /* KASLR: the kernel is a PIE; Limine applies these relocations at a random base */
+    .rela.dyn : { *(.rela.dyn .rela.*) } :rodata
+    .dynsym : { *(.dynsym) } :rodata
+    .dynstr : { *(.dynstr) } :rodata
+    .hash : { *(.hash) } :rodata
+    .gnu.hash : { *(.gnu.hash) } :rodata
 
     . = ALIGN(0x1000);
     .data : { *(.data .data.*) } :data
+    .dynamic : { *(.dynamic) } :data :dynamic
+    .got : { *(.got .got.*) } :data
     .bss : { *(.bss .bss.*) *(COMMON) } :data
 
     __kernel_end = .;

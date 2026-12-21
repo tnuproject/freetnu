@@ -41,6 +41,9 @@ pub struct PerCpu {
     /// timer ticks spent running tasks / idle (for /proc/stat)
     pub busy_ticks: AtomicU64,
     pub idle_ticks: AtomicU64,
+    /// application processors: timer stopped while idle (uptime in us when
+    /// it went idle, for the idle accounting), 0 = ticking
+    pub tickless_since: AtomicU64,
 }
 
 const fn blank() -> PerCpu {
@@ -48,6 +51,7 @@ const fn blank() -> PerCpu {
         kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), slice_start: AtomicU32::new(0),
         cr3: AtomicU64::new(0), flush: AtomicU32::new(0), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
         idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0),
+        tickless_since: AtomicU64::new(0),
     }
 }
 
@@ -261,7 +265,8 @@ pub fn start_aps() {
     }
     if next > 1 { STARTED.store(true, Ordering::SeqCst); }
     publish_sysfs();
-    crate::klog!("smp: {} CPUs online ({} reported by firmware), big kernel lock", count(), n);
+    crate::klog!("smp: {} CPUs online ({} reported by firmware), big kernel lock, per-CPU run queues, {} idle", count(), n,
+        if super::lapic::tsc_deadline() { "TSC-deadline timers, tickless" } else { "APIC timers, tickless" });
 }
 
 #[no_mangle]
@@ -290,8 +295,41 @@ extern "C" fn ap_main(info: *const MpInfo) -> ! {
     super::lapic::ap_init();
     c.cr3.store(cpu::read_cr3(), Ordering::SeqCst);
     c.current.store(0, Ordering::SeqCst);
+    c.tickless_since.store(super::pit::uptime_us().max(1), Ordering::SeqCst);
     c.online.store(true, Ordering::Release);
     loop { cpu::sti(); cpu::hlt(); }
+}
+
+/// This application processor goes idle: stop its tick (tickless idle).
+pub fn go_idle() {
+    let c = this();
+    if c.id == 0 || c.tickless_since.load(Ordering::Relaxed) != 0 { return; }
+    super::lapic::ap_timer_stop();
+    c.tickless_since.store(super::pit::uptime_us().max(1), Ordering::Release);
+}
+
+/// This application processor has work again: restart its tick and count
+/// the time it slept as idle time.
+pub fn go_busy() {
+    let c = this();
+    let since = c.tickless_since.swap(0, Ordering::AcqRel);
+    if c.id == 0 || since == 0 { return; }
+    let slept_ms = super::pit::uptime_us().saturating_sub(since) * super::pit::HZ / 1_000_000;
+    c.idle_ticks.fetch_add(slept_ms, Ordering::Relaxed);
+    super::lapic::ap_timer_arm();
+}
+
+/// Idle time of CPU `i` in ticks, including a tickless sleep in progress.
+pub fn idle_ticks(i: usize) -> u64 {
+    let c = cpu(i);
+    let since = c.tickless_since.load(Ordering::Acquire);
+    let now = if since != 0 { super::pit::uptime_us().saturating_sub(since) * super::pit::HZ / 1_000_000 } else { 0 };
+    c.idle_ticks.load(Ordering::Relaxed) + now
+}
+
+/// Number of CPUs sleeping without a tick.
+pub fn tickless_cpus() -> usize {
+    (1..count()).filter(|&i| { let c = cpu(i); c.online.load(Ordering::Relaxed) && c.tickless_since.load(Ordering::Relaxed) != 0 }).count()
 }
 
 /// Account one timer tick on this CPU.

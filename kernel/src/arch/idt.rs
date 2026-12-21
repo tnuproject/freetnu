@@ -31,6 +31,11 @@ global_asm!(
     "swapgs",
     ".global trap_common_gs",
     "trap_common_gs:",
+    // SMAP: no access to user memory unless a system call allows it
+    "cmp byte ptr [rip + SMAP_ON], 0",
+    "je 78f",
+    "clac",
+    "78:",
     "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
     "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
     "cld",

@@ -51,19 +51,33 @@
       volumes, automount of USB sticks on /media
 - [x] AVX/AVX-512 for programs (XSAVE context switching)
 
-## Next milestones
+## Done (0.4.0)
 
-1. **SMP and interrupts**: bring up the other CPUs, per-CPU run queues,
-   IOAPIC/MSI-X for NVMe, xHCI, network and audio, TSC-deadline timers.
-2. **Page cache**: partial file loading instead of whole-file buffering;
-   ext4 extents and htree directories (read/write); exFAT.
-3. **GPU acceleration**: a DRM driver for Intel Xe (i915-class) with Mesa iris;
-   later NVIDIA through nouveau-class modesetting.
-4. **More Wi-Fi chips**: iwm (older Intel), rtwn (Realtek), athn (Atheros),
-   run (MediaTek) from the BSDs; HT/VHT/HE rates and aggregation.
-5. **Power management**: suspend to RAM (S3/s2idle), CPU frequency scaling,
-   runtime PM for PCI devices.
-6. **Bluetooth** (HCI over USB) and USB audio/webcams (UVC).
-7. **Hardening**: KASLR, SMAP, stack canaries, W^X audits.
-8. **TNUFS**: a copy-on-write filesystem with checksums and O(1) snapshots
-   for `tnusnap` and `tnu-update`.
+- [x] Editions: `minimal`, `server` (OpenSSH, nginx and more preinstalled)
+      and `kde-desktop`, named `FreeTNU-<version>-x86_64-<edition>.iso`
+- [x] Server packages in universev2: nginx, Apache, MariaDB, PostgreSQL,
+      Redis, OpenSSH, ... with bootd units (disabled until enabled)
+- [x] Installed systems no longer mention the live system or sysinstall
+- [x] SMP: per-CPU run queues with work stealing, tickless idle on the
+      application processors, TSC-deadline timers where the CPU has them
+- [x] ext4 extents, xattrs and POSIX ACLs; page cache for large files
+- [x] Hardening: KASLR (PIE kernel relocated by Limine), SMAP, SMEP, UMIP,
+      stack canaries, W^X audit of the kernel mappings
+- [x] gzip-compressed initramfs (unpacked by the kernel)
+- [x] SDDM password login (PAM setcred), DRM display ownership fixes
+- [x] `dd`, `lsblk`, regex `grep`, `pgrep`/`pkill`
+
+## Towards 1.0
+
+The goal of 1.0: a kernel comparable to FreeBSD, a real alternative to
+Linux, that runs Steam games through ProtonTNU (a fork of Proton-GE).
+
+- **0.4.x**: exFAT; CPU frequency scaling (Intel HWP) and s2idle; clean
+  desktop install tests; ext4 htree directories (read/write).
+- **0.5.0**: block I/O that sleeps instead of spinning, MSI for NVMe, AHCI
+  and audio; finer kernel locking (the big kernel lock split up).
+- **0.5.x**: Vulkan/OpenGL acceleration for Intel Xe (DRM driver, Mesa iris
+  and ANV); Steam client; **0.5.2: ProtonTNU** with Steam.
+- Later: S3 suspend; NVIDIA; more Wi-Fi chips (iwm, rtwn, athn, run);
+  Bluetooth (HCI over USB); USB audio and UVC webcams; TNUFS, a
+  copy-on-write filesystem with checksums and O(1) snapshots.

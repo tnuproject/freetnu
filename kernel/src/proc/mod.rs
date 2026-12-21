@@ -110,6 +110,10 @@ pub struct Process {
     /// CPU (id + 1) whose stack this task is on; 0 = none. A task is never
     /// reaped or picked by another CPU while it is set.
     pub on_cpu: u32,
+    /// The CPU (id + 1) whose run queue this task is on: the one it last
+    /// ran on, 0 = any. A CPU runs its own tasks first and steals from the
+    /// others only when it has none (cache and TLB affinity).
+    pub home: u32,
 }
 
 impl Process {
@@ -235,7 +239,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         state: State::Ready, kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), root: String::from("/"),
         umask: 0o022, brk_start: 0, brk: 0, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: false, interrupted: false,
-        autoreap: false, exit_signal: 17, alarm_ms: 0, vfork_parent: 0, on_cpu: 0,
+        autoreap: false, exit_signal: 17, alarm_ms: 0, vfork_parent: 0, on_cpu: 0, home: 0,
     }
 }
 
@@ -326,7 +330,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         futex_woken: false, interrupted: false, autoreap: thread,
         exit_signal: if thread { 0 } else { (flags & 0xff) as u32 }, alarm_ms: 0,
         vfork_parent: if flags & CLONE_VFORK != 0 { parent.pid } else { 0 },
-        on_cpu: 0,
+        on_cpu: 0, home: 0,
     };
     let child_space = child.space.clone();
     let parent_space = parent.space.clone();
@@ -523,6 +527,15 @@ pub fn needs_resched() -> bool {
 
 /// Timer bookkeeping: alarm(2) expiry.
 pub fn tick() {
+    // CPUs in tickless idle do not look for work themselves: wake one when
+    // something became runnable (a sleep ended, a file got ready)
+    if crate::arch::smp::tickless_cpus() > 0 {
+        if let Some(procs) = PROCS.try_lock() {
+            let any = procs.values().any(|q| pickable(q, &procs));
+            drop(procs);
+            if any { crate::arch::smp::kick_idle(); }
+        }
+    }
     if pit::ticks() % 10 != 0 { return; }
     let Some(mut procs) = PROCS.try_lock() else { return };
     let now = pit::uptime_ms();
@@ -554,16 +567,25 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
     let dead: Vec<u32> = procs.values().filter(|p| p.autoreap && gone(p) && p.pid != cur).map(|p| p.pid).collect();
     for d in dead { procs.remove(&d); }
 
-    // round robin: first runnable pid after `cur`, wrapping, idle last
+    // per-CPU run queues: round robin over this CPU's own runnable tasks
+    // (first runnable pid after `cur`, wrapping), else steal one of another
+    // CPU's, else idle
+    let me = c.id as u32 + 1;
     let mut next = None;
+    let mut stolen = None;
     let mut more = false;
     {
         let wrap = if cur >= 1 { procs.range(1..=cur) } else { procs.range(1..1) };
         for (&pid, p) in procs.range(cur + 1..).chain(wrap) {
             if !pickable(p, &procs) { continue; }
-            if next.is_none() { next = Some(pid); } else { more = true; break; }
+            if p.home == me || p.home == 0 {
+                if next.is_none() { next = Some(pid); continue; }
+            } else if stolen.is_none() { stolen = Some(pid); continue; }
+            more = true;
+            if next.is_some() { break; }
         }
     }
+    if next.is_none() { next = stolen; } else if stolen.is_some() { more = true; }
     c.slice_start.store(now as u32, Ordering::Relaxed);
     let Some(next) = next else {
         // nothing to run: this CPU's idle context, in the kernel address space
@@ -571,13 +593,16 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
         let k = paging::kernel_pml4();
         if crate::arch::cpu::read_cr3() & !0xfff != k { unsafe { crate::arch::cpu::write_cr3(k); } }
         c.cr3.store(k, Ordering::Release);
+        crate::arch::smp::go_idle();
         return c.idle_frame as *mut TrapFrame;
     };
     let met = procs.get(&next).map(|p| condition_met(p, &procs)).unwrap_or(true);
     let p = procs.get_mut(&next).unwrap();
     if !met { p.interrupted = true; } // woken by a signal, not by its condition
     p.state = State::Running;
-    p.on_cpu = c.id as u32 + 1;
+    p.on_cpu = me;
+    p.home = me;
+    crate::arch::smp::go_busy();
     c.current.store(next, Ordering::Release);
     let top = p.kstack_top();
     gdt::set_kernel_stack(top);

@@ -23,7 +23,12 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     let bsp = crate::arch::smp::id() == 0;
     if v == 32 { crate::arch::smp::account_tick(); }
     match v {
-        32 if !bsp => { crate::arch::lapic::eoi(); }
+        32 if !bsp => {
+            crate::arch::lapic::eoi();
+            if crate::arch::lapic::tsc_deadline() && crate::arch::smp::this().tickless_since.load(core::sync::atomic::Ordering::Relaxed) == 0 {
+                crate::arch::lapic::ap_timer_arm();
+            }
+        }
         0xF1 => { crate::arch::lapic::eoi(); } // reschedule IPI: finish() picks the work up
         0x90..=0xCF => { crate::drivers::irq::dispatch(v as u8); crate::arch::lapic::eoi(); }
         0..=31 => {
@@ -71,6 +76,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                     let tgid = procs.get(&pid).map(|p| p.tgid).unwrap_or(pid);
                     proc::exit_group_locked(&mut procs, tgid, sig as i32 | 0x80);
                 }
+            } else if v == 14 && crate::hardening::smap_fault(tf, cpu::read_cr2()) {
+                // logged; allowed once more unless smap=strict
             } else if v == 14 && proc::handle_fault(cpu::read_cr2(), tf.error & 2 != 0) {
                 // kernel touching a demand-paged user buffer
             } else {

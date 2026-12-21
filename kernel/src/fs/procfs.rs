@@ -141,7 +141,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
             // USER_HZ = 100: timer ticks are 1 ms
             use core::sync::atomic::Ordering::Relaxed;
             let n = crate::arch::smp::count();
-            let per: alloc::vec::Vec<(u64, u64)> = (0..n).map(|i| { let c = crate::arch::smp::cpu(i); (c.busy_ticks.load(Relaxed) / 10, c.idle_ticks.load(Relaxed) / 10) }).collect();
+            let per: alloc::vec::Vec<(u64, u64)> = (0..n).map(|i| { let c = crate::arch::smp::cpu(i); (c.busy_ticks.load(Relaxed) / 10, crate::arch::smp::idle_ticks(i) / 10) }).collect();
             let (tb, ti) = per.iter().fold((0, 0), |a, x| (a.0 + x.0, a.1 + x.1));
             let _ = writeln!(s, "cpu  {} 0 0 {} 0 0 0 0 0 0", tb, ti);
             for (i, (b, id)) in per.iter().enumerate() { let _ = writeln!(s, "cpu{} {} 0 0 {} 0 0 0 0 0 0", i, b, id); }
@@ -155,7 +155,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
             for i in 0..n { let _ = write!(s, "      CPU{}", i); }
             s.push('\n');
             let _ = write!(s, "  0:");
-            for i in 0..n { let c = crate::arch::smp::cpu(i); let _ = write!(s, " {:>9}", c.busy_ticks.load(core::sync::atomic::Ordering::Relaxed) + c.idle_ticks.load(core::sync::atomic::Ordering::Relaxed)); }
+            for i in 0..n { let c = crate::arch::smp::cpu(i); let _ = write!(s, " {:>9}", c.busy_ticks.load(core::sync::atomic::Ordering::Relaxed) + crate::arch::smp::idle_ticks(i)); }
             let _ = writeln!(s, "  LAPIC     timer");
             crate::drivers::irq::report(&mut s);
         }
