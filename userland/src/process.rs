@@ -39,26 +39,41 @@ pub fn wait(pid: i32) -> i32 {
     exit_code(st)
 }
 
-/// Run a command and collect its standard output (stderr is discarded).
-pub fn output(argv: &[&str]) -> (i32, String) {
-    let Some(path) = find_in_path(argv[0]) else { return (127, String::new()) };
-    let tmp = alloc::format!("/tmp/.out-{}-{}", sys::getpid(), sys::clock_monotonic_ms());
+/// fork + exec with standard input closed off and the output going to `log`
+/// (created for its owner only, or appended to). `err`: standard error too;
+/// otherwise it is discarded.
+pub fn spawn_logged(path: &str, argv: &[&str], env: &[String], log: &str, err: bool) -> Result<i32, i64> {
     crate::io::flush();
     let pid = sys::fork();
-    if pid < 0 { return (126, String::new()); }
+    if pid < 0 { return Err(pid); }
     if pid == 0 {
-        let fd = sys::open(&tmp, (sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC) as _, 0o600);
-        let null = sys::open("/dev/null", sys::O_WRONLY as _, 0);
-        if fd >= 0 { sys::dup2(fd as i32, 1); }
-        if null >= 0 { sys::dup2(null as i32, 2); }
-        let r = sys::execve(&path, argv, &crate::env::vars());
-        sys::exit(if r < 0 { 127 } else { 0 });
+        let fd = sys::open(log, sys::O_WRONLY | sys::O_CREAT | sys::O_APPEND, 0o600);
+        let null = sys::open("/dev/null", sys::O_RDWR, 0);
+        if null >= 0 { sys::dup2(null as i32, 0); sys::dup2(null as i32, 2); }
+        if fd >= 0 { sys::dup2(fd as i32, 1); if err { sys::dup2(fd as i32, 2); } }
+        let r = sys::execve(path, argv, env);
+        crate::eprintln!("{}: {}", argv.first().copied().unwrap_or(path), sys::strerror(r));
+        sys::exit(127);
     }
-    let code = wait(pid as i32);
+    Ok(pid as i32)
+}
+
+fn collect(argv: &[&str], err: bool) -> (i32, String) {
+    let Some(path) = find_in_path(argv[0]) else { return (127, if err { alloc::format!("{}: command not found", argv[0]) } else { String::new() }) };
+    let tmp = alloc::format!("/run/.out-{}-{}", sys::getpid(), sys::clock_monotonic_ms());
+    // /run is not writable for everybody; /tmp is, but not a place to trust as root
+    let tmp = if sys::geteuid() == 0 { tmp } else { tmp.replace("/run/", "/tmp/") };
+    sys::unlink(&tmp);
+    let code = match spawn_logged(&path, argv, &crate::env::vars(), &tmp, err) { Ok(pid) => wait(pid), Err(_) => 126 };
     let out = crate::fs::read_to_string(&tmp).unwrap_or_default();
     sys::unlink(&tmp);
     (code, out)
 }
+
+/// Run a command and collect its standard output (stderr is discarded).
+pub fn output(argv: &[&str]) -> (i32, String) { collect(argv, false) }
+/// The same with what it prints on standard error.
+pub fn output_all(argv: &[&str]) -> (i32, String) { collect(argv, true) }
 
 /// Run a command line synchronously, returning its exit code.
 pub fn run(argv: &[&str]) -> i32 {

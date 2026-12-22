@@ -1160,7 +1160,21 @@ fn uname(a: &[String]) -> i32 {
 fn arch(_: &[String]) -> i32 { println!("{}", sys::uname().machine); 0 }
 
 fn hostname(a: &[String]) -> i32 {
+    let name = sys::uname().nodename;
     match a.get(1) {
+        // the parts of a name such as box.example.org; without a domain in it
+        // the full name is what /etc/hosts says
+        Some(o) if o == "-s" || o == "--short" => { println!("{}", name.split('.').next().unwrap_or("")); 0 }
+        Some(o) if o == "-f" || o == "--fqdn" || o == "-d" || o == "--domain" => {
+            let full = if name.contains('.') { name } else {
+                let hosts = fs::read_to_string("/etc/hosts").unwrap_or_default();
+                hosts.lines().filter_map(|l| l.split('#').next()).map(|l| l.split_whitespace().skip(1).collect::<Vec<_>>())
+                    .find(|v| v.contains(&name.as_str()) && v[0].starts_with(&format!("{}.", name))).map(|v| v[0].to_string()).unwrap_or_else(|| name.clone())
+            };
+            if o.contains('d') && o != "--fqdn" { if let Some((_, d)) = full.split_once('.') { println!("{}", d); } } else { println!("{}", full); }
+            0
+        }
+        Some(o) if o.starts_with('-') => { eprintln!("usage: hostname [NAME | -s | -f | -d]"); 2 }
         Some(h) => { let r = sys::sethostname(h); if r < 0 { return err("hostname", "cannot set hostname", r); } let _ = fs::write("/etc/hostname", format!("{}\n", h).as_bytes()); 0 }
         None => { println!("{}", sys::uname().nodename); 0 }
     }
