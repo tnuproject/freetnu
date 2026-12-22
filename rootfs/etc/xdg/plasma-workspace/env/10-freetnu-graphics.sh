@@ -1,8 +1,12 @@
-# FreeTNU: invidio writes the settings of the graphics driver in use at boot.
-# Today that is software rendering (the display is the boot framebuffer through
-# DRM/KMS): KWin composites with QPainter, applications render OpenGL with Mesa
-# llvmpipe into shared memory, QtQuick with its software renderer (faster than
-# llvmpipe and independent of EGL). The same settings are the fallback.
+# FreeTNU: invidio writes the settings of the graphics driver in use at boot
+# (`invidio select` shows the choice and its reason). When the kernel runs the
+# display with a GPU driver the file sets nothing and KWin, QtQuick and the
+# applications render with Mesa's driver for that GPU. On the firmware
+# framebuffer, on a safe-graphics boot and with driver=software in
+# /etc/invidio.conf it selects software rendering: KWin composites with
+# QPainter, applications render OpenGL with Mesa llvmpipe into shared memory,
+# QtQuick with its software renderer (faster than llvmpipe and independent of
+# EGL). The same settings are the fallback when the file is missing.
 if [ -r /run/invidio/env.sh ]; then
     . /run/invidio/env.sh
 else

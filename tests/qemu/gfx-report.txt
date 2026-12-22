@@ -1,0 +1,34 @@
+# invidio report --file: the diagnostic bundle, and its copy on the FAT partition of the FreeTNU USB stick the system was started from
+# make iso EDITION=minimal && cp build/freetnu.iso build/test/stick.img
+# QS_PORT=4900 tools/qemu_script.py none tests/qemu/gfx-report.txt --out build/test/gfx-report.log --qemu-args "-drive file=build/test/stick.img,format=raw,if=ide,index=0"
+# afterwards the report is in the image:   LC_ALL=C grep -a -c "^command line: init=" build/test/stick.img   (1)
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+# a named file: that file only
+SEND invidio report --file /tmp/r.txt; for s in system GPUs "PCI devices" "driver for graphical sessions" "DRM devices" "driver images" firmware packages logs "kernel messages"; do grep -q "^== $s" /tmp/r.txt || echo "MISSING $s"; done; echo N"AMED" $(grep -c "^== " /tmp/r.txt)\n
+WAIT Report written to /tmp/r.txt
+WAIT NAMED 10
+SEND grep -c MISSING /tmp/r.txt; grep -E "^(command line:|card0 ->|driver=|reason=|gpu: |    status=)" /tmp/r.txt | cut -c1-110; echo C"ONTENT"\n
+WAIT command line: init=/sbin/bootd
+WAIT gpu: 00:01.0 vendor=qemu id=1234:1111
+WAIT driver=software
+WAIT reason=no GPU driver runs 00:01.0 [1234:1111]: the display is the firmware framebuffer
+WAIT card0 -> ../../devices/platform/simple-framebuffer.0/drm/card0
+WAIT status=connected enabled=enabled modes=1 (1280x800)
+WAIT CONTENT
+# no name: /var/log and the stick
+SEND invidio report --file; ls /var/log/ | grep -c invidio-report; grep -c /run/invidio/stick /proc/mounts; echo A"UTO" $?\n
+WAIT Report written to /var/log/invidio-report-
+WAIT Also written to the USB stick: FREETNU-REPORT.TXT on /dev/sda2
+WAIT AUTO 1
+SEND mkdir -p /mnt/s; mount -t vfat /dev/sda2 /mnt/s; ls /mnt/s; cmp /mnt/s/FREETNU-REPORT.TXT /var/log/invidio-report-*.txt; echo S"AME" $?; ls /mnt/s/EFI/BOOT | grep -c -i -e BOOTX64.EFI; umount /mnt/s\n
+WAIT FREETNU-REPORT.TXT
+WAIT SAME 0
+# a second report replaces the first
+SEND sleep 1; invidio report --file > /dev/null; mount -t vfat /dev/sda2 /mnt/s; ls /mnt/s | grep -c REPORT; umount /mnt/s; echo O"NE"\n
+WAIT ONE
+SEND poweroff\n
+SLEEP 5

@@ -181,6 +181,7 @@ sudo mount -t vfat -o uid=1000 /dev/sdb1 /mnt   # manual mount (FAT read-write, 
 | `keymap=it` | Keyboard layout |
 | `init=/bin/tsh` | Rescue shell |
 | `noxhci` | Skip the native USB driver (safe mode) |
+| `gfx=safe` | Load no GPU driver: the display stays on the firmware framebuffer with software rendering (`nomodeset` means the same) |
 | `nodisk` | Skip the AHCI and NVMe drivers |
 | `acpi.aml=0` | Do not run the ACPI AML interpreter |
 | `noautomount` | Do not mount USB sticks automatically |
