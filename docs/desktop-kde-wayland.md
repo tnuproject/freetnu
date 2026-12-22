@@ -29,16 +29,17 @@ On a system installed with `sysinstall` (or on the live system, with enough RAM)
 
 1. Connect to the network: cable, or Wi-Fi with `sudo wifi scan` then
    `sudo wifi connect "<network name>"`.
-2. Install everything (about 830 MB from universev2):
+2. Install everything (about 900 MB from universev2; [more](editions.md)):
 
    ```sh
-   sudo desktop-install
+   sudo tnu-setup desktop
    ```
 
 3. `sudo reboot`. SDDM starts and you log in to "Plasma (Wayland)" with your
    user and password. Firefox is in the application menu.
 
-To go back to the text login, remove the package: `sudo tpkg remove sddm`.
+To go back to the text login: `sudo tnu-setup minimal` (`--purge` also removes
+the packages).
 
 ## How it fits together
 

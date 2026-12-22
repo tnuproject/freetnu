@@ -25,6 +25,13 @@ python3 tools/qemu_script.py build/freetnu.iso test.txt --out log.txt \
 To pick another boot menu entry, send `MON sendkey down` (and `ret`) in the
 first two seconds.
 
+`tests/qemu/run.sh ISO SCRIPT [QEMU ARGS]` runs a script and keeps the log in
+`build/test`. `REPO=all` serves `universev2/out` to the guest on port 4758;
+`REPO=20` breaks the downloads after 20 packages. The first lines of each script
+in `tests/qemu` say how to run it: `bootd` (services), `setup-server`,
+`setup-roles`, `setup-tui`, `setup-firewall` (needs tnufw), `firstboot-1` to
+`-4` (an installed disk), `kernel-server`, `desktop-boot`.
+
 ## In the system
 
 - `ktrace NAME` logs every syscall of processes whose name starts with NAME

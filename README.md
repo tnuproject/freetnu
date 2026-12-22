@@ -49,7 +49,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
    | Edition | What it has | Size |
    |---|---|---|
    | `minimal` | the base system: text console, `tpkg`, Wi-Fi, installer | ~50 MB |
-   | `server` | minimal + OpenSSH (sshd on at boot), nginx, rsync, tmux, htop, git, cron… | ~75 MB |
+   | `server` | minimal + OpenSSH (sshd on at boot), nginx, rsync, tmux, htop, git, cron… | ~120 MB |
    | `kde-desktop` | minimal + KDE Plasma on Wayland, SDDM, Firefox, PipeWire | ~900 MB |
 
    They are hybrid BIOS/UEFI images.
@@ -72,16 +72,16 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
    The installed system keeps nothing of the live medium: no live user, no
    installer, no "live system" notices.
 6. **Install the desktop** on a minimal or server install (KDE Plasma, SDDM,
-   Firefox, Dolphin, Konsole, PipeWire; about 850 MB), then reboot into the
-   SDDM login screen. The kde-desktop edition has it already.
+   Firefox, Dolphin, Konsole, PipeWire; about 900 MB). The kde-desktop edition
+   has it already. See [docs/editions.md](docs/editions.md).
    ```bash
-   sudo desktop-install
+   sudo tnu-setup desktop
    ```
-7. **Run servers.** Every daemon in universev2 comes with a bootd unit,
-   disabled until you enable it:
+7. **Run servers.** Choose what the computer does; packages, services and
+   first configuration follow (`sudo tnu-setup` shows menus):
    ```bash
-   sudo tpkg install nginx mariadb php83-fpm
-   sudo bootctl enable nginx && sudo bootctl start nginx
+   sudo tnu-setup server --roles ssh,web,database,php
+   tnu-setup status
    bootctl list
    ```
 8. **Keep it up to date.** Updates are signed OTA bundles. A snapshot is taken
@@ -192,6 +192,7 @@ sudo mount -t vfat -o uid=1000 /dev/sdb1 /mnt   # manual mount (FAT read-write, 
 
 - [Wi-Fi](docs/wifi.md): chips, firmware, `wifi` tool, troubleshooting
 - [KDE Plasma and Wayland](docs/desktop-kde-wayland.md): how the desktop runs on FreeTNU
+- [Editions, roles and applications](docs/editions.md): `tnu-setup`, first boot, services
 - [Servers](docs/servers.md): the server edition, bootd units for nginx, Apache, MariaDB, PostgreSQL, sshd…
 - [X11](docs/x11.md): Xorg on the framebuffer
 - [Root filesystem](docs/rootfs.md): the on-disk ext3/ext4 root, journaling, page cache, xattrs/ACLs, crash safety
