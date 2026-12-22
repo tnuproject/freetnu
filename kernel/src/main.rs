@@ -17,6 +17,7 @@ pub mod syscall;
 pub mod time;
 pub mod trap;
 mod hardening;
+pub mod sysctl;
 pub mod tty;
 pub mod pty;
 
@@ -253,6 +254,7 @@ extern "C" fn kmain() -> ! {
     drivers::input::register(drivers::input::MOUSE);
     fs::procfs::init();
     klog!("procfs: mounted on /proc");
+    sysctl::init();
     drivers::gpu::init();
     drivers::power::init();
     drivers::sound::init();

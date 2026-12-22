@@ -1,6 +1,6 @@
 //! UDP (udp_usrreq / udp_input / udp_output) for IPv4 and IPv6.
 use super::addr::{IpAddr, SockAddr};
-use super::socket::{Datagram, Domain, SOCK_DGRAM};
+use super::socket::{Datagram, Domain};
 use super::{pseudo_checksum, NetState};
 use alloc::vec::Vec;
 
@@ -19,8 +19,9 @@ pub fn input(n: &mut NetState, idx: u32, src: &IpAddr, dst: &IpAddr, seg: &[u8],
     // candidate sockets, scored by specificity
     let mut best: Option<(usize, u32)> = None;
     let mut all = Vec::new();
-    for (id, so) in n.sockets.iter() {
-        if so.stype != SOCK_DGRAM || so.local.port != dport { continue; }
+    for id in n.dgrams.iter() {
+        let Some(so) = n.sockets.get(id) else { continue };
+        if so.local.port != dport || matches!(so.proto, 1 | 58) { continue; }
         let v6sock = matches!(so.domain, Domain::Inet6);
         match so.domain { Domain::Inet if src.is_v6() => continue, Domain::Inet6 if !src.is_v6() && so.v6only => continue, Domain::Inet | Domain::Inet6 => {} _ => continue }
         let lip = so.local.ip.unmap();
@@ -48,9 +49,7 @@ pub fn input(n: &mut NetState, idx: u32, src: &IpAddr, dst: &IpAddr, seg: &[u8],
     }
     for id in targets {
         if let Some(so) = n.sockets.get_mut(&id) {
-            if so.rq_bytes + data.len() > so.rcvbuf { continue; }
-            so.rq_bytes += data.len();
-            so.rq.push_back(Datagram { from: SockAddr { ip: *src, port: sport }, data: data.to_vec(), fds: Vec::new(), ifindex: idx, dst: *dst });
+            so.queue(Datagram { from: SockAddr { ip: *src, port: sport }, data: data.to_vec(), fds: Vec::new(), ifindex: idx, dst: *dst });
         }
     }
 }
@@ -76,6 +75,7 @@ pub fn output(n: &mut NetState, src: &SockAddr, dst: &SockAddr, data: &[u8], ttl
     if c == 0 { c = 0xffff; }
     seg[6..8].copy_from_slice(&c.to_be_bytes());
     n.stats.udp_out += 1;
+    if !dip.is_loopback() && !dip.is_multicast() && !dip.is_broadcast() { n.filter.udp_sent(src.port, dip, dst.port); }
     match (sip, dip) {
         (IpAddr::V4(s), IpAddr::V4(d)) => super::ip::output(n, Some(s), d, 17, &seg, super::ip::OutOpts { ttl, ifindex, ..Default::default() })?,
         (IpAddr::V6(s), IpAddr::V6(d)) => super::ip6::output(n, Some(s), d, 17, &seg, super::ip6::OutOpts6 { hops: ttl, ifindex })?,

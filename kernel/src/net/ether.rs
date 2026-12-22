@@ -12,6 +12,7 @@ pub const BROADCAST: [u8; 6] = [0xff; 6];
 const ARP_MAX_AGE: u64 = 20 * 60 * 1000;
 const ARP_RETRY_MS: u64 = 1000;
 const ARP_MAX_TRIES: u32 = 5;
+const ARP_MAX: usize = 1024;
 
 pub struct ArpEntry {
     pub ip: [u8; 4],
@@ -30,6 +31,13 @@ impl ArpTable {
     pub fn new() -> Self { ArpTable { entries: Vec::new() } }
     fn find(&mut self, ifindex: u32, ip: &[u8; 4]) -> Option<&mut ArpEntry> {
         self.entries.iter_mut().find(|e| e.ifindex == ifindex && e.ip == *ip)
+    }
+    /// Anybody on the link can make us add entries: keep their number bounded
+    /// (the oldest goes, unresolved ones first).
+    fn make_room(&mut self) {
+        if self.entries.len() < ARP_MAX { return; }
+        let i = self.entries.iter().position(|e| e.mac.is_none()).or_else(|| self.entries.iter().position(|e| !e.permanent));
+        if let Some(i) = i { self.entries.remove(i); }
     }
     pub fn expire(&mut self) {
         let now = super::now_ms();
@@ -82,6 +90,7 @@ pub fn output4(n: &mut NetState, idx: u32, nexthop: [u8; 4], pkt: Vec<u8>) -> bo
         }
         return true;
     }
+    n.arp.make_room();
     n.arp.entries.push(ArpEntry { ip: nexthop, ifindex: idx, mac: None, expires: 0, asked: 1, last_ask: now, hold: alloc::vec![pkt], permanent: false });
     send_arp(n, idx, 1, BROADCAST, [0; 6], nexthop);
     true
@@ -125,6 +134,7 @@ fn arp_input(n: &mut NetState, idx: u32, p: &[u8]) {
         if !e.permanent { e.mac = Some(sha); e.expires = now + ARP_MAX_AGE; e.asked = 0; }
         held = core::mem::take(&mut e.hold);
     } else if for_us && spa != [0; 4] {
+        n.arp.make_room();
         n.arp.entries.push(ArpEntry { ip: spa, ifindex: idx, mac: Some(sha), expires: now + ARP_MAX_AGE, asked: 0, last_ask: 0, hold: Vec::new(), permanent: false });
     }
     for pkt in held { output_raw(n, idx, sha, ETHERTYPE_IP, &pkt); }

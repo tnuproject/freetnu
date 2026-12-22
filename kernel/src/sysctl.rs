@@ -1,0 +1,150 @@
+//! Tunables under /proc/sys and the kernel profile that sets several of them
+//! at once. Every writable file here changes what the kernel does; the others
+//! (fs/procfs.rs creates them) refuse writes, also from root.
+//!
+//! The files are `Device::Attr` nodes 2000-2099 (drivers/mod.rs hands reads
+//! and writes over), and so is /proc/net/filter (net/filter.rs).
+use crate::fs::vfs::{self, Device, Kind};
+use alloc::format;
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+const EPERM: i64 = -1;
+const EINVAL: i64 = -22;
+
+/// One number that can be read without a lock.
+pub struct Var(AtomicU64);
+impl Var {
+    const fn new(v: u64) -> Var { Var(AtomicU64::new(v)) }
+    pub fn get(&self) -> u64 { self.0.load(Ordering::Relaxed) }
+    fn set(&self, v: u64) { self.0.store(v, Ordering::Relaxed) }
+}
+
+/// How long a task may run while others wait (ms).
+pub static TIMESLICE: Var = Var::new(10);
+/// A task that wakes up may take the CPU from one that has run this long
+/// (ms); 0: it waits for the end of the time slice.
+pub static WAKEUP: Var = Var::new(4);
+/// Changed file data in memory that makes the kernel write it to disk.
+pub static DIRTY_BYTES: Var = Var::new(64 << 20);
+/// Upper limit for the backlog of listen(2).
+pub static SOMAXCONN: Var = Var::new(4096);
+/// Keepalive defaults for sockets that do not set their own (s, s, count).
+pub static KEEPALIVE_TIME: Var = Var::new(7200);
+pub static KEEPALIVE_INTVL: Var = Var::new(75);
+pub static KEEPALIVE_PROBES: Var = Var::new(9);
+/// Seconds a closed connection waits for the peer's FIN.
+pub static FIN_TIMEOUT: Var = Var::new(60);
+/// Ephemeral ports, low << 16 | high (one value: both change at once).
+static PORT_RANGE: Var = Var::new(32768 << 16 | 60999);
+pub fn port_range() -> (u16, u16) { let v = PORT_RANGE.get(); ((v >> 16) as u16, v as u16) }
+
+/// path below /proc/sys, value, least, most (0: half of the memory). The
+/// index is the attribute id - 2000.
+static VARS: [(&str, &Var, u64, u64); 8] = [
+    ("kernel/sched_timeslice_ms", &TIMESLICE, 1, 1000),
+    ("kernel/sched_wakeup_granularity_ms", &WAKEUP, 0, 1000),
+    ("vm/dirty_background_bytes", &DIRTY_BYTES, 1 << 20, 0),
+    ("net/core/somaxconn", &SOMAXCONN, 1, 65535),
+    ("net/ipv4/tcp_keepalive_time", &KEEPALIVE_TIME, 1, 32767),
+    ("net/ipv4/tcp_keepalive_intvl", &KEEPALIVE_INTVL, 1, 32767),
+    ("net/ipv4/tcp_keepalive_probes", &KEEPALIVE_PROBES, 1, 127),
+    ("net/ipv4/tcp_fin_timeout", &FIN_TIMEOUT, 1, 3600),
+];
+/// Values that never change: 2010.. to 2089.
+const FIXED_ID: u16 = 2010;
+static FIXED: spin::Mutex<Vec<String>> = spin::Mutex::new(Vec::new());
+const PROFILE_ID: u16 = 2090;
+const PORTS_ID: u16 = 2091;
+const FILTER_ID: u16 = 2092;
+
+/// Time slice, wake-up granularity (ms), share of the memory that may hold
+/// unwritten file data, and its limits in MiB.
+struct Profile { name: &'static str, slice: u64, wakeup: u64, dirty_div: u64, dirty_mib: (u64, u64) }
+/// docs/kernel-profiles.md explains the numbers.
+static PROFILES: [Profile; 3] = [
+    Profile { name: "balanced", slice: 10, wakeup: 4, dirty_div: 16, dirty_mib: (16, 256) },
+    Profile { name: "desktop", slice: 5, wakeup: 1, dirty_div: 32, dirty_mib: (8, 64) },
+    Profile { name: "server", slice: 20, wakeup: 10, dirty_div: 8, dirty_mib: (32, 1024) },
+];
+static PROFILE: AtomicUsize = AtomicUsize::new(0);
+
+fn ram() -> u64 { crate::mm::pmm::stats().0 * 4096 }
+
+fn set_profile(name: &str) -> bool {
+    let Some(i) = PROFILES.iter().position(|p| p.name == name) else { return false };
+    let p = &PROFILES[i];
+    TIMESLICE.set(p.slice);
+    WAKEUP.set(p.wakeup);
+    DIRTY_BYTES.set((ram() / p.dirty_div).clamp(p.dirty_mib.0 << 20, p.dirty_mib.1 << 20) & !4095);
+    PROFILE.store(i, Ordering::Relaxed);
+    true
+}
+
+/// Root may write to any plain file, and a changed text would only pretend
+/// that the setting changed: turn those files into ones that refuse.
+fn fix(dir: &Arc<vfs::Node>, fixed: &mut Vec<String>) {
+    let g = dir.inner.lock();
+    let Kind::Dir(m) = &g.kind else { return };
+    for n in m.values() {
+        if n.is_dir() { fix(n, fixed); continue; }
+        let mut f = n.inner.lock();
+        let text = match &f.kind { Kind::File(d) => String::from_utf8_lossy(d).into_owned(), _ => continue };
+        if FIXED_ID as usize + fixed.len() >= PROFILE_ID as usize { return; }
+        f.kind = Kind::Dev(Device::Attr(FIXED_ID + fixed.len() as u16));
+        fixed.push(text);
+    }
+}
+
+pub fn init() {
+    if let Ok(d) = vfs::lookup("/proc/sys", true) { fix(&d, &mut FIXED.lock()); }
+    for d in ["/proc/sys/net/core", "/proc/net"] { let _ = vfs::mkdir_p(d, 0o555, 0, 0); }
+    let file = |path: &str, id: u16, mode: u32| {
+        if vfs::create(path, Kind::Dev(Device::Attr(id)), mode, 0, 0).is_err() { crate::klog!("sysctl: cannot create {}", path); }
+    };
+    for (i, v) in VARS.iter().enumerate() { file(&format!("/proc/sys/{}", v.0), 2000 + i as u16, 0o644); }
+    file("/proc/sys/kernel/profile", PROFILE_ID, 0o644);
+    file("/proc/sys/net/ipv4/ip_local_port_range", PORTS_ID, 0o644);
+    // the rules tell an intruder what is worth trying: root only
+    file("/proc/net/filter", FILTER_ID, 0o600);
+    let want = crate::cmdline_arg("profile").unwrap_or("balanced");
+    if !set_profile(want) {
+        crate::klog!("sysctl: unknown profile '{}' on the command line, using balanced", want);
+        set_profile("balanced");
+    }
+    crate::klog!("sysctl: profile {}: time slice {} ms, wake-up {} ms, write-back at {} MiB", PROFILES[PROFILE.load(Ordering::Relaxed)].name, TIMESLICE.get(), WAKEUP.get(), DIRTY_BYTES.get() >> 20);
+}
+
+pub fn attr_read(id: u16) -> String {
+    match id {
+        PROFILE_ID => format!("{}\n", PROFILES[PROFILE.load(Ordering::Relaxed)].name),
+        PORTS_ID => { let (a, b) = port_range(); format!("{}\t{}\n", a, b) }
+        FILTER_ID => crate::net::filter::text(),
+        FIXED_ID..PROFILE_ID => FIXED.lock().get((id - FIXED_ID) as usize).cloned().unwrap_or_default(),
+        _ => VARS.get((id - 2000) as usize).map(|v| format!("{}\n", v.1.get())).unwrap_or_default(),
+    }
+}
+
+pub fn attr_write(id: u16, data: &[u8]) -> i64 {
+    if id == FILTER_ID { return crate::net::filter::replace(data); }
+    if (FIXED_ID..PROFILE_ID).contains(&id) { return EPERM; }
+    let Ok(s) = core::str::from_utf8(data) else { return EINVAL };
+    let s = s.trim();
+    let ok = match id {
+        PROFILE_ID => set_profile(s),
+        PORTS_ID => {
+            let mut it = s.split_whitespace().map(|w| w.parse::<u16>().ok());
+            match (it.next().flatten(), it.next().flatten(), it.next()) {
+                (Some(a), Some(b), None) if a >= 1024 && a <= b => { PORT_RANGE.set((a as u64) << 16 | b as u64); true }
+                _ => false,
+            }
+        }
+        _ => match (VARS.get((id - 2000) as usize), s.parse::<u64>()) {
+            (Some(&(_, var, min, max)), Ok(v)) if v >= min && v <= if max == 0 { ram() / 2 } else { max } => { var.set(v); true }
+            _ => false,
+        },
+    };
+    if ok { data.len() as i64 } else { EINVAL }
+}

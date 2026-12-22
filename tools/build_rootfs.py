@@ -175,7 +175,7 @@ COREUTILS = ["arch", "base64", "basename", "cal", "cat", "chmod", "chown", "clea
     "dirname", "dmesg", "du", "echo", "env", "expr", "false", "fetch", "file", "find", "free", "grep", "groups", "head", "hexdump",
     "hostname", "id", "kill", "killall", "ktrace", "less", "ln", "loadkeys", "kbdmap", "tzsetup", "getfattr", "setfattr", "getfacl", "setfacl", "logname", "ls", "lsblk", "lspci", "pgrep", "pkill", "egrep", "mkdir", "mktemp", "more",
     "mount", "mv", "nl", "nproc", "printenv", "printf", "ps", "pwd", "readlink", "realpath", "reset", "rev", "rm", "rmdir", "seq",
-    "sha256sum", "sleep", "sort", "stat", "stty", "sync", "tail", "tar", "tee", "test", "[", "top", "touch", "tr", "true", "tty",
+    "sha256sum", "sleep", "sort", "stat", "stty", "sync", "sysctl", "tail", "tar", "tee", "test", "[", "top", "touch", "tr", "true", "tty",
     "umount", "uname", "uniq", "uptime", "users", "watch", "wc", "which", "who", "whoami", "xargs", "xxd", "yes"]
 
 # empty directories of the image (git does not store empty directories)
@@ -454,6 +454,7 @@ def main():
     install("tnu-udisksd", f"{STAGE}/usr/libexec/tnu-udisksd")
     install("invidio", f"{STAGE}/usr/bin/invidio")
     install("sndtest", f"{STAGE}/usr/bin/sndtest")
+    install("tnufw", f"{STAGE}/usr/sbin/tnufw")
     install("sysinstall", f"{STAGE}/usr/sbin/sysinstall")
     install("tnu-setup", f"{STAGE}/usr/sbin/tnu-setup")
     install_limine()

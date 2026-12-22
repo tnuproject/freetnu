@@ -221,9 +221,7 @@ pub fn make_paged(g: &mut vfs::Inner) -> bool {
 /// Too much changed file data waits in memory: write it back now.
 pub fn writeback_needed() -> bool {
     if !mounted() { return false; }
-    let (total, _) = crate::mm::pmm::stats();
-    let limit = ((total / 16) as usize).clamp(4096, 65536); // 16..256 MiB
-    shm::DIRTY.load(Ordering::Relaxed) > limit
+    shm::DIRTY.load(Ordering::Relaxed) as u64 * 4096 > crate::sysctl::DIRTY_BYTES.get()
 }
 
 /// Drop up to `max` clean, unmapped cached pages, least recently used
