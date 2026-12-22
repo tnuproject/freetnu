@@ -13,6 +13,8 @@ pub mod limine;
 pub mod mm;
 pub mod net;
 pub mod proc;
+pub mod kthread;
+mod kthread_test;
 pub mod syscall;
 pub mod time;
 pub mod trap;
@@ -379,7 +381,7 @@ extern "C" fn kmain() -> ! {
     let init = cmdline_arg("init").unwrap_or("/sbin/bootd");
     klog!("Run {} as init process", init);
     match proc::spawn_init(init, &[init]) {
-        Ok(pid) => klog!("init: started PID {}", pid),
+        Ok(pid) => { klog!("init: started PID {}", pid); kthread::init(); }
         Err(e) => {
             klog!("\x1b[31mKernel panic - not syncing: no working init found (error {}). Try passing init= option.\x1b[0m", e);
             cpu::halt_forever();

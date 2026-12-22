@@ -48,6 +48,10 @@ pub enum Block {
     Futex(u64, u64, u64), // (address-space pml4, user address, deadline ms or 0)
     Vfork(u32),
     Forever,
+    /// Asleep in the middle of kernel code (kthread::ksleep): wake-up comes
+    /// from kwakeup, at the deadline (uptime ms, 0 = none), or, if the sleep
+    /// may be interrupted, from a signal
+    Sleep(u64, bool),
 }
 
 pub enum State { Ready, Running, Blocked(Block), Zombie(i32) }
@@ -134,6 +138,15 @@ pub struct Process {
     pub pdeath: u32,
     pub dumpable: u32,
     pub subreaper: bool,
+    /// A kernel thread: no address space of its own, never returns to ring
+    /// 3, takes no signals.
+    pub kthread: bool,
+    /// Off the CPU in the middle of kernel code (its saved frame continues
+    /// in ring 0, with live stack frames above it): it cannot be ended from
+    /// outside. `kill` keeps the status for when it is back at the system
+    /// call boundary.
+    pub kctx: bool,
+    pub kill: Option<i32>,
 }
 
 impl Process {
@@ -320,6 +333,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: false, interrupted: false,
         autoreap: false, exit_signal: 17, alarm_ms: 0, vfork_parent: 0, on_cpu: 0, home: 0, c32: Compat::default(),
         cred: cred::Cred::root(), userns: None, pdeath: 0, dumpable: 1, subreaper: false,
+        kthread: false, kctx: false, kill: None,
     }
 }
 
@@ -365,6 +379,22 @@ pub fn spawn_init(path: &str, args: &[&str]) -> Result<u32, i64> {
     p.cmdline = argv;
     PROCS.lock().insert(pid, p);
     Ok(pid)
+}
+
+/// A kernel thread, ready to run. `frame(top)` is its first frame, given the
+/// top of its new stack (see kthread::spawn).
+pub fn new_kthread(name: &str, frame: impl FnOnce(u64) -> TrapFrame) -> u32 {
+    let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
+    let mut kstack = new_kstack();
+    let top = (kstack.as_ptr() as u64 + kstack.len() as u64) & !0xF;
+    let at = push_frame(&mut kstack, &frame(top));
+    let mut p = blank(pid, name, kstack, at);
+    p.kthread = true;
+    // in nobody's process group or session: no terminal signal reaches it
+    p.pgid = 0; p.sid = 0;
+    p.exit_signal = 0;
+    PROCS.lock().insert(pid, p);
+    pid
 }
 
 const SIGCHLD: u32 = 17;
@@ -443,6 +473,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         vfork_parent: if flags & CLONE_VFORK != 0 { parent.pid } else { 0 },
         on_cpu: 0, home: 0, c32,
         cred: parent.cred, userns: parent.userns.clone(), pdeath: 0, dumpable: parent.dumpable, subreaper: thread && parent.subreaper,
+        kthread: false, kctx: false, kill: None,
     };
     if let Some(s) = spaces { s.enter(&mut child); }
     let child_space = child.space.clone();
@@ -485,6 +516,15 @@ fn exit_signals(procs: &mut BTreeMap<u32, Process>, mut todo: Vec<(u32, u32)>) {
 fn exit_one(procs: &mut BTreeMap<u32, Process>, pid: u32, status: i32, todo: &mut Vec<(u32, u32)>) {
     let Some(p) = procs.get_mut(&pid) else { return };
     if matches!(p.state, State::Zombie(_)) { return; }
+    if p.kctx {
+        // asleep inside the kernel, for a driver: its stack holds work that
+        // must be finished or undone by the code that sleeps. It is woken if
+        // the sleep allows it, and ends when it gets back to the system call
+        // boundary (trap::finish -> deferred_exit)
+        if p.kill.is_none() { p.kill = Some(status); KILLS.fetch_add(1, Ordering::Relaxed); }
+        crate::kthread::interrupt(pid);
+        return;
+    }
     p.state = State::Zombie(status);
     p.files = Files::new();
     // a mount it was in is free now, not when somebody waits for it
@@ -546,6 +586,26 @@ pub fn exec_signals(tgid: u32) {
     for p in PROCS.lock().values_mut() {
         if p.is_leader() && (p.tgid == tgid || p.ppid == tgid) { p.exit_signal = SIGCHLD; }
     }
+}
+
+/// Tasks whose end waits for them to leave the kernel (`Process::kill`).
+static KILLS: AtomicU32 = AtomicU32::new(0);
+
+/// The current task is about to return to ring 3: if it was killed while it
+/// slept in the kernel, it ends here.
+pub fn deferred_exit() {
+    if KILLS.load(Ordering::Relaxed) == 0 { return; }
+    let mut procs = PROCS.lock();
+    let pid = current_pid();
+    let Some(st) = procs.get_mut(&pid).and_then(|p| p.kill.take()) else { return };
+    KILLS.fetch_sub(1, Ordering::Relaxed);
+    exit_locked(&mut procs, pid, st);
+}
+
+/// Has the current task been killed while it slept in the kernel? Long
+/// operations look at this between steps and give up.
+pub fn kill_pending() -> bool {
+    KILLS.load(Ordering::Relaxed) != 0 && with_current(|p| p.kill.is_some())
 }
 
 pub fn exit_current(code: i32) {
@@ -656,6 +716,7 @@ fn condition_met(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
             Block::Epoll(e, dl) => (*dl != 0 && pit::uptime_ms() >= *dl) || e.lock().ready(),
             Block::Futex(_, _, dl) => *dl != 0 && pit::uptime_ms() >= *dl,
             Block::Forever => false,
+            Block::Sleep(dl, _) => (*dl != 0 && pit::uptime_ms() >= *dl) || crate::kthread::woken(p.pid),
             Block::Vfork(c) => !procs.contains_key(c),
             Block::Child(target) => procs.values().any(|c| {
                 c.ppid == p.tgid && c.tgid != p.tgid && c.is_leader()
@@ -668,7 +729,9 @@ fn condition_met(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
 
 fn runnable(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
     if condition_met(p, procs) { return true; }
-    matches!(p.state, State::Blocked(_)) && p.sig.deliverable() != 0
+    // (a sleep in the kernel that cannot be interrupted waits for its wake-up
+    // whatever is pending, and kernel threads have no signals)
+    matches!(p.state, State::Blocked(_)) && !matches!(p.state, State::Blocked(Block::Sleep(_, false))) && p.sig.deliverable() != 0
 }
 
 /// Block the current task; the syscall will be restarted.
@@ -697,6 +760,9 @@ pub fn needs_resched() -> bool {
     if crate::drivers::power::frozen() { return true; } // s2idle: off the CPU
     let Some(p) = procs.get(&cur) else { return true };
     if !matches!(p.state, State::Running) { return true; }
+    // a kernel thread was woken (by an interrupt handler, as a rule): it
+    // runs now, not when this task's time is up
+    if !p.kthread && crate::kthread::urgent() { return true; }
     let now = pit::uptime_ms() as u32;
     let ran = now.wrapping_sub(c.slice_start.load(Ordering::Relaxed)) as u64;
     if ran >= crate::sysctl::TIMESLICE.get() { return true; }
@@ -771,7 +837,13 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
     let mut woken = None;
     let mut stolen = None;
     let mut more = false;
-    {
+    // woken kernel threads first, whatever CPU they ran on last; the turns
+    // of the others are not touched
+    let mut urgent = None;
+    while let Some(pid) = crate::kthread::take_urgent() {
+        if procs.get(&pid).is_some_and(|p| pickable(p, &procs)) { urgent = Some(pid); break; }
+    }
+    if urgent.is_none() {
         // the rest of this round, then a new one from the lowest pid. Tasks
         // that appeared since the round began come last: a program that forks
         // all the time would otherwise always have the next pid
@@ -789,7 +861,10 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
             if next.is_some() && (woken.is_some() || !prefer) { break; }
         }
     }
-    if woken.is_some() && next.is_some() {
+    if urgent.is_some() {
+        next = urgent;
+        more = true;
+    } else if woken.is_some() && next.is_some() {
         more = true;
         next = woken;
         turn.whole.store(false, Ordering::Relaxed);
