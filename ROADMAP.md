@@ -42,7 +42,8 @@
 - [x] Desktop: KDE Plasma 6 (Wayland), SDDM, Firefox, Dolphin, Konsole,
       System Settings; NetworkManager, UPower and logind D-Bus services
 - [x] invidio: GPU identification, Intel backlight (PWM and OLED DPCD),
-      NVIDIA Optimus power-down, Mesa/Vulkan installation
+      NVIDIA Optimus power-down, Mesa/Vulkan installation, driver registry
+      with setup and a software rendering fallback
 - [x] ACPI AML interpreter, batteries, AC, lid, buttons, ASUS WMI hotkeys,
       keyboard backlight; I2C HID precision touchpads
 - [x] Intel HD Audio with an ALSA interface (PCM, controls, timers), SysV IPC,
