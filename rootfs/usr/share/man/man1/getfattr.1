@@ -1,0 +1,105 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt GETFATTR 1
+.Os
+.Sh NAME
+.Nm getfattr
+.Nd show extended attributes of files
+.Sh SYNOPSIS
+.Nm
+.Op Fl d
+.Op Fl h
+.Op Fl n Ar name
+.Ar
+.Sh DESCRIPTION
+.Nm
+prints the extended attributes of each
+.Ar file :
+a line
+.Ql "# file: name"
+with the leading slashes of the name removed, one line
+.Ar name Ns = Ns Ar value
+per attribute and an empty line.
+Without
+.Fl n
+the attributes whose names begin with
+.Ql user.\&
+are shown, and a file that has none prints nothing.
+.Pp
+A value made only of printable ASCII characters is shown between double
+quotes; any other value, and the empty one, as
+.Ql 0x
+followed by hexadecimal digits.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl d , Fl -dump
+Accepted; values are always shown.
+.It Fl h , Fl -no-dereference
+Show the attributes of a symbolic link itself, not of the file it points
+to.
+.It Fl n Ar name
+Show only the attribute
+.Ar name ,
+in any namespace:
+.Ql user.\& ,
+.Ql trusted.\& ,
+.Ql security.\&
+or
+.Ql system.\& .
+.El
+.Pp
+Each option is a word of its own; letters cannot be joined.
+Any other argument, also one that begins with
+.Ql - ,
+is taken as a file name.
+.Pp
+Attributes are kept by the root filesystem.
+FAT and ext volumes attached with
+.Xr mount 8
+have none:
+.Dq Operation not supported .
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Success.
+.It 1
+An attribute or the list of attributes of a file could not be read.
+.It 2
+No file was named.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+$ setfattr -n user.origin -v https://example.org notes.txt
+$ getfattr notes.txt
+# file: notes.txt
+user.origin="https://example.org"
+.Ed
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "usage: getfattr [-d] [-h] [-n name] file..."
+No file was named.
+.It "getfattr: file: No such file or directory"
+The attributes of the file could not be listed.
+.It "file: name: No data available"
+The file has no attribute
+.Ar name .
+.El
+.Sh COMPATIBILITY
+Of the options of the Linux
+.Nm
+only those above exist:
+.Fl m ,
+.Fl e ,
+.Fl R ,
+.Fl -only-values
+and
+.Fl -absolute-names
+are missing, and there is no way to list the attributes outside the
+.Ql user.\&
+namespace.
+.Sh SEE ALSO
+.Xr getfacl 1 ,
+.Xr setfattr 1
+.Sh BUGS
+A double quote or backslash inside a quoted value is not escaped.

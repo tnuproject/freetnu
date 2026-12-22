@@ -1,0 +1,47 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TTY 1
+.Os
+.Sh NAME
+.Nm tty
+.Nd print the name of the terminal
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+prints the name of the device file that is its standard input.
+The system console,
+.Pa /dev/console ,
+is printed as
+.Pa /dev/tty1 .
+If the standard input is not a file below
+.Pa /dev ,
+.Nm
+prints
+.Dq not a tty .
+.Pp
+There are no options; arguments are ignored.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /proc/self/fd/0
+The link that is read to find the name.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 if the standard input is a file below
+.Pa /dev
+and 1 otherwise.
+.Sh COMPATIBILITY
+The option
+.Fl s
+is not there; send the output to
+.Pa /dev/null .
+.Sh SEE ALSO
+.Xr stty 1 ,
+.Xr who 1
+.Sh BUGS
+Every device counts as a terminal:
+.Dq tty < /dev/null
+prints
+.Pa /dev/null
+and exits 0.

@@ -1,0 +1,120 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt LSBLK 8
+.Os
+.Sh NAME
+.Nm lsblk
+.Nd list disks and partitions
+.Sh SYNOPSIS
+.Nm
+.Op Fl bf
+.Op Ar device ...
+.Sh DESCRIPTION
+.Nm
+prints a table of the disks the kernel knows and their partitions, each
+partition below its disk.
+With
+.Ar device
+operands only the devices whose names begin with one of them are shown, so
+.Ql sda
+selects the disk and all its partitions.
+A leading
+.Pa /dev/
+is allowed.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl b
+Sizes in bytes instead of a number with a unit.
+.It Fl f
+Accepted; the filesystem column is always there.
+.El
+.Pp
+Other options are ignored.
+.Ss Columns
+.Bl -tag -width MOUNTPOINTS -compact
+.It NAME
+Name of the device in
+.Pa /dev ;
+partitions carry a branch sign in front.
+.It SIZE
+Size, in units of 1024
+.Pq Ql 1.9G .
+.It RM
+1 for a USB disk and its partitions, otherwise 0.
+.It TYPE
+.Ql disk
+or
+.Ql part .
+.It FSTYPE
+What the first blocks of the device hold:
+.Ql ext2 ,
+.Ql ext3 ,
+.Ql ext4 ,
+.Ql vfat ,
+.Ql exfat ,
+.Ql ntfs ,
+.Ql iso9660 ,
+.Ql swap ,
+or
+.Ql tnuroot
+for a FreeTNU root image.
+Empty when nothing is recognised, and for everyone but the superuser,
+since the device must be read.
+.It LABEL/MODEL
+For a disk, the kind of controller,
+.Ql ATA ,
+.Ql NVMe
+or
+.Ql USB ,
+and the model; for a partition, its name in the partition table.
+.It MOUNTPOINTS
+Where the device is mounted, from
+.Pa /proc/mounts ,
+several directories separated by commas;
+.Pa /
+for the device the system runs from.
+.El
+.Pp
+A system without any disk, running from memory, shows one line for
+.Ql ram0
+with the size of the memory.
+.Pp
+That a filesystem is recognised does not mean it can be mounted; see
+.Xr mount 8 .
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /proc/mounts
+Mounted filesystems.
+.It Pa /proc/rootimage
+Names the device of the root filesystem.
+.El
+.Sh EXIT STATUS
+.Nm
+always exits 0, also when no device matches.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+# lsblk sdb
+NAME             SIZE RM TYPE  FSTYPE  LABEL/MODEL              MOUNTPOINTS
+sdb              7.5G  1 disk          USB Flash Disk
+└─sdb1           7.5G  1 part  vfat    DATA                     /mnt
+.Ed
+.Sh COMPATIBILITY
+The columns cannot be chosen
+.Pq Fl o ,
+and there is no
+.Fl l ,
+.Fl n ,
+.Fl p ,
+.Fl J
+or
+.Fl r ;
+UUIDs are not shown.
+.Sh SEE ALSO
+.Xr df 1 ,
+.Xr lspci 8 ,
+.Xr mount 8 ,
+.Xr sysinstall 8
+.Sh BUGS
+The header is written in bold with escape sequences, also into a pipe or
+a file.

@@ -1,0 +1,30 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt RESET 1
+.Os
+.Sh NAME
+.Nm reset
+.Nd reset the terminal
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+brings back a terminal that a program left unusable.
+It writes the full reset sequence, escape followed by
+.Ql c ,
+to the standard output, which clears the screen and returns the terminal
+to its initial state, and it puts the terminal of the standard input back
+into line mode with echo and signal keys, like
+.Ql stty sane .
+Arguments are ignored.
+.Pp
+If the keys are not echoed, type
+.Ql reset
+blind and press Enter.
+.Sh EXIT STATUS
+.Nm
+always exits 0.
+.Sh SEE ALSO
+.Xr clear 1 ,
+.Xr stty 1 ,
+.Xr tty 1

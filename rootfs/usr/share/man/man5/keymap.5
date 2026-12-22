@@ -1,0 +1,229 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt KEYMAP 5
+.Os
+.Sh NAME
+.Nm keymap
+.Nd console keyboard maps
+.Sh SYNOPSIS
+.Nm /usr/share/vt/keymaps/ Ns Ar name Ns Pa .kbd
+.Nm /usr/share/vt/keymaps/INDEX.keymaps
+.Sh DESCRIPTION
+A keymap says what every key of the console keyboard sends.
+The files are those of the
+.Fx
+console, one per layout, with the credits of their authors in the
+comments.
+.Xr loadkeys 1 ,
+.Xr kbdmap 1 ,
+.Xr sysinstall 8
+and
+.Xr bootd 8
+read a file, translate it into a table and give that to the kernel.
+The name of a keymap is its file name without
+.Pa .kbd ;
+the kernel remembers the first 15 bytes of it.
+.Pp
+A keymap is a text file.
+A
+.Ql #
+starts a comment that runs to the end of the line.
+There are key lines and accent lines; lines of any other form are
+ignored.
+A file with fewer than 50 key lines is refused.
+.Ss Key lines
+A key line has ten fields separated by blanks:
+.Bd -literal -offset indent
+#                                                         alt
+# scan                       cntrl          alt    alt   cntrl lock
+# code  base   shift  cntrl  shift  alt    shift  cntrl  shift state
+  016   'q'    'Q'    dc1    dc1    '@'    'Q'    dc1    dc1     C
+.Ed
+.Pp
+The first field is the number of the key in decimal, 0 to 127; lines with
+a higher number are ignored.
+It is the scan code of the key in set 1 of the PC keyboard.
+The keys whose scan code has the prefix E0 have these numbers instead: 89
+keypad Enter, 90 right Ctrl, 91 keypad slash, 92 Print Screen, 93 right
+Alt, 94 Home, 95 Up, 96 Page Up, 97 Left, 98 Right, 99 End, 100 Down, 101
+Page Down, 102 Insert, 103 Delete, 105 and 106 the left and right logo
+keys, 107 Menu.
+USB keyboards are translated to the same numbers.
+.Pp
+The next eight fields are the actions of the key alone, with Shift, with
+Ctrl, with Ctrl and Shift, and the same four with Alt.
+.Pp
+The last field tells which locks act on the key like Shift:
+.Ql C
+Caps Lock,
+.Ql N
+Num Lock,
+.Ql B
+both, and
+.Ql O
+or anything else, none.
+.Ss Actions
+.Bl -tag -width "fkey01 ... fkey61"
+.It Li ' Ns Ar c Ns Li '
+The character
+.Ar c ,
+any character of Unicode, sent as UTF-8.
+.It Ar number
+The character with that code, in decimal or, after
+.Ql 0x ,
+in hexadecimal.
+.It Li nul , soh , ... us
+The control characters 0 to 31 by their ASCII names:
+.Li nul , soh , stx , etx , eot , enq , ack , bel , bs , ht , nl , vt ,
+.Li ff , cr , so , si , dle , dc1 , dc2 , dc3 , dc4 , nak , syn , etb ,
+.Li can , em , sub , esc , fs , gs , rs , us .
+.It Li sp , del
+Space and the character 127.
+.It Li dgra , dacu , ...
+A dead key, one of
+.Li dgra , dacu , dcir , dtil , dmac , dbre , ddot , duml , dsla , drin ,
+.Li dced , dapo , ddac , dogo , dcar ;
+see
+.Sx Accent lines .
+.It Li fkey01 ... fkey61
+A function key, sent as the escape sequence of xterm.
+1 to 12 are F1 to F12, 13 to 24 the same with Shift, 25 to 36 with Ctrl,
+37 to 48 with Ctrl and Shift.
+49 is Home, 50 Up, 51 Page Up, 53 Left, 54 the middle key of the keypad,
+55 Right, 57 End, 58 Down, 59 Page Down, 60 Insert and 61 Delete; these
+report Shift and Ctrl in the sequence.
+52 and 56 send
+.Ql -
+and
+.Ql + .
+Other numbers send nothing.
+.It Li scr01 , scr02 , ...
+Switch to that virtual terminal.
+.It Li btab
+Back tab: escape,
+.Ql \&[ ,
+.Ql Z .
+.It Li clock , nlock , slock
+Turn Caps Lock, Num Lock or Scroll Lock on or off, with its light.
+Num Lock is on after boot.
+.It Li lshift , rshift , ...
+The modifier actions
+.Li lshift , rshift , lctrl , rctrl , lalt , ralt ,
+the same with a trailing
+.Ql a ,
+.Li meta , ashift
+and
+.Li alock
+are accepted and have no effect: the modifier keys are fixed, see below.
+.It any other word
+The key does nothing in that state.
+This is how
+.Li nop
+and the
+.Fx
+actions that have no meaning here
+.Pq Li boot , debug , susp , saver , panic , paste , pscr , nscr
+are handled.
+.El
+.Ss Modifier keys
+Shift, Ctrl and the two Alt keys are recognised by their scan codes (42
+and 54, 29, 56) whatever the keymap says for them.
+The right Alt key selects the four Alt columns, but only for a key whose
+Alt action differs from its action without Alt.
+In every other case a held Alt key, left or right, sends an escape before
+an ASCII character or a function key, as a Meta key does.
+.Pp
+Backspace, key 14, sends the character 127 where the keymap says
+.Li bs .
+Alt with F1 to F6 switches virtual terminals before the keymap is
+consulted.
+.Ss Accent lines
+A dead key sends nothing by itself; it puts an accent on the next
+character.
+An accent line begins with the name of the dead key and the character of
+the accent itself, followed by pairs in parentheses, a letter and the
+accented character:
+.Bd -literal -offset indent
+dgra '`'  ( 'a' 0xe0 ) ( 'A' 0xc0 ) ( 'e' 0xe8 ) ( 'E' 0xc8 )
+          ( 'i' 0xec ) ( 'I' 0xcc ) ( 'o' 0xf2 ) ( 'O' 0xd2 )
+.Ed
+.Pp
+Lines that begin with a parenthesis continue the list of the dead key
+before them.
+After the dead key, a letter of the list sends its accented character.
+Any other character sends the accent and then itself, a space the accent
+alone, and the dead key a second time the accent.
+A table holds at most 32 dead keys with 256 pairs each.
+.Ss INDEX.keymaps
+The list of keymaps shown by
+.Xr loadkeys 1
+.Fl l ,
+.Xr kbdmap 1
+and
+.Xr sysinstall 8
+comes from
+.Pa INDEX.keymaps .
+Each line is
+.Pp
+.D1 Ar file : Ns Ar languages : Ns Ar description
+.Pp
+with the name of a
+.Pa .kbd
+file, one or more two-letter language codes separated by commas, and the
+description of the keymap in those languages.
+Lines that begin with
+.Ql # ,
+.Ql MENU:
+or
+.Ql FONT:
+are skipped.
+A keymap is listed when it has a line for the language
+.Ql en .
+Its description is taken from the line for the language of the user if
+there is one, otherwise from the English line, and the list is sorted by
+description.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /usr/share/vt/keymaps/*.kbd
+The keymaps.
+.It Pa /usr/share/vt/keymaps/INDEX.keymaps
+Their descriptions.
+.It Pa /etc/vconsole.conf
+The keymap loaded at boot; see
+.Xr vconsole.conf 5 .
+.El
+.Sh EXAMPLES
+The lines of the Italian keymap for the two keys to the right of 0,
+with dead keys on Ctrl-Shift and with the right Alt key:
+.Bd -literal -offset indent
+  012   '''    '?'    '`'    dacu   '`'    0xbf   us     dgra    O
+  013   0xec   '^'    nop    dcir   '~'    dogo   nop    dtil    O
+.Ed
+.Sh COMPATIBILITY
+The format is that of the
+.Fx
+console.
+Not carried over: keymaps that move a modifier key, the special actions
+listed above and key numbers above 127.
+The
+.Pa .map
+files of the Linux console cannot be loaded.
+.Sh SEE ALSO
+.Xr kbdmap 1 ,
+.Xr loadkeys 1 ,
+.Xr vconsole.conf 5 ,
+.Xr bootd 8 ,
+.Xr sysinstall 8
+.Sh BUGS
+Keymaps that put Ctrl on the Caps Lock key
+.Po
+.Pa us.ctrl.kbd ,
+.Pa us.unix.kbd ,
+.Pa us.dvorakx.kbd ,
+.Pa uk.capsctrl.kbd ,
+.Pa jp.capsctrl.kbd ,
+.Pa il.kbd
+.Pc
+leave that key without any function.
+.Pp
+A misspelt action is not reported; the key does nothing.

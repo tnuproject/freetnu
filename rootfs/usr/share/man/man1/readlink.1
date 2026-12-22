@@ -1,0 +1,59 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt READLINK 1
+.Os
+.Sh NAME
+.Nm readlink
+.Nd print the target of a symbolic link
+.Sh SYNOPSIS
+.Nm
+.Op Fl f
+.Ar
+.Sh DESCRIPTION
+.Nm
+prints the path stored in each
+.Ar file ,
+which must be a symbolic link, one per line.
+Nothing is printed, and no message, for a
+.Ar file
+that is not a symbolic link or does not exist.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl f
+Do what
+.Xr realpath 1
+does instead: print each
+.Ar file
+as an absolute path, cleaned of
+.Ql \&.
+and
+.Ql ..
+components.
+Symbolic links are not followed, and the exit status is then always 0.
+.El
+.Pp
+Other options are ignored.
+.Sh EXIT STATUS
+.Nm
+exits 0, or 1 when a
+.Ar file
+could not be read as a symbolic link.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+$ readlink /bin/sh
+tsh
+.Ed
+.Sh COMPATIBILITY
+.Fl n ,
+.Fl e ,
+.Fl m
+and
+.Fl v
+are missing, and
+.Fl f
+does not resolve symbolic links as it does elsewhere.
+.Sh SEE ALSO
+.Xr ln 1 ,
+.Xr ls 1 ,
+.Xr realpath 1

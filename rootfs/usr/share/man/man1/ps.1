@@ -1,0 +1,91 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt PS 1
+.Os
+.Sh NAME
+.Nm ps
+.Nd list processes
+.Sh SYNOPSIS
+.Nm
+.Op Fl aef
+.Nm
+.Cm aux
+.Sh DESCRIPTION
+.Nm
+prints a header and one line per process, in order of process ID.
+Without options only the processes of the caller are shown, those whose
+effective user ID is the caller's.
+Threads are not listed.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl a , Fl e , Fl f
+Show the processes of all users.
+The three letters mean the same.
+.It Cm aux
+The same, when the first argument holds these three letters.
+.El
+.Pp
+Other options are ignored; the columns are always the same.
+.Ss Columns
+.Bl -tag -width COMMAND -compact
+.It PID
+Process ID.
+.It PPID
+Process ID of the parent.
+.It USER
+Name of the effective user ID, or the number if
+.Pa /etc/passwd
+does not know it.
+.It S
+State:
+.Ql R
+running or ready to run,
+.Ql S
+waiting,
+.Ql Z
+terminated and not yet collected by its parent.
+.It TIME
+Processor time used, as minutes:seconds.
+.It RSS
+Memory in use, in kibibytes, with the suffix
+.Ql K .
+.It COMMAND
+Name of the process: the last component of the path the program was
+executed as, at most 31 bytes, without arguments.
+.El
+.Sh EXIT STATUS
+.Nm
+always exits 0.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+$ ps -e | grep tsh
+   30     1 root      S     0:00     256K tsh
+.Ed
+.Sh COMPATIBILITY
+There is no selection by process, terminal or user and no choice of
+columns
+.Po
+.Fl p ,
+.Fl t ,
+.Fl u ,
+.Fl o
+.Pc ,
+no terminal, start time or argument column, and
+.Fl A
+does not show all processes.
+Letters without a hyphen other than
+.Cm aux
+.Pq Ql ps ax
+are not understood.
+The command line of a process is in
+.Pa /proc/ Ns Ar pid Ns Pa /cmdline .
+.Sh SEE ALSO
+.Xr kill 1 ,
+.Xr pgrep 1 ,
+.Xr top 1
+.Sh BUGS
+The header is written in bold with escape sequences, also into a pipe or
+a file.
+.Pp
+At most 256 processes are listed.

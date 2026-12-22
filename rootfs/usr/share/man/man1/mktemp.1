@@ -1,0 +1,59 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt MKTEMP 1
+.Os
+.Sh NAME
+.Nm mktemp
+.Nd make a temporary file or directory
+.Sh SYNOPSIS
+.Nm
+.Op Fl d
+.Sh DESCRIPTION
+.Nm
+creates an empty file
+.Pa /tmp/tmp. Ns Ar xxxxxx ,
+where
+.Ar xxxxxx
+is six random lower case letters, readable and writable by its owner only
+(mode 600), and prints its name.
+The file is created only if nothing of that name exists.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl d
+Make a directory, with mode 700, instead of a file.
+.El
+.Pp
+Other options and all operands are ignored: the name cannot be chosen.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /tmp
+Where the file is made.
+.It Pa /dev/urandom
+Source of the random letters.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "mktemp: /tmp/tmp.xxxxxx: File exists"
+The file or directory could not be made, for the reason shown.
+.El
+.Sh COMPATIBILITY
+There is no template operand and no
+.Fl p ,
+.Fl t ,
+.Fl u
+or
+.Fl q ;
+the
+.Ev TMPDIR
+variable is not read.
+.Sh SEE ALSO
+.Xr mkdir 1 ,
+.Xr rm 1
+.Sh BUGS
+A template given as operand is ignored without a message, and the file is
+made in
+.Pa /tmp
+all the same.

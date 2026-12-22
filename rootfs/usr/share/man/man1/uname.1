@@ -1,0 +1,73 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt UNAME 1
+.Os
+.Sh NAME
+.Nm uname
+.Nd print the name and version of the system
+.Sh SYNOPSIS
+.Nm
+.Op Fl amnoprsv
+.Sh DESCRIPTION
+.Nm
+prints what the kernel says about itself, on one line.
+Without options it prints the kernel name.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl a
+Everything, as with
+.Fl snrvmo .
+.It Fl m
+The machine type,
+.Dq x86_64 .
+.It Fl n
+The name of the host; see
+.Xr hostname 1 .
+.It Fl o
+The name of the operating system,
+.Dq FreeTNU .
+.It Fl p
+The same as
+.Fl m .
+.It Fl r
+The release of the kernel,
+.Dq 6.6.0-freetnu- Ns Ar version .
+It begins with a version number in the form Linux uses, for the programs
+that read it to learn what the kernel can do;
+.Ar version
+is the version of FreeTNU.
+.It Fl s
+The name of the kernel,
+.Dq FreeTNU .
+.It Fl v
+The build of the kernel: its number, its kind and the time it was compiled.
+.El
+.Pp
+The fields are separated by blanks and always printed in the order
+kernel name, host name, release, build, machine, operating system,
+whatever the order of the options.
+Other options are ignored; if only such options are given, an empty line
+is printed.
+.Pp
+A process whose root directory has been changed, as under
+.Xr tuxjail 8 ,
+is told that the kernel name is
+.Dq Linux .
+.Sh EXIT STATUS
+.Nm
+exits 0.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+$ uname -sr
+FreeTNU 6.6.0-freetnu-0.6.2
+.Ed
+.Sh COMPATIBILITY
+The option
+.Fl i
+is not there.
+.Sh SEE ALSO
+.Xr arch 1 ,
+.Xr hostname 1 ,
+.Xr os-release 5 ,
+.Xr sysctl 8

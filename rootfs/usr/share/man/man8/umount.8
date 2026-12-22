@@ -1,0 +1,85 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt UMOUNT 8
+.Os
+.Sh NAME
+.Nm umount
+.Nd detach file systems
+.Sh SYNOPSIS
+.Nm
+.Ar directory | device ...
+.Sh DESCRIPTION
+.Nm
+removes the file system that is mounted on
+.Ar directory
+from the tree of files.
+If the operand is the source of a line of
+.Pa /proc/mounts ,
+as a
+.Ar device
+such as
+.Pa /dev/sda1
+is, the mount point of the last such line is taken.
+.Pp
+The file system is detached at once, whether it is in use or not, and
+what is mounted below it is detached with it.
+Changes that are still in memory are written to the device before
+.Nm
+returns.
+A mount point below
+.Pa /media
+is removed afterwards.
+.Pp
+The root file system and the file systems the kernel sets up itself
+cannot be detached:
+.Pa /proc ,
+.Pa /dev
+and
+.Pa /sys ,
+and on an installed system also
+.Pa /tmp
+and
+.Pa /run .
+.Pp
+There are no options: every argument that begins with a dash is ignored
+without a message.
+Only the superuser may detach file systems.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /proc/mounts
+What is mounted where.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Every operand was detached.
+.It 1
+No operand was given.
+.It 32
+At least one operand could not be detached; the others were tried.
+.El
+.Sh EXAMPLES
+Detach a memory stick before pulling it out:
+.Pp
+.Dl sudo umount /media/usb
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "umount: usage: umount <directory|device>"
+There is no operand.
+.It "umount: %s: not mounted"
+Nothing is mounted on that directory, or the device is not mounted.
+.It "umount: %s: Device or resource busy"
+It is the root or one of the file systems of the kernel.
+.It "umount: %s: Operation not permitted"
+The caller is not the superuser.
+.El
+.Sh COMPATIBILITY
+The options of other systems
+.Pq Fl a , Fl f , Fl l , Fl r , Fl t
+are not there.
+A file system is never refused because files on it are open; the
+detaching is always what other systems call lazy.
+.Sh SEE ALSO
+.Xr lsblk 8 ,
+.Xr mount 8 ,
+.Xr sync 8

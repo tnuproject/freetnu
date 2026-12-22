@@ -1,0 +1,91 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt RM 1
+.Os
+.Sh NAME
+.Nm rm
+.Nd remove files
+.Sh SYNOPSIS
+.Nm
+.Op Fl fRrv
+.Ar
+.Sh DESCRIPTION
+.Nm
+removes each
+.Ar file .
+It never asks.
+A symbolic link is removed, not the file it points to.
+A directory is removed only with
+.Fl r .
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl f
+Do not complain about files that do not exist or cannot be removed, and
+do not count them as errors; accept an empty list of files.
+.It Fl R , Fl r
+Remove directories and everything in them.
+The removal of a directory stops at the first file in it that cannot be
+removed.
+.It Fl v
+Print
+.Dq "removed 'file'"
+for each operand removed; files inside a directory are not listed.
+.El
+.Pp
+Other options are ignored, among them
+.Fl i :
+.Ql rm -i
+removes at once.
+.Pp
+The operands
+.Pa /
+and
+.Pa /*
+are refused, whatever the options.
+.Sh EXIT STATUS
+.Ex -std
+With
+.Fl f ,
+only a refused operand and a directory without
+.Fl r
+count as errors.
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "rm: missing operand"
+No file was named and
+.Fl f
+was not given.
+.It "rm: cannot remove 'file': No such file or directory"
+The file could not be removed, for the reason shown.
+.It "rm: cannot remove 'file': Is a directory"
+A directory needs
+.Fl r .
+.It "rm: refusing to remove '/' (use tnusnap rollback instead)"
+The operand was
+.Pa /
+or
+.Pa /* ;
+see
+.Xr tnusnap 8 .
+.El
+.Sh COMPATIBILITY
+.Fl i ,
+.Fl I ,
+.Fl d
+and
+.Fl -one-file-system
+are missing.
+.Sh SEE ALSO
+.Xr rmdir 1 ,
+.Xr tnusnap 8
+.Sh BUGS
+Only the two spellings above protect the root directory;
+.Ql rm -r /.
+or
+.Ql rm -r //
+goes ahead.
+.Pp
+A file that cannot be examined is reported as
+.Dq "No such file or directory" ,
+whatever the reason.

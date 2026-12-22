@@ -1,0 +1,114 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt NC 1
+.Os
+.Sh NAME
+.Nm nc
+.Nd connect the terminal or a pipe to a TCP connection
+.Sh SYNOPSIS
+.Nm
+.Ar host
+.Ar port
+.Nm
+.Fl l
+.Ar port
+.Sh DESCRIPTION
+.Nm
+opens one TCP connection, sends what it reads from the standard input
+over it and writes what arrives to the standard output.
+.Pp
+In the first form it connects to
+.Ar port
+of
+.Ar host ,
+a name or an IPv4 or IPv6 address.
+A name is resolved as described in
+.Xr host 1 ;
+its IPv4 addresses are tried first, then the IPv6 ones, until one
+accepts the connection.
+.Pp
+With
+.Fl l
+.Nm
+listens on
+.Ar port
+of every address of the machine, IPv4 and IPv6, and serves the first
+connection that arrives.
+A port below 1024 needs root.
+.Pp
+When the standard input ends,
+.Nm
+closes its half of the connection and goes on printing what the other
+side sends.
+It ends when the other side closes the connection.
+.Pp
+.Ar port
+is a number;
+names of services are not known.
+Arguments that begin with
+.Ql -
+other than
+.Fl l
+are ignored, and in the second form the last other argument is the
+port.
+.Sh EXIT STATUS
+.Nm
+exits 0 when the connection was made and has ended, and 1 when it
+could not connect or listen, or an argument is missing.
+.Sh EXAMPLES
+Ask a web server for its headers:
+.Pp
+.Dl printf 'HEAD / HTTP/1.0\er\en\er\en' | nc www.example.org 80
+.Pp
+Copy a file from one machine to another:
+.Bd -literal -offset indent
+receiver$ nc -l 9000 > file
+sender$   nc receiver 9000 < file
+.Ed
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "nc: %s: Connection refused"
+With the address that was tried last.
+.It "nc: cannot listen on port %d"
+The port is in use, or below 1024 and the user is not root.
+.El
+.Sh COMPATIBILITY
+.Nm
+is TCP only.
+It has no
+.Fl u
+(UDP),
+.Fl p ,
+.Fl s ,
+.Fl k
+(it serves one connection),
+.Fl v ,
+.Fl w
+(no timeouts),
+.Fl z ,
+.Fl U
+or
+.Fl x ,
+and does not scan port ranges.
+.Dq nc -l -p Ar port
+works because
+.Fl p
+is ignored.
+.Sh SEE ALSO
+.Xr host 1 ,
+.Xr httpget 1 ,
+.Xr netstat 1 ,
+.Xr netutils 8
+.Sh HISTORY
+.Nm
+appeared in
+FreeTNU 0.2.
+.Sh BUGS
+A
+.Ar port
+that is not a number counts as 0: connecting fails, and
+.Fl l
+then listens on a port chosen by the kernel without saying which.
+.Pp
+.Fl u
+is ignored without a message: the connection is TCP all the same.

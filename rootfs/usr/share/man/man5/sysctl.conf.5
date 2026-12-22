@@ -1,0 +1,149 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt SYSCTL.CONF 5
+.Os
+.Sh NAME
+.Nm sysctl.conf
+.Nd kernel settings made at boot
+.Sh SYNOPSIS
+.Nm /etc/sysctl.conf
+.Nm /etc/sysctl.d/*.conf
+.Sh DESCRIPTION
+These files hold kernel settings that
+.Xr sysctl 8
+makes when the system starts.
+The settings themselves are described in
+.Xr sysctl 8 .
+.Pp
+A file is read line by line.
+Blanks at both ends of a line are ignored.
+.Bl -tag -width Ds
+.It Ar name Li = Ar value
+Set
+.Ar name
+to
+.Ar value .
+The name is written with periods or with slashes, as on the command
+line of
+.Xr sysctl 8 .
+Blanks around the name and around the value are ignored; everything
+else after the first
+.Ql =
+is the value.
+.It Li - Ns Ar name Li = Ar value
+The same, but a failure does not count as an error of the file.
+The message is still printed.
+.It Li # Ar text
+.It Li \&; Ar text
+A comment.
+It must be a line of its own: after a value,
+.Ql #
+is part of the value.
+.El
+.Pp
+Empty lines are ignored.
+A line that is none of the above is reported with its number; the
+lines after it are still applied.
+So are the lines after a setting that does not exist or that the
+kernel refuses.
+.Ss Order
+At boot the service
+.Pa 06-sysctl
+of
+.Xr bootd 8
+runs
+.Dq sysctl -q --system ,
+which applies
+.Bl -enum -compact
+.It
+the files
+.Pa /etc/sysctl.d/*.conf ,
+in the order of their names, and
+.It
+.Pa /etc/sysctl.conf ,
+if it exists.
+.El
+.Pp
+A file in
+.Pa /etc/sysctl.d
+is read only if its name ends in
+.Pa .conf
+and does not begin with a period.
+The settings are made in the order in which they are read, after
+whatever the kernel command line has chosen, so the last value of a
+name is the one that stays.
+.Pp
+Writing
+.Va kernel.profile
+sets
+.Va kernel.sched_timeslice_ms ,
+.Va kernel.sched_wakeup_granularity_ms
+and
+.Va vm.dirty_background_bytes
+again.
+A value of one of these three must therefore come after the profile:
+further down in the same file, or in a file that is read later.
+.Pp
+The files are not watched.
+After a change, apply them with
+.Dq sysctl --system
+or wait for the next boot.
+.Pp
+Neither
+.Pa /etc/sysctl.conf
+nor a file of your own in
+.Pa /etc/sysctl.d
+exists until the administrator creates it.
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /etc/sysctl.conf
+The settings of the administrator; read last.
+.It Pa /etc/sysctl.d/10-profile.conf
+The settings of the system profile (minimal, desktop, server).
+.Xr tnu-setup 8
+writes this file when the profile is chosen and makes its settings at
+once, replaces it when the profile changes and removes it when the
+profile has no settings; do not edit it.
+.It Pa /etc/sysctl.d/*.conf
+Further files, for instance one for each service that needs settings.
+A name that sorts after
+.Pa 10-profile.conf
+lets a file change what the profile has set.
+.It Pa /etc/bootd/services/06-sysctl.service
+The service that applies the files at boot.
+.El
+.Sh EXAMPLES
+.Pa /etc/sysctl.conf
+of a busy web server:
+.Bd -literal -offset indent
+# after kernel.profile of /etc/sysctl.d/10-profile.conf
+kernel.sched_timeslice_ms = 30
+
+net.core.somaxconn = 8192
+net.ipv4.ip_local_port_range = 20000 60999
+net.ipv4.tcp_keepalive_time = 600
+
+; a setting of a later kernel: no error if this one lacks it
+-net.ipv4.tcp_syn_retries = 4
+.Ed
+.Sh DIAGNOSTICS
+The messages are those of
+.Xr sysctl 8 .
+When a line fails that does not begin with a dash,
+.Dq sysctl --system
+exits 1 and
+.Xr bootctl 8
+shows the service
+.Pa 06-sysctl
+as failed.
+.Sh COMPATIBILITY
+Comments at the end of a line are not understood.
+Directories other than
+.Pa /etc/sysctl.d
+are not read.
+.Sh SEE ALSO
+.Xr boot 7 ,
+.Xr bootctl 8 ,
+.Xr bootd 8 ,
+.Xr sysctl 8 ,
+.Xr tnu-setup 8

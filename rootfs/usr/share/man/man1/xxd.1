@@ -1,0 +1,64 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt XXD 1
+.Os
+.Sh NAME
+.Nm xxd ,
+.Nm hexdump
+.Nd show files in hexadecimal
+.Sh SYNOPSIS
+.Nm
+.Op Ar
+.Nm hexdump
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+prints every
+.Ar file ,
+or the standard input when there is none or the name is
+.Ql - ,
+16 bytes to a line:
+.Bd -literal -offset indent
+00000000: 4672 6565 544e 550a                      FreeTNU.
+.Ed
+.Pp
+A line holds the offset of its first byte as eight hexadecimal digits
+and a colon, the bytes as lower case hexadecimal digits in groups of
+two, and the same bytes as text, in which every byte that is not a
+printable ASCII character is shown as a period.
+.Pp
+With several files the dumps follow each other without a separator, and
+the offset starts at 0 again for each.
+Each file is read into memory as a whole.
+.Pp
+.Nm hexdump
+is the same program and prints the same format.
+There are no options; arguments that begin with a dash are ignored
+without a message.
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+The first bytes of a program:
+.Pp
+.Dl head -c 64 /bin/ls | xxd
+.Sh COMPATIBILITY
+The options of
+.Nm
+elsewhere are not there, among them
+.Fl r
+to turn a dump back into a file,
+.Fl p ,
+.Fl l ,
+.Fl s ,
+.Fl c ,
+.Fl g
+and
+.Fl u .
+.Nm hexdump
+neither has the output format nor the options
+.Pq Fl C , Fl n , Fl s , Fl e
+of the program of that name on other systems.
+.Sh SEE ALSO
+.Xr base64 1 ,
+.Xr cmp 1 ,
+.Xr file 1

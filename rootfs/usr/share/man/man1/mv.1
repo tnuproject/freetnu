@@ -1,0 +1,70 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt MV 1
+.Os
+.Sh NAME
+.Nm mv
+.Nd rename files
+.Sh SYNOPSIS
+.Nm
+.Op Fl v
+.Ar source
+.Ar target
+.Nm
+.Op Fl v
+.Ar source ...
+.Ar directory
+.Sh DESCRIPTION
+.Nm
+renames
+.Ar source
+to
+.Ar target .
+If the last operand is a directory, or a symbolic link to one, each
+.Ar source
+is moved into it under its own last component.
+A file that is in the way is replaced without a question.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl v
+Print
+.Dq "renamed 'source' -> 'target'"
+for each file moved.
+.El
+.Pp
+Other options are ignored.
+.Pp
+.Nm
+only renames; it never copies.
+A file cannot be moved to another filesystem this way
+.Pq Dq Invalid cross-device link :
+use
+.Xr cp 1
+and
+.Xr rm 1 .
+.Sh EXIT STATUS
+.Ex -std
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "mv: missing destination file operand"
+Fewer than two operands.
+.It "mv: cannot move 'source' to 'target': No such file or directory"
+The rename failed, for the reason shown.
+.El
+.Sh COMPATIBILITY
+.Fl f ,
+.Fl i
+and
+.Fl n
+are missing; the behaviour is always that of
+.Fl f .
+.Sh SEE ALSO
+.Xr cp 1 ,
+.Xr ln 1 ,
+.Xr rm 1
+.Sh BUGS
+With more than two operands of which the last is not a directory, every
+.Ar source
+is renamed to the last operand in turn, each replacing the one before,
+instead of an error.

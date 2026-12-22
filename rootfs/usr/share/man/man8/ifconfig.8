@@ -1,0 +1,224 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt IFCONFIG 8
+.Os
+.Sh NAME
+.Nm ifconfig
+.Nd show and set network interface parameters
+.Sh SYNOPSIS
+.Nm
+.Op Fl a
+.Nm
+.Ar interface
+.Nm
+.Ar interface
+.Ar parameter ...
+.Sh DESCRIPTION
+Without arguments, or with
+.Fl a ,
+.Nm
+shows every network interface.
+With the name of an
+.Ar interface
+alone it shows that one.
+With parameters it changes the interface; this needs root.
+.Pp
+The parameters are carried out one by one, from left to right.
+At the first one that fails
+.Nm
+stops; what was done before stays done.
+.Bl -tag -width Ds
+.It Ar address Ns Op / Ns Ar prefixlen
+Give the interface the IPv4
+.Ar address ,
+with a netmask of
+.Ar prefixlen
+bits, 24 when it is left out, and mark the interface up.
+The address replaces the one the interface had.
+Every route through the interface is removed, the default route
+included, and the route to the network of the new address is added:
+add other routes with
+.Xr route 8
+after the address.
+.It Cm inet
+Ignored; accepted in front of an address.
+.It Cm netmask Ar mask
+Change the netmask of the address the interface has to
+.Ar mask ,
+in dotted form.
+.It Cm mtu Ar n
+Set the largest packet the interface sends to
+.Ar n
+bytes, from 576 to 9000.
+.It Cm up
+Mark the interface up.
+An interface that comes up gets its IPv6 link-local address and asks
+the routers of the network for a prefix.
+.It Cm down
+Mark the interface down.
+Its routes and its entries in the ARP table are removed; the address
+stays.
+.It Cm delete Ar address , Cm -alias Ar address
+Remove the IPv4
+.Ar address
+from the interface, with the route to its network.
+A prefix length after the address is ignored.
+.It Cm inet6
+Prints a reminder that IPv6 addresses are configured automatically.
+.Nm
+cannot set one: the address that follows is an error.
+.El
+.Ss What is shown
+.Bd -literal
+em0: flags=1043<UP,BROADCAST,RUNNING,MULTICAST> mtu 1500
+        inet 192.0.2.10 netmask 255.255.255.0 broadcast 192.0.2.255
+        inet6 fe80::5054:ff:fe12:3456/64
+        inet6 2001:db8::5054:ff:fe12:3456/64 autoconf
+        ether 52:54:00:12:34:56  txqueuelen 1000  (Ethernet)
+        RX packets 1830  bytes 1404211 (1.3M)
+        RX errors 0
+        TX packets 1211  bytes 98120 (96K)
+        TX errors 0
+.Ed
+.Pp
+The flags are printed as a hexadecimal number and by name:
+.Dv UP ,
+.Dv BROADCAST ,
+.Dv LOOPBACK ,
+.Dv POINTOPOINT ,
+.Dv RUNNING
+(up, and the cable or the wireless network is connected),
+.Dv PROMISC ,
+.Dv MULTICAST .
+The
+.Ql inet
+line is missing while the interface has no IPv4 address.
+An IPv6 address made from a router advertisement is marked
+.Ql autoconf .
+A wireless interface also shows the first 239 bytes of its wireless
+state (driver, state, network, channel, security, signal, counters);
+.Xr wifi 8
+shows all of it.
+The loopback interface shows
+.Ql loop
+in place of the
+.Ql ether
+line.
+.Ss Interfaces
+The kernel names interfaces after their driver, numbered from 0:
+.Bl -tag -width "vtnet0" -compact -offset indent
+.It lo0
+loopback, 127.0.0.1/8 and ::1
+.It em0
+Intel Ethernet (e1000, e1000e)
+.It re0
+Realtek RTL8111, 8168, 8169
+.It rl0
+Realtek RTL8139
+.It vtnet0
+virtio network device
+.It wlan0
+wireless; see
+.Xr wifi 8
+.El
+.Pp
+The kernel brings every interface up when it finds it.
+.Ss Limits
+An interface has one IPv4 address.
+IPv6 addresses come from stateless autoconfiguration (the link-local
+address and one address for each prefix a router advertises);
+.Nm
+shows them and cannot add, change or remove them.
+Nothing set with
+.Nm
+survives a reboot; see
+.Xr network.conf 5
+for a fixed address at boot and
+.Xr dhclient 8
+for an address from DHCP.
+.Sh EXIT STATUS
+.Nm
+exits 0 on success, and 1 when a parameter is not understood or the
+kernel refuses a change.
+Showing an interface that does not exist prints a message and exits 0.
+.Sh EXAMPLES
+A fixed address and a default route:
+.Bd -literal -offset indent
+ifconfig em0 192.0.2.10/24
+route add default gw 192.0.2.1
+.Ed
+.Pp
+Jumbo frames:
+.Pp
+.Dl ifconfig em0 mtu 9000
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "ifconfig: %s: no such interface"
+Printed when showing an interface the kernel does not have.
+.It "ifconfig: %s: Operation not permitted"
+Only root changes an interface.
+.It "ifconfig: %s: Cannot assign requested address"
+.Cm netmask
+was given for an interface without an IPv4 address.
+.It "ifconfig: %s: Invalid argument"
+The MTU is out of range, or the argument of
+.Cm netmask
+or
+.Cm delete
+is not an IPv4 address.
+.It "ifconfig: %s: Unknown error"
+Changing an interface the kernel does not have.
+.It "ifconfig: unknown argument '%s'"
+The word is neither a parameter nor an IPv4 address.
+.El
+.Sh COMPATIBILITY
+The parameters are a small part of those of
+.Bx
+and Linux.
+There are no alias addresses
+.Po
+.Cm -alias
+only removes
+.Pc ,
+no
+.Cm broadcast
+(the kernel derives it from the netmask),
+no
+.Cm ether ,
+.Cm promisc ,
+.Cm arp ,
+.Cm media ,
+.Cm metric ,
+.Cm create
+or
+.Cm destroy ,
+and no IPv6 parameters.
+.Fl a
+is understood only as the first argument.
+The default netmask is 24 bits whatever the class of the address.
+.Cm mtu
+without a number sets 1500.
+.Sh SEE ALSO
+.Xr netstat 1 ,
+.Xr network.conf 5 ,
+.Xr dhclient 8 ,
+.Xr netutils 8 ,
+.Xr route 8 ,
+.Xr wifi 8
+.Sh HISTORY
+.Nm
+appeared in
+FreeTNU 0.2.
+.Sh BUGS
+A prefix length above 32 is not refused.
+.Pp
+.Cm up
+after
+.Cm down
+does not bring back the route to the network of the interface: set the
+address again, or run
+.Xr dhclient 8 .
+.Pp
+Setting the address 0.0.0.0 removes the address and then reports an
+error; use
+.Cm delete .

@@ -1,0 +1,232 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt LS 1
+.Os
+.Sh NAME
+.Nm ls
+.Nd list files and directories
+.Sh SYNOPSIS
+.Nm
+.Op Fl 1AaFRSdhlrt
+.Op Fl -color=never
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+lists each
+.Ar file
+that is not a directory by name, and for each directory the files in it.
+Without operands the current directory is listed.
+Names that begin with a period are left out unless
+.Fl a
+or
+.Fl A
+is given.
+.Pp
+The operands are handled one after the other in the order they are
+written.
+When there is more than one, or with
+.Fl R ,
+the list of each directory comes after a line with its name and a colon,
+with an empty line in between.
+An operand that is a symbolic link to a directory is listed as that
+directory, unless
+.Fl l
+or
+.Fl d
+is given.
+.Pp
+On a terminal the names are set in columns that read downwards, as many
+as fit its width.
+When the standard output is not a terminal there is one name per line.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl 1
+One name per line.
+.It Fl A
+Include names that begin with a period.
+.It Fl a
+Include names that begin with a period, and the directory itself and its
+parent,
+.Ql \&.
+and
+.Ql .. .
+.It Fl d
+List a directory operand itself, not what it holds.
+.It Fl F
+Mark the names: a slash after a directory, an at sign after a symbolic
+link and an asterisk after a regular file that somebody may execute.
+.It Fl h
+With
+.Fl l ,
+write sizes with a unit, a power of 1024:
+.Ql 512B ,
+.Ql 1.5K ,
+.Ql 23M .
+.It Fl l
+Long format, described below.
+.It Fl R
+List the directories found as well, to any depth.
+Symbolic links are not followed.
+The directories found below an operand come after all the operands.
+.It Fl r
+Reverse the order.
+.It Fl S
+Sort by size, largest first.
+.It Fl t
+Sort by time of last modification, newest first.
+With both
+.Fl t
+and
+.Fl S
+the time decides.
+.It Fl -color=never
+No colours.
+.El
+.Pp
+Without
+.Fl S
+or
+.Fl t
+the names are sorted alphabetically without regard to case.
+Option letters may be joined
+.Pq Ql ls -la ,
+.Ql --
+ends the options, and options not listed here are ignored.
+.Ss Long format
+With
+.Fl l
+each file takes one line:
+.Bd -literal -offset indent
+-rw-r--r-- 1 root     root     221 Dec 22 17:35 group
+.Ed
+.Pp
+The fields are the type and permissions, the number of links, the owner,
+the group, the size in bytes, the month, day, hour and minute of the last
+modification in local time, and the name.
+A symbolic link is followed by
+.Ql ->
+and the path it holds.
+Owner and group are names from
+.Pa /etc/passwd
+and
+.Pa /etc/group ,
+or numbers when those files do not know them.
+.Pp
+The first character is the type:
+.Ql -
+regular file,
+.Ql d
+directory,
+.Ql l
+symbolic link,
+.Ql c
+character device,
+.Ql b
+block device,
+.Ql p
+FIFO,
+.Ql s
+socket.
+Then come three groups of
+.Ql r ,
+.Ql w
+and
+.Ql x
+for the owner, the group and everyone else, with
+.Ql -
+for a permission that is not granted.
+In the place of the owner's
+.Ql x ,
+.Ql s
+stands for set-user-ID with execute permission and
+.Ql S
+for set-user-ID without it; in the place of the last
+.Ql x ,
+.Ql t
+and
+.Ql T
+do the same for the sticky bit.
+.Pp
+The list of a directory begins with a line
+.Ql total Ar n ,
+the sum of the sizes of the files shown, each rounded up to whole
+kibibytes.
+.Ss Colours
+When the standard output is a terminal, names are coloured, in this order
+of precedence: directories bold blue, symbolic links bold cyan, character
+devices bold yellow, other files with an execute bit bold green, names
+ending in
+.Pa .tpkg
+or
+.Pa .tar
+bold red.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/passwd , /etc/group
+Names of owners and groups.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0, or 1 when an operand does not exist or a directory could not be
+read.
+.Sh EXAMPLES
+Everything in
+.Pa /etc ,
+newest last, with readable sizes:
+.Pp
+.Dl ls -lahtr /etc
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "ls: cannot access 'file': No such file or directory"
+The operand could not be examined.
+.It "ls: directory: Permission denied"
+The directory could not be read.
+.El
+.Sh COMPATIBILITY
+Missing, among the options of other systems:
+.Fl C ,
+.Fl c ,
+.Fl g ,
+.Fl H ,
+.Fl i ,
+.Fl L ,
+.Fl m ,
+.Fl n ,
+.Fl o ,
+.Fl p ,
+.Fl q ,
+.Fl s ,
+.Fl T ,
+.Fl u ,
+.Fl x
+and every long option but
+.Fl -color=never ;
+.Fl -color=always
+does not force colours into a pipe.
+The
+.Ev LS_COLORS
+and
+.Ev COLUMNS
+variables are not read.
+.Sh SEE ALSO
+.Xr chmod 1 ,
+.Xr find 1 ,
+.Xr getfacl 1 ,
+.Xr stat 1
+.Sh BUGS
+Operands that are not directories are not gathered: each is formatted and
+sorted alone, so with
+.Fl l
+their columns do not line up and
+.Fl t
+does not order them.
+.Pp
+The two messages always give the reason shown above, whatever the real
+one is.
+.Pp
+The set-group-ID bit is not shown.
+The date has no year, however old the file is.
+Device files show a size, not their device numbers.
+A file with an access control list has no mark; see
+.Xr getfacl 1 .

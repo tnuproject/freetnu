@@ -1,0 +1,163 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt NETWORK.CONF 5
+.Os
+.Sh NAME
+.Nm network.conf
+.Nd fixed network configuration applied at boot
+.Sh SYNOPSIS
+.Nm /etc/network.conf
+.Sh DESCRIPTION
+The service
+.Ql network
+configures the network at boot.
+It is the shell script
+.Pa /etc/bootd/scripts/network.sh ,
+which does this:
+.Bl -enum
+.It
+If
+.Nm
+exists, it gives the interfaces named there their fixed addresses and
+default routes, adds the name servers named there to
+.Xr resolv.conf 5 ,
+and stops here if the file says
+.Ql dhcp no .
+.It
+If
+.Xr wlan.conf 5
+exists, it joins a saved wireless network with
+.Dq wifi auto -q .
+.It
+It becomes
+.Dq dhclient -q ,
+which asks for an address on every interface except the loopback and
+stays to renew the leases; see
+.Xr dhclient 8 .
+.El
+.Pp
+.Nm
+does not exist on a new system: every interface is then configured by
+DHCP.
+IPv6 needs no configuration and is not touched by the file: the
+kernel gives every interface that is up a link-local address and the
+addresses of the prefixes that routers advertise.
+.Pp
+The file is not parsed as a whole; the script picks lines out of it
+with
+.Xr grep 1 .
+A line counts only when it begins, in the first column, with one of
+the following words followed by one blank.
+All other lines are ignored, so a line that begins with
+.Ql #
+is a comment.
+.Bl -tag -width Ds
+.It Cm static Ar interface address Ns Oo / Ns Ar prefixlen Oc Op Ar gateway
+Run
+.Dq ifconfig Ar interface address Ns / Ns Ar prefixlen Cm up ,
+and, when a
+.Ar gateway
+is given,
+.Dq route add default gw Ar gateway Cm dev Ar interface .
+Without
+.Ar prefixlen
+the netmask has 24 bits.
+The fields are separated by blanks.
+There may be several such lines.
+.It Cm dns Ar address
+Append the line
+.Dq nameserver Ar address
+to
+.Pa /etc/resolv.conf .
+There may be several such lines.
+.It Cm dhcp no
+Do not go on to steps 2 and 3: no wireless network is joined and
+.Xr dhclient 8
+is not started.
+.El
+.Pp
+The
+.Cm static
+lines are carried out first, then the
+.Cm dns
+lines, then
+.Cm dhcp no
+is looked for, wherever the lines stand in the file.
+.Pp
+Without
+.Ql dhcp no ,
+.Xr dhclient 8
+also runs on the interfaces that have a
+.Cm static
+line.
+Where a DHCP server answers, its address and default route replace
+the fixed ones and
+.Pa /etc/resolv.conf
+is written anew, without the
+.Cm dns
+lines.
+A machine with a fixed address therefore wants
+.Ql dhcp no ;
+a mix of fixed and DHCP interfaces cannot be expressed.
+.Pp
+The file is read at boot only.
+After a change, restart the service:
+.Pp
+.Dl bootctl restart network
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /etc/bootd/scripts/network.sh
+The script that reads it.
+.It Pa /etc/bootd/services/40-network.service
+The service that runs the script; see
+.Xr bootd.unit 5 .
+.El
+.Sh EXAMPLES
+A server with one fixed address:
+.Bd -literal -offset indent
+# /etc/network.conf
+static em0 192.0.2.10/24 192.0.2.1
+dns 192.0.2.53
+dhcp no
+.Ed
+.Sh SEE ALSO
+.Xr bootd.unit 5 ,
+.Xr resolv.conf 5 ,
+.Xr wlan.conf 5 ,
+.Xr bootctl 8 ,
+.Xr dhclient 8 ,
+.Xr ifconfig 8 ,
+.Xr route 8 ,
+.Xr wifi 8
+.Sh BUGS
+The
+.Cm dns
+lines are appended to
+.Pa /etc/resolv.conf
+every time the service starts and nothing removes them, so with
+.Ql dhcp no
+the same
+.Ql nameserver
+lines pile up in it, one more copy for each boot.
+Writing the name servers into
+.Pa /etc/resolv.conf
+by hand and leaving out the
+.Cm dns
+lines avoids this.
+.Pp
+The lines are not checked.
+A
+.Cm static
+line with a mistake fails in
+.Xr ifconfig 8
+or
+.Xr route 8 ,
+whose message goes to the log of the service, and the script goes on.
+Words after the gateway are passed on to
+.Xr route 8 .
+.Pp
+.Ql dhcp no
+is found by its beginning: a line such as
+.Ql dhcp none
+counts as well.
+A keyword followed by a tab instead of a blank is not seen.

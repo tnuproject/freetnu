@@ -1,0 +1,64 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt STTY 1
+.Os
+.Sh NAME
+.Nm stty
+.Nd show or change terminal modes
+.Sh SYNOPSIS
+.Nm
+.Op Cm raw | sane | cooked | echo | -echo | size
+.Sh DESCRIPTION
+.Nm
+changes three modes of the terminal on its standard input: canonical
+input (line editing), echo, and signals from the keyboard.
+Without an argument it prints them, with the size of the terminal:
+.Pp
+.Dl rows 25; columns 80; icanon echo isig
+.Pp
+A mode that is off has a dash before its name.
+.Pp
+The arguments are as follows:
+.Bl -tag -width "sane , cooked"
+.It Cm raw
+Switch off canonical input, echo and keyboard signals.
+A read returns as soon as one byte is there.
+Input and output translation, such as that of carriage return and
+newline, is left as it is.
+.It Cm sane , cooked
+Switch on canonical input, echo and keyboard signals.
+.It Cm echo
+Switch echo on.
+.It Cm -echo
+Switch echo off.
+.It Cm size
+Print the number of rows and of columns, separated by a blank.
+.El
+.Pp
+Only the first argument is read.
+Any other word, options included, prints the modes as if there were no
+argument.
+.Pp
+If the standard input is not a terminal nothing is changed, and the three
+modes are reported as on.
+The size is that of the terminal on the standard output or, failing
+that, on the standard input; if neither is a terminal it is 25 rows and
+80 columns.
+.Sh EXIT STATUS
+.Nm
+exits 0, also when the standard input is not a terminal.
+.Sh EXAMPLES
+Read a line without showing it:
+.Bd -literal -offset indent
+stty -echo; read secret; stty echo
+.Ed
+.Sh COMPATIBILITY
+The other modes, the control characters, the speeds and the options
+.Fl a ,
+.Fl g
+and
+.Fl F
+of other systems are not there.
+.Sh SEE ALSO
+.Xr reset 1 ,
+.Xr tty 1

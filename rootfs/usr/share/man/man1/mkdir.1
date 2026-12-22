@@ -1,0 +1,63 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt MKDIR 1
+.Os
+.Sh NAME
+.Nm mkdir
+.Nd make directories
+.Sh SYNOPSIS
+.Nm
+.Op Fl pv
+.Op Fl m Ar mode
+.Ar directory ...
+.Sh DESCRIPTION
+.Nm
+creates each
+.Ar directory ,
+with the permissions 755 as far as the file creation mask of the process
+allows.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl m Ar mode
+Ask for the permissions
+.Ar mode ,
+an octal number, instead of 755.
+The mask still applies.
+A
+.Ar mode
+that is not an octal number is ignored.
+.It Fl p
+Create the missing parent directories too, with the same permissions, and
+do not complain if
+.Ar directory
+exists.
+.It Fl v
+Print
+.Dq "mkdir: created directory 'directory'"
+for each operand that did not fail.
+.El
+.Pp
+Other options are ignored.
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+.Dl mkdir -p -m 700 ~/.config/app/cache
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "mkdir: missing operand"
+No directory was named.
+.It "mkdir: cannot create directory 'directory': File exists"
+The directory could not be made, for the reason shown.
+.El
+.Sh COMPATIBILITY
+.Ar mode
+cannot be symbolic
+.Pq Ql u=rwx,go= .
+.Sh SEE ALSO
+.Xr chmod 1 ,
+.Xr rmdir 1
+.Sh BUGS
+With
+.Fl p ,
+an operand that exists but is not a directory is not an error.

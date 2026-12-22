@@ -1,0 +1,197 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt ROUTE 8
+.Os
+.Sh NAME
+.Nm route
+.Nd show and change the routing tables
+.Sh SYNOPSIS
+.Nm
+.Op Fl n
+.Nm
+.Cm add | del
+.Op Fl net | Fl host
+.Ar destination Ns Op / Ns Ar prefixlen
+.Op Cm netmask Ar mask
+.Op Cm gw Ar gateway
+.Op Cm dev Ar interface
+.Op Cm metric Ar n
+.Sh DESCRIPTION
+Without arguments
+.Nm
+prints the IPv4 routing table of the kernel, followed by the IPv6
+table.
+.Cm add
+and
+.Cm del
+change the IPv4 table; they need root.
+.Pp
+The kernel uses the tables for the packets this host sends: the route
+with the longest prefix that contains the destination wins, among equal
+ones the lowest metric.
+The kernel does not forward packets from one interface to another.
+.Ss Showing the tables
+.Bd -literal
+Kernel IP routing table
+Destination      Gateway          Genmask          Flags Metric Iface
+192.0.2.0        0.0.0.0          255.255.255.0    U     0      em0
+default          192.0.2.1        0.0.0.0          UG    0      em0
+
+Kernel IPv6 routing table
+fe80::/64                                ::                         em0
+.Ed
+.Pp
+The flags are
+.Sy U
+(the route is usable),
+.Sy G
+(it goes through a gateway) and
+.Sy H
+(the destination is a single host).
+A gateway of 0.0.0.0, or :: in the IPv6 table, means that the
+destination is reached directly on the interface.
+The lines of the IPv6 table hold destination and prefix length, next
+hop, and interface.
+.Pp
+With
+.Fl n ,
+or the word
+.Cm show
+or
+.Cm print ,
+the destination 0.0.0.0 is printed as it is; without, as
+.Ql default .
+Addresses are never turned into names.
+.Ss Changing the IPv4 table
+The first argument is
+.Cm add
+or
+.Cm del
+.Po
+.Cm delete
+is the same
+.Pc .
+The words after it may come in any order:
+.Bl -tag -width Ds
+.It Cm default
+The destination is 0.0.0.0/0, which is also what is used when no
+destination is given.
+.It Fl net Ar address Ns Op / Ns Ar prefixlen
+The destination is a network; 24 bits when
+.Ar prefixlen
+is left out.
+.It Fl host Ar address
+The destination is one host (32 bits).
+.It Ar address Ns Op / Ns Ar prefixlen
+A destination without
+.Fl net
+or
+.Fl host :
+a network with
+.Ar prefixlen ,
+one host without.
+.It Cm netmask Ar mask
+Give the prefix length as a netmask in dotted form, in place of
+.Ar prefixlen .
+.It Cm gw Ar gateway
+Send the packets to the router
+.Ar gateway ,
+an IPv4 address.
+.It Cm dev Ar interface
+Send them out of
+.Ar interface .
+.It Cm metric Ar n
+Preference among routes with the same prefix length; the default is 0.
+.El
+.Pp
+A route needs an interface.
+Without
+.Cm dev
+the kernel takes the interface whose network holds the gateway, or
+the destination when there is no gateway; when there is none the
+route is refused.
+Adding a route that is already there, with the same destination,
+gateway and interface, replaces it.
+.Pp
+.Cm del
+removes every route with that destination and prefix length; when
+.Cm dev
+is given, or an interface can be found as above, only the routes
+through that interface.
+The gateway is not compared.
+.Ss Limits
+IPv6 routes cannot be changed: the kernel makes them from the
+addresses of the interfaces and from router advertisements.
+Routes are lost at a reboot, and the routes through an interface are
+removed when it is marked down or given a new address with
+.Xr ifconfig 8 .
+.Xr dhclient 8
+replaces the default route with the one of the lease, and
+.Xr network.conf 5
+sets one at boot.
+.Sh EXIT STATUS
+.Nm
+exits 0 on success and 1 when the first argument is not understood
+or the kernel refuses the change.
+.Sh EXAMPLES
+A default route:
+.Pp
+.Dl route add default gw 192.0.2.1
+.Pp
+A network behind another router, then its removal:
+.Bd -literal -offset indent
+route add -net 198.51.100.0/24 gw 192.0.2.254
+route del -net 198.51.100.0/24
+.Ed
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "route: Operation not permitted"
+Only root changes the table.
+.It "route: Network is unreachable"
+No interface has a network that holds the gateway (or the
+destination), and
+.Cm dev
+was not given.
+.It "route: No such process"
+.Cm del :
+there is no such route.
+.It "route: Unknown error"
+The interface named after
+.Cm dev
+does not exist.
+.El
+.Sh COMPATIBILITY
+The syntax is that of the Linux net-tools
+.Nm ,
+not of
+.Bx :
+there is no
+.Cm get ,
+.Cm change ,
+.Cm flush
+or
+.Cm monitor ,
+no
+.Fl inet6 ,
+and no reject or blackhole routes.
+.Sh SEE ALSO
+.Xr netstat 1 ,
+.Xr network.conf 5 ,
+.Xr dhclient 8 ,
+.Xr ifconfig 8 ,
+.Xr netutils 8
+.Sh HISTORY
+.Nm
+appeared in
+FreeTNU 0.2.
+.Sh BUGS
+After
+.Cm add
+and
+.Cm del ,
+a word that is not understood is skipped without a message, an
+address that cannot be read counts as 0.0.0.0, and a prefix length
+that cannot be read counts as 32.
+A mistyped command can therefore add or remove the default route.
+.Pp
+A prefix length above 32 is not refused.

@@ -1,0 +1,48 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt NL 1
+.Os
+.Sh NAME
+.Nm nl
+.Nd number lines
+.Sh SYNOPSIS
+.Nm
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+copies each
+.Ar file ,
+or the standard input when there is none or the name is
+.Ql - ,
+to the standard output and puts a number before every line that is not
+empty: the number right-aligned in six columns, a tab, the line.
+The count starts at 1 and goes on from one file to the next.
+A line that is empty or holds only blanks is written as an empty line
+without a number.
+.Pp
+There are no options; arguments that begin with
+.Ql -
+are ignored.
+.Sh EXIT STATUS
+.Ex -std
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "nl: file: No such file or directory"
+A file could not be read; the others are still numbered.
+.El
+.Sh COMPATIBILITY
+None of the options of other systems
+.Po
+.Fl b ,
+.Fl n ,
+.Fl s ,
+.Fl v ,
+.Fl w
+and the rest
+.Pc
+exist.
+.Ql cat -n
+numbers every line.
+.Sh SEE ALSO
+.Xr cat 1 ,
+.Xr wc 1

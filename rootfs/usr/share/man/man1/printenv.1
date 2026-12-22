@@ -1,0 +1,33 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt PRINTENV 1
+.Os
+.Sh NAME
+.Nm printenv
+.Nd print the environment
+.Sh SYNOPSIS
+.Nm
+.Op Ar name ...
+.Sh DESCRIPTION
+Without arguments
+.Nm
+prints every environment variable as
+.Ar name Ns = Ns Ar value ,
+one per line, in the order of the environment.
+With arguments it prints only the value of each
+.Ar name
+that is set, one per line.
+.Pp
+There are no options; an argument that begins with
+.Ql -
+is taken as a name.
+.Sh EXIT STATUS
+.Nm
+exits 0, or 1 when a
+.Ar name
+is not set.
+.Sh EXAMPLES
+.Dl printenv PATH
+.Sh SEE ALSO
+.Xr env 1 ,
+.Xr tsh 1

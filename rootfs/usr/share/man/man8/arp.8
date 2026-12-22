@@ -1,0 +1,58 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt ARP 8
+.Os
+.Sh NAME
+.Nm arp
+.Nd show the ARP table
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+prints the table in which the kernel keeps the Ethernet addresses of
+the IPv4 neighbours it has asked for.
+It copies
+.Pa /proc/net/arp
+to the standard output:
+.Bd -literal
+IP address       HW type     Flags       HW address            Mask     Device
+192.0.2.1        0x1         0x2         52:54:00:12:35:02     *        em0
+.Ed
+.Pp
+The flags are 0x2 for an entry with a known address and 0x0 for one
+whose answer has not arrived; the address of such an entry is
+00:00:00:00:00:00.
+The hardware type is always 0x1 (Ethernet) and the mask always
+.Ql * .
+.Pp
+.Nm
+takes no options and ignores its arguments.
+Entries cannot be added or removed by hand: the kernel keeps the table
+itself and drops entries when they are old or when their interface is
+marked down.
+The neighbours of IPv6 are not in this table.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /proc/net/arp
+The table.
+.El
+.Sh EXIT STATUS
+.Nm
+always exits 0.
+.Sh COMPATIBILITY
+None of the options of other systems exist:
+no
+.Fl a ,
+.Fl n ,
+.Fl d
+or
+.Fl s ,
+and no lookup of one host.
+.Sh SEE ALSO
+.Xr ifconfig 8 ,
+.Xr netutils 8 ,
+.Xr ping 8
+.Sh HISTORY
+.Nm
+appeared in
+FreeTNU 0.2.

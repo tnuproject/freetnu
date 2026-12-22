@@ -1,0 +1,77 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt LN 1
+.Os
+.Sh NAME
+.Nm ln
+.Nd make a link to a file
+.Sh SYNOPSIS
+.Nm
+.Op Fl fs
+.Ar target
+.Op Ar link
+.Sh DESCRIPTION
+.Nm
+creates
+.Ar link
+as another name of
+.Ar target :
+a hard link, or with
+.Fl s
+a symbolic link.
+Without
+.Ar link
+the link is made in the current directory under the last component of
+.Ar target .
+If
+.Ar link
+is a directory, or a symbolic link to one, the link is made inside it under
+the last component of
+.Ar target .
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl f
+Remove
+.Ar link
+first if it exists.
+A directory is not removed.
+.It Fl s
+Make a symbolic link.
+.Ar target
+is stored as it was typed and need not exist.
+.El
+.Pp
+Other options are ignored, and so are operands after the second.
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+Give
+.Pa /bin/tsh
+the name
+.Pa /bin/sh :
+.Pp
+.Dl ln -sf tsh /bin/sh
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "ln: missing file operand"
+No operand was given.
+.It "ln: failed to create link 'link': File exists"
+The link could not be made, for the reason shown.
+.El
+.Sh COMPATIBILITY
+One
+.Ar target
+per command: the form with several targets and a directory is missing, as
+are
+.Fl n ,
+.Fl r ,
+.Fl T ,
+.Fl i
+and
+.Fl v .
+.Sh SEE ALSO
+.Xr cp 1 ,
+.Xr mv 1 ,
+.Xr readlink 1 ,
+.Xr rm 1

@@ -1,0 +1,99 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt HTTPGET 1
+.Os
+.Sh NAME
+.Nm httpget
+.Nd fetch a document over plain HTTP
+.Sh SYNOPSIS
+.Nm
+.Ar url
+.Op Fl O Ar file
+.Sh DESCRIPTION
+.Nm
+sends one HTTP/1.1 GET request for
+.Ar url
+and writes the body of the answer to the standard output, or to
+.Ar file
+with
+.Fl O .
+The status line of the answer is printed on the standard error.
+.Pp
+.Ar url
+has the form
+.Pp
+.D1 Li http:// Ns Ar host Ns Oo : Ns Ar port Oc Ns Oo / Ns Ar path Oc
+.Pp
+The port is 80 and the path
+.Pa /
+when they are left out.
+.Ar host
+is a name, resolved as described in
+.Xr host 1 ,
+an IPv4 address, or an IPv6 address in brackets.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl O Ar file
+Write the body to
+.Ar file
+and report its size on the standard error.
+The option must come after the
+.Ar url .
+.El
+.Pp
+.Nm
+asks the server to close the connection after the answer and reads
+until it does; an answer in chunked transfer encoding is put together.
+The whole answer is held in memory before it is written.
+.Pp
+The body is written whatever the status of the answer is.
+Redirections are not followed: read the
+.Ql Location
+of a 301 or 302 answer with
+.Xr nc 1
+and ask again.
+.Pp
+.Nm
+does not speak HTTPS; curl and wget of the package collection do.
+.Sh EXIT STATUS
+.Nm
+exits 0 when an answer with a header was received, whatever its
+status, and 1 when the URL is missing or not an
+.Li http://
+URL, the connection failed, the answer has no header, or
+.Ar file
+cannot be written.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+$ httpget http://www.example.org/ -O index.html
+HTTP/1.1 200 OK
+saved 1256 bytes to index.html
+.Ed
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "httpget: only http:// URLs (use curl for https)"
+.It "httpget: malformed response"
+The connection ended before the end of the header.
+.It "httpget: cannot write %s"
+.El
+.Sh COMPATIBILITY
+There are no options for request headers, methods other than GET,
+authentication, proxies, timeouts or resuming.
+.Sh SEE ALSO
+.Xr host 1 ,
+.Xr nc 1 ,
+.Xr netutils 8
+.Sh HISTORY
+.Nm
+appeared in
+FreeTNU 0.2.
+.Sh BUGS
+.Dq httpget -O Ar file url ,
+the order its own usage message shows, does not work:
+the first argument that does not begin with
+.Ql -
+is taken as the URL, and that is
+.Ar file .
+.Pp
+The exit status does not tell a 404 from a 200.

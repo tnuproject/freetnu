@@ -1,0 +1,104 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt VCONSOLE.CONF 5
+.Os
+.Sh NAME
+.Nm vconsole.conf
+.Nd console keyboard map loaded at boot
+.Sh SYNOPSIS
+.Nm /etc/vconsole.conf
+.Sh DESCRIPTION
+.Nm
+names the keyboard map of the console.
+It holds one setting:
+.Bl -tag -width Ds
+.It Va KEYMAP Ns = Ns Ar name
+Load the keymap
+.Ar name
+as
+.Xr loadkeys 1
+would: the file
+.Pa /usr/share/vt/keymaps/ Ns Ar name Ns Pa .kbd ,
+or the layout
+.Ql us
+or
+.Ql it
+built into the kernel when there is no such file.
+.El
+.Pp
+The line must begin with
+.Ql KEYMAP=
+in capitals, without blanks before it or before the equals sign.
+Blanks around the value are dropped; quotes are not, so the name must not
+be quoted.
+The first such line counts.
+Every other line is ignored, which serves for comments and for the other
+settings that the file of this name has on Linux systems.
+.Ss Who reads it
+.Xr bootd 8
+reads the file once, early during boot, and reports
+.Dq "Loaded keymap name."
+or the reason of the failure among its boot messages.
+.Pp
+It does so only when the kernel command line holds no
+.Cm keymap=
+argument.
+With
+.Cm keymap= Ns Ar name
+on the command line the file is not looked at and
+.Ar name
+is loaded instead; for
+.Ql us
+nothing is loaded and the built-in layout stays.
+All entries of the boot menu of the live system, and the entries that
+.Xr sysinstall 8
+writes for an installed system, carry
+.Cm keymap= ;
+there the file takes effect only once that argument is removed from the
+boot entry.
+.Pp
+Without the file and without the argument the layout is
+.Ql us .
+.Ss Who writes it
+.Xr loadkeys 1
+and
+.Xr kbdmap 1 ,
+when run by the superuser, replace the whole file by the one line for the
+keymap they have just loaded.
+.Xr sysinstall 8
+writes it on the installed system, with the keymap chosen during the
+installation.
+The live system has no such file.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/vconsole.conf
+.It Pa /usr/share/vt/keymaps
+The keymaps; see
+.Xr keymap 5 .
+.It Pa /proc/cmdline
+The kernel command line.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+KEYMAP=it
+.Ed
+.Sh COMPATIBILITY
+The name and the
+.Va KEYMAP
+key are those of systemd, but the value is the name of a
+.Fx
+keymap, and
+.Va FONT ,
+.Va KEYMAP_TOGGLE
+and the other keys are not used.
+.Sh SEE ALSO
+.Xr kbdmap 1 ,
+.Xr loadkeys 1 ,
+.Xr keymap 5 ,
+.Xr bootd 8 ,
+.Xr sysinstall 8
+.Sh BUGS
+Because the boot entries of an installed system name the keymap chosen at
+installation, a keymap saved later by
+.Xr loadkeys 1
+is not the one loaded at the next boot.
