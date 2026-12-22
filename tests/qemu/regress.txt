@@ -1,0 +1,19 @@
+# Bugs that once stopped the machine (tests/progs/regress.c, 64 and 32 bit) and epoll
+# tests/progs/build.sh; QS_PORT=4702 python3 tools/qemu_script.py build/freetnu.iso tests/qemu/regress.txt --out build/test/regress.log --qemu-args "-smp 4 -cpu max -drive file=build/test/progs/progs.img,format=raw,if=ide,index=1"
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d; echo M"NT"\n
+WAIT MNT
+SEND /mnt/d/regress64; echo A"ONE" $?\n
+WAIT AONE 0
+SEND /mnt/d/regress32; echo B"ONE" $?\n
+WAIT BONE 0
+SEND /mnt/d/epoll; echo C"ONE" $?\n
+WAIT CONE 0
+SEND free; ps aux | wc -l; dmesg | grep -iE "panic|fault|killed" | cut -c1-150; echo D"ONE"\n
+WAIT DONE
+SEND poweroff\n
+SLEEP 4

@@ -171,12 +171,21 @@ fn sys_sigprocmask(how: u32, set: u64, old: u64) -> i64 {
 
 fn sys_sigsuspend(tf: &mut TrapFrame, mask: u64) -> i64 {
     let m: u64 = match get(mask) { Ok(v) => v, Err(e) => return e };
-    proc::with_current(|p| {
-        if p.sig.saved_mask.is_none() { p.sig.saved_mask = Some(p.sig.mask); }
-        p.sig.mask = m & !UNBLOCKABLE;
-    });
+    proc::with_current(|p| p.sig.wait_with(m & !UNBLOCKABLE));
     proc::block_current(tf, Block::Forever);
     0
+}
+
+/// ppoll, pselect6, epoll_pwait: wait with the signal mask at `mask` (0: the
+/// present one). It stays while the task is blocked, also when the call is
+/// restarted; `dispatch_inner` or the handler that ends the wait puts the old
+/// one back.
+pub fn wait_mask(mask: u64, size: u64) -> Result<(), i64> {
+    if mask == 0 { return Ok(()); }
+    if size != 8 { return Err(EINVAL); }
+    let m: u64 = get(mask)?;
+    proc::with_current(|p| p.sig.wait_with(m & !UNBLOCKABLE));
+    Ok(())
 }
 
 fn sys_sigtimedwait(tf: &mut TrapFrame, set: u64, info: u64, ts: u64) -> i64 {
@@ -849,7 +858,9 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
     }
     drop(closed);
     drop(old_space);
-    crate::syscall::ipc::exec(proc::with_current(|p| p.tgid));
+    let tgid = proc::with_current(|p| p.tgid);
+    crate::syscall::ipc::exec(tgid);
+    proc::exec_signals(tgid);
     proc::fxrstor_from(&proc::fresh_fpu());
     proc::vfork_release(pid);
     *tf = TrapFrame {

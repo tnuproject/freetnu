@@ -532,7 +532,9 @@ static void t_volume(void) {
     if (!p) {
         bad = 0; WORKS(unshare(CLONE_NEWNS));
         CHECK(exists(f), "not inherited");
-        FAILS(mount(dev, "/mnt", "ext2", MS_RDONLY, 0), EBUSY);
+        /* mounted already: the same volume again, but not as another type */
+        FAILS(mount(dev, "/mnt", "vfat", MS_RDONLY, 0), EBUSY); FAILS(mount(dev, at, "ext2", MS_RDONLY, 0), EBUSY);
+        WORKS(mount(dev, "/mnt", "ext2", MS_RDONLY, 0)); CHECK(exists("/mnt/ns_escape"), "another volume"); WORKS(umount("/mnt"));
         WORKS(chdir(at)); FAILS(umount(at), EBUSY); WORKS(chdir("/"));
         WORKS(umount(at)); CHECK(!exists(f), "umount left it mounted"); FAILS(umount2(at, MNT_DETACH), EINVAL);
         CHECK(!has("/proc/mounts", dev), "still in /proc/mounts");

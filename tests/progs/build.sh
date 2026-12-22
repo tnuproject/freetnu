@@ -17,6 +17,9 @@ zig cc -target x86_64-linux-musl $cflags "$here/ns_escape.c" -o "$out/bin/ns_esc
 zig cc -target x86_64-linux-musl $cflags "$here/runas.c" -o "$out/bin/runas"
 zig cc -target x86_64-linux-musl $cflags "$here/stacklayout.c" -o "$out/bin/stacklayout64"
 zig cc -target x86-linux-musl $cflags "$here/stacklayout.c" -o "$out/bin/stacklayout32"
+zig cc -target x86_64-linux-musl $cflags "$here/epoll.c" -o "$out/bin/epoll"
+zig cc -target x86_64-linux-musl $cflags "$here/regress.c" -o "$out/bin/regress64"
+zig cc -target x86-linux-musl $cflags "$here/regress.c" -o "$out/bin/regress32"
 rm -f "$out/progs.img"
 "$mke2fs" -q -t ext2 -d "$out/bin" "$out/progs.img" 32M
 echo "$out/progs.img"
