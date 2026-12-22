@@ -80,6 +80,48 @@ static void t_threads(void) {
     for (intptr_t i = 0; i < 8; i++) CHECK(pthread_join(t[i], &r) == 0 && (intptr_t)r == i + 1);
     CHECK(count == 16000 && mine == 0);
 }
+static int send_fd(int s, const char *text, int fd) {
+    char c[CMSG_SPACE(sizeof fd)] = {0};
+    struct iovec v = {(void *)text, strlen(text)};
+    struct msghdr m = {.msg_iov = &v, .msg_iovlen = 1, .msg_control = c, .msg_controllen = sizeof c};
+    struct cmsghdr *h = CMSG_FIRSTHDR(&m);
+    h->cmsg_level = SOL_SOCKET; h->cmsg_type = SCM_RIGHTS; h->cmsg_len = CMSG_LEN(sizeof fd);
+    memcpy(CMSG_DATA(h), &fd, sizeof fd);
+    return sendmsg(s, &m, 0);
+}
+/* The bytes read; *fd: the descriptor that came with them, or -1. */
+static int recv_fd(int s, char *b, int n, int *fd) {
+    char c[CMSG_SPACE(sizeof *fd)];
+    struct iovec v = {b, n};
+    struct msghdr m = {.msg_iov = &v, .msg_iovlen = 1, .msg_control = c, .msg_controllen = sizeof c};
+    int r = recvmsg(s, &m, 0);
+    struct cmsghdr *h = r < 0 ? 0 : CMSG_FIRSTHDR(&m);
+    *fd = -1;
+    if (h) memcpy(fd, CMSG_DATA(h), sizeof *fd);
+    return r;
+}
+static int same(int a, int b) { struct stat x, y; return fstat(a, &x) == 0 && fstat(b, &y) == 0 && x.st_ino == y.st_ino; }
+
+/* Descriptors stay with the bytes they were sent with (sshd passes a
+ * terminal right after an ordinary message on the same socket). */
+static void t_fd_passing(void) {
+    int s[2], p[2], fd;
+    char b[32];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0 && pipe(p) == 0);
+    CHECK(write(s[0], "head", 4) == 4 && send_fd(s[0], "1", p[0]) == 1 && send_fd(s[0], "2", p[1]) == 1 && write(s[0], "tail", 4) == 4);
+    CHECK(read(s[1], b, 4) == 4 && !memcmp(b, "head", 4));
+    CHECK(recv_fd(s[1], b, 1, &fd) == 1 && b[0] == '1' && same(fd, p[0])); close(fd);
+    CHECK(recv_fd(s[1], b, 32, &fd) == 1 && b[0] == '2' && same(fd, p[1])); close(fd);
+    CHECK(recv_fd(s[1], b, 32, &fd) == 4 && fd == -1 && !memcmp(b, "tail", 4));
+    /* bytes before, then half of a message with a descriptor */
+    CHECK(write(s[0], "ab", 2) == 2 && send_fd(s[0], "cdef", p[0]) == 4 && write(s[0], "gh", 2) == 2);
+    CHECK(recv_fd(s[1], b, 4, &fd) == 4 && !memcmp(b, "abcd", 4) && same(fd, p[0])); close(fd);
+    CHECK(recv_fd(s[1], b, 32, &fd) == 4 && fd == -1 && !memcmp(b, "efgh", 4));
+    /* read() cannot take one: it is closed, and the end of the pipe is seen */
+    CHECK(send_fd(s[0], "x", p[1]) == 1 && close(p[1]) == 0 && read(s[1], b, 32) == 1 && read(p[0], b, 1) == 0);
+    close(p[0]); close(s[0]); close(s[1]);
+}
+
 static void t_sockets(void) {
     int s[2]; char b[8] = { 0 };
     CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0 && write(s[0], "ping", 4) == 4);
@@ -98,14 +140,14 @@ int main(int c, char **v) {
     if (c > 1 && !strcmp(v[1], "echo")) { fputs(getenv("BASICS"), stdout); return 7; }
     CHECK(readlink("/proc/self/exe", self, sizeof self - 1) > 0);
     static const struct { const char *n; void (*f)(void); } t[] = { { "files", t_files }, { "fork-exec", t_fork_exec }, { "signals", t_signals },
-        { "memory", t_memory }, { "threads", t_threads }, { "sockets", t_sockets }, { "time", t_time } };
-    int failed = 0;
-    for (int i = 0; i < 7; i++) {
+        { "memory", t_memory }, { "threads", t_threads }, { "sockets", t_sockets }, { "fd-passing", t_fd_passing }, { "time", t_time } };
+    int failed = 0, n = sizeof t / sizeof *t;
+    for (int i = 0; i < n; i++) {
         fflush(stdout); pid_t p = fork(); int st = -1;
         if (p == 0) { t[i].f(); fflush(stdout); _exit(0); }
         waitpid(p, &st, 0);
         printf("%s %s\n", st ? "FAIL" : "ok  ", t[i].n); failed += st != 0;
     }
-    printf("basics (%d bit): 7 ran, %d failed\n", (int)sizeof(void *) * 8, failed);
+    printf("basics (%d bit): %d ran, %d failed\n", (int)sizeof(void *) * 8, n, failed);
     return failed != 0;
 }

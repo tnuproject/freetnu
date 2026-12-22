@@ -78,7 +78,10 @@ pub struct Socket {
     pub unix_path: Option<String>,
     pub peer: Option<usize>,
     pub stream: VecDeque<u8>,
-    pub unix_fds: VecDeque<Vec<FileRef>>,
+    /// Descriptors under way in `stream`, with where their message starts and
+    /// ends, counted like `stream_read`: all bytes ever read from it.
+    pub unix_fds: VecDeque<(u64, u64, Vec<FileRef>)>,
+    pub stream_read: u64,
     pub peer_cred: (u32, u32, u32),
     pub peer_closed: bool,
     // AF_PACKET
@@ -98,7 +101,7 @@ impl NetState {
             uid, pid: 0, gid: 0, rq: VecDeque::new(), rq_bytes: 0, rcvbuf: 212_992, sndbuf: 212_992, accept_q: VecDeque::new(), backlog: 0,
             listen_parent: None, reuseaddr: false, broadcast: false, bind_dev: 0, v6only: false, nodelay: false, keepalive: false, ttl: 0,
             hdrincl: false, shut_rd: false, shut_wr: false, pending_connect: false, rcvtimeo: 0, sndtimeo: 0, linger: None, pktinfo: false,
-            unix_path: None, peer: None, stream: VecDeque::new(), unix_fds: VecDeque::new(), peer_cred: (0, 0, 0), peer_closed: false,
+            unix_path: None, peer: None, stream: VecDeque::new(), unix_fds: VecDeque::new(), stream_read: 0, peer_cred: (0, 0, 0), peer_closed: false,
             pkt_proto: 0, pkt_ifindex: 0, nl_reply: VecDeque::new(),
         });
         id
@@ -124,9 +127,9 @@ pub fn create(domain: u16, stype: u32, proto: u32, c: &Creds) -> Result<SocketRe
     match (d, t) {
         (Domain::Inet | Domain::Inet6, SOCK_STREAM) if proto == 0 || proto == 6 => {}
         (Domain::Inet | Domain::Inet6, SOCK_DGRAM) if proto == 0 || proto == 17 || proto == 1 || proto == 58 => {}
-        (Domain::Inet | Domain::Inet6, SOCK_RAW) => { if c.uid != 0 { return Err(-1); } }
+        (Domain::Inet | Domain::Inet6, SOCK_RAW) => { if !crate::proc::cred::capable(crate::proc::cred::CAP_NET_RAW) { return Err(-1); } }
         (Domain::Unix, SOCK_STREAM | SOCK_DGRAM | SOCK_SEQPACKET) => {}
-        (Domain::Packet, SOCK_RAW | SOCK_DGRAM) => { if c.uid != 0 { return Err(-1); } }
+        (Domain::Packet, SOCK_RAW | SOCK_DGRAM) => { if !crate::proc::cred::capable(crate::proc::cred::CAP_NET_RAW) { return Err(-1); } }
         (Domain::Netlink, SOCK_RAW | SOCK_DGRAM) => {}
         _ => return Err(EPROTONOSUPPORT),
     }
@@ -160,7 +163,7 @@ fn close(n: &mut NetState, id: usize) -> Vec<FileRef> {
     let domain = so.domain;
     let stype = so.stype;
     for d in so.rq.drain(..) { out.extend(d.fds); }
-    for v in so.unix_fds.drain(..) { out.extend(v); }
+    for v in so.unix_fds.drain(..) { out.extend(v.2); }
     let accept: Vec<usize> = so.accept_q.drain(..).collect();
     match domain {
         Domain::Unix => { super::unix::close(n, id); }
@@ -605,6 +608,7 @@ pub fn getsockopt(s: &SocketRef, level: i32, opt: i32) -> Result<Vec<u8>, i64> {
             (1, 39) => i(match so.domain { Domain::Inet => 2, Domain::Inet6 => 10, Domain::Unix => 1, Domain::Packet => 17, Domain::Netlink => 16 }),
             (1, 17) => {
                 let (p, u, g) = so.peer_cred;
+                let (u, g) = crate::proc::cred::view_ids(u, g);
                 let mut b = Vec::new();
                 b.extend_from_slice(&p.to_le_bytes()); b.extend_from_slice(&u.to_le_bytes()); b.extend_from_slice(&g.to_le_bytes());
                 Ok(b)
@@ -621,6 +625,9 @@ pub fn getsockopt(s: &SocketRef, level: i32, opt: i32) -> Result<Vec<u8>, i64> {
             }
             (0, 2) => i(if so.ttl == 0 { 64 } else { so.ttl as i32 }),
             (41, 26) => i(so.v6only as i32),
+            // IP_OPTIONS: none came. Not four zero bytes: sshd refuses connections
+            // with IP options (they could be source routed)
+            (0, 4) => Ok(Vec::new()),
             (0, _) | (41, _) | (6, _) => i(0),
             _ => Err(ENOPROTOOPT),
         }

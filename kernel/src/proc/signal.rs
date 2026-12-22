@@ -61,6 +61,10 @@ impl SigState {
     }
 }
 
+/// A new action discards what is pending if it ignores the signal, also
+/// by default (POSIX).
+pub fn action_ignores(sig: u32, handler: u64) -> bool { handler == SIG_IGN || handler == SIG_DFL && default_action(sig) == Default::Ignore }
+
 /// Queue `sig` for thread group / task `pid`.
 pub fn send_locked(procs: &mut BTreeMap<u32, Process>, pid: u32, sig: u32) -> bool {
     if sig == 0 || sig > 64 { return procs.contains_key(&pid); }

@@ -46,17 +46,18 @@ static IPC: Mutex<Ipc> = Mutex::new(Ipc { segs: BTreeMap::new(), sets: BTreeMap:
 
 fn now() -> u64 { crate::time::now_us() / 1_000_000 }
 
-struct Who { tgid: u32, uid: u32, gid: u32, groups: Vec<u32> }
-fn who() -> Who { proc::with_current(|p| Who { tgid: p.tgid, uid: p.uid, gid: p.gid, groups: p.groups.clone() }) }
+struct Who { tgid: u32, uid: u32, gid: u32, groups: Vec<u32>, /// CAP_IPC_OWNER, CAP_SYS_ADMIN
+    all: bool, admin: bool }
+fn who() -> Who { proc::with_current(|p| Who { tgid: p.tgid, uid: p.uid, gid: p.gid, groups: p.groups.clone(), all: p.capable(proc::cred::CAP_IPC_OWNER), admin: p.capable(proc::cred::CAP_SYS_ADMIN) }) }
 
 /// read (4) / write (2) permission on an object
 fn allowed(p: &Perm, w: &Who, want: u32) -> bool {
-    if w.uid == 0 { return true; }
+    if w.all { return true; }
     let bits = if w.uid == p.uid || w.uid == p.cuid { p.mode >> 6 }
         else if w.gid == p.gid || w.gid == p.cgid || w.groups.contains(&p.gid) { p.mode >> 3 } else { p.mode };
     bits & want == want
 }
-fn owner(p: &Perm, w: &Who) -> bool { w.uid == 0 || w.uid == p.uid || w.uid == p.cuid }
+fn owner(p: &Perm, w: &Who) -> bool { w.admin || w.uid == p.uid || w.uid == p.cuid }
 
 /// a fresh id (never reused soon: stale ids of removed objects fail with EINVAL)
 fn new_id(g: &mut Ipc, used: impl Fn(i32) -> bool) -> Option<i32> {
@@ -147,7 +148,7 @@ fn shmat(id: i32, addr: u64, flags: u64) -> i64 {
         match sp.find_free(len) { Some(a) => a, None => return ENOMEM }
     };
     let prot = if flags & SHM_RDONLY != 0 { 1 } else { 3 };
-    sp.add_vma(Vma { start, end: start + len, prot, backing: Backing::Shm { obj, offset: 0, shared: true }, name: "SYSV" });
+    sp.add_vma(Vma { start, end: start + len, prot, backing: Backing::Shm { obj, offset: 0, shared: true }, name: if prot & 2 != 0 { "SYSV" } else { "shared-ro" } });
     let mut g = IPC.lock();
     if let Some(s) = g.segs.get_mut(&id) { s.nattch += 1; s.atime = now(); s.lpid = w.tgid; }
     g.att.insert((w.tgid, start), (id, len));

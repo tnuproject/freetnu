@@ -1,5 +1,6 @@
 //! BSD socket system calls.
 use super::*;
+use crate::proc::cred::CAP_NET_BIND_SERVICE;
 use crate::fs::file::{self, FileKind, O_NONBLOCK, POLLIN, POLLOUT};
 use crate::net::socket::{self, SockHandle, SocketRef, SOCK_CLOEXEC, SOCK_NONBLOCK};
 use crate::proc::Block;
@@ -16,7 +17,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         46 => sys_sendmsg(tf, a, b, c as u32),
         47 => sys_recvmsg(tf, a, b, c as u32),
         48 => with_sock(a, |s| socket::shutdown(&s, b as u32)),
-        49 => with_sock(a, |s| match uslice(b, (c as usize).min(128)) { Ok(sa) => socket::bind(&s, sa, creds().0), Err(e) => e }),
+        49 => with_sock(a, |s| match uslice(b, (c as usize).min(128)) { Ok(sa) => socket::bind(&s, sa, net_uid(CAP_NET_BIND_SERVICE)), Err(e) => e }),
         50 => with_sock(a, |s| socket::listen(&s, b as i32)),
         51 | 52 => with_sock(a, |s| match socket::sockname(&s, n == 52) { Ok(v) => write_addr(&v, b, c), Err(e) => e }),
         53 => sys_socketpair(a as u16, b as u32, c as u32, d),
@@ -57,6 +58,9 @@ fn new_sock_fd(s: SocketRef, flags: u32) -> i64 {
     let f = file::new_file(FileKind::Socket(s), file::O_RDWR | if flags & SOCK_NONBLOCK != 0 { O_NONBLOCK } else { 0 }, "");
     alloc_fd(f, flags & SOCK_CLOEXEC != 0)
 }
+
+/// The network code asks for uid 0: what a capability gives.
+pub(super) fn net_uid(cap: u32) -> u32 { if capable(cap) { 0 } else { creds().0.max(1) } }
 
 fn sock_creds() -> socket::Creds { let (uid, gid) = creds(); socket::Creds { uid, gid, pid: proc::with_current(|p| p.tgid) } }
 

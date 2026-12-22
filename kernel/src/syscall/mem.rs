@@ -43,6 +43,9 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
     if len > 0x0000_4000_0000_0000 { return ENOMEM; }
     let sp = match space() { Ok(s) => s, Err(e) => return e };
     let prot = prot & (PROT_READ | PROT_WRITE | PROT_EXEC);
+    // the name tells mprotect what the mapping may not become: writable if
+    // it shares a file opened for reading, executable on a noexec mount
+    let mut name = if flags & MAP_ANON != 0 { "anon" } else { "file" };
     let backing = if flags & MAP_ANON != 0 {
         if flags & MAP_SHARED != 0 {
             // shared anonymous memory stays shared with children after fork
@@ -51,6 +54,9 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
     } else {
         let f = match get_fd(fd as u64) { Ok(f) => f, Err(e) => return e };
         let g = f.lock();
+        let nx = g.at.as_ref().is_some_and(|a| a.last().mnt.flags() & crate::fs::mount::NOEXEC != 0);
+        if nx && prot & PROT_EXEC != 0 { return EPERM; }
+        name = match (flags & MAP_SHARED != 0 && g.flags & 3 == 0, nx) { (true, false) => "shared-ro", (true, true) => "shared-ro-nx", (false, true) => "file-nx", _ => "file" };
         match &g.kind {
             FileKind::Node(node) => {
                 let k = match &node.inner.lock().kind { Kind::File(_) => 0, Kind::Dev(Device::Fb) => 1, Kind::Dev(Device::Zero) => 2, Kind::Dir(_) => 3, Kind::Shm(_) => 5, Kind::Dev(Device::Dri) => 6, Kind::Dev(Device::Snd(_)) => 7, _ => 4 };
@@ -132,7 +138,7 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
     } else {
         match sp.find_free(len) { Some(a) => a, None => return ENOMEM }
     };
-    sp.add_vma(Vma { start, end: start + len, prot, backing, name: if flags & MAP_ANON != 0 { "anon" } else { "file" } });
+    sp.add_vma(Vma { start, end: start + len, prot, backing, name });
     if flags & MAP_POPULATE != 0 && prot != 0 {
         let mut p = start;
         while p < start + len.min(64 << 20) { sp.fault(p, prot & PROT_WRITE != 0); p += 0x1000; }
@@ -157,6 +163,8 @@ fn sys_mprotect(addr: u64, len: u64, prot: u32) -> i64 {
     let Some(len) = page_len(len) else { return ENOMEM };
     if !user_range(addr, len) { return ENOMEM; }
     let sp = match space() { Ok(s) => s, Err(e) => return e };
+    if prot & (PROT_WRITE | PROT_EXEC) != 0 && sp.vmas.lock().iter().any(|m| m.start < addr + len && m.end > addr
+        && (prot & PROT_WRITE != 0 && m.name.starts_with("shared-ro") || prot & PROT_EXEC != 0 && m.name.ends_with("-nx"))) { return EACCES; }
     // grow the heap VMA's tail case: mprotect on unmapped memory is ENOMEM
     if sp.mprotect(addr, addr + len, prot & 7) { 0 } else { ENOMEM }
 }

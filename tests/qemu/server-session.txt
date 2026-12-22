@@ -1,0 +1,13 @@
+# Server edition: sshd is up, an ordinary user logs in, sudo works, what is root's stays root's
+# QS_PORT=4701 python3 tools/qemu_script.py build/freetnu.iso tests/qemu/server-session.txt --out build/test/server-session.log --qemu-args "-smp 4 -cpu max"
+WAIT login:
+SEND liveuser\n
+WAIT $
+SEND id; pwd; tty; umask; echo A"ONE"\n
+WAIT AONE
+SEND echo hi > f; cat f; mkdir -p a/b; cd a/b; pwd; cd; mv f a/g; rm -r a; cat /etc/shadow; touch /etc/x; ls /root; kill 1; echo B"ONE"\n
+WAIT BONE
+SEND grep -E "^Uid|^Cap|NoNew" /proc/self/status; sudo id; sudo cat /etc/shadow | wc -l; echo C"ONE"\n
+WAIT CONE
+SEND git --version; ps aux | grep sshd; bootctl status sshd | head -5; echo D"ONE"\n
+WAIT DONE

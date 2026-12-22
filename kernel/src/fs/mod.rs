@@ -1,4 +1,5 @@
 pub mod vfs;
+pub mod mount;
 pub mod volume;
 pub mod file;
 pub mod initrd;

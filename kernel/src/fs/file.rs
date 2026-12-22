@@ -65,15 +65,27 @@ pub struct OpenFile {
     pub offset: u64,
     pub flags: u32,
     pub path: String,
-    /// the path as the opener's mount namespace showed it (symlinks
-    /// resolved): one real path can be visible through several mounts
-    pub vpath: Option<String>,
+    /// opened by a task in a mount namespace or a chroot: the place, with
+    /// its mount (`path` is then only for display)
+    pub at: Option<Arc<super::mount::Pos>>,
+    /// uid_map, gid_map, setgroups: written with the opener's rights
+    pub map: Option<alloc::boxed::Box<crate::proc::cred::MapFile>>,
 }
 
 pub type FileRef = Arc<Mutex<OpenFile>>;
 
+impl OpenFile {
+    fn writes(&self) -> bool { self.flags & O_ACCMODE != O_RDONLY && self.flags & O_PATH == 0 }
+    /// Remember where a confined task opened this.
+    pub fn place(&mut self, at: Arc<super::mount::Pos>) {
+        if self.writes() { at.last().mnt.writers.fetch_add(1, core::sync::atomic::Ordering::Relaxed); }
+        self.at = Some(at);
+    }
+}
+
 impl Drop for OpenFile {
     fn drop(&mut self) {
+        if let (Some(at), true) = (&self.at, self.writes()) { at.last().mnt.writers.fetch_sub(1, core::sync::atomic::Ordering::Relaxed); }
         match &self.kind {
             FileKind::PipeRead(p) => { p.lock().readers -= 1; }
             FileKind::PipeWrite(p) => { p.lock().writers -= 1; }
@@ -96,7 +108,7 @@ impl Drop for OpenFile {
 }
 
 pub fn new_file(kind: FileKind, flags: u32, path: &str) -> FileRef {
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path: String::from(path), vpath: None }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path: String::from(path), at: None, map: None }))
 }
 
 pub fn new_pipe() -> (FileRef, FileRef) {
@@ -317,7 +329,7 @@ pub fn write(f: &FileRef, data: &[u8]) -> Io {
     let flags = of.flags;
     let cur = of.offset as usize;
     let (io, newoff) = match &of.kind {
-        FileKind::Snapshot(_) => match super::procfs::write_ctl(&of.path, data) { Some(r) => (Io::Done(r), None), None => (Io::Done(-9), None) },
+        FileKind::Snapshot(_) => match &of.map { Some(m) => (Io::Done(m.write(of.offset, data)), None), None => (Io::Done(-9), None) },
         FileKind::PipeRead(_) | FileKind::Epoll(_) | FileKind::SignalFd(_) | FileKind::Inotify(_) => (Io::Done(-9), None),
         FileKind::TimerFd(_) => (Io::Done(-22), None),
         FileKind::PipeWrite(p) => {
@@ -491,7 +503,14 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
         Some(p) => FileKind::Snapshot(super::procfs::generate(p)),
         None => FileKind::Node(node),
     };
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path, vpath: None }))
+    use crate::proc::cred::{MapFile, MapKind};
+    let map = match proc_kind {
+        Some(vfs::ProcFile::PidUidMap(p)) => MapFile::open(MapKind::Uid, p),
+        Some(vfs::ProcFile::PidGidMap(p)) => MapFile::open(MapKind::Gid, p),
+        Some(vfs::ProcFile::PidSetgroups(p)) => MapFile::open(MapKind::Setgroups, p),
+        _ => None,
+    };
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path, at: None, map: map.map(alloc::boxed::Box::new) }))
 }
 
 pub fn is_tty(f: &FileRef) -> bool {
@@ -506,10 +525,6 @@ pub fn node_of(f: &FileRef) -> Option<Arc<Node>> {
 }
 
 /// Text for /proc/<pid>/fd/N symlinks.
-/// The file's path as a task in its namespace sees it (None: use the
-/// real path).
-pub fn ns_path(f: &FileRef) -> Option<String> { f.lock().vpath.clone() }
-
 pub fn describe(f: &FileRef) -> String {
     let g = f.lock();
     match &g.kind {

@@ -1,0 +1,819 @@
+//! Mounts, mount namespaces, and path walks for tasks confined to one or
+//! to a chroot.
+//!
+//! The global tree has its mounts grafted into it (vfs::mount_node), so an
+//! ordinary task's paths need no mount table: vfs::lookup is all they use.
+//! A task in a mount namespace or a chroot has a `View` instead, and its
+//! paths are walked here one component at a time. The walk keeps the chain
+//! of directories it came through, so ".." goes back to where it came from
+//! and never above the task's root, whatever a symlink says or whoever
+//! renames a directory meanwhile. Mounts are found by the directory they
+//! are on (the node, not its path), as on Linux: renaming uncovers nothing.
+use super::vfs::{self, Kind, Node};
+use crate::proc::cred::{same_ns, UserNsRef};
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use spin::Mutex;
+
+// mount flags, with the values of mount(2)
+pub const RO: u32 = 1;
+pub const NOSUID: u32 = 2;
+pub const NODEV: u32 = 4;
+pub const NOEXEC: u32 = 8;
+pub const FLAGS: u32 = 15;
+
+/// Mounts in one namespace, detached ones included.
+const MAX_MOUNTS: usize = 4096;
+/// Directories a place can be deep: every open file remembers them.
+const MAX_DEPTH: usize = 4096;
+const MAX_LINKS: u32 = 40;
+
+const EPERM: i64 = -1; const ENOENT: i64 = -2; const EACCES: i64 = -13; const EBUSY: i64 = -16; const ENOTDIR: i64 = -20;
+const EINVAL: i64 = -22; const ENOSPC: i64 = -28; const EROFS: i64 = -30; const ELOOP: i64 = -40;
+
+/// Something mounted: a directory (or a file, for bind mounts) shown
+/// elsewhere, with flags of its own.
+pub struct Mnt {
+    pub id: u64,
+    pub node: Arc<Node>,
+    /// path of `node` in its filesystem (mountinfo)
+    pub root: String,
+    pub fstype: String,
+    pub source: String,
+    pub flags: AtomicU32,
+    /// flags set by a more privileged namespace: they cannot be cleared
+    pub lock: AtomicU32,
+    /// files open for writing: they keep it from becoming read-only
+    pub writers: AtomicU32,
+    /// the volume it is of: unmounted when the last mount of it goes
+    vol: Option<Arc<Volume>>,
+}
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(32);
+/// mountinfo ids of the global root and the filesystems made at boot
+const ROOT_ID: u64 = 20;
+
+impl Mnt {
+    pub fn new(node: Arc<Node>, root: &str, fstype: &str, source: &str, flags: u32) -> Arc<Mnt> {
+        Self::with(NEXT_ID.fetch_add(1, Relaxed), node, root, fstype, source, flags, 0, None)
+    }
+    fn with(id: u64, node: Arc<Node>, root: &str, fstype: &str, source: &str, flags: u32, lock: u32, vol: Option<Arc<Volume>>) -> Arc<Mnt> {
+        Arc::new(Mnt { id, node, root: root.to_string(), fstype: fstype.to_string(), source: source.to_string(), flags: AtomicU32::new(flags),
+            lock: AtomicU32::new(lock), writers: AtomicU32::new(0), vol })
+    }
+    /// A volume that fs::volume just mounted.
+    pub fn volume(root: Arc<Node>, fstype: &str, source: &str, flags: u32) -> Arc<Mnt> {
+        let vol = Arc::new(Volume(root.inner.lock().vol));
+        Self::with(NEXT_ID.fetch_add(1, Relaxed), root, "/", fstype, source, flags, 0, Some(vol))
+    }
+    pub fn vol(&self) -> Option<u16> { self.vol.as_ref().map(|v| v.0) }
+    /// The same thing mounted again (bind, new namespace), from `node` on.
+    pub fn again(&self, node: Arc<Node>, root: &str) -> Arc<Mnt> {
+        Self::with(NEXT_ID.fetch_add(1, Relaxed), node, root, &self.fstype, &self.source, self.flags(), self.lock.load(Relaxed), self.vol.clone())
+    }
+    pub fn flags(&self) -> u32 { self.flags.load(Relaxed) }
+    pub fn ro(&self) -> bool { self.flags() & RO != 0 }
+}
+
+/// The last mount of a volume can go under any lock (a task that exits):
+/// `service` writes the volume back later.
+struct Volume(u16);
+static DEAD_VOLUMES: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+static HAVE_DEAD: AtomicBool = AtomicBool::new(false);
+impl Drop for Volume {
+    fn drop(&mut self) { DEAD_VOLUMES.lock().push(self.0); HAVE_DEAD.store(true, Relaxed); }
+}
+/// At system call entry: finish the unmounts of volumes nobody uses.
+pub fn service() {
+    if !HAVE_DEAD.swap(false, Relaxed) { return; }
+    let v = core::mem::take(&mut *DEAD_VOLUMES.lock());
+    for id in v { super::volume::umount(id); }
+}
+
+/// A place in the tree: a node, and the mount it was reached through.
+#[derive(Clone)]
+pub struct Loc { pub node: Arc<Node>, pub mnt: Arc<Mnt> }
+
+impl Loc {
+    fn root_of(mnt: &Arc<Mnt>) -> Loc { Loc { node: mnt.node.clone(), mnt: mnt.clone() } }
+    fn same(&self, o: &Loc) -> bool { Arc::ptr_eq(&self.node, &o.node) && self.mnt.id == o.mnt.id }
+    fn is_mount_root(&self) -> bool { Arc::ptr_eq(&self.node, &self.mnt.node) }
+}
+
+/// A place with the directories above it, as they were when it was reached.
+#[derive(Clone)]
+pub struct Pos { pub ns: Option<Arc<MountNs>>, pub chain: Vec<(String, Loc)> }
+
+/// What a confined task sees: its mount namespace (None: the initial one)
+/// and its root directory.
+pub struct View { pub ns: Option<Arc<MountNs>>, pub root: Arc<Pos>, pub jail: bool }
+
+fn same_mnt_ns(a: &Option<Arc<MountNs>>, b: &Option<Arc<MountNs>>) -> bool {
+    match (a, b) { (None, None) => true, (Some(a), Some(b)) => Arc::ptr_eq(a, b), _ => false }
+}
+
+impl Pos {
+    fn at(ns: Option<Arc<MountNs>>, loc: Loc) -> Pos { Pos { ns, chain: alloc::vec![(String::new(), loc)] } }
+    pub fn last(&self) -> &Loc { &self.chain[self.chain.len() - 1].1 }
+    /// Index of `root` in the chain; None: not below it.
+    fn floor(&self, root: &Pos) -> Option<usize> {
+        if !same_mnt_ns(&self.ns, &root.ns) { return None; }
+        self.chain.iter().rposition(|(_, l)| l.same(root.last()))
+    }
+    fn names(&self, from: usize) -> String {
+        let mut s = String::new();
+        for (n, _) in &self.chain[from..] { s.push('/'); s.push_str(n.trim_start_matches('/')); }
+        if s.is_empty() { s.push('/'); }
+        s
+    }
+    /// Path in the initial namespace of a place there.
+    pub fn global_path(&self) -> String {
+        if self.chain[0].1.same(&global_root()) { self.names(1) } else { self.names(0) }
+    }
+    /// The path a task with this root gives it, and whether it can reach it.
+    pub fn show(&self, root: &Pos) -> (String, bool) {
+        match self.floor(root) { Some(i) => (self.names(i + 1), true), None => (self.names(1), false) }
+    }
+    /// In the directory of a task in /proc, which is made anew for each look:
+    /// nothing can be mounted there.
+    pub fn ephemeral(&self) -> bool {
+        let id = vfs::PROC_ROOT_INO.load(Relaxed);
+        self.chain.windows(2).any(|w| w[0].1.node.ino == id && (matches!(w[1].0.as_str(), "self" | "thread-self") || w[1].0.parse::<u32>().is_ok()))
+    }
+    /// Path of the last place inside its own mount ("" for its root).
+    fn in_mount(&self) -> String {
+        let id = self.last().mnt.id;
+        let mut i = self.chain.len();
+        while i > 0 && self.chain[i - 1].1.mnt.id == id && !self.chain[i - 1].1.is_mount_root() { i -= 1; }
+        let mut s = String::new();
+        for (n, _) in &self.chain[i..] { s.push('/'); s.push_str(n.trim_start_matches('/')); }
+        s
+    }
+}
+
+/// The initial namespace's root.
+fn global_root() -> Loc {
+    static ROOT: Mutex<Option<Arc<Mnt>>> = Mutex::new(None);
+    let node = vfs::root();
+    let mut g = ROOT.lock();
+    // the root changes once at boot, when the disk is mounted
+    if !g.as_ref().is_some_and(|m| Arc::ptr_eq(&m.node, &node)) {
+        let (src, fst) = root_source();
+        *g = Some(Mnt::with(ROOT_ID, node, "/", fst, &src, 0, 0, None));
+    }
+    Loc::root_of(g.as_ref().unwrap())
+}
+
+pub fn global_pos() -> Arc<Pos> { Arc::new(Pos::at(None, global_root())) }
+
+fn root_source() -> (String, &'static str) {
+    let st = super::diskroot::status();
+    match st.lines().find_map(|l| l.strip_prefix("device=")).filter(|_| super::diskroot::mounted()) {
+        Some(dev) => (dev.to_string(), "ext3"),
+        None => (String::from("rootfs"), "tnuramfs"),
+    }
+}
+
+/// The filesystems made at boot: part of the tree, not in vfs::MOUNTS.
+/// (target, type, source, flags)
+pub fn statics() -> Vec<(&'static str, &'static str, &'static str, u32)> {
+    let mut v = Vec::new();
+    if super::diskroot::mounted() { v.push(("/tmp", "tmpfs", "tmpfs", NOSUID | NODEV)); v.push(("/run", "tmpfs", "tmpfs", NOSUID | NODEV)); }
+    v.push(("/proc", "proc", "proc", NOSUID | NODEV | NOEXEC));
+    v.push(("/dev", "devtmpfs", "devfs", NOSUID));
+    v.push(("/sys", "sysfs", "sysfs", NOSUID | NODEV | NOEXEC));
+    v
+}
+
+pub fn beneath<'a>(path: &'a str, top: &str) -> Option<&'a str> {
+    if top == "/" { return Some(if path == "/" { "" } else { path }); }
+    path.strip_prefix(top).filter(|r| r.is_empty() || r.starts_with('/'))
+}
+
+/// Mount flags at a canonical path of the global tree.
+pub fn global_flags(path: &str) -> u32 {
+    let mut best = (0, 0);
+    for (t, _, _, f) in statics() { if beneath(path, t).is_some() { best = (t.len(), f); } }
+    for m in vfs::MOUNTS.lock().iter() { if m.target.len() >= best.0 && beneath(path, &m.target).is_some() { best = (m.target.len(), m.mnt.flags()); } }
+    best.1
+}
+
+// ------------------------------------------------------------ namespaces
+
+/// How a mount is found from its parent.
+#[derive(Clone)]
+enum On {
+    /// the namespace's root
+    Root,
+    /// on this node
+    Node(Arc<Node>),
+    /// already in the tree under this name (mounts of the global tree);
+    /// `under` is what it covers
+    Graft { dir: Arc<Node>, name: String, under: Arc<Node> },
+}
+
+#[derive(Clone)]
+struct Entry {
+    mnt: Arc<Mnt>,
+    parent: u64,
+    on: On,
+    /// path of the mount point in the parent mount, for display
+    rel: String,
+    /// from a more privileged namespace: umount would show what it covers
+    locked: bool,
+}
+
+/// An unmounted graft: the name shows what was below it.
+#[derive(Clone)]
+struct Mask { parent: u64, dir: Arc<Node>, name: String, under: Arc<Node> }
+
+/// The mounts of a namespace by id, and by where they are: a user can make
+/// thousands, and every component of a path looks for one.
+#[derive(Default)]
+struct Table {
+    live: BTreeMap<u64, Entry>,
+    /// Trees detached while in use (group, entry). They stay together, or
+    /// the descriptors still in them would see what the mounts covered.
+    dead: BTreeMap<u64, (u64, Entry)>,
+    /// (parent, node) and (parent, directory, name) -> mount, live or dead.
+    /// The entry keeps the node, so its address stays its own.
+    on_node: BTreeMap<(u64, usize), u64>,
+    on_name: BTreeMap<(u64, usize, String), u64>,
+    masks: BTreeMap<(u64, usize, String), Mask>,
+}
+
+fn addr(n: &Arc<Node>) -> usize { Arc::as_ptr(n) as usize }
+
+pub struct MountNs { pub id: u64, pub owner: UserNsRef, table: Mutex<Table> }
+static NEXT_NS: AtomicU64 = AtomicU64::new(1);
+
+impl Table {
+    fn index(&mut self, id: u64, parent: u64, on: &On, add: bool) {
+        match on {
+            On::Root => {}
+            On::Node(n) => { let k = (parent, addr(n)); if add { self.on_node.insert(k, id); } else { self.on_node.remove(&k); } }
+            On::Graft { dir, name, .. } => { let k = (parent, addr(dir), name.clone()); if add { self.on_name.insert(k, id); } else { self.on_name.remove(&k); } }
+        }
+    }
+    fn insert(&mut self, e: Entry) {
+        self.index(e.mnt.id, e.parent, &e.on, true);
+        self.live.insert(e.mnt.id, e);
+    }
+    /// Put mount `id` somewhere else.
+    fn relocate(&mut self, id: u64, parent: u64, on: On, rel: String) {
+        let Some(mut e) = self.live.remove(&id) else { return };
+        self.index(id, e.parent, &e.on, false);
+        e.parent = parent; e.on = on; e.rel = rel;
+        self.insert(e);
+    }
+    fn mask(&mut self, m: Mask) { self.masks.insert((m.parent, addr(&m.dir), m.name.clone()), m); }
+    /// A graft leaves its place: its name shows what it covered.
+    fn unmask(&mut self, id: u64) {
+        let Some(e) = self.live.get(&id) else { return };
+        if let On::Graft { dir, name, under } = e.on.clone() { let parent = e.parent; self.mask(Mask { parent, dir, name, under }); }
+    }
+    fn mount(&self, id: u64) -> Option<&Entry> { self.live.get(&id).or_else(|| self.dead.get(&id).map(|d| &d.1)) }
+
+    /// What `l` shows, reached as `via` (directory, name): mounts on it.
+    fn cross(&self, mut l: Loc, via: Option<(&Arc<Node>, &str)>) -> Loc {
+        if let Some((d, n)) = via {
+            let k = (l.mnt.id, addr(d), String::from(n));
+            if let Some(e) = self.on_name.get(&k).and_then(|&id| self.mount(id)) {
+                l = Loc::root_of(&e.mnt);
+            } else if let Some(m) = self.masks.get(&k) {
+                l.node = m.under.clone();
+            } else if let Some(m) = vfs::graft(d, n) {
+                // mounted in the global tree since, or shown twice by it: not
+                // a mount of this namespace, but its flags count
+                l.mnt = m;
+            }
+        }
+        while let Some(e) = self.on_node.get(&(l.mnt.id, addr(&l.node))).and_then(|&id| self.mount(id)) { l = Loc::root_of(&e.mnt); }
+        l
+    }
+
+    /// The mounts on mount `id`.
+    fn children(&self, id: u64) -> Vec<u64> {
+        let named = self.on_name.range((id, 0, String::new())..(id + 1, 0, String::new())).map(|x| *x.1);
+        self.on_node.range((id, 0)..(id + 1, 0)).map(|x| *x.1).chain(named).collect()
+    }
+    /// Mount `id` and everything mounted below it, parents first.
+    fn tree(&self, id: u64) -> Vec<u64> {
+        let mut v = alloc::vec![id];
+        let mut i = 0;
+        while i < v.len() { let c = self.children(v[i]); v.extend(c); i += 1; }
+        v
+    }
+
+    /// Forget detached trees nobody is in any more.
+    fn collect(&mut self) {
+        if self.dead.is_empty() { return; }
+        let used: BTreeSet<u64> = self.dead.values().filter(|(_, e)| Arc::strong_count(&e.mnt) > 1).map(|d| d.0).collect();
+        let gone: Vec<u64> = self.dead.iter().filter(|d| !used.contains(&d.1.0)).map(|d| *d.0).collect();
+        if gone.is_empty() { return; }
+        for id in gone {
+            let Some((_, e)) = self.dead.remove(&id) else { continue };
+            self.index(id, e.parent, &e.on, false);
+        }
+        let (live, dead) = (&self.live, &self.dead);
+        self.masks.retain(|k, _| live.contains_key(&k.0) || dead.contains_key(&k.0));
+    }
+
+    /// Path of the mount point of `e` below `top` in their mount; None: it
+    /// is somewhere else. By the nodes: the recorded path may be outdated.
+    fn within(top: &Arc<Node>, mnt: &Mnt, e: &Entry) -> Option<String> {
+        let (at, tail) = match &e.on { On::Root => return None, On::Node(n) => (n, String::new()), On::Graft { dir, name, .. } => (dir, format!("/{}", name)) };
+        let recorded = e.rel.strip_suffix(tail.as_str()).unwrap_or(&e.rel);
+        let (mut cur, mut from) = (mnt.node.clone(), None);
+        if Arc::ptr_eq(&cur, top) { from = Some(0); }
+        let mut n = 0;
+        for c in recorded.split('/').filter(|c| !c.is_empty()) {
+            let next = match &cur.inner.lock().kind { Kind::Dir(m) => m.get(c).cloned(), _ => None };
+            let Some(x) = next else { break };
+            cur = x;
+            n += 1 + c.len();
+            if from.is_none() && Arc::ptr_eq(&cur, top) { from = Some(n); }
+        }
+        if Arc::ptr_eq(&cur, at) && n == recorded.len() { return from.map(|f| format!("{}{}", &recorded[f..], tail)); }
+        // renamed since: look for it
+        find_below(top, at).map(|p| format!("{}{}", p, tail))
+    }
+}
+
+/// Path from directory `top` to `node`, by searching the directories in
+/// memory (one that is held is always in memory).
+pub fn find_below(top: &Arc<Node>, node: &Arc<Node>) -> Option<String> {
+    if Arc::ptr_eq(top, node) { return Some(String::new()); }
+    let mut seen = BTreeSet::new();
+    let mut todo = alloc::vec![(top.clone(), String::new())];
+    while let Some((d, path)) = todo.pop() {
+        // a bind mount of the global tree can contain itself
+        if !seen.insert(d.ino) { continue; }
+        let g = d.inner.lock();
+        let Kind::Dir(m) = &g.kind else { continue };
+        for (n, c) in m {
+            if Arc::ptr_eq(c, node) { return Some(format!("{}/{}", path, n)); }
+            if !Arc::ptr_eq(c, &d) && c.is_dir() { todo.push((c.clone(), format!("{}/{}", path, n))); }
+        }
+    }
+    None
+}
+
+impl MountNs {
+    fn new(owner: UserNsRef) -> Arc<MountNs> {
+        Arc::new(MountNs { id: NEXT_NS.fetch_add(1, Relaxed), owner, table: Mutex::new(Table::default()) })
+    }
+
+    /// The mounts of the global tree as a namespace.
+    fn from_global(owner: UserNsRef) -> Arc<MountNs> {
+        let ns = Self::new(owner);
+        let g = global_root();
+        let root = g.mnt.again(g.node.clone(), "/");
+        ns.table.lock().insert(Entry { parent: root.id, mnt: root.clone(), on: On::Root, rel: String::new(), locked: false });
+        let mut rows: Vec<(String, Arc<Mnt>, Arc<Node>)> = Vec::new();
+        for (t, fst, src, f) in statics() {
+            if let Ok(n) = vfs::lookup(t, true) { rows.push((t.to_string(), Mnt::new(n, "/", fst, src, f), Node::new_dir(0o755, 0, 0))); }
+        }
+        for m in vfs::MOUNTS.lock().iter() {
+            // one mounted over another replaced it in the tree
+            rows.retain(|r| r.0 != m.target);
+            rows.push((m.target.clone(), m.mnt.again(m.mnt.node.clone(), &m.mnt.root), m.original.clone()));
+        }
+        let start = Pos::at(Some(ns.clone()), Loc::root_of(&root));
+        for (t, mnt, under) in rows {
+            let (dir, name) = vfs::split_parent(&t);
+            let Ok(Found { pos, missing: None }) = walk(&start, start.clone(), 0, &dir, true, None) else { continue };
+            let d = pos.last();
+            let rel = format!("{}/{}", pos.in_mount(), name);
+            ns.table.lock().insert(Entry { mnt, parent: d.mnt.id, on: On::Graft { dir: d.node.clone(), name, under }, rel, locked: false });
+        }
+        ns
+    }
+
+    /// CLONE_NEWNS: a copy, and the new mount of each old one. A namespace
+    /// with less privileges cannot take apart what it was given.
+    fn copy(&self, owner: UserNsRef) -> (Arc<MountNs>, BTreeMap<u64, Arc<Mnt>>) {
+        let ns = Self::new(owner);
+        let t = self.table.lock();
+        let map: BTreeMap<u64, Arc<Mnt>> = t.live.values().map(|e| (e.mnt.id, e.mnt.again(e.mnt.node.clone(), &e.mnt.root))).collect();
+        {
+            let mut n = ns.table.lock();
+            for e in t.live.values() { n.insert(Entry { mnt: map[&e.mnt.id].clone(), parent: map[&e.parent].id, on: e.on.clone(), rel: e.rel.clone(), locked: e.locked }); }
+            for m in t.masks.values() { if let Some(p) = map.get(&m.parent) { n.mask(Mask { parent: p.id, ..m.clone() }); } }
+        }
+        drop(t);
+        (ns, map)
+    }
+
+    fn lock_all(&self) {
+        for e in self.table.lock().live.values_mut() {
+            e.locked = true;
+            e.mnt.lock.fetch_or(e.mnt.flags(), Relaxed);
+        }
+    }
+
+    fn cross(&self, l: Loc, via: Option<(&Arc<Node>, &str)>) -> Loc { self.table.lock().cross(l, via) }
+    /// Is this mount one of ours (and not detached)?
+    pub fn holds(&self, id: u64) -> bool { self.table.lock().live.contains_key(&id) }
+
+    fn attach(&self, on: &Pos, mut new: Vec<Entry>) -> Result<(), i64> {
+        let mut t = self.table.lock();
+        t.collect();
+        if t.live.len() + t.dead.len() + new.len() > MAX_MOUNTS { return Err(ENOSPC); }
+        let mut top = on.last().clone();
+        let rel = on.in_mount();
+        // "." or "/" with something mounted on it: on top of that
+        top = t.cross(top, None);
+        if !t.live.contains_key(&top.mnt.id) { return Err(EINVAL); }
+        if top.node.inner.lock().nlink == 0 { return Err(ENOENT); } // removed meanwhile
+        if top.node.is_dir() != new[0].mnt.node.is_dir() { return Err(ENOTDIR); }
+        new[0].parent = top.mnt.id;
+        new[0].rel = if top.same(on.last()) { rel } else { String::new() };
+        new[0].on = On::Node(top.node);
+        for e in new { t.insert(e); }
+        Ok(())
+    }
+
+    /// Mount something new (a private tmpfs, a view of /proc, a volume).
+    pub fn mount(&self, on: &Pos, mnt: Arc<Mnt>) -> Result<(), i64> {
+        self.attach(on, alloc::vec![Entry { mnt, parent: 0, on: On::Root, rel: String::new(), locked: false }])
+    }
+
+    /// mount --bind, --rbind
+    pub fn bind(&self, src: &Pos, on: &Pos, recurse: bool) -> Result<(), i64> {
+        let l = src.last();
+        let mut masks: Vec<Mask> = Vec::new();
+        let new = {
+            let t = self.table.lock();
+            if !t.live.contains_key(&l.mnt.id) { return Err(EINVAL); }
+            let path = vfs::normalize("/", &format!("{}{}", l.mnt.root, src.in_mount()));
+            let mut new = alloc::vec![Entry { mnt: l.mnt.again(l.node.clone(), &path), parent: 0, on: On::Root, rel: String::new(), locked: false }];
+            let id = new[0].mnt.id;
+            let mut ids = BTreeMap::new();
+            for e in t.children(l.mnt.id).into_iter().filter_map(|c| t.live.get(&c)) {
+                let Some(rel) = Table::within(&l.node, &l.mnt, e) else { continue };
+                if recurse {
+                    for x in t.tree(e.mnt.id) {
+                        let Some(o) = t.live.get(&x) else { continue };
+                        // each once more, but not without end
+                        if t.live.len() + new.len() > MAX_MOUNTS { return Err(ENOSPC); }
+                        let m = o.mnt.again(o.mnt.node.clone(), &o.mnt.root);
+                        ids.insert(x, m.id);
+                        let first = x == e.mnt.id;
+                        new.push(Entry { mnt: m, parent: if first { id } else { ids[&o.parent] }, on: o.on.clone(), rel: if first { rel.clone() } else { o.rel.clone() }, locked: o.locked });
+                    }
+                } else if e.locked {
+                    return Err(EINVAL); // it would show what is below
+                } else if let On::Graft { dir, name, under } = &e.on {
+                    masks.push(Mask { parent: id, dir: dir.clone(), name: name.clone(), under: under.clone() });
+                }
+            }
+            ids.insert(l.mnt.id, id);
+            for m in t.masks.values() { if let Some(&p) = ids.get(&m.parent) { masks.push(Mask { parent: p, ..m.clone() }); } }
+            new
+        };
+        self.attach(on, new)?;
+        let mut t = self.table.lock();
+        for m in masks { t.mask(m); }
+        Ok(())
+    }
+
+    /// The mount whose root `at` is, with what is stacked on it.
+    fn topmost(&self, t: &Table, at: Pos) -> Result<Entry, i64> {
+        let l = t.cross(at.last().clone(), None);
+        if !l.is_mount_root() { return Err(EINVAL); }
+        t.live.get(&l.mnt.id).cloned().ok_or(EINVAL)
+    }
+
+    /// MS_MOVE
+    pub fn move_mount(&self, src: Pos, on: &Pos) -> Result<(), i64> {
+        let mut t = self.table.lock();
+        let e = self.topmost(&t, src)?;
+        if matches!(e.on, On::Root) || e.locked { return Err(EINVAL); }
+        let top = t.cross(on.last().clone(), None);
+        let id = e.mnt.id;
+        if !t.live.contains_key(&top.mnt.id) { return Err(EINVAL); }
+        if t.tree(id).contains(&top.mnt.id) { return Err(ELOOP); }
+        if top.node.is_dir() != e.mnt.node.is_dir() { return Err(ENOTDIR); }
+        let rel = if top.same(on.last()) { on.in_mount() } else { String::new() };
+        t.unmask(id);
+        t.relocate(id, top.mnt.id, On::Node(top.node), rel);
+        Ok(())
+    }
+
+    /// MS_REMOUNT: new flags for the mount at `at`. Those a more privileged
+    /// namespace set stay.
+    pub fn remount(&self, at: Pos, flags: u32, bind: bool) -> Result<(), i64> {
+        let t = self.table.lock();
+        let e = self.topmost(&t, at)?;
+        let m = &e.mnt;
+        // without MS_BIND the filesystem itself changes: only one of ours
+        if !bind && self.owner.is_some() && !(m.fstype == "tmpfs" && !e.locked && m.lock.load(Relaxed) == 0) { return Err(EPERM); }
+        if m.lock.load(Relaxed) & !flags != 0 { return Err(EPERM); }
+        if flags & RO != 0 && !m.ro() && m.writers.load(Relaxed) > 0 { return Err(EBUSY); }
+        m.flags.store(flags & FLAGS, Relaxed);
+        Ok(())
+    }
+
+    pub fn umount(&self, at: Pos, detach: bool) -> Result<(), i64> {
+        let mut t = self.table.lock();
+        let e = self.topmost(&t, at)?; // `at` is gone now: only others count as users
+        if matches!(e.on, On::Root) || e.locked { return Err(EINVAL); }
+        let id = e.mnt.id;
+        let tree = t.tree(id);
+        // (the table and `e`)
+        if !detach && (tree.len() > 1 || Arc::strong_count(&e.mnt) > 2) { return Err(EBUSY); }
+        drop(e);
+        t.unmask(id);
+        for m in tree { if let Some(e) = t.live.remove(&m) { t.dead.insert(m, (id, e)); } }
+        // the place is free; what was below stays together
+        if let Some((p, on)) = t.dead.get(&id).map(|d| (d.1.parent, d.1.on.clone())) { t.index(id, p, &on, false); }
+        if let Some(d) = t.dead.get_mut(&id) { d.1.on = On::Root; }
+        t.collect();
+        Ok(())
+    }
+
+    /// pivot_root(2). Returns the old root and the new one: the caller
+    /// moves the tasks that were in the old.
+    pub fn pivot(&self, root: &Pos, new: &Pos, old: &Pos) -> Result<(Loc, Loc), i64> {
+        let mut t = self.table.lock();
+        let (r, n) = (root.last().clone(), new.last().clone());
+        let o = t.cross(old.last().clone(), None);
+        let (Some(re), Some(ne), true) = (t.live.get(&r.mnt.id).cloned(), t.live.get(&n.mnt.id).cloned(), t.live.contains_key(&o.mnt.id)) else { return Err(EINVAL) };
+        if n.mnt.id == r.mnt.id || o.mnt.id == r.mnt.id { return Err(EBUSY); }
+        if !r.is_mount_root() || !n.is_mount_root() || ne.locked || matches!(ne.on, On::Root) { return Err(EINVAL); }
+        // put_old at or below new_root, and new_root below the root
+        if old.floor(new).is_none() || new.floor(root).is_none() || !t.tree(n.mnt.id).contains(&o.mnt.id) || !t.tree(r.mnt.id).contains(&n.mnt.id) { return Err(EINVAL); }
+        let rel = if o.same(old.last()) { old.in_mount() } else { String::new() };
+        t.unmask(n.mnt.id);
+        // the new one leaves its place first, then takes that of the old
+        let top = matches!(re.on, On::Root);
+        t.relocate(n.mnt.id, n.mnt.id, On::Root, String::new());
+        t.relocate(r.mnt.id, o.mnt.id, On::Node(o.node), rel);
+        t.relocate(n.mnt.id, if top { n.mnt.id } else { re.parent }, re.on, re.rel);
+        if let Some(e) = t.live.get_mut(&n.mnt.id) { e.locked = re.locked; }
+        if let Some(e) = t.live.get_mut(&r.mnt.id) { e.locked = false; }
+        Ok((r, n))
+    }
+
+    /// Is a whole instance of this filesystem visible? A new one may show no
+    /// more than those there are. Some(flags it must keep).
+    pub fn visible(&self, node: &Arc<Node>) -> Option<u32> {
+        let t = self.table.lock();
+        t.live.values().find(|e| Arc::ptr_eq(&e.mnt.node, node) && t.children(e.mnt.id).is_empty() && !t.masks.keys().any(|m| m.0 == e.mnt.id)).map(|e| e.mnt.lock.load(Relaxed))
+    }
+}
+
+// ------------------------------------------------------------ views
+
+/// unshare(CLONE_NEWNS), clone: the view and working directory of a task
+/// in a new namespace that `owner` owns, made from its present ones.
+pub fn unshare(view: Option<&View>, cwd: &str, cwd_at: Option<&Arc<Pos>>, owner: UserNsRef) -> Result<(Arc<View>, Option<Arc<Pos>>), i64> {
+    if let Some(ns) = view.and_then(|v| v.ns.as_ref()) {
+        let v = view.unwrap();
+        let (new, map) = ns.copy(owner.clone());
+        if !same_ns(&ns.owner, &owner) { new.lock_all(); }
+        let moved = |p: &Pos| -> Option<Arc<Pos>> {
+            if !p.ns.as_ref().is_some_and(|n| Arc::ptr_eq(n, ns)) { return None; }
+            // only from the last mount on: above it can be detached ones
+            let mut chain: Vec<(String, Loc)> = Vec::new();
+            for (n, l) in p.chain.iter().rev() {
+                let Some(m) = map.get(&l.mnt.id) else { break };
+                chain.push((n.clone(), Loc { node: l.node.clone(), mnt: m.clone() }));
+            }
+            chain.reverse();
+            if chain.is_empty() { None } else { Some(Arc::new(Pos { ns: Some(new.clone()), chain })) }
+        };
+        let root = moved(&v.root).ok_or(EINVAL)?;
+        let cwd = cwd_at.map(|c| moved(c).unwrap_or_else(|| c.clone()));
+        return Ok((Arc::new(View { ns: Some(new), root, jail: v.jail }), cwd));
+    }
+    let new = MountNs::from_global(owner.clone());
+    if owner.is_some() { new.lock_all(); }
+    let first = new.table.lock().live.values().find(|e| matches!(e.on, On::Root)).map(|e| Loc::root_of(&e.mnt)).ok_or(EINVAL)?;
+    let top = Pos::at(Some(new.clone()), first);
+    // the same places by path, if they are still there
+    let find = |p: &str, node: Option<&Arc<Node>>| -> Option<Arc<Pos>> {
+        let Ok(Found { pos, missing: None }) = walk(&top, top.clone(), 0, p, true, None) else { return None };
+        if node.is_some_and(|n| !Arc::ptr_eq(n, &pos.last().node)) { return None; }
+        Some(Arc::new(pos))
+    };
+    let root = match view { Some(v) => find(&v.root.names(1), Some(&v.root.last().node)).ok_or(EINVAL)?, None => Arc::new(top.clone()) };
+    let old = match cwd_at { Some(c) => find(&c.names(1), Some(&c.last().node)).or_else(|| Some(c.clone())), None => find(cwd, None) };
+    let cwd = old.or_else(|| Some(root.clone()));
+    Ok((Arc::new(View { ns: Some(new), root, jail: view.is_some_and(|v| v.jail) }), cwd))
+}
+
+/// Is the task's root something else than its namespace's?
+pub fn chrooted(v: &View) -> bool {
+    match &v.ns {
+        None => !v.root.last().same(&global_root()),
+        Some(ns) => { let t = ns.table.lock(); !t.live.values().any(|e| matches!(e.on, On::Root) && Loc::root_of(&e.mnt).same(v.root.last())) }
+    }
+}
+
+/// A task's root after pivot_root made `new` the root of `ns`.
+pub fn pivoted(ns: &Arc<MountNs>, new: &Loc) -> Arc<Pos> { Arc::new(Pos::at(Some(ns.clone()), new.clone())) }
+pub fn is_at(p: &Pos, l: &Loc) -> bool { p.last().same(l) }
+
+// ------------------------------------------------------------ the walk
+
+pub struct Found { pub pos: Pos, /// the last component, if nothing has that name
+    pub missing: Option<String> }
+
+/// Ids and rights the walk is made with (None: the kernel's).
+pub type Walker<'a> = Option<&'a dyn Fn(&Node) -> bool>;
+
+/// `walk` from a working directory or descriptor: not above the root if it
+/// is below that, and not above itself if it is somewhere else.
+pub fn walk_from(root: &Pos, start: Pos, path: &str, follow: bool, may_search: Walker) -> Result<Found, i64> {
+    let floor = start.floor(root).unwrap_or(start.chain.len() - 1);
+    walk(root, start, floor, path, follow, may_search)
+}
+
+/// Is entry `name` of `dir` a mount of the global tree?
+pub fn is_graft(dir: &Arc<Node>, name: &str) -> bool {
+    vfs::graft(dir, name).is_some() || Arc::ptr_eq(dir, &vfs::root()) && statics().iter().any(|s| s.0[1..] == *name)
+}
+
+/// Follow `path` from `start`, ".." not going above chain index `floor`,
+/// absolute symlinks starting again at `root`.
+pub fn walk(root: &Pos, start: Pos, floor: usize, path: &str, follow: bool, may_search: Walker) -> Result<Found, i64> {
+    let mut todo: Vec<String> = path.split('/').rev().filter(|c| !c.is_empty() && *c != ".").map(String::from).collect();
+    let (mut ns, mut chain, mut floor) = if path.starts_with('/') { (root.ns.clone(), root.chain.clone(), root.chain.len() - 1) } else { (start.ns, start.chain, floor) };
+    let mut links = 0;
+    while let Some(c) = todo.pop() {
+        let cur = chain[chain.len() - 1].1.clone();
+        if !cur.node.is_dir() { return Err(ENOTDIR); }
+        if may_search.is_some_and(|f| !f(&cur.node)) { return Err(EACCES); }
+        if c == ".." {
+            if chain.len() - 1 > floor {
+                chain.pop();
+                let i = chain.len() - 1;
+                // the parent may have been mounted over since
+                if let (Some(n), true) = (&ns, i > floor) { chain[i].1 = n.cross(chain[i].1.clone(), None); }
+            }
+            continue;
+        }
+        if c.len() > 255 || chain.len() >= MAX_DEPTH { return Err(-36); }
+        let Some(node) = vfs::child(&cur.node, &c) else {
+            if !todo.is_empty() { return Err(ENOENT); }
+            // a directory that was removed takes no new entries
+            if cur.node.inner.lock().nlink == 0 { return Err(ENOENT); }
+            return Ok(Found { pos: Pos { ns, chain }, missing: Some(c) });
+        };
+        let link = match &node.inner.lock().kind { Kind::Symlink(t) => Some(t.clone()), _ => None };
+        if let (Some(t), true) = (link, follow || !todo.is_empty()) {
+            links += 1;
+            if links > MAX_LINKS { return Err(ELOOP); }
+            if let Some(p) = own_fd(&chain, &c) {
+                // /proc/self/fd/N is the open file itself, not its path
+                match p.floor(root) { Some(i) => floor = i, None => floor = p.chain.len() - 1 }
+                (ns, chain) = (p.ns, p.chain);
+                continue;
+            }
+            if t.is_empty() { return Err(ENOENT); }
+            if t.starts_with('/') { (ns, chain, floor) = (root.ns.clone(), root.chain.clone(), root.chain.len() - 1); }
+            todo.extend(t.split('/').rev().filter(|c| !c.is_empty() && *c != ".").map(String::from));
+            continue;
+        }
+        let l = Loc { node, mnt: cur.mnt.clone() };
+        let l = match &ns {
+            Some(n) => n.cross(l, Some((&cur.node, &c))),
+            None => match vfs::graft(&cur.node, &c) { Some(m) => Loc { node: l.node, mnt: m }, None => l },
+        };
+        chain.push((c, l));
+    }
+    Ok(Found { pos: Pos { ns, chain }, missing: None })
+}
+
+/// `name` in the directory /proc/self/fd: where that file is.
+fn own_fd(chain: &[(String, Loc)], name: &str) -> Option<Pos> {
+    let n = chain.len();
+    if n < 3 || chain[n - 1].0 != "fd" || chain[n - 3].1.node.ino != vfs::PROC_ROOT_INO.load(Relaxed) { return None; }
+    let who = &chain[n - 2].0;
+    let fd: usize = name.parse().ok()?;
+    let files = crate::proc::with_current(|p| if who == "self" || who == "thread-self" || who.parse() == Ok(p.tgid) { Some(p.files.clone()) } else { None })?;
+    let f = files.lock().fds.get(fd)?.clone()?;
+    file_pos(&f)
+}
+
+/// Where an open file is. One opened by an ordinary task has no chain: it
+/// stands alone.
+pub fn file_pos(f: &super::file::FileRef) -> Option<Pos> {
+    let g = f.lock();
+    if let Some(p) = &g.at { return Some((**p).clone()); }
+    let super::file::FileKind::Node(node) = &g.kind else { return None };
+    Some(Pos { ns: None, chain: alloc::vec![(g.path.clone(), Loc { node: node.clone(), mnt: global_root().mnt })] })
+}
+
+// ------------------------------------------------------------ /proc/mounts, mountinfo
+
+pub struct Row { pub id: u64, pub parent: u64, pub root: String, pub point: String, pub fstype: String, pub source: String, pub opts: String }
+
+fn opts(f: u32, vol: Option<u16>) -> String {
+    // a volume has options of its own (uid, masks)
+    let (ro, more) = vol.map_or((false, String::new()), super::volume::mount_opts);
+    let mut s = String::from(if ro || f & RO != 0 { "ro" } else { "rw" });
+    for (b, n) in [(NOSUID, ",nosuid"), (NODEV, ",nodev"), (NOEXEC, ",noexec")] { if f & b != 0 { s.push_str(n); } }
+    s.push_str(&more);
+    s
+}
+
+/// The mounts a task with this view sees, with paths from its root.
+pub fn rows(view: Option<&View>) -> Vec<Row> {
+    let row = |m: &Mnt, parent: u64, point: String| Row { id: m.id, parent, root: m.root.clone(), point, fstype: m.fstype.clone(), source: m.source.clone(), opts: opts(m.flags(), m.vol()) };
+    let Some(v) = view else { return global_rows() };
+    let base = v.root.in_mount();
+    let top = v.root.last().mnt.id;
+    if v.ns.is_none() {
+        // a chroot in the initial namespace: what is below its root
+        let real = v.root.global_path();
+        let mut out: Vec<Row> = Vec::new();
+        for mut r in global_rows() {
+            let p = match beneath(&r.point, &real) { Some("") => String::from("/"), Some(x) => x.to_string(), None => continue };
+            r.point = p;
+            out.push(r);
+        }
+        // the root itself, even if it is not a mount point
+        if !out.iter().any(|r| r.point == "/") {
+            let mut r = row(&v.root.last().mnt, ROOT_ID, String::from("/"));
+            r.root = vfs::normalize("/", &format!("{}{}", r.root, base));
+            out.insert(0, r);
+        }
+        return out;
+    }
+    let t = v.ns.as_ref().unwrap().table.lock();
+    // where each mount is, from the mount the task's root is in (None: not
+    // below it); every one is worked out once
+    let mut at: BTreeMap<u64, Option<String>> = BTreeMap::new();
+    at.insert(top, Some(String::new()));
+    let mut out = Vec::new();
+    for e in t.live.values() {
+        let mut up = Vec::new();
+        let mut cur = e;
+        while !at.contains_key(&cur.mnt.id) {
+            up.push(cur);
+            match t.live.get(&cur.parent) { Some(p) if !matches!(cur.on, On::Root) => cur = p, _ => { at.insert(cur.mnt.id, None); up.pop(); } }
+        }
+        while let Some(x) = up.pop() { let p = at[&x.parent].as_ref().map(|p| format!("{}{}", p, x.rel)); at.insert(x.mnt.id, p); }
+        let Some(path) = &at[&e.mnt.id] else { continue };
+        if e.mnt.id == top { out.push(row(&e.mnt, e.parent, String::from("/"))); continue; }
+        let p = if base.is_empty() { path.as_str() } else { match beneath(path, &base) { Some(p) => p, None => continue } };
+        out.push(row(&e.mnt, e.parent, if p.is_empty() { String::from("/") } else { p.to_string() }));
+    }
+    out
+}
+
+fn global_rows() -> Vec<Row> {
+    let (src, fst) = root_source();
+    let mut out = alloc::vec![Row { id: ROOT_ID, parent: 1, root: String::from("/"), point: String::from("/"), fstype: fst.to_string(), source: src, opts: opts(0, None) }];
+    let mut add = |id: u64, root: &str, point: &str, fst: &str, src: &str, opts: String| {
+        let parent = out.iter().rev().filter(|r| beneath(point, &r.point).is_some()).max_by_key(|r| r.point.len()).map_or(ROOT_ID, |r| r.id);
+        out.push(Row { id, parent, root: root.to_string(), point: point.to_string(), fstype: fst.to_string(), source: src.to_string(), opts });
+    };
+    for (i, (t, fst, src, f)) in statics().into_iter().enumerate() { add(ROOT_ID + 1 + i as u64, "/", t, fst, src, opts(f, None)); }
+    for m in vfs::MOUNTS.lock().iter() {
+        add(m.mnt.id, &m.mnt.root, &m.target, &m.mnt.fstype, &m.mnt.source, opts(m.mnt.flags(), m.mnt.vol()));
+    }
+    out
+}
+
+/// Blanks and backslashes in a field, as the kernel writes them.
+fn esc(s: &str) -> String {
+    let mut o = String::new();
+    for c in s.chars() { match c { ' ' => o.push_str("\\040"), '\t' => o.push_str("\\011"), '\n' => o.push_str("\\012"), '\\' => o.push_str("\\134"), c => o.push(c) } }
+    if o.is_empty() { o.push_str("none"); }
+    o
+}
+
+pub fn proc_mounts(view: Option<&View>, s: &mut String) {
+    use core::fmt::Write;
+    for r in rows(view) { let _ = writeln!(s, "{} {} {} {},relatime 0 0", esc(&r.source), esc(&r.point), r.fstype, r.opts); }
+}
+
+pub fn mountinfo(view: Option<&View>, s: &mut String) {
+    use core::fmt::Write;
+    for r in rows(view) {
+        let rw = if r.opts.starts_with("ro") { "ro" } else { "rw" };
+        let _ = writeln!(s, "{} {} 0:{} {} {} {},relatime - {} {} {}", r.id, r.parent, r.id, esc(&r.root), esc(&r.point), r.opts, r.fstype, esc(&r.source), rw);
+    }
+}
+
+pub fn check_rw(m: Option<&Arc<Mnt>>) -> Result<(), i64> { if m.is_some_and(|m| m.ro()) { Err(EROFS) } else { Ok(()) } }
+
+/// The path of something as a task with this view sees it: `path` is what
+/// its opener saw, `at` where it is. One that does not lead there says so:
+/// it must not name another file of the reader's.
+pub fn show_path(path: &str, at: Option<&Pos>, view: Option<&View>) -> String {
+    match (at, view) {
+        (Some(p), Some(v)) => { let (s, ok) = p.show(&v.root); if ok { s } else { format!("(unreachable){}", s) } }
+        (Some(p), None) => { let (s, ok) = p.show(&Pos::at(None, global_root())); if ok { s } else { format!("(unreachable){}", s) } }
+        (None, Some(v)) if v.ns.is_none() => match beneath(path, &v.root.global_path()) { Some("") => String::from("/"), Some(s) => s.to_string(), None => path.to_string() },
+        _ => path.to_string(),
+    }
+}
