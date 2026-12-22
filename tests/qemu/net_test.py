@@ -38,6 +38,8 @@ class VM:
         for _ in range(100):
             try: self.s = socket.create_connection(("127.0.0.1", port)); break
             except OSError: time.sleep(0.1)
+            if self.q.poll() is not None: break
+        if self.q.poll() is not None: raise RuntimeError("QEMU did not start, see above (a port in use? set QS_PORT)")
         self.s.settimeout(0.2)
         self.n = 0
     def login(self):
@@ -126,6 +128,9 @@ def tcp():
         vm.nettest("churn 127.0.0.1 7100 200"); vm.nettest("churn ::1 7100 200")
         # (services that start late put files into memory: let them finish)
         while float(vm.run("cat /proc/uptime")[1].split()[0]) < 90: time.sleep(5)
+        # the tables keep the size of the first burst: only growth after that
+        # is a leak
+        vm.nettest("churn 127.0.0.1 7100 6000", 400); vm.nettest("hold 127.0.0.1 7100 4 240", 200); time.sleep(36)
         before = mem(vm)
         vm.nettest("churn 127.0.0.1 7100 6000", 400)
         vm.nettest("hold 127.0.0.1 7100 4 240", 200)
@@ -134,7 +139,7 @@ def tcp():
         time.sleep(32); after = mem(vm)
         rows = vm.run("/mnt/d/nettest rows 7100")[1]
         check(rows == "1", "TIME_WAIT is over, only the listener is left", rows)
-        check(after.get("KernelHeapUsed", 0) - before.get("KernelHeapUsed", 0) < 300, "7000 connections leave nothing on the kernel heap (kB)", (before, after))
+        check(after.get("KernelHeapUsed", 0) - before.get("KernelHeapUsed", 0) < 64, "7000 connections leave nothing on the kernel heap (kB)", (before, after))
         # a flood that nobody answers: no network card, so SYN-ACKs go nowhere
         vm.run("/mnt/d/nettest serve 127.0.0.1 7101 64 &")
         time.sleep(1)
@@ -356,6 +361,11 @@ def server():
         try: return all(urllib.request.urlopen(f"http://127.0.0.1:{PORT + 11}/", timeout=8).status == 200 for _ in range(n))
         except OSError: return False
     try:
+        # sshd makes its host keys at the first boot; nginx comes without a site
+        end = time.time() + 120
+        while not banner() and time.time() < end: time.sleep(2)
+        vm.ok("mkdir -p /var/www/localhost/htdocs; echo hello > /var/www/localhost/htdocs/index.html")
+        vm.ok("printf 'server {\\n listen 80 default_server;\\n root /var/www/localhost/htdocs;\\n}\\n' > /etc/nginx/http.d/test.conf")
         vm.ok("bootctl start nginx"); time.sleep(6)
         check(banner(), "sshd answers"); check(http(), "nginx answers")
         out = vm.ok("tnufw enable"); check("port 22 is closed" in out, "enabling on the console warns about sshd", out)
@@ -366,7 +376,6 @@ def server():
         out = vm.fails("tnufw deny ssh"); check("not done" in out, "locking oneself out needs --force", out); vm.fails("tnufw delete 22"); check(banner(), "ssh still reachable")
         vm.ok("tnufw allow http"); check(http(), "http allowed"); vm.ok("tnufw deny ssh --force"); check(not banner(), "--force does it"); vm.ok("tnufw allow ssh"); s.close()
         vm.ok("bootctl restart sshd"); time.sleep(6); check(banner(), "sshd restarts while connections linger")
-        
         while float(vm.run("cat /proc/uptime")[1].split()[0]) < 90: time.sleep(5)
         before = mem(vm); check(http(1500), "1500 HTTP requests"); time.sleep(35); after = mem(vm)
         check(after["KernelHeapUsed"] - before["KernelHeapUsed"] < 500, "leave nothing on the kernel heap (kB)", (before, after)); print("       ", before, after)

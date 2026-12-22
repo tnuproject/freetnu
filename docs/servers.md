@@ -43,10 +43,19 @@ user (uids from 130; `sshd` is 22 and `postgres` 70, as on Alpine).
 
 Certificates: `certbot`, `certbot-nginx`, `certbot-apache`.
 
+## Firewall and kernel settings
+
+```bash
+sudo tnufw allow ssh; sudo tnufw allow http; sudo tnufw enable
+echo 'kernel.profile = server' | sudo tee /etc/sysctl.d/10-profile.conf
+```
+
+See [firewall.md](firewall.md) and [kernel-profiles.md](kernel-profiles.md).
+
 ## Limits
 
-- No packet filter yet: `iptables`/`nftables` and `fail2ban` are not in the
-  repository, because the kernel has no netfilter.
+- The firewall is `tnufw` ([firewall.md](firewall.md)). `iptables`, `nftables`
+  and `fail2ban` are not in the repository: the kernel has no netfilter.
 - Daemons run under one big kernel lock: fine for home and small servers, not
   for heavy multi-core loads.
 - `lsusb` prints `unable to initialize usb spec` (libudev-zero has no hardware

@@ -193,6 +193,8 @@ sudo mount -t vfat -o uid=1000 /dev/sdb1 /mnt   # manual mount (FAT read-write, 
 - [Wi-Fi](docs/wifi.md): chips, firmware, `wifi` tool, troubleshooting
 - [KDE Plasma and Wayland](docs/desktop-kde-wayland.md): how the desktop runs on FreeTNU
 - [Servers](docs/servers.md): the server edition, bootd units for nginx, Apache, MariaDB, PostgreSQL, sshd…
+- [Firewall](docs/firewall.md): `tnufw`, the packet filter, flood protection
+- [Kernel profiles](docs/kernel-profiles.md): `balanced`, `desktop`, `server`, `sysctl`
 - [X11](docs/x11.md): Xorg on the framebuffer
 - [Root filesystem](docs/rootfs.md): the on-disk ext3/ext4 root, journaling, page cache, xattrs/ACLs, crash safety
 - [OTA updates and releases](docs/ota.md): bundles, signing, the release workflow

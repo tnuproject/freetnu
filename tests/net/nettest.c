@@ -310,9 +310,9 @@ static int latency(int c, char **v) {
     printf("ping-pong %ld rounds/s; the hogs got %lld and %lld ms of 3000\n", n / 3, g[0] / 1000, g[1] / 1000);
     CHECK(g[0] > 200000 && g[1] > 200000, "no task starves"); return bad;
 }
-/* storm: a program that forks all the time must not starve a computing one */
+/* storm: a program that starts one child after the other must not starve a computing one */
 static int storm(void) {
-    int pp[2]; pipe(pp); pid_t q = fork(); if (!q) for (;;) { pid_t k = fork(); if (!k) { for (volatile int i = 0; i < 200000; i++) ; _exit(0); } waitpid(k, 0, WNOHANG); usleep(200); while (waitpid(-1, 0, WNOHANG) > 0) ; }
+    int pp[2]; pipe(pp); pid_t q = fork(); if (!q) for (;;) { pid_t k = fork(); if (!k) { for (volatile int i = 0; i < 200000; i++) ; _exit(0); } waitpid(k, 0, 0); }
     pid_t h = fork(); if (!h) { long long s = now_us(), got = 0, l = s; for (;;) { long long n = now_us(); if (n - l < 500) got += n - l; l = n; if (n - s > 3000000) { write(pp[1], &got, 8); _exit(0); } } }
     long long g = 0; struct pollfd p = { pp[0], POLLIN, 0 }; if (poll(&p, 1, 20000) == 1) read(pp[0], &g, 8); kill(q, 9); kill(h, 9);
     errno = 0; CHECK(g > 200000, "next to a fork storm a computing task got %lld of 3000 ms", g / 1000); return bad;

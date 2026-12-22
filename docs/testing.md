@@ -25,6 +25,17 @@ python3 tools/qemu_script.py build/freetnu.iso test.txt --out log.txt \
 To pick another boot menu entry, send `MON sendkey down` (and `ret`) in the
 first two seconds.
 
+## Network, firewall and kernel profiles
+
+`tests/qemu/net_test.py [--iso FILE] SUITE...` boots its own machines and checks
+them from inside and from the host; `--help` lists the suites. It needs `zig`
+(for the static test program `tests/net/nettest.c`) and `mke2fs`. The rule
+parser and the fragment reassembly also run on the build host:
+
+```
+rustc --edition 2021 --test tests/net_units.rs -o build/net_units && build/net_units
+```
+
 ## In the system
 
 - `ktrace NAME` logs every syscall of processes whose name starts with NAME

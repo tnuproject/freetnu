@@ -3,7 +3,7 @@
 //! One source file for both sides: the kernel's packet filter (filter.rs)
 //! and `tnufw` (userland/src/lib.rs includes this file as `tnu::fwrule`), so a
 //! rule the tool accepts is a rule the kernel accepts. Only `core` and
-//! `alloc`; tests/fwrule_test.rs runs it on the build host.
+//! `alloc`; tests/net_units.rs runs it on the build host.
 //!
 //!     default in accept|drop
 //!     allow|deny in tcp|udp|icmp|any [PORT[-PORT]] [from CIDR] [on IFACE]
