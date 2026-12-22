@@ -59,3 +59,45 @@ pub fn service() {
         FILES.lock().insert(p, slot);
     }
 }
+
+/// Largest file `load` accepts: the biggest images in linux-firmware for the
+/// GPUs we have drivers for are NVIDIA's GSP (about 70 MiB).
+pub const MAX_SIZE: usize = 128 << 20;
+
+/// Is `name` a path below the firmware directory and nothing else? Drivers
+/// build names from tables, but some take them from options: no `..`, no
+/// absolute path, no empty component.
+fn valid(name: &str) -> bool {
+    !name.is_empty() && name.len() < 200 && !name.starts_with('/')
+        && name.split('/').all(|c| !c.is_empty() && c != "." && c != ".." && c.bytes().all(|b| b.is_ascii_graphic()))
+}
+
+/// Read the firmware file `name` (for example `i915/tgl_dmc_ver2_12.bin`)
+/// now. For code that runs in process context (a driver attaching after the
+/// root file system is mounted): unlike `get` it may read the disk. Errors
+/// are negative errno values: -22 for a name that is not a plain relative
+/// path, -2 when there is no such file, -27 when it is larger than MAX_SIZE.
+pub fn load(name: &str) -> Result<Arc<Vec<u8>>, i64> {
+    if !valid(name) {
+        crate::klog!("firmware: refused name {:?}", name);
+        return Err(-22);
+    }
+    // updates/ first, as on Linux: a file put there by the administrator
+    // wins over the package's
+    for dir in ["/lib/firmware/updates", "/lib/firmware"] {
+        let path = alloc::format!("{}/{}", dir, name);
+        // the node must be a regular file reached without leaving the directory
+        let Ok(node) = crate::fs::vfs::lookup(&path, true) else { continue };
+        if node.is_dir() { continue; }
+        if node.size() as usize > MAX_SIZE {
+            crate::klog!("firmware: {} is {} bytes, more than the {} allowed", path, node.size(), MAX_SIZE);
+            return Err(-27);
+        }
+        if let Some(d) = crate::fs::vfs::read_file(&path) {
+            if LOGGED.lock().insert(path.clone()) { crate::klog!("firmware: loaded {} ({} bytes)", path, d.len()); }
+            return Ok(Arc::new(d));
+        }
+    }
+    if LOGGED.lock().insert(String::from(name)) { crate::klog!("firmware: {} not found in /lib/firmware", name); }
+    Err(-2)
+}

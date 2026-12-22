@@ -13,6 +13,7 @@ pub mod fbdev;
 pub mod drm;
 pub mod gpu;
 pub mod gfxtest;
+pub mod gfxsysfs;
 pub mod aml;
 pub mod laptop;
 pub mod touchpad;

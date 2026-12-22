@@ -284,22 +284,7 @@ extern "C" fn kmain() -> ! {
         // libdrm look up (drmGetDevice: /sys/dev/char/226:0/device/subsystem)
         let _ = vfs::mkdir_p("/dev/dri", 0o755, 0, 0);
         let _ = vfs::create("/dev/dri/card0", Kind::Dev(Device::Dri), 0o666, 0, 27);
-        let _ = vfs::mkdir_p("/dev/dri/by-path", 0o755, 0, 0);
-        let _ = vfs::create("/dev/dri/by-path/platform-simple-framebuffer.0-card", Kind::Symlink(String::from("../card0")), 0o777, 0, 0);
-        let drm = "/sys/devices/platform/simple-framebuffer.0/drm/card0";
-        let _ = vfs::mkdir_p(drm, 0o755, 0, 0);
-        let _ = vfs::create(&alloc::format!("{}/dev", drm), Kind::File(alloc::vec::Vec::from(&b"226:0\n"[..])), 0o444, 0, 0);
-        let _ = vfs::create(&alloc::format!("{}/uevent", drm), Kind::File(alloc::vec::Vec::from(&b"MAJOR=226\nMINOR=0\nDEVNAME=dri/card0\nDEVTYPE=drm_minor\n"[..])), 0o444, 0, 0);
-        let _ = vfs::create(&alloc::format!("{}/device", drm), Kind::Symlink(String::from("../../../simple-framebuffer.0")), 0o777, 0, 0);
-        let _ = vfs::create(&alloc::format!("{}/subsystem", drm), Kind::Symlink(String::from("../../../../../class/drm")), 0o777, 0, 0);
-        let _ = vfs::mkdir_p(&alloc::format!("{}/card0-Unknown-1", drm), 0o755, 0, 0);
-        let _ = vfs::create(&alloc::format!("{}/card0-Unknown-1/status", drm), Kind::File(alloc::vec::Vec::from(&b"connected\n"[..])), 0o444, 0, 0);
-        let _ = vfs::create(&alloc::format!("{}/card0-Unknown-1/enabled", drm), Kind::File(alloc::vec::Vec::from(&b"enabled\n"[..])), 0o444, 0, 0);
-        let _ = vfs::mkdir_p("/sys/class/drm", 0o755, 0, 0);
-        let _ = vfs::create("/sys/class/drm/card0", Kind::Symlink(String::from("../../devices/platform/simple-framebuffer.0/drm/card0")), 0o777, 0, 0);
-        let _ = vfs::create("/sys/class/drm/card0-Unknown-1", Kind::Symlink(String::from("../../devices/platform/simple-framebuffer.0/drm/card0/card0-Unknown-1")), 0o777, 0, 0);
-        let _ = vfs::create("/sys/class/drm/version", Kind::File(alloc::vec::Vec::from(&b"drm 1.1.0 20060810\n"[..])), 0o444, 0, 0);
-        let _ = vfs::create("/sys/dev/char/226:0", Kind::Symlink(String::from("../../devices/platform/simple-framebuffer.0/drm/card0")), 0o777, 0, 0);
+        drivers::drm::register_sysfs();
         let _ = vfs::create("/sys/dev/char/29:0", Kind::Symlink(String::from("../../devices/platform/simple-framebuffer.0/graphics/fb0")), 0o777, 0, 0);
     }
     net::init();

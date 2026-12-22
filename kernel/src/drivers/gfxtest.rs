@@ -22,6 +22,7 @@ use spin::Mutex;
 const GT_CREATE: u64 = 0x4701; // arg: { u32 pages, u32 flags } -> buffer descriptor
 const GT_FENCE: u64 = 0x4702;  // arg: milliseconds -> fence descriptor
 const GT_FRAMES: u64 = 0x4703; // -> frames entered anywhere in the system
+const GT_FIRMWARE: u64 = 0x4704; // arg: name (C string) -> size of the file, as a driver would load it
 // ioctls of a buffer
 const GB_MOVE: u64 = 0x4710;   // move to new frames -> mappings revoked
 const GB_REVOKE: u64 = 0x4711; // revoke only -> mappings revoked
@@ -145,6 +146,10 @@ pub fn ioctl(req: u64, arg: u64) -> i64 {
         }
         GT_FENCE => devfile::install(Arc::new(Fence { at_ms: crate::arch::pit::uptime_ms() + arg.min(60_000) }), crate::fs::file::O_RDONLY | crate::fs::file::O_CLOEXEC),
         GT_FRAMES => devmap::frames() as i64,
+        GT_FIRMWARE => match crate::syscall::ustr(arg) {
+            Ok(name) => match crate::drivers::firmware::load(&name) { Ok(d) => d.len() as i64, Err(e) => e },
+            Err(e) => e,
+        },
         _ => -25,
     }
 }
