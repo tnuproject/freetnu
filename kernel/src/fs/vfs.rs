@@ -29,7 +29,8 @@ pub enum Device {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Cmdline, Mounts, Pci, Loadavg, Stat, Filesystems,
     NetDev, NetRoute, NetArp, NetTcp, NetUdp, NetTcp6, NetUdp6, NetIfInet6, NetIpv6Route, NetUnix, NetWireless, NetWlan, Gpu, AcpiDevices, SysvShm, SysvSem, Interrupts, Swaps, Partitions, RootImage, WlanDevs,
-    PidStat(u32), PidStatus(u32), PidCmdline(u32), PidComm(u32), PidMaps(u32), PidEnviron(u32), PidMounts(u32) }
+    PidStat(u32), PidStatus(u32), PidCmdline(u32), PidComm(u32), PidMaps(u32), PidEnviron(u32), PidMounts(u32),
+    PidMountinfo(u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32) }
 
 pub enum Kind {
     File(Vec<u8>),
@@ -150,12 +151,17 @@ pub static ROOT: Mutex<Option<Arc<Node>>> = Mutex::new(None);
 pub static SHM_DIR_INO: AtomicU64 = AtomicU64::new(u64::MAX);
 pub static PROC_ROOT_INO: AtomicU64 = AtomicU64::new(u64::MAX);
 
-/// Map a path as seen by the current task (inside its chroot) to a real
-/// absolute path.
+/// Map a path as seen by the current task (inside its chroot or mount
+/// namespace) to a real absolute path.
 pub fn chroot_path(virt: &str) -> String {
     let root = crate::proc::CUR_ROOT.try_lock().map(|r| r.clone()).unwrap_or_default();
-    if root.is_empty() || root == "/" { return normalize("/", virt); }
     let v = normalize("/", virt);
+    // the private filesystems of mount namespaces are reached only through
+    // a namespace's own mount table
+    if v.starts_with(NS_MAGIC) { return String::from("/\u{2}"); }
+    if root.is_empty() || root == "/" {
+        return match cur_ns() { Some(ns) => ns.translate(&v), None => v };
+    }
     if v == "/" { root } else { alloc::format!("{}{}", root, v) }
 }
 
@@ -167,7 +173,9 @@ pub fn chroot_join(root: &str, virt: &str) -> String {
 
 /// Inverse of chroot_path (for getcwd, readlink of /proc/self/exe, ...).
 pub fn unchroot_path(real: &str, root: &str) -> String {
-    if root.is_empty() || root == "/" { return real.to_string(); }
+    if root.is_empty() || root == "/" {
+        return match cur_ns() { Some(ns) => ns.reverse(real), None => real.to_string() };
+    }
     match real.strip_prefix(root) {
         Some("") => "/".to_string(),
         Some(rest) if rest.starts_with('/') => rest.to_string(),
@@ -210,6 +218,174 @@ pub fn umount(target: &str) -> Result<(), i64> {
 }
 
 pub fn is_mountpoint(target: &str) -> bool { MOUNTS.lock().iter().any(|m| m.target == target) }
+
+// ------------------------------------------------------------ mount namespaces
+
+/// Real paths of the private filesystems (tmpfs) of mount namespaces:
+/// "/\u{1}ns/<n>/..." is found through NS_NODES, never in the tree, so
+/// sandboxes never show up in the global filesystem or its persistence.
+pub const NS_MAGIC: &str = "/\u{1}ns/";
+static NS_NODES: Mutex<BTreeMap<u64, alloc::sync::Weak<Node>>> = Mutex::new(BTreeMap::new());
+static NS_NEXT: AtomicU64 = AtomicU64::new(1);
+
+/// A mount in a namespace: `target` as the namespace sees it, `real` the
+/// kernel path it shows.
+#[derive(Clone)]
+pub struct NsMount {
+    pub id: u32,
+    pub target: String,
+    pub real: String,
+    pub fstype: String,
+    pub source: String,
+    pub ro: bool,
+    /// a private filesystem kept alive by its mounts
+    pub node: Option<Arc<Node>>,
+}
+
+/// A mount namespace (CLONE_NEWNS): its own mount table on top of the
+/// global tree. Without a mount on "/", "/" is the global root.
+pub struct MountNs {
+    pub id: u64,
+    pub mounts: Mutex<Vec<NsMount>>,
+    next_id: core::sync::atomic::AtomicU32,
+}
+
+pub static CUR_NS: Mutex<Option<Arc<MountNs>>> = Mutex::new(None);
+
+pub fn cur_ns() -> Option<Arc<MountNs>> { CUR_NS.try_lock().and_then(|g| g.clone()) }
+
+fn under(path: &str, prefix: &str) -> Option<usize> {
+    if prefix == "/" { return Some(0); }
+    if path == prefix { return Some(prefix.len()); }
+    if path.starts_with(prefix) && path.as_bytes()[prefix.len()] == b'/' { return Some(prefix.len()); }
+    None
+}
+
+fn join_rest(base: &str, rest: &str) -> String {
+    if rest.is_empty() || rest == "/" { return base.to_string(); }
+    if base == "/" { return rest.to_string(); }
+    alloc::format!("{}{}", base, rest)
+}
+
+impl MountNs {
+    pub fn new(from: Option<&MountNs>) -> Arc<MountNs> {
+        let mounts = from.map(|f| f.mounts.lock().clone()).unwrap_or_default();
+        let next = mounts.iter().map(|m| m.id).max().unwrap_or(1) + 1;
+        Arc::new(MountNs { id: NS_NEXT.fetch_add(1, Ordering::Relaxed), mounts: Mutex::new(mounts), next_id: core::sync::atomic::AtomicU32::new(next) })
+    }
+
+    /// Namespace path -> real path (the last of the longest mounts wins).
+    pub fn translate(&self, v: &str) -> String {
+        let m = self.mounts.lock();
+        let mut best: Option<(usize, &NsMount)> = None;
+        for x in m.iter() {
+            if let Some(n) = under(v, &x.target) {
+                if best.map_or(true, |(b, _)| x.target.len() >= b) { best = Some((x.target.len(), x)); }
+                let _ = n;
+            }
+        }
+        match best {
+            Some((_, x)) => { let rest = if x.target == "/" { v } else { &v[x.target.len()..] }; join_rest(&x.real, rest) }
+            None => v.to_string(),
+        }
+    }
+
+    /// Real path -> namespace path, for getcwd and /proc links.
+    pub fn reverse(&self, r: &str) -> String {
+        let m = self.mounts.lock();
+        let root_mounted = m.iter().any(|x| x.target == "/");
+        let mut best: Option<(usize, String)> = if root_mounted { None } else { Some((1, r.to_string())) };
+        for x in m.iter() {
+            if let Some(n) = under(r, &x.real) {
+                let len = x.real.len().max(1);
+                if best.as_ref().map_or(true, |(b, _)| len >= *b) {
+                    let rest = if x.real == "/" { r } else { &r[n..] };
+                    best = Some((len, join_rest(&x.target, rest)));
+                }
+            }
+        }
+        best.map(|b| b.1).unwrap_or_else(|| r.to_string())
+    }
+
+    pub fn add(&self, target: &str, real: String, fstype: &str, source: &str, node: Option<Arc<Node>>) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let node = node.or_else(|| ns_root_node(&real));
+        self.mounts.lock().push(NsMount { id, target: target.to_string(), real, fstype: fstype.to_string(), source: source.to_string(), ro: false, node });
+    }
+
+    /// A new private filesystem (tmpfs) mounted at `target`.
+    pub fn add_private(&self, target: &str, fstype: &str, source: &str, mode: u32, uid: u32, gid: u32) {
+        let node = Node::new_dir(mode, uid, gid);
+        let k = NS_NEXT.fetch_add(1, Ordering::Relaxed);
+        NS_NODES.lock().insert(k, Arc::downgrade(&node));
+        self.add(target, alloc::format!("{}{}", NS_MAGIC, k), fstype, source, Some(node));
+    }
+
+    /// umount: the topmost mount at `target`; with MNT_DETACH also the ones
+    /// below it. Returns false when nothing is mounted there.
+    pub fn remove(&self, target: &str, detach: bool) -> bool {
+        let mut m = self.mounts.lock();
+        // the namespace's root mount stays (pivot_root(".", ".") already
+        // dropped the old root the caller is detaching)
+        if target == "/" && m.iter().filter(|x| x.target == "/").count() <= 1 { return m.iter().any(|x| x.target == "/"); }
+        let Some(i) = m.iter().rposition(|x| x.target == target) else { return false };
+        m.remove(i);
+        if detach && target != "/" { m.retain(|x| under(&x.target, target).is_none()); }
+        true
+    }
+
+    /// pivot_root(new_root, put_old), both namespace paths.
+    pub fn pivot(&self, new_root: &str, put_old: &str) {
+        let new_real = self.translate(new_root);
+        let new_node = ns_root_node(&new_real);
+        let mut m = self.mounts.lock();
+        let old: Vec<NsMount> = core::mem::take(&mut *m);
+        let rebase = |t: &str| -> Option<String> { under(t, new_root).map(|n| if t.len() == n { String::from("/") } else { String::from(&t[n..]) }) };
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        m.push(NsMount { id, target: String::from("/"), real: new_real, fstype: String::from("none"), source: String::from(new_root), ro: false,
+            node: new_node });
+        let same = put_old == new_root;
+        if !same {
+            // the old root (and its mounts) appear below put_old
+            let put = rebase(put_old).unwrap_or_else(|| String::from(put_old));
+            let root_real = old.iter().rev().find(|x| x.target == "/").map(|x| x.real.clone()).unwrap_or_else(|| String::from("/"));
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            m.push(NsMount { id, target: put.clone(), real: root_real, fstype: String::from("none"), source: String::from("/"), ro: false, node: None });
+            for x in old.iter() {
+                if x.target == "/" { continue; }
+                let mut y = x.clone();
+                y.target = join_rest(&put, &x.target);
+                m.push(y);
+            }
+        }
+        // pivot_root(".", "."): the old root is stacked on the new one and
+        // detached right away by the caller; it is simply dropped here
+        for x in old.iter() {
+            if let Some(t) = rebase(&x.target) {
+                if t == "/" { continue; }
+                let mut y = x.clone();
+                y.target = t;
+                m.push(y);
+            }
+        }
+    }
+}
+
+/// The root of the private namespace filesystem a real path is in.
+fn ns_root_node(real: &str) -> Option<Arc<Node>> {
+    let rest = real.strip_prefix(NS_MAGIC)?;
+    let k: u64 = rest.split('/').next()?.parse().ok()?;
+    NS_NODES.lock().get(&k)?.upgrade()
+}
+
+/// The node of a private namespace filesystem from its real path.
+fn ns_node(abs: &str) -> Option<(Arc<Node>, String)> {
+    let rest = abs.strip_prefix(NS_MAGIC)?;
+    let (k, tail) = match rest.find('/') { Some(i) => (&rest[..i], &rest[i..]), None => (rest, "") };
+    let k: u64 = k.parse().ok()?;
+    let n = NS_NODES.lock().get(&k)?.upgrade()?;
+    Some((n, alloc::format!("{}{}", &abs[..NS_MAGIC.len() + k.to_string().len()], tail)))
+}
 
 pub fn root() -> Arc<Node> { ROOT.lock().as_ref().expect("vfs: no root").clone() }
 
@@ -323,8 +499,17 @@ pub fn lookup(abs: &str, follow: bool) -> Result<Arc<Node>, i64> { lookup_depth(
 fn lookup_depth(abs: &str, follow: bool, depth: u32) -> Result<Arc<Node>, i64> {
     if depth > 8 { return Err(-40); } // ELOOP
     let mut cur = root();
-    let comps: Vec<&str> = abs.split('/').filter(|c| !c.is_empty()).collect();
     let mut walked = String::new();
+    let mut abs = abs;
+    if abs.starts_with(NS_MAGIC) {
+        let (n, _) = ns_node(abs).ok_or(-2i64)?;
+        let rest = &abs[NS_MAGIC.len()..];
+        let cut = rest.find('/').map(|i| NS_MAGIC.len() + i).unwrap_or(abs.len());
+        walked = String::from(&abs[..cut]);
+        cur = n;
+        abs = &abs[cut..];
+    }
+    let comps: Vec<&str> = abs.split('/').filter(|c| !c.is_empty()).collect();
     for (i, c) in comps.iter().enumerate() {
         let next = {
             let dynamic = if cur.ino == PROC_ROOT_INO.load(Ordering::Relaxed) { super::procfs::dynamic(c) } else { None };

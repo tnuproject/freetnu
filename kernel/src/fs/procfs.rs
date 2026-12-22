@@ -34,6 +34,14 @@ pub fn init() {
     let _ = vfs::write_file("/proc/sys/kernel/ostype", b"FreeTNU\n", 0o444);
     let _ = vfs::write_file("/proc/sys/kernel/osrelease", alloc::format!("{}\n", crate::RELEASE).as_bytes(), 0o444);
     let _ = vfs::write_file("/proc/sys/kernel/pid_max", b"4194304\n", 0o444);
+    // bubblewrap and the Steam Runtime read these
+    let _ = vfs::write_file("/proc/sys/kernel/overflowuid", b"65534\n", 0o444);
+    let _ = vfs::write_file("/proc/sys/kernel/overflowgid", b"65534\n", 0o444);
+    let _ = vfs::write_file("/proc/sys/kernel/cap_last_cap", b"40\n", 0o444);
+    let _ = vfs::write_file("/proc/sys/kernel/unprivileged_userns_clone", b"1\n", 0o444);
+    let _ = vfs::mkdir_p("/proc/sys/user", 0o555, 0, 0);
+    let _ = vfs::write_file("/proc/sys/user/max_user_namespaces", b"15000\n", 0o444);
+    let _ = vfs::write_file("/proc/sys/user/max_mnt_namespaces", b"15000\n", 0o444);
     let _ = vfs::mkdir_p("/proc/sys/vm", 0o555, 0, 0);
     let _ = vfs::write_file("/proc/sys/vm/overcommit_memory", b"0\n", 0o444);
     let _ = vfs::mkdir_p("/proc/sys/net/ipv4", 0o555, 0, 0);
@@ -55,8 +63,12 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
     let exe = vfs::unchroot_path(&p.exe, &root);
     let cwd = vfs::unchroot_path(&vfs::chroot_join(&p.root, &p.cwd), &root);
     let proot = vfs::unchroot_path(&p.root, &root);
-    let fds: alloc::vec::Vec<(usize, String)> = p.files.lock().fds.iter().enumerate()
-        .filter_map(|(i, f)| f.as_ref().map(|f| (i, crate::fs::file::describe(f)))).collect();
+    let fds: alloc::vec::Vec<(usize, (String, bool))> = p.files.lock().fds.iter().enumerate()
+        .filter_map(|(i, f)| f.as_ref().map(|f| (i, crate::fs::file::ns_path(f).map(|v| (v, true)).unwrap_or_else(|| (crate::fs::file::describe(f), false))))).collect();
+    // file paths as the reader sees them (chroot, mount namespace)
+    let fds: alloc::vec::Vec<(usize, String)> = fds.into_iter().map(|(i, (d, ns))| (i, if !ns && d.starts_with('/') { vfs::unchroot_path(&d, &root) } else { d })).collect();
+    let nsid = p.mnt_ns.as_ref().map(|n| n.id).unwrap_or(0);
+    let userns = p.userns.as_ref().map(|u| alloc::sync::Arc::as_ptr(u) as usize as u64 & 0xffff_ffff).unwrap_or(0);
     drop(procs);
     let dir = Node::new_dir(0o555, uid, gid);
     {
@@ -73,6 +85,17 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
         add("maps", Kind::Proc(ProcFile::PidMaps(pid)), 0o444);
         add("environ", Kind::Proc(ProcFile::PidEnviron(pid)), 0o400);
         add("mounts", Kind::Proc(ProcFile::PidMounts(pid)), 0o444);
+        add("mountinfo", Kind::Proc(ProcFile::PidMountinfo(pid)), 0o444);
+        add("uid_map", Kind::Proc(ProcFile::PidUidMap(pid)), 0o644);
+        add("gid_map", Kind::Proc(ProcFile::PidGidMap(pid)), 0o644);
+        add("setgroups", Kind::Proc(ProcFile::PidSetgroups(pid)), 0o644);
+        let ns = Node::new_dir(0o511, uid, gid);
+        if let Kind::Dir(nm) = &mut ns.inner.lock().kind {
+            for (n, id) in [("mnt", 4026531840u64 + nsid), ("user", 4026531837 + userns), ("pid", 4026531836), ("net", 4026531992), ("uts", 4026531838), ("ipc", 4026531839), ("cgroup", 4026531835)] {
+                nm.insert(String::from(n), Node::new(Kind::Symlink(format!("{}:[{}]", n, id)), 0o777, uid, gid));
+            }
+        }
+        m.insert(String::from("ns"), ns);
         let fd = Node::new_dir(0o500, uid, gid);
         if let Kind::Dir(fm) = &mut fd.inner.lock().kind {
             for (i, d) in fds { fm.insert(format!("{}", i), Node::new(Kind::Symlink(d), 0o700, uid, gid)); }
@@ -127,6 +150,24 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
         }
         ProcFile::Version => { let _ = writeln!(s, "{}", crate::VERSION_STRING); }
         ProcFile::Cmdline => { let _ = writeln!(s, "{}", crate::cmdline()); }
+        ProcFile::PidMountinfo(_) => mountinfo(&mut s),
+        ProcFile::PidUidMap(pid) | ProcFile::PidGidMap(pid) => {
+            let gid = matches!(p, ProcFile::PidGidMap(_));
+            let procs = crate::proc::PROCS.lock();
+            match procs.get(&pid).and_then(|t| t.userns.clone()) {
+                Some(u) => { if let Some((i, o, n)) = *if gid { u.gid_map.lock() } else { u.uid_map.lock() } { let _ = writeln!(s, "{:>10} {:>10} {:>10}", i, o, n); } }
+                None => { let _ = writeln!(s, "{:>10} {:>10} {:>10}", 0, 0, 4294967295u32); }
+            }
+        }
+        ProcFile::PidSetgroups(pid) => {
+            let deny = crate::proc::PROCS.lock().get(&pid).and_then(|t| t.userns.clone()).map(|u| u.setgroups_deny.load(core::sync::atomic::Ordering::Relaxed)).unwrap_or(false);
+            s.push_str(if deny { "deny\n" } else { "allow\n" });
+        }
+        ProcFile::Mounts | ProcFile::PidMounts(_) if crate::fs::vfs::cur_ns().is_some() => {
+            let ns = crate::fs::vfs::cur_ns().unwrap();
+            if !ns.mounts.lock().iter().any(|m| m.target == "/") { let _ = writeln!(s, "rootfs / rootfs rw 0 0"); }
+            for m in ns.mounts.lock().iter() { let _ = writeln!(s, "{} {} {} {} 0 0", m.source, m.target, m.fstype, if m.ro { "ro" } else { "rw" }); }
+        }
         ProcFile::Mounts | ProcFile::PidMounts(_) => {
             let root = crate::fs::diskroot::status();
             match root.lines().find_map(|l| l.strip_prefix("device=")).filter(|_| crate::fs::diskroot::mounted()) {
@@ -217,4 +258,64 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
         }
     }
     s.into_bytes()
+}
+
+/// /proc/self/mountinfo: the namespace's mounts (or the global ones).
+fn mountinfo(s: &mut String) {
+    let mut rows: Vec<(u32, String, String, String, bool)> = Vec::new(); // id, target, fstype, source, ro
+    match crate::fs::vfs::cur_ns() {
+        Some(ns) => {
+            let m = ns.mounts.lock();
+            if !m.iter().any(|x| x.target == "/") { rows.push((1, String::from("/"), String::from("ext4"), String::from("rootfs"), false)); }
+            for x in m.iter() { rows.push((x.id + 1, x.target.clone(), x.fstype.clone(), x.source.clone(), x.ro)); }
+        }
+        None => {
+            rows.push((1, String::from("/"), String::from(if crate::fs::diskroot::mounted() { "ext4" } else { "tmpfs" }), String::from("rootfs"), false));
+            for (t, f) in [("/proc", "proc"), ("/dev", "devtmpfs"), ("/sys", "sysfs")] { rows.push((rows.len() as u32 + 1, String::from(t), String::from(f), String::from(f), false)); }
+            for m in vfs::MOUNTS.lock().iter() { rows.push((rows.len() as u32 + 1, m.target.clone(), m.fstype.clone(), m.source.clone(), false)); }
+        }
+    }
+    let base = 20u32;
+    for (i, (id, t, f, src, ro)) in rows.iter().enumerate() {
+        // parent: the latest earlier mount containing this one
+        let parent = rows[..i].iter().rev().find(|(_, pt, ..)| pt != t && (pt == "/" || t.starts_with(&format!("{}/", pt)))).map(|r| r.0).unwrap_or(*id);
+        let esc: String = t.chars().flat_map(|c| match c { ' ' => "\\040".chars().collect::<Vec<_>>(), '\t' => "\\011".chars().collect(), '\n' => "\\012".chars().collect(), '\\' => "\\134".chars().collect(), c => alloc::vec![c] }).collect();
+        let opt = if *ro { "ro" } else { "rw" };
+        let _ = writeln!(s, "{} {} 0:{} / {} {},relatime - {} {} {}", base + id, base + parent, id, esc, opt, f, if src.is_empty() { "none" } else { src.as_str() }, opt);
+    }
+}
+
+/// Writes to /proc/<pid>/uid_map, gid_map and setgroups (user namespaces).
+/// `path` is the real path the file was opened with. None: not such a file.
+pub fn write_ctl(path: &str, data: &[u8]) -> Option<i64> {
+    let mut it = path.rsplit('/');
+    let file = it.next()?;
+    if !matches!(file, "uid_map" | "gid_map" | "setgroups") { return None; }
+    let who = it.next()?;
+    let pid = match who { "self" | "thread-self" => crate::proc::with_current(|p| p.tgid), n => n.parse().ok()? };
+    let u = crate::proc::PROCS.lock().get(&pid).and_then(|p| p.userns.clone());
+    let Some(u) = u else { return Some(-1) }; // EPERM: the initial namespace
+    let text = core::str::from_utf8(data).ok()?.trim();
+    if file == "setgroups" {
+        match text {
+            "deny" => u.setgroups_deny.store(true, core::sync::atomic::Ordering::Relaxed),
+            "allow" => {}
+            _ => return Some(-22),
+        }
+        return Some(data.len() as i64);
+    }
+    let gid = file == "gid_map";
+    let mut slot = if gid { u.gid_map.lock() } else { u.uid_map.lock() };
+    if slot.is_some() { return Some(-1); } // written once
+    let v: Vec<u32> = text.lines().next()?.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+    if v.len() != 3 || v[2] == 0 { return Some(-22); }
+    // an unprivileged writer may map only its own id (in the parent namespace)
+    let (ruid, rgid, root) = crate::proc::with_current(|p| (p.ruid, p.rgid, p.uid == 0));
+    let own = |outer: u32| -> bool {
+        let real = match &u.parent { Some(pp) => pp.id_out(outer, gid), None => Some(outer) };
+        real == Some(if gid { rgid } else { ruid })
+    };
+    if !root && (v[2] != 1 || !own(v[1])) { return Some(-1); }
+    *slot = Some((v[0], v[1], v[2]));
+    Some(data.len() as i64)
 }

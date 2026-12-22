@@ -114,6 +114,8 @@ pub struct Process {
     /// others only when it has none (cache and TLB affinity).
     pub home: u32,
     pub c32: Compat,
+    pub mnt_ns: Option<Arc<crate::fs::vfs::MountNs>>,
+    pub userns: Option<Arc<UserNs>>,
 }
 
 impl Process {
@@ -122,8 +124,76 @@ impl Process {
     pub fn is_leader(&self) -> bool { self.pid == self.tgid }
 }
 
-/// State of a 32-bit (i386) task.
-#[derive(Clone, Copy, Default)]
+/// A user namespace (CLONE_NEWUSER). Emulated: ids are translated for
+/// what the task sees (getuid, ...), permissions keep using the real ids;
+/// the owner may mount in its own mount namespace.
+pub struct UserNs {
+    pub parent: Option<Arc<UserNs>>,
+    /// one "inside outside count" line each (outside = the parent's ids)
+    pub uid_map: Mutex<Option<(u32, u32, u32)>>,
+    pub gid_map: Mutex<Option<(u32, u32, u32)>>,
+    pub setgroups_deny: core::sync::atomic::AtomicBool,
+}
+
+pub const OVERFLOW_ID: u32 = 65534;
+
+impl UserNs {
+    fn map(m: &Option<(u32, u32, u32)>, outer: u32) -> Option<u32> {
+        let (i, o, n) = (*m)?;
+        if outer >= o && outer - o < n { Some(i + (outer - o)) } else { None }
+    }
+    fn unmap(m: &Option<(u32, u32, u32)>, inner: u32) -> Option<u32> {
+        let (i, o, n) = (*m)?;
+        if inner >= i && inner - i < n { Some(o + (inner - i)) } else { None }
+    }
+    /// real id -> id inside this namespace
+    pub fn id_in(&self, real: u32, gid: bool) -> Option<u32> {
+        let v = match &self.parent { Some(p) => p.id_in(real, gid)?, None => real };
+        Self::map(&*if gid { self.gid_map.lock() } else { self.uid_map.lock() }, v)
+    }
+    /// id inside this namespace -> real id
+    pub fn id_out(&self, inner: u32, gid: bool) -> Option<u32> {
+        let v = Self::unmap(&*if gid { self.gid_map.lock() } else { self.uid_map.lock() }, inner)?;
+        match &self.parent { Some(p) => p.id_out(v, gid), None => Some(v) }
+    }
+    pub fn view(&self, real: u32, gid: bool) -> u32 { self.id_in(real, gid).unwrap_or(OVERFLOW_ID) }
+}
+
+/// An id as the current task sees it (user namespaces).
+pub fn view_id(real: u32, gid: bool) -> u32 {
+    with_current(|p| match &p.userns { Some(u) => u.view(real, gid), None => real })
+}
+
+/// May the current task mount, pivot_root or chroot? Root, or the owner
+/// of a user namespace inside its own mount namespace.
+pub fn mount_privileged() -> bool {
+    with_current(|p| p.uid == 0 || (p.userns.is_some() && p.mnt_ns.is_some()))
+}
+
+pub const CLONE_NEWNS: u64 = 0x0002_0000;
+pub const CLONE_NEWUSER: u64 = 0x1000_0000;
+const CLONE_NEW_OTHER: u64 = 0x0200_0000 | 0x0400_0000 | 0x0800_0000 | 0x2000_0000 | 0x4000_0000; // cgroup, uts, ipc, pid, net
+
+/// unshare(2) and clone(2): namespaces of `p` after `flags`.
+pub fn new_namespaces(p: &Process, flags: u64) -> Result<(Option<Arc<crate::fs::vfs::MountNs>>, Option<Arc<UserNs>>), i64> {
+    let userns = if flags & CLONE_NEWUSER != 0 {
+        Some(Arc::new(UserNs { parent: p.userns.clone(), uid_map: Mutex::new(None), gid_map: Mutex::new(None), setgroups_deny: core::sync::atomic::AtomicBool::new(false) }))
+    } else { p.userns.clone() };
+    if flags & (CLONE_NEWNS | CLONE_NEW_OTHER) != 0 && p.uid != 0 && userns.is_none() { return Err(-1); } // EPERM
+    let mnt = if flags & CLONE_NEWNS != 0 { Some(crate::fs::vfs::MountNs::new(p.mnt_ns.as_deref())) } else { p.mnt_ns.clone() };
+    Ok((mnt, userns))
+}
+
+/// Make the namespace of the task on this CPU the one paths resolve in.
+fn sync_ns(p: &Process) {
+    let mut n = crate::fs::vfs::CUR_NS.lock();
+    let same = match (&*n, &p.mnt_ns) { (None, None) => true, (Some(a), Some(b)) => Arc::ptr_eq(a, b), _ => false };
+    if !same { *n = p.mnt_ns.clone(); }
+}
+
+/// 32-bit (i386) state of a task. 64-bit programs have some too: they can
+/// load selectors and run 32-bit code (Wine).
+#[derive(Clone, Copy)]
 pub struct Compat {
     pub on: bool,
     /// TLS descriptors (GDT entries 12-14, set_thread_area)
@@ -131,8 +201,17 @@ pub struct Compat {
     /// the user's %fs and %gs selectors while it is off the CPU
     pub fs: u16,
     pub gs: u16,
+    /// ... and its %ds and %es
+    pub ds: u16,
+    pub es: u16,
     /// per-thread scratch area below 4 GiB for converting structures
     pub scratch: u64,
+    /// the user's GS base (arch_prctl ARCH_SET_GS; Wine keeps its TEB there)
+    pub gs_base: u64,
+}
+
+impl Default for Compat {
+    fn default() -> Self { Compat { on: false, tls: [0; 3], fs: 0, gs: 0, ds: gdt::USER_DS, es: gdt::USER_DS, scratch: 0, gs_base: 0 } }
 }
 
 pub static PROCS: Mutex<BTreeMap<u32, Process>> = Mutex::new(BTreeMap::new());
@@ -157,6 +236,9 @@ pub fn with_current<R>(f: impl FnOnce(&mut Process) -> R) -> R {
 }
 
 pub fn current_space() -> Option<Arc<AddressSpace>> { with_current(|p| p.space.clone()) }
+
+/// The current task changed namespaces (unshare, setns, pivot_root).
+pub fn ns_changed() { with_current(|p| sync_ns(p)); }
 
 fn new_kstack() -> Box<[u8]> { vec![0u8; KSTACK_SIZE].into_boxed_slice() }
 
@@ -252,7 +334,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         state: State::Ready, kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), root: String::from("/"),
         umask: 0o022, brk_start: 0, brk: 0, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: false, interrupted: false,
-        autoreap: false, exit_signal: 17, alarm_ms: 0, vfork_parent: 0, on_cpu: 0, home: 0, c32: Compat::default(),
+        autoreap: false, exit_signal: 17, alarm_ms: 0, vfork_parent: 0, on_cpu: 0, home: 0, c32: Compat::default(), mnt_ns: None, userns: None,
     }
 }
 
@@ -314,18 +396,18 @@ pub const CLONE_CHILD_CLEARTID: u64 = 0x200000;
 /// A 32-bit task was cloned: the child gets the caller's i386 registers
 /// (the native call clobbered some), eax 0, the new stack, and the TLS
 /// descriptor of CLONE_SETTLS (`struct user_desc`).
-pub fn compat_child(pid: u32, regs: &TrapFrame, stack: u32, tls: Option<[u32; 4]>) {
+pub fn compat_child(pid: u32, regs: &TrapFrame, stack: u32, tls: Option<(usize, u64)>) {
     let mut procs = PROCS.lock();
+    let fs_base = procs.get(&current_pid()).map_or(0, |p| p.fs_base);
     let Some(c) = procs.get_mut(&pid) else { return };
     let f = unsafe { &mut *(c.frame as *mut TrapFrame) };
     let (rip, cs, ss) = (f.rip, f.cs, f.ss);
     *f = TrapFrame { rax: 0, rip, cs, ss, ..*regs };
     if stack != 0 { f.rsp = stack as u64; }
-    if let Some(u) = tls {
-        let e = u[0] as usize;
-        if e >= gdt::TLS_MIN && e < gdt::TLS_MIN + 3 { c.c32.tls[e - gdt::TLS_MIN] = gdt::desc_from_user(u[1], u[2], u[3]); }
-    }
-    c.fs_base = 0;
+    if let Some((i, d)) = tls { c.c32.tls[i] = d; }
+    // here CLONE_SETTLS set a descriptor, not the FS base: %fs is the parent's
+    c.c32.fs = gdt::user_segs().0;
+    c.fs_base = if gdt::is_null(c.c32.fs) { fs_base } else { 0 };
 }
 
 pub const CLONE_CHILD_SETTID: u64 = 0x1000000;
@@ -338,6 +420,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
     let space = if share_vm { parent.space.clone() } else {
         match parent.space.as_ref().and_then(|s| s.clone_user()) { Some(s) => Some(Arc::new(s)), None => return -12 }
     };
+    let (mnt_ns, userns) = match new_namespaces(parent, flags) { Ok(x) => x, Err(e) => return e };
     let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
     let mut kstack = new_kstack();
     let mut ctf = *tf;
@@ -345,6 +428,14 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
     if stack != 0 { ctf.rsp = stack; }
     let frame = push_frame(&mut kstack, &ctf);
     let thread = flags & CLONE_THREAD != 0;
+    // live segment registers: the parent is current. A 64-bit TLS is an FS
+    // base, with a null %fs; the base of a real selector is its descriptor's
+    let settls = flags & CLONE_SETTLS != 0;
+    let (fs, gs) = gdt::user_segs();
+    let (ds, es) = gdt::user_ds_es();
+    let fs = if settls { 0 } else { fs };
+    let c32 = Compat { fs, gs, ds, es, scratch: 0, gs_base: if gdt::is_null(gs) { parent.c32.gs_base } else { 0 }, ..parent.c32 };
+    let fs_base = if settls { tls } else if gdt::is_null(fs) { parent.fs_base } else { 0 };
     let mut fpu = Fpu::zeroed();
     fxsave(&mut fpu); // parent is current: live registers are its state
     let child = Process {
@@ -356,14 +447,12 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         files: if flags & CLONE_FILES != 0 { parent.files.clone() } else { parent.files.lock().duplicate() },
         cwd: parent.cwd.clone(), root: parent.root.clone(), umask: parent.umask,
         brk_start: parent.brk_start, brk: parent.brk, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
-        fpu, fs_base: if flags & CLONE_SETTLS != 0 { tls } else { parent.fs_base },
+        fpu, fs_base,
         sig: parent.sig.inherit(), clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 },
         futex_woken: false, interrupted: false, autoreap: thread,
         exit_signal: if thread { 0 } else { (flags & 0xff) as u32 }, alarm_ms: 0,
         vfork_parent: if flags & CLONE_VFORK != 0 { parent.pid } else { 0 },
-        on_cpu: 0, home: 0,
-        // a 32-bit thread starts with its parent's segment registers (live: the parent is current)
-        c32: if parent.c32.on { let (f, g) = crate::arch::gdt::user_segs(); Compat { fs: f, gs: g, scratch: 0, ..parent.c32 } } else { Compat::default() },
+        on_cpu: 0, home: 0, c32, mnt_ns, userns,
     };
     let child_space = child.space.clone();
     let parent_space = parent.space.clone();
@@ -614,7 +703,12 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
         p.cpu_ms += ran.min(1000);
         if matches!(p.state, State::Running) { p.state = State::Ready; }
         fxsave(&mut p.fpu);
-        if p.c32.on { let (f, g) = gdt::user_segs(); p.c32.fs = f; p.c32.gs = g; }
+        // 64-bit programs can load selectors too (Wine running 32-bit code).
+        // Loading one replaced the base arch_prctl had set (as on Linux)
+        (p.c32.fs, p.c32.gs) = gdt::user_segs();
+        (p.c32.ds, p.c32.es) = gdt::user_ds_es();
+        if !gdt::is_null(p.c32.fs) { p.fs_base = 0; }
+        if !gdt::is_null(p.c32.gs) { p.c32.gs_base = 0; }
         // still on its stack until the switch, but the kernel lock is only
         // released after it: no other CPU can pick or reap it before
         p.on_cpu = 0;
@@ -676,6 +770,7 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
         let k = paging::kernel_pml4();
         if crate::arch::cpu::read_cr3() & !0xfff != k { unsafe { crate::arch::cpu::write_cr3(k); } }
         c.cr3.store(k, Ordering::Release);
+        gdt::set_ldt(None); // the table may be freed while we sleep
         crate::arch::smp::go_idle();
         return c.idle_frame as *mut TrapFrame;
     };
@@ -695,18 +790,16 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
     c.cr3.store(cr3, Ordering::Release);
     fxrstor(&p.fpu);
     gdt::set_tls(&p.c32.tls);
-    if p.c32.on {
-        // the selectors load their bases from the descriptors
-        unsafe { crate::arch::cpu::wrmsr(0xC000_0100, p.fs_base); }
-        gdt::load_user_segs(p.c32.fs, p.c32.gs);
-    } else {
-        if gdt::user_segs() != (0, 0) { gdt::load_user_segs(0, 0); }
-        unsafe { crate::arch::cpu::wrmsr(0xC000_0100, p.fs_base); }
-    }
+    gdt::set_ldt(p.space.as_ref().and_then(|s| s.ldt.lock().as_ref().map(|t| t.as_ptr() as u64)));
+    // after the tables they refer to
+    gdt::load_fs(p.c32.fs, p.fs_base);
+    gdt::load_gs(p.c32.gs, p.c32.gs_base);
+    gdt::load_ds_es(p.c32.ds, p.c32.es);
     {
         let mut r = CUR_ROOT.lock();
         if *r != p.root { *r = p.root.clone(); }
     }
+    sync_ns(p);
     let f = p.frame as *mut TrapFrame;
     drop(procs);
     // more work than this CPU can take: wake an idle one
@@ -723,6 +816,8 @@ pub fn sync_root() {
     let Some(p) = procs.get(&cur) else { return };
     let mut r = CUR_ROOT.lock();
     if *r != p.root { *r = p.root.clone(); }
+    drop(r);
+    sync_ns(p);
 }
 
 /// The task on this CPU has exited (killed from another CPU while running):

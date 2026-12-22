@@ -52,7 +52,10 @@ pub fn init() {
         wrmsr(0xC000_0081, (0x0023u64 << 48) | (0x0008u64 << 32));
         wrmsr(0xC000_0082, syscall_entry as usize as u64); // LSTAR
         wrmsr(0xC000_0083, syscall_entry_compat as usize as u64); // CSTAR
-        wrmsr(0xC000_0084, 0x0000_0700); // FMASK: TF, IF, DF
+        // FMASK, as Linux: IF, TF, DF, but also NT (IRETQ faults in ring 0
+        // with it set), AC (it would open SMAP), IOPL, RF, ID and the
+        // arithmetic flags. The user's own come back with the frame
+        wrmsr(0xC000_0084, 0x0025_7fd5);
     }
 }
 
