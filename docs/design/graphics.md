@@ -63,17 +63,30 @@ they include, computed from clang's dependency files):
 | radeon | 571 | 9.3 MB |
 | amdgpu | 2683 | 488 MB (92 register headers over 1 MB make 407 MB of it) |
 
-`tools/drm_sync.py` copies exactly that closure from an OpenBSD tree at the
-pinned commit into `third_party/drm/` and records the list with a SHA-256 per
-file (`MANIFEST`). Core, i915 and radeon are committed as they are. amdgpu's
-register headers (`amd/include/asic_reg/*_sh_mask.h`, `*_offset.h`) are
-committed *pruned*: a `#define` stays if a compiled file can reach its name.
-The prune keeps every copyright header and is accepted only if all 795
-objects are bit-for-bit the same as when built from the unpruned tree
-(`drm_sync.py --verify`); otherwise the script fails. No network is needed at
-build time, on a developer machine or in CI. Our own changes to vendored
-files, where one cannot be avoided, are `#ifdef __FreeTNU__` blocks, listed
-by `drm_sync.py --local-changes`.
+`tools/drm_sync.py pull` copies exactly that closure from an OpenBSD tree at
+the pinned commit into `kernel/compat/bsd/dev/pci/drm/`: the place the files
+have below OpenBSD's `sys/`, inside the include root the kernel's other
+OpenBSD code uses (`kernel/compat/bsd`, kept by `tools/bsd_sync.py`), so that
+`files.drm` and every `#include` mean what they mean in OpenBSD. The list of
+files and the commit are in `kernel/compat/bsd/dev/pci/drm/SYNC`. Core, i915
+and radeon are copied as they are. amdgpu's register lists
+(`amd/include/asic_reg/`, 372 files, 437 MiB) are committed *pruned*: a
+`#define` stays if a file of the driver names it, if a kept definition is
+made of it, or if the compiler asks for it (names pasted together by macros).
+Every other line stays, the copyright headers among them, and the cut is
+accepted only if all objects are bit-for-bit the same as when built from
+OpenBSD's tree (`drm_sync.py verify`); otherwise the script fails. As built:
+3322 files copied, 372 register lists cut to 47.6 MiB, 105 MiB in all, 1289
+of 1289 objects identical.
+
+No network is needed at build time, on a developer machine or in CI. Our own
+changes to copied files, where one cannot be avoided, are
+`#ifdef __FreeTNU__` blocks (the rule of `bsd_sync.py`), listed by
+`drm_sync.py changes`; `drm_sync.py check` fails when a file differs from
+OpenBSD's outside such a block. `drm_sync.py build` compiles the four parts
+and prints files compiled / total and code sizes; `symbols` lists what each
+part needs from the rest of the kernel; `ids` the PCI ids each driver
+attaches to.
 
 ### Decision: driver images, not one kernel
 
@@ -433,8 +446,8 @@ output wired to the NVIDIA GPU stays dark until nouveau exists.
 2. Rust pieces without C: `Backing::Dev` + `devmap`, `FileKind::Dev`
    anonymous files with a self-test device, PCI sysfs, `gfx=` option and boot
    entry, `invidio report --file`, renderer selection.
-3. `tools/drm_sync.py`, the vendored tree, standalone build of all four
-   parts (`tools/drm_build.py`), the gfx glue of section 3 in C.
+3. `tools/drm_sync.py`, the copied tree, standalone build of all four
+   parts (`tools/drm_sync.py build`), the gfx glue of section 3 in C.
 4. With kbase merged: loader, `drm.kmod` + `bochs.kmod` in QEMU up to Plasma,
    then the three drivers as images; firmware packages; Mesa selection.
 5. User documents, PCI id coverage, ROADMAP entries for what was verified.
