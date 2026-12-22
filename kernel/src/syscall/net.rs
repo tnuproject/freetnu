@@ -100,7 +100,9 @@ fn sys_connect(tf: &mut TrapFrame, fd: u64, sa: u64, len: u64) -> i64 {
 
 fn sys_accept(tf: &mut TrapFrame, fd: u64, sa: u64, lenp: u64, flags: u32) -> i64 {
     let (f, s) = match sock_of(fd) { Ok(x) => x, Err(e) => return e };
-    match socket::accept(&s) {
+    let r = socket::accept(&s);
+    f.lock().rd_seq += 1;
+    match r {
         Ok(Some((ns, peer))) => {
             let nfd = new_sock_fd(ns, flags);
             if nfd >= 0 && sa != 0 { let _ = write_addr(&peer, sa, lenp); }

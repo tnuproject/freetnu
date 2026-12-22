@@ -176,6 +176,11 @@ pub static MOUNTS: Mutex<Vec<Mount>> = Mutex::new(Vec::new());
 static RO_MOUNTS: AtomicUsize = AtomicUsize::new(0);
 pub fn restricted() -> bool { RO_MOUNTS.load(Ordering::Relaxed) != 0 }
 
+/// Counts changes of the mount table (poll on /proc/mounts and mountinfo).
+static MOUNT_EVENT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+pub fn mount_event() -> u64 { MOUNT_EVENT.load(core::sync::atomic::Ordering::Relaxed) }
+pub fn mount_changed() { MOUNT_EVENT.fetch_add(1, core::sync::atomic::Ordering::Relaxed); }
+
 /// Mount over the directory or file at `target` (canonical path).
 pub fn mount_node(target: &str, mnt: Arc<Mnt>) -> Result<(), i64> {
     let node = mnt.node.clone();
@@ -193,6 +198,7 @@ pub fn mount_node(target: &str, mnt: Arc<Mnt>) -> Result<(), i64> {
     };
     MOUNTS.lock().push(Mount { target: target.to_string(), mnt, original, dir, name });
     count_ro();
+    mount_changed();
     Ok(())
 }
 
@@ -204,6 +210,7 @@ pub fn umount(target: &str) -> Result<(), i64> {
     let m = mounts.remove(idx);
     drop(mounts);
     count_ro();
+    mount_changed();
     if let Kind::Dir(map) = &mut m.dir.inner.lock().kind { map.insert(m.name.clone(), m.original.clone()); }
     Ok(())
 }

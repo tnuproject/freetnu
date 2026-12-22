@@ -41,6 +41,8 @@ pub enum Block {
     Until(u64), // uptime ms
     /// poll/select/epoll/sockets: wake when any file is ready or at deadline (0 = none)
     Files(Vec<(FileRef, u16)>, u64),
+    /// epoll_wait: wake when the set has something to report, or at deadline
+    Epoll(crate::fs::epoll::EpollRef, u64),
     Futex(u64, u64, u64), // (address-space pml4, user address, deadline ms or 0)
     Vfork(u32),
     Forever,
@@ -609,7 +611,8 @@ fn condition_met(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
             Block::PipeRead(pp) => { let g = pp.lock(); !g.buf.is_empty() || g.writers == 0 }
             Block::PipeWrite(pp) => { let g = pp.lock(); g.buf.len() < crate::fs::file::PIPE_CAP || g.readers == 0 }
             Block::Until(t) => pit::uptime_ms() >= *t,
-            Block::Files(fs, dl) => (*dl != 0 && pit::uptime_ms() >= *dl) || fs.iter().any(|(f, ev)| crate::fs::file::poll(f) & (*ev | 0x18) != 0),
+            Block::Files(fs, dl) => (*dl != 0 && pit::uptime_ms() >= *dl) || fs.iter().any(|(f, ev)| crate::fs::file::poll(f) & (if *ev & crate::fs::file::POLL_EXACT != 0 { *ev & !crate::fs::file::POLL_EXACT } else { *ev | 0x18 }) != 0),
+            Block::Epoll(e, dl) => (*dl != 0 && pit::uptime_ms() >= *dl) || e.lock().ready(),
             Block::Futex(_, _, dl) => *dl != 0 && pit::uptime_ms() >= *dl,
             Block::Forever => false,
             Block::Vfork(c) => !procs.contains_key(c),
