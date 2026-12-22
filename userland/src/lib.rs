@@ -24,6 +24,9 @@ pub mod diskfmt;
 pub mod dbus;
 pub mod kbd;
 pub mod regex;
+/// Firewall rule syntax, shared with the kernel's packet filter.
+#[path = "../../kernel/src/net/fwrule.rs"]
+pub mod fwrule;
 mod rt;
 
 pub use alloc::{borrow::ToOwned, boxed::Box, collections, format, string::{String, ToString}, vec, vec::Vec};

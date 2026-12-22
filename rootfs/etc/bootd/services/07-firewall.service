@@ -1,0 +1,4 @@
+[Service]
+Description=Firewall (/etc/tnufw.conf)
+Type=oneshot
+Exec=/usr/sbin/tnufw boot

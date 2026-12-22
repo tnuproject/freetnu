@@ -720,7 +720,8 @@ impl Shell {
                 let s = a[i..].join(" ");
                 print!("{}", if esc { unescape(&s) } else { s });
                 if nl { println!(); }
-                0
+                tnu::io::flush();
+                match tnu::io::output_error() { Some(e) => { eprintln!("tsh: echo: write error: {}", sys::strerror(e)); 1 } None => 0 }
             }
             "true" => 0,
             "false" => 1,

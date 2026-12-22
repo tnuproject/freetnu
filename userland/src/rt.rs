@@ -23,8 +23,13 @@ unsafe extern "C" fn tnu_start(sp: *const u64) -> ! {
     let argv = sp.add(1) as *const *const u8;
     let envp = argv.add(argc + 1);
     crate::env::init(argc, argv, envp);
-    let code = tnu_main();
+    let mut code = tnu_main();
     crate::io::flush();
+    // `echo bad > /proc/sys/...` or a full disk: the output is lost, say so
+    if let (0, Some(e)) = (code, crate::io::output_error()) {
+        crate::eprintln!("{}: write error: {}", crate::env::args().first().map_or("", |a| crate::fs::basename(a)), crate::sys::strerror(e));
+        code = 1;
+    }
     crate::sys::exit(code);
 }
 
