@@ -44,7 +44,11 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             if tf.from_user() {
                 if v == 14 {
                     let addr = cpu::read_cr2();
+                    crate::mm::paging::take_out_of_memory();
                     if proc::handle_fault(addr, tf.error & 2 != 0) { return finish(frame); }
+                    // no memory left for it: the largest program goes, and
+                    // this one tries again (or dies with it)
+                    if crate::mm::paging::take_out_of_memory() && proc::kill_largest() { return finish(frame); }
                 }
                 let sig = match v { 14 | 13 | 12 | 11 => 11, 0 | 16 | 19 => 8, 6 => 4, 3 | 1 => 5, 17 => 7, _ => 11 };
                 let addr = if v == 14 { cpu::read_cr2() } else { tf.rip };

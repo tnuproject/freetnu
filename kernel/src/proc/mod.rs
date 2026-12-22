@@ -851,6 +851,20 @@ pub fn current_dead() -> bool {
 }
 
 /// Demand paging entry point for the current task.
+/// Memory has run out: kill the program that holds most of it (never init).
+/// False if there is none to kill.
+pub fn kill_largest() -> bool {
+    let mut procs = PROCS.lock();
+    let victim = procs.iter().filter(|(pid, p)| **pid == p.tgid && p.tgid > 1 && !matches!(p.state, State::Zombie(_)))
+        .filter_map(|(pid, p)| p.space.as_ref().map(|s| (s.rss(), *pid, p.name.clone()))).max_by_key(|v| v.0);
+    let Some((pages, pid, name)) = victim else { return false };
+    // asked already, and still on its way out: just wait for its memory
+    if procs.get(&pid).is_some_and(|p| p.sig.pending & 1 << 9 == 0) {
+        crate::klog!("\x1b[31mOut of memory: killed {} (process {}, {} MiB)\x1b[0m", name, pid, pages / 256);
+    }
+    signal::send_locked(&mut procs, pid, 9)
+}
+
 pub fn handle_fault(addr: u64, write: bool) -> bool {
     if addr >= 0x0000_8000_0000_0000 { return false; }
     match PROCS.try_lock() {

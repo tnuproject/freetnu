@@ -11,7 +11,7 @@ pub const PWT: u64 = 8;
 pub const PCD: u64 = 0x10;
 pub const PS: u64 = 0x80;
 pub const NX: u64 = 1 << 63;
-const ADDR: u64 = 0x000f_ffff_ffff_f000;
+pub const ADDR: u64 = 0x000f_ffff_ffff_f000;
 
 pub static NX_ON: AtomicBool = AtomicBool::new(false);
 static KERNEL_PML4: AtomicU64 = AtomicU64::new(0);
@@ -44,7 +44,7 @@ fn walk(pml4: u64, virt: u64, create: bool, user: bool) -> Option<&'static mut u
         let e = &mut t[i as usize];
         if *e & P == 0 {
             if !create { return None; }
-            let f = pmm::alloc_zeroed()?;
+            let f = pmm::alloc_reserve_zeroed()?;
             *e = f | P | W | if user { U } else { 0 };
         } else if *e & PS != 0 {
             return None;
@@ -55,6 +55,10 @@ fn walk(pml4: u64, virt: u64, create: bool, user: bool) -> Option<&'static mut u
     }
     Some(&mut t[((virt >> 12) & 511) as usize])
 }
+
+/// The table entry of an address in the kernel's half (None: no table yet).
+pub fn kernel_pte(virt: u64) -> Option<&'static mut u64> { walk(kernel_pml4(), virt, false, false) }
+pub fn kernel_pte_create(virt: u64) -> Option<&'static mut u64> { walk(kernel_pml4(), virt, true, false) }
 
 /// The next page after `v` that can have a table entry: whole absent tables
 /// are stepped over. MariaDB reserves 8 TiB of address space and unmaps it again.
@@ -122,6 +126,20 @@ pub fn map_phys(phys: u64, len: u64, uncached: bool) {
 pub const USER_TOP: u64 = 0x0000_7fff_ffff_f000;
 /// Is [start, start + len) inside the user half?
 pub fn user_range(start: u64, len: u64) -> bool { start.checked_add(len).map_or(false, |e| e <= USER_TOP) }
+
+/// A program touched memory and there was none left for it.
+static OUT_OF_MEMORY: AtomicBool = AtomicBool::new(false);
+pub fn take_out_of_memory() -> bool { OUT_OF_MEMORY.swap(false, Ordering::Relaxed) }
+
+/// A frame for a page fault; caches shrink when memory runs out.
+fn user_frame(zeroed: bool) -> Option<u64> {
+    let f = pmm::alloc().or_else(|| { crate::fs::diskroot::reclaim(); pmm::alloc() });
+    match f {
+        Some(f) => { if zeroed { unsafe { core::ptr::write_bytes(phys_to_virt(f), 0, PAGE_SIZE as usize); } } }
+        None => OUT_OF_MEMORY.store(true, Ordering::Relaxed),
+    }
+    f
+}
 
 /// Is `virt` mapped user-accessible (and writable if `write`) in `pml4`?
 pub fn user_ok(pml4: u64, virt: u64, write: bool) -> bool {
@@ -356,7 +374,7 @@ impl AddressSpace {
                     if *pte & COW != 0 {
                         let old = *pte & ADDR;
                         if pmm::is_shared(old) {
-                            let Some(f) = pmm::alloc() else { return false };
+                            let Some(f) = user_frame(false) else { return false };
                             unsafe { core::ptr::copy_nonoverlapping(phys_to_virt(old), phys_to_virt(f), PAGE_SIZE as usize); }
                             *pte = f | (*pte & !ADDR & !COW) | W;
                             unsafe { cpu::invlpg(page); }
@@ -382,11 +400,11 @@ impl AddressSpace {
                 map(self.pml4, page, phys, flags | NOFREE | wc_bits())
             }
             Backing::Anon => {
-                let Some(f) = pmm::alloc_zeroed() else { return false };
+                let Some(f) = user_frame(true) else { return false };
                 map(self.pml4, page, f, flags)
             }
             Backing::File { node, offset } => {
-                let Some(f) = pmm::alloc_zeroed() else { return false };
+                let Some(f) = user_frame(true) else { return false };
                 let foff = offset + (page - m.start);
                 {
                     let g = node.inner.lock();
@@ -413,7 +431,7 @@ impl AddressSpace {
                     let Some(f) = obj.map_frame(idx, m.prot & 2 != 0) else { return false };
                     map(self.pml4, page, f, flags | SHM)
                 } else {
-                    let Some(f) = pmm::alloc_zeroed() else { return false };
+                    let Some(f) = user_frame(true) else { return false };
                     obj.copy_page(idx, f);
                     map(self.pml4, page, f, flags)
                 }

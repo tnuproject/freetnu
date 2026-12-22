@@ -1,10 +1,46 @@
-//! Physical frame allocator: an intrusive free list of 4 KiB frames.
+//! Physical frame allocator: an intrusive free list of 4 KiB frames, and the
+//! parts of memory never handed out yet.
+//!
+//! Programs and the kernel draw from the same frames. The last ones are kept
+//! for the kernel (`alloc_reserve`): a program that eats all memory is
+//! stopped, not the system.
 use super::{phys_to_virt, PAGE_SIZE};
 use spin::Mutex;
 
-struct Pmm { head: u64, free: u64, total: u64 }
+const MAX_REGIONS: usize = 64;
+struct Pmm { head: u64, free: u64, total: u64, reserve: u64, fresh: [(u64, u64); MAX_REGIONS], regions: usize }
 
-static PMM: Mutex<Pmm> = Mutex::new(Pmm { head: 0, free: 0, total: 0 });
+static PMM: Mutex<Pmm> = Mutex::new(Pmm { head: 0, free: 0, total: 0, reserve: 0, fresh: [(0, 0); MAX_REGIONS], regions: 0 });
+
+/// The allocator is used by interrupt handlers too.
+fn locked<R>(f: impl FnOnce(&mut Pmm) -> R) -> R {
+    let on = crate::arch::cpu::irq_save();
+    let r = f(&mut PMM.lock());
+    crate::arch::cpu::irq_restore(on);
+    r
+}
+
+impl Pmm {
+    fn take(&mut self) -> Option<u64> {
+        if self.head != 0 {
+            let f = self.head;
+            self.head = unsafe { *(phys_to_virt(f) as *const u64) };
+            self.free -= 1;
+            return Some(f);
+        }
+        while self.regions > 0 {
+            let r = &mut self.fresh[self.regions - 1];
+            if r.0 < r.1 { let f = r.0; r.0 += PAGE_SIZE; self.free -= 1; return Some(f); }
+            self.regions -= 1;
+        }
+        None
+    }
+    fn give(&mut self, f: u64) {
+        unsafe { *(phys_to_virt(f) as *mut u64) = self.head; }
+        self.head = f;
+        self.free += 1;
+    }
+}
 
 /// Add a physical range (must be mapped in the HHDM) to the allocator.
 pub fn add_region(base: u64, len: u64) {
@@ -18,24 +54,41 @@ pub fn add_region(base: u64, len: u64) {
             d.base = end;
         }
     }
-    let mut p = PMM.lock();
-    let mut f = end;
-    while f > start {
-        f -= PAGE_SIZE;
-        if f == 0 { continue; } // keep phys 0 as "null"
-        unsafe { *(phys_to_virt(f) as *mut u64) = p.head; }
-        p.head = f;
-        p.free += 1;
-        p.total += 1;
-    }
+    let start = start.max(PAGE_SIZE); // keep phys 0 as "null"
+    if end <= start { return; }
+    locked(|p| {
+        let n = (end - start) / PAGE_SIZE;
+        p.free += n;
+        p.total += n;
+        p.reserve = (p.total / 64).clamp(RESERVE_MIN, RESERVE_MAX);
+        if p.regions < MAX_REGIONS {
+            p.fresh[p.regions] = (start, end);
+            p.regions += 1;
+        } else {
+            p.free -= n;
+            for i in (0..n).rev() { p.give(start + i * PAGE_SIZE); }
+        }
+    });
 }
 
-pub fn alloc() -> Option<u64> {
-    let mut p = PMM.lock();
-    if p.head == 0 { return None; }
-    let f = p.head;
-    p.head = unsafe { *(phys_to_virt(f) as *const u64) };
-    p.free -= 1;
+/// Frames kept for the kernel: 2 to 64 MiB, a 64th of memory in between.
+const RESERVE_MIN: u64 = (2 << 20) / PAGE_SIZE;
+const RESERVE_MAX: u64 = (64 << 20) / PAGE_SIZE;
+
+/// A frame for a program or a cache: None when only the reserve is left.
+pub fn alloc() -> Option<u64> { locked(|p| if p.free <= p.reserve { None } else { p.take() }) }
+/// A frame for the kernel itself.
+pub fn alloc_reserve() -> Option<u64> { locked(|p| p.take()) }
+/// Give back a frame from `alloc_reserve` that was never shared.
+pub fn free_reserve(f: u64) { locked(|p| p.give(f)); }
+/// Frames free above the reserve.
+pub fn available() -> u64 { locked(|p| p.free.saturating_sub(p.reserve)) }
+/// Is memory short? Caches should shrink before `alloc` starts to fail.
+pub fn short() -> bool { locked(|p| p.free < p.reserve * 2 + p.total / 32) }
+
+pub fn alloc_reserve_zeroed() -> Option<u64> {
+    let f = alloc_reserve()?;
+    unsafe { core::ptr::write_bytes(phys_to_virt(f), 0, PAGE_SIZE as usize); }
     Some(f)
 }
 
@@ -98,22 +151,31 @@ pub fn free(f: u64) {
             return;
         }
     }
-    let mut p = PMM.lock();
-    unsafe { *(phys_to_virt(f) as *mut u64) = p.head; }
-    p.head = f;
-    p.free += 1;
+    free_reserve(f);
 }
 
 /// Base of the DMA pool, if one was reserved.
 pub fn dma_pool() -> Option<u64> { let b = DMA.lock().base; if b == 0 { None } else { Some(b) } }
 
 /// (total frames, free frames)
-pub fn stats() -> (u64, u64) { let p = PMM.lock(); (p.total, p.free) }
+pub fn stats() -> (u64, u64) { locked(|p| (p.total, p.free)) }
 
 /// Allocate `n` physically contiguous, zeroed frames (for DMA rings).
 /// The free list hands out ascending addresses, so a few retries find a run.
 pub fn alloc_contig(n: usize) -> Option<u64> {
     if let Some(b) = pool_alloc(n) {
+        unsafe { core::ptr::write_bytes(phys_to_virt(b), 0, n * PAGE_SIZE as usize); }
+        return Some(b);
+    }
+    // memory never used yet is one long run
+    let fresh = locked(|p| {
+        let len = n as u64 * PAGE_SIZE;
+        let i = (0..p.regions).rev().find(|&i| p.fresh[i].1 - p.fresh[i].0 >= len)?;
+        p.fresh[i].1 -= len;
+        p.free -= n as u64;
+        Some(p.fresh[i].1)
+    });
+    if let Some(b) = fresh {
         unsafe { core::ptr::write_bytes(phys_to_virt(b), 0, n * PAGE_SIZE as usize); }
         return Some(b);
     }
