@@ -89,6 +89,8 @@ pub fn mount(dev: usize, target: &str, fstype: &str, opts: Opts) -> Result<(Arc<
         let held = v.held.upgrade().filter(|_| !(want_fat && ext || want_ext && !ext) && v.opts.ro == (opts.ro || ext)).ok_or(-16i64)?;
         return Ok((v.root.clone(), v.fstype, held));
     }
+    // a write-protected disk mounts read-only or not at all (EACCES, as mount(2) on Linux)
+    if !opts.ro && block::read_only(dev) { return Err(-13); }
     let mut head = vec![0u8; 4096];
     if block::read(dev, 0, &mut head) < 2048 { return Err(-5); }
     let is_ext = le16(&head, 1024 + 56) == 0xEF53;

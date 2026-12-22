@@ -43,6 +43,8 @@ BASE_ROLES = [r for r in ROLES.values() if r.get("base") == "yes"]
 BASE_APPS = [a for a in APPS.values() if a.get("base") == "yes"]
 SERVER_PKGS = uniq(PROFILES["server"]["packages"] + [p for r in BASE_ROLES for p in r["packages"]])
 DESKTOP_PKGS = uniq(PROFILES["desktop"]["packages"] + [p for a in BASE_APPS for p in a["packages"]])
+# only on the live desktop, never in an installed system: the graphical installer
+LIVE_DESKTOP_PKGS = ["calamares"]
 # Editions (FREETNU_EDITION, `make iso EDITION=...`):
 #   minimal      the base system (text console, tpkg, Wi-Fi, installer)
 #   server       minimal + administration tools, OpenSSH (enabled), nginx
@@ -147,6 +149,11 @@ MaximumUid=60000
         # no automatic screen lock (it hides the desktop, and there is no password)
         w("home/liveuser/.config/kscreenlockerrc", "[Daemon]\nAutolock=false\nLockOnResume=false\n")
         w("etc/sddm.conf.d/20-live-autologin.conf", "[Autologin]\nUser=liveuser\nSession=plasma.desktop\n")
+        # "Install FreeTNU" on the desktop. Executable: Plasma asks before it
+        # starts a launcher outside the menu that is not
+        launcher = os.path.join(STAGE, "usr/share/applications/freetnu-installer.desktop")
+        if os.path.exists(launcher):
+            w("home/liveuser/Desktop/freetnu-installer.desktop", open(launcher).read(), 0o755)
     hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/libexec/tnu-checkpass")
     os.makedirs(f"{STAGE}/var/lib/sddm", exist_ok=True)
 # release builds set these (CI: from the git tag); dev builds keep rootfs/etc/os-release
@@ -175,7 +182,7 @@ COREUTILS = ["arch", "base64", "basename", "cal", "cat", "chmod", "chown", "clea
     "dirname", "dmesg", "du", "echo", "env", "expr", "false", "fetch", "file", "find", "free", "grep", "groups", "head", "hexdump",
     "hostname", "id", "kill", "killall", "ktrace", "less", "ln", "loadkeys", "kbdmap", "tzsetup", "getfattr", "setfattr", "getfacl", "setfacl", "logname", "ls", "lsblk", "lspci", "pgrep", "pkill", "egrep", "mkdir", "mktemp", "more",
     "mount", "mv", "nl", "nproc", "printenv", "printf", "ps", "pwd", "readlink", "realpath", "reset", "rev", "rm", "rmdir", "seq",
-    "sha256sum", "sleep", "sort", "stat", "stty", "sync", "tail", "tar", "tee", "test", "[", "top", "touch", "tr", "true", "tty",
+    "sha256sum", "sleep", "sort", "stat", "stty", "sync", "sysctl", "tail", "tar", "tee", "test", "[", "top", "touch", "tr", "true", "tty",
     "umount", "uname", "uniq", "uptime", "users", "watch", "wc", "which", "who", "whoami", "xargs", "xxd", "yes"]
 
 # empty directories of the image (git does not store empty directories)
@@ -454,6 +461,7 @@ def main():
     install("tnu-udisksd", f"{STAGE}/usr/libexec/tnu-udisksd")
     install("invidio", f"{STAGE}/usr/bin/invidio")
     install("sndtest", f"{STAGE}/usr/bin/sndtest")
+    install("tnufw", f"{STAGE}/usr/sbin/tnufw")
     install("sysinstall", f"{STAGE}/usr/sbin/sysinstall")
     install("tnu-setup", f"{STAGE}/usr/sbin/tnu-setup")
     install_limine()
@@ -469,9 +477,9 @@ def main():
     open(f"{STAGE}/usr/share/freetnu/base-files", "w").write("\n".join(base) + "\n")
     idx = build_repo()
     if idx:
-        for n in uniq(BASE_PKGS + (DESKTOP_PKGS if DESKTOP else []) + (SERVER_PKGS if SERVER else [])):
+        for n in uniq(BASE_PKGS + (DESKTOP_PKGS + LIVE_DESKTOP_PKGS if DESKTOP else []) + (SERVER_PKGS if SERVER else [])):
             if n not in idx: print(f"  warning: {n} is not in universev2 yet: left out of this image")
-        preinstall(BASE_PKGS + (DESKTOP_PKGS if DESKTOP else []) + (SERVER_PKGS if SERVER else []), idx)
+        preinstall(BASE_PKGS + (DESKTOP_PKGS + LIVE_DESKTOP_PKGS if DESKTOP else []) + (SERVER_PKGS if SERVER else []), idx)
         # caches the package triggers build (GSettings, MIME, fonts...): made on first boot
         os.makedirs(f"{STAGE}/var/tpkg", exist_ok=True)
         open(f"{STAGE}/var/tpkg/triggers-pending", "w").write("all\n")

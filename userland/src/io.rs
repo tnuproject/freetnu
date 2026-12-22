@@ -3,15 +3,25 @@ use crate::sys;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicI64, Ordering};
 use spin::Mutex;
 
 struct Out { buf: Vec<u8>, tty: Option<bool> }
 static STDOUT: Mutex<Out> = Mutex::new(Out { buf: Vec::new(), tty: None });
 
+/// Error of the last failed write to standard output (0: none).
+static OUT_ERROR: AtomicI64 = AtomicI64::new(0);
+
+/// A failed write to standard output, reported once. A reader that went away
+/// (`... | head`) is not an error, nor is having no standard output at all.
+pub fn output_error() -> Option<i64> {
+    match OUT_ERROR.swap(0, Ordering::Relaxed) { 0 | -32 | -9 => None, e => Some(e) }
+}
+
 pub fn write_all(fd: i32, mut b: &[u8]) -> bool {
     while !b.is_empty() {
         let n = sys::write(fd, b);
-        if n <= 0 { return false; }
+        if n <= 0 { if fd == 1 { OUT_ERROR.store(n, Ordering::Relaxed); } return false; }
         b = &b[n as usize..];
     }
     true

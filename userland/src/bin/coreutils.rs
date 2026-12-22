@@ -21,7 +21,7 @@ const UTILS: &[(&str, Util)] = &[
     ("mv", mv), ("nl", nl), ("nproc", |_| { println!("{}", tnu::util::ncpus()); 0 }), ("printenv", printenv), ("printf", printf),
     ("ps", ps), ("pwd", |_| { println!("{}", sys::getcwd()); 0 }), ("readlink", readlink), ("realpath", realpath),
     ("reset", |_| { print!("\x1bc"); term::cooked(); 0 }), ("rev", rev), ("rm", rm), ("rmdir", rmdir), ("seq", seq),
-    ("sha256sum", sha256sum), ("sleep", sleep), ("sort", sort), ("stat", stat), ("stty", stty), ("sync", |_| { tnu::sys::sync(); 0 }), ("ktrace", ktrace),
+    ("sha256sum", sha256sum), ("sleep", sleep), ("sort", sort), ("stat", stat), ("stty", stty), ("sysctl", sysctl), ("sync", |_| { tnu::sys::sync(); 0 }), ("ktrace", ktrace),
     ("tail", tail), ("tar", tar), ("tee", tee), ("test", test), ("[", test), ("top", top), ("touch", touch),
     ("tr", tr), ("true", |_| 0), ("tty", |_| { match sys::readlink("/proc/self/fd/0") { Ok(p) if p.starts_with("/dev/") => { println!("{}", if p == "/dev/console" { "/dev/tty1" } else { &p }); 0 } _ => { println!("not a tty"); 1 } } }), ("umount", umount),
     ("uname", uname), ("uniq", uniq), ("uptime", uptime), ("users", whoami), ("watch", watch), ("wc", wc),
@@ -84,6 +84,118 @@ impl Opts {
     fn has(&self, c: char) -> bool { self.flags.contains(&c) }
     fn val(&self, c: char) -> Option<&str> { self.vals.iter().rev().find(|v| v.0 == c).map(|v| v.1.as_str()) }
     fn lng(&self, s: &str) -> bool { self.long.iter().any(|l| l == s) }
+}
+
+// ------------------------------------------------------------ sysctl
+
+const SYSCTL_USAGE: &str = "Usage: sysctl [-neqw] KEY[=VALUE]...   show or set kernel settings
+       sysctl [-ne] -a                  show all of them
+       sysctl [-eq] -p [FILE]...        apply FILE (default /etc/sysctl.conf)
+       sysctl [-eq] --system            apply /etc/sysctl.d/*.conf, then /etc/sysctl.conf
+
+  -n  values only    -e  ignore unknown keys    -q  do not print what is set";
+
+struct Sysctl { bare: bool, skip: bool, quiet: bool }
+
+impl Sysctl {
+    /// "net.core.somaxconn" (or net/core/somaxconn) below /proc/sys. Names
+    /// come from configuration files: they must not lead out of there.
+    fn path(key: &str) -> Option<String> {
+        let k = match key.find(|c| c == '.' || c == '/') { Some(i) if key.as_bytes()[i] == b'/' => key.to_string(), _ => key.replace('.', "/") };
+        if k.is_empty() || k.split('/').any(|c| c.is_empty() || c == "." || c == "..") { return None; }
+        Some(format!("/proc/sys/{}", k))
+    }
+
+    fn missing(&self, key: &str) -> i32 {
+        if self.skip { return 0; }
+        eprintln!("sysctl: {}: no such setting", key);
+        1
+    }
+
+    fn show(&self, key: &str) -> i32 {
+        let Some(p) = Self::path(key).filter(|p| fs::exists(p)) else { return self.missing(key) };
+        if fs::is_dir(&p) { return self.walk(&p); }
+        match fs::read_to_string(&p) {
+            Ok(v) => { self.print(&p, &v); 0 }
+            Err(e) => err("sysctl", key, e),
+        }
+    }
+
+    fn print(&self, path: &str, v: &str) {
+        let key = path["/proc/sys/".len()..].replace('/', ".");
+        for l in v.trim_end().split('\n') { if self.bare { println!("{}", l); } else { println!("{} = {}", key, l); } }
+    }
+
+    fn walk(&self, dir: &str) -> i32 {
+        let mut names = match fs::read_dir(dir) { Ok(v) => v, Err(e) => return err("sysctl", dir, e) };
+        names.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut rc = 0;
+        for e in names {
+            let p = fs::join(dir, &e.name);
+            if fs::is_dir(&p) { rc |= self.walk(&p); continue; }
+            match fs::read_to_string(&p) { Ok(v) => self.print(&p, &v), Err(x) => rc |= err("sysctl", &p, x) }
+        }
+        rc
+    }
+
+    fn set(&self, key: &str, val: &str) -> i32 {
+        let Some(p) = Self::path(key).filter(|p| fs::exists(p) && !fs::is_dir(p)) else { return self.missing(key) };
+        let fd = sys::open(&p, sys::O_WRONLY, 0);
+        if fd < 0 { return err("sysctl", key, fd); }
+        // one write: the kernel takes the value whole or refuses it
+        let r = sys::write(fd as i32, format!("{}\n", val).as_bytes());
+        sys::close(fd as i32);
+        if r < 0 { eprintln!("sysctl: {} = {}: {}", key, val, sys::strerror(r)); return 1; }
+        if !self.quiet { if self.bare { println!("{}", val); } else { println!("{} = {}", key.replace('/', "."), val); } }
+        0
+    }
+
+    /// `key = value` lines, comments with # or ;. A leading '-' means the
+    /// setting may fail. A bad line does not keep the others from working.
+    fn apply(&self, file: &str) -> i32 {
+        let text = match input(Some(&file.to_string())) { Ok(t) => t, Err(e) => return err("sysctl", file, e) };
+        let mut rc = 0;
+        for (i, l) in String::from_utf8_lossy(&text).lines().enumerate() {
+            let l = l.trim();
+            if l.is_empty() || l.starts_with('#') || l.starts_with(';') { continue; }
+            let (l, may_fail) = match l.strip_prefix('-') { Some(r) => (r.trim_start(), true), None => (l, false) };
+            let Some((k, v)) = l.split_once('=') else { eprintln!("sysctl: {}: line {}: expected key = value", file, i + 1); rc = 1; continue };
+            let r = self.set(k.trim(), v.trim());
+            if !may_fail { rc |= r; }
+        }
+        rc
+    }
+}
+
+fn sysctl(a: &[String]) -> i32 {
+    let o = opts(a, "");
+    if o.long.iter().any(|l| l == "help") || o.flags.contains(&'h') { println!("{}", SYSCTL_USAGE); return 0; }
+    if o.long.iter().any(|l| l != "system") || o.flags.iter().any(|f| !"aenpqw".contains(*f)) || (a.len() < 2) { eprintln!("{}", SYSCTL_USAGE); return 2; }
+    let has = |c: char| o.flags.contains(&c);
+    let s = Sysctl { bare: has('n'), skip: has('e'), quiet: has('q') };
+    let mut rc = 0;
+    if !o.long.is_empty() {
+        let mut files: Vec<String> = fs::read_dir("/etc/sysctl.d").unwrap_or_default().into_iter().map(|e| e.name).filter(|n| n.ends_with(".conf") && !n.starts_with('.')).map(|n| format!("/etc/sysctl.d/{}", n)).collect();
+        files.sort();
+        if fs::exists("/etc/sysctl.conf") { files.push("/etc/sysctl.conf".to_string()); }
+        for f in files {
+            if !s.quiet { println!("* Applying {} ...", f); }
+            rc |= s.apply(&f);
+        }
+    } else if has('p') {
+        let files = if o.rest.is_empty() { vec!["/etc/sysctl.conf".to_string()] } else { o.rest.clone() };
+        for f in files { rc |= s.apply(&f); }
+    } else if has('a') { rc = s.walk("/proc/sys"); }
+    else {
+        for r in &o.rest {
+            rc |= match r.split_once('=') {
+                Some((k, v)) => s.set(k.trim(), v.trim()),
+                None if has('w') => { eprintln!("sysctl: {}: expected KEY=VALUE", r); 1 }
+                None => s.show(r),
+            };
+        }
+    }
+    rc
 }
 
 fn err(cmd: &str, what: &str, e: i64) -> i32 { eprintln!("{}: {}: {}", cmd, what, sys::strerror(e)); 1 }
@@ -922,10 +1034,14 @@ fn dd(a: &[String]) -> i32 {
     let (mut full, mut part, mut bytes) = (0u64, 0u64, 0u64);
     let t0 = sys::clock_monotonic_ms();
     let mut last = t0;
-    while full + part < count {
+    let mut rerr = 0i64;
+    while full + part < count && rerr == 0 {
         let mut got = 0usize;
         while got < buf.len() {
             let k = sys::read(ifd, &mut buf[got..]);
+            // a read error is not the end of the input: what was read is
+            // still written, then dd fails
+            if k < 0 { rerr = k; }
             if k <= 0 { break; }
             got += k as usize;
             if inf == "-" { break; }
@@ -948,6 +1064,7 @@ fn dd(a: &[String]) -> i32 {
         let ms = (sys::clock_monotonic_ms() - t0).max(1);
         eprintln!("{}+{} records in\n{}+{} records out\n{} bytes copied, {}.{:03} s, {} MB/s", full, part, full, part, bytes, ms / 1000, ms % 1000, bytes / 1000 / ms);
     }
+    if rerr < 0 { return err("dd", &format!("error reading {}", inf), rerr); }
     0
 }
 
@@ -1347,7 +1464,12 @@ fn mount(a: &[String]) -> i32 {
     if pos.len() != 2 { eprintln!("mount: usage: mount [-t type] [-o options] <device> <directory>"); return 1; }
     if ty == "auto" { ty.clear(); }
     let ro = opts.split(',').any(|o| o == "ro");
-    let r = sys::mount_data(&pos[0], &pos[1], &ty, if ro { sys::MS_RDONLY } else { 0 }, &opts);
+    let mut r = sys::mount_data(&pos[0], &pos[1], &ty, if ro { sys::MS_RDONLY } else { 0 }, &opts);
+    // a write-protected disk (EACCES): read-only instead, as mount(8) does
+    if r == -13 && !ro {
+        r = sys::mount_data(&pos[0], &pos[1], &ty, sys::MS_RDONLY, &opts);
+        if r >= 0 { eprintln!("mount: {} is write-protected, mounted read-only", pos[0]); }
+    }
     if r < 0 {
         let why = match r { -15 => "not a block device".to_string(), -16 => "already mounted".to_string(), -19 => "unknown filesystem type".to_string(),
             -22 => "wrong fs type, bad superblock, or unsupported filesystem (see dmesg)".to_string(), _ => sys::strerror(r).to_string() };

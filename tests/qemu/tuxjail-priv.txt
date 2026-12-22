@@ -1,0 +1,32 @@
+# tuxjail is setuid root: a user may enter a subsystem as themselves, never as root, never one of their own making
+#   tests/progs/build.sh; cp userland/target/x86_64-unknown-none/release/tuxjail build/test/progs/bin/; mke2fs -q -t ext2 -d build/test/progs/bin build/test/progs/tj.img 32M; QS_PORT=4690 python3 tools/qemu_script.py build/freetnu.iso tests/qemu/tuxjail-priv.txt --out build/test/tuxjail-priv.log --qemu-args "-drive file=build/test/progs/tj.img,format=raw,if=ide,index=1"
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/p; mount /dev/sda /mnt/p; cp /mnt/p/tuxjail /usr/sbin/tuxjail; chown 0:0 /usr/sbin/tuxjail; chmod 4755 /usr/sbin/tuxjail; ls -l /usr/sbin/tuxjail; J=/var/lib/tuxjail/t; mkdir -p $J/rootfs/bin $J/rootfs/etc $J/rootfs/proc $J/rootfs/sys; echo pkg=apk > $J/jail.conf; cp /bin/tsh $J/rootfs/bin/sh; cp /mnt/p/runas $J/rootfs/bin/runas; echo S"ET"\n
+WAIT SET
+# the attacker's own "subsystem", reachable with a ../ name
+SEND mkdir -p /tmp/x/rootfs/bin /tmp/x/rootfs/etc /tmp/x/rootfs/proc /tmp/x/rootfs/sys; echo pkg=apk > /tmp/x/jail.conf; cp /bin/tsh /tmp/x/rootfs/bin/sh; chown -R 1000 /tmp/x; echo O"WN"\n
+WAIT OWN
+SEND /mnt/p/runas 1000 /usr/sbin/tuxjail root t; echo R"ES1"=$?.\n
+WAIT RES1=1.
+SEND /mnt/p/runas 1000 /usr/sbin/tuxjail pkg t info; echo R"ES2"=$?.\n
+WAIT RES2=1.
+SEND /mnt/p/runas 1000 /usr/sbin/tuxjail run ../../../tmp/x -- /bin/sh -c 'echo inside'; echo R"ES3"=$?.\n
+WAIT RES3=1.
+SEND /mnt/p/runas 1000 /usr/sbin/tuxjail remove t; echo R"ES4"=$?.\n
+WAIT RES4=1.
+SEND /mnt/p/runas 1000 /usr/sbin/tuxjail default t; echo R"ES5"=$?.; ls -d /tmp/x/rootfs/*\n
+WAIT RES5=1.
+# what must keep working: a user as themselves, root as root
+SEND /mnt/p/runas 1000 /usr/sbin/tuxjail run t -- /bin/sh -c 'grep Uid /proc/self/status; echo AS"USER"'; echo R"ES6"=$?.\n
+WAIT ASUSER
+WAIT RES6=0.
+SEND /usr/sbin/tuxjail pkg t info; echo R"ES7"=$?.\n
+WAIT RES7=127.
+SEND /usr/sbin/tuxjail remove t; echo R"ES8"=$?.; ls -d /home /tmp/x\n
+WAIT RES8=0.
+SEND poweroff\n
+SLEEP 2

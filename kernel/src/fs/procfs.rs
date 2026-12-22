@@ -32,7 +32,7 @@ pub fn init() {
     let _ = vfs::create("/proc/sysvipc/sem", Kind::Proc(ProcFile::SysvSem), 0o444, 0, 0);
     let _ = vfs::mkdir_p("/proc/sys/kernel", 0o555, 0, 0);
     let _ = vfs::write_file("/proc/sys/kernel/ostype", b"FreeTNU\n", 0o444);
-    let _ = vfs::write_file("/proc/sys/kernel/osrelease", alloc::format!("{}\n", crate::RELEASE).as_bytes(), 0o444);
+    let _ = vfs::write_file("/proc/sys/kernel/osrelease", alloc::format!("6.6.0-freetnu-{}\n", crate::RELEASE).as_bytes(), 0o444);
     let _ = vfs::write_file("/proc/sys/kernel/pid_max", b"4194304\n", 0o444);
     // bubblewrap and the Steam Runtime read these
     let _ = vfs::write_file("/proc/sys/kernel/overflowuid", b"65534\n", 0o444);

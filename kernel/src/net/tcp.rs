@@ -3,10 +3,14 @@
 //! (Jacobson/Karels RTT estimation with Karn's algorithm), RFC 5681/6582
 //! congestion control (slow start, congestion avoidance, fast retransmit,
 //! NewReno fast recovery), RFC 7323 window scaling, MSS option, delayed
-//! ACKs, Nagle's algorithm, zero-window probing, keepalives and TIME_WAIT.
+//! ACKs, Nagle's algorithm, zero-window probing, keepalives and TIME_WAIT;
+//! SYN cookies when a listener has too many half-open connections. The
+//! connection table with its indexes is in tcptab.rs.
 use super::addr::{IpAddr, SockAddr};
 use super::socket::{Domain, SoState};
+use super::tcptab::{tuple, TimeWait, Tuple, MSL2};
 use super::{pseudo_checksum, NetState};
+use crate::sysctl;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 
@@ -21,12 +25,22 @@ const RTO_MAX: u64 = 60_000;
 const RTO_INIT: u64 = 1000;
 const MAX_RXT: u32 = 12;
 const MAX_SYN_RXT: u32 = 6;
-const MSL2: u64 = 30_000;
+/// Half-open connections of a listener and connections nobody holds any more
+/// are given up earlier (about 30 s and 2 minutes): peers that vanished, or
+/// that acknowledge without ever opening their window, must not pile up.
+const MAX_SYNACK_RXT: u32 = 4;
+const MAX_ORPHAN_RXT: u32 = 8;
+/// Out-of-window segments without data are answered at most this often, so
+/// that two confused peers (or a forger) cannot start an ACK storm.
+const CHALLENGE_MS: u64 = 100;
+/// Buffers a connection grew are given back after this much idle time.
+const SHRINK_MS: u64 = 2000;
+const SHRINK_MIN: usize = 16 * 1024;
 const DELACK_MS: u64 = 40;
 pub const DEFAULT_BUF: usize = 256 * 1024;
 const RCV_SCALE: u8 = 3;
-const KEEP_IDLE: u64 = 7_200_000;
-const KEEP_INTVL: u64 = 75_000;
+/// The largest window the scale can express.
+const MAX_RCVBUF: usize = 65535 << RCV_SCALE;
 
 pub const ECONNREFUSED: i64 = -111;
 pub const ECONNRESET: i64 = -104;
@@ -82,38 +96,81 @@ pub struct TcpCb {
     pub error: i64,
     pub listener: Option<usize>,
     pub last_rcv: u64,
+    /// zero window probes sent; `probes` those since the peer last answered
+    pub persist: u32, pub probes: u32,
+    pub t_challenge: u64, pub t_shrink: u64,
+    /// time this connection is queued at (tcptab::TcpTable::kick)
+    pub sched: u64,
+    pub keep: Keep,
 }
 
+/// Keepalive settings of a socket: 0 = the system's (net.ipv4.tcp_keepalive_*).
+#[derive(Clone, Copy, Default)]
+pub struct Keep { pub idle_ms: u64, pub intvl_ms: u64, pub count: u32 }
+
+impl Keep {
+    fn idle(&self) -> u64 { if self.idle_ms != 0 { self.idle_ms } else { sysctl::KEEPALIVE_TIME.get() * 1000 } }
+    fn intvl(&self) -> u64 { if self.intvl_ms != 0 { self.intvl_ms } else { sysctl::KEEPALIVE_INTVL.get() * 1000 } }
+    fn count(&self) -> u32 { if self.count != 0 { self.count } else { sysctl::KEEPALIVE_PROBES.get() as u32 } }
+}
+
+/// What a connection takes from its socket (or its listener's).
+#[derive(Clone, Copy, Default)]
+pub struct Options { pub nodelay: bool, pub keepalive: bool, pub keep: Keep, pub rcvcap: usize, pub sndcap: usize }
+
 impl TcpCb {
-    fn new(local: SockAddr, remote: SockAddr) -> TcpCb {
-        let mut r = [0u8; 4];
-        crate::fs::file::random_bytes(&mut r);
-        let iss = u32::from_le_bytes(r).wrapping_add((super::now_ms() * 250) as u32);
+    fn new(local: SockAddr, remote: SockAddr, iss: u32, o: Options) -> TcpCb {
+        let now = super::now_ms();
+        let cap = |v: usize| if v == 0 { DEFAULT_BUF } else { v };
         TcpCb {
             state: TcpState::Closed, local, remote, ifindex: 0,
             iss, snd_una: iss, snd_nxt: iss, snd_max: iss, snd_wnd: 0, snd_wl1: 0, snd_wl2: 0, snd_scale: 0, max_sndwnd: 0,
             irs: 0, rcv_nxt: 0, rcv_adv: 0, rcv_scale: 0, mss: 536,
             cwnd: 0, ssthresh: 0x7fff_ffff, dupacks: 0, recover: iss, in_recovery: false,
             srtt: 0, rttvar: 0, rto: RTO_INIT, rtt_seq: 0, rtt_t: 0,
-            t_rexmt: 0, t_persist: 0, t_delack: 0, t_2msl: 0, t_keep: 0, rxtshift: 0, keep_probes: 0,
-            sndbuf: VecDeque::new(), rcvbuf: VecDeque::new(), ooo: BTreeMap::new(), sndcap: DEFAULT_BUF, rcvcap: DEFAULT_BUF,
-            fin_pending: false, fin_sent: false, rcv_fin: false, nodelay: false, keepalive: false, acknow: false, ws_ok: false,
-            orphan: false, error: 0, listener: None, last_rcv: super::now_ms(),
+            t_rexmt: 0, t_persist: 0, t_delack: 0, t_2msl: 0, t_keep: if o.keepalive { now + o.keep.idle() } else { 0 }, rxtshift: 0, keep_probes: 0,
+            sndbuf: VecDeque::new(), rcvbuf: VecDeque::new(), ooo: BTreeMap::new(), sndcap: cap(o.sndcap), rcvcap: cap(o.rcvcap).min(MAX_RCVBUF),
+            fin_pending: false, fin_sent: false, rcv_fin: false, nodelay: o.nodelay, keepalive: o.keepalive, acknow: false, ws_ok: false,
+            orphan: false, error: 0, listener: None, last_rcv: now, persist: 0, probes: 0, t_challenge: 0, t_shrink: 0, sched: 0, keep: o.keep,
         }
     }
 
-    fn rcv_wnd(&self) -> u32 {
-        let ooo: usize = self.ooo.values().map(|v| v.len()).sum();
-        self.rcvcap.saturating_sub(self.rcvbuf.len() + ooo) as u32
+    /// Out-of-order data is not subtracted (as in BSD): it lies inside this
+    /// window already, and a window that shrinks with every segment after a
+    /// loss keeps the sender from recognizing duplicate ACKs.
+    fn rcv_wnd(&self) -> u32 { self.rcvcap.saturating_sub(self.rcvbuf.len()) as u32 }
+
+    /// The window field of a segment after the handshake.
+    fn win_field(&self) -> u16 { (self.rcv_wnd() >> self.rcv_scale).min(65535) as u16 }
+
+    /// The earliest timer that is set (0: none).
+    pub fn next_timer(&self) -> u64 {
+        [self.t_rexmt, self.t_persist, self.t_delack, self.t_2msl, self.t_keep, self.t_shrink].into_iter().filter(|t| *t != 0).min().unwrap_or(0)
+    }
+
+    /// The connection is over: no more timers, no more buffers.
+    fn finish(&mut self) {
+        self.t_rexmt = 0; self.t_persist = 0; self.t_delack = 0; self.t_2msl = 0; self.t_keep = 0; self.t_shrink = 0;
+        self.sndbuf = VecDeque::new();
+        self.ooo = BTreeMap::new();
+    }
+
+    /// Stop retransmitting into a closed window: probe it instead.
+    fn start_persist(&mut self, now: u64) {
+        self.t_rexmt = 0;
+        self.snd_nxt = self.snd_una;
+        if self.t_persist == 0 { self.t_persist = now + self.rto.max(500); }
     }
 
     fn data_end(&self) -> u32 { self.snd_una.wrapping_add(self.sndbuf.len() as u32) }
     fn flight(&self) -> u32 { self.snd_max.wrapping_sub(self.snd_una) }
-    fn our_mss(&self, n: &NetState) -> u32 {
-        let mtu = n.ifs.iter().filter(|i| i.kind != super::iface::IfKind::Loopback).map(|i| i.mtu).min().unwrap_or(1500);
-        let mtu = if self.remote.ip.unmap().is_loopback() { 16384 } else { mtu };
-        (mtu - if self.remote.ip.unmap().is_v6() { 60 } else { 40 }) as u32
-    }
+    fn our_mss(&self, n: &NetState) -> u32 { mss_for(n, &self.remote.ip.unmap()) }
+}
+
+fn mss_for(n: &NetState, remote: &IpAddr) -> u32 {
+    let mtu = n.ifs.iter().filter(|i| i.kind != super::iface::IfKind::Loopback).map(|i| i.mtu).min().unwrap_or(1500);
+    let mtu = if remote.is_loopback() { 16384 } else { mtu };
+    (mtu - if remote.is_v6() { 60 } else { 40 }) as u32
 }
 
 // ------------------------------------------------------------ segment output
@@ -142,8 +199,8 @@ fn send_segment(n: &mut NetState, local: &SockAddr, remote: &SockAddr, ifindex: 
     };
 }
 
-fn send_rst(n: &mut NetState, local: &SockAddr, remote: &SockAddr, seq: u32, ack: u32, with_ack: bool) {
-    send_segment(n, local, remote, 0, seq, ack, RST | if with_ack { ACK } else { 0 }, 0, &[], &[]);
+fn send_rst(n: &mut NetState, idx: u32, local: &SockAddr, remote: &SockAddr, seq: u32, ack: u32, with_ack: bool) {
+    send_segment(n, local, remote, scope(idx, remote), seq, ack, RST | if with_ack { ACK } else { 0 }, 0, &[], &[]);
 }
 
 fn syn_options(mss: u32, ws: bool) -> Vec<u8> {
@@ -153,8 +210,24 @@ fn syn_options(mss: u32, ws: bool) -> Vec<u8> {
     o
 }
 
+/// The interface matters only for link-local peers: the same address can
+/// exist on every link.
+fn scope(idx: u32, remote: &SockAddr) -> u32 { if matches!(remote.ip, IpAddr::V6([0xfe, b, ..]) if b & 0xc0 == 0x80) { idx } else { 0 } }
+
+/// Tell the peer where we are, without data.
+fn send_ack(n: &mut NetState, id: usize) {
+    let Some(cb) = n.tcp.get(&id) else { return };
+    let (l, r, x, s, a, w) = (cb.local, cb.remote, cb.ifindex, cb.snd_max, cb.rcv_nxt, cb.win_field());
+    send_segment(n, &l, &r, x, s, a, ACK, w, &[], &[]);
+}
+
 /// tcp_output: send whatever the windows allow.
 pub fn output(n: &mut NetState, id: usize) {
+    output1(n, id);
+    n.tcp.kick(id);
+}
+
+fn output1(n: &mut NetState, id: usize) {
     let now = super::now_ms();
     for _ in 0..64 {
         let our_mss;
@@ -183,6 +256,7 @@ pub fn output(n: &mut NetState, id: usize) {
             let (iss, rn) = (cb.iss, cb.rcv_nxt);
             cb.snd_nxt = iss.wrapping_add(1);
             cb.snd_max = cb.snd_nxt;
+            cb.rcv_adv = cb.rcv_nxt.wrapping_add(win_field);
             if cb.t_rexmt == 0 { cb.t_rexmt = now + cb.rto; }
             cb.acknow = false;
             send_segment(n, &local, &remote, ifx, iss, if flags & ACK != 0 { rn } else { 0 }, flags, win_field as u16, &syn_options(our_mss, ws), &[]);
@@ -198,7 +272,10 @@ pub fn output(n: &mut NetState, id: usize) {
             let idle = cb.snd_una == cb.snd_max;
             let all = len == avail;
             let half = cb.max_sndwnd > 0 && len >= (cb.max_sndwnd / 2) as usize;
-            if !((idle || cb.nodelay) && all || half) { len = 0; }
+            // (what was sent before goes again whatever its size: held back here,
+            // a lost small segment would never be repeated)
+            let again = lt(cb.snd_nxt, cb.snd_max);
+            if !((idle || cb.nodelay) && all || half || again) { len = 0; }
         }
         let data_end = cb.data_end();
         let fin_due = cb.fin_pending && off + len == cb.sndbuf.len()
@@ -209,7 +286,7 @@ pub fn output(n: &mut NetState, id: usize) {
         let adv_gain = cb.rcv_nxt.wrapping_add(rwnd).wrapping_sub(cb.rcv_adv) as i32;
         let wupdate = adv_gain >= (2 * cb.mss) as i32 || adv_gain as i64 >= (cb.rcvcap / 2) as i64;
         // zero window: arm the persist timer
-        if avail > 0 && cb.snd_wnd == 0 && cb.t_rexmt == 0 && cb.t_persist == 0 { cb.t_persist = now + cb.rto.max(500); }
+        if avail > 0 && cb.snd_wnd == 0 && cb.t_rexmt == 0 && cb.t_persist == 0 { cb.persist = 0; cb.probes = 0; cb.start_persist(now); }
         if len == 0 && !fin_due && !cb.acknow && !wupdate { return; }
 
         let seq = cb.snd_nxt;
@@ -235,21 +312,20 @@ pub fn output(n: &mut NetState, id: usize) {
 
 // ------------------------------------------------------------ user requests
 
-pub fn connect(n: &mut NetState, id: usize, local: SockAddr, remote: SockAddr, ifindex: u32, nodelay: bool) {
-    let mut cb = TcpCb::new(local, remote);
+pub fn connect(n: &mut NetState, id: usize, local: SockAddr, remote: SockAddr, ifindex: u32, o: Options) {
+    let iss = n.tcp.isn(&(local.port, remote.port, local.ip.unmap(), remote.ip.unmap()), super::now_ms());
+    let mut cb = TcpCb::new(local, remote, iss, o);
     cb.state = TcpState::SynSent;
     cb.ifindex = ifindex;
-    cb.nodelay = nodelay;
-    let m = cb.our_mss(n);
-    cb.mss = m.min(536).max(536);
     n.tcp.insert(id, cb);
     n.stats.tcp_conn += 1;
     output(n, id);
 }
 
-pub fn listen(n: &mut NetState, id: usize, local: SockAddr) {
-    let mut cb = TcpCb::new(local, SockAddr { ip: local.ip.unspec_like(), port: 0 });
+pub fn listen(n: &mut NetState, id: usize, local: SockAddr, o: Options) {
+    let mut cb = TcpCb::new(local, SockAddr { ip: local.ip.unspec_like(), port: 0 }, 0, o);
     cb.state = TcpState::Listen;
+    cb.t_keep = 0;
     n.tcp.insert(id, cb);
 }
 
@@ -278,6 +354,7 @@ pub fn recv(n: &mut NetState, id: usize, buf: &mut [u8], peek: bool) -> i64 {
     for (i, b) in cb.rcvbuf.iter().take(k).enumerate() { buf[i] = *b; }
     if !peek {
         cb.rcvbuf.drain(..k);
+        if cb.rcvbuf.is_empty() && cb.rcvbuf.capacity() > SHRINK_MIN { cb.t_shrink = super::now_ms() + SHRINK_MS; }
         // window opened noticeably: tell the peer
         output(n, id);
     }
@@ -295,45 +372,58 @@ pub fn shutdown_write(n: &mut NetState, id: usize) {
     output(n, id);
 }
 
-/// close(): orphan the connection; it finishes in the background.
-pub fn close(n: &mut NetState, id: usize) {
+/// close(): orphan the connection; it finishes in the background. `reset`
+/// (SO_LINGER with a zero timeout): abort it instead.
+pub fn close(n: &mut NetState, id: usize, reset: bool) {
+    let now = super::now_ms();
     let Some(cb) = n.tcp.get_mut(&id) else { return };
-    cb.orphan = true;
-    if !cb.rcvbuf.is_empty() || cb.state == TcpState::SynSent {
-        // unread data: abort with RST (RFC 2525)
-        let (l, r, s, a, st) = (cb.local, cb.remote, cb.snd_nxt, cb.rcv_nxt, cb.state);
-        n.tcp.remove(&id);
-        if st != TcpState::SynSent { send_rst(n, &l, &r, s, a, true); }
-        return;
+    match cb.state {
+        TcpState::Closed | TcpState::Listen | TcpState::SynSent => { n.tcp.remove(&id); return; }
+        TcpState::TimeWait => { time_wait(n, id); return; }
+        _ => {}
     }
-    if cb.state == TcpState::Listen {
-        n.tcp.remove(&id);
+    // unread data: abort with RST (RFC 2525)
+    if reset || !cb.rcvbuf.is_empty() { abort(n, id); return; }
+    cb.orphan = true;
+    if cb.state == TcpState::FinWait2 {
+        // shutdown() came first and the peer already acknowledged our FIN:
+        // its own may never come, and nobody is left to wait for it
+        cb.t_2msl = now + sysctl::FIN_TIMEOUT.get() * 1000;
+        n.tcp.kick(id);
         return;
     }
     shutdown_write(n, id);
+    n.tcp.kick(id);
 }
 
 pub fn abort(n: &mut NetState, id: usize) {
     if let Some(cb) = n.tcp.remove(&id) {
-        if cb.state.synchronized() || cb.state == TcpState::SynReceived { send_rst(n, &cb.local, &cb.remote, cb.snd_nxt, cb.rcv_nxt, true); }
+        if (cb.state.synchronized() && cb.state != TcpState::TimeWait) || cb.state == TcpState::SynReceived { send_rst(n, cb.ifindex, &cb.local, &cb.remote, cb.snd_max, cb.rcv_nxt, true); }
     }
 }
 
-fn drop_conn(n: &mut NetState, id: usize, err: i64) {
-    if let Some(cb) = n.tcp.get_mut(&id) {
-        cb.state = TcpState::Closed;
-        cb.error = err;
-        cb.t_rexmt = 0; cb.t_persist = 0; cb.t_delack = 0; cb.t_2msl = 0;
-        let orphan = cb.orphan;
-        let listener = cb.listener;
-        if orphan || listener.is_some() && !n.sockets.get(&id).map(|s| s.refs > 0).unwrap_or(false) {
-            n.tcp.remove(&id);
-            if let Some(l) = listener {
-                if let Some(ls) = n.sockets.get_mut(&l) { ls.accept_q.retain(|x| *x != id); }
-                if !n.sockets.get(&id).map(|s| s.refs > 0).unwrap_or(false) { n.sockets.remove(&id); }
-            }
-        }
+/// Nobody holds this connection any more and it is in TIME_WAIT: a compact
+/// entry replaces the control block.
+fn time_wait(n: &mut NetState, id: usize) {
+    if let Some(cb) = n.tcp.remove(&id) {
+        n.tcp.tw_add(tuple(&cb), TimeWait { snd_nxt: cb.snd_max, rcv_nxt: cb.rcv_nxt, ifindex: cb.ifindex, expires: 0 }, super::now_ms());
     }
+}
+
+pub fn drop_conn(n: &mut NetState, id: usize, err: i64) {
+    let Some(cb) = n.tcp.get_mut(&id) else { return };
+    if cb.orphan { n.tcp.remove(&id); return; }
+    if let Some(l) = cb.listener {
+        // not accepted yet: accept() must not find it
+        n.tcp.remove(&id);
+        if let Some(ls) = n.sockets.get_mut(&l) { ls.accept_q.retain(|x| *x != id); }
+        n.sockets.remove(&id);
+        return;
+    }
+    cb.state = TcpState::Closed;
+    cb.error = err;
+    cb.finish();
+    n.tcp.detach(id);
     if let Some(so) = n.sockets.get_mut(&id) { if err != 0 { so.error = err; } so.state = SoState::Closed; }
 }
 
@@ -368,25 +458,41 @@ fn parse(seg: &[u8]) -> Option<(u16, u16, Seg<'_>)> {
     }))
 }
 
-fn find(n: &NetState, local: &SockAddr, remote: &SockAddr) -> Option<usize> {
-    let mut listener = None;
-    for (id, cb) in n.tcp.iter() {
-        if cb.local.port != local.port { continue; }
-        if cb.state == TcpState::Listen {
-            let lip = cb.local.ip.unmap();
-            let fam_ok = match n.sockets.get(id).map(|s| (s.domain, s.v6only)) {
-                Some((Domain::Inet, _)) => !local.ip.is_v6(),
-                Some((Domain::Inet6, v6only)) => local.ip.is_v6() || !v6only,
-                _ => true,
-            };
-            if fam_ok && (lip.is_unspecified() || lip == local.ip) {
-                if !lip.is_unspecified() || listener.is_none() { listener = Some(*id); }
-            }
-            continue;
+/// The listener for a new connection: a bound address wins over a wildcard;
+/// listeners sharing a port with SO_REUSEPORT get connections by hash.
+fn find_listener(n: &NetState, local: &SockAddr, remote: &SockAddr) -> Option<usize> {
+    let score = |id: usize| -> Option<(bool, bool)> {
+        let lip = n.tcp.get(&id)?.local.ip.unmap();
+        let so = n.sockets.get(&id)?;
+        let fam_ok = match so.domain { Domain::Inet => !local.ip.is_v6(), _ => local.ip.is_v6() || !so.v6only };
+        if fam_ok && (lip.is_unspecified() || lip == local.ip) { Some((!lip.is_unspecified(), so.reuseport)) } else { None }
+    };
+    let mut best: Option<(usize, bool, bool)> = None;
+    let mut same = 0u64;
+    for id in n.tcp.listening(local.port) {
+        let Some((exact, shared)) = score(id) else { continue };
+        match best {
+            Some((_, e, _)) if e == exact => same += 1,
+            Some((_, true, _)) => {}
+            _ => { best = Some((id, exact, shared)); same = 1; }
         }
-        if cb.local.ip.unmap() == local.ip && cb.remote.ip.unmap() == remote.ip && cb.remote.port == remote.port { return Some(*id); }
     }
-    listener
+    let (id, exact, shared) = best?;
+    if same < 2 || !shared { return Some(id); }
+    let k = n.tcp.hash(&(local.port, remote.port, local.ip, remote.ip), 0) % same;
+    n.tcp.listening(local.port).filter(|i| score(*i).map_or(false, |(e, _)| e == exact)).nth(k as usize)
+}
+
+/// Does this segment belong to a connection this host already has? (The
+/// packet filter lets those pass. A SYN that would replace a connection in
+/// TIME_WAIT is a new one.)
+pub fn known(n: &NetState, dst: &IpAddr, dport: u16, src: &IpAddr, sport: u16, seg: &[u8]) -> bool {
+    let t = (dport, sport, *dst, *src);
+    let new = seg.get(13).map_or(true, |f| f & (SYN | ACK) == SYN);
+    match n.tcp.conn(&t) {
+        Some(id) => !(new && n.tcp[&id].state == TcpState::TimeWait),
+        None => !new && n.tcp.tw_get(&t).is_some(),
+    }
 }
 
 pub fn input(n: &mut NetState, idx: u32, src: &IpAddr, dst: &IpAddr, seg: &[u8]) {
@@ -395,25 +501,65 @@ pub fn input(n: &mut NetState, idx: u32, src: &IpAddr, dst: &IpAddr, seg: &[u8])
     let Some((sport, dport, s)) = parse(seg) else { return };
     let local = SockAddr { ip: *dst, port: dport };
     let remote = SockAddr { ip: *src, port: sport };
-    if dst.is_multicast() || dst.is_broadcast() { return; }
-    let Some(id) = find(n, &local, &remote) else {
-        if s.flags & RST == 0 {
-            if s.flags & ACK != 0 { send_rst(n, &local, &remote, s.ack, 0, false); }
-            else { send_rst(n, &local, &remote, 0, s.seq.wrapping_add(s.data.len() as u32 + if s.flags & SYN != 0 { 1 } else { 0 } + if s.flags & FIN != 0 { 1 } else { 0 }), true); }
+    if dst.is_multicast() || matches!(dst, IpAddr::V4(d) if n.is_bcast4(idx, d)) { return; }
+    let t: Tuple = (dport, sport, *dst, *src);
+    if let Some(w) = n.tcp.tw_get(&t) { if time_wait_input(n, idx, &t, &w, &local, &remote, &s) { return; } }
+    let id = match n.tcp.conn(&t) {
+        // the application still holds the old connection, the peer moved on
+        Some(id) if n.tcp[&id].state == TcpState::TimeWait && s.flags & (SYN | ACK | RST) == SYN && gt(s.seq, n.tcp[&id].rcv_nxt) && find_listener(n, &local, &remote).is_some() => {
+            drop_conn(n, id, 0);
+            None
         }
-        return;
+        x => x,
     };
+    let id = match id {
+        Some(id) => id,
+        None => match find_listener(n, &local, &remote) {
+            Some(l) => match listen_input(n, l, idx, local, remote, &s) { Some(id) => id, None => return },
+            None => {
+                if s.flags & RST == 0 { refuse(n, idx, &local, &remote, &s); }
+                return;
+            }
+        },
+    };
+    conn_input(n, id, &s);
+    n.tcp.kick(id);
+}
+
+/// RST for a segment no connection wants (RFC 793 p.36).
+fn refuse(n: &mut NetState, idx: u32, local: &SockAddr, remote: &SockAddr, s: &Seg) {
+    if s.flags & ACK != 0 { send_rst(n, idx, local, remote, s.ack, 0, false); }
+    else { send_rst(n, idx, local, remote, 0, s.seq.wrapping_add(s.data.len() as u32 + if s.flags & SYN != 0 { 1 } else { 0 } + if s.flags & FIN != 0 { 1 } else { 0 }), true); }
+}
+
+/// A segment for a connection in TIME_WAIT. False: the entry is gone and the
+/// SYN opens a new connection (a client that reuses its port within 30 s;
+/// RFC 1122 4.2.2.13).
+fn time_wait_input(n: &mut NetState, idx: u32, t: &Tuple, w: &TimeWait, local: &SockAddr, remote: &SockAddr, s: &Seg) -> bool {
+    if s.flags & RST != 0 {
+        if s.seq == w.rcv_nxt { n.tcp.tw_remove(t); }
+        return true;
+    }
+    if s.flags & (SYN | ACK) == SYN && gt(s.seq, w.rcv_nxt) { n.tcp.tw_remove(t); return false; }
+    if s.flags & FIN != 0 { n.tcp.tw_restart(t, super::now_ms()); }
+    // an old SYN gets this ACK too: the peer answers with an RST, which
+    // clears the entry, and its next SYN gets through
+    if s.flags & (FIN | SYN) != 0 || !s.data.is_empty() || s.seq != w.rcv_nxt { send_segment(n, local, remote, scope(idx, remote), w.snd_nxt, w.rcv_nxt, ACK, 65535, &[], &[]); }
+    true
+}
+
+fn conn_input(n: &mut NetState, id: usize, s: &Seg) {
     let now = super::now_ms();
-    let state = n.tcp[&id].state;
-    match state {
-        TcpState::Listen => { listen_input(n, id, idx, local, remote, &s); return; }
-        TcpState::SynSent => { synsent_input(n, id, &s); return; }
+    let Some(cb) = n.tcp.get_mut(&id) else { return };
+    match cb.state {
+        TcpState::Closed | TcpState::Listen => return,
+        TcpState::SynSent => { synsent_input(n, id, s); return; }
         _ => {}
     }
-    let cb = n.tcp.get_mut(&id).unwrap();
     cb.last_rcv = now;
     cb.keep_probes = 0;
-    if cb.keepalive { cb.t_keep = now + KEEP_IDLE; }
+    cb.probes = 0;
+    if cb.keepalive { cb.t_keep = now + cb.keep.idle(); }
     let rwnd = cb.rcv_wnd().max(1);
     let len = s.data.len() as u32 + if s.flags & FIN != 0 { 1 } else { 0 } + if s.flags & SYN != 0 { 1 } else { 0 };
     // acceptability test (RFC 793 p.69)
@@ -424,30 +570,51 @@ pub fn input(n: &mut NetState, idx: u32, src: &IpAddr, dst: &IpAddr, seg: &[u8])
             || (le(cb.rcv_nxt, s.seq.wrapping_add(len - 1)) && lt(s.seq.wrapping_add(len - 1), cb.rcv_nxt.wrapping_add(rwnd)))
     };
     if cb.state == TcpState::TimeWait {
-        if s.flags & FIN != 0 { cb.t_2msl = now + MSL2; cb.acknow = true; let (l, r, sn, rn) = (cb.local, cb.remote, cb.snd_nxt, cb.rcv_nxt); send_segment(n, &l, &r, 0, sn, rn, ACK, 0, &[], &[]); }
+        if s.flags & RST != 0 { if s.seq == cb.rcv_nxt { drop_conn(n, id, 0); } return; }
+        if s.flags & FIN != 0 { cb.t_2msl = now + MSL2; }
+        if len != 0 || s.seq != cb.rcv_nxt { send_ack(n, id); }
         return;
     }
+    // (retransmitted data is always answered: its ACK was lost)
+    let challenge = |cb: &mut TcpCb| { let ok = len > 1 || now >= cb.t_challenge; if ok { cb.t_challenge = now + CHALLENGE_MS; cb.acknow = true; } ok };
     if !acceptable {
-        if s.flags & RST == 0 { cb.acknow = true; output(n, id); }
+        if s.flags & RST == 0 && challenge(cb) { output(n, id); }
         return;
     }
     if s.flags & RST != 0 {
+        // only the exact sequence number resets: any other in the window may
+        // be a guess (RFC 5961); the real peer repeats it after our ACK
+        if s.seq != cb.rcv_nxt { if challenge(cb) { output(n, id); } return; }
         let st = cb.state;
-        let from_listen = cb.listener.is_some() && st == TcpState::SynReceived;
-        if from_listen { let l = cb.listener; n.tcp.remove(&id); if let Some(l) = l { if let Some(ls) = n.sockets.get_mut(&l) { ls.accept_q.retain(|x| *x != id); } } n.sockets.remove(&id); return; }
         let err = if st == TcpState::SynReceived { ECONNREFUSED } else if matches!(st, TcpState::Closing | TcpState::LastAck) { 0 } else { ECONNRESET };
         drop_conn(n, id, err);
         return;
     }
     if s.flags & SYN != 0 {
         // SYN in window in a synchronized state: challenge ACK (RFC 5961)
-        cb.acknow = true; output(n, id); return;
+        if challenge(cb) { output(n, id); }
+        return;
     }
     if s.flags & ACK == 0 { return; }
+    if !s.data.is_empty() && cb.orphan && gt(s.seq.wrapping_add(s.data.len() as u32), cb.rcv_nxt) {
+        // new data after close(): nobody will read it, and the peer must know
+        // (it would fill the window and wait)
+        abort(n, id);
+        return;
+    }
 
     // ---------------------------------------------------------- ACK processing
     if cb.state == TcpState::SynReceived {
         if lt(cb.snd_una, s.ack) && le(s.ack, cb.snd_max) {
+            let child_of = cb.listener;
+            if let Some(l) = child_of {
+                // accept queue full: ignore the ACK. Our SYN-ACK is repeated and
+                // the peer's data too, so the connection completes when the
+                // server catches up
+                if n.sockets.get(&l).map_or(true, |ls| ls.accept_q.len() > ls.backlog) { return; }
+                n.tcp.half_done(l, id);
+            }
+            let cb = n.tcp.get_mut(&id).unwrap();
             cb.state = TcpState::Established;
             cb.snd_wnd = (s.win as u32) << cb.snd_scale;
             cb.max_sndwnd = cb.snd_wnd;
@@ -456,23 +623,23 @@ pub fn input(n: &mut NetState, idx: u32, src: &IpAddr, dst: &IpAddr, seg: &[u8])
             cb.t_rexmt = 0;
             cb.rxtshift = 0;
             cb.cwnd = (cb.mss * 10).min(14600).max(2 * cb.mss);
-            if let Some(l) = cb.listener {
+            if let Some(l) = child_of {
                 n.stats.tcp_accepts += 1;
                 if let Some(so) = n.sockets.get_mut(&id) { so.state = SoState::Connected; }
                 if let Some(ls) = n.sockets.get_mut(&l) { ls.accept_q.push_back(id); }
             } else if let Some(so) = n.sockets.get_mut(&id) { so.state = SoState::Connected; }
         } else {
-            let (l, r) = (cb.local, cb.remote);
-            send_rst(n, &l, &r, s.ack, 0, false);
+            let (l, r, x) = (cb.local, cb.remote, cb.ifindex);
+            send_rst(n, x, &l, &r, s.ack, 0, false);
             return;
         }
     }
     let cb = n.tcp.get_mut(&id).unwrap();
-    if gt(s.ack, cb.snd_max) { cb.acknow = true; output(n, id); return; }
+    if gt(s.ack, cb.snd_max) { if now >= cb.t_challenge { cb.t_challenge = now + CHALLENGE_MS; cb.acknow = true; output(n, id); } return; }
     let win = (s.win as u32) << cb.snd_scale;
     if le(s.ack, cb.snd_una) {
         // duplicate ACK?
-        if s.ack == cb.snd_una && s.data.is_empty() && s.flags & FIN == 0 && win == cb.snd_wnd && cb.snd_max != cb.snd_una {
+        if s.ack == cb.snd_una && s.data.is_empty() && s.flags & FIN == 0 && win == cb.snd_wnd && cb.snd_max != cb.snd_una && cb.t_rexmt != 0 {
             cb.dupacks += 1;
             if cb.dupacks == 3 && !cb.in_recovery {
                 // fast retransmit, enter NewReno fast recovery
@@ -529,7 +696,7 @@ pub fn input(n: &mut NetState, idx: u32, src: &IpAddr, dst: &IpAddr, seg: &[u8])
                 cb.cwnd = cw;
                 if gt(save, cb.snd_nxt) { cb.snd_nxt = save; }
                 cb.t_rexmt = now + cb.rto;
-                return finish_ack(n, id, &s, win, now);
+                return finish_ack(n, id, s, win, now);
             }
         } else if cb.cwnd < cb.ssthresh {
             cb.cwnd = cb.cwnd.saturating_add(acked.min(cb.mss)); // slow start (RFC 3465, L=1)
@@ -539,12 +706,13 @@ pub fn input(n: &mut NetState, idx: u32, src: &IpAddr, dst: &IpAddr, seg: &[u8])
         cb.dupacks = 0;
         let data_acked = (acked as usize).min(cb.sndbuf.len());
         cb.sndbuf.drain(..data_acked);
+        if cb.sndbuf.is_empty() && cb.sndbuf.capacity() > SHRINK_MIN { cb.t_shrink = now + SHRINK_MS; }
         cb.snd_una = s.ack;
         if lt(cb.snd_nxt, cb.snd_una) { cb.snd_nxt = cb.snd_una; }
         cb.rxtshift = 0;
         cb.t_rexmt = if cb.snd_una == cb.snd_max { 0 } else { now + cb.rto };
     }
-    finish_ack(n, id, &s, win, now)
+    finish_ack(n, id, s, win, now)
 }
 
 fn finish_ack(n: &mut NetState, id: usize, s: &Seg, win: u32, now: u64) {
@@ -559,9 +727,9 @@ fn finish_ack(n: &mut NetState, id: usize, s: &Seg, win: u32, now: u64) {
     let fin_acked = cb.fin_sent && s.ack == cb.data_end().wrapping_add(1) && cb.snd_una == s.ack;
     let fin_acked = fin_acked || (cb.fin_sent && cb.sndbuf.is_empty() && s.ack == cb.snd_max && cb.snd_una == cb.snd_max);
     match cb.state {
-        TcpState::FinWait1 if fin_acked => { cb.state = TcpState::FinWait2; if cb.orphan { cb.t_2msl = now + MSL2 * 2; } }
+        TcpState::FinWait1 if fin_acked => { cb.state = TcpState::FinWait2; if cb.orphan { cb.t_2msl = now + sysctl::FIN_TIMEOUT.get() * 1000; } }
         TcpState::Closing if fin_acked => { cb.state = TcpState::TimeWait; cb.t_2msl = now + MSL2; cb.t_rexmt = 0; }
-        TcpState::LastAck if fin_acked => { drop_conn(n, id, 0); if let Some(c) = n.tcp.get(&id) { if c.orphan { n.tcp.remove(&id); } } return; }
+        TcpState::LastAck if fin_acked => { drop_conn(n, id, 0); return; }
         _ => {}
     }
 
@@ -575,14 +743,18 @@ fn finish_ack(n: &mut NetState, id: usize, s: &Seg, win: u32, now: u64) {
             if skip >= data.len() { data = &[]; } else { data = &data[skip..]; }
             seq = cb.rcv_nxt;
         }
-        let room = cb.rcv_wnd() as usize;
+        let room = (cb.rcv_wnd() as usize).saturating_sub(seq.wrapping_sub(cb.rcv_nxt) as usize);
         if data.len() > room { data = &data[..room]; }
+        // not all of it was new and fits: say what we have. The peer probes a
+        // closed window with one byte and gives up when nobody answers
+        if data.len() < s.data.len() { cb.acknow = true; }
         if !data.is_empty() {
             if seq == cb.rcv_nxt {
                 cb.rcvbuf.extend(data);
                 cb.rcv_nxt = cb.rcv_nxt.wrapping_add(data.len() as u32);
                 // pull in contiguous out-of-order segments
-                while let Some((&k, _)) = cb.ooo.iter().next() {
+                // (the lowest in sequence space: the numbers may wrap)
+                while let Some(k) = cb.ooo.keys().copied().min_by_key(|k| k.wrapping_sub(cb.rcv_nxt) as i32) {
                     if gt(k, cb.rcv_nxt) { break; }
                     let v = cb.ooo.remove(&k).unwrap();
                     let skip = cb.rcv_nxt.wrapping_sub(k) as usize;
@@ -591,7 +763,8 @@ fn finish_ack(n: &mut NetState, id: usize, s: &Seg, win: u32, now: u64) {
                 if !cb.ooo.is_empty() || cb.t_delack != 0 || s.flags & PSH != 0 && data.len() < cb.mss as usize / 2 { cb.acknow = true; }
                 else { cb.t_delack = now + DELACK_MS; }
             } else {
-                if cb.ooo.len() < 256 { cb.ooo.entry(seq).or_insert_with(|| data.to_vec()); }
+                let held: usize = cb.ooo.values().map(|v| v.len()).sum();
+                if cb.ooo.len() < 256 && held + data.len() <= cb.rcvcap { cb.ooo.entry(seq).or_insert_with(|| data.to_vec()); }
                 cb.acknow = true; // duplicate ACK triggers the peer's fast retransmit
             }
         }
@@ -613,45 +786,82 @@ fn finish_ack(n: &mut NetState, id: usize, s: &Seg, win: u32, now: u64) {
         }
     }
     output(n, id);
+    // TIME_WAIT of a closed socket needs only a few bytes
+    if n.tcp.get(&id).map_or(false, |cb| cb.state == TcpState::TimeWait) {
+        if n.tcp[&id].orphan { time_wait(n, id); } else if let Some(cb) = n.tcp.get_mut(&id) { let t = cb.t_2msl; cb.finish(); cb.t_2msl = t; }
+    }
 }
 
-fn listen_input(n: &mut NetState, lid: usize, idx: u32, local: SockAddr, remote: SockAddr, s: &Seg) {
-    if s.flags & RST != 0 { return; }
-    if s.flags & ACK != 0 { send_rst(n, &local, &remote, s.ack, 0, false); return; }
-    if s.flags & SYN == 0 { return; }
-    let (backlog, qlen, domain, uid, v6) = match n.sockets.get(&lid) {
-        Some(so) => (so.backlog, so.accept_q.len(), so.domain, so.uid, so.local.ip.is_v6()),
-        None => return,
-    };
-    let pending = n.tcp.values().filter(|c| c.listener == Some(lid) && c.state == TcpState::SynReceived).count();
-    if qlen + pending >= backlog.max(1) * 2 { return; } // drop: client will retry
-    // child socket (not yet visible to accept)
-    let cid = n.new_socket(domain, super::socket::SOCK_STREAM, 6, uid);
-    let (lsock, rsock) = if v6 { (SockAddr { ip: local.ip.mapped(), port: local.port }, SockAddr { ip: remote.ip.mapped(), port: remote.port }) } else { (local, remote) };
-    if let Some(so) = n.sockets.get_mut(&cid) {
-        so.local = lsock; so.remote = rsock; so.connected = true; so.bound = true; so.state = SoState::Connecting; so.listen_parent = Some(lid);
+/// A segment for a listener. Returns the new connection when the segment
+/// completes a SYN cookie and must be processed further.
+fn listen_input(n: &mut NetState, lid: usize, idx: u32, local: SockAddr, remote: SockAddr, s: &Seg) -> Option<usize> {
+    if s.flags & RST != 0 { return None; }
+    let now = super::now_ms();
+    let t: Tuple = (local.port, remote.port, local.ip, remote.ip);
+    let (backlog, qlen) = n.sockets.get(&lid).map(|so| (so.backlog, so.accept_q.len()))?;
+    if s.flags & ACK != 0 {
+        let mss = if s.flags & SYN == 0 { n.tcp.cookie_ok(&t, s.seq.wrapping_sub(1), s.ack.wrapping_sub(1), now) } else { None };
+        let Some(mss) = mss else { refuse(n, idx, &local, &remote, s); return None };
+        if qlen > backlog { return None; }
+        let iss = s.ack.wrapping_sub(1);
+        let id = new_child(n, lid, idx, local, remote, iss, s.seq.wrapping_sub(1), Some(mss as u16), None)?;
+        let cb = n.tcp.get_mut(&id)?;
+        cb.snd_nxt = s.ack;
+        cb.snd_max = s.ack;
+        return Some(id);
     }
-    let mut cb = TcpCb::new(local, remote);
+    if s.flags & SYN == 0 { return None; }
+    // the server is behind with accept(): drop, the client will retry
+    if qlen > backlog { return None; }
+    if n.tcp.half_open(lid) >= backlog.max(16) {
+        // Too many unfinished handshakes, most likely a flood of forged SYNs.
+        // Answer without keeping anything: the sequence number is a cookie
+        // that a real client brings back in its ACK (it only loses window
+        // scaling), so the flood cannot lock anybody out.
+        if now >= n.tcp.flood_log { n.tcp.flood_log = now + 60_000; crate::klog!("tcp: possible SYN flood on port {}: sending cookies", local.port); }
+        let ours = mss_for(n, &remote.ip);
+        let c = n.tcp.cookie(&t, s.seq, s.mss.map_or(536, |m| m as u32).min(ours), now);
+        n.tcp.cookies_until = now + 128_000;
+        send_segment(n, &local, &remote, scope(idx, &remote), c, s.seq.wrapping_add(1), SYN | ACK, 65535, &syn_options(ours, false), &[]);
+        return None;
+    }
+    let iss = n.tcp.isn(&t, now);
+    let id = new_child(n, lid, idx, local, remote, iss, s.seq, s.mss, s.ws)?;
+    n.tcp.get_mut(&id)?.snd_wnd = s.win as u32;
+    output(n, id);
+    None
+}
+
+/// Socket and control block of an incoming connection (in SYN_RCVD, not yet
+/// visible to accept). Like on Linux it inherits the listener's options.
+fn new_child(n: &mut NetState, lid: usize, idx: u32, local: SockAddr, remote: SockAddr, iss: u32, irs: u32, mss: Option<u16>, ws: Option<u8>) -> Option<usize> {
+    let l = n.sockets.get(&lid)?;
+    let (domain, uid, v6, o) = (l.domain, l.uid, l.domain == Domain::Inet6, l.tcp_options());
+    let keep = (l.reuseaddr, l.reuseport, l.v6only, l.nodelay, l.keepalive, l.keep, l.linger, l.rcvbuf, l.sndbuf, l.tcp_bufs);
+    let cid = n.new_socket(domain, super::socket::SOCK_STREAM, 6, uid);
+    let so = n.sockets.get_mut(&cid)?;
+    (so.reuseaddr, so.reuseport, so.v6only, so.nodelay, so.keepalive, so.keep, so.linger, so.rcvbuf, so.sndbuf, so.tcp_bufs) = keep;
+    let map = |a: SockAddr| SockAddr { ip: if v6 { a.ip.mapped() } else { a.ip }, port: a.port };
+    so.local = map(local); so.remote = map(remote); so.connected = true; so.bound = true; so.state = SoState::Connecting; so.listen_parent = Some(lid);
+    let ours = mss_for(n, &remote.ip);
+    let mut cb = TcpCb::new(local, remote, iss, o);
     cb.state = TcpState::SynReceived;
-    cb.ifindex = 0;
-    let _ = idx;
-    cb.irs = s.seq;
-    cb.rcv_nxt = s.seq.wrapping_add(1);
-    let ours = cb.our_mss(n);
-    cb.mss = s.mss.map(|m| m as u32).unwrap_or(536).min(ours).max(64);
-    if let Some(ws) = s.ws { cb.ws_ok = true; cb.snd_scale = ws; cb.rcv_scale = RCV_SCALE; }
-    cb.snd_wnd = s.win as u32;
+    cb.ifindex = scope(idx, &remote);
+    cb.irs = irs;
+    cb.rcv_nxt = irs.wrapping_add(1);
+    cb.mss = mss.map_or(536, |m| m as u32).min(ours).max(64);
+    if let Some(ws) = ws { cb.ws_ok = true; cb.snd_scale = ws; cb.rcv_scale = RCV_SCALE; }
     cb.listener = Some(lid);
-    if let Some(l) = n.tcp.get(&lid) { cb.nodelay = l.nodelay; }
+    cb.rcv_adv = cb.rcv_nxt;
     n.tcp.insert(cid, cb);
-    output(n, cid);
+    Some(cid)
 }
 
 fn synsent_input(n: &mut NetState, id: usize, s: &Seg) {
     let ours = n.tcp[&id].our_mss(n);
     let cb = n.tcp.get_mut(&id).unwrap();
     if s.flags & ACK != 0 && (le(s.ack, cb.iss) || gt(s.ack, cb.snd_max)) {
-        if s.flags & RST == 0 { let (l, r) = (cb.local, cb.remote); send_rst(n, &l, &r, s.ack, 0, false); }
+        if s.flags & RST == 0 { let (l, r) = (cb.local, cb.remote); send_rst(n, 0, &l, &r, s.ack, 0, false); }
         return;
     }
     if s.flags & RST != 0 {
@@ -688,65 +898,111 @@ fn synsent_input(n: &mut NetState, id: usize, s: &Seg) {
 
 pub fn timers(n: &mut NetState) {
     let now = super::now_ms();
-    let ids: Vec<usize> = n.tcp.keys().copied().collect();
-    for id in ids {
-        let Some(cb) = n.tcp.get_mut(&id) else { continue };
-        if cb.t_2msl != 0 && now >= cb.t_2msl {
-            if cb.state == TcpState::TimeWait || cb.orphan { let o = cb.orphan; drop_conn(n, id, 0); if o { n.tcp.remove(&id); } else if n.tcp.get(&id).map(|c| c.state == TcpState::Closed).unwrap_or(false) && !n.sockets.contains_key(&id) { n.tcp.remove(&id); } continue; }
-            cb.t_2msl = 0;
-        }
-        if cb.t_delack != 0 && now >= cb.t_delack { cb.t_delack = 0; cb.acknow = true; output(n, id); }
-        let Some(cb) = n.tcp.get_mut(&id) else { continue };
-        if cb.t_rexmt != 0 && now >= cb.t_rexmt {
-            cb.rxtshift += 1;
-            let limit = if matches!(cb.state, TcpState::SynSent | TcpState::SynReceived) { MAX_SYN_RXT } else { MAX_RXT };
-            if cb.rxtshift > limit { drop_conn(n, id, ETIMEDOUT); continue; }
-            n.stats.tcp_rexmt += 1;
-            let cb = n.tcp.get_mut(&id).unwrap();
-            cb.rto = (cb.rto * 2).min(RTO_MAX);
-            if cb.rxtshift > 3 { cb.srtt = 0; } // RFC 6298 5.7: back off the estimator
-            cb.t_rexmt = now + cb.rto;
-            cb.rtt_t = 0;
-            let flight = cb.flight();
-            cb.ssthresh = (flight / 2).max(2 * cb.mss);
-            cb.cwnd = cb.mss;
-            cb.in_recovery = false;
-            cb.dupacks = 0;
-            if matches!(cb.state, TcpState::SynSent | TcpState::SynReceived) {
-                cb.snd_nxt = cb.iss; // resend SYN / SYN-ACK
-                cb.acknow = false;
-            } else {
-                cb.snd_nxt = cb.snd_una;
-                if cb.fin_sent && cb.sndbuf.is_empty() { cb.fin_sent = false; }
-            }
-            output(n, id);
-            continue;
-        }
-        if cb.t_persist != 0 && now >= cb.t_persist {
-            // zero window probe: force one byte out
-            cb.t_persist = now + (cb.rto * 2).min(RTO_MAX);
-            if cb.snd_wnd == 0 && !cb.sndbuf.is_empty() {
-                let off = cb.snd_nxt.wrapping_sub(cb.snd_una) as usize;
-                if off < cb.sndbuf.len() {
-                    let b = [cb.sndbuf[off]];
-                    let (l, r, seq, ack, x) = (cb.local, cb.remote, cb.snd_nxt, cb.rcv_nxt, cb.ifindex);
-                    let w = (cb.rcv_wnd() >> cb.rcv_scale).min(65535) as u16;
-                    send_segment(n, &l, &r, x, seq, ack, ACK, w, &[], &b);
-                }
-            } else { cb.t_persist = 0; output(n, id); }
-            continue;
-        }
-        if cb.keepalive && cb.state == TcpState::Established && cb.t_keep != 0 && now >= cb.t_keep {
-            cb.keep_probes += 1;
-            if cb.keep_probes > 9 { drop_conn(n, id, ETIMEDOUT); continue; }
-            let cb = n.tcp.get_mut(&id).unwrap();
-            cb.t_keep = now + KEEP_INTVL;
-            let (l, r, seq, ack) = (cb.local, cb.remote, cb.snd_una.wrapping_sub(1), cb.rcv_nxt);
-            send_segment(n, &l, &r, 0, seq, ack, ACK, 0, &[], &[]);
-        }
+    n.tcp.tw_expire(now);
+    // each is queued again for a later time, so this ends
+    while let Some(id) = n.tcp.pop_due(now) {
+        run_timers(n, id, now);
+        n.tcp.kick(id);
     }
 }
 
-pub fn set_keepalive(n: &mut NetState, id: usize, on: bool) {
-    if let Some(cb) = n.tcp.get_mut(&id) { cb.keepalive = on; cb.t_keep = if on { super::now_ms() + KEEP_IDLE } else { 0 }; }
+fn run_timers(n: &mut NetState, id: usize, now: u64) {
+    let Some(cb) = n.tcp.get_mut(&id) else { return };
+    if cb.t_2msl != 0 && now >= cb.t_2msl {
+        cb.t_2msl = 0;
+        if cb.state == TcpState::TimeWait || cb.orphan { drop_conn(n, id, 0); return; }
+    }
+    if cb.t_shrink != 0 && now >= cb.t_shrink {
+        // VecDeque never gives memory back by itself: without this every idle
+        // keep-alive connection would hold its largest response
+        cb.t_shrink = 0;
+        if cb.sndbuf.is_empty() { cb.sndbuf = VecDeque::new(); }
+        if cb.rcvbuf.is_empty() { cb.rcvbuf = VecDeque::new(); }
+    }
+    if cb.t_delack != 0 && now >= cb.t_delack { cb.t_delack = 0; cb.acknow = true; output(n, id); }
+    let Some(cb) = n.tcp.get_mut(&id) else { return };
+    if cb.t_rexmt != 0 && now >= cb.t_rexmt {
+        if cb.state.synchronized() && cb.snd_wnd == 0 && !cb.sndbuf.is_empty() {
+            // the peer took back its window: that is not loss, and must not
+            // end the connection after a dozen silent timeouts
+            cb.persist = 0; cb.probes = 0;
+            cb.start_persist(now);
+            return;
+        }
+        cb.rxtshift += 1;
+        let limit = match cb.state { TcpState::SynSent => MAX_SYN_RXT, TcpState::SynReceived => MAX_SYNACK_RXT, _ if cb.orphan => MAX_ORPHAN_RXT, _ => MAX_RXT };
+        if cb.rxtshift > limit { drop_conn(n, id, ETIMEDOUT); return; }
+        n.stats.tcp_rexmt += 1;
+        let cb = n.tcp.get_mut(&id).unwrap();
+        cb.rto = (cb.rto * 2).min(RTO_MAX);
+        if cb.rxtshift > 3 { cb.srtt = 0; } // RFC 6298 5.7: back off the estimator
+        cb.t_rexmt = now + cb.rto;
+        cb.rtt_t = 0;
+        let flight = cb.flight();
+        cb.ssthresh = (flight / 2).max(2 * cb.mss);
+        cb.cwnd = cb.mss;
+        cb.in_recovery = false;
+        cb.dupacks = 0;
+        if matches!(cb.state, TcpState::SynSent | TcpState::SynReceived) {
+            cb.snd_nxt = cb.iss; // resend SYN / SYN-ACK
+            cb.acknow = false;
+        } else {
+            cb.snd_nxt = cb.snd_una;
+            if cb.fin_sent && cb.sndbuf.is_empty() { cb.fin_sent = false; }
+        }
+        output(n, id);
+        return;
+    }
+    if cb.t_persist != 0 && now >= cb.t_persist {
+        if cb.snd_wnd != 0 || cb.sndbuf.is_empty() { cb.t_persist = 0; output(n, id); return; }
+        // zero window probe: one byte, further and further apart. A peer that
+        // answers may keep its window closed as long as it likes; one that
+        // does not is gone, and nobody waits for an orphan
+        if cb.probes >= MAX_RXT || cb.orphan && cb.persist >= MAX_ORPHAN_RXT { let o = cb.orphan; if o { abort(n, id); } else { drop_conn(n, id, ETIMEDOUT); } return; }
+        cb.persist += 1;
+        cb.probes += 1;
+        cb.t_persist = now + (cb.rto.max(500) << cb.persist.min(7)).min(RTO_MAX);
+        let b = [cb.sndbuf[0]];
+        // the byte counts as sent: a peer that has room again acknowledges it
+        if cb.snd_max == cb.snd_una { cb.snd_max = cb.snd_una.wrapping_add(1); }
+        let (l, r, seq, ack, x, w) = (cb.local, cb.remote, cb.snd_una, cb.rcv_nxt, cb.ifindex, cb.win_field());
+        send_segment(n, &l, &r, x, seq, ack, ACK, w, &[], &b);
+        return;
+    }
+    if cb.t_keep != 0 && now >= cb.t_keep {
+        let alive = matches!(cb.state, TcpState::Established | TcpState::CloseWait | TcpState::FinWait1 | TcpState::FinWait2);
+        if !cb.keepalive || cb.state == TcpState::Closed { cb.t_keep = 0; return; }
+        if !alive || cb.t_rexmt != 0 || cb.t_persist != 0 { cb.t_keep = now + cb.keep.idle(); return; } // other timers watch the peer
+        cb.keep_probes += 1;
+        if cb.keep_probes > cb.keep.count() { drop_conn(n, id, ETIMEDOUT); return; }
+        cb.t_keep = now + cb.keep.intvl();
+        let (l, r, x, seq, ack, w) = (cb.local, cb.remote, cb.ifindex, cb.snd_una.wrapping_sub(1), cb.rcv_nxt, cb.win_field());
+        send_segment(n, &l, &r, x, seq, ack, ACK, w, &[], &[]);
+    }
+}
+
+pub fn set_keepalive(n: &mut NetState, id: usize, on: bool, keep: Keep) {
+    let now = super::now_ms();
+    if let Some(cb) = n.tcp.get_mut(&id) {
+        cb.keepalive = on;
+        cb.keep = keep;
+        cb.keep_probes = 0;
+        cb.t_keep = if on && cb.state != TcpState::Listen { now + keep.idle() } else { 0 };
+    }
+    n.tcp.kick(id);
+}
+
+/// ICMPv6 "packet too big": routers do not fragment IPv6, so the connection
+/// must use smaller segments or it stalls. `seq` is the one quoted in the
+/// error (a forged error has to guess it).
+pub fn path_mtu(n: &mut NetState, t: &Tuple, seq: u32, mtu: u32) {
+    let Some(id) = n.tcp.conn(t) else { return };
+    let Some(cb) = n.tcp.get_mut(&id) else { return };
+    let mss = mtu.max(1280) - 60;
+    if mss >= cb.mss || !cb.state.synchronized() || lt(seq, cb.snd_una) || ge(seq, cb.snd_max) { return; }
+    cb.mss = mss;
+    cb.cwnd = cb.cwnd.max(2 * mss);
+    cb.snd_nxt = cb.snd_una;
+    cb.rtt_t = 0;
+    output(n, id);
 }

@@ -1,0 +1,25 @@
+# Wine on FreeTNU: a 64-bit and a 32-bit Windows program (tests/progs/win/winbasic.c).
+#   zig cc -target x86_64-windows-gnu -O1 -o build/test/win/winbasic64.exe tests/progs/win/winbasic.c -lws2_32 -ladvapi32
+#   zig cc -target x86-windows-gnu    -O1 -o build/test/win/winbasic32.exe tests/progs/win/winbasic.c -lws2_32 -ladvapi32
+#   mke2fs -q -t ext2 -d build/test/win build/test/win.img 16M
+#   REPO=all REPO_PORT=4698 QS_PORT=4690 QS_WAIT=1500 tests/qemu/run.sh build/freetnu.iso tests/qemu/wine.txt \
+#       -m 6G -smp 4 -nic user,model=e1000e -drive file=build/test/win.img,format=raw,if=ide,index=1
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND echo 'repo universe http://10.0.2.2:4698 stable' > /etc/tpkg/sources.list; sleep 3; tpkg update >/dev/null 2>&1; tpkg install -y wine 2>&1 | tail -3; echo INST"ALL"=$?\n
+WAIT INSTALL=
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d; ls /mnt/d; wine --version; echo VER"SION"=$?\n
+WAIT VERSION=
+SEND export WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" WINEPREFIX=/root/.wine; wineboot -i 2>&1 | tail -15; echo BO"OT"=$?\n
+WAIT BOOT=
+SEND wine /mnt/d/winbasic64.exe 2>&1 | tail -14; echo W"64"=$?\n
+WAIT W64=
+SEND wine /mnt/d/winbasic32.exe 2>&1 | tail -14; echo W"32"=$?\n
+WAIT W32=
+SEND wineserver -k; dmesg | grep -iE "unimpl|not impl|unknown syscall|ENOSYS|Page Fault|panic|killed" | sort | uniq -c | sort -rn | head -40; echo D"MESG"\n
+WAIT DMESG
+SEND poweroff\n
+SLEEP 3

@@ -1,0 +1,4 @@
+[Service]
+Description=Kernel settings (/etc/sysctl.d, /etc/sysctl.conf)
+Type=oneshot
+Exec=/bin/sysctl -q --system

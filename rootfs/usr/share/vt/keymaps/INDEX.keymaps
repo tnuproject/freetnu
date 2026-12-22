@@ -99,7 +99,10 @@ colemak-dh.acc.kbd:en:Colemak Mod-DH ergonomic alternative
 colemak.acc.kbd:en:Colemak ergonomic alternative
 colemak.acc.kbd:da:Colemak ergonomisk alternativ
 
-cz.kbd:en:Czech (QWERTZ, accent keys)
+cz.kbd:en:Czech (QWERTY, US signs, accent keys)
+
+cz.qwertz.kbd:en:Czech (QWERTZ)
+cz.qwertz.kbd:it:Ceco (QWERTZ)
 cz.kbd:da:Tjekkisk (QWERTZ, accenttaster)
 cz.kbd:de:Tschechisch (QWERTZ, mit Akzenten)
 cz.kbd:fr:Tchèque (QWERTZ, avec accents)
@@ -438,7 +441,10 @@ si.kbd:fr:Slovène
 si.kbd:pt:Eslovênio
 si.kbd:es:Esloveno
 
-sk.kbd:en:Slovak
+sk.kbd:en:Slovak (QWERTY, US signs)
+
+sk.qwertz.kbd:en:Slovak (QWERTZ)
+sk.qwertz.kbd:it:Slovacco (QWERTZ)
 sk.kbd:da:Slovakisk
 sk.kbd:de:Slovakisch
 sk.kbd:fr:Slovène

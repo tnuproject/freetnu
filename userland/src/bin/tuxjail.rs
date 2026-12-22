@@ -53,7 +53,15 @@ fn jails() -> Vec<String> {
 
 fn real_ids() -> (u32, u32) { (sys::getuid(), sys::getgid()) }
 
-fn need_root() -> bool { sys::geteuid() == 0 }
+/// The caller is root. The program is setuid root so that everyone can enter a
+/// subsystem as themselves: the effective uid is 0 for every caller and says
+/// nothing about who asks.
+fn is_root() -> bool { sys::getuid() == 0 && sys::geteuid() == 0 }
+
+/// `name` is an installed subsystem. Names become paths used with root's
+/// rights: one with "../" would make a directory of the caller's the root
+/// directory, with setuid programs and a password file of their choice in it.
+fn installed(name: &str) -> bool { valid_name(name) && fs::exists(&conf_of(name)) }
 
 // ------------------------------------------------------------ download / unpack
 
@@ -217,9 +225,10 @@ fn unmount_all(name: &str) {
 
 /// chroot into the subsystem and exec `argv` as the calling user.
 fn exec_in(name: &str, argv: &[String], as_root: bool, workdir: Option<String>) -> i32 {
-    if !need_root() { return die("must run as root or setuid root (installed as /usr/sbin/tuxjail with mode 4755)"); }
+    if sys::geteuid() != 0 { return die("must run as root or setuid root (installed as /usr/sbin/tuxjail with mode 4755)"); }
+    if as_root && !is_root() { return die("this needs root (use sudo)"); }
     let r = root_of(name);
-    if !fs::is_dir(&r) { return die(&format!("no subsystem named '{}' (tuxjail list)", name)); }
+    if !installed(name) || !fs::is_dir(&r) { return die(&format!("no subsystem named '{}' (tuxjail list)", name)); }
     if let Err(e) = mounts(name) { return die(&e); }
     let (uid, gid) = real_ids();
     let (uid, gid) = if as_root { (0, 0) } else { (uid, gid) };
@@ -245,9 +254,10 @@ fn exec_in(name: &str, argv: &[String], as_root: bool, workdir: Option<String>) 
     }).collect();
     let x = sys::chroot(&r);
     if x < 0 { return die(&format!("chroot {}: {}", r, sys::strerror(x))); }
-    if sys::chdir(&cwd) < 0 { sys::chdir("/"); }
-    sys::setgroups(&groups);
-    if sys::setresgid(gid, gid, gid) < 0 || sys::setresuid(uid, uid, uid) < 0 { return die("cannot drop privileges"); }
+    sys::chdir("/");
+    if sys::setgroups(&groups) < 0 || sys::setresgid(gid, gid, gid) < 0 || sys::setresuid(uid, uid, uid) < 0 { return die("cannot drop privileges"); }
+    // with the user's own rights: root could enter directories they cannot
+    if sys::chdir(&cwd) < 0 && sys::chdir(&home) < 0 { sys::chdir("/"); }
     let shell = conf_get_after_chroot().unwrap_or(String::from("/bin/sh"));
     let argv: Vec<String> = if argv.is_empty() { vec![shell.clone(), String::from("-l")] } else { argv.to_vec() };
     let prog = if argv[0].contains('/') { argv[0].clone() } else {
@@ -268,7 +278,7 @@ fn conf_get_after_chroot() -> Option<String> {
 // ------------------------------------------------------------ commands
 
 fn install(args: &[String]) -> i32 {
-    if !need_root() { return die("installing a subsystem requires root (sudo tuxjail install ...)"); }
+    if !is_root() { return die("installing a subsystem requires root (sudo tuxjail install ...)"); }
     let distro = args.first().cloned().unwrap_or(String::from("alpine"));
     let name = args.get(1).cloned().unwrap_or(distro.clone());
     if !valid_name(&name) { return die("invalid name (letters, digits, - and _ only)"); }
@@ -308,6 +318,8 @@ fn install(args: &[String]) -> i32 {
 
 fn pkg(args: &[String]) -> i32 {
     let Some(name) = args.first() else { return die("usage: tuxjail pkg <name> <package manager arguments...>") };
+    if !is_root() { return die("the package manager requires root (sudo tuxjail pkg ...)"); }
+    if !installed(name) { return die(&format!("no subsystem named '{}' (tuxjail list)", name)); }
     let kind = conf_get(name, "pkg").unwrap_or_default();
     let mut argv: Vec<String> = match kind.as_str() {
         "apk" => vec![String::from("/sbin/apk")],
@@ -327,9 +339,10 @@ fn pkg(args: &[String]) -> i32 {
 }
 
 fn export(args: &[String]) -> i32 {
-    if !need_root() { return die("exporting requires root"); }
+    if !is_root() { return die("exporting requires root"); }
     if args.len() < 2 { return die("usage: tuxjail export <name> <command> [host-name]"); }
     let (name, cmd) = (&args[0], &args[1]);
+    if !installed(name) { return die(&format!("no subsystem named '{}' (tuxjail list)", name)); }
     let host = args.get(2).cloned().unwrap_or(String::from(cmd.rsplit('/').next().unwrap_or(cmd)));
     let r = root_of(name);
     let found = ["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/games"].iter().map(|d| format!("{}/{}", d, cmd)).find(|p| sys::lstat(&format!("{}{}", r, p)).is_ok());
@@ -344,8 +357,9 @@ fn export(args: &[String]) -> i32 {
 }
 
 fn export_apps(args: &[String]) -> i32 {
-    if !need_root() { return die("exporting requires root"); }
+    if !is_root() { return die("exporting requires root"); }
     let Some(name) = args.first() else { return die("usage: tuxjail export-apps <name>") };
+    if !installed(name) { return die(&format!("no subsystem named '{}' (tuxjail list)", name)); }
     let dir = format!("{}/usr/share/applications", root_of(name));
     let mut n = 0;
     let _ = fs::mkdir_p("/Applications/.bin", 0o755);
@@ -366,9 +380,9 @@ fn export_apps(args: &[String]) -> i32 {
 }
 
 fn remove(args: &[String]) -> i32 {
-    if !need_root() { return die("removing requires root"); }
+    if !is_root() { return die("removing requires root"); }
     let Some(name) = args.first() else { return die("usage: tuxjail remove <name>") };
-    if !valid_name(name) || !fs::exists(&conf_of(name)) { return die(&format!("no subsystem named '{}'", name)); }
+    if !installed(name) { return die(&format!("no subsystem named '{}'", name)); }
     unmount_all(name);
     let still = fs::read_to_string("/proc/mounts").unwrap_or_default().lines().any(|l| l.split_whitespace().nth(1).map_or(false, |t| t.starts_with(&root_of(name))));
     if still { return die("some mounts are busy; close programs running in the subsystem and retry"); }
@@ -410,7 +424,7 @@ fn status() -> i32 {
 }
 
 fn usage() -> i32 {
-    println!("tuxjail 1.0 — Linux subsystem manager for FreeTNU\n");
+    println!("tuxjail 1.0.1 — Linux subsystem manager for FreeTNU\n");
     println!("  tuxjail available                         distributions that can be installed");
     println!("  sudo tuxjail install <distro> [name]      install a subsystem (alpine, alpine-edge, ubuntu, custom)");
     println!("  tuxjail list                              installed subsystems (* = default)");
@@ -456,11 +470,11 @@ fn main() -> i32 {
         "export" => export(&rest),
         "export-apps" => export_apps(&rest),
         "default" => {
-            if !need_root() { return die("requires root"); }
-            match rest.first() { Some(n) if fs::exists(&conf_of(n)) => { let _ = fs::write(&format!("{}/default", BASE), n.as_bytes()); 0 } _ => die("usage: tuxjail default <installed-name>") }
+            if !is_root() { return die("requires root"); }
+            match rest.first() { Some(n) if installed(n) => { let _ = fs::write(&format!("{}/default", BASE), n.as_bytes()); 0 } _ => die("usage: tuxjail default <installed-name>") }
         }
         "remove" | "rm" | "delete" => remove(&rest),
-        "umount" | "stop" => { if !need_root() { return die("requires root"); } for j in rest.iter().cloned().chain(if rest.is_empty() { jails() } else { Vec::new() }) { unmount_all(&j); } 0 }
+        "umount" | "stop" => { if !is_root() { return die("requires root"); } for j in rest.iter().cloned().chain(if rest.is_empty() { jails() } else { Vec::new() }) { unmount_all(&j); } 0 }
         "help" | "-h" | "--help" => usage(),
         _ => { eprintln!("tuxjail: unknown command '{}'", cmd); usage(); 1 }
     }

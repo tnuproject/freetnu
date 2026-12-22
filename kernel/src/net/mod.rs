@@ -15,6 +15,9 @@
 //! tick (1 kHz), which is also where protocol timers run.
 pub mod addr;
 pub mod ether;
+pub mod filter;
+pub mod frag;
+pub mod fwrule;
 pub mod iface;
 pub mod ioctl;
 pub mod ip;
@@ -23,11 +26,12 @@ pub mod netlink;
 pub mod route;
 pub mod socket;
 pub mod tcp;
+pub mod tcptab;
 pub mod udp;
 pub mod unix;
 pub mod wlan;
 
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::string::String;
 use alloc::vec::Vec;
 use spin::Mutex;
@@ -41,12 +45,19 @@ pub struct NetState {
     pub nd: ip6::NeighborTable,
     pub routes: route::Table,
     pub sockets: BTreeMap<usize, socket::Socket>,
+    /// ids of the UDP and ping sockets, and of the raw and packet sockets:
+    /// what an incoming datagram (any packet) is matched against, without
+    /// walking every connection
+    pub dgrams: BTreeSet<usize>,
+    pub raws: BTreeSet<usize>,
     pub next_sock: usize,
-    pub tcp: BTreeMap<usize, tcp::TcpCb>, // keyed by socket id
-    pub next_port: u16,
+    pub tcp: tcptab::TcpTable, // keyed by socket id
     pub ip_id: u16,
     pub loopq: VecDeque<(u32, Vec<u8>)>,
-    pub frags: ip::Reassembly,
+    pub frags: frag::Reassembly,
+    pub filter: filter::Filter,
+    /// ICMP errors that may still be sent in this second
+    pub icmp_tokens: u32,
     pub stats: Stats,
     pub dns6: Vec<[u8; 16]>,
     pub hostname_hint: String,
@@ -75,8 +86,8 @@ pub fn now_ms() -> u64 { crate::arch::pit::uptime_ms() }
 pub fn init() {
     *NET.lock() = Some(NetState {
         ifs: Vec::new(), arp: ether::ArpTable::new(), nd: ip6::NeighborTable::new(), routes: route::Table::new(),
-        sockets: BTreeMap::new(), next_sock: 1, tcp: BTreeMap::new(), next_port: 49152 + (crate::arch::cpu::rdtsc() % 8000) as u16,
-        ip_id: crate::arch::cpu::rdtsc() as u16, loopq: VecDeque::new(), frags: ip::Reassembly::new(), stats: Stats::default(),
+        sockets: BTreeMap::new(), dgrams: BTreeSet::new(), raws: BTreeSet::new(), next_sock: 1, tcp: tcptab::TcpTable::new(),
+        ip_id: crate::arch::cpu::rdtsc() as u16, loopq: VecDeque::new(), frags: frag::Reassembly::new(), filter: filter::Filter::new(), icmp_tokens: ICMP_PER_SEC, stats: Stats::default(),
         dns6: Vec::new(), hostname_hint: String::new(),
     });
     with(|n| {
@@ -85,6 +96,7 @@ pub fn init() {
         n.add_addr6(lo, addr::LOOPBACK6, 128, 0);
         n.set_up(lo, true);
     });
+    if !crate::rng::selftest() { crate::klog!("random: WARNING: ChaCha20 self-test FAILED"); }
     if !wlan::crypto::selftest() { crate::klog!("net: WARNING: 802.11 crypto self-test FAILED"); }
     crate::klog!("net: BSD-style TCP/IP stack: IPv4, IPv6 (SLAAC), ICMP, UDP, TCP (NewReno), AF_UNIX, AF_PACKET");
     crate::drivers::net::probe();
@@ -110,7 +122,8 @@ pub fn poll() {
     let t = crate::arch::pit::ticks();
     if t % 10 == 0 { tcp::timers(n); }
     if t % 100 == 0 { wlan::periodic(n); }
-    if t % 1000 == 0 { n.arp.expire(); n.nd.expire(); n.frags.expire(); ip6::periodic(n); }
+    if t % 1000 == 0 { n.arp.expire(); n.nd.expire(); n.frags.expire(now_ms()); n.icmp_tokens = ICMP_PER_SEC; ip6::periodic(n); }
+    if t % 10_000 == 0 { n.filter.expire(); }
     n.drain_loopback();
 }
 
@@ -143,19 +156,39 @@ impl NetState {
     pub fn ifp_mut(&mut self, idx: u32) -> Option<&mut iface::Ifnet> { self.ifs.iter_mut().find(|i| i.index == idx) }
     pub fn ifindex(&self, name: &str) -> Option<u32> { self.ifs.iter().find(|i| i.name == name).map(|i| i.index) }
 
-    pub fn alloc_port(&mut self) -> u16 {
-        for _ in 0..16384 {
-            let p = self.next_port;
-            self.next_port = if self.next_port >= 65535 { 49152 } else { self.next_port + 1 };
-            if !self.port_in_use(p) { return p; }
+    /// An ephemeral port (net.ipv4.ip_local_port_range), starting at a random
+    /// one: predictable ports help to forge DNS answers. For a TCP connection
+    /// to `peer` (local and remote address, remote port) ports of connections
+    /// to other places may be shared, so the range limits the connections per
+    /// server, not all of them. 0: none is free.
+    pub fn alloc_port(&self, stype: u32, peer: Option<(IpAddr, IpAddr, u16)>) -> u16 {
+        let (lo, hi) = crate::sysctl::port_range();
+        let count = (hi - lo) as usize + 1;
+        // one pass over the sockets, not one per candidate
+        let mut used = alloc::vec![false; count];
+        for s in self.sockets.values() {
+            if s.stype != stype || !matches!(s.domain, socket::Domain::Inet | socket::Domain::Inet6) || peer.is_some() && s.connected { continue; }
+            if (lo..=hi).contains(&s.local.port) { used[(s.local.port - lo) as usize] = true; }
+        }
+        let mut r = [0u8; 4];
+        crate::fs::file::random_bytes(&mut r);
+        let start = u32::from_le_bytes(r) as usize % count;
+        for i in 0..count {
+            let k = (start + i) % count;
+            if used[k] { continue; }
+            let p = lo + k as u16;
+            if let Some((l, r, rport)) = peer { let t = (p, rport, l, r); if self.tcp.conn(&t).is_some() || self.tcp.tw_get(&t).is_some() { continue; } }
+            return p;
         }
         0
     }
 
-    pub fn port_in_use(&self, port: u16) -> bool {
-        self.sockets.values().any(|s| s.local.port == port && matches!(s.domain, socket::Domain::Inet | socket::Domain::Inet6))
-    }
+    /// May another ICMP error be sent? Floods to closed ports would
+    /// otherwise be answered packet by packet.
+    pub fn icmp_allowed(&mut self) -> bool { let ok = self.icmp_tokens > 0; self.icmp_tokens -= ok as u32; ok }
 }
+
+const ICMP_PER_SEC: u32 = 1000;
 
 // ------------------------------------------------------------ checksums
 
@@ -248,11 +281,16 @@ pub fn procfs(p: crate::fs::vfs::ProcFile, s: &mut String) {
             let v6 = matches!(p, P::NetTcp6);
             let _ = writeln!(s, "  sl  local_address                         rem_address                           st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode");
             for (k, (id, cb)) in n.tcp.iter().enumerate() {
-                if cb.local.ip.is_v6() != v6 { continue; }
+                if cb.local.ip.is_v6() != v6 || cb.state == tcp::TcpState::Closed { continue; }
                 let uid = n.sockets.get(id).map(|so| so.uid).unwrap_or(0);
                 let _ = writeln!(s, "{:>4}: {}:{:04X} {}:{:04X} {:02X} {:08X}:{:08X} 00:00000000 00000000 {:>5}        0 {}",
                     k, addr::proc_hex(&cb.local.ip), cb.local.port, addr::proc_hex(&cb.remote.ip), cb.remote.port, cb.state.linux_code(),
-                    cb.sndbuf.len(), cb.rcvbuf.len(), uid, id);
+                    // a listener shows its backlog and the connections waiting for accept()
+                    if cb.state == tcp::TcpState::Listen { n.sockets.get(id).map_or(0, |so| so.backlog) } else { cb.sndbuf.len() },
+                    if cb.state == tcp::TcpState::Listen { n.sockets.get(id).map_or(0, |so| so.accept_q.len()) } else { cb.rcvbuf.len() }, uid, id);
+            }
+            for (k, ((lp, rp, l, r), _)) in n.tcp.tw_iter().filter(|(t, _)| t.2.is_v6() == v6).enumerate() {
+                let _ = writeln!(s, "{:>4}: {}:{:04X} {}:{:04X} 06 00000000:00000000 00:00000000 00000000     0        0 0", k, addr::proc_hex(l), lp, addr::proc_hex(r), rp);
             }
         }
         P::NetUdp | P::NetUdp6 => {

@@ -1,7 +1,6 @@
 //! IPv4 (ip_input / ip_output / fragmentation and reassembly) and ICMP.
 use super::addr::IpAddr;
 use super::{checksum, NetState};
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 pub const PROTO_ICMP: u8 = 1;
@@ -15,13 +14,6 @@ pub const EMSGSIZE: i64 = -90;
 
 #[derive(Clone, Copy, Default)]
 pub struct OutOpts { pub ttl: u8, pub tos: u8, pub ifindex: u32, pub df: bool, pub broadcast_ok: bool }
-
-pub struct Reassembly { q: BTreeMap<([u8; 4], [u8; 4], u16, u8), (Vec<(usize, Vec<u8>)>, Option<usize>, u64)> }
-
-impl Reassembly {
-    pub fn new() -> Self { Reassembly { q: BTreeMap::new() } }
-    pub fn expire(&mut self) { let now = super::now_ms(); self.q.retain(|_, v| v.2 > now); }
-}
 
 /// Choose the output interface and next hop for `dst`.
 pub fn route(n: &NetState, dst: &[u8; 4], ifhint: u32) -> Result<(u32, [u8; 4]), i64> {
@@ -105,30 +97,35 @@ pub fn input(n: &mut NetState, idx: u32, p: &[u8]) {
     let src: [u8; 4] = p[12..16].try_into().unwrap();
     let dst: [u8; 4] = p[16..20].try_into().unwrap();
     let proto = p[9];
+    let loopback = n.ifp(idx).map(|i| i.kind == super::iface::IfKind::Loopback).unwrap_or(false);
+    // From the network nobody may claim to be this host, a group or a
+    // loopback address, nor reach services bound to 127.0.0.1 only
+    if !loopback && (src[0] == 127 || dst[0] == 127 || src[0] & 0xf0 == 0xe0 || src == [255; 4] || n.is_local(&IpAddr::V4(src))) { n.stats.ip_bad += 1; return; }
     let unconfigured = n.ifp(idx).map(|i| i.v4.is_empty()).unwrap_or(true);
-    let ours = n.is_local(&IpAddr::V4(dst)) || n.is_bcast4(idx, &dst) || dst[0] & 0xf0 == 0xe0 || unconfigured
-        || n.ifp(idx).map(|i| i.kind == super::iface::IfKind::Loopback).unwrap_or(false);
+    let ours = n.is_local(&IpAddr::V4(dst)) || n.is_bcast4(idx, &dst) || dst[0] & 0xf0 == 0xe0 || unconfigured || loopback;
     if !ours { return; } // no forwarding
     let fl = u16::from_be_bytes([p[6], p[7]]);
-    let payload: Vec<u8>;
-    let data: &[u8] = if fl & 0x3fff != 0 {
-        // fragment: reassemble
+    let (s, d) = (IpAddr::V4(src), IpAddr::V4(dst));
+    let whole: Vec<u8>;
+    let (p, hl) = if fl & 0x3fff != 0 {
         let id = u16::from_be_bytes([p[4], p[5]]);
         let off = ((fl & 0x1fff) as usize) * 8;
-        let key = (src, dst, id, proto);
-        let e = n.frags.q.entry(key).or_insert((Vec::new(), None, super::now_ms() + 30_000));
-        e.0.push((off, p[hl..].to_vec()));
-        if fl & 0x2000 == 0 { e.1 = Some(off + p.len() - hl); }
-        let Some(tot) = e.1 else { return };
-        let have: usize = e.0.iter().map(|(_, d)| d.len()).sum();
-        if have < tot { return; }
-        let mut buf = alloc::vec![0u8; tot];
-        for (o, d) in e.0.iter() { let end = (o + d.len()).min(tot); buf[*o..end].copy_from_slice(&d[..end - o]); }
-        n.frags.q.remove(&key);
-        payload = buf;
-        &payload
-    } else { &p[hl..] };
-    let (s, d) = (IpAddr::V4(src), IpAddr::V4(dst));
+        let Some(data) = n.frags.add((s, d, id as u32, proto), off, fl & 0x2000 != 0, &p[hl..], super::now_ms()) else { return };
+        // from here on it looks like it came in one piece
+        let mut w = Vec::with_capacity(20 + data.len());
+        w.extend_from_slice(&p[..20]);
+        w[0] = 0x45;
+        w[2..4].copy_from_slice(&((20 + data.len()).min(65535) as u16).to_be_bytes());
+        w[6..8].fill(0);
+        w[10..12].fill(0);
+        let c = checksum(&w);
+        w[10..12].copy_from_slice(&c.to_be_bytes());
+        w.extend_from_slice(&data);
+        whole = w;
+        (&whole[..], 20)
+    } else { (p, hl) };
+    let data = &p[hl..];
+    if !super::filter::accept(n, idx, &s, &d, proto, p[8], data) { return; }
     super::socket::raw_input(n, &s, proto, p, data);
     match proto {
         PROTO_ICMP => icmp_input(n, idx, &src, &dst, data, &p[..hl]),
@@ -160,11 +157,12 @@ fn icmp_input(n: &mut NetState, idx: u32, src: &[u8; 4], dst: &[u8; 4], m: &[u8]
             let ihl = ((inner[0] & 0xf) as usize) * 4;
             if inner.len() < ihl + 8 { return; }
             let iproto = inner[9];
+            let isrc: [u8; 4] = inner[12..16].try_into().unwrap();
             let idst: [u8; 4] = inner[16..20].try_into().unwrap();
             let sport = u16::from_be_bytes([inner[ihl], inner[ihl + 1]]);
             let dport = u16::from_be_bytes([inner[ihl + 2], inner[ihl + 3]]);
             let err = match (m[0], m[1]) { (3, 3) | (3, 2) => -111, (3, 4) => EMSGSIZE, (3, _) => EHOSTUNREACH, _ => -110 };
-            super::socket::icmp_error(n, iproto, &IpAddr::V4(idst), sport, dport, err, m[0] == 3 && (m[1] == 2 || m[1] == 3));
+            super::socket::icmp_error(n, iproto, &IpAddr::V4(isrc), &IpAddr::V4(idst), sport, dport, err, m[0] == 3 && (m[1] == 2 || m[1] == 3));
             super::socket::ping_error(n, &IpAddr::V4(*src), m);
         }
         _ => {}
@@ -176,7 +174,7 @@ pub fn port_unreachable(n: &mut NetState, orig: &[u8]) {
     if orig.len() < 20 { return; }
     let src: [u8; 4] = orig[12..16].try_into().unwrap();
     let dst: [u8; 4] = orig[16..20].try_into().unwrap();
-    if dst[0] & 0xf0 == 0xe0 || dst == [255; 4] { return; }
+    if dst[0] & 0xf0 == 0xe0 || dst == [255; 4] || !n.icmp_allowed() { return; }
     let hl = ((orig[0] & 0xf) as usize) * 4;
     let take = (hl + 8).min(orig.len());
     let mut m = alloc::vec![3u8, 3, 0, 0, 0, 0, 0, 0];
