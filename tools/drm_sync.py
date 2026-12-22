@@ -17,15 +17,20 @@ marks it `pruned`. `verify` proves the cut: every object file built from the
 copy is identical, byte for byte, to the one built from OpenBSD's tree.
 
 usage: tools/drm_sync.py COMMAND [--src DIR] [--out DIR] [GROUP...]
-  DIR: OpenBSD's sys/ (default third_party/openbsd-src/sys). GROUPs: core
-  i915 radeon amdgpu (default: all).
+  DIR: OpenBSD's sys/ (default third_party/openbsd-src/sys); for build also
+  the kernel's own copy of it, kernel/compat/bsd. GROUPs: core i915 radeon
+  amdgpu (default: all).
 
   build     compile the groups from the copy (headers that are not DRM's come
             from DIR until the kernel's own OpenBSD headers are complete).
             Prints files compiled / total per group and the size of the code.
             --from-src: compile OpenBSD's tree instead of the copy
+            --cflags "FLAGS": more compiler flags, e.g. "-D__FreeTNU__"
   symbols   after build: the kernel functions and variables each group
             needs from outside the DRM code (one name per line)
+  headers   after build: OpenBSD's headers outside dev/pci/drm that the
+            groups read, as paths below sys/ (the list for
+            `tools/bsd_sync.py add`)
   pull      copy what the groups need from DIR (new and unchanged files;
             files with FreeTNU blocks are left alone), prune the register
             lists, write SYNC. Ends with verify
@@ -48,6 +53,9 @@ SYNC = os.path.join(COPY, "SYNC")
 DRM = "dev/pci/drm"
 CLANG = os.environ.get("DRM_CC", "/usr/bin/clang")
 JOBS = int(os.environ.get("DRM_JOBS", str(os.cpu_count() or 4)))
+# more compiler flags for one run (--cflags "..."): not for verify, whose two
+# builds must be made alike
+EXTRA = []
 PRUNED_NOTE = ("/* FreeTNU: this copy leaves out the register definitions that no driver file\n"
                " * uses (tools/drm_sync.py). The complete file is in OpenBSD's sys/%s. */\n")
 
@@ -139,18 +147,35 @@ def file_list(src, drmroot):
     out["core"].append(f"{DRM}/drm_drv.c")
     return out
 
-def hardfloat(src):
-    """The files OpenBSD's Makefile compiles with SSE (AMD's display mode
-    calculations use floating point, inside kernel_fpu_begin/end)."""
+BUILD = os.path.join(COPY, "BUILD")
+
+def makefile_facts(src):
+    """What OpenBSD's Makefile for amd64 says about the DRM files: the
+    include directories below dev/pci/drm, and the files it compiles with
+    SSE (AMD's display mode calculations use floating point, inside
+    kernel_fpu_begin/end)."""
     mk = read(os.path.join(src, "arch/amd64/conf/Makefile.amd64"))
-    return set(re.findall(r"^\S+\.o: \$S/(\S+\.c)\n\t\$\{NORMAL_C\} \$\{HARDFLOAT_CFLAGS\}", mk, re.M))
+    inc = [i[len("/" + DRM) + 1:] for i in re.findall(r"-I\$S(\S*)", mk) if i.startswith("/" + DRM + "/")]
+    hard = sorted(set(re.findall(r"^\S+\.o: \$S/(\S+\.c)\n\t\$\{NORMAL_C\} \$\{HARDFLOAT_CFLAGS\}", mk, re.M)))
+    return list(dict.fromkeys(inc)), hard
+
+def build_facts(src):
+    """The same from the copy's BUILD file (written by pull), so that a build
+    needs nothing of OpenBSD's tree but headers."""
+    if os.path.exists(os.path.join(src, "arch/amd64/conf/Makefile.amd64")): return makefile_facts(src)
+    inc, hard = [], []
+    for line in read(BUILD).splitlines():
+        p = line.split()
+        if len(p) == 2 and p[0] == "include": inc.append(p[1])
+        if len(p) == 2 and p[0] == "sse": hard.append(p[1])
+    return inc, hard
+
+def hardfloat(src): return set(build_facts(src)[1])
 
 def include_flags(src, drmroot, out):
-    mk = read(os.path.join(src, "arch/amd64/conf/Makefile.amd64"))
-    inc = [f"-I{out}/opt", f"-I{out}/inc"]
-    for i in re.findall(r"-I\$S(\S*)", mk):
-        inc.append("-I" + (drmroot + i[len("/" + DRM):] if i.startswith("/" + DRM) else src + i))
-    return inc
+    # <x.h> of DRM first, then the kernel's: sys/ of OpenBSD, or the
+    # kernel's own copy of it (kernel/compat/bsd), which has machine/ in it
+    return [f"-I{out}/opt", f"-I{out}/inc"] + [f"-I{drmroot}/{i}" for i in build_facts(src)[0]] + [f"-I{src}", f"-I{src}/arch"]
 
 def prepare(src, drmroot, out):
     os.makedirs(f"{out}/opt", exist_ok=True)
@@ -161,7 +186,8 @@ def prepare(src, drmroot, out):
     # <machine/x.h> and <amd64/x.h>, and <dev/pci/drm/x.h> from the tree
     # that is being compiled
     os.makedirs(f"{out}/inc/dev/pci", exist_ok=True)
-    for link, to in (("machine", f"{src}/arch/amd64/include"), ("amd64", f"{src}/arch/amd64/include"), ("dev/pci/drm", drmroot)):
+    machine = f"{src}/machine" if os.path.isdir(f"{src}/machine") else f"{src}/arch/amd64/include"
+    for link, to in (("machine", machine), ("amd64", machine), ("dev/pci/drm", drmroot)):
         p = f"{out}/inc/{link}"
         if os.path.islink(p): os.unlink(p)
         os.symlink(to, p)
@@ -171,7 +197,7 @@ def prepare(src, drmroot, out):
 
 def obj_name(out, f): return f"{out}/obj/{f[len(DRM) + 1:].replace('/', '_')[:-2]}.o"
 
-def compile_all(src, drmroot, out, files, hard, only_deps=False):
+def compile_all(src, drmroot, out, files, hard):
     """Compile `files` (paths below sys/). Returns {file: stderr} of failures."""
     prepare(src, drmroot, out)
     os.makedirs(f"{out}/obj", exist_ok=True)
@@ -182,7 +208,7 @@ def compile_all(src, drmroot, out, files, hard, only_deps=False):
         cmd = [CLANG, "-c", os.path.join(drmroot, f[len(DRM) + 1:]), "-o", obj, "-MD", "-MF", obj[:-2] + ".d",
                f"-ffile-prefix-map={drmroot}=drm", f"-ffile-prefix-map={src}=sys"] + CFLAGS + inc
         if f in hard: cmd += ["-msse", "-msse2"]
-        if only_deps: cmd += ["-fsyntax-only"]
+        cmd += EXTRA
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0 and os.path.exists(obj): os.unlink(obj)
         return f, r.returncode, r.stderr
@@ -305,6 +331,19 @@ def cmd_symbols(src, out, groups):
         for n in names: print(n)
     return 0
 
+def cmd_headers(src, out, groups):
+    out = os.path.join(out, "copy")
+    lists = chosen(file_list(src, COPY), groups)
+    root, found = os.path.realpath(src) + "/", set()
+    for f in (f for fs in lists.values() for f in fs):
+        d = obj_name(out, f)[:-2] + ".d"
+        if not os.path.exists(d): continue
+        for w in read(d).replace("\\\n", " ").split()[1:]:
+            w = os.path.realpath(w)
+            if w.startswith(root) and not w.startswith(root + DRM + "/"): found.add(w[len(root):])
+    for p in sorted(found): print(p)
+    return 0
+
 def cmd_pull(src, out, groups):
     srcdrm = os.path.join(src, DRM)
     hard = hardfloat(src)
@@ -387,6 +426,9 @@ def cmd_pull(src, out, groups):
         dst = os.path.join(COPY, p)
         if os.path.exists(dst) and not patched(read(dst)): os.unlink(dst)
     sync_write(src_commit(src), listed)
+    inc, hard = makefile_facts(src)
+    write(BUILD, "# From OpenBSD's arch/amd64/conf/Makefile.amd64, by tools/drm_sync.py pull: include\n# directories below dev/pci/drm, and the files compiled with -msse -msse2.\n"
+          + "".join(f"include {i}\n" for i in inc) + "".join(f"sse {f}\n" for f in hard))
     full = sum(len(t) for t in texts.values())
     cut = sum(os.path.getsize(os.path.join(COPY, p)) for p in regs)
     size = sum(os.path.getsize(os.path.join(COPY, p)) for p in listed)
@@ -478,21 +520,23 @@ def main():
         if x == "--src" and a: src = os.path.abspath(a.pop(0))
         elif x == "--out" and a: out = os.path.abspath(a.pop(0))
         elif x == "--from-src": from_src = True
+        elif x == "--cflags" and a: EXTRA.extend(a.pop(0).split())
         elif x in ("-h", "--help"): print(__doc__); return 0
         else: pos.append(x)
     if not pos: print(__doc__); return 2
     cmd, groups = pos[0], pos[1:]
     for g in groups:
         if g not in GROUPS: print(f"unknown group '{g}' (core i915 radeon amdgpu)"); return 2
-    if not os.path.isdir(os.path.join(src, DRM)):
+    if not os.path.isdir(os.path.join(src, "sys")) and not os.path.isdir(os.path.join(src, "machine")):
         # the main checkout has the OpenBSD tree; a worktree does not
         alt = os.path.normpath(os.path.join(REPO, "..", "..", "..", "third_party", "openbsd-src", "sys"))
         if os.path.isdir(os.path.join(alt, DRM)): src = alt
-    need_src = cmd in ("build", "symbols", "pull", "verify")
-    if need_src and not os.path.isdir(os.path.join(src, "arch/amd64/include")):
+    need_src = cmd in ("build", "symbols", "headers", "pull", "verify")
+    if need_src and not (os.path.isdir(os.path.join(src, "arch/amd64/include")) or os.path.isdir(os.path.join(src, "machine"))):
         print(f"{src}: no OpenBSD sys/ tree there (--src DIR)"); return 2
     if cmd == "build": return cmd_build(src, out, groups, from_src)
     if cmd == "symbols": return cmd_symbols(src, out, groups)
+    if cmd == "headers": return cmd_headers(src, out, groups)
     if cmd == "pull": return cmd_pull(src, out, groups)
     if cmd == "verify": return cmd_verify(src, out, groups)
     if cmd == "check": return cmd_check(src)
