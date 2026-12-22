@@ -183,7 +183,8 @@ COREUTILS = ["arch", "base64", "basename", "cal", "cat", "chmod", "chown", "clea
     "hostname", "id", "kill", "killall", "ktrace", "less", "ln", "loadkeys", "kbdmap", "tzsetup", "getfattr", "setfattr", "getfacl", "setfacl", "logname", "ls", "lsblk", "lspci", "pgrep", "pkill", "egrep", "mkdir", "mktemp", "more",
     "mount", "mv", "nl", "nproc", "printenv", "printf", "ps", "pwd", "readlink", "realpath", "reset", "rev", "rm", "rmdir", "seq",
     "sha256sum", "sleep", "sort", "stat", "stty", "sync", "sysctl", "tail", "tar", "tee", "test", "[", "top", "touch", "tr", "true", "tty",
-    "umount", "uname", "uniq", "uptime", "users", "watch", "wc", "which", "who", "whoami", "xargs", "xxd", "yes"]
+    "umount", "uname", "uniq", "uptime", "users", "watch", "wc", "which", "who", "whoami", "xargs", "xxd", "yes",
+    "man", "apropos", "whatis"]
 
 # empty directories of the image (git does not store empty directories)
 EMPTY_DIRS = ["mnt", "run", "tmp", "var/log", "var/tmp", "Applications/.bin", "usr/share/freetnu", "usr/share/doc/freetnu",

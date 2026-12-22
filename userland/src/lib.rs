@@ -26,6 +26,8 @@ pub mod kbd;
 pub mod bootd;
 pub mod setup;
 pub mod regex;
+pub mod roff;
+pub mod man;
 /// Firewall rule syntax, shared with the kernel's packet filter.
 #[path = "../../kernel/src/net/fwrule.rs"]
 pub mod fwrule;
