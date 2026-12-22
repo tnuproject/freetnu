@@ -8,4 +8,4 @@ services=crond
 sysctl=kernel.profile=server
 sysctl=net.core.somaxconn=4096
 order=20
-size=20
+size=10

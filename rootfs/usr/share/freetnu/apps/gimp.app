@@ -3,5 +3,5 @@ name=GIMP
 description=Photo retouching and image editing
 packages=gimp
 default=no
-size=27
+size=24
 order=50

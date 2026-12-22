@@ -3,5 +3,5 @@ name=Development tools
 description=C and C++ compilers, make, CMake, Git, Python and the GDB debugger
 packages=gcc g++ musl-dev make cmake git gdb python3
 default=no
-size=70
+size=114
 order=80

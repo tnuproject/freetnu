@@ -4,6 +4,6 @@ description=PHP-FPM with the usual extensions, connected to nginx or Apache when
 packages=php83 php83-fpm php83-mysqli php83-pdo_mysql php83-pdo_pgsql php83-pdo_sqlite php83-curl php83-mbstring php83-openssl php83-session php83-ctype php83-xml php83-zip php83-gd php83-intl
 services=php-fpm83
 default=no
-size=30
+size=16
 order=30
 hint=.php files in /var/www/localhost/htdocs run now; settings in /etc/php83/php.ini, processes in /etc/php83/php-fpm.d/www.conf

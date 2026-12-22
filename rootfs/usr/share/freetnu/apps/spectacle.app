@@ -3,5 +3,5 @@ name=Spectacle
 description=Screenshots of the screen, a window or a region
 packages=spectacle
 base=yes
-size=1
+size=23
 order=22
