@@ -75,6 +75,8 @@ fn le32(b: &[u8], o: usize) -> u32 { u32::from_le_bytes([b[o], b[o + 1], b[o + 2
 /// detects the filesystem. Returns the root node and the type mounted.
 pub fn mount(dev: usize, target: &str, fstype: &str, opts: Opts) -> Result<(Arc<Node>, &'static str), i64> {
     if VOLS.lock().iter().any(|v| v.dev == dev) { return Err(-16); } // EBUSY
+    // a write-protected disk mounts read-only or not at all (EACCES, as mount(2) on Linux)
+    if !opts.ro && block::read_only(dev) { return Err(-13); }
     let mut head = vec![0u8; 4096];
     if block::read(dev, 0, &mut head) < 2048 { return Err(-5); }
     let is_ext = le16(&head, 1024 + 56) == 0xEF53;

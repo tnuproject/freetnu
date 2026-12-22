@@ -135,6 +135,22 @@ pub fn random_bytes(buf: &mut [u8]) {
     }
 }
 
+/// Stir bytes from a hardware source (virtio-rng) into the generator's
+/// state. False when the generator is in use right now: the caller (the
+/// timer tick) keeps the bytes and tries again.
+pub fn add_entropy(data: &[u8]) -> bool {
+    let Some(mut s) = RNG.try_lock() else { return false };
+    for (i, c) in data.chunks(8).enumerate() {
+        let mut w = [0u8; 8];
+        w[..c.len()].copy_from_slice(c);
+        // xor, rotate, multiply by an odd constant: each step is a bijection
+        // of the word, so nothing already in the state is lost
+        s[i % 2] = (s[i % 2] ^ u64::from_le_bytes(w)).rotate_left(29).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    if *s == [0, 0] { s[0] = 0x9E37_79B9_7F4A_7C15; } // the one state xorshift cannot leave
+    true
+}
+
 fn would_block(flags: u32, b: crate::proc::Block) -> Io {
     if flags & O_NONBLOCK != 0 { Io::Done(-11) } else { Io::Block(b) }
 }

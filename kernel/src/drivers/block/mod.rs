@@ -1,6 +1,7 @@
-//! Block device layer: whole disks from the AHCI (SATA SSD/HDD) and NVMe
-//! drivers plus their GPT/MBR partitions, exposed as /dev/sdX[N] and
-//! /dev/nvmeXnY[pN]. All I/O is synchronous and polled.
+//! Block device layer: whole disks from the AHCI (SATA SSD/HDD), NVMe, USB
+//! and VirtIO (virtio-blk, virtio-scsi) drivers plus their GPT/MBR
+//! partitions, exposed as /dev/sdX[N], /dev/nvmeXnY[pN] and /dev/vdX[N].
+//! All I/O is synchronous and polled.
 pub mod ahci;
 pub mod nvme;
 
@@ -19,6 +20,8 @@ pub trait Disk: Send {
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> bool;
     fn write(&mut self, lba: u64, buf: &[u8]) -> bool;
     fn flush(&mut self) -> bool { true }
+    /// The device takes no writes (a write-protected or read-only disk).
+    fn read_only(&self) -> bool { false }
     fn model(&self) -> String;
     /// The serial number the disk reports; empty when it has none.
     fn serial(&self) -> String { String::new() }
@@ -49,20 +52,32 @@ pub fn init() -> usize {
     if crate::cmdline_arg("nodisk").is_some() { crate::klog!("block: disk drivers disabled by 'nodisk'"); return 0; }
     ahci::probe();
     nvme::probe();
+    crate::drivers::virtio::probe_disks();
     let n = DISKS.lock().len();
     for i in 0..n { scan_partitions(i); }
     n
 }
 
-pub fn register(dev: Box<dyn Disk>, nvme: bool) {
+/// How a disk is named and numbered, as Linux does it: sdX (major 8, 16
+/// minors a disk), nvmeXn1 (major 259, 64 minors here) and, for virtio-blk,
+/// vdX (16 minors a disk). Linux gives virtio-blk whatever dynamic major is
+/// free, most often 254 or 252; FreeTNU always uses 254.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Naming { Sd, Nvme, Vd }
+
+pub fn register(dev: Box<dyn Disk>, nvme: bool) { register_as(dev, if nvme { Naming::Nvme } else { Naming::Sd }) }
+
+pub fn register_as(dev: Box<dyn Disk>, naming: Naming) {
     let mut disks = DISKS.lock();
     // the lowest name not held by a disk that is still present (a removed
     // USB disk's letter is reused, as on Linux)
     let live: Vec<String> = { let blks = BLKS.lock(); disks.iter().enumerate().filter(|(i, _)| blks.iter().any(|b| b.disk == *i && b.part == 0 && b.count != 0)).map(|(_, d)| d.name.clone()).collect() };
-    let sd_name = |k: usize| { let mut s = String::from("sd"); if k >= 26 { s.push((b'a' + (k / 26 - 1) as u8) as char); } s.push((b'a' + (k % 26) as u8) as char); s };
-    let k = (0..).find(|&k| { let n = if nvme { format!("nvme{}n1", k) } else { sd_name(k) }; !live.contains(&n) }).unwrap_or(0);
-    let name = if nvme { format!("nvme{}n1", k) } else { sd_name(k) };
-    let (major, minor_base) = if nvme { (259, k as u32 * 64) } else { (8, k as u32 * 16) };
+    // sda..sdz, sdaa..sdzz (the same letters after "vd")
+    let letters = |p: &str, k: usize| { let mut s = String::from(p); if k >= 26 { s.push((b'a' + ((k / 26 - 1) % 26) as u8) as char); } s.push((b'a' + (k % 26) as u8) as char); s };
+    let unit = |k: usize| match naming { Naming::Nvme => format!("nvme{}n1", k), Naming::Sd => letters("sd", k), Naming::Vd => letters("vd", k) };
+    let k = (0..).find(|&k| !live.contains(&unit(k))).unwrap_or(0);
+    let name = unit(k);
+    let (major, minor_base) = match naming { Naming::Nvme => (259, k as u32 * 64), Naming::Sd => (8, k as u32 * 16), Naming::Vd => (254, k as u32 * 16) };
     let sz = dev.sectors() * dev.sector_size() as u64;
     crate::klog!("{}: {} {} [{} sectors of {} bytes, {}]", name, dev.kind(), dev.model(), dev.sectors(), dev.sector_size(), human(sz));
     let idx = disks.len();
@@ -177,7 +192,7 @@ pub fn scan_partitions(d: usize) {
         if cnt == 0 || start >= total { continue; }
         let cnt = cnt.min(total - start);
         let num = i as u32 + 1;
-        let max_parts = if major == 8 { 15 } else { 63 };
+        let max_parts = if major == 259 { 63 } else { 15 };
         if num > max_parts { break; }
         add_blk(BlockDev { name: format!("{}{}{}", dname, sep, num), disk: d, start, count: cnt, part: num, major, minor: minor_base + num, label, uuid, type_guid: ty });
         found += 1;
@@ -225,6 +240,9 @@ pub fn info(b: usize) -> Option<Info> {
 
 pub fn size(b: usize) -> u64 { info(b).map(|i| i.count * i.ss as u64).unwrap_or(0) }
 
+/// Does the disk behind `b` refuse writes (BLKROGET)?
+pub fn read_only(b: usize) -> bool { info(b).map_or(false, |i| DISKS.lock()[i.disk].dev.read_only()) }
+
 /// Byte-granular read; returns bytes read or -errno.
 pub fn read(b: usize, off: u64, buf: &mut [u8]) -> i64 {
     let Some(i) = info(b) else { return -6 };
@@ -255,6 +273,7 @@ pub fn read(b: usize, off: u64, buf: &mut [u8]) -> i64 {
 /// Byte-granular write (read-modify-write at the edges).
 pub fn write(b: usize, off: u64, data: &[u8]) -> i64 {
     let Some(i) = info(b) else { return -6 };
+    if DISKS.lock()[i.disk].dev.read_only() { return -1; } // EPERM, as Linux answers a write to a read-only disk
     let total = i.count * i.ss as u64;
     if off >= total { return -28; }
     let len = (data.len() as u64).min(total - off) as usize;

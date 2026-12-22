@@ -660,7 +660,7 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
                 0x1268 | 0x127B => put(arg, ss as i32),      // BLKSSZGET, BLKPBSZGET
                 0x8008_1270 => put(arg, ss as u64),          // BLKBSZGET
                 0x4008_1271 => Ok(()),                       // BLKBSZSET
-                0x125E => put(arg, 0i32),                    // BLKROGET
+                0x125E => put(arg, crate::drivers::block::read_only(b) as i32), // BLKROGET
                 0x1261 => { crate::drivers::block::flush(b); Ok(()) } // BLKFLSBUF
                 0x125F => { if !is_root() { return -1; } return crate::drivers::block::rescan(b); } // BLKRRPART
                 _ => return ENOTTY,
