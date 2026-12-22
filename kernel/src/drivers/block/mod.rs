@@ -20,6 +20,8 @@ pub trait Disk: Send {
     fn write(&mut self, lba: u64, buf: &[u8]) -> bool;
     fn flush(&mut self) -> bool { true }
     fn model(&self) -> String;
+    /// The serial number the disk reports; empty when it has none.
+    fn serial(&self) -> String { String::new() }
     fn kind(&self) -> &'static str;
 }
 
@@ -323,7 +325,15 @@ pub fn proc_partitions() -> String {
     s
 }
 
-/// One line per device for sysinstall: name size model kind label
+/// Text a disk reports about itself, safe in a tab separated line.
+pub fn ident(b: impl Iterator<Item = char>) -> String {
+    let s: String = b.map(|c| if c.is_control() { ' ' } else { c }).collect();
+    String::from(s.trim())
+}
+
+/// One line per device for sysinstall and tnu-udisksd: name, bytes, sector
+/// size, kind, model (or partition label), partition UUID and type, serial
+/// number (whole disks only)
 pub fn describe_all() -> String {
     let mut s = String::new();
     let blks = BLKS.lock();
@@ -331,8 +341,9 @@ pub fn describe_all() -> String {
     for b in blks.iter().filter(|b| b.count != 0) {
         let e = &disks[b.disk];
         let ss = e.dev.sector_size() as u64;
-        s.push_str(&format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\n", b.name, b.count * ss, ss, if b.part == 0 { e.dev.kind() } else { "part" },
-            if b.part == 0 { e.dev.model() } else { b.label.clone() }, b.uuid, b.type_guid));
+        s.push_str(&format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", b.name, b.count * ss, ss, if b.part == 0 { e.dev.kind() } else { "part" },
+            if b.part == 0 { e.dev.model() } else { b.label.clone() }, b.uuid, b.type_guid,
+            if b.part == 0 { e.dev.serial() } else { String::new() }));
     }
     s
 }

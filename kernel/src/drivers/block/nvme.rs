@@ -65,7 +65,7 @@ impl Queue {
 pub struct Ctrl { admin: Queue, io: Queue, buf: Dma, prp: Dma, max_xfer: usize }
 unsafe impl Send for Ctrl {}
 
-pub struct NvmeNs { ctrl: Arc<Mutex<Ctrl>>, nsid: u32, sectors: u64, ss: usize, model: String }
+pub struct NvmeNs { ctrl: Arc<Mutex<Ctrl>>, nsid: u32, sectors: u64, ss: usize, model: String, serial: String }
 
 pub fn probe() {
     let devs: alloc::vec::Vec<PciDevice> = pci::DEVICES.lock().iter().filter(|d| d.class == 0x01 && d.subclass == 0x08 && d.prog_if == 0x02).cloned().collect();
@@ -105,6 +105,7 @@ unsafe fn attach(d: &PciDevice) {
     match admin.submit(c, 2000) { Some((0, _)) => {} r => { crate::klog!("nvme: identify failed ({:?})", r.map(|x| x.0)); return; } }
     let id = buf.slice(0, 4096);
     let model = String::from(core::str::from_utf8(&id[24..64]).unwrap_or("NVMe").trim());
+    let serial = super::ident(id[4..24].iter().map(|b| *b as char));
     let mdts = id[77];
     let nn = u32::from_le_bytes(id[516..520].try_into().unwrap());
     let max_xfer = if mdts == 0 { XFER } else { (4096usize << mdts).min(XFER) };
@@ -131,7 +132,7 @@ unsafe fn attach(d: &PciDevice) {
         let ms = u16::from_le_bytes([ns[128 + fmt * 4], ns[128 + fmt * 4 + 1]]);
         if !(9..=12).contains(&lbads) || ms != 0 { crate::klog!("nvme: namespace {} uses an unsupported LBA format", nsid); continue; }
         drop(g);
-        register(Box::new(NvmeNs { ctrl: ctrl.clone(), nsid, sectors: nsze, ss: 1 << lbads, model: model.clone() }), true);
+        register(Box::new(NvmeNs { ctrl: ctrl.clone(), nsid, sectors: nsze, ss: 1 << lbads, model: model.clone(), serial: serial.clone() }), true);
     }
 }
 
@@ -184,5 +185,6 @@ impl Disk for NvmeNs {
         matches!(g.io.submit(c, 8000), Some((0, _)))
     }
     fn model(&self) -> String { self.model.clone() }
+    fn serial(&self) -> String { self.serial.clone() }
     fn kind(&self) -> &'static str { "NVMe" }
 }

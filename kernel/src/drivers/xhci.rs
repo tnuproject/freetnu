@@ -103,7 +103,7 @@ struct Urb {
 
 /// A bulk-only mass storage interface
 #[allow(dead_code)]
-struct Msc { id: u32, disk: Option<usize>, slot: u8, iface: u8, in_dci: u8, out_dci: u8, in_addr: u8, out_addr: u8, in_ring: Ring, out_ring: Ring, data: u64, cmd: u64, tag: u32, gone: bool, luns: u8 }
+struct Msc { id: u32, disk: Option<usize>, slot: u8, iface: u8, in_dci: u8, out_dci: u8, in_addr: u8, out_addr: u8, in_ring: Ring, out_ring: Ring, data: u64, cmd: u64, tag: u32, gone: bool, luns: u8, serial: String }
 
 #[allow(dead_code)]
 struct Hc {
@@ -568,10 +568,17 @@ impl Hc {
                 self.configure(&dev, &[(in_dci, 6, in_mps, 0, in_burst, in_ring.phys), (out_dci, 2, out_mps, 0, out_burst, out_ring.phys)], None)?;
                 let data = pmm::alloc_contig(MSC_BUF / 4096)?;
                 let cmd = pmm::alloc_zeroed()?;
+                // serial number: string descriptor iSerialNumber, UTF-16 in US English
+                let sn = dev.desc.get(16).copied().unwrap_or(0);
+                let serial = if sn != 0 && self.control(slot, &mut dev.ep0, [0x80, 6, sn, 3, 0x09, 0x04, 255, 0], buf, 255) {
+                    let d = unsafe { core::slice::from_raw_parts(bv, 255) };
+                    let n = if d[1] == 3 { (d[0] as usize).clamp(2, 254) & !1 } else { 2 };
+                    crate::drivers::block::ident(char::decode_utf16(d[2..n].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]]))).filter_map(|c| c.ok()))
+                } else { String::new() };
                 // the highest LUN (stalls on single-LUN devices: then 0)
                 let maxlun = if self.control(slot, &mut dev.ep0, [0xA1, 0xFE, 0, 0, iface, 0, 1, 0], buf, 1) { unsafe { *bv } } else { 0 };
                 let id = MSC_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                self.mscs.push(Msc { id, disk: None, slot, iface, in_dci: in_dci as u8, out_dci: out_dci as u8, in_addr, out_addr, in_ring, out_ring, data, cmd, tag: 1, gone: false, luns: maxlun.min(7) + 1 });
+                self.mscs.push(Msc { id, disk: None, slot, iface, in_dci: in_dci as u8, out_dci: out_dci as u8, in_addr, out_addr, in_ring, out_ring, data, cmd, tag: 1, gone: false, luns: maxlun.min(7) + 1, serial });
                 PENDING_MSC.lock().push((self.index, id));
                 dev.claims.push((iface, 0));
                 dev.kind = Kind::Msc;
@@ -883,13 +890,13 @@ pub fn service() {
                     big = true;
                 }
                 if bs == 0 || bs > 4096 || last == 0 { continue; }
-                info = Some((lun, last + 1, bs as usize, model, big));
+                info = Some((lun, last + 1, bs as usize, model, h.mscs[mi].serial.clone(), big));
                 break;
             }
         }
         match info {
-            Some((lun, sectors, bs, model, big)) => {
-                crate::drivers::block::register(Box::new(UsbDisk { hc, id, lun, sectors, bs, model, big }), false);
+            Some((lun, sectors, bs, model, serial, big)) => {
+                crate::drivers::block::register(Box::new(UsbDisk { hc, id, lun, sectors, bs, model, serial, big }), false);
                 let n = crate::drivers::block::DISKS.lock().len();
                 crate::drivers::block::scan_partitions(n - 1);
                 if let Some(h) = HCS.lock().get_mut(hc) { if let Some(m) = h.mscs.iter_mut().find(|m| m.id == id && !m.gone) { m.disk = Some(n - 1); } }
@@ -907,7 +914,7 @@ pub fn service() {
 
 fn drop_wait(ms: u64) { let t = pit::uptime_us(); while pit::uptime_us() - t < ms * 1000 { core::hint::spin_loop(); } }
 
-struct UsbDisk { hc: usize, id: u32, lun: u8, sectors: u64, bs: usize, model: String, big: bool }
+struct UsbDisk { hc: usize, id: u32, lun: u8, sectors: u64, bs: usize, model: String, serial: String, big: bool }
 
 impl UsbDisk {
     fn rw(&mut self, lba: u64, buf: *mut u8, len: usize, write: bool) -> bool {
@@ -961,6 +968,7 @@ impl crate::drivers::block::Disk for UsbDisk {
         h.scsi(mi, self.lun, &[0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0], true, 0).is_ok()
     }
     fn model(&self) -> String { self.model.clone() }
+    fn serial(&self) -> String { self.serial.clone() }
     fn kind(&self) -> &'static str { "USB" }
 }
 

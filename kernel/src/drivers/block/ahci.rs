@@ -18,6 +18,7 @@ pub struct AhciPort {
     sectors: u64,
     ss: usize,
     model: String,
+    serial: String,
     lba48: bool,
 }
 
@@ -101,13 +102,15 @@ impl AhciPort {
         w32(port + 0x18, r32(port + 0x18) | 1);
         // wait for BSY/DRQ to clear
         wait(|| r32(port + 0x20) & 0x88 == 0, 1000);
-        let mut ap = AhciPort { port, clb, _fis: fis, tbl, buf, sectors: 0, ss: 512, model: String::new(), lba48: true };
+        let mut ap = AhciPort { port, clb, _fis: fis, tbl, buf, sectors: 0, ss: 512, model: String::new(), serial: String::new(), lba48: true };
         if !ap.cmd(0xEC, 0, 0, 512, false) { return None; }
         let id = ap.buf.slice(0, 512);
         let w = |i: usize| u16::from_le_bytes([id[i * 2], id[i * 2 + 1]]);
         let mut model = String::new();
         for i in 27..47 { let v = w(i); model.push((v >> 8) as u8 as char); model.push(v as u8 as char); }
         ap.model = String::from(model.trim());
+        // words 10-19, two characters per word, high byte first
+        ap.serial = super::ident((10..20).flat_map(|i| { let v = w(i); [(v >> 8) as u8 as char, v as u8 as char] }));
         ap.lba48 = w(83) & (1 << 10) != 0;
         ap.sectors = if ap.lba48 { w(100) as u64 | (w(101) as u64) << 16 | (w(102) as u64) << 32 | (w(103) as u64) << 48 } else { w(60) as u64 | (w(61) as u64) << 16 };
         if w(106) & 0xC000 == 0x4000 && w(106) & (1 << 12) != 0 {
@@ -188,5 +191,6 @@ impl Disk for AhciPort {
     }
     fn flush(&mut self) -> bool { self.cmd(if self.lba48 { 0xEA } else { 0xE7 }, 0, 0, 0, false) }
     fn model(&self) -> String { self.model.clone() }
+    fn serial(&self) -> String { self.serial.clone() }
     fn kind(&self) -> &'static str { "ATA" }
 }
