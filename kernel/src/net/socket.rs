@@ -679,7 +679,10 @@ pub fn getsockopt(s: &SocketRef, level: i32, opt: i32) -> Result<Vec<u8>, i64> {
                 Ok(b)
             }
             (1, 13) => { let mut b = alloc::vec![0u8; 8]; if let Some(l) = so.linger { b[0] = 1; b[4..8].copy_from_slice(&l.to_le_bytes()); } Ok(b) }
-            (1, 20) | (1, 21) => Ok(alloc::vec![0u8; 16]),
+            (1, 20) | (1, 21) => {
+                let ms = if opt == 20 { so.rcvtimeo } else { so.sndtimeo };
+                Ok([(ms / 1000).to_le_bytes(), (ms % 1000 * 1000).to_le_bytes()].concat())
+            }
             (6, 1) => i(so.nodelay as i32),
             (6, 4) => i((if so.keep.idle_ms != 0 { so.keep.idle_ms / 1000 } else { crate::sysctl::KEEPALIVE_TIME.get() }) as i32),
             (6, 5) => i((if so.keep.intvl_ms != 0 { so.keep.intvl_ms / 1000 } else { crate::sysctl::KEEPALIVE_INTVL.get() }) as i32),
@@ -693,6 +696,9 @@ pub fn getsockopt(s: &SocketRef, level: i32, opt: i32) -> Result<Vec<u8>, i64> {
             }
             (0, 2) => i(if so.ttl == 0 { 64 } else { so.ttl as i32 }),
             (41, 26) => i(so.v6only as i32),
+            // IP_OPTIONS: none came. Not four zero bytes: sshd refuses connections
+            // with IP options (they could be source routed)
+            (0, 4) => Ok(Vec::new()),
             (0, _) | (41, _) | (6, _) => i(0),
             _ => Err(ENOPROTOOPT),
         }

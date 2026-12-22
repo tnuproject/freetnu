@@ -554,11 +554,11 @@ fn pickable(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
 }
 
 /// Per CPU: the last time slice that went to a waiting task in turn (pid and
-/// uptime ms), when needs_resched last looked for woken tasks, and whether
-/// the current slice may be cut short by one.
-struct Turn { pid: AtomicU32, at: AtomicU32, looked: AtomicU32, whole: AtomicBool }
+/// uptime ms), the highest pid of this round, when needs_resched last looked
+/// for woken tasks, and whether the current slice may be cut short by one.
+struct Turn { pid: AtomicU32, last: AtomicU32, at: AtomicU32, looked: AtomicU32, whole: AtomicBool }
 static TURNS: [Turn; crate::arch::smp::MAX_CPUS] =
-    [const { Turn { pid: AtomicU32::new(0), at: AtomicU32::new(0), looked: AtomicU32::new(0), whole: AtomicBool::new(false) } }; crate::arch::smp::MAX_CPUS];
+    [const { Turn { pid: AtomicU32::new(0), last: AtomicU32::new(0), at: AtomicU32::new(0), looked: AtomicU32::new(0), whole: AtomicBool::new(false) } }; crate::arch::smp::MAX_CPUS];
 
 pub fn needs_resched() -> bool {
     let c = crate::arch::smp::this();
@@ -638,8 +638,13 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
     let mut stolen = None;
     let mut more = false;
     {
+        // the rest of this round, then a new one from the lowest pid. Tasks
+        // that appeared since the round began come last: a program that forks
+        // all the time would otherwise always have the next pid
+        let last = turn.last.load(Ordering::Relaxed);
+        let rest = if from < last { procs.range(from + 1..=last) } else { procs.range(1..1) };
         let wrap = if from >= 1 { procs.range(1..=from) } else { procs.range(1..1) };
-        for (&pid, p) in procs.range(from + 1..).chain(wrap) {
+        for (&pid, p) in rest.chain(wrap).chain(procs.range(from.max(last) + 1..)) {
             if !pickable(p, &procs) { continue; }
             if p.home == me || p.home == 0 {
                 if prefer && matches!(p.state, State::Blocked(_)) {
@@ -657,7 +662,9 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
     } else if next.is_some() || woken.is_some() {
         // nobody in turn was passed over
         next = next.or(woken);
-        turn.pid.store(next.unwrap_or(0), Ordering::Relaxed);
+        let pid = next.unwrap_or(0);
+        if pid <= from || pid > turn.last.load(Ordering::Relaxed) { turn.last.store(procs.keys().next_back().copied().unwrap_or(0), Ordering::Relaxed); }
+        turn.pid.store(pid, Ordering::Relaxed);
         turn.at.store(now as u32, Ordering::Relaxed);
         turn.whole.store(!prefer, Ordering::Relaxed);
     }

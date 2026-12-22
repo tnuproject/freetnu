@@ -310,6 +310,13 @@ static int latency(int c, char **v) {
     printf("ping-pong %ld rounds/s; the hogs got %lld and %lld ms of 3000\n", n / 3, g[0] / 1000, g[1] / 1000);
     CHECK(g[0] > 200000 && g[1] > 200000, "no task starves"); return bad;
 }
+/* storm: a program that forks all the time must not starve a computing one */
+static int storm(void) {
+    int pp[2]; pipe(pp); pid_t q = fork(); if (!q) for (;;) { pid_t k = fork(); if (!k) { for (volatile int i = 0; i < 200000; i++) ; _exit(0); } waitpid(k, 0, WNOHANG); usleep(200); while (waitpid(-1, 0, WNOHANG) > 0) ; }
+    pid_t h = fork(); if (!h) { long long s = now_us(), got = 0, l = s; for (;;) { long long n = now_us(); if (n - l < 500) got += n - l; l = n; if (n - s > 3000000) { write(pp[1], &got, 8); _exit(0); } } }
+    long long g = 0; struct pollfd p = { pp[0], POLLIN, 0 }; if (poll(&p, 1, 20000) == 1) read(pp[0], &g, 8); kill(q, 9); kill(h, 9);
+    errno = 0; CHECK(g > 200000, "next to a fork storm a computing task got %lld of 3000 ms", g / 1000); return bad;
+}
 /* dirty FILE MB: longest single write(2) while a file grows */
 static int dirty(char **v) {
     int f = open(v[0], O_CREAT | O_TRUNC | O_WRONLY, 0644); static char b[65536]; long long w = 0, t0 = now_ms(); int n = atoi(v[1]) * 16, stalls = 0;
@@ -323,7 +330,7 @@ int main(int c, char **v) {
 #define DO(name, n, call) if (!strcmp(k, name)) { if (c < n) return 2; return call; }
     DO("serve", 2, serve(c, v)) DO("udpserve", 2, udpserve(v)) DO("get", 2, get(c, v)) DO("ask", 3, ask(v)) DO("churn", 3, churn(v)) DO("hold", 4, hold(v))
     DO("states", 0, states()) DO("ports", 0, ports()) DO("keep", 2, keep(v)) DO("flood", 3, flood(c, v)) DO("evil4", 3, evil4(v)) DO("evil6", 1, evil6(v))
-    DO("martian", 1, martian(v)) DO("count", 2, count(v)) DO("udpfill", 0, udpfill()) DO("latency", 0, latency(c, v)) DO("dirty", 2, dirty(v))
+    DO("martian", 1, martian(v)) DO("count", 2, count(v)) DO("udpfill", 0, udpfill()) DO("latency", 0, latency(c, v)) DO("storm", 0, storm()) DO("dirty", 2, dirty(v))
     if (!strcmp(k, "rows")) { printf("%d\n", rows(atoi(v[0]), c > 1 ? strtol(v[1], 0, 16) : 0)); return 0; }
     return 2;
 }

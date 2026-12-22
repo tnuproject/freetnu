@@ -271,7 +271,7 @@ def sysctl():
         slices = {}
         for p in ("balanced", "desktop", "server"):
             vm.ok(f"sysctl -w kernel.profile={p}"); slices[p] = vm.ok("sysctl -n kernel.sched_timeslice_ms kernel.sched_wakeup_granularity_ms vm.dirty_background_bytes").split()
-            print(f"  {p}: {slices[p]}"); vm.nettest("latency 1"); vm.nettest("latency 3")
+            print(f"  {p}: {slices[p]}"); vm.nettest("latency 1"); vm.nettest("latency 3"); vm.nettest("storm")
         check(len({tuple(s) for s in slices.values()}) == 3, "the profiles differ")
         vm.ok("sysctl -w kernel.sched_wakeup_granularity_ms=0"); print("  no wake-up preemption:"); vm.nettest("latency 3")
         for bad in ("kernel.profile=fast", "kernel.sched_timeslice_ms=0", "kernel.sched_timeslice_ms=abc", "net.core.somaxconn=70000", "vm.dirty_background_bytes=1", "net.ipv4.ip_local_port_range=5000", "kernel.osrelease=1", "no.such.key=1", "../../etc/hostname=x"):
