@@ -1,0 +1,17 @@
+# An installed root, part 2 (see disk-1.txt): a very deep tree by an ordinary user, mounts over directories of the disk, changes below and around them, saved by sync and at power-off
+WAIT login:
+SEND root\n
+WAIT assword
+SEND tester\n
+WAIT #
+SEND mkdir -p /mnt/d; mount /dev/sdb /mnt/d; ls /regy | wc -l; cp /mnt/d/runas /usr/bin/runas; cp /mnt/d/regress64 /usr/bin/regress; mkdir -p /srv/a/keep /srv/b /srv/loop; echo below > /srv/a/keep/f; sync; echo M"NT" $?\n
+WAIT MNT 0
+SEND mkdir /home/u; chown 1000 /home/u; runas 1000 regress deep /home/u 3900; sync; free; echo A"ONE" $?\n
+WAIT AONE 0
+SEND mount -t tmpfs none /srv/a; mount -t tmpfs none /srv/a; regress bind /usr /srv/b; regress bind / /srv/loop; regress bind / /srv/loop; echo gone > /srv/a/not-saved; echo saved > /srv/b/saved; echo x > /srv/new; sync; free; echo B"ONE" $?\n
+WAIT BONE 0
+SEND regress pdeath-chain exit-chain bind-loop zombie-mount deep-tree; echo C"ONE" $?\n
+WAIT CONE 0
+SEND dmesg | grep -iE "panic|ext3:.*(fail|incomplete)|killed"; poweroff\n
+WAIT Power-Off
+SLEEP 3

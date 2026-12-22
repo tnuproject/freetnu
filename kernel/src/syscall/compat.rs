@@ -319,8 +319,9 @@ fn msghdr_in(sc: &mut Scratch, p: u32, recv: bool) -> Result<(u64, u64, u64), i6
     let (ctl, ctl_len) = if m[4] != 0 && m[5] != 0 {
         if m[5] > 65536 { return Err(EINVAL); }
         if recv {
-            let n = (m[5] as u64) * 2 + 64;
-            (sc.alloc(n)?, n)
+            // room for as many descriptors as fit in the caller's buffer (its
+            // header is 4 bytes shorter): those that do not are not received
+            if m[5] < 16 { (0, 0) } else { let n = m[5] as u64 + 4; (sc.alloc(n)?, n) }
         } else {
             // cmsghdr {u32 len, int level, int type} -> {u64 len, int, int}
             let src = uslice(zx(m[4]), m[5] as usize)?.to_vec();

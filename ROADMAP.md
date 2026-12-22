@@ -119,6 +119,15 @@
   as an ordinary user (`tests/progs/ns_escape.c`, `tests/qemu/namespaces.txt`).
   PID, network, UTS, IPC and cgroup namespaces do not exist: asking for one is
   an error (`bwrap --unshare-pid`, `--unshare-all`)
+- [x] Long chains no longer overflow the kernel stack or stop the machine:
+  tasks that end each other, deep directory trees, bind mounts of a directory
+  in itself, sockets sent through sockets, nested epoll sets
+  (`tests/progs/regress.c`, `tests/qemu/regress.txt`, `tests/qemu/disk-*.txt`)
+- [x] `umount` writes a disk back although another mount namespace still has
+  it, and the disk can be mounted again meanwhile (`tests/qemu/volume-*.txt`)
+- [x] epoll: edge-triggered and one-shot items, nesting, mount-table events
+  (`tests/progs/epoll.c`); ppoll, pselect6 and epoll_pwait use their signal
+  mask; MSG_CTRUNC
 - [x] Interactive SSH logins: descriptors sent over a stream socket stay with
   their bytes, no made-up IP options (`tests/qemu/server-session.txt`)
 

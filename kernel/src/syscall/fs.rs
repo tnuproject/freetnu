@@ -1,8 +1,9 @@
 //! File and filesystem system calls.
 use super::*;
-use crate::fs::file::{self, Epoll, EpollItem, EventFd, FileKind, O_ACCMODE, O_APPEND, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW,
-    O_NONBLOCK, O_PATH, O_RDONLY, O_TRUNC, O_WRONLY, POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT};
+use crate::fs::file::{self, EventFd, FileKind, O_ACCMODE, O_APPEND, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW,
+    O_NONBLOCK, O_PATH, O_RDONLY, O_TRUNC, O_WRONLY, POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLPRI};
 use super::path::{at_fd, fd_check_rw, set_cwd};
+use super::process::wait_mask;
 use crate::fs::mount;
 use crate::fs::vfs::{Device, Kind, Node};
 use crate::proc::cred::{self, real_id, CAP_CHOWN, CAP_DAC_OVERRIDE, CAP_FOWNER, CAP_FSETID};
@@ -11,7 +12,7 @@ use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec;
 
-pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, _f: u64) -> i64 {
+pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 {
     match n {
         0 => sys_read(tf, a, b, c),
         1 => sys_write(tf, a, b, c),
@@ -86,10 +87,15 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         268 => sys_fchmodat(a as i64, b, c as u32),
         269 => sys_faccessat(a as i64, b, c as u32, 0),
         439 => sys_faccessat(a as i64, b, c as u32, d),
-        270 => sys_select(tf, a as i32, b, c, d, e, true),
-        271 => { let ms = match timespec_ms(c) { Ok(m) => m, Err(e) => return e }; sys_poll(tf, a, b, ms) }
+        270 => { // the mask and its size are in memory: there are only six arguments
+            let [mask, size]: [u64; 2] = if f == 0 { [0; 2] } else { match get(f) { Ok(x) => x, Err(e) => return e } };
+            if let Err(e) = wait_mask(mask, size) { return e; }
+            sys_select(tf, a as i32, b, c, d, e, true)
+        }
+        271 => match timespec_ms(c).and_then(|ms| wait_mask(d, e).map(|_| ms)) { Ok(ms) => sys_poll(tf, a, b, ms), Err(e) => e },
         280 => sys_utimensat(a as i64, b, c, d),
-        281 | 441 => sys_epoll_wait(tf, a, b, c as i32, d as i32 as i64),
+        281 => match wait_mask(e, f) { Ok(()) => sys_epoll_wait(tf, a, b, c as i32, d as i32 as i64), Err(e) => e },
+        441 => match timespec_ms(d).and_then(|ms| wait_mask(e, f).map(|_| ms)) { Ok(ms) => sys_epoll_wait(tf, a, b, c as i32, ms), Err(e) => e }, // epoll_pwait2
         284 => sys_eventfd(a, 0),
         285 => sys_fallocate(a, b as u32, c as i64, d as i64),
         290 => sys_eventfd(a, b as u32),
@@ -1099,7 +1105,7 @@ fn sys_poll(tf: &mut TrapFrame, fds: u64, nfds: u64, timeout_ms: i64) -> i64 {
         let ev = u16::from_le_bytes([e[4], e[5]]);
         let rev: u16 = if fd < 0 { 0 } else {
             match get_fd(fd as u64) {
-                Ok(f) => { let r = file::poll(&f) & (ev | POLLERR | POLLHUP); watch.push((f, ev)); r }
+                Ok(f) => { let r = file::poll(&f) & (ev | POLLERR | POLLHUP); file::poll_ack(&f, r); watch.push((f, ev & 0x7fff)); r }
                 Err(_) => POLLNVAL,
             }
         };
@@ -1129,8 +1135,10 @@ fn sys_select(tf: &mut TrapFrame, nfds: i32, r: u64, w: u64, x: u64, tv: u64, ps
         let ev = file::poll(&f);
         if want_r && ev & (POLLIN | POLLHUP | POLLERR) != 0 { ro[wi] |= bit; ready += 1; }
         if want_w && ev & (POLLOUT | POLLERR) != 0 { wo[wi] |= bit; ready += 1; }
-        if want_x && ev & 2 != 0 { xo[wi] |= bit; ready += 1; }
-        watch.push((f, (if want_r { POLLIN } else { 0 }) | (if want_w { POLLOUT } else { 0 })));
+        if want_x && ev & POLLPRI != 0 { xo[wi] |= bit; ready += 1; }
+        if want_x { file::poll_ack(&f, ev & POLLPRI); }
+        // exactly the bits tested above: a hang-up does not make a file writable
+        watch.push((f, file::POLL_EXACT | (if want_r { POLLIN | POLLHUP | POLLERR } else { 0 }) | (if want_w { POLLOUT | POLLERR } else { 0 }) | if want_x { POLLPRI } else { 0 }));
     }
     let write_back = |ro: &[u64], wo: &[u64], xo: &[u64]| {
         for i in 0..words {
@@ -1150,11 +1158,11 @@ fn sys_select(tf: &mut TrapFrame, nfds: i32, r: u64, w: u64, x: u64, tv: u64, ps
 }
 
 fn sys_epoll_create(flags: u32) -> i64 {
-    let f = file::new_file(FileKind::Epoll(Arc::new(spin::Mutex::new(Epoll { items: BTreeMap::new() }))), file::O_RDWR, "anon_inode:[eventpoll]");
+    let f = file::new_file(FileKind::Epoll(crate::fs::epoll::Epoll::new()), file::O_RDWR, "anon_inode:[eventpoll]");
     alloc_fd(f, flags & O_CLOEXEC != 0)
 }
 
-fn epoll_of(fd: u64) -> Result<Arc<spin::Mutex<Epoll>>, i64> {
+fn epoll_of(fd: u64) -> Result<crate::fs::epoll::EpollRef, i64> {
     let f = get_fd(fd)?;
     let g = f.lock();
     if let FileKind::Epoll(e) = &g.kind { Ok(e.clone()) } else { Err(EINVAL) }
@@ -1164,61 +1172,33 @@ fn sys_epoll_ctl(epfd: u64, op: u32, fd: u64, ev: u64) -> i64 {
     let ep = match epoll_of(epfd) { Ok(e) => e, Err(e) => return e };
     let target = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
     if epfd == fd { return EINVAL; }
-    let mut g = ep.lock();
-    // an entry left by a closed file whose number is in use again is not this one
-    let known = g.items.get(&(fd as i32)).is_some_and(|i| i.file.as_ptr() == Arc::as_ptr(&target));
-    match op {
-        1 | 3 => {
-            let b: [u8; 12] = match get(ev) { Ok(b) => b, Err(e) => return e };
-            let events = u32::from_le_bytes(b[0..4].try_into().unwrap());
-            let data = u64::from_le_bytes(b[4..12].try_into().unwrap());
-            if op == 1 && known { return EEXIST; }
-            if op == 3 && !known { return ENOENT; }
-            g.items.insert(fd as i32, EpollItem { file: Arc::downgrade(&target), events, data });
-            0
-        }
-        2 => if known { g.items.remove(&(fd as i32)); 0 } else { ENOENT },
-        _ => EINVAL,
-    }
+    let (events, data) = if op == 2 { (0, 0) } else {
+        let b: [u8; 12] = match get(ev) { Ok(b) => b, Err(e) => return e };
+        (u32::from_le_bytes(b[0..4].try_into().unwrap()), u64::from_le_bytes(b[4..12].try_into().unwrap()))
+    };
+    crate::fs::epoll::ctl(&ep, op, fd as i32, &target, events, data)
 }
 
 fn sys_epoll_wait(tf: &mut TrapFrame, epfd: u64, out: u64, max: i32, timeout: i64) -> i64 {
     if max <= 0 { return EINVAL; }
     let ep = match epoll_of(epfd) { Ok(e) => e, Err(e) => return e };
-    let items: Vec<(i32, FileRef, u32, u64)> = {
-        let mut g = ep.lock();
-        g.items.retain(|_, i| i.file.strong_count() > 0);
-        g.items.iter().filter_map(|(k, i)| Some((*k, i.file.upgrade()?, i.events, i.data))).collect()
-    };
-    let mut n = 0usize;
-    let mut oneshot = Vec::new();
-    for (fd, f, events, data) in &items {
-        if n >= max as usize { break; }
-        if *events & 0x3fff == 0 { continue; }
-        let r = file::poll(f) as u32 & (*events | 0x18);
-        if r != 0 {
-            let mut b = [0u8; 12];
-            b[0..4].copy_from_slice(&r.to_le_bytes());
-            b[4..12].copy_from_slice(&data.to_le_bytes());
-            if let Err(e) = put_bytes(out + n as u64 * 12, &b) { return e; }
-            n += 1;
-            if events & (1 << 30) != 0 { oneshot.push(*fd); }
-        }
+    let events = ep.lock().take(max as usize);
+    for (n, (r, data)) in events.iter().enumerate() {
+        let mut b = [0u8; 12];
+        b[0..4].copy_from_slice(&r.to_le_bytes());
+        b[4..12].copy_from_slice(&data.to_le_bytes());
+        if let Err(e) = put_bytes(out + n as u64 * 12, &b) { return e; }
     }
-    if !oneshot.is_empty() { let mut g = ep.lock(); for fd in oneshot { if let Some(i) = g.items.get_mut(&fd) { i.events &= !0x3fff; } } }
-    if n > 0 { return n as i64; }
+    if !events.is_empty() { return events.len() as i64; }
     match wait_deadline(timeout) {
         Err(()) => 0,
-        Ok(dl) => {
-            let watch: Vec<(FileRef, u16)> = items.into_iter().filter(|i| i.2 & 0x3fff != 0).map(|(_, f, ev, _)| (f, ev as u16)).collect();
-            proc::block_current(tf, Block::Files(watch, dl));
-            0
-        }
+        // the set itself is watched, so descriptors added meanwhile count too
+        Ok(dl) => { proc::block_current(tf, Block::Epoll(ep, dl)); 0 }
     }
 }
 
 fn sys_eventfd(init: u64, flags: u32) -> i64 {
-    let e = Arc::new(spin::Mutex::new(EventFd { count: init, semaphore: flags & 1 != 0 }));
+    let e = Arc::new(spin::Mutex::new(EventFd { count: init, semaphore: flags & 1 != 0, writes: 0 }));
     let f = file::new_file(FileKind::EventFd(e), file::O_RDWR | (flags & O_NONBLOCK), "anon_inode:[eventfd]");
     alloc_fd(f, flags & O_CLOEXEC != 0)
 }

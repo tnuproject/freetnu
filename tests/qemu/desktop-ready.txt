@@ -1,0 +1,17 @@
+# The desktop live ISO reaches a usable Plasma: waits for the panel's start menu in the session log instead of a fixed time, then a screenshot
+# tools/qemu_script.py ISO tests/qemu/desktop-ready.txt --out build/test/ready.log --qemu-args "-m 8G -smp 4 -cpu max"   -> build/test/ready.ppm
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND L=/home/liveuser/.local/share/sddm/wayland-session.log; for i in $(seq 1 90); do if grep -q plasma.kicker $L; then break; fi; sleep 3; done; echo R"EADY" $i\n
+WAIT READY
+SLEEP 25
+MON screendump build/test/ready.ppm
+SEND ps aux | grep -E " R |plasma|baloo" | cut -c1-90; echo P"1"\n
+WAIT P1
+SEND dmesg | grep -E "Page Fault|killed|panic" | cut -c1-150; echo P"2"\n
+WAIT P2
+SEND poweroff\n
+SLEEP 4
