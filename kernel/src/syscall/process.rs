@@ -2,7 +2,7 @@
 use super::*;
 use crate::fs::vfs::Kind;
 use crate::mm::paging::AddressSpace;
-use crate::proc::{elf, signal, Block};
+use crate::proc::{elf, signal, Block, MAX_FDS};
 use alloc::sync::Arc;
 use alloc::vec;
 
@@ -66,7 +66,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         148 => match put(b, [0i64, 10_000_000]) { Ok(()) => 0, Err(e) => e },
         157 => sys_prctl(a, b),
         158 => sys_arch_prctl(a, b),
-        160 => 0,
+        160 => sys_prlimit(0, a as u32, b, 0),
         169 => sys_reboot(a, b, c),
         170 => sys_setname(&HOSTNAME, a, b),
         171 => sys_setname(&DOMAINNAME, a, b),
@@ -171,13 +171,18 @@ fn sys_sigsuspend(tf: &mut TrapFrame, mask: u64) -> i64 {
 
 fn sys_sigtimedwait(tf: &mut TrapFrame, set: u64, info: u64, ts: u64) -> i64 {
     let s: u64 = match get(set) { Ok(v) => v, Err(e) => return e };
-    let hit = proc::with_current(|p| {
-        let m = p.sig.pending & s;
+    let take = |p: &mut proc::Process, m: u64| {
         if m == 0 { return 0; }
         let sig = m.trailing_zeros() + 1;
         p.sig.pending &= !(1u64 << (sig - 1));
         sig
-    });
+    };
+    let (mut hit, pid, tgid) = proc::with_current(|p| { let m = p.sig.pending & s; (take(p, m), p.pid, p.tgid) });
+    if hit == 0 && pid != tgid {
+        // kill() leaves a signal every thread blocks with the first one: it
+        // belongs to the process, whoever waits for it gets it (mariadbd)
+        if let Some(l) = proc::PROCS.lock().get_mut(&tgid) { let m = l.sig.pending & s & l.sig.mask; hit = take(l, m); }
+    }
     if hit != 0 {
         if info != 0 { let mut b = [0u8; 128]; b[0..4].copy_from_slice(&(hit as i32).to_le_bytes()); let _ = put_bytes(info, &b); }
         return hit as i64;
@@ -233,7 +238,12 @@ fn sys_kill(pid: i64, sig: u32) -> i64 {
         let (tu, tr) = procs.get(&t).map(|q| (q.uid, q.ruid)).unwrap_or((0, 0));
         if !allowed(tu, tr) { continue; }
         if t == 1 && sig != 0 && sig != 1 && sig != 15 && sig != 10 && sig != 12 { continue; } // init only takes signals it handles
-        if sig != 0 { signal::send_locked(&mut procs, t, sig); }
+        if sig != 0 {
+            // a thread that has not blocked it, the first one if possible
+            let open = |q: &proc::Process| q.sig.mask & (1u64 << (sig - 1)) == 0 && !matches!(q.state, State::Zombie(_));
+            let to = if procs.get(&t).is_some_and(|q| open(q)) { t } else { procs.values().find(|q| q.tgid == t && open(q)).map(|q| q.pid).unwrap_or(t) };
+            signal::send_locked(&mut procs, to, sig);
+        }
         sent += 1;
     }
     if sent == 0 { EPERM } else { 0 }
@@ -336,15 +346,23 @@ fn sys_getrusage(out: u64) -> i64 {
 
 // ------------------------------------------------------------ limits / info
 
-fn sys_prlimit(_pid: u32, res: u32, new: u64, old: u64) -> i64 {
-    let _ = new;
+/// Only RLIMIT_NOFILE can be changed; the others are what the kernel does anyway.
+fn sys_prlimit(pid: u32, res: u32, new: u64, old: u64) -> i64 {
+    let me = proc::with_current(|p| p.tgid);
+    let nofile = proc::with_current(|p| p.nofile);
+    if res == 7 && new != 0 && (pid == 0 || pid == me) {
+        let v: [u64; 2] = match get(new) { Ok(v) => v, Err(e) => return e };
+        if v[0] > v[1] { return EINVAL; }
+        if v[1] > MAX_FDS as u64 || (v[1] > nofile.1 as u64 && !is_root()) { return EPERM; }
+        proc::with_current(|p| p.nofile = (v[0] as usize, v[1] as usize));
+    }
     if old != 0 {
         const INF: u64 = u64::MAX;
         let v: [u64; 2] = match res {
             3 => [crate::proc::USER_STACK_SIZE, INF],
             4 => [0, INF],
             6 => [4096, 4096],
-            7 => [MAX_FDS as u64, MAX_FDS as u64],
+            7 => [nofile.0 as u64, nofile.1 as u64],
             8 => [64 << 10, 64 << 10],
             _ => [INF, INF],
         };

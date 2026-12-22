@@ -92,6 +92,11 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         291 => sys_epoll_create(a as u32),
         292 => sys_dup3(a, b, c as u32, false),
         293 => sys_pipe(a, b as u32),
+        // preadv, pwritev and their v2 forms (-1: the file's own position)
+        295 => sys_prwv(tf, a, b, c, d as i64, false),
+        296 => sys_prwv(tf, a, b, c, d as i64, true),
+        327 => if d as i64 == -1 { sys_readv(tf, a, b, c, -1) } else { sys_prwv(tf, a, b, c, d as i64, false) },
+        328 => if d as i64 == -1 { sys_writev(tf, a, b, c, -1) } else { sys_prwv(tf, a, b, c, d as i64, true) },
         316 => sys_renameat(a as i64, b, c as i64, d, e as u32),
         326 => ENOSYS, // copy_file_range: callers fall back to read/write
         _ => ENOSYS,
@@ -332,6 +337,21 @@ fn iovecs(iov: u64, cnt: u64) -> Result<Vec<(u64, u64)>, i64> {
     Ok(v)
 }
 
+fn sys_prwv(tf: &mut TrapFrame, fd: u64, iov: u64, cnt: u64, off: i64, write: bool) -> i64 {
+    if off < 0 { return EINVAL; }
+    let v = match iovecs(iov, cnt) { Ok(v) => v, Err(e) => return e };
+    if v.is_empty() { return match get_fd(fd) { Ok(_) => 0, Err(e) => e }; }
+    let mut total = 0i64;
+    for (base, len) in v {
+        if len == 0 { continue; }
+        let r = sys_pread(tf, fd, base, len, off + total, write);
+        if r < 0 { return if total > 0 { total } else { r }; }
+        total += r;
+        if (r as u64) < len { break; }
+    }
+    total
+}
+
 fn sys_readv(tf: &mut TrapFrame, fd: u64, iov: u64, cnt: u64, _off: i64) -> i64 {
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
     let v = match iovecs(iov, cnt) { Ok(v) => v, Err(e) => return e };
@@ -477,7 +497,7 @@ fn sys_pipe(out: u64, flags: u32) -> i64 {
 
 fn sys_dup3(old: u64, new: u64, flags: u32, dup2: bool) -> i64 {
     let f = match get_fd(old) { Ok(f) => f, Err(e) => return e };
-    if new as usize >= MAX_FDS { return EBADF; }
+    if new as usize >= proc::with_current(|p| p.nofile.0) { return EBADF; }
     if old == new { return if dup2 { new as i64 } else { EINVAL }; }
     let files = proc::with_current(|p| p.files.clone());
     let prev = {
@@ -527,6 +547,14 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
             let on = match get::<i32>(arg) { Ok(v) => v != 0, Err(e) => return e };
             let mut g = f.lock();
             if on { g.flags |= O_NONBLOCK; } else { g.flags &= !O_NONBLOCK; }
+            return 0;
+        }
+        0x5452 => { // FIOASYNC: the flag is kept (F_GETFL shows it); nobody is sent SIGIO.
+            // nginx refuses to start its workers when this fails, and then polls anyway
+            const O_ASYNC: u32 = 0o20000;
+            let on = match get::<i32>(arg) { Ok(v) => v != 0, Err(e) => return e };
+            let mut g = f.lock();
+            if on { g.flags |= O_ASYNC; } else { g.flags &= !O_ASYNC; }
             return 0;
         }
         0x5451 | 0x5450 => {
@@ -1103,7 +1131,7 @@ fn sys_umount(tgt: u64) -> i64 {
 // ------------------------------------------------------------ poll / select / epoll / eventfd
 
 fn sys_poll(tf: &mut TrapFrame, fds: u64, nfds: u64, timeout_ms: i64) -> i64 {
-    if nfds > 4096 { return EINVAL; }
+    if nfds > proc::MAX_FDS as u64 { return EINVAL; }
     let raw = match uslice_mut(fds, nfds as usize * 8) { Ok(s) => s, Err(e) => return e };
     let mut ready = 0;
     let mut watch = Vec::new();
@@ -1179,17 +1207,19 @@ fn sys_epoll_ctl(epfd: u64, op: u32, fd: u64, ev: u64) -> i64 {
     let target = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
     if epfd == fd { return EINVAL; }
     let mut g = ep.lock();
+    // an entry left by a closed file whose number is in use again is not this one
+    let known = g.items.get(&(fd as i32)).is_some_and(|i| i.file.as_ptr() == Arc::as_ptr(&target));
     match op {
         1 | 3 => {
             let b: [u8; 12] = match get(ev) { Ok(b) => b, Err(e) => return e };
             let events = u32::from_le_bytes(b[0..4].try_into().unwrap());
             let data = u64::from_le_bytes(b[4..12].try_into().unwrap());
-            if op == 1 && g.items.contains_key(&(fd as i32)) { return EEXIST; }
-            if op == 3 && !g.items.contains_key(&(fd as i32)) { return ENOENT; }
-            g.items.insert(fd as i32, EpollItem { file: target, events, data });
+            if op == 1 && known { return EEXIST; }
+            if op == 3 && !known { return ENOENT; }
+            g.items.insert(fd as i32, EpollItem { file: Arc::downgrade(&target), events, data });
             0
         }
-        2 => { let old = g.items.remove(&(fd as i32)); drop(g); if old.is_some() { 0 } else { ENOENT } }
+        2 => if known { g.items.remove(&(fd as i32)); 0 } else { ENOENT },
         _ => EINVAL,
     }
 }
@@ -1197,7 +1227,11 @@ fn sys_epoll_ctl(epfd: u64, op: u32, fd: u64, ev: u64) -> i64 {
 fn sys_epoll_wait(tf: &mut TrapFrame, epfd: u64, out: u64, max: i32, timeout: i64) -> i64 {
     if max <= 0 { return EINVAL; }
     let ep = match epoll_of(epfd) { Ok(e) => e, Err(e) => return e };
-    let items: Vec<(i32, FileRef, u32, u64)> = ep.lock().items.iter().map(|(k, i)| (*k, i.file.clone(), i.events, i.data)).collect();
+    let items: Vec<(i32, FileRef, u32, u64)> = {
+        let mut g = ep.lock();
+        g.items.retain(|_, i| i.file.strong_count() > 0);
+        g.items.iter().filter_map(|(k, i)| Some((*k, i.file.upgrade()?, i.events, i.data))).collect()
+    };
     let mut n = 0usize;
     let mut oneshot = Vec::new();
     for (fd, f, events, data) in &items {

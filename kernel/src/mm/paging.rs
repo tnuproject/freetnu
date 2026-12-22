@@ -56,6 +56,19 @@ fn walk(pml4: u64, virt: u64, create: bool, user: bool) -> Option<&'static mut u
     Some(&mut t[((virt >> 12) & 511) as usize])
 }
 
+/// The next page after `v` that can have a table entry: whole absent tables
+/// are stepped over. MariaDB reserves 8 TiB of address space and unmaps it again.
+fn next_page(pml4: u64, v: u64) -> u64 {
+    let mut t = table(pml4);
+    for shift in [39, 30, 21] {
+        let e = t[((v >> shift) & 511) as usize];
+        if e & P == 0 { return ((v >> shift) + 1) << shift; }
+        if e & PS != 0 { break; }
+        t = table(e & ADDR);
+    }
+    v + PAGE_SIZE
+}
+
 fn is_mapped(pml4: u64, virt: u64) -> bool {
     let idx = [(virt >> 39) & 511, (virt >> 30) & 511, (virt >> 21) & 511, (virt >> 12) & 511];
     let mut t = table(pml4);
@@ -210,7 +223,7 @@ impl AddressSpace {
                     unsafe { cpu::invlpg(v); }
                 }
             }
-            v += PAGE_SIZE;
+            v = next_page(self.pml4, v);
         }
         // threads on other CPUs must forget the pages before they are reused
         if !frames.is_empty() { crate::arch::smp::flush_tlb_others(self.pml4); }
@@ -288,7 +301,7 @@ impl AddressSpace {
                     unsafe { cpu::invlpg(a); }
                 }
             }
-            a += PAGE_SIZE;
+            a = next_page(self.pml4, a);
         }
         crate::arch::smp::flush_tlb_others(self.pml4);
         covered > 0

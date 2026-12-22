@@ -42,7 +42,9 @@ pub type PipeRef = Arc<Mutex<Pipe>>;
 
 pub struct EventFd { pub count: u64, pub semaphore: bool }
 
-pub struct EpollItem { pub file: FileRef, pub events: u32, pub data: u64 }
+/// The file is held weakly: closing its last descriptor takes it out of the set
+/// (and really closes it), as epoll(7) says. nginx relies on this.
+pub struct EpollItem { pub file: alloc::sync::Weak<Mutex<OpenFile>>, pub events: u32, pub data: u64 }
 pub struct Epoll { pub items: BTreeMap<i32, EpollItem> }
 
 pub enum FileKind {
@@ -449,7 +451,7 @@ pub fn poll(f: &FileRef) -> u16 {
         FileKind::SignalFd(s) => { let g = s.lock(); if g.pending & g.mask != 0 { POLLIN } else { 0 } }
         FileKind::Inotify(i) => if i.lock().queue.is_empty() { 0 } else { POLLIN },
         FileKind::Epoll(e) => {
-            let items: Vec<FileRef> = e.lock().items.values().map(|i| i.file.clone()).collect();
+            let items: Vec<FileRef> = e.lock().items.values().filter_map(|i| i.file.upgrade()).collect();
             drop(of);
             if items.iter().any(|i| !Arc::ptr_eq(i, f) && poll(i) & (POLLIN | POLLOUT) != 0) { POLLIN } else { 0 }
         }

@@ -12,7 +12,7 @@ pub mod ipc;
 use crate::arch::idt::TrapFrame;
 use crate::fs::file::{FileRef, Io};
 use crate::fs::vfs;
-use crate::proc::{self, State, MAX_FDS};
+use crate::proc::{self, State};
 use alloc::string::String;
 use alloc::vec::Vec;
 use spin::Mutex;
@@ -147,11 +147,11 @@ pub fn get_fd(fd: u64) -> Result<FileRef, i64> {
 }
 
 pub fn alloc_fd_from(f: FileRef, cloexec: bool, min: usize) -> i64 {
-    let files = proc::with_current(|p| p.files.clone());
+    let (files, max) = proc::with_current(|p| (p.files.clone(), p.nofile.0));
     let mut g = files.lock();
     let mut fd = min;
     while fd < g.fds.len() && g.fds[fd].is_some() { fd += 1; }
-    if fd >= MAX_FDS { return EMFILE; }
+    if fd >= max { return EMFILE; }
     while g.fds.len() <= fd { g.fds.push(None); g.cloexec.push(false); }
     g.fds[fd] = Some(f);
     g.cloexec[fd] = cloexec;
@@ -211,6 +211,18 @@ pub fn dispatch(tf: &mut TrapFrame) {
     crate::hardening::clac();
 }
 
+/// The signal mask argument of ppoll, pselect6 and epoll_pwait: it holds while
+/// the call waits, as in rt_sigsuspend. sshd takes SIGTERM only this way.
+fn wait_mask(n: u64, d: u64, e: u64, f: u64) -> Result<Option<u64>, i64> {
+    let ptr = match n {
+        271 => d,
+        281 | 441 => e,
+        270 if f != 0 => get::<[u64; 2]>(f)?[0],
+        _ => 0,
+    };
+    if ptr == 0 { Ok(None) } else { get(ptr).map(Some) }
+}
+
 pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
     let (n, a, b, c, d, e, f) = (tf.rax, tf.rdi, tf.rsi, tf.rdx, tf.r10, tf.r8, tf.r9);
     crate::pty::deliver_pending();
@@ -219,11 +231,23 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
     crate::drivers::xhci::service();
     crate::drivers::xhci::service_usbfs();
     crate::drivers::firmware::service();
+    // 32-bit programs come with other structures: their masks are not applied
+    let masked = matches!(n, 270 | 271 | 281 | 441) && !proc::with_current(|p| p.c32.on);
+    if masked {
+        match wait_mask(n, d, e, f) {
+            Ok(Some(m)) => proc::with_current(|p| {
+                if p.sig.saved_mask.is_none() { p.sig.saved_mask = Some(p.sig.mask); }
+                p.sig.mask = m & !((1 << 8) | (1 << 18));
+            }),
+            Ok(None) => {}
+            Err(e) => { tf.rax = e as u64; return; }
+        }
+    }
     let r: i64 = match n {
         0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 32 | 33 | 40 | 72 | 73 | 74 | 75 | 76 | 77 | 78
         | 79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 132 | 133 | 137 | 138 | 161 | 162
         | 165 | 166 | 187 | 188 | 189 | 190 | 191 | 192 | 193 | 194 | 195 | 196 | 197 | 198 | 199 | 213 | 217 | 221 | 232 | 233 | 235 | 257 | 258 | 259 | 260 | 262 | 263 | 264 | 265 | 266 | 267
-        | 268 | 269 | 270 | 271 | 277 | 280 | 281 | 284 | 285 | 290 | 291 | 292 | 293 | 306 | 316 | 326 | 439 | 441 => fs::dispatch(tf, n, a, b, c, d, e, f),
+        | 268 | 269 | 270 | 271 | 277 | 280 | 281 | 284 | 285 | 290 | 291 | 292 | 293 | 295 | 296 | 306 | 316 | 326 | 327 | 328 | 439 | 441 => fs::dispatch(tf, n, a, b, c, d, e, f),
         9 | 10 | 11 | 12 | 25 | 26 | 27 | 28 | 149 | 150 | 151 | 152 => mem::dispatch(tf, n, a, b, c, d, e, f),
         41..=55 | 288 | 299 | 307 => net::dispatch(tf, n, a, b, c, d, e, f),
         253 | 254 | 255 | 282 | 283 | 286 | 287 | 289 | 294 | 319 => anon::dispatch(tf, n, a, b, c, d),
@@ -234,6 +258,7 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
     let blocked = proc::with_current(|p| {
         let b = matches!(p.state, State::Blocked(_));
         if !b && !matches!(p.state, State::Zombie(_)) { p.deadline = 0; }
+        if !b && masked { if let Some(m) = p.sig.saved_mask.take() { p.sig.mask = m; } }
         b
     });
     if !blocked && n != 15 {

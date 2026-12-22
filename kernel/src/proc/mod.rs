@@ -26,7 +26,10 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use spin::Mutex;
 
 pub const KSTACK_SIZE: usize = 64 * 1024;
-pub const MAX_FDS: usize = 1024;
+/// RLIMIT_NOFILE: what a process gets, and what it may raise its limit to
+/// (servers do: one descriptor per connection)
+pub const DEF_FDS: usize = 1024;
+pub const MAX_FDS: usize = 65536;
 pub const USER_STACK_TOP: u64 = 0x0000_7fff_ffff_0000;
 pub const USER_STACK_SIZE: u64 = 8 * 1024 * 1024;
 const TIMESLICE: u64 = 10; // ms
@@ -92,6 +95,8 @@ pub struct Process {
     pub cwd: String,
     pub root: String,
     pub umask: u32,
+    /// RLIMIT_NOFILE (soft, hard)
+    pub nofile: (usize, usize),
     pub brk_start: u64,
     pub brk: u64,
     pub start_ms: u64,
@@ -251,7 +256,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         pid, tgid: pid, ppid: 0, pgid: pid, sid: pid, uid: 0, ruid: 0, suid: 0, gid: 0, rgid: 0, groups: Vec::new(),
         name: String::from(name), exe: String::new(), cmdline: Vec::new(),
         state: State::Ready, kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), root: String::from("/"),
-        umask: 0o022, brk_start: 0, brk: 0, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
+        umask: 0o022, nofile: (DEF_FDS, MAX_FDS), brk_start: 0, brk: 0, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: false, interrupted: false,
         autoreap: false, exit_signal: 17, alarm_ms: 0, vfork_parent: 0, on_cpu: 0, home: 0, c32: Compat::default(),
     }
@@ -355,7 +360,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         groups: parent.groups.clone(), name: parent.name.clone(), exe: parent.exe.clone(), cmdline: parent.cmdline.clone(),
         state: State::Ready, kstack, frame, space,
         files: if flags & CLONE_FILES != 0 { parent.files.clone() } else { parent.files.lock().duplicate() },
-        cwd: parent.cwd.clone(), root: parent.root.clone(), umask: parent.umask,
+        cwd: parent.cwd.clone(), root: parent.root.clone(), umask: parent.umask, nofile: parent.nofile,
         brk_start: parent.brk_start, brk: parent.brk, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
         fpu, fs_base: if flags & CLONE_SETTLS != 0 { tls } else { parent.fs_base },
         sig: parent.sig.inherit(), clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 },

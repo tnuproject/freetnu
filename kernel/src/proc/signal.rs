@@ -72,8 +72,12 @@ pub fn send_locked(procs: &mut BTreeMap<u32, Process>, pid: u32, sig: u32) -> bo
         return true;
     }
     let act = p.sig.actions[sig as usize];
-    if act.handler == SIG_IGN { return true; }
-    if act.handler == SIG_DFL && matches!(default_action(sig), Default::Ignore | Default::Stop) { return true; }
+    // An ignored signal that is blocked stays pending: it may be waited for
+    // with sigwait or signalfd (PostgreSQL wakes itself with SIGURG this way)
+    if sig == SIGSTOP || p.sig.mask & (1u64 << (sig - 1)) == 0 {
+        if act.handler == SIG_IGN { return true; }
+        if act.handler == SIG_DFL && matches!(default_action(sig), Default::Ignore | Default::Stop) { return true; }
+    }
     p.sig.pending |= 1u64 << (sig - 1);
     let tgid = p.tgid;
     crate::fs::anonfd::signal_sent(tgid, sig);
@@ -141,7 +145,10 @@ pub fn deliver(tf: &mut TrapFrame) {
         if interrupted {
             p.deadline = 0;
             let in_suspend = p.sig.saved_mask.is_some();
-            if act.flags & SA_RESTART == 0 || in_suspend { tf.rip += 2; tf.rax = (-4i64) as u64; } // EINTR
+            // signal(7): waits that never restart, whatever the handler asks for
+            // (poll, select, nanosleep, epoll, sigtimedwait, semop, msgrcv, msgsnd)
+            let never = !p.c32.on && matches!(tf.rax, 7 | 23 | 35 | 65 | 69 | 70 | 128 | 220 | 230 | 232 | 270 | 271 | 281 | 441);
+            if act.flags & SA_RESTART == 0 || in_suspend || never { tf.rip += 2; tf.rax = (-4i64) as u64; } // EINTR
         }
         let Some(space) = p.space.clone() else { return };
         if p.c32.on {
