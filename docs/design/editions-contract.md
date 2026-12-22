@@ -72,12 +72,21 @@ Exit status 0 ok, 1 failure, 2 usage. Shared code: `userland/src/setup.rs`
 `key=value`, one per line, `#` comments; unknown keys are errors.
 `--check` validates only. `--progress` prints `@progress PCT MESSAGE` lines on
 stdout; failure prints `@error MESSAGE` and exits 1. FILE must be owned by root
-and not accessible by others.
+and not accessible by others. A line is split at its first `=` and the rest is the
+value, unchanged: no trimming, quotes or trailing comments (passwords contain
+all of these). `xkb_variant`, `xkb_options`, `root_password` and `apps` may be
+empty. Names are validated before the disk is touched. sysinstall reads FILE,
+deletes it when it is below /run, and ignores SIGPIPE under `--progress`: a
+front end that dies must not leave a half-written disk or a password behind.
+stdout may be a regular file: flush after every line.
 
     disk=/dev/sda               required (or `preview`)
     boot=both|uefi              default both
     keymap=it                   console keymap (tnu::kbd)
-    xkb_layout=it  xkb_variant= desktop keyboard
+    xkb_layout=it  xkb_variant= desktop keyboard; comma lists for more than one
+                                layout (`us,ru` and `,phonetic`)
+    xkb_options=                e.g. grp:alt_shift_toggle, the switch between
+                                them (SDDM, lock screen and KWin)
     lang=it_IT.UTF-8
     timezone=Europe/Rome
     hostname=box
@@ -96,8 +105,13 @@ and not accessible by others.
     dgpu=on|off
     repo=yes|no  src=yes|no     the distribution sets
 
-`sysinstall --list --tsv`: `dev bytes sector kind model usable(yes|no) reason parts`
-(tab separated; `parts`: comma separated list of what is on the disk now).
+`sysinstall --list --tsv`: `dev bytes sector kind model usable(yes|no) reason parts serial`
+(tab separated; `parts`: comma separated list of what is on the disk now;
+`serial`: `-` when unknown). An unchanged disk always gives the same line: the
+graphical installer lists again just before it starts and stops if it differs.
+
+The installed system keeps neither `/etc/freetnu/live` nor the `calamares`
+package (or at least not its two .desktop files).
 
 ## 5. Kernel (kernel/src)
 
