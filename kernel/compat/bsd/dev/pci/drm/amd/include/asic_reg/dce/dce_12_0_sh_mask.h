@@ -1,0 +1,12095 @@
+/* FreeTNU: this copy leaves out the register definitions that no driver file
+ * uses (tools/drm_sync.py). The complete file is in OpenBSD's sys/dev/pci/drm/amd/include/asic_reg/dce/dce_12_0_sh_mask.h. */
+/*
+ * Copyright (C) 2017  Advanced Micro Devices, Inc.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ * and/or sell copies of the Software, and to permit persons to whom the
+ * Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included
+ * in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+ * OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+ * THE COPYRIGHT HOLDER(S) BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+ * AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ */
+#ifndef _dce_12_0_SH_MASK_HEADER
+
+
+// addressBlock: dce_dc_dispdec_VGA_MEM_WRITE_PAGE_ADDR
+//dispdec_VGA_MEM_WRITE_PAGE_ADDR
+
+
+// addressBlock: dce_dc_dispdec_VGA_MEM_READ_PAGE_ADDR
+//dispdec_VGA_MEM_READ_PAGE_ADDR
+
+
+// addressBlock: dce_dc_dc_perfmon0_dispdec
+//DC_PERFMON0_PERFCOUNTER_CNTL
+//DC_PERFMON0_PERFCOUNTER_CNTL2
+//DC_PERFMON0_PERFCOUNTER_STATE
+//DC_PERFMON0_PERFMON_CNTL
+//DC_PERFMON0_PERFMON_CNTL2
+//DC_PERFMON0_PERFMON_CVALUE_INT_MISC
+//DC_PERFMON0_PERFMON_CVALUE_LOW
+//DC_PERFMON0_PERFMON_HI
+//DC_PERFMON0_PERFMON_LOW
+
+
+// addressBlock: dce_dc_dc_perfmon13_dispdec
+//DC_PERFMON13_PERFCOUNTER_CNTL
+//DC_PERFMON13_PERFCOUNTER_CNTL2
+//DC_PERFMON13_PERFCOUNTER_STATE
+//DC_PERFMON13_PERFMON_CNTL
+//DC_PERFMON13_PERFMON_CNTL2
+//DC_PERFMON13_PERFMON_CVALUE_INT_MISC
+//DC_PERFMON13_PERFMON_CVALUE_LOW
+//DC_PERFMON13_PERFMON_HI
+//DC_PERFMON13_PERFMON_LOW
+
+
+// addressBlock: dce_dc_dc_displaypllregs_dispdec
+//PPLL_VREG_CFG
+//PPLL_MODE_CNTL
+//PPLL_FREQ_CTRL0
+//PPLL_FREQ_CTRL1
+//PPLL_FREQ_CTRL2
+//PPLL_FREQ_CTRL3
+//PPLL_BW_CTRL_COARSE
+//PPLL_BW_CTRL_FINE
+//PPLL_CAL_CTRL
+//PPLL_LOOP_CTRL
+//PPLL_REFCLK_CNTL
+//PPLL_CLKOUT_CNTL
+//PPLL_DFT_CNTL
+//PPLL_ANALOG_CNTL
+//PPLL_POSTDIV
+//PPLL_OBSERVE0
+//PPLL_OBSERVE1
+//PPLL_UPDATE_CNTL
+//PPLL_OBSERVE0_OUT
+
+
+// addressBlock: dce_dc_dccg_pll0_dispdec
+//PLL_MACRO_CNTL_RESERVED0
+//PLL_MACRO_CNTL_RESERVED1
+//PLL_MACRO_CNTL_RESERVED2
+//PLL_MACRO_CNTL_RESERVED3
+//PLL_MACRO_CNTL_RESERVED4
+//PLL_MACRO_CNTL_RESERVED5
+//PLL_MACRO_CNTL_RESERVED6
+//PLL_MACRO_CNTL_RESERVED7
+//PLL_MACRO_CNTL_RESERVED8
+//PLL_MACRO_CNTL_RESERVED9
+//PLL_MACRO_CNTL_RESERVED10
+//PLL_MACRO_CNTL_RESERVED11
+//PLL_MACRO_CNTL_RESERVED12
+//PLL_MACRO_CNTL_RESERVED13
+//PLL_MACRO_CNTL_RESERVED14
+//PLL_MACRO_CNTL_RESERVED15
+//PLL_MACRO_CNTL_RESERVED16
+//PLL_MACRO_CNTL_RESERVED17
+//PLL_MACRO_CNTL_RESERVED18
+//PLL_MACRO_CNTL_RESERVED19
+//PLL_MACRO_CNTL_RESERVED20
+//PLL_MACRO_CNTL_RESERVED21
+//PLL_MACRO_CNTL_RESERVED22
+//PLL_MACRO_CNTL_RESERVED23
+//PLL_MACRO_CNTL_RESERVED24
+//PLL_MACRO_CNTL_RESERVED25
+//PLL_MACRO_CNTL_RESERVED26
+//PLL_MACRO_CNTL_RESERVED27
+//PLL_MACRO_CNTL_RESERVED28
+//PLL_MACRO_CNTL_RESERVED29
+//PLL_MACRO_CNTL_RESERVED30
+//PLL_MACRO_CNTL_RESERVED31
+//PLL_MACRO_CNTL_RESERVED32
+//PLL_MACRO_CNTL_RESERVED33
+//PLL_MACRO_CNTL_RESERVED34
+//PLL_MACRO_CNTL_RESERVED35
+//PLL_MACRO_CNTL_RESERVED36
+//PLL_MACRO_CNTL_RESERVED37
+//PLL_MACRO_CNTL_RESERVED38
+//PLL_MACRO_CNTL_RESERVED39
+//PLL_MACRO_CNTL_RESERVED40
+//PLL_MACRO_CNTL_RESERVED41
+
+
+// addressBlock: dce_dc_dc_perfmon1_dispdec
+//DC_PERFMON1_PERFCOUNTER_CNTL
+//DC_PERFMON1_PERFCOUNTER_CNTL2
+//DC_PERFMON1_PERFCOUNTER_STATE
+//DC_PERFMON1_PERFMON_CNTL
+//DC_PERFMON1_PERFMON_CNTL2
+//DC_PERFMON1_PERFMON_CVALUE_INT_MISC
+//DC_PERFMON1_PERFMON_CVALUE_LOW
+//DC_PERFMON1_PERFMON_HI
+//DC_PERFMON1_PERFMON_LOW
+
+
+// addressBlock: dce_dc_mcif_wb0_dispdec
+//MCIF_WB0_MCIF_WB_BUFMGR_SW_CONTROL
+#define MCIF_WB0_MCIF_WB_BUFMGR_SW_CONTROL__MCIF_WB_BUFMGR_ENABLE__SHIFT                                      0x0
+#define MCIF_WB0_MCIF_WB_BUFMGR_SW_CONTROL__MCIF_WB_BUFMGR_SW_INT_EN__SHIFT                                   0x4
+#define MCIF_WB0_MCIF_WB_BUFMGR_SW_CONTROL__MCIF_WB_BUFMGR_SW_INT_ACK__SHIFT                                  0x5
+#define MCIF_WB0_MCIF_WB_BUFMGR_SW_CONTROL__MCIF_WB_BUFMGR_SW_SLICE_INT_EN__SHIFT                             0x6
+#define MCIF_WB0_MCIF_WB_BUFMGR_SW_CONTROL__MCIF_WB_BUFMGR_SW_OVERRUN_INT_EN__SHIFT                           0x7
+#define MCIF_WB0_MCIF_WB_BUFMGR_SW_CONTROL__MCIF_WB_BUFMGR_SW_LOCK__SHIFT                                     0x8
+#define MCIF_WB0_MCIF_WB_BUFMGR_SW_CONTROL__MCIF_WB_P_VMID__SHIFT                                             0x10
+#define MCIF_WB0_MCIF_WB_BUFMGR_SW_CONTROL__MCIF_WB_BUF_ADDR_FENCE_EN__SHIFT                                  0x18
+#define MCIF_WB0_MCIF_WB_BUFMGR_SW_CONTROL__MCIF_WB_BUFMGR_ENABLE_MASK                                        0x00000001L
+#define MCIF_WB0_MCIF_WB_BUFMGR_SW_CONTROL__MCIF_WB_BUFMGR_SW_INT_EN_MASK                                     0x00000010L
+#define MCIF_WB0_MCIF_WB_BUFMGR_SW_CONTROL__MCIF_WB_BUFMGR_SW_INT_ACK_MASK                                    0x00000020L
+#define MCIF_WB0_MCIF_WB_BUFMGR_SW_CONTROL__MCIF_WB_BUFMGR_SW_SLICE_INT_EN_MASK                               0x00000040L
+#define MCIF_WB0_MCIF_WB_BUFMGR_SW_CONTROL__MCIF_WB_BUFMGR_SW_OVERRUN_INT_EN_MASK                             0x00000080L
+#define MCIF_WB0_MCIF_WB_BUFMGR_SW_CONTROL__MCIF_WB_BUFMGR_SW_LOCK_MASK                                       0x00000F00L
+#define MCIF_WB0_MCIF_WB_BUFMGR_SW_CONTROL__MCIF_WB_P_VMID_MASK                                               0x000F0000L
+#define MCIF_WB0_MCIF_WB_BUFMGR_SW_CONTROL__MCIF_WB_BUF_ADDR_FENCE_EN_MASK                                    0x01000000L
+//MCIF_WB0_MCIF_WB_BUFMGR_CUR_LINE_R
+#define MCIF_WB0_MCIF_WB_BUFMGR_CUR_LINE_R__MCIF_WB_BUFMGR_CUR_LINE_R__SHIFT                                  0x0
+#define MCIF_WB0_MCIF_WB_BUFMGR_CUR_LINE_R__MCIF_WB_BUFMGR_CUR_LINE_R_MASK                                    0x00001FFFL
+//MCIF_WB0_MCIF_WB_BUFMGR_STATUS
+#define MCIF_WB0_MCIF_WB_BUFMGR_STATUS__MCIF_WB_BUFMGR_VCE_INT_STATUS__SHIFT                                  0x0
+#define MCIF_WB0_MCIF_WB_BUFMGR_STATUS__MCIF_WB_BUFMGR_SW_INT_STATUS__SHIFT                                   0x1
+#define MCIF_WB0_MCIF_WB_BUFMGR_STATUS__MCIF_WB_BUFMGR_SW_OVERRUN_INT_STATUS__SHIFT                           0x2
+#define MCIF_WB0_MCIF_WB_BUFMGR_STATUS__MCIF_WB_BUFMGR_CUR_BUF__SHIFT                                         0x4
+#define MCIF_WB0_MCIF_WB_BUFMGR_STATUS__MCIF_WB_BUFMGR_BUFTAG__SHIFT                                          0x8
+#define MCIF_WB0_MCIF_WB_BUFMGR_STATUS__MCIF_WB_BUFMGR_CUR_LINE_L__SHIFT                                      0xc
+#define MCIF_WB0_MCIF_WB_BUFMGR_STATUS__MCIF_WB_BUFMGR_NEXT_BUF__SHIFT                                        0x1c
+#define MCIF_WB0_MCIF_WB_BUFMGR_STATUS__MCIF_WB_BUFMGR_VCE_INT_STATUS_MASK                                    0x00000001L
+#define MCIF_WB0_MCIF_WB_BUFMGR_STATUS__MCIF_WB_BUFMGR_SW_INT_STATUS_MASK                                     0x00000002L
+#define MCIF_WB0_MCIF_WB_BUFMGR_STATUS__MCIF_WB_BUFMGR_SW_OVERRUN_INT_STATUS_MASK                             0x00000004L
+#define MCIF_WB0_MCIF_WB_BUFMGR_STATUS__MCIF_WB_BUFMGR_CUR_BUF_MASK                                           0x00000070L
+#define MCIF_WB0_MCIF_WB_BUFMGR_STATUS__MCIF_WB_BUFMGR_BUFTAG_MASK                                            0x00000F00L
+#define MCIF_WB0_MCIF_WB_BUFMGR_STATUS__MCIF_WB_BUFMGR_CUR_LINE_L_MASK                                        0x01FFF000L
+#define MCIF_WB0_MCIF_WB_BUFMGR_STATUS__MCIF_WB_BUFMGR_NEXT_BUF_MASK                                          0x70000000L
+//MCIF_WB0_MCIF_WB_BUF_PITCH
+#define MCIF_WB0_MCIF_WB_BUF_PITCH__MCIF_WB_BUF_LUMA_PITCH__SHIFT                                             0x8
+#define MCIF_WB0_MCIF_WB_BUF_PITCH__MCIF_WB_BUF_CHROMA_PITCH__SHIFT                                           0x18
+#define MCIF_WB0_MCIF_WB_BUF_PITCH__MCIF_WB_BUF_LUMA_PITCH_MASK                                               0x0000FF00L
+#define MCIF_WB0_MCIF_WB_BUF_PITCH__MCIF_WB_BUF_CHROMA_PITCH_MASK                                             0xFF000000L
+//MCIF_WB0_MCIF_WB_BUF_1_STATUS
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_ACTIVE__SHIFT                                            0x0
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_SW_LOCKED__SHIFT                                         0x1
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_VCE_LOCKED__SHIFT                                        0x2
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_OVERFLOW__SHIFT                                          0x3
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_DISABLE__SHIFT                                           0x4
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_MODE__SHIFT                                              0x5
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_BUFTAG__SHIFT                                            0x8
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_NXT_BUF__SHIFT                                           0xc
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_FIELD__SHIFT                                             0xf
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_CUR_LINE_L__SHIFT                                        0x10
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_LONG_LINE_ERROR__SHIFT                                   0x1d
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_SHORT_LINE_ERROR__SHIFT                                  0x1e
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_FRAME_LENGTH_ERROR__SHIFT                                0x1f
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_ACTIVE_MASK                                              0x00000001L
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_SW_LOCKED_MASK                                           0x00000002L
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_VCE_LOCKED_MASK                                          0x00000004L
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_OVERFLOW_MASK                                            0x00000008L
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_DISABLE_MASK                                             0x00000010L
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_MODE_MASK                                                0x000000E0L
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_BUFTAG_MASK                                              0x00000F00L
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_NXT_BUF_MASK                                             0x00007000L
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_FIELD_MASK                                               0x00008000L
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_CUR_LINE_L_MASK                                          0x1FFF0000L
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_LONG_LINE_ERROR_MASK                                     0x20000000L
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_SHORT_LINE_ERROR_MASK                                    0x40000000L
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS__MCIF_WB_BUF_1_FRAME_LENGTH_ERROR_MASK                                  0x80000000L
+//MCIF_WB0_MCIF_WB_BUF_1_STATUS2
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS2__MCIF_WB_BUF_1_CUR_LINE_R__SHIFT                                       0x0
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS2__MCIF_WB_BUF_1_NEW_CONTENT__SHIFT                                      0xd
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS2__MCIF_WB_BUF_1_COLOR_DEPTH__SHIFT                                      0xe
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS2__MCIF_WB_BUF_1_Y_OVERRUN__SHIFT                                        0x11
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS2__MCIF_WB_BUF_1_C_OVERRUN__SHIFT                                        0x12
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS2__MCIF_WB_BUF_1_CUR_LINE_R_MASK                                         0x00001FFFL
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS2__MCIF_WB_BUF_1_NEW_CONTENT_MASK                                        0x00002000L
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS2__MCIF_WB_BUF_1_COLOR_DEPTH_MASK                                        0x00004000L
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS2__MCIF_WB_BUF_1_Y_OVERRUN_MASK                                          0x00020000L
+#define MCIF_WB0_MCIF_WB_BUF_1_STATUS2__MCIF_WB_BUF_1_C_OVERRUN_MASK                                          0x00040000L
+//MCIF_WB0_MCIF_WB_BUF_2_STATUS
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_ACTIVE__SHIFT                                            0x0
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_SW_LOCKED__SHIFT                                         0x1
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_VCE_LOCKED__SHIFT                                        0x2
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_OVERFLOW__SHIFT                                          0x3
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_DISABLE__SHIFT                                           0x4
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_MODE__SHIFT                                              0x5
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_BUFTAG__SHIFT                                            0x8
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_NXT_BUF__SHIFT                                           0xc
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_FIELD__SHIFT                                             0xf
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_CUR_LINE_L__SHIFT                                        0x10
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_LONG_LINE_ERROR__SHIFT                                   0x1d
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_SHORT_LINE_ERROR__SHIFT                                  0x1e
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_FRAME_LENGTH_ERROR__SHIFT                                0x1f
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_ACTIVE_MASK                                              0x00000001L
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_SW_LOCKED_MASK                                           0x00000002L
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_VCE_LOCKED_MASK                                          0x00000004L
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_OVERFLOW_MASK                                            0x00000008L
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_DISABLE_MASK                                             0x00000010L
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_MODE_MASK                                                0x000000E0L
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_BUFTAG_MASK                                              0x00000F00L
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_NXT_BUF_MASK                                             0x00007000L
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_FIELD_MASK                                               0x00008000L
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_CUR_LINE_L_MASK                                          0x1FFF0000L
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_LONG_LINE_ERROR_MASK                                     0x20000000L
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_SHORT_LINE_ERROR_MASK                                    0x40000000L
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS__MCIF_WB_BUF_2_FRAME_LENGTH_ERROR_MASK                                  0x80000000L
+//MCIF_WB0_MCIF_WB_BUF_2_STATUS2
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS2__MCIF_WB_BUF_2_CUR_LINE_R__SHIFT                                       0x0
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS2__MCIF_WB_BUF_2_NEW_CONTENT__SHIFT                                      0xd
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS2__MCIF_WB_BUF_2_COLOR_DEPTH__SHIFT                                      0xe
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS2__MCIF_WB_BUF_2_Y_OVERRUN__SHIFT                                        0x11
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS2__MCIF_WB_BUF_2_C_OVERRUN__SHIFT                                        0x12
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS2__MCIF_WB_BUF_2_CUR_LINE_R_MASK                                         0x00001FFFL
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS2__MCIF_WB_BUF_2_NEW_CONTENT_MASK                                        0x00002000L
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS2__MCIF_WB_BUF_2_COLOR_DEPTH_MASK                                        0x00004000L
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS2__MCIF_WB_BUF_2_Y_OVERRUN_MASK                                          0x00020000L
+#define MCIF_WB0_MCIF_WB_BUF_2_STATUS2__MCIF_WB_BUF_2_C_OVERRUN_MASK                                          0x00040000L
+//MCIF_WB0_MCIF_WB_BUF_3_STATUS
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_ACTIVE__SHIFT                                            0x0
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_SW_LOCKED__SHIFT                                         0x1
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_VCE_LOCKED__SHIFT                                        0x2
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_OVERFLOW__SHIFT                                          0x3
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_DISABLE__SHIFT                                           0x4
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_MODE__SHIFT                                              0x5
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_BUFTAG__SHIFT                                            0x8
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_NXT_BUF__SHIFT                                           0xc
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_FIELD__SHIFT                                             0xf
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_CUR_LINE_L__SHIFT                                        0x10
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_LONG_LINE_ERROR__SHIFT                                   0x1d
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_SHORT_LINE_ERROR__SHIFT                                  0x1e
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_FRAME_LENGTH_ERROR__SHIFT                                0x1f
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_ACTIVE_MASK                                              0x00000001L
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_SW_LOCKED_MASK                                           0x00000002L
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_VCE_LOCKED_MASK                                          0x00000004L
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_OVERFLOW_MASK                                            0x00000008L
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_DISABLE_MASK                                             0x00000010L
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_MODE_MASK                                                0x000000E0L
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_BUFTAG_MASK                                              0x00000F00L
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_NXT_BUF_MASK                                             0x00007000L
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_FIELD_MASK                                               0x00008000L
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_CUR_LINE_L_MASK                                          0x1FFF0000L
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_LONG_LINE_ERROR_MASK                                     0x20000000L
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_SHORT_LINE_ERROR_MASK                                    0x40000000L
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS__MCIF_WB_BUF_3_FRAME_LENGTH_ERROR_MASK                                  0x80000000L
+//MCIF_WB0_MCIF_WB_BUF_3_STATUS2
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS2__MCIF_WB_BUF_3_CUR_LINE_R__SHIFT                                       0x0
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS2__MCIF_WB_BUF_3_NEW_CONTENT__SHIFT                                      0xd
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS2__MCIF_WB_BUF_3_COLOR_DEPTH__SHIFT                                      0xe
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS2__MCIF_WB_BUF_3_Y_OVERRUN__SHIFT                                        0x11
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS2__MCIF_WB_BUF_3_C_OVERRUN__SHIFT                                        0x12
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS2__MCIF_WB_BUF_3_CUR_LINE_R_MASK                                         0x00001FFFL
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS2__MCIF_WB_BUF_3_NEW_CONTENT_MASK                                        0x00002000L
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS2__MCIF_WB_BUF_3_COLOR_DEPTH_MASK                                        0x00004000L
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS2__MCIF_WB_BUF_3_Y_OVERRUN_MASK                                          0x00020000L
+#define MCIF_WB0_MCIF_WB_BUF_3_STATUS2__MCIF_WB_BUF_3_C_OVERRUN_MASK                                          0x00040000L
+//MCIF_WB0_MCIF_WB_BUF_4_STATUS
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_ACTIVE__SHIFT                                            0x0
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_SW_LOCKED__SHIFT                                         0x1
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_VCE_LOCKED__SHIFT                                        0x2
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_OVERFLOW__SHIFT                                          0x3
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_DISABLE__SHIFT                                           0x4
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_MODE__SHIFT                                              0x5
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_BUFTAG__SHIFT                                            0x8
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_NXT_BUF__SHIFT                                           0xc
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_FIELD__SHIFT                                             0xf
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_CUR_LINE_L__SHIFT                                        0x10
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_LONG_LINE_ERROR__SHIFT                                   0x1d
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_SHORT_LINE_ERROR__SHIFT                                  0x1e
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_FRAME_LENGTH_ERROR__SHIFT                                0x1f
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_ACTIVE_MASK                                              0x00000001L
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_SW_LOCKED_MASK                                           0x00000002L
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_VCE_LOCKED_MASK                                          0x00000004L
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_OVERFLOW_MASK                                            0x00000008L
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_DISABLE_MASK                                             0x00000010L
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_MODE_MASK                                                0x000000E0L
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_BUFTAG_MASK                                              0x00000F00L
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_NXT_BUF_MASK                                             0x00007000L
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_FIELD_MASK                                               0x00008000L
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_CUR_LINE_L_MASK                                          0x1FFF0000L
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_LONG_LINE_ERROR_MASK                                     0x20000000L
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_SHORT_LINE_ERROR_MASK                                    0x40000000L
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS__MCIF_WB_BUF_4_FRAME_LENGTH_ERROR_MASK                                  0x80000000L
+//MCIF_WB0_MCIF_WB_BUF_4_STATUS2
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS2__MCIF_WB_BUF_4_CUR_LINE_R__SHIFT                                       0x0
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS2__MCIF_WB_BUF_4_NEW_CONTENT__SHIFT                                      0xd
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS2__MCIF_WB_BUF_4_COLOR_DEPTH__SHIFT                                      0xe
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS2__MCIF_WB_BUF_4_Y_OVERRUN__SHIFT                                        0x11
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS2__MCIF_WB_BUF_4_C_OVERRUN__SHIFT                                        0x12
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS2__MCIF_WB_BUF_4_CUR_LINE_R_MASK                                         0x00001FFFL
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS2__MCIF_WB_BUF_4_NEW_CONTENT_MASK                                        0x00002000L
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS2__MCIF_WB_BUF_4_COLOR_DEPTH_MASK                                        0x00004000L
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS2__MCIF_WB_BUF_4_Y_OVERRUN_MASK                                          0x00020000L
+#define MCIF_WB0_MCIF_WB_BUF_4_STATUS2__MCIF_WB_BUF_4_C_OVERRUN_MASK                                          0x00040000L
+//MCIF_WB0_MCIF_WB_ARBITRATION_CONTROL
+#define MCIF_WB0_MCIF_WB_ARBITRATION_CONTROL__MCIF_WB_CLIENT_ARBITRATION_SLICE__SHIFT                         0x0
+#define MCIF_WB0_MCIF_WB_ARBITRATION_CONTROL__MCIF_WB_TIME_PER_PIXEL__SHIFT                                   0x16
+#define MCIF_WB0_MCIF_WB_ARBITRATION_CONTROL__MCIF_WB_CLIENT_ARBITRATION_SLICE_MASK                           0x00000003L
+#define MCIF_WB0_MCIF_WB_ARBITRATION_CONTROL__MCIF_WB_TIME_PER_PIXEL_MASK                                     0xFFC00000L
+//MCIF_WB0_MCIF_WB_SCLK_CHANGE
+#define MCIF_WB0_MCIF_WB_SCLK_CHANGE__WM_CHANGE_ACK_FORCE_ON__SHIFT                                           0x0
+#define MCIF_WB0_MCIF_WB_SCLK_CHANGE__MCIF_WB_CLI_WATERMARK_MASK__SHIFT                                       0x1
+#define MCIF_WB0_MCIF_WB_SCLK_CHANGE__WM_CHANGE_ACK_FORCE_ON_MASK                                             0x00000001L
+#define MCIF_WB0_MCIF_WB_SCLK_CHANGE__MCIF_WB_CLI_WATERMARK_MASK_MASK                                         0x0000000EL
+//MCIF_WB0_MCIF_WB_BUF_1_ADDR_Y
+#define MCIF_WB0_MCIF_WB_BUF_1_ADDR_Y__MCIF_WB_BUF_1_ADDR_Y__SHIFT                                            0x0
+#define MCIF_WB0_MCIF_WB_BUF_1_ADDR_Y__MCIF_WB_BUF_1_ADDR_Y_MASK                                              0xFFFFFFFFL
+//MCIF_WB0_MCIF_WB_BUF_1_ADDR_Y_OFFSET
+#define MCIF_WB0_MCIF_WB_BUF_1_ADDR_Y_OFFSET__MCIF_WB_BUF_1_ADDR_Y_OFFSET__SHIFT                              0x0
+#define MCIF_WB0_MCIF_WB_BUF_1_ADDR_Y_OFFSET__MCIF_WB_BUF_1_ADDR_Y_OFFSET_MASK                                0x0003FFFFL
+//MCIF_WB0_MCIF_WB_BUF_1_ADDR_C
+#define MCIF_WB0_MCIF_WB_BUF_1_ADDR_C__MCIF_WB_BUF_1_ADDR_C__SHIFT                                            0x0
+#define MCIF_WB0_MCIF_WB_BUF_1_ADDR_C__MCIF_WB_BUF_1_ADDR_C_MASK                                              0xFFFFFFFFL
+//MCIF_WB0_MCIF_WB_BUF_1_ADDR_C_OFFSET
+#define MCIF_WB0_MCIF_WB_BUF_1_ADDR_C_OFFSET__MCIF_WB_BUF_1_ADDR_C_OFFSET__SHIFT                              0x0
+#define MCIF_WB0_MCIF_WB_BUF_1_ADDR_C_OFFSET__MCIF_WB_BUF_1_ADDR_C_OFFSET_MASK                                0x0003FFFFL
+//MCIF_WB0_MCIF_WB_BUF_2_ADDR_Y
+#define MCIF_WB0_MCIF_WB_BUF_2_ADDR_Y__MCIF_WB_BUF_2_ADDR_Y__SHIFT                                            0x0
+#define MCIF_WB0_MCIF_WB_BUF_2_ADDR_Y__MCIF_WB_BUF_2_ADDR_Y_MASK                                              0xFFFFFFFFL
+//MCIF_WB0_MCIF_WB_BUF_2_ADDR_Y_OFFSET
+#define MCIF_WB0_MCIF_WB_BUF_2_ADDR_Y_OFFSET__MCIF_WB_BUF_2_ADDR_Y_OFFSET__SHIFT                              0x0
+#define MCIF_WB0_MCIF_WB_BUF_2_ADDR_Y_OFFSET__MCIF_WB_BUF_2_ADDR_Y_OFFSET_MASK                                0x0003FFFFL
+//MCIF_WB0_MCIF_WB_BUF_2_ADDR_C
+#define MCIF_WB0_MCIF_WB_BUF_2_ADDR_C__MCIF_WB_BUF_2_ADDR_C__SHIFT                                            0x0
+#define MCIF_WB0_MCIF_WB_BUF_2_ADDR_C__MCIF_WB_BUF_2_ADDR_C_MASK                                              0xFFFFFFFFL
+//MCIF_WB0_MCIF_WB_BUF_2_ADDR_C_OFFSET
+#define MCIF_WB0_MCIF_WB_BUF_2_ADDR_C_OFFSET__MCIF_WB_BUF_2_ADDR_C_OFFSET__SHIFT                              0x0
+#define MCIF_WB0_MCIF_WB_BUF_2_ADDR_C_OFFSET__MCIF_WB_BUF_2_ADDR_C_OFFSET_MASK                                0x0003FFFFL
+//MCIF_WB0_MCIF_WB_BUF_3_ADDR_Y
+#define MCIF_WB0_MCIF_WB_BUF_3_ADDR_Y__MCIF_WB_BUF_3_ADDR_Y__SHIFT                                            0x0
+#define MCIF_WB0_MCIF_WB_BUF_3_ADDR_Y__MCIF_WB_BUF_3_ADDR_Y_MASK                                              0xFFFFFFFFL
+//MCIF_WB0_MCIF_WB_BUF_3_ADDR_Y_OFFSET
+#define MCIF_WB0_MCIF_WB_BUF_3_ADDR_Y_OFFSET__MCIF_WB_BUF_3_ADDR_Y_OFFSET__SHIFT                              0x0
+#define MCIF_WB0_MCIF_WB_BUF_3_ADDR_Y_OFFSET__MCIF_WB_BUF_3_ADDR_Y_OFFSET_MASK                                0x0003FFFFL
+//MCIF_WB0_MCIF_WB_BUF_3_ADDR_C
+#define MCIF_WB0_MCIF_WB_BUF_3_ADDR_C__MCIF_WB_BUF_3_ADDR_C__SHIFT                                            0x0
+#define MCIF_WB0_MCIF_WB_BUF_3_ADDR_C__MCIF_WB_BUF_3_ADDR_C_MASK                                              0xFFFFFFFFL
+//MCIF_WB0_MCIF_WB_BUF_3_ADDR_C_OFFSET
+#define MCIF_WB0_MCIF_WB_BUF_3_ADDR_C_OFFSET__MCIF_WB_BUF_3_ADDR_C_OFFSET__SHIFT                              0x0
+#define MCIF_WB0_MCIF_WB_BUF_3_ADDR_C_OFFSET__MCIF_WB_BUF_3_ADDR_C_OFFSET_MASK                                0x0003FFFFL
+//MCIF_WB0_MCIF_WB_BUF_4_ADDR_Y
+#define MCIF_WB0_MCIF_WB_BUF_4_ADDR_Y__MCIF_WB_BUF_4_ADDR_Y__SHIFT                                            0x0
+#define MCIF_WB0_MCIF_WB_BUF_4_ADDR_Y__MCIF_WB_BUF_4_ADDR_Y_MASK                                              0xFFFFFFFFL
+//MCIF_WB0_MCIF_WB_BUF_4_ADDR_Y_OFFSET
+#define MCIF_WB0_MCIF_WB_BUF_4_ADDR_Y_OFFSET__MCIF_WB_BUF_4_ADDR_Y_OFFSET__SHIFT                              0x0
+#define MCIF_WB0_MCIF_WB_BUF_4_ADDR_Y_OFFSET__MCIF_WB_BUF_4_ADDR_Y_OFFSET_MASK                                0x0003FFFFL
+//MCIF_WB0_MCIF_WB_BUF_4_ADDR_C
+#define MCIF_WB0_MCIF_WB_BUF_4_ADDR_C__MCIF_WB_BUF_4_ADDR_C__SHIFT                                            0x0
+#define MCIF_WB0_MCIF_WB_BUF_4_ADDR_C__MCIF_WB_BUF_4_ADDR_C_MASK                                              0xFFFFFFFFL
+//MCIF_WB0_MCIF_WB_BUF_4_ADDR_C_OFFSET
+#define MCIF_WB0_MCIF_WB_BUF_4_ADDR_C_OFFSET__MCIF_WB_BUF_4_ADDR_C_OFFSET__SHIFT                              0x0
+#define MCIF_WB0_MCIF_WB_BUF_4_ADDR_C_OFFSET__MCIF_WB_BUF_4_ADDR_C_OFFSET_MASK                                0x0003FFFFL
+//MCIF_WB0_MCIF_WB_BUFMGR_VCE_CONTROL
+#define MCIF_WB0_MCIF_WB_BUFMGR_VCE_CONTROL__MCIF_WB_BUFMGR_VCE_LOCK_IGNORE__SHIFT                            0x0
+#define MCIF_WB0_MCIF_WB_BUFMGR_VCE_CONTROL__MCIF_WB_BUFMGR_VCE_INT_EN__SHIFT                                 0x4
+#define MCIF_WB0_MCIF_WB_BUFMGR_VCE_CONTROL__MCIF_WB_BUFMGR_VCE_INT_ACK__SHIFT                                0x5
+#define MCIF_WB0_MCIF_WB_BUFMGR_VCE_CONTROL__MCIF_WB_BUFMGR_VCE_SLICE_INT_EN__SHIFT                           0x6
+#define MCIF_WB0_MCIF_WB_BUFMGR_VCE_CONTROL__MCIF_WB_BUFMGR_VCE_LOCK__SHIFT                                   0x8
+#define MCIF_WB0_MCIF_WB_BUFMGR_VCE_CONTROL__MCIF_WB_BUFMGR_SLICE_SIZE__SHIFT                                 0x10
+#define MCIF_WB0_MCIF_WB_BUFMGR_VCE_CONTROL__MCIF_WB_BUFMGR_VCE_LOCK_IGNORE_MASK                              0x00000001L
+#define MCIF_WB0_MCIF_WB_BUFMGR_VCE_CONTROL__MCIF_WB_BUFMGR_VCE_INT_EN_MASK                                   0x00000010L
+#define MCIF_WB0_MCIF_WB_BUFMGR_VCE_CONTROL__MCIF_WB_BUFMGR_VCE_INT_ACK_MASK                                  0x00000020L
+#define MCIF_WB0_MCIF_WB_BUFMGR_VCE_CONTROL__MCIF_WB_BUFMGR_VCE_SLICE_INT_EN_MASK                             0x00000040L
+#define MCIF_WB0_MCIF_WB_BUFMGR_VCE_CONTROL__MCIF_WB_BUFMGR_VCE_LOCK_MASK                                     0x00000F00L
+#define MCIF_WB0_MCIF_WB_BUFMGR_VCE_CONTROL__MCIF_WB_BUFMGR_SLICE_SIZE_MASK                                   0x1FFF0000L
+//MCIF_WB0_MCIF_WB_NB_PSTATE_LATENCY_WATERMARK
+#define MCIF_WB0_MCIF_WB_NB_PSTATE_LATENCY_WATERMARK__NB_PSTATE_CHANGE_REFRESH_WATERMARK__SHIFT               0x0
+#define MCIF_WB0_MCIF_WB_NB_PSTATE_LATENCY_WATERMARK__NB_PSTATE_CHANGE_REFRESH_WATERMARK_MASK                 0x0001FFFFL
+//MCIF_WB0_MCIF_WB_NB_PSTATE_CONTROL
+#define MCIF_WB0_MCIF_WB_NB_PSTATE_CONTROL__NB_PSTATE_CHANGE_URGENT_DURING_REQUEST__SHIFT                     0x0
+#define MCIF_WB0_MCIF_WB_NB_PSTATE_CONTROL__NB_PSTATE_CHANGE_FORCE_ON__SHIFT                                  0x1
+#define MCIF_WB0_MCIF_WB_NB_PSTATE_CONTROL__NB_PSTATE_ALLOW_FOR_URGENT__SHIFT                                 0x2
+#define MCIF_WB0_MCIF_WB_NB_PSTATE_CONTROL__NB_PSTATE_CHANGE_WATERMARK_MASK__SHIFT                            0x4
+#define MCIF_WB0_MCIF_WB_NB_PSTATE_CONTROL__NB_PSTATE_CHANGE_URGENT_DURING_REQUEST_MASK                       0x00000001L
+#define MCIF_WB0_MCIF_WB_NB_PSTATE_CONTROL__NB_PSTATE_CHANGE_FORCE_ON_MASK                                    0x00000002L
+#define MCIF_WB0_MCIF_WB_NB_PSTATE_CONTROL__NB_PSTATE_ALLOW_FOR_URGENT_MASK                                   0x00000004L
+#define MCIF_WB0_MCIF_WB_NB_PSTATE_CONTROL__NB_PSTATE_CHANGE_WATERMARK_MASK_MASK                              0x00000070L
+//MCIF_WB0_MCIF_WB_WATERMARK
+#define MCIF_WB0_MCIF_WB_WATERMARK__MCIF_WB_CLI_WATERMARK__SHIFT                                              0x0
+#define MCIF_WB0_MCIF_WB_WATERMARK__MCIF_WB_CLI_WATERMARK_MASK                                                0x0000FFFFL
+//MCIF_WB0_MCIF_WB_CLOCK_GATER_CONTROL
+#define MCIF_WB0_MCIF_WB_CLOCK_GATER_CONTROL__MCIF_WB_CLI_CLOCK_GATER_OVERRIDE__SHIFT                         0x0
+#define MCIF_WB0_MCIF_WB_CLOCK_GATER_CONTROL__MCIF_WB_CLI_CLOCK_GATER_OVERRIDE_MASK                           0x00000001L
+//MCIF_WB0_MCIF_WB_WARM_UP_CNTL
+#define MCIF_WB0_MCIF_WB_WARM_UP_CNTL__MCIF_WB_PITCH_SIZE_WARMUP__SHIFT                                       0x8
+#define MCIF_WB0_MCIF_WB_WARM_UP_CNTL__MCIF_WB_PITCH_SIZE_WARMUP_MASK                                         0x0000FF00L
+//MCIF_WB0_MCIF_WB_SELF_REFRESH_CONTROL
+#define MCIF_WB0_MCIF_WB_SELF_REFRESH_CONTROL__DIS_REFRESH_UNDER_NBPREQ__SHIFT                                0x0
+#define MCIF_WB0_MCIF_WB_SELF_REFRESH_CONTROL__PERFRAME_SELF_REFRESH__SHIFT                                   0x1
+#define MCIF_WB0_MCIF_WB_SELF_REFRESH_CONTROL__DIS_REFRESH_UNDER_NBPREQ_MASK                                  0x00000001L
+#define MCIF_WB0_MCIF_WB_SELF_REFRESH_CONTROL__PERFRAME_SELF_REFRESH_MASK                                     0x00000002L
+//MCIF_WB0_MULTI_LEVEL_QOS_CTRL
+#define MCIF_WB0_MULTI_LEVEL_QOS_CTRL__MAX_SCALED_TIME_TO_URGENT__SHIFT                                       0x0
+#define MCIF_WB0_MULTI_LEVEL_QOS_CTRL__MAX_SCALED_TIME_TO_URGENT_MASK                                         0x003FFFFFL
+//MCIF_WB0_MCIF_WB_BUF_LUMA_SIZE
+#define MCIF_WB0_MCIF_WB_BUF_LUMA_SIZE__MCIF_WB_BUF_LUMA_SIZE__SHIFT                                          0x0
+#define MCIF_WB0_MCIF_WB_BUF_LUMA_SIZE__MCIF_WB_BUF_LUMA_SIZE_MASK                                            0x000FFFFFL
+//MCIF_WB0_MCIF_WB_BUF_CHROMA_SIZE
+#define MCIF_WB0_MCIF_WB_BUF_CHROMA_SIZE__MCIF_WB_BUF_CHROMA_SIZE__SHIFT                                      0x0
+#define MCIF_WB0_MCIF_WB_BUF_CHROMA_SIZE__MCIF_WB_BUF_CHROMA_SIZE_MASK                                        0x000FFFFFL
+
+
+// addressBlock: dce_dc_mcif_wb1_dispdec
+//MCIF_WB1_MCIF_WB_BUFMGR_SW_CONTROL
+//MCIF_WB1_MCIF_WB_BUFMGR_CUR_LINE_R
+//MCIF_WB1_MCIF_WB_BUFMGR_STATUS
+//MCIF_WB1_MCIF_WB_BUF_PITCH
+//MCIF_WB1_MCIF_WB_BUF_1_STATUS
+//MCIF_WB1_MCIF_WB_BUF_1_STATUS2
+//MCIF_WB1_MCIF_WB_BUF_2_STATUS
+//MCIF_WB1_MCIF_WB_BUF_2_STATUS2
+//MCIF_WB1_MCIF_WB_BUF_3_STATUS
+//MCIF_WB1_MCIF_WB_BUF_3_STATUS2
+//MCIF_WB1_MCIF_WB_BUF_4_STATUS
+//MCIF_WB1_MCIF_WB_BUF_4_STATUS2
+//MCIF_WB1_MCIF_WB_ARBITRATION_CONTROL
+//MCIF_WB1_MCIF_WB_SCLK_CHANGE
+//MCIF_WB1_MCIF_WB_BUF_1_ADDR_Y
+//MCIF_WB1_MCIF_WB_BUF_1_ADDR_Y_OFFSET
+//MCIF_WB1_MCIF_WB_BUF_1_ADDR_C
+//MCIF_WB1_MCIF_WB_BUF_1_ADDR_C_OFFSET
+//MCIF_WB1_MCIF_WB_BUF_2_ADDR_Y
+//MCIF_WB1_MCIF_WB_BUF_2_ADDR_Y_OFFSET
+//MCIF_WB1_MCIF_WB_BUF_2_ADDR_C
+//MCIF_WB1_MCIF_WB_BUF_2_ADDR_C_OFFSET
+//MCIF_WB1_MCIF_WB_BUF_3_ADDR_Y
+//MCIF_WB1_MCIF_WB_BUF_3_ADDR_Y_OFFSET
+//MCIF_WB1_MCIF_WB_BUF_3_ADDR_C
+//MCIF_WB1_MCIF_WB_BUF_3_ADDR_C_OFFSET
+//MCIF_WB1_MCIF_WB_BUF_4_ADDR_Y
+//MCIF_WB1_MCIF_WB_BUF_4_ADDR_Y_OFFSET
+//MCIF_WB1_MCIF_WB_BUF_4_ADDR_C
+//MCIF_WB1_MCIF_WB_BUF_4_ADDR_C_OFFSET
+//MCIF_WB1_MCIF_WB_BUFMGR_VCE_CONTROL
+//MCIF_WB1_MCIF_WB_NB_PSTATE_LATENCY_WATERMARK
+//MCIF_WB1_MCIF_WB_NB_PSTATE_CONTROL
+//MCIF_WB1_MCIF_WB_WATERMARK
+//MCIF_WB1_MCIF_WB_CLOCK_GATER_CONTROL
+//MCIF_WB1_MCIF_WB_WARM_UP_CNTL
+//MCIF_WB1_MCIF_WB_SELF_REFRESH_CONTROL
+//MCIF_WB1_MULTI_LEVEL_QOS_CTRL
+//MCIF_WB1_MCIF_WB_BUF_LUMA_SIZE
+//MCIF_WB1_MCIF_WB_BUF_CHROMA_SIZE
+
+
+// addressBlock: dce_dc_mcif_wb2_dispdec
+//MCIF_WB2_MCIF_WB_BUFMGR_SW_CONTROL
+//MCIF_WB2_MCIF_WB_BUFMGR_CUR_LINE_R
+//MCIF_WB2_MCIF_WB_BUFMGR_STATUS
+//MCIF_WB2_MCIF_WB_BUF_PITCH
+//MCIF_WB2_MCIF_WB_BUF_1_STATUS
+//MCIF_WB2_MCIF_WB_BUF_1_STATUS2
+//MCIF_WB2_MCIF_WB_BUF_2_STATUS
+//MCIF_WB2_MCIF_WB_BUF_2_STATUS2
+//MCIF_WB2_MCIF_WB_BUF_3_STATUS
+//MCIF_WB2_MCIF_WB_BUF_3_STATUS2
+//MCIF_WB2_MCIF_WB_BUF_4_STATUS
+//MCIF_WB2_MCIF_WB_BUF_4_STATUS2
+//MCIF_WB2_MCIF_WB_ARBITRATION_CONTROL
+//MCIF_WB2_MCIF_WB_SCLK_CHANGE
+//MCIF_WB2_MCIF_WB_BUF_1_ADDR_Y
+//MCIF_WB2_MCIF_WB_BUF_1_ADDR_Y_OFFSET
+//MCIF_WB2_MCIF_WB_BUF_1_ADDR_C
+//MCIF_WB2_MCIF_WB_BUF_1_ADDR_C_OFFSET
+//MCIF_WB2_MCIF_WB_BUF_2_ADDR_Y
+//MCIF_WB2_MCIF_WB_BUF_2_ADDR_Y_OFFSET
+//MCIF_WB2_MCIF_WB_BUF_2_ADDR_C
+//MCIF_WB2_MCIF_WB_BUF_2_ADDR_C_OFFSET
+//MCIF_WB2_MCIF_WB_BUF_3_ADDR_Y
+//MCIF_WB2_MCIF_WB_BUF_3_ADDR_Y_OFFSET
+//MCIF_WB2_MCIF_WB_BUF_3_ADDR_C
+//MCIF_WB2_MCIF_WB_BUF_3_ADDR_C_OFFSET
+//MCIF_WB2_MCIF_WB_BUF_4_ADDR_Y
+//MCIF_WB2_MCIF_WB_BUF_4_ADDR_Y_OFFSET
+//MCIF_WB2_MCIF_WB_BUF_4_ADDR_C
+//MCIF_WB2_MCIF_WB_BUF_4_ADDR_C_OFFSET
+//MCIF_WB2_MCIF_WB_BUFMGR_VCE_CONTROL
+//MCIF_WB2_MCIF_WB_NB_PSTATE_LATENCY_WATERMARK
+//MCIF_WB2_MCIF_WB_NB_PSTATE_CONTROL
+//MCIF_WB2_MCIF_WB_WATERMARK
+//MCIF_WB2_MCIF_WB_CLOCK_GATER_CONTROL
+//MCIF_WB2_MCIF_WB_WARM_UP_CNTL
+//MCIF_WB2_MCIF_WB_SELF_REFRESH_CONTROL
+//MCIF_WB2_MULTI_LEVEL_QOS_CTRL
+//MCIF_WB2_MCIF_WB_BUF_LUMA_SIZE
+//MCIF_WB2_MCIF_WB_BUF_CHROMA_SIZE
+
+
+// addressBlock: dce_dc_cwb0_dispdec
+//CWB0_CWB_CTRL
+//CWB0_CWB_FENCE_PAR0
+//CWB0_CWB_FENCE_PAR1
+//CWB0_CWB_CRC_CTRL
+//CWB0_CWB_CRC_RED_GREEN_MASK
+//CWB0_CWB_CRC_BLUE_MASK
+//CWB0_CWB_CRC_RED_GREEN_RESULT
+//CWB0_CWB_CRC_BLUE_RESULT
+
+
+// addressBlock: dce_dc_cwb1_dispdec
+//CWB1_CWB_CTRL
+//CWB1_CWB_FENCE_PAR0
+//CWB1_CWB_FENCE_PAR1
+//CWB1_CWB_CRC_CTRL
+//CWB1_CWB_CRC_RED_GREEN_MASK
+//CWB1_CWB_CRC_BLUE_MASK
+//CWB1_CWB_CRC_RED_GREEN_RESULT
+//CWB1_CWB_CRC_BLUE_RESULT
+
+
+// addressBlock: dce_dc_dc_perfmon9_dispdec
+//DC_PERFMON9_PERFCOUNTER_CNTL
+//DC_PERFMON9_PERFCOUNTER_CNTL2
+//DC_PERFMON9_PERFCOUNTER_STATE
+//DC_PERFMON9_PERFMON_CNTL
+//DC_PERFMON9_PERFMON_CNTL2
+//DC_PERFMON9_PERFMON_CVALUE_INT_MISC
+//DC_PERFMON9_PERFMON_CVALUE_LOW
+//DC_PERFMON9_PERFMON_HI
+//DC_PERFMON9_PERFMON_LOW
+
+
+// addressBlock: dce_dc_dispdec
+//VGA_MEM_WRITE_PAGE_ADDR
+//VGA_MEM_READ_PAGE_ADDR
+//VGA_RENDER_CONTROL
+#define VGA_RENDER_CONTROL__VGA_VSTATUS_CNTL__SHIFT                                                           0x10
+#define VGA_RENDER_CONTROL__VGA_VSTATUS_CNTL_MASK                                                             0x00030000L
+//VGA_SEQUENCER_RESET_CONTROL
+//VGA_MODE_CONTROL
+//VGA_SURFACE_PITCH_SELECT
+//VGA_MEMORY_BASE_ADDRESS
+//VGA_DISPBUF1_SURFACE_ADDR
+//VGA_DISPBUF2_SURFACE_ADDR
+//VGA_MEMORY_BASE_ADDRESS_HIGH
+//VGA_HDP_CONTROL
+#define VGA_HDP_CONTROL__VGA_MEMORY_DISABLE__SHIFT                                                            0x4
+#define VGA_HDP_CONTROL__VGA_MEMORY_DISABLE_MASK                                                              0x00000010L
+//VGA_CACHE_CONTROL
+//D1VGA_CONTROL
+#define D1VGA_CONTROL__D1VGA_MODE_ENABLE__SHIFT                                                               0x0
+#define D1VGA_CONTROL__D1VGA_TIMING_SELECT__SHIFT                                                             0x8
+#define D1VGA_CONTROL__D1VGA_SYNC_POLARITY_SELECT__SHIFT                                                      0x9
+#define D1VGA_CONTROL__D1VGA_OVERSCAN_COLOR_EN__SHIFT                                                         0x10
+#define D1VGA_CONTROL__D1VGA_MODE_ENABLE_MASK                                                                 0x00000001L
+#define D1VGA_CONTROL__D1VGA_TIMING_SELECT_MASK                                                               0x00000100L
+#define D1VGA_CONTROL__D1VGA_SYNC_POLARITY_SELECT_MASK                                                        0x00000200L
+#define D1VGA_CONTROL__D1VGA_OVERSCAN_COLOR_EN_MASK                                                           0x00010000L
+//D2VGA_CONTROL
+#define D2VGA_CONTROL__D2VGA_MODE_ENABLE__SHIFT                                                               0x0
+#define D2VGA_CONTROL__D2VGA_MODE_ENABLE_MASK                                                                 0x00000001L
+#define D2VGA_CONTROL__D2VGA_TIMING_SELECT_MASK                                                               0x00000100L
+//VGA_STATUS
+//VGA_INTERRUPT_CONTROL
+//VGA_STATUS_CLEAR
+//VGA_INTERRUPT_STATUS
+//VGA_MAIN_CONTROL
+//VGA_TEST_CONTROL
+#define VGA_TEST_CONTROL__VGA_TEST_ENABLE__SHIFT                                                              0x0
+#define VGA_TEST_CONTROL__VGA_TEST_RENDER_START__SHIFT                                                        0x8
+#define VGA_TEST_CONTROL__VGA_TEST_ENABLE_MASK                                                                0x00000001L
+#define VGA_TEST_CONTROL__VGA_TEST_RENDER_START_MASK                                                          0x00000100L
+//VGA_QOS_CTRL
+//CRTC8_IDX
+//CRTC8_DATA
+//GENFC_WT
+//GENS1
+//ATTRDW
+//ATTRX
+//ATTRDR
+//GENMO_WT
+//GENS0
+//GENENB
+//SEQ8_IDX
+//SEQ8_DATA
+//DAC_MASK
+//DAC_R_INDEX
+//DAC_W_INDEX
+//DAC_DATA
+//GENFC_RD
+//GENMO_RD
+//GRPH8_IDX
+//GRPH8_DATA
+//CRTC8_IDX_1
+//CRTC8_DATA_1
+//GENFC_WT_1
+//GENS1_1
+//D3VGA_CONTROL
+#define D3VGA_CONTROL__D3VGA_MODE_ENABLE__SHIFT                                                               0x0
+#define D3VGA_CONTROL__D3VGA_MODE_ENABLE_MASK                                                                 0x00000001L
+//D4VGA_CONTROL
+#define D4VGA_CONTROL__D4VGA_MODE_ENABLE__SHIFT                                                               0x0
+#define D4VGA_CONTROL__D4VGA_MODE_ENABLE_MASK                                                                 0x00000001L
+//D5VGA_CONTROL
+//D6VGA_CONTROL
+//VGA_SOURCE_SELECT
+//PHYPLLA_PIXCLK_RESYNC_CNTL
+#define PHYPLLA_PIXCLK_RESYNC_CNTL__PHYPLLA_DCCG_DEEP_COLOR_CNTL__SHIFT                                       0x4
+#define PHYPLLA_PIXCLK_RESYNC_CNTL__PHYPLLA_PIXCLK_DOUBLE_RATE_ENABLE__SHIFT                                  0x9
+#define PHYPLLA_PIXCLK_RESYNC_CNTL__PHYPLLA_DCCG_DEEP_COLOR_CNTL_MASK                                         0x00000030L
+#define PHYPLLA_PIXCLK_RESYNC_CNTL__PHYPLLA_PIXCLK_DOUBLE_RATE_ENABLE_MASK                                    0x00000200L
+//PHYPLLB_PIXCLK_RESYNC_CNTL
+//PHYPLLC_PIXCLK_RESYNC_CNTL
+//PHYPLLD_PIXCLK_RESYNC_CNTL
+//DCFEV0_CRTC_PIXEL_RATE_CNTL
+//DCFEV1_CRTC_PIXEL_RATE_CNTL
+//SYMCLKLPA_CLOCK_ENABLE
+//SYMCLKLPB_CLOCK_ENABLE
+//DPREFCLK_CGTT_BLK_CTRL_REG
+//REFCLK_CNTL
+#define REFCLK_CNTL__REFCLK_CLOCK_EN__SHIFT                                                                   0x0
+#define REFCLK_CNTL__REFCLK_SRC_SEL__SHIFT                                                                    0x1
+#define REFCLK_CNTL__REFCLK_CLOCK_EN_MASK                                                                     0x00000001L
+#define REFCLK_CNTL__REFCLK_SRC_SEL_MASK                                                                      0x00000002L
+//MIPI_CLK_CNTL
+//REFCLK_CGTT_BLK_CTRL_REG
+//PHYPLLE_PIXCLK_RESYNC_CNTL
+//DCCG_PERFMON_CNTL2
+//DSICLK_CGTT_BLK_CTRL_REG
+//DCCG_CBUS_WRCMD_DELAY
+//DC_PINSTRAPS
+#define DC_PINSTRAPS__DC_PINSTRAPS_AUDIO__SHIFT                                                               0xe
+#define DC_PINSTRAPS__DC_PINSTRAPS_AUDIO_MASK                                                                 0x0000C000L
+//CC_DC_MISC_STRAPS
+#define CC_DC_MISC_STRAPS__HDMI_DISABLE__SHIFT                                                                0x6
+#define CC_DC_MISC_STRAPS__AUDIO_STREAM_NUMBER__SHIFT                                                         0x8
+#define CC_DC_MISC_STRAPS__HDMI_DISABLE_MASK                                                                  0x00000040L
+#define CC_DC_MISC_STRAPS__AUDIO_STREAM_NUMBER_MASK                                                           0x00000700L
+//DCCG_DS_DTO_INCR
+//DCCG_DS_DTO_MODULO
+//DCCG_DS_CNTL
+//DCCG_DS_HW_CAL_INTERVAL
+//SYMCLKG_CLOCK_ENABLE
+//DPREFCLK_CNTL
+#define DPREFCLK_CNTL__DPREFCLK_SRC_SEL__SHIFT                                                                0x0
+#define DPREFCLK_CNTL__DPREFCLK_SRC_SEL_MASK                                                                  0x00000007L
+//AOMCLK0_CNTL
+//AOMCLK1_CNTL
+//AOMCLK2_CNTL
+//DCCG_AUDIO_DTO2_PHASE
+//DCCG_AUDIO_DTO2_MODULO
+//DCE_VERSION
+//PHYPLLG_PIXCLK_RESYNC_CNTL
+#define PHYPLLG_PIXCLK_RESYNC_CNTL__PHYPLLG_PIXCLK_RESYNC_ENABLE__SHIFT                                       0x0
+#define PHYPLLG_PIXCLK_RESYNC_CNTL__PHYPLLG_DCCG_DEEP_COLOR_CNTL__SHIFT                                       0x4
+#define PHYPLLG_PIXCLK_RESYNC_CNTL__PHYPLLG_PIXCLK_ENABLE__SHIFT                                              0x8
+#define PHYPLLG_PIXCLK_RESYNC_CNTL__PHYPLLG_PIXCLK_DOUBLE_RATE_ENABLE__SHIFT                                  0x9
+#define PHYPLLG_PIXCLK_RESYNC_CNTL__PHYPLLG_PIXCLK_RESYNC_ENABLE_MASK                                         0x00000001L
+#define PHYPLLG_PIXCLK_RESYNC_CNTL__PHYPLLG_DCCG_DEEP_COLOR_CNTL_MASK                                         0x00000030L
+#define PHYPLLG_PIXCLK_RESYNC_CNTL__PHYPLLG_PIXCLK_ENABLE_MASK                                                0x00000100L
+#define PHYPLLG_PIXCLK_RESYNC_CNTL__PHYPLLG_PIXCLK_DOUBLE_RATE_ENABLE_MASK                                    0x00000200L
+//DCCG_GTC_CNTL
+//DCCG_GTC_DTO_INCR
+//DCCG_GTC_DTO_MODULO
+//DCCG_GTC_CURRENT
+//DENTIST_DISPCLK_CNTL
+#define DENTIST_DISPCLK_CNTL__DENTIST_DISPCLK_WDIVIDER__SHIFT                                                 0x0
+#define DENTIST_DISPCLK_CNTL__DENTIST_DISPCLK_RDIVIDER__SHIFT                                                 0x8
+#define DENTIST_DISPCLK_CNTL__DENTIST_DISPCLK_CHG_MODE__SHIFT                                                 0xf
+#define DENTIST_DISPCLK_CNTL__DENTIST_DISPCLK_CHG_DONE__SHIFT                                                 0x13
+#define DENTIST_DISPCLK_CNTL__DENTIST_DPREFCLK_WDIVIDER__SHIFT                                                0x18
+#define DENTIST_DISPCLK_CNTL__DENTIST_DISPCLK_WDIVIDER_MASK                                                   0x0000007FL
+#define DENTIST_DISPCLK_CNTL__DENTIST_DISPCLK_RDIVIDER_MASK                                                   0x00007F00L
+#define DENTIST_DISPCLK_CNTL__DENTIST_DISPCLK_CHG_MODE_MASK                                                   0x00018000L
+#define DENTIST_DISPCLK_CNTL__DENTIST_DISPCLK_CHG_DONE_MASK                                                   0x00080000L
+#define DENTIST_DISPCLK_CNTL__DENTIST_DPREFCLK_WDIVIDER_MASK                                                  0x7F000000L
+//MIPI_DTO_CNTL
+//MIPI_DTO_PHASE
+//MIPI_DTO_MODULO
+//DAC_CLK_ENABLE
+//DVO_CLK_ENABLE
+//AVSYNC_COUNTER_WRITE
+//AVSYNC_COUNTER_CONTROL
+//DMCU_SMU_INTERRUPT_CNTL
+//SMU_CONTROL
+//SMU_INTERRUPT_CONTROL
+#define SMU_INTERRUPT_CONTROL__DC_SMU_INT_ENABLE__SHIFT                                                       0x0
+#define SMU_INTERRUPT_CONTROL__DC_SMU_INT_ENABLE_MASK                                                         0x00000001L
+//AVSYNC_COUNTER_READ
+//MILLISECOND_TIME_BASE_DIV
+//DISPCLK_FREQ_CHANGE_CNTL
+#define DISPCLK_FREQ_CHANGE_CNTL__DISPCLK_STEP_DELAY__SHIFT                                                   0x0
+#define DISPCLK_FREQ_CHANGE_CNTL__DISPCLK_STEP_SIZE__SHIFT                                                    0x10
+#define DISPCLK_FREQ_CHANGE_CNTL__DISPCLK_FREQ_RAMP_DONE__SHIFT                                               0x14
+#define DISPCLK_FREQ_CHANGE_CNTL__DISPCLK_MAX_ERRDET_CYCLES__SHIFT                                            0x19
+#define DISPCLK_FREQ_CHANGE_CNTL__DCCG_FIFO_ERRDET_RESET__SHIFT                                               0x1c
+#define DISPCLK_FREQ_CHANGE_CNTL__DCCG_FIFO_ERRDET_STATE__SHIFT                                               0x1d
+#define DISPCLK_FREQ_CHANGE_CNTL__DCCG_FIFO_ERRDET_OVR_EN__SHIFT                                              0x1e
+#define DISPCLK_FREQ_CHANGE_CNTL__DISPCLK_CHG_FWD_CORR_DISABLE__SHIFT                                         0x1f
+#define DISPCLK_FREQ_CHANGE_CNTL__DISPCLK_STEP_DELAY_MASK                                                     0x00003FFFL
+#define DISPCLK_FREQ_CHANGE_CNTL__DISPCLK_STEP_SIZE_MASK                                                      0x000F0000L
+#define DISPCLK_FREQ_CHANGE_CNTL__DISPCLK_FREQ_RAMP_DONE_MASK                                                 0x00100000L
+#define DISPCLK_FREQ_CHANGE_CNTL__DISPCLK_MAX_ERRDET_CYCLES_MASK                                              0x0E000000L
+#define DISPCLK_FREQ_CHANGE_CNTL__DCCG_FIFO_ERRDET_RESET_MASK                                                 0x10000000L
+#define DISPCLK_FREQ_CHANGE_CNTL__DCCG_FIFO_ERRDET_STATE_MASK                                                 0x20000000L
+#define DISPCLK_FREQ_CHANGE_CNTL__DCCG_FIFO_ERRDET_OVR_EN_MASK                                                0x40000000L
+#define DISPCLK_FREQ_CHANGE_CNTL__DISPCLK_CHG_FWD_CORR_DISABLE_MASK                                           0x80000000L
+//DC_MEM_GLOBAL_PWR_REQ_CNTL
+#define DC_MEM_GLOBAL_PWR_REQ_CNTL__DC_MEM_GLOBAL_PWR_REQ_DIS__SHIFT                                          0x0
+#define DC_MEM_GLOBAL_PWR_REQ_CNTL__DC_MEM_GLOBAL_PWR_REQ_DIS_MASK                                            0x00000001L
+//DCCG_PERFMON_CNTL
+//DCCG_GATE_DISABLE_CNTL
+#define DCCG_GATE_DISABLE_CNTL__DISPCLK_DCCG_GATE_DISABLE__SHIFT                                              0x0
+#define DCCG_GATE_DISABLE_CNTL__DISPCLK_DCCG_GATE_DISABLE_MASK                                                0x00000001L
+//DISPCLK_CGTT_BLK_CTRL_REG
+//SCLK_CGTT_BLK_CTRL_REG
+//DCCG_CAC_STATUS
+//PIXCLK1_RESYNC_CNTL
+#define PIXCLK1_RESYNC_CNTL__DCCG_DEEP_COLOR_CNTL1__SHIFT                                                     0x4
+#define PIXCLK1_RESYNC_CNTL__DCCG_DEEP_COLOR_CNTL1_MASK                                                       0x00000030L
+//PIXCLK2_RESYNC_CNTL
+//PIXCLK0_RESYNC_CNTL
+//MICROSECOND_TIME_BASE_DIV
+#define MICROSECOND_TIME_BASE_DIV__MICROSECOND_TIME_BASE_DIV__SHIFT                                           0x0
+#define MICROSECOND_TIME_BASE_DIV__XTAL_REF_DIV__SHIFT                                                        0x8
+#define MICROSECOND_TIME_BASE_DIV__MICROSECOND_TIME_BASE_DIV_MASK                                             0x0000007FL
+#define MICROSECOND_TIME_BASE_DIV__XTAL_REF_DIV_MASK                                                          0x00007F00L
+//DCCG_GATE_DISABLE_CNTL2
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKA_FE_GATE_DISABLE__SHIFT                                               0x0
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKB_FE_GATE_DISABLE__SHIFT                                               0x1
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKC_FE_GATE_DISABLE__SHIFT                                               0x2
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKD_FE_GATE_DISABLE__SHIFT                                               0x3
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKE_FE_GATE_DISABLE__SHIFT                                               0x4
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKA_GATE_DISABLE__SHIFT                                                  0x10
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKB_GATE_DISABLE__SHIFT                                                  0x11
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKC_GATE_DISABLE__SHIFT                                                  0x12
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKD_GATE_DISABLE__SHIFT                                                  0x13
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKE_GATE_DISABLE__SHIFT                                                  0x14
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKA_FE_GATE_DISABLE_MASK                                                 0x00000001L
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKB_FE_GATE_DISABLE_MASK                                                 0x00000002L
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKC_FE_GATE_DISABLE_MASK                                                 0x00000004L
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKD_FE_GATE_DISABLE_MASK                                                 0x00000008L
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKE_FE_GATE_DISABLE_MASK                                                 0x00000010L
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKA_GATE_DISABLE_MASK                                                    0x00010000L
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKB_GATE_DISABLE_MASK                                                    0x00020000L
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKC_GATE_DISABLE_MASK                                                    0x00040000L
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKD_GATE_DISABLE_MASK                                                    0x00080000L
+#define DCCG_GATE_DISABLE_CNTL2__SYMCLKE_GATE_DISABLE_MASK                                                    0x00100000L
+//SYMCLK_CGTT_BLK_CTRL_REG
+//PHYPLLF_PIXCLK_RESYNC_CNTL
+#define PHYPLLF_PIXCLK_RESYNC_CNTL__PHYPLLF_PIXCLK_RESYNC_ENABLE__SHIFT                                       0x0
+#define PHYPLLF_PIXCLK_RESYNC_CNTL__PHYPLLF_DCCG_DEEP_COLOR_CNTL__SHIFT                                       0x4
+#define PHYPLLF_PIXCLK_RESYNC_CNTL__PHYPLLF_PIXCLK_ENABLE__SHIFT                                              0x8
+#define PHYPLLF_PIXCLK_RESYNC_CNTL__PHYPLLF_PIXCLK_DOUBLE_RATE_ENABLE__SHIFT                                  0x9
+#define PHYPLLF_PIXCLK_RESYNC_CNTL__PHYPLLF_PIXCLK_RESYNC_ENABLE_MASK                                         0x00000001L
+#define PHYPLLF_PIXCLK_RESYNC_CNTL__PHYPLLF_DCCG_DEEP_COLOR_CNTL_MASK                                         0x00000030L
+#define PHYPLLF_PIXCLK_RESYNC_CNTL__PHYPLLF_PIXCLK_ENABLE_MASK                                                0x00000100L
+#define PHYPLLF_PIXCLK_RESYNC_CNTL__PHYPLLF_PIXCLK_DOUBLE_RATE_ENABLE_MASK                                    0x00000200L
+//DCCG_DISP_CNTL_REG
+//CRTC0_PIXEL_RATE_CNTL
+#define CRTC0_PIXEL_RATE_CNTL__CRTC0_PIXEL_RATE_SOURCE__SHIFT                                                 0x0
+#define CRTC0_PIXEL_RATE_CNTL__DP_DTO0_ENABLE__SHIFT                                                          0x4
+#define CRTC0_PIXEL_RATE_CNTL__CRTC0_PIXEL_RATE_SOURCE_MASK                                                   0x00000003L
+#define CRTC0_PIXEL_RATE_CNTL__DP_DTO0_ENABLE_MASK                                                            0x00000010L
+//DP_DTO0_PHASE
+#define DP_DTO0_PHASE__DP_DTO0_PHASE__SHIFT                                                                   0x0
+#define DP_DTO0_PHASE__DP_DTO0_PHASE_MASK                                                                     0xFFFFFFFFL
+//DP_DTO0_MODULO
+#define DP_DTO0_MODULO__DP_DTO0_MODULO__SHIFT                                                                 0x0
+#define DP_DTO0_MODULO__DP_DTO0_MODULO_MASK                                                                   0xFFFFFFFFL
+//CRTC0_PHYPLL_PIXEL_RATE_CNTL
+#define CRTC0_PHYPLL_PIXEL_RATE_CNTL__CRTC0_PHYPLL_PIXEL_RATE_SOURCE__SHIFT                                   0x0
+#define CRTC0_PHYPLL_PIXEL_RATE_CNTL__CRTC0_PIXEL_RATE_PLL_SOURCE__SHIFT                                      0x4
+#define CRTC0_PHYPLL_PIXEL_RATE_CNTL__CRTC0_PHYPLL_PIXEL_RATE_SOURCE_MASK                                     0x00000007L
+#define CRTC0_PHYPLL_PIXEL_RATE_CNTL__CRTC0_PIXEL_RATE_PLL_SOURCE_MASK                                        0x00000010L
+//CRTC1_PIXEL_RATE_CNTL
+//DP_DTO1_PHASE
+//DP_DTO1_MODULO
+//CRTC1_PHYPLL_PIXEL_RATE_CNTL
+//CRTC2_PIXEL_RATE_CNTL
+//DP_DTO2_PHASE
+//DP_DTO2_MODULO
+//CRTC2_PHYPLL_PIXEL_RATE_CNTL
+//CRTC3_PIXEL_RATE_CNTL
+//DP_DTO3_PHASE
+//DP_DTO3_MODULO
+//CRTC3_PHYPLL_PIXEL_RATE_CNTL
+//CRTC4_PIXEL_RATE_CNTL
+//DP_DTO4_PHASE
+//DP_DTO4_MODULO
+//CRTC4_PHYPLL_PIXEL_RATE_CNTL
+//CRTC5_PIXEL_RATE_CNTL
+//DP_DTO5_PHASE
+//DP_DTO5_MODULO
+//CRTC5_PHYPLL_PIXEL_RATE_CNTL
+//DCCG_SOFT_RESET
+//SYMCLKA_CLOCK_ENABLE
+#define SYMCLKA_CLOCK_ENABLE__SYMCLKA_CLOCK_ENABLE__SHIFT                                                     0x0
+#define SYMCLKA_CLOCK_ENABLE__SYMCLKA_CLOCK_ENABLE_MASK                                                       0x00000001L
+//SYMCLKB_CLOCK_ENABLE
+#define SYMCLKB_CLOCK_ENABLE__SYMCLKB_CLOCK_ENABLE__SHIFT                                                     0x0
+#define SYMCLKB_CLOCK_ENABLE__SYMCLKB_CLOCK_ENABLE_MASK                                                       0x00000001L
+//SYMCLKC_CLOCK_ENABLE
+#define SYMCLKC_CLOCK_ENABLE__SYMCLKC_CLOCK_ENABLE__SHIFT                                                     0x0
+#define SYMCLKC_CLOCK_ENABLE__SYMCLKC_CLOCK_ENABLE_MASK                                                       0x00000001L
+//SYMCLKD_CLOCK_ENABLE
+#define SYMCLKD_CLOCK_ENABLE__SYMCLKD_CLOCK_ENABLE__SHIFT                                                     0x0
+#define SYMCLKD_CLOCK_ENABLE__SYMCLKD_CLOCK_ENABLE_MASK                                                       0x00000001L
+//SYMCLKE_CLOCK_ENABLE
+#define SYMCLKE_CLOCK_ENABLE__SYMCLKE_CLOCK_ENABLE__SHIFT                                                     0x0
+#define SYMCLKE_CLOCK_ENABLE__SYMCLKE_CLOCK_ENABLE_MASK                                                       0x00000001L
+//SYMCLKF_CLOCK_ENABLE
+//DVOACLKD_CNTL
+//DVOACLKC_MVP_CNTL
+//DVOACLKC_CNTL
+//DCCG_AUDIO_DTO_SOURCE
+#define DCCG_AUDIO_DTO_SOURCE__DCCG_AUDIO_DTO0_SOURCE_SEL__SHIFT                                              0x0
+#define DCCG_AUDIO_DTO_SOURCE__DCCG_AUDIO_DTO_SEL__SHIFT                                                      0x4
+#define DCCG_AUDIO_DTO_SOURCE__DCCG_AUDIO_DTO2_USE_512FBR_DTO__SHIFT                                          0x14
+#define DCCG_AUDIO_DTO_SOURCE__DCCG_AUDIO_DTO0_USE_512FBR_DTO__SHIFT                                          0x18
+#define DCCG_AUDIO_DTO_SOURCE__DCCG_AUDIO_DTO1_USE_512FBR_DTO__SHIFT                                          0x1c
+#define DCCG_AUDIO_DTO_SOURCE__DCCG_AUDIO_DTO0_SOURCE_SEL_MASK                                                0x00000007L
+#define DCCG_AUDIO_DTO_SOURCE__DCCG_AUDIO_DTO_SEL_MASK                                                        0x00000030L
+#define DCCG_AUDIO_DTO_SOURCE__DCCG_AUDIO_DTO2_USE_512FBR_DTO_MASK                                            0x00100000L
+#define DCCG_AUDIO_DTO_SOURCE__DCCG_AUDIO_DTO0_USE_512FBR_DTO_MASK                                            0x01000000L
+#define DCCG_AUDIO_DTO_SOURCE__DCCG_AUDIO_DTO1_USE_512FBR_DTO_MASK                                            0x10000000L
+//DCCG_AUDIO_DTO0_PHASE
+#define DCCG_AUDIO_DTO0_PHASE__DCCG_AUDIO_DTO0_PHASE__SHIFT                                                   0x0
+#define DCCG_AUDIO_DTO0_PHASE__DCCG_AUDIO_DTO0_PHASE_MASK                                                     0xFFFFFFFFL
+//DCCG_AUDIO_DTO0_MODULE
+#define DCCG_AUDIO_DTO0_MODULE__DCCG_AUDIO_DTO0_MODULE__SHIFT                                                 0x0
+#define DCCG_AUDIO_DTO0_MODULE__DCCG_AUDIO_DTO0_MODULE_MASK                                                   0xFFFFFFFFL
+//DCCG_AUDIO_DTO1_PHASE
+#define DCCG_AUDIO_DTO1_PHASE__DCCG_AUDIO_DTO1_PHASE__SHIFT                                                   0x0
+#define DCCG_AUDIO_DTO1_PHASE__DCCG_AUDIO_DTO1_PHASE_MASK                                                     0xFFFFFFFFL
+//DCCG_AUDIO_DTO1_MODULE
+#define DCCG_AUDIO_DTO1_MODULE__DCCG_AUDIO_DTO1_MODULE__SHIFT                                                 0x0
+#define DCCG_AUDIO_DTO1_MODULE__DCCG_AUDIO_DTO1_MODULE_MASK                                                   0xFFFFFFFFL
+//DCCG_TEST_CLK_SEL
+//FBC_CNTL
+#define FBC_CNTL__FBC_GRPH_COMP_EN__SHIFT                                                                     0x0
+#define FBC_CNTL__FBC_SRC_SEL__SHIFT                                                                          0x1
+#define FBC_CNTL__FBC_COMP_CLK_GATE_EN__SHIFT                                                                 0x8
+#define FBC_CNTL__FBC_COHERENCY_MODE__SHIFT                                                                   0x10
+#define FBC_CNTL__FBC_EN__SHIFT                                                                               0x1f
+#define FBC_CNTL__FBC_GRPH_COMP_EN_MASK                                                                       0x00000001L
+#define FBC_CNTL__FBC_SRC_SEL_MASK                                                                            0x0000000EL
+#define FBC_CNTL__FBC_COMP_CLK_GATE_EN_MASK                                                                   0x00000100L
+#define FBC_CNTL__FBC_COHERENCY_MODE_MASK                                                                     0x00030000L
+#define FBC_CNTL__FBC_EN_MASK                                                                                 0x80000000L
+//FBC_IDLE_FORCE_CLEAR_MASK
+#define FBC_IDLE_FORCE_CLEAR_MASK__FBC_IDLE_FORCE_CLEAR_MASK__SHIFT                                           0x0
+#define FBC_IDLE_FORCE_CLEAR_MASK__FBC_IDLE_FORCE_CLEAR_MASK_MASK                                             0xFFFFFFFFL
+//FBC_START_STOP_DELAY
+//FBC_COMP_CNTL
+#define FBC_COMP_CNTL__FBC_MIN_COMPRESSION__SHIFT                                                             0x0
+#define FBC_COMP_CNTL__FBC_DEPTH_RGB08_EN__SHIFT                                                              0x13
+#define FBC_COMP_CNTL__FBC_MIN_COMPRESSION_MASK                                                               0x0000000FL
+#define FBC_COMP_CNTL__FBC_DEPTH_RGB08_EN_MASK                                                                0x00080000L
+//FBC_COMP_MODE
+#define FBC_COMP_MODE__FBC_RLE_EN__SHIFT                                                                      0x0
+#define FBC_COMP_MODE__FBC_DPCM4_RGB_EN__SHIFT                                                                0x8
+#define FBC_COMP_MODE__FBC_IND_EN__SHIFT                                                                      0x10
+#define FBC_COMP_MODE__FBC_RLE_EN_MASK                                                                        0x00000001L
+#define FBC_COMP_MODE__FBC_DPCM4_RGB_EN_MASK                                                                  0x00000100L
+#define FBC_COMP_MODE__FBC_IND_EN_MASK                                                                        0x00010000L
+//FBC_IND_LUT0
+//FBC_IND_LUT1
+//FBC_IND_LUT2
+//FBC_IND_LUT3
+//FBC_IND_LUT4
+//FBC_IND_LUT5
+//FBC_IND_LUT6
+//FBC_IND_LUT7
+//FBC_IND_LUT8
+//FBC_IND_LUT9
+//FBC_IND_LUT10
+//FBC_IND_LUT11
+//FBC_IND_LUT12
+//FBC_IND_LUT13
+//FBC_IND_LUT14
+//FBC_IND_LUT15
+//FBC_CSM_REGION_OFFSET_01
+//FBC_CSM_REGION_OFFSET_23
+//FBC_CLIENT_REGION_MASK
+#define FBC_CLIENT_REGION_MASK__FBC_MEMORY_REGION_MASK__SHIFT                                                 0x10
+#define FBC_CLIENT_REGION_MASK__FBC_MEMORY_REGION_MASK_MASK                                                   0x000F0000L
+//FBC_DEBUG_COMP
+//FBC_MISC
+#define FBC_MISC__FBC_INVALIDATE_ON_ERROR__SHIFT                                                              0x3
+#define FBC_MISC__FBC_STOP_ON_HFLIP_EVENT__SHIFT                                                              0xd
+#define FBC_MISC__FBC_DECOMPRESS_ERROR_CLEAR__SHIFT                                                           0x10
+#define FBC_MISC__FBC_SLOW_REQ_INTERVAL__SHIFT                                                                0x18
+#define FBC_MISC__FBC_INVALIDATE_ON_ERROR_MASK                                                                0x00000008L
+#define FBC_MISC__FBC_STOP_ON_HFLIP_EVENT_MASK                                                                0x00002000L
+#define FBC_MISC__FBC_DECOMPRESS_ERROR_CLEAR_MASK                                                             0x00010000L
+#define FBC_MISC__FBC_SLOW_REQ_INTERVAL_MASK                                                                  0x1F000000L
+//FBC_STATUS
+#define FBC_STATUS__FBC_ENABLE_STATUS__SHIFT                                                                  0x0
+#define FBC_STATUS__FBC_ENABLE_STATUS_MASK                                                                    0x00000001L
+//FBC_ALPHA_CNTL
+//FBC_ALPHA_RGB_OVERRIDE
+//PIPE0_PG_CONFIG
+//PIPE0_PG_ENABLE
+//PIPE0_PG_STATUS
+//PIPE1_PG_CONFIG
+//PIPE1_PG_ENABLE
+//PIPE1_PG_STATUS
+//PIPE2_PG_CONFIG
+//PIPE2_PG_ENABLE
+//PIPE2_PG_STATUS
+//PIPE3_PG_CONFIG
+//PIPE3_PG_ENABLE
+//PIPE3_PG_STATUS
+//PIPE4_PG_CONFIG
+//PIPE4_PG_ENABLE
+//PIPE4_PG_STATUS
+//PIPE5_PG_CONFIG
+//PIPE5_PG_ENABLE
+//PIPE5_PG_STATUS
+//DSI_PG_CONFIG
+//DSI_PG_ENABLE
+//DSI_PG_STATUS
+//DCFEV0_PG_CONFIG
+//DCFEV0_PG_ENABLE
+//DCFEV0_PG_STATUS
+//DCPG_INTERRUPT_STATUS
+//DCPG_INTERRUPT_CONTROL
+//DCPG_INTERRUPT_CONTROL2
+//DCFEV1_PG_CONFIG
+//DCFEV1_PG_ENABLE
+//DCFEV1_PG_STATUS
+//DC_IP_REQUEST_CNTL
+#define DC_IP_REQUEST_CNTL__IP_REQUEST_EN__SHIFT                                                              0x0
+#define DC_IP_REQUEST_CNTL__IP_REQUEST_EN_MASK                                                                0x00000001L
+//DC_PGCNTL_STATUS_REG
+//DMIFV_STATUS
+//DMIF_CONTROL
+//DMIF_STATUS
+//DMIF_ARBITRATION_CONTROL
+//PIPE0_ARBITRATION_CONTROL3
+//PIPE1_ARBITRATION_CONTROL3
+//PIPE2_ARBITRATION_CONTROL3
+//PIPE3_ARBITRATION_CONTROL3
+//PIPE4_ARBITRATION_CONTROL3
+//PIPE5_ARBITRATION_CONTROL3
+//DMIF_P_VMID
+//DMIF_ADDR_CALC
+//DMIF_STATUS2
+//PIPE0_MAX_REQUESTS
+//PIPE1_MAX_REQUESTS
+//PIPE2_MAX_REQUESTS
+//PIPE3_MAX_REQUESTS
+//PIPE4_MAX_REQUESTS
+//PIPE5_MAX_REQUESTS
+//LOW_POWER_TILING_CONTROL
+#define LOW_POWER_TILING_CONTROL__LOW_POWER_TILING_ENABLE__SHIFT                                              0x0
+#define LOW_POWER_TILING_CONTROL__LOW_POWER_TILING_MODE__SHIFT                                                0x3
+#define LOW_POWER_TILING_CONTROL__LOW_POWER_TILING_NUM_PIPES__SHIFT                                           0x5
+#define LOW_POWER_TILING_CONTROL__LOW_POWER_TILING_NUM_BANKS__SHIFT                                           0x8
+#define LOW_POWER_TILING_CONTROL__LOW_POWER_TILING_PIPE_INTERLEAVE_SIZE__SHIFT                                0xb
+#define LOW_POWER_TILING_CONTROL__LOW_POWER_TILING_ROW_SIZE__SHIFT                                            0xc
+#define LOW_POWER_TILING_CONTROL__LOW_POWER_TILING_ROWS_PER_CHAN__SHIFT                                       0x10
+#define LOW_POWER_TILING_CONTROL__LOW_POWER_TILING_ENABLE_MASK                                                0x00000001L
+#define LOW_POWER_TILING_CONTROL__LOW_POWER_TILING_MODE_MASK                                                  0x00000018L
+#define LOW_POWER_TILING_CONTROL__LOW_POWER_TILING_NUM_PIPES_MASK                                             0x000000E0L
+#define LOW_POWER_TILING_CONTROL__LOW_POWER_TILING_NUM_BANKS_MASK                                             0x00000700L
+#define LOW_POWER_TILING_CONTROL__LOW_POWER_TILING_PIPE_INTERLEAVE_SIZE_MASK                                  0x00000800L
+#define LOW_POWER_TILING_CONTROL__LOW_POWER_TILING_ROW_SIZE_MASK                                              0x00007000L
+#define LOW_POWER_TILING_CONTROL__LOW_POWER_TILING_ROWS_PER_CHAN_MASK                                         0x0FFF0000L
+//MCIF_CONTROL
+//MCIF_WRITE_COMBINE_CONTROL
+//MCIF_PHASE0_OUTSTANDING_COUNTER
+//CC_DC_PIPE_DIS
+//SMU_WM_CONTROL
+//RBBMIF_TIMEOUT
+//RBBMIF_STATUS
+//RBBMIF_TIMEOUT_DIS
+//DCI_MEM_PWR_STATUS
+#define DCI_MEM_PWR_STATUS__DMCU_IRAM_MEM_PWR_STATE__SHIFT                                                    0xb
+#define DCI_MEM_PWR_STATUS__DMCU_IRAM_MEM_PWR_STATE_MASK                                                      0x00000800L
+//DCI_MEM_PWR_STATUS2
+//DCI_CLK_CNTL
+//DCI_CLK_CNTL2
+//DCI_MEM_PWR_CNTL
+//DCI_MEM_PWR_CNTL2
+//DCI_MEM_PWR_CNTL3
+//PIPE0_DMIF_BUFFER_CONTROL
+#define PIPE0_DMIF_BUFFER_CONTROL__DMIF_BUFFERS_ALLOCATED__SHIFT                                              0x0
+#define PIPE0_DMIF_BUFFER_CONTROL__DMIF_BUFFERS_ALLOCATION_COMPLETED__SHIFT                                   0x4
+#define PIPE0_DMIF_BUFFER_CONTROL__DMIF_BUFFERS_ALLOCATED_MASK                                                0x00000007L
+#define PIPE0_DMIF_BUFFER_CONTROL__DMIF_BUFFERS_ALLOCATION_COMPLETED_MASK                                     0x00000010L
+//PIPE1_DMIF_BUFFER_CONTROL
+//PIPE2_DMIF_BUFFER_CONTROL
+//PIPE3_DMIF_BUFFER_CONTROL
+//PIPE4_DMIF_BUFFER_CONTROL
+//PIPE5_DMIF_BUFFER_CONTROL
+//RBBMIF_STATUS_FLAG
+//DCI_SOFT_RESET
+//DMIF_URG_OVERRIDE
+//PIPE6_ARBITRATION_CONTROL3
+//PIPE7_ARBITRATION_CONTROL3
+//PIPE6_MAX_REQUESTS
+//PIPE7_MAX_REQUESTS
+//DVMM_REG_RD_STATUS
+//DVMM_REG_RD_DATA
+//DVMM_PTE_REQ
+#define DVMM_PTE_REQ__MAX_PTEREQ_TO_ISSUE__SHIFT                                                              0x0
+#define DVMM_PTE_REQ__HFLIP_PTEREQ_PER_CHUNK_INT__SHIFT                                                       0x8
+#define DVMM_PTE_REQ__HFLIP_PTEREQ_PER_CHUNK_MULTIPLIER__SHIFT                                                0x10
+#define DVMM_PTE_REQ__MAX_PTEREQ_TO_ISSUE_MASK                                                                0x000000FFL
+#define DVMM_PTE_REQ__HFLIP_PTEREQ_PER_CHUNK_INT_MASK                                                         0x0000FF00L
+#define DVMM_PTE_REQ__HFLIP_PTEREQ_PER_CHUNK_MULTIPLIER_MASK                                                  0x003F0000L
+//DVMM_CNTL
+//DVMM_FAULT_STATUS
+//DVMM_FAULT_ADDR
+//FMON_CTRL
+//DVMM_PTE_PGMEM_CONTROL
+//DVMM_PTE_PGMEM_STATE
+//MCIF_PHASE1_OUTSTANDING_COUNTER
+//MCIF_PHASE2_OUTSTANDING_COUNTER
+//MCIF_WB_PHASE0_OUTSTANDING_COUNTER
+//MCIF_WB_PHASE1_OUTSTANDING_COUNTER
+//DCI_MEM_PWR_CNTL4
+//MCIF_WB_MISC_CTRL
+//DCI_MEM_PWR_STATUS3
+//DMIF_CURSOR_CONTROL
+//DMIF_CURSOR_MEM_CONTROL
+//DCHUB_FB_LOCATION
+#define DCHUB_FB_LOCATION__FB_BASE__SHIFT                                                                     0x0
+#define DCHUB_FB_LOCATION__FB_TOP__SHIFT                                                                      0x10
+#define DCHUB_FB_LOCATION__FB_BASE_MASK                                                                       0x0000FFFFL
+#define DCHUB_FB_LOCATION__FB_TOP_MASK                                                                        0xFFFF0000L
+//DCHUB_FB_OFFSET
+//DCHUB_AGP_BASE
+#define DCHUB_AGP_BASE__AGP_BASE__SHIFT                                                                       0x0
+#define DCHUB_AGP_BASE__AGP_BASE_MASK                                                                         0x003FFFFFL
+//DCHUB_AGP_BOT
+#define DCHUB_AGP_BOT__AGP_BOT__SHIFT                                                                         0x0
+#define DCHUB_AGP_BOT__AGP_BOT_MASK                                                                           0x0003FFFFL
+//DCHUB_AGP_TOP
+#define DCHUB_AGP_TOP__AGP_TOP__SHIFT                                                                         0x0
+#define DCHUB_AGP_TOP__AGP_TOP_MASK                                                                           0x0003FFFFL
+//DCHUB_DRAM_APER_BASE
+//DCHUB_DRAM_APER_DEF
+//DCHUB_DRAM_APER_TOP
+//DCHUB_CONTROL_STATUS
+//WB_ENABLE
+#define WB_ENABLE__WB_ENABLE__SHIFT                                                                           0x0
+#define WB_ENABLE__WB_ENABLE_MASK                                                                             0x00000001L
+//WB_EC_CONFIG
+#define WB_EC_CONFIG__DISPCLK_R_WB_GATE_DIS__SHIFT                                                            0x0
+#define WB_EC_CONFIG__DISPCLK_G_WB_GATE_DIS__SHIFT                                                            0x1
+#define WB_EC_CONFIG__DISPCLK_G_WBSCL_GATE_DIS__SHIFT                                                         0x2
+#define WB_EC_CONFIG__WB_TEST_CLK_SEL__SHIFT                                                                  0x3
+#define WB_EC_CONFIG__WB_LB_LS_DIS__SHIFT                                                                     0x7
+#define WB_EC_CONFIG__WB_LB_SD_DIS__SHIFT                                                                     0x8
+#define WB_EC_CONFIG__WB_LUT_LS_DIS__SHIFT                                                                    0x9
+#define WB_EC_CONFIG__WBSCL_LB_MEM_PWR_MODE_SEL__SHIFT                                                        0xc
+#define WB_EC_CONFIG__WBSCL_LB_MEM_PWR_DIS__SHIFT                                                             0xe
+#define WB_EC_CONFIG__WBSCL_LB_MEM_PWR_FORCE__SHIFT                                                           0xf
+#define WB_EC_CONFIG__WBSCL_LB_MEM_PWR_STATE__SHIFT                                                           0x15
+#define WB_EC_CONFIG__WB_RAM_PW_SAVE_MODE__SHIFT                                                              0x17
+#define WB_EC_CONFIG__DISPCLK_R_WB_GATE_DIS_MASK                                                              0x00000001L
+#define WB_EC_CONFIG__DISPCLK_G_WB_GATE_DIS_MASK                                                              0x00000002L
+#define WB_EC_CONFIG__DISPCLK_G_WBSCL_GATE_DIS_MASK                                                           0x00000004L
+#define WB_EC_CONFIG__WB_TEST_CLK_SEL_MASK                                                                    0x00000078L
+#define WB_EC_CONFIG__WB_LB_LS_DIS_MASK                                                                       0x00000080L
+#define WB_EC_CONFIG__WB_LB_SD_DIS_MASK                                                                       0x00000100L
+#define WB_EC_CONFIG__WB_LUT_LS_DIS_MASK                                                                      0x00000200L
+#define WB_EC_CONFIG__WBSCL_LB_MEM_PWR_MODE_SEL_MASK                                                          0x00003000L
+#define WB_EC_CONFIG__WBSCL_LB_MEM_PWR_DIS_MASK                                                               0x00004000L
+#define WB_EC_CONFIG__WBSCL_LB_MEM_PWR_FORCE_MASK                                                             0x00018000L
+#define WB_EC_CONFIG__WBSCL_LB_MEM_PWR_STATE_MASK                                                             0x00600000L
+#define WB_EC_CONFIG__WB_RAM_PW_SAVE_MODE_MASK                                                                0x00800000L
+//CNV_MODE
+#define CNV_MODE__CNV_FRAME_CAPTURE_RATE__SHIFT                                                               0x8
+#define CNV_MODE__CNV_WINDOW_CROP_EN__SHIFT                                                                   0xc
+#define CNV_MODE__CNV_STEREO_TYPE__SHIFT                                                                      0xd
+#define CNV_MODE__CNV_INTERLACED_MODE__SHIFT                                                                  0xf
+#define CNV_MODE__CNV_EYE_SELECTION__SHIFT                                                                    0x10
+#define CNV_MODE__CNV_STEREO_POLARITY__SHIFT                                                                  0x12
+#define CNV_MODE__CNV_INTERLACED_FIELD_ORDER__SHIFT                                                           0x13
+#define CNV_MODE__CNV_STEREO_SPLIT__SHIFT                                                                     0x14
+#define CNV_MODE__CNV_NEW_CONTENT__SHIFT                                                                      0x18
+#define CNV_MODE__CNV_FRAME_CAPTURE_EN__SHIFT                                                                 0x1f
+#define CNV_MODE__CNV_FRAME_CAPTURE_RATE_MASK                                                                 0x00000300L
+#define CNV_MODE__CNV_WINDOW_CROP_EN_MASK                                                                     0x00001000L
+#define CNV_MODE__CNV_STEREO_TYPE_MASK                                                                        0x00006000L
+#define CNV_MODE__CNV_INTERLACED_MODE_MASK                                                                    0x00008000L
+#define CNV_MODE__CNV_EYE_SELECTION_MASK                                                                      0x00030000L
+#define CNV_MODE__CNV_STEREO_POLARITY_MASK                                                                    0x00040000L
+#define CNV_MODE__CNV_INTERLACED_FIELD_ORDER_MASK                                                             0x00080000L
+#define CNV_MODE__CNV_STEREO_SPLIT_MASK                                                                       0x00100000L
+#define CNV_MODE__CNV_NEW_CONTENT_MASK                                                                        0x01000000L
+#define CNV_MODE__CNV_FRAME_CAPTURE_EN_MASK                                                                   0x80000000L
+//CNV_WINDOW_START
+#define CNV_WINDOW_START__CNV_WINDOW_START_X__SHIFT                                                           0x0
+#define CNV_WINDOW_START__CNV_WINDOW_START_Y__SHIFT                                                           0x10
+#define CNV_WINDOW_START__CNV_WINDOW_START_X_MASK                                                             0x00000FFFL
+#define CNV_WINDOW_START__CNV_WINDOW_START_Y_MASK                                                             0x0FFF0000L
+//CNV_WINDOW_SIZE
+#define CNV_WINDOW_SIZE__CNV_WINDOW_WIDTH__SHIFT                                                              0x0
+#define CNV_WINDOW_SIZE__CNV_WINDOW_HEIGHT__SHIFT                                                             0x10
+#define CNV_WINDOW_SIZE__CNV_WINDOW_WIDTH_MASK                                                                0x00000FFFL
+#define CNV_WINDOW_SIZE__CNV_WINDOW_HEIGHT_MASK                                                               0x0FFF0000L
+//CNV_UPDATE
+#define CNV_UPDATE__CNV_UPDATE_PENDING__SHIFT                                                                 0x0
+#define CNV_UPDATE__CNV_UPDATE_TAKEN__SHIFT                                                                   0x8
+#define CNV_UPDATE__CNV_UPDATE_LOCK__SHIFT                                                                    0x10
+#define CNV_UPDATE__CNV_UPDATE_PENDING_MASK                                                                   0x00000001L
+#define CNV_UPDATE__CNV_UPDATE_TAKEN_MASK                                                                     0x00000100L
+#define CNV_UPDATE__CNV_UPDATE_LOCK_MASK                                                                      0x00010000L
+//CNV_SOURCE_SIZE
+#define CNV_SOURCE_SIZE__CNV_SOURCE_WIDTH__SHIFT                                                              0x0
+#define CNV_SOURCE_SIZE__CNV_SOURCE_HEIGHT__SHIFT                                                             0x10
+#define CNV_SOURCE_SIZE__CNV_SOURCE_WIDTH_MASK                                                                0x00007FFFL
+#define CNV_SOURCE_SIZE__CNV_SOURCE_HEIGHT_MASK                                                               0x7FFF0000L
+//CNV_CSC_CONTROL
+//CNV_CSC_C11_C12
+//CNV_CSC_C13_C14
+//CNV_CSC_C21_C22
+//CNV_CSC_C23_C24
+//CNV_CSC_C31_C32
+//CNV_CSC_C33_C34
+//CNV_CSC_ROUND_OFFSET_R
+//CNV_CSC_ROUND_OFFSET_G
+//CNV_CSC_ROUND_OFFSET_B
+//CNV_CSC_CLAMP_R
+//CNV_CSC_CLAMP_G
+//CNV_CSC_CLAMP_B
+//CNV_TEST_CNTL
+#define CNV_TEST_CNTL__CNV_TEST_CRC_EN__SHIFT                                                                 0x4
+#define CNV_TEST_CNTL__CNV_TEST_CRC_CONT_EN__SHIFT                                                            0x8
+#define CNV_TEST_CNTL__CNV_TEST_CRC_EN_MASK                                                                   0x00000010L
+#define CNV_TEST_CNTL__CNV_TEST_CRC_CONT_EN_MASK                                                              0x00000100L
+//CNV_TEST_CRC_RED
+#define CNV_TEST_CRC_RED__CNV_TEST_CRC_RED_MASK__SHIFT                                                        0x4
+#define CNV_TEST_CRC_RED__CNV_TEST_CRC_SIG_RED__SHIFT                                                         0x10
+#define CNV_TEST_CRC_RED__CNV_TEST_CRC_RED_MASK_MASK                                                          0x0000FFF0L
+#define CNV_TEST_CRC_RED__CNV_TEST_CRC_SIG_RED_MASK                                                           0xFFFF0000L
+//CNV_TEST_CRC_GREEN
+#define CNV_TEST_CRC_GREEN__CNV_TEST_CRC_GREEN_MASK__SHIFT                                                    0x4
+#define CNV_TEST_CRC_GREEN__CNV_TEST_CRC_SIG_GREEN__SHIFT                                                     0x10
+#define CNV_TEST_CRC_GREEN__CNV_TEST_CRC_GREEN_MASK_MASK                                                      0x0000FFF0L
+#define CNV_TEST_CRC_GREEN__CNV_TEST_CRC_SIG_GREEN_MASK                                                       0xFFFF0000L
+//CNV_TEST_CRC_BLUE
+#define CNV_TEST_CRC_BLUE__CNV_TEST_CRC_BLUE_MASK__SHIFT                                                      0x4
+#define CNV_TEST_CRC_BLUE__CNV_TEST_CRC_SIG_BLUE__SHIFT                                                       0x10
+#define CNV_TEST_CRC_BLUE__CNV_TEST_CRC_BLUE_MASK_MASK                                                        0x0000FFF0L
+#define CNV_TEST_CRC_BLUE__CNV_TEST_CRC_SIG_BLUE_MASK                                                         0xFFFF0000L
+//CNV_INPUT_SELECT
+//WB_SOFT_RESET
+#define WB_SOFT_RESET__WB_SOFT_RESET__SHIFT                                                                   0x0
+#define WB_SOFT_RESET__WB_SOFT_RESET_MASK                                                                     0x00000001L
+//WB_WARM_UP_MODE_CTL1
+#define WB_WARM_UP_MODE_CTL1__WIDTH_WARMUP__SHIFT                                                             0x0
+#define WB_WARM_UP_MODE_CTL1__HEIGHT_WARMUP__SHIFT                                                            0x10
+#define WB_WARM_UP_MODE_CTL1__GMC_WARM_UP_ENABLE__SHIFT                                                       0x1f
+#define WB_WARM_UP_MODE_CTL1__WIDTH_WARMUP_MASK                                                               0x00007FFFL
+#define WB_WARM_UP_MODE_CTL1__HEIGHT_WARMUP_MASK                                                              0x7FFF0000L
+#define WB_WARM_UP_MODE_CTL1__GMC_WARM_UP_ENABLE_MASK                                                         0x80000000L
+//WB_WARM_UP_MODE_CTL2
+#define WB_WARM_UP_MODE_CTL2__DATA_VALUE_WARMUP__SHIFT                                                        0x0
+#define WB_WARM_UP_MODE_CTL2__MODE_WARMUP__SHIFT                                                              0x8
+#define WB_WARM_UP_MODE_CTL2__DATA_VALUE_WARMUP_MASK                                                          0x000000FFL
+#define WB_WARM_UP_MODE_CTL2__MODE_WARMUP_MASK                                                                0x00000100L
+//WBSCL_COEF_RAM_SELECT
+#define WBSCL_COEF_RAM_SELECT__WBSCL_COEF_RAM_TAP_PAIR_IDX__SHIFT                                             0x0
+#define WBSCL_COEF_RAM_SELECT__WBSCL_COEF_RAM_PHASE__SHIFT                                                    0x8
+#define WBSCL_COEF_RAM_SELECT__WBSCL_COEF_RAM_FILTER_TYPE__SHIFT                                              0x10
+#define WBSCL_COEF_RAM_SELECT__WBSCL_COEF_RAM_TAP_PAIR_IDX_MASK                                               0x00000007L
+#define WBSCL_COEF_RAM_SELECT__WBSCL_COEF_RAM_PHASE_MASK                                                      0x00000F00L
+#define WBSCL_COEF_RAM_SELECT__WBSCL_COEF_RAM_FILTER_TYPE_MASK                                                0x00030000L
+//WBSCL_COEF_RAM_TAP_DATA
+#define WBSCL_COEF_RAM_TAP_DATA__WBSCL_COEF_RAM_EVEN_TAP_COEF__SHIFT                                          0x0
+#define WBSCL_COEF_RAM_TAP_DATA__WBSCL_COEF_RAM_EVEN_TAP_COEF_EN__SHIFT                                       0xf
+#define WBSCL_COEF_RAM_TAP_DATA__WBSCL_COEF_RAM_ODD_TAP_COEF__SHIFT                                           0x10
+#define WBSCL_COEF_RAM_TAP_DATA__WBSCL_COEF_RAM_ODD_TAP_COEF_EN__SHIFT                                        0x1f
+#define WBSCL_COEF_RAM_TAP_DATA__WBSCL_COEF_RAM_EVEN_TAP_COEF_MASK                                            0x00003FFFL
+#define WBSCL_COEF_RAM_TAP_DATA__WBSCL_COEF_RAM_EVEN_TAP_COEF_EN_MASK                                         0x00008000L
+#define WBSCL_COEF_RAM_TAP_DATA__WBSCL_COEF_RAM_ODD_TAP_COEF_MASK                                             0x3FFF0000L
+#define WBSCL_COEF_RAM_TAP_DATA__WBSCL_COEF_RAM_ODD_TAP_COEF_EN_MASK                                          0x80000000L
+//WBSCL_MODE
+#define WBSCL_MODE__WBSCL_MODE__SHIFT                                                                         0x0
+#define WBSCL_MODE__WBSCL_MODE_MASK                                                                           0x00000003L
+//WBSCL_TAP_CONTROL
+#define WBSCL_TAP_CONTROL__WBSCL_V_NUM_OF_TAPS_Y_RGB__SHIFT                                                   0x0
+#define WBSCL_TAP_CONTROL__WBSCL_V_NUM_OF_TAPS_CBCR__SHIFT                                                    0x4
+#define WBSCL_TAP_CONTROL__WBSCL_H_NUM_OF_TAPS_Y_RGB__SHIFT                                                   0x8
+#define WBSCL_TAP_CONTROL__WBSCL_H_NUM_OF_TAPS_CBCR__SHIFT                                                    0xc
+#define WBSCL_TAP_CONTROL__WBSCL_V_NUM_OF_TAPS_Y_RGB_MASK                                                     0x0000000FL
+#define WBSCL_TAP_CONTROL__WBSCL_V_NUM_OF_TAPS_CBCR_MASK                                                      0x000000F0L
+#define WBSCL_TAP_CONTROL__WBSCL_H_NUM_OF_TAPS_Y_RGB_MASK                                                     0x00000F00L
+#define WBSCL_TAP_CONTROL__WBSCL_H_NUM_OF_TAPS_CBCR_MASK                                                      0x0000F000L
+//WBSCL_DEST_SIZE
+#define WBSCL_DEST_SIZE__WBSCL_DEST_HEIGHT__SHIFT                                                             0x0
+#define WBSCL_DEST_SIZE__WBSCL_DEST_WIDTH__SHIFT                                                              0x10
+#define WBSCL_DEST_SIZE__WBSCL_DEST_HEIGHT_MASK                                                               0x00007FFFL
+#define WBSCL_DEST_SIZE__WBSCL_DEST_WIDTH_MASK                                                                0x7FFF0000L
+//WBSCL_HORZ_FILTER_SCALE_RATIO
+#define WBSCL_HORZ_FILTER_SCALE_RATIO__WBSCL_H_SCALE_RATIO__SHIFT                                             0x0
+#define WBSCL_HORZ_FILTER_SCALE_RATIO__WBSCL_H_SCALE_RATIO_MASK                                               0x07FFFFFFL
+//WBSCL_HORZ_FILTER_INIT_Y_RGB
+#define WBSCL_HORZ_FILTER_INIT_Y_RGB__WBSCL_H_INIT_FRAC_Y_RGB__SHIFT                                          0x0
+#define WBSCL_HORZ_FILTER_INIT_Y_RGB__WBSCL_H_INIT_INT_Y_RGB__SHIFT                                           0x18
+#define WBSCL_HORZ_FILTER_INIT_Y_RGB__WBSCL_H_INIT_FRAC_Y_RGB_MASK                                            0x00FFFFFFL
+#define WBSCL_HORZ_FILTER_INIT_Y_RGB__WBSCL_H_INIT_INT_Y_RGB_MASK                                             0x1F000000L
+//WBSCL_HORZ_FILTER_INIT_CBCR
+#define WBSCL_HORZ_FILTER_INIT_CBCR__WBSCL_H_INIT_FRAC_CBCR__SHIFT                                            0x0
+#define WBSCL_HORZ_FILTER_INIT_CBCR__WBSCL_H_INIT_INT_CBCR__SHIFT                                             0x18
+#define WBSCL_HORZ_FILTER_INIT_CBCR__WBSCL_H_INIT_FRAC_CBCR_MASK                                              0x00FFFFFFL
+#define WBSCL_HORZ_FILTER_INIT_CBCR__WBSCL_H_INIT_INT_CBCR_MASK                                               0x1F000000L
+//WBSCL_VERT_FILTER_SCALE_RATIO
+#define WBSCL_VERT_FILTER_SCALE_RATIO__WBSCL_V_SCALE_RATIO__SHIFT                                             0x0
+#define WBSCL_VERT_FILTER_SCALE_RATIO__WBSCL_V_SCALE_RATIO_MASK                                               0x07FFFFFFL
+//WBSCL_VERT_FILTER_INIT_Y_RGB
+#define WBSCL_VERT_FILTER_INIT_Y_RGB__WBSCL_V_INIT_FRAC_Y_RGB__SHIFT                                          0x0
+#define WBSCL_VERT_FILTER_INIT_Y_RGB__WBSCL_V_INIT_INT_Y_RGB__SHIFT                                           0x18
+#define WBSCL_VERT_FILTER_INIT_Y_RGB__WBSCL_V_INIT_FRAC_Y_RGB_MASK                                            0x00FFFFFFL
+#define WBSCL_VERT_FILTER_INIT_Y_RGB__WBSCL_V_INIT_INT_Y_RGB_MASK                                             0x1F000000L
+//WBSCL_VERT_FILTER_INIT_CBCR
+#define WBSCL_VERT_FILTER_INIT_CBCR__WBSCL_V_INIT_FRAC_CBCR__SHIFT                                            0x0
+#define WBSCL_VERT_FILTER_INIT_CBCR__WBSCL_V_INIT_INT_CBCR__SHIFT                                             0x18
+#define WBSCL_VERT_FILTER_INIT_CBCR__WBSCL_V_INIT_FRAC_CBCR_MASK                                              0x00FFFFFFL
+#define WBSCL_VERT_FILTER_INIT_CBCR__WBSCL_V_INIT_INT_CBCR_MASK                                               0x1F000000L
+//WBSCL_ROUND_OFFSET
+#define WBSCL_ROUND_OFFSET__WBSCL_ROUND_OFFSET_Y_RGB__SHIFT                                                   0x0
+#define WBSCL_ROUND_OFFSET__WBSCL_ROUND_OFFSET_CBCR__SHIFT                                                    0x10
+#define WBSCL_ROUND_OFFSET__WBSCL_ROUND_OFFSET_Y_RGB_MASK                                                     0x0000FFFFL
+#define WBSCL_ROUND_OFFSET__WBSCL_ROUND_OFFSET_CBCR_MASK                                                      0xFFFF0000L
+//WBSCL_CLAMP
+//WBSCL_OVERFLOW_STATUS
+#define WBSCL_OVERFLOW_STATUS__WBSCL_DATA_OVERFLOW_FLAG__SHIFT                                                0x0
+#define WBSCL_OVERFLOW_STATUS__WBSCL_DATA_OVERFLOW_ACK__SHIFT                                                 0x8
+#define WBSCL_OVERFLOW_STATUS__WBSCL_DATA_OVERFLOW_MASK__SHIFT                                                0xc
+#define WBSCL_OVERFLOW_STATUS__WBSCL_DATA_OVERFLOW_INT_STATUS__SHIFT                                          0x10
+#define WBSCL_OVERFLOW_STATUS__WBSCL_DATA_OVERFLOW_INT_TYPE__SHIFT                                            0x14
+#define WBSCL_OVERFLOW_STATUS__WBSCL_DATA_OVERFLOW_FLAG_MASK                                                  0x00000001L
+#define WBSCL_OVERFLOW_STATUS__WBSCL_DATA_OVERFLOW_ACK_MASK                                                   0x00000100L
+#define WBSCL_OVERFLOW_STATUS__WBSCL_DATA_OVERFLOW_MASK_MASK                                                  0x00001000L
+#define WBSCL_OVERFLOW_STATUS__WBSCL_DATA_OVERFLOW_INT_STATUS_MASK                                            0x00010000L
+#define WBSCL_OVERFLOW_STATUS__WBSCL_DATA_OVERFLOW_INT_TYPE_MASK                                              0x00100000L
+//WBSCL_COEF_RAM_CONFLICT_STATUS
+#define WBSCL_COEF_RAM_CONFLICT_STATUS__WBSCL_HOST_CONFLICT_FLAG__SHIFT                                       0x0
+#define WBSCL_COEF_RAM_CONFLICT_STATUS__WBSCL_HOST_CONFLICT_ACK__SHIFT                                        0x8
+#define WBSCL_COEF_RAM_CONFLICT_STATUS__WBSCL_HOST_CONFLICT_MASK__SHIFT                                       0xc
+#define WBSCL_COEF_RAM_CONFLICT_STATUS__WBSCL_HOST_CONFLICT_INT_STATUS__SHIFT                                 0x10
+#define WBSCL_COEF_RAM_CONFLICT_STATUS__WBSCL_HOST_CONFLICT_INT_TYPE__SHIFT                                   0x14
+#define WBSCL_COEF_RAM_CONFLICT_STATUS__WBSCL_HOST_CONFLICT_FLAG_MASK                                         0x00000001L
+#define WBSCL_COEF_RAM_CONFLICT_STATUS__WBSCL_HOST_CONFLICT_ACK_MASK                                          0x00000100L
+#define WBSCL_COEF_RAM_CONFLICT_STATUS__WBSCL_HOST_CONFLICT_MASK_MASK                                         0x00001000L
+#define WBSCL_COEF_RAM_CONFLICT_STATUS__WBSCL_HOST_CONFLICT_INT_STATUS_MASK                                   0x00010000L
+#define WBSCL_COEF_RAM_CONFLICT_STATUS__WBSCL_HOST_CONFLICT_INT_TYPE_MASK                                     0x00100000L
+//WBSCL_OUTSIDE_PIX_STRATEGY
+#define WBSCL_OUTSIDE_PIX_STRATEGY__WBSCL_OUTSIDE_PIX_STRATEGY__SHIFT                                         0x0
+#define WBSCL_OUTSIDE_PIX_STRATEGY__WBSCL_BLACK_COLOR_G_Y__SHIFT                                              0x10
+#define WBSCL_OUTSIDE_PIX_STRATEGY__WBSCL_OUTSIDE_PIX_STRATEGY_MASK                                           0x00000001L
+#define WBSCL_OUTSIDE_PIX_STRATEGY__WBSCL_BLACK_COLOR_G_Y_MASK                                                0x00FF0000L
+//WBSCL_TEST_CNTL
+#define WBSCL_TEST_CNTL__WBSCL_TEST_CRC_EN__SHIFT                                                             0x4
+#define WBSCL_TEST_CNTL__WBSCL_TEST_CRC_CONT_EN__SHIFT                                                        0x8
+#define WBSCL_TEST_CNTL__WBSCL_TEST_CRC_EN_MASK                                                               0x00000010L
+#define WBSCL_TEST_CNTL__WBSCL_TEST_CRC_CONT_EN_MASK                                                          0x00000100L
+//WBSCL_TEST_CRC_RED
+#define WBSCL_TEST_CRC_RED__WBSCL_TEST_CRC_RED_MASK__SHIFT                                                    0x8
+#define WBSCL_TEST_CRC_RED__WBSCL_TEST_CRC_SIG_RED__SHIFT                                                     0x10
+#define WBSCL_TEST_CRC_RED__WBSCL_TEST_CRC_RED_MASK_MASK                                                      0x0000FF00L
+#define WBSCL_TEST_CRC_RED__WBSCL_TEST_CRC_SIG_RED_MASK                                                       0xFFFF0000L
+//WBSCL_TEST_CRC_GREEN
+#define WBSCL_TEST_CRC_GREEN__WBSCL_TEST_CRC_GREEN_MASK__SHIFT                                                0x0
+#define WBSCL_TEST_CRC_GREEN__WBSCL_TEST_CRC_SIG_GREEN__SHIFT                                                 0x10
+#define WBSCL_TEST_CRC_GREEN__WBSCL_TEST_CRC_GREEN_MASK_MASK                                                  0x0000FFFFL
+#define WBSCL_TEST_CRC_GREEN__WBSCL_TEST_CRC_SIG_GREEN_MASK                                                   0xFFFF0000L
+//WBSCL_TEST_CRC_BLUE
+#define WBSCL_TEST_CRC_BLUE__WBSCL_TEST_CRC_BLUE_MASK__SHIFT                                                  0x8
+#define WBSCL_TEST_CRC_BLUE__WBSCL_TEST_CRC_SIG_BLUE__SHIFT                                                   0x10
+#define WBSCL_TEST_CRC_BLUE__WBSCL_TEST_CRC_BLUE_MASK_MASK                                                    0x0000FF00L
+#define WBSCL_TEST_CRC_BLUE__WBSCL_TEST_CRC_SIG_BLUE_MASK                                                     0xFFFF0000L
+//WBSCL_BACKPRESSURE_CNT_EN
+#define WBSCL_BACKPRESSURE_CNT_EN__WBSCL_BACKPRESSURE_CNT_EN__SHIFT                                           0x0
+#define WBSCL_BACKPRESSURE_CNT_EN__WBSCL_BACKPRESSURE_CNT_EN_MASK                                             0x00000001L
+//WB_MCIF_BACKPRESSURE_CNT
+#define WB_MCIF_BACKPRESSURE_CNT__WB_MCIF_Y_MAX_BACKPRESSURE__SHIFT                                           0x0
+#define WB_MCIF_BACKPRESSURE_CNT__WB_MCIF_C_MAX_BACKPRESSURE__SHIFT                                           0x10
+#define WB_MCIF_BACKPRESSURE_CNT__WB_MCIF_Y_MAX_BACKPRESSURE_MASK                                             0x0000FFFFL
+#define WB_MCIF_BACKPRESSURE_CNT__WB_MCIF_C_MAX_BACKPRESSURE_MASK                                             0xFFFF0000L
+//WBSCL_RAM_SHUTDOWN
+//DMCU_CTRL
+#define DMCU_CTRL__DMCU_ENABLE__SHIFT                                                                         0x4
+#define DMCU_CTRL__DMCU_ENABLE_MASK                                                                           0x00000010L
+//DMCU_STATUS
+#define DMCU_STATUS__UC_IN_RESET__SHIFT                                                                       0x0
+#define DMCU_STATUS__UC_IN_STOP_MODE__SHIFT                                                                   0x2
+#define DMCU_STATUS__UC_IN_RESET_MASK                                                                         0x00000001L
+#define DMCU_STATUS__UC_IN_STOP_MODE_MASK                                                                     0x00000004L
+//DMCU_PC_START_ADDR
+//DMCU_FW_START_ADDR
+//DMCU_FW_END_ADDR
+//DMCU_FW_ISR_START_ADDR
+//DMCU_FW_CS_HI
+//DMCU_FW_CS_LO
+//DMCU_RAM_ACCESS_CTRL
+#define DMCU_RAM_ACCESS_CTRL__IRAM_WR_ADDR_AUTO_INC__SHIFT                                                    0x2
+#define DMCU_RAM_ACCESS_CTRL__IRAM_RD_ADDR_AUTO_INC__SHIFT                                                    0x3
+#define DMCU_RAM_ACCESS_CTRL__IRAM_HOST_ACCESS_EN__SHIFT                                                      0x5
+#define DMCU_RAM_ACCESS_CTRL__IRAM_WR_ADDR_AUTO_INC_MASK                                                      0x00000004L
+#define DMCU_RAM_ACCESS_CTRL__IRAM_RD_ADDR_AUTO_INC_MASK                                                      0x00000008L
+#define DMCU_RAM_ACCESS_CTRL__IRAM_HOST_ACCESS_EN_MASK                                                        0x00000020L
+//DMCU_ERAM_WR_CTRL
+//DMCU_ERAM_WR_DATA
+//DMCU_ERAM_RD_CTRL
+//DMCU_ERAM_RD_DATA
+//DMCU_IRAM_WR_CTRL
+//DMCU_IRAM_WR_DATA
+//DMCU_IRAM_RD_CTRL
+//DMCU_IRAM_RD_DATA
+//DMCU_EVENT_TRIGGER
+//DMCU_UC_INTERNAL_INT_STATUS
+//DMCU_SS_INTERRUPT_CNTL_STATUS
+//DMCU_INTERRUPT_STATUS
+//DMCU_INTERRUPT_TO_HOST_EN_MASK
+//DMCU_INTERRUPT_TO_UC_EN_MASK
+#define DMCU_INTERRUPT_TO_UC_EN_MASK__STATIC_SCREEN1_INT_TO_UC_EN__SHIFT                                      0x6
+#define DMCU_INTERRUPT_TO_UC_EN_MASK__STATIC_SCREEN2_INT_TO_UC_EN__SHIFT                                      0x7
+#define DMCU_INTERRUPT_TO_UC_EN_MASK__STATIC_SCREEN3_INT_TO_UC_EN__SHIFT                                      0x9
+#define DMCU_INTERRUPT_TO_UC_EN_MASK__STATIC_SCREEN4_INT_TO_UC_EN__SHIFT                                      0xa
+#define DMCU_INTERRUPT_TO_UC_EN_MASK__STATIC_SCREEN1_INT_TO_UC_EN_MASK                                        0x00000040L
+#define DMCU_INTERRUPT_TO_UC_EN_MASK__STATIC_SCREEN2_INT_TO_UC_EN_MASK                                        0x00000080L
+#define DMCU_INTERRUPT_TO_UC_EN_MASK__STATIC_SCREEN3_INT_TO_UC_EN_MASK                                        0x00000200L
+#define DMCU_INTERRUPT_TO_UC_EN_MASK__STATIC_SCREEN4_INT_TO_UC_EN_MASK                                        0x00000400L
+//DMCU_INTERRUPT_TO_UC_XIRQ_IRQ_SEL
+//DC_DMCU_SCRATCH
+//DMCU_INT_CNT
+//DMCU_FW_CHECKSUM_SMPL_BYTE_POS
+//DMCU_UC_CLK_GATING_CNTL
+//MASTER_COMM_DATA_REG1
+//MASTER_COMM_DATA_REG2
+//MASTER_COMM_DATA_REG3
+//MASTER_COMM_CMD_REG
+#define MASTER_COMM_CMD_REG__MASTER_COMM_CMD_REG_BYTE0__SHIFT                                                 0x0
+#define MASTER_COMM_CMD_REG__MASTER_COMM_CMD_REG_BYTE1__SHIFT                                                 0x8
+#define MASTER_COMM_CMD_REG__MASTER_COMM_CMD_REG_BYTE2__SHIFT                                                 0x10
+#define MASTER_COMM_CMD_REG__MASTER_COMM_CMD_REG_BYTE0_MASK                                                   0x000000FFL
+#define MASTER_COMM_CMD_REG__MASTER_COMM_CMD_REG_BYTE1_MASK                                                   0x0000FF00L
+#define MASTER_COMM_CMD_REG__MASTER_COMM_CMD_REG_BYTE2_MASK                                                   0x00FF0000L
+//MASTER_COMM_CNTL_REG
+#define MASTER_COMM_CNTL_REG__MASTER_COMM_INTERRUPT__SHIFT                                                    0x0
+#define MASTER_COMM_CNTL_REG__MASTER_COMM_INTERRUPT_MASK                                                      0x00000001L
+//SLAVE_COMM_DATA_REG1
+//SLAVE_COMM_DATA_REG2
+//SLAVE_COMM_DATA_REG3
+//SLAVE_COMM_CMD_REG
+//SLAVE_COMM_CNTL_REG
+#define SLAVE_COMM_CNTL_REG__SLAVE_COMM_INTERRUPT__SHIFT                                                      0x0
+#define SLAVE_COMM_CNTL_REG__SLAVE_COMM_INTERRUPT_MASK                                                        0x00000001L
+//BL1_PWM_AMBIENT_LIGHT_LEVEL
+//BL1_PWM_USER_LEVEL
+#define BL1_PWM_USER_LEVEL__BL1_PWM_USER_LEVEL__SHIFT                                                         0x0
+#define BL1_PWM_USER_LEVEL__BL1_PWM_USER_LEVEL_MASK                                                           0x0001FFFFL
+//BL1_PWM_TARGET_ABM_LEVEL
+#define BL1_PWM_TARGET_ABM_LEVEL__BL1_PWM_TARGET_ABM_LEVEL__SHIFT                                             0x0
+#define BL1_PWM_TARGET_ABM_LEVEL__BL1_PWM_TARGET_ABM_LEVEL_MASK                                               0x0001FFFFL
+//BL1_PWM_CURRENT_ABM_LEVEL
+#define BL1_PWM_CURRENT_ABM_LEVEL__BL1_PWM_CURRENT_ABM_LEVEL__SHIFT                                           0x0
+#define BL1_PWM_CURRENT_ABM_LEVEL__BL1_PWM_CURRENT_ABM_LEVEL_MASK                                             0x0001FFFFL
+//BL1_PWM_FINAL_DUTY_CYCLE
+//BL1_PWM_MINIMUM_DUTY_CYCLE
+//BL1_PWM_ABM_CNTL
+//BL1_PWM_BL_UPDATE_SAMPLE_RATE
+//BL1_PWM_GRP2_REG_LOCK
+//DMCU_INTERRUPT_TO_UC_EN_MASK_1
+//DMCU_INTERRUPT_TO_UC_XIRQ_IRQ_SEL_1
+//DMCU_INTERRUPT_STATUS_1
+//DMCU_DPRX_INTERRUPT_STATUS1
+//DMCU_DPRX_INTERRUPT_TO_UC_EN_MASK1
+//DMCU_DPRX_INTERRUPT_TO_UC_XIRQ_IRQ_SEL1
+//DC_ABM1_CNTL
+//DC_ABM1_IPCSC_COEFF_SEL
+#define DC_ABM1_IPCSC_COEFF_SEL__ABM1_IPCSC_COEFF_SEL_B__SHIFT                                                0x0
+#define DC_ABM1_IPCSC_COEFF_SEL__ABM1_IPCSC_COEFF_SEL_G__SHIFT                                                0x8
+#define DC_ABM1_IPCSC_COEFF_SEL__ABM1_IPCSC_COEFF_SEL_R__SHIFT                                                0x10
+#define DC_ABM1_IPCSC_COEFF_SEL__ABM1_IPCSC_COEFF_SEL_B_MASK                                                  0x0000000FL
+#define DC_ABM1_IPCSC_COEFF_SEL__ABM1_IPCSC_COEFF_SEL_G_MASK                                                  0x00000F00L
+#define DC_ABM1_IPCSC_COEFF_SEL__ABM1_IPCSC_COEFF_SEL_R_MASK                                                  0x000F0000L
+//DC_ABM1_ACE_OFFSET_SLOPE_0
+//DC_ABM1_ACE_OFFSET_SLOPE_1
+//DC_ABM1_ACE_OFFSET_SLOPE_2
+//DC_ABM1_ACE_OFFSET_SLOPE_3
+//DC_ABM1_ACE_OFFSET_SLOPE_4
+//DC_ABM1_ACE_THRES_12
+//DC_ABM1_ACE_THRES_34
+//DC_ABM1_ACE_CNTL_MISC
+//DMCU_PERFMON_INTERRUPT_STATUS5
+//DMCU_PERFMON_INTERRUPT_TO_UC_EN_MASK5
+//DMCU_PERFMON_INTERRUPT_STATUS1
+//DMCU_PERFMON_INTERRUPT_STATUS2
+//DMCU_PERFMON_INTERRUPT_STATUS3
+//DMCU_PERFMON_INTERRUPT_STATUS4
+//DC_ABM1_HGLS_REG_READ_PROGRESS
+#define DC_ABM1_HGLS_REG_READ_PROGRESS__ABM1_HG_REG_READ_MISSED_FRAME_CLEAR__SHIFT                            0x10
+#define DC_ABM1_HGLS_REG_READ_PROGRESS__ABM1_LS_REG_READ_MISSED_FRAME_CLEAR__SHIFT                            0x18
+#define DC_ABM1_HGLS_REG_READ_PROGRESS__ABM1_BL_REG_READ_MISSED_FRAME_CLEAR__SHIFT                            0x1f
+#define DC_ABM1_HGLS_REG_READ_PROGRESS__ABM1_HG_REG_READ_MISSED_FRAME_CLEAR_MASK                              0x00010000L
+#define DC_ABM1_HGLS_REG_READ_PROGRESS__ABM1_LS_REG_READ_MISSED_FRAME_CLEAR_MASK                              0x01000000L
+#define DC_ABM1_HGLS_REG_READ_PROGRESS__ABM1_BL_REG_READ_MISSED_FRAME_CLEAR_MASK                              0x80000000L
+//DC_ABM1_HG_MISC_CTRL
+#define DC_ABM1_HG_MISC_CTRL__ABM1_HG_NUM_OF_BINS_SEL__SHIFT                                                  0x0
+#define DC_ABM1_HG_MISC_CTRL__ABM1_HG_VMAX_SEL__SHIFT                                                         0x8
+#define DC_ABM1_HG_MISC_CTRL__ABM1_HG_BIN_BITWIDTH_SIZE_SEL__SHIFT                                            0x10
+#define DC_ABM1_HG_MISC_CTRL__ABM1_HG_NUM_OF_BINS_SEL_MASK                                                    0x00000003L
+#define DC_ABM1_HG_MISC_CTRL__ABM1_HG_VMAX_SEL_MASK                                                           0x00000100L
+#define DC_ABM1_HG_MISC_CTRL__ABM1_HG_BIN_BITWIDTH_SIZE_SEL_MASK                                              0x00030000L
+//DC_ABM1_LS_SUM_OF_LUMA
+//DC_ABM1_LS_MIN_MAX_LUMA
+//DC_ABM1_LS_FILTERED_MIN_MAX_LUMA
+//DC_ABM1_LS_PIXEL_COUNT
+//DC_ABM1_LS_OVR_SCAN_BIN
+//DC_ABM1_LS_MIN_MAX_PIXEL_VALUE_THRES
+#define DC_ABM1_LS_MIN_MAX_PIXEL_VALUE_THRES__ABM1_LS_MIN_PIXEL_VALUE_THRES__SHIFT                            0x0
+#define DC_ABM1_LS_MIN_MAX_PIXEL_VALUE_THRES__ABM1_LS_MAX_PIXEL_VALUE_THRES__SHIFT                            0x10
+#define DC_ABM1_LS_MIN_MAX_PIXEL_VALUE_THRES__ABM1_LS_MIN_PIXEL_VALUE_THRES_MASK                              0x000003FFL
+#define DC_ABM1_LS_MIN_MAX_PIXEL_VALUE_THRES__ABM1_LS_MAX_PIXEL_VALUE_THRES_MASK                              0x03FF0000L
+//DC_ABM1_LS_MIN_PIXEL_VALUE_COUNT
+//DC_ABM1_LS_MAX_PIXEL_VALUE_COUNT
+//DC_ABM1_HG_SAMPLE_RATE
+//DC_ABM1_LS_SAMPLE_RATE
+//DC_ABM1_HG_BIN_1_32_SHIFT_FLAG
+//DC_ABM1_HG_BIN_1_8_SHIFT_INDEX
+//DC_ABM1_HG_BIN_9_16_SHIFT_INDEX
+//DC_ABM1_HG_BIN_17_24_SHIFT_INDEX
+//DC_ABM1_HG_BIN_25_32_SHIFT_INDEX
+//DC_ABM1_HG_RESULT_1
+//DC_ABM1_HG_RESULT_2
+//DC_ABM1_HG_RESULT_3
+//DC_ABM1_HG_RESULT_4
+//DC_ABM1_HG_RESULT_5
+//DC_ABM1_HG_RESULT_6
+//DC_ABM1_HG_RESULT_7
+//DC_ABM1_HG_RESULT_8
+//DC_ABM1_HG_RESULT_9
+//DC_ABM1_HG_RESULT_10
+//DC_ABM1_HG_RESULT_11
+//DC_ABM1_HG_RESULT_12
+//DC_ABM1_HG_RESULT_13
+//DC_ABM1_HG_RESULT_14
+//DC_ABM1_HG_RESULT_15
+//DC_ABM1_HG_RESULT_16
+//DC_ABM1_HG_RESULT_17
+//DC_ABM1_HG_RESULT_18
+//DC_ABM1_HG_RESULT_19
+//DC_ABM1_HG_RESULT_20
+//DC_ABM1_HG_RESULT_21
+//DC_ABM1_HG_RESULT_22
+//DC_ABM1_HG_RESULT_23
+//DC_ABM1_HG_RESULT_24
+//DMCU_PERFMON_INTERRUPT_TO_UC_XIRQ_IRQ_SEL5
+//DMCU_PERFMON_INTERRUPT_TO_UC_EN_MASK1
+//DMCU_PERFMON_INTERRUPT_TO_UC_EN_MASK2
+//DMCU_PERFMON_INTERRUPT_TO_UC_EN_MASK3
+//DMCU_PERFMON_INTERRUPT_TO_UC_EN_MASK4
+//DMCU_PERFMON_INTERRUPT_TO_UC_XIRQ_IRQ_SEL1
+//DMCU_PERFMON_INTERRUPT_TO_UC_XIRQ_IRQ_SEL2
+//DMCU_PERFMON_INTERRUPT_TO_UC_XIRQ_IRQ_SEL3
+//DMCU_PERFMON_INTERRUPT_TO_UC_XIRQ_IRQ_SEL4
+//DC_ABM1_OVERSCAN_PIXEL_VALUE
+//DC_ABM1_BL_MASTER_LOCK
+//AZALIA_CONTROLLER_CLOCK_GATING
+//AZALIA_AUDIO_DTO
+#define AZALIA_AUDIO_DTO__AZALIA_AUDIO_DTO_MODULE__SHIFT                                                      0x10
+#define AZALIA_AUDIO_DTO__AZALIA_AUDIO_DTO_MODULE_MASK                                                        0xFFFF0000L
+//AZALIA_AUDIO_DTO_CONTROL
+//AZALIA_SOCCLK_CONTROL
+//AZALIA_UNDERFLOW_FILLER_SAMPLE
+//AZALIA_DATA_DMA_CONTROL
+//AZALIA_BDL_DMA_CONTROL
+//AZALIA_RIRB_AND_DP_CONTROL
+//AZALIA_CORB_DMA_CONTROL
+//AZALIA_APPLICATION_POSITION_IN_CYCLIC_BUFFER
+//AZALIA_CYCLIC_BUFFER_SYNC
+//AZALIA_GLOBAL_CAPABILITIES
+//AZALIA_OUTPUT_PAYLOAD_CAPABILITY
+//AZALIA_OUTPUT_STREAM_ARBITER_CONTROL
+//AZALIA_INPUT_PAYLOAD_CAPABILITY
+//AZALIA_INPUT_CRC0_CONTROL0
+//AZALIA_INPUT_CRC0_CONTROL1
+//AZALIA_INPUT_CRC0_CONTROL2
+//AZALIA_INPUT_CRC0_CONTROL3
+//AZALIA_INPUT_CRC0_RESULT
+//AZALIA_INPUT_CRC1_CONTROL0
+//AZALIA_INPUT_CRC1_CONTROL1
+//AZALIA_INPUT_CRC1_CONTROL2
+//AZALIA_INPUT_CRC1_CONTROL3
+//AZALIA_INPUT_CRC1_RESULT
+//AZALIA_CRC0_CONTROL0
+//AZALIA_CRC0_CONTROL1
+//AZALIA_CRC0_CONTROL2
+//AZALIA_CRC0_CONTROL3
+//AZALIA_CRC0_RESULT
+//AZALIA_CRC1_CONTROL0
+//AZALIA_CRC1_CONTROL1
+//AZALIA_CRC1_CONTROL2
+//AZALIA_CRC1_CONTROL3
+//AZALIA_CRC1_RESULT
+//AZALIA_MEM_PWR_CTRL
+//AZALIA_MEM_PWR_STATUS
+//AZALIA_F0_CODEC_ROOT_PARAMETER_VENDOR_AND_DEVICE_ID
+//AZALIA_F0_CODEC_ROOT_PARAMETER_REVISION_ID
+//AZALIA_F0_CODEC_CHANNEL_COUNT_CONTROL
+//AZALIA_F0_CODEC_RESYNC_FIFO_CONTROL
+//AZALIA_F0_CODEC_FUNCTION_PARAMETER_GROUP_TYPE
+//AZALIA_F0_CODEC_FUNCTION_PARAMETER_SUPPORTED_SIZE_RATES
+#define AZALIA_F0_CODEC_FUNCTION_PARAMETER_SUPPORTED_SIZE_RATES__AUDIO_RATE_CAPABILITIES__SHIFT               0x0
+#define AZALIA_F0_CODEC_FUNCTION_PARAMETER_SUPPORTED_SIZE_RATES__AUDIO_RATE_CAPABILITIES_MASK                 0x00000FFFL
+//AZALIA_F0_CODEC_FUNCTION_PARAMETER_STREAM_FORMATS
+//AZALIA_F0_CODEC_FUNCTION_PARAMETER_POWER_STATES
+#define AZALIA_F0_CODEC_FUNCTION_PARAMETER_POWER_STATES__CLKSTOP__SHIFT                                       0x1e
+#define AZALIA_F0_CODEC_FUNCTION_PARAMETER_POWER_STATES__EPSS__SHIFT                                          0x1f
+#define AZALIA_F0_CODEC_FUNCTION_PARAMETER_POWER_STATES__CLKSTOP_MASK                                         0x40000000L
+#define AZALIA_F0_CODEC_FUNCTION_PARAMETER_POWER_STATES__EPSS_MASK                                            0x80000000L
+//AZALIA_F0_CODEC_FUNCTION_CONTROL_POWER_STATE
+//AZALIA_F0_CODEC_FUNCTION_CONTROL_RESET
+//AZALIA_F0_CODEC_FUNCTION_CONTROL_RESPONSE_SUBSYSTEM_ID
+//AZALIA_F0_CODEC_FUNCTION_CONTROL_CONVERTER_SYNCHRONIZATION
+//CC_RCU_DC_AUDIO_PORT_CONNECTIVITY
+//CC_RCU_DC_AUDIO_INPUT_PORT_CONNECTIVITY
+//AZALIA_F0_GTC_GROUP_OFFSET0
+//AZALIA_F0_GTC_GROUP_OFFSET1
+//AZALIA_F0_GTC_GROUP_OFFSET2
+//AZALIA_F0_GTC_GROUP_OFFSET3
+//AZALIA_F0_GTC_GROUP_OFFSET4
+//AZALIA_F0_GTC_GROUP_OFFSET5
+//AZALIA_F0_GTC_GROUP_OFFSET6
+//REG_DC_AUDIO_PORT_CONNECTIVITY
+//REG_DC_AUDIO_INPUT_PORT_CONNECTIVITY
+//DAC_ENABLE
+//DAC_SOURCE_SELECT
+//DAC_CRC_EN
+//DAC_CRC_CONTROL
+//DAC_CRC_SIG_RGB_MASK
+//DAC_CRC_SIG_CONTROL_MASK
+//DAC_CRC_SIG_RGB
+//DAC_CRC_SIG_CONTROL
+//DAC_SYNC_TRISTATE_CONTROL
+//DAC_STEREOSYNC_SELECT
+//DAC_AUTODETECT_CONTROL
+//DAC_AUTODETECT_CONTROL2
+//DAC_AUTODETECT_CONTROL3
+//DAC_AUTODETECT_STATUS
+//DAC_AUTODETECT_INT_CONTROL
+//DAC_FORCE_OUTPUT_CNTL
+//DAC_FORCE_DATA
+//DAC_POWERDOWN
+//DAC_CONTROL
+//DAC_COMPARATOR_ENABLE
+//DAC_COMPARATOR_OUTPUT
+//DAC_PWR_CNTL
+//DAC_DFT_CONFIG
+//DAC_FIFO_STATUS
+//DC_I2C_CONTROL
+#define DC_I2C_CONTROL__DC_I2C_GO__SHIFT                                                                      0x0
+#define DC_I2C_CONTROL__DC_I2C_SOFT_RESET__SHIFT                                                              0x1
+#define DC_I2C_CONTROL__DC_I2C_SEND_RESET__SHIFT                                                              0x2
+#define DC_I2C_CONTROL__DC_I2C_SW_STATUS_RESET__SHIFT                                                         0x3
+#define DC_I2C_CONTROL__DC_I2C_DDC_SELECT__SHIFT                                                              0x8
+#define DC_I2C_CONTROL__DC_I2C_TRANSACTION_COUNT__SHIFT                                                       0x14
+#define DC_I2C_CONTROL__DC_I2C_GO_MASK                                                                        0x00000001L
+#define DC_I2C_CONTROL__DC_I2C_SOFT_RESET_MASK                                                                0x00000002L
+#define DC_I2C_CONTROL__DC_I2C_SEND_RESET_MASK                                                                0x00000004L
+#define DC_I2C_CONTROL__DC_I2C_SW_STATUS_RESET_MASK                                                           0x00000008L
+#define DC_I2C_CONTROL__DC_I2C_DDC_SELECT_MASK                                                                0x00000700L
+#define DC_I2C_CONTROL__DC_I2C_TRANSACTION_COUNT_MASK                                                         0x00300000L
+//DC_I2C_ARBITRATION
+#define DC_I2C_ARBITRATION__DC_I2C_SW_PRIORITY__SHIFT                                                         0x0
+#define DC_I2C_ARBITRATION__DC_I2C_REG_RW_CNTL_STATUS__SHIFT                                                  0x2
+#define DC_I2C_ARBITRATION__DC_I2C_NO_QUEUED_SW_GO__SHIFT                                                     0x4
+#define DC_I2C_ARBITRATION__DC_I2C_SW_USE_I2C_REG_REQ__SHIFT                                                  0x14
+#define DC_I2C_ARBITRATION__DC_I2C_SW_DONE_USING_I2C_REG__SHIFT                                               0x15
+#define DC_I2C_ARBITRATION__DC_I2C_SW_PRIORITY_MASK                                                           0x00000003L
+#define DC_I2C_ARBITRATION__DC_I2C_REG_RW_CNTL_STATUS_MASK                                                    0x0000000CL
+#define DC_I2C_ARBITRATION__DC_I2C_NO_QUEUED_SW_GO_MASK                                                       0x00000010L
+#define DC_I2C_ARBITRATION__DC_I2C_SW_USE_I2C_REG_REQ_MASK                                                    0x00100000L
+#define DC_I2C_ARBITRATION__DC_I2C_SW_DONE_USING_I2C_REG_MASK                                                 0x00200000L
+//DC_I2C_INTERRUPT_CONTROL
+//DC_I2C_SW_STATUS
+#define DC_I2C_SW_STATUS__DC_I2C_SW_STATUS__SHIFT                                                             0x0
+#define DC_I2C_SW_STATUS__DC_I2C_SW_DONE__SHIFT                                                               0x2
+#define DC_I2C_SW_STATUS__DC_I2C_SW_ABORTED__SHIFT                                                            0x4
+#define DC_I2C_SW_STATUS__DC_I2C_SW_TIMEOUT__SHIFT                                                            0x5
+#define DC_I2C_SW_STATUS__DC_I2C_SW_STOPPED_ON_NACK__SHIFT                                                    0x8
+#define DC_I2C_SW_STATUS__DC_I2C_SW_STATUS_MASK                                                               0x00000003L
+#define DC_I2C_SW_STATUS__DC_I2C_SW_DONE_MASK                                                                 0x00000004L
+#define DC_I2C_SW_STATUS__DC_I2C_SW_ABORTED_MASK                                                              0x00000010L
+#define DC_I2C_SW_STATUS__DC_I2C_SW_TIMEOUT_MASK                                                              0x00000020L
+#define DC_I2C_SW_STATUS__DC_I2C_SW_STOPPED_ON_NACK_MASK                                                      0x00000100L
+//DC_I2C_DDC1_HW_STATUS
+#define DC_I2C_DDC1_HW_STATUS__DC_I2C_DDC1_HW_STATUS__SHIFT                                                   0x0
+#define DC_I2C_DDC1_HW_STATUS__DC_I2C_DDC1_HW_STATUS_MASK                                                     0x00000003L
+//DC_I2C_DDC2_HW_STATUS
+//DC_I2C_DDC3_HW_STATUS
+//DC_I2C_DDC4_HW_STATUS
+//DC_I2C_DDC5_HW_STATUS
+//DC_I2C_DDC6_HW_STATUS
+//DC_I2C_DDC1_SPEED
+#define DC_I2C_DDC1_SPEED__DC_I2C_DDC1_THRESHOLD__SHIFT                                                       0x0
+#define DC_I2C_DDC1_SPEED__DC_I2C_DDC1_START_STOP_TIMING_CNTL__SHIFT                                          0x8
+#define DC_I2C_DDC1_SPEED__DC_I2C_DDC1_PRESCALE__SHIFT                                                        0x10
+#define DC_I2C_DDC1_SPEED__DC_I2C_DDC1_THRESHOLD_MASK                                                         0x00000003L
+#define DC_I2C_DDC1_SPEED__DC_I2C_DDC1_START_STOP_TIMING_CNTL_MASK                                            0x00000300L
+#define DC_I2C_DDC1_SPEED__DC_I2C_DDC1_PRESCALE_MASK                                                          0xFFFF0000L
+//DC_I2C_DDC1_SETUP
+#define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_DATA_DRIVE_EN__SHIFT                                                   0x0
+#define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_DATA_DRIVE_SEL__SHIFT                                                  0x1
+#define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_EDID_DETECT_ENABLE__SHIFT                                              0x4
+#define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_EDID_DETECT_MODE__SHIFT                                                0x5
+#define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_ENABLE__SHIFT                                                          0x6
+#define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_CLK_DRIVE_EN__SHIFT                                                    0x7
+#define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_INTRA_BYTE_DELAY__SHIFT                                                0x8
+#define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_INTRA_TRANSACTION_DELAY__SHIFT                                         0x10
+#define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_TIME_LIMIT__SHIFT                                                      0x18
+#define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_DATA_DRIVE_EN_MASK                                                     0x00000001L
+#define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_DATA_DRIVE_SEL_MASK                                                    0x00000002L
+#define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_EDID_DETECT_ENABLE_MASK                                                0x00000010L
+#define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_EDID_DETECT_MODE_MASK                                                  0x00000020L
+#define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_ENABLE_MASK                                                            0x00000040L
+#define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_CLK_DRIVE_EN_MASK                                                      0x00000080L
+#define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_INTRA_BYTE_DELAY_MASK                                                  0x0000FF00L
+#define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_INTRA_TRANSACTION_DELAY_MASK                                           0x00FF0000L
+#define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_TIME_LIMIT_MASK                                                        0xFF000000L
+//DC_I2C_DDC2_SPEED
+//DC_I2C_DDC2_SETUP
+//DC_I2C_DDC3_SPEED
+//DC_I2C_DDC3_SETUP
+//DC_I2C_DDC4_SPEED
+//DC_I2C_DDC4_SETUP
+//DC_I2C_DDC5_SPEED
+//DC_I2C_DDC5_SETUP
+//DC_I2C_DDC6_SPEED
+//DC_I2C_DDC6_SETUP
+//DC_I2C_TRANSACTION0
+#define DC_I2C_TRANSACTION0__DC_I2C_RW0__SHIFT                                                                0x0
+#define DC_I2C_TRANSACTION0__DC_I2C_STOP_ON_NACK0__SHIFT                                                      0x8
+#define DC_I2C_TRANSACTION0__DC_I2C_START0__SHIFT                                                             0xc
+#define DC_I2C_TRANSACTION0__DC_I2C_STOP0__SHIFT                                                              0xd
+#define DC_I2C_TRANSACTION0__DC_I2C_COUNT0__SHIFT                                                             0x10
+#define DC_I2C_TRANSACTION0__DC_I2C_RW0_MASK                                                                  0x00000001L
+#define DC_I2C_TRANSACTION0__DC_I2C_STOP_ON_NACK0_MASK                                                        0x00000100L
+#define DC_I2C_TRANSACTION0__DC_I2C_START0_MASK                                                               0x00001000L
+#define DC_I2C_TRANSACTION0__DC_I2C_STOP0_MASK                                                                0x00002000L
+#define DC_I2C_TRANSACTION0__DC_I2C_COUNT0_MASK                                                               0x03FF0000L
+//DC_I2C_TRANSACTION1
+//DC_I2C_TRANSACTION2
+//DC_I2C_TRANSACTION3
+//DC_I2C_DATA
+#define DC_I2C_DATA__DC_I2C_DATA_RW__SHIFT                                                                    0x0
+#define DC_I2C_DATA__DC_I2C_DATA__SHIFT                                                                       0x8
+#define DC_I2C_DATA__DC_I2C_INDEX__SHIFT                                                                      0x10
+#define DC_I2C_DATA__DC_I2C_INDEX_WRITE__SHIFT                                                                0x1f
+#define DC_I2C_DATA__DC_I2C_DATA_RW_MASK                                                                      0x00000001L
+#define DC_I2C_DATA__DC_I2C_DATA_MASK                                                                         0x0000FF00L
+#define DC_I2C_DATA__DC_I2C_INDEX_MASK                                                                        0x03FF0000L
+#define DC_I2C_DATA__DC_I2C_INDEX_WRITE_MASK                                                                  0x80000000L
+//DC_I2C_DDCVGA_HW_STATUS
+//DC_I2C_DDCVGA_SPEED
+//DC_I2C_DDCVGA_SETUP
+//DC_I2C_EDID_DETECT_CTRL
+//DC_I2C_READ_REQUEST_INTERRUPT
+//GENERIC_I2C_CONTROL
+//GENERIC_I2C_INTERRUPT_CONTROL
+//GENERIC_I2C_STATUS
+//GENERIC_I2C_SPEED
+//GENERIC_I2C_SETUP
+//GENERIC_I2C_TRANSACTION
+//GENERIC_I2C_DATA
+//GENERIC_I2C_PIN_SELECTION
+//DCO_SCRATCH0
+//DCO_SCRATCH1
+//DCO_SCRATCH2
+//DCO_SCRATCH3
+//DCO_SCRATCH4
+//DCO_SCRATCH5
+//DCO_SCRATCH6
+//DCO_SCRATCH7
+//DCE_VCE_CONTROL
+//DISP_INTERRUPT_STATUS
+#define DISP_INTERRUPT_STATUS__LB_D1_VLINE_INTERRUPT_MASK                                                     0x00000004L
+#define DISP_INTERRUPT_STATUS__LB_D1_VBLANK_INTERRUPT_MASK                                                    0x00000008L
+#define DISP_INTERRUPT_STATUS__DC_HPD1_INTERRUPT_MASK                                                         0x00020000L
+//DISP_INTERRUPT_STATUS_CONTINUE
+#define DISP_INTERRUPT_STATUS_CONTINUE__LB_D2_VLINE_INTERRUPT_MASK                                            0x00000004L
+#define DISP_INTERRUPT_STATUS_CONTINUE__LB_D2_VBLANK_INTERRUPT_MASK                                           0x00000008L
+#define DISP_INTERRUPT_STATUS_CONTINUE__DC_HPD2_INTERRUPT_MASK                                                0x00020000L
+//DISP_INTERRUPT_STATUS_CONTINUE2
+#define DISP_INTERRUPT_STATUS_CONTINUE2__LB_D3_VLINE_INTERRUPT_MASK                                           0x00000004L
+#define DISP_INTERRUPT_STATUS_CONTINUE2__LB_D3_VBLANK_INTERRUPT_MASK                                          0x00000008L
+#define DISP_INTERRUPT_STATUS_CONTINUE2__DC_HPD3_INTERRUPT_MASK                                               0x00020000L
+//DISP_INTERRUPT_STATUS_CONTINUE3
+#define DISP_INTERRUPT_STATUS_CONTINUE3__LB_D4_VLINE_INTERRUPT_MASK                                           0x00000004L
+#define DISP_INTERRUPT_STATUS_CONTINUE3__LB_D4_VBLANK_INTERRUPT_MASK                                          0x00000008L
+#define DISP_INTERRUPT_STATUS_CONTINUE3__DC_HPD4_INTERRUPT_MASK                                               0x00020000L
+//DISP_INTERRUPT_STATUS_CONTINUE4
+#define DISP_INTERRUPT_STATUS_CONTINUE4__LB_D5_VLINE_INTERRUPT_MASK                                           0x00000004L
+#define DISP_INTERRUPT_STATUS_CONTINUE4__LB_D5_VBLANK_INTERRUPT_MASK                                          0x00000008L
+#define DISP_INTERRUPT_STATUS_CONTINUE4__DC_HPD5_INTERRUPT_MASK                                               0x00020000L
+//DISP_INTERRUPT_STATUS_CONTINUE5
+#define DISP_INTERRUPT_STATUS_CONTINUE5__LB_D6_VLINE_INTERRUPT_MASK                                           0x00000004L
+#define DISP_INTERRUPT_STATUS_CONTINUE5__LB_D6_VBLANK_INTERRUPT_MASK                                          0x00000008L
+#define DISP_INTERRUPT_STATUS_CONTINUE5__DC_HPD6_INTERRUPT_MASK                                               0x00020000L
+//DISP_INTERRUPT_STATUS_CONTINUE6
+//DISP_INTERRUPT_STATUS_CONTINUE7
+//DISP_INTERRUPT_STATUS_CONTINUE8
+//DISP_INTERRUPT_STATUS_CONTINUE9
+//DCO_MEM_PWR_STATUS
+//DCO_MEM_PWR_CTRL
+//DCO_MEM_PWR_CTRL2
+//DCO_CLK_CNTL
+//DCO_POWER_MANAGEMENT_CNTL
+//DIG_SOFT_RESET_2
+//DCO_STEREOSYNC_SEL
+//DCO_SOFT_RESET
+//DIG_SOFT_RESET
+//DCO_MEM_PWR_STATUS1
+//DISP_INTERRUPT_STATUS_CONTINUE10
+//DCO_CLK_CNTL2
+//DCO_CLK_CNTL3
+//DCO_HDMI_RXSTATUS_TIMER_CONTROL
+//DCO_PSP_INTERRUPT_STATUS
+//DCO_PSP_INTERRUPT_CLEAR
+//DCO_GENERIC_INTERRUPT_MESSAGE
+//DCO_GENERIC_INTERRUPT_CLEAR
+//FMT_MEMORY0_CONTROL
+#define FMT_MEMORY0_CONTROL__FMT420_MEM0_SOURCE_SEL__SHIFT                                                    0x0
+#define FMT_MEMORY0_CONTROL__FMT420_MEM0_PWR_FORCE__SHIFT                                                     0x4
+#define FMT_MEMORY0_CONTROL__FMT420_MEM0_SOURCE_SEL_MASK                                                      0x00000007L
+#define FMT_MEMORY0_CONTROL__FMT420_MEM0_PWR_FORCE_MASK                                                       0x00000030L
+//FMT_MEMORY1_CONTROL
+//FMT_MEMORY2_CONTROL
+//FMT_MEMORY3_CONTROL
+//FMT_MEMORY4_CONTROL
+//FMT_MEMORY5_CONTROL
+//DISP_INTERRUPT_STATUS_CONTINUE11
+//DC_GENERICA
+#define DC_GENERICA__GENERICA_EN__SHIFT                                                                       0x0
+#define DC_GENERICA__GENERICA_SEL__SHIFT                                                                      0x7
+#define DC_GENERICA__GENERICA_EN_MASK                                                                         0x00000001L
+#define DC_GENERICA__GENERICA_SEL_MASK                                                                        0x00000F80L
+//DC_GENERICB
+#define DC_GENERICB__GENERICB_EN__SHIFT                                                                       0x0
+#define DC_GENERICB__GENERICB_SEL__SHIFT                                                                      0x8
+#define DC_GENERICB__GENERICB_EN_MASK                                                                         0x00000001L
+#define DC_GENERICB__GENERICB_SEL_MASK                                                                        0x00000F00L
+//DC_PAD_EXTERN_SIG
+//DC_REF_CLK_CNTL
+//DC_GPIO_DEBUG
+//UNIPHYA_LINK_CNTL
+//UNIPHYA_CHANNEL_XBAR_CNTL
+#define UNIPHYA_CHANNEL_XBAR_CNTL__UNIPHY_CHANNEL0_XBAR_SOURCE__SHIFT                                         0x0
+#define UNIPHYA_CHANNEL_XBAR_CNTL__UNIPHY_CHANNEL1_XBAR_SOURCE__SHIFT                                         0x8
+#define UNIPHYA_CHANNEL_XBAR_CNTL__UNIPHY_CHANNEL2_XBAR_SOURCE__SHIFT                                         0x10
+#define UNIPHYA_CHANNEL_XBAR_CNTL__UNIPHY_CHANNEL3_XBAR_SOURCE__SHIFT                                         0x18
+#define UNIPHYA_CHANNEL_XBAR_CNTL__UNIPHY_LINK_ENABLE__SHIFT                                                  0x1c
+#define UNIPHYA_CHANNEL_XBAR_CNTL__UNIPHY_CHANNEL0_XBAR_SOURCE_MASK                                           0x00000003L
+#define UNIPHYA_CHANNEL_XBAR_CNTL__UNIPHY_CHANNEL1_XBAR_SOURCE_MASK                                           0x00000300L
+#define UNIPHYA_CHANNEL_XBAR_CNTL__UNIPHY_CHANNEL2_XBAR_SOURCE_MASK                                           0x00030000L
+#define UNIPHYA_CHANNEL_XBAR_CNTL__UNIPHY_CHANNEL3_XBAR_SOURCE_MASK                                           0x03000000L
+#define UNIPHYA_CHANNEL_XBAR_CNTL__UNIPHY_LINK_ENABLE_MASK                                                    0x10000000L
+//UNIPHYB_LINK_CNTL
+//UNIPHYB_CHANNEL_XBAR_CNTL
+//UNIPHYC_LINK_CNTL
+//UNIPHYC_CHANNEL_XBAR_CNTL
+//UNIPHYD_LINK_CNTL
+//UNIPHYD_CHANNEL_XBAR_CNTL
+//UNIPHYE_LINK_CNTL
+//UNIPHYE_CHANNEL_XBAR_CNTL
+//UNIPHYF_LINK_CNTL
+//UNIPHYF_CHANNEL_XBAR_CNTL
+//UNIPHYG_LINK_CNTL
+//UNIPHYG_CHANNEL_XBAR_CNTL
+//DCIO_WRCMD_DELAY
+//DC_DVODATA_CONFIG
+//LVTMA_PWRSEQ_CNTL
+#define LVTMA_PWRSEQ_CNTL__LVTMA_PWRSEQ_TARGET_STATE__SHIFT                                                   0x4
+#define LVTMA_PWRSEQ_CNTL__LVTMA_DIGON__SHIFT                                                                 0x10
+#define LVTMA_PWRSEQ_CNTL__LVTMA_DIGON_OVRD__SHIFT                                                            0x11
+#define LVTMA_PWRSEQ_CNTL__LVTMA_BLON__SHIFT                                                                  0x18
+#define LVTMA_PWRSEQ_CNTL__LVTMA_BLON_OVRD__SHIFT                                                             0x19
+#define LVTMA_PWRSEQ_CNTL__LVTMA_PWRSEQ_TARGET_STATE_MASK                                                     0x00000010L
+#define LVTMA_PWRSEQ_CNTL__LVTMA_DIGON_MASK                                                                   0x00010000L
+#define LVTMA_PWRSEQ_CNTL__LVTMA_DIGON_OVRD_MASK                                                              0x00020000L
+#define LVTMA_PWRSEQ_CNTL__LVTMA_BLON_MASK                                                                    0x01000000L
+#define LVTMA_PWRSEQ_CNTL__LVTMA_BLON_OVRD_MASK                                                               0x02000000L
+//LVTMA_PWRSEQ_STATE
+#define LVTMA_PWRSEQ_STATE__LVTMA_PWRSEQ_TARGET_STATE_R__SHIFT                                                0x0
+#define LVTMA_PWRSEQ_STATE__LVTMA_PWRSEQ_TARGET_STATE_R_MASK                                                  0x00000001L
+//LVTMA_PWRSEQ_REF_DIV
+#define LVTMA_PWRSEQ_REF_DIV__BL_PWM_REF_DIV__SHIFT                                                           0x10
+#define LVTMA_PWRSEQ_REF_DIV__BL_PWM_REF_DIV_MASK                                                             0xFFFF0000L
+//LVTMA_PWRSEQ_DELAY1
+//LVTMA_PWRSEQ_DELAY2
+//BL_PWM_CNTL
+#define BL_PWM_CNTL__BL_ACTIVE_INT_FRAC_CNT__SHIFT                                                            0x0
+#define BL_PWM_CNTL__BL_PWM_FRACTIONAL_EN__SHIFT                                                              0x1e
+#define BL_PWM_CNTL__BL_PWM_EN__SHIFT                                                                         0x1f
+#define BL_PWM_CNTL__BL_ACTIVE_INT_FRAC_CNT_MASK                                                              0x0000FFFFL
+#define BL_PWM_CNTL__BL_PWM_FRACTIONAL_EN_MASK                                                                0x40000000L
+#define BL_PWM_CNTL__BL_PWM_EN_MASK                                                                           0x80000000L
+//BL_PWM_CNTL2
+//BL_PWM_PERIOD_CNTL
+#define BL_PWM_PERIOD_CNTL__BL_PWM_PERIOD__SHIFT                                                              0x0
+#define BL_PWM_PERIOD_CNTL__BL_PWM_PERIOD_BITCNT__SHIFT                                                       0x10
+#define BL_PWM_PERIOD_CNTL__BL_PWM_PERIOD_MASK                                                                0x0000FFFFL
+#define BL_PWM_PERIOD_CNTL__BL_PWM_PERIOD_BITCNT_MASK                                                         0x000F0000L
+//BL_PWM_GRP1_REG_LOCK
+#define BL_PWM_GRP1_REG_LOCK__BL_PWM_GRP1_REG_LOCK__SHIFT                                                     0x0
+#define BL_PWM_GRP1_REG_LOCK__BL_PWM_GRP1_REG_UPDATE_PENDING__SHIFT                                           0x8
+#define BL_PWM_GRP1_REG_LOCK__BL_PWM_GRP1_IGNORE_MASTER_LOCK_EN__SHIFT                                        0x1f
+#define BL_PWM_GRP1_REG_LOCK__BL_PWM_GRP1_REG_LOCK_MASK                                                       0x00000001L
+#define BL_PWM_GRP1_REG_LOCK__BL_PWM_GRP1_REG_UPDATE_PENDING_MASK                                             0x00000100L
+#define BL_PWM_GRP1_REG_LOCK__BL_PWM_GRP1_IGNORE_MASTER_LOCK_EN_MASK                                          0x80000000L
+//DCIO_GSL_GENLK_PAD_CNTL
+//DCIO_GSL_SWAPLOCK_PAD_CNTL
+//DCIO_GSL0_CNTL
+#define DCIO_GSL0_CNTL__DCIO_GSL0_VSYNC_SEL__SHIFT                                                            0x0
+#define DCIO_GSL0_CNTL__DCIO_GSL0_TIMING_SYNC_SEL__SHIFT                                                      0x8
+#define DCIO_GSL0_CNTL__DCIO_GSL0_GLOBAL_UNLOCK_SEL__SHIFT                                                    0x10
+#define DCIO_GSL0_CNTL__DCIO_GSL0_VSYNC_SEL_MASK                                                              0x00000007L
+#define DCIO_GSL0_CNTL__DCIO_GSL0_TIMING_SYNC_SEL_MASK                                                        0x00000700L
+#define DCIO_GSL0_CNTL__DCIO_GSL0_GLOBAL_UNLOCK_SEL_MASK                                                      0x00070000L
+//DCIO_GSL1_CNTL
+//DCIO_GSL2_CNTL
+//DC_GPU_TIMER_START_POSITION_V_UPDATE
+//DC_GPU_TIMER_START_POSITION_P_FLIP
+//DC_GPU_TIMER_READ
+//DC_GPU_TIMER_READ_CNTL
+//DCIO_CLOCK_CNTL
+//DCO_DCFE_EXT_VSYNC_CNTL
+//DCIO_SOFT_RESET
+#define DCIO_SOFT_RESET__UNIPHYA_SOFT_RESET__SHIFT                                                            0x0
+#define DCIO_SOFT_RESET__UNIPHYB_SOFT_RESET__SHIFT                                                            0x2
+#define DCIO_SOFT_RESET__UNIPHYC_SOFT_RESET__SHIFT                                                            0x4
+#define DCIO_SOFT_RESET__UNIPHYD_SOFT_RESET__SHIFT                                                            0x6
+#define DCIO_SOFT_RESET__UNIPHYE_SOFT_RESET__SHIFT                                                            0x8
+#define DCIO_SOFT_RESET__UNIPHYA_SOFT_RESET_MASK                                                              0x00000001L
+#define DCIO_SOFT_RESET__UNIPHYB_SOFT_RESET_MASK                                                              0x00000004L
+#define DCIO_SOFT_RESET__UNIPHYC_SOFT_RESET_MASK                                                              0x00000010L
+#define DCIO_SOFT_RESET__UNIPHYD_SOFT_RESET_MASK                                                              0x00000040L
+#define DCIO_SOFT_RESET__UNIPHYE_SOFT_RESET_MASK                                                              0x00000100L
+//DCIO_DPHY_SEL
+//UNIPHY_IMPCAL_LINKA
+//UNIPHY_IMPCAL_LINKB
+//UNIPHY_IMPCAL_PERIOD
+//AUXP_IMPCAL
+#define AUXP_IMPCAL__AUXP_IMPCAL_ENABLE__SHIFT                                                                0x0
+#define AUXP_IMPCAL__AUXP_CALOUT_ERROR_AK__SHIFT                                                              0xa
+#define AUXP_IMPCAL__AUXP_IMPCAL_OVERRIDE_ENABLE__SHIFT                                                       0x1c
+#define AUXP_IMPCAL__AUXP_IMPCAL_ENABLE_MASK                                                                  0x00000001L
+#define AUXP_IMPCAL__AUXP_CALOUT_ERROR_AK_MASK                                                                0x00000400L
+#define AUXP_IMPCAL__AUXP_IMPCAL_OVERRIDE_ENABLE_MASK                                                         0x10000000L
+//AUXN_IMPCAL
+#define AUXN_IMPCAL__AUXN_IMPCAL_ENABLE__SHIFT                                                                0x0
+#define AUXN_IMPCAL__AUXN_CALOUT_ERROR_AK__SHIFT                                                              0xa
+#define AUXN_IMPCAL__AUXN_IMPCAL_OVERRIDE_ENABLE__SHIFT                                                       0x1c
+#define AUXN_IMPCAL__AUXN_IMPCAL_ENABLE_MASK                                                                  0x00000001L
+#define AUXN_IMPCAL__AUXN_CALOUT_ERROR_AK_MASK                                                                0x00000400L
+#define AUXN_IMPCAL__AUXN_IMPCAL_OVERRIDE_ENABLE_MASK                                                         0x10000000L
+//DCIO_IMPCAL_CNTL
+//UNIPHY_IMPCAL_PSW_AB
+//UNIPHY_IMPCAL_LINKC
+//UNIPHY_IMPCAL_LINKD
+//DCIO_IMPCAL_CNTL_CD
+//UNIPHY_IMPCAL_PSW_CD
+//UNIPHY_IMPCAL_LINKE
+//UNIPHY_IMPCAL_LINKF
+//DCIO_IMPCAL_CNTL_EF
+//UNIPHY_IMPCAL_PSW_EF
+//UNIPHYLPA_LINK_CNTL
+//UNIPHYLPB_LINK_CNTL
+//UNIPHYLPA_CHANNEL_XBAR_CNTL
+//UNIPHYLPB_CHANNEL_XBAR_CNTL
+//DCIO_DPCS_TX_INTERRUPT
+//DCIO_DPCS_RX_INTERRUPT
+//DCIO_SEMAPHORE0
+//DCIO_SEMAPHORE1
+//DCIO_SEMAPHORE2
+//DCIO_SEMAPHORE3
+//DCIO_SEMAPHORE4
+//DCIO_SEMAPHORE5
+//DCIO_SEMAPHORE6
+//DCIO_SEMAPHORE7
+//DC_GPIO_GENERIC_MASK
+#define DC_GPIO_GENERIC_MASK__DC_GPIO_GENERICA_MASK__SHIFT                                                    0x0
+#define DC_GPIO_GENERIC_MASK__DC_GPIO_GENERICB_MASK__SHIFT                                                    0x4
+#define DC_GPIO_GENERIC_MASK__DC_GPIO_GENERICA_MASK_MASK                                                      0x00000001L
+#define DC_GPIO_GENERIC_MASK__DC_GPIO_GENERICB_MASK_MASK                                                      0x00000010L
+//DC_GPIO_GENERIC_A
+#define DC_GPIO_GENERIC_A__DC_GPIO_GENERICA_A__SHIFT                                                          0x0
+#define DC_GPIO_GENERIC_A__DC_GPIO_GENERICB_A__SHIFT                                                          0x8
+#define DC_GPIO_GENERIC_A__DC_GPIO_GENERICA_A_MASK                                                            0x00000001L
+#define DC_GPIO_GENERIC_A__DC_GPIO_GENERICB_A_MASK                                                            0x00000100L
+#define DC_GPIO_GENERIC_A__DC_GPIO_GENERICC_A_MASK                                                            0x00010000L
+#define DC_GPIO_GENERIC_A__DC_GPIO_GENERICD_A_MASK                                                            0x00100000L
+#define DC_GPIO_GENERIC_A__DC_GPIO_GENERICE_A_MASK                                                            0x00200000L
+#define DC_GPIO_GENERIC_A__DC_GPIO_GENERICF_A_MASK                                                            0x00400000L
+#define DC_GPIO_GENERIC_A__DC_GPIO_GENERICG_A_MASK                                                            0x00800000L
+//DC_GPIO_GENERIC_EN
+#define DC_GPIO_GENERIC_EN__DC_GPIO_GENERICA_EN__SHIFT                                                        0x0
+#define DC_GPIO_GENERIC_EN__DC_GPIO_GENERICB_EN__SHIFT                                                        0x8
+#define DC_GPIO_GENERIC_EN__DC_GPIO_GENERICA_EN_MASK                                                          0x00000001L
+#define DC_GPIO_GENERIC_EN__DC_GPIO_GENERICB_EN_MASK                                                          0x00000100L
+//DC_GPIO_GENERIC_Y
+#define DC_GPIO_GENERIC_Y__DC_GPIO_GENERICA_Y__SHIFT                                                          0x0
+#define DC_GPIO_GENERIC_Y__DC_GPIO_GENERICB_Y__SHIFT                                                          0x8
+#define DC_GPIO_GENERIC_Y__DC_GPIO_GENERICA_Y_MASK                                                            0x00000001L
+#define DC_GPIO_GENERIC_Y__DC_GPIO_GENERICB_Y_MASK                                                            0x00000100L
+//DC_GPIO_DVODATA_MASK
+//DC_GPIO_DVODATA_A
+//DC_GPIO_DVODATA_EN
+//DC_GPIO_DVODATA_Y
+//DC_GPIO_DDC1_MASK
+#define DC_GPIO_DDC1_MASK__DC_GPIO_DDC1CLK_MASK__SHIFT                                                        0x0
+#define DC_GPIO_DDC1_MASK__DC_GPIO_DDC1CLK_PD_EN__SHIFT                                                       0x4
+#define DC_GPIO_DDC1_MASK__DC_GPIO_DDC1DATA_MASK__SHIFT                                                       0x8
+#define DC_GPIO_DDC1_MASK__DC_GPIO_DDC1DATA_PD_EN__SHIFT                                                      0xc
+#define DC_GPIO_DDC1_MASK__AUX_PAD1_MODE__SHIFT                                                               0x10
+#define DC_GPIO_DDC1_MASK__DC_GPIO_DDC1CLK_MASK_MASK                                                          0x00000001L
+#define DC_GPIO_DDC1_MASK__DC_GPIO_DDC1CLK_PD_EN_MASK                                                         0x00000010L
+#define DC_GPIO_DDC1_MASK__DC_GPIO_DDC1DATA_MASK_MASK                                                         0x00000100L
+#define DC_GPIO_DDC1_MASK__DC_GPIO_DDC1DATA_PD_EN_MASK                                                        0x00001000L
+#define DC_GPIO_DDC1_MASK__AUX_PAD1_MODE_MASK                                                                 0x00010000L
+//DC_GPIO_DDC1_A
+#define DC_GPIO_DDC1_A__DC_GPIO_DDC1CLK_A__SHIFT                                                              0x0
+#define DC_GPIO_DDC1_A__DC_GPIO_DDC1DATA_A__SHIFT                                                             0x8
+#define DC_GPIO_DDC1_A__DC_GPIO_DDC1CLK_A_MASK                                                                0x00000001L
+#define DC_GPIO_DDC1_A__DC_GPIO_DDC1DATA_A_MASK                                                               0x00000100L
+//DC_GPIO_DDC1_EN
+#define DC_GPIO_DDC1_EN__DC_GPIO_DDC1CLK_EN__SHIFT                                                            0x0
+#define DC_GPIO_DDC1_EN__DC_GPIO_DDC1DATA_EN__SHIFT                                                           0x8
+#define DC_GPIO_DDC1_EN__DC_GPIO_DDC1CLK_EN_MASK                                                              0x00000001L
+#define DC_GPIO_DDC1_EN__DC_GPIO_DDC1DATA_EN_MASK                                                             0x00000100L
+//DC_GPIO_DDC1_Y
+#define DC_GPIO_DDC1_Y__DC_GPIO_DDC1CLK_Y__SHIFT                                                              0x0
+#define DC_GPIO_DDC1_Y__DC_GPIO_DDC1DATA_Y__SHIFT                                                             0x8
+#define DC_GPIO_DDC1_Y__DC_GPIO_DDC1CLK_Y_MASK                                                                0x00000001L
+#define DC_GPIO_DDC1_Y__DC_GPIO_DDC1DATA_Y_MASK                                                               0x00000100L
+//DC_GPIO_DDC2_MASK
+#define DC_GPIO_DDC2_MASK__DC_GPIO_DDC2CLK_MASK__SHIFT                                                        0x0
+#define DC_GPIO_DDC2_MASK__DC_GPIO_DDC2DATA_MASK__SHIFT                                                       0x8
+#define DC_GPIO_DDC2_MASK__DC_GPIO_DDC2CLK_MASK_MASK                                                          0x00000001L
+#define DC_GPIO_DDC2_MASK__DC_GPIO_DDC2DATA_MASK_MASK                                                         0x00000100L
+//DC_GPIO_DDC2_A
+#define DC_GPIO_DDC2_A__DC_GPIO_DDC2CLK_A__SHIFT                                                              0x0
+#define DC_GPIO_DDC2_A__DC_GPIO_DDC2DATA_A__SHIFT                                                             0x8
+#define DC_GPIO_DDC2_A__DC_GPIO_DDC2CLK_A_MASK                                                                0x00000001L
+#define DC_GPIO_DDC2_A__DC_GPIO_DDC2DATA_A_MASK                                                               0x00000100L
+//DC_GPIO_DDC2_EN
+#define DC_GPIO_DDC2_EN__DC_GPIO_DDC2CLK_EN__SHIFT                                                            0x0
+#define DC_GPIO_DDC2_EN__DC_GPIO_DDC2DATA_EN__SHIFT                                                           0x8
+#define DC_GPIO_DDC2_EN__DC_GPIO_DDC2CLK_EN_MASK                                                              0x00000001L
+#define DC_GPIO_DDC2_EN__DC_GPIO_DDC2DATA_EN_MASK                                                             0x00000100L
+//DC_GPIO_DDC2_Y
+#define DC_GPIO_DDC2_Y__DC_GPIO_DDC2CLK_Y__SHIFT                                                              0x0
+#define DC_GPIO_DDC2_Y__DC_GPIO_DDC2DATA_Y__SHIFT                                                             0x8
+#define DC_GPIO_DDC2_Y__DC_GPIO_DDC2CLK_Y_MASK                                                                0x00000001L
+#define DC_GPIO_DDC2_Y__DC_GPIO_DDC2DATA_Y_MASK                                                               0x00000100L
+//DC_GPIO_DDC3_MASK
+#define DC_GPIO_DDC3_MASK__DC_GPIO_DDC3CLK_MASK__SHIFT                                                        0x0
+#define DC_GPIO_DDC3_MASK__DC_GPIO_DDC3DATA_MASK__SHIFT                                                       0x8
+#define DC_GPIO_DDC3_MASK__DC_GPIO_DDC3CLK_MASK_MASK                                                          0x00000001L
+#define DC_GPIO_DDC3_MASK__DC_GPIO_DDC3DATA_MASK_MASK                                                         0x00000100L
+//DC_GPIO_DDC3_A
+#define DC_GPIO_DDC3_A__DC_GPIO_DDC3CLK_A__SHIFT                                                              0x0
+#define DC_GPIO_DDC3_A__DC_GPIO_DDC3DATA_A__SHIFT                                                             0x8
+#define DC_GPIO_DDC3_A__DC_GPIO_DDC3CLK_A_MASK                                                                0x00000001L
+#define DC_GPIO_DDC3_A__DC_GPIO_DDC3DATA_A_MASK                                                               0x00000100L
+//DC_GPIO_DDC3_EN
+#define DC_GPIO_DDC3_EN__DC_GPIO_DDC3CLK_EN__SHIFT                                                            0x0
+#define DC_GPIO_DDC3_EN__DC_GPIO_DDC3DATA_EN__SHIFT                                                           0x8
+#define DC_GPIO_DDC3_EN__DC_GPIO_DDC3CLK_EN_MASK                                                              0x00000001L
+#define DC_GPIO_DDC3_EN__DC_GPIO_DDC3DATA_EN_MASK                                                             0x00000100L
+//DC_GPIO_DDC3_Y
+#define DC_GPIO_DDC3_Y__DC_GPIO_DDC3CLK_Y__SHIFT                                                              0x0
+#define DC_GPIO_DDC3_Y__DC_GPIO_DDC3DATA_Y__SHIFT                                                             0x8
+#define DC_GPIO_DDC3_Y__DC_GPIO_DDC3CLK_Y_MASK                                                                0x00000001L
+#define DC_GPIO_DDC3_Y__DC_GPIO_DDC3DATA_Y_MASK                                                               0x00000100L
+//DC_GPIO_DDC4_MASK
+#define DC_GPIO_DDC4_MASK__DC_GPIO_DDC4CLK_MASK__SHIFT                                                        0x0
+#define DC_GPIO_DDC4_MASK__DC_GPIO_DDC4DATA_MASK__SHIFT                                                       0x8
+#define DC_GPIO_DDC4_MASK__DC_GPIO_DDC4CLK_MASK_MASK                                                          0x00000001L
+#define DC_GPIO_DDC4_MASK__DC_GPIO_DDC4DATA_MASK_MASK                                                         0x00000100L
+//DC_GPIO_DDC4_A
+#define DC_GPIO_DDC4_A__DC_GPIO_DDC4CLK_A__SHIFT                                                              0x0
+#define DC_GPIO_DDC4_A__DC_GPIO_DDC4DATA_A__SHIFT                                                             0x8
+#define DC_GPIO_DDC4_A__DC_GPIO_DDC4CLK_A_MASK                                                                0x00000001L
+#define DC_GPIO_DDC4_A__DC_GPIO_DDC4DATA_A_MASK                                                               0x00000100L
+//DC_GPIO_DDC4_EN
+#define DC_GPIO_DDC4_EN__DC_GPIO_DDC4CLK_EN__SHIFT                                                            0x0
+#define DC_GPIO_DDC4_EN__DC_GPIO_DDC4DATA_EN__SHIFT                                                           0x8
+#define DC_GPIO_DDC4_EN__DC_GPIO_DDC4CLK_EN_MASK                                                              0x00000001L
+#define DC_GPIO_DDC4_EN__DC_GPIO_DDC4DATA_EN_MASK                                                             0x00000100L
+//DC_GPIO_DDC4_Y
+#define DC_GPIO_DDC4_Y__DC_GPIO_DDC4CLK_Y__SHIFT                                                              0x0
+#define DC_GPIO_DDC4_Y__DC_GPIO_DDC4DATA_Y__SHIFT                                                             0x8
+#define DC_GPIO_DDC4_Y__DC_GPIO_DDC4CLK_Y_MASK                                                                0x00000001L
+#define DC_GPIO_DDC4_Y__DC_GPIO_DDC4DATA_Y_MASK                                                               0x00000100L
+//DC_GPIO_DDC5_MASK
+#define DC_GPIO_DDC5_MASK__DC_GPIO_DDC5CLK_MASK__SHIFT                                                        0x0
+#define DC_GPIO_DDC5_MASK__DC_GPIO_DDC5DATA_MASK__SHIFT                                                       0x8
+#define DC_GPIO_DDC5_MASK__DC_GPIO_DDC5CLK_MASK_MASK                                                          0x00000001L
+#define DC_GPIO_DDC5_MASK__DC_GPIO_DDC5DATA_MASK_MASK                                                         0x00000100L
+//DC_GPIO_DDC5_A
+#define DC_GPIO_DDC5_A__DC_GPIO_DDC5CLK_A__SHIFT                                                              0x0
+#define DC_GPIO_DDC5_A__DC_GPIO_DDC5DATA_A__SHIFT                                                             0x8
+#define DC_GPIO_DDC5_A__DC_GPIO_DDC5CLK_A_MASK                                                                0x00000001L
+#define DC_GPIO_DDC5_A__DC_GPIO_DDC5DATA_A_MASK                                                               0x00000100L
+//DC_GPIO_DDC5_EN
+#define DC_GPIO_DDC5_EN__DC_GPIO_DDC5CLK_EN__SHIFT                                                            0x0
+#define DC_GPIO_DDC5_EN__DC_GPIO_DDC5DATA_EN__SHIFT                                                           0x8
+#define DC_GPIO_DDC5_EN__DC_GPIO_DDC5CLK_EN_MASK                                                              0x00000001L
+#define DC_GPIO_DDC5_EN__DC_GPIO_DDC5DATA_EN_MASK                                                             0x00000100L
+//DC_GPIO_DDC5_Y
+#define DC_GPIO_DDC5_Y__DC_GPIO_DDC5CLK_Y__SHIFT                                                              0x0
+#define DC_GPIO_DDC5_Y__DC_GPIO_DDC5DATA_Y__SHIFT                                                             0x8
+#define DC_GPIO_DDC5_Y__DC_GPIO_DDC5CLK_Y_MASK                                                                0x00000001L
+#define DC_GPIO_DDC5_Y__DC_GPIO_DDC5DATA_Y_MASK                                                               0x00000100L
+//DC_GPIO_DDC6_MASK
+#define DC_GPIO_DDC6_MASK__DC_GPIO_DDC6CLK_MASK__SHIFT                                                        0x0
+#define DC_GPIO_DDC6_MASK__DC_GPIO_DDC6DATA_MASK__SHIFT                                                       0x8
+#define DC_GPIO_DDC6_MASK__DC_GPIO_DDC6CLK_MASK_MASK                                                          0x00000001L
+#define DC_GPIO_DDC6_MASK__DC_GPIO_DDC6DATA_MASK_MASK                                                         0x00000100L
+//DC_GPIO_DDC6_A
+#define DC_GPIO_DDC6_A__DC_GPIO_DDC6CLK_A__SHIFT                                                              0x0
+#define DC_GPIO_DDC6_A__DC_GPIO_DDC6DATA_A__SHIFT                                                             0x8
+#define DC_GPIO_DDC6_A__DC_GPIO_DDC6CLK_A_MASK                                                                0x00000001L
+#define DC_GPIO_DDC6_A__DC_GPIO_DDC6DATA_A_MASK                                                               0x00000100L
+//DC_GPIO_DDC6_EN
+#define DC_GPIO_DDC6_EN__DC_GPIO_DDC6CLK_EN__SHIFT                                                            0x0
+#define DC_GPIO_DDC6_EN__DC_GPIO_DDC6DATA_EN__SHIFT                                                           0x8
+#define DC_GPIO_DDC6_EN__DC_GPIO_DDC6CLK_EN_MASK                                                              0x00000001L
+#define DC_GPIO_DDC6_EN__DC_GPIO_DDC6DATA_EN_MASK                                                             0x00000100L
+//DC_GPIO_DDC6_Y
+#define DC_GPIO_DDC6_Y__DC_GPIO_DDC6CLK_Y__SHIFT                                                              0x0
+#define DC_GPIO_DDC6_Y__DC_GPIO_DDC6DATA_Y__SHIFT                                                             0x8
+#define DC_GPIO_DDC6_Y__DC_GPIO_DDC6CLK_Y_MASK                                                                0x00000001L
+#define DC_GPIO_DDC6_Y__DC_GPIO_DDC6DATA_Y_MASK                                                               0x00000100L
+//DC_GPIO_DDCVGA_MASK
+#define DC_GPIO_DDCVGA_MASK__DC_GPIO_DDCVGACLK_MASK__SHIFT                                                    0x0
+#define DC_GPIO_DDCVGA_MASK__DC_GPIO_DDCVGADATA_MASK__SHIFT                                                   0x8
+#define DC_GPIO_DDCVGA_MASK__DC_GPIO_DDCVGACLK_MASK_MASK                                                      0x00000001L
+#define DC_GPIO_DDCVGA_MASK__DC_GPIO_DDCVGADATA_MASK_MASK                                                     0x00000100L
+//DC_GPIO_DDCVGA_A
+#define DC_GPIO_DDCVGA_A__DC_GPIO_DDCVGACLK_A__SHIFT                                                          0x0
+#define DC_GPIO_DDCVGA_A__DC_GPIO_DDCVGADATA_A__SHIFT                                                         0x8
+#define DC_GPIO_DDCVGA_A__DC_GPIO_DDCVGACLK_A_MASK                                                            0x00000001L
+#define DC_GPIO_DDCVGA_A__DC_GPIO_DDCVGADATA_A_MASK                                                           0x00000100L
+//DC_GPIO_DDCVGA_EN
+#define DC_GPIO_DDCVGA_EN__DC_GPIO_DDCVGACLK_EN__SHIFT                                                        0x0
+#define DC_GPIO_DDCVGA_EN__DC_GPIO_DDCVGADATA_EN__SHIFT                                                       0x8
+#define DC_GPIO_DDCVGA_EN__DC_GPIO_DDCVGACLK_EN_MASK                                                          0x00000001L
+#define DC_GPIO_DDCVGA_EN__DC_GPIO_DDCVGADATA_EN_MASK                                                         0x00000100L
+//DC_GPIO_DDCVGA_Y
+#define DC_GPIO_DDCVGA_Y__DC_GPIO_DDCVGACLK_Y__SHIFT                                                          0x0
+#define DC_GPIO_DDCVGA_Y__DC_GPIO_DDCVGADATA_Y__SHIFT                                                         0x8
+#define DC_GPIO_DDCVGA_Y__DC_GPIO_DDCVGACLK_Y_MASK                                                            0x00000001L
+#define DC_GPIO_DDCVGA_Y__DC_GPIO_DDCVGADATA_Y_MASK                                                           0x00000100L
+//DC_GPIO_SYNCA_MASK
+//DC_GPIO_SYNCA_A
+#define DC_GPIO_SYNCA_A__DC_GPIO_HSYNCA_A_MASK                                                                0x00000001L
+#define DC_GPIO_SYNCA_A__DC_GPIO_VSYNCA_A_MASK                                                                0x00000100L
+//DC_GPIO_SYNCA_EN
+//DC_GPIO_SYNCA_Y
+//DC_GPIO_GENLK_MASK
+//DC_GPIO_GENLK_A
+#define DC_GPIO_GENLK_A__DC_GPIO_GENLK_CLK_A_MASK                                                             0x00000001L
+#define DC_GPIO_GENLK_A__DC_GPIO_GENLK_VSYNC_A_MASK                                                           0x00000100L
+#define DC_GPIO_GENLK_A__DC_GPIO_SWAPLOCK_A_A_MASK                                                            0x00010000L
+#define DC_GPIO_GENLK_A__DC_GPIO_SWAPLOCK_B_A_MASK                                                            0x01000000L
+//DC_GPIO_GENLK_EN
+//DC_GPIO_GENLK_Y
+//DC_GPIO_HPD_MASK
+#define DC_GPIO_HPD_MASK__DC_GPIO_HPD1_MASK__SHIFT                                                            0x0
+#define DC_GPIO_HPD_MASK__DC_GPIO_HPD2_MASK__SHIFT                                                            0x8
+#define DC_GPIO_HPD_MASK__DC_GPIO_HPD3_MASK__SHIFT                                                            0x10
+#define DC_GPIO_HPD_MASK__DC_GPIO_HPD4_MASK__SHIFT                                                            0x14
+#define DC_GPIO_HPD_MASK__DC_GPIO_HPD5_MASK__SHIFT                                                            0x18
+#define DC_GPIO_HPD_MASK__DC_GPIO_HPD6_MASK__SHIFT                                                            0x1c
+#define DC_GPIO_HPD_MASK__DC_GPIO_HPD1_MASK_MASK                                                              0x00000001L
+#define DC_GPIO_HPD_MASK__DC_GPIO_HPD2_MASK_MASK                                                              0x00000100L
+#define DC_GPIO_HPD_MASK__DC_GPIO_HPD3_MASK_MASK                                                              0x00010000L
+#define DC_GPIO_HPD_MASK__DC_GPIO_HPD4_MASK_MASK                                                              0x00100000L
+#define DC_GPIO_HPD_MASK__DC_GPIO_HPD5_MASK_MASK                                                              0x01000000L
+#define DC_GPIO_HPD_MASK__DC_GPIO_HPD6_MASK_MASK                                                              0x10000000L
+//DC_GPIO_HPD_A
+#define DC_GPIO_HPD_A__DC_GPIO_HPD1_A__SHIFT                                                                  0x0
+#define DC_GPIO_HPD_A__DC_GPIO_HPD2_A__SHIFT                                                                  0x8
+#define DC_GPIO_HPD_A__DC_GPIO_HPD3_A__SHIFT                                                                  0x10
+#define DC_GPIO_HPD_A__DC_GPIO_HPD4_A__SHIFT                                                                  0x18
+#define DC_GPIO_HPD_A__DC_GPIO_HPD5_A__SHIFT                                                                  0x1a
+#define DC_GPIO_HPD_A__DC_GPIO_HPD6_A__SHIFT                                                                  0x1c
+#define DC_GPIO_HPD_A__DC_GPIO_HPD1_A_MASK                                                                    0x00000001L
+#define DC_GPIO_HPD_A__DC_GPIO_HPD2_A_MASK                                                                    0x00000100L
+#define DC_GPIO_HPD_A__DC_GPIO_HPD3_A_MASK                                                                    0x00010000L
+#define DC_GPIO_HPD_A__DC_GPIO_HPD4_A_MASK                                                                    0x01000000L
+#define DC_GPIO_HPD_A__DC_GPIO_HPD5_A_MASK                                                                    0x04000000L
+#define DC_GPIO_HPD_A__DC_GPIO_HPD6_A_MASK                                                                    0x10000000L
+//DC_GPIO_HPD_EN
+#define DC_GPIO_HPD_EN__DC_GPIO_HPD1_EN__SHIFT                                                                0x0
+#define DC_GPIO_HPD_EN__DC_GPIO_HPD2_EN__SHIFT                                                                0x8
+#define DC_GPIO_HPD_EN__DC_GPIO_HPD3_EN__SHIFT                                                                0x10
+#define DC_GPIO_HPD_EN__DC_GPIO_HPD4_EN__SHIFT                                                                0x14
+#define DC_GPIO_HPD_EN__DC_GPIO_HPD5_EN__SHIFT                                                                0x18
+#define DC_GPIO_HPD_EN__DC_GPIO_HPD6_EN__SHIFT                                                                0x1c
+#define DC_GPIO_HPD_EN__DC_GPIO_HPD1_EN_MASK                                                                  0x00000001L
+#define DC_GPIO_HPD_EN__DC_GPIO_HPD2_EN_MASK                                                                  0x00000100L
+#define DC_GPIO_HPD_EN__DC_GPIO_HPD3_EN_MASK                                                                  0x00010000L
+#define DC_GPIO_HPD_EN__DC_GPIO_HPD4_EN_MASK                                                                  0x00100000L
+#define DC_GPIO_HPD_EN__DC_GPIO_HPD5_EN_MASK                                                                  0x01000000L
+#define DC_GPIO_HPD_EN__DC_GPIO_HPD6_EN_MASK                                                                  0x10000000L
+//DC_GPIO_HPD_Y
+#define DC_GPIO_HPD_Y__DC_GPIO_HPD1_Y__SHIFT                                                                  0x0
+#define DC_GPIO_HPD_Y__DC_GPIO_HPD2_Y__SHIFT                                                                  0x8
+#define DC_GPIO_HPD_Y__DC_GPIO_HPD3_Y__SHIFT                                                                  0x10
+#define DC_GPIO_HPD_Y__DC_GPIO_HPD4_Y__SHIFT                                                                  0x18
+#define DC_GPIO_HPD_Y__DC_GPIO_HPD5_Y__SHIFT                                                                  0x1a
+#define DC_GPIO_HPD_Y__DC_GPIO_HPD6_Y__SHIFT                                                                  0x1c
+#define DC_GPIO_HPD_Y__DC_GPIO_HPD1_Y_MASK                                                                    0x00000001L
+#define DC_GPIO_HPD_Y__DC_GPIO_HPD2_Y_MASK                                                                    0x00000100L
+#define DC_GPIO_HPD_Y__DC_GPIO_HPD3_Y_MASK                                                                    0x00010000L
+#define DC_GPIO_HPD_Y__DC_GPIO_HPD4_Y_MASK                                                                    0x01000000L
+#define DC_GPIO_HPD_Y__DC_GPIO_HPD5_Y_MASK                                                                    0x04000000L
+#define DC_GPIO_HPD_Y__DC_GPIO_HPD6_Y_MASK                                                                    0x10000000L
+//DC_GPIO_PWRSEQ_MASK
+//DC_GPIO_PWRSEQ_A
+//DC_GPIO_PWRSEQ_EN
+//DC_GPIO_PWRSEQ_Y
+//DC_GPIO_PAD_STRENGTH_1
+#define DC_GPIO_PAD_STRENGTH_1__GENLK_STRENGTH_SP__SHIFT                                                      0x4
+#define DC_GPIO_PAD_STRENGTH_1__GENLK_STRENGTH_SP_MASK                                                        0x000000F0L
+//DC_GPIO_PAD_STRENGTH_2
+//PHY_AUX_CNTL
+//DC_GPIO_I2CPAD_MASK
+#define DC_GPIO_I2CPAD_MASK__DC_GPIO_SCL_MASK__SHIFT                                                          0x0
+#define DC_GPIO_I2CPAD_MASK__DC_GPIO_SCL_PD_DIS__SHIFT                                                        0x1
+#define DC_GPIO_I2CPAD_MASK__DC_GPIO_SDA_MASK__SHIFT                                                          0x4
+#define DC_GPIO_I2CPAD_MASK__DC_GPIO_SDA_PD_DIS__SHIFT                                                        0x5
+#define DC_GPIO_I2CPAD_MASK__DC_GPIO_SCL_MASK_MASK                                                            0x00000001L
+#define DC_GPIO_I2CPAD_MASK__DC_GPIO_SCL_PD_DIS_MASK                                                          0x00000002L
+#define DC_GPIO_I2CPAD_MASK__DC_GPIO_SDA_MASK_MASK                                                            0x00000010L
+#define DC_GPIO_I2CPAD_MASK__DC_GPIO_SDA_PD_DIS_MASK                                                          0x00000020L
+//DC_GPIO_I2CPAD_A
+#define DC_GPIO_I2CPAD_A__DC_GPIO_SCL_A__SHIFT                                                                0x0
+#define DC_GPIO_I2CPAD_A__DC_GPIO_SDA_A__SHIFT                                                                0x1
+#define DC_GPIO_I2CPAD_A__DC_GPIO_SCL_A_MASK                                                                  0x00000001L
+#define DC_GPIO_I2CPAD_A__DC_GPIO_SDA_A_MASK                                                                  0x00000002L
+//DC_GPIO_I2CPAD_EN
+#define DC_GPIO_I2CPAD_EN__DC_GPIO_SCL_EN__SHIFT                                                              0x0
+#define DC_GPIO_I2CPAD_EN__DC_GPIO_SDA_EN__SHIFT                                                              0x1
+#define DC_GPIO_I2CPAD_EN__DC_GPIO_SCL_EN_MASK                                                                0x00000001L
+#define DC_GPIO_I2CPAD_EN__DC_GPIO_SDA_EN_MASK                                                                0x00000002L
+//DC_GPIO_I2CPAD_Y
+#define DC_GPIO_I2CPAD_Y__DC_GPIO_SCL_Y__SHIFT                                                                0x0
+#define DC_GPIO_I2CPAD_Y__DC_GPIO_SDA_Y__SHIFT                                                                0x1
+#define DC_GPIO_I2CPAD_Y__DC_GPIO_SCL_Y_MASK                                                                  0x00000001L
+#define DC_GPIO_I2CPAD_Y__DC_GPIO_SDA_Y_MASK                                                                  0x00000002L
+//DC_GPIO_I2CPAD_STRENGTH
+//DVO_STRENGTH_CONTROL
+//DVO_VREF_CONTROL
+//DVO_SKEW_ADJUST
+//DC_GPIO_I2S_SPDIF_MASK
+//DC_GPIO_I2S_SPDIF_A
+//DC_GPIO_I2S_SPDIF_EN
+//DC_GPIO_I2S_SPDIF_Y
+//DC_GPIO_I2S_SPDIF_STRENGTH
+//DC_GPIO_TX12_EN
+//DC_GPIO_AUX_CTRL_0
+//DC_GPIO_AUX_CTRL_1
+//DC_GPIO_AUX_CTRL_2
+//DC_GPIO_RXEN
+//DC_GPIO_AUX_CTRL_3
+//DC_GPIO_AUX_CTRL_4
+//DC_GPIO_AUX_CTRL_5
+#define DC_GPIO_AUX_CTRL_5__DDC_PAD1_I2CMODE__SHIFT                                                           0xc
+#define DC_GPIO_AUX_CTRL_5__DDC_PAD2_I2CMODE__SHIFT                                                           0xd
+#define DC_GPIO_AUX_CTRL_5__DDC_PAD3_I2CMODE__SHIFT                                                           0xe
+#define DC_GPIO_AUX_CTRL_5__DDC_PAD4_I2CMODE__SHIFT                                                           0xf
+#define DC_GPIO_AUX_CTRL_5__DDC_PAD5_I2CMODE__SHIFT                                                           0x10
+#define DC_GPIO_AUX_CTRL_5__DDC_PAD6_I2CMODE__SHIFT                                                           0x11
+#define DC_GPIO_AUX_CTRL_5__DDC_PAD1_I2CMODE_MASK                                                             0x00001000L
+#define DC_GPIO_AUX_CTRL_5__DDC_PAD2_I2CMODE_MASK                                                             0x00002000L
+#define DC_GPIO_AUX_CTRL_5__DDC_PAD3_I2CMODE_MASK                                                             0x00004000L
+#define DC_GPIO_AUX_CTRL_5__DDC_PAD4_I2CMODE_MASK                                                             0x00008000L
+#define DC_GPIO_AUX_CTRL_5__DDC_PAD5_I2CMODE_MASK                                                             0x00010000L
+#define DC_GPIO_AUX_CTRL_5__DDC_PAD6_I2CMODE_MASK                                                             0x00020000L
+//AUXI2C_PAD_ALL_PWR_OK
+//DC_GPIO_PULLUPEN
+//DC_GPIO_AUX_CTRL_6
+//BPHYC_DAC_MACRO_CNTL
+//DAC_MACRO_CNTL_RESERVED0
+//BPHYC_DAC_AUTO_CALIB_CONTROL
+//DAC_MACRO_CNTL_RESERVED1
+//DAC_MACRO_CNTL_RESERVED2
+//DAC_MACRO_CNTL_RESERVED3
+//DISP_DSI_DUAL_CTRL
+//DPHY_MACRO_CNTL_RESERVED0
+//DPHY_MACRO_CNTL_RESERVED1
+//DPHY_MACRO_CNTL_RESERVED2
+//DPHY_MACRO_CNTL_RESERVED3
+//DPHY_MACRO_CNTL_RESERVED4
+//DPHY_MACRO_CNTL_RESERVED5
+//DPHY_MACRO_CNTL_RESERVED6
+//DPHY_MACRO_CNTL_RESERVED7
+//DPHY_MACRO_CNTL_RESERVED8
+//DPHY_MACRO_CNTL_RESERVED9
+//DPHY_MACRO_CNTL_RESERVED10
+//DPHY_MACRO_CNTL_RESERVED11
+//DPHY_MACRO_CNTL_RESERVED12
+//DPHY_MACRO_CNTL_RESERVED13
+//DPHY_MACRO_CNTL_RESERVED14
+//DPHY_MACRO_CNTL_RESERVED15
+//DPHY_MACRO_CNTL_RESERVED16
+//DPHY_MACRO_CNTL_RESERVED17
+//DPHY_MACRO_CNTL_RESERVED18
+//DPHY_MACRO_CNTL_RESERVED19
+//DPHY_MACRO_CNTL_RESERVED20
+//DPHY_MACRO_CNTL_RESERVED21
+//DPHY_MACRO_CNTL_RESERVED22
+//DPHY_MACRO_CNTL_RESERVED23
+//DPHY_MACRO_CNTL_RESERVED24
+//DPHY_MACRO_CNTL_RESERVED25
+//DPHY_MACRO_CNTL_RESERVED26
+//DPHY_MACRO_CNTL_RESERVED27
+//DPHY_MACRO_CNTL_RESERVED28
+//DPHY_MACRO_CNTL_RESERVED29
+//DPHY_MACRO_CNTL_RESERVED30
+//DPHY_MACRO_CNTL_RESERVED31
+//DPHY_MACRO_CNTL_RESERVED32
+//DPHY_MACRO_CNTL_RESERVED33
+//DPHY_MACRO_CNTL_RESERVED34
+//DPHY_MACRO_CNTL_RESERVED35
+//DPHY_MACRO_CNTL_RESERVED36
+//DPHY_MACRO_CNTL_RESERVED37
+//DPHY_MACRO_CNTL_RESERVED38
+//DPHY_MACRO_CNTL_RESERVED39
+//DPHY_MACRO_CNTL_RESERVED40
+//DPHY_MACRO_CNTL_RESERVED41
+//DPHY_MACRO_CNTL_RESERVED42
+//DPHY_MACRO_CNTL_RESERVED43
+//DPHY_MACRO_CNTL_RESERVED44
+//DPHY_MACRO_CNTL_RESERVED45
+//DPHY_MACRO_CNTL_RESERVED46
+//DPHY_MACRO_CNTL_RESERVED47
+//DPHY_MACRO_CNTL_RESERVED48
+//DPHY_MACRO_CNTL_RESERVED49
+//DPHY_MACRO_CNTL_RESERVED50
+//DPHY_MACRO_CNTL_RESERVED51
+//DPHY_MACRO_CNTL_RESERVED52
+//DPHY_MACRO_CNTL_RESERVED53
+//DPHY_MACRO_CNTL_RESERVED54
+//DPHY_MACRO_CNTL_RESERVED55
+//DPHY_MACRO_CNTL_RESERVED56
+//DPHY_MACRO_CNTL_RESERVED57
+//DPHY_MACRO_CNTL_RESERVED58
+//DPHY_MACRO_CNTL_RESERVED59
+//DPHY_MACRO_CNTL_RESERVED60
+//DPHY_MACRO_CNTL_RESERVED61
+//DPHY_MACRO_CNTL_RESERVED62
+//DPHY_MACRO_CNTL_RESERVED63
+//DPRX_AUX_REFERENCE_PULSE_DIV
+//DPRX_AUX_CONTROL
+//DPRX_AUX_HPD_CONTROL1
+//DPRX_AUX_HPD_CONTROL2
+//DPRX_AUX_RX_STATUS
+//DPRX_AUX_RX_ERROR_MASK
+//DPRX_AUX_DPHY_TX_REF_CONTROL
+//DPRX_AUX_DPHY_TX_CONTROL
+//DPRX_AUX_DPHY_RX_CONTROL0
+//DPRX_AUX_DPHY_RX_CONTROL1
+//DPRX_AUX_DPHY_TX_STATUS
+//DPRX_AUX_DPHY_RX_STATUS
+//DPRX_AUX_DMCU_HW_INT_STATUS
+//DPRX_AUX_DMCU_HW_INT_ACK
+//DPRX_AUX_CPU_TO_DMCU_INTERRUPT1
+//DPRX_AUX_CPU_TO_DMCU_INTERRUPT2
+//DPRX_AUX_DMCU_TO_CPU_INTERRUPT1
+//DPRX_AUX_DMCU_TO_CPU_INTERRUPT2
+//DPRX_AUX_AUX_BUF_INDEX
+//DPRX_AUX_AUX_BUF_DATA
+//DPRX_AUX_EDID_INDEX
+//DPRX_AUX_EDID_DATA
+//DPRX_AUX_DPCD_INDEX1
+//DPRX_AUX_DPCD_DATA1
+//DPRX_AUX_DPCD_INDEX2
+//DPRX_AUX_DPCD_DATA2
+//DPRX_AUX_MSG_INDEX1
+//DPRX_AUX_MSG_DATA1
+//DPRX_AUX_MSG_INDEX2
+//DPRX_AUX_MSG_DATA2
+//DPRX_AUX_KSV_INDEX1
+//DPRX_AUX_KSV_DATA1
+//DPRX_AUX_KSV_INDEX2
+//DPRX_AUX_KSV_DATA2
+//DPRX_AUX_MSG_TIMEOUT_CONTROL
+//DPRX_AUX_MSG_BUF_CONTROL1
+//DPRX_AUX_MSG_BUF_CONTROL2
+//DPRX_AUX_SCRATCH1
+//DPRX_AUX_SCRATCH2
+//DPRX_AUX_MSG1_PENDING
+//DPRX_AUX_MSG2_PENDING
+//DPRX_AUX_MSG3_PENDING
+//DPRX_AUX_MSG4_PENDING
+//DPRX_DPHY_DPCD_LANE_COUNT_SET
+//DPRX_DPHY_DPCD_TRAINING_PATTERN_SET
+//DPRX_DPHY_DPCD_MSTM_CTRL
+//DPRX_DPHY_DPCD_LINK_QUAL_LANE0_SET
+//DPRX_DPHY_DPCD_LINK_QUAL_LANE0_STATUS
+//DPRX_DPHY_DPCD_LINK_QUAL_LANE1_SET
+//DPRX_DPHY_DPCD_LINK_QUAL_LANE1_STATUS
+//DPRX_DPHY_DPCD_LINK_QUAL_LANE2_SET
+//DPRX_DPHY_DPCD_LINK_QUAL_LANE2_STATUS
+//DPRX_DPHY_DPCD_LINK_QUAL_LANE3_SET
+//DPRX_DPHY_DPCD_LINK_QUAL_LANE3_STATUS
+//DPRX_DPHY_READY
+//DPRX_DPHY_COMMA_STATUS
+//DPRX_DPHY_LANE_ALIGN_ERROR_STATUS_UPDATED
+//DPRX_DPHY_LANE_ALIGN_STATUS_UPDATED
+//DPRX_DPHY_ERROR_THRESH_A_LANE0
+//DPRX_DPHY_ERROR_COUNT_A_LANE0
+//DPRX_DPHY_ERROR_COUNT_B_LANE0
+//DPRX_DPHY_ERROR_COUNT_C_LANE0
+//DPRX_DPHY_ERROR_THRESH_A_LANE1
+//DPRX_DPHY_ERROR_COUNT_A_LANE1
+//DPRX_DPHY_ERROR_COUNT_B_LANE1
+//DPRX_DPHY_ERROR_COUNT_C_LANE1
+//DPRX_DPHY_ERROR_THRESH_A_LANE2
+//DPRX_DPHY_ERROR_COUNT_A_LANE2
+//DPRX_DPHY_ERROR_COUNT_B_LANE2
+//DPRX_DPHY_ERROR_COUNT_C_LANE2
+//DPRX_DPHY_ERROR_THRESH_A_LANE3
+//DPRX_DPHY_ERROR_COUNT_A_LANE3
+//DPRX_DPHY_ERROR_COUNT_B_LANE3
+//DPRX_DPHY_ERROR_COUNT_C_LANE3
+//DPRX_DPHY_BS_ERROR_THRESH_GLOBAL
+//DPRX_DPHY_SR_ERROR_COUNT_A
+//DPRX_DPHY_BS_ERROR_COUNT_A
+//DPRX_DPHY_BS_ERROR_COUNT_B
+//DPRX_DPHY_LANESETUP0
+//DPRX_DPHY_LANESETUP1
+//DPRX_DPHY_LFSRADV
+//DPRX_DPHY_SEVENSYMBOLWINDOW_ERROR_DETECT
+//DPRX_DPHY_SET_ENABLE
+//DPRX_DPHY_ECF_LSB
+//DPRX_DPHY_ECF_MSB
+//DPRX_DPHY_ENHANCED_FRAME_EN
+//DPRX_DPHY_MTP_HEADER_COUNT_FORCE
+//DPRX_DPHY_DYNAMIC_DESKEW_DATA
+//DPRX_DPHY_DYNAMIC_DESKEW_CONTROL
+//DPRX_DPHY_BYPASS
+//DPRX_DPHY_INT_RESET
+//DPRX_DPHY_BS_INTERVAL_ERROR_THRESH_EXCEEDED_STATUS
+//DPRX_DPHY_SYMBOL_ERROR_THRESH_EXCEEDED_STATUS
+//DPRX_DPHY_DISPARITY_ERROR_THRESH_EXCEEDED_STATUS
+//DPRX_DPHY_TEST_PATTERN_ERROR_THRESH_EXCEEDED_STATUS
+//DPRX_DPHY_DETECT_SR_LOCK_STATUS
+//DPRX_DPHY_LOSS_OF_ALIGN_STATUS
+//DPRX_DPHY_LOSS_OF_DESKEW_STATUS
+//DPRX_DPHY_EXCESSIVE_ERROR_STATUS
+//DPRX_DPHY_DESKEW_FIFO_OVERFLOW_STATUS
+//DPRX_DPHY_SPARE
+//DCRX_GATE_DISABLE_CNTL
+//DCRX_SOFT_RESET
+//DCRX_LIGHT_SLEEP_CNTL
+//DCRX_DISPCLK_GATE_CNTL
+//DCRX_CLK_CNTL
+//DCRX_TEST_CLK_CNTL
+//DCRX_PHY_MACRO_CNTL_RESERVED0
+//DCRX_PHY_MACRO_CNTL_RESERVED1
+//DCRX_PHY_MACRO_CNTL_RESERVED2
+//DCRX_PHY_MACRO_CNTL_RESERVED3
+//DCRX_PHY_MACRO_CNTL_RESERVED4
+//DCRX_PHY_MACRO_CNTL_RESERVED5
+//DCRX_PHY_MACRO_CNTL_RESERVED6
+//DCRX_PHY_MACRO_CNTL_RESERVED7
+//DCRX_PHY_MACRO_CNTL_RESERVED8
+//DCRX_PHY_MACRO_CNTL_RESERVED9
+//DCRX_PHY_MACRO_CNTL_RESERVED10
+//DCRX_PHY_MACRO_CNTL_RESERVED11
+//DCRX_PHY_MACRO_CNTL_RESERVED12
+//DCRX_PHY_MACRO_CNTL_RESERVED13
+//DCRX_PHY_MACRO_CNTL_RESERVED14
+//DCRX_PHY_MACRO_CNTL_RESERVED15
+//DCRX_PHY_MACRO_CNTL_RESERVED16
+//DCRX_PHY_MACRO_CNTL_RESERVED17
+//DCRX_PHY_MACRO_CNTL_RESERVED18
+//DCRX_PHY_MACRO_CNTL_RESERVED19
+//DCRX_PHY_MACRO_CNTL_RESERVED20
+//DCRX_PHY_MACRO_CNTL_RESERVED21
+//DCRX_PHY_MACRO_CNTL_RESERVED22
+//DCRX_PHY_MACRO_CNTL_RESERVED23
+//DCRX_PHY_MACRO_CNTL_RESERVED24
+//DCRX_PHY_MACRO_CNTL_RESERVED25
+//DCRX_PHY_MACRO_CNTL_RESERVED26
+//DCRX_PHY_MACRO_CNTL_RESERVED27
+//DCRX_PHY_MACRO_CNTL_RESERVED28
+//DCRX_PHY_MACRO_CNTL_RESERVED29
+//DCRX_PHY_MACRO_CNTL_RESERVED30
+//DCRX_PHY_MACRO_CNTL_RESERVED31
+//DCRX_PHY_MACRO_CNTL_RESERVED32
+//DCRX_PHY_MACRO_CNTL_RESERVED33
+//DCRX_PHY_MACRO_CNTL_RESERVED34
+//DCRX_PHY_MACRO_CNTL_RESERVED35
+//DCRX_PHY_MACRO_CNTL_RESERVED36
+//DCRX_PHY_MACRO_CNTL_RESERVED37
+//DCRX_PHY_MACRO_CNTL_RESERVED38
+//DCRX_PHY_MACRO_CNTL_RESERVED39
+//DCRX_PHY_MACRO_CNTL_RESERVED40
+//DCRX_PHY_MACRO_CNTL_RESERVED41
+//DCRX_PHY_MACRO_CNTL_RESERVED42
+//DCRX_PHY_MACRO_CNTL_RESERVED43
+//DCRX_PHY_MACRO_CNTL_RESERVED44
+//DCRX_PHY_MACRO_CNTL_RESERVED45
+//DCRX_PHY_MACRO_CNTL_RESERVED46
+//DCRX_PHY_MACRO_CNTL_RESERVED47
+//DCRX_PHY_MACRO_CNTL_RESERVED48
+//DCRX_PHY_MACRO_CNTL_RESERVED49
+//DCRX_PHY_MACRO_CNTL_RESERVED50
+//DCRX_PHY_MACRO_CNTL_RESERVED51
+//DCRX_PHY_MACRO_CNTL_RESERVED52
+//DCRX_PHY_MACRO_CNTL_RESERVED53
+//DCRX_PHY_MACRO_CNTL_RESERVED54
+//DCRX_PHY_MACRO_CNTL_RESERVED55
+//DCRX_PHY_MACRO_CNTL_RESERVED56
+//DCRX_PHY_MACRO_CNTL_RESERVED57
+//DCRX_PHY_MACRO_CNTL_RESERVED58
+//DCRX_PHY_MACRO_CNTL_RESERVED59
+//DCRX_PHY_MACRO_CNTL_RESERVED60
+//DCRX_PHY_MACRO_CNTL_RESERVED61
+//DCRX_PHY_MACRO_CNTL_RESERVED62
+//DCRX_PHY_MACRO_CNTL_RESERVED63
+//DCRX_PHY_MACRO_CNTL_RESERVED64
+//DCRX_PHY_MACRO_CNTL_RESERVED65
+//DCRX_PHY_MACRO_CNTL_RESERVED66
+//DCRX_PHY_MACRO_CNTL_RESERVED67
+//DCRX_PHY_MACRO_CNTL_RESERVED68
+//DCRX_PHY_MACRO_CNTL_RESERVED69
+//DCRX_PHY_MACRO_CNTL_RESERVED70
+//DCRX_PHY_MACRO_CNTL_RESERVED71
+//DCRX_PHY_MACRO_CNTL_RESERVED72
+//DCRX_PHY_MACRO_CNTL_RESERVED73
+//DCRX_PHY_MACRO_CNTL_RESERVED74
+//DCRX_PHY_MACRO_CNTL_RESERVED75
+//DCRX_PHY_MACRO_CNTL_RESERVED76
+//DCRX_PHY_MACRO_CNTL_RESERVED77
+//DCRX_PHY_MACRO_CNTL_RESERVED78
+//DCRX_PHY_MACRO_CNTL_RESERVED79
+//DCRX_PHY_MACRO_CNTL_RESERVED80
+//DCRX_PHY_MACRO_CNTL_RESERVED81
+//DCRX_PHY_MACRO_CNTL_RESERVED82
+//DCRX_PHY_MACRO_CNTL_RESERVED83
+//DCRX_PHY_MACRO_CNTL_RESERVED84
+//DCRX_PHY_MACRO_CNTL_RESERVED85
+//DCRX_PHY_MACRO_CNTL_RESERVED86
+//DCRX_PHY_MACRO_CNTL_RESERVED87
+//DCRX_PHY_MACRO_CNTL_RESERVED88
+//DCRX_PHY_MACRO_CNTL_RESERVED89
+//DCRX_PHY_MACRO_CNTL_RESERVED90
+//DCRX_PHY_MACRO_CNTL_RESERVED91
+//DCRX_PHY_MACRO_CNTL_RESERVED92
+//DCRX_PHY_MACRO_CNTL_RESERVED93
+//DCRX_PHY_MACRO_CNTL_RESERVED94
+//DCRX_PHY_MACRO_CNTL_RESERVED95
+//DCRX_PHY_MACRO_CNTL_RESERVED96
+//DCRX_PHY_MACRO_CNTL_RESERVED97
+//DCRX_PHY_MACRO_CNTL_RESERVED98
+//DCRX_PHY_MACRO_CNTL_RESERVED99
+//DCRX_PHY_MACRO_CNTL_RESERVED100
+//DCRX_PHY_MACRO_CNTL_RESERVED101
+//DCRX_PHY_MACRO_CNTL_RESERVED102
+//DCRX_PHY_MACRO_CNTL_RESERVED103
+//DCRX_PHY_MACRO_CNTL_RESERVED104
+//DCRX_PHY_MACRO_CNTL_RESERVED105
+//DCRX_PHY_MACRO_CNTL_RESERVED106
+//DCRX_PHY_MACRO_CNTL_RESERVED107
+//DCRX_PHY_MACRO_CNTL_RESERVED108
+//DCRX_PHY_MACRO_CNTL_RESERVED109
+//DCRX_PHY_MACRO_CNTL_RESERVED110
+//DCRX_PHY_MACRO_CNTL_RESERVED111
+//DCRX_PHY_MACRO_CNTL_RESERVED112
+//DCRX_PHY_MACRO_CNTL_RESERVED113
+//DCRX_PHY_MACRO_CNTL_RESERVED114
+//DCRX_PHY_MACRO_CNTL_RESERVED115
+//DCRX_PHY_MACRO_CNTL_RESERVED116
+//DCRX_PHY_MACRO_CNTL_RESERVED117
+//DCRX_PHY_MACRO_CNTL_RESERVED118
+//DCRX_PHY_MACRO_CNTL_RESERVED119
+//DCRX_PHY_MACRO_CNTL_RESERVED120
+//DCRX_PHY_MACRO_CNTL_RESERVED121
+//DCRX_PHY_MACRO_CNTL_RESERVED122
+//DCRX_PHY_MACRO_CNTL_RESERVED123
+//DCRX_PHY_MACRO_CNTL_RESERVED124
+//DCRX_PHY_MACRO_CNTL_RESERVED125
+//DCRX_PHY_MACRO_CNTL_RESERVED126
+//DCRX_PHY_MACRO_CNTL_RESERVED127
+//DCRX_PHY_MACRO_CNTL_RESERVED128
+//DCRX_PHY_MACRO_CNTL_RESERVED129
+//DCRX_PHY_MACRO_CNTL_RESERVED130
+//DCRX_PHY_MACRO_CNTL_RESERVED131
+//DCRX_PHY_MACRO_CNTL_RESERVED132
+//DCRX_PHY_MACRO_CNTL_RESERVED133
+//DCRX_PHY_MACRO_CNTL_RESERVED134
+//DCRX_PHY_MACRO_CNTL_RESERVED135
+//DCRX_PHY_MACRO_CNTL_RESERVED136
+//DCRX_PHY_MACRO_CNTL_RESERVED137
+//DCRX_PHY_MACRO_CNTL_RESERVED138
+//DCRX_PHY_MACRO_CNTL_RESERVED139
+//DCRX_PHY_MACRO_CNTL_RESERVED140
+//DCRX_PHY_MACRO_CNTL_RESERVED141
+//DCRX_PHY_MACRO_CNTL_RESERVED142
+//DCRX_PHY_MACRO_CNTL_RESERVED143
+//DCRX_PHY_MACRO_CNTL_RESERVED144
+//DCRX_PHY_MACRO_CNTL_RESERVED145
+//DCRX_PHY_MACRO_CNTL_RESERVED146
+//DCRX_PHY_MACRO_CNTL_RESERVED147
+//DCRX_PHY_MACRO_CNTL_RESERVED148
+//DCRX_PHY_MACRO_CNTL_RESERVED149
+//DCRX_PHY_MACRO_CNTL_RESERVED150
+//DCRX_PHY_MACRO_CNTL_RESERVED151
+//DCRX_PHY_MACRO_CNTL_RESERVED152
+//DCRX_PHY_MACRO_CNTL_RESERVED153
+//DCRX_PHY_MACRO_CNTL_RESERVED154
+//DCRX_PHY_MACRO_CNTL_RESERVED155
+//DCRX_PHY_MACRO_CNTL_RESERVED156
+//DCRX_PHY_MACRO_CNTL_RESERVED157
+//DCRX_PHY_MACRO_CNTL_RESERVED158
+//DCRX_PHY_MACRO_CNTL_RESERVED159
+//DCRX_PHY_MACRO_CNTL_RESERVED160
+//DCRX_PHY_MACRO_CNTL_RESERVED161
+//DCRX_PHY_MACRO_CNTL_RESERVED162
+//DCRX_PHY_MACRO_CNTL_RESERVED163
+//DCRX_PHY_MACRO_CNTL_RESERVED164
+//DCRX_PHY_MACRO_CNTL_RESERVED165
+//DCRX_PHY_MACRO_CNTL_RESERVED166
+//DCRX_PHY_MACRO_CNTL_RESERVED167
+//DCRX_PHY_MACRO_CNTL_RESERVED168
+//DCRX_PHY_MACRO_CNTL_RESERVED169
+//DCRX_PHY_MACRO_CNTL_RESERVED170
+//DCRX_PHY_MACRO_CNTL_RESERVED171
+//DCRX_PHY_MACRO_CNTL_RESERVED172
+//DCRX_PHY_MACRO_CNTL_RESERVED173
+//DCRX_PHY_MACRO_CNTL_RESERVED174
+//DCRX_PHY_MACRO_CNTL_RESERVED175
+//DCRX_PHY_MACRO_CNTL_RESERVED176
+//DCRX_PHY_MACRO_CNTL_RESERVED177
+//DCRX_PHY_MACRO_CNTL_RESERVED178
+//DCRX_PHY_MACRO_CNTL_RESERVED179
+//DCRX_PHY_MACRO_CNTL_RESERVED180
+//DCRX_PHY_MACRO_CNTL_RESERVED181
+//DCRX_PHY_MACRO_CNTL_RESERVED182
+//DCRX_PHY_MACRO_CNTL_RESERVED183
+//DCRX_PHY_MACRO_CNTL_RESERVED184
+//DCRX_PHY_MACRO_CNTL_RESERVED185
+//DCRX_PHY_MACRO_CNTL_RESERVED186
+//DCRX_PHY_MACRO_CNTL_RESERVED187
+//DCRX_PHY_MACRO_CNTL_RESERVED188
+//DCRX_PHY_MACRO_CNTL_RESERVED189
+//DCRX_PHY_MACRO_CNTL_RESERVED190
+//DCRX_PHY_MACRO_CNTL_RESERVED191
+//DCRX_PHY_MACRO_CNTL_RESERVED192
+//DCRX_PHY_MACRO_CNTL_RESERVED193
+//DCRX_PHY_MACRO_CNTL_RESERVED194
+//DCRX_PHY_MACRO_CNTL_RESERVED195
+//DCRX_PHY_MACRO_CNTL_RESERVED196
+//DCRX_PHY_MACRO_CNTL_RESERVED197
+//DCRX_PHY_MACRO_CNTL_RESERVED198
+//DCRX_PHY_MACRO_CNTL_RESERVED199
+//DCRX_PHY_MACRO_CNTL_RESERVED200
+//DCRX_PHY_MACRO_CNTL_RESERVED201
+//DCRX_PHY_MACRO_CNTL_RESERVED202
+//DCRX_PHY_MACRO_CNTL_RESERVED203
+//DCRX_PHY_MACRO_CNTL_RESERVED204
+//DCRX_PHY_MACRO_CNTL_RESERVED205
+//DCRX_PHY_MACRO_CNTL_RESERVED206
+//DCRX_PHY_MACRO_CNTL_RESERVED207
+//DCRX_PHY_MACRO_CNTL_RESERVED208
+//DCRX_PHY_MACRO_CNTL_RESERVED209
+//DCRX_PHY_MACRO_CNTL_RESERVED210
+//DCRX_PHY_MACRO_CNTL_RESERVED211
+//DCRX_PHY_MACRO_CNTL_RESERVED212
+//DCRX_PHY_MACRO_CNTL_RESERVED213
+//DCRX_PHY_MACRO_CNTL_RESERVED214
+//DCRX_PHY_MACRO_CNTL_RESERVED215
+//DCRX_PHY_MACRO_CNTL_RESERVED216
+//DCRX_PHY_MACRO_CNTL_RESERVED217
+//DCRX_PHY_MACRO_CNTL_RESERVED218
+//DCRX_PHY_MACRO_CNTL_RESERVED219
+//DCRX_PHY_MACRO_CNTL_RESERVED220
+//DCRX_PHY_MACRO_CNTL_RESERVED221
+//DCRX_PHY_MACRO_CNTL_RESERVED222
+//DCRX_PHY_MACRO_CNTL_RESERVED223
+//DCRX_PHY_MACRO_CNTL_RESERVED224
+//DCRX_PHY_MACRO_CNTL_RESERVED225
+//DCRX_PHY_MACRO_CNTL_RESERVED226
+//DCRX_PHY_MACRO_CNTL_RESERVED227
+//DCRX_PHY_MACRO_CNTL_RESERVED228
+//DCRX_PHY_MACRO_CNTL_RESERVED229
+//DCRX_PHY_MACRO_CNTL_RESERVED230
+//DCRX_PHY_MACRO_CNTL_RESERVED231
+//DCRX_PHY_MACRO_CNTL_RESERVED232
+//DCRX_PHY_MACRO_CNTL_RESERVED233
+//DCRX_PHY_MACRO_CNTL_RESERVED234
+//DCRX_PHY_MACRO_CNTL_RESERVED235
+//DCRX_PHY_MACRO_CNTL_RESERVED236
+//DCRX_PHY_MACRO_CNTL_RESERVED237
+//DCRX_PHY_MACRO_CNTL_RESERVED238
+//DCRX_PHY_MACRO_CNTL_RESERVED239
+//DCRX_PHY_MACRO_CNTL_RESERVED240
+//DCRX_PHY_MACRO_CNTL_RESERVED241
+//DCRX_PHY_MACRO_CNTL_RESERVED242
+//DCRX_PHY_MACRO_CNTL_RESERVED243
+//DCRX_PHY_MACRO_CNTL_RESERVED244
+//DCRX_PHY_MACRO_CNTL_RESERVED245
+//DCRX_PHY_MACRO_CNTL_RESERVED246
+//DCRX_PHY_MACRO_CNTL_RESERVED247
+//DCRX_PHY_MACRO_CNTL_RESERVED248
+//DCRX_PHY_MACRO_CNTL_RESERVED249
+//DCRX_PHY_MACRO_CNTL_RESERVED250
+//DCRX_PHY_MACRO_CNTL_RESERVED251
+//DCRX_PHY_MACRO_CNTL_RESERVED252
+//DCRX_PHY_MACRO_CNTL_RESERVED253
+//DCRX_PHY_MACRO_CNTL_RESERVED254
+//DCRX_PHY_MACRO_CNTL_RESERVED255
+//DCRX_PHY_MACRO_CNTL_RESERVED256
+//DCRX_PHY_MACRO_CNTL_RESERVED257
+//DCRX_PHY_MACRO_CNTL_RESERVED258
+//DCRX_PHY_MACRO_CNTL_RESERVED259
+//DCRX_PHY_MACRO_CNTL_RESERVED260
+//DCRX_PHY_MACRO_CNTL_RESERVED261
+//DCRX_PHY_MACRO_CNTL_RESERVED262
+//DCRX_PHY_MACRO_CNTL_RESERVED263
+//DCRX_PHY_MACRO_CNTL_RESERVED264
+//DCRX_PHY_MACRO_CNTL_RESERVED265
+//DCRX_PHY_MACRO_CNTL_RESERVED266
+//DCRX_PHY_MACRO_CNTL_RESERVED267
+//DCRX_PHY_MACRO_CNTL_RESERVED268
+//DCRX_PHY_MACRO_CNTL_RESERVED269
+//DCRX_PHY_MACRO_CNTL_RESERVED270
+//DCRX_PHY_MACRO_CNTL_RESERVED271
+//DCRX_PHY_MACRO_CNTL_RESERVED272
+//DCRX_PHY_MACRO_CNTL_RESERVED273
+//DCRX_PHY_MACRO_CNTL_RESERVED274
+//DCRX_PHY_MACRO_CNTL_RESERVED275
+//DCRX_PHY_MACRO_CNTL_RESERVED276
+//DCRX_PHY_MACRO_CNTL_RESERVED277
+//DCRX_PHY_MACRO_CNTL_RESERVED278
+//DCRX_PHY_MACRO_CNTL_RESERVED279
+//DCRX_PHY_MACRO_CNTL_RESERVED280
+//DCRX_PHY_MACRO_CNTL_RESERVED281
+//DCRX_PHY_MACRO_CNTL_RESERVED282
+//DCRX_PHY_MACRO_CNTL_RESERVED283
+//DCRX_PHY_MACRO_CNTL_RESERVED284
+//DCRX_PHY_MACRO_CNTL_RESERVED285
+//DCRX_PHY_MACRO_CNTL_RESERVED286
+//DCRX_PHY_MACRO_CNTL_RESERVED287
+//DCRX_PHY_MACRO_CNTL_RESERVED288
+//DCRX_PHY_MACRO_CNTL_RESERVED289
+//DCRX_PHY_MACRO_CNTL_RESERVED290
+//DCRX_PHY_MACRO_CNTL_RESERVED291
+//DCRX_PHY_MACRO_CNTL_RESERVED292
+//DCRX_PHY_MACRO_CNTL_RESERVED293
+//DCRX_PHY_MACRO_CNTL_RESERVED294
+//DCRX_PHY_MACRO_CNTL_RESERVED295
+//DCRX_PHY_MACRO_CNTL_RESERVED296
+//DCRX_PHY_MACRO_CNTL_RESERVED297
+//DCRX_PHY_MACRO_CNTL_RESERVED298
+//DCRX_PHY_MACRO_CNTL_RESERVED299
+//DCRX_PHY_MACRO_CNTL_RESERVED300
+//DCRX_PHY_MACRO_CNTL_RESERVED301
+//DCRX_PHY_MACRO_CNTL_RESERVED302
+//DCRX_PHY_MACRO_CNTL_RESERVED303
+//DCRX_PHY_MACRO_CNTL_RESERVED304
+//DCRX_PHY_MACRO_CNTL_RESERVED305
+//DCRX_PHY_MACRO_CNTL_RESERVED306
+//DCRX_PHY_MACRO_CNTL_RESERVED307
+//DCRX_PHY_MACRO_CNTL_RESERVED308
+//DCRX_PHY_MACRO_CNTL_RESERVED309
+//DCRX_PHY_MACRO_CNTL_RESERVED310
+//DCRX_PHY_MACRO_CNTL_RESERVED311
+//DCRX_PHY_MACRO_CNTL_RESERVED312
+//DCRX_PHY_MACRO_CNTL_RESERVED313
+//DCRX_PHY_MACRO_CNTL_RESERVED314
+//DCRX_PHY_MACRO_CNTL_RESERVED315
+//DCRX_PHY_MACRO_CNTL_RESERVED316
+//DCRX_PHY_MACRO_CNTL_RESERVED317
+//DCRX_PHY_MACRO_CNTL_RESERVED318
+//DCRX_PHY_MACRO_CNTL_RESERVED319
+//DCRX_PHY_MACRO_CNTL_RESERVED320
+//DCRX_PHY_MACRO_CNTL_RESERVED321
+//DCRX_PHY_MACRO_CNTL_RESERVED322
+//DCRX_PHY_MACRO_CNTL_RESERVED323
+//DCRX_PHY_MACRO_CNTL_RESERVED324
+//DCRX_PHY_MACRO_CNTL_RESERVED325
+//DCRX_PHY_MACRO_CNTL_RESERVED326
+//DCRX_PHY_MACRO_CNTL_RESERVED327
+//DCRX_PHY_MACRO_CNTL_RESERVED328
+//DCRX_PHY_MACRO_CNTL_RESERVED329
+//DCRX_PHY_MACRO_CNTL_RESERVED330
+//DCRX_PHY_MACRO_CNTL_RESERVED331
+//DCRX_PHY_MACRO_CNTL_RESERVED332
+//DCRX_PHY_MACRO_CNTL_RESERVED333
+//DCRX_PHY_MACRO_CNTL_RESERVED334
+//DCRX_PHY_MACRO_CNTL_RESERVED335
+//DCRX_PHY_MACRO_CNTL_RESERVED336
+//DCRX_PHY_MACRO_CNTL_RESERVED337
+//DCRX_PHY_MACRO_CNTL_RESERVED338
+//DCRX_PHY_MACRO_CNTL_RESERVED339
+//DCRX_PHY_MACRO_CNTL_RESERVED340
+//DCRX_PHY_MACRO_CNTL_RESERVED341
+//DCRX_PHY_MACRO_CNTL_RESERVED342
+//DCRX_PHY_MACRO_CNTL_RESERVED343
+//DCRX_PHY_MACRO_CNTL_RESERVED344
+//DCRX_PHY_MACRO_CNTL_RESERVED345
+//DCRX_PHY_MACRO_CNTL_RESERVED346
+//DCRX_PHY_MACRO_CNTL_RESERVED347
+//DCRX_PHY_MACRO_CNTL_RESERVED348
+//DCRX_PHY_MACRO_CNTL_RESERVED349
+//DCRX_PHY_MACRO_CNTL_RESERVED350
+//DCRX_PHY_MACRO_CNTL_RESERVED351
+//DCRX_PHY_MACRO_CNTL_RESERVED352
+//DCRX_PHY_MACRO_CNTL_RESERVED353
+//DCRX_PHY_MACRO_CNTL_RESERVED354
+//DCRX_PHY_MACRO_CNTL_RESERVED355
+//DCRX_PHY_MACRO_CNTL_RESERVED356
+//DCRX_PHY_MACRO_CNTL_RESERVED357
+//DCRX_PHY_MACRO_CNTL_RESERVED358
+//DCRX_PHY_MACRO_CNTL_RESERVED359
+//DCRX_PHY_MACRO_CNTL_RESERVED360
+//DCRX_PHY_MACRO_CNTL_RESERVED361
+//DCRX_PHY_MACRO_CNTL_RESERVED362
+//DCRX_PHY_MACRO_CNTL_RESERVED363
+//DCRX_PHY_MACRO_CNTL_RESERVED364
+//DCRX_PHY_MACRO_CNTL_RESERVED365
+//DCRX_PHY_MACRO_CNTL_RESERVED366
+//DCRX_PHY_MACRO_CNTL_RESERVED367
+//DCRX_PHY_MACRO_CNTL_RESERVED368
+//DCRX_PHY_MACRO_CNTL_RESERVED369
+//DCRX_PHY_MACRO_CNTL_RESERVED370
+//DCRX_PHY_MACRO_CNTL_RESERVED371
+//DCRX_PHY_MACRO_CNTL_RESERVED372
+//DCRX_PHY_MACRO_CNTL_RESERVED373
+//DCRX_PHY_MACRO_CNTL_RESERVED374
+//DCRX_PHY_MACRO_CNTL_RESERVED375
+//DCRX_PHY_MACRO_CNTL_RESERVED376
+//DCRX_PHY_MACRO_CNTL_RESERVED377
+//DCRX_PHY_MACRO_CNTL_RESERVED378
+//DCRX_PHY_MACRO_CNTL_RESERVED379
+//I2S0_CNTL
+//SPDIF0_CNTL
+//I2S1_CNTL
+//SPDIF1_CNTL
+//I2S0_STATUS
+//I2S1_STATUS
+//I2S0_CRC_TEST_CNTL
+//I2S0_CRC_TEST_DATA_01
+//I2S0_CRC_TEST_DATA_23
+//I2S1_CRC_TEST_CNTL
+//I2S1_CRC_TEST_DATA_0
+//SPDIF0_CRC_TEST_CNTL
+//SPDIF0_CRC_TEST_DATA_0
+//SPDIF1_CRC_TEST_CNTL
+//SPDIF1_CRC_TEST_DATA
+//CRC_I2S_CONT_REPEAT_NUM
+//CRC_SPDIF_CONT_REPEAT_NUM
+//ZCAL_MACRO_CNTL_RESERVED0
+//ZCAL_MACRO_CNTL_RESERVED1
+//ZCAL_MACRO_CNTL_RESERVED2
+//ZCAL_MACRO_CNTL_RESERVED3
+//ZCAL_MACRO_CNTL_RESERVED4
+
+
+// addressBlock: dce_dc_azf0stream0_dispdec
+//AZF0STREAM0_AZALIA_STREAM_INDEX
+//AZF0STREAM0_AZALIA_STREAM_DATA
+
+
+// addressBlock: dce_dc_azf0stream1_dispdec
+//AZF0STREAM1_AZALIA_STREAM_INDEX
+//AZF0STREAM1_AZALIA_STREAM_DATA
+
+
+// addressBlock: dce_dc_azf0stream2_dispdec
+//AZF0STREAM2_AZALIA_STREAM_INDEX
+//AZF0STREAM2_AZALIA_STREAM_DATA
+
+
+// addressBlock: dce_dc_azf0stream3_dispdec
+//AZF0STREAM3_AZALIA_STREAM_INDEX
+//AZF0STREAM3_AZALIA_STREAM_DATA
+
+
+// addressBlock: dce_dc_azf0stream4_dispdec
+//AZF0STREAM4_AZALIA_STREAM_INDEX
+//AZF0STREAM4_AZALIA_STREAM_DATA
+
+
+// addressBlock: dce_dc_azf0stream5_dispdec
+//AZF0STREAM5_AZALIA_STREAM_INDEX
+//AZF0STREAM5_AZALIA_STREAM_DATA
+
+
+// addressBlock: dce_dc_azf0stream6_dispdec
+//AZF0STREAM6_AZALIA_STREAM_INDEX
+//AZF0STREAM6_AZALIA_STREAM_DATA
+
+
+// addressBlock: dce_dc_azf0stream7_dispdec
+//AZF0STREAM7_AZALIA_STREAM_INDEX
+//AZF0STREAM7_AZALIA_STREAM_DATA
+
+
+// addressBlock: dce_dc_azf0endpoint0_dispdec
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_ENDPOINT_INDEX
+#define AZF0ENDPOINT0_AZALIA_F0_CODEC_ENDPOINT_INDEX__AZALIA_ENDPOINT_REG_INDEX__SHIFT                        0x0
+#define AZF0ENDPOINT0_AZALIA_F0_CODEC_ENDPOINT_INDEX__AZALIA_ENDPOINT_REG_INDEX_MASK                          0x00003FFFL
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_ENDPOINT_DATA
+#define AZF0ENDPOINT0_AZALIA_F0_CODEC_ENDPOINT_DATA__AZALIA_ENDPOINT_REG_DATA__SHIFT                          0x0
+#define AZF0ENDPOINT0_AZALIA_F0_CODEC_ENDPOINT_DATA__AZALIA_ENDPOINT_REG_DATA_MASK                            0xFFFFFFFFL
+
+
+// addressBlock: dce_dc_azf0endpoint1_dispdec
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_ENDPOINT_INDEX
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_ENDPOINT_DATA
+
+
+// addressBlock: dce_dc_azf0endpoint2_dispdec
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_ENDPOINT_INDEX
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_ENDPOINT_DATA
+
+
+// addressBlock: dce_dc_azf0endpoint3_dispdec
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_ENDPOINT_INDEX
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_ENDPOINT_DATA
+
+
+// addressBlock: dce_dc_azf0endpoint4_dispdec
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_ENDPOINT_INDEX
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_ENDPOINT_DATA
+
+
+// addressBlock: dce_dc_azf0endpoint5_dispdec
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_ENDPOINT_INDEX
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_ENDPOINT_DATA
+
+
+// addressBlock: dce_dc_azf0endpoint6_dispdec
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_ENDPOINT_INDEX
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_ENDPOINT_DATA
+
+
+// addressBlock: dce_dc_azf0endpoint7_dispdec
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_ENDPOINT_INDEX
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_ENDPOINT_DATA
+
+
+// addressBlock: dce_dc_azf0stream8_dispdec
+//AZF0STREAM8_AZALIA_STREAM_INDEX
+//AZF0STREAM8_AZALIA_STREAM_DATA
+
+
+// addressBlock: dce_dc_azf0stream9_dispdec
+//AZF0STREAM9_AZALIA_STREAM_INDEX
+//AZF0STREAM9_AZALIA_STREAM_DATA
+
+
+// addressBlock: dce_dc_azf0stream10_dispdec
+//AZF0STREAM10_AZALIA_STREAM_INDEX
+//AZF0STREAM10_AZALIA_STREAM_DATA
+
+
+// addressBlock: dce_dc_azf0stream11_dispdec
+//AZF0STREAM11_AZALIA_STREAM_INDEX
+//AZF0STREAM11_AZALIA_STREAM_DATA
+
+
+// addressBlock: dce_dc_azf0stream12_dispdec
+//AZF0STREAM12_AZALIA_STREAM_INDEX
+//AZF0STREAM12_AZALIA_STREAM_DATA
+
+
+// addressBlock: dce_dc_azf0stream13_dispdec
+//AZF0STREAM13_AZALIA_STREAM_INDEX
+//AZF0STREAM13_AZALIA_STREAM_DATA
+
+
+// addressBlock: dce_dc_azf0stream14_dispdec
+//AZF0STREAM14_AZALIA_STREAM_INDEX
+//AZF0STREAM14_AZALIA_STREAM_DATA
+
+
+// addressBlock: dce_dc_azf0stream15_dispdec
+//AZF0STREAM15_AZALIA_STREAM_INDEX
+//AZF0STREAM15_AZALIA_STREAM_DATA
+
+
+// addressBlock: dce_dc_azf0inputendpoint0_dispdec
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_ENDPOINT_INDEX
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_ENDPOINT_DATA
+
+
+// addressBlock: dce_dc_azf0inputendpoint1_dispdec
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_ENDPOINT_INDEX
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_ENDPOINT_DATA
+
+
+// addressBlock: dce_dc_azf0inputendpoint2_dispdec
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_ENDPOINT_INDEX
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_ENDPOINT_DATA
+
+
+// addressBlock: dce_dc_azf0inputendpoint3_dispdec
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_ENDPOINT_INDEX
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_ENDPOINT_DATA
+
+
+// addressBlock: dce_dc_azf0inputendpoint4_dispdec
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_ENDPOINT_INDEX
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_ENDPOINT_DATA
+
+
+// addressBlock: dce_dc_azf0inputendpoint5_dispdec
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_ENDPOINT_INDEX
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_ENDPOINT_DATA
+
+
+// addressBlock: dce_dc_azf0inputendpoint6_dispdec
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_ENDPOINT_INDEX
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_ENDPOINT_DATA
+
+
+// addressBlock: dce_dc_azf0inputendpoint7_dispdec
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_ENDPOINT_INDEX
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_ENDPOINT_DATA
+
+
+// addressBlock: dce_dc_dcp0_dispdec
+//DCP0_GRPH_ENABLE
+#define DCP0_GRPH_ENABLE__GRPH_ENABLE__SHIFT                                                                  0x0
+#define DCP0_GRPH_ENABLE__GRPH_ENABLE_MASK                                                                    0x00000001L
+//DCP0_GRPH_CONTROL
+#define DCP0_GRPH_CONTROL__GRPH_DEPTH__SHIFT                                                                  0x0
+#define DCP0_GRPH_CONTROL__GRPH_SE_ENABLE__SHIFT                                                              0x2
+#define DCP0_GRPH_CONTROL__GRPH_FORMAT__SHIFT                                                                 0x8
+#define DCP0_GRPH_CONTROL__GRPH_NUM_BANKS__SHIFT                                                              0xc
+#define DCP0_GRPH_CONTROL__GRPH_NUM_SHADER_ENGINES__SHIFT                                                     0x12
+#define DCP0_GRPH_CONTROL__GRPH_SW_MODE__SHIFT                                                                0x14
+#define DCP0_GRPH_CONTROL__GRPH_NUM_PIPES__SHIFT                                                              0x1c
+#define DCP0_GRPH_CONTROL__GRPH_COLOR_EXPANSION_MODE__SHIFT                                                   0x1f
+#define DCP0_GRPH_CONTROL__GRPH_DEPTH_MASK                                                                    0x00000003L
+#define DCP0_GRPH_CONTROL__GRPH_SE_ENABLE_MASK                                                                0x00000004L
+#define DCP0_GRPH_CONTROL__GRPH_FORMAT_MASK                                                                   0x00000700L
+#define DCP0_GRPH_CONTROL__GRPH_NUM_BANKS_MASK                                                                0x00007000L
+#define DCP0_GRPH_CONTROL__GRPH_NUM_SHADER_ENGINES_MASK                                                       0x000C0000L
+#define DCP0_GRPH_CONTROL__GRPH_SW_MODE_MASK                                                                  0x01F00000L
+#define DCP0_GRPH_CONTROL__GRPH_NUM_PIPES_MASK                                                                0x70000000L
+#define DCP0_GRPH_CONTROL__GRPH_COLOR_EXPANSION_MODE_MASK                                                     0x80000000L
+//DCP0_GRPH_LUT_10BIT_BYPASS
+//DCP0_GRPH_SWAP_CNTL
+#define DCP0_GRPH_SWAP_CNTL__GRPH_RED_CROSSBAR__SHIFT                                                         0x4
+#define DCP0_GRPH_SWAP_CNTL__GRPH_BLUE_CROSSBAR__SHIFT                                                        0x8
+#define DCP0_GRPH_SWAP_CNTL__GRPH_RED_CROSSBAR_MASK                                                           0x00000030L
+#define DCP0_GRPH_SWAP_CNTL__GRPH_BLUE_CROSSBAR_MASK                                                          0x00000300L
+//DCP0_GRPH_PRIMARY_SURFACE_ADDRESS
+#define DCP0_GRPH_PRIMARY_SURFACE_ADDRESS__GRPH_PRIMARY_SURFACE_ADDRESS__SHIFT                                0x8
+#define DCP0_GRPH_PRIMARY_SURFACE_ADDRESS__GRPH_PRIMARY_SURFACE_ADDRESS_MASK                                  0xFFFFFF00L
+//DCP0_GRPH_SECONDARY_SURFACE_ADDRESS
+#define DCP0_GRPH_SECONDARY_SURFACE_ADDRESS__GRPH_SECONDARY_DFQ_ENABLE__SHIFT                                 0x0
+#define DCP0_GRPH_SECONDARY_SURFACE_ADDRESS__GRPH_SECONDARY_SURFACE_ADDRESS__SHIFT                            0x8
+#define DCP0_GRPH_SECONDARY_SURFACE_ADDRESS__GRPH_SECONDARY_DFQ_ENABLE_MASK                                   0x00000001L
+#define DCP0_GRPH_SECONDARY_SURFACE_ADDRESS__GRPH_SECONDARY_SURFACE_ADDRESS_MASK                              0xFFFFFF00L
+//DCP0_GRPH_PITCH
+#define DCP0_GRPH_PITCH__GRPH_PITCH__SHIFT                                                                    0x0
+#define DCP0_GRPH_PITCH__GRPH_PITCH_MASK                                                                      0x00007FFFL
+//DCP0_GRPH_PRIMARY_SURFACE_ADDRESS_HIGH
+#define DCP0_GRPH_PRIMARY_SURFACE_ADDRESS_HIGH__GRPH_PRIMARY_SURFACE_ADDRESS_HIGH__SHIFT                      0x0
+#define DCP0_GRPH_PRIMARY_SURFACE_ADDRESS_HIGH__GRPH_PRIMARY_SURFACE_ADDRESS_HIGH_MASK                        0x000000FFL
+//DCP0_GRPH_SECONDARY_SURFACE_ADDRESS_HIGH
+#define DCP0_GRPH_SECONDARY_SURFACE_ADDRESS_HIGH__GRPH_SECONDARY_SURFACE_ADDRESS_HIGH__SHIFT                  0x0
+#define DCP0_GRPH_SECONDARY_SURFACE_ADDRESS_HIGH__GRPH_SECONDARY_SURFACE_ADDRESS_HIGH_MASK                    0x000000FFL
+//DCP0_GRPH_SURFACE_OFFSET_X
+//DCP0_GRPH_SURFACE_OFFSET_Y
+//DCP0_GRPH_X_START
+#define DCP0_GRPH_X_START__GRPH_X_START__SHIFT                                                                0x0
+#define DCP0_GRPH_X_START__GRPH_X_START_MASK                                                                  0x00003FFFL
+//DCP0_GRPH_Y_START
+#define DCP0_GRPH_Y_START__GRPH_Y_START__SHIFT                                                                0x0
+#define DCP0_GRPH_Y_START__GRPH_Y_START_MASK                                                                  0x00003FFFL
+//DCP0_GRPH_X_END
+#define DCP0_GRPH_X_END__GRPH_X_END__SHIFT                                                                    0x0
+#define DCP0_GRPH_X_END__GRPH_X_END_MASK                                                                      0x00007FFFL
+//DCP0_GRPH_Y_END
+#define DCP0_GRPH_Y_END__GRPH_Y_END__SHIFT                                                                    0x0
+#define DCP0_GRPH_Y_END__GRPH_Y_END_MASK                                                                      0x00007FFFL
+//DCP0_INPUT_GAMMA_CONTROL
+#define DCP0_INPUT_GAMMA_CONTROL__GRPH_INPUT_GAMMA_MODE__SHIFT                                                0x0
+#define DCP0_INPUT_GAMMA_CONTROL__GRPH_INPUT_GAMMA_MODE_MASK                                                  0x00000001L
+//DCP0_GRPH_UPDATE
+#define DCP0_GRPH_UPDATE__GRPH_SURFACE_UPDATE_PENDING__SHIFT                                                  0x2
+#define DCP0_GRPH_UPDATE__GRPH_UPDATE_LOCK__SHIFT                                                             0x10
+#define DCP0_GRPH_UPDATE__GRPH_SURFACE_UPDATE_PENDING_MASK                                                    0x00000004L
+#define DCP0_GRPH_UPDATE__GRPH_UPDATE_LOCK_MASK                                                               0x00010000L
+//DCP0_GRPH_FLIP_CONTROL
+#define DCP0_GRPH_FLIP_CONTROL__GRPH_SURFACE_UPDATE_H_RETRACE_EN__SHIFT                                       0x0
+#define DCP0_GRPH_FLIP_CONTROL__GRPH_SURFACE_UPDATE_H_RETRACE_EN_MASK                                         0x00000001L
+//DCP0_GRPH_SURFACE_ADDRESS_INUSE
+//DCP0_GRPH_DFQ_CONTROL
+//DCP0_GRPH_DFQ_STATUS
+//DCP0_GRPH_INTERRUPT_STATUS
+#define DCP0_GRPH_INTERRUPT_STATUS__GRPH_PFLIP_INT_CLEAR_MASK                                                 0x00000100L
+//DCP0_GRPH_INTERRUPT_CONTROL
+#define DCP0_GRPH_INTERRUPT_CONTROL__GRPH_PFLIP_INT_MASK_MASK                                                 0x00000001L
+//DCP0_GRPH_SURFACE_ADDRESS_HIGH_INUSE
+//DCP0_GRPH_COMPRESS_SURFACE_ADDRESS
+//DCP0_GRPH_COMPRESS_PITCH
+//DCP0_GRPH_COMPRESS_SURFACE_ADDRESS_HIGH
+//DCP0_GRPH_PIPE_OUTSTANDING_REQUEST_LIMIT
+#define DCP0_GRPH_PIPE_OUTSTANDING_REQUEST_LIMIT__GRPH_PIPE_OUTSTANDING_REQUEST_LIMIT__SHIFT                  0x0
+#define DCP0_GRPH_PIPE_OUTSTANDING_REQUEST_LIMIT__GRPH_PIPE_OUTSTANDING_REQUEST_LIMIT_MASK                    0x000000FFL
+//DCP0_PRESCALE_GRPH_CONTROL
+#define DCP0_PRESCALE_GRPH_CONTROL__GRPH_PRESCALE_SELECT__SHIFT                                               0x0
+#define DCP0_PRESCALE_GRPH_CONTROL__GRPH_PRESCALE_R_SIGN__SHIFT                                               0x1
+#define DCP0_PRESCALE_GRPH_CONTROL__GRPH_PRESCALE_G_SIGN__SHIFT                                               0x2
+#define DCP0_PRESCALE_GRPH_CONTROL__GRPH_PRESCALE_B_SIGN__SHIFT                                               0x3
+#define DCP0_PRESCALE_GRPH_CONTROL__GRPH_PRESCALE_BYPASS__SHIFT                                               0x4
+#define DCP0_PRESCALE_GRPH_CONTROL__GRPH_PRESCALE_SELECT_MASK                                                 0x00000001L
+#define DCP0_PRESCALE_GRPH_CONTROL__GRPH_PRESCALE_R_SIGN_MASK                                                 0x00000002L
+#define DCP0_PRESCALE_GRPH_CONTROL__GRPH_PRESCALE_G_SIGN_MASK                                                 0x00000004L
+#define DCP0_PRESCALE_GRPH_CONTROL__GRPH_PRESCALE_B_SIGN_MASK                                                 0x00000008L
+#define DCP0_PRESCALE_GRPH_CONTROL__GRPH_PRESCALE_BYPASS_MASK                                                 0x00000010L
+//DCP0_PRESCALE_VALUES_GRPH_R
+#define DCP0_PRESCALE_VALUES_GRPH_R__GRPH_PRESCALE_BIAS_R__SHIFT                                              0x0
+#define DCP0_PRESCALE_VALUES_GRPH_R__GRPH_PRESCALE_SCALE_R__SHIFT                                             0x10
+#define DCP0_PRESCALE_VALUES_GRPH_R__GRPH_PRESCALE_BIAS_R_MASK                                                0x0000FFFFL
+#define DCP0_PRESCALE_VALUES_GRPH_R__GRPH_PRESCALE_SCALE_R_MASK                                               0xFFFF0000L
+//DCP0_PRESCALE_VALUES_GRPH_G
+#define DCP0_PRESCALE_VALUES_GRPH_G__GRPH_PRESCALE_BIAS_G__SHIFT                                              0x0
+#define DCP0_PRESCALE_VALUES_GRPH_G__GRPH_PRESCALE_SCALE_G__SHIFT                                             0x10
+#define DCP0_PRESCALE_VALUES_GRPH_G__GRPH_PRESCALE_BIAS_G_MASK                                                0x0000FFFFL
+#define DCP0_PRESCALE_VALUES_GRPH_G__GRPH_PRESCALE_SCALE_G_MASK                                               0xFFFF0000L
+//DCP0_PRESCALE_VALUES_GRPH_B
+#define DCP0_PRESCALE_VALUES_GRPH_B__GRPH_PRESCALE_BIAS_B__SHIFT                                              0x0
+#define DCP0_PRESCALE_VALUES_GRPH_B__GRPH_PRESCALE_SCALE_B__SHIFT                                             0x10
+#define DCP0_PRESCALE_VALUES_GRPH_B__GRPH_PRESCALE_BIAS_B_MASK                                                0x0000FFFFL
+#define DCP0_PRESCALE_VALUES_GRPH_B__GRPH_PRESCALE_SCALE_B_MASK                                               0xFFFF0000L
+//DCP0_INPUT_CSC_CONTROL
+//DCP0_INPUT_CSC_C11_C12
+//DCP0_INPUT_CSC_C13_C14
+//DCP0_INPUT_CSC_C21_C22
+//DCP0_INPUT_CSC_C23_C24
+//DCP0_INPUT_CSC_C31_C32
+//DCP0_INPUT_CSC_C33_C34
+//DCP0_OUTPUT_CSC_CONTROL
+#define DCP0_OUTPUT_CSC_CONTROL__OUTPUT_CSC_GRPH_MODE__SHIFT                                                  0x0
+#define DCP0_OUTPUT_CSC_CONTROL__OUTPUT_CSC_GRPH_MODE_MASK                                                    0x00000007L
+//DCP0_OUTPUT_CSC_C11_C12
+#define DCP0_OUTPUT_CSC_C11_C12__OUTPUT_CSC_C11__SHIFT                                                        0x0
+#define DCP0_OUTPUT_CSC_C11_C12__OUTPUT_CSC_C12__SHIFT                                                        0x10
+#define DCP0_OUTPUT_CSC_C11_C12__OUTPUT_CSC_C11_MASK                                                          0x0000FFFFL
+#define DCP0_OUTPUT_CSC_C11_C12__OUTPUT_CSC_C12_MASK                                                          0xFFFF0000L
+//DCP0_OUTPUT_CSC_C13_C14
+//DCP0_OUTPUT_CSC_C21_C22
+//DCP0_OUTPUT_CSC_C23_C24
+//DCP0_OUTPUT_CSC_C31_C32
+//DCP0_OUTPUT_CSC_C33_C34
+//DCP0_COMM_MATRIXA_TRANS_C11_C12
+//DCP0_COMM_MATRIXA_TRANS_C13_C14
+//DCP0_COMM_MATRIXA_TRANS_C21_C22
+//DCP0_COMM_MATRIXA_TRANS_C23_C24
+//DCP0_COMM_MATRIXA_TRANS_C31_C32
+//DCP0_COMM_MATRIXA_TRANS_C33_C34
+//DCP0_COMM_MATRIXB_TRANS_C11_C12
+//DCP0_COMM_MATRIXB_TRANS_C13_C14
+//DCP0_COMM_MATRIXB_TRANS_C21_C22
+//DCP0_COMM_MATRIXB_TRANS_C23_C24
+//DCP0_COMM_MATRIXB_TRANS_C31_C32
+//DCP0_COMM_MATRIXB_TRANS_C33_C34
+//DCP0_DENORM_CONTROL
+#define DCP0_DENORM_CONTROL__DENORM_MODE__SHIFT                                                               0x0
+#define DCP0_DENORM_CONTROL__DENORM_MODE_MASK                                                                 0x00000007L
+//DCP0_OUT_ROUND_CONTROL
+#define DCP0_OUT_ROUND_CONTROL__OUT_ROUND_TRUNC_MODE__SHIFT                                                   0x0
+#define DCP0_OUT_ROUND_CONTROL__OUT_ROUND_TRUNC_MODE_MASK                                                     0x0000000FL
+//DCP0_OUT_CLAMP_CONTROL_R_CR
+#define DCP0_OUT_CLAMP_CONTROL_R_CR__OUT_CLAMP_MAX_R_CR__SHIFT                                                0x0
+#define DCP0_OUT_CLAMP_CONTROL_R_CR__OUT_CLAMP_MIN_R_CR__SHIFT                                                0x10
+#define DCP0_OUT_CLAMP_CONTROL_R_CR__OUT_CLAMP_MAX_R_CR_MASK                                                  0x00003FFFL
+#define DCP0_OUT_CLAMP_CONTROL_R_CR__OUT_CLAMP_MIN_R_CR_MASK                                                  0x3FFF0000L
+//DCP0_OUT_CLAMP_CONTROL_G_Y
+#define DCP0_OUT_CLAMP_CONTROL_G_Y__OUT_CLAMP_MAX_G_Y__SHIFT                                                  0x0
+#define DCP0_OUT_CLAMP_CONTROL_G_Y__OUT_CLAMP_MIN_G_Y__SHIFT                                                  0x10
+#define DCP0_OUT_CLAMP_CONTROL_G_Y__OUT_CLAMP_MAX_G_Y_MASK                                                    0x00003FFFL
+#define DCP0_OUT_CLAMP_CONTROL_G_Y__OUT_CLAMP_MIN_G_Y_MASK                                                    0x3FFF0000L
+//DCP0_OUT_CLAMP_CONTROL_B_CB
+#define DCP0_OUT_CLAMP_CONTROL_B_CB__OUT_CLAMP_MAX_B_CB__SHIFT                                                0x0
+#define DCP0_OUT_CLAMP_CONTROL_B_CB__OUT_CLAMP_MIN_B_CB__SHIFT                                                0x10
+#define DCP0_OUT_CLAMP_CONTROL_B_CB__OUT_CLAMP_MAX_B_CB_MASK                                                  0x00003FFFL
+#define DCP0_OUT_CLAMP_CONTROL_B_CB__OUT_CLAMP_MIN_B_CB_MASK                                                  0x3FFF0000L
+//DCP0_KEY_CONTROL
+//DCP0_KEY_RANGE_ALPHA
+//DCP0_KEY_RANGE_RED
+//DCP0_KEY_RANGE_GREEN
+//DCP0_KEY_RANGE_BLUE
+//DCP0_DEGAMMA_CONTROL
+#define DCP0_DEGAMMA_CONTROL__GRPH_DEGAMMA_MODE__SHIFT                                                        0x0
+#define DCP0_DEGAMMA_CONTROL__CURSOR2_DEGAMMA_MODE__SHIFT                                                     0x8
+#define DCP0_DEGAMMA_CONTROL__CURSOR_DEGAMMA_MODE__SHIFT                                                      0xc
+#define DCP0_DEGAMMA_CONTROL__GRPH_DEGAMMA_MODE_MASK                                                          0x00000003L
+#define DCP0_DEGAMMA_CONTROL__CURSOR2_DEGAMMA_MODE_MASK                                                       0x00000300L
+#define DCP0_DEGAMMA_CONTROL__CURSOR_DEGAMMA_MODE_MASK                                                        0x00003000L
+//DCP0_GAMUT_REMAP_CONTROL
+#define DCP0_GAMUT_REMAP_CONTROL__GRPH_GAMUT_REMAP_MODE__SHIFT                                                0x0
+#define DCP0_GAMUT_REMAP_CONTROL__GRPH_GAMUT_REMAP_MODE_MASK                                                  0x00000003L
+//DCP0_GAMUT_REMAP_C11_C12
+#define DCP0_GAMUT_REMAP_C11_C12__GAMUT_REMAP_C11__SHIFT                                                      0x0
+#define DCP0_GAMUT_REMAP_C11_C12__GAMUT_REMAP_C12__SHIFT                                                      0x10
+#define DCP0_GAMUT_REMAP_C11_C12__GAMUT_REMAP_C11_MASK                                                        0x0000FFFFL
+#define DCP0_GAMUT_REMAP_C11_C12__GAMUT_REMAP_C12_MASK                                                        0xFFFF0000L
+//DCP0_GAMUT_REMAP_C13_C14
+#define DCP0_GAMUT_REMAP_C13_C14__GAMUT_REMAP_C13__SHIFT                                                      0x0
+#define DCP0_GAMUT_REMAP_C13_C14__GAMUT_REMAP_C14__SHIFT                                                      0x10
+#define DCP0_GAMUT_REMAP_C13_C14__GAMUT_REMAP_C13_MASK                                                        0x0000FFFFL
+#define DCP0_GAMUT_REMAP_C13_C14__GAMUT_REMAP_C14_MASK                                                        0xFFFF0000L
+//DCP0_GAMUT_REMAP_C21_C22
+#define DCP0_GAMUT_REMAP_C21_C22__GAMUT_REMAP_C21__SHIFT                                                      0x0
+#define DCP0_GAMUT_REMAP_C21_C22__GAMUT_REMAP_C22__SHIFT                                                      0x10
+#define DCP0_GAMUT_REMAP_C21_C22__GAMUT_REMAP_C21_MASK                                                        0x0000FFFFL
+#define DCP0_GAMUT_REMAP_C21_C22__GAMUT_REMAP_C22_MASK                                                        0xFFFF0000L
+//DCP0_GAMUT_REMAP_C23_C24
+#define DCP0_GAMUT_REMAP_C23_C24__GAMUT_REMAP_C23__SHIFT                                                      0x0
+#define DCP0_GAMUT_REMAP_C23_C24__GAMUT_REMAP_C24__SHIFT                                                      0x10
+#define DCP0_GAMUT_REMAP_C23_C24__GAMUT_REMAP_C23_MASK                                                        0x0000FFFFL
+#define DCP0_GAMUT_REMAP_C23_C24__GAMUT_REMAP_C24_MASK                                                        0xFFFF0000L
+//DCP0_GAMUT_REMAP_C31_C32
+#define DCP0_GAMUT_REMAP_C31_C32__GAMUT_REMAP_C31__SHIFT                                                      0x0
+#define DCP0_GAMUT_REMAP_C31_C32__GAMUT_REMAP_C32__SHIFT                                                      0x10
+#define DCP0_GAMUT_REMAP_C31_C32__GAMUT_REMAP_C31_MASK                                                        0x0000FFFFL
+#define DCP0_GAMUT_REMAP_C31_C32__GAMUT_REMAP_C32_MASK                                                        0xFFFF0000L
+//DCP0_GAMUT_REMAP_C33_C34
+#define DCP0_GAMUT_REMAP_C33_C34__GAMUT_REMAP_C33__SHIFT                                                      0x0
+#define DCP0_GAMUT_REMAP_C33_C34__GAMUT_REMAP_C34__SHIFT                                                      0x10
+#define DCP0_GAMUT_REMAP_C33_C34__GAMUT_REMAP_C33_MASK                                                        0x0000FFFFL
+#define DCP0_GAMUT_REMAP_C33_C34__GAMUT_REMAP_C34_MASK                                                        0xFFFF0000L
+//DCP0_DCP_SPATIAL_DITHER_CNTL
+#define DCP0_DCP_SPATIAL_DITHER_CNTL__DCP_SPATIAL_DITHER_EN__SHIFT                                            0x0
+#define DCP0_DCP_SPATIAL_DITHER_CNTL__DCP_SPATIAL_DITHER_MODE__SHIFT                                          0x4
+#define DCP0_DCP_SPATIAL_DITHER_CNTL__DCP_SPATIAL_DITHER_DEPTH__SHIFT                                         0x6
+#define DCP0_DCP_SPATIAL_DITHER_CNTL__DCP_FRAME_RANDOM_ENABLE__SHIFT                                          0x8
+#define DCP0_DCP_SPATIAL_DITHER_CNTL__DCP_RGB_RANDOM_ENABLE__SHIFT                                            0x9
+#define DCP0_DCP_SPATIAL_DITHER_CNTL__DCP_HIGHPASS_RANDOM_ENABLE__SHIFT                                       0xa
+#define DCP0_DCP_SPATIAL_DITHER_CNTL__DCP_SPATIAL_DITHER_EN_MASK                                              0x00000001L
+#define DCP0_DCP_SPATIAL_DITHER_CNTL__DCP_SPATIAL_DITHER_MODE_MASK                                            0x00000030L
+#define DCP0_DCP_SPATIAL_DITHER_CNTL__DCP_SPATIAL_DITHER_DEPTH_MASK                                           0x000000C0L
+#define DCP0_DCP_SPATIAL_DITHER_CNTL__DCP_FRAME_RANDOM_ENABLE_MASK                                            0x00000100L
+#define DCP0_DCP_SPATIAL_DITHER_CNTL__DCP_RGB_RANDOM_ENABLE_MASK                                              0x00000200L
+#define DCP0_DCP_SPATIAL_DITHER_CNTL__DCP_HIGHPASS_RANDOM_ENABLE_MASK                                         0x00000400L
+//DCP0_DCP_RANDOM_SEEDS
+//DCP0_DCP_FP_CONVERTED_FIELD
+//DCP0_CUR_CONTROL
+#define DCP0_CUR_CONTROL__CURSOR_EN__SHIFT                                                                    0x0
+#define DCP0_CUR_CONTROL__CUR_INV_TRANS_CLAMP__SHIFT                                                          0x4
+#define DCP0_CUR_CONTROL__CURSOR_MODE__SHIFT                                                                  0x8
+#define DCP0_CUR_CONTROL__CURSOR_2X_MAGNIFY__SHIFT                                                            0x10
+#define DCP0_CUR_CONTROL__CURSOR_EN_MASK                                                                      0x00000001L
+#define DCP0_CUR_CONTROL__CUR_INV_TRANS_CLAMP_MASK                                                            0x00000010L
+#define DCP0_CUR_CONTROL__CURSOR_MODE_MASK                                                                    0x00000300L
+#define DCP0_CUR_CONTROL__CURSOR_2X_MAGNIFY_MASK                                                              0x00010000L
+//DCP0_CUR_SURFACE_ADDRESS
+#define DCP0_CUR_SURFACE_ADDRESS__CURSOR_SURFACE_ADDRESS__SHIFT                                               0x0
+#define DCP0_CUR_SURFACE_ADDRESS__CURSOR_SURFACE_ADDRESS_MASK                                                 0xFFFFFFFFL
+//DCP0_CUR_SIZE
+#define DCP0_CUR_SIZE__CURSOR_HEIGHT__SHIFT                                                                   0x0
+#define DCP0_CUR_SIZE__CURSOR_WIDTH__SHIFT                                                                    0x10
+#define DCP0_CUR_SIZE__CURSOR_HEIGHT_MASK                                                                     0x0000007FL
+#define DCP0_CUR_SIZE__CURSOR_WIDTH_MASK                                                                      0x007F0000L
+//DCP0_CUR_SURFACE_ADDRESS_HIGH
+#define DCP0_CUR_SURFACE_ADDRESS_HIGH__CURSOR_SURFACE_ADDRESS_HIGH__SHIFT                                     0x0
+#define DCP0_CUR_SURFACE_ADDRESS_HIGH__CURSOR_SURFACE_ADDRESS_HIGH_MASK                                       0x000000FFL
+//DCP0_CUR_POSITION
+#define DCP0_CUR_POSITION__CURSOR_Y_POSITION__SHIFT                                                           0x0
+#define DCP0_CUR_POSITION__CURSOR_X_POSITION__SHIFT                                                           0x10
+#define DCP0_CUR_POSITION__CURSOR_Y_POSITION_MASK                                                             0x00003FFFL
+#define DCP0_CUR_POSITION__CURSOR_X_POSITION_MASK                                                             0x3FFF0000L
+//DCP0_CUR_HOT_SPOT
+#define DCP0_CUR_HOT_SPOT__CURSOR_HOT_SPOT_Y__SHIFT                                                           0x0
+#define DCP0_CUR_HOT_SPOT__CURSOR_HOT_SPOT_X__SHIFT                                                           0x10
+#define DCP0_CUR_HOT_SPOT__CURSOR_HOT_SPOT_Y_MASK                                                             0x0000007FL
+#define DCP0_CUR_HOT_SPOT__CURSOR_HOT_SPOT_X_MASK                                                             0x007F0000L
+//DCP0_CUR_COLOR1
+#define DCP0_CUR_COLOR1__CUR_COLOR1_BLUE__SHIFT                                                               0x0
+#define DCP0_CUR_COLOR1__CUR_COLOR1_GREEN__SHIFT                                                              0x8
+#define DCP0_CUR_COLOR1__CUR_COLOR1_RED__SHIFT                                                                0x10
+#define DCP0_CUR_COLOR1__CUR_COLOR1_BLUE_MASK                                                                 0x000000FFL
+#define DCP0_CUR_COLOR1__CUR_COLOR1_GREEN_MASK                                                                0x0000FF00L
+#define DCP0_CUR_COLOR1__CUR_COLOR1_RED_MASK                                                                  0x00FF0000L
+//DCP0_CUR_COLOR2
+#define DCP0_CUR_COLOR2__CUR_COLOR2_BLUE__SHIFT                                                               0x0
+#define DCP0_CUR_COLOR2__CUR_COLOR2_GREEN__SHIFT                                                              0x8
+#define DCP0_CUR_COLOR2__CUR_COLOR2_RED__SHIFT                                                                0x10
+#define DCP0_CUR_COLOR2__CUR_COLOR2_BLUE_MASK                                                                 0x000000FFL
+#define DCP0_CUR_COLOR2__CUR_COLOR2_GREEN_MASK                                                                0x0000FF00L
+#define DCP0_CUR_COLOR2__CUR_COLOR2_RED_MASK                                                                  0x00FF0000L
+//DCP0_CUR_UPDATE
+#define DCP0_CUR_UPDATE__CURSOR_UPDATE_LOCK__SHIFT                                                            0x10
+#define DCP0_CUR_UPDATE__CURSOR_UPDATE_LOCK_MASK                                                              0x00010000L
+//DCP0_CUR_REQUEST_FILTER_CNTL
+//DCP0_CUR_STEREO_CONTROL
+//DCP0_DC_LUT_RW_MODE
+#define DCP0_DC_LUT_RW_MODE__DC_LUT_RW_MODE__SHIFT                                                            0x0
+#define DCP0_DC_LUT_RW_MODE__DC_LUT_RW_MODE_MASK                                                              0x00000001L
+//DCP0_DC_LUT_RW_INDEX
+#define DCP0_DC_LUT_RW_INDEX__DC_LUT_RW_INDEX__SHIFT                                                          0x0
+#define DCP0_DC_LUT_RW_INDEX__DC_LUT_RW_INDEX_MASK                                                            0x000000FFL
+//DCP0_DC_LUT_SEQ_COLOR
+#define DCP0_DC_LUT_SEQ_COLOR__DC_LUT_SEQ_COLOR__SHIFT                                                        0x0
+#define DCP0_DC_LUT_SEQ_COLOR__DC_LUT_SEQ_COLOR_MASK                                                          0x0000FFFFL
+//DCP0_DC_LUT_PWL_DATA
+//DCP0_DC_LUT_30_COLOR
+//DCP0_DC_LUT_VGA_ACCESS_ENABLE
+//DCP0_DC_LUT_WRITE_EN_MASK
+#define DCP0_DC_LUT_WRITE_EN_MASK__DC_LUT_WRITE_EN_MASK__SHIFT                                                0x0
+#define DCP0_DC_LUT_WRITE_EN_MASK__DC_LUT_WRITE_EN_MASK_MASK                                                  0x00000007L
+//DCP0_DC_LUT_AUTOFILL
+//DCP0_DC_LUT_CONTROL
+#define DCP0_DC_LUT_CONTROL__DC_LUT_DATA_B_FORMAT__SHIFT                                                      0x6
+#define DCP0_DC_LUT_CONTROL__DC_LUT_DATA_G_FORMAT__SHIFT                                                      0xe
+#define DCP0_DC_LUT_CONTROL__DC_LUT_DATA_R_FORMAT__SHIFT                                                      0x16
+#define DCP0_DC_LUT_CONTROL__DC_LUT_DATA_B_FORMAT_MASK                                                        0x000000C0L
+#define DCP0_DC_LUT_CONTROL__DC_LUT_DATA_G_FORMAT_MASK                                                        0x0000C000L
+#define DCP0_DC_LUT_CONTROL__DC_LUT_DATA_R_FORMAT_MASK                                                        0x00C00000L
+//DCP0_DC_LUT_BLACK_OFFSET_BLUE
+//DCP0_DC_LUT_BLACK_OFFSET_GREEN
+//DCP0_DC_LUT_BLACK_OFFSET_RED
+//DCP0_DC_LUT_WHITE_OFFSET_BLUE
+//DCP0_DC_LUT_WHITE_OFFSET_GREEN
+//DCP0_DC_LUT_WHITE_OFFSET_RED
+//DCP0_DCP_CRC_CONTROL
+//DCP0_DCP_CRC_MASK
+//DCP0_DCP_CRC_CURRENT
+//DCP0_DVMM_PTE_CONTROL
+#define DCP0_DVMM_PTE_CONTROL__DVMM_PAGE_WIDTH__SHIFT                                                         0x1
+#define DCP0_DVMM_PTE_CONTROL__DVMM_PAGE_HEIGHT__SHIFT                                                        0x5
+#define DCP0_DVMM_PTE_CONTROL__DVMM_MIN_PTE_BEFORE_FLIP__SHIFT                                                0x9
+#define DCP0_DVMM_PTE_CONTROL__DVMM_PAGE_WIDTH_MASK                                                           0x0000001EL
+#define DCP0_DVMM_PTE_CONTROL__DVMM_PAGE_HEIGHT_MASK                                                          0x000001E0L
+#define DCP0_DVMM_PTE_CONTROL__DVMM_MIN_PTE_BEFORE_FLIP_MASK                                                  0x0007FE00L
+//DCP0_DCP_CRC_LAST
+//DCP0_DVMM_PTE_ARB_CONTROL
+#define DCP0_DVMM_PTE_ARB_CONTROL__DVMM_PTE_REQ_PER_CHUNK__SHIFT                                              0x0
+#define DCP0_DVMM_PTE_ARB_CONTROL__DVMM_MAX_PTE_REQ_OUTSTANDING__SHIFT                                        0x8
+#define DCP0_DVMM_PTE_ARB_CONTROL__DVMM_PTE_REQ_PER_CHUNK_MASK                                                0x0000003FL
+#define DCP0_DVMM_PTE_ARB_CONTROL__DVMM_MAX_PTE_REQ_OUTSTANDING_MASK                                          0x0000FF00L
+//DCP0_GRPH_FLIP_RATE_CNTL
+//DCP0_DCP_GSL_CONTROL
+#define DCP0_DCP_GSL_CONTROL__DCP_GSL0_EN__SHIFT                                                              0x0
+#define DCP0_DCP_GSL_CONTROL__DCP_GSL_HSYNC_FLIP_FORCE_DELAY__SHIFT                                           0x4
+#define DCP0_DCP_GSL_CONTROL__DCP_GSL_MASTER_EN__SHIFT                                                        0x14
+#define DCP0_DCP_GSL_CONTROL__DCP_GSL_SYNC_SOURCE__SHIFT                                                      0x18
+#define DCP0_DCP_GSL_CONTROL__DCP_GSL_DELAY_SURFACE_UPDATE_PENDING__SHIFT                                     0x1b
+#define DCP0_DCP_GSL_CONTROL__DCP_GSL_HSYNC_FLIP_CHECK_DELAY__SHIFT                                           0x1c
+#define DCP0_DCP_GSL_CONTROL__DCP_GSL0_EN_MASK                                                                0x00000001L
+#define DCP0_DCP_GSL_CONTROL__DCP_GSL_HSYNC_FLIP_FORCE_DELAY_MASK                                             0x000FFFF0L
+#define DCP0_DCP_GSL_CONTROL__DCP_GSL_MASTER_EN_MASK                                                          0x00100000L
+#define DCP0_DCP_GSL_CONTROL__DCP_GSL_SYNC_SOURCE_MASK                                                        0x03000000L
+#define DCP0_DCP_GSL_CONTROL__DCP_GSL_DELAY_SURFACE_UPDATE_PENDING_MASK                                       0x08000000L
+#define DCP0_DCP_GSL_CONTROL__DCP_GSL_HSYNC_FLIP_CHECK_DELAY_MASK                                             0xF0000000L
+//DCP0_DCP_LB_DATA_GAP_BETWEEN_CHUNK
+//DCP0_GRPH_STEREOSYNC_FLIP
+//DCP0_HW_ROTATION
+#define DCP0_HW_ROTATION__GRPH_ROTATION_ANGLE__SHIFT                                                          0x0
+#define DCP0_HW_ROTATION__GRPH_ROTATION_ANGLE_MASK                                                            0x00000007L
+//DCP0_GRPH_XDMA_CACHE_UNDERFLOW_DET_CNTL
+//DCP0_REGAMMA_CONTROL
+#define DCP0_REGAMMA_CONTROL__GRPH_REGAMMA_MODE__SHIFT                                                        0x0
+#define DCP0_REGAMMA_CONTROL__GRPH_REGAMMA_MODE_MASK                                                          0x00000007L
+//DCP0_REGAMMA_LUT_INDEX
+//DCP0_REGAMMA_LUT_DATA
+//DCP0_REGAMMA_LUT_WRITE_EN_MASK
+#define DCP0_REGAMMA_LUT_WRITE_EN_MASK__REGAMMA_LUT_WRITE_EN_MASK__SHIFT                                      0x0
+#define DCP0_REGAMMA_LUT_WRITE_EN_MASK__REGAMMA_LUT_WRITE_EN_MASK_MASK                                        0x00000007L
+//DCP0_REGAMMA_CNTLA_START_CNTL
+#define DCP0_REGAMMA_CNTLA_START_CNTL__REGAMMA_CNTLA_EXP_REGION_START__SHIFT                                  0x0
+#define DCP0_REGAMMA_CNTLA_START_CNTL__REGAMMA_CNTLA_EXP_REGION_START_SEGMENT__SHIFT                          0x14
+#define DCP0_REGAMMA_CNTLA_START_CNTL__REGAMMA_CNTLA_EXP_REGION_START_MASK                                    0x0003FFFFL
+#define DCP0_REGAMMA_CNTLA_START_CNTL__REGAMMA_CNTLA_EXP_REGION_START_SEGMENT_MASK                            0x07F00000L
+//DCP0_REGAMMA_CNTLA_SLOPE_CNTL
+#define DCP0_REGAMMA_CNTLA_SLOPE_CNTL__REGAMMA_CNTLA_EXP_REGION_LINEAR_SLOPE__SHIFT                           0x0
+#define DCP0_REGAMMA_CNTLA_SLOPE_CNTL__REGAMMA_CNTLA_EXP_REGION_LINEAR_SLOPE_MASK                             0x0003FFFFL
+//DCP0_REGAMMA_CNTLA_END_CNTL1
+#define DCP0_REGAMMA_CNTLA_END_CNTL1__REGAMMA_CNTLA_EXP_REGION_END__SHIFT                                     0x0
+#define DCP0_REGAMMA_CNTLA_END_CNTL1__REGAMMA_CNTLA_EXP_REGION_END_MASK                                       0x0000FFFFL
+//DCP0_REGAMMA_CNTLA_END_CNTL2
+#define DCP0_REGAMMA_CNTLA_END_CNTL2__REGAMMA_CNTLA_EXP_REGION_END_SLOPE__SHIFT                               0x0
+#define DCP0_REGAMMA_CNTLA_END_CNTL2__REGAMMA_CNTLA_EXP_REGION_END_BASE__SHIFT                                0x10
+#define DCP0_REGAMMA_CNTLA_END_CNTL2__REGAMMA_CNTLA_EXP_REGION_END_SLOPE_MASK                                 0x0000FFFFL
+#define DCP0_REGAMMA_CNTLA_END_CNTL2__REGAMMA_CNTLA_EXP_REGION_END_BASE_MASK                                  0xFFFF0000L
+//DCP0_REGAMMA_CNTLA_REGION_0_1
+#define DCP0_REGAMMA_CNTLA_REGION_0_1__REGAMMA_CNTLA_EXP_REGION0_LUT_OFFSET__SHIFT                            0x0
+#define DCP0_REGAMMA_CNTLA_REGION_0_1__REGAMMA_CNTLA_EXP_REGION0_NUM_SEGMENTS__SHIFT                          0xc
+#define DCP0_REGAMMA_CNTLA_REGION_0_1__REGAMMA_CNTLA_EXP_REGION1_LUT_OFFSET__SHIFT                            0x10
+#define DCP0_REGAMMA_CNTLA_REGION_0_1__REGAMMA_CNTLA_EXP_REGION1_NUM_SEGMENTS__SHIFT                          0x1c
+#define DCP0_REGAMMA_CNTLA_REGION_0_1__REGAMMA_CNTLA_EXP_REGION0_LUT_OFFSET_MASK                              0x000001FFL
+#define DCP0_REGAMMA_CNTLA_REGION_0_1__REGAMMA_CNTLA_EXP_REGION0_NUM_SEGMENTS_MASK                            0x00007000L
+#define DCP0_REGAMMA_CNTLA_REGION_0_1__REGAMMA_CNTLA_EXP_REGION1_LUT_OFFSET_MASK                              0x01FF0000L
+#define DCP0_REGAMMA_CNTLA_REGION_0_1__REGAMMA_CNTLA_EXP_REGION1_NUM_SEGMENTS_MASK                            0x70000000L
+//DCP0_REGAMMA_CNTLA_REGION_2_3
+//DCP0_REGAMMA_CNTLA_REGION_4_5
+//DCP0_REGAMMA_CNTLA_REGION_6_7
+//DCP0_REGAMMA_CNTLA_REGION_8_9
+//DCP0_REGAMMA_CNTLA_REGION_10_11
+//DCP0_REGAMMA_CNTLA_REGION_12_13
+//DCP0_REGAMMA_CNTLA_REGION_14_15
+//DCP0_REGAMMA_CNTLB_START_CNTL
+//DCP0_REGAMMA_CNTLB_SLOPE_CNTL
+//DCP0_REGAMMA_CNTLB_END_CNTL1
+//DCP0_REGAMMA_CNTLB_END_CNTL2
+//DCP0_REGAMMA_CNTLB_REGION_0_1
+//DCP0_REGAMMA_CNTLB_REGION_2_3
+//DCP0_REGAMMA_CNTLB_REGION_4_5
+//DCP0_REGAMMA_CNTLB_REGION_6_7
+//DCP0_REGAMMA_CNTLB_REGION_8_9
+//DCP0_REGAMMA_CNTLB_REGION_10_11
+//DCP0_REGAMMA_CNTLB_REGION_12_13
+//DCP0_REGAMMA_CNTLB_REGION_14_15
+//DCP0_ALPHA_CONTROL
+//DCP0_GRPH_XDMA_RECOVERY_SURFACE_ADDRESS
+//DCP0_GRPH_XDMA_RECOVERY_SURFACE_ADDRESS_HIGH
+//DCP0_GRPH_XDMA_CACHE_UNDERFLOW_DET_STATUS
+//DCP0_GRPH_XDMA_FLIP_TIMEOUT
+//DCP0_GRPH_XDMA_FLIP_AVG_DELAY
+//DCP0_GRPH_SURFACE_COUNTER_CONTROL
+//DCP0_GRPH_SURFACE_COUNTER_OUTPUT
+
+
+// addressBlock: dce_dc_lb0_dispdec
+//LB0_LB_DATA_FORMAT
+#define LB0_LB_DATA_FORMAT__PIXEL_DEPTH__SHIFT                                                                0x0
+#define LB0_LB_DATA_FORMAT__PIXEL_EXPAN_MODE__SHIFT                                                           0x2
+#define LB0_LB_DATA_FORMAT__ALPHA_EN__SHIFT                                                                   0x1f
+#define LB0_LB_DATA_FORMAT__PIXEL_DEPTH_MASK                                                                  0x00000003L
+#define LB0_LB_DATA_FORMAT__PIXEL_EXPAN_MODE_MASK                                                             0x00000004L
+#define LB0_LB_DATA_FORMAT__ALPHA_EN_MASK                                                                     0x80000000L
+//LB0_LB_MEMORY_CTRL
+#define LB0_LB_MEMORY_CTRL__LB_MEMORY_SIZE__SHIFT                                                             0x0
+#define LB0_LB_MEMORY_CTRL__LB_MEMORY_CONFIG__SHIFT                                                           0x14
+#define LB0_LB_MEMORY_CTRL__LB_MEMORY_SIZE_MASK                                                               0x00001FFFL
+#define LB0_LB_MEMORY_CTRL__LB_MEMORY_CONFIG_MASK                                                             0x00300000L
+//LB0_LB_MEMORY_SIZE_STATUS
+//LB0_LB_DESKTOP_HEIGHT
+//LB0_LB_VLINE_START_END
+//LB0_LB_VLINE2_START_END
+//LB0_LB_V_COUNTER
+//LB0_LB_SNAPSHOT_V_COUNTER
+//LB0_LB_INTERRUPT_MASK
+//LB0_LB_VLINE_STATUS
+//LB0_LB_VLINE2_STATUS
+//LB0_LB_VBLANK_STATUS
+//LB0_LB_SYNC_RESET_SEL
+//LB0_LB_BLACK_KEYER_R_CR
+//LB0_LB_BLACK_KEYER_G_Y
+//LB0_LB_BLACK_KEYER_B_CB
+//LB0_LB_KEYER_COLOR_CTRL
+//LB0_LB_KEYER_COLOR_R_CR
+//LB0_LB_KEYER_COLOR_G_Y
+//LB0_LB_KEYER_COLOR_B_CB
+//LB0_LB_KEYER_COLOR_REP_R_CR
+//LB0_LB_KEYER_COLOR_REP_G_Y
+//LB0_LB_KEYER_COLOR_REP_B_CB
+//LB0_LB_BUFFER_LEVEL_STATUS
+//LB0_LB_BUFFER_URGENCY_CTRL
+//LB0_LB_BUFFER_URGENCY_STATUS
+//LB0_LB_BUFFER_STATUS
+//LB0_LB_NO_OUTSTANDING_REQ_STATUS
+//LB0_MVP_AFR_FLIP_MODE
+//LB0_MVP_AFR_FLIP_FIFO_CNTL
+//LB0_MVP_FLIP_LINE_NUM_INSERT
+//LB0_DC_MVP_LB_CONTROL
+
+
+// addressBlock: dce_dc_dcfe0_dispdec
+//DCFE0_DCFE_CLOCK_CONTROL
+#define DCFE0_DCFE_CLOCK_CONTROL__DCFE_CLOCK_ENABLE__SHIFT                                                    0x1f
+#define DCFE0_DCFE_CLOCK_CONTROL__DCFE_CLOCK_ENABLE_MASK                                                      0x80000000L
+//DCFE0_DCFE_SOFT_RESET
+//DCFE0_DCFE_MEM_PWR_CTRL
+#define DCFE0_DCFE_MEM_PWR_CTRL__DCP_LUT_MEM_PWR_DIS__SHIFT                                                   0x2
+#define DCFE0_DCFE_MEM_PWR_CTRL__DCP_REGAMMA_MEM_PWR_DIS__SHIFT                                               0x5
+#define DCFE0_DCFE_MEM_PWR_CTRL__SCL_COEFF_MEM_PWR_DIS__SHIFT                                                 0x8
+#define DCFE0_DCFE_MEM_PWR_CTRL__DCP_LUT_MEM_PWR_DIS_MASK                                                     0x00000004L
+#define DCFE0_DCFE_MEM_PWR_CTRL__DCP_REGAMMA_MEM_PWR_DIS_MASK                                                 0x00000020L
+#define DCFE0_DCFE_MEM_PWR_CTRL__SCL_COEFF_MEM_PWR_DIS_MASK                                                   0x00000100L
+//DCFE0_DCFE_MEM_PWR_CTRL2
+//DCFE0_DCFE_MEM_PWR_STATUS
+#define DCFE0_DCFE_MEM_PWR_STATUS__SCL_COEFF_MEM_PWR_STATE__SHIFT                                             0x4
+#define DCFE0_DCFE_MEM_PWR_STATUS__SCL_COEFF_MEM_PWR_STATE_MASK                                               0x00000030L
+//DCFE0_DCFE_MISC
+//DCFE0_DCFE_FLUSH
+
+
+// addressBlock: dce_dc_dc_perfmon3_dispdec
+//DC_PERFMON3_PERFCOUNTER_CNTL
+//DC_PERFMON3_PERFCOUNTER_CNTL2
+//DC_PERFMON3_PERFCOUNTER_STATE
+//DC_PERFMON3_PERFMON_CNTL
+//DC_PERFMON3_PERFMON_CNTL2
+//DC_PERFMON3_PERFMON_CVALUE_INT_MISC
+//DC_PERFMON3_PERFMON_CVALUE_LOW
+//DC_PERFMON3_PERFMON_HI
+//DC_PERFMON3_PERFMON_LOW
+
+
+// addressBlock: dce_dc_dmif_pg0_dispdec
+//DMIF_PG0_DPG_PIPE_ARBITRATION_CONTROL1
+#define DMIF_PG0_DPG_PIPE_ARBITRATION_CONTROL1__PIXEL_DURATION__SHIFT                                         0x0
+#define DMIF_PG0_DPG_PIPE_ARBITRATION_CONTROL1__PIXEL_DURATION_MASK                                           0x0000FFFFL
+//DMIF_PG0_DPG_PIPE_ARBITRATION_CONTROL2
+//DMIF_PG0_DPG_WATERMARK_MASK_CONTROL
+#define DMIF_PG0_DPG_WATERMARK_MASK_CONTROL__STUTTER_EXIT_SELF_REFRESH_WATERMARK_MASK__SHIFT                  0x0
+#define DMIF_PG0_DPG_WATERMARK_MASK_CONTROL__URGENCY_WATERMARK_MASK__SHIFT                                    0x8
+#define DMIF_PG0_DPG_WATERMARK_MASK_CONTROL__PSTATE_CHANGE_WATERMARK_MASK__SHIFT                              0xf
+#define DMIF_PG0_DPG_WATERMARK_MASK_CONTROL__STUTTER_EXIT_SELF_REFRESH_WATERMARK_MASK_MASK                    0x00000007L
+#define DMIF_PG0_DPG_WATERMARK_MASK_CONTROL__URGENCY_WATERMARK_MASK_MASK                                      0x00000700L
+#define DMIF_PG0_DPG_WATERMARK_MASK_CONTROL__PSTATE_CHANGE_WATERMARK_MASK_MASK                                0x00038000L
+//DMIF_PG0_DPG_PIPE_URGENCY_CONTROL
+#define DMIF_PG0_DPG_PIPE_URGENCY_CONTROL__URGENCY_LOW_WATERMARK__SHIFT                                       0x0
+#define DMIF_PG0_DPG_PIPE_URGENCY_CONTROL__URGENCY_HIGH_WATERMARK__SHIFT                                      0x10
+#define DMIF_PG0_DPG_PIPE_URGENCY_CONTROL__URGENCY_LOW_WATERMARK_MASK                                         0x0000FFFFL
+#define DMIF_PG0_DPG_PIPE_URGENCY_CONTROL__URGENCY_HIGH_WATERMARK_MASK                                        0xFFFF0000L
+//DMIF_PG0_DPG_PIPE_URGENT_LEVEL_CONTROL
+#define DMIF_PG0_DPG_PIPE_URGENT_LEVEL_CONTROL__URGENT_LEVEL_LOW_WATERMARK__SHIFT                             0x0
+#define DMIF_PG0_DPG_PIPE_URGENT_LEVEL_CONTROL__URGENT_LEVEL_HIGH_WATERMARK__SHIFT                            0x10
+#define DMIF_PG0_DPG_PIPE_URGENT_LEVEL_CONTROL__URGENT_LEVEL_LOW_WATERMARK_MASK                               0x0000FFFFL
+#define DMIF_PG0_DPG_PIPE_URGENT_LEVEL_CONTROL__URGENT_LEVEL_HIGH_WATERMARK_MASK                              0xFFFF0000L
+//DMIF_PG0_DPG_PIPE_STUTTER_CONTROL
+#define DMIF_PG0_DPG_PIPE_STUTTER_CONTROL__STUTTER_ENABLE__SHIFT                                              0x0
+#define DMIF_PG0_DPG_PIPE_STUTTER_CONTROL__STUTTER_IGNORE_FBC__SHIFT                                          0x7
+#define DMIF_PG0_DPG_PIPE_STUTTER_CONTROL__STUTTER_ENABLE_MASK                                                0x00000001L
+#define DMIF_PG0_DPG_PIPE_STUTTER_CONTROL__STUTTER_IGNORE_FBC_MASK                                            0x00000080L
+//DMIF_PG0_DPG_PIPE_STUTTER_CONTROL2
+#define DMIF_PG0_DPG_PIPE_STUTTER_CONTROL2__STUTTER_EXIT_SELF_REFRESH_WATERMARK__SHIFT                        0x0
+#define DMIF_PG0_DPG_PIPE_STUTTER_CONTROL2__STUTTER_ENTER_SELF_REFRESH_WATERMARK__SHIFT                       0x10
+#define DMIF_PG0_DPG_PIPE_STUTTER_CONTROL2__STUTTER_EXIT_SELF_REFRESH_WATERMARK_MASK                          0x0000FFFFL
+#define DMIF_PG0_DPG_PIPE_STUTTER_CONTROL2__STUTTER_ENTER_SELF_REFRESH_WATERMARK_MASK                         0xFFFF0000L
+//DMIF_PG0_DPG_PIPE_LOW_POWER_CONTROL
+#define DMIF_PG0_DPG_PIPE_LOW_POWER_CONTROL__PSTATE_CHANGE_ENABLE__SHIFT                                      0x0
+#define DMIF_PG0_DPG_PIPE_LOW_POWER_CONTROL__PSTATE_CHANGE_URGENT_DURING_REQUEST__SHIFT                       0x4
+#define DMIF_PG0_DPG_PIPE_LOW_POWER_CONTROL__PSTATE_CHANGE_NOT_SELF_REFRESH_DURING_REQUEST__SHIFT             0x8
+#define DMIF_PG0_DPG_PIPE_LOW_POWER_CONTROL__PSTATE_CHANGE_WATERMARK__SHIFT                                   0xf
+#define DMIF_PG0_DPG_PIPE_LOW_POWER_CONTROL__PSTATE_CHANGE_ENABLE_MASK                                        0x00000001L
+#define DMIF_PG0_DPG_PIPE_LOW_POWER_CONTROL__PSTATE_CHANGE_URGENT_DURING_REQUEST_MASK                         0x00000010L
+#define DMIF_PG0_DPG_PIPE_LOW_POWER_CONTROL__PSTATE_CHANGE_NOT_SELF_REFRESH_DURING_REQUEST_MASK               0x00000100L
+#define DMIF_PG0_DPG_PIPE_LOW_POWER_CONTROL__PSTATE_CHANGE_WATERMARK_MASK                                     0xFFFF8000L
+//DMIF_PG0_DPG_REPEATER_PROGRAM
+//DMIF_PG0_DPG_CHK_PRE_PROC_CNTL
+//DMIF_PG0_DPG_DVMM_STATUS
+
+
+// addressBlock: dce_dc_scl0_dispdec
+//SCL0_SCL_COEF_RAM_SELECT
+#define SCL0_SCL_COEF_RAM_SELECT__SCL_C_RAM_TAP_PAIR_IDX__SHIFT                                               0x0
+#define SCL0_SCL_COEF_RAM_SELECT__SCL_C_RAM_PHASE__SHIFT                                                      0x8
+#define SCL0_SCL_COEF_RAM_SELECT__SCL_C_RAM_FILTER_TYPE__SHIFT                                                0x10
+#define SCL0_SCL_COEF_RAM_SELECT__SCL_C_RAM_TAP_PAIR_IDX_MASK                                                 0x0000000FL
+#define SCL0_SCL_COEF_RAM_SELECT__SCL_C_RAM_PHASE_MASK                                                        0x00000F00L
+#define SCL0_SCL_COEF_RAM_SELECT__SCL_C_RAM_FILTER_TYPE_MASK                                                  0x00070000L
+//SCL0_SCL_COEF_RAM_TAP_DATA
+#define SCL0_SCL_COEF_RAM_TAP_DATA__SCL_C_RAM_EVEN_TAP_COEF__SHIFT                                            0x0
+#define SCL0_SCL_COEF_RAM_TAP_DATA__SCL_C_RAM_EVEN_TAP_COEF_EN__SHIFT                                         0xf
+#define SCL0_SCL_COEF_RAM_TAP_DATA__SCL_C_RAM_ODD_TAP_COEF__SHIFT                                             0x10
+#define SCL0_SCL_COEF_RAM_TAP_DATA__SCL_C_RAM_ODD_TAP_COEF_EN__SHIFT                                          0x1f
+#define SCL0_SCL_COEF_RAM_TAP_DATA__SCL_C_RAM_EVEN_TAP_COEF_MASK                                              0x00003FFFL
+#define SCL0_SCL_COEF_RAM_TAP_DATA__SCL_C_RAM_EVEN_TAP_COEF_EN_MASK                                           0x00008000L
+#define SCL0_SCL_COEF_RAM_TAP_DATA__SCL_C_RAM_ODD_TAP_COEF_MASK                                               0x3FFF0000L
+#define SCL0_SCL_COEF_RAM_TAP_DATA__SCL_C_RAM_ODD_TAP_COEF_EN_MASK                                            0x80000000L
+//SCL0_SCL_MODE
+#define SCL0_SCL_MODE__SCL_MODE__SHIFT                                                                        0x0
+#define SCL0_SCL_MODE__SCL_PSCL_EN__SHIFT                                                                     0x4
+#define SCL0_SCL_MODE__SCL_MODE_MASK                                                                          0x00000003L
+#define SCL0_SCL_MODE__SCL_PSCL_EN_MASK                                                                       0x00000010L
+//SCL0_SCL_TAP_CONTROL
+#define SCL0_SCL_TAP_CONTROL__SCL_V_NUM_OF_TAPS__SHIFT                                                        0x0
+#define SCL0_SCL_TAP_CONTROL__SCL_H_NUM_OF_TAPS__SHIFT                                                        0x8
+#define SCL0_SCL_TAP_CONTROL__SCL_V_NUM_OF_TAPS_MASK                                                          0x00000007L
+#define SCL0_SCL_TAP_CONTROL__SCL_H_NUM_OF_TAPS_MASK                                                          0x00000F00L
+//SCL0_SCL_CONTROL
+#define SCL0_SCL_CONTROL__SCL_BOUNDARY_MODE__SHIFT                                                            0x0
+#define SCL0_SCL_CONTROL__SCL_BOUNDARY_MODE_MASK                                                              0x00000001L
+//SCL0_SCL_BYPASS_CONTROL
+#define SCL0_SCL_BYPASS_CONTROL__SCL_BYPASS_MODE__SHIFT                                                       0x0
+#define SCL0_SCL_BYPASS_CONTROL__SCL_BYPASS_MODE_MASK                                                         0x00000003L
+//SCL0_SCL_MANUAL_REPLICATE_CONTROL
+//SCL0_SCL_AUTOMATIC_MODE_CONTROL
+//SCL0_SCL_HORZ_FILTER_CONTROL
+#define SCL0_SCL_HORZ_FILTER_CONTROL__SCL_H_2TAP_HARDCODE_COEF_EN__SHIFT                                      0x8
+#define SCL0_SCL_HORZ_FILTER_CONTROL__SCL_H_2TAP_HARDCODE_COEF_EN_MASK                                        0x00000100L
+//SCL0_SCL_HORZ_FILTER_SCALE_RATIO
+#define SCL0_SCL_HORZ_FILTER_SCALE_RATIO__SCL_H_SCALE_RATIO__SHIFT                                            0x0
+#define SCL0_SCL_HORZ_FILTER_SCALE_RATIO__SCL_H_SCALE_RATIO_MASK                                              0x03FFFFFFL
+//SCL0_SCL_HORZ_FILTER_INIT
+#define SCL0_SCL_HORZ_FILTER_INIT__SCL_H_INIT_FRAC__SHIFT                                                     0x0
+#define SCL0_SCL_HORZ_FILTER_INIT__SCL_H_INIT_INT__SHIFT                                                      0x18
+#define SCL0_SCL_HORZ_FILTER_INIT__SCL_H_INIT_FRAC_MASK                                                       0x00FFFFFFL
+#define SCL0_SCL_HORZ_FILTER_INIT__SCL_H_INIT_INT_MASK                                                        0x0F000000L
+//SCL0_SCL_VERT_FILTER_CONTROL
+#define SCL0_SCL_VERT_FILTER_CONTROL__SCL_V_2TAP_HARDCODE_COEF_EN__SHIFT                                      0x8
+#define SCL0_SCL_VERT_FILTER_CONTROL__SCL_V_2TAP_HARDCODE_COEF_EN_MASK                                        0x00000100L
+//SCL0_SCL_VERT_FILTER_SCALE_RATIO
+#define SCL0_SCL_VERT_FILTER_SCALE_RATIO__SCL_V_SCALE_RATIO__SHIFT                                            0x0
+#define SCL0_SCL_VERT_FILTER_SCALE_RATIO__SCL_V_SCALE_RATIO_MASK                                              0x03FFFFFFL
+//SCL0_SCL_VERT_FILTER_INIT
+#define SCL0_SCL_VERT_FILTER_INIT__SCL_V_INIT_FRAC__SHIFT                                                     0x0
+#define SCL0_SCL_VERT_FILTER_INIT__SCL_V_INIT_INT__SHIFT                                                      0x18
+#define SCL0_SCL_VERT_FILTER_INIT__SCL_V_INIT_FRAC_MASK                                                       0x00FFFFFFL
+#define SCL0_SCL_VERT_FILTER_INIT__SCL_V_INIT_INT_MASK                                                        0x07000000L
+//SCL0_SCL_VERT_FILTER_INIT_BOT
+//SCL0_SCL_ROUND_OFFSET
+//SCL0_SCL_UPDATE
+#define SCL0_SCL_UPDATE__SCL_COEF_UPDATE_COMPLETE__SHIFT                                                      0x18
+#define SCL0_SCL_UPDATE__SCL_COEF_UPDATE_COMPLETE_MASK                                                        0x01000000L
+//SCL0_SCL_F_SHARP_CONTROL
+//SCL0_SCL_ALU_CONTROL
+//SCL0_SCL_COEF_RAM_CONFLICT_STATUS
+//SCL0_VIEWPORT_START_SECONDARY
+//SCL0_VIEWPORT_START
+#define SCL0_VIEWPORT_START__VIEWPORT_Y_START__SHIFT                                                          0x0
+#define SCL0_VIEWPORT_START__VIEWPORT_X_START__SHIFT                                                          0x10
+#define SCL0_VIEWPORT_START__VIEWPORT_Y_START_MASK                                                            0x00003FFFL
+#define SCL0_VIEWPORT_START__VIEWPORT_X_START_MASK                                                            0x3FFF0000L
+//SCL0_VIEWPORT_SIZE
+#define SCL0_VIEWPORT_SIZE__VIEWPORT_HEIGHT__SHIFT                                                            0x0
+#define SCL0_VIEWPORT_SIZE__VIEWPORT_WIDTH__SHIFT                                                             0x10
+#define SCL0_VIEWPORT_SIZE__VIEWPORT_HEIGHT_MASK                                                              0x00003FFFL
+#define SCL0_VIEWPORT_SIZE__VIEWPORT_WIDTH_MASK                                                               0x3FFF0000L
+//SCL0_EXT_OVERSCAN_LEFT_RIGHT
+#define SCL0_EXT_OVERSCAN_LEFT_RIGHT__EXT_OVERSCAN_RIGHT__SHIFT                                               0x0
+#define SCL0_EXT_OVERSCAN_LEFT_RIGHT__EXT_OVERSCAN_LEFT__SHIFT                                                0x10
+#define SCL0_EXT_OVERSCAN_LEFT_RIGHT__EXT_OVERSCAN_RIGHT_MASK                                                 0x00001FFFL
+#define SCL0_EXT_OVERSCAN_LEFT_RIGHT__EXT_OVERSCAN_LEFT_MASK                                                  0x1FFF0000L
+//SCL0_EXT_OVERSCAN_TOP_BOTTOM
+#define SCL0_EXT_OVERSCAN_TOP_BOTTOM__EXT_OVERSCAN_BOTTOM__SHIFT                                              0x0
+#define SCL0_EXT_OVERSCAN_TOP_BOTTOM__EXT_OVERSCAN_TOP__SHIFT                                                 0x10
+#define SCL0_EXT_OVERSCAN_TOP_BOTTOM__EXT_OVERSCAN_BOTTOM_MASK                                                0x00001FFFL
+#define SCL0_EXT_OVERSCAN_TOP_BOTTOM__EXT_OVERSCAN_TOP_MASK                                                   0x1FFF0000L
+//SCL0_SCL_MODE_CHANGE_DET1
+//SCL0_SCL_MODE_CHANGE_DET2
+//SCL0_SCL_MODE_CHANGE_DET3
+//SCL0_SCL_MODE_CHANGE_MASK
+
+
+// addressBlock: dce_dc_blnd0_dispdec
+//BLND0_BLND_CONTROL
+#define BLND0_BLND_CONTROL__BLND_MODE__SHIFT                                                                  0x8
+#define BLND0_BLND_CONTROL__BLND_FEEDTHROUGH_EN__SHIFT                                                        0xd
+#define BLND0_BLND_CONTROL__BLND_ALPHA_MODE__SHIFT                                                            0x10
+#define BLND0_BLND_CONTROL__BLND_MULTIPLIED_MODE__SHIFT                                                       0x14
+#define BLND0_BLND_CONTROL__BLND_MODE_MASK                                                                    0x00000300L
+#define BLND0_BLND_CONTROL__BLND_FEEDTHROUGH_EN_MASK                                                          0x00002000L
+#define BLND0_BLND_CONTROL__BLND_ALPHA_MODE_MASK                                                              0x00030000L
+#define BLND0_BLND_CONTROL__BLND_MULTIPLIED_MODE_MASK                                                         0x00100000L
+//BLND0_BLND_SM_CONTROL2
+//BLND0_BLND_CONTROL2
+//BLND0_BLND_UPDATE
+//BLND0_BLND_UNDERFLOW_INTERRUPT
+//BLND0_BLND_V_UPDATE_LOCK
+#define BLND0_BLND_V_UPDATE_LOCK__BLND_DCP_GRPH_V_UPDATE_LOCK__SHIFT                                          0x0
+#define BLND0_BLND_V_UPDATE_LOCK__BLND_DCP_GRPH_SURF_V_UPDATE_LOCK__SHIFT                                     0x1
+#define BLND0_BLND_V_UPDATE_LOCK__BLND_SCL_V_UPDATE_LOCK__SHIFT                                               0x1c
+#define BLND0_BLND_V_UPDATE_LOCK__BLND_BLND_V_UPDATE_LOCK__SHIFT                                              0x1d
+#define BLND0_BLND_V_UPDATE_LOCK__BLND_V_UPDATE_LOCK_MODE__SHIFT                                              0x1f
+#define BLND0_BLND_V_UPDATE_LOCK__BLND_DCP_GRPH_V_UPDATE_LOCK_MASK                                            0x00000001L
+#define BLND0_BLND_V_UPDATE_LOCK__BLND_DCP_GRPH_SURF_V_UPDATE_LOCK_MASK                                       0x00000002L
+#define BLND0_BLND_V_UPDATE_LOCK__BLND_SCL_V_UPDATE_LOCK_MASK                                                 0x10000000L
+#define BLND0_BLND_V_UPDATE_LOCK__BLND_BLND_V_UPDATE_LOCK_MASK                                                0x20000000L
+#define BLND0_BLND_V_UPDATE_LOCK__BLND_V_UPDATE_LOCK_MODE_MASK                                                0x80000000L
+//BLND0_BLND_REG_UPDATE_STATUS
+
+
+// addressBlock: dce_dc_crtc0_dispdec
+//CRTC0_CRTC_H_BLANK_EARLY_NUM
+//CRTC0_CRTC_H_TOTAL
+#define CRTC0_CRTC_H_TOTAL__CRTC_H_TOTAL__SHIFT                                                               0x0
+#define CRTC0_CRTC_H_TOTAL__CRTC_H_TOTAL_MASK                                                                 0x00003FFFL
+//CRTC0_CRTC_H_BLANK_START_END
+#define CRTC0_CRTC_H_BLANK_START_END__CRTC_H_BLANK_START__SHIFT                                               0x0
+#define CRTC0_CRTC_H_BLANK_START_END__CRTC_H_BLANK_END__SHIFT                                                 0x10
+#define CRTC0_CRTC_H_BLANK_START_END__CRTC_H_BLANK_START_MASK                                                 0x00003FFFL
+#define CRTC0_CRTC_H_BLANK_START_END__CRTC_H_BLANK_END_MASK                                                   0x3FFF0000L
+//CRTC0_CRTC_H_SYNC_A
+//CRTC0_CRTC_H_SYNC_A_CNTL
+//CRTC0_CRTC_H_SYNC_B
+//CRTC0_CRTC_H_SYNC_B_CNTL
+//CRTC0_CRTC_VBI_END
+//CRTC0_CRTC_V_TOTAL
+#define CRTC0_CRTC_V_TOTAL__CRTC_V_TOTAL__SHIFT                                                               0x0
+#define CRTC0_CRTC_V_TOTAL__CRTC_V_TOTAL_MASK                                                                 0x00003FFFL
+//CRTC0_CRTC_V_TOTAL_MIN
+#define CRTC0_CRTC_V_TOTAL_MIN__CRTC_V_TOTAL_MIN__SHIFT                                                       0x0
+#define CRTC0_CRTC_V_TOTAL_MIN__CRTC_V_TOTAL_MIN_MASK                                                         0x00003FFFL
+//CRTC0_CRTC_V_TOTAL_MAX
+#define CRTC0_CRTC_V_TOTAL_MAX__CRTC_V_TOTAL_MAX__SHIFT                                                       0x0
+#define CRTC0_CRTC_V_TOTAL_MAX__CRTC_V_TOTAL_MAX_MASK                                                         0x00003FFFL
+//CRTC0_CRTC_V_TOTAL_CONTROL
+#define CRTC0_CRTC_V_TOTAL_CONTROL__CRTC_V_TOTAL_MIN_SEL__SHIFT                                               0x0
+#define CRTC0_CRTC_V_TOTAL_CONTROL__CRTC_V_TOTAL_MAX_SEL__SHIFT                                               0x4
+#define CRTC0_CRTC_V_TOTAL_CONTROL__CRTC_FORCE_LOCK_ON_EVENT__SHIFT                                           0x8
+#define CRTC0_CRTC_V_TOTAL_CONTROL__CRTC_FORCE_LOCK_TO_MASTER_VSYNC__SHIFT                                    0xc
+#define CRTC0_CRTC_V_TOTAL_CONTROL__CRTC_SET_V_TOTAL_MIN_MASK_EN__SHIFT                                       0xf
+#define CRTC0_CRTC_V_TOTAL_CONTROL__CRTC_SET_V_TOTAL_MIN_MASK__SHIFT                                          0x10
+#define CRTC0_CRTC_V_TOTAL_CONTROL__CRTC_V_TOTAL_MIN_SEL_MASK                                                 0x00000001L
+#define CRTC0_CRTC_V_TOTAL_CONTROL__CRTC_V_TOTAL_MAX_SEL_MASK                                                 0x00000010L
+#define CRTC0_CRTC_V_TOTAL_CONTROL__CRTC_FORCE_LOCK_ON_EVENT_MASK                                             0x00000100L
+#define CRTC0_CRTC_V_TOTAL_CONTROL__CRTC_FORCE_LOCK_TO_MASTER_VSYNC_MASK                                      0x00001000L
+#define CRTC0_CRTC_V_TOTAL_CONTROL__CRTC_SET_V_TOTAL_MIN_MASK_EN_MASK                                         0x00008000L
+#define CRTC0_CRTC_V_TOTAL_CONTROL__CRTC_SET_V_TOTAL_MIN_MASK_MASK                                            0xFFFF0000L
+//CRTC0_CRTC_V_TOTAL_INT_STATUS
+//CRTC0_CRTC_VSYNC_NOM_INT_STATUS
+//CRTC0_CRTC_V_BLANK_START_END
+#define CRTC0_CRTC_V_BLANK_START_END__CRTC_V_BLANK_START__SHIFT                                               0x0
+#define CRTC0_CRTC_V_BLANK_START_END__CRTC_V_BLANK_END__SHIFT                                                 0x10
+#define CRTC0_CRTC_V_BLANK_START_END__CRTC_V_BLANK_START_MASK                                                 0x00003FFFL
+#define CRTC0_CRTC_V_BLANK_START_END__CRTC_V_BLANK_END_MASK                                                   0x3FFF0000L
+//CRTC0_CRTC_V_SYNC_A
+//CRTC0_CRTC_V_SYNC_A_CNTL
+#define CRTC0_CRTC_V_SYNC_A_CNTL__CRTC_V_SYNC_A_POL__SHIFT                                                    0x0
+#define CRTC0_CRTC_V_SYNC_A_CNTL__CRTC_V_SYNC_A_POL_MASK                                                      0x00000001L
+//CRTC0_CRTC_V_SYNC_B
+//CRTC0_CRTC_V_SYNC_B_CNTL
+//CRTC0_CRTC_DTMTEST_CNTL
+//CRTC0_CRTC_DTMTEST_STATUS_POSITION
+//CRTC0_CRTC_TRIGA_CNTL
+//CRTC0_CRTC_TRIGA_MANUAL_TRIG
+//CRTC0_CRTC_TRIGB_CNTL
+#define CRTC0_CRTC_TRIGB_CNTL__CRTC_TRIGB_SOURCE_SELECT__SHIFT                                                0x0
+#define CRTC0_CRTC_TRIGB_CNTL__CRTC_TRIGB_POLARITY_SELECT__SHIFT                                              0x5
+#define CRTC0_CRTC_TRIGB_CNTL__CRTC_TRIGB_RISING_EDGE_DETECT_CNTL__SHIFT                                      0xc
+#define CRTC0_CRTC_TRIGB_CNTL__CRTC_TRIGB_FALLING_EDGE_DETECT_CNTL__SHIFT                                     0x10
+#define CRTC0_CRTC_TRIGB_CNTL__CRTC_TRIGB_FREQUENCY_SELECT__SHIFT                                             0x14
+#define CRTC0_CRTC_TRIGB_CNTL__CRTC_TRIGB_DELAY__SHIFT                                                        0x18
+#define CRTC0_CRTC_TRIGB_CNTL__CRTC_TRIGB_CLEAR__SHIFT                                                        0x1f
+#define CRTC0_CRTC_TRIGB_CNTL__CRTC_TRIGB_SOURCE_SELECT_MASK                                                  0x0000001FL
+#define CRTC0_CRTC_TRIGB_CNTL__CRTC_TRIGB_POLARITY_SELECT_MASK                                                0x000000E0L
+#define CRTC0_CRTC_TRIGB_CNTL__CRTC_TRIGB_RISING_EDGE_DETECT_CNTL_MASK                                        0x00003000L
+#define CRTC0_CRTC_TRIGB_CNTL__CRTC_TRIGB_FALLING_EDGE_DETECT_CNTL_MASK                                       0x00030000L
+#define CRTC0_CRTC_TRIGB_CNTL__CRTC_TRIGB_FREQUENCY_SELECT_MASK                                               0x00300000L
+#define CRTC0_CRTC_TRIGB_CNTL__CRTC_TRIGB_DELAY_MASK                                                          0x1F000000L
+#define CRTC0_CRTC_TRIGB_CNTL__CRTC_TRIGB_CLEAR_MASK                                                          0x80000000L
+//CRTC0_CRTC_TRIGB_MANUAL_TRIG
+//CRTC0_CRTC_FORCE_COUNT_NOW_CNTL
+#define CRTC0_CRTC_FORCE_COUNT_NOW_CNTL__CRTC_FORCE_COUNT_NOW_MODE__SHIFT                                     0x0
+#define CRTC0_CRTC_FORCE_COUNT_NOW_CNTL__CRTC_FORCE_COUNT_NOW_TRIG_SEL__SHIFT                                 0x8
+#define CRTC0_CRTC_FORCE_COUNT_NOW_CNTL__CRTC_FORCE_COUNT_NOW_OCCURRED__SHIFT                                 0x10
+#define CRTC0_CRTC_FORCE_COUNT_NOW_CNTL__CRTC_FORCE_COUNT_NOW_CLEAR__SHIFT                                    0x18
+#define CRTC0_CRTC_FORCE_COUNT_NOW_CNTL__CRTC_FORCE_COUNT_NOW_MODE_MASK                                       0x00000003L
+#define CRTC0_CRTC_FORCE_COUNT_NOW_CNTL__CRTC_FORCE_COUNT_NOW_TRIG_SEL_MASK                                   0x00000100L
+#define CRTC0_CRTC_FORCE_COUNT_NOW_CNTL__CRTC_FORCE_COUNT_NOW_OCCURRED_MASK                                   0x00010000L
+#define CRTC0_CRTC_FORCE_COUNT_NOW_CNTL__CRTC_FORCE_COUNT_NOW_CLEAR_MASK                                      0x01000000L
+//CRTC0_CRTC_FLOW_CONTROL
+//CRTC0_CRTC_STEREO_FORCE_NEXT_EYE
+//CRTC0_CRTC_AVSYNC_COUNTER
+//CRTC0_CRTC_CONTROL
+#define CRTC0_CRTC_CONTROL__CRTC_CURRENT_MASTER_EN_STATE__SHIFT                                               0x10
+#define CRTC0_CRTC_CONTROL__CRTC_HBLANK_EARLY_CONTROL__SHIFT                                                  0x14
+#define CRTC0_CRTC_CONTROL__CRTC_CURRENT_MASTER_EN_STATE_MASK                                                 0x00010000L
+#define CRTC0_CRTC_CONTROL__CRTC_HBLANK_EARLY_CONTROL_MASK                                                    0x00700000L
+//CRTC0_CRTC_BLANK_CONTROL
+#define CRTC0_CRTC_BLANK_CONTROL__CRTC_CURRENT_BLANK_STATE__SHIFT                                             0x0
+#define CRTC0_CRTC_BLANK_CONTROL__CRTC_BLANK_DATA_EN__SHIFT                                                   0x8
+#define CRTC0_CRTC_BLANK_CONTROL__CRTC_CURRENT_BLANK_STATE_MASK                                               0x00000001L
+#define CRTC0_CRTC_BLANK_CONTROL__CRTC_BLANK_DATA_EN_MASK                                                     0x00000100L
+//CRTC0_CRTC_INTERLACE_CONTROL
+//CRTC0_CRTC_INTERLACE_STATUS
+//CRTC0_CRTC_FIELD_INDICATION_CONTROL
+//CRTC0_CRTC_PIXEL_DATA_READBACK0
+//CRTC0_CRTC_PIXEL_DATA_READBACK1
+//CRTC0_CRTC_STATUS
+#define CRTC0_CRTC_STATUS__CRTC_V_BLANK__SHIFT                                                                0x0
+#define CRTC0_CRTC_STATUS__CRTC_V_BLANK_MASK                                                                  0x00000001L
+//CRTC0_CRTC_STATUS_POSITION
+#define CRTC0_CRTC_STATUS_POSITION__CRTC_VERT_COUNT__SHIFT                                                    0x0
+#define CRTC0_CRTC_STATUS_POSITION__CRTC_HORZ_COUNT__SHIFT                                                    0x10
+#define CRTC0_CRTC_STATUS_POSITION__CRTC_VERT_COUNT_MASK                                                      0x00003FFFL
+#define CRTC0_CRTC_STATUS_POSITION__CRTC_HORZ_COUNT_MASK                                                      0x3FFF0000L
+//CRTC0_CRTC_NOM_VERT_POSITION
+#define CRTC0_CRTC_NOM_VERT_POSITION__CRTC_VERT_COUNT_NOM__SHIFT                                              0x0
+#define CRTC0_CRTC_NOM_VERT_POSITION__CRTC_VERT_COUNT_NOM_MASK                                                0x00003FFFL
+//CRTC0_CRTC_STATUS_FRAME_COUNT
+#define CRTC0_CRTC_STATUS_FRAME_COUNT__CRTC_FRAME_COUNT__SHIFT                                                0x0
+#define CRTC0_CRTC_STATUS_FRAME_COUNT__CRTC_FRAME_COUNT_MASK                                                  0x00FFFFFFL
+//CRTC0_CRTC_STATUS_VF_COUNT
+//CRTC0_CRTC_STATUS_HV_COUNT
+//CRTC0_CRTC_COUNT_CONTROL
+//CRTC0_CRTC_COUNT_RESET
+//CRTC0_CRTC_MANUAL_FORCE_VSYNC_NEXT_LINE
+//CRTC0_CRTC_VERT_SYNC_CONTROL
+//CRTC0_CRTC_STEREO_STATUS
+//CRTC0_CRTC_STEREO_CONTROL
+//CRTC0_CRTC_SNAPSHOT_STATUS
+//CRTC0_CRTC_SNAPSHOT_CONTROL
+//CRTC0_CRTC_SNAPSHOT_POSITION
+//CRTC0_CRTC_SNAPSHOT_FRAME
+//CRTC0_CRTC_START_LINE_CONTROL
+#define CRTC0_CRTC_START_LINE_CONTROL__CRTC_LEGACY_REQUESTOR_EN__SHIFT                                        0x8
+#define CRTC0_CRTC_START_LINE_CONTROL__CRTC_ADVANCED_START_LINE_POSITION__SHIFT                               0xc
+#define CRTC0_CRTC_START_LINE_CONTROL__CRTC_LEGACY_REQUESTOR_EN_MASK                                          0x00000100L
+#define CRTC0_CRTC_START_LINE_CONTROL__CRTC_ADVANCED_START_LINE_POSITION_MASK                                 0x000FF000L
+//CRTC0_CRTC_INTERRUPT_CONTROL
+#define CRTC0_CRTC_INTERRUPT_CONTROL__CRTC_V_UPDATE_INT_MSK_MASK                                              0x00000010L
+//CRTC0_CRTC_UPDATE_LOCK
+//CRTC0_CRTC_DOUBLE_BUFFER_CONTROL
+#define CRTC0_CRTC_DOUBLE_BUFFER_CONTROL__CRTC_BLANK_DATA_DOUBLE_BUFFER_EN__SHIFT                             0x10
+#define CRTC0_CRTC_DOUBLE_BUFFER_CONTROL__CRTC_BLANK_DATA_DOUBLE_BUFFER_EN_MASK                               0x00010000L
+//CRTC0_CRTC_VGA_PARAMETER_CAPTURE_MODE
+//CRTC0_CRTC_TEST_PATTERN_CONTROL
+#define CRTC0_CRTC_TEST_PATTERN_CONTROL__CRTC_TEST_PATTERN_EN__SHIFT                                          0x0
+#define CRTC0_CRTC_TEST_PATTERN_CONTROL__CRTC_TEST_PATTERN_MODE__SHIFT                                        0x8
+#define CRTC0_CRTC_TEST_PATTERN_CONTROL__CRTC_TEST_PATTERN_DYNAMIC_RANGE__SHIFT                               0x10
+#define CRTC0_CRTC_TEST_PATTERN_CONTROL__CRTC_TEST_PATTERN_COLOR_FORMAT__SHIFT                                0x18
+#define CRTC0_CRTC_TEST_PATTERN_CONTROL__CRTC_TEST_PATTERN_EN_MASK                                            0x00000001L
+#define CRTC0_CRTC_TEST_PATTERN_CONTROL__CRTC_TEST_PATTERN_MODE_MASK                                          0x00000700L
+#define CRTC0_CRTC_TEST_PATTERN_CONTROL__CRTC_TEST_PATTERN_DYNAMIC_RANGE_MASK                                 0x00010000L
+#define CRTC0_CRTC_TEST_PATTERN_CONTROL__CRTC_TEST_PATTERN_COLOR_FORMAT_MASK                                  0xFF000000L
+//CRTC0_CRTC_TEST_PATTERN_PARAMETERS
+#define CRTC0_CRTC_TEST_PATTERN_PARAMETERS__CRTC_TEST_PATTERN_INC0__SHIFT                                     0x0
+#define CRTC0_CRTC_TEST_PATTERN_PARAMETERS__CRTC_TEST_PATTERN_INC1__SHIFT                                     0x4
+#define CRTC0_CRTC_TEST_PATTERN_PARAMETERS__CRTC_TEST_PATTERN_VRES__SHIFT                                     0x8
+#define CRTC0_CRTC_TEST_PATTERN_PARAMETERS__CRTC_TEST_PATTERN_HRES__SHIFT                                     0xc
+#define CRTC0_CRTC_TEST_PATTERN_PARAMETERS__CRTC_TEST_PATTERN_RAMP0_OFFSET__SHIFT                             0x10
+#define CRTC0_CRTC_TEST_PATTERN_PARAMETERS__CRTC_TEST_PATTERN_INC0_MASK                                       0x0000000FL
+#define CRTC0_CRTC_TEST_PATTERN_PARAMETERS__CRTC_TEST_PATTERN_INC1_MASK                                       0x000000F0L
+#define CRTC0_CRTC_TEST_PATTERN_PARAMETERS__CRTC_TEST_PATTERN_VRES_MASK                                       0x00000F00L
+#define CRTC0_CRTC_TEST_PATTERN_PARAMETERS__CRTC_TEST_PATTERN_HRES_MASK                                       0x0000F000L
+#define CRTC0_CRTC_TEST_PATTERN_PARAMETERS__CRTC_TEST_PATTERN_RAMP0_OFFSET_MASK                               0xFFFF0000L
+//CRTC0_CRTC_TEST_PATTERN_COLOR
+#define CRTC0_CRTC_TEST_PATTERN_COLOR__CRTC_TEST_PATTERN_DATA__SHIFT                                          0x0
+#define CRTC0_CRTC_TEST_PATTERN_COLOR__CRTC_TEST_PATTERN_MASK__SHIFT                                          0x10
+#define CRTC0_CRTC_TEST_PATTERN_COLOR__CRTC_TEST_PATTERN_DATA_MASK                                            0x0000FFFFL
+#define CRTC0_CRTC_TEST_PATTERN_COLOR__CRTC_TEST_PATTERN_MASK_MASK                                            0x003F0000L
+//CRTC0_CRTC_MASTER_UPDATE_LOCK
+#define CRTC0_CRTC_MASTER_UPDATE_LOCK__UNDERFLOW_UPDATE_LOCK__SHIFT                                           0x10
+#define CRTC0_CRTC_MASTER_UPDATE_LOCK__UNDERFLOW_UPDATE_LOCK_MASK                                             0x00010000L
+//CRTC0_CRTC_MASTER_UPDATE_MODE
+#define CRTC0_CRTC_MASTER_UPDATE_MODE__MASTER_UPDATE_MODE__SHIFT                                              0x0
+#define CRTC0_CRTC_MASTER_UPDATE_MODE__MASTER_UPDATE_MODE_MASK                                                0x00000007L
+//CRTC0_CRTC_MVP_INBAND_CNTL_INSERT
+//CRTC0_CRTC_MVP_INBAND_CNTL_INSERT_TIMER
+//CRTC0_CRTC_MVP_STATUS
+//CRTC0_CRTC_MASTER_EN
+//CRTC0_CRTC_ALLOW_STOP_OFF_V_CNT
+//CRTC0_CRTC_V_UPDATE_INT_STATUS
+#define CRTC0_CRTC_V_UPDATE_INT_STATUS__CRTC_V_UPDATE_INT_CLEAR_MASK                                          0x00000100L
+//CRTC0_CRTC_OVERSCAN_COLOR
+#define CRTC0_CRTC_OVERSCAN_COLOR__CRTC_OVERSCAN_COLOR_BLUE__SHIFT                                            0x0
+#define CRTC0_CRTC_OVERSCAN_COLOR__CRTC_OVERSCAN_COLOR_GREEN__SHIFT                                           0xa
+#define CRTC0_CRTC_OVERSCAN_COLOR__CRTC_OVERSCAN_COLOR_RED__SHIFT                                             0x14
+#define CRTC0_CRTC_OVERSCAN_COLOR__CRTC_OVERSCAN_COLOR_BLUE_MASK                                              0x000003FFL
+#define CRTC0_CRTC_OVERSCAN_COLOR__CRTC_OVERSCAN_COLOR_GREEN_MASK                                             0x000FFC00L
+#define CRTC0_CRTC_OVERSCAN_COLOR__CRTC_OVERSCAN_COLOR_RED_MASK                                               0x3FF00000L
+//CRTC0_CRTC_OVERSCAN_COLOR_EXT
+//CRTC0_CRTC_BLANK_DATA_COLOR
+//CRTC0_CRTC_BLANK_DATA_COLOR_EXT
+//CRTC0_CRTC_BLACK_COLOR
+#define CRTC0_CRTC_BLACK_COLOR__CRTC_BLACK_COLOR_B_CB__SHIFT                                                  0x0
+#define CRTC0_CRTC_BLACK_COLOR__CRTC_BLACK_COLOR_G_Y__SHIFT                                                   0xa
+#define CRTC0_CRTC_BLACK_COLOR__CRTC_BLACK_COLOR_R_CR__SHIFT                                                  0x14
+#define CRTC0_CRTC_BLACK_COLOR__CRTC_BLACK_COLOR_B_CB_MASK                                                    0x000003FFL
+#define CRTC0_CRTC_BLACK_COLOR__CRTC_BLACK_COLOR_G_Y_MASK                                                     0x000FFC00L
+#define CRTC0_CRTC_BLACK_COLOR__CRTC_BLACK_COLOR_R_CR_MASK                                                    0x3FF00000L
+//CRTC0_CRTC_BLACK_COLOR_EXT
+//CRTC0_CRTC_VERTICAL_INTERRUPT0_POSITION
+#define CRTC0_CRTC_VERTICAL_INTERRUPT0_POSITION__CRTC_VERTICAL_INTERRUPT0_LINE_START__SHIFT                   0x0
+#define CRTC0_CRTC_VERTICAL_INTERRUPT0_POSITION__CRTC_VERTICAL_INTERRUPT0_LINE_END__SHIFT                     0x10
+#define CRTC0_CRTC_VERTICAL_INTERRUPT0_POSITION__CRTC_VERTICAL_INTERRUPT0_LINE_START_MASK                     0x00003FFFL
+#define CRTC0_CRTC_VERTICAL_INTERRUPT0_POSITION__CRTC_VERTICAL_INTERRUPT0_LINE_END_MASK                       0x3FFF0000L
+//CRTC0_CRTC_VERTICAL_INTERRUPT0_CONTROL
+#define CRTC0_CRTC_VERTICAL_INTERRUPT0_CONTROL__CRTC_VERTICAL_INTERRUPT0_INT_ENABLE_MASK                      0x00000100L
+#define CRTC0_CRTC_VERTICAL_INTERRUPT0_CONTROL__CRTC_VERTICAL_INTERRUPT0_CLEAR_MASK                           0x00100000L
+//CRTC0_CRTC_VERTICAL_INTERRUPT1_POSITION
+//CRTC0_CRTC_VERTICAL_INTERRUPT1_CONTROL
+//CRTC0_CRTC_VERTICAL_INTERRUPT2_POSITION
+//CRTC0_CRTC_VERTICAL_INTERRUPT2_CONTROL
+//CRTC0_CRTC_CRC_CNTL
+#define CRTC0_CRTC_CRC_CNTL__CRTC_CRC_EN__SHIFT                                                               0x0
+#define CRTC0_CRTC_CRC_CNTL__CRTC_CRC_CONT_EN__SHIFT                                                          0x4
+#define CRTC0_CRTC_CRC_CNTL__CRTC_CRC0_SELECT__SHIFT                                                          0x14
+#define CRTC0_CRTC_CRC_CNTL__CRTC_CRC1_SELECT__SHIFT                                                          0x18
+#define CRTC0_CRTC_CRC_CNTL__CRTC_CRC_EN_MASK                                                                 0x00000001L
+#define CRTC0_CRTC_CRC_CNTL__CRTC_CRC_CONT_EN_MASK                                                            0x00000010L
+#define CRTC0_CRTC_CRC_CNTL__CRTC_CRC0_SELECT_MASK                                                            0x00700000L
+#define CRTC0_CRTC_CRC_CNTL__CRTC_CRC1_SELECT_MASK                                                            0x07000000L
+//CRTC0_CRTC_CRC0_WINDOWA_X_CONTROL
+#define CRTC0_CRTC_CRC0_WINDOWA_X_CONTROL__CRTC_CRC0_WINDOWA_X_START__SHIFT                                   0x0
+#define CRTC0_CRTC_CRC0_WINDOWA_X_CONTROL__CRTC_CRC0_WINDOWA_X_END__SHIFT                                     0x10
+#define CRTC0_CRTC_CRC0_WINDOWA_X_CONTROL__CRTC_CRC0_WINDOWA_X_START_MASK                                     0x00003FFFL
+#define CRTC0_CRTC_CRC0_WINDOWA_X_CONTROL__CRTC_CRC0_WINDOWA_X_END_MASK                                       0x3FFF0000L
+//CRTC0_CRTC_CRC0_WINDOWA_Y_CONTROL
+#define CRTC0_CRTC_CRC0_WINDOWA_Y_CONTROL__CRTC_CRC0_WINDOWA_Y_START__SHIFT                                   0x0
+#define CRTC0_CRTC_CRC0_WINDOWA_Y_CONTROL__CRTC_CRC0_WINDOWA_Y_END__SHIFT                                     0x10
+#define CRTC0_CRTC_CRC0_WINDOWA_Y_CONTROL__CRTC_CRC0_WINDOWA_Y_START_MASK                                     0x00003FFFL
+#define CRTC0_CRTC_CRC0_WINDOWA_Y_CONTROL__CRTC_CRC0_WINDOWA_Y_END_MASK                                       0x3FFF0000L
+//CRTC0_CRTC_CRC0_WINDOWB_X_CONTROL
+#define CRTC0_CRTC_CRC0_WINDOWB_X_CONTROL__CRTC_CRC0_WINDOWB_X_START__SHIFT                                   0x0
+#define CRTC0_CRTC_CRC0_WINDOWB_X_CONTROL__CRTC_CRC0_WINDOWB_X_END__SHIFT                                     0x10
+#define CRTC0_CRTC_CRC0_WINDOWB_X_CONTROL__CRTC_CRC0_WINDOWB_X_START_MASK                                     0x00003FFFL
+#define CRTC0_CRTC_CRC0_WINDOWB_X_CONTROL__CRTC_CRC0_WINDOWB_X_END_MASK                                       0x3FFF0000L
+//CRTC0_CRTC_CRC0_WINDOWB_Y_CONTROL
+#define CRTC0_CRTC_CRC0_WINDOWB_Y_CONTROL__CRTC_CRC0_WINDOWB_Y_START__SHIFT                                   0x0
+#define CRTC0_CRTC_CRC0_WINDOWB_Y_CONTROL__CRTC_CRC0_WINDOWB_Y_END__SHIFT                                     0x10
+#define CRTC0_CRTC_CRC0_WINDOWB_Y_CONTROL__CRTC_CRC0_WINDOWB_Y_START_MASK                                     0x00003FFFL
+#define CRTC0_CRTC_CRC0_WINDOWB_Y_CONTROL__CRTC_CRC0_WINDOWB_Y_END_MASK                                       0x3FFF0000L
+//CRTC0_CRTC_CRC0_DATA_RG
+#define CRTC0_CRTC_CRC0_DATA_RG__CRC0_R_CR__SHIFT                                                             0x0
+#define CRTC0_CRTC_CRC0_DATA_RG__CRC0_G_Y__SHIFT                                                              0x10
+#define CRTC0_CRTC_CRC0_DATA_RG__CRC0_R_CR_MASK                                                               0x0000FFFFL
+#define CRTC0_CRTC_CRC0_DATA_RG__CRC0_G_Y_MASK                                                                0xFFFF0000L
+//CRTC0_CRTC_CRC0_DATA_B
+#define CRTC0_CRTC_CRC0_DATA_B__CRC0_B_CB__SHIFT                                                              0x0
+#define CRTC0_CRTC_CRC0_DATA_B__CRC0_B_CB_MASK                                                                0x0000FFFFL
+//CRTC0_CRTC_CRC1_WINDOWA_X_CONTROL
+#define CRTC0_CRTC_CRC1_WINDOWA_X_CONTROL__CRTC_CRC1_WINDOWA_X_START__SHIFT                                   0x0
+#define CRTC0_CRTC_CRC1_WINDOWA_X_CONTROL__CRTC_CRC1_WINDOWA_X_END__SHIFT                                     0x10
+#define CRTC0_CRTC_CRC1_WINDOWA_X_CONTROL__CRTC_CRC1_WINDOWA_X_START_MASK                                     0x00003FFFL
+#define CRTC0_CRTC_CRC1_WINDOWA_X_CONTROL__CRTC_CRC1_WINDOWA_X_END_MASK                                       0x3FFF0000L
+//CRTC0_CRTC_CRC1_WINDOWA_Y_CONTROL
+#define CRTC0_CRTC_CRC1_WINDOWA_Y_CONTROL__CRTC_CRC1_WINDOWA_Y_START__SHIFT                                   0x0
+#define CRTC0_CRTC_CRC1_WINDOWA_Y_CONTROL__CRTC_CRC1_WINDOWA_Y_END__SHIFT                                     0x10
+#define CRTC0_CRTC_CRC1_WINDOWA_Y_CONTROL__CRTC_CRC1_WINDOWA_Y_START_MASK                                     0x00003FFFL
+#define CRTC0_CRTC_CRC1_WINDOWA_Y_CONTROL__CRTC_CRC1_WINDOWA_Y_END_MASK                                       0x3FFF0000L
+//CRTC0_CRTC_CRC1_WINDOWB_X_CONTROL
+#define CRTC0_CRTC_CRC1_WINDOWB_X_CONTROL__CRTC_CRC1_WINDOWB_X_START__SHIFT                                   0x0
+#define CRTC0_CRTC_CRC1_WINDOWB_X_CONTROL__CRTC_CRC1_WINDOWB_X_END__SHIFT                                     0x10
+#define CRTC0_CRTC_CRC1_WINDOWB_X_CONTROL__CRTC_CRC1_WINDOWB_X_START_MASK                                     0x00003FFFL
+#define CRTC0_CRTC_CRC1_WINDOWB_X_CONTROL__CRTC_CRC1_WINDOWB_X_END_MASK                                       0x3FFF0000L
+//CRTC0_CRTC_CRC1_WINDOWB_Y_CONTROL
+#define CRTC0_CRTC_CRC1_WINDOWB_Y_CONTROL__CRTC_CRC1_WINDOWB_Y_START__SHIFT                                   0x0
+#define CRTC0_CRTC_CRC1_WINDOWB_Y_CONTROL__CRTC_CRC1_WINDOWB_Y_END__SHIFT                                     0x10
+#define CRTC0_CRTC_CRC1_WINDOWB_Y_CONTROL__CRTC_CRC1_WINDOWB_Y_START_MASK                                     0x00003FFFL
+#define CRTC0_CRTC_CRC1_WINDOWB_Y_CONTROL__CRTC_CRC1_WINDOWB_Y_END_MASK                                       0x3FFF0000L
+//CRTC0_CRTC_CRC1_DATA_RG
+#define CRTC0_CRTC_CRC1_DATA_RG__CRC1_R_CR__SHIFT                                                             0x0
+#define CRTC0_CRTC_CRC1_DATA_RG__CRC1_G_Y__SHIFT                                                              0x10
+#define CRTC0_CRTC_CRC1_DATA_RG__CRC1_R_CR_MASK                                                               0x0000FFFFL
+#define CRTC0_CRTC_CRC1_DATA_RG__CRC1_G_Y_MASK                                                                0xFFFF0000L
+//CRTC0_CRTC_CRC1_DATA_B
+#define CRTC0_CRTC_CRC1_DATA_B__CRC1_B_CB__SHIFT                                                              0x0
+#define CRTC0_CRTC_CRC1_DATA_B__CRC1_B_CB_MASK                                                                0x0000FFFFL
+//CRTC0_CRTC_EXT_TIMING_SYNC_CONTROL
+//CRTC0_CRTC_EXT_TIMING_SYNC_WINDOW_START
+//CRTC0_CRTC_EXT_TIMING_SYNC_WINDOW_END
+//CRTC0_CRTC_EXT_TIMING_SYNC_LOSS_INTERRUPT_CONTROL
+//CRTC0_CRTC_EXT_TIMING_SYNC_INTERRUPT_CONTROL
+//CRTC0_CRTC_EXT_TIMING_SYNC_SIGNAL_INTERRUPT_CONTROL
+//CRTC0_CRTC_STATIC_SCREEN_CONTROL
+#define CRTC0_CRTC_STATIC_SCREEN_CONTROL__CRTC_STATIC_SCREEN_EVENT_MASK__SHIFT                                0x0
+#define CRTC0_CRTC_STATIC_SCREEN_CONTROL__CRTC_STATIC_SCREEN_FRAME_COUNT__SHIFT                               0x10
+#define CRTC0_CRTC_STATIC_SCREEN_CONTROL__CRTC_STATIC_SCREEN_EVENT_MASK_MASK                                  0x0000FFFFL
+#define CRTC0_CRTC_STATIC_SCREEN_CONTROL__CRTC_STATIC_SCREEN_FRAME_COUNT_MASK                                 0x00FF0000L
+//CRTC0_CRTC_3D_STRUCTURE_CONTROL
+//CRTC0_CRTC_GSL_VSYNC_GAP
+//CRTC0_CRTC_GSL_WINDOW
+//CRTC0_CRTC_GSL_CONTROL
+#define CRTC0_CRTC_GSL_CONTROL__CRTC_GSL_CHECK_LINE_NUM__SHIFT                                                0x0
+#define CRTC0_CRTC_GSL_CONTROL__CRTC_GSL_FORCE_DELAY__SHIFT                                                   0x10
+#define CRTC0_CRTC_GSL_CONTROL__CRTC_GSL_CHECK_LINE_NUM_MASK                                                  0x00003FFFL
+#define CRTC0_CRTC_GSL_CONTROL__CRTC_GSL_FORCE_DELAY_MASK                                                     0x001F0000L
+//CRTC0_CRTC_RANGE_TIMING_INT_STATUS
+//CRTC0_CRTC_DRR_CONTROL
+
+
+// addressBlock: dce_dc_fmt0_dispdec
+//FMT0_FMT_CLAMP_COMPONENT_R
+#define FMT0_FMT_CLAMP_COMPONENT_R__FMT_CLAMP_LOWER_R__SHIFT                                                  0x0
+#define FMT0_FMT_CLAMP_COMPONENT_R__FMT_CLAMP_UPPER_R__SHIFT                                                  0x10
+#define FMT0_FMT_CLAMP_COMPONENT_R__FMT_CLAMP_LOWER_R_MASK                                                    0x0000FFFFL
+#define FMT0_FMT_CLAMP_COMPONENT_R__FMT_CLAMP_UPPER_R_MASK                                                    0xFFFF0000L
+//FMT0_FMT_CLAMP_COMPONENT_G
+#define FMT0_FMT_CLAMP_COMPONENT_G__FMT_CLAMP_LOWER_G__SHIFT                                                  0x0
+#define FMT0_FMT_CLAMP_COMPONENT_G__FMT_CLAMP_UPPER_G__SHIFT                                                  0x10
+#define FMT0_FMT_CLAMP_COMPONENT_G__FMT_CLAMP_LOWER_G_MASK                                                    0x0000FFFFL
+#define FMT0_FMT_CLAMP_COMPONENT_G__FMT_CLAMP_UPPER_G_MASK                                                    0xFFFF0000L
+//FMT0_FMT_CLAMP_COMPONENT_B
+#define FMT0_FMT_CLAMP_COMPONENT_B__FMT_CLAMP_LOWER_B__SHIFT                                                  0x0
+#define FMT0_FMT_CLAMP_COMPONENT_B__FMT_CLAMP_UPPER_B__SHIFT                                                  0x10
+#define FMT0_FMT_CLAMP_COMPONENT_B__FMT_CLAMP_LOWER_B_MASK                                                    0x0000FFFFL
+#define FMT0_FMT_CLAMP_COMPONENT_B__FMT_CLAMP_UPPER_B_MASK                                                    0xFFFF0000L
+//FMT0_FMT_DYNAMIC_EXP_CNTL
+#define FMT0_FMT_DYNAMIC_EXP_CNTL__FMT_DYNAMIC_EXP_EN__SHIFT                                                  0x0
+#define FMT0_FMT_DYNAMIC_EXP_CNTL__FMT_DYNAMIC_EXP_MODE__SHIFT                                                0x4
+#define FMT0_FMT_DYNAMIC_EXP_CNTL__FMT_DYNAMIC_EXP_EN_MASK                                                    0x00000001L
+#define FMT0_FMT_DYNAMIC_EXP_CNTL__FMT_DYNAMIC_EXP_MODE_MASK                                                  0x00000010L
+//FMT0_FMT_CONTROL
+#define FMT0_FMT_CONTROL__FMT_STEREOSYNC_OVERRIDE__SHIFT                                                      0x0
+#define FMT0_FMT_CONTROL__FMT_SPATIAL_DITHER_FRAME_COUNTER_MAX__SHIFT                                         0x8
+#define FMT0_FMT_CONTROL__FMT_SPATIAL_DITHER_FRAME_COUNTER_BIT_SWAP__SHIFT                                    0xc
+#define FMT0_FMT_CONTROL__FMT_PIXEL_ENCODING__SHIFT                                                           0x10
+#define FMT0_FMT_CONTROL__FMT_SUBSAMPLING_MODE__SHIFT                                                         0x12
+#define FMT0_FMT_CONTROL__FMT_SUBSAMPLING_ORDER__SHIFT                                                        0x14
+#define FMT0_FMT_CONTROL__FMT_CBCR_BIT_REDUCTION_BYPASS__SHIFT                                                0x15
+#define FMT0_FMT_CONTROL__FMT_SRC_SELECT__SHIFT                                                               0x18
+#define FMT0_FMT_CONTROL__FMT_420_PIXEL_PHASE_LOCKED__SHIFT                                                   0x1e
+#define FMT0_FMT_CONTROL__FMT_420_PIXEL_PHASE_LOCKED_CLEAR__SHIFT                                             0x1f
+#define FMT0_FMT_CONTROL__FMT_STEREOSYNC_OVERRIDE_MASK                                                        0x00000001L
+#define FMT0_FMT_CONTROL__FMT_SPATIAL_DITHER_FRAME_COUNTER_MAX_MASK                                           0x00000F00L
+#define FMT0_FMT_CONTROL__FMT_SPATIAL_DITHER_FRAME_COUNTER_BIT_SWAP_MASK                                      0x00003000L
+#define FMT0_FMT_CONTROL__FMT_PIXEL_ENCODING_MASK                                                             0x00030000L
+#define FMT0_FMT_CONTROL__FMT_SUBSAMPLING_MODE_MASK                                                           0x000C0000L
+#define FMT0_FMT_CONTROL__FMT_SUBSAMPLING_ORDER_MASK                                                          0x00100000L
+#define FMT0_FMT_CONTROL__FMT_CBCR_BIT_REDUCTION_BYPASS_MASK                                                  0x00200000L
+#define FMT0_FMT_CONTROL__FMT_SRC_SELECT_MASK                                                                 0x07000000L
+#define FMT0_FMT_CONTROL__FMT_420_PIXEL_PHASE_LOCKED_MASK                                                     0x40000000L
+#define FMT0_FMT_CONTROL__FMT_420_PIXEL_PHASE_LOCKED_CLEAR_MASK                                               0x80000000L
+//FMT0_FMT_BIT_DEPTH_CONTROL
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_TRUNCATE_EN__SHIFT                                                    0x0
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_TRUNCATE_MODE__SHIFT                                                  0x1
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_TRUNCATE_DEPTH__SHIFT                                                 0x4
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_SPATIAL_DITHER_EN__SHIFT                                              0x8
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_SPATIAL_DITHER_MODE__SHIFT                                            0x9
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_SPATIAL_DITHER_DEPTH__SHIFT                                           0xb
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_FRAME_RANDOM_ENABLE__SHIFT                                            0xd
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_RGB_RANDOM_ENABLE__SHIFT                                              0xe
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_HIGHPASS_RANDOM_ENABLE__SHIFT                                         0xf
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_TEMPORAL_DITHER_EN__SHIFT                                             0x10
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_TEMPORAL_DITHER_DEPTH__SHIFT                                          0x11
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_TEMPORAL_DITHER_OFFSET__SHIFT                                         0x15
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_TEMPORAL_LEVEL__SHIFT                                                 0x18
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_TEMPORAL_DITHER_RESET__SHIFT                                          0x19
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_25FRC_SEL__SHIFT                                                      0x1a
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_50FRC_SEL__SHIFT                                                      0x1c
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_75FRC_SEL__SHIFT                                                      0x1e
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_TRUNCATE_EN_MASK                                                      0x00000001L
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_TRUNCATE_MODE_MASK                                                    0x00000002L
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_TRUNCATE_DEPTH_MASK                                                   0x00000030L
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_SPATIAL_DITHER_EN_MASK                                                0x00000100L
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_SPATIAL_DITHER_MODE_MASK                                              0x00000600L
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_SPATIAL_DITHER_DEPTH_MASK                                             0x00001800L
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_FRAME_RANDOM_ENABLE_MASK                                              0x00002000L
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_RGB_RANDOM_ENABLE_MASK                                                0x00004000L
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_HIGHPASS_RANDOM_ENABLE_MASK                                           0x00008000L
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_TEMPORAL_DITHER_EN_MASK                                               0x00010000L
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_TEMPORAL_DITHER_DEPTH_MASK                                            0x00060000L
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_TEMPORAL_DITHER_OFFSET_MASK                                           0x00600000L
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_TEMPORAL_LEVEL_MASK                                                   0x01000000L
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_TEMPORAL_DITHER_RESET_MASK                                            0x02000000L
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_25FRC_SEL_MASK                                                        0x0C000000L
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_50FRC_SEL_MASK                                                        0x30000000L
+#define FMT0_FMT_BIT_DEPTH_CONTROL__FMT_75FRC_SEL_MASK                                                        0xC0000000L
+//FMT0_FMT_DITHER_RAND_R_SEED
+#define FMT0_FMT_DITHER_RAND_R_SEED__FMT_RAND_R_SEED__SHIFT                                                   0x0
+#define FMT0_FMT_DITHER_RAND_R_SEED__FMT_RAND_R_SEED_MASK                                                     0x000000FFL
+//FMT0_FMT_DITHER_RAND_G_SEED
+#define FMT0_FMT_DITHER_RAND_G_SEED__FMT_RAND_G_SEED__SHIFT                                                   0x0
+#define FMT0_FMT_DITHER_RAND_G_SEED__FMT_RAND_G_SEED_MASK                                                     0x000000FFL
+//FMT0_FMT_DITHER_RAND_B_SEED
+#define FMT0_FMT_DITHER_RAND_B_SEED__FMT_RAND_B_SEED__SHIFT                                                   0x0
+#define FMT0_FMT_DITHER_RAND_B_SEED__FMT_RAND_B_SEED_MASK                                                     0x000000FFL
+//FMT0_FMT_CLAMP_CNTL
+#define FMT0_FMT_CLAMP_CNTL__FMT_CLAMP_DATA_EN__SHIFT                                                         0x0
+#define FMT0_FMT_CLAMP_CNTL__FMT_CLAMP_COLOR_FORMAT__SHIFT                                                    0x10
+#define FMT0_FMT_CLAMP_CNTL__FMT_CLAMP_DATA_EN_MASK                                                           0x00000001L
+#define FMT0_FMT_CLAMP_CNTL__FMT_CLAMP_COLOR_FORMAT_MASK                                                      0x00070000L
+//FMT0_FMT_CRC_CNTL
+//FMT0_FMT_CRC_SIG_RED_GREEN_MASK
+//FMT0_FMT_CRC_SIG_BLUE_CONTROL_MASK
+//FMT0_FMT_CRC_SIG_RED_GREEN
+//FMT0_FMT_CRC_SIG_BLUE_CONTROL
+//FMT0_FMT_SIDE_BY_SIDE_STEREO_CONTROL
+//FMT0_FMT_420_HBLANK_EARLY_START
+
+
+// addressBlock: dce_dc_dcp1_dispdec
+//DCP1_GRPH_ENABLE
+//DCP1_GRPH_CONTROL
+//DCP1_GRPH_LUT_10BIT_BYPASS
+//DCP1_GRPH_SWAP_CNTL
+//DCP1_GRPH_PRIMARY_SURFACE_ADDRESS
+//DCP1_GRPH_SECONDARY_SURFACE_ADDRESS
+//DCP1_GRPH_PITCH
+//DCP1_GRPH_PRIMARY_SURFACE_ADDRESS_HIGH
+//DCP1_GRPH_SECONDARY_SURFACE_ADDRESS_HIGH
+//DCP1_GRPH_SURFACE_OFFSET_X
+//DCP1_GRPH_SURFACE_OFFSET_Y
+//DCP1_GRPH_X_START
+//DCP1_GRPH_Y_START
+//DCP1_GRPH_X_END
+//DCP1_GRPH_Y_END
+//DCP1_INPUT_GAMMA_CONTROL
+//DCP1_GRPH_UPDATE
+//DCP1_GRPH_FLIP_CONTROL
+//DCP1_GRPH_SURFACE_ADDRESS_INUSE
+//DCP1_GRPH_DFQ_CONTROL
+//DCP1_GRPH_DFQ_STATUS
+//DCP1_GRPH_INTERRUPT_STATUS
+#define DCP1_GRPH_INTERRUPT_STATUS__GRPH_PFLIP_INT_CLEAR_MASK                                                 0x00000100L
+//DCP1_GRPH_INTERRUPT_CONTROL
+#define DCP1_GRPH_INTERRUPT_CONTROL__GRPH_PFLIP_INT_MASK_MASK                                                 0x00000001L
+//DCP1_GRPH_SURFACE_ADDRESS_HIGH_INUSE
+//DCP1_GRPH_COMPRESS_SURFACE_ADDRESS
+//DCP1_GRPH_COMPRESS_PITCH
+//DCP1_GRPH_COMPRESS_SURFACE_ADDRESS_HIGH
+//DCP1_GRPH_PIPE_OUTSTANDING_REQUEST_LIMIT
+//DCP1_PRESCALE_GRPH_CONTROL
+//DCP1_PRESCALE_VALUES_GRPH_R
+//DCP1_PRESCALE_VALUES_GRPH_G
+//DCP1_PRESCALE_VALUES_GRPH_B
+//DCP1_INPUT_CSC_CONTROL
+//DCP1_INPUT_CSC_C11_C12
+//DCP1_INPUT_CSC_C13_C14
+//DCP1_INPUT_CSC_C21_C22
+//DCP1_INPUT_CSC_C23_C24
+//DCP1_INPUT_CSC_C31_C32
+//DCP1_INPUT_CSC_C33_C34
+//DCP1_OUTPUT_CSC_CONTROL
+//DCP1_OUTPUT_CSC_C11_C12
+//DCP1_OUTPUT_CSC_C13_C14
+//DCP1_OUTPUT_CSC_C21_C22
+//DCP1_OUTPUT_CSC_C23_C24
+//DCP1_OUTPUT_CSC_C31_C32
+//DCP1_OUTPUT_CSC_C33_C34
+//DCP1_COMM_MATRIXA_TRANS_C11_C12
+//DCP1_COMM_MATRIXA_TRANS_C13_C14
+//DCP1_COMM_MATRIXA_TRANS_C21_C22
+//DCP1_COMM_MATRIXA_TRANS_C23_C24
+//DCP1_COMM_MATRIXA_TRANS_C31_C32
+//DCP1_COMM_MATRIXA_TRANS_C33_C34
+//DCP1_COMM_MATRIXB_TRANS_C11_C12
+//DCP1_COMM_MATRIXB_TRANS_C13_C14
+//DCP1_COMM_MATRIXB_TRANS_C21_C22
+//DCP1_COMM_MATRIXB_TRANS_C23_C24
+//DCP1_COMM_MATRIXB_TRANS_C31_C32
+//DCP1_COMM_MATRIXB_TRANS_C33_C34
+//DCP1_DENORM_CONTROL
+//DCP1_OUT_ROUND_CONTROL
+//DCP1_OUT_CLAMP_CONTROL_R_CR
+//DCP1_OUT_CLAMP_CONTROL_G_Y
+//DCP1_OUT_CLAMP_CONTROL_B_CB
+//DCP1_KEY_CONTROL
+//DCP1_KEY_RANGE_ALPHA
+//DCP1_KEY_RANGE_RED
+//DCP1_KEY_RANGE_GREEN
+//DCP1_KEY_RANGE_BLUE
+//DCP1_DEGAMMA_CONTROL
+//DCP1_GAMUT_REMAP_CONTROL
+//DCP1_GAMUT_REMAP_C11_C12
+//DCP1_GAMUT_REMAP_C13_C14
+//DCP1_GAMUT_REMAP_C21_C22
+//DCP1_GAMUT_REMAP_C23_C24
+//DCP1_GAMUT_REMAP_C31_C32
+//DCP1_GAMUT_REMAP_C33_C34
+//DCP1_DCP_SPATIAL_DITHER_CNTL
+//DCP1_DCP_RANDOM_SEEDS
+//DCP1_DCP_FP_CONVERTED_FIELD
+//DCP1_CUR_CONTROL
+//DCP1_CUR_SURFACE_ADDRESS
+//DCP1_CUR_SIZE
+//DCP1_CUR_SURFACE_ADDRESS_HIGH
+//DCP1_CUR_POSITION
+//DCP1_CUR_HOT_SPOT
+//DCP1_CUR_COLOR1
+//DCP1_CUR_COLOR2
+//DCP1_CUR_UPDATE
+//DCP1_CUR_REQUEST_FILTER_CNTL
+//DCP1_CUR_STEREO_CONTROL
+//DCP1_DC_LUT_RW_MODE
+//DCP1_DC_LUT_RW_INDEX
+//DCP1_DC_LUT_SEQ_COLOR
+//DCP1_DC_LUT_PWL_DATA
+//DCP1_DC_LUT_30_COLOR
+//DCP1_DC_LUT_VGA_ACCESS_ENABLE
+//DCP1_DC_LUT_WRITE_EN_MASK
+//DCP1_DC_LUT_AUTOFILL
+//DCP1_DC_LUT_CONTROL
+//DCP1_DC_LUT_BLACK_OFFSET_BLUE
+//DCP1_DC_LUT_BLACK_OFFSET_GREEN
+//DCP1_DC_LUT_BLACK_OFFSET_RED
+//DCP1_DC_LUT_WHITE_OFFSET_BLUE
+//DCP1_DC_LUT_WHITE_OFFSET_GREEN
+//DCP1_DC_LUT_WHITE_OFFSET_RED
+//DCP1_DCP_CRC_CONTROL
+//DCP1_DCP_CRC_MASK
+//DCP1_DCP_CRC_CURRENT
+//DCP1_DVMM_PTE_CONTROL
+//DCP1_DCP_CRC_LAST
+//DCP1_DVMM_PTE_ARB_CONTROL
+//DCP1_GRPH_FLIP_RATE_CNTL
+//DCP1_DCP_GSL_CONTROL
+//DCP1_DCP_LB_DATA_GAP_BETWEEN_CHUNK
+//DCP1_GRPH_STEREOSYNC_FLIP
+//DCP1_HW_ROTATION
+//DCP1_GRPH_XDMA_CACHE_UNDERFLOW_DET_CNTL
+//DCP1_REGAMMA_CONTROL
+//DCP1_REGAMMA_LUT_INDEX
+//DCP1_REGAMMA_LUT_DATA
+//DCP1_REGAMMA_LUT_WRITE_EN_MASK
+//DCP1_REGAMMA_CNTLA_START_CNTL
+//DCP1_REGAMMA_CNTLA_SLOPE_CNTL
+//DCP1_REGAMMA_CNTLA_END_CNTL1
+//DCP1_REGAMMA_CNTLA_END_CNTL2
+//DCP1_REGAMMA_CNTLA_REGION_0_1
+//DCP1_REGAMMA_CNTLA_REGION_2_3
+//DCP1_REGAMMA_CNTLA_REGION_4_5
+//DCP1_REGAMMA_CNTLA_REGION_6_7
+//DCP1_REGAMMA_CNTLA_REGION_8_9
+//DCP1_REGAMMA_CNTLA_REGION_10_11
+//DCP1_REGAMMA_CNTLA_REGION_12_13
+//DCP1_REGAMMA_CNTLA_REGION_14_15
+//DCP1_REGAMMA_CNTLB_START_CNTL
+//DCP1_REGAMMA_CNTLB_SLOPE_CNTL
+//DCP1_REGAMMA_CNTLB_END_CNTL1
+//DCP1_REGAMMA_CNTLB_END_CNTL2
+//DCP1_REGAMMA_CNTLB_REGION_0_1
+//DCP1_REGAMMA_CNTLB_REGION_2_3
+//DCP1_REGAMMA_CNTLB_REGION_4_5
+//DCP1_REGAMMA_CNTLB_REGION_6_7
+//DCP1_REGAMMA_CNTLB_REGION_8_9
+//DCP1_REGAMMA_CNTLB_REGION_10_11
+//DCP1_REGAMMA_CNTLB_REGION_12_13
+//DCP1_REGAMMA_CNTLB_REGION_14_15
+//DCP1_ALPHA_CONTROL
+//DCP1_GRPH_XDMA_RECOVERY_SURFACE_ADDRESS
+//DCP1_GRPH_XDMA_RECOVERY_SURFACE_ADDRESS_HIGH
+//DCP1_GRPH_XDMA_CACHE_UNDERFLOW_DET_STATUS
+//DCP1_GRPH_XDMA_FLIP_TIMEOUT
+//DCP1_GRPH_XDMA_FLIP_AVG_DELAY
+//DCP1_GRPH_SURFACE_COUNTER_CONTROL
+//DCP1_GRPH_SURFACE_COUNTER_OUTPUT
+
+
+// addressBlock: dce_dc_lb1_dispdec
+//LB1_LB_DATA_FORMAT
+//LB1_LB_MEMORY_CTRL
+//LB1_LB_MEMORY_SIZE_STATUS
+//LB1_LB_DESKTOP_HEIGHT
+//LB1_LB_VLINE_START_END
+//LB1_LB_VLINE2_START_END
+//LB1_LB_V_COUNTER
+//LB1_LB_SNAPSHOT_V_COUNTER
+//LB1_LB_INTERRUPT_MASK
+//LB1_LB_VLINE_STATUS
+//LB1_LB_VLINE2_STATUS
+//LB1_LB_VBLANK_STATUS
+//LB1_LB_SYNC_RESET_SEL
+//LB1_LB_BLACK_KEYER_R_CR
+//LB1_LB_BLACK_KEYER_G_Y
+//LB1_LB_BLACK_KEYER_B_CB
+//LB1_LB_KEYER_COLOR_CTRL
+//LB1_LB_KEYER_COLOR_R_CR
+//LB1_LB_KEYER_COLOR_G_Y
+//LB1_LB_KEYER_COLOR_B_CB
+//LB1_LB_KEYER_COLOR_REP_R_CR
+//LB1_LB_KEYER_COLOR_REP_G_Y
+//LB1_LB_KEYER_COLOR_REP_B_CB
+//LB1_LB_BUFFER_LEVEL_STATUS
+//LB1_LB_BUFFER_URGENCY_CTRL
+//LB1_LB_BUFFER_URGENCY_STATUS
+//LB1_LB_BUFFER_STATUS
+//LB1_LB_NO_OUTSTANDING_REQ_STATUS
+//LB1_MVP_AFR_FLIP_MODE
+//LB1_MVP_AFR_FLIP_FIFO_CNTL
+//LB1_MVP_FLIP_LINE_NUM_INSERT
+//LB1_DC_MVP_LB_CONTROL
+
+
+// addressBlock: dce_dc_dcfe1_dispdec
+//DCFE1_DCFE_CLOCK_CONTROL
+//DCFE1_DCFE_SOFT_RESET
+//DCFE1_DCFE_MEM_PWR_CTRL
+//DCFE1_DCFE_MEM_PWR_CTRL2
+//DCFE1_DCFE_MEM_PWR_STATUS
+//DCFE1_DCFE_MISC
+//DCFE1_DCFE_FLUSH
+
+
+// addressBlock: dce_dc_dc_perfmon4_dispdec
+//DC_PERFMON4_PERFCOUNTER_CNTL
+//DC_PERFMON4_PERFCOUNTER_CNTL2
+//DC_PERFMON4_PERFCOUNTER_STATE
+//DC_PERFMON4_PERFMON_CNTL
+//DC_PERFMON4_PERFMON_CNTL2
+//DC_PERFMON4_PERFMON_CVALUE_INT_MISC
+//DC_PERFMON4_PERFMON_CVALUE_LOW
+//DC_PERFMON4_PERFMON_HI
+//DC_PERFMON4_PERFMON_LOW
+
+
+// addressBlock: dce_dc_dmif_pg1_dispdec
+//DMIF_PG1_DPG_PIPE_ARBITRATION_CONTROL1
+//DMIF_PG1_DPG_PIPE_ARBITRATION_CONTROL2
+//DMIF_PG1_DPG_WATERMARK_MASK_CONTROL
+//DMIF_PG1_DPG_PIPE_URGENCY_CONTROL
+//DMIF_PG1_DPG_PIPE_URGENT_LEVEL_CONTROL
+//DMIF_PG1_DPG_PIPE_STUTTER_CONTROL
+//DMIF_PG1_DPG_PIPE_STUTTER_CONTROL2
+//DMIF_PG1_DPG_PIPE_LOW_POWER_CONTROL
+//DMIF_PG1_DPG_REPEATER_PROGRAM
+//DMIF_PG1_DPG_CHK_PRE_PROC_CNTL
+//DMIF_PG1_DPG_DVMM_STATUS
+
+
+// addressBlock: dce_dc_scl1_dispdec
+//SCL1_SCL_COEF_RAM_SELECT
+//SCL1_SCL_COEF_RAM_TAP_DATA
+//SCL1_SCL_MODE
+//SCL1_SCL_TAP_CONTROL
+//SCL1_SCL_CONTROL
+//SCL1_SCL_BYPASS_CONTROL
+//SCL1_SCL_MANUAL_REPLICATE_CONTROL
+//SCL1_SCL_AUTOMATIC_MODE_CONTROL
+//SCL1_SCL_HORZ_FILTER_CONTROL
+//SCL1_SCL_HORZ_FILTER_SCALE_RATIO
+//SCL1_SCL_HORZ_FILTER_INIT
+//SCL1_SCL_VERT_FILTER_CONTROL
+//SCL1_SCL_VERT_FILTER_SCALE_RATIO
+//SCL1_SCL_VERT_FILTER_INIT
+//SCL1_SCL_VERT_FILTER_INIT_BOT
+//SCL1_SCL_ROUND_OFFSET
+//SCL1_SCL_UPDATE
+//SCL1_SCL_F_SHARP_CONTROL
+//SCL1_SCL_ALU_CONTROL
+//SCL1_SCL_COEF_RAM_CONFLICT_STATUS
+//SCL1_VIEWPORT_START_SECONDARY
+//SCL1_VIEWPORT_START
+//SCL1_VIEWPORT_SIZE
+//SCL1_EXT_OVERSCAN_LEFT_RIGHT
+//SCL1_EXT_OVERSCAN_TOP_BOTTOM
+//SCL1_SCL_MODE_CHANGE_DET1
+//SCL1_SCL_MODE_CHANGE_DET2
+//SCL1_SCL_MODE_CHANGE_DET3
+//SCL1_SCL_MODE_CHANGE_MASK
+
+
+// addressBlock: dce_dc_blnd1_dispdec
+//BLND1_BLND_CONTROL
+//BLND1_BLND_SM_CONTROL2
+//BLND1_BLND_CONTROL2
+//BLND1_BLND_UPDATE
+//BLND1_BLND_UNDERFLOW_INTERRUPT
+//BLND1_BLND_V_UPDATE_LOCK
+//BLND1_BLND_REG_UPDATE_STATUS
+
+
+// addressBlock: dce_dc_crtc1_dispdec
+//CRTC1_CRTC_H_BLANK_EARLY_NUM
+//CRTC1_CRTC_H_TOTAL
+//CRTC1_CRTC_H_BLANK_START_END
+//CRTC1_CRTC_H_SYNC_A
+//CRTC1_CRTC_H_SYNC_A_CNTL
+//CRTC1_CRTC_H_SYNC_B
+//CRTC1_CRTC_H_SYNC_B_CNTL
+//CRTC1_CRTC_VBI_END
+//CRTC1_CRTC_V_TOTAL
+//CRTC1_CRTC_V_TOTAL_MIN
+//CRTC1_CRTC_V_TOTAL_MAX
+//CRTC1_CRTC_V_TOTAL_CONTROL
+//CRTC1_CRTC_V_TOTAL_INT_STATUS
+//CRTC1_CRTC_VSYNC_NOM_INT_STATUS
+//CRTC1_CRTC_V_BLANK_START_END
+//CRTC1_CRTC_V_SYNC_A
+//CRTC1_CRTC_V_SYNC_A_CNTL
+//CRTC1_CRTC_V_SYNC_B
+//CRTC1_CRTC_V_SYNC_B_CNTL
+//CRTC1_CRTC_DTMTEST_CNTL
+//CRTC1_CRTC_DTMTEST_STATUS_POSITION
+//CRTC1_CRTC_TRIGA_CNTL
+//CRTC1_CRTC_TRIGA_MANUAL_TRIG
+//CRTC1_CRTC_TRIGB_CNTL
+//CRTC1_CRTC_TRIGB_MANUAL_TRIG
+//CRTC1_CRTC_FORCE_COUNT_NOW_CNTL
+//CRTC1_CRTC_FLOW_CONTROL
+//CRTC1_CRTC_STEREO_FORCE_NEXT_EYE
+//CRTC1_CRTC_AVSYNC_COUNTER
+//CRTC1_CRTC_CONTROL
+//CRTC1_CRTC_BLANK_CONTROL
+//CRTC1_CRTC_INTERLACE_CONTROL
+//CRTC1_CRTC_INTERLACE_STATUS
+//CRTC1_CRTC_FIELD_INDICATION_CONTROL
+//CRTC1_CRTC_PIXEL_DATA_READBACK0
+//CRTC1_CRTC_PIXEL_DATA_READBACK1
+//CRTC1_CRTC_STATUS
+//CRTC1_CRTC_STATUS_POSITION
+//CRTC1_CRTC_NOM_VERT_POSITION
+//CRTC1_CRTC_STATUS_FRAME_COUNT
+//CRTC1_CRTC_STATUS_VF_COUNT
+//CRTC1_CRTC_STATUS_HV_COUNT
+//CRTC1_CRTC_COUNT_CONTROL
+//CRTC1_CRTC_COUNT_RESET
+//CRTC1_CRTC_MANUAL_FORCE_VSYNC_NEXT_LINE
+//CRTC1_CRTC_VERT_SYNC_CONTROL
+//CRTC1_CRTC_STEREO_STATUS
+//CRTC1_CRTC_STEREO_CONTROL
+//CRTC1_CRTC_SNAPSHOT_STATUS
+//CRTC1_CRTC_SNAPSHOT_CONTROL
+//CRTC1_CRTC_SNAPSHOT_POSITION
+//CRTC1_CRTC_SNAPSHOT_FRAME
+//CRTC1_CRTC_START_LINE_CONTROL
+//CRTC1_CRTC_INTERRUPT_CONTROL
+#define CRTC1_CRTC_INTERRUPT_CONTROL__CRTC_V_UPDATE_INT_MSK_MASK                                              0x00000010L
+//CRTC1_CRTC_UPDATE_LOCK
+//CRTC1_CRTC_DOUBLE_BUFFER_CONTROL
+//CRTC1_CRTC_VGA_PARAMETER_CAPTURE_MODE
+//CRTC1_CRTC_TEST_PATTERN_CONTROL
+//CRTC1_CRTC_TEST_PATTERN_PARAMETERS
+//CRTC1_CRTC_TEST_PATTERN_COLOR
+//CRTC1_CRTC_MASTER_UPDATE_LOCK
+//CRTC1_CRTC_MASTER_UPDATE_MODE
+//CRTC1_CRTC_MVP_INBAND_CNTL_INSERT
+//CRTC1_CRTC_MVP_INBAND_CNTL_INSERT_TIMER
+//CRTC1_CRTC_MVP_STATUS
+//CRTC1_CRTC_MASTER_EN
+//CRTC1_CRTC_ALLOW_STOP_OFF_V_CNT
+//CRTC1_CRTC_V_UPDATE_INT_STATUS
+#define CRTC1_CRTC_V_UPDATE_INT_STATUS__CRTC_V_UPDATE_INT_CLEAR_MASK                                          0x00000100L
+//CRTC1_CRTC_OVERSCAN_COLOR
+//CRTC1_CRTC_OVERSCAN_COLOR_EXT
+//CRTC1_CRTC_BLANK_DATA_COLOR
+//CRTC1_CRTC_BLANK_DATA_COLOR_EXT
+//CRTC1_CRTC_BLACK_COLOR
+//CRTC1_CRTC_BLACK_COLOR_EXT
+//CRTC1_CRTC_VERTICAL_INTERRUPT0_POSITION
+//CRTC1_CRTC_VERTICAL_INTERRUPT0_CONTROL
+#define CRTC1_CRTC_VERTICAL_INTERRUPT0_CONTROL__CRTC_VERTICAL_INTERRUPT0_INT_ENABLE_MASK                      0x00000100L
+#define CRTC1_CRTC_VERTICAL_INTERRUPT0_CONTROL__CRTC_VERTICAL_INTERRUPT0_CLEAR_MASK                           0x00100000L
+//CRTC1_CRTC_VERTICAL_INTERRUPT1_POSITION
+//CRTC1_CRTC_VERTICAL_INTERRUPT1_CONTROL
+//CRTC1_CRTC_VERTICAL_INTERRUPT2_POSITION
+//CRTC1_CRTC_VERTICAL_INTERRUPT2_CONTROL
+//CRTC1_CRTC_CRC_CNTL
+//CRTC1_CRTC_CRC0_WINDOWA_X_CONTROL
+//CRTC1_CRTC_CRC0_WINDOWA_Y_CONTROL
+//CRTC1_CRTC_CRC0_WINDOWB_X_CONTROL
+//CRTC1_CRTC_CRC0_WINDOWB_Y_CONTROL
+//CRTC1_CRTC_CRC0_DATA_RG
+//CRTC1_CRTC_CRC0_DATA_B
+//CRTC1_CRTC_CRC1_WINDOWA_X_CONTROL
+//CRTC1_CRTC_CRC1_WINDOWA_Y_CONTROL
+//CRTC1_CRTC_CRC1_WINDOWB_X_CONTROL
+//CRTC1_CRTC_CRC1_WINDOWB_Y_CONTROL
+//CRTC1_CRTC_CRC1_DATA_RG
+//CRTC1_CRTC_CRC1_DATA_B
+//CRTC1_CRTC_EXT_TIMING_SYNC_CONTROL
+//CRTC1_CRTC_EXT_TIMING_SYNC_WINDOW_START
+//CRTC1_CRTC_EXT_TIMING_SYNC_WINDOW_END
+//CRTC1_CRTC_EXT_TIMING_SYNC_LOSS_INTERRUPT_CONTROL
+//CRTC1_CRTC_EXT_TIMING_SYNC_INTERRUPT_CONTROL
+//CRTC1_CRTC_EXT_TIMING_SYNC_SIGNAL_INTERRUPT_CONTROL
+//CRTC1_CRTC_STATIC_SCREEN_CONTROL
+//CRTC1_CRTC_3D_STRUCTURE_CONTROL
+//CRTC1_CRTC_GSL_VSYNC_GAP
+//CRTC1_CRTC_GSL_WINDOW
+//CRTC1_CRTC_GSL_CONTROL
+//CRTC1_CRTC_RANGE_TIMING_INT_STATUS
+//CRTC1_CRTC_DRR_CONTROL
+
+
+// addressBlock: dce_dc_fmt1_dispdec
+//FMT1_FMT_CLAMP_COMPONENT_R
+//FMT1_FMT_CLAMP_COMPONENT_G
+//FMT1_FMT_CLAMP_COMPONENT_B
+//FMT1_FMT_DYNAMIC_EXP_CNTL
+//FMT1_FMT_CONTROL
+//FMT1_FMT_BIT_DEPTH_CONTROL
+//FMT1_FMT_DITHER_RAND_R_SEED
+//FMT1_FMT_DITHER_RAND_G_SEED
+//FMT1_FMT_DITHER_RAND_B_SEED
+//FMT1_FMT_CLAMP_CNTL
+//FMT1_FMT_CRC_CNTL
+//FMT1_FMT_CRC_SIG_RED_GREEN_MASK
+//FMT1_FMT_CRC_SIG_BLUE_CONTROL_MASK
+//FMT1_FMT_CRC_SIG_RED_GREEN
+//FMT1_FMT_CRC_SIG_BLUE_CONTROL
+//FMT1_FMT_SIDE_BY_SIDE_STEREO_CONTROL
+//FMT1_FMT_420_HBLANK_EARLY_START
+
+
+// addressBlock: dce_dc_dcp2_dispdec
+//DCP2_GRPH_ENABLE
+//DCP2_GRPH_CONTROL
+//DCP2_GRPH_LUT_10BIT_BYPASS
+//DCP2_GRPH_SWAP_CNTL
+//DCP2_GRPH_PRIMARY_SURFACE_ADDRESS
+//DCP2_GRPH_SECONDARY_SURFACE_ADDRESS
+//DCP2_GRPH_PITCH
+//DCP2_GRPH_PRIMARY_SURFACE_ADDRESS_HIGH
+//DCP2_GRPH_SECONDARY_SURFACE_ADDRESS_HIGH
+//DCP2_GRPH_SURFACE_OFFSET_X
+//DCP2_GRPH_SURFACE_OFFSET_Y
+//DCP2_GRPH_X_START
+//DCP2_GRPH_Y_START
+//DCP2_GRPH_X_END
+//DCP2_GRPH_Y_END
+//DCP2_INPUT_GAMMA_CONTROL
+//DCP2_GRPH_UPDATE
+//DCP2_GRPH_FLIP_CONTROL
+//DCP2_GRPH_SURFACE_ADDRESS_INUSE
+//DCP2_GRPH_DFQ_CONTROL
+//DCP2_GRPH_DFQ_STATUS
+//DCP2_GRPH_INTERRUPT_STATUS
+#define DCP2_GRPH_INTERRUPT_STATUS__GRPH_PFLIP_INT_CLEAR_MASK                                                 0x00000100L
+//DCP2_GRPH_INTERRUPT_CONTROL
+#define DCP2_GRPH_INTERRUPT_CONTROL__GRPH_PFLIP_INT_MASK_MASK                                                 0x00000001L
+//DCP2_GRPH_SURFACE_ADDRESS_HIGH_INUSE
+//DCP2_GRPH_COMPRESS_SURFACE_ADDRESS
+//DCP2_GRPH_COMPRESS_PITCH
+//DCP2_GRPH_COMPRESS_SURFACE_ADDRESS_HIGH
+//DCP2_GRPH_PIPE_OUTSTANDING_REQUEST_LIMIT
+//DCP2_PRESCALE_GRPH_CONTROL
+//DCP2_PRESCALE_VALUES_GRPH_R
+//DCP2_PRESCALE_VALUES_GRPH_G
+//DCP2_PRESCALE_VALUES_GRPH_B
+//DCP2_INPUT_CSC_CONTROL
+//DCP2_INPUT_CSC_C11_C12
+//DCP2_INPUT_CSC_C13_C14
+//DCP2_INPUT_CSC_C21_C22
+//DCP2_INPUT_CSC_C23_C24
+//DCP2_INPUT_CSC_C31_C32
+//DCP2_INPUT_CSC_C33_C34
+//DCP2_OUTPUT_CSC_CONTROL
+//DCP2_OUTPUT_CSC_C11_C12
+//DCP2_OUTPUT_CSC_C13_C14
+//DCP2_OUTPUT_CSC_C21_C22
+//DCP2_OUTPUT_CSC_C23_C24
+//DCP2_OUTPUT_CSC_C31_C32
+//DCP2_OUTPUT_CSC_C33_C34
+//DCP2_COMM_MATRIXA_TRANS_C11_C12
+//DCP2_COMM_MATRIXA_TRANS_C13_C14
+//DCP2_COMM_MATRIXA_TRANS_C21_C22
+//DCP2_COMM_MATRIXA_TRANS_C23_C24
+//DCP2_COMM_MATRIXA_TRANS_C31_C32
+//DCP2_COMM_MATRIXA_TRANS_C33_C34
+//DCP2_COMM_MATRIXB_TRANS_C11_C12
+//DCP2_COMM_MATRIXB_TRANS_C13_C14
+//DCP2_COMM_MATRIXB_TRANS_C21_C22
+//DCP2_COMM_MATRIXB_TRANS_C23_C24
+//DCP2_COMM_MATRIXB_TRANS_C31_C32
+//DCP2_COMM_MATRIXB_TRANS_C33_C34
+//DCP2_DENORM_CONTROL
+//DCP2_OUT_ROUND_CONTROL
+//DCP2_OUT_CLAMP_CONTROL_R_CR
+//DCP2_OUT_CLAMP_CONTROL_G_Y
+//DCP2_OUT_CLAMP_CONTROL_B_CB
+//DCP2_KEY_CONTROL
+//DCP2_KEY_RANGE_ALPHA
+//DCP2_KEY_RANGE_RED
+//DCP2_KEY_RANGE_GREEN
+//DCP2_KEY_RANGE_BLUE
+//DCP2_DEGAMMA_CONTROL
+//DCP2_GAMUT_REMAP_CONTROL
+//DCP2_GAMUT_REMAP_C11_C12
+//DCP2_GAMUT_REMAP_C13_C14
+//DCP2_GAMUT_REMAP_C21_C22
+//DCP2_GAMUT_REMAP_C23_C24
+//DCP2_GAMUT_REMAP_C31_C32
+//DCP2_GAMUT_REMAP_C33_C34
+//DCP2_DCP_SPATIAL_DITHER_CNTL
+//DCP2_DCP_RANDOM_SEEDS
+//DCP2_DCP_FP_CONVERTED_FIELD
+//DCP2_CUR_CONTROL
+//DCP2_CUR_SURFACE_ADDRESS
+//DCP2_CUR_SIZE
+//DCP2_CUR_SURFACE_ADDRESS_HIGH
+//DCP2_CUR_POSITION
+//DCP2_CUR_HOT_SPOT
+//DCP2_CUR_COLOR1
+//DCP2_CUR_COLOR2
+//DCP2_CUR_UPDATE
+//DCP2_CUR_REQUEST_FILTER_CNTL
+//DCP2_CUR_STEREO_CONTROL
+//DCP2_DC_LUT_RW_MODE
+//DCP2_DC_LUT_RW_INDEX
+//DCP2_DC_LUT_SEQ_COLOR
+//DCP2_DC_LUT_PWL_DATA
+//DCP2_DC_LUT_30_COLOR
+//DCP2_DC_LUT_VGA_ACCESS_ENABLE
+//DCP2_DC_LUT_WRITE_EN_MASK
+//DCP2_DC_LUT_AUTOFILL
+//DCP2_DC_LUT_CONTROL
+//DCP2_DC_LUT_BLACK_OFFSET_BLUE
+//DCP2_DC_LUT_BLACK_OFFSET_GREEN
+//DCP2_DC_LUT_BLACK_OFFSET_RED
+//DCP2_DC_LUT_WHITE_OFFSET_BLUE
+//DCP2_DC_LUT_WHITE_OFFSET_GREEN
+//DCP2_DC_LUT_WHITE_OFFSET_RED
+//DCP2_DCP_CRC_CONTROL
+//DCP2_DCP_CRC_MASK
+//DCP2_DCP_CRC_CURRENT
+//DCP2_DVMM_PTE_CONTROL
+//DCP2_DCP_CRC_LAST
+//DCP2_DVMM_PTE_ARB_CONTROL
+//DCP2_GRPH_FLIP_RATE_CNTL
+//DCP2_DCP_GSL_CONTROL
+//DCP2_DCP_LB_DATA_GAP_BETWEEN_CHUNK
+//DCP2_GRPH_STEREOSYNC_FLIP
+//DCP2_HW_ROTATION
+//DCP2_GRPH_XDMA_CACHE_UNDERFLOW_DET_CNTL
+//DCP2_REGAMMA_CONTROL
+//DCP2_REGAMMA_LUT_INDEX
+//DCP2_REGAMMA_LUT_DATA
+//DCP2_REGAMMA_LUT_WRITE_EN_MASK
+//DCP2_REGAMMA_CNTLA_START_CNTL
+//DCP2_REGAMMA_CNTLA_SLOPE_CNTL
+//DCP2_REGAMMA_CNTLA_END_CNTL1
+//DCP2_REGAMMA_CNTLA_END_CNTL2
+//DCP2_REGAMMA_CNTLA_REGION_0_1
+//DCP2_REGAMMA_CNTLA_REGION_2_3
+//DCP2_REGAMMA_CNTLA_REGION_4_5
+//DCP2_REGAMMA_CNTLA_REGION_6_7
+//DCP2_REGAMMA_CNTLA_REGION_8_9
+//DCP2_REGAMMA_CNTLA_REGION_10_11
+//DCP2_REGAMMA_CNTLA_REGION_12_13
+//DCP2_REGAMMA_CNTLA_REGION_14_15
+//DCP2_REGAMMA_CNTLB_START_CNTL
+//DCP2_REGAMMA_CNTLB_SLOPE_CNTL
+//DCP2_REGAMMA_CNTLB_END_CNTL1
+//DCP2_REGAMMA_CNTLB_END_CNTL2
+//DCP2_REGAMMA_CNTLB_REGION_0_1
+//DCP2_REGAMMA_CNTLB_REGION_2_3
+//DCP2_REGAMMA_CNTLB_REGION_4_5
+//DCP2_REGAMMA_CNTLB_REGION_6_7
+//DCP2_REGAMMA_CNTLB_REGION_8_9
+//DCP2_REGAMMA_CNTLB_REGION_10_11
+//DCP2_REGAMMA_CNTLB_REGION_12_13
+//DCP2_REGAMMA_CNTLB_REGION_14_15
+//DCP2_ALPHA_CONTROL
+//DCP2_GRPH_XDMA_RECOVERY_SURFACE_ADDRESS
+//DCP2_GRPH_XDMA_RECOVERY_SURFACE_ADDRESS_HIGH
+//DCP2_GRPH_XDMA_CACHE_UNDERFLOW_DET_STATUS
+//DCP2_GRPH_XDMA_FLIP_TIMEOUT
+//DCP2_GRPH_XDMA_FLIP_AVG_DELAY
+//DCP2_GRPH_SURFACE_COUNTER_CONTROL
+//DCP2_GRPH_SURFACE_COUNTER_OUTPUT
+
+
+// addressBlock: dce_dc_lb2_dispdec
+//LB2_LB_DATA_FORMAT
+//LB2_LB_MEMORY_CTRL
+//LB2_LB_MEMORY_SIZE_STATUS
+//LB2_LB_DESKTOP_HEIGHT
+//LB2_LB_VLINE_START_END
+//LB2_LB_VLINE2_START_END
+//LB2_LB_V_COUNTER
+//LB2_LB_SNAPSHOT_V_COUNTER
+//LB2_LB_INTERRUPT_MASK
+//LB2_LB_VLINE_STATUS
+//LB2_LB_VLINE2_STATUS
+//LB2_LB_VBLANK_STATUS
+//LB2_LB_SYNC_RESET_SEL
+//LB2_LB_BLACK_KEYER_R_CR
+//LB2_LB_BLACK_KEYER_G_Y
+//LB2_LB_BLACK_KEYER_B_CB
+//LB2_LB_KEYER_COLOR_CTRL
+//LB2_LB_KEYER_COLOR_R_CR
+//LB2_LB_KEYER_COLOR_G_Y
+//LB2_LB_KEYER_COLOR_B_CB
+//LB2_LB_KEYER_COLOR_REP_R_CR
+//LB2_LB_KEYER_COLOR_REP_G_Y
+//LB2_LB_KEYER_COLOR_REP_B_CB
+//LB2_LB_BUFFER_LEVEL_STATUS
+//LB2_LB_BUFFER_URGENCY_CTRL
+//LB2_LB_BUFFER_URGENCY_STATUS
+//LB2_LB_BUFFER_STATUS
+//LB2_LB_NO_OUTSTANDING_REQ_STATUS
+//LB2_MVP_AFR_FLIP_MODE
+//LB2_MVP_AFR_FLIP_FIFO_CNTL
+//LB2_MVP_FLIP_LINE_NUM_INSERT
+//LB2_DC_MVP_LB_CONTROL
+
+
+// addressBlock: dce_dc_dcfe2_dispdec
+//DCFE2_DCFE_CLOCK_CONTROL
+//DCFE2_DCFE_SOFT_RESET
+//DCFE2_DCFE_MEM_PWR_CTRL
+//DCFE2_DCFE_MEM_PWR_CTRL2
+//DCFE2_DCFE_MEM_PWR_STATUS
+//DCFE2_DCFE_MISC
+//DCFE2_DCFE_FLUSH
+
+
+// addressBlock: dce_dc_dc_perfmon5_dispdec
+//DC_PERFMON5_PERFCOUNTER_CNTL
+//DC_PERFMON5_PERFCOUNTER_CNTL2
+//DC_PERFMON5_PERFCOUNTER_STATE
+//DC_PERFMON5_PERFMON_CNTL
+//DC_PERFMON5_PERFMON_CNTL2
+//DC_PERFMON5_PERFMON_CVALUE_INT_MISC
+//DC_PERFMON5_PERFMON_CVALUE_LOW
+//DC_PERFMON5_PERFMON_HI
+//DC_PERFMON5_PERFMON_LOW
+
+
+// addressBlock: dce_dc_dmif_pg2_dispdec
+//DMIF_PG2_DPG_PIPE_ARBITRATION_CONTROL1
+//DMIF_PG2_DPG_PIPE_ARBITRATION_CONTROL2
+//DMIF_PG2_DPG_WATERMARK_MASK_CONTROL
+//DMIF_PG2_DPG_PIPE_URGENCY_CONTROL
+//DMIF_PG2_DPG_PIPE_URGENT_LEVEL_CONTROL
+//DMIF_PG2_DPG_PIPE_STUTTER_CONTROL
+//DMIF_PG2_DPG_PIPE_STUTTER_CONTROL2
+//DMIF_PG2_DPG_PIPE_LOW_POWER_CONTROL
+//DMIF_PG2_DPG_REPEATER_PROGRAM
+//DMIF_PG2_DPG_CHK_PRE_PROC_CNTL
+//DMIF_PG2_DPG_DVMM_STATUS
+
+
+// addressBlock: dce_dc_scl2_dispdec
+//SCL2_SCL_COEF_RAM_SELECT
+//SCL2_SCL_COEF_RAM_TAP_DATA
+//SCL2_SCL_MODE
+//SCL2_SCL_TAP_CONTROL
+//SCL2_SCL_CONTROL
+//SCL2_SCL_BYPASS_CONTROL
+//SCL2_SCL_MANUAL_REPLICATE_CONTROL
+//SCL2_SCL_AUTOMATIC_MODE_CONTROL
+//SCL2_SCL_HORZ_FILTER_CONTROL
+//SCL2_SCL_HORZ_FILTER_SCALE_RATIO
+//SCL2_SCL_HORZ_FILTER_INIT
+//SCL2_SCL_VERT_FILTER_CONTROL
+//SCL2_SCL_VERT_FILTER_SCALE_RATIO
+//SCL2_SCL_VERT_FILTER_INIT
+//SCL2_SCL_VERT_FILTER_INIT_BOT
+//SCL2_SCL_ROUND_OFFSET
+//SCL2_SCL_UPDATE
+//SCL2_SCL_F_SHARP_CONTROL
+//SCL2_SCL_ALU_CONTROL
+//SCL2_SCL_COEF_RAM_CONFLICT_STATUS
+//SCL2_VIEWPORT_START_SECONDARY
+//SCL2_VIEWPORT_START
+//SCL2_VIEWPORT_SIZE
+//SCL2_EXT_OVERSCAN_LEFT_RIGHT
+//SCL2_EXT_OVERSCAN_TOP_BOTTOM
+//SCL2_SCL_MODE_CHANGE_DET1
+//SCL2_SCL_MODE_CHANGE_DET2
+//SCL2_SCL_MODE_CHANGE_DET3
+//SCL2_SCL_MODE_CHANGE_MASK
+
+
+// addressBlock: dce_dc_blnd2_dispdec
+//BLND2_BLND_CONTROL
+//BLND2_BLND_SM_CONTROL2
+//BLND2_BLND_CONTROL2
+//BLND2_BLND_UPDATE
+//BLND2_BLND_UNDERFLOW_INTERRUPT
+//BLND2_BLND_V_UPDATE_LOCK
+//BLND2_BLND_REG_UPDATE_STATUS
+
+
+// addressBlock: dce_dc_crtc2_dispdec
+//CRTC2_CRTC_H_BLANK_EARLY_NUM
+//CRTC2_CRTC_H_TOTAL
+//CRTC2_CRTC_H_BLANK_START_END
+//CRTC2_CRTC_H_SYNC_A
+//CRTC2_CRTC_H_SYNC_A_CNTL
+//CRTC2_CRTC_H_SYNC_B
+//CRTC2_CRTC_H_SYNC_B_CNTL
+//CRTC2_CRTC_VBI_END
+//CRTC2_CRTC_V_TOTAL
+//CRTC2_CRTC_V_TOTAL_MIN
+//CRTC2_CRTC_V_TOTAL_MAX
+//CRTC2_CRTC_V_TOTAL_CONTROL
+//CRTC2_CRTC_V_TOTAL_INT_STATUS
+//CRTC2_CRTC_VSYNC_NOM_INT_STATUS
+//CRTC2_CRTC_V_BLANK_START_END
+//CRTC2_CRTC_V_SYNC_A
+//CRTC2_CRTC_V_SYNC_A_CNTL
+//CRTC2_CRTC_V_SYNC_B
+//CRTC2_CRTC_V_SYNC_B_CNTL
+//CRTC2_CRTC_DTMTEST_CNTL
+//CRTC2_CRTC_DTMTEST_STATUS_POSITION
+//CRTC2_CRTC_TRIGA_CNTL
+//CRTC2_CRTC_TRIGA_MANUAL_TRIG
+//CRTC2_CRTC_TRIGB_CNTL
+//CRTC2_CRTC_TRIGB_MANUAL_TRIG
+//CRTC2_CRTC_FORCE_COUNT_NOW_CNTL
+//CRTC2_CRTC_FLOW_CONTROL
+//CRTC2_CRTC_STEREO_FORCE_NEXT_EYE
+//CRTC2_CRTC_AVSYNC_COUNTER
+//CRTC2_CRTC_CONTROL
+//CRTC2_CRTC_BLANK_CONTROL
+//CRTC2_CRTC_INTERLACE_CONTROL
+//CRTC2_CRTC_INTERLACE_STATUS
+//CRTC2_CRTC_FIELD_INDICATION_CONTROL
+//CRTC2_CRTC_PIXEL_DATA_READBACK0
+//CRTC2_CRTC_PIXEL_DATA_READBACK1
+//CRTC2_CRTC_STATUS
+//CRTC2_CRTC_STATUS_POSITION
+//CRTC2_CRTC_NOM_VERT_POSITION
+//CRTC2_CRTC_STATUS_FRAME_COUNT
+//CRTC2_CRTC_STATUS_VF_COUNT
+//CRTC2_CRTC_STATUS_HV_COUNT
+//CRTC2_CRTC_COUNT_CONTROL
+//CRTC2_CRTC_COUNT_RESET
+//CRTC2_CRTC_MANUAL_FORCE_VSYNC_NEXT_LINE
+//CRTC2_CRTC_VERT_SYNC_CONTROL
+//CRTC2_CRTC_STEREO_STATUS
+//CRTC2_CRTC_STEREO_CONTROL
+//CRTC2_CRTC_SNAPSHOT_STATUS
+//CRTC2_CRTC_SNAPSHOT_CONTROL
+//CRTC2_CRTC_SNAPSHOT_POSITION
+//CRTC2_CRTC_SNAPSHOT_FRAME
+//CRTC2_CRTC_START_LINE_CONTROL
+//CRTC2_CRTC_INTERRUPT_CONTROL
+#define CRTC2_CRTC_INTERRUPT_CONTROL__CRTC_V_UPDATE_INT_MSK_MASK                                              0x00000010L
+//CRTC2_CRTC_UPDATE_LOCK
+//CRTC2_CRTC_DOUBLE_BUFFER_CONTROL
+//CRTC2_CRTC_VGA_PARAMETER_CAPTURE_MODE
+//CRTC2_CRTC_TEST_PATTERN_CONTROL
+//CRTC2_CRTC_TEST_PATTERN_PARAMETERS
+//CRTC2_CRTC_TEST_PATTERN_COLOR
+//CRTC2_CRTC_MASTER_UPDATE_LOCK
+//CRTC2_CRTC_MASTER_UPDATE_MODE
+//CRTC2_CRTC_MVP_INBAND_CNTL_INSERT
+//CRTC2_CRTC_MVP_INBAND_CNTL_INSERT_TIMER
+//CRTC2_CRTC_MVP_STATUS
+//CRTC2_CRTC_MASTER_EN
+//CRTC2_CRTC_ALLOW_STOP_OFF_V_CNT
+//CRTC2_CRTC_V_UPDATE_INT_STATUS
+#define CRTC2_CRTC_V_UPDATE_INT_STATUS__CRTC_V_UPDATE_INT_CLEAR_MASK                                          0x00000100L
+//CRTC2_CRTC_OVERSCAN_COLOR
+//CRTC2_CRTC_OVERSCAN_COLOR_EXT
+//CRTC2_CRTC_BLANK_DATA_COLOR
+//CRTC2_CRTC_BLANK_DATA_COLOR_EXT
+//CRTC2_CRTC_BLACK_COLOR
+//CRTC2_CRTC_BLACK_COLOR_EXT
+//CRTC2_CRTC_VERTICAL_INTERRUPT0_POSITION
+//CRTC2_CRTC_VERTICAL_INTERRUPT0_CONTROL
+#define CRTC2_CRTC_VERTICAL_INTERRUPT0_CONTROL__CRTC_VERTICAL_INTERRUPT0_INT_ENABLE_MASK                      0x00000100L
+#define CRTC2_CRTC_VERTICAL_INTERRUPT0_CONTROL__CRTC_VERTICAL_INTERRUPT0_CLEAR_MASK                           0x00100000L
+//CRTC2_CRTC_VERTICAL_INTERRUPT1_POSITION
+//CRTC2_CRTC_VERTICAL_INTERRUPT1_CONTROL
+//CRTC2_CRTC_VERTICAL_INTERRUPT2_POSITION
+//CRTC2_CRTC_VERTICAL_INTERRUPT2_CONTROL
+//CRTC2_CRTC_CRC_CNTL
+//CRTC2_CRTC_CRC0_WINDOWA_X_CONTROL
+//CRTC2_CRTC_CRC0_WINDOWA_Y_CONTROL
+//CRTC2_CRTC_CRC0_WINDOWB_X_CONTROL
+//CRTC2_CRTC_CRC0_WINDOWB_Y_CONTROL
+//CRTC2_CRTC_CRC0_DATA_RG
+//CRTC2_CRTC_CRC0_DATA_B
+//CRTC2_CRTC_CRC1_WINDOWA_X_CONTROL
+//CRTC2_CRTC_CRC1_WINDOWA_Y_CONTROL
+//CRTC2_CRTC_CRC1_WINDOWB_X_CONTROL
+//CRTC2_CRTC_CRC1_WINDOWB_Y_CONTROL
+//CRTC2_CRTC_CRC1_DATA_RG
+//CRTC2_CRTC_CRC1_DATA_B
+//CRTC2_CRTC_EXT_TIMING_SYNC_CONTROL
+//CRTC2_CRTC_EXT_TIMING_SYNC_WINDOW_START
+//CRTC2_CRTC_EXT_TIMING_SYNC_WINDOW_END
+//CRTC2_CRTC_EXT_TIMING_SYNC_LOSS_INTERRUPT_CONTROL
+//CRTC2_CRTC_EXT_TIMING_SYNC_INTERRUPT_CONTROL
+//CRTC2_CRTC_EXT_TIMING_SYNC_SIGNAL_INTERRUPT_CONTROL
+//CRTC2_CRTC_STATIC_SCREEN_CONTROL
+//CRTC2_CRTC_3D_STRUCTURE_CONTROL
+//CRTC2_CRTC_GSL_VSYNC_GAP
+//CRTC2_CRTC_GSL_WINDOW
+//CRTC2_CRTC_GSL_CONTROL
+//CRTC2_CRTC_RANGE_TIMING_INT_STATUS
+//CRTC2_CRTC_DRR_CONTROL
+
+
+// addressBlock: dce_dc_fmt2_dispdec
+//FMT2_FMT_CLAMP_COMPONENT_R
+//FMT2_FMT_CLAMP_COMPONENT_G
+//FMT2_FMT_CLAMP_COMPONENT_B
+//FMT2_FMT_DYNAMIC_EXP_CNTL
+//FMT2_FMT_CONTROL
+//FMT2_FMT_BIT_DEPTH_CONTROL
+//FMT2_FMT_DITHER_RAND_R_SEED
+//FMT2_FMT_DITHER_RAND_G_SEED
+//FMT2_FMT_DITHER_RAND_B_SEED
+//FMT2_FMT_CLAMP_CNTL
+//FMT2_FMT_CRC_CNTL
+//FMT2_FMT_CRC_SIG_RED_GREEN_MASK
+//FMT2_FMT_CRC_SIG_BLUE_CONTROL_MASK
+//FMT2_FMT_CRC_SIG_RED_GREEN
+//FMT2_FMT_CRC_SIG_BLUE_CONTROL
+//FMT2_FMT_SIDE_BY_SIDE_STEREO_CONTROL
+//FMT2_FMT_420_HBLANK_EARLY_START
+
+
+// addressBlock: dce_dc_dcp3_dispdec
+//DCP3_GRPH_ENABLE
+//DCP3_GRPH_CONTROL
+//DCP3_GRPH_LUT_10BIT_BYPASS
+//DCP3_GRPH_SWAP_CNTL
+//DCP3_GRPH_PRIMARY_SURFACE_ADDRESS
+//DCP3_GRPH_SECONDARY_SURFACE_ADDRESS
+//DCP3_GRPH_PITCH
+//DCP3_GRPH_PRIMARY_SURFACE_ADDRESS_HIGH
+//DCP3_GRPH_SECONDARY_SURFACE_ADDRESS_HIGH
+//DCP3_GRPH_SURFACE_OFFSET_X
+//DCP3_GRPH_SURFACE_OFFSET_Y
+//DCP3_GRPH_X_START
+//DCP3_GRPH_Y_START
+//DCP3_GRPH_X_END
+//DCP3_GRPH_Y_END
+//DCP3_INPUT_GAMMA_CONTROL
+//DCP3_GRPH_UPDATE
+//DCP3_GRPH_FLIP_CONTROL
+//DCP3_GRPH_SURFACE_ADDRESS_INUSE
+//DCP3_GRPH_DFQ_CONTROL
+//DCP3_GRPH_DFQ_STATUS
+//DCP3_GRPH_INTERRUPT_STATUS
+#define DCP3_GRPH_INTERRUPT_STATUS__GRPH_PFLIP_INT_CLEAR_MASK                                                 0x00000100L
+//DCP3_GRPH_INTERRUPT_CONTROL
+#define DCP3_GRPH_INTERRUPT_CONTROL__GRPH_PFLIP_INT_MASK_MASK                                                 0x00000001L
+//DCP3_GRPH_SURFACE_ADDRESS_HIGH_INUSE
+//DCP3_GRPH_COMPRESS_SURFACE_ADDRESS
+//DCP3_GRPH_COMPRESS_PITCH
+//DCP3_GRPH_COMPRESS_SURFACE_ADDRESS_HIGH
+//DCP3_GRPH_PIPE_OUTSTANDING_REQUEST_LIMIT
+//DCP3_PRESCALE_GRPH_CONTROL
+//DCP3_PRESCALE_VALUES_GRPH_R
+//DCP3_PRESCALE_VALUES_GRPH_G
+//DCP3_PRESCALE_VALUES_GRPH_B
+//DCP3_INPUT_CSC_CONTROL
+//DCP3_INPUT_CSC_C11_C12
+//DCP3_INPUT_CSC_C13_C14
+//DCP3_INPUT_CSC_C21_C22
+//DCP3_INPUT_CSC_C23_C24
+//DCP3_INPUT_CSC_C31_C32
+//DCP3_INPUT_CSC_C33_C34
+//DCP3_OUTPUT_CSC_CONTROL
+//DCP3_OUTPUT_CSC_C11_C12
+//DCP3_OUTPUT_CSC_C13_C14
+//DCP3_OUTPUT_CSC_C21_C22
+//DCP3_OUTPUT_CSC_C23_C24
+//DCP3_OUTPUT_CSC_C31_C32
+//DCP3_OUTPUT_CSC_C33_C34
+//DCP3_COMM_MATRIXA_TRANS_C11_C12
+//DCP3_COMM_MATRIXA_TRANS_C13_C14
+//DCP3_COMM_MATRIXA_TRANS_C21_C22
+//DCP3_COMM_MATRIXA_TRANS_C23_C24
+//DCP3_COMM_MATRIXA_TRANS_C31_C32
+//DCP3_COMM_MATRIXA_TRANS_C33_C34
+//DCP3_COMM_MATRIXB_TRANS_C11_C12
+//DCP3_COMM_MATRIXB_TRANS_C13_C14
+//DCP3_COMM_MATRIXB_TRANS_C21_C22
+//DCP3_COMM_MATRIXB_TRANS_C23_C24
+//DCP3_COMM_MATRIXB_TRANS_C31_C32
+//DCP3_COMM_MATRIXB_TRANS_C33_C34
+//DCP3_DENORM_CONTROL
+//DCP3_OUT_ROUND_CONTROL
+//DCP3_OUT_CLAMP_CONTROL_R_CR
+//DCP3_OUT_CLAMP_CONTROL_G_Y
+//DCP3_OUT_CLAMP_CONTROL_B_CB
+//DCP3_KEY_CONTROL
+//DCP3_KEY_RANGE_ALPHA
+//DCP3_KEY_RANGE_RED
+//DCP3_KEY_RANGE_GREEN
+//DCP3_KEY_RANGE_BLUE
+//DCP3_DEGAMMA_CONTROL
+//DCP3_GAMUT_REMAP_CONTROL
+//DCP3_GAMUT_REMAP_C11_C12
+//DCP3_GAMUT_REMAP_C13_C14
+//DCP3_GAMUT_REMAP_C21_C22
+//DCP3_GAMUT_REMAP_C23_C24
+//DCP3_GAMUT_REMAP_C31_C32
+//DCP3_GAMUT_REMAP_C33_C34
+//DCP3_DCP_SPATIAL_DITHER_CNTL
+//DCP3_DCP_RANDOM_SEEDS
+//DCP3_DCP_FP_CONVERTED_FIELD
+//DCP3_CUR_CONTROL
+//DCP3_CUR_SURFACE_ADDRESS
+//DCP3_CUR_SIZE
+//DCP3_CUR_SURFACE_ADDRESS_HIGH
+//DCP3_CUR_POSITION
+//DCP3_CUR_HOT_SPOT
+//DCP3_CUR_COLOR1
+//DCP3_CUR_COLOR2
+//DCP3_CUR_UPDATE
+//DCP3_CUR_REQUEST_FILTER_CNTL
+//DCP3_CUR_STEREO_CONTROL
+//DCP3_DC_LUT_RW_MODE
+//DCP3_DC_LUT_RW_INDEX
+//DCP3_DC_LUT_SEQ_COLOR
+//DCP3_DC_LUT_PWL_DATA
+//DCP3_DC_LUT_30_COLOR
+//DCP3_DC_LUT_VGA_ACCESS_ENABLE
+//DCP3_DC_LUT_WRITE_EN_MASK
+//DCP3_DC_LUT_AUTOFILL
+//DCP3_DC_LUT_CONTROL
+//DCP3_DC_LUT_BLACK_OFFSET_BLUE
+//DCP3_DC_LUT_BLACK_OFFSET_GREEN
+//DCP3_DC_LUT_BLACK_OFFSET_RED
+//DCP3_DC_LUT_WHITE_OFFSET_BLUE
+//DCP3_DC_LUT_WHITE_OFFSET_GREEN
+//DCP3_DC_LUT_WHITE_OFFSET_RED
+//DCP3_DCP_CRC_CONTROL
+//DCP3_DCP_CRC_MASK
+//DCP3_DCP_CRC_CURRENT
+//DCP3_DVMM_PTE_CONTROL
+//DCP3_DCP_CRC_LAST
+//DCP3_DVMM_PTE_ARB_CONTROL
+//DCP3_GRPH_FLIP_RATE_CNTL
+//DCP3_DCP_GSL_CONTROL
+//DCP3_DCP_LB_DATA_GAP_BETWEEN_CHUNK
+//DCP3_GRPH_STEREOSYNC_FLIP
+//DCP3_HW_ROTATION
+//DCP3_GRPH_XDMA_CACHE_UNDERFLOW_DET_CNTL
+//DCP3_REGAMMA_CONTROL
+//DCP3_REGAMMA_LUT_INDEX
+//DCP3_REGAMMA_LUT_DATA
+//DCP3_REGAMMA_LUT_WRITE_EN_MASK
+//DCP3_REGAMMA_CNTLA_START_CNTL
+//DCP3_REGAMMA_CNTLA_SLOPE_CNTL
+//DCP3_REGAMMA_CNTLA_END_CNTL1
+//DCP3_REGAMMA_CNTLA_END_CNTL2
+//DCP3_REGAMMA_CNTLA_REGION_0_1
+//DCP3_REGAMMA_CNTLA_REGION_2_3
+//DCP3_REGAMMA_CNTLA_REGION_4_5
+//DCP3_REGAMMA_CNTLA_REGION_6_7
+//DCP3_REGAMMA_CNTLA_REGION_8_9
+//DCP3_REGAMMA_CNTLA_REGION_10_11
+//DCP3_REGAMMA_CNTLA_REGION_12_13
+//DCP3_REGAMMA_CNTLA_REGION_14_15
+//DCP3_REGAMMA_CNTLB_START_CNTL
+//DCP3_REGAMMA_CNTLB_SLOPE_CNTL
+//DCP3_REGAMMA_CNTLB_END_CNTL1
+//DCP3_REGAMMA_CNTLB_END_CNTL2
+//DCP3_REGAMMA_CNTLB_REGION_0_1
+//DCP3_REGAMMA_CNTLB_REGION_2_3
+//DCP3_REGAMMA_CNTLB_REGION_4_5
+//DCP3_REGAMMA_CNTLB_REGION_6_7
+//DCP3_REGAMMA_CNTLB_REGION_8_9
+//DCP3_REGAMMA_CNTLB_REGION_10_11
+//DCP3_REGAMMA_CNTLB_REGION_12_13
+//DCP3_REGAMMA_CNTLB_REGION_14_15
+//DCP3_ALPHA_CONTROL
+//DCP3_GRPH_XDMA_RECOVERY_SURFACE_ADDRESS
+//DCP3_GRPH_XDMA_RECOVERY_SURFACE_ADDRESS_HIGH
+//DCP3_GRPH_XDMA_CACHE_UNDERFLOW_DET_STATUS
+//DCP3_GRPH_XDMA_FLIP_TIMEOUT
+//DCP3_GRPH_XDMA_FLIP_AVG_DELAY
+//DCP3_GRPH_SURFACE_COUNTER_CONTROL
+//DCP3_GRPH_SURFACE_COUNTER_OUTPUT
+
+
+// addressBlock: dce_dc_lb3_dispdec
+//LB3_LB_DATA_FORMAT
+//LB3_LB_MEMORY_CTRL
+//LB3_LB_MEMORY_SIZE_STATUS
+//LB3_LB_DESKTOP_HEIGHT
+//LB3_LB_VLINE_START_END
+//LB3_LB_VLINE2_START_END
+//LB3_LB_V_COUNTER
+//LB3_LB_SNAPSHOT_V_COUNTER
+//LB3_LB_INTERRUPT_MASK
+//LB3_LB_VLINE_STATUS
+//LB3_LB_VLINE2_STATUS
+//LB3_LB_VBLANK_STATUS
+//LB3_LB_SYNC_RESET_SEL
+//LB3_LB_BLACK_KEYER_R_CR
+//LB3_LB_BLACK_KEYER_G_Y
+//LB3_LB_BLACK_KEYER_B_CB
+//LB3_LB_KEYER_COLOR_CTRL
+//LB3_LB_KEYER_COLOR_R_CR
+//LB3_LB_KEYER_COLOR_G_Y
+//LB3_LB_KEYER_COLOR_B_CB
+//LB3_LB_KEYER_COLOR_REP_R_CR
+//LB3_LB_KEYER_COLOR_REP_G_Y
+//LB3_LB_KEYER_COLOR_REP_B_CB
+//LB3_LB_BUFFER_LEVEL_STATUS
+//LB3_LB_BUFFER_URGENCY_CTRL
+//LB3_LB_BUFFER_URGENCY_STATUS
+//LB3_LB_BUFFER_STATUS
+//LB3_LB_NO_OUTSTANDING_REQ_STATUS
+//LB3_MVP_AFR_FLIP_MODE
+//LB3_MVP_AFR_FLIP_FIFO_CNTL
+//LB3_MVP_FLIP_LINE_NUM_INSERT
+//LB3_DC_MVP_LB_CONTROL
+
+
+// addressBlock: dce_dc_dcfe3_dispdec
+//DCFE3_DCFE_CLOCK_CONTROL
+//DCFE3_DCFE_SOFT_RESET
+//DCFE3_DCFE_MEM_PWR_CTRL
+//DCFE3_DCFE_MEM_PWR_CTRL2
+//DCFE3_DCFE_MEM_PWR_STATUS
+//DCFE3_DCFE_MISC
+//DCFE3_DCFE_FLUSH
+
+
+// addressBlock: dce_dc_dc_perfmon6_dispdec
+//DC_PERFMON6_PERFCOUNTER_CNTL
+//DC_PERFMON6_PERFCOUNTER_CNTL2
+//DC_PERFMON6_PERFCOUNTER_STATE
+//DC_PERFMON6_PERFMON_CNTL
+//DC_PERFMON6_PERFMON_CNTL2
+//DC_PERFMON6_PERFMON_CVALUE_INT_MISC
+//DC_PERFMON6_PERFMON_CVALUE_LOW
+//DC_PERFMON6_PERFMON_HI
+//DC_PERFMON6_PERFMON_LOW
+
+
+// addressBlock: dce_dc_dmif_pg3_dispdec
+//DMIF_PG3_DPG_PIPE_ARBITRATION_CONTROL1
+//DMIF_PG3_DPG_PIPE_ARBITRATION_CONTROL2
+//DMIF_PG3_DPG_WATERMARK_MASK_CONTROL
+//DMIF_PG3_DPG_PIPE_URGENCY_CONTROL
+//DMIF_PG3_DPG_PIPE_URGENT_LEVEL_CONTROL
+//DMIF_PG3_DPG_PIPE_STUTTER_CONTROL
+//DMIF_PG3_DPG_PIPE_STUTTER_CONTROL2
+//DMIF_PG3_DPG_PIPE_LOW_POWER_CONTROL
+//DMIF_PG3_DPG_REPEATER_PROGRAM
+//DMIF_PG3_DPG_CHK_PRE_PROC_CNTL
+//DMIF_PG3_DPG_DVMM_STATUS
+
+
+// addressBlock: dce_dc_scl3_dispdec
+//SCL3_SCL_COEF_RAM_SELECT
+//SCL3_SCL_COEF_RAM_TAP_DATA
+//SCL3_SCL_MODE
+//SCL3_SCL_TAP_CONTROL
+//SCL3_SCL_CONTROL
+//SCL3_SCL_BYPASS_CONTROL
+//SCL3_SCL_MANUAL_REPLICATE_CONTROL
+//SCL3_SCL_AUTOMATIC_MODE_CONTROL
+//SCL3_SCL_HORZ_FILTER_CONTROL
+//SCL3_SCL_HORZ_FILTER_SCALE_RATIO
+//SCL3_SCL_HORZ_FILTER_INIT
+//SCL3_SCL_VERT_FILTER_CONTROL
+//SCL3_SCL_VERT_FILTER_SCALE_RATIO
+//SCL3_SCL_VERT_FILTER_INIT
+//SCL3_SCL_VERT_FILTER_INIT_BOT
+//SCL3_SCL_ROUND_OFFSET
+//SCL3_SCL_UPDATE
+//SCL3_SCL_F_SHARP_CONTROL
+//SCL3_SCL_ALU_CONTROL
+//SCL3_SCL_COEF_RAM_CONFLICT_STATUS
+//SCL3_VIEWPORT_START_SECONDARY
+//SCL3_VIEWPORT_START
+//SCL3_VIEWPORT_SIZE
+//SCL3_EXT_OVERSCAN_LEFT_RIGHT
+//SCL3_EXT_OVERSCAN_TOP_BOTTOM
+//SCL3_SCL_MODE_CHANGE_DET1
+//SCL3_SCL_MODE_CHANGE_DET2
+//SCL3_SCL_MODE_CHANGE_DET3
+//SCL3_SCL_MODE_CHANGE_MASK
+
+
+// addressBlock: dce_dc_blnd3_dispdec
+//BLND3_BLND_CONTROL
+//BLND3_BLND_SM_CONTROL2
+//BLND3_BLND_CONTROL2
+//BLND3_BLND_UPDATE
+//BLND3_BLND_UNDERFLOW_INTERRUPT
+//BLND3_BLND_V_UPDATE_LOCK
+//BLND3_BLND_REG_UPDATE_STATUS
+
+
+// addressBlock: dce_dc_crtc3_dispdec
+//CRTC3_CRTC_H_BLANK_EARLY_NUM
+//CRTC3_CRTC_H_TOTAL
+//CRTC3_CRTC_H_BLANK_START_END
+//CRTC3_CRTC_H_SYNC_A
+//CRTC3_CRTC_H_SYNC_A_CNTL
+//CRTC3_CRTC_H_SYNC_B
+//CRTC3_CRTC_H_SYNC_B_CNTL
+//CRTC3_CRTC_VBI_END
+//CRTC3_CRTC_V_TOTAL
+//CRTC3_CRTC_V_TOTAL_MIN
+//CRTC3_CRTC_V_TOTAL_MAX
+//CRTC3_CRTC_V_TOTAL_CONTROL
+//CRTC3_CRTC_V_TOTAL_INT_STATUS
+//CRTC3_CRTC_VSYNC_NOM_INT_STATUS
+//CRTC3_CRTC_V_BLANK_START_END
+//CRTC3_CRTC_V_SYNC_A
+//CRTC3_CRTC_V_SYNC_A_CNTL
+//CRTC3_CRTC_V_SYNC_B
+//CRTC3_CRTC_V_SYNC_B_CNTL
+//CRTC3_CRTC_DTMTEST_CNTL
+//CRTC3_CRTC_DTMTEST_STATUS_POSITION
+//CRTC3_CRTC_TRIGA_CNTL
+//CRTC3_CRTC_TRIGA_MANUAL_TRIG
+//CRTC3_CRTC_TRIGB_CNTL
+//CRTC3_CRTC_TRIGB_MANUAL_TRIG
+//CRTC3_CRTC_FORCE_COUNT_NOW_CNTL
+//CRTC3_CRTC_FLOW_CONTROL
+//CRTC3_CRTC_STEREO_FORCE_NEXT_EYE
+//CRTC3_CRTC_AVSYNC_COUNTER
+//CRTC3_CRTC_CONTROL
+//CRTC3_CRTC_BLANK_CONTROL
+//CRTC3_CRTC_INTERLACE_CONTROL
+//CRTC3_CRTC_INTERLACE_STATUS
+//CRTC3_CRTC_FIELD_INDICATION_CONTROL
+//CRTC3_CRTC_PIXEL_DATA_READBACK0
+//CRTC3_CRTC_PIXEL_DATA_READBACK1
+//CRTC3_CRTC_STATUS
+//CRTC3_CRTC_STATUS_POSITION
+//CRTC3_CRTC_NOM_VERT_POSITION
+//CRTC3_CRTC_STATUS_FRAME_COUNT
+//CRTC3_CRTC_STATUS_VF_COUNT
+//CRTC3_CRTC_STATUS_HV_COUNT
+//CRTC3_CRTC_COUNT_CONTROL
+//CRTC3_CRTC_COUNT_RESET
+//CRTC3_CRTC_MANUAL_FORCE_VSYNC_NEXT_LINE
+//CRTC3_CRTC_VERT_SYNC_CONTROL
+//CRTC3_CRTC_STEREO_STATUS
+//CRTC3_CRTC_STEREO_CONTROL
+//CRTC3_CRTC_SNAPSHOT_STATUS
+//CRTC3_CRTC_SNAPSHOT_CONTROL
+//CRTC3_CRTC_SNAPSHOT_POSITION
+//CRTC3_CRTC_SNAPSHOT_FRAME
+//CRTC3_CRTC_START_LINE_CONTROL
+//CRTC3_CRTC_INTERRUPT_CONTROL
+#define CRTC3_CRTC_INTERRUPT_CONTROL__CRTC_V_UPDATE_INT_MSK_MASK                                              0x00000010L
+//CRTC3_CRTC_UPDATE_LOCK
+//CRTC3_CRTC_DOUBLE_BUFFER_CONTROL
+//CRTC3_CRTC_VGA_PARAMETER_CAPTURE_MODE
+//CRTC3_CRTC_TEST_PATTERN_CONTROL
+//CRTC3_CRTC_TEST_PATTERN_PARAMETERS
+//CRTC3_CRTC_TEST_PATTERN_COLOR
+//CRTC3_CRTC_MASTER_UPDATE_LOCK
+//CRTC3_CRTC_MASTER_UPDATE_MODE
+//CRTC3_CRTC_MVP_INBAND_CNTL_INSERT
+//CRTC3_CRTC_MVP_INBAND_CNTL_INSERT_TIMER
+//CRTC3_CRTC_MVP_STATUS
+//CRTC3_CRTC_MASTER_EN
+//CRTC3_CRTC_ALLOW_STOP_OFF_V_CNT
+//CRTC3_CRTC_V_UPDATE_INT_STATUS
+#define CRTC3_CRTC_V_UPDATE_INT_STATUS__CRTC_V_UPDATE_INT_CLEAR_MASK                                          0x00000100L
+//CRTC3_CRTC_OVERSCAN_COLOR
+//CRTC3_CRTC_OVERSCAN_COLOR_EXT
+//CRTC3_CRTC_BLANK_DATA_COLOR
+//CRTC3_CRTC_BLANK_DATA_COLOR_EXT
+//CRTC3_CRTC_BLACK_COLOR
+//CRTC3_CRTC_BLACK_COLOR_EXT
+//CRTC3_CRTC_VERTICAL_INTERRUPT0_POSITION
+//CRTC3_CRTC_VERTICAL_INTERRUPT0_CONTROL
+#define CRTC3_CRTC_VERTICAL_INTERRUPT0_CONTROL__CRTC_VERTICAL_INTERRUPT0_INT_ENABLE_MASK                      0x00000100L
+#define CRTC3_CRTC_VERTICAL_INTERRUPT0_CONTROL__CRTC_VERTICAL_INTERRUPT0_CLEAR_MASK                           0x00100000L
+//CRTC3_CRTC_VERTICAL_INTERRUPT1_POSITION
+//CRTC3_CRTC_VERTICAL_INTERRUPT1_CONTROL
+//CRTC3_CRTC_VERTICAL_INTERRUPT2_POSITION
+//CRTC3_CRTC_VERTICAL_INTERRUPT2_CONTROL
+//CRTC3_CRTC_CRC_CNTL
+//CRTC3_CRTC_CRC0_WINDOWA_X_CONTROL
+//CRTC3_CRTC_CRC0_WINDOWA_Y_CONTROL
+//CRTC3_CRTC_CRC0_WINDOWB_X_CONTROL
+//CRTC3_CRTC_CRC0_WINDOWB_Y_CONTROL
+//CRTC3_CRTC_CRC0_DATA_RG
+//CRTC3_CRTC_CRC0_DATA_B
+//CRTC3_CRTC_CRC1_WINDOWA_X_CONTROL
+//CRTC3_CRTC_CRC1_WINDOWA_Y_CONTROL
+//CRTC3_CRTC_CRC1_WINDOWB_X_CONTROL
+//CRTC3_CRTC_CRC1_WINDOWB_Y_CONTROL
+//CRTC3_CRTC_CRC1_DATA_RG
+//CRTC3_CRTC_CRC1_DATA_B
+//CRTC3_CRTC_EXT_TIMING_SYNC_CONTROL
+//CRTC3_CRTC_EXT_TIMING_SYNC_WINDOW_START
+//CRTC3_CRTC_EXT_TIMING_SYNC_WINDOW_END
+//CRTC3_CRTC_EXT_TIMING_SYNC_LOSS_INTERRUPT_CONTROL
+//CRTC3_CRTC_EXT_TIMING_SYNC_INTERRUPT_CONTROL
+//CRTC3_CRTC_EXT_TIMING_SYNC_SIGNAL_INTERRUPT_CONTROL
+//CRTC3_CRTC_STATIC_SCREEN_CONTROL
+//CRTC3_CRTC_3D_STRUCTURE_CONTROL
+//CRTC3_CRTC_GSL_VSYNC_GAP
+//CRTC3_CRTC_GSL_WINDOW
+//CRTC3_CRTC_GSL_CONTROL
+//CRTC3_CRTC_RANGE_TIMING_INT_STATUS
+//CRTC3_CRTC_DRR_CONTROL
+
+
+// addressBlock: dce_dc_fmt3_dispdec
+//FMT3_FMT_CLAMP_COMPONENT_R
+//FMT3_FMT_CLAMP_COMPONENT_G
+//FMT3_FMT_CLAMP_COMPONENT_B
+//FMT3_FMT_DYNAMIC_EXP_CNTL
+//FMT3_FMT_CONTROL
+//FMT3_FMT_BIT_DEPTH_CONTROL
+//FMT3_FMT_DITHER_RAND_R_SEED
+//FMT3_FMT_DITHER_RAND_G_SEED
+//FMT3_FMT_DITHER_RAND_B_SEED
+//FMT3_FMT_CLAMP_CNTL
+//FMT3_FMT_CRC_CNTL
+//FMT3_FMT_CRC_SIG_RED_GREEN_MASK
+//FMT3_FMT_CRC_SIG_BLUE_CONTROL_MASK
+//FMT3_FMT_CRC_SIG_RED_GREEN
+//FMT3_FMT_CRC_SIG_BLUE_CONTROL
+//FMT3_FMT_SIDE_BY_SIDE_STEREO_CONTROL
+//FMT3_FMT_420_HBLANK_EARLY_START
+
+
+// addressBlock: dce_dc_dcp4_dispdec
+//DCP4_GRPH_ENABLE
+//DCP4_GRPH_CONTROL
+//DCP4_GRPH_LUT_10BIT_BYPASS
+//DCP4_GRPH_SWAP_CNTL
+//DCP4_GRPH_PRIMARY_SURFACE_ADDRESS
+//DCP4_GRPH_SECONDARY_SURFACE_ADDRESS
+//DCP4_GRPH_PITCH
+//DCP4_GRPH_PRIMARY_SURFACE_ADDRESS_HIGH
+//DCP4_GRPH_SECONDARY_SURFACE_ADDRESS_HIGH
+//DCP4_GRPH_SURFACE_OFFSET_X
+//DCP4_GRPH_SURFACE_OFFSET_Y
+//DCP4_GRPH_X_START
+//DCP4_GRPH_Y_START
+//DCP4_GRPH_X_END
+//DCP4_GRPH_Y_END
+//DCP4_INPUT_GAMMA_CONTROL
+//DCP4_GRPH_UPDATE
+//DCP4_GRPH_FLIP_CONTROL
+//DCP4_GRPH_SURFACE_ADDRESS_INUSE
+//DCP4_GRPH_DFQ_CONTROL
+//DCP4_GRPH_DFQ_STATUS
+//DCP4_GRPH_INTERRUPT_STATUS
+#define DCP4_GRPH_INTERRUPT_STATUS__GRPH_PFLIP_INT_CLEAR_MASK                                                 0x00000100L
+//DCP4_GRPH_INTERRUPT_CONTROL
+#define DCP4_GRPH_INTERRUPT_CONTROL__GRPH_PFLIP_INT_MASK_MASK                                                 0x00000001L
+//DCP4_GRPH_SURFACE_ADDRESS_HIGH_INUSE
+//DCP4_GRPH_COMPRESS_SURFACE_ADDRESS
+//DCP4_GRPH_COMPRESS_PITCH
+//DCP4_GRPH_COMPRESS_SURFACE_ADDRESS_HIGH
+//DCP4_GRPH_PIPE_OUTSTANDING_REQUEST_LIMIT
+//DCP4_PRESCALE_GRPH_CONTROL
+//DCP4_PRESCALE_VALUES_GRPH_R
+//DCP4_PRESCALE_VALUES_GRPH_G
+//DCP4_PRESCALE_VALUES_GRPH_B
+//DCP4_INPUT_CSC_CONTROL
+//DCP4_INPUT_CSC_C11_C12
+//DCP4_INPUT_CSC_C13_C14
+//DCP4_INPUT_CSC_C21_C22
+//DCP4_INPUT_CSC_C23_C24
+//DCP4_INPUT_CSC_C31_C32
+//DCP4_INPUT_CSC_C33_C34
+//DCP4_OUTPUT_CSC_CONTROL
+//DCP4_OUTPUT_CSC_C11_C12
+//DCP4_OUTPUT_CSC_C13_C14
+//DCP4_OUTPUT_CSC_C21_C22
+//DCP4_OUTPUT_CSC_C23_C24
+//DCP4_OUTPUT_CSC_C31_C32
+//DCP4_OUTPUT_CSC_C33_C34
+//DCP4_COMM_MATRIXA_TRANS_C11_C12
+//DCP4_COMM_MATRIXA_TRANS_C13_C14
+//DCP4_COMM_MATRIXA_TRANS_C21_C22
+//DCP4_COMM_MATRIXA_TRANS_C23_C24
+//DCP4_COMM_MATRIXA_TRANS_C31_C32
+//DCP4_COMM_MATRIXA_TRANS_C33_C34
+//DCP4_COMM_MATRIXB_TRANS_C11_C12
+//DCP4_COMM_MATRIXB_TRANS_C13_C14
+//DCP4_COMM_MATRIXB_TRANS_C21_C22
+//DCP4_COMM_MATRIXB_TRANS_C23_C24
+//DCP4_COMM_MATRIXB_TRANS_C31_C32
+//DCP4_COMM_MATRIXB_TRANS_C33_C34
+//DCP4_DENORM_CONTROL
+//DCP4_OUT_ROUND_CONTROL
+//DCP4_OUT_CLAMP_CONTROL_R_CR
+//DCP4_OUT_CLAMP_CONTROL_G_Y
+//DCP4_OUT_CLAMP_CONTROL_B_CB
+//DCP4_KEY_CONTROL
+//DCP4_KEY_RANGE_ALPHA
+//DCP4_KEY_RANGE_RED
+//DCP4_KEY_RANGE_GREEN
+//DCP4_KEY_RANGE_BLUE
+//DCP4_DEGAMMA_CONTROL
+//DCP4_GAMUT_REMAP_CONTROL
+//DCP4_GAMUT_REMAP_C11_C12
+//DCP4_GAMUT_REMAP_C13_C14
+//DCP4_GAMUT_REMAP_C21_C22
+//DCP4_GAMUT_REMAP_C23_C24
+//DCP4_GAMUT_REMAP_C31_C32
+//DCP4_GAMUT_REMAP_C33_C34
+//DCP4_DCP_SPATIAL_DITHER_CNTL
+//DCP4_DCP_RANDOM_SEEDS
+//DCP4_DCP_FP_CONVERTED_FIELD
+//DCP4_CUR_CONTROL
+//DCP4_CUR_SURFACE_ADDRESS
+//DCP4_CUR_SIZE
+//DCP4_CUR_SURFACE_ADDRESS_HIGH
+//DCP4_CUR_POSITION
+//DCP4_CUR_HOT_SPOT
+//DCP4_CUR_COLOR1
+//DCP4_CUR_COLOR2
+//DCP4_CUR_UPDATE
+//DCP4_CUR_REQUEST_FILTER_CNTL
+//DCP4_CUR_STEREO_CONTROL
+//DCP4_DC_LUT_RW_MODE
+//DCP4_DC_LUT_RW_INDEX
+//DCP4_DC_LUT_SEQ_COLOR
+//DCP4_DC_LUT_PWL_DATA
+//DCP4_DC_LUT_30_COLOR
+//DCP4_DC_LUT_VGA_ACCESS_ENABLE
+//DCP4_DC_LUT_WRITE_EN_MASK
+//DCP4_DC_LUT_AUTOFILL
+//DCP4_DC_LUT_CONTROL
+//DCP4_DC_LUT_BLACK_OFFSET_BLUE
+//DCP4_DC_LUT_BLACK_OFFSET_GREEN
+//DCP4_DC_LUT_BLACK_OFFSET_RED
+//DCP4_DC_LUT_WHITE_OFFSET_BLUE
+//DCP4_DC_LUT_WHITE_OFFSET_GREEN
+//DCP4_DC_LUT_WHITE_OFFSET_RED
+//DCP4_DCP_CRC_CONTROL
+//DCP4_DCP_CRC_MASK
+//DCP4_DCP_CRC_CURRENT
+//DCP4_DVMM_PTE_CONTROL
+//DCP4_DCP_CRC_LAST
+//DCP4_DVMM_PTE_ARB_CONTROL
+//DCP4_GRPH_FLIP_RATE_CNTL
+//DCP4_DCP_GSL_CONTROL
+//DCP4_DCP_LB_DATA_GAP_BETWEEN_CHUNK
+//DCP4_GRPH_STEREOSYNC_FLIP
+//DCP4_HW_ROTATION
+//DCP4_GRPH_XDMA_CACHE_UNDERFLOW_DET_CNTL
+//DCP4_REGAMMA_CONTROL
+//DCP4_REGAMMA_LUT_INDEX
+//DCP4_REGAMMA_LUT_DATA
+//DCP4_REGAMMA_LUT_WRITE_EN_MASK
+//DCP4_REGAMMA_CNTLA_START_CNTL
+//DCP4_REGAMMA_CNTLA_SLOPE_CNTL
+//DCP4_REGAMMA_CNTLA_END_CNTL1
+//DCP4_REGAMMA_CNTLA_END_CNTL2
+//DCP4_REGAMMA_CNTLA_REGION_0_1
+//DCP4_REGAMMA_CNTLA_REGION_2_3
+//DCP4_REGAMMA_CNTLA_REGION_4_5
+//DCP4_REGAMMA_CNTLA_REGION_6_7
+//DCP4_REGAMMA_CNTLA_REGION_8_9
+//DCP4_REGAMMA_CNTLA_REGION_10_11
+//DCP4_REGAMMA_CNTLA_REGION_12_13
+//DCP4_REGAMMA_CNTLA_REGION_14_15
+//DCP4_REGAMMA_CNTLB_START_CNTL
+//DCP4_REGAMMA_CNTLB_SLOPE_CNTL
+//DCP4_REGAMMA_CNTLB_END_CNTL1
+//DCP4_REGAMMA_CNTLB_END_CNTL2
+//DCP4_REGAMMA_CNTLB_REGION_0_1
+//DCP4_REGAMMA_CNTLB_REGION_2_3
+//DCP4_REGAMMA_CNTLB_REGION_4_5
+//DCP4_REGAMMA_CNTLB_REGION_6_7
+//DCP4_REGAMMA_CNTLB_REGION_8_9
+//DCP4_REGAMMA_CNTLB_REGION_10_11
+//DCP4_REGAMMA_CNTLB_REGION_12_13
+//DCP4_REGAMMA_CNTLB_REGION_14_15
+//DCP4_ALPHA_CONTROL
+//DCP4_GRPH_XDMA_RECOVERY_SURFACE_ADDRESS
+//DCP4_GRPH_XDMA_RECOVERY_SURFACE_ADDRESS_HIGH
+//DCP4_GRPH_XDMA_CACHE_UNDERFLOW_DET_STATUS
+//DCP4_GRPH_XDMA_FLIP_TIMEOUT
+//DCP4_GRPH_XDMA_FLIP_AVG_DELAY
+//DCP4_GRPH_SURFACE_COUNTER_CONTROL
+//DCP4_GRPH_SURFACE_COUNTER_OUTPUT
+
+
+// addressBlock: dce_dc_lb4_dispdec
+//LB4_LB_DATA_FORMAT
+//LB4_LB_MEMORY_CTRL
+//LB4_LB_MEMORY_SIZE_STATUS
+//LB4_LB_DESKTOP_HEIGHT
+//LB4_LB_VLINE_START_END
+//LB4_LB_VLINE2_START_END
+//LB4_LB_V_COUNTER
+//LB4_LB_SNAPSHOT_V_COUNTER
+//LB4_LB_INTERRUPT_MASK
+//LB4_LB_VLINE_STATUS
+//LB4_LB_VLINE2_STATUS
+//LB4_LB_VBLANK_STATUS
+//LB4_LB_SYNC_RESET_SEL
+//LB4_LB_BLACK_KEYER_R_CR
+//LB4_LB_BLACK_KEYER_G_Y
+//LB4_LB_BLACK_KEYER_B_CB
+//LB4_LB_KEYER_COLOR_CTRL
+//LB4_LB_KEYER_COLOR_R_CR
+//LB4_LB_KEYER_COLOR_G_Y
+//LB4_LB_KEYER_COLOR_B_CB
+//LB4_LB_KEYER_COLOR_REP_R_CR
+//LB4_LB_KEYER_COLOR_REP_G_Y
+//LB4_LB_KEYER_COLOR_REP_B_CB
+//LB4_LB_BUFFER_LEVEL_STATUS
+//LB4_LB_BUFFER_URGENCY_CTRL
+//LB4_LB_BUFFER_URGENCY_STATUS
+//LB4_LB_BUFFER_STATUS
+//LB4_LB_NO_OUTSTANDING_REQ_STATUS
+//LB4_MVP_AFR_FLIP_MODE
+//LB4_MVP_AFR_FLIP_FIFO_CNTL
+//LB4_MVP_FLIP_LINE_NUM_INSERT
+//LB4_DC_MVP_LB_CONTROL
+
+
+// addressBlock: dce_dc_dcfe4_dispdec
+//DCFE4_DCFE_CLOCK_CONTROL
+//DCFE4_DCFE_SOFT_RESET
+//DCFE4_DCFE_MEM_PWR_CTRL
+//DCFE4_DCFE_MEM_PWR_CTRL2
+//DCFE4_DCFE_MEM_PWR_STATUS
+//DCFE4_DCFE_MISC
+//DCFE4_DCFE_FLUSH
+
+
+// addressBlock: dce_dc_dc_perfmon7_dispdec
+//DC_PERFMON7_PERFCOUNTER_CNTL
+//DC_PERFMON7_PERFCOUNTER_CNTL2
+//DC_PERFMON7_PERFCOUNTER_STATE
+//DC_PERFMON7_PERFMON_CNTL
+//DC_PERFMON7_PERFMON_CNTL2
+//DC_PERFMON7_PERFMON_CVALUE_INT_MISC
+//DC_PERFMON7_PERFMON_CVALUE_LOW
+//DC_PERFMON7_PERFMON_HI
+//DC_PERFMON7_PERFMON_LOW
+
+
+// addressBlock: dce_dc_dmif_pg4_dispdec
+//DMIF_PG4_DPG_PIPE_ARBITRATION_CONTROL1
+//DMIF_PG4_DPG_PIPE_ARBITRATION_CONTROL2
+//DMIF_PG4_DPG_WATERMARK_MASK_CONTROL
+//DMIF_PG4_DPG_PIPE_URGENCY_CONTROL
+//DMIF_PG4_DPG_PIPE_URGENT_LEVEL_CONTROL
+//DMIF_PG4_DPG_PIPE_STUTTER_CONTROL
+//DMIF_PG4_DPG_PIPE_STUTTER_CONTROL2
+//DMIF_PG4_DPG_PIPE_LOW_POWER_CONTROL
+//DMIF_PG4_DPG_REPEATER_PROGRAM
+//DMIF_PG4_DPG_CHK_PRE_PROC_CNTL
+//DMIF_PG4_DPG_DVMM_STATUS
+
+
+// addressBlock: dce_dc_scl4_dispdec
+//SCL4_SCL_COEF_RAM_SELECT
+//SCL4_SCL_COEF_RAM_TAP_DATA
+//SCL4_SCL_MODE
+//SCL4_SCL_TAP_CONTROL
+//SCL4_SCL_CONTROL
+//SCL4_SCL_BYPASS_CONTROL
+//SCL4_SCL_MANUAL_REPLICATE_CONTROL
+//SCL4_SCL_AUTOMATIC_MODE_CONTROL
+//SCL4_SCL_HORZ_FILTER_CONTROL
+//SCL4_SCL_HORZ_FILTER_SCALE_RATIO
+//SCL4_SCL_HORZ_FILTER_INIT
+//SCL4_SCL_VERT_FILTER_CONTROL
+//SCL4_SCL_VERT_FILTER_SCALE_RATIO
+//SCL4_SCL_VERT_FILTER_INIT
+//SCL4_SCL_VERT_FILTER_INIT_BOT
+//SCL4_SCL_ROUND_OFFSET
+//SCL4_SCL_UPDATE
+//SCL4_SCL_F_SHARP_CONTROL
+//SCL4_SCL_ALU_CONTROL
+//SCL4_SCL_COEF_RAM_CONFLICT_STATUS
+//SCL4_VIEWPORT_START_SECONDARY
+//SCL4_VIEWPORT_START
+//SCL4_VIEWPORT_SIZE
+//SCL4_EXT_OVERSCAN_LEFT_RIGHT
+//SCL4_EXT_OVERSCAN_TOP_BOTTOM
+//SCL4_SCL_MODE_CHANGE_DET1
+//SCL4_SCL_MODE_CHANGE_DET2
+//SCL4_SCL_MODE_CHANGE_DET3
+//SCL4_SCL_MODE_CHANGE_MASK
+
+
+// addressBlock: dce_dc_blnd4_dispdec
+//BLND4_BLND_CONTROL
+//BLND4_BLND_SM_CONTROL2
+//BLND4_BLND_CONTROL2
+//BLND4_BLND_UPDATE
+//BLND4_BLND_UNDERFLOW_INTERRUPT
+//BLND4_BLND_V_UPDATE_LOCK
+//BLND4_BLND_REG_UPDATE_STATUS
+
+
+// addressBlock: dce_dc_crtc4_dispdec
+//CRTC4_CRTC_H_BLANK_EARLY_NUM
+//CRTC4_CRTC_H_TOTAL
+//CRTC4_CRTC_H_BLANK_START_END
+//CRTC4_CRTC_H_SYNC_A
+//CRTC4_CRTC_H_SYNC_A_CNTL
+//CRTC4_CRTC_H_SYNC_B
+//CRTC4_CRTC_H_SYNC_B_CNTL
+//CRTC4_CRTC_VBI_END
+//CRTC4_CRTC_V_TOTAL
+//CRTC4_CRTC_V_TOTAL_MIN
+//CRTC4_CRTC_V_TOTAL_MAX
+//CRTC4_CRTC_V_TOTAL_CONTROL
+//CRTC4_CRTC_V_TOTAL_INT_STATUS
+//CRTC4_CRTC_VSYNC_NOM_INT_STATUS
+//CRTC4_CRTC_V_BLANK_START_END
+//CRTC4_CRTC_V_SYNC_A
+//CRTC4_CRTC_V_SYNC_A_CNTL
+//CRTC4_CRTC_V_SYNC_B
+//CRTC4_CRTC_V_SYNC_B_CNTL
+//CRTC4_CRTC_DTMTEST_CNTL
+//CRTC4_CRTC_DTMTEST_STATUS_POSITION
+//CRTC4_CRTC_TRIGA_CNTL
+//CRTC4_CRTC_TRIGA_MANUAL_TRIG
+//CRTC4_CRTC_TRIGB_CNTL
+//CRTC4_CRTC_TRIGB_MANUAL_TRIG
+//CRTC4_CRTC_FORCE_COUNT_NOW_CNTL
+//CRTC4_CRTC_FLOW_CONTROL
+//CRTC4_CRTC_STEREO_FORCE_NEXT_EYE
+//CRTC4_CRTC_AVSYNC_COUNTER
+//CRTC4_CRTC_CONTROL
+//CRTC4_CRTC_BLANK_CONTROL
+//CRTC4_CRTC_INTERLACE_CONTROL
+//CRTC4_CRTC_INTERLACE_STATUS
+//CRTC4_CRTC_FIELD_INDICATION_CONTROL
+//CRTC4_CRTC_PIXEL_DATA_READBACK0
+//CRTC4_CRTC_PIXEL_DATA_READBACK1
+//CRTC4_CRTC_STATUS
+//CRTC4_CRTC_STATUS_POSITION
+//CRTC4_CRTC_NOM_VERT_POSITION
+//CRTC4_CRTC_STATUS_FRAME_COUNT
+//CRTC4_CRTC_STATUS_VF_COUNT
+//CRTC4_CRTC_STATUS_HV_COUNT
+//CRTC4_CRTC_COUNT_CONTROL
+//CRTC4_CRTC_COUNT_RESET
+//CRTC4_CRTC_MANUAL_FORCE_VSYNC_NEXT_LINE
+//CRTC4_CRTC_VERT_SYNC_CONTROL
+//CRTC4_CRTC_STEREO_STATUS
+//CRTC4_CRTC_STEREO_CONTROL
+//CRTC4_CRTC_SNAPSHOT_STATUS
+//CRTC4_CRTC_SNAPSHOT_CONTROL
+//CRTC4_CRTC_SNAPSHOT_POSITION
+//CRTC4_CRTC_SNAPSHOT_FRAME
+//CRTC4_CRTC_START_LINE_CONTROL
+//CRTC4_CRTC_INTERRUPT_CONTROL
+#define CRTC4_CRTC_INTERRUPT_CONTROL__CRTC_V_UPDATE_INT_MSK_MASK                                              0x00000010L
+//CRTC4_CRTC_UPDATE_LOCK
+//CRTC4_CRTC_DOUBLE_BUFFER_CONTROL
+//CRTC4_CRTC_VGA_PARAMETER_CAPTURE_MODE
+//CRTC4_CRTC_TEST_PATTERN_CONTROL
+//CRTC4_CRTC_TEST_PATTERN_PARAMETERS
+//CRTC4_CRTC_TEST_PATTERN_COLOR
+//CRTC4_CRTC_MASTER_UPDATE_LOCK
+//CRTC4_CRTC_MASTER_UPDATE_MODE
+//CRTC4_CRTC_MVP_INBAND_CNTL_INSERT
+//CRTC4_CRTC_MVP_INBAND_CNTL_INSERT_TIMER
+//CRTC4_CRTC_MVP_STATUS
+//CRTC4_CRTC_MASTER_EN
+//CRTC4_CRTC_ALLOW_STOP_OFF_V_CNT
+//CRTC4_CRTC_V_UPDATE_INT_STATUS
+#define CRTC4_CRTC_V_UPDATE_INT_STATUS__CRTC_V_UPDATE_INT_CLEAR_MASK                                          0x00000100L
+//CRTC4_CRTC_OVERSCAN_COLOR
+//CRTC4_CRTC_OVERSCAN_COLOR_EXT
+//CRTC4_CRTC_BLANK_DATA_COLOR
+//CRTC4_CRTC_BLANK_DATA_COLOR_EXT
+//CRTC4_CRTC_BLACK_COLOR
+//CRTC4_CRTC_BLACK_COLOR_EXT
+//CRTC4_CRTC_VERTICAL_INTERRUPT0_POSITION
+//CRTC4_CRTC_VERTICAL_INTERRUPT0_CONTROL
+#define CRTC4_CRTC_VERTICAL_INTERRUPT0_CONTROL__CRTC_VERTICAL_INTERRUPT0_INT_ENABLE_MASK                      0x00000100L
+#define CRTC4_CRTC_VERTICAL_INTERRUPT0_CONTROL__CRTC_VERTICAL_INTERRUPT0_CLEAR_MASK                           0x00100000L
+//CRTC4_CRTC_VERTICAL_INTERRUPT1_POSITION
+//CRTC4_CRTC_VERTICAL_INTERRUPT1_CONTROL
+//CRTC4_CRTC_VERTICAL_INTERRUPT2_POSITION
+//CRTC4_CRTC_VERTICAL_INTERRUPT2_CONTROL
+//CRTC4_CRTC_CRC_CNTL
+//CRTC4_CRTC_CRC0_WINDOWA_X_CONTROL
+//CRTC4_CRTC_CRC0_WINDOWA_Y_CONTROL
+//CRTC4_CRTC_CRC0_WINDOWB_X_CONTROL
+//CRTC4_CRTC_CRC0_WINDOWB_Y_CONTROL
+//CRTC4_CRTC_CRC0_DATA_RG
+//CRTC4_CRTC_CRC0_DATA_B
+//CRTC4_CRTC_CRC1_WINDOWA_X_CONTROL
+//CRTC4_CRTC_CRC1_WINDOWA_Y_CONTROL
+//CRTC4_CRTC_CRC1_WINDOWB_X_CONTROL
+//CRTC4_CRTC_CRC1_WINDOWB_Y_CONTROL
+//CRTC4_CRTC_CRC1_DATA_RG
+//CRTC4_CRTC_CRC1_DATA_B
+//CRTC4_CRTC_EXT_TIMING_SYNC_CONTROL
+//CRTC4_CRTC_EXT_TIMING_SYNC_WINDOW_START
+//CRTC4_CRTC_EXT_TIMING_SYNC_WINDOW_END
+//CRTC4_CRTC_EXT_TIMING_SYNC_LOSS_INTERRUPT_CONTROL
+//CRTC4_CRTC_EXT_TIMING_SYNC_INTERRUPT_CONTROL
+//CRTC4_CRTC_EXT_TIMING_SYNC_SIGNAL_INTERRUPT_CONTROL
+//CRTC4_CRTC_STATIC_SCREEN_CONTROL
+//CRTC4_CRTC_3D_STRUCTURE_CONTROL
+//CRTC4_CRTC_GSL_VSYNC_GAP
+//CRTC4_CRTC_GSL_WINDOW
+//CRTC4_CRTC_GSL_CONTROL
+//CRTC4_CRTC_RANGE_TIMING_INT_STATUS
+//CRTC4_CRTC_DRR_CONTROL
+
+
+// addressBlock: dce_dc_fmt4_dispdec
+//FMT4_FMT_CLAMP_COMPONENT_R
+//FMT4_FMT_CLAMP_COMPONENT_G
+//FMT4_FMT_CLAMP_COMPONENT_B
+//FMT4_FMT_DYNAMIC_EXP_CNTL
+//FMT4_FMT_CONTROL
+//FMT4_FMT_BIT_DEPTH_CONTROL
+//FMT4_FMT_DITHER_RAND_R_SEED
+//FMT4_FMT_DITHER_RAND_G_SEED
+//FMT4_FMT_DITHER_RAND_B_SEED
+//FMT4_FMT_CLAMP_CNTL
+//FMT4_FMT_CRC_CNTL
+//FMT4_FMT_CRC_SIG_RED_GREEN_MASK
+//FMT4_FMT_CRC_SIG_BLUE_CONTROL_MASK
+//FMT4_FMT_CRC_SIG_RED_GREEN
+//FMT4_FMT_CRC_SIG_BLUE_CONTROL
+//FMT4_FMT_SIDE_BY_SIDE_STEREO_CONTROL
+//FMT4_FMT_420_HBLANK_EARLY_START
+
+
+// addressBlock: dce_dc_dcp5_dispdec
+//DCP5_GRPH_ENABLE
+//DCP5_GRPH_CONTROL
+//DCP5_GRPH_LUT_10BIT_BYPASS
+//DCP5_GRPH_SWAP_CNTL
+//DCP5_GRPH_PRIMARY_SURFACE_ADDRESS
+//DCP5_GRPH_SECONDARY_SURFACE_ADDRESS
+//DCP5_GRPH_PITCH
+//DCP5_GRPH_PRIMARY_SURFACE_ADDRESS_HIGH
+//DCP5_GRPH_SECONDARY_SURFACE_ADDRESS_HIGH
+//DCP5_GRPH_SURFACE_OFFSET_X
+//DCP5_GRPH_SURFACE_OFFSET_Y
+//DCP5_GRPH_X_START
+//DCP5_GRPH_Y_START
+//DCP5_GRPH_X_END
+//DCP5_GRPH_Y_END
+//DCP5_INPUT_GAMMA_CONTROL
+//DCP5_GRPH_UPDATE
+//DCP5_GRPH_FLIP_CONTROL
+//DCP5_GRPH_SURFACE_ADDRESS_INUSE
+//DCP5_GRPH_DFQ_CONTROL
+//DCP5_GRPH_DFQ_STATUS
+//DCP5_GRPH_INTERRUPT_STATUS
+#define DCP5_GRPH_INTERRUPT_STATUS__GRPH_PFLIP_INT_CLEAR_MASK                                                 0x00000100L
+//DCP5_GRPH_INTERRUPT_CONTROL
+#define DCP5_GRPH_INTERRUPT_CONTROL__GRPH_PFLIP_INT_MASK_MASK                                                 0x00000001L
+//DCP5_GRPH_SURFACE_ADDRESS_HIGH_INUSE
+//DCP5_GRPH_COMPRESS_SURFACE_ADDRESS
+//DCP5_GRPH_COMPRESS_PITCH
+//DCP5_GRPH_COMPRESS_SURFACE_ADDRESS_HIGH
+//DCP5_GRPH_PIPE_OUTSTANDING_REQUEST_LIMIT
+//DCP5_PRESCALE_GRPH_CONTROL
+//DCP5_PRESCALE_VALUES_GRPH_R
+//DCP5_PRESCALE_VALUES_GRPH_G
+//DCP5_PRESCALE_VALUES_GRPH_B
+//DCP5_INPUT_CSC_CONTROL
+//DCP5_INPUT_CSC_C11_C12
+//DCP5_INPUT_CSC_C13_C14
+//DCP5_INPUT_CSC_C21_C22
+//DCP5_INPUT_CSC_C23_C24
+//DCP5_INPUT_CSC_C31_C32
+//DCP5_INPUT_CSC_C33_C34
+//DCP5_OUTPUT_CSC_CONTROL
+//DCP5_OUTPUT_CSC_C11_C12
+//DCP5_OUTPUT_CSC_C13_C14
+//DCP5_OUTPUT_CSC_C21_C22
+//DCP5_OUTPUT_CSC_C23_C24
+//DCP5_OUTPUT_CSC_C31_C32
+//DCP5_OUTPUT_CSC_C33_C34
+//DCP5_COMM_MATRIXA_TRANS_C11_C12
+//DCP5_COMM_MATRIXA_TRANS_C13_C14
+//DCP5_COMM_MATRIXA_TRANS_C21_C22
+//DCP5_COMM_MATRIXA_TRANS_C23_C24
+//DCP5_COMM_MATRIXA_TRANS_C31_C32
+//DCP5_COMM_MATRIXA_TRANS_C33_C34
+//DCP5_COMM_MATRIXB_TRANS_C11_C12
+//DCP5_COMM_MATRIXB_TRANS_C13_C14
+//DCP5_COMM_MATRIXB_TRANS_C21_C22
+//DCP5_COMM_MATRIXB_TRANS_C23_C24
+//DCP5_COMM_MATRIXB_TRANS_C31_C32
+//DCP5_COMM_MATRIXB_TRANS_C33_C34
+//DCP5_DENORM_CONTROL
+//DCP5_OUT_ROUND_CONTROL
+//DCP5_OUT_CLAMP_CONTROL_R_CR
+//DCP5_OUT_CLAMP_CONTROL_G_Y
+//DCP5_OUT_CLAMP_CONTROL_B_CB
+//DCP5_KEY_CONTROL
+//DCP5_KEY_RANGE_ALPHA
+//DCP5_KEY_RANGE_RED
+//DCP5_KEY_RANGE_GREEN
+//DCP5_KEY_RANGE_BLUE
+//DCP5_DEGAMMA_CONTROL
+//DCP5_GAMUT_REMAP_CONTROL
+//DCP5_GAMUT_REMAP_C11_C12
+//DCP5_GAMUT_REMAP_C13_C14
+//DCP5_GAMUT_REMAP_C21_C22
+//DCP5_GAMUT_REMAP_C23_C24
+//DCP5_GAMUT_REMAP_C31_C32
+//DCP5_GAMUT_REMAP_C33_C34
+//DCP5_DCP_SPATIAL_DITHER_CNTL
+//DCP5_DCP_RANDOM_SEEDS
+//DCP5_DCP_FP_CONVERTED_FIELD
+//DCP5_CUR_CONTROL
+//DCP5_CUR_SURFACE_ADDRESS
+//DCP5_CUR_SIZE
+//DCP5_CUR_SURFACE_ADDRESS_HIGH
+//DCP5_CUR_POSITION
+//DCP5_CUR_HOT_SPOT
+//DCP5_CUR_COLOR1
+//DCP5_CUR_COLOR2
+//DCP5_CUR_UPDATE
+//DCP5_CUR_REQUEST_FILTER_CNTL
+//DCP5_CUR_STEREO_CONTROL
+//DCP5_DC_LUT_RW_MODE
+//DCP5_DC_LUT_RW_INDEX
+//DCP5_DC_LUT_SEQ_COLOR
+//DCP5_DC_LUT_PWL_DATA
+//DCP5_DC_LUT_30_COLOR
+//DCP5_DC_LUT_VGA_ACCESS_ENABLE
+//DCP5_DC_LUT_WRITE_EN_MASK
+//DCP5_DC_LUT_AUTOFILL
+//DCP5_DC_LUT_CONTROL
+//DCP5_DC_LUT_BLACK_OFFSET_BLUE
+//DCP5_DC_LUT_BLACK_OFFSET_GREEN
+//DCP5_DC_LUT_BLACK_OFFSET_RED
+//DCP5_DC_LUT_WHITE_OFFSET_BLUE
+//DCP5_DC_LUT_WHITE_OFFSET_GREEN
+//DCP5_DC_LUT_WHITE_OFFSET_RED
+//DCP5_DCP_CRC_CONTROL
+//DCP5_DCP_CRC_MASK
+//DCP5_DCP_CRC_CURRENT
+//DCP5_DVMM_PTE_CONTROL
+//DCP5_DCP_CRC_LAST
+//DCP5_DVMM_PTE_ARB_CONTROL
+//DCP5_GRPH_FLIP_RATE_CNTL
+//DCP5_DCP_GSL_CONTROL
+//DCP5_DCP_LB_DATA_GAP_BETWEEN_CHUNK
+//DCP5_GRPH_STEREOSYNC_FLIP
+//DCP5_HW_ROTATION
+//DCP5_GRPH_XDMA_CACHE_UNDERFLOW_DET_CNTL
+//DCP5_REGAMMA_CONTROL
+//DCP5_REGAMMA_LUT_INDEX
+//DCP5_REGAMMA_LUT_DATA
+//DCP5_REGAMMA_LUT_WRITE_EN_MASK
+//DCP5_REGAMMA_CNTLA_START_CNTL
+//DCP5_REGAMMA_CNTLA_SLOPE_CNTL
+//DCP5_REGAMMA_CNTLA_END_CNTL1
+//DCP5_REGAMMA_CNTLA_END_CNTL2
+//DCP5_REGAMMA_CNTLA_REGION_0_1
+//DCP5_REGAMMA_CNTLA_REGION_2_3
+//DCP5_REGAMMA_CNTLA_REGION_4_5
+//DCP5_REGAMMA_CNTLA_REGION_6_7
+//DCP5_REGAMMA_CNTLA_REGION_8_9
+//DCP5_REGAMMA_CNTLA_REGION_10_11
+//DCP5_REGAMMA_CNTLA_REGION_12_13
+//DCP5_REGAMMA_CNTLA_REGION_14_15
+//DCP5_REGAMMA_CNTLB_START_CNTL
+//DCP5_REGAMMA_CNTLB_SLOPE_CNTL
+//DCP5_REGAMMA_CNTLB_END_CNTL1
+//DCP5_REGAMMA_CNTLB_END_CNTL2
+//DCP5_REGAMMA_CNTLB_REGION_0_1
+//DCP5_REGAMMA_CNTLB_REGION_2_3
+//DCP5_REGAMMA_CNTLB_REGION_4_5
+//DCP5_REGAMMA_CNTLB_REGION_6_7
+//DCP5_REGAMMA_CNTLB_REGION_8_9
+//DCP5_REGAMMA_CNTLB_REGION_10_11
+//DCP5_REGAMMA_CNTLB_REGION_12_13
+//DCP5_REGAMMA_CNTLB_REGION_14_15
+//DCP5_ALPHA_CONTROL
+//DCP5_GRPH_XDMA_RECOVERY_SURFACE_ADDRESS
+//DCP5_GRPH_XDMA_RECOVERY_SURFACE_ADDRESS_HIGH
+//DCP5_GRPH_XDMA_CACHE_UNDERFLOW_DET_STATUS
+//DCP5_GRPH_XDMA_FLIP_TIMEOUT
+//DCP5_GRPH_XDMA_FLIP_AVG_DELAY
+//DCP5_GRPH_SURFACE_COUNTER_CONTROL
+//DCP5_GRPH_SURFACE_COUNTER_OUTPUT
+
+
+// addressBlock: dce_dc_lb5_dispdec
+//LB5_LB_DATA_FORMAT
+//LB5_LB_MEMORY_CTRL
+//LB5_LB_MEMORY_SIZE_STATUS
+//LB5_LB_DESKTOP_HEIGHT
+//LB5_LB_VLINE_START_END
+//LB5_LB_VLINE2_START_END
+//LB5_LB_V_COUNTER
+//LB5_LB_SNAPSHOT_V_COUNTER
+//LB5_LB_INTERRUPT_MASK
+//LB5_LB_VLINE_STATUS
+//LB5_LB_VLINE2_STATUS
+//LB5_LB_VBLANK_STATUS
+//LB5_LB_SYNC_RESET_SEL
+//LB5_LB_BLACK_KEYER_R_CR
+//LB5_LB_BLACK_KEYER_G_Y
+//LB5_LB_BLACK_KEYER_B_CB
+//LB5_LB_KEYER_COLOR_CTRL
+//LB5_LB_KEYER_COLOR_R_CR
+//LB5_LB_KEYER_COLOR_G_Y
+//LB5_LB_KEYER_COLOR_B_CB
+//LB5_LB_KEYER_COLOR_REP_R_CR
+//LB5_LB_KEYER_COLOR_REP_G_Y
+//LB5_LB_KEYER_COLOR_REP_B_CB
+//LB5_LB_BUFFER_LEVEL_STATUS
+//LB5_LB_BUFFER_URGENCY_CTRL
+//LB5_LB_BUFFER_URGENCY_STATUS
+//LB5_LB_BUFFER_STATUS
+//LB5_LB_NO_OUTSTANDING_REQ_STATUS
+//LB5_MVP_AFR_FLIP_MODE
+//LB5_MVP_AFR_FLIP_FIFO_CNTL
+//LB5_MVP_FLIP_LINE_NUM_INSERT
+//LB5_DC_MVP_LB_CONTROL
+
+
+// addressBlock: dce_dc_dcfe5_dispdec
+//DCFE5_DCFE_CLOCK_CONTROL
+//DCFE5_DCFE_SOFT_RESET
+//DCFE5_DCFE_MEM_PWR_CTRL
+//DCFE5_DCFE_MEM_PWR_CTRL2
+//DCFE5_DCFE_MEM_PWR_STATUS
+//DCFE5_DCFE_MISC
+//DCFE5_DCFE_FLUSH
+
+
+// addressBlock: dce_dc_dc_perfmon8_dispdec
+//DC_PERFMON8_PERFCOUNTER_CNTL
+//DC_PERFMON8_PERFCOUNTER_CNTL2
+//DC_PERFMON8_PERFCOUNTER_STATE
+//DC_PERFMON8_PERFMON_CNTL
+//DC_PERFMON8_PERFMON_CNTL2
+//DC_PERFMON8_PERFMON_CVALUE_INT_MISC
+//DC_PERFMON8_PERFMON_CVALUE_LOW
+//DC_PERFMON8_PERFMON_HI
+//DC_PERFMON8_PERFMON_LOW
+
+
+// addressBlock: dce_dc_dmif_pg5_dispdec
+//DMIF_PG5_DPG_PIPE_ARBITRATION_CONTROL1
+//DMIF_PG5_DPG_PIPE_ARBITRATION_CONTROL2
+//DMIF_PG5_DPG_WATERMARK_MASK_CONTROL
+//DMIF_PG5_DPG_PIPE_URGENCY_CONTROL
+//DMIF_PG5_DPG_PIPE_URGENT_LEVEL_CONTROL
+//DMIF_PG5_DPG_PIPE_STUTTER_CONTROL
+//DMIF_PG5_DPG_PIPE_STUTTER_CONTROL2
+//DMIF_PG5_DPG_PIPE_LOW_POWER_CONTROL
+//DMIF_PG5_DPG_REPEATER_PROGRAM
+//DMIF_PG5_DPG_CHK_PRE_PROC_CNTL
+//DMIF_PG5_DPG_DVMM_STATUS
+
+
+// addressBlock: dce_dc_scl5_dispdec
+//SCL5_SCL_COEF_RAM_SELECT
+//SCL5_SCL_COEF_RAM_TAP_DATA
+//SCL5_SCL_MODE
+//SCL5_SCL_TAP_CONTROL
+//SCL5_SCL_CONTROL
+//SCL5_SCL_BYPASS_CONTROL
+//SCL5_SCL_MANUAL_REPLICATE_CONTROL
+//SCL5_SCL_AUTOMATIC_MODE_CONTROL
+//SCL5_SCL_HORZ_FILTER_CONTROL
+//SCL5_SCL_HORZ_FILTER_SCALE_RATIO
+//SCL5_SCL_HORZ_FILTER_INIT
+//SCL5_SCL_VERT_FILTER_CONTROL
+//SCL5_SCL_VERT_FILTER_SCALE_RATIO
+//SCL5_SCL_VERT_FILTER_INIT
+//SCL5_SCL_VERT_FILTER_INIT_BOT
+//SCL5_SCL_ROUND_OFFSET
+//SCL5_SCL_UPDATE
+//SCL5_SCL_F_SHARP_CONTROL
+//SCL5_SCL_ALU_CONTROL
+//SCL5_SCL_COEF_RAM_CONFLICT_STATUS
+//SCL5_VIEWPORT_START_SECONDARY
+//SCL5_VIEWPORT_START
+//SCL5_VIEWPORT_SIZE
+//SCL5_EXT_OVERSCAN_LEFT_RIGHT
+//SCL5_EXT_OVERSCAN_TOP_BOTTOM
+//SCL5_SCL_MODE_CHANGE_DET1
+//SCL5_SCL_MODE_CHANGE_DET2
+//SCL5_SCL_MODE_CHANGE_DET3
+//SCL5_SCL_MODE_CHANGE_MASK
+
+
+// addressBlock: dce_dc_blnd5_dispdec
+//BLND5_BLND_CONTROL
+//BLND5_BLND_SM_CONTROL2
+//BLND5_BLND_CONTROL2
+//BLND5_BLND_UPDATE
+//BLND5_BLND_UNDERFLOW_INTERRUPT
+//BLND5_BLND_V_UPDATE_LOCK
+//BLND5_BLND_REG_UPDATE_STATUS
+
+
+// addressBlock: dce_dc_crtc5_dispdec
+//CRTC5_CRTC_H_BLANK_EARLY_NUM
+//CRTC5_CRTC_H_TOTAL
+//CRTC5_CRTC_H_BLANK_START_END
+//CRTC5_CRTC_H_SYNC_A
+//CRTC5_CRTC_H_SYNC_A_CNTL
+//CRTC5_CRTC_H_SYNC_B
+//CRTC5_CRTC_H_SYNC_B_CNTL
+//CRTC5_CRTC_VBI_END
+//CRTC5_CRTC_V_TOTAL
+//CRTC5_CRTC_V_TOTAL_MIN
+//CRTC5_CRTC_V_TOTAL_MAX
+//CRTC5_CRTC_V_TOTAL_CONTROL
+//CRTC5_CRTC_V_TOTAL_INT_STATUS
+//CRTC5_CRTC_VSYNC_NOM_INT_STATUS
+//CRTC5_CRTC_V_BLANK_START_END
+//CRTC5_CRTC_V_SYNC_A
+//CRTC5_CRTC_V_SYNC_A_CNTL
+//CRTC5_CRTC_V_SYNC_B
+//CRTC5_CRTC_V_SYNC_B_CNTL
+//CRTC5_CRTC_DTMTEST_CNTL
+//CRTC5_CRTC_DTMTEST_STATUS_POSITION
+//CRTC5_CRTC_TRIGA_CNTL
+//CRTC5_CRTC_TRIGA_MANUAL_TRIG
+//CRTC5_CRTC_TRIGB_CNTL
+//CRTC5_CRTC_TRIGB_MANUAL_TRIG
+//CRTC5_CRTC_FORCE_COUNT_NOW_CNTL
+//CRTC5_CRTC_FLOW_CONTROL
+//CRTC5_CRTC_STEREO_FORCE_NEXT_EYE
+//CRTC5_CRTC_AVSYNC_COUNTER
+//CRTC5_CRTC_CONTROL
+//CRTC5_CRTC_BLANK_CONTROL
+//CRTC5_CRTC_INTERLACE_CONTROL
+//CRTC5_CRTC_INTERLACE_STATUS
+//CRTC5_CRTC_FIELD_INDICATION_CONTROL
+//CRTC5_CRTC_PIXEL_DATA_READBACK0
+//CRTC5_CRTC_PIXEL_DATA_READBACK1
+//CRTC5_CRTC_STATUS
+//CRTC5_CRTC_STATUS_POSITION
+//CRTC5_CRTC_NOM_VERT_POSITION
+//CRTC5_CRTC_STATUS_FRAME_COUNT
+//CRTC5_CRTC_STATUS_VF_COUNT
+//CRTC5_CRTC_STATUS_HV_COUNT
+//CRTC5_CRTC_COUNT_CONTROL
+//CRTC5_CRTC_COUNT_RESET
+//CRTC5_CRTC_MANUAL_FORCE_VSYNC_NEXT_LINE
+//CRTC5_CRTC_VERT_SYNC_CONTROL
+//CRTC5_CRTC_STEREO_STATUS
+//CRTC5_CRTC_STEREO_CONTROL
+//CRTC5_CRTC_SNAPSHOT_STATUS
+//CRTC5_CRTC_SNAPSHOT_CONTROL
+//CRTC5_CRTC_SNAPSHOT_POSITION
+//CRTC5_CRTC_SNAPSHOT_FRAME
+//CRTC5_CRTC_START_LINE_CONTROL
+//CRTC5_CRTC_INTERRUPT_CONTROL
+#define CRTC5_CRTC_INTERRUPT_CONTROL__CRTC_V_UPDATE_INT_MSK_MASK                                              0x00000010L
+//CRTC5_CRTC_UPDATE_LOCK
+//CRTC5_CRTC_DOUBLE_BUFFER_CONTROL
+//CRTC5_CRTC_VGA_PARAMETER_CAPTURE_MODE
+//CRTC5_CRTC_TEST_PATTERN_CONTROL
+//CRTC5_CRTC_TEST_PATTERN_PARAMETERS
+//CRTC5_CRTC_TEST_PATTERN_COLOR
+//CRTC5_CRTC_MASTER_UPDATE_LOCK
+//CRTC5_CRTC_MASTER_UPDATE_MODE
+//CRTC5_CRTC_MVP_INBAND_CNTL_INSERT
+//CRTC5_CRTC_MVP_INBAND_CNTL_INSERT_TIMER
+//CRTC5_CRTC_MVP_STATUS
+//CRTC5_CRTC_MASTER_EN
+//CRTC5_CRTC_ALLOW_STOP_OFF_V_CNT
+//CRTC5_CRTC_V_UPDATE_INT_STATUS
+#define CRTC5_CRTC_V_UPDATE_INT_STATUS__CRTC_V_UPDATE_INT_CLEAR_MASK                                          0x00000100L
+//CRTC5_CRTC_OVERSCAN_COLOR
+//CRTC5_CRTC_OVERSCAN_COLOR_EXT
+//CRTC5_CRTC_BLANK_DATA_COLOR
+//CRTC5_CRTC_BLANK_DATA_COLOR_EXT
+//CRTC5_CRTC_BLACK_COLOR
+//CRTC5_CRTC_BLACK_COLOR_EXT
+//CRTC5_CRTC_VERTICAL_INTERRUPT0_POSITION
+//CRTC5_CRTC_VERTICAL_INTERRUPT0_CONTROL
+#define CRTC5_CRTC_VERTICAL_INTERRUPT0_CONTROL__CRTC_VERTICAL_INTERRUPT0_INT_ENABLE_MASK                      0x00000100L
+#define CRTC5_CRTC_VERTICAL_INTERRUPT0_CONTROL__CRTC_VERTICAL_INTERRUPT0_CLEAR_MASK                           0x00100000L
+//CRTC5_CRTC_VERTICAL_INTERRUPT1_POSITION
+//CRTC5_CRTC_VERTICAL_INTERRUPT1_CONTROL
+//CRTC5_CRTC_VERTICAL_INTERRUPT2_POSITION
+//CRTC5_CRTC_VERTICAL_INTERRUPT2_CONTROL
+//CRTC5_CRTC_CRC_CNTL
+//CRTC5_CRTC_CRC0_WINDOWA_X_CONTROL
+//CRTC5_CRTC_CRC0_WINDOWA_Y_CONTROL
+//CRTC5_CRTC_CRC0_WINDOWB_X_CONTROL
+//CRTC5_CRTC_CRC0_WINDOWB_Y_CONTROL
+//CRTC5_CRTC_CRC0_DATA_RG
+//CRTC5_CRTC_CRC0_DATA_B
+//CRTC5_CRTC_CRC1_WINDOWA_X_CONTROL
+//CRTC5_CRTC_CRC1_WINDOWA_Y_CONTROL
+//CRTC5_CRTC_CRC1_WINDOWB_X_CONTROL
+//CRTC5_CRTC_CRC1_WINDOWB_Y_CONTROL
+//CRTC5_CRTC_CRC1_DATA_RG
+//CRTC5_CRTC_CRC1_DATA_B
+//CRTC5_CRTC_EXT_TIMING_SYNC_CONTROL
+//CRTC5_CRTC_EXT_TIMING_SYNC_WINDOW_START
+//CRTC5_CRTC_EXT_TIMING_SYNC_WINDOW_END
+//CRTC5_CRTC_EXT_TIMING_SYNC_LOSS_INTERRUPT_CONTROL
+//CRTC5_CRTC_EXT_TIMING_SYNC_INTERRUPT_CONTROL
+//CRTC5_CRTC_EXT_TIMING_SYNC_SIGNAL_INTERRUPT_CONTROL
+//CRTC5_CRTC_STATIC_SCREEN_CONTROL
+//CRTC5_CRTC_3D_STRUCTURE_CONTROL
+//CRTC5_CRTC_GSL_VSYNC_GAP
+//CRTC5_CRTC_GSL_WINDOW
+//CRTC5_CRTC_GSL_CONTROL
+//CRTC5_CRTC_RANGE_TIMING_INT_STATUS
+//CRTC5_CRTC_DRR_CONTROL
+
+
+// addressBlock: dce_dc_fmt5_dispdec
+//FMT5_FMT_CLAMP_COMPONENT_R
+//FMT5_FMT_CLAMP_COMPONENT_G
+//FMT5_FMT_CLAMP_COMPONENT_B
+//FMT5_FMT_DYNAMIC_EXP_CNTL
+//FMT5_FMT_CONTROL
+//FMT5_FMT_BIT_DEPTH_CONTROL
+//FMT5_FMT_DITHER_RAND_R_SEED
+//FMT5_FMT_DITHER_RAND_G_SEED
+//FMT5_FMT_DITHER_RAND_B_SEED
+//FMT5_FMT_CLAMP_CNTL
+//FMT5_FMT_CRC_CNTL
+//FMT5_FMT_CRC_SIG_RED_GREEN_MASK
+//FMT5_FMT_CRC_SIG_BLUE_CONTROL_MASK
+//FMT5_FMT_CRC_SIG_RED_GREEN
+//FMT5_FMT_CRC_SIG_BLUE_CONTROL
+//FMT5_FMT_SIDE_BY_SIDE_STEREO_CONTROL
+//FMT5_FMT_420_HBLANK_EARLY_START
+
+
+// addressBlock: dce_dc_unp0_dispdec
+//UNP0_UNP_GRPH_ENABLE
+//UNP0_UNP_GRPH_CONTROL
+//UNP0_UNP_GRPH_CONTROL_C
+//UNP0_UNP_GRPH_CONTROL_EXP
+//UNP0_UNP_GRPH_SWAP_CNTL
+//UNP0_UNP_GRPH_PRIMARY_SURFACE_ADDRESS_L
+//UNP0_UNP_GRPH_PRIMARY_SURFACE_ADDRESS_C
+//UNP0_UNP_GRPH_PRIMARY_SURFACE_ADDRESS_HIGH_L
+//UNP0_UNP_GRPH_PRIMARY_SURFACE_ADDRESS_HIGH_C
+//UNP0_UNP_GRPH_PRIMARY_BOTTOM_SURFACE_ADDRESS_L
+//UNP0_UNP_GRPH_PRIMARY_BOTTOM_SURFACE_ADDRESS_C
+//UNP0_UNP_GRPH_PRIMARY_BOTTOM_SURFACE_ADDRESS_HIGH_L
+//UNP0_UNP_GRPH_PRIMARY_BOTTOM_SURFACE_ADDRESS_HIGH_C
+//UNP0_UNP_GRPH_SECONDARY_SURFACE_ADDRESS_L
+//UNP0_UNP_GRPH_SECONDARY_SURFACE_ADDRESS_C
+//UNP0_UNP_GRPH_SECONDARY_SURFACE_ADDRESS_HIGH_L
+//UNP0_UNP_GRPH_SECONDARY_SURFACE_ADDRESS_HIGH_C
+//UNP0_UNP_GRPH_SECONDARY_BOTTOM_SURFACE_ADDRESS_L
+//UNP0_UNP_GRPH_SECONDARY_BOTTOM_SURFACE_ADDRESS_C
+//UNP0_UNP_GRPH_SECONDARY_BOTTOM_SURFACE_ADDRESS_HIGH_L
+//UNP0_UNP_GRPH_SECONDARY_BOTTOM_SURFACE_ADDRESS_HIGH_C
+//UNP0_UNP_GRPH_PITCH_L
+//UNP0_UNP_GRPH_PITCH_C
+//UNP0_UNP_GRPH_SURFACE_OFFSET_X_L
+//UNP0_UNP_GRPH_SURFACE_OFFSET_X_C
+//UNP0_UNP_GRPH_SURFACE_OFFSET_Y_L
+//UNP0_UNP_GRPH_SURFACE_OFFSET_Y_C
+//UNP0_UNP_GRPH_X_START_L
+//UNP0_UNP_GRPH_X_START_C
+//UNP0_UNP_GRPH_Y_START_L
+//UNP0_UNP_GRPH_Y_START_C
+//UNP0_UNP_GRPH_X_END_L
+//UNP0_UNP_GRPH_X_END_C
+//UNP0_UNP_GRPH_Y_END_L
+//UNP0_UNP_GRPH_Y_END_C
+//UNP0_UNP_GRPH_UPDATE
+//UNP0_UNP_PIPE_OUTSTANDING_REQUEST_LIMIT
+//UNP0_UNP_GRPH_SURFACE_ADDRESS_INUSE_L
+//UNP0_UNP_GRPH_SURFACE_ADDRESS_INUSE_C
+//UNP0_UNP_GRPH_SURFACE_ADDRESS_HIGH_INUSE_L
+//UNP0_UNP_GRPH_SURFACE_ADDRESS_HIGH_INUSE_C
+//UNP0_UNP_DVMM_PTE_CONTROL
+//UNP0_UNP_DVMM_PTE_CONTROL_C
+//UNP0_UNP_DVMM_PTE_ARB_CONTROL
+//UNP0_UNP_DVMM_PTE_ARB_CONTROL_C
+//UNP0_UNP_GRPH_INTERRUPT_STATUS
+//UNP0_UNP_GRPH_INTERRUPT_CONTROL
+//UNP0_UNP_GRPH_STEREOSYNC_FLIP
+//UNP0_UNP_FLIP_CONTROL
+//UNP0_UNP_CRC_CONTROL
+//UNP0_UNP_CRC_MASK
+//UNP0_UNP_CRC_CURRENT
+//UNP0_UNP_CRC_LAST
+//UNP0_UNP_LB_DATA_GAP_BETWEEN_CHUNK
+//UNP0_UNP_HW_ROTATION
+
+
+// addressBlock: dce_dc_lbv0_dispdec
+//LBV0_LBV_DATA_FORMAT
+//LBV0_LBV_MEMORY_CTRL
+//LBV0_LBV_MEMORY_SIZE_STATUS
+//LBV0_LBV_DESKTOP_HEIGHT
+//LBV0_LBV_VLINE_START_END
+//LBV0_LBV_VLINE2_START_END
+//LBV0_LBV_V_COUNTER
+//LBV0_LBV_SNAPSHOT_V_COUNTER
+//LBV0_LBV_V_COUNTER_CHROMA
+//LBV0_LBV_SNAPSHOT_V_COUNTER_CHROMA
+//LBV0_LBV_INTERRUPT_MASK
+//LBV0_LBV_VLINE_STATUS
+//LBV0_LBV_VLINE2_STATUS
+//LBV0_LBV_VBLANK_STATUS
+//LBV0_LBV_SYNC_RESET_SEL
+//LBV0_LBV_BLACK_KEYER_R_CR
+//LBV0_LBV_BLACK_KEYER_G_Y
+//LBV0_LBV_BLACK_KEYER_B_CB
+//LBV0_LBV_KEYER_COLOR_CTRL
+//LBV0_LBV_KEYER_COLOR_R_CR
+//LBV0_LBV_KEYER_COLOR_G_Y
+//LBV0_LBV_KEYER_COLOR_B_CB
+//LBV0_LBV_KEYER_COLOR_REP_R_CR
+//LBV0_LBV_KEYER_COLOR_REP_G_Y
+//LBV0_LBV_KEYER_COLOR_REP_B_CB
+//LBV0_LBV_BUFFER_LEVEL_STATUS
+//LBV0_LBV_BUFFER_URGENCY_CTRL
+//LBV0_LBV_BUFFER_URGENCY_STATUS
+//LBV0_LBV_BUFFER_STATUS
+//LBV0_LBV_NO_OUTSTANDING_REQ_STATUS
+
+
+// addressBlock: dce_dc_sclv0_dispdec
+//SCLV0_SCLV_COEF_RAM_SELECT
+//SCLV0_SCLV_COEF_RAM_TAP_DATA
+//SCLV0_SCLV_MODE
+//SCLV0_SCLV_TAP_CONTROL
+//SCLV0_SCLV_CONTROL
+//SCLV0_SCLV_MANUAL_REPLICATE_CONTROL
+//SCLV0_SCLV_AUTOMATIC_MODE_CONTROL
+//SCLV0_SCLV_HORZ_FILTER_CONTROL
+//SCLV0_SCLV_HORZ_FILTER_SCALE_RATIO
+//SCLV0_SCLV_HORZ_FILTER_INIT
+//SCLV0_SCLV_HORZ_FILTER_SCALE_RATIO_C
+//SCLV0_SCLV_HORZ_FILTER_INIT_C
+//SCLV0_SCLV_VERT_FILTER_CONTROL
+//SCLV0_SCLV_VERT_FILTER_SCALE_RATIO
+//SCLV0_SCLV_VERT_FILTER_INIT
+//SCLV0_SCLV_VERT_FILTER_INIT_BOT
+//SCLV0_SCLV_VERT_FILTER_SCALE_RATIO_C
+//SCLV0_SCLV_VERT_FILTER_INIT_C
+//SCLV0_SCLV_VERT_FILTER_INIT_BOT_C
+//SCLV0_SCLV_ROUND_OFFSET
+//SCLV0_SCLV_UPDATE
+//SCLV0_SCLV_ALU_CONTROL
+//SCLV0_SCLV_VIEWPORT_START
+//SCLV0_SCLV_VIEWPORT_START_SECONDARY
+//SCLV0_SCLV_VIEWPORT_SIZE
+//SCLV0_SCLV_VIEWPORT_START_C
+//SCLV0_SCLV_VIEWPORT_START_SECONDARY_C
+//SCLV0_SCLV_VIEWPORT_SIZE_C
+//SCLV0_SCLV_EXT_OVERSCAN_LEFT_RIGHT
+//SCLV0_SCLV_EXT_OVERSCAN_TOP_BOTTOM
+//SCLV0_SCLV_MODE_CHANGE_DET1
+//SCLV0_SCLV_MODE_CHANGE_DET2
+//SCLV0_SCLV_MODE_CHANGE_DET3
+//SCLV0_SCLV_MODE_CHANGE_MASK
+//SCLV0_SCLV_HORZ_FILTER_INIT_BOT
+//SCLV0_SCLV_HORZ_FILTER_INIT_BOT_C
+
+
+// addressBlock: dce_dc_col_man0_dispdec
+//COL_MAN0_COL_MAN_UPDATE
+//COL_MAN0_COL_MAN_INPUT_CSC_CONTROL
+//COL_MAN0_INPUT_CSC_C11_C12_A
+//COL_MAN0_INPUT_CSC_C13_C14_A
+//COL_MAN0_INPUT_CSC_C21_C22_A
+//COL_MAN0_INPUT_CSC_C23_C24_A
+//COL_MAN0_INPUT_CSC_C31_C32_A
+//COL_MAN0_INPUT_CSC_C33_C34_A
+//COL_MAN0_INPUT_CSC_C11_C12_B
+//COL_MAN0_INPUT_CSC_C13_C14_B
+//COL_MAN0_INPUT_CSC_C21_C22_B
+//COL_MAN0_INPUT_CSC_C23_C24_B
+//COL_MAN0_INPUT_CSC_C31_C32_B
+//COL_MAN0_INPUT_CSC_C33_C34_B
+//COL_MAN0_PRESCALE_CONTROL
+//COL_MAN0_PRESCALE_VALUES_R
+//COL_MAN0_PRESCALE_VALUES_G
+//COL_MAN0_PRESCALE_VALUES_B
+//COL_MAN0_COL_MAN_OUTPUT_CSC_CONTROL
+//COL_MAN0_OUTPUT_CSC_C11_C12_A
+//COL_MAN0_OUTPUT_CSC_C13_C14_A
+//COL_MAN0_OUTPUT_CSC_C21_C22_A
+//COL_MAN0_OUTPUT_CSC_C23_C24_A
+//COL_MAN0_OUTPUT_CSC_C31_C32_A
+//COL_MAN0_OUTPUT_CSC_C33_C34_A
+//COL_MAN0_OUTPUT_CSC_C11_C12_B
+//COL_MAN0_OUTPUT_CSC_C13_C14_B
+//COL_MAN0_OUTPUT_CSC_C21_C22_B
+//COL_MAN0_OUTPUT_CSC_C23_C24_B
+//COL_MAN0_OUTPUT_CSC_C31_C32_B
+//COL_MAN0_OUTPUT_CSC_C33_C34_B
+//COL_MAN0_DENORM_CLAMP_CONTROL
+//COL_MAN0_DENORM_CLAMP_RANGE_R_CR
+//COL_MAN0_DENORM_CLAMP_RANGE_G_Y
+//COL_MAN0_DENORM_CLAMP_RANGE_B_CB
+//COL_MAN0_COL_MAN_FP_CONVERTED_FIELD
+//COL_MAN0_COL_MAN_REGAMMA_CONTROL
+//COL_MAN0_COL_MAN_REGAMMA_LUT_INDEX
+//COL_MAN0_COL_MAN_REGAMMA_LUT_DATA
+//COL_MAN0_COL_MAN_REGAMMA_LUT_WRITE_EN_MASK
+//COL_MAN0_COL_MAN_REGAMMA_CNTLA_START_CNTL
+//COL_MAN0_COL_MAN_REGAMMA_CNTLA_SLOPE_CNTL
+//COL_MAN0_COL_MAN_REGAMMA_CNTLA_END_CNTL1
+//COL_MAN0_COL_MAN_REGAMMA_CNTLA_END_CNTL2
+//COL_MAN0_COL_MAN_REGAMMA_CNTLA_REGION_0_1
+//COL_MAN0_COL_MAN_REGAMMA_CNTLA_REGION_2_3
+//COL_MAN0_COL_MAN_REGAMMA_CNTLA_REGION_4_5
+//COL_MAN0_COL_MAN_REGAMMA_CNTLA_REGION_6_7
+//COL_MAN0_COL_MAN_REGAMMA_CNTLA_REGION_8_9
+//COL_MAN0_COL_MAN_REGAMMA_CNTLA_REGION_10_11
+//COL_MAN0_COL_MAN_REGAMMA_CNTLA_REGION_12_13
+//COL_MAN0_COL_MAN_REGAMMA_CNTLA_REGION_14_15
+//COL_MAN0_COL_MAN_REGAMMA_CNTLB_START_CNTL
+//COL_MAN0_COL_MAN_REGAMMA_CNTLB_SLOPE_CNTL
+//COL_MAN0_COL_MAN_REGAMMA_CNTLB_END_CNTL1
+//COL_MAN0_COL_MAN_REGAMMA_CNTLB_END_CNTL2
+//COL_MAN0_COL_MAN_REGAMMA_CNTLB_REGION_0_1
+//COL_MAN0_COL_MAN_REGAMMA_CNTLB_REGION_2_3
+//COL_MAN0_COL_MAN_REGAMMA_CNTLB_REGION_4_5
+//COL_MAN0_COL_MAN_REGAMMA_CNTLB_REGION_6_7
+//COL_MAN0_COL_MAN_REGAMMA_CNTLB_REGION_8_9
+//COL_MAN0_COL_MAN_REGAMMA_CNTLB_REGION_10_11
+//COL_MAN0_COL_MAN_REGAMMA_CNTLB_REGION_12_13
+//COL_MAN0_COL_MAN_REGAMMA_CNTLB_REGION_14_15
+//COL_MAN0_PACK_FIFO_ERROR
+//COL_MAN0_OUTPUT_FIFO_ERROR
+//COL_MAN0_INPUT_GAMMA_LUT_AUTOFILL
+//COL_MAN0_INPUT_GAMMA_LUT_RW_INDEX
+//COL_MAN0_INPUT_GAMMA_LUT_SEQ_COLOR
+//COL_MAN0_INPUT_GAMMA_LUT_PWL_DATA
+//COL_MAN0_INPUT_GAMMA_LUT_30_COLOR
+//COL_MAN0_COL_MAN_INPUT_GAMMA_CONTROL1
+//COL_MAN0_COL_MAN_INPUT_GAMMA_CONTROL2
+//COL_MAN0_INPUT_GAMMA_BW_OFFSETS_B
+//COL_MAN0_INPUT_GAMMA_BW_OFFSETS_G
+//COL_MAN0_INPUT_GAMMA_BW_OFFSETS_R
+//COL_MAN0_COL_MAN_DEGAMMA_CONTROL
+//COL_MAN0_COL_MAN_GAMUT_REMAP_CONTROL
+//COL_MAN0_COL_MAN_GAMUT_REMAP_C11_C12
+//COL_MAN0_COL_MAN_GAMUT_REMAP_C13_C14
+//COL_MAN0_COL_MAN_GAMUT_REMAP_C21_C22
+//COL_MAN0_COL_MAN_GAMUT_REMAP_C23_C24
+//COL_MAN0_COL_MAN_GAMUT_REMAP_C31_C32
+//COL_MAN0_COL_MAN_GAMUT_REMAP_C33_C34
+
+
+// addressBlock: dce_dc_dcfev0_dispdec
+//DCFEV0_DCFEV_CLOCK_CONTROL
+//DCFEV0_DCFEV_SOFT_RESET
+//DCFEV0_DCFEV_DMIFV_CLOCK_CONTROL
+//DCFEV0_DCFEV_DMIFV_MEM_PWR_CTRL
+//DCFEV0_DCFEV_DMIFV_MEM_PWR_STATUS
+//DCFEV0_DCFEV_MEM_PWR_CTRL
+//DCFEV0_DCFEV_MEM_PWR_CTRL2
+//DCFEV0_DCFEV_MEM_PWR_STATUS
+//DCFEV0_DCFEV_L_FLUSH
+//DCFEV0_DCFEV_C_FLUSH
+//DCFEV0_DCFEV_MISC
+
+
+// addressBlock: dce_dc_dc_perfmon11_dispdec
+//DC_PERFMON11_PERFCOUNTER_CNTL
+//DC_PERFMON11_PERFCOUNTER_CNTL2
+//DC_PERFMON11_PERFCOUNTER_STATE
+//DC_PERFMON11_PERFMON_CNTL
+//DC_PERFMON11_PERFMON_CNTL2
+//DC_PERFMON11_PERFMON_CVALUE_INT_MISC
+//DC_PERFMON11_PERFMON_CVALUE_LOW
+//DC_PERFMON11_PERFMON_HI
+//DC_PERFMON11_PERFMON_LOW
+
+
+// addressBlock: dce_dc_dmifv_pg0_dispdec
+//DMIFV_PG0_DPGV0_PIPE_ARBITRATION_CONTROL1
+//DMIFV_PG0_DPGV0_PIPE_ARBITRATION_CONTROL2
+//DMIFV_PG0_DPGV0_WATERMARK_MASK_CONTROL
+//DMIFV_PG0_DPGV0_PIPE_URGENCY_CONTROL
+//DMIFV_PG0_DPGV0_PIPE_DPM_CONTROL
+//DMIFV_PG0_DPGV0_PIPE_STUTTER_CONTROL
+//DMIFV_PG0_DPGV0_PIPE_NB_PSTATE_CHANGE_CONTROL
+//DMIFV_PG0_DPGV0_PIPE_STUTTER_CONTROL_NONLPTCH
+//DMIFV_PG0_DPGV0_REPEATER_PROGRAM
+//DMIFV_PG0_DPGV0_CHK_PRE_PROC_CNTL
+//DMIFV_PG0_DPGV1_PIPE_ARBITRATION_CONTROL1
+//DMIFV_PG0_DPGV1_PIPE_ARBITRATION_CONTROL2
+//DMIFV_PG0_DPGV1_WATERMARK_MASK_CONTROL
+//DMIFV_PG0_DPGV1_PIPE_URGENCY_CONTROL
+//DMIFV_PG0_DPGV1_PIPE_DPM_CONTROL
+//DMIFV_PG0_DPGV1_PIPE_STUTTER_CONTROL
+//DMIFV_PG0_DPGV1_PIPE_NB_PSTATE_CHANGE_CONTROL
+//DMIFV_PG0_DPGV1_PIPE_STUTTER_CONTROL_NONLPTCH
+//DMIFV_PG0_DPGV1_REPEATER_PROGRAM
+//DMIFV_PG0_DPGV1_CHK_PRE_PROC_CNTL
+
+
+// addressBlock: dce_dc_blndv0_dispdec
+//BLNDV0_BLNDV_CONTROL
+//BLNDV0_BLNDV_SM_CONTROL2
+//BLNDV0_BLNDV_CONTROL2
+//BLNDV0_BLNDV_UPDATE
+//BLNDV0_BLNDV_UNDERFLOW_INTERRUPT
+//BLNDV0_BLNDV_V_UPDATE_LOCK
+//BLNDV0_BLNDV_REG_UPDATE_STATUS
+
+
+// addressBlock: dce_dc_crtcv0_dispdec
+//CRTCV0_CRTCV_H_BLANK_EARLY_NUM
+//CRTCV0_CRTCV_H_TOTAL
+//CRTCV0_CRTCV_H_BLANK_START_END
+//CRTCV0_CRTCV_H_SYNC_A
+//CRTCV0_CRTCV_H_SYNC_A_CNTL
+//CRTCV0_CRTCV_H_SYNC_B
+//CRTCV0_CRTCV_H_SYNC_B_CNTL
+//CRTCV0_CRTCV_VBI_END
+//CRTCV0_CRTCV_V_TOTAL
+//CRTCV0_CRTCV_V_TOTAL_MIN
+//CRTCV0_CRTCV_V_TOTAL_MAX
+//CRTCV0_CRTCV_V_TOTAL_CONTROL
+//CRTCV0_CRTCV_V_TOTAL_INT_STATUS
+//CRTCV0_CRTCV_VSYNC_NOM_INT_STATUS
+//CRTCV0_CRTCV_V_BLANK_START_END
+//CRTCV0_CRTCV_V_SYNC_A
+//CRTCV0_CRTCV_V_SYNC_A_CNTL
+//CRTCV0_CRTCV_V_SYNC_B
+//CRTCV0_CRTCV_V_SYNC_B_CNTL
+//CRTCV0_CRTCV_DTMTEST_CNTL
+//CRTCV0_CRTCV_DTMTEST_STATUS_POSITION
+//CRTCV0_CRTCV_TRIGA_CNTL
+//CRTCV0_CRTCV_TRIGA_MANUAL_TRIG
+//CRTCV0_CRTCV_TRIGB_CNTL
+//CRTCV0_CRTCV_TRIGB_MANUAL_TRIG
+//CRTCV0_CRTCV_FORCE_COUNT_NOW_CNTL
+//CRTCV0_CRTCV_FLOW_CONTROL
+//CRTCV0_CRTCV_STEREO_FORCE_NEXT_EYE
+//CRTCV0_CRTCV_AVSYNC_COUNTER
+//CRTCV0_CRTCV_CONTROL
+//CRTCV0_CRTCV_BLANK_CONTROL
+//CRTCV0_CRTCV_INTERLACE_CONTROL
+//CRTCV0_CRTCV_INTERLACE_STATUS
+//CRTCV0_CRTCV_FIELD_INDICATION_CONTROL
+//CRTCV0_CRTCV_PIXEL_DATA_READBACK0
+//CRTCV0_CRTCV_PIXEL_DATA_READBACK1
+//CRTCV0_CRTCV_STATUS
+//CRTCV0_CRTCV_STATUS_POSITION
+//CRTCV0_CRTCV_NOM_VERT_POSITION
+//CRTCV0_CRTCV_STATUS_FRAME_COUNT
+//CRTCV0_CRTCV_STATUS_VF_COUNT
+//CRTCV0_CRTCV_STATUS_HV_COUNT
+//CRTCV0_CRTCV_COUNT_CONTROL
+//CRTCV0_CRTCV_COUNT_RESET
+//CRTCV0_CRTCV_MANUAL_FORCE_VSYNC_NEXT_LINE
+//CRTCV0_CRTCV_VERT_SYNC_CONTROL
+//CRTCV0_CRTCV_STEREO_STATUS
+//CRTCV0_CRTCV_STEREO_CONTROL
+//CRTCV0_CRTCV_SNAPSHOT_STATUS
+//CRTCV0_CRTCV_SNAPSHOT_CONTROL
+//CRTCV0_CRTCV_SNAPSHOT_POSITION
+//CRTCV0_CRTCV_SNAPSHOT_FRAME
+//CRTCV0_CRTCV_START_LINE_CONTROL
+//CRTCV0_CRTCV_INTERRUPT_CONTROL
+//CRTCV0_CRTCV_UPDATE_LOCK
+//CRTCV0_CRTCV_DOUBLE_BUFFER_CONTROL
+//CRTCV0_CRTCV_VGA_PARAMETER_CAPTURE_MODE
+//CRTCV0_CRTCV_TEST_PATTERN_CONTROL
+//CRTCV0_CRTCV_TEST_PATTERN_PARAMETERS
+//CRTCV0_CRTCV_TEST_PATTERN_COLOR
+//CRTCV0_CRTCV_MASTER_UPDATE_LOCK
+//CRTCV0_CRTCV_MASTER_UPDATE_MODE
+//CRTCV0_CRTCV_MVP_INBAND_CNTL_INSERT
+//CRTCV0_CRTCV_MVP_INBAND_CNTL_INSERT_TIMER
+//CRTCV0_CRTCV_MVP_STATUS
+//CRTCV0_CRTCV_MASTER_EN
+//CRTCV0_CRTCV_ALLOW_STOP_OFF_V_CNT
+//CRTCV0_CRTCV_V_UPDATE_INT_STATUS
+//CRTCV0_CRTCV_OVERSCAN_COLOR
+//CRTCV0_CRTCV_OVERSCAN_COLOR_EXT
+//CRTCV0_CRTCV_BLANK_DATA_COLOR
+//CRTCV0_CRTCV_BLANK_DATA_COLOR_EXT
+//CRTCV0_CRTCV_BLACK_COLOR
+//CRTCV0_CRTCV_BLACK_COLOR_EXT
+//CRTCV0_CRTCV_VERTICAL_INTERRUPT0_POSITION
+//CRTCV0_CRTCV_VERTICAL_INTERRUPT0_CONTROL
+//CRTCV0_CRTCV_VERTICAL_INTERRUPT1_POSITION
+//CRTCV0_CRTCV_VERTICAL_INTERRUPT1_CONTROL
+//CRTCV0_CRTCV_VERTICAL_INTERRUPT2_POSITION
+//CRTCV0_CRTCV_VERTICAL_INTERRUPT2_CONTROL
+//CRTCV0_CRTCV_CRC_CNTL
+//CRTCV0_CRTCV_CRC0_WINDOWA_X_CONTROL
+//CRTCV0_CRTCV_CRC0_WINDOWA_Y_CONTROL
+//CRTCV0_CRTCV_CRC0_WINDOWB_X_CONTROL
+//CRTCV0_CRTCV_CRC0_WINDOWB_Y_CONTROL
+//CRTCV0_CRTCV_CRC0_DATA_RG
+//CRTCV0_CRTCV_CRC0_DATA_B
+//CRTCV0_CRTCV_CRC1_WINDOWA_X_CONTROL
+//CRTCV0_CRTCV_CRC1_WINDOWA_Y_CONTROL
+//CRTCV0_CRTCV_CRC1_WINDOWB_X_CONTROL
+//CRTCV0_CRTCV_CRC1_WINDOWB_Y_CONTROL
+//CRTCV0_CRTCV_CRC1_DATA_RG
+//CRTCV0_CRTCV_CRC1_DATA_B
+//CRTCV0_CRTCV_EXT_TIMING_SYNC_CONTROL
+//CRTCV0_CRTCV_EXT_TIMING_SYNC_WINDOW_START
+//CRTCV0_CRTCV_EXT_TIMING_SYNC_WINDOW_END
+//CRTCV0_CRTCV_EXT_TIMING_SYNC_LOSS_INTERRUPT_CONTROL
+//CRTCV0_CRTCV_EXT_TIMING_SYNC_INTERRUPT_CONTROL
+//CRTCV0_CRTCV_EXT_TIMING_SYNC_SIGNAL_INTERRUPT_CONTROL
+//CRTCV0_CRTCV_STATIC_SCREEN_CONTROL
+//CRTCV0_CRTCV_3D_STRUCTURE_CONTROL
+//CRTCV0_CRTCV_GSL_VSYNC_GAP
+//CRTCV0_CRTCV_GSL_WINDOW
+//CRTCV0_CRTCV_GSL_CONTROL
+
+
+// addressBlock: dce_dc_unp1_dispdec
+//UNP1_UNP_GRPH_ENABLE
+//UNP1_UNP_GRPH_CONTROL
+//UNP1_UNP_GRPH_CONTROL_C
+//UNP1_UNP_GRPH_CONTROL_EXP
+//UNP1_UNP_GRPH_SWAP_CNTL
+//UNP1_UNP_GRPH_PRIMARY_SURFACE_ADDRESS_L
+//UNP1_UNP_GRPH_PRIMARY_SURFACE_ADDRESS_C
+//UNP1_UNP_GRPH_PRIMARY_SURFACE_ADDRESS_HIGH_L
+//UNP1_UNP_GRPH_PRIMARY_SURFACE_ADDRESS_HIGH_C
+//UNP1_UNP_GRPH_PRIMARY_BOTTOM_SURFACE_ADDRESS_L
+//UNP1_UNP_GRPH_PRIMARY_BOTTOM_SURFACE_ADDRESS_C
+//UNP1_UNP_GRPH_PRIMARY_BOTTOM_SURFACE_ADDRESS_HIGH_L
+//UNP1_UNP_GRPH_PRIMARY_BOTTOM_SURFACE_ADDRESS_HIGH_C
+//UNP1_UNP_GRPH_SECONDARY_SURFACE_ADDRESS_L
+//UNP1_UNP_GRPH_SECONDARY_SURFACE_ADDRESS_C
+//UNP1_UNP_GRPH_SECONDARY_SURFACE_ADDRESS_HIGH_L
+//UNP1_UNP_GRPH_SECONDARY_SURFACE_ADDRESS_HIGH_C
+//UNP1_UNP_GRPH_SECONDARY_BOTTOM_SURFACE_ADDRESS_L
+//UNP1_UNP_GRPH_SECONDARY_BOTTOM_SURFACE_ADDRESS_C
+//UNP1_UNP_GRPH_SECONDARY_BOTTOM_SURFACE_ADDRESS_HIGH_L
+//UNP1_UNP_GRPH_SECONDARY_BOTTOM_SURFACE_ADDRESS_HIGH_C
+//UNP1_UNP_GRPH_PITCH_L
+//UNP1_UNP_GRPH_PITCH_C
+//UNP1_UNP_GRPH_SURFACE_OFFSET_X_L
+//UNP1_UNP_GRPH_SURFACE_OFFSET_X_C
+//UNP1_UNP_GRPH_SURFACE_OFFSET_Y_L
+//UNP1_UNP_GRPH_SURFACE_OFFSET_Y_C
+//UNP1_UNP_GRPH_X_START_L
+//UNP1_UNP_GRPH_X_START_C
+//UNP1_UNP_GRPH_Y_START_L
+//UNP1_UNP_GRPH_Y_START_C
+//UNP1_UNP_GRPH_X_END_L
+//UNP1_UNP_GRPH_X_END_C
+//UNP1_UNP_GRPH_Y_END_L
+//UNP1_UNP_GRPH_Y_END_C
+//UNP1_UNP_GRPH_UPDATE
+//UNP1_UNP_PIPE_OUTSTANDING_REQUEST_LIMIT
+//UNP1_UNP_GRPH_SURFACE_ADDRESS_INUSE_L
+//UNP1_UNP_GRPH_SURFACE_ADDRESS_INUSE_C
+//UNP1_UNP_GRPH_SURFACE_ADDRESS_HIGH_INUSE_L
+//UNP1_UNP_GRPH_SURFACE_ADDRESS_HIGH_INUSE_C
+//UNP1_UNP_DVMM_PTE_CONTROL
+//UNP1_UNP_DVMM_PTE_CONTROL_C
+//UNP1_UNP_DVMM_PTE_ARB_CONTROL
+//UNP1_UNP_DVMM_PTE_ARB_CONTROL_C
+//UNP1_UNP_GRPH_INTERRUPT_STATUS
+//UNP1_UNP_GRPH_INTERRUPT_CONTROL
+//UNP1_UNP_GRPH_STEREOSYNC_FLIP
+//UNP1_UNP_FLIP_CONTROL
+//UNP1_UNP_CRC_CONTROL
+//UNP1_UNP_CRC_MASK
+//UNP1_UNP_CRC_CURRENT
+//UNP1_UNP_CRC_LAST
+//UNP1_UNP_LB_DATA_GAP_BETWEEN_CHUNK
+//UNP1_UNP_HW_ROTATION
+
+
+// addressBlock: dce_dc_lbv1_dispdec
+//LBV1_LBV_DATA_FORMAT
+//LBV1_LBV_MEMORY_CTRL
+//LBV1_LBV_MEMORY_SIZE_STATUS
+//LBV1_LBV_DESKTOP_HEIGHT
+//LBV1_LBV_VLINE_START_END
+//LBV1_LBV_VLINE2_START_END
+//LBV1_LBV_V_COUNTER
+//LBV1_LBV_SNAPSHOT_V_COUNTER
+//LBV1_LBV_V_COUNTER_CHROMA
+//LBV1_LBV_SNAPSHOT_V_COUNTER_CHROMA
+//LBV1_LBV_INTERRUPT_MASK
+//LBV1_LBV_VLINE_STATUS
+//LBV1_LBV_VLINE2_STATUS
+//LBV1_LBV_VBLANK_STATUS
+//LBV1_LBV_SYNC_RESET_SEL
+//LBV1_LBV_BLACK_KEYER_R_CR
+//LBV1_LBV_BLACK_KEYER_G_Y
+//LBV1_LBV_BLACK_KEYER_B_CB
+//LBV1_LBV_KEYER_COLOR_CTRL
+//LBV1_LBV_KEYER_COLOR_R_CR
+//LBV1_LBV_KEYER_COLOR_G_Y
+//LBV1_LBV_KEYER_COLOR_B_CB
+//LBV1_LBV_KEYER_COLOR_REP_R_CR
+//LBV1_LBV_KEYER_COLOR_REP_G_Y
+//LBV1_LBV_KEYER_COLOR_REP_B_CB
+//LBV1_LBV_BUFFER_LEVEL_STATUS
+//LBV1_LBV_BUFFER_URGENCY_CTRL
+//LBV1_LBV_BUFFER_URGENCY_STATUS
+//LBV1_LBV_BUFFER_STATUS
+//LBV1_LBV_NO_OUTSTANDING_REQ_STATUS
+
+
+// addressBlock: dce_dc_sclv1_dispdec
+//SCLV1_SCLV_COEF_RAM_SELECT
+//SCLV1_SCLV_COEF_RAM_TAP_DATA
+//SCLV1_SCLV_MODE
+//SCLV1_SCLV_TAP_CONTROL
+//SCLV1_SCLV_CONTROL
+//SCLV1_SCLV_MANUAL_REPLICATE_CONTROL
+//SCLV1_SCLV_AUTOMATIC_MODE_CONTROL
+//SCLV1_SCLV_HORZ_FILTER_CONTROL
+//SCLV1_SCLV_HORZ_FILTER_SCALE_RATIO
+//SCLV1_SCLV_HORZ_FILTER_INIT
+//SCLV1_SCLV_HORZ_FILTER_SCALE_RATIO_C
+//SCLV1_SCLV_HORZ_FILTER_INIT_C
+//SCLV1_SCLV_VERT_FILTER_CONTROL
+//SCLV1_SCLV_VERT_FILTER_SCALE_RATIO
+//SCLV1_SCLV_VERT_FILTER_INIT
+//SCLV1_SCLV_VERT_FILTER_INIT_BOT
+//SCLV1_SCLV_VERT_FILTER_SCALE_RATIO_C
+//SCLV1_SCLV_VERT_FILTER_INIT_C
+//SCLV1_SCLV_VERT_FILTER_INIT_BOT_C
+//SCLV1_SCLV_ROUND_OFFSET
+//SCLV1_SCLV_UPDATE
+//SCLV1_SCLV_ALU_CONTROL
+//SCLV1_SCLV_VIEWPORT_START
+//SCLV1_SCLV_VIEWPORT_START_SECONDARY
+//SCLV1_SCLV_VIEWPORT_SIZE
+//SCLV1_SCLV_VIEWPORT_START_C
+//SCLV1_SCLV_VIEWPORT_START_SECONDARY_C
+//SCLV1_SCLV_VIEWPORT_SIZE_C
+//SCLV1_SCLV_EXT_OVERSCAN_LEFT_RIGHT
+//SCLV1_SCLV_EXT_OVERSCAN_TOP_BOTTOM
+//SCLV1_SCLV_MODE_CHANGE_DET1
+//SCLV1_SCLV_MODE_CHANGE_DET2
+//SCLV1_SCLV_MODE_CHANGE_DET3
+//SCLV1_SCLV_MODE_CHANGE_MASK
+//SCLV1_SCLV_HORZ_FILTER_INIT_BOT
+//SCLV1_SCLV_HORZ_FILTER_INIT_BOT_C
+
+
+// addressBlock: dce_dc_col_man1_dispdec
+//COL_MAN1_COL_MAN_UPDATE
+//COL_MAN1_COL_MAN_INPUT_CSC_CONTROL
+//COL_MAN1_INPUT_CSC_C11_C12_A
+//COL_MAN1_INPUT_CSC_C13_C14_A
+//COL_MAN1_INPUT_CSC_C21_C22_A
+//COL_MAN1_INPUT_CSC_C23_C24_A
+//COL_MAN1_INPUT_CSC_C31_C32_A
+//COL_MAN1_INPUT_CSC_C33_C34_A
+//COL_MAN1_INPUT_CSC_C11_C12_B
+//COL_MAN1_INPUT_CSC_C13_C14_B
+//COL_MAN1_INPUT_CSC_C21_C22_B
+//COL_MAN1_INPUT_CSC_C23_C24_B
+//COL_MAN1_INPUT_CSC_C31_C32_B
+//COL_MAN1_INPUT_CSC_C33_C34_B
+//COL_MAN1_PRESCALE_CONTROL
+//COL_MAN1_PRESCALE_VALUES_R
+//COL_MAN1_PRESCALE_VALUES_G
+//COL_MAN1_PRESCALE_VALUES_B
+//COL_MAN1_COL_MAN_OUTPUT_CSC_CONTROL
+//COL_MAN1_OUTPUT_CSC_C11_C12_A
+//COL_MAN1_OUTPUT_CSC_C13_C14_A
+//COL_MAN1_OUTPUT_CSC_C21_C22_A
+//COL_MAN1_OUTPUT_CSC_C23_C24_A
+//COL_MAN1_OUTPUT_CSC_C31_C32_A
+//COL_MAN1_OUTPUT_CSC_C33_C34_A
+//COL_MAN1_OUTPUT_CSC_C11_C12_B
+//COL_MAN1_OUTPUT_CSC_C13_C14_B
+//COL_MAN1_OUTPUT_CSC_C21_C22_B
+//COL_MAN1_OUTPUT_CSC_C23_C24_B
+//COL_MAN1_OUTPUT_CSC_C31_C32_B
+//COL_MAN1_OUTPUT_CSC_C33_C34_B
+//COL_MAN1_DENORM_CLAMP_CONTROL
+//COL_MAN1_DENORM_CLAMP_RANGE_R_CR
+//COL_MAN1_DENORM_CLAMP_RANGE_G_Y
+//COL_MAN1_DENORM_CLAMP_RANGE_B_CB
+//COL_MAN1_COL_MAN_FP_CONVERTED_FIELD
+//COL_MAN1_COL_MAN_REGAMMA_CONTROL
+//COL_MAN1_COL_MAN_REGAMMA_LUT_INDEX
+//COL_MAN1_COL_MAN_REGAMMA_LUT_DATA
+//COL_MAN1_COL_MAN_REGAMMA_LUT_WRITE_EN_MASK
+//COL_MAN1_COL_MAN_REGAMMA_CNTLA_START_CNTL
+//COL_MAN1_COL_MAN_REGAMMA_CNTLA_SLOPE_CNTL
+//COL_MAN1_COL_MAN_REGAMMA_CNTLA_END_CNTL1
+//COL_MAN1_COL_MAN_REGAMMA_CNTLA_END_CNTL2
+//COL_MAN1_COL_MAN_REGAMMA_CNTLA_REGION_0_1
+//COL_MAN1_COL_MAN_REGAMMA_CNTLA_REGION_2_3
+//COL_MAN1_COL_MAN_REGAMMA_CNTLA_REGION_4_5
+//COL_MAN1_COL_MAN_REGAMMA_CNTLA_REGION_6_7
+//COL_MAN1_COL_MAN_REGAMMA_CNTLA_REGION_8_9
+//COL_MAN1_COL_MAN_REGAMMA_CNTLA_REGION_10_11
+//COL_MAN1_COL_MAN_REGAMMA_CNTLA_REGION_12_13
+//COL_MAN1_COL_MAN_REGAMMA_CNTLA_REGION_14_15
+//COL_MAN1_COL_MAN_REGAMMA_CNTLB_START_CNTL
+//COL_MAN1_COL_MAN_REGAMMA_CNTLB_SLOPE_CNTL
+//COL_MAN1_COL_MAN_REGAMMA_CNTLB_END_CNTL1
+//COL_MAN1_COL_MAN_REGAMMA_CNTLB_END_CNTL2
+//COL_MAN1_COL_MAN_REGAMMA_CNTLB_REGION_0_1
+//COL_MAN1_COL_MAN_REGAMMA_CNTLB_REGION_2_3
+//COL_MAN1_COL_MAN_REGAMMA_CNTLB_REGION_4_5
+//COL_MAN1_COL_MAN_REGAMMA_CNTLB_REGION_6_7
+//COL_MAN1_COL_MAN_REGAMMA_CNTLB_REGION_8_9
+//COL_MAN1_COL_MAN_REGAMMA_CNTLB_REGION_10_11
+//COL_MAN1_COL_MAN_REGAMMA_CNTLB_REGION_12_13
+//COL_MAN1_COL_MAN_REGAMMA_CNTLB_REGION_14_15
+//COL_MAN1_PACK_FIFO_ERROR
+//COL_MAN1_OUTPUT_FIFO_ERROR
+//COL_MAN1_INPUT_GAMMA_LUT_AUTOFILL
+//COL_MAN1_INPUT_GAMMA_LUT_RW_INDEX
+//COL_MAN1_INPUT_GAMMA_LUT_SEQ_COLOR
+//COL_MAN1_INPUT_GAMMA_LUT_PWL_DATA
+//COL_MAN1_INPUT_GAMMA_LUT_30_COLOR
+//COL_MAN1_COL_MAN_INPUT_GAMMA_CONTROL1
+//COL_MAN1_COL_MAN_INPUT_GAMMA_CONTROL2
+//COL_MAN1_INPUT_GAMMA_BW_OFFSETS_B
+//COL_MAN1_INPUT_GAMMA_BW_OFFSETS_G
+//COL_MAN1_INPUT_GAMMA_BW_OFFSETS_R
+//COL_MAN1_COL_MAN_DEGAMMA_CONTROL
+//COL_MAN1_COL_MAN_GAMUT_REMAP_CONTROL
+//COL_MAN1_COL_MAN_GAMUT_REMAP_C11_C12
+//COL_MAN1_COL_MAN_GAMUT_REMAP_C13_C14
+//COL_MAN1_COL_MAN_GAMUT_REMAP_C21_C22
+//COL_MAN1_COL_MAN_GAMUT_REMAP_C23_C24
+//COL_MAN1_COL_MAN_GAMUT_REMAP_C31_C32
+//COL_MAN1_COL_MAN_GAMUT_REMAP_C33_C34
+
+
+// addressBlock: dce_dc_dcfev1_dispdec
+//DCFEV1_DCFEV_CLOCK_CONTROL
+//DCFEV1_DCFEV_SOFT_RESET
+//DCFEV1_DCFEV_DMIFV_CLOCK_CONTROL
+//DCFEV1_DCFEV_DMIFV_MEM_PWR_CTRL
+//DCFEV1_DCFEV_DMIFV_MEM_PWR_STATUS
+//DCFEV1_DCFEV_MEM_PWR_CTRL
+//DCFEV1_DCFEV_MEM_PWR_CTRL2
+//DCFEV1_DCFEV_MEM_PWR_STATUS
+//DCFEV1_DCFEV_L_FLUSH
+//DCFEV1_DCFEV_C_FLUSH
+//DCFEV1_DCFEV_MISC
+
+
+// addressBlock: dce_dc_dc_perfmon12_dispdec
+//DC_PERFMON12_PERFCOUNTER_CNTL
+//DC_PERFMON12_PERFCOUNTER_CNTL2
+//DC_PERFMON12_PERFCOUNTER_STATE
+//DC_PERFMON12_PERFMON_CNTL
+//DC_PERFMON12_PERFMON_CNTL2
+//DC_PERFMON12_PERFMON_CVALUE_INT_MISC
+//DC_PERFMON12_PERFMON_CVALUE_LOW
+//DC_PERFMON12_PERFMON_HI
+//DC_PERFMON12_PERFMON_LOW
+
+
+// addressBlock: dce_dc_dmifv_pg1_dispdec
+//DMIFV_PG1_DPGV0_PIPE_ARBITRATION_CONTROL1
+//DMIFV_PG1_DPGV0_PIPE_ARBITRATION_CONTROL2
+//DMIFV_PG1_DPGV0_WATERMARK_MASK_CONTROL
+//DMIFV_PG1_DPGV0_PIPE_URGENCY_CONTROL
+//DMIFV_PG1_DPGV0_PIPE_DPM_CONTROL
+//DMIFV_PG1_DPGV0_PIPE_STUTTER_CONTROL
+//DMIFV_PG1_DPGV0_PIPE_NB_PSTATE_CHANGE_CONTROL
+//DMIFV_PG1_DPGV0_PIPE_STUTTER_CONTROL_NONLPTCH
+//DMIFV_PG1_DPGV0_REPEATER_PROGRAM
+//DMIFV_PG1_DPGV0_CHK_PRE_PROC_CNTL
+//DMIFV_PG1_DPGV1_PIPE_ARBITRATION_CONTROL1
+//DMIFV_PG1_DPGV1_PIPE_ARBITRATION_CONTROL2
+//DMIFV_PG1_DPGV1_WATERMARK_MASK_CONTROL
+//DMIFV_PG1_DPGV1_PIPE_URGENCY_CONTROL
+//DMIFV_PG1_DPGV1_PIPE_DPM_CONTROL
+//DMIFV_PG1_DPGV1_PIPE_STUTTER_CONTROL
+//DMIFV_PG1_DPGV1_PIPE_NB_PSTATE_CHANGE_CONTROL
+//DMIFV_PG1_DPGV1_PIPE_STUTTER_CONTROL_NONLPTCH
+//DMIFV_PG1_DPGV1_REPEATER_PROGRAM
+//DMIFV_PG1_DPGV1_CHK_PRE_PROC_CNTL
+
+
+// addressBlock: dce_dc_blndv1_dispdec
+//BLNDV1_BLNDV_CONTROL
+//BLNDV1_BLNDV_SM_CONTROL2
+//BLNDV1_BLNDV_CONTROL2
+//BLNDV1_BLNDV_UPDATE
+//BLNDV1_BLNDV_UNDERFLOW_INTERRUPT
+//BLNDV1_BLNDV_V_UPDATE_LOCK
+//BLNDV1_BLNDV_REG_UPDATE_STATUS
+
+
+// addressBlock: dce_dc_crtcv1_dispdec
+//CRTCV1_CRTCV_H_BLANK_EARLY_NUM
+//CRTCV1_CRTCV_H_TOTAL
+//CRTCV1_CRTCV_H_BLANK_START_END
+//CRTCV1_CRTCV_H_SYNC_A
+//CRTCV1_CRTCV_H_SYNC_A_CNTL
+//CRTCV1_CRTCV_H_SYNC_B
+//CRTCV1_CRTCV_H_SYNC_B_CNTL
+//CRTCV1_CRTCV_VBI_END
+//CRTCV1_CRTCV_V_TOTAL
+//CRTCV1_CRTCV_V_TOTAL_MIN
+//CRTCV1_CRTCV_V_TOTAL_MAX
+//CRTCV1_CRTCV_V_TOTAL_CONTROL
+//CRTCV1_CRTCV_V_TOTAL_INT_STATUS
+//CRTCV1_CRTCV_VSYNC_NOM_INT_STATUS
+//CRTCV1_CRTCV_V_BLANK_START_END
+//CRTCV1_CRTCV_V_SYNC_A
+//CRTCV1_CRTCV_V_SYNC_A_CNTL
+//CRTCV1_CRTCV_V_SYNC_B
+//CRTCV1_CRTCV_V_SYNC_B_CNTL
+//CRTCV1_CRTCV_DTMTEST_CNTL
+//CRTCV1_CRTCV_DTMTEST_STATUS_POSITION
+//CRTCV1_CRTCV_TRIGA_CNTL
+//CRTCV1_CRTCV_TRIGA_MANUAL_TRIG
+//CRTCV1_CRTCV_TRIGB_CNTL
+//CRTCV1_CRTCV_TRIGB_MANUAL_TRIG
+//CRTCV1_CRTCV_FORCE_COUNT_NOW_CNTL
+//CRTCV1_CRTCV_FLOW_CONTROL
+//CRTCV1_CRTCV_STEREO_FORCE_NEXT_EYE
+//CRTCV1_CRTCV_AVSYNC_COUNTER
+//CRTCV1_CRTCV_CONTROL
+//CRTCV1_CRTCV_BLANK_CONTROL
+//CRTCV1_CRTCV_INTERLACE_CONTROL
+//CRTCV1_CRTCV_INTERLACE_STATUS
+//CRTCV1_CRTCV_FIELD_INDICATION_CONTROL
+//CRTCV1_CRTCV_PIXEL_DATA_READBACK0
+//CRTCV1_CRTCV_PIXEL_DATA_READBACK1
+//CRTCV1_CRTCV_STATUS
+//CRTCV1_CRTCV_STATUS_POSITION
+//CRTCV1_CRTCV_NOM_VERT_POSITION
+//CRTCV1_CRTCV_STATUS_FRAME_COUNT
+//CRTCV1_CRTCV_STATUS_VF_COUNT
+//CRTCV1_CRTCV_STATUS_HV_COUNT
+//CRTCV1_CRTCV_COUNT_CONTROL
+//CRTCV1_CRTCV_COUNT_RESET
+//CRTCV1_CRTCV_MANUAL_FORCE_VSYNC_NEXT_LINE
+//CRTCV1_CRTCV_VERT_SYNC_CONTROL
+//CRTCV1_CRTCV_STEREO_STATUS
+//CRTCV1_CRTCV_STEREO_CONTROL
+//CRTCV1_CRTCV_SNAPSHOT_STATUS
+//CRTCV1_CRTCV_SNAPSHOT_CONTROL
+//CRTCV1_CRTCV_SNAPSHOT_POSITION
+//CRTCV1_CRTCV_SNAPSHOT_FRAME
+//CRTCV1_CRTCV_START_LINE_CONTROL
+//CRTCV1_CRTCV_INTERRUPT_CONTROL
+//CRTCV1_CRTCV_UPDATE_LOCK
+//CRTCV1_CRTCV_DOUBLE_BUFFER_CONTROL
+//CRTCV1_CRTCV_VGA_PARAMETER_CAPTURE_MODE
+//CRTCV1_CRTCV_TEST_PATTERN_CONTROL
+//CRTCV1_CRTCV_TEST_PATTERN_PARAMETERS
+//CRTCV1_CRTCV_TEST_PATTERN_COLOR
+//CRTCV1_CRTCV_MASTER_UPDATE_LOCK
+//CRTCV1_CRTCV_MASTER_UPDATE_MODE
+//CRTCV1_CRTCV_MVP_INBAND_CNTL_INSERT
+//CRTCV1_CRTCV_MVP_INBAND_CNTL_INSERT_TIMER
+//CRTCV1_CRTCV_MVP_STATUS
+//CRTCV1_CRTCV_MASTER_EN
+//CRTCV1_CRTCV_ALLOW_STOP_OFF_V_CNT
+//CRTCV1_CRTCV_V_UPDATE_INT_STATUS
+//CRTCV1_CRTCV_OVERSCAN_COLOR
+//CRTCV1_CRTCV_OVERSCAN_COLOR_EXT
+//CRTCV1_CRTCV_BLANK_DATA_COLOR
+//CRTCV1_CRTCV_BLANK_DATA_COLOR_EXT
+//CRTCV1_CRTCV_BLACK_COLOR
+//CRTCV1_CRTCV_BLACK_COLOR_EXT
+//CRTCV1_CRTCV_VERTICAL_INTERRUPT0_POSITION
+//CRTCV1_CRTCV_VERTICAL_INTERRUPT0_CONTROL
+//CRTCV1_CRTCV_VERTICAL_INTERRUPT1_POSITION
+//CRTCV1_CRTCV_VERTICAL_INTERRUPT1_CONTROL
+//CRTCV1_CRTCV_VERTICAL_INTERRUPT2_POSITION
+//CRTCV1_CRTCV_VERTICAL_INTERRUPT2_CONTROL
+//CRTCV1_CRTCV_CRC_CNTL
+//CRTCV1_CRTCV_CRC0_WINDOWA_X_CONTROL
+//CRTCV1_CRTCV_CRC0_WINDOWA_Y_CONTROL
+//CRTCV1_CRTCV_CRC0_WINDOWB_X_CONTROL
+//CRTCV1_CRTCV_CRC0_WINDOWB_Y_CONTROL
+//CRTCV1_CRTCV_CRC0_DATA_RG
+//CRTCV1_CRTCV_CRC0_DATA_B
+//CRTCV1_CRTCV_CRC1_WINDOWA_X_CONTROL
+//CRTCV1_CRTCV_CRC1_WINDOWA_Y_CONTROL
+//CRTCV1_CRTCV_CRC1_WINDOWB_X_CONTROL
+//CRTCV1_CRTCV_CRC1_WINDOWB_Y_CONTROL
+//CRTCV1_CRTCV_CRC1_DATA_RG
+//CRTCV1_CRTCV_CRC1_DATA_B
+//CRTCV1_CRTCV_EXT_TIMING_SYNC_CONTROL
+//CRTCV1_CRTCV_EXT_TIMING_SYNC_WINDOW_START
+//CRTCV1_CRTCV_EXT_TIMING_SYNC_WINDOW_END
+//CRTCV1_CRTCV_EXT_TIMING_SYNC_LOSS_INTERRUPT_CONTROL
+//CRTCV1_CRTCV_EXT_TIMING_SYNC_INTERRUPT_CONTROL
+//CRTCV1_CRTCV_EXT_TIMING_SYNC_SIGNAL_INTERRUPT_CONTROL
+//CRTCV1_CRTCV_STATIC_SCREEN_CONTROL
+//CRTCV1_CRTCV_3D_STRUCTURE_CONTROL
+//CRTCV1_CRTCV_GSL_VSYNC_GAP
+//CRTCV1_CRTCV_GSL_WINDOW
+//CRTCV1_CRTCV_GSL_CONTROL
+
+
+// addressBlock: dce_dc_hpd0_dispdec
+//HPD0_DC_HPD_INT_STATUS
+#define HPD0_DC_HPD_INT_STATUS__DC_HPD_SENSE__SHIFT                                                           0x1
+#define HPD0_DC_HPD_INT_STATUS__DC_HPD_SENSE_DELAYED__SHIFT                                                   0x4
+#define HPD0_DC_HPD_INT_STATUS__DC_HPD_SENSE_MASK                                                             0x00000002L
+#define HPD0_DC_HPD_INT_STATUS__DC_HPD_SENSE_DELAYED_MASK                                                     0x00000010L
+//HPD0_DC_HPD_INT_CONTROL
+#define HPD0_DC_HPD_INT_CONTROL__DC_HPD_INT_POLARITY__SHIFT                                                   0x8
+#define HPD0_DC_HPD_INT_CONTROL__DC_HPD_INT_ACK_MASK                                                          0x00000001L
+#define HPD0_DC_HPD_INT_CONTROL__DC_HPD_INT_POLARITY_MASK                                                     0x00000100L
+#define HPD0_DC_HPD_INT_CONTROL__DC_HPD_INT_EN_MASK                                                           0x00010000L
+#define HPD0_DC_HPD_INT_CONTROL__DC_HPD_RX_INT_ACK_MASK                                                       0x00100000L
+#define HPD0_DC_HPD_INT_CONTROL__DC_HPD_RX_INT_EN_MASK                                                        0x01000000L
+//HPD0_DC_HPD_CONTROL
+#define HPD0_DC_HPD_CONTROL__DC_HPD_EN__SHIFT                                                                 0x1c
+#define HPD0_DC_HPD_CONTROL__DC_HPD_EN_MASK                                                                   0x10000000L
+//HPD0_DC_HPD_FAST_TRAIN_CNTL
+//HPD0_DC_HPD_TOGGLE_FILT_CNTL
+#define HPD0_DC_HPD_TOGGLE_FILT_CNTL__DC_HPD_CONNECT_INT_DELAY__SHIFT                                         0x0
+#define HPD0_DC_HPD_TOGGLE_FILT_CNTL__DC_HPD_DISCONNECT_INT_DELAY__SHIFT                                      0x14
+#define HPD0_DC_HPD_TOGGLE_FILT_CNTL__DC_HPD_CONNECT_INT_DELAY_MASK                                           0x000000FFL
+#define HPD0_DC_HPD_TOGGLE_FILT_CNTL__DC_HPD_DISCONNECT_INT_DELAY_MASK                                        0x0FF00000L
+
+
+// addressBlock: dce_dc_hpd1_dispdec
+//HPD1_DC_HPD_INT_STATUS
+//HPD1_DC_HPD_INT_CONTROL
+#define HPD1_DC_HPD_INT_CONTROL__DC_HPD_INT_ACK_MASK                                                          0x00000001L
+#define HPD1_DC_HPD_INT_CONTROL__DC_HPD_INT_EN_MASK                                                           0x00010000L
+#define HPD1_DC_HPD_INT_CONTROL__DC_HPD_RX_INT_ACK_MASK                                                       0x00100000L
+#define HPD1_DC_HPD_INT_CONTROL__DC_HPD_RX_INT_EN_MASK                                                        0x01000000L
+//HPD1_DC_HPD_CONTROL
+//HPD1_DC_HPD_FAST_TRAIN_CNTL
+//HPD1_DC_HPD_TOGGLE_FILT_CNTL
+
+
+// addressBlock: dce_dc_hpd2_dispdec
+//HPD2_DC_HPD_INT_STATUS
+//HPD2_DC_HPD_INT_CONTROL
+#define HPD2_DC_HPD_INT_CONTROL__DC_HPD_INT_ACK_MASK                                                          0x00000001L
+#define HPD2_DC_HPD_INT_CONTROL__DC_HPD_INT_EN_MASK                                                           0x00010000L
+#define HPD2_DC_HPD_INT_CONTROL__DC_HPD_RX_INT_ACK_MASK                                                       0x00100000L
+#define HPD2_DC_HPD_INT_CONTROL__DC_HPD_RX_INT_EN_MASK                                                        0x01000000L
+//HPD2_DC_HPD_CONTROL
+//HPD2_DC_HPD_FAST_TRAIN_CNTL
+//HPD2_DC_HPD_TOGGLE_FILT_CNTL
+
+
+// addressBlock: dce_dc_hpd3_dispdec
+//HPD3_DC_HPD_INT_STATUS
+//HPD3_DC_HPD_INT_CONTROL
+#define HPD3_DC_HPD_INT_CONTROL__DC_HPD_INT_ACK_MASK                                                          0x00000001L
+#define HPD3_DC_HPD_INT_CONTROL__DC_HPD_INT_EN_MASK                                                           0x00010000L
+#define HPD3_DC_HPD_INT_CONTROL__DC_HPD_RX_INT_ACK_MASK                                                       0x00100000L
+#define HPD3_DC_HPD_INT_CONTROL__DC_HPD_RX_INT_EN_MASK                                                        0x01000000L
+//HPD3_DC_HPD_CONTROL
+//HPD3_DC_HPD_FAST_TRAIN_CNTL
+//HPD3_DC_HPD_TOGGLE_FILT_CNTL
+
+
+// addressBlock: dce_dc_hpd4_dispdec
+//HPD4_DC_HPD_INT_STATUS
+//HPD4_DC_HPD_INT_CONTROL
+#define HPD4_DC_HPD_INT_CONTROL__DC_HPD_INT_ACK_MASK                                                          0x00000001L
+#define HPD4_DC_HPD_INT_CONTROL__DC_HPD_INT_EN_MASK                                                           0x00010000L
+#define HPD4_DC_HPD_INT_CONTROL__DC_HPD_RX_INT_ACK_MASK                                                       0x00100000L
+#define HPD4_DC_HPD_INT_CONTROL__DC_HPD_RX_INT_EN_MASK                                                        0x01000000L
+//HPD4_DC_HPD_CONTROL
+//HPD4_DC_HPD_FAST_TRAIN_CNTL
+//HPD4_DC_HPD_TOGGLE_FILT_CNTL
+
+
+// addressBlock: dce_dc_hpd5_dispdec
+//HPD5_DC_HPD_INT_STATUS
+//HPD5_DC_HPD_INT_CONTROL
+#define HPD5_DC_HPD_INT_CONTROL__DC_HPD_INT_ACK_MASK                                                          0x00000001L
+#define HPD5_DC_HPD_INT_CONTROL__DC_HPD_INT_EN_MASK                                                           0x00010000L
+#define HPD5_DC_HPD_INT_CONTROL__DC_HPD_RX_INT_ACK_MASK                                                       0x00100000L
+#define HPD5_DC_HPD_INT_CONTROL__DC_HPD_RX_INT_EN_MASK                                                        0x01000000L
+//HPD5_DC_HPD_CONTROL
+//HPD5_DC_HPD_FAST_TRAIN_CNTL
+//HPD5_DC_HPD_TOGGLE_FILT_CNTL
+
+
+// addressBlock: dce_dc_dc_perfmon2_dispdec
+//DC_PERFMON2_PERFCOUNTER_CNTL
+//DC_PERFMON2_PERFCOUNTER_CNTL2
+//DC_PERFMON2_PERFCOUNTER_STATE
+//DC_PERFMON2_PERFMON_CNTL
+//DC_PERFMON2_PERFMON_CNTL2
+//DC_PERFMON2_PERFMON_CVALUE_INT_MISC
+//DC_PERFMON2_PERFMON_CVALUE_LOW
+//DC_PERFMON2_PERFMON_HI
+//DC_PERFMON2_PERFMON_LOW
+
+
+// addressBlock: dce_dc_dp_aux0_dispdec
+//DP_AUX0_AUX_CONTROL
+#define DP_AUX0_AUX_CONTROL__AUX_EN__SHIFT                                                                    0x0
+#define DP_AUX0_AUX_CONTROL__AUX_RESET__SHIFT                                                                 0x4
+#define DP_AUX0_AUX_CONTROL__AUX_RESET_DONE__SHIFT                                                            0x5
+#define DP_AUX0_AUX_CONTROL__AUX_LS_READ_EN__SHIFT                                                            0x8
+#define DP_AUX0_AUX_CONTROL__AUX_HPD_SEL__SHIFT                                                               0x14
+#define DP_AUX0_AUX_CONTROL__AUX_EN_MASK                                                                      0x00000001L
+#define DP_AUX0_AUX_CONTROL__AUX_RESET_MASK                                                                   0x00000010L
+#define DP_AUX0_AUX_CONTROL__AUX_RESET_DONE_MASK                                                              0x00000020L
+#define DP_AUX0_AUX_CONTROL__AUX_LS_READ_EN_MASK                                                              0x00000100L
+#define DP_AUX0_AUX_CONTROL__AUX_HPD_SEL_MASK                                                                 0x00700000L
+//DP_AUX0_AUX_SW_CONTROL
+#define DP_AUX0_AUX_SW_CONTROL__AUX_SW_GO__SHIFT                                                              0x0
+#define DP_AUX0_AUX_SW_CONTROL__AUX_SW_START_DELAY__SHIFT                                                     0x4
+#define DP_AUX0_AUX_SW_CONTROL__AUX_SW_WR_BYTES__SHIFT                                                        0x10
+#define DP_AUX0_AUX_SW_CONTROL__AUX_SW_GO_MASK                                                                0x00000001L
+#define DP_AUX0_AUX_SW_CONTROL__AUX_SW_START_DELAY_MASK                                                       0x000000F0L
+#define DP_AUX0_AUX_SW_CONTROL__AUX_SW_WR_BYTES_MASK                                                          0x001F0000L
+//DP_AUX0_AUX_ARB_CONTROL
+#define DP_AUX0_AUX_ARB_CONTROL__AUX_REG_RW_CNTL_STATUS__SHIFT                                                0x2
+#define DP_AUX0_AUX_ARB_CONTROL__AUX_SW_USE_AUX_REG_REQ__SHIFT                                                0x10
+#define DP_AUX0_AUX_ARB_CONTROL__AUX_SW_DONE_USING_AUX_REG__SHIFT                                             0x11
+#define DP_AUX0_AUX_ARB_CONTROL__AUX_REG_RW_CNTL_STATUS_MASK                                                  0x0000000CL
+#define DP_AUX0_AUX_ARB_CONTROL__AUX_SW_USE_AUX_REG_REQ_MASK                                                  0x00010000L
+#define DP_AUX0_AUX_ARB_CONTROL__AUX_SW_DONE_USING_AUX_REG_MASK                                               0x00020000L
+//DP_AUX0_AUX_INTERRUPT_CONTROL
+#define DP_AUX0_AUX_INTERRUPT_CONTROL__AUX_SW_DONE_ACK__SHIFT                                                 0x1
+#define DP_AUX0_AUX_INTERRUPT_CONTROL__AUX_SW_DONE_ACK_MASK                                                   0x00000002L
+//DP_AUX0_AUX_SW_STATUS
+#define DP_AUX0_AUX_SW_STATUS__AUX_SW_DONE__SHIFT                                                             0x0
+#define DP_AUX0_AUX_SW_STATUS__AUX_SW_REPLY_BYTE_COUNT__SHIFT                                                 0x18
+#define DP_AUX0_AUX_SW_STATUS__AUX_SW_DONE_MASK                                                               0x00000001L
+#define DP_AUX0_AUX_SW_STATUS__AUX_SW_REPLY_BYTE_COUNT_MASK                                                   0x1F000000L
+//DP_AUX0_AUX_LS_STATUS
+//DP_AUX0_AUX_SW_DATA
+#define DP_AUX0_AUX_SW_DATA__AUX_SW_DATA_RW__SHIFT                                                            0x0
+#define DP_AUX0_AUX_SW_DATA__AUX_SW_DATA__SHIFT                                                               0x8
+#define DP_AUX0_AUX_SW_DATA__AUX_SW_INDEX__SHIFT                                                              0x10
+#define DP_AUX0_AUX_SW_DATA__AUX_SW_AUTOINCREMENT_DISABLE__SHIFT                                              0x1f
+#define DP_AUX0_AUX_SW_DATA__AUX_SW_DATA_RW_MASK                                                              0x00000001L
+#define DP_AUX0_AUX_SW_DATA__AUX_SW_DATA_MASK                                                                 0x0000FF00L
+#define DP_AUX0_AUX_SW_DATA__AUX_SW_INDEX_MASK                                                                0x001F0000L
+#define DP_AUX0_AUX_SW_DATA__AUX_SW_AUTOINCREMENT_DISABLE_MASK                                                0x80000000L
+//DP_AUX0_AUX_LS_DATA
+//DP_AUX0_AUX_DPHY_TX_REF_CONTROL
+//DP_AUX0_AUX_DPHY_TX_CONTROL
+#define DP_AUX0_AUX_DPHY_TX_CONTROL__AUX_TX_PRECHARGE_LEN__SHIFT                                              0x0
+#define DP_AUX0_AUX_DPHY_TX_CONTROL__AUX_TX_PRECHARGE_SYMBOLS__SHIFT                                          0x8
+#define DP_AUX0_AUX_DPHY_TX_CONTROL__AUX_MODE_DET_CHECK_DELAY__SHIFT                                          0x10
+#define DP_AUX0_AUX_DPHY_TX_CONTROL__AUX_TX_PRECHARGE_LEN_MASK                                                0x00000007L
+#define DP_AUX0_AUX_DPHY_TX_CONTROL__AUX_TX_PRECHARGE_SYMBOLS_MASK                                            0x00003F00L
+#define DP_AUX0_AUX_DPHY_TX_CONTROL__AUX_MODE_DET_CHECK_DELAY_MASK                                            0x00070000L
+//DP_AUX0_AUX_DPHY_RX_CONTROL0
+#define DP_AUX0_AUX_DPHY_RX_CONTROL0__AUX_RX_START_WINDOW__SHIFT                                              0x4
+#define DP_AUX0_AUX_DPHY_RX_CONTROL0__AUX_RX_RECEIVE_WINDOW__SHIFT                                            0x8
+#define DP_AUX0_AUX_DPHY_RX_CONTROL0__AUX_RX_HALF_SYM_DETECT_LEN__SHIFT                                       0xc
+#define DP_AUX0_AUX_DPHY_RX_CONTROL0__AUX_RX_TRANSITION_FILTER_EN__SHIFT                                      0x10
+#define DP_AUX0_AUX_DPHY_RX_CONTROL0__AUX_RX_ALLOW_BELOW_THRESHOLD_PHASE_DETECT__SHIFT                        0x11
+#define DP_AUX0_AUX_DPHY_RX_CONTROL0__AUX_RX_ALLOW_BELOW_THRESHOLD_START__SHIFT                               0x12
+#define DP_AUX0_AUX_DPHY_RX_CONTROL0__AUX_RX_ALLOW_BELOW_THRESHOLD_STOP__SHIFT                                0x13
+#define DP_AUX0_AUX_DPHY_RX_CONTROL0__AUX_RX_PHASE_DETECT_LEN__SHIFT                                          0x14
+#define DP_AUX0_AUX_DPHY_RX_CONTROL0__AUX_RX_DETECTION_THRESHOLD__SHIFT                                       0x1c
+#define DP_AUX0_AUX_DPHY_RX_CONTROL0__AUX_RX_START_WINDOW_MASK                                                0x00000070L
+#define DP_AUX0_AUX_DPHY_RX_CONTROL0__AUX_RX_RECEIVE_WINDOW_MASK                                              0x00000700L
+#define DP_AUX0_AUX_DPHY_RX_CONTROL0__AUX_RX_HALF_SYM_DETECT_LEN_MASK                                         0x00003000L
+#define DP_AUX0_AUX_DPHY_RX_CONTROL0__AUX_RX_TRANSITION_FILTER_EN_MASK                                        0x00010000L
+#define DP_AUX0_AUX_DPHY_RX_CONTROL0__AUX_RX_ALLOW_BELOW_THRESHOLD_PHASE_DETECT_MASK                          0x00020000L
+#define DP_AUX0_AUX_DPHY_RX_CONTROL0__AUX_RX_ALLOW_BELOW_THRESHOLD_START_MASK                                 0x00040000L
+#define DP_AUX0_AUX_DPHY_RX_CONTROL0__AUX_RX_ALLOW_BELOW_THRESHOLD_STOP_MASK                                  0x00080000L
+#define DP_AUX0_AUX_DPHY_RX_CONTROL0__AUX_RX_PHASE_DETECT_LEN_MASK                                            0x00300000L
+#define DP_AUX0_AUX_DPHY_RX_CONTROL0__AUX_RX_DETECTION_THRESHOLD_MASK                                         0x70000000L
+//DP_AUX0_AUX_DPHY_RX_CONTROL1
+#define DP_AUX0_AUX_DPHY_RX_CONTROL1__AUX_RX_PRECHARGE_SKIP__SHIFT                                            0x0
+#define DP_AUX0_AUX_DPHY_RX_CONTROL1__AUX_RX_PRECHARGE_SKIP_MASK                                              0x000000FFL
+//DP_AUX0_AUX_DPHY_TX_STATUS
+//DP_AUX0_AUX_DPHY_RX_STATUS
+//DP_AUX0_AUX_GTC_SYNC_ERROR_CONTROL
+//DP_AUX0_AUX_GTC_SYNC_CONTROLLER_STATUS
+//DP_AUX0_AUX_GTC_SYNC_STATUS
+
+
+// addressBlock: dce_dc_dp_aux1_dispdec
+//DP_AUX1_AUX_CONTROL
+//DP_AUX1_AUX_SW_CONTROL
+//DP_AUX1_AUX_ARB_CONTROL
+//DP_AUX1_AUX_INTERRUPT_CONTROL
+//DP_AUX1_AUX_SW_STATUS
+//DP_AUX1_AUX_LS_STATUS
+//DP_AUX1_AUX_SW_DATA
+//DP_AUX1_AUX_LS_DATA
+//DP_AUX1_AUX_DPHY_TX_REF_CONTROL
+//DP_AUX1_AUX_DPHY_TX_CONTROL
+//DP_AUX1_AUX_DPHY_RX_CONTROL0
+//DP_AUX1_AUX_DPHY_RX_CONTROL1
+//DP_AUX1_AUX_DPHY_TX_STATUS
+//DP_AUX1_AUX_DPHY_RX_STATUS
+//DP_AUX1_AUX_GTC_SYNC_ERROR_CONTROL
+//DP_AUX1_AUX_GTC_SYNC_CONTROLLER_STATUS
+//DP_AUX1_AUX_GTC_SYNC_STATUS
+
+
+// addressBlock: dce_dc_dp_aux2_dispdec
+//DP_AUX2_AUX_CONTROL
+//DP_AUX2_AUX_SW_CONTROL
+//DP_AUX2_AUX_ARB_CONTROL
+//DP_AUX2_AUX_INTERRUPT_CONTROL
+//DP_AUX2_AUX_SW_STATUS
+//DP_AUX2_AUX_LS_STATUS
+//DP_AUX2_AUX_SW_DATA
+//DP_AUX2_AUX_LS_DATA
+//DP_AUX2_AUX_DPHY_TX_REF_CONTROL
+//DP_AUX2_AUX_DPHY_TX_CONTROL
+//DP_AUX2_AUX_DPHY_RX_CONTROL0
+//DP_AUX2_AUX_DPHY_RX_CONTROL1
+//DP_AUX2_AUX_DPHY_TX_STATUS
+//DP_AUX2_AUX_DPHY_RX_STATUS
+//DP_AUX2_AUX_GTC_SYNC_ERROR_CONTROL
+//DP_AUX2_AUX_GTC_SYNC_CONTROLLER_STATUS
+//DP_AUX2_AUX_GTC_SYNC_STATUS
+
+
+// addressBlock: dce_dc_dp_aux3_dispdec
+//DP_AUX3_AUX_CONTROL
+//DP_AUX3_AUX_SW_CONTROL
+//DP_AUX3_AUX_ARB_CONTROL
+//DP_AUX3_AUX_INTERRUPT_CONTROL
+//DP_AUX3_AUX_SW_STATUS
+//DP_AUX3_AUX_LS_STATUS
+//DP_AUX3_AUX_SW_DATA
+//DP_AUX3_AUX_LS_DATA
+//DP_AUX3_AUX_DPHY_TX_REF_CONTROL
+//DP_AUX3_AUX_DPHY_TX_CONTROL
+//DP_AUX3_AUX_DPHY_RX_CONTROL0
+//DP_AUX3_AUX_DPHY_RX_CONTROL1
+//DP_AUX3_AUX_DPHY_TX_STATUS
+//DP_AUX3_AUX_DPHY_RX_STATUS
+//DP_AUX3_AUX_GTC_SYNC_ERROR_CONTROL
+//DP_AUX3_AUX_GTC_SYNC_CONTROLLER_STATUS
+//DP_AUX3_AUX_GTC_SYNC_STATUS
+
+
+// addressBlock: dce_dc_dp_aux4_dispdec
+//DP_AUX4_AUX_CONTROL
+//DP_AUX4_AUX_SW_CONTROL
+//DP_AUX4_AUX_ARB_CONTROL
+//DP_AUX4_AUX_INTERRUPT_CONTROL
+//DP_AUX4_AUX_SW_STATUS
+//DP_AUX4_AUX_LS_STATUS
+//DP_AUX4_AUX_SW_DATA
+//DP_AUX4_AUX_LS_DATA
+//DP_AUX4_AUX_DPHY_TX_REF_CONTROL
+//DP_AUX4_AUX_DPHY_TX_CONTROL
+//DP_AUX4_AUX_DPHY_RX_CONTROL0
+//DP_AUX4_AUX_DPHY_RX_CONTROL1
+//DP_AUX4_AUX_DPHY_TX_STATUS
+//DP_AUX4_AUX_DPHY_RX_STATUS
+//DP_AUX4_AUX_GTC_SYNC_ERROR_CONTROL
+//DP_AUX4_AUX_GTC_SYNC_CONTROLLER_STATUS
+//DP_AUX4_AUX_GTC_SYNC_STATUS
+
+
+// addressBlock: dce_dc_dp_aux5_dispdec
+//DP_AUX5_AUX_CONTROL
+//DP_AUX5_AUX_SW_CONTROL
+//DP_AUX5_AUX_ARB_CONTROL
+//DP_AUX5_AUX_INTERRUPT_CONTROL
+//DP_AUX5_AUX_SW_STATUS
+//DP_AUX5_AUX_LS_STATUS
+//DP_AUX5_AUX_SW_DATA
+//DP_AUX5_AUX_LS_DATA
+//DP_AUX5_AUX_DPHY_TX_REF_CONTROL
+//DP_AUX5_AUX_DPHY_TX_CONTROL
+//DP_AUX5_AUX_DPHY_RX_CONTROL0
+//DP_AUX5_AUX_DPHY_RX_CONTROL1
+//DP_AUX5_AUX_DPHY_TX_STATUS
+//DP_AUX5_AUX_DPHY_RX_STATUS
+//DP_AUX5_AUX_GTC_SYNC_ERROR_CONTROL
+//DP_AUX5_AUX_GTC_SYNC_CONTROLLER_STATUS
+//DP_AUX5_AUX_GTC_SYNC_STATUS
+
+
+// addressBlock: dce_dc_dig0_dispdec
+//DIG0_DIG_FE_CNTL
+#define DIG0_DIG_FE_CNTL__DIG_SOURCE_SELECT__SHIFT                                                            0x0
+#define DIG0_DIG_FE_CNTL__DIG_STEREOSYNC_SELECT__SHIFT                                                        0x4
+#define DIG0_DIG_FE_CNTL__DIG_STEREOSYNC_GATE_EN__SHIFT                                                       0x8
+#define DIG0_DIG_FE_CNTL__DIG_START__SHIFT                                                                    0xa
+#define DIG0_DIG_FE_CNTL__DIG_SYMCLK_FE_ON__SHIFT                                                             0x18
+#define DIG0_DIG_FE_CNTL__TMDS_PIXEL_ENCODING__SHIFT                                                          0x1c
+#define DIG0_DIG_FE_CNTL__TMDS_COLOR_FORMAT__SHIFT                                                            0x1e
+#define DIG0_DIG_FE_CNTL__DIG_SOURCE_SELECT_MASK                                                              0x00000007L
+#define DIG0_DIG_FE_CNTL__DIG_STEREOSYNC_SELECT_MASK                                                          0x00000070L
+#define DIG0_DIG_FE_CNTL__DIG_STEREOSYNC_GATE_EN_MASK                                                         0x00000100L
+#define DIG0_DIG_FE_CNTL__DIG_START_MASK                                                                      0x00000400L
+#define DIG0_DIG_FE_CNTL__DIG_SYMCLK_FE_ON_MASK                                                               0x01000000L
+#define DIG0_DIG_FE_CNTL__TMDS_PIXEL_ENCODING_MASK                                                            0x10000000L
+#define DIG0_DIG_FE_CNTL__TMDS_COLOR_FORMAT_MASK                                                              0xC0000000L
+//DIG0_DIG_OUTPUT_CRC_CNTL
+//DIG0_DIG_OUTPUT_CRC_RESULT
+//DIG0_DIG_CLOCK_PATTERN
+#define DIG0_DIG_CLOCK_PATTERN__DIG_CLOCK_PATTERN__SHIFT                                                      0x0
+#define DIG0_DIG_CLOCK_PATTERN__DIG_CLOCK_PATTERN_MASK                                                        0x000003FFL
+//DIG0_DIG_TEST_PATTERN
+//DIG0_DIG_RANDOM_PATTERN_SEED
+//DIG0_DIG_FIFO_STATUS
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_LEVEL_ERROR__SHIFT                                                     0x0
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_USE_OVERWRITE_LEVEL__SHIFT                                             0x1
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_OVERWRITE_LEVEL__SHIFT                                                 0x2
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_ERROR_ACK__SHIFT                                                       0x8
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_CAL_AVERAGE_LEVEL__SHIFT                                               0xa
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_MAXIMUM_LEVEL__SHIFT                                                   0x10
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_MINIMUM_LEVEL__SHIFT                                                   0x16
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_READ_CLOCK_SRC__SHIFT                                                  0x1a
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_CALIBRATED__SHIFT                                                      0x1d
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_FORCE_RECAL_AVERAGE__SHIFT                                             0x1e
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_FORCE_RECOMP_MINMAX__SHIFT                                             0x1f
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_LEVEL_ERROR_MASK                                                       0x00000001L
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_USE_OVERWRITE_LEVEL_MASK                                               0x00000002L
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_OVERWRITE_LEVEL_MASK                                                   0x000000FCL
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_ERROR_ACK_MASK                                                         0x00000100L
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_CAL_AVERAGE_LEVEL_MASK                                                 0x0000FC00L
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_MAXIMUM_LEVEL_MASK                                                     0x001F0000L
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_MINIMUM_LEVEL_MASK                                                     0x03C00000L
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_READ_CLOCK_SRC_MASK                                                    0x04000000L
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_CALIBRATED_MASK                                                        0x20000000L
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_FORCE_RECAL_AVERAGE_MASK                                               0x40000000L
+#define DIG0_DIG_FIFO_STATUS__DIG_FIFO_FORCE_RECOMP_MINMAX_MASK                                               0x80000000L
+//DIG0_HDMI_CONTROL
+#define DIG0_HDMI_CONTROL__HDMI_KEEPOUT_MODE__SHIFT                                                           0x0
+#define DIG0_HDMI_CONTROL__HDMI_DATA_SCRAMBLE_EN__SHIFT                                                       0x1
+#define DIG0_HDMI_CONTROL__HDMI_CLOCK_CHANNEL_RATE__SHIFT                                                     0x2
+#define DIG0_HDMI_CONTROL__HDMI_NO_EXTRA_NULL_PACKET_FILLED__SHIFT                                            0x3
+#define DIG0_HDMI_CONTROL__HDMI_PACKET_GEN_VERSION__SHIFT                                                     0x4
+#define DIG0_HDMI_CONTROL__HDMI_DEEP_COLOR_ENABLE__SHIFT                                                      0x18
+#define DIG0_HDMI_CONTROL__HDMI_DEEP_COLOR_DEPTH__SHIFT                                                       0x1c
+#define DIG0_HDMI_CONTROL__HDMI_KEEPOUT_MODE_MASK                                                             0x00000001L
+#define DIG0_HDMI_CONTROL__HDMI_DATA_SCRAMBLE_EN_MASK                                                         0x00000002L
+#define DIG0_HDMI_CONTROL__HDMI_CLOCK_CHANNEL_RATE_MASK                                                       0x00000004L
+#define DIG0_HDMI_CONTROL__HDMI_NO_EXTRA_NULL_PACKET_FILLED_MASK                                              0x00000008L
+#define DIG0_HDMI_CONTROL__HDMI_PACKET_GEN_VERSION_MASK                                                       0x00000010L
+#define DIG0_HDMI_CONTROL__HDMI_DEEP_COLOR_ENABLE_MASK                                                        0x01000000L
+#define DIG0_HDMI_CONTROL__HDMI_DEEP_COLOR_DEPTH_MASK                                                         0x30000000L
+//DIG0_HDMI_STATUS
+//DIG0_HDMI_AUDIO_PACKET_CONTROL
+#define DIG0_HDMI_AUDIO_PACKET_CONTROL__HDMI_AUDIO_DELAY_EN__SHIFT                                            0x4
+#define DIG0_HDMI_AUDIO_PACKET_CONTROL__HDMI_AUDIO_PACKETS_PER_LINE__SHIFT                                    0x10
+#define DIG0_HDMI_AUDIO_PACKET_CONTROL__HDMI_AUDIO_DELAY_EN_MASK                                              0x00000030L
+#define DIG0_HDMI_AUDIO_PACKET_CONTROL__HDMI_AUDIO_PACKETS_PER_LINE_MASK                                      0x001F0000L
+//DIG0_HDMI_ACR_PACKET_CONTROL
+#define DIG0_HDMI_ACR_PACKET_CONTROL__HDMI_ACR_SOURCE__SHIFT                                                  0x8
+#define DIG0_HDMI_ACR_PACKET_CONTROL__HDMI_ACR_AUTO_SEND__SHIFT                                               0xc
+#define DIG0_HDMI_ACR_PACKET_CONTROL__HDMI_ACR_AUDIO_PRIORITY__SHIFT                                          0x1f
+#define DIG0_HDMI_ACR_PACKET_CONTROL__HDMI_ACR_SOURCE_MASK                                                    0x00000100L
+#define DIG0_HDMI_ACR_PACKET_CONTROL__HDMI_ACR_AUTO_SEND_MASK                                                 0x00001000L
+#define DIG0_HDMI_ACR_PACKET_CONTROL__HDMI_ACR_AUDIO_PRIORITY_MASK                                            0x80000000L
+//DIG0_HDMI_VBI_PACKET_CONTROL
+#define DIG0_HDMI_VBI_PACKET_CONTROL__HDMI_NULL_SEND__SHIFT                                                   0x0
+#define DIG0_HDMI_VBI_PACKET_CONTROL__HDMI_GC_SEND__SHIFT                                                     0x4
+#define DIG0_HDMI_VBI_PACKET_CONTROL__HDMI_GC_CONT__SHIFT                                                     0x5
+#define DIG0_HDMI_VBI_PACKET_CONTROL__HDMI_ACP_SEND__SHIFT                                                    0xc
+#define DIG0_HDMI_VBI_PACKET_CONTROL__HDMI_NULL_SEND_MASK                                                     0x00000001L
+#define DIG0_HDMI_VBI_PACKET_CONTROL__HDMI_GC_SEND_MASK                                                       0x00000010L
+#define DIG0_HDMI_VBI_PACKET_CONTROL__HDMI_GC_CONT_MASK                                                       0x00000020L
+#define DIG0_HDMI_VBI_PACKET_CONTROL__HDMI_ACP_SEND_MASK                                                      0x00001000L
+//DIG0_HDMI_INFOFRAME_CONTROL0
+#define DIG0_HDMI_INFOFRAME_CONTROL0__HDMI_AVI_INFO_SEND__SHIFT                                               0x0
+#define DIG0_HDMI_INFOFRAME_CONTROL0__HDMI_AVI_INFO_CONT__SHIFT                                               0x1
+#define DIG0_HDMI_INFOFRAME_CONTROL0__HDMI_AUDIO_INFO_SEND__SHIFT                                             0x4
+#define DIG0_HDMI_INFOFRAME_CONTROL0__HDMI_AVI_INFO_SEND_MASK                                                 0x00000001L
+#define DIG0_HDMI_INFOFRAME_CONTROL0__HDMI_AVI_INFO_CONT_MASK                                                 0x00000002L
+#define DIG0_HDMI_INFOFRAME_CONTROL0__HDMI_AUDIO_INFO_SEND_MASK                                               0x00000010L
+//DIG0_HDMI_INFOFRAME_CONTROL1
+#define DIG0_HDMI_INFOFRAME_CONTROL1__HDMI_AVI_INFO_LINE__SHIFT                                               0x0
+#define DIG0_HDMI_INFOFRAME_CONTROL1__HDMI_AUDIO_INFO_LINE__SHIFT                                             0x8
+#define DIG0_HDMI_INFOFRAME_CONTROL1__HDMI_AVI_INFO_LINE_MASK                                                 0x0000003FL
+#define DIG0_HDMI_INFOFRAME_CONTROL1__HDMI_AUDIO_INFO_LINE_MASK                                               0x00003F00L
+//DIG0_HDMI_GENERIC_PACKET_CONTROL0
+#define DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC0_SEND__SHIFT                                          0x0
+#define DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC0_CONT__SHIFT                                          0x1
+#define DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC1_SEND__SHIFT                                          0x4
+#define DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC1_CONT__SHIFT                                          0x5
+#define DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC0_LINE__SHIFT                                          0x10
+#define DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC1_LINE__SHIFT                                          0x18
+#define DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC0_SEND_MASK                                            0x00000001L
+#define DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC0_CONT_MASK                                            0x00000002L
+#define DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC1_SEND_MASK                                            0x00000010L
+#define DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC1_CONT_MASK                                            0x00000020L
+#define DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC0_LINE_MASK                                            0x003F0000L
+#define DIG0_HDMI_GENERIC_PACKET_CONTROL0__HDMI_GENERIC1_LINE_MASK                                            0x3F000000L
+//DIG0_AFMT_INTERRUPT_STATUS
+//DIG0_HDMI_GC
+#define DIG0_HDMI_GC__HDMI_GC_AVMUTE__SHIFT                                                                   0x0
+#define DIG0_HDMI_GC__HDMI_GC_AVMUTE_MASK                                                                     0x00000001L
+//DIG0_AFMT_AUDIO_PACKET_CONTROL2
+#define DIG0_AFMT_AUDIO_PACKET_CONTROL2__AFMT_AUDIO_LAYOUT_OVRD__SHIFT                                        0x0
+#define DIG0_AFMT_AUDIO_PACKET_CONTROL2__AFMT_AUDIO_CHANNEL_ENABLE__SHIFT                                     0x8
+#define DIG0_AFMT_AUDIO_PACKET_CONTROL2__AFMT_60958_OSF_OVRD__SHIFT                                           0x1c
+#define DIG0_AFMT_AUDIO_PACKET_CONTROL2__AFMT_AUDIO_LAYOUT_OVRD_MASK                                          0x00000001L
+#define DIG0_AFMT_AUDIO_PACKET_CONTROL2__AFMT_AUDIO_CHANNEL_ENABLE_MASK                                       0x0000FF00L
+#define DIG0_AFMT_AUDIO_PACKET_CONTROL2__AFMT_60958_OSF_OVRD_MASK                                             0x10000000L
+//DIG0_AFMT_ISRC1_0
+//DIG0_AFMT_ISRC1_1
+//DIG0_AFMT_ISRC1_2
+//DIG0_AFMT_ISRC1_3
+//DIG0_AFMT_ISRC1_4
+//DIG0_AFMT_ISRC2_0
+//DIG0_AFMT_ISRC2_1
+//DIG0_AFMT_ISRC2_2
+//DIG0_AFMT_ISRC2_3
+//DIG0_AFMT_AVI_INFO0
+//DIG0_AFMT_AVI_INFO1
+//DIG0_AFMT_AVI_INFO2
+//DIG0_AFMT_AVI_INFO3
+#define DIG0_AFMT_AVI_INFO3__AFMT_AVI_INFO_VERSION__SHIFT                                                     0x18
+#define DIG0_AFMT_AVI_INFO3__AFMT_AVI_INFO_VERSION_MASK                                                       0xFF000000L
+//DIG0_AFMT_MPEG_INFO0
+//DIG0_AFMT_MPEG_INFO1
+//DIG0_AFMT_GENERIC_HDR
+#define DIG0_AFMT_GENERIC_HDR__AFMT_GENERIC_HB0__SHIFT                                                        0x0
+#define DIG0_AFMT_GENERIC_HDR__AFMT_GENERIC_HB1__SHIFT                                                        0x8
+#define DIG0_AFMT_GENERIC_HDR__AFMT_GENERIC_HB2__SHIFT                                                        0x10
+#define DIG0_AFMT_GENERIC_HDR__AFMT_GENERIC_HB3__SHIFT                                                        0x18
+#define DIG0_AFMT_GENERIC_HDR__AFMT_GENERIC_HB0_MASK                                                          0x000000FFL
+#define DIG0_AFMT_GENERIC_HDR__AFMT_GENERIC_HB1_MASK                                                          0x0000FF00L
+#define DIG0_AFMT_GENERIC_HDR__AFMT_GENERIC_HB2_MASK                                                          0x00FF0000L
+#define DIG0_AFMT_GENERIC_HDR__AFMT_GENERIC_HB3_MASK                                                          0xFF000000L
+//DIG0_AFMT_GENERIC_0
+//DIG0_AFMT_GENERIC_1
+//DIG0_AFMT_GENERIC_2
+//DIG0_AFMT_GENERIC_3
+//DIG0_AFMT_GENERIC_4
+//DIG0_AFMT_GENERIC_5
+//DIG0_AFMT_GENERIC_6
+//DIG0_AFMT_GENERIC_7
+//DIG0_HDMI_GENERIC_PACKET_CONTROL1
+//DIG0_HDMI_ACR_32_0
+#define DIG0_HDMI_ACR_32_0__HDMI_ACR_CTS_32__SHIFT                                                            0xc
+#define DIG0_HDMI_ACR_32_0__HDMI_ACR_CTS_32_MASK                                                              0xFFFFF000L
+//DIG0_HDMI_ACR_32_1
+#define DIG0_HDMI_ACR_32_1__HDMI_ACR_N_32__SHIFT                                                              0x0
+#define DIG0_HDMI_ACR_32_1__HDMI_ACR_N_32_MASK                                                                0x000FFFFFL
+//DIG0_HDMI_ACR_44_0
+#define DIG0_HDMI_ACR_44_0__HDMI_ACR_CTS_44__SHIFT                                                            0xc
+#define DIG0_HDMI_ACR_44_0__HDMI_ACR_CTS_44_MASK                                                              0xFFFFF000L
+//DIG0_HDMI_ACR_44_1
+#define DIG0_HDMI_ACR_44_1__HDMI_ACR_N_44__SHIFT                                                              0x0
+#define DIG0_HDMI_ACR_44_1__HDMI_ACR_N_44_MASK                                                                0x000FFFFFL
+//DIG0_HDMI_ACR_48_0
+#define DIG0_HDMI_ACR_48_0__HDMI_ACR_CTS_48__SHIFT                                                            0xc
+#define DIG0_HDMI_ACR_48_0__HDMI_ACR_CTS_48_MASK                                                              0xFFFFF000L
+//DIG0_HDMI_ACR_48_1
+#define DIG0_HDMI_ACR_48_1__HDMI_ACR_N_48__SHIFT                                                              0x0
+#define DIG0_HDMI_ACR_48_1__HDMI_ACR_N_48_MASK                                                                0x000FFFFFL
+//DIG0_HDMI_ACR_STATUS_0
+//DIG0_HDMI_ACR_STATUS_1
+//DIG0_AFMT_AUDIO_INFO0
+//DIG0_AFMT_AUDIO_INFO1
+//DIG0_AFMT_60958_0
+#define DIG0_AFMT_60958_0__AFMT_60958_CS_CHANNEL_NUMBER_L__SHIFT                                              0x14
+#define DIG0_AFMT_60958_0__AFMT_60958_CS_CLOCK_ACCURACY__SHIFT                                                0x1c
+#define DIG0_AFMT_60958_0__AFMT_60958_CS_CHANNEL_NUMBER_L_MASK                                                0x00F00000L
+#define DIG0_AFMT_60958_0__AFMT_60958_CS_CLOCK_ACCURACY_MASK                                                  0x30000000L
+//DIG0_AFMT_60958_1
+#define DIG0_AFMT_60958_1__AFMT_60958_CS_CHANNEL_NUMBER_R__SHIFT                                              0x14
+#define DIG0_AFMT_60958_1__AFMT_60958_CS_CHANNEL_NUMBER_R_MASK                                                0x00F00000L
+//DIG0_AFMT_AUDIO_CRC_CONTROL
+//DIG0_AFMT_RAMP_CONTROL0
+//DIG0_AFMT_RAMP_CONTROL1
+//DIG0_AFMT_RAMP_CONTROL2
+//DIG0_AFMT_RAMP_CONTROL3
+//DIG0_AFMT_60958_2
+#define DIG0_AFMT_60958_2__AFMT_60958_CS_CHANNEL_NUMBER_2__SHIFT                                              0x0
+#define DIG0_AFMT_60958_2__AFMT_60958_CS_CHANNEL_NUMBER_3__SHIFT                                              0x4
+#define DIG0_AFMT_60958_2__AFMT_60958_CS_CHANNEL_NUMBER_4__SHIFT                                              0x8
+#define DIG0_AFMT_60958_2__AFMT_60958_CS_CHANNEL_NUMBER_5__SHIFT                                              0xc
+#define DIG0_AFMT_60958_2__AFMT_60958_CS_CHANNEL_NUMBER_6__SHIFT                                              0x10
+#define DIG0_AFMT_60958_2__AFMT_60958_CS_CHANNEL_NUMBER_7__SHIFT                                              0x14
+#define DIG0_AFMT_60958_2__AFMT_60958_CS_CHANNEL_NUMBER_2_MASK                                                0x0000000FL
+#define DIG0_AFMT_60958_2__AFMT_60958_CS_CHANNEL_NUMBER_3_MASK                                                0x000000F0L
+#define DIG0_AFMT_60958_2__AFMT_60958_CS_CHANNEL_NUMBER_4_MASK                                                0x00000F00L
+#define DIG0_AFMT_60958_2__AFMT_60958_CS_CHANNEL_NUMBER_5_MASK                                                0x0000F000L
+#define DIG0_AFMT_60958_2__AFMT_60958_CS_CHANNEL_NUMBER_6_MASK                                                0x000F0000L
+#define DIG0_AFMT_60958_2__AFMT_60958_CS_CHANNEL_NUMBER_7_MASK                                                0x00F00000L
+//DIG0_AFMT_AUDIO_CRC_RESULT
+//DIG0_AFMT_STATUS
+//DIG0_AFMT_AUDIO_PACKET_CONTROL
+#define DIG0_AFMT_AUDIO_PACKET_CONTROL__AFMT_AUDIO_SAMPLE_SEND__SHIFT                                         0x0
+#define DIG0_AFMT_AUDIO_PACKET_CONTROL__AFMT_60958_CS_UPDATE__SHIFT                                           0x1a
+#define DIG0_AFMT_AUDIO_PACKET_CONTROL__AFMT_AUDIO_SAMPLE_SEND_MASK                                           0x00000001L
+#define DIG0_AFMT_AUDIO_PACKET_CONTROL__AFMT_60958_CS_UPDATE_MASK                                             0x04000000L
+//DIG0_AFMT_VBI_PACKET_CONTROL
+#define DIG0_AFMT_VBI_PACKET_CONTROL__AFMT_GENERIC0_UPDATE__SHIFT                                             0x2
+#define DIG0_AFMT_VBI_PACKET_CONTROL__AFMT_GENERIC2_UPDATE__SHIFT                                             0x3
+#define DIG0_AFMT_VBI_PACKET_CONTROL__AFMT_GENERIC_INDEX__SHIFT                                               0x1e
+#define DIG0_AFMT_VBI_PACKET_CONTROL__AFMT_GENERIC0_UPDATE_MASK                                               0x00000004L
+#define DIG0_AFMT_VBI_PACKET_CONTROL__AFMT_GENERIC2_UPDATE_MASK                                               0x00000008L
+#define DIG0_AFMT_VBI_PACKET_CONTROL__AFMT_GENERIC_INDEX_MASK                                                 0xC0000000L
+//DIG0_AFMT_INFOFRAME_CONTROL0
+#define DIG0_AFMT_INFOFRAME_CONTROL0__AFMT_AUDIO_INFO_UPDATE__SHIFT                                           0x7
+#define DIG0_AFMT_INFOFRAME_CONTROL0__AFMT_AUDIO_INFO_UPDATE_MASK                                             0x00000080L
+//DIG0_AFMT_AUDIO_SRC_CONTROL
+#define DIG0_AFMT_AUDIO_SRC_CONTROL__AFMT_AUDIO_SRC_SELECT__SHIFT                                             0x0
+#define DIG0_AFMT_AUDIO_SRC_CONTROL__AFMT_AUDIO_SRC_SELECT_MASK                                               0x00000007L
+//DIG0_DIG_BE_CNTL
+#define DIG0_DIG_BE_CNTL__DIG_FE_SOURCE_SELECT__SHIFT                                                         0x8
+#define DIG0_DIG_BE_CNTL__DIG_MODE__SHIFT                                                                     0x10
+#define DIG0_DIG_BE_CNTL__DIG_HPD_SELECT__SHIFT                                                               0x1c
+#define DIG0_DIG_BE_CNTL__DIG_FE_SOURCE_SELECT_MASK                                                           0x00007F00L
+#define DIG0_DIG_BE_CNTL__DIG_MODE_MASK                                                                       0x00070000L
+#define DIG0_DIG_BE_CNTL__DIG_HPD_SELECT_MASK                                                                 0x70000000L
+//DIG0_DIG_BE_EN_CNTL
+#define DIG0_DIG_BE_EN_CNTL__DIG_ENABLE__SHIFT                                                                0x0
+#define DIG0_DIG_BE_EN_CNTL__DIG_ENABLE_MASK                                                                  0x00000001L
+//DIG0_TMDS_CNTL
+//DIG0_TMDS_CONTROL_CHAR
+//DIG0_TMDS_CONTROL0_FEEDBACK
+//DIG0_TMDS_STEREOSYNC_CTL_SEL
+//DIG0_TMDS_SYNC_CHAR_PATTERN_0_1
+//DIG0_TMDS_SYNC_CHAR_PATTERN_2_3
+//DIG0_TMDS_CTL_BITS
+#define DIG0_TMDS_CTL_BITS__TMDS_CTL0__SHIFT                                                                  0x0
+#define DIG0_TMDS_CTL_BITS__TMDS_CTL0_MASK                                                                    0x00000001L
+//DIG0_TMDS_DCBALANCER_CONTROL
+//DIG0_TMDS_CTL0_1_GEN_CNTL
+//DIG0_TMDS_CTL2_3_GEN_CNTL
+//DIG0_DIG_VERSION
+//DIG0_DIG_LANE_ENABLE
+#define DIG0_DIG_LANE_ENABLE__DIG_LANE0EN__SHIFT                                                              0x0
+#define DIG0_DIG_LANE_ENABLE__DIG_LANE1EN__SHIFT                                                              0x1
+#define DIG0_DIG_LANE_ENABLE__DIG_LANE2EN__SHIFT                                                              0x2
+#define DIG0_DIG_LANE_ENABLE__DIG_LANE3EN__SHIFT                                                              0x3
+#define DIG0_DIG_LANE_ENABLE__DIG_CLK_EN__SHIFT                                                               0x8
+#define DIG0_DIG_LANE_ENABLE__DIG_LANE0EN_MASK                                                                0x00000001L
+#define DIG0_DIG_LANE_ENABLE__DIG_LANE1EN_MASK                                                                0x00000002L
+#define DIG0_DIG_LANE_ENABLE__DIG_LANE2EN_MASK                                                                0x00000004L
+#define DIG0_DIG_LANE_ENABLE__DIG_LANE3EN_MASK                                                                0x00000008L
+#define DIG0_DIG_LANE_ENABLE__DIG_CLK_EN_MASK                                                                 0x00000100L
+//DIG0_AFMT_CNTL
+#define DIG0_AFMT_CNTL__AFMT_AUDIO_CLOCK_EN__SHIFT                                                            0x0
+#define DIG0_AFMT_CNTL__AFMT_AUDIO_CLOCK_EN_MASK                                                              0x00000001L
+
+
+// addressBlock: dce_dc_dp0_dispdec
+//DP0_DP_LINK_CNTL
+#define DP0_DP_LINK_CNTL__DP_LINK_TRAINING_COMPLETE__SHIFT                                                    0x4
+#define DP0_DP_LINK_CNTL__DP_LINK_TRAINING_COMPLETE_MASK                                                      0x00000010L
+//DP0_DP_PIXEL_FORMAT
+#define DP0_DP_PIXEL_FORMAT__DP_PIXEL_ENCODING__SHIFT                                                         0x0
+#define DP0_DP_PIXEL_FORMAT__DP_DYN_RANGE__SHIFT                                                              0x8
+#define DP0_DP_PIXEL_FORMAT__DP_YCBCR_RANGE__SHIFT                                                            0x10
+#define DP0_DP_PIXEL_FORMAT__DP_COMPONENT_DEPTH__SHIFT                                                        0x18
+#define DP0_DP_PIXEL_FORMAT__DP_PIXEL_ENCODING_MASK                                                           0x00000007L
+#define DP0_DP_PIXEL_FORMAT__DP_DYN_RANGE_MASK                                                                0x00000100L
+#define DP0_DP_PIXEL_FORMAT__DP_YCBCR_RANGE_MASK                                                              0x00010000L
+#define DP0_DP_PIXEL_FORMAT__DP_COMPONENT_DEPTH_MASK                                                          0x07000000L
+//DP0_DP_MSA_COLORIMETRY
+//DP0_DP_CONFIG
+#define DP0_DP_CONFIG__DP_UDI_LANES__SHIFT                                                                    0x0
+#define DP0_DP_CONFIG__DP_UDI_LANES_MASK                                                                      0x00000003L
+//DP0_DP_VID_STREAM_CNTL
+#define DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE__SHIFT                                                   0x0
+#define DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_DIS_DEFER__SHIFT                                                0x8
+#define DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_STATUS__SHIFT                                                   0x10
+#define DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_ENABLE_MASK                                                     0x00000001L
+#define DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_DIS_DEFER_MASK                                                  0x00000300L
+#define DP0_DP_VID_STREAM_CNTL__DP_VID_STREAM_STATUS_MASK                                                     0x00010000L
+//DP0_DP_STEER_FIFO
+#define DP0_DP_STEER_FIFO__DP_STEER_FIFO_RESET__SHIFT                                                         0x0
+#define DP0_DP_STEER_FIFO__DP_STEER_FIFO_RESET_MASK                                                           0x00000001L
+//DP0_DP_MSA_MISC
+//DP0_DP_VID_TIMING
+#define DP0_DP_VID_TIMING__DP_VID_M_N_GEN_EN__SHIFT                                                           0x8
+#define DP0_DP_VID_TIMING__DP_VID_M_DOUBLE_VALUE_EN__SHIFT                                                    0x9
+#define DP0_DP_VID_TIMING__DP_VID_M_N_GEN_EN_MASK                                                             0x00000100L
+#define DP0_DP_VID_TIMING__DP_VID_M_DOUBLE_VALUE_EN_MASK                                                      0x00000200L
+//DP0_DP_VID_N
+#define DP0_DP_VID_N__DP_VID_N__SHIFT                                                                         0x0
+#define DP0_DP_VID_N__DP_VID_N_MASK                                                                           0x00FFFFFFL
+//DP0_DP_VID_M
+#define DP0_DP_VID_M__DP_VID_M__SHIFT                                                                         0x0
+#define DP0_DP_VID_M__DP_VID_M_MASK                                                                           0x00FFFFFFL
+//DP0_DP_LINK_FRAMING_CNTL
+#define DP0_DP_LINK_FRAMING_CNTL__DP_IDLE_BS_INTERVAL__SHIFT                                                  0x0
+#define DP0_DP_LINK_FRAMING_CNTL__DP_VBID_DISABLE__SHIFT                                                      0x18
+#define DP0_DP_LINK_FRAMING_CNTL__DP_VID_ENHANCED_FRAME_MODE__SHIFT                                           0x1c
+#define DP0_DP_LINK_FRAMING_CNTL__DP_IDLE_BS_INTERVAL_MASK                                                    0x0003FFFFL
+#define DP0_DP_LINK_FRAMING_CNTL__DP_VBID_DISABLE_MASK                                                        0x01000000L
+#define DP0_DP_LINK_FRAMING_CNTL__DP_VID_ENHANCED_FRAME_MODE_MASK                                             0x10000000L
+//DP0_DP_HBR2_EYE_PATTERN
+//DP0_DP_VID_MSA_VBID
+//DP0_DP_VID_INTERRUPT_CNTL
+//DP0_DP_DPHY_CNTL
+#define DP0_DP_DPHY_CNTL__DPHY_ATEST_SEL_LANE0__SHIFT                                                         0x0
+#define DP0_DP_DPHY_CNTL__DPHY_ATEST_SEL_LANE1__SHIFT                                                         0x1
+#define DP0_DP_DPHY_CNTL__DPHY_ATEST_SEL_LANE2__SHIFT                                                         0x2
+#define DP0_DP_DPHY_CNTL__DPHY_ATEST_SEL_LANE3__SHIFT                                                         0x3
+#define DP0_DP_DPHY_CNTL__DPHY_BYPASS__SHIFT                                                                  0x10
+#define DP0_DP_DPHY_CNTL__DPHY_ATEST_SEL_LANE0_MASK                                                           0x00000001L
+#define DP0_DP_DPHY_CNTL__DPHY_ATEST_SEL_LANE1_MASK                                                           0x00000002L
+#define DP0_DP_DPHY_CNTL__DPHY_ATEST_SEL_LANE2_MASK                                                           0x00000004L
+#define DP0_DP_DPHY_CNTL__DPHY_ATEST_SEL_LANE3_MASK                                                           0x00000008L
+#define DP0_DP_DPHY_CNTL__DPHY_BYPASS_MASK                                                                    0x00010000L
+//DP0_DP_DPHY_TRAINING_PATTERN_SEL
+#define DP0_DP_DPHY_TRAINING_PATTERN_SEL__DPHY_TRAINING_PATTERN_SEL__SHIFT                                    0x0
+#define DP0_DP_DPHY_TRAINING_PATTERN_SEL__DPHY_TRAINING_PATTERN_SEL_MASK                                      0x00000003L
+//DP0_DP_DPHY_SYM0
+#define DP0_DP_DPHY_SYM0__DPHY_SYM1__SHIFT                                                                    0x0
+#define DP0_DP_DPHY_SYM0__DPHY_SYM2__SHIFT                                                                    0xa
+#define DP0_DP_DPHY_SYM0__DPHY_SYM3__SHIFT                                                                    0x14
+#define DP0_DP_DPHY_SYM0__DPHY_SYM1_MASK                                                                      0x000003FFL
+#define DP0_DP_DPHY_SYM0__DPHY_SYM2_MASK                                                                      0x000FFC00L
+#define DP0_DP_DPHY_SYM0__DPHY_SYM3_MASK                                                                      0x3FF00000L
+//DP0_DP_DPHY_SYM1
+#define DP0_DP_DPHY_SYM1__DPHY_SYM4__SHIFT                                                                    0x0
+#define DP0_DP_DPHY_SYM1__DPHY_SYM5__SHIFT                                                                    0xa
+#define DP0_DP_DPHY_SYM1__DPHY_SYM6__SHIFT                                                                    0x14
+#define DP0_DP_DPHY_SYM1__DPHY_SYM4_MASK                                                                      0x000003FFL
+#define DP0_DP_DPHY_SYM1__DPHY_SYM5_MASK                                                                      0x000FFC00L
+#define DP0_DP_DPHY_SYM1__DPHY_SYM6_MASK                                                                      0x3FF00000L
+//DP0_DP_DPHY_SYM2
+#define DP0_DP_DPHY_SYM2__DPHY_SYM7__SHIFT                                                                    0x0
+#define DP0_DP_DPHY_SYM2__DPHY_SYM8__SHIFT                                                                    0xa
+#define DP0_DP_DPHY_SYM2__DPHY_SYM7_MASK                                                                      0x000003FFL
+#define DP0_DP_DPHY_SYM2__DPHY_SYM8_MASK                                                                      0x000FFC00L
+//DP0_DP_DPHY_8B10B_CNTL
+//DP0_DP_DPHY_PRBS_CNTL
+#define DP0_DP_DPHY_PRBS_CNTL__DPHY_PRBS_EN__SHIFT                                                            0x0
+#define DP0_DP_DPHY_PRBS_CNTL__DPHY_PRBS_SEL__SHIFT                                                           0x4
+#define DP0_DP_DPHY_PRBS_CNTL__DPHY_PRBS_EN_MASK                                                              0x00000001L
+#define DP0_DP_DPHY_PRBS_CNTL__DPHY_PRBS_SEL_MASK                                                             0x00000030L
+//DP0_DP_DPHY_SCRAM_CNTL
+#define DP0_DP_DPHY_SCRAM_CNTL__DPHY_SCRAMBLER_ADVANCE__SHIFT                                                 0x4
+#define DP0_DP_DPHY_SCRAM_CNTL__DPHY_SCRAMBLER_BS_COUNT__SHIFT                                                0x8
+#define DP0_DP_DPHY_SCRAM_CNTL__DPHY_SCRAMBLER_ADVANCE_MASK                                                   0x00000010L
+#define DP0_DP_DPHY_SCRAM_CNTL__DPHY_SCRAMBLER_BS_COUNT_MASK                                                  0x0003FF00L
+//DP0_DP_DPHY_CRC_EN
+//DP0_DP_DPHY_CRC_CNTL
+//DP0_DP_DPHY_CRC_RESULT
+//DP0_DP_DPHY_CRC_MST_CNTL
+//DP0_DP_DPHY_CRC_MST_STATUS
+//DP0_DP_DPHY_FAST_TRAINING
+#define DP0_DP_DPHY_FAST_TRAINING__DPHY_RX_FAST_TRAINING_CAPABLE__SHIFT                                       0x0
+#define DP0_DP_DPHY_FAST_TRAINING__DPHY_RX_FAST_TRAINING_CAPABLE_MASK                                         0x00000001L
+//DP0_DP_DPHY_FAST_TRAINING_STATUS
+//DP0_DP_MSA_V_TIMING_OVERRIDE1
+//DP0_DP_MSA_V_TIMING_OVERRIDE2
+//DP0_DP_SEC_CNTL
+#define DP0_DP_SEC_CNTL__DP_SEC_STREAM_ENABLE__SHIFT                                                          0x0
+#define DP0_DP_SEC_CNTL__DP_SEC_ASP_ENABLE__SHIFT                                                             0x4
+#define DP0_DP_SEC_CNTL__DP_SEC_ATP_ENABLE__SHIFT                                                             0x8
+#define DP0_DP_SEC_CNTL__DP_SEC_AIP_ENABLE__SHIFT                                                             0xc
+#define DP0_DP_SEC_CNTL__DP_SEC_ACM_ENABLE__SHIFT                                                             0x10
+#define DP0_DP_SEC_CNTL__DP_SEC_GSP0_ENABLE__SHIFT                                                            0x14
+#define DP0_DP_SEC_CNTL__DP_SEC_GSP1_ENABLE__SHIFT                                                            0x15
+#define DP0_DP_SEC_CNTL__DP_SEC_GSP2_ENABLE__SHIFT                                                            0x16
+#define DP0_DP_SEC_CNTL__DP_SEC_GSP3_ENABLE__SHIFT                                                            0x17
+#define DP0_DP_SEC_CNTL__DP_SEC_AVI_ENABLE__SHIFT                                                             0x18
+#define DP0_DP_SEC_CNTL__DP_SEC_MPG_ENABLE__SHIFT                                                             0x1c
+#define DP0_DP_SEC_CNTL__DP_SEC_STREAM_ENABLE_MASK                                                            0x00000001L
+#define DP0_DP_SEC_CNTL__DP_SEC_ASP_ENABLE_MASK                                                               0x00000010L
+#define DP0_DP_SEC_CNTL__DP_SEC_ATP_ENABLE_MASK                                                               0x00000100L
+#define DP0_DP_SEC_CNTL__DP_SEC_AIP_ENABLE_MASK                                                               0x00001000L
+#define DP0_DP_SEC_CNTL__DP_SEC_ACM_ENABLE_MASK                                                               0x00010000L
+#define DP0_DP_SEC_CNTL__DP_SEC_GSP0_ENABLE_MASK                                                              0x00100000L
+#define DP0_DP_SEC_CNTL__DP_SEC_GSP1_ENABLE_MASK                                                              0x00200000L
+#define DP0_DP_SEC_CNTL__DP_SEC_GSP2_ENABLE_MASK                                                              0x00400000L
+#define DP0_DP_SEC_CNTL__DP_SEC_GSP3_ENABLE_MASK                                                              0x00800000L
+#define DP0_DP_SEC_CNTL__DP_SEC_AVI_ENABLE_MASK                                                               0x01000000L
+#define DP0_DP_SEC_CNTL__DP_SEC_MPG_ENABLE_MASK                                                               0x10000000L
+//DP0_DP_SEC_CNTL1
+#define DP0_DP_SEC_CNTL1__DP_SEC_GSP0_PRIORITY__SHIFT                                                         0x4
+#define DP0_DP_SEC_CNTL1__DP_SEC_GSP0_LINE_NUM__SHIFT                                                         0x10
+#define DP0_DP_SEC_CNTL1__DP_SEC_GSP0_PRIORITY_MASK                                                           0x00000010L
+#define DP0_DP_SEC_CNTL1__DP_SEC_GSP0_LINE_NUM_MASK                                                           0xFFFF0000L
+//DP0_DP_SEC_FRAMING1
+//DP0_DP_SEC_FRAMING2
+//DP0_DP_SEC_FRAMING3
+//DP0_DP_SEC_FRAMING4
+//DP0_DP_SEC_AUD_N
+#define DP0_DP_SEC_AUD_N__DP_SEC_AUD_N__SHIFT                                                                 0x0
+#define DP0_DP_SEC_AUD_N__DP_SEC_AUD_N_MASK                                                                   0x00FFFFFFL
+//DP0_DP_SEC_AUD_N_READBACK
+#define DP0_DP_SEC_AUD_N_READBACK__DP_SEC_AUD_N_READBACK__SHIFT                                               0x0
+#define DP0_DP_SEC_AUD_N_READBACK__DP_SEC_AUD_N_READBACK_MASK                                                 0x00FFFFFFL
+//DP0_DP_SEC_AUD_M
+//DP0_DP_SEC_AUD_M_READBACK
+#define DP0_DP_SEC_AUD_M_READBACK__DP_SEC_AUD_M_READBACK__SHIFT                                               0x0
+#define DP0_DP_SEC_AUD_M_READBACK__DP_SEC_AUD_M_READBACK_MASK                                                 0x00FFFFFFL
+//DP0_DP_SEC_TIMESTAMP
+#define DP0_DP_SEC_TIMESTAMP__DP_SEC_TIMESTAMP_MODE__SHIFT                                                    0x0
+#define DP0_DP_SEC_TIMESTAMP__DP_SEC_TIMESTAMP_MODE_MASK                                                      0x00000001L
+//DP0_DP_SEC_PACKET_CNTL
+//DP0_DP_MSE_RATE_CNTL
+#define DP0_DP_MSE_RATE_CNTL__DP_MSE_RATE_Y__SHIFT                                                            0x0
+#define DP0_DP_MSE_RATE_CNTL__DP_MSE_RATE_X__SHIFT                                                            0x1a
+#define DP0_DP_MSE_RATE_CNTL__DP_MSE_RATE_Y_MASK                                                              0x03FFFFFFL
+#define DP0_DP_MSE_RATE_CNTL__DP_MSE_RATE_X_MASK                                                              0xFC000000L
+//DP0_DP_MSE_RATE_UPDATE
+#define DP0_DP_MSE_RATE_UPDATE__DP_MSE_RATE_UPDATE_PENDING__SHIFT                                             0x0
+#define DP0_DP_MSE_RATE_UPDATE__DP_MSE_RATE_UPDATE_PENDING_MASK                                               0x00000001L
+//DP0_DP_MSE_SAT0
+#define DP0_DP_MSE_SAT0__DP_MSE_SAT_SRC0__SHIFT                                                               0x0
+#define DP0_DP_MSE_SAT0__DP_MSE_SAT_SLOT_COUNT0__SHIFT                                                        0x8
+#define DP0_DP_MSE_SAT0__DP_MSE_SAT_SRC1__SHIFT                                                               0x10
+#define DP0_DP_MSE_SAT0__DP_MSE_SAT_SLOT_COUNT1__SHIFT                                                        0x18
+#define DP0_DP_MSE_SAT0__DP_MSE_SAT_SRC0_MASK                                                                 0x00000007L
+#define DP0_DP_MSE_SAT0__DP_MSE_SAT_SLOT_COUNT0_MASK                                                          0x00003F00L
+#define DP0_DP_MSE_SAT0__DP_MSE_SAT_SRC1_MASK                                                                 0x00070000L
+#define DP0_DP_MSE_SAT0__DP_MSE_SAT_SLOT_COUNT1_MASK                                                          0x3F000000L
+//DP0_DP_MSE_SAT1
+#define DP0_DP_MSE_SAT1__DP_MSE_SAT_SRC2__SHIFT                                                               0x0
+#define DP0_DP_MSE_SAT1__DP_MSE_SAT_SLOT_COUNT2__SHIFT                                                        0x8
+#define DP0_DP_MSE_SAT1__DP_MSE_SAT_SRC3__SHIFT                                                               0x10
+#define DP0_DP_MSE_SAT1__DP_MSE_SAT_SLOT_COUNT3__SHIFT                                                        0x18
+#define DP0_DP_MSE_SAT1__DP_MSE_SAT_SRC2_MASK                                                                 0x00000007L
+#define DP0_DP_MSE_SAT1__DP_MSE_SAT_SLOT_COUNT2_MASK                                                          0x00003F00L
+#define DP0_DP_MSE_SAT1__DP_MSE_SAT_SRC3_MASK                                                                 0x00070000L
+#define DP0_DP_MSE_SAT1__DP_MSE_SAT_SLOT_COUNT3_MASK                                                          0x3F000000L
+//DP0_DP_MSE_SAT2
+//DP0_DP_MSE_SAT_UPDATE
+#define DP0_DP_MSE_SAT_UPDATE__DP_MSE_SAT_UPDATE__SHIFT                                                       0x0
+#define DP0_DP_MSE_SAT_UPDATE__DP_MSE_16_MTP_KEEPOUT__SHIFT                                                   0x8
+#define DP0_DP_MSE_SAT_UPDATE__DP_MSE_SAT_UPDATE_MASK                                                         0x00000003L
+#define DP0_DP_MSE_SAT_UPDATE__DP_MSE_16_MTP_KEEPOUT_MASK                                                     0x00000100L
+//DP0_DP_MSE_LINK_TIMING
+//DP0_DP_MSE_MISC_CNTL
+//DP0_DP_DPHY_BS_SR_SWAP_CNTL
+#define DP0_DP_DPHY_BS_SR_SWAP_CNTL__DPHY_LOAD_BS_COUNT__SHIFT                                                0x0
+#define DP0_DP_DPHY_BS_SR_SWAP_CNTL__DPHY_LOAD_BS_COUNT_MASK                                                  0x000003FFL
+//DP0_DP_DPHY_HBR2_PATTERN_CONTROL
+#define DP0_DP_DPHY_HBR2_PATTERN_CONTROL__DP_DPHY_HBR2_PATTERN_CONTROL__SHIFT                                 0x0
+#define DP0_DP_DPHY_HBR2_PATTERN_CONTROL__DP_DPHY_HBR2_PATTERN_CONTROL_MASK                                   0x00000007L
+//DP0_DP_MSE_SAT0_STATUS
+//DP0_DP_MSE_SAT1_STATUS
+//DP0_DP_MSE_SAT2_STATUS
+
+
+// addressBlock: dce_dc_dig1_dispdec
+//DIG1_DIG_FE_CNTL
+//DIG1_DIG_OUTPUT_CRC_CNTL
+//DIG1_DIG_OUTPUT_CRC_RESULT
+//DIG1_DIG_CLOCK_PATTERN
+//DIG1_DIG_TEST_PATTERN
+//DIG1_DIG_RANDOM_PATTERN_SEED
+//DIG1_DIG_FIFO_STATUS
+//DIG1_HDMI_CONTROL
+//DIG1_HDMI_STATUS
+//DIG1_HDMI_AUDIO_PACKET_CONTROL
+//DIG1_HDMI_ACR_PACKET_CONTROL
+//DIG1_HDMI_VBI_PACKET_CONTROL
+//DIG1_HDMI_INFOFRAME_CONTROL0
+//DIG1_HDMI_INFOFRAME_CONTROL1
+//DIG1_HDMI_GENERIC_PACKET_CONTROL0
+//DIG1_AFMT_INTERRUPT_STATUS
+//DIG1_HDMI_GC
+//DIG1_AFMT_AUDIO_PACKET_CONTROL2
+//DIG1_AFMT_ISRC1_0
+//DIG1_AFMT_ISRC1_1
+//DIG1_AFMT_ISRC1_2
+//DIG1_AFMT_ISRC1_3
+//DIG1_AFMT_ISRC1_4
+//DIG1_AFMT_ISRC2_0
+//DIG1_AFMT_ISRC2_1
+//DIG1_AFMT_ISRC2_2
+//DIG1_AFMT_ISRC2_3
+//DIG1_AFMT_AVI_INFO0
+//DIG1_AFMT_AVI_INFO1
+//DIG1_AFMT_AVI_INFO2
+//DIG1_AFMT_AVI_INFO3
+//DIG1_AFMT_MPEG_INFO0
+//DIG1_AFMT_MPEG_INFO1
+//DIG1_AFMT_GENERIC_HDR
+//DIG1_AFMT_GENERIC_0
+//DIG1_AFMT_GENERIC_1
+//DIG1_AFMT_GENERIC_2
+//DIG1_AFMT_GENERIC_3
+//DIG1_AFMT_GENERIC_4
+//DIG1_AFMT_GENERIC_5
+//DIG1_AFMT_GENERIC_6
+//DIG1_AFMT_GENERIC_7
+//DIG1_HDMI_GENERIC_PACKET_CONTROL1
+//DIG1_HDMI_ACR_32_0
+//DIG1_HDMI_ACR_32_1
+//DIG1_HDMI_ACR_44_0
+//DIG1_HDMI_ACR_44_1
+//DIG1_HDMI_ACR_48_0
+//DIG1_HDMI_ACR_48_1
+//DIG1_HDMI_ACR_STATUS_0
+//DIG1_HDMI_ACR_STATUS_1
+//DIG1_AFMT_AUDIO_INFO0
+//DIG1_AFMT_AUDIO_INFO1
+//DIG1_AFMT_60958_0
+//DIG1_AFMT_60958_1
+//DIG1_AFMT_AUDIO_CRC_CONTROL
+//DIG1_AFMT_RAMP_CONTROL0
+//DIG1_AFMT_RAMP_CONTROL1
+//DIG1_AFMT_RAMP_CONTROL2
+//DIG1_AFMT_RAMP_CONTROL3
+//DIG1_AFMT_60958_2
+//DIG1_AFMT_AUDIO_CRC_RESULT
+//DIG1_AFMT_STATUS
+//DIG1_AFMT_AUDIO_PACKET_CONTROL
+//DIG1_AFMT_VBI_PACKET_CONTROL
+//DIG1_AFMT_INFOFRAME_CONTROL0
+//DIG1_AFMT_AUDIO_SRC_CONTROL
+//DIG1_DIG_BE_CNTL
+//DIG1_DIG_BE_EN_CNTL
+//DIG1_TMDS_CNTL
+//DIG1_TMDS_CONTROL_CHAR
+//DIG1_TMDS_CONTROL0_FEEDBACK
+//DIG1_TMDS_STEREOSYNC_CTL_SEL
+//DIG1_TMDS_SYNC_CHAR_PATTERN_0_1
+//DIG1_TMDS_SYNC_CHAR_PATTERN_2_3
+//DIG1_TMDS_CTL_BITS
+//DIG1_TMDS_DCBALANCER_CONTROL
+//DIG1_TMDS_CTL0_1_GEN_CNTL
+//DIG1_TMDS_CTL2_3_GEN_CNTL
+//DIG1_DIG_VERSION
+//DIG1_DIG_LANE_ENABLE
+//DIG1_AFMT_CNTL
+
+
+// addressBlock: dce_dc_dp1_dispdec
+//DP1_DP_LINK_CNTL
+//DP1_DP_PIXEL_FORMAT
+//DP1_DP_MSA_COLORIMETRY
+//DP1_DP_CONFIG
+//DP1_DP_VID_STREAM_CNTL
+//DP1_DP_STEER_FIFO
+//DP1_DP_MSA_MISC
+//DP1_DP_VID_TIMING
+//DP1_DP_VID_N
+//DP1_DP_VID_M
+//DP1_DP_LINK_FRAMING_CNTL
+//DP1_DP_HBR2_EYE_PATTERN
+//DP1_DP_VID_MSA_VBID
+//DP1_DP_VID_INTERRUPT_CNTL
+//DP1_DP_DPHY_CNTL
+//DP1_DP_DPHY_TRAINING_PATTERN_SEL
+//DP1_DP_DPHY_SYM0
+//DP1_DP_DPHY_SYM1
+//DP1_DP_DPHY_SYM2
+//DP1_DP_DPHY_8B10B_CNTL
+//DP1_DP_DPHY_PRBS_CNTL
+//DP1_DP_DPHY_SCRAM_CNTL
+//DP1_DP_DPHY_CRC_EN
+//DP1_DP_DPHY_CRC_CNTL
+//DP1_DP_DPHY_CRC_RESULT
+//DP1_DP_DPHY_CRC_MST_CNTL
+//DP1_DP_DPHY_CRC_MST_STATUS
+//DP1_DP_DPHY_FAST_TRAINING
+//DP1_DP_DPHY_FAST_TRAINING_STATUS
+//DP1_DP_MSA_V_TIMING_OVERRIDE1
+//DP1_DP_MSA_V_TIMING_OVERRIDE2
+//DP1_DP_SEC_CNTL
+//DP1_DP_SEC_CNTL1
+//DP1_DP_SEC_FRAMING1
+//DP1_DP_SEC_FRAMING2
+//DP1_DP_SEC_FRAMING3
+//DP1_DP_SEC_FRAMING4
+//DP1_DP_SEC_AUD_N
+//DP1_DP_SEC_AUD_N_READBACK
+//DP1_DP_SEC_AUD_M
+//DP1_DP_SEC_AUD_M_READBACK
+//DP1_DP_SEC_TIMESTAMP
+//DP1_DP_SEC_PACKET_CNTL
+//DP1_DP_MSE_RATE_CNTL
+//DP1_DP_MSE_RATE_UPDATE
+//DP1_DP_MSE_SAT0
+//DP1_DP_MSE_SAT1
+//DP1_DP_MSE_SAT2
+//DP1_DP_MSE_SAT_UPDATE
+//DP1_DP_MSE_LINK_TIMING
+//DP1_DP_MSE_MISC_CNTL
+//DP1_DP_DPHY_BS_SR_SWAP_CNTL
+//DP1_DP_DPHY_HBR2_PATTERN_CONTROL
+//DP1_DP_MSE_SAT0_STATUS
+//DP1_DP_MSE_SAT1_STATUS
+//DP1_DP_MSE_SAT2_STATUS
+
+
+// addressBlock: dce_dc_dig2_dispdec
+//DIG2_DIG_FE_CNTL
+//DIG2_DIG_OUTPUT_CRC_CNTL
+//DIG2_DIG_OUTPUT_CRC_RESULT
+//DIG2_DIG_CLOCK_PATTERN
+//DIG2_DIG_TEST_PATTERN
+//DIG2_DIG_RANDOM_PATTERN_SEED
+//DIG2_DIG_FIFO_STATUS
+//DIG2_HDMI_CONTROL
+//DIG2_HDMI_STATUS
+//DIG2_HDMI_AUDIO_PACKET_CONTROL
+//DIG2_HDMI_ACR_PACKET_CONTROL
+//DIG2_HDMI_VBI_PACKET_CONTROL
+//DIG2_HDMI_INFOFRAME_CONTROL0
+//DIG2_HDMI_INFOFRAME_CONTROL1
+//DIG2_HDMI_GENERIC_PACKET_CONTROL0
+//DIG2_AFMT_INTERRUPT_STATUS
+//DIG2_HDMI_GC
+//DIG2_AFMT_AUDIO_PACKET_CONTROL2
+//DIG2_AFMT_ISRC1_0
+//DIG2_AFMT_ISRC1_1
+//DIG2_AFMT_ISRC1_2
+//DIG2_AFMT_ISRC1_3
+//DIG2_AFMT_ISRC1_4
+//DIG2_AFMT_ISRC2_0
+//DIG2_AFMT_ISRC2_1
+//DIG2_AFMT_ISRC2_2
+//DIG2_AFMT_ISRC2_3
+//DIG2_AFMT_AVI_INFO0
+//DIG2_AFMT_AVI_INFO1
+//DIG2_AFMT_AVI_INFO2
+//DIG2_AFMT_AVI_INFO3
+//DIG2_AFMT_MPEG_INFO0
+//DIG2_AFMT_MPEG_INFO1
+//DIG2_AFMT_GENERIC_HDR
+//DIG2_AFMT_GENERIC_0
+//DIG2_AFMT_GENERIC_1
+//DIG2_AFMT_GENERIC_2
+//DIG2_AFMT_GENERIC_3
+//DIG2_AFMT_GENERIC_4
+//DIG2_AFMT_GENERIC_5
+//DIG2_AFMT_GENERIC_6
+//DIG2_AFMT_GENERIC_7
+//DIG2_HDMI_GENERIC_PACKET_CONTROL1
+//DIG2_HDMI_ACR_32_0
+//DIG2_HDMI_ACR_32_1
+//DIG2_HDMI_ACR_44_0
+//DIG2_HDMI_ACR_44_1
+//DIG2_HDMI_ACR_48_0
+//DIG2_HDMI_ACR_48_1
+//DIG2_HDMI_ACR_STATUS_0
+//DIG2_HDMI_ACR_STATUS_1
+//DIG2_AFMT_AUDIO_INFO0
+//DIG2_AFMT_AUDIO_INFO1
+//DIG2_AFMT_60958_0
+//DIG2_AFMT_60958_1
+//DIG2_AFMT_AUDIO_CRC_CONTROL
+//DIG2_AFMT_RAMP_CONTROL0
+//DIG2_AFMT_RAMP_CONTROL1
+//DIG2_AFMT_RAMP_CONTROL2
+//DIG2_AFMT_RAMP_CONTROL3
+//DIG2_AFMT_60958_2
+//DIG2_AFMT_AUDIO_CRC_RESULT
+//DIG2_AFMT_STATUS
+//DIG2_AFMT_AUDIO_PACKET_CONTROL
+//DIG2_AFMT_VBI_PACKET_CONTROL
+//DIG2_AFMT_INFOFRAME_CONTROL0
+//DIG2_AFMT_AUDIO_SRC_CONTROL
+//DIG2_DIG_BE_CNTL
+//DIG2_DIG_BE_EN_CNTL
+//DIG2_TMDS_CNTL
+//DIG2_TMDS_CONTROL_CHAR
+//DIG2_TMDS_CONTROL0_FEEDBACK
+//DIG2_TMDS_STEREOSYNC_CTL_SEL
+//DIG2_TMDS_SYNC_CHAR_PATTERN_0_1
+//DIG2_TMDS_SYNC_CHAR_PATTERN_2_3
+//DIG2_TMDS_CTL_BITS
+//DIG2_TMDS_DCBALANCER_CONTROL
+//DIG2_TMDS_CTL0_1_GEN_CNTL
+//DIG2_TMDS_CTL2_3_GEN_CNTL
+//DIG2_DIG_VERSION
+//DIG2_DIG_LANE_ENABLE
+//DIG2_AFMT_CNTL
+
+
+// addressBlock: dce_dc_dp2_dispdec
+//DP2_DP_LINK_CNTL
+//DP2_DP_PIXEL_FORMAT
+//DP2_DP_MSA_COLORIMETRY
+//DP2_DP_CONFIG
+//DP2_DP_VID_STREAM_CNTL
+//DP2_DP_STEER_FIFO
+//DP2_DP_MSA_MISC
+//DP2_DP_VID_TIMING
+//DP2_DP_VID_N
+//DP2_DP_VID_M
+//DP2_DP_LINK_FRAMING_CNTL
+//DP2_DP_HBR2_EYE_PATTERN
+//DP2_DP_VID_MSA_VBID
+//DP2_DP_VID_INTERRUPT_CNTL
+//DP2_DP_DPHY_CNTL
+//DP2_DP_DPHY_TRAINING_PATTERN_SEL
+//DP2_DP_DPHY_SYM0
+//DP2_DP_DPHY_SYM1
+//DP2_DP_DPHY_SYM2
+//DP2_DP_DPHY_8B10B_CNTL
+//DP2_DP_DPHY_PRBS_CNTL
+//DP2_DP_DPHY_SCRAM_CNTL
+//DP2_DP_DPHY_CRC_EN
+//DP2_DP_DPHY_CRC_CNTL
+//DP2_DP_DPHY_CRC_RESULT
+//DP2_DP_DPHY_CRC_MST_CNTL
+//DP2_DP_DPHY_CRC_MST_STATUS
+//DP2_DP_DPHY_FAST_TRAINING
+//DP2_DP_DPHY_FAST_TRAINING_STATUS
+//DP2_DP_MSA_V_TIMING_OVERRIDE1
+//DP2_DP_MSA_V_TIMING_OVERRIDE2
+//DP2_DP_SEC_CNTL
+//DP2_DP_SEC_CNTL1
+//DP2_DP_SEC_FRAMING1
+//DP2_DP_SEC_FRAMING2
+//DP2_DP_SEC_FRAMING3
+//DP2_DP_SEC_FRAMING4
+//DP2_DP_SEC_AUD_N
+//DP2_DP_SEC_AUD_N_READBACK
+//DP2_DP_SEC_AUD_M
+//DP2_DP_SEC_AUD_M_READBACK
+//DP2_DP_SEC_TIMESTAMP
+//DP2_DP_SEC_PACKET_CNTL
+//DP2_DP_MSE_RATE_CNTL
+//DP2_DP_MSE_RATE_UPDATE
+//DP2_DP_MSE_SAT0
+//DP2_DP_MSE_SAT1
+//DP2_DP_MSE_SAT2
+//DP2_DP_MSE_SAT_UPDATE
+//DP2_DP_MSE_LINK_TIMING
+//DP2_DP_MSE_MISC_CNTL
+//DP2_DP_DPHY_BS_SR_SWAP_CNTL
+//DP2_DP_DPHY_HBR2_PATTERN_CONTROL
+//DP2_DP_MSE_SAT0_STATUS
+//DP2_DP_MSE_SAT1_STATUS
+//DP2_DP_MSE_SAT2_STATUS
+
+
+// addressBlock: dce_dc_dig3_dispdec
+//DIG3_DIG_FE_CNTL
+//DIG3_DIG_OUTPUT_CRC_CNTL
+//DIG3_DIG_OUTPUT_CRC_RESULT
+//DIG3_DIG_CLOCK_PATTERN
+//DIG3_DIG_TEST_PATTERN
+//DIG3_DIG_RANDOM_PATTERN_SEED
+//DIG3_DIG_FIFO_STATUS
+//DIG3_HDMI_CONTROL
+//DIG3_HDMI_STATUS
+//DIG3_HDMI_AUDIO_PACKET_CONTROL
+//DIG3_HDMI_ACR_PACKET_CONTROL
+//DIG3_HDMI_VBI_PACKET_CONTROL
+//DIG3_HDMI_INFOFRAME_CONTROL0
+//DIG3_HDMI_INFOFRAME_CONTROL1
+//DIG3_HDMI_GENERIC_PACKET_CONTROL0
+//DIG3_AFMT_INTERRUPT_STATUS
+//DIG3_HDMI_GC
+//DIG3_AFMT_AUDIO_PACKET_CONTROL2
+//DIG3_AFMT_ISRC1_0
+//DIG3_AFMT_ISRC1_1
+//DIG3_AFMT_ISRC1_2
+//DIG3_AFMT_ISRC1_3
+//DIG3_AFMT_ISRC1_4
+//DIG3_AFMT_ISRC2_0
+//DIG3_AFMT_ISRC2_1
+//DIG3_AFMT_ISRC2_2
+//DIG3_AFMT_ISRC2_3
+//DIG3_AFMT_AVI_INFO0
+//DIG3_AFMT_AVI_INFO1
+//DIG3_AFMT_AVI_INFO2
+//DIG3_AFMT_AVI_INFO3
+//DIG3_AFMT_MPEG_INFO0
+//DIG3_AFMT_MPEG_INFO1
+//DIG3_AFMT_GENERIC_HDR
+//DIG3_AFMT_GENERIC_0
+//DIG3_AFMT_GENERIC_1
+//DIG3_AFMT_GENERIC_2
+//DIG3_AFMT_GENERIC_3
+//DIG3_AFMT_GENERIC_4
+//DIG3_AFMT_GENERIC_5
+//DIG3_AFMT_GENERIC_6
+//DIG3_AFMT_GENERIC_7
+//DIG3_HDMI_GENERIC_PACKET_CONTROL1
+//DIG3_HDMI_ACR_32_0
+//DIG3_HDMI_ACR_32_1
+//DIG3_HDMI_ACR_44_0
+//DIG3_HDMI_ACR_44_1
+//DIG3_HDMI_ACR_48_0
+//DIG3_HDMI_ACR_48_1
+//DIG3_HDMI_ACR_STATUS_0
+//DIG3_HDMI_ACR_STATUS_1
+//DIG3_AFMT_AUDIO_INFO0
+//DIG3_AFMT_AUDIO_INFO1
+//DIG3_AFMT_60958_0
+//DIG3_AFMT_60958_1
+//DIG3_AFMT_AUDIO_CRC_CONTROL
+//DIG3_AFMT_RAMP_CONTROL0
+//DIG3_AFMT_RAMP_CONTROL1
+//DIG3_AFMT_RAMP_CONTROL2
+//DIG3_AFMT_RAMP_CONTROL3
+//DIG3_AFMT_60958_2
+//DIG3_AFMT_AUDIO_CRC_RESULT
+//DIG3_AFMT_STATUS
+//DIG3_AFMT_AUDIO_PACKET_CONTROL
+//DIG3_AFMT_VBI_PACKET_CONTROL
+//DIG3_AFMT_INFOFRAME_CONTROL0
+//DIG3_AFMT_AUDIO_SRC_CONTROL
+//DIG3_DIG_BE_CNTL
+//DIG3_DIG_BE_EN_CNTL
+//DIG3_TMDS_CNTL
+//DIG3_TMDS_CONTROL_CHAR
+//DIG3_TMDS_CONTROL0_FEEDBACK
+//DIG3_TMDS_STEREOSYNC_CTL_SEL
+//DIG3_TMDS_SYNC_CHAR_PATTERN_0_1
+//DIG3_TMDS_SYNC_CHAR_PATTERN_2_3
+//DIG3_TMDS_CTL_BITS
+//DIG3_TMDS_DCBALANCER_CONTROL
+//DIG3_TMDS_CTL0_1_GEN_CNTL
+//DIG3_TMDS_CTL2_3_GEN_CNTL
+//DIG3_DIG_VERSION
+//DIG3_DIG_LANE_ENABLE
+//DIG3_AFMT_CNTL
+
+
+// addressBlock: dce_dc_dp3_dispdec
+//DP3_DP_LINK_CNTL
+//DP3_DP_PIXEL_FORMAT
+//DP3_DP_MSA_COLORIMETRY
+//DP3_DP_CONFIG
+//DP3_DP_VID_STREAM_CNTL
+//DP3_DP_STEER_FIFO
+//DP3_DP_MSA_MISC
+//DP3_DP_VID_TIMING
+//DP3_DP_VID_N
+//DP3_DP_VID_M
+//DP3_DP_LINK_FRAMING_CNTL
+//DP3_DP_HBR2_EYE_PATTERN
+//DP3_DP_VID_MSA_VBID
+//DP3_DP_VID_INTERRUPT_CNTL
+//DP3_DP_DPHY_CNTL
+//DP3_DP_DPHY_TRAINING_PATTERN_SEL
+//DP3_DP_DPHY_SYM0
+//DP3_DP_DPHY_SYM1
+//DP3_DP_DPHY_SYM2
+//DP3_DP_DPHY_8B10B_CNTL
+//DP3_DP_DPHY_PRBS_CNTL
+//DP3_DP_DPHY_SCRAM_CNTL
+//DP3_DP_DPHY_CRC_EN
+//DP3_DP_DPHY_CRC_CNTL
+//DP3_DP_DPHY_CRC_RESULT
+//DP3_DP_DPHY_CRC_MST_CNTL
+//DP3_DP_DPHY_CRC_MST_STATUS
+//DP3_DP_DPHY_FAST_TRAINING
+//DP3_DP_DPHY_FAST_TRAINING_STATUS
+//DP3_DP_MSA_V_TIMING_OVERRIDE1
+//DP3_DP_MSA_V_TIMING_OVERRIDE2
+//DP3_DP_SEC_CNTL
+//DP3_DP_SEC_CNTL1
+//DP3_DP_SEC_FRAMING1
+//DP3_DP_SEC_FRAMING2
+//DP3_DP_SEC_FRAMING3
+//DP3_DP_SEC_FRAMING4
+//DP3_DP_SEC_AUD_N
+//DP3_DP_SEC_AUD_N_READBACK
+//DP3_DP_SEC_AUD_M
+//DP3_DP_SEC_AUD_M_READBACK
+//DP3_DP_SEC_TIMESTAMP
+//DP3_DP_SEC_PACKET_CNTL
+//DP3_DP_MSE_RATE_CNTL
+//DP3_DP_MSE_RATE_UPDATE
+//DP3_DP_MSE_SAT0
+//DP3_DP_MSE_SAT1
+//DP3_DP_MSE_SAT2
+//DP3_DP_MSE_SAT_UPDATE
+//DP3_DP_MSE_LINK_TIMING
+//DP3_DP_MSE_MISC_CNTL
+//DP3_DP_DPHY_BS_SR_SWAP_CNTL
+//DP3_DP_DPHY_HBR2_PATTERN_CONTROL
+//DP3_DP_MSE_SAT0_STATUS
+//DP3_DP_MSE_SAT1_STATUS
+//DP3_DP_MSE_SAT2_STATUS
+
+
+// addressBlock: dce_dc_dig4_dispdec
+//DIG4_DIG_FE_CNTL
+//DIG4_DIG_OUTPUT_CRC_CNTL
+//DIG4_DIG_OUTPUT_CRC_RESULT
+//DIG4_DIG_CLOCK_PATTERN
+//DIG4_DIG_TEST_PATTERN
+//DIG4_DIG_RANDOM_PATTERN_SEED
+//DIG4_DIG_FIFO_STATUS
+//DIG4_HDMI_CONTROL
+//DIG4_HDMI_STATUS
+//DIG4_HDMI_AUDIO_PACKET_CONTROL
+//DIG4_HDMI_ACR_PACKET_CONTROL
+//DIG4_HDMI_VBI_PACKET_CONTROL
+//DIG4_HDMI_INFOFRAME_CONTROL0
+//DIG4_HDMI_INFOFRAME_CONTROL1
+//DIG4_HDMI_GENERIC_PACKET_CONTROL0
+//DIG4_AFMT_INTERRUPT_STATUS
+//DIG4_HDMI_GC
+//DIG4_AFMT_AUDIO_PACKET_CONTROL2
+//DIG4_AFMT_ISRC1_0
+//DIG4_AFMT_ISRC1_1
+//DIG4_AFMT_ISRC1_2
+//DIG4_AFMT_ISRC1_3
+//DIG4_AFMT_ISRC1_4
+//DIG4_AFMT_ISRC2_0
+//DIG4_AFMT_ISRC2_1
+//DIG4_AFMT_ISRC2_2
+//DIG4_AFMT_ISRC2_3
+//DIG4_AFMT_AVI_INFO0
+//DIG4_AFMT_AVI_INFO1
+//DIG4_AFMT_AVI_INFO2
+//DIG4_AFMT_AVI_INFO3
+//DIG4_AFMT_MPEG_INFO0
+//DIG4_AFMT_MPEG_INFO1
+//DIG4_AFMT_GENERIC_HDR
+//DIG4_AFMT_GENERIC_0
+//DIG4_AFMT_GENERIC_1
+//DIG4_AFMT_GENERIC_2
+//DIG4_AFMT_GENERIC_3
+//DIG4_AFMT_GENERIC_4
+//DIG4_AFMT_GENERIC_5
+//DIG4_AFMT_GENERIC_6
+//DIG4_AFMT_GENERIC_7
+//DIG4_HDMI_GENERIC_PACKET_CONTROL1
+//DIG4_HDMI_ACR_32_0
+//DIG4_HDMI_ACR_32_1
+//DIG4_HDMI_ACR_44_0
+//DIG4_HDMI_ACR_44_1
+//DIG4_HDMI_ACR_48_0
+//DIG4_HDMI_ACR_48_1
+//DIG4_HDMI_ACR_STATUS_0
+//DIG4_HDMI_ACR_STATUS_1
+//DIG4_AFMT_AUDIO_INFO0
+//DIG4_AFMT_AUDIO_INFO1
+//DIG4_AFMT_60958_0
+//DIG4_AFMT_60958_1
+//DIG4_AFMT_AUDIO_CRC_CONTROL
+//DIG4_AFMT_RAMP_CONTROL0
+//DIG4_AFMT_RAMP_CONTROL1
+//DIG4_AFMT_RAMP_CONTROL2
+//DIG4_AFMT_RAMP_CONTROL3
+//DIG4_AFMT_60958_2
+//DIG4_AFMT_AUDIO_CRC_RESULT
+//DIG4_AFMT_STATUS
+//DIG4_AFMT_AUDIO_PACKET_CONTROL
+//DIG4_AFMT_VBI_PACKET_CONTROL
+//DIG4_AFMT_INFOFRAME_CONTROL0
+//DIG4_AFMT_AUDIO_SRC_CONTROL
+//DIG4_DIG_BE_CNTL
+//DIG4_DIG_BE_EN_CNTL
+//DIG4_TMDS_CNTL
+//DIG4_TMDS_CONTROL_CHAR
+//DIG4_TMDS_CONTROL0_FEEDBACK
+//DIG4_TMDS_STEREOSYNC_CTL_SEL
+//DIG4_TMDS_SYNC_CHAR_PATTERN_0_1
+//DIG4_TMDS_SYNC_CHAR_PATTERN_2_3
+//DIG4_TMDS_CTL_BITS
+//DIG4_TMDS_DCBALANCER_CONTROL
+//DIG4_TMDS_CTL0_1_GEN_CNTL
+//DIG4_TMDS_CTL2_3_GEN_CNTL
+//DIG4_DIG_VERSION
+//DIG4_DIG_LANE_ENABLE
+//DIG4_AFMT_CNTL
+
+
+// addressBlock: dce_dc_dp4_dispdec
+//DP4_DP_LINK_CNTL
+//DP4_DP_PIXEL_FORMAT
+//DP4_DP_MSA_COLORIMETRY
+//DP4_DP_CONFIG
+//DP4_DP_VID_STREAM_CNTL
+//DP4_DP_STEER_FIFO
+//DP4_DP_MSA_MISC
+//DP4_DP_VID_TIMING
+//DP4_DP_VID_N
+//DP4_DP_VID_M
+//DP4_DP_LINK_FRAMING_CNTL
+//DP4_DP_HBR2_EYE_PATTERN
+//DP4_DP_VID_MSA_VBID
+//DP4_DP_VID_INTERRUPT_CNTL
+//DP4_DP_DPHY_CNTL
+//DP4_DP_DPHY_TRAINING_PATTERN_SEL
+//DP4_DP_DPHY_SYM0
+//DP4_DP_DPHY_SYM1
+//DP4_DP_DPHY_SYM2
+//DP4_DP_DPHY_8B10B_CNTL
+//DP4_DP_DPHY_PRBS_CNTL
+//DP4_DP_DPHY_SCRAM_CNTL
+//DP4_DP_DPHY_CRC_EN
+//DP4_DP_DPHY_CRC_CNTL
+//DP4_DP_DPHY_CRC_RESULT
+//DP4_DP_DPHY_CRC_MST_CNTL
+//DP4_DP_DPHY_CRC_MST_STATUS
+//DP4_DP_DPHY_FAST_TRAINING
+//DP4_DP_DPHY_FAST_TRAINING_STATUS
+//DP4_DP_MSA_V_TIMING_OVERRIDE1
+//DP4_DP_MSA_V_TIMING_OVERRIDE2
+//DP4_DP_SEC_CNTL
+//DP4_DP_SEC_CNTL1
+//DP4_DP_SEC_FRAMING1
+//DP4_DP_SEC_FRAMING2
+//DP4_DP_SEC_FRAMING3
+//DP4_DP_SEC_FRAMING4
+//DP4_DP_SEC_AUD_N
+//DP4_DP_SEC_AUD_N_READBACK
+//DP4_DP_SEC_AUD_M
+//DP4_DP_SEC_AUD_M_READBACK
+//DP4_DP_SEC_TIMESTAMP
+//DP4_DP_SEC_PACKET_CNTL
+//DP4_DP_MSE_RATE_CNTL
+//DP4_DP_MSE_RATE_UPDATE
+//DP4_DP_MSE_SAT0
+//DP4_DP_MSE_SAT1
+//DP4_DP_MSE_SAT2
+//DP4_DP_MSE_SAT_UPDATE
+//DP4_DP_MSE_LINK_TIMING
+//DP4_DP_MSE_MISC_CNTL
+//DP4_DP_DPHY_BS_SR_SWAP_CNTL
+//DP4_DP_DPHY_HBR2_PATTERN_CONTROL
+//DP4_DP_MSE_SAT0_STATUS
+//DP4_DP_MSE_SAT1_STATUS
+//DP4_DP_MSE_SAT2_STATUS
+
+
+// addressBlock: dce_dc_dig5_dispdec
+//DIG5_DIG_FE_CNTL
+//DIG5_DIG_OUTPUT_CRC_CNTL
+//DIG5_DIG_OUTPUT_CRC_RESULT
+//DIG5_DIG_CLOCK_PATTERN
+//DIG5_DIG_TEST_PATTERN
+//DIG5_DIG_RANDOM_PATTERN_SEED
+//DIG5_DIG_FIFO_STATUS
+//DIG5_HDMI_CONTROL
+//DIG5_HDMI_STATUS
+//DIG5_HDMI_AUDIO_PACKET_CONTROL
+//DIG5_HDMI_ACR_PACKET_CONTROL
+//DIG5_HDMI_VBI_PACKET_CONTROL
+//DIG5_HDMI_INFOFRAME_CONTROL0
+//DIG5_HDMI_INFOFRAME_CONTROL1
+//DIG5_HDMI_GENERIC_PACKET_CONTROL0
+//DIG5_AFMT_INTERRUPT_STATUS
+//DIG5_HDMI_GC
+//DIG5_AFMT_AUDIO_PACKET_CONTROL2
+//DIG5_AFMT_ISRC1_0
+//DIG5_AFMT_ISRC1_1
+//DIG5_AFMT_ISRC1_2
+//DIG5_AFMT_ISRC1_3
+//DIG5_AFMT_ISRC1_4
+//DIG5_AFMT_ISRC2_0
+//DIG5_AFMT_ISRC2_1
+//DIG5_AFMT_ISRC2_2
+//DIG5_AFMT_ISRC2_3
+//DIG5_AFMT_AVI_INFO0
+//DIG5_AFMT_AVI_INFO1
+//DIG5_AFMT_AVI_INFO2
+//DIG5_AFMT_AVI_INFO3
+//DIG5_AFMT_MPEG_INFO0
+//DIG5_AFMT_MPEG_INFO1
+//DIG5_AFMT_GENERIC_HDR
+//DIG5_AFMT_GENERIC_0
+//DIG5_AFMT_GENERIC_1
+//DIG5_AFMT_GENERIC_2
+//DIG5_AFMT_GENERIC_3
+//DIG5_AFMT_GENERIC_4
+//DIG5_AFMT_GENERIC_5
+//DIG5_AFMT_GENERIC_6
+//DIG5_AFMT_GENERIC_7
+//DIG5_HDMI_GENERIC_PACKET_CONTROL1
+//DIG5_HDMI_ACR_32_0
+//DIG5_HDMI_ACR_32_1
+//DIG5_HDMI_ACR_44_0
+//DIG5_HDMI_ACR_44_1
+//DIG5_HDMI_ACR_48_0
+//DIG5_HDMI_ACR_48_1
+//DIG5_HDMI_ACR_STATUS_0
+//DIG5_HDMI_ACR_STATUS_1
+//DIG5_AFMT_AUDIO_INFO0
+//DIG5_AFMT_AUDIO_INFO1
+//DIG5_AFMT_60958_0
+//DIG5_AFMT_60958_1
+//DIG5_AFMT_AUDIO_CRC_CONTROL
+//DIG5_AFMT_RAMP_CONTROL0
+//DIG5_AFMT_RAMP_CONTROL1
+//DIG5_AFMT_RAMP_CONTROL2
+//DIG5_AFMT_RAMP_CONTROL3
+//DIG5_AFMT_60958_2
+//DIG5_AFMT_AUDIO_CRC_RESULT
+//DIG5_AFMT_STATUS
+//DIG5_AFMT_AUDIO_PACKET_CONTROL
+//DIG5_AFMT_VBI_PACKET_CONTROL
+//DIG5_AFMT_INFOFRAME_CONTROL0
+//DIG5_AFMT_AUDIO_SRC_CONTROL
+//DIG5_DIG_BE_CNTL
+//DIG5_DIG_BE_EN_CNTL
+//DIG5_TMDS_CNTL
+//DIG5_TMDS_CONTROL_CHAR
+//DIG5_TMDS_CONTROL0_FEEDBACK
+//DIG5_TMDS_STEREOSYNC_CTL_SEL
+//DIG5_TMDS_SYNC_CHAR_PATTERN_0_1
+//DIG5_TMDS_SYNC_CHAR_PATTERN_2_3
+//DIG5_TMDS_CTL_BITS
+//DIG5_TMDS_DCBALANCER_CONTROL
+//DIG5_TMDS_CTL0_1_GEN_CNTL
+//DIG5_TMDS_CTL2_3_GEN_CNTL
+//DIG5_DIG_VERSION
+//DIG5_DIG_LANE_ENABLE
+//DIG5_AFMT_CNTL
+
+
+// addressBlock: dce_dc_dp5_dispdec
+//DP5_DP_LINK_CNTL
+//DP5_DP_PIXEL_FORMAT
+//DP5_DP_MSA_COLORIMETRY
+//DP5_DP_CONFIG
+//DP5_DP_VID_STREAM_CNTL
+//DP5_DP_STEER_FIFO
+//DP5_DP_MSA_MISC
+//DP5_DP_VID_TIMING
+//DP5_DP_VID_N
+//DP5_DP_VID_M
+//DP5_DP_LINK_FRAMING_CNTL
+//DP5_DP_HBR2_EYE_PATTERN
+//DP5_DP_VID_MSA_VBID
+//DP5_DP_VID_INTERRUPT_CNTL
+//DP5_DP_DPHY_CNTL
+//DP5_DP_DPHY_TRAINING_PATTERN_SEL
+//DP5_DP_DPHY_SYM0
+//DP5_DP_DPHY_SYM1
+//DP5_DP_DPHY_SYM2
+//DP5_DP_DPHY_8B10B_CNTL
+//DP5_DP_DPHY_PRBS_CNTL
+//DP5_DP_DPHY_SCRAM_CNTL
+//DP5_DP_DPHY_CRC_EN
+//DP5_DP_DPHY_CRC_CNTL
+//DP5_DP_DPHY_CRC_RESULT
+//DP5_DP_DPHY_CRC_MST_CNTL
+//DP5_DP_DPHY_CRC_MST_STATUS
+//DP5_DP_DPHY_FAST_TRAINING
+//DP5_DP_DPHY_FAST_TRAINING_STATUS
+//DP5_DP_MSA_V_TIMING_OVERRIDE1
+//DP5_DP_MSA_V_TIMING_OVERRIDE2
+//DP5_DP_SEC_CNTL
+//DP5_DP_SEC_CNTL1
+//DP5_DP_SEC_FRAMING1
+//DP5_DP_SEC_FRAMING2
+//DP5_DP_SEC_FRAMING3
+//DP5_DP_SEC_FRAMING4
+//DP5_DP_SEC_AUD_N
+//DP5_DP_SEC_AUD_N_READBACK
+//DP5_DP_SEC_AUD_M
+//DP5_DP_SEC_AUD_M_READBACK
+//DP5_DP_SEC_TIMESTAMP
+//DP5_DP_SEC_PACKET_CNTL
+//DP5_DP_MSE_RATE_CNTL
+//DP5_DP_MSE_RATE_UPDATE
+//DP5_DP_MSE_SAT0
+//DP5_DP_MSE_SAT1
+//DP5_DP_MSE_SAT2
+//DP5_DP_MSE_SAT_UPDATE
+//DP5_DP_MSE_LINK_TIMING
+//DP5_DP_MSE_MISC_CNTL
+//DP5_DP_DPHY_BS_SR_SWAP_CNTL
+//DP5_DP_DPHY_HBR2_PATTERN_CONTROL
+//DP5_DP_MSE_SAT0_STATUS
+//DP5_DP_MSE_SAT1_STATUS
+//DP5_DP_MSE_SAT2_STATUS
+
+
+// addressBlock: dce_dc_dig6_dispdec
+//DIG6_DIG_FE_CNTL
+//DIG6_DIG_OUTPUT_CRC_CNTL
+//DIG6_DIG_OUTPUT_CRC_RESULT
+//DIG6_DIG_CLOCK_PATTERN
+//DIG6_DIG_TEST_PATTERN
+//DIG6_DIG_RANDOM_PATTERN_SEED
+//DIG6_DIG_FIFO_STATUS
+//DIG6_HDMI_CONTROL
+//DIG6_HDMI_STATUS
+//DIG6_HDMI_AUDIO_PACKET_CONTROL
+//DIG6_HDMI_ACR_PACKET_CONTROL
+//DIG6_HDMI_VBI_PACKET_CONTROL
+//DIG6_HDMI_INFOFRAME_CONTROL0
+//DIG6_HDMI_INFOFRAME_CONTROL1
+//DIG6_HDMI_GENERIC_PACKET_CONTROL0
+//DIG6_AFMT_INTERRUPT_STATUS
+//DIG6_HDMI_GC
+//DIG6_AFMT_AUDIO_PACKET_CONTROL2
+//DIG6_AFMT_ISRC1_0
+//DIG6_AFMT_ISRC1_1
+//DIG6_AFMT_ISRC1_2
+//DIG6_AFMT_ISRC1_3
+//DIG6_AFMT_ISRC1_4
+//DIG6_AFMT_ISRC2_0
+//DIG6_AFMT_ISRC2_1
+//DIG6_AFMT_ISRC2_2
+//DIG6_AFMT_ISRC2_3
+//DIG6_AFMT_AVI_INFO0
+//DIG6_AFMT_AVI_INFO1
+//DIG6_AFMT_AVI_INFO2
+//DIG6_AFMT_AVI_INFO3
+//DIG6_AFMT_MPEG_INFO0
+//DIG6_AFMT_MPEG_INFO1
+//DIG6_AFMT_GENERIC_HDR
+//DIG6_AFMT_GENERIC_0
+//DIG6_AFMT_GENERIC_1
+//DIG6_AFMT_GENERIC_2
+//DIG6_AFMT_GENERIC_3
+//DIG6_AFMT_GENERIC_4
+//DIG6_AFMT_GENERIC_5
+//DIG6_AFMT_GENERIC_6
+//DIG6_AFMT_GENERIC_7
+//DIG6_HDMI_GENERIC_PACKET_CONTROL1
+//DIG6_HDMI_ACR_32_0
+//DIG6_HDMI_ACR_32_1
+//DIG6_HDMI_ACR_44_0
+//DIG6_HDMI_ACR_44_1
+//DIG6_HDMI_ACR_48_0
+//DIG6_HDMI_ACR_48_1
+//DIG6_HDMI_ACR_STATUS_0
+//DIG6_HDMI_ACR_STATUS_1
+//DIG6_AFMT_AUDIO_INFO0
+//DIG6_AFMT_AUDIO_INFO1
+//DIG6_AFMT_60958_0
+//DIG6_AFMT_60958_1
+//DIG6_AFMT_AUDIO_CRC_CONTROL
+//DIG6_AFMT_RAMP_CONTROL0
+//DIG6_AFMT_RAMP_CONTROL1
+//DIG6_AFMT_RAMP_CONTROL2
+//DIG6_AFMT_RAMP_CONTROL3
+//DIG6_AFMT_60958_2
+//DIG6_AFMT_AUDIO_CRC_RESULT
+//DIG6_AFMT_STATUS
+//DIG6_AFMT_AUDIO_PACKET_CONTROL
+//DIG6_AFMT_VBI_PACKET_CONTROL
+//DIG6_AFMT_INFOFRAME_CONTROL0
+//DIG6_AFMT_AUDIO_SRC_CONTROL
+//DIG6_DIG_BE_CNTL
+//DIG6_DIG_BE_EN_CNTL
+//DIG6_TMDS_CNTL
+//DIG6_TMDS_CONTROL_CHAR
+//DIG6_TMDS_CONTROL0_FEEDBACK
+//DIG6_TMDS_STEREOSYNC_CTL_SEL
+//DIG6_TMDS_SYNC_CHAR_PATTERN_0_1
+//DIG6_TMDS_SYNC_CHAR_PATTERN_2_3
+//DIG6_TMDS_CTL_BITS
+//DIG6_TMDS_DCBALANCER_CONTROL
+//DIG6_TMDS_CTL0_1_GEN_CNTL
+//DIG6_TMDS_CTL2_3_GEN_CNTL
+//DIG6_DIG_VERSION
+//DIG6_DIG_LANE_ENABLE
+//DIG6_AFMT_CNTL
+
+
+// addressBlock: dce_dc_dp6_dispdec
+//DP6_DP_LINK_CNTL
+//DP6_DP_PIXEL_FORMAT
+//DP6_DP_MSA_COLORIMETRY
+//DP6_DP_CONFIG
+//DP6_DP_VID_STREAM_CNTL
+//DP6_DP_STEER_FIFO
+//DP6_DP_MSA_MISC
+//DP6_DP_VID_TIMING
+//DP6_DP_VID_N
+//DP6_DP_VID_M
+//DP6_DP_LINK_FRAMING_CNTL
+//DP6_DP_HBR2_EYE_PATTERN
+//DP6_DP_VID_MSA_VBID
+//DP6_DP_VID_INTERRUPT_CNTL
+//DP6_DP_DPHY_CNTL
+//DP6_DP_DPHY_TRAINING_PATTERN_SEL
+//DP6_DP_DPHY_SYM0
+//DP6_DP_DPHY_SYM1
+//DP6_DP_DPHY_SYM2
+//DP6_DP_DPHY_8B10B_CNTL
+//DP6_DP_DPHY_PRBS_CNTL
+//DP6_DP_DPHY_SCRAM_CNTL
+//DP6_DP_DPHY_CRC_EN
+//DP6_DP_DPHY_CRC_CNTL
+//DP6_DP_DPHY_CRC_RESULT
+//DP6_DP_DPHY_CRC_MST_CNTL
+//DP6_DP_DPHY_CRC_MST_STATUS
+//DP6_DP_DPHY_FAST_TRAINING
+//DP6_DP_DPHY_FAST_TRAINING_STATUS
+//DP6_DP_MSA_V_TIMING_OVERRIDE1
+//DP6_DP_MSA_V_TIMING_OVERRIDE2
+//DP6_DP_SEC_CNTL
+//DP6_DP_SEC_CNTL1
+//DP6_DP_SEC_FRAMING1
+//DP6_DP_SEC_FRAMING2
+//DP6_DP_SEC_FRAMING3
+//DP6_DP_SEC_FRAMING4
+//DP6_DP_SEC_AUD_N
+//DP6_DP_SEC_AUD_N_READBACK
+//DP6_DP_SEC_AUD_M
+//DP6_DP_SEC_AUD_M_READBACK
+//DP6_DP_SEC_TIMESTAMP
+//DP6_DP_SEC_PACKET_CNTL
+//DP6_DP_MSE_RATE_CNTL
+//DP6_DP_MSE_RATE_UPDATE
+//DP6_DP_MSE_SAT0
+//DP6_DP_MSE_SAT1
+//DP6_DP_MSE_SAT2
+//DP6_DP_MSE_SAT_UPDATE
+//DP6_DP_MSE_LINK_TIMING
+//DP6_DP_MSE_MISC_CNTL
+//DP6_DP_DPHY_BS_SR_SWAP_CNTL
+//DP6_DP_DPHY_HBR2_PATTERN_CONTROL
+//DP6_DP_MSE_SAT0_STATUS
+//DP6_DP_MSE_SAT1_STATUS
+//DP6_DP_MSE_SAT2_STATUS
+
+
+// addressBlock: dce_dc_dcio_uniphy0_dispdec
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED0
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED1
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED2
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED3
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED4
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED5
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED6
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED7
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED8
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED9
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED10
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED11
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED12
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED13
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED14
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED15
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED16
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED17
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED18
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED19
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED20
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED21
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED22
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED23
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED24
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED25
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED26
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED27
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED28
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED29
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED30
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED31
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED32
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED33
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED34
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED35
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED36
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED37
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED38
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED39
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED40
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED41
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED42
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED43
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED44
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED45
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED46
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED47
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED48
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED49
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED50
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED51
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED52
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED53
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED54
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED55
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED56
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED57
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED58
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED59
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED60
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED61
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED62
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED63
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED64
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED65
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED66
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED67
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED68
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED69
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED70
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED71
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED72
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED73
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED74
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED75
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED76
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED77
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED78
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED79
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED80
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED81
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED82
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED83
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED84
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED85
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED86
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED87
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED88
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED89
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED90
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED91
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED92
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED93
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED94
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED95
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED96
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED97
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED98
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED99
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED100
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED101
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED102
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED103
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED104
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED105
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED106
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED107
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED108
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED109
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED110
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED111
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED112
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED113
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED114
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED115
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED116
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED117
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED118
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED119
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED120
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED121
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED122
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED123
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED124
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED125
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED126
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED127
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED128
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED129
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED130
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED131
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED132
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED133
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED134
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED135
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED136
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED137
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED138
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED139
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED140
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED141
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED142
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED143
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED144
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED145
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED146
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED147
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED148
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED149
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED150
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED151
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED152
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED153
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED154
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED155
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED156
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED157
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED158
+//DCIO_UNIPHY0_UNIPHY_MACRO_CNTL_RESERVED159
+
+
+// addressBlock: dce_dc_dc_combophycmregs0_dispdec
+//DC_COMBOPHYCMREGS0_COMMON_FUSE1
+//DC_COMBOPHYCMREGS0_COMMON_FUSE2
+//DC_COMBOPHYCMREGS0_COMMON_FUSE3
+//DC_COMBOPHYCMREGS0_COMMON_MAR_DEEMPH_NOM
+//DC_COMBOPHYCMREGS0_COMMON_LANE_PWRMGMT
+//DC_COMBOPHYCMREGS0_COMMON_TXCNTRL
+//DC_COMBOPHYCMREGS0_COMMON_TMDP
+//DC_COMBOPHYCMREGS0_COMMON_LANE_RESETS
+//DC_COMBOPHYCMREGS0_COMMON_ZCALCODE_CTRL
+//DC_COMBOPHYCMREGS0_COMMON_DISP_RFU1
+//DC_COMBOPHYCMREGS0_COMMON_DISP_RFU2
+//DC_COMBOPHYCMREGS0_COMMON_DISP_RFU3
+//DC_COMBOPHYCMREGS0_COMMON_DISP_RFU4
+//DC_COMBOPHYCMREGS0_COMMON_DISP_RFU5
+//DC_COMBOPHYCMREGS0_COMMON_DISP_RFU6
+//DC_COMBOPHYCMREGS0_COMMON_DISP_RFU7
+
+
+// addressBlock: dce_dc_dc_combophytxregs0_dispdec
+//DC_COMBOPHYTXREGS0_CMD_BUS_TX_CONTROL_LANE0
+//DC_COMBOPHYTXREGS0_MARGIN_DEEMPH_LANE0
+//DC_COMBOPHYTXREGS0_CMD_BUS_GLOBAL_FOR_TX_LANE0
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU0_LANE0
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU1_LANE0
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU2_LANE0
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU3_LANE0
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU4_LANE0
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU5_LANE0
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU6_LANE0
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU7_LANE0
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU8_LANE0
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU9_LANE0
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU10_LANE0
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU11_LANE0
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU12_LANE0
+//DC_COMBOPHYTXREGS0_CMD_BUS_TX_CONTROL_LANE1
+//DC_COMBOPHYTXREGS0_MARGIN_DEEMPH_LANE1
+//DC_COMBOPHYTXREGS0_CMD_BUS_GLOBAL_FOR_TX_LANE1
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU0_LANE1
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU1_LANE1
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU2_LANE1
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU3_LANE1
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU4_LANE1
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU5_LANE1
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU6_LANE1
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU7_LANE1
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU8_LANE1
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU9_LANE1
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU10_LANE1
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU11_LANE1
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU12_LANE1
+//DC_COMBOPHYTXREGS0_CMD_BUS_TX_CONTROL_LANE2
+//DC_COMBOPHYTXREGS0_MARGIN_DEEMPH_LANE2
+//DC_COMBOPHYTXREGS0_CMD_BUS_GLOBAL_FOR_TX_LANE2
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU0_LANE2
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU1_LANE2
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU2_LANE2
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU3_LANE2
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU4_LANE2
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU5_LANE2
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU6_LANE2
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU7_LANE2
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU8_LANE2
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU9_LANE2
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU10_LANE2
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU11_LANE2
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU12_LANE2
+//DC_COMBOPHYTXREGS0_CMD_BUS_TX_CONTROL_LANE3
+//DC_COMBOPHYTXREGS0_MARGIN_DEEMPH_LANE3
+//DC_COMBOPHYTXREGS0_CMD_BUS_GLOBAL_FOR_TX_LANE3
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU0_LANE3
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU1_LANE3
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU2_LANE3
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU3_LANE3
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU4_LANE3
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU5_LANE3
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU6_LANE3
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU7_LANE3
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU8_LANE3
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU9_LANE3
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU10_LANE3
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU11_LANE3
+//DC_COMBOPHYTXREGS0_TX_DISP_RFU12_LANE3
+
+
+// addressBlock: dce_dc_dc_combophypllregs0_dispdec
+//DC_COMBOPHYPLLREGS0_FREQ_CTRL0
+//DC_COMBOPHYPLLREGS0_FREQ_CTRL1
+//DC_COMBOPHYPLLREGS0_FREQ_CTRL2
+//DC_COMBOPHYPLLREGS0_FREQ_CTRL3
+//DC_COMBOPHYPLLREGS0_BW_CTRL_COARSE
+//DC_COMBOPHYPLLREGS0_BW_CTRL_FINE
+//DC_COMBOPHYPLLREGS0_CAL_CTRL
+//DC_COMBOPHYPLLREGS0_LOOP_CTRL
+//DC_COMBOPHYPLLREGS0_VREG_CFG
+//DC_COMBOPHYPLLREGS0_OBSERVE0
+//DC_COMBOPHYPLLREGS0_OBSERVE1
+//DC_COMBOPHYPLLREGS0_DFT_OUT
+
+
+// addressBlock: dce_dc_dcio_uniphy1_dispdec
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED0
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED1
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED2
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED3
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED4
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED5
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED6
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED7
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED8
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED9
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED10
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED11
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED12
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED13
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED14
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED15
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED16
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED17
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED18
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED19
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED20
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED21
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED22
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED23
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED24
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED25
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED26
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED27
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED28
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED29
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED30
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED31
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED32
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED33
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED34
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED35
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED36
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED37
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED38
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED39
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED40
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED41
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED42
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED43
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED44
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED45
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED46
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED47
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED48
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED49
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED50
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED51
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED52
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED53
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED54
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED55
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED56
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED57
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED58
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED59
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED60
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED61
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED62
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED63
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED64
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED65
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED66
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED67
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED68
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED69
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED70
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED71
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED72
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED73
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED74
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED75
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED76
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED77
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED78
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED79
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED80
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED81
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED82
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED83
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED84
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED85
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED86
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED87
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED88
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED89
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED90
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED91
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED92
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED93
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED94
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED95
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED96
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED97
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED98
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED99
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED100
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED101
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED102
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED103
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED104
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED105
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED106
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED107
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED108
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED109
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED110
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED111
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED112
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED113
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED114
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED115
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED116
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED117
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED118
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED119
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED120
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED121
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED122
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED123
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED124
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED125
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED126
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED127
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED128
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED129
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED130
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED131
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED132
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED133
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED134
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED135
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED136
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED137
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED138
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED139
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED140
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED141
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED142
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED143
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED144
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED145
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED146
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED147
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED148
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED149
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED150
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED151
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED152
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED153
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED154
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED155
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED156
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED157
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED158
+//DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED159
+
+
+// addressBlock: dce_dc_dc_combophycmregs1_dispdec
+//DC_COMBOPHYCMREGS1_COMMON_FUSE1
+//DC_COMBOPHYCMREGS1_COMMON_FUSE2
+//DC_COMBOPHYCMREGS1_COMMON_FUSE3
+//DC_COMBOPHYCMREGS1_COMMON_MAR_DEEMPH_NOM
+//DC_COMBOPHYCMREGS1_COMMON_LANE_PWRMGMT
+//DC_COMBOPHYCMREGS1_COMMON_TXCNTRL
+//DC_COMBOPHYCMREGS1_COMMON_TMDP
+//DC_COMBOPHYCMREGS1_COMMON_LANE_RESETS
+//DC_COMBOPHYCMREGS1_COMMON_ZCALCODE_CTRL
+//DC_COMBOPHYCMREGS1_COMMON_DISP_RFU1
+//DC_COMBOPHYCMREGS1_COMMON_DISP_RFU2
+//DC_COMBOPHYCMREGS1_COMMON_DISP_RFU3
+//DC_COMBOPHYCMREGS1_COMMON_DISP_RFU4
+//DC_COMBOPHYCMREGS1_COMMON_DISP_RFU5
+//DC_COMBOPHYCMREGS1_COMMON_DISP_RFU6
+//DC_COMBOPHYCMREGS1_COMMON_DISP_RFU7
+
+
+// addressBlock: dce_dc_dc_combophytxregs1_dispdec
+//DC_COMBOPHYTXREGS1_CMD_BUS_TX_CONTROL_LANE0
+//DC_COMBOPHYTXREGS1_MARGIN_DEEMPH_LANE0
+//DC_COMBOPHYTXREGS1_CMD_BUS_GLOBAL_FOR_TX_LANE0
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU0_LANE0
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU1_LANE0
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU2_LANE0
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU3_LANE0
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU4_LANE0
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU5_LANE0
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU6_LANE0
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU7_LANE0
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU8_LANE0
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU9_LANE0
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU10_LANE0
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU11_LANE0
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU12_LANE0
+//DC_COMBOPHYTXREGS1_CMD_BUS_TX_CONTROL_LANE1
+//DC_COMBOPHYTXREGS1_MARGIN_DEEMPH_LANE1
+//DC_COMBOPHYTXREGS1_CMD_BUS_GLOBAL_FOR_TX_LANE1
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU0_LANE1
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU1_LANE1
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU2_LANE1
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU3_LANE1
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU4_LANE1
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU5_LANE1
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU6_LANE1
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU7_LANE1
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU8_LANE1
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU9_LANE1
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU10_LANE1
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU11_LANE1
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU12_LANE1
+//DC_COMBOPHYTXREGS1_CMD_BUS_TX_CONTROL_LANE2
+//DC_COMBOPHYTXREGS1_MARGIN_DEEMPH_LANE2
+//DC_COMBOPHYTXREGS1_CMD_BUS_GLOBAL_FOR_TX_LANE2
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU0_LANE2
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU1_LANE2
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU2_LANE2
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU3_LANE2
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU4_LANE2
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU5_LANE2
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU6_LANE2
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU7_LANE2
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU8_LANE2
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU9_LANE2
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU10_LANE2
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU11_LANE2
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU12_LANE2
+//DC_COMBOPHYTXREGS1_CMD_BUS_TX_CONTROL_LANE3
+//DC_COMBOPHYTXREGS1_MARGIN_DEEMPH_LANE3
+//DC_COMBOPHYTXREGS1_CMD_BUS_GLOBAL_FOR_TX_LANE3
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU0_LANE3
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU1_LANE3
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU2_LANE3
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU3_LANE3
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU4_LANE3
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU5_LANE3
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU6_LANE3
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU7_LANE3
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU8_LANE3
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU9_LANE3
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU10_LANE3
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU11_LANE3
+//DC_COMBOPHYTXREGS1_TX_DISP_RFU12_LANE3
+
+
+// addressBlock: dce_dc_dc_combophypllregs1_dispdec
+//DC_COMBOPHYPLLREGS1_FREQ_CTRL0
+//DC_COMBOPHYPLLREGS1_FREQ_CTRL1
+//DC_COMBOPHYPLLREGS1_FREQ_CTRL2
+//DC_COMBOPHYPLLREGS1_FREQ_CTRL3
+//DC_COMBOPHYPLLREGS1_BW_CTRL_COARSE
+//DC_COMBOPHYPLLREGS1_BW_CTRL_FINE
+//DC_COMBOPHYPLLREGS1_CAL_CTRL
+//DC_COMBOPHYPLLREGS1_LOOP_CTRL
+//DC_COMBOPHYPLLREGS1_VREG_CFG
+//DC_COMBOPHYPLLREGS1_OBSERVE0
+//DC_COMBOPHYPLLREGS1_OBSERVE1
+//DC_COMBOPHYPLLREGS1_DFT_OUT
+
+
+// addressBlock: dce_dc_dcio_uniphy2_dispdec
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED0
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED1
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED2
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED3
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED4
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED5
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED6
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED7
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED8
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED9
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED10
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED11
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED12
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED13
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED14
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED15
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED16
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED17
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED18
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED19
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED20
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED21
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED22
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED23
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED24
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED25
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED26
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED27
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED28
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED29
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED30
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED31
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED32
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED33
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED34
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED35
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED36
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED37
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED38
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED39
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED40
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED41
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED42
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED43
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED44
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED45
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED46
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED47
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED48
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED49
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED50
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED51
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED52
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED53
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED54
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED55
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED56
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED57
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED58
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED59
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED60
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED61
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED62
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED63
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED64
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED65
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED66
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED67
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED68
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED69
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED70
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED71
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED72
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED73
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED74
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED75
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED76
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED77
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED78
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED79
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED80
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED81
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED82
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED83
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED84
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED85
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED86
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED87
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED88
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED89
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED90
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED91
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED92
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED93
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED94
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED95
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED96
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED97
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED98
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED99
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED100
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED101
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED102
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED103
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED104
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED105
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED106
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED107
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED108
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED109
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED110
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED111
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED112
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED113
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED114
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED115
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED116
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED117
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED118
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED119
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED120
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED121
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED122
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED123
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED124
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED125
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED126
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED127
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED128
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED129
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED130
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED131
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED132
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED133
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED134
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED135
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED136
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED137
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED138
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED139
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED140
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED141
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED142
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED143
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED144
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED145
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED146
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED147
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED148
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED149
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED150
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED151
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED152
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED153
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED154
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED155
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED156
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED157
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED158
+//DCIO_UNIPHY2_UNIPHY_MACRO_CNTL_RESERVED159
+
+
+// addressBlock: dce_dc_dc_combophycmregs2_dispdec
+//DC_COMBOPHYCMREGS2_COMMON_FUSE1
+//DC_COMBOPHYCMREGS2_COMMON_FUSE2
+//DC_COMBOPHYCMREGS2_COMMON_FUSE3
+//DC_COMBOPHYCMREGS2_COMMON_MAR_DEEMPH_NOM
+//DC_COMBOPHYCMREGS2_COMMON_LANE_PWRMGMT
+//DC_COMBOPHYCMREGS2_COMMON_TXCNTRL
+//DC_COMBOPHYCMREGS2_COMMON_TMDP
+//DC_COMBOPHYCMREGS2_COMMON_LANE_RESETS
+//DC_COMBOPHYCMREGS2_COMMON_ZCALCODE_CTRL
+//DC_COMBOPHYCMREGS2_COMMON_DISP_RFU1
+//DC_COMBOPHYCMREGS2_COMMON_DISP_RFU2
+//DC_COMBOPHYCMREGS2_COMMON_DISP_RFU3
+//DC_COMBOPHYCMREGS2_COMMON_DISP_RFU4
+//DC_COMBOPHYCMREGS2_COMMON_DISP_RFU5
+//DC_COMBOPHYCMREGS2_COMMON_DISP_RFU6
+//DC_COMBOPHYCMREGS2_COMMON_DISP_RFU7
+
+
+// addressBlock: dce_dc_dc_combophytxregs2_dispdec
+//DC_COMBOPHYTXREGS2_CMD_BUS_TX_CONTROL_LANE0
+//DC_COMBOPHYTXREGS2_MARGIN_DEEMPH_LANE0
+//DC_COMBOPHYTXREGS2_CMD_BUS_GLOBAL_FOR_TX_LANE0
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU0_LANE0
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU1_LANE0
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU2_LANE0
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU3_LANE0
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU4_LANE0
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU5_LANE0
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU6_LANE0
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU7_LANE0
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU8_LANE0
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU9_LANE0
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU10_LANE0
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU11_LANE0
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU12_LANE0
+//DC_COMBOPHYTXREGS2_CMD_BUS_TX_CONTROL_LANE1
+//DC_COMBOPHYTXREGS2_MARGIN_DEEMPH_LANE1
+//DC_COMBOPHYTXREGS2_CMD_BUS_GLOBAL_FOR_TX_LANE1
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU0_LANE1
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU1_LANE1
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU2_LANE1
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU3_LANE1
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU4_LANE1
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU5_LANE1
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU6_LANE1
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU7_LANE1
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU8_LANE1
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU9_LANE1
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU10_LANE1
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU11_LANE1
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU12_LANE1
+//DC_COMBOPHYTXREGS2_CMD_BUS_TX_CONTROL_LANE2
+//DC_COMBOPHYTXREGS2_MARGIN_DEEMPH_LANE2
+//DC_COMBOPHYTXREGS2_CMD_BUS_GLOBAL_FOR_TX_LANE2
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU0_LANE2
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU1_LANE2
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU2_LANE2
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU3_LANE2
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU4_LANE2
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU5_LANE2
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU6_LANE2
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU7_LANE2
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU8_LANE2
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU9_LANE2
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU10_LANE2
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU11_LANE2
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU12_LANE2
+//DC_COMBOPHYTXREGS2_CMD_BUS_TX_CONTROL_LANE3
+//DC_COMBOPHYTXREGS2_MARGIN_DEEMPH_LANE3
+//DC_COMBOPHYTXREGS2_CMD_BUS_GLOBAL_FOR_TX_LANE3
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU0_LANE3
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU1_LANE3
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU2_LANE3
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU3_LANE3
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU4_LANE3
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU5_LANE3
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU6_LANE3
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU7_LANE3
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU8_LANE3
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU9_LANE3
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU10_LANE3
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU11_LANE3
+//DC_COMBOPHYTXREGS2_TX_DISP_RFU12_LANE3
+
+
+// addressBlock: dce_dc_dc_combophypllregs2_dispdec
+//DC_COMBOPHYPLLREGS2_FREQ_CTRL0
+//DC_COMBOPHYPLLREGS2_FREQ_CTRL1
+//DC_COMBOPHYPLLREGS2_FREQ_CTRL2
+//DC_COMBOPHYPLLREGS2_FREQ_CTRL3
+//DC_COMBOPHYPLLREGS2_BW_CTRL_COARSE
+//DC_COMBOPHYPLLREGS2_BW_CTRL_FINE
+//DC_COMBOPHYPLLREGS2_CAL_CTRL
+//DC_COMBOPHYPLLREGS2_LOOP_CTRL
+//DC_COMBOPHYPLLREGS2_VREG_CFG
+//DC_COMBOPHYPLLREGS2_OBSERVE0
+//DC_COMBOPHYPLLREGS2_OBSERVE1
+//DC_COMBOPHYPLLREGS2_DFT_OUT
+
+
+// addressBlock: dce_dc_dcio_uniphy3_dispdec
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED0
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED1
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED2
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED3
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED4
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED5
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED6
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED7
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED8
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED9
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED10
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED11
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED12
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED13
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED14
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED15
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED16
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED17
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED18
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED19
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED20
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED21
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED22
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED23
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED24
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED25
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED26
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED27
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED28
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED29
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED30
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED31
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED32
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED33
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED34
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED35
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED36
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED37
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED38
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED39
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED40
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED41
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED42
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED43
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED44
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED45
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED46
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED47
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED48
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED49
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED50
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED51
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED52
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED53
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED54
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED55
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED56
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED57
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED58
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED59
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED60
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED61
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED62
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED63
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED64
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED65
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED66
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED67
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED68
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED69
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED70
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED71
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED72
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED73
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED74
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED75
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED76
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED77
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED78
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED79
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED80
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED81
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED82
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED83
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED84
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED85
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED86
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED87
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED88
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED89
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED90
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED91
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED92
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED93
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED94
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED95
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED96
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED97
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED98
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED99
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED100
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED101
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED102
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED103
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED104
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED105
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED106
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED107
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED108
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED109
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED110
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED111
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED112
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED113
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED114
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED115
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED116
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED117
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED118
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED119
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED120
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED121
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED122
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED123
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED124
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED125
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED126
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED127
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED128
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED129
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED130
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED131
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED132
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED133
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED134
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED135
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED136
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED137
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED138
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED139
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED140
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED141
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED142
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED143
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED144
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED145
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED146
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED147
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED148
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED149
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED150
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED151
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED152
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED153
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED154
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED155
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED156
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED157
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED158
+//DCIO_UNIPHY3_UNIPHY_MACRO_CNTL_RESERVED159
+
+
+// addressBlock: dce_dc_dc_combophycmregs3_dispdec
+//DC_COMBOPHYCMREGS3_COMMON_FUSE1
+//DC_COMBOPHYCMREGS3_COMMON_FUSE2
+//DC_COMBOPHYCMREGS3_COMMON_FUSE3
+//DC_COMBOPHYCMREGS3_COMMON_MAR_DEEMPH_NOM
+//DC_COMBOPHYCMREGS3_COMMON_LANE_PWRMGMT
+//DC_COMBOPHYCMREGS3_COMMON_TXCNTRL
+//DC_COMBOPHYCMREGS3_COMMON_TMDP
+//DC_COMBOPHYCMREGS3_COMMON_LANE_RESETS
+//DC_COMBOPHYCMREGS3_COMMON_ZCALCODE_CTRL
+//DC_COMBOPHYCMREGS3_COMMON_DISP_RFU1
+//DC_COMBOPHYCMREGS3_COMMON_DISP_RFU2
+//DC_COMBOPHYCMREGS3_COMMON_DISP_RFU3
+//DC_COMBOPHYCMREGS3_COMMON_DISP_RFU4
+//DC_COMBOPHYCMREGS3_COMMON_DISP_RFU5
+//DC_COMBOPHYCMREGS3_COMMON_DISP_RFU6
+//DC_COMBOPHYCMREGS3_COMMON_DISP_RFU7
+
+
+// addressBlock: dce_dc_dc_combophytxregs3_dispdec
+//DC_COMBOPHYTXREGS3_CMD_BUS_TX_CONTROL_LANE0
+//DC_COMBOPHYTXREGS3_MARGIN_DEEMPH_LANE0
+//DC_COMBOPHYTXREGS3_CMD_BUS_GLOBAL_FOR_TX_LANE0
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU0_LANE0
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU1_LANE0
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU2_LANE0
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU3_LANE0
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU4_LANE0
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU5_LANE0
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU6_LANE0
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU7_LANE0
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU8_LANE0
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU9_LANE0
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU10_LANE0
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU11_LANE0
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU12_LANE0
+//DC_COMBOPHYTXREGS3_CMD_BUS_TX_CONTROL_LANE1
+//DC_COMBOPHYTXREGS3_MARGIN_DEEMPH_LANE1
+//DC_COMBOPHYTXREGS3_CMD_BUS_GLOBAL_FOR_TX_LANE1
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU0_LANE1
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU1_LANE1
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU2_LANE1
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU3_LANE1
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU4_LANE1
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU5_LANE1
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU6_LANE1
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU7_LANE1
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU8_LANE1
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU9_LANE1
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU10_LANE1
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU11_LANE1
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU12_LANE1
+//DC_COMBOPHYTXREGS3_CMD_BUS_TX_CONTROL_LANE2
+//DC_COMBOPHYTXREGS3_MARGIN_DEEMPH_LANE2
+//DC_COMBOPHYTXREGS3_CMD_BUS_GLOBAL_FOR_TX_LANE2
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU0_LANE2
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU1_LANE2
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU2_LANE2
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU3_LANE2
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU4_LANE2
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU5_LANE2
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU6_LANE2
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU7_LANE2
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU8_LANE2
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU9_LANE2
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU10_LANE2
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU11_LANE2
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU12_LANE2
+//DC_COMBOPHYTXREGS3_CMD_BUS_TX_CONTROL_LANE3
+//DC_COMBOPHYTXREGS3_MARGIN_DEEMPH_LANE3
+//DC_COMBOPHYTXREGS3_CMD_BUS_GLOBAL_FOR_TX_LANE3
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU0_LANE3
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU1_LANE3
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU2_LANE3
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU3_LANE3
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU4_LANE3
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU5_LANE3
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU6_LANE3
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU7_LANE3
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU8_LANE3
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU9_LANE3
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU10_LANE3
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU11_LANE3
+//DC_COMBOPHYTXREGS3_TX_DISP_RFU12_LANE3
+
+
+// addressBlock: dce_dc_dc_combophypllregs3_dispdec
+//DC_COMBOPHYPLLREGS3_FREQ_CTRL0
+//DC_COMBOPHYPLLREGS3_FREQ_CTRL1
+//DC_COMBOPHYPLLREGS3_FREQ_CTRL2
+//DC_COMBOPHYPLLREGS3_FREQ_CTRL3
+//DC_COMBOPHYPLLREGS3_BW_CTRL_COARSE
+//DC_COMBOPHYPLLREGS3_BW_CTRL_FINE
+//DC_COMBOPHYPLLREGS3_CAL_CTRL
+//DC_COMBOPHYPLLREGS3_LOOP_CTRL
+//DC_COMBOPHYPLLREGS3_VREG_CFG
+//DC_COMBOPHYPLLREGS3_OBSERVE0
+//DC_COMBOPHYPLLREGS3_OBSERVE1
+//DC_COMBOPHYPLLREGS3_DFT_OUT
+
+
+// addressBlock: dce_dc_dcio_uniphy4_dispdec
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED0
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED1
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED2
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED3
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED4
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED5
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED6
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED7
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED8
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED9
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED10
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED11
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED12
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED13
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED14
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED15
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED16
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED17
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED18
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED19
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED20
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED21
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED22
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED23
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED24
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED25
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED26
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED27
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED28
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED29
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED30
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED31
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED32
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED33
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED34
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED35
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED36
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED37
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED38
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED39
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED40
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED41
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED42
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED43
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED44
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED45
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED46
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED47
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED48
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED49
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED50
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED51
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED52
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED53
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED54
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED55
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED56
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED57
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED58
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED59
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED60
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED61
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED62
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED63
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED64
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED65
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED66
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED67
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED68
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED69
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED70
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED71
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED72
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED73
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED74
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED75
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED76
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED77
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED78
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED79
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED80
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED81
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED82
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED83
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED84
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED85
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED86
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED87
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED88
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED89
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED90
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED91
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED92
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED93
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED94
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED95
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED96
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED97
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED98
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED99
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED100
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED101
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED102
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED103
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED104
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED105
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED106
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED107
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED108
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED109
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED110
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED111
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED112
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED113
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED114
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED115
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED116
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED117
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED118
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED119
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED120
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED121
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED122
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED123
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED124
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED125
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED126
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED127
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED128
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED129
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED130
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED131
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED132
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED133
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED134
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED135
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED136
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED137
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED138
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED139
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED140
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED141
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED142
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED143
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED144
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED145
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED146
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED147
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED148
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED149
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED150
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED151
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED152
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED153
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED154
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED155
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED156
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED157
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED158
+//DCIO_UNIPHY4_UNIPHY_MACRO_CNTL_RESERVED159
+
+
+// addressBlock: dce_dc_dc_combophycmregs4_dispdec
+//DC_COMBOPHYCMREGS4_COMMON_FUSE1
+//DC_COMBOPHYCMREGS4_COMMON_FUSE2
+//DC_COMBOPHYCMREGS4_COMMON_FUSE3
+//DC_COMBOPHYCMREGS4_COMMON_MAR_DEEMPH_NOM
+//DC_COMBOPHYCMREGS4_COMMON_LANE_PWRMGMT
+//DC_COMBOPHYCMREGS4_COMMON_TXCNTRL
+//DC_COMBOPHYCMREGS4_COMMON_TMDP
+//DC_COMBOPHYCMREGS4_COMMON_LANE_RESETS
+//DC_COMBOPHYCMREGS4_COMMON_ZCALCODE_CTRL
+//DC_COMBOPHYCMREGS4_COMMON_DISP_RFU1
+//DC_COMBOPHYCMREGS4_COMMON_DISP_RFU2
+//DC_COMBOPHYCMREGS4_COMMON_DISP_RFU3
+//DC_COMBOPHYCMREGS4_COMMON_DISP_RFU4
+//DC_COMBOPHYCMREGS4_COMMON_DISP_RFU5
+//DC_COMBOPHYCMREGS4_COMMON_DISP_RFU6
+//DC_COMBOPHYCMREGS4_COMMON_DISP_RFU7
+
+
+// addressBlock: dce_dc_dc_combophytxregs4_dispdec
+//DC_COMBOPHYTXREGS4_CMD_BUS_TX_CONTROL_LANE0
+//DC_COMBOPHYTXREGS4_MARGIN_DEEMPH_LANE0
+//DC_COMBOPHYTXREGS4_CMD_BUS_GLOBAL_FOR_TX_LANE0
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU0_LANE0
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU1_LANE0
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU2_LANE0
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU3_LANE0
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU4_LANE0
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU5_LANE0
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU6_LANE0
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU7_LANE0
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU8_LANE0
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU9_LANE0
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU10_LANE0
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU11_LANE0
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU12_LANE0
+//DC_COMBOPHYTXREGS4_CMD_BUS_TX_CONTROL_LANE1
+//DC_COMBOPHYTXREGS4_MARGIN_DEEMPH_LANE1
+//DC_COMBOPHYTXREGS4_CMD_BUS_GLOBAL_FOR_TX_LANE1
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU0_LANE1
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU1_LANE1
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU2_LANE1
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU3_LANE1
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU4_LANE1
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU5_LANE1
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU6_LANE1
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU7_LANE1
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU8_LANE1
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU9_LANE1
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU10_LANE1
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU11_LANE1
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU12_LANE1
+//DC_COMBOPHYTXREGS4_CMD_BUS_TX_CONTROL_LANE2
+//DC_COMBOPHYTXREGS4_MARGIN_DEEMPH_LANE2
+//DC_COMBOPHYTXREGS4_CMD_BUS_GLOBAL_FOR_TX_LANE2
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU0_LANE2
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU1_LANE2
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU2_LANE2
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU3_LANE2
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU4_LANE2
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU5_LANE2
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU6_LANE2
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU7_LANE2
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU8_LANE2
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU9_LANE2
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU10_LANE2
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU11_LANE2
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU12_LANE2
+//DC_COMBOPHYTXREGS4_CMD_BUS_TX_CONTROL_LANE3
+//DC_COMBOPHYTXREGS4_MARGIN_DEEMPH_LANE3
+//DC_COMBOPHYTXREGS4_CMD_BUS_GLOBAL_FOR_TX_LANE3
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU0_LANE3
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU1_LANE3
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU2_LANE3
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU3_LANE3
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU4_LANE3
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU5_LANE3
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU6_LANE3
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU7_LANE3
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU8_LANE3
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU9_LANE3
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU10_LANE3
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU11_LANE3
+//DC_COMBOPHYTXREGS4_TX_DISP_RFU12_LANE3
+
+
+// addressBlock: dce_dc_dc_combophypllregs4_dispdec
+//DC_COMBOPHYPLLREGS4_FREQ_CTRL0
+//DC_COMBOPHYPLLREGS4_FREQ_CTRL1
+//DC_COMBOPHYPLLREGS4_FREQ_CTRL2
+//DC_COMBOPHYPLLREGS4_FREQ_CTRL3
+//DC_COMBOPHYPLLREGS4_BW_CTRL_COARSE
+//DC_COMBOPHYPLLREGS4_BW_CTRL_FINE
+//DC_COMBOPHYPLLREGS4_CAL_CTRL
+//DC_COMBOPHYPLLREGS4_LOOP_CTRL
+//DC_COMBOPHYPLLREGS4_VREG_CFG
+//DC_COMBOPHYPLLREGS4_OBSERVE0
+//DC_COMBOPHYPLLREGS4_OBSERVE1
+//DC_COMBOPHYPLLREGS4_DFT_OUT
+
+
+// addressBlock: dce_dc_dcio_uniphy5_dispdec
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED0
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED1
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED2
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED3
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED4
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED5
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED6
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED7
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED8
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED9
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED10
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED11
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED12
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED13
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED14
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED15
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED16
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED17
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED18
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED19
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED20
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED21
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED22
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED23
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED24
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED25
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED26
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED27
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED28
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED29
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED30
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED31
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED32
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED33
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED34
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED35
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED36
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED37
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED38
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED39
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED40
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED41
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED42
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED43
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED44
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED45
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED46
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED47
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED48
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED49
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED50
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED51
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED52
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED53
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED54
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED55
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED56
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED57
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED58
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED59
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED60
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED61
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED62
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED63
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED64
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED65
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED66
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED67
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED68
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED69
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED70
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED71
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED72
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED73
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED74
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED75
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED76
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED77
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED78
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED79
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED80
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED81
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED82
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED83
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED84
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED85
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED86
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED87
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED88
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED89
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED90
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED91
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED92
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED93
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED94
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED95
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED96
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED97
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED98
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED99
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED100
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED101
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED102
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED103
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED104
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED105
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED106
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED107
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED108
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED109
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED110
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED111
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED112
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED113
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED114
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED115
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED116
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED117
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED118
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED119
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED120
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED121
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED122
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED123
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED124
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED125
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED126
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED127
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED128
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED129
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED130
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED131
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED132
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED133
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED134
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED135
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED136
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED137
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED138
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED139
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED140
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED141
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED142
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED143
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED144
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED145
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED146
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED147
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED148
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED149
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED150
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED151
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED152
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED153
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED154
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED155
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED156
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED157
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED158
+//DCIO_UNIPHY5_UNIPHY_MACRO_CNTL_RESERVED159
+
+
+// addressBlock: dce_dc_dc_combophycmregs5_dispdec
+//DC_COMBOPHYCMREGS5_COMMON_FUSE1
+//DC_COMBOPHYCMREGS5_COMMON_FUSE2
+//DC_COMBOPHYCMREGS5_COMMON_FUSE3
+//DC_COMBOPHYCMREGS5_COMMON_MAR_DEEMPH_NOM
+//DC_COMBOPHYCMREGS5_COMMON_LANE_PWRMGMT
+//DC_COMBOPHYCMREGS5_COMMON_TXCNTRL
+//DC_COMBOPHYCMREGS5_COMMON_TMDP
+//DC_COMBOPHYCMREGS5_COMMON_LANE_RESETS
+//DC_COMBOPHYCMREGS5_COMMON_ZCALCODE_CTRL
+//DC_COMBOPHYCMREGS5_COMMON_DISP_RFU1
+//DC_COMBOPHYCMREGS5_COMMON_DISP_RFU2
+//DC_COMBOPHYCMREGS5_COMMON_DISP_RFU3
+//DC_COMBOPHYCMREGS5_COMMON_DISP_RFU4
+//DC_COMBOPHYCMREGS5_COMMON_DISP_RFU5
+//DC_COMBOPHYCMREGS5_COMMON_DISP_RFU6
+//DC_COMBOPHYCMREGS5_COMMON_DISP_RFU7
+
+
+// addressBlock: dce_dc_dc_combophytxregs5_dispdec
+//DC_COMBOPHYTXREGS5_CMD_BUS_TX_CONTROL_LANE0
+//DC_COMBOPHYTXREGS5_MARGIN_DEEMPH_LANE0
+//DC_COMBOPHYTXREGS5_CMD_BUS_GLOBAL_FOR_TX_LANE0
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU0_LANE0
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU1_LANE0
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU2_LANE0
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU3_LANE0
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU4_LANE0
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU5_LANE0
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU6_LANE0
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU7_LANE0
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU8_LANE0
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU9_LANE0
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU10_LANE0
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU11_LANE0
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU12_LANE0
+//DC_COMBOPHYTXREGS5_CMD_BUS_TX_CONTROL_LANE1
+//DC_COMBOPHYTXREGS5_MARGIN_DEEMPH_LANE1
+//DC_COMBOPHYTXREGS5_CMD_BUS_GLOBAL_FOR_TX_LANE1
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU0_LANE1
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU1_LANE1
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU2_LANE1
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU3_LANE1
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU4_LANE1
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU5_LANE1
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU6_LANE1
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU7_LANE1
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU8_LANE1
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU9_LANE1
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU10_LANE1
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU11_LANE1
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU12_LANE1
+//DC_COMBOPHYTXREGS5_CMD_BUS_TX_CONTROL_LANE2
+//DC_COMBOPHYTXREGS5_MARGIN_DEEMPH_LANE2
+//DC_COMBOPHYTXREGS5_CMD_BUS_GLOBAL_FOR_TX_LANE2
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU0_LANE2
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU1_LANE2
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU2_LANE2
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU3_LANE2
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU4_LANE2
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU5_LANE2
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU6_LANE2
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU7_LANE2
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU8_LANE2
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU9_LANE2
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU10_LANE2
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU11_LANE2
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU12_LANE2
+//DC_COMBOPHYTXREGS5_CMD_BUS_TX_CONTROL_LANE3
+//DC_COMBOPHYTXREGS5_MARGIN_DEEMPH_LANE3
+//DC_COMBOPHYTXREGS5_CMD_BUS_GLOBAL_FOR_TX_LANE3
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU0_LANE3
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU1_LANE3
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU2_LANE3
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU3_LANE3
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU4_LANE3
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU5_LANE3
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU6_LANE3
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU7_LANE3
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU8_LANE3
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU9_LANE3
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU10_LANE3
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU11_LANE3
+//DC_COMBOPHYTXREGS5_TX_DISP_RFU12_LANE3
+
+
+// addressBlock: dce_dc_dc_combophypllregs5_dispdec
+//DC_COMBOPHYPLLREGS5_FREQ_CTRL0
+//DC_COMBOPHYPLLREGS5_FREQ_CTRL1
+//DC_COMBOPHYPLLREGS5_FREQ_CTRL2
+//DC_COMBOPHYPLLREGS5_FREQ_CTRL3
+//DC_COMBOPHYPLLREGS5_BW_CTRL_COARSE
+//DC_COMBOPHYPLLREGS5_BW_CTRL_FINE
+//DC_COMBOPHYPLLREGS5_CAL_CTRL
+//DC_COMBOPHYPLLREGS5_LOOP_CTRL
+//DC_COMBOPHYPLLREGS5_VREG_CFG
+//DC_COMBOPHYPLLREGS5_OBSERVE0
+//DC_COMBOPHYPLLREGS5_OBSERVE1
+//DC_COMBOPHYPLLREGS5_DFT_OUT
+
+
+// addressBlock: dce_dc_dcio_uniphy6_dispdec
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED0
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED1
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED2
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED3
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED4
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED5
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED6
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED7
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED8
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED9
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED10
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED11
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED12
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED13
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED14
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED15
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED16
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED17
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED18
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED19
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED20
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED21
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED22
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED23
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED24
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED25
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED26
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED27
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED28
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED29
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED30
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED31
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED32
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED33
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED34
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED35
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED36
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED37
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED38
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED39
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED40
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED41
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED42
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED43
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED44
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED45
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED46
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED47
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED48
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED49
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED50
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED51
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED52
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED53
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED54
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED55
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED56
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED57
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED58
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED59
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED60
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED61
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED62
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED63
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED64
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED65
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED66
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED67
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED68
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED69
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED70
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED71
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED72
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED73
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED74
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED75
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED76
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED77
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED78
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED79
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED80
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED81
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED82
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED83
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED84
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED85
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED86
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED87
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED88
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED89
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED90
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED91
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED92
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED93
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED94
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED95
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED96
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED97
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED98
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED99
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED100
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED101
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED102
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED103
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED104
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED105
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED106
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED107
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED108
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED109
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED110
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED111
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED112
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED113
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED114
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED115
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED116
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED117
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED118
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED119
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED120
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED121
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED122
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED123
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED124
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED125
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED126
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED127
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED128
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED129
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED130
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED131
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED132
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED133
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED134
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED135
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED136
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED137
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED138
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED139
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED140
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED141
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED142
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED143
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED144
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED145
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED146
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED147
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED148
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED149
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED150
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED151
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED152
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED153
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED154
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED155
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED156
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED157
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED158
+//DCIO_UNIPHY6_UNIPHY_MACRO_CNTL_RESERVED159
+
+
+// addressBlock: dce_dc_dc_combophycmregs6_dispdec
+//DC_COMBOPHYCMREGS6_COMMON_FUSE1
+//DC_COMBOPHYCMREGS6_COMMON_FUSE2
+//DC_COMBOPHYCMREGS6_COMMON_FUSE3
+//DC_COMBOPHYCMREGS6_COMMON_MAR_DEEMPH_NOM
+//DC_COMBOPHYCMREGS6_COMMON_LANE_PWRMGMT
+//DC_COMBOPHYCMREGS6_COMMON_TXCNTRL
+//DC_COMBOPHYCMREGS6_COMMON_TMDP
+//DC_COMBOPHYCMREGS6_COMMON_LANE_RESETS
+//DC_COMBOPHYCMREGS6_COMMON_ZCALCODE_CTRL
+//DC_COMBOPHYCMREGS6_COMMON_DISP_RFU1
+//DC_COMBOPHYCMREGS6_COMMON_DISP_RFU2
+//DC_COMBOPHYCMREGS6_COMMON_DISP_RFU3
+//DC_COMBOPHYCMREGS6_COMMON_DISP_RFU4
+//DC_COMBOPHYCMREGS6_COMMON_DISP_RFU5
+//DC_COMBOPHYCMREGS6_COMMON_DISP_RFU6
+//DC_COMBOPHYCMREGS6_COMMON_DISP_RFU7
+
+
+// addressBlock: dce_dc_dc_combophytxregs6_dispdec
+//DC_COMBOPHYTXREGS6_CMD_BUS_TX_CONTROL_LANE0
+//DC_COMBOPHYTXREGS6_MARGIN_DEEMPH_LANE0
+//DC_COMBOPHYTXREGS6_CMD_BUS_GLOBAL_FOR_TX_LANE0
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU0_LANE0
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU1_LANE0
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU2_LANE0
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU3_LANE0
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU4_LANE0
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU5_LANE0
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU6_LANE0
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU7_LANE0
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU8_LANE0
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU9_LANE0
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU10_LANE0
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU11_LANE0
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU12_LANE0
+//DC_COMBOPHYTXREGS6_CMD_BUS_TX_CONTROL_LANE1
+//DC_COMBOPHYTXREGS6_MARGIN_DEEMPH_LANE1
+//DC_COMBOPHYTXREGS6_CMD_BUS_GLOBAL_FOR_TX_LANE1
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU0_LANE1
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU1_LANE1
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU2_LANE1
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU3_LANE1
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU4_LANE1
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU5_LANE1
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU6_LANE1
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU7_LANE1
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU8_LANE1
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU9_LANE1
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU10_LANE1
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU11_LANE1
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU12_LANE1
+//DC_COMBOPHYTXREGS6_CMD_BUS_TX_CONTROL_LANE2
+//DC_COMBOPHYTXREGS6_MARGIN_DEEMPH_LANE2
+//DC_COMBOPHYTXREGS6_CMD_BUS_GLOBAL_FOR_TX_LANE2
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU0_LANE2
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU1_LANE2
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU2_LANE2
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU3_LANE2
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU4_LANE2
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU5_LANE2
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU6_LANE2
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU7_LANE2
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU8_LANE2
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU9_LANE2
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU10_LANE2
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU11_LANE2
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU12_LANE2
+//DC_COMBOPHYTXREGS6_CMD_BUS_TX_CONTROL_LANE3
+//DC_COMBOPHYTXREGS6_MARGIN_DEEMPH_LANE3
+//DC_COMBOPHYTXREGS6_CMD_BUS_GLOBAL_FOR_TX_LANE3
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU0_LANE3
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU1_LANE3
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU2_LANE3
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU3_LANE3
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU4_LANE3
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU5_LANE3
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU6_LANE3
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU7_LANE3
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU8_LANE3
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU9_LANE3
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU10_LANE3
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU11_LANE3
+//DC_COMBOPHYTXREGS6_TX_DISP_RFU12_LANE3
+
+
+// addressBlock: dce_dc_dc_combophypllregs6_dispdec
+//DC_COMBOPHYPLLREGS6_FREQ_CTRL0
+//DC_COMBOPHYPLLREGS6_FREQ_CTRL1
+//DC_COMBOPHYPLLREGS6_FREQ_CTRL2
+//DC_COMBOPHYPLLREGS6_FREQ_CTRL3
+//DC_COMBOPHYPLLREGS6_BW_CTRL_COARSE
+//DC_COMBOPHYPLLREGS6_BW_CTRL_FINE
+//DC_COMBOPHYPLLREGS6_CAL_CTRL
+//DC_COMBOPHYPLLREGS6_LOOP_CTRL
+//DC_COMBOPHYPLLREGS6_VREG_CFG
+//DC_COMBOPHYPLLREGS6_OBSERVE0
+//DC_COMBOPHYPLLREGS6_OBSERVE1
+//DC_COMBOPHYPLLREGS6_DFT_OUT
+
+
+// addressBlock: dce_dc_dcio_uniphy8_dispdec
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED0
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED1
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED2
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED3
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED4
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED5
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED6
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED7
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED8
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED9
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED10
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED11
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED12
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED13
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED14
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED15
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED16
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED17
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED18
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED19
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED20
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED21
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED22
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED23
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED24
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED25
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED26
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED27
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED28
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED29
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED30
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED31
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED32
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED33
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED34
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED35
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED36
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED37
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED38
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED39
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED40
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED41
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED42
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED43
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED44
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED45
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED46
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED47
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED48
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED49
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED50
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED51
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED52
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED53
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED54
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED55
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED56
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED57
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED58
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED59
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED60
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED61
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED62
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED63
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED64
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED65
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED66
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED67
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED68
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED69
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED70
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED71
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED72
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED73
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED74
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED75
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED76
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED77
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED78
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED79
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED80
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED81
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED82
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED83
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED84
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED85
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED86
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED87
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED88
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED89
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED90
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED91
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED92
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED93
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED94
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED95
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED96
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED97
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED98
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED99
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED100
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED101
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED102
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED103
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED104
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED105
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED106
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED107
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED108
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED109
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED110
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED111
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED112
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED113
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED114
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED115
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED116
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED117
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED118
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED119
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED120
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED121
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED122
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED123
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED124
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED125
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED126
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED127
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED128
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED129
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED130
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED131
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED132
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED133
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED134
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED135
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED136
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED137
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED138
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED139
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED140
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED141
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED142
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED143
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED144
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED145
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED146
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED147
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED148
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED149
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED150
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED151
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED152
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED153
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED154
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED155
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED156
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED157
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED158
+//DCIO_UNIPHY8_UNIPHY_MACRO_CNTL_RESERVED159
+
+
+// addressBlock: dce_dc_dc_combophycmregs8_dispdec
+//DC_COMBOPHYCMREGS8_COMMON_FUSE1
+//DC_COMBOPHYCMREGS8_COMMON_FUSE2
+//DC_COMBOPHYCMREGS8_COMMON_FUSE3
+//DC_COMBOPHYCMREGS8_COMMON_MAR_DEEMPH_NOM
+//DC_COMBOPHYCMREGS8_COMMON_LANE_PWRMGMT
+//DC_COMBOPHYCMREGS8_COMMON_TXCNTRL
+//DC_COMBOPHYCMREGS8_COMMON_TMDP
+//DC_COMBOPHYCMREGS8_COMMON_LANE_RESETS
+//DC_COMBOPHYCMREGS8_COMMON_ZCALCODE_CTRL
+//DC_COMBOPHYCMREGS8_COMMON_DISP_RFU1
+//DC_COMBOPHYCMREGS8_COMMON_DISP_RFU2
+//DC_COMBOPHYCMREGS8_COMMON_DISP_RFU3
+//DC_COMBOPHYCMREGS8_COMMON_DISP_RFU4
+//DC_COMBOPHYCMREGS8_COMMON_DISP_RFU5
+//DC_COMBOPHYCMREGS8_COMMON_DISP_RFU6
+//DC_COMBOPHYCMREGS8_COMMON_DISP_RFU7
+
+
+// addressBlock: dce_dc_dc_combophytxregs8_dispdec
+//DC_COMBOPHYTXREGS8_CMD_BUS_TX_CONTROL_LANE0
+//DC_COMBOPHYTXREGS8_MARGIN_DEEMPH_LANE0
+//DC_COMBOPHYTXREGS8_CMD_BUS_GLOBAL_FOR_TX_LANE0
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU0_LANE0
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU1_LANE0
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU2_LANE0
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU3_LANE0
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU4_LANE0
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU5_LANE0
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU6_LANE0
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU7_LANE0
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU8_LANE0
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU9_LANE0
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU10_LANE0
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU11_LANE0
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU12_LANE0
+//DC_COMBOPHYTXREGS8_CMD_BUS_TX_CONTROL_LANE1
+//DC_COMBOPHYTXREGS8_MARGIN_DEEMPH_LANE1
+//DC_COMBOPHYTXREGS8_CMD_BUS_GLOBAL_FOR_TX_LANE1
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU0_LANE1
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU1_LANE1
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU2_LANE1
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU3_LANE1
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU4_LANE1
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU5_LANE1
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU6_LANE1
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU7_LANE1
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU8_LANE1
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU9_LANE1
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU10_LANE1
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU11_LANE1
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU12_LANE1
+//DC_COMBOPHYTXREGS8_CMD_BUS_TX_CONTROL_LANE2
+//DC_COMBOPHYTXREGS8_MARGIN_DEEMPH_LANE2
+//DC_COMBOPHYTXREGS8_CMD_BUS_GLOBAL_FOR_TX_LANE2
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU0_LANE2
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU1_LANE2
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU2_LANE2
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU3_LANE2
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU4_LANE2
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU5_LANE2
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU6_LANE2
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU7_LANE2
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU8_LANE2
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU9_LANE2
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU10_LANE2
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU11_LANE2
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU12_LANE2
+//DC_COMBOPHYTXREGS8_CMD_BUS_TX_CONTROL_LANE3
+//DC_COMBOPHYTXREGS8_MARGIN_DEEMPH_LANE3
+//DC_COMBOPHYTXREGS8_CMD_BUS_GLOBAL_FOR_TX_LANE3
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU0_LANE3
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU1_LANE3
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU2_LANE3
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU3_LANE3
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU4_LANE3
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU5_LANE3
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU6_LANE3
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU7_LANE3
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU8_LANE3
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU9_LANE3
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU10_LANE3
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU11_LANE3
+//DC_COMBOPHYTXREGS8_TX_DISP_RFU12_LANE3
+
+
+// addressBlock: dce_dc_dc_combophypllregs8_dispdec
+//DC_COMBOPHYPLLREGS8_FREQ_CTRL0
+//DC_COMBOPHYPLLREGS8_FREQ_CTRL1
+//DC_COMBOPHYPLLREGS8_FREQ_CTRL2
+//DC_COMBOPHYPLLREGS8_FREQ_CTRL3
+//DC_COMBOPHYPLLREGS8_BW_CTRL_COARSE
+//DC_COMBOPHYPLLREGS8_BW_CTRL_FINE
+//DC_COMBOPHYPLLREGS8_CAL_CTRL
+//DC_COMBOPHYPLLREGS8_LOOP_CTRL
+//DC_COMBOPHYPLLREGS8_VREG_CFG
+//DC_COMBOPHYPLLREGS8_OBSERVE0
+//DC_COMBOPHYPLLREGS8_OBSERVE1
+//DC_COMBOPHYPLLREGS8_DFT_OUT
+
+
+// addressBlock: dce_dc_dsi0_dispdec
+//DSI0_DISP_DSI_CTRL
+//DSI0_DISP_DSI_STATUS
+//DSI0_DISP_DSI_VIDEO_MODE_CTRL
+//DSI0_DISP_DSI_VIDEO_MODE_SYNC_DATATYPE
+//DSI0_DISP_DSI_VIDEO_MODE_VSYNC_PAYLOAD
+//DSI0_DISP_DSI_VIDEO_MODE_HSYNC_PAYLOAD
+//DSI0_DISP_DSI_VIDEO_MODE_PIXEL_DATATYPE
+//DSI0_DISP_DSI_VIDEO_MODE_BLANKING_DATATYPE
+//DSI0_DISP_DSI_VIDEO_MODE_DATA_CTRL
+//DSI0_DISP_DSI_COMMAND_MODE_CTRL
+//DSI0_DISP_DSI_COMMAND_MODE_DATA_CTRL
+//DSI0_DISP_DSI_COMMAND_MODE_DCS_CMD_CTRL
+//DSI0_DISP_DSI_DMA_CMD_OFFSET
+//DSI0_DISP_DSI_DMA_CMD_LENGTH
+//DSI0_DISP_DSI_DMA_DATA_OFFSET_0
+//DSI0_DISP_DSI_DMA_DATA_OFFSET_1
+//DSI0_DISP_DSI_DMA_DATA_PITCH
+//DSI0_DISP_DSI_DMA_DATA_WIDTH
+//DSI0_DISP_DSI_DMA_DATA_HEIGHT
+//DSI0_DISP_DSI_DMA_FIFO_CTRL
+//DSI0_DISP_DSI_DMA_NULL_PACKET_DATA
+//DSI0_DISP_DSI_DENG_DATA_LENGTH
+//DSI0_DISP_DSI_ACK_ERROR_REPORT
+//DSI0_DISP_DSI_RDBK_DATA0
+//DSI0_DISP_DSI_RDBK_DATA1
+//DSI0_DISP_DSI_RDBK_DATA2
+//DSI0_DISP_DSI_RDBK_DATA3
+//DSI0_DISP_DSI_RDBK_DATATYPE0
+//DSI0_DISP_DSI_RDBK_DATATYPE1
+//DSI0_DISP_DSI_TRIG_CTRL
+//DSI0_DISP_DSI_EXT_MUX
+//DSI0_DISP_DSI_EXT_TE_PULSE_DETECTION_CTRL
+//DSI0_DISP_DSI_CMD_MODE_DMA_SW_TRIGGER
+//DSI0_DISP_DSI_CMD_MODE_DENG_SW_TRIGGER
+//DSI0_DISP_DSI_CMD_MODE_BTA_SW_TRIGGER
+//DSI0_DISP_DSI_RESET_SW_TRIGGER
+//DSI0_DISP_DSI_EXT_RESET
+//DSI0_DISP_DSI_LANE_CRC_HS_MODE
+//DSI0_DISP_DSI_LANE_CRC_LP_MODE
+//DSI0_DISP_DSI_LANE_CRC_CTRL
+//DSI0_DISP_DSI_PIXEL_CRC_CTRL
+//DSI0_DISP_DSI_LANE_CTRL
+//DSI0_DISP_DSI_DLN0_PHY_ERROR
+//DSI0_DISP_DSI_LP_TIMER_CTRL
+//DSI0_DISP_DSI_HS_TIMER_CTRL
+//DSI0_DISP_DSI_TIMEOUT_STATUS
+//DSI0_DISP_DSI_PHY_CLK_TIMING_CTRL
+//DSI0_DISP_DSI_PHY_CLK_TIMING_CTRL2
+//DSI0_DISP_DSI_EOT_PACKET
+//DSI0_DISP_DSI_EOT_PACKET_CTRL
+//DSI0_DISP_DSI_GENERIC_ESC_TX_TRIGGER
+//DSI0_DISP_DSI_MIPI_BIST_CTRL
+//DSI0_DISP_DSI_MIPI_BIST_FRAME_SIZE
+//DSI0_DISP_DSI_MIPI_BIST_BLOCK_SIZE
+//DSI0_DISP_DSI_MIPI_BIST_FRAME_CONFIG
+//DSI0_DISP_DSI_MIPI_BIST_LSFR_CTRL
+//DSI0_DISP_DSI_MIPI_BIST_LSFR_INIT
+//DSI0_DISP_DSI_MIPI_BIST_START
+//DSI0_DISP_DSI_MIPI_BIST_STATUS
+//DSI0_DISP_DSI_ERROR_INTERRUPT_MASK
+//DSI0_DISP_DSI_INTERRUPT_CTRL
+//DSI0_DISP_DSI_CLK_CTRL
+//DSI0_DISP_DSI_CLK_STATUS
+//DSI0_DISP_DSI_DENG_FIFO_STATUS
+//DSI0_DISP_DSI_DENG_FIFO_CTRL
+//DSI0_DISP_DSI_CMD_FIFO_DATA
+//DSI0_DISP_DSI_CMD_FIFO_CTRL
+//DSI0_DISP_DSI_TE_CTRL
+//DSI0_DISP_DSI_LANE_STATUS
+//DSI0_DISP_DSI_PERF_CTRL
+//DSI0_DISP_DSI_HSYNC_LENGTH
+//DSI0_DISP_DSI_RDBK_NUM
+//DSI0_DISP_DSI_CMD_MEM_PWR_CTRL
+
+
+// addressBlock: dce_dc_dsi1_dispdec
+//DSI1_DISP_DSI_CTRL
+//DSI1_DISP_DSI_STATUS
+//DSI1_DISP_DSI_VIDEO_MODE_CTRL
+//DSI1_DISP_DSI_VIDEO_MODE_SYNC_DATATYPE
+//DSI1_DISP_DSI_VIDEO_MODE_VSYNC_PAYLOAD
+//DSI1_DISP_DSI_VIDEO_MODE_HSYNC_PAYLOAD
+//DSI1_DISP_DSI_VIDEO_MODE_PIXEL_DATATYPE
+//DSI1_DISP_DSI_VIDEO_MODE_BLANKING_DATATYPE
+//DSI1_DISP_DSI_VIDEO_MODE_DATA_CTRL
+//DSI1_DISP_DSI_COMMAND_MODE_CTRL
+//DSI1_DISP_DSI_COMMAND_MODE_DATA_CTRL
+//DSI1_DISP_DSI_COMMAND_MODE_DCS_CMD_CTRL
+//DSI1_DISP_DSI_DMA_CMD_OFFSET
+//DSI1_DISP_DSI_DMA_CMD_LENGTH
+//DSI1_DISP_DSI_DMA_DATA_OFFSET_0
+//DSI1_DISP_DSI_DMA_DATA_OFFSET_1
+//DSI1_DISP_DSI_DMA_DATA_PITCH
+//DSI1_DISP_DSI_DMA_DATA_WIDTH
+//DSI1_DISP_DSI_DMA_DATA_HEIGHT
+//DSI1_DISP_DSI_DMA_FIFO_CTRL
+//DSI1_DISP_DSI_DMA_NULL_PACKET_DATA
+//DSI1_DISP_DSI_DENG_DATA_LENGTH
+//DSI1_DISP_DSI_ACK_ERROR_REPORT
+//DSI1_DISP_DSI_RDBK_DATA0
+//DSI1_DISP_DSI_RDBK_DATA1
+//DSI1_DISP_DSI_RDBK_DATA2
+//DSI1_DISP_DSI_RDBK_DATA3
+//DSI1_DISP_DSI_RDBK_DATATYPE0
+//DSI1_DISP_DSI_RDBK_DATATYPE1
+//DSI1_DISP_DSI_TRIG_CTRL
+//DSI1_DISP_DSI_EXT_MUX
+//DSI1_DISP_DSI_EXT_TE_PULSE_DETECTION_CTRL
+//DSI1_DISP_DSI_CMD_MODE_DMA_SW_TRIGGER
+//DSI1_DISP_DSI_CMD_MODE_DENG_SW_TRIGGER
+//DSI1_DISP_DSI_CMD_MODE_BTA_SW_TRIGGER
+//DSI1_DISP_DSI_RESET_SW_TRIGGER
+//DSI1_DISP_DSI_EXT_RESET
+//DSI1_DISP_DSI_LANE_CRC_HS_MODE
+//DSI1_DISP_DSI_LANE_CRC_LP_MODE
+//DSI1_DISP_DSI_LANE_CRC_CTRL
+//DSI1_DISP_DSI_PIXEL_CRC_CTRL
+//DSI1_DISP_DSI_LANE_CTRL
+//DSI1_DISP_DSI_DLN0_PHY_ERROR
+//DSI1_DISP_DSI_LP_TIMER_CTRL
+//DSI1_DISP_DSI_HS_TIMER_CTRL
+//DSI1_DISP_DSI_TIMEOUT_STATUS
+//DSI1_DISP_DSI_PHY_CLK_TIMING_CTRL
+//DSI1_DISP_DSI_PHY_CLK_TIMING_CTRL2
+//DSI1_DISP_DSI_EOT_PACKET
+//DSI1_DISP_DSI_EOT_PACKET_CTRL
+//DSI1_DISP_DSI_GENERIC_ESC_TX_TRIGGER
+//DSI1_DISP_DSI_MIPI_BIST_CTRL
+//DSI1_DISP_DSI_MIPI_BIST_FRAME_SIZE
+//DSI1_DISP_DSI_MIPI_BIST_BLOCK_SIZE
+//DSI1_DISP_DSI_MIPI_BIST_FRAME_CONFIG
+//DSI1_DISP_DSI_MIPI_BIST_LSFR_CTRL
+//DSI1_DISP_DSI_MIPI_BIST_LSFR_INIT
+//DSI1_DISP_DSI_MIPI_BIST_START
+//DSI1_DISP_DSI_MIPI_BIST_STATUS
+//DSI1_DISP_DSI_ERROR_INTERRUPT_MASK
+//DSI1_DISP_DSI_INTERRUPT_CTRL
+//DSI1_DISP_DSI_CLK_CTRL
+//DSI1_DISP_DSI_CLK_STATUS
+//DSI1_DISP_DSI_DENG_FIFO_STATUS
+//DSI1_DISP_DSI_DENG_FIFO_CTRL
+//DSI1_DISP_DSI_CMD_FIFO_DATA
+//DSI1_DISP_DSI_CMD_FIFO_CTRL
+//DSI1_DISP_DSI_TE_CTRL
+//DSI1_DISP_DSI_LANE_STATUS
+//DSI1_DISP_DSI_PERF_CTRL
+//DSI1_DISP_DSI_HSYNC_LENGTH
+//DSI1_DISP_DSI_RDBK_NUM
+//DSI1_DISP_DSI_CMD_MEM_PWR_CTRL
+
+
+// addressBlock: dce_dc_dprx_sd0_dispdec
+//DPRX_SD0_DPRX_SD_CONTROL
+//DPRX_SD0_DPRX_SD_STREAM_ENABLE
+//DPRX_SD0_DPRX_SD_MSA0
+//DPRX_SD0_DPRX_SD_MSA1
+//DPRX_SD0_DPRX_SD_MSA2
+//DPRX_SD0_DPRX_SD_MSA3
+//DPRX_SD0_DPRX_SD_MSA4
+//DPRX_SD0_DPRX_SD_MSA5
+//DPRX_SD0_DPRX_SD_MSA6
+//DPRX_SD0_DPRX_SD_MSA7
+//DPRX_SD0_DPRX_SD_MSA8
+//DPRX_SD0_DPRX_SD_VBID
+//DPRX_SD0_DPRX_SD_CURRENT_LINE
+//DPRX_SD0_DPRX_SD_DISPLAY_TIMER_SNAPSHOT
+//DPRX_SD0_DPRX_SD_DISPLAY_TIMER_MODE
+//DPRX_SD0_DPRX_SD_MSE_SAT
+//DPRX_SD0_DPRX_SD_MSE_FORCE_UPDATE
+//DPRX_SD0_DPRX_SD_MSE_SAT_ACTIVE
+//DPRX_SD0_DPRX_SD_V_PARAMETER
+//DPRX_SD0_DPRX_SD_PIXEL_FORMAT
+//DPRX_SD0_DPRX_SD_MSA_RECEIVED_STATUS
+//DPRX_SD0_DPRX_SD_VIDEO_STREAM_STATUS_TOGGLED
+//DPRX_SD0_DPRX_SD_LINE_NUMBER0_STATUS
+//DPRX_SD0_DPRX_SD_LINE_NUMBER0_CONTROL
+//DPRX_SD0_DPRX_SD_LINE_NUMBER1_STATUS
+//DPRX_SD0_DPRX_SD_LINE_NUMBER1_CONTROL
+//DPRX_SD0_DPRX_SD_MAIN_DEFRAMING_ERROR
+//DPRX_SD0_DPRX_SD_VBID_MAJORITY_VOTE
+//DPRX_SD0_DPRX_SD_SECONDARY_DEFRAMING_ERROR
+//DPRX_SD0_DPRX_SD_VCPF_PHASE_LOCKED
+//DPRX_SD0_DPRX_SD_VCPF_PHASE_ERROR
+//DPRX_SD0_DPRX_SD_MAJORITY_VOTE_ERROR
+//DPRX_SD0_DPRX_SD_PIXEL_FIFO_ERROR
+//DPRX_SD0_DPRX_SD_MAXIMUM_SDP_PAYLOAD_LENGTH
+//DPRX_SD0_DPRX_SD_SDP_STEER
+//DPRX_SD0_DPRX_SD_SDP_RECEIVED_STATUS
+//DPRX_SD0_DPRX_SD_SDP_LEVEL
+//DPRX_SD0_DPRX_SD_SDP_DATA
+//DPRX_SD0_DPRX_SD_SDP_ERROR
+//DPRX_SD0_DPRX_SD_AUDIO_HEADER
+//DPRX_SD0_DPRX_SD_AUDIO_FIFO_ERROR
+//DPRX_SD0_DPRX_SD_SDP_CONTROL
+//DPRX_SD0_DPRX_SD_V_TOTAL_MEASURED
+//DPRX_SD0_DPRX_SD_H_TOTAL_MEASURED
+//DPRX_SD0_DPRX_SD_BS_COUNTER
+//DPRX_SD0_DPRX_SD_MSE_ACT_HANDLED
+
+
+// addressBlock: dce_dc_dprx_sd1_dispdec
+//DPRX_SD1_DPRX_SD_CONTROL
+//DPRX_SD1_DPRX_SD_STREAM_ENABLE
+//DPRX_SD1_DPRX_SD_MSA0
+//DPRX_SD1_DPRX_SD_MSA1
+//DPRX_SD1_DPRX_SD_MSA2
+//DPRX_SD1_DPRX_SD_MSA3
+//DPRX_SD1_DPRX_SD_MSA4
+//DPRX_SD1_DPRX_SD_MSA5
+//DPRX_SD1_DPRX_SD_MSA6
+//DPRX_SD1_DPRX_SD_MSA7
+//DPRX_SD1_DPRX_SD_MSA8
+//DPRX_SD1_DPRX_SD_VBID
+//DPRX_SD1_DPRX_SD_CURRENT_LINE
+//DPRX_SD1_DPRX_SD_DISPLAY_TIMER_SNAPSHOT
+//DPRX_SD1_DPRX_SD_DISPLAY_TIMER_MODE
+//DPRX_SD1_DPRX_SD_MSE_SAT
+//DPRX_SD1_DPRX_SD_MSE_FORCE_UPDATE
+//DPRX_SD1_DPRX_SD_MSE_SAT_ACTIVE
+//DPRX_SD1_DPRX_SD_V_PARAMETER
+//DPRX_SD1_DPRX_SD_PIXEL_FORMAT
+//DPRX_SD1_DPRX_SD_MSA_RECEIVED_STATUS
+//DPRX_SD1_DPRX_SD_VIDEO_STREAM_STATUS_TOGGLED
+//DPRX_SD1_DPRX_SD_LINE_NUMBER0_STATUS
+//DPRX_SD1_DPRX_SD_LINE_NUMBER0_CONTROL
+//DPRX_SD1_DPRX_SD_LINE_NUMBER1_STATUS
+//DPRX_SD1_DPRX_SD_LINE_NUMBER1_CONTROL
+//DPRX_SD1_DPRX_SD_MAIN_DEFRAMING_ERROR
+//DPRX_SD1_DPRX_SD_VBID_MAJORITY_VOTE
+//DPRX_SD1_DPRX_SD_SECONDARY_DEFRAMING_ERROR
+//DPRX_SD1_DPRX_SD_VCPF_PHASE_LOCKED
+//DPRX_SD1_DPRX_SD_VCPF_PHASE_ERROR
+//DPRX_SD1_DPRX_SD_MAJORITY_VOTE_ERROR
+//DPRX_SD1_DPRX_SD_PIXEL_FIFO_ERROR
+//DPRX_SD1_DPRX_SD_MAXIMUM_SDP_PAYLOAD_LENGTH
+//DPRX_SD1_DPRX_SD_SDP_STEER
+//DPRX_SD1_DPRX_SD_SDP_RECEIVED_STATUS
+//DPRX_SD1_DPRX_SD_SDP_LEVEL
+//DPRX_SD1_DPRX_SD_SDP_DATA
+//DPRX_SD1_DPRX_SD_SDP_ERROR
+//DPRX_SD1_DPRX_SD_AUDIO_HEADER
+//DPRX_SD1_DPRX_SD_AUDIO_FIFO_ERROR
+//DPRX_SD1_DPRX_SD_SDP_CONTROL
+//DPRX_SD1_DPRX_SD_V_TOTAL_MEASURED
+//DPRX_SD1_DPRX_SD_H_TOTAL_MEASURED
+//DPRX_SD1_DPRX_SD_BS_COUNTER
+//DPRX_SD1_DPRX_SD_MSE_ACT_HANDLED
+
+
+// addressBlock: dce_dc_dc_perfmon10_dispdec
+//DC_PERFMON10_PERFCOUNTER_CNTL
+//DC_PERFMON10_PERFCOUNTER_CNTL2
+//DC_PERFMON10_PERFCOUNTER_STATE
+//DC_PERFMON10_PERFMON_CNTL
+//DC_PERFMON10_PERFMON_CNTL2
+//DC_PERFMON10_PERFMON_CVALUE_INT_MISC
+//DC_PERFMON10_PERFMON_CVALUE_LOW
+//DC_PERFMON10_PERFMON_HI
+//DC_PERFMON10_PERFMON_LOW
+
+
+// addressBlock: dce_dc_dc_zcalregs_dispdec
+//COMP_EN_CTL
+//COMP_EN_DFX
+//ZCAL_FUSES
+
+
+// addressBlock: dce_dc_dispdec_VGA_MEM_WRITE_PAGE_ADDR
+
+
+// addressBlock: dce_dc_dispdec_VGA_MEM_READ_PAGE_ADDR
+
+
+// addressBlock: dce_dc_dispdec[948..986]
+
+
+// addressBlock: dce_dc_azdec
+//CORB_WRITE_POINTER
+//CORB_READ_POINTER
+//CORB_CONTROL
+//CORB_STATUS
+//CORB_SIZE
+//RIRB_LOWER_BASE_ADDRESS
+//RIRB_UPPER_BASE_ADDRESS
+//RIRB_WRITE_POINTER
+//RESPONSE_INTERRUPT_COUNT
+//RIRB_CONTROL
+//RIRB_STATUS
+//RIRB_SIZE
+//AZENDPOINT_IMMEDIATE_COMMAND_INPUT_INTERFACE_DATA
+//AZENDPOINT_IMMEDIATE_COMMAND_INPUT_INTERFACE_INDEX
+//AZENDPOINT_IMMEDIATE_COMMAND_OUTPUT_INTERFACE_DATA
+//AZENDPOINT_IMMEDIATE_COMMAND_OUTPUT_INTERFACE_INDEX
+//AZROOT_IMMEDIATE_COMMAND_OUTPUT_INTERFACE_DATA
+//AZROOT_IMMEDIATE_COMMAND_OUTPUT_INTERFACE_INDEX
+//IMMEDIATE_COMMAND_OUTPUT_INTERFACE
+//IMMEDIATE_COMMAND_OUTPUT_INTERFACE_DATA
+//IMMEDIATE_COMMAND_OUTPUT_INTERFACE_INDEX
+//IMMEDIATE_RESPONSE_INPUT_INTERFACE
+//IMMEDIATE_COMMAND_STATUS
+//DMA_POSITION_LOWER_BASE_ADDRESS
+//DMA_POSITION_UPPER_BASE_ADDRESS
+//WALL_CLOCK_COUNTER_ALIAS
+
+
+// addressBlock: dce_dc_azstream0_azdec
+//AZSTREAM0_OUTPUT_STREAM_DESCRIPTOR_CONTROL_AND_STATUS
+//AZSTREAM0_OUTPUT_STREAM_DESCRIPTOR_LINK_POSITION_IN_CURRENT_BUFFER
+//AZSTREAM0_OUTPUT_STREAM_DESCRIPTOR_CYCLIC_BUFFER_LENGTH
+//AZSTREAM0_OUTPUT_STREAM_DESCRIPTOR_LAST_VALID_INDEX
+//AZSTREAM0_OUTPUT_STREAM_DESCRIPTOR_FIFO_SIZE
+//AZSTREAM0_OUTPUT_STREAM_DESCRIPTOR_FORMAT
+//AZSTREAM0_OUTPUT_STREAM_DESCRIPTOR_BDL_POINTER_LOWER_BASE_ADDRESS
+//AZSTREAM0_OUTPUT_STREAM_DESCRIPTOR_BDL_POINTER_UPPER_BASE_ADDRESS
+//AZSTREAM0_OUTPUT_STREAM_DESCRIPTOR_LINK_POSITION_IN_CURRENT_BUFFER_ALIAS
+
+
+// addressBlock: dce_dc_azstream1_azdec
+//AZSTREAM1_OUTPUT_STREAM_DESCRIPTOR_CONTROL_AND_STATUS
+//AZSTREAM1_OUTPUT_STREAM_DESCRIPTOR_LINK_POSITION_IN_CURRENT_BUFFER
+//AZSTREAM1_OUTPUT_STREAM_DESCRIPTOR_CYCLIC_BUFFER_LENGTH
+//AZSTREAM1_OUTPUT_STREAM_DESCRIPTOR_LAST_VALID_INDEX
+//AZSTREAM1_OUTPUT_STREAM_DESCRIPTOR_FIFO_SIZE
+//AZSTREAM1_OUTPUT_STREAM_DESCRIPTOR_FORMAT
+//AZSTREAM1_OUTPUT_STREAM_DESCRIPTOR_BDL_POINTER_LOWER_BASE_ADDRESS
+//AZSTREAM1_OUTPUT_STREAM_DESCRIPTOR_BDL_POINTER_UPPER_BASE_ADDRESS
+//AZSTREAM1_OUTPUT_STREAM_DESCRIPTOR_LINK_POSITION_IN_CURRENT_BUFFER_ALIAS
+
+
+// addressBlock: dce_dc_azstream2_azdec
+//AZSTREAM2_OUTPUT_STREAM_DESCRIPTOR_CONTROL_AND_STATUS
+//AZSTREAM2_OUTPUT_STREAM_DESCRIPTOR_LINK_POSITION_IN_CURRENT_BUFFER
+//AZSTREAM2_OUTPUT_STREAM_DESCRIPTOR_CYCLIC_BUFFER_LENGTH
+//AZSTREAM2_OUTPUT_STREAM_DESCRIPTOR_LAST_VALID_INDEX
+//AZSTREAM2_OUTPUT_STREAM_DESCRIPTOR_FIFO_SIZE
+//AZSTREAM2_OUTPUT_STREAM_DESCRIPTOR_FORMAT
+//AZSTREAM2_OUTPUT_STREAM_DESCRIPTOR_BDL_POINTER_LOWER_BASE_ADDRESS
+//AZSTREAM2_OUTPUT_STREAM_DESCRIPTOR_BDL_POINTER_UPPER_BASE_ADDRESS
+//AZSTREAM2_OUTPUT_STREAM_DESCRIPTOR_LINK_POSITION_IN_CURRENT_BUFFER_ALIAS
+
+
+// addressBlock: dce_dc_azstream3_azdec
+//AZSTREAM3_OUTPUT_STREAM_DESCRIPTOR_CONTROL_AND_STATUS
+//AZSTREAM3_OUTPUT_STREAM_DESCRIPTOR_LINK_POSITION_IN_CURRENT_BUFFER
+//AZSTREAM3_OUTPUT_STREAM_DESCRIPTOR_CYCLIC_BUFFER_LENGTH
+//AZSTREAM3_OUTPUT_STREAM_DESCRIPTOR_LAST_VALID_INDEX
+//AZSTREAM3_OUTPUT_STREAM_DESCRIPTOR_FIFO_SIZE
+//AZSTREAM3_OUTPUT_STREAM_DESCRIPTOR_FORMAT
+//AZSTREAM3_OUTPUT_STREAM_DESCRIPTOR_BDL_POINTER_LOWER_BASE_ADDRESS
+//AZSTREAM3_OUTPUT_STREAM_DESCRIPTOR_BDL_POINTER_UPPER_BASE_ADDRESS
+//AZSTREAM3_OUTPUT_STREAM_DESCRIPTOR_LINK_POSITION_IN_CURRENT_BUFFER_ALIAS
+
+
+// addressBlock: dce_dc_azstream4_azdec
+//AZSTREAM4_OUTPUT_STREAM_DESCRIPTOR_CONTROL_AND_STATUS
+//AZSTREAM4_OUTPUT_STREAM_DESCRIPTOR_LINK_POSITION_IN_CURRENT_BUFFER
+//AZSTREAM4_OUTPUT_STREAM_DESCRIPTOR_CYCLIC_BUFFER_LENGTH
+//AZSTREAM4_OUTPUT_STREAM_DESCRIPTOR_LAST_VALID_INDEX
+//AZSTREAM4_OUTPUT_STREAM_DESCRIPTOR_FIFO_SIZE
+//AZSTREAM4_OUTPUT_STREAM_DESCRIPTOR_FORMAT
+//AZSTREAM4_OUTPUT_STREAM_DESCRIPTOR_BDL_POINTER_LOWER_BASE_ADDRESS
+//AZSTREAM4_OUTPUT_STREAM_DESCRIPTOR_BDL_POINTER_UPPER_BASE_ADDRESS
+//AZSTREAM4_OUTPUT_STREAM_DESCRIPTOR_LINK_POSITION_IN_CURRENT_BUFFER_ALIAS
+
+
+// addressBlock: dce_dc_azstream5_azdec
+//AZSTREAM5_OUTPUT_STREAM_DESCRIPTOR_CONTROL_AND_STATUS
+//AZSTREAM5_OUTPUT_STREAM_DESCRIPTOR_LINK_POSITION_IN_CURRENT_BUFFER
+//AZSTREAM5_OUTPUT_STREAM_DESCRIPTOR_CYCLIC_BUFFER_LENGTH
+//AZSTREAM5_OUTPUT_STREAM_DESCRIPTOR_LAST_VALID_INDEX
+//AZSTREAM5_OUTPUT_STREAM_DESCRIPTOR_FIFO_SIZE
+//AZSTREAM5_OUTPUT_STREAM_DESCRIPTOR_FORMAT
+//AZSTREAM5_OUTPUT_STREAM_DESCRIPTOR_BDL_POINTER_LOWER_BASE_ADDRESS
+//AZSTREAM5_OUTPUT_STREAM_DESCRIPTOR_BDL_POINTER_UPPER_BASE_ADDRESS
+//AZSTREAM5_OUTPUT_STREAM_DESCRIPTOR_LINK_POSITION_IN_CURRENT_BUFFER_ALIAS
+
+
+// addressBlock: dce_dc_azstream6_azdec
+//AZSTREAM6_OUTPUT_STREAM_DESCRIPTOR_CONTROL_AND_STATUS
+//AZSTREAM6_OUTPUT_STREAM_DESCRIPTOR_LINK_POSITION_IN_CURRENT_BUFFER
+//AZSTREAM6_OUTPUT_STREAM_DESCRIPTOR_CYCLIC_BUFFER_LENGTH
+//AZSTREAM6_OUTPUT_STREAM_DESCRIPTOR_LAST_VALID_INDEX
+//AZSTREAM6_OUTPUT_STREAM_DESCRIPTOR_FIFO_SIZE
+//AZSTREAM6_OUTPUT_STREAM_DESCRIPTOR_FORMAT
+//AZSTREAM6_OUTPUT_STREAM_DESCRIPTOR_BDL_POINTER_LOWER_BASE_ADDRESS
+//AZSTREAM6_OUTPUT_STREAM_DESCRIPTOR_BDL_POINTER_UPPER_BASE_ADDRESS
+//AZSTREAM6_OUTPUT_STREAM_DESCRIPTOR_LINK_POSITION_IN_CURRENT_BUFFER_ALIAS
+
+
+// addressBlock: dce_dc_azstream7_azdec
+//AZSTREAM7_OUTPUT_STREAM_DESCRIPTOR_CONTROL_AND_STATUS
+//AZSTREAM7_OUTPUT_STREAM_DESCRIPTOR_LINK_POSITION_IN_CURRENT_BUFFER
+//AZSTREAM7_OUTPUT_STREAM_DESCRIPTOR_CYCLIC_BUFFER_LENGTH
+//AZSTREAM7_OUTPUT_STREAM_DESCRIPTOR_LAST_VALID_INDEX
+//AZSTREAM7_OUTPUT_STREAM_DESCRIPTOR_FIFO_SIZE
+//AZSTREAM7_OUTPUT_STREAM_DESCRIPTOR_FORMAT
+//AZSTREAM7_OUTPUT_STREAM_DESCRIPTOR_BDL_POINTER_LOWER_BASE_ADDRESS
+//AZSTREAM7_OUTPUT_STREAM_DESCRIPTOR_BDL_POINTER_UPPER_BASE_ADDRESS
+//AZSTREAM7_OUTPUT_STREAM_DESCRIPTOR_LINK_POSITION_IN_CURRENT_BUFFER_ALIAS
+
+
+// addressBlock: azf0stream0_streamind
+//AZF0STREAM0_AZALIA_FIFO_SIZE_CONTROL
+//AZF0STREAM0_AZALIA_LATENCY_COUNTER_CONTROL
+//AZF0STREAM0_AZALIA_WORSTCASE_LATENCY_COUNT
+//AZF0STREAM0_AZALIA_CUMULATIVE_LATENCY_COUNT
+//AZF0STREAM0_AZALIA_CUMULATIVE_REQUEST_COUNT
+
+
+// addressBlock: azf0stream1_streamind
+//AZF0STREAM1_AZALIA_FIFO_SIZE_CONTROL
+//AZF0STREAM1_AZALIA_LATENCY_COUNTER_CONTROL
+//AZF0STREAM1_AZALIA_WORSTCASE_LATENCY_COUNT
+//AZF0STREAM1_AZALIA_CUMULATIVE_LATENCY_COUNT
+//AZF0STREAM1_AZALIA_CUMULATIVE_REQUEST_COUNT
+
+
+// addressBlock: azf0stream2_streamind
+//AZF0STREAM2_AZALIA_FIFO_SIZE_CONTROL
+//AZF0STREAM2_AZALIA_LATENCY_COUNTER_CONTROL
+//AZF0STREAM2_AZALIA_WORSTCASE_LATENCY_COUNT
+//AZF0STREAM2_AZALIA_CUMULATIVE_LATENCY_COUNT
+//AZF0STREAM2_AZALIA_CUMULATIVE_REQUEST_COUNT
+
+
+// addressBlock: azf0stream3_streamind
+//AZF0STREAM3_AZALIA_FIFO_SIZE_CONTROL
+//AZF0STREAM3_AZALIA_LATENCY_COUNTER_CONTROL
+//AZF0STREAM3_AZALIA_WORSTCASE_LATENCY_COUNT
+//AZF0STREAM3_AZALIA_CUMULATIVE_LATENCY_COUNT
+//AZF0STREAM3_AZALIA_CUMULATIVE_REQUEST_COUNT
+
+
+// addressBlock: azf0stream4_streamind
+//AZF0STREAM4_AZALIA_FIFO_SIZE_CONTROL
+//AZF0STREAM4_AZALIA_LATENCY_COUNTER_CONTROL
+//AZF0STREAM4_AZALIA_WORSTCASE_LATENCY_COUNT
+//AZF0STREAM4_AZALIA_CUMULATIVE_LATENCY_COUNT
+//AZF0STREAM4_AZALIA_CUMULATIVE_REQUEST_COUNT
+
+
+// addressBlock: azf0stream5_streamind
+//AZF0STREAM5_AZALIA_FIFO_SIZE_CONTROL
+//AZF0STREAM5_AZALIA_LATENCY_COUNTER_CONTROL
+//AZF0STREAM5_AZALIA_WORSTCASE_LATENCY_COUNT
+//AZF0STREAM5_AZALIA_CUMULATIVE_LATENCY_COUNT
+//AZF0STREAM5_AZALIA_CUMULATIVE_REQUEST_COUNT
+
+
+// addressBlock: azf0stream6_streamind
+//AZF0STREAM6_AZALIA_FIFO_SIZE_CONTROL
+//AZF0STREAM6_AZALIA_LATENCY_COUNTER_CONTROL
+//AZF0STREAM6_AZALIA_WORSTCASE_LATENCY_COUNT
+//AZF0STREAM6_AZALIA_CUMULATIVE_LATENCY_COUNT
+//AZF0STREAM6_AZALIA_CUMULATIVE_REQUEST_COUNT
+
+
+// addressBlock: azf0stream7_streamind
+//AZF0STREAM7_AZALIA_FIFO_SIZE_CONTROL
+//AZF0STREAM7_AZALIA_LATENCY_COUNTER_CONTROL
+//AZF0STREAM7_AZALIA_WORSTCASE_LATENCY_COUNT
+//AZF0STREAM7_AZALIA_CUMULATIVE_LATENCY_COUNT
+//AZF0STREAM7_AZALIA_CUMULATIVE_REQUEST_COUNT
+
+
+// addressBlock: azf0stream8_streamind
+//AZF0STREAM8_AZALIA_FIFO_SIZE_CONTROL
+//AZF0STREAM8_AZALIA_LATENCY_COUNTER_CONTROL
+//AZF0STREAM8_AZALIA_WORSTCASE_LATENCY_COUNT
+//AZF0STREAM8_AZALIA_CUMULATIVE_LATENCY_COUNT
+//AZF0STREAM8_AZALIA_CUMULATIVE_REQUEST_COUNT
+
+
+// addressBlock: azf0stream9_streamind
+//AZF0STREAM9_AZALIA_FIFO_SIZE_CONTROL
+//AZF0STREAM9_AZALIA_LATENCY_COUNTER_CONTROL
+//AZF0STREAM9_AZALIA_WORSTCASE_LATENCY_COUNT
+//AZF0STREAM9_AZALIA_CUMULATIVE_LATENCY_COUNT
+//AZF0STREAM9_AZALIA_CUMULATIVE_REQUEST_COUNT
+
+
+// addressBlock: azf0stream10_streamind
+//AZF0STREAM10_AZALIA_FIFO_SIZE_CONTROL
+//AZF0STREAM10_AZALIA_LATENCY_COUNTER_CONTROL
+//AZF0STREAM10_AZALIA_WORSTCASE_LATENCY_COUNT
+//AZF0STREAM10_AZALIA_CUMULATIVE_LATENCY_COUNT
+//AZF0STREAM10_AZALIA_CUMULATIVE_REQUEST_COUNT
+
+
+// addressBlock: azf0stream11_streamind
+//AZF0STREAM11_AZALIA_FIFO_SIZE_CONTROL
+//AZF0STREAM11_AZALIA_LATENCY_COUNTER_CONTROL
+//AZF0STREAM11_AZALIA_WORSTCASE_LATENCY_COUNT
+//AZF0STREAM11_AZALIA_CUMULATIVE_LATENCY_COUNT
+//AZF0STREAM11_AZALIA_CUMULATIVE_REQUEST_COUNT
+
+
+// addressBlock: azf0stream12_streamind
+//AZF0STREAM12_AZALIA_FIFO_SIZE_CONTROL
+//AZF0STREAM12_AZALIA_LATENCY_COUNTER_CONTROL
+//AZF0STREAM12_AZALIA_WORSTCASE_LATENCY_COUNT
+//AZF0STREAM12_AZALIA_CUMULATIVE_LATENCY_COUNT
+//AZF0STREAM12_AZALIA_CUMULATIVE_REQUEST_COUNT
+
+
+// addressBlock: azf0stream13_streamind
+//AZF0STREAM13_AZALIA_FIFO_SIZE_CONTROL
+//AZF0STREAM13_AZALIA_LATENCY_COUNTER_CONTROL
+//AZF0STREAM13_AZALIA_WORSTCASE_LATENCY_COUNT
+//AZF0STREAM13_AZALIA_CUMULATIVE_LATENCY_COUNT
+//AZF0STREAM13_AZALIA_CUMULATIVE_REQUEST_COUNT
+
+
+// addressBlock: azf0stream14_streamind
+//AZF0STREAM14_AZALIA_FIFO_SIZE_CONTROL
+//AZF0STREAM14_AZALIA_LATENCY_COUNTER_CONTROL
+//AZF0STREAM14_AZALIA_WORSTCASE_LATENCY_COUNT
+//AZF0STREAM14_AZALIA_CUMULATIVE_LATENCY_COUNT
+//AZF0STREAM14_AZALIA_CUMULATIVE_REQUEST_COUNT
+
+
+// addressBlock: azf0stream15_streamind
+//AZF0STREAM15_AZALIA_FIFO_SIZE_CONTROL
+//AZF0STREAM15_AZALIA_LATENCY_COUNTER_CONTROL
+//AZF0STREAM15_AZALIA_WORSTCASE_LATENCY_COUNT
+//AZF0STREAM15_AZALIA_CUMULATIVE_LATENCY_COUNT
+//AZF0STREAM15_AZALIA_CUMULATIVE_REQUEST_COUNT
+
+
+// addressBlock: azf0endpoint0_endpointind
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_CONVERTER_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_CONVERTER_CONTROL_CONVERTER_FORMAT
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_CONVERTER_CONTROL_CHANNEL_STREAM_ID
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_CONVERTER_CONTROL_DIGITAL_CONVERTER
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_CONVERTER_PARAMETER_STREAM_FORMATS
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_CONVERTER_PARAMETER_SUPPORTED_SIZE_RATES
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_CONVERTER_STRIPE_CONTROL
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_CONVERTER_CONTROL_RAMP_RATE
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_CONVERTER_CONTROL_GTC_EMBEDDING
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA_MIN
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA_MAX
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_PARAMETER_CAPABILITIES
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_UNSOLICITED_RESPONSE
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_PIN_SENSE
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_WIDGET_CONTROL
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_CHANNEL_SPEAKER
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR0
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR1
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR2
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR3
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR4
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR5
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR6
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR7
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR8
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR9
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR10
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR11
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR12
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR13
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_ENABLE
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_LIPSYNC
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_HBR
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO0
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO1
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO2
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO3
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO4
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO5
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO6
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO7
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO8
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_HOT_PLUG_CONTROL
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_UNSOLICITED_RESPONSE_FORCE
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_ENABLE2
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_MODE
+//AZF0ENDPOINT0_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_0
+//AZF0ENDPOINT0_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_1
+//AZF0ENDPOINT0_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_2
+//AZF0ENDPOINT0_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_3
+//AZF0ENDPOINT0_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_4
+//AZF0ENDPOINT0_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_5
+//AZF0ENDPOINT0_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_6
+//AZF0ENDPOINT0_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_7
+//AZF0ENDPOINT0_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_8
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_ASSOCIATION_INFO
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_DIGITAL_OUTPUT_STATUS
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_LPIB_SNAPSHOT_CONTROL
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_LPIB
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_LPIB_TIMER_SNAPSHOT
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_CODING_TYPE
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_FORMAT_CHANGED
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_WIRELESS_DISPLAY_IDENTIFICATION
+//AZF0ENDPOINT0_AZALIA_F0_CODEC_PIN_CONTROL_REMOTE_KEEPALIVE
+//AZF0ENDPOINT0_AZALIA_F0_AUDIO_ENABLE_STATUS
+//AZF0ENDPOINT0_AZALIA_F0_AUDIO_ENABLED_INT_STATUS
+//AZF0ENDPOINT0_AZALIA_F0_AUDIO_DISABLED_INT_STATUS
+//AZF0ENDPOINT0_AZALIA_F0_AUDIO_FORMAT_CHANGED_INT_STATUS
+
+
+// addressBlock: azf0endpoint1_endpointind
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_CONVERTER_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_CONVERTER_CONTROL_CONVERTER_FORMAT
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_CONVERTER_CONTROL_CHANNEL_STREAM_ID
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_CONVERTER_CONTROL_DIGITAL_CONVERTER
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_CONVERTER_PARAMETER_STREAM_FORMATS
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_CONVERTER_PARAMETER_SUPPORTED_SIZE_RATES
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_CONVERTER_STRIPE_CONTROL
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_CONVERTER_CONTROL_RAMP_RATE
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_CONVERTER_CONTROL_GTC_EMBEDDING
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA_MIN
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA_MAX
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_PARAMETER_CAPABILITIES
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_UNSOLICITED_RESPONSE
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_PIN_SENSE
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_WIDGET_CONTROL
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_CHANNEL_SPEAKER
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR0
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR1
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR2
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR3
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR4
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR5
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR6
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR7
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR8
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR9
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR10
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR11
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR12
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR13
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_ENABLE
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_LIPSYNC
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_HBR
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO0
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO1
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO2
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO3
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO4
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO5
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO6
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO7
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO8
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_HOT_PLUG_CONTROL
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_UNSOLICITED_RESPONSE_FORCE
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_ENABLE2
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_MODE
+//AZF0ENDPOINT1_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_0
+//AZF0ENDPOINT1_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_1
+//AZF0ENDPOINT1_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_2
+//AZF0ENDPOINT1_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_3
+//AZF0ENDPOINT1_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_4
+//AZF0ENDPOINT1_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_5
+//AZF0ENDPOINT1_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_6
+//AZF0ENDPOINT1_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_7
+//AZF0ENDPOINT1_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_8
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_ASSOCIATION_INFO
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_DIGITAL_OUTPUT_STATUS
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_LPIB_SNAPSHOT_CONTROL
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_LPIB
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_LPIB_TIMER_SNAPSHOT
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_CODING_TYPE
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_FORMAT_CHANGED
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_WIRELESS_DISPLAY_IDENTIFICATION
+//AZF0ENDPOINT1_AZALIA_F0_CODEC_PIN_CONTROL_REMOTE_KEEPALIVE
+//AZF0ENDPOINT1_AZALIA_F0_AUDIO_ENABLE_STATUS
+//AZF0ENDPOINT1_AZALIA_F0_AUDIO_ENABLED_INT_STATUS
+//AZF0ENDPOINT1_AZALIA_F0_AUDIO_DISABLED_INT_STATUS
+//AZF0ENDPOINT1_AZALIA_F0_AUDIO_FORMAT_CHANGED_INT_STATUS
+
+
+// addressBlock: azf0endpoint2_endpointind
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_CONVERTER_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_CONVERTER_CONTROL_CONVERTER_FORMAT
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_CONVERTER_CONTROL_CHANNEL_STREAM_ID
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_CONVERTER_CONTROL_DIGITAL_CONVERTER
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_CONVERTER_PARAMETER_STREAM_FORMATS
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_CONVERTER_PARAMETER_SUPPORTED_SIZE_RATES
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_CONVERTER_STRIPE_CONTROL
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_CONVERTER_CONTROL_RAMP_RATE
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_CONVERTER_CONTROL_GTC_EMBEDDING
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA_MIN
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA_MAX
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_PARAMETER_CAPABILITIES
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_UNSOLICITED_RESPONSE
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_PIN_SENSE
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_WIDGET_CONTROL
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_CHANNEL_SPEAKER
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR0
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR1
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR2
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR3
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR4
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR5
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR6
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR7
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR8
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR9
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR10
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR11
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR12
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR13
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_ENABLE
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_LIPSYNC
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_HBR
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO0
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO1
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO2
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO3
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO4
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO5
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO6
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO7
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO8
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_HOT_PLUG_CONTROL
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_UNSOLICITED_RESPONSE_FORCE
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_ENABLE2
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_MODE
+//AZF0ENDPOINT2_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_0
+//AZF0ENDPOINT2_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_1
+//AZF0ENDPOINT2_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_2
+//AZF0ENDPOINT2_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_3
+//AZF0ENDPOINT2_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_4
+//AZF0ENDPOINT2_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_5
+//AZF0ENDPOINT2_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_6
+//AZF0ENDPOINT2_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_7
+//AZF0ENDPOINT2_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_8
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_ASSOCIATION_INFO
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_DIGITAL_OUTPUT_STATUS
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_LPIB_SNAPSHOT_CONTROL
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_LPIB
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_LPIB_TIMER_SNAPSHOT
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_CODING_TYPE
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_FORMAT_CHANGED
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_WIRELESS_DISPLAY_IDENTIFICATION
+//AZF0ENDPOINT2_AZALIA_F0_CODEC_PIN_CONTROL_REMOTE_KEEPALIVE
+//AZF0ENDPOINT2_AZALIA_F0_AUDIO_ENABLE_STATUS
+//AZF0ENDPOINT2_AZALIA_F0_AUDIO_ENABLED_INT_STATUS
+//AZF0ENDPOINT2_AZALIA_F0_AUDIO_DISABLED_INT_STATUS
+//AZF0ENDPOINT2_AZALIA_F0_AUDIO_FORMAT_CHANGED_INT_STATUS
+
+
+// addressBlock: azf0endpoint3_endpointind
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_CONVERTER_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_CONVERTER_CONTROL_CONVERTER_FORMAT
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_CONVERTER_CONTROL_CHANNEL_STREAM_ID
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_CONVERTER_CONTROL_DIGITAL_CONVERTER
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_CONVERTER_PARAMETER_STREAM_FORMATS
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_CONVERTER_PARAMETER_SUPPORTED_SIZE_RATES
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_CONVERTER_STRIPE_CONTROL
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_CONVERTER_CONTROL_RAMP_RATE
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_CONVERTER_CONTROL_GTC_EMBEDDING
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA_MIN
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA_MAX
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_PARAMETER_CAPABILITIES
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_UNSOLICITED_RESPONSE
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_PIN_SENSE
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_WIDGET_CONTROL
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_CHANNEL_SPEAKER
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR0
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR1
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR2
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR3
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR4
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR5
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR6
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR7
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR8
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR9
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR10
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR11
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR12
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR13
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_ENABLE
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_LIPSYNC
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_HBR
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO0
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO1
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO2
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO3
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO4
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO5
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO6
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO7
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO8
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_HOT_PLUG_CONTROL
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_UNSOLICITED_RESPONSE_FORCE
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_ENABLE2
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_MODE
+//AZF0ENDPOINT3_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_0
+//AZF0ENDPOINT3_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_1
+//AZF0ENDPOINT3_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_2
+//AZF0ENDPOINT3_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_3
+//AZF0ENDPOINT3_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_4
+//AZF0ENDPOINT3_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_5
+//AZF0ENDPOINT3_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_6
+//AZF0ENDPOINT3_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_7
+//AZF0ENDPOINT3_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_8
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_ASSOCIATION_INFO
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_DIGITAL_OUTPUT_STATUS
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_LPIB_SNAPSHOT_CONTROL
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_LPIB
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_LPIB_TIMER_SNAPSHOT
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_CODING_TYPE
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_FORMAT_CHANGED
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_WIRELESS_DISPLAY_IDENTIFICATION
+//AZF0ENDPOINT3_AZALIA_F0_CODEC_PIN_CONTROL_REMOTE_KEEPALIVE
+//AZF0ENDPOINT3_AZALIA_F0_AUDIO_ENABLE_STATUS
+//AZF0ENDPOINT3_AZALIA_F0_AUDIO_ENABLED_INT_STATUS
+//AZF0ENDPOINT3_AZALIA_F0_AUDIO_DISABLED_INT_STATUS
+//AZF0ENDPOINT3_AZALIA_F0_AUDIO_FORMAT_CHANGED_INT_STATUS
+
+
+// addressBlock: azf0endpoint4_endpointind
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_CONVERTER_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_CONVERTER_CONTROL_CONVERTER_FORMAT
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_CONVERTER_CONTROL_CHANNEL_STREAM_ID
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_CONVERTER_CONTROL_DIGITAL_CONVERTER
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_CONVERTER_PARAMETER_STREAM_FORMATS
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_CONVERTER_PARAMETER_SUPPORTED_SIZE_RATES
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_CONVERTER_STRIPE_CONTROL
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_CONVERTER_CONTROL_RAMP_RATE
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_CONVERTER_CONTROL_GTC_EMBEDDING
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA_MIN
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA_MAX
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_PARAMETER_CAPABILITIES
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_UNSOLICITED_RESPONSE
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_PIN_SENSE
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_WIDGET_CONTROL
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_CHANNEL_SPEAKER
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR0
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR1
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR2
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR3
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR4
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR5
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR6
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR7
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR8
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR9
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR10
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR11
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR12
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR13
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_ENABLE
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_LIPSYNC
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_HBR
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO0
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO1
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO2
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO3
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO4
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO5
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO6
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO7
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO8
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_HOT_PLUG_CONTROL
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_UNSOLICITED_RESPONSE_FORCE
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_ENABLE2
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_MODE
+//AZF0ENDPOINT4_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_0
+//AZF0ENDPOINT4_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_1
+//AZF0ENDPOINT4_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_2
+//AZF0ENDPOINT4_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_3
+//AZF0ENDPOINT4_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_4
+//AZF0ENDPOINT4_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_5
+//AZF0ENDPOINT4_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_6
+//AZF0ENDPOINT4_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_7
+//AZF0ENDPOINT4_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_8
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_ASSOCIATION_INFO
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_DIGITAL_OUTPUT_STATUS
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_LPIB_SNAPSHOT_CONTROL
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_LPIB
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_LPIB_TIMER_SNAPSHOT
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_CODING_TYPE
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_FORMAT_CHANGED
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_WIRELESS_DISPLAY_IDENTIFICATION
+//AZF0ENDPOINT4_AZALIA_F0_CODEC_PIN_CONTROL_REMOTE_KEEPALIVE
+//AZF0ENDPOINT4_AZALIA_F0_AUDIO_ENABLE_STATUS
+//AZF0ENDPOINT4_AZALIA_F0_AUDIO_ENABLED_INT_STATUS
+//AZF0ENDPOINT4_AZALIA_F0_AUDIO_DISABLED_INT_STATUS
+//AZF0ENDPOINT4_AZALIA_F0_AUDIO_FORMAT_CHANGED_INT_STATUS
+
+
+// addressBlock: azf0endpoint5_endpointind
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_CONVERTER_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_CONVERTER_CONTROL_CONVERTER_FORMAT
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_CONVERTER_CONTROL_CHANNEL_STREAM_ID
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_CONVERTER_CONTROL_DIGITAL_CONVERTER
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_CONVERTER_PARAMETER_STREAM_FORMATS
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_CONVERTER_PARAMETER_SUPPORTED_SIZE_RATES
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_CONVERTER_STRIPE_CONTROL
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_CONVERTER_CONTROL_RAMP_RATE
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_CONVERTER_CONTROL_GTC_EMBEDDING
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA_MIN
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA_MAX
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_PARAMETER_CAPABILITIES
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_UNSOLICITED_RESPONSE
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_PIN_SENSE
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_WIDGET_CONTROL
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_CHANNEL_SPEAKER
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR0
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR1
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR2
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR3
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR4
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR5
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR6
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR7
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR8
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR9
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR10
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR11
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR12
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR13
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_ENABLE
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_LIPSYNC
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_HBR
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO0
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO1
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO2
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO3
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO4
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO5
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO6
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO7
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO8
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_HOT_PLUG_CONTROL
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_UNSOLICITED_RESPONSE_FORCE
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_ENABLE2
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_MODE
+//AZF0ENDPOINT5_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_0
+//AZF0ENDPOINT5_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_1
+//AZF0ENDPOINT5_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_2
+//AZF0ENDPOINT5_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_3
+//AZF0ENDPOINT5_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_4
+//AZF0ENDPOINT5_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_5
+//AZF0ENDPOINT5_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_6
+//AZF0ENDPOINT5_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_7
+//AZF0ENDPOINT5_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_8
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_ASSOCIATION_INFO
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_DIGITAL_OUTPUT_STATUS
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_LPIB_SNAPSHOT_CONTROL
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_LPIB
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_LPIB_TIMER_SNAPSHOT
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_CODING_TYPE
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_FORMAT_CHANGED
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_WIRELESS_DISPLAY_IDENTIFICATION
+//AZF0ENDPOINT5_AZALIA_F0_CODEC_PIN_CONTROL_REMOTE_KEEPALIVE
+//AZF0ENDPOINT5_AZALIA_F0_AUDIO_ENABLE_STATUS
+//AZF0ENDPOINT5_AZALIA_F0_AUDIO_ENABLED_INT_STATUS
+//AZF0ENDPOINT5_AZALIA_F0_AUDIO_DISABLED_INT_STATUS
+//AZF0ENDPOINT5_AZALIA_F0_AUDIO_FORMAT_CHANGED_INT_STATUS
+
+
+// addressBlock: azf0endpoint6_endpointind
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_CONVERTER_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_CONVERTER_CONTROL_CONVERTER_FORMAT
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_CONVERTER_CONTROL_CHANNEL_STREAM_ID
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_CONVERTER_CONTROL_DIGITAL_CONVERTER
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_CONVERTER_PARAMETER_STREAM_FORMATS
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_CONVERTER_PARAMETER_SUPPORTED_SIZE_RATES
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_CONVERTER_STRIPE_CONTROL
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_CONVERTER_CONTROL_RAMP_RATE
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_CONVERTER_CONTROL_GTC_EMBEDDING
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA_MIN
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA_MAX
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_PARAMETER_CAPABILITIES
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_UNSOLICITED_RESPONSE
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_PIN_SENSE
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_WIDGET_CONTROL
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_CHANNEL_SPEAKER
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR0
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR1
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR2
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR3
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR4
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR5
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR6
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR7
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR8
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR9
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR10
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR11
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR12
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR13
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_ENABLE
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_LIPSYNC
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_HBR
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO0
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO1
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO2
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO3
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO4
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO5
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO6
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO7
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO8
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_HOT_PLUG_CONTROL
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_UNSOLICITED_RESPONSE_FORCE
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_ENABLE2
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_MODE
+//AZF0ENDPOINT6_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_0
+//AZF0ENDPOINT6_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_1
+//AZF0ENDPOINT6_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_2
+//AZF0ENDPOINT6_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_3
+//AZF0ENDPOINT6_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_4
+//AZF0ENDPOINT6_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_5
+//AZF0ENDPOINT6_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_6
+//AZF0ENDPOINT6_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_7
+//AZF0ENDPOINT6_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_8
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_ASSOCIATION_INFO
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_DIGITAL_OUTPUT_STATUS
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_LPIB_SNAPSHOT_CONTROL
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_LPIB
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_LPIB_TIMER_SNAPSHOT
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_CODING_TYPE
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_FORMAT_CHANGED
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_WIRELESS_DISPLAY_IDENTIFICATION
+//AZF0ENDPOINT6_AZALIA_F0_CODEC_PIN_CONTROL_REMOTE_KEEPALIVE
+//AZF0ENDPOINT6_AZALIA_F0_AUDIO_ENABLE_STATUS
+//AZF0ENDPOINT6_AZALIA_F0_AUDIO_ENABLED_INT_STATUS
+//AZF0ENDPOINT6_AZALIA_F0_AUDIO_DISABLED_INT_STATUS
+//AZF0ENDPOINT6_AZALIA_F0_AUDIO_FORMAT_CHANGED_INT_STATUS
+
+
+// addressBlock: azf0endpoint7_endpointind
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_CONVERTER_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_CONVERTER_CONTROL_CONVERTER_FORMAT
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_CONVERTER_CONTROL_CHANNEL_STREAM_ID
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_CONVERTER_CONTROL_DIGITAL_CONVERTER
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_CONVERTER_PARAMETER_STREAM_FORMATS
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_CONVERTER_PARAMETER_SUPPORTED_SIZE_RATES
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_CONVERTER_STRIPE_CONTROL
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_CONVERTER_CONTROL_RAMP_RATE
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_CONVERTER_CONTROL_GTC_EMBEDDING
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA_MIN
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_CONVERTER_GTC_COUNTER_DELTA_MAX
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_PARAMETER_CAPABILITIES
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_UNSOLICITED_RESPONSE
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_PIN_SENSE
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_WIDGET_CONTROL
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_CHANNEL_SPEAKER
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR0
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR1
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR2
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR3
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR4
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR5
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR6
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR7
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR8
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR9
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR10
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR11
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR12
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR13
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_ENABLE
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_LIPSYNC
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_HBR
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO0
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO1
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO2
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO3
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO4
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO5
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO6
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO7
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_SINK_INFO8
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_HOT_PLUG_CONTROL
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_UNSOLICITED_RESPONSE_FORCE
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_ENABLE2
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_MULTICHANNEL_MODE
+//AZF0ENDPOINT7_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_0
+//AZF0ENDPOINT7_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_1
+//AZF0ENDPOINT7_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_2
+//AZF0ENDPOINT7_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_3
+//AZF0ENDPOINT7_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_4
+//AZF0ENDPOINT7_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_5
+//AZF0ENDPOINT7_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_6
+//AZF0ENDPOINT7_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_7
+//AZF0ENDPOINT7_AZALIA_F0_PIN_CONTROL_CODEC_CS_OVERRIDE_8
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_ASSOCIATION_INFO
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_DIGITAL_OUTPUT_STATUS
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_LPIB_SNAPSHOT_CONTROL
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_LPIB
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_LPIB_TIMER_SNAPSHOT
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_CODING_TYPE
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_FORMAT_CHANGED
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_WIRELESS_DISPLAY_IDENTIFICATION
+//AZF0ENDPOINT7_AZALIA_F0_CODEC_PIN_CONTROL_REMOTE_KEEPALIVE
+//AZF0ENDPOINT7_AZALIA_F0_AUDIO_ENABLE_STATUS
+//AZF0ENDPOINT7_AZALIA_F0_AUDIO_ENABLED_INT_STATUS
+//AZF0ENDPOINT7_AZALIA_F0_AUDIO_DISABLED_INT_STATUS
+//AZF0ENDPOINT7_AZALIA_F0_AUDIO_FORMAT_CHANGED_INT_STATUS
+
+
+// addressBlock: azf0inputendpoint0_inputendpointind
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_CONVERTER_FORMAT
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_CHANNEL_STREAM_ID
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_DIGITAL_CONVERTER
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_STREAM_FORMATS
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_SUPPORTED_SIZE_RATES
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_PIN_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_PIN_PARAMETER_CAPABILITIES
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_UNSOLICITED_RESPONSE
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_INPUT_PIN_SENSE
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_WIDGET_CONTROL
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL_ENABLE
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL_ENABLE2
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_HBR
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_CHANNEL_ALLOCATION
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_HOT_PLUG_CONTROL
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_UNSOLICITED_RESPONSE_FORCE
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB_SNAPSHOT_CONTROL
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB_TIMER_SNAPSHOT
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_INPUT_STATUS_CONTROL
+//AZF0INPUTENDPOINT0_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_INFOFRAME
+
+
+// addressBlock: azf0inputendpoint1_inputendpointind
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_CONVERTER_FORMAT
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_CHANNEL_STREAM_ID
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_DIGITAL_CONVERTER
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_STREAM_FORMATS
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_SUPPORTED_SIZE_RATES
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_PIN_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_PIN_PARAMETER_CAPABILITIES
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_UNSOLICITED_RESPONSE
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_INPUT_PIN_SENSE
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_WIDGET_CONTROL
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL_ENABLE
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL_ENABLE2
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_HBR
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_CHANNEL_ALLOCATION
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_HOT_PLUG_CONTROL
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_UNSOLICITED_RESPONSE_FORCE
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB_SNAPSHOT_CONTROL
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB_TIMER_SNAPSHOT
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_INPUT_STATUS_CONTROL
+//AZF0INPUTENDPOINT1_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_INFOFRAME
+
+
+// addressBlock: azf0inputendpoint2_inputendpointind
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_CONVERTER_FORMAT
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_CHANNEL_STREAM_ID
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_DIGITAL_CONVERTER
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_STREAM_FORMATS
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_SUPPORTED_SIZE_RATES
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_PIN_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_PIN_PARAMETER_CAPABILITIES
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_UNSOLICITED_RESPONSE
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_INPUT_PIN_SENSE
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_WIDGET_CONTROL
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL_ENABLE
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL_ENABLE2
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_HBR
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_CHANNEL_ALLOCATION
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_HOT_PLUG_CONTROL
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_UNSOLICITED_RESPONSE_FORCE
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB_SNAPSHOT_CONTROL
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB_TIMER_SNAPSHOT
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_INPUT_STATUS_CONTROL
+//AZF0INPUTENDPOINT2_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_INFOFRAME
+
+
+// addressBlock: azf0inputendpoint3_inputendpointind
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_CONVERTER_FORMAT
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_CHANNEL_STREAM_ID
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_DIGITAL_CONVERTER
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_STREAM_FORMATS
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_SUPPORTED_SIZE_RATES
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_PIN_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_PIN_PARAMETER_CAPABILITIES
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_UNSOLICITED_RESPONSE
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_INPUT_PIN_SENSE
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_WIDGET_CONTROL
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL_ENABLE
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL_ENABLE2
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_HBR
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_CHANNEL_ALLOCATION
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_HOT_PLUG_CONTROL
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_UNSOLICITED_RESPONSE_FORCE
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB_SNAPSHOT_CONTROL
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB_TIMER_SNAPSHOT
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_INPUT_STATUS_CONTROL
+//AZF0INPUTENDPOINT3_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_INFOFRAME
+
+
+// addressBlock: azf0inputendpoint4_inputendpointind
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_CONVERTER_FORMAT
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_CHANNEL_STREAM_ID
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_DIGITAL_CONVERTER
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_STREAM_FORMATS
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_SUPPORTED_SIZE_RATES
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_PIN_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_PIN_PARAMETER_CAPABILITIES
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_UNSOLICITED_RESPONSE
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_INPUT_PIN_SENSE
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_WIDGET_CONTROL
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL_ENABLE
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL_ENABLE2
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_HBR
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_CHANNEL_ALLOCATION
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_HOT_PLUG_CONTROL
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_UNSOLICITED_RESPONSE_FORCE
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB_SNAPSHOT_CONTROL
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB_TIMER_SNAPSHOT
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_INPUT_STATUS_CONTROL
+//AZF0INPUTENDPOINT4_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_INFOFRAME
+
+
+// addressBlock: azf0inputendpoint5_inputendpointind
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_CONVERTER_FORMAT
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_CHANNEL_STREAM_ID
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_DIGITAL_CONVERTER
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_STREAM_FORMATS
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_SUPPORTED_SIZE_RATES
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_PIN_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_PIN_PARAMETER_CAPABILITIES
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_UNSOLICITED_RESPONSE
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_INPUT_PIN_SENSE
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_WIDGET_CONTROL
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL_ENABLE
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL_ENABLE2
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_HBR
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_CHANNEL_ALLOCATION
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_HOT_PLUG_CONTROL
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_UNSOLICITED_RESPONSE_FORCE
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB_SNAPSHOT_CONTROL
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB_TIMER_SNAPSHOT
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_INPUT_STATUS_CONTROL
+//AZF0INPUTENDPOINT5_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_INFOFRAME
+
+
+// addressBlock: azf0inputendpoint6_inputendpointind
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_CONVERTER_FORMAT
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_CHANNEL_STREAM_ID
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_DIGITAL_CONVERTER
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_STREAM_FORMATS
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_SUPPORTED_SIZE_RATES
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_PIN_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_PIN_PARAMETER_CAPABILITIES
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_UNSOLICITED_RESPONSE
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_INPUT_PIN_SENSE
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_WIDGET_CONTROL
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL_ENABLE
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL_ENABLE2
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_HBR
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_CHANNEL_ALLOCATION
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_HOT_PLUG_CONTROL
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_UNSOLICITED_RESPONSE_FORCE
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB_SNAPSHOT_CONTROL
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB_TIMER_SNAPSHOT
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_INPUT_STATUS_CONTROL
+//AZF0INPUTENDPOINT6_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_INFOFRAME
+
+
+// addressBlock: azf0inputendpoint7_inputendpointind
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_CONVERTER_FORMAT
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_CHANNEL_STREAM_ID
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_CONVERTER_CONTROL_DIGITAL_CONVERTER
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_STREAM_FORMATS
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_CONVERTER_PARAMETER_SUPPORTED_SIZE_RATES
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_PIN_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_PIN_PARAMETER_CAPABILITIES
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_UNSOLICITED_RESPONSE
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_INPUT_PIN_SENSE
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_WIDGET_CONTROL
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL_ENABLE
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL_ENABLE2
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_HBR
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_CHANNEL_ALLOCATION
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_HOT_PLUG_CONTROL
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_UNSOLICITED_RESPONSE_FORCE
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB_SNAPSHOT_CONTROL
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_LPIB_TIMER_SNAPSHOT
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_INPUT_STATUS_CONTROL
+//AZF0INPUTENDPOINT7_AZALIA_F0_CODEC_INPUT_PIN_CONTROL_INFOFRAME
+
+
+// addressBlock: f2codecind
+//AZALIA_F2_CODEC_ROOT_PARAMETER_VENDOR_AND_DEVICE_ID
+//AZALIA_F2_CODEC_ROOT_PARAMETER_REVISION_ID
+//AZALIA_F2_CODEC_ROOT_PARAMETER_SUBORDINATE_NODE_COUNT
+//AZALIA_F2_CODEC_FUNCTION_CONTROL_POWER_STATE
+//AZALIA_F2_CODEC_FUNCTION_CONTROL_RESPONSE_SUBSYSTEM_ID
+//AZALIA_F2_CODEC_FUNCTION_CONTROL_RESPONSE_SUBSYSTEM_ID_2
+//AZALIA_F2_CODEC_FUNCTION_CONTROL_RESPONSE_SUBSYSTEM_ID_3
+//AZALIA_F2_CODEC_FUNCTION_CONTROL_RESPONSE_SUBSYSTEM_ID_4
+//AZALIA_F2_CODEC_FUNCTION_CONTROL_CONVERTER_SYNCHRONIZATION
+//AZALIA_F2_CODEC_FUNCTION_CONTROL_RESET
+//AZALIA_F2_CODEC_FUNCTION_PARAMETER_SUBORDINATE_NODE_COUNT
+//AZALIA_F2_CODEC_FUNCTION_PARAMETER_GROUP_TYPE
+//AZALIA_F2_CODEC_FUNCTION_PARAMETER_SUPPORTED_SIZE_RATES
+//AZALIA_F2_CODEC_FUNCTION_PARAMETER_STREAM_FORMATS
+//AZALIA_F2_CODEC_FUNCTION_PARAMETER_POWER_STATES
+//AZALIA_F2_CODEC_CONVERTER_CONTROL_CONVERTER_FORMAT
+//AZALIA_F2_CODEC_CONVERTER_CONTROL_CHANNEL_STREAM_ID
+//AZALIA_F2_CODEC_CONVERTER_CONTROL_DIGITAL_CONVERTER
+//AZALIA_F2_CODEC_CONVERTER_CONTROL_DIGITAL_CONVERTER_2
+//AZALIA_F2_CODEC_CONVERTER_STRIPE_CONTROL
+//AZALIA_F2_CODEC_CONVERTER_CONTROL_DIGITAL_CONVERTER_3
+//AZALIA_F2_CODEC_CONVERTER_CONTROL_RAMP_RATE
+//AZALIA_F2_CODEC_CONVERTER_CONTROL_GTC_EMBEDDING
+//AZALIA_F2_CODEC_CONVERTER_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZALIA_F2_CODEC_CONVERTER_PARAMETER_SUPPORTED_SIZE_RATES
+//AZALIA_F2_CODEC_CONVERTER_PARAMETER_STREAM_FORMATS
+//AZALIA_F2_CODEC_PIN_CONTROL_RESPONSE_CONNECTION_LIST_ENTRY
+//AZALIA_F2_CODEC_PIN_CONTROL_WIDGET_CONTROL
+//AZALIA_F2_CODEC_PIN_CONTROL_UNSOLICITED_RESPONSE
+//AZALIA_F2_CODEC_PIN_CONTROL_RESPONSE_PIN_SENSE
+//AZALIA_F2_CODEC_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT
+//AZALIA_F2_CODEC_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT_2
+//AZALIA_F2_CODEC_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT_3
+//AZALIA_F2_CODEC_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT_4
+//AZALIA_F2_CODEC_PIN_CONTROL_RESPONSE_SPEAKER_ALLOCATION
+//AZALIA_F2_CODEC_PIN_CONTROL_CHANNEL_ALLOCATION
+//AZALIA_F2_CODEC_PIN_CONTROL_DOWN_MIX_INFO
+//AZALIA_F2_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR
+//AZALIA_F2_CODEC_PIN_CONTROL_AUDIO_DESCRIPTOR_DATA
+//AZALIA_F2_CODEC_PIN_CONTROL_MULTICHANNEL01_ENABLE
+//AZALIA_F2_CODEC_PIN_CONTROL_MULTICHANNEL23_ENABLE
+//AZALIA_F2_CODEC_PIN_CONTROL_MULTICHANNEL45_ENABLE
+//AZALIA_F2_CODEC_PIN_CONTROL_MULTICHANNEL67_ENABLE
+//AZALIA_F2_CODEC_PIN_CONTROL_LIPSYNC
+//AZALIA_F2_CODEC_PIN_CONTROL_HBR
+//AZALIA_F2_CODEC_PIN_CONTROL_AUDIO_SINK_INFO_INDEX
+//AZALIA_F2_CODEC_PIN_CONTROL_AUDIO_SINK_INFO_DATA
+//AZALIA_F2_CODEC_PIN_CONTROL_MULTICHANNEL1_ENABLE
+//AZALIA_F2_CODEC_PIN_CONTROL_MULTICHANNEL3_ENABLE
+//AZALIA_F2_CODEC_PIN_CONTROL_MULTICHANNEL5_ENABLE
+//AZALIA_F2_CODEC_PIN_CONTROL_MULTICHANNEL7_ENABLE
+//AZALIA_F2_CODEC_PIN_CONTROL_MULTICHANNEL_MODE
+//AZALIA_F2_PIN_CONTROL_CODEC_CS_OVERRIDE_0
+//AZALIA_F2_PIN_CONTROL_CODEC_CS_OVERRIDE_1
+//AZALIA_F2_PIN_CONTROL_CODEC_CS_OVERRIDE_2
+//AZALIA_F2_PIN_CONTROL_CODEC_CS_OVERRIDE_3
+//AZALIA_F2_PIN_CONTROL_CODEC_CS_OVERRIDE_4
+//AZALIA_F2_PIN_CONTROL_CODEC_CS_OVERRIDE_5
+//AZALIA_F2_PIN_CONTROL_CODEC_CS_OVERRIDE_6
+//AZALIA_F2_PIN_CONTROL_CODEC_CS_OVERRIDE_7
+//AZALIA_F2_PIN_CONTROL_CODEC_CS_OVERRIDE_8
+//AZALIA_F2_CODEC_PIN_ASSOCIATION_INFO
+//AZALIA_F2_CODEC_PIN_CONTROL_DIGITAL_OUTPUT_STATUS
+//AZALIA_F2_CODEC_PIN_CONTROL_LPIB_SNAPSHOT_CONTROL
+//AZALIA_F2_CODEC_PIN_CONTROL_LPIB
+//AZALIA_F2_CODEC_PIN_CONTROL_LPIB_TIMER_SNAPSHOT
+//AZALIA_F2_CODEC_PIN_CONTROL_CODING_TYPE
+//AZALIA_F2_CODEC_PIN_CONTROL_FORMAT_CHANGED
+//AZALIA_F2_CODEC_PIN_CONTROL_WIRELESS_DISPLAY_IDENTIFICATION
+//AZALIA_F2_CODEC_PIN_CONTROL_REMOTE_KEEPALIVE
+//AZALIA_F2_CODEC_PIN_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZALIA_F2_CODEC_PIN_PARAMETER_CAPABILITIES
+//AZALIA_F2_CODEC_PIN_PARAMETER_CONNECTION_LIST_LENGTH
+//AZALIA_F2_CODEC_INPUT_CONVERTER_CONTROL_CONVERTER_FORMAT
+//AZALIA_F2_CODEC_INPUT_CONVERTER_CONTROL_CHANNEL_STREAM_ID
+//AZALIA_F2_CODEC_INPUT_CONVERTER_CONTROL_DIGITAL_CONVERTER
+//AZALIA_F2_CODEC_INPUT_CONVERTER_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZALIA_F2_CODEC_INPUT_CONVERTER_PARAMETER_SUPPORTED_SIZE_RATES
+//AZALIA_F2_CODEC_INPUT_CONVERTER_PARAMETER_STREAM_FORMATS
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_WIDGET_CONTROL
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_UNSOLICITED_RESPONSE
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_RESPONSE_PIN_SENSE
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT_2
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT_3
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_RESPONSE_CONFIGURATION_DEFAULT_4
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_CHANNEL_ALLOCATION
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL0_ENABLE
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL2_ENABLE
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL4_ENABLE
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL6_ENABLE
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_HBR
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL1_ENABLE
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL3_ENABLE
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL5_ENABLE
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_MULTICHANNEL7_ENABLE
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_LPIB_SNAPSHOT_CONTROL
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_LPIB
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_LPIB_TIMER_SNAPSHOT
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_INPUT_STATUS_CONTROL
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_INFOFRAME
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_CHANNEL_STATUS_L
+//AZALIA_F2_CODEC_INPUT_PIN_CONTROL_CHANNEL_STATUS_H
+//AZALIA_F2_CODEC_INPUT_PIN_PARAMETER_AUDIO_WIDGET_CAPABILITIES
+//AZALIA_F2_CODEC_INPUT_PIN_PARAMETER_CAPABILITIES
+
+
+// addressBlock: descriptorind
+//AUDIO_DESCRIPTOR0
+//AUDIO_DESCRIPTOR1
+//AUDIO_DESCRIPTOR2
+//AUDIO_DESCRIPTOR3
+//AUDIO_DESCRIPTOR4
+//AUDIO_DESCRIPTOR5
+//AUDIO_DESCRIPTOR6
+//AUDIO_DESCRIPTOR7
+//AUDIO_DESCRIPTOR8
+//AUDIO_DESCRIPTOR9
+//AUDIO_DESCRIPTOR10
+//AUDIO_DESCRIPTOR11
+//AUDIO_DESCRIPTOR12
+//AUDIO_DESCRIPTOR13
+
+
+// addressBlock: sinkinfoind
+//AZALIA_F2_CODEC_PIN_CONTROL_MANUFACTURER_ID
+//AZALIA_F2_CODEC_PIN_CONTROL_PRODUCT_ID
+//AZALIA_F2_CODEC_PIN_CONTROL_SINK_DESCRIPTION_LEN
+//AZALIA_F2_CODEC_PIN_CONTROL_PORTID0
+//AZALIA_F2_CODEC_PIN_CONTROL_PORTID1
+//SINK_DESCRIPTION0
+//SINK_DESCRIPTION1
+//SINK_DESCRIPTION2
+//SINK_DESCRIPTION3
+//SINK_DESCRIPTION4
+//SINK_DESCRIPTION5
+//SINK_DESCRIPTION6
+//SINK_DESCRIPTION7
+//SINK_DESCRIPTION8
+//SINK_DESCRIPTION9
+//SINK_DESCRIPTION10
+//SINK_DESCRIPTION11
+//SINK_DESCRIPTION12
+//SINK_DESCRIPTION13
+//SINK_DESCRIPTION14
+//SINK_DESCRIPTION15
+//SINK_DESCRIPTION16
+//SINK_DESCRIPTION17
+
+
+// addressBlock: azinputcrc0resultind
+//AZALIA_INPUT_CRC0_CHANNEL0
+//AZALIA_INPUT_CRC0_CHANNEL1
+//AZALIA_INPUT_CRC0_CHANNEL2
+//AZALIA_INPUT_CRC0_CHANNEL3
+//AZALIA_INPUT_CRC0_CHANNEL4
+//AZALIA_INPUT_CRC0_CHANNEL5
+//AZALIA_INPUT_CRC0_CHANNEL6
+//AZALIA_INPUT_CRC0_CHANNEL7
+
+
+// addressBlock: azinputcrc1resultind
+//AZALIA_INPUT_CRC1_CHANNEL0
+//AZALIA_INPUT_CRC1_CHANNEL1
+//AZALIA_INPUT_CRC1_CHANNEL2
+//AZALIA_INPUT_CRC1_CHANNEL3
+//AZALIA_INPUT_CRC1_CHANNEL4
+//AZALIA_INPUT_CRC1_CHANNEL5
+//AZALIA_INPUT_CRC1_CHANNEL6
+//AZALIA_INPUT_CRC1_CHANNEL7
+
+
+// addressBlock: azcrc0resultind
+//AZALIA_CRC0_CHANNEL0
+//AZALIA_CRC0_CHANNEL1
+//AZALIA_CRC0_CHANNEL2
+//AZALIA_CRC0_CHANNEL3
+//AZALIA_CRC0_CHANNEL4
+//AZALIA_CRC0_CHANNEL5
+//AZALIA_CRC0_CHANNEL6
+//AZALIA_CRC0_CHANNEL7
+
+
+// addressBlock: azcrc1resultind
+//AZALIA_CRC1_CHANNEL0
+//AZALIA_CRC1_CHANNEL1
+//AZALIA_CRC1_CHANNEL2
+//AZALIA_CRC1_CHANNEL3
+//AZALIA_CRC1_CHANNEL4
+//AZALIA_CRC1_CHANNEL5
+//AZALIA_CRC1_CHANNEL6
+//AZALIA_CRC1_CHANNEL7
+
+
+// addressBlock: vgaseqind
+//SEQ00
+//SEQ01
+//SEQ02
+//SEQ03
+//SEQ04
+
+
+// addressBlock: vgacrtind
+//CRT00
+//CRT01
+//CRT02
+//CRT03
+//CRT04
+//CRT05
+//CRT06
+//CRT07
+//CRT08
+//CRT09
+//CRT0A
+//CRT0B
+//CRT0C
+//CRT0D
+//CRT0E
+//CRT0F
+//CRT10
+//CRT11
+//CRT12
+//CRT13
+//CRT14
+//CRT15
+//CRT16
+//CRT17
+//CRT18
+//CRT1E
+//CRT1F
+//CRT22
+
+
+// addressBlock: vgagrphind
+//GRA00
+//GRA01
+//GRA02
+//GRA03
+//GRA04
+//GRA05
+//GRA06
+//GRA07
+//GRA08
+
+
+// addressBlock: vgaattrind
+//ATTR00
+//ATTR01
+//ATTR02
+//ATTR03
+//ATTR04
+//ATTR05
+//ATTR06
+//ATTR07
+//ATTR08
+//ATTR09
+//ATTR0A
+//ATTR0B
+//ATTR0C
+//ATTR0D
+//ATTR0E
+//ATTR0F
+//ATTR10
+//ATTR11
+//ATTR12
+//ATTR13
+//ATTR14
+
+
+#endif
