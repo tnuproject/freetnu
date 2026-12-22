@@ -49,7 +49,7 @@ fn main() -> i32 {
         root_pw: String::new(), user: String::new(), user_pw: String::new(), admin: true, tz: String::from("UTC"), wifi: String::new(), mirror: false, src: false };
     let mut step = 0;
     loop {
-        t.background("↑↓ move  Tab switch  Enter select  Esc back");
+        t.background("Up/Down move  Tab switch  Enter select  Esc back");
         match step {
             0 => {
                 let c = t.message("Welcome", &format!("Welcome to FreeTNU {}!\n\nThis program installs FreeTNU on your computer: it partitions the disk, creates the TNUFS copy-on-write filesystem with subvolumes (@, @home, @snapshots), copies the system, installs the boot manager and creates your user account.\n\nAn initial snapshot is taken so you can always roll back.", ver), &["Install", "Shell", "Exit"]);

@@ -186,7 +186,8 @@ fn checks(kind: Kind, on: &[String], pk: &Pkgs) -> (Vec<String>, Vec<Check>) {
     setup::items(kind).into_iter().map(|i| {
         let note = if pk.has_all(&i.packages) { String::from("installed") } else { format!("{} MB", i.size.max(1)) };
         let mut c = Check::new(&i.name, &note, &format!("{}.{}", i.description.trim_end_matches('.'), if i.ports.is_empty() { String::new() } else { format!(" Ports: {}.", i.ports.join(", ")) }), on.contains(&i.id));
-        if !c.on { if let Err(p) = pk.missing(&i.packages) { c.note = String::from("not available"); c.locked = Some(format!("the package {} is not in the repository yet", p)); } }
+        // not even when it belongs to the profile: it comes along once it is there
+        if let Err(p) = pk.missing(&i.packages) { c.on = false; c.note = String::from("not available"); c.locked = Some(format!("the package {} is not in the repository yet", p)); }
         (i.id, c)
     }).unzip()
 }
@@ -195,7 +196,7 @@ fn checks(kind: Kind, on: &[String], pk: &Pkgs) -> (Vec<String>, Vec<Check>) {
 fn pick_roles(t: &mut Tui, st: &State, start: &[String], pk: &Pkgs) -> Option<Vec<String>> {
     let (ids, mut c) = role_checks(start, pk);
     loop {
-        t.background("↑↓ move  Space choose  Enter confirm  Esc back");
+        t.background("Up/Down move  Space choose  Enter confirm  Esc back");
         if !t.checklist("Server roles", "What should this computer do? Services of roles you deselect are stopped; their data stays.", &mut c) { return None; }
         let roles: Vec<String> = ids.iter().zip(&c).filter(|(_, c)| c.on).map(|(i, _)| i.clone()).collect();
         match setup::check(&State { roles: roles.clone(), ..st.clone() }) { Ok(()) => return Some(roles), Err(e) => { t.message("Roles", &e, &["OK"]); } }
@@ -210,7 +211,7 @@ fn menus() -> i32 {
     let mut t = Tui::new("FreeTNU setup");
     let mut sel = 0;
     let new = loop {
-        t.background("↑↓ move  Tab switch  Enter select  Esc back");
+        t.background("Up/Down move  Tab switch  Enter select  Esc back");
         let here = |p: &str| if cur.profile == p { " (now)" } else { "" };
         let menu: Vec<(String, String)> = [
             ("Desktop", format!("KDE Plasma with its applications{}", here("desktop"))),
@@ -247,13 +248,13 @@ fn menus() -> i32 {
 
 fn pick_apps(t: &mut Tui, st: &State, pk: &Pkgs) -> Option<State> {
     let (ids, mut c) = checks(Kind::App, &st.apps, pk);
-    t.background("↑↓ move  Space choose  Enter confirm  Esc back");
+    t.background("Up/Down move  Space choose  Enter confirm  Esc back");
     if !t.checklist("Applications", "Choose the desktop applications. The packages of those you deselect are removed.", &mut c) { return None; }
     let apps: Vec<String> = ids.iter().zip(&c).filter(|(_, c)| c.on).map(|(i, _)| i.clone()).collect();
     let mut n = st.clone();
     let base: Vec<String> = setup::items(Kind::App).into_iter().filter(|a| a.base).map(|a| a.id).collect();
     n.removed.retain(|r| !apps.contains(r));
-    add(&mut n.removed, base.into_iter().filter(|b| st.apps.contains(b) && !apps.contains(b)));
+    add(&mut n.removed, ids.iter().zip(&c).filter(|(i, c)| !c.on && c.locked.is_none() && base.contains(i) && st.apps.contains(i)).map(|(i, _)| i.clone()));
     n.apps = apps;
     Some(n)
 }

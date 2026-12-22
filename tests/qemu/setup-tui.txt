@@ -1,0 +1,44 @@
+# the menus of tnu-setup (screenshots in build/test/tui-*.ppm), then ssh with a key
+#   REPO=all QS_PORT=4740 tests/qemu/run.sh build/freetnu.iso tests/qemu/setup-tui.txt -m 3G -nic user,model=e1000e
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND echo 'repo universe http://10.0.2.2:4758 stable' > /etc/tpkg/sources.list; tnu-setup; echo TUI"="$?\n
+SLEEP 3
+MON screendump build/test/tui-1.ppm
+MON sendkey down
+MON sendkey down
+MON sendkey down
+MON sendkey ret
+SLEEP 2
+MON screendump build/test/tui-2.ppm
+MON sendkey spc
+MON sendkey down
+MON sendkey spc
+MON sendkey down
+MON sendkey spc
+SLEEP 1
+MON screendump build/test/tui-3.ppm
+MON sendkey ret
+SLEEP 2
+MON screendump build/test/tui-4.ppm
+MON sendkey ret
+SLEEP 1
+MON sendkey down
+MON sendkey down
+MON sendkey spc
+SLEEP 1
+MON sendkey ret
+SLEEP 6
+MON screendump build/test/tui-5.ppm
+SEND y\n
+WAIT TUI=0
+SEND ssh-keygen -q -t ed25519 -N '' -f /root/k; mkdir -p /root/.ssh; chmod 700 /root/.ssh; cat /root/k.pub > /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys; ssh -i /root/k -o StrictHostKeyChecking=no root@127.0.0.1 'echo SSH"-"LOGIN; tty; id -un' < /dev/null\n
+WAIT SSH-LOGIN
+SLEEP 2
+SEND tnu-setup status; su liveuser -c 'tnu-setup role add web'; echo NOROOT"="$?; tnu-setup frobnicate; echo USAGE"="$?; tnu-setup list roles | cut -c1-100; tnu-setup list apps --tsv | head -3; tnu-setup server --roles; echo USAGE2"="$?\n
+WAIT NOROOT=1
+WAIT USAGE=2
+WAIT USAGE2=2
