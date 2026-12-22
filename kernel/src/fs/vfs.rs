@@ -180,6 +180,11 @@ pub fn unchroot_path(real: &str, root: &str) -> String {
 pub struct Mount { pub target: String, pub source: String, pub fstype: String, pub original: Option<Arc<Node>> }
 pub static MOUNTS: Mutex<Vec<Mount>> = Mutex::new(Vec::new());
 
+/// Counts changes of the mount table (poll on /proc/mounts and mountinfo).
+static MOUNT_EVENT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+pub fn mount_event() -> u64 { MOUNT_EVENT.load(core::sync::atomic::Ordering::Relaxed) }
+pub fn mount_changed() { MOUNT_EVENT.fetch_add(1, core::sync::atomic::Ordering::Relaxed); }
+
 /// Bind `node` over the directory at `target` (real path).
 pub fn mount_node(target: &str, node: Arc<Node>, source: &str, fstype: &str) -> Result<(), i64> {
     let (parent, name) = split_parent(target);
@@ -195,6 +200,7 @@ pub fn mount_node(target: &str, node: Arc<Node>, source: &str, fstype: &str) -> 
         old
     };
     MOUNTS.lock().push(Mount { target: target.to_string(), source: source.to_string(), fstype: fstype.to_string(), original: Some(original) });
+    mount_changed();
     Ok(())
 }
 
@@ -203,6 +209,7 @@ pub fn umount(target: &str) -> Result<(), i64> {
     let idx = mounts.iter().rposition(|m| m.target == target).ok_or(-22i64)?;
     let m = mounts.remove(idx);
     drop(mounts);
+    mount_changed();
     let (parent, name) = split_parent(target);
     let dir = lookup(&parent, true)?;
     if let (Kind::Dir(map), Some(orig)) = (&mut dir.inner.lock().kind, m.original) { map.insert(name, orig); }

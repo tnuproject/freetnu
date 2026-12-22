@@ -1,5 +1,6 @@
 pub mod vfs;
 pub mod volume;
+pub mod epoll;
 pub mod file;
 pub mod initrd;
 pub mod procfs;

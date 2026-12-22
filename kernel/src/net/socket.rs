@@ -430,6 +430,9 @@ pub fn recv(s: &SocketRef, f: &FileRef, buf: &mut [u8], flags: u32, nonblock: bo
         let n_ret = if flags & MSG_TRUNC != 0 { d.data.len() } else { k };
         Ok(RecvResult { n: n_ret as i64, from: Some(from), fds: d.fds, truncated: k < d.data.len(), pktinfo: Some((d.ifindex, d.dst)) })
     });
+    // edge-triggered epoll: data was taken, or there was none left
+    let took = match &res { Ok(r) => flags & MSG_PEEK == 0 && (r.n != 0 || r.from.is_some()), Err(_) => true };
+    if took { f.lock().rd_seq += 1; }
     match res {
         Ok(r) => Ok(r),
         Err(EAGAIN) if !nonblock && flags & MSG_DONTWAIT == 0 => block(f),
@@ -470,6 +473,7 @@ pub fn send(s: &SocketRef, f: &FileRef, data: &[u8], to: Option<&[u8]>, flags: u
         let local = so.local;
         udp::output(n, &local, &SockAddr { ip: dip, port: dst.port }, data, ttl, dev).map(|k| k as i64)
     });
+    if !matches!(res, Ok(v) if v == data.len() as i64) { f.lock().wr_seq += 1; }
     match res {
         Ok(v) => Io::Done(v),
         Err(EAGAIN) if !nonblock && flags & MSG_DONTWAIT == 0 => Io::Block(crate::proc::Block::Files(alloc::vec![(f.clone(), POLLOUT)], 0)),
@@ -524,6 +528,23 @@ pub fn poll(s: &SocketRef) -> u16 {
         r |= POLLOUT;
     }
     r
+}
+
+/// What changes when something arrives or the connection changes state, for
+/// edge-triggered epoll (reader, writer).
+pub fn edge(s: &SocketRef) -> (u64, u64) {
+    use crate::fs::epoll::fold;
+    let g = super::NET.lock();
+    let Some(so) = g.as_ref().and_then(|n| n.sockets.get(&s.id)) else { return (0, 0) };
+    let state = so.state as u64;
+    let (len, fin, err, ts) = match g.as_ref().and_then(|n| n.tcp.get(&s.id)) {
+        Some(cb) => (cb.rcvbuf.len() as u64, cb.rcv_fin as u64, cb.error as u64, cb.state as u64),
+        None => (0, 0, 0, u64::MAX),
+    };
+    let gone = (so.domain == Domain::Unix && so.peer.is_none()) as u64;
+    (fold(&[so.stream.len() as u64, so.rq.len() as u64, so.accept_q.len() as u64, so.nl_reply.len() as u64, so.peer_closed as u64,
+            so.shut_rd as u64, so.error as u64, state, gone, len, fin, err, ts]),
+     fold(&[so.error as u64, state, gone, err, (ts == u64::MAX) as u64]))
 }
 
 /// FIONREAD / SIOCINQ

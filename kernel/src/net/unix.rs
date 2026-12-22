@@ -195,7 +195,9 @@ pub fn poll(n: &NetState, id: usize) -> u16 {
     }
     if so.stype == SOCK_STREAM {
         if !so.stream.is_empty() || so.peer_closed || so.shut_rd { r |= POLLIN; }
-        if so.peer_closed { r |= POLLHUP; }
+        if so.peer_closed { r |= crate::fs::file::POLLRDHUP; }
+        // half-closed by the peer: no hang-up while we can still answer
+        if so.peer_closed && (so.peer.is_none() || so.shut_wr) { r |= POLLHUP; }
         match so.peer.and_then(|p| n.sockets.get(&p)) {
             Some(p) if p.stream.len() < STREAM_CAP => r |= POLLOUT,
             None if so.state == SoState::Connected => r |= POLLHUP | POLLOUT,
