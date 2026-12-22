@@ -257,10 +257,10 @@ pub fn procfs(p: crate::fs::vfs::ProcFile, s: &mut String) {
         }
         P::NetUdp | P::NetUdp6 => {
             let v6 = matches!(p, P::NetUdp6);
-            let _ = writeln!(s, "  sl  local_address                         rem_address                           st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode");
+            let _ = writeln!(s, "  sl  local_address                         rem_address                           st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops");
             for (k, (id, so)) in n.sockets.iter().filter(|(_, so)| so.stype == socket::SOCK_DGRAM && matches!(so.domain, socket::Domain::Inet | socket::Domain::Inet6)).enumerate() {
                 if so.local.ip.is_v6() != v6 { continue; }
-                let _ = writeln!(s, "{:>4}: {}:{:04X} {}:{:04X} 07 00000000:{:08X} 00:00000000 00000000 {:>5}        0 {}",
+                let _ = writeln!(s, "{:>4}: {}:{:04X} {}:{:04X} 07 00000000:{:08X} 00:00000000 00000000 {:>5}        0 {} 2 0000000000000000 0",
                     k, addr::proc_hex(&so.local.ip), so.local.port, addr::proc_hex(&so.remote.ip), so.remote.port, so.rq_bytes, so.uid, id);
             }
         }

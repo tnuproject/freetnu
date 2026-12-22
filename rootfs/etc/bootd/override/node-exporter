@@ -1,0 +1,4 @@
+# It needs no rights. The collectors switched off read files this kernel does
+# not have: each of them would log an error every time somebody asks.
+User=prometheus
+Exec=/usr/bin/node_exporter --no-collector.arp --no-collector.cpufreq --no-collector.diskstats --no-collector.entropy --no-collector.filefd --no-collector.netstat --no-collector.softnet --no-collector.timex --no-collector.vmstat

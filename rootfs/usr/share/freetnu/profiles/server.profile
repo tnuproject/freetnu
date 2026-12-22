@@ -3,7 +3,7 @@ name=Server
 description=Administration tools, scheduled jobs and log rotation; the roles decide what it serves
 variant_id=server
 variant=Server
-packages=rsync tmux htop git nano cronie logrotate bind-tools jq ncdu iperf3 sqlite openssl wget
+packages=rsync tmux htop git nano cronie logrotate gzip bind-tools jq ncdu iperf3 sqlite openssl wget
 services=crond
 sysctl=kernel.profile=server
 sysctl=net.core.somaxconn=4096

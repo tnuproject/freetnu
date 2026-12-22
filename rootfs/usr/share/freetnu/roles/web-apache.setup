@@ -3,6 +3,13 @@
 C=/usr/share/freetnu/conf
 mkdir -p /var/www/localhost/htdocs /var/log/apache2 || exit 1
 [ -e /etc/apache2/conf.d/freetnu.conf ] || cp $C/apache-freetnu.conf /etc/apache2/conf.d/freetnu.conf || exit 1
+# ssl.conf wants a certificate at the start: one signed by itself, until
+# certbot gets a real one
+if [ ! -s /etc/ssl/apache2/server.pem ]; then
+    mkdir -p /etc/ssl/apache2 || exit 1
+    touch /etc/ssl/apache2/server.key && chmod 600 /etc/ssl/apache2/server.key || exit 1
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=$(hostname)" -keyout /etc/ssl/apache2/server.key -out /etc/ssl/apache2/server.pem 2> /var/log/apache2/certificate.log || exit 1
+fi
 tpkg pristine /etc/logrotate.d/apache2 && cp $C/logrotate-apache2 /etc/logrotate.d/apache2
 bootctl is-active apache2 >/dev/null 2>&1 && bootctl reload apache2
 exit 0
