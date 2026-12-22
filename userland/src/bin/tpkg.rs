@@ -210,6 +210,8 @@ fn update() -> i32 {
         }
     }
     let up = upgradable().len();
+    // "up to date" would be a guess when a list could not be read
+    if st != 0 { println!("Some package lists could not be updated: the previous ones are used, where there are any."); return st; }
     println!("Reading package lists... Done");
     if up > 0 { println!("{} package(s) can be upgraded. Run 'tpkg list --upgradable' to see them.", up); } else { println!("All packages are up to date."); }
     st

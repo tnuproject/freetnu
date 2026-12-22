@@ -33,6 +33,12 @@ WAIT chatty
 SEND bootctl reload chatty; echo RELOAD"="$?; sleep 25; grep -c reloaded /var/log/bootd/66-chatty.log*; ls /var/log/bootd | grep chatty.log\n
 WAIT RELOAD=0
 WAIT log.2
+SEND bootctl logs chatty -n 1 -f\n
+SLEEP 5
+MON sendkey ctrl-c
+SLEEP 1
+SEND echo FOLLOW"-END"\n
+WAIT FOLLOW-END
 SEND bootctl logs chatty -n 2 | wc -l; bootctl status broken | head -4; echo ST"="$?\n
 WAIT failed
 WAIT ST=

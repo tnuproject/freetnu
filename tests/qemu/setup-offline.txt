@@ -1,0 +1,26 @@
+# without a network: nothing is changed; then the same from a repository on a disk (file://)
+#   a directory with Packages, Packages.sig and the needed stable-x86_64/*.tpkg of universev2/out, then
+#   mke2fs -q -t ext2 -d DIR build/test/repo.img 100M
+#   QS_PORT=4740 tests/qemu/run.sh build/freetnu.iso tests/qemu/setup-offline.txt -m 3G -nic none -drive file=build/test/repo.img,format=raw,if=ide,index=1
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND echo 'repo universe http://10.0.2.2:4758 stable' > /etc/tpkg/sources.list; tnu-setup server --roles ssh,web -y; echo NONET"="$?; tnu-setup status; ls /etc/bootd/enabled /etc/freetnu\n
+WAIT could not be updated
+WAIT NONET=1
+WAIT Minimal
+SEND mkdir -p /mnt/r; mount /dev/sda /mnt/r; echo 'repo disk file:///mnt/r stable' > /etc/tpkg/sources.list; tnu-setup server --roles ssh,web -y > /tmp/o 2>&1; echo DISK"="$?; tail -5 /tmp/o; tnu-setup status; curl -s http://127.0.0.1/ | cat\n
+WAIT DISK=0
+WAIT It works
+SEND tnu-setup role add database -y; echo MISSING"="$?; tnu-setup status\n
+WAIT the download failed, nothing was changed
+WAIT MISSING=1
+SEND bootctl logs bootd -n 1 -f | cat\n
+SLEEP 2
+MON sendkey ctrl-c
+SLEEP 1
+SEND echo FOLLOW"-END"; poweroff\n
+WAIT FOLLOW-END
+WAIT Power-Off
