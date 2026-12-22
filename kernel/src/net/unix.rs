@@ -64,7 +64,7 @@ pub fn listen(n: &mut NetState, id: usize, backlog: i32) -> i64 {
     if so.stype == SOCK_DGRAM { return -95; }
     if !so.bound { return EINVAL; }
     so.state = SoState::Listening;
-    so.backlog = backlog.clamp(1, 4096) as usize;
+    so.backlog = super::socket::backlog(backlog);
     0
 }
 

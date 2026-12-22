@@ -22,14 +22,13 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use spin::Mutex;
 
 pub const KSTACK_SIZE: usize = 64 * 1024;
 pub const MAX_FDS: usize = 1024;
 pub const USER_STACK_TOP: u64 = 0x0000_7fff_ffff_0000;
 pub const USER_STACK_SIZE: u64 = 8 * 1024 * 1024;
-const TIMESLICE: u64 = 10; // ms
 
 pub enum Block {
     Tty(u8),
@@ -554,6 +553,13 @@ fn pickable(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
     !crate::drivers::power::frozen() && p.pid != 0 && p.on_cpu == 0 && !matches!(p.state, State::Running) && runnable(p, procs)
 }
 
+/// Per CPU: the last time slice that went to a waiting task in turn (pid and
+/// uptime ms), when needs_resched last looked for woken tasks, and whether
+/// the current slice may be cut short by one.
+struct Turn { pid: AtomicU32, at: AtomicU32, looked: AtomicU32, whole: AtomicBool }
+static TURNS: [Turn; crate::arch::smp::MAX_CPUS] =
+    [const { Turn { pid: AtomicU32::new(0), at: AtomicU32::new(0), looked: AtomicU32::new(0), whole: AtomicBool::new(false) } }; crate::arch::smp::MAX_CPUS];
+
 pub fn needs_resched() -> bool {
     let c = crate::arch::smp::this();
     let procs = PROCS.lock();
@@ -563,7 +569,15 @@ pub fn needs_resched() -> bool {
     let Some(p) = procs.get(&cur) else { return true };
     if !matches!(p.state, State::Running) { return true; }
     let now = pit::uptime_ms() as u32;
-    now.wrapping_sub(c.slice_start.load(Ordering::Relaxed)) as u64 >= TIMESLICE
+    let ran = now.wrapping_sub(c.slice_start.load(Ordering::Relaxed)) as u64;
+    if ran >= crate::sysctl::TIMESLICE.get() { return true; }
+    // wake-up preemption: a task that waited for something (a key, a packet)
+    // goes before one that only computes. Looked for once per ms: this runs
+    // after every system call
+    let (turn, wakeup) = (&TURNS[c.id as usize], crate::sysctl::WAKEUP.get());
+    if wakeup == 0 || ran < wakeup || turn.whole.load(Ordering::Relaxed) || turn.looked.swap(now, Ordering::Relaxed) == now { return false; }
+    let me = c.id as u32 + 1;
+    procs.values().any(|q| matches!(q.state, State::Blocked(_)) && (q.home == me || q.home == 0) && pickable(q, &procs))
 }
 
 /// Timer bookkeeping: alarm(2) expiry.
@@ -610,22 +624,42 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
     for d in dead { procs.remove(&d); }
 
     // per-CPU run queues: round robin over this CPU's own runnable tasks
-    // (first runnable pid after `cur`, wrapping), else steal one of another
-    // CPU's, else idle
+    // (first runnable pid after the last one served in turn, wrapping), else
+    // steal one of another CPU's, else idle. With wake-up preemption, tasks
+    // that just woke up go first, but only for two time slices: then the next
+    // one in turn gets a whole slice, so they cannot starve the others
     let me = c.id as u32 + 1;
+    let turn = &TURNS[c.id as usize];
+    let from = turn.pid.load(Ordering::Relaxed);
+    let since = (now as u32).wrapping_sub(turn.at.load(Ordering::Relaxed)) as u64;
+    let prefer = crate::sysctl::WAKEUP.get() != 0 && since < 2 * crate::sysctl::TIMESLICE.get();
     let mut next = None;
+    let mut woken = None;
     let mut stolen = None;
     let mut more = false;
     {
-        let wrap = if cur >= 1 { procs.range(1..=cur) } else { procs.range(1..1) };
-        for (&pid, p) in procs.range(cur + 1..).chain(wrap) {
+        let wrap = if from >= 1 { procs.range(1..=from) } else { procs.range(1..1) };
+        for (&pid, p) in procs.range(from + 1..).chain(wrap) {
             if !pickable(p, &procs) { continue; }
             if p.home == me || p.home == 0 {
-                if next.is_none() { next = Some(pid); continue; }
+                if prefer && matches!(p.state, State::Blocked(_)) {
+                    if woken.is_none() { woken = Some(pid); continue; }
+                } else if next.is_none() { next = Some(pid); continue; }
             } else if stolen.is_none() { stolen = Some(pid); continue; }
             more = true;
-            if next.is_some() { break; }
+            if next.is_some() && (woken.is_some() || !prefer) { break; }
         }
+    }
+    if woken.is_some() && next.is_some() {
+        more = true;
+        next = woken;
+        turn.whole.store(false, Ordering::Relaxed);
+    } else if next.is_some() || woken.is_some() {
+        // nobody in turn was passed over
+        next = next.or(woken);
+        turn.pid.store(next.unwrap_or(0), Ordering::Relaxed);
+        turn.at.store(now as u32, Ordering::Relaxed);
+        turn.whole.store(!prefer, Ordering::Relaxed);
     }
     if next.is_none() { next = stolen; } else if stolen.is_some() { more = true; }
     c.slice_start.store(now as u32, Ordering::Relaxed);
