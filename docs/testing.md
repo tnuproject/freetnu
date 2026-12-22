@@ -29,8 +29,9 @@ first two seconds.
 `build/test`. `REPO=all` serves `universev2/out` to the guest on port 4758;
 `REPO=20` breaks the downloads after 20 packages. The first lines of each script
 in `tests/qemu` say how to run it: `bootd` (services), `setup-server`,
-`setup-roles`, `setup-tui`, `setup-firewall` (needs tnufw), `firstboot-1` to
-`-4` (an installed disk), `kernel-server`, `desktop-boot`.
+`setup-roles`, `setup-files` (Samba), `setup-offline`, `setup-tui`,
+`setup-firewall` (needs tnufw), `firstboot-1` to `-4` and `firstboot-desktop`
+(an installed disk), `desktop-switch`, `kernel-server`, `desktop-ready`.
 
 ## In the system
 
