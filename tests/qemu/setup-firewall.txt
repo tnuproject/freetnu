@@ -1,0 +1,14 @@
+# roles open their ports in the firewall when tnufw is there, and close them again; sysctl
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND echo 'repo universe http://10.0.2.2:4758 stable' > /etc/tpkg/sources.list; tnufw enable; tnu-setup server --roles ssh,web,dns -y > /tmp/o 2>&1; echo ON"="$?; tail -4 /tmp/o; cat /etc/tnufw.conf; tnufw status; sysctl kernel.profile net.core.somaxconn\n
+WAIT ON=0
+WAIT 443
+WAIT somaxconn = 4096
+SEND tnu-setup role remove web dns -y; echo OFF"="$?; tnufw status; tnu-setup minimal -y; echo MIN"="$?; tnufw status; sysctl kernel.profile\n
+WAIT OFF=0
+WAIT MIN=0
+WAIT kernel.profile = balanced

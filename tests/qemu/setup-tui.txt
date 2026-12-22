@@ -38,7 +38,7 @@ WAIT TUI=0
 SEND ssh-keygen -q -t ed25519 -N '' -f /root/k; mkdir -p /root/.ssh; chmod 700 /root/.ssh; cat /root/k.pub > /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys; ssh -i /root/k -o StrictHostKeyChecking=no root@127.0.0.1 'echo SSH"-"LOGIN; tty; id -un' < /dev/null\n
 WAIT SSH-LOGIN
 SLEEP 2
-SEND tnu-setup status; su liveuser -c 'tnu-setup role add web'; echo NOROOT"="$?; tnu-setup frobnicate; echo USAGE"="$?; tnu-setup list roles | cut -c1-100; tnu-setup list apps --tsv | head -3; tnu-setup server --roles; echo USAGE2"="$?\n
-WAIT NOROOT=1
+SEND tnu-setup status; su liveuser -c '/usr/sbin/tnu-setup role add web'; echo NOROOT"="$?.; tnu-setup frobnicate; echo USAGE"="$?; tnu-setup list roles | cut -c1-100; tnu-setup list apps --tsv | head -3; tnu-setup server --roles; echo USAGE2"="$?\n
+WAIT NOROOT=1.
 WAIT USAGE=2
 WAIT USAGE2=2

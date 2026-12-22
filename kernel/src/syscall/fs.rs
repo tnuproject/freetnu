@@ -555,14 +555,9 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
             if on { g.flags |= O_NONBLOCK; } else { g.flags &= !O_NONBLOCK; }
             return 0;
         }
-        0x5452 => { // FIOASYNC: the flag is kept (F_GETFL shows it); nobody is sent SIGIO.
-            // nginx refuses to start its workers when this fails, and then polls anyway
-            const O_ASYNC: u32 = 0o20000;
-            let on = match get::<i32>(arg) { Ok(v) => v != 0, Err(e) => return e };
-            let mut g = f.lock();
-            if on { g.flags |= O_ASYNC; } else { g.flags &= !O_ASYNC; }
-            return 0;
-        }
+        // FIOASYNC: SIGIO is only a hint next to poll, and never sent here.
+        // nginx sets it on the pipe to its workers and gives up if it cannot
+        0x5452 if matches!(f.lock().kind, FileKind::Socket(_)) => return match get::<i32>(arg) { Ok(_) => 0, Err(e) => e },
         0x5451 | 0x5450 => {
             let files = proc::with_current(|p| p.files.clone());
             if let Some(c) = files.lock().cloexec.get_mut(fd as usize) { *c = req == 0x5451; }
