@@ -89,7 +89,7 @@ chown "$PAM_USER" "$d" && chmod 700 "$d"
     w("etc/security/freetnu-session.conf", "XDG_RUNTIME_DIR DEFAULT=/run/user/@{PAM_USER}\n")
     # canonical copies: bootd's sddm.sh puts them back in /etc/pam.d, since the
     # sddm package ships Linux PAM files (pam_unix, elogind) that cannot work here
-    pam = {"sddm": "# FreeTNU: passwords are checked by tnu-checkpass ($tnu$ hashes)\n" + check + allow,
+    pam = {"sddm": "# FreeTNU: passwords are checked by tnu-checkpass\n" + check + allow,
            "sddm-autologin": "auth     required pam_permit.so\n" + allow,
            "sddm-greeter": "auth     required pam_permit.so\n" + allow}
     for name, text in pam.items():
@@ -170,7 +170,7 @@ DisplayServer=wayland
 GreeterEnvironment=QT_WAYLAND_SHELL_INTEGRATION=layer-shell,QT_QPA_PLATFORM=wayland,{gfx.replace(' ', ',')}
 
 [Wayland]
-CompositorCommand=env {gfx} kwin_wayland --drm --no-global-shortcuts --no-kactivities --no-lockscreen --locale1
+CompositorCommand=env {gfx} kwin_wayland --drm --no-global-shortcuts --no-kactivities --no-lockscreen
 SessionDir=/usr/share/wayland-sessions
 SessionCommand=/usr/libexec/freetnu-wayland-session
 

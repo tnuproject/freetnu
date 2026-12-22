@@ -70,7 +70,7 @@ fn main() -> i32 {
         let path = if u.uid == 0 { "PATH=/bin:/sbin:/usr/bin:/usr/sbin:/Applications/.bin" } else { "PATH=/bin:/usr/bin:/Applications/.bin" };
         let env = vec![
             format!("HOME={}", u.home), format!("USER={}", u.name), format!("LOGNAME={}", u.name),
-            format!("SHELL={}", u.shell), String::from(path), String::from(if fs::exists("/etc/terminfo/f/freetnu") || fs::exists("/usr/share/terminfo/f/freetnu") { "TERM=freetnu" } else { "TERM=linux" }), String::from("LANG=C.UTF-8"),
+            format!("SHELL={}", u.shell), String::from(path), String::from(if fs::exists("/etc/terminfo/f/freetnu") || fs::exists("/usr/share/terminfo/f/freetnu") { "TERM=freetnu" } else { "TERM=linux" }), format!("LANG={}", tnu::env::system_lang()),
         ];
         let argv0 = format!("-{}", fs::basename(&u.shell));
         let r = sys::execve(&u.shell, &[&argv0], &env);

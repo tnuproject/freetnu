@@ -426,8 +426,16 @@ fn chown(a: &[String]) -> i32 {
     let o = opts(a, "");
     if o.rest.len() < 2 { eprintln!("chown: missing operand"); return 1; }
     let (u, g) = match o.rest[0].split_once(':') { Some((u, g)) => (u, Some(g)), None => (o.rest[0].as_str(), None) };
-    let uid = u.parse().ok().or_else(|| users::by_name(u).map(|x| x.uid)).unwrap_or(u32::MAX);
-    let gid = g.map(|g| g.parse().ok().or_else(|| users::by_name(g).map(|x| x.gid)).unwrap_or(u32::MAX)).unwrap_or(u32::MAX);
+    // u32::MAX leaves the id as it is: only for a part that was not given
+    let uid = if u.is_empty() { u32::MAX } else {
+        match u.parse().ok().or_else(|| users::by_name(u).map(|x| x.uid)) { Some(n) => n, None => { eprintln!("chown: invalid user: '{}'", u); return 1; } }
+    };
+    let gid = match g {
+        None => u32::MAX,
+        // `user:` means the user's own group
+        Some("") => if u.is_empty() { u32::MAX } else { users::by_uid(uid).map(|x| x.gid).unwrap_or(u32::MAX) },
+        Some(g) => match g.parse().ok().or_else(|| users::gid_by_name(g)) { Some(n) => n, None => { eprintln!("chown: invalid group: '{}'", g); return 1; } },
+    };
     let mut st = 0;
     fn walk(p: &str, uid: u32, gid: u32, rec: bool) -> i64 {
         let r = sys::chown(p, uid, gid);
@@ -1152,7 +1160,21 @@ fn uname(a: &[String]) -> i32 {
 fn arch(_: &[String]) -> i32 { println!("{}", sys::uname().machine); 0 }
 
 fn hostname(a: &[String]) -> i32 {
+    let name = sys::uname().nodename;
     match a.get(1) {
+        // the parts of a name such as box.example.org; without a domain in it
+        // the full name is what /etc/hosts says
+        Some(o) if o == "-s" || o == "--short" => { println!("{}", name.split('.').next().unwrap_or("")); 0 }
+        Some(o) if o == "-f" || o == "--fqdn" || o == "-d" || o == "--domain" => {
+            let full = if name.contains('.') { name } else {
+                let hosts = fs::read_to_string("/etc/hosts").unwrap_or_default();
+                hosts.lines().filter_map(|l| l.split('#').next()).map(|l| l.split_whitespace().skip(1).collect::<Vec<_>>())
+                    .find(|v| v.contains(&name.as_str()) && v[0].starts_with(&format!("{}.", name))).map(|v| v[0].to_string()).unwrap_or_else(|| name.clone())
+            };
+            if o.contains('d') && o != "--fqdn" { if let Some((_, d)) = full.split_once('.') { println!("{}", d); } } else { println!("{}", full); }
+            0
+        }
+        Some(o) if o.starts_with('-') => { eprintln!("usage: hostname [NAME | -s | -f | -d]"); 2 }
         Some(h) => { let r = sys::sethostname(h); if r < 0 { return err("hostname", "cannot set hostname", r); } let _ = fs::write("/etc/hostname", format!("{}\n", h).as_bytes()); 0 }
         None => { println!("{}", sys::uname().nodename); 0 }
     }

@@ -626,6 +626,10 @@ fn start_job(st: &mut St, dev: u32, conn: u32, new_profile: bool, asked: bool) -
         // wired: (re)run DHCP
         stop_dhcp(&name);
         let _ = net::set_flags(&name, 1, 0);
+        // a fixed address (/etc/network.conf) is set again instead
+        if fs::read_to_string("/etc/network.conf").unwrap_or_default().lines().any(|l| l.starts_with(&format!("static {} ", name))) {
+            return spawn_job(st, &["/bin/tsh", "/etc/bootd/scripts/network.sh"], dev, conn, new_profile, asked);
+        }
         return spawn_job(st, &["/sbin/dhclient", "-b", &name], dev, conn, new_profile, asked);
     }
     write_conf(st);
