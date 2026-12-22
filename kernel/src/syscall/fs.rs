@@ -133,6 +133,7 @@ fn rdev_of(d: Device) -> u64 {
         Device::Input(i) => (13, 64 + i as u64),
         Device::Ptmx => (5, 2),
         Device::Dri => (226, 0),
+        Device::GfxTest => (10, 240),
         Device::PtyM(i) => (128 + (i as u64 >> 8), i as u64 & 0xff),
         Device::Pts(i) => (136 + (i as u64 >> 8), i as u64 & 0xff),
     };
@@ -160,6 +161,7 @@ fn stat_file(f: &FileRef) -> Stat {
         FileKind::Snapshot(d) => (vfs::S_IFREG | 0o444, d.len() as i64, 0),
         FileKind::Socket(s) => (0o140000 | 0o777, 0, s.id as u64),
         FileKind::PipeRead(p) | FileKind::PipeWrite(p) => (vfs::S_IFIFO | 0o600, p.lock().buf.len() as i64, Arc::as_ptr(p) as u64 & 0xffffff),
+        FileKind::Dev(d) => (0o600, d.size().unwrap_or(0) as i64, Arc::as_ptr(d) as *const u8 as u64 & 0xffffff),
         _ => (0o600, 0, 0),
     };
     let now = crate::time::now() as i64;
@@ -444,6 +446,8 @@ fn sys_lseek(fd: u64, off: i64, whence: u32) -> i64 {
             _ => Ok(0),
         },
         FileKind::Snapshot(d) => Ok(d.len() as i64),
+        // a dma-buf has a size and nothing to read: Mesa asks with SEEK_END
+        FileKind::Dev(d) => d.size().map(|s| s as i64).ok_or(ESPIPE),
         _ => Err(ESPIPE),
     };
     let size = match size { Ok(s) => s, Err(e) => return e };
@@ -619,9 +623,8 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
         drop(g);
         if let Some(n) = n { return match put(arg, n.min(i32::MAX as usize) as i32) { Ok(()) => 0, Err(e) => e }; }
     }
-    match &f.lock().kind {
-        _ => {}
-    }
+    let obj = match &f.lock().kind { FileKind::Dev(d) => Some(d.clone()), _ => None };
+    if let Some(d) = obj { return d.ioctl(req as u64, arg); }
     let dev = file::node_of(&f).and_then(|n| if let Kind::Dev(d) = n.inner.lock().kind { Some(d) } else { None });
     match dev {
         Some(d @ (Device::Console | Device::Vt(_))) => tty_ioctl(d.vt().unwrap_or(0), req, arg),
@@ -634,6 +637,7 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
             _ => ENOTTY,
         },
         Some(Device::Dri) => crate::drivers::drm::ioctl(&f, req as u64, arg),
+        Some(Device::GfxTest) => crate::drivers::gfxtest::ioctl(req as u64, arg),
         Some(Device::Snd(d)) => {
             let (key, nonblock, append) = { let g = f.lock(); (&*g as *const crate::fs::file::OpenFile as usize, g.flags & O_NONBLOCK != 0, g.flags & O_APPEND != 0) };
             match crate::drivers::sound::ioctl(d, key, req as u64, arg, nonblock, append) {

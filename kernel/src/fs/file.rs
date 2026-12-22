@@ -56,6 +56,8 @@ pub enum FileKind {
     TimerFd(Arc<Mutex<super::anonfd::TimerFd>>),
     SignalFd(Arc<Mutex<super::anonfd::SigFd>>),
     Inotify(Arc<Mutex<super::anonfd::Inotify>>),
+    /// a driver's object: dma-buf, sync_file (fs::devfile)
+    Dev(Arc<dyn super::devfile::DevFile>),
 }
 
 pub struct OpenFile {
@@ -179,6 +181,13 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
             }
         }
         FileKind::PipeWrite(_) | FileKind::Epoll(_) => (Io::Done(-9), 0),
+        FileKind::Dev(d) => {
+            let d = d.clone();
+            drop(of); // the driver may look at the file
+            let r = d.read(buf);
+            if r == -11 { return would_block(flags, crate::proc::Block::Files(alloc::vec![(f.clone(), POLLIN)], 0)); }
+            return Io::Done(r);
+        }
         FileKind::Socket(s) => {
             let s = s.clone();
             drop(of);
@@ -258,6 +267,7 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                         }
                     }
                     Device::Null => (Io::Done(0), 0),
+                    Device::GfxTest => (Io::Done(-22), 0),
                     Device::Zero => { buf.fill(0); (Io::Done(buf.len() as i64), 0) }
                     Device::Full => { buf.fill(0); (Io::Done(buf.len() as i64), 0) }
                     Device::Random => { random_bytes(buf); (Io::Done(buf.len() as i64), 0) }
@@ -356,6 +366,13 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
         FileKind::Snapshot(_) => match &of.map { Some(m) => (Io::Done(m.write(of.offset, data)), None), None => (Io::Done(-9), None) },
         FileKind::PipeRead(_) | FileKind::Epoll(_) | FileKind::SignalFd(_) | FileKind::Inotify(_) => (Io::Done(-9), None),
         FileKind::TimerFd(_) => (Io::Done(-22), None),
+        FileKind::Dev(d) => {
+            let d = d.clone();
+            drop(of);
+            let r = d.write(data);
+            if r == -11 { return would_block(flags, crate::proc::Block::Files(alloc::vec![(f.clone(), POLLOUT)], 0)); }
+            return Io::Done(r);
+        }
         FileKind::PipeWrite(p) => {
             let mut pp = p.lock();
             if pp.readers == 0 { (Io::Done(-32), None) }
@@ -493,6 +510,7 @@ pub fn poll(f: &FileRef) -> u16 {
         FileKind::Socket(s) => { let s = s.clone(); drop(of); crate::net::socket::poll(&s) }
         FileKind::EventFd(e) => { let c = e.lock().count; POLLOUT | if c > 0 { POLLIN } else { 0 } }
         FileKind::TimerFd(t) => if t.lock().ready() { POLLIN } else { 0 },
+        FileKind::Dev(d) => { let d = d.clone(); drop(of); d.poll() }
         FileKind::SignalFd(s) => { let g = s.lock(); if g.pending & g.mask != 0 { POLLIN } else { 0 } }
         FileKind::Inotify(i) => if i.lock().queue.is_empty() { 0 } else { POLLIN },
         FileKind::Epoll(e) => {
@@ -544,6 +562,7 @@ pub fn edge(f: &FileRef) -> (u64, u64) {
         FileKind::Socket(s) => { let s = s.clone(); drop(of); crate::net::socket::edge(&s) }
         FileKind::EventFd(e) => (e.lock().writes, 0),
         FileKind::TimerFd(t) => (t.lock().edge(), 0),
+        FileKind::Dev(d) => { let d = d.clone(); drop(of); (d.edge(), 0) }
         FileKind::SignalFd(s) => (s.lock().pending, 0),
         FileKind::Inotify(i) => (i.lock().queue.len() as u64, 0),
         FileKind::Epoll(e) => { let e = e.clone(); drop(of); let v = e.lock().edge(); (v, 0) }
@@ -597,6 +616,7 @@ pub fn describe(f: &FileRef) -> String {
         FileKind::SignalFd(_) => String::from("anon_inode:[signalfd]"),
         FileKind::Inotify(_) => String::from("anon_inode:inotify"),
         FileKind::Epoll(_) => String::from("anon_inode:[eventpoll]"),
+        FileKind::Dev(d) => d.label(),
     }
 }
 

@@ -21,7 +21,8 @@ if [ "$(wc -c < "$BUILD/initrd.tar")" -gt 536870912 ] || [ "${FREETNU_GZIP:-}" =
 else
     cp "$BUILD/initrd.tar" "$ISO_ROOT/boot/initrd.tar"
 fi
-cp "$ROOT/boot/limine.conf" "$ISO_ROOT/boot/limine/limine.conf"
+# FREETNU_CMDLINE: extra kernel options for every menu entry (test ISOs)
+sed "s|^\\(    cmdline: .*\\)\$|\\1${FREETNU_CMDLINE:+ $FREETNU_CMDLINE}|" "$ROOT/boot/limine.conf" > "$ISO_ROOT/boot/limine/limine.conf"
 cp "$LIMINE/limine-bios.sys" "$LIMINE/limine-bios-cd.bin" "$LIMINE/limine-uefi-cd.bin" "$ISO_ROOT/boot/limine/"
 cp "$LIMINE/BOOTX64.EFI" "$LIMINE/BOOTIA32.EFI" "$ISO_ROOT/EFI/BOOT/"
 

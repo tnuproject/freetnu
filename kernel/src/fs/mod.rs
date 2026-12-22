@@ -9,3 +9,4 @@ pub mod persist;
 pub mod ext2;
 pub mod diskroot;
 pub mod anonfd;
+pub mod devfile;

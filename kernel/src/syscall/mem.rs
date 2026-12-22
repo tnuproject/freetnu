@@ -118,6 +118,11 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
                 }
             }
             FileKind::Snapshot(_) => return -19,
+            FileKind::Dev(d) => {
+                if g.flags & 3 == 0 && flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0 { return EACCES; }
+                name = "dev";
+                match d.mmap(off, len, prot, flags & MAP_SHARED != 0) { Ok(b) => b, Err(e) => return e }
+            }
             _ => return -19,
         }
     };
@@ -183,7 +188,7 @@ fn sys_mremap(old: u64, old_len: u64, new_len: u64, flags: u64, new_addr: u64) -
     // try to grow in place
     if flags & 2 == 0 && user_range(old, new_len) && sp.range_free(old + old_len, old + new_len) {
         let mut tail = vma.clone();
-        if let Backing::File { offset, .. } | Backing::Shm { offset, .. } = &mut tail.backing { *offset += old + old_len - vma.start; }
+        if let Backing::File { offset, .. } | Backing::Shm { offset, .. } | Backing::Dev { offset, .. } = &mut tail.backing { *offset += old + old_len - vma.start; }
         if let Backing::Phys { base } = &mut tail.backing { *base += old + old_len - vma.start; }
         tail.start = old + old_len; tail.end = old + new_len;
         sp.add_vma(tail);
@@ -194,7 +199,7 @@ fn sys_mremap(old: u64, old_len: u64, new_len: u64, flags: u64, new_addr: u64) -
         match sp.find_free(new_len) { Some(a) => a, None => return ENOMEM }
     };
     let mut nv = vma.clone();
-    if let Backing::File { offset, .. } | Backing::Shm { offset, .. } = &mut nv.backing { *offset += old - vma.start; }
+    if let Backing::File { offset, .. } | Backing::Shm { offset, .. } | Backing::Dev { offset, .. } = &mut nv.backing { *offset += old - vma.start; }
     nv.start = dst; nv.end = dst + new_len;
     let anon = matches!(nv.backing, Backing::Anon);
     sp.add_vma(nv);

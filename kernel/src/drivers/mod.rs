@@ -12,6 +12,7 @@ pub mod xhci;
 pub mod fbdev;
 pub mod drm;
 pub mod gpu;
+pub mod gfxtest;
 pub mod aml;
 pub mod laptop;
 pub mod touchpad;

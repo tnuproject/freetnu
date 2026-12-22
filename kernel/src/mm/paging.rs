@@ -95,6 +95,9 @@ pub fn map(pml4: u64, virt: u64, phys: u64, flags: u64) -> bool {
     }
 }
 
+/// The table entry of a user page, if its tables exist (mm::devmap).
+pub fn pte_of(pml4: u64, virt: u64) -> Option<&'static mut u64> { walk(pml4, virt, false, false) }
+
 pub fn translate(pml4: u64, virt: u64) -> Option<u64> {
     let pte = walk(pml4, virt, false, false)?;
     if *pte & P == 0 { return None; }
@@ -142,6 +145,10 @@ pub const COW: u64 = 1 << 11;
 /// Software bit: page of a shared memory object (MAP_SHARED): fork keeps it
 /// shared and writable instead of copy-on-write.
 pub const SHM: u64 = 1 << 52;
+/// Software bit: a page a device pager entered (mm::devmap). The frame is the
+/// device's (NOFREE is set too) and the mapping is listed under the frame, so
+/// that the device can take it back.
+pub const DEV: u64 = 1 << 53;
 
 pub const PROT_READ: u32 = 1;
 pub const PROT_WRITE: u32 = 2;
@@ -157,6 +164,10 @@ pub enum Backing {
     /// Shared memory object at byte `offset`; `shared` is false for a
     /// MAP_PRIVATE mapping (pages are copied on fault).
     Shm { obj: alloc::sync::Arc<super::shm::ShmObj>, offset: u64, shared: bool },
+    /// Memory of a device object (a GPU buffer) at byte `offset`: every page
+    /// is asked from the object's pager when it is touched, and the pager may
+    /// take it back at any time (mm::devmap).
+    Dev { obj: alloc::sync::Arc<dyn super::devmap::DevPager>, offset: u64 },
 }
 
 /// Paths of mapped files (by node address), for crash reports and
@@ -225,10 +236,12 @@ impl AddressSpace {
         let mut v = super::align_down(virt, PAGE_SIZE);
         let end = super::align_up(virt + len, PAGE_SIZE);
         let mut frames = alloc::vec::Vec::new();
+        let mut dev = false;
         while v < end {
             if let Some(pte) = walk(self.pml4, v, false, false) {
                 if *pte & (P | (1 << 10)) != 0 {
                     if *pte & NOFREE == 0 && *pte & ADDR != 0 { frames.push(*pte & ADDR); }
+                    if *pte & DEV != 0 { super::devmap::forget(self.pml4, v, *pte & ADDR); dev = true; }
                     *pte = 0;
                     unsafe { cpu::invlpg(v); }
                 }
@@ -236,7 +249,7 @@ impl AddressSpace {
             v = next_page(self.pml4, v);
         }
         // threads on other CPUs must forget the pages before they are reused
-        if !frames.is_empty() { crate::arch::smp::flush_tlb_others(self.pml4); }
+        if !frames.is_empty() || dev { crate::arch::smp::flush_tlb_others(self.pml4); }
         for f in frames { pmm::free(f); }
     }
 
@@ -263,7 +276,7 @@ impl AddressSpace {
                 }
                 if m.end > end {
                     let mut b = m.clone();
-                    if let Backing::File { offset, .. } | Backing::Shm { offset, .. } = &mut b.backing { *offset += end - m.start; }
+                    if let Backing::File { offset, .. } | Backing::Shm { offset, .. } | Backing::Dev { offset, .. } = &mut b.backing { *offset += end - m.start; }
                     if let Backing::Phys { base } = &mut b.backing { *base += end - m.start; }
                     b.start = end; out.push(b);
                 }
@@ -283,12 +296,12 @@ impl AddressSpace {
             covered += e - s;
             if m.start < s { let mut a = m.clone(); a.end = s; out.push(a); }
             let mut mid = m.clone();
-            if let Backing::File { offset, .. } | Backing::Shm { offset, .. } = &mut mid.backing { *offset += s - m.start; }
+            if let Backing::File { offset, .. } | Backing::Shm { offset, .. } | Backing::Dev { offset, .. } = &mut mid.backing { *offset += s - m.start; }
             if let Backing::Phys { base } = &mut mid.backing { *base += s - m.start; }
             mid.start = s; mid.end = e; mid.prot = prot; out.push(mid);
             if m.end > e {
                 let mut b = m.clone();
-                if let Backing::File { offset, .. } | Backing::Shm { offset, .. } = &mut b.backing { *offset += e - m.start; }
+                if let Backing::File { offset, .. } | Backing::Shm { offset, .. } | Backing::Dev { offset, .. } = &mut b.backing { *offset += e - m.start; }
                 if let Backing::Phys { base } = &mut b.backing { *base += e - m.start; }
                 b.start = e; out.push(b);
             }
@@ -299,7 +312,12 @@ impl AddressSpace {
         let mut a = start;
         while a < end {
             if let Some(pte) = walk(self.pml4, a, false, false) {
-                if *pte & P != 0 {
+                if *pte & DEV != 0 {
+                    // the pager enters it again, with the new protection
+                    super::devmap::forget(self.pml4, a, *pte & ADDR);
+                    *pte = 0;
+                    unsafe { cpu::invlpg(a); }
+                } else if *pte & P != 0 {
                     let keep = *pte & (ADDR | NOFREE | PCD | PWT | (1 << 7) | COW | SHM);
                     *pte = if prot == 0 { keep & !P } else { keep | flags | P };
                     if *pte & COW != 0 { *pte &= !W; } // write access still goes through the COW fault
@@ -349,6 +367,17 @@ impl AddressSpace {
         let page = addr & !0xfff;
         let Some(m) = self.find_vma(addr) else { return false };
         if m.prot == 0 || (write && m.prot & PROT_WRITE == 0) { return false; }
+        if let Backing::Dev { obj, .. } = &m.backing {
+            // the pager alone decides what is mapped and how: a page it
+            // mapped read-only stays so until it says otherwise
+            let ok = |w: bool| user_ok(self.pml4, page, w);
+            if ok(write) { return true; }
+            return match obj.fault(self, &m, addr, write) {
+                super::devmap::Fault::Done => ok(write),
+                super::devmap::Fault::Retry => true,
+                super::devmap::Fault::Bus | super::devmap::Fault::Oom => false,
+            };
+        }
         if let Some(pte) = walk(self.pml4, page, false, false) {
             if *pte & P != 0 {
                 // present but not writable: permissions were widened later
@@ -418,6 +447,7 @@ impl AddressSpace {
                     map(self.pml4, page, f, flags)
                 }
             }
+            Backing::Dev { .. } => false, // handled above
         }
     }
 
@@ -478,6 +508,8 @@ impl AddressSpace {
                         let e = l1[l];
                         if e & (P | (1 << 10)) == 0 { continue; }
                         let virt = ((i as u64) << 39) | ((j as u64) << 30) | ((k as u64) << 21) | ((l as u64) << 12);
+                        // device pages: the child asks the pager itself
+                        if e & DEV != 0 { continue; }
                         let pte = walk(new.pml4, virt, true, true)?;
                         if e & NOFREE != 0 { *pte = e; continue; }
                         if e & SHM != 0 { *pte = e; pmm::share(e & ADDR); continue; }
@@ -539,6 +571,10 @@ impl Drop for AddressSpace {
                     let l1 = table(l1p);
                     for l in 0..512 {
                         let e = l1[l];
+                        if e & DEV != 0 {
+                            let virt = ((i as u64) << 39) | ((j as u64) << 30) | ((k as u64) << 21) | ((l as u64) << 12);
+                            super::devmap::forget(self.pml4, virt, e & ADDR);
+                        }
                         if e & (P | (1 << 10)) != 0 && e & NOFREE == 0 && e & ADDR != 0 { pmm::free(e & ADDR); }
                     }
                     pmm::free(l1p);
@@ -574,6 +610,10 @@ pub fn wc_bits() -> u64 {
     WC_BITS.store(bits, Ordering::Relaxed);
     bits
 }
+
+/// PTE cache bits for uncached access: the PAT entry that the processor's
+/// reset value and Limine both leave uncacheable.
+pub fn uc_bits() -> u64 { PCD | PWT }
 
 const WC_WINDOW: u64 = 0xffff_e000_0000_0000;
 static WC_NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(WC_WINDOW);
