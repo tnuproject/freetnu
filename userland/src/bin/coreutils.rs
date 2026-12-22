@@ -1026,10 +1026,14 @@ fn dd(a: &[String]) -> i32 {
     let (mut full, mut part, mut bytes) = (0u64, 0u64, 0u64);
     let t0 = sys::clock_monotonic_ms();
     let mut last = t0;
-    while full + part < count {
+    let mut rerr = 0i64;
+    while full + part < count && rerr == 0 {
         let mut got = 0usize;
         while got < buf.len() {
             let k = sys::read(ifd, &mut buf[got..]);
+            // a read error is not the end of the input: what was read is
+            // still written, then dd fails
+            if k < 0 { rerr = k; }
             if k <= 0 { break; }
             got += k as usize;
             if inf == "-" { break; }
@@ -1052,6 +1056,7 @@ fn dd(a: &[String]) -> i32 {
         let ms = (sys::clock_monotonic_ms() - t0).max(1);
         eprintln!("{}+{} records in\n{}+{} records out\n{} bytes copied, {}.{:03} s, {} MB/s", full, part, full, part, bytes, ms / 1000, ms % 1000, bytes / 1000 / ms);
     }
+    if rerr < 0 { return err("dd", &format!("error reading {}", inf), rerr); }
     0
 }
 
@@ -1451,7 +1456,12 @@ fn mount(a: &[String]) -> i32 {
     if pos.len() != 2 { eprintln!("mount: usage: mount [-t type] [-o options] <device> <directory>"); return 1; }
     if ty == "auto" { ty.clear(); }
     let ro = opts.split(',').any(|o| o == "ro");
-    let r = sys::mount_data(&pos[0], &pos[1], &ty, if ro { sys::MS_RDONLY } else { 0 }, &opts);
+    let mut r = sys::mount_data(&pos[0], &pos[1], &ty, if ro { sys::MS_RDONLY } else { 0 }, &opts);
+    // a write-protected disk (EACCES): read-only instead, as mount(8) does
+    if r == -13 && !ro {
+        r = sys::mount_data(&pos[0], &pos[1], &ty, sys::MS_RDONLY, &opts);
+        if r >= 0 { eprintln!("mount: {} is write-protected, mounted read-only", pos[0]); }
+    }
     if r < 0 {
         let why = match r { -15 => "not a block device".to_string(), -16 => "already mounted".to_string(), -19 => "unknown filesystem type".to_string(),
             -22 => "wrong fs type, bad superblock, or unsupported filesystem (see dmesg)".to_string(), _ => sys::strerror(r).to_string() };
