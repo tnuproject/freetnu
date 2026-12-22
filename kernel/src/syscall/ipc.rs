@@ -137,7 +137,7 @@ fn shmat(id: i32, addr: u64, flags: u64) -> i64 {
     let addr = if flags & SHM_RND != 0 { addr & !0xfff } else { addr };
     if addr & 0xfff != 0 { return EINVAL; }
     let start = if addr != 0 {
-        if addr + len > 0x0000_8000_0000_0000 { return EINVAL; }
+        if !crate::mm::paging::user_range(addr, len) { return EINVAL; }
         if !sp.range_free(addr, addr + len) {
             if flags & SHM_REMAP == 0 { return EINVAL; }
             sp.munmap(addr, addr + len);

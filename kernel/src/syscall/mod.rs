@@ -127,7 +127,7 @@ pub fn resolve_at(dirfd: i64, path: &str) -> Result<(String, String), i64> {
         let p = f.lock().path.clone();
         if p.is_empty() { return Err(ENOTDIR); }
         // stored paths are real; convert back to the caller's view
-        vfs::unchroot_path(&p, &proc::with_current(|p| p.root.clone()))
+        match crate::fs::file::ns_path(&f) { Some(v) => v, None => vfs::unchroot_path(&p, &proc::with_current(|p| p.root.clone())) }
     };
     let v = vfs::normalize(&base, path);
     let r = real(&v);

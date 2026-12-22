@@ -84,6 +84,10 @@ pub fn enable_features() -> (bool, bool, bool) {
         let mut cr4 = read_cr4();
         if smep { cr4 |= 1 << 20; }
         if umip { cr4 |= 1 << 11; }
+        // FSGSBASE off, whatever the firmware left: user bases come from
+        // arch_prctl and descriptors only, so the kernel knows them and they
+        // are never in the upper half (the NMI entry relies on it)
+        cr4 &= !(1 << 16);
         write_cr4(cr4);
         (nx, smep, umip)
     }

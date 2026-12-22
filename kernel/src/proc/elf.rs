@@ -16,6 +16,9 @@ fn u16_at(d: &[u8], o: usize) -> u16 { u16::from_le_bytes([d[o], d[o + 1]]) }
 fn u32_at(d: &[u8], o: usize) -> u32 { u32::from_le_bytes(d[o..o + 4].try_into().unwrap()) }
 fn u64_at(d: &[u8], o: usize) -> u64 { u64::from_le_bytes(d[o..o + 8].try_into().unwrap()) }
 
+/// Are bytes [off, off + len) in the file? (Both come from its headers.)
+fn inside(off: usize, len: usize, d: &[u8]) -> bool { off.checked_add(len).map_or(false, |e| e <= d.len()) }
+
 pub fn is_elf(d: &[u8]) -> bool { d.len() >= 64 && &d[0..4] == b"\x7fELF" }
 
 const ENOEXEC: i64 = -8;
@@ -32,7 +35,7 @@ fn load_segments(space: &AddressSpace, d: &[u8], want_base: u64) -> Result<Loade
     let phoff = u64_at(d, 32) as usize;
     let phent = u16_at(d, 54) as usize;
     let phnum = u16_at(d, 56) as usize;
-    if phoff + phent * phnum > d.len() { return Err(ENOEXEC); }
+    if !inside(phoff, phent * phnum, d) { return Err(ENOEXEC); }
     // lowest vaddr for ET_DYN bias
     let mut lo = u64::MAX;
     for i in 0..phnum {
@@ -53,7 +56,7 @@ fn load_segments(space: &AddressSpace, d: &[u8], want_base: u64) -> Result<Loade
         let memsz = u64_at(d, o + 40);
         match ptype {
             3 => { // PT_INTERP
-                if off + filesz > d.len() { return Err(ENOEXEC); }
+                if !inside(off, filesz, d) { return Err(ENOEXEC); }
                 let s = &d[off..off + filesz];
                 let s = s.split(|&c| c == 0).next().unwrap_or(&[]);
                 interp = Some(String::from(core::str::from_utf8(s).map_err(|_| ENOEXEC)?));
@@ -61,7 +64,7 @@ fn load_segments(space: &AddressSpace, d: &[u8], want_base: u64) -> Result<Loade
             6 => phdr = vaddr, // PT_PHDR
             1 => {
                 let flags = u32_at(d, o + 4);
-                if vaddr >= 0x0000_8000_0000_0000 || vaddr < 0x1000 || off + filesz > d.len() || memsz < filesz as u64 { return Err(ENOEXEC); }
+                if !crate::mm::paging::user_range(vaddr, memsz) || vaddr < 0x1000 || !inside(off, filesz, d) || memsz < filesz as u64 { return Err(ENOEXEC); }
                 let mut prot = 0;
                 if flags & 4 != 0 { prot |= PROT_READ; }
                 if flags & 2 != 0 { prot |= PROT_WRITE; }
@@ -169,7 +172,7 @@ fn load_segments32(space: &AddressSpace, d: &[u8], want_base: u64) -> Result<Loa
     let phoff = u32_at(d, 28) as usize;
     let phent = u16_at(d, 42) as usize;
     let phnum = u16_at(d, 44) as usize;
-    if phent < 32 || phoff + phent * phnum > d.len() { return Err(ENOEXEC); }
+    if phent < 32 || !inside(phoff, phent * phnum, d) { return Err(ENOEXEC); }
     let mut lo = u64::MAX;
     for i in 0..phnum {
         let o = phoff + i * phent;
@@ -187,14 +190,14 @@ fn load_segments32(space: &AddressSpace, d: &[u8], want_base: u64) -> Result<Loa
         let memsz = u32_at(d, o + 20) as u64;
         match ptype {
             3 => {
-                if off + filesz > d.len() { return Err(ENOEXEC); }
+                if !inside(off, filesz, d) { return Err(ENOEXEC); }
                 let s = d[off..off + filesz].split(|&c| c == 0).next().unwrap_or(&[]);
                 interp = Some(String::from(core::str::from_utf8(s).map_err(|_| ENOEXEC)?));
             }
             6 => phdr = vaddr,
             1 => {
                 let flags = u32_at(d, o + 24);
-                if vaddr + memsz > STACK_TOP32 || vaddr < 0x1000 || off + filesz > d.len() || memsz < filesz as u64 { return Err(ENOEXEC); }
+                if vaddr + memsz > STACK_TOP32 || vaddr < 0x1000 || !inside(off, filesz, d) || memsz < filesz as u64 { return Err(ENOEXEC); }
                 let mut prot = 0;
                 if flags & 4 != 0 { prot |= PROT_READ; }
                 if flags & 2 != 0 { prot |= PROT_WRITE; }

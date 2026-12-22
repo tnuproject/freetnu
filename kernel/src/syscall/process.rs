@@ -1,7 +1,7 @@
 //! Process, thread, signal, time, identity and system information calls.
 use super::*;
 use crate::fs::vfs::Kind;
-use crate::mm::paging::AddressSpace;
+use crate::mm::paging::{AddressSpace, USER_TOP};
 use crate::proc::{elf, signal, Block, MAX_FDS};
 use alloc::sync::Arc;
 use alloc::vec;
@@ -31,12 +31,12 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         98 => sys_getrusage(b),
         99 => sys_sysinfo_linux(a),
         100 => sys_times(a),
-        102 => proc::with_current(|p| p.ruid) as i64,
-        104 => proc::with_current(|p| p.rgid) as i64,
+        102 => proc::view_id(proc::with_current(|p| p.ruid), false) as i64,
+        104 => proc::view_id(proc::with_current(|p| p.rgid), true) as i64,
         105 => sys_setresuid(u32::MAX, a as u32, u32::MAX, true),
         106 => sys_setresgid(u32::MAX, a as u32, true),
-        107 => proc::with_current(|p| p.uid) as i64,
-        108 => proc::with_current(|p| p.gid) as i64,
+        107 => proc::view_id(proc::with_current(|p| p.uid), false) as i64,
+        108 => proc::view_id(proc::with_current(|p| p.gid), true) as i64,
         109 => sys_setpgid(a as u32, b as u32),
         110 => proc::with_current(|p| p.ppid) as i64,
         111 => proc::with_current(|p| p.pgid) as i64,
@@ -46,9 +46,9 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         115 => sys_getgroups(a as i32, b),
         116 => sys_setgroups(a, b),
         117 => sys_setresuid(a as u32, b as u32, c as u32, false),
-        118 => proc::with_current(|p| (p.ruid, p.uid, p.suid)).pipe(|(r, e, s)| put3(a, b, c, r, e, s)),
+        118 => proc::with_current(|p| (p.ruid, p.uid, p.suid)).pipe(|(r, e, s)| put3(a, b, c, proc::view_id(r, false), proc::view_id(e, false), proc::view_id(s, false))),
         119 => sys_setresgid(a as u32, b as u32, false),
-        120 => proc::with_current(|p| (p.rgid, p.gid, p.gid)).pipe(|(r, e, s)| put3(a, b, c, r, e, s)),
+        120 => proc::with_current(|p| (p.rgid, p.gid, p.gid)).pipe(|(r, e, s)| put3(a, b, c, proc::view_id(r, true), proc::view_id(e, true), proc::view_id(s, true))),
         121 => sys_getpgid(a as u32),
         122 => proc::with_current(|p| p.uid) as i64,
         123 => proc::with_current(|p| p.gid) as i64,
@@ -89,6 +89,9 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         234 => sys_tgkill(a as u32, b as u32, c as u32),
         247 => sys_waitid(tf, a as u32, b as u32, c, d as u32),
         273 | 274 => 0,
+        155 => super::fs::sys_pivot_root(a, b),
+        154 => super::compat::modify_ldt(a, b, c),
+        272 => sys_unshare(a),
         302 => sys_prlimit(a as u32, b as u32, c, d),
         309 => { if a != 0 { let _ = put(a, 0u32); } if b != 0 { let _ = put(b, 0u32); } 0 }
         318 => match uslice_mut(a, (b as usize).min(1 << 20)) { Ok(s) => { crate::fs::file::random_bytes(s); s.len() as i64 } Err(e) => e },
@@ -471,22 +474,32 @@ fn sys_prctl(opt: u64, a: u64) -> i64 {
         3 => 1,
         2 | 39 | 37 => 0,
         23 => 1,
-        22 | 35 => EINVAL,
+        24 | 28 | 40 => 0, // CAPBSET_DROP, SET_SECUREBITS, SET_TIMERSLACK
+        27 => 0, // GET_SECUREBITS
         _ => EINVAL,
     }
 }
 
 fn sys_arch_prctl(code: u64, addr: u64) -> i64 {
+    use crate::arch::{cpu::rdmsr, gdt};
     match code {
-        0x1002 => {
-            if addr >= 0x0000_8000_0000_0000 { return EPERM; }
-            proc::with_current(|p| p.fs_base = addr);
-            unsafe { crate::arch::cpu::wrmsr(0xC000_0100, addr); }
+        // SET_GS, SET_FS: the base, with a null selector; the other
+        // register is not touched. Non-canonical bases would fault in WRMSR
+        0x1001 | 0x1002 => {
+            if addr >= USER_TOP { return EPERM; }
+            if code == 0x1001 {
+                proc::with_current(|p| p.c32.gs_base = addr);
+                gdt::load_gs(0, addr);
+            } else {
+                proc::with_current(|p| p.fs_base = addr);
+                gdt::load_fs(0, addr);
+            }
             0
         }
-        0x1003 => match put(addr, proc::with_current(|p| p.fs_base)) { Ok(()) => 0, Err(e) => e },
-        0x1001 => 0,
-        0x1004 => match put(addr, 0u64) { Ok(()) => 0, Err(e) => e },
+        // GET_FS, GET_GS: the live base, which may be a descriptor's. In the
+        // kernel the user's GS base is the swapped-out one
+        0x1003 => match put(addr, unsafe { rdmsr(0xC000_0100) }) { Ok(()) => 0, Err(e) => e },
+        0x1004 => match put(addr, unsafe { rdmsr(0xC000_0102) }) { Ok(()) => 0, Err(e) => e },
         _ => EINVAL,
     }
 }
@@ -499,7 +512,31 @@ fn sys_capget(data: u64) -> i64 {
 
 // ------------------------------------------------------------ identity
 
+/// set*id inside a user namespace: the ids are the namespace's, and only
+/// ones that map to the task's own real id are accepted (nothing changes).
+fn userns_setid(ids: &[u32], gid: bool) -> Option<i64> {
+    let u = proc::with_current(|p| p.userns.clone())?;
+    let (ru, eu, su, rg, eg) = proc::with_current(|p| (p.ruid, p.uid, p.suid, p.rgid, p.gid));
+    for &i in ids {
+        if i == u32::MAX { continue; }
+        let Some(real) = u.id_out(i, gid) else { return Some(EINVAL) };
+        let own = if gid { real == rg || real == eg } else { real == ru || real == eu || real == su };
+        if !own { return Some(EPERM); }
+    }
+    Some(0)
+}
+
+fn sys_unshare(flags: u64) -> i64 {
+    let r = proc::with_current(|p| match proc::new_namespaces(p, flags) {
+        Ok((m, u)) => { p.mnt_ns = m; p.userns = u; 0 }
+        Err(e) => e,
+    });
+    proc::ns_changed();
+    r
+}
+
 fn sys_setresuid(r: u32, e: u32, s: u32, setuid_call: bool) -> i64 {
+    if let Some(x) = userns_setid(&[r, e, s], false) { return x; }
     proc::with_current(|p| {
         let privileged = p.uid == 0;
         let ok = |v: u32| v == u32::MAX || privileged || v == p.ruid || v == p.uid || v == p.suid;
@@ -517,6 +554,7 @@ fn sys_setresuid(r: u32, e: u32, s: u32, setuid_call: bool) -> i64 {
 }
 
 fn sys_setresgid(r: u32, e: u32, setgid_call: bool) -> i64 {
+    if let Some(x) = userns_setid(&[r, e], true) { return x; }
     proc::with_current(|p| {
         let privileged = p.uid == 0;
         if setgid_call {
@@ -540,6 +578,10 @@ fn sys_getgroups(n: i32, out: u64) -> i64 {
 }
 
 fn sys_setgroups(n: u64, list: u64) -> i64 {
+    if let Some(u) = proc::with_current(|p| p.userns.clone()) {
+        // the supplementary groups stay the real ones
+        return if u.setgroups_deny.load(core::sync::atomic::Ordering::Relaxed) { EPERM } else { 0 };
+    }
     if !is_root() { return EPERM; }
     if n > 65536 { return EINVAL; }
     let mut v = Vec::new();
@@ -579,6 +621,8 @@ fn sys_getsid(pid: u32) -> i64 {
 // ------------------------------------------------------------ process lifecycle
 
 fn sys_clone(tf: &mut TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> i64 {
+    // the child's FS base, as arch_prctl (WRMSR faults on a non-canonical one)
+    if flags & proc::CLONE_SETTLS != 0 && tls >= USER_TOP { return EPERM; }
     let r = proc::clone(tf, flags, stack, ptid, ctid, tls);
     if r > 0 && flags & proc::CLONE_VFORK != 0 {
         // parent sleeps until the child execs or exits (no syscall restart)
@@ -715,12 +759,19 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
         core::mem::swap(&mut pr.files, &mut files);
         (pr.space.replace(Arc::new(space)), (closed, files))
     });
+    // a new program has no LDT, no TLS descriptors and flat segments (while
+    // the old LDT still exists)
+    {
+        use crate::arch::gdt;
+        gdt::load_fs(0, 0);
+        gdt::load_gs(0, 0);
+        gdt::load_ds_es(gdt::USER_DS, gdt::USER_DS);
+        gdt::set_tls(&[0; 3]);
+        gdt::set_ldt(None);
+    }
     drop(closed);
     drop(old_space);
     crate::syscall::ipc::exec(proc::with_current(|p| p.tgid));
-    crate::arch::gdt::load_user_segs(0, 0);
-    if img.compat { crate::arch::gdt::set_tls(&[0; 3]); }
-    unsafe { crate::arch::cpu::wrmsr(0xC000_0100, 0); }
     proc::fxrstor_from(&proc::fresh_fpu());
     proc::vfork_release(pid);
     *tf = TrapFrame {
@@ -885,7 +936,7 @@ fn text_out(buf: u64, len: u64, t: alloc::string::String) -> i64 {
 }
 
 /// `path` (absolute, in the process's root) with every symlink resolved
-fn canonical(path: &str) -> String {
+pub(super) fn canonical(path: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut todo: alloc::collections::VecDeque<String> = path.split('/').map(String::from).collect();
     let mut links = 0;
