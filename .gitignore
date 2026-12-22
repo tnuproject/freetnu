@@ -1,11 +1,11 @@
 target/
 build/
 *.iso
-third_party/
+third_party
 .DS_Store
 **/.DS_Store
 __pycache__/
 *.key
 
 # universev2 is its own repository (github.com/tnuproject/universev2); clone it here for local builds
-/universev2/
+/universev2

@@ -1,0 +1,19 @@
+# The desktop live ISO reaches Plasma (screenshots at 200, 300 and 400 s in build/test/desktop*.ppm; TCG on an ARM Mac is slow)
+# tools/qemu_script.py build/freetnu.iso tests/qemu/desktop-boot.txt --out build/test/desktop.log --qemu-args "-m 8G -smp 4 -cpu max"
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SLEEP 200
+MON screendump build/test/desktop-1.ppm
+SLEEP 100
+MON screendump build/test/desktop-2.ppm
+SLEEP 100
+SEND dmesg | grep -E "Page Fault|killed|panic" | cut -c1-150; echo A"3"\n
+WAIT A3
+SLEEP 2
+MON screendump build/test/desktop.ppm
+SLEEP 3
+SEND poweroff\n
+SLEEP 10
