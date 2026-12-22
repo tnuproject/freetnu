@@ -111,7 +111,15 @@
   debug, machine check and double fault have their own stacks and entry;
   signal frames are only written where the program itself may write
   (`tests/progs/segstress.c`, `tests/qemu/segments.txt`)
-- [x] Mount and user namespaces (unshare, clone, pivot_root), first version
+- [x] Mount and user namespaces (unshare, clone, pivot_root), chroot,
+  capabilities, set-id programs and `no_new_privs`: paths are walked place by
+  place, so no symlink, `..`, descriptor or mount leads out of a sandbox;
+  read-only mounts are read-only for every call. bubblewrap works as root and
+  as an ordinary user (`tests/progs/ns_escape.c`, `tests/qemu/namespaces.txt`).
+  PID, network, UTS, IPC and cgroup namespaces do not exist: asking for one is
+  an error (`bwrap --unshare-pid`, `--unshare-all`)
+- [x] Interactive SSH logins: descriptors sent over a stream socket stay with
+  their bytes, no made-up IP options (`tests/qemu/server-session.txt`)
 
 ## Towards 1.0
 

@@ -1,10 +1,11 @@
 //! In-memory VFS (the live system's root filesystem). Nodes are reference
 //! counted so hard links are simply the same node in several directories.
+use super::mount::Mnt;
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
 pub const S_IFMT: u32 = 0o170000;
@@ -108,6 +109,19 @@ pub struct Node {
 
 static NEXT_INO: AtomicU64 = AtomicU64::new(1);
 
+impl Drop for Node {
+    /// A tree goes from a list, not by recursion: a program can nest
+    /// directories deeper than the kernel stack is.
+    fn drop(&mut self) {
+        let Kind::Dir(m) = &mut self.inner.get_mut().kind else { return };
+        let mut todo: Vec<Arc<Node>> = core::mem::take(m).into_values().collect();
+        while let Some(n) = todo.pop() {
+            let Some(mut n) = Arc::into_inner(n) else { continue };
+            if let Kind::Dir(m) = &mut n.inner.get_mut().kind { todo.extend(core::mem::take(m).into_values()); }
+        }
+    }
+}
+
 impl Node {
     pub fn new(kind: Kind, mode: u32, uid: u32, gid: u32) -> Arc<Node> {
         Arc::new(Node {
@@ -151,45 +165,20 @@ pub static ROOT: Mutex<Option<Arc<Node>>> = Mutex::new(None);
 pub static SHM_DIR_INO: AtomicU64 = AtomicU64::new(u64::MAX);
 pub static PROC_ROOT_INO: AtomicU64 = AtomicU64::new(u64::MAX);
 
-/// Map a path as seen by the current task (inside its chroot or mount
-/// namespace) to a real absolute path.
-pub fn chroot_path(virt: &str) -> String {
-    let root = crate::proc::CUR_ROOT.try_lock().map(|r| r.clone()).unwrap_or_default();
-    let v = normalize("/", virt);
-    // the private filesystems of mount namespaces are reached only through
-    // a namespace's own mount table
-    if v.starts_with(NS_MAGIC) { return String::from("/\u{2}"); }
-    if root.is_empty() || root == "/" {
-        return match cur_ns() { Some(ns) => ns.translate(&v), None => v };
-    }
-    if v == "/" { root } else { alloc::format!("{}{}", root, v) }
-}
-
-/// Join a chroot root and a virtual path into a real path.
-pub fn chroot_join(root: &str, virt: &str) -> String {
-    let v = normalize("/", virt);
-    if root.is_empty() || root == "/" { v } else if v == "/" { root.to_string() } else { alloc::format!("{}{}", root, v) }
-}
-
-/// Inverse of chroot_path (for getcwd, readlink of /proc/self/exe, ...).
-pub fn unchroot_path(real: &str, root: &str) -> String {
-    if root.is_empty() || root == "/" {
-        return match cur_ns() { Some(ns) => ns.reverse(real), None => real.to_string() };
-    }
-    match real.strip_prefix(root) {
-        Some("") => "/".to_string(),
-        Some(rest) if rest.starts_with('/') => rest.to_string(),
-        _ => real.to_string(),
-    }
-}
-
 // ------------------------------------------------------------ mounts
 
-pub struct Mount { pub target: String, pub source: String, pub fstype: String, pub original: Option<Arc<Node>> }
+/// A mount of the global tree. `mnt.node` replaces `original` in the tree:
+/// it is entry `name` of `dir`.
+pub struct Mount { pub target: String, pub mnt: Arc<Mnt>, pub original: Arc<Node>, dir: Arc<Node>, name: String }
 pub static MOUNTS: Mutex<Vec<Mount>> = Mutex::new(Vec::new());
+/// How many of them are read-only by a flag of their own (bind mounts).
+/// Paths need the slower walk of fs::mount only while there are some.
+static RO_MOUNTS: AtomicUsize = AtomicUsize::new(0);
+pub fn restricted() -> bool { RO_MOUNTS.load(Ordering::Relaxed) != 0 }
 
-/// Bind `node` over the directory at `target` (real path).
-pub fn mount_node(target: &str, node: Arc<Node>, source: &str, fstype: &str) -> Result<(), i64> {
+/// Mount over the directory or file at `target` (canonical path).
+pub fn mount_node(target: &str, mnt: Arc<Mnt>) -> Result<(), i64> {
+    let node = mnt.node.clone();
     let (parent, name) = split_parent(target);
     if name.is_empty() { return Err(-16); }
     let dir = lookup(&parent, true)?;
@@ -198,193 +187,39 @@ pub fn mount_node(target: &str, node: Arc<Node>, source: &str, fstype: &str) -> 
         let mut g = dir.inner.lock();
         let Kind::Dir(m) = &mut g.kind else { return Err(-20) };
         let old = m.get(&name).cloned().ok_or(-2i64)?;
-        if !old.is_dir() { return Err(-20); }
-        m.insert(name, node);
+        if old.is_dir() != (Arc::ptr_eq(&dir, &node) || node.is_dir()) { return Err(-20); }
+        m.insert(name.clone(), node);
         old
     };
-    MOUNTS.lock().push(Mount { target: target.to_string(), source: source.to_string(), fstype: fstype.to_string(), original: Some(original) });
+    MOUNTS.lock().push(Mount { target: target.to_string(), mnt, original, dir, name });
+    count_ro();
     Ok(())
 }
+
+fn count_ro() { RO_MOUNTS.store(MOUNTS.lock().iter().filter(|m| m.mnt.ro()).count(), Ordering::Relaxed); }
 
 pub fn umount(target: &str) -> Result<(), i64> {
     let mut mounts = MOUNTS.lock();
     let idx = mounts.iter().rposition(|m| m.target == target).ok_or(-22i64)?;
     let m = mounts.remove(idx);
     drop(mounts);
-    let (parent, name) = split_parent(target);
-    let dir = lookup(&parent, true)?;
-    if let (Kind::Dir(map), Some(orig)) = (&mut dir.inner.lock().kind, m.original) { map.insert(name, orig); }
+    count_ro();
+    if let Kind::Dir(map) = &mut m.dir.inner.lock().kind { map.insert(m.name.clone(), m.original.clone()); }
     Ok(())
 }
 
 pub fn is_mountpoint(target: &str) -> bool { MOUNTS.lock().iter().any(|m| m.target == target) }
 
-// ------------------------------------------------------------ mount namespaces
-
-/// Real paths of the private filesystems (tmpfs) of mount namespaces:
-/// "/\u{1}ns/<n>/..." is found through NS_NODES, never in the tree, so
-/// sandboxes never show up in the global filesystem or its persistence.
-pub const NS_MAGIC: &str = "/\u{1}ns/";
-static NS_NODES: Mutex<BTreeMap<u64, alloc::sync::Weak<Node>>> = Mutex::new(BTreeMap::new());
-static NS_NEXT: AtomicU64 = AtomicU64::new(1);
-
-/// A mount in a namespace: `target` as the namespace sees it, `real` the
-/// kernel path it shows.
-#[derive(Clone)]
-pub struct NsMount {
-    pub id: u32,
-    pub target: String,
-    pub real: String,
-    pub fstype: String,
-    pub source: String,
-    pub ro: bool,
-    /// a private filesystem kept alive by its mounts
-    pub node: Option<Arc<Node>>,
+/// MS_REMOUNT | MS_BIND on a mount of the global tree.
+pub fn set_mount_flags(target: &str, flags: u32) -> Result<(), i64> {
+    { let g = MOUNTS.lock(); g.iter().rev().find(|m| m.target == target).ok_or(-22i64)?.mnt.flags.store(flags, Ordering::Relaxed); }
+    count_ro();
+    Ok(())
 }
 
-/// A mount namespace (CLONE_NEWNS): its own mount table on top of the
-/// global tree. Without a mount on "/", "/" is the global root.
-pub struct MountNs {
-    pub id: u64,
-    pub mounts: Mutex<Vec<NsMount>>,
-    next_id: core::sync::atomic::AtomicU32,
-}
-
-pub static CUR_NS: Mutex<Option<Arc<MountNs>>> = Mutex::new(None);
-
-pub fn cur_ns() -> Option<Arc<MountNs>> { CUR_NS.try_lock().and_then(|g| g.clone()) }
-
-fn under(path: &str, prefix: &str) -> Option<usize> {
-    if prefix == "/" { return Some(0); }
-    if path == prefix { return Some(prefix.len()); }
-    if path.starts_with(prefix) && path.as_bytes()[prefix.len()] == b'/' { return Some(prefix.len()); }
-    None
-}
-
-fn join_rest(base: &str, rest: &str) -> String {
-    if rest.is_empty() || rest == "/" { return base.to_string(); }
-    if base == "/" { return rest.to_string(); }
-    alloc::format!("{}{}", base, rest)
-}
-
-impl MountNs {
-    pub fn new(from: Option<&MountNs>) -> Arc<MountNs> {
-        let mounts = from.map(|f| f.mounts.lock().clone()).unwrap_or_default();
-        let next = mounts.iter().map(|m| m.id).max().unwrap_or(1) + 1;
-        Arc::new(MountNs { id: NS_NEXT.fetch_add(1, Ordering::Relaxed), mounts: Mutex::new(mounts), next_id: core::sync::atomic::AtomicU32::new(next) })
-    }
-
-    /// Namespace path -> real path (the last of the longest mounts wins).
-    pub fn translate(&self, v: &str) -> String {
-        let m = self.mounts.lock();
-        let mut best: Option<(usize, &NsMount)> = None;
-        for x in m.iter() {
-            if let Some(n) = under(v, &x.target) {
-                if best.map_or(true, |(b, _)| x.target.len() >= b) { best = Some((x.target.len(), x)); }
-                let _ = n;
-            }
-        }
-        match best {
-            Some((_, x)) => { let rest = if x.target == "/" { v } else { &v[x.target.len()..] }; join_rest(&x.real, rest) }
-            None => v.to_string(),
-        }
-    }
-
-    /// Real path -> namespace path, for getcwd and /proc links.
-    pub fn reverse(&self, r: &str) -> String {
-        let m = self.mounts.lock();
-        let root_mounted = m.iter().any(|x| x.target == "/");
-        let mut best: Option<(usize, String)> = if root_mounted { None } else { Some((1, r.to_string())) };
-        for x in m.iter() {
-            if let Some(n) = under(r, &x.real) {
-                let len = x.real.len().max(1);
-                if best.as_ref().map_or(true, |(b, _)| len >= *b) {
-                    let rest = if x.real == "/" { r } else { &r[n..] };
-                    best = Some((len, join_rest(&x.target, rest)));
-                }
-            }
-        }
-        best.map(|b| b.1).unwrap_or_else(|| r.to_string())
-    }
-
-    pub fn add(&self, target: &str, real: String, fstype: &str, source: &str, node: Option<Arc<Node>>) {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let node = node.or_else(|| ns_root_node(&real));
-        self.mounts.lock().push(NsMount { id, target: target.to_string(), real, fstype: fstype.to_string(), source: source.to_string(), ro: false, node });
-    }
-
-    /// A new private filesystem (tmpfs) mounted at `target`.
-    pub fn add_private(&self, target: &str, fstype: &str, source: &str, mode: u32, uid: u32, gid: u32) {
-        let node = Node::new_dir(mode, uid, gid);
-        let k = NS_NEXT.fetch_add(1, Ordering::Relaxed);
-        NS_NODES.lock().insert(k, Arc::downgrade(&node));
-        self.add(target, alloc::format!("{}{}", NS_MAGIC, k), fstype, source, Some(node));
-    }
-
-    /// umount: the topmost mount at `target`; with MNT_DETACH also the ones
-    /// below it. Returns false when nothing is mounted there.
-    pub fn remove(&self, target: &str, detach: bool) -> bool {
-        let mut m = self.mounts.lock();
-        // the namespace's root mount stays (pivot_root(".", ".") already
-        // dropped the old root the caller is detaching)
-        if target == "/" && m.iter().filter(|x| x.target == "/").count() <= 1 { return m.iter().any(|x| x.target == "/"); }
-        let Some(i) = m.iter().rposition(|x| x.target == target) else { return false };
-        m.remove(i);
-        if detach && target != "/" { m.retain(|x| under(&x.target, target).is_none()); }
-        true
-    }
-
-    /// pivot_root(new_root, put_old), both namespace paths.
-    pub fn pivot(&self, new_root: &str, put_old: &str) {
-        let new_real = self.translate(new_root);
-        let new_node = ns_root_node(&new_real);
-        let mut m = self.mounts.lock();
-        let old: Vec<NsMount> = core::mem::take(&mut *m);
-        let rebase = |t: &str| -> Option<String> { under(t, new_root).map(|n| if t.len() == n { String::from("/") } else { String::from(&t[n..]) }) };
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        m.push(NsMount { id, target: String::from("/"), real: new_real, fstype: String::from("none"), source: String::from(new_root), ro: false,
-            node: new_node });
-        let same = put_old == new_root;
-        if !same {
-            // the old root (and its mounts) appear below put_old
-            let put = rebase(put_old).unwrap_or_else(|| String::from(put_old));
-            let root_real = old.iter().rev().find(|x| x.target == "/").map(|x| x.real.clone()).unwrap_or_else(|| String::from("/"));
-            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-            m.push(NsMount { id, target: put.clone(), real: root_real, fstype: String::from("none"), source: String::from("/"), ro: false, node: None });
-            for x in old.iter() {
-                if x.target == "/" { continue; }
-                let mut y = x.clone();
-                y.target = join_rest(&put, &x.target);
-                m.push(y);
-            }
-        }
-        // pivot_root(".", "."): the old root is stacked on the new one and
-        // detached right away by the caller; it is simply dropped here
-        for x in old.iter() {
-            if let Some(t) = rebase(&x.target) {
-                if t == "/" { continue; }
-                let mut y = x.clone();
-                y.target = t;
-                m.push(y);
-            }
-        }
-    }
-}
-
-/// The root of the private namespace filesystem a real path is in.
-fn ns_root_node(real: &str) -> Option<Arc<Node>> {
-    let rest = real.strip_prefix(NS_MAGIC)?;
-    let k: u64 = rest.split('/').next()?.parse().ok()?;
-    NS_NODES.lock().get(&k)?.upgrade()
-}
-
-/// The node of a private namespace filesystem from its real path.
-fn ns_node(abs: &str) -> Option<(Arc<Node>, String)> {
-    let rest = abs.strip_prefix(NS_MAGIC)?;
-    let (k, tail) = match rest.find('/') { Some(i) => (&rest[..i], &rest[i..]), None => (rest, "") };
-    let k: u64 = k.parse().ok()?;
-    let n = NS_NODES.lock().get(&k)?.upgrade()?;
-    Some((n, alloc::format!("{}{}", &abs[..NS_MAGIC.len() + k.to_string().len()], tail)))
+/// The mount of the global tree at entry `name` of `dir`.
+pub fn graft(dir: &Arc<Node>, name: &str) -> Option<Arc<Mnt>> {
+    MOUNTS.lock().iter().rev().find(|m| Arc::ptr_eq(&m.dir, dir) && m.name == name).map(|m| m.mnt.clone())
 }
 
 pub fn root() -> Arc<Node> { ROOT.lock().as_ref().expect("vfs: no root").clone() }
@@ -500,37 +335,15 @@ fn lookup_depth(abs: &str, follow: bool, depth: u32) -> Result<Arc<Node>, i64> {
     if depth > 8 { return Err(-40); } // ELOOP
     let mut cur = root();
     let mut walked = String::new();
-    let mut abs = abs;
-    if abs.starts_with(NS_MAGIC) {
-        let (n, _) = ns_node(abs).ok_or(-2i64)?;
-        let rest = &abs[NS_MAGIC.len()..];
-        let cut = rest.find('/').map(|i| NS_MAGIC.len() + i).unwrap_or(abs.len());
-        walked = String::from(&abs[..cut]);
-        cur = n;
-        abs = &abs[cut..];
-    }
     let comps: Vec<&str> = abs.split('/').filter(|c| !c.is_empty()).collect();
     for (i, c) in comps.iter().enumerate() {
-        let next = {
-            let dynamic = if cur.ino == PROC_ROOT_INO.load(Ordering::Relaxed) { super::procfs::dynamic(c) } else { None };
-            match dynamic {
-                Some(n) => n,
-                None => {
-                    ensure_dir(&cur);
-                    let g = cur.inner.lock();
-                    match &g.kind {
-                        Kind::Dir(m) => m.get(*c).cloned().ok_or(-2i64)?,
-                        _ => return Err(-20),
-                    }
-                }
-            }
-        };
+        let next = match child(&cur, c) { Some(n) => n, None => return Err(if cur.is_dir() { -2 } else { -20 }) };
         let last = i + 1 == comps.len();
         let link = if let Kind::Symlink(t) = &next.inner.lock().kind { Some(t.clone()) } else { None };
         if let Some(target) = link {
             if !last || follow {
                 let base = if walked.is_empty() { "/".to_string() } else { walked.clone() };
-                let mut rest = if target.starts_with('/') { chroot_path(&target) } else { normalize(&base, &target) };
+                let mut rest = normalize(&base, &target);
                 for r in &comps[i + 1..] { rest.push('/'); rest.push_str(r); }
                 return lookup_depth(&normalize("/", &rest), follow, depth + 1);
             }
@@ -542,13 +355,29 @@ fn lookup_depth(abs: &str, follow: bool, depth: u32) -> Result<Arc<Node>, i64> {
     Ok(cur)
 }
 
-pub fn create(abs: &str, kind: Kind, mode: u32, uid: u32, gid: u32) -> Result<Arc<Node>, i64> {
-    crate::fs::persist::touch();
+/// Entry `name` of directory `dir` (/proc/<pid> is made on the spot).
+pub fn child(dir: &Arc<Node>, name: &str) -> Option<Arc<Node>> {
+    if dir.ino == PROC_ROOT_INO.load(Ordering::Relaxed) { if let Some(n) = super::procfs::dynamic(name) { return Some(n); } }
+    ensure_dir(dir);
+    match &dir.inner.lock().kind { Kind::Dir(m) => m.get(name).cloned(), _ => None }
+}
+
+/// The directory of `abs` and the name in it.
+pub fn parent_of(abs: &str) -> Result<(Arc<Node>, String), i64> {
     let (parent, name) = split_parent(abs);
+    Ok((lookup(&parent, true)?, name))
+}
+
+pub fn create(abs: &str, kind: Kind, mode: u32, uid: u32, gid: u32) -> Result<Arc<Node>, i64> {
+    let (dir, name) = parent_of(abs)?;
+    create_in(&dir, &name, kind, mode, uid, gid)
+}
+
+pub fn create_in(dir: &Arc<Node>, name: &str, kind: Kind, mode: u32, uid: u32, gid: u32) -> Result<Arc<Node>, i64> {
+    crate::fs::persist::touch();
     if name.is_empty() { return Err(-17); }
     if name.len() > 255 { return Err(-36); }
-    let dir = lookup(&parent, true)?;
-    ensure_dir(&dir);
+    ensure_dir(dir);
     let kind = match kind {
         Kind::File(d) if dir.ino == SHM_DIR_INO.load(Ordering::Relaxed) => match crate::mm::shm::ShmObj::from_bytes(&d) {
             Some(o) => Kind::Shm(Arc::new(o)),
@@ -566,12 +395,12 @@ pub fn create(abs: &str, kind: Kind, mode: u32, uid: u32, gid: u32) -> Result<Ar
     let mut g = dir.inner.lock();
     match &mut g.kind {
         Kind::Dir(m) => {
-            if m.contains_key(&name) { return Err(-17); }
-            m.insert(name.clone(), node.clone());
+            if m.contains_key(name) { return Err(-17); }
+            m.insert(name.to_string(), node.clone());
         }
         _ => return Err(-20),
     }
-    crate::fs::anonfd::notify(dir.ino, &name, crate::fs::anonfd::IN_CREATE | if matches!(node.inner.lock().kind, Kind::Dir(_)) { crate::fs::anonfd::IN_ISDIR } else { 0 });
+    crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_CREATE | if matches!(node.inner.lock().kind, Kind::Dir(_)) { crate::fs::anonfd::IN_ISDIR } else { 0 });
     if g.on_disk {
         let mut n = node.inner.lock();
         if matches!(n.kind, Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_)) { n.on_disk = true; }
@@ -679,18 +508,23 @@ pub fn mkdir_p(abs: &str, mode: u32, uid: u32, gid: u32) -> Result<Arc<Node>, i6
 }
 
 pub fn link(abs: &str, node: Arc<Node>) -> Result<(), i64> {
+    let (dir, name) = parent_of(abs)?;
+    link_in(&dir, &name, node)
+}
+
+pub fn link_in(dir: &Arc<Node>, name: &str, node: Arc<Node>) -> Result<(), i64> {
     crate::fs::persist::touch();
-    let (parent, name) = split_parent(abs);
-    let dir = lookup(&parent, true)?;
-    ensure_dir(&dir);
+    if name.is_empty() { return Err(-17); }
+    if name.len() > 255 { return Err(-36); }
+    ensure_dir(dir);
     let mut g = dir.inner.lock();
     if g.on_disk != node.inner.lock().on_disk || g.vol != node.inner.lock().vol { return Err(-18); } // EXDEV
     if g.vol != 0 { return Err(-1); } // no hard links on secondary volumes
     match &mut g.kind {
         Kind::Dir(m) => {
-            if m.contains_key(&name) { return Err(-17); }
+            if m.contains_key(name) { return Err(-17); }
             { let mut n = node.inner.lock(); n.nlink += 1; n.mark_meta(); }
-            m.insert(name, node);
+            m.insert(name.to_string(), node);
         }
         _ => return Err(-20),
     }
@@ -699,13 +533,16 @@ pub fn link(abs: &str, node: Arc<Node>) -> Result<(), i64> {
 }
 
 pub fn unlink(abs: &str, want_dir: bool) -> Result<(), i64> {
+    let (dir, name) = parent_of(abs)?;
+    unlink_in(&dir, &name, want_dir)
+}
+
+pub fn unlink_in(dir: &Arc<Node>, name: &str, want_dir: bool) -> Result<(), i64> {
     crate::fs::persist::touch();
-    let (parent, name) = split_parent(abs);
     if name.is_empty() { return Err(-16); } // EBUSY (root)
-    let dir = lookup(&parent, true)?;
-    ensure_dir(&dir);
+    ensure_dir(dir);
     { let v = dir.inner.lock().vol; if v != 0 && crate::fs::volume::read_only(v) { return Err(-30); } }
-    let node = match &dir.inner.lock().kind { Kind::Dir(m) => m.get(&name).cloned().ok_or(-2i64)?, _ => return Err(-20) };
+    let node = match &dir.inner.lock().kind { Kind::Dir(m) => m.get(name).cloned().ok_or(-2i64)?, _ => return Err(-20) };
     ensure_dir(&node);
     let mut g = dir.inner.lock();
     let Kind::Dir(m) = &mut g.kind else { return Err(-20) };
@@ -719,10 +556,10 @@ pub fn unlink(abs: &str, want_dir: bool) -> Result<(), i64> {
             _ => if want_dir { return Err(-20); },
         }
     }
-    m.remove(&name);
+    m.remove(name);
     dir_changed(&mut g);
     drop(g);
-    crate::fs::anonfd::notify(dir.ino, &name, crate::fs::anonfd::IN_DELETE | if want_dir { crate::fs::anonfd::IN_ISDIR } else { 0 });
+    crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_DELETE | if want_dir { crate::fs::anonfd::IN_ISDIR } else { 0 });
     let gone = {
         let mut ni = node.inner.lock();
         ni.nlink = if want_dir { 0 } else { ni.nlink.saturating_sub(1) };
@@ -733,32 +570,34 @@ pub fn unlink(abs: &str, want_dir: bool) -> Result<(), i64> {
     Ok(())
 }
 
-pub fn rename(from: &str, to: &str) -> Result<(), i64> {
+pub fn rename_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str) -> Result<(), i64> {
     crate::fs::persist::touch();
-    if to.starts_with(from) && to.as_bytes().get(from.len()) == Some(&b'/') { return Err(-22); }
-    let node = lookup(from, false)?;
-    let (fp, fname) = split_parent(from);
-    let (tp, tname) = split_parent(to);
-    let tdir = lookup(&tp, true)?;
+    if fname.is_empty() || tname.is_empty() { return Err(-16); }
+    if tname.len() > 255 { return Err(-36); }
     if !tdir.is_dir() { return Err(-20); }
-    let fdir = lookup(&fp, true)?;
-    ensure_dir(&fdir);
-    ensure_dir(&tdir);
+    ensure_dir(fdir);
+    ensure_dir(tdir);
+    let get = |d: &Arc<Node>, n: &str| match &d.inner.lock().kind { Kind::Dir(m) => m.get(n).cloned(), _ => None };
+    let node = get(fdir, fname).ok_or(-2i64)?;
+    // a directory cannot move into itself (looked up by the nodes: a path
+    // can go through symlinks, or be older than another rename)
+    if !Arc::ptr_eq(fdir, tdir) && node.is_dir() && super::mount::find_below(&node, tdir).is_some() { return Err(-22); }
     let (fvol, tvol) = (node.inner.lock().vol, tdir.inner.lock().vol);
     if fvol != tvol { return Err(-18); } // EXDEV: mv copies across volumes
     if tvol != 0 && crate::fs::volume::read_only(tvol) { return Err(-30); }
     let (from_disk, to_disk) = (node.inner.lock().on_disk, tdir.inner.lock().on_disk);
     let crossing = from_disk != to_disk && matches!(node.inner.lock().kind, Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_));
     if crossing && from_disk && !crate::fs::diskroot::can_leave(&node) { return Err(-18); }
-    if let Ok(existing) = lookup(to, false) {
+    if let Some(existing) = get(tdir, tname) {
         if Arc::ptr_eq(&existing, &node) { return Ok(()); }
-        if existing.is_dir() { return Err(-21); }
-        unlink(to, false)?;
+        // a directory replaces only an empty directory
+        match (node.is_dir(), existing.is_dir()) { (false, true) => return Err(-21), (true, false) => return Err(-20), _ => {} }
+        unlink_in(tdir, tname, existing.is_dir())?;
     }
-    { let mut g = fdir.inner.lock(); if let Kind::Dir(m) = &mut g.kind { m.remove(&fname); } dir_changed(&mut g); }
-    { let mut g = tdir.inner.lock(); if let Kind::Dir(m) = &mut g.kind { m.insert(tname.clone(), node.clone()); } dir_changed(&mut g); }
-    crate::fs::anonfd::notify(fdir.ino, &fname, crate::fs::anonfd::IN_MOVED_FROM);
-    crate::fs::anonfd::notify(tdir.ino, &tname, crate::fs::anonfd::IN_MOVED_TO);
+    { let mut g = fdir.inner.lock(); if let Kind::Dir(m) = &mut g.kind { m.remove(fname); } dir_changed(&mut g); }
+    { let mut g = tdir.inner.lock(); if let Kind::Dir(m) = &mut g.kind { m.insert(tname.to_string(), node.clone()); } dir_changed(&mut g); }
+    crate::fs::anonfd::notify(fdir.ino, fname, crate::fs::anonfd::IN_MOVED_FROM);
+    crate::fs::anonfd::notify(tdir.ino, tname, crate::fs::anonfd::IN_MOVED_TO);
     // a moved directory's ".." changes
     node.inner.lock().mark_meta();
     if crossing { crate::fs::diskroot::convert(&node, to_disk); }
@@ -767,8 +606,20 @@ pub fn rename(from: &str, to: &str) -> Result<(), i64> {
 
 /// Unix permission check. `want`: 4 read, 2 write, 1 exec.
 pub fn access(node: &Node, uid: u32, gid: u32, want: u32) -> bool {
+    if access_as(node, uid, gid, want, false) { return true; }
+    // only what the mode denies needs a capability
+    let (ouid, ogid) = { let g = node.inner.lock(); (g.uid, g.gid) };
+    // (the kernel's own work at boot has no task)
+    let over = if crate::proc::current_pid() == 0 { uid == 0 } else {
+        crate::proc::with_current(|p| p.inode_capable(ouid, ogid, crate::proc::cred::CAP_DAC_OVERRIDE))
+    };
+    over && access_as(node, uid, gid, want, true)
+}
+
+/// The same with `over`, CAP_DAC_OVERRIDE for this node, given.
+pub fn access_as(node: &Node, uid: u32, gid: u32, want: u32, over: bool) -> bool {
     if want & 2 != 0 { let v = node.inner.lock().vol; if v != 0 && crate::fs::volume::read_only(v) { return false; } }
-    if uid == 0 {
+    if over {
         // root may do anything except execute files without any x bit
         if want & 1 != 0 && !node.is_dir() { return node.inner.lock().mode & 0o111 != 0; }
         return true;

@@ -236,6 +236,8 @@ extern "C" fn kmain() -> ! {
         ("fb0", Device::Fb), ("kbd", Device::Kbd), ("full", Device::Full), ("tty1", Device::Vt(0)), ("tty2", Device::Vt(1)), ("tty3", Device::Vt(2)), ("tty4", Device::Vt(3)), ("tty5", Device::Vt(4)), ("tty6", Device::Vt(5)), ("ptmx", Device::Ptmx)] {
         let _ = vfs::create(&alloc::format!("/dev/{}", name), Kind::Dev(dev), 0o666, 0, 0);
     }
+    // for a devpts mounted elsewhere, whose /dev/ptmx is a link to it
+    let _ = vfs::create("/dev/pts/ptmx", Kind::Dev(Device::Ptmx), 0o666, 0, 0);
     if let Ok(n) = vfs::lookup("/dev/shm", true) {
         n.inner.lock().mode = 0o1777;
         vfs::SHM_DIR_INO.store(n.ino, core::sync::atomic::Ordering::Relaxed);

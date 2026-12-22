@@ -57,6 +57,11 @@ pub fn signal_sent(tgid: u32, sig: u32) {
     }
 }
 
+/// Pending signals of thread group `tgid` were discarded (not read).
+pub fn signal_dropped(tgid: u32, bit: u64) {
+    for s in SIGFDS.lock().iter().filter_map(|w| w.upgrade()) { let mut g = s.lock(); if g.tgid == tgid { g.pending &= !bit; } }
+}
+
 // ------------------------------------------------------------ inotify
 
 /// Watches are recorded and reported as valid; change events are generated

@@ -3,7 +3,9 @@
 //! run; FreeTNU-specific calls live at 500+.
 mod fs;
 mod mem;
+mod mount;
 mod net;
+mod path;
 mod process;
 pub mod anon;
 pub mod compat;
@@ -12,10 +14,12 @@ pub mod ipc;
 use crate::arch::idt::TrapFrame;
 use crate::fs::file::{FileRef, Io};
 use crate::fs::vfs;
+use crate::proc::cred::{capable, CAP_SYS_ADMIN};
 use crate::proc::{self, State, MAX_FDS};
 use alloc::string::String;
 use alloc::vec::Vec;
 use spin::Mutex;
+pub use path::{resolve_at, upath_at, At};
 
 pub static HOSTNAME: Mutex<String> = Mutex::new(String::new());
 pub static DOMAINNAME: Mutex<String> = Mutex::new(String::new());
@@ -113,32 +117,8 @@ pub fn put_bytes(ptr: u64, b: &[u8]) -> Result<(), i64> { uslice_mut(ptr, b.len(
 // ------------------------------------------------------------ common helpers
 
 pub fn creds() -> (u32, u32) { proc::with_current(|p| (p.uid, p.gid)) }
-pub fn is_root() -> bool { creds().0 == 0 }
-
-/// Virtual (inside chroot) absolute path → real VFS path.
-pub fn real(virt: &str) -> String { vfs::chroot_path(virt) }
-
-fn cwd() -> String { proc::with_current(|p| p.cwd.clone()) }
-
-/// Resolve a user path relative to `dirfd`; returns (virtual, real).
-pub fn resolve_at(dirfd: i64, path: &str) -> Result<(String, String), i64> {
-    let base = if path.starts_with('/') || dirfd == AT_FDCWD { cwd() } else {
-        let f = get_fd(dirfd as u64)?;
-        let p = f.lock().path.clone();
-        if p.is_empty() { return Err(ENOTDIR); }
-        // stored paths are real; convert back to the caller's view
-        match crate::fs::file::ns_path(&f) { Some(v) => v, None => vfs::unchroot_path(&p, &proc::with_current(|p| p.root.clone())) }
-    };
-    let v = vfs::normalize(&base, path);
-    let r = real(&v);
-    Ok((v, r))
-}
-
-pub fn upath_at(dirfd: i64, ptr: u64) -> Result<(String, String), i64> {
-    let s = ustr(ptr)?;
-    if s.is_empty() { return Err(ENOENT); }
-    resolve_at(dirfd, &s)
-}
+/// The administrator of the system: not "root" of a user namespace.
+pub fn is_root() -> bool { capable(CAP_SYS_ADMIN) }
 
 pub fn get_fd(fd: u64) -> Result<FileRef, i64> {
     let files = proc::with_current(|p| p.files.clone());
@@ -219,6 +199,7 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
     crate::drivers::xhci::service();
     crate::drivers::xhci::service_usbfs();
     crate::drivers::firmware::service();
+    crate::fs::mount::service();
     let r: i64 = match n {
         0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 32 | 33 | 40 | 72 | 73 | 74 | 75 | 76 | 77 | 78
         | 79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 132 | 133 | 137 | 138 | 161 | 162

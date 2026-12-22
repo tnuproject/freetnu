@@ -26,7 +26,6 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         return frame;
     }
     crate::arch::smp::bkl_enter();
-    proc::sync_root();
     // a task killed from another CPU while it ran: no more kernel work for it
     if (v < 32 || v == 0x80) && tf.from_user() && proc::current_dead() { return finish(frame); }
     let bsp = crate::arch::smp::id() == 0;

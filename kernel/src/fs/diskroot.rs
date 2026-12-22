@@ -312,7 +312,7 @@ pub fn can_leave(node: &Arc<Node>) -> bool {
 
 fn graft_original(path: &str) -> Option<Arc<Node>> {
     if let Some((_, n)) = GRAFTS.lock().iter().find(|(p, _)| p == path) { return Some(n.clone()); }
-    vfs::MOUNTS.lock().iter().rev().find(|m| m.target == path).and_then(|m| m.original.clone())
+    vfs::MOUNTS.lock().iter().rev().find(|m| m.target == path).map(|m| m.original.clone())
 }
 
 fn join(dir: &str, name: &str) -> String {

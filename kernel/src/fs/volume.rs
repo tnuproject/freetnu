@@ -110,13 +110,13 @@ pub fn mount(dev: usize, target: &str, fstype: &str, opts: Opts) -> Result<(Arc<
     Ok((root, name))
 }
 
-/// Before `target` is unmounted: write back and forget the volume.
-pub fn umount(target: &str) {
+/// The last mount of a volume is gone: write back and forget it.
+pub fn umount(vol: u16) {
     let mut vols = VOLS.lock();
-    let Some(i) = vols.iter().position(|v| v.target == target) else { return };
+    let Some(i) = vols.iter().position(|v| v.id == vol) else { return };
     let mut v = vols.remove(i);
     drop(vols);
-    if let Err(e) = sync_vol(&mut v) { crate::klog!("\x1b[31mumount: {}: {}\x1b[0m", target, e); }
+    if let Err(e) = sync_vol(&mut v) { crate::klog!("\x1b[31mumount: {}: {}\x1b[0m", v.target, e); }
     block::flush(v.dev);
 }
 
@@ -143,9 +143,11 @@ pub fn automount(dev: usize) {
     let opts = Opts { ro: false, uid: 0, gid: 0, fmask: 0, dmask: 0 };
     match mount(dev, &target, "", opts) {
         Ok((root, name)) => {
-            if super::vfs::mount_node(&target, root, &source, name).is_ok() {
+            // (not mounted: dropping it ends the volume)
+            let mnt = super::mount::Mnt::volume(root, name, &source, super::mount::NOSUID | super::mount::NODEV);
+            if super::vfs::mount_node(&target, mnt).is_ok() {
                 crate::klog!("usb: {} mounted on {} (safely remove with: umount {})", source, target, target);
-            } else { umount(&target); }
+            }
         }
         Err(_) => { let _ = super::vfs::unlink(&target, true); }
     }
@@ -180,12 +182,24 @@ pub fn sync_all() {
     }
 }
 
-/// The options column of /proc/mounts for `target`.
-pub fn mount_opts(target: &str) -> String {
-    match VOLS.lock().iter().find(|v| v.target == target) {
-        Some(v) if matches!(v.be, Backend::Fat(_)) => format!("{},uid={},gid={},fmask={:04o},dmask={:04o}", if v.opts.ro { "ro" } else { "rw" }, v.opts.uid, v.opts.gid, v.opts.fmask, v.opts.dmask),
-        Some(v) => String::from(if v.opts.ro { "ro" } else { "rw" }),
-        None => String::from("rw"),
+/// MS_REMOUNT of a volume. ext volumes are read-only here.
+pub fn remount(vol: u16, ro: bool) -> Result<(), i64> {
+    let mut vols = VOLS.lock();
+    let Some(v) = vols.iter_mut().find(|v| v.id == vol) else { return Err(-22) };
+    if v.opts.ro == ro { return Ok(()); }
+    if !ro { if matches!(v.be, Backend::Ext(_)) { return Err(-30); } }
+    else if let Err(e) = sync_vol(v) { crate::klog!("\x1b[31mremount: {}: {}\x1b[0m", v.target, e); return Err(-5); }
+    v.opts.ro = ro;
+    Ok(())
+}
+
+/// Options of a volume for /proc/mounts: read-only, and what is special to
+/// its type.
+pub fn mount_opts(vol: u16) -> (bool, String) {
+    match VOLS.lock().iter().find(|v| v.id == vol) {
+        Some(v) if matches!(v.be, Backend::Fat(_)) => (v.opts.ro, format!(",uid={},gid={},fmask={:04o},dmask={:04o}", v.opts.uid, v.opts.gid, v.opts.fmask, v.opts.dmask)),
+        Some(v) => (v.opts.ro, String::new()),
+        None => (true, String::new()), // its disk was removed
     }
 }
 

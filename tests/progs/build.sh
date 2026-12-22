@@ -13,6 +13,8 @@ zig cc -target x86_64-linux-musl $cflags -fno-pie -no-pie -mno-red-zone "$here/s
 zig cc -target x86-linux-musl $cflags "$here/seg32.c" -o "$out/bin/seg32"
 zig cc -target x86_64-linux-musl $cflags "$here/basics.c" -o "$out/bin/basics64"
 zig cc -target x86-linux-musl $cflags "$here/basics.c" -o "$out/bin/basics32"
+zig cc -target x86_64-linux-musl $cflags "$here/ns_escape.c" -o "$out/bin/ns_escape"
+zig cc -target x86_64-linux-musl $cflags "$here/runas.c" -o "$out/bin/runas"
 rm -f "$out/progs.img"
 "$mke2fs" -q -t ext2 -d "$out/bin" "$out/progs.img" 32M
 echo "$out/progs.img"

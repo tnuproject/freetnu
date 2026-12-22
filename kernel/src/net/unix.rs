@@ -20,7 +20,8 @@ fn parse_path(sa: &[u8]) -> Result<String, i64> {
         return Ok(alloc::format!("@{}", String::from_utf8_lossy(&name).trim_end_matches('\0')));
     }
     let end = p.iter().position(|&c| c == 0).unwrap_or(p.len());
-    core::str::from_utf8(&p[..end]).map(String::from).map_err(|_| EINVAL)
+    // ('@' marks an abstract name here)
+    core::str::from_utf8(&p[..end]).map(|s| if s.starts_with('@') { alloc::format!("./{}", s) } else { String::from(s) }).map_err(|_| EINVAL)
 }
 
 /// sockaddr_un for a (possibly unnamed) socket.
@@ -28,33 +29,24 @@ pub fn sockaddr(path: Option<String>) -> Vec<u8> {
     let mut b = alloc::vec![1u8, 0];
     if let Some(p) = path {
         if let Some(a) = p.strip_prefix('@') { b.push(0); b.extend_from_slice(a.as_bytes()); }
-        else {
-            let virt = crate::fs::vfs::unchroot_path(&p, &crate::proc::CUR_ROOT.try_lock().map(|r| r.clone()).unwrap_or_default());
-            b.extend_from_slice(virt.as_bytes()); b.push(0);
-        }
+        else { b.extend_from_slice(p.as_bytes()); b.push(0); } // as it was bound
     }
     b
 }
 
-fn resolve(path: &str) -> String {
-    if path.starts_with('@') { return String::from(path); }
-    let (cwd, _) = crate::proc::PROCS.try_lock().and_then(|p| p.get(&crate::proc::current_pid()).map(|c| (c.cwd.clone(), ()))).unwrap_or((String::from("/"), ()));
-    crate::fs::vfs::chroot_path(&crate::fs::vfs::normalize(&cwd, path))
-}
+fn resolve(path: &str, follow: bool) -> Result<crate::syscall::At, i64> { crate::syscall::resolve_at(crate::syscall::AT_FDCWD, path, follow) }
 
 pub fn bind(n: &mut NetState, id: usize, sa: &[u8]) -> i64 {
     let path = match parse_path(sa) { Ok(p) => p, Err(e) => return e };
-    let real = resolve(&path);
-    if n.sockets.values().any(|s| s.domain == Domain::Unix && s.unix_path.as_deref() == Some(real.as_str())) {
-        if real.starts_with('@') { return EADDRINUSE; }
-    }
-    if !real.starts_with('@') {
+    if path.starts_with('@') {
+        if n.sockets.values().any(|s| s.domain == Domain::Unix && s.unix_path.as_deref() == Some(path.as_str())) { return EADDRINUSE; }
+    } else {
         let (uid, gid) = n.sockets.get(&id).map(|s| (s.uid, s.gid)).unwrap_or((0, 0));
-        if crate::fs::vfs::lookup(&real, false).is_ok() { return EADDRINUSE; }
-        if let Err(e) = crate::fs::vfs::create(&real, crate::fs::vfs::Kind::Socket(id), 0o777 & !0o022, uid, gid) { return e; }
+        let made = resolve(&path, false).and_then(|at| at.creatable()).and_then(|(d, name)| crate::fs::vfs::create_in(&d, &name, crate::fs::vfs::Kind::Socket(id), 0o777 & !0o022, uid, gid));
+        if let Err(e) = made { return if e == -17 { EADDRINUSE } else { e }; }
     }
     let Some(so) = n.sockets.get_mut(&id) else { return -9 };
-    so.unix_path = Some(real);
+    so.unix_path = Some(path);
     so.bound = true;
     0
 }
@@ -68,19 +60,18 @@ pub fn listen(n: &mut NetState, id: usize, backlog: i32) -> i64 {
     0
 }
 
-fn find_bound(n: &NetState, real: &str) -> Option<usize> {
-    if !real.starts_with('@') {
-        let node = crate::fs::vfs::lookup(real, true).ok()?;
+fn find_bound(n: &NetState, path: &str) -> Option<usize> {
+    if !path.starts_with('@') {
+        let node = resolve(path, true).and_then(|a| a.node()).ok()?;
         if let crate::fs::vfs::Kind::Socket(id) = node.inner.lock().kind { if n.sockets.contains_key(&id) { return Some(id); } }
         return None;
     }
-    n.sockets.iter().find(|(_, s)| s.domain == Domain::Unix && s.unix_path.as_deref() == Some(real)).map(|(k, _)| *k)
+    n.sockets.iter().find(|(_, s)| s.domain == Domain::Unix && s.unix_path.as_deref() == Some(path)).map(|(k, _)| *k)
 }
 
 pub fn connect(n: &mut NetState, id: usize, sa: &[u8]) -> Result<i64, i64> {
     let path = parse_path(sa)?;
-    let real = resolve(&path);
-    let target = find_bound(n, &real).ok_or(if real.starts_with('@') { ECONNREFUSED } else { ENOENT })?;
+    let target = find_bound(n, &path).ok_or(if path.starts_with('@') { ECONNREFUSED } else { ENOENT })?;
     let (stype, uid, pid, gid) = { let s = n.sockets.get(&id).ok_or(-9i64)?; (s.stype, s.uid, s.pid, s.gid) };
     if stype == SOCK_DGRAM {
         let so = n.sockets.get_mut(&id).unwrap();
@@ -128,7 +119,7 @@ pub fn send(n: &mut NetState, id: usize, data: &[u8], to: Option<&[u8]>, fds: Ve
     let stype = so.stype;
     let from = so.unix_path.clone();
     let target = match to {
-        Some(t) if t.len() > 2 && stype == SOCK_DGRAM => { let p = parse_path(t)?; find_bound(n, &resolve(&p)).ok_or(ECONNREFUSED)? }
+        Some(t) if t.len() > 2 && stype == SOCK_DGRAM => { let p = parse_path(t)?; find_bound(n, &p).ok_or(ECONNREFUSED)? }
         _ => match so.peer { Some(p) => p, None => return Err(if stype == SOCK_DGRAM { super::socket::EDESTADDRREQ } else { ENOTCONN }) },
     };
     let Some(peer) = n.sockets.get_mut(&target) else { return Err(if stype == SOCK_STREAM { EPIPE } else { ECONNREFUSED }) };
@@ -137,8 +128,10 @@ pub fn send(n: &mut NetState, id: usize, data: &[u8], to: Option<&[u8]>, fds: Ve
         let space = STREAM_CAP.saturating_sub(peer.stream.len());
         if space == 0 { return Err(EAGAIN); }
         let k = space.min(data.len());
+        let at = peer.stream_read + peer.stream.len() as u64;
         peer.stream.extend(&data[..k]);
-        if !fds.is_empty() { peer.unix_fds.push_back(fds); }
+        // (they travel with bytes: without any, nothing is sent)
+        if !fds.is_empty() && k > 0 { peer.unix_fds.push_back((at, at + k as u64, fds)); }
         Ok(k as i64)
     } else {
         if peer.rq_bytes + data.len() > peer.rcvbuf { return Err(EAGAIN); }
@@ -167,9 +160,20 @@ pub fn recv(n: &mut NetState, id: usize, buf: &mut [u8], flags: u32) -> Result<R
             if so.peer.is_none() { return Err(ENOTCONN); }
             return Err(EAGAIN);
         }
-        let k = buf.len().min(so.stream.len());
+        let mut k = buf.len().min(so.stream.len());
+        // descriptors come with the bytes they were sent with, not with those
+        // before; one call takes those of one message and stops at its end
+        let with_fds = match so.unix_fds.front() {
+            Some(&(start, end, _)) if start < so.stream_read + k as u64 => { k = k.min((end - so.stream_read) as usize); k > 0 }
+            _ => false,
+        };
         for (i, b) in so.stream.iter().take(k).enumerate() { buf[i] = *b; }
-        let fds = if peek { Vec::new() } else { so.stream.drain(..k); so.unix_fds.pop_front().unwrap_or_default() };
+        let mut fds = Vec::new();
+        if !peek {
+            so.stream.drain(..k);
+            so.stream_read += k as u64;
+            if with_fds { fds = so.unix_fds.pop_front().map(|f| f.2).unwrap_or_default(); }
+        }
         return Ok(RecvResult { n: k as i64, from: None, fds, truncated: false, pktinfo: None });
     }
     let Some(d) = (if peek { so.rq.front().map(|d| Datagram { from: d.from, data: d.data.clone(), fds: Vec::new(), ifindex: d.ifindex, dst: d.dst }) } else { so.rq.pop_front() }) else {
