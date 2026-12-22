@@ -221,7 +221,7 @@ fn overlay(p: &Plan, ov: &str) -> Result<(), String> {
     // (logs and state written while the live system ran: the live session's
     // SDDM log and last user, shell history, caches)
     let _ = fs::write(&format!("{}/.whiteout", ov), concat!(
-        "/home/liveuser\n/etc/sddm.conf.d/20-live-autologin.conf\n/usr/sbin/sysinstall\n",
+        "/home/liveuser\n/etc/freetnu/live\n/etc/sddm.conf.d/20-live-autologin.conf\n/usr/sbin/sysinstall\n",
         "/var/log\n/var/lib/sddm/state.conf\n/var/lib/sddm/.cache\n/var/lib/sddm/.local\n",
         "/root/.tsh_history\n/root/.cache\n/root/.local\n/var/lib/power-profiles-daemon\n").as_bytes());
     let _ = fs::mkdir_p(&format!("{}/var/log/bootd", ov), 0o755);

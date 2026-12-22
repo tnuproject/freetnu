@@ -1,0 +1,4 @@
+[Service]
+Description=Finish the installation (packages chosen in the installer)
+Type=simple
+Exec=/usr/sbin/tnu-setup firstboot

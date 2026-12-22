@@ -1,0 +1,15 @@
+# tnu-setup runs this as root: `add` (again at every change) or `remove`
+[ "$1" = "remove" ] && exit 0
+C=/usr/share/freetnu/conf
+mkdir -p /etc/nginx/http.d /etc/nginx/default.d /var/www/localhost/htdocs || exit 1
+# the default site, unless somebody wrote sites already
+sites=$(ls /etc/nginx/http.d | grep '\.conf$')
+if [ -z "$sites" ]; then
+    cp $C/nginx-default.conf /etc/nginx/http.d/default.conf || exit 1
+elif tpkg pristine /etc/nginx/http.d/default.conf; then
+    cp $C/nginx-default.conf /etc/nginx/http.d/default.conf || exit 1
+fi
+tpkg pristine /etc/logrotate.d/nginx && cp $C/logrotate-nginx /etc/logrotate.d/nginx
+# already running: use the new files
+bootctl is-active nginx >/dev/null 2>&1 && bootctl reload nginx
+exit 0

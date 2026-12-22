@@ -1,0 +1,12 @@
+# Server role: web (format: docs/design/editions-contract.md, section 1)
+name=Web server (nginx)
+description=Serves static sites and proxies applications; certbot gets free certificates from Let's Encrypt
+packages=nginx certbot certbot-nginx
+services=nginx
+ports=80/tcp 443/tcp
+conflicts=web-apache
+default=no
+base=yes
+size=14
+order=20
+hint=pages go to /var/www/localhost/htdocs, sites to /etc/nginx/http.d/*.conf (then: sudo bootctl reload nginx). HTTPS: sudo certbot --nginx -d example.org

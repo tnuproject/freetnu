@@ -16,6 +16,24 @@ pub const BTN: &str = "\x1b[0;30;47m";
 pub const BTN_SEL: &str = "\x1b[1;97;41m";
 pub const FIELD: &str = "\x1b[0;97;40m";
 
+/// One line of a check list (`Tui::checklist`).
+#[derive(Clone, Default)]
+pub struct Check {
+    pub label: String,
+    /// right-aligned remark (a size, "installed")
+    pub note: String,
+    /// shown below the list while the line is selected; any length
+    pub detail: String,
+    pub on: bool,
+    /// why this line cannot be changed; it keeps its value and is drawn grey
+    pub locked: Option<String>,
+}
+impl Check {
+    pub fn new(label: &str, note: &str, detail: &str, on: bool) -> Self {
+        Check { label: String::from(label), note: String::from(note), detail: String::from(detail), on, locked: None }
+    }
+}
+
 impl Tui {
     pub fn new(title: &str) -> Self {
         let (cols, rows) = term::size();
@@ -90,7 +108,7 @@ impl Tui {
                 Key::Left | Key::Char('h') => sel = sel.saturating_sub(1),
                 Key::Right | Key::Tab | Key::Char('l') => sel = (sel + 1) % labels.len(),
                 Key::Enter | Key::Char(' ') => return sel,
-                Key::Esc => return labels.len() - 1,
+                Key::Esc | Key::Eof => return labels.len() - 1,
                 _ => {}
             }
         }
@@ -124,8 +142,74 @@ impl Tui {
                 Key::Home => sel = 0, Key::End => sel = items.len() - 1,
                 Key::Tab | Key::Left | Key::Right => btn ^= 1,
                 Key::Enter => return if btn == 0 { Some(sel) } else { None },
-                Key::Esc => return None,
+                Key::Esc | Key::Eof => return None,
                 Key::Char(c) => { if let Some(i) = items.iter().position(|it| it.0.to_lowercase().starts_with(c.to_ascii_lowercase())) { sel = i; } }
+                _ => {}
+            }
+        }
+    }
+
+    /// Check list: Space toggles the selected line, Enter confirms, arrows,
+    /// PgUp/PgDn, Home/End and the first letter move. Returns true when
+    /// confirmed (the choices are in `items`), false on Back; then `items`
+    /// is as it was.
+    pub fn checklist(&mut self, title: &str, text: &str, items: &mut [Check]) -> bool {
+        const DETAIL: usize = 3;
+        let before: Vec<bool> = items.iter().map(|i| i.on).collect();
+        let w = (self.cols.saturating_sub(4)).clamp(50, 96);
+        let lines = Self::wrap(text, w - 6);
+        // frame, text, blank, list, separator, detail, blank, buttons
+        let fixed = lines.len() + DETAIL + 7;
+        let visible = items.len().min(self.rows.saturating_sub(fixed + 4)).max(3);
+        let h = fixed + visible;
+        let iw = w - 8;
+        let (mut sel, mut top, mut btn) = (0usize, 0usize, 0usize);
+        let clip = |s: &str, n: usize| -> String {
+            if s.chars().count() <= n { return String::from(s); }
+            s.chars().take(n.saturating_sub(1)).chain(['…']).collect()
+        };
+        loop {
+            let (x, y) = self.dialog(w, h, title);
+            for (i, l) in lines.iter().enumerate() { self.text_at(x + 1, y + i, l); }
+            if sel < top { top = sel; } if sel >= top + visible { top = sel + 1 - visible; }
+            let ly = y + lines.len() + 1;
+            for r in 0..visible {
+                let Some(it) = items.get(top + r) else { break };
+                let style = if top + r == sel { SEL } else if it.locked.is_some() { "\x1b[0;90;47m" } else { DLG };
+                let note = clip(&it.note, iw / 3);
+                let lw = iw - note.chars().count() - 7;
+                print!("\x1b[{};{}H{} [{}] {:<lw$} {} ", ly + r + 1, x + 3, style, if it.on { 'x' } else { ' ' }, clip(&it.label, lw), note, lw = lw);
+            }
+            // more lines above / below
+            let more = |up: bool| if up { top > 0 } else { top + visible < items.len() };
+            if more(true) { self.text_at(x + w - 5, ly, "↑"); }
+            if more(false) { self.text_at(x + w - 5, ly + visible - 1, "↓"); }
+            let dy = ly + visible;
+            self.text_at(x + 1, dy, &format!("{}{:>c$}", "─".repeat(iw - 8), format!("{}/{}", (sel + 1).min(items.len()), items.len()), c = 8));
+            if let Some(it) = items.get(sel) {
+                let d = match &it.locked { Some(why) => format!("{} ({})", it.detail, why), None => it.detail.clone() };
+                let mut d = Self::wrap(&d, iw);
+                if d.len() > DETAIL { d.truncate(DETAIL); let l = d[DETAIL - 1].clone(); d[DETAIL - 1] = clip(&format!("{} …", l), iw); }
+                for (i, l) in d.iter().enumerate() { self.text_at(x + 1, dy + 1 + i, l); }
+            }
+            self.buttons(x, y + h - 3, w - 4, &["OK", "Back"], btn);
+            io::flush();
+            match self.keys.next() {
+                Key::Up | Key::Char('k') => sel = sel.saturating_sub(1),
+                Key::Down | Key::Char('j') => if sel + 1 < items.len() { sel += 1 },
+                Key::PageUp => sel = sel.saturating_sub(visible),
+                Key::PageDown => sel = (sel + visible).min(items.len().saturating_sub(1)),
+                Key::Home => sel = 0, Key::End => sel = items.len().saturating_sub(1),
+                Key::Char(' ') => if let Some(it) = items.get_mut(sel) { if it.locked.is_none() { it.on = !it.on; } },
+                Key::Tab | Key::Left | Key::Right => btn ^= 1,
+                Key::Enter if btn == 0 => return true,
+                Key::Enter | Key::Esc | Key::Eof => { for (it, on) in items.iter_mut().zip(before) { it.on = on; } return false; }
+                Key::Char(c) => {
+                    // the next line starting with that letter, going round
+                    let n = items.len();
+                    let hit = |i: &usize| items[*i].label.to_lowercase().starts_with(c.to_ascii_lowercase());
+                    if let Some(i) = (1..=n).map(|d| (sel + d) % n.max(1)).find(hit) { sel = i; }
+                }
                 _ => {}
             }
         }
@@ -153,7 +237,7 @@ impl Tui {
                 Key::Ctrl(b'u') => val.clear(),
                 Key::Tab => btn ^= 1,
                 Key::Enter => return if btn == 0 { Some(val.iter().collect()) } else { None },
-                Key::Esc => return None,
+                Key::Esc | Key::Eof => return None,
                 _ => {}
             }
         }

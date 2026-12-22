@@ -1,0 +1,6 @@
+#!/bin/tsh
+# Run the programs of /etc/periodic/$1 (from /etc/cron.d/freetnu-periodic)
+for f in /etc/periodic/$1/*; do
+    [ -f "$f" ] && [ -x "$f" ] && "$f" >> /var/log/periodic.log 2>&1
+done
+exit 0

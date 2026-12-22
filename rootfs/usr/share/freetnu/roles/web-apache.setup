@@ -1,0 +1,8 @@
+# tnu-setup runs this as root: `add` (again at every change) or `remove`
+[ "$1" = "remove" ] && exit 0
+C=/usr/share/freetnu/conf
+mkdir -p /var/www/localhost/htdocs /var/log/apache2 || exit 1
+[ -e /etc/apache2/conf.d/freetnu.conf ] || cp $C/apache-freetnu.conf /etc/apache2/conf.d/freetnu.conf || exit 1
+tpkg pristine /etc/logrotate.d/apache2 && cp $C/logrotate-apache2 /etc/logrotate.d/apache2
+bootctl is-active apache2 >/dev/null 2>&1 && bootctl reload apache2
+exit 0

@@ -1,0 +1,9 @@
+# Server role: cache (format: docs/design/editions-contract.md, section 1)
+name=Cache (Redis)
+description=In-memory key-value store for sessions, queues and caches of applications on this machine
+packages=redis
+services=redis
+default=no
+size=2
+order=50
+hint=redis-cli ping. It answers on localhost only; settings in /etc/redis.conf

@@ -21,6 +21,14 @@ fn issue() {
     let text = text.replace("\\n", &u.nodename).replace("\\r", &u.release).replace("\\m", &u.machine)
         .replace("\\s", &u.sysname).replace("\\l", &tty_name());
     print!("{}", text);
+    pending();
+}
+
+/// Work the installer left for the first boot (tnu-setup firstboot): one line,
+/// so nobody wonders why the desktop is not there yet.
+fn pending() {
+    if let Ok(t) = fs::read_to_string("/run/motd.d/10-firstboot") { print!("{}", t); }
+    else if fs::read_to_string("/etc/freetnu/firstboot").map(|t| !t.trim().is_empty()).unwrap_or(false) { println!("\x1b[1;33m*\x1b[0m Setting up this system: starting"); }
 }
 
 fn main() -> i32 {
@@ -33,7 +41,7 @@ fn main() -> i32 {
         tnu::io::flush();
         let Some(name) = tnu::io::read_line_stdin() else { sys::sleep_ms(500); continue };
         let name = name.trim().to_string();
-        if name.is_empty() { continue; }
+        if name.is_empty() { pending(); continue; }
         let user = users::by_name(&name);
         let ok = match &user {
             Some(_) if !users::has_password(&name) => true,

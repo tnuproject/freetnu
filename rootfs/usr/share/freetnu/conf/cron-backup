@@ -1,0 +1,5 @@
+# FreeTNU role "backup": see /etc/freetnu/backup.conf
+SHELL=/bin/tsh
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+MAILTO=""
+15 3  * * *  root  /usr/libexec/freetnu/backup >> /var/log/backup.log 2>&1

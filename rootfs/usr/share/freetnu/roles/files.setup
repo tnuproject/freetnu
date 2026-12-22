@@ -1,0 +1,11 @@
+# tnu-setup runs this as root: `add` (again at every change) or `remove`
+[ "$1" = "remove" ] && exit 0
+C=/usr/share/freetnu/conf
+mkdir -p /srv/share /var/log/samba /var/lib/samba/private || exit 1
+chown root:users /srv/share
+chmod 2775 /srv/share
+if tpkg pristine /etc/samba/smb.conf; then
+    cp $C/smb.conf /etc/samba/smb.conf || exit 1
+fi
+tpkg pristine /etc/logrotate.d/samba && cp $C/logrotate-samba /etc/logrotate.d/samba
+exit 0

@@ -1,0 +1,17 @@
+# tnu-setup runs this as root: `add` (again at every change) or `remove`
+C=/usr/share/freetnu/conf
+if [ "$1" = "remove" ]; then
+    rm -f /etc/nginx/default.d/php.conf /etc/apache2/conf.d/zz-php-fpm.conf
+else
+    if [ -d /etc/nginx ]; then
+        mkdir -p /etc/nginx/default.d
+        [ -e /etc/nginx/default.d/php.conf ] || cp $C/nginx-php.conf /etc/nginx/default.d/php.conf || exit 1
+    fi
+    if [ -d /etc/apache2/conf.d ]; then
+        [ -e /etc/apache2/conf.d/zz-php-fpm.conf ] || cp $C/apache-php.conf /etc/apache2/conf.d/zz-php-fpm.conf || exit 1
+    fi
+    tpkg pristine /etc/logrotate.d/php-fpm83 && cp $C/logrotate-php-fpm83 /etc/logrotate.d/php-fpm83
+fi
+bootctl is-active nginx >/dev/null 2>&1 && bootctl reload nginx
+bootctl is-active apache2 >/dev/null 2>&1 && bootctl reload apache2
+exit 0

@@ -1,0 +1,30 @@
+# tnu-setup runs this as root: `add` (again at every change) or `remove`
+[ "$1" = "remove" ] && exit 0
+D=/var/lib/mysql
+[ -d $D/mysql ] && exit 0
+# The system tables, as mariadb-install-db creates them. That script needs sed,
+# which is not part of the base system; the SQL files are the same.
+S=/usr/share/mariadb
+mkdir -p $D /run/mysqld || exit 1
+# what an interrupted first start left behind (never a database: see above)
+rm -f $D/ibdata1 $D/ib_logfile0 $D/ib_buffer_pool $D/undo001 $D/undo002 $D/undo003 $D/aria_log.00000001 $D/aria_log_control $D/ibtmp1
+chown mysql $D /run/mysqld
+chmod 700 $D
+T=/run/mariadb-init.sql
+# one statement a line: that is how mariadbd reads them in this mode
+echo "create database if not exists mysql;" > $T || exit 1
+echo "use mysql;" >> $T
+echo "SET @auth_root_socket='mysql';" >> $T
+for f in mariadb_system_tables mariadb_performance_tables mariadb_system_tables_data fill_help_tables maria_add_gis_sp_bootstrap mariadb_sys_schema; do
+    cat $S/$f.sql >> $T || exit 1
+done
+mariadbd --bootstrap --silent-startup --user=mysql --basedir=/usr --datadir=$D --log-warnings=0 --enforce-storage-engine= --max-allowed-packet=8M --net-buffer-length=16K < $T > /var/log/mariadb-init.log 2>&1
+st=$?
+rm -f $T
+if [ $st -ne 0 ]; then
+    # half a database would be taken for a whole one at the next start
+    rm -rf $D/mysql
+    echo "MariaDB: the system tables could not be created, see /var/log/mariadb-init.log"
+    exit 1
+fi
+exit 0

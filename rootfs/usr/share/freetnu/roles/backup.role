@@ -1,0 +1,9 @@
+# Server role: backup (format: docs/design/editions-contract.md, section 1)
+name=Backup (restic, BorgBackup)
+description=Encrypted, deduplicated backup every night with restic to a disk, an SFTP server or S3; BorgBackup is included for existing repositories
+packages=restic borgbackup cronie
+services=crond
+default=no
+size=22
+order=90
+hint=set REPOSITORY in /etc/freetnu/backup.conf, then try it: sudo /usr/libexec/freetnu/backup. Keep a copy of /etc/freetnu/backup.password elsewhere: without it the backups cannot be read

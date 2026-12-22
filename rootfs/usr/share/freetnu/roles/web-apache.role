@@ -1,0 +1,11 @@
+# Server role: web-apache (format: docs/design/editions-contract.md, section 1)
+name=Web server (Apache)
+description=Apache httpd with TLS and proxy modules; certbot gets free certificates from Let's Encrypt
+packages=apache2 apache2-utils apache2-ssl apache2-proxy certbot certbot-apache
+services=apache2
+ports=80/tcp 443/tcp
+conflicts=web
+default=no
+size=16
+order=25
+hint=pages go to /var/www/localhost/htdocs, settings to /etc/apache2/conf.d/*.conf (then: sudo bootctl reload apache2)
