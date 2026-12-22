@@ -71,25 +71,31 @@ fn intel_family(id: u16) -> (&'static str, u8) {
     }
 }
 
+// Fermi shares ranges with Kepler: the exceptions come first
 fn nvidia_family(id: u16) -> &'static str {
     match id {
-        0x1340..=0x13FF | 0x1600..=0x17FF => "Maxwell",
-        0x1B00..=0x1DFF => "Pascal",
-        0x1D80..=0x1DBF => "Volta",
+        0x1040..=0x109F | 0x1140..=0x117F | 0x1200..=0x127F => "Fermi",
+        0x0FC0..=0x103F | 0x1180..=0x12BF | 0x130B => "Kepler",
+        0x15C0..=0x15FF | 0x1720..=0x172F | 0x1B00..=0x1D7F => "Pascal",
+        0x1340..=0x143F | 0x1600..=0x17FF => "Maxwell",
+        0x1D80..=0x1DFF => "Volta",
         0x1E00..=0x1FFF | 0x2180..=0x21FF => "Turing",
+        0x2300..=0x23FF => "Hopper",
         0x2000..=0x20FF | 0x2200..=0x25FF => "Ampere",
         0x2600..=0x28FF => "Ada Lovelace",
-        0x2900..=0x2FFF => "Blackwell",
+        0x2900..=0x2FFF | 0x3180..=0x31FF | 0x3340..=0x337F => "Blackwell",
         _ => "unknown NVIDIA GPU",
     }
 }
 
+// invidio names the chips one by one (data/gpus.tbl)
 fn amd_family(id: u16) -> &'static str {
     match id {
-        0x1600..=0x17FF => "Raven / Renoir / Cezanne (Vega, integrated)",
-        0x15BF | 0x15C8 | 0x1900..=0x19FF => "Phoenix / Hawk Point (RDNA3, integrated)",
-        0x7310..=0x73FF => "Navi 1x/2x (RDNA, RDNA2)",
-        0x7400..=0x74FF | 0x7480..=0x74FF => "Navi 3x (RDNA3)",
+        0x15D8 | 0x15DD | 0x15E7 | 0x1636 | 0x1638 | 0x164C => "Raven / Renoir / Cezanne (Vega, integrated)",
+        0x15BF | 0x15C8 | 0x164F | 0x1900..=0x190F => "Phoenix / Hawk Point (RDNA3, integrated)",
+        0x7310..=0x737F | 0x73A0..=0x73EF | 0x73F1..=0x73FF | 0x7420..=0x743F => "Navi 1x/2x (RDNA, RDNA2)",
+        0x73F0 | 0x7440..=0x749F => "Navi 3x (RDNA3)",
+        0x7550..=0x759F => "Navi 4x (RDNA4)",
         _ => "AMD GPU",
     }
 }
@@ -343,12 +349,16 @@ pub fn brightness_step(up: bool) -> bool {
 
 pub fn report() -> String {
     let mut s = String::new();
+    // the display drivers of this kernel: invidio offers a driver only if it is
+    // named here. A new driver adds its name (and reports it in driver= below).
+    let fb = crate::drivers::fbdev::info().is_some();
+    s.push_str(if fb { "drivers: simpledrm\n" } else { "drivers:\n" });
     let gpus = GPUS.lock();
     for g in gpus.iter() {
         let st = match power_state(&g.pci) { Some(0) => "D0", Some(1) => "D1", Some(2) => "D2", Some(3) => "D3hot", _ => "?" };
         let _ = writeln!(s, "gpu: {:02x}:{:02x}.{} vendor={} id={:04x}:{:04x} family=\"{}\" gen={} boot_display={} power={} driver={}",
             g.pci.bus, g.pci.dev, g.pci.func, g.vendor, g.pci.vendor, g.pci.device, g.family, g.gen, g.boot as u8, st,
-            if g.boot { "simpledrm" } else { "none" });
+            if g.boot && fb { "simpledrm" } else { "none" });
     }
     let bl = BL.lock();
     let m = match bl.method { Method::None => "none", Method::PwmSpt => "pch-pwm", Method::PwmCnp => "pch-pwm-cnp", Method::Dpcd { .. } => "edp-aux-dpcd" };
@@ -364,7 +374,10 @@ fn attr_file(path: &str, id: u16, mode: u32) {
 
 pub fn init() {
     let fb = crate::drivers::fbdev::info().map(|i| i.phys).unwrap_or(0);
-    let mut list = Vec::new();
+    let mut list: Vec<Gpu> = Vec::new();
+    // the boot display: the framebuffer lies inside one of its BARs. Another
+    // GPU's BARs may be just below it, so only the nearest one counts.
+    let mut nearest: Option<(u64, usize)> = None;
     for d in pci::DEVICES.lock().iter().filter(|d| d.class == 0x03) {
         let (vendor, family, gen) = match d.vendor {
             0x8086 => { let (f, g) = intel_family(d.device); ("intel", f, g) }
@@ -375,15 +388,15 @@ pub fn init() {
             0x15AD => ("vmware", "VMware SVGA", 0),
             _ => ("other", "display controller", 0),
         };
-        // the boot display: the framebuffer lies inside one of its BARs
-        let mut boot = false;
+        // the BAR that starts closest below the framebuffer, if it is near enough
         for b in 0..6u8 {
             let (base, io) = crate::drivers::net::bar(d, b);
-            if io || base == 0 { continue; }
-            if fb >= base && fb < base + (1u64 << 32) && (fb - base) < (1 << 30) { boot = true; }
+            if io || base == 0 || base > fb || fb - base >= 1 << 30 { continue; }
+            if nearest.map_or(true, |(n, _)| base > n) { nearest = Some((base, list.len())); }
         }
-        list.push(Gpu { pci: *d, vendor, family, gen, boot, mmio: 0 });
+        list.push(Gpu { pci: *d, vendor, family, gen, boot: false, mmio: 0 });
     }
+    if let Some((_, i)) = nearest { list[i].boot = true; }
     // with one GPU, it is the boot display
     if list.len() == 1 { list[0].boot = true; }
     for g in list.iter() {

@@ -1,0 +1,57 @@
+# invidio on the live system (run by tests/qemu/invidio.sh, which attaches invidio/tests as a disk)
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+# 1. the suite with the sample machines
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d; sh /mnt/d/run.sh; echo S"UITE"\n
+WAIT invidio tests: all passed
+WAIT SUITE
+# 2. the real adapter: detected, software rendering in use since boot
+SEND clear; invidio drivers --tsv; invidio check; echo status=$?\n
+WAIT 00:01.0
+WAIT recommended
+WAIT Driver 'software' is usable
+WAIT status=0
+SEND clear; invidio setup -y --driver nouveau; echo status=$?\n
+WAIT no GPU of this machine uses it
+WAIT status=1
+# 3. packages: hello (offline repository of the live medium) stands in for Mesa
+SEND clear; mkdir -p /etc/invidio/drivers.d; grep -v ^packages= /mnt/d/software.conf > /etc/invidio/drivers.d/software.conf; echo packages=hello >> /etc/invidio/drivers.d/software.conf; invidio drivers\n
+WAIT recommended
+SEND clear; echo y | invidio setup --driver software; echo status=$?; hello; cat /etc/invidio.conf\n
+WAIT Setting up hello
+WAIT Done.
+WAIT status=0
+WAIT driver=software
+# the same on another root, which has its own package database
+SEND clear; mkdir -p /tmp/t/usr /tmp/t/tmp /tmp/t/var/tpkg; for d in bin sbin etc usr/bin usr/lib lib var/tpkg/repo var/tpkg/lists; do [ -e /$d ] && cp -r /$d /tmp/t/$d; done; rm /tmp/t/etc/invidio.conf; echo C"OPIED"\n
+WAIT COPIED
+SEND clear; invidio setup -y --driver software --root /tmp/t; echo status=$?; cat /tmp/t/etc/invidio.conf; ls /tmp/t/var/tpkg/installed; echo mounts=$(grep -c /tmp/t /proc/mounts); echo R"OOT"\n
+WAIT Setting up hello
+WAIT status=0
+WAIT driver=software
+WAIT hello
+WAIT mounts=0
+WAIT ROOT
+# 4. a broken registry file is reported and ignored
+SEND clear; echo nonsense > /etc/invidio/drivers.d/bad.conf; invidio drivers --tsv > /dev/null; echo status=$?; rm /etc/invidio/drivers.d/bad.conf\n
+WAIT bad.conf: line 1: expected key=value
+WAIT status=0
+# 5. the configured driver is gone (another kernel, another GPU): the boot
+#    service falls back to software rendering, says so, and check fails
+SEND clear; echo driver=nouveau > /etc/invidio.conf; bootctl restart invidio; sleep 2; cat /run/invidio/active /run/invidio/env.sh; dmesg | grep invidio; invidio; invidio check; echo status=$?\n
+WAIT driver=software
+WAIT problem=driver 'nouveau' is not usable
+WAIT LIBGL_ALWAYS_SOFTWARE=1
+WAIT falling back to software rendering
+WAIT in use: software
+WAIT Driver 'nouveau' is not usable
+WAIT status=1
+SEND clear; invidio setup -y --driver software && bootctl restart invidio; sleep 2; cat /run/invidio/active; invidio check; echo status=$?\n
+WAIT driver=software
+WAIT is usable
+WAIT status=0
+SEND poweroff\n
+SLEEP 5

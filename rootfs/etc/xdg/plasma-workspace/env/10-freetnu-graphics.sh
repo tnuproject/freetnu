@@ -1,15 +1,17 @@
-# FreeTNU: no 3D GPU driver yet (the display is the boot framebuffer through
-# DRM/KMS): KWin composites with QPainter, applications render OpenGL in
-# software (Mesa llvmpipe) into shared memory.
-export KWIN_COMPOSE=Q
-export LIBGL_ALWAYS_SOFTWARE=1
+# FreeTNU: invidio writes the settings of the graphics driver in use at boot.
+# Today that is software rendering (the display is the boot framebuffer through
+# DRM/KMS): KWin composites with QPainter, applications render OpenGL with Mesa
+# llvmpipe into shared memory, QtQuick with its software renderer (faster than
+# llvmpipe and independent of EGL). The same settings are the fallback.
+if [ -r /run/invidio/env.sh ]; then
+    . /run/invidio/env.sh
+else
+    export KWIN_COMPOSE=Q LIBGL_ALWAYS_SOFTWARE=1 QT_QUICK_BACKEND=software
+fi
 export XCURSOR_THEME=breeze_cursors
 # Qt programs started by the session use Wayland even before KWin has
 # exported WAYLAND_DISPLAY (libwayland falls back to wayland-0, KWin's socket)
 export QT_QPA_PLATFORM=wayland
-# QtQuick draws with its software renderer into shared memory: faster than
-# llvmpipe and independent of EGL
-export QT_QUICK_BACKEND=software
 # Firefox: native Wayland; the kernel has no seccomp filters or user
 # namespaces yet, so Firefox's process sandboxes are turned off
 export MOZ_ENABLE_WAYLAND=1

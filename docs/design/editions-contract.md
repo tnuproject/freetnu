@@ -128,7 +128,18 @@ and not accessible by others.
 
 TSV: `pci<TAB>vendor<TAB>gpu name<TAB>driver id<TAB>title<TAB>state<TAB>packages<TAB>reason`,
 state is `recommended`, `available` or `unsupported`. `unsupported` drivers can
-never be set up (exit 1 with the reason).
+never be set up (exit 1 with the reason). One line per GPU and driver, the
+recommended one first; a machine without a display controller has one line with
+pci `-` and vendor `none` (software rendering works there too). There is one
+`driver=` for the whole machine: installers offer the choices of the GPU that
+drives the display (the first line of the table when nothing else is known).
+
+    invidio check [--root DIR]      exit 1 if the configured driver is not usable
+    --proc-file FILE                simulate a machine (samples: invidio/tests/proc);
+                                    setup accepts it with --dry-run or --root only
+
+A kernel driver becomes selectable when its name is on the `drivers:` line of
+/proc/driver/gpu and invidio's registry (drivers.d) has an entry for it.
 
 ## 7. Calamares (universev2/recipes/calamares)
 

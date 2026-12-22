@@ -156,7 +156,7 @@ flowchart TB
 | `tnusnap` | System snapshots, backups and rollback |
 | `sysinstall` | TUI and `--auto` installer for NVMe and SATA disks |
 | `wifi` | `scan`, `connect`, `status`, saved networks, autoconnect at boot |
-| `invidio` | GPU report, Mesa/Vulkan install, backlight, discrete GPU power |
+| `invidio` | GPU report, driver choice (`drivers`, `setup`, `check`), Mesa/Vulkan install, backlight, discrete GPU power |
 | `tuxjail` | Linux subsystems (Alpine, Ubuntu), with `export` of their programs to the main system |
 | network tools | `ifconfig`, `route`, `dhclient`, `ping`/`ping6`, `netstat`, `arp`, `host`, `nc`, `timesync` |
 | `mail` | Local mail and SMTP/IMAP accounts from the shell |
