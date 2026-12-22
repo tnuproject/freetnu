@@ -69,6 +69,8 @@ pub struct OpenFile {
     pub wr_seq: u64,
     /// /proc/mounts and mountinfo: the last mount-table change reported.
     pub mnt_event: Option<u64>,
+    /// /proc files: the text is made again when it is read from the start
+    pub proc_src: Option<super::vfs::ProcFile>,
 }
 
 pub type FileRef = Arc<Mutex<OpenFile>>;
@@ -97,7 +99,7 @@ impl Drop for OpenFile {
 }
 
 pub fn new_file(kind: FileKind, flags: u32, path: &str) -> FileRef {
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path: String::from(path), rd_seq: 0, wr_seq: 0, mnt_event: None }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path: String::from(path), rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None }))
 }
 
 pub fn new_pipe() -> (FileRef, FileRef) {
@@ -129,6 +131,12 @@ fn would_block(flags: u32, b: crate::proc::Block) -> Io {
 }
 
 pub fn read(f: &FileRef, buf: &mut [u8]) -> Io {
+    // a /proc file kept open and rewound (top, mount monitors) is current again
+    let again = { let of = f.lock(); if of.offset == 0 && of.rd_seq > 0 { of.proc_src } else { None } };
+    if let Some(p) = again {
+        let text = super::procfs::generate(p); // may look at this very file: not locked
+        f.lock().kind = FileKind::Snapshot(text);
+    }
     let r = read_file(f, buf);
     if !matches!(r, Io::Done(0)) { f.lock().rd_seq += 1; }
     r
@@ -539,7 +547,7 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
         None => FileKind::Node(node),
     };
     let mnt_event = (proc_kind.is_some() && (path.ends_with("/mounts") || path.ends_with("/mountinfo"))).then(super::vfs::mount_event);
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path, rd_seq: 0, wr_seq: 0, mnt_event }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path, rd_seq: 0, wr_seq: 0, mnt_event, proc_src: proc_kind }))
 }
 
 pub fn is_tty(f: &FileRef) -> bool {

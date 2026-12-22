@@ -220,11 +220,18 @@ static void inotify(void) {
     unlink("/tmp/epoll-dir/a"); unlink("/tmp/epoll-dir/b"); rmdir("/tmp/epoll-dir");
 }
 
+static void proc_rewind(void) {   /* procps top keeps these open */
+    char a[256] = "", b[256] = ""; int f = open("/proc/uptime", O_RDONLY);
+    CHECK(f >= 0 && read(f, a, 255) > 0 && read(f, b, 255) == 0);
+    ms(60); CHECK(!lseek(f, 0, SEEK_SET) && read(f, b, 255) > 0 && strcmp(a, b));
+    ms(60); CHECK(pread(f, a, 255, 0) > 0 && strcmp(a, b));
+}
+
 static const struct { const char *n; void (*f)(void); } T[] = {
     { "level", level }, { "edge_pipe", edge_pipe }, { "edge_eventfd", edge_eventfd }, { "edge_timer", edge_timer },
     { "edge_socket", edge_socket }, { "edge_tcp", edge_tcp }, { "mountinfo", mountinfo }, { "closed", closed },
     { "nested", nested }, { "oneshot", oneshot }, { "added_while_waiting", added_while_waiting }, { "fair", fair },
-    { "timeouts", timeouts }, { "selects", selects }, { "inotify", inotify },
+    { "timeouts", timeouts }, { "selects", selects }, { "inotify", inotify }, { "proc_rewind", proc_rewind },
 };
 
 int main(int c, char **v) {
