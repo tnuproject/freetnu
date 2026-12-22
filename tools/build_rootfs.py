@@ -526,6 +526,11 @@ def main():
         # caches the package triggers build (GSettings, MIME, fonts...): made on first boot
         os.makedirs(f"{STAGE}/var/tpkg", exist_ok=True)
         open(f"{STAGE}/var/tpkg/triggers-pending", "w").write("all\n")
+    # scripts name commands as /usr/bin/env, /usr/bin/id... (and some as
+    # /bin/...): every base command answers in both, unless a package has its own
+    os.makedirs(f"{STAGE}/usr/bin", exist_ok=True)
+    for n in os.listdir(f"{STAGE}/bin"):
+        if n != "coreutils" and not os.path.lexists(f"{STAGE}/usr/bin/{n}"): os.symlink(f"../../bin/{n}", f"{STAGE}/usr/bin/{n}")
     # SDDM/PAM/session settings: inert until sddm is installed (desktop ISO
     # or desktop-install on any FreeTNU system)
     desktop_config()

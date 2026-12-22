@@ -82,6 +82,20 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                     });
                     crate::klog!("{}[{}]: {} at rip={:#x}{} err={:#x} - killed (signal {})", name, pid, EXC_NAMES[v as usize], tf.rip, extra, tf.error, sig);
                     if !bt.is_empty() { crate::klog!("{}[{}]: stack: {}", name, pid, bt.join(" < ")); }
+                    crate::klog!("{}[{}]: rax={:x} rbx={:x} rcx={:x} rdx={:x} rsi={:x} rdi={:x} rbp={:x} rsp={:x} r8={:x} r9={:x} r10={:x} r11={:x} r12={:x} r13={:x} r14={:x} r15={:x}",
+                        name, pid, tf.rax, tf.rbx, tf.rcx, tf.rdx, tf.rsi, tf.rdi, tf.rbp, tf.rsp, tf.r8, tf.r9, tf.r10, tf.r11, tf.r12, tf.r13, tf.r14, tf.r15);
+                    // what lies around a bad address: just past the end of a mapping, or nowhere near one
+                    if v == 14 {
+                        let addr = cpu::read_cr2();
+                        let show = |m: &crate::mm::paging::Vma| alloc::format!("{:x}-{:x} {}", m.start, m.end, crate::mm::paging::map_name(&m.backing).unwrap_or_else(|| m.name.into()));
+                        let near = proc::with_current(|p| p.space.as_ref().map(|sp| {
+                            let v = sp.vmas.lock();
+                            let below = v.iter().filter(|m| m.start <= addr).max_by_key(|m| m.start).map(&show);
+                            let above = v.iter().filter(|m| m.start > addr).min_by_key(|m| m.start).map(&show);
+                            alloc::format!("below: {}; above: {}", below.as_deref().unwrap_or("nothing"), above.as_deref().unwrap_or("nothing"))
+                        }));
+                        if let Some(n) = near { crate::klog!("{}[{}]: mappings {}", name, pid, n); }
+                    }
                     let mut procs = proc::PROCS.lock();
                     let tgid = procs.get(&pid).map(|p| p.tgid).unwrap_or(pid);
                     proc::exit_group_locked(&mut procs, tgid, sig as i32 | 0x80);
