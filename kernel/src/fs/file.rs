@@ -33,6 +33,8 @@ pub const POLLRDHUP: u16 = 0x2000;
 pub const POLL_EXACT: u16 = 0x8000;
 
 pub const PIPE_CAP: usize = 64 * 1024;
+/// Writes of up to this many bytes are never split (POSIX PIPE_BUF).
+pub const PIPE_BUF: usize = 4096;
 
 pub struct Pipe {
     pub buf: VecDeque<u8>,
@@ -362,8 +364,15 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
             else {
                 let space = PIPE_CAP.saturating_sub(pp.buf.len());
                 if space == 0 { (would_block(flags, crate::proc::Block::PipeWrite(p.clone())), None) }
+                // A blocking write returns when all of it is written: once there
+                // is room it is taken whole (the buffer goes over its nominal
+                // size by at most this one write), because the system call is
+                // restarted from the start when it sleeps and cannot resume in
+                // the middle. Wine treats a short count as a protocol error.
+                // Without blocking, up to PIPE_BUF bytes are all or nothing.
+                else if flags & O_NONBLOCK != 0 && data.len() <= PIPE_BUF && space < data.len() { (Io::Done(-11), None) }
                 else {
-                    let n = space.min(data.len());
+                    let n = if flags & O_NONBLOCK != 0 { space.min(data.len()) } else { data.len() };
                     pp.buf.extend(&data[..n]);
                     (Io::Done(n as i64), None)
                 }
