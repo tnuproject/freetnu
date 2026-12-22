@@ -33,7 +33,7 @@ def main():
         sys.exit("fetch_universe: index signature verification FAILED")
     idx = br.parse_index(text.decode())
     # every edition's preinstalled packages (minimal, server, kde-desktop)
-    names = list(idx) if "--all" in sys.argv else br.closure(br.BASE_PKGS + br.OFFLINE_PKGS + br.SERVER_PKGS + br.DESKTOP_PKGS, idx)
+    names = list(idx) if "--all" in sys.argv else br.closure(br.BASE_PKGS + br.OFFLINE_PKGS + br.SERVER_PKGS + br.DESKTOP_PKGS + br.LIVE_DESKTOP_PKGS, idx)
     # (names the index does not have are skipped: applications still to be ported)
     os.makedirs(OUT, exist_ok=True)
     shutil.copyfile(idx_path, os.path.join(OUT, "Packages"))
