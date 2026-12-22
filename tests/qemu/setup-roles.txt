@@ -1,0 +1,39 @@
+# every other server role, each with a real request; on the server ISO
+#   REPO=all QS_PORT=4740 QS_WAIT=400 tests/qemu/run.sh build/freetnu.iso tests/qemu/setup-roles.txt -m 4G -nic user,model=e1000e
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND echo 'repo universe http://10.0.2.2:4758 stable' > /etc/tpkg/sources.list; tnu-setup role add database postgresql cache dns proxy backup monitoring web -y > /tmp/out 2>&1; echo ADD"="$?; grep -v 'Get:\\|Setting up\\|To start' /tmp/out | tail -40\n
+WAIT ADD=0
+SEND sleep 5; echo 'select version(), 6*7;' | mariadb | cat; echo MARIA"="$?\n
+WAIT 42
+WAIT MARIA=0
+SEND echo 'select 6*7 as answer;' | su postgres -c psql | cat; echo PG"="$?\n
+WAIT 42
+SEND redis-cli set k v1; redis-cli get k; ls -l /var/log/redis; echo RED"="$?\n
+WAIT v1
+WAIT RED=
+SEND dig +time=3 +tries=1 @127.0.0.1 localhost | grep -A2 'ANSWER SEC' | cat; echo DNS"="$?\n
+WAIT DNS=
+SEND curl -s http://127.0.0.1:8080/ | grep works | cat; echo PROXY"="$?\n
+WAIT It works
+SEND curl -s http://127.0.0.1:9100/metrics | grep -c node_; bootctl logs node-exporter | grep -A12 panic | cut -c1-150 | cat; echo MONI"="$?\n
+WAIT MONI=
+SEND mkdir -p /srv/data; echo precious > /srv/data/f; /usr/libexec/freetnu/backup; echo 'REPOSITORY=/mnt/restic' >> /etc/freetnu/backup.conf; ls -l /etc/freetnu; /usr/libexec/freetnu/backup; echo BK"="$?\n
+WAIT nothing to do
+WAIT BK=0
+SEND rm /srv/data/f; restic -r /mnt/restic --password-file /etc/freetnu/backup.password restore latest --target / --include /srv/data; cat /srv/data/f; echo RST"="$?\n
+WAIT precious
+WAIT RST=0
+SEND logrotate -f /etc/logrotate.conf; echo ROT"="$?; ls /var/log/nginx /etc/cron.d /etc/periodic/daily; crontab -l; netstat -l | grep LISTEN | cat\n
+WAIT ROT=0
+SEND tnu-setup role remove web proxy -y && tnu-setup role add web-apache php -y > /tmp/out 2>&1; echo APA"="$?; echo '<?php echo "sum=", 40+2; ?>' > /var/www/localhost/htdocs/t.php; curl -s http://127.0.0.1/t.php; echo; curl -s -k https://127.0.0.1/t.php; echo; bootctl logs apache2 | tail -5\n
+WAIT APA=0
+WAIT sum=42
+SEND bootctl list | grep 65- | cat; for u in mariadb postgresql redis unbound haproxy node-exporter apache2; do echo "-- $u"; bootctl logs $u -n 4; done; echo EN"D"\n
+WAIT END
+SEND tnu-setup role remove database postgresql cache dns backup monitoring web-apache php -y; echo RM"="$?; poweroff\n
+WAIT RM=0
+WAIT Power-Off

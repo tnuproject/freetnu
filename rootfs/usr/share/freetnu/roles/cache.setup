@@ -1,0 +1,6 @@
+# tnu-setup runs this as root: `add` (again at every change) or `remove`
+[ "$1" = "remove" ] && exit 0
+# redis.conf logs here, and the package does not create the directory
+mkdir -p /var/log/redis || exit 1
+chown redis /var/log/redis
+exit 0

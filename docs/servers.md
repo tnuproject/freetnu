@@ -6,6 +6,9 @@ rsync, tmux, htop, git, nano, cron (cronie), logrotate, bind-tools, jq, ncdu,
 iperf3, sqlite, openssl and wget. Any edition can install the same packages
 from universev2.
 
+The quickest way to a working server is `sudo tnu-setup server --roles ...`: see
+[editions.md](editions.md). The rest of this page is about single packages.
+
 ## Services
 
 Daemons are bootd units in `/etc/bootd/services`. Every server package in
@@ -15,15 +18,14 @@ foreground. Units of installed packages are **disabled** until you enable them:
 
 ```bash
 sudo tpkg install nginx
-sudo bootctl enable nginx      # start at every boot (/etc/bootd/enabled/nginx)
-sudo bootctl start nginx       # start now
+sudo bootctl enable --now nginx   # now and at every boot (/etc/bootd/enabled/nginx)
 bootctl status nginx
 bootctl list
 ```
 
 `bootctl enable/disable` is remembered across reboots; a unit installed after
 boot is picked up the first time `bootctl` names it. Logs go to
-`/var/log/bootd/<unit>.log`. The install scripts create the daemon's system
+`/var/log/bootd/<unit>.log` (`bootctl logs nginx -f`). The install scripts create the daemon's system
 user (uids from 130; `sshd` is 22 and `postgres` 70, as on Alpine).
 
 | Package | Service | Notes |
@@ -45,6 +47,9 @@ Certificates: `certbot`, `certbot-nginx`, `certbot-apache`.
 
 ## Limits
 
+- File locks (`fcntl`, `flock`) are always granted: they do not keep two
+  processes apart. Do not let several programs write to one SQLite database or
+  start a database server twice on the same data.
 - No packet filter yet: `iptables`/`nftables` and `fail2ban` are not in the
   repository, because the kernel has no netfilter.
 - Daemons run under one big kernel lock: fine for home and small servers, not

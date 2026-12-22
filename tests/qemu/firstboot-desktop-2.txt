@@ -1,0 +1,16 @@
+# after a power cut in the middle of the installation: it goes on by itself, then SDDM starts (the arguments of firstboot-desktop.txt)
+WAIT login:
+SEND root\n
+WAIT assword
+SEND tester\n
+WAIT #
+SEND cat /etc/freetnu/firstboot; ls /var/tpkg/installed | wc -l; grep 'Setting up\|==' /var/log/firstboot.log | tail -3; while [ -s /etc/freetnu/firstboot ]; do sleep 3; done; sleep 3; grep -v 'Get:' /var/log/firstboot.log | grep -v 'Setting up' | cat; echo FB"-DONE"\n
+WAIT everything is done
+WAIT FB-DONE
+SLEEP 120
+MON screendump build/test/fbdesk.ppm
+SEND grep '==' /var/log/firstboot.log | cat; bootctl status sddm | head -3; ps -e | grep greeter | cat; tnu-setup status; bootctl status firstboot | head -4\n
+WAIT mpv
+SLEEP 2
+SEND poweroff\n
+WAIT Power-Off

@@ -1,0 +1,23 @@
+#!/bin/sh
+# Build the kernel test programs (static, with zig) and put them in an ext2
+# image for QEMU.   usage: tests/progs/build.sh [OUTDIR]   (default build/test/progs)
+#   -> OUTDIR/bin/*, OUTDIR/progs.img (attach it as an IDE disk, mount in the guest)
+set -eu
+here="$(cd "$(dirname "$0")" && pwd)"
+out="${1:-$here/../../build/test/progs}"
+mke2fs="$(command -v mke2fs || echo /opt/homebrew/opt/e2fsprogs/sbin/mke2fs)"
+mkdir -p "$out/bin"
+cflags="-static -O2 -fno-stack-protector -fno-sanitize=all -Wall"
+# 32-bit code and descriptor bases need addresses below 4 GiB
+zig cc -target x86_64-linux-musl $cflags -fno-pie -no-pie -mno-red-zone "$here/segstress.c" -o "$out/bin/segstress"
+zig cc -target x86-linux-musl $cflags "$here/seg32.c" -o "$out/bin/seg32"
+zig cc -target x86_64-linux-musl $cflags "$here/basics.c" -o "$out/bin/basics64"
+zig cc -target x86-linux-musl $cflags "$here/basics.c" -o "$out/bin/basics32"
+zig cc -target x86_64-linux-musl $cflags "$here/ns_escape.c" -o "$out/bin/ns_escape"
+zig cc -target x86_64-linux-musl $cflags "$here/runas.c" -o "$out/bin/runas"
+zig cc -target x86_64-linux-musl $cflags "$here/epoll.c" -o "$out/bin/epoll"
+zig cc -target x86_64-linux-musl $cflags "$here/regress.c" -o "$out/bin/regress64"
+zig cc -target x86-linux-musl $cflags "$here/regress.c" -o "$out/bin/regress32"
+rm -f "$out/progs.img"
+"$mke2fs" -q -t ext2 -d "$out/bin" "$out/progs.img" 32M
+echo "$out/progs.img"

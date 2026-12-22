@@ -34,6 +34,14 @@ pub fn init() {
     let _ = vfs::write_file("/proc/sys/kernel/ostype", b"FreeTNU\n", 0o444);
     let _ = vfs::write_file("/proc/sys/kernel/osrelease", alloc::format!("{}\n", crate::RELEASE).as_bytes(), 0o444);
     let _ = vfs::write_file("/proc/sys/kernel/pid_max", b"4194304\n", 0o444);
+    // bubblewrap and the Steam Runtime read these
+    let _ = vfs::write_file("/proc/sys/kernel/overflowuid", b"65534\n", 0o444);
+    let _ = vfs::write_file("/proc/sys/kernel/overflowgid", b"65534\n", 0o444);
+    let _ = vfs::write_file("/proc/sys/kernel/cap_last_cap", b"40\n", 0o444);
+    let _ = vfs::write_file("/proc/sys/kernel/unprivileged_userns_clone", b"1\n", 0o444);
+    let _ = vfs::mkdir_p("/proc/sys/user", 0o555, 0, 0);
+    let _ = vfs::write_file("/proc/sys/user/max_user_namespaces", b"15000\n", 0o444);
+    let _ = vfs::write_file("/proc/sys/user/max_mnt_namespaces", b"15000\n", 0o444);
     let _ = vfs::mkdir_p("/proc/sys/vm", 0o555, 0, 0);
     let _ = vfs::write_file("/proc/sys/vm/overcommit_memory", b"0\n", 0o444);
     let _ = vfs::mkdir_p("/proc/sys/net/ipv4", 0o555, 0, 0);
@@ -50,22 +58,34 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
         n => { let pid: u32 = n.parse().ok()?; procs.get(&pid)?; pid }
     };
     let p = procs.get(&pid)?;
-    let root = procs.get(&current_pid()).map(|c| c.root.clone()).unwrap_or_default();
-    let (uid, gid) = (p.uid, p.gid);
-    let exe = vfs::unchroot_path(&p.exe, &root);
-    let cwd = vfs::unchroot_path(&vfs::chroot_join(&p.root, &p.cwd), &root);
-    let proot = vfs::unchroot_path(&p.root, &root);
-    let fds: alloc::vec::Vec<(usize, String)> = p.files.lock().fds.iter().enumerate()
-        .filter_map(|(i, f)| f.as_ref().map(|f| (i, crate::fs::file::describe(f)))).collect();
+    let view = procs.get(&current_pid()).and_then(|c| c.view.clone());
+    let show = |path: &str, at: Option<&super::mount::Pos>| super::mount::show_path(path, at, view.as_deref());
+    // of a task that changed its ids, only root may look at more
+    let (uid, gid) = if p.dumpable == 0 && procs.get(&current_pid()).is_some_and(|c| c.tgid != p.tgid) { (0, 0) } else { (p.uid, p.gid) };
+    let dead = matches!(p.state, crate::proc::State::Zombie(_));
+    // paths as the reader sees them (chroot, mount namespace)
+    let exe = show(&p.exe, p.exe_at.as_deref());
+    let cwd = show(&p.cwd, p.cwd_at.as_deref());
+    let proot = match &p.view { Some(v) => show("/", Some(&v.root)), None => String::from("/") };
+    let fds: Vec<(usize, String)> = p.files.lock().fds.iter().enumerate().filter_map(|(i, f)| {
+        let f = f.as_ref()?;
+        let (d, at) = (crate::fs::file::describe(f), f.lock().at.clone());
+        Some((i, if at.is_some() || d.starts_with('/') { show(&d, at.as_deref()) } else { d }))
+    }).collect();
+    let nsid = p.view.as_ref().and_then(|v| v.ns.as_ref()).map_or(0, |n| n.id);
+    let userns = p.userns.as_ref().map_or(0, |u| u.id);
     drop(procs);
     let dir = Node::new_dir(0o555, uid, gid);
     {
         let mut g = dir.inner.lock();
         let Kind::Dir(m) = &mut g.kind else { return None };
         let mut add = |n: &str, k: Kind, mode: u32| { m.insert(String::from(n), Node::new(k, mode, uid, gid)); };
-        add("exe", Kind::Symlink(exe), 0o777);
-        add("cwd", Kind::Symlink(cwd), 0o777);
-        add("root", Kind::Symlink(proot), 0o777);
+        // (a dead task is nowhere)
+        if !dead {
+            add("exe", Kind::Symlink(exe), 0o777);
+            add("cwd", Kind::Symlink(cwd), 0o777);
+            add("root", Kind::Symlink(proot), 0o777);
+        }
         add("stat", Kind::Proc(ProcFile::PidStat(pid)), 0o444);
         add("status", Kind::Proc(ProcFile::PidStatus(pid)), 0o444);
         add("cmdline", Kind::Proc(ProcFile::PidCmdline(pid)), 0o444);
@@ -73,6 +93,17 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
         add("maps", Kind::Proc(ProcFile::PidMaps(pid)), 0o444);
         add("environ", Kind::Proc(ProcFile::PidEnviron(pid)), 0o400);
         add("mounts", Kind::Proc(ProcFile::PidMounts(pid)), 0o444);
+        add("mountinfo", Kind::Proc(ProcFile::PidMountinfo(pid)), 0o444);
+        add("uid_map", Kind::Proc(ProcFile::PidUidMap(pid)), 0o644);
+        add("gid_map", Kind::Proc(ProcFile::PidGidMap(pid)), 0o644);
+        add("setgroups", Kind::Proc(ProcFile::PidSetgroups(pid)), 0o644);
+        let ns = Node::new_dir(0o511, uid, gid);
+        if let Kind::Dir(nm) = &mut ns.inner.lock().kind {
+            for (n, id) in [("mnt", if nsid == 0 { 4026531840u64 } else { 4026532000 + nsid * 2 }), ("user", if userns == 0 { 4026531837 } else { 4026532001 + userns * 2 }), ("pid", 4026531836), ("net", 4026531992), ("uts", 4026531838), ("ipc", 4026531839)] {
+                nm.insert(String::from(n), Node::new(Kind::Symlink(format!("{}:[{}]", n, id)), 0o777, uid, gid));
+            }
+        }
+        m.insert(String::from("ns"), ns);
         let fd = Node::new_dir(0o500, uid, gid);
         if let Kind::Dir(fm) = &mut fd.inner.lock().kind {
             for (i, d) in fds { fm.insert(format!("{}", i), Node::new(Kind::Symlink(d), 0o700, uid, gid)); }
@@ -127,15 +158,14 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
         }
         ProcFile::Version => { let _ = writeln!(s, "{}", crate::VERSION_STRING); }
         ProcFile::Cmdline => { let _ = writeln!(s, "{}", crate::cmdline()); }
-        ProcFile::Mounts | ProcFile::PidMounts(_) => {
-            let root = crate::fs::diskroot::status();
-            match root.lines().find_map(|l| l.strip_prefix("device=")).filter(|_| crate::fs::diskroot::mounted()) {
-                Some(dev) => { let _ = writeln!(s, "{} / ext3 rw,relatime 0 0", dev); }
-                None => { let _ = writeln!(s, "rootfs / tnuramfs rw 0 0"); }
-            }
-            if crate::fs::diskroot::mounted() { let _ = writeln!(s, "tmpfs /tmp tmpfs rw,nosuid,nodev 0 0\ntmpfs /run tmpfs rw,nosuid,nodev 0 0"); }
-            let _ = writeln!(s, "proc /proc proc rw,nosuid,nodev,noexec 0 0\ndevfs /dev devtmpfs rw,nosuid 0 0\nsysfs /sys sysfs ro 0 0");
-            for m in vfs::MOUNTS.lock().iter() { let _ = writeln!(s, "{} {} {} {} 0 0", m.source, m.target, m.fstype, crate::fs::volume::mount_opts(&m.target)); }
+        ProcFile::PidMountinfo(pid) => if let Some(v) = view_of(pid) { super::mount::mountinfo(v.as_deref(), &mut s) },
+        ProcFile::PidMounts(pid) => if let Some(v) = view_of(pid) { super::mount::proc_mounts(v.as_deref(), &mut s) },
+        ProcFile::Mounts => if let Some(v) = view_of(crate::proc::current_pid()) { super::mount::proc_mounts(v.as_deref(), &mut s) },
+        ProcFile::PidUidMap(pid) => crate::proc::cred::show_map(pid, false, &mut s),
+        ProcFile::PidGidMap(pid) => crate::proc::cred::show_map(pid, true, &mut s),
+        ProcFile::PidSetgroups(pid) => {
+            let deny = crate::proc::PROCS.lock().get(&pid).and_then(|t| t.userns.clone()).map(|u| u.setgroups_deny.load(core::sync::atomic::Ordering::Relaxed)).unwrap_or(false);
+            s.push_str(if deny { "deny\n" } else { "allow\n" });
         }
         ProcFile::Stat => {
             // USER_HZ = 100: timer ticks are 1 ms
@@ -166,7 +196,8 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
         | ProcFile::NetUdp6 | ProcFile::NetIfInet6 | ProcFile::NetIpv6Route | ProcFile::NetUnix | ProcFile::NetWireless | ProcFile::NetWlan => {
             crate::net::procfs(p, &mut s);
         }
-        ProcFile::PidStat(pid) | ProcFile::PidStatus(pid) | ProcFile::PidCmdline(pid) | ProcFile::PidComm(pid)
+        ProcFile::PidStatus(pid) => pid_status(pid, &mut s),
+        ProcFile::PidStat(pid) | ProcFile::PidCmdline(pid) | ProcFile::PidComm(pid)
         | ProcFile::PidMaps(pid) | ProcFile::PidEnviron(pid) => {
             let procs = crate::proc::PROCS.lock();
             if let Some(pr) = procs.get(&pid) {
@@ -176,13 +207,6 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
                         let _ = writeln!(s, "{} ({}) {} {} {} {} 0 {} 0 0 0 0 0 {} 0 0 0 20 0 1 0 {} {} {} 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0",
                             pid, pr.name, st, pr.ppid, pr.pgid, pr.sid, pr.pgid, pr.cpu_ms / 10, pr.start_ms / 10,
                             pr.mem_kb() * 1024, pr.mem_kb() / 4);
-                    }
-                    ProcFile::PidStatus(_) => {
-                        let threads = procs.values().filter(|t| t.tgid == pr.tgid).count();
-                        let _ = write!(s, "Name:\t{}\nState:\t{}\nTgid:\t{}\nPid:\t{}\nPPid:\t{}\nUid:\t{}\t{}\t{}\t{}\nGid:\t{}\t{}\t{}\t{}\nVmRSS:\t{} kB\nThreads:\t{}\nSigPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{:016x}\n",
-                            pr.name, st, pr.tgid, pr.pid, pr.ppid, pr.ruid, pr.uid, pr.suid, pr.uid, pr.rgid, pr.gid, pr.gid, pr.gid,
-                            pr.mem_kb(), threads, pr.sig.pending, pr.sig.mask,
-                            (1..65).filter(|&i| pr.sig.actions[i].handler == 1).fold(0u64, |m, i| m | 1 << (i - 1)));
                     }
                     ProcFile::PidCmdline(_) => { for a in &pr.cmdline { s.push_str(a); s.push('\0'); } }
                     ProcFile::PidComm(_) => { let _ = writeln!(s, "{}", pr.name); }
@@ -217,4 +241,31 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
         }
     }
     s.into_bytes()
+}
+
+/// The view of a task that still has one: a dead task has left its mount
+/// namespace, and what it shows then is nothing, not the initial one.
+fn view_of(pid: u32) -> Option<Option<alloc::sync::Arc<super::mount::View>>> {
+    crate::proc::PROCS.lock().get(&pid).filter(|p| !matches!(p.state, crate::proc::State::Zombie(_))).map(|p| p.view.clone())
+}
+
+fn pid_status(pid: u32, s: &mut String) {
+    let procs = crate::proc::PROCS.lock();
+    let Some(p) = procs.get(&pid) else { return };
+    let reader = procs.get(&crate::proc::current_pid()).and_then(|c| c.userns.clone());
+    let id = |v: u32, gid: bool| crate::proc::cred::show_id(&reader, v, gid);
+    let state = match p.state { crate::proc::State::Zombie(_) => 'Z', crate::proc::State::Blocked(_) => 'S', _ => 'R' };
+    let threads = procs.values().filter(|t| t.tgid == p.tgid).count();
+    let _ = write!(s, "Name:\t{}\nState:\t{}\nTgid:\t{}\nPid:\t{}\nPPid:\t{}\n", p.name, state, p.tgid, p.pid, p.ppid);
+    for (name, v, gid) in [("Uid", [p.ruid, p.uid, p.suid, p.uid], false), ("Gid", [p.rgid, p.gid, p.cred.sgid, p.gid], true)] {
+        let _ = writeln!(s, "{}:\t{}\t{}\t{}\t{}", name, id(v[0], gid), id(v[1], gid), id(v[2], gid), id(v[3], gid));
+    }
+    s.push_str("Groups:\t");
+    for g in &p.groups { let _ = write!(s, "{} ", id(*g, true)); }
+    let set = |handler: fn(u64) -> bool| (1..65).filter(|&i| handler(p.sig.actions[i].handler)).fold(0u64, |m, i| m | 1 << (i - 1));
+    let _ = write!(s, "\nVmRSS:\t{} kB\nThreads:\t{}\nSigPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{:016x}\nSigCgt:\t{:016x}\n",
+        p.mem_kb(), threads, p.sig.pending, p.sig.mask, set(|h| h == 1), set(|h| h > 1));
+    let c = &p.cred;
+    for (name, v) in [("CapInh", c.inh), ("CapPrm", c.perm), ("CapEff", c.eff), ("CapBnd", c.bset), ("CapAmb", c.amb)] { let _ = writeln!(s, "{}:\t{:016x}", name, v); }
+    let _ = writeln!(s, "NoNewPrivs:\t{}", c.no_new_privs as u32);
 }

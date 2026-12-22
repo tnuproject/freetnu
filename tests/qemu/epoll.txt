@@ -1,0 +1,11 @@
+# epoll semantics (tests/progs/epoll.c)
+# QS_PORT=4690 tools/qemu_script.py ISO tests/qemu/epoll.txt --out build/test/epoll.log --qemu-args "-drive file=build/test/progs/progs.img,format=raw,if=ide,index=1"
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d; /mnt/d/epoll; echo A"ONE" $?\n
+WAIT AONE 0
+SEND poweroff\n
+SLEEP 5

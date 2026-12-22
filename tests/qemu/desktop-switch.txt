@@ -1,0 +1,25 @@
+# an installed minimal system becomes a desktop without a reboot, then a server, then a desktop again
+#   qemu-img create -f raw build/test/hd.img 10G; run firstboot-1.txt on it; then
+#   REPO=all QS_PORT=4740 QS_WAIT=2400 tests/qemu/run.sh none tests/qemu/desktop-switch.txt -m 6G -smp 4 -cpu max -drive file=build/test/hd.img,format=raw,if=ide,index=0 -nic user,model=e1000e
+WAIT login:
+SEND root\n
+WAIT assword
+SEND tester\n
+WAIT #
+SEND echo 'repo universe http://10.0.2.2:4758 stable' > /etc/tpkg/sources.list; tnu-setup desktop -y > /tmp/o 2>&1; echo DESK"="$?; tail -15 /tmp/o; bootctl status sddm | cat; tnu-setup status\n
+WAIT DESK=0
+WAIT Profile
+SLEEP 90
+MON screendump build/test/switch-1.ppm
+SEND ps -e | grep sddm | cat; tnu-setup server --roles ssh -y > /tmp/o 2>&1; echo SERV"="$?; tail -15 /tmp/o; bootctl is-active sddm; bootctl is-active sshd; tnu-setup status; grep VARIANT /etc/os-release | cat; which firefox\n
+WAIT SERV=0
+WAIT VARIANT_ID=server
+SLEEP 5
+MON screendump build/test/switch-2.ppm
+SEND tnu-setup desktop -y > /tmp/o 2>&1; echo AGAIN"="$?; tail -15 /tmp/o; bootctl is-active sddm; tnu-setup status\n
+WAIT AGAIN=0
+WAIT Profile
+SLEEP 60
+MON screendump build/test/switch-3.ppm
+SEND poweroff\n
+WAIT Power-Off

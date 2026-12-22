@@ -138,8 +138,10 @@ fn inotify_init(flags: u32) -> i64 {
 
 fn inotify_add_watch(fd: u64, path: u64, mask: u32) -> i64 {
     let i = match get_inotify(fd) { Ok(i) => i, Err(e) => return e };
-    let (_, r) = match upath_at(-100, path) { Ok(x) => x, Err(e) => return e };
-    let node = match vfs::lookup(&r, mask & 0x0200_0000 == 0) { Ok(n) => n, Err(e) => return e }; // IN_DONT_FOLLOW
+    let at = match upath_at(AT_FDCWD, path, mask & 0x0200_0000 == 0) { Ok(x) => x, Err(e) => return e }; // IN_DONT_FOLLOW
+    let node = match at.node() { Ok(n) => n, Err(e) => return e };
+    let (uid, gid) = creds();
+    if !vfs::access(&node, uid, gid, 4) { return EACCES; }
     if mask & 0x0100_0000 != 0 && !node.is_dir() { return ENOTDIR; } // IN_ONLYDIR
     let mut g = i.lock();
     if let Some((&wd, w)) = g.watches.iter_mut().find(|(_, w)| w.0 == node.ino) {
@@ -148,7 +150,7 @@ fn inotify_add_watch(fd: u64, path: u64, mask: u32) -> i64 {
     }
     let wd = g.next_wd;
     g.next_wd += 1;
-    g.watches.insert(wd, (node.ino, mask, r));
+    g.watches.insert(wd, (node.ino, mask, at.path));
     wd as i64
 }
 

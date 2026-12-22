@@ -3,7 +3,9 @@
 //! run; FreeTNU-specific calls live at 500+.
 mod fs;
 mod mem;
+mod mount;
 mod net;
+mod path;
 mod process;
 pub mod anon;
 pub mod compat;
@@ -12,10 +14,12 @@ pub mod ipc;
 use crate::arch::idt::TrapFrame;
 use crate::fs::file::{FileRef, Io};
 use crate::fs::vfs;
-use crate::proc::{self, State, MAX_FDS};
+use crate::proc::cred::{capable, CAP_SYS_ADMIN};
+use crate::proc::{self, State};
 use alloc::string::String;
 use alloc::vec::Vec;
 use spin::Mutex;
+pub use path::{resolve_at, upath_at, At};
 
 pub static HOSTNAME: Mutex<String> = Mutex::new(String::new());
 pub static DOMAINNAME: Mutex<String> = Mutex::new(String::new());
@@ -113,32 +117,8 @@ pub fn put_bytes(ptr: u64, b: &[u8]) -> Result<(), i64> { uslice_mut(ptr, b.len(
 // ------------------------------------------------------------ common helpers
 
 pub fn creds() -> (u32, u32) { proc::with_current(|p| (p.uid, p.gid)) }
-pub fn is_root() -> bool { creds().0 == 0 }
-
-/// Virtual (inside chroot) absolute path → real VFS path.
-pub fn real(virt: &str) -> String { vfs::chroot_path(virt) }
-
-fn cwd() -> String { proc::with_current(|p| p.cwd.clone()) }
-
-/// Resolve a user path relative to `dirfd`; returns (virtual, real).
-pub fn resolve_at(dirfd: i64, path: &str) -> Result<(String, String), i64> {
-    let base = if path.starts_with('/') || dirfd == AT_FDCWD { cwd() } else {
-        let f = get_fd(dirfd as u64)?;
-        let p = f.lock().path.clone();
-        if p.is_empty() { return Err(ENOTDIR); }
-        // stored paths are real; convert back to the caller's view
-        vfs::unchroot_path(&p, &proc::with_current(|p| p.root.clone()))
-    };
-    let v = vfs::normalize(&base, path);
-    let r = real(&v);
-    Ok((v, r))
-}
-
-pub fn upath_at(dirfd: i64, ptr: u64) -> Result<(String, String), i64> {
-    let s = ustr(ptr)?;
-    if s.is_empty() { return Err(ENOENT); }
-    resolve_at(dirfd, &s)
-}
+/// The administrator of the system: not "root" of a user namespace.
+pub fn is_root() -> bool { capable(CAP_SYS_ADMIN) }
 
 pub fn get_fd(fd: u64) -> Result<FileRef, i64> {
     let files = proc::with_current(|p| p.files.clone());
@@ -147,11 +127,11 @@ pub fn get_fd(fd: u64) -> Result<FileRef, i64> {
 }
 
 pub fn alloc_fd_from(f: FileRef, cloexec: bool, min: usize) -> i64 {
-    let files = proc::with_current(|p| p.files.clone());
+    let (files, max) = proc::with_current(|p| (p.files.clone(), p.nofile.0));
     let mut g = files.lock();
     let mut fd = min;
     while fd < g.fds.len() && g.fds[fd].is_some() { fd += 1; }
-    if fd >= MAX_FDS { return EMFILE; }
+    if fd >= max { return EMFILE; }
     while g.fds.len() <= fd { g.fds.push(None); g.cloexec.push(false); }
     g.fds[fd] = Some(f);
     g.cloexec[fd] = cloexec;
@@ -219,11 +199,12 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
     crate::drivers::xhci::service();
     crate::drivers::xhci::service_usbfs();
     crate::drivers::firmware::service();
-    let r: i64 = match n {
+    crate::fs::mount::service();
+    let mut r: i64 = match n {
         0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 32 | 33 | 40 | 72 | 73 | 74 | 75 | 76 | 77 | 78
         | 79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 132 | 133 | 137 | 138 | 161 | 162
         | 165 | 166 | 187 | 188 | 189 | 190 | 191 | 192 | 193 | 194 | 195 | 196 | 197 | 198 | 199 | 213 | 217 | 221 | 232 | 233 | 235 | 257 | 258 | 259 | 260 | 262 | 263 | 264 | 265 | 266 | 267
-        | 268 | 269 | 270 | 271 | 277 | 280 | 281 | 284 | 285 | 290 | 291 | 292 | 293 | 306 | 316 | 326 | 439 | 441 => fs::dispatch(tf, n, a, b, c, d, e, f),
+        | 268 | 269 | 270 | 271 | 277 | 280 | 281 | 284 | 285 | 290 | 291 | 292 | 293 | 295 | 296 | 306 | 316 | 326 | 327 | 328 | 439 | 441 => fs::dispatch(tf, n, a, b, c, d, e, f),
         9 | 10 | 11 | 12 | 25 | 26 | 27 | 28 | 149 | 150 | 151 | 152 => mem::dispatch(tf, n, a, b, c, d, e, f),
         41..=55 | 288 | 299 | 307 => net::dispatch(tf, n, a, b, c, d, e, f),
         253 | 254 | 255 | 282 | 283 | 286 | 287 | 289 | 294 | 319 => anon::dispatch(tf, n, a, b, c, d),
@@ -233,7 +214,15 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
     // a blocked syscall keeps its registers intact for the restart
     let blocked = proc::with_current(|p| {
         let b = matches!(p.state, State::Blocked(_));
-        if !b && !matches!(p.state, State::Zombie(_)) { p.deadline = 0; }
+        if !b && !matches!(p.state, State::Zombie(_)) {
+            p.deadline = 0;
+            if let Some(old) = p.sig.saved_mask {
+                // the end of a wait with a mask of its own. If nothing was
+                // ready but the mask lets a signal in, that ends it (also with
+                // a timeout of 0), and its handler restores the old mask
+                if r == 0 && p.sig.acts() { r = EINTR; } else { p.sig.mask = old; p.sig.saved_mask = None; }
+            }
+        }
         b
     });
     if !blocked && n != 15 {

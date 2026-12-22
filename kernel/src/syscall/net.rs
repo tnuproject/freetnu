@@ -1,5 +1,6 @@
 //! BSD socket system calls.
 use super::*;
+use crate::proc::cred::CAP_NET_BIND_SERVICE;
 use crate::fs::file::{self, FileKind, O_NONBLOCK, POLLIN, POLLOUT};
 use crate::net::socket::{self, SockHandle, SocketRef, SOCK_CLOEXEC, SOCK_NONBLOCK};
 use crate::proc::Block;
@@ -16,7 +17,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         46 => sys_sendmsg(tf, a, b, c as u32),
         47 => sys_recvmsg(tf, a, b, c as u32),
         48 => with_sock(a, |s| socket::shutdown(&s, b as u32)),
-        49 => with_sock(a, |s| match uslice(b, (c as usize).min(128)) { Ok(sa) => socket::bind(&s, sa, creds().0), Err(e) => e }),
+        49 => with_sock(a, |s| match uslice(b, (c as usize).min(128)) { Ok(sa) => socket::bind(&s, sa, net_uid(CAP_NET_BIND_SERVICE)), Err(e) => e }),
         50 => with_sock(a, |s| socket::listen(&s, b as i32)),
         51 | 52 => with_sock(a, |s| match socket::sockname(&s, n == 52) { Ok(v) => write_addr(&v, b, c), Err(e) => e }),
         53 => sys_socketpair(a as u16, b as u32, c as u32, d),
@@ -58,6 +59,9 @@ fn new_sock_fd(s: SocketRef, flags: u32) -> i64 {
     alloc_fd(f, flags & SOCK_CLOEXEC != 0)
 }
 
+/// The network code asks for uid 0: what a capability gives.
+pub(super) fn net_uid(cap: u32) -> u32 { if capable(cap) { 0 } else { creds().0.max(1) } }
+
 fn sock_creds() -> socket::Creds { let (uid, gid) = creds(); socket::Creds { uid, gid, pid: proc::with_current(|p| p.tgid) } }
 
 fn sys_socket(domain: u16, ty: u32, proto: u32) -> i64 {
@@ -96,7 +100,9 @@ fn sys_connect(tf: &mut TrapFrame, fd: u64, sa: u64, len: u64) -> i64 {
 
 fn sys_accept(tf: &mut TrapFrame, fd: u64, sa: u64, lenp: u64, flags: u32) -> i64 {
     let (f, s) = match sock_of(fd) { Ok(x) => x, Err(e) => return e };
-    match socket::accept(&s) {
+    let r = socket::accept(&s);
+    f.lock().rd_seq += 1;
+    match r {
         Ok(Some((ns, peer))) => {
             let nfd = new_sock_fd(ns, flags);
             if nfd >= 0 && sa != 0 { let _ = write_addr(&peer, sa, lenp); }
@@ -224,25 +230,36 @@ fn sys_recvmsg(tf: &mut TrapFrame, fd: u64, msg: u64, flags: u32) -> i64 {
             let _ = put(msg + 8, a.len() as u32);
         } else { let _ = put(msg + 8, 0u32); }
     }
-    // control messages: SCM_RIGHTS for passed descriptors
+    // control messages: SCM_RIGHTS for passed descriptors. Only those the
+    // caller can be told about are installed; the others are closed
     let mut cused = 0u64;
-    if !r.fds.is_empty() && control != 0 {
-        let mut newfds = alloc::vec::Vec::new();
+    let mut mflags = if r.truncated { socket::MSG_TRUNC } else { 0 };
+    if !r.fds.is_empty() {
+        let room = if control == 0 { 0 } else { controllen.saturating_sub(16) / 4 };
+        let mut fit = (room as usize).min(r.fds.len());
+        if fit > 0 && check(control, 16 + fit * 4, true).is_err() { fit = 0; }
+        let mut c = alloc::vec![0u8; 16];
         let cloexec = flags & 0x40000000 != 0; // MSG_CMSG_CLOEXEC
-        for fr in r.fds { let nfd = alloc_fd(fr, cloexec); if nfd >= 0 { newfds.push(nfd as i32); } }
-        let len = 16 + newfds.len() * 4;
-        if (len as u64) <= controllen {
-            let mut c = alloc::vec::Vec::with_capacity(len);
-            c.extend_from_slice(&(len as u64).to_le_bytes());
-            c.extend_from_slice(&1i32.to_le_bytes());
-            c.extend_from_slice(&1i32.to_le_bytes());
-            for x in &newfds { c.extend_from_slice(&x.to_le_bytes()); }
-            let _ = put_bytes(control, &c);
-            cused = ((len + 7) & !7) as u64;
+        let total = r.fds.len();
+        let mut fds = r.fds.into_iter();
+        for f in fds.by_ref().take(fit) {
+            let nfd = alloc_fd(f, cloexec);
+            if nfd < 0 { break; } // too many open files
+            c.extend_from_slice(&(nfd as i32).to_le_bytes());
         }
-    } else { drop(r.fds); }
+        drop(fds);
+        let n = (c.len() - 16) / 4;
+        if n < total { mflags |= socket::MSG_CTRUNC; }
+        if n > 0 {
+            let len = c.len() as u64;
+            c[..8].copy_from_slice(&len.to_le_bytes());
+            c[8..12].copy_from_slice(&1i32.to_le_bytes()); // SOL_SOCKET
+            c[12..16].copy_from_slice(&1i32.to_le_bytes()); // SCM_RIGHTS
+            let _ = put_bytes(control, &c);
+            cused = ((len + 7) & !7).min(controllen);
+        }
+    }
     let _ = put(msg + 40, cused);
-    let mflags: i32 = if r.truncated { socket::MSG_TRUNC as i32 } else { 0 };
     let _ = put(msg + 48, mflags);
     r.n
 }

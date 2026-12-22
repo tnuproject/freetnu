@@ -1,4 +1,0 @@
-[Service]
-Description=Download the optional sets chosen at install time (offline repository, sources)
-Type=simple
-Exec=/bin/tsh /etc/bootd/scripts/firstboot-fetch.sh

@@ -99,6 +99,37 @@
   set_thread_area TLS descriptors, MAP_32BIT
 - [x] GDT laid out as Linux's (user selectors 0x23/0x2b/0x33)
 
+## Done (0.5.1, kernel)
+
+- [x] `modify_ldt` (32-bit Wine), `arch_prctl(ARCH_SET_GS)`, segment
+  registers and TLS descriptors kept per task for 64-bit programs too,
+  signals and system calls from 32-bit code of a 64-bit program, `int 0x80`
+  from any code segment. 16-bit segments are refused with EINVAL (as Linux
+  without CONFIG_X86_16BIT), so Win16 programs cannot run
+- [x] No user-controlled segment, base, flag or signal frame faults in ring 0:
+  IRETQ and selector loads have fixups (SIGSEGV, or a null selector), NMI,
+  debug, machine check and double fault have their own stacks and entry;
+  signal frames are only written where the program itself may write
+  (`tests/progs/segstress.c`, `tests/qemu/segments.txt`)
+- [x] Mount and user namespaces (unshare, clone, pivot_root), chroot,
+  capabilities, set-id programs and `no_new_privs`: paths are walked place by
+  place, so no symlink, `..`, descriptor or mount leads out of a sandbox;
+  read-only mounts are read-only for every call. bubblewrap works as root and
+  as an ordinary user (`tests/progs/ns_escape.c`, `tests/qemu/namespaces.txt`).
+  PID, network, UTS, IPC and cgroup namespaces do not exist: asking for one is
+  an error (`bwrap --unshare-pid`, `--unshare-all`)
+- [x] Long chains no longer overflow the kernel stack or stop the machine:
+  tasks that end each other, deep directory trees, bind mounts of a directory
+  in itself, sockets sent through sockets, nested epoll sets
+  (`tests/progs/regress.c`, `tests/qemu/regress.txt`, `tests/qemu/disk-*.txt`)
+- [x] `umount` writes a disk back although another mount namespace still has
+  it, and the disk can be mounted again meanwhile (`tests/qemu/volume-*.txt`)
+- [x] epoll: edge-triggered and one-shot items, nesting, mount-table events
+  (`tests/progs/epoll.c`); ppoll, pselect6 and epoll_pwait use their signal
+  mask; MSG_CTRUNC
+- [x] Interactive SSH logins: descriptors sent over a stream socket stay with
+  their bytes, no made-up IP options (`tests/qemu/server-session.txt`)
+
 ## Towards 1.0
 
 The goal of 1.0: a kernel comparable to FreeBSD, a real alternative to
@@ -106,8 +137,8 @@ Linux, that runs Steam games through ProtonTNU (a fork of Proton-GE).
 
 - **0.4.x**: runtime PM for idle PCI devices; ext4 64bit/metadata_csum
   write support.
-- **0.5.1**: modify_ldt (32-bit Wine); namespaces and bubblewrap for the
-  Steam Runtime container (pressure-vessel); a 32-bit runtime.
+- **0.5.1**: bubblewrap for the Steam Runtime container (pressure-vessel);
+  a 32-bit runtime.
 - **0.5.2**: Steam client; **ProtonTNU** (a fork of Proton-GE).
 - **0.5.x**: block I/O that sleeps instead of spinning, MSI for NVMe, AHCI
   and audio; finer kernel locking (the big kernel lock split up);

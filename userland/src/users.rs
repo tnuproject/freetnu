@@ -17,6 +17,10 @@ pub fn all() -> Vec<User> {
 pub fn by_name(n: &str) -> Option<User> { all().into_iter().find(|u| u.name == n) }
 pub fn by_uid(uid: u32) -> Option<User> { all().into_iter().find(|u| u.uid == uid) }
 pub fn name_of(uid: u32) -> String { by_uid(uid).map(|u| u.name).unwrap_or_else(|| alloc::format!("{}", uid)) }
+pub fn gid_by_name(n: &str) -> Option<u32> {
+    crate::fs::read_to_string("/etc/group").unwrap_or_default().lines()
+        .find_map(|l| { let mut f = l.split(':'); if f.next()? != n { return None; } f.nth(1)?.trim().parse().ok() })
+}
 pub fn group_name(gid: u32) -> String {
     if let Ok(s) = crate::fs::read_to_string("/etc/group") {
         for l in s.lines() { let f: Vec<&str> = l.split(':').collect(); if f.len() >= 3 && f[2].parse() == Ok(gid) { return f[0].into(); } }

@@ -1,0 +1,47 @@
+# minimal -> server with a repository on the host: a download that breaks half
+# way, the second run, the roles web and ssh, PHP, removal, conflicts.
+#   REPO=6 QS_PORT=4740 QS_WAIT=400 tests/qemu/run.sh build/freetnu.iso tests/qemu/setup-server.txt \
+#       -m 3G -nic user,model=e1000e,hostfwd=tcp:127.0.0.1:4744-:80,hostfwd=tcp:127.0.0.1:4745-:22
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND echo 'repo universe http://10.0.2.2:4758 stable' > /etc/tpkg/sources.list; sleep 3; tnu-setup status; tnu-setup role add nosuch; echo NOROLE"="$?\n
+WAIT there is no role 'nosuch'
+WAIT NOROLE=1
+SEND tnu-setup server --roles web,web-apache -y; echo CONFLICT"="$?\n
+WAIT cannot be used together
+WAIT CONFLICT=1
+SEND tnu-setup server --roles web,ssh -y 2>&1 | tail -5; ls /var/tpkg/cache | wc -l; cat /etc/freetnu/profile; ls /var/tpkg/installed | wc -l; ls /etc/bootd/enabled; echo BROKEN"-"RUN\n
+WAIT nothing was changed
+WAIT PROFILE=minimal
+WAIT BROKEN-RUN
+SEND curl -s http://10.0.2.2:4758/repair; tnu-setup server --roles web,ssh -y; echo FIRST"="$?\n
+WAIT FIRST=0
+SEND curl -s http://127.0.0.1/ | grep works | cat; netstat -l | head -12; tnu-setup status; grep VARIANT /etc/os-release | cat; cat /etc/sysctl.d/10-profile.conf\n
+WAIT It works
+WAIT VARIANT_ID=server
+WAIT kernel.profile=server
+# an idle keep-alive connection must not keep the worker busy
+SEND (printf 'GET / HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n'; sleep 12) | nc 127.0.0.1 80 > /dev/null &\n
+SLEEP 4
+SEND netstat | grep ":80 " ; ktrace nginx; sleep 2; ktrace off; echo CALLS"="$(dmesg | grep -c 'trace nginx')\n
+WAIT CALLS=
+SEND tnu-setup server -y; echo AGAIN"="$?\n
+WAIT AGAIN=0
+SEND tnu-setup role add php -y; echo PHP"="$?; echo '<?php echo "sum ", 40+2, "\\n"; ?>' > /var/www/localhost/htdocs/t.php; curl -s http://127.0.0.1/t.php\n
+WAIT PHP=0
+WAIT sum 42
+SLEEP 25
+SEND nginx -t; tnu-setup role remove php web -y; echo REMOVED"="$?; curl -s -m 5 http://127.0.0.1/; echo CURL"="$?; tnu-setup status\n
+WAIT REMOVED=0
+WAIT CURL=7
+SEND tnu-setup role add web -y; echo BACK"="$?; curl -s http://127.0.0.1/ | grep works | cat\n
+WAIT BACK=0
+WAIT It works
+SEND tnu-setup minimal --purge -y; echo MIN"="$?; ls /var/tpkg/installed | wc -l; ls -l /bin/sh; bootctl list | grep 65- | cat; tnu-setup status\n
+WAIT MIN=0
+SEND echo 1 | sh -c 'read x; echo shell-$x'; echo EN"D"\n
+WAIT shell-1
+WAIT END

@@ -49,7 +49,7 @@ fn main() -> i32 {
         root_pw: String::new(), user: String::new(), user_pw: String::new(), admin: true, tz: String::from("UTC"), wifi: String::new(), mirror: false, src: false };
     let mut step = 0;
     loop {
-        t.background("↑↓ move  Tab switch  Enter select  Esc back");
+        t.background("Up/Down move  Tab switch  Enter select  Esc back");
         match step {
             0 => {
                 let c = t.message("Welcome", &format!("Welcome to FreeTNU {}!\n\nThis program installs FreeTNU on your computer: it partitions the disk, creates the TNUFS copy-on-write filesystem with subvolumes (@, @home, @snapshots), copies the system, installs the boot manager and creates your user account.\n\nAn initial snapshot is taken so you can always roll back.", ver), &["Install", "Shell", "Exit"]);
@@ -221,7 +221,7 @@ fn overlay(p: &Plan, ov: &str) -> Result<(), String> {
     // (logs and state written while the live system ran: the live session's
     // SDDM log and last user, shell history, caches)
     let _ = fs::write(&format!("{}/.whiteout", ov), concat!(
-        "/home/liveuser\n/etc/sddm.conf.d/20-live-autologin.conf\n/usr/sbin/sysinstall\n",
+        "/home/liveuser\n/etc/freetnu/live\n/etc/sddm.conf.d/20-live-autologin.conf\n/usr/sbin/sysinstall\n",
         "/var/log\n/var/lib/sddm/state.conf\n/var/lib/sddm/.cache\n/var/lib/sddm/.local\n",
         "/root/.tsh_history\n/root/.cache\n/root/.local\n/var/lib/power-profiles-daemon\n").as_bytes());
     let _ = fs::mkdir_p(&format!("{}/var/log/bootd", ov), 0o755);
@@ -323,7 +323,7 @@ fn install(t: Option<&Tui>, p: &Plan) -> Result<(), String> {
 /// Some(true) when connected or wired, Some(false) when skipped, None = back.
 fn network(t: &mut Tui, p: &mut Plan) -> Option<bool> {
     let wlan = tnu::net::interfaces().into_iter().find(|n| n.starts_with("wlan"));
-    let wired = tnu::net::interfaces().into_iter().any(|n| !n.starts_with("wlan") && n != "lo" && tnu::net::ifinfo(&n).map_or(false, |i| i.addr.map_or(false, |a| a != [0; 4])));
+    let wired = tnu::net::interfaces().into_iter().any(|n| !n.starts_with("wlan") && tnu::net::ifinfo(&n).map_or(false, |i| i.addr.map_or(false, |a| a != [0; 4] && a[0] != 127)));
     let Some(dev) = wlan else {
         let msg = if wired { "A wired network connection is active." } else { "No wireless adapter was found and no wired connection is active.\n\nYou can install without network; Wi-Fi can be set up later with 'wifi menu' (run 'wifi hw' to check your adapter)." };
         return match t.message("Network", msg, &["Continue", "Back"]) { 0 => Some(wired), _ => None };

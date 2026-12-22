@@ -14,29 +14,47 @@ STAGE = os.path.join(ROOT, "build/rootfs")
 OUT = os.path.join(ROOT, "build/initrd.tar")
 UNIVERSE = os.path.join(ROOT, "universev2")
 UNIVERSE_OUT = os.path.join(UNIVERSE, "out")
-# preinstalled from universev2 (curl gives tpkg its HTTPS transport; iwx-firmware
-# lets Intel Wi-Fi 6/6E adapters work out of the box)
-BASE_PKGS = ["curl", "ca-certificates-bundle", "ncurses-terminfo-base", "iwx-firmware"]
+DATA = os.path.join(ROOT, "rootfs/usr/share/freetnu")
+
+def data_items(kind):
+    """profiles, roles or apps: the files tnu-setup reads too (parse_item in
+    userland/src/setup.rs; format: docs/design/editions-contract.md)."""
+    ext, out = {"profiles": ".profile", "roles": ".role", "apps": ".app"}[kind], {}
+    for f in os.listdir(os.path.join(DATA, kind)):
+        if not f.endswith(ext): continue
+        m = {"id": f[:-len(ext)], "packages": [], "services": [], "sysctl": []}
+        for l in open(os.path.join(DATA, kind, f), encoding="utf-8").read().splitlines():
+            l = l.strip()
+            if not l or l.startswith("#"): continue
+            k, _, v = l.split(" #", 1)[0].partition("=")
+            k, v = k.strip(), v.strip()
+            if k in ("packages", "services"): m[k] += v.split()
+            elif k == "sysctl": m[k].append(v)
+            else: m[k] = v
+        out[m["id"]] = m
+    return dict(sorted(out.items(), key=lambda i: (int(i[1].get("order", 100)), i[0])))
+
+PROFILES, ROLES, APPS = data_items("profiles"), data_items("roles"), data_items("apps")
+def uniq(names): return list(dict.fromkeys(names))
+# what each edition's ISO carries: its profile, and the roles (server) or
+# applications (desktop) marked base=yes
+BASE_PKGS = PROFILES["minimal"]["packages"]
+BASE_ROLES = [r for r in ROLES.values() if r.get("base") == "yes"]
+BASE_APPS = [a for a in APPS.values() if a.get("base") == "yes"]
+SERVER_PKGS = uniq(PROFILES["server"]["packages"] + [p for r in BASE_ROLES for p in r["packages"]])
+DESKTOP_PKGS = uniq(PROFILES["desktop"]["packages"] + [p for a in BASE_APPS for p in a["packages"]])
 # Editions (FREETNU_EDITION, `make iso EDITION=...`):
 #   minimal      the base system (text console, tpkg, Wi-Fi, installer)
-#   server       minimal + OpenSSH (sshd enabled), nginx and server tools
-#   kde-desktop  minimal + KDE Plasma on Wayland, SDDM, Firefox, PipeWire
+#   server       minimal + administration tools, OpenSSH (enabled), nginx
+#   kde-desktop  minimal + KDE Plasma on Wayland, SDDM and the base applications
+#                ("desktop", the profile's name, means the same)
 EDITION = os.environ.get("FREETNU_EDITION", "kde-desktop" if os.environ.get("FREETNU_DESKTOP", "") == "1" else "minimal")
+if EDITION == "desktop": EDITION = "kde-desktop"
 if EDITION not in ("minimal", "server", "kde-desktop"):
-    sys.exit(f"unknown edition {EDITION!r} (minimal, server, kde-desktop)")
+    sys.exit(f"unknown edition {EDITION!r} (minimal, server, kde-desktop or desktop)")
 DESKTOP = EDITION == "kde-desktop"
 SERVER = EDITION == "server"
-# server edition: remote access, a web server and the usual administration tools;
-# sshd starts at boot, nginx after `bootctl enable nginx`
-SERVER_PKGS = ["openssh", "openssh-server", "nginx", "rsync", "tmux", "htop", "git", "nano", "cronie", "logrotate",
-               "bind-tools", "jq", "ncdu", "iperf3", "sqlite", "openssl", "wget"]
-EDITION_NAMES = {"minimal": "Minimal", "server": "Server", "kde-desktop": "KDE Desktop"}
-DESKTOP_PKGS = ["dbus", "kwin", "plasma-workspace", "plasma-desktop", "xdg-desktop-portal-kde", "kscreen",
-                "systemsettings", "kde-cli-tools", "breeze", "breeze-icons", "breeze-cursors", "sddm", "sddm-breeze",
-                "konsole", "dolphin", "font-dejavu", "gsettings-desktop-schemas", "shared-mime-info",
-                "mesa-dri-gallium", "mesa-egl", "firefox", "dash-binsh",
-                "plasma-nm", "networkmanager-cli", "kate", "ark", "gwenview", "spectacle", "kcalc", "kinfocenter",
-                "pipewire", "wireplumber", "pipewire-pulse", "pipewire-alsa", "plasma-pa", "alsa-utils"]
+PROFILE = PROFILES["desktop" if DESKTOP else EDITION]
 
 def desktop_config():
     """SDDM on Wayland with KWin, PAM through FreeTNU's password check."""
@@ -75,17 +93,6 @@ chown "$PAM_USER" "$d" && chmod 700 "$d"
     for name, text in pam.items():
         w(f"usr/share/freetnu/pam.d/{name}", text)
         w(f"etc/pam.d/{name}", text)
-    pkgs = " ".join(DESKTOP_PKGS)
-    w("usr/sbin/desktop-install", f"""#!/bin/tsh
-# Install KDE Plasma (Wayland), SDDM and Firefox from universev2.
-# SDDM starts at the next boot; FreeTNU's settings for it are already in place.
-echo "Installing KDE Plasma, SDDM, Firefox and PipeWire sound (about 850 MB to download)..."
-tpkg update || exit 1
-tpkg install -y {pkgs} || exit 1
-tpkg triggers
-echo ""
-echo "Done. Reboot (sudo reboot): SDDM starts and you log in to Plasma."
-""", 0o755)
     gfx = "KWIN_COMPOSE=Q LIBGL_ALWAYS_SOFTWARE=1 XCURSOR_THEME=breeze_cursors QT_QUICK_BACKEND=software"
     w("usr/libexec/freetnu-wayland-session", """#!/bin/sh
 # SDDM SessionCommand: the session gets FreeTNU's graphics settings before
@@ -160,7 +167,7 @@ if not VERSION:
     except OSError:
         pass
 # file modes that differ from the staging tree (also used by tools/mkota.py)
-SPECIAL_MODES = {"etc/shadow": 0o600, "root": 0o700, "tmp": 0o1777, "usr/bin/tnu-auth": 0o4755, "usr/sbin/tuxjail": 0o4755, "usr/libexec/mail.local": 0o4755}
+SPECIAL_MODES = {"etc/shadow": 0o600, "root": 0o700, "tmp": 0o1777, "var/tmp": 0o1777, "usr/bin/tnu-auth": 0o4755, "usr/sbin/tuxjail": 0o4755, "usr/libexec/mail.local": 0o4755}
 # offline repository on the live medium (works without network)
 OFFLINE_PKGS = ["hello", "cowsay", "fortune", "fortune-data", "tuxjail", "nano", "ncurses-libs"]
 
@@ -172,7 +179,7 @@ COREUTILS = ["arch", "base64", "basename", "cal", "cat", "chmod", "chown", "clea
     "umount", "uname", "uniq", "uptime", "users", "watch", "wc", "which", "who", "whoami", "xargs", "xxd", "yes"]
 
 # empty directories of the image (git does not store empty directories)
-EMPTY_DIRS = ["mnt", "run", "tmp", "var/log", "Applications/.bin", "usr/share/freetnu", "usr/share/doc/freetnu",
+EMPTY_DIRS = ["mnt", "run", "tmp", "var/log", "var/tmp", "Applications/.bin", "usr/share/freetnu", "usr/share/doc/freetnu",
               "var/tpkg/cache", "var/tpkg/lists", "var/tpkg/installed", "var/tnu-update/incoming"]
 
 def install(src, dst, mode=0o755):
@@ -246,6 +253,9 @@ def preinstall(names, idx):
                 files.append("/" + rel)
         db = os.path.join(STAGE, "var/tpkg/installed", n)
         os.makedirs(db, exist_ok=True)
+        # checksums of the configuration files, so tpkg can tell edits (is_conf in tpkg.rs)
+        conf = [f for f in files if f.startswith("/etc/") and not f.startswith(("/etc/bootd/services/", "/etc/init.d/")) and not os.path.islink(STAGE + f)]
+        if conf: open(os.path.join(db, "conffiles"), "w").write("".join(f"{hashlib.sha256(open(STAGE + f, 'rb').read()).hexdigest()}  {f}\n" for f in conf))
         open(os.path.join(db, "manifest"), "wb").write(manifest)
         open(os.path.join(db, "files"), "w").write("\n".join(files) + "\n")
         open(os.path.join(db, "origin"), "w").write("universe")
@@ -275,12 +285,28 @@ def build_repo():
     return idx
 
 def edition_config(idx):
-    """os-release VARIANT, and the server edition's daemons: their users (the
-    packages' install scripts would add them) and sshd enabled at boot."""
+    """os-release VARIANT and the state tnu-setup keeps (/etc/freetnu/profile):
+    the edition is a profile that is already applied. For the server also the
+    daemons' users (the packages' install scripts would add them) and the
+    services of its default roles, enabled."""
     osr = os.path.join(STAGE, "etc/os-release")
     lines = [l for l in open(osr).read().splitlines() if not l.startswith(("VARIANT=", "VARIANT_ID="))]
-    lines += [f'VARIANT="{EDITION_NAMES[EDITION]}"', f"VARIANT_ID={EDITION}"]
+    lines += [f'VARIANT="{PROFILE["variant"]}"', f"VARIANT_ID={PROFILE['variant_id']}"]
     open(osr, "w").write("\n".join(lines) + "\n")
+    roles = [r for r in BASE_ROLES if r.get("default") == "yes"] if SERVER else []
+    # only what is really there: an application whose package is not ported yet is left out
+    apps = [a["id"] for a in BASE_APPS if all(p in idx for p in a["packages"])] if DESKTOP and idx else []
+    etc = os.path.join(STAGE, "etc/freetnu")
+    os.makedirs(etc, exist_ok=True)
+    open(os.path.join(etc, "profile"), "w").write("# written by tnu-setup: change it with `sudo tnu-setup`\n"
+        f"PROFILE={PROFILE['id']}\nROLES={' '.join(r['id'] for r in roles)}\nAPPS={' '.join(apps)}\n")
+    # the live medium; sysinstall leaves this file out of the installed system
+    open(os.path.join(etc, "live"), "w").close()
+    if PROFILE["sysctl"]:
+        os.makedirs(os.path.join(STAGE, "etc/sysctl.d"), exist_ok=True)
+        open(os.path.join(STAGE, "etc/sysctl.d/10-profile.conf"), "w").write(
+            f"# profile {PROFILE['id']}: written by tnu-setup, replaced when the profile changes\n"
+            "# (your own settings: /etc/sysctl.conf or another file in this directory)\n" + "\n".join(PROFILE["sysctl"]) + "\n")
     if not SERVER or not idx: return
     sys.path.insert(0, os.path.join(UNIVERSE, "tools"))
     try:
@@ -299,11 +325,12 @@ def edition_config(idx):
                 open(p, "a").write(line + "\n")
         SERVER_SHADOW.append(f"{user}:!:0:0:99999:7:::")
     os.makedirs(os.path.join(STAGE, "etc/bootd/enabled"), exist_ok=True)
-    open(os.path.join(STAGE, "etc/bootd/enabled/sshd"), "w").close()
-    motd = os.path.join(STAGE, "etc/motd")
-    m = open(motd).read().rstrip("\n").splitlines()
-    m.insert(4, "   * Servers ................ sudo bootctl enable nginx  (sshd is on)")
-    open(motd, "w").write("\n".join(m) + "\n")
+    for sv in PROFILE["services"] + [x for r in roles for x in r["services"]]:
+        open(os.path.join(STAGE, "etc/bootd/enabled", sv), "w").close()
+    # what PROFILE.setup does on a running system
+    os.makedirs(os.path.join(STAGE, "etc/cron.d"), exist_ok=True)
+    for d in ("hourly", "daily", "weekly", "monthly"): os.makedirs(os.path.join(STAGE, "etc/periodic", d), exist_ok=True)
+    shutil.copyfile(os.path.join(DATA, "conf/cron-periodic"), os.path.join(STAGE, "etc/cron.d/freetnu-periodic"))
 
 SERVER_SHADOW = []
 
@@ -428,14 +455,22 @@ def main():
     install("invidio", f"{STAGE}/usr/bin/invidio")
     install("sndtest", f"{STAGE}/usr/bin/sndtest")
     install("sysinstall", f"{STAGE}/usr/sbin/sysinstall")
+    install("tnu-setup", f"{STAGE}/usr/sbin/tnu-setup")
     install_limine()
     install_terminfo()
     for doc in ["README.md", "ROADMAP.md"]:
         if os.path.exists(os.path.join(ROOT, doc)): shutil.copyfile(os.path.join(ROOT, doc), f"{STAGE}/usr/share/doc/freetnu/{doc}")
     with open(f"{STAGE}/etc/shadow", "w") as f:
         f.write(f"root:{shadow_hash('freetnu')}:0:0:99999:7:::\nliveuser::0:0:99999:7:::\nnobody:!:0:0:99999:7:::\n")
+    # programs and libraries of the base system: tnu-setup never removes a
+    # package that replaced one of these (dash's /bin/sh), it would leave a hole
+    base = sorted("/" + os.path.relpath(os.path.join(d, f), STAGE) for top in ("bin", "sbin", "lib", "usr/bin", "usr/sbin", "usr/lib", "usr/libexec")
+                  for d, _, fs in os.walk(os.path.join(STAGE, top)) for f in fs)
+    open(f"{STAGE}/usr/share/freetnu/base-files", "w").write("\n".join(base) + "\n")
     idx = build_repo()
     if idx:
+        for n in uniq(BASE_PKGS + (DESKTOP_PKGS if DESKTOP else []) + (SERVER_PKGS if SERVER else [])):
+            if n not in idx: print(f"  warning: {n} is not in universev2 yet: left out of this image")
         preinstall(BASE_PKGS + (DESKTOP_PKGS if DESKTOP else []) + (SERVER_PKGS if SERVER else []), idx)
         # caches the package triggers build (GSettings, MIME, fonts...): made on first boot
         os.makedirs(f"{STAGE}/var/tpkg", exist_ok=True)

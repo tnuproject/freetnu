@@ -56,6 +56,19 @@ fn walk(pml4: u64, virt: u64, create: bool, user: bool) -> Option<&'static mut u
     Some(&mut t[((virt >> 12) & 511) as usize])
 }
 
+/// The next page after `v` that can have a table entry: whole absent tables
+/// are stepped over. MariaDB reserves 8 TiB of address space and unmaps it again.
+fn next_page(pml4: u64, v: u64) -> u64 {
+    let mut t = table(pml4);
+    for shift in [39, 30, 21] {
+        let e = t[((v >> shift) & 511) as usize];
+        if e & P == 0 { return ((v >> shift) + 1) << shift; }
+        if e & PS != 0 { break; }
+        t = table(e & ADDR);
+    }
+    v + PAGE_SIZE
+}
+
 fn is_mapped(pml4: u64, virt: u64) -> bool {
     let idx = [(virt >> 39) & 511, (virt >> 30) & 511, (virt >> 21) & 511, (virt >> 12) & 511];
     let mut t = table(pml4);
@@ -102,6 +115,13 @@ pub fn map_phys(phys: u64, len: u64, uncached: bool) {
         p += PAGE_SIZE;
     }
 }
+
+/// End of what a program can map. The last page below the canonical limit is
+/// left out, as on Linux: a SYSCALL at its very end would return to a
+/// non-canonical address.
+pub const USER_TOP: u64 = 0x0000_7fff_ffff_f000;
+/// Is [start, start + len) inside the user half?
+pub fn user_range(start: u64, len: u64) -> bool { start.checked_add(len).map_or(false, |e| e <= USER_TOP) }
 
 /// Is `virt` mapped user-accessible (and writable if `write`) in `pml4`?
 pub fn user_ok(pml4: u64, virt: u64, write: bool) -> bool {
@@ -154,6 +174,9 @@ pub struct AddressSpace {
     pub vmas: spin::Mutex<alloc::vec::Vec<Vma>>,
     /// a 32-bit (i386) program: mappings stay below 4 GiB
     pub compat: core::sync::atomic::AtomicBool,
+    /// the LDT (modify_ldt): fixed size, so its address never changes
+    /// while a CPU has it loaded
+    pub ldt: spin::Mutex<Option<alloc::boxed::Box<[u64]>>>,
 }
 
 pub fn prot_flags(prot: u32) -> u64 {
@@ -175,7 +198,7 @@ impl AddressSpace {
         let k = table(kernel_pml4());
         let t = table(f);
         t[256..512].copy_from_slice(&k[256..512]);
-        Some(Self { pml4: f, vmas: spin::Mutex::new(alloc::vec::Vec::new()), compat: core::sync::atomic::AtomicBool::new(false) })
+        Some(Self { pml4: f, vmas: spin::Mutex::new(alloc::vec::Vec::new()), compat: core::sync::atomic::AtomicBool::new(false), ldt: spin::Mutex::new(None) })
     }
 
     /// Map fresh zeroed user pages covering [virt, virt+len) right away.
@@ -210,7 +233,7 @@ impl AddressSpace {
                     unsafe { cpu::invlpg(v); }
                 }
             }
-            v += PAGE_SIZE;
+            v = next_page(self.pml4, v);
         }
         // threads on other CPUs must forget the pages before they are reused
         if !frames.is_empty() { crate::arch::smp::flush_tlb_others(self.pml4); }
@@ -288,7 +311,7 @@ impl AddressSpace {
                     unsafe { cpu::invlpg(a); }
                 }
             }
-            a += PAGE_SIZE;
+            a = next_page(self.pml4, a);
         }
         crate::arch::smp::flush_tlb_others(self.pml4);
         covered > 0
@@ -398,15 +421,22 @@ impl AddressSpace {
         }
     }
 
+    /// The frame behind a user address, if the program itself may access it
+    /// so: these copies go through the kernel's own mapping, and the address
+    /// is the program's (its stack pointer at a signal). Not kernel memory,
+    /// not a read-only page, not a page still shared copy-on-write.
+    fn user_page(&self, v: u64, write: bool) -> Option<u64> {
+        if !user_ok(self.pml4, v, write) && !(self.fault(v, write) && user_ok(self.pml4, v, write)) { return None; }
+        translate(self.pml4, v)
+    }
+
     /// Copy bytes into this address space (works whether or not it is active).
     pub fn write(&self, virt: u64, data: &[u8]) -> bool {
+        if !user_range(virt, data.len() as u64) { return false; }
         let mut off = 0usize;
         while off < data.len() {
             let v = virt + off as u64;
-            let p = match translate(self.pml4, v) {
-                Some(p) => p,
-                None => { if !self.fault(v, true) { return false; } match translate(self.pml4, v) { Some(p) => p, None => return false } }
-            };
+            let Some(p) = self.user_page(v, true) else { return false };
             let n = ((PAGE_SIZE - (v & 0xfff)) as usize).min(data.len() - off);
             unsafe { core::ptr::copy_nonoverlapping(data.as_ptr().add(off), phys_to_virt(p), n); }
             off += n;
@@ -416,13 +446,11 @@ impl AddressSpace {
 
     /// Copy bytes out of this address space.
     pub fn read(&self, virt: u64, out: &mut [u8]) -> bool {
+        if !user_range(virt, out.len() as u64) { return false; }
         let mut off = 0usize;
         while off < out.len() {
             let v = virt + off as u64;
-            let p = match translate(self.pml4, v) {
-                Some(p) => p,
-                None => { if !self.fault(v, false) { return false; } match translate(self.pml4, v) { Some(p) => p, None => return false } }
-            };
+            let Some(p) = self.user_page(v, false) else { return false };
             let n = ((PAGE_SIZE - (v & 0xfff)) as usize).min(out.len() - off);
             unsafe { core::ptr::copy_nonoverlapping(phys_to_virt(p), out.as_mut_ptr().add(off), n); }
             off += n;
@@ -435,6 +463,7 @@ impl AddressSpace {
         let new = AddressSpace::new()?;
         new.compat.store(self.compat.load(core::sync::atomic::Ordering::Relaxed), core::sync::atomic::Ordering::Relaxed);
         *new.vmas.lock() = self.vmas.lock().clone();
+        *new.ldt.lock() = self.ldt.lock().clone();
         let l4 = table(self.pml4);
         for i in 0..256 {
             if l4[i] & P == 0 { continue; }

@@ -1,0 +1,9 @@
+# tnu-setup runs this as root: `add` (again at every change) or `remove`
+# scheduled jobs: cronie has no job for /etc/periodic, where packages put theirs
+if [ "$1" = "remove" ]; then
+    rm -f /etc/cron.d/freetnu-periodic
+    exit 0
+fi
+mkdir -p /etc/cron.d /etc/periodic/hourly /etc/periodic/daily /etc/periodic/weekly /etc/periodic/monthly || exit 1
+cp /usr/share/freetnu/conf/cron-periodic /etc/cron.d/freetnu-periodic || exit 1
+chmod 644 /etc/cron.d/freetnu-periodic

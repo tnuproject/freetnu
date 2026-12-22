@@ -1,0 +1,10 @@
+# Server role: dns (format: docs/design/editions-contract.md, section 1)
+name=DNS server (Unbound)
+description=Validating, caching name server for the local network; other networks are refused
+packages=unbound
+services=unbound
+ports=53/udp 53/tcp
+default=no
+size=2
+order=70
+hint=try it: dig @127.0.0.1 example.org. Who may ask is in /etc/unbound/unbound.conf.d/freetnu.conf

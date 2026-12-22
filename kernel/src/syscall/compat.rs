@@ -1,5 +1,5 @@
 //! i386 compatibility: system calls of 32-bit Linux programs (`int 0x80`,
-//! or SYSCALL from compatibility mode on AMD CPUs).
+//! from any code segment, or SYSCALL from compatibility mode on AMD CPUs).
 //!
 //! Numbers are mapped onto the native x86_64 calls. Arguments are taken from
 //! ebx, ecx, edx, esi, edi, ebp; structures whose layout differs on i386
@@ -9,6 +9,7 @@
 //! after the call, except eax (the result); a call that blocks keeps them
 //! all, so it restarts as on Linux.
 use super::*;
+use crate::arch::gdt;
 use crate::mm::paging::{Backing, Vma, PROT_READ, PROT_WRITE};
 
 const SIGCHLD: u32 = 17;
@@ -318,8 +319,9 @@ fn msghdr_in(sc: &mut Scratch, p: u32, recv: bool) -> Result<(u64, u64, u64), i6
     let (ctl, ctl_len) = if m[4] != 0 && m[5] != 0 {
         if m[5] > 65536 { return Err(EINVAL); }
         if recv {
-            let n = (m[5] as u64) * 2 + 64;
-            (sc.alloc(n)?, n)
+            // room for as many descriptors as fit in the caller's buffer (its
+            // header is 4 bytes shorter): those that do not are not received
+            if m[5] < 16 { (0, 0) } else { let n = m[5] as u64 + 4; (sc.alloc(n)?, n) }
         } else {
             // cmsghdr {u32 len, int level, int type} -> {u64 len, int, int}
             let src = uslice(zx(m[4]), m[5] as usize)?.to_vec();
@@ -450,7 +452,10 @@ fn call(tf: &mut TrapFrame, saved: &TrapFrame, nr: u32, a: [u32; 6]) -> Result<R
             // clone(flags, stack, parent_tid, tls, child_tid); with
             // CLONE_VFORK the parent comes back already asleep, result set
             let flags = z(0);
-            let tls = if flags & 0x80000 != 0 && a[3] != 0 { Some(get::<[u32; 4]>(z(3))?) } else { None };
+            let tls = if flags & proc::CLONE_SETTLS != 0 {
+                let u: [u32; 4] = get(z(3))?;
+                Some((tls_index(u[0]).ok_or(EINVAL)?, gdt::tls_desc(u[1], u[2], u[3]).ok_or(EINVAL)?))
+            } else { None };
             tf.rax = 56; tf.rdi = flags; tf.rsi = z(1); tf.rdx = z(2); tf.r10 = z(4); tf.r8 = 0;
             super::dispatch_inner(tf);
             let r = tf.rax as i64;
@@ -729,6 +734,7 @@ fn call(tf: &mut TrapFrame, saved: &TrapFrame, nr: u32, a: [u32; 6]) -> Result<R
         397 => Ok(native(tf, saved, 30, [z(0), z(1), z(2), 0, 0, 0])),
         398 => Ok(native(tf, saved, 67, [z(0), 0, 0, 0, 0, 0])),
         243 => v(set_thread_area(a[0])),
+        123 => v(modify_ldt(z(0), z(1), z(2))),
         244 => v(get_thread_area(a[0])),
         136 => v(0), // personality: PER_LINUX
         23 | 46 => { let id = if a[0] & 0xffff == 0xffff { u64::MAX } else { z(0) & 0xffff }; Ok(native(tf, saved, if nr == 23 { 105 } else { 106 }, [id, 0, 0, 0, 0, 0])) }
@@ -795,27 +801,88 @@ fn ipc(tf: &mut TrapFrame, saved: &TrapFrame, a: [u32; 6]) -> Result<Ret, i64> {
 
 fn set_thread_area(p: u32) -> i64 {
     let Ok(mut u) = get::<[u32; 4]>(zx(p)) else { return EFAULT };
+    let Some(d) = gdt::tls_desc(u[1], u[2], u[3]) else { return EINVAL };
     let idx = if u[0] == 0xffff_ffff {
         match proc::with_current(|c| c.c32.tls.iter().position(|d| *d == 0)) {
-            Some(i) => { u[0] = (crate::arch::gdt::TLS_MIN + i) as u32; if put(zx(p), u[0]).is_err() { return EFAULT; } i }
-            None => return -3, // ESRCH
+            Some(i) => { u[0] = (gdt::TLS_MIN + i) as u32; if put(zx(p), u[0]).is_err() { return EFAULT; } i }
+            None => return ESRCH,
         }
     } else {
-        let e = u[0] as usize;
-        if e < crate::arch::gdt::TLS_MIN || e >= crate::arch::gdt::TLS_MIN + 3 { return EINVAL; }
-        e - crate::arch::gdt::TLS_MIN
+        match tls_index(u[0]) { Some(i) => i, None => return EINVAL }
     };
-    let d = crate::arch::gdt::desc_from_user(u[1], u[2], u[3]);
     let tls = proc::with_current(|c| { c.c32.tls[idx] = d; c.c32.tls });
-    crate::arch::gdt::set_tls(&tls);
+    gdt::set_tls(&tls);
+    gdt::reload_user_segs();
     0
+}
+
+/// The `struct user_desc` of a TLS entry number (12-14).
+fn tls_index(e: u32) -> Option<usize> { (e as usize).checked_sub(gdt::TLS_MIN).filter(|i| *i < 3) }
+
+/// modify_ldt(2): read (0) or write (1, 0x11) this address space's LDT.
+pub(super) fn modify_ldt(func: u64, ptr: u64, count: u64) -> i64 {
+    use gdt::LDT_ENTRIES;
+    let Some(space) = proc::with_current(|p| p.space.clone()) else { return EINVAL };
+    match func {
+        0 => {
+            // the entries in use, then zeroes up to the size asked for
+            let n = (count as usize).min(LDT_ENTRIES * 8);
+            let bytes: alloc::vec::Vec<u8> = match space.ldt.lock().as_ref() {
+                Some(t) => t.iter().flat_map(|d| d.to_le_bytes()).take(n).collect(),
+                None => return 0,
+            };
+            if put_bytes(ptr, &bytes).is_err() { return EFAULT; }
+            n as i64
+        }
+        2 => {
+            // the default LDT: 128 bytes of nothing, as Linux
+            let n = (count as usize).min(128);
+            if put_bytes(ptr, &[0u8; 128][..n]).is_err() { return EFAULT; }
+            n as i64
+        }
+        1 | 0x11 => {
+            if count != 16 { return EINVAL; }
+            let Ok(u) = get::<[u32; 4]>(ptr) else { return EFAULT };
+            let e = u[0] as usize;
+            if e >= LDT_ENTRIES { return EINVAL; }
+            let mut flags = u[3];
+            // the old interface (1) has no "useable" bit and no conforming
+            // code, and a zero base and limit clear the entry
+            if func == 1 {
+                if (flags >> 1) & 3 == 3 { return EINVAL; }
+                flags &= !64;
+            }
+            let d = if func == 1 && u[1] == 0 && u[2] == 0 { 0 } else {
+                match gdt::desc_from_user(u[1], u[2], flags) { Some(d) => d, None => return EINVAL }
+            };
+            let base = {
+                let mut g = space.ldt.lock();
+                if g.is_none() {
+                    let mut t = alloc::vec::Vec::new();
+                    if t.try_reserve_exact(LDT_ENTRIES).is_err() { return ENOMEM; }
+                    t.resize(LDT_ENTRIES, 0u64);
+                    *g = Some(t.into_boxed_slice());
+                }
+                let Some(t) = g.as_mut() else { return ENOMEM };
+                // in one store: other CPUs may be reading the entry right now
+                unsafe { core::ptr::write_volatile(&mut t[e], d); }
+                t.as_ptr() as u64
+            };
+            // every CPU running this address space: LDTR, and the segments
+            // loaded from the table
+            gdt::set_ldt(Some(base));
+            gdt::reload_user_segs();
+            crate::arch::smp::ldt_changed(space.pml4, base);
+            0
+        }
+        _ => ENOSYS,
+    }
 }
 
 fn get_thread_area(p: u32) -> i64 {
     let Ok(e) = get::<u32>(zx(p)) else { return EFAULT };
-    let e = e as usize;
-    if e < crate::arch::gdt::TLS_MIN || e >= crate::arch::gdt::TLS_MIN + 3 { return EINVAL; }
-    let d = proc::with_current(|c| c.c32.tls[e - crate::arch::gdt::TLS_MIN]);
+    let Some(i) = tls_index(e) else { return EINVAL };
+    let d = proc::with_current(|c| c.c32.tls[i]);
     let base = ((d >> 16) & 0xff_ffff) as u32 | (((d >> 56) as u32) << 24);
     let limit = (d & 0xffff) as u32 | (((d >> 48) & 0xf) as u32) << 16;
     let typ = (d >> 40) & 0xff;
@@ -826,5 +893,5 @@ fn get_thread_area(p: u32) -> i64 {
         | if typ & 0x80 == 0 { 32 } else { 0 } // seg_not_present
         | (((d >> 52) & 1) as u32) << 6; // useable
     let flags = if d == 0 { 8 | 32 } else { flags };
-    match put(zx(p), [e as u32, base, limit, flags]) { Ok(()) => 0, Err(e) => e }
+    match put(zx(p), [e, base, limit, flags]) { Ok(()) => 0, Err(e) => e }
 }

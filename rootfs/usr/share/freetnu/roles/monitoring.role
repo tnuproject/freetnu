@@ -1,0 +1,10 @@
+# Server role: monitoring (format: docs/design/editions-contract.md, section 1)
+name=Monitoring (Prometheus node exporter)
+description=Publishes processor, memory, disk and network figures of this machine for a Prometheus server
+packages=prometheus-node-exporter
+services=node-exporter
+ports=9100/tcp
+default=no
+size=6
+order=95
+hint=add http://ADDRESS:9100/metrics to your Prometheus server. Anybody who reaches the port can read the figures: limit it with the firewall

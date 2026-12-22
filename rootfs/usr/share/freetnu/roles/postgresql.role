@@ -1,0 +1,9 @@
+# Server role: postgresql (format: docs/design/editions-contract.md, section 1)
+name=Database (PostgreSQL 17)
+description=SQL server for applications on this machine; the cluster is created at the first start
+packages=postgresql17 postgresql17-client
+services=postgresql
+default=no
+size=13
+order=45
+hint=sudo su postgres -c psql opens a shell as administrator. It answers on localhost only; settings and pg_hba.conf are in /var/lib/postgresql/17/data

@@ -8,6 +8,13 @@ pub fn human_size(b: u64) -> String {
     if i == 0 { alloc::format!("{}{}", b, U[0]) } else if v < 10.0 { alloc::format!("{:.1}{}", v, U[i]) } else { alloc::format!("{:.0}{}", v, U[i]) }
 }
 
+/// Compare package versions number by number (1.10 > 1.9; letters are ignored).
+pub fn vercmp(a: &str, b: &str) -> core::cmp::Ordering {
+    let num = |x: &str| -> u64 { let d: String = x.chars().filter(|c| c.is_ascii_digit()).collect(); d.parse().unwrap_or(0) };
+    let split = |v: &str| -> alloc::vec::Vec<u64> { v.split(|c| c == '.' || c == '-' || c == '_').map(num).collect() };
+    split(a).cmp(&split(b))
+}
+
 pub fn mode_string(mode: u32) -> String {
     let t = match mode & crate::sys::S_IFMT { crate::sys::S_IFDIR => 'd', crate::sys::S_IFLNK => 'l', crate::sys::S_IFCHR => 'c', crate::sys::S_IFIFO => 'p', 0o060000 => 'b', 0o140000 => 's', _ => '-' };
     let mut s = String::new(); s.push(t);

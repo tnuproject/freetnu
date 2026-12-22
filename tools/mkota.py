@@ -38,7 +38,8 @@ EXCLUDE_FILES = {
     "etc/passwd", "etc/shadow", "etc/group", "etc/gshadow", "etc/hostname", "etc/hosts", "etc/sudoers", "etc/fstab",
     "etc/resolv.conf", "etc/wlan.conf", "etc/tnu-update.conf", "etc/bootd/tmpfiles.conf", "etc/localtime",
 }
-EXCLUDE_PREFIXES = ("etc/tpkg/sources",)
+# state of the system (tnu-setup, bootctl), not part of any update
+EXCLUDE_PREFIXES = ("etc/tpkg/sources", "etc/freetnu/", "etc/sysctl.d/10-profile.conf", "etc/bootd/enabled/", "etc/bootd/disabled/")
 
 
 def excluded(rel):

@@ -1,0 +1,10 @@
+# Server role: proxy (format: docs/design/editions-contract.md, section 1)
+name=Load balancer (HAProxy)
+description=Spreads HTTP and TCP connections over several servers and checks that they are alive
+packages=haproxy
+services=haproxy
+ports=8080/tcp
+default=no
+size=2
+order=80
+hint=port 8080 forwards to the web server on this machine as an example: put your servers in /etc/haproxy/haproxy.cfg, check it with haproxy -c -f /etc/haproxy/haproxy.cfg

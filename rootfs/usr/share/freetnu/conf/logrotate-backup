@@ -1,0 +1,10 @@
+# FreeTNU: copied and emptied in place, no signal needed
+/var/log/backup.log {
+	weekly
+	rotate 8
+	missingok
+	notifempty
+	compress
+	delaycompress
+	copytruncate
+}

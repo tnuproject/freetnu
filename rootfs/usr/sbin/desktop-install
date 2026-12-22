@@ -1,0 +1,3 @@
+#!/bin/tsh
+# Kept for the name: tnu-setup makes any FreeTNU system a KDE Plasma desktop
+exec /usr/sbin/tnu-setup desktop "$@"

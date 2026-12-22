@@ -1,0 +1,11 @@
+# a first boot that has a desktop to install, switched off in the middle; firstboot-desktop-2.txt goes on
+#   install as for firstboot-1.txt on a 10G disk, then
+#   REPO=all QS_PORT=4740 QS_WAIT=2400 tests/qemu/run.sh none tests/qemu/firstboot-desktop.txt -m 6G -smp 4 -cpu max -drive file=build/test/hd.img,format=raw,if=ide,index=0 -nic user,model=e1000e
+WAIT login:
+SEND root\n
+WAIT assword
+SEND tester\n
+WAIT #
+SEND echo 'repo universe http://10.0.2.2:4758 stable' > /etc/tpkg/sources.list; echo 'profile desktop' > /etc/freetnu/firstboot; echo 'app mpv' >> /etc/freetnu/firstboot; bootctl start firstboot; while ! grep 'Setting up kwin' /var/log/firstboot.log; do sleep 1; done; cat /run/motd.d/10-firstboot; echo CUT"-NOW"\n
+WAIT CUT-NOW
+MON quit

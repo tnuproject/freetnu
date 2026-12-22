@@ -1,0 +1,11 @@
+# Server role: ssh (format: docs/design/editions-contract.md, section 1)
+name=Remote access (OpenSSH)
+description=Log in and copy files over the network; host keys are generated at the first start
+packages=openssh openssh-server
+services=sshd
+ports=22/tcp
+default=yes
+base=yes
+size=2
+order=10
+hint=ssh USER@ADDRESS (root only with a key). Put public keys in ~/.ssh/authorized_keys, then set PasswordAuthentication no in /etc/ssh/sshd_config.d/

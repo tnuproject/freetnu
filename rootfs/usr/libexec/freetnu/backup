@@ -1,0 +1,24 @@
+#!/bin/tsh
+# Backup with restic (server role "backup"): creates the repository the first
+# time, saves the paths, deletes what is older than the settings ask for.
+. /etc/freetnu/backup.conf
+if [ -z "$REPOSITORY" ]; then
+    echo "backup: no REPOSITORY in /etc/freetnu/backup.conf, nothing to do"
+    exit 0
+fi
+export RESTIC_REPOSITORY="$REPOSITORY"
+export RESTIC_PASSWORD_FILE=/etc/freetnu/backup.password
+export RESTIC_CACHE_DIR=/var/cache/restic
+mkdir -p /var/cache/restic
+date
+if ! restic cat config >/dev/null 2>&1; then
+    # fails when it exists but cannot be read (wrong password, no connection)
+    restic init || exit 1
+fi
+set_paths=""
+for p in $PATHS; do
+    [ -e "$p" ] && set_paths="$set_paths $p"
+done
+restic backup --exclude-caches $set_paths || exit 1
+restic forget --prune --keep-daily $KEEP_DAILY --keep-weekly $KEEP_WEEKLY --keep-monthly $KEEP_MONTHLY || exit 1
+echo "backup: done"

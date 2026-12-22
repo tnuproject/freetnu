@@ -2,7 +2,7 @@
 QEMU      ?= qemu-system-x86_64
 QEMU_MEM  ?= 1G
 OVMF      ?= $(firstword $(wildcard /opt/homebrew/share/qemu/edk2-x86_64-code.fd /usr/share/qemu/edk2-x86_64-code.fd /usr/share/OVMF/OVMF_CODE.fd))
-# editions: minimal (default), server, kde-desktop -> build/FreeTNU-<ver>-x86_64-<edition>.iso
+# editions: minimal (default), server, kde-desktop (or desktop) -> build/FreeTNU-<ver>-x86_64-<edition>.iso
 # (build/freetnu.iso links to the last one built)
 EDITION   ?= minimal
 ISO       := build/freetnu.iso
@@ -36,7 +36,7 @@ iso: third_party/limine/limine kernel rootfs
 iso-server:
 	$(MAKE) iso EDITION=server
 
-# KDE Plasma (Wayland), SDDM, Firefox and PipeWire preinstalled
+# KDE Plasma (Wayland), SDDM, PipeWire and the base applications preinstalled
 iso-desktop:
 	$(MAKE) iso EDITION=kde-desktop
 

@@ -1,0 +1,10 @@
+# what servers need from the kernel: tests/qemu/src/sigwait.c
+#   tests/qemu/mkdisk.sh build/test/disk.img
+#   QS_PORT=4740 tests/qemu/run.sh build/freetnu.iso tests/qemu/kernel-server.txt -drive file=build/test/disk.img,format=raw,if=ide,index=1
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d && /mnt/d/sigwait\n
+WAIT sigwait: end

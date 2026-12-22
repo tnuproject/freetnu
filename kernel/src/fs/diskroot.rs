@@ -47,8 +47,8 @@ static FREE_INOS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 static HIDDEN: Mutex<BTreeMap<u64, Vec<(String, u32, u8)>>> = Mutex::new(BTreeMap::new());
 /// Directories whose contents could not be read: never rewritten.
 static BROKEN: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
-/// RAM trees grafted over on-disk directories at boot: (path, disk node).
-static GRAFTS: Mutex<Vec<(String, Arc<Node>)>> = Mutex::new(Vec::new());
+/// RAM trees grafted over on-disk directories at boot: (parent, name, disk node).
+static GRAFTS: Mutex<Vec<(Arc<Node>, String, Arc<Node>)>> = Mutex::new(Vec::new());
 static SAVED_GEN: AtomicU64 = AtomicU64::new(0);
 static LAST_SYNC_ERR: AtomicU64 = AtomicU64::new(0);
 static SYNC_LOCK: Mutex<()> = Mutex::new(());
@@ -267,98 +267,124 @@ pub fn orphan(node: &Arc<Node>) {
 /// A subtree moved between the disk and a RAM directory.
 pub fn convert(node: &Arc<Node>, to_disk: bool) {
     if !mounted() { return; }
+    let mut todo = alloc::vec![node.clone()];
+    while let Some(n) = todo.pop() {
+        if convert_one(&n, to_disk) { todo.extend(vfs::entries(&n).into_iter().map(|e| e.1)); }
+    }
+}
+
+/// Returns whether to go on with what is in it.
+fn convert_one(node: &Arc<Node>, to_disk: bool) -> bool {
     if !to_disk { vfs::ensure(node); }
-    let children: Vec<Arc<Node>> = {
-        let mut g = node.inner.lock();
-        let disk_kind = matches!(g.kind, Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_) | Kind::Shm(_));
-        if let Kind::Shm(o) = &g.kind {
-            if to_disk {
-                o.attach(page_in);
-                register(o);
-            } else if !o.detach() {
-                crate::klog!("\x1b[31mext3: out of memory moving a {} MiB file off the disk\x1b[0m", o.size() >> 20);
-            }
-        }
+    let mut g = node.inner.lock();
+    let disk_kind = matches!(g.kind, Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_) | Kind::Shm(_));
+    if let Kind::Shm(o) = &g.kind {
         if to_disk {
-            if !disk_kind { return; }
-            g.xa_dirty = !g.xattrs.is_empty();
-            g.on_disk = true;
-            g.disk = 0;
-            g.saved_ver = 0;
-            g.dirty_from = 0;
-            if g.img == 0 { g.loaded = true; } // live files keep reading from the boot image
-        } else {
-            if !g.on_disk { return; }
-            g.on_disk = false;
-            if g.disk != 0 { FREE_INOS.lock().push(g.disk); ICACHE.lock().remove(&g.disk); }
-            g.disk = 0;
+            o.attach(page_in);
+            register(o);
+        } else if !o.detach() {
+            crate::klog!("\x1b[31mext3: out of memory moving a {} MiB file off the disk\x1b[0m", o.size() >> 20);
         }
-        match &g.kind { Kind::Dir(m) => m.values().cloned().collect(), _ => Vec::new() }
-    };
-    for c in children { convert(&c, to_disk); }
+    }
+    if to_disk {
+        if !disk_kind { return false; }
+        g.xa_dirty = !g.xattrs.is_empty();
+        g.on_disk = true;
+        g.disk = 0;
+        g.saved_ver = 0;
+        g.dirty_from = 0;
+        if g.img == 0 { g.loaded = true; } // live files keep reading from the boot image
+    } else {
+        if !g.on_disk { return false; }
+        g.on_disk = false;
+        if g.disk != 0 { FREE_INOS.lock().push(g.disk); ICACHE.lock().remove(&g.disk); }
+        g.disk = 0;
+    }
+    matches!(g.kind, Kind::Dir(_))
 }
 
 /// Can `node` move off the disk without breaking hard links?
 pub fn can_leave(node: &Arc<Node>) -> bool {
-    let g = node.inner.lock();
-    match &g.kind {
-        Kind::Dir(m) => { let c: Vec<_> = m.values().cloned().collect(); drop(g); c.iter().all(can_leave) }
-        Kind::File(_) => !g.on_disk || g.nlink <= 1,
-        _ => true,
+    let mut todo = alloc::vec![node.clone()];
+    while let Some(n) = todo.pop() {
+        { let g = n.inner.lock(); if matches!(g.kind, Kind::File(_)) && g.on_disk && g.nlink > 1 { return false; } }
+        todo.extend(vfs::entries(&n).into_iter().map(|e| e.1));
     }
+    true
 }
 
 // ------------------------------------------------------------ sync
 
-fn graft_original(path: &str) -> Option<Arc<Node>> {
-    if let Some((_, n)) = GRAFTS.lock().iter().find(|(p, _)| p == path) { return Some(n.clone()); }
-    vfs::MOUNTS.lock().iter().rev().find(|m| m.target == path).and_then(|m| m.original.clone())
-}
-
-fn join(dir: &str, name: &str) -> String {
-    if dir == "/" { alloc::format!("/{}", name) } else { alloc::format!("{}/{}", dir, name) }
-}
-
-/// The on-disk node behind a directory entry: the node itself, or what a
-/// RAM graft or mount covers.
-fn disk_child(path: &str, name: &str, c: &Arc<Node>) -> Option<Arc<Node>> {
+/// The on-disk node behind entry `name` of `dir`: the node itself, or what a
+/// RAM tree covers.
+fn disk_child(dir: &Arc<Node>, name: &str, c: &Arc<Node>) -> Option<Arc<Node>> {
     if c.inner.lock().on_disk { return Some(c.clone()); }
     if !c.is_dir() { return None; }
-    graft_original(&join(path, name)).filter(|o| o.inner.lock().on_disk)
+    GRAFTS.lock().iter().find(|g| Arc::ptr_eq(&g.0, dir) && g.1 == name).map(|g| g.2.clone()).filter(|o| o.inner.lock().on_disk)
 }
 
 struct Ctx { err: Option<&'static str>, files: usize, dirs: usize }
 
-fn sync_dir(fs: &mut Fs, node: &Arc<Node>, parent: u32, path: &str, cx: &mut Ctx) {
-    let (ino, loaded, changed, children) = {
-        let g = node.inner.lock();
-        let ch: Vec<(String, Arc<Node>)> = match &g.kind { Kind::Dir(m) if g.loaded => m.iter().map(|(k, v)| (k.clone(), v.clone())).collect(), _ => Vec::new() };
-        (g.disk, g.loaded, g.ver != g.saved_ver, ch)
-    };
-    let mut entries: Vec<(String, u32, u8)> = Vec::with_capacity(children.len());
-    let mut subdirs = 0u16;
-    for (name, c) in &children {
-        let Some(c) = disk_child(path, name, c) else { continue };
-        let (dir, new) = { let g = c.inner.lock(); (matches!(g.kind, Kind::Dir(_)), g.disk == 0) };
-        if dir {
-            if new {
-                let mode = S_IFDIR | (c.inner.lock().mode & 0o7777) as u16;
-                match fs.alloc_inode(mode, ino) {
-                    Ok(n) => { let mut g = c.inner.lock(); g.disk = n; g.saved_ver = 0; ICACHE.lock().insert(n, Arc::downgrade(&c)); }
-                    Err(e) => { cx.err = Some(e); continue; }
-                }
-            }
-            sync_dir(fs, &c, ino, &join(path, name), cx);
-            subdirs += 1;
-        } else {
-            sync_leaf(fs, &c, ino, cx);
-        }
+/// A directory being written: what is in it comes first.
+struct Open {
+    node: Arc<Node>,
+    ino: u32,
+    parent: u32,
+    loaded: bool,
+    changed: bool,
+    children: alloc::vec::IntoIter<(String, Arc<Node>)>,
+    entries: Vec<(String, u32, u8)>,
+    subdirs: u16,
+    /// the subdirectory being written now
+    below: Option<(String, Arc<Node>)>,
+}
+
+impl Open {
+    fn new(node: &Arc<Node>, parent: u32) -> Open {
+        let (ino, loaded, changed) = { let g = node.inner.lock(); (g.disk, g.loaded, g.ver != g.saved_ver) };
+        let children = if loaded { vfs::entries(node) } else { Vec::new() };
+        Open { node: node.clone(), ino, parent, loaded, changed, entries: Vec::with_capacity(children.len()), children: children.into_iter(), subdirs: 0, below: None }
+    }
+    fn entry(&mut self, name: String, c: &Arc<Node>) {
         let g = c.inner.lock();
         if g.disk != 0 {
             let ft = match g.kind { Kind::Dir(_) => FT_DIR, Kind::Symlink(_) => FT_SYMLINK, _ => FT_REG };
-            entries.push((name.clone(), g.disk, ft));
+            self.entries.push((name, g.disk, ft));
         }
     }
+}
+
+fn sync_tree(fs: &mut Fs, root: &Arc<Node>, cx: &mut Ctx) {
+    let mut open = alloc::vec![Open::new(root, ext2::ROOT_INO)];
+    while let Some(d) = open.last_mut() {
+        if let Some((name, c)) = d.below.take() { d.subdirs += 1; d.entry(name, &c); }
+        let Some((name, c)) = d.children.next() else {
+            if let Some(d) = open.pop() { sync_dir(fs, d, cx); }
+            continue;
+        };
+        let Some(c) = disk_child(&d.node, &name, &c) else { continue };
+        let (dir, new) = { let g = c.inner.lock(); (matches!(g.kind, Kind::Dir(_)), g.disk == 0) };
+        if !dir {
+            sync_leaf(fs, &c, d.ino, cx);
+            d.entry(name, &c);
+            continue;
+        }
+        if new {
+            let mode = S_IFDIR | (c.inner.lock().mode & 0o7777) as u16;
+            match fs.alloc_inode(mode, d.ino) {
+                Ok(n) => { let mut g = c.inner.lock(); g.disk = n; g.saved_ver = 0; ICACHE.lock().insert(n, Arc::downgrade(&c)); }
+                Err(e) => { cx.err = Some(e); continue; }
+            }
+        }
+        let next = Open::new(&c, d.ino);
+        d.below = Some((name, c));
+        open.push(next);
+    }
+}
+
+/// Write a directory whose contents are written.
+fn sync_dir(fs: &mut Fs, d: Open, cx: &mut Ctx) {
+    let Open { node, ino, parent, loaded, changed, mut entries, subdirs, .. } = d;
     if !changed || !loaded || BROKEN.lock().contains(&node.ino) {
         if changed && !loaded {
             // metadata only (chmod/chown/utime on a directory never listed)
@@ -438,34 +464,36 @@ fn cache_budget() -> usize {
 
 /// Drop the data of clean on-disk files nobody has open. Returns the bytes
 /// still cached.
-fn evict(node: &Arc<Node>, force: bool, freed: &mut usize) -> usize {
-    // try_lock: this also runs from inside a write that holds a node lock
-    let Some(mut g) = node.inner.try_lock() else { return 0 };
+fn evict(root: &Arc<Node>, force: bool, freed: &mut usize) -> usize {
     let mut kept = 0usize;
-    let Kind::Dir(m) = &mut g.kind else { return 0 };
-    for c in m.values() {
-        let Some(mut guard) = c.inner.try_lock() else { continue };
-        let cg = &mut *guard;
-        if !cg.loaded { continue; }
-        // files whose data can be read again: from the disk, or from the boot image
-        let backed = cg.on_disk || cg.img != 0;
-        // only the directory holds it: no open file, mapping or other link
-        let idle = Arc::strong_count(c) == 1 && cg.nlink <= 1
-            && (cg.img != 0 || (cg.dirty_from == CLEAN && cg.ver == cg.saved_ver && cg.disk != 0));
-        let is_dir = match &mut cg.kind {
-            Kind::File(d) if backed && !d.is_empty() => {
-                if idle && force {
-                    *freed += d.len();
-                    *d = Vec::new();
-                    cg.loaded = false;
-                } else { kept += d.len(); }
-                false
+    let mut once = vfs::Once::new();
+    let mut todo = alloc::vec![root.clone()];
+    while let Some(node) = todo.pop() {
+        if !once.first(&node) { continue; }
+        // try_lock: this also runs from inside a write that holds a node lock
+        let Some(mut g) = node.inner.try_lock() else { continue };
+        let Kind::Dir(m) = &mut g.kind else { continue };
+        for c in m.values() {
+            let Some(mut guard) = c.inner.try_lock() else { continue };
+            let cg = &mut *guard;
+            if !cg.loaded { continue; }
+            // files whose data can be read again: from the disk, or from the boot image
+            let backed = cg.on_disk || cg.img != 0;
+            // only the directory holds it: no open file, mapping or other link
+            let idle = Arc::strong_count(c) == 1 && cg.nlink <= 1
+                && (cg.img != 0 || (cg.dirty_from == CLEAN && cg.ver == cg.saved_ver && cg.disk != 0));
+            match &mut cg.kind {
+                Kind::File(d) if backed && !d.is_empty() => {
+                    if idle && force {
+                        *freed += d.len();
+                        *d = Vec::new();
+                        cg.loaded = false;
+                    } else { kept += d.len(); }
+                }
+                Kind::Dir(_) => todo.push(c.clone()),
+                _ => {}
             }
-            Kind::Dir(_) => true,
-            _ => false,
-        };
-        drop(guard);
-        if is_dir { kept += evict(c, force, freed); }
+        }
     }
     kept
 }
@@ -478,7 +506,7 @@ pub fn sync() -> i64 {
     let mut guard = FS.lock();
     let Some(fs) = guard.as_mut() else { return 0 };
     let mut cx = Ctx { err: None, files: 0, dirs: 0 };
-    sync_dir(fs, &root, ext2::ROOT_INO, "/", &mut cx);
+    sync_tree(fs, &root, &mut cx);
     // inodes nobody references any more
     let mut gone: Vec<u32> = core::mem::take(&mut *FREE_INOS.lock());
     ORPHANS.lock().retain(|n| {
@@ -573,8 +601,8 @@ pub fn mount_root(dev: usize) -> Result<(usize, usize), &'static str> {
         };
         let (parent, name) = vfs::split_parent(p);
         let Ok(pdir) = vfs::lookup(&parent, true) else { continue };
-        if let Kind::Dir(m) = &mut pdir.inner.lock().kind { m.insert(name, ram); }
-        GRAFTS.lock().push((String::from(*p), target));
+        if let Kind::Dir(m) = &mut pdir.inner.lock().kind { m.insert(name.clone(), ram); }
+        GRAFTS.lock().push((pdir, name, target));
     }
     if let Ok(n) = vfs::lookup("/tmp", true) { n.inner.lock().mode = 0o1777; }
     if let Ok(n) = vfs::lookup("/var/tmp", true) { n.inner.lock().mode = 0o1777; }

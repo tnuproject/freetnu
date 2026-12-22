@@ -8,6 +8,8 @@ use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
+use spin::Mutex;
 
 pub const SOCK_STREAM: u32 = 1;
 pub const SOCK_DGRAM: u32 = 2;
@@ -78,7 +80,10 @@ pub struct Socket {
     pub unix_path: Option<String>,
     pub peer: Option<usize>,
     pub stream: VecDeque<u8>,
-    pub unix_fds: VecDeque<Vec<FileRef>>,
+    /// Descriptors under way in `stream`, with where their message starts and
+    /// ends, counted like `stream_read`: all bytes ever read from it.
+    pub unix_fds: VecDeque<(u64, u64, Vec<FileRef>)>,
+    pub stream_read: u64,
     pub peer_cred: (u32, u32, u32),
     pub peer_closed: bool,
     // AF_PACKET
@@ -98,7 +103,7 @@ impl NetState {
             uid, pid: 0, gid: 0, rq: VecDeque::new(), rq_bytes: 0, rcvbuf: 212_992, sndbuf: 212_992, accept_q: VecDeque::new(), backlog: 0,
             listen_parent: None, reuseaddr: false, broadcast: false, bind_dev: 0, v6only: false, nodelay: false, keepalive: false, ttl: 0,
             hdrincl: false, shut_rd: false, shut_wr: false, pending_connect: false, rcvtimeo: 0, sndtimeo: 0, linger: None, pktinfo: false,
-            unix_path: None, peer: None, stream: VecDeque::new(), unix_fds: VecDeque::new(), peer_cred: (0, 0, 0), peer_closed: false,
+            unix_path: None, peer: None, stream: VecDeque::new(), unix_fds: VecDeque::new(), stream_read: 0, peer_cred: (0, 0, 0), peer_closed: false,
             pkt_proto: 0, pkt_ifindex: 0, nl_reply: VecDeque::new(),
         });
         id
@@ -124,9 +129,9 @@ pub fn create(domain: u16, stype: u32, proto: u32, c: &Creds) -> Result<SocketRe
     match (d, t) {
         (Domain::Inet | Domain::Inet6, SOCK_STREAM) if proto == 0 || proto == 6 => {}
         (Domain::Inet | Domain::Inet6, SOCK_DGRAM) if proto == 0 || proto == 17 || proto == 1 || proto == 58 => {}
-        (Domain::Inet | Domain::Inet6, SOCK_RAW) => { if c.uid != 0 { return Err(-1); } }
+        (Domain::Inet | Domain::Inet6, SOCK_RAW) => { if !crate::proc::cred::capable(crate::proc::cred::CAP_NET_RAW) { return Err(-1); } }
         (Domain::Unix, SOCK_STREAM | SOCK_DGRAM | SOCK_SEQPACKET) => {}
-        (Domain::Packet, SOCK_RAW | SOCK_DGRAM) => { if c.uid != 0 { return Err(-1); } }
+        (Domain::Packet, SOCK_RAW | SOCK_DGRAM) => { if !crate::proc::cred::capable(crate::proc::cred::CAP_NET_RAW) { return Err(-1); } }
         (Domain::Netlink, SOCK_RAW | SOCK_DGRAM) => {}
         _ => return Err(EPROTONOSUPPORT),
     }
@@ -149,7 +154,23 @@ pub fn release(s: &SocketRef) {
         n.drain_loopback();
         r
     };
-    drop(leftovers);
+    drop_files(leftovers);
+}
+
+/// Drop descriptors that were on their way through a socket. One can be a
+/// socket with more in it, and so on for as long as a user likes: the
+/// outermost call drops them all, from a list.
+pub fn drop_files(files: Vec<FileRef>) {
+    static LEFT: Mutex<Vec<FileRef>> = Mutex::new(Vec::new());
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if files.is_empty() { return; }
+    LEFT.lock().extend(files);
+    if BUSY.swap(true, Ordering::Relaxed) { return; }
+    loop {
+        let next = LEFT.lock().pop(); // (unlocked before it is dropped)
+        if next.is_none() { break; }
+    }
+    BUSY.store(false, Ordering::Relaxed);
 }
 
 fn close(n: &mut NetState, id: usize) -> Vec<FileRef> {
@@ -160,7 +181,7 @@ fn close(n: &mut NetState, id: usize) -> Vec<FileRef> {
     let domain = so.domain;
     let stype = so.stype;
     for d in so.rq.drain(..) { out.extend(d.fds); }
-    for v in so.unix_fds.drain(..) { out.extend(v); }
+    for v in so.unix_fds.drain(..) { out.extend(v.2); }
     let accept: Vec<usize> = so.accept_q.drain(..).collect();
     match domain {
         Domain::Unix => { super::unix::close(n, id); }
@@ -372,6 +393,7 @@ pub fn sockname(s: &SocketRef, peer: bool) -> Result<Vec<u8>, i64> {
 pub const MSG_OOB: u32 = 1;
 pub const MSG_PEEK: u32 = 2;
 pub const MSG_DONTWAIT: u32 = 0x40;
+pub const MSG_CTRUNC: u32 = 8;
 pub const MSG_TRUNC: u32 = 0x20;
 pub const MSG_WAITALL: u32 = 0x100;
 pub const MSG_NOSIGNAL: u32 = 0x4000;
@@ -430,6 +452,9 @@ pub fn recv(s: &SocketRef, f: &FileRef, buf: &mut [u8], flags: u32, nonblock: bo
         let n_ret = if flags & MSG_TRUNC != 0 { d.data.len() } else { k };
         Ok(RecvResult { n: n_ret as i64, from: Some(from), fds: d.fds, truncated: k < d.data.len(), pktinfo: Some((d.ifindex, d.dst)) })
     });
+    // edge-triggered epoll: data was taken, or there was none left
+    let took = match &res { Ok(r) => flags & MSG_PEEK == 0 && (r.n != 0 || r.from.is_some()), Err(_) => true };
+    if took { f.lock().rd_seq += 1; }
     match res {
         Ok(r) => Ok(r),
         Err(EAGAIN) if !nonblock && flags & MSG_DONTWAIT == 0 => block(f),
@@ -470,6 +495,7 @@ pub fn send(s: &SocketRef, f: &FileRef, data: &[u8], to: Option<&[u8]>, flags: u
         let local = so.local;
         udp::output(n, &local, &SockAddr { ip: dip, port: dst.port }, data, ttl, dev).map(|k| k as i64)
     });
+    if !matches!(res, Ok(v) if v == data.len() as i64) { f.lock().wr_seq += 1; }
     match res {
         Ok(v) => Io::Done(v),
         Err(EAGAIN) if !nonblock && flags & MSG_DONTWAIT == 0 => Io::Block(crate::proc::Block::Files(alloc::vec![(f.clone(), POLLOUT)], 0)),
@@ -524,6 +550,23 @@ pub fn poll(s: &SocketRef) -> u16 {
         r |= POLLOUT;
     }
     r
+}
+
+/// What changes when something arrives or the connection changes state, for
+/// edge-triggered epoll (reader, writer).
+pub fn edge(s: &SocketRef) -> (u64, u64) {
+    use crate::fs::epoll::fold;
+    let g = super::NET.lock();
+    let Some(so) = g.as_ref().and_then(|n| n.sockets.get(&s.id)) else { return (0, 0) };
+    let state = so.state as u64;
+    let (len, fin, err, ts) = match g.as_ref().and_then(|n| n.tcp.get(&s.id)) {
+        Some(cb) => (cb.rcvbuf.len() as u64, cb.rcv_fin as u64, cb.error as u64, cb.state as u64),
+        None => (0, 0, 0, u64::MAX),
+    };
+    let gone = (so.domain == Domain::Unix && so.peer.is_none()) as u64;
+    (fold(&[so.stream.len() as u64, so.rq.len() as u64, so.accept_q.len() as u64, so.nl_reply.len() as u64, so.peer_closed as u64,
+            so.shut_rd as u64, so.error as u64, state, gone, len, fin, err, ts]),
+     fold(&[so.error as u64, state, gone, err, (ts == u64::MAX) as u64]))
 }
 
 /// FIONREAD / SIOCINQ
@@ -605,6 +648,7 @@ pub fn getsockopt(s: &SocketRef, level: i32, opt: i32) -> Result<Vec<u8>, i64> {
             (1, 39) => i(match so.domain { Domain::Inet => 2, Domain::Inet6 => 10, Domain::Unix => 1, Domain::Packet => 17, Domain::Netlink => 16 }),
             (1, 17) => {
                 let (p, u, g) = so.peer_cred;
+                let (u, g) = crate::proc::cred::view_ids(u, g);
                 let mut b = Vec::new();
                 b.extend_from_slice(&p.to_le_bytes()); b.extend_from_slice(&u.to_le_bytes()); b.extend_from_slice(&g.to_le_bytes());
                 Ok(b)
@@ -621,6 +665,9 @@ pub fn getsockopt(s: &SocketRef, level: i32, opt: i32) -> Result<Vec<u8>, i64> {
             }
             (0, 2) => i(if so.ttl == 0 { 64 } else { so.ttl as i32 }),
             (41, 26) => i(so.v6only as i32),
+            // IP_OPTIONS: none came. Not four zero bytes: sshd refuses connections
+            // with IP options (they could be source routed)
+            (0, 4) => Ok(Vec::new()),
             (0, _) | (41, _) | (6, _) => i(0),
             _ => Err(ENOPROTOOPT),
         }

@@ -2,11 +2,18 @@
 //!
 //! Units live in /etc/bootd/services/*.service (INI-like). bootd starts them
 //! in lexical order, supervises them (Restart=always|on-failure|no), reaps
-//! orphans and accepts commands from `bootctl` through /run/bootd/control.
+//! orphans, keeps their logs small and serves the requests of `bootctl`
+//! (tnu::bootd). Nothing in the main loop waits for a process: a daemon that
+//! ignores SIGTERM must not stop init from doing its other work.
+//!
+//! Unit keys: Description, Exec, Type=simple|oneshot, Restart, User, Enabled,
+//! Foreground, Tty, TimeoutStart (oneshot, default 300 s), TimeoutStop
+//! (default 10 s, then SIGKILL), ReloadSignal (default HUP), LogMax (4M).
 #![no_std]
 #![no_main]
 use tnu::prelude::*;
-use tnu::{fs, sys, term};
+use tnu::{bootd as proto, fs, sys, term};
+use tnu::process::{exit_code, WNOHANG};
 
 tnu::entry!(main);
 
@@ -15,7 +22,7 @@ enum Restart { No, Always, OnFailure }
 #[derive(Clone, Copy, PartialEq)]
 enum Kind { Simple, Oneshot }
 #[derive(Clone, Copy, PartialEq)]
-enum St { Inactive, Running, Exited, Failed, Stopped }
+enum St { Inactive, Running, Exited, Failed, Stopped, Stopping, Waiting }
 
 struct Unit {
     name: String,
@@ -34,7 +41,29 @@ struct Unit {
     restarts: u32,
     last_start: u64,
     exit_code: i32,
+    timeout_start: u64,
+    timeout_stop: u64,
+    stop_sig: i32,
+    reload_sig: i32,
+    log_max: u64,
+    /// quick failures in a row; more than FAIL_LIMIT and bootd gives up
+    fails: u32,
+    /// Waiting: when to start again. Stopping: when to send SIGKILL
+    due: u64,
+    killed: bool,
 }
+
+/// A bootctl request that is answered once the unit gets there.
+#[derive(Clone, Copy, PartialEq)]
+enum Goal { Up, Down, Cycle }
+struct Wait { id: String, unit: String, goal: Goal, since: u64 }
+
+const FAIL_LIMIT: u32 = 5;
+/// a service that fails within this time after its start counts as failing quickly
+const QUICK_MS: u64 = 10_000;
+/// a started daemon still running after this long is reported as started
+const SETTLE_MS: u64 = 1000;
+const KEEP_LOGS: usize = 3;
 
 const OK: &str = "\x1b[1;32m  OK  \x1b[0m";
 const FAIL: &str = "\x1b[1;31mFAILED\x1b[0m";
@@ -49,33 +78,36 @@ fn load_keymap(k: &str) {
     }
 }
 
-/// /etc/bootd/services/NAME.service, with the enable state set by bootctl
-/// (/etc/bootd/enabled/NAME, /etc/bootd/disabled/NAME) over its Enabled= line
-fn unit_file(arg: &str) -> Option<String> {
-    if arg.contains('/') || arg.is_empty() { return None; }
-    if fs::exists(&format!("/etc/bootd/services/{}.service", arg)) { return Some(String::from(arg)); }
-    let mut names: Vec<String> = fs::read_dir("/etc/bootd/services").unwrap_or_default().into_iter().map(|e| e.name).collect();
-    names.sort();
-    names.into_iter().filter_map(|n| n.strip_suffix(".service").map(String::from))
-        .find(|n| n.split_once('-').map(|(p, rest)| p.bytes().all(|b| b.is_ascii_digit()) && rest == arg).unwrap_or(false))
+fn load_unit(name: &str) -> Option<Unit> {
+    let mut text = fs::read_to_string(&format!("{}/{}.service", proto::UNITS, name)).ok()?;
+    // settings of the administrator (and of FreeTNU for the units of packages):
+    // an update of the package replaces the unit, not this
+    if let Ok(t) = fs::read_to_string(&format!("/etc/bootd/override/{}", proto::short(name))) { text.push('\n'); text.push_str(&t); }
+    let mut u = parse_unit(name, &text);
+    u.enabled = proto::is_enabled("", name);
+    Some(u)
 }
 
-fn load_unit(name: &str) -> Option<Unit> {
-    if name.contains('/') || name.is_empty() { return None; }
-    let text = fs::read_to_string(&format!("/etc/bootd/services/{}.service", name)).ok()?;
-    let mut u = parse_unit(name, &text);
-    // markers by unit name (65-nginx) or short name (nginx)
-    let short = name.split_once('-').filter(|(p, _)| p.bytes().all(|b| b.is_ascii_digit())).map(|(_, r)| r).unwrap_or(name);
-    for n in [name, short] {
-        if fs::exists(&format!("/etc/bootd/enabled/{}", n)) { u.enabled = true; }
-        if fs::exists(&format!("/etc/bootd/disabled/{}", n)) { u.enabled = false; }
-    }
-    Some(u)
+/// "90", "90s", "5m" in milliseconds
+fn duration(v: &str) -> Option<u64> {
+    let (n, k) = match v.strip_suffix('m') { Some(n) => (n, 60_000), None => (v.strip_suffix('s').unwrap_or(v), 1000) };
+    n.trim().parse::<u64>().ok().filter(|n| *n > 0 && *n <= 86_400).map(|n| n * k)
+}
+
+/// "512K", "4M", plain bytes
+fn bytes(v: &str) -> Option<u64> {
+    let (n, k) = if let Some(n) = v.strip_suffix('K') { (n, 1 << 10) } else if let Some(n) = v.strip_suffix('M') { (n, 1 << 20) } else { (v, 1) };
+    n.trim().parse::<u64>().ok().filter(|n| *n <= 1 << 20 || k == 1).map(|n| (n * k).max(4096))
+}
+
+fn signal(v: &str) -> Option<i32> {
+    Some(match v.trim_start_matches("SIG") { "HUP" => 1, "INT" => 2, "QUIT" => 3, "USR1" => 10, "USR2" => 12, "TERM" => 15, "WINCH" => 28, x => x.parse().ok().filter(|n| (1..=64).contains(n))? })
 }
 
 fn parse_unit(name: &str, text: &str) -> Unit {
     let mut u = Unit { name: String::from(name), desc: String::from(name), exec: Vec::new(), kind: Kind::Simple, restart: Restart::No,
-        user: 0, group: 0, enabled: true, foreground: false, tty: None, pid: 0, state: St::Inactive, restarts: 0, last_start: 0, exit_code: 0 };
+        user: 0, group: 0, enabled: true, foreground: false, tty: None, pid: 0, state: St::Inactive, restarts: 0, last_start: 0, exit_code: 0,
+        timeout_start: 300_000, timeout_stop: 10_000, stop_sig: 15, reload_sig: 1, log_max: 4 << 20, fails: 0, due: 0, killed: false };
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with('[') { continue; }
@@ -95,6 +127,11 @@ fn parse_unit(name: &str, text: &str) -> Unit {
             }
             "Enabled" => u.enabled = v != "no" && v != "false",
             "Foreground" => u.foreground = v == "yes" || v == "true",
+            "TimeoutStart" => if let Some(d) = duration(v) { u.timeout_start = d },
+            "TimeoutStop" => if let Some(d) = duration(v) { u.timeout_stop = d },
+            "StopSignal" => if let Some(n) = signal(v) { u.stop_sig = n },
+            "ReloadSignal" => if let Some(n) = signal(v) { u.reload_sig = n },
+            "LogMax" => if let Some(n) = bytes(v) { u.log_max = n },
             "Tty" => { u.tty = Some(String::from(v)); u.foreground = true; }
             _ => {}
         }
@@ -123,8 +160,13 @@ fn chown_r(p: &str, uid: u32, gid: u32) {
     if fs::is_dir(p) { if let Ok(es) = fs::read_dir(p) { for e in es { chown_r(&fs::join(p, &e.name), uid, gid); } } }
 }
 
+/// Start (or start again) a unit. The unit file is read again first: a package
+/// upgrade or an edit takes effect at the next start, without a reload command.
 fn start(u: &mut Unit) {
-    if u.exec.is_empty() { u.state = St::Failed; return; }
+    if let Some(n) = load_unit(&u.name) {
+        *u = Unit { restarts: u.restarts, fails: u.fails, ..n };
+    }
+    if u.exec.is_empty() { u.state = St::Failed; u.exit_code = 127; return; }
     let env = vec![
         String::from("PATH=/bin:/sbin:/usr/bin:/usr/sbin:/Applications/.bin"),
         String::from("TERM=freetnu"), String::from("HOME=/root"), String::from("LANG=C.UTF-8"),
@@ -156,13 +198,13 @@ fn start(u: &mut Unit) {
             if null > 2 { sys::close(null as i32); }
             if log > 2 { sys::close(log as i32); }
         }
-        if u.user != 0 { sys::setgid(if u.group != 0 { u.group } else { u.user }); sys::setuid(u.user); }
+        if u.user != 0 { let g = if u.group != 0 { u.group } else { u.user }; sys::setgroups(&[g]); sys::setgid(g); sys::setuid(u.user); }
         let argv: Vec<&str> = u.exec.iter().map(|s| s.as_str()).collect();
         let r = sys::execve(argv[0], &argv, &env);
         eprintln!("bootd: {}: exec {}: {}", u.name, argv[0], sys::strerror(r));
         sys::exit(127);
     }
-    if pid < 0 { u.state = St::Failed; return; }
+    if pid < 0 { u.state = St::Failed; u.exit_code = 126; return; }
     u.pid = pid as i32;
     u.state = St::Running;
     u.last_start = sys::clock_monotonic_ms();
@@ -171,28 +213,227 @@ fn start(u: &mut Unit) {
 fn write_status(units: &[Unit]) {
     let mut s = String::new();
     for u in units {
-        let st = match u.state { St::Inactive => "inactive", St::Running => "running", St::Exited => "exited", St::Failed => "failed", St::Stopped => "stopped" };
+        let st = match u.state { St::Inactive => "inactive", St::Running => "running", St::Exited => "exited", St::Failed => "failed", St::Stopped => "stopped", St::Stopping => "stopping", St::Waiting => "restarting" };
         s.push_str(&format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\n", u.name, st, u.pid, u.restarts, u.exit_code, if u.enabled { "enabled" } else { "disabled" }, u.desc));
     }
-    let _ = fs::write("/run/bootd/status", s.as_bytes());
+    let _ = proto::put("/run/bootd/status", s.as_bytes(), 0o644);
+}
+
+/// Something the administrator should find later: the console belongs to the
+/// login prompt by now, so it goes to bootd's own log and to dmesg.
+fn note(msg: &str) {
+    let _ = fs::append("/var/log/bootd/bootd.log", format!("{} {}\n", tnu::time::format_date(tnu::time::now()), msg).as_bytes());
+    sys::klog(&format!("bootd: {}", msg));
+}
+
+/// Ask a unit to stop; reap() and timers() see it through.
+fn stop(u: &mut Unit) {
+    if u.pid <= 0 { if matches!(u.state, St::Waiting | St::Running) { u.state = St::Stopped; } u.due = 0; return; }
+    if u.state == St::Stopping { return; }
+    u.state = St::Stopping;
+    u.killed = false;
+    u.due = sys::clock_monotonic_ms() + u.timeout_stop;
+    // the whole process group: a start script and what it runs
+    if sys::kill(-u.pid, u.stop_sig) < 0 { sys::kill(u.pid, u.stop_sig); }
+}
+
+/// The main process of a unit is gone.
+fn exited(u: &mut Unit, code: i32) {
+    let pid = u.pid;
+    let ran = sys::clock_monotonic_ms() - u.last_start;
+    u.pid = 0;
+    u.exit_code = code;
+    // workers of a crashed or stopped master would keep its ports busy. After a
+    // clean exit they are the point (dhclient -q goes to the background), and
+    // the background jobs of a login session belong to the user
+    if !u.foreground && (code != 0 || u.state == St::Stopping) { sys::kill(-pid, 9); }
+    if u.state == St::Stopping { u.state = St::Stopped; u.due = 0; return; }
+    u.state = if code == 0 { St::Exited } else { St::Failed };
+    let again = match u.restart { Restart::Always => true, Restart::OnFailure => code != 0, Restart::No => false };
+    if !again { return; }
+    let quick = ran < 1000 || (code != 0 && ran < QUICK_MS);
+    u.fails = if quick { u.fails + 1 } else { 0 };
+    u.restarts += 1;
+    if u.foreground {
+        // the way into the system: never given up, only slowed down
+        if u.tty.is_none() { term::cooked(); }
+        if !quick || u.fails < 3 { start(u); return; }
+        u.due = sys::clock_monotonic_ms() + 2000;
+    } else {
+        if u.fails > FAIL_LIMIT {
+            note(&format!("{}: failed {} times in a row (exit {}), giving up; see: bootctl logs {}", u.name, u.fails, code, proto::short(&u.name)));
+            return;
+        }
+        // 0.2 s, 0.4 s ... 6.4 s: gives a missing dependency time to appear
+        u.due = sys::clock_monotonic_ms() + (100 << u.fails.min(6));
+    }
+    u.state = St::Waiting;
+}
+
+/// Deadlines: restarts that are due, stops and oneshot jobs that take too long.
+fn timers(units: &mut [Unit]) -> bool {
+    let now = sys::clock_monotonic_ms();
+    let mut changed = false;
+    for u in units.iter_mut() {
+        match u.state {
+            St::Waiting if now >= u.due => { u.due = 0; start(u); changed = true; }
+            St::Stopping if now >= u.due && !u.killed => {
+                note(&format!("{}: still running {} s after the stop signal, killed", u.name, u.timeout_stop / 1000));
+                sys::kill(-u.pid, 9); sys::kill(u.pid, 9);
+                u.killed = true;
+            }
+            St::Running if u.kind == Kind::Oneshot && now - u.last_start > u.timeout_start && !u.killed => {
+                note(&format!("{}: not finished after {} s, killed", u.name, u.timeout_start / 1000));
+                sys::kill(-u.pid, 9); sys::kill(u.pid, 9);
+                u.killed = true;
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
+/// Logs that grew past LogMax: NAME.log -> NAME.log.1 ... .3. The daemon keeps
+/// its descriptor (opened O_APPEND), so the file is copied and then emptied.
+fn rotate_logs(units: &[Unit]) {
+    for (name, max) in units.iter().filter(|u| !u.foreground).map(|u| (u.name.as_str(), u.log_max)).chain([("bootd", 1 << 20)]) {
+        let log = format!("{}/{}.log", proto::LOGS, name);
+        if sys::stat(&log).map(|s| s.size <= max).unwrap_or(true) { continue; }
+        for i in (1..KEEP_LOGS).rev() { sys::rename(&format!("{}.{}", log, i), &format!("{}.{}", log, i + 1)); }
+        if fs::copy_file(&log, &format!("{}.1", log)).is_err() { sys::unlink(&format!("{}.1", log)); }
+        // emptied even when the copy failed: a full disk is the worse problem
+        let fd = sys::open(&log, sys::O_WRONLY | sys::O_TRUNC, 0);
+        if fd >= 0 { sys::close(fd as i32); }
+    }
+}
+
+fn reply(id: &str, code: i32, msg: &str) {
+    if id.is_empty() { return; } // came through the old control file
+    let _ = proto::put(&format!("{}/{}", proto::REPLIES, id), format!("{}\n{}\n", code, msg).as_bytes(), 0o600);
+}
+
+/// Answer the requests whose unit has arrived (or has failed to).
+fn answer(units: &mut [Unit], waits: &mut Vec<Wait>) {
+    let now = sys::clock_monotonic_ms();
+    waits.retain_mut(|w| {
+        let Some(u) = units.iter_mut().find(|u| u.name == w.unit) else { reply(&w.id, 1, "the unit is gone"); return false };
+        let name = proto::short(&u.name);
+        match (w.goal, u.state) {
+            (Goal::Down | Goal::Cycle, St::Stopping) => {
+                // SIGKILL cannot be ignored, but a process inside a stuck device call dies late
+                if !u.killed || now < u.due + 5000 { return true; }
+                reply(&w.id, 1, &format!("{} (pid {}) does not die, not even after SIGKILL", name, u.pid));
+                false
+            }
+            (Goal::Down, _) => { reply(&w.id, 0, ""); false }
+            (Goal::Cycle, _) => { start(u); w.goal = Goal::Up; w.since = now; true }
+            (Goal::Up, St::Running) => {
+                if u.kind == Kind::Oneshot || now - u.last_start < SETTLE_MS { return true; }
+                reply(&w.id, 0, "");
+                false
+            }
+            (Goal::Up, St::Exited) => { reply(&w.id, 0, ""); false }
+            (Goal::Up, St::Stopping | St::Stopped) => { reply(&w.id, 1, &format!("{} was stopped while starting", name)); false }
+            (Goal::Up, st) => {
+                let why = match u.exit_code { 126 => String::from("cannot create a process"), 127 => String::from("its program cannot be executed"),
+                    _ if u.killed => format!("not finished after {} s", u.timeout_start / 1000), c => format!("exit code {}", c) };
+                reply(&w.id, 1, &format!("{} failed to start ({}){}; see: bootctl logs {}", name, why, if st == St::Waiting { ", retrying" } else { "" }, name));
+                false
+            }
+        }
+    });
+}
+
+/// One line from bootctl: `command [unit]`.
+fn command(units: &mut Vec<Unit>, waits: &mut Vec<Wait>, id: &str, line: &str) {
+    let mut it = line.split_whitespace();
+    let (Some(cmd), arg) = (it.next(), it.next()) else { return reply(id, 2, "empty request") };
+    match cmd {
+        "poweroff" => shutdown(units, sys::REBOOT_POWEROFF),
+        "reboot" => shutdown(units, sys::REBOOT_RESTART),
+        "halt" => shutdown(units, sys::REBOOT_HALT),
+        "reset-failed" if arg.is_none() => {
+            for u in units.iter_mut() { u.fails = 0; if u.state == St::Failed { u.state = St::Inactive; } }
+            return reply(id, 0, "");
+        }
+        "start" | "stop" | "restart" | "enable" | "disable" | "reload" | "reset-failed" => {}
+        _ => return reply(id, 2, &format!("unknown command '{}'", cmd)),
+    }
+    let Some(arg) = arg else { return reply(id, 2, &format!("{} needs a unit name", cmd)) };
+    // "nginx" names 65-nginx.service too; a unit whose package was removed can
+    // still be running and must be stoppable
+    let known = units.iter().find(|u| u.name == arg || proto::short(&u.name) == arg).map(|u| u.name.clone());
+    let file = proto::find_unit("", arg);
+    let Some(name) = file.clone().or(known.filter(|_| matches!(cmd, "stop" | "disable"))) else {
+        return reply(id, 4, &format!("unit {} not found (bootctl list shows the installed ones)", arg));
+    };
+    if !units.iter().any(|u| u.name == name) {
+        // installed after boot (tpkg install nginx ...)
+        let Some(u) = load_unit(&name) else { return reply(id, 1, &format!("{}: cannot read the unit file", name)) };
+        units.push(u);
+        units.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    let Some(u) = units.iter_mut().find(|u| u.name == name) else { return };
+    let mut wait = |goal| waits.push(Wait { id: String::from(id), unit: name.clone(), goal, since: sys::clock_monotonic_ms() });
+    match cmd {
+        "enable" | "disable" => {
+            // lasts across reboots
+            let on = cmd == "enable";
+            match proto::set_enabled("", &name, on) {
+                Ok(()) => { u.enabled = on; reply(id, 0, ""); }
+                Err(e) => reply(id, 1, &format!("/etc/bootd: {}", sys::strerror(e))),
+            }
+        }
+        "reset-failed" => { u.fails = 0; if u.state == St::Failed { u.state = St::Inactive; } reply(id, 0, ""); }
+        "reload" => {
+            if u.state != St::Running || u.pid <= 0 { return reply(id, 1, &format!("{} is not running", arg)); }
+            let r = sys::kill(u.pid, u.reload_sig);
+            if r < 0 { reply(id, 1, &format!("{}: {}", arg, sys::strerror(r))) } else { reply(id, 0, "") }
+        }
+        "stop" => { stop(u); wait(Goal::Down); }
+        "restart" => { u.fails = 0; stop(u); wait(Goal::Cycle); }
+        _ => {
+            // an explicit start clears the count of failures
+            u.fails = 0;
+            match u.state {
+                St::Running => {}
+                St::Stopping => return wait(Goal::Cycle),
+                _ => { u.due = 0; start(u); }
+            }
+            wait(Goal::Up);
+        }
+    }
 }
 
 fn shutdown(units: &mut [Unit], cmd: u64) -> ! {
     let what = match cmd { sys::REBOOT_RESTART => "Reboot", sys::REBOOT_POWEROFF => "Power-Off", _ => "Halt" };
     println!();
+    // each service gets its own time to finish (a database flushes its files),
+    // but all of them together 30 s, or what the slowest one may take: shutdown
+    // must never hang
+    let end = sys::clock_monotonic_ms() + units.iter().filter(|u| u.pid > 0 && !u.foreground).map(|u| u.timeout_stop).max().unwrap_or(0).max(30_000);
     for u in units.iter_mut().rev() {
-        if u.state == St::Running && u.pid > 0 {
-            sys::kill(u.pid, 15);
-            // give it 1.5 s to exit, then SIGKILL: shutdown must never hang
-            let mut st = 0;
-            let mut gone = false;
-            for _ in 0..30 { if sys::wait4(u.pid, &mut st, 1) != 0 { gone = true; break; } sys::sleep_ms(50); }
-            if !gone { sys::kill(u.pid, 9); for _ in 0..20 { if sys::wait4(u.pid, &mut st, 1) != 0 { break; } sys::sleep_ms(50); } }
-            u.state = St::Stopped;
-            status(OK, &format!("Stopped {}.", u.desc));
-        }
+        if u.pid <= 0 { continue; }
+        let mut st = 0;
+        // shells ignore SIGTERM at a prompt: login sessions are not waited for long
+        let limit = if u.foreground { 1500 } else { u.timeout_stop };
+        let until = (sys::clock_monotonic_ms() + limit).min(end.max(sys::clock_monotonic_ms() + 1000));
+        if sys::kill(-u.pid, u.stop_sig) < 0 { sys::kill(u.pid, u.stop_sig); }
+        let mut gone = false;
+        while !gone && sys::clock_monotonic_ms() < until { gone = sys::wait4(u.pid, &mut st, WNOHANG) != 0; if !gone { sys::sleep_ms(20); } }
+        if !gone { sys::kill(-u.pid, 9); sys::kill(u.pid, 9); for _ in 0..20 { if sys::wait4(u.pid, &mut st, WNOHANG) != 0 { break; } sys::sleep_ms(50); } }
+        u.pid = 0;
+        u.state = St::Stopped;
+        status(if gone || u.foreground { OK } else { FAIL }, &format!("{} {}.", if gone || u.foreground { "Stopped" } else { "Killed" }, u.desc));
+    }
+    // what is left: sessions, daemons that left their group
+    let mut st = 0;
+    if sys::kill(-1, 15) == 0 {
+        for _ in 0..20 { while sys::wait4(-1, &mut st, WNOHANG) > 0 {} if sys::kill(-1, 0) < 0 { break; } sys::sleep_ms(50); }
+        sys::kill(-1, 9);
     }
     status(OK, "Stopped all remaining processes.");
+    sys::sync();
     status(OK, "Synced filesystems.");
     status(OK, &format!("Reached target {}.", what));
     tnu::io::flush();
@@ -205,9 +446,10 @@ fn main() -> i32 {
     if sys::getpid() != 1 { eprintln!("bootd: must be run as PID 1 (use bootctl)"); return 1; }
     let os = fs::read_to_string("/etc/os-release").unwrap_or_default();
     let pretty = os.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|s| s.trim_matches('"').to_string()).unwrap_or(String::from("FreeTNU"));
-    println!("\n\x1b[1mbootd 0.1.0\x1b[0m running in system mode. Welcome to \x1b[1;96m{}\x1b[0m!\n", pretty);
+    println!("\n\x1b[1mbootd 0.2.0\x1b[0m running in system mode. Welcome to \x1b[1;96m{}\x1b[0m!\n", pretty);
 
     tmpfiles();
+    for d in [proto::REQUESTS, proto::REPLIES] { let _ = fs::mkdir_p(d, 0o700); }
     status(OK, "Created volatile files and directories.");
     if let Ok(h) = fs::read_to_string("/etc/hostname") { sys::sethostname(h.trim()); status(OK, &format!("Set hostname to <{}>.", h.trim())); }
     if let Ok(v) = fs::read_to_string("/etc/vconsole.conf") {
@@ -225,12 +467,8 @@ fn main() -> i32 {
     status(OK, "Reached target Local File Systems.");
 
     let mut units: Vec<Unit> = Vec::new();
-    let dir = "/etc/bootd/services";
-    let mut names: Vec<String> = fs::read_dir(dir).map(|v| v.into_iter().map(|e| e.name).filter(|n| n.ends_with(".service")).collect()).unwrap_or_default();
-    names.sort();
-    for n in &names {
-        if let Some(u) = load_unit(n.trim_end_matches(".service")) { units.push(u); }
-    }
+    for n in proto::unit_names("") { if let Some(u) = load_unit(&n) { units.push(u); } }
+    rotate_logs(&units);
     status(INFO, &format!("Loaded {} service units.", units.len()));
 
     for u in units.iter_mut() {
@@ -238,8 +476,13 @@ fn main() -> i32 {
         if u.kind == Kind::Oneshot {
             start(u);
             if u.pid > 0 {
-                let mut st = 0; sys::wait4(u.pid, &mut st, 0);
-                u.exit_code = tnu::process::exit_code(st);
+                // later units may rely on this one, so the boot waits, but not for ever
+                let mut st = 0;
+                while sys::wait4(u.pid, &mut st, WNOHANG) == 0 {
+                    if sys::clock_monotonic_ms() - u.last_start > u.timeout_start { sys::kill(-u.pid, 9); sys::kill(u.pid, 9); }
+                    sys::sleep_ms(5);
+                }
+                u.exit_code = exit_code(st);
                 u.state = if u.exit_code == 0 { St::Exited } else { St::Failed };
                 u.pid = 0;
             }
@@ -262,75 +505,51 @@ fn main() -> i32 {
     }
     write_status(&units);
 
+    // sysinstall and older tools append bare commands to this file (no answer)
     let ctl = "/run/bootd/control";
+    let mut waits: Vec<Wait> = Vec::new();
+    let mut next_rotate = 0;
     loop {
+        let mut changed = false;
         // reap children (services and orphans)
         loop {
             let mut st = 0;
-            let pid = sys::wait4(-1, &mut st, tnu::process::WNOHANG);
+            let pid = sys::wait4(-1, &mut st, WNOHANG);
             if pid <= 0 { break; }
-            let code = tnu::process::exit_code(st);
-            if let Some(u) = units.iter_mut().find(|u| u.pid == pid as i32) {
-                u.pid = 0;
-                u.exit_code = code;
-                if u.state == St::Stopped { continue; }
-                u.state = if code == 0 { St::Exited } else { St::Failed };
-                let again = match u.restart { Restart::Always => true, Restart::OnFailure => code != 0, Restart::No => false };
-                if again {
-                    let ran = sys::clock_monotonic_ms() - u.last_start;
-                    if ran < 1000 { u.restarts += 1; } else { u.restarts = 0; }
-                    if u.restarts > 5 { status(FAIL, &format!("{} is restarting too quickly, giving up.", u.desc)); u.state = St::Failed; continue; }
-                    if u.foreground && u.tty.is_none() { term::cooked(); }
-                    start(u);
-                }
-            }
-            write_status(&units);
+            if let Some(u) = units.iter_mut().find(|u| u.pid == pid as i32) { exited(u, exit_code(st)); changed = true; }
         }
-        // control commands from bootctl
+        changed |= timers(&mut units);
+        let mut reqs: Vec<String> = fs::read_dir(proto::REQUESTS).unwrap_or_default().into_iter().map(|e| e.name).filter(|n| !n.starts_with('.')).collect();
+        reqs.sort();
+        for id in &reqs {
+            let p = format!("{}/{}", proto::REQUESTS, id);
+            let line = fs::read_to_string(&p).unwrap_or_default();
+            sys::unlink(&p);
+            command(&mut units, &mut waits, id, line.trim());
+            changed = true;
+        }
         if let Ok(cmds) = fs::read_to_string(ctl) {
             if !cmds.is_empty() {
                 let _ = fs::write(ctl, b"");
-                for line in cmds.lines() {
-                    let mut it = line.split_whitespace();
-                    let (Some(cmd), arg) = (it.next(), it.next()) else { continue };
-                    match cmd {
-                        "poweroff" => shutdown(&mut units, sys::REBOOT_POWEROFF),
-                        "reboot" => shutdown(&mut units, sys::REBOOT_RESTART),
-                        "halt" => shutdown(&mut units, sys::REBOOT_HALT),
-                        "start" | "stop" | "restart" | "enable" | "disable" => {
-                            let Some(arg) = arg else { continue };
-                            // "nginx" names 65-nginx.service too
-                            let Some(file) = unit_file(arg) else { continue };
-                            let name = file.as_str();
-                            // a unit installed after boot (tpkg install nginx ...)
-                            if !units.iter().any(|u| u.name == name) {
-                                if let Some(u) = load_unit(name) { units.push(u); } else { continue; }
-                            }
-                            let Some(u) = units.iter_mut().find(|u| u.name == name) else { continue };
-                            // enable/disable last across reboots
-                            if cmd == "enable" || cmd == "disable" {
-                                let _ = fs::mkdir_p("/etc/bootd/enabled", 0o755);
-                                let _ = fs::mkdir_p("/etc/bootd/disabled", 0o755);
-                                let short = name.split_once('-').filter(|(p, _)| p.bytes().all(|b| b.is_ascii_digit())).map(|(_, r)| r).unwrap_or(name);
-                                for n in [name, short] { sys::unlink(&format!("/etc/bootd/enabled/{}", n)); sys::unlink(&format!("/etc/bootd/disabled/{}", n)); }
-                                let _ = fs::write(&format!("/etc/bootd/{}/{}", if cmd == "enable" { "enabled" } else { "disabled" }, short), b"");
-                            }
-                            if (cmd == "stop" || cmd == "restart") && u.pid > 0 {
-                                u.state = St::Stopped;
-                                sys::kill(u.pid, 15);
-                                let mut st = 0; sys::wait4(u.pid, &mut st, 0);
-                                u.pid = 0;
-                            }
-                            if cmd == "enable" { u.enabled = true; }
-                            if cmd == "disable" { u.enabled = false; }
-                            if (cmd == "start" || cmd == "restart") && u.pid == 0 { start(u); }
-                        }
-                        _ => {}
-                    }
-                }
-                write_status(&units);
+                for line in cmds.lines() { command(&mut units, &mut waits, "", line); }
+                changed = true;
             }
         }
-        sys::sleep_ms(200);
+        // the status first: who gets an answer may look at it at once
+        if !waits.is_empty() { changed = true; }
+        if changed { write_status(&units); }
+        answer(&mut units, &mut waits);
+        let now = sys::clock_monotonic_ms();
+        if now >= next_rotate {
+            next_rotate = now + 10_000;
+            rotate_logs(&units);
+            // answers nobody fetched (bootctl was interrupted)
+            for e in fs::read_dir(proto::REPLIES).unwrap_or_default() {
+                let p = format!("{}/{}", proto::REPLIES, e.name);
+                if sys::stat(&p).map(|s| s.mtime + 60 < tnu::time::now()).unwrap_or(false) { sys::unlink(&p); }
+            }
+            units.retain(|u| u.pid > 0 || fs::exists(&format!("{}/{}.service", proto::UNITS, u.name)));
+        }
+        sys::sleep_ms(if waits.is_empty() { 200 } else { 50 });
     }
 }

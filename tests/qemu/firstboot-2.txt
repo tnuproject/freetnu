@@ -1,0 +1,22 @@
+# part 2: no network at first (stopped here), then it comes up, the downloads break after 20 packages
+WAIT login:
+SEND root\n
+WAIT assword
+SEND tester\n
+WAIT #
+SEND ls /etc/freetnu; tnu-setup status; echo 'repo universe http://10.0.2.2:4758 stable' > /etc/tpkg/sources.list; echo 'profile server' > /etc/firstboot-fetch; echo 'role ssh' >> /etc/firstboot-fetch; echo 'role web' >> /etc/firstboot-fetch; echo 'pkg cowsay' >> /etc/firstboot-fetch; bootctl stop network; ifconfig em0 down; ifconfig em0 | cat; bootctl start firstboot; sleep 3; cat /run/motd.d/10-firstboot; tail -4 /var/log/firstboot.log; echo Q"1"\n
+WAIT waiting for the network
+WAIT Q1
+SEND exit\n
+WAIT waiting for the network
+WAIT login:
+SEND root\n
+WAIT assword
+SEND tester\n
+WAIT waiting for the network
+WAIT #
+SEND bootctl start network; sleep 25; cat /run/motd.d/10-firstboot; grep -v 'Get:' /var/log/firstboot.log | tail -8; ls /var/tpkg/cache | wc -l; echo Q"2"\n
+WAIT trying again
+WAIT Q2
+SEND poweroff\n
+WAIT Power-Off

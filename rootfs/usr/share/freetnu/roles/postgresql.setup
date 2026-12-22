@@ -1,0 +1,24 @@
+# tnu-setup runs this as root: `add` (again at every change) or `remove`
+[ "$1" = "remove" ] && exit 0
+# The programs are in a directory of their version: the links Alpine creates
+# with pg_versions (which needs sed) put them in the PATH.
+V=17
+[ -x /usr/libexec/postgresql$V/postgres ] || exit 1
+for d in /etc/postgresql /usr/libexec/postgresql /usr/share/postgresql; do
+    [ -d $d$V ] && [ ! -e $d ] && ln -s postgresql$V $d
+done
+for f in /usr/libexec/postgresql/*; do
+    n=$(basename $f)
+    [ -f $f ] && [ ! -e /usr/bin/$n ] && ln -s $f /usr/bin/$n
+done
+# the cluster, here and not in the start script: errors are seen at once
+D=/var/lib/postgresql/$V
+[ -f $D/data/PG_VERSION ] && exit 0
+mkdir -p $D /run/postgresql || exit 1
+chown postgres /run/postgresql /var/lib/postgresql $D
+su postgres -c "/usr/bin/initdb -D $D/data --encoding=UTF8 --auth-local=peer --auth-host=scram-sha-256" > /var/log/postgresql-init.log 2>&1
+if [ $? -ne 0 ]; then
+    echo "PostgreSQL: the cluster could not be created, see /var/log/postgresql-init.log"
+    exit 1
+fi
+exit 0

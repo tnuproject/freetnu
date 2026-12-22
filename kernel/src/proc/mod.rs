@@ -10,6 +10,7 @@
 //! space, a file table and a thread group id (tgid). getpid() returns the
 //! tgid, gettid() the task id, like Linux.
 pub mod elf;
+pub mod cred;
 pub mod signal;
 
 use crate::arch::idt::TrapFrame;
@@ -19,6 +20,7 @@ use crate::mm::paging::{self, AddressSpace};
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
+use crate::fs::mount::{Pos, View};
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -26,7 +28,10 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use spin::Mutex;
 
 pub const KSTACK_SIZE: usize = 64 * 1024;
-pub const MAX_FDS: usize = 1024;
+/// RLIMIT_NOFILE: what a process gets, and what it may raise its limit to
+/// (servers do: one descriptor per connection)
+pub const DEF_FDS: usize = 1024;
+pub const MAX_FDS: usize = 65536;
 pub const USER_STACK_TOP: u64 = 0x0000_7fff_ffff_0000;
 pub const USER_STACK_SIZE: u64 = 8 * 1024 * 1024;
 const TIMESLICE: u64 = 10; // ms
@@ -39,6 +44,8 @@ pub enum Block {
     Until(u64), // uptime ms
     /// poll/select/epoll/sockets: wake when any file is ready or at deadline (0 = none)
     Files(Vec<(FileRef, u16)>, u64),
+    /// epoll_wait: wake when the set has something to report, or at deadline
+    Epoll(crate::fs::epoll::EpollRef, u64),
     Futex(u64, u64, u64), // (address-space pml4, user address, deadline ms or 0)
     Vfork(u32),
     Forever,
@@ -90,8 +97,14 @@ pub struct Process {
     pub space: Option<Arc<AddressSpace>>,
     pub files: FilesRef,
     pub cwd: String,
-    pub root: String,
+    /// In a mount namespace or a chroot: what it sees, and where its working
+    /// directory is (`cwd` is then only its path). None for ordinary tasks.
+    pub view: Option<Arc<View>>,
+    pub cwd_at: Option<Arc<Pos>>,
+    pub exe_at: Option<Arc<Pos>>,
     pub umask: u32,
+    /// RLIMIT_NOFILE (soft, hard)
+    pub nofile: (usize, usize),
     pub brk_start: u64,
     pub brk: u64,
     pub start_ms: u64,
@@ -115,6 +128,13 @@ pub struct Process {
     /// others only when it has none (cache and TLB affinity).
     pub home: u32,
     pub c32: Compat,
+    /// capabilities and the like
+    pub cred: cred::Cred,
+    pub userns: cred::UserNsRef,
+    /// prctl: signal when the parent dies, dumpable, adopter of orphans
+    pub pdeath: u32,
+    pub dumpable: u32,
+    pub subreaper: bool,
 }
 
 impl Process {
@@ -123,8 +143,47 @@ impl Process {
     pub fn is_leader(&self) -> bool { self.pid == self.tgid }
 }
 
-/// State of a 32-bit (i386) task.
-#[derive(Clone, Copy, Default)]
+pub const CLONE_NEWNS: u64 = 0x0002_0000;
+pub const CLONE_NEWUSER: u64 = 0x1000_0000;
+/// cgroup, uts, ipc, pid, net: refused, a program that asks for one relies
+/// on being isolated
+pub const CLONE_NEW_OTHER: u64 = 0x0200_0000 | 0x0400_0000 | 0x0800_0000 | 0x2000_0000 | 0x4000_0000;
+
+/// What unshare(2) and clone(2) change of a task.
+pub struct Spaces { view: Option<Arc<View>>, cwd_at: Option<Arc<Pos>>, userns: cred::UserNsRef, new_user: bool }
+
+/// The current task's namespaces after `flags`. Walks paths, so it cannot
+/// be called with PROCS locked.
+pub fn new_namespaces(flags: u64) -> Result<Spaces, i64> {
+    if flags & CLONE_NEW_OTHER != 0 { return Err(-22); }
+    let (view, cwd, cwd_at, old, uid, gid, admin) = with_current(|p| (p.view.clone(), p.cwd.clone(), p.cwd_at.clone(), p.userns.clone(), p.uid, p.gid, p.cred.has(cred::CAP_SYS_ADMIN)));
+    let new_user = flags & CLONE_NEWUSER != 0;
+    let userns = if new_user {
+        // in a chroot its new capabilities would lead out of it
+        if view.as_ref().is_some_and(|v| crate::fs::mount::chrooted(v)) { return Err(-1); }
+        Some(cred::UserNs::new(old, uid, gid)?)
+    } else { old };
+    let (view, cwd_at) = if flags & CLONE_NEWNS != 0 {
+        if !new_user && !admin { return Err(-1); }
+        let (v, c) = crate::fs::mount::unshare(view.as_deref(), &cwd, cwd_at.as_ref(), userns.clone())?;
+        (Some(v), c)
+    } else { (view, cwd_at) };
+    Ok(Spaces { view, cwd_at, userns, new_user })
+}
+
+impl Spaces {
+    pub fn enter(self, p: &mut Process) {
+        p.view = self.view;
+        p.cwd_at = self.cwd_at;
+        p.userns = self.userns;
+        // every capability in the new namespace, none outside it
+        if self.new_user { p.cred = cred::Cred { sgid: p.cred.sgid, no_new_privs: p.cred.no_new_privs, ..cred::Cred::root() }; }
+    }
+}
+
+/// 32-bit (i386) state of a task. 64-bit programs have some too: they can
+/// load selectors and run 32-bit code (Wine).
+#[derive(Clone, Copy)]
 pub struct Compat {
     pub on: bool,
     /// TLS descriptors (GDT entries 12-14, set_thread_area)
@@ -132,15 +191,22 @@ pub struct Compat {
     /// the user's %fs and %gs selectors while it is off the CPU
     pub fs: u16,
     pub gs: u16,
+    /// ... and its %ds and %es
+    pub ds: u16,
+    pub es: u16,
     /// per-thread scratch area below 4 GiB for converting structures
     pub scratch: u64,
+    /// the user's GS base (arch_prctl ARCH_SET_GS; Wine keeps its TEB there)
+    pub gs_base: u64,
+}
+
+impl Default for Compat {
+    fn default() -> Self { Compat { on: false, tls: [0; 3], fs: 0, gs: 0, ds: gdt::USER_DS, es: gdt::USER_DS, scratch: 0, gs_base: 0 } }
 }
 
 pub static PROCS: Mutex<BTreeMap<u32, Process>> = Mutex::new(BTreeMap::new());
 static NEXT_PID: AtomicU32 = AtomicU32::new(1);
 static FPU_INIT: Mutex<Option<Box<Fpu>>> = Mutex::new(None);
-/// Root directory (chroot) of the running task, used by path resolution.
-pub static CUR_ROOT: Mutex<String> = Mutex::new(String::new());
 
 pub fn current_pid() -> u32 { crate::arch::smp::this().current.load(Ordering::Relaxed) }
 
@@ -250,10 +316,11 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
     Process {
         pid, tgid: pid, ppid: 0, pgid: pid, sid: pid, uid: 0, ruid: 0, suid: 0, gid: 0, rgid: 0, groups: Vec::new(),
         name: String::from(name), exe: String::new(), cmdline: Vec::new(),
-        state: State::Ready, kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), root: String::from("/"),
-        umask: 0o022, brk_start: 0, brk: 0, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
+        state: State::Ready, kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), view: None, cwd_at: None, exe_at: None,
+        umask: 0o022, nofile: (DEF_FDS, MAX_FDS), brk_start: 0, brk: 0, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: false, interrupted: false,
         autoreap: false, exit_signal: 17, alarm_ms: 0, vfork_parent: 0, on_cpu: 0, home: 0, c32: Compat::default(),
+        cred: cred::Cred::root(), userns: None, pdeath: 0, dumpable: 1, subreaper: false,
     }
 }
 
@@ -272,7 +339,6 @@ pub fn init() {
     idle.pgid = 0; idle.sid = 0;
     PROCS.lock().insert(0, idle);
     crate::arch::smp::this().current.store(0, Ordering::Relaxed);
-    *CUR_ROOT.lock() = String::from("/");
 }
 
 /// Spawn the first user process (PID 1) from a path in the VFS.
@@ -302,6 +368,8 @@ pub fn spawn_init(path: &str, args: &[&str]) -> Result<u32, i64> {
     Ok(pid)
 }
 
+const SIGCHLD: u32 = 17;
+
 pub const CLONE_VM: u64 = 0x100;
 pub const CLONE_FS: u64 = 0x200;
 pub const CLONE_FILES: u64 = 0x400;
@@ -315,24 +383,28 @@ pub const CLONE_CHILD_CLEARTID: u64 = 0x200000;
 /// A 32-bit task was cloned: the child gets the caller's i386 registers
 /// (the native call clobbered some), eax 0, the new stack, and the TLS
 /// descriptor of CLONE_SETTLS (`struct user_desc`).
-pub fn compat_child(pid: u32, regs: &TrapFrame, stack: u32, tls: Option<[u32; 4]>) {
+pub fn compat_child(pid: u32, regs: &TrapFrame, stack: u32, tls: Option<(usize, u64)>) {
     let mut procs = PROCS.lock();
+    let fs_base = procs.get(&current_pid()).map_or(0, |p| p.fs_base);
     let Some(c) = procs.get_mut(&pid) else { return };
     let f = unsafe { &mut *(c.frame as *mut TrapFrame) };
     let (rip, cs, ss) = (f.rip, f.cs, f.ss);
     *f = TrapFrame { rax: 0, rip, cs, ss, ..*regs };
     if stack != 0 { f.rsp = stack as u64; }
-    if let Some(u) = tls {
-        let e = u[0] as usize;
-        if e >= gdt::TLS_MIN && e < gdt::TLS_MIN + 3 { c.c32.tls[e - gdt::TLS_MIN] = gdt::desc_from_user(u[1], u[2], u[3]); }
-    }
-    c.fs_base = 0;
+    if let Some((i, d)) = tls { c.c32.tls[i] = d; }
+    // here CLONE_SETTLS set a descriptor, not the FS base: %fs is the parent's
+    c.c32.fs = gdt::user_segs().0;
+    c.fs_base = if gdt::is_null(c.c32.fs) { fs_base } else { 0 };
 }
 
 pub const CLONE_CHILD_SETTID: u64 = 0x1000000;
 
 /// fork()/vfork()/clone(). `tf` is the parent's syscall frame.
 pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> i64 {
+    // the memory of a thread group, and a working directory shared with it,
+    // cannot be in two namespaces
+    if flags & CLONE_NEWUSER != 0 && flags & (CLONE_THREAD | CLONE_FS) != 0 || flags & CLONE_NEWNS != 0 && flags & CLONE_FS != 0 { return -22; }
+    let spaces = if flags & (CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEW_OTHER) != 0 { match new_namespaces(flags) { Ok(x) => Some(x), Err(e) => return e } } else { None };
     let mut procs = PROCS.lock();
     let parent = procs.get(&current_pid()).unwrap();
     let share_vm = flags & CLONE_VM != 0 && flags & CLONE_VFORK == 0;
@@ -346,26 +418,34 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
     if stack != 0 { ctf.rsp = stack; }
     let frame = push_frame(&mut kstack, &ctf);
     let thread = flags & CLONE_THREAD != 0;
+    // live segment registers: the parent is current. A 64-bit TLS is an FS
+    // base, with a null %fs; the base of a real selector is its descriptor's
+    let settls = flags & CLONE_SETTLS != 0;
+    let (fs, gs) = gdt::user_segs();
+    let (ds, es) = gdt::user_ds_es();
+    let fs = if settls { 0 } else { fs };
+    let c32 = Compat { fs, gs, ds, es, scratch: 0, gs_base: if gdt::is_null(gs) { parent.c32.gs_base } else { 0 }, ..parent.c32 };
+    let fs_base = if settls { tls } else if gdt::is_null(fs) { parent.fs_base } else { 0 };
     let mut fpu = Fpu::zeroed();
     fxsave(&mut fpu); // parent is current: live registers are its state
-    let child = Process {
+    let mut child = Process {
         pid, tgid: if thread { parent.tgid } else { pid },
         ppid: if thread || flags & CLONE_PARENT != 0 { parent.ppid } else { parent.tgid },
         pgid: parent.pgid, sid: parent.sid, uid: parent.uid, ruid: parent.ruid, suid: parent.suid, gid: parent.gid, rgid: parent.rgid,
         groups: parent.groups.clone(), name: parent.name.clone(), exe: parent.exe.clone(), cmdline: parent.cmdline.clone(),
         state: State::Ready, kstack, frame, space,
         files: if flags & CLONE_FILES != 0 { parent.files.clone() } else { parent.files.lock().duplicate() },
-        cwd: parent.cwd.clone(), root: parent.root.clone(), umask: parent.umask,
+        cwd: parent.cwd.clone(), view: parent.view.clone(), cwd_at: parent.cwd_at.clone(), exe_at: parent.exe_at.clone(), umask: parent.umask, nofile: parent.nofile,
         brk_start: parent.brk_start, brk: parent.brk, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
-        fpu, fs_base: if flags & CLONE_SETTLS != 0 { tls } else { parent.fs_base },
+        fpu, fs_base,
         sig: parent.sig.inherit(), clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 },
         futex_woken: false, interrupted: false, autoreap: thread,
         exit_signal: if thread { 0 } else { (flags & 0xff) as u32 }, alarm_ms: 0,
         vfork_parent: if flags & CLONE_VFORK != 0 { parent.pid } else { 0 },
-        on_cpu: 0, home: 0,
-        // a 32-bit thread starts with its parent's segment registers (live: the parent is current)
-        c32: if parent.c32.on { let (f, g) = crate::arch::gdt::user_segs(); Compat { fs: f, gs: g, scratch: 0, ..parent.c32 } } else { Compat::default() },
+        on_cpu: 0, home: 0, c32,
+        cred: parent.cred, userns: parent.userns.clone(), pdeath: 0, dumpable: parent.dumpable, subreaper: thread && parent.subreaper,
     };
+    if let Some(s) = spaces { s.enter(&mut child); }
     let child_space = child.space.clone();
     let parent_space = parent.space.clone();
     let parent_tgid = parent.tgid;
@@ -386,10 +466,30 @@ pub fn fork(tf: &TrapFrame) -> i64 { clone(tf, 17, 0, 0, 0, 0) }
 /// Mark a task dead. Resources still in use (address space, kernel stack)
 /// are released when it is reaped. `status` is a Linux wait status.
 pub fn exit_locked(procs: &mut BTreeMap<u32, Process>, pid: u32, status: i32) {
+    let mut todo = Vec::new();
+    exit_one(procs, pid, status, &mut todo);
+    exit_signals(procs, todo);
+}
+
+/// Send the signals of tasks that ended. One may end the next task, and that
+/// one another (PR_SET_PDEATHSIG, the exit signal of clone): a user can make
+/// chains longer than the kernel stack is, so they are followed in a loop.
+fn exit_signals(procs: &mut BTreeMap<u32, Process>, mut todo: Vec<(u32, u32)>) {
+    while let Some((pid, sig)) = todo.pop() {
+        if sig != signal::SIGKILL { signal::send_locked(procs, pid, sig); continue; }
+        let Some(tgid) = procs.get(&pid).filter(|p| !matches!(p.state, State::Zombie(_))).map(|p| p.tgid) else { continue };
+        exit_members(procs, tgid, sig as i32, &mut todo);
+    }
+}
+
+/// The end of one task; signals to send for it go to `todo`.
+fn exit_one(procs: &mut BTreeMap<u32, Process>, pid: u32, status: i32, todo: &mut Vec<(u32, u32)>) {
     let Some(p) = procs.get_mut(&pid) else { return };
     if matches!(p.state, State::Zombie(_)) { return; }
     p.state = State::Zombie(status);
     p.files = Files::new();
+    // a mount it was in is free now, not when somebody waits for it
+    p.view = None; p.cwd_at = None; p.exe_at = None;
     let (tgid, ppid, leader, clear_tid, space, exit_signal, vfork_parent) =
         (p.tgid, p.ppid, p.pid == p.tgid, p.clear_tid, p.space.clone(), p.exit_signal, p.vfork_parent);
     p.clear_tid = 0;
@@ -403,22 +503,50 @@ pub fn exit_locked(procs: &mut BTreeMap<u32, Process>, pid: u32, status: i32) {
     if !leader { return; }
     crate::syscall::ipc::exit(tgid);
     crate::drivers::console::release_display(tgid);
-    // reparent orphans to init
-    for q in procs.values_mut() { if q.ppid == tgid && q.tgid != tgid { q.ppid = 1; } }
+    // orphans go to the nearest ancestor that adopts them, or to init
+    let (mut heir, mut up) = (1, ppid);
+    while up > 1 {
+        let Some(q) = procs.get(&up) else { break };
+        if q.subreaper && !matches!(q.state, State::Zombie(_)) { heir = up; break; }
+        up = q.ppid;
+    }
+    // (taken from the end: the parent hears of it last)
+    if exit_signal != 0 { todo.push((ppid, exit_signal)); }
+    for q in procs.values_mut() {
+        if q.ppid != tgid || q.tgid == tgid { continue; }
+        q.ppid = heir;
+        // the signal it was cloned with was for its parent, not for init
+        if q.is_leader() { q.exit_signal = SIGCHLD; }
+        if q.pdeath != 0 { todo.push((q.pid, q.pdeath)); }
+        if heir != 1 && q.is_leader() && matches!(q.state, State::Zombie(_)) { todo.push((heir, SIGCHLD)); }
+    }
     if pid == 1 {
         crate::klog!("\x1b[31mbootd (PID 1) exited with status {:#x} - system halted\x1b[0m", status);
     }
-    if exit_signal != 0 { signal::send_locked(procs, ppid, exit_signal); }
 }
 
 /// Exit every task of a thread group (exit_group, fatal signals).
 pub fn exit_group_locked(procs: &mut BTreeMap<u32, Process>, tgid: u32, status: i32) {
+    let mut todo = Vec::new();
+    exit_members(procs, tgid, status, &mut todo);
+    exit_signals(procs, todo);
+}
+
+fn exit_members(procs: &mut BTreeMap<u32, Process>, tgid: u32, status: i32, todo: &mut Vec<(u32, u32)>) {
     let members: Vec<u32> = procs.values().filter(|p| p.tgid == tgid && p.pid != tgid).map(|p| p.pid).collect();
     for m in members {
         if let Some(p) = procs.get_mut(&m) { p.autoreap = true; }
-        exit_locked(procs, m, status);
+        exit_one(procs, m, status, todo);
     }
-    exit_locked(procs, tgid, status);
+    exit_one(procs, tgid, status, todo);
+}
+
+/// execve: a new program did not agree on the signal of clone(2), and may
+/// have more rights. It gets SIGCHLD from its children, and its parent from it.
+pub fn exec_signals(tgid: u32) {
+    for p in PROCS.lock().values_mut() {
+        if p.is_leader() && (p.tgid == tgid || p.ppid == tgid) { p.exit_signal = SIGCHLD; }
+    }
 }
 
 pub fn exit_current(code: i32) {
@@ -525,7 +653,8 @@ fn condition_met(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
             Block::PipeRead(pp) => { let g = pp.lock(); !g.buf.is_empty() || g.writers == 0 }
             Block::PipeWrite(pp) => { let g = pp.lock(); g.buf.len() < crate::fs::file::PIPE_CAP || g.readers == 0 }
             Block::Until(t) => pit::uptime_ms() >= *t,
-            Block::Files(fs, dl) => (*dl != 0 && pit::uptime_ms() >= *dl) || fs.iter().any(|(f, ev)| crate::fs::file::poll(f) & (*ev | 0x18) != 0),
+            Block::Files(fs, dl) => (*dl != 0 && pit::uptime_ms() >= *dl) || fs.iter().any(|(f, ev)| crate::fs::file::poll(f) & (if *ev & crate::fs::file::POLL_EXACT != 0 { *ev & !crate::fs::file::POLL_EXACT } else { *ev | 0x18 }) != 0),
+            Block::Epoll(e, dl) => (*dl != 0 && pit::uptime_ms() >= *dl) || e.lock().ready(),
             Block::Futex(_, _, dl) => *dl != 0 && pit::uptime_ms() >= *dl,
             Block::Forever => false,
             Block::Vfork(c) => !procs.contains_key(c),
@@ -600,7 +729,12 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
         p.cpu_ms += ran.min(1000);
         if matches!(p.state, State::Running) { p.state = State::Ready; }
         fxsave(&mut p.fpu);
-        if p.c32.on { let (f, g) = gdt::user_segs(); p.c32.fs = f; p.c32.gs = g; }
+        // 64-bit programs can load selectors too (Wine running 32-bit code).
+        // Loading one replaced the base arch_prctl had set (as on Linux)
+        (p.c32.fs, p.c32.gs) = gdt::user_segs();
+        (p.c32.ds, p.c32.es) = gdt::user_ds_es();
+        if !gdt::is_null(p.c32.fs) { p.fs_base = 0; }
+        if !gdt::is_null(p.c32.gs) { p.c32.gs_base = 0; }
         // still on its stack until the switch, but the kernel lock is only
         // released after it: no other CPU can pick or reap it before
         p.on_cpu = 0;
@@ -635,6 +769,7 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
         let k = paging::kernel_pml4();
         if crate::arch::cpu::read_cr3() & !0xfff != k { unsafe { crate::arch::cpu::write_cr3(k); } }
         c.cr3.store(k, Ordering::Release);
+        gdt::set_ldt(None); // the table may be freed while we sleep
         crate::arch::smp::go_idle();
         return c.idle_frame as *mut TrapFrame;
     };
@@ -654,34 +789,16 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
     c.cr3.store(cr3, Ordering::Release);
     fxrstor(&p.fpu);
     gdt::set_tls(&p.c32.tls);
-    if p.c32.on {
-        // the selectors load their bases from the descriptors
-        unsafe { crate::arch::cpu::wrmsr(0xC000_0100, p.fs_base); }
-        gdt::load_user_segs(p.c32.fs, p.c32.gs);
-    } else {
-        if gdt::user_segs() != (0, 0) { gdt::load_user_segs(0, 0); }
-        unsafe { crate::arch::cpu::wrmsr(0xC000_0100, p.fs_base); }
-    }
-    {
-        let mut r = CUR_ROOT.lock();
-        if *r != p.root { *r = p.root.clone(); }
-    }
+    gdt::set_ldt(p.space.as_ref().and_then(|s| s.ldt.lock().as_ref().map(|t| t.as_ptr() as u64)));
+    // after the tables they refer to
+    gdt::load_fs(p.c32.fs, p.fs_base);
+    gdt::load_gs(p.c32.gs, p.c32.gs_base);
+    gdt::load_ds_es(p.c32.ds, p.c32.es);
     let f = p.frame as *mut TrapFrame;
     drop(procs);
     // more work than this CPU can take: wake an idle one
     if more { crate::arch::smp::kick_idle(); }
     f
-}
-
-/// On kernel entry: path resolution follows the root of the task running
-/// on this CPU (another CPU may have changed CUR_ROOT meanwhile).
-pub fn sync_root() {
-    let cur = current_pid();
-    if cur == 0 || !crate::arch::smp::started() { return; }
-    let Some(procs) = PROCS.try_lock() else { return };
-    let Some(p) = procs.get(&cur) else { return };
-    let mut r = CUR_ROOT.lock();
-    if *r != p.root { *r = p.root.clone(); }
 }
 
 /// The task on this CPU has exited (killed from another CPU while running):

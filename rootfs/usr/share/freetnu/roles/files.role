@@ -1,0 +1,10 @@
+# Server role: files (format: docs/design/editions-contract.md, section 1)
+name=File sharing (Samba)
+description=Folders for Windows, macOS and Linux computers in the local network: the home directories and /srv/share
+packages=samba-server samba-common-tools
+services=smbd
+ports=445/tcp
+default=no
+size=16
+order=60
+hint=give each user a password for the shares: sudo smbpasswd -a USER. Shares are defined in /etc/samba/smb.conf

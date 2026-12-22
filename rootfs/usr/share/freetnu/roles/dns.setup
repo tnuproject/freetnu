@@ -1,0 +1,5 @@
+# tnu-setup runs this as root: `add` (again at every change) or `remove`
+[ "$1" = "remove" ] && exit 0
+mkdir -p /etc/unbound/unbound.conf.d || exit 1
+[ -e /etc/unbound/unbound.conf.d/freetnu.conf ] || cp /usr/share/freetnu/conf/unbound.conf /etc/unbound/unbound.conf.d/freetnu.conf || exit 1
+exit 0

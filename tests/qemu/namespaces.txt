@@ -1,0 +1,17 @@
+# Namespaces, chroot, credentials (tests/progs/ns_escape.c): every way out of a sandbox fails, and what bubblewrap does works; then the everyday calls
+# tests/progs/build.sh; QS_PORT=4701 python3 tools/qemu_script.py build/freetnu.iso tests/qemu/namespaces.txt --out build/test/namespaces.log --qemu-args "-smp 4 -cpu max -drive file=build/test/progs/progs.img,format=raw,if=ide,index=1"
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d && ls /mnt/d; echo M"NT"\n
+WAIT MNT
+SEND export NSE_DEV=/dev/sda NSE_MNT=/mnt/d; /mnt/d/ns_escape; echo A"ONE" $?\n
+WAIT AONE 0
+SEND /mnt/d/basics64 && /mnt/d/basics32 | tail -3; echo B"ONE" $?\n
+WAIT BONE 0
+SEND dmesg | grep -iE "panic|SMAP|fault" | cut -c1-150; cat /proc/mounts; umount /mnt/d; ls /mnt/d; echo C"ONE"\n
+WAIT CONE
+SEND poweroff\n
+SLEEP 4

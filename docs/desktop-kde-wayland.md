@@ -29,16 +29,17 @@ On a system installed with `sysinstall` (or on the live system, with enough RAM)
 
 1. Connect to the network: cable, or Wi-Fi with `sudo wifi scan` then
    `sudo wifi connect "<network name>"`.
-2. Install everything (about 830 MB from universev2):
+2. Install everything (about 900 MB from universev2; [more](editions.md)):
 
    ```sh
-   sudo desktop-install
+   sudo tnu-setup desktop
    ```
 
 3. `sudo reboot`. SDDM starts and you log in to "Plasma (Wayland)" with your
    user and password. Firefox is in the application menu.
 
-To go back to the text login, remove the package: `sudo tpkg remove sddm`.
+To go back to the text login: `sudo tnu-setup minimal` (`--purge` also removes
+the packages).
 
 ## How it fits together
 
@@ -52,7 +53,7 @@ To go back to the text login, remove the package: `sudo tpkg remove sddm`.
 | Input | evdev devices for libinput. While a compositor owns the display, the keyboard no longer also types into the text console |
 | Login | SDDM. PAM checks passwords through `tnu-checkpass` (FreeTNU `$tnu$` hashes). A PAM session helper creates `/run/user/<name>` (`XDG_RUNTIME_DIR`) |
 | Environment | `/etc/xdg/plasma-workspace/env/10-freetnu-graphics.sh`, also applied to SDDM sessions by `/usr/libexec/freetnu-wayland-session` |
-| Firefox | native Wayland. Its sandboxes are off: the kernel has no seccomp filters or user namespaces yet |
+| Firefox | native Wayland. Its sandboxes are off: the kernel has no seccomp filters, PID or network namespaces yet |
 
 ## Starting Plasma by hand (without SDDM)
 

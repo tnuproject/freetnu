@@ -164,53 +164,58 @@ fn excluded(path: &str, skip: &[String]) -> bool {
 /// (in the source tree) left out entirely.
 fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, skip: &[String], links: &mut BTreeMap<u64, String>, apply_volatile: bool,
         rec: &mut Option<&mut Saved>) {
-    vfs::ensure_dir(node);
-    let children: Vec<(String, Arc<Node>)> = match &node.inner.lock().kind {
-        Kind::Dir(m) => m.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-        _ => return,
-    };
-    for (name, child) in children {
-        let sp = if src_path == "/" { alloc::format!("/{}", name) } else { alloc::format!("{}/{}", src_path, name) };
-        let tp = if tar_path.is_empty() { name.clone() } else { alloc::format!("{}/{}", tar_path, name) };
-        if apply_volatile && excluded(&sp, skip) {
+    let list = |n: &Arc<Node>| { vfs::ensure_dir(n); vfs::entries(n).into_iter() };
+    // the paths of the innermost directory (without a slash at the end), and
+    // how long they are for the ones it is in
+    let (mut src, mut tar) = (String::from(src_path.trim_end_matches('/')), String::from(tar_path));
+    let mut dirs = vec![(list(node), src.len(), tar.len())];
+    while let Some((children, sl, tl)) = dirs.last_mut() {
+        src.truncate(*sl);
+        tar.truncate(*tl);
+        let Some((name, child)) = children.next() else { dirs.pop(); continue };
+        src.push('/'); src.push_str(&name);
+        if !tar.is_empty() { tar.push('/'); }
+        tar.push_str(&name);
+        let (sp, tp) = (src.as_str(), tar.as_str());
+        if apply_volatile && excluded(sp, skip) {
             // keep the (empty) mount point directories
-            if child.is_dir() && VOLATILE.contains(&sp.as_str()) { let g = child.inner.lock(); header(out, &alloc::format!("{}/", tp), b'5', g.mode, g.uid, g.gid, 0, g.mtime, ""); }
+            if child.is_dir() && VOLATILE.contains(&sp) { let g = child.inner.lock(); header(out, &alloc::format!("{}/", tp), b'5', g.mode, g.uid, g.gid, 0, g.mtime, ""); }
             continue;
         }
-        if !apply_volatile && skip.iter().any(|p| *p == sp) { continue; }
+        if !apply_volatile && skip.iter().any(|p| p == sp) { continue; }
         // live-system files still in the boot image are copied from there directly
         if !child.is_dir() && vfs::image_data(&child.inner.lock()).is_none() { vfs::ensure(&child); }
         let g = child.inner.lock();
         if let Some(r) = rec.as_mut() {
-            if matches!(g.kind, Kind::Dir(_) | Kind::File(_) | Kind::Symlink(_)) { r.note(&sp, &child, &g); }
+            if matches!(g.kind, Kind::Dir(_) | Kind::File(_) | Kind::Symlink(_)) { r.note(sp, &child, &g); }
         }
         match &g.kind {
             Kind::Dir(_) => {
                 header(out, &alloc::format!("{}/", tp), b'5', g.mode, g.uid, g.gid, 0, g.mtime, "");
                 drop(g);
-                walk(out, &child, &sp, &tp, skip, links, apply_volatile, rec);
+                dirs.push((list(&child), src.len(), tar.len()));
             }
             Kind::File(d) => {
                 if g.nlink > 1 {
-                    if let Some(first) = links.get(&child.ino) { header(out, &tp, b'1', g.mode, g.uid, g.gid, 0, g.mtime, first); continue; }
-                    links.insert(child.ino, tp.clone());
+                    if let Some(first) = links.get(&child.ino) { header(out, tp, b'1', g.mode, g.uid, g.gid, 0, g.mtime, first); continue; }
+                    links.insert(child.ino, String::from(tp));
                 }
                 let data: &[u8] = match vfs::image_data(&g) { Some(img) if !g.loaded => img, _ => d };
                 if !g.loaded && g.img != 0 && IMAGE_REFS.load(Ordering::Relaxed) && !data.is_empty() {
                     // installer: a reference into the boot image instead of a copy
                     // (the desktop root is 2.4 GB: copying it all into one buffer
                     // needs that much contiguous kernel heap, twice while growing)
-                    header(out, &tp, b'I', g.mode, g.uid, g.gid, 16, g.mtime, "");
+                    header(out, tp, b'I', g.mode, g.uid, g.gid, 16, g.mtime, "");
                     out.extend_from_slice(&(g.img - 1).to_le_bytes());
                     out.extend_from_slice(&g.disk_size.to_le_bytes());
                     pad(out);
                     continue;
                 }
-                header(out, &tp, b'0', g.mode, g.uid, g.gid, data.len() as u64, g.mtime, "");
+                header(out, tp, b'0', g.mode, g.uid, g.gid, data.len() as u64, g.mtime, "");
                 out.extend_from_slice(data);
                 pad(out);
             }
-            Kind::Symlink(t) => header(out, &tp, b'2', 0o777, g.uid, g.gid, 0, g.mtime, t),
+            Kind::Symlink(t) => header(out, tp, b'2', 0o777, g.uid, g.gid, 0, g.mtime, t),
             _ => {} // devices, proc files and sockets are recreated at boot
         }
     }
@@ -422,27 +427,27 @@ struct Journal { prev: BTreeMap<String, (u64, u64)>, off: u64, seq: u64 }
 static JOURNAL: Mutex<Option<Journal>> = Mutex::new(None);
 
 /// Visit every persistent node (same rules as the image) in pre-order.
-fn visit(node: &Arc<Node>, path: &str, f: &mut dyn FnMut(&str, &Arc<Node>)) {
-    let children: Vec<(String, Arc<Node>)> = match &node.inner.lock().kind {
-        Kind::Dir(m) => m.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-        _ => return,
-    };
-    for (name, child) in children {
-        let p = if path == "/" { alloc::format!("/{}", name) } else { alloc::format!("{}/{}", path, name) };
-        if excluded(&p, &[]) { continue; }
+fn visit(root: &Arc<Node>, f: &mut dyn FnMut(&str, &Arc<Node>)) {
+    let mut path = String::new();
+    let mut dirs = vec![(vfs::entries(root).into_iter(), 0)];
+    while let Some((children, len)) = dirs.last_mut() {
+        path.truncate(*len);
+        let Some((name, child)) = children.next() else { dirs.pop(); continue };
+        path.push('/'); path.push_str(&name);
+        if excluded(&path, &[]) { continue; }
         let is_dir = {
             let g = child.inner.lock();
             if !matches!(g.kind, Kind::Dir(_) | Kind::File(_) | Kind::Symlink(_)) { continue; }
             matches!(g.kind, Kind::Dir(_))
         };
-        f(&p, &child);
-        if is_dir { visit(&child, &p, f); }
+        f(&path, &child);
+        if is_dir { dirs.push((vfs::entries(&child).into_iter(), path.len())); }
     }
 }
 
 fn vfs_scan(saved: &mut Saved) {
     let mut f = |p: &str, n: &Arc<Node>| { let g = n.inner.lock(); saved.note(p, n, &g); };
-    visit(&vfs::root(), "/", &mut f);
+    visit(&vfs::root(), &mut f);
 }
 
 // record operations
@@ -470,7 +475,7 @@ fn commit(dev: usize, g: u64) -> Option<i64> {
     let j = jl.as_mut()?;
     // pass 1: the current tree
     let mut cur: Vec<(String, Arc<Node>)> = Vec::new();
-    visit(&vfs::root(), "/", &mut |p, n| cur.push((String::from(p), n.clone())));
+    visit(&vfs::root(), &mut |p, n| cur.push((String::from(p), n.clone())));
     let in_cur: BTreeMap<&str, u64> = cur.iter().map(|(p, n)| (p.as_str(), n.ino)).collect();
     // a hard-linked file is written once, at a path already on disk if possible
     let mut anchor: BTreeMap<u64, &str> = BTreeMap::new();

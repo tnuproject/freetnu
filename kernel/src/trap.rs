@@ -2,6 +2,7 @@
 use crate::arch::idt::TrapFrame;
 use crate::arch::{cpu, pic, pit};
 use crate::{kprintln, proc};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 const EXC_NAMES: [&str; 32] = [
     "Divide Error", "Debug", "NMI", "Breakpoint", "Overflow", "Bound Range", "Invalid Opcode",
@@ -16,8 +17,15 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     let v = tf.vector;
     // TLB shootdown and halt IPIs are served without the kernel lock
     if v >= 0xF0 && v <= 0xF2 && crate::arch::smp::ipi(v) { return frame; }
+    if v == 2 { nmi(); return frame; }
+    // the kernel loaded a selector of the user's that is not (or no longer)
+    // valid: it becomes null. Before the lock, because a CPU does this while
+    // another one, holding the lock, waits for it (LDT changes)
+    if (v == 11 || v == 12 || v == 13) && !tf.from_user() && crate::arch::gdt::seg_fixup(tf) {
+        crate::arch::smp::bkl_nest();
+        return frame;
+    }
     crate::arch::smp::bkl_enter();
-    proc::sync_root();
     // a task killed from another CPU while it ran: no more kernel work for it
     if (v < 32 || v == 0x80) && tf.from_user() && proc::current_dead() { return finish(frame); }
     let bsp = crate::arch::smp::id() == 0;
@@ -59,7 +67,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                         let Some(sp) = p.space.as_ref() else { return out };
                         let vmas = sp.vmas.lock();
                         for i in 0..512u64 {
-                            let a = rsp + i * 8;
+                            let a = rsp.wrapping_add(i * 8);
+                            if a >= crate::mm::paging::USER_TOP { break; }
                             let Some(ph) = crate::mm::paging::translate(sp.pml4, a) else { break };
                             let v = unsafe { *(crate::mm::phys_to_virt(ph & !7) as *const u64) };
                             if let Some(m) = vmas.iter().find(|m| m.start <= v && v < m.end && m.prot & 4 != 0) {
@@ -97,6 +106,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             crate::drivers::irq::tick();
             crate::net::poll();
             crate::drivers::console::tick();
+            report_nmis();
             if crate::arch::lapic::active() { crate::arch::lapic::eoi(); } else { pic::eoi(0); }
         }
         33 => {
@@ -110,7 +120,9 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         39 | 47 => {} // spurious
         34..=47 => { pic::eoi((v - 32) as u8); }
         0x80 => {
-            if tf.cs == crate::arch::gdt::USER32_CS as u64 { crate::syscall::compat::dispatch(tf); } else { crate::syscall::dispatch(tf); }
+            // the entry stubs say which instruction it was: 0 SYSCALL (64-bit
+            // code only), 1 SYSCALL from 32-bit code, 2 int 0x80
+            if tf.error != 0 { crate::syscall::compat::dispatch(tf); } else { crate::syscall::dispatch(tf); }
         }
         _ => {}
     }
@@ -123,6 +135,37 @@ fn finish(frame: *mut TrapFrame) -> *mut TrapFrame {
     let tf = unsafe { &mut *f };
     if tf.from_user() { proc::signal::deliver(tf); }
     f
+}
+
+// NMIs can interrupt anything, a holder of the console lock included: count
+// them there, report them from the timer.
+static NMIS: AtomicU32 = AtomicU32::new(0);
+static NMIS_REPORTED: AtomicU32 = AtomicU32::new(0);
+
+/// Nothing in FreeTNU uses NMIs. Like Linux, take one of unknown origin
+/// (a watchdog, a button, a chipset error) as a message, not as the end.
+fn nmi() { NMIS.fetch_add(1, Ordering::Relaxed); }
+
+fn report_nmis() {
+    let n = NMIS.load(Ordering::Relaxed);
+    if n == NMIS_REPORTED.load(Ordering::Relaxed) || pit::ticks() % pit::HZ != 0 { return; }
+    NMIS_REPORTED.store(n, Ordering::Relaxed);
+    crate::klog!("trap: NMI of unknown origin ({} so far), continuing", n);
+}
+
+/// NMI, debug exception, machine check or double fault in ring 0, on its own
+/// stack, possibly in the middle of kernel entry or exit.
+pub fn paranoid(tf: &mut TrapFrame) {
+    match tf.vector {
+        2 => nmi(),
+        // The kernel sets no breakpoints and never single-steps: disarm
+        // whatever is left (from the firmware) and go on
+        1 => {
+            unsafe { core::arch::asm!("mov dr7, {0}", "mov dr6, {0}", in(reg) 0u64, options(nomem, nostack)); }
+            tf.rflags &= !(1 << 8);
+        }
+        _ => kernel_fault(tf),
+    }
 }
 
 fn kernel_fault(tf: &TrapFrame) -> ! {

@@ -1,0 +1,21 @@
+# tnu-setup runs this as root: `add` (again at every change) or `remove`
+if [ "$1" = "remove" ]; then
+    # the settings and the password stay: the backups need them
+    rm -f /etc/cron.d/freetnu-backup /etc/logrotate.d/freetnu-backup
+    exit 0
+fi
+C=/usr/share/freetnu/conf
+mkdir -p /etc/freetnu /etc/cron.d /etc/logrotate.d || exit 1
+if [ ! -e /etc/freetnu/backup.conf ]; then
+    cp $C/backup.conf /etc/freetnu/backup.conf || exit 1
+    chmod 600 /etc/freetnu/backup.conf
+fi
+if [ ! -s /etc/freetnu/backup.password ]; then
+    # readable by root only before the password is in it
+    rm -f /etc/freetnu/backup.password
+    touch /etc/freetnu/backup.password && chmod 600 /etc/freetnu/backup.password || exit 1
+    head -c 30 /dev/urandom | base64 > /etc/freetnu/backup.password || exit 1
+fi
+cp $C/cron-backup /etc/cron.d/freetnu-backup && chmod 644 /etc/cron.d/freetnu-backup || exit 1
+cp $C/logrotate-backup /etc/logrotate.d/freetnu-backup
+exit 0

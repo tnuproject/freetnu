@@ -1,0 +1,55 @@
+# bootd and bootctl: errors, stop with SIGKILL after the timeout, restart limit,
+# log rotation, reload, enable --now.
+#   tests/qemu/mkdisk.sh build/test/disk.img tests/qemu/bootd-units.sh
+#   python3 tools/qemu_script.py build/freetnu.iso tests/qemu/bootd.txt --out build/test/bootd.log \
+#       --qemu-args "-cpu max -drive file=build/test/disk.img,format=raw,if=ide,index=1"
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d && tsh /mnt/d/bootd-units.sh && echo UNITS"-"OK\n
+WAIT UNITS-OK
+SEND bootctl start nosuch; echo NOSUCH"="$?\n
+WAIT unit nosuch not found
+WAIT NOSUCH=4
+SEND bootctl start absent; echo ABSENT"="$?\n
+WAIT its program cannot be executed
+WAIT ABSENT=1
+SEND bootctl start broken; echo BROKEN"="$?\n
+WAIT failed to start (exit code 7), retrying
+WAIT BROKEN=1
+SEND bootctl start deaf; echo DEAF"="$?\n
+WAIT DEAF=0
+SEND bootctl stop deaf; echo STOPPED"="$?; bootctl is-active deaf\n
+WAIT STOPPED=0
+WAIT stopped
+SEND bootctl start slow; echo SLOW"="$?\n
+WAIT not finished after 2 s
+WAIT SLOW=1
+SEND bootctl enable --now chatty; echo CHATTY"="$?; ls /etc/bootd/enabled\n
+WAIT CHATTY=0
+WAIT chatty
+SEND bootctl reload chatty; echo RELOAD"="$?; sleep 25; grep -c reloaded /var/log/bootd/66-chatty.log*; ls /var/log/bootd | grep chatty.log\n
+WAIT RELOAD=0
+WAIT log.2
+SEND bootctl logs chatty -n 1 -f\n
+SLEEP 5
+MON sendkey ctrl-c
+SLEEP 1
+SEND echo FOLLOW"-END"\n
+WAIT FOLLOW-END
+SEND bootctl logs chatty -n 2 | wc -l; bootctl status broken | head -4; echo ST"="$?\n
+WAIT failed
+WAIT ST=
+SEND bootctl logs bootd; bootctl reset-failed broken; bootctl status broken | grep Active\n
+WAIT giving up
+WAIT inactive
+SEND bootctl disable --now chatty; bootctl is-enabled chatty; bootctl restart autosync; echo RS"="$?\n
+WAIT disabled
+WAIT RS=0
+SEND bootctl list | cut -c1-90\n
+WAIT getty-tty6
+SEND bootctl start deaf; ps | grep stubborn; poweroff\n
+WAIT Killed ignores SIGTERM
+WAIT Reached target Power-Off

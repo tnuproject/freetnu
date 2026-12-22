@@ -1,8 +1,10 @@
 //! Process, thread, signal, time, identity and system information calls.
 use super::*;
 use crate::fs::vfs::Kind;
-use crate::mm::paging::AddressSpace;
-use crate::proc::{elf, signal, Block};
+use crate::mm::paging::{AddressSpace, USER_TOP};
+use crate::fs::mount;
+use crate::proc::cred::{self, CAP_SETGID, CAP_SETUID, CAP_SYSLOG, CAP_SYS_BOOT, CAP_SYS_TIME};
+use crate::proc::{elf, signal, Block, MAX_FDS};
 use alloc::sync::Arc;
 use alloc::vec;
 
@@ -31,30 +33,30 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         98 => sys_getrusage(b),
         99 => sys_sysinfo_linux(a),
         100 => sys_times(a),
-        102 => proc::with_current(|p| p.ruid) as i64,
-        104 => proc::with_current(|p| p.rgid) as i64,
-        105 => sys_setresuid(u32::MAX, a as u32, u32::MAX, true),
-        106 => sys_setresgid(u32::MAX, a as u32, true),
-        107 => proc::with_current(|p| p.uid) as i64,
-        108 => proc::with_current(|p| p.gid) as i64,
+        102 => cred::view_id(proc::with_current(|p| p.ruid), false) as i64,
+        104 => cred::view_id(proc::with_current(|p| p.rgid), true) as i64,
+        105 => sys_setuid(a as u32),
+        106 => sys_setgid(a as u32),
+        107 => cred::view_id(proc::with_current(|p| p.uid), false) as i64,
+        108 => cred::view_id(proc::with_current(|p| p.gid), true) as i64,
         109 => sys_setpgid(a as u32, b as u32),
         110 => proc::with_current(|p| p.ppid) as i64,
         111 => proc::with_current(|p| p.pgid) as i64,
         112 => sys_setsid(),
-        113 => sys_setresuid(a as u32, b as u32, u32::MAX, false),
-        114 => sys_setresgid(a as u32, b as u32, false),
+        113 => sys_setreuid(a as u32, b as u32),
+        114 => sys_setregid(a as u32, b as u32),
         115 => sys_getgroups(a as i32, b),
         116 => sys_setgroups(a, b),
-        117 => sys_setresuid(a as u32, b as u32, c as u32, false),
-        118 => proc::with_current(|p| (p.ruid, p.uid, p.suid)).pipe(|(r, e, s)| put3(a, b, c, r, e, s)),
-        119 => sys_setresgid(a as u32, b as u32, false),
-        120 => proc::with_current(|p| (p.rgid, p.gid, p.gid)).pipe(|(r, e, s)| put3(a, b, c, r, e, s)),
+        117 => sys_setresuid(a as u32, b as u32, c as u32),
+        118 => proc::with_current(|p| (p.ruid, p.uid, p.suid)).pipe(|(r, e, s)| put3(a, b, c, cred::view_id(r, false), cred::view_id(e, false), cred::view_id(s, false))),
+        119 => sys_setresgid(a as u32, b as u32, c as u32),
+        120 => proc::with_current(|p| (p.rgid, p.gid, p.cred.sgid)).pipe(|(r, e, s)| put3(a, b, c, cred::view_id(r, true), cred::view_id(e, true), cred::view_id(s, true))),
         121 => sys_getpgid(a as u32),
-        122 => proc::with_current(|p| p.uid) as i64,
-        123 => proc::with_current(|p| p.gid) as i64,
+        122 => cred::view_id(proc::with_current(|p| p.uid), false) as i64,
+        123 => cred::view_id(proc::with_current(|p| p.gid), true) as i64,
         124 => sys_getsid(a as u32),
-        125 => sys_capget(b),
-        126 => 0,
+        125 => sys_capget(a, b),
+        126 => sys_capset(a, b),
         127 => match put(a, proc::with_current(|p| p.sig.pending)) { Ok(()) => 0, Err(e) => e },
         128 => sys_sigtimedwait(tf, a, b, c),
         130 => sys_sigsuspend(tf, a),
@@ -64,9 +66,9 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         142 | 143 => match put(b, 0i32) { Ok(()) => 0, Err(e) => e },
         145 | 146 | 147 => 0,
         148 => match put(b, [0i64, 10_000_000]) { Ok(()) => 0, Err(e) => e },
-        157 => sys_prctl(a, b),
+        157 => sys_prctl(a, b, c, d, e),
         158 => sys_arch_prctl(a, b),
-        160 => 0,
+        160 => sys_prlimit(0, a as u32, b, 0),
         169 => sys_reboot(a, b, c),
         170 => sys_setname(&HOSTNAME, a, b),
         171 => sys_setname(&DOMAINNAME, a, b),
@@ -89,6 +91,11 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         234 => sys_tgkill(a as u32, b as u32, c as u32),
         247 => sys_waitid(tf, a as u32, b as u32, c, d as u32),
         273 | 274 => 0,
+        155 => super::mount::sys_pivot_root(a, b),
+        154 => super::compat::modify_ldt(a, b, c),
+        272 => sys_unshare(a),
+        // setns: namespaces cannot be opened, so no descriptor is one
+        308 => match get_fd(a) { Ok(_) => EINVAL, Err(e) => e },
         302 => sys_prlimit(a as u32, b as u32, c, d),
         309 => { if a != 0 { let _ = put(a, 0u32); } if b != 0 { let _ = put(b, 0u32); } 0 }
         318 => match uslice_mut(a, (b as usize).min(1 << 20)) { Ok(s) => { crate::fs::file::random_bytes(s); s.len() as i64 } Err(e) => e },
@@ -134,11 +141,14 @@ fn sys_sigaction(sig: u32, act: u64, old: u64) -> i64 {
         let prev = p.sig.actions[sig as usize];
         if let Some(v) = new {
             p.sig.actions[sig as usize] = signal::SigAction { handler: v[0], flags: v[1], restorer: v[2], mask: v[3] };
-            // setting SIG_IGN discards a pending instance
-            if v[0] == 1 { p.sig.pending &= !(1u64 << (sig - 1)); }
         }
         prev
     });
+    if new.is_some_and(|v| signal::action_ignores(sig, v[0])) {
+        let (tgid, bit) = (proc::with_current(|p| p.tgid), 1u64 << (sig - 1));
+        signal::clear_group_pending(tgid, bit);
+        crate::fs::anonfd::signal_dropped(tgid, bit);
+    }
     if old != 0 { if let Err(e) = put(old, [prev.handler, prev.flags, prev.restorer, prev.mask]) { return e; } }
     0
 }
@@ -161,23 +171,37 @@ fn sys_sigprocmask(how: u32, set: u64, old: u64) -> i64 {
 
 fn sys_sigsuspend(tf: &mut TrapFrame, mask: u64) -> i64 {
     let m: u64 = match get(mask) { Ok(v) => v, Err(e) => return e };
-    proc::with_current(|p| {
-        if p.sig.saved_mask.is_none() { p.sig.saved_mask = Some(p.sig.mask); }
-        p.sig.mask = m & !UNBLOCKABLE;
-    });
+    proc::with_current(|p| p.sig.wait_with(m & !UNBLOCKABLE));
     proc::block_current(tf, Block::Forever);
     0
 }
 
+/// ppoll, pselect6, epoll_pwait: wait with the signal mask at `mask` (0: the
+/// present one). It stays while the task is blocked, also when the call is
+/// restarted; `dispatch_inner` or the handler that ends the wait puts the old
+/// one back.
+pub fn wait_mask(mask: u64, size: u64) -> Result<(), i64> {
+    if mask == 0 { return Ok(()); }
+    if size != 8 { return Err(EINVAL); }
+    let m: u64 = get(mask)?;
+    proc::with_current(|p| p.sig.wait_with(m & !UNBLOCKABLE));
+    Ok(())
+}
+
 fn sys_sigtimedwait(tf: &mut TrapFrame, set: u64, info: u64, ts: u64) -> i64 {
     let s: u64 = match get(set) { Ok(v) => v, Err(e) => return e };
-    let hit = proc::with_current(|p| {
-        let m = p.sig.pending & s;
+    let take = |p: &mut proc::Process, m: u64| {
         if m == 0 { return 0; }
         let sig = m.trailing_zeros() + 1;
         p.sig.pending &= !(1u64 << (sig - 1));
         sig
-    });
+    };
+    let (mut hit, pid, tgid) = proc::with_current(|p| { let m = p.sig.pending & s; (take(p, m), p.pid, p.tgid) });
+    if hit == 0 && pid != tgid {
+        // kill() leaves a signal every thread blocks with the first one: it
+        // belongs to the process, whoever waits for it gets it (mariadbd)
+        if let Some(l) = proc::PROCS.lock().get_mut(&tgid) { let m = l.sig.pending & s & l.sig.mask; hit = take(l, m); }
+    }
     if hit != 0 {
         if info != 0 { let mut b = [0u8; 128]; b[0..4].copy_from_slice(&(hit as i32).to_le_bytes()); let _ = put_bytes(info, &b); }
         return hit as i64;
@@ -218,8 +242,7 @@ fn sys_sigaltstack(ss: u64, old: u64) -> i64 {
 
 fn sys_kill(pid: i64, sig: u32) -> i64 {
     if sig > 64 { return EINVAL; }
-    let (uid, ruid, my_pgid, me) = proc::with_current(|p| (p.uid, p.ruid, p.pgid, p.tgid));
-    let allowed = |target_uid: u32, target_ruid: u32| uid == 0 || uid == target_uid || ruid == target_ruid || uid == target_ruid || ruid == target_uid;
+    let (my_pgid, me) = proc::with_current(|p| (p.pgid, p.tgid));
     let mut procs = proc::PROCS.lock();
     let targets: Vec<u32> = match pid {
         p if p > 0 => procs.values().filter(|q| q.tgid as i64 == p && q.is_leader()).map(|q| q.pid).collect(),
@@ -230,20 +253,32 @@ fn sys_kill(pid: i64, sig: u32) -> i64 {
     if targets.is_empty() { return ESRCH; }
     let mut sent = 0;
     for t in targets {
-        let (tu, tr) = procs.get(&t).map(|q| (q.uid, q.ruid)).unwrap_or((0, 0));
-        if !allowed(tu, tr) { continue; }
+        if !may_signal(&procs, t, sig) { continue; }
         if t == 1 && sig != 0 && sig != 1 && sig != 15 && sig != 10 && sig != 12 { continue; } // init only takes signals it handles
-        if sig != 0 { signal::send_locked(&mut procs, t, sig); }
+        if sig != 0 {
+            // a thread that has not blocked it, the first one if possible
+            let open = |q: &proc::Process| q.sig.mask & (1u64 << (sig - 1)) == 0 && !matches!(q.state, State::Zombie(_));
+            let to = if procs.get(&t).is_some_and(|q| open(q)) { t } else { procs.values().find(|q| q.tgid == t && open(q)).map(|q| q.pid).unwrap_or(t) };
+            signal::send_locked(&mut procs, to, sig);
+        }
         sent += 1;
     }
     if sent == 0 { EPERM } else { 0 }
+}
+
+fn may_signal(procs: &alloc::collections::BTreeMap<u32, proc::Process>, t: u32, sig: u32) -> bool {
+    match (procs.get(&proc::current_pid()), procs.get(&t)) { (Some(me), Some(t)) => cred::may_signal(me, t, sig), _ => false }
 }
 
 fn sys_tgkill(tgid: u32, tid: u32, sig: u32) -> i64 {
     if sig > 64 { return EINVAL; }
     let mut procs = proc::PROCS.lock();
     match procs.get(&tid) {
-        Some(p) if tgid == 0 || p.tgid == tgid => { if sig != 0 { signal::send_locked(&mut procs, tid, sig); } 0 }
+        Some(p) if tgid == 0 || p.tgid == tgid => {
+            if !may_signal(&procs, tid, sig) { return EPERM; }
+            if sig != 0 { signal::send_locked(&mut procs, tid, sig); }
+            0
+        }
         _ => ESRCH,
     }
 }
@@ -302,7 +337,7 @@ fn sys_gettimeofday(tv: u64) -> i64 {
 /// clock_settime (timespec, second field in ns: unit 1).
 fn sys_settime(ptr: u64, sub_per_us: u64) -> i64 {
     if ptr == 0 { return 0; }
-    if proc::with_current(|p| p.uid) != 0 { return EPERM; }
+    if !capable(CAP_SYS_TIME) { return EPERM; }
     let t: [i64; 2] = match get(ptr) { Ok(t) => t, Err(e) => return e };
     if t[0] < 0 || t[1] < 0 { return EINVAL; }
     let frac_us = if sub_per_us == 1000 { t[1] as u64 } else { t[1] as u64 / 1000 };
@@ -336,15 +371,23 @@ fn sys_getrusage(out: u64) -> i64 {
 
 // ------------------------------------------------------------ limits / info
 
-fn sys_prlimit(_pid: u32, res: u32, new: u64, old: u64) -> i64 {
-    let _ = new;
+/// Only RLIMIT_NOFILE can be changed; the others are what the kernel does anyway.
+fn sys_prlimit(pid: u32, res: u32, new: u64, old: u64) -> i64 {
+    let me = proc::with_current(|p| p.tgid);
+    let nofile = proc::with_current(|p| p.nofile);
+    if res == 7 && new != 0 && (pid == 0 || pid == me) {
+        let v: [u64; 2] = match get(new) { Ok(v) => v, Err(e) => return e };
+        if v[0] > v[1] { return EINVAL; }
+        if v[1] > MAX_FDS as u64 || (v[1] > nofile.1 as u64 && !capable(cred::CAP_SYS_RESOURCE)) { return EPERM; }
+        proc::with_current(|p| p.nofile = (v[0] as usize, v[1] as usize));
+    }
     if old != 0 {
         const INF: u64 = u64::MAX;
         let v: [u64; 2] = match res {
             3 => [crate::proc::USER_STACK_SIZE, INF],
             4 => [0, INF],
             6 => [4096, 4096],
-            7 => [MAX_FDS as u64, MAX_FDS as u64],
+            7 => [nofile.0 as u64, nofile.1 as u64],
             8 => [64 << 10, 64 << 10],
             _ => [INF, INF],
         };
@@ -387,7 +430,7 @@ fn sys_uname(out: u64) -> i64 {
     let host = HOSTNAME.lock().clone();
     let dom = DOMAINNAME.lock().clone();
     // inside a chroot (tuxjail) present a Linux-compatible identity
-    let jailed = proc::with_current(|p| p.root != "/");
+    let jailed = proc::with_current(|p| p.view.as_ref().is_some_and(|v| v.jail));
     let rel = alloc::format!("6.6.0-freetnu-{}", crate::RELEASE);
     let fields = if jailed { ["Linux", host.as_str(), rel.as_str(), crate::BUILD, "x86_64", if dom.is_empty() { "(none)" } else { dom.as_str() }] }
         // the release keeps a Linux-style version first: programs (libusb,
@@ -409,7 +452,7 @@ fn sys_syslog(action: i32, buf: u64, len: i64) -> i64 {
         2 | 3 | 4 => match uslice_mut(buf, len.max(0) as usize) { Ok(s) => crate::log::dmesg(s) as i64, Err(e) => e },
         5 => 0,
         6 | 7 | 8 => {
-            if !is_root() { return EPERM; }
+            if !capable(CAP_SYSLOG) { return EPERM; }
             let on = match action { 6 => false, 7 => true, _ => len > 1 };
             crate::log::QUIET.store(!on, Relaxed);
             0
@@ -428,7 +471,7 @@ fn sys_setname(m: &Mutex<String>, p: u64, len: u64) -> i64 {
 }
 
 fn sys_reboot(m1: u64, m2: u64, cmd: u64) -> i64 {
-    if !is_root() { return EPERM; }
+    if !capable(CAP_SYS_BOOT) { return EPERM; }
     if m1 != 0xfee1dead || (m2 != 672274793 && m2 != 85072278 && m2 != 369367448 && m2 != 537993216) { return EINVAL; }
     if matches!(cmd, 0x01234567 | 0x4321FEDC | 0xCDEF0123) {
         if crate::fs::persist::ROOTDEV.lock().is_some() { crate::klog!("persist: saving the root filesystem"); }
@@ -445,87 +488,177 @@ fn sys_reboot(m1: u64, m2: u64, cmd: u64) -> i64 {
     }
 }
 
-fn sys_prctl(opt: u64, a: u64) -> i64 {
+fn sys_prctl(opt: u64, a: u64, b: u64, c: u64, d: u64) -> i64 {
+    if let Some(r) = cred::prctl(opt, a, b, c, d) { return r; }
+    // on the process, not the thread
+    let leader = |f: &dyn Fn(&mut proc::Process)| { let mut g = proc::PROCS.lock(); let t = g.get(&proc::current_pid()).map_or(0, |p| p.tgid); if let Some(p) = g.get_mut(&t) { f(p); } 0 };
     match opt {
         15 => match ustr(a) { Ok(s) => { proc::with_current(|p| p.name = s.chars().take(15).collect()); 0 } Err(e) => e },
         16 => { let mut n = [0u8; 16]; let s = proc::with_current(|p| p.name.clone()); let k = s.len().min(15); n[..k].copy_from_slice(&s.as_bytes()[..k]); match put(a, n) { Ok(()) => 0, Err(e) => e } }
-        1 | 4 | 36 | 38 | 8 | 47 => 0,
-        3 => 1,
-        2 | 39 | 37 => 0,
-        23 => 1,
-        22 | 35 => EINVAL,
+        // PDEATHSIG
+        1 => { if a > 64 { return EINVAL; } leader(&|p| p.pdeath = a as u32) }
+        2 => { let v = { let g = proc::PROCS.lock(); let t = g.get(&proc::current_pid()).map_or(0, |p| p.tgid); g.get(&t).map_or(0, |p| p.pdeath) }; match put(a, v as i32) { Ok(()) => 0, Err(e) => e } }
+        3 => proc::with_current(|p| p.dumpable) as i64,
+        4 => { if a > 1 { return EINVAL; } proc::with_current(|p| p.dumpable = a as u32); 0 }
+        29 => 0, // SET_TIMERSLACK: timers have a fixed resolution
+        30 => 50_000,
+        36 => leader(&|p| p.subreaper = a != 0),
+        37 => { let v = { let g = proc::PROCS.lock(); let t = g.get(&proc::current_pid()).map_or(0, |p| p.tgid); g.get(&t).map_or(false, |p| p.subreaper) }; match put(a, v as i32) { Ok(()) => 0, Err(e) => e } }
         _ => EINVAL,
     }
 }
 
 fn sys_arch_prctl(code: u64, addr: u64) -> i64 {
+    use crate::arch::{cpu::rdmsr, gdt};
     match code {
-        0x1002 => {
-            if addr >= 0x0000_8000_0000_0000 { return EPERM; }
-            proc::with_current(|p| p.fs_base = addr);
-            unsafe { crate::arch::cpu::wrmsr(0xC000_0100, addr); }
+        // SET_GS, SET_FS: the base, with a null selector; the other
+        // register is not touched. Non-canonical bases would fault in WRMSR
+        0x1001 | 0x1002 => {
+            if addr >= USER_TOP { return EPERM; }
+            if code == 0x1001 {
+                proc::with_current(|p| p.c32.gs_base = addr);
+                gdt::load_gs(0, addr);
+            } else {
+                proc::with_current(|p| p.fs_base = addr);
+                gdt::load_fs(0, addr);
+            }
             0
         }
-        0x1003 => match put(addr, proc::with_current(|p| p.fs_base)) { Ok(()) => 0, Err(e) => e },
-        0x1001 => 0,
-        0x1004 => match put(addr, 0u64) { Ok(()) => 0, Err(e) => e },
+        // GET_FS, GET_GS: the live base, which may be a descriptor's. In the
+        // kernel the user's GS base is the swapped-out one
+        0x1003 => match put(addr, unsafe { rdmsr(0xC000_0100) }) { Ok(()) => 0, Err(e) => e },
+        0x1004 => match put(addr, unsafe { rdmsr(0xC000_0102) }) { Ok(()) => 0, Err(e) => e },
         _ => EINVAL,
     }
 }
 
-fn sys_capget(data: u64) -> i64 {
+/// The header of capget and capset: how many 32-bit words of each set the
+/// caller's structure has, and the task it is about.
+fn cap_header(hdr: u64) -> Result<(usize, u32), i64> {
+    let [version, pid]: [u32; 2] = get(hdr)?;
+    let words = match version { 0x1998_0330 => 1, 0x2007_1026 | 0x2008_0522 => 2, _ => { put(hdr, 0x2008_0522u32)?; return Err(EINVAL) } };
+    if pid as i32 >= 0 { Ok((words, pid)) } else { Err(EINVAL) }
+}
+
+fn sys_capget(hdr: u64, data: u64) -> i64 {
+    let (words, pid) = match cap_header(hdr) { Ok(x) => x, Err(e) => return if data == 0 && e == EINVAL { 0 } else { e } };
     if data == 0 { return 0; }
-    let v: u32 = if is_root() { 0xffff_ffff } else { 0 };
-    match put(data, [v, v, 0, v, v, 0]) { Ok(()) => 0, Err(e) => e }
+    let pid = if pid == 0 { proc::current_pid() } else { pid };
+    let Some(c) = proc::PROCS.lock().get(&pid).map(|p| p.cred) else { return ESRCH };
+    for w in 0..words {
+        let part = |v: u64| (v >> (32 * w)) as u32;
+        if let Err(e) = put(data + 12 * w as u64, [part(c.eff), part(c.perm), part(c.inh)]) { return e; }
+    }
+    0
+}
+
+fn sys_capset(hdr: u64, data: u64) -> i64 {
+    let (words, pid) = match cap_header(hdr) { Ok(x) => x, Err(e) => return e };
+    if pid != 0 && pid != proc::current_pid() { return EPERM; }
+    let mut v = [0u64; 3];
+    for w in 0..words {
+        let d: [u32; 3] = match get(data + 12 * w as u64) { Ok(d) => d, Err(e) => return e };
+        for i in 0..3 { v[i] |= (d[i] as u64) << (32 * w); }
+    }
+    proc::with_current(|p| cred::capset(p, v[0], v[1], v[2]))
 }
 
 // ------------------------------------------------------------ identity
 
-fn sys_setresuid(r: u32, e: u32, s: u32, setuid_call: bool) -> i64 {
+fn sys_unshare(flags: u64) -> i64 {
+    // CLONE_THREAD, CLONE_SIGHAND, CLONE_VM: nothing to do for one thread;
+    // CLONE_FS: threads have a working directory each
+    const SAME: u64 = proc::CLONE_THREAD | proc::CLONE_SIGHAND | proc::CLONE_VM;
+    if flags & !(SAME | proc::CLONE_FS | proc::CLONE_FILES | proc::CLONE_NEWNS | proc::CLONE_NEWUSER) != 0 { return EINVAL; }
+    if flags & (SAME | proc::CLONE_NEWUSER) != 0 {
+        let g = proc::PROCS.lock();
+        let t = g.get(&proc::current_pid()).map_or(0, |p| p.tgid);
+        if g.values().filter(|p| p.tgid == t && !matches!(p.state, State::Zombie(_))).count() > 1 { return EINVAL; }
+    }
+    if flags & (proc::CLONE_NEWNS | proc::CLONE_NEWUSER) != 0 {
+        match proc::new_namespaces(flags) { Ok(s) => proc::with_current(|p| s.enter(p)), Err(e) => return e }
+    }
+    if flags & proc::CLONE_FILES != 0 {
+        let own = proc::with_current(|p| p.files.clone()).lock().duplicate();
+        let old = proc::with_current(|p| core::mem::replace(&mut p.files, own));
+        drop(old); // not under the process table: it may close files
+    }
+    0
+}
+
+/// Ids given by the caller, as real ones; one that is not mapped in its
+/// user namespace is invalid.
+fn real_ids<const N: usize>(ids: [u32; N], gid: bool) -> Option<[u32; N]> {
+    let mut out = ids;
+    for v in out.iter_mut() { *v = cred::real_id(*v, gid)?; }
+    Some(out)
+}
+
+fn sys_setresuid(r: u32, e: u32, s: u32) -> i64 {
+    let Some([r, e, s]) = real_ids([r, e, s], false) else { return EINVAL };
+    proc::with_current(|p| cred::set_uids(p, r, e, s))
+}
+
+fn sys_setresgid(r: u32, e: u32, s: u32) -> i64 {
+    let Some([r, e, s]) = real_ids([r, e, s], true) else { return EINVAL };
+    proc::with_current(|p| cred::set_gids(p, r, e, s))
+}
+
+fn sys_setuid(u: u32) -> i64 {
+    if u == u32::MAX { return EINVAL; }
+    let Some([u]) = real_ids([u], false) else { return EINVAL };
+    proc::with_current(|p| if p.cred.has(CAP_SETUID) { cred::set_uids(p, u, u, u) } else if u == p.ruid || u == p.suid { cred::set_uids(p, u32::MAX, u, u32::MAX) } else { EPERM })
+}
+
+fn sys_setgid(g: u32) -> i64 {
+    if g == u32::MAX { return EINVAL; }
+    let Some([g]) = real_ids([g], true) else { return EINVAL };
+    proc::with_current(|p| if p.cred.has(CAP_SETGID) { cred::set_gids(p, g, g, g) } else if g == p.rgid || g == p.cred.sgid { cred::set_gids(p, u32::MAX, g, u32::MAX) } else { EPERM })
+}
+
+/// setreuid, setregid: the saved id follows the effective one when the real
+/// one is set, or the effective to something else than the real.
+fn sys_setreuid(r: u32, e: u32) -> i64 {
+    let Some([r, e]) = real_ids([r, e], false) else { return EINVAL };
     proc::with_current(|p| {
-        let privileged = p.uid == 0;
-        let ok = |v: u32| v == u32::MAX || privileged || v == p.ruid || v == p.uid || v == p.suid;
-        if setuid_call {
-            if privileged { p.uid = e; p.ruid = e; p.suid = e; return 0; }
-            if e == p.ruid || e == p.suid { p.uid = e; return 0; }
-            return EPERM;
-        }
-        if !(ok(r) && ok(e) && ok(s)) { return EPERM; }
-        if r != u32::MAX { p.ruid = r; }
-        if e != u32::MAX { p.uid = e; }
-        if s != u32::MAX { p.suid = s; }
-        0
+        if !p.cred.has(CAP_SETUID) && r != u32::MAX && r != p.ruid && r != p.uid { return EPERM; }
+        let s = if r != u32::MAX || e != u32::MAX && e != p.ruid { if e == u32::MAX { p.uid } else { e } } else { u32::MAX };
+        cred::set_uids(p, r, e, s)
     })
 }
 
-fn sys_setresgid(r: u32, e: u32, setgid_call: bool) -> i64 {
+fn sys_setregid(r: u32, e: u32) -> i64 {
+    let Some([r, e]) = real_ids([r, e], true) else { return EINVAL };
     proc::with_current(|p| {
-        let privileged = p.uid == 0;
-        if setgid_call {
-            if privileged { p.gid = e; p.rgid = e; return 0; }
-            if e == p.rgid { p.gid = e; return 0; }
-            return EPERM;
-        }
-        if !privileged && ((r != u32::MAX && r != p.rgid && r != p.gid) || (e != u32::MAX && e != p.rgid && e != p.gid)) { return EPERM; }
-        if r != u32::MAX { p.rgid = r; }
-        if e != u32::MAX { p.gid = e; }
-        0
+        if !p.cred.has(CAP_SETGID) && r != u32::MAX && r != p.rgid && r != p.gid { return EPERM; }
+        let s = if r != u32::MAX || e != u32::MAX && e != p.rgid { if e == u32::MAX { p.gid } else { e } } else { u32::MAX };
+        cred::set_gids(p, r, e, s)
     })
 }
 
 fn sys_getgroups(n: i32, out: u64) -> i64 {
     let g = proc::with_current(|p| p.groups.clone());
+    if n < 0 { return EINVAL; }
     if n == 0 { return g.len() as i64; }
     if (n as usize) < g.len() { return EINVAL; }
-    for (i, x) in g.iter().enumerate() { if let Err(e) = put(out + i as u64 * 4, *x) { return e; } }
+    for (i, x) in g.iter().enumerate() { if let Err(e) = put(out + i as u64 * 4, cred::view_id(*x, true)) { return e; } }
     g.len() as i64
 }
 
 fn sys_setgroups(n: u64, list: u64) -> i64 {
-    if !is_root() { return EPERM; }
+    // in a user namespace: only once its groups are mapped, and not if it
+    // gave that up to map them (leaving a group can give access)
+    let ok = proc::with_current(|p| p.cred.has(CAP_SETGID) && p.userns.as_ref().map_or(true, |u| !u.setgroups_deny.load(core::sync::atomic::Ordering::Relaxed) && !u.gid_map.lock().is_empty()));
+    if !ok { return EPERM; }
     if n > 65536 { return EINVAL; }
     let mut v = Vec::new();
-    for i in 0..n { match get::<u32>(list + i * 4) { Ok(x) => v.push(x), Err(e) => return e } }
+    for i in 0..n {
+        match get::<u32>(list + i * 4) {
+            Ok(u32::MAX) => return EINVAL,
+            Ok(x) => match cred::real_id(x, true) { Some(x) => v.push(x), None => return EINVAL },
+            Err(e) => return e,
+        }
+    }
     proc::with_current(|p| p.groups = v);
     0
 }
@@ -561,6 +694,8 @@ fn sys_getsid(pid: u32) -> i64 {
 // ------------------------------------------------------------ process lifecycle
 
 fn sys_clone(tf: &mut TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> i64 {
+    // the child's FS base, as arch_prctl (WRMSR faults on a non-canonical one)
+    if flags & proc::CLONE_SETTLS != 0 && tls >= USER_TOP { return EPERM; }
     let r = proc::clone(tf, flags, stack, ptid, ctid, tls);
     if r > 0 && flags & proc::CLONE_VFORK != 0 {
         // parent sleeps until the child execs or exits (no syscall restart)
@@ -611,31 +746,41 @@ fn sys_waitid(tf: &mut TrapFrame, idtype: u32, id: u32, info: u64, options: u32)
     }
 }
 
+/// The contents of a file to execute.
+fn program(at: &At) -> Result<Vec<u8>, i64> {
+    let node = at.node()?;
+    let (uid, gid) = creds();
+    if node.is_dir() || at.flags() & mount::NOEXEC != 0 || !vfs::access(&node, uid, gid, 1) { return Err(EACCES); }
+    vfs::ensure(&node);
+    let g = node.inner.lock();
+    if !g.loaded { return Err(EIO); }
+    match &g.kind { Kind::File(d) => Ok(d.clone()), Kind::Shm(o) => Ok(o.to_vec()), _ => Err(EACCES) }
+}
+
+/// The ids a program's set-user-id and set-group-id bits give it, if they
+/// count: not after PR_SET_NO_NEW_PRIVS, on a nosuid mount or one of another
+/// namespace, nor for ids that do not exist in the user namespace.
+fn set_ids(at: &At, node: &vfs::Node) -> (Option<u32>, Option<u32>) {
+    let (mode, uid, gid) = { let g = node.inner.lock(); (g.mode, g.uid, g.gid) };
+    // (set-group-id without group execute marked mandatory locking)
+    let (su, sg) = (mode & 0o4000 != 0, mode & 0o2010 == 0o2010);
+    if !su && !sg { return (None, None); }
+    let nosuid = match at.mnt() { Some(m) => m.flags(), None => mount::global_flags(&canonical(&at.path)) } & mount::NOSUID != 0;
+    let ok = !nosuid && at.in_own_ns() && proc::with_current(|p| !p.cred.no_new_privs && (p.userns.is_none() || p.inode_mapped(uid, gid)));
+    if ok { (su.then_some(uid), sg.then_some(gid)) } else { (None, None) }
+}
+
 fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flags: u64) -> i64 {
     let s = match ustr(p) { Ok(s) => s, Err(e) => return e };
-    let (mut virt, mut path) = if s.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        match get_fd(dirfd as u64) { Ok(f) => { let r = f.lock().path.clone(); (r.clone(), r) } Err(e) => return e }
-    } else { match resolve_at(dirfd, &s) { Ok(x) => x, Err(e) => return e } };
+    let mut at = match if s.is_empty() && flags & AT_EMPTY_PATH != 0 { get_fd(dirfd as u64).and_then(|f| super::path::at_fd(&f)) }
+        else if s.is_empty() { Err(ENOENT) } else { resolve_at(dirfd, &s, flags & AT_SYMLINK_NOFOLLOW == 0) } { Ok(a) => a, Err(e) => return e };
     let mut args = match ustr_array(argv) { Ok(a) => a, Err(e) => return e };
     let env = match ustr_array(envp) { Ok(a) => a, Err(e) => return e };
-    if args.is_empty() { args.push(virt.clone()); }
-    let (uid, gid, ruid, rgid) = proc::with_current(|p| (p.uid, p.gid, p.ruid, p.rgid));
+    if args.is_empty() { args.push(at.virt.clone()); }
     let mut data;
     let mut depth = 0;
-    let mut setuid: Option<u32> = None;
-    let mut setgid: Option<u32> = None;
     loop {
-        let node = match vfs::lookup(&path, true) { Ok(n) => n, Err(e) => return e };
-        if node.is_dir() { return EACCES; }
-        if !vfs::access(&node, uid, gid, 1) || (uid == 0 && node.inner.lock().mode & 0o111 == 0) { return EACCES; }
-        {
-            let g = node.inner.lock();
-            if depth == 0 && g.mode & 0o4000 != 0 { setuid = Some(g.uid); }
-            if depth == 0 && g.mode & 0o2000 != 0 { setgid = Some(g.gid); }
-        }
-        crate::fs::vfs::ensure(&node);
-        if !node.inner.lock().loaded { return -5; }
-        data = match &node.inner.lock().kind { Kind::File(d) => d.clone(), Kind::Shm(o) => o.to_vec(), _ => return EACCES };
+        data = match program(&at) { Ok(d) => d, Err(e) => return e };
         if data.starts_with(b"#!") {
             if depth >= 4 { return -40; }
             let line_end = data.iter().position(|&c| c == b'\n').unwrap_or(data.len()).min(256);
@@ -645,11 +790,10 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
             if interp.is_empty() { return ENOEXEC; }
             let mut nargs = vec![interp.clone()];
             if let Some(x) = it.next() { let x = x.trim(); if !x.is_empty() { nargs.push(String::from(x)); } }
-            nargs.push(virt.clone());
+            nargs.push(at.virt.clone());
             nargs.extend(args.iter().skip(1).cloned());
             args = nargs;
-            let (v2, r2) = match resolve_at(AT_FDCWD, &interp) { Ok(x) => x, Err(e) => return e };
-            virt = v2; path = r2;
+            at = match resolve_at(AT_FDCWD, &interp, true) { Ok(x) => x, Err(e) => return e };
             depth += 1;
             continue;
         }
@@ -657,15 +801,20 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
     }
     if !elf::is_elf(&data) { return ENOEXEC; }
     let Some(space) = AddressSpace::new() else { return ENOMEM };
-    let euid = setuid.unwrap_or(uid);
-    let egid = setgid.unwrap_or(gid);
-    let cr = elf::Creds { uid: ruid, euid, gid: rgid, egid, secure: setuid.is_some() || setgid.is_some() };
-    let img = match elf::load(&space, &data, &args, &env, &virt, &cr, &|ip| vfs::read_file(&real(ip)).ok_or(ENOENT)) { Ok(i) => i, Err(e) => return e };
+    // (of the interpreter, for a script)
+    let (setuid, setgid) = match at.node() { Ok(n) => set_ids(&at, &n), Err(e) => return e };
+    let virt = at.virt.clone();
+    let cr = {
+        let (ruid, rgid, uid, gid) = proc::with_current(|p| (p.ruid, p.rgid, setuid.unwrap_or(p.uid), setgid.unwrap_or(p.gid)));
+        let ((vr, vrg), (ve, veg)) = (cred::view_ids(ruid, rgid), cred::view_ids(uid, gid));
+        elf::Creds { uid: vr, euid: ve, gid: vrg, egid: veg, secure: uid != ruid || gid != rgid }
+    };
+    let img = match elf::load(&space, &data, &args, &env, &virt, &cr, &|ip| resolve_at(AT_FDCWD, ip, true).and_then(|a| program(&a))) { Ok(i) => i, Err(e) => return e };
     drop(data);
     let name = String::from(virt.rsplit('/').next().unwrap_or(&virt));
     // /proc/self/exe is the file itself, symlinks resolved, as on Linux
     // (musl and glibc expand $ORIGIN from it: /usr/bin/java -> .../jvm/.../bin/java)
-    let exe = canonical(&virt);
+    let (exe, exe_at) = { let p = at.path.clone(); match at.pos() { Some(x) => (p, Some(x)), None => (canonical(&p), None) } };
     let pid = proc::current_pid();
     // de-thread: other threads of the group die
     {
@@ -679,10 +828,10 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
         pr.brk_start = img.brk;
         pr.brk = img.brk;
         pr.name = name;
-        pr.exe = exe.clone();
+        pr.exe = exe;
+        pr.exe_at = exe_at;
         pr.cmdline = args.clone();
-        if let Some(u) = setuid { pr.uid = u; pr.suid = u; }
-        if let Some(g) = setgid { pr.gid = g; }
+        cred::exec(pr, setuid, setgid);
         pr.fs_base = 0;
         pr.clear_tid = 0;
         pr.c32 = proc::Compat { on: img.compat, ..Default::default() };
@@ -697,12 +846,21 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
         core::mem::swap(&mut pr.files, &mut files);
         (pr.space.replace(Arc::new(space)), (closed, files))
     });
+    // a new program has no LDT, no TLS descriptors and flat segments (while
+    // the old LDT still exists)
+    {
+        use crate::arch::gdt;
+        gdt::load_fs(0, 0);
+        gdt::load_gs(0, 0);
+        gdt::load_ds_es(gdt::USER_DS, gdt::USER_DS);
+        gdt::set_tls(&[0; 3]);
+        gdt::set_ldt(None);
+    }
     drop(closed);
     drop(old_space);
-    crate::syscall::ipc::exec(proc::with_current(|p| p.tgid));
-    crate::arch::gdt::load_user_segs(0, 0);
-    if img.compat { crate::arch::gdt::set_tls(&[0; 3]); }
-    unsafe { crate::arch::cpu::wrmsr(0xC000_0100, 0); }
+    let tgid = proc::with_current(|p| p.tgid);
+    crate::syscall::ipc::exec(tgid);
+    proc::exec_signals(tgid);
     proc::fxrstor_from(&proc::fresh_fpu());
     proc::vfork_release(pid);
     *tf = TrapFrame {
@@ -866,7 +1024,7 @@ fn text_out(buf: u64, len: u64, t: alloc::string::String) -> i64 {
     t.len() as i64
 }
 
-/// `path` (absolute, in the process's root) with every symlink resolved
+/// `path` (absolute, of an ordinary task) with every symlink resolved
 fn canonical(path: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut todo: alloc::collections::VecDeque<String> = path.split('/').map(String::from).collect();
@@ -876,7 +1034,7 @@ fn canonical(path: &str) -> String {
         if c == ".." { out.pop(); continue; }
         out.push(c);
         let cur = alloc::format!("/{}", out.join("/"));
-        let target = match vfs::lookup(&super::real(&cur), false) {
+        let target = match vfs::lookup(&cur, false) {
             Ok(n) => match &n.inner.lock().kind { crate::fs::vfs::Kind::Symlink(t) => Some(t.clone()), _ => None },
             Err(_) => return String::from(path),
         };

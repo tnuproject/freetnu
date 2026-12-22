@@ -1,0 +1,6 @@
+# tnu-setup runs this as root: `add` (again at every change) or `remove`
+[ "$1" = "remove" ] && exit 0
+if tpkg pristine /etc/haproxy/haproxy.cfg; then
+    cp /usr/share/freetnu/conf/haproxy.cfg /etc/haproxy/haproxy.cfg || exit 1
+fi
+exit 0

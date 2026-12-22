@@ -182,7 +182,7 @@ pub fn strerror(e: i64) -> &'static str {
         12 => "Cannot allocate memory", 13 => "Permission denied", 14 => "Bad address", 16 => "Device or resource busy",
         17 => "File exists", 18 => "Invalid cross-device link", 20 => "Not a directory", 21 => "Is a directory",
         22 => "Invalid argument", 24 => "Too many open files", 25 => "Inappropriate ioctl for device",
-        28 => "No space left on device", 29 => "Illegal seek", 32 => "Broken pipe", 34 => "Result too large",
+        28 => "No space left on device", 29 => "Illegal seek", 30 => "Read-only file system", 32 => "Broken pipe", 34 => "Result too large",
         36 => "File name too long", 38 => "Function not implemented", 39 => "Directory not empty",
         40 => "Too many levels of symbolic links", 61 => "No data available", 62 => "Timer expired", 71 => "Protocol error",
         88 => "Socket operation on non-socket", 90 => "Message too long", 93 => "Protocol not supported", 95 => "Operation not supported",
