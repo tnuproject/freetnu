@@ -1,0 +1,14 @@
+# serial numbers of SATA, NVMe and USB disks in the kernel's list (syscall 507)
+#   qemu-img create -f raw build/test/s.img 64M     (one image, read-only, for all three)
+#   tests/qemu/run.sh build/freetnu.iso tests/qemu/disk-serial.txt -m 2G
+#     -drive file=build/test/s.img,format=raw,if=none,id=a,readonly=on -device ide-hd,drive=a,serial=SATA-0001,bus=ide.2
+#     ... nvme,serial=NVME-0002 and qemu-xhci + usb-storage,serial=USB-0003
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND sysinstall --list --tsv; echo LIST"-DONE"\n
+WAIT LIST-DONE
+SEND poweroff\n
+SLEEP 3

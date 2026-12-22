@@ -43,6 +43,7 @@ struct Dev {
     disk: String,
     part: u32,
     model: String,
+    serial: String,
     part_name: String,
     part_uuid: String,
     part_type: String,
@@ -99,12 +100,12 @@ fn scan(old: &[Dev]) -> Vec<Dev> {
     let mut out: Vec<Dev> = Vec::new();
     let mut disk = String::new();
     let mut usb = false;
-    let mut model = String::new();
+    let (mut model, mut serial) = (String::new(), String::new());
     for l in sys::block_devices().lines() {
         let f: Vec<&str> = l.split('\t').collect();
         if f.len() < 5 { continue; }
         let part = f[3] == "part";
-        if !part { disk = f[0].to_string(); usb = f[3] == "USB"; model = f[4].trim().to_string(); }
+        if !part { disk = f[0].to_string(); usb = f[3] == "USB"; model = f[4].trim().to_string(); serial = f.get(7).map(|x| x.to_string()).unwrap_or_default(); }
         if !usb { continue; }
         let name = f[0].to_string();
         let dev = format!("/dev/{}", name);
@@ -124,7 +125,7 @@ fn scan(old: &[Dev]) -> Vec<Dev> {
         }
         let num = if part { name.trim_start_matches(disk.as_str()).trim_start_matches('p').parse().unwrap_or(0) } else { 0 };
         out.push(Dev {
-            name, size: f[1].parse().unwrap_or(0), disk: disk.clone(), part: num, model: model.clone(),
+            name, size: f[1].parse().unwrap_or(0), disk: disk.clone(), part: num, model: model.clone(), serial: serial.clone(),
             part_name: if part { f[4].to_string() } else { String::new() },
             part_uuid: f.get(5).map(|x| x.to_string()).unwrap_or_default(),
             part_type: f.get(6).map(|x| x.to_string()).unwrap_or_default(),
@@ -143,7 +144,7 @@ fn drive_props(devs: &[Dev], d: &Dev) -> Vec<(&'static str, Val)> {
     let (vendor, model) = match d.model.split_once(' ') { Some((v, m)) => (v.to_string(), m.to_string()), None => (String::new(), d.model.clone()) };
     let _ = devs;
     vec![
-        ("Vendor", s(&vendor)), ("Model", s(&model)), ("Revision", s("")), ("Serial", s("")), ("WWN", s("")),
+        ("Vendor", s(&vendor)), ("Model", s(&model)), ("Revision", s("")), ("Serial", s(&d.serial)), ("WWN", s("")),
         ("Id", s(&format!("usb-{}", d.name))), ("Configuration", asv(Vec::new())), ("Media", s("thumb")),
         ("MediaCompatibility", as_(&["thumb"])), ("MediaRemovable", Val::B(false)), ("MediaAvailable", Val::B(true)),
         ("MediaChangeDetected", Val::B(true)), ("Size", Val::T(d.size)), ("TimeDetected", Val::T(0)), ("TimeMediaDetected", Val::T(0)),
