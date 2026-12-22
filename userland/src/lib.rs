@@ -23,6 +23,8 @@ pub mod sign;
 pub mod diskfmt;
 pub mod dbus;
 pub mod kbd;
+pub mod bootd;
+pub mod setup;
 pub mod regex;
 mod rt;
 

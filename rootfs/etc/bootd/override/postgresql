@@ -1,0 +1,4 @@
+# SIGTERM waits until the last client has gone: SIGINT disconnects them and
+# writes everything to disk
+StopSignal=INT
+TimeoutStop=60
