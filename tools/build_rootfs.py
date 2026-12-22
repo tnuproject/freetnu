@@ -146,8 +146,8 @@ panels().forEach(function (p) {
 });
 print("panels: " + panels().length + ", repaired: " + added);
 '
-# plasmashell answers once its layout is loaded
-for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+# plasmashell answers once its layout is loaded: minutes on a slow machine
+for i in $(seq 1 100); do
     if out="$(dbus-send --session --print-reply=literal --reply-timeout=20000 --dest=org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "string:$JS" 2>/dev/null)"; then
         echo "freetnu-panel:$out"
         exit 0
@@ -162,7 +162,7 @@ Name=Panel check
 Exec=/usr/libexec/freetnu-panel
 NoDisplay=true
 OnlyShowIn=KDE;
-X-KDE-autostart-phase=2
+X-KDE-autostart-phase=1
 """)
     w("etc/sddm.conf.d/10-freetnu.conf", f"""# FreeTNU: SDDM greeter on Wayland (KWin on the boot framebuffer)
 [General]

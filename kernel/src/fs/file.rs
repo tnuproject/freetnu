@@ -126,6 +126,8 @@ pub fn new_pipe() -> (FileRef, FileRef) {
     (r, w)
 }
 
+pub fn pipe_name(p: &PipeRef) -> String { alloc::format!("pipe:[{}]", Arc::as_ptr(p) as usize & 0xffffff) }
+
 /// Result of an I/O attempt: Ok(n), Err(errno) or Block (retry later).
 pub enum Io { Done(i64), Block(crate::proc::Block) }
 
@@ -589,7 +591,7 @@ pub fn describe(f: &FileRef) -> String {
     match &g.kind {
         FileKind::Node(n) => if g.path.is_empty() { alloc::format!("anon_inode:[{}]", n.ino) } else { g.path.clone() },
         FileKind::Snapshot(_) => g.path.clone(),
-        FileKind::PipeRead(p) | FileKind::PipeWrite(p) => alloc::format!("pipe:[{}]", Arc::as_ptr(p) as usize & 0xffffff),
+        FileKind::PipeRead(p) | FileKind::PipeWrite(p) => pipe_name(p),
         FileKind::Socket(s) => alloc::format!("socket:[{}]", Arc::as_ptr(s) as usize & 0xffffff),
         FileKind::EventFd(_) => String::from("anon_inode:[eventfd]"),
         FileKind::TimerFd(_) => String::from("anon_inode:[timerfd]"),
