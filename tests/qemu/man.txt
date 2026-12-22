@@ -1,0 +1,103 @@
+# man, apropos, whatis: the manual of the base system and pages in the forms
+# packages install (tests/man: pod2man and DocBook man(7), BSD mdoc(7),
+# gzip, .so, a subsection).
+#   tests/qemu/man-disk.sh build/test/man.img
+#   QS_PORT=4830 tests/qemu/run.sh build/freetnu.iso tests/qemu/man.txt \
+#       -drive file=build/test/man.img,format=raw,if=ide,index=1
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+# pages of the base system, piped: plain text
+SEND man tsh | head -5; echo H"1"=$?\n
+WAIT TSH(1)
+WAIT tsh, sh, bash -
+WAIT H1=0
+SEND man 5 bootd.unit | head -5; echo H"2"=$?\n
+WAIT BOOTD.UNIT(5)
+WAIT H2=0
+SEND man intro | head -1; man 7 hier | head -1; man passwd | head -1; man 5 passwd | head -1; man passwd.5 | head -1; echo H"3"=$?\n
+WAIT INTRO(7)
+WAIT HIER(7)
+WAIT PASSWD(1)
+WAIT PASSWD(5)
+WAIT PASSWD(5)
+WAIT H3=0
+SEND man -a -w passwd; man egrep | head -1; echo H"4"=$?\n
+WAIT /usr/share/man/man1/passwd.1
+WAIT /usr/share/man/man5/passwd.5
+WAIT GREP(1)
+WAIT H4=0
+# search
+SEND man -k firewall; echo K"1"=$?\n
+WAIT tnufw(8) - 
+WAIT tnufw.conf(5) - 
+WAIT K1=0
+SEND whatis tpkg; apropos -s 5 unit; whatis nosuchname; echo K"2"=$?\n
+WAIT tpkg(8) - 
+WAIT bootd.unit(5) - 
+WAIT nosuchname: nothing appropriate
+WAIT K2=1
+# into a pipe: no escape sequences, 78 columns; MANWIDTH
+SEND man tsh | grep -c "\[0m"; echo P"1"\n
+WAIT 0
+WAIT P1
+SEND man tsh | cut -c79- | grep -c .; MANWIDTH=60 man man | cut -c61- | grep -c .; echo P"2"\n
+WAIT 0
+WAIT 0
+WAIT P2
+# on a terminal: bold and underline, through the pager
+SEND MANPAGER="tee /tmp/p.txt" man whoami > /dev/console; grep -c "\[1m" /tmp/p.txt > /tmp/n.txt; echo T"1"\n
+WAIT T1
+SEND test "$(cat /tmp/n.txt)" -gt 3 && echo BOLD"-OK"; grep -c "\[4m" /tmp/p.txt\n
+WAIT BOLD-OK
+SEND man ls\n
+WAIT -- More --
+SEND q
+WAIT #
+SEND echo Q"1"=$?\n
+WAIT Q1=0
+# pages as packages install them
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d; echo M"1"=$?\n
+WAIT M1=0
+SEND man -M /mnt/d/man pkgdemo > /tmp/a.txt; cmp /tmp/a.txt /mnt/d/pkgdemo.1.txt && echo SAME"-1"\n
+WAIT SAME-1
+SEND man -M /mnt/d/man svcdemo > /tmp/b.txt; cmp /tmp/b.txt /mnt/d/svcdemo.8.txt && echo SAME"-2"\n
+WAIT SAME-2
+SEND man -M /mnt/d/man pkgalias | head -1; man -M /mnt/d/man 3p pkgdemo | head -1; echo G"3"=$?\n
+WAIT PKGDEMO(1)
+WAIT PKGDEMO(3P)
+WAIT G3=0
+SEND MANPATH=/mnt/d/man:/usr/share/man man -a -w pkgdemo bsddemo man; echo G"4"=$?\n
+WAIT /mnt/d/man/man1/pkgdemo.1
+WAIT /mnt/d/man/man3/pkgdemo.3p
+WAIT /mnt/d/man/man8/bsddemo.8
+WAIT /usr/share/man/man1/man.1
+WAIT G4=0
+SEND MANPATH=/mnt/d/man apropos demo; echo G"5"=$?\n
+WAIT bsddemo, bsddemoctl(8) - demonstration daemon
+WAIT pkgdemo(1) - convert archives between formats
+WAIT pkgdemo(3p) - convert archives between formats
+WAIT svcdemo(8) - a service that answers on a socket
+WAIT G5=0
+SEND man /mnt/d/man/man8/bsddemo.8 | grep "first appeared"; echo G"6"=$?\n
+WAIT A bsddemo first appeared in 4.4BSD; this one was written for
+WAIT G6=0
+# errors
+SEND man nosuchpage; echo E"1"=$?; man 5 man; echo E"2"=$?\n
+WAIT man: no manual entry for nosuchpage
+WAIT E1=1
+WAIT man: no manual entry for man in section 5
+WAIT E2=1
+SEND man > /dev/null 2>&1; echo E"3"=$?; apropos zzzqqq; echo E"4"=$?\n
+WAIT E3=1
+WAIT apropos: zzzqqq: nothing appropriate
+WAIT E4=1
+# every page of the base system is formatted (none is empty)
+SEND n=0; for f in /usr/share/man/man*/*; do man $f | grep -q NAME || echo BAD $f; n=$(expr $n + 1); done; echo ALL"=$n"\n
+WAIT ALL=
+# the pointers to the manual
+SEND help | grep -c "man tsh"; grep -c "man intro" /etc/motd; ls /usr/share/doc/freetnu/handbook | head -3; echo Z"9"\n
+WAIT README.md
+WAIT Z9

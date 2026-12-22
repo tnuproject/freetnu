@@ -1,0 +1,12 @@
+# Exceptions for tools/check_man.py.
+#
+# nopage PROGRAM reason       an installed program that deliberately has no page of its own
+# extern name(N) reason       a page of a package (not in the base system) that base pages may cite
+
+nopage [ the same program as test: documented in test(1)
+
+extern gzip(1) package gzip
+extern nano(1) package nano, part of every edition
+extern nginx(8) package nginx
+extern ssh(1) package openssh
+extern sshd(8) package openssh

@@ -1,0 +1,99 @@
+'\" t
+.\"     Title: svcdemo
+.\"    Author: [see the "AUTHORS" section]
+.\" Generator: DocBook XSL Stylesheets vsnapshot <http://docbook.sf.net/>
+.\"      Date: 12/22/2026
+.\"    Manual: svcdemo
+.\"    Source: svcdemo 1.9
+.\"  Language: English
+.\"
+.TH "SVCDEMO" "8" "12/22/2026" "svcdemo 1\&.9" "svcdemo"
+.\" -----------------------------------------------------------------
+.\" * Define some portability stuff
+.\" -----------------------------------------------------------------
+.\" ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.\" http://bugs.debian.org/507673
+.\" http://lists.gnu.org/archive/html/groff/2009-02/msg00013.html
+.\" ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.ie \n(.g .ds Aq \(aq
+.el       .ds Aq '
+.\" -----------------------------------------------------------------
+.\" * set default formatting
+.\" -----------------------------------------------------------------
+.\" disable hyphenation
+.nh
+.\" disable justification (adjust text to left margin only)
+.ad l
+.\" -----------------------------------------------------------------
+.\" * MAIN CONTENT STARTS HERE *
+.\" -----------------------------------------------------------------
+.SH "NAME"
+svcdemo \- a service that answers on a socket
+.SH "SYNOPSIS"
+.HP \w'\fBsvcdemo\fR\ 'u
+\fBsvcdemo\fR [\fIOPTIONS\fR...] {\fBstart\fR | \fBstop\fR | \fBstatus\fR}
+.SH "DESCRIPTION"
+.PP
+\fBsvcdemo\fR
+listens on a socket and answers every line with the same line\&. It is started by the service manager; running it by hand is only useful to test a configuration\&.
+.PP
+The commands are:
+.PP
+\fBstart\fR
+.RS 4
+Start the service and return when it is ready\&.
+.RE
+.PP
+\fBstop\fR
+.RS 4
+Stop it\&. Clients that are connected are told so:
+.sp
+.if n \{\
+.RS 4
+.\}
+.nf
+svcdemo: going down
+.fi
+.if n \{\
+.RE
+.\}
+.RE
+.sp
+.RS 4
+.ie n \{\
+\h'-04'\(bu\h'+03'\c
+.\}
+.el \{\
+.sp -1
+.IP \(bu 2.3
+.\}
+first point of a list
+.RE
+.sp
+.RS 4
+.ie n \{\
+\h'-04'\(bu\h'+03'\c
+.\}
+.el \{\
+.sp -1
+.IP \(bu 2.3
+.\}
+second point, which says that it isn\*(Aqt over
+.RE
+.SH "OPTIONS"
+.PP
+\fB\-p\fR, \fB\-\-port=\fR\fB\fIPORT\fR\fR
+.RS 4
+Listen on
+\fIPORT\fR
+instead of 7\&.
+.RE
+.PP
+\fB\-h\fR, \fB\-\-help\fR
+.RS 4
+Print a short help text and exit\&.
+.RE
+.SH "SEE ALSO"
+.PP
+\fBinetd\fR(8),
+\fBservices\fR(5)

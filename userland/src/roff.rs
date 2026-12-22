@@ -16,6 +16,8 @@ pub const ITALIC: u8 = 2;
 const NBSP: char = '\u{a0}';
 /// `\-`: a minus sign, where a line is never broken.
 const MINUS: char = '\u{2011}';
+/// `\h'-N'`: one column back, into the indentation.
+const BACK: char = '\u{8}';
 /// Body indentation of man(7) pages and of mdoc(7) pages.
 const MAN_INDENT: usize = 7;
 const MDOC_INDENT: usize = 5;
@@ -66,6 +68,8 @@ struct R<'a> {
     pend_blank: bool, no_space: bool,
     font: u8, prev_font: u8,
     glue: bool, sentence: bool,
+    /// `\c` was seen: the next input line continues the last word
+    cont: bool,
     line: usize,
     problems: Vec<(usize, String)>,
     xrefs: Vec<(String, String, usize)>,
@@ -388,7 +392,7 @@ impl<'a> R<'a> {
     fn new(opt: &'a Options<'a>) -> Self {
         R {
             opt, out: Vec::new(), words: Vec::new(), fill: true, base: MAN_INDENT, off: 0, hang: 0, tag: None, tag_col: 0, tag_gap: 1,
-            pend_blank: false, no_space: true, font: 0, prev_font: 0, glue: false, sentence: false, line: 0,
+            pend_blank: false, no_space: true, font: 0, prev_font: 0, glue: false, sentence: false, cont: false, line: 0,
             problems: Vec::new(), xrefs: Vec::new(), strings: Vec::new(), macros: Vec::new(), ie: Vec::new(), mdoc: false,
             title: String::new(), section: String::new(), date: String::new(), source: String::new(), volume: String::new(),
             prevail: MAN_INDENT, rs: Vec::new(), pd: true, trap: None, url: String::new(), saved_in: MAN_INDENT,
@@ -479,7 +483,13 @@ impl<'a> R<'a> {
                 }
                 'w' => { quoted_arg(&cs, &mut i); lit(out, "0"); }
                 'o' => { let a = quoted_arg(&cs, &mut i); if let Some(c) = a.chars().next() { out.push(Cell { c, st }); } }
-                'h' | 'v' | 'l' | 'L' | 'D' | 'b' | 'x' | 'X' | 'Z' | 'A' | 'B' | 'R' | 'S' | 'H' => { quoted_arg(&cs, &mut i); }
+                'h' => {
+                    // horizontal motion: blanks to the right, BACK to the left
+                    let a = quoted_arg(&cs, &mut i);
+                    let n = units(a.trim_start_matches(|c| c == '-' || c == '+')).unwrap_or(0).min(40);
+                    for _ in 0..n { out.push(Cell { c: if a.starts_with('-') { BACK } else { NBSP }, st: 0 }); }
+                }
+                'v' | 'l' | 'L' | 'D' | 'b' | 'x' | 'X' | 'Z' | 'A' | 'B' | 'R' | 'S' | 'H' => { quoted_arg(&cs, &mut i); }
                 'N' => { let a = quoted_arg(&cs, &mut i); if let Some(c) = a.parse::<u32>().ok().and_then(char::from_u32) { out.push(Cell { c, st }); } }
                 'k' | 'm' | 'M' | 'F' | 'g' | 'V' | 'Y' => { name_arg(&cs, &mut i); }
                 '$' => { while i < cs.len() && (cs[i].is_ascii_digit() || cs[i] == '*' || cs[i] == '@') { i += 1; } }
@@ -502,11 +512,16 @@ impl<'a> R<'a> {
         if cs.len() == 2 && matches!(cs[0], '\'' | '`' | '^' | ':' | '~' | ',' | 'o' | 'v') && cs[1].is_ascii_alphabetic() { out.push(Cell { c: cs[1], st }); }
     }
 
-    fn glue_after(&mut self) { self.glue = true; }
+    fn glue_after(&mut self) { self.cont = true; }
 
     // ------------------------------------------------------------- output
 
-    fn emit(&mut self, l: Cells) {
+    fn emit(&mut self, mut l: Cells) {
+        if l.iter().any(|c| c.c == BACK) {
+            let mut o: Cells = Vec::with_capacity(l.len());
+            for c in l { if c.c != BACK { o.push(c); } else if o.last().map_or(false, |x| x.c == ' ' || x.c == NBSP) { o.pop(); } }
+            l = o;
+        }
         if self.pend_blank && self.out.last().map_or(false, |x| !x.is_empty()) { self.out.push(Vec::new()); }
         self.pend_blank = false;
         self.no_space = false;
@@ -625,7 +640,7 @@ impl<'a> R<'a> {
         let mut line = Vec::new();
         pad(&mut line, left);
         for x in c {
-            if x.c == '\t' { loop { line.push(Cell { c: ' ', st: 0 }); if (line.len() - left) % 8 == 0 { break; } } }
+            if x.c == '\t' { let stop = if self.mdoc { 8 } else { 5 }; loop { line.push(Cell { c: ' ', st: 0 }); if (line.len() - left) % stop == 0 { break; } } }
             else { line.push(x); }
         }
         self.emit(line);
@@ -638,9 +653,7 @@ impl<'a> R<'a> {
         let mut c = Vec::new();
         if lead > 0 { self.flush(); for _ in 0..lead { c.push(Cell { c: NBSP, st: 0 }); } }
         self.esc_into(l.trim_start_matches(' '), &mut c, 0);
-        let glued = self.glue;
         self.put(c);
-        if self.glue && !glued { return; } // \c: the next line continues this word
         self.sentence = sentence_end(l.trim_end());
     }
 
@@ -701,6 +714,7 @@ impl<'a> R<'a> {
                 if let Some(Trap::Font(f)) = trap { self.font = f; }
                 self.text_line(&l);
                 if let Some(t) = trap { self.fire(t); }
+                if self.cont { self.cont = false; self.glue = true; self.sentence = false; }
                 continue;
             }
             let (name, rest) = split_request(&l);
@@ -767,7 +781,8 @@ impl<'a> R<'a> {
                 if self.words.is_empty() && matches!(t, Trap::Tag | Trap::Heading(_)) && self.trap.is_none() && matches!(name.as_str(), "PD" | "na" | "ad" | "nh" | "hy" | "ne" | "IX") { self.trap = Some(t); }
                 else { self.fire(t); }
             }
-            if !self.fill && !self.words.is_empty() && self.trap.is_none() && !self.head_open { self.flush(); }
+            if self.cont { self.cont = false; self.glue = true; self.sentence = false; }
+            else if !self.fill && !self.words.is_empty() && self.trap.is_none() && !self.head_open { self.flush(); }
         }
     }
 
@@ -1031,6 +1046,9 @@ impl<'a> R<'a> {
             "Dd" => {
                 let d = rest.trim().trim_start_matches("$Mdocdate:").trim_end_matches('$').trim();
                 self.date = self.esc_plain(d);
+                // "December 22 2026" (from $Mdocdate$) gets its comma
+                let w: Vec<&str> = self.date.split(' ').collect();
+                if w.len() == 3 && w[1].bytes().all(|c| c.is_ascii_digit()) && w[2].len() == 4 { self.date = format!("{} {}, {}", w[0], w[1], w[2]); }
                 self.seen |= 1;
             }
             "Dt" => { self.title = self.esc_plain(arg(0)); self.section = self.esc_plain(arg(1)); self.seen |= 2; }
@@ -1258,7 +1276,7 @@ impl<'a> R<'a> {
             _ => {}
         }
         self.glue = false;
-        self.sentence = false;
+        self.sentence = kind == L_DIAG;
     }
 
     /// Interpret the arguments of an mdoc line: macro names switch macros,
@@ -1333,7 +1351,10 @@ impl<'a> R<'a> {
                         cur.0 = "";
                     }
                     "Ux" | "Fx" | "Nx" | "Ox" | "Dx" | "Bsx" => {
-                        self.put(cells(match s { "Ux" => "Unix", "Fx" => "FreeBSD", "Nx" => "NetBSD", "Ox" => "OpenBSD", "Dx" => "DragonFly", _ => "BSD/OS" }, 0));
+                        let n = match s { "Ux" => "Unix", "Fx" => "FreeBSD", "Nx" => "NetBSD", "Ox" => "OpenBSD", "Dx" => "DragonFly", _ => "BSD/OS" };
+                        // the version stays on the line of the name
+                        if text_next(i) { let v = toks[i].s.clone(); i += 1; self.put_str(&format!("{}\\ {}", n, v), 0); }
+                        else { self.put(cells(n, 0)); }
                         cur.0 = "";
                     }
                     "Bx" => {

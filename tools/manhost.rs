@@ -7,6 +7,7 @@
 //!     build/manhost lint FILE...                    FILE:LINE: problem; exit status 1 if there is any
 //!     build/manhost xrefs FILE...                   FILE<tab>NAME<tab>SECTION<tab>LINE of every .Xr
 //!     build/manhost whatis FILE...                  FILE<tab>NAMES<tab>DESCRIPTION, or FILE<tab>.so<tab>TARGET
+//!     build/manhost info FILE...                    FILE<tab>TITLE<tab>SECTION<tab>mdoc|man<tab>NAMES<tab>DESCRIPTION
 extern crate alloc;
 
 #[path = "../userland/src/roff.rs"]
@@ -25,7 +26,7 @@ fn read(path: &str) -> String {
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let usage = || -> ! { eprintln!("usage: manhost render [-w WIDTH] [-a] FILE | lint FILE... | xrefs FILE... | whatis FILE..."); std::process::exit(2) };
+    let usage = || -> ! { eprintln!("usage: manhost render [-w WIDTH] [-a] FILE | lint FILE... | xrefs FILE... | whatis FILE... | info FILE..."); std::process::exit(2) };
     if a.len() < 3 { usage(); }
     let opt = roff::Options { width: 78, ansi: false, os: "FreeTNU" };
     match a[1].as_str() {
@@ -64,6 +65,14 @@ fn main() {
                 Some((names, desc)) => println!("{}\t{}\t{}", f, names.join(", "), desc),
                 None => println!("{}\t\t", f),
             }
+        },
+        // FILE<tab>TITLE<tab>SECTION<tab>mdoc|man<tab>NAMES<tab>DESCRIPTION
+        "info" => for f in &a[2..] {
+            let src = read(f);
+            if let Some(t) = roff::so_target(&src) { println!("{}\t.so\t{}", f, t); continue; }
+            let p = roff::render(&src, &opt);
+            let (names, desc) = roff::name_line(&src).unwrap_or_default();
+            println!("{}\t{}\t{}\t{}\t{}\t{}", f, p.title, p.section, if p.mdoc { "mdoc" } else { "man" }, names.join(", "), desc);
         },
         _ => usage(),
     }

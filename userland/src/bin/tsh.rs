@@ -749,6 +749,7 @@ impl Shell {
                 println!("          if ..; then ..; elif ..; else ..; fi   for x in ..; do ..; done   while ..; do ..; done");
                 println!("          name() {{ ...; }}   ( subshell )   {{ group; }}");
                 println!("Keys:     ←/→ Home/End ^A ^E ^U ^K ^W ^L ^C ^D, ↑/↓ history, Tab completion");
+                println!("Manual:   man tsh (this shell), man intro (the system), man -k WORD (search the manual)");
                 0
             }
             _ => 127,

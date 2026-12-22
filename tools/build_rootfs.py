@@ -469,6 +469,10 @@ def main():
     install_terminfo()
     for doc in ["README.md", "ROADMAP.md"]:
         if os.path.exists(os.path.join(ROOT, doc)): shutil.copyfile(os.path.join(ROOT, doc), f"{STAGE}/usr/share/doc/freetnu/{doc}")
+    # the Handbook and the documents its chapters link to (the manual pages are in rootfs/usr/share/man)
+    if os.path.isdir(os.path.join(ROOT, "docs/handbook")):
+        shutil.copytree(os.path.join(ROOT, "docs/handbook"), f"{STAGE}/usr/share/doc/freetnu/handbook")
+        for doc in sorted(f for f in os.listdir(os.path.join(ROOT, "docs")) if f.endswith(".md")): shutil.copyfile(os.path.join(ROOT, "docs", doc), f"{STAGE}/usr/share/doc/freetnu/{doc}")
     with open(f"{STAGE}/etc/shadow", "w") as f:
         f.write(f"root:{shadow_hash('freetnu')}:0:0:99999:7:::\nliveuser::0:0:99999:7:::\nnobody:!:0:0:99999:7:::\n")
     # programs and libraries of the base system: tnu-setup never removes a

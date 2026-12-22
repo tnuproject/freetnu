@@ -9,4 +9,5 @@
    * Services ............... bootctl list
    * System info ............ fetch, top, dmesg, lspci, free -h
    * Keyboard layout ........ sudo loadkeys it
+   * Manual ................. man intro  |  man -k word  |  man tsh
 
