@@ -1,0 +1,12 @@
+# part 4: after a reboot the server is still what it was, and minimal again on request
+WAIT login:
+SEND root\n
+WAIT assword
+SEND tester\n
+WAIT #
+SEND sleep 5; curl -s http://127.0.0.1/ | grep works | cat; tnu-setup status; grep VARIANT /etc/os-release | cat; tnu-setup minimal -y; echo MIN"="$?; bootctl list | grep 65- | cat\n
+WAIT It works
+WAIT VARIANT_ID=server
+WAIT MIN=0
+SEND poweroff\n
+WAIT Power-Off

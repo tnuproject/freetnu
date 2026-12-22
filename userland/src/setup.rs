@@ -322,10 +322,11 @@ impl Lock {
 }
 impl Drop for Lock { fn drop(&mut self) { sys::unlink(LOCK); } }
 
-/// An interface with an address, loopback aside.
+/// An interface that is up and has an address, loopback and link-local aside.
 pub fn has_network() -> bool {
-    crate::net::interfaces().iter().filter(|n| *n != "lo").any(|n| crate::net::ifinfo(n).map(|i| i.addr.map(|a| a != [0; 4]).unwrap_or(false)).unwrap_or(false))
-        || fs::read_to_string("/proc/net/if_inet6").unwrap_or_default().lines().any(|l| l.starts_with('2') || l.starts_with('3') || l.starts_with("fd"))
+    crate::net::interfaces().iter().any(|n| crate::net::ifinfo(n).filter(|i| i.flags & 1 != 0).and_then(|i| i.addr).is_some_and(|a| a != [0; 4] && a[0] != 127 && !(a[0] == 169 && a[1] == 254)))
+        || fs::read_to_string("/proc/net/if_inet6").unwrap_or_default().lines().any(|l| (l.starts_with('2') || l.starts_with('3') || l.starts_with("fd"))
+            && l.split_whitespace().last().and_then(crate::net::ifinfo).is_some_and(|i| i.flags & 1 != 0))
 }
 
 fn uniq(v: impl Iterator<Item = String>) -> Vec<String> { let mut o: Vec<String> = Vec::new(); for x in v { if !o.contains(&x) { o.push(x); } } o }

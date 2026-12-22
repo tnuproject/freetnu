@@ -1,0 +1,15 @@
+# part 3: the next boot goes on by itself and finishes
+WAIT Setting up this system
+WAIT login:
+SEND root\n
+WAIT assword
+SEND tester\n
+WAIT #
+SEND while [ -s /etc/freetnu/firstboot ]; do sleep 2; done; sleep 2; grep -v 'Get:' /var/log/firstboot.log | grep -v 'Setting up' | tail -40; echo Q"3"\n
+WAIT everything is done
+WAIT Q3
+SEND tnu-setup status; ls /run/motd.d /etc/firstboot-fetch /etc/bootd/enabled; cowsay moo; curl -s http://127.0.0.1/ | grep works | cat; bootctl status firstboot | cat; echo Q"4"\n
+WAIT It works
+WAIT Q4
+SEND reboot\n
+SLEEP 2

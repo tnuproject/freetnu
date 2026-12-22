@@ -323,7 +323,7 @@ fn install(t: Option<&Tui>, p: &Plan) -> Result<(), String> {
 /// Some(true) when connected or wired, Some(false) when skipped, None = back.
 fn network(t: &mut Tui, p: &mut Plan) -> Option<bool> {
     let wlan = tnu::net::interfaces().into_iter().find(|n| n.starts_with("wlan"));
-    let wired = tnu::net::interfaces().into_iter().any(|n| !n.starts_with("wlan") && n != "lo" && tnu::net::ifinfo(&n).map_or(false, |i| i.addr.map_or(false, |a| a != [0; 4])));
+    let wired = tnu::net::interfaces().into_iter().any(|n| !n.starts_with("wlan") && tnu::net::ifinfo(&n).map_or(false, |i| i.addr.map_or(false, |a| a != [0; 4] && a[0] != 127)));
     let Some(dev) = wlan else {
         let msg = if wired { "A wired network connection is active." } else { "No wireless adapter was found and no wired connection is active.\n\nYou can install without network; Wi-Fi can be set up later with 'wifi menu' (run 'wifi hw' to check your adapter)." };
         return match t.message("Network", msg, &["Continue", "Back"]) { 0 => Some(wired), _ => None };

@@ -8,4 +8,4 @@ variant=Minimal
 packages=curl ca-certificates-bundle ncurses-terminfo-base iwx-firmware
 sysctl=kernel.profile=balanced
 order=30
-size=6
+size=11

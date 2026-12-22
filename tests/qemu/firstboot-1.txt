@@ -1,0 +1,15 @@
+# The first boot of an installed system, part 1: install the minimal system.
+#   qemu-img create -f raw build/test/hd.img 4G
+#   QS_PORT=4740 tests/qemu/run.sh build/FreeTNU-*-minimal.iso tests/qemu/firstboot-1.txt -drive file=build/test/hd.img,format=raw,if=ide,index=0
+#   REPO=20 QS_PORT=4740 tests/qemu/run.sh none tests/qemu/firstboot-2.txt -drive file=build/test/hd.img,format=raw,if=ide,index=0 -nic user,model=e1000e
+#   REPO=all QS_PORT=4740 tests/qemu/run.sh none tests/qemu/firstboot-3.txt (the same arguments)
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND ls /etc/freetnu; sysinstall --auto /dev/sda --user tester --password tester --root-password tester --hostname box; echo INST"="$?\n
+WAIT live
+WAIT INST=0
+SEND poweroff\n
+WAIT Power-Off
