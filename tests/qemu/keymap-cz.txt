@@ -1,0 +1,33 @@
+# Czech and Slovak QWERTZ console keymaps: keys pressed on the keyboard give the national characters
+# (the serial line and the keyboard feed the same console: cat reads the keys)
+#   QS_PORT=4690 tests/qemu/run.sh build/freetnu.iso tests/qemu/keymap-cz.txt
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND loadkeys cz.qwertz; cat > /tmp/k1; loadkeys sk.qwertz; cat > /tmp/k2; loadkeys us; cat /tmp/k1 /tmp/k2; echo E"ND"\n
+SLEEP 2
+MON sendkey 2
+MON sendkey 3
+MON sendkey 4
+MON sendkey y
+MON sendkey z
+MON sendkey shift-2
+MON sendkey alt_r-v
+MON sendkey semicolon
+MON sendkey ret
+MON sendkey ctrl-d
+SLEEP 2
+MON sendkey 2
+MON sendkey 5
+MON sendkey y
+MON sendkey shift-0
+MON sendkey backslash
+MON sendkey ret
+MON sendkey ctrl-d
+WAIT ěščzy2@ů
+WAIT ľťz0ň
+WAIT END
+SEND poweroff\n
+SLEEP 2
