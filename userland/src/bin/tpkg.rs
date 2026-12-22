@@ -64,6 +64,10 @@ fn installed() -> BTreeMap<String, Pkg> {
     m
 }
 
+/// Is this one installed? Asked for every package of a transaction, so without
+/// reading the whole database: with hundreds of packages that took minutes.
+fn is_installed(name: &str) -> bool { fs::exists(&format!("{}/installed/{}/manifest", STATE, name)) }
+
 /// A configured repository: `repo <name> <url> [suite] [options]`.
 #[derive(Clone)]
 struct Source { name: String, url: String, suite: String, insecure: bool }
@@ -252,7 +256,7 @@ fn install_archive(data: &[u8], origin: &str) -> Result<Pkg, String> {
     // configuration the administrator changed stays (the package's own version
     // goes next to it as FILE.tpkg-new); the rest of a previous version goes first
     let mine = edited_conf(&p.name, &entries);
-    if installed().contains_key(&p.name) { remove_files_except(&p.name, false, &mine)?; }
+    if is_installed(&p.name) { remove_files_except(&p.name, false, &mine)?; }
     let mut files = Vec::new();
     let mut conf = String::new();
     for e in &entries {
@@ -329,7 +333,7 @@ fn is_conf(path: &str) -> bool { path.starts_with("/etc/") && !path.starts_with(
 /// The checksums at install time are in installed/NAME/conffiles; without a
 /// record (installed by an older tpkg) every difference counts as an edit.
 fn edited_conf(name: &str, entries: &[tar::Entry]) -> Vec<String> {
-    if !installed().contains_key(name) { return Vec::new(); }
+    if !is_installed(name) { return Vec::new(); }
     let rec = fs::read_to_string(&format!("{}/installed/{}/conffiles", STATE, name)).unwrap_or_default();
     entries.iter().filter(|e| !matches!(e.kind, b'1' | b'2' | b'5')).filter_map(|e| {
         let dest = format!("/{}", e.path.strip_prefix("files/")?);
@@ -406,12 +410,18 @@ fn all_triggers() -> i32 {
     0
 }
 fn run_trigger_set(set: u32) {
+    // update-mime-database would sync the disk after each of its thousands of
+    // files (many minutes for a desktop); once at the end is as safe
+    let mut vars = env::vars();
+    vars.push(String::from("PKGSYSTEM_ENABLE_FSYNC=0"));
     for (i, (_, cmd)) in TRIGGERS.iter().enumerate() {
         if set & (1 << i) == 0 { continue; }
         let Some(bin) = tnu::process::find_in_path(cmd[0]) else { continue };
         println!("Processing triggers: {}", cmd.join(" "));
-        if let Ok(pid) = tnu::process::spawn(&bin, cmd, &env::vars()) { tnu::process::wait(pid); }
+        progress_text(&format!("updating the caches ({})", cmd[0]));
+        if let Ok(pid) = tnu::process::spawn(&bin, cmd, &vars) { tnu::process::wait(pid); }
     }
+    if set != 0 { sys::sync(); }
 }
 
 fn install(names: &[String], yes: bool, reinstall: bool, only_download: bool) -> i32 {
@@ -422,8 +432,9 @@ fn install(names: &[String], yes: bool, reinstall: bool, only_download: bool) ->
 
 /// For programs that show the progress in their own way (tnu-setup): they name
 /// a file in $TPKG_PROGRESS and read one line of text from it.
-fn progress(what: &str, i: usize, n: usize, name: &str) {
-    if let Some(f) = env::var("TPKG_PROGRESS") { let _ = tnu::bootd::put(&f, format!("{} {} of {} ({})\n", what, i, n, name).as_bytes(), 0o644); }
+fn progress(what: &str, i: usize, n: usize, name: &str) { progress_text(&format!("{} {} of {} ({})", what, i, n, name)); }
+fn progress_text(t: &str) {
+    if let Some(f) = env::var("TPKG_PROGRESS") { let _ = tnu::bootd::put(&f, format!("{}\n", t).as_bytes(), 0o644); }
 }
 
 fn cache_path(p: &Pkg) -> String { format!("{}/cache/{}", STATE, p.filename.rsplit('/').next().unwrap_or(&p.filename)) }
