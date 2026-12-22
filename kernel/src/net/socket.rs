@@ -8,6 +8,8 @@ use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
+use spin::Mutex;
 
 pub const SOCK_STREAM: u32 = 1;
 pub const SOCK_DGRAM: u32 = 2;
@@ -152,7 +154,23 @@ pub fn release(s: &SocketRef) {
         n.drain_loopback();
         r
     };
-    drop(leftovers);
+    drop_files(leftovers);
+}
+
+/// Drop descriptors that were on their way through a socket. One can be a
+/// socket with more in it, and so on for as long as a user likes: the
+/// outermost call drops them all, from a list.
+pub fn drop_files(files: Vec<FileRef>) {
+    static LEFT: Mutex<Vec<FileRef>> = Mutex::new(Vec::new());
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if files.is_empty() { return; }
+    LEFT.lock().extend(files);
+    if BUSY.swap(true, Ordering::Relaxed) { return; }
+    loop {
+        let next = LEFT.lock().pop(); // (unlocked before it is dropped)
+        if next.is_none() { break; }
+    }
+    BUSY.store(false, Ordering::Relaxed);
 }
 
 fn close(n: &mut NetState, id: usize) -> Vec<FileRef> {
@@ -375,6 +393,7 @@ pub fn sockname(s: &SocketRef, peer: bool) -> Result<Vec<u8>, i64> {
 pub const MSG_OOB: u32 = 1;
 pub const MSG_PEEK: u32 = 2;
 pub const MSG_DONTWAIT: u32 = 0x40;
+pub const MSG_CTRUNC: u32 = 8;
 pub const MSG_TRUNC: u32 = 0x20;
 pub const MSG_WAITALL: u32 = 0x100;
 pub const MSG_NOSIGNAL: u32 = 0x4000;
@@ -433,6 +452,9 @@ pub fn recv(s: &SocketRef, f: &FileRef, buf: &mut [u8], flags: u32, nonblock: bo
         let n_ret = if flags & MSG_TRUNC != 0 { d.data.len() } else { k };
         Ok(RecvResult { n: n_ret as i64, from: Some(from), fds: d.fds, truncated: k < d.data.len(), pktinfo: Some((d.ifindex, d.dst)) })
     });
+    // edge-triggered epoll: data was taken, or there was none left
+    let took = match &res { Ok(r) => flags & MSG_PEEK == 0 && (r.n != 0 || r.from.is_some()), Err(_) => true };
+    if took { f.lock().rd_seq += 1; }
     match res {
         Ok(r) => Ok(r),
         Err(EAGAIN) if !nonblock && flags & MSG_DONTWAIT == 0 => block(f),
@@ -473,6 +495,7 @@ pub fn send(s: &SocketRef, f: &FileRef, data: &[u8], to: Option<&[u8]>, flags: u
         let local = so.local;
         udp::output(n, &local, &SockAddr { ip: dip, port: dst.port }, data, ttl, dev).map(|k| k as i64)
     });
+    if !matches!(res, Ok(v) if v == data.len() as i64) { f.lock().wr_seq += 1; }
     match res {
         Ok(v) => Io::Done(v),
         Err(EAGAIN) if !nonblock && flags & MSG_DONTWAIT == 0 => Io::Block(crate::proc::Block::Files(alloc::vec![(f.clone(), POLLOUT)], 0)),
@@ -527,6 +550,23 @@ pub fn poll(s: &SocketRef) -> u16 {
         r |= POLLOUT;
     }
     r
+}
+
+/// What changes when something arrives or the connection changes state, for
+/// edge-triggered epoll (reader, writer).
+pub fn edge(s: &SocketRef) -> (u64, u64) {
+    use crate::fs::epoll::fold;
+    let g = super::NET.lock();
+    let Some(so) = g.as_ref().and_then(|n| n.sockets.get(&s.id)) else { return (0, 0) };
+    let state = so.state as u64;
+    let (len, fin, err, ts) = match g.as_ref().and_then(|n| n.tcp.get(&s.id)) {
+        Some(cb) => (cb.rcvbuf.len() as u64, cb.rcv_fin as u64, cb.error as u64, cb.state as u64),
+        None => (0, 0, 0, u64::MAX),
+    };
+    let gone = (so.domain == Domain::Unix && so.peer.is_none()) as u64;
+    (fold(&[so.stream.len() as u64, so.rq.len() as u64, so.accept_q.len() as u64, so.nl_reply.len() as u64, so.peer_closed as u64,
+            so.shut_rd as u64, so.error as u64, state, gone, len, fin, err, ts]),
+     fold(&[so.error as u64, state, gone, err, (ts == u64::MAX) as u64]))
 }
 
 /// FIONREAD / SIOCINQ

@@ -1,0 +1,22 @@
+# After volume-1.txt, with the same image and arguments: the volume can be mounted again while a namespace has it, mounts on it do not reach the disk, and a very deep tree is written. Afterwards fsck_msdos -n build/test/fat.img is clean
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d /mnt/v /mnt/w; mount /dev/sda /mnt/d; mount /dev/sdb /mnt/v && cat /mnt/v/keep/one /mnt/v/cov/sub/f; echo M"NT" $?\n
+WAIT MNT 0
+SEND /mnt/d/regress64 hold &\n
+WAIT holding
+SEND umount /mnt/v; mount -t vfat /dev/sdb /mnt/w && cat /mnt/w/keep/one; echo A"ONE" $?\n
+WAIT AONE 0
+SEND mount -o ro /dev/sdb /mnt/v; mount -t ext2 /dev/sdb /mnt/v; mount /dev/sdb /mnt/w; echo B"ONE"; mount /dev/sdb /mnt/v && echo two > /mnt/v/two && cat /mnt/w/two; echo C"ONE" $?\n
+WAIT CONE 0
+SEND mount -t tmpfs none /mnt/w/cov; /mnt/d/regress64 bind /mnt/w /mnt/w/keep; /mnt/d/regress64 bind /mnt/w /mnt/w/keep; echo three > /mnt/w/three; sync; ls /mnt/w/keep /mnt/v/cov; umount /mnt/w/keep; umount /mnt/w/keep; umount /mnt/w/cov; cat /mnt/w/keep/one /mnt/w/cov/sub/f; echo D"ONE" $?\n
+WAIT DONE 0
+SEND /mnt/d/regress64 deep /mnt/w 3000; sync; free; echo E"ONE" $?\n
+WAIT EONE 0
+SEND umount /mnt/v; umount /mnt/w; cat /proc/mounts; dmesg | grep -iE "panic|fault|cannot"; echo F"ONE"\n
+WAIT FONE
+SEND poweroff\n
+SLEEP 6

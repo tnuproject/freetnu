@@ -62,6 +62,7 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
     let show = |path: &str, at: Option<&super::mount::Pos>| super::mount::show_path(path, at, view.as_deref());
     // of a task that changed its ids, only root may look at more
     let (uid, gid) = if p.dumpable == 0 && procs.get(&current_pid()).is_some_and(|c| c.tgid != p.tgid) { (0, 0) } else { (p.uid, p.gid) };
+    let dead = matches!(p.state, crate::proc::State::Zombie(_));
     // paths as the reader sees them (chroot, mount namespace)
     let exe = show(&p.exe, p.exe_at.as_deref());
     let cwd = show(&p.cwd, p.cwd_at.as_deref());
@@ -79,9 +80,12 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
         let mut g = dir.inner.lock();
         let Kind::Dir(m) = &mut g.kind else { return None };
         let mut add = |n: &str, k: Kind, mode: u32| { m.insert(String::from(n), Node::new(k, mode, uid, gid)); };
-        add("exe", Kind::Symlink(exe), 0o777);
-        add("cwd", Kind::Symlink(cwd), 0o777);
-        add("root", Kind::Symlink(proot), 0o777);
+        // (a dead task is nowhere)
+        if !dead {
+            add("exe", Kind::Symlink(exe), 0o777);
+            add("cwd", Kind::Symlink(cwd), 0o777);
+            add("root", Kind::Symlink(proot), 0o777);
+        }
         add("stat", Kind::Proc(ProcFile::PidStat(pid)), 0o444);
         add("status", Kind::Proc(ProcFile::PidStatus(pid)), 0o444);
         add("cmdline", Kind::Proc(ProcFile::PidCmdline(pid)), 0o444);
@@ -154,9 +158,9 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
         }
         ProcFile::Version => { let _ = writeln!(s, "{}", crate::VERSION_STRING); }
         ProcFile::Cmdline => { let _ = writeln!(s, "{}", crate::cmdline()); }
-        ProcFile::PidMountinfo(pid) => super::mount::mountinfo(view_of(pid).as_deref(), &mut s),
-        ProcFile::PidMounts(pid) => super::mount::proc_mounts(view_of(pid).as_deref(), &mut s),
-        ProcFile::Mounts => super::mount::proc_mounts(view_of(crate::proc::current_pid()).as_deref(), &mut s),
+        ProcFile::PidMountinfo(pid) => if let Some(v) = view_of(pid) { super::mount::mountinfo(v.as_deref(), &mut s) },
+        ProcFile::PidMounts(pid) => if let Some(v) = view_of(pid) { super::mount::proc_mounts(v.as_deref(), &mut s) },
+        ProcFile::Mounts => if let Some(v) = view_of(crate::proc::current_pid()) { super::mount::proc_mounts(v.as_deref(), &mut s) },
         ProcFile::PidUidMap(pid) => crate::proc::cred::show_map(pid, false, &mut s),
         ProcFile::PidGidMap(pid) => crate::proc::cred::show_map(pid, true, &mut s),
         ProcFile::PidSetgroups(pid) => {
@@ -239,7 +243,11 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
     s.into_bytes()
 }
 
-fn view_of(pid: u32) -> Option<alloc::sync::Arc<super::mount::View>> { crate::proc::PROCS.lock().get(&pid).and_then(|p| p.view.clone()) }
+/// The view of a task that still has one: a dead task has left its mount
+/// namespace, and what it shows then is nothing, not the initial one.
+fn view_of(pid: u32) -> Option<Option<alloc::sync::Arc<super::mount::View>>> {
+    crate::proc::PROCS.lock().get(&pid).filter(|p| !matches!(p.state, crate::proc::State::Zombie(_))).map(|p| p.view.clone())
+}
 
 fn pid_status(pid: u32, s: &mut String) {
     let procs = crate::proc::PROCS.lock();

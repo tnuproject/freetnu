@@ -44,6 +44,8 @@ pub enum Block {
     Until(u64), // uptime ms
     /// poll/select/epoll/sockets: wake when any file is ready or at deadline (0 = none)
     Files(Vec<(FileRef, u16)>, u64),
+    /// epoll_wait: wake when the set has something to report, or at deadline
+    Epoll(crate::fs::epoll::EpollRef, u64),
     Futex(u64, u64, u64), // (address-space pml4, user address, deadline ms or 0)
     Vfork(u32),
     Forever,
@@ -366,6 +368,8 @@ pub fn spawn_init(path: &str, args: &[&str]) -> Result<u32, i64> {
     Ok(pid)
 }
 
+const SIGCHLD: u32 = 17;
+
 pub const CLONE_VM: u64 = 0x100;
 pub const CLONE_FS: u64 = 0x200;
 pub const CLONE_FILES: u64 = 0x400;
@@ -462,10 +466,30 @@ pub fn fork(tf: &TrapFrame) -> i64 { clone(tf, 17, 0, 0, 0, 0) }
 /// Mark a task dead. Resources still in use (address space, kernel stack)
 /// are released when it is reaped. `status` is a Linux wait status.
 pub fn exit_locked(procs: &mut BTreeMap<u32, Process>, pid: u32, status: i32) {
+    let mut todo = Vec::new();
+    exit_one(procs, pid, status, &mut todo);
+    exit_signals(procs, todo);
+}
+
+/// Send the signals of tasks that ended. One may end the next task, and that
+/// one another (PR_SET_PDEATHSIG, the exit signal of clone): a user can make
+/// chains longer than the kernel stack is, so they are followed in a loop.
+fn exit_signals(procs: &mut BTreeMap<u32, Process>, mut todo: Vec<(u32, u32)>) {
+    while let Some((pid, sig)) = todo.pop() {
+        if sig != signal::SIGKILL { signal::send_locked(procs, pid, sig); continue; }
+        let Some(tgid) = procs.get(&pid).filter(|p| !matches!(p.state, State::Zombie(_))).map(|p| p.tgid) else { continue };
+        exit_members(procs, tgid, sig as i32, &mut todo);
+    }
+}
+
+/// The end of one task; signals to send for it go to `todo`.
+fn exit_one(procs: &mut BTreeMap<u32, Process>, pid: u32, status: i32, todo: &mut Vec<(u32, u32)>) {
     let Some(p) = procs.get_mut(&pid) else { return };
     if matches!(p.state, State::Zombie(_)) { return; }
     p.state = State::Zombie(status);
     p.files = Files::new();
+    // a mount it was in is free now, not when somebody waits for it
+    p.view = None; p.cwd_at = None; p.exe_at = None;
     let (tgid, ppid, leader, clear_tid, space, exit_signal, vfork_parent) =
         (p.tgid, p.ppid, p.pid == p.tgid, p.clear_tid, p.space.clone(), p.exit_signal, p.vfork_parent);
     p.clear_tid = 0;
@@ -486,28 +510,43 @@ pub fn exit_locked(procs: &mut BTreeMap<u32, Process>, pid: u32, status: i32) {
         if q.subreaper && !matches!(q.state, State::Zombie(_)) { heir = up; break; }
         up = q.ppid;
     }
-    let mut told: Vec<(u32, u32)> = Vec::new();
+    // (taken from the end: the parent hears of it last)
+    if exit_signal != 0 { todo.push((ppid, exit_signal)); }
     for q in procs.values_mut() {
         if q.ppid != tgid || q.tgid == tgid { continue; }
         q.ppid = heir;
-        if q.pdeath != 0 { told.push((q.pid, q.pdeath)); }
-        if heir != 1 && q.is_leader() && matches!(q.state, State::Zombie(_)) { told.push((heir, 17)); }
+        // the signal it was cloned with was for its parent, not for init
+        if q.is_leader() { q.exit_signal = SIGCHLD; }
+        if q.pdeath != 0 { todo.push((q.pid, q.pdeath)); }
+        if heir != 1 && q.is_leader() && matches!(q.state, State::Zombie(_)) { todo.push((heir, SIGCHLD)); }
     }
-    for (pid, sig) in told { signal::send_locked(procs, pid, sig); }
     if pid == 1 {
         crate::klog!("\x1b[31mbootd (PID 1) exited with status {:#x} - system halted\x1b[0m", status);
     }
-    if exit_signal != 0 { signal::send_locked(procs, ppid, exit_signal); }
 }
 
 /// Exit every task of a thread group (exit_group, fatal signals).
 pub fn exit_group_locked(procs: &mut BTreeMap<u32, Process>, tgid: u32, status: i32) {
+    let mut todo = Vec::new();
+    exit_members(procs, tgid, status, &mut todo);
+    exit_signals(procs, todo);
+}
+
+fn exit_members(procs: &mut BTreeMap<u32, Process>, tgid: u32, status: i32, todo: &mut Vec<(u32, u32)>) {
     let members: Vec<u32> = procs.values().filter(|p| p.tgid == tgid && p.pid != tgid).map(|p| p.pid).collect();
     for m in members {
         if let Some(p) = procs.get_mut(&m) { p.autoreap = true; }
-        exit_locked(procs, m, status);
+        exit_one(procs, m, status, todo);
     }
-    exit_locked(procs, tgid, status);
+    exit_one(procs, tgid, status, todo);
+}
+
+/// execve: a new program did not agree on the signal of clone(2), and may
+/// have more rights. It gets SIGCHLD from its children, and its parent from it.
+pub fn exec_signals(tgid: u32) {
+    for p in PROCS.lock().values_mut() {
+        if p.is_leader() && (p.tgid == tgid || p.ppid == tgid) { p.exit_signal = SIGCHLD; }
+    }
 }
 
 pub fn exit_current(code: i32) {
@@ -614,7 +653,8 @@ fn condition_met(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
             Block::PipeRead(pp) => { let g = pp.lock(); !g.buf.is_empty() || g.writers == 0 }
             Block::PipeWrite(pp) => { let g = pp.lock(); g.buf.len() < crate::fs::file::PIPE_CAP || g.readers == 0 }
             Block::Until(t) => pit::uptime_ms() >= *t,
-            Block::Files(fs, dl) => (*dl != 0 && pit::uptime_ms() >= *dl) || fs.iter().any(|(f, ev)| crate::fs::file::poll(f) & (*ev | 0x18) != 0),
+            Block::Files(fs, dl) => (*dl != 0 && pit::uptime_ms() >= *dl) || fs.iter().any(|(f, ev)| crate::fs::file::poll(f) & (if *ev & crate::fs::file::POLL_EXACT != 0 { *ev & !crate::fs::file::POLL_EXACT } else { *ev | 0x18 }) != 0),
+            Block::Epoll(e, dl) => (*dl != 0 && pit::uptime_ms() >= *dl) || e.lock().ready(),
             Block::Futex(_, _, dl) => *dl != 0 && pit::uptime_ms() >= *dl,
             Block::Forever => false,
             Block::Vfork(c) => !procs.contains_key(c),

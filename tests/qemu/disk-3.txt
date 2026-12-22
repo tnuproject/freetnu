@@ -1,0 +1,15 @@
+# An installed root, part 3 (see disk-1.txt): everything is there after a restart, nothing of the mounts is, and the deep tree can be moved and removed
+WAIT login:
+SEND root\n
+WAIT assword
+SEND tester\n
+WAIT #
+SEND cat /srv/a/keep/f /usr/saved /srv/new; ls -a /srv/a /srv/b /srv/loop; ls /home/u /root; echo A"ONE" $?\n
+WAIT AONE 0
+SEND mv /home/u/d /tmp/u && free && mv /tmp/u /home/u/e && sync; ls /home/u; echo B"ONE" $?\n
+WAIT BONE 0
+SEND rm -r /srv/a /srv/new; sync; dmesg | grep -iE "panic|ext3:.*(fail|incomplete)|killed"; echo C"ONE"\n
+WAIT CONE
+SEND poweroff\n
+WAIT Power-Off
+SLEEP 3

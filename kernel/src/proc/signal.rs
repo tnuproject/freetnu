@@ -30,7 +30,7 @@ pub struct SigState {
     pub alt_flags: u32,
     /// fault info for synchronous SIGSEGV/SIGBUS
     pub fault_addr: u64,
-    /// mask to restore after a handler run from rt_sigsuspend
+    /// mask to go back to after a wait with another one (`wait_with`)
     pub saved_mask: Option<u64>,
 }
 
@@ -58,6 +58,20 @@ impl SigState {
     pub fn deliverable(&self) -> u64 {
         let unblockable = (1u64 << (SIGKILL - 1)) | (1u64 << (SIGSTOP - 1));
         self.pending & (!self.mask | unblockable)
+    }
+    /// Another mask while a call waits (sigsuspend, ppoll). The call may be
+    /// restarted: the mask to go back to is the one of the first time.
+    pub fn wait_with(&mut self, mask: u64) {
+        if self.saved_mask.is_none() { self.saved_mask = Some(self.mask); }
+        self.mask = mask;
+    }
+    /// Will `deliver` run a handler or end the process now?
+    pub fn acts(&self) -> bool {
+        let d = self.deliverable();
+        (1..=64).any(|s| d & (1u64 << (s - 1)) != 0 && {
+            let h = self.actions[s as usize].handler;
+            h != SIG_IGN && (h != SIG_DFL || !matches!(default_action(s), Default::Ignore | Default::Stop))
+        })
     }
 }
 

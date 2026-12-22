@@ -65,9 +65,8 @@ impl Mnt {
         Arc::new(Mnt { id, node, root: root.to_string(), fstype: fstype.to_string(), source: source.to_string(), flags: AtomicU32::new(flags),
             lock: AtomicU32::new(lock), writers: AtomicU32::new(0), vol })
     }
-    /// A volume that fs::volume just mounted.
-    pub fn volume(root: Arc<Node>, fstype: &str, source: &str, flags: u32) -> Arc<Mnt> {
-        let vol = Arc::new(Volume(root.inner.lock().vol));
+    /// A volume from fs::volume.
+    pub fn volume(root: Arc<Node>, vol: Arc<Volume>, fstype: &str, source: &str, flags: u32) -> Arc<Mnt> {
         Self::with(NEXT_ID.fetch_add(1, Relaxed), root, "/", fstype, source, flags, 0, Some(vol))
     }
     pub fn vol(&self) -> Option<u16> { self.vol.as_ref().map(|v| v.0) }
@@ -81,7 +80,8 @@ impl Mnt {
 
 /// The last mount of a volume can go under any lock (a task that exits):
 /// `service` writes the volume back later.
-struct Volume(u16);
+pub struct Volume(u16);
+impl Volume { pub fn new(id: u16) -> Arc<Volume> { Arc::new(Volume(id)) } }
 static DEAD_VOLUMES: Mutex<Vec<u16>> = Mutex::new(Vec::new());
 static HAVE_DEAD: AtomicBool = AtomicBool::new(false);
 impl Drop for Volume {
@@ -435,6 +435,7 @@ impl MountNs {
         new[0].rel = if top.same(on.last()) { rel } else { String::new() };
         new[0].on = On::Node(top.node);
         for e in new { t.insert(e); }
+        vfs::mount_changed();
         Ok(())
     }
 
@@ -502,6 +503,7 @@ impl MountNs {
         let rel = if top.same(on.last()) { on.in_mount() } else { String::new() };
         t.unmask(id);
         t.relocate(id, top.mnt.id, On::Node(top.node), rel);
+        vfs::mount_changed();
         Ok(())
     }
 
@@ -516,10 +518,12 @@ impl MountNs {
         if m.lock.load(Relaxed) & !flags != 0 { return Err(EPERM); }
         if flags & RO != 0 && !m.ro() && m.writers.load(Relaxed) > 0 { return Err(EBUSY); }
         m.flags.store(flags & FLAGS, Relaxed);
+        vfs::mount_changed();
         Ok(())
     }
 
-    pub fn umount(&self, at: Pos, detach: bool) -> Result<(), i64> {
+    /// Returns the volumes unmounted here: others may still have them.
+    pub fn umount(&self, at: Pos, detach: bool) -> Result<Vec<u16>, i64> {
         let mut t = self.table.lock();
         let e = self.topmost(&t, at)?; // `at` is gone now: only others count as users
         if matches!(e.on, On::Root) || e.locked { return Err(EINVAL); }
@@ -529,12 +533,14 @@ impl MountNs {
         if !detach && (tree.len() > 1 || Arc::strong_count(&e.mnt) > 2) { return Err(EBUSY); }
         drop(e);
         t.unmask(id);
-        for m in tree { if let Some(e) = t.live.remove(&m) { t.dead.insert(m, (id, e)); } }
+        let mut vols = Vec::new();
+        for m in tree { if let Some(e) = t.live.remove(&m) { vols.extend(e.mnt.vol()); t.dead.insert(m, (id, e)); } }
         // the place is free; what was below stays together
         if let Some((p, on)) = t.dead.get(&id).map(|d| (d.1.parent, d.1.on.clone())) { t.index(id, p, &on, false); }
         if let Some(d) = t.dead.get_mut(&id) { d.1.on = On::Root; }
         t.collect();
-        Ok(())
+        vfs::mount_changed();
+        Ok(vols)
     }
 
     /// pivot_root(2). Returns the old root and the new one: the caller
@@ -557,6 +563,7 @@ impl MountNs {
         t.relocate(n.mnt.id, if top { n.mnt.id } else { re.parent }, re.on, re.rel);
         if let Some(e) = t.live.get_mut(&n.mnt.id) { e.locked = re.locked; }
         if let Some(e) = t.live.get_mut(&r.mnt.id) { e.locked = false; }
+        vfs::mount_changed();
         Ok((r, n))
     }
 
