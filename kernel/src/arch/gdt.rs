@@ -3,8 +3,9 @@
 //! SYSRET base 0x23 gives SS 0x2b and CS 0x33. Kernel: 0x08 code, 0x10
 //! data; 0x40 TSS; entries 12-14 (0x63, 0x6b, 0x73) are the per-thread TLS
 //! descriptors of 32-bit programs (set_thread_area).
-use core::arch::asm;
+use core::arch::{asm, global_asm};
 use core::mem::size_of;
+use core::sync::atomic::Ordering;
 
 pub const KERNEL_CS: u16 = 0x08;
 pub const KERNEL_DS: u16 = 0x10;
@@ -12,6 +13,10 @@ pub const USER32_CS: u16 = 0x20 | 3;
 pub const USER_DS: u16 = 0x28 | 3;
 pub const USER_CS: u16 = 0x30 | 3;
 const TSS_SEL: u16 = 0x40;
+/// entries 10-11: this CPU's LDT descriptor (the running task's modify_ldt table)
+const LDT_SEL: u16 = 0x50;
+/// LDT size (as Linux's LDT_ENTRIES)
+pub const LDT_ENTRIES: usize = 8192;
 /// First TLS entry (set_thread_area), as Linux's GDT_ENTRY_TLS_MIN
 pub const TLS_MIN: usize = 12;
 const NENT: usize = 16;
@@ -32,30 +37,34 @@ const NCPU: usize = super::smp::MAX_CPUS;
 static mut TSS: [Tss; NCPU] = [BLANK_TSS; NCPU];
 static mut GDT: [[u64; NENT]; NCPU] = [[0; NENT]; NCPU];
 
+/// Stacks of the exceptions that cannot trust RSP: double fault, NMI,
+/// machine check, debug (IST 1-4).
+const NIST: usize = 4;
+const IST_SIZE: usize = 16384;
 #[repr(C, align(16))]
-struct Stack([u8; 16384]);
-static mut DF_STACK: Stack = Stack([0; 16384]);
+struct Stacks([[u8; IST_SIZE]; NIST]);
+static mut IST_STACKS: Stacks = Stacks([[0; IST_SIZE]; NIST]);
+
+/// The interrupt stack (IST number, 0 = none) of a vector.
+pub fn ist(vector: usize) -> u8 { match vector { 8 => 1, 2 => 2, 18 => 3, 1 => 4, _ => 0 } }
 
 #[repr(C, packed)]
 struct Dtr { limit: u16, base: u64 }
 
 /// The BSP's GDT and TSS (CPU 0).
-pub fn init() {
-    let df = (&raw mut DF_STACK as u64) + 16384;
-    load(0, df);
-}
+pub fn init() { load(0, &raw mut IST_STACKS as u64); }
 
-/// An application processor: its own GDT, TSS and double-fault stack.
+/// An application processor: its own GDT, TSS and exception stacks.
 pub fn init_cpu(cpu: usize) {
-    let st = alloc::vec![0u8; 16384].leak();
-    load(cpu, (st.as_ptr() as u64 + 16384) & !0xF);
+    let st = alloc::vec![0u8; NIST * IST_SIZE + 16].leak();
+    load(cpu, (st.as_ptr() as u64 + 15) & !0xF);
 }
 
-fn load(cpu: usize, df_top: u64) {
+fn load(cpu: usize, stacks: u64) {
     unsafe {
         let gdt = &raw mut (*(&raw mut GDT))[cpu];
         let tss = &raw mut (*(&raw mut TSS))[cpu];
-        (*tss).ist[0] = df_top;
+        for i in 0..NIST { (*tss).ist[i] = stacks + ((i + 1) * IST_SIZE) as u64; }
         let g = &mut *gdt;
         g[0] = 0;
         g[1] = 0x00af9a000000ffff; // kernel code 64
@@ -108,47 +117,157 @@ pub fn set_tls(desc: &[u64; 3]) {
     }
 }
 
-/// Load the user's %fs and %gs selectors (32-bit programs keep their TLS
-/// there). %gs is loaded between two SWAPGS, so the descriptor base lands
-/// in the user's GS base and not in this CPU's kernel GS base.
-pub fn load_user_segs(fs: u16, gs: u16) {
+/// Point this CPU's LDT at `table` (LDT_ENTRIES descriptors; None: no LDT).
+pub fn set_ldt(table: Option<u64>) {
+    let me = super::smp::this();
+    // whatever another CPU asked for before is out of date now
+    me.ldt_want.store(0, Ordering::Relaxed);
     unsafe {
-        core::arch::asm!(
-            "pushfq", "cli",
-            "mov fs, {f:x}",
-            "swapgs", "mov gs, {g:x}", "swapgs",
-            "popfq",
-            f = in(reg) fs as u64, g = in(reg) gs as u64,
-        );
+        let g = &mut (*(&raw mut GDT))[me.id as usize];
+        match table {
+            Some(base) => {
+                let limit = (LDT_ENTRIES * 8 - 1) as u64;
+                g[10] = (limit & 0xffff) | ((base & 0xffffff) << 16) | (0x82u64 << 40) | (((limit >> 16) & 0xf) << 48) | (((base >> 24) & 0xff) << 56);
+                g[11] = base >> 32;
+                asm!("lldt {0:x}", in(reg) LDT_SEL as u64, options(nostack));
+            }
+            None => {
+                if g[10] == 0 { return; }
+                g[10] = 0; g[11] = 0;
+                asm!("lldt {0:x}", in(reg) 0u64, options(nostack));
+            }
+        }
+    }
+}
+
+// Loading a selector reads the descriptor and faults (#GP, #NP) if it is not
+// one the user may have: the entry was cleared meanwhile, or the selector
+// comes from a signal frame. Each load is the first instruction of a function
+// so that `seg_fixup` knows it by its address; it then loads null instead.
+//
+// %gs: MOV writes the active base, which is the kernel's. The caller puts the
+// kernel's base in the inactive MSR first, so if MOV faults GS is still right,
+// and if it works SWAPGS exchanges the two (and an NMI in between sees one
+// base of each kind, as everywhere else).
+global_asm!(
+    ".section .text",
+    ".global seg_load_ds", "seg_load_ds:", "mov ds, edi", "ret",
+    ".global seg_load_es", "seg_load_es:", "mov es, edi", "ret",
+    ".global seg_load_fs", "seg_load_fs:", "mov fs, edi", "ret",
+    ".global seg_load_gs", "seg_load_gs:", "mov gs, edi", "swapgs", "ret",
+);
+extern "C" { fn seg_load_ds(sel: u32); fn seg_load_es(sel: u32); fn seg_load_fs(sel: u32); fn seg_load_gs(sel: u32); }
+
+/// A fault in ring 0: was it the load of a user's selector? Then retry with
+/// a null one.
+pub fn seg_fixup(tf: &mut super::idt::TrapFrame) -> bool {
+    let at = [seg_load_ds, seg_load_es, seg_load_fs, seg_load_gs].map(|f| f as *const () as u64);
+    if !at.contains(&tf.rip) { return false; }
+    tf.rdi = 0;
+    true
+}
+
+/// Does `sel` name a descriptor (0-3 are all null)?
+pub fn is_null(sel: u16) -> bool { sel & !3 == 0 }
+/// Ring 3 whatever the user wrote: a kernel segment then fails to load.
+fn user_rpl(sel: u16) -> u32 { if is_null(sel) { sel as u32 } else { sel as u32 | 3 } }
+
+/// Load the user's %fs. A null selector has the base `base` (arch_prctl);
+/// any other has its descriptor's, and is always loaded: the same selector
+/// may name another descriptor than the one the CPU has cached.
+pub fn load_fs(sel: u16, base: u64) {
+    unsafe {
+        if !is_null(sel) || user_segs().0 != sel { seg_load_fs(user_rpl(sel)); }
+        if is_null(user_segs().0) { super::cpu::wrmsr(0xC000_0100, base); }
+    }
+}
+
+/// Load the user's %gs, as `load_fs`. The user's base waits in
+/// KERNEL_GS_BASE for the SWAPGS on the way out.
+pub fn load_gs(sel: u16, base: u64) {
+    unsafe {
+        if !is_null(sel) || user_segs().1 != sel {
+            let on = super::cpu::interrupts_enabled();
+            super::cpu::cli();
+            super::cpu::wrmsr(0xC000_0102, super::cpu::rdmsr(0xC000_0101));
+            seg_load_gs(user_rpl(sel));
+            // a null load may keep the old base, here the kernel's: never leave it to the user
+            if is_null(user_segs().1) { super::cpu::wrmsr(0xC000_0102, base); }
+            if on { super::cpu::sti(); }
+        } else { super::cpu::wrmsr(0xC000_0102, base); }
+    }
+}
+
+/// Load the user's %ds and %es (the kernel itself does not use them).
+pub fn load_ds_es(ds: u16, es: u16) {
+    let (d, e) = user_ds_es();
+    let stale = |sel: u16, live: u16| sel != live || !(is_null(sel) || sel == USER_DS);
+    unsafe {
+        if stale(ds, d) { seg_load_ds(user_rpl(ds)); }
+        if stale(es, e) { seg_load_es(user_rpl(es)); }
     }
 }
 
 /// The user's %fs and %gs selectors (unchanged by kernel entry).
 pub fn user_segs() -> (u16, u16) {
     let (f, g): (u64, u64);
-    unsafe { core::arch::asm!("mov {0:x}, fs", "mov {1:x}, gs", out(reg) f, out(reg) g, options(nomem, nostack)); }
+    unsafe { asm!("mov {0:x}, fs", "mov {1:x}, gs", out(reg) f, out(reg) g, options(nomem, nostack, preserves_flags)); }
     (f as u16, g as u16)
 }
 
-/// A user segment descriptor from a Linux `struct user_desc`.
-pub fn desc_from_user(base: u32, limit: u32, flags: u32) -> u64 {
+/// The user's %ds and %es selectors.
+pub fn user_ds_es() -> (u16, u16) {
+    let (d, e): (u64, u64);
+    unsafe { asm!("mov {0:x}, ds", "mov {1:x}, es", out(reg) d, out(reg) e, options(nomem, nostack, preserves_flags)); }
+    (d as u16, e as u16)
+}
+
+/// A TLS or LDT descriptor changed: the CPU works on cached copies, so load
+/// the user's selectors again (null if theirs is gone).
+pub fn reload_user_segs() {
+    let (f, g) = user_segs();
+    let (d, e) = user_ds_es();
+    load_ds_es(d, e);
+    if !is_null(f) { load_fs(f, 0); }
+    if !is_null(g) { load_gs(g, 0); }
+}
+
+/// A user segment descriptor from a Linux `struct user_desc` (base, limit,
+/// flags), for the TLS entries and the LDT. None if it is refused:
+///
+/// * 16-bit segments (as a Linux kernel without CONFIG_X86_16BIT): IRETQ to a
+///   16-bit stack segment restores only SP, so the program would see bits
+///   16-31 of the kernel's stack pointer, and lose its own;
+/// * conforming code, unless not present.
+///
+/// The `lm` bit (64-bit code) is ignored, as on Linux: code from the LDT is
+/// always 32-bit.
+pub fn desc_from_user(base: u32, limit: u32, flags: u32) -> Option<u64> {
     let seg_32bit = flags & 1 != 0;
     let contents = (flags >> 1) & 3;
     let read_exec_only = flags & 8 != 0;
     let limit_in_pages = flags & 16 != 0;
     let not_present = flags & 32 != 0;
     let useable = flags & 64 != 0;
-    let lm = flags & 128 != 0;
     // an empty descriptor clears the entry (as Linux's LDT_empty)
-    if base == 0 && limit == 0 && contents == 0 && read_exec_only && !seg_32bit && not_present && !useable { return 0; }
+    if base == 0 && limit == 0 && contents == 0 && read_exec_only && !seg_32bit && !limit_in_pages && not_present && !useable { return Some(0); }
+    if !seg_32bit || (contents == 3 && !not_present) { return None; }
     let mut d: u64 = (limit as u64 & 0xffff) | ((base as u64 & 0xffffff) << 16) | (((limit as u64 >> 16) & 0xf) << 48) | (((base as u64) >> 24) << 56);
     let mut typ: u64 = 0x10 | ((contents as u64) << 2); // S=1, data/code type bits
     if !read_exec_only { typ |= 2; }
     typ |= 1; // accessed
     d |= (typ | (3 << 5) | if not_present { 0 } else { 0x80 }) << 40;
     if useable { d |= 1 << 52; }
-    if lm { d |= 1 << 53; }
-    if seg_32bit { d |= 1 << 54; }
+    d |= 1 << 54;
     if limit_in_pages { d |= 1 << 55; }
-    d
+    Some(d)
+}
+
+/// The same for set_thread_area and CLONE_SETTLS: data segments only, and
+/// all zeroes clear the entry too (Linux's tls_desc_okay).
+pub fn tls_desc(base: u32, limit: u32, flags: u32) -> Option<u64> {
+    if base == 0 && limit == 0 && flags & 0x7f == 0 { return Some(0); }
+    let d = desc_from_user(base, limit, flags)?;
+    if d != 0 && ((flags >> 1) & 3 > 1 || flags & 32 != 0) { return None; }
+    Some(d)
 }

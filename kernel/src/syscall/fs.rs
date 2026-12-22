@@ -64,7 +64,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         138 => sys_statfs(None, Some(a), b),
         161 => sys_chroot(a),
         165 => sys_mount(a, b, c, d, e),
-        166 => sys_umount(a),
+        166 => sys_umount(a, b),
         213 => sys_epoll_create(0),
         217 => sys_getdents(a, b, c, true),
         232 => sys_epoll_wait(tf, a, b, c as i32, d as i32 as i64),
@@ -215,9 +215,11 @@ fn parent_writable(real_path: &str) -> Result<(), i64> {
 fn umask() -> u32 { proc::with_current(|p| p.umask) }
 
 fn sys_openat(dirfd: i64, p: u64, flags: u32, mode: u32) -> i64 {
-    let (_, path) = match upath_at(dirfd, p) { Ok(x) => x, Err(e) => return e };
+    let (vpath, path) = match upath_at(dirfd, p) { Ok(x) => x, Err(e) => return e };
     let (uid, gid) = creds();
     let follow = flags & O_NOFOLLOW == 0;
+    // the creator gets the access it asked for, whatever the new mode
+    let mut created = false;
     let node = match vfs::lookup(&path, follow) {
         Ok(n) => {
             if flags & O_CREAT != 0 && flags & O_EXCL != 0 { return EEXIST; }
@@ -226,6 +228,7 @@ fn sys_openat(dirfd: i64, p: u64, flags: u32, mode: u32) -> i64 {
         }
         Err(ENOENT) if flags & O_CREAT != 0 => {
             if let Err(e) = parent_writable(&path) { return e; }
+            created = true;
             match vfs::create(&path, Kind::File(Vec::new()), mode & 0o7777 & !umask(), uid, gid) { Ok(n) => n, Err(e) => return e }
         }
         Err(e) => return e,
@@ -237,7 +240,7 @@ fn sys_openat(dirfd: i64, p: u64, flags: u32, mode: u32) -> i64 {
     if flags & O_PATH == 0 {
         if is_dir && acc != O_RDONLY { return EISDIR; }
         let want = match acc { O_RDONLY => 4, O_WRONLY => 2, _ => 6 };
-        if !vfs::access(&node, uid, gid, want) { return EACCES; }
+        if !created && !vfs::access(&node, uid, gid, want) { return EACCES; }
         if flags & O_TRUNC != 0 && acc != O_RDONLY {
             let mut g = node.inner.lock();
             if let Kind::File(d) = &mut g.kind { d.clear(); g.loaded = true; g.mtime = crate::time::now(); g.mark(0); }
@@ -271,6 +274,9 @@ fn sys_openat(dirfd: i64, p: u64, flags: u32, mode: u32) -> i64 {
         if flags & O_PATH == 0 && !crate::pty::slave_open(i, flags & 0o400 != 0) { return -5; } // EIO: locked or no master
     }
     let f = file::open_node(node, path, flags & !(O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC));
+    if proc::with_current(|p| p.mnt_ns.is_some() && p.root == "/") {
+        f.lock().vpath = Some(super::process::canonical(&vpath));
+    }
     alloc_fd(f, flags & O_CLOEXEC != 0)
 }
 
@@ -775,7 +781,8 @@ fn sys_fchdir(fd: u64) -> i64 {
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
     let r = f.lock().path.clone();
     let root = proc::with_current(|p| p.root.clone());
-    set_cwd(vfs::unchroot_path(&r, &root), &r)
+    let v = file::ns_path(&f).unwrap_or_else(|| vfs::unchroot_path(&r, &root));
+    set_cwd(v, &r)
 }
 
 fn sys_mkdirat(dirfd: i64, p: u64, mode: u32) -> i64 {
@@ -1045,7 +1052,7 @@ fn sys_utimensat(dirfd: i64, p: u64, times: u64, flags: u64) -> i64 {
 // ------------------------------------------------------------ chroot / mount
 
 fn sys_chroot(p: u64) -> i64 {
-    if !is_root() { return EPERM; }
+    if !proc::mount_privileged() { return EPERM; }
     let (_, r) = match upath_at(AT_FDCWD, p) { Ok(x) => x, Err(e) => return e };
     let n = match vfs::lookup(&r, true) { Ok(n) => n, Err(e) => return e };
     if !n.is_dir() { return ENOTDIR; }
@@ -1055,11 +1062,69 @@ fn sys_chroot(p: u64) -> i64 {
     0
 }
 
+const MS_REMOUNT: u64 = 32;
+const MS_BIND: u64 = 4096;
+const MS_MOVE: u64 = 8192;
+/// MS_UNBINDABLE, MS_PRIVATE, MS_SLAVE, MS_SHARED
+const MS_PROPAGATION: u64 = 0xF << 17;
+
+/// A namespace path with its symlinks resolved, and the real path.
+fn ns_target(p: u64) -> Result<(String, String), i64> {
+    let (v, _) = upath_at(AT_FDCWD, p)?;
+    let v = super::process::canonical(&v);
+    let r = real(&v);
+    vfs::lookup(&r, true)?;
+    Ok((v, r))
+}
+
+/// mount(2) inside a private mount namespace: recorded in its table only.
+fn ns_mount(ns: &vfs::MountNs, src: u64, tgt: u64, fst: &str, flags: u64, data: u64) -> i64 {
+    let (t, _) = match ns_target(tgt) { Ok(x) => x, Err(e) => return e };
+    let source = if src != 0 { ustr(src).unwrap_or_default() } else { String::new() };
+    if flags & (MS_BIND | MS_MOVE) != 0 {
+        let (sv, sr) = match ns_target(src) { Ok(x) => x, Err(e) => return e };
+        if flags & MS_MOVE != 0 {
+            let mut m = ns.mounts.lock();
+            let mut found = false;
+            for x in m.iter_mut() {
+                if x.target == sv || x.target.starts_with(&alloc::format!("{}/", sv)) {
+                    x.target = alloc::format!("{}{}", t, &x.target[sv.len()..]);
+                    found = true;
+                }
+            }
+            return if found { 0 } else { EINVAL };
+        }
+        ns.add(&t, sr, "none", &sv, None);
+        return 0;
+    }
+    let opts = if data != 0 { ustr(data).unwrap_or_default() } else { String::new() };
+    match fst {
+        "proc" => ns.add(&t, String::from("/proc"), "proc", "proc", None),
+        "devtmpfs" | "devfs" => ns.add(&t, String::from("/dev"), "devtmpfs", "devtmpfs", None),
+        "sysfs" => ns.add(&t, String::from("/sys"), "sysfs", "sysfs", None),
+        "devpts" => { let _ = vfs::mkdir_p("/dev/pts", 0o755, 0, 0); ns.add(&t, String::from("/dev/pts"), "devpts", "devpts", None) }
+        "tmpfs" | "ramfs" | "mqueue" | "cgroup" | "cgroup2" | "securityfs" | "debugfs" | "binfmt_misc" | "overlay" => {
+            let mode = opts.split(',').find_map(|o| o.strip_prefix("mode=")).and_then(|m| u32::from_str_radix(m, 8).ok()).unwrap_or(0o1777);
+            let (uid, gid) = proc::with_current(|p| (p.uid, p.gid));
+            ns.add_private(&t, fst, if source.is_empty() { fst } else { &source }, mode & 0o7777, uid, gid);
+        }
+        _ => return EPERM, // block devices: only in the initial namespace
+    }
+    0
+}
+
 fn sys_mount(src: u64, tgt: u64, fstype: u64, flags: u64, data: u64) -> i64 {
+    if !proc::mount_privileged() { return EPERM; }
+    if flags & MS_REMOUNT != 0 { return 0; }
+    if flags & MS_PROPAGATION != 0 && flags & (MS_BIND | MS_MOVE) == 0 { return 0; } // propagation type only
+    let fst = if fstype != 0 { ustr(fstype).unwrap_or_default() } else { String::new() };
+    if let Some(ns) = proc::with_current(|p| p.mnt_ns.clone()) {
+        if !(is_root() && !fst.is_empty() && !matches!(fst.as_str(), "proc" | "devtmpfs" | "devfs" | "sysfs" | "devpts" | "tmpfs" | "ramfs" | "mqueue" | "cgroup" | "cgroup2" | "securityfs" | "debugfs" | "binfmt_misc" | "overlay") && flags & MS_BIND == 0) {
+            return ns_mount(&ns, src, tgt, &fst, flags, data);
+        }
+    }
     if !is_root() { return EPERM; }
     let (_, target) = match upath_at(AT_FDCWD, tgt) { Ok(x) => x, Err(e) => return e };
-    if flags & 32 != 0 { return 0; } // MS_REMOUNT
-    let fst = if fstype != 0 { ustr(fstype).unwrap_or_default() } else { String::new() };
     let source = if src != 0 { ustr(src).unwrap_or_default() } else { String::new() };
     let node = if flags & 4096 != 0 { // MS_BIND
         let (_, s) = match resolve_at(AT_FDCWD, &source) { Ok(x) => x, Err(e) => return e };
@@ -1089,7 +1154,16 @@ fn sys_mount(src: u64, tgt: u64, fstype: u64, flags: u64, data: u64) -> i64 {
     match vfs::mount_node(&target, node, &source, fs_name) { Ok(()) => 0, Err(e) => e }
 }
 
-fn sys_umount(tgt: u64) -> i64 {
+fn sys_umount(tgt: u64, flags: u64) -> i64 {
+    if !proc::mount_privileged() { return EPERM; }
+    if let Some(ns) = proc::with_current(|p| p.mnt_ns.clone()) {
+        let (v, _) = match upath_at(AT_FDCWD, tgt) { Ok(x) => x, Err(e) => return e };
+        let v = super::process::canonical(&v);
+        if ns.remove(&v, flags & 2 != 0) { return 0; }
+        // "/" and a detached old root (pivot_root(".", ".")) are already gone
+        if v == "/" || flags & 2 != 0 { return 0; }
+        return EINVAL;
+    }
     if !is_root() { return EPERM; }
     let (_, target) = match upath_at(AT_FDCWD, tgt) { Ok(x) => x, Err(e) => return e };
     if !vfs::is_mountpoint(&target) { return EINVAL; }
@@ -1229,4 +1303,17 @@ fn sys_eventfd(init: u64, flags: u32) -> i64 {
     let e = Arc::new(spin::Mutex::new(EventFd { count: init, semaphore: flags & 1 != 0 }));
     let f = file::new_file(FileKind::EventFd(e), file::O_RDWR | (flags & O_NONBLOCK), "anon_inode:[eventfd]");
     alloc_fd(f, flags & O_CLOEXEC != 0)
+}
+
+/// pivot_root(new_root, put_old): only inside a private mount namespace.
+pub(super) fn sys_pivot_root(new_root: u64, put_old: u64) -> i64 {
+    if !proc::mount_privileged() { return EPERM; }
+    let Some(ns) = proc::with_current(|p| p.mnt_ns.clone()) else { return EINVAL };
+    let (n, nr) = match ns_target(new_root) { Ok(x) => x, Err(e) => return e };
+    let (o, _) = match ns_target(put_old) { Ok(x) => x, Err(e) => return e };
+    if !matches!(vfs::lookup(&nr, true), Ok(ref d) if d.is_dir()) { return ENOTDIR; }
+    if n == "/" || !(o == n || o.starts_with(&alloc::format!("{}/", n))) { return EINVAL; }
+    ns.pivot(&n, &o);
+    proc::ns_changed();
+    0
 }

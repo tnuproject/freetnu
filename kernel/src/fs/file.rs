@@ -63,6 +63,9 @@ pub struct OpenFile {
     pub offset: u64,
     pub flags: u32,
     pub path: String,
+    /// the path as the opener's mount namespace showed it (symlinks
+    /// resolved): one real path can be visible through several mounts
+    pub vpath: Option<String>,
 }
 
 pub type FileRef = Arc<Mutex<OpenFile>>;
@@ -91,7 +94,7 @@ impl Drop for OpenFile {
 }
 
 pub fn new_file(kind: FileKind, flags: u32, path: &str) -> FileRef {
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path: String::from(path) }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path: String::from(path), vpath: None }))
 }
 
 pub fn new_pipe() -> (FileRef, FileRef) {
@@ -312,7 +315,8 @@ pub fn write(f: &FileRef, data: &[u8]) -> Io {
     let flags = of.flags;
     let cur = of.offset as usize;
     let (io, newoff) = match &of.kind {
-        FileKind::Snapshot(_) | FileKind::PipeRead(_) | FileKind::Epoll(_) | FileKind::SignalFd(_) | FileKind::Inotify(_) => (Io::Done(-9), None),
+        FileKind::Snapshot(_) => match super::procfs::write_ctl(&of.path, data) { Some(r) => (Io::Done(r), None), None => (Io::Done(-9), None) },
+        FileKind::PipeRead(_) | FileKind::Epoll(_) | FileKind::SignalFd(_) | FileKind::Inotify(_) => (Io::Done(-9), None),
         FileKind::TimerFd(_) => (Io::Done(-22), None),
         FileKind::PipeWrite(p) => {
             let mut pp = p.lock();
@@ -485,7 +489,7 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
         Some(p) => FileKind::Snapshot(super::procfs::generate(p)),
         None => FileKind::Node(node),
     };
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path, vpath: None }))
 }
 
 pub fn is_tty(f: &FileRef) -> bool {
@@ -500,6 +504,10 @@ pub fn node_of(f: &FileRef) -> Option<Arc<Node>> {
 }
 
 /// Text for /proc/<pid>/fd/N symlinks.
+/// The file's path as a task in its namespace sees it (None: use the
+/// real path).
+pub fn ns_path(f: &FileRef) -> Option<String> { f.lock().vpath.clone() }
+
 pub fn describe(f: &FileRef) -> String {
     let g = f.lock();
     match &g.kind {

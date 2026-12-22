@@ -72,8 +72,13 @@ pub fn send_locked(procs: &mut BTreeMap<u32, Process>, pid: u32, sig: u32) -> bo
         return true;
     }
     let act = p.sig.actions[sig as usize];
-    if act.handler == SIG_IGN { return true; }
-    if act.handler == SIG_DFL && matches!(default_action(sig), Default::Ignore | Default::Stop) { return true; }
+    // a blocked signal is queued even if ignored (Linux's sig_ignored):
+    // the handler may change, or a signalfd reads it (bwrap's SIGCHLD)
+    let blocked = p.sig.mask & (1u64 << (sig - 1)) != 0;
+    if !blocked {
+        if act.handler == SIG_IGN { return true; }
+        if act.handler == SIG_DFL && matches!(default_action(sig), Default::Ignore | Default::Stop) { return true; }
+    }
     p.sig.pending |= 1u64 << (sig - 1);
     let tgid = p.tgid;
     crate::fs::anonfd::signal_sent(tgid, sig);
@@ -102,7 +107,23 @@ pub fn fault_signal(sig: u32, addr: u64) -> bool {
     true
 }
 
+/// The signal frame of the current task cannot be read: SIGSEGV, to its
+/// handler if it has one, else the end of the process.
+fn bad_frame() {
+    if fault_signal(SIGSEGV, 0) { return; }
+    let mut procs = PROCS.lock();
+    let pid = super::current_pid();
+    let Some(p) = procs.get(&pid) else { return };
+    let tgid = p.tgid;
+    crate::klog!("{}[{}]: bad frame in sigreturn - killed", p.name, pid);
+    exit_group_locked(&mut procs, tgid, SIGSEGV as i32 | 0x80);
+}
+
 const FRAME_SIZE: u64 = 8 + 304 + 128;
+/// uc_flags: the SS slot of the context is valid, and is to be restored even
+/// for 64-bit code (Linux's UC_SIGCONTEXT_SS, UC_STRICT_RESTORE_SS)
+const UC_SIGCONTEXT_SS: u64 = 2;
+const UC_STRICT_RESTORE_SS: u64 = 4;
 
 /// Deliver one pending signal to the current task if it is about to return
 /// to user mode. Called at the very end of trap handling.
@@ -184,7 +205,7 @@ pub fn deliver(tf: &mut TrapFrame) {
         let w = |b: &mut [u8], off: usize, v: u64| b[off..off + 8].copy_from_slice(&v.to_le_bytes());
         w(&mut buf, 0, act.restorer);
         let u = 8usize;
-        w(&mut buf, u, 0); // uc_flags
+        w(&mut buf, u, UC_SIGCONTEXT_SS | UC_STRICT_RESTORE_SS); // uc_flags
         w(&mut buf, u + 8, 0); // uc_link
         w(&mut buf, u + 16, p.sig.alt_sp);
         buf[u + 24..u + 28].copy_from_slice(&(p.sig.alt_flags | if on_alt { 1 } else { 0 }).to_le_bytes());
@@ -194,7 +215,9 @@ pub fn deliver(tf: &mut TrapFrame) {
                        tf.rdx, tf.rax, tf.rcx, tf.rsp, tf.rip, tf.rflags].iter().enumerate() {
             w(&mut buf, m + i * 8, *v);
         }
-        w(&mut buf, m + 144, 0x33); // cs
+        // cs, gs, fs, ss (16 bits each). The signal may interrupt 32-bit code
+        // of a 64-bit program; %fs and %gs stay loaded, their slots are 0
+        w(&mut buf, m + 144, tf.cs & 0xffff | (tf.ss & 0xffff) << 48);
         w(&mut buf, m + 152, 0); // err
         w(&mut buf, m + 160, if sig == SIGSEGV { 14 } else { 0 }); // trapno
         w(&mut buf, m + 168, p.sig.mask);
@@ -225,7 +248,10 @@ pub fn deliver(tf: &mut TrapFrame) {
         tf.rsi = info;
         tf.rdx = uc;
         tf.rax = 0;
-        tf.rflags &= !(1 << 10); // DF
+        // handlers are 64-bit code whatever was interrupted
+        tf.cs = crate::arch::gdt::USER_CS as u64;
+        tf.ss = crate::arch::gdt::USER_DS as u64;
+        tf.rflags &= !(1 << 10 | 1 << 8 | 1 << 16); // DF, TF, RF
         // fresh FPU state for the handler
         super::fxrstor_from(&super::fresh_fpu());
         return;
@@ -237,7 +263,7 @@ pub fn sigreturn(tf: &mut TrapFrame) -> i64 {
     let uc = tf.rsp;
     let Some(space) = super::current_space() else { return -14 };
     let mut b = [0u8; 304];
-    if !space.read(uc, &mut b) { super::exit_current(SIGSEGV as i32); return 0; }
+    if !space.read(uc, &mut b) { bad_frame(); return 0; }
     let r = |off: usize| u64::from_le_bytes(b[off..off + 8].try_into().unwrap());
     let m = 40;
     tf.r8 = r(m); tf.r9 = r(m + 8); tf.r10 = r(m + 16); tf.r11 = r(m + 24);
@@ -246,8 +272,14 @@ pub fn sigreturn(tf: &mut TrapFrame) -> i64 {
     tf.rdx = r(m + 96); tf.rax = r(m + 104); tf.rcx = r(m + 112); tf.rsp = r(m + 120);
     tf.rip = r(m + 128);
     tf.rflags = (r(m + 136) & 0x0000_0000_0024_0DD5) | 0x202; // user-modifiable flags, IF on
-    tf.cs = crate::arch::gdt::USER_CS as u64;
-    tf.ss = crate::arch::gdt::USER_DS as u64;
+    // Not checked further, as on Linux: IRETQ is the judge of selectors and
+    // of the instruction pointer, and its fault becomes the task's SIGSEGV
+    // (trap_iret_user). Ring 3 is what makes that safe
+    let segs = r(m + 144);
+    tf.cs = segs & 0xffff | 3;
+    tf.ss = segs >> 48 | 3;
+    // a context not made by `deliver` may have no SS
+    if r(0) & UC_STRICT_RESTORE_SS == 0 && tf.cs == crate::arch::gdt::USER_CS as u64 { tf.ss = crate::arch::gdt::USER_DS as u64; }
     let fp = r(m + 184);
     if fp != 0 {
         let mut f = super::Fpu::zeroed();
@@ -310,8 +342,8 @@ fn frame32(p: &mut Process, tf: &mut TrapFrame, space: &crate::mm::paging::Addre
     w(&mut b, u + 16, p.sig.alt_size as u32);
     let m = u + 20;
     let (fs, gs) = crate::arch::gdt::user_segs();
-    let ds = crate::arch::gdt::USER_DS as u32;
-    for (i, v) in [gs as u32, fs as u32, ds, ds, tf.rdi as u32, tf.rsi as u32, tf.rbp as u32, tf.rsp as u32, tf.rbx as u32,
+    let (ds, es) = crate::arch::gdt::user_ds_es();
+    for (i, v) in [gs as u32, fs as u32, es as u32, ds as u32, tf.rdi as u32, tf.rsi as u32, tf.rbp as u32, tf.rsp as u32, tf.rbx as u32,
                    tf.rdx as u32, tf.rcx as u32, tf.rax as u32, if sig == SIGSEGV { 14 } else { 0 }, 0, tf.rip as u32,
                    tf.cs as u32, tf.rflags as u32, tf.rsp as u32, tf.ss as u32, fp_addr as u32, p.sig.mask as u32,
                    p.sig.fault_addr as u32].iter().enumerate() {
@@ -332,7 +364,8 @@ fn frame32(p: &mut Process, tf: &mut TrapFrame, space: &crate::mm::paging::Addre
     tf.rcx = frame + F32_UC;
     tf.cs = crate::arch::gdt::USER32_CS as u64;
     tf.ss = crate::arch::gdt::USER_DS as u64;
-    tf.rflags &= !(1 << 10 | 1 << 8); // DF, TF
+    crate::arch::gdt::load_ds_es(crate::arch::gdt::USER_DS, crate::arch::gdt::USER_DS);
+    tf.rflags &= !(1 << 10 | 1 << 8 | 1 << 16); // DF, TF, RF
     super::fxrstor_from(&super::fresh_fpu());
     true
 }
@@ -343,18 +376,20 @@ pub fn sigreturn32(tf: &mut TrapFrame, rt: bool) {
     let frame = (tf.rsp & 0xffff_ffff).wrapping_sub(if rt { 4 } else { 8 });
     let Some(space) = super::current_space() else { return };
     let mut b = [0u8; 116];
-    if !space.read(frame + F32_UC, &mut b) { super::exit_current(SIGSEGV as i32); return; }
+    if !space.read(frame + F32_UC, &mut b) { bad_frame(); return; }
     let r = |off: usize| u32::from_le_bytes(b[off..off + 4].try_into().unwrap()) as u64;
     let m = 20;
     tf.rdi = r(m + 16); tf.rsi = r(m + 20); tf.rbp = r(m + 24); tf.rsp = r(m + 28); tf.rbx = r(m + 32);
     tf.rdx = r(m + 36); tf.rcx = r(m + 40); tf.rax = r(m + 44); tf.rip = r(m + 56);
     tf.rflags = (r(m + 64) & 0x0000_0000_0024_0DD5) | 0x202;
-    tf.cs = crate::arch::gdt::USER32_CS as u64;
-    tf.ss = crate::arch::gdt::USER_DS as u64;
-    let (fs, gs) = (r(m + 4) as u16, r(m) as u16);
-    // only null or the TLS/user data selectors, with RPL 3
-    let ok = |s: u16| s == 0 || (s & 3 == 3 && (s >> 3 == 5 || ((s >> 3) as usize >= crate::arch::gdt::TLS_MIN && ((s >> 3) as usize) < crate::arch::gdt::TLS_MIN + 3)));
-    if ok(fs) && ok(gs) { crate::arch::gdt::load_user_segs(fs, gs); }
+    // selectors: ring 3, the rest is checked by the CPU (see sigreturn);
+    // a data segment that does not load becomes null
+    tf.cs = r(m + 60) & 0xffff | 3;
+    tf.ss = r(m + 72) & 0xffff | 3;
+    let (fs_base, gs_base) = super::with_current(|p| (p.fs_base, p.c32.gs_base));
+    crate::arch::gdt::load_fs(r(m + 4) as u16, fs_base);
+    crate::arch::gdt::load_gs(r(m) as u16, gs_base);
+    crate::arch::gdt::load_ds_es(r(m + 12) as u16, r(m + 8) as u16);
     let fp = r(m + 76);
     if fp != 0 {
         let mut f = super::Fpu::zeroed();

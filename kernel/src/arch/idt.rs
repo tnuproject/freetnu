@@ -27,7 +27,7 @@ global_asm!(
     "trap_common:",
     // from ring 3: switch GS to this CPU's block
     "test qword ptr [rsp + 24], 3",
-    "jz trap_common_gs",
+    "jz 71f",
     "swapgs",
     ".global trap_common_gs",
     "trap_common_gs:",
@@ -52,7 +52,78 @@ global_asm!(
     "test qword ptr [rsp + 8], 3",
     "jz 77f",
     "swapgs",
+    // the only instruction that loads user state after the switch to the
+    // user's GS: it faults (still in ring 0) if CS or SS names a descriptor
+    // that is gone or not a user's, or if RIP is not canonical
+    ".global trap_iret_user",
+    "trap_iret_user:",
+    "iretq",
     "77:",
+    "iretq",
+    // From ring 0: normally GS is right already. If the fault is that of
+    // trap_iret_user, though, GS and the registers are the user's: turn it
+    // into the same fault from ring 3 (Linux's fixup_bad_iret). The saved RSP
+    // points at the five words IRETQ could not load, which end at the top of
+    // the kernel stack: with the vector and error code in front of them they
+    // are the frame of a trap from ring 3, always in the same place.
+    "71:",
+    "push rax",
+    "lea rax, [rip + trap_iret_user]",
+    "cmp rax, [rsp + 24]",
+    "pop rax",
+    "jne trap_common_gs",
+    "swapgs",
+    "mov gs:[8], rax",
+    "mov rax, [rsp + 40]",
+    "pop qword ptr [rax - 16]", // over the SS slot of the inner frame
+    "pop qword ptr [rax - 8]",
+    "lea rsp, [rax - 16]",
+    "mov rax, gs:[8]",
+    "jmp trap_common_gs",
+    // NMI and debug exceptions run on stacks of their own (IST), because
+    // they can arrive where RSP or GS is still the user's (the first
+    // instructions of syscall_entry, between the last SWAPGS and IRETQ).
+    // From ring 3 they are ordinary traps: move to the task's kernel stack.
+    "trap_ist:",
+    "test qword ptr [rsp + 24], 3",
+    "jz trap_paranoid",
+    "swapgs",
+    "mov gs:[8], rax",
+    "mov rax, gs:[0]",
+    "pop qword ptr [rax - 56]",
+    "pop qword ptr [rax - 48]",
+    "pop qword ptr [rax - 40]",
+    "pop qword ptr [rax - 32]",
+    "pop qword ptr [rax - 24]",
+    "pop qword ptr [rax - 16]",
+    "pop qword ptr [rax - 8]",
+    "lea rsp, [rax - 56]",
+    "mov rax, gs:[8]",
+    "jmp trap_common_gs",
+    // From ring 0 the saved CS says nothing about GS: ask the CPU. The
+    // kernel's base is in the upper half, a user's never is. No kernel lock,
+    // no scheduling: back to exactly where it was.
+    "trap_paranoid:",
+    "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
+    "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
+    "cld",
+    "xor ebx, ebx",
+    "mov ecx, 0xC0000101",
+    "rdmsr",
+    "test edx, edx",
+    "js 72f",
+    "swapgs",
+    "mov ebx, 1",
+    "72:",
+    "mov rdi, rsp",
+    "call trap_paranoid_dispatch",
+    "test ebx, ebx",
+    "jz 73f",
+    "swapgs",
+    "73:",
+    "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
+    "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
+    "add rsp, 16",
     "iretq",
     "isr0:",
     "push 0",
@@ -61,11 +132,11 @@ global_asm!(
     "isr1:",
     "push 0",
     "push 1",
-    "jmp trap_common",
+    "jmp trap_ist",
     "isr2:",
     "push 0",
     "push 2",
-    "jmp trap_common",
+    "jmp trap_ist",
     "isr3:",
     "push 0",
     "push 3",
@@ -88,7 +159,7 @@ global_asm!(
     "jmp trap_common",
     "isr8:",
     "push 8",
-    "jmp trap_common",
+    "jmp trap_paranoid",
     "isr9:",
     "push 0",
     "push 9",
@@ -122,7 +193,7 @@ global_asm!(
     "isr18:",
     "push 0",
     "push 18",
-    "jmp trap_common",
+    "jmp trap_paranoid",
     "isr19:",
     "push 0",
     "push 19",
@@ -557,7 +628,7 @@ global_asm!(
     "push 127",
     "jmp trap_common",
     "isr128:",
-    "push 0",
+    "push 2", // int 0x80, not SYSCALL (0): i386 numbers whatever the code segment
     "push 128",
     "jmp trap_common",
     "isr129:",
@@ -1349,7 +1420,7 @@ pub fn init() {
             // int3 and int 0x80 (the i386 system call) are allowed from ring 3
             let dpl: u8 = if i == 3 || i == 0x80 { 3 } else { 0 };
             idt[i] = Gate {
-                off_lo: h as u16, sel: KERNEL_CS, ist: if i == 8 { 1 } else { 0 },
+                off_lo: h as u16, sel: KERNEL_CS, ist: super::gdt::ist(i),
                 attr: 0x8E | (dpl << 5), off_mid: (h >> 16) as u16, off_hi: (h >> 32) as u32, _z: 0,
             };
         }
@@ -1368,3 +1439,6 @@ pub fn load() {
 extern "C" fn trap_dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     crate::trap::dispatch(frame)
 }
+
+#[no_mangle]
+extern "C" fn trap_paranoid_dispatch(frame: *mut TrapFrame) { crate::trap::paranoid(unsafe { &mut *frame }) }

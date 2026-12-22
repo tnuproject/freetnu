@@ -44,6 +44,9 @@ pub struct PerCpu {
     /// application processors: timer stopped while idle (uptime in us when
     /// it went idle, for the idle accounting), 0 = ticking
     pub tickless_since: AtomicU64,
+    /// with `flush`: the LDT of the address space loaded here appeared or
+    /// changed (its address), 0 = no
+    pub ldt_want: AtomicU64,
 }
 
 const fn blank() -> PerCpu {
@@ -51,7 +54,7 @@ const fn blank() -> PerCpu {
         kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), slice_start: AtomicU32::new(0),
         cr3: AtomicU64::new(0), flush: AtomicU32::new(0), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
         idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0),
-        tickless_since: AtomicU64::new(0),
+        tickless_since: AtomicU64::new(0), ldt_want: AtomicU64::new(0),
     }
 }
 
@@ -117,6 +120,10 @@ pub fn bkl_enter() {
     c.bkl_depth = 1;
 }
 
+/// An exception inside the kernel that returns without having taken the lock:
+/// if the interrupted code holds it, balance the `bkl_exit` on the way out.
+pub fn bkl_nest() { let c = this(); if c.bkl_depth > 0 { c.bkl_depth += 1; } }
+
 /// Leave the kernel lock (called after the switch to the returning stack).
 pub fn bkl_exit() {
     let c = this();
@@ -135,7 +142,28 @@ pub unsafe fn bkl_force_release() { BKL.store(0, Ordering::Release); this().bkl_
 
 fn flush_local() {
     unsafe { cpu::write_cr3(cpu::read_cr3()); }
-    this().flush.store(0, Ordering::Release);
+    let c = this();
+    let ldt = c.ldt_want.load(Ordering::Acquire);
+    if ldt != 0 {
+        super::gdt::set_ldt(Some(ldt));
+        super::gdt::reload_user_segs();
+    }
+    c.flush.store(0, Ordering::Release);
+}
+
+/// The LDT of address space `pml4` (at `table`) changed: the other CPUs
+/// running it load it, and the segments they use from it, before this
+/// returns. Called with the kernel lock held, so none of them is switching.
+pub fn ldt_changed(pml4: u64, table: u64) {
+    if !started() { return; }
+    let me = id();
+    for i in 0..count() {
+        let c = cpu(i);
+        if i != me && c.online.load(Ordering::Acquire) && c.cr3.load(Ordering::Acquire) & !0xfff == pml4 & !0xfff {
+            c.ldt_want.store(table, Ordering::Release);
+        }
+    }
+    flush_tlb_others(pml4);
 }
 
 /// IPI handler for vectors 0xF0..0xF2 that must not take the lock.
