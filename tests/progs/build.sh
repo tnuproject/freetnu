@@ -22,6 +22,7 @@ zig cc -target x86_64-linux-musl $cflags "$here/regress.c" -o "$out/bin/regress6
 zig cc -target x86-linux-musl $cflags "$here/regress.c" -o "$out/bin/regress32"
 zig cc -target x86_64-linux-musl $cflags "$here/steamreg.c" -o "$out/bin/steamreg64"
 zig cc -target x86-linux-musl $cflags "$here/steamreg.c" -o "$out/bin/steamreg32"
+zig cc -target x86_64-linux-musl $cflags "$here/random.c" -o "$out/bin/random"
 rm -f "$out/progs.img"
 "$mke2fs" -q -t ext2 -d "$out/bin" "$out/progs.img" 32M
 echo "$out/progs.img"

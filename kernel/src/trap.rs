@@ -104,6 +104,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             crate::drivers::sound::tick();
             proc::tick();
             crate::drivers::irq::tick();
+            crate::rng::interrupt();
+            crate::drivers::virtio::tick();
             crate::net::poll();
             crate::drivers::console::tick();
             report_nmis();

@@ -129,19 +129,7 @@ pub fn new_pipe() -> (FileRef, FileRef) {
 /// Result of an I/O attempt: Ok(n), Err(errno) or Block (retry later).
 pub enum Io { Done(i64), Block(crate::proc::Block) }
 
-static RNG: Mutex<[u64; 2]> = Mutex::new([0x9E3779B97F4A7C15, 0xD1B54A32D192ED03]);
-/// xorshift128+ reseeded from the TSC (and RDRAND when available).
-pub fn random_bytes(buf: &mut [u8]) {
-    let mut s = RNG.lock();
-    s[0] ^= crate::arch::cpu::rdtsc();
-    if let Some(r) = crate::arch::cpu::rdrand() { s[1] ^= r; }
-    for chunk in buf.chunks_mut(8) {
-        let mut x = s[0]; let y = s[1];
-        s[0] = y; x ^= x << 23; s[1] = x ^ y ^ (x >> 17) ^ (y >> 26);
-        let v = s[1].wrapping_add(y).to_le_bytes();
-        chunk.copy_from_slice(&v[..chunk.len()]);
-    }
-}
+pub use crate::rng::{add_entropy, random_bytes};
 
 fn would_block(flags: u32, b: crate::proc::Block) -> Io {
     if flags & O_NONBLOCK != 0 { Io::Done(-11) } else { Io::Block(b) }
@@ -454,6 +442,8 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
                     (Io::Done(data.len() as i64), None)
                 }
                 Kind::Dev(Device::Full) => (Io::Done(-28), None),
+                // stirred in; anyone may write, so it counts as nothing more
+                Kind::Dev(Device::Random) => { add_entropy(&data[..data.len().min(4096)]); (Io::Done(data.len() as i64), None) }
                 Kind::Dev(Device::Attr(id)) => { let id = *id; drop(g); (Io::Done(crate::drivers::attr_write(id, data)), None) }
                 Kind::Dev(Device::Fb) => {
                     drop(g);

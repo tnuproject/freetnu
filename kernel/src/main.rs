@@ -17,6 +17,7 @@ pub mod syscall;
 pub mod time;
 pub mod trap;
 mod hardening;
+mod rng;
 pub mod sysctl;
 pub mod tty;
 pub mod pty;
@@ -304,7 +305,8 @@ extern "C" fn kmain() -> ! {
     net::init();
     // ------------------------------------------------------------- storage
     let ndisks = crate::drivers::block::init();
-    klog!("block: {} disk(s) (AHCI SATA + NVMe)", ndisks);
+    klog!("block: {} disk(s) (AHCI SATA, NVMe, VirtIO)", ndisks);
+    crate::drivers::virtio::init();
     if let Some(k) = limine::EXECUTABLE_FILE.response() {
         let f = unsafe { &*k.file };
         crate::fs::persist::BOOT_FILES.lock()[0] = (f.address as u64, f.size);
