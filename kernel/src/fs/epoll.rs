@@ -34,7 +34,8 @@ struct Item {
     edge: (u64, u64),
 }
 
-pub struct Epoll { items: BTreeMap<Key, Item>, last: Key }
+/// `above`: how many sets it is nested in, at the most there ever were.
+pub struct Epoll { items: BTreeMap<Key, Item>, last: Key, above: u32 }
 pub type EpollRef = Arc<Mutex<Epoll>>;
 
 /// Order-dependent mix of a few counters into one value.
@@ -59,7 +60,7 @@ impl Item {
 }
 
 impl Epoll {
-    pub fn new() -> EpollRef { Arc::new(Mutex::new(Epoll { items: BTreeMap::new(), last: (-1, 0) })) }
+    pub fn new() -> EpollRef { Arc::new(Mutex::new(Epoll { items: BTreeMap::new(), last: (-1, 0), above: 0 })) }
 
     fn purge(&mut self) { self.items.retain(|_, i| i.file.strong_count() > 0); }
 
@@ -111,6 +112,25 @@ fn reaches(f: &FileRef, target: &EpollRef, depth: u32) -> bool {
     inner.iter().any(|i| reaches(i, target, depth + 1))
 }
 
+/// Levels of epoll sets from `f` down, 0 if it is none.
+fn height(f: &FileRef) -> u32 {
+    if !matches!(f.lock().kind, FileKind::Epoll(_)) { return 0; }
+    1 + nested(f).iter().map(height).max().unwrap_or(0)
+}
+
+/// The epoll sets directly in the one in `f`.
+fn nested(f: &FileRef) -> Vec<FileRef> {
+    let e = match &f.lock().kind { FileKind::Epoll(e) => e.clone(), _ => return Vec::new() };
+    let all: Vec<FileRef> = e.lock().items.values().filter_map(|i| i.file.upgrade()).collect();
+    all.into_iter().filter(|i| matches!(i.lock().kind, FileKind::Epoll(_))).collect()
+}
+
+/// The set in `f` is below `n` others now.
+fn sink(f: &FileRef, n: u32) {
+    match &f.lock().kind { FileKind::Epoll(e) => { let mut g = e.lock(); g.above = g.above.max(n); } _ => return }
+    for i in nested(f) { sink(&i, n + 1); }
+}
+
 /// Regular files and directories are always ready; Linux refuses them and
 /// event loops rely on that to fall back to plain reads.
 fn pollable(f: &FileRef) -> bool {
@@ -125,13 +145,25 @@ pub fn ctl(ep: &EpollRef, op: u32, fd: i32, f: &FileRef, events: u32, data: u64)
     if !pollable(f) { return -1; } // EPERM
     let is_self = matches!(&f.lock().kind, FileKind::Epoll(e) if Arc::ptr_eq(e, ep));
     if is_self { return -22; }
-    if op == 1 && reaches(f, ep, 0) { return -40; } // ELOOP
+    if op == 1 {
+        // sets above it count too: they can be made from the top down, and
+        // every level is one more on the kernel stack in poll
+        let above = ep.lock().above;
+        if reaches(f, ep, 0) || above + height(f) > MAX_NEST { return -40; } // ELOOP
+    }
     let key = (fd, Arc::as_ptr(f) as usize);
     let mut g = ep.lock();
     g.purge();
     let item = Item { file: Arc::downgrade(f), events: events | (POLLERR | POLLHUP) as u32, data, seen: 0, edge: (0, 0) };
     match op {
-        1 => { if g.items.contains_key(&key) { return -17; } g.items.insert(key, item); 0 }
+        1 => {
+            if g.items.contains_key(&key) { return -17; }
+            g.items.insert(key, item);
+            let n = g.above + 1;
+            drop(g);
+            sink(f, n);
+            0
+        }
         2 => if g.items.remove(&key).is_some() { 0 } else { -2 },
         3 => { if !g.items.contains_key(&key) { return -2; } g.items.insert(key, item); 0 }
         _ => -22,

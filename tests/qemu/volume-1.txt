@@ -1,0 +1,16 @@
+# A FAT disk that another mount namespace still has mounted is written back by umount. The machine is then switched off at once (MON quit): the file must be in the image
+# dd if=/dev/zero of=build/test/fat.img bs=1m count=64; /sbin/newfs_msdos -F 32 -s 131072 -c 1 -v STICK build/test/fat.img   (or mkfs.vfat -F 32). An exFAT image works too: change the -t option here and in volume-2.txt
+# QS_PORT=4704 python3 tools/qemu_script.py build/freetnu.iso tests/qemu/volume-1.txt --out build/test/volume-1.log --qemu-args "-smp 4 -cpu max -drive file=build/test/progs/progs.img,format=raw,if=ide,index=1 -drive file=build/test/fat.img,format=raw,if=ide,index=3,cache=directsync"
+# then: grep -c MARK-ONE build/test/fat.img   -> 1;  fsck_msdos -n build/test/fat.img   -> clean;  and volume-2.txt with the same image
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d /mnt/v; mount /dev/sda /mnt/d; mount -t vfat /dev/sdb /mnt/v; mkdir -p /mnt/v/keep /mnt/v/cov/sub; echo inside > /mnt/v/cov/sub/f; sync; echo M"NT" $?\n
+WAIT MNT 0
+SEND /mnt/d/regress64 hold &\n
+WAIT holding
+SEND echo MARK-O"NE" > /mnt/v/keep/one; umount /mnt/v; echo A"ONE" $?\n
+WAIT AONE 0
+MON quit

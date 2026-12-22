@@ -200,7 +200,7 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
     crate::drivers::xhci::service_usbfs();
     crate::drivers::firmware::service();
     crate::fs::mount::service();
-    let r: i64 = match n {
+    let mut r: i64 = match n {
         0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 32 | 33 | 40 | 72 | 73 | 74 | 75 | 76 | 77 | 78
         | 79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 132 | 133 | 137 | 138 | 161 | 162
         | 165 | 166 | 187 | 188 | 189 | 190 | 191 | 192 | 193 | 194 | 195 | 196 | 197 | 198 | 199 | 213 | 217 | 221 | 232 | 233 | 235 | 257 | 258 | 259 | 260 | 262 | 263 | 264 | 265 | 266 | 267
@@ -214,7 +214,15 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
     // a blocked syscall keeps its registers intact for the restart
     let blocked = proc::with_current(|p| {
         let b = matches!(p.state, State::Blocked(_));
-        if !b && !matches!(p.state, State::Zombie(_)) { p.deadline = 0; }
+        if !b && !matches!(p.state, State::Zombie(_)) {
+            p.deadline = 0;
+            if let Some(old) = p.sig.saved_mask {
+                // the end of a wait with a mask of its own. If nothing was
+                // ready but the mask lets a signal in, that ends it (also with
+                // a timeout of 0), and its handler restores the old mask
+                if r == 0 && p.sig.acts() { r = EINTR; } else { p.sig.mask = old; p.sig.saved_mask = None; }
+            }
+        }
         b
     });
     if !blocked && n != 15 {

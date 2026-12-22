@@ -61,6 +61,8 @@ fn mount(src: u64, tgt: u64, fstype: u64, flags: u64, data: u64) -> Result<(), i
     if !node.is_dir() { return Err(ENOTDIR); }
     let (fst, source, data) = (opt_str(fstype)?, opt_str(src)?, opt_str(data)?);
     let mnt = new_mnt(ns.as_deref(), &fst, &source, flags, &data, &at.path)?;
+    // the same volume over itself
+    if mnt.vol().is_some() && Arc::ptr_eq(&mnt.node, &node) { return Err(EBUSY); }
     match ns {
         Some(ns) => ns.mount(&target(at)?, mnt),
         None => vfs::mount_node(&global(at)?, mnt),
@@ -128,8 +130,8 @@ fn new_mnt(ns: Option<&MountNs>, fst: &str, source: &str, flags: u64, data: &str
             let dev = match dev.node()?.inner.lock().kind { Kind::Dev(Device::Blk(b)) => b as usize, _ => return Err(-15) }; // ENOTBLK
             // (its name in messages)
             let target = match ns { Some(ns) => alloc::format!("{} (namespace {})", target, ns.id), None => String::from(target) };
-            let (root, fst) = volume::mount(dev, &target, fst, volume::Opts::parse(flags, data))?;
-            Ok(Mnt::volume(root, fst, source, mflags))
+            let (root, fst, held) = volume::mount(dev, &target, fst, volume::Opts::parse(flags, data))?;
+            Ok(Mnt::volume(root, held, fst, source, mflags))
         }
     }
 }
@@ -161,13 +163,13 @@ fn move_global(from: At, at: At) -> Result<(), i64> {
         g.iter().rev().find(|m| m.target == from).ok_or(EINVAL)?.mnt.clone()
     };
     vfs::mount_node(&to, mnt)?;
-    vfs::umount(&from)
+    vfs::umount(&from).map(|_| ())
 }
 
 fn remount(ns: Option<Arc<MountNs>>, at: At, flags: u32, bind: bool) -> Result<(), i64> {
     let ro = flags & mount::RO != 0;
     // the options of a volume are its own, for all its mounts
-    let of_volume = |m: &Mnt| match m.vol() { Some(v) if !bind => { if !is_root() { return Err(EPERM); } volume::remount(v, ro).map(|_| true) } _ => Ok(false) };
+    let of_volume = |m: &Mnt| match m.vol() { Some(v) if !bind => { if !is_root() { return Err(EPERM); } volume::remount(v, ro)?; vfs::mount_changed(); Ok(true) } _ => Ok(false) };
     if let Some(ns) = ns {
         let p = at.place()?;
         if p.ns.as_ref().is_some_and(|n| Arc::ptr_eq(n, &ns)) && of_volume(&p.last().mnt)? { return Ok(()); }
@@ -196,11 +198,17 @@ fn has_writers(target: &str) -> bool {
 
 pub fn sys_umount(tgt: u64, flags: u64) -> i64 {
     let r = umount(tgt, flags);
-    mount::service(); // a volume is written back when this returns
-    r.err().unwrap_or(0)
+    // a volume is written back when this returns: here if that was its last
+    // mount, below if a namespace still has it
+    mount::service();
+    match r {
+        Ok(vols) => { for v in vols { volume::flush(v); } 0 }
+        Err(e) => e,
+    }
 }
 
-fn umount(tgt: u64, flags: u64) -> Result<(), i64> {
+/// Returns the volumes that were unmounted.
+fn umount(tgt: u64, flags: u64) -> Result<Vec<u16>, i64> {
     if flags & !15 != 0 { return Err(EINVAL); }
     let ns = may_mount()?;
     // expiry is not implemented
@@ -217,10 +225,11 @@ fn umount(tgt: u64, flags: u64) -> Result<(), i64> {
     let mut below: Vec<String> = vfs::MOUNTS.lock().iter().map(|m| m.target.clone()).filter(|t| *t != target && mount::beneath(t, &target).is_some()).collect();
     if !below.is_empty() && !detach { return Err(EBUSY); }
     below.reverse();
-    for t in below { vfs::umount(&t)?; }
-    vfs::umount(&target)?;
+    let mut vols = Vec::new();
+    for t in below { vols.extend(vfs::umount(&t)?.vol()); }
+    vols.extend(vfs::umount(&target)?.vol());
     if target.starts_with("/media/") { let _ = vfs::unlink(&target, true); }
-    Ok(())
+    Ok(vols)
 }
 
 /// pivot_root(new_root, put_old): only in a mount namespace of its own.

@@ -3,6 +3,7 @@ use super::*;
 use crate::fs::file::{self, EventFd, FileKind, O_ACCMODE, O_APPEND, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW,
     O_NONBLOCK, O_PATH, O_RDONLY, O_TRUNC, O_WRONLY, POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLPRI};
 use super::path::{at_fd, fd_check_rw, set_cwd};
+use super::process::wait_mask;
 use crate::fs::mount;
 use crate::fs::vfs::{Device, Kind, Node};
 use crate::proc::cred::{self, real_id, CAP_CHOWN, CAP_DAC_OVERRIDE, CAP_FOWNER, CAP_FSETID};
@@ -11,7 +12,7 @@ use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec;
 
-pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, _f: u64) -> i64 {
+pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 {
     match n {
         0 => sys_read(tf, a, b, c),
         1 => sys_write(tf, a, b, c),
@@ -86,11 +87,15 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         268 => sys_fchmodat(a as i64, b, c as u32),
         269 => sys_faccessat(a as i64, b, c as u32, 0),
         439 => sys_faccessat(a as i64, b, c as u32, d),
-        270 => sys_select(tf, a as i32, b, c, d, e, true),
-        271 => { let ms = match timespec_ms(c) { Ok(m) => m, Err(e) => return e }; sys_poll(tf, a, b, ms) }
+        270 => { // the mask and its size are in memory: there are only six arguments
+            let [mask, size]: [u64; 2] = if f == 0 { [0; 2] } else { match get(f) { Ok(x) => x, Err(e) => return e } };
+            if let Err(e) = wait_mask(mask, size) { return e; }
+            sys_select(tf, a as i32, b, c, d, e, true)
+        }
+        271 => match timespec_ms(c).and_then(|ms| wait_mask(d, e).map(|_| ms)) { Ok(ms) => sys_poll(tf, a, b, ms), Err(e) => e },
         280 => sys_utimensat(a as i64, b, c, d),
-        281 => sys_epoll_wait(tf, a, b, c as i32, d as i32 as i64),
-        441 => { let ms = match timespec_ms(d) { Ok(m) => m, Err(e) => return e }; sys_epoll_wait(tf, a, b, c as i32, ms) } // epoll_pwait2
+        281 => match wait_mask(e, f) { Ok(()) => sys_epoll_wait(tf, a, b, c as i32, d as i32 as i64), Err(e) => e },
+        441 => match timespec_ms(d).and_then(|ms| wait_mask(e, f).map(|_| ms)) { Ok(ms) => sys_epoll_wait(tf, a, b, c as i32, ms), Err(e) => e }, // epoll_pwait2
         284 => sys_eventfd(a, 0),
         285 => sys_fallocate(a, b as u32, c as i64, d as i64),
         290 => sys_eventfd(a, b as u32),

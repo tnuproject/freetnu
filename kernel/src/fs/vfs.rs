@@ -192,7 +192,10 @@ pub fn mount_node(target: &str, mnt: Arc<Mnt>) -> Result<(), i64> {
         let mut g = dir.inner.lock();
         let Kind::Dir(m) = &mut g.kind else { return Err(-20) };
         let old = m.get(&name).cloned().ok_or(-2i64)?;
-        if old.is_dir() != (Arc::ptr_eq(&dir, &node) || node.is_dir()) { return Err(-20); }
+        // (`dir` is locked, and with a bind of it on something below it is
+        // on both sides)
+        let is_dir = |n: &Arc<Node>| Arc::ptr_eq(&dir, n) || n.is_dir();
+        if is_dir(&old) != is_dir(&node) { return Err(-20); }
         m.insert(name.clone(), node);
         old
     };
@@ -204,7 +207,8 @@ pub fn mount_node(target: &str, mnt: Arc<Mnt>) -> Result<(), i64> {
 
 fn count_ro() { RO_MOUNTS.store(MOUNTS.lock().iter().filter(|m| m.mnt.ro()).count(), Ordering::Relaxed); }
 
-pub fn umount(target: &str) -> Result<(), i64> {
+/// Undo the last mount on `target`; returns it.
+pub fn umount(target: &str) -> Result<Arc<Mnt>, i64> {
     let mut mounts = MOUNTS.lock();
     let idx = mounts.iter().rposition(|m| m.target == target).ok_or(-22i64)?;
     let m = mounts.remove(idx);
@@ -212,7 +216,7 @@ pub fn umount(target: &str) -> Result<(), i64> {
     count_ro();
     mount_changed();
     if let Kind::Dir(map) = &mut m.dir.inner.lock().kind { map.insert(m.name.clone(), m.original.clone()); }
-    Ok(())
+    Ok(m.mnt)
 }
 
 pub fn is_mountpoint(target: &str) -> bool { MOUNTS.lock().iter().any(|m| m.target == target) }
@@ -221,6 +225,7 @@ pub fn is_mountpoint(target: &str) -> bool { MOUNTS.lock().iter().any(|m| m.targ
 pub fn set_mount_flags(target: &str, flags: u32) -> Result<(), i64> {
     { let g = MOUNTS.lock(); g.iter().rev().find(|m| m.target == target).ok_or(-22i64)?.mnt.flags.store(flags, Ordering::Relaxed); }
     count_ro();
+    mount_changed();
     Ok(())
 }
 
@@ -683,21 +688,53 @@ pub fn read_file(abs: &str) -> Option<Vec<u8>> {
     match &g.kind { Kind::File(d) => Some(d.clone()), Kind::Shm(o) => Some(o.to_vec()), _ => None }
 }
 
-pub fn count_nodes(node: &Arc<Node>) -> (usize, u64) {
-    let g = node.inner.lock();
-    match &g.kind {
-        Kind::Dir(m) => {
-            let mut n = 1; let mut b = 0;
-            for c in m.values() {
-                if Arc::ptr_eq(c, node) { continue; }
-                let (cn, cb) = count_nodes(c);
-                n += cn; b += cb;
+// ------------------------------------------------------------ walks of whole trees
+
+// They keep a list of what is left to do instead of recursing: a user can
+// nest directories deeper than the kernel stack is.
+
+/// The entries of directory `dir` as its filesystem has them: the nodes that
+/// mounts on them cover, not what is mounted. A tree walked with this has no
+/// loops, and what is written back or installed is what belongs there.
+pub fn entries(dir: &Arc<Node>) -> Vec<(String, Arc<Node>)> {
+    // (of several mounts on one name the first covers the real entry)
+    let covered: Vec<(String, Arc<Node>)> = MOUNTS.lock().iter().rev().filter(|m| Arc::ptr_eq(&m.dir, dir)).map(|m| (m.name.clone(), m.original.clone())).collect();
+    let mut v: Vec<(String, Arc<Node>)> = match &dir.inner.lock().kind { Kind::Dir(m) => m.iter().map(|(k, n)| (k.clone(), n.clone())).collect(), _ => return Vec::new() };
+    for (name, node) in covered { if let Some(e) = v.iter_mut().find(|e| e.0 == name) { e.1 = node; } }
+    v
+}
+
+/// For walks of what the tree shows, mounts included: a bind mount can show a
+/// directory inside itself. Every way back leads through the root of a mount,
+/// so only those have to be remembered.
+pub struct Once(BTreeMap<u64, bool>);
+impl Once {
+    pub fn new() -> Once { Once(MOUNTS.lock().iter().map(|m| (m.mnt.node.ino, false)).collect()) }
+    /// Is this directory reached for the first time?
+    pub fn first(&mut self, d: &Node) -> bool { self.0.get_mut(&d.ino).map_or(true, |seen| !core::mem::replace(seen, true)) }
+}
+
+/// Files, directories and the like in the tree, and the bytes of the files
+/// in memory.
+pub fn count_nodes(root: &Arc<Node>) -> (usize, u64) {
+    let (mut n, mut bytes) = (0, 0);
+    let mut once = Once::new();
+    let mut todo = alloc::vec![root.clone()];
+    while let Some(d) = todo.pop() {
+        if !once.first(&d) { continue; }
+        n += 1;
+        let g = d.inner.lock();
+        let Kind::Dir(m) = &g.kind else { continue };
+        for c in m.values() {
+            if Arc::ptr_eq(c, &d) { continue; }
+            match &c.inner.lock().kind {
+                Kind::Dir(_) => todo.push(c.clone()), // counted when it is its turn
+                Kind::File(f) => { n += 1; bytes += f.len() as u64; }
+                _ => n += 1,
             }
-            (n, b)
         }
-        Kind::File(d) => (1, d.len() as u64),
-        _ => (1, 0),
     }
+    (n, bytes)
 }
 
 impl Device {

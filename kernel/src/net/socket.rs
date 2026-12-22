@@ -8,6 +8,8 @@ use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
+use spin::Mutex;
 
 pub const SOCK_STREAM: u32 = 1;
 pub const SOCK_DGRAM: u32 = 2;
@@ -152,7 +154,23 @@ pub fn release(s: &SocketRef) {
         n.drain_loopback();
         r
     };
-    drop(leftovers);
+    drop_files(leftovers);
+}
+
+/// Drop descriptors that were on their way through a socket. One can be a
+/// socket with more in it, and so on for as long as a user likes: the
+/// outermost call drops them all, from a list.
+pub fn drop_files(files: Vec<FileRef>) {
+    static LEFT: Mutex<Vec<FileRef>> = Mutex::new(Vec::new());
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if files.is_empty() { return; }
+    LEFT.lock().extend(files);
+    if BUSY.swap(true, Ordering::Relaxed) { return; }
+    loop {
+        let next = LEFT.lock().pop(); // (unlocked before it is dropped)
+        if next.is_none() { break; }
+    }
+    BUSY.store(false, Ordering::Relaxed);
 }
 
 fn close(n: &mut NetState, id: usize) -> Vec<FileRef> {
@@ -375,6 +393,7 @@ pub fn sockname(s: &SocketRef, peer: bool) -> Result<Vec<u8>, i64> {
 pub const MSG_OOB: u32 = 1;
 pub const MSG_PEEK: u32 = 2;
 pub const MSG_DONTWAIT: u32 = 0x40;
+pub const MSG_CTRUNC: u32 = 8;
 pub const MSG_TRUNC: u32 = 0x20;
 pub const MSG_WAITALL: u32 = 0x100;
 pub const MSG_NOSIGNAL: u32 = 0x4000;

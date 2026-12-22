@@ -230,25 +230,36 @@ fn sys_recvmsg(tf: &mut TrapFrame, fd: u64, msg: u64, flags: u32) -> i64 {
             let _ = put(msg + 8, a.len() as u32);
         } else { let _ = put(msg + 8, 0u32); }
     }
-    // control messages: SCM_RIGHTS for passed descriptors
+    // control messages: SCM_RIGHTS for passed descriptors. Only those the
+    // caller can be told about are installed; the others are closed
     let mut cused = 0u64;
-    if !r.fds.is_empty() && control != 0 {
-        let mut newfds = alloc::vec::Vec::new();
+    let mut mflags = if r.truncated { socket::MSG_TRUNC } else { 0 };
+    if !r.fds.is_empty() {
+        let room = if control == 0 { 0 } else { controllen.saturating_sub(16) / 4 };
+        let mut fit = (room as usize).min(r.fds.len());
+        if fit > 0 && check(control, 16 + fit * 4, true).is_err() { fit = 0; }
+        let mut c = alloc::vec![0u8; 16];
         let cloexec = flags & 0x40000000 != 0; // MSG_CMSG_CLOEXEC
-        for fr in r.fds { let nfd = alloc_fd(fr, cloexec); if nfd >= 0 { newfds.push(nfd as i32); } }
-        let len = 16 + newfds.len() * 4;
-        if (len as u64) <= controllen {
-            let mut c = alloc::vec::Vec::with_capacity(len);
-            c.extend_from_slice(&(len as u64).to_le_bytes());
-            c.extend_from_slice(&1i32.to_le_bytes());
-            c.extend_from_slice(&1i32.to_le_bytes());
-            for x in &newfds { c.extend_from_slice(&x.to_le_bytes()); }
-            let _ = put_bytes(control, &c);
-            cused = ((len + 7) & !7) as u64;
+        let total = r.fds.len();
+        let mut fds = r.fds.into_iter();
+        for f in fds.by_ref().take(fit) {
+            let nfd = alloc_fd(f, cloexec);
+            if nfd < 0 { break; } // too many open files
+            c.extend_from_slice(&(nfd as i32).to_le_bytes());
         }
-    } else { drop(r.fds); }
+        drop(fds);
+        let n = (c.len() - 16) / 4;
+        if n < total { mflags |= socket::MSG_CTRUNC; }
+        if n > 0 {
+            let len = c.len() as u64;
+            c[..8].copy_from_slice(&len.to_le_bytes());
+            c[8..12].copy_from_slice(&1i32.to_le_bytes()); // SOL_SOCKET
+            c[12..16].copy_from_slice(&1i32.to_le_bytes()); // SCM_RIGHTS
+            let _ = put_bytes(control, &c);
+            cused = ((len + 7) & !7).min(controllen);
+        }
+    }
     let _ = put(msg + 40, cused);
-    let mflags: i32 = if r.truncated { socket::MSG_TRUNC as i32 } else { 0 };
     let _ = put(msg + 48, mflags);
     r.n
 }
