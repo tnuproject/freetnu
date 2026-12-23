@@ -100,6 +100,7 @@ fn bury(d: Dead) {
 
 /// Release what programs no longer use. Sleeps: call it with no lock held.
 pub fn release_dead() {
+    super::nvidia::release_dead();
     let Some(o) = ops() else { return };
     if !crate::kthread::can_sleep() { return; }
     loop {

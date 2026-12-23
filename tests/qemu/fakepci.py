@@ -39,6 +39,8 @@ wr(0x9140, 0x0)
 wr(0x45504, 0); wr(0x51000, 0); wr(0x51004, 0)
 wr(0xd00, 0)             # RPM_CONFIG0
 wr(0x1082c0, 0x7c000001); wr(0x108100, 0)
+if ven == "10de":        # GA107 (RTX 3050 of a laptop): PMC_BOOT_0, BOOT_1, BOOT_42; its power gates are open
+    for o, v in ((0x0, 0xb77000a1), (0x4, 0), (0xa00, 0x177a1000), (0x88000, int(prod + ven, 16)), (0x118128, 0xff), (0x118234, 0x3ff)): wr(o, v)
 def edid():
     dtd = struct.pack("<H", 14850) + bytes([0x80, 0x18, 0x71, 0x38, 0x2d, 0x40, 0x30, 0x20, 0x35, 0, 0x58, 0xc2, 0x10, 0, 0, 0x1a])   # 1920x1080 at 60
     b = bytes([0, 255, 255, 255, 255, 255, 255, 0, 0x09, 0xe5, 1, 0, 0, 0, 0, 0, 1, 31, 1, 4, 0xa5, 34, 19, 120, 2]) + bytes([0xee, 0x95, 0xa3, 0x54, 0x4c, 0x99, 0x26, 0x0f, 0x50, 0x54, 0, 0, 0]) + b"\1" * 16 + dtd
@@ -89,6 +91,8 @@ IIR = [0x61818, 0x62818, 0x63818, 0x44408, 0x44418, 0x44428, 0x44438, 0x44448, 0
 fw = {q: 0 for q, _ in FW}
 end = time.time() + a.secs
 while time.time() < end:
+    if ven == "10de":                       # its clock runs
+        t = time.time_ns(); wr(0x9400, t & 0xffffffe0); wr(0x9410, t >> 32); time.sleep(.001); continue
     if a.id:                                # Intel Wi-Fi: the clock runs when asked, the card is ours
         for o, b, r in ((0x24, 4, 1), (0x24, 8, 1), (0x0, 1 << 22, 1 << 22), (0x0, 1 << 27, 1 << 25), (0x20, 1 << 9, 1 << 8)):
             v = rd(o)
@@ -135,6 +139,6 @@ while time.time() < end:
 t = open(log, "rb").read().decode("utf-8", "replace")
 import re
 for l in re.sub(r"\x1b\[[0-9;]*m", "", t).split("\n"):
-    if re.search(r"drm|i915|gpu|kmod|panic|STOP|[Ff]ault|RIP|rip=|stack|WARN|\+0x|pci: ", l): print(l.rstrip()[:230])
+    if re.search(r"nvidia|NVRM|drm|i915|gpu|kmod|panic|STOP|[Ff]ault|RIP|rip=|stack|WARN|\+0x|pci: ", l): print(l.rstrip()[:230])
 print("login prompt:", "yes" if "login:" in t else "NO")
 if not a.keep: vm("stop")

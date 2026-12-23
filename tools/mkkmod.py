@@ -13,6 +13,8 @@ usage: tools/mkkmod.py --kernel KERNEL -o OUT.kmod [--needs IMAGE.kmod]... [--cf
   FILE     .c files (compiled with the flags images need) or .o files
   --needs  an image this one is built on: its symbols may be used, and the
            loader loads it first
+  --exports A,B   keep only what kmod_init and these need, and make only them
+           visible (large images); FILE may be @LIST, a file that names files
   --id HEX use this build id instead of KERNEL's (tests of the refusal)
   --print-cflags   the flags C files of an image must be compiled with
 
@@ -60,12 +62,13 @@ def run(cmd):
 def main():
     a = sys.argv[1:]
     kernel = out = ident = None
-    needs, files, cflags = [], [], []
+    needs, files, cflags, exports = [], [], [], None
     while a:
         x = a.pop(0)
         if x == "--kernel" and a: kernel = a.pop(0)
         elif x == "-o" and a: out = a.pop(0)
         elif x == "--needs" and a: needs.append(a.pop(0))
+        elif x == "--exports" and a: exports = ["kmod_init"] + [e for e in a.pop(0).split(",") if e]
         elif x == "--id" and a: ident = bytes.fromhex(a.pop(0))
         elif x == "--cflags" and a: cflags += a.pop(0).split()
         elif x == "--print-cflags": print(" ".join(CFLAGS)); return 0
@@ -77,7 +80,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         objs = []
         for i, f in enumerate(files):
-            if f.endswith(".o"): objs.append(f); continue
+            if f.endswith(".o") or f.startswith("@"): objs.append(f); continue
             o = os.path.join(tmp, f"{i}.o")
             run([CLANG] + CFLAGS + ["-Wall", "-Werror"] + cflags + [f, "-o", o])
             objs.append(o)
@@ -94,13 +97,17 @@ def main():
                     "__guard_local:\n\t.quad 0\n"
                     '\t.section .note.GNU-stack,"",@progbits\n')
         run([CLANG, "--target=x86_64-unknown-openbsd", "-c", meta, "-o", meta[:-2] + ".o"])
+        only = []
+        if exports:
+            with open(os.path.join(tmp, "exports.map"), "w") as f: f.write("{ global: " + " ".join(e + ";" for e in exports) + " local: *; };\n")
+            only = ["--gc-sections", "--version-script", f.name] + ["--undefined=" + e for e in exports]
         # -Bsymbolic: the image's own functions are called directly;
         # -z now and relro: every address is bound at load time and the
         # table of bound addresses is read-only afterwards;
         # -z text: code that would need patching is an error here, not at load
         run(linker() + ["-shared", "-o", out, "-soname", name, "--hash-style=sysv", "-Bsymbolic", "-z", "now", "-z", "relro",
              "-z", "text", "-z", "noexecstack", "-z", "max-page-size=4096", "-z", "separate-loadable-segments", "--build-id=none",
-             "-e", "kmod_init"] + objs + [meta[:-2] + ".o"] + needs)
+             "-e", "kmod_init"] + only + objs + [meta[:-2] + ".o"] + needs)
     return 0
 
 if __name__ == "__main__":

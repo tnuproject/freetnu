@@ -136,6 +136,7 @@ fn rdev_of(d: Device) -> u64 {
         Device::Ptmx => (5, 2),
         Device::Dri => (226, 0),
         Device::Card(n) => (226, n as u64),
+        Device::Nvidia(n) => (195, n as u64),
         Device::GfxTest => (10, 240),
         Device::PtyM(i) => (128 + (i as u64 >> 8), i as u64 & 0xff),
         Device::Pts(i) => (136 + (i as u64 >> 8), i as u64 & 0xff),
@@ -371,6 +372,9 @@ pub fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32)
     }
     if let Some(Device::Card(n)) = dev {
         if flags & O_PATH == 0 { return crate::compat::gfx::open(&node, n >= 128, flags & !(O_CREAT | O_EXCL | O_TRUNC)); }
+    }
+    if let Some(Device::Nvidia(n)) = dev {
+        if flags & O_PATH == 0 { return crate::compat::nvidia::open(&node, n, flags & !(O_CREAT | O_EXCL | O_TRUNC)); }
     }
     let f = file::open_node(node, path, flags & !(O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC));
     if let Some(pos) = at.pos() { f.lock().place(pos); }

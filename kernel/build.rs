@@ -28,6 +28,11 @@ fn main() {
             .filter(|t| t.split('.').count() == 3 && t.split('.').all(|x| !x.is_empty() && x.bytes().all(|c| c.is_ascii_digit())))
     }).unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").unwrap());
     println!("cargo:rustc-env=FREETNU_RELEASE={}", ver);
+    // the release of NVIDIA's driver sources: its libraries must be the same
+    println!("cargo:rerun-if-changed=compat/nvidia/version.mk");
+    let nv = std::fs::read_to_string("compat/nvidia/version.mk").unwrap_or_default();
+    let nv = nv.lines().find_map(|l| l.strip_prefix("NVIDIA_VERSION = ")).unwrap_or("none");
+    println!("cargo:rustc-env=NVIDIA_VERSION={}", nv.trim());
     println!("cargo:rustc-env=FREETNU_RUSTC={}", rustc.trim());
 }
 

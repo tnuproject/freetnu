@@ -2,3 +2,4 @@
 //! functions it stands on.
 pub mod bsd;
 pub mod gfx;
+pub mod nvidia;

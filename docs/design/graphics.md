@@ -413,32 +413,35 @@ virtio-gpu has no 3D). What can be shown, and how:
 
 ## 10. NVIDIA
 
-NVIDIA's own driver (a closed Linux kernel module with glibc userspace)
-cannot run on FreeTNU; that does not change. The open path is nouveau (MIT)
-with Mesa's nouveau and NVK. Facts:
+NVIDIA's open kernel modules (MIT) consist of a large part that knows nothing
+of an operating system (`src/nvidia`, the resource manager; `src/nvidia-modeset`,
+displays) and a thin one for Linux. FreeTNU uses the first unchanged and has
+its own instead of the second. Nothing of NVIDIA's closed driver layers is used.
 
-- nouveau is not in OpenBSD's tree. It would be vendored from Linux's
-  `drivers/gpu/drm/nouveau` (MIT, about 1000 files with nvkm), the first code
-  taken from Linux itself: needs the lead's decision and a download.
-- Beyond what OpenBSD's compatibility headers provide it needs: `drm_gpuvm`
-  (in the tree, not built by OpenBSD) and `drm_exec` for the VM_BIND
-  interface NVK requires; the firmware API with large files (GSP images are
-  30-70 MB); `debugfs` stubs, `hwmon`, `vga_switcheroo` and the ACPI `_DSM`
-  calls of Optimus, `mmu_notifier`/HMM only for SVM (left out), the
-  auxiliary bus, threaded interrupts.
-- Generations: RTX 20/30/40 (Turing, Ampere, Ada) need the GSP firmware
-  (`nvidia/<chip>/gsp/*.bin` with booter and bootloader, Alpine:
-  `linux-firmware-nvidia`) for acceleration; GTX 900/1000 (Maxwell 2,
-  Pascal) cannot change clocks because of signed firmware and are in
-  practice not faster than software rendering for a desktop; older chips
-  work with nouveau's own firmware. NVK (Vulkan) supports Turing and later
-  with GSP; OpenGL there comes from Zink on NVK.
-- Order: after Intel and AMD build and the core has run in QEMU.
+- Repository `tnuproject/freetnu-nvidia`, submodule `kernel/compat/nvidia`.
+  `tools/mknvidia.py` builds `nvidia.kmod` (13 MiB) and `nvidia-modeset.kmod`.
+  FreeTNU's side is `freetnu/{prim,os,nv,reg,modeset}.c` there and
+  `kernel/src/compat/nvidia.rs`: `/dev/nvidiactl`, `/dev/nvidiaN`,
+  `/dev/nvidia-modeset`, `/proc/driver/nvidia`.
+- Turing and later (GTX 16, RTX 20 on): the driver talks to NVIDIA's firmware
+  on the GPU's own processor (GSP). Older cards have no driver.
+- The kernel loads the images for any NVIDIA GPU, also the one that is not the
+  display's (Optimus), but only if `/lib/firmware/nvidia/<version>` exists: the
+  package `nvidia-firmware`. Without it the GPU can be powered down as before.
+  `nvidia=off` on the kernel command line, or safe graphics, leaves it alone.
+- `nvidia-driver` has NVIDIA's Vulkan, OpenGL and EGL libraries, unchanged, in
+  the tree of `glibc-runtime`: programs for glibc use them (`glibc-run`, Steam).
+- A driver that fails while it starts is given up without the other GPU's.
 
-On the owner's laptop (Tiger Lake iGPU drives the panel, RTX 3050 on the
-side) the accelerated desktop comes from the Intel driver; the RTX 3050 stays
-powered off (`gpu.rs`, already done), which also saves the battery. A video
-output wired to the NVIDIA GPU stays dark until nouveau exists.
+Tested in QEMU with a device that has the PCI identity and the chip id of a
+laptop RTX 3050 (`tests/qemu/fakepci.py --id 10de:25a2`, `tests/progs/nvtest.c`):
+the driver loads, names the GPU, answers its clients, reads the firmware, and
+stops at the card's BIOS, which the device does not have; the failure is
+reported and the system goes on. **Not tested: a real GPU.**
+
+Missing: `nvidia-drm` (a render node and shared buffers, which a program needs
+to show in a window of the other GPU's desktop what the NVIDIA GPU drew), power
+saving while a program has the GPU open, `nvidia-uvm` (CUDA), ACPI methods.
 
 ## 11. Order of work
 
