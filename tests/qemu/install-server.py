@@ -215,13 +215,13 @@ def server(menus=False):
             ids.append(installed(vm, what, uefi)); check(liveid == "" or liveid.split()[1] not in ids[-1], "its own SSH host key")
             end = time.time() + 180
             while time.time() < end:
-                rc, out, e = ssh("id -un; cat /etc/hostname")
+                rc, out, e = ssh("whoami; cat /etc/hostname")
                 if rc == 0: break
                 time.sleep(5)
             check(rc == 0 and out.startswith(USER), "ssh with the key", (rc, out, e))
-            rc, out, e = ssh("id -un", pw=PW); check(rc == 0 and out == USER, "ssh with the password", (rc, out, e))
-            rc, out, e = ssh("id -un", pw=PW + "x"); check(rc != 0, "... not with a wrong one", (rc, out, e))
-            rc, out, e = ssh("id -un", user="root"); check(rc != 0 and "denied" in e, "no root over ssh", (rc, out, e))
+            rc, out, e = ssh("whoami", pw=PW); check(rc == 0 and out == USER, "ssh with the password", (rc, out, e))
+            rc, out, e = ssh("whoami", pw=PW + "x"); check(rc != 0, "... not with a wrong one", (rc, out, e))
+            rc, out, e = ssh("whoami", user="root"); check(rc != 0 and "denied" in e, "no root over ssh", (rc, out, e))
             # nginx is a role of the medium's packages: set up by the first boot
             code = None; end = time.time() + 240
             while time.time() < end and code is None:
@@ -230,6 +230,9 @@ def server(menus=False):
                 except OSError: time.sleep(4)
             check(code == 200, "nginx answers", code)
             if not menus or code != 200: print(vm.run("cat /var/log/firstboot.log; cat /etc/freetnu/profile; tnufw status")[1][-1500:])
+            for _ in range(30):
+                if vm.run("test -e /etc/freetnu/firstboot")[0]: break
+                time.sleep(3)
             out = vm.run("cat /etc/freetnu/profile; tnufw status; ls /etc/freetnu")[1]; check("ROLES=ssh web" in out or "web" in out.split("ROLES=")[1].split("\n")[0], "role recorded", out); check("firstboot" not in out.split("\n")[-1], "nothing left to do", out)
             vm.type("poweroff"); vm.wait("Power-Off", 90)
         finally: vm.kill()
@@ -259,6 +262,109 @@ def powercut():
     try: rc, out = install(vm, "server"); check(rc == 0, "the same disk can be installed afterwards", out[-500:])
     finally: vm.kill()
     fsck(hd, "after the second attempt")
+
+class Screen:
+    """What a terminal shows: enough of a VT100 for the dialogs of tnu::tui."""
+    def __init__(self, vm, cols, rows): self.vm, self.w, self.h = vm, cols, rows; self.g = [[" "] * cols for _ in range(rows)]; self.x = self.y = 0
+    def feed(self):
+        raw = bytes(self.vm.buf)
+        # keep an unfinished character or sequence for the next round
+        cut = re.search(rb"(\x1b(\[[0-9;?]*)?|[\xc0-\xff][\x80-\xbf]?)$", raw)
+        if cut and not (cut.group(0)[0] >= 0xc0 and len(cut.group(0)) == 2 and cut.group(0)[0] < 0xe0): self.vm.buf[:] = cut.group(0); raw = raw[:cut.start()]
+        else: self.vm.buf[:] = b""
+        text = raw.decode("utf-8", "replace")
+        for m in re.finditer(r"\x1b\[([0-9;?]*)([A-Za-z])|([^\x1b])", text):
+            a, k, ch = m.groups()
+            if ch == "\n": self.y = min(self.y + 1, self.h - 1)
+            elif ch == "\r": self.x = 0
+            elif ch:
+                if ch >= " ":
+                    if self.x < self.w and self.y < self.h: self.g[self.y][self.x] = ch
+                    self.x += 1
+            elif k == "H": n = [int(v or 1) for v in a.split(";")] if a else [1, 1]; self.y, self.x = n[0] - 1, (n + [1])[1] - 1
+            elif k == "J" and a == "2": self.g = [[" "] * self.w for _ in range(self.h)]
+    def text(self): return "\n".join("".join(r).rstrip() for r in self.g)
+    def flat(self): return re.sub(r"[\s\u2500-\u257f]+", " ", self.text())
+    def wait(self, text, limit=30):
+        end = time.time() + limit
+        while time.time() < end:
+            self.vm.pump(); self.feed()
+            if text in self.flat():
+                quiet = time.time()             # the whole page
+                while time.time() - quiet < 0.5:
+                    n = len(self.vm.buf); self.vm.pump()
+                    if len(self.vm.buf) != n: quiet = time.time(); self.feed()
+                return self.flat()
+        raise RuntimeError(f"no {text!r} within {limit} s; the screen:\n{self.text()}")
+
+def menus():
+    pub = key(); hd = disk("ins-server", "4G"); blank = sha(hd)
+    vm = live("menus-install", hd, None)
+    CR, ESC, CLEAR = "\r", "\x1b", "\x15"
+    try:
+        vm.run("stty cols 80 rows 24")
+        vm.start("sysinstall"); s = Screen(vm, 80, 24)
+        def page(text, *keys, limit=30):
+            """Wait for a page, then send its keys, each on its own."""
+            shown = s.wait(text, limit)
+            # the whole frame, with the buttons above its last line: nothing is cut off at 80x24
+            rows = s.text().split("\n"); last = [n for n, r in enumerate(rows) if "\u2518" in r]
+            if not last or "<" not in rows[last[-1] - 1] or not any("\u2510" in r for r in rows): check(False, f"page '{text}' fits on 80x24", s.text())
+            for k in keys: vm.s.sendall(k.encode()); time.sleep(0.25)
+            return shown
+        page("before you confirm the summary", CR)
+        page("Language of the programs", "i", "i", "i", "i", CR)
+        page("Keyboard layout, used", CR)
+        page("Disk to install on", CR)
+        page("Use this disk?", CR)
+        page("new GPT partition table", CR)
+        page("Network of the installed system", "j", CR)
+        page("Address and prefix", CLEAR, "10.0.2.255/24", CR)
+        page("broadcast address", CR)                        # refused, with the reason
+        page("Address and prefix", CLEAR, "10.0.2.77/24", CR)
+        page("Router (gateway)", CR)
+        page("Name servers (DNS)", CR)
+        page("Name of this computer", CLEAR, "bad_name", CR)
+        page("not a valid host name", CR)
+        page("Name of this computer", CLEAR, "box.example.org", CR)
+        page("Select a region", ESC)
+        check("box.example.org" in page("Name of this computer", CR), "going back keeps the value")
+        page("Select a region", CR)
+        page("Select a zone in Europe", CR)                  # Rome comes with the language
+        page("User name (lowercase", USER, CR)
+        page("Full name of anna", "Anna Rossi", CR)
+        page("Password for anna", "abc", CR)
+        page("easy to guess", CR)                            # choose another
+        page("Password for anna", PW, CR)
+        page("The same password", "something else", CR)
+        page("passwords are different", CR)
+        page("Password for anna", PW, CR)
+        page("The same password", PW, CR)
+        page("may do everything", CR)                        # root locked
+        page("log in from other computers", CR)
+        page("Public keys that may", "j", CR)
+        page("line of the .pub", "ssh-ed25519 AAAA", CR)
+        page("damaged or incomplete", CR)
+        page("Public keys that may", "j", CR)
+        page("line of the .pub", pub, CR)
+        page("install-test", CR)
+        page("What should this server do", " ", CR)          # the web server
+        page("Only what the chosen services", CR)
+        page("Look for updates", " ", CR)
+        out = page("Select a line to change it", "j", "j", CR, limit=60)
+        print(s.text())
+        check(all(x in out for x in ["WILL BE ERASED", "box.example.org", "Europe/Rome", "locked", "10.0.2.77/24", "anna, administrator"]), "summary", s.text())
+        page("new GPT partition table", CR)                  # one line changed: straight back
+        page("Select a line to change it", CR, limit=60)
+        page("This cannot be undone"); check(sha(hd) == blank, "the disk is untouched until the last question")
+        vm.s.sendall(CR.encode())
+        out = page("Remove the installation medium", limit=400); print(s.text())
+        check("ssh anna@10.0.2.77" in out and "SHA256:" in out and "http://10.0.2.77/" in out, "result page: address, ssh, host key, web", s.text())
+        for k in ("\t", "\t", CR): vm.s.sendall(k.encode()); time.sleep(0.4)
+        rc, _ = vm.done(30); check(rc == 0, "exit status")
+        vm.type("poweroff"); vm.wait("Power-Off", 60)
+    finally: vm.kill()
+    server(menus=True)
 
 if __name__ == "__main__":
     a = sys.argv[1:]

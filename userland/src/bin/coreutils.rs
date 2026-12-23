@@ -1550,6 +1550,17 @@ fn stty(a: &[String]) -> i32 {
     match a.get(1).map(|s| s.as_str()) {
         Some("raw") => term::set_mode(0), Some("sane") | Some("cooked") => term::cooked(),
         Some("-echo") => term::set_mode(term::get_mode() & !term::MODE_ECHO), Some("echo") => term::set_mode(term::get_mode() | term::MODE_ECHO),
+        // a serial line cannot say how large the terminal at its other end is
+        Some("rows" | "cols" | "columns") => {
+            let (mut c, mut r) = term::size();
+            for w in a[1..].chunks(2) {
+                let n = w.get(1).and_then(|n| n.parse::<u16>().ok()).filter(|n| *n > 0);
+                match (w[0].as_str(), n) { ("rows", Some(n)) => r = n as usize, ("cols" | "columns", Some(n)) => c = n as usize, _ => { eprintln!("usage: stty rows N cols N"); return 1; } }
+            }
+            let ws = [r as u16, c as u16, 0, 0];
+            let e = sys::ioctl(0, 0x5414, ws.as_ptr() as u64);
+            if e < 0 { return err("stty", "cannot set the size", e); }
+        }
         Some("size") => { let (c, r) = term::size(); println!("{} {}", r, c); }
         _ => { let m = term::get_mode(); let (c, r) = term::size(); println!("rows {}; columns {}; {}icanon {}echo {}isig", r, c, if m & 1 != 0 { "" } else { "-" }, if m & 2 != 0 { "" } else { "-" }, if m & 4 != 0 { "" } else { "-" }); }
     }

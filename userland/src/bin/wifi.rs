@@ -53,8 +53,13 @@ fn main() -> i32 {
         "scan" if rest.first().map(|s| s.as_str()) == Some("--raw") => scan_raw(&dev),
         "scan" => scan(&dev, legacy),
         "connect" | "join" => match rest.first() {
+            // for other programs: the command line of a process is no place for a secret
+            Some(ssid) if rest.get(1).is_some_and(|x| x == "--stdin") => {
+                let pass = tnu::io::read_line_stdin().unwrap_or_default();
+                connect(&dev, ssid, Some(pass.as_str()), true, true)
+            }
             Some(ssid) => connect(&dev, ssid, rest.get(1).map(|s| s.as_str()), !rest.iter().any(|x| x == "--no-save"), !legacy),
-            None => { eprintln!("usage: wifi connect <ssid> [passphrase] [--no-save]"); 2 }
+            None => { eprintln!("usage: wifi connect <ssid> [passphrase | --stdin] [--no-save]"); 2 }
         },
         "disconnect" | "leave" | "down" => { let r = net::text_ioctl(SIOCSWLANLEAVE, &dev, &[]); drop_addr(&dev); report(r.map(|_| ()), "disconnected") }
         "saved" | "list" => saved(),

@@ -54,6 +54,10 @@ impl Keys {
         }
         Some(self.buf.remove(0))
     }
+    /// Keys that arrived together with the last one (a paste).
+    pub fn pending(&self) -> bool { !self.buf.is_empty() }
+    /// Is the next waiting key an ASCII character?
+    pub fn plain(&self) -> bool { self.buf.first().is_some_and(|b| (0x20..0x7f).contains(b)) }
     fn peek_more(&self) -> bool { !self.buf.is_empty() }
     pub fn next(&mut self) -> Key {
         let Some(b) = self.byte() else { return Key::Eof };

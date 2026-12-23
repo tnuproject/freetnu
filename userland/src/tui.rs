@@ -95,7 +95,7 @@ impl Tui {
 
     /// Message with buttons; returns the chosen button index.
     pub fn message(&mut self, title: &str, text: &str, labels: &[&str]) -> usize {
-        let w = (self.cols * 2 / 3).clamp(40, 76);
+        let w = self.cols.saturating_sub(12).clamp(40, 76);
         let lines = Self::wrap(text, w - 6);
         let h = lines.len() + 6;
         let mut sel = 0;
@@ -116,7 +116,7 @@ impl Tui {
 
     /// Menu: returns Some(index) or None on cancel.
     pub fn menu(&mut self, title: &str, text: &str, items: &[(String, String)], start: usize) -> Option<usize> {
-        let w = (self.cols * 3 / 4).clamp(50, 90);
+        let w = self.cols.saturating_sub(6).clamp(50, 90);
         let lines = Self::wrap(text, w - 6);
         let visible = items.len().min(self.rows.saturating_sub(lines.len() + 12)).max(3);
         let h = lines.len() + visible + 7;
@@ -134,6 +134,9 @@ impl Tui {
                 let row: String = row.chars().take(w - 8).collect();
                 print!("\x1b[{};{}H{}{:<width$}", ly + r + 1, x + 3, style, row, width = w - 8);
             }
+            // more lines above / below
+            if top > 0 { self.text_at(x + w - 5, ly, "↑"); }
+            if top + visible < items.len() { self.text_at(x + w - 5, ly + visible - 1, "↓"); }
             self.buttons(x, y + h - 3, w - 4, &["OK", "Back"], btn);
             io::flush();
             match self.keys.next() {
@@ -143,7 +146,13 @@ impl Tui {
                 Key::Tab | Key::Left | Key::Right => btn ^= 1,
                 Key::Enter => return if btn == 0 { Some(sel) } else { None },
                 Key::Esc | Key::Eof => return None,
-                Key::Char(c) => { if let Some(i) = items.iter().position(|it| it.0.to_lowercase().starts_with(c.to_ascii_lowercase())) { sel = i; } }
+                Key::PageUp => sel = sel.saturating_sub(visible),
+                Key::PageDown => sel = (sel + visible).min(items.len().saturating_sub(1)),
+                Key::Char(c) => {
+                    // the next line starting with that letter, going round
+                    let n = items.len();
+                    if let Some(i) = (1..=n).map(|d| (sel + d) % n.max(1)).find(|i| items[*i].0.to_lowercase().starts_with(c.to_ascii_lowercase())) { sel = i; }
+                }
                 _ => {}
             }
         }
@@ -223,6 +232,8 @@ impl Tui {
         let mut val: Vec<char> = initial.chars().collect();
         let mut btn = 0;
         loop {
+            // a pasted text (an SSH key) is drawn once, not once per character
+            if self.keys.pending() { if self.edit(&mut val) { continue; } }
             let (x, y) = self.dialog(w, h, title);
             for (i, l) in lines.iter().enumerate() { self.text_at(x + 1, y + 1 + i, l); }
             let fw = w - 8;
@@ -241,6 +252,13 @@ impl Tui {
                 _ => {}
             }
         }
+    }
+
+    /// Take the waiting characters into `val`; false at anything else.
+    fn edit(&mut self, val: &mut Vec<char>) -> bool {
+        let mut any = false;
+        while self.keys.plain() { if let Key::Char(c) = self.keys.next() { val.push(c); any = true; } }
+        any
     }
 
     pub fn progress(&self, title: &str, step: &str, pct: usize, log: &[String]) {
