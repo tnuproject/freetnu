@@ -11,9 +11,17 @@ FreeTNU's own code is under the BSD 2-Clause license (see `LICENSE`).
   names are extracted. Those systems are distributed under BSD/ISC licenses,
   © The FreeBSD Project, The OpenBSD Project, The NetBSD Foundation and the
   individual driver authors.
-- The network stack, the 802.11 layer and the other drivers are original Rust
-  code *modelled on* the BSD designs (mbuf-free, but same state machines and
-  naming); apart from the iwx port above, no BSD C code is translated.
+- **OpenBSD's drivers** (`kernel/compat/bsd`): the Ethernet, wireless and USB
+  drivers, net80211, the interface layer and the kernel interfaces they need
+  are OpenBSD's own C files, compiled into the kernel; `kernel/compat/bsd/SYNC`
+  lists them and the commit they come from. Each file keeps its copyright
+  notice and licence (ISC and BSD). FreeTNU's changes are inside
+  `#ifdef __FreeTNU__`. The files in `kernel/compat/bsd/freetnu` are ours.
+- **Firmware** is not in this repository: the universev2 packages
+  `iwx-firmware`, `wifi-firmware` and `bsd-firmware` ship it under its makers'
+  redistribution licences, which are in the packages.
+- The network stack and the other drivers are original Rust code *modelled
+  on* the BSD designs (mbuf-free, but same state machines and naming).
 - **iwx driver** (`kernel/src/drivers/net/iwx/`): a Rust port of OpenBSD's
   `sys/dev/pci/if_iwx.c`; `layout.rs` is generated from OpenBSD's
   `if_iwxreg.h` by `tools/iwxgen/iwxgen.py`. ISC license, © 2014, 2016 genua

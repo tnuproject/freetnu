@@ -4,7 +4,7 @@
 #![no_main]
 use tnu::prelude::*;
 use tnu::net::{self, Ip};
-use tnu::{env, fs, sys, util};
+use tnu::{env, fs, process, sys, util};
 
 tnu::entry!(main);
 
@@ -342,8 +342,70 @@ fn timesync(a: &[String]) -> i32 {
 
 fn now_us() -> i64 { let (s, ns) = sys::clock_realtime(); s as i64 * 1_000_000 + ns as i64 / 1000 }
 
+/// `dhclient -w`, the network service: a client for every wired interface
+/// that has a cable, now or later: a card without a cable at boot, a USB
+/// adapter or a phone plugged in, a cable moved to another network. A
+/// wireless adapter that comes later joins a saved network.
+fn dhcp_watch() -> i32 {
+    struct If { name: String, wlan: bool, carrier: bool, pid: i32, tries: u32, next: u64 }
+    let start = |cmd: &[&str]| -> i32 {
+        let pid = sys::fork() as i32;
+        if pid == 0 {
+            if cmd[0] == "wifi" { sys::execve("/bin/wifi", cmd, &[String::from("PATH=/bin:/sbin:/usr/bin:/usr/sbin")]); sys::exit(127); }
+            sys::exit(dhclient(&cmd[1..].iter().map(|s| String::from(*s)).collect::<Vec<_>>()));
+        }
+        pid
+    };
+    let mut known: Vec<If> = Vec::new();
+    let mut first = true;
+    loop {
+        let conf = fs::read_to_string(NETCONF).unwrap_or_default();
+        let fixed: Vec<&str> = conf.lines().filter_map(|l| l.strip_prefix("static ")?.split_whitespace().next()).collect();
+        let names: Vec<String> = net::interfaces().into_iter().filter(|n| !fixed.contains(&n.as_str())).collect();
+        known.retain(|k| names.contains(&k.name));
+        let now = sys::clock_monotonic_ms();
+        for n in names {
+            let Some(info) = net::ifinfo(&n) else { continue };
+            if info.flags & 0x8 != 0 { continue; }
+            let k = match known.iter().position(|k| k.name == n) {
+                Some(k) => k,
+                None => {
+                    let wlan = net::text_ioctl(0x89F2, &n, &[]).map_or(false, |s| s.lines().any(|l| l.starts_with("state: ")));
+                    if !wlan { net::set_flags(&n, 1, 0); }
+                    // (at boot the network script has already run `wifi auto`)
+                    if wlan && !first && fs::exists("/etc/wlan.conf") { start(&["wifi", "auto", "-q"]); }
+                    known.push(If { name: n.clone(), wlan, carrier: false, pid: 0, tries: 0, next: 0 });
+                    known.len() - 1
+                }
+            };
+            let k = &mut known[k];
+            if k.wlan { continue; }
+            let carrier = info.flags & 0x40 != 0;
+            if carrier && !k.carrier { k.next = now; k.tries = 0; }
+            k.carrier = carrier;
+            // again after 5, 10, 20 ... 300 s when no server has answered
+            if carrier && k.pid == 0 && k.next != 0 && now >= k.next {
+                k.next = 0;
+                k.pid = start(&["dhclient", "-b", "-q", &n]);
+            }
+        }
+        let mut st = 0;
+        loop {
+            let pid = sys::wait4(-1, &mut st, process::WNOHANG) as i32;
+            if pid <= 0 { break; }
+            if let Some(k) = known.iter_mut().find(|k| k.pid == pid) {
+                k.pid = 0;
+                if process::exit_code(st) != 0 { k.next = sys::clock_monotonic_ms() + (5000u64 << k.tries.min(6)).min(300_000); k.tries += 1; }
+            }
+        }
+        first = false;
+        sys::sleep_ms(1000);
+    }
+}
+
 fn dhclient(a: &[String]) -> i32 {
     if sys::geteuid() != 0 { eprintln!("dhclient: must be root"); return 1; }
+    if a.iter().any(|x| x == "-w") { return dhcp_watch(); }
     let once = a.iter().any(|x| x == "-1");
     let background = a.iter().any(|x| x == "-b");
     let quiet = a.iter().any(|x| x == "-q");

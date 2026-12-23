@@ -1750,8 +1750,8 @@ pci_intr_msix_count(struct pci_attach_args *pa)
 }
 
 #endif /* __HAVE_PCI_MSIX */
-
 #ifdef __FreeTNU__
+
 /* bus << 16 | device << 8 | function of a child of pci(4), or -1 */
 int
 freetnu_pci_location(struct device *dv)
