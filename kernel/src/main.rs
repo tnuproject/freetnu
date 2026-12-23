@@ -18,6 +18,7 @@ pub mod time;
 pub mod trap;
 mod hardening;
 pub mod sysctl;
+pub mod kmod;
 pub mod tty;
 pub mod pty;
 
@@ -256,6 +257,8 @@ extern "C" fn kmain() -> ! {
     fs::procfs::init();
     klog!("procfs: mounted on /proc");
     sysctl::init();
+    kmod::init();
+    kmod::init_files();
     drivers::gpu::init();
     drivers::power::init();
     drivers::sound::init();

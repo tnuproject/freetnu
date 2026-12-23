@@ -31,5 +31,10 @@ WAIT test: No such file
 WAIT FW 1
 SEND dmesg | grep firmware: | cut -c16-90; echo D"M"\n
 WAIT DM
+# safe graphics: asked for the GPU's driver, the kernel loads none
+SEND mkdir -p /lib/modules/freetnu; cp /mnt/d/kmod/hello.kmod /lib/modules/freetnu/; chown 0:0 /lib/modules/freetnu/hello.kmod; echo "1234:1111 hello" > /lib/modules/freetnu/modules.pci; echo @gfx > /proc/sys/kernel/kmod_load; echo S"AFE" $? $(cat /proc/modules | wc -l) $(dmesg | grep -c "safe graphics: no driver image is loaded")\n
+WAIT SAFE 0 0 1
+SEND sh /etc/bootd/scripts/gfx-driver.sh; echo U"NIT" $? $(cat /proc/modules | wc -l); ls /var/lib/gfx | wc -l\n
+WAIT UNIT 0 0
 SEND poweroff\n
 SLEEP 5

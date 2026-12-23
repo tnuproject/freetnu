@@ -1,0 +1,57 @@
+# Driver images (kernel/src/kmod.rs): loaded whole or not at all, only for the system's root, only from root's files, only for the kernel they were linked for, never writable and executable
+# (cd kernel && cargo build --release) && tests/progs/build.sh && make iso EDITION=minimal
+# QS_PORT=4900 tools/qemu_script.py build/freetnu.iso tests/qemu/kmod.txt --out build/test/kmod.log --qemu-args "-smp 2 -drive file=build/test/progs/progs.img,format=raw,if=ide,index=1"
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d /lib/modules/freetnu; mount /dev/sda /mnt/d; cp /mnt/d/kmod/*.kmod /lib/modules/freetnu/; chown 0:0 /lib/modules/freetnu/*; chmod 644 /lib/modules/freetnu/*; cp /mnt/d/runas /mnt/d/kmodns /usr/bin/; L=/proc/sys/kernel/kmod_load; ls /lib/modules/freetnu | wc -l; echo R"DY" $(cat /proc/modules | wc -l)\n
+WAIT RDY 0
+# the GPU's driver by its PCI id (modules.pci): what the boot unit gfx-driver asks for
+SEND echo "1234:1111 hello" > /lib/modules/freetnu/modules.pci; echo @gfx > $L; echo G"FX" $?; cat /proc/modules; echo @gfx > $L; echo G"FX2" $?\n
+WAIT GFX 0
+WAIT hello 
+WAIT GFX2 0
+# an image that needs another: the one that is missing is loaded first, and their code runs
+SEND echo dep > $L; echo L"OAD" $?; cat /proc/modules; dmesg | grep kmodtest | cat\n
+WAIT LOAD 0
+WAIT hello 16384 Live code=1 ro=2 rw=1 wx=0
+WAIT dep 12288 Live code=1 ro=2 rw=0 wx=0
+WAIT kmodtest: hello from an image
+WAIT kmodtest: second line
+WAIT kmodtest: dep got 43 from hello
+SEND echo hello > $L; echo T"WICE" $?\n
+WAIT TWICE 1
+# refused before any of its code runs: unknown symbols, another kernel, a segment that is writable and executable, a name that is not one
+SEND echo unresolved > $L; echo U"NRES" $?; echo otherkernel > $L; echo O"THER" $?; echo wx > $L; echo W"X" $?; echo ../../mnt/d/kmod/hello > $L; echo N"AME" $?; echo nothere > $L; echo M"ISSING" $?\n
+WAIT UNRES 1
+WAIT OTHER 1
+WAIT WX 1
+WAIT NAME 1
+WAIT MISSING 1
+SEND dmesg | grep -c "MUST NOT APPEAR"; dmesg | grep "kmod: " | cut -c16-200; echo D"MESG"\n
+WAIT unresolved not loaded: 2 symbols the kernel does not have: no_such_kernel_function another_missing_function
+WAIT otherkernel not loaded: it was built for kernel 00112233445566778899aabbccddeeff00112233, this is kernel
+WAIT wx not loaded: a segment is writable and executable
+WAIT DMESG
+# a start that fails: the image stays, marked, and is not tried again
+SEND echo failing > $L; echo F"AIL" $?; echo failing > $L; echo A"GAIN" $?; grep failing /proc/modules | cat\n
+WAIT FAIL 1
+WAIT AGAIN 1
+WAIT failing 
+WAIT Failed(-19)
+# whose file: one that somebody else could have written is not loaded
+SEND cp /lib/modules/freetnu/hello.kmod /lib/modules/freetnu/own.kmod; chown 1000 /lib/modules/freetnu/own.kmod; echo own > $L; echo O"WNER" $?; chown 0 /lib/modules/freetnu/own.kmod; chmod 666 /lib/modules/freetnu/own.kmod; echo own > $L; echo M"ODE" $?; chmod 644 /lib/modules/freetnu/own.kmod; chmod 777 /lib/modules/freetnu; echo own > $L; echo D"IR" $?; chmod 755 /lib/modules/freetnu\n
+WAIT OWNER 1
+WAIT MODE 1
+WAIT DIR 1
+# who asks: an ordinary user cannot, and neither can the root of a user namespace
+SEND runas 1000 /bin/tsh -c "echo own > /proc/sys/kernel/kmod_load"; echo U"SER" $?; kmodns own; echo N"S" $?; grep -c own /proc/modules\n
+WAIT USER 1
+WAIT user namespace: Operation not permitted
+WAIT NS 0
+SEND echo E"ND" $(cat /proc/modules | wc -l) $(grep -c "wx=0" /proc/modules) $(dmesg | grep -c -E "panic|page fault")\n
+WAIT END 3 3 0
+SEND poweroff\n
+SLEEP 5

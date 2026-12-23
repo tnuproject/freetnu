@@ -4,6 +4,7 @@ fn main() {
     println!("cargo:rustc-link-arg=-pie");
     println!("cargo:rustc-link-arg=--no-dynamic-linker");
     println!("cargo:rustc-link-arg=-znotext");
+    println!("cargo:rustc-link-arg=--build-id=sha1");
     println!("cargo:rerun-if-changed=linker.ld");
     // the build date names the kernel (uname, and the "newest kernel" check
     // of the ISO): refresh it whenever the sources change

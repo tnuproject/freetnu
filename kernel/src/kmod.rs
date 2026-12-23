@@ -1,0 +1,562 @@
+//! Driver images: parts of the kernel that are loaded when the hardware asks
+//! for them (docs/design/graphics.md, "driver images").
+//!
+//! The graphics drivers are 12 MiB of code, of which a machine uses one
+//! driver or none, so they are not in the kernel binary. An image is an ELF
+//! shared object (`NAME.kmod`) made by tools/mkkmod.py from C objects: it
+//! names the kernel functions it calls, and the loader binds them through
+//! the kernel's table of exported symbols.
+//!
+//! An image runs in ring 0 with everything the kernel may do, so what is
+//! loaded is held to the kernel's own standard:
+//!
+//! - Only a file of /lib/modules/freetnu is loaded, found by name, and only
+//!   if it and that directory belong to root and nobody else can write them.
+//! - Only for a caller with CAP_SYS_MODULE in the initial user namespace
+//!   (root of the system, not root of a container), or for the kernel itself.
+//! - The image names the kernel build it was linked for (the linker's hash
+//!   of the kernel binary). Another kernel refuses it: the layout of every
+//!   structure the two share is only known to be the same for that build.
+//! - Every symbol must resolve and every relocation must be of a kind the
+//!   loader knows, before a single page is mapped: an image is loaded whole
+//!   or not at all, and none of its code runs before that is decided.
+//! - No page is ever writable and executable. The loader fills the pages
+//!   through the direct map and maps them with their final protection:
+//!   code read-only, data not executable.
+//!
+//! A refused image leaves the system as it was: the reason goes to the
+//! kernel log and to the caller, and the display stays on whatever drove it.
+//!
+//! An image whose `kmod_init` fails stays mapped and is marked failed.
+//! Its code may have handed out pointers to itself (a timeout, an interrupt
+//! handler); freeing the pages would turn a driver that did not attach into
+//! a kernel that crashes later.
+use crate::mm::{paging, phys_to_virt, pmm};
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use spin::Mutex;
+
+pub const DIR: &str = "/lib/modules/freetnu";
+/// Largest image file. amdgpu, the biggest driver, is 9 MiB.
+const MAX_FILE: usize = 64 << 20;
+/// Largest address range of one image.
+const MAX_SPAN: u64 = 256 << 20;
+const PAGE: u64 = 4096;
+
+const ENOENT: i64 = -2;
+const ENOEXEC: i64 = -8;
+const ENOMEM: i64 = -12;
+const EACCES: i64 = -13;
+const EEXIST: i64 = -17;
+const EINVAL: i64 = -22;
+const EPERM: i64 = -1;
+const CAP_SYS_MODULE: u32 = 16;
+
+/// Images live in their own part of the kernel half, with an unmapped gap
+/// between two of them. The other windows: the direct map from
+/// 0xffff_8000, large heap blocks at 0xffff_c000, vmap at 0xffff_d000,
+/// write-combining mappings at 0xffff_e000 (mm/paging.rs, mm/heap.rs).
+const WINDOW: u64 = 0xffff_a000_0000_0000;
+static NEXT: Mutex<u64> = Mutex::new(WINDOW);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum State { Live, Failed(i32) }
+
+pub struct Image {
+    pub name: String,
+    pub base: u64,
+    pub pages: u64,
+    pub state: State,
+    /// the image's global symbols, for images loaded after it
+    exports: BTreeMap<String, u64>,
+}
+
+static IMAGES: Mutex<Vec<Image>> = Mutex::new(Vec::new());
+
+/// Symbols the Rust kernel offers to images besides the table of exported C
+/// symbols: (name, address). Filled at boot (`export`).
+static EXPORTS: Mutex<BTreeMap<&'static str, u64>> = Mutex::new(BTreeMap::new());
+
+/// Offer `addr` to images as `name`.
+pub fn export(name: &'static str, addr: u64) { EXPORTS.lock().insert(name, addr); }
+
+/// A kernel symbol by name: this module's own list, then the symbols of the
+/// images already loaded.
+fn kernel_symbol(name: &str) -> Option<u64> {
+    if let Some(a) = EXPORTS.lock().get(name) { return Some(*a); }
+    IMAGES.lock().iter().filter(|i| i.state == State::Live).find_map(|i| i.exports.get(name).copied())
+}
+
+// ---------------------------------------------------------------- the kernel's identity
+
+extern "C" {
+    static __build_id_start: [u8; 0];
+    static __build_id_end: [u8; 0];
+}
+
+/// The linker's hash of this kernel binary (the descriptor of its
+/// NT_GNU_BUILD_ID note): 20 bytes with the linker in use.
+pub fn build_id() -> &'static [u8] {
+    let note = unsafe {
+        let (s, e) = ((&raw const __build_id_start) as *const u8, (&raw const __build_id_end) as *const u8);
+        core::slice::from_raw_parts(s, e.offset_from(s) as usize)
+    };
+    notes(note).find(|n| n.0 == b"GNU\0" && n.1 == 3).map(|n| n.2).unwrap_or(&[])
+}
+
+pub fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{:02x}", x)).collect() }
+
+/// The notes in a note segment: (name with its NUL, type, descriptor).
+fn notes(mut d: &[u8]) -> impl Iterator<Item = (&[u8], u32, &[u8])> {
+    core::iter::from_fn(move || {
+        if d.len() < 12 { return None; }
+        let (namesz, descsz, typ) = (le32(d, 0)? as usize, le32(d, 4)? as usize, le32(d, 8)?);
+        let name_end = 12usize.checked_add(namesz)?;
+        let desc_at = name_end.checked_add(3)? & !3;
+        let desc_end = desc_at.checked_add(descsz)?;
+        if desc_end > d.len() { return None; }
+        let item = (&d[12..name_end], typ, &d[desc_at..desc_end]);
+        d = &d[(desc_end.checked_add(3)? & !3).min(d.len())..];
+        Some(item)
+    })
+}
+
+// ---------------------------------------------------------------- reading the file
+
+fn le16(d: &[u8], at: usize) -> Option<u16> { Some(u16::from_le_bytes(d.get(at..at.checked_add(2)?)?.try_into().ok()?)) }
+fn le32(d: &[u8], at: usize) -> Option<u32> { Some(u32::from_le_bytes(d.get(at..at.checked_add(4)?)?.try_into().ok()?)) }
+fn le64(d: &[u8], at: usize) -> Option<u64> { Some(u64::from_le_bytes(d.get(at..at.checked_add(8)?)?.try_into().ok()?)) }
+
+const PT_LOAD: u32 = 1;
+const PT_DYNAMIC: u32 = 2;
+const PT_NOTE: u32 = 4;
+/// lld's segment for `.openbsd.randomdata` (the stack protector's guard of
+/// code compiled for OpenBSD): filled with random bytes at load time
+const PT_OPENBSD_RANDOMIZE: u32 = 0x65a3_dbe6;
+/// The part of the data that is only written while loading (the table of
+/// bound addresses): read-only once the image is in place
+const PT_GNU_RELRO: u32 = 0x6474_e552;
+const PF_X: u32 = 1;
+const PF_W: u32 = 2;
+
+#[derive(Clone, Copy)]
+struct Segment { typ: u32, flags: u32, offset: u64, vaddr: u64, filesz: u64, memsz: u64 }
+
+const DT_NULL: u64 = 0;
+const DT_NEEDED: u64 = 1;
+const DT_PLTRELSZ: u64 = 2;
+const DT_STRTAB: u64 = 5;
+const DT_SYMTAB: u64 = 6;
+const DT_RELA: u64 = 7;
+const DT_RELASZ: u64 = 8;
+const DT_RELAENT: u64 = 9;
+const DT_STRSZ: u64 = 10;
+const DT_SYMENT: u64 = 11;
+const DT_REL: u64 = 17;
+const DT_PLTREL: u64 = 20;
+const DT_TEXTREL: u64 = 22;
+const DT_JMPREL: u64 = 23;
+const DT_RELR: u64 = 36;
+const DT_HASH: u64 = 4;
+
+const R_X86_64_64: u32 = 1;
+const R_X86_64_GLOB_DAT: u32 = 6;
+const R_X86_64_JUMP_SLOT: u32 = 7;
+const R_X86_64_RELATIVE: u32 = 8;
+
+/// Why an image is not loaded. The text goes to the kernel log.
+struct Refusal(i64, String);
+fn bad(why: &str) -> Refusal { Refusal(ENOEXEC, String::from(why)) }
+
+/// An image as the file describes it, checked, before anything is mapped.
+struct Parsed<'a> {
+    file: &'a [u8],
+    load: Vec<Segment>,
+    random: Vec<Segment>,
+    relro: Vec<Segment>,
+    /// lowest and highest address, page aligned
+    lo: u64,
+    hi: u64,
+    needed: Vec<String>,
+    /// (address in the image, value to store): every relocation, resolved
+    /// except for the base address of this image, which `relative` adds
+    fixups: Vec<(u64, u64, bool)>,
+    exports: Vec<(String, u64)>,
+    init: Option<u64>,
+}
+
+impl<'a> Parsed<'a> {
+    /// The bytes of the file that the image has at `vaddr`.
+    fn at(&self, vaddr: u64, len: u64) -> Option<&'a [u8]> {
+        let s = self.load.iter().find(|s| vaddr >= s.vaddr && vaddr.checked_add(len).map_or(false, |e| e <= s.vaddr + s.filesz))?;
+        let off = (s.offset + (vaddr - s.vaddr)) as usize;
+        self.file.get(off..off.checked_add(len as usize)?)
+    }
+    /// Is [vaddr, vaddr+len) inside a segment that is writable at load time?
+    fn in_image(&self, vaddr: u64, len: u64) -> bool {
+        self.load.iter().any(|s| vaddr >= s.vaddr && vaddr.checked_add(len).map_or(false, |e| e <= s.vaddr + s.memsz))
+    }
+}
+
+fn cstr(d: &[u8], at: usize) -> Option<&str> {
+    let rest = d.get(at..)?;
+    let n = rest.iter().position(|&c| c == 0)?;
+    core::str::from_utf8(&rest[..n]).ok()
+}
+
+/// Read and check everything, and resolve every symbol. `resolve` finds a
+/// symbol outside the image.
+fn parse<'a>(file: &'a [u8], resolve: &dyn Fn(&str) -> Option<u64>) -> Result<Parsed<'a>, Refusal> {
+    let short = || bad("the file is cut short");
+    if file.len() < 64 || &file[..4] != b"\x7fELF" { return Err(bad("not an ELF file")); }
+    if file[4] != 2 || file[5] != 1 { return Err(bad("not a 64-bit little-endian file")); }
+    if le16(file, 16) != Some(3) || le16(file, 18) != Some(62) { return Err(bad("not a shared object for x86-64")); }
+    let (phoff, phentsize, phnum) = (le64(file, 32).ok_or_else(short)? as usize, le16(file, 54).ok_or_else(short)? as usize, le16(file, 56).ok_or_else(short)? as usize);
+    if phentsize != 56 || phnum == 0 || phnum > 64 { return Err(bad("unexpected program headers")); }
+    let mut p = Parsed { file, load: Vec::new(), random: Vec::new(), relro: Vec::new(), lo: u64::MAX, hi: 0, needed: Vec::new(), fixups: Vec::new(), exports: Vec::new(), init: None };
+    let (mut dynamic, mut note) = (None, Vec::new());
+    for i in 0..phnum {
+        let at = phoff.checked_add(i * 56).ok_or_else(short)?;
+        let s = Segment {
+            typ: le32(file, at).ok_or_else(short)?, flags: le32(file, at + 4).ok_or_else(short)?, offset: le64(file, at + 8).ok_or_else(short)?,
+            vaddr: le64(file, at + 16).ok_or_else(short)?, filesz: le64(file, at + 32).ok_or_else(short)?, memsz: le64(file, at + 40).ok_or_else(short)?,
+        };
+        let end = s.offset.checked_add(s.filesz).ok_or_else(short)?;
+        if s.typ != PT_LOAD && s.filesz == 0 { continue; }
+        if end > file.len() as u64 || s.filesz > s.memsz { return Err(short()); }
+        match s.typ {
+            PT_LOAD => {
+                if s.memsz == 0 { continue; }
+                if s.flags & PF_W != 0 && s.flags & PF_X != 0 { return Err(bad("a segment is writable and executable")); }
+                if s.vaddr % PAGE != s.offset % PAGE { return Err(bad("a segment is not page aligned")); }
+                let (lo, hi) = (s.vaddr & !(PAGE - 1), s.vaddr.checked_add(s.memsz).and_then(|e| e.checked_add(PAGE - 1)).ok_or_else(short)? & !(PAGE - 1));
+                // two segments on one page would share its protection
+                if p.load.iter().any(|o: &Segment| lo < ((o.vaddr + o.memsz + PAGE - 1) & !(PAGE - 1)) && (o.vaddr & !(PAGE - 1)) < hi) { return Err(bad("segments overlap")); }
+                p.lo = p.lo.min(lo);
+                p.hi = p.hi.max(hi);
+                p.load.push(s);
+            }
+            PT_DYNAMIC => dynamic = Some(s),
+            PT_NOTE => note.push(s),
+            PT_OPENBSD_RANDOMIZE => p.random.push(s),
+            PT_GNU_RELRO => p.relro.push(s),
+            _ => {}
+        }
+    }
+    if p.load.is_empty() || p.hi - p.lo > MAX_SPAN { return Err(bad("no loadable segments, or too large")); }
+    for r in &p.random { if !p.in_image(r.vaddr, r.memsz) { return Err(bad("random data outside the image")); } }
+
+    // which kernel it was linked for
+    let mine = build_id();
+    let theirs = note.iter().filter_map(|s| file.get(s.offset as usize..(s.offset + s.filesz) as usize))
+        .flat_map(notes).find(|n| n.0 == b"FreeTNU-kmod\0" && n.1 == 1).map(|n| n.2);
+    match theirs {
+        None => return Err(bad("it does not say which kernel it was built for")),
+        Some(t) if mine.is_empty() || t != mine => return Err(Refusal(ENOEXEC, format!("it was built for kernel {}, this is kernel {}", hex(t), hex(mine)))),
+        Some(_) => {}
+    }
+
+    // the dynamic section: where the symbols and relocations are
+    let d = dynamic.ok_or_else(|| bad("no dynamic section"))?;
+    let dynbytes = file.get(d.offset as usize..(d.offset + d.filesz) as usize).ok_or_else(short)?;
+    let mut tag = BTreeMap::new();
+    let mut needed = Vec::new();
+    for e in dynbytes.chunks_exact(16) {
+        let (t, v) = (le64(e, 0).unwrap_or(0), le64(e, 8).unwrap_or(0));
+        if t == DT_NULL { break; }
+        if t == DT_NEEDED { needed.push(v); } else { tag.insert(t, v); }
+    }
+    if tag.contains_key(&DT_TEXTREL) { return Err(bad("it needs its code changed at load time (not position independent)")); }
+    if tag.contains_key(&DT_REL) || tag.contains_key(&DT_RELR) || tag.get(&DT_PLTREL).map_or(false, |v| *v != DT_RELA) { return Err(bad("relocations in a format the loader does not read")); }
+    if tag.get(&DT_SYMENT).map_or(false, |v| *v != 24) || tag.get(&DT_RELAENT).map_or(false, |v| *v != 24) { return Err(bad("unexpected symbol or relocation size")); }
+    let strtab = match (tag.get(&DT_STRTAB), tag.get(&DT_STRSZ)) { (Some(a), Some(n)) => p.at(*a, *n).ok_or_else(short)?, _ => return Err(bad("no string table")) };
+    let symtab_at = *tag.get(&DT_SYMTAB).ok_or_else(|| bad("no symbol table"))?;
+    // the SysV hash table is the only place that says how many symbols there are
+    let nsyms = match tag.get(&DT_HASH) { Some(h) => le32(p.at(*h, 8).ok_or_else(short)?, 4).unwrap_or(0) as u64, None => return Err(bad("no symbol hash table (link with --hash-style=sysv)")) };
+    let symtab = p.at(symtab_at, nsyms.checked_mul(24).ok_or_else(short)?).ok_or_else(short)?;
+    for n in needed { p.needed.push(String::from(cstr(strtab, n as usize).ok_or_else(short)?)); }
+
+    // symbols: the image's own become exports; the others must exist
+    let mut value = Vec::with_capacity(nsyms as usize); // (address or None, defined here)
+    let mut missing = Vec::new();
+    for i in 0..nsyms as usize {
+        let s = &symtab[i * 24..i * 24 + 24];
+        let (name, info, other, shndx, val) = (le32(s, 0).unwrap_or(0), s[4], s[5], le16(s, 6).unwrap_or(0), le64(s, 8).unwrap_or(0));
+        let name = cstr(strtab, name as usize).ok_or_else(short)?;
+        let (bind, typ) = (info >> 4, info & 15);
+        if i == 0 || name.is_empty() { value.push((Some(0), false)); continue; }
+        if typ == 6 || typ == 10 { return Err(bad("thread-local or indirect symbols")); }
+        if shndx != 0 {
+            if shndx < 0xff00 && !p.in_image(val, 0) { return Err(bad("a symbol outside the image")); }
+            // an absolute symbol is a number, not a place in the image
+            value.push((Some(val), shndx < 0xff00));
+            // global, default visibility: other images may use it
+            if (bind == 1 || bind == 2) && other & 3 == 0 && shndx < 0xff00 {
+                if name == "kmod_init" { p.init = Some(val); } else { p.exports.push((String::from(name), val)); }
+            }
+            continue;
+        }
+        match resolve(name) {
+            Some(a) => value.push((Some(a), false)),
+            // a weak reference may stay empty: the code tests it
+            None if bind == 2 => value.push((Some(0), false)),
+            None => { missing.push(String::from(name)); value.push((None, false)); }
+        }
+    }
+    if !missing.is_empty() {
+        let shown: Vec<&str> = missing.iter().take(8).map(|s| s.as_str()).collect();
+        return Err(Refusal(ENOEXEC, format!("{} symbol{} the kernel does not have: {}{}", missing.len(), if missing.len() == 1 { "" } else { "s" }, shown.join(" "), if missing.len() > 8 { " ..." } else { "" })));
+    }
+
+    // relocations: all of them, of known kinds, into the image's data
+    for (at, size) in [(DT_RELA, DT_RELASZ), (DT_JMPREL, DT_PLTRELSZ)] {
+        let (Some(a), Some(n)) = (tag.get(&at), tag.get(&size)) else { continue };
+        let rela = p.at(*a, *n).ok_or_else(short)?;
+        for r in rela.chunks_exact(24) {
+            let (off, info, addend) = (le64(r, 0).unwrap_or(0), le64(r, 8).unwrap_or(0), le64(r, 16).unwrap_or(0));
+            let (sym, kind) = ((info >> 32) as usize, info as u32);
+            let target = p.load.iter().find(|s| off >= s.vaddr && off.checked_add(8).map_or(false, |e| e <= s.vaddr + s.memsz));
+            match target {
+                None => return Err(bad("a relocation outside the image")),
+                Some(s) if s.flags & PF_W == 0 => return Err(bad("a relocation in read-only memory")),
+                Some(_) => {}
+            }
+            let (v, here) = match kind {
+                R_X86_64_RELATIVE => (addend, true),
+                R_X86_64_64 | R_X86_64_GLOB_DAT | R_X86_64_JUMP_SLOT => {
+                    let (a, here) = *value.get(sym).ok_or_else(|| bad("a relocation names no symbol"))?;
+                    (a.unwrap_or(0).wrapping_add(if kind == R_X86_64_64 { addend } else { 0 }), here)
+                }
+                k => return Err(Refusal(ENOEXEC, format!("relocation type {} is not supported", k))),
+            };
+            p.fixups.push((off, v, here));
+        }
+    }
+    if p.init.is_none() { return Err(bad("no kmod_init function")); }
+    Ok(p)
+}
+
+// ---------------------------------------------------------------- mapping
+
+/// Frames of an image while it is being filled: page number in the image ->
+/// frame. Dropped without `keep`: the frames go back.
+struct Frames { lo: u64, list: Vec<Option<u64>>, keep: bool }
+impl Drop for Frames {
+    fn drop(&mut self) { if !self.keep { for f in self.list.iter().flatten() { pmm::free(*f); } } }
+}
+impl Frames {
+    fn ptr(&self, vaddr: u64) -> Option<*mut u8> {
+        let f = (*self.list.get(((vaddr - self.lo) / PAGE) as usize)?)?;
+        Some(unsafe { phys_to_virt(f).add((vaddr % PAGE) as usize) })
+    }
+    fn write(&self, mut vaddr: u64, mut data: &[u8]) -> bool {
+        while !data.is_empty() {
+            let n = ((PAGE - vaddr % PAGE) as usize).min(data.len());
+            let Some(p) = self.ptr(vaddr) else { return false };
+            unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), p, n); }
+            vaddr += n as u64;
+            data = &data[n..];
+        }
+        true
+    }
+}
+
+fn install(name: &str, p: &Parsed) -> Result<(u64, u64, u64), Refusal> {
+    let oom = || Refusal(ENOMEM, String::from("out of memory"));
+    let pages = (p.hi - p.lo) / PAGE;
+    let mut frames = Frames { lo: p.lo, list: alloc::vec![None; pages as usize], keep: false };
+    for s in &p.load {
+        let (first, last) = ((s.vaddr - p.lo) / PAGE, (s.vaddr + s.memsz - 1 - p.lo) / PAGE);
+        for i in first..=last { frames.list[i as usize] = Some(pmm::alloc_zeroed().ok_or_else(oom)?); }
+        let data = &p.file[s.offset as usize..(s.offset + s.filesz) as usize];
+        if !frames.write(s.vaddr, data) { return Err(bad("a segment does not fit its pages")); }
+    }
+    let base = {
+        let mut next = NEXT.lock();
+        let b = *next;
+        // 2 MiB steps, and a gap that stays unmapped after every image
+        *next = b + crate::mm::align_up(p.hi - p.lo, 0x20_0000) + 0x20_0000;
+        b
+    };
+    let bias = base.wrapping_sub(p.lo);
+    for &(off, v, here) in &p.fixups {
+        let v = if here { v.wrapping_add(bias) } else { v };
+        if !frames.write(off, &v.to_le_bytes()) { return Err(bad("a relocation outside the image")); }
+    }
+    for r in &p.random {
+        let mut buf = alloc::vec![0u8; r.memsz as usize];
+        crate::fs::file::random_bytes(&mut buf);
+        // a zero byte first, as the kernel's own guard has: a string copy stops at it
+        if let Some(b) = buf.first_mut() { *b = 0; }
+        frames.write(r.vaddr, &buf);
+    }
+    // the pages get the protection they keep: nothing is writable and
+    // executable, not even while the image is loaded
+    let pml4 = paging::kernel_pml4();
+    for s in &p.load {
+        let flags = match (s.flags & PF_W != 0, s.flags & PF_X != 0) { (true, _) => paging::W | paging::nx(), (false, true) => 0, (false, false) => paging::nx() };
+        let (first, last) = ((s.vaddr - p.lo) / PAGE, (s.vaddr + s.memsz - 1 - p.lo) / PAGE);
+        for i in first..=last {
+            let f = frames.list[i as usize].ok_or_else(oom)?;
+            let va = p.lo + i * PAGE;
+            // pages that lie wholly in a read-only-after-loading part
+            let sealed = p.relro.iter().any(|r| r.vaddr <= va && va + PAGE <= r.vaddr + r.memsz);
+            if !paging::map(pml4, base + i * PAGE, f, if sealed { paging::nx() } else { flags }) { return Err(oom()); }
+        }
+    }
+    frames.keep = true;
+    let _ = name;
+    Ok((base, pages, bias))
+}
+
+// ---------------------------------------------------------------- loading
+
+fn valid_name(name: &str) -> bool { !name.is_empty() && name.len() <= 32 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-') }
+
+/// The image file, if it may be trusted: it and its directory are root's and
+/// nobody else can write them. The directory is checked where the name
+/// leads (a link from /lib to /usr/lib is fine); the file itself must be a
+/// plain file.
+fn read_image(name: &str) -> Result<Vec<u8>, Refusal> { read_trusted(&format!("{}.kmod", name)) }
+
+/// A file of the image directory under the same rule (the table that says
+/// which image a PCI device needs is as trusted as the images).
+pub fn read_table(file: &str) -> Option<Vec<u8>> { read_trusted(file).ok() }
+
+fn read_trusted(file: &str) -> Result<Vec<u8>, Refusal> {
+    use crate::fs::vfs::{self, Kind};
+    let dir = vfs::lookup(DIR, true).map_err(|_| Refusal(ENOENT, format!("{} does not exist", DIR)))?;
+    let trusted = |n: &vfs::Node| { let g = n.inner.lock(); g.uid == 0 && g.mode & 0o022 == 0 };
+    if !dir.is_dir() || !trusted(&dir) { return Err(Refusal(EACCES, format!("{} is not a directory that only root can write", DIR))); }
+    let path = format!("{}/{}", DIR, file);
+    let node = vfs::lookup(&path, false).map_err(|_| Refusal(ENOENT, format!("{} does not exist", path)))?;
+    if !trusted(&node) { return Err(Refusal(EACCES, format!("{} is not a file that only root can write", path))); }
+    vfs::ensure(&node);
+    if !matches!(node.inner.lock().kind, Kind::File(_)) { return Err(Refusal(EACCES, format!("{} is not a plain file", path))); }
+    if node.size() as usize > MAX_FILE { return Err(Refusal(ENOEXEC, format!("{} is larger than {} MiB", path, MAX_FILE >> 20))); }
+    vfs::read_file(&path).ok_or_else(|| Refusal(ENOENT, format!("{} cannot be read", path)))
+}
+
+fn load_one(name: &str, depth: u32) -> Result<(), Refusal> {
+    if !valid_name(name) { return Err(Refusal(EINVAL, String::from("not a driver name (a-z, 0-9, - and _)"))); }
+    match IMAGES.lock().iter().find(|i| i.name == name).map(|i| i.state) {
+        Some(State::Live) => return Err(Refusal(EEXIST, String::from("already loaded"))),
+        Some(State::Failed(e)) => return Err(Refusal(EEXIST, format!("it was loaded and its start failed with {}; it is not tried again before a restart", e))),
+        None => {}
+    }
+    let file = read_image(name)?;
+    // what the image is built on comes first
+    {
+        let first = parse(&file, &|_| Some(0))?;
+        for n in &first.needed {
+            let n = n.strip_suffix(".kmod").unwrap_or(n);
+            if IMAGES.lock().iter().any(|i| i.name == n && i.state == State::Live) { continue; }
+            if depth >= 4 { return Err(bad("images that need each other in a circle")); }
+            load_one(n, depth + 1).map_err(|Refusal(e, why)| Refusal(e, format!("it needs {}, which was not loaded: {}", n, why)))?;
+        }
+    }
+    let parsed = parse(&file, &kernel_symbol)?;
+    let (base, pages, bias) = install(name, &parsed)?;
+    let init: extern "C" fn() -> i32 = unsafe { core::mem::transmute(parsed.init.unwrap_or(0).wrapping_add(bias)) };
+    let exports: BTreeMap<String, u64> = parsed.exports.iter().map(|(n, v)| (n.clone(), v.wrapping_add(bias))).collect();
+    crate::klog!("kmod: {} loaded: {} KiB, {} symbols bound, built for this kernel ({})", name, pages * 4, parsed.fixups.len(), &hex(build_id())[..12]);
+    IMAGES.lock().push(Image { name: String::from(name), base, pages, state: State::Live, exports });
+    // the image's own start: registers its drivers, attaches to hardware
+    let r = init();
+    if r != 0 {
+        if let Some(i) = IMAGES.lock().iter_mut().find(|i| i.name == name) { i.state = State::Failed(r); }
+        return Err(Refusal(if r < 0 && r > -4096 { r as i64 } else { -5 }, format!("its start failed with {}", r)));
+    }
+    Ok(())
+}
+
+/// Load `NAME.kmod` for the kernel itself.
+pub fn load(name: &str) -> Result<(), i64> {
+    load_one(name, 0).map_err(|Refusal(e, why)| {
+        crate::klog!("kmod: {} not loaded: {}", name, why);
+        e
+    })
+}
+
+/// Load for a process (a write to /proc/sys/kernel/kmod_load).
+pub fn load_for_caller(name: &str) -> Result<(), i64> {
+    if !crate::proc::cred::capable(CAP_SYS_MODULE) { return Err(EPERM); }
+    load(name)
+}
+
+pub fn loaded(name: &str) -> bool { IMAGES.lock().iter().any(|i| i.name == name && i.state == State::Live) }
+
+/// /proc/modules: name, size, state, and its pages by protection as the
+/// page tables have them now: code, read-only, writable, and writable and
+/// executable at once (always 0, or the loader is wrong).
+pub fn report() -> String {
+    let mut s = String::new();
+    let pml4 = paging::kernel_pml4();
+    for i in IMAGES.lock().iter() {
+        let (mut x, mut r, mut w, mut wx) = (0, 0, 0, 0);
+        for n in 0..i.pages {
+            let Some(e) = paging::pte_of(pml4, i.base + n * PAGE).map(|e| *e) else { continue };
+            if e & paging::P == 0 { continue; }
+            match (e & paging::W != 0, paging::nx() != 0 && e & paging::NX == 0) { (true, true) => wx += 1, (true, false) => w += 1, (false, true) => x += 1, (false, false) => r += 1 }
+        }
+        s.push_str(&format!("{} {} {} code={} ro={} rw={} wx={}\n", i.name, i.pages * PAGE, match i.state { State::Live => String::from("Live"), State::Failed(e) => format!("Failed({})", e) }, x, r, w, wx));
+    }
+    s
+}
+
+/// The image that holds `addr`, for messages about a fault in a driver.
+pub fn owner(addr: u64) -> Option<(String, u64)> {
+    IMAGES.lock().iter().find(|i| addr >= i.base && addr < i.base + i.pages * PAGE).map(|i| (i.name.clone(), addr - i.base))
+}
+
+// ---------------------------------------------------------------- what images may call from here
+
+/// `void freetnu_kmod_log(const char *text)`: one line in the kernel log.
+extern "C" fn kmod_log(text: *const u8) {
+    if text.is_null() { return; }
+    let mut n = 0;
+    unsafe {
+        while n < 512 && *text.add(n) != 0 { n += 1; }
+        crate::klog!("{}", String::from_utf8_lossy(core::slice::from_raw_parts(text, n)).trim_end());
+    }
+}
+
+/// OpenBSD's name for what a function calls when its stack guard was
+/// overwritten (the images are compiled for OpenBSD's ABI).
+extern "C" fn stack_smash(func: *const u8, _damaged: i32) -> ! {
+    let mut n = 0;
+    let name = unsafe {
+        while !func.is_null() && n < 128 && *func.add(n) != 0 { n += 1; }
+        if func.is_null() { &[][..] } else { core::slice::from_raw_parts(func, n) }
+    };
+    panic!("stack smashing detected in a driver image: {}", String::from_utf8_lossy(name));
+}
+
+pub fn init() {
+    export("freetnu_kmod_log", kmod_log as usize as u64);
+    export("__stack_smash_handler", stack_smash as usize as u64);
+    crate::drivers::gpu::export_symbols();
+    let id = build_id();
+    if id.is_empty() { crate::klog!("kmod: this kernel has no build id: driver images cannot be loaded"); }
+}
+
+/// /proc/modules, and /proc/sys/kernel/kmod_load: root writes a driver name
+/// to load its image, or `@gfx` for the GPU driver this machine needs.
+pub const LOAD_ID: u16 = 2100;
+pub fn init_files() {
+    use crate::fs::vfs::{self, Device, Kind, ProcFile};
+    let _ = vfs::create("/proc/modules", Kind::Proc(ProcFile::Modules), 0o444, 0, 0);
+    let _ = vfs::mkdir_p("/proc/sys/kernel", 0o555, 0, 0);
+    let _ = vfs::create("/proc/sys/kernel/kmod_load", Kind::Dev(Device::Attr(LOAD_ID)), 0o200, 0, 0);
+}
+
+pub fn attr_write(data: &[u8]) -> i64 {
+    let Ok(s) = core::str::from_utf8(data) else { return EINVAL };
+    let name = s.trim();
+    let r = if name == "@gfx" {
+        if !crate::proc::cred::capable(CAP_SYS_MODULE) { Err(EPERM) } else { crate::drivers::gpu::load_driver() }
+    } else { load_for_caller(name) };
+    match r { Ok(()) => data.len() as i64, Err(e) => e }
+}

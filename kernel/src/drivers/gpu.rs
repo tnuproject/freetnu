@@ -90,6 +90,76 @@ pub fn unbind(d: &PciDevice) {
 
 fn bound_driver(d: &PciDevice) -> Option<&'static str> { BOUND.lock().iter().find(|(_, x)| same(x, d)).map(|(n, _)| *n) }
 
+/// For driver images: `void freetnu_gpu_bound(int bus, int dev, int func,
+/// const char *driver)` when a driver has attached to a device and drives
+/// it, `freetnu_gpu_unbound(bus, dev, func)` when it let go.
+extern "C" fn c_bound(bus: i32, dev: i32, func: i32, driver: *const u8) {
+    let mut n = 0;
+    let name = unsafe {
+        while !driver.is_null() && n < 32 && *driver.add(n) != 0 { n += 1; }
+        if driver.is_null() { return; }
+        core::str::from_utf8(core::slice::from_raw_parts(driver, n)).unwrap_or("?")
+    };
+    // names live as long as the kernel; there is one per driver
+    static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let name: &'static str = {
+        let mut names = NAMES.lock();
+        match names.iter().find(|x| **x == name) {
+            Some(x) => *x,
+            None => { let x: &'static str = alloc::boxed::Box::leak(String::from(name).into_boxed_str()); names.push(x); x }
+        }
+    };
+    let found = pci::DEVICES.lock().iter().find(|d| (d.bus as i32, d.dev as i32, d.func as i32) == (bus, dev, func)).copied();
+    if let Some(d) = found { bind(name, &d); }
+}
+extern "C" fn c_unbound(bus: i32, dev: i32, func: i32) {
+    let found = pci::DEVICES.lock().iter().find(|d| (d.bus as i32, d.dev as i32, d.func as i32) == (bus, dev, func)).copied();
+    if let Some(d) = found { unbind(&d); }
+}
+
+pub fn export_symbols() {
+    crate::kmod::export("freetnu_gpu_bound", c_bound as usize as u64);
+    crate::kmod::export("freetnu_gpu_unbound", c_unbound as usize as u64);
+}
+
+/// The image for a PCI device, from /lib/modules/freetnu/modules.pci
+/// (`vvvv:dddd name` per line, written with the images at build time).
+fn image_for(d: &PciDevice) -> Option<String> {
+    let table = crate::kmod::read_table("modules.pci")?;
+    let want = format!("{:04x}:{:04x}", d.vendor, d.device);
+    core::str::from_utf8(&table).ok()?.lines().find_map(|l| {
+        let mut f = l.split_whitespace();
+        if f.next()? == want { f.next().map(String::from) } else { None }
+    })
+}
+
+/// Load the driver image for the GPU of the display, as the command line
+/// allows (`@gfx` written to /proc/sys/kernel/kmod_load, once the root file
+/// system is there). Nothing to load is not an error. Whatever goes wrong,
+/// the display stays on the firmware framebuffer: nothing is taken from it
+/// before a driver has attached.
+pub fn load_driver() -> Result<(), i64> {
+    let name = match policy() {
+        Policy::Safe => { crate::klog!("gpu: safe graphics: no driver image is loaded"); return Ok(()); }
+        Policy::Force(n) => String::from(n),
+        Policy::Auto => {
+            let Some(d) = boot_device().or_else(|| GPUS.lock().first().map(|g| g.pci)) else { return Ok(()) };
+            match image_for(&d) {
+                Some(n) => n,
+                None => {
+                    crate::klog!("gpu: no driver image for {:04x}:{:04x}: the display stays on the firmware framebuffer", d.vendor, d.device);
+                    return Ok(());
+                }
+            }
+        }
+    };
+    if crate::kmod::loaded(&name) { return Ok(()); }
+    crate::kmod::load(&name).map_err(|e| {
+        crate::klog!("gpu: driver '{}' was not started: the display stays on the firmware framebuffer", name);
+        e
+    })
+}
+
 /// The display controller the firmware lit the screen with.
 pub fn boot_device() -> Option<PciDevice> { GPUS.lock().iter().find(|g| g.boot).map(|g| g.pci) }
 

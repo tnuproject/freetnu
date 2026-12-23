@@ -230,6 +230,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
         ProcFile::WlanDevs => { s.push_str(&crate::drivers::wlan::proc_text()); }
         ProcFile::Loadavg => { let _ = writeln!(s, "0.00 0.00 0.00 1/{} 0", crate::proc::count()); }
         ProcFile::Gpu => s.push_str(&crate::drivers::gpu::report()),
+        ProcFile::Modules => s.push_str(&crate::kmod::report()),
         ProcFile::AcpiDevices => s.push_str(&crate::drivers::aml::report()),
         ProcFile::SysvShm => s.push_str(&crate::syscall::ipc::proc_shm()),
         ProcFile::SysvSem => s.push_str(&crate::syscall::ipc::proc_sem()),
