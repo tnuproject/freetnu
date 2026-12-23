@@ -718,19 +718,25 @@ pci_requester_id(pci_chipset_tag_t pc, pcitag_t tag)
 	return ((bus << 8) | (dev << 3) | func);
 }
 
+int pci_finding;
+
 int
 pci_find_device(struct pci_attach_args *pa,
     int (*match)(struct pci_attach_args *))
 {
 	extern struct cfdriver pci_cd;
 	struct device *pcidev;
-	int i;
+	int i, r;
 
 	for (i = 0; i < pci_cd.cd_ndevs; i++) {
 		pcidev = pci_cd.cd_devs[i];
-		if (pcidev != NULL &&
-		    pci_enumerate_bus((struct pci_softc *)pcidev,
-		    		      match, pa) != 0)
+		if (pcidev == NULL)
+			continue;
+		/* FreeTNU: every device counts here (pci_machdep.c) */
+		pci_finding++;
+		r = pci_enumerate_bus((struct pci_softc *)pcidev, match, pa);
+		pci_finding--;
+		if (r != 0)
 			return (1);
 	}
 	return (0);

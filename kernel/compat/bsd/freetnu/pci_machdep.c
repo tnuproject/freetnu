@@ -86,11 +86,17 @@ pci_conf_write(pci_chipset_tag_t pc, pcitag_t tag, int reg, pcireg_t data)
 
 /*
  * A device is left alone, not even its registers sized, when a driver of
- * the Rust kernel has it or when no driver here would take it.
+ * the Rust kernel has it or when no driver here would take it. A driver that
+ * looks for another device (i915: the chipset it belongs to, by the ISA
+ * bridge) is shown all of them.
  */
+extern int pci_finding;
+
 int
 pci_probe_device_hook(pci_chipset_tag_t pc, struct pci_attach_args *pa)
 {
+	if (pci_finding)
+		return (0);
 	if (freetnu_pci_claimed(pa->pa_bus, pa->pa_device, pa->pa_function))
 		return (1);
 	if (pci_attaching != NULL &&

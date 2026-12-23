@@ -14,6 +14,7 @@
 
 #include <machine/cpu.h>
 #include <machine/intr.h>
+#include <machine/specialreg.h>
 
 #include <freetnu.h>
 
@@ -22,6 +23,41 @@ struct cpu_info *cpu_info_list = &freetnu_cpu_info;
 
 static u_int	si_pending;	/* soft interrupt levels waiting to run */
 static int	si_running;
+
+/*
+ * What identifycpu() finds out. The graphics drivers flush the cache a line
+ * of ci_cflushsz bytes at a time: with a size of 0 they would start at
+ * address 0 and never end.
+ */
+static void
+cpu_identify(struct cpu_info *ci)
+{
+	u_int32_t a, b, c, d, max;
+
+	CPUID(0, max, b, c, d);
+	ci->ci_cpuid_level = max;
+	ci->ci_vendor = b == 0x756e6547 ? CPUV_INTEL :	/* Genu */
+	    b == 0x68747541 ? CPUV_AMD : CPUV_UNKNOWN;	/* Auth */
+	CPUID(1, a, b, c, d);
+	ci->ci_signature = a;
+	ci->ci_family = (a >> 8) & 0x0f;
+	ci->ci_model = (a >> 4) & 0x0f;
+	if (ci->ci_family == 0x6 || ci->ci_family == 0xf) {
+		if (ci->ci_family == 0xf)
+			ci->ci_family += (a >> 20) & 0xff;
+		ci->ci_model += ((a >> 16) & 0x0f) << 4;
+	}
+	ci->ci_feature_flags = d;
+	ci->ci_cflushsz = ((b >> 8) & 0xff) * 8;
+	if (ci->ci_cflushsz == 0)
+		ci->ci_cflushsz = 64;
+	if (max >= 7) {
+		CPUID_LEAF(7, 0, a, b, c, d);
+		ci->ci_feature_sefflags_ebx = b;
+		ci->ci_feature_sefflags_ecx = c;
+		ci->ci_feature_sefflags_edx = d;
+	}
+}
 
 void
 freetnu_cpu_init(void)
@@ -32,6 +68,7 @@ freetnu_cpu_init(void)
 	ci->ci_cpuid = 0;
 	ci->ci_flags = CPUF_PRESENT | CPUF_RUNNING | CPUF_PRIMARY;
 	ci->ci_ilevel = IPL_NONE;
+	cpu_identify(ci);
 	/* as sched_init_cpu() does, for smr_call(9) */
 	SIMPLEQ_INIT(&ci->ci_schedstate.spc_deferred);
 }

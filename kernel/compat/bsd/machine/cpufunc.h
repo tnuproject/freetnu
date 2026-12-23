@@ -222,7 +222,12 @@ write_rflags(u_long ef)
 static __inline void
 intr_enable(void)
 {
-	__asm volatile("sti");
+	/*
+	 * FreeTNU: nothing. Kernel code runs with interrupts off from entry
+	 * to exit; the timer in the middle of it would wait for locks that
+	 * the interrupted code holds. (i915 pairs this with intr_disable()
+	 * around its interrupt handlers.)
+	 */
 }
 
 static __inline u_long
