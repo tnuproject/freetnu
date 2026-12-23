@@ -94,31 +94,80 @@ pub fn load(data: &[u8], image_base: Option<u64>) -> Stats {
 /// into a kernel buffer, which then stands for the boot image (live files
 /// read their data from it lazily, as from an uncompressed module).
 /// Returns the buffer (address, length).
+///
+/// A gzip file may be a row of members (pigz, FreeTNU's own gzip): they unpack
+/// to one image.
 pub fn gunzip(gz: &[u8]) -> Result<(u64, u64), &'static str> {
+    if member(gz).is_none() { return Err("not a gzip file"); }
+    // members that say how long they are give the size without unpacking; else
+    // the trailer has it, if this is a single member
+    let mut size = walk(gz).unwrap_or_else(|| u32::from_le_bytes(gz[gz.len() - 4..].try_into().unwrap()) as u64);
+    for pass in 0..2 {
+        let pages = (size + 4095) / 4096 + 1;
+        let base = crate::mm::paging::vmap_alloc(pages).ok_or("not enough memory to unpack the root image")?;
+        let out = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, (pages * 4096) as usize) };
+        match unpack(gz, Some(out)) {
+            Ok(n) if n == size => return Ok((base, n)),
+            r => {
+                crate::mm::paging::vmap_free(base, pages);
+                if pass > 0 { return Err(r.err().unwrap_or("the unpacked size changed")); }
+                size = unpack(gz, None)?;
+            }
+        }
+    }
+    Err("corrupt gzip data")
+}
+
+/// Header of a gzip member: its length, and that of the whole member when the
+/// extra field "TN" gives it.
+fn member(d: &[u8]) -> Option<(usize, Option<usize>)> {
+    if d.len() < 18 || d[0] != 0x1f || d[1] != 0x8b || d[2] != 8 { return None; }
+    let flg = d[3];
+    let (mut p, mut all) = (10usize, None);
+    if flg & 4 != 0 {
+        let e = d.get(12..12 + u16::from_le_bytes([d[10], d[11]]) as usize)?;
+        if e.len() == 8 && &e[..4] == b"TN\x04\0" { all = Some(u32::from_le_bytes([e[4], e[5], e[6], e[7]]) as usize); }
+        p = 12 + e.len();
+    }
+    for bit in [8, 16] { if flg & bit != 0 { p += d.get(p..)?.iter().position(|b| *b == 0)? + 1; } }
+    if flg & 2 != 0 { p += 2; }
+    if p + 8 >= d.len() { return None; }
+    Some((p, all))
+}
+
+fn walk(gz: &[u8]) -> Option<u64> {
+    let (mut at, mut size) = (0, 0u64);
+    while at < gz.len() && gz[at] != 0 {
+        let n = member(&gz[at..])?.1.filter(|n| *n >= 18)?;
+        size += u32::from_le_bytes(gz.get(at + n - 4..at + n)?.try_into().ok()?) as u64;
+        at += n;
+    }
+    Some(size)
+}
+
+/// Unpacks every member into `out`, or only measures them.
+fn unpack(gz: &[u8], mut out: Option<&mut [u8]>) -> Result<u64, &'static str> {
     use miniz_oxide::inflate::core::{decompress, inflate_flags, DecompressorOxide};
     use miniz_oxide::inflate::TINFLStatus;
-    if gz.len() < 18 || gz[0] != 0x1f || gz[1] != 0x8b || gz[2] != 8 { return Err("not a gzip file"); }
-    let flg = gz[3];
-    let mut p = 10usize;
-    if flg & 4 != 0 { let x = u16::from_le_bytes([gz[p], gz[p + 1]]) as usize; p += 2 + x; }
-    if flg & 8 != 0 { while p < gz.len() && gz[p] != 0 { p += 1; } p += 1; }
-    if flg & 16 != 0 { while p < gz.len() && gz[p] != 0 { p += 1; } p += 1; }
-    if flg & 2 != 0 { p += 2; }
-    if p >= gz.len() - 8 { return Err("truncated gzip header"); }
-    // ISIZE: the size modulo 4 GiB; a size hint in the FEXTRA field is not
-    // used, so images must stay under 4 GiB unpacked
-    let isize = u32::from_le_bytes(gz[gz.len() - 4..].try_into().unwrap()) as u64;
-    let pages = (isize + 4095) / 4096 + 1;
-    let base = crate::mm::paging::vmap_alloc(pages).ok_or("not enough memory to unpack the root image")?;
-    let out = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, (pages * 4096) as usize) };
     let mut st = alloc::boxed::Box::new(DecompressorOxide::new());
-    let flags = inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
-    let (status, _inp, outn) = decompress(&mut st, &gz[p..gz.len() - 8], out, 0, flags);
-    match status {
-        TINFLStatus::Done => {}
-        TINFLStatus::HasMoreOutput => return Err("unpacked image larger than its gzip size field (over 4 GiB?)"),
-        _ => return Err("corrupt gzip data"),
+    let mut win = if out.is_none() { alloc::vec![0u8; 65536] } else { Vec::new() };
+    let (mut at, mut size) = (0usize, 0u64);
+    // zeros after the last member are padding
+    while at < gz.len() && gz[at] != 0 {
+        at += member(&gz[at..]).ok_or("corrupt gzip header")?.0;
+        st.init();
+        let start = size;
+        loop {
+            let (s, used, n) = match &mut out {
+                Some(o) => decompress(&mut st, &gz[at..], &mut o[size as usize..], 0, inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF),
+                None => decompress(&mut st, &gz[at..], &mut win, (size - start) as usize & 0xffff, 0),
+            };
+            at += used; size += n as u64;
+            match s { TINFLStatus::Done => break, TINFLStatus::HasMoreOutput if out.is_none() => {} TINFLStatus::HasMoreOutput => return Err("unpacked image larger than its gzip size field"), _ => return Err("corrupt gzip data") }
+        }
+        let t = gz.get(at..at + 8).ok_or("truncated gzip file")?;
+        if t[4..] != ((size - start) as u32).to_le_bytes() { return Err("unpacked size does not match the gzip trailer"); }
+        at += 8;
     }
-    if outn as u64 != isize { return Err("unpacked size does not match the gzip trailer"); }
-    Ok((base, outn as u64))
+    Ok(size)
 }

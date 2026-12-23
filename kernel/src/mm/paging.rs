@@ -654,6 +654,14 @@ pub fn map_wc(phys: u64, len: u64) -> u64 {
 const VMAP_WINDOW: u64 = 0xffff_d000_0000_0000;
 static VMAP_NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(VMAP_WINDOW);
 
+/// Gives back what `vmap_alloc` gave; the addresses are not used again.
+pub fn vmap_free(base: u64, pages: u64) {
+    let pml4 = kernel_pml4();
+    let frames: alloc::vec::Vec<u64> = (0..pages).filter_map(|i| translate(pml4, base + i * PAGE_SIZE)).map(|p| p & ADDR).collect();
+    super::kva::unmap(base, pages * PAGE_SIZE);
+    for f in frames { super::pmm::free(f); }
+}
+
 /// `pages` frames, not necessarily contiguous, mapped one after the other in a
 /// kernel window (for a large boot-time buffer such as the unpacked initramfs).
 pub fn vmap_alloc(pages: u64) -> Option<u64> {

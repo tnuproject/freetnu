@@ -121,22 +121,51 @@ fn crc32(d: &[u8]) -> u32 {
     !d.iter().fold(!0u32, |c, b| t[(c as u8 ^ b) as usize] ^ (c >> 8))
 }
 
-/// A gzip file of independent members of 4 MiB: memory stays small, and the
-/// standard says they decompress to the whole.
+fn member(d: &[u8], level: u8) -> Vec<u8> {
+    // the extra field "TN": the length of this member, so that a reader finds
+    // the next one, and the size of the whole, without unpacking
+    let mut o = vec![0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 3, 8, 0, b'T', b'N', 4, 0, 0, 0, 0, 0];
+    o.extend(miniz_oxide::deflate::compress_to_vec(d, level));
+    o.extend(crc32(d).to_le_bytes()); o.extend((d.len() as u32).to_le_bytes());
+    let n = o.len() as u32; o[16..20].copy_from_slice(&n.to_le_bytes());
+    o
+}
+
+/// A gzip file of independent members of 4 MiB: memory stays small, every CPU
+/// takes one at a time, and the standard says they decompress to the whole.
 fn squeeze(src: i32, dst: i32, level: u8) -> bool {
     let mut buf = vec![0u8; 4 << 20];
-    let mut first = true;
-    loop {
+    let mut jobs: alloc::collections::VecDeque<(i32, i32)> = Default::default();
+    let cpus = util::ncpus().clamp(1, 32);
+    // the oldest job's output, in full
+    let finish = |(fd, pid): (i32, i32)| -> bool {
+        let mut b = vec![0u8; 64 << 10]; let mut ok = true;
+        loop { let k = sys::read(fd, &mut b); if k == -4 { continue; } if k <= 0 { break; } ok = ok && tnu::io::write_all(dst, &b[..k as usize]); }
+        sys::close(fd);
+        process::exit_code(process::wait(pid)) == 0 && ok
+    };
+    let (mut first, mut ok) = (true, true);
+    tnu::io::flush();
+    while ok {
         let mut n = 0;
-        while n < buf.len() { let k = sys::read(src, &mut buf[n..]); if k < 0 { return false; } if k == 0 { break; } n += k as usize; }
-        if n == 0 && !first { return true; }
+        while n < buf.len() { let k = sys::read(src, &mut buf[n..]); if k == -4 { continue; } if k < 0 { ok = false; } if k <= 0 { break; } n += k as usize; }
+        if n == 0 && !first { break; }
+        let last = n < buf.len();
+        if cpus == 1 || (first && last) { ok = ok && tnu::io::write_all(dst, &member(&buf[..n], level)); }
+        else {
+            if jobs.len() >= cpus { if let Some(j) = jobs.pop_front() { ok = finish(j) && ok; } }
+            let Ok((r, w)) = sys::pipe() else { ok = false; break };
+            let pid = sys::fork();
+            if pid == 0 { sys::close(r); for j in &jobs { sys::close(j.0); } sys::exit(!tnu::io::write_all(w, &member(&buf[..n], level)) as i32); }
+            sys::close(w);
+            if pid < 0 { sys::close(r); ok = false; break; }
+            jobs.push_back((r, pid as i32));
+        }
         first = false;
-        let mut o = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3];
-        o.extend(miniz_oxide::deflate::compress_to_vec(&buf[..n], level));
-        o.extend(crc32(&buf[..n]).to_le_bytes()); o.extend((n as u32).to_le_bytes());
-        if !tnu::io::write_all(dst, &o) { return false; }
-        if n < buf.len() { return true; }
+        if last { break; }
     }
+    while let Some(j) = jobs.pop_front() { ok = finish(j) && ok; }
+    ok
 }
 
 /// Length of the header of the member at the start of `d`.
@@ -149,35 +178,51 @@ fn gz_header(d: &[u8]) -> Option<usize> {
     (i < d.len()).then_some(i)
 }
 
-fn expand(d: &[u8], dst: i32) -> Result<(), &'static str> {
+/// Input that is topped up as it is used
+struct Feed { fd: i32, b: Vec<u8>, at: usize, eof: bool }
+impl Feed {
+    fn fill(&mut self) {
+        if self.eof || self.b.len() - self.at >= 128 << 10 { return; }
+        self.b.drain(..self.at); self.at = 0;
+        let mut n = self.b.len(); self.b.resize(1 << 20, 0);
+        while n < self.b.len() { let k = sys::read(self.fd, &mut self.b[n..]); if k == -4 { continue; } if k <= 0 { self.eof = true; break; } n += k as usize; if n >= 256 << 10 { break; } }
+        self.b.truncate(n);
+    }
+}
+
+fn expand(fd: i32, dst: i32) -> Result<(), &'static str> {
     use miniz_oxide::inflate::{core as ic, TINFLStatus as S};
-    let mut at = 0;
-    while at < d.len() {
+    let mut f = Feed { fd, b: Vec::new(), at: 0, eof: false };
+    let mut t = [0u32; 256];
+    for (i, e) in t.iter_mut().enumerate() { let mut c = i as u32; for _ in 0..8 { c = if c & 1 != 0 { 0xedb88320 ^ (c >> 1) } else { c >> 1 }; } *e = c; }
+    let mut win = vec![0u8; 1 << 16];
+    let mut first = true;
+    loop {
+        f.fill();
         // zero bytes after the last member are padding (tapes, tar)
-        if at > 0 && d[at..].iter().all(|b| *b == 0) { break; }
-        let Some(h) = gz_header(&d[at..]) else { return Err(if at == 0 { "not in gzip format" } else { "trailing garbage" }) };
-        at += h;
+        if !first { while f.at < f.b.len() && f.b[f.at] == 0 { f.at += 1; if f.at == f.b.len() { f.fill(); } } if f.at == f.b.len() { return Ok(()); } f.fill(); }
+        let Some(h) = gz_header(&f.b[f.at..]) else { return Err(if first { if f.b.is_empty() { "unexpected end of file" } else { "not in gzip format" } } else { "trailing garbage" }) };
+        first = false;
+        f.at += h;
         let mut r = alloc::boxed::Box::<ic::DecompressorOxide>::default();
-        let mut win = vec![0u8; 1 << 16];
         let (mut pos, mut size, mut crc) = (0usize, 0u32, !0u32);
-        let mut t = [0u32; 256];
-        for (i, e) in t.iter_mut().enumerate() { let mut c = i as u32; for _ in 0..8 { c = if c & 1 != 0 { 0xedb88320 ^ (c >> 1) } else { c >> 1 }; } *e = c; }
         loop {
-            let (s, used, out) = ic::decompress(&mut r, &d[at..], &mut win, pos, 0);
-            at += used;
+            f.fill();
+            let (s, used, out) = ic::decompress(&mut r, &f.b[f.at..], &mut win, pos, if f.eof { 0 } else { ic::inflate_flags::TINFL_FLAG_HAS_MORE_INPUT });
+            f.at += used;
             let piece = &win[pos..pos + out];
             for b in piece { crc = t[(crc as u8 ^ b) as usize] ^ (crc >> 8); }
             size = size.wrapping_add(out as u32);
             if dst >= 0 && !tnu::io::write_all(dst, piece) { return Err("write error"); }
             pos = (pos + out) & 0xffff;
-            match s { S::Done => break, S::HasMoreOutput => {} S::NeedsMoreInput | S::FailedCannotMakeProgress => return Err("unexpected end of file"), _ => return Err("invalid compressed data") }
+            match s { S::Done => break, S::HasMoreOutput => {} S::NeedsMoreInput if !f.eof => {} S::NeedsMoreInput | S::FailedCannotMakeProgress => return Err("unexpected end of file"), _ => return Err("invalid compressed data") }
         }
-        let Some(e) = d.get(at..at + 8) else { return Err("unexpected end of file") };
+        f.fill();
+        let Some(e) = f.b.get(f.at..f.at + 8) else { return Err("unexpected end of file") };
         if e[..4] != (!crc).to_le_bytes() { return Err("invalid compressed data--crc error"); }
         if e[4..] != size.to_le_bytes() { return Err("invalid compressed data--length error"); }
-        at += 8;
+        f.at += 8;
     }
-    Ok(())
 }
 
 pub fn gzip(a: &[String]) -> i32 {
@@ -211,8 +256,7 @@ pub fn gzip(a: &[String]) -> i32 {
         let dst = match &target { Some(t) => sys::open(t, sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC, 0o600) as i32, None => if test { -1 } else { 1 } };
         if dst < 0 && !test { st = err(&name, target.as_deref().unwrap_or("-"), dst as i64); if !std { sys::close(src); } continue; }
         let r = if dec {
-            let d = if std { Reader::new(0).read_all() } else { fs::read(&path).unwrap_or_default() };
-            expand(&d, dst)
+            expand(src, dst)
         } else if squeeze(src, dst, level) { Ok(()) } else { Err("read or write error") };
         if !std { sys::close(src); }
         if let Some(t) = &target {
@@ -438,20 +482,6 @@ pub fn getopt(a: &[String]) -> i32 {
 
 // ---------------------------------------------------------------- files
 
-pub fn chgrp(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    if o.rest.len() < 2 { eprintln!("chgrp: missing operand"); return 1; }
-    let g = &o.rest[0];
-    let Some(gid) = g.parse::<u32>().ok().or_else(|| users::gid_by_name(g)) else { eprintln!("chgrp: invalid group: '{}'", g); return 1 };
-    fn walk(p: &str, gid: u32, rec: bool, link: bool, st: &mut i32) {
-        let r = if link { sys::lchown(p, u32::MAX, gid) } else { sys::chown(p, u32::MAX, gid) };
-        if r < 0 { *st = err("chgrp", &format!("changing group of '{}'", p), r); }
-        if rec && sys::lstat(p).is_ok_and(|s| s.is_dir()) { for e in fs::read_dir(p).unwrap_or_default() { walk(&fs::join(p, &e.name), gid, rec, true, st); } }
-    }
-    let mut st = 0;
-    for p in &o.rest[1..] { walk(p, gid, o.has('R'), o.has('h'), &mut st); }
-    st
-}
 
 pub fn mknod(a: &[String]) -> i32 {
     let o = opts(a, "m");
@@ -652,7 +682,7 @@ pub fn base32(a: &[String]) -> i32 {
     0
 }
 
-pub fn dir(a: &[String]) -> i32 { let mut v = a.to_vec(); v.insert(1, String::from(if a[0].ends_with("vdir") { "-l" } else { "-C" })); crate::ls(&v) }
+pub fn dir(a: &[String]) -> i32 { let mut v = a.to_vec(); v.insert(1, String::from(if a[0].ends_with("vdir") { "-l" } else { "-C" })); crate::files::ls(&v) }
 
 // ---------------------------------------------------------------- system
 
@@ -683,30 +713,36 @@ pub fn lsmod(_: &[String]) -> i32 {
     0
 }
 
+/// What a device holds: LABEL, UUID, TYPE
+pub fn probe(d: &str) -> Vec<(&'static str, String)> {
+    let Ok(f) = fs::File::open(d) else { return Vec::new() };
+    let mut b = vec![0u8; 36864]; let mut n = 0;
+    while n < b.len() { let k = sys::read(f.fd, &mut b[n..]); if k <= 0 { break; } n += k as usize; }
+    if n < 4096 { return Vec::new(); }
+    let text = |s: &[u8]| String::from_utf8_lossy(s).trim_end_matches(['\0', ' ']).to_string();
+    let mut tags: Vec<(&str, String)> = Vec::new();
+    if b[0x438] == 0x53 && b[0x439] == 0xef {
+        let l = text(&b[0x478..0x488]); if !l.is_empty() { tags.push(("LABEL", l)); }
+        let u = &b[0x468..0x478]; let h: String = u.iter().map(|x| format!("{:02x}", x)).collect();
+        tags.push(("UUID", format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])));
+        let (c, i) = (u32::from_le_bytes(b[0x45c..0x460].try_into().unwrap_or_default()), u32::from_le_bytes(b[0x460..0x464].try_into().unwrap_or_default()));
+        tags.push(("TYPE", String::from(if i & 0x40 != 0 { "ext4" } else if c & 4 != 0 { "ext3" } else { "ext2" })));
+    } else if &b[0x52..0x57] == b"FAT32" || &b[0x36..0x39] == b"FAT" {
+        let q = if &b[0x52..0x57] == b"FAT32" { 0x43 } else { 0x27 };
+        let l = text(&b[q + 4..q + 15]); if !l.is_empty() && l != "NO NAME" { tags.push(("LABEL", l)); }
+        tags.push(("UUID", format!("{:02X}{:02X}-{:02X}{:02X}", b[q + 3], b[q + 2], b[q + 1], b[q]))); tags.push(("TYPE", String::from("vfat")));
+    } else if &b[3..7] == b"NTFS" { tags.push(("UUID", b[0x48..0x50].iter().rev().map(|x| format!("{:02X}", x)).collect())); tags.push(("TYPE", String::from("ntfs")));
+    } else if n > 32774 && &b[0x8001..0x8006] == b"CD001" { tags.push(("LABEL", text(&b[0x8028..0x8048]))); tags.push(("TYPE", String::from("iso9660")));
+    } else if &b[..4] == b"hsqs" { tags.push(("TYPE", String::from("squashfs"))); } else if &b[4086..4096] == b"SWAPSPACE2" { tags.push(("TYPE", String::from("swap"))); } else if &b[..6] == b"LUKS\xba\xbe" { tags.push(("TYPE", String::from("crypto_LUKS"))); }
+    tags
+}
+
 pub fn blkid(a: &[String]) -> i32 {
     let o = opts(a, "sotLU");
     let devs: Vec<String> = if o.rest.is_empty() { fs::read_to_string("/proc/partitions").unwrap_or_default().lines().filter_map(|l| l.split_whitespace().nth(3)).filter(|n| *n != "name").map(|n| format!("/dev/{}", n)).collect() } else { o.rest.clone() };
     let mut found = false;
     for d in devs {
-        let Ok(f) = fs::File::open(&d) else { continue };
-        let mut b = vec![0u8; 36864]; let mut n = 0;
-        while n < b.len() { let k = sys::read(f.fd, &mut b[n..]); if k <= 0 { break; } n += k as usize; }
-        if n < 4096 { continue; }
-        let text = |s: &[u8]| String::from_utf8_lossy(s).trim_end_matches(['\0', ' ']).to_string();
-        let mut tags: Vec<(&str, String)> = Vec::new();
-        if b[0x438] == 0x53 && b[0x439] == 0xef {
-            let l = text(&b[0x478..0x488]); if !l.is_empty() { tags.push(("LABEL", l)); }
-            let u = &b[0x468..0x478]; let h: String = u.iter().map(|x| format!("{:02x}", x)).collect();
-            tags.push(("UUID", format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])));
-            let (c, i) = (u32::from_le_bytes(b[0x45c..0x460].try_into().unwrap_or_default()), u32::from_le_bytes(b[0x460..0x464].try_into().unwrap_or_default()));
-            tags.push(("TYPE", String::from(if i & 0x40 != 0 { "ext4" } else if c & 4 != 0 { "ext3" } else { "ext2" })));
-        } else if &b[0x52..0x57] == b"FAT32" || &b[0x36..0x39] == b"FAT" {
-            let q = if &b[0x52..0x57] == b"FAT32" { 0x43 } else { 0x27 };
-            let l = text(&b[q + 4..q + 15]); if !l.is_empty() && l != "NO NAME" { tags.push(("LABEL", l)); }
-            tags.push(("UUID", format!("{:02X}{:02X}-{:02X}{:02X}", b[q + 3], b[q + 2], b[q + 1], b[q]))); tags.push(("TYPE", String::from("vfat")));
-        } else if &b[3..7] == b"NTFS" { tags.push(("UUID", b[0x48..0x50].iter().rev().map(|x| format!("{:02X}", x)).collect())); tags.push(("TYPE", String::from("ntfs")));
-        } else if n > 32774 && &b[0x8001..0x8006] == b"CD001" { tags.push(("LABEL", text(&b[0x8028..0x8048]))); tags.push(("TYPE", String::from("iso9660")));
-        } else if &b[..4] == b"hsqs" { tags.push(("TYPE", String::from("squashfs"))); } else if &b[4086..4096] == b"SWAPSPACE2" { tags.push(("TYPE", String::from("swap"))); } else if &b[..6] == b"LUKS\xba\xbe" { tags.push(("TYPE", String::from("crypto_LUKS"))); }
+        let tags = probe(&d);
         if tags.is_empty() { continue; }
         let find = |k: &str| tags.iter().find(|t| t.0 == k).map(|t| t.1.clone());
         if let Some(u) = o.val('U') { if find("UUID").as_deref() == Some(u) { println!("{}", d); return 0; } continue; }

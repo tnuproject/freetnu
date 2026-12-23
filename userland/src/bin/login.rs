@@ -64,8 +64,7 @@ fn main() -> i32 {
         notes.sort();
         for n in notes { if let Ok(t) = fs::read_to_string(&format!("/run/motd.d/{}", n)) { print!("{}", t); } }
         tnu::io::flush();
-        sys::setgid(u.gid);
-        sys::setuid(u.uid);
+        users::switch_to(&u);
         if sys::chdir(&u.home) < 0 { sys::chdir("/"); }
         let path = if u.uid == 0 { "PATH=/bin:/sbin:/usr/bin:/usr/sbin:/Applications/.bin" } else { "PATH=/bin:/usr/bin:/Applications/.bin" };
         let env = vec![

@@ -22,6 +22,17 @@ pub const QUEUE: &str = "/etc/freetnu/firstboot";
 /// what older installers wrote (`mirror`, `src`)
 pub const OLD_QUEUE: &str = "/etc/firstboot-fetch";
 pub const LIVE: &str = "/etc/freetnu/live";
+
+/// The user of the live system: a distribution made with maketnu names its own
+/// in a line `user=NAME` of that file.
+pub fn live_user() -> String {
+    fs::read_to_string(LIVE).unwrap_or_default().lines().find_map(|l| l.strip_prefix("user=").map(|u| String::from(u.trim()))).filter(|u| !u.is_empty() && !u.contains('/')).unwrap_or_else(|| String::from("liveuser"))
+}
+
+/// The name of the system: FreeTNU, or that of a distribution made from it
+pub fn system_name() -> String {
+    fs::read_to_string("/etc/os-release").unwrap_or_default().lines().find_map(|l| l.strip_prefix("NAME=").map(|n| String::from(n.trim_matches('"')))).filter(|n| !n.is_empty()).unwrap_or_else(|| String::from("FreeTNU"))
+}
 const SYSCTL: &str = "/etc/sysctl.d/10-profile.conf";
 /// packages tnu-setup itself installed, one file per profile, role or application
 const RECORDS: &str = "/var/lib/freetnu/setup";
@@ -648,10 +659,10 @@ pub const INSTALLED_FORMS: [&str; 5] = ["etc/issue", "etc/motd", "etc/os-release
 pub fn installed_form(path: &str, live: &str) -> Option<String> {
     let keep = |f: &dyn Fn(&str) -> bool| -> String { live.lines().filter(|l| f(l)).map(|l| format!("{}\n", l)).collect() };
     Some(match path {
-        "etc/issue" => String::from("\x1b[1;36mFreeTNU\x1b[0m \\r — \\s \\m (\\l)\n\n"),
+        "etc/issue" => format!("\x1b[1;36m{}\x1b[0m \\r — \\s \\m (\\l)\n\n", system_name()),
         "etc/motd" => keep(&|l| !l.contains("sysinstall")).replace(" — live system", "").replace(" - live system", ""),
         "etc/os-release" => keep(&|l| l != "BUILD_ID=live"),
-        "etc/bootd/tmpfiles.conf" => keep(&|l| !l.contains("liveuser")),
+        "etc/bootd/tmpfiles.conf" => { let home = format!("/home/{}", live_user()); keep(&|l| !l.split_whitespace().any(|w| w == home)) }
         "etc/tpkg/sources.list" => live.lines().map(|l| if l.contains("live medium") { "# Local repository: a mirror made with 'tpkg mirror' (offline installs).\n".into() } else { format!("{}\n", l) }).collect(),
         _ => return None,
     })

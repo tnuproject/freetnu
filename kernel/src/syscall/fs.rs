@@ -192,19 +192,27 @@ fn sys_fstatat(dirfd: i64, p: u64, out: u64, flags: u64) -> i64 {
 }
 
 fn sys_statfs(path: Option<u64>, fd: Option<u64>, out: u64) -> i64 {
-    let (node, mflags) = if let Some(p) = path {
+    // the kernel's own trees have no size
+    let magic = |p: &str| -> i64 {
+        let of = |d: &str| p == d || p.strip_prefix(d).is_some_and(|r| r.starts_with('/'));
+        if of("/proc") { 0x9fa0 } else if of("/sys") { 0x62656572 } else if of("/dev") && !of("/dev/shm") { 0x1373 } else { 0 }
+    };
+    let (node, mflags, pseudo) = if let Some(p) = path {
         let at = match upath_at(AT_FDCWD, p, true) { Ok(x) => x, Err(e) => return e };
-        match at.node() { Ok(n) => (Some(n), at.flags()), Err(e) => return e }
-    } else { match get_fd(fd.unwrap()) { Ok(f) => (file::node_of(&f), f.lock().at.as_ref().map_or(0, |a| a.last().mnt.flags())), Err(e) => return e } };
+        match at.node() { Ok(n) => (Some(n), at.flags(), magic(&at.path)), Err(e) => return e }
+    } else { match get_fd(fd.unwrap()) { Ok(f) => { let n = file::node_of(&f); let g = f.lock(); (n, g.at.as_ref().map_or(0, |a| a.last().mnt.flags()), magic(&g.path)) } Err(e) => return e } };
     let procfs = node.as_ref().map(|n| matches!(n.inner.lock().kind, Kind::Proc(_)) || n.ino == vfs::PROC_ROOT_INO.load(core::sync::atomic::Ordering::Relaxed)).unwrap_or(false);
     let (total, free) = crate::mm::pmm::stats();
     let mut s = [0i64; 15];
     s[0] = if procfs { 0x9fa0 } else { 0x01021994 }; // PROC_SUPER_MAGIC / TMPFS_MAGIC
     s[1] = 4096;
     s[2] = total as i64; s[3] = free as i64; s[4] = free as i64;
-    s[5] = 1 << 20; s[6] = 1 << 19;
+    // files take memory, not entries of a table: no count to give, as btrfs
+    s[5] = 0; s[6] = 0;
     s[8] = 255; s[9] = 4096;
     s[10] = mflags as i64 | 0x20; // ST_RDONLY, ST_NOSUID...: as the mount flags; ST_VALID
+    if pseudo != 0 && !procfs { s[0] = pseudo; }
+    if pseudo != 0 || procfs { s[2] = 0; s[3] = 0; s[4] = 0; return match put(out, s) { Ok(()) => 0, Err(e) => e }; }
     let vol = node.as_ref().map(|n| n.inner.lock().vol).unwrap_or(0);
     if vol != 0 {
         if let Some((magic, bs, blocks, freeb)) = crate::fs::volume::statfs(vol) {

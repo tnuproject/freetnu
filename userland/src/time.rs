@@ -293,3 +293,174 @@ pub fn set_zone(root: &str, zone: &str) -> Result<(), i64> {
     *CACHE.lock() = None;
     Ok(())
 }
+
+// ---------------------------------------------------------------- date and time in words
+
+pub const WDAYS_LONG: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+pub const MONTHS_LONG: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/// UTC seconds of a local wall clock time.
+pub fn from_local(wall: i64) -> i64 {
+    let t = wall - zone_at(wall).0;
+    wall - zone_at(t).0
+}
+
+/// The number of the ISO week and its year.
+fn iso_week(tm: &Tm, yday: i64) -> (i64, i64) {
+    let wd = (tm.wday as i64 + 6) % 7;
+    let leap = |y: i64| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let long = |y: i64| { let j = (days_from_civil(y, 1, 1) + 4).rem_euclid(7); j == 4 || (leap(y) && j == 3) };
+    let w = (yday - 1 - wd + 10) / 7;
+    if w < 1 { (tm.year - 1, if long(tm.year - 1) { 53 } else { 52 }) } else if w == 53 && !long(tm.year) { (tm.year + 1, 1) } else { (tm.year, w) }
+}
+
+/// strftime(3), with GNU's flags (`%-d`, `%_H`, `%^a`), `%:z` and `%3N`.
+pub fn strftime(f: &str, t: i64, ns: u32, utc: bool) -> String {
+    use alloc::format;
+    let (off, _, abbr) = if utc { (0, false, String::from("UTC")) } else { zone_at(t) };
+    let tm = gmtime((t + off).max(0) as u64);
+    let yday = days_from_civil(tm.year, tm.month, tm.day) - days_from_civil(tm.year, 1, 1) + 1;
+    let h12 = if tm.hour % 12 == 0 { 12 } else { tm.hour % 12 };
+    let mut o = String::new();
+    let c: Vec<char> = f.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] != '%' || i + 1 == c.len() { o.push(c[i]); i += 1; continue; }
+        let start = i; i += 1;
+        let (mut pad, mut upper, mut colons, mut width) = (None, false, 0, 0usize);
+        while i < c.len() { match c[i] { '-' | '_' | '0' => pad = Some(c[i]), '^' | '#' => upper = true, _ => break } i += 1; }
+        while i < c.len() && c[i].is_ascii_digit() { width = width * 10 + c[i] as usize - 48; i += 1; }
+        while i < c.len() && c[i] == ':' { colons += 1; i += 1; }
+        if i < c.len() && (c[i] == 'E' || c[i] == 'O') { i += 1; }
+        let Some(&k) = c.get(i) else { o.extend(&c[start..]); break }; i += 1;
+        let n = |v: i64, w: usize, d: char| { let w = if width > 0 { width } else { w }; match pad.unwrap_or(d) { '-' => format!("{}", v), '_' => format!("{:w$}", v), _ => format!("{:0w$}", v) } };
+        let sub = |f: &str| strftime(f, t, ns, utc);
+        let s = match k {
+            'Y' => n(tm.year, 1, '0'), 'C' => n(tm.year / 100, 2, '0'), 'y' => n(tm.year % 100, 2, '0'), 'm' => n(tm.month as i64, 2, '0'), 'd' => n(tm.day as i64, 2, '0'), 'e' => n(tm.day as i64, 2, '_'),
+            'H' => n(tm.hour as i64, 2, '0'), 'k' => n(tm.hour as i64, 2, '_'), 'I' => n(h12 as i64, 2, '0'), 'l' => n(h12 as i64, 2, '_'), 'M' => n(tm.min as i64, 2, '0'), 'S' => n(tm.sec as i64, 2, '0'),
+            'j' => n(yday, 3, '0'), 'u' => n(if tm.wday == 0 { 7 } else { tm.wday as i64 }, 1, '0'), 'w' => n(tm.wday as i64, 1, '0'), 's' => n(t, 1, '0'),
+            'U' => n((yday + 6 - tm.wday as i64) / 7, 2, '0'), 'W' => n((yday + 6 - (tm.wday as i64 + 6) % 7) / 7, 2, '0'),
+            'V' => n(iso_week(&tm, yday).1, 2, '0'), 'G' => n(iso_week(&tm, yday).0, 1, '0'), 'g' => n(iso_week(&tm, yday).0 % 100, 2, '0'),
+            'N' => { let s = format!("{:09}", ns); if width > 0 && width < 9 { String::from(&s[..width]) } else { s } }
+            'a' => String::from(WDAYS[tm.wday as usize]), 'A' => String::from(WDAYS_LONG[tm.wday as usize]), 'b' | 'h' => String::from(MONTHS[tm.month as usize - 1]), 'B' => String::from(MONTHS_LONG[tm.month as usize - 1]),
+            'p' => String::from(if tm.hour < 12 { "AM" } else { "PM" }), 'P' => String::from(if tm.hour < 12 { "am" } else { "pm" }),
+            'F' => sub("%Y-%m-%d"), 'D' | 'x' => sub("%m/%d/%y"), 'T' | 'X' => sub("%H:%M:%S"), 'R' => sub("%H:%M"), 'r' => sub("%I:%M:%S %p"), 'c' => sub("%a %b %e %H:%M:%S %Y"),
+            'Z' => abbr.clone(),
+            'z' => { let (s, a) = (if off < 0 { '-' } else { '+' }, off.abs()); match colons { 0 => format!("{}{:02}{:02}", s, a / 3600, a / 60 % 60), 1 => format!("{}{:02}:{:02}", s, a / 3600, a / 60 % 60), _ => format!("{}{:02}:{:02}:{:02}", s, a / 3600, a / 60 % 60, a % 60) } }
+            'n' => String::from("\n"), 't' => String::from("\t"), '%' => String::from("%"),
+            _ => c[start..i].iter().collect(),
+        };
+        if upper { o.push_str(&s.to_uppercase()); } else { o.push_str(&s); }
+    }
+    o
+}
+
+/// A date as people write it: `2026-12-24 18:30`, `2026-12-24T18:30:00Z`,
+/// `24 Dec 2026`, `12/24/2026`, `@1700000000`, `tomorrow 9:00`, `next friday`,
+/// `3 days ago`, `+2 hours`. Returns seconds and nanoseconds.
+pub fn parse_when(text: &str, now: (i64, u32), utc: bool) -> Option<(i64, u32)> {
+    let low = text.trim().to_lowercase();
+    let frac = |f: &str| -> Option<u32> { if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) { return None; } let mut s = String::from(f); s.truncate(9); while s.len() < 9 { s.push('0'); } s.parse().ok() };
+    if let Some(r) = low.strip_prefix('@') { return match r.split_once('.') { Some((a, b)) => Some((a.parse().ok()?, frac(b)?)), None => Some((r.parse().ok()?, 0)) }; }
+    let mut zone: Option<i64> = if utc { Some(0) } else { None };
+    let off = |t: i64| if utc { 0 } else { zone_at(t).0 };
+    let wall = now.0 + off(now.0);
+    let day0 = wall.div_euclid(86400);
+    let g = gmtime(wall.max(0) as u64);
+    let (mut y, mut m, mut d) = (g.year, g.month as i64, g.day as i64);
+    let (mut date, mut clock): (bool, Option<i64>) = (false, None);
+    let mut ns = None;
+    let (mut months, mut days, mut secs) = (0i64, 0i64, 0i64);
+    let mut wday: Option<(i64, i64)> = None;
+    let mut fresh = true; // nothing but relative parts so far
+    // "2026-12-24t18:30:00z" and "18:30:00+01:00" become words of their own
+    let mut words: Vec<String> = Vec::new();
+    for w in low.replace(',', " ").split_whitespace() {
+        let b = w.as_bytes();
+        let mut w = String::from(w);
+        if b.len() > 10 && b[4] == b'-' && b[7] == b'-' && b[10] == b't' { words.push(String::from(&w[..10])); w = String::from(&w[11..]); }
+        if w.contains(':') && w.as_bytes()[0].is_ascii_digit() {
+            if let Some(i) = w.find(|c: char| c == '+' || c == '-' || c.is_ascii_alphabetic()) { let z = String::from(&w[i..]); words.push(String::from(&w[..i])); words.push(z); continue; }
+        }
+        words.push(w);
+    }
+    let name = |w: &str, l: &[&str]| if w.len() < 3 { None } else { l.iter().position(|n| { let n = n.to_lowercase(); n == w || n[..3] == *w || (w == "sept" && n == "september") || (w == "tues" && n == "tuesday") || (w == "thurs" && n == "thursday") }) };
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i].as_str(); i += 1;
+        let num = |x: &str| x.parse::<i64>().ok().filter(|_| x.bytes().all(|b| b.is_ascii_digit()));
+        match w {
+            "now" | "today" | "at" | "of" | "and" => { if w == "today" { fresh = true; } continue; }
+            "yesterday" => { days -= 1; continue; } "tomorrow" => { days += 1; continue; }
+            "midnight" => { clock = Some(0); fresh = false; continue; } "noon" => { clock = Some(43200); fresh = false; continue; }
+            "z" | "utc" | "gmt" => { zone = Some(0); continue; }
+            "am" | "pm" => { let c = clock?; let h = c / 3600; if !(1..=12).contains(&h) { return None; } clock = Some(c - h * 3600 + (h % 12 + if w == "pm" { 12 } else { 0 }) * 3600); continue; }
+            _ => {}
+        }
+        // +0100, -05:30: a zone, once there is a time
+        if clock.is_some() && w.len() >= 3 && (w.starts_with('+') || w.starts_with('-')) && !words.get(i).is_some_and(|n| n.starts_with(|c: char| c.is_ascii_alphabetic()) && name(n, &MONTHS_LONG).is_none()) {
+            let x: String = w[1..].chars().filter(|c| *c != ':').collect(); let v = num(&x)?;
+            let s = if x.len() <= 2 { v * 3600 } else { v / 100 * 3600 + v % 100 * 60 };
+            zone = Some(if w.starts_with('-') { -s } else { s }); continue;
+        }
+        if w.contains(':') {
+            let p: Vec<&str> = w.split(':').collect(); if p.len() > 3 { return None; }
+            let (s, f) = p.get(2).map(|s| s.split_once(['.', ',']).map(|(a, b)| (a, Some(b))).unwrap_or((*s, None))).unwrap_or(("0", None));
+            let (h, mi, s) = (num(p[0])?, num(p[1])?, num(s)?); if h > 24 || mi > 59 || s > 60 { return None; }
+            if let Some(f) = f { ns = Some(frac(f)?); }
+            clock = Some(h * 3600 + mi * 60 + s); fresh = false; continue;
+        }
+        let p: Vec<&str> = w.split('-').collect();
+        if p.len() == 3 && !w.starts_with('-') {
+            let mon = num(p[1]).or_else(|| name(p[1], &MONTHS_LONG).map(|x| x as i64 + 1))?;
+            if p[0].len() > 2 { y = num(p[0])?; d = num(p[2])?; } else { d = num(p[0])?; y = num(p[2])?; }
+            m = mon; date = true; fresh = false; continue;
+        }
+        let p: Vec<&str> = w.split('/').collect();
+        if p.len() == 2 || p.len() == 3 { if p[0].len() > 2 && p.len() == 3 { y = num(p[0])?; m = num(p[1])?; d = num(p[2])?; } else { m = num(p[0])?; d = num(p[1])?; if let Some(x) = p.get(2) { y = num(x)?; if x.len() < 3 { y += if y < 69 { 2000 } else { 1900 }; } } } date = true; fresh = false; continue; }
+        if let Some(k) = name(w, &MONTHS_LONG) {
+            m = k as i64 + 1; date = true; fresh = false;
+            if let Some(v) = words.get(i).and_then(|x| num(x)) { if v > 31 { y = v; } else { d = v; } i += 1; if let Some(v) = words.get(i).and_then(|x| num(x)).filter(|v| *v > 31) { y = v; i += 1; } }
+            continue;
+        }
+        if let Some(k) = name(w, &WDAYS_LONG) { wday = Some((k as i64, 0)); fresh = false; continue; }
+        let (n, unit) = match w {
+            "next" => (1, words.get(i)?.clone()), "last" => (-1, words.get(i)?.clone()), "this" => (0, words.get(i)?.clone()),
+            _ => {
+                let cut = w.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(w.len());
+                if cut == 0 { (1, String::from(w)) } else {
+                    let v: i64 = w[..cut].strip_prefix('+').unwrap_or(&w[..cut]).parse().ok()?;
+                    let signed = !w.as_bytes()[0].is_ascii_digit();
+                    if cut < w.len() { (v, String::from(&w[cut..])) } else {
+                        let nx = words.get(i).cloned().unwrap_or_default();
+                        if !signed {
+                            // 20261224 [1830], 24 december, a year after a day and month
+                            if w.len() == 8 { y = v / 10000; m = v / 100 % 100; d = v % 100; date = true; fresh = false; continue; }
+                            if name(&nx, &MONTHS_LONG).is_some() { d = v; let k = name(&nx, &MONTHS_LONG)?; m = k as i64 + 1; i += 1; date = true; fresh = false; if let Some(v) = words.get(i).and_then(|x| num(x)).filter(|v| *v > 31) { y = v; i += 1; } continue; }
+                            if nx == "am" || nx == "pm" { clock = Some(v * 3600); fresh = false; continue; }
+                            if w.len() == 4 && !nx.starts_with(|c: char| c.is_ascii_alphabetic()) { if date && clock.is_some() { y = v; } else { if v / 100 > 23 || v % 100 > 59 { return None; } clock = Some(v / 100 * 3600 + v % 100 * 60); } fresh = false; continue; }
+                        }
+                        i += 1; (v, nx)
+                    }
+                }
+            }
+        };
+        if matches!(w, "next" | "last" | "this") { i += 1; if let Some(k) = name(&unit, &WDAYS_LONG) { wday = Some((k as i64, n)); fresh = false; continue; } }
+        let n = if words.get(i).is_some_and(|x| x == "ago") { i += 1; -n } else { n };
+        match unit.trim_end_matches('s') {
+            "sec" | "second" | "" if unit != "" => secs += n, "min" | "minute" => secs += n * 60, "hour" => secs += n * 3600,
+            "day" => days += n, "week" => days += n * 7, "fortnight" => days += n * 14, "month" => months += n, "year" => months += n * 12,
+            _ => return None,
+        }
+    }
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) { return None; }
+    let mm = y * 12 + m - 1 + months;
+    let mut day = days_from_civil(mm.div_euclid(12), mm.rem_euclid(12) as u32 + 1, 1) + d - 1 + days;
+    if date && months == 0 && days == 0 && d > 28 && gmtime(day.max(0) as u64 * 86400).day as i64 != d { return None; }
+    if let Some((k, n)) = wday { if !date { let cur = (day0 + 4).rem_euclid(7); let ahead = (k - cur).rem_euclid(7); day = day0 + days + ahead + match n { 1 if ahead == 0 => 7, -1 => -7, _ => 0 }; } }
+    // a date without a time is midnight; a purely relative one keeps the clock
+    let c = clock.unwrap_or(if fresh { wall.rem_euclid(86400) } else { 0 });
+    let w = day * 86400 + c;
+    let t = match zone { Some(z) => w - z, None => from_local(w) } + secs;
+    Some((t, ns.unwrap_or(if fresh { now.1 } else { 0 })))
+}

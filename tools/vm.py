@@ -15,7 +15,7 @@
 The guest listens on ports P (serial) and P+1 (monitor), P from --port or
 VM_PORT (4660). Its log and pid are in build/test/vm-P.*
 """
-import os, re, random, shutil, signal, socket, struct, subprocess, sys, time, zlib
+import json, os, re, random, shutil, signal, socket, struct, subprocess, sys, time, zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 args = sys.argv[1:]
 PORT = int(os.environ.get("VM_PORT", "4660"))
@@ -60,7 +60,7 @@ def start(a):
     while a: assert a[0] in o, a[0]; o[a[0]] = a[1]; a = a[2:]
     q = ["qemu-system-x86_64", "-machine", "q35", "-cpu", o["--cpu"], "-m", o["--mem"], "-smp", o["--smp"], "-display", "none", "-vga", "std",
          "-no-reboot", "-boot", o["--boot"], "-serial", f"tcp:127.0.0.1:{PORT},server=on,wait=off,logfile={BASE}.log",
-         "-monitor", f"tcp:127.0.0.1:{PORT+1},server=on,wait=off", "-device", "qemu-xhci", "-device", "usb-tablet",
+         "-monitor", f"tcp:127.0.0.1:{PORT+1},server=on,wait=off", "-qmp", f"unix:{BASE}.qmp,server=on,wait=off", "-device", "qemu-xhci", "-device", "usb-tablet",
          "-netdev", "user,id=n0", "-device", "e1000e,netdev=n0"]
     if iso != "none": q += ["-cdrom", iso]
     if o["--disk"]: q += ["-drive", f"file={o['--disk']},if=none,id=d0", "-device", "ide-hd,drive=d0,bus=ide.0,serial=TESTDISK1"]
@@ -122,10 +122,18 @@ def main():
     elif c == "click":
         r = re.search(rb"^(\d+) (\d+)$", open(BASE + ".ppm", "rb").read(40), re.M) if os.path.exists(BASE + ".ppm") else None
         w, h = (int(r[1]), int(r[2])) if r else (1280, 800)
-        t = re.findall(r"Mouse #(\d+): .*absolute", mon("info mice"))
-        if t: mon(f"mouse_set {t[-1]}")
-        mon(f"mouse_move {int(a[0]) * 32767 // w} {int(a[1]) * 32767 // h}"); time.sleep(.2)
-        mon("mouse_button 1"); time.sleep(.1); mon("mouse_button 0")
+        # the monitor's mouse_move is relative: absolute positions go through QMP
+        q = socket.socket(socket.AF_UNIX); q.connect(BASE + ".qmp"); f = q.makefile("rw")
+        def ask(cmd, **args):
+            f.write(json.dumps({"execute": cmd, "arguments": args}) + "\n"); f.flush()
+            while True:
+                r = json.loads(f.readline())
+                if "return" in r or "error" in r: return r
+        f.readline(); ask("qmp_capabilities")
+        ev = lambda *e: ask("input-send-event", events=list(e))
+        ev(*({"type": "abs", "data": {"axis": n, "value": int(v) * 32767 // m}} for n, v, m in (("x", a[0], w), ("y", a[1], h)))); time.sleep(.2)
+        for _ in range(int(a[2]) if len(a) > 2 else 1):
+            for down in (True, False): ev({"type": "btn", "data": {"button": "left", "down": down}}); time.sleep(.08)
     elif c == "shot": shot(a[0])
     elif c == "mon": print(mon(" ".join(a)))
     elif c == "stop":

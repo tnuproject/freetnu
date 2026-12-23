@@ -48,17 +48,8 @@ fn invoker() -> users::User {
     users::by_uid(uid).unwrap_or(users::User { name: format!("{}", uid), uid, gid: uid, gecos: String::new(), home: String::from("/"), shell: String::from("/bin/tsh") })
 }
 
-/// The user's IDs, and the groups of /etc/group in place of the caller's.
-fn become_user(u: &users::User) {
-    let mut g = vec![u.gid];
-    for x in users::groups_of(&u.name).iter().filter_map(|n| users::gid_by_name(n)) { if !g.contains(&x) { g.push(x); } }
-    sys::setgroups(&g);
-    sys::setgid(u.gid);
-    sys::setuid(u.uid);
-}
-
 fn exec_shell(u: &users::User, login: bool, cmd: Option<&str>) -> i32 {
-    become_user(u);
+    users::switch_to(u);
     let mut envp: Vec<String> = env::vars().into_iter().filter(|v| !v.starts_with("HOME=") && !v.starts_with("USER=") && !v.starts_with("LOGNAME=") && !v.starts_with("PATH=")).collect();
     envp.push(format!("HOME={}", u.home)); envp.push(format!("USER={}", u.name)); envp.push(format!("LOGNAME={}", u.name));
     envp.push(String::from(if u.uid == 0 { "PATH=/bin:/sbin:/usr/bin:/usr/sbin:/Applications/.bin" } else { "PATH=/bin:/usr/bin:/Applications/.bin" }));
@@ -256,7 +247,7 @@ fn sudo(a: &[String]) -> i32 {
     let caller_home = env::var("HOME").unwrap_or_default();
     envp.push(format!("HOME={}", if keep && !home && !login { caller_home } else { u.home.clone() }));
     for (n, v) in [("PATH", PATH), ("USER", &u.name), ("LOGNAME", &u.name), ("SHELL", &u.shell), ("SUDO_USER", &me.name), ("SUDO_UID", &format!("{}", me.uid)), ("SUDO_GID", &format!("{}", me.gid)), ("SUDO_COMMAND", &cmd.join(" "))] { envp.push(format!("{}={}", n, v)); }
-    become_user(&u);
+    users::switch_to(&u);
     if login { sys::chdir(&u.home); }
     let base = fs::basename(&u.shell).to_string();
     let args: Vec<String> = if shell || login {

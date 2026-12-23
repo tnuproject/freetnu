@@ -31,7 +31,7 @@ pub const O_APPEND: u32 = 0o2000; pub const O_NONBLOCK: u32 = 0o4000; pub const 
 pub const O_CLOEXEC: u32 = 0o2000000;
 
 /// Build a NUL-terminated copy of `s` on the stack when short, else heap.
-pub fn cstr(s: &str) -> alloc::vec::Vec<u8> { let mut v = alloc::vec::Vec::with_capacity(s.len() + 1); v.extend_from_slice(s.as_bytes()); v.push(0); v }
+pub fn cstr(s: &str) -> alloc::vec::Vec<u8> { let mut v = alloc::vec::Vec::with_capacity(s.len() + 1); crate::io::push(&mut v, s); v.push(0); v }
 
 pub fn read(fd: i32, buf: &mut [u8]) -> i64 { unsafe { syscall3(SYS_READ, fd as u64, buf.as_mut_ptr() as u64, buf.len() as u64) } }
 pub fn write(fd: i32, buf: &[u8]) -> i64 { unsafe { syscall3(SYS_WRITE, fd as u64, buf.as_ptr() as u64, buf.len() as u64) } }

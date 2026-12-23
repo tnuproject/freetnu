@@ -27,6 +27,15 @@ pub fn group_name(gid: u32) -> String {
     }
     alloc::format!("{}", gid)
 }
+/// This process becomes the user: IDs, and the groups of /etc/group in place of
+/// the caller's.
+pub fn switch_to(u: &User) {
+    let mut g = alloc::vec![u.gid];
+    for x in groups_of(&u.name).iter().filter_map(|n| gid_by_name(n)) { if !g.contains(&x) { g.push(x); } }
+    crate::sys::setgroups(&g);
+    crate::sys::setgid(u.gid);
+    crate::sys::setuid(u.uid);
+}
 pub fn groups_of(user: &str) -> Vec<String> {
     let mut v = Vec::new();
     if let Ok(s) = crate::fs::read_to_string("/etc/group") {

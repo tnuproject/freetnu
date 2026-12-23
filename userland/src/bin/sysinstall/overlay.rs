@@ -81,9 +81,10 @@ fn base(c: &Config, o: &mut Out) -> Result<(), String> {
 
 fn accounts(c: &Config, o: &Out) -> Result<(), String> {
     let hash = |p: &str| if p.is_empty() { String::new() } else { users::hash_password(p) };
-    let not_live = |l: &&str| !l.starts_with("liveuser:");
+    let guest = setup::live_user();
+    let not_live = |l: &&str| l.split(':').next() != Some(guest.as_str());
     let mut uid = UID;
-    while users::by_uid(uid).is_some_and(|u| u.name != "liveuser") { uid += 1; }
+    while users::by_uid(uid).is_some_and(|u| u.name != guest) { uid += 1; }
     let name = if c.fullname.is_empty() { &c.user } else { &c.fullname };
     o.put("/etc/passwd", &format!("{}{}:x:{}:{}:{}:/home/{}:/bin/tsh\n", lines(live("/etc/passwd").lines().filter(not_live)), c.user, uid, uid, name, c.user), 0o644)?;
     let day = users::today();
@@ -94,7 +95,7 @@ fn accounts(c: &Config, o: &Out) -> Result<(), String> {
     for l in live("/etc/group").lines().filter(not_live) {
         let mut f: Vec<String> = l.split(':').map(String::from).collect();
         if f.len() < 4 { continue; }
-        let mut mem: Vec<String> = f[3].split(',').filter(|m| !m.is_empty() && *m != "liveuser").map(String::from).collect();
+        let mut mem: Vec<String> = f[3].split(',').filter(|m| !m.is_empty() && *m != guest).map(String::from).collect();
         if matches!(f[0].as_str(), "users" | "video" | "input" | "audio" | "seat") || (f[0] == "wheel" && c.admin) { mem.push(c.user.clone()); }
         f[3] = mem.join(",");
         group.push_str(&f.join(":"));
@@ -207,7 +208,8 @@ fn empty_tree(o: &Out, p: &str) -> Result<(), String> {
 
 /// No trace of the live medium, the installers or the session they ran in.
 fn leftovers(o: &mut Out, config_file: Option<&str>) -> Result<(), String> {
-    o.gone.extend(["/home/liveuser", setup::LIVE, "/etc/sddm.conf.d/20-live-autologin.conf", "/usr/sbin/sysinstall",
+    o.gone.push(format!("/home/{}", setup::live_user()).into());
+    o.gone.extend([setup::LIVE, "/etc/sddm.conf.d/20-live-autologin.conf", "/usr/sbin/sysinstall",
         "/var/log", "/var/lib/sddm/state.conf", "/var/lib/sddm/.cache", "/var/lib/sddm/.local",
         "/root/.tsh_history", "/root/.cache", "/root/.local", "/root/.ssh", "/var/lib/power-profiles-daemon", "/var/tpkg/cache",
         "/usr/share/applications/freetnu-installer.desktop", "/usr/share/applications/calamares.desktop",
