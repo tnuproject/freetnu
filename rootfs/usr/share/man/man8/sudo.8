@@ -38,7 +38,7 @@ Refusals and commands are written to the kernel log.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
-.It Fl E
+.It Fl E , -preserve-env
 Keep the environment of the caller, except variables that begin with
 .Ql LD_ .
 .It Fl H
@@ -46,27 +46,27 @@ Set
 .Ev HOME
 to the target user's even with
 .Fl E .
-.It Fl i
+.It Fl i , -login
 Run a login shell of the target user, in their home directory; with a
 .Ar command ,
 run it through that shell.
-.It Fl k
+.It Fl k , K
 Forget the last use: the next
 .Nm
 asks for the password.
 .It Fl l
 List what the caller may run.
-.It Fl n
+.It Fl n , -non-interactive
 Never ask: fail if a password is needed.
-.It Fl p Ar prompt
+.It Fl p Ar prompt , Fl -prompt Ar prompt
 Use another prompt.
 .It Fl S
 Read the password from standard input.
-.It Fl s
+.It Fl s , -shell
 Run a shell, or the
 .Ar command
 through it.
-.It Fl u Ar user
+.It Fl u Ar user , Fl -user Ar user
 Run as
 .Ar user ,
 a login name or
@@ -77,7 +77,7 @@ Only check the password, for the next five minutes.
 .Pp
 The command gets the user ID and all the groups of the target user, and is
 looked for in
-.Pa /bin , /sbin , /usr/bin , /usr/sbin
+.Pa /usr/local/sbin , /usr/local/bin , /usr/sbin , /sbin , /usr/bin , /bin
 and
 .Pa /Applications/.bin ,
 not in the

@@ -1,0 +1,52 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt SPLIT 1
+.Os
+.Sh NAME
+.Nm split
+.Nd cut a file into pieces
+.Sh SYNOPSIS
+.Nm
+.Op Fl d
+.Op Fl a Ar length
+.Op Fl b Ar size | Fl l Ar lines
+.Op Ar file Op Ar prefix
+.Sh DESCRIPTION
+.Nm
+writes pieces of 1000 lines of
+.Ar file ,
+or of the standard input, to the files
+.Pa xaa , xab
+and so on.
+With
+.Ar prefix
+that stands in place of the
+.Ql x .
+.Bl -tag -width Ds
+.It Fl a Ar length
+The number of letters at the end of the names, 2 by default.
+.It Fl b Ar size
+Pieces of so many bytes.
+.It Fl d
+Digits instead of letters.
+.It Fl l Ar lines
+Pieces of so many lines.
+.El
+.Pp
+A number may end in b (512), k, M or G.
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+.Dl split -b 100M backup.tar backup.
+.Pp
+.Dl cat backup.?? > backup.tar
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "split: too many pieces"
+The names have run out; use
+.Fl a .
+The pieces written so far stay.
+.El
+.Sh SEE ALSO
+.Xr cat 1 ,
+.Xr dd 1

@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt NL 1
 .Os
 .Sh NAME
@@ -7,42 +7,58 @@
 .Nd number lines
 .Sh SYNOPSIS
 .Nm
+.Op Fl b Ar style
+.Op Fl i Ar step
+.Op Fl n Ar format
+.Op Fl s Ar separator
+.Op Fl v Ar start
+.Op Fl w Ar width
 .Op Ar
 .Sh DESCRIPTION
 .Nm
-copies each
+prints the lines of each
 .Ar file ,
-or the standard input when there is none or the name is
-.Ql - ,
-to the standard output and puts a number before every line that is not
-empty: the number right-aligned in six columns, a tab, the line.
-The count starts at 1 and goes on from one file to the next.
-A line that is empty or holds only blanks is written as an empty line
-without a number.
+or of the standard input, with numbers in front.
+The numbers go on from one file to the next.
 .Pp
-There are no options; arguments that begin with
-.Ql -
-are ignored.
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl b Ar style , Fl -body-numbering Ns = Ns Ar style
+Which lines get a number:
+.Cm a
+all,
+.Cm t
+those that are not empty (the default),
+.Cm n
+none,
+.Cm p Ns Ar regex
+those that match the basic regular expression.
+.It Fl i Ar step , Fl -line-increment Ns = Ns Ar step
+From one number to the next, 1 by default.
+.It Fl n Ar format , Fl -number-format Ns = Ns Ar format
+.Cm ln
+at the left,
+.Cm rn
+at the right (the default),
+.Cm rz
+at the right with zeros.
+.It Fl s Ar separator , Fl -number-separator Ns = Ns Ar separator
+Print this after the number instead of a tab.
+.It Fl v Ar start , Fl -starting-line-number Ns = Ns Ar start
+The first number, 1 by default.
+.It Fl w Ar width , Fl -number-width Ns = Ns Ar width
+The width of the numbers, 6 by default.
+.El
+.Pp
+Lines without a number get blanks in its place.
 .Sh EXIT STATUS
 .Ex -std
-.Sh DIAGNOSTICS
-.Bl -diag
-.It "nl: file: No such file or directory"
-A file could not be read; the others are still numbered.
-.El
 .Sh COMPATIBILITY
-None of the options of other systems
-.Po
-.Fl b ,
-.Fl n ,
-.Fl s ,
-.Fl v ,
-.Fl w
-and the rest
-.Pc
-exist.
-.Ql cat -n
-numbers every line.
+.Fl d , f , h , l
+and
+.Fl p
+are accepted and change nothing: there are no logical pages with headers and
+footers.
 .Sh SEE ALSO
 .Xr cat 1 ,
 .Xr wc 1

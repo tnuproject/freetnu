@@ -1,0 +1,38 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt TRUNCATE 1
+.Os
+.Sh NAME
+.Nm truncate
+.Nd set the size of files
+.Sh SYNOPSIS
+.Nm
+.Op Fl c
+.Fl s Ar size | Fl r Ar reference
+.Ar
+.Sh DESCRIPTION
+.Nm
+cuts each
+.Ar file
+to a size or makes it longer with zeros, which take no space where the file
+system allows it.
+A missing file is created.
+.Bl -tag -width Ds
+.It Fl c
+Create nothing.
+.It Fl r Ar reference
+The size of this file.
+.It Fl s Ar size
+The size in bytes, or with K, M, G or T.
+With
+.Ql +
+or
+.Ql -
+in front it is added to the size of the file or taken away.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+.Dl truncate -s 10G disk.img
+.Sh SEE ALSO
+.Xr dd 1

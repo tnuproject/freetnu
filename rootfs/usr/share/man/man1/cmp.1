@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt CMP 1
 .Os
 .Sh NAME
@@ -7,53 +7,52 @@
 .Nd compare two files byte by byte
 .Sh SYNOPSIS
 .Nm
+.Op Fl bls
+.Op Fl i Ar skip Ns Op : Ns Ar skip2
+.Op Fl n Ar bytes
 .Ar file1
-.Ar file2
+.Op Ar file2 Op Ar skip1 Op Ar skip2
 .Sh DESCRIPTION
 .Nm
-compares the two files and prints nothing when they are the same.
-At the first byte that differs it prints
+prints the place of the first byte in which two files differ, and nothing
+when they are the same.
+Without
+.Ar file2 ,
+or when a name is
+.Ql - ,
+it reads the standard input.
+The numbers after the names say how many bytes to skip in each file.
 .Pp
-.D1 Ar file1 Ar file2 Li differ: byte Ar n
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl b , -print-bytes
+Print the two bytes as well.
+.It Fl i Ar skip Ns Oo : Ns Ar skip2 Oc , Fl -ignore-initial Ns = Ns Ar skip
+Skip so many bytes at the beginning of both files, or of each.
+.It Fl l , -verbose
+Print every difference: the number of the byte and the two values in octal.
+.It Fl n Ar bytes , Fl -bytes Ns = Ns Ar bytes
+Compare no more than this.
+.It Fl s , -quiet , -silent
+Print nothing; only the exit status counts.
+.El
 .Pp
-where
-.Ar n
-counts from 1.
-When one file is the beginning of the other, it prints
-.Pp
-.D1 Li "cmp: EOF on" Ar shorter-file
-.Pp
-Both messages go to the standard output.
-.Pp
-There are no options, and
-.Ql -
-is not the standard input: the first two arguments are file names
-whatever they look like.
-Further arguments are ignored.
-Both files are read into memory.
+Numbers may end in k, M or G.
+Bytes and lines are counted from 1.
 .Sh EXIT STATUS
 .Bl -tag -width Ds -compact
 .It 0
 The files are the same.
 .It 1
-The files differ.
+They differ.
 .It 2
-An operand is missing or a file could not be opened.
+An error occurred.
 .El
 .Sh DIAGNOSTICS
 .Bl -diag
-.It "cmp: missing operand"
-Fewer than two files were named.
+.It "cmp: EOF on %s after byte %d, line %d"
+This file is the shorter one and the same up to there.
 .El
-.Pp
-A file that cannot be opened gives status 2 without a message.
-.Sh COMPATIBILITY
-.Fl l
-and
-.Fl s ,
-the line number in the message and the
-.Ar skip
-operands are missing.
 .Sh SEE ALSO
 .Xr diff 1 ,
 .Xr sha256sum 1

@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt USERADD 8
 .Os
 .Sh NAME
@@ -7,194 +7,132 @@
 .Nm adduser
 .Nd create a user account
 .Sh SYNOPSIS
-.Nm
-.Op Fl m
+.Nm useradd
+.Op Fl mMrNU
+.Op Fl b Ar directory
 .Op Fl c Ar comment
+.Op Fl d Ar home
+.Op Fl e Ar date
+.Op Fl g Ar group
 .Op Fl G Ar group Ns Op , Ns Ar group ...
+.Op Fl k Ar skel
+.Op Fl p Ar hash
+.Op Fl s Ar shell
+.Op Fl u Ar uid
 .Ar name
 .Nm adduser
-.Op Fl m
-.Op Fl c Ar comment
-.Op Fl G Ar group Ns Op , Ns Ar group ...
+.Op Fl DHSq
+.Op Fl g Ar comment
+.Op Fl G Ar group
+.Op Fl h Ar home
+.Op Fl k Ar skel
+.Op Fl s Ar shell
+.Op Fl u Ar uid
 .Ar name
+.Nm adduser
+.Ar name
+.Ar group
 .Sh DESCRIPTION
-.Nm
+.Nm useradd
 creates the account
 .Ar name
-with a group of the same name and a home directory.
-.Nm adduser
-is the same program and behaves the same; it asks no questions.
-Both must be run by root.
+with a group of the same name, a home directory filled from
+.Pa /etc/skel
+and the shell
+.Xr tsh 1 .
+The account is locked until it has a password; set one with
+.Xr passwd 1 .
 .Pp
-.Ar name
-may consist of lower case letters, digits,
+A name begins with a small letter or
+.Ql _
+and has small letters, digits,
+.Ql - ,
 .Ql _
 and
-.Ql - .
+.Ql \&. ,
+at most 32 of them.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
+.It Fl b Ar directory
+Put the home directory below this one instead of
+.Pa /home .
 .It Fl c Ar comment
-The full name or comment for the fifth field of
-.Xr passwd 5 .
-It must not contain a colon or a newline.
+The full name.
+.It Fl d Ar home
+The home directory.
+.It Fl e Ar date
+The account cannot be used from this day on
+.Pq Ar YYYY-MM-DD .
+.It Fl g Ar group
+The first group, by name or number, in place of one of its own.
 .It Fl G Ar group Ns Op , Ns Ar group ...
-Add the user to these groups of
-.Xr group 5 .
-Groups that do not exist are skipped without a message.
+Further groups.
+.It Fl k Ar skel
+Fill the home directory from here.
 .It Fl m
-Accepted and ignored: the home directory is always created.
+Create the home directory: the default, except with
+.Fl r .
+.It Fl M
+Do not create it.
+.It Fl N
+No group of its own: the first group is
+.Ql users .
+.It Fl p Ar hash
+The password as it is stored in
+.Xr shadow 5 .
+.It Fl r
+An account for a service: an ID below 1000, the shell
+.Pa /sbin/nologin ,
+no home directory.
+.It Fl s Ar shell
+The login shell.
+.It Fl u Ar uid
+The user ID.
+Without it, one more than the highest between 1000 and 59999.
 .El
 .Pp
-.Nm
-does the following:
-.Bl -enum
-.It
-It picks the user ID: one more than the highest ID between 1000 and
-59999 in
-.Xr passwd 5 ,
-or 1000 if there is none.
-.It
-It appends the line
-.Ar name Ns :x: Ns Ar uid Ns : Ns Ar uid Ns : Ns Ar comment Ns :/home/ Ns Ar name Ns :/bin/tsh
-to
-.Pa /etc/passwd .
-The shell is always
-.Xr tsh 1 .
-.It
-It appends the group
-.Ar name
-with the group ID
-.Ar uid
-to
-.Pa /etc/group
-and adds
-.Ar name
-to the groups given with
-.Fl G .
-.It
-It appends a line with an empty password to
-.Pa /etc/shadow .
-.It
-It creates
-.Pa /home/ Ns Ar name
-with mode 0755, copies the content of
-.Pa /etc/skel
-into it and gives the directory and everything in it to the new user
-and group.
-A directory that exists already is used as it is and changes owner as
-well.
-.El
-.Pp
-.Sy The new account has no password .
-Until one is set with
-.Xr passwd 1 ,
-.Xr login 8
-lets anybody in under that name,
-.Xr su 1
-changes to it without a question, and
-.Xr sudo 8
-does not ask the user for a password.
-Set the password right after creating the account.
+.Nm adduser
+does the same with the options that scripts written for Alpine and Debian
+use.
+At a terminal it goes on to ask for the password.
+.Fl S
+makes an account for a service,
+.Fl D
+does not ask for a password,
+.Fl H
+creates no home directory and
+.Fl q
+prints nothing.
+With two names it adds the user to the group.
 .Sh FILES
 .Bl -tag -width /etc/passwd -compact
 .It Pa /etc/passwd
 .It Pa /etc/group
 .It Pa /etc/shadow
 The account files.
+.It Pa /etc/.pwd.lock
+Held while they are changed; each file is replaced whole.
 .It Pa /etc/skel
-Files for every new home directory; as shipped, a
-.Pa .tshrc
-with comments only.
-.It Pa /home
-Home directories.
+What a new home directory contains.
 .El
 .Sh EXIT STATUS
 .Ex -std useradd adduser
 .Sh EXAMPLES
-Create an administrator and set the password:
+An administrator:
 .Bd -literal -offset indent
-useradd -c 'Alice Example' -G wheel,users,audio,video alice
+useradd -c 'Alice Example' -G wheel,audio,video alice
 passwd alice
 .Ed
 .Pp
-From an account that may use
-.Xr sudo 8 ;
-.Pa /usr/sbin
-is not in the
-.Ev PATH
-of ordinary users, but
-.Xr sudo 8
-looks there:
+An account for a service:
 .Pp
-.Dl sudo useradd bob && sudo passwd bob
-.Sh DIAGNOSTICS
-The messages begin with
-.Ql useradd:
-under both names.
-.Bl -diag
-.It "useradd: created user %s (uid %d); set a password with 'passwd %s'"
-Success.
-.It "useradd: Permission denied (run as root)"
-The caller is not root.
-.It "useradd: user '%s' already exists"
-.It "useradd: invalid user name"
-The name is empty or has a character that is not allowed.
-.It "usage: useradd [-m] [-G group,...] [-c comment] NAME"
-No name was given.
-.El
-.Sh COMPATIBILITY
-The other options of the
-.Nm
-of Linux do not exist:
-.Fl d ,
-.Fl s ,
-.Fl u ,
-.Fl g ,
-.Fl p ,
-.Fl e ,
-.Fl k ,
-.Fl M ,
-.Fl N ,
-.Fl r ,
-.Fl U ,
-.Fl D .
-They are not rejected either: every argument that is not
-.Fl m ,
-.Fl c
-or
-.Fl G
-with its value is taken as the name, and the last one counts, so
-.Ql useradd -s /bin/sh alice
-creates
-.Ql alice
-with the shell
-.Pa /bin/tsh .
-To change the shell, the home directory or the ID of an account, edit
-.Xr passwd 5 .
-.Pp
-.Nm adduser
-is not the interactive program of Debian or
-.Fx .
-There is no usermod, groupadd or groupdel.
+.Dl useradd -r -d /srv/wiki wiki
 .Sh SEE ALSO
 .Xr passwd 1 ,
 .Xr group 5 ,
 .Xr passwd 5 ,
 .Xr shadow 5 ,
-.Xr login 8 ,
-.Xr sudo 8 ,
-.Xr userdel 8
-.Sh BUGS
-The group ID is taken to be free because the user ID is; a group with
-that ID, or with that name, may exist already, and a second line is
-appended all the same.
-.Pp
-A name may begin with a hyphen or a digit.
-.Pp
-The files are changed one after the other, without a lock; errors
-while writing
-.Pa /etc/passwd
-and
-.Pa /etc/group
-are not reported.
+.Xr groupadd 8 ,
+.Xr userdel 8 ,
+.Xr usermod 8

@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt BOOTCTL 8
 .Os
 .Sh NAME
@@ -125,6 +125,17 @@ Do not start the services at boot.
 With
 .Fl -now
 also stop them.
+.Pp
+.Cm enable
+and
+.Cm disable
+also work where
+.Xr bootd 8
+does not run, as in a
+.Xr chroot 8
+or in a system that is being built;
+.Fl -now
+fails there.
 .It Cm logs Oo Fl f Oc Oo Fl n Ar lines Oc Ar service
 Print the last 50 lines of what the service wrote to its standard output
 and standard error.
@@ -296,6 +307,8 @@ The process was still there 5 seconds after it was killed.
 .It "bootctl: %s: bootd does not answer"
 The request was not taken within 15 seconds.
 .It "bootctl: %s: cannot reach bootd: %s"
+.It "bootctl: /etc/bootd: %s"
+The setting could not be written there, for the reason shown.
 .It "%s has not printed anything yet"
 .Cm logs :
 the service has no log.
@@ -334,6 +347,7 @@ are ignored and the system goes down.
 .Sh SEE ALSO
 .Xr bootd.unit 5 ,
 .Xr bootd 8 ,
+.Xr chroot 8 ,
 .Xr tnu-setup 8
 .Sh BUGS
 The output of

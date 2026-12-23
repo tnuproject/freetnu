@@ -672,6 +672,7 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
     let map = match proc_kind {
         Some(vfs::ProcFile::PidUidMap(p)) => MapFile::open(MapKind::Uid, p),
         Some(vfs::ProcFile::PidGidMap(p)) => MapFile::open(MapKind::Gid, p),
+        Some(vfs::ProcFile::FaultTrace) => MapFile::open(MapKind::FaultTrace, crate::proc::current_pid()),
         Some(vfs::ProcFile::PidComm(p)) => MapFile::open(MapKind::Comm(p), p),
         Some(vfs::ProcFile::PidSetgroups(p)) => MapFile::open(MapKind::Setgroups, p),
         _ => None,

@@ -18,7 +18,10 @@ pub fn dispatch(_tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: 
         11 => sys_munmap(a, b),
         12 => sys_brk(a),
         25 => sys_mremap(a, b, c, d, e),
-        26 | 28 | 149 | 150 | 151 | 152 => 0, // msync, madvise, mlock, munlock, mlockall, munlockall
+        26 => sys_msync(a, b, c),
+        28 => sys_madvise(a, b, c as i32),
+        // mlock, munlock, mlockall, munlockall: nothing is ever paged out
+        149..=152 => 0,
         27 => { // mincore: ENOMEM for any page outside a mapping (Mesa and
             // others use it to tell pointers from small integers), else resident
             if a & 0xfff != 0 { return EINVAL; }
@@ -162,6 +165,81 @@ fn sys_munmap(addr: u64, len: u64) -> i64 {
     match space() { Ok(s) => { s.munmap(addr, addr + len); 0 } Err(e) => e }
 }
 
+fn sys_msync(addr: u64, len: u64, flags: u64) -> i64 {
+    if addr & 0xfff != 0 || flags & !7 != 0 || flags & 5 == 5 { return EINVAL; }
+    let Some(len) = page_len(len) else { return ENOMEM };
+    let sp = match space() { Ok(s) => s, Err(e) => return e };
+    if !covered(&sp, addr, addr.saturating_add(len)) { return ENOMEM; }
+    let file = sp.vmas.lock().iter().any(|m| m.start < addr + len && m.end > addr && matches!(&m.backing, Backing::Shm { obj, shared: true, .. } if obj.is_paged()));
+    // MS_SYNC: on the disk when this returns
+    if flags & 4 != 0 && file { crate::fs::persist::sync(false) } else { 0 }
+}
+
+/// Is every page of [start, end) in some mapping?
+fn covered(sp: &crate::mm::paging::AddressSpace, start: u64, end: u64) -> bool {
+    let v = sp.vmas.lock();
+    let mut at = start;
+    for m in v.iter() {
+        if m.end <= at { continue; }
+        if at >= end || m.start > at { break; }
+        at = m.end;
+    }
+    at >= end
+}
+
+fn sys_madvise(addr: u64, len: u64, advice: i32) -> i64 {
+    match advice {
+        // normal, random, sequential, willneed; free, remove, dontfork,
+        // dofork, (un)mergeable, (no)hugepage, dontdump, dodump; cold,
+        // pageout, populate. WIPEONFORK is not among them: who asks (key
+        // generators) must know that it does not happen
+        0..=4 | 8..=17 | 20..=23 => {}
+        _ => return EINVAL,
+    }
+    if addr & 0xfff != 0 { return EINVAL; }
+    let Some(len) = page_len(len) else { return EINVAL };
+    if len == 0 { return 0; }
+    if !user_range(addr, len) { return ENOMEM; }
+    let end = addr + len;
+    let sp = match space() { Ok(s) => s, Err(e) => return e };
+    // (what is mapped is done even if there are gaps)
+    let gaps = !covered(&sp, addr, end);
+    match advice {
+        // the next access finds zeros, or the file again; FREE may keep the
+        // content for a while but need not
+        4 | 8 => {
+            let anon_only = advice == 8;
+            let parts: Vec<(u64, u64)> = {
+                let v = sp.vmas.lock();
+                if anon_only && v.iter().any(|m| m.start < end && m.end > addr && !matches!(m.backing, Backing::Anon)) { return EINVAL; }
+                v.iter().filter(|m| m.start < end && m.end > addr && !matches!(m.backing, Backing::Phys { .. } | Backing::Dev { .. })).map(|m| (m.start.max(addr), m.end.min(end))).collect()
+            };
+            for (s, e) in parts { sp.unmap_pages(s, e - s); }
+        }
+        // a hole in the shared memory itself
+        9 => {
+            let parts: Vec<_> = {
+                let v = sp.vmas.lock();
+                let mut out = Vec::new();
+                for m in v.iter().filter(|m| m.start < end && m.end > addr) {
+                    let Backing::Shm { obj, offset, shared: true } = &m.backing else { return EINVAL };
+                    if m.prot & PROT_WRITE == 0 { return EACCES; }
+                    let s = m.start.max(addr);
+                    out.push((obj.clone(), offset + s - m.start, m.end.min(end) - s));
+                }
+                out
+            };
+            for (o, off, n) in parts { if !o.zero(off, n) { return -5; } }
+        }
+        22 | 23 => {
+            let mut p = addr;
+            while p < end { if !sp.fault(p, advice == 23) { return if sp.find_vma(p).is_some() { -14 } else { ENOMEM }; } p += 0x1000; }
+        }
+        _ => {}
+    }
+    if gaps { ENOMEM } else { 0 }
+}
+
 fn sys_mprotect(addr: u64, len: u64, prot: u32) -> i64 {
     if addr & 0xfff != 0 { return EINVAL; }
     if len == 0 { return 0; }
@@ -181,17 +259,19 @@ fn sys_mremap(old: u64, old_len: u64, new_len: u64, flags: u64, new_addr: u64) -
     if !user_range(old, old_len) || !user_range(0, new_len) { return EINVAL; }
     if flags & 2 != 0 && (new_addr & 0xfff != 0 || new_addr < 0x1000 || !user_range(new_addr, new_len)) { return EINVAL; }
     let Some(vma) = sp.find_vma(old) else { return -14 };
+    if flags & !3 != 0 || flags & 3 == 2 { return EINVAL; } // (MREMAP_DONTUNMAP is not supported)
+    if flags & 2 != 0 && new_addr < old + old_len && new_addr + new_len > old { return EINVAL; }
+    let mut old_len = old_len;
     if new_len <= old_len {
         if new_len < old_len { sp.munmap(old + new_len, old + old_len); }
-        return old as i64;
+        if flags & 2 == 0 { return old as i64; }
+        old_len = new_len;
     }
+    // one mapping only, and the whole of what is to move
+    if old_len == 0 || vma.end < old + old_len { return -14; }
     // try to grow in place
-    if flags & 2 == 0 && user_range(old, new_len) && sp.range_free(old + old_len, old + new_len) {
-        let mut tail = vma.clone();
-        if let Backing::File { offset, .. } | Backing::Shm { offset, .. } | Backing::Dev { offset, .. } = &mut tail.backing { *offset += old + old_len - vma.start; }
-        if let Backing::Phys { base } = &mut tail.backing { *base += old + old_len - vma.start; }
-        tail.start = old + old_len; tail.end = old + new_len;
-        sp.add_vma(tail);
+    if flags & 2 == 0 && vma.end == old + old_len && user_range(old, new_len) && sp.range_free(old + old_len, old + new_len) {
+        sp.grow_vma(vma.start, old + new_len);
         return old as i64;
     }
     if flags & 1 == 0 { return ENOMEM; } // MREMAP_MAYMOVE
@@ -201,20 +281,8 @@ fn sys_mremap(old: u64, old_len: u64, new_len: u64, flags: u64, new_addr: u64) -
     let mut nv = vma.clone();
     if let Backing::File { offset, .. } | Backing::Shm { offset, .. } | Backing::Dev { offset, .. } = &mut nv.backing { *offset += old - vma.start; }
     nv.start = dst; nv.end = dst + new_len;
-    let anon = matches!(nv.backing, Backing::Anon);
     sp.add_vma(nv);
-    // copy contents (anonymous and file mappings are private copies)
-    if anon || matches!(vma.backing, Backing::File { .. }) {
-        let mut buf = alloc::vec![0u8; 0x1000];
-        let mut o = 0;
-        while o < old_len {
-            if crate::mm::paging::translate(sp.pml4, old + o).is_some() {
-                sp.read(old + o, &mut buf);
-                sp.write(dst + o, &buf);
-            }
-            o += 0x1000;
-        }
-    }
+    if !sp.move_pages(old, dst, old_len) { sp.munmap(dst, dst + new_len); return ENOMEM; }
     sp.munmap(old, old + old_len);
     dst as i64
 }

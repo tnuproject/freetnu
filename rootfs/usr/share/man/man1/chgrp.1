@@ -7,23 +7,38 @@
 .Nd change the group of files
 .Sh SYNOPSIS
 .Nm
-.Op Fl Rh
+.Op Fl cfhRv
 .Ar group
-.Ar file ...
+.Ar
+.Nm
+.Op Fl cfhRv
+.Fl -reference Ns = Ns Ar reference
+.Ar
 .Sh DESCRIPTION
-Gives each
+.Nm
+gives each
 .Ar file
 to
 .Ar group ,
 a name or a number.
 .Bl -tag -width Ds
-.It Fl R
-Directories with all they hold.
-.It Fl h
-A symbolic link itself, not what it points to.
+.It Fl c , -changes
+Print a line for each file that changes hands.
+.It Fl f , -silent , -quiet
+Print no message about files that cannot be changed.
+.It Fl h , -no-dereference
+Change a symbolic link itself, not what it points to.
+.It Fl R , -recursive
+Directories with all they contain.
+Symbolic links are changed themselves and not followed.
+.It Fl -reference Ns = Ns Ar reference
+Use the group of this file.
+.It Fl v , -verbose
+Print a line for each file.
 .El
 .Sh EXIT STATUS
 .Ex -std
 .Sh SEE ALSO
 .Xr chmod 1 ,
-.Xr chown 1
+.Xr chown 1 ,
+.Xr group 5

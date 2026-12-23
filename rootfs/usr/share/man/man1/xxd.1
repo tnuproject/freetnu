@@ -1,64 +1,80 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt XXD 1
 .Os
 .Sh NAME
-.Nm xxd ,
-.Nm hexdump
-.Nd show files in hexadecimal
+.Nm xxd
+.Nd print a file in hexadecimal, or make one from that
 .Sh SYNOPSIS
 .Nm
-.Op Ar
-.Nm hexdump
-.Op Ar
+.Op Fl beipru
+.Op Fl c Ar columns
+.Op Fl g Ar bytes
+.Op Fl l Ar length
+.Op Fl n Ar name
+.Op Fl o Ar offset
+.Op Fl s Ar offset
+.Op Ar file Op Ar output
 .Sh DESCRIPTION
 .Nm
-prints every
+prints
 .Ar file ,
-or the standard input when there is none or the name is
-.Ql - ,
-16 bytes to a line:
-.Bd -literal -offset indent
-00000000: 4672 6565 544e 550a                      FreeTNU.
-.Ed
+or the standard input, as lines of 16 bytes: the offset, the bytes in
+hexadecimal and the same as text.
+The result goes to
+.Ar output
+if it is named.
 .Pp
-A line holds the offset of its first byte as eight hexadecimal digits
-and a colon, the bytes as lower case hexadecimal digits in groups of
-two, and the same bytes as text, in which every byte that is not a
-printable ASCII character is shown as a period.
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl b , bits
+Bits instead of hexadecimal digits, 6 bytes on a line.
+.It Fl c Ar columns , Fl cols Ar columns
+Bytes on a line.
+.It Fl e
+Groups of 4 bytes with the last byte first, as little-endian numbers.
+.It Fl g Ar bytes
+Bytes in a group, 2 by default.
+.It Fl i , include
+An array in C, with the name of the file.
+.It Fl l Ar length , Fl len Ar length
+Stop after so many bytes.
+.It Fl n Ar name
+The name for
+.Fl i .
+.It Fl o Ar offset
+Add this to the offsets printed.
+.It Fl p , ps , plain
+The digits only, 30 bytes on a line;
+.Fl c Ar 0
+puts them all on one.
+.It Fl r , revert
+The other way round: read such lines, or with
+.Fl p
+digits only, and write the bytes.
+.It Fl s Ar offset , Fl seek Ar offset
+Begin here.
+.It Fl u , upper
+Capital digits.
+.El
 .Pp
-With several files the dumps follow each other without a separator, and
-the offset starts at 0 again for each.
-Each file is read into memory as a whole.
-.Pp
-.Nm hexdump
-is the same program and prints the same format.
-There are no options; arguments that begin with a dash are ignored
-without a message.
+Numbers may be hexadecimal with
+.Li 0x
+and may end in k or M.
 .Sh EXIT STATUS
 .Ex -std
 .Sh EXAMPLES
-The first bytes of a program:
+Look at the first sector of a disk:
 .Pp
-.Dl head -c 64 /bin/ls | xxd
+.Dl xxd -l 512 /dev/sda
+.Pp
+.Dl echo 48656c6c6f0a | xxd -r -p
 .Sh COMPATIBILITY
-The options of
-.Nm
-elsewhere are not there, among them
-.Fl r
-to turn a dump back into a file,
-.Fl p ,
-.Fl l ,
-.Fl s ,
-.Fl c ,
-.Fl g
+.Fl a
 and
-.Fl u .
-.Nm hexdump
-neither has the output format nor the options
-.Pq Fl C , Fl n , Fl s , Fl e
-of the program of that name on other systems.
+.Fl E
+are accepted and change nothing.
 .Sh SEE ALSO
-.Xr base64 1 ,
-.Xr cmp 1 ,
-.Xr file 1
+.Xr hexdump 1 ,
+.Xr od 1 ,
+.Xr strings 1

@@ -13,7 +13,8 @@ reads lines of the form
 .Ql user : Ns Ar password
 from standard input and sets the password of each user, without asking
 for it twice.
-It is meant for scripts that install systems.
+An empty password removes the one there is, and everybody gets in.
+A line that is wrong is reported and the rest goes on.
 Only root may run it.
 .Sh FILES
 .Bl -tag -width Ds -compact
@@ -21,6 +22,13 @@ Only root may run it.
 .El
 .Sh EXIT STATUS
 .Ex -std
+.Sh EXAMPLES
+.Dl printf 'alice:%s\en' \&"$pw\&" | chpasswd
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "chpasswd: user '%s' does not exist"
+.It "chpasswd: a line is not USER:PASSWORD"
+.El
 .Sh SEE ALSO
 .Xr passwd 1 ,
 .Xr shadow 5

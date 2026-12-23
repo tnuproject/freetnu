@@ -1,89 +1,84 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt DU 1
 .Os
 .Sh NAME
 .Nm du
-.Nd show the size of files and directories
+.Nd show the space that files take
 .Sh SYNOPSIS
 .Nm
-.Op Fl hs
+.Op Fl 0abcDHhkLlmSsx
+.Op Fl B Ar size
 .Op Fl d Ar depth
+.Op Fl t Ar size
+.Op Fl -apparent-size
+.Op Fl -exclude Ns = Ns Ar pattern
+.Op Fl -si
 .Op Ar
 .Sh DESCRIPTION
 .Nm
-adds up the sizes of each
-.Ar file
-and, for a directory, of everything below it, and prints the sum
-followed by a tab and the name.
-Without a
-.Ar file
-the current directory is measured.
-.Pp
-For a directory operand
-.Nm
-prints one line for every directory in it, the deepest first, and the
-operand itself last.
-Files that are not directories get a line only when they are operands.
-.Pp
-The size of a file is its length in bytes, not the space it takes on
-the disk.
-Sums are printed in units of 1024 bytes, rounded up.
-Symbolic links are not followed; a link counts with its own length.
-A file with several hard links is counted once for each name.
-Mounted file systems below a directory are included.
+prints the space taken by each
+.Ar file ,
+and by each directory below those that are directories, with what it
+contains.
+Without operands it begins at the current directory.
+The unit is 1024 bytes, rounded up.
+A file with several names is counted once.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
-.It Fl d Ar depth
-Print lines only for directories at most
-.Ar depth
-levels below an operand;
-.Fl d Ns 0
-prints the operands only.
-A
-.Ar depth
-that is not a number means no limit.
-.It Fl h
-Print sums with a unit letter
-.Pq B, K, M, G, T, P ;
-the units are powers of 1024.
-.It Fl s
-Print only one line with the sum for each operand.
+.It Fl 0 , -null
+End each line with a zero byte.
+.It Fl a , -all
+A line for files too, not only for directories.
+.It Fl -apparent-size
+Count the length of the files, not the blocks they take.
+.It Fl B Ar size , Fl -block-size Ns = Ns Ar size
+The unit: a number,
+.Cm K , M , G , T
+(powers of 1024) or
+.Cm KB , MB , GB , TB
+(powers of 1000).
+.It Fl b , -bytes
+The length in bytes.
+.It Fl c , -total
+A total at the end.
+.It Fl D , H
+Follow symbolic links given as operands.
+.It Fl d Ar depth , Fl -max-depth Ns = Ns Ar depth
+Print directories down to this depth only; those below are counted.
+.It Fl -exclude Ns = Ns Ar pattern
+Leave out files that match.
+.It Fl h , -human-readable
+Sizes with K, M, G and so on.
+.Fl -si
+does the same in powers of 1000.
+.It Fl k , m
+The unit is 1 KiB or 1 MiB.
+.It Fl L , -dereference
+Follow every symbolic link.
+.It Fl l , -count-links
+Count a file once for each name.
+.It Fl S , -separate-dirs
+Leave directories below out of the size of a directory.
+.It Fl s , -summarize
+One line for each operand.
+.It Fl t Ar size , Fl -threshold Ns = Ns Ar size
+Leave out lines below this size or, if it is negative, above it.
+.It Fl x , -one-file-system
+Stay on the file system of the operand.
 .El
-.Pp
-Other options are ignored.
 .Sh EXIT STATUS
-.Nm
-always exits 0.
+.Ex -std
 .Sh EXAMPLES
-The size of each directory in
-.Pa /var :
+The largest directories of
+.Pa /usr :
 .Pp
-.Dl du -h -d1 /var
+.Dl du -k -d 2 /usr | sort -n | tail
 .Sh COMPATIBILITY
-.Fl a ,
-.Fl c ,
-.Fl k ,
-.Fl L ,
-.Fl m
-and
-.Fl x
-are missing.
-Other systems count allocated blocks, so their figures differ for
-sparse and for very small files.
+.Fl X
+is accepted with its argument and has no effect; use
+.Fl -exclude .
 .Sh SEE ALSO
 .Xr df 1 ,
-.Xr find 1 ,
-.Xr ls 1 ,
-.Xr stat 1
-.Sh BUGS
-A file that does not exist or cannot be examined, and a directory that
-cannot be read, count as 0 without a message:
-.Ql du -s /nonexistent
-prints a line with 0 and exits 0.
-.Pp
-For an operand that is a symbolic link to a directory nothing is
-printed unless
-.Fl s
-is given.
+.Xr ls 1

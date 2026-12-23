@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt SU 1
 .Os
 .Sh NAME
@@ -7,92 +7,80 @@
 .Nd run a shell as another user
 .Sh SYNOPSIS
 .Nm
-.Op Fl \& | Fl l | Fl -login
+.Op Fl \& | Fl l
+.Op Fl m
 .Op Fl c Ar command
-.Op Ar user
+.Op Fl s Ar shell
+.Op Ar user Op Ar argument ...
 .Sh DESCRIPTION
 .Nm
 starts the shell of
 .Ar user ,
-or of root when no user is named, with the user ID and the primary
-group ID of that account.
+or of root when no user is named, with the user ID and all the groups of that
+account.
+What follows
+.Ar user
+is given to the shell.
 .Pp
 Unless it is run by root,
 .Nm
-asks for the password of
-.Ar user
-.Pq not for the password of the caller
-with the prompt
-.Ql Password:
-and reads one line from the standard input, without echo on a terminal.
-There is one attempt.
-No password is asked when the account has an empty password field in
-.Xr shadow 5 :
-everybody may change to such an account.
+asks once for the password of
+.Ar user ,
+not the one of the caller.
+An account without a password is open to everybody, and one that has expired
+to nobody but root.
 Being a member of a group such as
 .Ql wheel
 is not needed.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
-.It Fl \& , Fl l , Fl -login
-Start a login shell: change to the home directory of
-.Ar user
-first and pass the name of the shell with a hyphen in front.
-The environment is not cleared.
-.It Fl c Ar command
-Run
-.Ar command
-with the shell
-.Pq Ar shell Fl c Ar command
-instead of an interactive shell.
+.It Fl \& , l , -login
+Start a login shell: in the home directory of
+.Ar user ,
+with a clean environment, and with a hyphen in front of the name of the shell.
+.It Fl c Ar command , Fl -command Ns = Ns Ar command
+Run this command with the shell instead of an interactive one.
+.It Fl m , p , -preserve-environment
+Leave the environment as it is.
+This has no effect on a login shell.
+.It Fl s Ar shell , Fl -shell Ns = Ns Ar shell
+Use this shell instead of the one in
+.Xr passwd 5 .
+If the shell of the account is not in
+.Pa /etc/shells ,
+as with
+.Xr nologin 8 ,
+only root may do so.
 .El
 .Pp
-Options and
+Options stand before
 .Ar user
-may come in any order.
-Every argument that is not one of the options above is taken as the
-user name, and the last one counts.
-.Pp
-The shell is the one named in
-.Xr passwd 5
-for
-.Ar user .
-Without
-.Fl \&
-the working directory stays as it is.
-The new process has no supplementary groups other than those of the
-caller.
+and each is a word of its own.
 .Sh ENVIRONMENT
-The environment of the caller is passed on, except for the following
-variables, which are set in every case:
-.Bl -tag -width LOGNAME
-.It Ev HOME
-The home directory of
+.Ev HOME , USER , LOGNAME , SHELL
+and
+.Ev PATH
+are set for
 .Ar user .
-.It Ev USER , LOGNAME
-The name of
-.Ar user .
-.It Ev PATH
-.Pa /usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin:/Applications/.bin
-.El
-.Pp
-.Ev SHELL
-is passed unchanged;
-.Xr tsh 1
-sets it itself.
+The rest is passed on, except to a login shell, which gets only
+.Ev TERM
+and
+.Ev LANG
+besides.
 .Sh FILES
 .Bl -tag -width /etc/passwd -compact
 .It Pa /etc/passwd
 Accounts and their shells.
 .It Pa /etc/shadow
 Passwords.
+.It Pa /etc/shells
+Login shells.
 .El
 .Sh EXIT STATUS
-.Nm
-exits with the status of the shell.
-It exits 1 when the user does not exist, the password is wrong or the
-shell cannot be executed.
+That of the shell, or 1 if the user does not exist, the password is wrong or
+an option is unknown, 127 if there is no such shell and 126 if it cannot be
+run.
 .Sh EXAMPLES
 Become root and start in the home directory of root:
 .Pp
@@ -101,51 +89,39 @@ Become root and start in the home directory of root:
 Run one command as the user
 .Ql alice :
 .Pp
-.Dl su alice -c 'ls -l ~'
+.Dl su - alice -c 'ls -l'
+.Pp
+As root, run a command for an account without a login shell:
+.Pp
+.Dl su -s /bin/sh nobody -c id
 .Sh DIAGNOSTICS
 .Bl -diag
 .It "su: user %s does not exist"
-There is no such account, or an unknown option was taken as a user
-name.
+There is no such account.
 .It "su: Authentication failure"
-The password was wrong, the account is locked or it has no line in
-.Xr shadow 5 .
+The password was wrong, or the account is locked.
 The message comes after a pause of one and a half seconds.
-.It "cannot execute %s: %s"
-The shell of the account could not be started.
+.It "su: this account has expired"
+See
+.Xr chage 8 .
+.It "su: using the shell of %s: %s"
+.Fl s
+is not allowed for this account.
 .El
 .Sh COMPATIBILITY
 There is no
-.Fl s Ar shell ,
-.Fl m ,
-.Fl p ,
-.Fl g
+.Fl g , G
 or
-.Fl w ,
-and no arguments are passed to the shell after
-.Ar user .
-.Fl c
-without a command at the end of the line is ignored.
-Without
-.Fl \& ,
-.Ev HOME ,
-.Ev USER
-and
-.Ev LOGNAME
-are set all the same.
-A login shell and a plain shell differ little, because
-.Xr tsh 1
-reads the same startup files for both.
+.Fl w .
+A password that has to be changed is still accepted; only
+.Xr login 8
+asks for a new one.
 .Sh SEE ALSO
+.Xr chsh 1 ,
 .Xr passwd 1 ,
-.Xr tsh 1 ,
 .Xr passwd 5 ,
 .Xr shadow 5 ,
 .Xr login 8 ,
 .Xr sudo 8
 .Sh BUGS
 Neither successful nor failed attempts are logged.
-.Pp
-.Nm
-does not check that changing the user ID succeeded before it starts the
-shell.

@@ -225,6 +225,26 @@ impl ShmObj {
         done
     }
 
+    /// Zero `len` bytes at `off` (a punched hole), for everybody who maps them.
+    pub fn zero(&self, off: u64, len: u64) -> bool {
+        let mut g = self.inner.lock();
+        let end = off.saturating_add(len).min(g.size);
+        let mut pos = off;
+        while pos < end {
+            let idx = pos / PAGE_SIZE;
+            let po = pos % PAGE_SIZE;
+            let k = (PAGE_SIZE - po).min(end - pos);
+            // a page nobody has used is zero already, unless the disk has it
+            let f = if g.pager.is_some() { let Some(f) = Self::frame_locked(&mut g, idx) else { return false }; Some(f) } else { g.frames.get(&idx).copied() };
+            if let Some(f) = f {
+                unsafe { core::ptr::write_bytes(phys_to_virt(f).add(po as usize), 0, k as usize); }
+                g.set_dirty(idx);
+            }
+            pos += k;
+        }
+        true
+    }
+
     /// ftruncate: shrinking frees the object's references to the pages past
     /// the end (and zeroes the tail of the last page).
     pub fn truncate(&self, size: u64) {

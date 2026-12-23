@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt SHADOW 5
 .Os
 .Sh NAME
@@ -11,104 +11,101 @@
 .Nm
 holds the password of each account of
 .Xr passwd 5 ,
-one line per account, in fields separated by colons.
-Only the first two fields are used:
+one line per account, in nine fields separated by colons:
 .Pp
-.D1 Ar name : Ns Ar hash : Ns Ar ...
-.Bl -tag -width "name"
+.D1 Ar name : Ns Ar hash : Ns Ar changed : Ns Ar min : Ns Ar max : Ns Ar warn : Ns Ar inactive : Ns Ar expires : Ns Ar unused
+.Bl -tag -width "changed"
 .It Ar name
 The login name.
-The first line with the name counts.
 .It Ar hash
 One of the following.
 .Bl -tag -width "empty"
 .It empty
 The account has no password.
 .Xr login 8
-lets the user in without asking,
+and
 .Xr su 1
-changes to the account without asking, and
+let everybody in, and
 .Xr sudo 8
-does not ask this user for a password.
+does not ask this user.
+.It Li $6$ Ns Ar salt Ns Li $ Ns Ar hash
+A password: the SHA-512 hash that Linux systems use, with 5000 rounds.
+Another number may stand in front of the salt as
+.Li rounds= Ns Ar n Ns Li $ .
 .It Li $tnu$ Ns Ar salt Ns Li $ Ns Ar digest
-A password.
-.Ar digest
-is the SHA-256 digest, in 64 lower case hexadecimal digits, of the
-characters of
-.Ar salt
-followed by the bytes of the password.
-The programs of the base system make a
-.Ar salt
-of 16 hexadecimal digits from 8 random bytes of
-.Pa /dev/urandom .
+A password set by FreeTNU 0.5.0 or older, one round of SHA-256.
+It is still accepted and is replaced when the password is changed.
 .It Li \&! Ns Ar text No or Li * Ns Ar text
-No password is right: the account is locked.
+The account is locked: no password is right.
 .It anything else
 No password is right.
-Hashes of other systems
-.Pq Li $6$ , $y$ , $2b$ ...
+.Li $y$ , $5$
+and
+.Li $2b$
 are not understood.
 .El
+.It Ar changed
+The day of the last change of the password, counted from the first of January
+1970.
+With 0 it has to be changed at the next login.
+.It Ar max
+After so many days the password has to be changed.
+Empty, or 99999 and more, means never.
+.It Ar expires
+From this day on the account cannot be used.
+Empty means never.
+.It Ar min , warn , inactive
+Kept for programs that look at them; those of the base system do not.
 .El
 .Pp
-The remaining fields are written as
-.Ql 0:0:99999:7:::
-for the look of the file on other systems and are never read: passwords
-and accounts do not expire.
+.Xr login 8
+asks for a new password when it has to be changed, and
+.Xr login 8
+and
+.Xr su 1
+refuse accounts that have expired.
 .Pp
 An account that has no line in
 .Nm
 cannot be authenticated: every password is wrong.
 .Pp
 The file belongs to root and has mode 0600.
-.Xr passwd 1
-replaces the hash of an account or appends a line for it;
-.Xr useradd 8
-appends a line with an empty hash;
+.Xr passwd 1 ,
+.Xr chpasswd 8 ,
+.Xr chage 8 ,
+.Xr useradd 8 ,
+.Xr usermod 8
+and
 .Xr userdel 8
-removes the line.
-The image builder gives daemon accounts the hash
-.Ql \&! .
+change it.
+A new account is locked, with the hash
+.Ql \&! ,
+until it gets a password.
+.Sh FILES
+.Bl -tag -width /etc/.pwd.lock -compact
+.It Pa /etc/shadow
+The passwords.
+.It Pa /etc/.pwd.lock
+Held by these programs while they change the file, which is replaced whole.
+.El
 .Sh EXAMPLES
 The file of the live system; the password of root is
-.Ql freetnu ,
-the salt and the digest differ in every build:
+.Ql freetnu :
 .Bd -literal -offset indent
-root:$tnu$9f1c22aa01b7e3d4$5d0e...c41a:0:0:99999:7:::
-liveuser::0:0:99999:7:::
-nobody:!:0:0:99999:7:::
-.Ed
-.Pp
-Lock an account by hand, keeping the hash:
-.Bd -literal -offset indent
-alice:!$tnu$41d2...:0:0:99999:7:::
+root:$6$Vq3k...$8Zt1...:20810:0:99999:7:::
+liveuser::20810:0:99999:7:::
+nobody:!:20810:0:99999:7:::
 .Ed
 .Sh COMPATIBILITY
-The format of the hash is FreeTNU's own.
-A
-.Nm
-file copied from Linux or BSD does not work: set every password again
-with
-.Xr passwd 1 .
-The PAM configuration that the base system ships for the display
-manager of the desktop edition checks passwords with
-.Pa /usr/libexec/tnu-checkpass ;
-see
-.Xr passwd 1 .
-.Pp
-The fields for the age of a password, its expiry and the expiry of the
-account have no effect.
+Lines with
+.Li $6$
+hashes may be copied from other systems and to them.
 .Sh SEE ALSO
 .Xr passwd 1 ,
 .Xr su 1 ,
 .Xr passwd 5 ,
+.Xr chage 8 ,
 .Xr login 8 ,
+.Xr pwck 8 ,
 .Xr sudo 8 ,
 .Xr useradd 8
-.Sh BUGS
-The digest is one round of SHA-256: it is computed fast, so a weak
-password is found quickly by anybody who obtains the file.
-.Pp
-.Xr passwd 1
-rewrites the file in place, without a lock and without a temporary
-copy.

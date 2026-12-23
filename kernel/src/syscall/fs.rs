@@ -622,8 +622,21 @@ fn sys_fallocate(fd: u64, mode: u32, off: i64, len: i64) -> i64 {
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
     if f.lock().flags & O_ACCMODE == O_RDONLY { return EBADF; }
     let Some(n) = file::node_of(&f) else { return -19 };
-    if mode & 1 != 0 { return 0; } // FALLOC_FL_KEEP_SIZE
-    if mode != 0 { return -95; }   // punch hole, collapse...: EOPNOTSUPP
+    // 1 keep the size, 2 punch a hole (only with 1), 0x10 zero the range;
+    // collapse, insert, unshare: EOPNOTSUPP
+    if mode & !0x13 != 0 || mode & 3 == 2 || mode & 0x12 == 0x12 { return -95; }
+    if mode & 0x12 != 0 {
+        vfs::ensure(&n);
+        let mut g = n.inner.lock();
+        let g = &mut *g;
+        match &mut g.kind {
+            Kind::File(d) => { let (a, b) = ((off as usize).min(d.len()), (off.saturating_add(len) as usize).min(d.len())); d[a..b].fill(0); g.mtime = crate::time::now(); g.mark(a); }
+            Kind::Shm(o) => { if !o.zero(off as u64, len as u64) { return -5; } g.mtime = crate::time::now(); g.mark(off as usize); }
+            Kind::Dir(_) => return EISDIR,
+            _ => return -19,
+        }
+    }
+    if mode & 1 != 0 { return 0; }
     let end = off.saturating_add(len);
     let cur = match &n.inner.lock().kind { Kind::File(d) => d.len() as i64, Kind::Shm(o) => o.size() as i64, Kind::Dir(_) => return EISDIR, _ => return -19 };
     if end > cur { truncate_node(&n, end) } else { 0 }

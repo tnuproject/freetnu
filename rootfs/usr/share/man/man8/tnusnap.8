@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt TNUSNAP 8
 .Os
 .Sh NAME
@@ -29,7 +29,9 @@
 keeps copies of the system directories, called snapshots, to which the
 system can be returned, and writes and reads backup archives.
 .Pp
-A snapshot is a complete copy of these directories, as far as they exist:
+A snapshot made with
+.Cm create
+is a complete copy of these directories, as far as they exist:
 .Pp
 .D1 Pa /etc /home /root /Applications /var /usr /bin /sbin
 .Pp
@@ -43,9 +45,25 @@ Everything outside these directories, such as
 .Pa /boot
 and the EFI system partition, is not part of a snapshot.
 .Pp
-Snapshots are plain copies on the root file system.
-Each one takes as much space as the directories it holds; nothing is
-shared between snapshots or with the running system.
+The snapshots that
+.Xr tpkg 8
+and
+.Xr tnu-update 8
+take by themselves hold the system only:
+.Pp
+.D1 Pa /etc /var/tpkg /Applications /usr /bin /sbin
+.Pp
+.Pa /etc
+and
+.Pa /var/tpkg
+are copied.
+The rest is made of hard links to the files of the running system, which takes
+almost no space: packages and updates put new files in the place of old ones
+and leave the old ones as they are.
+The last three of each type are kept and older ones are deleted.
+.Pp
+Snapshots are on the root file system.
+A complete one takes as much space as the directories it holds.
 On a system installed on a disk they are on that disk and survive a
 reboot.
 On a live system the root is in memory: a snapshot uses memory and is lost
@@ -66,7 +84,7 @@ The commands are as follows:
 .Bl -tag -width Ds
 .It Cm list
 Print number, name, type, date, size and description of every snapshot.
-The size is that of the copied directories when the snapshot was taken.
+The size is what had to be copied when the snapshot was taken.
 .Cm ls
 is another name of this command.
 .It Cm create Oo Fl d Ar description Oc Op Ar name
@@ -95,8 +113,17 @@ One directory after the other is moved aside into
 .Pa /.snapshots/.trash- Ns Ar time
 and replaced by a copy from the snapshot; the directories moved aside are
 deleted at the end.
-Files created since the snapshot are gone afterwards, those of users
-included.
+Files created there since the snapshot are gone afterwards.
+A complete snapshot covers the files of users too; one taken by
+.Xr tpkg 8
+or
+.Xr tnu-update 8
+leaves
+.Pa /home ,
+.Pa /root
+and the rest of
+.Pa /var
+alone.
 If a directory cannot be restored it is put back as it was and
 .Nm
 stops; directories restored before it stay restored.
@@ -206,7 +233,7 @@ There is no such directory in
 .Pa /.snapshots ,
 or it has no
 .Pa info
-file because its creation did not finish.
+file because its creation was interrupted.
 .It "No snapshots. Create one with: tnusnap create"
 Also printed by
 .Cm list
@@ -219,12 +246,8 @@ when it is not run as root.
 .Xr tnu-update 8 ,
 .Xr tpkg 8
 .Sh BUGS
-A symbolic link that points to a file that does not exist makes
-.Cm create
-fail.
-The directory of the unfinished snapshot stays in
-.Pa /.snapshots
-and is listed without a name.
+A program that is changed in place, not replaced, changes in the snapshots made
+of links too.
 .Pp
 .Cm rollback
 is not atomic: while it runs,

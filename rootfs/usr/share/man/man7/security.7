@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt SECURITY 7
 .Os
 .Sh NAME
@@ -18,13 +18,13 @@ groups lines of
 password hashes are in
 .Xr shadow 5 ,
 which only root can read.
-A hash is
-.Ql $tnu$ Ns Ar salt Ns $ Ns Ar digest :
-one SHA-256 over a random 64-bit salt and the password.
-It is computed fast, so a stolen
-.Pa /etc/shadow
-is open to guessing at great speed, and a password has to be long to
-resist.
+A hash is SHA-512 crypt,
+.Ql $6$ ,
+with a random salt and 5000 rounds, as on Linux systems.
+Hashes of FreeTNU 0.5.0 and older,
+.Ql $tnu$ ,
+are one round of SHA-256, which is open to guessing at great speed: set those
+passwords again.
 An empty field means the account has no password and
 .Xr login 8
 lets it in without asking;
@@ -46,9 +46,14 @@ Wrong attempts are not counted, accounts are never locked by them, and
 those at
 .Xr login 8
 are not logged.
-Passwords do not expire, and
 .Xr passwd 1
 accepts any password.
+A new account is locked until it has one.
+With
+.Xr chage 8
+an account gets a last day, and a password an age after which
+.Xr login 8
+asks for a new one.
 .Pp
 The live system has the well-known root password
 .Ql freetnu
@@ -68,11 +73,9 @@ and for the users named in
 .Xr sudoers 5 .
 It asks for the password of the caller, remembers it for five minutes, and
 writes each command to the kernel log.
-The command gets the environment of the caller, with a fixed
+The command gets a clean environment with a fixed
 .Ev PATH .
-There are no per-command rules: a user who may use
-.Xr sudo 8
-may do everything.
+The rules may name single commands.
 .Pp
 The set-user-ID programs of the base system are
 .Pa /usr/bin/tnu-auth ,
@@ -80,9 +83,8 @@ under its names
 .Xr su 1 ,
 .Xr sudo 8 ,
 .Xr passwd 1 ,
-.Xr useradd 8 ,
-.Xr userdel 8 ,
-.Xr adduser 8
+.Xr chpasswd 8 ,
+.Xr chsh 1
 and
 .Pa /usr/libexec/tnu-checkpass ,
 and
@@ -154,7 +156,10 @@ namespace.
 This confines what a program can see and open in the file system.
 It does not confine what else the program does: there are no PID or
 network namespaces, so the program sees and signals the processes of its
-user and uses the network, and there is no system call filter.
+user and uses the network.
+A program can limit its own system calls with a
+.Fn seccomp
+filter, which its children keep.
 .Ss The network
 What listens on the network is what the roles of
 .Xr tnu-setup 8
@@ -220,11 +225,24 @@ with UMIP programs cannot read the descriptor table addresses;
 kernel functions check a stack guard word.
 .El
 .Pp
-There are no loadable modules, no
-.Pa /dev/mem ,
-and no
-.Fn ptrace :
-a process cannot read or change the memory of another, whoever owns it.
+.Pa /dev/random ,
+.Pa /dev/urandom
+and
+.Fn getrandom
+give the output of a ChaCha20 generator, fed by RDRAND where the processor has
+it, by the times of interrupts, and by the host of a virtual machine.
+.Pp
+There is no
+.Pa /dev/mem .
+Graphics drivers are parts of the kernel that are loaded when the hardware
+needs them, only from
+.Pa /lib/modules/freetnu ,
+only if root alone can write there, and only if they were made for this very
+kernel.
+With
+.Fn ptrace
+a process can look into another one and change it if both belong to the same
+user, or if it is privileged.
 .Pa /proc/ Ns Ar pid Ns Pa /environ
 is readable by the owner of the process only.
 .Ss What is not there
@@ -234,22 +252,6 @@ No address space randomization for programs.
 Executables, their loader, libraries and stack are at the same addresses
 in every run, which makes a memory error in a program much easier to
 exploit.
-.It
-No cryptographic random number generator.
-.Pa /dev/random ,
-.Pa /dev/urandom
-and
-.Fn getrandom
-give the output of a small non-cryptographic generator.
-Each request mixes the time stamp counter into its state and, where the
-processor has it, one 64-bit value of RDRAND; the bytes that follow are
-computed from that state, and whoever has read some output can compute the
-state.
-A key made on the machine
-.Pq SSH host keys, TLS keys
-therefore holds at most 64 unpredictable bits, and on a processor without
-RDRAND far fewer.
-Make long-lived keys on another machine.
 .It
 No mitigations for the speculative execution flaws of processors, and no
 separate page tables for the kernel.
@@ -264,15 +266,13 @@ root shell and the recovery system with its known password
 Signatures of the boot loader, kernel and system image are not checked at
 boot.
 .It
-No mandatory access control, no system call filter
-.Pq seccomp ,
-no Landlock.
-Programs that sandbox themselves with these run without their sandbox or
+No mandatory access control and no Landlock.
+Programs that sandbox themselves with these run without that sandbox or
 not at all.
 .It
-No resource limits except the number of open files, no disk quotas and no
-control groups.
-A user can use all memory and start processes until the system stops.
+No resource limits except the number of open files and of processes and the
+size of files, no disk quotas and no control groups.
+A user can use all memory.
 .It
 No audit trail.
 The kernel log is the only record of
@@ -293,9 +293,6 @@ are open to every user: a local user can read what is typed on the
 keyboard, passwords included, read the screen, and write to the terminal
 of another.
 Every user sees the processes and command lines of all others.
-.It
-No file locks
-.Pq Xr linux 7 .
 .El
 .Ss A new server
 .Bl -enum
@@ -318,7 +315,6 @@ then set
 in a file of
 .Pa /etc/ssh/sshd_config.d
 and restart the service.
-Replace the host keys by keys made on another machine.
 .It
 Keep the system current:
 .Dq tpkg update ,
@@ -358,10 +354,10 @@ Look at the set-user-ID programs of the base system:
 .Pp
 .Dl ls -l /usr/bin/tnu-auth /usr/libexec/mail.local
 .Pp
-Lock the password of an account by hand, as root: put a
-.Ql \&!
-in front of the second field of its line in
-.Pa /etc/shadow .
+Lock the password of an account, and close the account altogether:
+.Pp
+.Dl passwd -l alice
+.Dl chage -E 1 alice
 .Sh SEE ALSO
 .Xr netstat 1 ,
 .Xr passwd 1 ,
@@ -377,6 +373,7 @@ in front of the second field of its line in
 .Xr boot 7 ,
 .Xr linux 7 ,
 .Xr backup 8 ,
+.Xr chage 8 ,
 .Xr dmesg 8 ,
 .Xr login 8 ,
 .Xr mail.local 8 ,

@@ -1,0 +1,39 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt CHSH 1
+.Os
+.Sh NAME
+.Nm chsh
+.Nd change the login shell
+.Sh SYNOPSIS
+.Nm
+.Op Fl s Ar shell
+.Op Ar user
+.Nm
+.Fl l
+.Sh DESCRIPTION
+.Nm
+changes the login shell of the caller to
+.Ar shell ,
+or asks for one.
+The old and the new shell must be in
+.Pa /etc/shells ,
+and the password is asked for.
+Root may change the shell of any
+.Ar user
+to any program.
+.Pp
+.Fl l
+prints the shells of
+.Pa /etc/shells .
+.Sh FILES
+.Bl -tag -width /etc/shells -compact
+.It Pa /etc/shells
+The full paths of the shells, one per line.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr tsh 1 ,
+.Xr passwd 5 ,
+.Xr usermod 8

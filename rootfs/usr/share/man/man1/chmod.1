@@ -1,161 +1,104 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt CHMOD 1
 .Os
 .Sh NAME
 .Nm chmod
-.Nd change the permissions of files
+.Nd change the mode of files
 .Sh SYNOPSIS
 .Nm
+.Op Fl cfRv
 .Ar mode
+.Ar
+.Nm
+.Op Fl cfRv
+.Fl -reference Ns = Ns Ar reference
 .Ar
 .Sh DESCRIPTION
 .Nm
-sets the permission bits of each
-.Ar file
-as
-.Ar mode
-says.
-A symbolic link is followed.
-Directories are not descended; there are no options.
+sets the mode of each
+.Ar file .
+Only the owner and root may do so.
 .Pp
-A
-.Ar mode
-that is an octal number becomes the permission bits as it is:
-4000 set-user-ID, 2000 set-group-ID, 1000 sticky, 400, 200 and 100
-read, write and execute for the owner, 40, 20 and 10 for the group,
-4, 2 and 1 for the others.
-.Pp
-Any other
-.Ar mode
-is symbolic: one or more clauses separated by commas, each of the form
-.Sm off
-.Op Ar who
-.Ar op
-.Op Ar perms .
-.Sm on
-.Bl -tag -width perms
-.It Ar who
-Any of the letters
-.Cm u
-(owner),
-.Cm g
-(group),
-.Cm o
-(others) and
-.Cm a
-(all three).
-Without
-.Ar who ,
-.Cm a
-is meant; the file creation mask is not consulted.
-.It Ar op
-.Cm +
-adds the permissions,
-.Cm -
-removes them, and
-.Cm =
-sets them and removes all other permissions of
-.Ar who ,
-including set-user-ID for
-.Cm u ,
-set-group-ID for
-.Cm g
-and the sticky bit for
-.Cm o .
-.It Ar perms
-Any of the letters
-.Cm r
-(read),
-.Cm w
-(write),
-.Cm x
-(execute or search),
-.Cm s
-(set-user-ID; it has an effect only for
-.Cm u ,
-.Cm a
-or no
-.Ar who )
-and
-.Cm t
-(sticky; only for
-.Cm o ,
-.Cm a
-or no
-.Ar who ) .
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl c , -changes
+Print a line for each file whose mode changes.
+.It Fl f , -silent , -quiet
+Print no message about files that cannot be changed.
+.It Fl R , -recursive
+Directories with all they contain.
+Symbolic links found there are left alone.
+.It Fl -reference Ns = Ns Ar reference
+Use the mode of this file.
+.It Fl v , -verbose
+Print a line for each file.
 .El
 .Pp
-A word that begins with a dash is taken as a set of options and
-ignored, so a
+A symbolic link given as an operand is followed.
+.Ss Modes
+An octal
 .Ar mode
-that begins with
+is the sum of 400, 200 and 100 for read, write and execute by the owner, 40,
+20 and 10 for the group, 4, 2 and 1 for others, 4000 for set-user-ID, 2000 for
+set-group-ID and 1000 for the sticky bit.
+On a directory a number of fewer than five digits keeps the set-user-ID and
+set-group-ID bits that are there.
+.Pp
+In letters it is a list, with commas, of
+.Pp
+.D1 Oo Cm ugoa Oc Ns Oo Cm +-= Oc Ns Oo Cm rwxXst Oc
+.Pp
+The first part says for whom: the owner
+.Pq Cm u ,
+the group
+.Pq Cm g ,
+others
+.Pq Cm o
+or everybody
+.Pq Cm a .
+Without it everybody is meant, less the file mode creation mask.
+.Cm +
+adds,
 .Cm -
-must come after
-.Fl - :
-.Ql chmod -- -w file .
+takes away and
+.Cm =
+sets exactly.
+.Cm X
+is execute for directories and files that somebody may execute already,
+.Cm s
+is set-user-ID or set-group-ID and
+.Cm t
+the sticky bit.
+One of
+.Cm u , g
+or
+.Cm o
+in place of the last part copies the permissions of that class.
+A second operation may follow the first directly, as in
+.Li u=rw+x .
 .Sh EXIT STATUS
 .Ex -std
 .Sh EXAMPLES
-Make a script executable for everyone:
-.Pp
-.Dl chmod +x backup.sh
-.Pp
-Owner may read and write, nobody else anything:
-.Pp
-.Dl chmod u=rw,go= notes
-.Pp
-A set-group-ID directory, which needs the octal form:
-.Pp
-.Dl chmod 2775 /srv/shared
+.Bl -tag -width "chmod -R u=rwX,go= private" -compact
+.It Li "chmod 755 script"
+everybody may run it, the owner may change it
+.It Li "chmod u+x script"
+the owner may run it
+.It Li "chmod -R u=rwX,go= private"
+for the owner alone
+.It Li "chmod -w notes"
+write protected
+.El
 .Sh DIAGNOSTICS
 .Bl -diag
-.It "chmod: missing operand"
-Fewer than two operands were given.
-.It "chmod: file: No such file or directory"
-The file could not be examined; this text is printed whatever the
-reason.
-.It "chmod: file: Operation not permitted"
-The permissions could not be set, for the reason shown.
+.It "chmod: a mode and a file are needed"
+An operand is missing.
+.It "chmod: invalid mode '%s'"
+It is neither an octal number up to 7777 nor of the form above.
 .El
-.Sh COMPATIBILITY
-.Fl R ,
-.Fl f
-and
-.Fl v ,
-the permission letter
-.Cm X ,
-copying of permissions
-.Pq Ql g=u
-and
-.Ql g+s
-are missing.
 .Sh SEE ALSO
+.Xr chgrp 1 ,
 .Xr chown 1 ,
 .Xr ls 1 ,
-.Xr setfacl 1 ,
-.Xr stat 1
-.Sh BUGS
-A
-.Ar mode
-that is neither octal nor well-formed is not refused.
-Letters that mean nothing are skipped, and a clause without an operator
-is read as if its first character were
-.Cm = :
-.Ql chmod foo file
-removes every permission from
-.Ar file .
-.Pp
-.Ql g+s
-changes nothing; the set-group-ID bit can only be set with an octal
-.Ar mode .
-.Pp
-An empty clause, as in an empty
-.Ar mode
-or after a comma at the end, stops
-.Nm
-with an internal error and status 101 before anything is changed.
-.Pp
-An octal
-.Ar mode
-is not checked against 7777.
+.Xr setfacl 1

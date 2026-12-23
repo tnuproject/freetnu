@@ -1,1 +1,67 @@
-.so man1/xxd.1
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt HEXDUMP 1
+.Os
+.Sh NAME
+.Nm hexdump ,
+.Nm hd
+.Nd print files in hexadecimal, octal or decimal
+.Sh SYNOPSIS
+.Nm hexdump
+.Op Fl bCcdovx
+.Op Fl n Ar length
+.Op Fl s Ar offset
+.Op Ar
+.Nm hd
+.Op Fl v
+.Op Fl n Ar length
+.Op Fl s Ar offset
+.Op Ar
+.Sh DESCRIPTION
+.Nm hexdump
+prints the
+.Ar file
+operands, joined, or the standard input, in lines of 16 bytes with the offset
+in front.
+Without options the bytes are shown as hexadecimal numbers of two bytes, the
+last byte first.
+.Nm hd
+is
+.Nm hexdump
+.Fl C .
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl b
+Bytes in octal.
+.It Fl C
+Bytes in hexadecimal, and the same as text.
+.It Fl c
+Bytes as characters.
+.It Fl d
+Numbers of two bytes in decimal.
+.It Fl n Ar length
+Stop after so many bytes.
+.It Fl o
+Numbers of two bytes in octal.
+.It Fl s Ar offset
+Begin here.
+.It Fl v
+Print every line.
+Without it, lines like the one before are shown as one
+.Ql * .
+.It Fl x
+Numbers of two bytes in hexadecimal, further apart.
+.El
+.Pp
+Of several formats the last one is used.
+.Sh EXIT STATUS
+.Ex -std hexdump hd
+.Sh COMPATIBILITY
+Formats of one's own
+.Pq Fl e , f
+are not supported; see
+.Xr od 1 .
+.Sh SEE ALSO
+.Xr od 1 ,
+.Xr xxd 1

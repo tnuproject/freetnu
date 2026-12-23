@@ -1,106 +1,115 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt GREP 1
 .Os
 .Sh NAME
 .Nm grep ,
-.Nm egrep
+.Nm egrep ,
+.Nm fgrep
 .Nd print lines that match a pattern
 .Sh SYNOPSIS
 .Nm
-.Op Fl cEFilnoqRrvwx
-.Op Fl e Ar pattern | Ar pattern
-.Op Ar
-.Nm egrep
-.Op Fl cFilnoqRrvwx
-.Op Fl e Ar pattern | Ar pattern
+.Op Fl aEcFHhiLlnoqRrsvwx
+.Op Fl A Ar lines
+.Op Fl B Ar lines
+.Op Fl C Ar lines
+.Op Fl m Ar count
+.Op Fl -color Ns Op = Ns Ar when
+.Op Fl -exclude Ns = Ns Ar name
+.Op Fl -include Ns = Ns Ar name
+.Op Fl e Ar pattern | Fl f Ar file | Ar pattern
 .Op Ar
 .Sh DESCRIPTION
 .Nm
-reads each
+prints the lines of each
 .Ar file
-and prints the lines in which the regular expression
+in which the regular expression
 .Ar pattern
 matches.
-Without a
-.Ar file ,
-or when it is
+Without operands, and for
 .Ql - ,
-the standard input is read.
-.Pp
-The
-.Ar pattern
-is the first operand, unless
-.Fl e
-is given.
-There is one pattern only.
+it reads the standard input.
 .Nm egrep
 is
 .Nm
-.Fl E .
+.Fl E
+and
+.Nm fgrep
+is
+.Nm
+.Fl F .
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
+.It Fl A Ar lines , Fl B Ar lines , Fl C Ar lines
+Print so many lines after each match, before it, or both.
+Places that do not touch are separated by
+.Ql -- .
+.It Fl a
+Treat a file with zero bytes as text.
+Otherwise only the fact that it matches is printed.
 .It Fl c
-Print the number of selected lines of each file instead of the lines.
+Print the number of selected lines instead of the lines.
+.It Fl -color Ns Op = Ns Ar when
+Colour the matches, names and numbers:
+.Cm always , never
+or, on a terminal only,
+.Cm auto .
+.Xr tsh 1
+has an alias for this.
 .It Fl E
-The
-.Ar pattern
-is an extended regular expression.
+The pattern is an extended regular expression.
+.Fl P
+is taken as the same.
 .It Fl e Ar pattern
-The pattern; needed for one that begins with a dash.
+A pattern.
+The option may be repeated: a line is selected if one of them matches.
 All operands are then files.
-If the option is repeated, the last pattern is used.
+.It Fl -exclude Ns = Ns Ar name , Fl -include Ns = Ns Ar name
+With
+.Fl r ,
+leave out files whose name matches, or search only those.
 .It Fl F
-The
-.Ar pattern
-is a string to be found as it is, not a regular expression.
+The pattern is a string to be found as it is.
+.It Fl f Ar file
+Read patterns from this file, one on each line.
+.It Fl H , h
+Print the name of the file before each line, or never.
+Without these it is printed when several files are searched.
 .It Fl i
-Ignore the difference between upper and lower case.
-.It Fl l
-Print only the names of the files that have selected lines.
-The standard input is named
-.Ql - .
+Ignore upper and lower case.
+.It Fl L , l
+Print only the names of the files without
+.Pq Fl L
+or with
+.Pq Fl l
+selected lines.
+.It Fl m Ar count
+Stop reading a file after so many selected lines.
 .It Fl n
-Print the number of each line, counted from 1 in every file, and a
-colon before the line.
+Print the number of each line.
 .It Fl o
-Print only the parts of a line that match, each on a line of its own.
-Empty matches are not printed.
+Print only the parts that match, each on a line of its own.
 .It Fl q
-Print no lines; only the exit status tells the result.
-The whole input is read all the same.
-.It Fl R , Fl r
-Search all files below each
-.Ar file
-that is a directory; without a
-.Ar file ,
-below the current directory.
-Symbolic links are followed.
+Print nothing and stop at the first match; only the exit status counts.
+.It Fl R , r
+Search all files below directories; without operands, below the current one.
+Symbolic links found there are not followed.
+.It Fl s
+No messages about files that cannot be read.
 .It Fl v
-Select the lines in which the pattern does not match.
+Select the lines in which no pattern matches.
 .It Fl w
-The match must begin and end at a word boundary; see
-.Ql \eb
-below.
+The match must begin and end at a word boundary.
 .It Fl x
 The pattern must match the whole line.
 .El
 .Pp
-Other options are ignored.
-.Pp
-When more than one file is searched, each line of output begins with
-the name of its file and a colon.
-.Pp
-When the standard output is a terminal the matching parts of a line are
-shown in bold red, file names in magenta and line numbers in green.
-There is no option for this; pipe the output through
-.Xr cat 1
-to get plain text.
-.Pp
-Each file is read into memory as a whole and taken as text:
-bytes that are not valid UTF-8 are replaced by U+FFFD, and a carriage
-return before the newline is not part of the line.
+The usual long names of these options work, except for
+.Fl A , B
+and
+.Fl C .
+A pattern with new lines in it is several patterns.
 .Ss Regular expressions
 A regular expression is basic, or with
 .Fl E
@@ -163,6 +172,12 @@ other character.
 The empty string at the start or the end of a word.
 A word is a run of letters, digits and underscores; letters and digits
 of all scripts count here.
+.It Li \eB
+The empty string anywhere else.
+.It Li \e< , \e>
+The start of a word; its end.
+.It Li \e1 No ... Li \e9
+The text that the group of this number matched.
 .It Li \en , \et
 A newline; a tab.
 .It Li \e Ns Ar c
@@ -207,19 +222,7 @@ are anchors wherever they stand.
 A brace that does not begin a well-formed repetition count is an
 ordinary character in both kinds.
 .Pp
-A repeated item takes as many characters as it can and gives some back
-when the rest of the expression needs them.
-Alternatives are tried from left to right and the first one that lets
-the whole expression match is taken.
-For
-.Fl o
-and for the colours this means that the match shown begins as far left
-as possible but is not always the longest one there:
-.Ql grep -oE 'a|ab'
-prints
-.Dq a
-for the line
-.Dq ab .
+The match that begins first is taken and, of those, the longest.
 .Sh EXIT STATUS
 .Bl -tag -width Ds -compact
 .It 0
@@ -227,12 +230,11 @@ At least one line was selected.
 .It 1
 No line was selected.
 .It 2
-There is no pattern, the pattern is malformed, or a file could not be
-read, even if lines were selected in other files.
+There is no pattern, it is malformed, or a file could not be opened.
 .El
 .Sh EXAMPLES
-The lines of the kernel log that mention the network adapter, with any
-capitalisation:
+The lines of the kernel log that mention the network adapter, in capitals or
+not:
 .Pp
 .Dl "dmesg | grep -i e1000"
 .Pp
@@ -251,84 +253,24 @@ Lines with an IPv4 address:
 .Dl "grep -E '([0-9]{1,3}\e.){3}[0-9]{1,3}' access.log"
 .Sh DIAGNOSTICS
 .Bl -diag
-.It "Usage: grep [-EFivnclrqwxo] PATTERN [FILE...]"
-No pattern was given.
-.It "grep: pattern: unmatched ("
-.It "grep: pattern: unmatched )"
-.It "grep: pattern: unmatched ["
-.It "grep: pattern: trailing backslash"
-.It "grep: pattern: unknown class [:name:]"
-The pattern is not a regular expression of the kind asked for.
-.It "grep: file: Is a directory"
+.It "grep: %s: %s"
+The file could not be read or the pattern is not a regular expression, for
+the reason shown.
+.It "grep: %s: is a directory"
 A directory is searched only with
 .Fl r .
-.It "grep: file: No such file or directory"
-The file could not be read, for the reason shown.
+.It "grep: %s: binary file matches"
+See
+.Fl a .
 .El
 .Sh COMPATIBILITY
-.Fl A ,
-.Fl B ,
-.Fl C ,
-.Fl f ,
-.Fl H ,
-.Fl h ,
-.Fl L ,
-.Fl m ,
-.Fl s ,
-.Fl z ,
-.Fl -color ,
-.Fl -include
-and
-.Fl -exclude
-are missing, and so is
-.Sy fgrep ;
-use
-.Nm
-.Fl F .
-Several patterns, by more than one
-.Fl e
-or separated by newlines, are not supported.
-.Pp
-In regular expressions, back-references
-.Pq Ql \e1
-and
-.Ql \e< ,
-.Ql \e>
-and
-.Ql \eB
-are missing: each of them matches the character after the backslash.
+.Fl z
+is missing, and unknown options are ignored without a message.
 Equivalence classes and collating symbols in bracket expressions are
-missing.
-The classes know ASCII only.
-Where several matches begin at the same place other systems report the
-longest; see above.
-.Pp
-Binary files are not recognised; they are searched and printed as text.
+missing, and the classes know ASCII only.
 .Sh SEE ALSO
 .Xr cut 1 ,
 .Xr find 1 ,
 .Xr pgrep 1 ,
-.Xr sort 1 ,
-.Xr tr 1
-.Sh BUGS
-.Fl q
-does not silence
-.Fl c
-and
-.Fl l ;
-the counts and names are still printed.
-.Pp
-.Fl o
-prints nothing when combined with
-.Fl v
-or
-.Fl x .
-.Pp
-With
-.Fl r ,
-no file names are printed when the directories hold only one file.
-.Pp
-The matcher backtracks: an expression with nested repetitions such as
-.Ql (a*)*b
-can take a time that doubles with each further character of a line
-that does not match.
+.Xr sed 1 ,
+.Xr sort 1

@@ -35,7 +35,9 @@ pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Cmdline, Mounts, Pci, Loa
     PidStat(u32), PidStatus(u32), PidCmdline(u32), PidComm(u32), PidMaps(u32), PidEnviron(u32), PidStack(u32), PidMounts(u32),
     PidMountinfo(u32), SysvMsg, Locks, PidLimits(u32), PidOom(u32), PidStatm(u32), PidIo(u32), PidAuxZero(u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32),
     /// an attribute of /sys/class/net/<interface index>
-    NetAttr(u32, u8) }
+    NetAttr(u32, u8),
+    /// /proc/sys/debug/exception-trace
+    FaultTrace }
 
 pub enum Kind {
     File(Vec<u8>),

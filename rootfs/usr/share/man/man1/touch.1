@@ -1,51 +1,68 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt TOUCH 1
 .Os
 .Sh NAME
 .Nm touch
-.Nd create files or set their modification time to now
+.Nd set the times of files, or create them
 .Sh SYNOPSIS
 .Nm
+.Op Fl achm
+.Op Fl d Ar date | Fl r Ar reference | Fl t Ar time
 .Ar
 .Sh DESCRIPTION
 .Nm
-creates every
+sets the times of the last access and the last modification of each
 .Ar file
-that does not exist, empty and with mode 644 less the bits of the umask.
-The modification time of a file that exists is set to the current time;
-its contents stay as they are.
-This is done by opening the file for writing, so
-.Nm
-needs write permission and cannot be used on a directory.
+to the present.
+A file that does not exist is created empty.
 .Pp
-There are no options.
-An argument that begins with a dash is ignored without a message, and the
-value that would follow it elsewhere is taken as a file:
-.Dq touch -t 202612220000 f
-creates a file called
-.Pa 202612220000 .
-Without operands nothing is done.
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl a
+Only the time of the last access.
+.It Fl c , -no-create
+Create nothing.
+.It Fl d Ar date , Fl -date Ns = Ns Ar date
+Use this time instead of the present, in any form that
+.Xr date 1
+reads.
+With
+.Fl r
+it is reckoned from the time of
+.Ar reference .
+.It Fl h , -no-dereference
+Set the times of a symbolic link itself.
+Nothing is created.
+.It Fl m
+Only the time of the last modification.
+.It Fl r Ar reference , Fl -reference Ns = Ns Ar reference
+Use the times of this file.
+.It Fl t Oo Oo Ar CC Oc Ns Ar YY Oc Ns Ar MMDDhhmm Ns Op Ar .SS
+Use this time.
+Two digits of the year below 69 are in the 2000s.
+.It Fl -time Ns = Ns Ar word
+.Cm atime , access
+and
+.Cm use
+are
+.Fl a ;
+.Cm mtime
+and
+.Cm modify
+are
+.Fl m .
+.El
 .Sh EXIT STATUS
 .Ex -std
-.Sh DIAGNOSTICS
-.Bl -diag
-.It "touch: %s: Is a directory"
-The time of a directory cannot be changed.
-.El
+.Sh EXAMPLES
+.Dl touch -d 'yesterday 18:00' report.txt
 .Sh COMPATIBILITY
-The options
-.Fl a ,
-.Fl c ,
-.Fl d ,
-.Fl h ,
-.Fl m ,
-.Fl r
-and
-.Fl t
-are not there: the time is always the current one, a missing file is
-always created, and the access time cannot be set.
+.Fl f
+is accepted and changes nothing.
+The operand
+.Ql -
+is skipped.
 .Sh SEE ALSO
-.Xr ls 1 ,
-.Xr mkdir 1 ,
+.Xr date 1 ,
 .Xr stat 1

@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt TPKG 8
 .Os
 .Sh NAME
@@ -29,6 +29,12 @@
 .Cm remove
 .Op Fl y
 .Ar package ...
+.Nm
+.Cm autoremove
+.Op Fl y
+.Nm
+.Cm open
+.Ar file
 .Nm
 .Cm search
 .Op Ar term ...
@@ -137,18 +143,36 @@ See
 .It Cm reinstall Ar package ...
 As
 .Cm install ,
-but the named packages and all their dependencies are fetched and unpacked
-again, whatever version is installed.
+but the named packages are fetched and unpacked again, whatever version is
+installed.
+What they depend on is installed or upgraded if necessary.
 .It Cm remove Ar package ...
 Delete the files of the named packages and forget the packages.
+A file that another installed package has as well stays, and a file of the base
+system that a package had replaced comes back; see
+.Sx Files of the base system .
 A package that another installed package depends on is not removed unless
 that package is named too; then nothing is removed.
-Packages that were installed as dependencies stay.
+Packages that were installed as dependencies stay until
+.Cm autoremove .
 Configuration files are deleted with the rest.
 .Cm purge
 and
 .Cm uninstall
 are other names of this command.
+.It Cm autoremove
+Remove the packages that were installed only because another package needed
+them and that no installed package needs any more.
+Naming such a package with
+.Cm install
+keeps it.
+.It Cm open Ar file
+Show what a package file is, warn that no signature is checked, ask, and
+install it, with
+.Xr sudo 8
+if necessary.
+.Xr tpkg-open 8
+uses this.
 .It Cm search Op Ar term ...
 Print name, repository, version, architecture, type and description of
 every available package whose name contains
@@ -310,6 +334,7 @@ All commands except
 .Cm list ,
 .Cm files ,
 .Cm pristine ,
+.Cm open ,
 .Cm build
 and
 .Cm rebuild-index
@@ -348,6 +373,9 @@ Then every package is fetched into
 and compared with the
 .Li SHA256
 field of the index.
+If the program
+.Xr curl 1
+is there, up to eight are fetched at the same time.
 A file that is in the cache already with the right checksum is not fetched
 again.
 Packages of a
@@ -365,6 +393,8 @@ changed configuration files (below).
 Directories are created with mode 0755.
 Regular files are written with the permission bits of the archive; an
 existing file is unlinked first, never written through.
+A file of the base system is kept; see
+.Sx Files of the base system .
 Symbolic and hard links are made; a symbolic link is not put in the place
 of an existing directory.
 Owner and group of the archive are not used: the files belong to root.
@@ -404,16 +434,27 @@ differs both from the recorded checksum and from the file in the new
 package, the file on disk is kept and the new version is written next to it
 as
 .Ar file Ns Pa .tpkg-new .
+.Ss Files of the base system
+When a package brings a file that the base system has too, such as
+.Pa /bin/sh ,
+the one of the base system is moved to the same path below
+.Pa /var/tpkg/base .
+It comes back when the package is removed.
+.Xr tnu-update 8
+puts new versions of such files there and leaves the package's alone.
 .Ss Package files on the command line
-A package file given to
+All package files given to
 .Cm install
-is unpacked after the packages from repositories.
-It is not checked against any signature or checksum, its dependencies are
-not looked at, and no confirmation is asked for it.
+are read first; if one is not a package nothing is installed.
+What they depend on is taken from the other files on the command line or from
+the repositories.
+They are unpacked after the packages from repositories.
+A package file is not checked against any signature or checksum, and if there
+is nothing else to install no confirmation is asked.
 .Ss Triggers
-After packages were unpacked
+After packages were unpacked or removed
 .Nm
-runs the following commands, each only if a file was installed under the
+runs the following commands, each only if a file changed under the
 directory beside it and the command is found in
 .Ev PATH :
 .Bl -column "/usr/share/glib-2.0/schemas/" "command"
@@ -423,6 +464,7 @@ directory beside it and the command is found in
 .It Pa /usr/lib/gdk-pixbuf-2.0/ Ta Li gdk-pixbuf-query-loaders --update-cache
 .It Pa /usr/lib/gio/modules/ Ta Li gio-querymodules /usr/lib/gio/modules
 .It Pa /usr/share/applications/ Ta Li update-desktop-database -q /usr/share/applications
+.It Pa /usr/share/icons/ Ns Ar theme Ns Pa / Ta Li gtk-update-icon-cache -q -t -f /usr/share/icons/ Ns Ar theme
 .El
 .Pp
 The packages that are part of an installation image were unpacked when
@@ -629,6 +671,8 @@ The index of each repository as
 .Cm update
 fetched it.
 The list of a repository that is no longer configured is not used.
+.It Pa /var/tpkg/base
+Files of the base system that packages have replaced.
 .It Pa /var/tpkg/cache
 Downloaded package files.
 .It Pa /var/tpkg/installed/ Ns Ar name
@@ -639,10 +683,12 @@ One directory for each installed package:
 (the paths it owns, one on a line),
 .Pa origin
 (the repository it came from, or
-.Li local )
-and
+.Li local ) ,
 .Pa conffiles
-(checksum and path of its configuration files as installed).
+(checksum and path of its configuration files as installed)
+and
+.Pa auto
+(empty; there if the package came as a dependency).
 .It Pa /var/tpkg/triggers-pending
 Its presence makes the system run
 .Dq tpkg triggers
@@ -690,6 +736,8 @@ without an argument;
 any failure.
 .It 2
 .Cm pristine
+or
+.Cm open
 without a file.
 .It 100
 .Cm install ,
@@ -697,7 +745,7 @@ without a file.
 .Cm upgrade :
 a package or dependency is in no repository, there is not enough free
 space, a package could not be fetched, failed its checksum or could not be
-unpacked.
+unpacked, or a file on the command line is not a package.
 .El
 .Sh EXAMPLES
 Refresh the indexes and upgrade everything:
@@ -790,8 +838,6 @@ Version requirements in
 are not checked, and there are no conflicts, alternatives or virtual
 packages.
 .It
-There is no
-.Cm autoremove ;
 .Cm purge
 is
 .Cm remove .
@@ -806,15 +852,16 @@ There is no
 argument, and unknown options are ignored without a message.
 .El
 .Sh SEE ALSO
+.Xr curl 1 ,
 .Xr sources.list 5 ,
 .Xr tpkg.conf 5 ,
 .Xr tnu-setup 8 ,
 .Xr tnu-update 8 ,
-.Xr tnusnap 8
+.Xr tnusnap 8 ,
+.Xr tpkg-open 8
 .Sh BUGS
 .Cm remove
-does not run the triggers and leaves the directories of a legacy package
-behind, as well as
+leaves the directories of a legacy package behind, as well as
 .Pa .tpkg-new
 files.
 .Pp
@@ -831,6 +878,6 @@ repository without a signature is accepted, and so is a package without a
 .Li SHA256
 field.
 .Pp
-A package can be installed while a package it conflicts with by file name
-is installed: the later one overwrites the files of the earlier one, and
-removing either deletes them.
+A package can be installed while another one has files of the same name:
+the later one replaces the files of the earlier one, which do not come back
+when it is removed.

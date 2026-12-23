@@ -1,184 +1,210 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt TAR 1
 .Os
 .Sh NAME
 .Nm tar
-.Nd create, list and extract tar archives
+.Nd pack files into an archive and unpack them
 .Sh SYNOPSIS
 .Nm
 .Fl c
-.Op Fl v
-.Fl f Ar archive
+.Op Fl ahjPvz
+.Op Fl J
+.Op Fl C Ar directory
+.Op Fl f Ar archive
+.Op Fl T Ar list
+.Op Fl X Ar list
 .Op Ar
 .Nm
-.Fl t
-.Op Fl v
-.Fl f Ar archive
-.Nm
 .Fl x
-.Op Fl v
+.Op Fl jkmOopPvz
+.Op Fl J
+.Op Fl C Ar directory
+.Op Fl f Ar archive
+.Op Ar member ...
+.Nm
+.Fl t
+.Op Fl jvz
+.Op Fl J
+.Op Fl f Ar archive
+.Op Ar member ...
+.Nm
+.Fl r
+.Op Fl hPv
 .Op Fl C Ar directory
 .Fl f Ar archive
+.Op Ar
 .Sh DESCRIPTION
 .Nm
-writes files and directories into an
-.Ar archive
-in the ustar format, lists an archive, or extracts all of it.
-The first argument holds the mode and may be written without the dash:
-.Dq tar xvf a.tar .
-An option that takes a value must be the last letter of its argument;
-the value is the rest of that argument or the next one.
-.Pp
-The options are as follows:
+writes files and directories into one archive, lists it or gets them out
+again.
+The dash of the first argument may be left out, as in
+.Dq tar xf a.tar .
+One of these says what to do:
 .Bl -tag -width Ds
-.It Fl c
-Create
-.Ar archive
-from the operands, replacing a file of that name.
-A directory is stored with everything below it.
-A leading slash is removed from the names.
-Symbolic links are not followed.
-An operand that does not exist is skipped without a message, and a file
-that cannot be read is stored empty.
-Without operands the archive is empty.
-.It Fl t
-List the names of the members, one per line.
-.It Fl x
-Extract every member.
-Directories, and missing directories on the way to a file, are created
-with mode 755, whatever the archive says.
-A regular file gets the permission bits of the archive and replaces a file
-of the same name.
-A symbolic link is created if nothing of its name exists.
-A leading slash is removed from the names.
-.It Fl C Ar directory
-With
-.Fl x ,
-extract below
-.Ar directory
-instead of the current directory.
-.It Fl f Ar archive
-The archive file.
-The option is required;
-.Ql -
-is not the standard input or output but a file of that name.
-.It Fl v
-With
-.Fl c
-and
-.Fl x ,
-print the name of every member as it is handled.
-With
-.Fl t ,
-print the mode and the size in bytes before the name.
+.It Fl c , -create
+Write a new archive of the
+.Ar file
+operands, directories with all they contain.
+.It Fl r , -append
+Add files at the end of an archive that is not compressed.
+.It Fl t , -list
+List what is in the archive.
+.It Fl x , -extract
+Unpack it into the current directory.
 .El
 .Pp
-If more than one mode is given,
-.Fl c
-is taken first, then
-.Fl t ,
-then
-.Fl x .
-With none of them the archive is read and nothing else happens.
-Operands after the archive are ignored with
+With
 .Fl t
 and
-.Fl x :
-the whole archive is always listed or extracted.
-Other options are ignored without a message.
-.Ss Archive format
-.Nm
-writes ustar headers.
-Every member is stored with owner and group 0 and with the time of the
-call as its time of modification; the permission bits are those of the file.
-A name longer than 100 bytes is split at a slash into the prefix and
-name fields of the header.
-The archive is closed by two empty blocks and is not padded further.
+.Fl x
+operands select members; a directory stands for what is in it.
 .Pp
-On reading,
-.Nm
-understands ustar and old tar headers, the long names and long link
-names of GNU tar, the
-.Va path
-and
-.Va linkpath
-records of pax extended headers, and numbers in the GNU binary form.
-A leading
-.Ql ./
-is removed from every name.
-The header checksum is not verified.
-Owner, group and time of the members are not restored.
-.Pp
-Compression is not handled.
-A compressed archive must be expanded first, for instance with
+The options for all are:
+.Bl -tag -width Ds
+.It Fl C Ar directory , Fl -directory Ns = Ns Ar directory
+Go to this directory first.
+.It Fl f Ar archive , Fl -file Ns = Ns Ar archive
+The archive;
+.Ql -
+is the standard input or output.
+Without the option it is
+.Ev TAPE
+or else the standard input or output.
+.It Fl z , j , J , Fl -zstd
+The archive is compressed with
 .Xr gzip 1 ,
-which is not part of the base system;
-.Nm
-itself does not recognize one and shows nothing, or nonsense.
+bzip2, xz or zstd.
+It is only needed when writing: reading, the format is recognised.
+.It Fl a , -auto-compress
+When writing, choose the compression by the suffix of the archive:
+.Pa .gz , .tgz , .bz2 , .tbz , .xz , .txz
+or
+.Pa .zst .
+.It Fl I Ar program , Fl -use-compress-program Ns = Ns Ar program
+Compress with this program: gzip, pigz, bzip2, xz or zstd.
+.It Fl v , -verbose
+Print the names.
+Given twice, or with
+.Fl t ,
+print mode, owner, size and date too.
+.It Fl -exclude Ns = Ns Ar pattern
+Leave out files that match.
+.It Fl X Ar list , Fl -exclude-from Ns = Ns Ar list
+The same with the patterns in a file, one on each line.
+.It Fl P , -absolute-names
+Keep the slash at the beginning of names.
+.El
 .Pp
-The archive is held in memory as a whole, both when it is written and
-when it is read.
-.Sh EXIT STATUS
+For writing:
+.Bl -tag -width Ds
+.It Fl h , -dereference
+Store what symbolic links point to.
+.It Fl T Ar list , Fl -files-from Ns = Ns Ar list
+Read names from this file, separated by new lines or zero bytes.
+.It Fl -exclude-vcs
+Leave out the directories of version control systems.
+.It Fl -mode Ns = Ns Ar mode , Fl -mtime Ns = Ns Ar date , Fl -owner Ns = Ns Ar name , Fl -group Ns = Ns Ar name
+Store these instead of those of the files.
+The mode is octal; the date is one that
+.Xr date 1
+reads, or a file; after a name may follow
+.Ql \&:
+and the number.
+.It Fl -no-recursion
+Directories without what they contain.
+.It Fl -one-file-system
+Do not go into other file systems.
+.It Fl -remove-files
+Remove the files once they are in the archive.
+.El
+.Pp
+For unpacking:
+.Bl -tag -width Ds
+.It Fl k , -keep-old-files , -skip-old-files
+Leave existing files as they are.
+.Fl -keep-newer-files
+does so for those that are newer.
+.It Fl m , -touch
+Do not restore the times.
+.It Fl O , -to-stdout
+Write the files to the standard output.
+.It Fl o , -no-same-owner
+Do not restore the owners, which root does otherwise.
+.It Fl p , -preserve-permissions
+Restore the modes exactly, without the file mode creation mask; the default
+for root.
+.It Fl -strip-components Ns = Ns Ar number
+Remove so many directories from the front of each name.
+.It Fl -numeric-owner
+Use the numbers of owners, not their names.
+.It Fl -wildcards
+Take operands as patterns.
+.El
+.Pp
+A slash at the beginning of a name is removed, and members with
+.Pa ..
+in their name are skipped, unless
+.Fl P
+is given.
+.Ss Formats
 .Nm
-exits 0, and 1 when it is called without arguments, when
-.Fl f
-is missing, or when the archive cannot be read or written.
-Members that cannot be stored or extracted do not change the status.
+reads the ustar, GNU and pax formats and writes ustar, with the GNU
+extension for long names.
+It stores files, directories, hard and symbolic links, devices and FIFOs.
+Sockets are left out.
+The files of a directory are stored in the order of their names, so the same
+files give the same archive.
+The archive itself is never stored in itself.
+.Sh ENVIRONMENT
+.Bl -tag -width TAPE
+.It Ev TAPE
+The archive without
+.Fl f .
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Everything was done.
+.It 1
+A file changed while it was read.
+.It 2
+An error occurred, or a member named does not exist.
+.El
 .Sh EXAMPLES
-Archive a directory, look at the result and unpack it elsewhere:
-.Bd -literal -offset indent
-tar -cf /tmp/etc.tar /etc
-tar -tvf /tmp/etc.tar
-tar -xf /tmp/etc.tar -C /mnt
-.Ed
+.Dl tar czf home.tar.gz -C /home alice
+.Pp
+.Dl tar tvf home.tar.gz
+.Pp
+.Dl tar xf source-1.0.tar.xz --strip-components=1 -C source
 .Sh DIAGNOSTICS
 .Bl -diag
-.It "Usage: tar -c|-x|-t [-v] -f ARCHIVE [FILES...]"
-There are no arguments.
-.It "tar: -f ARCHIVE required"
-No
-.Fl f
-option was found.
+.It "%s is not installed (tpkg install %s)"
+The archive is compressed with a program that is not there.
+.It "%s: not found in the archive"
+No member has that name.
 .El
 .Sh COMPATIBILITY
-The options
-.Fl z ,
-.Fl j ,
-.Fl J ,
+.Fl u
+does the same as
 .Fl r ,
-.Fl u ,
-.Fl p ,
-.Fl k ,
-.Fl O ,
-.Fl T ,
-.Fl X ,
-.Fl -exclude
+also for files that have not changed.
+.Pp
+Many options of GNU tar are accepted and change nothing, among them
+.Fl -sort ,
+.Fl -format ,
+.Fl -sparse ,
+.Fl -totals ,
+.Fl b
 and
-.Fl -strip-components
-are not there, single members cannot be extracted, and an archive cannot
-be read from a pipe.
+.Fl S .
+Extended attributes and access control lists are not stored, with or without
+.Fl -xattrs
+and
+.Fl -acls .
 .Sh SEE ALSO
 .Xr gzip 1 ,
-.Xr tpkg 8
+.Xr tnusnap 8
 .Sh BUGS
-.Fl c
-stores a symbolic link without its target, so
-.Fl x
-does not create it again.
-Devices, FIFOs and sockets are opened and read like regular files.
-.Pp
-.Fl x
-writes hard links, devices and FIFOs of an archive as regular files, shows
-no message when a member cannot be written, and does not refuse names with
-.Ql ..
-components: extract archives of unknown origin in an empty directory, and
-look at them with
-.Fl t
-first.
-.Pp
-.Fl t Fl v
-shows symbolic links as regular files.
-.Pp
-A name of more than 100 bytes whose last component is longer than 100
-bytes, or that has no slash in its first 155 bytes, is stored wrongly.
+A symbolic link in an archive is followed by the members after it.
+Do not unpack an archive you do not trust as root.

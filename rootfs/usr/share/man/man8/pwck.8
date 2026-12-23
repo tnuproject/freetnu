@@ -1,0 +1,26 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt PWCK 8
+.Os
+.Sh NAME
+.Nm pwck
+.Nd check the account files
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+reads
+.Xr passwd 5 ,
+.Xr shadow 5
+and
+.Xr group 5
+and prints what does not fit: lines that are not valid, names that are
+there twice, groups, home directories and shells that do not exist, and
+members and passwords of nobody.
+It changes nothing.
+.Sh EXIT STATUS
+0 when everything fits, 2 when something was printed, 1 when the caller
+is not root.
+.Sh SEE ALSO
+.Xr useradd 8 ,
+.Xr usermod 8

@@ -1,81 +1,77 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt FILE 1
 .Os
 .Sh NAME
 .Nm file
-.Nd guess the type of files
+.Nd tell what kind of file it is
 .Sh SYNOPSIS
 .Nm
+.Op Fl bEhiLNs
+.Op Fl F Ar separator
+.Op Fl f Ar list
+.Op Fl -mime-encoding
+.Op Fl -mime-type
 .Ar
 .Sh DESCRIPTION
 .Nm
-prints one line for each
-.Ar file :
-its name, a colon and the first of these descriptions that applies.
+looks at the beginning of each
+.Ar file ,
+up to 256 KiB, and prints what it is: a program and the machine it is for, a
+script and its interpreter, a picture and its size, an archive, a file system,
+text and its encoding, or
+.Dq data .
+.Ql -
+is the standard input.
 .Pp
-.Bl -tag -width Ds -compact
-.It Li directory
-.It Li "symbolic link to" Ar target
-The link itself is examined, not what it points to.
-.It Li "character special"
-.It Li empty
-A file of length 0.
-.It Li "ELF 64-bit LSB executable, x86-64, statically linked, FreeTNU"
-The contents begin with the four bytes of the ELF magic number.
-.It Li "script, interpreter" Ar path
-The contents begin with
-.Ql #! ;
-.Ar path
-is the rest of the first line, as far as it lies within the first 64
-bytes.
-.It Li "FreeTNU package (tpkg, ustar)"
-A tar archive
-.Po
-.Dq ustar
-at offset 257
-.Pc
-whose name ends in
-.Pa .tpkg .
-.It Li "POSIX tar archive"
-Any other tar archive.
-.It Li "UTF-8 text"
-The whole contents are valid UTF-8, which includes plain ASCII.
-.It Li data
-Anything else.
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl b , -brief
+Do not print the name.
+.It Fl E
+Exit 1 if a file cannot be opened.
+.It Fl F Ar separator , Fl -separator Ns = Ns Ar separator
+Print this after the name instead of a colon.
+.It Fl f Ar list , Fl -files-from Ns = Ns Ar list
+Read names from this file, one on each line.
+.It Fl h , -no-dereference
+Describe a symbolic link itself.
+.It Fl i , I , -mime
+The MIME type and encoding.
+.Fl -mime-type
+and
+.Fl -mime-encoding
+print one of them.
+.It Fl L , -dereference
+Follow symbolic links.
+.It Fl N , -no-pad
+Do not line up the descriptions.
+.It Fl s , -special-files
+Read block devices too, for the file system on them.
 .El
-.Pp
-There are no options: every argument is a file name, also one that
-begins with a dash.
-The standard input is not examined.
-A file that is not a directory, a symbolic link or a character device
-is read into memory as a whole.
 .Sh EXIT STATUS
-.Nm
-always exits 0.
-.Sh DIAGNOSTICS
-.Bl -diag
-.It "name: cannot open"
-Printed on the standard output, in place of a description, for a
-.Ar file
-that does not exist or cannot be examined.
+.Bl -tag -width Ds -compact
+.It 0
+Everything was looked at.
+A file that cannot be opened is no error without
+.Fl E .
+.It 1
+A wrong use, or see
+.Fl E .
 .El
+.Sh EXAMPLES
+.Dl file -b --mime-type picture.png
+.Pp
+.Dl file -s /dev/sda1
 .Sh COMPATIBILITY
-There is no magic database.
-All options
-.Pq Fl b , Fl i , Fl L , Fl s , Fl z No and the rest
-are missing.
+The kinds are part of the program: there is no
+.Pa magic
+file.
+.Fl 0 , k , n , p
+and
+.Fl z
+are accepted and change nothing; compressed files are not looked into.
 .Sh SEE ALSO
 .Xr ls 1 ,
 .Xr stat 1 ,
-.Xr xxd 1
-.Sh BUGS
-The ELF description is the same for every ELF file; the class, the
-machine and the kind of linking are not read from the file.
-.Pp
-A file that cannot be read is described as
-.Dq empty .
-.Pp
-Block devices, FIFOs and sockets are opened and read like regular files:
-.Nm
-blocks on a FIFO and reads a whole disk into memory.
+.Xr strings 1

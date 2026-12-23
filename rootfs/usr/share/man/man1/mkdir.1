@@ -1,10 +1,10 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt MKDIR 1
 .Os
 .Sh NAME
 .Nm mkdir
-.Nd make directories
+.Nd create directories
 .Sh SYNOPSIS
 .Nm
 .Op Fl pv
@@ -13,51 +13,45 @@
 .Sh DESCRIPTION
 .Nm
 creates each
-.Ar directory ,
-with the permissions 755 as far as the file creation mask of the process
-allows.
+.Ar directory
+with mode 777 less the file mode creation mask.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
-.It Fl m Ar mode
-Ask for the permissions
-.Ar mode ,
-an octal number, instead of 755.
-The mask still applies.
-A
-.Ar mode
-that is not an octal number is ignored.
-.It Fl p
-Create the missing parent directories too, with the same permissions, and
-do not complain if
-.Ar directory
-exists.
-.It Fl v
-Print
-.Dq "mkdir: created directory 'directory'"
-for each operand that did not fail.
+.It Fl m Ar mode , Fl -mode Ns = Ns Ar mode
+Give the new directory exactly this mode, in octal or in letters as for
+.Xr chmod 1 .
+Parents made by
+.Fl p
+do not get it.
+.It Fl p , -parents
+Create missing parent directories as well.
+A directory that exists is no error.
+The owner can always write to and enter the parents made.
+.It Fl v , -verbose
+Print a line for each directory created.
 .El
-.Pp
-Other options are ignored.
 .Sh EXIT STATUS
 .Ex -std
 .Sh EXAMPLES
-.Dl mkdir -p -m 700 ~/.config/app/cache
+.Dl mkdir -p src/lib/tests
+.Pp
+.Dl mkdir -m 700 private
 .Sh DIAGNOSTICS
 .Bl -diag
-.It "mkdir: missing operand"
-No directory was named.
-.It "mkdir: cannot create directory 'directory': File exists"
-The directory could not be made, for the reason shown.
+.It "mkdir: no directory given"
+There is no operand.
+.It "mkdir: invalid mode '%s'"
+The argument of
+.Fl m
+is not a mode.
+.It "mkdir: cannot create directory '%s': %s"
+The reason follows.
+The other operands are still tried.
 .El
 .Sh COMPATIBILITY
-.Ar mode
-cannot be symbolic
-.Pq Ql u=rwx,go= .
+.Fl Z
+is accepted and changes nothing.
 .Sh SEE ALSO
 .Xr chmod 1 ,
 .Xr rmdir 1
-.Sh BUGS
-With
-.Fl p ,
-an operand that exists but is not a directory is not an error.

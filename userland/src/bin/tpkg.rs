@@ -531,7 +531,7 @@ fn install_inner(names: &[String], yes: bool, reinstall: bool, only_download: bo
         if !inst.contains_key(n) && !repo.iter().any(|r| r == n) && !heads.iter().any(|h| h.name == n) { repo.push(String::from(n)); }
     }
     let plan = match resolve(&repo, &av, &if reinstall { BTreeMap::new() } else { inst.clone() }) { Ok(p) => p, Err(e) => { eprintln!("E: {}", e); return 100; } };
-    let plan: Vec<Pkg> = plan.into_iter().filter(|p| reinstall || inst.get(&p.name).map_or(true, |i| vercmp(&p.version, &i.version) == core::cmp::Ordering::Greater)).collect();
+    let plan: Vec<Pkg> = plan.into_iter().filter(|p| (reinstall && names.contains(&p.name)) || inst.get(&p.name).map_or(true, |i| vercmp(&p.version, &i.version) == core::cmp::Ordering::Greater)).collect();
     if plan.is_empty() && local.is_empty() { for n in &repo { if let Some(i) = inst.get(n) { println!("{} is already the newest version ({}).", n, i.version); } } return 0; }
     if !plan.is_empty() {
         if !brief { println!("The following packages will be \x1b[1minstalled\x1b[0m:"); }
