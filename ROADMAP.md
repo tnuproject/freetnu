@@ -130,6 +130,13 @@
   mask; MSG_CTRUNC
 - [x] Interactive SSH logins: descriptors sent over a stream socket stay with
   their bytes, no made-up IP options (`tests/qemu/server-session.txt`)
+- [x] ptrace (breakpoints, single steps, system calls, followed children and
+  threads), signals with siginfo, job control, POSIX timers, seccomp filters,
+  file locks, message queues, pidfds; directory, root and umask shared by the
+  threads of a process (`tests/progs/posix.c`, `tests/qemu/posix.txt`)
+- [x] Graphics drivers i915, radeon and amdgpu (OpenBSD's port of Linux's DRM)
+  as kernel images, with their firmware and Mesa's Vulkan and video drivers in
+  the desktop edition. They compile and link; not yet run on real hardware
 
 ## Done (0.6.0, virtual machines)
 

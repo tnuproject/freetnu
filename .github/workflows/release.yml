@@ -67,7 +67,7 @@ jobs:
           # answer 403: only Ubuntu's own archive is needed here
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get update || sudo apt-get update -o APT::Update::Error-Mode=any || true
-          sudo apt-get install -y --no-install-recommends xorriso musl-tools qemu-system-x86 build-essential
+          sudo apt-get install -y --no-install-recommends xorriso musl-tools qemu-system-x86 build-essential clang lld llvm
 
       - uses: dtolnay/rust-toolchain@stable
         with:

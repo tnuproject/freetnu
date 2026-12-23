@@ -7,6 +7,8 @@ packages=dbus kwin plasma-workspace plasma-desktop xdg-desktop-portal-kde kscree
 packages=breeze breeze-icons breeze-cursors sddm sddm-breeze konsole dolphin plasma-nm networkmanager-cli
 packages=font-dejavu gsettings-desktop-schemas shared-mime-info mesa-dri-gallium mesa-egl dash-binsh
 packages=pipewire wireplumber pipewire-pulse pipewire-alsa plasma-pa alsa-utils
+# the GPU: firmware for the kernel's drivers, Vulkan and video for Intel and AMD
+packages=i915-firmware radeon-firmware amdgpu-firmware mesa-vulkan-intel mesa-vulkan-ati mesa-va-gallium intel-media-driver
 # in this order: the buses first, the login screen last
 services=dbus logind nm upower udisks sddm
 sysctl=kernel.profile=desktop
