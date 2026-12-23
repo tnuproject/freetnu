@@ -164,10 +164,8 @@
 The goal of 1.0: a kernel comparable to FreeBSD, a real alternative to
 Linux, that runs Steam games through ProtonTNU (a fork of Proton-GE).
 
-- **0.4.x**: runtime PM for idle PCI devices; ext4 64bit/metadata_csum
-  write support.
-- **0.5.1**: bubblewrap for the Steam Runtime container (pressure-vessel);
-  a 32-bit runtime.
+- Next: runtime PM for idle PCI devices; ext4 64bit/metadata_csum write
+  support; PID and network namespaces, overlay file systems.
 - **0.5.2**: Steam client; **ProtonTNU** (a fork of Proton-GE).
 - **0.5.x**: block I/O that sleeps instead of spinning, MSI for NVMe, AHCI
   and audio; finer kernel locking (the big kernel lock split up);

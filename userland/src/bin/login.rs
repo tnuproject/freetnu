@@ -55,8 +55,7 @@ fn main() -> i32 {
         let u = user.unwrap();
         if let Some(why) = users::refused(&name) { println!("\n{}", why); sys::sleep_ms(1500); continue; }
         if users::must_change(&name) && !users::renew(&name) { continue; }
-        let (_, nsec) = sys::clock_realtime();
-        let _ = nsec;
+        users::screen_works();
         let last = format!("/var/log/lastlog.{}", u.name);
         if let Ok(prev) = fs::read_to_string(&last) { println!("Last login: {}", prev.trim()); }
         let _ = fs::write(&last, format!("{} on {}", tnu::time::format_date(tnu::time::now()), tty_name()).as_bytes());

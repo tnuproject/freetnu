@@ -144,6 +144,12 @@ pub fn must_change(user: &str) -> bool {
     !f.get(1).is_none_or(|h| h.is_empty()) && n(2) == Some(0) || matches!((n(2), n(4)), (Some(d), Some(m)) if m < 99999 && today() > d + m)
 }
 
+/// Somebody has logged in at this computer, so its screen shows something:
+/// the graphics driver on trial (gfx-driver.sh) has passed.
+pub fn screen_works() {
+    if crate::sys::rename("/var/lib/gfx/trying", "/var/lib/gfx/good") == 0 { crate::sys::sync(); }
+}
+
 /// Asks for a new password and sets it: for one that has run out.
 pub fn renew(user: &str) -> bool {
     crate::println!("The password must be changed now.");

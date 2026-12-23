@@ -40,7 +40,7 @@ fn checkpass() -> i32 {
         if n == buf.len() { break; }
     }
     let pw = core::str::from_utf8(&buf[..n]).unwrap_or("").trim_end_matches(|c| c == '\0' || c == '\n');
-    if users::check_password(&user, pw) { 0 } else { sys::sleep_ms(1000); 1 }
+    if users::check_password(&user, pw) { users::screen_works(); 0 } else { sys::sleep_ms(1000); 1 }
 }
 
 fn invoker() -> users::User {
