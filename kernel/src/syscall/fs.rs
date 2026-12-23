@@ -311,7 +311,7 @@ pub fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32)
                 (None, Some(v)) => Some(alloc::format!("/dev/tty{}", v + 1)),
                 _ => None,
             };
-            match p.and_then(|p| vfs::lookup(&p, true).ok().map(|n| (n, p))) { Some(x) => x, None => (node, path) }
+            match p.and_then(|p| vfs::lookup(&p, true).ok().map(|n| (n, p))) { Some(x) => x, None if flags & O_PATH == 0 => return -6, None => (node, path) } // ENXIO
         }
         Some(Device::Ptmx) if flags & O_PATH == 0 => {
             let i = match crate::pty::alloc(uid) { Ok(i) => i, Err(e) => return e };

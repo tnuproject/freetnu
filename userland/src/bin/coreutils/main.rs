@@ -39,7 +39,7 @@ const UTILS: &[(&str, Util)] = &[
     ("reset", |_| { print!("\x1bc"); term::cooked(); 0 }), ("rev", rev), ("rm", files::rm), ("rmdir", files::rmdir), ("seq", seq),
     ("sha256sum", sums), ("sha1sum", sums), ("sha512sum", sums), ("md5sum", sums), ("cksum", cksum), ("od", od),
     ("sed", sed::main), ("awk", awk::main), ("fgrep", grep), ("paste", paste), ("comm", comm), ("fold", fold), ("tac", tac), ("expand", expand), ("unexpand", expand), ("strings", strings), ("split", split),
-    ("timeout", timeout), ("nohup", nohup), ("nice", nice), ("install", install), ("truncate", truncate), ("mkfifo", mkfifo), ("getconf", getconf), ("sleep", sleep), ("sort", sort), ("stat", extra::stat), ("stty", stty), ("sysctl", sysctl), ("sync", |_| { tnu::sys::sync(); 0 }), ("ktrace", ktrace),
+    ("timeout", timeout), ("nohup", nohup), ("nologin", |_| { println!("This account is not available."); 1 }), ("nice", nice), ("install", install), ("truncate", truncate), ("mkfifo", mkfifo), ("getconf", getconf), ("sleep", sleep), ("sort", sort), ("stat", extra::stat), ("stty", stty), ("sysctl", sysctl), ("sync", |_| { tnu::sys::sync(); 0 }), ("ktrace", ktrace),
     ("tail", tail), ("tar", tar::tar), ("tee", tee), ("test", test), ("[", test), ("top", top), ("touch", files::touch),
     ("tr", tr), ("true", |_| 0), ("tty", |_| { match sys::readlink("/proc/self/fd/0") { Ok(p) if p.starts_with("/dev/") => { println!("{}", if p == "/dev/console" { "/dev/tty1" } else { &p }); 0 } _ => { println!("not a tty"); 1 } } }), ("umount", mount::umount),
     ("uname", uname), ("uniq", uniq), ("uptime", uptime), ("users", whoami), ("watch", watch), ("wc", wc),

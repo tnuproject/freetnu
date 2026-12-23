@@ -1,0 +1,3 @@
+# the shells an account may choose with chsh; packages add theirs
+/bin/sh
+/bin/tsh

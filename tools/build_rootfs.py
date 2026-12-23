@@ -466,6 +466,9 @@ def zoneinfo():
         if os.path.isdir(s): shutil.copytree(s, t, dirs_exist_ok=True)
         elif os.path.isfile(s): shutil.copyfile(s, t)
 
+# a password "of day 0" would have to be changed at the first login
+DAY = 20000
+
 def shadow_hash(pw):
     salt = os.urandom(8).hex()
     return f"$tnu${salt}${hashlib.sha256((salt + pw).encode()).hexdigest()}"
@@ -491,8 +494,11 @@ def main():
     install("coreutils", f"{STAGE}/bin/coreutils")
     for n in COREUTILS: hardlink(f"{STAGE}/bin/coreutils", f"{STAGE}/bin/{n}")
     install("tnu-auth", f"{STAGE}/usr/bin/tnu-auth", 0o4755)
-    for n in ["su", "sudo", "passwd", "chpasswd"]: hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/bin/{n}")
-    for n in ["useradd", "userdel", "adduser"]: hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/sbin/{n}") if os.makedirs(f"{STAGE}/usr/sbin", exist_ok=True) is None else None
+    for n in ["su", "sudo", "passwd", "chpasswd", "chsh"]: hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/bin/{n}")
+    os.makedirs(f"{STAGE}/usr/sbin", exist_ok=True)
+    install("accounts", f"{STAGE}/usr/sbin/useradd")
+    for n in ["adduser", "usermod", "userdel", "deluser", "groupadd", "addgroup", "groupmod", "groupdel", "delgroup", "gpasswd", "chage", "pwck"]: hardlink(f"{STAGE}/usr/sbin/useradd", f"{STAGE}/usr/sbin/{n}")
+    hardlink(f"{STAGE}/bin/coreutils", f"{STAGE}/sbin/nologin")
     install("netutils", f"{STAGE}/sbin/netutils")
     for n in ["ifconfig", "route", "dhclient", "arp", "timesync", "ntpdate"]: hardlink(f"{STAGE}/sbin/netutils", f"{STAGE}/sbin/{n}")
     for n in ["ping", "ping6", "netstat", "host", "nslookup", "nc", "httpget"]: hardlink(f"{STAGE}/sbin/netutils", f"{STAGE}/bin/{n}")
@@ -530,7 +536,7 @@ def main():
         shutil.copytree(os.path.join(ROOT, "docs/handbook"), f"{STAGE}/usr/share/doc/freetnu/handbook")
         for doc in sorted(f for f in os.listdir(os.path.join(ROOT, "docs")) if f.endswith(".md")): shutil.copyfile(os.path.join(ROOT, "docs", doc), f"{STAGE}/usr/share/doc/freetnu/{doc}")
     with open(f"{STAGE}/etc/shadow", "w") as f:
-        f.write(f"root:{shadow_hash('freetnu')}:0:0:99999:7:::\nliveuser::0:0:99999:7:::\nnobody:!:0:0:99999:7:::\n")
+        f.write(f"root:{shadow_hash('freetnu')}:{DAY}:0:99999:7:::\nliveuser::{DAY}:0:99999:7:::\nnobody:!:{DAY}:0:99999:7:::\n")
     # programs and libraries of the base system: tnu-setup never removes a
     # package that replaced one of these (dash's /bin/sh), it would leave a hole
     base = sorted("/" + os.path.relpath(os.path.join(d, f), STAGE) for top in ("bin", "sbin", "lib", "usr/bin", "usr/sbin", "usr/lib", "usr/libexec")

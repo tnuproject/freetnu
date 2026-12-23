@@ -1,4 +1,4 @@
-//! Privilege tools (installed setuid root): su, sudo, passwd, useradd, userdel.
+//! Privilege tools (installed setuid root): su, sudo, passwd, chpasswd, chsh.
 #![no_std]
 #![no_main]
 use tnu::prelude::*;
@@ -10,7 +10,7 @@ fn main() -> i32 {
     let a = env::args();
     match fs::basename(&a[0]) {
         "su" => su(&a), "sudo" => sudo(&a), "passwd" => passwd(&a), "chpasswd" => chpasswd(),
-        "useradd" | "adduser" => useradd(&a), "userdel" => userdel(&a),
+        "chsh" => chsh(&a),
         "tnu-checkpass" => checkpass(),
         x => { eprintln!("tnu-auth: unknown applet {}", x); 1 }
     }
@@ -48,30 +48,63 @@ fn invoker() -> users::User {
     users::by_uid(uid).unwrap_or(users::User { name: format!("{}", uid), uid, gid: uid, gecos: String::new(), home: String::from("/"), shell: String::from("/bin/tsh") })
 }
 
-fn exec_shell(u: &users::User, login: bool, cmd: Option<&str>) -> i32 {
+/// A login starts with a clean environment, in the home directory.
+fn exec_shell(u: &users::User, login: bool, keep: bool, args: &[&str]) -> i32 {
     users::switch_to(u);
-    let mut envp: Vec<String> = env::vars().into_iter().filter(|v| !v.starts_with("HOME=") && !v.starts_with("USER=") && !v.starts_with("LOGNAME=") && !v.starts_with("PATH=")).collect();
-    envp.push(format!("HOME={}", u.home)); envp.push(format!("USER={}", u.name)); envp.push(format!("LOGNAME={}", u.name));
-    envp.push(String::from("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin:/Applications/.bin"));
-    if login { sys::chdir(&u.home); }
+    let ours = |v: &String| ["HOME=", "USER=", "LOGNAME=", "SHELL=", "PATH="].iter().any(|n| v.starts_with(n));
+    let mut envp: Vec<String> = env::vars().into_iter().filter(|v| if login { v.starts_with("TERM=") || v.starts_with("LANG=") } else { keep || !ours(v) }).collect();
+    if !keep || login {
+        envp.push(format!("HOME={}", u.home)); envp.push(format!("USER={}", u.name)); envp.push(format!("LOGNAME={}", u.name)); envp.push(format!("SHELL={}", u.shell));
+        envp.push(String::from("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin:/Applications/.bin"));
+    }
+    if login && sys::chdir(&u.home) < 0 { sys::chdir("/"); }
     let argv0 = if login { format!("-{}", fs::basename(&u.shell)) } else { fs::basename(&u.shell).to_string() };
-    let r = match cmd { Some(c) => sys::execve(&u.shell, &[&argv0, "-c", c], &envp), None => sys::execve(&u.shell, &[&argv0], &envp) };
+    let mut argv = vec![argv0.as_str()];
+    argv.extend(args);
+    let r = sys::execve(&u.shell, &argv, &envp);
     eprintln!("cannot execute {}: {}", u.shell, sys::strerror(r));
-    1
+    if r == -2 { 127 } else { 126 }
 }
 
 fn su(a: &[String]) -> i32 {
-    let mut login = false; let mut target = String::from("root"); let mut cmd = None; let mut i = 1;
+    const USAGE: &str = "usage: su [-] [-lmp] [-c command] [-s shell] [user [argument ...]]";
+    let (mut login, mut keep, mut cmd, mut shell, mut rest, mut i) = (false, false, None, None, Vec::<&str>::new(), 1);
     while i < a.len() {
-        match a[i].as_str() { "-" | "-l" | "--login" => login = true, "-c" => { cmd = a.get(i + 1).cloned(); i += 1; } x => target = x.to_string() }
+        let x = a[i].as_str();
+        let value = |i: &mut usize| { *i += 1; a.get(*i).cloned() };
+        match x {
+            // after the user, everything is for the shell
+            _ if !rest.is_empty() => { rest.extend(a[i..].iter().map(|s| s.as_str())); break; }
+            "-" | "-l" | "--login" => login = true,
+            "-m" | "-p" | "--preserve-environment" => keep = true,
+            "-c" | "--command" => cmd = value(&mut i),
+            "-s" | "--shell" => shell = value(&mut i),
+            "-h" | "--help" => { println!("{}", USAGE); return 0; }
+            "--" => { rest.extend(a[i + 1..].iter().map(|s| s.as_str())); break; }
+            _ if x.starts_with("--command=") => cmd = Some(String::from(&x[10..])),
+            _ if x.starts_with("--shell=") => shell = Some(String::from(&x[8..])),
+            _ if x.starts_with('-') => { eprintln!("su: unknown option {}\n{}", x, USAGE); return 1; }
+            _ => rest.push(x),
+        }
         i += 1;
     }
-    let Some(u) = users::by_name(&target) else { eprintln!("su: user {} does not exist", target); return 1 };
-    if sys::getuid() != 0 && users::has_password(&target) {
+    let target = rest.first().copied().unwrap_or("root");
+    let Some(mut u) = users::by_name(target) else { eprintln!("su: user {} does not exist", target); return 1 };
+    let root = sys::getuid() == 0;
+    if !root && users::has_password(target) {
         let pw = users::read_password("Password: ");
-        if !users::check_password(&target, &pw) { sys::sleep_ms(1500); eprintln!("su: Authentication failure"); return 1; }
+        if !users::check_password(target, &pw) { sys::sleep_ms(1500); eprintln!("su: Authentication failure"); return 1; }
     }
-    exec_shell(&u, login, cmd.as_deref())
+    if let Some(why) = users::refused(target).filter(|_| !root) { eprintln!("su: {}", why); return 1; }
+    if let Some(s) = shell {
+        // an account with a shell that is none (nologin) stays closed to others
+        let allowed = fs::read_to_string("/etc/shells").unwrap_or_default();
+        if root || allowed.lines().any(|l| l == u.shell) { u.shell = s; } else { eprintln!("su: using the shell of {}: {}", target, u.shell); }
+    }
+    let mut args = Vec::new();
+    if let Some(c) = &cmd { args.extend(["-c", c]); }
+    args.extend(rest.iter().skip(1));
+    exec_shell(&u, login, keep, &args)
 }
 
 // ------------------------------------------------------------------- sudo
@@ -278,8 +311,55 @@ fn chpasswd() -> i32 {
     code
 }
 
+/// The login shell: one's own among /etc/shells; root anybody's, any program.
+fn chsh(a: &[String]) -> i32 {
+    let me = invoker();
+    let root = sys::getuid() == 0;
+    let shells: Vec<String> = fs::read_to_string("/etc/shells").unwrap_or_default().lines().filter(|l| l.starts_with('/')).map(String::from).collect();
+    let (mut shell, mut user, mut i) = (None, me.name.clone(), 1);
+    while i < a.len() {
+        match a[i].as_str() {
+            "-l" | "--list-shells" => { for s in &shells { println!("{}", s); } return 0; }
+            "-s" | "--shell" => { i += 1; shell = a.get(i).cloned(); }
+            x if x.starts_with('-') => { eprintln!("usage: chsh [-s shell] [user] | chsh -l"); return 1; }
+            x => user = String::from(x),
+        }
+        i += 1;
+    }
+    if !root && user != me.name { eprintln!("chsh: only root may change the shell of {}", user); return 1; }
+    let Some(u) = users::by_name(&user) else { eprintln!("chsh: user '{}' does not exist", user); return 1 };
+    let shell = shell.unwrap_or_else(|| { print!("Login shell of {} [{}]: ", user, u.shell); tnu::io::flush(); String::from(tnu::io::read_line_stdin().unwrap_or_default().trim()) });
+    if shell.is_empty() || shell == u.shell { return 0; }
+    if shell.contains(':') || shell.contains('\n') || !shell.starts_with('/') || !fs::exists(&shell) { eprintln!("chsh: {} is not a program", shell); return 1; }
+    if !root && (!shells.contains(&shell) || !shells.contains(&u.shell)) { eprintln!("chsh: {} is not in /etc/shells", if shells.contains(&shell) { &u.shell } else { &shell }); return 1; }
+    if !root && users::has_password(&user) && !users::check_password(&user, &users::read_password("Password: ")) { eprintln!("chsh: wrong password"); return 1; }
+    sys::setuid(0);
+    process::run(&["/usr/sbin/usermod", "-s", &shell, &user])
+}
+
 fn passwd(a: &[String]) -> i32 {
     let me = invoker();
+    let flags: Vec<&str> = a.iter().skip(1).filter(|x| x.starts_with('-')).map(|x| x.as_str()).collect();
+    let named = a.iter().skip(1).find(|x| !x.starts_with('-')).cloned();
+    if let Some(&f) = flags.first() {
+        let t = named.unwrap_or(me.name.clone());
+        if users::by_name(&t).is_none() { eprintln!("passwd: user '{}' does not exist", t); return 1; }
+        let own = matches!(f, "-S" | "--status") && t == me.name;
+        if sys::getuid() != 0 && !own { eprintln!("passwd: only root may do this"); return 1; }
+        let r = match f {
+            "-l" | "--lock" => users::edit_hash(&t, |h| if h.starts_with('!') { String::from(h) } else { format!("!{}", h) }),
+            "-u" | "--unlock" => {
+                if !users::password_state(&t).1 { eprintln!("passwd: there is no password to unlock: set one"); return 1; }
+                users::edit_hash(&t, |h| String::from(h.trim_start_matches('!')))
+            }
+            "-d" | "--delete" => users::edit_hash(&t, |_| String::new()),
+            "-e" | "--expire" => return process::run(&["/usr/sbin/chage", "-d", "0", &t]),
+            "-S" | "--status" => { println!("{} {}", t, match users::password_state(&t) { (true, _) => "L (locked)", (_, true) => "P (has a password)", _ => "NP (no password: anybody gets in)" }); return 0; }
+            _ => { eprintln!("usage: passwd [-l | -u | -d | -e | -S] [user]"); return 1; }
+        };
+        return match r { Ok(()) => 0, Err(e) => { eprintln!("passwd: {}", sys::strerror(e)); 1 } };
+    }
+    let a: Vec<String> = [a[0].clone()].into_iter().chain(named).collect();
     let target = a.get(1).cloned().unwrap_or(me.name.clone());
     if sys::getuid() != 0 && target != me.name { eprintln!("passwd: You may not view or modify password information for {}.", target); return 1; }
     if users::by_name(&target).is_none() { eprintln!("passwd: user '{}' does not exist", target); return 1; }
@@ -292,49 +372,4 @@ fn passwd(a: &[String]) -> i32 {
     let p2 = users::read_password("Retype new password: ");
     if p1 != p2 { eprintln!("Sorry, passwords do not match."); return 1; }
     match users::set_password(&target, &p1) { Ok(()) => { println!("passwd: password updated successfully"); 0 } Err(e) => { eprintln!("passwd: {}", sys::strerror(e)); 1 } }
-}
-
-pub fn add_user(name: &str, gecos: &str, groups: &[&str], password: &str) -> Result<u32, String> {
-    if users::by_name(name).is_some() { return Err(format!("user '{}' already exists", name)); }
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-') { return Err(String::from("invalid user name")); }
-    let uid = users::all().iter().map(|u| u.uid).filter(|&u| u >= 1000 && u < 60000).max().map(|m| m + 1).unwrap_or(1000);
-    let home = format!("/home/{}", name);
-    let _ = fs::append("/etc/passwd", format!("{}:x:{}:{}:{}:{}:/bin/tsh\n", name, uid, uid, gecos, home).as_bytes());
-    let mut grp = fs::read_to_string("/etc/group").unwrap_or_default();
-    grp.push_str(&format!("{}:x:{}:\n", name, uid));
-    let grp: Vec<String> = grp.lines().map(|l| {
-        let f: Vec<&str> = l.split(':').collect();
-        if f.len() >= 4 && groups.contains(&f[0]) { let mut m: Vec<&str> = f[3].split(',').filter(|x| !x.is_empty()).collect(); m.push(name); format!("{}:{}:{}:{}", f[0], f[1], f[2], m.join(",")) } else { l.to_string() }
-    }).collect();
-    let _ = fs::write("/etc/group", (grp.join("\n") + "\n").as_bytes());
-    users::set_password(name, password).map_err(|e| String::from(sys::strerror(e)))?;
-    let _ = fs::mkdir_p(&home, 0o755);
-    if let Ok(es) = fs::read_dir("/etc/skel") { for e in es { let _ = fs::copy_tree(&fs::join("/etc/skel", &e.name), &fs::join(&home, &e.name)); } }
-    fn own(p: &str, u: u32) { sys::chown(p, u, u); if fs::is_dir(p) { if let Ok(es) = fs::read_dir(p) { for e in es { own(&fs::join(p, &e.name), u); } } } }
-    own(&home, uid);
-    Ok(uid)
-}
-
-fn useradd(a: &[String]) -> i32 {
-    if sys::geteuid() != 0 || sys::getuid() != 0 { eprintln!("useradd: Permission denied (run as root)"); return 1; }
-    let mut name = None; let mut groups = String::new(); let mut gecos = String::new(); let mut i = 1;
-    while i < a.len() { match a[i].as_str() { "-G" => { groups = a.get(i + 1).cloned().unwrap_or_default(); i += 1; } "-c" => { gecos = a.get(i + 1).cloned().unwrap_or_default(); i += 1; } "-m" => {} x => name = Some(x.to_string()) } i += 1; }
-    let Some(name) = name else { eprintln!("usage: useradd [-m] [-G group,...] [-c comment] NAME"); return 1 };
-    let gs: Vec<&str> = groups.split(',').filter(|g| !g.is_empty()).collect();
-    match add_user(&name, &gecos, &gs, "") { Ok(uid) => { println!("useradd: created user {} (uid {}); set a password with 'passwd {}'", name, uid, name); 0 } Err(e) => { eprintln!("useradd: {}", e); 1 } }
-}
-
-fn userdel(a: &[String]) -> i32 {
-    if sys::getuid() != 0 { eprintln!("userdel: Permission denied"); return 1; }
-    let Some(name) = a.iter().skip(1).find(|x| !x.starts_with('-')) else { eprintln!("usage: userdel [-r] NAME"); return 1 };
-    if name == "root" { eprintln!("userdel: refusing to delete root"); return 1; }
-    let Some(u) = users::by_name(name) else { eprintln!("userdel: user '{}' does not exist", name); return 1 };
-    for f in ["/etc/passwd", "/etc/shadow"] {
-        let s = fs::read_to_string(f).unwrap_or_default();
-        let out: String = s.lines().filter(|l| l.split(':').next() != Some(name)).map(|l| format!("{}\n", l)).collect();
-        let _ = fs::write_mode(f, out.as_bytes(), if f.ends_with("shadow") { 0o600 } else { 0o644 });
-    }
-    if a.iter().any(|x| x == "-r") { let _ = fs::remove_all(&u.home); }
-    println!("userdel: removed {}", name);
-    0
 }

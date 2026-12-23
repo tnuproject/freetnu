@@ -22,7 +22,7 @@ fn main() -> i32 {
         "netstat" => netstat(&rest),
         "arp" => { print!("{}", fs::read_to_string("/proc/net/arp").unwrap_or_default()); 0 }
         "host" | "nslookup" => host(&rest),
-        "nc" => nc(&rest),
+        "nc" => tnu::nc::nc(&rest),
         "httpget" => httpget(&rest),
         _ => { eprintln!("netutils: commands: ifconfig route ping ping6 dhclient netstat arp host nslookup nc httpget"); 1 }
     }
@@ -572,36 +572,6 @@ fn host(a: &[String]) -> i32 {
         Ok(v) => { for ip in v { println!("{} has {}address {}", name, if ip.is_v6() { "IPv6 " } else { "" }, ip); } 0 }
         Err(e) => { eprintln!("host: {}", e); 1 }
     }
-}
-
-fn nc(a: &[String]) -> i32 {
-    let listen = a.iter().any(|x| x == "-l");
-    let pos: Vec<&String> = a.iter().filter(|x| !x.starts_with('-')).collect();
-    let fd = if listen {
-        let port: u16 = pos.last().and_then(|p| p.parse().ok()).unwrap_or(0);
-        let s = net::socket(net::AF_INET6, net::SOCK_STREAM, 0) as i32;
-        net::setsockopt_int(s, net::SOL_SOCKET, net::SO_REUSEADDR, 1);
-        if net::bind(s, &net::sockaddr(Ip::V6([0; 16]), port)) < 0 || net::listen(s, 1) < 0 { eprintln!("nc: cannot listen on port {}", port); return 1; }
-        let c = net::accept(s); sys::close(s);
-        if c < 0 { eprintln!("nc: accept: {}", sys::strerror(c)); return 1; }
-        c as i32
-    } else {
-        if pos.len() < 2 { eprintln!("usage: nc host port | nc -l port"); return 1; }
-        match net::tcp_connect(pos[0], pos[1].parse().unwrap_or(0)) { Ok(f) => f, Err(e) => { eprintln!("nc: {}", e); return 1; } }
-    };
-    // relay stdin -> socket in a child, socket -> stdout here
-    let pid = sys::fork();
-    if pid == 0 {
-        let mut b = [0u8; 4096];
-        loop { let n = sys::read(0, &mut b); if n <= 0 { break; } if !net::write_all(fd, &b[..n as usize]) { break; } }
-        unsafe { sys::syscall3(48, fd as u64, 1, 0); } // shutdown(SHUT_WR)
-        sys::exit(0);
-    }
-    let mut b = [0u8; 8192];
-    loop { let n = sys::read(fd, &mut b); if n <= 0 { break; } sys::write(1, &b[..n as usize]); }
-    sys::kill(pid as i32, 15);
-    let mut st = 0; sys::wait4(pid as i32, &mut st, 0);
-    0
 }
 
 /// Plain HTTP/1.1 GET (https is handled by curl/wget from universev2).
