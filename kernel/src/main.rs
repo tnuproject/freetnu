@@ -21,6 +21,7 @@ pub mod syscall;
 pub mod time;
 pub mod trap;
 mod hardening;
+mod rng;
 pub mod sysctl;
 pub mod tty;
 pub mod pty;
@@ -68,28 +69,15 @@ extern "C" fn kmain() -> ! {
     let hhdm = limine::HHDM.response().expect("no HHDM").offset;
     mm::set_hhdm(hhdm);
     let memmap = limine::MEMMAP.response().expect("no memory map");
-    let mut largest = (0u64, 0u64);
     let mut usable = 0u64;
     for e in memmap.entries() {
-        if e.kind == limine::MEMMAP_USABLE {
-            usable += e.length;
-            if e.length > largest.1 { largest = (e.base, e.length); }
-        }
+        if e.kind == limine::MEMMAP_USABLE { usable += e.length; mm::pmm::add_region(e.base, e.length); }
     }
-    // the live root filesystem lives in the kernel heap: give it most of RAM
-    let heap_size = (largest.1 / 8 * 5).clamp(16 << 20, 6 << 30).min(largest.1 - (4 << 20));
-    let heap_base = mm::align_up(largest.0, 0x1000);
-    mm::heap::init(mm::phys_to_virt(heap_base), heap_size as usize);
+    let (nx, smep, umip) = cpu::enable_features();
+    mm::paging::NX_ON.store(nx, core::sync::atomic::Ordering::Relaxed);
+    mm::paging::init();
     log::heap_ready();
-    for e in memmap.entries() {
-        if e.kind != limine::MEMMAP_USABLE { continue; }
-        if e.base == largest.0 {
-            let start = heap_base + heap_size;
-            mm::pmm::add_region(start, e.base + e.length - start);
-        } else {
-            mm::pmm::add_region(e.base, e.length);
-        }
-    }
+    if !mm::heap::self_test() { klog!("\x1b[31mheap: SELF-TEST FAILED\x1b[0m"); }
     match mm::pmm::dma_pool() { Some(b) => klog!("mm: DMA pool of 16 MiB at {:#x}", b), None => klog!("mm: no DMA pool (no large region below 4 GiB)") }
 
     // ------------------------------------------------------------- console
@@ -149,7 +137,7 @@ extern "C" fn kmain() -> ! {
         klog!("  mem: [{:#014x}-{:#014x}] {}", e.base, e.base + e.length - 1, kind);
     }
     let (us, uu) = human(usable);
-    klog!("Memory: {} {} usable, kernel heap {} MiB at phys {:#x}", us, uu, heap_size >> 20, heap_base);
+    klog!("Memory: {} {} usable, shared by programs, caches and the kernel", us, uu);
     let (tf, ff) = mm::pmm::stats();
     klog!("pmm: {} page frames managed ({} MiB free)", tf, ff * 4 / 1024);
     if let Some((w, h, p, a)) = fb_info {
@@ -163,8 +151,6 @@ extern "C" fn kmain() -> ! {
     // ------------------------------------------------------------------ CPU
     let mut vb = [0u8; 12]; let mut bb = [0u8; 48];
     klog!("CPU: {} ({})", cpu::brand_string(&mut bb), cpu::vendor(&mut vb));
-    let (nx, smep, umip) = cpu::enable_features();
-    mm::paging::NX_ON.store(nx, core::sync::atomic::Ordering::Relaxed);
     let smap = crate::hardening::enable_smap();
     // KASLR: the kernel is a PIE that Limine loads at a random base
     let kaslr = crate::limine::EXECUTABLE_ADDRESS.response().map_or(false, |r| r.virtual_base != 0xffff_ffff_8000_0000);
@@ -177,7 +163,6 @@ extern "C" fn kmain() -> ! {
     klog!("gdt: loaded, TSS with dedicated #DF stack (IST1)");
     idt::init();
     klog!("idt: 256 vectors installed");
-    mm::paging::init();
     klog!("paging: 4-level, kernel half pre-populated, PML4 at {:#x}", mm::paging::kernel_pml4());
     if let Some((_, h, p, a)) = fb_info {
         let v = mm::paging::map_wc(a, h as u64 * p as u64);
@@ -315,7 +300,8 @@ extern "C" fn kmain() -> ! {
     compat::bsd::init();
     // ------------------------------------------------------------- storage
     let ndisks = crate::drivers::block::init();
-    klog!("block: {} disk(s) (AHCI SATA + NVMe)", ndisks);
+    klog!("block: {} disk(s) (AHCI SATA, NVMe, VirtIO)", ndisks);
+    crate::drivers::virtio::init();
     if let Some(k) = limine::EXECUTABLE_FILE.response() {
         let f = unsafe { &*k.file };
         crate::fs::persist::BOOT_FILES.lock()[0] = (f.address as u64, f.size);

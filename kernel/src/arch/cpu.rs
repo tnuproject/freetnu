@@ -34,6 +34,9 @@ use core::arch::asm;
 }
 
 #[inline] pub fn cli() { unsafe { asm!("cli", options(nomem, nostack)); } }
+/// Interrupts off; true if they were on (give it back to `irq_restore`).
+#[inline] pub fn irq_save() -> bool { let on = interrupts_enabled(); cli(); on }
+#[inline] pub fn irq_restore(on: bool) { if on { sti(); } }
 #[inline] pub fn sti() { unsafe { asm!("sti", options(nomem, nostack)); } }
 #[inline] pub fn hlt() { unsafe { asm!("hlt", options(nomem, nostack)); } }
 #[inline] pub fn interrupts_enabled() -> bool {

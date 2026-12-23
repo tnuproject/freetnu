@@ -150,7 +150,7 @@ impl State {
     }
 
     /// The items this state consists of.
-    fn parts(&self) -> Vec<(Kind, Item)> {
+    pub fn parts(&self) -> Vec<(Kind, Item)> {
         let mut v: Vec<(Kind, Item)> = items(Kind::Profile).into_iter().filter(|p| p.id == self.profile).map(|p| (Kind::Profile, p)).collect();
         v.extend(items(Kind::Role).into_iter().filter(|r| self.roles.contains(&r.id)).map(|r| (Kind::Role, r)));
         v.extend(items(Kind::App).into_iter().filter(|a| self.apps.contains(&a.id)).map(|a| (Kind::App, a)));
@@ -302,6 +302,8 @@ pub struct Opts<'a> {
     pub wanted: &'a [String],
     /// called with a short text while packages are fetched and unpacked
     pub progress: Option<&'a dyn Fn(&str)>,
+    /// tpkg's own output goes to this file instead of the terminal
+    pub log: Option<&'a str>,
 }
 
 /// The new state and what it takes to get there.
@@ -383,7 +385,7 @@ fn tpkg(args: &[&str], names: &[String], o: &Opts) -> i32 {
     let Some(bin) = process::find_in_path("tpkg") else { return 127 };
     let mut env = crate::env::vars();
     env.push(format!("TPKG_PROGRESS={}", TPKG_PROGRESS));
-    let Ok(pid) = process::spawn(&bin, &argv, &env) else { return 126 };
+    let Ok(pid) = (match o.log { Some(l) => process::spawn_logged(&bin, &argv, &env, l, true), None => process::spawn(&bin, &argv, &env) }) else { return 126 };
     let mut last = String::new();
     let mut st = 0;
     loop {
@@ -407,6 +409,35 @@ pub fn package(name: &str, o: &Opts) -> Result<(), Fail> {
     if tpkg(&["install", "-y", "-q", "--download-only"], &names, o) != 0 { return Err(Fail::Later(format!("downloading {} failed", name))); }
     if tpkg(&["install", "-y", "-q"], &names, o) != 0 { return Err(Fail::No(format!("installing {} failed", name))); }
     Ok(())
+}
+
+/// Refresh tpkg's package lists.
+pub fn update(o: &Opts) -> bool { tpkg(&["update"], &[], o) == 0 }
+
+/// Get and unpack the packages of `new` without changing services or settings:
+/// the installer completes its live system before it copies it. Later: nothing
+/// was unpacked; No: some packages may be.
+pub fn unpack(new: &State, extra: &[String], pk: &Pkgs, o: &Opts) -> Result<(), Fail> {
+    let _lock = Lock::take().map_err(Fail::Later)?;
+    let names = uniq(new.parts().iter().flat_map(|(_, i)| i.packages.iter().cloned()).chain(extra.iter().cloned()).filter(|p| !pk.installed.contains_key(p)));
+    if names.is_empty() { return Ok(()); }
+    if tpkg(&["install", "-y", "-q", "--download-only"], &names, o) != 0 { return Err(Fail::Later(String::from("the download failed"))); }
+    records(new, pk);
+    if tpkg(&["install", "-y", "-q"], &names, o) != 0 { return Err(Fail::No(String::from("installing the packages failed"))); }
+    Ok(())
+}
+
+/// Which packages come with which part, for a later --purge.
+fn records(new: &State, pk: &Pkgs) {
+    let _ = fs::mkdir_p(RECORDS, 0o755);
+    for (k, it) in new.parts() {
+        let Ok(m) = pk.missing(&it.packages) else { continue };
+        if m.is_empty() { continue; }
+        let f = record(k, &it.id);
+        let had = fs::read_to_string(&f).unwrap_or_default();
+        let v = uniq(had.lines().map(String::from).chain(m));
+        let _ = fs::write(&f, (v.join("\n") + "\n").as_bytes());
+    }
 }
 
 fn free_bytes() -> u64 { sys::statfs("/var/tpkg").map(|(bs, _, free)| bs * free).unwrap_or(u64::MAX) }
@@ -478,15 +509,7 @@ pub fn apply(new: &State, o: &Opts) -> Result<Vec<String>, Fail> {
         if tpkg(&["install", "-y", "-q", "--download-only"], &p.names, o) != 0 {
             return Err(Fail::Later(String::from("the download failed, nothing was changed; run the same command again to continue (packages already downloaded are kept)")));
         }
-        let _ = fs::mkdir_p(RECORDS, 0o755);
-        for (k, it) in new.parts() {
-            let Ok(m) = pk.missing(&it.packages) else { continue };
-            if m.is_empty() { continue; }
-            let f = record(k, &it.id);
-            let had = fs::read_to_string(&f).unwrap_or_default();
-            let v = uniq(had.lines().map(String::from).chain(m));
-            let _ = fs::write(&f, (v.join("\n") + "\n").as_bytes());
-        }
+        records(&new, &pk);
         println!("\nInstalling...");
         if tpkg(&["install", "-y", "-q"], &p.names, o) != 0 {
             return Err(Fail::No(String::from("installing the packages failed (see above); the services were not changed. Run the same command again to continue")));
@@ -554,13 +577,19 @@ pub fn apply(new: &State, o: &Opts) -> Result<Vec<String>, Fail> {
     Ok(warnings)
 }
 
+/// Kernel settings of the profile for the next boots.
+pub fn write_sysctl(root: &str, p: &Item) -> Result<(), String> {
+    let f = format!("{}{}", root, SYSCTL);
+    if p.sysctl.is_empty() { sys::unlink(&f); return Ok(()); }
+    let _ = fs::mkdir_p(&fs::dirname(&f), 0o755);
+    let t = format!("# profile {}: written by tnu-setup, replaced when the profile changes\n# (your own settings: /etc/sysctl.conf or another file in this directory)\n{}\n", p.id, p.sysctl.join("\n"));
+    bootd::put(&f, t.as_bytes(), 0o644).map_err(|e| format!("{}: {}", f, sys::strerror(e)))
+}
+
 /// Kernel settings of the profile: the file for the next boots, and at once
 /// where this kernel has them.
 fn sysctl(p: &Item, warnings: &mut Vec<String>) {
-    if p.sysctl.is_empty() { sys::unlink(SYSCTL); return; }
-    let _ = fs::mkdir_p("/etc/sysctl.d", 0o755);
-    let t = format!("# profile {}: written by tnu-setup, replaced when the profile changes\n# (your own settings: /etc/sysctl.conf or another file in this directory)\n{}\n", p.id, p.sysctl.join("\n"));
-    if let Err(e) = bootd::put(SYSCTL, t.as_bytes(), 0o644) { warnings.push(format!("{}: {}", SYSCTL, sys::strerror(e))); return; }
+    if let Err(e) = write_sysctl("", p) { warnings.push(e); return; }
     for (k, v) in p.sysctl.iter().filter_map(|l| l.split_once('=')) {
         let path = format!("/proc/sys/{}", k.trim().replace('.', "/"));
         // a setting this kernel does not know is not an error: the file is for newer ones too

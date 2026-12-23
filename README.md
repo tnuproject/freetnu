@@ -36,7 +36,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 | 📶 **Networking** | BSD-style TCP/IP stack (IPv4/IPv6, TCP with congestion control, DHCP, DNS, SNTP). Native Intel Wi-Fi 6/6E driver (iwx, WPA2) and Ethernet drivers. NetworkManager D-Bus API for Plasma. |
 | 🔊 **Sound** | Intel HD Audio driver with a native ALSA interface: playback, microphone/line-in capture, controls, timers, headphone-jack switching. PipeWire, WirePlumber and `plasma-pa` on the desktop. |
 | 💻 **Laptops** | ACPI AML interpreter: battery, AC, lid, power button, Fn hotkeys, ASUS WMI, keyboard backlight. I2C HID precision touchpads (multitouch through libinput). Panel backlight for both LCD and OLED. |
-| 💾 **Storage** | NVMe, AHCI/SATA and USB mass storage (including behind hubs). Journaled ext3/ext4 root filesystem with extents, a page cache, extended attributes and POSIX ACLs. USB sticks and external disks are mounted automatically. |
+| 💾 **Storage** | NVMe, AHCI/SATA, USB mass storage (including behind hubs) and VirtIO disks. Journaled ext3/ext4 root filesystem with extents, a page cache, extended attributes and POSIX ACLs. USB sticks and external disks are mounted automatically. |
 | ⚙️ **SMP** | All CPUs run programs in parallel; USB and network interrupts arrive through PCI MSI/MSI-X. |
 | 📦 **Packages and updates** | `tpkg` with Ed25519-signed repositories ([universev2](https://github.com/tnuproject/universev2), 960+ packages: GCC, Rust/Cargo, OpenJDK 21/25, VLC, mpv, Prism Launcher, a PaperMC server, nginx, Apache, MariaDB, PostgreSQL, Redis, OpenSSH…). Signed OTA updates with snapshots and rollback (`tnu-update`, `tnusnap`). |
 
@@ -64,7 +64,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
    sudo wifi scan
    sudo wifi connect "MyNetwork"     # asks for the passphrase, remembered for autoconnect
    ```
-5. **Install to a disk** (NVMe or SATA). The installer creates a GPT, an ESP and
+5. **Install to a disk** (NVMe, SATA, or a virtual machine's VirtIO disk). The installer creates a GPT, an ESP and
    an ext4-extent root partition (with the ext3 journal).
    ```bash
    sudo sysinstall
@@ -105,12 +105,13 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 | **Firmware** | BIOS and UEFI (Limine). ACPI: poweroff, reboot, AML namespace, EC queries. |
 | **Graphics** | Native resolution through the firmware framebuffer (simpledrm-style DRM/KMS). Rendering is on the CPU (Mesa llvmpipe/lavapipe). `invidio` manages Intel iGPUs and NVIDIA Optimus (power down to D3hot), see [invidio](https://github.com/tnuproject/invidio). |
 | **Backlight** | Intel PCH PWM (LCD) and eDP AUX DPCD (OLED). ACPI `_BCM` and brightness hotkeys. |
-| **Storage** | NVMe, AHCI (SATA SSD/HDD), USB mass storage (bulk-only SCSI). GPT and MBR partitions. |
+| **Storage** | NVMe, AHCI (SATA SSD/HDD), USB mass storage (bulk-only SCSI), virtio-blk and virtio-scsi disks. GPT and MBR partitions. |
 | **Filesystems** | ext3/ext4 root (JBD2 journal, extents, htree directories, page cache for large files, xattrs and POSIX ACLs). FAT12/16/32 and exFAT volumes read-write with long names; ext2/ext3/ext4 volumes (USB disks, other partitions) read-only. |
 | **USB** | xHCI (USB 2/3, MSI-X), hubs at any depth, HID boot keyboards and mice, mass storage, hot-plug. Every other device is reachable from user space through usbfs (`/dev/bus/usb`, libusb): fingerprint readers (libfprint/fprintd), `lsusb`, pyusb… (no isochronous transfers yet, so no webcams or USB audio). |
 | **Input** | PS/2 keyboard and mouse, USB HID, I2C HID touchpads (Windows Precision → Linux multitouch). All FreeBSD console keymaps (`keymap=`, chosen in the installer). |
 | **Wi-Fi** | Intel AX200/AX201/AX210/AX211/9560 (iwx, ported from OpenBSD; firmware preinstalled). WPA2-PSK/CCMP, 2.4 and 5 GHz, A-MSDU. A database of 1462 PCI/USB IDs reports which other chips exist and which driver they would need. |
 | **Ethernet** | Intel e1000/e1000e/igb class, Realtek RTL8111/8168/8169 and RTL8139, virtio-net. |
+| **Virtual machines** | KVM/QEMU guests with VirtIO devices only: virtio-blk, virtio-scsi, virtio-net, virtio-rng, on the VirtIO 1.x and the legacy PCI transport ([details and limits](docs/virtual-machines.md)). |
 | **Audio** | Intel HD Audio (Realtek/Conexant/… codecs, speaker/headphone jack switching, analog microphone and line-in capture), exposed through ALSA (`/dev/snd/*`). DSP-attached digital microphones (SOF) are not supported. |
 | **Laptop** | Batteries and AC (`/sys/class/power_supply`), lid switch, power and sleep buttons, ASUS WMI hotkeys, keyboard backlight (`/sys/class/leds`). |
 | **Power** | Suspend-to-idle (`/sys/power/state`, Sleep in Plasma): tasks frozen, panel off, idle CPUs without a tick; wakes on a key, the touchpad, the power button or the lid. Intel HWP frequency scaling with energy/performance preferences (`/sys/devices/system/cpu/cpufreq`); Power-saver / Balanced / Performance profiles in Plasma (power-profiles-daemon API). No S3. |
@@ -154,7 +155,7 @@ flowchart TB
 | `tpkg` | APT-like package manager: dependencies, SHA-256 checks, signed indexes, automatic snapshots |
 | `tnu-update` | Signed OTA system updates from GitHub releases, with rollback and history |
 | `tnusnap` | System snapshots, backups and rollback |
-| `sysinstall` | TUI and `--auto` installer for NVMe and SATA disks |
+| `sysinstall` | TUI and `--auto` installer for NVMe, SATA and VirtIO disks |
 | `wifi` | `scan`, `connect`, `status`, saved networks, autoconnect at boot |
 | `invidio` | GPU report, driver choice (`drivers`, `setup`, `check`), Mesa/Vulkan install, backlight, discrete GPU power |
 | `tuxjail` | Linux subsystems (Alpine, Ubuntu), with `export` of their programs to the main system |
@@ -181,7 +182,7 @@ sudo mount -t vfat -o uid=1000 /dev/sdb1 /mnt   # manual mount (FAT read-write, 
 | `keymap=it` | Keyboard layout |
 | `init=/bin/tsh` | Rescue shell |
 | `noxhci` | Skip the native USB driver (safe mode) |
-| `nodisk` | Skip the AHCI and NVMe drivers |
+| `nodisk` | Skip the disk drivers (AHCI, NVMe, VirtIO) |
 | `acpi.aml=0` | Do not run the ACPI AML interpreter |
 | `noautomount` | Do not mount USB sticks automatically |
 | `snd.debug=1` | Log every ALSA ioctl (see `dmesg -E`) |
@@ -200,6 +201,7 @@ sudo mount -t vfat -o uid=1000 /dev/sdb1 /mnt   # manual mount (FAT read-write, 
 - [Root filesystem](docs/rootfs.md): the on-disk ext3/ext4 root, journaling, page cache, xattrs/ACLs, crash safety
 - [OTA updates and releases](docs/ota.md): bundles, signing, the release workflow
 - [Mail](docs/mail.md): local delivery, SMTP and IMAP
+- [Virtual machines](docs/virtual-machines.md): VirtIO devices, a QEMU/libvirt machine without emulated hardware, limits
 - [Testing with QEMU](docs/testing.md): scripted VM tests (`tools/qemu_script.py`)
 - [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Third-party notices](NOTICE.md)
 
@@ -245,7 +247,7 @@ are still simpler than Linux's:
 
 - **One big kernel lock.** All CPUs run programs, but kernel code runs under
   one lock, so system-call-heavy workloads scale less well than on Linux.
-  NVMe and AHCI disk I/O is still synchronous (polled) inside that lock.
+  NVMe, AHCI and VirtIO disk I/O is still synchronous (polled) inside that lock.
 - **Suspend.** Only suspend-to-idle: devices stay powered (no D3/S0ix),
   so a sleeping laptop uses more battery than under Linux. No S3, no
   hibernation.

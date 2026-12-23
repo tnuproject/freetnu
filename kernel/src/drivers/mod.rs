@@ -32,3 +32,4 @@ pub mod net;
 pub mod block;
 pub mod input;
 pub mod wlan;
+pub mod virtio;

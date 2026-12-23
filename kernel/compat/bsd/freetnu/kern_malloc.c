@@ -2,8 +2,9 @@
  * Memory for the OpenBSD code: malloc(9) on the kernel heap, and
  * km_alloc(9), from which kern/subr_pool.c takes its pages.
  *
- * Two kinds of memory. Ordinary memory is the kernel heap, which on a
- * machine with more than 4 GiB is usually above 4 GiB. Memory "for DMA"
+ * Two kinds of memory. Ordinary memory is the kernel heap: anywhere in
+ * physical memory, and a block of more than a page is not physically
+ * contiguous (kernel/src/mm/heap.rs). Memory "for DMA"
  * (km_alloc with a constraint: every pool that asks for one, which is all
  * mbufs and clusters, and bus_dmamem_alloc) is contiguous and below 4 GiB,
  * from the arena reserved at boot (kernel/src/mm/pmm.rs), so that devices

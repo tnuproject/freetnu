@@ -55,6 +55,8 @@ pub fn fork() -> i64 { unsafe { syscall3(SYS_FORK, 0, 0, 0) } }
 pub fn exit(code: i32) -> ! { unsafe { syscall3(SYS_EXIT, code as u64, 0, 0); } loop {} }
 pub fn wait4(pid: i32, status: &mut i32, options: u32) -> i64 { unsafe { syscall3(SYS_WAIT4, pid as i64 as u64, status as *mut i32 as u64, options as u64) } }
 pub fn kill(pid: i32, sig: i32) -> i64 { unsafe { syscall3(SYS_KILL, pid as i64 as u64, sig as u64, 0) } }
+/// Ignore a signal from now on; programs started later inherit it.
+pub fn ignore(sig: i32) { let act = [1u64, 0, 0, 0]; unsafe { crate::sys::syscall6(13, sig as u64, act.as_ptr() as u64, 0, 8, 0, 0); } } // rt_sigaction, SIG_IGN
 pub fn chdir(p: &str) -> i64 { let c = cstr(p); unsafe { syscall3(SYS_CHDIR, c.as_ptr() as u64, 0, 0) } }
 pub fn rename(a: &str, b: &str) -> i64 { let (x, y) = (cstr(a), cstr(b)); unsafe { syscall3(SYS_RENAME, x.as_ptr() as u64, y.as_ptr() as u64, 0) } }
 pub fn mkdir(p: &str, mode: u32) -> i64 { let c = cstr(p); unsafe { syscall3(SYS_MKDIR, c.as_ptr() as u64, mode as u64, 0) } }

@@ -541,11 +541,13 @@ fn sys_fcntl(fd: u64, cmd: u32, arg: u64) -> i64 {
             g.flags = (g.flags & keep) | (arg as u32 & (O_NONBLOCK | O_APPEND | 0o40000 | 0o1000000));
             0
         }
-        5 => { // F_GETLK: nothing is ever locked
-            if let Ok(mut l) = get::<[u8; 32]>(arg) { l[0..2].copy_from_slice(&2i16.to_le_bytes()); let _ = put(arg, l); }
-            0
-        }
-        6 | 7 | 36 | 37 | 38 => 0, // F_SETLK/F_SETLKW/OFD locks: advisory, single user of the file
+        // F_GETLK, F_OFD_GETLK: nothing is ever locked. The answer is in l_type:
+        // left alone, it says that somebody holds the lock (Samba refused every write)
+        5 | 36 => match get::<[u8; 32]>(arg) {
+            Ok(mut l) => { l[0..2].copy_from_slice(&2i16.to_le_bytes()); match put(arg, l) { Ok(()) => 0, Err(e) => e } }
+            Err(e) => e,
+        },
+        6 | 7 | 37 | 38 => 0, // F_SETLK/F_SETLKW/OFD locks: advisory, single user of the file
         8 | 9 | 10 | 11 => 0,
         1024 | 1025 => 0, // F_SETLEASE/F_GETLEASE
         1031 | 1032 => file::PIPE_CAP as i64,
@@ -666,7 +668,7 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
                 0x1268 | 0x127B => put(arg, ss as i32),      // BLKSSZGET, BLKPBSZGET
                 0x8008_1270 => put(arg, ss as u64),          // BLKBSZGET
                 0x4008_1271 => Ok(()),                       // BLKBSZSET
-                0x125E => put(arg, 0i32),                    // BLKROGET
+                0x125E => put(arg, crate::drivers::block::read_only(b) as i32), // BLKROGET
                 0x1261 => { crate::drivers::block::flush(b); Ok(()) } // BLKFLSBUF
                 0x125F => { if !is_root() { return -1; } return crate::drivers::block::rescan(b); } // BLKRRPART
                 _ => return ENOTTY,

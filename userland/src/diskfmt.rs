@@ -5,6 +5,10 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+/// Files and FAT regions are read and written in pieces of this size: the
+/// recovery image of the desktop is close to 1 GB and must not be in memory twice.
+const PIECE: usize = 4 << 20;
+
 pub const GUID_BIOS_BOOT: &str = "21686148-6449-6e6f-744e-656564454649";
 pub const GUID_ESP: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
 /// FreeTNU root image partition type.
@@ -107,12 +111,34 @@ pub fn write_gpt(fd: i32, ss: u64, total: u64, parts: &[Part], disk_guid: [u8; 1
 
 // ------------------------------------------------------------------ FAT32
 
-pub enum FatNode { Dir(Vec<(String, FatNode)>), File(Vec<u8>) }
+pub enum FatNode {
+    Dir(Vec<(String, FatNode)>),
+    File(Vec<u8>),
+    /// a file of this system and its size, copied when the tree is written
+    Copy(String, u32),
+}
 
 impl FatNode {
     pub fn dir() -> FatNode { FatNode::Dir(Vec::new()) }
     /// Insert a file at a slash separated path, creating directories.
-    pub fn add(&mut self, path: &str, data: Vec<u8>) {
+    pub fn add(&mut self, path: &str, data: Vec<u8>) { self.put(path, FatNode::File(data)); }
+    /// The same for a file that stays where it is until the tree is written.
+    pub fn add_copy(&mut self, path: &str, from: &str) -> Result<(), String> {
+        let size = sys::stat(from).map_err(|e| alloc::format!("{}: {}", from, sys::strerror(e)))?.size;
+        let size = u32::try_from(size).map_err(|_| alloc::format!("{}: too large for a FAT file system", from))?;
+        self.put(path, FatNode::Copy(String::from(from), size));
+        Ok(())
+    }
+    /// Every file with its path.
+    pub fn files(&self) -> Vec<(String, &FatNode)> {
+        let mut out = Vec::new();
+        let mut todo = vec![(String::new(), self)];
+        while let Some((p, n)) = todo.pop() {
+            match n { FatNode::Dir(v) => todo.extend(v.iter().map(|(k, c)| (alloc::format!("{}/{}", p, k), c))), f => out.push((p, f)) }
+        }
+        out
+    }
+    fn put(&mut self, path: &str, node: FatNode) {
         let comps: Vec<&str> = path.split('/').filter(|c| !c.is_empty()).collect();
         let mut cur = self;
         for (i, c) in comps.iter().enumerate() {
@@ -122,13 +148,13 @@ impl FatNode {
                 Some(p) => p,
                 None => { v.push((String::from(*c), if last { FatNode::File(Vec::new()) } else { FatNode::dir() })); v.len() - 1 }
             };
-            if last { v[pos].1 = FatNode::File(data); return; }
+            if last { v[pos].1 = node; return; }
             cur = &mut v[pos].1;
         }
     }
 }
 
-struct Fat { ss: u64, spc: u64, fat: Vec<u32>, next: u32, writes: Vec<(u32, Vec<u8>)>, date: u16, time: u16 }
+struct Fat { ss: u64, spc: u64, fat: Vec<u32>, next: u32, writes: Vec<(u32, FatNode)>, date: u16, time: u16 }
 
 impl Fat {
     fn csize(&self) -> usize { (self.ss * self.spc) as usize }
@@ -226,8 +252,13 @@ fn layout(f: &mut Fat, items: &mut Vec<(String, FatNode)>, me: u32, parent: u32)
             FatNode::File(d) => {
                 let len = d.len();
                 let c = if len == 0 { 0 } else { f.alloc(len) };
-                if c != 0 { f.writes.push((c, core::mem::take(d))); }
+                if c != 0 { f.writes.push((c, FatNode::File(core::mem::take(d)))); }
                 dirent(&mut out, &sn, 0x20, c, len as u32, f.date, f.time);
+            }
+            FatNode::Copy(from, len) => {
+                let c = if *len == 0 { 0 } else { f.alloc(*len as usize) };
+                if c != 0 { f.writes.push((c, FatNode::Copy(core::mem::take(from), *len))); }
+                dirent(&mut out, &sn, 0x20, c, *len, f.date, f.time);
             }
         }
     }
@@ -237,11 +268,13 @@ fn layout(f: &mut Fat, items: &mut Vec<(String, FatNode)>, me: u32, parent: u32)
     let want = (out.len() + 32 + cs - 1) / cs; // room for an end marker
     if want > have { let extra = f.alloc((want - have) * cs); f.fat[tail as usize] = extra; have = want; }
     out.resize(have * cs, 0);
-    f.writes.push((dir_cl, out));
+    f.writes.push((dir_cl, FatNode::File(out)));
     dir_cl
 }
 
 /// Format the partition at byte offset `part_off` (sectors of `ss`) as FAT32 and write the tree.
+/// The boot sector goes last, after a flush: until every file is there, no
+/// firmware takes the partition for something to boot from.
 pub fn write_fat32(fd: i32, part_off: u64, part_lba: u64, sectors: u64, ss: u64, label: &str, mut root: FatNode, now: u64) -> Result<(), String> {
     let spc = (4096 / ss).max(1);
     let reserved: u64 = 32;
@@ -299,29 +332,53 @@ pub fn write_fat32(fd: i32, part_off: u64, part_lba: u64, sectors: u64, ss: u64,
     res[ss as usize..2 * ss as usize].copy_from_slice(&fsi);
     res[(6 * ss) as usize..(7 * ss) as usize].copy_from_slice(&bs);
     res[(7 * ss) as usize..(8 * ss) as usize].copy_from_slice(&fsi);
-    pwrite(fd, part_off, &res)?;
     let mut fatb = vec![0u8; (fatsz * ss) as usize];
     for (i, v) in f.fat.iter().enumerate() { fatb[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes()); }
     pwrite(fd, part_off + reserved * ss, &fatb)?;
     pwrite(fd, part_off + (reserved + fatsz) * ss, &fatb)?;
     let cs = f.csize() as u64;
-    for (c, data) in f.writes.iter() {
-        let mut cl = *c;
+    let at = |c: u32| part_off + (data_start + (c as u64 - 2) * spc) * ss;
+    for (c, node) in f.writes.iter() {
+        let (src, len) = match node { FatNode::Copy(from, len) => (Some(crate::fs::File::open(from).map_err(|e| alloc::format!("{}: {}", from, sys::strerror(e)))?), *len as usize), FatNode::File(d) => (None, d.len()), FatNode::Dir(_) => continue };
         let mut off = 0usize;
-        while off < data.len() {
-            let start = cl;
-            let mut run = 1u32;
-            while off + ((run as u64 * cs) as usize) < data.len() && f.fat[(start + run - 1) as usize] == start + run { run += 1; }
-            let len = ((run as u64 * cs) as usize).min(data.len() - off);
-            let mut chunk = data[off..off + len].to_vec();
-            if chunk.len() % ss as usize != 0 { chunk.resize((chunk.len() + ss as usize - 1) / ss as usize * ss as usize, 0); }
-            pwrite(fd, part_off + (data_start + (start as u64 - 2) * spc) * ss, &chunk)?;
-            off += len;
-            cl = f.fat[(start + run - 1) as usize];
-            if cl >= 0x0FFF_FFF8 { break; }
+        for (start, run) in runs(&f.fat, *c) {
+            // whole clusters of one run, at most PIECE at a time
+            let mut k = 0u64;
+            while k < run as u64 && off < len {
+                let n = (((run as u64 - k) * cs) as usize).min(PIECE).min(len - off);
+                let mut chunk = match (&src, node) {
+                    (Some(s), _) => pread(s.fd, off as u64, n)?,
+                    (None, FatNode::File(d)) => d[off..off + n].to_vec(),
+                    _ => return Err(String::from("no data")),
+                };
+                chunk.resize(chunk.len().div_ceil(ss as usize) * ss as usize, 0);
+                pwrite(fd, at(start) + k * cs, &chunk)?;
+                off += n;
+                k += (n as u64).div_ceil(cs);
+            }
         }
     }
-    Ok(())
+    flush(fd)?;
+    pwrite(fd, part_off, &res)?;
+    flush(fd)
+}
+
+/// Everything written so far is on the medium.
+pub fn flush(fd: i32) -> Result<(), String> {
+    let r = sys::ioctl(fd, 0x1261, 0); // BLKFLSBUF
+    if r < 0 { Err(alloc::format!("flushing the disk failed ({})", sys::strerror(r))) } else { Ok(()) }
+}
+
+/// The clusters of a chain as (first, count) runs.
+fn runs(fat: &[u32], first: u32) -> Vec<(u32, u32)> {
+    let mut v: Vec<(u32, u32)> = Vec::new();
+    let (mut c, mut seen) = (first, 0usize);
+    while (2..0x0FFF_FFF8).contains(&c) && (c as usize) < fat.len() && seen < fat.len() {
+        match v.last_mut() { Some((s, n)) if *s + *n == c => *n += 1, _ => v.push((c, 1)) }
+        c = fat[c as usize];
+        seen += 1;
+    }
+    v
 }
 
 fn civil(z: i64) -> (i64, u32, u32) {
@@ -373,38 +430,84 @@ pub fn gpt_partitions(fd: i32, ss: u64) -> Result<Vec<(String, u64, u64)>, Strin
     Ok(v)
 }
 
-/// Read a whole FAT32 file system (small, like an ESP) into a tree, so it
-/// can be changed and written back with `write_fat32`.
-pub fn read_fat32(fd: i32, part_off: u64) -> Result<FatNode, String> {
-    let bs = pread(fd, part_off, 512)?;
-    if &bs[82..87] != b"FAT32" || bs[510] != 0x55 || bs[511] != 0xAA { return Err(String::from("not a FAT32 file system")); }
-    let ss = u16::from_le_bytes([bs[11], bs[12]]) as u64;
-    let spc = bs[13] as u64;
-    let reserved = u16::from_le_bytes([bs[14], bs[15]]) as u64;
-    let nfats = bs[16] as u64;
-    let fatsz = u32::from_le_bytes(bs[36..40].try_into().unwrap()) as u64;
-    let root = u32::from_le_bytes(bs[44..48].try_into().unwrap());
-    if ss == 0 || spc == 0 { return Err(String::from("bad FAT32 boot sector")); }
-    let fatb = pread(fd, part_off + reserved * ss, (fatsz * ss) as usize)?;
-    let fat: Vec<u32> = fatb.chunks(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]) & 0x0FFF_FFFF).collect();
-    let data_start = reserved + nfats * fatsz;
-    let cs = (ss * spc) as usize;
-    let chain = |first: u32, limit: usize| -> Result<Vec<u8>, String> {
-        let mut out = Vec::new();
-        let mut c = first;
-        let mut guard = 0usize;
-        while (2..0x0FFF_FFF8).contains(&c) && (c as usize) < fat.len() && out.len() < limit {
-            out.extend_from_slice(&pread(fd, part_off + (data_start + (c as u64 - 2) * spc) * ss, cs)?);
-            c = fat[c as usize];
-            guard += 1;
-            if guard > fat.len() { return Err(String::from("FAT chain loop")); }
+/// Do both copies of the partition table say exactly this?
+pub fn verify_gpt(fd: i32, ss: u64, total: u64, parts: &[Part]) -> Result<(), String> {
+    let mbr = pread(fd, 0, ss as usize)?;
+    if mbr[510] != 0x55 || mbr[511] != 0xAA || mbr[450] != 0xEE { return Err(String::from("no protective MBR")); }
+    for (what, lba) in [("primary", 1), ("backup", total - 1)] {
+        let bad = |why: &str| Err(alloc::format!("{} partition table: {}", what, why));
+        let mut h = pread(fd, lba * ss, ss as usize)?;
+        if &h[..8] != b"EFI PART" { return bad("missing"); }
+        let u32at = |h: &[u8], o: usize| u32::from_le_bytes(h[o..o + 4].try_into().unwrap());
+        let u64at = |h: &[u8], o: usize| u64::from_le_bytes(h[o..o + 8].try_into().unwrap());
+        let crc = u32at(&h, 16);
+        h[16..20].fill(0);
+        if crc32(&h[..92]) != crc { return bad("wrong checksum"); }
+        if u64at(&h, 24) != lba { return bad("at the wrong place"); }
+        let (n, esz) = (u32at(&h, 80) as usize, u32at(&h, 84) as usize);
+        if esz != 128 || n != 128 { return bad("unexpected layout"); }
+        let ents = pread(fd, u64at(&h, 72) * ss, n * esz)?;
+        if crc32(&ents) != u32at(&h, 88) { return bad("wrong checksum of the entries"); }
+        for (i, e) in ents.chunks(esz).enumerate() {
+            let same = match parts.get(i) {
+                Some(p) => e[..16] == guid_parse(p.type_guid) && e[16..32] == p.guid && u64at(e, 32) == p.start && u64at(e, 40) == p.start + p.sectors - 1,
+                None => e[..16].iter().all(|&b| b == 0),
+            };
+            if !same { return bad(&alloc::format!("entry {} is not what was written", i + 1)); }
         }
-        Ok(out)
-    };
-    fn walk(dir: &[u8], depth: usize, chain: &dyn Fn(u32, usize) -> Result<Vec<u8>, String>) -> Result<FatNode, String> {
+    }
+    Ok(())
+}
+
+/// An existing FAT32 file system, read only.
+struct FatFs { fd: i32, off: u64, ss: u64, spc: u64, data: u64, fat: Vec<u32>, root: u32 }
+struct FatEntry { name: String, dir: bool, cluster: u32, size: usize }
+
+impl FatFs {
+    fn open(fd: i32, off: u64) -> Result<FatFs, String> {
+        let bs = pread(fd, off, 512)?;
+        if &bs[82..87] != b"FAT32" || bs[510] != 0x55 || bs[511] != 0xAA { return Err(String::from("not a FAT32 file system")); }
+        let ss = u16::from_le_bytes([bs[11], bs[12]]) as u64;
+        let spc = bs[13] as u64;
+        let reserved = u16::from_le_bytes([bs[14], bs[15]]) as u64;
+        let nfats = bs[16] as u64;
+        let fatsz = u32::from_le_bytes(bs[36..40].try_into().unwrap()) as u64;
+        if ss == 0 || spc == 0 { return Err(String::from("bad FAT32 boot sector")); }
+        let fatb = pread(fd, off + reserved * ss, (fatsz * ss) as usize)?;
+        let fat = fatb.chunks(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]) & 0x0FFF_FFFF).collect();
+        Ok(FatFs { fd, off, ss, spc, data: reserved + nfats * fatsz, fat, root: u32::from_le_bytes(bs[44..48].try_into().unwrap()) })
+    }
+
+    /// Hand the first `limit` bytes of a chain to `sink`, piece by piece.
+    fn each(&self, first: u32, limit: usize, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
+        let cs = (self.ss * self.spc) as usize;
+        let mut left = limit;
+        for (start, n) in runs(&self.fat, first) {
+            let mut len = n as usize * cs;
+            let mut at = self.off + (self.data + (start as u64 - 2) * self.spc) * self.ss;
+            while len > 0 && left > 0 {
+                let k = len.min(PIECE).min(left.min(len).div_ceil(cs) * cs);
+                let d = pread(self.fd, at, k)?;
+                sink(&d[..k.min(left)])?;
+                left -= k.min(left);
+                len -= k;
+                at += k as u64;
+            }
+        }
+        if limit != usize::MAX && left > 0 { return Err(String::from("truncated file")); }
+        Ok(())
+    }
+
+    fn bytes(&self, first: u32, limit: usize) -> Result<Vec<u8>, String> {
+        let mut v = Vec::new();
+        self.each(first, limit, &mut |d| { v.extend_from_slice(d); Ok(()) })?;
+        Ok(v)
+    }
+
+    fn dir(&self, first: u32) -> Result<Vec<FatEntry>, String> {
         let mut items = Vec::new();
         let mut lfn: Vec<(u8, Vec<u16>)> = Vec::new();
-        for e in dir.chunks(32) {
+        for e in self.bytes(first, usize::MAX)?.chunks(32) {
             if e.len() < 32 || e[0] == 0 { break; }
             if e[0] == 0xE5 { lfn.clear(); continue; }
             if e[11] == 0x0F {
@@ -423,23 +526,61 @@ pub fn read_fat32(fd: i32, part_off: u64) -> Result<FatNode, String> {
                 if ext.is_empty() { base } else { alloc::format!("{}.{}", base, ext) }
             };
             lfn.clear();
-            let cl = ((u16::from_le_bytes([e[20], e[21]]) as u32) << 16) | u16::from_le_bytes([e[26], e[27]]) as u32;
-            let size = u32::from_le_bytes([e[28], e[29], e[30], e[31]]) as usize;
-            if e[11] & 0x10 != 0 {
-                if depth > 16 { return Err(String::from("directory tree too deep")); }
-                let sub = chain(cl, usize::MAX)?;
-                items.push((name, walk(&sub, depth + 1, chain)?));
-            } else {
-                let mut d = if size == 0 { Vec::new() } else { chain(cl, size)? };
-                if d.len() < size { return Err(alloc::format!("{}: truncated file", name)); }
-                d.truncate(size);
-                items.push((name, FatNode::File(d)));
-            }
+            items.push(FatEntry { name, dir: e[11] & 0x10 != 0,
+                cluster: ((u16::from_le_bytes([e[20], e[21]]) as u32) << 16) | u16::from_le_bytes([e[26], e[27]]) as u32,
+                size: u32::from_le_bytes([e[28], e[29], e[30], e[31]]) as usize });
+        }
+        Ok(items)
+    }
+
+    fn tree(&self, dir: u32, depth: usize) -> Result<FatNode, String> {
+        if depth > 16 { return Err(String::from("directory tree too deep")); }
+        let mut items = Vec::new();
+        for e in self.dir(dir)? {
+            let node = if e.dir { self.tree(e.cluster, depth + 1)? }
+                else if e.size == 0 { FatNode::File(Vec::new()) }
+                else { FatNode::File(self.bytes(e.cluster, e.size).map_err(|x| alloc::format!("{}: {}", e.name, x))?) };
+            items.push((e.name, node));
         }
         Ok(FatNode::Dir(items))
     }
-    let rootdir = chain(root, usize::MAX)?;
-    walk(&rootdir, 0, &chain)
+}
+
+/// Read a whole FAT32 file system (small, like an ESP) into a tree, so it
+/// can be changed and written back with `write_fat32`.
+pub fn read_fat32(fd: i32, part_off: u64) -> Result<FatNode, String> {
+    let f = FatFs::open(fd, part_off)?;
+    f.tree(f.root, 0)
+}
+
+/// Is every file of `tree` in the file system at `part_off`, byte for byte?
+pub fn verify_fat32(fd: i32, part_off: u64, tree: &FatNode) -> Result<(), String> {
+    let f = FatFs::open(fd, part_off)?;
+    for (path, node) in tree.files() {
+        let bad = |why: &str| alloc::format!("{}: {}", path, why);
+        let mut dir = f.root;
+        let mut hit = None;
+        for c in path.split('/').filter(|c| !c.is_empty()) {
+            let e = f.dir(dir)?.into_iter().find(|e| e.name.eq_ignore_ascii_case(c)).ok_or_else(|| bad("missing"))?;
+            dir = e.cluster;
+            hit = Some(e);
+        }
+        let Some(e) = hit.filter(|e| !e.dir) else { return Err(bad("not a file")) };
+        let (src, len) = match node {
+            FatNode::Copy(from, len) => (Some(crate::fs::File::open(from).map_err(|x| alloc::format!("{}: {}", from, sys::strerror(x)))?), *len as usize),
+            FatNode::File(d) => (None, d.len()),
+            FatNode::Dir(_) => continue,
+        };
+        if e.size != len { return Err(bad("wrong size")); }
+        if len == 0 { continue; }
+        let mut off = 0usize;
+        f.each(e.cluster, len, &mut |d| {
+            let same = match (&src, node) { (Some(s), _) => pread(s.fd, off as u64, d.len())? == d, (None, FatNode::File(x)) => &x[off..off + d.len()] == d, _ => false };
+            off += d.len();
+            if same { Ok(()) } else { Err(String::from("differs from the original")) }
+        }).map_err(|x| bad(&x))?;
+    }
+    Ok(())
 }
 
 impl FatNode {

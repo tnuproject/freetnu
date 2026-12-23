@@ -98,7 +98,7 @@ fn main() -> i32 {
     let a = match parse() { Ok(a) => a, Err(e) => return bad(&e) };
     let w: Vec<&str> = a.words.iter().map(|s| s.as_str()).collect();
     let names: Vec<String> = a.words.iter().skip(2).flat_map(|s| s.split(',')).filter(|s| !s.is_empty()).map(String::from).collect();
-    let o = Opts { yes: a.yes, purge: a.purge, wanted: &[], progress: None };
+    let o = Opts { yes: a.yes, purge: a.purge, wanted: &[], ..Opts::default() };
     if a.roles.is_some() && w.first() != Some(&"server") { return bad("--roles goes with 'server'"); }
     if a.apps.is_some() && !matches!(w.first(), Some(&"desktop" | &"kde-desktop")) { return bad("--apps goes with 'desktop'"); }
     if a.purge && !matches!(w.first(), Some(&"minimal" | &"role" | &"server" | &"desktop" | &"kde-desktop")) { return bad("--purge does not go with this command"); }
@@ -334,7 +334,7 @@ fn job(line: &str, say: &dyn Fn(&str)) -> Result<Vec<String>, Fail> {
     let (k, v) = line.split_once(' ').unwrap_or((line, ""));
     let mut st = State::current();
     let wanted = [String::from(v)];
-    let o = Opts { yes: true, purge: false, wanted: &wanted, progress: Some(say) };
+    let o = Opts { yes: true, purge: false, wanted: &wanted, progress: Some(say), log: None };
     match k {
         // the roles were chosen in the installer and have lines of their own
         "profile" => setup::apply(&profile_state(&st, setup::profile_id(v), if st.roles.is_empty() { Some(&[]) } else { None }, &[]), &o),

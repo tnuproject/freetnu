@@ -416,13 +416,10 @@ _bus_dmamap_sync(bus_dma_tag_t t, bus_dmamap_t map, bus_addr_t addr,
 
 /*
  * Memory for descriptor rings and the like: contiguous, so always one
- * segment. Below 4 GiB whatever the device can do, unless the arena is
- * used up and the device said it can address more (BUS_DMA_64BIT): then
- * from the kernel heap. _ds_va records which, for bus_dmamem_free.
+ * segment, and below 4 GiB whatever the device can do: it comes from the
+ * arena, the only place in this kernel where physically contiguous memory
+ * can be had (large blocks of the kernel heap are not contiguous).
  */
-#define DMAMEM_LOW	1
-#define DMAMEM_HEAP	2
-
 int
 _bus_dmamem_alloc_range(bus_dma_tag_t t, bus_size_t size, bus_size_t alignment,
     bus_size_t boundary, bus_dma_segment_t *segs, int nsegs, int *rsegs,
@@ -431,7 +428,6 @@ _bus_dmamem_alloc_range(bus_dma_tag_t t, bus_size_t size, bus_size_t alignment,
 	size_t pages, align;
 	paddr_t pa;
 	void *v;
-	int from = DMAMEM_LOW;
 
 	size = round_page(size);
 	if (size == 0 || nsegs < 1)
@@ -444,21 +440,13 @@ _bus_dmamem_alloc_range(bus_dma_tag_t t, bus_size_t size, bus_size_t alignment,
 			align <<= 1;
 
 	v = freetnu_low_alloc(pages, align);
-	if (v == NULL && (flags & BUS_DMA_64BIT) && !DMA_HIGH(low) &&
-	    high > 0xffffffffUL) {
-		v = freetnu_alloc(size, ptoa(align));
-		from = DMAMEM_HEAP;
-	}
 	if (v == NULL)
 		return (ENOMEM);
 	pa = freetnu_vtophys(v);
 	if (pa < low || pa + size - 1 > high ||
 	    (boundary != 0 &&
 	    (pa & ~(boundary - 1)) != ((pa + size - 1) & ~(boundary - 1)))) {
-		if (from == DMAMEM_LOW)
-			freetnu_low_free(v, pages);
-		else
-			freetnu_free(v, size, ptoa(align));
+		freetnu_low_free(v, pages);
 		return (ENOMEM);
 	}
 	if (flags & BUS_DMA_ZERO)
@@ -466,7 +454,7 @@ _bus_dmamem_alloc_range(bus_dma_tag_t t, bus_size_t size, bus_size_t alignment,
 
 	segs[0].ds_addr = pa;
 	segs[0].ds_len = size;
-	segs[0]._ds_va = from;
+	segs[0]._ds_va = (vaddr_t)v;
 	segs[0]._ds_bounce_va = NO_BOUNCE;
 	segs[0]._ds_boundary = boundary;
 	segs[0]._ds_align = ptoa(align);
@@ -489,14 +477,9 @@ _bus_dmamem_free(bus_dma_tag_t t, bus_dma_segment_t *segs, int nsegs)
 {
 	int i;
 
-	for (i = 0; i < nsegs; i++) {
-		void *v = freetnu_phystov(segs[i].ds_addr);
-
-		if (segs[i]._ds_va == DMAMEM_HEAP)
-			freetnu_free(v, segs[i].ds_len, segs[i]._ds_align);
-		else
-			freetnu_low_free(v, atop(segs[i].ds_len));
-	}
+	for (i = 0; i < nsegs; i++)
+		freetnu_low_free(freetnu_phystov(segs[i].ds_addr),
+		    atop(segs[i].ds_len));
 }
 
 /* It is mapped already: the direct map. */

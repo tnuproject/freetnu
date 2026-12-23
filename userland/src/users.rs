@@ -17,6 +17,10 @@ pub fn all() -> Vec<User> {
 pub fn by_name(n: &str) -> Option<User> { all().into_iter().find(|u| u.name == n) }
 pub fn by_uid(uid: u32) -> Option<User> { all().into_iter().find(|u| u.uid == uid) }
 pub fn name_of(uid: u32) -> String { by_uid(uid).map(|u| u.name).unwrap_or_else(|| alloc::format!("{}", uid)) }
+pub fn gid_by_name(n: &str) -> Option<u32> {
+    crate::fs::read_to_string("/etc/group").unwrap_or_default().lines()
+        .find_map(|l| { let mut f = l.split(':'); if f.next()? != n { return None; } f.nth(1)?.trim().parse().ok() })
+}
 pub fn group_name(gid: u32) -> String {
     if let Ok(s) = crate::fs::read_to_string("/etc/group") {
         for l in s.lines() { let f: Vec<&str> = l.split(':').collect(); if f.len() >= 3 && f[2].parse() == Ok(gid) { return f[0].into(); } }
@@ -36,12 +40,75 @@ fn shadow_field(user: &str) -> Option<String> {
     s.lines().find_map(|l| { let mut it = l.split(':'); if it.next() == Some(user) { it.next().map(String::from) } else { None } })
 }
 
+/// A line's third field in /etc/shadow: today, in days. 0 would mean "expired,
+/// change it now", and sshd refuses the login then.
+pub fn today() -> u64 { (crate::time::now() / 86400).max(1) }
+
+fn random(buf: &mut [u8]) { if let Ok(f) = crate::fs::File::open("/dev/urandom") { crate::sys::read(f.fd, buf); } }
+
+const B64: &[u8; 64] = b"./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/// `$6$` (SHA-512 crypt): what crypt(3) of every libc knows, so programs that
+/// read /etc/shadow themselves (sshd) accept the password too.
 pub fn hash_password(pw: &str) -> String {
-    let mut salt = [0u8; 8];
-    if let Ok(f) = crate::fs::File::open("/dev/urandom") { crate::sys::read(f.fd, &mut salt); }
-    let salt: String = salt.iter().map(|b| alloc::format!("{:02x}", b)).collect();
-    let mut d = salt.clone().into_bytes(); d.extend_from_slice(pw.as_bytes());
-    alloc::format!("$tnu${}${}", salt, crate::sha256::hex(&d))
+    let mut r = [0u8; 16];
+    random(&mut r);
+    let salt: String = r.iter().map(|b| B64[(b & 63) as usize] as char).collect();
+    sha512_crypt(pw.as_bytes(), &salt, None)
+}
+
+/// SHA-512 crypt as specified by Ulrich Drepper ("Unix crypt using SHA-256 and
+/// SHA-512"). `rounds`: only when the hash names them.
+fn sha512_crypt(pw: &[u8], salt: &str, rounds: Option<u32>) -> String {
+    use sha2::{Digest, Sha512};
+    let salt = &salt.as_bytes()[..salt.len().min(16)];
+    let n = rounds.unwrap_or(5000).clamp(1000, 999_999_999);
+    let fill = |d: &[u8], len: usize| -> Vec<u8> { d.iter().copied().cycle().take(len).collect() };
+    let b = Sha512::new().chain_update(pw).chain_update(salt).chain_update(pw).finalize();
+    let mut a = Sha512::new().chain_update(pw).chain_update(salt).chain_update(fill(&b, pw.len()));
+    let mut k = pw.len();
+    while k > 0 { if k & 1 != 0 { a.update(b); } else { a.update(pw); } k >>= 1; }
+    let mut c = a.finalize();
+    let mut dp = Sha512::new();
+    for _ in 0..pw.len() { dp.update(pw); }
+    let p = fill(&dp.finalize(), pw.len());
+    let mut ds = Sha512::new();
+    for _ in 0..16 + c[0] as usize { ds.update(salt); }
+    let s = fill(&ds.finalize(), salt.len());
+    for i in 0..n {
+        let mut h = Sha512::new();
+        if i & 1 != 0 { h.update(&p); } else { h.update(c); }
+        if i % 3 != 0 { h.update(&s); }
+        if i % 7 != 0 { h.update(&p); }
+        if i & 1 != 0 { h.update(c); } else { h.update(&p); }
+        c = h.finalize();
+    }
+    let mut out = String::from("$6$");
+    if let Some(r) = rounds { out.push_str(&alloc::format!("rounds={}$", r)); }
+    out.extend(salt.iter().map(|&b| b as char));
+    out.push('$');
+    let mut enc = |w: u32, n: usize| for i in 0..n { out.push(B64[(w >> (6 * i) & 63) as usize] as char); };
+    for i in 0..21 {
+        // the bytes in the order of the specification: three columns, rotated
+        let (x, y, z) = match i % 3 { 0 => (i, i + 21, i + 42), 1 => (i + 21, i + 42, i), _ => (i + 42, i, i + 21) };
+        enc((c[x] as u32) << 16 | (c[y] as u32) << 8 | c[z] as u32, 4);
+    }
+    enc(c[63] as u32, 2);
+    out
+}
+
+/// Does `pw` match the hash `f` of a shadow line?
+fn matches(f: &str, pw: &str) -> bool {
+    let parts: Vec<&str> = f.split('$').collect();
+    // compare everything, whatever differs first
+    let same = |a: &str, b: &str| a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0;
+    match parts.as_slice() {
+        ["", "6", r, salt, _] => match r.strip_prefix("rounds=").and_then(|r| r.parse().ok()) { Some(n) => same(&sha512_crypt(pw.as_bytes(), salt, Some(n)), f), None => false },
+        ["", "6", salt, _] => same(&sha512_crypt(pw.as_bytes(), salt, None), f),
+        // FreeTNU up to 0.5.0; a new password replaces it
+        ["", "tnu", salt, hash] => same(&crate::sha256::hex(alloc::format!("{}{}", salt, pw).as_bytes()), hash),
+        _ => false,
+    }
 }
 
 /// Returns true if `pw` is correct. An empty shadow field means no password.
@@ -49,10 +116,7 @@ pub fn check_password(user: &str, pw: &str) -> bool {
     let Some(f) = shadow_field(user) else { return false };
     if f.is_empty() { return true; }
     if f.starts_with('!') || f.starts_with('*') { return false; }
-    let parts: Vec<&str> = f.split('$').collect(); // ["", "tnu", salt, hash]
-    if parts.len() != 4 || parts[1] != "tnu" { return false; }
-    let mut d = String::from(parts[2]).into_bytes(); d.extend_from_slice(pw.as_bytes());
-    crate::sha256::hex(&d) == parts[3]
+    matches(&f, pw)
 }
 
 pub fn has_password(user: &str) -> bool { shadow_field(user).map(|f| !f.is_empty()).unwrap_or(true) }
@@ -64,10 +128,10 @@ pub fn set_password(user: &str, pw: &str) -> Result<(), i64> {
     let mut found = false;
     for l in s.lines() {
         let mut f: Vec<String> = l.split(':').map(String::from).collect();
-        if f.first().map(|x| x.as_str()) == Some(user) { if f.len() < 2 { f.resize(2, String::new()); } f[1] = hash.clone(); found = true; }
+        if f.first().map(|x| x.as_str()) == Some(user) { if f.len() < 2 { f.resize(2, String::new()); } f[1] = hash.clone(); if f.len() > 2 { f[2] = alloc::format!("{}", today()); } found = true; }
         out.push_str(&f.join(":")); out.push('\n');
     }
-    if !found { out.push_str(&alloc::format!("{}:{}:0:0:99999:7:::\n", user, hash)); }
+    if !found { out.push_str(&alloc::format!("{}:{}:{}:0:99999:7:::\n", user, hash, today())); }
     crate::fs::write_mode("/etc/shadow", out.as_bytes(), 0o600)
 }
 

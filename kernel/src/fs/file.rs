@@ -33,6 +33,8 @@ pub const POLLRDHUP: u16 = 0x2000;
 pub const POLL_EXACT: u16 = 0x8000;
 
 pub const PIPE_CAP: usize = 64 * 1024;
+/// Writes of up to this many bytes are never split (POSIX PIPE_BUF).
+pub const PIPE_BUF: usize = 4096;
 
 pub struct Pipe {
     pub buf: VecDeque<u8>,
@@ -124,22 +126,12 @@ pub fn new_pipe() -> (FileRef, FileRef) {
     (r, w)
 }
 
+pub fn pipe_name(p: &PipeRef) -> String { alloc::format!("pipe:[{}]", Arc::as_ptr(p) as usize & 0xffffff) }
+
 /// Result of an I/O attempt: Ok(n), Err(errno) or Block (retry later).
 pub enum Io { Done(i64), Block(crate::proc::Block) }
 
-static RNG: Mutex<[u64; 2]> = Mutex::new([0x9E3779B97F4A7C15, 0xD1B54A32D192ED03]);
-/// xorshift128+ reseeded from the TSC (and RDRAND when available).
-pub fn random_bytes(buf: &mut [u8]) {
-    let mut s = RNG.lock();
-    s[0] ^= crate::arch::cpu::rdtsc();
-    if let Some(r) = crate::arch::cpu::rdrand() { s[1] ^= r; }
-    for chunk in buf.chunks_mut(8) {
-        let mut x = s[0]; let y = s[1];
-        s[0] = y; x ^= x << 23; s[1] = x ^ y ^ (x >> 17) ^ (y >> 26);
-        let v = s[1].wrapping_add(y).to_le_bytes();
-        chunk.copy_from_slice(&v[..chunk.len()]);
-    }
-}
+pub use crate::rng::{add_entropy, random_bytes};
 
 fn would_block(flags: u32, b: crate::proc::Block) -> Io {
     if flags & O_NONBLOCK != 0 { Io::Done(-11) } else { Io::Block(b) }
@@ -362,8 +354,15 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
             else {
                 let space = PIPE_CAP.saturating_sub(pp.buf.len());
                 if space == 0 { (would_block(flags, crate::proc::Block::PipeWrite(p.clone())), None) }
+                // A blocking write returns when all of it is written: once there
+                // is room it is taken whole (the buffer goes over its nominal
+                // size by at most this one write), because the system call is
+                // restarted from the start when it sleeps and cannot resume in
+                // the middle. Wine treats a short count as a protocol error.
+                // Without blocking, up to PIPE_BUF bytes are all or nothing.
+                else if flags & O_NONBLOCK != 0 && data.len() <= PIPE_BUF && space < data.len() { (Io::Done(-11), None) }
                 else {
-                    let n = space.min(data.len());
+                    let n = if flags & O_NONBLOCK != 0 { space.min(data.len()) } else { data.len() };
                     pp.buf.extend(&data[..n]);
                     (Io::Done(n as i64), None)
                 }
@@ -445,6 +444,8 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
                     (Io::Done(data.len() as i64), None)
                 }
                 Kind::Dev(Device::Full) => (Io::Done(-28), None),
+                // stirred in; anyone may write, so it counts as nothing more
+                Kind::Dev(Device::Random) => { add_entropy(&data[..data.len().min(4096)]); (Io::Done(data.len() as i64), None) }
                 Kind::Dev(Device::Attr(id)) => { let id = *id; drop(g); (Io::Done(crate::drivers::attr_write(id, data)), None) }
                 Kind::Dev(Device::Fb) => {
                     drop(g);
@@ -590,7 +591,7 @@ pub fn describe(f: &FileRef) -> String {
     match &g.kind {
         FileKind::Node(n) => if g.path.is_empty() { alloc::format!("anon_inode:[{}]", n.ino) } else { g.path.clone() },
         FileKind::Snapshot(_) => g.path.clone(),
-        FileKind::PipeRead(p) | FileKind::PipeWrite(p) => alloc::format!("pipe:[{}]", Arc::as_ptr(p) as usize & 0xffffff),
+        FileKind::PipeRead(p) | FileKind::PipeWrite(p) => pipe_name(p),
         FileKind::Socket(s) => alloc::format!("socket:[{}]", Arc::as_ptr(s) as usize & 0xffffff),
         FileKind::EventFd(_) => String::from("anon_inode:[eventfd]"),
         FileKind::TimerFd(_) => String::from("anon_inode:[timerfd]"),
