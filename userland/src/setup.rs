@@ -279,7 +279,7 @@ impl Pkgs {
         let kept = self.needs(&kept);
         let base: BTreeSet<String> = fs::read_to_string(&format!("{}/base-files", DATA)).unwrap_or_default().lines().map(String::from).collect();
         cand.retain(|n| self.installed.contains_key(n) && !kept.contains(n)
-            && !fs::read_to_string(&format!("/var/tpkg/installed/{}/files", n)).unwrap_or_default().lines().any(|f| f.starts_with("/bin/") || f.starts_with("/sbin/") || base.contains(f)));
+            && !fs::read_to_string(&format!("/var/tpkg/installed/{}/files", n)).unwrap_or_default().lines().any(|f| base.contains(f) && sys::lstat(&format!("{}{}", REPLACED, f)).is_err()));
         loop {
             let used: Vec<String> = cand.iter().filter(|c| self.installed.iter().any(|(n, d)| !cand.contains(n) && d.contains(c))).cloned().collect();
             if used.is_empty() { break; }
@@ -653,6 +653,9 @@ pub const ETC_SUMS: &str = "/usr/share/freetnu/etc.sums";
 
 /// Files of /etc that an installed system has in another form than the live
 /// one: sysinstall writes them, and an update must bring them in the same form.
+/// Files of the base system that packages have replaced (tpkg).
+pub const REPLACED: &str = "/var/tpkg/base";
+
 pub const INSTALLED_FORMS: [&str; 5] = ["etc/issue", "etc/motd", "etc/os-release", "etc/bootd/tmpfiles.conf", "etc/tpkg/sources.list"];
 
 /// The form on an installed system of the live system's file `path` (no leading /).

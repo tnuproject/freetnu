@@ -62,6 +62,9 @@ fn new_sock_fd(s: SocketRef, flags: u32) -> i64 {
 /// The network code asks for uid 0: what a capability gives.
 pub(super) fn net_uid(cap: u32) -> u32 { if capable(cap) { 0 } else { creds().0.max(1) } }
 
+/// May the caller change the network?
+pub fn net_admin() -> bool { capable(crate::proc::cred::CAP_NET_ADMIN) }
+
 fn sock_creds() -> socket::Creds { let (uid, gid) = creds(); socket::Creds { uid, gid, pid: proc::with_current(|p| p.tgid) } }
 
 fn sys_socket(domain: u16, ty: u32, proto: u32) -> i64 {
@@ -73,9 +76,9 @@ fn sys_socketpair(domain: u16, ty: u32, _proto: u32, out: u64) -> i64 {
     if let Err(e) = check(out, 8, true) { return e; }
     let c = sock_creds();
     let (a, b) = crate::net::with(|n| crate::net::unix::socketpair(n, ty & 0xf, c.uid, c.pid, c.gid));
-    let fa = new_sock_fd(Arc::new(SockHandle { id: a }), ty);
+    let fa = new_sock_fd(Arc::new(SockHandle { id: a, netlink: false }), ty);
     if fa < 0 { return fa; }
-    let fb = new_sock_fd(Arc::new(SockHandle { id: b }), ty);
+    let fb = new_sock_fd(Arc::new(SockHandle { id: b, netlink: false }), ty);
     if fb < 0 { close_fd(fa as u64); return fb; }
     let _ = put(out, [fa as i32, fb as i32]);
     0

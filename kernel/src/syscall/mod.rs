@@ -5,6 +5,7 @@ mod fs;
 mod mem;
 mod mount;
 mod net;
+pub use net::net_admin;
 mod path;
 mod process;
 pub mod pidfd;

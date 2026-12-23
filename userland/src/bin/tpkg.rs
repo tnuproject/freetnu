@@ -268,12 +268,12 @@ fn install_archive(data: &[u8], origin: &str) -> Result<Pkg, String> {
             b'2' => {
                 let _ = fs::mkdir_p(&fs::dirname(&dest), 0o755);
                 if sys::lstat(&dest).map(|s| s.is_dir()).unwrap_or(false) { continue; } // keep real directories
-                sys::unlink(&dest); sys::symlink(&e.link, &dest); files.push(dest);
+                clear(&dest); sys::symlink(&e.link, &dest); files.push(dest);
             }
             b'1' => {
                 let target = format!("{}/{}", root, e.link.trim_start_matches("./").strip_prefix("files/").unwrap_or(&e.link));
                 let _ = fs::mkdir_p(&fs::dirname(&dest), 0o755);
-                sys::unlink(&dest);
+                clear(&dest);
                 if sys::link(&target, &dest) < 0 { if let Ok(d) = fs::read(&target) { let _ = fs::write_mode(&dest, &d, e.mode & 0o7777); } }
                 files.push(dest);
             }
@@ -290,7 +290,7 @@ fn install_archive(data: &[u8], origin: &str) -> Result<Pkg, String> {
                 // symlink (e.g. /bin/bash -> tsh) or into a hard link shared with
                 // other names (FreeTNU's multi-call coreutils: /usr/bin/groups
                 // from shadow would otherwise replace every coreutils command)
-                sys::unlink(&dest);
+                clear(&dest);
                 fs::write_mode(&dest, &e.data, e.mode & 0o7777).map_err(|er| format!("{}: {}", dest, sys::strerror(er)))?;
                 sys::chmod(&dest, e.mode & 0o7777);
                 files.push(dest);
@@ -308,6 +308,7 @@ fn install_archive(data: &[u8], origin: &str) -> Result<Pkg, String> {
         files.push(app_dir.clone());
     }
     for f in &files { mark_triggers(f); }
+    owned(|m| for f in &files { *m.entry(f.clone()).or_insert(0) += 1; });
     let db = format!("{}/installed/{}", STATE, p.name);
     let _ = fs::mkdir_p(&db, 0o755);
     let _ = fs::write(&format!("{}/manifest", db), &man.data);
@@ -362,8 +363,15 @@ fn remove_files_except(name: &str, verbose: bool, keep: &[String]) -> Result<usi
     for f in list.lines().rev() {
         if f.is_empty() || keep.iter().any(|k| k == f) { continue; }
         if fs::is_dir(f) && sys::lstat(f).map(|s| !s.is_link()).unwrap_or(false) { dirs.push(f.to_string()); continue; }
-        if sys::unlink(f) == 0 { n += 1; if verbose { println!("  removed {}", f); } }
+        // another package may have the same file
+        let others = owned(|m| match m.get_mut(f) { Some(k) if *k > 1 => { *k -= 1; true } _ => { m.remove(f); false } });
+        if others { continue; }
+        // the base system's own file takes its place in one step
+        let gone = if sys::rename(&format!("{}{}", BASE, f), f) >= 0 { true } else { sys::unlink(f) == 0 };
+        if gone { n += 1; mark_triggers(f); if verbose { println!("  removed {}", f); } }
     }
+    // a system from before base files were kept
+    if sys::lstat("/bin/sh").is_err() { sys::symlink("tsh", "/bin/sh"); }
     for d in dirs { let _ = fs::remove_all(&d); }
     Ok(n)
 }
@@ -391,8 +399,14 @@ const TRIGGERS: &[(&str, &[&str])] = &[
     ("/usr/lib/gio/modules/", &["gio-querymodules", "/usr/lib/gio/modules"]),
     ("/usr/share/applications/", &["update-desktop-database", "-q", "/usr/share/applications"]),
 ];
+/// Icon themes a transaction touched: GTK programs read thousands of
+/// directories at every start when a theme has no cache.
+static THEMES: Themes = Themes(core::cell::RefCell::new(tnu::collections::BTreeSet::new()));
+struct Themes(core::cell::RefCell<tnu::collections::BTreeSet<String>>);
+unsafe impl Sync for Themes {} // tpkg has one thread
 static TRIGGERED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 fn mark_triggers(path: &str) {
+    if let Some((t, _)) = path.strip_prefix("/usr/share/icons/").and_then(|r| r.split_once('/')) { if !THEMES.0.borrow().contains(t) { THEMES.0.borrow_mut().insert(String::from(t)); } }
     for (i, (prefix, _)) in TRIGGERS.iter().enumerate() {
         if path.starts_with(prefix) { TRIGGERED.fetch_or(1 << i, core::sync::atomic::Ordering::Relaxed); }
     }
@@ -421,7 +435,17 @@ fn run_trigger_set(set: u32) {
         progress_text(&format!("updating the caches ({})", cmd[0]));
         if let Ok(pid) = tnu::process::spawn(&bin, cmd, &vars) { tnu::process::wait(pid); }
     }
-    if set != 0 { sys::sync(); }
+    if set == u32::MAX { for e in fs::read_dir("/usr/share/icons").unwrap_or_default() { THEMES.0.borrow_mut().insert(e.name); } }
+    let themes = core::mem::take(&mut *THEMES.0.borrow_mut());
+    if let Some(bin) = tnu::process::find_in_path("gtk-update-icon-cache") {
+        for t in &themes {
+            let dir = format!("/usr/share/icons/{}", t);
+            if !fs::exists(&format!("{}/index.theme", dir)) { if fs::is_dir(&dir) { sys::unlink(&format!("{}/icon-theme.cache", dir)); let _ = sys::rmdir(&dir); } continue; }
+            progress_text("updating the caches (icons)");
+            if let Ok(pid) = tnu::process::spawn(&bin, &["gtk-update-icon-cache", "-q", "-t", "-f", &dir], &vars) { tnu::process::wait(pid); }
+        }
+    }
+    if set != 0 || !themes.is_empty() { sys::sync(); }
 }
 
 fn install(names: &[String], yes: bool, reinstall: bool, only_download: bool) -> i32 {
@@ -537,6 +561,35 @@ fn install_inner(names: &[String], yes: bool, reinstall: bool, only_download: bo
     0
 }
 
+/// A file of the base system that a package replaces waits here, and comes back
+/// when the package goes (/bin/sh and dash, tar and GNU tar).
+const BASE: &str = tnu::setup::REPLACED;
+
+/// Path -> number of installed packages that have it.
+static OWNED: Shared = Shared(core::cell::RefCell::new(None));
+struct Shared(core::cell::RefCell<Option<BTreeMap<String, u32>>>);
+unsafe impl Sync for Shared {} // tpkg has one thread
+fn owned<R>(f: impl FnOnce(&mut BTreeMap<String, u32>) -> R) -> R {
+    f(OWNED.0.borrow_mut().get_or_insert_with(|| {
+        let mut m = BTreeMap::new();
+        for p in fs::read_dir(&format!("{}/installed", STATE)).unwrap_or_default() {
+            for l in fs::read_to_string(&format!("{}/installed/{}/files", STATE, p.name)).unwrap_or_default().lines() { *m.entry(String::from(l)).or_insert(0) += 1; }
+        }
+        m
+    }))
+}
+
+/// Make room for a package's file at `dest`.
+fn clear(dest: &str) {
+    if !sys::lstat(dest).is_ok_and(|s| !s.is_dir()) { return; }
+    let base = format!("{}{}", BASE, dest);
+    if !owned(|m| m.contains_key(dest)) && sys::lstat(&base).is_err() {
+        let _ = fs::mkdir_p(&fs::dirname(&base), 0o755);
+        if sys::rename(dest, &base) >= 0 { return; }
+    }
+    sys::unlink(dest);
+}
+
 /// This file: the package came only because another one needed it.
 fn auto_mark(name: &str) -> String { format!("{}/installed/{}/auto", STATE, name) }
 
@@ -573,6 +626,7 @@ fn remove(names: &[String], yes: bool) -> i32 {
     for n in targets {
         match remove_files(n, false) { Ok(c) => { let _ = fs::remove_all(&format!("{}/installed/{}", STATE, n)); println!("Removing {} ({} files)", n, c); } Err(e) => { eprintln!("E: {}", e); st = 1; } }
     }
+    run_triggers();
     st
 }
 

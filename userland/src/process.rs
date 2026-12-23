@@ -15,7 +15,7 @@ pub fn exit_code(status: i32) -> i32 { if status & 0x7f != 0 { 128 + (status & 0
 
 pub fn find_in_path(cmd: &str) -> Option<String> {
     if cmd.contains('/') { return if crate::fs::exists(cmd) { Some(String::from(cmd)) } else { None }; }
-    let path = crate::env::var("PATH").unwrap_or_else(|| String::from("/bin:/sbin:/usr/bin:/usr/sbin"));
+    let path = crate::env::var("PATH").unwrap_or_else(|| String::from("/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin"));
     for dir in path.split(':') {
         let p = crate::fs::join(dir, cmd);
         if let Ok(st) = sys::stat(&p) { if st.is_file() && st.mode & 0o111 != 0 { return Some(p); } }

@@ -168,7 +168,7 @@ fn start(u: &mut Unit) {
     }
     if u.exec.is_empty() { u.state = St::Failed; u.exit_code = 127; return; }
     let env = vec![
-        String::from("PATH=/bin:/sbin:/usr/bin:/usr/sbin:/Applications/.bin"),
+        String::from("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin:/Applications/.bin"),
         String::from("TERM=freetnu"), String::from("HOME=/root"), String::from("LANG=C.UTF-8"),
     ];
     tnu::io::flush();

@@ -66,7 +66,7 @@ fn main() -> i32 {
         tnu::io::flush();
         users::switch_to(&u);
         if sys::chdir(&u.home) < 0 { sys::chdir("/"); }
-        let path = if u.uid == 0 { "PATH=/bin:/sbin:/usr/bin:/usr/sbin:/Applications/.bin" } else { "PATH=/bin:/usr/bin:/Applications/.bin" };
+        let path = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin:/Applications/.bin";
         let env = vec![
             format!("HOME={}", u.home), format!("USER={}", u.name), format!("LOGNAME={}", u.name),
             format!("SHELL={}", u.shell), String::from(path), String::from(if fs::exists("/etc/terminfo/f/freetnu") || fs::exists("/usr/share/terminfo/f/freetnu") { "TERM=freetnu" } else { "TERM=linux" }), format!("LANG={}", tnu::env::system_lang()),

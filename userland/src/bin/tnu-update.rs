@@ -347,15 +347,19 @@ fn apply_overlay(entries: &[tar::Entry]) -> Result<usize, String> {
         let Some(rel) = e.path.strip_prefix("system/") else { continue };
         let rel = rel.trim_end_matches('/');
         if rel.is_empty() || rel.split('/').any(|c| c == "..") { continue; }
-        if e.kind != b'5' && owned.contains(rel) { continue; }
-        let dest = format!("/{}", rel);
+        // a package has replaced this file: the new version waits with the
+        // old one, for when the package goes
+        let aside = e.kind != b'5' && owned.contains(rel);
+        let dest = if aside { format!("{}/{}", tnu::setup::REPLACED, rel) } else { format!("/{}", rel) };
+        if aside && sys::lstat(&dest).is_err() { continue; }
         let _ = fs::mkdir_p(&fs::dirname(&dest), 0o755);
         let mode = e.mode & 0o7777;
         match e.kind {
             b'5' => { let _ = fs::mkdir_p(&dest, mode); }
             b'2' => { clear(&dest); if sys::symlink(&e.link, &dest) < 0 { return Err(format!("symlink {}", dest)); } n += 1; }
             b'1' => {
-                let target = format!("/{}", e.link.trim_start_matches("./").trim_start_matches("system/"));
+                let t = e.link.trim_start_matches("./").trim_start_matches("system/");
+                let target = if owned.contains(t) { format!("{}/{}", tnu::setup::REPLACED, t) } else { format!("/{}", t) };
                 clear(&dest);
                 if sys::link(&target, &dest) < 0 { return Err(format!("link {} -> {}", dest, target)); }
                 n += 1;

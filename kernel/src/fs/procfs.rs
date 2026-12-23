@@ -94,7 +94,7 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
         add("stat", Kind::Proc(ProcFile::PidStat(pid)), 0o444);
         add("status", Kind::Proc(ProcFile::PidStatus(pid)), 0o444);
         add("cmdline", Kind::Proc(ProcFile::PidCmdline(pid)), 0o444);
-        add("comm", Kind::Proc(ProcFile::PidComm(pid)), 0o444);
+        add("comm", Kind::Proc(ProcFile::PidComm(pid)), 0o644);
         add("maps", Kind::Proc(ProcFile::PidMaps(pid)), 0o444);
         add("environ", Kind::Proc(ProcFile::PidEnviron(pid)), 0o400);
         add("mounts", Kind::Proc(ProcFile::PidMounts(pid)), 0o444);

@@ -351,7 +351,7 @@ fn dhcp_watch() -> i32 {
     let start = |cmd: &[&str]| -> i32 {
         let pid = sys::fork() as i32;
         if pid == 0 {
-            if cmd[0] == "wifi" { sys::execve("/bin/wifi", cmd, &[String::from("PATH=/bin:/sbin:/usr/bin:/usr/sbin")]); sys::exit(127); }
+            if cmd[0] == "wifi" { sys::execve("/bin/wifi", cmd, &[String::from("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin")]); sys::exit(127); }
             sys::exit(dhclient(&cmd[1..].iter().map(|s| String::from(*s)).collect::<Vec<_>>()));
         }
         pid

@@ -273,6 +273,13 @@ def closure(names, idx):
 
 def preinstall(names, idx):
     """Unpack universev2 packages into the live root and register them with tpkg."""
+    mine = set()  # files of packages; what else they replace is kept, as tpkg does (tpkg.rs, BASE)
+    def clear(dest, rel):
+        if not os.path.lexists(dest) or os.path.isdir(dest) and not os.path.islink(dest): return
+        if rel in mine: os.remove(dest); return
+        kept = os.path.join(STAGE, "var/tpkg/base", rel)
+        os.makedirs(os.path.dirname(kept), exist_ok=True)
+        os.replace(dest, kept)
     for n in closure(names, idx):
         m = idx[n]
         data = open(os.path.join(UNIVERSE_OUT, m["Filename"]), "rb").read()
@@ -287,7 +294,7 @@ def preinstall(names, idx):
                 dest = os.path.join(STAGE, rel)
                 if ti.isdir(): os.makedirs(dest, exist_ok=True); continue
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
-                if os.path.lexists(dest) and not os.path.isdir(dest): os.remove(dest)
+                clear(dest, rel); mine.add(rel)
                 if ti.issym(): os.symlink(ti.linkname, dest)
                 elif ti.islnk():
                     src = os.path.join(STAGE, ti.linkname[6:] if ti.linkname.startswith("files/") else ti.linkname)

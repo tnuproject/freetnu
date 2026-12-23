@@ -74,6 +74,9 @@ def save_overlay():
 
 
 def add_system(t, now, skip=()):
+    def filt0(ti):
+        ti.uid = ti.gid = 0; ti.uname = ti.gname = "root"; ti.mtime = now
+        return ti
     def filt(ti):
         rel = ti.name[len("system/"):] if ti.name.startswith("system/") else ""
         if rel and (excluded(rel) or rel in skip): return None
@@ -84,6 +87,12 @@ def add_system(t, now, skip=()):
     for name in sorted(os.listdir(STAGE)):
         if not excluded(name) or name == "etc":
             t.add(os.path.join(STAGE, name), arcname=f"system/{name}", filter=filt)
+    # the base system's own files under those of preinstalled packages
+    base = os.path.join(STAGE, "var/tpkg/base")
+    for d, _, fs in sorted(os.walk(base)):
+        for f in sorted(fs):
+            rel = os.path.relpath(os.path.join(d, f), base)
+            if rel in skip and not excluded(rel): t.add(os.path.join(d, f), arcname=f"system/{rel}", filter=filt0)
 
 
 def build_bundle(version, codename, notes, overlay=None):

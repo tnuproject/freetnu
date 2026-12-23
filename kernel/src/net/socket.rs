@@ -95,6 +95,9 @@ pub struct Socket {
     pub pkt_ifindex: u32,
     // AF_NETLINK
     pub nl_reply: VecDeque<Vec<u8>>,
+    pub nl_port: u32,
+    /// multicast groups joined: bit 0 is group 1
+    pub nl_groups: u64,
 }
 
 /// What a queued datagram costs besides its data: empty datagrams must not
@@ -129,7 +132,7 @@ impl NetState {
             listen_parent: None, reuseaddr: false, reuseport: false, broadcast: false, bind_dev: 0, v6only: false, nodelay: false, keepalive: false, keep: tcp::Keep::default(), tcp_bufs: (0, 0), ttl: 0,
             hdrincl: false, shut_rd: false, shut_wr: false, pending_connect: false, rcvtimeo: 0, sndtimeo: 0, linger: None, pktinfo: false,
             unix_path: None, peer: None, stream: VecDeque::new(), unix_fds: VecDeque::new(), stream_read: 0, peer_cred: (0, 0, 0), peer_closed: false,
-            pkt_proto: 0, pkt_ifindex: 0, nl_reply: VecDeque::new(),
+            pkt_proto: 0, pkt_ifindex: 0, nl_reply: VecDeque::new(), nl_port: 0, nl_groups: 0,
         });
         match (domain, stype) {
             (Domain::Packet, _) | (Domain::Inet | Domain::Inet6, SOCK_RAW) => { self.raws.insert(id); }
@@ -141,7 +144,7 @@ impl NetState {
 }
 
 /// Handle stored in the open file: the socket id.
-pub struct SockHandle { pub id: usize }
+pub struct SockHandle { pub id: usize, pub netlink: bool }
 pub type SocketRef = Arc<SockHandle>;
 
 pub struct Creds { pub uid: u32, pub gid: u32, pub pid: u32 }
@@ -172,7 +175,7 @@ pub fn create(domain: u16, stype: u32, proto: u32, c: &Creds) -> Result<SocketRe
         if d == Domain::Packet { so.pkt_proto = (proto as u16).swap_bytes(); }
         id
     });
-    Ok(Arc::new(SockHandle { id }))
+    Ok(Arc::new(SockHandle { id, netlink: d == Domain::Netlink }))
 }
 
 /// Last reference to the open file went away.
@@ -270,7 +273,18 @@ pub fn bind(s: &SocketRef, sa: &[u8], uid: u32) -> i64 {
                 so.bound = true;
                 return 0;
             }
-            Domain::Netlink => { let so = n.sockets.get_mut(&s.id).unwrap(); so.bound = true; return 0; }
+            Domain::Netlink => {
+                if sa.len() < 12 { return EINVAL; }
+                let (port, groups) = (u32::from_le_bytes([sa[4], sa[5], sa[6], sa[7]]), u32::from_le_bytes([sa[8], sa[9], sa[10], sa[11]]));
+                if port != 0 && n.sockets.iter().any(|(k, x)| *k != s.id && x.domain == Domain::Netlink && x.proto == n.sockets[&s.id].proto && x.nl_port == port) { return EADDRINUSE; }
+                let so = n.sockets.get_mut(&s.id).unwrap();
+                if port != 0 { so.nl_port = port; }
+                so.nl_groups = so.nl_groups & !0xffff_ffff | groups as u64;
+                so.bound = true;
+                super::netlink::autobind(n, s.id);
+                super::netlink::notify(n);
+                return 0;
+            }
             _ => {}
         }
         if so.bound { return EINVAL; }
@@ -407,7 +421,7 @@ pub fn accept(s: &SocketRef) -> Result<Option<(SocketRef, Vec<u8>)>, i64> {
         if let Some(cb) = n.tcp.get_mut(&cid) { cb.listener = None; }
         let c = n.sockets.get(&cid).unwrap();
         let peer = if unix { super::unix::sockaddr(c.peer.and_then(|p| n.sockets.get(&p)).and_then(|p| p.unix_path.clone())) } else { addr::encode_sockaddr(&c.remote, v6) };
-        Ok(Some((Arc::new(SockHandle { id: cid }), peer)))
+        Ok(Some((Arc::new(SockHandle { id: cid, netlink: false }), peer)))
     })
 }
 
@@ -439,7 +453,7 @@ pub fn sockname(s: &SocketRef, peer: bool) -> Result<Vec<u8>, i64> {
                     Ok(super::unix::sockaddr(n.sockets.get(&p).and_then(|p| p.unix_path.clone())))
                 } else { Ok(super::unix::sockaddr(so.unix_path.clone())) }
             }
-            Domain::Netlink => { let mut b = alloc::vec![0u8; 12]; b[0] = 16; b[4..8].copy_from_slice(&so.pid.to_le_bytes()); Ok(b) }
+            Domain::Netlink => { let mut b = alloc::vec![0u8; 12]; b[0] = 16; b[4..8].copy_from_slice(&so.nl_port.to_le_bytes()); b[8..12].copy_from_slice(&(so.nl_groups as u32).to_le_bytes()); Ok(b) }
             Domain::Packet => { let mut b = alloc::vec![0u8; 20]; b[0] = 17; b[2..4].copy_from_slice(&so.pkt_proto.to_be_bytes()); b[4..8].copy_from_slice(&so.pkt_ifindex.to_le_bytes()); Ok(b) }
             _ => {
                 if peer && !so.connected { return Err(ENOTCONN); }
@@ -525,12 +539,13 @@ pub fn recv(s: &SocketRef, f: &FileRef, buf: &mut [u8], flags: u32, nonblock: bo
 
 /// sendto/sendmsg core.
 pub fn send(s: &SocketRef, f: &FileRef, data: &[u8], to: Option<&[u8]>, flags: u32, nonblock: bool, fds: Vec<FileRef>) -> Io {
+    let admin = s.netlink && crate::syscall::net_admin();
     let res = super::with(|n| -> Result<i64, i64> {
         let Some(so) = n.sockets.get(&s.id) else { return Err(-9) };
         match so.domain {
             Domain::Unix => return super::unix::send(n, s.id, data, to, fds),
             Domain::Packet => return packet_send(n, s.id, data, to),
-            Domain::Netlink => return super::netlink_request(n, s.id, data),
+            Domain::Netlink => return super::netlink_request(n, s.id, data, admin),
             _ => {}
         }
         if so.shut_wr { return Err(tcp::EPIPE); }
@@ -652,6 +667,14 @@ pub fn setsockopt(s: &SocketRef, level: i32, opt: i32, v: &[u8]) -> i64 {
         } else { Some(0) };
         let Some(so) = n.sockets.get_mut(&s.id) else { return -9 };
         match (level, opt) {
+            // NETLINK_ADD_MEMBERSHIP, DROP_MEMBERSHIP
+            (270, 1 | 2) => {
+                if !(1..=64).contains(&iv) { return EINVAL; }
+                let bit = 1u64 << (iv - 1);
+                if opt == 1 { so.nl_groups |= bit; } else { so.nl_groups &= !bit; }
+                super::netlink::notify(n);
+            }
+            (270, _) => {}
             (1, 2) => so.reuseaddr = iv != 0,
             (1, 15) => so.reuseport = iv != 0,
             (1, 6) => so.broadcast = iv != 0,

@@ -205,7 +205,7 @@ fn route_req(n: &mut NetState, cmd: u32, b: &mut [u8], dev: Option<String>) -> i
     let mut idx = match dev { Some(d) => match n.ifindex(&d) { Some(i) => i, None => return -19 }, None => 0 };
     if idx == 0 {
         let via = gateway.unwrap_or(dst);
-        idx = n.ifs.iter().find(|i| i.v4.iter().any(|a| addr::match4(&a.addr, &via, a.prefix))).map(|i| i.index).unwrap_or(0);
+        idx = n.routes.lookup4(&via).filter(|r| gateway.is_some() || r.prefix > 0).map_or(0, |r| r.ifindex);
         if idx == 0 && cmd == SIOCADDRT { return -101; }
     }
     if cmd == SIOCADDRT {

@@ -127,6 +127,8 @@ pub fn poll() {
     if t % 1000 == 0 { n.arp.expire(); n.nd.expire(); n.frags.expire(now_ms()); n.icmp_tokens = ICMP_PER_SEC; ip6::periodic(n); }
     if t % 10_000 == 0 { n.filter.expire(); }
     n.drain_loopback();
+    // links, addresses and routes that changed by themselves or by an ioctl
+    if t % 50 == 0 && netlink::notify(n) { drop(g); crate::proc::event(); }
 }
 
 impl NetState {
