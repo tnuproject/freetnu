@@ -108,6 +108,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             crate::drivers::sound::tick();
             proc::tick();
             crate::kthread::tick();
+            crate::compat::bsd::tick();
             crate::drivers::irq::tick();
             crate::net::poll();
             crate::drivers::console::tick();

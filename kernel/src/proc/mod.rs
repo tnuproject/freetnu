@@ -146,6 +146,9 @@ pub struct Process {
     /// outside. `kill` keeps the status for when it is back at the system
     /// call boundary.
     pub kctx: bool,
+    /// what the OpenBSD code in compat/bsd knows this task as (its `struct
+    /// proc`): made when the task first runs such code, freed with the task
+    pub bsd: crate::compat::bsd::Task,
     pub kill: Option<i32>,
 }
 
@@ -333,7 +336,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: false, interrupted: false,
         autoreap: false, exit_signal: 17, alarm_ms: 0, vfork_parent: 0, on_cpu: 0, home: 0, c32: Compat::default(),
         cred: cred::Cred::root(), userns: None, pdeath: 0, dumpable: 1, subreaper: false,
-        kthread: false, kctx: false, kill: None,
+        kthread: false, kctx: false, kill: None, bsd: crate::compat::bsd::Task::none(),
     }
 }
 
@@ -473,7 +476,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         vfork_parent: if flags & CLONE_VFORK != 0 { parent.pid } else { 0 },
         on_cpu: 0, home: 0, c32,
         cred: parent.cred, userns: parent.userns.clone(), pdeath: 0, dumpable: parent.dumpable, subreaper: thread && parent.subreaper,
-        kthread: false, kctx: false, kill: None,
+        kthread: false, kctx: false, kill: None, bsd: crate::compat::bsd::Task::none(),
     };
     if let Some(s) = spaces { s.enter(&mut child); }
     let child_space = child.space.clone();
@@ -882,6 +885,7 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
     let Some(next) = next else {
         // nothing to run: this CPU's idle context, in the kernel address space
         c.current.store(0, Ordering::Release);
+        c.bsd_curproc = 0;
         let k = paging::kernel_pml4();
         if crate::arch::cpu::read_cr3() & !0xfff != k { unsafe { crate::arch::cpu::write_cr3(k); } }
         c.cr3.store(k, Ordering::Release);
@@ -897,6 +901,7 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
     p.home = me;
     crate::arch::smp::go_busy();
     c.current.store(next, Ordering::Release);
+    c.bsd_curproc = p.bsd.ptr();
     let top = p.kstack_top();
     gdt::set_kernel_stack(top);
     syscall_entry::set_kernel_stack(top);

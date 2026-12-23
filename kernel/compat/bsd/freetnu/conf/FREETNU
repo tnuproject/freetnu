@@ -1,0 +1,20 @@
+# The OpenBSD devices in the FreeTNU kernel, in the syntax of OpenBSD's
+# GENERIC (tools/bsd_config.py reads this; run it after every change).
+
+files		conf/files
+files		dev/mii/files.mii
+files		dev/pci/files.pci
+corefiles	freetnu/conf/files.freetnu
+
+# FreeTNU's own network stack sits above the drivers. OpenBSD's interface
+# layer (net/if.c, net/if_ethersubr.c, net/ifq.c) is here unchanged, so
+# that drivers find everything they expect; what lies above it in OpenBSD
+# (ARP, IP, routing, pf, bridges) is replaced by freetnu/net_stubs.c, and
+# received frames leave for the Rust stack in freetnu/if_freetnu.c.
+nofile		netinet/if_ether.c
+
+mainbus0	at root
+pci*		at mainbus0
+
+em*		at pci?		# Intel PRO/1000
+vmx*		at pci?		# VMware vmxnet3

@@ -18,6 +18,16 @@ pub fn add_region(base: u64, len: u64) {
             d.base = end;
         }
     }
+    // and, below it, the arena for devices that address 32 bits only
+    {
+        let mut l = LOW.lock();
+        if l.base == 0 && end > start && end <= 1 << 32 && end - start >= 128 << 20 {
+            let size = super::align_down(((end - start) / 32).clamp(8 << 20, LOW_MAX_BYTES), 2 << 20);
+            end -= size;
+            l.base = end;
+            l.pages = (size / PAGE_SIZE) as usize;
+        }
+    }
     let mut p = PMM.lock();
     let mut f = end;
     while f > start {
@@ -136,3 +146,57 @@ pub fn alloc_contig(n: usize) -> Option<u64> {
     if let Some(b) = result { unsafe { core::ptr::write_bytes(phys_to_virt(b), 0, n * PAGE_SIZE as usize); } }
     result
 }
+
+// ------------------------------------------------------------ low arena
+//
+// Memory below 4 GiB for the drivers from OpenBSD (compat/bsd): descriptor
+// rings and every network buffer come from here, so that a device that can
+// only address 32 bits never needs a bounce copy, whatever the machine has
+// above 4 GiB (the kernel heap is usually up there). Reserved at boot, a
+// thirty-second of the first large region below 4 GiB (8 to 64 MiB),
+// because contiguous runs cannot be found in the free list later (see the
+// DMA pool above).
+const LOW_MAX_BYTES: u64 = 64 << 20;
+const LOW_MAX_PAGES: usize = (LOW_MAX_BYTES / PAGE_SIZE) as usize;
+struct Low { base: u64, pages: usize, used: [u64; LOW_MAX_PAGES / 64], in_use: usize, hint: usize }
+static LOW: Mutex<Low> = Mutex::new(Low { base: 0, pages: 0, used: [0; LOW_MAX_PAGES / 64], in_use: 0, hint: 0 });
+
+/// `n` contiguous pages below 4 GiB, aligned to `align` pages (a power of
+/// two). Not zeroed.
+pub fn low_alloc(n: usize, align: usize) -> Option<u64> {
+    let mut l = LOW.lock();
+    if l.base == 0 || n == 0 || n > l.pages { return None; }
+    let used = |l: &Low, i: usize| l.used[i / 64] >> (i % 64) & 1 != 0;
+    // the arena starts on a 2 MiB boundary, so aligning the index aligns
+    // the address for every alignment up to that
+    let align = align.max(1).next_power_of_two();
+    for pass in 0..2 {
+        let mut i = if pass == 0 { l.hint } else { 0 };
+        i = (i + align - 1) & !(align - 1);
+        while i + n <= l.pages {
+            match (i..i + n).rev().find(|&j| used(&l, j)) {
+                Some(j) => i = (j + align) & !(align - 1),
+                None => {
+                    for j in i..i + n { l.used[j / 64] |= 1 << (j % 64); }
+                    l.in_use += n;
+                    l.hint = i + n;
+                    return Some(l.base + i as u64 * PAGE_SIZE);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn low_free(phys: u64, n: usize) {
+    let mut l = LOW.lock();
+    if l.base == 0 || phys < l.base || phys + n as u64 * PAGE_SIZE > l.base + l.pages as u64 * PAGE_SIZE { return; }
+    let i = ((phys - l.base) / PAGE_SIZE) as usize;
+    for j in i..i + n {
+        if l.used[j / 64] >> (j % 64) & 1 != 0 { l.used[j / 64] &= !(1 << (j % 64)); l.in_use -= 1; }
+    }
+    if i < l.hint { l.hint = i; }
+}
+
+/// (pages in the arena, pages in use)
+pub fn low_stats() -> (usize, usize) { let l = LOW.lock(); (l.pages, l.in_use) }

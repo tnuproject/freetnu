@@ -14,6 +14,8 @@ pub mod mm;
 pub mod net;
 pub mod proc;
 pub mod kthread;
+pub mod compat;
+pub mod ksyms;
 mod kthread_test;
 pub mod syscall;
 pub mod time;
@@ -111,7 +113,12 @@ extern "C" fn kmain() -> ! {
             }
         }
     }
-    let cl = limine::CMDLINE.response().map(|r| String::from(limine::cstr(r.cmdline))).unwrap_or_default();
+    let mut cl = limine::CMDLINE.response().map(|r| String::from(limine::cstr(r.cmdline))).unwrap_or_default();
+    // a virtual machine's host may add options (they come first, so they
+    // win over the boot image's): see drivers/fwcfg.rs
+    if let Some(more) = drivers::fwcfg::file("opt/freetnu.cmdline") {
+        cl = alloc::format!("{} {}", String::from_utf8_lossy(&more).trim(), cl);
+    }
     CMDLINE.call_once(|| cl);
     if cmdline_arg("quiet").is_some() { log::QUIET.store(true, core::sync::atomic::Ordering::Relaxed); }
 
@@ -304,6 +311,8 @@ extern "C" fn kmain() -> ! {
         let _ = vfs::create("/sys/dev/char/29:0", Kind::Symlink(String::from("../../devices/platform/simple-framebuffer.0/graphics/fb0")), 0o777, 0, 0);
     }
     net::init();
+    // the drivers from OpenBSD take the devices that are left
+    compat::bsd::init();
     // ------------------------------------------------------------- storage
     let ndisks = crate::drivers::block::init();
     klog!("block: {} disk(s) (AHCI SATA + NVMe)", ndisks);
