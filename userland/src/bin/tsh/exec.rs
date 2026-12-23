@@ -110,6 +110,8 @@ impl Shell {
             let head = fs::File::open(&path).map(|f| { let mut b = [0u8; 128]; let n = sys::read(f.fd, &mut b).max(0) as usize; b[..n].contains(&0) }).unwrap_or(true);
             if !head { let mut v = vec!["sh", path.as_str()]; v.extend(&a[1..]); r = sys::execve("/bin/sh", &v, &self.envp()); }
         }
+        // a package file opens in the package manager, executable or not
+        if (r == -13 || r == -8) && path.ends_with(".tpkg") && fs::exists(&path) { r = sys::execve("/usr/bin/tpkg", &["tpkg", "open", &path], &self.envp()); }
         let m = if fs::is_dir(&path) { "is a directory" } else { sys::strerror(r) };
         self.error(&format!("{}: {}", argv[0], m));
         126

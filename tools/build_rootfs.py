@@ -223,7 +223,7 @@ OFFLINE_PKGS = ["hello", "cowsay", "fortune", "fortune-data", "tuxjail", "nano",
 COREUTILS = re.findall(r'\("([a-z0-9\[]+)", ', open(os.path.join(ROOT, "userland/src/bin/coreutils/main.rs")).read())
 
 # empty directories of the image (git does not store empty directories)
-EMPTY_DIRS = ["mnt", "run", "tmp", "var/log", "var/tmp", "Applications/.bin", "usr/share/freetnu", "usr/share/doc/freetnu",
+EMPTY_DIRS = ["etc/binfmt.d", "mnt", "run", "tmp", "var/log", "var/tmp", "Applications/.bin", "usr/share/freetnu", "usr/share/doc/freetnu",
               "var/tpkg/cache", "var/tpkg/lists", "var/tpkg/installed", "var/tnu-update/incoming"]
 
 def install(src, dst, mode=0o755):
@@ -500,7 +500,10 @@ def main():
     install("tnu-nmd", f"{STAGE}/usr/libexec/tnu-nmd")
     install("tnu-upowerd", f"{STAGE}/usr/libexec/tnu-upowerd")
     install("tnu-udisksd", f"{STAGE}/usr/libexec/tnu-udisksd")
-    install("invidio", f"{STAGE}/usr/bin/invidio")
+    # invidio belongs to the desktop; the other editions get it from universev2
+    if DESKTOP: install("invidio", f"{STAGE}/usr/bin/invidio")
+    else:
+        for f in ("services/35-invidio.service", "scripts/invidio.sh"): os.remove(f"{STAGE}/etc/bootd/{f}")
     install("sndtest", f"{STAGE}/usr/bin/sndtest")
     install("tnufw", f"{STAGE}/usr/sbin/tnufw")
     install("sysinstall", f"{STAGE}/usr/sbin/sysinstall")

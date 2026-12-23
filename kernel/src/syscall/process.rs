@@ -913,6 +913,16 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
             depth += 1;
             continue;
         }
+        if let Some((interp, argv0)) = crate::binfmt::find(&at.virt, &data) {
+            if depth >= 4 { return -40; }
+            let mut nargs = vec![interp.clone(), at.virt.clone()];
+            if argv0 { nargs.push(args[0].clone()); }
+            nargs.extend(args.iter().skip(1).cloned());
+            args = nargs;
+            at = match resolve_at(AT_FDCWD, &interp, true) { Ok(x) => x, Err(e) => return e };
+            depth += 1;
+            continue;
+        }
         break;
     }
     if !elf::is_elf(&data) { return ENOEXEC; }

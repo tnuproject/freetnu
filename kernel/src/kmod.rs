@@ -553,6 +553,7 @@ pub fn init_files() {
     let _ = vfs::create("/proc/modules", Kind::Proc(ProcFile::Modules), 0o444, 0, 0);
     let _ = vfs::mkdir_p("/proc/sys/kernel", 0o555, 0, 0);
     let _ = vfs::create("/proc/sys/kernel/kmod_load", Kind::Dev(Device::Attr(LOAD_ID)), 0o200, 0, 0);
+    crate::binfmt::init_files();
 }
 
 pub fn attr_write(data: &[u8]) -> i64 {

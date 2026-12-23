@@ -463,9 +463,22 @@ fn install_inner(names: &[String], yes: bool, reinstall: bool, only_download: bo
     let brief = yes && env::args().iter().any(|a| a == "-q" || a == "--quiet");
     if !need_root() { return 1; }
     let mut local: Vec<String> = names.iter().filter(|n| n.ends_with(".tpkg") || n.contains('/')).cloned().collect();
-    let repo: Vec<String> = names.iter().filter(|n| !local.contains(n)).cloned().collect();
+    let asked: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+    let mut repo: Vec<String> = names.iter().filter(|n| !local.contains(n)).cloned().collect();
     let av = available();
     let inst = installed();
+    // asked for by name now: no longer only somebody's dependency
+    if !only_download { for n in &repo { sys::unlink(&auto_mark(n)); } }
+    // what a package file needs comes from the repositories, or from another
+    // file named with it
+    let mut heads = Vec::new();
+    for f in &local {
+        match fs::read(f).map_err(|e| String::from(sys::strerror(e))).and_then(|d| manifest(&d)) { Ok(p) => heads.push(p), Err(e) => { eprintln!("E: {}: {}", f, e); return 100; } }
+    }
+    for d in heads.iter().flat_map(|p| &p.depends) {
+        let n = d.split_whitespace().next().unwrap_or(d);
+        if !inst.contains_key(n) && !repo.iter().any(|r| r == n) && !heads.iter().any(|h| h.name == n) { repo.push(String::from(n)); }
+    }
     let plan = match resolve(&repo, &av, &if reinstall { BTreeMap::new() } else { inst.clone() }) { Ok(p) => p, Err(e) => { eprintln!("E: {}", e); return 100; } };
     let plan: Vec<Pkg> = plan.into_iter().filter(|p| reinstall || inst.get(&p.name).map_or(true, |i| vercmp(&p.version, &i.version) == core::cmp::Ordering::Greater)).collect();
     if plan.is_empty() && local.is_empty() { for n in &repo { if let Some(i) = inst.get(n) { println!("{} is already the newest version ({}).", n, i.version); } } return 0; }
@@ -510,7 +523,7 @@ fn install_inner(names: &[String], yes: bool, reinstall: bool, only_download: bo
         let data = match fs::read(&src) { Ok(d) => d, Err(e) => { eprintln!("\x1b[31mE:\x1b[0m {}: {}", src, sys::strerror(e)); return 100; } };
         if !verified(p, &data) { eprintln!("\x1b[31mE:\x1b[0m checksum mismatch for {}", p.name); return 100; }
         match install_archive(&data, &p.repo) {
-            Ok(q) => println!("Setting up {} ({}) {}", q.name, q.version, if q.kind == "app" { format!("→ /Applications/{}", if q.app_name.is_empty() { cap(&q.name) } else { q.app_name.clone() }) } else { String::from("→ /") }),
+            Ok(q) => { if !asked.contains(&q.name.as_str()) && !inst.contains_key(&q.name) { let _ = fs::write(&auto_mark(&q.name), b""); } println!("Setting up {} ({}) {}", q.name, q.version, if q.kind == "app" { format!("→ /Applications/{}", if q.app_name.is_empty() { cap(&q.name) } else { q.app_name.clone() }) } else { String::from("→ /") }) }
             Err(e) => { eprintln!("\x1b[31mE:\x1b[0m {}", e); return 100; }
         }
         if local.is_none() && !keep { sys::unlink(&src); }
@@ -522,6 +535,26 @@ fn install_inner(names: &[String], yes: bool, reinstall: bool, only_download: bo
         }
     }
     0
+}
+
+/// This file: the package came only because another one needed it.
+fn auto_mark(name: &str) -> String { format!("{}/installed/{}/auto", STATE, name) }
+
+/// tpkg autoremove: packages that came as dependencies and that nothing
+/// installed needs any more.
+fn autoremove(yes: bool) -> i32 {
+    if !need_root() { return 1; }
+    let inst = installed();
+    let mut needed: Vec<&String> = inst.keys().filter(|n| !fs::exists(&auto_mark(n))).collect();
+    let mut seen: tnu::collections::BTreeSet<&str> = needed.iter().map(|s| s.as_str()).collect();
+    while let Some(n) = needed.pop() {
+        for d in inst.get(n).map(|p| &p.depends[..]).unwrap_or(&[]) {
+            if let Some((k, _)) = inst.get_key_value(d.split_whitespace().next().unwrap_or(d)) { if seen.insert(k) { needed.push(k); } }
+        }
+    }
+    let gone: Vec<String> = inst.keys().filter(|n| !seen.contains(n.as_str())).cloned().collect();
+    if gone.is_empty() { println!("Nothing to remove."); return 0; }
+    remove(&gone, yes)
 }
 
 fn remove(names: &[String], yes: bool) -> i32 {
@@ -562,14 +595,49 @@ fn build(dir: &str, out: Option<&String>) -> i32 {
     0
 }
 
+/// tpkg open FILE: what a double click on a package or `./NAME.tpkg` does.
+/// Shows what it is, asks, and becomes root for the installation.
+fn open(file: &str) -> i32 {
+    let gui = env::args().iter().any(|a| a == "--window");
+    let r = open_inner(file);
+    if gui { print!("\nPress Enter to close. "); tnu::io::flush(); let _ = tnu::io::read_line_stdin(); }
+    r
+}
+
+fn open_inner(file: &str) -> i32 {
+    let p = match fs::read(file).map_err(|e| String::from(sys::strerror(e))).and_then(|d| manifest(&d)) { Ok(p) => p, Err(e) => { eprintln!("E: {}: {}", file, e); return 1; } };
+    println!("\x1b[1m{}\x1b[0m {}\n{}\n", p.name, p.version, p.desc);
+    match installed().get(&p.name) {
+        Some(i) => println!("Installed now: {}", i.version),
+        None => println!("Not installed yet."),
+    }
+    if !p.depends.is_empty() { println!("Needs: {}", p.depends.join(", ")); }
+    println!("\x1b[33mA package file is not checked against a repository's signature: install it only if you trust where it comes from.\x1b[0m\n");
+    if !confirm(false, "Install it?") { println!("Nothing was changed."); return 1; }
+    // (an absolute name: it cannot be taken for a package of the repository)
+    let path = if file.starts_with('/') { String::from(file) } else { format!("{}/{}", sys::getcwd(), file.trim_start_matches("./")) };
+    if sys::geteuid() == 0 { return install(&[path], true, false, false); }
+    tnu::process::exit_code(tnu::process::run(&["/usr/bin/sudo", "/usr/bin/tpkg", "install", "-y", &path]))
+}
+
+fn manifest(data: &[u8]) -> Result<Pkg, String> {
+    let unz;
+    let data = if tnu::inflate::is_gzip(data) { unz = tnu::inflate::gunzip(data).map_err(String::from)?; &unz[..] } else { data };
+    let entries = tar::read(data);
+    let man = entries.iter().find(|e| e.path == "TPKG/manifest").ok_or("not a tpkg package (missing TPKG/manifest)")?;
+    parse_stanzas(&String::from_utf8_lossy(&man.data)).into_iter().next().ok_or(String::from("invalid manifest"))
+}
+
 fn usage() -> i32 {
     println!("tpkg 0.2.0 — FreeTNU package manager (default repository: universev2)\n");
     println!("Usage: tpkg <command> [options] [packages]\n");
     println!("  update                  refresh package lists from repositories");
     println!("  upgrade                 upgrade all upgradable packages");
     println!("  install <pkg|file.tpkg> install packages (with dependencies)");
+    println!("  open <file.tpkg>        show a package file and offer to install it");
     println!("  reinstall <pkg>         reinstall packages");
     println!("  remove <pkg>            remove packages");
+    println!("  autoremove              remove packages that nothing needs any more");
     println!("  search <term>           search package names and descriptions");
     println!("  show <pkg>              show package details");
     println!("  list [--installed|--upgradable|--apps|--legacy]");
@@ -600,11 +668,13 @@ fn main() -> i32 {
             install(&names, yes, false, only_download)
         }
         "install" => { if rest.is_empty() { eprintln!("E: no packages specified"); return 1; } install(rest, yes, false, only_download) }
+        "open" => match rest.first() { Some(f) => open(f), None => { eprintln!("usage: tpkg open <file.tpkg>"); 2 } },
         "reinstall" => install(rest, yes, true, only_download),
         "triggers" => all_triggers(),
         // for setup scripts: is FILE exactly what its package installed?
         "pristine" => match rest.first() { Some(f) => if pristine(f) { 0 } else { 1 }, None => { eprintln!("usage: tpkg pristine <file>"); 2 } },
         "remove" | "purge" | "uninstall" => remove(rest, yes),
+        "autoremove" => autoremove(yes),
         "search" => {
             let q = rest.join(" ").to_lowercase();
             let inst = installed();

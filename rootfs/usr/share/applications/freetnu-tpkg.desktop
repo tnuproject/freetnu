@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Package Installer
+Name[it]=Installazione pacchetti
+Comment=Install a FreeTNU package file
+Comment[it]=Installa un pacchetto FreeTNU
+Exec=/usr/bin/tpkg open --window %f
+Icon=package-x-generic
+Terminal=true
+NoDisplay=true
+MimeType=application/x-tpkg;
