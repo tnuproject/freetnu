@@ -4,12 +4,14 @@ menus, booted afterwards from the disk under UEFI and BIOS.
 
 usage: tests/qemu/install-server.py [--iso FILE] SUITE...
 
-Suites (default: refuse server powercut menus):
+Suites (default: refuse server powercut menus complete):
   refuse    what must be refused leaves the disk as it was, bit for bit
   server    unattended server installation; UEFI and BIOS boot; accounts, ssh
             from this machine with a throwaway key, nginx, firewall, fsck
   powercut  QEMU killed at several moments: the disk never looks installed
   menus     the server text menus from the first to the last page
+  complete  every file of the live system arrives on the disk with its content,
+            also those a program has mapped shared (needs tests/progs/build.sh)
 
 Run it from the repository root after `make iso EDITION=server`. Needs mke2fs
 and e2fsck (--e2fs DIR), OpenSSH's client and OVMF (--ovmf FILE). Uses the ports
@@ -39,6 +41,12 @@ def sha(p):
     with open(p, "rb") as f:
         while b := f.read(1 << 22): h.update(b)
     return h.hexdigest()
+
+def fnv(p):
+    h = 0xcbf29ce484222325
+    with open(p, "rb") as f:
+        for b in f.read(): h = (h ^ b) * 0x100000001b3 & 0xffffffffffffffff
+    return h
 
 def files(confs):
     """An ext2 image with the configuration files."""
@@ -260,13 +268,37 @@ def powercut():
     finally: vm.kill()
     fsck(hd, "after the second attempt")
 
+def complete():
+    pub = key(); hd = disk("ins-complete", "4G"); img = files({"server": conf(pub, roles="ssh", updates="off")})
+    progs = f"{OUT}/progs/progs.img"
+    vm = VM("complete", PORT, drives(hd, img) + ["-drive", f"file={progs},format=raw,if=ide,index=3,snapshot=on", "-nic", "user,model=e1000e", "-smp", "2"], mem="2G").login()
+    try:
+        vm.ok("mkdir -p /mnt/d /mnt/p && mount /dev/sdb /mnt/d && mount /dev/sdc /mnt/p", "up, files mounted")
+        rc, out = vm.run("/mnt/p/mapshared /usr /lib /bin /sbin > /run/sums && cp /run/sums /usr/share/test-sums", 120); check(rc == 0, f"every file mapped shared: {out.strip()[-60:]}", out[-300:])
+        rc, out = install(vm, "server"); check(rc == 0, "installed", out[-500:])
+    finally: vm.kill()
+    p = [x for x in partitions(hd) if x[0] == "FreeTNU"][0]
+    sums = subprocess.run([f"{E2FS}/debugfs", "-R", "cat /usr/share/test-sums", f"{hd}?offset={p[1]}"], capture_output=True, text=True).stdout.splitlines()
+    out = f"{OUT}/install-tree"; shutil.rmtree(out, ignore_errors=True); os.makedirs(out)
+    subprocess.run([f"{E2FS}/debugfs", "-f", "-", f"{hd}?offset={p[1]}"], input="".join(f"rdump /{d} {out}\n" for d in ("usr", "lib", "bin", "sbin")), capture_output=True, text=True)
+    lost, bad = [], []
+    for l in sums:
+        want, size, name = l.split(" ", 2); f = out + name
+        if not os.path.isfile(f): lost.append(name)
+        elif os.path.getsize(f) != int(size) or f"{fnv(f):016x}" != want: bad.append(name)
+    allowed = {"/usr/sbin/sysinstall"}      # stays behind on purpose
+    check(len(sums) > 100 and set(lost) <= allowed, f"{len(sums)} files looked for, {len(lost)} left behind", lost[:20])
+    check(not bad, "the same content", bad[:20])
+    shutil.rmtree(out)
+    fsck(hd, "complete")
+
 if __name__ == "__main__":
     a = sys.argv[1:]
     if "-h" in a or "--help" in a: print(__doc__); sys.exit(0)
     for o in ("--iso", "--e2fs", "--ovmf"):
         if o in a: i = a.index(o); globals()[o[2:].upper()] = a[i + 1]; del a[i:i + 2]
     net_test.ISO = ISO; os.makedirs(OUT, exist_ok=True)
-    for name in a or ["refuse", "server", "powercut", "menus"]:
+    for name in a or ["refuse", "server", "powercut", "menus", "complete"]:
         print(f"== {name}", flush=True)
         try: globals()[name]()
         except Exception as e: check(False, f"{name} stopped: {e!r}")
