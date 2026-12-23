@@ -75,7 +75,7 @@ pub fn arg_size(cmd: u32) -> usize {
 pub fn ioctl(cmd: u32, b: &mut [u8], uid: u32, dev: Option<String>) -> i64 {
     let privileged = matches!(cmd, SIOCADDRT | SIOCDELRT | SIOCSIFFLAGS | SIOCSIFADDR | SIOCSIFNETMASK | SIOCSIFBRDADDR | SIOCSIFMTU | SIOCDIFADDR | SIOCWLANJOIN | SIOCWLANLEAVE | SIOCWLANSCAN);
     if privileged && uid != 0 { return -1; }
-    super::with(|n| match cmd {
+    super::with_mine(|n| match cmd {
         SIOCADDRT | SIOCDELRT => route_req(n, cmd, b, dev),
         SIOCGIFNAME => {
             let idx = i32::from_le_bytes([b[16], b[17], b[18], b[19]]) as u32;
@@ -216,7 +216,7 @@ fn route_req(n: &mut NetState, cmd: u32, b: &mut [u8], dev: Option<String>) -> i
 
 /// SIOCGIFCONF: array of struct ifreq with IPv4 addresses.
 pub fn ifconf() -> Vec<u8> {
-    super::with(|n| {
+    super::with_mine(|n| {
         let mut out = Vec::new();
         for i in &n.ifs {
             for a in &i.v4 {

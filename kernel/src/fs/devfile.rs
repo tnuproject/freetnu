@@ -30,6 +30,8 @@ pub trait DevFile: Send + Sync {
     fn bsd_file(&self) -> usize { 0 }
     /// A process (pidfd_open).
     fn pidfd(&self) -> Option<&crate::syscall::pidfd::PidFile> { None }
+    /// A namespace (/proc/PID/ns).
+    fn ns(&self) -> Option<&crate::proc::ns::NsFile> { None }
     /// A message queue (mq_open).
     fn mqueue(&self) -> Option<&crate::syscall::mq::MqFile> { None }
     /// Size in bytes if the object has one (lseek SEEK_END, fstat).

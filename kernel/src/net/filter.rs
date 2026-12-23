@@ -105,7 +105,7 @@ pub fn accept(n: &mut NetState, idx: u32, src: &IpAddr, dst: &IpAddr, proto: u8,
 /// Reading /proc/net/filter: the rules, each with its counter as a comment,
 /// so the text can be written back as it is.
 pub fn text() -> String {
-    super::with(|n| {
+    super::with_mine(|n| {
         let f = &n.filter;
         let mut s = String::new();
         let _ = writeln!(s, "default in {} # packets={}", if f.set.accept.unwrap_or(true) { "accept" } else { "drop" }, f.default_hits);
@@ -123,7 +123,7 @@ pub fn replace(data: &[u8]) -> i64 {
     if data.len() > MAX_TEXT { return bad(1, "the text is too long"); }
     let Ok(text) = core::str::from_utf8(data) else { return bad(1, "not text") };
     let set = match RuleSet::parse(text) { Ok(s) => s, Err((l, e)) => return bad(l, e) };
-    super::with(|n| {
+    super::with_mine(|n| {
         let f = &mut n.filter;
         f.on = !set.rules.is_empty() || set.accept == Some(false);
         f.hits = alloc::vec![0; set.rules.len()];

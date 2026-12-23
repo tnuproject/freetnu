@@ -33,7 +33,7 @@ pub enum Device {
 pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Cmdline, Mounts, Pci, Loadavg, SchedDebug, Stat, Filesystems,
     NetDev, NetRoute, NetArp, NetTcp, NetUdp, NetTcp6, NetUdp6, NetIfInet6, NetIpv6Route, NetUnix, NetWireless, NetWlan, Gpu, Modules, AcpiDevices, SysvShm, SysvSem, Interrupts, Swaps, Partitions, RootImage, WlanDevs,
     PidStat(u32), PidStatus(u32), PidCmdline(u32), PidComm(u32), PidMaps(u32), PidEnviron(u32), PidStack(u32), PidMounts(u32),
-    PidMountinfo(u32), SysvMsg, Locks, PidLimits(u32), PidOom(u32), PidStatm(u32), PidIo(u32), PidAuxZero(u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32),
+    PidMountinfo(u32), SysvMsg, Locks, PidLimits(u32), PidOom(u32), PidStatm(u32), PidChildren(u32), PidIo(u32), PidAuxZero(u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32),
     /// an attribute of /sys/class/net/<interface index>
     NetAttr(u32, u8),
     /// /proc/sys/debug/exception-trace
@@ -121,10 +121,12 @@ impl Drop for Node {
     /// A tree goes from a list, not by recursion: a program can nest
     /// directories deeper than the kernel stack is.
     fn drop(&mut self) {
+        if self.inner.get_mut().vol == super::overlay::OVERLAY { super::overlay::forget(self.ino); }
         let Kind::Dir(m) = &mut self.inner.get_mut().kind else { return };
         let mut todo: Vec<Arc<Node>> = core::mem::take(m).into_values().collect();
         while let Some(n) = todo.pop() {
             let Some(mut n) = Arc::into_inner(n) else { continue };
+            if n.inner.get_mut().vol == super::overlay::OVERLAY { super::overlay::forget(n.ino); }
             if let Kind::Dir(m) = &mut n.inner.get_mut().kind { todo.extend(core::mem::take(m).into_values()); }
         }
     }
@@ -254,7 +256,7 @@ pub fn init() {
 pub fn ensure(n: &Node) {
     let (loaded, img, vol) = { let g = n.inner.lock(); (g.loaded, g.img, g.vol) };
     if loaded { return; }
-    if vol == super::procfs::TASKS { super::procfs::load_tasks(n); } else if img != 0 { load_image(n); } else if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); }
+    if vol == super::procfs::TASKS { super::procfs::load_tasks(n); } else if vol == super::overlay::OVERLAY { super::overlay::load(n); } else if img != 0 { load_image(n); } else if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); }
 }
 
 /// The boot image bytes of a live-system file that is not in memory yet.
@@ -291,6 +293,7 @@ fn load_image(n: &Node) {
 pub fn ensure_dir(n: &Node) {
     let (need, vol) = { let g = n.inner.lock(); (!g.loaded && matches!(g.kind, Kind::Dir(_)), g.vol) };
     if need && vol == super::procfs::TASKS { return super::procfs::load_tasks(n); }
+    if need && vol == super::overlay::OVERLAY { return super::overlay::load(n); }
     if need { if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); } }
 }
 
@@ -408,6 +411,7 @@ fn lookup_depth(abs: &str, follow: bool, depth: u32) -> Result<Arc<Node>, i64> {
 /// Entry `name` of directory `dir` (/proc/<pid> is made on the spot).
 pub fn child(dir: &Arc<Node>, name: &str) -> Option<Arc<Node>> {
     if dir.ino == PROC_ROOT_INO.load(Ordering::Relaxed) { if let Some(n) = super::procfs::dynamic(name) { return Some(n); } }
+    super::overlay::enter(dir);
     let g = dir.inner.lock();
     if g.loaded { return match &g.kind { Kind::Dir(m) => m.get(name).cloned(), _ => None }; }
     drop(g);
@@ -439,6 +443,7 @@ pub fn create_in(dir: &Arc<Node>, name: &str, kind: Kind, mode: u32, uid: u32, g
         k => k,
     };
     let dvol = dir.inner.lock().vol;
+    if dvol == super::overlay::OVERLAY { return super::overlay::create(dir, name, kind, mode, uid, gid).inspect(|n| crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_CREATE | if n.is_dir() { crate::fs::anonfd::IN_ISDIR } else { 0 })); }
     if dvol != 0 {
         if crate::fs::volume::read_only(dvol) { return Err(-30); } // EROFS
         if !crate::fs::volume::allows(dvol, &kind) { return Err(-1); } // EPERM: FAT has no symlinks or device nodes
@@ -570,6 +575,7 @@ pub fn link_in(dir: &Arc<Node>, name: &str, node: Arc<Node>) -> Result<(), i64> 
     if name.is_empty() { return Err(-17); }
     if name.len() > 255 { return Err(-36); }
     ensure_dir(dir);
+    if dir.inner.lock().vol == super::overlay::OVERLAY { return super::overlay::link(dir, name, node); }
     let mut g = dir.inner.lock();
     if g.on_disk != node.inner.lock().on_disk || g.vol != node.inner.lock().vol { return Err(-18); } // EXDEV
     if g.vol != 0 { return Err(-1); } // no hard links on secondary volumes
@@ -594,6 +600,7 @@ pub fn unlink_in(dir: &Arc<Node>, name: &str, want_dir: bool) -> Result<(), i64>
     crate::fs::persist::touch();
     if name.is_empty() { return Err(-16); } // EBUSY (root)
     ensure_dir(dir);
+    if dir.inner.lock().vol == super::overlay::OVERLAY { return super::overlay::unlink(dir, name, want_dir).inspect(|_| crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_DELETE | if want_dir { crate::fs::anonfd::IN_ISDIR } else { 0 })); }
     { let v = dir.inner.lock().vol; if v != 0 && crate::fs::volume::read_only(v) { return Err(-30); } }
     let node = match &dir.inner.lock().kind { Kind::Dir(m) => m.get(name).cloned().ok_or(-2i64)?, _ => return Err(-20) };
     ensure_dir(&node);
@@ -630,6 +637,12 @@ pub fn rename_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str) -
     if !tdir.is_dir() { return Err(-20); }
     ensure_dir(fdir);
     ensure_dir(tdir);
+    if fdir.inner.lock().vol == super::overlay::OVERLAY || tdir.inner.lock().vol == super::overlay::OVERLAY {
+        return super::overlay::rename(fdir, fname, tdir, tname).inspect(|_| {
+            crate::fs::anonfd::notify(fdir.ino, fname, crate::fs::anonfd::IN_MOVED_FROM);
+            crate::fs::anonfd::notify(tdir.ino, tname, crate::fs::anonfd::IN_MOVED_TO);
+        });
+    }
     let get = |d: &Arc<Node>, n: &str| match &d.inner.lock().kind { Kind::Dir(m) => m.get(n).cloned(), _ => None };
     let node = get(fdir, fname).ok_or(-2i64)?;
     // a directory cannot move into itself (looked up by the nodes: a path

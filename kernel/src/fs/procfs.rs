@@ -42,6 +42,9 @@ pub fn init() {
     let _ = vfs::write_file("/proc/sys/kernel/overflowuid", b"65534\n", 0o444);
     let _ = vfs::write_file("/proc/sys/kernel/overflowgid", b"65534\n", 0o444);
     let _ = vfs::write_file("/proc/sys/kernel/cap_last_cap", b"40\n", 0o444);
+    let _ = vfs::mkdir_p("/proc/sys/fs", 0o555, 0, 0);
+    let _ = vfs::write_file("/proc/sys/fs/nr_open", format!("{}\n", crate::proc::MAX_FDS).as_bytes(), 0o444);
+    let _ = vfs::write_file("/proc/sys/fs/file-max", b"9223372036854775807\n", 0o444);
     let _ = vfs::write_file("/proc/sys/kernel/unprivileged_userns_clone", b"1\n", 0o444);
     let _ = vfs::mkdir_p("/proc/sys/user", 0o555, 0, 0);
     let _ = vfs::write_file("/proc/sys/user/max_user_namespaces", b"15000\n", 0o444);
@@ -59,12 +62,13 @@ pub fn init() {
 
 /// /proc/self and /proc/<pid>: generated on lookup.
 pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
-    use crate::proc::{PROCS, current_pid};
+    use crate::proc::{ns, current_pid};
     let procs = crate::proc::PROCS.lock();
+    let me = procs.get(&current_pid()).and_then(|p| p.ns.pid.clone());
     let pid = match name {
         "thread-self" => current_pid(),
         "self" => procs.get(&current_pid()).map(|p| p.tgid)?,
-        n => { let pid: u32 = n.parse().ok()?; procs.get(&pid)?; pid }
+        n => { let k: u32 = n.parse().ok()?; let pid = ns::outer(&me, k)?; procs.get(&pid)?; pid }
     };
     let p = procs.get(&pid)?;
     let view = procs.get(&current_pid()).and_then(|c| c.view.clone());
@@ -81,8 +85,7 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
         let (d, at) = (crate::fs::file::describe(f), f.lock().at.clone());
         Some((i, if at.is_some() || d.starts_with('/') { show(&d, at.as_deref()) } else { d }))
     }).collect();
-    let nsid = p.view.as_ref().and_then(|v| v.ns.as_ref()).map_or(0, |n| n.id);
-    let userns = p.userns.as_ref().map_or(0, |u| u.id);
+    let spaces = ns::ids(p);
     drop(procs);
     let dir = Node::new_dir(0o555, uid, gid);
     {
@@ -114,8 +117,8 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
         m.insert(String::from("stack"), Node::new(Kind::Proc(ProcFile::PidStack(pid)), 0o400, 0, 0));
         let ns = Node::new_dir(0o511, uid, gid);
         if let Kind::Dir(nm) = &mut ns.inner.lock().kind {
-            for (n, id) in [("mnt", if nsid == 0 { 4026531840u64 } else { 4026532000 + nsid * 2 }), ("user", if userns == 0 { 4026531837 } else { 4026532001 + userns * 2 }), ("pid", 4026531836), ("net", 4026531992), ("uts", 4026531838), ("ipc", 4026531839)] {
-                nm.insert(String::from(n), Node::new(Kind::Symlink(format!("{}:[{}]", n, id)), 0o777, uid, gid));
+            for (n, id) in spaces {
+                nm.insert(String::from(n), Node::new(Kind::Symlink(format!("{}:[{}]", if n == "pid_for_children" { "pid" } else { n }, id)), 0o777, uid, gid));
             }
         }
         m.insert(String::from("ns"), ns);
@@ -139,17 +142,18 @@ pub const TASKS: u16 = u16::MAX;
 pub fn load_tasks(dir: &Node) {
     let (pid, uid, gid) = { let g = dir.inner.lock(); (g.disk, g.uid, g.gid) };
     let tids: Vec<u32> = { let p = crate::proc::PROCS.lock(); let tgid = p.get(&pid).map_or(0, |x| x.tgid); if tgid == 0 { Vec::new() } else { p.values().filter(|t| t.tgid == tgid).map(|t| t.pid).collect() } };
+    let ns = crate::proc::with_current(|p| p.ns.pid.clone());
     let mut g = dir.inner.lock();
     g.loaded = true;
     let Kind::Dir(m) = &mut g.kind else { return };
     for t in tids {
         let d = Node::new_dir(0o555, uid, gid);
         if let Kind::Dir(f) = &mut d.inner.lock().kind {
-            for (n, k, mode) in [("stat", ProcFile::PidStat(t), 0o444), ("status", ProcFile::PidStatus(t), 0o444), ("comm", ProcFile::PidComm(t), 0o644), ("cmdline", ProcFile::PidCmdline(t), 0o444), ("statm", ProcFile::PidStatm(t), 0o444)] {
+            for (n, k, mode) in [("stat", ProcFile::PidStat(t), 0o444), ("status", ProcFile::PidStatus(t), 0o444), ("comm", ProcFile::PidComm(t), 0o644), ("cmdline", ProcFile::PidCmdline(t), 0o444), ("statm", ProcFile::PidStatm(t), 0o444), ("children", ProcFile::PidChildren(t), 0o444)] {
                 f.insert(String::from(n), Node::new(Kind::Proc(k), mode, uid, gid));
             }
         }
-        m.insert(format!("{}", t), d);
+        m.insert(format!("{}", crate::proc::ns::inner(&ns, t)), d);
     }
 }
 
@@ -299,7 +303,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
             let running = (0..n).filter(|&i| crate::arch::smp::cpu(i).current.load(Relaxed) != 0).count().max(1);
             let _ = writeln!(s, "btime {}\nprocesses {}\nprocs_running {}\nprocs_blocked 0", crate::time::boot_time(), crate::proc::count(), running);
         }
-        ProcFile::Filesystems => { let _ = write!(s, "nodev\ttnuramfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\tsysfs\nnodev\ttmpfs\n\ttnufs\n"); }
+        ProcFile::Filesystems => { let _ = write!(s, "nodev\ttnuramfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\tsysfs\nnodev\ttmpfs\nnodev\toverlay\n\ttnufs\n"); }
         ProcFile::Interrupts => {
             let n = crate::arch::smp::count();
             s.push_str("     ");
@@ -338,9 +342,20 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
                 let _ = writeln!(s, "{:<25} {:<20} {:<20} {:<10}", name, show(a), show(b), unit);
             }
         }
+        ProcFile::PidChildren(pid) => {
+            // (a parent is a process here: its first thread has them all)
+            let procs = crate::proc::PROCS.lock();
+            let me = procs.get(&crate::proc::current_pid()).and_then(|p| p.ns.pid.clone());
+            for p in procs.values().filter(|p| p.is_leader() && p.ppid == pid) {
+                let k = crate::proc::ns::inner(&me, p.pid);
+                if k != 0 { let _ = write!(s, "{} ", k); }
+            }
+        }
         ProcFile::PidStatm(pid) => if let Some(p) = crate::proc::PROCS.lock().get(&pid) { let _ = writeln!(s, "{} {} 0 0 0 {} 0", vsize(p) / 4096, p.mem_kb() / 4, p.mem_kb() / 4); },
         ProcFile::PidStat(pid) | ProcFile::PidComm(pid) | ProcFile::PidMaps(pid) => {
             let procs = crate::proc::PROCS.lock();
+            let me = procs.get(&crate::proc::current_pid()).and_then(|p| p.ns.pid.clone());
+            let num = |v: u32| crate::proc::ns::inner(&me, v);
             if let Some(pr) = procs.get(&pid) {
                 match p {
                     ProcFile::PidStat(_) => {
@@ -349,7 +364,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
                         let threads = procs.values().filter(|t| t.tgid == pr.tgid).count();
                         let prio = if pr.rtprio != 0 { -1 - pr.rtprio as i64 } else { 20 + pr.nice as i64 };
                         let _ = writeln!(s, "{} ({}) {} {} {} {} {} {} 0 0 0 0 0 {} 0 {} 0 {} {} {} 0 {} {} {} 18446744073709551615 0 0 0 0 0 {} {} 0 0 0 0 0 17 {} {} {} 0 0 0 0 0 0 0 0 0 0 0",
-                            pid, pr.name, state_of(pr), pr.ppid, pr.pgid, pr.sid, tty, fg, (pr.cpu_us + pr.dead_us) / 10_000, pr.child_us / 10_000, prio, pr.nice, threads, pr.start_ms / 10,
+                            num(pid), pr.name, state_of(pr), num(pr.ppid), num(pr.pgid), num(pr.sid), tty, if fg > 0 { num(fg as u32) as i64 } else { fg }, (pr.cpu_us + pr.dead_us) / 10_000, pr.child_us / 10_000, prio, pr.nice, threads, pr.start_ms / 10,
                             vsize(pr), pr.mem_kb() / 4, pr.sig.pending & 0x7fff_ffff, pr.sig.mask & 0x7fff_ffff, pr.home, pr.rtprio, pr.policy);
                     }
                     ProcFile::PidComm(_) => { let _ = writeln!(s, "{}", pr.name); }
@@ -409,11 +424,18 @@ fn pid_status(pid: u32, s: &mut String) {
     let id = |v: u32, gid: bool| crate::proc::cred::show_id(&reader, v, gid);
     let state = match state_of(p) { 'R' => "R (running)", 'S' => "S (sleeping)", 'T' => "T (stopped)", 't' => "t (tracing stop)", _ => "Z (zombie)" };
     let threads = procs.values().filter(|t| t.tgid == p.tgid).count();
-    let _ = write!(s, "Name:\t{}\nState:\t{}\nTgid:\t{}\nPid:\t{}\nPPid:\t{}\nTracerPid:\t{}\n", p.name, state, p.tgid, p.pid, p.ppid, crate::ptrace::tracer(p));
+    let me = procs.get(&crate::proc::current_pid()).and_then(|c| c.ns.pid.clone());
+    let num = |v: u32| crate::proc::ns::inner(&me, v);
+    let _ = write!(s, "Name:\t{}\nState:\t{}\nTgid:\t{}\nPid:\t{}\nPPid:\t{}\nTracerPid:\t{}\n", p.name, state, num(p.tgid), num(p.pid), num(p.ppid), num(crate::ptrace::tracer(p)));
     for (name, v, gid) in [("Uid", [p.ruid, p.uid, p.suid, p.uid], false), ("Gid", [p.rgid, p.gid, p.cred.sgid, p.gid], true)] {
         let _ = writeln!(s, "{}:\t{}\t{}\t{}\t{}", name, id(v[0], gid), id(v[1], gid), id(v[2], gid), id(v[3], gid));
     }
-    s.push_str("Groups:\t");
+    // its number in each namespace, from the reader's inwards
+    s.push_str("NStgid:");
+    for k in crate::proc::ns::numbers(p, &me, p.tgid) { let _ = write!(s, "\t{}", k); }
+    s.push_str("\nNSpid:");
+    for k in crate::proc::ns::numbers(p, &me, p.pid) { let _ = write!(s, "\t{}", k); }
+    s.push_str("\nGroups:\t");
     for g in &p.groups { let _ = write!(s, "{} ", id(*g, true)); }
     let set = |handler: fn(u64) -> bool| (1..65).filter(|&i| handler(p.sig.actions[i].handler)).fold(0u64, |m, i| m | 1 << (i - 1));
     let _ = write!(s, "\nVmSize:\t{} kB\nVmRSS:\t{} kB\nThreads:\t{}\nSigPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{:016x}\nSigCgt:\t{:016x}\n",

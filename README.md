@@ -32,7 +32,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 | | |
 |---|---|
 | 🦀 **Rust kernel** | ~50k lines of `no_std` Rust. Higher-half kernel booted by Limine (BIOS and UEFI), preemptive scheduler, copy-on-write `fork`, NX/SMEP/UMIP. |
-| 🐧 **Linux ABI** | Linux x86_64 syscall numbers and semantics (epoll, futex, ptrace, seccomp filters, mount and user namespaces, SysV and POSIX IPC, Unix sockets…). Unmodified glibc and musl binaries run directly, 32-bit (i386) ones included. |
+| 🐧 **Linux ABI** | Linux x86_64 syscall numbers and semantics (epoll, futex, ptrace, seccomp filters, mount, user and process namespaces, SysV and POSIX IPC, Unix sockets…). Unmodified glibc and musl binaries run directly, 32-bit (i386) ones included. |
 | 🖥️ **Desktop** | KDE Plasma 6 on Wayland (KWin), SDDM, Firefox, Dolphin, Konsole and System Settings, with a graphical installer and system updates in System Settings. Hyprland, Sway, i3, bspwm, Xfce and others are a `desktop-install` away. Network, battery, volume and brightness work in the system tray. |
 | 📶 **Networking** | BSD-style TCP/IP stack (IPv4/IPv6, TCP with congestion control, DHCP, DNS, SNTP). OpenBSD's wireless stack with its 22 PCI and the USB Wi-Fi drivers, and all its PCI Ethernet drivers. NetworkManager D-Bus API for Plasma. |
 | 🔊 **Sound** | Intel HD Audio driver with a native ALSA interface: playback, microphone/line-in capture, controls, timers, headphone-jack switching. PipeWire, WirePlumber and `plasma-pa` on the desktop. |
@@ -263,8 +263,8 @@ are still simpler than Linux's:
 - **Devices.** No Bluetooth stack, no webcams (USB isochronous transfers and
   V4L2 are missing) and no DSP microphones yet.
 - **Wi-Fi.** WPA3 is missing, and so are the newest Realtek and Qualcomm chips.
-- **Containers.** Mount and user namespaces work (bubblewrap); PID and network
-  namespaces, overlay file systems and control groups do not exist yet.
+- **Containers.** Namespaces and overlay file systems work (bubblewrap); virtual
+  network interfaces between them and control groups do not exist yet.
 - **Untested hardware paths.** These are tested in QEMU and only partly on the
   reference laptop: HDA codecs other than QEMU's, touchpads, and other vendors'
   ACPI quirks. Please report problems with `invidio report`, `dmesg`, and

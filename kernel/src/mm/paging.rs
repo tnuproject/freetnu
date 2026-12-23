@@ -209,6 +209,8 @@ pub struct AddressSpace {
     pub vmas: spin::Mutex<alloc::vec::Vec<Vma>>,
     /// a 32-bit (i386) program: mappings stay below 4 GiB
     pub compat: core::sync::atomic::AtomicBool,
+    /// new mappings go below this
+    pub mmap_top: AtomicU64,
     /// the LDT (modify_ldt): fixed size, so its address never changes
     /// while a CPU has it loaded
     pub ldt: spin::Mutex<Option<alloc::boxed::Box<[u64]>>>,
@@ -233,7 +235,7 @@ impl AddressSpace {
         let k = table(kernel_pml4());
         let t = table(f);
         t[256..512].copy_from_slice(&k[256..512]);
-        Some(Self { pml4: f, vmas: spin::Mutex::new(alloc::vec::Vec::new()), compat: core::sync::atomic::AtomicBool::new(false), ldt: spin::Mutex::new(None) })
+        Some(Self { pml4: f, vmas: spin::Mutex::new(alloc::vec::Vec::new()), compat: core::sync::atomic::AtomicBool::new(false), mmap_top: AtomicU64::new(MMAP_TOP), ldt: spin::Mutex::new(None) })
     }
 
     /// Map fresh zeroed user pages covering [virt, virt+len) right away.
@@ -411,7 +413,7 @@ impl AddressSpace {
     /// Find a free gap of `len` bytes, top-down below MMAP_TOP.
     pub fn find_free(&self, len: u64) -> Option<u64> {
         if self.compat.load(core::sync::atomic::Ordering::Relaxed) { return self.find_free_in(len, MMAP_BOTTOM32, MMAP_TOP32); }
-        self.find_free_in(len, MMAP_BOTTOM, MMAP_TOP)
+        self.find_free_in(len, MMAP_BOTTOM, self.mmap_top.load(core::sync::atomic::Ordering::Relaxed))
     }
 
     /// A free gap of `len` bytes in [bottom, top), top-down.
@@ -560,6 +562,7 @@ impl AddressSpace {
     /// Deep copy of the user half (fork). Device mappings are shared.
     pub fn clone_user(&self) -> Option<AddressSpace> {
         let new = AddressSpace::new()?;
+        new.mmap_top.store(self.mmap_top.load(Ordering::Relaxed), Ordering::Relaxed);
         new.compat.store(self.compat.load(core::sync::atomic::Ordering::Relaxed), core::sync::atomic::Ordering::Relaxed);
         *new.vmas.lock() = self.vmas.lock().clone();
         *new.ldt.lock() = self.ldt.lock().clone();

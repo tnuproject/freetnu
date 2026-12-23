@@ -62,6 +62,7 @@ pub struct NetState {
     pub stats: Stats,
     pub dns6: Vec<[u8; 16]>,
     pub hostname_hint: String,
+    told: netlink::Told,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -83,14 +84,56 @@ pub fn with<R>(f: impl FnOnce(&mut NetState) -> R) -> R {
 
 pub fn now_ms() -> u64 { crate::arch::pit::uptime_ms() }
 
+/// A network of its own (a network namespace): a stack with a loopback
+/// interface and nothing else. Local sockets are not in it: those bound to a
+/// file work across networks, and abstract names carry its number.
+pub struct NetNs { pub id: u64, pub owner: crate::proc::cred::UserNsRef, state: Mutex<NetState> }
+pub type NetNsRef = Option<alloc::sync::Arc<NetNs>>;
+static SPACES: Mutex<Vec<alloc::sync::Weak<NetNs>>> = Mutex::new(Vec::new());
+
+impl NetNs {
+    pub fn new(id: u64, owner: crate::proc::cred::UserNsRef) -> alloc::sync::Arc<NetNs> {
+        let mut n = NetState::empty();
+        // (down, and without its address, until somebody asks)
+        n.attach(iface::Ifnet::new("lo", [0; 6], 65536, iface::IFF_LOOPBACK, alloc::boxed::Box::new(iface::Loopback)));
+        let s = alloc::sync::Arc::new(NetNs { id, owner, state: Mutex::new(n) });
+        let mut all = SPACES.lock();
+        all.retain(|w| w.strong_count() != 0);
+        all.push(alloc::sync::Arc::downgrade(&s));
+        s
+    }
+}
+
+/// The network the current task is in.
+pub fn mine() -> NetNsRef { crate::proc::with_current(|p| p.ns.net.clone()) }
+
+pub fn with_in<R>(ns: &NetNsRef, f: impl FnOnce(&mut NetState) -> R) -> R {
+    let Some(s) = ns else { return with(f) };
+    let mut n = s.state.lock();
+    let r = f(&mut n);
+    n.drain_loopback();
+    r
+}
+/// ... of the current task.
+pub fn with_mine<R>(f: impl FnOnce(&mut NetState) -> R) -> R { with_in(&mine(), f) }
+
+/// Protocol timers of the other networks.
+fn poll_spaces(t: u64) {
+    if t % 10 != 0 { return; }
+    let Some(all) = SPACES.try_lock() else { return };
+    let live: Vec<_> = all.iter().filter_map(|w| w.upgrade()).collect();
+    drop(all);
+    for s in &live {
+        let Some(mut n) = s.state.try_lock() else { continue };
+        tcp::timers(&mut n);
+        if t % 1000 == 0 { n.frags.expire(now_ms()); n.icmp_tokens = ICMP_PER_SEC; }
+        n.drain_loopback();
+    }
+}
+
 /// Bring up the stack: loopback, then probe NIC drivers.
 pub fn init() {
-    *NET.lock() = Some(NetState {
-        ifs: Vec::new(), arp: ether::ArpTable::new(), nd: ip6::NeighborTable::new(), routes: route::Table::new(),
-        sockets: BTreeMap::new(), dgrams: BTreeSet::new(), raws: BTreeSet::new(), next_sock: 1, tcp: tcptab::TcpTable::new(),
-        ip_id: crate::arch::cpu::rdtsc() as u16, loopq: VecDeque::new(), frags: frag::Reassembly::new(), filter: filter::Filter::new(), icmp_tokens: ICMP_PER_SEC, stats: Stats::default(),
-        dns6: Vec::new(), hostname_hint: String::new(),
-    });
+    *NET.lock() = Some(NetState::empty());
     with(|n| {
         let lo = n.attach(iface::Ifnet::new("lo0", [0; 6], 65536, iface::IFF_LOOPBACK, alloc::boxed::Box::new(iface::Loopback)));
         n.add_addr4(lo, [127, 0, 0, 1], 8);
@@ -106,6 +149,7 @@ pub fn init() {
 
 /// Timer tick: receive frames, run protocol timers.
 pub fn poll() {
+    poll_spaces(crate::arch::pit::ticks());
     let Some(mut g) = NET.try_lock() else { return };
     let Some(n) = g.as_mut() else { return };
     let mut budget = 256;
@@ -132,6 +176,13 @@ pub fn poll() {
 }
 
 impl NetState {
+    fn empty() -> NetState { NetState {
+        ifs: Vec::new(), arp: ether::ArpTable::new(), nd: ip6::NeighborTable::new(), routes: route::Table::new(),
+        sockets: BTreeMap::new(), dgrams: BTreeSet::new(), raws: BTreeSet::new(), next_sock: 1, tcp: tcptab::TcpTable::new(),
+        ip_id: crate::arch::cpu::rdtsc() as u16, loopq: VecDeque::new(), frags: frag::Reassembly::new(), filter: filter::Filter::new(), icmp_tokens: ICMP_PER_SEC, stats: Stats::default(),
+        dns6: Vec::new(), hostname_hint: String::new(), told: (0, Vec::new()),
+    } }
+
     pub fn drain_loopback(&mut self) {
         let mut guard = 0;
         while let Some((idx, pkt)) = self.loopq.pop_front() {
@@ -158,7 +209,8 @@ impl NetState {
 
     pub fn ifp(&self, idx: u32) -> Option<&iface::Ifnet> { self.ifs.iter().find(|i| i.index == idx) }
     pub fn ifp_mut(&mut self, idx: u32) -> Option<&mut iface::Ifnet> { self.ifs.iter_mut().find(|i| i.index == idx) }
-    pub fn ifindex(&self, name: &str) -> Option<u32> { self.ifs.iter().find(|i| i.name == name).map(|i| i.index) }
+    /// (`lo` is what Linux programs call the loopback)
+    pub fn ifindex(&self, name: &str) -> Option<u32> { self.ifs.iter().find(|i| i.name == name || name == "lo" && i.kind == iface::IfKind::Loopback).map(|i| i.index) }
 
     /// An ephemeral port (net.ipv4.ip_local_port_range), starting at a random
     /// one: predictable ports help to forge DNS answers. For a TCP connection
@@ -232,9 +284,7 @@ pub fn pseudo_checksum(src: &IpAddr, dst: &IpAddr, proto: u8, seg: &[u8]) -> u16
 pub fn procfs(p: crate::fs::vfs::ProcFile, s: &mut String) {
     use crate::fs::vfs::ProcFile as P;
     use core::fmt::Write;
-    let g = NET.lock();
-    let Some(n) = g.as_ref() else { return };
-    match p {
+    with_mine(|n| match p {
         P::NetDev => {
             let _ = writeln!(s, "Inter-|   Receive                                                |  Transmit");
             let _ = writeln!(s, " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed");
@@ -330,5 +380,5 @@ pub fn procfs(p: crate::fs::vfs::ProcFile, s: &mut String) {
             }
         }
         _ => {}
-    }
+    })
 }

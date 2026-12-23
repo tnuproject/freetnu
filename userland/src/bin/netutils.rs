@@ -197,7 +197,8 @@ fn ping(a: &[String], force6: bool) -> i32 {
         let r = net::sendto(fd, &p, Some(&sa));
         sent += 1;
         if r < 0 { println!("ping: sendto: {}", sys::strerror(r)); }
-        let deadline = t0 + wait_ms;
+        // (nothing will answer what was not sent)
+        let deadline = if r < 0 { t0 } else { t0 + wait_ms };
         let mut buf = [0u8; 2048];
         loop {
             let (n, from) = net::recvfrom(fd, &mut buf);

@@ -324,11 +324,14 @@ the mount options
 .Cm nodev ,
 .Cm noexec
 and read-only.
-Mount namespaces and user namespaces, also for unprivileged users,
-through
-.Fn unshare
+Mount, user, process, network, UTS, IPC and cgroup namespaces, also for unprivileged
+users, through
+.Fn unshare ,
+.Fn clone
 and
-.Fn clone ,
+.Fn setns
+on the files of
+.Pa /proc/PID/ns ,
 with
 .Pa uid_map ,
 .Pa gid_map
@@ -337,8 +340,10 @@ and
 in
 .Pa /proc .
 bubblewrap runs on them.
+A network namespace has a loopback interface and no way out.
+Overlay file systems, for the superuser.
 .It Absent
-PID, network, UTS, IPC, cgroup and time namespaces: asking for one fails
+Time namespaces: asking for one fails
 with
 .Er EINVAL .
 Control groups.
@@ -483,10 +488,7 @@ profilers built on
 .Fn perf_event_open ;
 .It
 container runtimes such as Docker, Podman and LXC, which need control
-groups, PID and network namespaces and an overlay file system;
-.It
-sandboxes that need a process namespace: Chromium and the programs made with
-it run without their own;
+groups and virtual network interfaces;
 .It
 iptables, nftables and whatever drives them.
 .El

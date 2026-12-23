@@ -49,7 +49,15 @@ struct Ipc {
     seq: u16,
 }
 
-static IPC: Mutex<Ipc> = Mutex::new(Ipc { msgs: BTreeMap::new(), segs: BTreeMap::new(), sets: BTreeMap::new(), att: BTreeMap::new(), undo: BTreeMap::new(), seq: 0 });
+/// One for every IPC namespace; 0 is the first.
+static IPC: Mutex<BTreeMap<u64, Ipc>> = Mutex::new(BTreeMap::new());
+
+/// The caller's. Those of namespaces nobody is in any more go here.
+fn own(all: &mut BTreeMap<u64, Ipc>) -> &mut Ipc {
+    for n in core::mem::take(&mut *proc::ns::ENDED.lock()) { all.remove(&n); }
+    let n = proc::with_current(|p| p.ns.ipc.as_ref().map_or(0, |i| i.id));
+    all.entry(n).or_insert_with(|| Ipc { msgs: BTreeMap::new(), segs: BTreeMap::new(), sets: BTreeMap::new(), att: BTreeMap::new(), undo: BTreeMap::new(), seq: 0 })
+}
 
 fn now() -> u64 { crate::time::now_us() / 1_000_000 }
 
@@ -119,7 +127,8 @@ fn msg_wait(tf: &mut TrapFrame) -> i64 { proc::block_current(tf, proc::Block::Se
 
 fn msgget(key: i32, flags: u64) -> i64 {
     let w = who();
-    let mut g = IPC.lock();
+    let mut all = IPC.lock();
+    let g = own(&mut all);
     if key != IPC_PRIVATE {
         if let Some((&id, q)) = g.msgs.iter().find(|(_, q)| q.perm.key == key) {
             if flags & IPC_CREAT != 0 && flags & IPC_EXCL != 0 { return EEXIST; }
@@ -130,7 +139,7 @@ fn msgget(key: i32, flags: u64) -> i64 {
     }
     if g.msgs.len() >= MSGMNI { return ENOSPC; }
     let used: Vec<i32> = g.msgs.keys().copied().collect();
-    let Some(id) = new_id(&mut g, |i| used.contains(&i)) else { return ENOSPC };
+    let Some(id) = new_id(g, |i| used.contains(&i)) else { return ENOSPC };
     let perm = Perm { key, uid: w.uid, gid: w.gid, cuid: w.uid, cgid: w.gid, mode: (flags & 0o777) as u32, seq: g.seq };
     g.msgs.insert(id, Msgs { perm, list: Vec::new(), bytes: 0, max: MSGMNB, stime: 0, rtime: 0, ctime: now(), lspid: 0, lrpid: 0 });
     id as i64
@@ -141,7 +150,8 @@ fn msgsnd(tf: &mut TrapFrame, id: i32, at: u64, len: u64, flags: u64) -> i64 {
     if kind < 1 || len > MSGMAX { return EINVAL; }
     let data = match uslice(at + 8, len as usize) { Ok(b) => b.to_vec(), Err(e) => return e };
     let w = who();
-    let mut g = IPC.lock();
+    let mut all = IPC.lock();
+    let g = own(&mut all);
     let Some(q) = g.msgs.get_mut(&id) else { return EINVAL };
     if !allowed(&q.perm, &w, 2) { return EACCES; }
     if q.bytes + len > q.max || q.list.len() as u64 >= q.max {
@@ -159,7 +169,8 @@ fn msgrcv(tf: &mut TrapFrame, id: i32, at: u64, len: u64, want: i64, flags: u64)
     const NOERROR: u64 = 0o10000; const EXCEPT: u64 = 0o20000; const COPY: u64 = 0o40000;
     if (len as i64) < 0 || flags & COPY != 0 { return EINVAL; }
     let w = who();
-    let mut g = IPC.lock();
+    let mut all = IPC.lock();
+    let g = own(&mut all);
     let Some(q) = g.msgs.get_mut(&id) else { return EINVAL };
     if !allowed(&q.perm, &w, 4) { return EACCES; }
     let i = match want {
@@ -183,7 +194,8 @@ fn msgrcv(tf: &mut TrapFrame, id: i32, at: u64, len: u64, want: i64, flags: u64)
 fn msgctl(id: i32, cmd: u64, buf: u64) -> i64 {
     let cmd = cmd & 0xff;
     let w = who();
-    let mut g = IPC.lock();
+    let mut all = IPC.lock();
+    let g = own(&mut all);
     if cmd == IPC_INFO || cmd == 12 { // MSG_INFO
         let (n, bytes) = (g.msgs.values().map(|q| q.list.len()).sum::<usize>(), g.msgs.values().map(|q| q.bytes).sum::<u64>());
         // struct msginfo: msgpool msgmap msgmax msgmnb msgmni msgssz msgtql msgseg
@@ -197,7 +209,7 @@ fn msgctl(id: i32, cmd: u64, buf: u64) -> i64 {
             if !allowed(&q.perm, &w, 4) { return EACCES; }
             let mut b = [0u8; 120];
             perm_bytes(&mut b, &q.perm);
-            for (o, v) in [(48, q.stime), (56, q.rtime), (64, q.ctime), (72, q.bytes), (80, q.list.len() as u64), (88, q.max), (96, q.lspid as u64 | (q.lrpid as u64) << 32)] { b[o..o + 8].copy_from_slice(&v.to_le_bytes()); }
+            for (o, v) in [(48, q.stime), (56, q.rtime), (64, q.ctime), (72, q.bytes), (80, q.list.len() as u64), (88, q.max), (96, proc::ns::show(q.lspid) as u64 | (proc::ns::show(q.lrpid) as u64) << 32)] { b[o..o + 8].copy_from_slice(&v.to_le_bytes()); }
             match put_bytes(buf, &b) { Ok(()) => if cmd == 11 { id as i64 } else { 0 }, Err(e) => e }
         }
         IPC_SET => {
@@ -226,7 +238,8 @@ fn msgctl(id: i32, cmd: u64, buf: u64) -> i64 {
 pub fn proc_msg() -> alloc::string::String {
     use core::fmt::Write;
     let mut s = alloc::string::String::from("       key      msqid perms      cbytes       qnum lspid lrpid   uid   gid  cuid  cgid      stime      rtime      ctime\n");
-    for (id, x) in &IPC.lock().msgs {
+    let mut all = IPC.lock();
+    for (id, x) in &own(&mut all).msgs {
         let _ = writeln!(s, "{:10} {:10} {:5o} {:11} {:10} {:5} {:5} {:5} {:5} {:5} {:5} {:10} {:10} {:10}", x.perm.key, id, x.perm.mode, x.bytes, x.list.len(), x.lspid, x.lrpid,
             x.perm.uid, x.perm.gid, x.perm.cuid, x.perm.cgid, x.stime, x.rtime, x.ctime);
     }
@@ -237,7 +250,8 @@ pub fn proc_msg() -> alloc::string::String {
 
 fn shmget(key: i32, size: u64, flags: u64) -> i64 {
     let w = who();
-    let mut g = IPC.lock();
+    let mut all = IPC.lock();
+    let g = own(&mut all);
     if key != IPC_PRIVATE {
         if let Some((&id, s)) = g.segs.iter().find(|(_, s)| s.perm.key == key && !s.removed) {
             if flags & IPC_CREAT != 0 && flags & IPC_EXCL != 0 { return EEXIST; }
@@ -250,7 +264,7 @@ fn shmget(key: i32, size: u64, flags: u64) -> i64 {
     }
     if size == 0 || size > SHMMAX { return EINVAL; }
     let used: Vec<i32> = g.segs.keys().copied().collect();
-    let Some(id) = new_id(&mut g, |i| used.contains(&i)) else { return ENOSPC };
+    let Some(id) = new_id(g, |i| used.contains(&i)) else { return ENOSPC };
     let seq = g.seq;
     let size_pages = (size + 0xfff) & !0xfff;
     let perm = Perm { key, uid: w.uid, gid: w.gid, cuid: w.uid, cgid: w.gid, mode: (flags & 0o777) as u32, seq };
@@ -262,7 +276,8 @@ fn shmat(id: i32, addr: u64, flags: u64) -> i64 {
     let w = who();
     let Some(sp) = proc::current_space() else { return ENOMEM };
     let (obj, len) = {
-        let g = IPC.lock();
+        let mut all = IPC.lock();
+        let g = own(&mut all);
         let Some(s) = g.segs.get(&id) else { return EINVAL };
         let want = if flags & SHM_RDONLY != 0 { 4 } else { 6 };
         if !allowed(&s.perm, &w, want) { return EACCES; }
@@ -282,7 +297,8 @@ fn shmat(id: i32, addr: u64, flags: u64) -> i64 {
     };
     let prot = if flags & SHM_RDONLY != 0 { 1 } else { 3 };
     sp.add_vma(Vma { start, end: start + len, prot, backing: Backing::Shm { obj, offset: 0, shared: true }, name: if prot & 2 != 0 { "SYSV" } else { "shared-ro" } });
-    let mut g = IPC.lock();
+    let mut all = IPC.lock();
+    let g = own(&mut all);
     if let Some(s) = g.segs.get_mut(&id) { s.nattch += 1; s.atime = now(); s.lpid = w.tgid; }
     g.att.insert((w.tgid, start), (id, len));
     start as i64
@@ -300,7 +316,7 @@ fn detach_locked(g: &mut Ipc, tgid: u32, addr: u64) -> Option<u64> {
 
 fn shmdt(addr: u64) -> i64 {
     let w = who();
-    let len = { let mut g = IPC.lock(); detach_locked(&mut g, w.tgid, addr) };
+    let len = { let mut all = IPC.lock(); let g = own(&mut all); detach_locked(g, w.tgid, addr) };
     let Some(len) = len else { return EINVAL };
     if let Some(sp) = proc::current_space() { sp.munmap(addr, addr + len); }
     0
@@ -309,7 +325,8 @@ fn shmdt(addr: u64) -> i64 {
 fn shmctl(id: i32, cmd: u64, _unused: u64, buf: u64) -> i64 {
     let cmd = cmd & 0xff; // IPC_64
     let w = who();
-    let mut g = IPC.lock();
+    let mut all = IPC.lock();
+    let g = own(&mut all);
     match cmd {
         IPC_INFO | SHM_INFO => {
             // struct shminfo64 / shm_info: limits and usage, enough for ipcs
@@ -342,8 +359,8 @@ fn shmctl(id: i32, cmd: u64, _unused: u64, buf: u64) -> i64 {
             b[56..64].copy_from_slice(&s.atime.to_le_bytes());
             b[64..72].copy_from_slice(&s.dtime.to_le_bytes());
             b[72..80].copy_from_slice(&s.ctime.to_le_bytes());
-            b[80..84].copy_from_slice(&s.cpid.to_le_bytes());
-            b[84..88].copy_from_slice(&s.lpid.to_le_bytes());
+            b[80..84].copy_from_slice(&proc::ns::show(s.cpid).to_le_bytes());
+            b[84..88].copy_from_slice(&proc::ns::show(s.lpid).to_le_bytes());
             b[88..96].copy_from_slice(&s.nattch.to_le_bytes());
             if let Err(e) = put_bytes(buf, &b) { return e; }
             if cmd == SHM_STAT { id as i64 } else { 0 }
@@ -373,7 +390,8 @@ fn shmctl(id: i32, cmd: u64, _unused: u64, buf: u64) -> i64 {
 
 fn semget(key: i32, nsems: i64, flags: u64) -> i64 {
     let w = who();
-    let mut g = IPC.lock();
+    let mut all = IPC.lock();
+    let g = own(&mut all);
     if key != IPC_PRIVATE {
         if let Some((&id, s)) = g.sets.iter().find(|(_, s)| s.perm.key == key) {
             if flags & IPC_CREAT != 0 && flags & IPC_EXCL != 0 { return EEXIST; }
@@ -386,7 +404,7 @@ fn semget(key: i32, nsems: i64, flags: u64) -> i64 {
     }
     if nsems <= 0 || nsems as usize > SEMMSL { return EINVAL; }
     let used: Vec<i32> = g.sets.keys().copied().collect();
-    let Some(id) = new_id(&mut g, |i| used.contains(&i)) else { return ENOSPC };
+    let Some(id) = new_id(g, |i| used.contains(&i)) else { return ENOSPC };
     let seq = g.seq;
     let perm = Perm { key, uid: w.uid, gid: w.gid, cuid: w.uid, cgid: w.gid, mode: (flags & 0o777) as u32, seq };
     let sems = (0..nsems).map(|_| Sem { val: 0, pid: 0 }).collect();
@@ -407,7 +425,8 @@ fn semop(tf: &mut TrapFrame, id: i32, sops: u64, nsops: usize, timeout: u64) -> 
     } else { -1 };
     let w = who();
     {
-        let mut g = IPC.lock();
+        let mut all = IPC.lock();
+        let g = own(&mut all);
         let Some(set) = g.sets.get_mut(&id) else { return EINVAL };
         let write = ops.iter().any(|o| o.1 != 0);
         if !allowed(&set.perm, &w, if write { 2 } else { 4 }) { return EACCES; }
@@ -453,7 +472,8 @@ fn semop(tf: &mut TrapFrame, id: i32, sops: u64, nsops: usize, timeout: u64) -> 
 fn semctl(id: i32, num: usize, cmd: u64, arg: u64) -> i64 {
     let cmd = cmd & 0xff; // IPC_64
     let w = who();
-    let mut g = IPC.lock();
+    let mut all = IPC.lock();
+    let g = own(&mut all);
     if cmd == IPC_INFO || cmd == SEM_INFO {
         // struct seminfo: semmap semmni semmns semmnu semmsl semopm semume semusz semvmx semaem
         let used: usize = g.sets.values().map(|s| s.sems.len()).sum();
@@ -494,7 +514,7 @@ fn semctl(id: i32, num: usize, cmd: u64, arg: u64) -> i64 {
         GETVAL | GETPID | GETNCNT | GETZCNT => {
             if num >= n { return EINVAL; }
             if !allowed(&set.perm, &w, 4) { return EACCES; }
-            match cmd { GETVAL => set.sems[num].val as i64, GETPID => set.sems[num].pid as i64, _ => 0 }
+            match cmd { GETVAL => set.sems[num].val as i64, GETPID => proc::ns::show(set.sems[num].pid) as i64, _ => 0 }
         }
         GETALL => {
             if !allowed(&set.perm, &w, 4) { return EACCES; }
@@ -530,26 +550,25 @@ fn semctl(id: i32, num: usize, cmd: u64, arg: u64) -> i64 {
 
 /// fork: the child inherits the parent's attachments
 pub fn fork(parent: u32, child: u32) {
-    let mut g = IPC.lock();
+    for g in IPC.lock().values_mut() {
     let inherited: Vec<(u64, (i32, u64))> = g.att.iter().filter(|(k, _)| k.0 == parent).map(|(k, v)| (k.1, *v)).collect();
     for (addr, (id, len)) in inherited {
         if let Some(s) = g.segs.get_mut(&id) { s.nattch += 1; }
         g.att.insert((child, addr), (id, len));
     }
+    }
 }
 
 /// exec: the old address space and its attachments are gone
 pub fn exec(tgid: u32) {
-    let mut g = IPC.lock();
-    let mine: Vec<u64> = g.att.keys().filter(|k| k.0 == tgid).map(|k| k.1).collect();
-    for a in mine { detach_locked(&mut g, tgid, a); }
+    for g in IPC.lock().values_mut() { detach_all(g, tgid); }
 }
 
 /// exit: detach everything, apply the SEM_UNDO adjustments
 pub fn exit(tgid: u32) {
-    let Some(mut g) = IPC.try_lock() else { return };
-    let mine: Vec<u64> = g.att.keys().filter(|k| k.0 == tgid).map(|k| k.1).collect();
-    for a in mine { detach_locked(&mut g, tgid, a); }
+    let Some(mut all) = IPC.try_lock() else { return };
+    for g in all.values_mut() {
+    detach_all(g, tgid);
     let undo: Vec<((u32, i32, u16), i32)> = g.undo.iter().filter(|(k, _)| k.0 == tgid).map(|(k, v)| (*k, *v)).collect();
     for ((_, id, num), adj) in undo {
         g.undo.remove(&(tgid, id, num));
@@ -557,12 +576,19 @@ pub fn exit(tgid: u32) {
             if let Some(s) = set.sems.get_mut(num as usize) { s.val = (s.val + adj).clamp(0, SEMVMX); }
         }
     }
+    }
+}
+
+fn detach_all(g: &mut Ipc, tgid: u32) {
+    let mine: Vec<u64> = g.att.keys().filter(|k| k.0 == tgid).map(|k| k.1).collect();
+    for a in mine { detach_locked(g, tgid, a); }
 }
 
 /// /proc/sysvipc/{shm,sem}
 pub fn proc_shm() -> alloc::string::String {
     use core::fmt::Write;
-    let g = IPC.lock();
+    let mut all = IPC.lock();
+    let g = own(&mut all);
     let mut s = alloc::string::String::from("       key      shmid perms                  size  cpid  lpid nattch   uid   gid  cuid  cgid      atime      dtime      ctime\n");
     for (id, x) in &g.segs {
         let _ = writeln!(s, "{:10} {:10} {:5o} {:21} {:5} {:5} {:6} {:5} {:5} {:5} {:5} {:10} {:10} {:10}", x.perm.key, id, x.perm.mode, x.size,
@@ -573,7 +599,8 @@ pub fn proc_shm() -> alloc::string::String {
 
 pub fn proc_sem() -> alloc::string::String {
     use core::fmt::Write;
-    let g = IPC.lock();
+    let mut all = IPC.lock();
+    let g = own(&mut all);
     let mut s = alloc::string::String::from("       key      semid perms      nsems   uid   gid  cuid  cgid      otime      ctime\n");
     for (id, x) in &g.sets {
         let _ = writeln!(s, "{:10} {:10} {:5o} {:10} {:5} {:5} {:5} {:5} {:10} {:10}", x.perm.key, id, x.perm.mode, x.sems.len(),

@@ -117,8 +117,15 @@
   place, so no symlink, `..`, descriptor or mount leads out of a sandbox;
   read-only mounts are read-only for every call. bubblewrap works as root and
   as an ordinary user (`tests/progs/ns_escape.c`, `tests/qemu/namespaces.txt`).
-  PID, network, UTS, IPC and cgroup namespaces do not exist: asking for one is
-  an error (`bwrap --unshare-pid`, `--unshare-all`)
+- [x] Network namespaces: a stack of its own with a loopback and nothing else
+  (`bwrap --unshare-all`); no virtual interfaces to connect them yet
+- [x] Process, host name, IPC and cgroup namespaces (clone, unshare, setns,
+  `/proc/PID/ns`): numbers are translated in every call, in signals, sockets,
+  locks and /proc; process 1 adopts orphans and takes the others with it
+  (`kernel/src/proc/ns.rs`, `tests/progs/pidns.py`)
+- [x] Overlay file systems, with the whiteouts and opaque directories of Linux
+  (`kernel/src/fs/overlay.rs`, `tests/progs/overlay.py`)
+- [x] Address space layout randomisation for 64-bit programs
 - [x] Long chains no longer overflow the kernel stack or stop the machine:
   tasks that end each other, deep directory trees, bind mounts of a directory
   in itself, sockets sent through sockets, nested epoll sets
@@ -165,7 +172,7 @@ The goal of 1.0: a kernel comparable to FreeBSD, a real alternative to
 Linux, that runs Steam games through ProtonTNU (a fork of Proton-GE).
 
 - Next: runtime PM for idle PCI devices; ext4 64bit/metadata_csum write
-  support; PID and network namespaces, overlay file systems.
+  support; virtual network interfaces.
 - **0.5.2**: Steam client; **ProtonTNU** (a fork of Proton-GE).
 - **0.5.x**: block I/O that sleeps instead of spinning, MSI for NVMe, AHCI
   and audio; finer kernel locking (the big kernel lock split up);

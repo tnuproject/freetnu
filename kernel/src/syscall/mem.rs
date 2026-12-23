@@ -2,7 +2,7 @@
 use super::*;
 use crate::fs::file::FileKind;
 use crate::fs::vfs::{Device, Kind};
-use crate::mm::paging::{user_range, Backing, Vma, MMAP_BOTTOM, PROT_EXEC, PROT_READ, PROT_WRITE};
+use crate::mm::paging::{user_range, Backing, Vma, PROT_EXEC, PROT_READ, PROT_WRITE};
 
 const MAP_SHARED: u64 = 1;
 const MAP_FIXED: u64 = 0x10;
@@ -139,11 +139,9 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
         if flags & MAP_FIXED_NOREPLACE != 0 && !sp.range_free(addr, addr + len) { return EEXIST; }
         sp.munmap(addr, addr + len);
         addr
-    } else if addr != 0 && addr & 0xfff == 0 && addr >= MMAP_BOTTOM / 16 && user_range(addr, len) && addr + len <= 0x0000_7f00_0000_0000 && sp.range_free(addr, addr + len) {
-        addr
-    } else if addr != 0 && addr & 0xfff == 0 && addr >= 0x10000 && user_range(addr, len) && addr + len <= 0x1_0000_0000 && sp.range_free(addr, addr + len)
-        && (sp.compat.load(core::sync::atomic::Ordering::Relaxed) || flags & MAP_32BIT != 0) {
-        addr // a hint below 4 GiB (32-bit programs, Wine)
+    } else if let Some(a) = addr.checked_add(0xfff).map(|a| a & !0xfff).filter(|&a| addr >= 0x10000 && user_range(a, len) && sp.range_free(a, a + len)
+        && (!sp.compat.load(core::sync::atomic::Ordering::Relaxed) || a + len <= 0x1_0000_0000)) {
+        a // the wish is granted where there is room
     } else if flags & MAP_32BIT != 0 {
         // MAP_32BIT: the first 2 GiB (Wine and JITs)
         match sp.find_free_in(len, 0x1000_0000, 0x8000_0000) { Some(a) => a, None => return ENOMEM }

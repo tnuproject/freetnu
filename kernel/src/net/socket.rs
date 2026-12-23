@@ -153,7 +153,8 @@ impl NetState {
 }
 
 /// Handle stored in the open file: the socket id.
-pub struct SockHandle { pub id: usize, pub netlink: bool }
+pub struct SockHandle { pub id: usize, pub netlink: bool, pub ns: super::NetNsRef }
+impl SockHandle { fn with<R>(&self, f: impl FnOnce(&mut NetState) -> R) -> R { super::with_in(&self.ns, f) } }
 pub type SocketRef = Arc<SockHandle>;
 
 pub struct Creds { pub uid: u32, pub gid: u32, pub pid: u32 }
@@ -171,31 +172,26 @@ pub fn create(domain: u16, stype: u32, proto: u32, c: &Creds) -> Result<SocketRe
     match (d, t) {
         (Domain::Inet | Domain::Inet6, SOCK_STREAM) if proto == 0 || proto == 6 => {}
         (Domain::Inet | Domain::Inet6, SOCK_DGRAM) if proto == 0 || proto == 17 || proto == 1 || proto == 58 => {}
-        (Domain::Inet | Domain::Inet6, SOCK_RAW) => { if !crate::proc::cred::capable(crate::proc::cred::CAP_NET_RAW) { return Err(-1); } }
+        (Domain::Inet | Domain::Inet6, SOCK_RAW) => { if !crate::syscall::net::net_capable(crate::proc::cred::CAP_NET_RAW) { return Err(-1); } }
         (Domain::Unix, SOCK_STREAM | SOCK_DGRAM | SOCK_SEQPACKET) => {}
-        (Domain::Packet, SOCK_RAW | SOCK_DGRAM) => { if !crate::proc::cred::capable(crate::proc::cred::CAP_NET_RAW) { return Err(-1); } }
+        (Domain::Packet, SOCK_RAW | SOCK_DGRAM) => { if !crate::syscall::net::net_capable(crate::proc::cred::CAP_NET_RAW) { return Err(-1); } }
         (Domain::Netlink, SOCK_RAW | SOCK_DGRAM) => {}
         _ => return Err(EPROTONOSUPPORT),
     }
-    let id = super::with(|n| {
+    let ns = if d == Domain::Unix { None } else { super::mine() };
+    let id = super::with_in(&ns, |n| {
         let id = n.new_socket(d, t, if t == SOCK_STREAM && proto == 0 && d != Domain::Unix { 6 } else { proto }, c.uid);
         let so = n.sockets.get_mut(&id).unwrap();
         so.refs = 1; so.pid = c.pid; so.gid = c.gid;
         if d == Domain::Packet { so.pkt_proto = (proto as u16).swap_bytes(); }
         id
     });
-    Ok(Arc::new(SockHandle { id, netlink: d == Domain::Netlink }))
+    Ok(Arc::new(SockHandle { id, netlink: d == Domain::Netlink, ns }))
 }
 
 /// Last reference to the open file went away.
 pub fn release(s: &SocketRef) {
-    let leftovers = {
-        let mut g = super::NET.lock();
-        let Some(n) = g.as_mut() else { return };
-        let r = close(n, s.id);
-        n.drain_loopback();
-        r
-    };
+    let leftovers = s.with(|n| close(n, s.id));
     drop_files(leftovers);
 }
 
@@ -268,7 +264,7 @@ fn in_use(n: &NetState, id: usize, a: &SockAddr) -> bool {
 
 pub fn bind(s: &SocketRef, sa: &[u8], uid: u32) -> i64 {
     let fam = if sa.len() >= 2 { u16::from_le_bytes([sa[0], sa[1]]) } else { return EINVAL };
-    super::with(|n| {
+    s.with(|n| {
         let Some(so) = n.sockets.get(&s.id) else { return -9 };
         match so.domain {
             Domain::Unix => return super::unix::bind(n, s.id, sa),
@@ -325,7 +321,7 @@ fn autobind(n: &mut NetState, id: usize, peer: Option<(IpAddr, IpAddr, u16)>) ->
 }
 
 pub fn connect(s: &SocketRef, sa: &[u8], nonblock: bool) -> Io {
-    let r = super::with(|n| -> Result<Option<i64>, i64> {
+    let r = s.with(|n| -> Result<Option<i64>, i64> {
         let Some(so) = n.sockets.get(&s.id) else { return Err(-9) };
         match so.domain {
             Domain::Unix => return super::unix::connect(n, s.id, sa).map(Some),
@@ -391,7 +387,7 @@ pub fn connect(s: &SocketRef, sa: &[u8], nonblock: bool) -> Io {
 }
 
 pub fn listen(s: &SocketRef, backlog: i32) -> i64 {
-    super::with(|n| {
+    s.with(|n| {
         let Some(so) = n.sockets.get(&s.id) else { return -9 };
         match so.domain {
             Domain::Unix => return super::unix::listen(n, s.id, backlog),
@@ -418,7 +414,7 @@ pub fn listen(s: &SocketRef, backlog: i32) -> i64 {
 
 /// Returns the new socket id and the peer address.
 pub fn accept(s: &SocketRef) -> Result<Option<(SocketRef, Vec<u8>)>, i64> {
-    super::with(|n| {
+    s.with(|n| {
         let Some(so) = n.sockets.get_mut(&s.id) else { return Err(-9) };
         if so.state != SoState::Listening { return Err(EINVAL); }
         let Some(cid) = so.accept_q.pop_front() else { return Ok(None) };
@@ -430,12 +426,12 @@ pub fn accept(s: &SocketRef) -> Result<Option<(SocketRef, Vec<u8>)>, i64> {
         if let Some(cb) = n.tcp.get_mut(&cid) { cb.listener = None; }
         let c = n.sockets.get(&cid).unwrap();
         let peer = if unix { super::unix::sockaddr(c.peer.and_then(|p| n.sockets.get(&p)).and_then(|p| p.unix_path.clone())) } else { addr::encode_sockaddr(&c.remote, v6) };
-        Ok(Some((Arc::new(SockHandle { id: cid, netlink: false }), peer)))
+        Ok(Some((Arc::new(SockHandle { id: cid, netlink: false, ns: s.ns.clone() }), peer)))
     })
 }
 
 pub fn shutdown(s: &SocketRef, how: u32) -> i64 {
-    super::with(|n| {
+    s.with(|n| {
         let Some(so) = n.sockets.get_mut(&s.id) else { return -9 };
         if how == 0 || how == 2 { so.shut_rd = true; }
         if how == 1 || how == 2 { so.shut_wr = true; }
@@ -453,7 +449,7 @@ pub fn shutdown(s: &SocketRef, how: u32) -> i64 {
 }
 
 pub fn sockname(s: &SocketRef, peer: bool) -> Result<Vec<u8>, i64> {
-    super::with(|n| {
+    s.with(|n| {
         let so = n.sockets.get(&s.id).ok_or(-9i64)?;
         match so.domain {
             Domain::Unix => {
@@ -487,7 +483,7 @@ pub struct RecvResult { pub n: i64, pub from: Option<Vec<u8>>, pub fds: Vec<File
 /// recvfrom/recvmsg core. Io::Block means "would block" for blocking sockets.
 pub fn recv(s: &SocketRef, f: &FileRef, buf: &mut [u8], flags: u32, nonblock: bool) -> Result<RecvResult, Io> {
     let block = |f: &FileRef| Err(Io::Block(crate::proc::Block::Files(alloc::vec![(f.clone(), POLLIN)], 0)));
-    let res = super::with(|n| -> Result<RecvResult, i64> {
+    let res = s.with(|n| -> Result<RecvResult, i64> {
         let Some(so) = n.sockets.get_mut(&s.id) else { return Err(-9) };
         let peek = flags & MSG_PEEK != 0;
         match so.domain {
@@ -550,7 +546,7 @@ pub fn recv(s: &SocketRef, f: &FileRef, buf: &mut [u8], flags: u32, nonblock: bo
 pub fn send(s: &SocketRef, f: &FileRef, data: &[u8], to: Option<&[u8]>, flags: u32, nonblock: bool, fds: Vec<FileRef>, cred: Option<Cred>) -> Io {
     let cred = cred.unwrap_or_else(|| crate::proc::with_current(|p| (p.tgid, p.uid, p.gid)));
     let admin = s.netlink && crate::syscall::net_admin();
-    let res = super::with(|n| -> Result<i64, i64> {
+    let res = s.with(|n| -> Result<i64, i64> {
         let Some(so) = n.sockets.get(&s.id) else { return Err(-9) };
         match so.domain {
             Domain::Unix => return super::unix::send(n, s.id, data, to, fds, cred),
@@ -600,9 +596,8 @@ pub fn write(s: &SocketRef, f: &FileRef, data: &[u8], oflags: u32) -> Io {
     send(s, f, data, None, 0, oflags & crate::fs::file::O_NONBLOCK != 0, Vec::new(), None)
 }
 
-pub fn poll(s: &SocketRef) -> u16 {
-    let g = super::NET.lock();
-    let Some(n) = g.as_ref() else { return POLLERR };
+pub fn poll(s: &SocketRef) -> u16 { s.with(|n| poll_in(n, s)) }
+fn poll_in(n: &NetState, s: &SocketRef) -> u16 {
     let Some(so) = n.sockets.get(&s.id) else { return POLLHUP };
     let mut r = 0;
     if so.error != 0 { r |= POLLERR; }
@@ -640,12 +635,12 @@ pub fn poll(s: &SocketRef) -> u16 {
 
 /// What changes when something arrives or the connection changes state, for
 /// edge-triggered epoll (reader, writer).
-pub fn edge(s: &SocketRef) -> (u64, u64) {
+pub fn edge(s: &SocketRef) -> (u64, u64) { s.with(|n| edge_in(n, s)) }
+fn edge_in(n: &NetState, s: &SocketRef) -> (u64, u64) {
     use crate::fs::epoll::fold;
-    let g = super::NET.lock();
-    let Some(so) = g.as_ref().and_then(|n| n.sockets.get(&s.id)) else { return (0, 0) };
+    let Some(so) = n.sockets.get(&s.id) else { return (0, 0) };
     let state = so.state as u64;
-    let (len, fin, err, ts) = match g.as_ref().and_then(|n| n.tcp.get(&s.id)) {
+    let (len, fin, err, ts) = match n.tcp.get(&s.id) {
         Some(cb) => (cb.rcvbuf.len() as u64, cb.rcv_fin as u64, cb.error as u64, cb.state as u64),
         None => (0, 0, 0, u64::MAX),
     };
@@ -656,9 +651,8 @@ pub fn edge(s: &SocketRef) -> (u64, u64) {
 }
 
 /// FIONREAD / SIOCINQ
-pub fn pending_bytes(s: &SocketRef) -> usize {
-    let g = super::NET.lock();
-    let Some(n) = g.as_ref() else { return 0 };
+pub fn pending_bytes(s: &SocketRef) -> usize { s.with(|n| pending_in(n, s)) }
+fn pending_in(n: &NetState, s: &SocketRef) -> usize {
     let Some(so) = n.sockets.get(&s.id) else { return 0 };
     if so.domain == Domain::Unix { return if so.stype == SOCK_STREAM { so.stream.len() } else { so.rq.front().map(|d| d.data.len()).unwrap_or(0) }; }
     if so.stype == SOCK_STREAM { n.tcp.get(&s.id).map(|c| c.rcvbuf.len()).unwrap_or(0) } else { so.rq.front().map(|d| d.data.len()).unwrap_or(0) }
@@ -670,7 +664,7 @@ pub fn set_nonblock_hint(_s: &SocketRef) {}
 
 pub fn setsockopt(s: &SocketRef, level: i32, opt: i32, v: &[u8]) -> i64 {
     let iv = if v.len() >= 4 { i32::from_le_bytes([v[0], v[1], v[2], v[3]]) } else if v.len() == 1 { v[0] as i32 } else { 0 };
-    super::with(|n| {
+    s.with(|n| {
         let dev_idx = if level == 1 && opt == 25 {
             let name = core::str::from_utf8(v).unwrap_or("").trim_end_matches('\0');
             if name.is_empty() { Some(0) } else { n.ifindex(name) }
@@ -728,7 +722,7 @@ pub fn setsockopt(s: &SocketRef, level: i32, opt: i32, v: &[u8]) -> i64 {
 }
 
 pub fn getsockopt(s: &SocketRef, level: i32, opt: i32) -> Result<Vec<u8>, i64> {
-    super::with(|n| {
+    s.with(|n| {
         let so = n.sockets.get_mut(&s.id).ok_or(-9i64)?;
         let i = |v: i32| Ok(v.to_le_bytes().to_vec());
         match (level, opt) {
@@ -753,6 +747,7 @@ pub fn getsockopt(s: &SocketRef, level: i32, opt: i32) -> Result<Vec<u8>, i64> {
             (1, 39) => i(match so.domain { Domain::Inet => 2, Domain::Inet6 => 10, Domain::Unix => 1, Domain::Packet => 17, Domain::Netlink => 16 }),
             (1, 17) => {
                 let (p, u, g) = so.peer_cred;
+                let p = crate::proc::ns::show(p);
                 let (u, g) = crate::proc::cred::view_ids(u, g);
                 let mut b = Vec::new();
                 b.extend_from_slice(&p.to_le_bytes()); b.extend_from_slice(&u.to_le_bytes()); b.extend_from_slice(&g.to_le_bytes());

@@ -217,19 +217,18 @@ fn state(n: &NetState, groups: u64) -> Vec<(u32, Vec<u8>, Vec<u8>)> {
     v
 }
 
-static LAST: spin::Mutex<(u64, Vec<(u32, Vec<u8>, Vec<u8>)>)> = spin::Mutex::new((0, Vec::new()));
+/// What the listeners were told last (NetState::told): their groups, and (group, key, message).
+pub type Told = (u64, Vec<(u32, Vec<u8>, Vec<u8>)>);
 
 /// Tell the listeners what is different from the last time. True if there was
 /// something to tell.
 pub fn notify(n: &mut NetState) -> bool {
     let groups = n.sockets.values().filter(|s| s.domain == super::socket::Domain::Netlink).fold(0, |a, s| a | s.nl_groups);
-    let mut last = LAST.lock();
-    if groups == 0 { if last.0 != 0 { *last = (0, Vec::new()); } return false; }
+    if groups == 0 { if n.told.0 != 0 { n.told = (0, Vec::new()); } return false; }
     let now = state(n, groups);
     // a group nobody listened to until now starts from what there is
-    let known = last.0;
-    let before = core::mem::replace(&mut *last, (groups, now.clone())).1;
-    drop(last);
+    let known = n.told.0;
+    let before = core::mem::replace(&mut n.told, (groups, now.clone())).1;
     let mut out: Vec<(u32, Vec<u8>)> = Vec::new();
     let new_type = |g: u32| match g { G_LINK => NEWLINK, G_ADDR4 | G_ADDR6 => NEWADDR, G_NEIGH => NEWNEIGH, _ => NEWROUTE };
     for (g, k, b) in &before { if !now.iter().any(|x| x.0 == *g && x.1 == *k) { out.push((*g, msg(new_type(*g) + 1, 0, 0, 0, b))); } }

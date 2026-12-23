@@ -33,13 +33,17 @@ fn fd_link(virt: &str) -> Option<FileRef> {
             if let Some(n) = virt.strip_prefix("/dev/fd/") { ("self", n) } else {
                 let (who, rest) = virt.strip_prefix("/proc/")?.split_once('/')?;
                 let rest = match rest.strip_prefix("task/") { Some(r) => r.split_once('/')?.1, None => rest };
+                if let Some(kind) = rest.strip_prefix("ns/") {
+                    let pid = match who { "self" => proc::with_current(|p| p.tgid), "thread-self" => proc::current_pid(), w => proc::ns::real(w.parse().ok()?) };
+                    return proc::ns::open(pid, kind).ok();
+                }
                 (who, rest.strip_prefix("fd/")?)
             }
         }
     };
     let fd: usize = fd.parse().ok()?;
     let files = if who == "self" || who == "thread-self" { proc::with_current(|p| p.files.clone()) } else {
-        let pid: u32 = who.parse().ok()?;
+        let pid = proc::ns::real(who.parse().ok()?);
         let (uid, me, all) = proc::with_current(|p| (p.uid, p.tgid, p.uid == 0 && p.userns.is_none()));
         let g = proc::PROCS.lock();
         let p = g.get(&pid)?;
@@ -119,6 +123,22 @@ impl At {
             if let Some(name) = missing.take() { p.chain.push((name, Loc { node: node.clone(), mnt })); }
         }
         self.node = Some(node);
+    }
+    /// The node, to change it: of an overlay, the one in its upper directory.
+    /// `empty`: what is in it is not needed.
+    pub fn node_w(&mut self, empty: bool) -> Result<Arc<Node>, i64> {
+        let n = self.node()?;
+        self.check_rw()?;
+        if !crate::fs::overlay::any() { return Ok(n); }
+        let link = matches!(n.inner.lock().kind, vfs::Kind::Symlink(_));
+        let walked = if self.pos.is_some() { None } else { let r = mount::global_pos(); mount::walk_from(&r, (*r).clone(), &self.path, !link, None).ok().map(|f| f.pos) };
+        let Some(p) = walked.as_ref().or(self.pos.as_ref().map(|p| &p.0)) else { return Ok(n) };
+        let k = p.chain.len();
+        if k < 2 || !Arc::ptr_eq(&p.last().node, &n) { return Ok(n); }
+        let new = crate::fs::overlay::copy_up(&p.chain[k - 2].1.node, &p.chain[k - 1].0, &n, empty)?;
+        if let Some((p, None)) = &mut self.pos { if let Some(l) = p.chain.last_mut() { l.1.node = new.clone(); } }
+        self.node = Some(new.clone());
+        Ok(new)
     }
     pub fn exists(&self) -> bool { self.node.is_some() }
     pub fn mnt(&self) -> Option<&Arc<Mnt>> { self.pos.as_ref().map(|p| &p.0.last().mnt) }

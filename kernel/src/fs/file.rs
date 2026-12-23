@@ -255,6 +255,9 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
             // struct signalfd_siginfo
             buf[..128].fill(0);
             let mut w = |o: usize, v: u32| buf[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            let mut i = i;
+            let b = i.seen(&crate::proc::with_current(|p| p.ns.pid.clone()));
+            i.f[0] = u64::from_le_bytes(b[16..24].try_into().unwrap());
             let (lo, hi) = (|v: u64| v as u32, |v: u64| (v >> 32) as u32);
             w(0, sig); w(4, i.errno as u32); w(8, i.code as u32);
             if i.code == crate::proc::signal::SI_TIMER { w(24, lo(i.f[0])); w(32, hi(i.f[0])); } else { w(12, lo(i.f[0])); w(16, hi(i.f[0])); }

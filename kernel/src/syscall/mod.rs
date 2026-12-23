@@ -4,7 +4,7 @@
 mod fs;
 mod mem;
 mod mount;
-mod net;
+pub mod net;
 pub use net::net_admin;
 mod path;
 mod process;
@@ -255,6 +255,7 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
     let n = tf.rax;
     let mut fds = descriptors(n);
     while fds != 0 { let i = fds.trailing_zeros() as usize; args[i] = args[i] as i32 as i64 as u64; fds &= fds - 1; }
+    proc::ns::translate_in(n, &mut args);
     let [a, b, c, d, e, f] = args;
     proc::call_event(n, a);
     crate::pty::deliver_pending();
@@ -293,6 +294,7 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
         b
     });
     if !blocked && n != 15 {
+        r = proc::ns::translate_out(n, r);
         tf.rax = r as u64;
     }
     if TRACING.load(core::sync::atomic::Ordering::Relaxed) && !blocked { trace(n, [a, b, c, d], r); }

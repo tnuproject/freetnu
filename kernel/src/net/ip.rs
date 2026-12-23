@@ -18,7 +18,7 @@ pub struct OutOpts { pub ttl: u8, pub tos: u8, pub ifindex: u32, pub df: bool, p
 /// Choose the output interface and next hop for `dst`.
 pub fn route(n: &NetState, dst: &[u8; 4], ifhint: u32) -> Result<(u32, [u8; 4]), i64> {
     if n.is_local(&IpAddr::V4(*dst)) || dst[0] == 127 {
-        let lo = n.ifs.iter().find(|i| i.kind == super::iface::IfKind::Loopback).map(|i| i.index).unwrap_or(1);
+        let lo = n.ifs.iter().find(|i| i.kind == super::iface::IfKind::Loopback).filter(|i| i.flags & super::iface::IFF_UP != 0).map(|i| i.index).ok_or(ENETUNREACH)?;
         return Ok((lo, *dst));
     }
     if ifhint != 0 && (*dst == [255; 4] || dst[0] & 0xf0 == 0xe0 || n.ifp(ifhint).map(|i| i.v4.is_empty()).unwrap_or(false)) {

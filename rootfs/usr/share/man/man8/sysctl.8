@@ -140,6 +140,12 @@ The profile can also be chosen with
 .Cm profile= Ns Ar name
 on the kernel command line; see
 .Xr boot 7 .
+.It Va kernel.randomize_va_space
+With anything but 0 the kernel puts a 64-bit program, its libraries, its
+heap and its stack at places that nobody can guess, others at each start.
+0 to 2; the default is 2.
+A debugger can turn it off for one program with
+.Fn personality .
 .It Va kernel.sched_timeslice_ms
 How long a task may run while others wait for the CPU, in milliseconds.
 1 to 1000.
@@ -190,6 +196,8 @@ Writing to them is refused with
 also for the superuser.
 .Pp
 .Bl -column "kernel.unprivileged_userns_clone" "6.6.0-freetnu-version" -compact
+.It Va fs.file-max Ta 9223372036854775807
+.It Va fs.nr_open Ta 65536
 .It Va kernel.cap_last_cap Ta 40
 .It Va kernel.osrelease Ta 6.6.0-freetnu- Ns Ar version
 .It Va kernel.ostype Ta FreeTNU
