@@ -78,29 +78,39 @@ pub fn uslice_mut<'a>(ptr: u64, len: usize) -> Result<&'a mut [u8], i64> {
     Ok(unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len) })
 }
 
-pub fn ustr(ptr: u64) -> Result<String, i64> {
+pub fn ustr(ptr: u64) -> Result<String, i64> { ustr_max(ptr, 4096, ENAMETOOLONG) }
+
+/// The string at `ptr`, at most `max` bytes (else `err`).
+fn ustr_max(ptr: u64, max: usize, err: i64) -> Result<String, i64> {
     let mut v = Vec::new();
     let mut p = ptr;
     loop {
-        if p & 0xfff == 0 || v.is_empty() { check(p, 1, false)?; }
-        let b = unsafe { *(p as *const u8) };
-        if b == 0 { break; }
-        v.push(b);
-        if v.len() > 4096 { return Err(ENAMETOOLONG); }
-        p += 1;
+        // what is left of this page
+        check(p, 1, false)?;
+        let n = 4096 - (p & 0xfff) as usize;
+        let s = uslice(p, n)?;
+        let k = s.iter().position(|&b| b == 0);
+        v.extend_from_slice(&s[..k.unwrap_or(n)]);
+        if v.len() > max { return Err(err); }
+        if k.is_some() { break; }
+        p += n as u64;
     }
     Ok(String::from_utf8(v).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
+/// Arguments and environment: as on Linux, 128 KiB each and 2 MiB in all.
 pub fn ustr_array(ptr: u64) -> Result<Vec<String>, i64> {
-    let mut out = Vec::new();
+    let mut out: Vec<String> = Vec::new();
     if ptr == 0 { return Ok(out); }
     let mut p = ptr;
+    let mut all = 0;
     loop {
         let s: u64 = get(p)?;
         if s == 0 { break; }
-        out.push(ustr(s)?);
-        if out.len() > 8192 { return Err(E2BIG); }
+        let a = ustr_max(s, 128 << 10, E2BIG)?;
+        all += a.len() + 9;
+        if all > 2 << 20 { return Err(E2BIG); }
+        out.push(a);
         p += 8;
     }
     Ok(out)

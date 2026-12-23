@@ -71,6 +71,9 @@ pub enum FileKind {
 pub struct OpenFile {
     pub kind: FileKind,
     pub offset: u64,
+    /// a directory being listed: the name before `offset`, so that entries that
+    /// come and go meanwhile make the listing neither skip nor repeat others
+    pub listed: Option<(u64, String)>,
     pub flags: u32,
     pub path: String,
     /// opened by a task in a mount namespace or a chroot: the place, with
@@ -131,7 +134,7 @@ impl Drop for OpenFile {
 }
 
 pub fn new_file(kind: FileKind, flags: u32, path: &str) -> FileRef {
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path: String::from(path), at: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None, fifo: None }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path: String::from(path), at: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None, fifo: None }))
 }
 
 /// Open the FIFO `node`; the number is how often its other side was opened.
@@ -674,7 +677,7 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
         _ => None,
     };
     let mnt_event = (proc_kind.is_some() && (path.ends_with("/mounts") || path.ends_with("/mountinfo"))).then(super::vfs::mount_event);
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path, at: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, proc_src: proc_kind, fifo: None }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, proc_src: proc_kind, fifo: None }))
 }
 
 pub fn is_tty(f: &FileRef) -> bool {

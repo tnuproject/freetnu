@@ -33,7 +33,8 @@ pub fn resolve_at(dirfd: i64, path: &str, follow: bool) -> Result<At, i64> {
         if p.is_empty() { return Err(ENOTDIR); }
         (p, if at || view.is_some() { Some(mount::file_pos(&f).ok_or(ENOTDIR)?) } else { None })
     };
-    let virt = vfs::normalize(&base, path);
+    // (with a view or a place of its own the walk below does it)
+    let virt = if view.is_none() && start.is_none() { vfs::physical(&base, path, 0)? } else { vfs::normalize(&base, path) };
     // a descriptor from a namespace, by its name in /proc: an ordinary task
     // cannot follow that link by its text
     let (start, path) = match virt.strip_prefix("/proc/self/fd/").map(|r| r.split_once('/').unwrap_or((r, ""))) {

@@ -477,6 +477,33 @@ fn download(p: &Pkg, url: &str) -> Result<(), String> {
     store(&dst, &data)
 }
 
+/// Fetch what is missing from the cache eight at a time over connections that
+/// stay open: a desktop is hundreds of files. What does not arrive or does not
+/// match is left to `download`, which says why.
+fn prefetch(plan: &[Pkg], urls: &[String]) {
+    let Some(curl) = tnu::process::find_in_path("curl") else { return };
+    let todo: Vec<(&Pkg, &String)> = plan.iter().zip(urls).filter(|(p, u)| u.starts_with("http") && !fs::exists(&cache_path(p))).collect();
+    if todo.len() < 2 { return; }
+    let _ = fs::mkdir_p(&format!("{}/cache", STATE), 0o755);
+    let (mut done, mut bytes) = (0, 0u64);
+    let total: u64 = todo.iter().map(|(p, _)| p.size).sum();
+    for some in todo.chunks(24) {
+        progress("downloading", done + 1, todo.len(), &some[0].0.name);
+        let parts: Vec<String> = some.iter().map(|(p, _)| format!("{}.part", cache_path(p))).collect();
+        let mut argv = vec!["curl", "-fsL", "--parallel", "--parallel-max", "8", "--retry", "3", "--connect-timeout", "15", "--speed-limit", "200", "--speed-time", "60", "-A", "tpkg/0.2 (FreeTNU)"];
+        for ((_, u), f) in some.iter().zip(&parts) { argv.extend(["-o", f.as_str(), u.as_str()]); }
+        if let Ok(pid) = tnu::process::spawn(&curl, &argv, &env::vars()) { tnu::process::wait(pid); }
+        for ((p, _), f) in some.iter().zip(&parts) {
+            if fs::read(f).is_ok_and(|d| verified(p, &d)) && sys::rename(f, &cache_path(p)) >= 0 {
+                bytes += p.size;
+                println!("Get: {} {} [{}] \x1b[32m✓ verified\x1b[0m", p.name, p.version, util::human_size(p.size));
+            } else { sys::unlink(f); }
+        }
+        done += some.len();
+        println!("     {} of {} packages, {} of {}", done, todo.len(), util::human_size(bytes), util::human_size(total));
+    }
+}
+
 fn store(dst: &str, data: &[u8]) -> Result<(), String> {
     let _ = fs::mkdir_p(&fs::dirname(dst), 0o755);
     tnu::bootd::put(dst, data, 0o644).map_err(|e| format!("{}: {}", dst, if e == -5 { "cannot write (disk full?)" } else { sys::strerror(e) }))
@@ -526,6 +553,7 @@ fn install_inner(names: &[String], yes: bool, reinstall: bool, only_download: bo
     // first everything is fetched and verified, then the first file is unpacked:
     // a connection that breaks half way changes nothing, and the next run finds
     // the finished downloads in the cache
+    prefetch(&plan, &urls);
     for (i, (p, url)) in plan.iter().zip(&urls).enumerate() {
         if let Some(f) = url.strip_prefix("file://") {
             if !fs::exists(f) { eprintln!("\x1b[31mE:\x1b[0m {}: {} is missing", p.name, f); return 100; }

@@ -894,49 +894,67 @@ fn sys_getdents(fd: u64, buf: u64, len: u64, is64: bool) -> i64 {
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
     let Some(node) = file::node_of(&f) else { return ENOTDIR };
     vfs::ensure_dir(&node);
-    let mut entries: Vec<(u64, u8, String)> = {
-        let g = node.inner.lock();
-        let Kind::Dir(m) = &g.kind else { return ENOTDIR };
-        let mut v = vec![(node.ino, 4u8, String::from(".")), (node.ino, 4u8, String::from(".."))];
-        for (name, n) in m.iter() {
-            let t = if Arc::ptr_eq(n, &node) { 4 } else {
-                match n.inner.lock().kind { Kind::Dir(_) => 4, Kind::File(_) | Kind::Proc(_) | Kind::Shm(_) => 8, Kind::Dev(_) => 2, Kind::Symlink(_) => 10, Kind::Socket(_) => 12, Kind::Fifo(_) => 1 }
-            };
-            v.push((n.ino, t, name.clone()));
-        }
-        v
-    };
-    if node.ino == vfs::PROC_ROOT_INO.load(core::sync::atomic::Ordering::Relaxed) {
-        entries.push((1_000_000, 10, String::from("self")));
-        for (pid, leader) in proc::PROCS.lock().iter().map(|(k, p)| (*k, p.is_leader())) {
-            if pid != 0 && leader { entries.push((1_000_000 + pid as u64, 4, alloc::format!("{}", pid))); }
-        }
-    }
     let out = match uslice_mut(buf, len as usize) { Ok(s) => s, Err(e) => return e };
-    let mut g = f.lock();
-    let mut idx = g.offset as usize;
     let mut pos = 0usize;
-    while idx < entries.len() {
-        let (ino, t, name) = &entries[idx];
+    let mut full = false;
+    // one record; false when there is no room for it
+    let mut put = |next: u64, ino: u64, t: u8, name: &str| -> bool {
         let reclen = if is64 { (19 + name.len() + 1 + 7) & !7 } else { (18 + name.len() + 2 + 7) & !7 };
-        if pos + reclen > out.len() { break; }
+        if pos + reclen > out.len() { full = true; return false; }
         let r = &mut out[pos..pos + reclen];
         r.fill(0);
         r[0..8].copy_from_slice(&ino.to_le_bytes());
-        r[8..16].copy_from_slice(&((idx + 1) as u64).to_le_bytes());
+        r[8..16].copy_from_slice(&next.to_le_bytes());
         r[16..18].copy_from_slice(&(reclen as u16).to_le_bytes());
-        if is64 {
-            r[18] = *t;
-            r[19..19 + name.len()].copy_from_slice(name.as_bytes());
-        } else {
-            r[18..18 + name.len()].copy_from_slice(name.as_bytes());
-            r[reclen - 1] = *t;
-        }
+        let at = if is64 { r[18] = t; 19 } else { r[reclen - 1] = t; 18 };
+        r[at..at + name.len()].copy_from_slice(name.as_bytes());
         pos += reclen;
-        idx += 1;
+        true
+    };
+    let mut f = f.lock();
+    let mut idx = f.offset;
+    let mut last: Option<String> = None;
+    let d = node.inner.lock();
+    let Kind::Dir(m) = &d.kind else { return ENOTDIR };
+    let end = 2 + m.len() as u64;
+    let mut go = true;
+    while go && idx < 2 { go = put(idx + 1, node.ino, 4, ["." , ".."][idx as usize]); if go { idx += 1; } }
+    if go {
+        use core::ops::Bound::{Excluded, Unbounded};
+        let known = f.listed.as_ref().filter(|(at, _)| *at == idx && idx > 2);
+        let (range, skip) = match known {
+            Some((_, name)) => (m.range::<str, _>((Excluded(name.as_str()), Unbounded)), 0),
+            None => (m.range::<str, _>(..), idx as usize - 2),
+        };
+        let mut prev: Option<&String> = None;
+        for (name, n) in range.skip(skip) {
+            let t = if Arc::ptr_eq(n, &node) { 4 } else {
+                match n.inner.lock().kind { Kind::Dir(_) => 4, Kind::File(_) | Kind::Proc(_) | Kind::Shm(_) => 8, Kind::Dev(_) => 2, Kind::Symlink(_) => 10, Kind::Socket(_) => 12, Kind::Fifo(_) => 1 }
+            };
+            go = put(idx + 1, n.ino, t, name);
+            if !go { break; }
+            idx += 1;
+            prev = Some(name);
+        }
+        last = prev.cloned();
     }
-    if pos == 0 && idx < entries.len() { return EINVAL; }
-    g.offset = idx as u64;
+    drop(d);
+    if go && node.ino == vfs::PROC_ROOT_INO.load(core::sync::atomic::Ordering::Relaxed) {
+        // the tasks, after the entries that are always there: numbered by pid
+        let base = end.max(1 << 20);
+        if idx < base && put(base, 1_000_000, 10, "self") { idx = base; }
+        if idx >= base {
+            let pids: Vec<u32> = proc::PROCS.lock().range((idx - base) as u32 + 1..).filter(|(_, p)| p.is_leader()).map(|(k, _)| *k).collect();
+            for pid in pids {
+                if !put(base + pid as u64, 1_000_000 + pid as u64, 4, &alloc::format!("{}", pid)) { break; }
+                idx = base + pid as u64;
+            }
+        }
+        last = None;
+    }
+    if pos == 0 && full { return EINVAL; }
+    if let Some(n) = last { f.listed = Some((idx, n)); }
+    f.offset = idx;
     pos as i64
 }
 
