@@ -1,0 +1,127 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt CP 1
+.Os
+.Sh NAME
+.Nm cp
+.Nd copy files and directories
+.Sh SYNOPSIS
+.Nm
+.Op Fl anRrv
+.Ar source
+.Ar target
+.Nm
+.Op Fl anRrv
+.Ar source ...
+.Ar directory
+.Sh DESCRIPTION
+.Nm
+copies
+.Ar source
+to
+.Ar target .
+When the last operand is an existing directory, each
+.Ar source
+is copied into it under its own last name component.
+With more than one
+.Ar source
+the last operand must be a directory.
+.Pp
+An existing target file is overwritten without a question.
+The copy gets the permission bits of the source, including the
+set-user-ID, set-group-ID and sticky bits; when
+.Nm
+runs as the superuser it also gets the owner and group of the source.
+Times are not copied.
+.Pp
+A
+.Ar source
+that is a symbolic link to a file is followed.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl a , Fl R , Fl r
+Copy directories and everything below them.
+The three letters mean the same.
+Symbolic links are copied as links, also a
+.Ar source
+that is a link to a directory; a link is not made when its name is
+already taken.
+Other special files are opened and read like regular files.
+The copy of a directory stops at the first error in it.
+.It Fl n
+Skip a
+.Ar source
+whose target exists.
+This is checked for the operands only, not for the files inside a
+directory that is copied.
+.It Fl v
+Print
+.Dq "'source' -> 'target'"
+for each operand copied.
+.El
+.Pp
+Other options are ignored.
+.Sh EXIT STATUS
+.Ex -std
+The operands that can be copied are still copied.
+.Sh EXAMPLES
+Copy a directory tree:
+.Pp
+.Dl cp -r /etc /root/etc.saved
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "cp: missing destination file operand"
+Fewer than two operands were given.
+.It "cp: target 'name' is not a directory"
+Several sources were given and the last operand is not a directory.
+.It "cp: -r not specified; omitting directory 'name'"
+A directory is copied only with
+.Fl r .
+.It "cp: source: No such file or directory"
+The source could not be copied, for the reason shown.
+A failed write is reported as
+.Dq "No space left on device"
+whatever its reason.
+.El
+.Sh COMPATIBILITY
+.Fl f ,
+.Fl H ,
+.Fl i ,
+.Fl L ,
+.Fl l ,
+.Fl P ,
+.Fl p ,
+.Fl s
+and
+.Fl u
+are missing.
+Permissions are always copied and times never, with or without
+.Fl a .
+.Sh SEE ALSO
+.Xr dd 1 ,
+.Xr ln 1 ,
+.Xr mv 1 ,
+.Xr tar 1
+.Sh BUGS
+.Nm
+does not notice that source and target are the same file:
+.Ql cp file file ,
+or
+.Ql cp file \&.
+in the directory of the file, empties it.
+.Pp
+The source
+.Pa /
+copied into an existing directory is copied onto itself instead,
+because the name of the copy is worked out as
+.Pa / :
+.Ql cp -r / /mnt
+empties every file of the system.
+.Pp
+A symbolic link that points to nothing stops the copy of the directory
+it is in.
+.Pp
+A FIFO inside a copied directory blocks
+.Nm
+until something writes to it.

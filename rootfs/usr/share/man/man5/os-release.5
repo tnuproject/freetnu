@@ -1,0 +1,156 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt OS-RELEASE 5
+.Os
+.Sh NAME
+.Nm os-release
+.Nd name and version of the installed system
+.Sh SYNOPSIS
+.Nm /etc/os-release
+.Sh DESCRIPTION
+.Nm
+says which system this is and which release, in the format that Linux
+distributions use, so that programs from the package collection recognise
+it too.
+The file is written when the system image is built and replaced by a
+system update; it is not meant to be edited.
+.Pp
+Each line is
+.Ar KEY Ns = Ns Ar value ,
+without blanks around
+.Ql = .
+A value that contains blanks or punctuation is enclosed in double quotes.
+The programs of the base system look for a line that begins with the key
+and remove the double quotes around the value; they know no other quoting,
+no comments and no escape characters.
+.Pp
+The keys are:
+.Bl -tag -width VERSION_CODENAME
+.It Va NAME
+The name of the system,
+.Ql FreeTNU .
+.It Va VERSION
+Version and code name for people, as in
+.Ql "0.6.2 (Genesis)" .
+.It Va ID
+.Ql freetnu ,
+for programs.
+.It Va VERSION_ID
+The version alone, as in
+.Ql 0.6.2 .
+.It Va VERSION_CODENAME
+The code name in lower case.
+.It Va PRETTY_NAME
+Name, version and code name in one string, as in
+.Ql "FreeTNU 0.6.2 Genesis" .
+.It Va ANSI_COLOR
+The colour of the name as the parameters of an escape sequence,
+.Ql 1;36
+(bold cyan).
+.It Va HOME_URL
+The address of the project.
+.It Va BUILD_ID
+What the image was built from: the commit of a release, or
+.Ql dev-
+and a commit for a build made by hand.
+The file in the source tree has
+.Ql live ,
+and
+.Xr sysinstall 8
+leaves a line
+.Ql BUILD_ID=live
+out of the system it installs.
+.It Va VARIANT
+The edition for people:
+.Ql Minimal ,
+.Ql Server
+or
+.Ql "KDE Desktop" .
+.It Va VARIANT_ID
+The edition for programs:
+.Ql minimal ,
+.Ql server
+or
+.Ql kde-desktop .
+.El
+.Pp
+.Va VARIANT
+and
+.Va VARIANT_ID
+follow the profile of the system:
+.Xr tnu-setup 8
+rewrites the two lines when the profile changes and, because a system
+update brings a file that says
+.Ql minimal ,
+again at the next boot.
+See
+.Xr editions 7 .
+.Ss Who reads it
+.Bl -tag -width "tnu-update(8)" -compact
+.It Xr bootd 8
+.Va PRETTY_NAME ,
+for the first line of the boot messages.
+.It Xr fetch 1
+.Va PRETTY_NAME .
+.It Xr man 1
+.Va NAME
+and
+.Va VERSION_ID ,
+for the last line of a page.
+.It Xr sysinstall 8
+.Va VERSION ,
+for its title.
+.It Xr tnu-update 8
+.Va VERSION_ID ,
+to decide whether a release is newer, and
+.Va NAME , VERSION
+and
+.Va BUILD_ID
+for its report.
+.It Xr tpkg 8
+.Va VERSION_ID ,
+or the first word of
+.Va VERSION ,
+to fetch the sources of the running release.
+.El
+.Pp
+When the file or a key is missing these programs print
+.Ql FreeTNU
+or nothing in its place.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/os-release
+.El
+.Sh EXAMPLES
+The file of a release with the server edition:
+.Bd -literal -offset indent
+NAME="FreeTNU"
+VERSION="0.6.2 (Genesis)"
+ID=freetnu
+VERSION_ID=0.6.2
+VERSION_CODENAME=genesis
+PRETTY_NAME="FreeTNU 0.6.2 Genesis"
+ANSI_COLOR="1;36"
+HOME_URL="https://github.com/tnuproject/freetnu"
+BUILD_ID=3f9c2ab71d04
+VARIANT="Server"
+VARIANT_ID=server
+.Ed
+.Pp
+The file is also valid shell text:
+.Pp
+.Dl "\&. /etc/os-release; echo $VERSION_ID"
+.Sh COMPATIBILITY
+There is no
+.Pa /usr/lib/os-release .
+.Va ID_LIKE , SUPPORT_URL , BUG_REPORT_URL
+and
+.Va LOGO
+are not set.
+.Sh SEE ALSO
+.Xr fetch 1 ,
+.Xr uname 1 ,
+.Xr editions 7 ,
+.Xr sysinstall 8 ,
+.Xr tnu-setup 8 ,
+.Xr tnu-update 8

@@ -1,0 +1,98 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt ISSUE 5
+.Os
+.Sh NAME
+.Nm issue
+.Nd text shown before the login prompt
+.Sh SYNOPSIS
+.Nm /etc/issue
+.Sh DESCRIPTION
+.Xr login 8
+prints
+.Nm
+once when it starts on a terminal, after an empty line and before the
+first
+.Dq login:
+prompt.
+It is not printed again after a failed attempt; it appears again when a
+session ends and
+.Xr bootd 8
+starts a new
+.Xr login 8 .
+.Pp
+The following sequences are replaced wherever they occur; everything
+else, escape sequences for colours included, is copied as it is.
+.Bl -tag -width "\el" -compact
+.It Li \en
+The name of the machine; see
+.Xr hostname 5 .
+.It Li \er
+The release of the kernel, as
+.Xr uname 1
+.Fl r
+prints it.
+.It Li \em
+The machine type, as
+.Xr uname 1
+.Fl m .
+.It Li \es
+The name of the operating system, as
+.Xr uname 1
+.Fl s .
+.It Li \el
+The terminal:
+the name of the device of the standard input without
+.Pa /dev/ ,
+such as
+.Ql tty2
+or
+.Ql pts/0 ,
+when that name begins with
+.Pa /dev/tty
+or
+.Pa /dev/pts/ ,
+and
+.Ql tty1
+otherwise.
+.El
+.Pp
+A backslash before any other character stays in the text.
+There is no way to write one of the five sequences literally.
+.Pp
+When there is no file,
+.Xr login 8
+prints
+.Ql FreeTNU \er (\el) .
+.Pp
+The file of the live system names the two accounts of the live system
+and the command that installs it.
+.Xr sysinstall 8
+writes a file of one line for the installed system:
+.Bd -literal -offset indent
+FreeTNU \er \(em \es \em (\el)
+.Ed
+.Pp
+with
+.Ql FreeTNU
+in bold cyan, followed by an empty line.
+.Sh EXAMPLES
+A file for a server:
+.Bd -literal -offset indent
+\en (\el), \es \er on \em
+Authorised users only.
+
+.Ed
+.Sh COMPATIBILITY
+The sequences
+.Li \ed , \et , \eu , \eU , \eo , \eb , \ev
+and the others of the getty programs of Linux are not replaced.
+There is no
+.Pa /etc/issue.net
+and no
+.Pa /etc/issue.d .
+.Sh SEE ALSO
+.Xr uname 1 ,
+.Xr hostname 5 ,
+.Xr motd 5 ,
+.Xr login 8

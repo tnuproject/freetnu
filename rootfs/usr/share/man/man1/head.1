@@ -1,0 +1,91 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt HEAD 1
+.Os
+.Sh NAME
+.Nm head
+.Nd print the first lines of files
+.Sh SYNOPSIS
+.Nm
+.Op Fl n Ar count | Fl Ns Ar count
+.Op Fl c Ar bytes
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+prints the first 10 lines of each
+.Ar file .
+Without a
+.Ar file ,
+or when it is
+.Ql - ,
+the standard input is read.
+When more than one
+.Ar file
+is given, each is preceded by a line
+.Pp
+.D1 Li ==> Ar name Li <==
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl c Ar bytes
+Print the first
+.Ar bytes
+bytes instead of lines.
+.It Fl n Ar count , Fl Ns Ar count
+Print the first
+.Ar count
+lines.
+If both forms are given,
+.Fl Ns Ar count
+is used.
+.El
+.Pp
+A
+.Ar count
+or a number of
+.Ar bytes
+that is not a non-negative decimal number is ignored.
+Other options are ignored.
+.Pp
+Lines are printed as text: bytes that are not valid UTF-8 are replaced
+by U+FFFD, and a last line without a newline gets one.
+With
+.Fl c
+the bytes are copied unchanged.
+.Sh EXIT STATUS
+.Ex -std
+The files that can be opened are still printed.
+.Sh EXAMPLES
+The five largest files of a directory:
+.Pp
+.Dl "ls -S | head -5"
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "head: file: No such file or directory"
+The file could not be opened, for the reason shown.
+.El
+.Sh COMPATIBILITY
+.Fl q
+and
+.Fl v ,
+counts from the end of the file
+.Pq Ql "-n -5"
+and multiplier suffixes are missing.
+No empty line is printed between the files.
+.Sh SEE ALSO
+.Xr cat 1 ,
+.Xr more 1 ,
+.Xr tail 1
+.Sh BUGS
+An operand that begins with a dash and is longer than the dash is never
+taken as a file, not even after
+.Fl - ;
+name such a file as
+.Pa ./-name .
+.Pp
+With
+.Fl c
+a buffer of
+.Ar bytes
+bytes is allocated at once, so a number larger than the free memory
+fails whatever the size of the file.

@@ -1,0 +1,448 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TNU-LOGIND 8
+.Os
+.Sh NAME
+.Nm tnu-logind
+.Nd seat and session service for the desktop (org.freedesktop.login1)
+.Sh SYNOPSIS
+.Nm /usr/libexec/tnu-logind
+.Sh DESCRIPTION
+.Nm
+answers on the D-Bus system bus under the name
+.Li org.freedesktop.login1
+with the part of the interface of systemd-logind that a Wayland compositor,
+a display manager and a desktop need: KWin, SDDM and Plasma use it to find
+their session and seat, to open the graphics and input devices without
+privileges of their own, and to switch off, restart or suspend the machine.
+.Pp
+There is one seat,
+.Li seat0 ,
+with one session,
+.Li c1 ,
+which always exists and is always active.
+.Nm
+does not follow logins: a login on a text console is not a session, and
+nothing is created or removed when the graphical session starts or ends.
+.Pp
+.Nm
+takes no arguments.
+It is started at boot by the unit
+.Li 31-logind
+of
+.Xr bootd 8 ,
+through
+.Pa /etc/bootd/scripts/logind.sh ,
+which does nothing when the D-Bus daemon
+.Pq package dbus
+is not installed.
+.Nm
+tries for 20 seconds to reach the bus at
+.Pa /run/dbus/system_bus_socket ,
+which must be able to pass file descriptors, and exits when the name is
+already owned.
+The bus configuration
+.Pa /etc/dbus-1/system.d/org.freedesktop.login1.conf
+lets root own the name and every user call it.
+When the bus goes away
+.Nm
+exits with status 1 and
+.Xr bootd 8
+starts it again.
+.Ss The user of the session
+The session belongs to user 1000 until somebody asks.
+.Li GetSessionByPID
+gives it to the owner of the process named in the call, read from
+.Pa /proc/ Ns Ar pid Ns Pa /status ,
+if no program controls the session yet, or if that owner has a user ID of
+1000 or more and is not the present one.
+This is how the session passes from the greeter to the user who logs in.
+.Ss Objects
+.Bl -tag -width Ds -compact
+.It Pa /org/freedesktop/login1
+.Li org.freedesktop.login1.Manager
+.It Pa /org/freedesktop/login1/session/c1
+.Li org.freedesktop.login1.Session
+.It Pa /org/freedesktop/login1/seat/seat0
+.Li org.freedesktop.login1.Seat
+.It Pa /org/freedesktop/login1/user/_ Ns Ar uid
+.Li org.freedesktop.login1.User
+.El
+.Pp
+Every path below
+.Pa session/ ,
+.Pa seat/
+and
+.Pa user/
+is the one session, seat and user, whatever its last component.
+Every object also answers
+.Li Introspect ,
+.Li Ping ,
+.Li GetMachineId
+.Pq from Pa /etc/machine-id ,
+and
+.Li Get
+and
+.Li GetAll
+of
+.Li org.freedesktop.DBus.Properties ;
+.Li Set
+is refused, all properties being read-only.
+.Ss Manager methods
+.Bl -tag -width Ds
+.It Li GetSession , GetSessionByPID
+The path of session
+.Li c1 ,
+for every argument.
+.It Li GetSeat
+The path of
+.Li seat0 .
+.It Li GetUser , GetUserByPID
+The path of the user object for that user ID, or for the owner of that
+process.
+.It Li ListSessions , ListSeats , ListUsers
+The one session, seat and user.
+.It Li ListInhibitors
+An empty list.
+.It Li Inhibit
+Returns a descriptor, as the caller expects, and inhibits nothing.
+.It Li CanPowerOff , CanReboot
+.Ql yes .
+.It Li CanSuspend
+.Ql yes
+when the kernel has
+.Pa /sys/power/state ,
+otherwise
+.Ql na .
+.It Li CanHibernate , CanHybridSleep , CanSuspendThenHibernate
+.Ql na .
+.It Li PowerOff , Reboot
+Emit
+.Li PrepareForShutdown
+with true and run
+.Xr poweroff 8
+or
+.Xr reboot 8 ,
+so that
+.Xr bootd 8
+stops the services.
+.It Li Suspend
+Emit
+.Li PrepareForSleep
+with true, wait 0.7 seconds for the screen locker, write
+.Ql mem
+to
+.Pa /sys/power/state
+(suspend to idle; the write returns at wake-up) and emit
+.Li PrepareForSleep
+with false.
+Without
+.Pa /sys/power/state
+the call fails with
+.Li org.freedesktop.login1.SleepVerbNotSupported .
+.It Li Hibernate , HybridSleep
+Fail with
+.Li org.freedesktop.login1.SleepVerbNotSupported .
+.It Li ActivateSession , ActivateSessionOnSeat , LockSession , UnlockSession
+Accepted; nothing happens.
+.El
+.Pp
+The
+.Ar interactive
+argument of the power methods is not looked at.
+Any other method of the manager fails with
+.Li org.freedesktop.DBus.Error.UnknownMethod .
+.Ss Session methods
+.Bl -tag -width Ds
+.It Li TakeControl
+The caller becomes the controller of the session.
+A previous controller loses control, whatever the
+.Ar force
+argument says.
+Control also ends when the controller leaves the bus.
+.It Li ReleaseControl
+Give control back.
+.It Li TakeDevice
+For the controller only: open the character device with the given major
+and minor number, read-write and non-blocking, and return the descriptor
+with
+.Ar inactive
+false.
+The device node is
+.Pa /dev/dri/card Ns Ar N
+or
+.Pa /dev/dri/renderD Ns Ar N
+for major 226,
+.Pa /dev/input/event Ns Ar N
+for major 13, or else the node with that number found in
+.Pa /dev/dri ,
+.Pa /dev/input
+or
+.Pa /dev .
+Errors:
+.Li org.freedesktop.login1.NotInControl ,
+.Li org.freedesktop.login1.DeviceNotFound ,
+.Li org.freedesktop.DBus.Error.AccessDenied .
+.It Li ReleaseDevice
+Forget the device.
+The descriptor handed out stays usable.
+.It Li Lock , Unlock
+Emit the signal of the same name on the session, for the screen locker of
+the desktop.
+.It Li SetBrightness
+Write the value to
+.Pa /sys/class/backlight/ Ns Ar name Ns Pa /brightness
+or
+.Pa /sys/class/leds/ Ns Ar name Ns Pa /brightness .
+Other subsystems are refused with
+.Li org.freedesktop.DBus.Error.InvalidArgs .
+.El
+.Pp
+Every other method of the session
+.Po
+.Li Activate ,
+.Li Terminate ,
+.Li PauseDeviceComplete ,
+.Li SetIdleHint ,
+.Li SetLockedHint ,
+.Li SetType
+and any other name
+.Pc ,
+of the seat
+.Po
+.Li SwitchTo ,
+.Li SwitchToNext ,
+.Li SwitchToPrevious ,
+.Li ActivateSession
+.Pc
+and of the user is answered with success and does nothing.
+.Ss Signals
+.Li PrepareForShutdown
+and
+.Li PrepareForSleep
+of the manager,
+.Li Lock
+and
+.Li Unlock
+of the session.
+The other signals named in the introspection data
+.Po
+.Li SessionNew ,
+.Li SessionRemoved ,
+.Li SeatNew ,
+.Li SeatRemoved ,
+.Li PauseDevice ,
+.Li ResumeDevice
+.Pc
+and
+.Li PropertiesChanged
+are never sent.
+.Ss Properties
+All values are fixed except the user.
+.Bl -tag -width Manager
+.It Session
+.Li Id
+.Ql c1 ,
+.Li User ,
+.Li Name ,
+.Li Seat
+.Ql seat0 ,
+.Li VTNr
+1,
+.Li TTY
+.Ql tty1 ,
+.Li Type
+.Ql wayland ,
+.Li Class
+.Ql user ,
+.Li Desktop
+.Ql KDE ,
+.Li Service
+.Ql tnu-logind ,
+.Li Leader
+1,
+.Li Active
+true,
+.Li State
+.Ql active ,
+.Li Remote
+false,
+.Li IdleHint
+false,
+.Li LockedHint
+false,
+.Li Timestamp
+and
+.Li TimestampMonotonic
+(the start of
+.Nm ) ,
+and, empty or zero,
+.Li Display ,
+.Li RemoteHost ,
+.Li RemoteUser ,
+.Li Scope ,
+.Li Audit ,
+.Li IdleSinceHint ,
+.Li IdleSinceHintMonotonic .
+.It Seat
+.Li Id ,
+.Li ActiveSession ,
+.Li Sessions ,
+.Li CanMultiSession ,
+.Li CanTTY
+and
+.Li CanGraphical
+(all true),
+.Li IdleHint
+false,
+.Li IdleSinceHint ,
+.Li IdleSinceHintMonotonic .
+.It User
+.Li UID ,
+.Li GID
+(the same number),
+.Li Name ,
+.Li RuntimePath
+.Pa /run/user/ Ns Ar uid ,
+.Li Display ,
+.Li Sessions ,
+.Li State
+.Ql active ,
+.Li Linger
+false,
+.Li IdleHint
+false,
+.Li Timestamp ,
+.Li TimestampMonotonic ,
+.Li IdleSinceHint ,
+.Li IdleSinceHintMonotonic ,
+and, empty,
+.Li Service
+and
+.Li Slice .
+.It Manager
+.Li HandlePowerKey
+.Ql poweroff ;
+.Li HandleSuspendKey ,
+.Li HandleHibernateKey ,
+.Li HandleLidSwitch ,
+.Li HandleLidSwitchExternalPower ,
+.Li HandleLidSwitchDocked
+and
+.Li IdleAction
+.Ql ignore ;
+.Li OnExternalPower
+true;
+.Li InhibitDelayMaxUSec
+5000000;
+.Li NAutoVTs
+0; false:
+.Li KillUserProcesses ,
+.Li IdleHint ,
+.Li PreparingForShutdown ,
+.Li PreparingForSleep ,
+.Li Docked ,
+.Li LidClosed ,
+.Li RemoveIPC ;
+empty or zero:
+.Li BlockInhibited ,
+.Li DelayInhibited ,
+.Li IdleSinceHint ,
+.Li IdleSinceHintMonotonic .
+.El
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /run/dbus/system_bus_socket
+The system bus.
+.It Pa /etc/dbus-1/system.d/org.freedesktop.login1.conf
+Who may own and call the name.
+.It Pa /etc/bootd/services/31-logind.service , /etc/bootd/scripts/logind.sh
+How it is started.
+.It Pa /var/log/bootd/31-logind.log
+Its messages.
+.It Pa /etc/passwd
+Names of users.
+.It Pa /etc/machine-id
+Answer to
+.Li GetMachineId .
+.It Pa /proc/ Ns Ar pid Ns Pa /status
+Owner of a process.
+.It Pa /sys/power/state
+Suspend.
+.It Pa /dev/dri , /dev/input
+Devices handed to the compositor.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 1 when it cannot reach the bus or own its name, and when the bus
+goes away.
+It does not exit otherwise.
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "tnu-logind: cannot connect to the system bus at /run/dbus/system_bus_socket"
+The D-Bus daemon did not come up within 20 seconds, or does not pass
+descriptors.
+.It "tnu-logind: cannot own org.freedesktop.login1 (missing bus policy?)"
+.It "tnu-logind: org.freedesktop.login1 is already owned"
+Another login service runs.
+.It "tnu-logind: the system bus went away"
+.It "tnu-logind: suspend failed"
+The kernel refused the write to
+.Pa /sys/power/state .
+.El
+.Pp
+At start it writes
+.Dq "tnu-logind: providing org.freedesktop.login1 (seat0)"
+to the kernel log.
+.Sh COMPATIBILITY
+Compared with systemd-logind and elogind a client will not find:
+sessions that follow logins
+.Pq Li CreateSession , ReleaseSession , KillSession , TerminateSession ;
+more than one seat or session; switching of virtual terminals
+.Po
+.Li SwitchTo
+answers and stays where it is
+.Pc ;
+pausing and resuming of devices; working inhibitor locks; idle and lock
+hints that are remembered; handling of the lid and of the power and sleep
+keys;
+.Li Halt ,
+.Li ScheduleShutdown ,
+.Li SetWallMessage ,
+.Li SuspendThenHibernate ,
+.Li RebootToFirmwareSetup ;
+authorisation through polkit.
+There is no
+.Pa logind.conf
+and no
+.Nm loginctl .
+.Sh SEE ALSO
+.Xr bootd 8 ,
+.Xr poweroff 8 ,
+.Xr tnu-nmd 8 ,
+.Xr tnu-udisksd 8 ,
+.Xr tnu-upowerd 8
+.Sh BUGS
+No caller is checked.
+Every user who can reach the system bus may switch the machine off,
+restart or suspend it, set the brightness, and take control of the session
+and with it a read-write descriptor for any character device in
+.Pa /dev .
+.Pp
+.Li RuntimePath
+names
+.Pa /run/user/ Ns Ar uid ,
+while the directory that the graphical login creates is
+.Pa /run/user/ Ns Ar name .
+.Li GID
+of the user object is the user ID, not the group of
+.Xr passwd 5 .
+.Li TimestampMonotonic
+is the wall clock time.
+.Pp
+A failed
+.Li Suspend
+on a machine without
+.Pa /sys/power/state
+is reported with the text
+.Dq "hibernation is not supported" .

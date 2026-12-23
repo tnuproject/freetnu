@@ -1,0 +1,512 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TNU-UPDATE 8
+.Os
+.Sh NAME
+.Nm tnu-update
+.Nd update the base system
+.Sh SYNOPSIS
+.Nm
+.Op Cm check
+.Op Fl -boot
+.Nm
+.Cm apply
+.Op Fl y
+.Op Ar bundle
+.Nm
+.Cm download
+.Op Fl -force
+.Nm
+.Cm rollback
+.Nm
+.Cm status
+.Nm
+.Cm history
+.Sh DESCRIPTION
+.Nm
+replaces the base system, the kernel included, with a newer release of
+FreeTNU.
+A release is one file, the
+.Em bundle
+.Pq Pa .tnuup .
+It is found through a signed manifest on the update server, downloaded,
+verified and written over the running system after a snapshot was taken, so
+that the update can be undone.
+Packages are not part of a bundle; they are upgraded with
+.Xr tpkg 8 ,
+which
+.Nm
+runs at the end.
+.Pp
+The commands are as follows:
+.Bl -tag -width Ds
+.It Cm check Op Fl -boot
+Tell whether an update is available.
+This is the default command.
+.Nm
+first looks for a bundle in
+.Pa /var/tnu-update/incoming
+with a version higher than
+.Va VERSION_ID
+in
+.Pa /etc/os-release ,
+then asks the server; see
+.Sx The update server .
+If the server cannot be asked, the reason is printed and the system is
+reported up to date.
+Nothing is downloaded but the manifest, and nothing is changed.
+.Pp
+With
+.Fl -boot
+nothing is printed.
+If an update is available one line saying so is written to
+.Pa /run/motd.d/50-update ,
+which
+.Xr login 8
+shows.
+.It Cm apply Oo Fl y Oc Op Ar bundle
+Install an update.
+Without
+.Ar bundle
+the newest bundle in
+.Pa /var/tnu-update/incoming
+that is newer than the system is used; if there is none, the server is
+asked and its bundle is downloaded as by
+.Cm download .
+With
+.Ar bundle ,
+that file is installed whatever its version, also an older one.
+See
+.Sx Applying a bundle .
+.Cm install
+and
+.Cm upgrade
+are other names of this command.
+.It Cm download Op Fl -force
+Ask the server and, if it has a newer version, download and verify its
+bundle into
+.Pa /var/tnu-update/incoming
+without installing it.
+With
+.Fl -force
+the bundle is downloaded also when it is not newer than the system.
+.Cm fetch
+is another name of this command.
+.It Cm rollback
+Undo the last update: restore the newest snapshot of type
+.Li pre-update
+as
+.Dq tnusnap rollback
+does, then, on an installed system, put the kernel saved as
+.Pa boot/freetnu.old
+back in place on the EFI system partition.
+Everything in the directories a snapshot covers goes back to its state at
+the time of the update, including files of users changed since then; see
+.Xr tnusnap 8 .
+The snapshot is kept.
+A reboot starts the restored kernel.
+.It Cm status
+Print the version of the system, the channel and server, the names of the
+keys, the number of valid bundles in
+.Pa /var/tnu-update/incoming ,
+the disk with the EFI system partition
+(or
+.Dq none (live system) )
+and the number of snapshots.
+.It Cm history
+Print one line for each update that was applied: time, old version, new
+version and the number of its snapshot.
+.El
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl -boot
+With
+.Cm check :
+write a notice for
+.Xr login 8
+instead of printing.
+.It Fl -force
+With
+.Cm download :
+download the bundle of the server whatever its version.
+.It Fl y , Fl -yes
+With
+.Cm apply :
+do not ask for confirmation.
+.El
+.Pp
+Any other argument that begins with
+.Ql \-
+is ignored.
+.Cm apply ,
+.Cm download
+and
+.Cm rollback
+must be run as root.
+.Ss The update server
+.Xr tnu-update.conf 5
+names a server and a channel.
+.Nm
+fetches
+.Ar Server Ns / Ns Ar Channel Ns Pa .manifest
+and
+.Ar Server Ns / Ns Ar Channel Ns Pa .manifest.sig
+with the program
+.Nm curl ,
+which must be installed.
+The signature must verify against one of the keys in
+.Pa /etc/tnu-update/keys ;
+a manifest without signature or with a bad one is refused.
+The manifest is a text file of
+.Ar Field Ns : Ar value
+lines:
+.Bl -tag -width "Released" -compact
+.It Li Version
+Version of the release.
+.It Li Codename
+Its name.
+.It Li Released
+Its date.
+.It Li Notes
+One line of release notes.
+.It Li Bundle
+File name of the bundle on the server, without a slash, ending in
+.Pa .tnuup .
+.It Li Size
+Size of the bundle in bytes.
+.It Li SHA256
+SHA-256 checksum of the bundle in hexadecimal digits.
+.El
+.Pp
+Other fields are ignored.
+.Pa Channel Ns Pa .manifest.sig
+holds the Ed25519 signature of the bytes of the manifest as hexadecimal
+digits.
+.Pp
+The bundle is fetched from
+.Ar Server Ns / Ns Ar Bundle
+and compared with the checksum of the manifest; a bundle that differs is
+deleted.
+It is stored in
+.Pa /var/tnu-update/incoming
+together with the manifest and its signature
+.Po
+.Ar bundle Ns Pa .manifest ,
+.Ar bundle Ns Pa .manifest.sig
+.Pc ,
+and both are checked again each time the bundle is read.
+A bundle that is there already and passes is not downloaded again.
+.Pp
+A version is newer than another when its numbers, separated by
+.Ql \&.
+and
+.Ql \- ,
+compare higher from left to right; a part that is not a number counts as 0.
+.Ss Verification of bundle files
+Whenever a bundle is read, from
+.Pa /var/tnu-update/incoming
+or as the argument of
+.Cm apply :
+.Bl -dash -compact
+.It
+if a file
+.Ar bundle Ns Pa .sha256
+exists, its first word must be the SHA-256 checksum of the bundle;
+.It
+if a file
+.Ar bundle Ns Pa .manifest
+exists, the signature in
+.Ar bundle Ns Pa .manifest.sig
+must verify and the
+.Li SHA256
+field of the manifest must match the bundle.
+.El
+.Pp
+A bundle with neither file is accepted unverified.
+For a bundle without manifest
+.Cm apply
+prints
+.Dq not signed (local bundle) .
+A bundle in
+.Pa /var/tnu-update/incoming
+that fails a check is passed over without a message.
+.Ss Applying a bundle
+.Cm apply
+prints the versions, the key that signed the manifest and the release
+notes, and asks.
+An empty answer or
+.Ql y
+goes on.
+Then:
+.Bl -enum
+.It
+A snapshot named
+.Li pre-update- Ns Ar version
+of type
+.Li pre-update
+is taken; see
+.Xr tnusnap 8 .
+If that fails the update is not applied.
+.It
+Every file below
+.Pa system/
+in the bundle is written to the same path below
+.Pa / .
+A regular file is written beside the old one and renamed into its place, so
+running programs keep the file they started from.
+Directories, symbolic links and hard links are created.
+Nothing is deleted: a file the new release no longer has stays.
+If a file cannot be written the snapshot is restored and the update ends.
+.It
+If the bundle has a kernel,
+.Pa boot/freetnu ,
+and the system is installed on a disk, the kernel is written to the EFI
+system partition of that disk.
+The kernel that was there becomes
+.Pa boot/freetnu.old ,
+and the boot menu gets the entry
+.Dq FreeTNU (previous kernel) ,
+with the command line of the first entry, unless it has one.
+The recovery image
+.Pa boot/initrd.tar
+is replaced by the one of the bundle if the partition has one.
+On a live system this step does nothing.
+If the partition cannot be written the snapshot is restored and the update
+ends.
+.It
+If the bundle has a script
+.Pa UPDATE/post-update ,
+it is run with
+.Xr tsh 1 .
+.It
+.Dq tpkg update
+and
+.Dq tpkg upgrade -y
+are run.
+.It
+A line is added to
+.Pa /var/tnu-update/history .
+.El
+.Pp
+The results of the last two steps and of the script do not change the exit
+status.
+A reboot is needed when the bundle had a kernel;
+.Nm
+says so.
+Services that were running keep running the old programs until they are
+restarted.
+.Pp
+On a live system the files are replaced in memory and the update is lost at
+power-off.
+.Ss What a release bundle contains
+The bundles of FreeTNU releases hold the base system as it is on the
+minimal installation image, a kernel and a recovery image.
+They do not contain, and so never replace:
+.Pa /home ,
+.Pa /root ,
+.Pa /var ,
+.Pa /Applications ,
+.Pa /boot ,
+.Pa /tmp ,
+.Pa /mnt ,
+.Pa /media ;
+.Pa /etc/passwd ,
+.Pa /etc/shadow ,
+.Pa /etc/group ,
+.Pa /etc/gshadow ,
+.Pa /etc/hostname ,
+.Pa /etc/hosts ,
+.Pa /etc/sudoers ,
+.Pa /etc/fstab ,
+.Pa /etc/resolv.conf ,
+.Pa /etc/wlan.conf ,
+.Pa /etc/localtime ,
+.Pa /etc/tnu-update.conf ,
+.Pa /etc/bootd/tmpfiles.conf ;
+.Pa /etc/tpkg/sources.list
+and
+.Pa /etc/tpkg/sources.list.d ;
+.Pa /etc/freetnu ,
+.Pa /etc/sysctl.d/10-profile.conf ,
+.Pa /etc/bootd/enabled
+and
+.Pa /etc/bootd/disabled .
+Every other file of the base system is replaced.
+.Ss Bundle format
+A bundle is a tar archive, as it is or compressed with
+.Xr gzip 1 ,
+with these members:
+.Bl -tag -width "UPDATE/post-update"
+.It Pa UPDATE/manifest
+Required.
+.Ar Field Ns : Ar value
+lines with
+.Li Version ,
+.Li Codename ,
+.Li Released
+and
+.Li Notes .
+.It Pa UPDATE/post-update
+Optional script.
+.It Pa system/
+The files written over
+.Pa / .
+Permission bits are taken from the archive, owners are not.
+Members with a
+.Pa ..
+component are skipped.
+.It Pa boot/freetnu
+Optional kernel.
+.It Pa boot/initrd.tar
+Optional recovery image.
+.El
+.Ss The check at boot
+The
+.Xr bootd 8
+service
+.Li update-check
+runs
+.Pa /etc/bootd/scripts/update-check.sh
+at every boot.
+If
+.Xr tnu-update.conf 5
+has the line
+.Li AutoCheck=yes ,
+the script waits 30 seconds for the network and runs
+.Dq tnu-update check --boot .
+.Sh ENVIRONMENT
+.Bl -tag -width PATH
+.It Ev PATH
+Searched for
+.Nm curl
+and
+.Xr tpkg 8 .
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /etc/tnu-update.conf
+Server and channel; see
+.Xr tnu-update.conf 5 .
+.It Pa /etc/tnu-update/keys/*.pub
+Public keys that may sign a manifest.
+.It Pa /etc/os-release
+.Va VERSION_ID
+is the version of the system.
+.It Pa /var/tnu-update/incoming
+Bundles, downloaded or put there by the administrator, with the files that
+verify them.
+.It Pa /var/tnu-update/history
+Applied updates: time in seconds since the epoch, old version, new version
+and snapshot number, separated by tabs.
+.It Pa /run/motd.d/50-update
+Notice written by
+.Cm check Fl -boot .
+.It Pa /.snapshots
+Snapshots; see
+.Xr tnusnap 8 .
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Success.
+.Cm check ,
+.Cm status
+and
+.Cm history
+always exit 0.
+.Cm apply
+also exits 0 when there is nothing to install, and when there is no local
+bundle and the server could not be asked.
+.It 1
+Not run as root; unknown command; the confirmation was refused; a bundle,
+manifest or signature failed verification; a download failed; the snapshot
+could not be taken; the update failed and was rolled back;
+.Cm rollback :
+there is no snapshot of type
+.Li pre-update
+or it could not be restored.
+.El
+.Sh EXAMPLES
+Look for an update and install it:
+.Pp
+.Dl tnu-update check
+.Dl sudo tnu-update apply
+.Pp
+Install a bundle from a file, checked against
+.Pa freetnu-0.6.2.tnuup.sha256
+if that file is beside it:
+.Pp
+.Dl sudo tnu-update apply freetnu-0.6.2.tnuup
+.Pp
+Go back to the system before the update:
+.Pp
+.Dl sudo tnu-update rollback && sudo reboot
+.Pp
+A channel manifest:
+.Bd -literal -offset indent
+Version: 0.6.2
+Codename: Genesis
+Released: 2026-12-22
+Channel: stable
+Bundle: freetnu-0.6.2.tnuup
+Size: 18526208
+SHA256: 64 hexadecimal digits
+Notes: FreeTNU 0.6.2
+.Ed
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "tnu-update: manifest signature verification FAILED: refusing the update"
+The manifest of the server was not signed with a key in
+.Pa /etc/tnu-update/keys .
+.It "tnu-update: the server has no signature for this manifest: refusing it"
+.Ar Channel Ns Pa .manifest.sig
+could not be fetched.
+.It "tnu-update: downloaded bundle does not match the signed checksum: discarded"
+The bundle is not the file the manifest describes.
+.It "tnu-update: curl is not installed (tpkg install curl)"
+The server cannot be reached without it.
+.It "tnu-update: no pre-update snapshot found"
+.Cm rollback
+has nothing to restore.
+.It "kernel left as is: no previous kernel on the ESP"
+Printed by
+.Cm rollback
+when the update it undid did not replace the kernel.
+.El
+.Sh SEE ALSO
+.Xr tnu-update.conf 5 ,
+.Xr bootd 8 ,
+.Xr tnusnap 8 ,
+.Xr tpkg 8
+.Sh BUGS
+.Nm
+.Fl -help
+runs
+.Cm check .
+.Pp
+Files of
+.Pa /etc
+that a bundle contains, such as
+.Pa /etc/motd ,
+.Pa /etc/issue
+and
+.Pa /etc/profile ,
+replace the ones on disk without regard to local changes.
+.Pp
+.Cm rollback
+always puts
+.Pa boot/freetnu.old
+back, also when the update it undoes did not replace the kernel and the
+saved kernel dates from an earlier update.
+.Pp
+The EFI system partition is written anew as a whole when a kernel is
+replaced; a power failure during that step can leave the disk unable to
+boot.
+.Pp
+A bundle named on the command line is not compared with the version of the
+system, and a bundle without
+.Pa .sha256
+or
+.Pa .manifest
+file is applied without any verification.

@@ -156,10 +156,8 @@ manual and of every page of the base system, or in the older man
 macros that most packages ported from Linux use.
 Both are formatted by
 .Nm
-itself; there is no
-.Xr roff 7
-installation behind it, and constructs that only a typesetter needs
-(equations, pictures) are skipped.
+itself; there is no roff installation behind it, and constructs that only
+a typesetter needs (equations, pictures) are skipped.
 Simple tables are shown.
 .Ss Output
 On a terminal, the page is formatted to the width of the terminal less two
@@ -178,12 +176,13 @@ The pager command, with its arguments separated by blanks;
 .Ev MANPAGER
 is preferred.
 The default is
-.Xr less 1 .
+.Xr less 1 ;
 .Pa /etc/profile
 sets
 .Ev PAGER
 to
-.Xr more 1 .
+.Xr more 1 ,
+which is the same program in the base system.
 .It Ev MANWIDTH
 Line length in columns (20 or more), whatever the terminal is.
 .It Ev LESS
@@ -192,7 +191,7 @@ If unset, the pager is started with
 set to
 .Fl R ,
 which the
-.Xr less 1
+.Nm less
 of the package collection needs to show bold and underlined text.
 .El
 .Sh FILES
@@ -229,7 +228,7 @@ A page as plain text in a file:
 .Pp
 .Dl man tsh > tsh.txt
 .Sh SEE ALSO
-.Xr less 1 ,
+.Xr more 1 ,
 .Xr intro 7 ,
 .Xr mdoc 7
 .Sh HISTORY
@@ -239,5 +238,4 @@ FreeTNU 0.6.2.
 .Sh BUGS
 The pager is given the whole formatted page at once.
 .Pp
-Tables are laid out without the alignment and box options of
-.Xr tbl 1 .
+Tables are laid out without the alignment and box options of tbl.

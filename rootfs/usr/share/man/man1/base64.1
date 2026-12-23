@@ -1,0 +1,72 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt BASE64 1
+.Os
+.Sh NAME
+.Nm base64
+.Nd encode and decode base64
+.Sh SYNOPSIS
+.Nm
+.Op Fl d
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+writes each
+.Ar file
+to the standard output in the base64 encoding of RFC 4648, in lines of
+76 characters.
+Without a
+.Ar file ,
+or when it is
+.Ql - ,
+the standard input is read.
+.Pp
+Each file is encoded on its own, with its own padding and a line break
+after it: the output for several files is not the encoding of the files
+joined together.
+An empty file gives no output.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl d
+Decode.
+Every character that is not one of the 64 of the alphabet
+.Po
+letters, digits,
+.Ql +
+and
+.Ql /
+.Pc
+is skipped, among them line breaks and the padding character
+.Ql = .
+No input is refused as malformed; bits left over at the end are dropped.
+.El
+.Pp
+Other options are ignored.
+A file is read into memory as a whole before it is converted.
+.Sh EXIT STATUS
+.Ex -std
+The files that can be read are still converted.
+.Sh EXAMPLES
+Encode a string and decode it again:
+.Pp
+.Dl "echo -n hello | base64 | base64 -d"
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "base64: file: No such file or directory"
+The file could not be read, for the reason shown.
+.El
+.Sh COMPATIBILITY
+.Fl -decode ,
+.Fl D ,
+.Fl i
+and
+.Fl w
+are missing.
+As long options are ignored,
+.Ql base64 --decode
+encodes.
+The URL-safe alphabet is not decoded.
+.Sh SEE ALSO
+.Xr sha256sum 1 ,
+.Xr xxd 1

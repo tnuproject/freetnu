@@ -1,0 +1,590 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TUXJAIL 8
+.Os
+.Sh NAME
+.Nm tuxjail
+.Nd manage Linux distributions that run on the FreeTNU kernel
+.Sh SYNOPSIS
+.Nm
+.Cm available
+.Nm
+.Cm install
+.Op Ar distribution Op Ar name
+.Nm
+.Cm install custom
+.Ar name
+.Ar source
+.Nm
+.Cm list
+.Nm
+.Cm shell
+.Op Ar name
+.Nm
+.Cm run
+.Op Ar name
+.Cm \-\-
+.Ar command
+.Op Ar argument ...
+.Nm
+.Cm root
+.Op Ar name
+.Nm
+.Cm pkg
+.Ar name
+.Op Ar argument ...
+.Nm
+.Cm export
+.Ar name
+.Ar command
+.Op Ar host-name
+.Nm
+.Cm export-apps
+.Ar name
+.Nm
+.Cm default
+.Ar name
+.Nm
+.Cm umount
+.Op Ar name ...
+.Nm
+.Cm remove
+.Ar name
+.Nm
+.Cm status
+.Nm
+.Cm help
+.Sh DESCRIPTION
+.Nm
+installs the root file system of a Linux distribution below
+.Pa /var/lib/tuxjail
+and runs programs in it.
+Such a tree is called a subsystem.
+Its programs are ordinary Linux executables for x86_64; they run on the
+FreeTNU kernel through its Linux system call interface
+.Pq see Xr linux 7 ,
+without a virtual machine and without emulation.
+Whatever a program needs from a Linux kernel beyond that interface is not
+there: no subsystem can load a kernel module.
+.Pp
+A subsystem is a directory that becomes the root directory of the programs
+started in it, through the
+.Fn chroot
+system call.
+It is a convenience for running Linux software, not a container:
+see
+.Sx What is shared
+and
+.Sx SECURITY CONSIDERATIONS .
+.Pp
+.Nm
+is not part of the base system.
+It is the package
+.Ql tuxjail
+of the package collection, which is also in the repository on the
+installation medium:
+.Dq tpkg install tuxjail .
+The package depends on curl, which downloads the root file systems.
+.Pp
+Where a command takes an optional
+.Ar name
+and none is given, the default subsystem is meant: the one chosen with
+.Cm default ,
+which is the first one that was installed until another is chosen, or
+else the first in alphabetical order.
+.Ss Commands
+.Bl -tag -width Ds
+.It Cm available
+List the distributions that
+.Cm install
+knows:
+.Bl -tag -width alpine-edge -compact
+.It Cm alpine
+Alpine Linux 3.21 (musl, apk).
+.It Cm alpine-edge
+Alpine Linux edge.
+.It Cm ubuntu
+Ubuntu 24.04 base (glibc, apt).
+.It Cm custom
+Any root file system archive.
+.El
+.It Cm install Op Ar distribution Op Ar name
+Download the root file system of
+.Ar distribution
+.Pq default Cm alpine
+and unpack it as the subsystem
+.Ar name
+.Pq default: the name of the distribution .
+A name consists of at most 32 letters, digits,
+.Ql \-
+and
+.Ql _ ,
+and must not be in use.
+See
+.Sx Where the root file system comes from
+and
+.Sx Integration .
+.It Cm install custom Ar name Ar source
+Install a subsystem from
+.Ar source :
+a URL that starts with
+.Ql http://
+or
+.Ql https:// ,
+or the path of a file.
+The archive is a
+.Xr tar 1
+archive, plain or compressed with
+.Xr gzip 1 ;
+archives compressed with xz or zstd are unpacked if the program
+.Ql xz
+or
+.Ql zstd
+is installed.
+.It Cm list
+List the subsystems with their distribution, their package manager and the
+number of exported commands.
+An asterisk marks the default.
+.Cm ls
+is another name of this command.
+.It Cm shell Op Ar name
+Start a login shell in the subsystem as the calling user: the first of
+.Pa /bin/bash ,
+.Pa /bin/ash
+and
+.Pa /bin/sh
+that exists there, with the argument
+.Fl l .
+.Cm enter
+is another name of this command.
+.It Cm run Oo Ar name Oc Cm \-\- Ar command Op Ar argument ...
+Run one command in the subsystem as the calling user.
+If
+.Ql \-\-
+is the first argument, the default subsystem is used; otherwise the first
+argument is the name and what stands between it and
+.Ql \-\-
+is ignored.
+Without any
+.Ql \-\-
+all arguments are the command, which runs in the default subsystem.
+A
+.Ar command
+without a slash is looked for in
+.Pa /usr/local/bin ,
+.Pa /usr/bin ,
+.Pa /bin ,
+.Pa /usr/sbin
+and
+.Pa /sbin
+of the subsystem.
+.Cm exec
+is another name of this command.
+.It Cm root Op Ar name
+Start a login shell in the subsystem as root.
+.It Cm pkg Ar name Op Ar argument ...
+Run the package manager of the subsystem as root, in its root directory,
+with the arguments:
+.Pa /sbin/apk
+in Alpine,
+.Pa /usr/bin/apt-get
+in Ubuntu.
+The first argument
+.Cm install
+is passed to apk as
+.Cm add
+and to apt-get as
+.Cm install Fl y ;
+.Cm remove
+is passed to apk as
+.Cm del .
+A custom subsystem has no known package manager: use
+.Cm root .
+.It Cm export Ar name Ar command Op Ar host-name
+Make a command of the subsystem a command of FreeTNU: write the script
+.Pa /usr/local/bin/ Ns Ar host-name
+.Pq default: the last component of Ar command ,
+which runs
+.Dq /usr/sbin/tuxjail run name \-\- command
+with its own arguments.
+A
+.Ar command
+without a leading slash is looked for in
+.Pa /usr/local/bin ,
+.Pa /usr/bin ,
+.Pa /bin ,
+.Pa /usr/sbin ,
+.Pa /sbin
+and
+.Pa /usr/games
+of the subsystem; an absolute path is taken as it is.
+.It Cm export-apps Ar name
+Write a launcher in
+.Pa /Applications/.bin
+for every desktop entry in
+.Pa /usr/share/applications
+of the subsystem that is not marked
+.Ql NoDisplay=true .
+The launcher is named after the file, in lower case and without
+.Pa .desktop ,
+and runs the command of its first
+.Ql Exec=
+line without the field codes.
+.It Cm default Ar name
+Make
+.Ar name
+the default subsystem.
+.It Cm umount Op Ar name ...
+Unmount everything that is mounted below the named subsystems, or below
+all of them.
+.Cm stop
+is another name of this command.
+.It Cm remove Ar name
+Unmount the subsystem, delete the launchers that
+.Cm export
+and
+.Cm export-apps
+wrote for it, and delete its directory.
+The command refuses while something below it cannot be unmounted because
+a program is still running there.
+.Cm rm
+and
+.Cm delete
+are other names of this command.
+.It Cm status
+Print which device classes of the host a subsystem will find: the
+framebuffer, the DRM device, sound, input devices and the network.
+.It Cm help , Fl h , Fl -help
+Print a summary of the commands.
+Without any argument
+.Nm
+does the same.
+.El
+.Ss Where the root file system comes from
+.Bl -tag -width alpine-edge
+.It Cm alpine , alpine-edge
+The file
+.Pa latest-releases.yaml
+of
+.Lk https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64
+.Pq Pa edge No in place of Pa v3.21 No for Cm alpine-edge
+names the current
+.Ql alpine-minirootfs
+archive, which is downloaded from the same directory.
+.It Cm ubuntu
+The newest
+.Ql ubuntu-base-24.04
+archive for amd64 listed in
+.Lk https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release
+.El
+.Pp
+Downloads are made by curl and follow redirections.
+Neither a checksum nor a signature of the archive is verified: its
+integrity rests on the HTTPS connection alone, and on nothing for an
+.Ql http://
+URL.
+.Pp
+The archive is read into memory, uncompressed there and unpacked: files,
+directories, symbolic links and hard links, with their owners and their
+modes, set-user-ID bits included.
+Device nodes and FIFOs are skipped, since
+.Pa /dev
+comes from the host.
+Members with an absolute name or a
+.Ql ..
+component are skipped.
+.Ss Integration
+After unpacking,
+.Nm
+makes the subsystem fit the host:
+.Bl -bullet
+.It
+.Pa /etc/resolv.conf ,
+.Pa /etc/hostname
+and
+.Pa /etc/hosts
+are copied from the host;
+.Pa /etc/resolv.conf
+is copied again each time a program is started.
+.It
+The users and groups of the host with an ID of 1000 or more
+.Pq except 65534
+are added to
+.Pa /etc/passwd
+and
+.Pa /etc/group
+of the subsystem, with the same IDs and home directories, and with locked
+passwords in its
+.Pa /etc/shadow .
+A login shell that does not exist in the subsystem is replaced by
+.Pa /bin/bash
+or
+.Pa /bin/sh .
+Users added to the host later are not added to existing subsystems.
+.It
+.Pa /etc/profile.d/tuxjail.sh
+sets
+.Ev TUXJAIL ,
+.Ev FREETNU_ROOT
+and a prompt that shows the name of the subsystem.
+.El
+.Ss What is shared
+When a program is started in a subsystem,
+.Nm
+mounts, unless they are mounted already:
+.Bl -column "/mnt/freetnuxx" "the root directory of the host, with everything"
+.It Sy \&In the subsystem Ta Sy What
+.It Pa /dev Ta Pa /dev No of the host: every device
+.It Pa /tmp Ta Pa /tmp No of the host, with the X11 socket
+.It Pa /home Ta Pa /home No of the host
+.It Pa /run Ta Pa /run No of the host
+.It Pa /mnt/freetnu Ta the root directory of the host, with everything mounted below it
+.It Pa /proc Ta a Pa proc No file system
+.It Pa /sys Ta a Pa sysfs No file system
+.El
+.Pp
+These mounts are made in the mount table of the host and stay after the
+program has ended, until
+.Cm umount ,
+.Cm remove
+or the next boot.
+.Pp
+Only the root directory differs from the host.
+No namespace is created: the programs of a subsystem see and can signal
+the processes of the host as their user may, use the network stack of the
+host with its interfaces, addresses, ports and firewall, and share its
+host name, its System V IPC objects and its devices.
+The kernel reports
+.Ql Linux
+as its name in
+.Xr uname 1
+to a process whose root directory was changed, and
+.Ql FreeTNU
+otherwise; the release is the same.
+.Ss The environment of a program
+.Cm shell
+and
+.Cm run
+start the program with the real user and group ID of the caller and the
+supplementary groups that
+.Pa /etc/group
+of the host gives that user;
+.Cm root
+and
+.Cm pkg
+start it as user and group 0 without supplementary groups.
+The working directory is the current one if it is below
+.Pa /home
+or
+.Pa /tmp ,
+otherwise the home directory of the user;
+.Cm pkg
+uses
+.Pa / .
+.Pp
+The environment is built anew.
+.Ev TERM ,
+.Ev LANG ,
+.Ev LC_ALL ,
+.Ev DISPLAY ,
+.Ev WAYLAND_DISPLAY ,
+.Ev XAUTHORITY ,
+.Ev COLORTERM ,
+.Ev TZ ,
+.Ev PULSE_SERVER
+and
+.Ev EDITOR
+are kept;
+.Ev PATH
+is set to
+.Pa /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin ,
+.Ev HOME ,
+.Ev USER
+and
+.Ev LOGNAME
+to the user,
+.Ev TUXJAIL
+to the name of the subsystem,
+.Ev TERM
+to
+.Ql linux
+if it was not set, and
+.Ev DISPLAY
+to
+.Ql :0
+if it was not set and
+.Pa /tmp/.X11-unix/X0
+exists.
+Every other variable is dropped.
+.Sh ENVIRONMENT
+.Bl -tag -width PATH
+.It Ev PATH
+Searched for curl, xz and zstd by
+.Cm install .
+.El
+.Pp
+The variables that are passed on to programs are listed above.
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /usr/sbin/tuxjail
+The program, installed set-user-ID root.
+.It Pa /var/lib/tuxjail/ Ns Ar name Ns Pa /rootfs
+The root file system of a subsystem.
+.It Pa /var/lib/tuxjail/ Ns Ar name Ns Pa /jail.conf
+Its description, written by
+.Cm install :
+.Va name ,
+.Va distro ,
+.Va pkg ,
+.Va shell ,
+.Va source
+and
+.Va created .
+Only
+.Va distro
+and
+.Va pkg
+are read again.
+.It Pa /var/lib/tuxjail/ Ns Ar name Ns Pa /exports
+The launchers written for it, one path per line.
+.It Pa /var/lib/tuxjail/default
+The name of the default subsystem.
+.It Pa /usr/local/bin
+Commands made by
+.Cm export .
+.Pa /etc/profile
+puts this directory in front of
+.Ev PATH .
+.It Pa /Applications/.bin
+Launchers made by
+.Cm export-apps .
+.El
+.Sh EXIT STATUS
+.Cm shell ,
+.Cm run ,
+.Cm root
+and
+.Cm pkg
+exit with the status of the program they ran, with 127 if it could not be
+executed, and with 1 if the subsystem could not be entered.
+The other commands exit 0 on success and 1 on failure.
+An unknown command prints the summary and exits 1.
+.Sh EXAMPLES
+Install Alpine Linux, then a package in it, and run it:
+.Bd -literal -offset indent
+sudo tuxjail install alpine
+sudo tuxjail pkg alpine install python3
+tuxjail run alpine \-\- python3 \-c 'print(42)'
+.Ed
+.Pp
+A second subsystem with Ubuntu, under the name
+.Ql work :
+.Pp
+.Dl sudo tuxjail install ubuntu work
+.Pp
+Make the
+.Ql htop
+of Alpine a command of FreeTNU:
+.Pp
+.Dl sudo tuxjail export alpine htop
+.Pp
+A subsystem from a root file system archive on the disk:
+.Pp
+.Dl sudo tuxjail install custom void /home/ada/void-rootfs.tar.gz
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "tuxjail: must run as root or setuid root (installed as /usr/sbin/tuxjail with mode 4755)"
+The set-user-ID bit of the program was removed and the caller is not root.
+.It "tuxjail: curl is needed to download root filesystems: tpkg install curl"
+.It "tuxjail: no subsystem named '%s' (tuxjail list)"
+.It "tuxjail: some mounts are busy; close programs running in the subsystem and retry"
+.Cm remove
+could not unmount everything.
+.It "tuxjail: this subsystem has no known package manager; use: tuxjail run <name> \-\- <command>"
+.Cm pkg
+on a custom subsystem.
+.It "tuxjail: bind mount %s \-> %s: %s"
+A directory of the host could not be mounted in the subsystem.
+.El
+.Sh SEE ALSO
+.Xr tar 1 ,
+.Xr uname 1 ,
+.Xr linux 7 ,
+.Xr security 7 ,
+.Xr mount 8 ,
+.Xr sudo 8 ,
+.Xr tpkg 8 ,
+.Xr umount 8
+.Sh HISTORY
+.Nm
+appeared in
+FreeTNU 0.2.
+.Sh SECURITY CONSIDERATIONS
+A subsystem does not confine anything.
+A process in it that runs as root is root of the host: it has
+.Pa /dev
+and, below
+.Pa /mnt/freetnu ,
+every file of the host.
+A process that runs as a user has the rights of that user on the host.
+.Pp
+.Nm
+decides whether a command is allowed by its effective user ID alone.
+It is installed set-user-ID root so that users can enter a subsystem, and
+with that mode the test succeeds for everybody: every local user can run
+every command, including
+.Cm install ,
+.Cm remove ,
+.Cm export ,
+.Cm pkg
+and
+.Cm root ,
+which is a root shell.
+On a machine with other users than the administrator, do not install the
+package, or take the bit away:
+.Pp
+.Dl chmod 755 /usr/sbin/tuxjail
+.Pp
+Then only root can use
+.Nm ,
+and
+.Dq sudo tuxjail shell
+enters the subsystem as root, not as the user.
+.Pp
+The archive of a root file system is trusted completely: it is unpacked by
+root, keeps its set-user-ID files, and is not verified against a checksum
+or a signature.
+A symbolic link in the archive followed by a member below that link is
+written through the link.
+Install archives only from sources you trust.
+.Pp
+The names of subsystems are checked only by
+.Cm install
+and
+.Cm remove ;
+the other commands use the name as a path component as it is given.
+.Sh BUGS
+.Cm umount
+and its other name
+.Cm stop
+are missing from the summary that
+.Cm help
+prints.
+.Pp
+The
+.Va shell
+entry of
+.Pa jail.conf
+is not used.
+.Pp
+.Ev XDG_RUNTIME_DIR
+is not passed on, so a Wayland program finds the compositor only if
+.Ev WAYLAND_DISPLAY
+is an absolute path.
+.Pp
+The whole archive and its uncompressed content are held in memory while
+a subsystem is installed.
+.Pp
+A local archive whose name ends in
+.Pa .download
+is deleted after it has been unpacked.

@@ -1,0 +1,67 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt MOTD 5
+.Os
+.Sh NAME
+.Nm motd
+.Nd message of the day
+.Sh SYNOPSIS
+.Nm /etc/motd
+.Sh DESCRIPTION
+.Xr login 8
+prints
+.Nm
+on the terminal after a successful login, after the line
+.Dq Last login
+and before it starts the shell.
+The file is copied as it is: nothing in it is expanded, and escape
+sequences for colours reach the terminal.
+When there is no file nothing is printed.
+.Pp
+After
+.Nm ,
+.Xr login 8
+prints every file of the directory
+.Pa /run/motd.d ,
+in the order of their names.
+The system leaves short notes there:
+.Bl -tag -width "10-firstboot" -compact
+.It Pa 10-firstboot
+by
+.Xr tnu-setup 8 ,
+while it installs what was chosen in the installer;
+.It Pa 50-update
+by
+.Xr tnu-update 8 ,
+when its check at boot finds a newer version of the system.
+.El
+.Pa /run
+is empty after every boot, so the notes do not outlive a restart.
+.Pp
+The message is shown by
+.Xr login 8
+only: not by
+.Xr su 1 ,
+.Xr sudo 8 ,
+the shell or a graphical login.
+Nothing like
+.Pa ~/.hushlogin
+turns it off for one user.
+.Pp
+The file of the live system welcomes the user and lists the first
+commands to try.
+Release builds write the version of the system into its welcome line.
+.Xr sysinstall 8
+copies it to the installed system without the lines about the installer
+and without the words
+.Dq live system .
+.Sh FILES
+.Bl -tag -width /run/motd.d -compact
+.It Pa /etc/motd
+The message.
+.It Pa /run/motd.d
+Notes of the running system.
+.El
+.Sh SEE ALSO
+.Xr issue 5 ,
+.Xr login 8

@@ -1,0 +1,247 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt EDITIONS 7
+.Os
+.Sh NAME
+.Nm editions
+.Nd the minimal, server and kde-desktop editions of FreeTNU
+.Sh DESCRIPTION
+There is one FreeTNU base system.
+A release has three installation images, the editions, named
+.Pp
+.D1 Pa FreeTNU- Ns Ar version Ns Pa -x86_64- Ns Ar edition Ns Pa .iso
+.Pp
+which differ only in the packages installed on top of the base system and
+in the services that start.
+An edition is the base system with one
+.Em profile
+of
+.Xr tnu-setup 8
+already applied, and
+.Xr tnu-setup 8
+turns a running or installed system of any edition into any other.
+.Bl -column "kde-desktop" "desktop" "about 900 MB"
+.It Sy Edition Ta Sy Profile Ta Sy Image size
+.It Li minimal Ta Li minimal Ta about 50 MB
+.It Li server Ta Li server Ta about 120 MB
+.It Li kde-desktop Ta Li desktop Ta about 900 MB
+.El
+.Pp
+The images start on computers with BIOS and with UEFI.
+What an edition contains is decided by the data files of
+.Xr tnu-setup.data 5 ,
+which the build of the images reads.
+.Ss The live system
+An image starts a live system: its root file system is unpacked into
+memory, and changes are lost at power-off.
+Every edition has the installer
+.Xr sysinstall 8 ,
+which copies the live system to a disk, and these accounts:
+.Bl -column "liveuser" "no password"
+.It Sy User Ta Sy Password
+.It Li root Ta Li freetnu
+.It Li liveuser Ta none
+.El
+.Pp
+.Li liveuser
+is a member of the group
+.Li wheel
+and may use
+.Xr sudo 8 .
+The installed system has neither the user
+.Li liveuser
+nor the password of root: the installer asks for both.
+.Pp
+The file
+.Pa /etc/freetnu/live
+exists on a live system and nowhere else.
+.Pp
+Every image carries a small package repository,
+.Li local
+in
+.Xr sources.list 5 ,
+with
+.Xr hello 1 ,
+.Xr cowsay 1 ,
+.Xr fortune 1 ,
+.Xr tuxjail 8
+and
+.Xr nano 1
+and what they depend on, so that
+.Dq tpkg install
+can be tried without a network, and the index of the repository
+.Li universe
+as it was when the image was built.
+.Ss minimal
+The base system: text console, shell and utilities,
+.Xr tpkg 8 ,
+.Xr wifi 8 ,
+the installer.
+The profile adds the packages
+.Li curl ,
+.Li ca-certificates-bundle ,
+.Li ncurses-terminfo-base
+and
+.Li iwx-firmware
+(HTTPS transport for
+.Xr tpkg 8 ,
+terminal descriptions, firmware for Intel wireless adapters) and the kernel
+setting
+.Li kernel.profile=balanced .
+The other two editions contain all of this.
+.Ss server
+Adds the packages of the server profile:
+.Li rsync ,
+.Li tmux ,
+.Li htop ,
+.Li git ,
+.Li nano ,
+.Li cronie ,
+.Li logrotate ,
+.Li gzip ,
+.Li bind-tools ,
+.Li jq ,
+.Li ncdu ,
+.Li iperf3 ,
+.Li sqlite ,
+.Li openssl
+and
+.Li wget ;
+and the packages of the roles marked
+.Va base Ns =yes :
+.Li ssh
+(OpenSSH) and
+.Li web
+(nginx, certbot).
+Of these roles, those marked
+.Va default Ns =yes
+are set up: the role
+.Li ssh .
+The services
+.Li crond
+and
+.Li sshd
+start at boot; nginx is installed and not started.
+The system accounts of the daemons exist, the periodic jobs of
+.Xr periodic 8
+are scheduled, and the kernel settings are
+.Li kernel.profile=server
+and
+.Li net.core.somaxconn=4096 .
+Further roles are added with
+.Dq tnu-setup role add .
+.Ss kde-desktop
+Adds the packages of the desktop profile: KDE Plasma on Wayland with KWin,
+the SDDM login screen, Konsole, Dolphin, System Settings, the network and
+sound applets, PipeWire, Mesa and fonts; and the applications marked
+.Va base Ns =yes :
+Ark, Filelight, Firefox, Gwenview, Kate, KCalc, Okular, Spectacle, System
+Monitor and VLC, as far as the package repository had them when the image
+was built.
+The services
+.Li dbus ,
+.Li logind ,
+.Li nm ,
+.Li upower ,
+.Li udisks
+and
+.Li sddm
+start at boot, and the kernel setting is
+.Li kernel.profile=desktop .
+.Pp
+The live system logs
+.Li liveuser
+in to Plasma without a password and does not lock the screen; an installed
+system shows the login screen.
+The live image also has the graphical installer Calamares.
+At the first start the caches of the desktop are built by
+.Dq tpkg triggers
+before the login screen appears.
+.Pp
+As a live system this edition needs at least 8 GB of memory, because the
+whole system is held in memory.
+An installed system needs much less.
+.Pp
+The profile is called
+.Li desktop ;
+.Xr tnu-setup 8
+takes
+.Li kde-desktop
+as another name for it.
+.Ss Which edition a system is
+.Dq tnu-setup status
+prints the profile, roles and applications.
+.Pa /etc/os-release
+has
+.Va VARIANT_ID
+.Po
+.Li minimal ,
+.Li server
+or
+.Li kde-desktop
+.Pc
+and
+.Va VARIANT ,
+and
+.Pa /etc/freetnu/profile
+records the selection.
+.Ss Changing the edition
+On a running system, live or installed:
+.Bd -literal -offset indent
+sudo tnu-setup desktop     # KDE Plasma and its applications
+sudo tnu-setup server      # administration tools and roles
+sudo tnu-setup minimal     # text console again
+.Ed
+.Pp
+The packages come from the package repository, about 900 MB for the
+desktop.
+Going to a smaller profile stops and disables services and keeps the
+packages unless
+.Fl -purge
+is given.
+See
+.Xr tnu-setup 8 .
+.Pp
+System updates are the same for all editions:
+.Xr tnu-update 8
+replaces the base system, and the packages of the profile are upgraded by
+.Xr tpkg 8 .
+.Ss Building the images
+In the source tree:
+.Bd -literal -offset indent
+make iso            # minimal
+make iso-server     # server
+make iso-desktop    # kde-desktop
+make isos           # all three
+.Ed
+.Pp
+The images are written to
+.Pa build/FreeTNU- Ns Ar version Ns Pa -x86_64- Ns Ar edition Ns Pa .iso .
+.Dq make iso EDITION= Ns Ar edition
+builds the named edition; the build script
+.Pa tools/build_rootfs.py
+takes it from the environment variable
+.Ev FREETNU_EDITION .
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /etc/freetnu/profile
+Profile, roles and applications of this system.
+.It Pa /etc/freetnu/live
+Marks a live system.
+.It Pa /etc/os-release
+.Va VARIANT
+and
+.Va VARIANT_ID .
+.It Pa /usr/share/freetnu
+The data files that define profiles, roles and applications.
+.It Pa /var/tpkg/repo
+The package repository on the image.
+.El
+.Sh SEE ALSO
+.Xr os-release 5 ,
+.Xr tnu-setup.data 5 ,
+.Xr intro 7 ,
+.Xr sysinstall 8 ,
+.Xr tnu-setup 8 ,
+.Xr tnu-update 8 ,
+.Xr tpkg 8

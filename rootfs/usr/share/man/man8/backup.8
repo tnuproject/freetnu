@@ -1,0 +1,170 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt BACKUP 8
+.Os
+.Sh NAME
+.Nm backup
+.Nd nightly backup of the system with restic
+.Sh SYNOPSIS
+.Nm /usr/libexec/freetnu/backup
+.Sh DESCRIPTION
+.Nm
+saves the directories named in
+.Pa /etc/freetnu/backup.conf
+to a restic repository and removes the backups that are older than the
+settings ask for.
+It belongs to the server role
+.Ql backup ,
+added with
+.Dq tnu-setup role add backup
+.Pq see Xr tnu-setup 8 ,
+which installs the packages restic, borgbackup and cronie, creates the
+settings and the password, and has the cron daemon run
+.Nm
+as root every night at 03:15, with the output appended to
+.Pa /var/log/backup.log .
+.Pp
+.Nm
+takes no arguments.
+It is a
+.Xr tsh 1
+script that
+.Bl -enum
+.It
+reads
+.Pa /etc/freetnu/backup.conf ;
+when
+.Va REPOSITORY
+is empty it says so and exits 0;
+.It
+prints the date;
+.It
+creates the repository with
+.Dq restic init
+when
+.Dq restic cat config
+cannot read it.
+This also happens, and fails, when the repository exists and the password
+is wrong or the server cannot be reached;
+.It
+saves those of the
+.Va PATHS
+that exist with
+.Dq restic backup --exclude-caches ;
+.It
+runs
+.Dq restic forget --prune
+with the three
+.Va KEEP_
+settings;
+.It
+prints
+.Dq "backup: done" .
+.El
+.Pp
+The backups are encrypted with the password in
+.Pa /etc/freetnu/backup.password ,
+which the role generates once (30 random bytes in base64, readable by root
+only).
+Without that file the repository cannot be read: keep a copy of it
+somewhere else.
+.Ss Settings
+.Pa /etc/freetnu/backup.conf
+is read as shell text, so it consists of assignments without blanks around
+.Ql = ,
+with quotes around a value that contains blanks.
+.Bl -tag -width KEEP_MONTHLY
+.It Va REPOSITORY
+Where the backups go, in the notation of restic: a directory on another
+disk, or for example
+.Ql sftp:user@host:/path
+or
+.Ql rest:https://user:pass@host:8000/ .
+It is empty after the role is added, and nothing is saved until it is set.
+.It Va PATHS
+What to save, separated by blanks.
+The file comes with
+.Ql "/etc /home /root /srv /var/www /var/mail" .
+.It Va KEEP_DAILY , KEEP_WEEKLY , KEEP_MONTHLY
+How many daily, weekly and monthly backups
+.Dq restic forget
+keeps: 7, 4 and 6 in the file as installed.
+All three must be set.
+.El
+.Ss Restoring
+.Nm
+does not restore.
+Use restic with the same repository and password, for example
+.Bd -literal -offset indent
+export RESTIC_REPOSITORY=/mnt/backup/restic
+export RESTIC_PASSWORD_FILE=/etc/freetnu/backup.password
+restic snapshots
+restic restore latest --target /mnt/restore
+.Ed
+.Sh ENVIRONMENT
+.Nm
+sets these for restic:
+.Bl -tag -width RESTIC_PASSWORD_FILE
+.It Ev RESTIC_REPOSITORY
+The value of
+.Va REPOSITORY .
+.It Ev RESTIC_PASSWORD_FILE
+.Pa /etc/freetnu/backup.password .
+.It Ev RESTIC_CACHE_DIR
+.Pa /var/cache/restic ,
+which is created.
+.El
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/freetnu/backup.conf
+Settings, mode 0600.
+.It Pa /etc/freetnu/backup.password
+Password of the repository.
+.It Pa /etc/cron.d/freetnu-backup
+The schedule.
+.It Pa /etc/logrotate.d/freetnu-backup
+Rotation of the log: weekly, eight files kept.
+.It Pa /var/log/backup.log
+Output of the nightly runs.
+.It Pa /var/cache/restic
+Cache of restic.
+.It Pa /usr/share/freetnu/conf/backup.conf
+The settings as first installed.
+.El
+.Pp
+Removing the role removes the schedule and the log rotation and keeps the
+settings and the password.
+.Sh EXIT STATUS
+.Nm
+exits 0 when the backup was made or when no repository is set, and 1 when
+restic could not create the repository, save the paths or remove old
+backups.
+.Sh EXAMPLES
+Set the repository, then make the first backup by hand and look at the
+result:
+.Pp
+.Dl nano /etc/freetnu/backup.conf
+.Dl /usr/libexec/freetnu/backup
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "backup: no REPOSITORY in /etc/freetnu/backup.conf, nothing to do"
+The exit status is 0.
+.El
+.Pp
+Everything else is printed by restic.
+.Sh SEE ALSO
+.Xr tsh 1 ,
+.Xr editions 7 ,
+.Xr periodic 8 ,
+.Xr tnu-setup 8
+.Sh BUGS
+When none of the
+.Va PATHS
+exists, or one of the
+.Va KEEP_
+settings is missing, restic is called with an incomplete command line and
+.Nm
+exits 1 after its usage message.
+.Pp
+A wrong password is reported as a failed
+.Dq restic init .

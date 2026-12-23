@@ -1,0 +1,94 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TNU-UPDATE.CONF 5
+.Os
+.Sh NAME
+.Nm tnu-update.conf
+.Nd where system updates come from
+.Sh SYNOPSIS
+.Nm /etc/tnu-update.conf
+.Nm /etc/tnu-update/keys/*.pub
+.Sh DESCRIPTION
+.Nm
+tells
+.Xr tnu-update 8
+which server to ask for updates.
+Each setting is a line of the form
+.Pp
+.D1 Ar Key Ns = Ns Ar value
+.Pp
+The key starts in the first column, in the letter case shown below, and
+.Ql =
+follows it directly.
+Blanks around the value are dropped.
+When a key occurs more than once the first line counts.
+Every other line is ignored; by convention comments begin with
+.Ql # .
+.Bl -tag -width "AutoCheck"
+.It Va Server
+URL of the directory that holds the manifests and bundles.
+A slash at the end is dropped.
+There is no default: without this key the server is not asked, and
+.Xr tnu-update 8
+works with bundle files only.
+.It Va Channel
+Name of the manifest:
+.Xr tnu-update 8
+fetches
+.Ar Server Ns / Ns Ar Channel Ns Pa .manifest .
+The default is
+.Li stable .
+.It Va AutoCheck
+If a line begins with
+.Li AutoCheck=yes ,
+the service
+.Li update-check
+looks for an update 30 seconds after every boot and leaves a notice for
+.Xr login 8
+when there is one.
+This key is read by the script
+.Pa /etc/bootd/scripts/update-check.sh ,
+not by
+.Xr tnu-update 8 .
+Nothing is ever installed without
+.Dq tnu-update apply .
+.El
+.Ss Keys
+A manifest is accepted when its signature verifies with one of the keys in
+.Pa /etc/tnu-update/keys .
+Only files whose names end in
+.Pa .pub
+are read.
+The first line of such a file that is neither empty nor begins with
+.Ql #
+is an Ed25519 public key as 64 hexadecimal digits.
+To change the key, add the new file beside the old one before the first
+release signed with the new key.
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /etc/tnu-update.conf
+The settings.
+An update never replaces this file.
+.It Pa /etc/tnu-update/keys/freetnu-ota.pub
+The key FreeTNU releases are signed with.
+.El
+.Sh EXAMPLES
+The file as shipped:
+.Bd -literal -offset indent
+# tnu-update configuration
+# Channel: name of the manifest on the server (<Server>/<Channel>.manifest)
+Channel=stable
+# Server: FreeTNU GitHub releases (latest/download always points at the newest release)
+Server=https://github.com/tnuproject/freetnu/releases/latest/download
+# AutoCheck: look for updates at boot
+AutoCheck=yes
+.Ed
+.Pp
+Updates from a server of the local network, checked only on request:
+.Bd -literal -offset indent
+Channel=stable
+Server=http://192.168.1.5:8080
+AutoCheck=no
+.Ed
+.Sh SEE ALSO
+.Xr tnu-update 8

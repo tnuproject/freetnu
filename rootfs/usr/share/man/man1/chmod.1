@@ -1,0 +1,161 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt CHMOD 1
+.Os
+.Sh NAME
+.Nm chmod
+.Nd change the permissions of files
+.Sh SYNOPSIS
+.Nm
+.Ar mode
+.Ar
+.Sh DESCRIPTION
+.Nm
+sets the permission bits of each
+.Ar file
+as
+.Ar mode
+says.
+A symbolic link is followed.
+Directories are not descended; there are no options.
+.Pp
+A
+.Ar mode
+that is an octal number becomes the permission bits as it is:
+4000 set-user-ID, 2000 set-group-ID, 1000 sticky, 400, 200 and 100
+read, write and execute for the owner, 40, 20 and 10 for the group,
+4, 2 and 1 for the others.
+.Pp
+Any other
+.Ar mode
+is symbolic: one or more clauses separated by commas, each of the form
+.Sm off
+.Op Ar who
+.Ar op
+.Op Ar perms .
+.Sm on
+.Bl -tag -width perms
+.It Ar who
+Any of the letters
+.Cm u
+(owner),
+.Cm g
+(group),
+.Cm o
+(others) and
+.Cm a
+(all three).
+Without
+.Ar who ,
+.Cm a
+is meant; the file creation mask is not consulted.
+.It Ar op
+.Cm +
+adds the permissions,
+.Cm -
+removes them, and
+.Cm =
+sets them and removes all other permissions of
+.Ar who ,
+including set-user-ID for
+.Cm u ,
+set-group-ID for
+.Cm g
+and the sticky bit for
+.Cm o .
+.It Ar perms
+Any of the letters
+.Cm r
+(read),
+.Cm w
+(write),
+.Cm x
+(execute or search),
+.Cm s
+(set-user-ID; it has an effect only for
+.Cm u ,
+.Cm a
+or no
+.Ar who )
+and
+.Cm t
+(sticky; only for
+.Cm o ,
+.Cm a
+or no
+.Ar who ) .
+.El
+.Pp
+A word that begins with a dash is taken as a set of options and
+ignored, so a
+.Ar mode
+that begins with
+.Cm -
+must come after
+.Fl - :
+.Ql chmod -- -w file .
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+Make a script executable for everyone:
+.Pp
+.Dl chmod +x backup.sh
+.Pp
+Owner may read and write, nobody else anything:
+.Pp
+.Dl chmod u=rw,go= notes
+.Pp
+A set-group-ID directory, which needs the octal form:
+.Pp
+.Dl chmod 2775 /srv/shared
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "chmod: missing operand"
+Fewer than two operands were given.
+.It "chmod: file: No such file or directory"
+The file could not be examined; this text is printed whatever the
+reason.
+.It "chmod: file: Operation not permitted"
+The permissions could not be set, for the reason shown.
+.El
+.Sh COMPATIBILITY
+.Fl R ,
+.Fl f
+and
+.Fl v ,
+the permission letter
+.Cm X ,
+copying of permissions
+.Pq Ql g=u
+and
+.Ql g+s
+are missing.
+.Sh SEE ALSO
+.Xr chown 1 ,
+.Xr ls 1 ,
+.Xr setfacl 1 ,
+.Xr stat 1
+.Sh BUGS
+A
+.Ar mode
+that is neither octal nor well-formed is not refused.
+Letters that mean nothing are skipped, and a clause without an operator
+is read as if its first character were
+.Cm = :
+.Ql chmod foo file
+removes every permission from
+.Ar file .
+.Pp
+.Ql g+s
+changes nothing; the set-group-ID bit can only be set with an octal
+.Ar mode .
+.Pp
+An empty clause, as in an empty
+.Ar mode
+or after a comma at the end, stops
+.Nm
+with an internal error and status 101 before anything is changed.
+.Pp
+An octal
+.Ar mode
+is not checked against 7777.

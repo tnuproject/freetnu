@@ -1,0 +1,184 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt DATE 1
+.Os
+.Sh NAME
+.Nm date
+.Nd print the date and time
+.Sh SYNOPSIS
+.Nm
+.Op Fl u
+.Op Fl d Ar seconds
+.Op Cm + Ns Ar format
+.Sh DESCRIPTION
+.Nm
+prints the current date and time in the local time zone, in the form
+.Pp
+.Dl Tue Dec 22 14:03:07 CET 2026
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl d Ar seconds
+Print the time that is
+.Ar seconds
+after the Epoch
+.Pq 1970-01-01 00:00:00 UTC
+instead of the current time.
+The number may be preceded by
+.Ql @ .
+A value that is not a number of this kind is ignored and the current
+time is printed.
+.It Fl u
+Print the time in UTC; the zone abbreviation is
+.Dq UTC .
+.El
+.Pp
+Other options are ignored.
+.Pp
+The first operand that begins with
+.Ql +
+is a format: it is printed with each of the following sequences
+replaced.
+.Pp
+.Bl -tag -width Ds -compact
+.It Cm %a
+Short name of the day of the week:
+.Dq Tue .
+.It Cm %A
+Full name of the day of the week.
+.It Cm %b
+Short name of the month:
+.Dq Dec .
+.It Cm %B
+Full name of the month.
+.It Cm %d
+Day of the month, 01 to 31.
+.It Cm %e
+Day of the month, a blank before a single digit.
+.It Cm %F
+The same as
+.Cm %Y-%m-%d .
+.It Cm %H
+Hour, 00 to 23.
+.It Cm %M
+Minute, 00 to 59.
+.It Cm %m
+Month, 01 to 12.
+.It Cm %n
+A newline.
+.It Cm %R
+The same as
+.Cm %H:%M .
+.It Cm %S
+Second, 00 to 59.
+.It Cm %s
+Seconds since the Epoch.
+.It Cm %T
+The same as
+.Cm %H:%M:%S .
+.It Cm %t
+A tab.
+.It Cm %Y
+Year.
+.It Cm %y
+Last two digits of the year.
+.It Cm %Z
+Abbreviation of the time zone:
+.Dq CET .
+.It Cm %z
+Offset from UTC as sign, hours and minutes:
+.Dq +0100 .
+.It Cm %%
+A percent sign.
+.El
+.Pp
+Any other sequence is printed as it is; a single
+.Ql %
+at the end of the format is dropped.
+The names of days and months are English.
+.Pp
+Operands that do not begin with
+.Ql +
+are ignored:
+.Nm
+cannot set the clock.
+The clock is set from the network by
+.Xr timesync 8 .
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev TZ
+The time zone.
+It is the name of a zone below
+.Pa /usr/share/zoneinfo
+such as
+.Dq Europe/Rome ,
+or the absolute path of a zone file, either of them optionally after a
+colon; or, when there is no such file, a POSIX rule such as
+.Dq CET-1CEST,M3.5.0,M10.5.0/3 .
+A name with
+.Ql ..
+in it is not looked up as a file.
+When
+.Ev TZ
+is unset or empty,
+.Pa /etc/localtime
+is used.
+When no zone can be loaded the time is UTC.
+.El
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/localtime
+The time zone of the system, set by
+.Xr tzsetup 8 .
+.It Pa /usr/share/zoneinfo
+The zone files (TZif).
+.El
+.Sh EXIT STATUS
+.Nm
+always exits 0.
+.Sh EXAMPLES
+A time stamp for a file name:
+.Pp
+.Dl date +%Y%m%d-%H%M%S
+.Pp
+The time in another zone:
+.Pp
+.Dl TZ=America/New_York date
+.Pp
+What the number in a log means:
+.Pp
+.Dl date -d @1798000000
+.Sh COMPATIBILITY
+Setting the date,
+.Fl f ,
+.Fl I ,
+.Fl j ,
+.Fl R ,
+.Fl r
+and
+.Fl v
+are missing.
+.Fl d
+does not understand dates in words or digits such as
+.Dq tomorrow
+or
+.Dq 2027-01-01 ;
+such a value is ignored without a message.
+Of the conversions of
+.Fn strftime
+only the ones listed are known;
+.Cm %c ,
+.Cm \&%D ,
+.Cm %I ,
+.Cm %j ,
+.Cm %N ,
+.Cm %p ,
+.Cm %U ,
+.Cm %u
+and
+.Cm %x
+are among the missing ones.
+.Sh SEE ALSO
+.Xr cal 1 ,
+.Xr timesync 8 ,
+.Xr tzsetup 8

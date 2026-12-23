@@ -1,0 +1,359 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt BOOTCTL 8
+.Os
+.Sh NAME
+.Nm bootctl ,
+.Nm poweroff ,
+.Nm reboot ,
+.Nm halt ,
+.Nm shutdown
+.Nd control services, stop or restart the system
+.Sh SYNOPSIS
+.Nm
+.Cm list
+.Nm
+.Cm status
+.Op Ar service ...
+.Nm
+.Cm start | stop | restart | reload
+.Ar service ...
+.Nm
+.Cm enable | disable
+.Op Fl -now
+.Ar service ...
+.Nm
+.Cm logs
+.Op Fl f
+.Op Fl n Ar lines
+.Ar service
+.Nm
+.Cm reset-failed
+.Op Ar service ...
+.Nm
+.Cm is-active | is-enabled
+.Ar service
+.Nm
+.Cm poweroff | reboot | halt
+.Nm
+.Cm help
+.Nm poweroff
+.Nm reboot
+.Nm halt
+.Nm shutdown
+.Op Fl r
+.Sh DESCRIPTION
+.Nm
+shows the state of the services that
+.Xr bootd 8
+manages and asks it to start, stop, enable or disable them, or to bring
+the system down.
+.Pp
+A
+.Ar service
+is the name of a unit in
+.Pa /etc/bootd/services ,
+with or without the number in front and with or without
+.Pa .service :
+.Ql nginx ,
+.Ql 65-nginx
+and
+.Ql 65-nginx.service
+name the same unit.
+.Pp
+.Cm list , status , is-active
+and
+.Cm is-enabled
+work for every user.
+The other commands need root, and so does
+.Cm logs ,
+because the logs are readable by root only.
+.Pp
+The commands are as follows:
+.Bl -tag -width Ds
+.It Cm list
+Print one line per unit: name, state, process ID
+.Po
+.Ql -
+when there is none
+.Pc ,
+.Ql enabled
+or
+.Ql disabled ,
+and description.
+The states are explained in
+.Xr bootd 8 .
+.It Cm status Op Ar service ...
+Print name, description, unit file, state, process ID, last exit status,
+number of restarts and the last five lines of the log of each
+.Ar service .
+Without a
+.Ar service
+this is
+.Cm list .
+.It Cm start Ar service ...
+Start the services, one after the other.
+The command returns when the service has run for one second, or, for a
+unit of type
+.Cm oneshot ,
+when it has ended; it fails when the service ended before that.
+Starting a service that runs changes nothing.
+.It Cm stop Ar service ...
+Stop the services and wait until their processes are gone.
+A service that ignores the stop signal is killed after the time its unit
+allows (10 seconds unless
+.Va TimeoutStop
+says otherwise).
+.It Cm restart Ar service ...
+Stop, then start.
+.It Cm reload Ar service ...
+Send the reload signal of the unit
+.Po
+.Dv SIGHUP
+unless
+.Va ReloadSignal
+says otherwise
+.Pc
+to the main process of each running service.
+.It Cm enable Oo Fl -now Oc Ar service ...
+Start the services at boot, from the next boot on.
+With
+.Fl -now
+also start them.
+.It Cm disable Oo Fl -now Oc Ar service ...
+Do not start the services at boot.
+With
+.Fl -now
+also stop them.
+.It Cm logs Oo Fl f Oc Oo Fl n Ar lines Oc Ar service
+Print the last 50 lines of what the service wrote to its standard output
+and standard error.
+The service
+.Ql bootd
+is the log of
+.Xr bootd 8
+itself.
+The options, which may also follow the service, are:
+.Bl -tag -width Ds
+.It Fl f , Fl -follow
+Go on printing what the service writes, until interrupted.
+.It Fl n Ar lines
+Print the last
+.Ar lines
+lines;
+.Fl n Ns Ar lines
+is accepted too.
+.El
+.It Cm reset-failed Op Ar service ...
+Forget the failures counted against the restart limit and turn the state
+.Ql failed
+into
+.Ql inactive ;
+without a
+.Ar service ,
+for every unit.
+.It Cm is-active Ar service
+Print the state of the service and exit 0 if it is
+.Ql running ,
+3 otherwise.
+.It Cm is-enabled Ar service
+Print
+.Ql enabled
+or
+.Ql disabled
+and exit 0 if the service is enabled, 3 otherwise.
+.It Cm poweroff
+Stop every service and process, synchronise the filesystems and switch
+the machine off.
+.It Cm reboot
+The same, and restart the machine.
+.It Cm halt
+The same, and halt the processor without switching off.
+.It Cm help , Fl h , Fl -help
+Print a summary of the commands.
+.Nm
+without arguments does the same.
+.El
+.Pp
+.Cm poweroff , reboot
+and
+.Cm halt
+return as soon as the request is handed to
+.Xr bootd 8 ,
+which then takes up to its shutdown limit to stop everything.
+.Pp
+Called as
+.Nm poweroff ,
+.Nm reboot
+or
+.Nm halt ,
+.Nm
+runs the command of that name and ignores its arguments.
+Called as
+.Nm shutdown
+it runs
+.Cm reboot
+if one of its arguments is
+.Fl r
+and
+.Cm poweroff
+otherwise, at once; every other argument is ignored.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/bootd/services/*.service
+Units; see
+.Xr bootd.unit 5 .
+.It Pa /etc/bootd/enabled/ , /etc/bootd/disabled/
+Written by
+.Cm enable
+and
+.Cm disable .
+.It Pa /var/log/bootd/ Ns Ar unit Ns Pa .log
+Read by
+.Cm logs
+and
+.Cm status ;
+.Ar unit
+is the name with its number.
+.It Pa /run/bootd/status
+State of the units, written by
+.Xr bootd 8 .
+.It Pa /run/bootd/requests/ , /run/bootd/replies/
+Requests and their answers.
+.It Pa /sbin/poweroff , /sbin/reboot , /sbin/halt , /sbin/shutdown
+Symbolic links to
+.Pa /usr/bin/bootctl .
+.El
+.Sh EXIT STATUS
+.Bl -tag -width 4n -compact
+.It 0
+Done; for
+.Cm is-active , is-enabled
+and
+.Cm status :
+the service is running, or enabled.
+.It 1
+The operation failed.
+.It 2
+Wrong command line.
+.It 3
+.Cm status , is-active :
+the service is not running; this includes a
+.Cm oneshot
+unit that has finished, whose state is
+.Ql exited .
+.Cm is-enabled :
+it is disabled.
+.It 4
+There is no such unit.
+.El
+.Pp
+With several services the status is the largest of the single ones.
+.Sh EXAMPLES
+Start the web server now and at every boot:
+.Pp
+.Dl bootctl enable --now nginx
+.Pp
+See why a service does not stay up, then start it again:
+.Pp
+.Dl bootctl status nginx
+.Dl bootctl logs -n 200 nginx
+.Dl bootctl start nginx
+.Pp
+Follow the log of a service:
+.Pp
+.Dl bootctl logs -f sshd
+.Pp
+Use the state in a script:
+.Pp
+.Dl "bootctl is-active sshd >/dev/null || echo sshd is down"
+.Pp
+Restart the machine:
+.Pp
+.Dl reboot
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "bootctl: unit %s not found (bootctl list shows the installed ones)"
+Exit status 4.
+.It "bootctl: %s: Permission denied (are you root?)"
+Requests to
+.Xr bootd 8
+and the logs are for root.
+.It "bootctl: start: %s failed to start (%s); see: bootctl logs %s"
+The service ended within a second with the exit code shown, its program
+could not be executed, or a
+.Cm oneshot
+did not finish in time.
+With
+.Dq ", retrying"
+after the reason,
+.Xr bootd 8
+starts it again as its unit asks.
+.It "bootctl: start: %s was stopped while starting"
+.It "bootctl: stop: %s (pid %d) does not die, not even after SIGKILL"
+The process was still there 5 seconds after it was killed.
+.It "bootctl: reload: %s is not running"
+.It "bootctl: %s: bootd does not answer"
+The request was not taken within 15 seconds.
+.It "bootctl: %s: cannot reach bootd: %s"
+.It "%s has not printed anything yet"
+.Cm logs :
+the service has no log.
+The exit status is 0.
+.El
+.Sh COMPATIBILITY
+.Nm
+is not
+.Nm systemctl :
+there are no targets, sockets, timers or user services, no
+.Cm mask ,
+.Cm show ,
+.Cm cat ,
+.Cm edit
+or
+.Cm daemon-reload
+(a unit file is read again at every start).
+.Pp
+.Nm shutdown
+takes no time, no message and no
+.Fl c ,
+.Fl h ,
+.Fl k
+or
+.Fl P :
+it acts immediately whatever its arguments are.
+.Nm poweroff ,
+.Nm reboot
+and
+.Nm halt
+have no options;
+.Fl f
+and
+.Fl -help
+are ignored and the system goes down.
+.Sh SEE ALSO
+.Xr bootd.unit 5 ,
+.Xr bootd 8 ,
+.Xr tnu-setup 8
+.Sh BUGS
+The output of
+.Cm list
+and
+.Cm status
+contains colour escape sequences also when it does not go to a terminal.
+.Pp
+.Cm is-active
+and
+.Cm is-enabled
+look at the first
+.Ar service
+only.
+.Pp
+The messages begin with
+.Dq bootctl:
+also when the program was called as
+.Nm poweroff ,
+.Nm reboot ,
+.Nm halt
+or
+.Nm shutdown .

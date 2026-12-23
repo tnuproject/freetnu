@@ -1,0 +1,278 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TNU-UDISKSD 8
+.Os
+.Sh NAME
+.Nm tnu-udisksd
+.Nd removable disk service for the desktop (org.freedesktop.UDisks2)
+.Sh SYNOPSIS
+.Nm /usr/libexec/tnu-udisksd
+.Sh DESCRIPTION
+.Nm
+answers on the D-Bus system bus under the name
+.Li org.freedesktop.UDisks2
+with the part of the interface of UDisks 2.10 that a desktop needs for USB
+disks: the device notifier of Plasma, the places of the file manager and
+every program that uses KDE Solid or GIO find the disks there and mount,
+unmount and eject them.
+.Pp
+Only disks on USB and their partitions are published.
+Internal disks, among them the one with the system, do not appear.
+The kernel mounts a USB disk on
+.Pa /media/ Ns Ar label
+by itself when it is plugged in;
+.Nm
+reports that and adds mounting and unmounting on request.
+.Pp
+.Nm
+takes no arguments.
+It is started at boot by the unit
+.Li 34-udisks
+of
+.Xr bootd 8 ,
+through
+.Pa /etc/bootd/scripts/udisks.sh ,
+which does nothing when the D-Bus daemon
+.Pq package dbus
+is not installed; the bus can also start it on demand, as root, through
+.Pa /usr/share/dbus-1/system-services/org.freedesktop.UDisks2.service .
+It tries for 30 seconds to reach the bus at
+.Pa /run/dbus/system_bus_socket .
+The bus configuration
+.Pa /etc/dbus-1/system.d/org.freedesktop.UDisks2.tnu.conf
+lets root own the name and every user call it.
+.Pp
+Every 1.5 seconds, and after each request that changed something,
+.Nm
+reads the list of block devices of the kernel, the one
+.Xr lsblk 8
+shows, and
+.Pa /proc/mounts ,
+and announces what changed.
+When a device appears or changes size it reads the first 4096 bytes of it
+to recognise the filesystem: ext2, ext3 and ext4 with label and UUID, FAT
+.Pq Ql vfat
+with label and serial number, exFAT with serial number, and NTFS by type
+only.
+The label of an exFAT volume is taken from the name of its mount point in
+.Pa /media .
+.Ss Objects
+.Bl -tag -width Ds
+.It Pa /org/freedesktop/UDisks2
+.Li org.freedesktop.DBus.ObjectManager :
+.Li GetManagedObjects ,
+and the signals
+.Li InterfacesAdded
+and
+.Li InterfacesRemoved
+when a disk is plugged in or pulled out.
+.It Pa /org/freedesktop/UDisks2/Manager
+.Li org.freedesktop.UDisks2.Manager :
+properties only,
+.Li Version
+.Pq Ql 2.10.1 ,
+.Li SupportedFilesystems
+(vfat, exfat, ext2, ext3, ext4),
+.Li SupportedEncryptionTypes
+(none) and
+.Li DefaultEncryptionType .
+.It Pa /org/freedesktop/UDisks2/drives/usb_ Ns Ar disk
+.Li org.freedesktop.UDisks2.Drive ,
+one for each USB disk such as
+.Ql sdb .
+Methods:
+.Li Eject
+and
+.Li PowerOff ,
+which do the same: unmount every volume of the disk and write everything
+out, after which it can be pulled out.
+The USB port keeps its power.
+Properties that carry information:
+.Li Vendor
+and
+.Li Model
+(the first word and the rest of the model string),
+.Li Serial ,
+.Li Id ,
+.Li Size ,
+.Li ConnectionBus
+.Pq Ql usb ,
+.Li Removable ,
+.Li Ejectable
+and
+.Li CanPowerOff
+(true),
+.Li Media
+.Pq Ql thumb .
+.It Pa /org/freedesktop/UDisks2/block_devices/ Ns Ar name
+One for each disk and partition, with these interfaces:
+.Bl -tag -width Ds
+.It Li org.freedesktop.UDisks2.Block
+Always.
+Method:
+.Li Rescan ,
+which reads the devices again at once.
+Properties that carry information:
+.Li Device ,
+.Li PreferredDevice ,
+.Li Size ,
+.Li Drive ,
+.Li IdUsage ,
+.Li IdType ,
+.Li IdVersion ,
+.Li IdLabel ,
+.Li IdUUID ,
+.Li Id ,
+.Li HintPartitionable ,
+.Li HintAuto
+(true).
+.It Li org.freedesktop.UDisks2.Filesystem
+When a filesystem was recognised.
+Methods:
+.Li Mount
+and
+.Li Unmount ;
+properties:
+.Li MountPoints ,
+.Li Size .
+.It Li org.freedesktop.UDisks2.Partition
+For a partition:
+.Li Number ,
+.Li Type ,
+.Li Name ,
+.Li UUID ,
+.Li Size ,
+.Li Table .
+.It Li org.freedesktop.UDisks2.PartitionTable
+For a disk with partitions:
+.Li Type
+.Po
+.Ql gpt
+or
+.Ql dos
+.Pc
+and
+.Li Partitions .
+.El
+.El
+.Pp
+Every object answers
+.Li Get
+and
+.Li GetAll
+of
+.Li org.freedesktop.DBus.Properties ,
+.Li Introspect
+and
+.Li Ping .
+.Li PropertiesChanged
+is sent for
+.Li MountPoints
+and
+.Li IdLabel
+only.
+A method that is not listed fails with
+.Li org.freedesktop.DBus.Error.UnknownMethod .
+.Ss Mount and Unmount
+.Li Mount
+mounts the volume on a new directory
+.Pa /media/ Ns Ar label ,
+or
+.Pa /media/ Ns Ar name
+(the device name) for a volume without label, with
+.Ql _2 ,
+.Ql _3
+and so on appended when that exists, and returns the path.
+Slashes and control characters in the label become
+.Ql _ .
+The kernel recognises the type of the filesystem.
+A FAT or exFAT volume is mounted with its files owned by the caller
+.Pq options Li uid , gid , fmask=0022 , dmask=0022 .
+The options the caller sends are not looked at; a volume cannot be mounted
+read-only or with a chosen type this way.
+A volume that is mounted already is refused with
+.Li org.freedesktop.UDisks2.Error.AlreadyMounted ,
+any other failure is
+.Li org.freedesktop.UDisks2.Error.Failed .
+.Pp
+.Li Unmount
+unmounts the volume from every place it is mounted on, after a
+.Xr sync 8 ,
+and removes the directories below
+.Pa /media .
+Errors:
+.Li org.freedesktop.UDisks2.Error.NotMounted ,
+.Li org.freedesktop.UDisks2.Error.DeviceBusy .
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /media
+Mount points.
+.It Pa /proc/mounts
+What is mounted.
+.It Pa /dev/sd*
+The disks, read to recognise filesystems.
+.It Pa /run/dbus/system_bus_socket
+The system bus.
+.It Pa /etc/dbus-1/system.d/org.freedesktop.UDisks2.tnu.conf
+Who may own and call the name.
+.It Pa /usr/share/dbus-1/system-services/org.freedesktop.UDisks2.service
+Start on demand.
+.It Pa /etc/bootd/services/34-udisks.service , /etc/bootd/scripts/udisks.sh
+Start at boot.
+.It Pa /var/log/bootd/34-udisks.log
+Its messages.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 1 when it cannot reach the bus or own its name, and when the bus
+goes away.
+It does not exit otherwise.
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "tnu-udisksd: cannot connect to the system bus"
+.It "tnu-udisksd: cannot own org.freedesktop.UDisks2"
+Another instance, or another UDisks, runs.
+.It "tnu-udisksd: the system bus went away"
+.El
+.Pp
+The kernel log
+.Pq Xr dmesg 8
+has a line for every mount, unmount and eject:
+.Dq "udisks: /dev/sdb1 mounted on /media/DATA" ,
+.Dq "udisks: /dev/sdb1 unmounted" ,
+.Dq "udisks: /dev/sdb can be removed safely" .
+.Sh COMPATIBILITY
+Compared with UDisks a client will not find: internal disks, optical
+drives, loop devices, encrypted volumes, LVM, RAID and swap; formatting,
+partitioning, labels, checks, repairs and resizing; SMART data; jobs;
+the methods of the manager
+.Pq Li GetBlockDevices , ResolveDevice , LoopSetup , CanFormat ... ;
+mount options; authorisation through polkit; the
+.Nm udisksctl
+command.
+The properties not named above exist with empty, zero or false values;
+among them
+.Li DeviceNumber ,
+the
+.Li Offset
+of a partition and the detection times.
+.Sh SEE ALSO
+.Xr lsblk 8 ,
+.Xr mount 8 ,
+.Xr tnu-logind 8 ,
+.Xr tnu-nmd 8 ,
+.Xr tnu-upowerd 8 ,
+.Xr umount 8
+.Sh BUGS
+No caller is checked: every user may mount, unmount and eject every USB
+disk, also one that another user is using.
+.Pp
+The
+.Li gid
+option of a FAT or exFAT mount is the user ID of the caller, not one of
+the caller's groups.
+.Pp
+.Li IdVersion
+says
+.Ql FAT32
+for every FAT volume.

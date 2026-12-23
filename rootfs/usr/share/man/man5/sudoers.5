@@ -1,0 +1,113 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt SUDOERS 5
+.Os
+.Sh NAME
+.Nm sudoers
+.Nd users who may use sudo
+.Sh SYNOPSIS
+.Nm /etc/sudoers
+.Sh DESCRIPTION
+.Nm
+is a list of login names, one per line.
+A user whose name is the first word of a line may run every command as
+every user with
+.Xr sudo 8 .
+.Pp
+The syntax is as follows:
+.Bl -bullet
+.It
+Blanks at both ends of a line are dropped.
+.It
+A line that begins with
+.Ql #
+is a comment.
+.It
+On any other line the first word, up to the first blank, is a login
+name.
+The rest of the line is ignored.
+.El
+.Pp
+That is the whole format.
+A rule of the
+.Nm
+file of other systems, such as
+.Ql alice ALL=(ALL) NOPASSWD: /sbin/reboot ,
+is accepted, but only its first word counts: it lets
+.Ql alice
+run everything, after a password as for everybody else.
+.Pp
+The file is not the only source of the right.
+The members of the groups
+.Ql wheel
+and
+.Ql sudo
+in
+.Xr group 5
+may always use
+.Xr sudo 8 ,
+whatever
+.Nm
+holds, and root needs no entry.
+A missing file means that only the members of those groups may.
+.Pp
+.Xr sudo 8
+reads the file on every call and does not check its owner or its mode;
+it must be writable by root only.
+.Sh EXAMPLES
+The file as shipped:
+.Bd -literal -offset indent
+# Users listed here (or members of the 'wheel' group) may use sudo.
+root
+.Ed
+.Pp
+Let two more users in:
+.Bd -literal -offset indent
+# Users listed here (or members of the 'wheel' group) may use sudo.
+root
+alice
+bob
+.Ed
+.Sh COMPATIBILITY
+Nothing of the sudoers language of other systems is implemented
+beyond the name at the start of a line:
+.Bl -bullet -compact
+.It
+no
+.Ql % Ns Ar group
+entries: a line
+.Ql %wheel ALL=(ALL) ALL
+names a user called
+.Ql %wheel ,
+and removing it takes nothing from the group
+.Ql wheel ;
+.It
+no host lists, no
+.Pq Ar runas
+lists and no command lists: an entry allows everything;
+.It
+no tags such as
+.Ql NOPASSWD:
+and no
+.Ql Defaults
+lines; a line that begins with
+.Ql Defaults
+or
+.Ql ALL
+names a user of that name;
+.It
+no aliases, no
+.Ql #include
+or
+.Ql @include
+and no
+.Pa /etc/sudoers.d ;
+.It
+no continuation lines.
+.El
+.Pp
+There is no visudo; edit the file as root.
+.Sh SEE ALSO
+.Xr group 5 ,
+.Xr passwd 5 ,
+.Xr sudo 8

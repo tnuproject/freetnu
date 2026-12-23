@@ -1,0 +1,399 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt BOOT 7
+.Os
+.Sh NAME
+.Nm boot
+.Nd how the system starts, and the options of the kernel
+.Sh DESCRIPTION
+A FreeTNU system starts in four steps: the firmware runs the boot loader,
+the boot loader loads the kernel and, on the live system, the image of the
+root file system, the kernel finds its root file system, and the kernel
+starts
+.Xr bootd 8
+as the first process.
+.Ss The boot loader
+The boot loader is Limine.
+It starts from BIOS and from UEFI firmware
+.Pq Pa EFI/BOOT/BOOTX64.EFI , No and Pa BOOTIA32.EFI No for 32-bit UEFI ;
+the installation medium is a hybrid image that boots as a CD and as a USB
+disk either way.
+The kernel itself is a 64-bit program and needs an x86_64 processor.
+.Pp
+Limine reads its menu from
+.Pa limine.conf ,
+shows it for 3 seconds and then starts the first entry.
+An entry names the kernel
+.Pq Pa boot/freetnu ,
+optionally one module
+.Pq Pa boot/initrd.tar
+and the command line of the kernel.
+Limine loads the kernel, a position independent executable, at a random
+address, starts the other processors and hands over the memory map, the
+framebuffer it set up, the ACPI tables and the command line.
+.Pp
+On the installation medium the files are in
+.Pa /boot
+and
+.Pa /boot/limine
+of the ISO 9660 file system.
+On an installed system they are on the EFI system partition, which
+.Xr sysinstall 8
+creates and fills:
+.Bl -column "boot/limine/limine-bios.sys" "second stage for BIOS"
+.It Pa EFI/BOOT/BOOTX64.EFI Ta Limine for UEFI
+.It Pa EFI/BOOT/limine.conf Ta the menu, a copy
+.It Pa boot/limine/limine.conf Ta the menu
+.It Pa boot/limine/limine-bios.sys Ta Limine for BIOS
+.It Pa boot/freetnu Ta the kernel
+.It Pa boot/freetnu.old Ta the kernel before the last update
+.It Pa boot/initrd.tar Ta the recovery image
+.El
+.Pp
+A disk installed for BIOS as well has a
+.Dq BIOS boot
+partition of 1 MiB in front of the EFI system partition for the first stage.
+To change the command line of an installed system for good, mount the EFI
+system partition
+.Pq see Xr mount 8
+and edit both copies of
+.Pa limine.conf .
+.Ss The menu of the installation medium
+.Bl -tag -width Ds
+.It FreeTNU Live (verbose)
+The default: the live system with the US keyboard, kernel messages on
+screen during the start.
+.It FreeTNU Live (Italian keyboard)
+The same with
+.Cm keymap=it .
+.It FreeTNU Live (quiet)
+The same with
+.Cm quiet .
+.It FreeTNU Rescue shell
+.Cm init=/bin/tsh :
+the shell
+.Xr tsh 1
+as the only process, as root, without services and without a login.
+.It FreeTNU Live (safe mode: firmware USB, no ACPI platform drivers)
+.Cm noxhci .
+.It FreeTNU Live (Wi-Fi diagnostics: kernel log stays on screen)
+.Cm debug .
+.It FreeTNU Live (no Intel Wi-Fi driver: if boot hangs on a black screen)
+.Cm iwx=off debug .
+.It FreeTNU Live (WiFi test radio: simulated access points)
+.Cm wlansim :
+a simulated wireless adapter with access points to try
+.Xr wifi 8
+without hardware.
+.El
+.Ss The menu of an installed system
+.Bl -tag -width Ds
+.It FreeTNU
+The default:
+.Cm root=PARTUUID= Ns Ar uuid Cm init=/sbin/bootd keymap= Ns Ar map Cm quiet ,
+with the keyboard map chosen in the installer.
+.It FreeTNU (verbose boot)
+The same without
+.Cm quiet .
+.It FreeTNU (safe mode: no native USB, no ACPI platform drivers)
+The same with
+.Cm noxhci
+in place of
+.Cm quiet .
+.It FreeTNU recovery (original system image, changes are not saved)
+The image that the system was installed from, loaded into memory as on the
+installation medium; the root file system on the disk is not used.
+The accounts are those of the image, not those of the installed system.
+The entry is left out on a disk so small that an EFI system partition with
+the image would take more than an eighth of it.
+.It FreeTNU (previous kernel)
+Added by
+.Xr tnu-update 8
+the first time it replaces the kernel: the previous kernel,
+.Pa boot/freetnu.old ,
+with the command line of the first entry.
+.El
+.Ss The kernel
+The kernel prints its messages on the framebuffer console and on the first
+serial port, and keeps them for
+.Xr dmesg 8 .
+It then, in this order: sets up memory; switches on the processor
+protections described in
+.Xr security 7 ;
+chooses the timer; reads the ACPI tables; lists the PCI devices; starts
+the keyboard and the USB controllers; creates
+.Pa /dev ,
+.Pa /proc
+and
+.Pa /sys ;
+applies the profile; starts the drivers for graphics hardware, power,
+sound, network and disks; mounts the root file system; starts the first
+process; starts the other processors.
+.Ss The root file system
+With
+.Cm root= Ns Ar device
+on the command line the kernel looks for that block device, which is given
+as
+.Cm PARTUUID= Ns Ar uuid
+.Pq the unique identifier of a GPT partition, in any letter case ,
+.Cm PARTLABEL= Ns Ar name
+or the name of the device with or without
+.Pa /dev/ ,
+such as
+.Pa nvme0n1p2 .
+A partition with an ext2, ext3 or ext4 file system is mounted as the root
+file system.
+Changes are kept in memory and written to the disk as journal transactions:
+every few seconds by the unit
+.Pa 50-autosync ,
+on
+.Xr sync 8
+and at shutdown.
+The directories
+.Pa /dev ,
+.Pa /proc ,
+.Pa /sys ,
+.Pa /run ,
+.Pa /tmp ,
+.Pa /mnt ,
+.Pa /media ,
+.Pa /var/tmp
+and
+.Pa /var/cache/tpkg/tmp
+are kept in memory and start empty at every boot; see
+.Xr hier 7 .
+.Pp
+A partition that holds a root image in the format of FreeTNU 0.2 is loaded,
+converted to ext3 and mounted, unless
+.Cm noconvert
+is given.
+.Pp
+Without
+.Cm root= ,
+or when the device is not found or cannot be mounted, the root file system
+is the module that the boot loader passed: a
+.Xr tar 1
+archive, plain or compressed with
+.Xr gzip 1 ,
+which the kernel unpacks into memory.
+This is the live system: the whole root file system lives in memory and
+every change is lost at power off.
+The kernel reserves five eighths of the largest block of memory, at most
+6 GiB, for its own use, which includes this file system.
+When the root file system comes from a disk, a module is not unpacked.
+.Pp
+In both cases the kernel and the module, as the boot loader read them, can
+be read as
+.Pa /boot/freetnu
+and
+.Pa /boot/initrd.tar .
+.Ss The first process
+The kernel sets the host name from
+.Pa /etc/hostname
+and executes the program named by
+.Cm init= ,
+by default
+.Pa /sbin/bootd ,
+as process 1, as root, on the console.
+If it cannot be executed the kernel prints
+.Dq Kernel panic \- not syncing: no working init found
+and stops.
+What happens from there on, units, logins and shutdown, is described in
+.Xr bootd 8 .
+.Ss The serial console
+The first serial port
+.Pq COM1, I/O port 0x3f8 ,
+if there is one, is set to 115200 bits per second, 8 data bits, no parity.
+Kernel messages and everything written to the first virtual terminal are
+copied to it, and characters received on it are input of the first virtual
+terminal, so a login is possible over the serial line.
+There is no option to choose another port or speed, and no
+.Pa /dev/ttyS0 .
+.Sh KERNEL OPTIONS
+The command line is a list of words separated by blanks, each a
+.Ar name
+or
+.Ar name Ns = Ns Ar value .
+If a name is given twice the first one counts.
+Unknown words are ignored.
+The command line of the running system is in
+.Pa /proc/cmdline .
+.Bl -tag -width Ds
+.It Cm acpi=off
+Do not use the ACPI tables of the firmware.
+.It Cm acpi=nopwrbtn
+Do not enable the ACPI power button event.
+.It Cm acpi.aml=0
+Do not load the ACPI byte code of the firmware.
+Batteries, the lid switch, hot keys, the keyboard backlight and I2C
+touchpads depend on it.
+By default the unit
+.Pa 05-acpi
+loads it during the start.
+.It Cm acpi.aml=1
+Load it in the kernel, before the first process starts.
+.It Cm clock=lapic | pit
+The timer that drives the system: the local APIC timer or the 8254 PIT.
+By default the APIC timer is used if the processor keeps it running when
+idle, or if the PIT does not count.
+With
+.Cm clock=pit
+the PIT is kept as long as it counts.
+.It Cm debug
+Read by
+.Xr bootd 8 :
+kernel messages keep appearing on the console after the start.
+Without it they go only to the buffer that
+.Xr dmesg 8
+shows once the units have started.
+.It Cm init= Ns Ar path
+The program to run as the first process.
+The default is
+.Pa /sbin/bootd .
+.It Cm iwx=off
+Do not start the driver for Intel Wi-Fi adapters.
+.It Cm keymap= Ns Ar name
+The keyboard map of the console.
+The kernel itself knows
+.Ql us
+and
+.Ql it ;
+for any other name
+.Xr bootd 8
+loads the map from
+.Pa /usr/share/vt/keymaps
+when it starts.
+The default is
+.Ql us ,
+or the map named in
+.Xr vconsole.conf 5
+when the option is not given.
+.It Cm maxcpus= Ns Ar n
+Use at most
+.Ar n
+processors.
+The default and the upper limit is 64.
+.It Cm noautomount
+Do not mount the volumes of USB disks on
+.Pa /media
+when they are found.
+.It Cm noconvert
+Do not convert a root partition in the format of FreeTNU 0.2 to ext3.
+.It Cm nocpufreq
+Leave the frequency of the processor to the firmware
+.Pq no Intel HWP .
+.It Cm nodisk
+Do not start the AHCI and NVMe drivers.
+.It Cm nomouse
+Do not enable the PS/2 mouse port.
+.It Cm nomsi
+Do not use message signalled interrupts (MSI, MSI-X).
+.It Cm nosmap
+Do not switch on Supervisor Mode Access Prevention.
+.It Cm nosmp
+Use one processor.
+.It Cm notscdeadline
+Do not use the TSC deadline mode of the local APIC timer.
+.It Cm noxhci
+Do not start the USB (xHCI) driver.
+USB keyboards then work only as far as the firmware emulates a PS/2
+keyboard; USB disks and other USB devices are not found.
+The unit
+.Pa 05-acpi
+does not load the ACPI byte code either.
+This is the safe mode of the menus.
+.It Cm panic= Ns Ar seconds
+Restart the machine this many seconds after a kernel panic.
+The default, 0, leaves the panic screen until the machine is switched off.
+.It Cm profile=balanced | desktop | server
+The kernel profile, which sets the time slice of the scheduler, the
+wake-up preemption and the amount of unwritten file data together; see
+.Xr sysctl 8 .
+The default is
+.Ql balanced ;
+an unknown name is reported and
+.Ql balanced
+is used.
+The unit
+.Pa 06-sysctl
+applies
+.Xr sysctl.conf 5
+later, which is where installed systems keep their profile.
+.It Cm quiet
+Do not print kernel messages on the console and the serial port during the
+start; they are kept for
+.Xr dmesg 8 .
+The messages of
+.Xr bootd 8
+are still shown.
+.It Cm root= Ns Ar device
+The partition of the root file system; see
+.Sx The root file system .
+.It Cm smap=strict
+Make a kernel access to user memory outside a system call a kernel panic.
+By default it is logged and allowed.
+.It Cm snd.debug=1
+Log every request to the sound device in the kernel log.
+.It Cm wlansim
+Add a simulated wireless adapter.
+.It Cm xhci_budget= Ns Ar milliseconds
+The time the kernel may spend on starting USB controllers during the
+start; controllers that are left when it is used up are skipped.
+The default is 2500.
+.El
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /proc/cmdline
+The command line of the kernel.
+.It Pa /boot/freetnu
+The running kernel, read-only.
+.It Pa /boot/initrd.tar
+The module passed by the boot loader, read-only.
+.It Pa /usr/share/limine
+The boot loader files that
+.Xr sysinstall 8
+copies to a disk.
+.It Pa /proc/rootimage
+The state of the root file system on the disk.
+.El
+.Sh EXAMPLES
+The command line of the default entry of an installed system:
+.Bd -literal -offset indent
+root=PARTUUID=6f1c0b9e-3c1d-4a52-9a0e-0d5a3c2b7e11 init=/sbin/bootd keymap=de quiet
+.Ed
+.Pp
+An entry of
+.Pa limine.conf
+that starts the installed system with one processor and the server
+profile, and restarts ten seconds after a kernel panic:
+.Bd -literal -offset indent
+/FreeTNU (one CPU)
+    protocol: limine
+    path: boot():/boot/freetnu
+    cmdline: root=PARTLABEL=FreeTNU init=/sbin/bootd nosmp profile=server panic=10
+.Ed
+.Pp
+What the kernel was started with, and what it said about its root:
+.Bd -literal -offset indent
+cat /proc/cmdline
+dmesg | grep VFS
+.Ed
+.Sh SEE ALSO
+.Xr tsh 1 ,
+.Xr sysctl.conf 5 ,
+.Xr vconsole.conf 5 ,
+.Xr hier 7 ,
+.Xr security 7 ,
+.Xr bootctl 8 ,
+.Xr bootd 8 ,
+.Xr dmesg 8 ,
+.Xr mount 8 ,
+.Xr sysctl 8 ,
+.Xr sysinstall 8 ,
+.Xr tnu-update 8
+.Sh BUGS
+The boot loader has no password: whoever can use the keyboard during the
+start can choose the rescue shell or the recovery entry.
+.Pp
+The kernel cannot be told to use another serial port, another speed, or no
+serial port.

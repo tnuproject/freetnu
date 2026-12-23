@@ -1,0 +1,115 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt GROUP 5
+.Os
+.Sh NAME
+.Nm group
+.Nd groups of users
+.Sh SYNOPSIS
+.Nm /etc/group
+.Sh DESCRIPTION
+.Nm
+lists the groups of the machine, one per line, in four fields separated
+by colons:
+.Pp
+.D1 Ar name : Ns Ar password : Ns Ar gid : Ns Ar members
+.Bl -tag -width password
+.It Ar name
+The name of the group.
+.It Ar password
+Not used; the base system writes
+.Ql x .
+.It Ar gid
+The group ID, a decimal number.
+.It Ar members
+The login names of the members, separated by commas, without blanks.
+It may be empty.
+A user need not be listed in the group that is the primary group of
+the account in
+.Xr passwd 5 .
+.El
+.Pp
+Lines with fewer fields are skipped.
+The file is readable by everybody and is read again on every lookup.
+.Pp
+The member list is used as follows:
+.Bl -bullet
+.It
+.Xr sudo 8
+lets the members of
+.Ql wheel
+and of
+.Ql sudo
+run commands as another user.
+.It
+.Xr id 1
+and
+.Xr groups 1
+print the groups a user is listed in.
+.It
+.Xr tuxjail 8
+gives the programs it starts in a Linux subsystem the listed groups of
+the user as supplementary groups.
+.El
+.Pp
+.Xr login 8 ,
+.Xr su 1
+and
+.Xr sudo 8
+give the programs they start the primary group of the account only.
+They do not set supplementary groups, so membership of a group in this
+file does not by itself open the files of that group to a user who
+logged in on the console.
+.Pp
+.Xr useradd 8
+appends a group with the name and the ID of each new user and adds the
+user to the groups named with
+.Fl G .
+.Xr userdel 8
+does not touch the file.
+.Xr sysinstall 8
+puts the first user of an installed system in
+.Ql users ,
+.Ql video ,
+.Ql input ,
+.Ql audio
+and
+.Ql seat ,
+and in
+.Ql wheel
+when the user was made an administrator.
+.Sh EXAMPLES
+The file of the live system:
+.Bd -literal -offset indent
+root:x:0:
+disk:x:6:root
+wheel:x:10:liveuser
+tty:x:5:
+input:x:13:liveuser
+audio:x:18:liveuser
+video:x:27:liveuser
+seat:x:120:liveuser
+messagebus:x:101:
+sddm:x:102:sddm
+users:x:100:liveuser
+liveuser:x:1000:
+nobody:x:65534:
+.Ed
+.Sh COMPATIBILITY
+There are no group passwords, no
+.Pa /etc/gshadow ,
+and no groupadd, groupdel, usermod or gpasswd: to create a group or to
+change its members, edit the file as root.
+.Sh SEE ALSO
+.Xr groups 1 ,
+.Xr id 1 ,
+.Xr passwd 5 ,
+.Xr sudoers 5 ,
+.Xr sudo 8 ,
+.Xr useradd 8
+.Sh BUGS
+.Xr userdel 8
+leaves the group of the removed user and the name of the user in the
+member lists.
+A user created later under the same name is a member of those groups
+again.

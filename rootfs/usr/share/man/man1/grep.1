@@ -1,0 +1,334 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt GREP 1
+.Os
+.Sh NAME
+.Nm grep ,
+.Nm egrep
+.Nd print lines that match a pattern
+.Sh SYNOPSIS
+.Nm
+.Op Fl cEFilnoqRrvwx
+.Op Fl e Ar pattern | Ar pattern
+.Op Ar
+.Nm egrep
+.Op Fl cFilnoqRrvwx
+.Op Fl e Ar pattern | Ar pattern
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+reads each
+.Ar file
+and prints the lines in which the regular expression
+.Ar pattern
+matches.
+Without a
+.Ar file ,
+or when it is
+.Ql - ,
+the standard input is read.
+.Pp
+The
+.Ar pattern
+is the first operand, unless
+.Fl e
+is given.
+There is one pattern only.
+.Nm egrep
+is
+.Nm
+.Fl E .
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl c
+Print the number of selected lines of each file instead of the lines.
+.It Fl E
+The
+.Ar pattern
+is an extended regular expression.
+.It Fl e Ar pattern
+The pattern; needed for one that begins with a dash.
+All operands are then files.
+If the option is repeated, the last pattern is used.
+.It Fl F
+The
+.Ar pattern
+is a string to be found as it is, not a regular expression.
+.It Fl i
+Ignore the difference between upper and lower case.
+.It Fl l
+Print only the names of the files that have selected lines.
+The standard input is named
+.Ql - .
+.It Fl n
+Print the number of each line, counted from 1 in every file, and a
+colon before the line.
+.It Fl o
+Print only the parts of a line that match, each on a line of its own.
+Empty matches are not printed.
+.It Fl q
+Print no lines; only the exit status tells the result.
+The whole input is read all the same.
+.It Fl R , Fl r
+Search all files below each
+.Ar file
+that is a directory; without a
+.Ar file ,
+below the current directory.
+Symbolic links are followed.
+.It Fl v
+Select the lines in which the pattern does not match.
+.It Fl w
+The match must begin and end at a word boundary; see
+.Ql \eb
+below.
+.It Fl x
+The pattern must match the whole line.
+.El
+.Pp
+Other options are ignored.
+.Pp
+When more than one file is searched, each line of output begins with
+the name of its file and a colon.
+.Pp
+When the standard output is a terminal the matching parts of a line are
+shown in bold red, file names in magenta and line numbers in green.
+There is no option for this; pipe the output through
+.Xr cat 1
+to get plain text.
+.Pp
+Each file is read into memory as a whole and taken as text:
+bytes that are not valid UTF-8 are replaced by U+FFFD, and a carriage
+return before the newline is not part of the line.
+.Ss Regular expressions
+A regular expression is basic, or with
+.Fl E
+extended.
+The two differ only in how the operators are written.
+Matching works on characters
+.Pq UTF-8 code points ,
+not bytes.
+.Pp
+The following is the same in both:
+.Bl -tag -width "[[:name:]]"
+.It Ar c
+A character without a special meaning matches itself.
+.It Li \&.
+Any character.
+.It Li [ Ns Ar list Ns Li \&]
+Any one of the characters of
+.Ar list .
+Two characters with a dash between them are a range.
+A
+.Ql ^
+at the start inverts the choice.
+A
+.Ql \&]
+that comes first is a member of the list.
+A backslash has no special meaning in a list.
+.It Li [: Ns Ar name Ns Li :]
+Inside a list, a class of ASCII characters:
+.Cm alnum ,
+.Cm alpha ,
+.Cm blank ,
+.Cm cntrl ,
+.Cm digit ,
+.Cm graph ,
+.Cm lower ,
+.Cm print ,
+.Cm punct ,
+.Cm space ,
+.Cm upper
+or
+.Cm xdigit ,
+as in
+.Ql [[:alpha:]_] .
+.It Li *
+The item before it, zero or more times.
+At the start of the expression, of a group or of an alternative it is
+an ordinary character.
+.It Li ^
+The start of the line.
+.It Li \&$
+The end of the line.
+.It Li \ed , \eD
+A digit 0 to 9; any other character.
+.It Li \ew , \eW
+An ASCII letter, a digit or an underscore; any other character.
+.It Li \es , \eS
+A blank, tab, newline, vertical tab, form feed or carriage return; any
+other character.
+.It Li \eb
+The empty string at the start or the end of a word.
+A word is a run of letters, digits and underscores; letters and digits
+of all scripts count here.
+.It Li \en , \et
+A newline; a tab.
+.It Li \e Ns Ar c
+Any other character
+.Ar c
+after a backslash matches itself:
+.Ql \e.
+is a period.
+.El
+.Pp
+The operators of the two kinds:
+.Bl -column "one or more times" "extended" "basic" -offset indent
+.It Em meaning Ta Em extended Ta Em basic
+.It one or more times Ta Li + Ta Li \e+
+.It zero or one time Ta Li \&? Ta Li \e?
+.It exactly Ar m No times Ta Li { Ns Ar m Ns Li } Ta Li \e{ Ns Ar m Ns Li \e}
+.It Ar m No times or more Ta Li { Ns Ar m Ns Li ,} Ta Li \e{ Ns Ar m Ns Li ,\e}
+.It from Ar m No to Ar n No times Ta Li { Ns Ar m , Ns Ar n Ns Li } Ta Li \e{ Ns Ar m , Ns Ar n Ns Li \e}
+.It either side Ta Li \&| Ta Li \e|
+.It group Ta Li ( ) Ta Li \e( \e)
+.El
+.Pp
+In a basic expression the characters
+.Ql + ,
+.Ql \&? ,
+.Ql { ,
+.Ql \&| ,
+.Ql \&(
+and
+.Ql \&)
+without a backslash are ordinary characters, and so is a
+.Ql ^
+that is not at the start of the expression, of a group or of an
+alternative, and a
+.Ql $
+that is not at the end of one.
+In an extended expression
+.Ql ^
+and
+.Ql $
+are anchors wherever they stand.
+A brace that does not begin a well-formed repetition count is an
+ordinary character in both kinds.
+.Pp
+A repeated item takes as many characters as it can and gives some back
+when the rest of the expression needs them.
+Alternatives are tried from left to right and the first one that lets
+the whole expression match is taken.
+For
+.Fl o
+and for the colours this means that the match shown begins as far left
+as possible but is not always the longest one there:
+.Ql grep -oE 'a|ab'
+prints
+.Dq a
+for the line
+.Dq ab .
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+At least one line was selected.
+.It 1
+No line was selected.
+.It 2
+There is no pattern, the pattern is malformed, or a file could not be
+read, even if lines were selected in other files.
+.El
+.Sh EXAMPLES
+The lines of the kernel log that mention the network adapter, with any
+capitalisation:
+.Pp
+.Dl "dmesg | grep -i e1000"
+.Pp
+Every file below
+.Pa /etc
+that names the host:
+.Pp
+.Dl "grep -rl freetnu /etc"
+.Pp
+Accounts whose shell is not tsh:
+.Pp
+.Dl "grep -v '/tsh$' /etc/passwd"
+.Pp
+Lines with an IPv4 address:
+.Pp
+.Dl "grep -E '([0-9]{1,3}\e.){3}[0-9]{1,3}' access.log"
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "Usage: grep [-EFivnclrqwxo] PATTERN [FILE...]"
+No pattern was given.
+.It "grep: pattern: unmatched ("
+.It "grep: pattern: unmatched )"
+.It "grep: pattern: unmatched ["
+.It "grep: pattern: trailing backslash"
+.It "grep: pattern: unknown class [:name:]"
+The pattern is not a regular expression of the kind asked for.
+.It "grep: file: Is a directory"
+A directory is searched only with
+.Fl r .
+.It "grep: file: No such file or directory"
+The file could not be read, for the reason shown.
+.El
+.Sh COMPATIBILITY
+.Fl A ,
+.Fl B ,
+.Fl C ,
+.Fl f ,
+.Fl H ,
+.Fl h ,
+.Fl L ,
+.Fl m ,
+.Fl s ,
+.Fl z ,
+.Fl -color ,
+.Fl -include
+and
+.Fl -exclude
+are missing, and so is
+.Sy fgrep ;
+use
+.Nm
+.Fl F .
+Several patterns, by more than one
+.Fl e
+or separated by newlines, are not supported.
+.Pp
+In regular expressions, back-references
+.Pq Ql \e1
+and
+.Ql \e< ,
+.Ql \e>
+and
+.Ql \eB
+are missing: each of them matches the character after the backslash.
+Equivalence classes and collating symbols in bracket expressions are
+missing.
+The classes know ASCII only.
+Where several matches begin at the same place other systems report the
+longest; see above.
+.Pp
+Binary files are not recognised; they are searched and printed as text.
+.Sh SEE ALSO
+.Xr cut 1 ,
+.Xr find 1 ,
+.Xr pgrep 1 ,
+.Xr sort 1 ,
+.Xr tr 1
+.Sh BUGS
+.Fl q
+does not silence
+.Fl c
+and
+.Fl l ;
+the counts and names are still printed.
+.Pp
+.Fl o
+prints nothing when combined with
+.Fl v
+or
+.Fl x .
+.Pp
+With
+.Fl r ,
+no file names are printed when the directories hold only one file.
+.Pp
+The matcher backtracks: an expression with nested repetitions such as
+.Ql (a*)*b
+can take a time that doubles with each further character of a line
+that does not match.

@@ -1,0 +1,121 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt EXPR 1
+.Os
+.Sh NAME
+.Nm expr
+.Nd evaluate a simple expression
+.Sh SYNOPSIS
+.Nm
+.Ar value1 operator value2
+.Nm
+.Cm length
+.Ar string
+.Nm
+.Ar string
+.Sh DESCRIPTION
+.Nm
+evaluates one expression with one operator and prints the result.
+The three parts are three arguments; characters that mean something to
+the shell must be quoted:
+.Ql expr 6 \e* 7 .
+.Pp
+When both values are integers, the operators are:
+.Pp
+.Bl -tag -width "= , ==" -compact
+.It Cm +
+sum
+.It Cm -
+difference
+.It Cm *
+product
+.It Cm /
+quotient, rounded towards zero
+.It Cm %
+remainder
+.It Cm = , ==
+1 if the values are equal, else 0
+.It Cm !=
+1 if the values are not equal, else 0
+.It Cm < , <= , > , >=
+1 if the comparison holds, else 0
+.El
+.Pp
+Integers are signed and 64 bits wide.
+.Pp
+When one of the values is not an integer, only
+.Cm =
+and
+.Cm !=
+are allowed; they compare the values as strings.
+.Pp
+.Cm length
+.Ar string
+prints the number of characters of
+.Ar string .
+A single
+.Ar string
+is printed as it is.
+.Pp
+There are no options.
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+The result of the three-argument form is not 0; always, in the other
+two forms.
+.It 1
+The result is 0.
+.It 2
+The expression is not one of the forms above, a value is not an integer
+where it must be, or a division by zero.
+.El
+.Sh EXAMPLES
+Add one to a shell variable:
+.Pp
+.Dl "n=$(expr $n + 1)"
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "expr: syntax error"
+The number of arguments fits none of the forms, or the operator is not
+known.
+.It "expr: non-integer argument"
+An operator other than
+.Cm =
+and
+.Cm !=
+was used with a value that is not an integer.
+.It "expr: division by zero"
+.El
+.Sh COMPATIBILITY
+Expressions with more than one operator, parentheses, the operators
+.Cm \&| ,
+.Cm &
+and
+.Cm \&:
+.Pq pattern matching ,
+and
+.Cm substr ,
+.Cm index
+and
+.Cm match
+are missing.
+The comparisons
+.Cm < ,
+.Cm <= ,
+.Cm >
+and
+.Cm >=
+do not compare strings.
+Other systems exit 1 when a single
+.Ar string
+is empty or 0.
+.Sh SEE ALSO
+.Xr test 1 ,
+.Xr tsh 1
+.Sh BUGS
+.Cm ==
+is accepted for integers but is an error for strings.
+.Pp
+A remainder with divisor 0 exits 2 without a message.
+.Pp
+Results that do not fit in 64 bits wrap around without a message.
