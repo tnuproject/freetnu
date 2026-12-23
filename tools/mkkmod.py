@@ -16,12 +16,20 @@ usage: tools/mkkmod.py --kernel KERNEL -o OUT.kmod [--needs IMAGE.kmod]... [--cf
   --id HEX use this build id instead of KERNEL's (tests of the refusal)
   --print-cflags   the flags C files of an image must be compiled with
 
-Needs /usr/bin/clang and zig (for its ld.lld); nothing is downloaded.
+Needs clang and LLVM's ELF linker (ld.lld, zig's or Rust's); nothing is
+downloaded.
 """
-import os, struct, subprocess, sys, tempfile
+import glob, os, shutil, struct, subprocess, sys, tempfile
 
 CLANG = os.environ.get("FREETNU_CC", "/usr/bin/clang")
-ZIG = os.environ.get("ZIG", "zig")
+def linker():
+    """LLVM's ELF linker: on its own, inside zig, or the one rustup has."""
+    if shutil.which("ld.lld"): return ["ld.lld"]
+    zig = os.environ.get("ZIG", "zig")
+    if shutil.which(zig): return [zig, "ld.lld"]
+    root = subprocess.run(["rustc", "--print", "sysroot"], capture_output=True, text=True).stdout.strip()
+    for d in glob.glob(f"{root}/lib/rustlib/*/bin/rust-lld"): return [d, "-flavor", "gnu"]
+    sys.exit("no ld.lld (install LLVM's lld, or zig)")
 # Ring 0 code as the kernel's own C (kernel/build.rs), but for a shared
 # object: -fPIC, and no code model that assumes the top 2 GiB.
 CFLAGS = ["--target=x86_64-unknown-openbsd", "-c", "-O2", "-ffreestanding", "-fno-builtin", "-nostdinc", "-fPIC",
@@ -90,7 +98,7 @@ def main():
         # -z now and relro: every address is bound at load time and the
         # table of bound addresses is read-only afterwards;
         # -z text: code that would need patching is an error here, not at load
-        run([ZIG, "ld.lld", "-shared", "-o", out, "-soname", name, "--hash-style=sysv", "-Bsymbolic", "-z", "now", "-z", "relro",
+        run(linker() + ["-shared", "-o", out, "-soname", name, "--hash-style=sysv", "-Bsymbolic", "-z", "now", "-z", "relro",
              "-z", "text", "-z", "noexecstack", "-z", "max-page-size=4096", "-z", "separate-loadable-segments", "--build-id=none",
              "-e", "kmod_init"] + objs + [meta[:-2] + ".o"] + needs)
     return 0

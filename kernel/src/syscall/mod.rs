@@ -156,6 +156,7 @@ pub fn close_fd(fd: u64) -> i64 {
         match g.fds.get_mut(fd as usize) { Some(slot) if slot.is_some() => slot.take(), _ => return EBADF }
     };
     drop(old);
+    crate::compat::gfx::release_dead();
     0
 }
 

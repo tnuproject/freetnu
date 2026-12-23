@@ -4,17 +4,30 @@
  */
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/filedesc.h>
 #include <sys/kernel.h>
 #include <sys/kthread.h>
 #include <sys/malloc.h>
 #include <sys/proc.h>
 #include <sys/queue.h>
 
+#include <uvm/uvm_extern.h>
+
 #include <freetnu.h>
 
 /* the boot and idle contexts, which are not tasks */
 struct process process0;
 struct proc proc0;
+
+/*
+ * Descriptors and address spaces are the Rust kernel's; code that takes
+ * these from curproc only passes them on, to glue that does not look.
+ */
+static struct filedesc filedesc0 = {
+	.fd_lock = RWLOCK_INITIALIZER("fdlock"),
+	.fd_refcnt = 1
+};
+static struct vmspace vmspace0;
 
 /* a task's proc and process, in one piece that Rust frees with the task */
 struct freetnu_task {
@@ -29,6 +42,8 @@ proc_setup(struct proc *p, struct process *pr, pid_t pid)
 	p->p_tid = pid;
 	p->p_cpu = curcpu();
 	p->p_stat = SONPROC;
+	p->p_fd = &filedesc0;
+	p->p_vmspace = &vmspace0;
 	pr->ps_mainproc = p;
 	pr->ps_pid = pid;
 	TAILQ_INIT(&pr->ps_threads);

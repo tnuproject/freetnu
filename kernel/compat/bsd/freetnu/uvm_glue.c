@@ -1,11 +1,8 @@
 /*
  * The little of OpenBSD's virtual memory system that the bus code needs:
- * the direct map and address translation.
- *
- * Not provided (and the place to add them, for drivers that need them, as
- * the graphics drivers do): kernel address space without memory
- * (km_alloc with kp_none), pmap_kenter_pa/pmap_kremove, struct vm_page,
- * uvm objects.
+ * the direct map, address translation, and mapping pages into the kernel's
+ * address space. The rest that the graphics drivers need (struct vm_page,
+ * uvm objects, mappings in programs) is in their image: drm/uvm_drm.c.
  */
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -47,11 +44,19 @@ pmap_extract(struct pmap *pmap, vaddr_t va, paddr_t *pap)
 void
 pmap_kenter_pa(vaddr_t va, paddr_t pa, vm_prot_t prot)
 {
-	panic("pmap_kenter_pa: not provided (see uvm_glue.c)");
+	int cache = 0;
+
+	if (pa & PMAP_WC)
+		cache = 1;
+	else if (pa & PMAP_NOCACHE)
+		cache = 2;
+	if (!freetnu_kva_map(va, pa & PMAP_PA_MASK, (prot & PROT_WRITE) != 0,
+	    cache))
+		panic("pmap_kenter_pa: out of memory for page tables");
 }
 
 void
 pmap_kremove(vaddr_t sva, vsize_t len)
 {
-	panic("pmap_kremove: not provided (see uvm_glue.c)");
+	freetnu_kva_unmap(sva, len);
 }

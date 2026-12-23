@@ -303,7 +303,7 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                             None => { drop(of); return would_block(flags, crate::proc::Block::Files(alloc::vec![(f.clone(), POLLIN)], 0)); }
                         }
                     }
-                    Device::Ptmx => (Io::Done(-5), 0),
+                    Device::Ptmx | Device::Card(_) => (Io::Done(-5), 0),
                     Device::Input(i) => {
                         drop(g);
                         if buf.len() < 24 { return Io::Done(-22); }

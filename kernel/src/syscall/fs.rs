@@ -133,6 +133,7 @@ fn rdev_of(d: Device) -> u64 {
         Device::Input(i) => (13, 64 + i as u64),
         Device::Ptmx => (5, 2),
         Device::Dri => (226, 0),
+        Device::Card(n) => (226, n as u64),
         Device::GfxTest => (10, 240),
         Device::PtyM(i) => (128 + (i as u64 >> 8), i as u64 & 0xff),
         Device::Pts(i) => (136 + (i as u64 >> 8), i as u64 & 0xff),
@@ -158,6 +159,8 @@ fn stat_file(f: &FileRef) -> Stat {
     if let Some(n) = file::node_of(f) { return stat_node(&n); }
     let fifo = f.lock().fifo.as_ref().map(|x| x.0.clone());
     if let Some(n) = fifo { return stat_node(&n); }
+    let card = match &f.lock().kind { FileKind::Dev(d) => d.node(), _ => None };
+    if let Some(n) = card { return stat_node(&n); }
     let g = f.lock();
     let (mode, size, ino) = match &g.kind {
         FileKind::Snapshot(d) => (vfs::S_IFREG | 0o444, d.len() as i64, 0),
@@ -312,6 +315,9 @@ fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32) -> 
     }
     if let Kind::Dev(Device::Pts(i)) = node.inner.lock().kind {
         if flags & O_PATH == 0 && !crate::pty::slave_open(i, flags & 0o400 != 0) { return -5; } // EIO: locked or no master
+    }
+    if let Some(Device::Card(n)) = dev {
+        if flags & O_PATH == 0 { return crate::compat::gfx::open(&node, n >= 128, flags & !(O_CREAT | O_EXCL | O_TRUNC)); }
     }
     let f = file::open_node(node, path, flags & !(O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC));
     if let Some(pos) = at.pos() { f.lock().place(pos); }

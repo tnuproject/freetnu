@@ -23,6 +23,11 @@ pub trait DevFile: Send + Sync {
     fn ioctl(&self, _req: u64, _arg: u64) -> i64 { -25 }
     /// The mapping of [off, off + len); `shared` is MAP_SHARED.
     fn mmap(&self, _off: u64, _len: u64, _prot: u32, _shared: bool) -> Result<Backing, i64> { Err(-19) }
+    /// The device node this file was opened by, for a file that stands for
+    /// one (a graphics card): fstat shows the node.
+    fn node(&self) -> Option<Arc<super::vfs::Node>> { None }
+    /// The `struct file` of OpenBSD's code behind this file, or 0.
+    fn bsd_file(&self) -> usize { 0 }
     /// Size in bytes if the object has one (lseek SEEK_END, fstat).
     fn size(&self) -> Option<u64> { None }
 }

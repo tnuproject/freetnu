@@ -12,7 +12,7 @@ KERNEL    := kernel/target/x86_64-unknown-none/release/freetnu
 QEMU_ARGS := -M q35 -m $(QEMU_MEM) -cdrom $(ISO) -serial stdio -no-reboot \
              -device qemu-xhci -device usb-kbd
 
-.PHONY: all kernel userland rootfs iso iso-server iso-desktop isos release universe run run-uefi run-headless clean limine
+.PHONY: all kernel kmods userland rootfs iso iso-server iso-desktop isos release universe run run-uefi run-headless clean limine
 
 all: iso
 
@@ -26,7 +26,11 @@ kernel:
 userland:
 	cd userland && cargo build --release
 
-rootfs: userland
+# the graphics drivers' images, made for this kernel build
+kmods: kernel
+	python3 tools/mkdrm.py --kernel $(KERNEL) --out build/kmods
+
+rootfs: userland kmods
 	FREETNU_EDITION=$(EDITION) python3 tools/build_rootfs.py
 
 iso: third_party/limine/limine kernel rootfs

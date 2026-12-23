@@ -507,6 +507,9 @@ def main():
     install("tnu-setup", f"{STAGE}/usr/sbin/tnu-setup")
     install_limine()
     install_terminfo()
+    # the graphics drivers, for the kernel of this image only (make kmods)
+    mods = os.path.join(ROOT, "build/kmods")
+    if os.path.isdir(mods): shutil.copytree(mods, f"{STAGE}/lib/modules/freetnu", dirs_exist_ok=True)
     for doc in ["README.md", "ROADMAP.md"]:
         if os.path.exists(os.path.join(ROOT, doc)): shutil.copyfile(os.path.join(ROOT, doc), f"{STAGE}/usr/share/doc/freetnu/{doc}")
     with open(f"{STAGE}/etc/shadow", "w") as f:

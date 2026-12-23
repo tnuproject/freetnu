@@ -162,6 +162,19 @@ mapply(struct matchinfo *m, struct cfdata *cf)
 	}
 }
 
+#ifdef __FreeTNU__
+#include <freetnu.h>
+
+static struct freetnu_cfimage *freetnu_cfimages;
+
+void
+freetnu_config_image(struct freetnu_cfimage *im)
+{
+	im->next = freetnu_cfimages;
+	freetnu_cfimages = im;
+}
+#endif
+
 /*
  * Iterate over all potential children of some device, calling the given
  * function (default being the child's match function) for each one.
@@ -179,6 +192,9 @@ config_search(cfmatch_t fn, struct device *parent, void *aux)
 	struct cfdata *cf;
 	short *p;
 	struct matchinfo m;
+#ifdef __FreeTNU__
+	struct freetnu_cfimage *im;
+#endif
 
 	m.fn = fn;
 	m.parent = parent;
@@ -213,6 +229,13 @@ config_search(cfmatch_t fn, struct device *parent, void *aux)
 			if (parent->dv_cfdata == &cfdata[*p])
 				mapply(&m, cf);
 	}
+#ifdef __FreeTNU__
+	/* drivers that came in an image */
+	for (im = freetnu_cfimages; im != NULL; im = im->next)
+		if (parent != NULL && strcmp(im->parent,
+		    parent->dv_cfdata->cf_driver->cd_name) == 0)
+			mapply(&m, &im->cf);
+#endif
 
 	if (autoconf_verbose) {
 		if (m.match) {

@@ -79,7 +79,9 @@ dev/cons.h
 dev/firmload.c
 dev/gpio/gpiovar.h
 dev/hid/hid.h
+dev/i2c/i2c_bitbang.c
 dev/i2c/i2c_bitbang.h
+dev/i2c/i2c_exec.c
 dev/i2c/i2c_io.h
 dev/i2c/i2cvar.h
 dev/ic/acx.c

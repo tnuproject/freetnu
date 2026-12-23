@@ -118,6 +118,10 @@ struct vm_page {
 	pid_t			owner;		/* thread that set PG_BUSY */
 	char			*owner_tag;	/* why it was set busy */
 #endif
+#ifdef __FreeTNU__
+	/* an array of these is indexed by address, a page of it at a time */
+	u_char			freetnu_pad[0] __aligned(128);
+#endif
 };
 
 /*

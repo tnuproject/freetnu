@@ -21,10 +21,30 @@ int	tick_nsec = 1000000000 / 100;
 int	ticks;
 volatile unsigned long jiffies;	/* Linux code in OpenBSD's tree counts these */
 
+/*
+ * jiffies is counted from the uptime, not from the interrupts: C code runs
+ * with interrupts off, and Linux code waits for hardware in loops that end
+ * when jiffies has reached a value. A delay(9) in the loop moves it along.
+ * (ticks cannot skip: the wheels of timeout(9) turn with every one.)
+ */
+static void
+count_jiffies(void)
+{
+	static uint64_t start;
+	uint64_t us = freetnu_uptime_us(), n;
+
+	if (start == 0)
+		start = us;
+	n = (us - start) / (1000000 / 100);
+	if (n > jiffies)
+		jiffies = n;
+}
+
 static void
 freetnu_delay_func(int us)
 {
 	freetnu_delay(us);
+	count_jiffies();
 }
 
 void	(*delay_func)(int) = freetnu_delay_func;
@@ -37,7 +57,7 @@ freetnu_hardclock(void)
 
 	s = freetnu_intr_enter(IPL_CLOCK);
 	ticks++;
-	jiffies++;
+	count_jiffies();
 	timeout_hardclock_update();
 	freetnu_intr_leave(s);
 	/*

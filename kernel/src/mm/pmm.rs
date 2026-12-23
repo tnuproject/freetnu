@@ -211,6 +211,32 @@ pub fn alloc_contig(n: usize) -> Option<u64> {
     result
 }
 
+/// `pages` contiguous frames, aligned to `align` frames, that were never used
+/// yet, the last byte at or below `high`. The frames skipped for the
+/// alignment go to the free list.
+pub fn take_run(pages: u64, align: u64, high: u64) -> Option<u64> {
+    let (len, align) = (pages * PAGE_SIZE, align * PAGE_SIZE);
+    locked(|p| {
+        if p.free < p.reserve + pages { return None; }
+        // from the end of a region, so that single frames keep coming from
+        // its start; the highest region that will do
+        let (i, base) = (0..p.regions).rev().find_map(|i| {
+            let (lo, hi) = (p.fresh[i].0, p.fresh[i].1.min(high.saturating_add(1)));
+            // below a limit inside the region the frames above it stay fresh
+            // only if the region could be split: it cannot, so leave it
+            if hi != p.fresh[i].1 || hi < lo + len { return None; }
+            let b = (hi - len) & !(align - 1);
+            if b >= lo { Some((i, b)) } else { None }
+        })?;
+        let end = p.fresh[i].1;
+        p.fresh[i].1 = base;
+        p.free -= pages;
+        let mut f = base + len;
+        while f < end { p.free -= 1; p.give(f); f += PAGE_SIZE; }
+        Some(base)
+    })
+}
+
 // ------------------------------------------------------------ low arena
 //
 // Memory below 4 GiB for the drivers from OpenBSD (compat/bsd): descriptor
@@ -251,6 +277,9 @@ pub fn low_alloc(n: usize, align: usize) -> Option<u64> {
     }
     None
 }
+
+/// Is this frame in the arena?
+pub fn low_owns(phys: u64) -> bool { let l = LOW.lock(); l.base != 0 && phys >= l.base && phys < l.base + l.pages as u64 * PAGE_SIZE }
 
 pub fn low_free(phys: u64, n: usize) {
     let mut l = LOW.lock();

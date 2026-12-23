@@ -213,6 +213,36 @@ wakeup(const volatile void *chan)
 	wakeup_n(chan, -1);
 }
 
+/*
+ * The scheduler interface that Linux code in OpenBSD's tree uses: a task
+ * sleeps on its own struct proc, and is woken by it.
+ */
+struct mutex sched_lock = MUTEX_INITIALIZER(IPL_SCHED);
+
+/* The current task will not sleep after all. */
+void
+unsleep(struct proc *p)
+{
+	p->p_wchan = NULL;
+	p->p_wmesg = NULL;
+	if (setup_proc == p)
+		setup_proc = NULL;
+}
+
+int
+wakeup_proc(struct proc *p)
+{
+	const volatile void *ident = p->p_wchan;
+
+	if (setup_proc == p) {
+		setup_woken = 1;
+		return (1);
+	}
+	/* asleep: sleep_finish() took p_wchan down, the channel is the task */
+	wakeup(ident != NULL ? ident : p);
+	return (1);
+}
+
 void
 yield(void)
 {

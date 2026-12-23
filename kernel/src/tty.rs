@@ -190,6 +190,13 @@ pub fn winsize(n: usize) -> (u16, u16) {
     let (cols, rows) = crate::drivers::console::size();
     (rows as u16, cols as u16)
 }
+/// The screen has another size now: programs on the consoles look again.
+pub fn resized() {
+    for n in 0..NVT {
+        let pg = { let mut v = vt(n).lock(); v.ld.winsize = None; v.fg };
+        if pg > 1 { crate::proc::signal_group(pg, 28); }
+    }
+}
 pub fn set_winsize(n: usize, rows: u16, cols: u16) { vt(n).lock().ld.winsize = Some((rows, cols)); }
 
 /// The VT that is session `sid`'s controlling terminal.

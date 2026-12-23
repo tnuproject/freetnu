@@ -439,6 +439,18 @@ _bus_dmamem_alloc_range(bus_dma_tag_t t, bus_size_t size, bus_size_t alignment,
 		while (align < pages)
 			align <<= 1;
 
+	/*
+	 * Graphics cards take their memory this way, in blocks of up to
+	 * 2 MiB and gigabytes of it: not from the arena, if they can reach
+	 * the rest. They ask for less when there is no such block.
+	 */
+	if (high > 0xffffffffUL && low == 0) {
+		pa = freetnu_contig_alloc(pages, align, high);
+		if (pa == 0)
+			return (ENOMEM);
+		v = freetnu_phystov(pa);
+		goto done;
+	}
 	v = freetnu_low_alloc(pages, align);
 	if (v == NULL)
 		return (ENOMEM);
@@ -449,6 +461,7 @@ _bus_dmamem_alloc_range(bus_dma_tag_t t, bus_size_t size, bus_size_t alignment,
 		freetnu_low_free(v, pages);
 		return (ENOMEM);
 	}
+done:
 	if (flags & BUS_DMA_ZERO)
 		memset(v, 0, size);
 
@@ -477,9 +490,12 @@ _bus_dmamem_free(bus_dma_tag_t t, bus_dma_segment_t *segs, int nsegs)
 {
 	int i;
 
-	for (i = 0; i < nsegs; i++)
+	for (i = 0; i < nsegs; i++) {
+		if (freetnu_contig_free(segs[i].ds_addr, atop(segs[i].ds_len)))
+			continue;
 		freetnu_low_free(freetnu_phystov(segs[i].ds_addr),
 		    atop(segs[i].ds_len));
+	}
 }
 
 /* It is mapped already: the direct map. */

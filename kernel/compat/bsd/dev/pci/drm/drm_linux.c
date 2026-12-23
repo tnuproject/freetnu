@@ -2735,6 +2735,10 @@ dma_buf_export(const struct dma_buf_export_info *info)
 	dmabuf->priv = info->priv;
 	dmabuf->ops = info->ops;
 	dmabuf->size = info->size;
+#ifdef __FreeTNU__
+	/* poll(2) and Linux's dma-buf ioctls look at the fences */
+	dmabuf->resv = info->resv;
+#endif
 	dmabuf->file = fp;
 	fp->f_data = dmabuf;
 	INIT_LIST_HEAD(&dmabuf->attachments);

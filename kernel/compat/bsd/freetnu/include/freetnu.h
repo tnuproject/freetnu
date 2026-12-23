@@ -27,6 +27,17 @@ void	*freetnu_map_device(uint64_t pa, uint64_t size, int wc);
 int	freetnu_copyin(uint64_t uaddr, void *kaddr, size_t);
 int	freetnu_copyout(const void *kaddr, uint64_t uaddr, size_t);
 
+/*
+ * Kernel address space without memory, and pages in it (caching: 0 normal,
+ * 1 write-combining, 2 none); memory in contiguous runs, anywhere
+ */
+uint64_t freetnu_kva_alloc(size_t pages);
+void	freetnu_kva_free(uint64_t va, size_t pages);
+int	freetnu_kva_map(uint64_t va, uint64_t pa, int write, int cache);
+void	freetnu_kva_unmap(uint64_t va, size_t len);
+uint64_t freetnu_contig_alloc(size_t pages, size_t align_pages, uint64_t high);
+int	freetnu_contig_free(uint64_t pa, size_t pages);
+
 /* time */
 uint64_t freetnu_uptime_us(void);
 uint64_t freetnu_time_us(void);
@@ -89,5 +100,19 @@ void	freetnu_clock_init(void);
 void	freetnu_kthread_run_deferred(void);
 int	freetnu_intr_enter(int level);
 void	freetnu_intr_leave(int old);
+
+/*
+ * A device driver that comes in an image (.kmod): what config(8) would have
+ * put into cfdata[], with the name of the driver it attaches to.
+ */
+#ifdef _SYS_DEVICE_H_
+struct freetnu_cfimage {
+	struct cfdata		cf;
+	const char		*parent;
+	struct freetnu_cfimage	*next;
+};
+void	freetnu_config_image(struct freetnu_cfimage *);
+int	freetnu_pci_probe_class(int class);
+#endif
 
 #endif /* _FREETNU_H_ */

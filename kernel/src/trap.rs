@@ -112,6 +112,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                     let tgid = procs.get(&pid).map(|p| p.tgid).unwrap_or(pid);
                     proc::exit_group_locked(&mut procs, tgid, sig as i32 | 0x80);
                 }
+            } else if v == 14 && crate::mm::kva::page_struct_fault(cpu::read_cr2()) {
+                // first look at the driver code's description of a frame
             } else if v == 14 && crate::hardening::smap_fault(tf, cpu::read_cr2()) {
                 // logged; allowed once more unless smap=strict
             } else if v == 14 && proc::handle_fault(cpu::read_cr2(), tf.error & 2 != 0) {

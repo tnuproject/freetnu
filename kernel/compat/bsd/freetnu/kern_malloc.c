@@ -124,7 +124,7 @@ const struct kmem_pa_mode kp_mbuf_contig = {
 const struct kmem_pa_mode kp_pageable = {
 	.kp_constraint = &no_constraint, .kp_pageable = 1
 };
-/* address space without memory: see uvm_glue.c */
+/* address space without memory, to map pages into (pmap_enter) */
 const struct kmem_pa_mode kp_none = {
 	.kp_constraint = &no_constraint, .kp_nomem = 1
 };
@@ -147,10 +147,12 @@ km_alloc(size_t sz, const struct kmem_va_mode *kv,
 	size_t align;
 	void *v;
 
-	if (kp->kp_nomem || kp->kp_pageable)
-		panic("km_alloc: address space without memory, and pageable "
-		    "memory, are not provided (see compat/bsd/README.md)");
+	if (kp->kp_pageable)
+		panic("km_alloc: pageable memory is not provided "
+		    "(see compat/bsd/README.md)");
 	sz = round_page(sz);
+	if (kp->kp_nomem)
+		return ((void *)freetnu_kva_alloc(sz / PAGE_SIZE));
 	align = MAX(MAX(kv->kv_align, kp->kp_align), PAGE_SIZE);
 	if (km_low(kp))
 		v = freetnu_low_alloc(sz / PAGE_SIZE, align / PAGE_SIZE);
@@ -168,6 +170,10 @@ km_free(void *v, size_t sz, const struct kmem_va_mode *kv,
 	size_t align;
 
 	sz = round_page(sz);
+	if (kp->kp_nomem) {
+		freetnu_kva_free((uint64_t)v, sz / PAGE_SIZE);
+		return;
+	}
 	align = MAX(MAX(kv->kv_align, kp->kp_align), PAGE_SIZE);
 	if (km_low(kp))
 		freetnu_low_free(v, sz / PAGE_SIZE);

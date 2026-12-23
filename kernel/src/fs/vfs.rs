@@ -19,7 +19,7 @@ pub const S_IFBLK: u32 = 0o060000;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Device {
     /// virtual terminal tty1..tty6 (0-based)
-    Vt(u8), Console, Null, Zero, Random, Kmsg, Fb, Kbd, Full, Tun, Blk(u16), BootFile(u8), Input(u8), Ptmx, PtyM(u16), Pts(u16), Dri,
+    Vt(u8), Console, Null, Zero, Random, Kmsg, Fb, Kbd, Full, Tun, Blk(u16), BootFile(u8), Input(u8), Ptmx, PtyM(u16), Pts(u16), Dri, Card(u8),
     /// a sysfs-style attribute file (text read and written whole): drivers::gpu
     Attr(u16),
     /// ALSA: 0 /dev/snd/controlC0, 1 /dev/snd/pcmC0D0p, 2 timer, 3 /dev/snd/pcmC0D0c (drivers::sound)

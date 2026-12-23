@@ -151,6 +151,7 @@ pub unsafe fn bkl_force_release() { BKL.store(0, Ordering::Release); this().bkl_
 fn flush_local() {
     unsafe { cpu::write_cr3(cpu::read_cr3()); }
     let c = this();
+    if c.flush.load(Ordering::Acquire) == 2 { unsafe { core::arch::asm!("wbinvd"); } }
     let ldt = c.ldt_want.load(Ordering::Acquire);
     if ldt != 0 {
         super::gdt::set_ldt(Some(ldt));
@@ -200,7 +201,43 @@ pub fn flush_tlb_others(pml4: u64) {
         sent[i] = true;
         any = true;
     }
-    if !any { return; }
+    if any { wait_flushed(&sent); }
+}
+
+/// After removing kernel mappings: every CPU drops its TLB entries.
+pub fn flush_tlb_kernel() {
+    flush_local();
+    if !started() { return; }
+    let me = id();
+    let mut sent = [false; MAX_CPUS];
+    for i in 0..count() {
+        let c = cpu(i);
+        if i == me || !c.online.load(Ordering::Acquire) { continue; }
+        c.flush.store(1, Ordering::Release);
+        super::lapic::send_ipi(c.lapic_id, IPI_TLB);
+        sent[i] = true;
+    }
+    wait_flushed(&sent);
+}
+
+/// Every CPU writes back and empties its caches (devices that do not look
+/// into them: old GPUs).
+pub fn flush_caches() {
+    unsafe { core::arch::asm!("wbinvd"); }
+    if !started() { return; }
+    let me = id();
+    let mut sent = [false; MAX_CPUS];
+    for i in 0..count() {
+        let c = cpu(i);
+        if i == me || !c.online.load(Ordering::Acquire) { continue; }
+        c.flush.store(2, Ordering::Release);
+        super::lapic::send_ipi(c.lapic_id, IPI_TLB);
+        sent[i] = true;
+    }
+    wait_flushed(&sent);
+}
+
+fn wait_flushed(sent: &[bool; MAX_CPUS]) {
     let start = super::pit::uptime_us();
     for i in 0..count() {
         if !sent[i] { continue; }

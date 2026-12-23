@@ -90,6 +90,16 @@ pub fn unbind(d: &PciDevice) {
 
 fn bound_driver(d: &PciDevice) -> Option<&'static str> { BOUND.lock().iter().find(|(_, x)| same(x, d)).map(|(n, _)| *n) }
 
+/// Driver names live as long as the kernel; there is one copy of each.
+pub fn static_name(name: &str) -> &'static str {
+    static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut names = NAMES.lock();
+    if let Some(x) = names.iter().find(|x| **x == name) { return x; }
+    let x: &'static str = alloc::boxed::Box::leak(String::from(name).into_boxed_str());
+    names.push(x);
+    x
+}
+
 /// For driver images: `void freetnu_gpu_bound(int bus, int dev, int func,
 /// const char *driver)` when a driver has attached to a device and drives
 /// it, `freetnu_gpu_unbound(bus, dev, func)` when it let go.
@@ -100,15 +110,7 @@ extern "C" fn c_bound(bus: i32, dev: i32, func: i32, driver: *const u8) {
         if driver.is_null() { return; }
         core::str::from_utf8(core::slice::from_raw_parts(driver, n)).unwrap_or("?")
     };
-    // names live as long as the kernel; there is one per driver
-    static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
-    let name: &'static str = {
-        let mut names = NAMES.lock();
-        match names.iter().find(|x| **x == name) {
-            Some(x) => *x,
-            None => { let x: &'static str = alloc::boxed::Box::leak(String::from(name).into_boxed_str()); names.push(x); x }
-        }
-    };
+    let name = static_name(name);
     let found = pci::DEVICES.lock().iter().find(|d| (d.bus as i32, d.dev as i32, d.func as i32) == (bus, dev, func)).copied();
     if let Some(d) = found { bind(name, &d); }
 }

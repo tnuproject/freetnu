@@ -29,6 +29,8 @@
 #include <net/if.h>
 
 #include <machine/cpu.h>
+#include <machine/cpufunc.h>
+#include <machine/specialreg.h>
 
 #include <freetnu.h>
 
@@ -50,6 +52,8 @@ int	ncpus = 1;		/* see machine/cpu.h */
 int	ncpusfound = 1;
 char	*hw_vendor, *hw_prod, *hw_ver;
 struct vnode *rootvp;
+int cpu_ecxfeature;	/* CPUID 1, ecx */
+int cpuspeed;		/* MHz, nominal */
 struct uvmexp uvmexp;
 
 /* ---- the console of kern/subr_prf.c: lines for the kernel log ---- */
@@ -244,6 +248,8 @@ freetnu_bsd_init(void)
 void
 freetnu_bsd_start(void)
 {
+	uint32_t regs[4];
+
 	freetnu_kthread_run_deferred();
 	config_process_deferred_mountroot();
 	/*
@@ -251,6 +257,14 @@ freetnu_bsd_start(void)
 	 * found later (USB) run at once. Nothing looks at the vnode.
 	 */
 	rootvp = (struct vnode *)&rootvp;
+	CPUID(1, regs[0], regs[1], cpu_ecxfeature, regs[3]);
+	cpuspeed = 2000;
+	CPUID(0, regs[0], regs[1], regs[2], regs[3]);
+	if (regs[0] >= 0x16) {
+		CPUID(0x16, regs[0], regs[1], regs[2], regs[3]);
+		if ((regs[0] & 0xffff) != 0)
+			cpuspeed = regs[0] & 0xffff;
+	}
 	freetnu_wlsim_attach();
 	freetnu_kthread_exit();
 }

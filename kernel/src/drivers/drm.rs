@@ -119,6 +119,14 @@ pub fn register_sysfs() {
     if let gfxsysfs::Parent::Pci(d) = parent { gfxsysfs::pci_bound(&d, Some("simpledrm")); }
 }
 
+/// A driver image takes the card over: this one leaves /dev and /sys. (No
+/// program uses it: images are loaded before the desktop starts.)
+pub fn retire() {
+    let parent = sysfs_parent();
+    super::gfxsysfs::remove_card(&parent, 0, None);
+    if let super::gfxsysfs::Parent::Pci(d) = parent { super::gfxsysfs::pci_bound(&d, None); }
+}
+
 /// Open files are told apart by the address of their OpenFile.
 pub fn key_of(of: &crate::fs::file::OpenFile) -> usize { of as *const _ as usize }
 

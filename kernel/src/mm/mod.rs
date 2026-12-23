@@ -3,6 +3,8 @@ pub mod paging;
 pub mod heap;
 pub mod shm;
 pub mod devmap;
+pub mod contig;
+pub mod kva;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 

@@ -540,6 +540,7 @@ pub fn init() {
     export("freetnu_kmod_log", kmod_log as usize as u64);
     if crate::ksyms::lookup("__stack_smash_handler").is_none() { export("__stack_smash_handler", stack_smash as usize as u64); }
     crate::drivers::gpu::export_symbols();
+    crate::compat::gfx::export_symbols();
     let id = build_id();
     if id.is_empty() { crate::klog!("kmod: this kernel has no build id: driver images cannot be loaded"); }
 }

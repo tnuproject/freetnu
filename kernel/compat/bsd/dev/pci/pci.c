@@ -1752,6 +1752,48 @@ pci_intr_msix_count(struct pci_attach_args *pa)
 #endif /* __HAVE_PCI_MSIX */
 #ifdef __FreeTNU__
 
+/*
+ * A driver came in an image: offer it the devices of a class that have
+ * none. They were looked at during boot already. Returns how many it took.
+ */
+int
+freetnu_pci_probe_class(int class)
+{
+	struct pci_softc *sc;
+	struct pci_dev *pd;
+	pcitag_t tag;
+	int unit, dev, func, found = 0;
+
+	for (unit = 0; unit < pci_cd.cd_ndevs; unit++) {
+		sc = pci_cd.cd_devs[unit];
+		if (sc == NULL)
+			continue;
+		for (dev = 0; dev < sc->sc_maxndevs; dev++)
+		for (func = 0; func < 8; func++) {
+			tag = pci_make_tag(sc->sc_pc, sc->sc_bus, dev, func);
+			if (PCI_VENDOR(pci_conf_read(sc->sc_pc, tag,
+			    PCI_ID_REG)) == PCI_VENDOR_INVALID ||
+			    PCI_CLASS(pci_conf_read(sc->sc_pc, tag,
+			    PCI_CLASS_REG)) != class)
+				continue;
+			LIST_FOREACH(pd, &sc->sc_devs, pd_next)
+				if (pd->pd_tag == tag)
+					break;
+			if (pd != NULL && pd->pd_dev != NULL)
+				continue;
+			if (pd != NULL) {
+				LIST_REMOVE(pd, pd_next);
+				free(pd, M_DEVBUF, sizeof(*pd));
+			}
+			pci_probe_device(sc, tag, NULL, NULL);
+			LIST_FOREACH(pd, &sc->sc_devs, pd_next)
+				if (pd->pd_tag == tag && pd->pd_dev != NULL)
+					found++;
+		}
+	}
+	return (found);
+}
+
 /* bus << 16 | device << 8 | function of a child of pci(4), or -1 */
 int
 freetnu_pci_location(struct device *dv)
