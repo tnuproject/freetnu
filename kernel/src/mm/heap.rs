@@ -71,9 +71,10 @@ const WINDOW: u64 = 0xffff_c000_0000_0000;
 const WINDOW_END: u64 = 0xffff_d000_0000_0000;
 /// Ranges are powers of two of pages, aligned to their size.
 const ORDERS: usize = 32;
-/// Unmapped ranges are collected in batches of this size before asking the
-/// CPUs to flush.
+/// Unmapped ranges are collected in batches of this many, or of this many
+/// pages (their page tables stay), before asking the CPUs to flush.
 const BATCH: u32 = 64;
+const BATCH_PAGES: u64 = (64 << 20) / PAGE_SIZE;
 
 /// A free range is linked through its first page table entry. The bits are
 /// inverted, so that the entry never names an address that exists (L1TF).
@@ -93,6 +94,7 @@ struct Heap {
     /// unmapped since the last flush was asked for
     dirty: Ranges,
     dirty_n: u32,
+    dirty_pages: u64,
     /// waiting for every CPU to reach generation `wait_gen` (0: none)
     wait: Ranges,
     wait_gen: u64,
@@ -102,7 +104,7 @@ unsafe impl Send for Heap {}
 
 static HEAP: Mutex<Heap> = Mutex::new(Heap {
     class: [Class { partial: null_mut(), empty: 0 }; CLASSES],
-    top: WINDOW, clean: Ranges::new(), dirty: Ranges::new(), dirty_n: 0, wait: Ranges::new(), wait_gen: 0, pages: 0,
+    top: WINDOW, clean: Ranges::new(), dirty: Ranges::new(), dirty_n: 0, dirty_pages: 0, wait: Ranges::new(), wait_gen: 0, pages: 0,
 });
 
 static GEN: AtomicU64 = AtomicU64::new(0);
@@ -218,10 +220,12 @@ impl Heap {
     fn range_free(&mut self, k: usize, va: u64) {
         Self::put(&mut self.dirty, k, va);
         self.dirty_n += 1;
-        if self.dirty_n >= BATCH && self.wait_gen == 0 {
+        self.dirty_pages += 1 << k;
+        if (self.dirty_n >= BATCH || self.dirty_pages >= BATCH_PAGES) && self.wait_gen == 0 {
             self.wait = self.dirty;
             self.dirty = Ranges::new();
             self.dirty_n = 0;
+            self.dirty_pages = 0;
             self.wait_gen = GEN.fetch_add(1, Ordering::AcqRel) + 1;
         }
     }
@@ -243,6 +247,12 @@ impl Heap {
     }
 
     // -------- large blocks
+
+    /// Is there memory for `n` more pages in a block of `all`, page tables
+    /// included? Asked before anything is built: a file that grows until
+    /// memory is full asks for twice its size again and again, and the tables
+    /// for ranges it then did not get would take what is left.
+    fn room(n: usize, all: usize) -> bool { n <= 16 || pmm::available() >= (n + all / 512 + 4) as u64 }
 
     /// Map frames at pages `from..to` of the range at `va`; all or nothing.
     fn fill(&mut self, va: u64, from: usize, to: usize) -> bool {
@@ -276,6 +286,7 @@ impl Heap {
     }
 
     fn large_alloc(&mut self, n: usize, k: usize) -> *mut u8 {
+        if !Self::room(n, n) { return null_mut(); }
         let Some(va) = self.range(k) else { return null_mut() };
         // its first entry may hold a link later: the table must exist
         if paging::kernel_pte_create(va).is_none() || !self.fill(va, 0, n) {
@@ -297,6 +308,7 @@ impl Heap {
             // here only through `fill`, so move instead when it matters
             if m == n { return va as *mut u8; }
         }
+        if m > n && !Self::room(m - n, m) { return null_mut(); }
         let Some(to) = self.range(j) else { return null_mut() };
         let keep = n.min(m);
         // tables first: from here on nothing may fail half way
