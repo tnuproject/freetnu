@@ -1146,8 +1146,12 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
         // released after it: no other CPU can pick or reap it before
         p.on_cpu = 0;
     }
-    // reap finished threads (never the one whose stack we are on)
-    let dead: Vec<u32> = procs.values().filter(|p| p.autoreap && gone(p) && p.pid != cur).map(|p| p.pid).collect();
+    // reap finished threads, never the one whose stack we are on. That need
+    // not be `cur`: when a signal ends the task just chosen, trap::deliver_at
+    // comes here again without having left the stack of the one before it
+    let here = &c as *const _ as u64;
+    let under_us = |p: &Process| { let low = p.kstack.as_ptr() as u64; here >= low && here < low + p.kstack.len() as u64 };
+    let dead: Vec<u32> = procs.values().filter(|p| p.autoreap && gone(p) && p.pid != cur && !under_us(p)).map(|p| p.pid).collect();
     for d in dead { procs.remove(&d); }
 
     // per-CPU run queues: round robin over this CPU's own runnable tasks
