@@ -57,6 +57,9 @@ struct cdevsw cdevsw[DRM_MAJOR + 1] = {
 static struct drm_device *card;
 static int card_unit;
 
+static struct drm_atomic_state *saved;	/* see gfx_vt() */
+static int text_shown;
+
 /* ---- open files: every one has a minor number of its own ---- */
 
 static uint32_t clones[NCLONES / 32] = { 1 };	/* 0 is the node itself */
@@ -90,12 +93,45 @@ gfx_close(int m)
 	int i = m >> CLONE_BITS;
 
 	drmclose(makedev(DRM_MAJOR, m), FREAD | FWRITE, S_IFCHR, curproc);
+	/* the program whose picture was to come back is gone */
+	if (saved != NULL && card->master == NULL) {
+		drm_atomic_state_put(saved);
+		saved = NULL;
+	}
 	clones[i / 32] &= ~(1U << (i % 32));
+}
+
+/* Does this request change what is on the screen? */
+static int
+shows(u_long cmd, caddr_t data)
+{
+	switch (cmd) {
+	case DRM_IOCTL_MODE_ATOMIC:
+		return ((((struct drm_mode_atomic *)data)->flags &
+		    DRM_MODE_ATOMIC_TEST_ONLY) == 0);
+	case DRM_IOCTL_MODE_SETCRTC:
+	case DRM_IOCTL_MODE_PAGE_FLIP:
+	case DRM_IOCTL_MODE_SETPLANE:
+	case DRM_IOCTL_MODE_DIRTYFB:
+	case DRM_IOCTL_MODE_CURSOR:
+	case DRM_IOCTL_MODE_CURSOR2:
+		return (1);
+	}
+	return (0);
 }
 
 static int
 gfx_ioctl(int m, u_long cmd, caddr_t data)
 {
+	int error;
+
+	/* (kernel code is not interrupted between the test and the sleep) */
+	while (text_shown && shows(cmd, data)) {
+		error = tsleep_nsec(&text_shown, PWAIT | PCATCH, "drmvt",
+		    INFSLP);
+		if (error)
+			return (error);
+	}
 	return (drmioctl(makedev(DRM_MAJOR, m), cmd, data, FREAD | FWRITE,
 	    curproc));
 }
@@ -219,13 +255,11 @@ knote_locked(struct klist *list, long hint)
 
 /* ---- text console and graphical program ---- */
 
-static struct drm_atomic_state *saved;
-
 /*
  * The text console is shown: the driver's own framebuffer goes on all
  * outputs, whoever is master. What the graphical program had set up is
- * remembered and comes back with it (the program is not told: it only finds
- * that its frames are not shown for a while).
+ * remembered and comes back with it. The program is not told: a request of
+ * its that would change the screen waits until it has the screen again.
  */
 static struct drm_atomic_state *
 save_state(struct drm_device *dev)
@@ -255,24 +289,30 @@ restore_state(struct drm_device *dev, struct drm_atomic_state *state)
 }
 
 static void
-gfx_vt(int text)
+gfx_vt(int what)
 {
 	struct drm_atomic_state *state;
 	int ret;
 
 	if (card == NULL)
 		return;
-	if (text) {
-		if (saved == NULL && drm_drv_uses_atomic_modeset(card))
+	if (what != GFX_VT_BACK) {
+		text_shown = what == GFX_VT_AWAY;
+		if (text_shown && saved == NULL &&
+		    drm_drv_uses_atomic_modeset(card))
 			saved = save_state(card);
 		drm_client_dev_restore(card, true);
-	} else if ((state = saved) != NULL) {
+		return;
+	}
+	if ((state = saved) != NULL) {
 		saved = NULL;
 		ret = restore_state(card, state);
 		if (ret)
 			printf("drm: the screen could not be given back: %d\n",
 			    ret);
 	}
+	text_shown = 0;
+	wakeup(&text_shown);
 }
 
 static struct freetnu_gfx_ops gfx_ops = {

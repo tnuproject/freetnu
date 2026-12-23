@@ -21,6 +21,14 @@ struct freetnu_fault {
 /* ---- what this image does for the kernel ---- */
 struct file;
 struct uvm_object;
+/*
+ * vt(): the program that had the screen gets it back; the text console is
+ * shown while the program keeps running; the program gave the screen up
+ */
+#define GFX_VT_BACK	0
+#define GFX_VT_AWAY	1
+#define GFX_VT_TEXT	2
+
 struct freetnu_gfx_ops {
 	int	(*open)(int unit, int flags, int *minor);
 	void	(*close)(int minor);
@@ -37,7 +45,7 @@ struct freetnu_gfx_ops {
 	int64_t	(*file_size)(void *fp);
 	void	*(*file_mmap)(void *fp, int prot, uint64_t *off, uint64_t len);
 	const char *(*file_label)(void *fp);
-	void	(*vt)(int text);
+	void	(*vt)(int what);
 };
 
 /* ---- what the kernel does for this image ---- */

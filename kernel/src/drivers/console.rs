@@ -110,7 +110,7 @@ pub fn switch_vt(n: usize) {
         }
         if gfx != n { all[n].cursor_drawn = false; all[n].redraw(); }
     }
-    if gfx == cur || gfx == n { crate::compat::gfx::switch(gfx != n); }
+    if gfx == cur || gfx == n { use crate::compat::gfx::{switch, Vt}; switch(if gfx == n { Vt::Back } else { Vt::Away }); }
     if gfx == n {
         GRAPHICS.store(true, AO::SeqCst);
         KBD_TO_COMPOSITOR.store(SAVED_KBD.load(AO::SeqCst), AO::SeqCst);
@@ -167,6 +167,7 @@ pub fn set_graphics(on: bool) {
     let gfx = GFX_VT.swap(usize::MAX, AO::SeqCst);
     crate::drivers::input::pause(false);
     let was = GRAPHICS.swap(false, AO::SeqCst);
+    if gfx != usize::MAX { crate::compat::gfx::switch(crate::compat::gfx::Vt::Text); }
     if was || gfx == crate::tty::active() {
         if let Some(c) = CONSOLE.lock().get_mut(crate::tty::active()) { c.redraw(); }
     }

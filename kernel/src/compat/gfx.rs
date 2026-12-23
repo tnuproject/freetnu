@@ -371,11 +371,15 @@ pub fn open(node: &Arc<Node>, render: bool, flags: u32) -> i64 {
     devfile::install(Arc::new(CardFile { minor, node: node.clone(), render }), flags)
 }
 
-/// The kernel's text console comes to the screen (`text`) or the graphical
-/// program gets it back.
-pub fn switch(text: bool) {
+/// Who has the screen (GFX_VT_* in gfx.h).
+#[derive(Clone, Copy, PartialEq)]
+pub enum Vt { Back = 0, Away = 1, Text = 2 }
+
+/// The text console comes to the screen, or the graphical program gets it
+/// back.
+pub fn switch(to: Vt) {
     if ops().is_none() || !active() { return; }
-    crate::kthread::WORK.queue(move || if let Some(o) = ops() { (o.vt)(text as c_int) });
+    crate::kthread::WORK.queue(move || if let Some(o) = ops() { (o.vt)(to as c_int) });
 }
 
 // ------------------------------------------------------------ called by drm.kmod
