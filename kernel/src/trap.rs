@@ -29,6 +29,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     // a task killed from another CPU while it ran: no more kernel work for it
     if (v < 32 || v == 0x80) && tf.from_user() && proc::current_dead() { return finish(frame); }
     let bsp = crate::arch::smp::id() == 0;
+    // (the other CPUs' ticks bring nothing new)
+    if v != 32 || bsp { proc::event(); }
     if v == 32 { crate::arch::smp::account_tick(); }
     match v {
         32 if !bsp => {

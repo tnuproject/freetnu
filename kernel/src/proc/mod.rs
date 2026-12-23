@@ -24,7 +24,7 @@ use crate::fs::mount::{Pos, View};
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use spin::Mutex;
 
 pub const KSTACK_SIZE: usize = 64 * 1024;
@@ -91,6 +91,8 @@ pub struct Process {
     pub exe: String,
     pub cmdline: Vec<String>,
     pub state: State,
+    /// `EVENTS` when the files it waits for were last found not ready
+    pub unmet: AtomicU64,
     pub kstack: Box<[u8]>,
     pub frame: u64,
     pub space: Option<Arc<AddressSpace>>,
@@ -315,7 +317,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
     Process {
         pid, tgid: pid, ppid: 0, pgid: pid, sid: pid, uid: 0, ruid: 0, suid: 0, gid: 0, rgid: 0, groups: Vec::new(),
         name: String::from(name), exe: String::new(), cmdline: Vec::new(),
-        state: State::Ready, kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), view: None, cwd_at: None, exe_at: None,
+        state: State::Ready, unmet: AtomicU64::new(0), kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), view: None, cwd_at: None, exe_at: None,
         umask: 0o022, nofile: (DEF_FDS, MAX_FDS), brk_start: 0, brk: 0, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: false, interrupted: false,
         autoreap: false, exit_signal: 17, alarm_ms: 0, vfork_parent: 0, on_cpu: 0, home: 0, c32: Compat::default(),
@@ -432,7 +434,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         ppid: if thread || flags & CLONE_PARENT != 0 { parent.ppid } else { parent.tgid },
         pgid: parent.pgid, sid: parent.sid, uid: parent.uid, ruid: parent.ruid, suid: parent.suid, gid: parent.gid, rgid: parent.rgid,
         groups: parent.groups.clone(), name: parent.name.clone(), exe: parent.exe.clone(), cmdline: parent.cmdline.clone(),
-        state: State::Ready, kstack, frame, space,
+        state: State::Ready, unmet: AtomicU64::new(0), kstack, frame, space,
         files: if flags & CLONE_FILES != 0 { parent.files.clone() } else { parent.files.lock().duplicate() },
         cwd: parent.cwd.clone(), view: parent.view.clone(), cwd_at: parent.cwd_at.clone(), exe_at: parent.exe_at.clone(), umask: parent.umask, nofile: parent.nofile,
         brk_start: parent.brk_start, brk: parent.brk, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
@@ -643,7 +645,34 @@ pub fn vfork_release(pid: u32) { let mut procs = PROCS.lock(); wake_vfork_locked
 
 // ------------------------------------------------------------ scheduling
 
+/// Counts the things that may make a file ready: system calls (but for those
+/// that only look), device interrupts, ticks of the clock. A sleeping task
+/// is asked again only when it has moved, whichever CPU asks: looking at
+/// every file of every sleeper on each tick of each CPU, with the kernel
+/// lock held, took most of the time of a desktop with a few CPUs.
+static EVENTS: AtomicU64 = AtomicU64::new(1);
+#[inline]
+pub fn event() { EVENTS.fetch_add(1, Ordering::Relaxed); }
+
+/// System calls that make no file ready for anybody.
+pub fn quiet_call(n: u64) -> bool {
+    matches!(n, 4..=14 | 21 | 23..=25 | 27 | 28 | 35 | 39 | 63 | 72 | 79 | 89 | 96 | 97 | 98 | 99 | 102 | 104 | 107 | 108 | 110 | 111 | 131 | 157 | 158 | 186
+        | 201 | 202 | 204 | 217 | 218 | 228..=230 | 232 | 262 | 267 | 269..=271 | 273 | 281 | 302 | 318 | 332 | 334 | 439 | 441)
+}
+
 fn condition_met(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
+    let now = EVENTS.load(Ordering::Relaxed);
+    if let State::Blocked(Block::Tty(_) | Block::PipeRead(_) | Block::PipeWrite(_) | Block::Files(..) | Block::Epoll(..)) = &p.state {
+        let dl = match &p.state { State::Blocked(Block::Files(_, dl) | Block::Epoll(_, dl)) => *dl, _ => 0 };
+        if p.unmet.load(Ordering::Relaxed) == now { return dl != 0 && pit::uptime_ms() >= dl; }
+        let met = look(p, procs);
+        if !met { p.unmet.store(now, Ordering::Relaxed); }
+        return met;
+    }
+    look(p, procs)
+}
+
+fn look(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
     match &p.state {
         State::Ready | State::Running => true,
         State::Zombie(_) => false,
@@ -674,7 +703,7 @@ fn runnable(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
 /// Block the current task; the syscall will be restarted.
 pub fn block_current(tf: &mut TrapFrame, b: Block) {
     tf.rip -= 2; // re-execute `syscall`
-    with_current(|p| p.state = State::Blocked(b));
+    with_current(|p| { p.state = State::Blocked(b); p.unmet.store(0, Ordering::Relaxed); });
 }
 
 /// Can `p` be picked by a CPU now?
@@ -850,7 +879,6 @@ pub fn current_dead() -> bool {
     PROCS.lock().get(&cur).map(|p| matches!(p.state, State::Zombie(_))).unwrap_or(true)
 }
 
-/// Demand paging entry point for the current task.
 /// Memory has run out: kill the program that holds most of it (never init).
 /// False if there is none to kill.
 pub fn kill_largest() -> bool {
@@ -865,6 +893,7 @@ pub fn kill_largest() -> bool {
     signal::send_locked(&mut procs, pid, 9)
 }
 
+/// Demand paging entry point for the current task.
 pub fn handle_fault(addr: u64, write: bool) -> bool {
     if addr >= 0x0000_8000_0000_0000 { return false; }
     match PROCS.try_lock() {
