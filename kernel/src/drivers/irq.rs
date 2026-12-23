@@ -273,6 +273,14 @@ pub fn establish_intx(d: &PciDevice, name: &'static str, handler: Handler, arg: 
     id
 }
 
+/// All interrupts of a device whose driver is gone.
+pub fn drop_device(d: &PciDevice) {
+    let same = |x: &PciDevice| (x.bus, x.dev, x.func) == (d.bus, d.dev, d.func);
+    for l in MSI.lock().iter_mut().filter(|l| !l.free && same(&l.dev)) { mask(l); l.free = true; }
+    let ids: Vec<u32> = INTX.lock().iter().filter(|x| same(&x.dev)).map(|x| x.id).collect();
+    for i in ids { disestablish_intx(i); }
+}
+
 pub fn disestablish_intx(id: u32) {
     let mut l = INTX.lock();
     let Some(i) = l.iter().position(|x| x.id == id) else { return };

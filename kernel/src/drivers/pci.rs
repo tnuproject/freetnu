@@ -40,7 +40,7 @@ pub fn write32(bus: u8, dev: u8, func: u8, off: u8, v: u32) {
 /// host of a virtual machine (nobody else) can dress a memory card of QEMU's
 /// up as a device it does not have (tests/qemu/fakepci.py). In
 /// opt/freetnu.pcimask, a line `BB:DD.F REG VALUE` or `BB:DD.F REG @BB:DD.F
-/// REG` for each, all hexadecimal; `BB:DD.F poke OFFSET VALUE` writes to the
+/// REG` (a base address may be followed by an offset to it) for each, all hexadecimal; `BB:DD.F poke OFFSET VALUE` writes to the
 /// memory behind its first BAR.
 #[derive(Clone, Copy)]
 enum Mask { Value(u32), At((u8, u8, u8), u8) }
@@ -72,7 +72,10 @@ fn read_masks() -> Vec<((u8, u8, u8), u8, Mask)> {
             return None;
         }
         let (reg, v) = (hex(reg)? as u8, w.next()?);
-        Some((at, reg, match v.strip_prefix('@') { Some(o) => Mask::At(place(o)?, hex(w.next()?)? as u8), None => Mask::Value(hex(v)?) }))
+        Some((at, reg, match v.strip_prefix('@') { Some(o) => {
+            let (p, r) = (place(o)?, hex(w.next()?)? as u8);
+            match w.next().and_then(hex) { Some(add) => Mask::Value((raw_read(p.0, p.1, p.2, r) & !15).wrapping_add(add)), None => Mask::At(p, r) }
+        } None => Mask::Value(hex(v)?) }))
     }).collect()
 }
 

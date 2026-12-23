@@ -100,6 +100,7 @@ pub extern "C" fn freetnu_log(s: *const u8, len: usize) {
 /// panic() formatted.
 #[no_mangle]
 pub extern "C" fn freetnu_panic(msg: *const c_char) -> ! {
+    if crate::kmod::give_up(cstr(msg), 0) { crate::kmod::abandon(); }
     panic!("{}", cstr(msg));
 }
 

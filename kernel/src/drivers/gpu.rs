@@ -162,6 +162,19 @@ pub fn load_driver() -> Result<(), i64> {
     })
 }
 
+/// The driver failed while it started: the display controllers are kept from
+/// interrupting and from reaching memory, and nobody drives them.
+pub fn give_up() {
+    let list: Vec<PciDevice> = pci::DEVICES.lock().iter().filter(|d| d.class == 3).copied().collect();
+    for d in list {
+        super::irq::drop_device(&d);
+        let c = pci::read32(d.bus, d.dev, d.func, 4) & 0xffff;
+        pci::write32(d.bus, d.dev, d.func, 4, c & !4 | 0x400);
+        unbind(&d);
+    }
+    crate::klog!("gpu: the display stays on the firmware framebuffer");
+}
+
 /// The display controller the firmware lit the screen with.
 pub fn boot_device() -> Option<PciDevice> { GPUS.lock().iter().find(|g| g.boot).map(|g| g.pci) }
 
