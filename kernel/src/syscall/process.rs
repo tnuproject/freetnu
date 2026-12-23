@@ -75,8 +75,8 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         158 => sys_arch_prctl(a, b),
         160 => sys_prlimit(0, a as u32, b, 0),
         169 => sys_reboot(a, b, c),
-        170 => sys_setname(&HOSTNAME, a, b),
-        171 => sys_setname(&DOMAINNAME, a, b),
+        170 => sys_setname(false, a, b),
+        171 => sys_setname(true, a, b),
         186 => proc::current_pid() as i64,
         200 => sys_tgkill(0, a as u32, b as u32),
         201 => { let t = crate::time::now() as i64; if a != 0 { let _ = put(a, t); } t }
@@ -99,8 +99,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         155 => super::mount::sys_pivot_root(a, b),
         154 => super::compat::modify_ldt(a, b, c),
         272 => sys_unshare(a),
-        // setns: namespaces cannot be opened, so no descriptor is one
-        308 => match get_fd(a) { Ok(_) => EINVAL, Err(e) => e },
+        308 => proc::ns::setns(a, b),
         302 => sys_prlimit(a as u32, b as u32, c, d),
         318 if c as u32 & !7 != 0 || c & 6 == 6 => EINVAL,
         318 => match uslice_mut(a, (b as usize).min(1 << 20)) { Ok(s) => { crate::fs::file::random_bytes(s); s.len() as i64 } Err(e) => e },
@@ -206,7 +205,7 @@ fn sys_sigtimedwait(tf: &mut TrapFrame, set: u64, info: u64, ts: u64) -> i64 {
         if let Some(l) = proc::PROCS.lock().get_mut(&tgid) { let m = l.sig.pending & s & l.sig.mask; hit = take(l, m); }
     }
     if let Some(hit) = hit {
-        if info != 0 { if let Err(e) = put_bytes(info, &hit.bytes()) { return e; } }
+        if info != 0 { if let Err(e) = put_bytes(info, &hit.seen(&proc::with_current(|p| p.ns.pid.clone()))) { return e; } }
         return hit.sig as i64;
     }
     let ms = match timespec_ms(ts) { Ok(m) => m, Err(e) => return e };
@@ -245,12 +244,12 @@ fn sys_sigaltstack(ss: u64, old: u64) -> i64 {
 
 fn sys_kill(pid: i64, sig: u32) -> i64 {
     if sig > 64 { return EINVAL; }
-    let (my_pgid, me, uid) = proc::with_current(|p| (p.pgid, p.tgid, p.ruid));
+    let (my_pgid, me, uid, ns) = proc::with_current(|p| (p.pgid, p.tgid, p.ruid, p.ns.pid.clone()));
     let mut procs = proc::PROCS.lock();
     let targets: Vec<u32> = match pid {
         p if p > 0 => procs.values().filter(|q| q.tgid as i64 == p && q.is_leader()).map(|q| q.pid).collect(),
         0 => procs.values().filter(|q| q.pgid == my_pgid && q.is_leader() && q.pid != 0).map(|q| q.pid).collect(),
-        -1 => procs.values().filter(|q| q.pid > 1 && q.tgid != me && q.is_leader()).map(|q| q.pid).collect(),
+        -1 => procs.values().filter(|q| q.pid > 1 && q.tgid != me && q.is_leader() && (ns.is_none() || proc::ns::inner(&ns, q.pid) > 1)).map(|q| q.pid).collect(),
         p => procs.values().filter(|q| q.pgid as i64 == -p && q.is_leader() && q.pid != 0).map(|q| q.pid).collect(),
     };
     if targets.is_empty() { return ESRCH; }
@@ -258,7 +257,7 @@ fn sys_kill(pid: i64, sig: u32) -> i64 {
     for t in targets {
         if !may_signal(&procs, t, sig) { continue; }
         if t == 1 && sig != 0 && sig != 1 && sig != 15 && sig != 10 && sig != 12 { continue; } // init only takes signals it handles
-        if sig != 0 { signal::send_group(&mut procs, t, signal::Info::from(sig, signal::SI_USER, me, uid, 0)); }
+        if sig != 0 && !proc::ns::shielded(&procs, t, sig) { signal::send_group(&mut procs, t, signal::Info::from(sig, signal::SI_USER, me, uid, 0)); }
         sent += 1;
     }
     if sent == 0 { EPERM } else { 0 }
@@ -274,7 +273,7 @@ fn sys_tgkill(tgid: u32, tid: u32, sig: u32) -> i64 {
     match procs.get(&tid) {
         Some(p) if tgid == 0 || p.tgid == tgid => {
             if !may_signal(&procs, tid, sig) { return EPERM; }
-            if sig != 0 {
+            if sig != 0 && !proc::ns::shielded(&procs, tid, sig) {
                 let (me, uid) = procs.get(&proc::current_pid()).map_or((0, 0), |p| (p.tgid, p.ruid));
                 signal::send_info(&mut procs, tid, signal::Info::from(sig, signal::SI_TKILL, me, uid, 0));
             }
@@ -303,10 +302,12 @@ fn sys_sigqueue(tg: u32, pid: u32, sig: u32, info: u64) -> i64 {
     if (code >= 0 || code == signal::SI_TKILL) && pid != proc::current_pid() && pid != tgid() { return EPERM; }
     let mut i = signal::Info { sig, errno: i32::from_le_bytes([b[4], b[5], b[6], b[7]]), code, f: [0; 4] };
     for (k, v) in i.f.iter_mut().enumerate() { *v = u64::from_le_bytes(b[16 + 8 * k..24 + 8 * k].try_into().unwrap()); }
+    // (the sender's number, as it wrote it)
+    if code != signal::SI_TIMER { i.f[0] = i.f[0] & !0xffff_ffff | proc::ns::real(i.f[0] as u32) as u64; }
     let mut procs = proc::PROCS.lock();
     if !procs.get(&pid).is_some_and(|p| if tg != 0 { p.tgid == tg } else { p.is_leader() }) { return ESRCH; }
     if !may_signal(&procs, pid, sig) { return EPERM; }
-    if sig != 0 { if tg == 0 { signal::send_group(&mut procs, pid, i); } else { signal::send_info(&mut procs, pid, i); } }
+    if sig != 0 && !proc::ns::shielded(&procs, pid, sig) { if tg == 0 { signal::send_group(&mut procs, pid, i); } else { signal::send_info(&mut procs, pid, i); } }
     0
 }
 
@@ -340,6 +341,7 @@ fn sys_timer_create(clock: u64, ev: u64, out: u64) -> i64 {
         }
     };
     let me = tgid();
+    let tid = if tid != 0 { proc::ns::real(tid) } else { 0 };
     if tid != 0 && proc::PROCS.lock().get(&tid).map(|p| p.tgid) != Some(me) { return EINVAL; }
     let id = timers::create(timers::Timer { tgid: me, id: 0, clock, sig, tid, value, next: 0, interval: 0, missed: 0, overrun: 0 });
     if id < 0 { return id; }
@@ -434,7 +436,7 @@ fn sys_clock_gettime(clk: u64, out: u64) -> i64 {
         // the CPU clock of another process or thread (clock_getcpuclockid):
         // ~pid << 3 | 4 for a thread | 2
         c if (c as i32) < 0 => {
-            let (pid, thread) = (!(c as i32) as u32 >> 3, c & 4 != 0);
+            let (pid, thread) = (proc::ns::real(!(c as i32) as u32 >> 3), c & 4 != 0);
             if pid == 0 { if thread { proc::with_current(|p| p.cpu_us) } else { proc::cpu_time(tgid()).0 } }
             else if thread { match proc::PROCS.lock().get(&pid) { Some(p) => p.cpu_us, None => return EINVAL } }
             else if proc::exists(pid) { proc::cpu_time(pid).0 } else { return EINVAL }
@@ -514,8 +516,7 @@ fn sys_sysinfo_tnu(out: u64) -> i64 {
 
 fn sys_uname(out: u64) -> i64 {
     let mut u = [[0u8; 65]; 6];
-    let host = HOSTNAME.lock().clone();
-    let dom = DOMAINNAME.lock().clone();
+    let (host, dom) = match proc::with_current(|p| p.ns.uts.clone()) { Some(u) => (u.host.lock().clone(), u.domain.lock().clone()), None => (HOSTNAME.lock().clone(), DOMAINNAME.lock().clone()) };
     // inside a chroot (tuxjail) present a Linux-compatible identity
     let jailed = proc::with_current(|p| p.view.as_ref().is_some_and(|v| v.jail));
     let rel = alloc::format!("6.6.0-freetnu-{}", crate::RELEASE);
@@ -550,11 +551,16 @@ fn sys_syslog(action: i32, buf: u64, len: i64) -> i64 {
     }
 }
 
-fn sys_setname(m: &Mutex<String>, p: u64, len: u64) -> i64 {
-    if !is_root() { return EPERM; }
+fn sys_setname(domain: bool, p: u64, len: u64) -> i64 {
+    let (uts, may) = proc::with_current(|p| (p.ns.uts.clone(), p.ns_capable(&p.ns.uts.as_ref().and_then(|u| u.owner.clone()), CAP_SYS_ADMIN)));
+    if !may { return EPERM; }
     if len > 64 { return EINVAL; }
     let s = match uslice(p, len as usize) { Ok(s) => s, Err(e) => return e };
-    match core::str::from_utf8(s) { Ok(h) => { *m.lock() = String::from(h); 0 } Err(_) => EINVAL }
+    match core::str::from_utf8(s) { Ok(h) => {
+            let m = match (&uts, domain) { (Some(u), false) => &u.host, (Some(u), true) => &u.domain, (None, false) => &HOSTNAME, _ => &DOMAINNAME };
+            *m.lock() = String::from(h);
+            0
+        } Err(_) => EINVAL }
 }
 
 fn sys_reboot(m1: u64, m2: u64, cmd: u64) -> i64 {
@@ -635,7 +641,7 @@ fn cap_header(hdr: u64) -> Result<(usize, u32), i64> {
 fn sys_capget(hdr: u64, data: u64) -> i64 {
     let (words, pid) = match cap_header(hdr) { Ok(x) => x, Err(e) => return if data == 0 && e == EINVAL { 0 } else { e } };
     if data == 0 { return 0; }
-    let pid = if pid == 0 { proc::current_pid() } else { pid };
+    let pid = if pid == 0 { proc::current_pid() } else { proc::ns::real(pid) };
     let Some(c) = proc::PROCS.lock().get(&pid).map(|p| p.cred) else { return ESRCH };
     for w in 0..words {
         let part = |v: u64| (v >> (32 * w)) as u32;
@@ -646,7 +652,7 @@ fn sys_capget(hdr: u64, data: u64) -> i64 {
 
 fn sys_capset(hdr: u64, data: u64) -> i64 {
     let (words, pid) = match cap_header(hdr) { Ok(x) => x, Err(e) => return e };
-    if pid != 0 && pid != proc::current_pid() { return EPERM; }
+    if pid != 0 && proc::ns::real(pid) != proc::current_pid() { return EPERM; }
     let mut v = [0u64; 3];
     for w in 0..words {
         let d: [u32; 3] = match get(data + 12 * w as u64) { Ok(d) => d, Err(e) => return e };
@@ -661,13 +667,13 @@ fn sys_unshare(flags: u64) -> i64 {
     // CLONE_THREAD, CLONE_SIGHAND, CLONE_VM: nothing to do for one thread;
     // CLONE_FS: this thread gets a working directory of its own
     const SAME: u64 = proc::CLONE_THREAD | proc::CLONE_SIGHAND | proc::CLONE_VM;
-    if flags & !(SAME | proc::CLONE_FS | proc::CLONE_FILES | proc::CLONE_NEWNS | proc::CLONE_NEWUSER) != 0 { return EINVAL; }
+    if flags & !(SAME | proc::CLONE_FS | proc::CLONE_FILES | proc::CLONE_NEWNS | proc::CLONE_NEWUSER | proc::ns::ALL) != 0 { return EINVAL; }
     if flags & (SAME | proc::CLONE_NEWUSER) != 0 {
         let g = proc::PROCS.lock();
         let t = g.get(&proc::current_pid()).map_or(0, |p| p.tgid);
         if g.values().filter(|p| p.tgid == t && !matches!(p.state, State::Zombie(_))).count() > 1 { return EINVAL; }
     }
-    if flags & (proc::CLONE_NEWNS | proc::CLONE_NEWUSER) != 0 {
+    if flags & (proc::CLONE_NEWNS | proc::CLONE_NEWUSER | proc::ns::ALL) != 0 {
         match proc::new_namespaces(flags) { Ok(s) => proc::with_current(|p| s.enter(p)), Err(e) => return e }
     }
     if flags & (proc::CLONE_FS | proc::CLONE_NEWNS) != 0 { proc::with_current(|p| p.own_fs = true); }
@@ -802,7 +808,7 @@ fn sys_clone(tf: &mut TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, t
     if r > 0 && flags & PIDFD != 0 { let _ = put(ptid, super::pidfd::open(r as u32, false) as i32); }
     if r > 0 && flags & proc::CLONE_VFORK != 0 {
         // parent sleeps until the child execs or exits (no syscall restart)
-        tf.rax = r as u64;
+        tf.rax = proc::ns::show(r as u32) as u64;
         proc::with_current(|p| p.state = crate::proc::State::Blocked(Block::Vfork(r as u32)));
         crate::ptrace::cloned(r as u32, flags);
     }

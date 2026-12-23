@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicI64, Ordering};
 
 pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> Option<i64> {
     Some(match n {
-        // personality: the old one; the kernel looks at none of its bits
+        // personality: the old one. Of its bits only ADDR_NO_RANDOMIZE counts
         135 => proc::with_current(|p| { let old = p.persona; if a as u32 != u32::MAX { p.persona = a as u32; } old as i64 }),
         140 => getpriority(a as u32, b as u32),
         141 => setpriority(a as u32, b as u32, c as i32),

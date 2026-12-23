@@ -25,7 +25,14 @@ pub fn is_elf(d: &[u8]) -> bool { d.len() >= 64 && &d[0..4] == b"\x7fELF" }
 
 const ENOEXEC: i64 = -8;
 const PIE_BASE: u64 = 0x0000_5555_5555_4000;
-const INTERP_BASE: u64 = 0x0000_7f7f_f000_0000;
+
+/// Up to `bits` bits of pages: where something is put is not for others to
+/// know (ASLR).
+fn slide(on: bool, bits: u32) -> u64 {
+    let mut b = [0u8; 8];
+    if on { crate::fs::file::random_bytes(&mut b); }
+    (u64::from_le_bytes(b) & ((1 << bits) - 1)) << 12
+}
 
 struct Loaded { base: u64, entry: u64, phdr: u64, phnum: u64, phent: u64, end: u64, interp: Option<String> }
 
@@ -91,22 +98,30 @@ fn load_segments(space: &AddressSpace, d: &[u8], want_base: u64) -> Result<Loade
 pub fn load(space: &AddressSpace, d: &[u8], argv: &[String], envp: &[String], execfn: &str, cr: &Creds,
             read_interp: &dyn Fn(&str) -> Result<Vec<u8>, i64>) -> Result<Image, i64> {
     if is_elf(d) && d.len() >= 52 && d[4] == 1 { return load32(space, d, argv, envp, execfn, cr, read_interp); }
-    let main = load_segments(space, d, PIE_BASE)?;
+    // (debuggers ask for the same places each time; a set-id program does not listen)
+    let fixed = crate::proc::current_pid() != 0 && crate::proc::with_current(|p| p.persona & 0x4_0000 != 0) && !cr.secure; // ADDR_NO_RANDOMIZE
+    let random = crate::sysctl::RANDOMIZE.get() != 0 && !fixed;
+    let main = load_segments(space, d, PIE_BASE + slide(random, 28))?;
+    // mappings go downwards from here, the dynamic linker is right above
+    let top = crate::mm::paging::MMAP_TOP - slide(random, 28);
+    space.mmap_top.store(top, core::sync::atomic::Ordering::Relaxed);
     let mut entry = main.entry;
     let mut at_base = 0;
     if let Some(ip) = &main.interp {
         let idata = read_interp(ip)?;
-        let li = load_segments(space, &idata, INTERP_BASE)?;
+        let li = load_segments(space, &idata, top + slide(random, 8))?;
         if li.interp.is_some() { return Err(ENOEXEC); }
         entry = li.entry;
         at_base = li.base;
     }
 
     // stack: demand paged, the top 64 KiB populated now
-    let stack_base = USER_STACK_TOP - USER_STACK_SIZE;
-    space.add_vma(Vma { start: stack_base, end: USER_STACK_TOP, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "stack" });
-    if !space.map_user(USER_STACK_TOP - 0x10000, 0x10000, crate::mm::paging::prot_flags(PROT_READ | PROT_WRITE)) { return Err(-12); }
-    let mut sp = USER_STACK_TOP;
+    // (32 MiB at the end stay free: macOS programs want pages at 0x7fffffe00000)
+    let stack_top = USER_STACK_TOP - (32 << 20) - slide(random, 22);
+    let stack_base = stack_top - USER_STACK_SIZE;
+    space.add_vma(Vma { start: stack_base, end: stack_top, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "stack" });
+    if !space.map_user(stack_top - 0x10000, 0x10000, crate::mm::paging::prot_flags(PROT_READ | PROT_WRITE)) { return Err(-12); }
+    let mut sp = stack_top;
     let push_bytes = |b: &[u8], sp: &mut u64| -> u64 {
         *sp -= b.len() as u64;
         space.write(*sp, b);
@@ -133,13 +148,13 @@ pub fn load(space: &AddressSpace, d: &[u8], argv: &[String], envp: &[String], ex
     let platform = push_str("x86_64", &mut sp);
     let mut rnd = [0u8; 16];
     crate::fs::file::random_bytes(&mut rnd);
-    let random = push_bytes(&rnd, &mut sp);
+    let random_at = push_bytes(&rnd, &mut sp);
     sp &= !0xF;
     let hwcap = crate::arch::cpu::cpuid(1, 0).edx as u64;
     let auxv: [(u64, u64); 19] = [
         (3, main.phdr), (4, main.phent), (5, main.phnum), (6, 4096), (7, at_base), (8, 0), (9, main.entry),
         (11, cr.uid as u64), (12, cr.euid as u64), (13, cr.gid as u64), (14, cr.egid as u64),
-        (16, hwcap), (17, 100), (23, cr.secure as u64), (25, random), (31, execfn_p), (15, platform),
+        (16, hwcap), (17, 100), (23, cr.secure as u64), (25, random_at), (31, execfn_p), (15, platform),
         (51, 2048), // AT_MINSIGSTKSZ
         (0, 0),
     ];
@@ -153,16 +168,15 @@ pub fn load(space: &AddressSpace, d: &[u8], argv: &[String], envp: &[String], ex
     if table.len() % 2 == 1 { sp -= 8; }
     sp -= (table.len() * 8) as u64;
     let bytes: Vec<u8> = table.iter().flat_map(|w| w.to_le_bytes()).collect();
-    if USER_STACK_TOP - sp > 0x10000 - 0x100 {
+    if stack_top - sp > 0x10000 - 0x100 {
         // large environments: make sure the pages exist
-        if !space.map_user(sp & !0xfff, USER_STACK_TOP - 0x10000 - (sp & !0xfff), crate::mm::paging::prot_flags(PROT_READ | PROT_WRITE)) { return Err(-7); }
+        if !space.map_user(sp & !0xfff, stack_top - 0x10000 - (sp & !0xfff), crate::mm::paging::prot_flags(PROT_READ | PROT_WRITE)) { return Err(-7); }
     }
     if !space.write(sp, &bytes) { return Err(-14); }
-    if USER_STACK_TOP - sp > USER_STACK_SIZE / 4 { return Err(-7); } // E2BIG
+    if stack_top - sp > USER_STACK_SIZE / 4 { return Err(-7); } // E2BIG
 
     let brk = (main.end + 0xfff) & !0xfff;
-    // a little randomisation-free gap after the image, like Linux
-    let brk = brk + 0x1000;
+    let brk = brk + 0x1000 + slide(random, 13);
     space.add_vma(Vma { start: brk, end: brk, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "heap" });
     Ok(Image { entry, rsp: sp, brk, compat: false, args })
 }

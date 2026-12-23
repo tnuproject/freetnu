@@ -130,7 +130,7 @@ pub fn sys_futex(tf: &mut TrapFrame, uaddr: u64, op: u32, val: u32, timeout: u64
         // FUTEX_UNLOCK_PI
         7 => {
             let v: u32 = match get(uaddr) { Ok(v) => v, Err(e) => return e };
-            if v & TID_MASK != proc::current_pid() { return EPERM; }
+            if v & TID_MASK != proc::ns::show(proc::current_pid()) { return EPERM; }
             // release, then let one waiter retry (it marks the word again
             // when others are still queued)
             let w = match atomic_u32(uaddr) { Ok(w) => w, Err(e) => return e };
@@ -147,7 +147,8 @@ pub fn sys_futex(tf: &mut TrapFrame, uaddr: u64, op: u32, val: u32, timeout: u64
 /// timeouts) without boosting the owner's priority. Callers block like
 /// FUTEX_WAIT and retry the whole operation when woken.
 fn lock_pi(tf: &mut TrapFrame, uaddr: u64, private: bool, timeout: u64, cmd: u32, clock_rt: bool) -> i64 {
-    let me = proc::current_pid();
+    // (the word holds the number the program knows)
+    let me = proc::ns::show(proc::current_pid());
     woken();
     // fault the word in (and check it) before touching it atomically
     let w = match atomic_u32(uaddr) { Ok(w) => w, Err(e) => return e };
@@ -155,7 +156,7 @@ fn lock_pi(tf: &mut TrapFrame, uaddr: u64, private: bool, timeout: u64, cmd: u32
     loop {
         let v = w.load(SeqCst);
         let owner = v & TID_MASK;
-        if owner == 0 || !proc::exists(owner) {
+        if owner == 0 || !proc::exists(proc::ns::real(owner)) {
             let died = if owner != 0 { OWNER_DIED } else { v & OWNER_DIED };
             let more = if waiters(k) > 0 { WAITERS } else { 0 };
             if w.compare_exchange(v, me | died | more, SeqCst, SeqCst).is_ok() { return 0; }
@@ -194,6 +195,7 @@ pub fn sys_futex_waitv(tf: &mut TrapFrame, list: u64, n: u64, flags: u32, timeou
 /// A thread died with locks (set_robust_list): mark them, and let one of
 /// those who wait for each find out.
 pub fn robust_exit(procs: &mut BTreeMap<u32, Process>, space: &AddressSpace, head: u64, tid: u32, wide: bool) {
+    let tid = procs.get(&tid).map_or(tid, |p| proc::ns::inner(&p.ns.pid, tid));
     let word = |at: u64| -> Option<u64> {
         let mut b = [0u8; 8];
         space.read(at, &mut b[..if wide { 8 } else { 4 }]).then(|| u64::from_le_bytes(b))

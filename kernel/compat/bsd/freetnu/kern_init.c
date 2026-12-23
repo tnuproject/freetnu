@@ -31,6 +31,8 @@
 #include <machine/cpu.h>
 #include <machine/cpufunc.h>
 #include <machine/specialreg.h>
+#include <machine/isa_machdep.h>
+#include <dev/isa/isareg.h>
 
 #include <freetnu.h>
 
@@ -218,6 +220,9 @@ freetnu_bsd_init(void)
 	freetnu_cpu_init();
 	freetnu_uvm_init();
 	x86_bus_space_init();
+	/* the video BIOS and what else a PC has from 640 KiB to 1 MiB */
+	atdevbase = (u_long)freetnu_map_device(IOM_BEGIN,
+	    IOM_END - IOM_BEGIN, 0);
 	freetnu_clock_init();
 	freetnu_machine_init();
 	dma_alloc_init();

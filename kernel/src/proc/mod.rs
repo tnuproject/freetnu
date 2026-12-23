@@ -11,6 +11,7 @@
 //! tgid, gettid() the task id, like Linux.
 pub mod elf;
 pub mod cred;
+pub mod ns;
 pub mod signal;
 pub mod timers;
 
@@ -182,6 +183,8 @@ pub struct Process {
     /// capabilities and the like
     pub cred: cred::Cred,
     pub userns: cred::UserNsRef,
+    pub ns: ns::Set,
+    pub numbers: ns::Numbers,
     /// prctl: signal when the parent dies, dumpable, adopter of orphans
     pub pdeath: u32,
     pub dumpable: u32,
@@ -208,30 +211,28 @@ impl Process {
 
 pub const CLONE_NEWNS: u64 = 0x0002_0000;
 pub const CLONE_NEWUSER: u64 = 0x1000_0000;
-/// cgroup, uts, ipc, pid, net: refused, a program that asks for one relies
-/// on being isolated
-pub const CLONE_NEW_OTHER: u64 = 0x0200_0000 | 0x0400_0000 | 0x0800_0000 | 0x2000_0000 | 0x4000_0000;
 
 /// What unshare(2) and clone(2) change of a task.
-pub struct Spaces { view: Option<Arc<View>>, cwd_at: Option<Arc<Pos>>, userns: cred::UserNsRef, new_user: bool }
+pub struct Spaces { view: Option<Arc<View>>, cwd_at: Option<Arc<Pos>>, userns: cred::UserNsRef, new_user: bool, set: ns::Set }
 
 /// The current task's namespaces after `flags`. Walks paths, so it cannot
 /// be called with PROCS locked.
 pub fn new_namespaces(flags: u64) -> Result<Spaces, i64> {
-    if flags & CLONE_NEW_OTHER != 0 { return Err(-22); }
-    let (view, cwd, cwd_at, old, uid, gid, admin) = with_current(|p| (p.view.clone(), p.cwd.clone(), p.cwd_at.clone(), p.userns.clone(), p.uid, p.gid, p.cred.has(cred::CAP_SYS_ADMIN)));
+    let (set, view, cwd, cwd_at, old, uid, gid, admin) = with_current(|p| (p.ns.clone(), p.view.clone(), p.cwd.clone(), p.cwd_at.clone(), p.userns.clone(), p.uid, p.gid, p.cred.has(cred::CAP_SYS_ADMIN)));
     let new_user = flags & CLONE_NEWUSER != 0;
     let userns = if new_user {
         // in a chroot its new capabilities would lead out of it
         if view.as_ref().is_some_and(|v| crate::fs::mount::chrooted(v)) { return Err(-1); }
         Some(cred::UserNs::new(old, uid, gid)?)
     } else { old };
+    if flags & ns::ALL != 0 && !new_user && !admin { return Err(-1); }
+    let set = set.unshare(flags, &userns)?;
     let (view, cwd_at) = if flags & CLONE_NEWNS != 0 {
         if !new_user && !admin { return Err(-1); }
         let (v, c) = crate::fs::mount::unshare(view.as_deref(), &cwd, cwd_at.as_ref(), userns.clone())?;
         (Some(v), c)
     } else { (view, cwd_at) };
-    Ok(Spaces { view, cwd_at, userns, new_user })
+    Ok(Spaces { view, cwd_at, userns, new_user, set })
 }
 
 impl Spaces {
@@ -239,6 +240,7 @@ impl Spaces {
         p.view = self.view;
         p.cwd_at = self.cwd_at;
         p.userns = self.userns;
+        p.ns = self.set;
         // every capability in the new namespace, none outside it
         if self.new_user { p.cred = cred::Cred { sgid: p.cred.sgid, no_new_privs: p.cred.no_new_privs, ..cred::Cred::root() }; }
     }
@@ -383,7 +385,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         umask: 0o022, nofile: (DEF_FDS, MAX_FDS), brk_start: 0, brk: 0, start_ms: pit::uptime_ms(), cpu_us: 0, child_us: 0, dead_us: 0, stop: 0, report: 0, done: None, robust: 0, args_at: (0, 0, 0), trace: None, own_fs: false, pidfd: None, nice: 0, policy: 0, rtprio: 0, cpus: !0, persona: 0, limits: LIMITS, seccomp: None, deadline: 0, opening: None,
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: 0, interrupted: false,
         autoreap: false, exit_signal: 17, vfork_parent: 0, on_cpu: 0, home: 0, c32: Compat::default(),
-        cred: cred::Cred::root(), userns: None, pdeath: 0, dumpable: 1, subreaper: false,
+        cred: cred::Cred::root(), userns: None, ns: ns::Set::default(), numbers: ns::Numbers::none(), pdeath: 0, dumpable: 1, subreaper: false,
         kthread: false, kctx: false, kill: None, bsd: crate::compat::bsd::Task::none(),
     }
 }
@@ -484,24 +486,29 @@ pub const CLONE_CHILD_SETTID: u64 = 0x1000000;
 pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> i64 {
     // the memory of a thread group, and a working directory shared with it,
     // cannot be in two namespaces
-    if flags & CLONE_NEWUSER != 0 && flags & (CLONE_THREAD | CLONE_FS) != 0 || flags & CLONE_NEWNS != 0 && flags & CLONE_FS != 0 { return -22; }
-    let spaces = if flags & (CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEW_OTHER) != 0 { match new_namespaces(flags) { Ok(x) => Some(x), Err(e) => return e } } else { None };
+    if flags & CLONE_NEWUSER != 0 && flags & (CLONE_THREAD | CLONE_FS) != 0 || flags & CLONE_NEWNS != 0 && flags & CLONE_FS != 0 || flags & ns::NEWPID != 0 && flags & (CLONE_THREAD | CLONE_PARENT) != 0 { return -22; }
+    let spaces = if flags & (CLONE_NEWUSER | CLONE_NEWNS | ns::ALL) != 0 { match new_namespaces(flags) { Ok(x) => Some(x), Err(e) => return e } } else { None };
     let mut procs = PROCS.lock();
     let parent = procs.get(&current_pid()).unwrap();
     // RLIMIT_NPROC: tasks of the user
     let (uid, most) = (parent.ruid, parent.limits[6].0);
     if uid != 0 && !parent.capable(cred::CAP_SYS_RESOURCE) && procs.values().filter(|p| p.ruid == uid && !matches!(p.state, State::Zombie(_))).count() as u64 >= most { return -11; }
+    // where the child is born
+    let birth = spaces.as_ref().map_or_else(|| parent.ns.birth(), |s| s.set.birth());
+    let thread = flags & CLONE_THREAD != 0;
+    if thread && parent.ns.kids.is_some() { return -22; }
     let share_vm = flags & CLONE_VM != 0 && flags & CLONE_VFORK == 0;
     let space = if share_vm { parent.space.clone() } else {
         match parent.space.as_ref().and_then(|s| s.clone_user()) { Some(s) => Some(Arc::new(s)), None => return -12 }
     };
     let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
+    let numbers = match ns::Numbers::give(birth.clone(), pid) { Ok(n) => n, Err(e) => return e };
+    let (known, own) = (ns::inner(&parent.ns.pid, pid), ns::inner(&birth, pid));
     let mut kstack = new_kstack();
     let mut ctf = *tf;
     ctf.rax = 0;
     if stack != 0 { ctf.rsp = stack; }
     let frame = push_frame(&mut kstack, &ctf);
-    let thread = flags & CLONE_THREAD != 0;
     // live segment registers: the parent is current. A 64-bit TLS is an FS
     // base, with a null %fs; the base of a real selector is its descriptor's
     let settls = flags & CLONE_SETTLS != 0;
@@ -527,20 +534,21 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         exit_signal: if thread { 0 } else { (flags & 0xff) as u32 },
         vfork_parent: if flags & CLONE_VFORK != 0 { parent.pid } else { 0 },
         on_cpu: 0, home: 0, c32,
-        cred: parent.cred, userns: parent.userns.clone(), pdeath: 0, dumpable: parent.dumpable, subreaper: thread && parent.subreaper,
+        cred: parent.cred, userns: parent.userns.clone(), ns: parent.ns.clone(), numbers, pdeath: 0, dumpable: parent.dumpable, subreaper: thread && parent.subreaper,
         kthread: false, kctx: false, kill: None, bsd: crate::compat::bsd::Task::none(),
     };
     if let Some(s) = spaces { s.enter(&mut child); }
+    (child.ns.pid, child.ns.kids) = (birth, None);
     let child_space = child.space.clone();
     let parent_space = parent.space.clone();
     let parent_tgid = parent.tgid;
     procs.insert(pid, child);
     drop(procs);
     if flags & CLONE_PARENT_SETTID != 0 && ptid != 0 {
-        if let Some(s) = &parent_space { s.write(ptid, &(pid as i32).to_le_bytes()); }
+        if let Some(s) = &parent_space { s.write(ptid, &(known as i32).to_le_bytes()); }
     }
     if flags & CLONE_CHILD_SETTID != 0 && ctid != 0 {
-        if let Some(s) = &child_space { s.write(ctid, &(pid as i32).to_le_bytes()); }
+        if let Some(s) = &child_space { s.write(ctid, &(own as i32).to_le_bytes()); }
     }
     if !share_vm && !thread { crate::syscall::ipc::fork(parent_tgid, pid); }
     if flags & CLONE_VFORK == 0 { crate::ptrace::cloned(pid, flags); }
@@ -602,11 +610,22 @@ fn exit_one(procs: &mut BTreeMap<u32, Process>, pid: u32, status: i32, todo: &mu
     if let Some(f) = procs.get(&tgid).and_then(|p| p.pidfd.as_ref()) { f.ended(); }
     crate::drivers::console::release_display(tgid);
     // orphans go to the nearest ancestor that adopts them, or to init
-    let (mut heir, mut up) = (1, ppid);
-    while up > 1 {
+    let (mut heir, mut up) = (procs.get(&tgid).map_or(1, ns::reaper), ppid);
+    let first = heir;
+    while up > 1 && up != first {
         let Some(q) = procs.get(&up) else { break };
         if q.subreaper && !matches!(q.state, State::Zombie(_)) { heir = up; break; }
         up = q.ppid;
+    }
+    // the first process of a namespace takes the others with it
+    let others = ns::ended(procs, tgid);
+    if !others.is_empty() {
+        heir = procs.get(&tgid).map_or(1, ns::reaper);
+        for &q in &others {
+            // (nobody is left to wait for them)
+            if let Some(p) = procs.get_mut(&q) { p.autoreap = true; p.exit_signal = 0; }
+            todo.push((q, signal::Info::new(signal::SIGKILL, signal::SI_KERNEL)));
+        }
     }
     // (taken from the end: the parent hears of it last)
     let us = procs.get(&pid).map_or(0, |p| p.cpu_us + p.dead_us);
@@ -624,7 +643,7 @@ fn exit_one(procs: &mut BTreeMap<u32, Process>, pid: u32, status: i32, todo: &mu
         if q.ppid != tgid || q.tgid == tgid { continue; }
         q.ppid = heir;
         // the signal it was cloned with was for its parent, not for init
-        if q.is_leader() { q.exit_signal = SIGCHLD; }
+        if q.is_leader() && !others.contains(&q.pid) { q.exit_signal = SIGCHLD; }
         if q.pdeath != 0 { todo.push((q.pid, signal::Info::from(q.pdeath, signal::SI_USER, tgid, uid, 0))); }
         if let (true, true, State::Zombie(st)) = (heir != 1, q.is_leader(), &q.state) { todo.push((heir, signal::Info::child(SIGCHLD, q.pid, q.uid, *st, q.cpu_us / 1000))); }
     }
@@ -787,6 +806,7 @@ fn news(p: &Process, me: u32, options: u32, procs: &BTreeMap<u32, Process>) -> O
 }
 
 /// A child that was waited for: number, wait status, real uid, CPU time (µs).
+/// (`pid` as the caller knows it: a reaped task has no numbers any more)
 pub struct Waited { pub pid: u32, pub status: i32, pub uid: u32, pub us: u64 }
 
 /// wait4 semantics: Some if a child ended (it is reaped), stopped or went
@@ -800,18 +820,20 @@ pub fn try_wait(target: i64, options: u32) -> Result<Option<Waited>, i64> {
         has_child = true;
         if let Some(status) = news(p, me, options, &procs) { found = Some(Waited { pid: p.pid, status, uid: p.ruid, us: p.cpu_us + p.dead_us }); break; }
     }
-    let Some(w) = found else { return if has_child { Ok(None) } else { Err(-10) } };
+    let Some(mut w) = found else { return if has_child { Ok(None) } else { Err(-10) } };
+    let pid = w.pid;
+    w.pid = procs.get(&current_pid()).map_or(pid, |p| ns::inner(&p.ns.pid, pid));
     if options & WNOWAIT != 0 { return Ok(Some(w)); }
-    if let Some(p) = procs.get_mut(&w.pid).filter(|p| crate::ptrace::tracer(p) == me) {
+    if let Some(p) = procs.get_mut(&pid).filter(|p| crate::ptrace::tracer(p) == me) {
         if !matches!(p.state, State::Zombie(_)) {
             if let Some(t) = p.trace.as_mut().filter(|t| t.stopped.is_some() && !t.told) { t.told = true; return Ok(Some(w)); }
-        } else if !p.is_leader() { procs.remove(&w.pid); return Ok(Some(w)); }
+        } else if !p.is_leader() { procs.remove(&pid); return Ok(Some(w)); }
         else if p.ppid != me { p.trace = None; event(); return Ok(Some(w)); } // now its parent's turn
     }
-    let alive = procs.get_mut(&w.pid).is_some_and(|p| { p.report = 0; !matches!(p.state, State::Zombie(_)) });
+    let alive = procs.get_mut(&pid).is_some_and(|p| { p.report = 0; !matches!(p.state, State::Zombie(_)) });
     if !alive {
-        let threads: Vec<u32> = procs.values().filter(|t| t.tgid == w.pid).map(|t| t.pid).collect();
-        let below = procs.get(&w.pid).map_or(0, |p| p.child_us);
+        let threads: Vec<u32> = procs.values().filter(|t| t.tgid == pid).map(|t| t.pid).collect();
+        let below = procs.get(&pid).map_or(0, |p| p.child_us);
         for t in threads { if t != current_pid() { procs.remove(&t); } }
         if let Some(l) = procs.get_mut(&me) { l.child_us += w.us + below; }
     }
@@ -1069,6 +1091,8 @@ pub fn lead(procs: &mut BTreeMap<u32, Process>, pid: u32) -> u32 {
         core::mem::swap(&mut me.pidfd, &mut first.pidfd);
         core::mem::swap(&mut me.vfork_parent, &mut first.vfork_parent);
         core::mem::swap(&mut me.report, &mut first.report);
+        // (its numbers are those of the first thread now)
+        core::mem::swap(&mut me.numbers, &mut first.numbers);
         (me.start_ms, me.child_us, me.ppid) = (first.start_ms, first.child_us, first.ppid);
         me.autoreap = core::mem::replace(&mut first.autoreap, true);
         me.dead_us += first.dead_us;
@@ -1274,13 +1298,15 @@ pub struct ProcInfo {
 pub fn list(out: &mut [ProcInfo]) -> usize {
     let procs = PROCS.lock();
     let mut n = 0;
+    let ns = procs.get(&current_pid()).and_then(|p| p.ns.pid.clone());
+    let num = |v: u32| ns::inner(&ns, v);
     for p in procs.values() {
-        if p.pid == 0 || !p.is_leader() || n >= out.len() { continue; }
+        if p.pid == 0 || !ns::visible(&ns, p) || !p.is_leader() || n >= out.len() { continue; }
         let mut name = [0u8; 32];
         let b = p.name.as_bytes();
         name[..b.len().min(31)].copy_from_slice(&b[..b.len().min(31)]);
         out[n] = ProcInfo {
-            pid: p.pid, ppid: p.ppid, uid: p.uid, pgid: p.pgid,
+            pid: num(p.pid), ppid: num(p.ppid), uid: p.uid, pgid: num(p.pgid),
             state: if p.stop != 0 { b'T' } else { match p.state { State::Running => b'R', State::Ready => b'R', State::Blocked(_) => b'S', State::Zombie(_) => b'Z' } },
             _pad: [0; 7], cpu_ms: (p.cpu_us + p.dead_us) / 1000, mem_kb: p.mem_kb(), start_ms: p.start_ms, name,
         };

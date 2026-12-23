@@ -18,7 +18,10 @@ fn parse_path(sa: &[u8]) -> Result<String, i64> {
     if p[0] == 0 {
         // abstract namespace
         let name: Vec<u8> = p[1..].to_vec();
-        return Ok(alloc::format!("@{}", String::from_utf8_lossy(&name).trim_end_matches('\0')));
+        let name = String::from_utf8_lossy(&name);
+        let name = name.trim_end_matches('\0');
+        // (another network's have its number in front)
+        return Ok(match super::mine() { Some(n) => alloc::format!("@\x01{}\x01{}", n.id, name), None => alloc::format!("@{}", name) });
     }
     let end = p.iter().position(|&c| c == 0).unwrap_or(p.len());
     // ('@' marks an abstract name here)
@@ -29,7 +32,7 @@ fn parse_path(sa: &[u8]) -> Result<String, i64> {
 pub fn sockaddr(path: Option<String>) -> Vec<u8> {
     let mut b = alloc::vec![1u8, 0];
     if let Some(p) = path {
-        if let Some(a) = p.strip_prefix('@') { b.push(0); b.extend_from_slice(a.as_bytes()); }
+        if let Some(a) = p.strip_prefix('@') { let a = a.strip_prefix('\x01').and_then(|x| x.split_once('\x01')).map_or(a, |x| x.1); b.push(0); b.extend_from_slice(a.as_bytes()); }
         else { b.extend_from_slice(p.as_bytes()); b.push(0); } // as it was bound
     }
     b

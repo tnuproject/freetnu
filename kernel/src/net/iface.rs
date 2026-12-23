@@ -128,6 +128,13 @@ impl NetState {
         let was = i.flags & IFF_UP != 0;
         if up != was { i.driver.set_up(up); }
         if up { i.flags |= IFF_UP | IFF_RUNNING; } else { i.flags &= !(IFF_UP | IFF_RUNNING); }
+        // the loopback has its address as soon as it is up
+        if up && !was && i.kind == IfKind::Loopback {
+            let (no4, no6) = (i.v4.is_empty(), i.v6.is_empty());
+            if no4 { self.add_addr4(idx, [127, 0, 0, 1], 8); }
+            if no6 { self.add_addr6(idx, addr::LOOPBACK6, 128, 0); }
+            return;
+        }
         if up && !was && i.kind != IfKind::Loopback {
             // IPv6 link-local address + router solicitation (SLAAC)
             let ll = addr::link_local(&i.mac);

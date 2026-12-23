@@ -584,9 +584,9 @@ static char stack[65536] __attribute__((aligned(16)));
 static void t_flags(void) {
     int fd = open("/dev/null", O_RDONLY), st;
     FAILS(syscall(SYS_setns, fd, 0), EINVAL); FAILS(syscall(SYS_setns, 99, 0), EBADF);
-    int f[] = {CLONE_NEWPID, CLONE_NEWNET, CLONE_NEWUTS, CLONE_NEWIPC, CLONE_NEWCGROUP, 0x80, 1};
+    int f[] = {0x80, 1, 0x40000}; /* time namespaces, no flag at all */
     for (unsigned i = 0; i < sizeof f / sizeof *f; i++) { FAILS(unshare(f[i]), EINVAL); FAILS(unshare(f[i] | CLONE_NEWNS), EINVAL); }
-    for (int i = 0; i < 5; i++) FAILS(syscall(SYS_clone, f[i] | SIGCHLD, 0, 0, 0, 0), EINVAL);
+    FAILS(syscall(SYS_clone, CLONE_NEWPID | CLONE_PARENT | SIGCHLD, 0, 0, 0, 0), EINVAL);
     FAILS(syscall(SYS_clone, CLONE_NEWNS | CLONE_FS | SIGCHLD, 0, 0, 0, 0), EINVAL);
     waitpid(clone(unsharer, stack + sizeof stack, CLONE_FILES | SIGCHLD, &fd), &st, 0);
     CHECK(st == 0 && fcntl(fd, F_GETFD) == 0, "unshare(CLONE_FILES) shares");

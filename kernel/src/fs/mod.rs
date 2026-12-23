@@ -2,6 +2,7 @@ pub mod vfs;
 pub mod locks;
 pub mod mount;
 pub mod volume;
+pub mod overlay;
 pub mod epoll;
 pub mod file;
 pub mod initrd;

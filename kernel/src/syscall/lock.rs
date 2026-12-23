@@ -59,7 +59,7 @@ pub fn fcntl(tf: &mut TrapFrame, f: &FileRef, cmd: u32, arg: u64) -> i64 {
                 b[2..4].fill(0);
                 b[8..16].copy_from_slice(&x.start.to_le_bytes());
                 b[16..24].copy_from_slice(&(if x.end == u64::MAX { 0 } else { x.end - x.start }).to_le_bytes());
-                b[24..28].copy_from_slice(&match x.owner { Owner::Process(p) => p as i32, _ => -1 }.to_le_bytes());
+                b[24..28].copy_from_slice(&match x.owner { Owner::Process(p) => proc::ns::show(p) as i32, _ => -1 }.to_le_bytes());
             }
         }
         return match put(arg, b) { Ok(()) => 0, Err(e) => e };

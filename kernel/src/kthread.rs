@@ -251,6 +251,9 @@ pub fn exit() -> ! {
     unreachable!()
 }
 
+/// Leave the current task for good (it is a zombie already).
+pub unsafe fn leave() -> ! { kswitch(); unreachable!() }
+
 /// Threads asked for before there was a process table (drivers attach
 /// early): started by `init`.
 static EARLY: Mutex<alloc::vec::Vec<(alloc::string::String, Entry)>> = Mutex::new(alloc::vec::Vec::new());

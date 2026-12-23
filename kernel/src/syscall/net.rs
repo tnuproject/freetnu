@@ -60,10 +60,12 @@ fn new_sock_fd(s: SocketRef, flags: u32) -> i64 {
 }
 
 /// The network code asks for uid 0: what a capability gives.
-pub(super) fn net_uid(cap: u32) -> u32 { if capable(cap) { 0 } else { creds().0.max(1) } }
+pub(super) fn net_uid(cap: u32) -> u32 { if net_capable(cap) { 0 } else { creds().0.max(1) } }
 
+/// A capability over the network the caller is in.
+pub fn net_capable(cap: u32) -> bool { proc::with_current(|p| match &p.ns.net { Some(n) => p.ns_capable(&n.owner, cap), None => p.capable(cap) }) }
 /// May the caller change the network?
-pub fn net_admin() -> bool { capable(crate::proc::cred::CAP_NET_ADMIN) }
+pub fn net_admin() -> bool { net_capable(crate::proc::cred::CAP_NET_ADMIN) }
 
 fn sock_creds() -> socket::Creds { let (uid, gid) = creds(); socket::Creds { uid, gid, pid: proc::with_current(|p| p.tgid) } }
 
@@ -76,9 +78,9 @@ fn sys_socketpair(domain: u16, ty: u32, _proto: u32, out: u64) -> i64 {
     if let Err(e) = check(out, 8, true) { return e; }
     let c = sock_creds();
     let (a, b) = crate::net::with(|n| crate::net::unix::socketpair(n, ty & 0xf, c.uid, c.pid, c.gid));
-    let fa = new_sock_fd(Arc::new(SockHandle { id: a, netlink: false }), ty);
+    let fa = new_sock_fd(Arc::new(SockHandle { id: a, netlink: false, ns: None }), ty);
     if fa < 0 { return fa; }
-    let fb = new_sock_fd(Arc::new(SockHandle { id: b, netlink: false }), ty);
+    let fb = new_sock_fd(Arc::new(SockHandle { id: b, netlink: false, ns: None }), ty);
     if fb < 0 { close_fd(fa as u64); return fb; }
     let _ = put(out, [fa as i32, fb as i32]);
     0
@@ -191,7 +193,7 @@ fn sys_sendmsg(tf: &mut TrapFrame, fd: u64, msg: u64, flags: u32) -> i64 {
             if level == 1 && ty == 2 {
                 if len != 28 { return EINVAL; }
                 let v = |k: usize| u32::from_le_bytes(c[off + 16 + k * 4..off + 20 + k * 4].try_into().unwrap());
-                let (pid, uid, gid) = (v(0), proc::cred::real_id(v(1), false), proc::cred::real_id(v(2), true));
+                let (pid, uid, gid) = (proc::ns::real(v(0)), proc::cred::real_id(v(1), false), proc::cred::real_id(v(2), true));
                 let (Some(uid), Some(gid)) = (uid, gid) else { return EINVAL };
                 let may = proc::with_current(|p| (p.tgid == pid || p.capable(CAP_SYS_ADMIN)) && ([p.uid, p.ruid, p.suid].contains(&uid) || p.capable(proc::cred::CAP_SETUID)) && ([p.gid, p.rgid, p.cred.sgid].contains(&gid) || p.capable(proc::cred::CAP_SETGID)));
                 if !may { return EPERM; }
@@ -262,6 +264,7 @@ fn sys_recvmsg(tf: &mut TrapFrame, fd: u64, msg: u64, flags: u32) -> i64 {
     };
     if let Some((pid, uid, gid)) = r.cred {
         let (uid, gid) = proc::cred::view_ids(uid, gid);
+        let pid = proc::ns::show(pid);
         tell(1, 2, &[pid.to_le_bytes(), uid.to_le_bytes(), gid.to_le_bytes()].concat()); // SCM_CREDENTIALS
     }
     if let Some((idx, dst)) = r.pktinfo {

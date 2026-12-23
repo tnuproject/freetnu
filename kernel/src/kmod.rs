@@ -36,6 +36,7 @@ use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 use spin::Mutex;
 
 pub const DIR: &str = "/lib/modules/freetnu";
@@ -466,12 +467,50 @@ fn load_one(name: &str, depth: u32) -> Result<(), Refusal> {
     crate::klog!("kmod: {} loaded: {} KiB, {} symbols bound, built for this kernel ({})", name, pages * 4, parsed.fixups.len(), &hex(build_id())[..12]);
     IMAGES.lock().push(Image { name: String::from(name), base, pages, state: State::Live, exports });
     // the image's own start: registers its drivers, attaches to hardware
+    STARTING.store(crate::proc::current_pid(), Ordering::Relaxed);
     let r = init();
+    // (kmodcrash=NAME: is a driver that fails given up properly?)
+    if crate::cmdline_arg("kmodcrash") == Some(name) { unsafe { core::ptr::read_volatile(core::hint::black_box(20) as *const u32); } }
+    STARTING.store(0, Ordering::Relaxed);
     if r != 0 {
         if let Some(i) = IMAGES.lock().iter_mut().find(|i| i.name == name) { i.state = State::Failed(r); }
         return Err(Refusal(if r < 0 && r > -4096 { r as i64 } else { -5 }, format!("its start failed with {}", r)));
     }
     Ok(())
+}
+
+/// The task that runs a driver's start (0: none).
+static STARTING: AtomicU32 = AtomicU32::new(0);
+
+/// A driver image did something the kernel cannot go on from (`what`) in the
+/// current task. While it starts, or in a thread of its own after that
+/// failed, the machine is worth more than the driver: the image is given up,
+/// its devices are silenced, and the display stays on the firmware's
+/// framebuffer. True: the caller ends the task with `abandon`. What the
+/// driver had locked or half done stays that way; nothing calls it again.
+pub fn give_up(what: &str, rip: u64) -> bool {
+    let pid = crate::proc::current_pid();
+    if pid == 0 || crate::arch::smp::this().in_irq != 0 { return false; }
+    let start = STARTING.load(Ordering::Relaxed) == pid;
+    // (interrupts are off and this task may have been in the middle of
+    // anything: no waiting for locks here)
+    let Some(mut images) = IMAGES.try_lock() else { return false };
+    let at = images.iter().position(|i| rip >= i.base && rip < i.base + i.pages * PAGE);
+    let failed = at.map_or(false, |i| images[i].state != State::Live);
+    if !start && !failed { return false; }
+    let place = at.map(|i| format!("{}+{:#x}", images[i].name, rip - images[i].base)).unwrap_or_else(|| format!("{:#x}", rip));
+    if start { if let Some(i) = images.last_mut() { i.state = State::Failed(-5); } }
+    drop(images);
+    STARTING.store(0, Ordering::Relaxed);
+    crate::klog!("\x1b[31mkmod: a driver failed: {} at {}\x1b[0m", what, place);
+    if start { crate::drivers::gpu::give_up(); }
+    true
+}
+
+/// The end of the task `give_up` was about.
+pub extern "C" fn abandon() -> ! {
+    crate::proc::exit_current(1);
+    unsafe { crate::kthread::leave(); }
 }
 
 /// Load `NAME.kmod` for the kernel itself.

@@ -225,6 +225,11 @@ with UMIP programs cannot read the descriptor table addresses;
 kernel functions check a stack guard word.
 .El
 .Pp
+64-bit programs, their libraries, heaps and stacks are at addresses that
+differ in every run
+.Pq Va kernel.randomize_va_space No in Xr sysctl 8 ;
+32-bit programs are not.
+.Pp
 .Pa /dev/random ,
 .Pa /dev/urandom
 and
@@ -247,11 +252,6 @@ user, or if it is privileged.
 is readable by the owner of the process only.
 .Ss What is not there
 .Bl -bullet
-.It
-No address space randomization for programs.
-Executables, their loader, libraries and stack are at the same addresses
-in every run, which makes a memory error in a program much easier to
-exploit.
 .It
 No mitigations for the speculative execution flaws of processors, and no
 separate page tables for the kernel.

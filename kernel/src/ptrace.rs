@@ -55,6 +55,8 @@ pub struct Trace {
 static TRACED: AtomicU32 = AtomicU32::new(0);
 pub fn any() -> bool { TRACED.load(Ordering::Relaxed) != 0 }
 
+/// The caller's process namespace.
+fn view() -> proc::ns::PidNsRef { PROCS.lock().get(&proc::current_pid()).and_then(|p| p.ns.pid.clone()) }
 fn status(sig: u32, event: u32) -> i32 { (0x7f | sig << 8 | event << 16) as i32 }
 
 impl Trace {
@@ -348,6 +350,7 @@ pub fn sys_ptrace(req: u64, pid: u32, addr: u64, data: u64) -> i64 {
         if !seize { signal::send_info(&mut procs, pid, Info::new(SIGSTOP, signal::SI_USER)); }
         return 0;
     }
+    let ns = view();
     let mut procs = PROCS.lock();
     let Some(p) = procs.get_mut(&pid).filter(|p| tracer(p) == me && !matches!(p.state, State::Zombie(_))) else { return ESRCH };
     if req == 8 { signal::send_info(&mut procs, pid, Info::new(signal::SIGKILL, signal::SI_USER)); return 0; }
@@ -404,14 +407,15 @@ pub fn sys_ptrace(req: u64, pid: u32, addr: u64, data: u64) -> i64 {
             0
         }
         0x4200 => { if data & !(O_ALL as u64) != 0 { return EINVAL; } t.opts = data as u32; 0 }
-        0x4201 => { let m = t.msg; ok(put(data, m)) }
-        0x4202 => { let i = t.info; ok(put_bytes(data, &i.bytes())) }
+        0x4201 => { let m = t.msg; ok(put(data, if t.stopped.is_some_and(|s| (1..=5).contains(&(s >> 16))) { crate::proc::ns::inner(&ns, m as u32) as u64 } else { m })) }
+        0x4202 => { let i = t.info; ok(put_bytes(data, &i.seen(&ns))) }
         0x4203 => match uslice(data, 128) {
             Ok(b) => {
                 let w = |o: usize| i32::from_le_bytes(b[o..o + 4].try_into().unwrap());
                 let mut i = Info { sig: w(0) as u32, errno: w(4), code: w(8), f: [0; 4] };
                 for (k, v) in i.f.iter_mut().enumerate() { *v = u64::from_le_bytes(b[16 + 8 * k..24 + 8 * k].try_into().unwrap()); }
                 if i.sig == 0 || i.sig > 64 { return EINVAL; }
+                if ns.is_some() && i.code != signal::SI_TIMER && i.code <= 0 { i.f[0] = i.f[0] & !0xffff_ffff | crate::proc::ns::outer(&ns, i.f[0] as u32).unwrap_or(0) as u64; }
                 t.info = i;
                 0
             }
@@ -424,7 +428,7 @@ pub fn sys_ptrace(req: u64, pid: u32, addr: u64, data: u64) -> i64 {
             // PTRACE_PEEKSIGINFO: struct { u64 off; u32 flags; s32 nr }
             let [off, n]: [u64; 2] = match get(addr) { Ok(v) => v, Err(e) => return e };
             let list: Vec<Info> = if n as u32 & 1 != 0 { Vec::new() } else { p.sig.queue.iter().skip(off as usize).take((n >> 32) as usize).copied().collect() };
-            for (i, x) in list.iter().enumerate() { if put_bytes(data + 128 * i as u64, &x.bytes()).is_err() { return EFAULT; } }
+            for (i, x) in list.iter().enumerate() { if put_bytes(data + 128 * i as u64, &x.seen(&ns)).is_err() { return EFAULT; } }
             list.len() as i64
         }
         0x420a if addr == 8 => { let m = p.sig.mask; ok(put(data, m)) }

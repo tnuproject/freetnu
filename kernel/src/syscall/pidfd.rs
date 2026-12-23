@@ -65,7 +65,7 @@ pub fn sys_send_signal(fd: u64, sig: u32, info: u64, flags: u32) -> i64 {
     }
     let mut procs = proc::PROCS.lock();
     match (procs.get(&proc::current_pid()), procs.get(&pid)) { (Some(m), Some(t)) if cred::may_signal(m, t, sig) => {} (_, None) => return ESRCH, _ => return EPERM }
-    if sig != 0 { signal::send_group(&mut procs, pid, i); }
+    if sig != 0 && !proc::ns::shielded(&procs, pid, sig) { signal::send_group(&mut procs, pid, i); }
     0
 }
 

@@ -64,7 +64,8 @@ fn name(p: u64) -> Result<String, i64> {
     if s.is_empty() { return Err(EINVAL); }
     if s.contains('/') { return Err(EACCES); }
     if s.len() > 255 { return Err(ENAMETOOLONG); }
-    Ok(s)
+    // (those of another IPC namespace have its number before the name)
+    Ok(match proc::with_current(|p| p.ns.ipc.as_ref().map(|i| i.id)) { Some(id) => alloc::format!("{}/{}", id, s), None => s })
 }
 
 fn open(at: u64, flags: u32, mode: u32, attr: u64) -> i64 {

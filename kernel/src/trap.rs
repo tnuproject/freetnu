@@ -73,6 +73,10 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                 // logged; allowed once more unless smap=strict
             } else if v == 14 && proc::handle_fault(cpu::read_cr2(), tf.error & 2 != 0) {
                 // kernel touching a demand-paged user buffer
+            } else if crate::kmod::give_up(&alloc::format!("{} (address {:#x})", EXC_NAMES[v as usize], cpu::read_cr2()), tf.rip) {
+                backtrace(tf.rbp);
+                tf.rip = crate::kmod::abandon as usize as u64;
+                tf.rsp = (tf.rsp & !15) - 8;
             } else {
                 kernel_fault(tf);
             }

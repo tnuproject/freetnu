@@ -45,6 +45,15 @@ impl Info {
         let (code, v) = child_code(status);
         Info { sig, errno: 0, code, f: [pid as u64 | (uid as u64) << 32, v as u32 as u64, cpu_ms / 10, 0] }
     }
+    /// The structure for a program in process namespace `ns`: who sent it has
+    /// another number there.
+    pub fn seen(&self, ns: &super::ns::PidNsRef) -> [u8; 128] {
+        let who = if self.sig == SIGCHLD && self.code > 0 { self.code != SI_KERNEL } else { self.code <= 0 && self.code != SI_TIMER };
+        if ns.is_none() || !who { return self.bytes(); }
+        let mut i = *self;
+        i.f[0] = i.f[0] & !0xffff_ffff | super::ns::inner(ns, i.f[0] as u32) as u64;
+        i.bytes()
+    }
     pub fn bytes(&self) -> [u8; 128] {
         let mut b = [0u8; 128];
         b[0..4].copy_from_slice(&self.sig.to_le_bytes());
@@ -233,6 +242,8 @@ pub fn send_info(procs: &mut BTreeMap<u32, Process>, pid: u32, info: Info) -> bo
     if !blocked {
         if act.handler == SIG_IGN { return true; }
         if act.handler == SIG_DFL && default_action(sig) == Default::Ignore { return true; }
+        // the first process of a namespace gets only what it handles
+        if act.handler == SIG_DFL && sig != SIGSTOP && super::ns::is_init(p) { return true; }
     }
     let bit = 1u64 << (sig - 1);
     // an ordinary signal is pending once, with what was said first
@@ -454,7 +465,7 @@ pub fn deliver(tf: &mut TrapFrame) -> bool {
         let restore_mask = p.sig.saved_mask.take().unwrap_or(p.sig.mask);
         w(&mut buf, u + 296, restore_mask); // uc_sigmask
         let i = 8 + 304;
-        buf[i..i + 128].copy_from_slice(&info.bytes());
+        buf[i..i + 128].copy_from_slice(&info.seen(&p.ns.pid));
         if !space.write(fp_addr, &fpu.0[..fsz as usize]) || !space.write(frame, &buf) {
             let tgid = p.tgid;
             crate::klog!("{}[{}]: cannot build signal frame - killed", p.name, pid);
@@ -552,7 +563,7 @@ fn frame32(p: &mut Process, tf: &mut TrapFrame, space: &crate::mm::paging::Addre
     w(&mut b, 8, (frame + F32_INFO) as u32);
     w(&mut b, 12, (frame + F32_UC) as u32);
     // siginfo
-    let info = crate::syscall::compat::siginfo32(&info.bytes());
+    let info = crate::syscall::compat::siginfo32(&info.seen(&p.ns.pid));
     b[F32_INFO as usize..F32_INFO as usize + 128].copy_from_slice(&info);
     // ucontext
     let u = F32_UC;

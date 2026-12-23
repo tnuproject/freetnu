@@ -230,6 +230,7 @@ pub fn mount_opts(vol: u16) -> (bool, String) {
 
 /// Is `vol` mounted read-only (or gone)?
 pub fn read_only(vol: u16) -> bool {
+    if vol == super::overlay::OVERLAY { return false; } // (its mount says so)
     VOLS.lock().iter().find(|v| v.id == vol).map(|v| v.opts.ro).unwrap_or(true)
 }
 
