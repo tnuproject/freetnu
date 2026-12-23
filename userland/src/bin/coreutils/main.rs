@@ -9,6 +9,8 @@ use tnu::{env, fs, process, sys, term, time, users, util};
 extern crate alloc;
 
 mod awk;
+mod copy;
+mod extra;
 mod find;
 mod misc;
 mod sed;
@@ -22,22 +24,23 @@ type Util = fn(&[String]) -> i32;
 
 const UTILS: &[(&str, Util)] = &[
     ("arch", arch), ("base64", base64), ("basename", basename), ("cal", cal), ("cat", cat), ("chmod", chmod),
-    ("chown", chown), ("clear", clear), ("cmp", cmp), ("cp", cp), ("cut", cut), ("date", date), ("dd", dd), ("df", df),
+    ("chown", chown), ("clear", clear), ("cmp", cmp), ("cp", copy::cp), ("cut", cut), ("date", date), ("dd", dd), ("df", df),
     ("diff", diff), ("dirname", dirname), ("dmesg", dmesg), ("du", du), ("echo", echo), ("env", envcmd),
     ("expr", expr), ("false", |_| 1), ("fetch", fetch), ("file", file), ("find", find::main), ("free", free), ("grep", grep),
     ("groups", groups), ("head", head), ("hexdump", xxd), ("hostname", hostname), ("id", id), ("kill", kill),
-    ("killall", killall), ("less", more), ("ln", ln), ("loadkeys", loadkeys), ("kbdmap", kbdmap), ("tzsetup", tzsetup), ("getfattr", getfattr), ("setfattr", setfattr), ("getfacl", getfacl), ("setfacl", setfacl), ("logname", whoami), ("ls", ls),
+    ("killall", killall), ("less", more), ("ln", copy::ln), ("loadkeys", loadkeys), ("kbdmap", kbdmap), ("tzsetup", tzsetup), ("getfattr", getfattr), ("setfattr", setfattr), ("getfacl", getfacl), ("setfacl", setfacl), ("logname", whoami), ("ls", ls),
     ("lsblk", lsblk), ("pgrep", pgrep), ("pkill", pgrep), ("egrep", grep), ("lspci", lspci), ("mkdir", mkdir), ("mktemp", mktemp), ("more", more), ("mount", mount),
-    ("mv", mv), ("nl", nl), ("nproc", |_| { println!("{}", tnu::util::ncpus()); 0 }), ("printenv", printenv), ("printf", printf),
+    ("mv", copy::mv), ("nl", nl), ("nproc", extra::nproc), ("printenv", printenv), ("printf", printf),
     ("ps", ps), ("pwd", |_| { println!("{}", sys::getcwd()); 0 }), ("readlink", readlink), ("realpath", realpath),
     ("reset", |_| { print!("\x1bc"); term::cooked(); 0 }), ("rev", rev), ("rm", rm), ("rmdir", rmdir), ("seq", seq),
     ("sha256sum", sums), ("sha1sum", sums), ("sha512sum", sums), ("md5sum", sums), ("cksum", cksum), ("od", od),
     ("sed", sed::main), ("awk", awk::main), ("fgrep", grep), ("paste", paste), ("comm", comm), ("fold", fold), ("tac", tac), ("expand", expand), ("unexpand", expand), ("strings", strings), ("split", split),
-    ("timeout", timeout), ("nohup", nohup), ("nice", nice), ("install", install), ("truncate", truncate), ("mkfifo", mkfifo), ("getconf", getconf), ("sleep", sleep), ("sort", sort), ("stat", stat), ("stty", stty), ("sysctl", sysctl), ("sync", |_| { tnu::sys::sync(); 0 }), ("ktrace", ktrace),
+    ("timeout", timeout), ("nohup", nohup), ("nice", nice), ("install", install), ("truncate", truncate), ("mkfifo", mkfifo), ("getconf", getconf), ("sleep", sleep), ("sort", sort), ("stat", extra::stat), ("stty", stty), ("sysctl", sysctl), ("sync", |_| { tnu::sys::sync(); 0 }), ("ktrace", ktrace),
     ("tail", tail), ("tar", tar), ("tee", tee), ("test", test), ("[", test), ("top", top), ("touch", touch),
     ("tr", tr), ("true", |_| 0), ("tty", |_| { match sys::readlink("/proc/self/fd/0") { Ok(p) if p.starts_with("/dev/") => { println!("{}", if p == "/dev/console" { "/dev/tty1" } else { &p }); 0 } _ => { println!("not a tty"); 1 } } }), ("umount", umount),
     ("uname", uname), ("uniq", uniq), ("uptime", uptime), ("users", whoami), ("watch", watch), ("wc", wc),
     ("which", which), ("who", who), ("whoami", whoami), ("xargs", xargs), ("xxd", xxd), ("yes", yes),
+    ("gzip", extra::gzip), ("gunzip", extra::gzip), ("zcat", extra::gzip), ("setsid", extra::setsid), ("flock", extra::flock), ("chroot", extra::chroot), ("pidof", extra::pidof), ("renice", extra::renice), ("taskset", extra::taskset), ("ionice", extra::ionice), ("chrt", extra::ionice), ("stdbuf", extra::ionice), ("getent", extra::getent), ("getopt", extra::getopt), ("chgrp", extra::chgrp), ("mknod", extra::mknod), ("link", extra::link), ("unlink", extra::unlink), ("mountpoint", extra::mountpoint), ("findmnt", extra::findmnt), ("shuf", extra::shuf), ("fmt", extra::fmt), ("join", extra::join), ("column", extra::column), ("factor", extra::factor), ("numfmt", extra::numfmt), ("tsort", extra::tsort), ("base32", extra::base32), ("dir", extra::dir), ("vdir", extra::dir), ("lscpu", extra::lscpu), ("lsmod", extra::lsmod), ("blkid", extra::blkid), ("vmstat", extra::vmstat), ("logger", extra::logger), ("hwclock", extra::hwclock), ("chvt", extra::chvt), ("locale", extra::locale), ("tput", extra::tput), ("wget", extra::wget), ("ip", extra::ip), ("ss", extra::ss),
     ("man", tnu::man::man), ("apropos", tnu::man::apropos), ("whatis", tnu::man::whatis),
 ];
 
@@ -350,51 +353,6 @@ fn rm(a: &[String]) -> i32 {
     st
 }
 
-fn cp(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    let rec = o.has('r') || o.has('R') || o.has('a');
-    if o.rest.len() < 2 { eprintln!("cp: missing destination file operand"); return 1; }
-    let (srcs, dst) = o.rest.split_at(o.rest.len() - 1);
-    let dst = &dst[0];
-    let dst_dir = fs::is_dir(dst);
-    if srcs.len() > 1 && !dst_dir { eprintln!("cp: target '{}' is not a directory", dst); return 1; }
-    let mut st = 0;
-    for s in srcs {
-        let target = if dst_dir { fs::join(dst, fs::basename(s)) } else { dst.clone() };
-        if o.has('n') && fs::exists(&target) { continue; }
-        let r = if fs::is_dir(s) { if !rec { eprintln!("cp: -r not specified; omitting directory '{}'", s); st = 1; continue; } fs::copy_tree(s, &target) } else { fs::copy_file(s, &target) };
-        match r { Err(e) => st = err("cp", s, e), Ok(()) => if o.has('v') { println!("'{}' -> '{}'", s, target); } }
-    }
-    st
-}
-
-fn mv(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    if o.rest.len() < 2 { eprintln!("mv: missing destination file operand"); return 1; }
-    let (srcs, dst) = o.rest.split_at(o.rest.len() - 1);
-    let dst = &dst[0];
-    let dst_dir = fs::is_dir(dst);
-    let mut st = 0;
-    for s in srcs {
-        let target = if dst_dir { fs::join(dst, fs::basename(s)) } else { dst.clone() };
-        let r = sys::rename(s, &target);
-        if r < 0 { st = err("mv", &format!("cannot move '{}' to '{}'", s, target), r); } else if o.has('v') { println!("renamed '{}' -> '{}'", s, target); }
-    }
-    st
-}
-
-fn ln(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    if o.rest.is_empty() { eprintln!("ln: missing file operand"); return 1; }
-    let target = &o.rest[0];
-    let link = o.rest.get(1).cloned().unwrap_or_else(|| fs::basename(target).to_string());
-    let link = if fs::is_dir(&link) { fs::join(&link, fs::basename(target)) } else { link };
-    if o.has('f') { sys::unlink(&link); }
-    let r = if o.has('s') { sys::symlink(target, &link) } else { sys::link(target, &link) };
-    if r < 0 { return err("ln", &format!("failed to create link '{}'", link), r); }
-    0
-}
-
 fn touch(a: &[String]) -> i32 {
     let o = opts(a, "");
     let mut st = 0;
@@ -456,25 +414,6 @@ fn chown(a: &[String]) -> i32 {
         r
     }
     for p in &o.rest[1..] { let r = walk(p, uid, gid, o.has('R')); if r < 0 { st = err("chown", p, r); } }
-    st
-}
-
-fn stat(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    let mut st = 0;
-    for p in &o.rest {
-        match sys::lstat(p) {
-            Ok(s) => {
-                let kind = if s.is_dir() { "directory" } else if s.is_link() { "symbolic link" } else if s.mode & sys::S_IFMT == sys::S_IFCHR { "character special file" } else { "regular file" };
-                println!("  File: {}", p);
-                println!("  Size: {:<12} Links: {:<6} Type: {}", s.size, s.nlink, kind);
-                println!(" Inode: {:<12} Device: tnuramfs", s.ino);
-                println!("Access: ({:04o}/{})  Uid: ({:>5}/{:>8})   Gid: ({:>5}/{:>8})", s.mode & 0o7777, util::mode_string(s.mode), s.uid, users::name_of(s.uid), s.gid, users::group_name(s.gid));
-                println!("Modify: {}", time::format_iso(s.mtime));
-            }
-            Err(e) => st = err("stat", p, e),
-        }
-    }
     st
 }
 
@@ -864,11 +803,40 @@ fn hostname(a: &[String]) -> i32 {
 fn whoami(_: &[String]) -> i32 { println!("{}", users::name_of(sys::geteuid())); 0 }
 
 fn id(a: &[String]) -> i32 {
-    let u = match a.get(1) { Some(n) => match users::by_name(n) { Some(u) => u, None => { eprintln!("id: '{}': no such user", n); return 1; } }, None => users::by_uid(sys::geteuid()).unwrap_or(users::User { name: format!("{}", sys::geteuid()), uid: sys::geteuid(), gid: sys::getgid(), gecos: String::new(), home: String::new(), shell: String::new() }) };
-    let gs = users::groups_of(&u.name);
-    print!("uid={}({}) gid={}({})", u.uid, u.name, u.gid, users::group_name(u.gid));
-    if !gs.is_empty() { print!(" groups={}", gs.join(",")); }
-    println!();
+    let (mut what, mut name, mut real, mut who) = (' ', false, false, None);
+    for x in &a[1..] {
+        match x.strip_prefix('-') {
+            Some(o) if !o.is_empty() && o != "-" => for c in o.chars() {
+                match c {
+                    'u' | 'g' | 'G' if what == ' ' || what == c => what = c,
+                    'n' => name = true, 'r' => real = true, 'a' => {}
+                    _ => { eprintln!("usage: id [-u | -g | -G] [-nr] [USER]"); return 1; }
+                }
+            },
+            _ => who = Some(x.clone()),
+        }
+    }
+    let me = who.is_none();
+    let u = match who {
+        Some(n) => match users::by_name(&n).or_else(|| users::by_uid(n.parse().ok()?)) { Some(u) => u, None => { eprintln!("id: '{}': no such user", n); return 1; } },
+        None => {
+            let uid = if real { sys::getuid() } else { sys::geteuid() };
+            let mut u = users::by_uid(uid).unwrap_or(users::User { name: format!("{}", uid), uid, gid: 0, gecos: String::new(), home: String::new(), shell: String::new() });
+            u.gid = if real { sys::getgid() } else { sys::getegid() };
+            u
+        }
+    };
+    // the groups this process has; for another user, those of the files
+    let mut gs: Vec<u32> = vec![u.gid];
+    let more: Vec<u32> = if me { sys::getgroups() } else { users::groups_of(&u.name).iter().filter_map(|g| users::gid_by_name(g)).collect() };
+    for g in more { if !gs.contains(&g) { gs.push(g); } }
+    let show = |n: u32, s: String| if name { s } else { format!("{}", n) };
+    match what {
+        'u' => println!("{}", show(u.uid, u.name.clone())),
+        'g' => println!("{}", show(u.gid, users::group_name(u.gid))),
+        'G' => println!("{}", gs.iter().map(|&g| show(g, users::group_name(g))).collect::<Vec<_>>().join(" ")),
+        _ => println!("uid={}({}) gid={}({}) groups={}", u.uid, u.name, u.gid, users::group_name(u.gid), gs.iter().map(|&g| format!("{}({})", g, users::group_name(g))).collect::<Vec<_>>().join(",")),
+    }
     0
 }
 

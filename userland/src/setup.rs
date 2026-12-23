@@ -636,3 +636,34 @@ pub fn report(warnings: &[String]) -> i32 {
     for w in warnings { eprintln!("\x1b[1;33mwarning:\x1b[0m {}", w); }
     if warnings.is_empty() { println!("\n\x1b[1;32mDone.\x1b[0m"); 0 } else { println!("\nDone, with {} warning(s).", warnings.len()); 1 }
 }
+
+/// What /etc held as shipped: `sha256  path` per file (tools/build_rootfs.py)
+pub const ETC_SUMS: &str = "/usr/share/freetnu/etc.sums";
+
+/// Files of /etc that an installed system has in another form than the live
+/// one: sysinstall writes them, and an update must bring them in the same form.
+pub const INSTALLED_FORMS: [&str; 5] = ["etc/issue", "etc/motd", "etc/os-release", "etc/bootd/tmpfiles.conf", "etc/tpkg/sources.list"];
+
+/// The form on an installed system of the live system's file `path` (no leading /).
+pub fn installed_form(path: &str, live: &str) -> Option<String> {
+    let keep = |f: &dyn Fn(&str) -> bool| -> String { live.lines().filter(|l| f(l)).map(|l| format!("{}\n", l)).collect() };
+    Some(match path {
+        "etc/issue" => String::from("\x1b[1;36mFreeTNU\x1b[0m \\r — \\s \\m (\\l)\n\n"),
+        "etc/motd" => keep(&|l| !l.contains("sysinstall")).replace(" — live system", "").replace(" - live system", ""),
+        "etc/os-release" => keep(&|l| l != "BUILD_ID=live"),
+        "etc/bootd/tmpfiles.conf" => keep(&|l| !l.contains("liveuser")),
+        "etc/tpkg/sources.list" => live.lines().map(|l| if l.contains("live medium") { "# Local repository: a mirror made with 'tpkg mirror' (offline installs).\n".into() } else { format!("{}\n", l) }).collect(),
+        _ => return None,
+    })
+}
+
+/// The list of shipped files (etc.sums) with the installed forms' checksums.
+pub fn installed_sums(sums: &str, live: impl Fn(&str) -> Option<String>) -> String {
+    sums.lines().map(|l| match l.split_once("  ") {
+        Some((_, p)) if INSTALLED_FORMS.contains(&p) => match live(p).and_then(|t| installed_form(p, &t)) {
+            Some(t) => format!("{}  {}\n", crate::sha256::hex(t.as_bytes()), p),
+            None => format!("{}\n", l),
+        },
+        _ => format!("{}\n", l),
+    }).collect()
+}

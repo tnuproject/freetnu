@@ -343,9 +343,9 @@ pub fn handle_scancode(sc: u8) {
         _ => {}
     }
     if release { return; }
-    if !ext && (0x3B..=0x40).contains(&code) && ALT.load(Ordering::Relaxed)
+    if !ext && ((0x3B..=0x44).contains(&code) || code == 0x57 || code == 0x58) && ALT.load(Ordering::Relaxed)
         && (CTRL.load(Ordering::Relaxed) || !crate::drivers::console::graphics()) {
-        crate::drivers::console::switch_vt((code - 0x3B) as usize);
+        crate::drivers::console::switch_vt(if code >= 0x57 { code - 0x4D } else { code - 0x3B } as usize);
         return;
     }
     if grabbed || raw_owner { return; }
@@ -375,6 +375,8 @@ pub fn handle_scancode(sc: u8) {
             const F: [&[u8]; 10] = [b"\x1bOP", b"\x1bOQ", b"\x1bOR", b"\x1bOS", b"\x1b[15~", b"\x1b[17~", b"\x1b[18~", b"\x1b[19~", b"\x1b[20~", b"\x1b[21~"];
             emit(F[(code - 0x3B) as usize]); return;
         }
+        0x57 => { emit(b"\x1b[23~"); return; } // F11
+        0x58 => { emit(b"\x1b[24~"); return; } // F12
         _ => {}
     }
     let shift = SHIFT.load(Ordering::Relaxed);

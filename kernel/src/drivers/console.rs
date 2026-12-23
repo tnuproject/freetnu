@@ -160,8 +160,17 @@ pub fn release_display(tgid: u32) {
 /// KD_GRAPHICS / KD_TEXT: an application owns the framebuffer.
 pub fn set_graphics(on: bool) {
     if on {
-        GFX_VT.store(crate::tty::active(), AO::SeqCst);
+        let cur = crate::tty::active();
+        let old = GFX_VT.swap(cur, AO::SeqCst);
         GRAPHICS.store(true, AO::SeqCst);
+        // a login screen on another terminal had the display until now, and
+        // was put on hold when this one came to the front: the new program
+        // must not inherit that (its page flips would never finish)
+        if old != usize::MAX && old != cur {
+            crate::drivers::input::pause(false);
+            use crate::compat::gfx::{switch, Vt};
+            switch(Vt::Back);
+        }
         return;
     }
     let gfx = GFX_VT.swap(usize::MAX, AO::SeqCst);

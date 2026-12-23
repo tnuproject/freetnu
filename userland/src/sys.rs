@@ -70,6 +70,7 @@ pub fn unlink(p: &str) -> i64 { let c = cstr(p); unsafe { syscall3(SYS_UNLINK, c
 pub fn chmod(p: &str, mode: u32) -> i64 { let c = cstr(p); unsafe { syscall3(SYS_CHMOD, c.as_ptr() as u64, mode as u64, 0) } }
 pub fn chown(p: &str, uid: u32, gid: u32) -> i64 { let c = cstr(p); unsafe { syscall3(SYS_CHOWN, c.as_ptr() as u64, uid as u64, gid as u64) } }
 pub fn getuid() -> u32 { unsafe { syscall3(SYS_GETUID, 0, 0, 0) as u32 } }
+pub fn getgroups() -> alloc::vec::Vec<u32> { let mut b = [0u32; 256]; let n = unsafe { syscall3(115, 256, b.as_mut_ptr() as u64, 0) }; b[..n.max(0) as usize].to_vec() }
 pub fn getgid() -> u32 { unsafe { syscall3(SYS_GETGID, 0, 0, 0) as u32 } }
 pub fn setuid(u: u32) -> i64 { unsafe { syscall3(SYS_SETUID, u as u64, 0, 0) } }
 pub fn setgid(g: u32) -> i64 { unsafe { syscall3(SYS_SETGID, g as u64, 0, 0) } }
@@ -263,6 +264,13 @@ pub fn signal(sig: i32, h: Sig) -> i64 {
 pub fn is_ignored(sig: i32) -> bool { let mut o = [0u64; 4]; unsafe { syscall6(13, sig as u64, 0, o.as_mut_ptr() as u64, 8, 0, 0); } o[0] == 1 }
 
 pub fn fcntl(fd: i32, cmd: i32, arg: u64) -> i64 { unsafe { syscall3(72, fd as u64, cmd as u64, arg) } }
+/// utimensat(2): (seconds, nanoseconds) of access and modification.
+pub fn utimens(p: &str, a: (u64, u64), m: (u64, u64), nofollow: bool) -> i64 {
+    let c = cstr(p); let t = [a.0, a.1, m.0, m.1];
+    unsafe { syscall6(280, -100i64 as u64, c.as_ptr() as u64, t.as_ptr() as u64, if nofollow { 0x100 } else { 0 }, 0, 0) }
+}
+pub fn mknod(p: &str, mode: u32, dev: u64) -> i64 { let c = cstr(p); unsafe { syscall3(133, c.as_ptr() as u64, mode as u64, dev) } }
+pub fn ftruncate(fd: i32, len: u64) -> i64 { unsafe { syscall3(77, fd as u64, len, 0) } }
 pub fn umask(m: u32) -> u32 { unsafe { syscall3(95, m as u64, 0, 0) as u32 } }
 pub fn memfd(name: &str) -> i64 { let n = cstr(name); unsafe { syscall3(319, n.as_ptr() as u64, 0, 0) } }
 /// May this process read (4), write (2) or run (1) the file? With its effective ids.

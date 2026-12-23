@@ -1,78 +1,59 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt STAT 1
 .Os
 .Sh NAME
 .Nm stat
-.Nd show the status of files
+.Nd show the status of files or file systems
 .Sh SYNOPSIS
 .Nm
-.Ar
+.Op Fl fL
+.Op Fl c Ar format | Fl -printf Ns = Ns Ar format
+.Ar file ...
 .Sh DESCRIPTION
 .Nm
-prints five lines about every
+prints size, blocks, inode, links, mode, owner and times of each
 .Ar file .
-A symbolic link is described itself, not the file it points to.
-.Bd -literal -offset indent
-  File: /etc/passwd
-  Size: 1198         Links: 1      Type: regular file
- Inode: 412          Device: tnuramfs
-Access: (0644/-rw-r--r--)  Uid: (    0/    root)   Gid: (    0/    root)
-Modify: 2026-12-22 17:34:56
-.Ed
-.Pp
-The fields are:
-.Bl -tag -width "Uid, Gid"
-.It File
-The name as given.
-.It Size
-The size in bytes.
-.It Links
-The number of hard links.
-.It Type
-One of
-.Dq directory ,
-.Dq symbolic link ,
-.Dq character special file
+.Bl -tag -width Ds
+.It Fl c Ar format , Fl -format Ns = Ns Ar format
+Print
+.Ar format
+and a newline instead; see below.
+.It Fl f , Fl -file-system
+Show the file system that holds the file.
+.It Fl L , Fl -dereference
+Follow symbolic links.
+.It Fl -printf Ns = Ns Ar format
+As
+.Fl c ,
+but without the newline, and with
+.Ql \en ,
+.Ql \et
 and
-.Dq regular file .
-.It Inode
-The inode number.
-.It Device
-Always the word
-.Dq tnuramfs .
-.It Access
-The permission bits in octal, and the mode as
-.Xr ls 1
-.Fl l
-prints it.
-.It Uid , Gid
-The numeric ID and the name of the owner and of the group; the number
-again when
-.Xr passwd 5
-or
-.Xr group 5
-has no name for it.
-.It Modify
-The time of the last change of the contents, in the local time zone.
+.Ql \e0
+understood.
 .El
 .Pp
-There are no options; arguments that begin with a dash are ignored.
-Without operands nothing is printed.
+In
+.Ar format
+these are replaced, after an optional width:
+.Bl -column "%x %y %z" "meaning"
+.It Li %a %A Ta mode in octal, as letters
+.It Li %b %B Ta blocks, size of a block
+.It Li %d %D Ta device number, in hexadecimal
+.It Li %f %F Ta raw mode in hexadecimal, type of the file
+.It Li %g %G Ta group number, group name
+.It Li %h %i Ta number of links, inode number
+.It Li %m Ta mount point
+.It Li %n %N Ta name, quoted name with the target of a link
+.It Li %o %s Ta preferred block size, size in bytes
+.It Li %t %T Ta major and minor number of a device file
+.It Li %u %U Ta user number, user name
+.It Li %x %y %z Ta time of access, modification, status change
+.It Li %X %Y %Z Ta the same in seconds since the Epoch
+.El
 .Sh EXIT STATUS
 .Ex -std
-.Sh COMPATIBILITY
-The options of other systems
-.Pq Fl c , Fl f , Fl L , Fl t , Fl x
-are not there.
-The times of last access and of last status change, the number of blocks
-and the device numbers are not shown.
 .Sh SEE ALSO
-.Xr file 1 ,
-.Xr ls 1 ,
-.Xr readlink 1
-.Sh BUGS
-Block devices, FIFOs and sockets are called
-.Dq regular file .
-.Pp
-The Device field does not tell which file system the file is on.
+.Xr df 1 ,
+.Xr ls 1

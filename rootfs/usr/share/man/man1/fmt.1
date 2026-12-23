@@ -1,0 +1,27 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt FMT 1
+.Os
+.Sh NAME
+.Nm fmt
+.Nd fill paragraphs
+.Sh SYNOPSIS
+.Nm
+.Op Fl s
+.Op Fl w Ar width
+.Op Ar
+.Sh DESCRIPTION
+Joins and breaks lines so that they are nearly
+.Ar width
+long.
+Empty lines and indentation stay.
+.Bl -tag -width Ds
+.It Fl s
+Only break long lines.
+.It Fl w Ar width
+Default 75.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr cut 1

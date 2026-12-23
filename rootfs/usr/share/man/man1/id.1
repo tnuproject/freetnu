@@ -7,6 +7,8 @@
 .Nd print user and group IDs
 .Sh SYNOPSIS
 .Nm
+.Op Fl u | g | G
+.Op Fl nr
 .Op Ar user
 .Sh DESCRIPTION
 .Nm
@@ -15,7 +17,7 @@ prints the IDs of
 or without an argument of the user the effective user ID belongs to, in
 the form
 .Pp
-.Dl uid=1001(anna) gid=1001(anna) groups=wheel,users
+.Dl uid=1001(anna) gid=1001(anna) groups=1001(anna),10(wheel)
 .Pp
 .Bl -tag -width groups -compact
 .It uid
@@ -28,11 +30,11 @@ and its name from
 .Xr group 5 ,
 or the number again when the group has no name.
 .It groups
-The names of the groups of
+The groups the process has; for another
+.Ar user ,
+those of
 .Xr group 5
 that list the user as a member.
-The primary group is not among them unless it lists the user too.
-The field is left out when there is no such group.
 .El
 .Pp
 When the effective user ID has no line in
@@ -40,8 +42,19 @@ When the effective user ID has no line in
 the number is printed as the name and the group is the real group ID of
 the process.
 .Pp
-There are no options; an argument that begins with a dash is taken as a
-user name.
+The options print one part only:
+.Bl -tag -width Ds
+.It Fl u
+The user ID.
+.It Fl g
+The primary group ID.
+.It Fl G
+All the group IDs, separated by spaces.
+.It Fl n
+The name in place of the number.
+.It Fl r
+The real ID in place of the effective one.
+.El
 .Sh FILES
 .Bl -tag -width Ds -compact
 .It Pa /etc/passwd
@@ -55,27 +68,6 @@ user name.
 The argument is not a login name of
 .Xr passwd 5 .
 .El
-.Sh COMPATIBILITY
-.Fl G ,
-.Fl g ,
-.Fl n ,
-.Fl r
-and
-.Fl u
-are missing;
-.Ql id -u
-is an error.
-In
-.Xr tsh 1
-the variable
-.Va UID
-holds the real user ID, and
-.Xr whoami 1
-prints the name of the effective user.
-.Pp
-The groups are listed by name only, without their numbers.
-They are read from the files: the real IDs and the supplementary groups
-that the running process actually has are not shown.
 .Sh SEE ALSO
 .Xr groups 1 ,
 .Xr who 1 ,

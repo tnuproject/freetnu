@@ -1,0 +1,22 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt TPUT 1
+.Os
+.Sh NAME
+.Nm tput
+.Nd print terminal control sequences
+.Sh SYNOPSIS
+.Nm
+.Ar capability
+.Op Ar parameter ...
+.Sh DESCRIPTION
+Prints what makes the terminal do something, or a number.
+The capabilities are those of a terminal of the xterm family, among them
+.Li bold , sgr0 , smul , rev , setaf Ar n , setab Ar n , clear , cup Ar row column , el , civis , cnorm , cols , lines
+and
+.Li colors .
+.Sh EXIT STATUS
+0, or 4 for an unknown capability.
+.Sh SEE ALSO
+.Xr clear 1 ,
+.Xr stty 1

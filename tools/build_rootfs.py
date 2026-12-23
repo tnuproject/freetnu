@@ -109,7 +109,7 @@ eval exec "$@"
     w("usr/libexec/freetnu-audio-session", """#!/bin/sh
 # PipeWire, WirePlumber and pipewire-pulse for this session (once)
 command -v pipewire >/dev/null 2>&1 || exit 0
-[ -e /dev/snd/pcmC0D0p ] || exit 0
+# (without a sound card too: programs then find a server with a silent output)
 [ -n "$XDG_RUNTIME_DIR" ] || exit 0
 [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && exit 0
 pipewire &
@@ -294,6 +294,8 @@ def preinstall(names, idx):
                     if os.path.exists(src): shutil.copyfile(src, dest); os.chmod(dest, ti.mode & 0o7777)
                 elif ti.isfile():
                     open(dest, "wb").write(t.extractfile(ti).read()); os.chmod(dest, ti.mode & 0o7777)
+                    # an ordinary user's chmod may drop these two bits silently (macOS)
+                    if ti.mode & 0o6000: SPECIAL_MODES[rel] = ti.mode & 0o7777
                 files.append("/" + rel)
         db = os.path.join(STAGE, "var/tpkg/installed", n)
         os.makedirs(db, exist_ok=True)
@@ -482,7 +484,7 @@ def main():
     install("coreutils", f"{STAGE}/bin/coreutils")
     for n in COREUTILS: hardlink(f"{STAGE}/bin/coreutils", f"{STAGE}/bin/{n}")
     install("tnu-auth", f"{STAGE}/usr/bin/tnu-auth", 0o4755)
-    for n in ["su", "sudo", "passwd"]: hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/bin/{n}")
+    for n in ["su", "sudo", "passwd", "chpasswd"]: hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/bin/{n}")
     for n in ["useradd", "userdel", "adduser"]: hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/sbin/{n}") if os.makedirs(f"{STAGE}/usr/sbin", exist_ok=True) is None else None
     install("netutils", f"{STAGE}/sbin/netutils")
     for n in ["ifconfig", "route", "dhclient", "arp", "timesync", "ntpdate"]: hardlink(f"{STAGE}/sbin/netutils", f"{STAGE}/sbin/{n}")
@@ -500,6 +502,7 @@ def main():
     install("tnu-nmd", f"{STAGE}/usr/libexec/tnu-nmd")
     install("tnu-upowerd", f"{STAGE}/usr/libexec/tnu-upowerd")
     install("tnu-udisksd", f"{STAGE}/usr/libexec/tnu-udisksd")
+    install("tnu-updated", f"{STAGE}/usr/libexec/tnu-updated")
     # invidio belongs to the desktop; the other editions get it from universev2
     if DESKTOP: install("invidio", f"{STAGE}/usr/bin/invidio")
     else:
@@ -548,6 +551,13 @@ def main():
     pub = os.path.join(UNIVERSE, "keys/universev2.pub")
     if os.path.exists(pub): shutil.copyfile(pub, f"{STAGE}/etc/tpkg/keys/universev2.pub")
     stamp_version()
+    open(f"{STAGE}/usr/share/freetnu/ota-edition", "w").write(f"{EDITION} {VERSION}\n")
+    # what /etc looks like before anybody changes it (tnu-update.rs, ETC_SUMS)
+    with open(f"{STAGE}/usr/share/freetnu/etc.sums", "w") as o:
+        for d, _, fs in sorted(os.walk(f"{STAGE}/etc")):
+            for f in sorted(fs):
+                p = os.path.join(d, f)
+                if os.path.isfile(p) and not os.path.islink(p): o.write(f"{hashlib.sha256(open(p, 'rb').read()).hexdigest()}  {os.path.relpath(p, STAGE)}\n")
 
     special = SPECIAL_MODES
     def filt(ti):

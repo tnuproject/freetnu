@@ -1,0 +1,15 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt TSORT 1
+.Os
+.Sh NAME
+.Nm tsort
+.Nd order items by their dependencies
+.Sh SYNOPSIS
+.Nm
+.Op Ar file
+.Sh DESCRIPTION
+Reads pairs of words, the first of which must come before the second, and
+prints all words in an order that respects them.
+.Sh EXIT STATUS
+0, or 1 if the pairs contain a loop.

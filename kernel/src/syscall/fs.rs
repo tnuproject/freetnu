@@ -64,7 +64,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         94 => sys_fchownat(AT_FDCWD, a, b as u32, c as u32, AT_SYMLINK_NOFOLLOW),
         95 => { let o = umask(); proc::with_fs(|p| p.umask = a as u32 & 0o777); o as i64 }
         132 => sys_utime(AT_FDCWD, a, b, 1),
-        133 => sys_mknodat(AT_FDCWD, a, b as u32),
+        133 => sys_mknodat(AT_FDCWD, a, b as u32, c),
         137 => sys_statfs(Some(a), None, b),
         138 => sys_statfs(None, Some(a), b),
         161 => super::mount::sys_chroot(a),
@@ -77,7 +77,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         235 => sys_utime(AT_FDCWD, a, b, 2),
         257 => sys_openat(tf, a as i64, b, c as u32, d as u32),
         258 => sys_mkdirat(a as i64, b, c as u32),
-        259 => sys_mknodat(a as i64, b, c as u32),
+        259 => sys_mknodat(a as i64, b, c as u32, d),
         260 => sys_fchownat(a as i64, b, c as u32, d as u32, e),
         262 => sys_fstatat(a as i64, b, c, d),
         263 => sys_unlinkat(a as i64, b, c),
@@ -841,6 +841,8 @@ fn tty_ioctl(tf: &mut TrapFrame, n: usize, req: u32, arg: u64) -> i64 {
             put(arg, [tty::active() as u16 + 1, 0, mask]).map(|_| 0)
         }
         0x5606 => { if arg >= 1 && (arg as usize) <= tty::NVT { crate::drivers::console::switch_vt(arg as usize - 1); } Ok(0) } // VT_ACTIVATE
+        // VT_SETACTIVATE: the console's number, then a vt_mode
+        0x560F => get::<[u32; 3]>(arg).and_then(|v| if v[0] >= 1 && v[0] as usize <= tty::NVT { crate::drivers::console::switch_vt(v[0] as usize - 1); Ok(0) } else { Err(-6) }),
         0x5480 => Ok(0),
         _ => Err(ENOTTY),
     };
@@ -944,10 +946,27 @@ fn make(dirfd: i64, p: u64, kind: Kind, mode: u32) -> i64 {
 
 fn sys_mkdirat(dirfd: i64, p: u64, mode: u32) -> i64 { make(dirfd, p, Kind::Dir(BTreeMap::new()), mode & 0o7777 & !umask()) }
 
-fn sys_mknodat(dirfd: i64, p: u64, mode: u32) -> i64 {
+fn sys_mknodat(dirfd: i64, p: u64, mode: u32, rdev: u64) -> i64 {
     match mode & vfs::S_IFMT {
         0 | 0o100000 => make(dirfd, p, Kind::File(Vec::new()), mode & 0o7777 & !umask()),
         vfs::S_IFIFO => make(dirfd, p, Kind::Fifo(Arc::new(spin::Mutex::new(file::Pipe::new()))), mode & 0o7777 & !umask()),
+        t @ (0o020000 | 0o060000) => {
+            if !is_root() { return match upath_at(dirfd, p, false).and_then(|at| at.creatable()) { Ok(_) => EPERM, Err(e) => e }; }
+            let rdev = (rdev & 0xff) | (rdev >> 8 & 0xfff) << 8 | (rdev >> 12 & 0xfff00);
+            // the devices are the nodes of /dev: another name for one of them
+            fn find(n: &Arc<vfs::Node>, rdev: u64, blk: bool) -> Option<Device> {
+                let kids: Vec<Arc<vfs::Node>> = match n.inner.lock().kind {
+                    Kind::Dev(d) => return (matches!(d, Device::Blk(_)) == blk && rdev_of(d) == rdev).then_some(d),
+                    Kind::Dir(ref m) => m.values().cloned().collect(),
+                    _ => return None,
+                };
+                kids.iter().find_map(|k| find(k, rdev, blk))
+            }
+            match vfs::lookup("/dev", true).ok().and_then(|n| find(&n, rdev, t == 0o060000)) {
+                Some(d) => make(dirfd, p, Kind::Dev(d), mode & 0o7777 & !umask()),
+                None => match upath_at(dirfd, p, false).and_then(|at| at.creatable()) { Ok(_) => -6, Err(e) => e },
+            }
+        }
         _ => match upath_at(dirfd, p, false).and_then(|at| at.creatable()) { Ok(_) => EPERM, Err(e) => e },
     }
 }

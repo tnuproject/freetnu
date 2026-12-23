@@ -181,7 +181,7 @@ fn intel_family(id: u16) -> (&'static str, u8) {
         0x9A40..=0x9AFF => ("Tiger Lake (Xe, Gen12)", 12),
         0x4C80..=0x4C9F => ("Rocket Lake (Xe, Gen12)", 12),
         0x4600..=0x46FF => ("Alder Lake (Xe, Gen12)", 12),
-        0xA700..=0xA7FF | 0xA780..=0xA78F => ("Raptor Lake (Xe, Gen12)", 12),
+        0xA700..=0xA7FF => ("Raptor Lake (Xe, Gen12)", 12),
         0x4905 | 0x4906 | 0x4907 | 0x4908 => ("DG1 (Xe)", 12),
         0x5690..=0x56FF => ("Arc Alchemist (Xe-HPG)", 13),
         0x7D00..=0x7DFF => ("Meteor Lake / Arrow Lake (Xe-LPG)", 14),

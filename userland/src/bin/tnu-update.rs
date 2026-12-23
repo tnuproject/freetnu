@@ -16,6 +16,7 @@
 #![no_std]
 #![no_main]
 use tnu::prelude::*;
+extern crate alloc;
 use tnu::{diskfmt, env, fs, snap, sys, tar, time, util};
 
 tnu::entry!(main);
@@ -39,6 +40,23 @@ fn vercmp(a: &str, b: &str) -> core::cmp::Ordering {
     let p = |s: &str| s.split(['.', '-']).map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
     p(a).cmp(&p(b))
 }
+/// The edition this system is (kde-desktop, server, minimal).
+fn variant() -> String { os_field("VARIANT_ID") }
+/// The edition and version the last update (or the installation) was for.
+const EDITION: &str = "/usr/share/freetnu/ota-edition";
+
+/// Is what the server has news for this system? Also when the version is the
+/// same, but the files of this edition never came: an update made for every
+/// edition, or a system that has become a desktop since.
+fn wanted(r: &Remote) -> bool {
+    if newer(&r.version) { return true; }
+    let have = fs::read_to_string(EDITION).unwrap_or_default();
+    !r.variant.is_empty() && r.variant == variant() && r.version == os_field("VERSION_ID") && !have.starts_with(&format!("{} ", r.variant))
+}
+
+/// For the desktop's settings (tnu-updated): lines `@progress PCT TEXT`.
+fn step(pct: u32, text: &str) { if env::args().iter().any(|a| a == "--progress") { println!("@progress {} {}", pct, text); tnu::io::flush(); } }
+
 fn newer(v: &str) -> bool { vercmp(v, &os_field("VERSION_ID")) == core::cmp::Ordering::Greater }
 
 // ------------------------------------------------------------------ signatures
@@ -84,9 +102,27 @@ fn read_bundle(path: &str) -> Result<Bundle, String> {
         released: field(&text, "Released"), signed_by, data })
 }
 
+/// `VERSION` of freetnu-VERSION[-EDITION].tnuup
+fn name_version(n: &str) -> Option<&str> {
+    n.strip_prefix("freetnu-")?.strip_suffix(".tnuup")?.split('-').next().filter(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Remove the bundles downloaded for this version and older ones.
+fn clean_incoming() {
+    for e in fs::read_dir(INCOMING).unwrap_or_default() {
+        let f = fs::join(INCOMING, &e.name);
+        // (those with a manifest came from the server; others were put there by hand)
+        if e.name.ends_with(".tnuup.part") { sys::unlink(&f); }
+        if name_version(&e.name).is_none_or(newer) || !fs::exists(&format!("{}.manifest", f)) { continue; }
+        for x in ["", ".manifest", ".manifest.sig", ".sha256"] { sys::unlink(&format!("{}{}", f, x)); }
+    }
+}
+
 fn candidates() -> Vec<Bundle> {
     let mut v: Vec<Bundle> = fs::read_dir(INCOMING).unwrap_or_default().into_iter()
-        .filter(|e| e.name.ends_with(".tnuup")).filter_map(|e| read_bundle(&fs::join(INCOMING, &e.name)).ok()).collect();
+        // (reading one takes a while: not those that cannot be newer, by their name)
+        .filter(|e| e.name.ends_with(".tnuup") && name_version(&e.name).is_none_or(newer))
+        .filter_map(|e| read_bundle(&fs::join(INCOMING, &e.name)).ok()).collect();
     v.sort_by(|a, b| vercmp(&a.version, &b.version));
     v
 }
@@ -96,7 +132,7 @@ fn candidates() -> Vec<Bundle> {
 fn curl(url: &str, out: &str, quiet: bool) -> Result<(), String> {
     let Some(curl) = tnu::process::find_in_path("curl") else { return Err(String::from("curl is not installed (tpkg install curl)")) };
     let mut args = vec!["curl", if quiet { "-fsL" } else { "-fsSL" }, "--retry", "2", "--connect-timeout", "10", "-A", "tnu-update/0.2 (FreeTNU)", "-o", out, url];
-    if !quiet && url.ends_with(".tnuup") { args[1] = "-fL"; args.insert(2, "--progress-bar"); }
+    if !quiet && url.ends_with(".tnuup") && !env::args().iter().any(|a| a == "--progress") { args[1] = "-fL"; args.insert(2, "--progress-bar"); }
     let code = match tnu::process::spawn(&curl, &args, &env::vars()) {
         Ok(pid) => tnu::process::wait(pid),
         Err(e) => return Err(format!("cannot start curl: {}", sys::strerror(e))),
@@ -110,7 +146,7 @@ fn curl(url: &str, out: &str, quiet: bool) -> Result<(), String> {
     }
 }
 
-struct Remote { manifest: Vec<u8>, sig: String, version: String, codename: String, released: String, notes: String, bundle: String, size: u64 }
+struct Remote { manifest: Vec<u8>, sig: String, version: String, codename: String, released: String, notes: String, bundle: String, size: u64, variant: String }
 
 /// Fetch and verify `<Server>/<Channel>.manifest`.
 fn remote(quiet: bool) -> Result<Remote, String> {
@@ -119,9 +155,15 @@ fn remote(quiet: bool) -> Result<Remote, String> {
     let ch = { let c = conf("Channel"); if c.is_empty() { String::from("stable") } else { c } };
     let tmp = format!("/tmp/.tnu-update-{}", sys::getpid());
     let base = server.trim_end_matches('/');
-    curl(&format!("{}/{}.manifest", base, ch), &tmp, quiet)?;
+    // the bundle for this edition; a server without one has the bundle of the
+    // base system, which every edition can use
+    let mut name = format!("{}-{}", ch, variant());
+    if variant().is_empty() || variant() == "minimal" || curl(&format!("{}/{}.manifest", base, name), &tmp, true).is_err() {
+        name = ch;
+        curl(&format!("{}/{}.manifest", base, name), &tmp, quiet)?;
+    }
     let manifest = fs::read(&tmp).unwrap_or_default();
-    let r = curl(&format!("{}/{}.manifest.sig", base, ch), &tmp, quiet);
+    let r = curl(&format!("{}/{}.manifest.sig", base, name), &tmp, quiet);
     let sig = fs::read_to_string(&tmp).unwrap_or_default();
     sys::unlink(&tmp);
     r.map_err(|_| String::from("the server has no signature for this manifest: refusing it"))?;
@@ -130,6 +172,7 @@ fn remote(quiet: bool) -> Result<Remote, String> {
     let bundle = field(&t, "Bundle");
     if bundle.is_empty() || bundle.contains('/') || !bundle.ends_with(".tnuup") { return Err(String::from("malformed manifest")); }
     Ok(Remote { version: field(&t, "Version"), codename: field(&t, "Codename"), released: field(&t, "Released"), notes: field(&t, "Notes"),
+        variant: field(&t, "Variant"),
         size: field(&t, "Size").parse().unwrap_or(0), bundle, manifest, sig })
 }
 
@@ -195,6 +238,11 @@ fn add_previous_entry(conf: &str) -> String {
     format!("{}\n/FreeTNU (previous kernel)\n    protocol: limine\n    path: boot():/boot/freetnu.old\n    cmdline: {}\n", conf.trim_end(), cmdline)
 }
 
+/// Is the root in memory (booted from the image) and not on a disk?
+fn live() -> bool {
+    fs::read_to_string("/proc/mounts").unwrap_or_default().lines().filter(|l| l.split_whitespace().nth(1) == Some("/")).last().is_none_or(|l| !l.starts_with("/dev/"))
+}
+
 fn update_boot(kernel: &[u8], initrd: Option<&[u8]>) -> Result<bool, String> {
     edit_esp(|t| {
         let old = t.get("boot/freetnu").cloned();
@@ -238,7 +286,7 @@ fn check(boot: bool) -> i32 {
         return 0;
     }
     match remote(true) {
-        Ok(r) if newer(&r.version) => {
+        Ok(r) if wanted(&r) => {
             if boot { notice(&format!("  * FreeTNU {} is available ({}): sudo tnu-update apply", r.version, util::human_size(r.size))); return 0; }
             println!("\x1b[1;32mUpdate available:\x1b[0m FreeTNU {} \"{}\" ({}, {}) — run 'sudo tnu-update apply'", r.version, r.codename, r.released, util::human_size(r.size));
             if !boot && !r.notes.is_empty() { println!("  {}", r.notes); }
@@ -252,12 +300,54 @@ fn check(boot: bool) -> i32 {
 /// Unlink `p` unless it is a directory.
 fn clear(p: &str) { if sys::lstat(p).map(|s| !s.is_dir()).unwrap_or(false) { sys::unlink(p); } }
 
+/// The packages of this system's edition, from its profile.
+fn profile_packages() -> Vec<String> {
+    let v = variant();
+    for e in fs::read_dir("/usr/share/freetnu/profiles").unwrap_or_default() {
+        let t = fs::read_to_string(&format!("/usr/share/freetnu/profiles/{}", e.name)).unwrap_or_default();
+        if v.is_empty() || !t.lines().any(|l| l.strip_prefix("variant_id=") == Some(&v)) { continue; }
+        return t.lines().filter_map(|l| l.strip_prefix("packages=")).flat_map(|l| l.split_whitespace()).map(String::from).collect();
+    }
+    Vec::new()
+}
+
+/// Install what this release added to the edition. What was in it before and
+/// is gone was removed by the administrator, and stays so.
+fn new_packages() {
+    const SEEN: &str = "/var/tnu-update/edition-packages";
+    let seen = fs::read_to_string(SEEN).unwrap_or_default();
+    let all = profile_packages();
+    let add: Vec<&str> = all.iter().map(|s| s.as_str()).filter(|p| !seen.lines().any(|l| l == *p) && !fs::exists(&format!("/var/tpkg/installed/{}", p))).collect();
+    if !add.is_empty() {
+        println!("      new in this edition: {}", add.join(", "));
+        let mut args = vec!["tpkg", "install", "-y"];
+        args.extend(&add);
+        if tnu::process::run(&args) != 0 { println!("      some could not be installed; tnu-update tries again next time"); return; }
+    }
+    if !all.is_empty() { let _ = fs::write(SEEN, (all.join("\n") + "\n").as_bytes()); }
+}
+
+/// `SHA256  PATH` of the files of /etc as this version shipped them: what is
+/// different on the disk was changed by the administrator and stays.
+use tnu::setup::ETC_SUMS;
+
+fn sum_of(sums: &str, path: &str) -> Option<String> { sums.lines().find_map(|l| l.split_once("  ").filter(|(_, p)| *p == path).map(|(h, _)| h.to_string())) }
+
 fn apply_overlay(entries: &[tar::Entry]) -> Result<usize, String> {
     let mut n = 0;
+    let old = fs::read_to_string(ETC_SUMS).unwrap_or_default();
+    let mut kept: Vec<String> = Vec::new();
+    // a package installed here may have replaced a file of the base system
+    // (GNU tar, iproute2...): tpkg updates that one
+    let mut owned = alloc::collections::BTreeSet::new();
+    for p in fs::read_dir("/var/tpkg/installed").unwrap_or_default() {
+        for l in fs::read_to_string(&format!("/var/tpkg/installed/{}/files", p.name)).unwrap_or_default().lines() { owned.insert(l.trim_start_matches('/').to_string()); }
+    }
     for e in entries {
         let Some(rel) = e.path.strip_prefix("system/") else { continue };
         let rel = rel.trim_end_matches('/');
         if rel.is_empty() || rel.split('/').any(|c| c == "..") { continue; }
+        if e.kind != b'5' && owned.contains(rel) { continue; }
         let dest = format!("/{}", rel);
         let _ = fs::mkdir_p(&fs::dirname(&dest), 0o755);
         let mode = e.mode & 0o7777;
@@ -271,9 +361,27 @@ fn apply_overlay(entries: &[tar::Entry]) -> Result<usize, String> {
                 n += 1;
             }
             b'0' | b'7' => {
+                // the bundle has the live system's files
+                let text = |x: &tar::Entry| String::from_utf8_lossy(&x.data).into_owned();
+                let form = if dest == ETC_SUMS {
+                    Some(tnu::setup::installed_sums(&text(e), |p| entries.iter().find(|x| x.path.strip_prefix("system/") == Some(p)).map(text)))
+                } else { tnu::setup::installed_form(rel, &text(e)) };
+                let data: &[u8] = form.as_ref().map_or(&e.data[..], |t| t.as_bytes());
+                if rel.starts_with("etc/") {
+                    if let Ok(now) = fs::read(&dest) {
+                        let have = tnu::sha256::hex(&now);
+                        let new = tnu::sha256::hex(data);
+                        // (versions before 0.5.1 have no list)
+                        let shipped = sum_of(&old, rel);
+                        if rel != "etc/os-release" && shipped.as_ref().is_some_and(|s| have != *s && have != new) {
+                            if shipped != Some(new) { let _ = fs::write_mode(&format!("{}.new", dest), data, mode); kept.push(dest.clone()); }
+                            continue;
+                        }
+                    }
+                }
                 // write next to the file, then rename: running programs keep their old copy
                 let tmp = format!("{}.tnuup-new", dest);
-                if fs::write_mode(&tmp, &e.data, mode).is_err() { sys::unlink(&tmp); return Err(format!("write {}", dest)); }
+                if fs::write_mode(&tmp, data, mode).is_err() { sys::unlink(&tmp); return Err(format!("write {}", dest)); }
                 sys::chmod(&tmp, mode);
                 clear(&dest);
                 if sys::rename(&tmp, &dest) < 0 { return Err(format!("rename {}", dest)); }
@@ -282,18 +390,23 @@ fn apply_overlay(entries: &[tar::Entry]) -> Result<usize, String> {
             _ => {}
         }
     }
+    for k in &kept { println!("      {} was changed on this system and stays; the new version is {}.new", k, k); }
     Ok(n)
 }
 
 fn apply(path: Option<&String>, yes: bool) -> i32 {
     if sys::geteuid() != 0 { eprintln!("tnu-update: must be run as root"); return 1; }
+    if live() && !env::args().iter().any(|x| x == "--live") {
+        eprintln!("tnu-update: this is the live system, which starts afresh at every boot: install FreeTNU to update it, or download the new image");
+        return 1;
+    }
     let cur = os_field("VERSION_ID");
     let b = match path {
         Some(p) => match read_bundle(p) { Ok(b) => b, Err(e) => { eprintln!("tnu-update: {}", e); return 1; } },
         None => match candidates().into_iter().filter(|b| newer(&b.version)).last() {
             Some(b) => b,
             None => match remote(false) {
-                Ok(r) if newer(&r.version) => match download(&r).and_then(|p| read_bundle(&p)) {
+                Ok(r) if wanted(&r) => match { step(2, "Downloading the update"); download(&r) }.and_then(|p| read_bundle(&p)) {
                     Ok(b) => b,
                     Err(e) => { eprintln!("tnu-update: {}", e); return 1; }
                 },
@@ -310,13 +423,17 @@ fn apply(path: Option<&String>, yes: bool) -> i32 {
         let a = tnu::io::read_line_stdin().unwrap_or_default();
         if !a.trim().is_empty() && !a.trim().eq_ignore_ascii_case("y") { println!("Aborted."); return 1; }
     }
+    step(50, "Taking a snapshot of the system");
     print!("[1/5] Creating safety snapshot ");
     let s = match snap::create(&format!("pre-update-{}", b.version), "pre-update", &format!("before update {} -> {}", cur, b.version), |_| { print!("."); tnu::io::flush(); }) {
         Ok(s) => { println!(" #{}", s.id); s }
         Err(e) => { println!(); eprintln!("tnu-update: snapshot failed: {} — aborting", e); return 1; }
     };
+    step(60, "Installing the new system files");
     println!("[2/5] Applying system overlay from {}", fs::basename(&b.path));
     let entries = tar::read(&b.data);
+    // a bundle for every edition carries the base system's os-release
+    let edition: Vec<String> = fs::read_to_string("/etc/os-release").unwrap_or_default().lines().filter(|l| l.starts_with("VARIANT")).map(String::from).collect();
     match apply_overlay(&entries) {
         Ok(n) => println!("      {} files updated", n),
         Err(e) => {
@@ -325,6 +442,13 @@ fn apply(path: Option<&String>, yes: bool) -> i32 {
             return 1;
         }
     }
+    if !edition.is_empty() {
+        let t = fs::read_to_string("/etc/os-release").unwrap_or_default();
+        let mut n: String = t.lines().filter(|l| !l.starts_with("VARIANT")).map(|l| format!("{}\n", l)).collect();
+        for l in &edition { n.push_str(l); n.push('\n'); }
+        if n != t { let _ = tnu::bootd::put("/etc/os-release", n.as_bytes(), 0o644); }
+    }
+    step(75, "Installing the new kernel");
     println!("[3/5] Updating the kernel");
     match entries.iter().find(|e| e.path == "boot/freetnu") {
         None => println!("      no new kernel in this bundle"),
@@ -344,12 +468,16 @@ fn apply(path: Option<&String>, yes: bool) -> i32 {
         tnu::process::run(&["/bin/tsh", "/tmp/post-update"]);
         sys::unlink("/tmp/post-update");
     }
+    step(80, "Updating the packages");
     println!("[5/5] Upgrading packages");
     tnu::process::run(&["tpkg", "update"]);
     tnu::process::run(&["tpkg", "upgrade", "-y"]);
     let _ = fs::mkdir_p("/var/tnu-update", 0o755);
+    new_packages();
     let _ = fs::append(HISTORY, format!("{}\t{}\t{}\t{}\n", time::now(), cur, b.version, s.id).as_bytes());
+    clean_incoming();
     sys::sync();
+    step(100, "Finished");
     let reboot = entries.iter().any(|e| e.path == "boot/freetnu");
     println!("\n\x1b[1;32mUpdate to FreeTNU {} complete.\x1b[0m{} Roll back any time with: sudo tnu-update rollback", b.version,
         if reboot { " Reboot to start the new kernel." } else { "" });
@@ -361,12 +489,26 @@ fn main() -> i32 {
     let yes = a.iter().any(|x| x == "-y" || x == "--yes");
     let args: Vec<String> = a.iter().skip(1).filter(|x| !x.starts_with('-')).cloned().collect();
     match args.first().map(|s| s.as_str()) {
+        // for programs: key=value lines
+        Some("check") if a.iter().any(|x| x == "--porcelain") => {
+            println!("current={}\nname={}\nvariant={}\nchannel={}", os_field("VERSION_ID"), os_field("PRETTY_NAME"), variant(), conf("Channel"));
+            if let Some(b) = candidates().into_iter().filter(|b| newer(&b.version)).last() {
+                println!("version={}\ncodename={}\nreleased={}\nnotes={}\nsize=0", b.version, b.codename, b.released, b.notes);
+                return 0;
+            }
+            match remote(true) {
+                Ok(r) if wanted(&r) => println!("version={}\ncodename={}\nreleased={}\nnotes={}\nsize={}\nbundle={}", r.version, r.codename, r.released, r.notes, r.size, r.bundle),
+                Ok(_) => {}
+                Err(e) => { println!("error={}", e); return 1; }
+            }
+            0
+        }
         Some("check") | None => check(a.iter().any(|x| x == "--boot")),
         Some("apply") | Some("install") | Some("upgrade") => apply(args.get(1), yes),
         Some("download") | Some("fetch") => {
             if sys::geteuid() != 0 { eprintln!("tnu-update: must be run as root"); return 1; }
             match remote(false) {
-                Ok(r) if newer(&r.version) || a.iter().any(|x| x == "--force") => match download(&r) {
+                Ok(r) if wanted(&r) || a.iter().any(|x| x == "--force") => match download(&r) {
                     Ok(p) => { println!("Saved {} (signature and checksum verified). Apply with: sudo tnu-update apply", p); 0 }
                     Err(e) => { eprintln!("tnu-update: {}", e); 1 }
                 },

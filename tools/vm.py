@@ -60,7 +60,7 @@ def start(a):
     while a: assert a[0] in o, a[0]; o[a[0]] = a[1]; a = a[2:]
     q = ["qemu-system-x86_64", "-machine", "q35", "-cpu", o["--cpu"], "-m", o["--mem"], "-smp", o["--smp"], "-display", "none", "-vga", "std",
          "-no-reboot", "-boot", o["--boot"], "-serial", f"tcp:127.0.0.1:{PORT},server=on,wait=off,logfile={BASE}.log",
-         "-monitor", f"tcp:127.0.0.1:{PORT+1},server=on,wait=off", "-device", "usb-ehci", "-device", "usb-tablet",
+         "-monitor", f"tcp:127.0.0.1:{PORT+1},server=on,wait=off", "-device", "qemu-xhci", "-device", "usb-tablet",
          "-netdev", "user,id=n0", "-device", "e1000e,netdev=n0"]
     if iso != "none": q += ["-cdrom", iso]
     if o["--disk"]: q += ["-drive", f"file={o['--disk']},if=none,id=d0", "-device", "ide-hd,drive=d0,bus=ide.0,serial=TESTDISK1"]
@@ -75,7 +75,7 @@ def start(a):
 def run(cmd, secs):
     s = connect(PORT)
     m = f"ZZ{random.randrange(10**6)}Q"
-    s.sendall((cmd + f'; echo {m}""=$?\n').encode())
+    s.sendall((cmd + (" " if cmd.rstrip().endswith("&") else "; ") + f'echo {m}""=$?\n').encode())
     out, ok = read_until(s, lambda t: re.search(m + r"=\d+", t), secs)
     s.close()
     out = re.sub(r"^.*?" + m + r'""=\$\?\n', "", out, count=1, flags=re.S)
@@ -122,6 +122,8 @@ def main():
     elif c == "click":
         r = re.search(rb"^(\d+) (\d+)$", open(BASE + ".ppm", "rb").read(40), re.M) if os.path.exists(BASE + ".ppm") else None
         w, h = (int(r[1]), int(r[2])) if r else (1280, 800)
+        t = re.findall(r"Mouse #(\d+): .*absolute", mon("info mice"))
+        if t: mon(f"mouse_set {t[-1]}")
         mon(f"mouse_move {int(a[0]) * 32767 // w} {int(a[1]) * 32767 // h}"); time.sleep(.2)
         mon("mouse_button 1"); time.sleep(.1); mon("mouse_button 0")
     elif c == "shot": shot(a[0])

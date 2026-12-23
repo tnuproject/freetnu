@@ -1,0 +1,29 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt CHGRP 1
+.Os
+.Sh NAME
+.Nm chgrp
+.Nd change the group of files
+.Sh SYNOPSIS
+.Nm
+.Op Fl Rh
+.Ar group
+.Ar file ...
+.Sh DESCRIPTION
+Gives each
+.Ar file
+to
+.Ar group ,
+a name or a number.
+.Bl -tag -width Ds
+.It Fl R
+Directories with all they hold.
+.It Fl h
+A symbolic link itself, not what it points to.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr chmod 1 ,
+.Xr chown 1

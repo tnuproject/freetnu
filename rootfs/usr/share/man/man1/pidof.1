@@ -1,0 +1,22 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt PIDOF 1
+.Os
+.Sh NAME
+.Nm pidof
+.Nd find the processes of a program
+.Sh SYNOPSIS
+.Nm
+.Op Fl s
+.Ar name ...
+.Sh DESCRIPTION
+Prints the numbers of the processes with one of the names, newest first.
+.Bl -tag -width Ds
+.It Fl s
+Only one.
+.El
+.Sh EXIT STATUS
+0 if there is one, 1 if not.
+.Sh SEE ALSO
+.Xr pgrep 1 ,
+.Xr ps 1

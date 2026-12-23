@@ -1,0 +1,50 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt TNU-UPDATED 8
+.Os
+.Sh NAME
+.Nm tnu-updated
+.Nd system updates for the desktop
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+offers
+.Xr tnu-update 8
+to programs of the desktop as the D-Bus service
+.Li org.freetnu.Update1 .
+The page
+.Dq System Update
+of KDE's System Settings uses it.
+It is started at boot on systems that have D-Bus.
+.Pp
+Everybody may ask for a check.
+Installing an update and restarting are for root and the members of the group
+.Li wheel ,
+who are not asked for a password: only an update signed with FreeTNU's key is
+installed this way.
+.Pp
+Methods of the interface
+.Li org.freetnu.Update1
+of the object
+.Li /org/freetnu/Update1 :
+.Bl -tag -width Ds
+.It Fn Check
+Look for an update.
+.It Fn Apply
+Install it.
+.It Fn Reboot
+Restart the system.
+.El
+.Pp
+The properties
+.Li State
+.Pq idle, checking, available, uptodate, installing, done, failed ,
+.Li CurrentVersion , CurrentName , Edition , NewVersion , Codename , Released , Notes , Size , Progress , Message
+and
+.Li LastCheck
+tell what is going on, and a signal reports each change.
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr tnu-update 8

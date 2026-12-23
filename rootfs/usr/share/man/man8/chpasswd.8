@@ -1,0 +1,26 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt CHPASSWD 8
+.Os
+.Sh NAME
+.Nm chpasswd
+.Nd set passwords from standard input
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+reads lines of the form
+.Ql user : Ns Ar password
+from standard input and sets the password of each user, without asking
+for it twice.
+It is meant for scripts that install systems.
+Only root may run it.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/shadow
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr passwd 1 ,
+.Xr shadow 5

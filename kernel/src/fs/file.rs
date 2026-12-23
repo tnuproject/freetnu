@@ -111,14 +111,17 @@ impl Drop for OpenFile {
             FileKind::Socket(s) => { crate::net::socket::release(s); }
             FileKind::Node(n) => {
                 super::locks::file_gone(Arc::as_ptr(n) as usize, self as *const OpenFile as usize);
-                match n.inner.lock().kind {
-                    Kind::Dev(Device::Kbd) => crate::drivers::keyboard::raw_close(),
-                    Kind::Dev(Device::Input(i)) => crate::drivers::input::close(i as usize),
-                    Kind::Dev(Device::Dri) => crate::drivers::drm::close(self as *const OpenFile as usize),
-                    Kind::Dev(Device::Snd(d)) => crate::drivers::sound::close(d, self as *const OpenFile as usize),
-                    Kind::Dev(Device::Usb(u)) => crate::drivers::xhci::usbfs_close(u, self as *const OpenFile as usize),
-                    Kind::Dev(Device::PtyM(i)) => crate::pty::master_close(i),
-                    Kind::Dev(Device::Pts(i)) => crate::pty::slave_close(i),
+                // not under the node's lock: the last close of a terminal removes
+                // the node from /dev/pts, which takes it
+                let dev = match n.inner.lock().kind { Kind::Dev(d) => Some(d), _ => None };
+                match dev {
+                    Some(Device::Kbd) => crate::drivers::keyboard::raw_close(),
+                    Some(Device::Input(i)) => crate::drivers::input::close(i as usize),
+                    Some(Device::Dri) => crate::drivers::drm::close(self as *const OpenFile as usize),
+                    Some(Device::Snd(d)) => crate::drivers::sound::close(d, self as *const OpenFile as usize),
+                    Some(Device::Usb(u)) => crate::drivers::xhci::usbfs_close(u, self as *const OpenFile as usize),
+                    Some(Device::PtyM(i)) => crate::pty::master_close(i),
+                    Some(Device::Pts(i)) => crate::pty::slave_close(i),
                     _ => {}
                 }
             }

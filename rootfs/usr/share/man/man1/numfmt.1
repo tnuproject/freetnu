@@ -1,0 +1,34 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt NUMFMT 1
+.Os
+.Sh NAME
+.Nm numfmt
+.Nd convert numbers to and from units
+.Sh SYNOPSIS
+.Nm
+.Op Fl -from Ns = Ns Ar unit
+.Op Fl -to Ns = Ns Ar unit
+.Op Fl -suffix Ns = Ns Ar text
+.Op Fl -field Ns = Ns Ar n
+.Op Ar number ...
+.Sh DESCRIPTION
+Rewrites numbers, for example 1048576 as 1.0M.
+Units are
+.Li si
+(powers of 1000),
+.Li iec
+(powers of 1024) and
+.Li iec-i .
+.Bl -tag -width Ds
+.It Fl -field Ns = Ns Ar n
+The number is the n-th field of the line.
+.It Fl -from Ns = Ns Ar unit
+The input has such suffixes.
+.It Fl -suffix Ns = Ns Ar text
+Added to each number.
+.It Fl -to Ns = Ns Ar unit
+Write such suffixes.
+.El
+.Sh EXIT STATUS
+.Ex -std

@@ -1,0 +1,28 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt SETSID 1
+.Os
+.Sh NAME
+.Nm setsid
+.Nd run a program in a new session
+.Sh SYNOPSIS
+.Nm
+.Op Fl cfw
+.Ar command Op Ar argument ...
+.Sh DESCRIPTION
+.Nm
+starts
+.Ar command
+as the leader of a new session, without a controlling terminal.
+.Bl -tag -width Ds
+.It Fl c
+Make standard input its controlling terminal.
+.It Fl f
+Always fork.
+.It Fl w
+Wait for the command and return its exit status.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr tsh 1

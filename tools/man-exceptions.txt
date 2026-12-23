@@ -6,8 +6,9 @@
 nopage tnu-auth the program behind su, sudo, passwd, useradd and userdel, never run by this name: see their pages
 nopage tnu-checkpass helper of the display manager, not a command: documented in passwd(1)
 
-extern gzip(1) package gzip
 extern nano(1) package nano, part of every edition
 extern nginx(8) package nginx
 extern ssh(1) package openssh
 extern sshd(8) package openssh
+nopage desktop-install part of the package desktop-install, which has the page
+extern curl(1) package curl, part of every edition

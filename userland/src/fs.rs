@@ -121,9 +121,9 @@ pub fn copy_file(from: &str, to: &str) -> Result<(), i64> {
 }
 
 pub fn copy_tree(from: &str, to: &str) -> Result<(), i64> {
-    let st: Stat = sys::stat(from)?;
-    let lst = sys::lstat(from)?;
-    if lst.is_link() {
+    // a link stays a link, wherever it leads
+    let st: Stat = sys::lstat(from)?;
+    if st.is_link() {
         if let Ok(t) = sys::readlink(from) { sys::symlink(&t, to); }
         return Ok(());
     }

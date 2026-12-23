@@ -58,14 +58,15 @@ fn base(c: &Config, o: &mut Out) -> Result<(), String> {
     o.put("/etc/hostname", &format!("{}\n", c.hostname), 0o644)?;
     tnu::time::set_zone(o.root, &c.timezone).map_err(|e| format!("time zone {}: {}", c.timezone, sys::strerror(e)))?;
     o.put("/etc/fstab", "# / is an ext3 filesystem on the FreeTNU partition (mounted by the kernel\n# from root= on the boot command line; changes are committed every few seconds).\n# <device>              <mount>  <type>\nPARTLABEL=FreeTNU       /        ext3    defaults  0 1\nPARTLABEL=ESP           /boot/efi vfat   noauto    0 2\n", 0o644)?;
-    o.put("/etc/issue", "\x1b[1;36mFreeTNU\x1b[0m \\r — \\s \\m (\\l)\n\n", 0o644)?;
-    let motd: String = live("/etc/motd").lines().filter(|l| !l.contains("sysinstall")).map(|l| l.replace(" — live system", "").replace(" - live system", "") + "\n").collect();
-    o.put("/etc/motd", &motd, 0o644)?;
-    o.put("/etc/os-release", &lines(live("/etc/os-release").lines().filter(|l| *l != "BUILD_ID=live")), 0o644)?;
-    o.put("/etc/bootd/tmpfiles.conf", &lines(live("/etc/bootd/tmpfiles.conf").lines().filter(|l| !l.contains("liveuser"))), 0o644)?;
-    let src: String = live("/etc/tpkg/sources.list").lines()
-        .map(|l| if l.contains("live medium") { "# Local repository: a mirror made with 'tpkg mirror' (offline installs)." } else { l }).map(|l| format!("{}\n", l)).collect();
-    if !src.is_empty() { o.put("/etc/tpkg/sources.list", &src, 0o644)?; }
+    for p in tnu::setup::INSTALLED_FORMS {
+        let f = format!("/{}", p);
+        let t = live(&f);
+        if t.is_empty() { continue; }
+        if let Some(t) = tnu::setup::installed_form(p, &t) { o.put(&f, &t, 0o644)?; }
+    }
+    // tnu-update compares /etc with this list to know what the administrator changed
+    let sums = tnu::setup::installed_sums(&live(tnu::setup::ETC_SUMS), |p| Some(live(&format!("/{}", p))).filter(|t| !t.is_empty()));
+    if !sums.is_empty() { o.put(tnu::setup::ETC_SUMS, &sums, 0o644)?; }
     let upd: String = live("/etc/tnu-update.conf").lines().filter(|l| !l.starts_with("AutoCheck=")).map(|l| format!("{}\n", l)).collect();
     o.put("/etc/tnu-update.conf", &format!("{}AutoCheck={}\n", upd, if c.updates { "yes" } else { "no" }), 0o644)?;
     // its own identity: two machines with one id confuse DHCP servers and D-Bus

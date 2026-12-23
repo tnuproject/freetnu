@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt SUDO 8
 .Os
 .Sh NAME
@@ -7,133 +7,98 @@
 .Nd run a command as root or as another user
 .Sh SYNOPSIS
 .Nm
+.Op Fl EHknS
+.Op Fl p Ar prompt
 .Op Fl u Ar user
-.Ar command
-.Op Ar argument ...
+.Op Fl i | s
+.Op Ar name Ns = Ns Ar value ...
+.Op Ar command Op Ar argument ...
 .Nm
-.Fl i | s
-.Op Fl u Ar user
+.Fl l | v
 .Sh DESCRIPTION
 .Nm
 runs
 .Ar command
 as root, or as
 .Ar user ,
-for a caller who is allowed to do so.
+for a caller whom
+.Xr sudoers 5
+allows to do so.
 It is FreeTNU's own small program, not the
 .Nm
 of other systems.
 .Pp
-When the caller is root
-.Nm
-checks nothing.
-For everybody else it does the following, in this order:
-.Bl -enum
-.It
-The caller must be a member of the group
-.Ql wheel
-or of the group
-.Ql sudo
-in
-.Xr group 5 ,
-or be named in
-.Xr sudoers 5 .
-Otherwise
-.Nm
-refuses and writes a line to the kernel log.
-The right is all or nothing: who may use
-.Nm
-may run every command as every user.
-.It
-The caller types the password of the caller
-.Pq not the one of root
-at the prompt
-.Ql [sudo] password for Ar name Ns \&: .
-It is read from the standard input, without echo on a terminal.
-There is one attempt.
-No password is asked if the caller has none
-.Pq an empty field in Xr shadow 5 ,
-or if the file
-.Pa /run/sudo. Ns Ar uid
-was written less than five minutes ago.
-.It
-.Nm
-writes that file anew, so the five minutes count from the last use.
-The file is the same on every terminal and is gone after a restart.
-.El
+The caller types their own password, not the one of root.
+It is read from the terminal, with three attempts.
+No password is asked for a rule with
+.Ql NOPASSWD ,
+if the caller has none, or for five minutes after the last use.
+Root is never asked.
+Refusals and commands are written to the kernel log.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
-.It Fl i , Fl s
-Start a login shell of the target user instead of a command, as
-.Xr su 1
-.Fl
-does.
-Arguments after the options are ignored.
+.It Fl E
+Keep the environment of the caller, except variables that begin with
+.Ql LD_ .
+.It Fl H
+Set
+.Ev HOME
+to the target user's even with
+.Fl E .
+.It Fl i
+Run a login shell of the target user, in their home directory; with a
+.Ar command ,
+run it through that shell.
+.It Fl k
+Forget the last use: the next
+.Nm
+asks for the password.
+.It Fl l
+List what the caller may run.
+.It Fl n
+Never ask: fail if a password is needed.
+.It Fl p Ar prompt
+Use another prompt.
+.It Fl S
+Read the password from standard input.
+.It Fl s
+Run a shell, or the
+.Ar command
+through it.
 .It Fl u Ar user
 Run as
 .Ar user ,
-a login name, instead of root.
+a login name or
+.Ql # Ns Ar uid .
+.It Fl v
+Only check the password, for the next five minutes.
 .El
 .Pp
-Options must come before
-.Ar command .
-Other arguments that begin with a hyphen in that place are ignored.
-When no command follows the options, a login shell is started as with
-.Fl i .
-.Pp
-.Ar command
-is run with the user ID and the primary group ID of the target user, in
-the working directory of the caller.
-A command without a slash in its name is looked for in
-.Pa /bin ,
-.Pa /sbin ,
-.Pa /usr/bin ,
-.Pa /usr/sbin
+The command gets the user ID and all the groups of the target user, and is
+looked for in
+.Pa /bin , /sbin , /usr/bin , /usr/sbin
 and
 .Pa /Applications/.bin ,
-in this order; the
+not in the
 .Ev PATH
-of the caller is not used.
-.Pp
-Every command run through
-.Nm
-by somebody other than root is recorded in the kernel log as
-.Ql sudo: Ar name Li \&: COMMAND= Ns Ar command ;
-see
-.Xr dmesg 8 .
+of the caller.
 .Sh ENVIRONMENT
-A command gets the environment of the caller unchanged, except that
-.Ev PATH
-is set to
-.Pa /bin:/sbin:/usr/bin:/usr/sbin:/Applications/.bin .
-In particular
-.Ev HOME ,
-.Ev USER
+Only the variables for the terminal, the language and the graphical session
+are kept.
+.Ev HOME , USER , LOGNAME , SHELL
 and
-.Ev LOGNAME
-remain those of the caller.
-.Pp
-For a shell
-.Pq Fl i , Fl s
-.Ev HOME ,
-.Ev USER
-and
-.Ev LOGNAME
-are set for the target user as well, and
 .Ev PATH
-is
-.Pa /bin:/usr/bin:/Applications/.bin
-when the target is not root.
-.Pp
-.Nm
-sets no variables of its own
-.Pq no Ev SUDO_USER .
+are set for the target user;
+.Ev SUDO_USER , SUDO_UID , SUDO_GID
+and
+.Ev SUDO_COMMAND
+tell who called and what.
 .Sh FILES
 .Bl -tag -width /run/sudo.uid -compact
 .It Pa /etc/sudoers
-Users who may use
-.Nm .
+The rules, see
+.Xr sudoers 5 .
 .It Pa /etc/group
 The groups
 .Ql wheel
@@ -150,7 +115,9 @@ exits with the status of
 .Ar command
 or of the shell.
 It exits 1 when it is called without arguments, the caller is not
-allowed, the password is wrong, the target user does not exist, or the
+allowed, a password is needed with
+.Fl n ,
+the password is wrong, the target user does not exist, or the
 command is not found or cannot be executed.
 .Sh EXAMPLES
 Install a package:
@@ -166,95 +133,21 @@ Run a command as the user
 .Pp
 .Dl sudo -u nobody id
 .Pp
-Let the user
-.Ql alice
-use
-.Nm
-by adding her to the group
-.Ql wheel :
-as root, append
-.Ql alice
-to the member list of the line
-.Ql wheel
-in
-.Pa /etc/group .
-.Sh DIAGNOSTICS
-.Bl -diag
-.It "usage: sudo [-i] [-u user] command [args...]"
-.Nm
-was called without arguments.
-.It "%s is not in the sudoers file. This incident will be reported."
-The caller is neither in one of the two groups nor in
-.Xr sudoers 5 .
-The report is the line
-.Ql sudo: Ar name No denied
-in the kernel log.
-.It "sudo: 1 incorrect password attempt"
-Wrong password; the message comes after one and a half seconds.
-.It "sudo: unknown user %s"
-The argument of
-.Fl u
-is not a login name.
-.It "sudo: %s: command not found"
-The command is not in the five directories.
-.El
+Read a password from a script:
+.Pp
+.Dl echo secret | sudo -S reboot
 .Sh COMPATIBILITY
-Compared with the
-.Nm
-of other systems:
-.Bl -bullet -compact
-.It
-.Xr sudoers 5
-only lists names; there are no rules for commands, hosts or target
-users, no
-.Ql NOPASSWD ,
-and the groups
-.Ql wheel
-and
-.Ql sudo
-are always allowed.
-.It
-One password attempt instead of three.
-.It
-The time stamp is per user, not per terminal, and cannot be removed
-with
-.Fl k
+The time stamp is per user, not per terminal, and the five minutes are
+fixed.
+There is no
+.Fl e
+.Pq sudoedit ,
+.Fl A
 or
-.Fl K ;
-the time of five minutes is fixed.
-.It
-The environment is passed on, not reset; there is no
-.Fl E
-and no
-.Ev VAR Ns = Ns Ar value
-on the command line.
-.It
-.Fl s
-is the same as
-.Fl i
-and does not run a command.
-.It
-No
-.Fl l ,
-.Fl v ,
-.Fl n ,
-.Fl S ,
-.Fl b ,
-.Fl e ,
-.Fl g ,
-.Fl H ,
-.Fl A ;
-.Fl u
-takes a name, not
-.Ql # Ns Ar uid .
-Unknown options are ignored without a message;
-.Fl -
-is one of them, so it still works to end the options.
-.It
-An unknown command gives exit status 1, not 127.
-.It
-There are no plugins, no I/O logs and no mail to the administrator.
-.El
+.Fl g ;
+.Fl b
+is ignored.
+There are no plugins and no I/O logs.
 .Sh SEE ALSO
 .Xr passwd 1 ,
 .Xr su 1 ,
@@ -263,29 +156,3 @@ There are no plugins, no I/O logs and no mail to the administrator.
 .Xr sudoers 5 ,
 .Xr dmesg 8 ,
 .Xr login 8
-.Sh BUGS
-The options are read after the password was checked, so a mistake such
-as an unknown user is reported only then.
-.Pp
-The supplementary groups of the caller are kept and those of the target
-user are not set.
-.Pp
-Variables that change how programs load code, such as
-.Ev LD_PRELOAD
-and
-.Ev LD_LIBRARY_PATH ,
-are passed to the command.
-.Pp
-Wrong passwords are not logged.
-.Pp
-.Nm
-does not check that changing the user ID succeeded before it runs the
-command.
-.Pp
-A user who has no password is not asked for one, and
-.Xr useradd 8
-creates users that way: a new member of
-.Ql wheel
-is root without a question until
-.Xr passwd 1
-has been run.

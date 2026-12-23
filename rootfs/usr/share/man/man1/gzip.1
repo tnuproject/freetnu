@@ -1,0 +1,57 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt GZIP 1
+.Os
+.Sh NAME
+.Nm gzip ,
+.Nm gunzip ,
+.Nm zcat
+.Nd compress and expand files
+.Sh SYNOPSIS
+.Nm
+.Op Fl cdfklqtv
+.Op Fl 1 No ... Fl 9
+.Op Ar
+.Nm gunzip
+.Op Fl cfkqtv
+.Op Ar
+.Nm zcat
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+replaces each file with a compressed
+.Ar file Ns .gz .
+.Nm gunzip
+does the reverse, and
+.Nm zcat
+writes the expanded data to standard output.
+Without a file, or for
+.Ql - ,
+standard input is copied to standard output.
+.Bl -tag -width Ds
+.It Fl 1 No ... Fl 9 , Fl -fast , Fl -best
+From the fastest to the smallest; the default is 6.
+.It Fl c
+Write to standard output and keep the files.
+.It Fl d
+Expand.
+.It Fl f
+Overwrite existing files, and write compressed data to a terminal.
+.It Fl k
+Keep the original files.
+.It Fl l
+List the sizes.
+.It Fl q
+No warnings.
+.It Fl t
+Check the files.
+.It Fl v
+Name each file.
+.El
+.Pp
+The compressed file consists of independent members of 4 MiB of data, which
+every program that reads the format accepts.
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr tar 1

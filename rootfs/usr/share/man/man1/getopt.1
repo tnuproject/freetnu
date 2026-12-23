@@ -1,0 +1,44 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt GETOPT 1
+.Os
+.Sh NAME
+.Nm getopt
+.Nd parse the options of a shell script
+.Sh SYNOPSIS
+.Nm
+.Fl o Ar letters
+.Op Fl l Ar names
+.Op Fl n Ar name
+.Op Fl q
+.Fl -
+.Op Ar argument ...
+.Sh DESCRIPTION
+Prints the arguments again in a regular order, quoted for the shell:
+options first, each with its value as the next word, then
+.Ql --
+and the rest.
+A colon after a letter or name says it takes a value, two that the value is
+optional.
+.Bd -literal -offset indent
+O=$(getopt -o hf: -l help,file: -n "$0" -- "$@") || exit 1
+eval set -- "$O"
+.Ed
+.Pp
+The options are:
+.Bl -tag -width Ds
+.It Fl l Ar names , Fl -long Ns = Ns Ar names
+Long options, separated by commas.
+.It Fl n Ar name
+Name in error messages.
+.It Fl o Ar letters
+Short options.
+.It Fl q
+No error messages.
+.It Fl T
+Exit with 4: this is the enhanced version.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr tsh 1
