@@ -25,21 +25,23 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         crate::arch::smp::bkl_nest();
         return frame;
     }
+    // a tick in the middle of a program's time slice: nothing to decide, so
+    // not worth stopping every CPU for the kernel lock
+    if v == 32 && tf.from_user() && crate::arch::smp::id() != 0 && proc::tick_alone() {
+        crate::arch::smp::account_tick();
+        ap_tick();
+        return frame;
+    }
     crate::arch::smp::bkl_enter();
     // a task killed from another CPU while it ran: no more kernel work for it
     if (v < 32 || v == 0x80) && tf.from_user() && proc::current_dead() { return finish(frame); }
     let bsp = crate::arch::smp::id() == 0;
-    // (the other CPUs' ticks bring nothing new)
-    if v != 32 || bsp { proc::event(); }
+    // devices; not page faults or the CPUs' calls to each other
+    if (0x90..=0xCF).contains(&v) { proc::event(); }
+    if v == 32 && bsp { proc::tick_event(); }
     if v == 32 { crate::arch::smp::account_tick(); }
     match v {
-        32 if !bsp => {
-            crate::arch::lapic::eoi();
-            crate::drivers::power::cpu_tick();
-            if crate::arch::lapic::tsc_deadline() && crate::arch::smp::this().tickless_since.load(core::sync::atomic::Ordering::Relaxed) == 0 {
-                crate::arch::lapic::ap_timer_arm();
-            }
-        }
+        32 if !bsp => ap_tick(),
         0xF1 => { crate::arch::lapic::eoi(); } // reschedule IPI: finish() picks the work up
         0x90..=0xCF => { crate::drivers::irq::dispatch(v as u8); crate::arch::lapic::eoi(); }
         0..=31 => {
@@ -152,6 +154,15 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
 }
 
 /// Pick the task to return to and deliver its pending signals.
+/// The timer of a CPU that is not the first (with or without the kernel lock).
+fn ap_tick() {
+    crate::arch::lapic::eoi();
+    crate::drivers::power::cpu_tick();
+    if crate::arch::lapic::tsc_deadline() && crate::arch::smp::this().tickless_since.load(core::sync::atomic::Ordering::Relaxed) == 0 {
+        crate::arch::lapic::ap_timer_arm();
+    }
+}
+
 fn finish(frame: *mut TrapFrame) -> *mut TrapFrame {
     let f = if proc::needs_resched() { proc::schedule(frame) } else { frame };
     let tf = unsafe { &mut *f };

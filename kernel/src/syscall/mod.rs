@@ -201,7 +201,7 @@ pub fn dispatch(tf: &mut TrapFrame) {
 
 pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
     let (n, a, b, c, d, e, f) = (tf.rax, tf.rdi, tf.rsi, tf.rdx, tf.r10, tf.r8, tf.r9);
-    if !proc::quiet_call(n) { proc::event(); }
+    proc::call_event(n, a);
     crate::pty::deliver_pending();
     crate::drivers::acpi::poll_power_button();
     crate::drivers::laptop::poll();

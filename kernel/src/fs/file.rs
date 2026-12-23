@@ -525,6 +525,48 @@ pub fn poll(f: &FileRef) -> u16 {
     }
 }
 
+/// Whether waiting for `f` can be left to the counters of proc::STAMPS; those
+/// it depends on, and those an operation on it moves.
+fn stamps(f: &FileRef, moved: bool, on: &mut Vec<u16>) -> bool {
+    use crate::proc::stamp_of;
+    let of = f.lock();
+    match &of.kind {
+        FileKind::PipeRead(p) | FileKind::PipeWrite(p) => on.push(stamp_of(Arc::as_ptr(p) as *const u8 as u64)),
+        FileKind::EventFd(e) => on.push(stamp_of(Arc::as_ptr(e) as *const u8 as u64)),
+        FileKind::TimerFd(t) => on.push(stamp_of(Arc::as_ptr(t) as *const u8 as u64)),
+        FileKind::Inotify(i) => on.push(stamp_of(Arc::as_ptr(i) as *const u8 as u64)),
+        // (a signal is an event for all)
+        FileKind::SignalFd(_) => {}
+        FileKind::Epoll(e) if moved => on.push(stamp_of(Arc::as_ptr(e) as *const u8 as u64)),
+        FileKind::Socket(s) => { let s = s.clone(); drop(of); return crate::net::unix::stamps(s.id, on); }
+        // plain files and texts of /proc are always ready
+        FileKind::Node(n) => return moved && matches!(n.inner.lock().kind, Kind::File(_) | Kind::Shm(_) | Kind::Dir(_) | Kind::Dev(Device::Null | Device::Zero)),
+        FileKind::Snapshot(_) => return moved && of.mnt_event.is_none() && of.map.is_none(),
+        _ => return false,
+    }
+    true
+}
+
+/// A task that found `f` not ready goes to sleep on it.
+pub fn depends(f: &FileRef, g: &mut crate::proc::Gate) {
+    let e = match &f.lock().kind { FileKind::Epoll(e) => Some(e.clone()), _ => None };
+    if let Some(e) = e { return super::epoll::depends(&e, g); }
+    if let FileKind::TimerFd(t) = &f.lock().kind {
+        let t = t.lock().deadline_ms();
+        if t != 0 && (g.until == 0 || t < g.until) { g.until = t; }
+    }
+    if !stamps(f, false, &mut g.on) { g.timed = true; }
+}
+
+/// `f` is about to be read, written or closed: false if it cannot be told
+/// who that concerns.
+pub fn touched(f: &FileRef) -> bool {
+    let mut on = Vec::new();
+    let known = stamps(f, true, &mut on);
+    on.into_iter().for_each(crate::proc::stamp);
+    known
+}
+
 /// The caller has been told about these events: a mount-table change is
 /// reported once.
 pub fn poll_ack(f: &FileRef, revents: u16) {

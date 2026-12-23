@@ -58,7 +58,7 @@ pub fn signal_sent(tgid: u32, sig: u32) {
     let Some(v) = SIGFDS.try_lock() else { return };
     for w in v.iter() {
         if let Some(s) = w.upgrade() {
-            if let Some(mut g) = s.try_lock() { if g.tgid == tgid && g.mask & bit != 0 { g.pending |= bit; } }
+            if let Some(mut g) = s.try_lock() { if g.tgid == tgid && g.mask & bit != 0 { g.pending |= bit; crate::proc::event(); } }
         }
     }
 }
@@ -99,6 +99,7 @@ pub fn notify(dir_ino: u64, name: &str, mask: u32) {
         let Some(i) = w.upgrade() else { continue };
         let Some(mut g) = i.try_lock() else { continue };
         let hits: Vec<i32> = g.watches.iter().filter(|(_, (ino, m, _))| *ino == dir_ino && *m & mask & 0xfff != 0).map(|(wd, _)| *wd).collect();
+        if !hits.is_empty() { crate::proc::stamp(crate::proc::stamp_of(Arc::as_ptr(&i) as *const u8 as u64)); }
         for wd in hits {
             if g.queue.len() > 64 * 1024 { break; }
             // struct inotify_event { int wd; u32 mask, cookie, len; char name[len]; }

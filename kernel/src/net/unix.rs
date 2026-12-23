@@ -99,6 +99,7 @@ pub fn connect(n: &mut NetState, id: usize, sa: &[u8]) -> Result<i64, i64> {
         c.peer_cred = tcred;
     }
     n.sockets.get_mut(&target).unwrap().accept_q.push_back(sid);
+    crate::proc::stamp(stamp_of(target));
     Ok(0)
 }
 
@@ -122,6 +123,7 @@ pub fn send(n: &mut NetState, id: usize, data: &[u8], to: Option<&[u8]>, fds: Ve
         Some(t) if t.len() > 2 && stype == SOCK_DGRAM => { let p = parse_path(t)?; find_bound(n, &p).ok_or(ECONNREFUSED)? }
         _ => match so.peer { Some(p) => p, None => return Err(if stype == SOCK_DGRAM { super::socket::EDESTADDRREQ } else { ENOTCONN }) },
     };
+    crate::proc::stamp(stamp_of(target));
     let Some(peer) = n.sockets.get_mut(&target) else { return Err(if stype == SOCK_STREAM { EPIPE } else { ECONNREFUSED }) };
     if peer.shut_rd || peer.peer_closed && stype == SOCK_STREAM { return Err(EPIPE); }
     if stype == SOCK_STREAM {
@@ -242,4 +244,18 @@ pub fn close(n: &mut NetState, id: usize) {
         for s in n.sockets.values_mut() { if s.peer == Some(id) { s.peer = None; s.peer_closed = true; } }
     }
     let _ = path;
+}
+
+fn stamp_of(id: usize) -> u16 { crate::proc::stamp_of((id as u64) << 1 | 1) }
+
+/// The counters (proc::STAMPS) of a local socket: its own and its peer's (a
+/// writer waits for room there). `connect` and `send` tell the socket they
+/// reach. False for the other families.
+pub fn stamps(id: usize, on: &mut Vec<u16>) -> bool {
+    let g = super::NET.lock();
+    let Some(so) = g.as_ref().and_then(|n| n.sockets.get(&id)) else { return false };
+    if so.domain != Domain::Unix { return false; }
+    on.push(stamp_of(id));
+    if let Some(peer) = so.peer { on.push(stamp_of(peer)); }
+    true
 }

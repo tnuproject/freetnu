@@ -91,8 +91,8 @@ pub struct Process {
     pub exe: String,
     pub cmdline: Vec<String>,
     pub state: State,
-    /// `EVENTS` when the files it waits for were last found not ready
-    pub unmet: AtomicU64,
+    /// what the files it waits for depend on
+    pub gate: Mutex<Gate>,
     pub kstack: Box<[u8]>,
     pub frame: u64,
     pub space: Option<Arc<AddressSpace>>,
@@ -317,7 +317,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
     Process {
         pid, tgid: pid, ppid: 0, pgid: pid, sid: pid, uid: 0, ruid: 0, suid: 0, gid: 0, rgid: 0, groups: Vec::new(),
         name: String::from(name), exe: String::new(), cmdline: Vec::new(),
-        state: State::Ready, unmet: AtomicU64::new(0), kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), view: None, cwd_at: None, exe_at: None,
+        state: State::Ready, gate: Mutex::new(Gate::default()), kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), view: None, cwd_at: None, exe_at: None,
         umask: 0o022, nofile: (DEF_FDS, MAX_FDS), brk_start: 0, brk: 0, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: false, interrupted: false,
         autoreap: false, exit_signal: 17, alarm_ms: 0, vfork_parent: 0, on_cpu: 0, home: 0, c32: Compat::default(),
@@ -434,7 +434,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         ppid: if thread || flags & CLONE_PARENT != 0 { parent.ppid } else { parent.tgid },
         pgid: parent.pgid, sid: parent.sid, uid: parent.uid, ruid: parent.ruid, suid: parent.suid, gid: parent.gid, rgid: parent.rgid,
         groups: parent.groups.clone(), name: parent.name.clone(), exe: parent.exe.clone(), cmdline: parent.cmdline.clone(),
-        state: State::Ready, unmet: AtomicU64::new(0), kstack, frame, space,
+        state: State::Ready, gate: Mutex::new(Gate::default()), kstack, frame, space,
         files: if flags & CLONE_FILES != 0 { parent.files.clone() } else { parent.files.lock().duplicate() },
         cwd: parent.cwd.clone(), view: parent.view.clone(), cwd_at: parent.cwd_at.clone(), exe_at: parent.exe_at.clone(), umask: parent.umask, nofile: parent.nofile,
         brk_start: parent.brk_start, brk: parent.brk, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
@@ -645,31 +645,105 @@ pub fn vfork_release(pid: u32) { let mut procs = PROCS.lock(); wake_vfork_locked
 
 // ------------------------------------------------------------ scheduling
 
-/// Counts the things that may make a file ready: system calls (but for those
-/// that only look), device interrupts, ticks of the clock. A sleeping task
-/// is asked again only when it has moved, whichever CPU asks: looking at
-/// every file of every sleeper on each tick of each CPU, with the kernel
-/// lock held, took most of the time of a desktop with a few CPUs.
+/// Who has to be looked at again? Asking every file of every sleeper after
+/// each system call and page fault, with the kernel lock held, stopped a
+/// desktop whose programs all start at once. So a sleeper is asked again only
+/// when something it depends on has moved:
+///  * `EVENTS`: may concern anybody (device interrupts, system calls not
+///    known better, and every 64 ms in any case, so that a change nobody
+///    announced is late but never lost);
+///  * `STAMPS`: one object, a pipe, an eventfd, a timer, an epoll set, an
+///    inotify queue, a local socket; several may share a counter, which only
+///    costs a look in vain;
+///  * `TICKS`: for files without such a counter (terminals, network sockets,
+///    devices), every tick and every operation on one of them.
 static EVENTS: AtomicU64 = AtomicU64::new(1);
+static TICKS: AtomicU64 = AtomicU64::new(1);
+static STAMPS: [AtomicU32; 1024] = [const { AtomicU32::new(0) }; 1024];
 #[inline]
 pub fn event() { EVENTS.fetch_add(1, Ordering::Relaxed); }
+/// The clock ticked (first CPU).
+pub fn tick_event() { TICKS.fetch_add(1, Ordering::Relaxed); if pit::ticks() % 64 == 0 { event(); } }
 
-/// System calls that make no file ready for anybody.
+/// The counter of an object, from its address or number.
+pub fn stamp_of(object: u64) -> u16 { (object.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) as u16 }
+/// The object behind this counter changed.
+pub fn stamp(i: u16) { STAMPS[i as usize & 1023].fetch_add(1, Ordering::Relaxed); }
+
+/// What a sleeper found not ready depends on, and where that stood then.
+#[derive(Default)]
+pub struct Gate { pub on: Vec<u16>, pub timed: bool, /// a timer runs out (uptime ms)
+    pub until: u64, events: u64, ticks: u64, sum: u32 }
+
+impl Gate {
+    fn sum(&self) -> u32 { self.on.iter().fold(0, |a, i| a.wrapping_add(STAMPS[*i as usize & 1023].load(Ordering::Relaxed))) }
+    /// Nothing moved since the last look (`events` 0: there was none).
+    fn still(&self) -> bool {
+        self.events == EVENTS.load(Ordering::Relaxed) && (!self.timed || self.ticks == TICKS.load(Ordering::Relaxed)) && self.sum == self.sum()
+            && (self.until == 0 || pit::uptime_ms() < self.until)
+    }
+}
+
+/// Looks at sleepers' files: for an event, a tick, an object of theirs, going
+/// to sleep; those that found something; system calls taken for events.
+static LOOKS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+/// /proc/sched_debug
+pub fn sched_debug() -> String {
+    let n = |i: usize| LOOKS[i].load(Ordering::Relaxed);
+    let mut s = alloc::format!("uptime_ms {}\nevents {}\nlooks_event {}\nlooks_tick {}\nlooks_object {}\nlooks_new {}\nlooks_ready {}\ncall_events {}\n", pit::uptime_ms(), EVENTS.load(Ordering::Relaxed), n(0), n(1), n(2), n(3), n(4), n(5));
+    let procs = PROCS.lock();
+    let (mut asleep, mut timed) = (0, Vec::new());
+    for p in procs.values() {
+        let g = p.gate.lock();
+        if g.events != 0 && matches!(p.state, State::Blocked(_)) { asleep += 1; if g.timed { timed.push(p); } }
+    }
+    s.push_str(&alloc::format!("waiting_for_files {}\non_every_tick {}:", asleep, timed.len()));
+    for p in timed { s.push_str(&alloc::format!(" {}({})", p.name, p.pid)); }
+    s.push('\n');
+    s
+}
+
+/// System calls that make no file ready for anybody (or only a file opened by
+/// name, which the look every 64 ms finds).
 pub fn quiet_call(n: u64) -> bool {
-    matches!(n, 4..=14 | 21 | 23..=25 | 27 | 28 | 35 | 39 | 63 | 72 | 79 | 89 | 96 | 97 | 98 | 99 | 102 | 104 | 107 | 108 | 110 | 111 | 131 | 157 | 158 | 186
-        | 201 | 202 | 204 | 217 | 218 | 228..=230 | 232 | 262 | 267 | 269..=271 | 273 | 281 | 302 | 318 | 332 | 334 | 439 | 441)
+    matches!(n, 2 | 4..=14 | 21..=25 | 27 | 28 | 32 | 35 | 39 | 41 | 53 | 56..=58 | 61 | 63 | 72 | 74 | 75 | 77 | 79 | 82..=95 | 96 | 97 | 98 | 99 | 102 | 104 | 107 | 108 | 110 | 111 | 131 | 157 | 158 | 186
+        | 201 | 202 | 204 | 213 | 217 | 218 | 221 | 228..=230 | 232 | 247 | 257..=271 | 273 | 280 | 281 | 283 | 284 | 290 | 291 | 293 | 302 | 316 | 318 | 319 | 332 | 334 | 435 | 439 | 441)
+}
+
+/// Before system call `n` on descriptor `fd`: tell those who wait.
+pub fn call_event(n: u64, fd: u64) {
+    if quiet_call(n) { return; }
+    // read, write, close, ioctl, their relatives, the calls on sockets,
+    // epoll_ctl, timerfd_settime
+    if matches!(n, 0 | 1 | 3 | 16..=20 | 42..=52 | 54 | 55 | 233 | 286 | 288 | 295 | 296 | 299 | 307 | 327 | 328) {
+        let Ok(f) = crate::syscall::get_fd(fd) else { return };
+        if !crate::fs::file::touched(&f) { TICKS.fetch_add(1, Ordering::Relaxed); }
+        return;
+    }
+    LOOKS[5].fetch_add(1, Ordering::Relaxed);
+    event();
 }
 
 fn condition_met(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
-    let now = EVENTS.load(Ordering::Relaxed);
-    if let State::Blocked(Block::Tty(_) | Block::PipeRead(_) | Block::PipeWrite(_) | Block::Files(..) | Block::Epoll(..)) = &p.state {
-        let dl = match &p.state { State::Blocked(Block::Files(_, dl) | Block::Epoll(_, dl)) => *dl, _ => 0 };
-        if p.unmet.load(Ordering::Relaxed) == now { return dl != 0 && pit::uptime_ms() >= dl; }
-        let met = look(p, procs);
-        if !met { p.unmet.store(now, Ordering::Relaxed); }
-        return met;
+    let State::Blocked(b @ (Block::Tty(_) | Block::PipeRead(_) | Block::PipeWrite(_) | Block::Files(..) | Block::Epoll(..))) = &p.state else { return look(p, procs) };
+    let dl = match b { Block::Files(_, dl) | Block::Epoll(_, dl) => *dl, _ => 0 };
+    let mut g = p.gate.lock();
+    if g.still() { return dl != 0 && pit::uptime_ms() >= dl; }
+    let (events, ticks) = (EVENTS.load(Ordering::Relaxed), TICKS.load(Ordering::Relaxed));
+    let why = if g.events == 0 { 3 } else if g.events != events { 0 } else if g.timed && g.ticks != ticks { 1 } else { 2 };
+    LOOKS[why].fetch_add(1, Ordering::Relaxed);
+    if look(p, procs) { g.events = 0; LOOKS[4].fetch_add(1, Ordering::Relaxed); return true; }
+    g.on.clear();
+    g.timed = false;
+    g.until = 0;
+    match b {
+        Block::PipeRead(pp) | Block::PipeWrite(pp) => g.on.push(stamp_of(Arc::as_ptr(pp) as *const u8 as u64)),
+        Block::Files(fs, _) => for (f, _) in fs.iter() { crate::fs::file::depends(f, &mut g); },
+        Block::Epoll(e, _) => crate::fs::epoll::depends(e, &mut g),
+        _ => g.timed = true,
     }
-    look(p, procs)
+    (g.events, g.ticks, g.sum) = (events, ticks, g.sum());
+    false
 }
 
 fn look(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
@@ -703,7 +777,7 @@ fn runnable(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
 /// Block the current task; the syscall will be restarted.
 pub fn block_current(tf: &mut TrapFrame, b: Block) {
     tf.rip -= 2; // re-execute `syscall`
-    with_current(|p| { p.state = State::Blocked(b); p.unmet.store(0, Ordering::Relaxed); });
+    with_current(|p| { p.state = State::Blocked(b); p.gate.get_mut().events = 0; });
 }
 
 /// Can `p` be picked by a CPU now?
@@ -717,6 +791,15 @@ fn pickable(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
 struct Turn { pid: AtomicU32, last: AtomicU32, at: AtomicU32, looked: AtomicU32, whole: AtomicBool }
 static TURNS: [Turn; crate::arch::smp::MAX_CPUS] =
     [const { Turn { pid: AtomicU32::new(0), last: AtomicU32::new(0), at: AtomicU32::new(0), looked: AtomicU32::new(0), whole: AtomicBool::new(false) } }; crate::arch::smp::MAX_CPUS];
+
+/// Asked on a CPU's tick without the kernel lock: can its program just go on?
+/// Every fourth tick looks for woken tasks and signals all the same.
+pub fn tick_alone() -> bool {
+    let c = crate::arch::smp::this();
+    let now = pit::uptime_ms() as u32;
+    let ran = now.wrapping_sub(c.slice_start.load(Ordering::Relaxed)) as u64;
+    c.current.load(Ordering::Relaxed) != 0 && ran + 1 < crate::sysctl::TIMESLICE.get() && now.wrapping_add(c.id as u32) % 4 != 0
+}
 
 pub fn needs_resched() -> bool {
     let c = crate::arch::smp::this();
