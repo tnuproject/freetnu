@@ -143,6 +143,10 @@ pub struct Process {
     pub robust: u64,
     /// where its arguments start, its environment starts and ends
     pub args_at: (u64, u64, u64),
+    /// somebody looks into it (ptrace)
+    pub trace: Option<Box<crate::ptrace::Trace>>,
+    /// it does not share directory, root and umask with its process (unshare)
+    pub own_fs: bool,
     /// pidfds of it share this
     pub pidfd: Option<Arc<crate::syscall::pidfd::PidFile>>,
     /// nice value; SCHED_OTHER, FIFO, RR, BATCH, IDLE; real-time priority
@@ -376,7 +380,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         pid, tgid: pid, ppid: 0, pgid: pid, sid: pid, uid: 0, ruid: 0, suid: 0, gid: 0, rgid: 0, groups: Vec::new(),
         name: String::from(name), exe: String::new(), cmdline: Vec::new(),
         state: State::Ready, gate: Mutex::new(Gate::default()), kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), view: None, cwd_at: None, exe_at: None,
-        umask: 0o022, nofile: (DEF_FDS, MAX_FDS), brk_start: 0, brk: 0, start_ms: pit::uptime_ms(), cpu_us: 0, child_us: 0, dead_us: 0, stop: 0, report: 0, done: None, robust: 0, args_at: (0, 0, 0), pidfd: None, nice: 0, policy: 0, rtprio: 0, cpus: !0, persona: 0, limits: LIMITS, seccomp: None, deadline: 0, opening: None,
+        umask: 0o022, nofile: (DEF_FDS, MAX_FDS), brk_start: 0, brk: 0, start_ms: pit::uptime_ms(), cpu_us: 0, child_us: 0, dead_us: 0, stop: 0, report: 0, done: None, robust: 0, args_at: (0, 0, 0), trace: None, own_fs: false, pidfd: None, nice: 0, policy: 0, rtprio: 0, cpus: !0, persona: 0, limits: LIMITS, seccomp: None, deadline: 0, opening: None,
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: 0, interrupted: false,
         autoreap: false, exit_signal: 17, vfork_parent: 0, on_cpu: 0, home: 0, c32: Compat::default(),
         cred: cred::Cred::root(), userns: None, pdeath: 0, dumpable: 1, subreaper: false,
@@ -516,7 +520,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         state: State::Ready, gate: Mutex::new(Gate::default()), kstack, frame, space,
         files: if flags & CLONE_FILES != 0 { parent.files.clone() } else { parent.files.lock().duplicate() },
         cwd: parent.cwd.clone(), view: parent.view.clone(), cwd_at: parent.cwd_at.clone(), exe_at: parent.exe_at.clone(), umask: parent.umask, nofile: parent.nofile,
-        brk_start: parent.brk_start, brk: parent.brk, start_ms: pit::uptime_ms(), cpu_us: 0, child_us: 0, dead_us: 0, stop: 0, report: 0, done: None, robust: 0, args_at: parent.args_at, pidfd: None, nice: parent.nice, policy: parent.policy, rtprio: parent.rtprio, cpus: parent.cpus, persona: parent.persona, limits: parent.limits, seccomp: parent.seccomp.clone(), deadline: 0, opening: None,
+        brk_start: parent.brk_start, brk: parent.brk, start_ms: pit::uptime_ms(), cpu_us: 0, child_us: 0, dead_us: 0, stop: 0, report: 0, done: None, robust: 0, args_at: parent.args_at, trace: None, own_fs: thread && flags & CLONE_FS == 0, pidfd: None, nice: parent.nice, policy: parent.policy, rtprio: parent.rtprio, cpus: parent.cpus, persona: parent.persona, limits: parent.limits, seccomp: parent.seccomp.clone(), deadline: 0, opening: None,
         fpu, fs_base,
         sig: parent.sig.inherit(), clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 },
         futex_woken: 0, interrupted: false, autoreap: thread,
@@ -539,6 +543,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         if let Some(s) = &child_space { s.write(ctid, &(pid as i32).to_le_bytes()); }
     }
     if !share_vm && !thread { crate::syscall::ipc::fork(parent_tgid, pid); }
+    if flags & CLONE_VFORK == 0 { crate::ptrace::cloned(pid, flags); }
     pid as i64
 }
 
@@ -585,7 +590,12 @@ fn exit_one(procs: &mut BTreeMap<u32, Process>, pid: u32, status: i32, todo: &mu
     let (pgid, sid, uid, us) = (p.pgid, p.sid, p.uid, p.cpu_us);
     thread_end(procs, pid);
     if vfork_parent != 0 { wake_vfork_locked(procs, pid); }
+    // its tracer waits for a thread as well
+    if !leader && procs.get(&pid).map_or(0, crate::ptrace::tracer) != 0 { if let Some(p) = procs.get_mut(&pid) { p.autoreap = false; } event(); }
     if !leader { if let Some(l) = procs.get_mut(&tgid) { l.dead_us += us; } return; }
+    for q in crate::ptrace::tracer_gone(procs, tgid) { todo.push((q, signal::Info::new(signal::SIGKILL, signal::SI_KERNEL))); }
+    let by = procs.get(&tgid).map_or(0, crate::ptrace::tracer);
+    if by != 0 && by != ppid { todo.push((by, signal::Info::child(SIGCHLD, tgid, uid, status, us / 1000))); }
     crate::syscall::ipc::exit(tgid);
     timers::forget(tgid, false);
     crate::fs::locks::exit(tgid);
@@ -757,12 +767,18 @@ pub const WNOWAIT: u32 = 0x0100_0000;
 
 /// Is `p` a child of process `me` (in group `pgid`) that `target` means?
 fn waited(p: &Process, me: u32, pgid: u32, target: i64) -> bool {
-    p.ppid == me && p.tgid != me && p.is_leader() && !(p.autoreap && gone(p))
+    (p.ppid == me && p.tgid != me && p.is_leader() && !(p.autoreap && gone(p)) || crate::ptrace::tracer(p) == me)
         && match target { t if t > 0 => p.pid as i64 == t, 0 => p.pgid == pgid, -1 => true, t => p.pgid as i64 == -t }
 }
 
 /// What `p` has to tell a parent that waits with `options`.
-fn news(p: &Process, options: u32, procs: &BTreeMap<u32, Process>) -> Option<i32> {
+fn news(p: &Process, me: u32, options: u32, procs: &BTreeMap<u32, Process>) -> Option<i32> {
+    if let Some(t) = &p.trace {
+        if t.by == me && !matches!(p.state, State::Zombie(_)) { if let (Some(st), false, 0) = (t.stopped, t.told, p.on_cpu) { return Some(st); } }
+        if t.by == me && !p.is_leader() { return match p.state { State::Zombie(st) if gone(p) => Some(st), _ => None }; }
+        // (the end of it is the tracer's to know first)
+        if t.by != me && matches!(p.state, State::Zombie(_)) || p.ppid != me && !matches!(p.state, State::Zombie(_)) { return None; }
+    }
     if let State::Zombie(st) = p.state {
         // a process can be waited for once every thread is gone
         return (options & WEXITED != 0 && gone(p) && !procs.values().any(|t| t.tgid == p.pid && t.pid != p.pid && !gone(t))).then_some(st);
@@ -782,10 +798,16 @@ pub fn try_wait(target: i64, options: u32) -> Result<Option<Waited>, i64> {
     let mut found = None;
     for p in procs.values().filter(|p| waited(p, me, pgid, target)) {
         has_child = true;
-        if let Some(status) = news(p, options, &procs) { found = Some(Waited { pid: p.pid, status, uid: p.ruid, us: p.cpu_us + p.dead_us }); break; }
+        if let Some(status) = news(p, me, options, &procs) { found = Some(Waited { pid: p.pid, status, uid: p.ruid, us: p.cpu_us + p.dead_us }); break; }
     }
     let Some(w) = found else { return if has_child { Ok(None) } else { Err(-10) } };
     if options & WNOWAIT != 0 { return Ok(Some(w)); }
+    if let Some(p) = procs.get_mut(&w.pid).filter(|p| crate::ptrace::tracer(p) == me) {
+        if !matches!(p.state, State::Zombie(_)) {
+            if let Some(t) = p.trace.as_mut().filter(|t| t.stopped.is_some() && !t.told) { t.told = true; return Ok(Some(w)); }
+        } else if !p.is_leader() { procs.remove(&w.pid); return Ok(Some(w)); }
+        else if p.ppid != me { p.trace = None; event(); return Ok(Some(w)); } // now its parent's turn
+    }
     let alive = procs.get_mut(&w.pid).is_some_and(|p| { p.report = 0; !matches!(p.state, State::Zombie(_)) });
     if !alive {
         let threads: Vec<u32> = procs.values().filter(|t| t.tgid == w.pid).map(|t| t.pid).collect();
@@ -809,7 +831,7 @@ fn wake_vfork_locked(procs: &mut BTreeMap<u32, Process>, child: u32) {
     let parent = procs.get(&child).map(|c| c.vfork_parent).unwrap_or(0);
     if let Some(c) = procs.get_mut(&child) { c.vfork_parent = 0; }
     if let Some(p) = procs.get_mut(&parent) {
-        if let State::Blocked(Block::Vfork(c)) = p.state { if c == child { p.state = State::Ready; } }
+        if let State::Blocked(Block::Vfork(c)) = p.state { if c == child { p.state = State::Ready; crate::ptrace::vfork_over(p, child); } }
     }
 }
 
@@ -938,7 +960,7 @@ fn look(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
             Block::Vfork(c) => !procs.contains_key(c),
             Block::Child(target, options) => {
                 let (mut any, mut hit) = (false, false);
-                for c in procs.values().filter(|c| waited(c, p.tgid, p.pgid, *target)) { any = true; if news(c, *options, procs).is_some() { hit = true; break; } }
+                for c in procs.values().filter(|c| waited(c, p.tgid, p.pgid, *target)) { any = true; if news(c, p.tgid, *options, procs).is_some() { hit = true; break; } }
                 hit || !any
             }
         },
@@ -949,7 +971,7 @@ fn runnable(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
     if condition_met(p, procs) { return true; }
     // (a sleep in the kernel that cannot be interrupted waits for its wake-up
     // whatever is pending, and kernel threads have no signals)
-    matches!(p.state, State::Blocked(_)) && !matches!(p.state, State::Blocked(Block::Sleep(_, false))) && p.sig.deliverable() != 0
+    matches!(p.state, State::Blocked(_)) && !matches!(p.state, State::Blocked(Block::Sleep(_, false))) && (p.sig.deliverable() != 0 || crate::ptrace::waiting(p))
 }
 
 /// Block the current task; the syscall will be restarted.
@@ -966,7 +988,7 @@ fn allowed(p: &Process, c: usize) -> bool { p.cpus >> (c & 63) & 1 != 0 }
 fn wake_for(p: &Process) { if p.cpus == !0 { crate::arch::smp::kick_idle() } else { crate::arch::smp::kick_one(p.cpus) } }
 
 fn ready(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
-    !crate::drivers::power::frozen() && p.pid != 0 && p.on_cpu == 0 && (p.stop == 0 || p.kctx) && !matches!(p.state, State::Running) && runnable(p, procs)
+    !crate::drivers::power::frozen() && p.pid != 0 && p.on_cpu == 0 && (p.stop == 0 && !crate::ptrace::held(p) || p.kctx) && !matches!(p.state, State::Running) && runnable(p, procs)
 }
 
 /// Per CPU: the last time slice that went to a waiting task in turn (pid and
@@ -992,7 +1014,7 @@ pub fn needs_resched() -> bool {
     if cur == 0 { return procs.values().any(|q| pickable(q, &procs)); }
     if crate::drivers::power::frozen() { return true; } // s2idle: off the CPU
     let Some(p) = procs.get(&cur) else { return true };
-    if !matches!(p.state, State::Running) || p.stop != 0 && !p.kctx { return true; }
+    if !matches!(p.state, State::Running) || (p.stop != 0 || crate::ptrace::held(p)) && !p.kctx { return true; }
     // a kernel thread was woken (by an interrupt handler, as a rule): it
     // runs now, not when this task's time is up
     if !p.kthread && crate::kthread::urgent() { return true; }
@@ -1265,4 +1287,14 @@ pub fn list(out: &mut [ProcInfo]) -> usize {
         n += 1;
     }
     n
+}
+
+/// Directory, root and umask belong to the process, all its threads (as the
+/// C library makes them), except one that asked for its own.
+pub fn with_fs(f: impl Fn(&mut Process)) {
+    let mut procs = PROCS.lock();
+    let me = current_pid();
+    let Some((tgid, own)) = procs.get(&me).map(|p| (p.tgid, p.own_fs)) else { return };
+    if own { if let Some(p) = procs.get_mut(&me) { f(p); } return; }
+    for p in procs.values_mut().filter(|p| p.tgid == tgid && !p.own_fs && !matches!(p.state, State::Zombie(_))) { f(p); }
 }

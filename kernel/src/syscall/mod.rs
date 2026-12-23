@@ -202,10 +202,12 @@ pub fn dispatch(tf: &mut TrapFrame) {
     // system calls read and write user buffers directly: allow it (SMAP)
     // for the call; the trap entry clears AC again for anything else
     crate::hardening::stac();
+    if crate::ptrace::enter(tf) { crate::hardening::clac(); return; }
     match crate::seccomp::check(tf.rax as u32, crate::seccomp::ARCH_64, tf.rip, [tf.rdi, tf.rsi, tf.rdx, tf.r10, tf.r8, tf.r9]) {
         None => dispatch_inner(tf),
         Some(r) => tf.rax = r as u64,
     }
+    crate::ptrace::leave();
     crate::hardening::clac();
 }
 

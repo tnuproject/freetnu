@@ -23,6 +23,7 @@ pub mod trap;
 mod futex;
 mod hardening;
 mod rng;
+mod ptrace;
 mod seccomp;
 pub mod sysctl;
 pub mod kmod;

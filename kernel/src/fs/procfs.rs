@@ -151,7 +151,7 @@ pub fn load_tasks(dir: &Node) {
 
 /// R, S, T, Z.
 fn state_of(p: &crate::proc::Process) -> char {
-    match p.state { crate::proc::State::Zombie(_) => 'Z', _ if p.stop != 0 => 'T', crate::proc::State::Blocked(_) => 'S', _ => 'R' }
+    match p.state { crate::proc::State::Zombie(_) => 'Z', _ if crate::ptrace::held(p) => 't', _ if p.stop != 0 => 'T', crate::proc::State::Blocked(_) => 'S', _ => 'R' }
 }
 
 /// Bytes of address space.
@@ -401,9 +401,9 @@ fn pid_status(pid: u32, s: &mut String) {
     let Some(p) = procs.get(&pid) else { return };
     let reader = procs.get(&crate::proc::current_pid()).and_then(|c| c.userns.clone());
     let id = |v: u32, gid: bool| crate::proc::cred::show_id(&reader, v, gid);
-    let state = match state_of(p) { 'R' => "R (running)", 'S' => "S (sleeping)", 'T' => "T (stopped)", _ => "Z (zombie)" };
+    let state = match state_of(p) { 'R' => "R (running)", 'S' => "S (sleeping)", 'T' => "T (stopped)", 't' => "t (tracing stop)", _ => "Z (zombie)" };
     let threads = procs.values().filter(|t| t.tgid == p.tgid).count();
-    let _ = write!(s, "Name:\t{}\nState:\t{}\nTgid:\t{}\nPid:\t{}\nPPid:\t{}\n", p.name, state, p.tgid, p.pid, p.ppid);
+    let _ = write!(s, "Name:\t{}\nState:\t{}\nTgid:\t{}\nPid:\t{}\nPPid:\t{}\nTracerPid:\t{}\n", p.name, state, p.tgid, p.pid, p.ppid, crate::ptrace::tracer(p));
     for (name, v, gid) in [("Uid", [p.ruid, p.uid, p.suid, p.uid], false), ("Gid", [p.rgid, p.gid, p.cred.sgid, p.gid], true)] {
         let _ = writeln!(s, "{}:\t{}\t{}\t{}\t{}", name, id(v[0], gid), id(v[1], gid), id(v[2], gid), id(v[3], gid));
     }

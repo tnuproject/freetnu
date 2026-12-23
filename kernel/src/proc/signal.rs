@@ -177,7 +177,13 @@ fn tell_parent(procs: &mut BTreeMap<u32, Process>, tgid: u32, status: i32) {
 
 /// Job control: every thread of the process stops, wherever it is.
 fn stop_group(procs: &mut BTreeMap<u32, Process>, tgid: u32, sig: u32) {
-    for p in procs.values_mut() { if p.tgid == tgid && !matches!(p.state, super::State::Zombie(_)) { p.stop = sig as u8; } }
+    for p in procs.values_mut() { if p.tgid == tgid && p.trace.is_none() && !matches!(p.state, super::State::Zombie(_)) { p.stop = sig as u8; } }
+    if crate::ptrace::any() {
+        let traced: Vec<u32> = procs.values().filter(|p| p.tgid == tgid && p.trace.is_some() && !matches!(p.state, super::State::Zombie(_))).map(|p| p.pid).collect();
+        for t in traced { crate::ptrace::group_stop(procs, t, sig); }
+        // (a tracer that is the parent has heard already)
+        if procs.get(&tgid).is_some_and(|p| crate::ptrace::tracer(p) == p.ppid && p.ppid != 0) { return; }
+    }
     tell_parent(procs, tgid, (sig as i32) << 8 | 0x7f);
 }
 
@@ -189,6 +195,7 @@ fn continue_group(procs: &mut BTreeMap<u32, Process>, tgid: u32) {
         p.sig.discard(STOPS);
         stopped |= p.stop != 0;
         p.stop = 0;
+        crate::ptrace::group_continue(p);
     }
     if stopped { tell_parent(procs, tgid, 0xffff); super::event(); }
 }
@@ -221,7 +228,8 @@ pub fn send_info(procs: &mut BTreeMap<u32, Process>, pid: u32, info: Info) -> bo
     // a blocked signal is queued even if ignored (Linux's sig_ignored): the
     // handler may change, sigwait or a signalfd reads it (bwrap's SIGCHLD,
     // PostgreSQL wakes itself with SIGURG)
-    let blocked = sig != SIGSTOP && p.sig.mask & (1u64 << (sig - 1)) != 0;
+    // (a tracer wants to see them all)
+    let blocked = sig != SIGSTOP && p.sig.mask & (1u64 << (sig - 1)) != 0 || p.trace.is_some();
     if !blocked {
         if act.handler == SIG_IGN { return true; }
         if act.handler == SIG_DFL && default_action(sig) == Default::Ignore { return true; }
@@ -278,11 +286,14 @@ pub fn fault_signal(sig: u32, addr: u64) -> bool {
     let Some(p) = procs.get_mut(&super::current_pid()) else { return false };
     let act = p.sig.actions[sig as usize];
     let blocked = p.sig.mask & (1u64 << (sig - 1)) != 0;
-    if act.handler <= SIG_IGN || blocked { return false; }
+    if p.trace.is_some() {
+        // the tracer first: a breakpoint, a step, a crash
+        if blocked || act.handler == SIG_IGN { p.sig.mask &= !(1u64 << (sig - 1)); p.sig.actions[sig as usize] = SigAction::default(); }
+    } else if act.handler <= SIG_IGN || blocked { return false; }
     p.sig.discard(1u64 << (sig - 1));
     p.sig.pending |= 1u64 << (sig - 1);
     // SEGV_MAPERR, BUS_ADRALN, FPE_INTDIV, ILL_ILLOPC: all 1
-    p.sig.queue.push(Info { sig, errno: 0, code: if sig == SIGSEGV && addr == 0 { SI_KERNEL } else { 1 }, f: [addr, 0, 0, 0] });
+    p.sig.queue.push(Info { sig, errno: 0, code: if sig == SIGSEGV && addr == 0 { SI_KERNEL } else if sig == 5 && crate::ptrace::stepping(p) { 2 } else { 1 }, f: [addr, 0, 0, 0] });
     p.sig.fault_addr = addr;
     true
 }
@@ -315,13 +326,32 @@ pub fn deliver(tf: &mut TrapFrame) -> bool {
     if p.stop != 0 && p.kill.is_none() { return false; }
     let interrupted = core::mem::replace(&mut p.interrupted, false);
     loop {
+        if crate::ptrace::pause(&mut procs, pid, interrupted) {
+            if let Some(p) = procs.get_mut(&pid) { p.interrupted = interrupted; }
+            tf.rflags &= !0x100; // a single step is over
+            return false;
+        }
         let Some(p) = procs.get_mut(&pid) else { return true };
+        let injected = crate::ptrace::injected(p);
         let d = p.sig.deliverable();
-        if d == 0 { return true; }
+        if d == 0 && injected.is_none() { return true; }
         // what the thread did itself comes first
         const SYNC: u64 = 1 << 3 | 1 << 4 | 1 << 6 | 1 << 7 | 1 << 10 | 1 << 30;
-        let sig = if d & SYNC != 0 { d & SYNC } else { d }.trailing_zeros() + 1;
-        let info = p.sig.take(sig);
+        let sig = if d & SYNC != 0 { d & SYNC } else { d }.trailing_zeros().min(63) + 1;
+        let info = match injected {
+            Some(i) => i,
+            None => {
+                let i = p.sig.take(sig);
+                if crate::ptrace::any() && crate::ptrace::signalled(&mut procs, pid, i) {
+                    if let Some(p) = procs.get_mut(&pid) { p.interrupted = interrupted; }
+                    tf.rflags &= !0x100;
+                    return false;
+                }
+                i
+            }
+        };
+        let sig = info.sig;
+        let Some(p) = procs.get_mut(&pid) else { return true };
         let act = p.sig.actions[sig as usize];
         if act.handler == SIG_IGN { continue; }
         if act.handler == SIG_DFL {

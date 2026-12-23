@@ -269,7 +269,8 @@ pub fn sys_chroot(path: u64) -> i64 {
     let mut v = View { ns, root: Arc::new(pos), jail: true };
     v.jail = mount::chrooted(&v);
     let view = if v.ns.is_none() && !v.jail { None } else { Some(Arc::new(v)) };
-    proc::with_current(|p| {
+    proc::with_fs(|p| {
+        let view = view.clone();
         p.cwd_at = view.as_ref().map(|v| v.root.clone());
         p.cwd = String::from("/");
         p.view = view;

@@ -190,7 +190,8 @@ pub fn set_cwd(at: At) -> i64 {
             if f.missing.is_none() && !real.is_empty() && vfs::lookup(&real, true).is_ok_and(|x| Arc::ptr_eq(&x, &n)) { path = real; }
         }
     }
-    proc::with_current(|p| {
+    proc::with_fs(|p| {
+        let (path, pos) = (path.clone(), pos.clone());
         // an ordinary task goes on with the path alone if that leads there
         p.cwd_at = if p.view.is_none() && pos.as_ref().is_some_and(|x| x.ns.is_none()) { None } else { pos };
         p.cwd = path;

@@ -20,6 +20,8 @@
 #include <sys/mman.h>
 #include <sys/msg.h>
 #include <sys/prctl.h>
+#include <sys/ptrace.h>
+#include <sys/user.h>
 #include <sys/resource.h>
 #include <sys/signalfd.h>
 #include <sys/stat.h>
@@ -202,8 +204,49 @@ static void t_exec(void) {
     int st; pid_t p = fork(); if (!p) { pthread_t t; pthread_create(&t, 0, execs, 0); for (;;) pause(); } CHECK(waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 21);
     p = fork(); if (!p) { setenv("TNU_MARK", "seen", 1); execl(me, me, "environ", (char *)0); _exit(1); } CHECK(waitpid(p, &st, 0) == p && WEXITSTATUS(st) == 22);
 }
+#if __x86_64__
+static volatile int target_word = 5; static __attribute__((noinline)) int target_fn(int x) { __asm__ volatile("nop"); return x + target_word; }
+static void *thr(void *a) { ms(20); return a; }
+static void t_ptrace(void) {
+    int st; struct user_regs_struct r; signal(SIGCHLD, SIG_DFL);
+    /* calls: entry and exit, a changed result, a changed call */
+    pid_t p = fork(); if (!p) { ptrace(PTRACE_TRACEME, 0, 0, 0); raise(SIGSTOP); long a = syscall(SYS_getppid); long b = syscall(SYS_getuid); ms(30); _exit(a == 4242 && b == getpid() ? 11 : 1); }
+    CHECK(waitpid(p, &st, 0) == p && WIFSTOPPED(st) && WSTOPSIG(st) == SIGSTOP); CHECK(!ptrace(PTRACE_SETOPTIONS, p, 0, PTRACE_O_TRACESYSGOOD | PTRACE_O_EXITKILL));
+    int in = 0, calls = 0, slept = 0; for (;;) {
+        CHECK(!ptrace(PTRACE_SYSCALL, p, 0, 0)); CHECK(waitpid(p, &st, 0) == p); if (WIFEXITED(st)) break; CHECK(WIFSTOPPED(st) && WSTOPSIG(st) == (SIGTRAP | 0x80)); in = !in; CHECK(!ptrace(PTRACE_GETREGS, p, 0, &r));
+        struct { unsigned char op, pad[3]; unsigned arch; uint64_t ip, sp, nr, arg[6]; } inf; memset(&inf, 0, sizeof inf); CHECK(ptrace(0x420e, p, sizeof inf, &inf) > 0 && inf.op == (in ? 1 : 2));
+        if (in) { calls++; CHECK((long)r.rax == -ENOSYS && inf.nr == r.orig_rax); if (r.orig_rax == SYS_nanosleep || r.orig_rax == SYS_clock_nanosleep) slept++; if (r.orig_rax == SYS_getuid) { r.orig_rax = SYS_getpid; CHECK(!ptrace(PTRACE_SETREGS, p, 0, &r)); } if (r.orig_rax == SYS_getppid) slept |= 256; }
+        else if (slept & 256) { slept &= ~256; r.rax = 4242; CHECK(!ptrace(PTRACE_SETREGS, p, 0, &r)); }
+    }
+    CHECK(WEXITSTATUS(st) == 11 && calls >= 4 && slept == 1);
+    /* memory, a breakpoint, single steps */
+    p = fork(); if (!p) { ptrace(PTRACE_TRACEME, 0, 0, 0); raise(SIGSTOP); _exit(target_fn(1)); }
+    CHECK(waitpid(p, &st, 0) == p); errno = 0; CHECK((int)ptrace(PTRACE_PEEKDATA, p, &target_word, 0) == 5 && !errno); long w = ptrace(PTRACE_PEEKDATA, p, &target_word, 0); CHECK(!ptrace(PTRACE_POKEDATA, p, &target_word, (w & ~0xffffffffL) | 40));
+    long code = ptrace(PTRACE_PEEKTEXT, p, target_fn, 0); CHECK(!ptrace(PTRACE_POKETEXT, p, target_fn, (code & ~0xffL) | 0xcc)); CHECK(!ptrace(PTRACE_CONT, p, 0, 0)); CHECK(waitpid(p, &st, 0) == p && WIFSTOPPED(st) && WSTOPSIG(st) == SIGTRAP);
+    CHECK(!ptrace(PTRACE_GETREGS, p, 0, &r) && r.rip == (uintptr_t)target_fn + 1); r.rip--; CHECK(!ptrace(PTRACE_SETREGS, p, 0, &r) && !ptrace(PTRACE_POKETEXT, p, target_fn, code)); CHECK(*(unsigned char *)target_fn == (code & 0xff));
+    unsigned long long was = r.rip; for (int i = 0; i < 2; i++) { CHECK(!ptrace(PTRACE_SINGLESTEP, p, 0, 0)); CHECK(waitpid(p, &st, 0) == p && WIFSTOPPED(st) && WSTOPSIG(st) == SIGTRAP); CHECK(!ptrace(PTRACE_GETREGS, p, 0, &r) && r.rip > was && r.rip < was + 16); was = r.rip; }
+    struct user_fpregs_struct fp; CHECK(!ptrace(PTRACE_GETFPREGS, p, 0, &fp)); CHECK(!ptrace(PTRACE_CONT, p, 0, 0)); CHECK(waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 41);
+    /* attach to a running one, a signal that is held back, detach */
+    int up[2]; CHECK(!pipe(up)); p = fork(); if (!p) { catch(SIGUSR1, SA_RESTART); char c; CHECK(read(up[0], &c, 1) == 1); _exit(hits); }
+    ms(30); CHECK(!ptrace(PTRACE_ATTACH, p, 0, 0)); CHECK(waitpid(p, &st, 0) == p && WSTOPSIG(st) == SIGSTOP); CHECK(!ptrace(PTRACE_CONT, p, 0, 0)); ms(10); kill(p, SIGUSR1); CHECK(waitpid(p, &st, 0) == p && WSTOPSIG(st) == SIGUSR1); CHECK(!ptrace(PTRACE_CONT, p, 0, 0));
+    kill(p, SIGUSR1); CHECK(waitpid(p, &st, 0) == p && WSTOPSIG(st) == SIGUSR1); siginfo_t si; CHECK(!ptrace(PTRACE_GETSIGINFO, p, 0, &si) && si.si_pid == getpid()); CHECK(!ptrace(PTRACE_DETACH, p, 0, SIGUSR1)); ms(10); CHECK(write(up[1], "x", 1) == 1); CHECK(waitpid(p, &st, 0) == p && WEXITSTATUS(st) == 1);
+    /* seize, interrupt; children and threads are followed */
+    p = fork(); if (!p) { char c; CHECK(read(up[0], &c, 1) == 1); pthread_t t; pthread_create(&t, 0, thr, 0); pthread_join(t, 0); pid_t k = fork(); if (!k) _exit(3); waitpid(k, &st, 0); k = vfork(); if (!k) _exit(4); waitpid(k, &st, 0); _exit(WEXITSTATUS(st)); }
+    ms(20); CHECK(!ptrace(PTRACE_SEIZE, p, 0, PTRACE_O_TRACEFORK | PTRACE_O_TRACECLONE | PTRACE_O_TRACEVFORK | PTRACE_O_TRACEVFORKDONE)); CHECK(!ptrace(PTRACE_INTERRUPT, p, 0, 0)); CHECK(waitpid(p, &st, 0) == p && st >> 16 == PTRACE_EVENT_STOP); CHECK(!ptrace(PTRACE_CONT, p, 0, 0)); CHECK(write(up[1], "x", 1) == 1);
+    int ev = 0, ended = 0, status = -1; for (;;) { pid_t q = waitpid(-1, &st, __WALL); if (q < 0) { CHECK(errno == ECHILD); break; } if (WIFEXITED(st)) { ended++; if (q == p) status = WEXITSTATUS(st); continue; } CHECK(WIFSTOPPED(st)); int e = st >> 16; if (e && e < 8) { ev |= 1 << e; unsigned long m = 0; CHECK(!ptrace(PTRACE_GETEVENTMSG, q, 0, &m) && m > 1); } ptrace(PTRACE_CONT, q, 0, e ? 0 : WSTOPSIG(st)); }
+    CHECK(ev == (2 | 4 | 8 | 32) && ended == 4 && status == 4);
+    /* a tracer that ends lets go */
+    p = fork(); if (!p) { char c; _exit(read(up[0], &c, 1) == 1 ? 8 : 1); } pid_t q = fork(); if (!q) { CHECK(!ptrace(PTRACE_ATTACH, p, 0, 0)); waitpid(p, &st, 0); _exit(0); } CHECK(waitpid(q, &st, 0) == q && st == 0); CHECK(write(up[1], "x", 1) == 1); CHECK(waitpid(p, &st, 0) == p && WEXITSTATUS(st) == 8);
+}
+#else
+static void t_ptrace(void) { }
+#endif
+/* threads share directory and umask */
+static void *moves(void *a) { (void)a; CHECK(!chdir("/usr")); umask(017); return 0; }
+static void *apart(void *a) { (void)a; CHECK(!unshare(CLONE_FS) && !chdir("/etc")); return 0; }
+static void t_cwd(void) { pthread_t t; char b[256]; CHECK(!chdir("/")); CHECK(!pthread_create(&t, 0, moves, 0) && !pthread_join(t, 0)); CHECK(getcwd(b, 256) && !strcmp(b, "/usr")); CHECK(umask(0) == 017); CHECK(!pthread_create(&t, 0, apart, 0) && !pthread_join(t, 0)); CHECK(getcwd(b, 256) && !strcmp(b, "/usr")); }
 static struct { const char *n; void (*f)(void); } T[] = { { "siginfo", t_siginfo }, { "stop", t_stop }, { "tty", t_tty }, { "timers", t_timers }, { "futex", t_futex }, { "seccomp", t_seccomp }, { "locks", t_locks },
-    { "pidfd", t_pidfd }, { "files", t_files }, { "queues", t_queues }, { "sched", t_sched }, { "exec", t_exec } };
+    { "pidfd", t_pidfd }, { "files", t_files }, { "queues", t_queues }, { "sched", t_sched }, { "exec", t_exec }, { "ptrace", t_ptrace }, { "cwd", t_cwd } };
 int main(int c, char **v) {
     static char self[256]; ssize_t k = readlink("/proc/self/exe", self, 255); if (k > 0) self[k] = 0; me = self;
     if (c > 2 && !strcmp(v[1], "after-exec")) return getpid() == atoi(v[2]) && syscall(SYS_gettid) == getpid() ? 21 : 1;

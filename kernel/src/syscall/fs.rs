@@ -62,7 +62,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         92 => sys_fchownat(AT_FDCWD, a, b as u32, c as u32, 0),
         93 => sys_fchown(a, b as u32, c as u32),
         94 => sys_fchownat(AT_FDCWD, a, b as u32, c as u32, AT_SYMLINK_NOFOLLOW),
-        95 => proc::with_current(|p| { let o = p.umask; p.umask = a as u32 & 0o777; o as i64 }),
+        95 => { let o = umask(); proc::with_fs(|p| p.umask = a as u32 & 0o777); o as i64 }
         132 => sys_utime(AT_FDCWD, a, b, 1),
         133 => sys_mknodat(AT_FDCWD, a, b as u32),
         137 => sys_statfs(Some(a), None, b),

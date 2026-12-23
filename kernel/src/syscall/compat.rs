@@ -27,6 +27,7 @@ fn zx(v: u32) -> u64 { v as u64 }
 
 pub fn dispatch(tf: &mut TrapFrame) {
     crate::hardening::stac();
+    if crate::ptrace::enter(tf) { crate::hardening::clac(); return; }
     let saved = *tf;
     // SYSCALL from compatibility mode (marked by the entry stub): ecx holds
     // the return address, so the second argument is in ebp and the sixth on
@@ -38,6 +39,7 @@ pub fn dispatch(tf: &mut TrapFrame) {
     }
     if let Some(r) = crate::seccomp::check(tf.rax as u32, crate::seccomp::ARCH_32, tf.rip & 0xffff_ffff, a.map(zx)) {
         tf.rax = r as i32 as i64 as u64;
+        crate::ptrace::leave();
         crate::hardening::clac();
         return;
     }
@@ -56,6 +58,7 @@ pub fn dispatch(tf: &mut TrapFrame) {
         }
         Ret::Replaced => {}
     }
+    crate::ptrace::leave();
     crate::hardening::clac();
 }
 

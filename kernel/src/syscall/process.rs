@@ -70,6 +70,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         128 => sys_sigtimedwait(tf, a, b, c),
         130 => sys_sigsuspend(tf, a),
         131 => sys_sigaltstack(a, b),
+        101 => crate::ptrace::sys_ptrace(a, b as u32, c, d),
         157 => sys_prctl(a, b, c, d, e),
         158 => sys_arch_prctl(a, b),
         160 => sys_prlimit(0, a as u32, b, 0),
@@ -657,7 +658,7 @@ fn sys_capset(hdr: u64, data: u64) -> i64 {
 
 fn sys_unshare(flags: u64) -> i64 {
     // CLONE_THREAD, CLONE_SIGHAND, CLONE_VM: nothing to do for one thread;
-    // CLONE_FS: threads have a working directory each
+    // CLONE_FS: this thread gets a working directory of its own
     const SAME: u64 = proc::CLONE_THREAD | proc::CLONE_SIGHAND | proc::CLONE_VM;
     if flags & !(SAME | proc::CLONE_FS | proc::CLONE_FILES | proc::CLONE_NEWNS | proc::CLONE_NEWUSER) != 0 { return EINVAL; }
     if flags & (SAME | proc::CLONE_NEWUSER) != 0 {
@@ -668,6 +669,7 @@ fn sys_unshare(flags: u64) -> i64 {
     if flags & (proc::CLONE_NEWNS | proc::CLONE_NEWUSER) != 0 {
         match proc::new_namespaces(flags) { Ok(s) => proc::with_current(|p| s.enter(p)), Err(e) => return e }
     }
+    if flags & (proc::CLONE_FS | proc::CLONE_NEWNS) != 0 { proc::with_current(|p| p.own_fs = true); }
     if flags & proc::CLONE_FILES != 0 {
         let own = proc::with_current(|p| p.files.clone()).lock().duplicate();
         let old = proc::with_current(|p| core::mem::replace(&mut p.files, own));
@@ -801,6 +803,7 @@ fn sys_clone(tf: &mut TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, t
         // parent sleeps until the child execs or exits (no syscall restart)
         tf.rax = r as u64;
         proc::with_current(|p| p.state = crate::proc::State::Blocked(Block::Vfork(r as u32)));
+        crate::ptrace::cloned(r as u32, flags);
     }
     r
 }
@@ -916,6 +919,12 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
     let Some(space) = AddressSpace::new() else { return ENOMEM };
     // (of the interpreter, for a script)
     let (setuid, setgid) = match at.node() { Ok(n) => set_ids(&at, &n), Err(e) => return e };
+    // nobody gets more rights while somebody without them holds the strings
+    let (setuid, setgid) = {
+        let g = proc::PROCS.lock();
+        let by = g.get(&proc::current_pid()).map_or(0, crate::ptrace::tracer);
+        if by != 0 && g.get(&by).is_none_or(|t| !t.capable(cred::CAP_SYS_PTRACE)) { (None, None) } else { (setuid, setgid) }
+    };
     let virt = at.virt.clone();
     let cr = {
         let (ruid, rgid, uid, gid) = proc::with_current(|p| (p.ruid, p.rgid, setuid.unwrap_or(p.uid), setgid.unwrap_or(p.gid)));
@@ -930,6 +939,7 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
     let (exe, exe_at) = { let p = at.path.clone(); match at.pos() { Some(x) => (p, Some(x)), None => (canonical(&p), None) } };
     // de-thread: other threads of the group die, and this one gets the
     // process's number if it was not the first
+    let was = proc::current_pid();
     let pid = {
         let mut procs = proc::PROCS.lock();
         let pid = proc::lead(&mut procs, proc::current_pid());
@@ -981,6 +991,7 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
     timers::forget(tgid, true);
     proc::fxrstor_from(&proc::fresh_fpu());
     proc::vfork_release(pid);
+    crate::ptrace::execed(was);
     *tf = TrapFrame {
         rip: img.entry, cs: if img.compat { crate::arch::gdt::USER32_CS } else { crate::arch::gdt::USER_CS } as u64, ss: crate::arch::gdt::USER_DS as u64,
         rflags: 0x202, rsp: img.rsp, vector: tf.vector, ..Default::default()
