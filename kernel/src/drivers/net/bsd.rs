@@ -15,6 +15,7 @@ const MTU: c_int = 2;
 const LINK: c_int = 3;
 const MBPS: c_int = 4;
 const HARDMTU: c_int = 5;
+const ERROR: c_int = 7;
 
 extern "C" {
     fn freetnu_if_transmit(fi: usize, frame: *const u8, len: usize) -> c_int;
@@ -89,9 +90,11 @@ impl NetDriver for Bsd {
     fn describe(&self) -> String {
         let at = unsafe { freetnu_if_location(self.fi) };
         let mut b = [0u8; 80];
+        let error = unsafe { freetnu_if_state(self.fi, ERROR) };
+        let stopped = if self.wlan && error > 0 { alloc::format!(", stopped: {}", if error == 2 { String::from("its firmware is not installed") } else { alloc::format!("error {}", error) }) } else { String::new() };
         let n = unsafe { freetnu_if_describe(self.fi, b.as_mut_ptr(), b.len()) }.clamp(0, 79) as usize;
         let id = if at < 0 { String::new() } else { let id = crate::drivers::pci::read32((at >> 16) as u8, (at >> 8) as u8, at as u8, 0); alloc::format!(" {:04x}:{:04x} at {:02x}:{:02x}.{}", id & 0xffff, id >> 16, at >> 16, (at >> 8) & 255, at & 255) };
-        alloc::format!("OpenBSD {}{}{}{}", self.name.trim_end_matches(|c: char| c.is_ascii_digit()), id, if n > 0 { ", " } else { "" }, String::from_utf8_lossy(&b[..n]))
+        alloc::format!("OpenBSD {}{}{}{}{}", self.name.trim_end_matches(|c: char| c.is_ascii_digit()), id, if n > 0 { ", " } else { "" }, String::from_utf8_lossy(&b[..n]), stopped)
     }
     fn set_up(&mut self, up: bool) { unsafe { freetnu_if_request(self.fi, UP, up as c_long) } }
     fn set_promisc(&mut self, on: bool) { unsafe { freetnu_if_request(self.fi, PROMISC, on as c_long) } }

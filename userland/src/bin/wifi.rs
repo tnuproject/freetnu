@@ -191,8 +191,14 @@ fn driver_hint(s: &Status) -> bool {
         println!("  the adapter starts by itself a few seconds later");
         return true;
     }
+    if s.driver.contains("firmware is not installed") {
+        println!("  \x1b[33mthe adapter's firmware is not installed:\x1b[0m connect a network cable, then run");
+        println!("    sudo tpkg install wifi-firmware iwx-firmware bsd-firmware");
+        println!("  and restart the computer");
+        return true;
+    }
     if s.driver.contains(", stopped: ") {
-        println!("  \x1b[33mthe adapter is stopped\x1b[0m; it is retried automatically (details: dmesg | grep iwx)");
+        println!("  \x1b[33mthe adapter is stopped\x1b[0m; it is retried automatically (details: dmesg | grep -i firmware)");
         return true;
     }
     false
@@ -354,7 +360,7 @@ fn connect_locked(dev: &str, ssid: &str, pass: Option<&str>, save: bool, dhcp: b
     println!();
     if !ok {
         let why = match last.as_str() {
-            "scan" => "network not found: out of range, or on a channel this adapter does not scan (see: dmesg | grep iwx)",
+            "scan" => "network not found: out of range, or on a channel this adapter does not scan",
             "handshake" => "WPA2 handshake failed: wrong passphrase?",
             "auth" => "the access point did not answer the authentication",
             "assoc" => "the access point did not answer the association",

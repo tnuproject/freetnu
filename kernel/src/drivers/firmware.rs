@@ -84,8 +84,9 @@ pub fn load(name: &str) -> Result<Arc<Vec<u8>>, i64> {
     }
     // updates/ first, as on Linux: a file put there by the administrator
     // wins over the package's
-    for dir in ["/lib/firmware/updates", "/lib/firmware"] {
-        let path = alloc::format!("{}/{}", dir, name);
+    // "iwx-cc-a0-77" may also be in a directory of the driver's, iwx/
+    let own = name.split_once('-').filter(|_| !name.contains('/')).map(|(d, _)| alloc::format!("{}/{}", d, name));
+    for path in ["/lib/firmware/updates", "/lib/firmware"].iter().flat_map(|d| core::iter::once(name).chain(own.as_deref()).map(move |n| alloc::format!("{}/{}", d, n))) {
         // the node must be a regular file reached without leaving the directory
         let Ok(node) = crate::fs::vfs::lookup(&path, true) else { continue };
         if node.is_dir() { continue; }

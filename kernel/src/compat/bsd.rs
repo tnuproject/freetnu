@@ -376,33 +376,17 @@ pub extern "C" fn freetnu_intr_line(bus: c_int, dev: c_int, func: c_int) -> c_in
 /// filesystem cannot be read yet. Sleeps; from a thread only.
 #[no_mangle]
 pub extern "C" fn freetnu_firmware(name: *const c_char, buf: *mut *mut u8, len: *mut usize) -> c_int {
-    use crate::drivers::firmware::{self, Fw};
-    let path = alloc::format!("/lib/firmware/{}", cstr(name));
-    for _ in 0..200 {
-        match firmware::get(&path) {
-            Fw::Ready(d) => {
-                let m = freetnu_alloc(d.len(), 16);
-                if m.is_null() { return 12; }
-                unsafe { core::ptr::copy_nonoverlapping(d.as_ptr(), m, d.len()); *buf = m; *len = d.len(); }
-                firmware::release(&path);
-                return 0;
-            }
-            Fw::Missing => return 2,
-            Fw::Pending => {
-                if !kthread::can_sleep() { return 35; }
-                // the loader reads files when a process enters the kernel;
-                // a kernel thread is such a context too
-                firmware::service();
-                kthread::ksleep(&FW_WAIT as *const _ as usize, 20, false);
-            }
-        }
-    }
-    35
+    if !kthread::can_sleep() { return 35; }
+    let d = match crate::drivers::firmware::load(cstr(name)) { Ok(d) => d, Err(-22) => return 22, Err(-27) => return 27, Err(_) => return 2 };
+    let m = freetnu_alloc(d.len(), 16);
+    if m.is_null() { return 12; }
+    unsafe { core::ptr::copy_nonoverlapping(d.as_ptr(), m, d.len()); *buf = m; *len = d.len(); }
+    0
 }
+
 #[no_mangle]
 pub extern "C" fn freetnu_option(name: *const c_char) -> c_int { crate::cmdline_arg(cstr(name)).is_some() as c_int }
 
-static FW_WAIT: AtomicBool = AtomicBool::new(false);
 
 // ------------------------------------------------------------ start
 
