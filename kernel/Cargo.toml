@@ -15,7 +15,6 @@ bench = false
 spin = "0.9"
 # ACPI tables and the AML interpreter (needs RUSTC_BOOTSTRAP, set in .cargo/config.toml)
 acpi = { path = "vendor/acpi", default-features = false, features = ["aml"] }
-linked_list_allocator = "0.10"
 # gzip-compressed initramfs (the desktop edition's 2.4 GB root fits in under 1 GB)
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 noto-sans-mono-bitmap = { version = "0.3", default-features = false, features = ["regular", "bold", "size_16", "unicode-basic-latin", "unicode-latin-1-supplement", "unicode-specials"] }

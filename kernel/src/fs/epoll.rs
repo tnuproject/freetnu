@@ -69,6 +69,17 @@ impl Epoll {
         self.items.values_mut().any(|i| match i.file.upgrade() { Some(f) => i.check(&f).0 != 0, None => false })
     }
 
+    /// For /proc/PID/stack: descriptor, events asked, ready now, edge state.
+    pub fn show(&mut self, out: &mut alloc::string::String) {
+        use core::fmt::Write;
+        for (k, i) in self.items.iter_mut() {
+            let Some(f) = i.file.upgrade() else { continue };
+            let (r, e) = (file::poll(&f), file::edge(&f));
+            let _ = writeln!(out, "    fd {} {} events={:x} ready={:x} seen={:x} edge={}", k.0, file::describe(&f), i.events, r, i.seen,
+                if i.events & EPOLLET == 0 { "-" } else if e == i.edge { "same" } else { "moved" });
+        }
+    }
+
     /// Edge value of the whole set, for a set watched by another one.
     pub fn edge(&mut self) -> u64 {
         let mut h = 0u64;

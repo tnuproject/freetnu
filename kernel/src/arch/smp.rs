@@ -118,6 +118,7 @@ pub fn bkl_enter() {
         core::hint::spin_loop();
     }
     c.bkl_depth = 1;
+    crate::mm::heap::cpu_sync(c.id as usize);
 }
 
 /// An exception inside the kernel that returns without having taken the lock:

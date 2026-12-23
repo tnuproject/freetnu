@@ -52,7 +52,7 @@ pub fn init() {
 /// /proc/self and /proc/<pid>: generated on lookup.
 pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
     use crate::proc::{PROCS, current_pid};
-    let procs = PROCS.lock();
+    let procs = crate::proc::PROCS.lock();
     let pid = match name {
         "self" | "thread-self" => procs.get(&current_pid()).map(|p| p.tgid)?,
         n => { let pid: u32 = n.parse().ok()?; procs.get(&pid)?; pid }
@@ -97,6 +97,7 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
         add("uid_map", Kind::Proc(ProcFile::PidUidMap(pid)), 0o644);
         add("gid_map", Kind::Proc(ProcFile::PidGidMap(pid)), 0o644);
         add("setgroups", Kind::Proc(ProcFile::PidSetgroups(pid)), 0o644);
+        m.insert(String::from("stack"), Node::new(Kind::Proc(ProcFile::PidStack(pid)), 0o400, 0, 0));
         let ns = Node::new_dir(0o511, uid, gid);
         if let Kind::Dir(nm) = &mut ns.inner.lock().kind {
             for (n, id) in [("mnt", if nsid == 0 { 4026531840u64 } else { 4026532000 + nsid * 2 }), ("user", if userns == 0 { 4026531837 } else { 4026532001 + userns * 2 }), ("pid", 4026531836), ("net", 4026531992), ("uts", 4026531838), ("ipc", 4026531839)] {
@@ -113,16 +114,67 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
     Some(dir)
 }
 
+/// /proc/PID/stack (root only): what every thread of the process waits for and
+/// where it is, to find out why a program hangs.
+fn stacks(pid: u32, s: &mut String) {
+    use crate::mm::paging::{map_name, translate, Backing};
+    use crate::proc::{Block, State};
+    let procs = crate::proc::PROCS.lock();
+    let Some(tgid) = procs.get(&pid).map(|p| p.tgid) else { return };
+    let now = crate::arch::pit::uptime_ms();
+    for (tid, p) in procs.iter().filter(|(_, p)| p.tgid == tgid) {
+        let _ = write!(s, "{} {} ", tid, p.name);
+        let left = |dl: u64| if dl == 0 { String::from("no timeout") } else { format!("{} ms left", dl as i64 - now as i64) };
+        let b = match &p.state {
+            State::Blocked(b) => b,
+            State::Zombie(_) => { s.push_str("zombie\n"); continue }
+            _ => { let _ = writeln!(s, "running (cpu {})", p.on_cpu as i64 - 1); continue }
+        };
+        match b {
+            Block::Files(v, dl) => {
+                let _ = writeln!(s, "waits for files, {}", left(*dl));
+                for (f, ev) in v { let _ = writeln!(s, "    {} events={:x} ready={:x}", crate::fs::file::describe(f), ev, crate::fs::file::poll(f)); }
+            }
+            Block::Epoll(e, dl) => { let _ = writeln!(s, "waits in epoll, {}", left(*dl)); e.lock().show(s); }
+            Block::Futex(_, a, dl) => { let _ = writeln!(s, "waits for futex {:#x}, {}", a, left(*dl)); }
+            Block::Until(t) => { let _ = writeln!(s, "sleeps, {}", left(*t)); }
+            Block::Tty(n) => { let _ = writeln!(s, "reads tty{}", n); }
+            Block::PipeRead(q) => { let _ = writeln!(s, "reads {}", crate::fs::file::pipe_name(q)); }
+            Block::PipeWrite(q) => { let _ = writeln!(s, "writes {}", crate::fs::file::pipe_name(q)); }
+            Block::Child(c) => { let _ = writeln!(s, "waits for child {}", c); }
+            Block::Vfork(c) => { let _ = writeln!(s, "waits for vfork child {}", c); }
+            Block::Forever => s.push_str("waits for a signal\n"),
+        }
+        let Some(sp) = p.space.as_ref() else { continue };
+        // the user's registers are in the frame of the system call
+        let tf = unsafe { &*(p.frame as *const crate::arch::idt::TrapFrame) };
+        let vmas = sp.vmas.lock();
+        let place = |v: u64| vmas.iter().find(|m| m.start <= v && v < m.end && m.prot & 4 != 0).and_then(|m| match (map_name(&m.backing), &m.backing) {
+            (Some(n), Backing::File { offset, .. }) => Some(format!("{}+{:#x}", n.rsplit('/').next().unwrap_or(&n), v - m.start + offset)),
+            _ => None,
+        });
+        let mut trace: Vec<String> = place(tf.rip).into_iter().collect();
+        for i in 0..1024u64 {
+            if trace.len() >= 16 { break; }
+            let a = tf.rsp.wrapping_add(i * 8);
+            if a >= crate::mm::paging::USER_TOP { break; }
+            let Some(ph) = translate(sp.pml4, a) else { break };
+            if let Some(t) = place(unsafe { *(crate::mm::phys_to_virt(ph & !7) as *const u64) }) { trace.push(t); }
+        }
+        let _ = writeln!(s, "    syscall {} ({:#x}, {:#x}, {:#x}, {:#x}): {}", tf.rax as i64, tf.rdi, tf.rsi, tf.rdx, tf.r10, trace.join(" < "));
+    }
+}
+
 pub fn generate(p: ProcFile) -> Vec<u8> {
     let mut s = String::new();
     match p {
         ProcFile::Meminfo => {
             let (total, free) = crate::mm::pmm::stats();
             let (hs, hu) = crate::mm::heap::stats();
-            let _ = writeln!(s, "MemTotal:     {:>10} kB", total * 4 + hs as u64 / 1024);
-            let _ = writeln!(s, "MemFree:      {:>10} kB", free * 4 + (hs - hu) as u64 / 1024);
+            let _ = writeln!(s, "MemTotal:     {:>10} kB", total * 4);
+            let _ = writeln!(s, "MemFree:      {:>10} kB", free * 4);
             let (cached, dirty) = crate::fs::diskroot::page_cache();
-            let _ = writeln!(s, "MemAvailable: {:>10} kB", free * 4 + (hs - hu) as u64 / 1024 + cached / 1024);
+            let _ = writeln!(s, "MemAvailable: {:>10} kB", crate::mm::pmm::available() * 4 + cached / 1024);
             let _ = writeln!(s, "Buffers:      {:>10} kB", 0);
             let _ = writeln!(s, "Cached:       {:>10} kB", cached / 1024);
             let _ = writeln!(s, "Dirty:        {:>10} kB", dirty / 1024);
@@ -161,6 +213,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
         ProcFile::PidMountinfo(pid) => if let Some(v) = view_of(pid) { super::mount::mountinfo(v.as_deref(), &mut s) },
         ProcFile::PidMounts(pid) => if let Some(v) = view_of(pid) { super::mount::proc_mounts(v.as_deref(), &mut s) },
         ProcFile::Mounts => if let Some(v) = view_of(crate::proc::current_pid()) { super::mount::proc_mounts(v.as_deref(), &mut s) },
+        ProcFile::PidStack(pid) => stacks(pid, &mut s),
         ProcFile::PidUidMap(pid) => crate::proc::cred::show_map(pid, false, &mut s),
         ProcFile::PidGidMap(pid) => crate::proc::cred::show_map(pid, true, &mut s),
         ProcFile::PidSetgroups(pid) => {

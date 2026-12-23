@@ -456,8 +456,8 @@ fn sync_leaf(fs: &mut Fs, c: &Arc<Node>, parent: u32, cx: &mut Ctx) {
 
 /// Memory for cached file data before clean, unopened files are dropped.
 fn cache_budget() -> usize {
-    let (heap, _) = crate::mm::heap::stats();
-    (heap / 6).clamp(16 << 20, 512 << 20)
+    let ram = crate::mm::pmm::stats().0 as usize * 4096;
+    (ram / 10).clamp(16 << 20, 512 << 20)
 }
 
 /// Drop the data of clean on-disk files nobody has open. Returns the bytes
@@ -515,8 +515,7 @@ pub fn sync() -> i64 {
     });
     for ino in gone { if let Err(e) = fs.free_inode(ino) { cx.err = Some(e); } }
     // the data just written is clean now: make room for the commit if needed
-    let (heap, used) = crate::mm::heap::stats();
-    if heap.saturating_sub(used) < (16 << 20) + fs.pending_bytes() / 8 {
+    if (crate::mm::pmm::available() as usize * 4096) < (16 << 20) + fs.pending_bytes() / 8 {
         let mut freed = 0usize;
         evict(&root, true, &mut freed);
     }
@@ -548,6 +547,17 @@ pub fn trim() {
     let mut freed = 0usize;
     if evict(&root, false, &mut freed) > cache_budget() { evict(&root, true, &mut freed); }
     trim_pages();
+}
+
+/// Called with no locks held: shrink the caches while there is still some
+/// memory left, at most once a second.
+pub fn relieve() {
+    static LAST: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    if !crate::mm::pmm::short() { return; }
+    let now = crate::arch::pit::uptime_ms();
+    if now.saturating_sub(LAST.load(Ordering::Relaxed)) < 1000 { return; }
+    LAST.store(now, Ordering::Relaxed);
+    reclaim();
 }
 
 /// Memory is short: drop the data of every clean file nobody has open.

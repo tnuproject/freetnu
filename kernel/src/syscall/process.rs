@@ -398,12 +398,11 @@ fn sys_prlimit(pid: u32, res: u32, new: u64, old: u64) -> i64 {
 
 fn sys_sysinfo_linux(out: u64) -> i64 {
     let (total, free) = crate::mm::pmm::stats();
-    let (ht, hu) = crate::mm::heap::stats();
     let mut b = [0u8; 112];
     let w = |b: &mut [u8], o: usize, v: u64| b[o..o + 8].copy_from_slice(&v.to_le_bytes());
     w(&mut b, 0, crate::arch::pit::uptime_ms() / 1000);
-    w(&mut b, 32, total * 4096 + ht as u64);
-    w(&mut b, 40, free * 4096 + (ht - hu) as u64);
+    w(&mut b, 32, total * 4096);
+    w(&mut b, 40, free * 4096);
     b[80..82].copy_from_slice(&(proc::count() as u16).to_le_bytes());
     b[104..108].copy_from_slice(&1u32.to_le_bytes());
     match put_bytes(out, &b) { Ok(()) => 0, Err(e) => e }
@@ -418,7 +417,7 @@ fn sys_sysinfo_tnu(out: u64) -> i64 {
     let (ht, hu) = crate::mm::heap::stats();
     let (nodes, bytes) = vfs::count_nodes(&vfs::root());
     let si = TnuSysInfo {
-        uptime_ms: crate::arch::pit::uptime_ms(), total_kb: total * 4 + ht as u64 / 1024, free_kb: free * 4 + (ht - hu) as u64 / 1024,
+        uptime_ms: crate::arch::pit::uptime_ms(), total_kb: total * 4, free_kb: free * 4,
         procs: proc::count() as u64, heap_total: ht as u64, heap_used: hu as u64, boot_time: crate::time::boot_time(),
         fs_nodes: nodes as u64, fs_bytes: bytes,
     };
