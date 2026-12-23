@@ -3,7 +3,7 @@
 //!
 //! Received frames come from the C side's softnet thread and go straight
 //! into the stack; the poll of the timer tick finds nothing here.
-use crate::net::{self, iface::{Ifnet, NetDriver}};
+use crate::net::{self, iface::{IfKind, Ifnet, NetDriver}, wlan::{Bss, State, Station, Vap}};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -22,15 +22,62 @@ extern "C" {
     fn freetnu_if_state(fi: usize, what: c_int) -> c_int;
     fn freetnu_if_describe(fi: usize, buf: *mut u8, len: usize) -> c_int;
     fn freetnu_if_location(fi: usize) -> c_int;
+    // compat/bsd/freetnu/if_wlan.c
+    fn freetnu_wlan_state(fi: usize, n: *mut Node) -> c_int;
+    fn freetnu_wlan_nodes(fi: usize, n: *mut Node, max: c_int) -> c_int;
+    fn freetnu_wlan_join(fi: usize, ssid: *const u8, len: usize, psk: *const u8);
+    fn freetnu_wlan_leave(fi: usize);
+    fn freetnu_wlan_count(fi: usize, i: c_int, name: *mut *const c_char, v: *mut u32) -> c_int;
+    fn freetnu_wlan_scan(fi: usize) -> c_int;
 }
 
 /// `fi`: a struct freetnu_if, which the C side never frees.
-struct Bsd { fi: usize, name: String, link: bool }
+struct Bsd { fi: usize, name: String, link: bool, wlan: bool }
+
+/// struct freetnu_wlan_node
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Node { bssid: [u8; 6], ssid_len: u8, ssid: [u8; 32], channel: u8, dbm: i8, rsn: u8, privacy: u8, pad: u8, intval: u16 }
+const NO_NODE: Node = Node { bssid: [0; 6], ssid_len: 0, ssid: [0; 32], channel: 0, dbm: 0, rsn: 0, privacy: 0, pad: 0, intval: 0 };
+
+impl Node {
+    fn bss(&self) -> Bss {
+        let ssid = String::from_utf8_lossy(&self.ssid[..(self.ssid_len as usize).min(32)]).into_owned();
+        let other = if self.rsn & 2 != 0 { "" } else if self.rsn & 4 != 0 { "WPA3" } else if self.rsn & 1 != 0 { "WPA" } else { "" };
+        Bss { bssid: self.bssid, ssid, channel: self.channel, rssi: self.dbm, rsn: self.rsn & 2 != 0, other, privacy: self.privacy != 0, seen: net::now_ms(), beacon_int: self.intval }
+    }
+}
+
+impl Station for Bsd {
+    fn state(&self) -> (State, Option<Bss>) {
+        let mut n = NO_NODE;
+        let st = match unsafe { freetnu_wlan_state(self.fi, &mut n) } { 1 => State::Scan, 2 => State::Auth, 3 => State::Assoc, 4 => State::Run, 5 => State::Handshake, _ => State::Init };
+        (st, if n.intval != 0 { Some(n.bss()) } else { None })
+    }
+    fn nodes(&self) -> Vec<Bss> {
+        let mut v = alloc::vec![NO_NODE; 128];
+        let k = unsafe { freetnu_wlan_nodes(self.fi, v.as_mut_ptr(), v.len() as c_int) };
+        v[..k.clamp(0, 128) as usize].iter().map(|n| n.bss()).collect()
+    }
+    fn join(&mut self, ssid: &str, psk: Option<&[u8; 32]>) { unsafe { freetnu_wlan_join(self.fi, ssid.as_ptr(), ssid.len(), psk.map_or(core::ptr::null(), |p| p.as_ptr())) } }
+    fn leave(&mut self) { unsafe { freetnu_wlan_leave(self.fi) } }
+    fn counters(&self) -> String {
+        let mut s = String::new();
+        let (mut i, mut name, mut v) = (0, core::ptr::null(), 0u32);
+        while unsafe { freetnu_wlan_count(self.fi, i, &mut name, &mut v) } == 0 {
+            if v != 0 { s.push_str(&alloc::format!("{}{} {}", if s.is_empty() { "" } else { ", " }, crate::compat::bsd::cstr(name), v)); }
+            i += 1;
+        }
+        s
+    }
+    fn scan(&mut self) -> i64 { -(unsafe { freetnu_wlan_scan(self.fi) } as i64) }
+}
 
 impl NetDriver for Bsd {
     fn transmit(&mut self, frame: &[u8]) -> bool { unsafe { freetnu_if_transmit(self.fi, frame.as_ptr(), frame.len()) == 0 } }
     fn receive(&mut self) -> Option<Vec<u8>> { None }
     fn link_up(&self) -> bool { unsafe { freetnu_if_state(self.fi, LINK) == 1 } }
+    fn station(&mut self) -> Option<&mut dyn Station> { if self.wlan { Some(self) } else { None } }
     fn poll_link(&mut self) {
         let l = self.link_up();
         if l != self.link {
@@ -59,17 +106,20 @@ impl NetDriver for Bsd {
 
 /// ether_ifattach(): returns the interface's number in the stack.
 #[no_mangle]
-pub extern "C" fn freetnu_net_attach(fi: usize, name: *const c_char, mac: *const u8, mtu: u32) -> u32 {
+pub extern "C" fn freetnu_net_attach(fi: usize, name: *const c_char, mac: *const u8, mtu: u32, wlan: c_int) -> u32 {
     let mac: [u8; 6] = unsafe { core::ptr::read_unaligned(mac as *const [u8; 6]) };
     let own = String::from(crate::compat::bsd::cstr(name));
-    let drv = Bsd { fi, name: own.clone(), link: false };
+    let drv = Bsd { fi, name: own.clone(), link: false, wlan: wlan != 0 };
     let mut idx = 0;
     net::with(|n| {
         // a driver in Rust may have the name already (one em(4) of each)
-        let name = if n.ifs.iter().any(|i| i.name == own) { n.unit_name(own.trim_end_matches(|c: char| c.is_ascii_digit())) } else { own.clone() };
-        idx = n.attach(Ifnet::new(&name, mac, mtu as usize, 0, Box::new(drv)));
+        // every wireless interface is wlanN, as programs look for it
+        let name = if wlan != 0 { n.unit_name("wlan") } else if n.ifs.iter().any(|i| i.name == own) { n.unit_name(own.trim_end_matches(|c: char| c.is_ascii_digit())) } else { own.clone() };
+        let mut ifp = Ifnet::new(&name, mac, mtu as usize, 0, Box::new(drv));
+        if wlan != 0 { ifp.kind = IfKind::Wlan; ifp.wlan = Some(Box::new(Vap::new())); }
+        idx = n.attach(ifp);
         n.set_up(idx, true);
-        crate::klog!("{}: ether {}", name, net::addr::fmt_mac(&mac));
+        crate::klog!("{}: {}ether {}", name, if wlan != 0 { alloc::format!("{}, wireless, ", own) } else { String::new() }, net::addr::fmt_mac(&mac));
     });
     idx
 }
@@ -87,7 +137,7 @@ pub extern "C" fn freetnu_net_input(idx: u32, p: *const u8, len: usize) {
         let Some(i) = n.ifs.iter_mut().find(|i| i.index == idx) else { return };
         i.stats.ipackets += 1;
         i.stats.ibytes += len as u64;
-        if i.flags & net::iface::IFF_UP != 0 { n.input(idx, f); }
+        if i.flags & net::iface::IFF_UP != 0 { net::ether::input(n, idx, f); }
     });
 }
 

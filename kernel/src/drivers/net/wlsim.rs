@@ -40,6 +40,8 @@ struct Sta {
     pn: u64,
     resend_at: u64,
     tries: u32,
+    /// it said it speaks 802.11n: it gets aggregated frames
+    ht: bool,
 }
 
 pub struct WlSim {
@@ -50,6 +52,18 @@ pub struct WlSim {
 }
 
 const RSN_IE: [u8; 22] = [0x30, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 2, 0, 0];
+/// 802.11n and WMM, as the WPA2 access point announces them.
+fn ht_ies(channel: u8) -> Vec<u8> {
+    let mut b = Vec::with_capacity(80);
+    // HT capabilities: 20 MHz, short guard interval, one stream (MCS 0-7)
+    b.extend_from_slice(&[45, 26, 0x20, 0x00, 0x17, 0xff]); b.extend_from_slice(&[0; 22]);
+    // HT operation: the primary channel, no 40 MHz, nothing required
+    b.extend_from_slice(&[61, 22, channel]); b.extend_from_slice(&[0; 21]);
+    // WMM parameters: AIFSN, contention window, burst for each category
+    b.extend_from_slice(&[221, 24, 0x00, 0x50, 0xf2, 2, 1, 1, 0, 0]);
+    b.extend_from_slice(&[0x03, 0xa4, 0, 0, 0x27, 0xa4, 0, 0, 0x42, 0x43, 0x5e, 0, 0x62, 0x32, 0x2f, 0]);
+    b
+}
 const LLC: [u8; 6] = [0xAA, 0xAA, 0x03, 0, 0, 0];
 
 pub fn attach() -> (WlSim, [u8; 6]) {
@@ -123,7 +137,7 @@ impl Ap {
         b.push(0); b.push(self.ssid.len() as u8); b.extend_from_slice(self.ssid.as_bytes());
         b.extend_from_slice(&[1, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24]);
         b.extend_from_slice(&[3, 1, self.channel]);
-        if self.rsn { b.extend_from_slice(&RSN_IE); }
+        if self.rsn { b.extend_from_slice(&RSN_IE); b.extend_from_slice(&ht_ies(self.channel)); }
         let _ = probe;
         b
     }
@@ -140,9 +154,9 @@ impl Ap {
         let bssid = self.bssid;
         let eapol = payload.len() >= 8 && payload[6..8] == [0x88, 0x8e];
         let mut f = hdr(0x0208, sta, &bssid, src, &mut self.seq);
-        // like a Wi-Fi 5/6 AP: every other encrypted data frame goes out as a
+        // like a Wi-Fi 4 or later AP: every other encrypted data frame goes out as a
         // QoS frame (TID 5) carrying a one-subframe A-MSDU
-        let amsdu = key.is_some() && !eapol && self.seq & 1 == 1;
+        let amsdu = key.is_some() && !eapol && self.sta.as_ref().is_some_and(|s| s.ht) && self.seq & 1 == 1;
         let mut payload = payload;
         if amsdu {
             f[0] = 0x88; // QoS data
@@ -338,7 +352,7 @@ impl WlSim {
             (0, 11) => { // authentication (open system)
                 if let Some(k) = self.ap_on_channel(Some(&a1)) {
                     let ap = &mut self.aps[k];
-                    ap.sta = Some(Sta { mac: a2, state: 1, anonce: [0; 32], replay: 0, ptk: None, pn: 1, resend_at: 0, tries: 0 });
+                    ap.sta = Some(Sta { mac: a2, state: 1, anonce: [0; 32], replay: 0, ptk: None, pn: 1, resend_at: 0, tries: 0, ht: false });
                     let bssid = ap.bssid;
                     let mut r = hdr(0x00B0, &a2, &bssid, &bssid, &mut ap.seq);
                     r.extend_from_slice(&[0, 0, 2, 0, 0, 0]);
@@ -353,6 +367,9 @@ impl WlSim {
                     let mut r = hdr(if sub == 0 { 0x0010 } else { 0x0030 }, &a2, &bssid, &bssid, &mut ap.seq);
                     r.extend_from_slice(&[0x01, 0x04, 0, 0, 0x01, 0xc0]); // cap, status 0, AID 1
                     r.extend_from_slice(&[1, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24]);
+                    let ht = ap.rsn && wlan::ies(f.get(if sub == 0 { 28 } else { 34 }..).unwrap_or(&[])).iter().any(|(id, _)| *id == 45);
+                    if ht { r.extend_from_slice(&ht_ies(ap.channel)); }
+                    if let Some(s) = ap.sta.as_mut() { s.ht = ht; }
                     out.push_back(r);
                     crate::klog!("wlsim: {}: station {} associated", ap.ssid, crate::net::addr::fmt_mac(&a2));
                     if ap.rsn {
@@ -454,3 +471,31 @@ impl WlanDriver for WlSim {
     fn channels(&self) -> Vec<u8> { (1..=13).collect() }
     fn last_rssi(&self) -> i8 { if self.channel == 6 { -48 } else { -63 } }
 }
+
+// ---- the radio of compat/bsd/freetnu/if_wlsim.c ----
+
+static AIR: spin::Mutex<Option<WlSim>> = spin::Mutex::new(None);
+
+/// Is it asked for (`wlansim`; `wlansim=rust` is this file's own station)?
+#[no_mangle]
+pub extern "C" fn freetnu_wlsim_probe(mac: *mut u8) -> i32 {
+    if !crate::cmdline_arg("wlansim").is_some_and(|v| v != "rust") { return 0; }
+    let (sim, m) = attach();
+    unsafe { core::ptr::copy_nonoverlapping(m.as_ptr(), mac, 6); }
+    *AIR.lock() = Some(sim);
+    1
+}
+#[no_mangle]
+pub extern "C" fn freetnu_wlsim_tx(p: *const u8, len: usize) {
+    if let Some(a) = AIR.lock().as_mut() { a.handle(unsafe { core::slice::from_raw_parts(p, len) }); }
+}
+/// The next frame in the air, 0: none.
+#[no_mangle]
+pub extern "C" fn freetnu_wlsim_rx(p: *mut u8, max: usize) -> usize {
+    let Some(f) = AIR.lock().as_mut().and_then(|a| a.receive()) else { return 0 };
+    let n = f.len().min(max);
+    unsafe { core::ptr::copy_nonoverlapping(f.as_ptr(), p, n); }
+    n
+}
+#[no_mangle]
+pub extern "C" fn freetnu_wlsim_channel(ch: i32) { if let Some(a) = AIR.lock().as_mut() { a.channel = ch as u8; } }

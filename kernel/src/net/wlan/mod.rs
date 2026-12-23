@@ -41,11 +41,30 @@ pub trait WlanDriver {
     fn ready(&self) -> bool { true }
 }
 
+/// An interface whose driver does the 802.11 work itself, handshake and
+/// encryption included (OpenBSD's net80211: drivers/net/bsd.rs). `Vap` then
+/// only mirrors what it reports.
+pub trait Station {
+    fn state(&self) -> (State, Option<Bss>);
+    /// Networks in range.
+    fn nodes(&self) -> Vec<Bss>;
+    fn join(&mut self, ssid: &str, psk: Option<&[u8; 32]>);
+    fn leave(&mut self);
+    /// Counters that are not zero, for `wifi status`.
+    fn counters(&self) -> String;
+    /// Start a scan: 0 or a negative error number.
+    fn scan(&mut self) -> i64;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State { Init, Scan, Auth, Assoc, Handshake, Run }
 
+impl Bss {
+    fn security(&self) -> &'static str { if self.rsn { "WPA2" } else if !self.other.is_empty() { self.other } else if self.privacy { "WEP" } else { "open" } }
+}
+
 #[derive(Clone)]
-pub struct Bss { pub bssid: [u8; 6], pub ssid: String, pub channel: u8, pub rssi: i8, pub rsn: bool, pub privacy: bool, pub seen: u64, pub beacon_int: u16 }
+pub struct Bss { pub bssid: [u8; 6], pub ssid: String, pub channel: u8, pub rssi: i8, pub rsn: bool, /* "WPA", "WPA3": protected in a way that cannot be joined */ pub other: &'static str, pub privacy: bool, pub seen: u64, pub beacon_int: u16 }
 
 pub struct Vap {
     pub state: State,
@@ -74,6 +93,8 @@ pub struct Vap {
     pub rx: RxStats,
     pub rssi: i8,
     pub want_scan: bool,
+    /// of a `Station`, as text
+    pub counters: String,
 }
 
 /// Why received data frames were kept or dropped (shown by `wifi status`).
@@ -83,7 +104,7 @@ pub struct RxStats { pub data: u64, pub ok: u64, pub no_key: u64, pub keyid: u64
 impl Vap {
     pub fn new() -> Vap {
         Vap { state: State::Init, ssid: String::new(), psk: None, bss: None, scan: Vec::new(), scan_ch: 0, scan_next: 0, timeout: 0, tries: 0,
-            seq: 0, aid: 0, anonce: [0; 32], snonce: [0; 32], prev_snonce: [0; 32], ptk: None, gtk: None, pn: 1, replay: 0, rx_pn: [0; 17], rx_gpn: 0, rx: RxStats::default(), rssi: -100, want_scan: false }
+            seq: 0, aid: 0, anonce: [0; 32], snonce: [0; 32], prev_snonce: [0; 32], ptk: None, gtk: None, pn: 1, replay: 0, rx_pn: [0; 17], rx_gpn: 0, rx: RxStats::default(), rssi: -100, want_scan: false, counters: String::new() }
     }
     fn tk(&self) -> Option<[u8; 16]> { self.ptk.map(|p| { let mut k = [0u8; 16]; k.copy_from_slice(&p[32..48]); k }) }
 }
@@ -163,7 +184,8 @@ fn send_deauth(i: &mut Ifnet) {
 pub fn join(n: &mut NetState, idx: u32, ssid: &str, pass: Option<&str>) -> i64 {
     let Some(i) = n.ifp_mut(idx) else { return -19 };
     if i.wlan.is_none() { return -95; }
-    if i.wlan.as_ref().unwrap().state == State::Run { send_deauth(i); }
+    let own = i.driver.station().is_some();
+    if !own && i.wlan.as_ref().unwrap().state == State::Run { send_deauth(i); }
     if let Some(w) = i.driver.wlan() { w.leave_bss(); }
     let psk = pass.map(|p| {
         let mut k = [0u8; 32];
@@ -172,16 +194,19 @@ pub fn join(n: &mut NetState, idx: u32, ssid: &str, pass: Option<&str>) -> i64 {
         } else { crypto::pbkdf2_sha1(p.as_bytes(), ssid.as_bytes(), 4096, &mut k); }
         k
     });
+    if let Some(s) = i.driver.station() { s.join(ssid, psk.as_ref()); }
     let v = i.wlan.as_mut().unwrap();
     v.ssid = String::from(ssid);
     v.psk = psk;
     v.ptk = None; v.gtk = None; v.bss = None;
     v.state = State::Scan; v.scan_ch = 0; v.scan_next = 0; v.tries = 0;
+    if own { link_change(n, idx, false); }
     0
 }
 
 pub fn scan(n: &mut NetState, idx: u32) -> i64 {
     let Some(i) = n.ifp_mut(idx) else { return -19 };
+    if let Some(s) = i.driver.station() { return s.scan(); }
     if !i.driver.wlan().map_or(true, |w| w.ready()) { return -100; } // ENETDOWN: say why at once
     let Some(v) = i.wlan.as_mut() else { return -95 };
     if v.state == State::Run || v.state == State::Handshake { v.want_scan = true; return 0; }
@@ -191,7 +216,7 @@ pub fn scan(n: &mut NetState, idx: u32) -> i64 {
 
 pub fn disconnect(n: &mut NetState, idx: u32) {
     let Some(i) = n.ifp_mut(idx) else { return };
-    if i.wlan.as_ref().map(|v| v.state == State::Run).unwrap_or(false) { send_deauth(i); }
+    if let Some(s) = i.driver.station() { s.leave(); } else if i.wlan.as_ref().map(|v| v.state == State::Run).unwrap_or(false) { send_deauth(i); }
     if let Some(w) = i.driver.wlan() { w.leave_bss(); }
     if let Some(v) = i.wlan.as_mut() { v.state = State::Init; v.bss = None; v.ptk = None; v.gtk = None; v.ssid.clear(); }
 }
@@ -200,9 +225,27 @@ pub fn disconnect(n: &mut NetState, idx: u32) {
 pub fn periodic(n: &mut NetState) {
     let now = super::now_ms();
     let mut down = Vec::new();
+    let mut changed = Vec::new();
     for k in 0..n.ifs.len() {
         let i = &mut n.ifs[k];
         if i.wlan.is_none() { continue; }
+        if let Some(s) = i.driver.station() {
+            // mirror the driver's own station; the list of networks once a second
+            let (state, bss) = s.state();
+            let v = i.wlan.as_mut().unwrap();
+            let nodes = if now >= v.scan_next { v.scan_next = now + 1000; Some((s.nodes(), s.counters())) } else { None };
+            if (state == State::Run) != (v.state == State::Run) { changed.push((i.index, state == State::Run)); }
+            v.state = state;
+            if let Some(b) = &bss { v.rssi = b.rssi; }
+            v.bss = bss;
+            let nodes = nodes.map(|(l, c)| { v.counters = c; l });
+            for mut b in nodes.into_iter().flatten() {
+                b.seen = now;
+                match v.scan.iter_mut().find(|x| x.bssid == b.bssid) { Some(x) => *x = b, None => v.scan.push(b) }
+            }
+            v.scan.retain(|b| now.saturating_sub(b.seen) < 60_000);
+            continue;
+        }
         if i.driver.wlan().map_or(false, |w| w.lost()) {
             let v = i.wlan.as_mut().unwrap();
             if v.state != State::Init {
@@ -265,12 +308,13 @@ pub fn periodic(n: &mut NetState) {
         }
     }
     for idx in down { link_change(n, idx, false); }
+    for (idx, up) in changed { link_change(n, idx, up); }
 }
 
 fn parse_bss(body: &[u8], bssid: [u8; 6], rssi: i8, now: u64) -> Option<Bss> {
     if body.len() < 12 { return None; }
     let cap = u16::from_le_bytes([body[10], body[11]]);
-    let mut b = Bss { bssid, ssid: String::new(), channel: 0, rssi, rsn: false, privacy: cap & 0x10 != 0, seen: now, beacon_int: u16::from_le_bytes([body[8], body[9]]) };
+    let mut b = Bss { bssid, ssid: String::new(), channel: 0, rssi, rsn: false, other: "", privacy: cap & 0x10 != 0, seen: now, beacon_int: u16::from_le_bytes([body[8], body[9]]) };
     for (id, d) in ies(&body[12..]) {
         match id {
             0 => b.ssid = String::from_utf8_lossy(d).into_owned(),
@@ -646,9 +690,10 @@ pub fn status(n: &NetState, idx: u32) -> String {
     let _ = writeln!(s, "state: {:?}", v.state);
     if let Some(b) = &v.bss { let _ = writeln!(s, "ssid: {}\nbssid: {}\nchannel: {}\nsecurity: {}\nsignal: {} dBm", b.ssid, super::addr::fmt_mac(&b.bssid), b.channel, if b.rsn { "WPA2-PSK (CCMP)" } else if b.privacy { "WEP (unsupported)" } else { "open" }, v.rssi); }
     let r = &v.rx;
-    let _ = writeln!(s, "rx: {} data frames, {} delivered; dropped: {} no key, {} wrong key id, {} decrypt failed, {} replayed, {} unencrypted, {} not LLC; {} A-MSDU",
-        r.data, r.ok, r.no_key, r.keyid, r.decrypt, r.replay, r.clear, r.llc, r.amsdu);
+    if r.data != 0 { let _ = writeln!(s, "rx: {} data frames, {} delivered; dropped: {} no key, {} wrong key id, {} decrypt failed, {} replayed, {} unencrypted, {} not LLC; {} A-MSDU",
+        r.data, r.ok, r.no_key, r.keyid, r.decrypt, r.replay, r.clear, r.llc, r.amsdu); }
+    if !v.counters.is_empty() { let _ = writeln!(s, "counters: {}", v.counters); }
     let _ = writeln!(s, "scan results:");
-    for b in &v.scan { let _ = writeln!(s, "  {}  ch {:>3}  {:>4} dBm  {:<10} {}", super::addr::fmt_mac(&b.bssid), b.channel, b.rssi, if b.rsn { "WPA2" } else if b.privacy { "WEP" } else { "open" }, b.ssid); }
+    for b in &v.scan { let _ = writeln!(s, "  {}  ch {:>3}  {:>4} dBm  {:<10} {}", super::addr::fmt_mac(&b.bssid), b.channel, b.rssi, b.security(), b.ssid); }
     s
 }

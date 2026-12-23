@@ -35,6 +35,7 @@
 #include <dev/pci/pcivar.h>
 
 #include <freetnu.h>
+#include <freetnu/if_freetnu.h>
 
 void	freetnu_ether_ifattach(struct ifnet *);
 void	freetnu_ether_ifdetach(struct ifnet *);
@@ -43,27 +44,6 @@ void	freetnu_if_input_done(void);
 
 long	nmbclust = 16384;	/* clusters: 32 MiB of 2k ones at most */
 
-struct freetnu_if {
-	TAILQ_ENTRY(freetnu_if)	 fi_list;
-	struct ifnet		*fi_ifp;
-	uint32_t		 fi_index;	/* in FreeTNU's stack */
-	int			 fi_dead;
-	struct task		 fi_task;
-	struct timeout		 fi_retry;
-	int			 fi_tries;
-
-	/* asked by the stack */
-	int			 fi_want_up;
-	int			 fi_want_promisc;
-	u_int			 fi_want_mtu;	/* 0: as it is */
-	int			 fi_allmulti;	/* done */
-
-	/* last seen, for the stack to read at any time */
-	int			 fi_link;	/* LINK_STATE_* */
-	uint64_t		 fi_baudrate;
-	uint64_t		 fi_media;	/* active media word, 0 unknown */
-	int			 fi_error;	/* of the last attempt to go up */
-};
 
 TAILQ_HEAD(, freetnu_if) freetnu_ifs = TAILQ_HEAD_INITIALIZER(freetnu_ifs);
 
@@ -71,7 +51,7 @@ int	freetnu_pci_location(struct device *);	/* dev/pci/pci.c */
 
 /* In Rust. */
 uint32_t freetnu_net_attach(struct freetnu_if *, const char *name,
-	    const uint8_t *mac, uint32_t mtu);
+	    const uint8_t *mac, uint32_t mtu, int wlan);
 void	freetnu_net_detach(uint32_t);
 void	freetnu_net_input(uint32_t, const void *, size_t);
 void	freetnu_net_poll(void);
@@ -181,12 +161,23 @@ freetnu_ether_ifattach(struct ifnet *ifp)
 	struct arpcom *ac = (struct arpcom *)ifp;
 	struct freetnu_if *fi;
 
-	fi = malloc(sizeof(*fi), M_DEVBUF, M_WAITOK | M_ZERO);
-	fi->fi_ifp = ifp;
+	fi = freetnu_if_find(ifp);
+	if (fi == NULL) {
+		fi = malloc(sizeof(*fi), M_DEVBUF, M_WAITOK | M_ZERO);
+		fi->fi_ifp = ifp;
+		task_set(&fi->fi_task, freetnu_if_task, fi);
+		timeout_set(&fi->fi_retry, freetnu_if_retry, fi);
+		TAILQ_INSERT_TAIL(&freetnu_ifs, fi, fi_list);
+	}
+	/*
+	 * iwm(4) and iwx(4) detach and attach again when their firmware has
+	 * told them the MAC address: the same interface, with what was asked
+	 * of it.
+	 */
+	fi->fi_dead = 0;
+	fi->fi_allmulti = 0;
 	fi->fi_link = ifp->if_link_state;
-	task_set(&fi->fi_task, freetnu_if_task, fi);
-	timeout_set(&fi->fi_retry, freetnu_if_retry, fi);
-	TAILQ_INSERT_TAIL(&freetnu_ifs, fi, fi_list);
+	fi->fi_wlan = freetnu_wlan_is(ifp);
 
 	ifp->if_input = freetnu_ether_input;
 	/*
@@ -197,7 +188,7 @@ freetnu_ether_ifattach(struct ifnet *ifp)
 	ifp->if_txmit = 1;
 
 	fi->fi_index = freetnu_net_attach(fi, ifp->if_xname, ac->ac_enaddr,
-	    ifp->if_mtu);
+	    ifp->if_mtu, fi->fi_wlan);
 }
 
 void
@@ -402,7 +393,7 @@ freetnu_if_task(void *arg)
 	struct ifreq ifr;
 	struct ifmediareq ifmr;
 	struct sockaddr_in *sin;
-	int flags, error;
+	int flags, error, want_up;
 
 	if (fi->fi_dead)
 		return;
@@ -440,19 +431,23 @@ freetnu_if_task(void *arg)
 		fi->fi_want_mtu = 0;
 	}
 
+	if (fi->fi_wlan)
+		freetnu_wlan_configure(fi);
+	want_up = fi->fi_want_up && (!fi->fi_wlan || freetnu_wlan_wanted(fi));
+
 	flags = ifp->if_flags & ~(IFF_UP | IFF_PROMISC);
-	if (fi->fi_want_up)
+	if (want_up)
 		flags |= IFF_UP;
 	if (fi->fi_want_promisc)
 		flags |= IFF_PROMISC;
 	if (flags != ifp->if_flags ||
-	    (fi->fi_want_up && !ISSET(ifp->if_flags, IFF_RUNNING))) {
+	    (want_up && !ISSET(ifp->if_flags, IFF_RUNNING))) {
 		ifr.ifr_flags = flags;
 		error = ifioctl(NULL, SIOCSIFFLAGS, (caddr_t)&ifr, curproc);
-		if (error == 0 && fi->fi_want_up &&
+		if (error == 0 && want_up &&
 		    !ISSET(ifp->if_flags, IFF_RUNNING))
 			error = EIO;	/* its init routine gave up */
-		if (error != 0 && fi->fi_want_up) {
+		if (error != 0 && want_up) {
 			/*
 			 * Firmware that is not there yet (the root file
 			 * system comes later than the drivers) is the

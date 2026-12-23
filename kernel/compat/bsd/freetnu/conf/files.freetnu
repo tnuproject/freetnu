@@ -25,6 +25,9 @@ file	kern/uipc_mbuf.c
 file	kern/uipc_mbuf2.c
 file	kern/kern_smr.c
 file	kern/dma_alloc.c
+file	crypto/arc4.c
+file	crypto/md5.c
+file	crypto/sha2.c
 file	netinet/in_cksum.c
 file	net/if.c
 file	net/ifq.c

@@ -40,6 +40,7 @@ void	softnet_init(void);
 void	softnet_percpu(void);
 void	freetnu_uvm_init(void);
 void	dma_alloc_init(void);
+void	freetnu_wlsim_attach(void);
 
 /* autoconfiguration is running: nothing may sleep, delay() instead */
 int	cold = 1;
@@ -245,5 +246,6 @@ freetnu_bsd_start(void)
 {
 	freetnu_kthread_run_deferred();
 	config_process_deferred_mountroot();
+	freetnu_wlsim_attach();
 	freetnu_kthread_exit();
 }

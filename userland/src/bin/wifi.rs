@@ -52,9 +52,9 @@ fn main() -> i32 {
         "status" => status(&dev),
         "scan" if rest.first().map(|s| s.as_str()) == Some("--raw") => scan_raw(&dev),
         "scan" => scan(&dev, legacy),
-        "connect" | "join" => match rest.first() {
-            Some(ssid) => connect(&dev, ssid, rest.get(1).map(|s| s.as_str()), !rest.iter().any(|x| x == "--no-save"), !legacy),
-            None => { eprintln!("usage: wifi connect <ssid> [passphrase] [--no-save]"); 2 }
+        "connect" | "join" => match { let w: Vec<&String> = rest.iter().filter(|x| *x != "--no-save").collect(); (w.first().copied(), w.get(1).copied()) } {
+            (Some(ssid), pass) => connect(&dev, ssid, pass.map(|s| s.as_str()), !rest.iter().any(|x| x == "--no-save"), !legacy),
+            (None, _) => { eprintln!("usage: wifi connect <ssid> [passphrase] [--no-save]"); 2 }
         },
         "disconnect" | "leave" | "down" => { let r = net::text_ioctl(SIOCSWLANLEAVE, &dev, &[]); drop_addr(&dev); report(r.map(|_| ()), "disconnected") }
         "saved" | "list" => saved(),

@@ -399,6 +399,9 @@ pub extern "C" fn freetnu_firmware(name: *const c_char, buf: *mut *mut u8, len: 
     }
     35
 }
+#[no_mangle]
+pub extern "C" fn freetnu_option(name: *const c_char) -> c_int { crate::cmdline_arg(cstr(name)).is_some() as c_int }
+
 static FW_WAIT: AtomicBool = AtomicBool::new(false);
 
 // ------------------------------------------------------------ start

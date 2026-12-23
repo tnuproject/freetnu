@@ -83,13 +83,13 @@ pub fn bsd_driver(name: &str) -> bool { crate::cmdline_arg(name) != Some("rust")
 
 /// Scan the PCI bus for supported network controllers.
 pub fn probe() {
-    if crate::cmdline_arg("wlansim").is_some() {
+    if crate::cmdline_arg("wlansim") == Some("rust") {
         let (sim, mac) = wlsim::attach();
         register("wlan", mac, Box::new(sim), true);
     }
     let devs: Vec<PciDevice> = pci::DEVICES.lock().iter().filter(|d| d.class == 0x02).cloned().collect();
     for d in devs {
-        if d.vendor == 0x8086 && iwx::supported(d.device) {
+        if d.vendor == 0x8086 && iwx::supported(d.device) && !bsd_driver("iwx") {
             crate::drivers::wlan::pci_device(&d);
             if crate::cmdline_arg("iwx") == Some("off") { crate::klog!("iwx: disabled on the boot command line (iwx=off)"); continue; }
             crate::compat::bsd::claim(&d, "iwx");

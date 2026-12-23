@@ -67,6 +67,31 @@ aq*		at pci?		# Aquantia aQtion Ethernet
 igc*		at pci?		# Intel I225 Ethernet
 ngbe*		at pci?		# WangXun WX1860 Ethernet
 de*		at pci?		# DC21X4X-based ethernet
+# Wireless: every driver OpenBSD has for PCI. Above them net80211(9), also
+# OpenBSD's; freetnu/if_wlan.c joins networks for the `wifi` command.
+ipw*		at pci?		# Intel PRO/Wireless 2100
+iwi*		at pci?		# Intel PRO/Wireless 2200BG/2915ABG
+wpi*		at pci?		# Intel PRO/Wireless 3945ABG
+iwn*		at pci?		# Intel WiFi Link 4965/5000/1000/6000
+iwm*		at pci?		# Intel WiFi Link 7xxx/8xxx/9xxx
+iwx*		at pci?		# Intel Wi-Fi 6 AX2xx
+rtw*		at pci?		# Realtek 8180
+rtwn*		at pci?		# Realtek 8188CE/8192CE/8188EE/8723AE
+ath*		at pci?		# Atheros AR5k (802.11a/b/g)
+athn*		at pci?		# Atheros AR9k (802.11a/g/n)
+qwx*		at pci?		# Qualcomm 802.11ax
+qwz*		at pci?		# Qualcomm 802.11be
+ral*		at pci?		# Ralink RT2500/RT2501/RT2600/RT2860/RT3090
+bwi*		at pci?		# Broadcom AirForce (802.11b/g)
+bwfm*		at pci?		# Broadcom FullMAC
+mwx*		at pci?		# MediaTek 802.11ax/be
+malo*		at pci?		# Marvell Libertas
+acx*		at pci?		# TI ACX100/ACX111 (802.11b/g)
+pgt*		at pci?		# Prism54 Full-MAC
+atw*		at pci?		# ADMtek ADM8211 (802.11)
+wi*		at pci?		# WaveLAN IEEE 802.11DS
+an*		at pci?		# Aironet IEEE 802.11DS
+
 sk*		at skc?		# each port of above
 msk*		at mskc?		# each port of above
 tht*		at thtc?		# 

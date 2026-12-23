@@ -12,7 +12,8 @@ use alloc::vec::Vec;
 use spin::Mutex;
 
 /// Drivers with a native FreeTNU implementation (attach in drivers::net).
-pub const PORTED: &[&str] = &["iwx"];
+/// All but iwx's second one, in Rust, are OpenBSD's (compat/bsd).
+pub const PORTED: &[&str] = &["acx", "an", "ath", "athn", "atw", "bwfm", "bwi", "ipw", "iwi", "iwm", "iwn", "iwx", "malo", "mwx", "pgt", "qwx", "qwz", "ral", "rtw", "rtwn", "wi", "wpi"];
 
 pub struct Seen { pub bus: &'static str, pub vendor: u16, pub device: u16, pub location: String, pub driver: usize, pub oses: u8 }
 

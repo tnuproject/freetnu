@@ -69,6 +69,7 @@ void	freetnu_intr_disestablish(uint64_t);
 int	freetnu_intr_line(int bus, int dev, int func);
 
 /* firmware */
+int	freetnu_option(const char *);		/* on the boot command line? */
 int	freetnu_firmware(const char *name, unsigned char **, size_t *);
 
 /* exported symbols */

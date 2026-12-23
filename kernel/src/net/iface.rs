@@ -24,6 +24,9 @@ pub trait NetDriver: Send {
     fn describe(&self) -> String { String::new() }
     /// 802.11 drivers: access the wlan state.
     fn wlan(&mut self) -> Option<&mut dyn super::wlan::WlanDriver> { None }
+    /// Wireless drivers that bring their own 802.11 stack: frames are
+    /// Ethernet both ways, and this is how a network is joined.
+    fn station(&mut self) -> Option<&mut dyn super::wlan::Station> { None }
     fn speed_mbps(&self) -> u32 { 1000 }
     fn set_up(&mut self, _up: bool) {}
     fn set_promisc(&mut self, _on: bool) {}
@@ -189,7 +192,7 @@ impl NetState {
     pub fn if_output(&mut self, idx: u32, frame: &[u8]) -> bool {
         let Some(i) = self.ifp_mut(idx) else { return false };
         if i.flags & IFF_UP == 0 { i.stats.odrops += 1; return false; }
-        let ok = if i.kind == IfKind::Wlan {
+        let ok = if i.kind == IfKind::Wlan && i.driver.station().is_none() {
             super::wlan::from_ether(i, frame)
         } else {
             i.driver.transmit(frame)

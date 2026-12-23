@@ -58,6 +58,12 @@ rtm_ifannounce(struct ifnet *ifp, int what)
 {
 }
 
+/* the network that was joined changed: the link state says so already */
+void
+rtm_80211info(struct ifnet *ifp, struct if_ieee80211_data *ifie)
+{
+}
+
 /*
  * if_input_process() calls this when it has passed a batch of received
  * frames up: the moment for FreeTNU's stack to work on them.

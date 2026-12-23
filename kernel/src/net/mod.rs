@@ -318,9 +318,10 @@ pub fn procfs(p: crate::fs::vfs::ProcFile, s: &mut String) {
         P::NetWlan => {
             // full wireless status per interface (the SIOCGWLAN ioctl only
             // carries 240 bytes, too few for a real scan list)
-            for i in n.ifs.iter().filter(|i| i.kind == iface::IfKind::Wlan) {
-                let _ = writeln!(s, "interface: {}", i.name);
-                s.push_str(&wlan::status(n, i.index));
+            let all: Vec<(u32, String)> = n.ifs.iter().filter(|i| i.kind == iface::IfKind::Wlan).map(|i| (i.index, i.name.clone())).collect();
+            for (idx, name) in all {
+                let _ = writeln!(s, "interface: {}", name);
+                s.push_str(&wlan::status(n, idx));
                 s.push('\n');
             }
         }
