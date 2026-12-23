@@ -47,14 +47,21 @@ pub struct PerCpu {
     /// with `flush`: the LDT of the address space loaded here appeared or
     /// changed (its address), 0 = no
     pub ldt_want: AtomicU64,
+    /// in an interrupt handler, the timer tick or a callout: no sleeping
+    pub in_irq: u32,
+    /// for the C code in compat/bsd, which reads it through %gs (curproc in
+    /// sys/systm.h): the `struct proc` of the task running here (0: it has
+    /// none yet, or this is the idle context)
+    pub bsd_curproc: u64,
 }
+const _: () = assert!(core::mem::offset_of!(PerCpu, bsd_curproc) == 120);
 
 const fn blank() -> PerCpu {
     PerCpu {
         kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), slice_start: AtomicU32::new(0),
         cr3: AtomicU64::new(0), flush: AtomicU32::new(0), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
         idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0),
-        tickless_since: AtomicU64::new(0), ldt_want: AtomicU64::new(0),
+        tickless_since: AtomicU64::new(0), ldt_want: AtomicU64::new(0), in_irq: 0, bsd_curproc: 0,
     }
 }
 

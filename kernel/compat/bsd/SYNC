@@ -1,0 +1,252 @@
+# OpenBSD files vendored in kernel/compat/bsd, by tools/bsd_sync.py (read its docstring).
+# commit 31e1b984b052100e20f9d389c2252196c2b8bb1c of https://github.com/openbsd/src (2026-12-22)
+# One path below sys/ per line; `A -> B`: kept at B here.
+arch/amd64/amd64/bus_space.c
+arch/amd64/include/_types.h -> machine/_types.h
+arch/amd64/include/atomic.h -> machine/atomic.h
+arch/amd64/include/biosvar.h -> machine/biosvar.h
+arch/amd64/include/bus.h -> machine/bus.h
+arch/amd64/include/cdefs.h -> machine/cdefs.h
+arch/amd64/include/cpu.h -> machine/cpu.h
+arch/amd64/include/cpufunc.h -> machine/cpufunc.h
+arch/amd64/include/endian.h -> machine/endian.h
+arch/amd64/include/fpu.h -> machine/fpu.h
+arch/amd64/include/frame.h -> machine/frame.h
+arch/amd64/include/intr.h -> machine/intr.h
+arch/amd64/include/intrdefs.h -> machine/intrdefs.h
+arch/amd64/include/isa_machdep.h -> machine/isa_machdep.h
+arch/amd64/include/limits.h -> machine/limits.h
+arch/amd64/include/mplock.h -> machine/mplock.h
+arch/amd64/include/mutex.h -> machine/mutex.h
+arch/amd64/include/param.h -> machine/param.h
+arch/amd64/include/pci_machdep.h -> machine/pci_machdep.h
+arch/amd64/include/pic.h -> machine/pic.h
+arch/amd64/include/pio.h -> machine/pio.h
+arch/amd64/include/pmap.h -> machine/pmap.h
+arch/amd64/include/proc.h -> machine/proc.h
+arch/amd64/include/psl.h -> machine/psl.h
+arch/amd64/include/pte.h -> machine/pte.h
+arch/amd64/include/ptrace.h -> machine/ptrace.h
+arch/amd64/include/segments.h -> machine/segments.h
+arch/amd64/include/signal.h -> machine/signal.h
+arch/amd64/include/specialreg.h -> machine/specialreg.h
+arch/amd64/include/trap.h -> machine/trap.h
+arch/amd64/include/vmparam.h -> machine/vmparam.h
+conf/files
+ddb/db_output.h
+ddb/db_var.h
+dev/acpi/acpidev.h
+dev/acpi/acpireg.h
+dev/acpi/acpivar.h
+dev/acpi/amltypes.h
+dev/acpi/dsdt.h
+dev/acpi/smbus.h
+dev/cons.h
+dev/i2c/i2c_bitbang.h
+dev/i2c/i2c_io.h
+dev/i2c/i2cvar.h
+dev/ic/mc6845reg.h
+dev/ic/pcdisplayvar.h
+dev/ic/vgareg.h
+dev/ic/vgavar.h
+dev/isa/isadmavar.h
+dev/isa/isareg.h
+dev/isa/isavar.h
+dev/mii/files.mii
+dev/mii/rgephyreg.h
+dev/pci/agpvar.h
+dev/pci/files.pci
+dev/pci/gcu_reg.h
+dev/pci/gcu_var.h
+dev/pci/if_em.c
+dev/pci/if_em.h
+dev/pci/if_em_hw.c
+dev/pci/if_em_hw.h
+dev/pci/if_em_osdep.h
+dev/pci/if_em_soc.c
+dev/pci/if_em_soc.h
+dev/pci/if_vmx.c
+dev/pci/if_vmxreg.h
+dev/pci/pci.c
+dev/pci/pci_map.c
+dev/pci/pci_quirks.c
+dev/pci/pci_subr.c
+dev/pci/pcidevs.h
+dev/pci/pcireg.h
+dev/pci/pcivar.h
+dev/pci/ppbreg.h
+dev/pci/vga_pcivar.h
+dev/rasops/rasops.h
+dev/wscons/wsconsio.h
+dev/wscons/wsdisplayvar.h
+dev/wscons/wsksymvar.h
+kern/kern_intrmap.c
+kern/kern_rwlock.c
+kern/kern_smr.c
+kern/kern_softintr.c
+kern/kern_task.c
+kern/kern_timeout.c
+kern/subr_autoconf.c
+kern/subr_extent.c
+kern/subr_percpu.c
+kern/subr_poison.c
+kern/subr_pool.c
+kern/subr_prf.c
+kern/subr_tree.c
+kern/uipc_mbuf.c
+kern/uipc_mbuf2.c
+lib/libkern/bcopy.c
+lib/libkern/bzero.c
+lib/libkern/explicit_bzero.c
+lib/libkern/ffs.c
+lib/libkern/fls.c
+lib/libkern/flsl.c
+lib/libkern/libkern.h
+lib/libkern/memchr.c
+lib/libkern/strchr.c
+lib/libkern/strcmp.c
+lib/libkern/strlcat.c
+lib/libkern/strlcpy.c
+lib/libkern/strlen.c
+lib/libkern/strncasecmp.c
+lib/libkern/strncmp.c
+lib/libkern/strncpy.c
+lib/libkern/strnlen.c
+lib/libkern/strnstr.c
+lib/libkern/strrchr.c
+lib/libkern/timingsafe_bcmp.c
+net/bpf.h
+net/ethertypes.h
+net/if.c
+net/if.h
+net/if_arp.h
+net/if_dl.h
+net/if_ethersubr.c
+net/if_media.c
+net/if_media.h
+net/if_types.h
+net/if_var.h
+net/ifq.c
+net/ifq.h
+net/netisr.h
+net/route.h
+net/rtable.h
+net/toeplitz.c
+net/toeplitz.h
+netinet/if_ether.h
+netinet/igmp.h
+netinet/igmp_var.h
+netinet/in.h
+netinet/in_var.h
+netinet/ip.h
+netinet/ip6.h
+netinet/ip_var.h
+netinet/tcp.h
+netinet/tcp_timer.h
+netinet/tcp_var.h
+netinet/udp.h
+netinet6/in6.h
+sys/_endian.h
+sys/_lock.h
+sys/_null.h
+sys/_time.h
+sys/_types.h
+sys/atomic.h
+sys/buf.h
+sys/cdefs.h
+sys/clockintr.h
+sys/conf.h
+sys/device.h
+sys/endian.h
+sys/errno.h
+sys/evcount.h
+sys/event.h
+sys/extent.h
+sys/fcntl.h
+sys/file.h
+sys/filedesc.h
+sys/filio.h
+sys/hotplug.h
+sys/intrmap.h
+sys/ioccom.h
+sys/ioctl.h
+sys/kernel.h
+sys/kstat.h
+sys/kthread.h
+sys/limits.h
+sys/malloc.h
+sys/mbuf.h
+sys/memrange.h
+sys/mman.h
+sys/mplock.h
+sys/msgbuf.h
+sys/mutex.h
+sys/param.h
+sys/pciio.h
+sys/pclock.h
+sys/percpu.h
+sys/pool.h
+sys/proc.h
+sys/protosw.h
+sys/ptrace.h
+sys/queue.h
+sys/reboot.h
+sys/refcnt.h
+sys/resource.h
+sys/rwlock.h
+sys/sched.h
+sys/select.h
+sys/selinfo.h
+sys/sensors.h
+sys/siginfo.h
+sys/sigio.h
+sys/signal.h
+sys/signalvar.h
+sys/smr.h
+sys/socket.h
+sys/socketvar.h
+sys/sockio.h
+sys/softintr.h
+sys/specdev.h
+sys/stat.h
+sys/stdarg.h
+sys/stdint.h
+sys/sysctl.h
+sys/syslimits.h
+sys/syslog.h
+sys/systm.h
+sys/task.h
+sys/termios.h
+sys/time.h
+sys/timeout.h
+sys/tprintf.h
+sys/tracepoint.h
+sys/tree.h
+sys/tty.h
+sys/ttycom.h
+sys/ttydefaults.h
+sys/types.h
+sys/ucred.h
+sys/uio.h
+sys/unistd.h
+sys/vnode.h
+sys/witness.h
+sys/xcall.h
+uvm/uvm.h
+uvm/uvm_amap.h
+uvm/uvm_anon.h
+uvm/uvm_aobj.h
+uvm/uvm_extern.h
+uvm/uvm_fault.h
+uvm/uvm_glue.h
+uvm/uvm_km.h
+uvm/uvm_map.h
+uvm/uvm_object.h
+uvm/uvm_page.h
+uvm/uvm_pager.h
+uvm/uvm_param.h
+uvm/uvm_percpu.h
+uvm/uvm_pmap.h
+uvm/uvm_pmemrange.h
+uvm/uvm_swap.h
+uvm/uvmexp.h

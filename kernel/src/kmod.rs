@@ -82,10 +82,12 @@ static EXPORTS: Mutex<BTreeMap<&'static str, u64>> = Mutex::new(BTreeMap::new())
 /// Offer `addr` to images as `name`.
 pub fn export(name: &'static str, addr: u64) { EXPORTS.lock().insert(name, addr); }
 
-/// A kernel symbol by name: this module's own list, then the symbols of the
-/// images already loaded.
+/// A kernel symbol by name: this module's own list, the kernel's table of
+/// exported symbols (ksyms.rs: the C part of the kernel and what it uses of
+/// the Rust part), then the symbols of the images already loaded.
 fn kernel_symbol(name: &str) -> Option<u64> {
     if let Some(a) = EXPORTS.lock().get(name) { return Some(*a); }
+    if let Some(a) = crate::ksyms::lookup(name) { return Some(a); }
     IMAGES.lock().iter().filter(|i| i.state == State::Live).find_map(|i| i.exports.get(name).copied())
 }
 
@@ -536,7 +538,7 @@ extern "C" fn stack_smash(func: *const u8, _damaged: i32) -> ! {
 
 pub fn init() {
     export("freetnu_kmod_log", kmod_log as usize as u64);
-    export("__stack_smash_handler", stack_smash as usize as u64);
+    if crate::ksyms::lookup("__stack_smash_handler").is_none() { export("__stack_smash_handler", stack_smash as usize as u64); }
     crate::drivers::gpu::export_symbols();
     let id = build_id();
     if id.is_empty() { crate::klog!("kmod: this kernel has no build id: driver images cannot be loaded"); }

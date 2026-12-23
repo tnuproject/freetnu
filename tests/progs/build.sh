@@ -23,6 +23,7 @@ zig cc -target x86-linux-musl $cflags "$here/regress.c" -o "$out/bin/regress32"
 zig cc -target x86_64-linux-musl $cflags "$here/devmap.c" -o "$out/bin/devmap"
 zig cc -target x86_64-linux-musl $cflags "$here/fwload.c" -o "$out/bin/fwload"
 zig cc -target x86_64-linux-musl $cflags "$here/kmodns.c" -o "$out/bin/kmodns"
+zig cc -target x86_64-linux-musl $cflags "$here/ksleep.c" -o "$out/bin/ksleep"
 # driver images for tests/qemu/kmod.txt, linked for the kernel built last
 sh "$here/../kmod/build.sh" "$out" > /dev/null
 rm -f "$out/progs.img"

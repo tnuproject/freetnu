@@ -30,6 +30,10 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     if (v < 32 || v == 0x80) && tf.from_user() && proc::current_dead() { return finish(frame); }
     let bsp = crate::arch::smp::id() == 0;
     if v == 32 { crate::arch::smp::account_tick(); }
+    // interrupts of devices and the tick run on the stack of whatever task
+    // was here: they may not sleep (kthread::can_sleep)
+    let irq = v >= 32 && v != 0x80;
+    if irq { crate::arch::smp::this().in_irq += 1; }
     match v {
         32 if !bsp => {
             crate::arch::lapic::eoi();
@@ -39,7 +43,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             }
         }
         0xF1 => { crate::arch::lapic::eoi(); } // reschedule IPI: finish() picks the work up
-        0x90..=0xCF => { crate::drivers::irq::dispatch(v as u8); crate::arch::lapic::eoi(); }
+        0x90..=0xEF => { crate::drivers::irq::dispatch(v as u8); crate::arch::lapic::eoi(); }
         0..=31 => {
             if tf.from_user() {
                 if v == 14 {
@@ -103,6 +107,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             crate::drivers::touchpad::poll();
             crate::drivers::sound::tick();
             proc::tick();
+            crate::kthread::tick();
+            crate::compat::bsd::tick();
             crate::drivers::irq::tick();
             crate::net::poll();
             crate::drivers::console::tick();
@@ -117,8 +123,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             crate::drivers::keyboard::irq();
             pic::eoi(12);
         }
-        39 | 47 => {} // spurious
-        34..=47 => { pic::eoi((v - 32) as u8); }
+        39 | 47 if !pic::in_service((v - 32) as u8) => {} // spurious
+        34..=47 => { crate::drivers::irq::legacy((v - 32) as u8); pic::eoi((v - 32) as u8); }
         0x80 => {
             // the entry stubs say which instruction it was: 0 SYSCALL (64-bit
             // code only), 1 SYSCALL from 32-bit code, 2 int 0x80
@@ -126,16 +132,31 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         }
         _ => {}
     }
+    if irq { crate::arch::smp::this().in_irq -= 1; }
     finish(frame)
 }
 
 /// Pick the task to return to and deliver its pending signals.
 fn finish(frame: *mut TrapFrame) -> *mut TrapFrame {
-    let f = if proc::needs_resched() { proc::schedule(frame) } else { frame };
+    // A trap inside a trap (the kernel faulting on a user buffer, with the
+    // kernel lock counted twice) goes back to where it was: tasks are only
+    // switched at the outermost level, where the lock is held exactly once
+    // and the switch can hand it over
+    if crate::arch::smp::this().bkl_depth != 1 { return frame; }
+    if unsafe { (*frame).from_user() } { proc::deferred_exit(); }
+    if proc::needs_resched() { switch_from(frame) } else { deliver_at(frame) }
+}
+
+fn deliver_at(f: *mut TrapFrame) -> *mut TrapFrame {
     let tf = unsafe { &mut *f };
     if tf.from_user() { proc::signal::deliver(tf); }
     f
 }
+
+/// Leave the current task (`frame` is where it continues) for the next one
+/// to run; returns that one's frame, signals delivered. The caller switches
+/// to it and then lets go of the kernel lock (trap_switched).
+pub fn switch_from(frame: *mut TrapFrame) -> *mut TrapFrame { deliver_at(proc::schedule(frame)) }
 
 // NMIs can interrupt anything, a holder of the console lock included: count
 // them there, report them from the timer.
