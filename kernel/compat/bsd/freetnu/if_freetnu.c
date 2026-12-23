@@ -67,6 +67,8 @@ struct freetnu_if {
 
 TAILQ_HEAD(, freetnu_if) freetnu_ifs = TAILQ_HEAD_INITIALIZER(freetnu_ifs);
 
+int	freetnu_pci_location(struct device *);	/* dev/pci/pci.c */
+
 /* In Rust. */
 uint32_t freetnu_net_attach(struct freetnu_if *, const char *name,
 	    const uint8_t *mac, uint32_t mtu);
@@ -367,23 +369,9 @@ freetnu_if_describe(struct freetnu_if *fi, char *buf, size_t len)
 int
 freetnu_if_location(struct freetnu_if *fi)
 {
-	struct device *dv = fi->fi_ifp->if_softc, *parent;
-	struct pci_softc *sc;
-	struct pci_dev *pd;
-	int bus, dev, func;
+	struct device *dv = fi->fi_ifp->if_softc;
 
-	if (dv == NULL || (parent = dv->dv_parent) == NULL ||
-	    parent->dv_cfdata == NULL ||
-	    strcmp(parent->dv_cfdata->cf_driver->cd_name, "pci") != 0)
-		return (-1);
-	sc = (struct pci_softc *)parent;
-	LIST_FOREACH(pd, &sc->sc_devs, pd_next)
-		if (pd->pd_dev == dv) {
-			pci_decompose_tag(sc->sc_pc, pd->pd_tag, &bus, &dev,
-			    &func);
-			return (bus << 16 | dev << 8 | func);
-		}
-	return (-1);
+	return (dv == NULL ? -1 : freetnu_pci_location(dv));
 }
 
 struct freetnu_if *

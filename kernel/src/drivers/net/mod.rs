@@ -1,6 +1,7 @@
 //! Network interface drivers. Like the BSD drivers they attach an `ifnet`
 //! named after the driver (vtnet0, em0, rl0, re0, wlan0) and are polled by
 //! the stack from the timer tick, so no interrupt wiring is needed.
+pub mod bsd;
 pub mod e1000;
 pub mod iwx;
 pub mod r8169;

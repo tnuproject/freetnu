@@ -116,6 +116,8 @@ fn limine_conf(c: &Config, root: &str, recovery: bool) -> String {
     t.push_str(&entry("FreeTNU", &r, " quiet", ""));
     t.push_str(&entry("FreeTNU (verbose boot)", &r, "", ""));
     t.push_str(&entry("FreeTNU (safe mode: no native USB, no ACPI platform drivers)", &r, " noxhci", ""));
+    // a GPU driver that leaves the screen black must not lock anybody out
+    t.push_str(&entry("FreeTNU (safe graphics: no GPU driver)", &r, " gfx=safe", ""));
     if recovery { t.push_str(&entry("FreeTNU recovery (original system image, changes are not saved)", "", "", "    module_path: boot():/boot/initrd.tar\n")); }
     t
 }

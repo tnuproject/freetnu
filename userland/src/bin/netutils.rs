@@ -570,6 +570,6 @@ fn httpget(a: &[String]) -> i32 {
         }
         body = outb;
     }
-    match out { Some(f) => { if fs::write(&f, &body).is_err() { eprintln!("httpget: cannot write {}", f); return 1; } eprintln!("saved {} bytes to {}", body.len(), f); } None => { sys::write(1, &body); } }
+    match out { Some(f) => { if fs::write(&f, &body).is_err() { eprintln!("httpget: cannot write {}", f); return 1; } eprintln!("saved {} bytes to {}", body.len(), f); } None => { if !net::write_all(1, &body) { return 1; } } }
     0
 }

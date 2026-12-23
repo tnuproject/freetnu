@@ -79,7 +79,7 @@ pub extern "C" fn freetnu_cpu() -> c_int { crate::arch::smp::this().id as c_int 
 
 // ------------------------------------------------------------ messages
 
-fn cstr<'a>(s: *const c_char) -> &'a str {
+pub fn cstr<'a>(s: *const c_char) -> &'a str {
     if s.is_null() { return "(null)"; }
     unsafe {
         let mut n = 0;

@@ -107,7 +107,7 @@ pub fn ioctl(cmd: u32, b: &mut [u8], uid: u32, dev: Option<String>) -> i64 {
                 SIOCSIFFLAGS => {
                     let f = u16::from_le_bytes([b[16], b[17]]) as u32;
                     n.set_up(idx, f & IFF_UP != 0);
-                    if let Some(i) = n.ifp_mut(idx) { i.flags = (i.flags & !0x100) | (f & 0x100); }
+                    if let Some(i) = n.ifp_mut(idx) { if (i.flags ^ f) & 0x100 != 0 { i.driver.set_promisc(f & 0x100 != 0); } i.flags = (i.flags & !0x100) | (f & 0x100); }
                     0
                 }
                 SIOCGIFADDR | SIOCGIFNETMASK | SIOCGIFBRDADDR => {
@@ -136,7 +136,9 @@ pub fn ioctl(cmd: u32, b: &mut [u8], uid: u32, dev: Option<String>) -> i64 {
                 SIOCSIFMTU => {
                     let m = i32::from_le_bytes([b[16], b[17], b[18], b[19]]);
                     if !(576..=9000).contains(&m) { return -22; }
-                    n.ifp_mut(idx).unwrap().mtu = m as usize; 0
+                    let i = n.ifp_mut(idx).unwrap();
+                    if !i.driver.set_mtu(m as usize) { return -22; }
+                    i.mtu = m as usize; 0
                 }
                 SIOCGIFMETRIC => { for x in &mut b[16..20] { *x = 0; } 0 }
                 SIOCGIFTXQLEN => { b[16..20].copy_from_slice(&1000i32.to_le_bytes()); 0 }

@@ -45,6 +45,124 @@ static BL: Mutex<Backlight> = Mutex::new(Backlight { method: Method::None, max: 
 static PM: Mutex<Vec<(usize, u8)>> = Mutex::new(Vec::new());
 static NOTES: Mutex<String> = Mutex::new(String::new());
 
+/// What the kernel command line says about graphics drivers
+/// (docs/design/graphics.md, section 6).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Policy {
+    /// load the driver that matches the hardware
+    Auto,
+    /// `gfx=safe` or `nomodeset`: stay on the firmware framebuffer
+    Safe,
+    /// `gfx=NAME`: this driver, whatever the hardware looks like
+    Force(&'static str),
+}
+
+pub fn policy() -> Policy {
+    match crate::cmdline_arg("gfx") {
+        Some("safe") | Some("off") | Some("none") => Policy::Safe,
+        Some("") | Some("auto") | None => if crate::cmdline_arg("nomodeset").is_some() { Policy::Safe } else { Policy::Auto },
+        Some(name) => Policy::Force(name),
+    }
+}
+
+/// Drivers that attached: (name, the device it runs). Loaded driver images
+/// add themselves here; the names appear in /proc/driver/gpu, which is what
+/// invidio and the graphical session decide by.
+static BOUND: Mutex<Vec<(&'static str, PciDevice)>> = Mutex::new(Vec::new());
+
+fn same(a: &PciDevice, b: &PciDevice) -> bool { (a.bus, a.dev, a.func) == (b.bus, b.dev, b.func) }
+
+/// A driver attached to `d` and drives it from now on.
+pub fn bind(name: &'static str, d: &PciDevice) {
+    let mut b = BOUND.lock();
+    b.retain(|(_, x)| !same(x, d));
+    b.push((name, *d));
+    drop(b);
+    super::gfxsysfs::pci_bound(d, Some(name));
+    crate::klog!("gpu: {:02x}:{:02x}.{} bound to {}", d.bus, d.dev, d.func, name);
+}
+
+/// The driver of `d` is gone (attach failed or the driver was unloaded).
+pub fn unbind(d: &PciDevice) {
+    BOUND.lock().retain(|(_, x)| !same(x, d));
+    super::gfxsysfs::pci_bound(d, None);
+}
+
+fn bound_driver(d: &PciDevice) -> Option<&'static str> { BOUND.lock().iter().find(|(_, x)| same(x, d)).map(|(n, _)| *n) }
+
+/// For driver images: `void freetnu_gpu_bound(int bus, int dev, int func,
+/// const char *driver)` when a driver has attached to a device and drives
+/// it, `freetnu_gpu_unbound(bus, dev, func)` when it let go.
+extern "C" fn c_bound(bus: i32, dev: i32, func: i32, driver: *const u8) {
+    let mut n = 0;
+    let name = unsafe {
+        while !driver.is_null() && n < 32 && *driver.add(n) != 0 { n += 1; }
+        if driver.is_null() { return; }
+        core::str::from_utf8(core::slice::from_raw_parts(driver, n)).unwrap_or("?")
+    };
+    // names live as long as the kernel; there is one per driver
+    static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let name: &'static str = {
+        let mut names = NAMES.lock();
+        match names.iter().find(|x| **x == name) {
+            Some(x) => *x,
+            None => { let x: &'static str = alloc::boxed::Box::leak(String::from(name).into_boxed_str()); names.push(x); x }
+        }
+    };
+    let found = pci::DEVICES.lock().iter().find(|d| (d.bus as i32, d.dev as i32, d.func as i32) == (bus, dev, func)).copied();
+    if let Some(d) = found { bind(name, &d); }
+}
+extern "C" fn c_unbound(bus: i32, dev: i32, func: i32) {
+    let found = pci::DEVICES.lock().iter().find(|d| (d.bus as i32, d.dev as i32, d.func as i32) == (bus, dev, func)).copied();
+    if let Some(d) = found { unbind(&d); }
+}
+
+pub fn export_symbols() {
+    crate::kmod::export("freetnu_gpu_bound", c_bound as usize as u64);
+    crate::kmod::export("freetnu_gpu_unbound", c_unbound as usize as u64);
+}
+
+/// The image for a PCI device, from /lib/modules/freetnu/modules.pci
+/// (`vvvv:dddd name` per line, written with the images at build time).
+fn image_for(d: &PciDevice) -> Option<String> {
+    let table = crate::kmod::read_table("modules.pci")?;
+    let want = format!("{:04x}:{:04x}", d.vendor, d.device);
+    core::str::from_utf8(&table).ok()?.lines().find_map(|l| {
+        let mut f = l.split_whitespace();
+        if f.next()? == want { f.next().map(String::from) } else { None }
+    })
+}
+
+/// Load the driver image for the GPU of the display, as the command line
+/// allows (`@gfx` written to /proc/sys/kernel/kmod_load, once the root file
+/// system is there). Nothing to load is not an error. Whatever goes wrong,
+/// the display stays on the firmware framebuffer: nothing is taken from it
+/// before a driver has attached.
+pub fn load_driver() -> Result<(), i64> {
+    let name = match policy() {
+        Policy::Safe => { crate::klog!("gpu: safe graphics: no driver image is loaded"); return Ok(()); }
+        Policy::Force(n) => String::from(n),
+        Policy::Auto => {
+            let Some(d) = boot_device().or_else(|| GPUS.lock().first().map(|g| g.pci)) else { return Ok(()) };
+            match image_for(&d) {
+                Some(n) => n,
+                None => {
+                    crate::klog!("gpu: no driver image for {:04x}:{:04x}: the display stays on the firmware framebuffer", d.vendor, d.device);
+                    return Ok(());
+                }
+            }
+        }
+    };
+    if crate::kmod::loaded(&name) { return Ok(()); }
+    crate::kmod::load(&name).map_err(|e| {
+        crate::klog!("gpu: driver '{}' was not started: the display stays on the firmware framebuffer", name);
+        e
+    })
+}
+
+/// The display controller the firmware lit the screen with.
+pub fn boot_device() -> Option<PciDevice> { GPUS.lock().iter().find(|g| g.boot).map(|g| g.pci) }
+
 fn note(s: &str) { let mut n = NOTES.lock(); n.push_str(s); n.push('\n'); }
 
 // ------------------------------------------------------------------ identification
@@ -352,13 +470,18 @@ pub fn report() -> String {
     // the display drivers of this kernel: invidio offers a driver only if it is
     // named here. A new driver adds its name (and reports it in driver= below).
     let fb = crate::drivers::fbdev::info().is_some();
-    s.push_str(if fb { "drivers: simpledrm\n" } else { "drivers:\n" });
+    s.push_str(if fb { "drivers: simpledrm" } else { "drivers:" });
+    let mut names: Vec<&str> = BOUND.lock().iter().map(|(n, _)| *n).collect();
+    names.sort(); names.dedup();
+    for n in names { if n != "simpledrm" { s.push(' '); s.push_str(n); } }
+    s.push('\n');
+    let _ = writeln!(s, "policy: {}", match policy() { Policy::Auto => String::from("auto"), Policy::Safe => String::from("safe"), Policy::Force(n) => format!("force {}", n) });
     let gpus = GPUS.lock();
     for g in gpus.iter() {
         let st = match power_state(&g.pci) { Some(0) => "D0", Some(1) => "D1", Some(2) => "D2", Some(3) => "D3hot", _ => "?" };
         let _ = writeln!(s, "gpu: {:02x}:{:02x}.{} vendor={} id={:04x}:{:04x} family=\"{}\" gen={} boot_display={} power={} driver={}",
             g.pci.bus, g.pci.dev, g.pci.func, g.vendor, g.pci.vendor, g.pci.device, g.family, g.gen, g.boot as u8, st,
-            if g.boot && fb { "simpledrm" } else { "none" });
+            bound_driver(&g.pci).unwrap_or(if g.boot && fb { "simpledrm" } else { "none" }));
     }
     let bl = BL.lock();
     let m = match bl.method { Method::None => "none", Method::PwmSpt => "pch-pwm", Method::PwmCnp => "pch-pwm-cnp", Method::Dpcd { .. } => "edp-aux-dpcd" };
@@ -412,6 +535,12 @@ pub fn init() {
         if cmd & 2 == 0 { pci::write32(g.pci.bus, g.pci.dev, g.pci.func, 0x04, cmd | 2); }
     }
     *GPUS.lock() = list;
+    super::gfxsysfs::pci_devices(boot_device());
+    match policy() {
+        Policy::Auto => {}
+        Policy::Safe => crate::klog!("gpu: safe graphics: no GPU driver will be loaded, the display stays on the firmware framebuffer"),
+        Policy::Force(n) => crate::klog!("gpu: driver '{}' forced on the command line", n),
+    }
     if let Some(g) = GPUS.lock().iter().find(|g| g.mmio != 0 && g.boot) { intel_backlight(g); }
     let method = BL.lock().method;
     if method != Method::None {
@@ -430,7 +559,7 @@ pub fn init() {
     let mut pm = PM.lock();
     for (i, g) in gpus.iter().enumerate() {
         if g.boot || pm_cap(&g.pci).is_none() { continue; }
-        let dir = format!("/sys/bus/pci/devices/0000:{:02x}:{:02x}.{}/power", g.pci.bus, g.pci.dev, g.pci.func);
+        let dir = format!("{}/power", super::gfxsysfs::pci_dir(&g.pci));
         let _ = vfs::mkdir_p(&dir, 0o755, 0, 0);
         pm.push((i, 0));
         attr_file(&format!("{}/control", dir), ATTR_PM + (pm.len() - 1) as u16, 0o644);

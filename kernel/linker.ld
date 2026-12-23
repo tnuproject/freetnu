@@ -40,6 +40,13 @@ SECTIONS
     .dynstr : { *(.dynstr) } :rodata
     .hash : { *(.hash) } :rodata
     .gnu.hash : { *(.gnu.hash) } :rodata
+    /* the linker's hash of this kernel: driver images name the kernel they
+       were linked for by it (src/kmod.rs) */
+    .note.gnu.build-id : {
+        __build_id_start = .;
+        KEEP(*(.note.gnu.build-id))
+        __build_id_end = .;
+    } :rodata
 
     . = ALIGN(0x1000);
     .data : { *(.data .data.*) } :data
@@ -51,5 +58,5 @@ SECTIONS
 
     __kernel_end = .;
 
-    /DISCARD/ : { *(.eh_frame*) *(.note .note.*) *(.comment) }
+    /DISCARD/ : { *(.eh_frame*) *(.note .note.GNU-stack .note.gnu.property) *(.comment) }
 }

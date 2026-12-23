@@ -1,0 +1,40 @@
+# Graphics without a driver: the PCI and DRM entries of /sys, firmware loading for drivers, and what "gfx=" on the command line does
+# tests/progs/build.sh; FREETNU_CMDLINE="gfxtest=pcicard gfx=safe" tools/mkiso.sh build/test/gfx-safe.iso
+# QS_PORT=4900 tools/qemu_script.py build/test/gfx-safe.iso tests/qemu/gfx-boot.txt --out build/test/gfx-boot.log --qemu-args "-drive file=build/test/progs/progs.img,format=raw,if=ide,index=1"
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d; grep -E "^(drivers|policy|gpu)" /proc/driver/gpu | cat; dmesg | grep -c "safe graphics"; echo P"OL" $?\n
+WAIT policy: safe
+WAIT POL 0
+# the display controller as libdrm and Mesa's loader look for it: from the device number to the bus and the PCI ids
+# (every answer has a prefix that the typed command does not contain)
+SEND cd /sys/dev/char/226:0; echo "N=$(cat dev) S=$(readlink device/subsystem) V=$(cat device/vendor) D=$(cat device/device) C=$(cat device/class) B=$(cat device/boot_vga)"\n
+WAIT N=226:0 S=../../../bus/pci V=0x1234 D=0x1111 C=0x030000 B=1
+SEND echo "U=$(grep -E "^(DRIVER|PCI_ID|PCI_SLOT_NAME)" device/uevent | tr "\n" " ") M=$(ls device/drm) P=$(readlink /dev/dri/by-path/pci-0000:00:01.0-card) K=$(ls device/subsystem/devices | grep -c 0000:)"; cd\n
+WAIT U=DRIVER=simpledrm PCI_ID=1234:1111 PCI_SLOT_NAME=0000:00:01.0  M=card0 P=../card0 K=6
+SEND echo "L=$(ls /sys/class/drm | tr "\n" " ") T=$(cat /sys/class/drm/card0-Unknown-1/status) O=$(cat /sys/class/drm/card0-Unknown-1/modes) X=$(ls /sys/bus/pci/drivers/simpledrm)"\n
+WAIT L=card0 card0-Unknown-1 version  T=connected O=1280x800 X=0000:00:01.0
+# firmware: a plain name below /lib/firmware and nothing else
+SEND mkdir -p /lib/firmware/test /lib/firmware/updates/test; echo original > /lib/firmware/test/a.bin; echo 1234567890 > /lib/firmware/test/b.bin; echo updated-by-admin > /lib/firmware/updates/test/b.bin; echo secret > /root/secret\n
+WAIT #
+SEND /mnt/d/fwload test/a.bin; /mnt/d/fwload test/b.bin; /mnt/d/fwload test/missing.bin; /mnt/d/fwload ../../root/secret; /mnt/d/fwload /root/secret; /mnt/d/fwload test/../../../root/secret; /mnt/d/fwload test; echo F"W" $?\n
+WAIT test/a.bin: 9 bytes
+WAIT test/b.bin: 17 bytes
+WAIT test/missing.bin: No such file
+WAIT ../../root/secret: Invalid argument
+WAIT /root/secret: Invalid argument
+WAIT test/../../../root/secret: Invalid argument
+WAIT test: No such file
+WAIT FW 1
+SEND dmesg | grep firmware: | cut -c16-90; echo D"M"\n
+WAIT DM
+# safe graphics: asked for the GPU's driver, the kernel loads none
+SEND mkdir -p /lib/modules/freetnu; cp /mnt/d/kmod/hello.kmod /lib/modules/freetnu/; chown 0:0 /lib/modules/freetnu/hello.kmod; echo "1234:1111 hello" > /lib/modules/freetnu/modules.pci; echo @gfx > /proc/sys/kernel/kmod_load; echo S"AFE" $? $(cat /proc/modules | wc -l) $(dmesg | grep -c "safe graphics: no driver image is loaded")\n
+WAIT SAFE 0 0 1
+SEND sh /etc/bootd/scripts/gfx-driver.sh; echo U"NIT" $? $(cat /proc/modules | wc -l); ls /var/lib/gfx | wc -l\n
+WAIT UNIT 0 0
+SEND poweroff\n
+SLEEP 5

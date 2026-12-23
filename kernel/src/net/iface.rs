@@ -25,6 +25,10 @@ pub trait NetDriver: Send {
     /// 802.11 drivers: access the wlan state.
     fn wlan(&mut self) -> Option<&mut dyn super::wlan::WlanDriver> { None }
     fn speed_mbps(&self) -> u32 { 1000 }
+    fn set_up(&mut self, _up: bool) {}
+    fn set_promisc(&mut self, _on: bool) {}
+    /// Can it have this MTU? (The driver then uses it.)
+    fn set_mtu(&mut self, _mtu: usize) -> bool { true }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -117,6 +121,7 @@ impl NetState {
     pub fn set_up(&mut self, idx: u32, up: bool) {
         let Some(i) = self.ifp_mut(idx) else { return };
         let was = i.flags & IFF_UP != 0;
+        if up != was { i.driver.set_up(up); }
         if up { i.flags |= IFF_UP | IFF_RUNNING; } else { i.flags &= !(IFF_UP | IFF_RUNNING); }
         if up && !was && i.kind != IfKind::Loopback {
             // IPv6 link-local address + router solicitation (SLAAC)

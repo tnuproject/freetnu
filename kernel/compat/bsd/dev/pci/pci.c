@@ -1750,3 +1750,26 @@ pci_intr_msix_count(struct pci_attach_args *pa)
 }
 
 #endif /* __HAVE_PCI_MSIX */
+
+#ifdef __FreeTNU__
+/* bus << 16 | device << 8 | function of a child of pci(4), or -1 */
+int
+freetnu_pci_location(struct device *dv)
+{
+	struct device *parent = dv->dv_parent;
+	struct pci_softc *sc = (struct pci_softc *)parent;
+	struct pci_dev *pd;
+	int bus, dev, func;
+
+	if (parent == NULL || parent->dv_cfdata == NULL ||
+	    parent->dv_cfdata->cf_driver != &pci_cd)
+		return (-1);
+	LIST_FOREACH(pd, &sc->sc_devs, pd_next)
+		if (pd->pd_dev == dv) {
+			pci_decompose_tag(sc->sc_pc, pd->pd_tag, &bus, &dev,
+			    &func);
+			return (bus << 16 | dev << 8 | func);
+		}
+	return (-1);
+}
+#endif
