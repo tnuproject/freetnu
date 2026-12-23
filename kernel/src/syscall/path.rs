@@ -6,6 +6,7 @@
 //! the mount a file is on.
 use super::*;
 use crate::fs::mount::{self, Loc, Mnt, Pos, View};
+use crate::fs::file;
 use crate::fs::vfs::Node;
 use crate::proc::cred::CAP_FOWNER;
 use alloc::sync::Arc;
@@ -20,6 +21,33 @@ pub struct At {
     pos: Option<(Pos, Option<String>)>,
     /// ends in "." or ".."
     dotted: bool,
+    /// /proc/PID/fd/N of something that is in no directory: a pipe, a socket
+    pub file: Option<FileRef>,
+}
+
+/// The open file /proc/PID/fd/N (or /dev/stdin) names, if the caller may see it.
+fn fd_link(virt: &str) -> Option<FileRef> {
+    let (who, fd) = match virt {
+        "/dev/stdin" => ("self", "0"), "/dev/stdout" => ("self", "1"), "/dev/stderr" => ("self", "2"),
+        _ => {
+            if let Some(n) = virt.strip_prefix("/dev/fd/") { ("self", n) } else {
+                let (who, rest) = virt.strip_prefix("/proc/")?.split_once('/')?;
+                let rest = match rest.strip_prefix("task/") { Some(r) => r.split_once('/')?.1, None => rest };
+                (who, rest.strip_prefix("fd/")?)
+            }
+        }
+    };
+    let fd: usize = fd.parse().ok()?;
+    let files = if who == "self" || who == "thread-self" { proc::with_current(|p| p.files.clone()) } else {
+        let pid: u32 = who.parse().ok()?;
+        let (uid, me, all) = proc::with_current(|p| (p.uid, p.tgid, p.uid == 0 && p.userns.is_none()));
+        let g = proc::PROCS.lock();
+        let p = g.get(&pid)?;
+        if p.tgid != me && !all && (p.uid != uid || p.dumpable == 0) { return None; }
+        p.files.clone()
+    };
+    let f = files.lock().fds.get(fd)?.clone();
+    f
 }
 
 /// Resolve a user path relative to `dirfd`. Only the last component may be
@@ -35,6 +63,16 @@ pub fn resolve_at(dirfd: i64, path: &str, follow: bool) -> Result<At, i64> {
     };
     // (with a view or a place of its own the walk below does it)
     let virt = if view.is_none() && start.is_none() { vfs::physical(&base, path, 0)? } else { vfs::normalize(&base, path) };
+    // the name of an open file in /proc is that file, whatever has become of
+    // the path it was opened by
+    if let Some(f) = if follow && !path.ends_with('/') { fd_link(&virt) } else { None } {
+        let (at, path) = { let g = f.lock(); (g.at.clone(), g.path.clone()) };
+        match file::node_of(&f) {
+            Some(n) if view.is_none() || at.is_some() => return Ok(At { virt, path, node: Some(n), pos: at.map(|p| ((*p).clone(), None)), dotted: false, file: None }),
+            Some(_) => {}
+            None => return Ok(At { virt, path, node: None, pos: None, dotted: false, file: Some(f) }),
+        }
+    }
     // a descriptor from a namespace, by its name in /proc: an ordinary task
     // cannot follow that link by its text
     let (start, path) = match virt.strip_prefix("/proc/self/fd/").map(|r| r.split_once('/').unwrap_or((r, ""))) {
@@ -48,7 +86,7 @@ pub fn resolve_at(dirfd: i64, path: &str, follow: bool) -> Result<At, i64> {
     let dotted = matches!(path.trim_end_matches('/').rsplit('/').next(), Some("." | ".."));
     if view.is_none() && start.is_none() && !vfs::restricted() {
         let node = match vfs::lookup(&virt, follow) { Ok(n) => Some(n), Err(ENOENT) => None, Err(e) => return Err(e) };
-        return Ok(At { path: virt.clone(), virt, node, pos: None, dotted: false });
+        return Ok(At { path: virt.clone(), virt, node, pos: None, dotted: false, file: None });
     }
     let confined = view.is_some() || start.is_some();
     let root = match &view { Some(v) => v.root.clone(), None => mount::global_pos() };
@@ -63,7 +101,7 @@ pub fn resolve_at(dirfd: i64, path: &str, follow: bool) -> Result<At, i64> {
     let mut path = mount::show_path("", Some(&found.pos), view.as_deref());
     if path.is_empty() { path = virt.clone(); }
     if let Some(n) = &found.missing { if !path.ends_with('/') { path.push('/'); } path.push_str(n); }
-    Ok(At { virt, path, node, pos: Some((found.pos, found.missing)), dotted: dotted && confined })
+    Ok(At { virt, path, node, pos: Some((found.pos, found.missing)), dotted: dotted && confined, file: None })
 }
 
 pub fn upath_at(dirfd: i64, ptr: u64, follow: bool) -> Result<At, i64> {
@@ -205,8 +243,8 @@ pub fn at_fd(f: &FileRef) -> Result<At, i64> {
     let view: Option<Arc<View>> = proc::with_current(|p| p.view.clone());
     let (path, at) = { let g = f.lock(); (g.path.clone(), g.at.is_some()) };
     let node = crate::fs::file::node_of(f).ok_or(ENOTDIR)?;
-    if view.is_none() && !at { return Ok(At { virt: path.clone(), path, node: Some(node), pos: None, dotted: false }); }
+    if view.is_none() && !at { return Ok(At { virt: path.clone(), path, node: Some(node), pos: None, dotted: false, file: None }); }
     let pos = mount::file_pos(f).ok_or(ENOTDIR)?;
     let path = mount::show_path(&path, Some(&pos), view.as_deref());
-    Ok(At { virt: path.clone(), path, node: Some(node), pos: Some((pos, None)), dotted: false })
+    Ok(At { virt: path.clone(), path, node: Some(node), pos: Some((pos, None)), dotted: false, file: None })
 }

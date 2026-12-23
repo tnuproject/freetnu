@@ -18,7 +18,7 @@ pub fn dispatch(_tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: 
         11 => sys_munmap(a, b),
         12 => sys_brk(a),
         25 => sys_mremap(a, b, c, d, e),
-        26 => sys_msync(a, b, c),
+        26 => sys_msync(a, b, c as u32 as u64),
         28 => sys_madvise(a, b, c as i32),
         // mlock, munlock, mlockall, munlockall: nothing is ever paged out
         149..=152 => 0,
@@ -92,6 +92,10 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
                     }
                     5 => {
                         let Kind::Shm(o) = &node.inner.lock().kind else { return EINVAL };
+                        if flags & MAP_SHARED != 0 && o.sealed(crate::mm::shm::SEAL_WRITE | crate::mm::shm::SEAL_FUTURE_WRITE) {
+                            if prot & PROT_WRITE != 0 { return EPERM; }
+                            name = "shared-ro"; // and mprotect may not make it so
+                        }
                         Backing::Shm { obj: o.clone(), offset: off, shared: flags & MAP_SHARED != 0 }
                     }
                     1 => match crate::drivers::fbdev::info() {

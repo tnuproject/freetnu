@@ -27,7 +27,18 @@ pub type PageIn = fn(key: u64, idx: u64, buf: &mut [u8]) -> bool;
 pub static CACHED: AtomicUsize = AtomicUsize::new(0);
 pub static DIRTY: AtomicUsize = AtomicUsize::new(0);
 
+/// Seals (F_ADD_SEALS): what can no longer be done to a memfd.
+pub const SEAL_SEAL: u32 = 1;
+pub const SEAL_SHRINK: u32 = 2;
+pub const SEAL_GROW: u32 = 4;
+pub const SEAL_WRITE: u32 = 8;
+pub const SEAL_FUTURE_WRITE: u32 = 16;
+pub const SEAL_EXEC: u32 = 32;
+/// Not a seal: the object is no memfd, and has none.
+pub const NO_SEALS: u32 = 1 << 31;
+
 pub struct ShmObj {
+    pub seals: core::sync::atomic::AtomicU32,
     inner: Mutex<Inner>,
 }
 
@@ -58,7 +69,7 @@ impl Inner {
 }
 
 impl ShmObj {
-    pub fn new(size: u64) -> ShmObj { ShmObj { inner: Mutex::new(Inner { frames: BTreeMap::new(), size, pager: None }) } }
+    pub fn new(size: u64) -> ShmObj { ShmObj { seals: core::sync::atomic::AtomicU32::new(NO_SEALS), inner: Mutex::new(Inner { frames: BTreeMap::new(), size, pager: None }) } }
 
     pub fn from_bytes(data: &[u8]) -> Option<ShmObj> {
         let o = ShmObj::new(0);
@@ -86,6 +97,7 @@ impl ShmObj {
         Some(o)
     }
 
+    pub fn sealed(&self, what: u32) -> bool { let s = self.seals.load(Ordering::Relaxed); s & NO_SEALS == 0 && s & what != 0 }
     pub fn is_paged(&self) -> bool { self.inner.lock().pager.is_some() }
     pub fn key(&self) -> u64 { self.inner.lock().pager.as_ref().map_or(0, |p| p.key) }
 

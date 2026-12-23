@@ -26,8 +26,14 @@ pub fn dispatch(_tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64) -> 
 fn memfd_create(name: u64, flags: u32) -> i64 {
     let name = match ustr(name) { Ok(s) => s, Err(e) => return e };
     if name.len() > 249 { return EINVAL; }
+    // CLOEXEC, ALLOW_SEALING, NOEXEC_SEAL, EXEC (not both); HUGETLB is not
+    // there. Programs find out what is by asking for flags that do not exist
+    if flags & !0x1b != 0 || flags & 0x18 == 0x18 { return EINVAL; }
     let (uid, gid) = creds();
-    let node = Node::new(Kind::Shm(Arc::new(crate::mm::shm::ShmObj::new(0))), 0o777, uid, gid);
+    let obj = crate::mm::shm::ShmObj::new(0);
+    let (seals, mode) = match flags { f if f & 8 != 0 => (crate::mm::shm::SEAL_EXEC, 0o666), f if f & 2 != 0 => (0, 0o777), _ => (crate::mm::shm::SEAL_SEAL, 0o777) };
+    obj.seals.store(seals, core::sync::atomic::Ordering::Relaxed);
+    let node = Node::new(Kind::Shm(Arc::new(obj)), mode, uid, gid);
     node.inner.lock().nlink = 0;
     let f = file::open_node(node, alloc::format!("/memfd:{} (deleted)", name), file::O_RDWR);
     alloc_fd(f, flags & 1 != 0) // MFD_CLOEXEC
@@ -63,7 +69,7 @@ fn get_timerfd(fd: u64) -> Result<Arc<spin::Mutex<TimerFd>>, i64> {
 
 fn timerfd_create(clock: u32, flags: u32) -> i64 {
     // CLOCK_REALTIME 0, MONOTONIC 1, BOOTTIME 7, REALTIME_ALARM 8, BOOTTIME_ALARM 9
-    if !matches!(clock, 0 | 1 | 7 | 8 | 9) { return EINVAL; }
+    if !matches!(clock, 0 | 1 | 7 | 8 | 9) || flags & !(O_NONBLOCK | O_CLOEXEC) != 0 { return EINVAL; }
     let t = Arc::new(spin::Mutex::new(TimerFd { next_us: 0, interval_us: 0, realtime: matches!(clock, 0 | 8) }));
     let f = file::new_file(FileKind::TimerFd(t), file::O_RDWR | (flags & O_NONBLOCK), "anon_inode:[timerfd]");
     alloc_fd(f, flags & O_CLOEXEC != 0)
@@ -106,7 +112,7 @@ fn timerfd_gettime(fd: u64, out: u64) -> i64 {
 // ------------------------------------------------------------ signalfd
 
 fn signalfd(fd: i64, mask_ptr: u64, size: usize, flags: u32) -> i64 {
-    if size != 8 { return EINVAL; }
+    if size != 8 || flags & !(O_NONBLOCK | O_CLOEXEC) != 0 { return EINVAL; }
     let mask: u64 = match get(mask_ptr) { Ok(m) => m, Err(e) => return e };
     let mask = mask & !((1 << 8) | (1 << 18)); // SIGKILL, SIGSTOP cannot be caught
     if fd >= 0 {
@@ -130,6 +136,7 @@ fn get_inotify(fd: u64) -> Result<Arc<spin::Mutex<Inotify>>, i64> {
 }
 
 fn inotify_init(flags: u32) -> i64 {
+    if flags & !(O_NONBLOCK | O_CLOEXEC) != 0 { return EINVAL; }
     let i = Arc::new(spin::Mutex::new(Inotify { watches: BTreeMap::new(), next_wd: 1, queue: Vec::new() }));
     crate::fs::anonfd::register_inotify(&i);
     let f = file::new_file(FileKind::Inotify(i), file::O_RDONLY | (flags & O_NONBLOCK), "anon_inode:inotify");

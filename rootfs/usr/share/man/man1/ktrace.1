@@ -56,7 +56,7 @@ Only the superuser may use
 .Ss Format of the log
 A call is logged when it returns, as
 .Pp
-.Dl "[trace name] number(arg1, arg2, arg3, arg4) = result"
+.Dl "[trace name:pid] number(arg1, arg2, arg3, arg4) = result"
 .Pp
 after the time stamp of the kernel log.
 .Ar name
@@ -70,7 +70,7 @@ A call that blocks is logged when it completes.
 .Pp
 For the calls that take a path the string is shown, in the form
 .Pp
-.Dl "[trace name] number(arg1, ""path"", arg3) = result"
+.Dl "[trace name:pid] number(arg1, ""path"", arg3) = result"
 .Pp
 These are the calls 2, 4, 6, 21, 59, 80, 83, 84, 87, 89, 90, 92, 137 and 161
 .Pq open, stat, lstat, access, execve, chdir, mkdir, rmdir, unlink, readlink, chmod, chown, statfs, chroot ,

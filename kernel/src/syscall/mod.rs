@@ -222,8 +222,40 @@ pub fn dispatch(tf: &mut TrapFrame) {
     crate::hardening::clac();
 }
 
+/// Which arguments of a call are descriptors (bit 0: the first). They are
+/// `int`s: what the program has in the upper half of the register means
+/// nothing, and compilers do leave things there.
+fn descriptors(n: u64) -> u32 {
+    match n {
+        // read, write, close, fstat, lseek, ioctl, pread64 to writev, dup
+        0 | 1 | 3 | 5 | 8 | 16..=20 | 32
+        // connect to getsockopt
+        | 42..=52 | 54 | 55
+        // fcntl to fdatasync, ftruncate, getdents, fchdir, fchmod, fchown, fstatfs
+        | 72..=75 | 77 | 78 | 81 | 91 | 93 | 138
+        // readahead, f*xattr, getdents64, fadvise64, epoll_wait
+        | 187 | 190 | 193 | 196 | 199 | 217 | 221 | 232
+        // mq_*, inotify, the *at family
+        | 241..=245 | 254 | 255 | 257..=263 | 267..=269 | 280 | 281 | 285..=289
+        // vmsplice, sync_file_range, preadv, pwritev, accept4..., syncfs, setns
+        | 277 | 278 | 295 | 296 | 299 | 300 | 301 | 303 | 306..=308
+        // execveat, preadv2, pwritev2, statx, pidfd_send_signal, close_range, openat2...
+        | 322 | 327 | 328 | 332 | 424 | 434 | 437..=439 | 441 | 452 => 1,
+        9 => 1 << 4,                            // mmap
+        33 | 40 | 276 | 292 => 3,               // dup2, sendfile, tee, dup3
+        // epoll_ctl, renameat, linkat, splice, renameat2, copy_file_range
+        233 | 264 | 265 | 275 | 316 | 326 => 5,
+        266 => 2,                               // symlinkat
+        _ => 0,
+    }
+}
+
 pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
-    let (n, a, b, c, d, e, f) = (tf.rax, tf.rdi, tf.rsi, tf.rdx, tf.r10, tf.r8, tf.r9);
+    let mut args = [tf.rdi, tf.rsi, tf.rdx, tf.r10, tf.r8, tf.r9];
+    let n = tf.rax;
+    let mut fds = descriptors(n);
+    while fds != 0 { let i = fds.trailing_zeros() as usize; args[i] = args[i] as i32 as i64 as u64; fds &= fds - 1; }
+    let [a, b, c, d, e, f] = args;
     proc::call_event(n, a);
     crate::pty::deliver_pending();
     crate::drivers::acpi::poll_power_button();
@@ -272,7 +304,7 @@ pub static TRACING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicB
 pub static TRACE_COMM: spin::Mutex<String> = spin::Mutex::new(String::new());
 
 fn trace(n: u64, a: [u64; 4], r: i64) {
-    let name = proc::with_current(|p| p.name.clone());
+    let (name, pid) = proc::with_current(|p| (p.name.clone(), p.pid));
     let spec = TRACE_COMM.lock().clone();
     // "NAME" or "NAME:n,n,..." to trace only some syscall numbers
     let (want, nums) = match spec.split_once(':') { Some((w, l)) => (w, Some(l)), None => (spec.as_str(), None) };
@@ -281,7 +313,7 @@ fn trace(n: u64, a: [u64; 4], r: i64) {
     let path_arg = match n { 2 | 4 | 6 | 21 | 59 | 80 | 83 | 84 | 87 | 89 | 90 | 92 | 137 | 161 => Some(a[0]), 257 | 262 | 263 | 267 | 268 | 269 | 439 => Some(a[1]), _ => None };
     let s = path_arg.and_then(|p| if p > 0x1000 && p < 0x0000_8000_0000_0000 && crate::mm::paging::user_ok(crate::arch::cpu::read_cr3() & 0x000f_ffff_ffff_f000, p, false) { ustr(p).ok() } else { None });
     match s {
-        Some(s) => crate::klog!("[trace {}] {}({:#x}, \"{}\", {:#x}) = {}", name, n, a[0], s, a[2], r),
-        None => crate::klog!("[trace {}] {}({:#x}, {:#x}, {:#x}, {:#x}) = {}", name, n, a[0], a[1], a[2], a[3], r),
+        Some(s) => crate::klog!("[trace {}:{}] {}({:#x}, \"{}\", {:#x}) = {}", name, pid, n, a[0], s, a[2], r),
+        None => crate::klog!("[trace {}:{}] {}({:#x}, {:#x}, {:#x}, {:#x}) = {}", name, pid, n, a[0], a[1], a[2], a[3], r),
     }
 }

@@ -49,7 +49,7 @@ pub fn input(n: &mut NetState, idx: u32, src: &IpAddr, dst: &IpAddr, seg: &[u8],
     }
     for id in targets {
         if let Some(so) = n.sockets.get_mut(&id) {
-            so.queue(Datagram { from: SockAddr { ip: *src, port: sport }, data: data.to_vec(), fds: Vec::new(), ifindex: idx, dst: *dst });
+            so.queue(Datagram { from: SockAddr { ip: *src, port: sport }, data: data.to_vec(), fds: Vec::new(), ifindex: idx, dst: *dst, unix: None });
         }
     }
 }

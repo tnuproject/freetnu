@@ -99,6 +99,12 @@ pub fn map(pml4: u64, virt: u64, phys: u64, flags: u64) -> bool {
     }
 }
 
+/// Can some process write to the object through a shared mapping?
+pub fn mapped_writable(o: &alloc::sync::Arc<super::shm::ShmObj>) -> bool {
+    let spaces: alloc::vec::Vec<_> = crate::proc::PROCS.lock().values().filter_map(|p| p.space.clone()).collect();
+    spaces.iter().any(|s| s.vmas.lock().iter().any(|m| !m.name.starts_with("shared-ro") && matches!(&m.backing, Backing::Shm { obj, shared: true, .. } if alloc::sync::Arc::ptr_eq(obj, o))))
+}
+
 /// The table entry of a user page, if its tables exist (mm::devmap).
 pub fn pte_of(pml4: u64, virt: u64) -> Option<&'static mut u64> { walk(pml4, virt, false, false) }
 

@@ -153,6 +153,16 @@ pub fn open_fifo(node: &Arc<Node>, p: PipeRef, path: String, flags: u32) -> (Fil
     (f, other)
 }
 
+/// Another descriptor of a pipe, for the end `flags` ask for.
+pub fn reopen_pipe(p: PipeRef, fifo: Option<(Arc<Node>, u64)>, flags: u32) -> FileRef {
+    let acc = flags & O_ACCMODE;
+    let (r, w) = (acc != O_WRONLY, acc != O_RDONLY);
+    { let mut g = p.lock(); g.readers += r as usize; g.writers += w as usize; g.opened[0] += r as u64; g.opened[1] += w as u64; }
+    let f = new_file(if r && w { FileKind::PipeBoth(p) } else if r { FileKind::PipeRead(p) } else { FileKind::PipeWrite(p) }, flags, "pipe:");
+    f.lock().fifo = fifo;
+    f
+}
+
 pub fn new_pipe() -> (FileRef, FileRef) {
     let p = Arc::new(Mutex::new(Pipe { readers: 1, writers: 1, ..Pipe::new() }));
     let r = new_file(FileKind::PipeRead(p.clone()), O_RDONLY, "pipe:");
@@ -478,7 +488,12 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
                     (Io::Done(data.len() as i64), Some((off + data.len()) as u64))
                 }
                 Kind::Shm(o) => {
+                    use crate::mm::shm::{SEAL_FUTURE_WRITE, SEAL_GROW, SEAL_WRITE};
                     let off = if flags & O_APPEND != 0 { o.size() as usize } else { cur };
+                    if o.sealed(SEAL_WRITE | SEAL_FUTURE_WRITE) { return Io::Done(-1); }
+                    let room = if o.sealed(SEAL_GROW) { (o.size() as usize).saturating_sub(off).min(data.len()) } else { data.len() };
+                    if room == 0 && !data.is_empty() { return Io::Done(-1); }
+                    let data = &data[..room];
                     let n = o.write(off as u64, data);
                     g.mtime = crate::time::now();
                     if n == 0 && !data.is_empty() { return Io::Done(-28); }

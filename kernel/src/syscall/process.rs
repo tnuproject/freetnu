@@ -102,6 +102,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         // setns: namespaces cannot be opened, so no descriptor is one
         308 => match get_fd(a) { Ok(_) => EINVAL, Err(e) => e },
         302 => sys_prlimit(a as u32, b as u32, c, d),
+        318 if c as u32 & !7 != 0 || c & 6 == 6 => EINVAL,
         318 => match uslice_mut(a, (b as usize).min(1 << 20)) { Ok(s) => { crate::fs::file::random_bytes(s); s.len() as i64 } Err(e) => e },
         322 => sys_execve(tf, a as i64, b, c, d, e),
         // FreeTNU private calls

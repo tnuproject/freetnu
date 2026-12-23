@@ -249,8 +249,10 @@ fn report_fault(tf: &TrapFrame, sig: u32, addr: u64, killed: bool) {
             if let Some(m) = vmas.iter().find(|m| m.start <= v && v < m.end && m.prot & 4 != 0) {
                 if let (Some(n), crate::mm::paging::Backing::File { offset, .. }) = (crate::mm::paging::map_name(&m.backing), &m.backing) {
                     out.push(alloc::format!("{}+{:#x}", n.rsplit('/').next().unwrap_or(&n), v - m.start + offset));
-                    if out.len() >= 8 { break; }
+                } else if m.name == "elf" {
+                    out.push(alloc::format!("[elf]+{:#x}", v - m.start));
                 }
+                if out.len() >= 12 { break; }
             }
         }
         out

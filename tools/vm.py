@@ -99,7 +99,7 @@ def shot(png):
     chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
     open(png, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
 
-KEYS = {" ": "spc", "\n": "ret", "-": "minus", ".": "dot", "/": "slash", ",": "comma", "=": "equal", "_": "shift-minus", ":": "shift-semicolon"}
+KEYS = {" ": "spc", "\n": "ret", "-": "minus", ".": "dot", "/": "slash", ",": "comma", "=": "equal", "_": "shift-minus", ":": "shift-semicolon", ";": "semicolon", ">": "shift-dot", "<": "shift-comma", "|": "shift-backslash", "\\": "backslash", "&": "shift-7", "*": "shift-8", "(": "shift-9", ")": "shift-0", "!": "shift-1", "@": "shift-2", "#": "shift-3", "$": "shift-4", "%": "shift-5", "+": "shift-equal", "'": "apostrophe", '"': "shift-apostrophe", "?": "shift-slash", "~": "shift-grave_accent", "`": "grave_accent", "[": "bracket_left", "]": "bracket_right", "{": "shift-bracket_left", "}": "shift-bracket_right"}
 def main():
     if not args: sys.exit(__doc__)
     c, a = args[0], args[1:]

@@ -322,7 +322,10 @@ fn shmctl(id: i32, cmd: u64, _unused: u64, buf: u64) -> i64 {
                 b[8..16].copy_from_slice(&total.to_le_bytes());
                 b[16..24].copy_from_slice(&total.to_le_bytes());
             }
-            if buf != 0 { if let Err(e) = put_bytes(buf, &b) { return e; } }
+            // shminfo64 is 9 longs and shm_info 6: a byte more would land on
+            // whatever the caller keeps behind it
+            let len = if cmd == IPC_INFO { 72 } else { 48 };
+            if buf != 0 { if let Err(e) = put_bytes(buf, &b[..len]) { return e; } }
             return g.segs.keys().max().copied().unwrap_or(0) as i64;
         }
         _ => {}
