@@ -1,0 +1,11 @@
+# a thread ends and the next task is ended by a signal before it runs (tests/progs/exitrace.c)
+#   tests/progs/build.sh; QS_PORT=4690 python3 tools/qemu_script.py build/freetnu.iso tests/qemu/exitrace.txt --out build/test/exitrace.log --qemu-args "-smp 2 -cpu max -drive file=build/test/progs/progs.img,format=raw,if=ide,index=1"
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/p; mount /dev/sda /mnt/p; /mnt/p/exitrace 40; echo E"ND"\n
+WAIT END
+SEND poweroff\n
+SLEEP 2
