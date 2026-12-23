@@ -1,6 +1,12 @@
 # /etc/profile — read by tsh at startup
 PATH=/usr/local/bin:$PATH
 export PATH HOME USER SHELL TERM
+# language, numbers and dates (LANG=..., LC_...=...): programs see it as
+# environment variables, graphical sessions too
+if [ -r /etc/locale.conf ]; then
+  . /etc/locale.conf
+  export LANG
+fi
 export EDITOR=nano
 export PAGER=more
 if [ "$USER" = "root" ]; then

@@ -56,6 +56,9 @@ See [firewall.md](firewall.md) and [kernel-profiles.md](kernel-profiles.md).
 
 ## Limits
 
+- File locks (`fcntl`, `flock`) are always granted: they do not keep two
+  processes apart. Do not let several programs write to one SQLite database or
+  start a database server twice on the same data.
 - The firewall is `tnufw` ([firewall.md](firewall.md)). `iptables`, `nftables`
   and `fail2ban` are not in the repository: the kernel has no netfilter.
 - Daemons run under one big kernel lock: fine for home and small servers, not

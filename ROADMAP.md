@@ -119,8 +119,38 @@
   as an ordinary user (`tests/progs/ns_escape.c`, `tests/qemu/namespaces.txt`).
   PID, network, UTS, IPC and cgroup namespaces do not exist: asking for one is
   an error (`bwrap --unshare-pid`, `--unshare-all`)
+- [x] Long chains no longer overflow the kernel stack or stop the machine:
+  tasks that end each other, deep directory trees, bind mounts of a directory
+  in itself, sockets sent through sockets, nested epoll sets
+  (`tests/progs/regress.c`, `tests/qemu/regress.txt`, `tests/qemu/disk-*.txt`)
+- [x] `umount` writes a disk back although another mount namespace still has
+  it, and the disk can be mounted again meanwhile (`tests/qemu/volume-*.txt`)
+- [x] epoll: edge-triggered and one-shot items, nesting, mount-table events
+  (`tests/progs/epoll.c`); ppoll, pselect6 and epoll_pwait use their signal
+  mask; MSG_CTRUNC
 - [x] Interactive SSH logins: descriptors sent over a stream socket stay with
   their bytes, no made-up IP options (`tests/qemu/server-session.txt`)
+
+## Done (0.6.0, virtual machines)
+
+- [x] VirtIO core: the VirtIO 1.x PCI transport (capabilities, 64-bit
+  features, FEATURES_OK) and the legacy I/O port transport behind one
+  interface; split virtqueues with indirect descriptors; everything the host
+  returns is checked before use
+- [x] virtio-blk (`/dev/vdX`, major 254): 512-byte to 4Kn blocks, read-only
+  disks, flush, serial numbers, request limits, reset and recovery after a
+  request the host never completes
+- [x] virtio-scsi: target and LUN scan, disks as `/dev/sdX` (READ/WRITE 10
+  and 16, sense data, write protection, serial numbers): the disk interface
+  of Google Cloud and many OpenStack clouds
+- [x] virtio-net rewritten on the core: modern and legacy devices, link
+  state, host MTU, mergeable receive buffers
+- [x] virtio-rng feeds the kernel's random generator at boot and every 10 s
+- [x] `sysinstall` installs to virtio-blk and virtio-scsi disks; they boot
+  under SeaBIOS and OVMF (`docs/virtual-machines.md`,
+  `tests/qemu/virtio_test.py`)
+- [x] Read-only disks: `BLKROGET`, `EPERM` on write, `mount` falls back to
+  read-only; `dd` reports read errors
 
 ## Towards 1.0
 

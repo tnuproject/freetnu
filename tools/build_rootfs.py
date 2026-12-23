@@ -89,7 +89,7 @@ chown "$PAM_USER" "$d" && chmod 700 "$d"
     w("etc/security/freetnu-session.conf", "XDG_RUNTIME_DIR DEFAULT=/run/user/@{PAM_USER}\n")
     # canonical copies: bootd's sddm.sh puts them back in /etc/pam.d, since the
     # sddm package ships Linux PAM files (pam_unix, elogind) that cannot work here
-    pam = {"sddm": "# FreeTNU: passwords are checked by tnu-checkpass ($tnu$ hashes)\n" + check + allow,
+    pam = {"sddm": "# FreeTNU: passwords are checked by tnu-checkpass\n" + check + allow,
            "sddm-autologin": "auth     required pam_permit.so\n" + allow,
            "sddm-greeter": "auth     required pam_permit.so\n" + allow}
     for name, text in pam.items():
@@ -125,13 +125,52 @@ Exec=/usr/libexec/freetnu-audio-session
 NoDisplay=true
 X-KDE-autostart-phase=1
 """)
+    # A session that ends hard while Plasma saves its first layout leaves a panel
+    # without widgets, and Plasma shows just that ("Add Widgets...") for ever
+    # after. Nobody wants such a panel: it gets the default widgets back. Also
+    # drops Discover, which is not in the image, from the default launchers.
+    w("usr/libexec/freetnu-panel", """#!/bin/sh
+JS='
+var added = 0;
+var names = ["kickoff", "pager", "icontasks", "marginsseparator", "systemtray", "digitalclock", "showdesktop"];
+panels().forEach(function (p) {
+    if (p.widgetIds.length === 0) {
+        names.forEach(function (n) { p.addWidget("org.kde.plasma." + n); });
+        added++;
+    }
+    p.widgets("org.kde.plasma.icontasks").forEach(function (t) {
+        t.currentConfigGroup = ["General"];
+        if (String(t.readConfig("launchers", "")) === "" && !applicationExists("org.kde.discover"))
+            t.writeConfig("launchers", ["applications:systemsettings.desktop", "preferred://filemanager", "preferred://browser", "applications:org.kde.konsole.desktop"]);
+    });
+});
+print("panels: " + panels().length + ", repaired: " + added);
+'
+# plasmashell answers once its layout is loaded: minutes on a slow machine
+for i in $(seq 1 100); do
+    if out="$(dbus-send --session --print-reply=literal --reply-timeout=20000 --dest=org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "string:$JS" 2>/dev/null)"; then
+        echo "freetnu-panel:$out"
+        exit 0
+    fi
+    sleep 3
+done
+echo "freetnu-panel: plasmashell does not answer"
+""", 0o755)
+    w("etc/xdg/autostart/freetnu-panel.desktop", """[Desktop Entry]
+Type=Application
+Name=Panel check
+Exec=/usr/libexec/freetnu-panel
+NoDisplay=true
+OnlyShowIn=KDE;
+X-KDE-autostart-phase=1
+""")
     w("etc/sddm.conf.d/10-freetnu.conf", f"""# FreeTNU: SDDM greeter on Wayland (KWin on the boot framebuffer)
 [General]
 DisplayServer=wayland
 GreeterEnvironment=QT_WAYLAND_SHELL_INTEGRATION=layer-shell,QT_QPA_PLATFORM=wayland,{gfx.replace(' ', ',')}
 
 [Wayland]
-CompositorCommand=env {gfx} kwin_wayland --drm --no-global-shortcuts --no-kactivities --no-lockscreen --locale1
+CompositorCommand=env {gfx} kwin_wayland --drm --no-global-shortcuts --no-kactivities --no-lockscreen
 SessionDir=/usr/share/wayland-sessions
 SessionCommand=/usr/libexec/freetnu-wayland-session
 
@@ -430,6 +469,10 @@ def main():
     shutil.copytree(os.path.join(ROOT, "rootfs"), STAGE, symlinks=True)
     for d in EMPTY_DIRS: os.makedirs(os.path.join(STAGE, d), exist_ok=True)
     zoneinfo()
+    # UTC until the installer or the user chooses: without the file Plasma's
+    # clock has no local zone and shows nothing
+    lt = os.path.join(STAGE, "etc/localtime")
+    if not os.path.lexists(lt): os.symlink("/usr/share/zoneinfo/UTC", lt)
     # /var/run and /var/lock point into /run, like on Linux (dbus, seatd, sddm use them)
     for l, t in [("var/run", "../run"), ("var/lock", "../run/lock")]:
         if not os.path.lexists(os.path.join(STAGE, l)): os.symlink(t, os.path.join(STAGE, l))
@@ -488,6 +531,11 @@ def main():
         # caches the package triggers build (GSettings, MIME, fonts...): made on first boot
         os.makedirs(f"{STAGE}/var/tpkg", exist_ok=True)
         open(f"{STAGE}/var/tpkg/triggers-pending", "w").write("all\n")
+    # scripts name commands as /usr/bin/env, /usr/bin/id... (and some as
+    # /bin/...): every base command answers in both, unless a package has its own
+    os.makedirs(f"{STAGE}/usr/bin", exist_ok=True)
+    for n in os.listdir(f"{STAGE}/bin"):
+        if n != "coreutils" and not os.path.lexists(f"{STAGE}/usr/bin/{n}"): os.symlink(f"../../bin/{n}", f"{STAGE}/usr/bin/{n}")
     # SDDM/PAM/session settings: inert until sddm is installed (desktop ISO
     # or desktop-install on any FreeTNU system)
     desktop_config()

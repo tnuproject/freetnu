@@ -1,0 +1,13 @@
+# What Wine, Steam and Proton need from the kernel (tests/progs/steamreg.c), 64 and 32 bit
+#   tests/progs/build.sh && QS_PORT=4840 tests/qemu/run.sh build/freetnu.iso tests/qemu/steamreg.txt -smp 4 -drive file=build/test/progs/progs.img,format=raw,if=ide,index=1
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/p; mount /dev/sda /mnt/p; /mnt/p/steamreg64; /mnt/p/steamreg32; echo E"ND"\n
+WAIT STEAMREG-OK
+WAIT STEAMREG-OK
+WAIT END
+SEND poweroff\n
+SLEEP 2

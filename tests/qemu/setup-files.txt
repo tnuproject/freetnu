@@ -1,0 +1,21 @@
+# role "files": Samba serves home directories and /srv/share, only to users with a password
+#   build smbio (see smbio.c); tests/qemu/mkdisk.sh build/test/disk.img DIR/smbio
+#   REPO=all QS_PORT=4740 tests/qemu/run.sh build/freetnu.iso tests/qemu/setup-files.txt -m 3G -nic user,model=e1000e -drive file=build/test/disk.img,format=raw,if=ide,index=1
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND echo 'repo universe http://10.0.2.2:4758 stable' > /etc/tpkg/sources.list; tnu-setup server --roles files -y > /tmp/o 2>&1; echo ON"="$?; tail -4 /tmp/o; tpkg install -y libsmbclient > /dev/null; echo LIB"="$?; testparm -s 2>&1 | head -5; ls -ld /srv/share | cut -c1-40; chown root:nosuch /srv/share; echo NOGRP"="$?\n
+WAIT ON=0
+WAIT LIB=0
+WAIT root     users
+WAIT NOGRP=1
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d; (echo share-test; echo share-test) | smbpasswd -s -a liveuser; echo PW"="$?; /mnt/d/smbio smb://127.0.0.1/share/x liveuser share-test; echo SHARE"="$?; ls -l /srv/share; /mnt/d/smbio smb://127.0.0.1/liveuser/y liveuser share-test; echo HOME"="$?; ls -l /home/liveuser/y; /mnt/d/smbio smb://127.0.0.1/share/z liveuser wrong; echo BAD"="$?\n
+WAIT PW=0
+WAIT SHARE=0
+WAIT HOME=0
+WAIT BAD=1
+SEND bootctl status smbd | cat; bootctl reload smbd; tail -5 /var/log/samba/*.log; tnu-setup role remove files -y; echo OFF"="$?; ls /srv/share; ps -e | grep smbd | cat; poweroff\n
+WAIT OFF=0
+WAIT Power-Off

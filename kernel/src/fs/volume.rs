@@ -9,13 +9,14 @@
 //! back by sync(2), umount and the periodic flush. FAT writes reuse a
 //! file's cluster chain and only rewrite it from the first changed cluster.
 use super::ext2;
+use super::mount::Volume;
 use super::vfs::{Kind, Node, CLEAN};
 use crate::drivers::block;
 use crate::drivers::rtc::{civil_from_days, days_from_civil};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU16, Ordering};
@@ -61,6 +62,9 @@ struct Vol {
     seen: BTreeSet<u32>,
     /// an I/O error stopped writing (device removed): reported once
     broken: bool,
+    fstype: &'static str,
+    /// what its mounts hold: gone with the last of them
+    held: Weak<Volume>,
 }
 
 static VOLS: Mutex<Vec<Vol>> = Mutex::new(Vec::new());
@@ -72,15 +76,24 @@ fn le32(b: &[u8], o: usize) -> u32 { u32::from_le_bytes([b[o], b[o + 1], b[o + 2
 // ------------------------------------------------------------ public interface
 
 /// Probe `dev` and build the root node of a volume. `fstype` "" or "auto"
-/// detects the filesystem. Returns the root node and the type mounted.
-pub fn mount(dev: usize, target: &str, fstype: &str, opts: Opts) -> Result<(Arc<Node>, &'static str), i64> {
-    if VOLS.lock().iter().any(|v| v.dev == dev) { return Err(-16); } // EBUSY
-    let mut head = vec![0u8; 4096];
-    if block::read(dev, 0, &mut head) < 2048 { return Err(-5); }
-    let is_ext = le16(&head, 1024 + 56) == 0xEF53;
+/// detects the filesystem. Returns the root node, the type mounted and what
+/// keeps it mounted. A device that is mounted already (perhaps in another
+/// namespace) is shown again, with the options it has.
+pub fn mount(dev: usize, target: &str, fstype: &str, opts: Opts) -> Result<(Arc<Node>, &'static str, Arc<Volume>), i64> {
     let want_fat = matches!(fstype, "vfat" | "msdos" | "fat" | "fat32" | "fat16" | "fat12" | "exfat");
     let want_ext = matches!(fstype, "ext2" | "ext3" | "ext4");
     if !(want_fat || want_ext || fstype.is_empty() || fstype == "auto" || fstype == "none") { return Err(-19); }
+    if let Some(v) = VOLS.lock().iter().find(|v| v.dev == dev) {
+        let ext = matches!(v.be, Backend::Ext(_));
+        // as another type, or read-only and writable at once: EBUSY
+        let held = v.held.upgrade().filter(|_| !(want_fat && ext || want_ext && !ext) && v.opts.ro == (opts.ro || ext)).ok_or(-16i64)?;
+        return Ok((v.root.clone(), v.fstype, held));
+    }
+    // a write-protected disk mounts read-only or not at all (EACCES, as mount(2) on Linux)
+    if !opts.ro && block::read_only(dev) { return Err(-13); }
+    let mut head = vec![0u8; 4096];
+    if block::read(dev, 0, &mut head) < 2048 { return Err(-5); }
+    let is_ext = le16(&head, 1024 + 56) == 0xEF53;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let (mut be, name, ro): (Backend, &'static str, bool) = if want_ext || (!want_fat && is_ext) {
         match ext2::Fs::mount(dev) {
@@ -106,8 +119,9 @@ pub fn mount(dev: usize, target: &str, fstype: &str, opts: Opts) -> Result<(Arc<
     let opts = Opts { ro, ..opts };
     let label = match &be { Backend::Fat(f) => f.describe(), Backend::Ext(fs) => format!("{} (read-only{})", if name == "ext4" { "ext4" } else { "ext2/3" }, if fs.ro { "" } else { "" }) };
     crate::klog!("mount: {} on {} type {} ({}{})", block::name(dev), target, name, if ro { "ro" } else { "rw" }, if label.is_empty() { String::new() } else { format!(", {}", label) });
-    VOLS.lock().push(Vol { id, dev, target: target.to_string(), opts, root: root.clone(), be, seen: BTreeSet::new(), broken: false });
-    Ok((root, name))
+    let held = Volume::new(id);
+    VOLS.lock().push(Vol { id, dev, target: target.to_string(), opts, root: root.clone(), be, seen: BTreeSet::new(), broken: false, fstype: name, held: Arc::downgrade(&held) });
+    Ok((root, name, held))
 }
 
 /// The last mount of a volume is gone: write back and forget it.
@@ -142,9 +156,9 @@ pub fn automount(dev: usize) {
     let source = format!("/dev/{}", block::name(dev));
     let opts = Opts { ro: false, uid: 0, gid: 0, fmask: 0, dmask: 0 };
     match mount(dev, &target, "", opts) {
-        Ok((root, name)) => {
+        Ok((root, name, held)) => {
             // (not mounted: dropping it ends the volume)
-            let mnt = super::mount::Mnt::volume(root, name, &source, super::mount::NOSUID | super::mount::NODEV);
+            let mnt = super::mount::Mnt::volume(root, held, name, &source, super::mount::NOSUID | super::mount::NODEV);
             if super::vfs::mount_node(&target, mnt).is_ok() {
                 crate::klog!("usb: {} mounted on {} (safely remove with: umount {})", source, target, target);
             }
@@ -156,12 +170,14 @@ pub fn automount(dev: usize) {
 /// The disk behind these block devices is gone: detach their volumes
 /// (unsaved changes are lost, as on any system) and remove automount points.
 pub fn device_gone(devs: &[usize]) {
-    let targets: Vec<String> = {
+    let gone: Vec<u16> = {
         let mut vols = VOLS.lock();
-        let t = vols.iter().filter(|v| devs.contains(&v.dev)).map(|v| v.target.clone()).collect();
+        let ids = vols.iter().filter(|v| devs.contains(&v.dev)).map(|v| v.id).collect();
         vols.retain(|v| !devs.contains(&v.dev));
-        t
+        ids
     };
+    // every mount of them, the last one first (namespaces keep theirs, empty)
+    let targets: Vec<String> = super::vfs::MOUNTS.lock().iter().rev().filter(|m| m.mnt.vol().is_some_and(|v| gone.contains(&v))).map(|m| m.target.clone()).collect();
     for t in targets {
         let _ = super::vfs::umount(&t);
         crate::klog!("usb: {} detached (device removed)", t);
@@ -169,17 +185,26 @@ pub fn device_gone(devs: &[usize]) {
     }
 }
 
+/// Write back one volume: a mount of it is gone, and its user may pull the
+/// disk out now, whoever else still has it mounted.
+pub fn flush(vol: u16) {
+    let mut vols = VOLS.lock();
+    if let Some(v) = vols.iter_mut().find(|v| v.id == vol) { write_back(v); }
+}
+
+fn write_back(v: &mut Vol) {
+    if v.broken || v.opts.ro { return; }
+    match sync_vol(v) {
+        Ok(true) => { block::flush(v.dev); }
+        Ok(false) => {}
+        Err(e) => { v.broken = true; crate::klog!("\x1b[31m{}: cannot write the volume ({}); further changes stay in memory\x1b[0m", v.target, e); }
+    }
+}
+
 /// sync(2) and the periodic flush.
 pub fn sync_all() {
     let Some(mut vols) = VOLS.try_lock() else { return };
-    for v in vols.iter_mut() {
-        if v.broken || v.opts.ro { continue; }
-        match sync_vol(v) {
-            Ok(true) => { block::flush(v.dev); }
-            Ok(false) => {}
-            Err(e) => { v.broken = true; crate::klog!("\x1b[31m{}: cannot write the volume ({}); further changes stay in memory\x1b[0m", v.target, e); }
-        }
-    }
+    for v in vols.iter_mut() { write_back(v); }
 }
 
 /// MS_REMOUNT of a volume. ext volumes are read-only here.
@@ -1025,7 +1050,7 @@ fn sync_vol(v: &mut Vol) -> R<bool> {
     let mut seen = BTreeSet::new();
     let root = v.root.clone();
     let root_clus = f.root_clus;
-    wrote |= sync_node(f, &root, v.id, 0, true, &mut seen)?;
+    wrote |= sync_tree(f, &root, v.id, &mut seen)?;
     if root_clus == 0 { seen.remove(&0); }
     v.seen.extend(seen);
     if !f.dirty.is_empty() { wrote = true; }
@@ -1033,20 +1058,64 @@ fn sync_vol(v: &mut Vol) -> R<bool> {
     Ok(wrote)
 }
 
-fn collect_live(n: &Arc<Node>, vol: u16, live: &mut BTreeSet<u32>) {
-    let kids: Vec<Arc<Node>> = {
-        let g = n.inner.lock();
-        if g.vol == vol && g.disk != 0 { live.insert(g.disk); }
-        match &g.kind { Kind::Dir(m) if g.loaded => m.values().cloned().collect(), _ => Vec::new() }
-    };
-    for k in kids { collect_live(&k, vol, live); }
+fn collect_live(root: &Arc<Node>, vol: u16, live: &mut BTreeSet<u32>) {
+    let mut todo = vec![root.clone()];
+    while let Some(n) = todo.pop() {
+        let loaded = {
+            let g = n.inner.lock();
+            if g.vol == vol && g.disk != 0 { live.insert(g.disk); }
+            g.loaded
+        };
+        if loaded { todo.extend(super::vfs::entries(&n).into_iter().map(|e| e.1)); }
+    }
+}
+
+/// A directory being written: what is in it comes first.
+struct Open {
+    node: Arc<Node>,
+    kids: Vec<(String, Arc<Node>)>,
+    next: usize,
+    /// its cluster and its parent's (0 = root)
+    me: u32,
+    parent: u32,
+    is_root: bool,
+    /// its own entry must be rewritten
+    changed: bool,
+    /// its contents must be
+    any: bool,
+    mtime: u64,
+}
+
+enum Synced { Done(bool), Open(Open) }
+
+/// Write what changed below `root`; returns whether anything did.
+fn sync_tree(f: &mut Fat, root: &Arc<Node>, vol: u16, seen: &mut BTreeSet<u32>) -> R<bool> {
+    let mut open = Vec::new();
+    let mut last = sync_node(f, root, vol, 0, true, seen)?;
+    loop {
+        match last {
+            Synced::Open(d) => open.push(d),
+            Synced::Done(changed) => match open.last_mut() { Some(d) => d.any |= changed, None => return Ok(changed) },
+        }
+        let Some(d) = open.last_mut() else { return Ok(false) };
+        last = if let Some((_, k)) = d.kids.get(d.next) {
+            d.next += 1;
+            sync_node(f, k, vol, if d.is_root { 0 } else { d.me }, false, seen)?
+        } else {
+            let changed = sync_dir(f, d, vol)?;
+            open.pop();
+            Synced::Done(changed)
+        };
+    }
 }
 
 /// Write `n` if it changed; returns whether its entry in the parent must be
-/// rewritten. `parent`: the parent directory's cluster (0 = root).
-fn sync_node(f: &mut Fat, n: &Arc<Node>, vol: u16, parent: u32, is_root: bool, seen: &mut BTreeSet<u32>) -> R<bool> {
+/// rewritten, or for a directory what is left to do. `parent`: the parent
+/// directory's cluster (0 = root).
+fn sync_node(f: &mut Fat, n: &Arc<Node>, vol: u16, parent: u32, is_root: bool, seen: &mut BTreeSet<u32>) -> R<Synced> {
+    let kids = super::vfs::entries(n); // (empty for a file)
     let mut g = n.inner.lock();
-    if g.vol != vol { return Ok(false); }
+    if g.vol != vol { return Ok(Synced::Done(false)); }
     let changed = g.ver != g.saved_ver;
     match &g.kind {
         Kind::File(data) => {
@@ -1060,10 +1129,9 @@ fn sync_node(f: &mut Fat, n: &Arc<Node>, vol: u16, parent: u32, is_root: bool, s
             }
             if g.disk != 0 { seen.insert(g.disk); }
             g.saved_ver = g.ver;
-            Ok(changed)
+            Ok(Synced::Done(changed))
         }
-        Kind::Dir(m) => {
-            let kids: Vec<(String, Arc<Node>)> = m.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        Kind::Dir(_) => {
             let mut fresh = false;
             if g.disk == 0 && !is_root {
                 g.disk = f.alloc()?;
@@ -1071,47 +1139,51 @@ fn sync_node(f: &mut Fat, n: &Arc<Node>, vol: u16, parent: u32, is_root: bool, s
             }
             let me = g.disk;
             seen.insert(me);
-            if !g.loaded && !fresh { g.saved_ver = g.ver; return Ok(changed); }
-            let mtime = g.mtime;
-            drop(g);
-            let mut any = changed || fresh;
-            for (_, k) in &kids { any |= sync_node(f, k, vol, if is_root { 0 } else { me }, false, seen)?; }
-            if any {
-                let mut ents = Vec::new();
-                for (name, k) in &kids {
-                    let kg = k.inner.lock();
-                    if kg.vol != vol { continue; }
-                    let is_dir = matches!(kg.kind, Kind::Dir(_));
-                    // exFAT records a directory's length too (whole clusters)
-                    let size = if !is_dir { kg.disk_size } else if f.is_ex() && kg.disk != 0 { (f.chain(kg.disk).len() * f.cs) as u64 } else { 0 };
-                    if !f.is_ex() && size > u32::MAX as u64 { return Err("file too large for FAT (4 GiB limit)"); }
-                    ents.push((name.clone(), is_dir, kg.disk, size, kg.mtime, kg.mode & 0o222 == 0));
-                }
-                let bytes = match f.ex.as_ref() {
-                    Some(x) => build_exdir(&ents, if is_root { &x.root_special } else { &[] }, &x.upcase, &x.contig),
-                    None => {
-                        let e32: Vec<(String, bool, u32, u32, u64, bool)> = ents.iter().map(|(n, d, c, sz, m, r)| (n.clone(), *d, *c, *sz as u32, *m, *r)).collect();
-                        build_dir(&e32, if is_root { None } else { Some((me, parent, mtime)) })
-                    }
-                };
-                if is_root && f.root_clus == 0 {
-                    if bytes.len() > f.root_bytes { return Err("the root directory is full (FAT12/16 limit)"); }
-                    let mut d = bytes;
-                    d.resize(f.root_bytes, 0);
-                    if block::write(f.dev, f.root_start, &d) != d.len() as i64 { return Err("I/O error"); }
-                } else {
-                    // directories always end on a cluster boundary, zero-filled
-                    let mut d = bytes;
-                    let cl = ((d.len() + f.cs - 1) / f.cs).max(1) * f.cs;
-                    d.resize(cl, 0);
-                    let start = f.write_chain(me, &d, 0)?;
-                    let _ = start;
-                }
-            }
-            let mut g = n.inner.lock();
-            g.saved_ver = g.ver;
-            Ok(changed || fresh)
+            if !g.loaded && !fresh { g.saved_ver = g.ver; return Ok(Synced::Done(changed)); }
+            Ok(Synced::Open(Open { node: n.clone(), kids, next: 0, me, parent, is_root, changed: changed || fresh, any: changed || fresh, mtime: g.mtime }))
         }
-        _ => { g.saved_ver = g.ver; Ok(false) }
+        _ => { g.saved_ver = g.ver; Ok(Synced::Done(false)) }
     }
+}
+
+/// Write a directory whose contents are written. Returns whether its entry
+/// in the parent must be rewritten.
+fn sync_dir(f: &mut Fat, d: &Open, vol: u16) -> R<bool> {
+    let Open { kids, me, parent, is_root, any, mtime, .. } = d;
+    let (me, parent, is_root, any, mtime) = (*me, *parent, *is_root, *any, *mtime);
+    if any {
+        let mut ents = Vec::new();
+        for (name, k) in kids {
+            let kg = k.inner.lock();
+            if kg.vol != vol { continue; }
+            let is_dir = matches!(kg.kind, Kind::Dir(_));
+            // exFAT records a directory's length too (whole clusters)
+            let size = if !is_dir { kg.disk_size } else if f.is_ex() && kg.disk != 0 { (f.chain(kg.disk).len() * f.cs) as u64 } else { 0 };
+            if !f.is_ex() && size > u32::MAX as u64 { return Err("file too large for FAT (4 GiB limit)"); }
+            ents.push((name.clone(), is_dir, kg.disk, size, kg.mtime, kg.mode & 0o222 == 0));
+        }
+        let bytes = match f.ex.as_ref() {
+            Some(x) => build_exdir(&ents, if is_root { &x.root_special } else { &[] }, &x.upcase, &x.contig),
+            None => {
+                let e32: Vec<(String, bool, u32, u32, u64, bool)> = ents.iter().map(|(n, d, c, sz, m, r)| (n.clone(), *d, *c, *sz as u32, *m, *r)).collect();
+                build_dir(&e32, if is_root { None } else { Some((me, parent, mtime)) })
+            }
+        };
+        if is_root && f.root_clus == 0 {
+            if bytes.len() > f.root_bytes { return Err("the root directory is full (FAT12/16 limit)"); }
+            let mut d = bytes;
+            d.resize(f.root_bytes, 0);
+            if block::write(f.dev, f.root_start, &d) != d.len() as i64 { return Err("I/O error"); }
+        } else {
+            // directories always end on a cluster boundary, zero-filled
+            let mut d = bytes;
+            let cl = ((d.len() + f.cs - 1) / f.cs).max(1) * f.cs;
+            d.resize(cl, 0);
+            let start = f.write_chain(me, &d, 0)?;
+            let _ = start;
+        }
+    }
+    let mut g = d.node.inner.lock();
+    g.saved_ver = g.ver;
+    Ok(d.changed)
 }

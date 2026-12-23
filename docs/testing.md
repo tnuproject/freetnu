@@ -29,8 +29,9 @@ first two seconds.
 `build/test`. `REPO=all` serves `universev2/out` to the guest on port 4758;
 `REPO=20` breaks the downloads after 20 packages. The first lines of each script
 in `tests/qemu` say how to run it: `bootd` (services), `setup-server`,
-`setup-roles`, `setup-tui`, `setup-firewall` (needs tnufw), `firstboot-1` to
-`-4` (an installed disk), `kernel-server`, `desktop-boot`.
+`setup-roles`, `setup-files` (Samba), `setup-offline`, `setup-tui`,
+`setup-firewall` (needs tnufw), `firstboot-1` to `-4` and `firstboot-desktop`
+(an installed disk), `desktop-switch`, `kernel-server`, `desktop-ready`.
 
 ## Network, firewall and kernel profiles
 
@@ -42,6 +43,25 @@ parser and the fragment reassembly also run on the build host:
 ```
 rustc --edition 2021 --test tests/net_units.rs -o build/net_units && build/net_units
 ```
+
+## VirtIO devices
+
+`tests/qemu/virtio_test.py [--iso FILE] SUITE...` does the same for the
+paravirtual devices (`docs/virtual-machines.md`): every device on the modern
+and the legacy transport, 4Kn, read-only and 3 TiB disks, data compared with
+the image on the host, host I/O errors and timeouts (blkdebug, throttling),
+TCP in both directions, link changes, and installations to virtio-blk and
+virtio-scsi disks that are then booted under SeaBIOS and OVMF. `--help` lists
+the suites; each invocation uses four ports from `QS_PORT` (default 4810), so
+several can run at once:
+
+```
+QS_PORT=4810 tests/qemu/virtio_test.py devices:modern &
+QS_PORT=4814 tests/qemu/virtio_test.py devices:legacy &
+QS_PORT=4818 tests/qemu/virtio_test.py install:blk-bios install:blk-uefi
+```
+
+The guest side is `tests/virtio/vtest.c` (static, built with `zig cc`).
 
 ## In the system
 

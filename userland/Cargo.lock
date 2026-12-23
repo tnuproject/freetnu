@@ -112,6 +112,7 @@ dependencies = [
  "ed25519-dalek",
  "linked_list_allocator",
  "miniz_oxide",
+ "sha2",
  "spin",
 ]
 

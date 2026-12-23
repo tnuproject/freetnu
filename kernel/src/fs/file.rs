@@ -1,7 +1,7 @@
 //! Open file descriptions: VFS nodes, pipes, sockets, eventfd, epoll and
 //! devices. Generic read/write/poll paths.
 use super::vfs::{self, Device, Kind, Node};
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -29,8 +29,12 @@ pub const POLLERR: u16 = 8;
 pub const POLLHUP: u16 = 0x10;
 pub const POLLNVAL: u16 = 0x20;
 pub const POLLRDHUP: u16 = 0x2000;
+/// Block::Files: wait for these bits only (poll(2) adds POLLERR and POLLHUP).
+pub const POLL_EXACT: u16 = 0x8000;
 
 pub const PIPE_CAP: usize = 64 * 1024;
+/// Writes of up to this many bytes are never split (POSIX PIPE_BUF).
+pub const PIPE_BUF: usize = 4096;
 
 pub struct Pipe {
     pub buf: VecDeque<u8>,
@@ -40,12 +44,8 @@ pub struct Pipe {
 
 pub type PipeRef = Arc<Mutex<Pipe>>;
 
-pub struct EventFd { pub count: u64, pub semaphore: bool }
-
-/// The file is held weakly: closing its last descriptor takes it out of the set
-/// (and really closes it), as epoll(7) says. nginx relies on this.
-pub struct EpollItem { pub file: alloc::sync::Weak<Mutex<OpenFile>>, pub events: u32, pub data: u64 }
-pub struct Epoll { pub items: BTreeMap<i32, EpollItem> }
+/// `writes` counts write(2) calls, so that edge-triggered epoll sees each one.
+pub struct EventFd { pub count: u64, pub semaphore: bool, pub writes: u64 }
 
 pub enum FileKind {
     Node(Arc<Node>),
@@ -54,7 +54,7 @@ pub enum FileKind {
     PipeWrite(PipeRef),
     Socket(crate::net::socket::SocketRef),
     EventFd(Arc<Mutex<EventFd>>),
-    Epoll(Arc<Mutex<Epoll>>),
+    Epoll(super::epoll::EpollRef),
     TimerFd(Arc<Mutex<super::anonfd::TimerFd>>),
     SignalFd(Arc<Mutex<super::anonfd::SigFd>>),
     Inotify(Arc<Mutex<super::anonfd::Inotify>>),
@@ -70,6 +70,14 @@ pub struct OpenFile {
     pub at: Option<Arc<super::mount::Pos>>,
     /// uid_map, gid_map, setgroups: written with the opener's rights
     pub map: Option<alloc::boxed::Box<crate::proc::cred::MapFile>>,
+    /// Edge-triggered epoll: reads that took data or found none, and writes
+    /// that ran out of space.
+    pub rd_seq: u64,
+    pub wr_seq: u64,
+    /// /proc/mounts and mountinfo: the last mount-table change reported.
+    pub mnt_event: Option<u64>,
+    /// /proc files: the text is made again when it is read from the start
+    pub proc_src: Option<super::vfs::ProcFile>,
 }
 
 pub type FileRef = Arc<Mutex<OpenFile>>;
@@ -108,7 +116,7 @@ impl Drop for OpenFile {
 }
 
 pub fn new_file(kind: FileKind, flags: u32, path: &str) -> FileRef {
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path: String::from(path), at: None, map: None }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path: String::from(path), at: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None }))
 }
 
 pub fn new_pipe() -> (FileRef, FileRef) {
@@ -118,28 +126,30 @@ pub fn new_pipe() -> (FileRef, FileRef) {
     (r, w)
 }
 
+pub fn pipe_name(p: &PipeRef) -> String { alloc::format!("pipe:[{}]", Arc::as_ptr(p) as usize & 0xffffff) }
+
 /// Result of an I/O attempt: Ok(n), Err(errno) or Block (retry later).
 pub enum Io { Done(i64), Block(crate::proc::Block) }
 
-static RNG: Mutex<[u64; 2]> = Mutex::new([0x9E3779B97F4A7C15, 0xD1B54A32D192ED03]);
-/// xorshift128+ reseeded from the TSC (and RDRAND when available).
-pub fn random_bytes(buf: &mut [u8]) {
-    let mut s = RNG.lock();
-    s[0] ^= crate::arch::cpu::rdtsc();
-    if let Some(r) = crate::arch::cpu::rdrand() { s[1] ^= r; }
-    for chunk in buf.chunks_mut(8) {
-        let mut x = s[0]; let y = s[1];
-        s[0] = y; x ^= x << 23; s[1] = x ^ y ^ (x >> 17) ^ (y >> 26);
-        let v = s[1].wrapping_add(y).to_le_bytes();
-        chunk.copy_from_slice(&v[..chunk.len()]);
-    }
-}
+pub use crate::rng::{add_entropy, random_bytes};
 
 fn would_block(flags: u32, b: crate::proc::Block) -> Io {
     if flags & O_NONBLOCK != 0 { Io::Done(-11) } else { Io::Block(b) }
 }
 
 pub fn read(f: &FileRef, buf: &mut [u8]) -> Io {
+    // a /proc file kept open and rewound (top, mount monitors) is current again
+    let again = { let of = f.lock(); if of.offset == 0 && of.rd_seq > 0 { of.proc_src } else { None } };
+    if let Some(p) = again {
+        let text = super::procfs::generate(p); // may look at this very file: not locked
+        f.lock().kind = FileKind::Snapshot(text);
+    }
+    let r = read_file(f, buf);
+    if !matches!(r, Io::Done(0)) { f.lock().rd_seq += 1; }
+    r
+}
+
+fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
     let mut of = f.lock();
     let off = of.offset as usize;
     let flags = of.flags;
@@ -325,6 +335,12 @@ pub fn read(f: &FileRef, buf: &mut [u8]) -> Io {
 }
 
 pub fn write(f: &FileRef, data: &[u8]) -> Io {
+    let r = write_file(f, data);
+    if !matches!(r, Io::Done(n) if n == data.len() as i64) { f.lock().wr_seq += 1; }
+    r
+}
+
+fn write_file(f: &FileRef, data: &[u8]) -> Io {
     let mut of = f.lock();
     let flags = of.flags;
     let cur = of.offset as usize;
@@ -338,8 +354,15 @@ pub fn write(f: &FileRef, data: &[u8]) -> Io {
             else {
                 let space = PIPE_CAP.saturating_sub(pp.buf.len());
                 if space == 0 { (would_block(flags, crate::proc::Block::PipeWrite(p.clone())), None) }
+                // A blocking write returns when all of it is written: once there
+                // is room it is taken whole (the buffer goes over its nominal
+                // size by at most this one write), because the system call is
+                // restarted from the start when it sleeps and cannot resume in
+                // the middle. Wine treats a short count as a protocol error.
+                // Without blocking, up to PIPE_BUF bytes are all or nothing.
+                else if flags & O_NONBLOCK != 0 && data.len() <= PIPE_BUF && space < data.len() { (Io::Done(-11), None) }
                 else {
-                    let n = space.min(data.len());
+                    let n = if flags & O_NONBLOCK != 0 { space.min(data.len()) } else { data.len() };
                     pp.buf.extend(&data[..n]);
                     (Io::Done(n as i64), None)
                 }
@@ -356,6 +379,7 @@ pub fn write(f: &FileRef, data: &[u8]) -> Io {
             if v == u64::MAX { return Io::Done(-22); }
             let mut g = e.lock();
             g.count = g.count.saturating_add(v);
+            g.writes += 1;
             (Io::Done(8), None)
         }
         FileKind::Node(node) => {
@@ -420,6 +444,8 @@ pub fn write(f: &FileRef, data: &[u8]) -> Io {
                     (Io::Done(data.len() as i64), None)
                 }
                 Kind::Dev(Device::Full) => (Io::Done(-28), None),
+                // stirred in; anyone may write, so it counts as nothing more
+                Kind::Dev(Device::Random) => { add_entropy(&data[..data.len().min(4096)]); (Io::Done(data.len() as i64), None) }
                 Kind::Dev(Device::Attr(id)) => { let id = *id; drop(g); (Io::Done(crate::drivers::attr_write(id, data)), None) }
                 Kind::Dev(Device::Fb) => {
                     drop(g);
@@ -449,7 +475,11 @@ pub fn write(f: &FileRef, data: &[u8]) -> Io {
 pub fn poll(f: &FileRef) -> u16 {
     let of = f.lock();
     match &of.kind {
-        FileKind::Snapshot(_) => POLLIN | POLLOUT,
+        FileKind::Snapshot(_) => match of.mnt_event {
+            // the mount table: always readable, "urgent" when it changed
+            Some(seen) => POLLIN | if seen != super::vfs::mount_event() { POLLPRI | POLLERR } else { 0 },
+            None => POLLIN | POLLOUT,
+        },
         FileKind::PipeRead(p) => {
             let g = p.lock();
             let mut r = 0;
@@ -467,9 +497,10 @@ pub fn poll(f: &FileRef) -> u16 {
         FileKind::SignalFd(s) => { let g = s.lock(); if g.pending & g.mask != 0 { POLLIN } else { 0 } }
         FileKind::Inotify(i) => if i.lock().queue.is_empty() { 0 } else { POLLIN },
         FileKind::Epoll(e) => {
-            let items: Vec<FileRef> = e.lock().items.values().filter_map(|i| i.file.upgrade()).collect();
+            let e = e.clone();
             drop(of);
-            if items.iter().any(|i| !Arc::ptr_eq(i, f) && poll(i) & (POLLIN | POLLOUT) != 0) { POLLIN } else { 0 }
+            let ready = e.lock().ready();
+            if ready { POLLIN } else { 0 }
         }
         FileKind::Node(n) => {
             let k = match &n.inner.lock().kind { Kind::Dev(d) => Some(*d), _ => None };
@@ -494,6 +525,35 @@ pub fn poll(f: &FileRef) -> u16 {
     }
 }
 
+/// The caller has been told about these events: a mount-table change is
+/// reported once.
+pub fn poll_ack(f: &FileRef, revents: u16) {
+    if revents & (POLLPRI | POLLERR) == 0 { return; }
+    let mut of = f.lock();
+    if of.mnt_event.is_some() { of.mnt_event = Some(super::vfs::mount_event()); }
+}
+
+/// Values that move when something new happened for a reader / a writer; see
+/// fs/epoll.rs.
+pub fn edge(f: &FileRef) -> (u64, u64) {
+    use super::epoll::fold;
+    let of = f.lock();
+    let (rd, wr) = (of.rd_seq, of.wr_seq);
+    let (i, o) = match &of.kind {
+        FileKind::PipeRead(p) => { let g = p.lock(); (fold(&[g.buf.len() as u64, (g.writers == 0) as u64]), 0) }
+        FileKind::PipeWrite(p) => (0, (p.lock().readers == 0) as u64),
+        FileKind::Socket(s) => { let s = s.clone(); drop(of); crate::net::socket::edge(&s) }
+        FileKind::EventFd(e) => (e.lock().writes, 0),
+        FileKind::TimerFd(t) => (t.lock().edge(), 0),
+        FileKind::SignalFd(s) => (s.lock().pending, 0),
+        FileKind::Inotify(i) => (i.lock().queue.len() as u64, 0),
+        FileKind::Epoll(e) => { let e = e.clone(); drop(of); let v = e.lock().edge(); (v, 0) }
+        FileKind::Snapshot(_) => (if of.mnt_event.is_some() { super::vfs::mount_event() } else { 0 }, 0),
+        FileKind::Node(_) => (0, 0),
+    };
+    (fold(&[i, rd]), fold(&[o, wr]))
+}
+
 pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
     let proc_kind = if let Kind::Proc(p) = node.inner.lock().kind { Some(p) } else { None };
     let dev = if let Kind::Dev(d) = node.inner.lock().kind { Some(d) } else { None };
@@ -510,7 +570,8 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
         Some(vfs::ProcFile::PidSetgroups(p)) => MapFile::open(MapKind::Setgroups, p),
         _ => None,
     };
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path, at: None, map: map.map(alloc::boxed::Box::new) }))
+    let mnt_event = (proc_kind.is_some() && (path.ends_with("/mounts") || path.ends_with("/mountinfo"))).then(super::vfs::mount_event);
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path, at: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, proc_src: proc_kind }))
 }
 
 pub fn is_tty(f: &FileRef) -> bool {
@@ -530,7 +591,7 @@ pub fn describe(f: &FileRef) -> String {
     match &g.kind {
         FileKind::Node(n) => if g.path.is_empty() { alloc::format!("anon_inode:[{}]", n.ino) } else { g.path.clone() },
         FileKind::Snapshot(_) => g.path.clone(),
-        FileKind::PipeRead(p) | FileKind::PipeWrite(p) => alloc::format!("pipe:[{}]", Arc::as_ptr(p) as usize & 0xffffff),
+        FileKind::PipeRead(p) | FileKind::PipeWrite(p) => pipe_name(p),
         FileKind::Socket(s) => alloc::format!("socket:[{}]", Arc::as_ptr(s) as usize & 0xffffff),
         FileKind::EventFd(_) => String::from("anon_inode:[eventfd]"),
         FileKind::TimerFd(_) => String::from("anon_inode:[timerfd]"),

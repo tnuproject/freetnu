@@ -116,15 +116,20 @@ pub fn load(space: &AddressSpace, d: &[u8], argv: &[String], envp: &[String], ex
         b.push(0);
         push_bytes(&b, sp)
     };
+    // As Linux lays them out, upwards: argv[0] .. argv[n-1], envp[0] ..
+    // envp[m-1], the file name; each string right after the one before.
+    // Programs that rename themselves rely on it: Wine's preloader moves its
+    // arguments down by argv[1] - argv[0], and setproctitle() in sshd, nginx
+    // and PostgreSQL writes over argv and the environment as one block.
     let execfn_p = push_str(execfn, &mut sp);
+    let mut env_ptrs: Vec<u64> = envp.iter().rev().map(|e| push_str(e, &mut sp)).collect();
+    env_ptrs.reverse();
+    let mut arg_ptrs: Vec<u64> = argv.iter().rev().map(|a| push_str(a, &mut sp)).collect();
+    arg_ptrs.reverse();
     let platform = push_str("x86_64", &mut sp);
     let mut rnd = [0u8; 16];
     crate::fs::file::random_bytes(&mut rnd);
     let random = push_bytes(&rnd, &mut sp);
-    let mut env_ptrs = Vec::new();
-    for e in envp { env_ptrs.push(push_str(e, &mut sp)); }
-    let mut arg_ptrs = Vec::new();
-    for a in argv { arg_ptrs.push(push_str(a, &mut sp)); }
     sp &= !0xF;
     let hwcap = crate::arch::cpu::cpuid(1, 0).edx as u64;
     let auxv: [(u64, u64); 19] = [
@@ -242,13 +247,16 @@ fn load32(space: &AddressSpace, d: &[u8], argv: &[String], envp: &[String], exec
         b.push(0);
         push_bytes(&b, sp)
     };
+    // (the order of the strings: see load())
     let execfn_p = push_str(execfn, &mut sp);
+    let mut env_ptrs: Vec<u64> = envp.iter().rev().map(|e| push_str(e, &mut sp)).collect();
+    env_ptrs.reverse();
+    let mut arg_ptrs: Vec<u64> = argv.iter().rev().map(|a| push_str(a, &mut sp)).collect();
+    arg_ptrs.reverse();
     let platform = push_str("i686", &mut sp);
     let mut rnd = [0u8; 16];
     crate::fs::file::random_bytes(&mut rnd);
     let random = push_bytes(&rnd, &mut sp);
-    let env_ptrs: Vec<u64> = envp.iter().map(|e| push_str(e, &mut sp)).collect();
-    let arg_ptrs: Vec<u64> = argv.iter().map(|a| push_str(a, &mut sp)).collect();
     sp &= !0xF;
     let hwcap = crate::arch::cpu::cpuid(1, 0).edx as u64;
     let auxv: [(u64, u64); 19] = [

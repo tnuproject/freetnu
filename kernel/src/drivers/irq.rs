@@ -141,6 +141,7 @@ pub fn dispatch(vector: u8) {
     let i = (vector - FIRST) as usize;
     if i >= 64 { return; }
     TOTAL[i].fetch_add(1, Ordering::Relaxed);
+    crate::rng::interrupt();
     let now = crate::arch::pit::uptime_ms() as u32;
     if now.wrapping_sub(WINDOW[i].load(Ordering::Relaxed)) >= 1000 { WINDOW[i].store(now, Ordering::Relaxed); COUNT[i].store(0, Ordering::Relaxed); }
     let n = COUNT[i].fetch_add(1, Ordering::Relaxed) + 1;

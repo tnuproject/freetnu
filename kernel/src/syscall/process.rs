@@ -171,12 +171,21 @@ fn sys_sigprocmask(how: u32, set: u64, old: u64) -> i64 {
 
 fn sys_sigsuspend(tf: &mut TrapFrame, mask: u64) -> i64 {
     let m: u64 = match get(mask) { Ok(v) => v, Err(e) => return e };
-    proc::with_current(|p| {
-        if p.sig.saved_mask.is_none() { p.sig.saved_mask = Some(p.sig.mask); }
-        p.sig.mask = m & !UNBLOCKABLE;
-    });
+    proc::with_current(|p| p.sig.wait_with(m & !UNBLOCKABLE));
     proc::block_current(tf, Block::Forever);
     0
+}
+
+/// ppoll, pselect6, epoll_pwait: wait with the signal mask at `mask` (0: the
+/// present one). It stays while the task is blocked, also when the call is
+/// restarted; `dispatch_inner` or the handler that ends the wait puts the old
+/// one back.
+pub fn wait_mask(mask: u64, size: u64) -> Result<(), i64> {
+    if mask == 0 { return Ok(()); }
+    if size != 8 { return Err(EINVAL); }
+    let m: u64 = get(mask)?;
+    proc::with_current(|p| p.sig.wait_with(m & !UNBLOCKABLE));
+    Ok(())
 }
 
 fn sys_sigtimedwait(tf: &mut TrapFrame, set: u64, info: u64, ts: u64) -> i64 {
@@ -389,12 +398,11 @@ fn sys_prlimit(pid: u32, res: u32, new: u64, old: u64) -> i64 {
 
 fn sys_sysinfo_linux(out: u64) -> i64 {
     let (total, free) = crate::mm::pmm::stats();
-    let (ht, hu) = crate::mm::heap::stats();
     let mut b = [0u8; 112];
     let w = |b: &mut [u8], o: usize, v: u64| b[o..o + 8].copy_from_slice(&v.to_le_bytes());
     w(&mut b, 0, crate::arch::pit::uptime_ms() / 1000);
-    w(&mut b, 32, total * 4096 + ht as u64);
-    w(&mut b, 40, free * 4096 + (ht - hu) as u64);
+    w(&mut b, 32, total * 4096);
+    w(&mut b, 40, free * 4096);
     b[80..82].copy_from_slice(&(proc::count() as u16).to_le_bytes());
     b[104..108].copy_from_slice(&1u32.to_le_bytes());
     match put_bytes(out, &b) { Ok(()) => 0, Err(e) => e }
@@ -409,7 +417,7 @@ fn sys_sysinfo_tnu(out: u64) -> i64 {
     let (ht, hu) = crate::mm::heap::stats();
     let (nodes, bytes) = vfs::count_nodes(&vfs::root());
     let si = TnuSysInfo {
-        uptime_ms: crate::arch::pit::uptime_ms(), total_kb: total * 4 + ht as u64 / 1024, free_kb: free * 4 + (ht - hu) as u64 / 1024,
+        uptime_ms: crate::arch::pit::uptime_ms(), total_kb: total * 4, free_kb: free * 4,
         procs: proc::count() as u64, heap_total: ht as u64, heap_used: hu as u64, boot_time: crate::time::boot_time(),
         fs_nodes: nodes as u64, fs_bytes: bytes,
     };
@@ -849,7 +857,9 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
     }
     drop(closed);
     drop(old_space);
-    crate::syscall::ipc::exec(proc::with_current(|p| p.tgid));
+    let tgid = proc::with_current(|p| p.tgid);
+    crate::syscall::ipc::exec(tgid);
+    proc::exec_signals(tgid);
     proc::fxrstor_from(&proc::fresh_fpu());
     proc::vfork_release(pid);
     *tf = TrapFrame {

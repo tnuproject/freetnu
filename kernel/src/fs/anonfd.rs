@@ -24,6 +24,12 @@ impl TimerFd {
         n
     }
     pub fn ready(&self) -> bool { self.next_us != 0 && now_us() >= self.next_us }
+    /// Moves at every expiration, read or not.
+    pub fn edge(&self) -> u64 {
+        if !self.ready() { return 0; }
+        let n = if self.interval_us == 0 { 0 } else { (now_us() - self.next_us) / self.interval_us };
+        super::epoll::fold(&[self.next_us, n])
+    }
     /// (remaining µs, interval µs) for timerfd_gettime.
     pub fn get(&self) -> (u64, u64) {
         if self.next_us == 0 { return (0, self.interval_us); }

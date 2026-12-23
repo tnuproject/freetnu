@@ -5,7 +5,6 @@ pub mod e1000;
 pub mod iwx;
 pub mod r8169;
 pub mod rtl8139;
-pub mod virtio_net;
 pub mod wlsim;
 
 use crate::drivers::pci::{self, PciDevice};
@@ -55,12 +54,15 @@ pub fn spin_ms(ms: u64) {
     while crate::arch::pit::uptime_ms() < end && guard < ms * 2_000_000 { core::hint::spin_loop(); guard += 1; }
 }
 
-pub fn register(name_prefix: &str, mac: [u8; 6], drv: Box<dyn NetDriver>, wlan: bool) {
+pub fn register(name_prefix: &str, mac: [u8; 6], drv: Box<dyn NetDriver>, wlan: bool) { register_mtu(name_prefix, mac, drv, wlan, 1500) }
+
+/// `register` for a link whose MTU the device dictates (virtio-net in a cloud).
+pub fn register_mtu(name_prefix: &str, mac: [u8; 6], drv: Box<dyn NetDriver>, wlan: bool, mtu: usize) {
     let desc = drv.describe();
     let mut name = alloc::string::String::new();
     crate::net::with(|n| {
         name = n.unit_name(name_prefix);
-        let mut ifp = Ifnet::new(&name, mac, 1500, 0, drv);
+        let mut ifp = Ifnet::new(&name, mac, mtu, 0, drv);
         if wlan {
             ifp.kind = crate::net::iface::IfKind::Wlan;
             ifp.wlan = Some(Box::new(crate::net::wlan::Vap::new()));
@@ -86,8 +88,11 @@ pub fn probe() {
             if let Some((mac, drv)) = iwx::attach(&d) { register("wlan", mac, drv, true); }
             continue;
         }
+        if d.vendor == 0x1af4 && matches!(d.device, 0x1000 | 0x1041) {
+            if let Some((mac, drv, mtu)) = crate::drivers::virtio::net::attach(&d) { register_mtu("vtnet", mac, drv, false, mtu); }
+            continue;
+        }
         let r: Option<(&str, [u8; 6], Box<dyn NetDriver>)> = match (d.vendor, d.device) {
-            (0x1af4, 0x1000) | (0x1af4, 0x1041) => virtio_net::attach(&d).map(|(m, b)| ("vtnet", m, b)),
             (0x8086, id) if e1000::supported(id) => e1000::attach(&d).map(|(m, b)| ("em", m, b)),
             (0x10ec, 0x8139) => rtl8139::attach(&d).map(|(m, b)| ("rl", m, b)),
             (0x10ec, 0x8168) | (0x10ec, 0x8169) | (0x10ec, 0x8161) | (0x10ec, 0x8136) | (0x1186, 0x4300) => r8169::attach(&d).map(|(m, b)| ("re", m, b)),

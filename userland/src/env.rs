@@ -32,3 +32,10 @@ pub fn set_var(k: &str, v: &str) {
     if let Some(x) = e.iter_mut().find(|kv| kv.split('=').next() == Some(k)) { *x = entry; } else { e.push(entry); }
 }
 pub fn remove_var(k: &str) { ENV.lock().retain(|kv| kv.split('=').next() != Some(k)); }
+
+/// The language of the system (LANG= in /etc/locale.conf, written by the installers).
+pub fn system_lang() -> String {
+    crate::fs::read_to_string("/etc/locale.conf").unwrap_or_default().lines()
+        .find_map(|l| l.trim().strip_prefix("LANG=")).map(|v| v.trim_matches(|c| c == '"' || c == '\'')).filter(|v| !v.is_empty())
+        .map(String::from).unwrap_or_else(|| String::from("C.UTF-8"))
+}
