@@ -41,6 +41,8 @@ pub enum Kind {
     Symlink(String),
     /// AF_UNIX socket bound to a path
     Socket(usize),
+    /// named pipe
+    Fifo(crate::fs::file::PipeRef),
     /// Regular file kept in shared pages (memfd, /dev/shm, RAM files mapped
     /// MAP_SHARED): every mapping sees the same memory.
     Shm(Arc<crate::mm::shm::ShmObj>),
@@ -142,6 +144,7 @@ impl Node {
             Kind::Dev(_) => S_IFCHR,
             Kind::Symlink(_) => S_IFLNK,
             Kind::Socket(_) => 0o140000,
+            Kind::Fifo(_) => S_IFIFO,
         }
     }
     pub fn size(&self) -> u64 {

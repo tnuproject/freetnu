@@ -180,8 +180,16 @@ pub fn set_cwd(at: At) -> i64 {
     if !n.is_dir() { return ENOTDIR; }
     let (uid, gid) = creds();
     if !vfs::access(&n, uid, gid, 1) { return EACCES; }
-    let path = at.path.clone();
+    let mut path = at.path.clone();
     let pos = at.pos();
+    if pos.is_none() {
+        // where it really is, not the symbolic links that led there
+        let r = mount::global_pos();
+        if let Ok(f) = mount::walk_from(&r, (*r).clone(), &path, true, None) {
+            let real = mount::show_path("", Some(&f.pos), None);
+            if f.missing.is_none() && !real.is_empty() && vfs::lookup(&real, true).is_ok_and(|x| Arc::ptr_eq(&x, &n)) { path = real; }
+        }
+    }
     proc::with_current(|p| {
         // an ordinary task goes on with the path alone if that leads there
         p.cwd_at = if p.view.is_none() && pos.as_ref().is_some_and(|x| x.ns.is_none()) { None } else { pos };

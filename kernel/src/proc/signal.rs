@@ -180,6 +180,7 @@ pub fn deliver(tf: &mut TrapFrame) {
         }
         if interrupted {
             p.deadline = 0;
+            p.opening = None;
             let in_suspend = p.sig.saved_mask.is_some();
             // signal(7): waits that never restart, whatever the handler asks for
             // (poll, select, nanosleep, epoll, sigtimedwait, semop, msgrcv, msgsnd)

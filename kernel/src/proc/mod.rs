@@ -39,6 +39,9 @@ pub enum Block {
     Tty(u8),
     PipeRead(PipeRef),
     PipeWrite(PipeRef),
+    /// open() of a FIFO: until its side (0 readers, 1 writers) was opened
+    /// more often than this
+    Fifo(PipeRef, usize, u64),
     Child(i64),
     Until(u64), // uptime ms
     /// poll/select/epoll/sockets: wake when any file is ready or at deadline (0 = none)
@@ -111,6 +114,8 @@ pub struct Process {
     pub start_ms: u64,
     pub cpu_ms: u64,
     pub deadline: u64,
+    /// The FIFO this task is opening, and Block::Fifo's count.
+    pub opening: Option<(FileRef, u64)>,
     pub fpu: Box<Fpu>,
     pub fs_base: u64,
     pub sig: signal::SigState,
@@ -318,7 +323,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         pid, tgid: pid, ppid: 0, pgid: pid, sid: pid, uid: 0, ruid: 0, suid: 0, gid: 0, rgid: 0, groups: Vec::new(),
         name: String::from(name), exe: String::new(), cmdline: Vec::new(),
         state: State::Ready, gate: Mutex::new(Gate::default()), kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), view: None, cwd_at: None, exe_at: None,
-        umask: 0o022, nofile: (DEF_FDS, MAX_FDS), brk_start: 0, brk: 0, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
+        umask: 0o022, nofile: (DEF_FDS, MAX_FDS), brk_start: 0, brk: 0, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0, opening: None,
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: false, interrupted: false,
         autoreap: false, exit_signal: 17, alarm_ms: 0, vfork_parent: 0, on_cpu: 0, home: 0, c32: Compat::default(),
         cred: cred::Cred::root(), userns: None, pdeath: 0, dumpable: 1, subreaper: false,
@@ -437,7 +442,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         state: State::Ready, gate: Mutex::new(Gate::default()), kstack, frame, space,
         files: if flags & CLONE_FILES != 0 { parent.files.clone() } else { parent.files.lock().duplicate() },
         cwd: parent.cwd.clone(), view: parent.view.clone(), cwd_at: parent.cwd_at.clone(), exe_at: parent.exe_at.clone(), umask: parent.umask, nofile: parent.nofile,
-        brk_start: parent.brk_start, brk: parent.brk, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0,
+        brk_start: parent.brk_start, brk: parent.brk, start_ms: pit::uptime_ms(), cpu_ms: 0, deadline: 0, opening: None,
         fpu, fs_base,
         sig: parent.sig.inherit(), clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 },
         futex_woken: false, interrupted: false, autoreap: thread,
@@ -754,6 +759,7 @@ fn look(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
             Block::Tty(n) => crate::tty::has_input(*n as usize),
             Block::PipeRead(pp) => { let g = pp.lock(); !g.buf.is_empty() || g.writers == 0 }
             Block::PipeWrite(pp) => { let g = pp.lock(); g.buf.len() < crate::fs::file::PIPE_CAP || g.readers == 0 }
+            Block::Fifo(pp, side, seen) => pp.lock().opened[*side] != *seen,
             Block::Until(t) => pit::uptime_ms() >= *t,
             Block::Files(fs, dl) => (*dl != 0 && pit::uptime_ms() >= *dl) || fs.iter().any(|(f, ev)| crate::fs::file::poll(f) & (if *ev & crate::fs::file::POLL_EXACT != 0 { *ev & !crate::fs::file::POLL_EXACT } else { *ev | 0x18 }) != 0),
             Block::Epoll(e, dl) => (*dl != 0 && pit::uptime_ms() >= *dl) || e.lock().ready(),

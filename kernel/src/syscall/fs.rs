@@ -20,7 +20,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         191..=193 => sys_getxattr(n - 191, a, b, c, d),
         194..=196 => sys_listxattr(n - 194, a, b, c),
         197..=199 => sys_removexattr(n - 197, a, b),
-        2 => sys_openat(AT_FDCWD, a, b as u32, c as u32),
+        2 => sys_openat(tf, AT_FDCWD, a, b as u32, c as u32),
         3 => close_fd(a),
         4 => sys_fstatat(AT_FDCWD, a, b, 0),
         5 => sys_fstat(a, b),
@@ -51,7 +51,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         82 => sys_renameat(AT_FDCWD, a, AT_FDCWD, b, 0),
         83 => sys_mkdirat(AT_FDCWD, a, b as u32),
         84 => sys_unlinkat(AT_FDCWD, a, AT_REMOVEDIR),
-        85 => sys_openat(AT_FDCWD, a, (O_CREAT | O_WRONLY | O_TRUNC) as u32, b as u32),
+        85 => sys_openat(tf, AT_FDCWD, a, (O_CREAT | O_WRONLY | O_TRUNC) as u32, b as u32),
         86 => sys_linkat(AT_FDCWD, a, AT_FDCWD, b, 0),
         87 => sys_unlinkat(AT_FDCWD, a, 0),
         88 => sys_symlinkat(a, AT_FDCWD, b),
@@ -74,7 +74,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         232 => sys_epoll_wait(tf, a, b, c as i32, d as i32 as i64),
         233 => sys_epoll_ctl(a, b as u32, c, d),
         235 => sys_utime(AT_FDCWD, a, b, 2),
-        257 => sys_openat(a as i64, b, c as u32, d as u32),
+        257 => sys_openat(tf, a as i64, b, c as u32, d as u32),
         258 => sys_mkdirat(a as i64, b, c as u32),
         259 => sys_mknodat(a as i64, b, c as u32),
         260 => sys_fchownat(a as i64, b, c as u32, d as u32, e),
@@ -155,11 +155,13 @@ pub fn stat_node(n: &Node) -> Stat {
 
 fn stat_file(f: &FileRef) -> Stat {
     if let Some(n) = file::node_of(f) { return stat_node(&n); }
+    let fifo = f.lock().fifo.as_ref().map(|x| x.0.clone());
+    if let Some(n) = fifo { return stat_node(&n); }
     let g = f.lock();
     let (mode, size, ino) = match &g.kind {
         FileKind::Snapshot(d) => (vfs::S_IFREG | 0o444, d.len() as i64, 0),
         FileKind::Socket(s) => (0o140000 | 0o777, 0, s.id as u64),
-        FileKind::PipeRead(p) | FileKind::PipeWrite(p) => (vfs::S_IFIFO | 0o600, p.lock().buf.len() as i64, Arc::as_ptr(p) as u64 & 0xffffff),
+        FileKind::PipeRead(p) | FileKind::PipeWrite(p) | FileKind::PipeBoth(p) => (vfs::S_IFIFO | 0o600, p.lock().buf.len() as i64, Arc::as_ptr(p) as u64 & 0xffffff),
         _ => (0o600, 0, 0),
     };
     let now = crate::time::now() as i64;
@@ -223,7 +225,22 @@ fn sys_statfs(path: Option<u64>, fd: Option<u64>, out: u64) -> i64 {
 
 fn umask() -> u32 { proc::with_current(|p| p.umask) }
 
-fn sys_openat(dirfd: i64, p: u64, flags: u32, mode: u32) -> i64 {
+/// The end of open() on a FIFO: it waits for somebody at the other side.
+fn finish_fifo(tf: &mut TrapFrame, f: FileRef, seen: u64) -> i64 {
+    let (p, other, flags) = { let g = f.lock(); match &g.kind { FileKind::PipeRead(p) => (p.clone(), 1, g.flags), FileKind::PipeWrite(p) => (p.clone(), 0, g.flags), _ => { let fl = g.flags; drop(g); return alloc_fd(f, fl & O_CLOEXEC != 0); } } };
+    let there = { let g = p.lock(); g.opened[other] != seen || (if other == 1 { g.writers } else { g.readers }) > 0 };
+    if !there && flags & O_NONBLOCK != 0 && other == 0 { return -6; } // ENXIO
+    if !there && flags & O_NONBLOCK == 0 {
+        proc::with_current(|p| p.opening = Some((f, seen)));
+        proc::block_current(tf, proc::Block::Fifo(p, other, seen));
+        return 0;
+    }
+    f.lock().flags &= !O_CLOEXEC;
+    alloc_fd(f, flags & O_CLOEXEC != 0)
+}
+
+fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32) -> i64 {
+    if let Some((f, seen)) = proc::with_current(|p| p.opening.take()) { return finish_fifo(tf, f, seen); }
     let follow = flags & O_NOFOLLOW == 0;
     let mut at = match upath_at(dirfd, p, follow) { Ok(x) => x, Err(e) => return e };
     let (uid, gid) = creds();
@@ -263,6 +280,12 @@ fn sys_openat(dirfd: i64, p: u64, flags: u32, mode: u32) -> i64 {
             if let Kind::Shm(o) = &g.kind { o.truncate(0); g.mtime = crate::time::now(); g.mark(0); }
         }
         vfs::ensure(&node);
+    }
+    let fifo = if let Kind::Fifo(p) = &node.inner.lock().kind { Some(p.clone()) } else { None };
+    if let (Some(p), true) = (fifo, flags & O_PATH == 0) {
+        let (f, seen) = file::open_fifo(&node, p, path, flags & !(O_CREAT | O_EXCL | O_TRUNC));
+        if let Some(pos) = at.pos() { f.lock().place(pos); }
+        return finish_fifo(tf, f, seen);
     }
     let dev = if let Kind::Dev(d) = node.inner.lock().kind { Some(d) } else { None };
     let (node, path) = match dev {
@@ -608,12 +631,12 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
         // inotify, or it never drains the queue and spins at 100% CPU)
         let g = f.lock();
         let n: Option<usize> = match &g.kind {
-            FileKind::PipeRead(p) => Some(p.lock().buf.len()),
+            FileKind::PipeRead(p) | FileKind::PipeBoth(p) => Some(p.lock().buf.len()),
             FileKind::Inotify(i) => Some(i.lock().queue.len()),
             FileKind::EventFd(_) | FileKind::TimerFd(_) => Some(8),
             FileKind::Snapshot(v) => Some(v.len().saturating_sub(g.offset as usize)),
             FileKind::Node(n) => {
-                let dev = matches!(n.inner.lock().kind, Kind::Dev(_) | Kind::Dir(_) | Kind::Socket(_));
+                let dev = matches!(n.inner.lock().kind, Kind::Dev(_) | Kind::Dir(_) | Kind::Socket(_) | Kind::Fifo(_));
                 if dev { None } else { Some(n.size().saturating_sub(g.offset) as usize) }
             }
             _ => None,
@@ -750,7 +773,7 @@ fn sys_getdents(fd: u64, buf: u64, len: u64, is64: bool) -> i64 {
         let mut v = vec![(node.ino, 4u8, String::from(".")), (node.ino, 4u8, String::from(".."))];
         for (name, n) in m.iter() {
             let t = if Arc::ptr_eq(n, &node) { 4 } else {
-                match n.inner.lock().kind { Kind::Dir(_) => 4, Kind::File(_) | Kind::Proc(_) | Kind::Shm(_) => 8, Kind::Dev(_) => 2, Kind::Symlink(_) => 10, Kind::Socket(_) => 12 }
+                match n.inner.lock().kind { Kind::Dir(_) => 4, Kind::File(_) | Kind::Proc(_) | Kind::Shm(_) => 8, Kind::Dev(_) => 2, Kind::Symlink(_) => 10, Kind::Socket(_) => 12, Kind::Fifo(_) => 1 }
             };
             v.push((n.ino, t, name.clone()));
         }
@@ -814,6 +837,7 @@ fn sys_mkdirat(dirfd: i64, p: u64, mode: u32) -> i64 { make(dirfd, p, Kind::Dir(
 fn sys_mknodat(dirfd: i64, p: u64, mode: u32) -> i64 {
     match mode & vfs::S_IFMT {
         0 | 0o100000 => make(dirfd, p, Kind::File(Vec::new()), mode & 0o7777 & !umask()),
+        vfs::S_IFIFO => make(dirfd, p, Kind::Fifo(Arc::new(spin::Mutex::new(file::Pipe::new()))), mode & 0o7777 & !umask()),
         _ => match upath_at(dirfd, p, false).and_then(|at| at.creatable()) { Ok(_) => EPERM, Err(e) => e },
     }
 }
@@ -1047,7 +1071,7 @@ fn sys_faccessat(dirfd: i64, p: u64, mode: u32, flags: u64) -> i64 {
     let at = match upath_at(dirfd, p, flags & AT_SYMLINK_NOFOLLOW == 0) { Ok(x) => x, Err(e) => return e };
     let n = match at.node() { Ok(n) => n, Err(e) => return e };
     if mode == 0 { return 0; }
-    let (ouid, ogid, special) = { let g = n.inner.lock(); (g.uid, g.gid, matches!(g.kind, Kind::Dev(_) | Kind::Socket(_))) };
+    let (ouid, ogid, special) = { let g = n.inner.lock(); (g.uid, g.gid, matches!(g.kind, Kind::Dev(_) | Kind::Socket(_) | Kind::Fifo(_))) };
     // with the real ids, or the effective ones (AT_EACCESS)
     let (uid, gid, over) = proc::with_current(|p| {
         if flags & 0x200 != 0 || p.ruid == p.uid && p.rgid == p.gid { (p.uid, p.gid, p.inode_capable(ouid, ogid, CAP_DAC_OVERRIDE)) }

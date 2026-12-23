@@ -140,6 +140,7 @@ fn stacks(pid: u32, s: &mut String) {
             Block::Until(t) => { let _ = writeln!(s, "sleeps, {}", left(*t)); }
             Block::Tty(n) => { let _ = writeln!(s, "reads tty{}", n); }
             Block::PipeRead(q) => { let _ = writeln!(s, "reads {}", crate::fs::file::pipe_name(q)); }
+            Block::Fifo(..) => { let _ = writeln!(s, "opens a FIFO"); }
             Block::PipeWrite(q) => { let _ = writeln!(s, "writes {}", crate::fs::file::pipe_name(q)); }
             Block::Child(c) => { let _ = writeln!(s, "waits for child {}", c); }
             Block::Vfork(c) => { let _ = writeln!(s, "waits for vfork child {}", c); }

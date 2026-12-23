@@ -226,6 +226,7 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
         let b = matches!(p.state, State::Blocked(_));
         if !b && !matches!(p.state, State::Zombie(_)) {
             p.deadline = 0;
+            p.opening = None;
             if let Some(old) = p.sig.saved_mask {
                 // the end of a wait with a mask of its own. If nothing was
                 // ready but the mask lets a signal in, that ends it (also with

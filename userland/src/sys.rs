@@ -241,3 +241,34 @@ pub fn persist_install(dev: &str, overlay: Option<&str>) -> i64 {
     let o = overlay.map(cstr);
     unsafe { syscall3(506, d.as_ptr() as u64, o.as_ref().map(|v| v.as_ptr() as u64).unwrap_or(0), 0) }
 }
+
+// ---- signals
+core::arch::global_asm!(".global tnu_sigreturn", "tnu_sigreturn:", "mov eax, 15", "syscall", "ud2");
+extern "C" { fn tnu_sigreturn(); }
+/// Signals caught since they were last looked at: bit N for signal N.
+pub static CAUGHT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+extern "C" fn note(sig: i32) { CAUGHT.fetch_or(1 << (sig & 63), core::sync::atomic::Ordering::SeqCst); }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Sig { Default, Ignore, /// recorded in CAUGHT; calls it interrupts return EINTR
+    Catch }
+pub fn signal(sig: i32, h: Sig) -> i64 {
+    let f = match h { Sig::Default => 0, Sig::Ignore => 1, Sig::Catch => note as extern "C" fn(i32) as usize as u64 };
+    let act = [f, 0x0400_0000, tnu_sigreturn as unsafe extern "C" fn() as usize as u64, 0]; // SA_RESTORER
+    unsafe { syscall6(13, sig as u64, act.as_ptr() as u64, 0, 8, 0, 0) }
+}
+/// Is the signal ignored (as nohup leaves SIGHUP)?
+pub fn is_ignored(sig: i32) -> bool { let mut o = [0u64; 4]; unsafe { syscall6(13, sig as u64, 0, o.as_mut_ptr() as u64, 8, 0, 0); } o[0] == 1 }
+
+pub fn fcntl(fd: i32, cmd: i32, arg: u64) -> i64 { unsafe { syscall3(72, fd as u64, cmd as u64, arg) } }
+pub fn umask(m: u32) -> u32 { unsafe { syscall3(95, m as u64, 0, 0) as u32 } }
+pub fn memfd(name: &str) -> i64 { let n = cstr(name); unsafe { syscall3(319, n.as_ptr() as u64, 0, 0) } }
+/// May this process read (4), write (2) or run (1) the file? With its effective ids.
+pub fn access(p: &str, mode: u32) -> bool { let c = cstr(p); unsafe { syscall6(439, -100i64 as u64, c.as_ptr() as u64, mode as u64, 0x200, 0, 0) == 0 || syscall3(21, c.as_ptr() as u64, mode as u64, 0) == 0 } }
+/// User and system time of this process, then of its children, in 1/100 s.
+pub fn times() -> [u64; 4] { let mut t = [0u64; 4]; unsafe { syscall3(100, t.as_mut_ptr() as u64, 0, 0); } t }
+/// Soft and hard limit; `new` sets both.
+pub fn rlimit(res: u32, new: Option<[u64; 2]>) -> Result<[u64; 2], i64> {
+    let mut old = [0u64; 2];
+    let r = unsafe { syscall6(302, 0, res as u64, new.as_ref().map_or(0, |n| n.as_ptr() as u64), old.as_mut_ptr() as u64, 0, 0) };
+    if r < 0 { Err(r) } else { Ok(old) }
+}

@@ -1,0 +1,40 @@
+#### sed gnu
+printf 'a\nb\nc\nd\n' | sed -n '1~2p'; echo hello | sed 's/.*/\U&/'; echo 'hello world' | sed -E 's/(\w+) (\w+)/\u\1 \U\2\E!/'; echo a | sed 'a after'; printf '1\n2\n3\n' | sed '2,+1d'; echo FoO | sed 's/foo/x/I'
+#> a
+#> c
+#> HELLO
+#> Hello WORLD!
+#> a
+#> after
+#> 1
+#> x
+echo x > f; sed -i 's/x/y/' f; cat f; sed -i.bak 's/y/z/' f; cat f f.bak; rm f f.bak; echo 'a+b' | sed 's/a+/X/'; echo aab | sed 's/a\+/X/'; echo 'x1' | sed 's/[[:digit:]]/N/'
+#> y
+#> z
+#> y
+#> Xb
+#> Xb
+#> xN
+#### timeout
+timeout 0.2 sleep 5; echo $?; timeout 5 sh -c 'exit 3'; echo $?; timeout 5 echo ok; timeout -s KILL 0.2 sleep 5; echo $?
+#> 124
+#> 3
+#> ok
+#> 137
+#### sums
+printf abc | md5sum; printf abc | sha1sum; printf abc | sha256sum | cut -c1-16; printf abc | sha512sum | cut -c1-16
+#> 900150983cd24fb0d6963f7d28e17f72  -
+#> a9993e364706816aba3e25717850c26c9cd0d89d  -
+#> ba7816bf8f01cfea
+#> ddaf35a193617aba
+#### awk gnu
+awk 'BEGIN{print gensub(/(a)(b)/, "\\2\\1", "g", "abab"); print length("é"), strftime("%Y", 0)}'
+#> baba
+#> 1 1970
+#### find gnu
+mkdir -p q/r; echo hi > q/r/f; find q -printf '%p %y %d\n'; find q -mindepth 1 -type f -printf '%f %s\n'; find q -name f -quit; find . -path './q/*' -type f; rm -r q
+#> q d 0
+#> q/r d 1
+#> q/r/f f 2
+#> f 3
+#> ./q/r/f
