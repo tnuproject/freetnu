@@ -398,6 +398,35 @@ fn apply_overlay(entries: &[tar::Entry]) -> Result<usize, String> {
     Ok(n)
 }
 
+/// What a system installed by a version before 0.5.1 needs besides new files.
+/// The hook of every update runs this from the new system, because the program
+/// that applies the update is the old one.
+fn migrate() -> i32 {
+    if sys::geteuid() != 0 { eprintln!("tnu-update: must be run as root"); return 1; }
+    if live() { return 0; }
+    // the old program wrote the live system's texts here: how to know it
+    let file = |p: &str| fs::read_to_string(&format!("/{}", p)).ok();
+    if !file("etc/issue").is_some_and(|t| t.contains("sysinstall")) { return 0; }
+    // every account had 0 as the day of its last password change: "change it now"
+    let day = tnu::users::today().to_string();
+    let shadow: String = file("etc/shadow").unwrap_or_default().lines().map(|l| {
+        let mut f: Vec<&str> = l.split(':').collect();
+        if f.len() > 2 && f[2] == "0" { f[2] = &day; }
+        format!("{}\n", f.join(":"))
+    }).collect();
+    if !shadow.is_empty() {
+        if let Err(e) = tnu::bootd::put("/etc/shadow", shadow.as_bytes(), 0o600) { eprintln!("tnu-update: /etc/shadow: {}", sys::strerror(e)); return 1; }
+    }
+    // replaced by 70-firstboot
+    for p in ["/etc/bootd/services/70-firstboot-fetch.service", "/etc/bootd/scripts/firstboot-fetch.sh"] { sys::unlink(p); }
+    let sums = fs::read_to_string(ETC_SUMS).unwrap_or_default();
+    let _ = fs::write(ETC_SUMS, tnu::setup::installed_sums(&sums, file).as_bytes());
+    for p in ["etc/motd", "etc/os-release", "etc/issue"] {
+        if let Some(n) = file(p).and_then(|t| tnu::setup::installed_form(p, &t)) { let _ = tnu::bootd::put(&format!("/{}", p), n.as_bytes(), 0o644); }
+    }
+    0
+}
+
 fn apply(path: Option<&String>, yes: bool) -> i32 {
     if sys::geteuid() != 0 { eprintln!("tnu-update: must be run as root"); return 1; }
     if live() && !env::args().iter().any(|x| x == "--live") {
@@ -518,6 +547,7 @@ fn main() -> i32 {
                 Err(e) => { eprintln!("tnu-update: {}", e); 1 }
             }
         }
+        Some("migrate") => migrate(),       // for the hook of an update
         Some("rollback") => {
             if sys::geteuid() != 0 { eprintln!("tnu-update: must be run as root"); return 1; }
             let Some(s) = snap::list().into_iter().filter(|s| s.kind == "pre-update").last() else { eprintln!("tnu-update: no pre-update snapshot found"); return 1 };

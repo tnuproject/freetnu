@@ -105,6 +105,7 @@ def build_bundle(version, codename, notes, overlay=None):
         manifest = (f"Version: {version}\nCodename: {codename}\nReleased: {time.strftime('%Y-%m-%d', time.gmtime(now))}\n"
                     f"Notes: {notes}\n").encode()
         add_bytes("UPDATE/manifest", manifest)
+        add_bytes("UPDATE/post-update", b"/usr/sbin/tnu-update migrate\n", 0o755)
 
         if overlay:
             with tarfile.open(overlay) as o:

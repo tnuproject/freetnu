@@ -8,10 +8,12 @@
 .Nd send ICMP echo requests to a host
 .Sh SYNOPSIS
 .Nm
-.Op Fl 46
+.Op Fl 46nq
 .Op Fl c Ar count
 .Op Fl i Ar interval
 .Op Fl s Ar size
+.Op Fl W Ar timeout
+.Op Fl w Ar deadline
 .Ar host
 .Nm ping6
 .Op Fl c Ar count
@@ -57,23 +59,35 @@ Prefer an IPv6 address.
 .It Fl c Ar count
 Stop after
 .Ar count
-requests, 65535 at most.
+requests.
 Without the option
 .Nm
-stops after 65535 requests, or when it is interrupted.
+goes on until it is interrupted.
 .It Fl i Ar interval
 Wait
 .Ar interval
 seconds between two requests; fractions are allowed.
 The default is 1, the minimum 0.2.
+.It Fl n
+Ignored: addresses are always printed as numbers.
+.It Fl q
+Print only the first line and the summary.
 .It Fl s Ar size
 Send
 .Ar size
 bytes of data after the ICMP header.
 The default is 56, the maximum 1400.
+.It Fl W Ar timeout
+Wait
+.Ar timeout
+seconds for each reply.
+The default is the interval, and at least one second.
+.It Fl w Ar deadline
+Stop after
+.Ar deadline
+seconds, however many requests were sent.
 .El
 .Pp
-A reply is waited for during the interval, and for at least one second.
 The time is measured in whole milliseconds.
 .Pp
 .Nm

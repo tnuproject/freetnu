@@ -143,29 +143,50 @@ fn cksum(d: &[u8]) -> u16 {
 
 fn ping(a: &[String], force6: bool) -> i32 {
     let mut count: u32 = u32::MAX; let mut target = None; let mut v6 = force6; let mut interval = 1000u64; let mut size = 56usize;
+    let (mut quiet, mut wait_ms, mut end_ms) = (false, 0u64, u64::MAX);
+    let usage = "usage: ping [-46nq] [-c count] [-i interval] [-s size] [-W timeout] [-w deadline] host";
+    let ms = |v: &str| v.parse::<f64>().ok().filter(|f| *f >= 0.0).map(|f| (f * 1000.0) as u64);
     let mut i = 0;
     while i < a.len() {
-        match a[i].as_str() { "-c" => { i += 1; count = a.get(i).and_then(|s| s.parse().ok()).unwrap_or(4); } "-6" => v6 = true, "-4" => {}
-            "-i" => { i += 1; interval = a.get(i).and_then(|s| s.parse::<f64>().ok()).map(|f| (f * 1000.0) as u64).unwrap_or(1000).max(200); }
-            "-s" => { i += 1; size = a.get(i).and_then(|s| s.parse().ok()).unwrap_or(56).min(1400); }
-            s => target = Some(String::from(s)) }
+        let s = a[i].as_str();
         i += 1;
+        if s.len() < 2 || !s.starts_with('-') { target = Some(String::from(s)); continue; }
+        for (k, c) in s.char_indices().skip(1) {
+            match c {
+                '4' | 'n' => {} '6' => v6 = true, 'q' => quiet = true,
+                'c' | 'i' | 's' | 'W' | 'w' => {
+                    // the rest of this word, or the next one
+                    let v = if k + 1 < s.len() { &s[k + 1..] } else { i += 1; a.get(i - 1).map_or("", |x| x.as_str()) };
+                    let ok = match c {
+                        'c' => v.parse().ok().filter(|n| *n > 0).map(|n| count = n),
+                        's' => v.parse::<usize>().ok().map(|n| size = n.min(1400)),
+                        'i' => ms(v).map(|n| interval = n.max(200)),
+                        'W' => ms(v).map(|n| wait_ms = n.max(1)),
+                        _ => ms(v).map(|n| end_ms = n),
+                    };
+                    if ok.is_none() { eprintln!("ping: invalid value for -{}: '{}'", c, v); return 2; }
+                    break;
+                }
+                _ => { eprintln!("ping: unknown option -{}\n{}", c, usage); return 2; }
+            }
+        }
     }
-    let Some(t) = target else { eprintln!("usage: ping [-c count] [-i interval] [-s size] [-6] host"); return 2 };
+    let wait_ms = if wait_ms == 0 { interval.max(1000) } else { wait_ms };
+    let Some(t) = target else { eprintln!("{}", usage); return 2 };
     let ips = match net::resolve(&t) { Ok(v) => v, Err(e) => { eprintln!("ping: {}", e); return 2; } };
     let Some(ip) = ips.iter().copied().find(|x| x.is_v6() == v6).or_else(|| ips.first().copied()) else { return 2 };
     let v6 = ip.is_v6();
     let fd = net::socket(if v6 { net::AF_INET6 } else { net::AF_INET }, net::SOCK_DGRAM | net::SOCK_CLOEXEC, if v6 { net::IPPROTO_ICMPV6 } else { net::IPPROTO_ICMP });
     if fd < 0 { eprintln!("ping: socket: {}", sys::strerror(fd)); return 2; }
     let fd = fd as i32;
-    net::set_timeout(fd, interval.max(1000));
+    net::set_timeout(fd, wait_ms);
     println!("PING {} ({}): {} data bytes", t, ip, size);
     let sa = net::sockaddr(ip, 0);
     let (mut sent, mut recv) = (0u32, 0u32);
     let (mut tmin, mut tmax, mut tsum) = (u64::MAX, 0u64, 0u64);
     let start = sys::clock_monotonic_ms();
     let mut seq: u16 = 0;
-    while seq as u32 % 0x10000 < count.min(0xffff) {
+    while sent < count && sys::clock_monotonic_ms() - start < end_ms {
         let mut p = vec![0u8; 8 + size];
         p[0] = if v6 { 128 } else { 8 };
         p[6..8].copy_from_slice(&seq.to_be_bytes());
@@ -176,7 +197,7 @@ fn ping(a: &[String], force6: bool) -> i32 {
         let r = net::sendto(fd, &p, Some(&sa));
         sent += 1;
         if r < 0 { println!("ping: sendto: {}", sys::strerror(r)); }
-        let deadline = t0 + interval.max(1000);
+        let deadline = t0 + wait_ms;
         let mut buf = [0u8; 2048];
         loop {
             let (n, from) = net::recvfrom(fd, &mut buf);
@@ -186,13 +207,13 @@ fn ping(a: &[String], force6: bool) -> i32 {
             if n >= 8 && buf[0] == (if v6 { 129 } else { 0 }) && u16::from_be_bytes([buf[6], buf[7]]) == seq {
                 let rtt = now - t0;
                 recv += 1; tmin = tmin.min(rtt); tmax = tmax.max(rtt); tsum += rtt;
-                println!("{} bytes from {}: icmp_seq={} time={} ms", n, from.map(|f| f.0.to_string()).unwrap_or_default(), seq, rtt);
+                if !quiet { println!("{} bytes from {}: icmp_seq={} time={} ms", n, from.map(|f| f.0.to_string()).unwrap_or_default(), seq, rtt); }
                 break;
             }
             if now >= deadline { break; }
         }
         seq = seq.wrapping_add(1);
-        if (seq as u32) >= count { break; }
+        if sent >= count { break; }
         let now = sys::clock_monotonic_ms();
         if now < t0 + interval { sys::sleep_ms(t0 + interval - now); }
     }
