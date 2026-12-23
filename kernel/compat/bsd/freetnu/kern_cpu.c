@@ -32,6 +32,8 @@ freetnu_cpu_init(void)
 	ci->ci_cpuid = 0;
 	ci->ci_flags = CPUF_PRESENT | CPUF_RUNNING | CPUF_PRIMARY;
 	ci->ci_ilevel = IPL_NONE;
+	/* as sched_init_cpu() does, for smr_call(9) */
+	SIMPLEQ_INIT(&ci->ci_schedstate.spc_deferred);
 }
 
 int

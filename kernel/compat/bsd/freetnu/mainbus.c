@@ -55,6 +55,12 @@ mainbus_attach(struct device *parent, struct device *self, void *aux)
 		    PCI_FLAGS_MSI_ENABLED;
 		config_found(self, &pba, mainbus_print);
 	}
+
+	/* USB is one bus here, whatever controllers it is on (usb.c) */
+	memset(&pba, 0, sizeof(pba));
+	pba.pba_busname = "usb";
+	pba.pba_dmat = &pci_bus_dma_tag;
+	config_found(self, &pba, mainbus_print);
 }
 
 int
@@ -64,6 +70,7 @@ mainbus_print(void *aux, const char *pnp)
 
 	if (pnp != NULL)
 		printf("%s at %s", pba->pba_busname, pnp);
-	printf(" bus %d", pba->pba_bus);
+	if (strcmp(pba->pba_busname, "pci") == 0)
+		printf(" bus %d", pba->pba_bus);
 	return (UNCONF);
 }

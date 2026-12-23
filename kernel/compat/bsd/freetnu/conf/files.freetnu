@@ -24,6 +24,14 @@ file	kern/kern_task.c
 file	kern/uipc_mbuf.c
 file	kern/uipc_mbuf2.c
 file	kern/kern_smr.c
+# USB devices attach to the one hub of freetnu/usb.c
+attach	uhub at mainbus with uhub_freetnu
+file	dev/usb/usbdi.c
+file	dev/usb/usbdi_util.c
+file	dev/usb/usb_mem.c
+file	dev/usb/usb_subr.c
+file	dev/usb/usb_quirks.c
+
 file	kern/dma_alloc.c
 file	crypto/arc4.c
 file	crypto/md5.c

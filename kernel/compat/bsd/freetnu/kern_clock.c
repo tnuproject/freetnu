@@ -5,6 +5,7 @@
  */
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/smr.h>
 #include <sys/kernel.h>
 #include <sys/time.h>
 #include <sys/timeout.h>
@@ -39,6 +40,12 @@ freetnu_hardclock(void)
 	jiffies++;
 	timeout_hardclock_update();
 	freetnu_intr_leave(s);
+	/*
+	 * What the idle loop does in OpenBSD: hand smr_call(9)'s functions
+	 * to their thread. C code runs with interrupts off, so none of it
+	 * is inside a read section now.
+	 */
+	smr_idle();
 }
 
 void

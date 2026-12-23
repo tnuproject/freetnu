@@ -246,6 +246,11 @@ freetnu_bsd_start(void)
 {
 	freetnu_kthread_run_deferred();
 	config_process_deferred_mountroot();
+	/*
+	 * The root file system is there: the hooks of devices that are
+	 * found later (USB) run at once. Nothing looks at the vnode.
+	 */
+	rootvp = (struct vnode *)&rootvp;
 	freetnu_wlsim_attach();
 	freetnu_kthread_exit();
 }
