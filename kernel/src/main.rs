@@ -284,6 +284,7 @@ extern "C" fn kmain() -> ! {
         drivers::drm::register_sysfs();
         let _ = vfs::create("/sys/dev/char/29:0", Kind::Symlink(String::from("../../devices/platform/simple-framebuffer.0/graphics/fb0")), 0o777, 0, 0);
     }
+    drivers::smbios::init();
     net::init();
     // the drivers from OpenBSD take the devices that are left
     compat::bsd::init();

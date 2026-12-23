@@ -12,9 +12,91 @@ corefiles	freetnu/conf/files.freetnu
 # (ARP, IP, routing, pf, bridges) is replaced by freetnu/net_stubs.c, and
 # received frames leave for the Rust stack in freetnu/if_freetnu.c.
 nofile		netinet/if_ether.c
+# loadfirmware(9) reads /lib/firmware (freetnu/firmload.c)
+nofile		dev/firmload.c
 
 mainbus0	at root
 pci*		at mainbus0
 
-em*		at pci?		# Intel PRO/1000
-vmx*		at pci?		# VMware vmxnet3
+# Ethernet: every driver OpenBSD has for PCI
+fxp*		at pci?		# EtherExpress 10/100B ethernet
+xl*		at pci?		# 3C9xx ethernet
+rl*		at pci?		# Realtek 81[23]9 ethernet
+epic*		at pci?		# SMC EPIC/100 ethernet
+vr*		at pci?		# VIA Rhine ethernet
+sis*		at pci?		# SiS 900/7016 ethernet
+se*		at pci?		# SiS 190/191 ethernet
+pcn*		at pci?		# AMD PCnet-PCI Ethernet
+dc*		at pci?		# 21143, "tulip" clone ethernet
+ti*		at pci?		# Alteon Tigon 1Gb ethernet
+skc*		at pci?		# SysKonnect GEnesis 984x
+mskc*		at pci?		# Marvell Yukon-2
+em*		at pci?		# Intel Pro/1000 ethernet
+ixgb*		at pci?		# Intel Pro/10Gb ethernet
+ix*		at pci?		# Intel 82598EB 10Gb ethernet
+ixv*		at pci?		# Virtual Function of Intel 82599
+ixl*		at pci?		# Intel Ethernet 700 Series
+iavf*		at pci?		# Intel Ethernet Adaptive VF
+ice*		at pci?		# Intel Ethernet 800 Series
+myx*		at pci?		# Myricom Myri-10G 10Gb ethernet
+oce*		at pci?		# Emulex OneConnect 10Gb ethernet
+txp*		at pci?		# 3com 3CR990
+bge*		at pci?		# Broadcom BCM57xx (aka Tigon3)
+bnx*		at pci?		# Broadcom BCM5706/5708 GigE
+re*		at pci?		# Realtek 8169/8169S/8110S
+rge*		at pci?		# Realtek 8125
+stge*		at pci?		# Sundance TC9021 GigE
+vge*		at pci?		# VIA VT612x
+nfe*		at pci?		# NVIDIA nForce Ethernet
+xge*		at pci?		# Neterion Xframe-I/II 10Gb ethernet
+thtc*		at pci?		# Tehuti Networks 10Gb ethernet
+gem*		at pci?		# Sun GEM 10/100/Gigabit
+cas*		at pci?		# Sun Cassini 100/Gigabit
+bce*		at pci?		# Broadcom BCM4401
+vic*		at pci?		# VMware VMXnet virtual interface
+vmx*		at pci?		# VMware VMXNET3 virtual interface
+et*		at pci?		# Agere/LSI ET1310
+age*		at pci?		# Attansic L1 Ethernet
+alc*		at pci?		# Attansic L1C/L1D/L2C Ethernet
+ale*		at pci?		# Attansic L1E Ethernet
+lii*		at pci?		# Attansic L2 Ethernet
+jme*		at pci?		# JMicron JMC250/JMC260 Ethernet
+bnxt*		at pci?		# Broadcom BCM573xx, BCM574xx
+mcx*		at pci?		# Mellanox ConnectX-4
+aq*		at pci?		# Aquantia aQtion Ethernet
+igc*		at pci?		# Intel I225 Ethernet
+ngbe*		at pci?		# WangXun WX1860 Ethernet
+de*		at pci?		# DC21X4X-based ethernet
+sk*		at skc?		# each port of above
+msk*		at mskc?		# each port of above
+tht*		at thtc?		# 
+exphy*		at mii?		# 3Com internal PHYs
+inphy*		at mii?		# Intel 82555 PHYs
+iophy*		at mii?		# Intel 82553 PHYs
+icsphy*		at mii?		# ICS 1890 PHYs
+lxtphy*		at mii?		# Level1 LXT970 PHYs
+nsphy*		at mii?		# NS and compatible PHYs
+nsphyter*		at mii?		# NS and compatible PHYs
+qsphy*		at mii?		# Quality Semi QS6612 PHYs
+luphy*		at mii?		# Lucent LU6612 PHY
+sqphy*		at mii?		# Seeq 8x220 PHYs
+rlphy*		at mii?		# Realtek 8139 internal PHYs
+mtdphy*		at mii?		# Myson MTD972 PHYs
+dcphy*		at mii?		# Digital Clone PHYs
+acphy*		at mii?		# Altima AC101 PHYs
+amphy*		at mii?		# AMD 79C873 PHYs
+tqphy*		at mii?		# TDK 78Q212x PHYs
+bmtphy*		at mii?		# Broadcom 10/100 PHYs
+brgphy*		at mii?		# Broadcom Gigabit PHYs
+eephy*		at mii?		# Marvell 88E1000 series PHY
+xmphy*		at mii?		# XaQti XMAC-II PHYs
+nsgphy*		at mii?		# NS gigabit PHYs
+rgephy*		at mii?		# Realtek 8169S/8110S PHY
+urlphy*		at mii?		# Realtek RTL8150L internal PHY
+ciphy*		at mii?		# Cicada CS8201 10/100/1000 copper PHY
+gentbi*		at mii?		# Generic 1000BASE-X ten-bit PHY
+etphy*		at mii?		# Agere/LSI ET1011 TruePHY
+jmphy*		at mii?		# JMicron JMP202/JMP211 PHYs
+atphy*		at mii?		# Attansic F1 PHYs
+ipgphy*		at mii?		# IC Plus IP1000A PHYs
+ukphy*		at mii?		# "unknown" PHYs

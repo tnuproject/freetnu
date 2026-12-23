@@ -76,17 +76,10 @@ pub fn register_mtu(name_prefix: &str, mac: [u8; 6], drv: Box<dyn NetDriver>, wl
 }
 
 /// Devices for which there is a driver written in Rust here and one from
-/// OpenBSD in compat/bsd: which of the two takes them. The boot option
-/// `<name>=rust` or `<name>=bsd` (em=bsd, re=rust ...) overrides the default
-/// for one release; docs/hardware-network.md has the reasons for each
-/// default.
-pub fn bsd_driver(name: &str) -> bool {
-    match crate::cmdline_arg(name) {
-        Some("bsd") => true,
-        Some("rust") => false,
-        _ => false,
-    }
-}
+/// OpenBSD in compat/bsd: OpenBSD's, which knows every variant of the chip,
+/// takes them. The boot option `em=rust`, `rl=rust` or `re=rust` gives them to
+/// the other.
+pub fn bsd_driver(name: &str) -> bool { crate::cmdline_arg(name) != Some("rust") }
 
 /// Scan the PCI bus for supported network controllers.
 pub fn probe() {

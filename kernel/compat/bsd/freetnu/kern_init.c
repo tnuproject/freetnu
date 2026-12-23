@@ -39,6 +39,7 @@ void	timeout_proc_init(void);
 void	softnet_init(void);
 void	softnet_percpu(void);
 void	freetnu_uvm_init(void);
+void	dma_alloc_init(void);
 
 /* autoconfiguration is running: nothing may sleep, delay() instead */
 int	cold = 1;
@@ -46,6 +47,7 @@ int	boothowto;
 int	db_active;
 int	ncpus = 1;		/* see machine/cpu.h */
 int	ncpusfound = 1;
+char	*hw_vendor, *hw_prod, *hw_ver;
 struct vnode *rootvp;
 struct uvmexp uvmexp;
 
@@ -187,6 +189,19 @@ device_register(struct device *dev, void *aux)
 {
 }
 
+/* What the firmware calls this machine. */
+static void
+freetnu_machine_init(void)
+{
+	static char names[3][65];
+	char **to[] = { &hw_vendor, &hw_prod, &hw_ver };
+	int i;
+
+	for (i = 0; i < 3; i++)
+		if (freetnu_machine(i, names[i], sizeof(names[i])))
+			*to[i] = names[i];
+}
+
 /*
  * Boot, on the boot stack, before there are tasks: set the subsystems up
  * and attach the devices, as OpenBSD does at this point (cold: no sleeping,
@@ -199,6 +214,8 @@ freetnu_bsd_init(void)
 	freetnu_uvm_init();
 	x86_bus_space_init();
 	freetnu_clock_init();
+	freetnu_machine_init();
+	dma_alloc_init();
 	softintr_init();
 	timeout_startup();
 	percpu_init();

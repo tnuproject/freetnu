@@ -1,3 +1,4 @@
+pub mod smbios;
 pub mod serial;
 pub mod fb;
 pub mod console;

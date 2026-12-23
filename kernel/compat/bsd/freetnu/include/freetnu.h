@@ -32,6 +32,7 @@ uint64_t freetnu_uptime_us(void);
 uint64_t freetnu_time_us(void);
 void	freetnu_delay(uint32_t us);
 void	freetnu_random(void *, size_t);
+int	freetnu_machine(int, char *, size_t);
 void	freetnu_set_hardclock(void (*)(void));
 
 /* tasks */

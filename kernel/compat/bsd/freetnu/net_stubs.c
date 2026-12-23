@@ -18,6 +18,7 @@
 #include <sys/proc.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/timetc.h>
 
 #include <net/if.h>
 #include <net/if_var.h>
@@ -241,6 +242,28 @@ tcp_if_output_tso(struct ifnet *ifp, struct mbuf **mp, struct sockaddr *dst,
     struct rtentry *rt, uint32_t ifcap, u_int mtu)
 {
 	UNREACHED();
+}
+
+/*
+ * Merging received TCP segments: a driver that would do it asks here for
+ * the last one. Each segment goes up as it came.
+ */
+void
+tcp_softlro_glue(struct mbuf_list *ml, struct mbuf *mtail, struct ifnet *ifp)
+{
+	ml_enqueue(ml, mtail);
+}
+
+void
+in_delayed_cksum(struct mbuf *m)
+{
+	UNREACHED();
+}
+
+/* a network card's clock as the time source: the kernel has its own */
+void
+tc_init(struct timecounter *tc)
+{
 }
 
 /* ---- small functions whose OpenBSD files are not here ---- */
