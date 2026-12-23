@@ -8,9 +8,14 @@ use crate::mm::paging::{AddressSpace, Backing, Vma, PROT_EXEC, PROT_READ, PROT_W
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub struct Image { pub entry: u64, pub rsp: u64, pub brk: u64, pub compat: bool,
+pub struct Image { pub entry: u64, pub rsp: u64, pub compat: bool,
+    /// made for glibc (its dynamic linker): such a program expects Linux
+    /// from uname(2), as FreeBSD gives it to its Linux programs
+    pub glibc: bool,
     /// where the arguments start, the environment starts and ends
     pub args: (u64, u64, u64) }
+
+fn glibc(l: &Loaded) -> bool { l.interp.as_deref().is_some_and(|i| i.rsplit('/').next().is_some_and(|n| n.starts_with("ld-linux"))) }
 
 pub struct Creds { pub uid: u32, pub euid: u32, pub gid: u32, pub egid: u32, pub secure: bool }
 
@@ -177,8 +182,8 @@ pub fn load(space: &AddressSpace, d: &[u8], argv: &[String], envp: &[String], ex
 
     let brk = (main.end + 0xfff) & !0xfff;
     let brk = brk + 0x1000 + slide(random, 13);
-    space.add_vma(Vma { start: brk, end: brk, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "heap" });
-    Ok(Image { entry, rsp: sp, brk, compat: false, args })
+    for b in &space.brk { b.store(brk, core::sync::atomic::Ordering::Relaxed); }
+    Ok(Image { entry, rsp: sp, compat: false, glibc: glibc(&main), args })
 }
 
 // ------------------------------------------------------------ i386
@@ -301,6 +306,6 @@ fn load32(space: &AddressSpace, d: &[u8], argv: &[String], envp: &[String], exec
     if !space.write(sp, &bytes) { return Err(-14); }
     if top - sp > USER_STACK_SIZE / 4 { return Err(-7); }
     let brk = ((main.end + 0xfff) & !0xfff) + 0x1000;
-    space.add_vma(Vma { start: brk, end: brk, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "heap" });
-    Ok(Image { entry, rsp: sp, brk, compat: true, args })
+    for b in &space.brk { b.store(brk, core::sync::atomic::Ordering::Relaxed); }
+    Ok(Image { entry, rsp: sp, compat: true, glibc: glibc(&main), args })
 }

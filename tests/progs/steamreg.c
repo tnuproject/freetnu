@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
+#include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -49,9 +51,45 @@ static void pipe_writes(void) {
     free(big);
 }
 
+/* The link a descriptor stands for, asked without a name (Steam's containers
+ * follow every link of a path like this). */
+static void link_by_fd(void) {
+    char b[64] = ""; unlink("/tmp/steamreg-l"); symlink("usr/x", "/tmp/steamreg-l");
+    int fd = open("/tmp/steamreg-l", O_PATH | O_NOFOLLOW), dir = open("/tmp", O_PATH);
+    ssize_t n = readlinkat(fd, "", b, sizeof b);
+    int plain = readlinkat(dir, "", b + 32, 8) == -1 && errno == ENOENT;
+    int nodir = open("/tmp/steamreg-l", O_DIRECTORY | O_NOFOLLOW) == -1 && errno == ENOTDIR;
+    if (n != 5 || !plain || !nodir) printf("     n %ld plain %d nodir %d\n", (long)n, plain, nodir);
+    check("readlinkat without a name reads the link behind the descriptor", n == 5 && !memcmp(b, "usr/x", 5) && plain && nodir);
+    close(fd); close(dir); unlink("/tmp/steamreg-l");
+}
+
+/* The end of the heap (brk) belongs to the process: a thread sees what another
+ * thread did, and nothing moves back (glibc's malloc in a program with threads). */
+static void *grow(void *a) { (void)a; return (void *)syscall(SYS_brk, syscall(SYS_brk, 0) + 0x5000); }
+static void heap_of_threads(void) {
+    long a = syscall(SYS_brk, 0), end = 0; int good = 1;
+    for (int i = 1; i <= 8; i++) {
+        pthread_t t; void *r;
+        pthread_create(&t, 0, grow, 0); pthread_join(t, &r);
+        end = syscall(SYS_brk, 0);
+        good &= end == (long)r && end == a + i * 0x5000L;
+        if (good) memset((void *)(end - 0x5000), i, 0x5000);
+    }
+    for (int i = 1; good && i <= 8; i++) good &= *(char *)(a + i * 0x5000L - 1) == i;
+    check("threads share the end of the heap", good);
+    pid_t c = fork();
+    if (!c) _exit(syscall(SYS_brk, end + 0x1000) == end + 0x1000 ? 0 : 1);
+    int st = 1; waitpid(c, &st, 0);
+    check("a child has its own", st == 0 && syscall(SYS_brk, 0) == end);
+    check("the heap shrinks", syscall(SYS_brk, a) == a && syscall(SYS_brk, 0) == a);
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     pipe_writes();
+    heap_of_threads();
+    link_by_fd();
     printf(failed ? "STEAMREG-FAILED %d of %d (%d-bit)\n" : "STEAMREG-OK %d/%d (%d-bit)\n", failed ? failed : ran, ran, (int)sizeof(void *) * 8);
     return failed != 0;
 }

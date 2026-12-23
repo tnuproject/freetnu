@@ -37,7 +37,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     if (v < 32 || v == 0x80) && tf.from_user() && proc::current_dead() { return finish(frame); }
     let bsp = crate::arch::smp::id() == 0;
     // devices; not page faults or the CPUs' calls to each other
-    if (0x90..=0xCF).contains(&v) { proc::event(); }
+    if (0x90..=0xCF).contains(&v) { proc::device_event(); }
     if v == 32 && bsp { proc::tick_event(); }
     if v == 32 { crate::arch::smp::account_tick(); }
     // interrupts of devices and the tick run on the stack of whatever task

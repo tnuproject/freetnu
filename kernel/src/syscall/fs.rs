@@ -307,7 +307,7 @@ pub fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32)
     let mut node = match at.node() {
         Ok(n) => {
             if flags & O_CREAT != 0 && flags & O_EXCL != 0 { return EEXIST; }
-            if !follow && matches!(n.inner.lock().kind, Kind::Symlink(_)) && flags & O_PATH == 0 { return -40; }
+            if !follow && matches!(n.inner.lock().kind, Kind::Symlink(_)) && flags & O_PATH == 0 { return if flags & O_DIRECTORY != 0 { ENOTDIR } else { -40 }; }
             n
         }
         Err(ENOENT) if flags & O_CREAT != 0 => {
@@ -1131,8 +1131,12 @@ fn sys_symlinkat(t: u64, dirfd: i64, l: u64) -> i64 {
 }
 
 fn sys_readlinkat(dirfd: i64, p: u64, buf: u64, len: u64) -> i64 {
-    let n = match upath_at(dirfd, p, false).and_then(|a| a.node()) { Ok(n) => n, Err(e) => return e };
-    let t = match &n.inner.lock().kind { Kind::Symlink(t) => t.clone(), _ => return EINVAL };
+    // without a name: the link that `dirfd` is (O_PATH | O_NOFOLLOW)
+    let empty = matches!(ustr(p), Ok(s) if s.is_empty());
+    let n = if empty {
+        match get_fd(dirfd as u64) { Ok(f) => match &f.lock().kind { FileKind::Node(n) => n.clone(), _ => return ENOENT }, Err(e) => return e }
+    } else { match upath_at(dirfd, p, false).and_then(|a| a.node()) { Ok(n) => n, Err(e) => return e } };
+    let t = match &n.inner.lock().kind { Kind::Symlink(t) => t.clone(), _ => return if empty { ENOENT } else { EINVAL } };
     let k = t.len().min(len as usize);
     match put_bytes(buf, &t.as_bytes()[..k]) { Ok(()) => k as i64, Err(e) => e }
 }

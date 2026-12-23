@@ -5,6 +5,7 @@
 //! for the kernel (`alloc_reserve`): a program that eats all memory is
 //! stopped, not the system.
 use super::{phys_to_virt, PAGE_SIZE};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use spin::Mutex;
 
 const MAX_REGIONS: usize = 64;
@@ -52,6 +53,7 @@ pub fn add_region(base: u64, len: u64) {
         if d.base == 0 && end > start && end - start >= 4 * DMA_POOL_BYTES && end <= 1 << 32 {
             end -= DMA_POOL_BYTES;
             d.base = end;
+            DMA_BASE.store(end, Ordering::Relaxed);
         }
     }
     // and, below it, the arena for devices that address 32 bits only
@@ -110,12 +112,50 @@ pub fn alloc_zeroed() -> Option<u64> {
     Some(f)
 }
 
-/// Frames shared copy-on-write between address spaces: frame -> extra references.
-static SHARED: Mutex<alloc::collections::BTreeMap<u64, u32>> = Mutex::new(alloc::collections::BTreeMap::new());
+/// Extra references to a frame (copy-on-write between address spaces, shared
+/// memory), one counter each: a fork and the exec after it touch every page of
+/// the program, so finding a counter has to be next to nothing. The table has
+/// three levels and only the parts in use: 512 entries, 512, 1024 counters.
+static COUNTS: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
+const COUNTED: u64 = 512 * 512 * 1024 * PAGE_SIZE; // 1 TiB
+/// Memory above that.
+static FAR: Mutex<alloc::collections::BTreeMap<u64, u32>> = Mutex::new(alloc::collections::BTreeMap::new());
+
+/// The next level behind `e`; made if there is none and `make`.
+fn level(e: &AtomicU64, make: bool) -> Option<u64> {
+    let v = e.load(Ordering::Acquire);
+    if v != 0 || !make { return (v != 0).then_some(v); }
+    let f = phys_to_virt(alloc_reserve_zeroed().expect("no memory for the page counters")) as u64;
+    match e.compare_exchange(0, f, Ordering::AcqRel, Ordering::Acquire) { Ok(_) => Some(f), Err(v) => { free_reserve(f - super::hhdm()); Some(v) } }
+}
+#[inline]
+fn count(f: u64, make: bool) -> Option<&'static AtomicU32> {
+    let n = f / PAGE_SIZE;
+    let l2 = level(&COUNTS[(n >> 19) as usize], make)? as *const AtomicU64;
+    let l1 = level(unsafe { &*l2.add((n >> 10) as usize & 511) }, make)? as *const AtomicU32;
+    Some(unsafe { &*l1.add(n as usize & 1023) })
+}
 
 /// One more address space maps `f` (copy-on-write fork).
-pub fn share(f: u64) { *SHARED.lock().entry(f).or_insert(0) += 1; }
-pub fn is_shared(f: u64) -> bool { SHARED.lock().contains_key(&f) }
+pub fn share(f: u64) {
+    if f >= COUNTED { *FAR.lock().entry(f).or_insert(0) += 1; return; }
+    if let Some(c) = count(f, true) { c.fetch_add(1, Ordering::AcqRel); }
+}
+pub fn is_shared(f: u64) -> bool {
+    if f >= COUNTED { return FAR.lock().contains_key(&f); }
+    count(f, false).is_some_and(|c| c.load(Ordering::Acquire) != 0)
+}
+/// One reference less: false if `f` had no extra one.
+fn unshare(f: u64) -> bool {
+    if f >= COUNTED {
+        let mut s = FAR.lock();
+        let Some(n) = s.get_mut(&f) else { return false };
+        *n -= 1;
+        if *n == 0 { s.remove(&f); }
+        return true;
+    }
+    count(f, false).is_some_and(|c| c.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)).is_ok())
+}
 
 /// Contiguous frames for device DMA come from a pool reserved at boot: on a
 /// machine with a lot of memory the free list gets scrambled after a while,
@@ -124,6 +164,7 @@ pub fn is_shared(f: u64) -> bool { SHARED.lock().contains_key(&f) }
 const DMA_POOL_BYTES: u64 = 16 << 20;
 const DMA_POOL_FRAMES: usize = (DMA_POOL_BYTES / PAGE_SIZE) as usize;
 struct DmaPool { base: u64, used: [u64; DMA_POOL_FRAMES / 64] }
+static DMA_BASE: AtomicU64 = AtomicU64::new(0);
 static DMA: Mutex<DmaPool> = Mutex::new(DmaPool { base: 0, used: [0; DMA_POOL_FRAMES / 64] });
 
 fn pool_alloc(n: usize) -> Option<u64> {
@@ -145,6 +186,7 @@ fn pool_alloc(n: usize) -> Option<u64> {
 
 /// A frame of the DMA pool goes back to the pool (true), not the free list.
 fn pool_free(f: u64) -> bool {
+    if f.wrapping_sub(DMA_BASE.load(Ordering::Relaxed)) >= DMA_POOL_BYTES { return false; }
     let mut d = DMA.lock();
     if d.base == 0 || f < d.base || f >= d.base + DMA_POOL_BYTES { return false; }
     let i = ((f - d.base) / PAGE_SIZE) as usize;
@@ -155,14 +197,7 @@ fn pool_free(f: u64) -> bool {
 /// Drop one reference; the frame returns to the free list with the last one.
 pub fn free(f: u64) {
     if pool_free(f) { return; }
-    {
-        let mut s = SHARED.lock();
-        if let Some(n) = s.get_mut(&f) {
-            *n -= 1;
-            if *n == 0 { s.remove(&f); }
-            return;
-        }
-    }
+    if unshare(f) { return; }
     free_reserve(f);
 }
 

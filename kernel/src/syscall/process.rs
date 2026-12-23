@@ -517,8 +517,8 @@ fn sys_sysinfo_tnu(out: u64) -> i64 {
 fn sys_uname(out: u64) -> i64 {
     let mut u = [[0u8; 65]; 6];
     let (host, dom) = match proc::with_current(|p| p.ns.uts.clone()) { Some(u) => (u.host.lock().clone(), u.domain.lock().clone()), None => (HOSTNAME.lock().clone(), DOMAINNAME.lock().clone()) };
-    // inside a chroot (tuxjail) present a Linux-compatible identity
-    let jailed = proc::with_current(|p| p.view.as_ref().is_some_and(|v| v.jail));
+    // inside a chroot (tuxjail) and to programs for glibc present a Linux-compatible identity
+    let jailed = proc::with_current(|p| p.c32.glibc || p.view.as_ref().is_some_and(|v| v.jail));
     let rel = alloc::format!("6.6.0-freetnu-{}", crate::RELEASE);
     let fields = if jailed { ["Linux", host.as_str(), rel.as_str(), crate::BUILD, "x86_64", if dom.is_empty() { "(none)" } else { dom.as_str() }] }
         // the release keeps a Linux-style version first: programs (libusb,
@@ -962,13 +962,11 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
         let pid = proc::lead(&mut procs, proc::current_pid());
         let tgid = pid;
         let others: Vec<u32> = procs.values().filter(|p| p.tgid == tgid && p.pid != pid).map(|p| p.pid).collect();
-        for o in others { if let Some(p) = procs.get_mut(&o) { p.autoreap = true; } proc::exit_locked(&mut procs, o, 0); }
+        for o in others { if let Some(p) = procs.get_mut(&o) { p.autoreap = true; proc::runq::died(); } proc::exit_locked(&mut procs, o, 0); }
         pid
     };
     let (old_space, closed) = proc::with_current(|pr| {
         space.activate();
-        pr.brk_start = img.brk;
-        pr.brk = img.brk;
         pr.name = name;
         pr.exe = exe;
         pr.exe_at = exe_at;
@@ -978,7 +976,7 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
         pr.fs_base = 0;
         pr.clear_tid = 0;
         pr.robust = 0;
-        pr.c32 = proc::Compat { on: img.compat, ..Default::default() };
+        pr.c32 = proc::Compat { on: img.compat, glibc: img.glibc, ..Default::default() };
         pr.sig.exec_reset();
         // a private descriptor table, close-on-exec applied
         let mut files = pr.files.lock().duplicate();

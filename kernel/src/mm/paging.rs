@@ -211,6 +211,9 @@ pub struct AddressSpace {
     pub compat: core::sync::atomic::AtomicBool,
     /// new mappings go below this
     pub mmap_top: AtomicU64,
+    /// the heap of brk(2): where it starts, where it ends. Of the address
+    /// space, not of a task: every thread moves the same end
+    pub brk: [AtomicU64; 2],
     /// the LDT (modify_ldt): fixed size, so its address never changes
     /// while a CPU has it loaded
     pub ldt: spin::Mutex<Option<alloc::boxed::Box<[u64]>>>,
@@ -235,7 +238,7 @@ impl AddressSpace {
         let k = table(kernel_pml4());
         let t = table(f);
         t[256..512].copy_from_slice(&k[256..512]);
-        Some(Self { pml4: f, vmas: spin::Mutex::new(alloc::vec::Vec::new()), compat: core::sync::atomic::AtomicBool::new(false), mmap_top: AtomicU64::new(MMAP_TOP), ldt: spin::Mutex::new(None) })
+        Some(Self { pml4: f, vmas: spin::Mutex::new(alloc::vec::Vec::new()), compat: core::sync::atomic::AtomicBool::new(false), mmap_top: AtomicU64::new(MMAP_TOP), brk: [AtomicU64::new(0), AtomicU64::new(0)], ldt: spin::Mutex::new(None) })
     }
 
     /// Map fresh zeroed user pages covering [virt, virt+len) right away.
@@ -563,6 +566,7 @@ impl AddressSpace {
     pub fn clone_user(&self) -> Option<AddressSpace> {
         let new = AddressSpace::new()?;
         new.mmap_top.store(self.mmap_top.load(Ordering::Relaxed), Ordering::Relaxed);
+        for i in 0..2 { new.brk[i].store(self.brk[i].load(Ordering::Relaxed), Ordering::Relaxed); }
         new.compat.store(self.compat.load(core::sync::atomic::Ordering::Relaxed), core::sync::atomic::Ordering::Relaxed);
         *new.vmas.lock() = self.vmas.lock().clone();
         *new.ldt.lock() = self.ldt.lock().clone();
@@ -576,13 +580,19 @@ impl AddressSpace {
                 for k in 0..512 {
                     if l2[k] & P == 0 { continue; }
                     let l1 = table(l2[k] & ADDR);
+                    let mut to: Option<*mut u64> = None;
                     for l in 0..512 {
                         let e = l1[l];
                         if e & (P | (1 << 10)) == 0 { continue; }
-                        let virt = ((i as u64) << 39) | ((j as u64) << 30) | ((k as u64) << 21) | ((l as u64) << 12);
                         // device pages: the child asks the pager itself
                         if e & DEV != 0 { continue; }
-                        let pte = walk(new.pml4, virt, true, true)?;
+                        // (the child's table is found once for its 512 entries)
+                        let first = match to { Some(t) => t, None => {
+                            let t = walk(new.pml4, ((i as u64) << 39) | ((j as u64) << 30) | ((k as u64) << 21), true, true)? as *mut u64;
+                            to = Some(t);
+                            t
+                        } };
+                        let pte = unsafe { &mut *first.add(l) };
                         if e & NOFREE != 0 { *pte = e; continue; }
                         if e & SHM != 0 { *pte = e; pmm::share(e & ADDR); continue; }
                         // copy-on-write: both sides map the frame read-only

@@ -90,7 +90,7 @@ fn halt(procs: &mut BTreeMap<u32, Process>, pid: u32, st: i32, kind: Stop, msg: 
     let mut i = Info::child(signal::SIGCHLD, pid, uid, st, us / 1000);
     i.code = 4; // CLD_TRAPPED
     if procs.get(&by).is_some_and(|q| q.sig.actions[signal::SIGCHLD as usize].flags & signal::SA_NOCLDSTOP == 0) { signal::send_group(procs, by, i); }
-    proc::event();
+    { proc::event(); proc::runq::mark_all(); }
 }
 
 /// On the way to user mode. True: the task stops here. `interrupted`: a call
@@ -123,7 +123,7 @@ pub fn group_stop(procs: &mut BTreeMap<u32, Process>, pid: u32, sig: u32) {
 }
 /// SIGCONT: a listening tracer hears of the end of the stop.
 pub fn group_continue(p: &mut Process) {
-    if let Some(t) = p.trace.as_mut().filter(|t| t.listening) { t.stopped = Some(status(SIGTRAP, EVENT_STOP)); t.told = false; t.listening = false; proc::event(); }
+    if let Some(t) = p.trace.as_mut().filter(|t| t.listening) { t.stopped = Some(status(SIGTRAP, EVENT_STOP)); t.told = false; t.listening = false; { proc::event(); proc::runq::mark_all(); } }
 }
 
 /// The current task makes a system call. True: not yet, it stops first.
@@ -196,9 +196,9 @@ pub fn tracer_gone(procs: &mut BTreeMap<u32, Process>, by: u32) -> Vec<u32> {
         if p.trace.as_ref().is_none_or(|t| t.by != by) { continue; }
         let t = p.trace.take();
         if t.is_some_and(|t| t.opts & O_EXITKILL != 0) { kill.push(p.pid); }
-        if matches!(p.state, State::Zombie(_)) && !p.is_leader() { p.autoreap = true; }
+        if matches!(p.state, State::Zombie(_)) && !p.is_leader() { p.autoreap = true; proc::runq::died(); }
     }
-    proc::event();
+    { proc::event(); proc::runq::mark_all(); }
     kill
 }
 
@@ -361,7 +361,7 @@ pub fn sys_ptrace(req: u64, pid: u32, addr: u64, data: u64) -> i64 {
         if t.stopped.is_none() || t.listening {
             if t.listening { t.stopped = Some(status(SIGTRAP, EVENT_STOP)); t.told = false; t.listening = false; } else { t.push(SIGTRAP, EVENT_STOP, Stop::Event, 0); }
         }
-        proc::event();
+        { proc::event(); proc::runq::mark_all(); }
         return 0;
     }
     // the rest needs it to stand still
@@ -402,7 +402,7 @@ pub fn sys_ptrace(req: u64, pid: u32, addr: u64, data: u64) -> i64 {
             }
             if let Some(i) = later { signal::send_info(&mut procs, pid, i); }
             drop(procs);
-            proc::event();
+            { proc::event(); proc::runq::mark_all(); }
             crate::arch::smp::kick_idle();
             0
         }

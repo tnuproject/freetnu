@@ -38,6 +38,7 @@ pub fn wake_locked(procs: &mut BTreeMap<u32, Process>, key: Key, n: u32, bits: u
         let Some(i) = on.iter().position(|(k, b)| *k == key && b & bits != 0) else { continue };
         p.state = State::Ready;
         p.futex_woken = i as u32 + 1;
+        proc::mark(p.pid);
         woken += 1;
     }
     woken

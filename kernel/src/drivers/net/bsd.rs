@@ -152,5 +152,5 @@ pub extern "C" fn freetnu_net_input(idx: u32, p: *const u8, len: usize) {
 #[no_mangle]
 pub extern "C" fn freetnu_net_poll() {
     net::with(|n| n.drain_loopback());
-    crate::proc::event();
+    crate::proc::device_event();
 }

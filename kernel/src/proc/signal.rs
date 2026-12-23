@@ -204,6 +204,7 @@ fn continue_group(procs: &mut BTreeMap<u32, Process>, tgid: u32) {
         p.sig.discard(STOPS);
         stopped |= p.stop != 0;
         p.stop = 0;
+        super::mark(p.pid);
         crate::ptrace::group_continue(p);
     }
     if stopped { tell_parent(procs, tgid, 0xffff); super::event(); }
@@ -249,6 +250,7 @@ pub fn send_info(procs: &mut BTreeMap<u32, Process>, pid: u32, info: Info) -> bo
     // an ordinary signal is pending once, with what was said first
     if (p.sig.pending & bit == 0 || sig >= 32) && p.sig.queue.len() < QUEUE_MAX { p.sig.queue.push(info); }
     p.sig.pending |= bit;
+    super::mark(p.pid);
     crate::fs::anonfd::signal_sent(tgid, sig);
     true
 }
@@ -286,6 +288,7 @@ pub fn force(info: Info) {
     }
     p.sig.queue.push(info);
     p.sig.pending |= bit;
+    super::mark(p.pid);
 }
 
 pub fn send(pid: u32, sig: u32) -> bool { let mut procs = PROCS.lock(); send_locked(&mut procs, pid, sig) }

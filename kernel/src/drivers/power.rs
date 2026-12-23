@@ -270,6 +270,7 @@ pub fn tick() {
     let button = crate::drivers::acpi::take_power_button();
     if !input && !button { return; }
     FROZEN.store(false, Relaxed);
+    crate::proc::runq::mark_all();
     let _ = crate::drivers::gpu::attr_write(3, b"0");
     crate::klog!("PM: resume from s2idle after {} s ({})", (crate::arch::pit::uptime_ms() - SINCE.load(Relaxed)) / 1000,
         if button { "power button" } else { "input" });

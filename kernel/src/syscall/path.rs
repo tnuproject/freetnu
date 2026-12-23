@@ -153,7 +153,12 @@ impl At {
             _ => false,
         }
     }
-    pub fn check_rw(&self) -> Result<(), i64> { mount::check_rw(self.mnt()) }
+    pub fn check_rw(&self) -> Result<(), i64> {
+        // (also a filesystem the kernel can only read)
+        let node = self.node.clone().or_else(|| self.pos.as_ref().map(|p| p.0.last().node.clone()));
+        if node.is_some_and(|n| { let v = n.inner.lock().vol; v != 0 && v != crate::fs::overlay::OVERLAY && crate::fs::volume::read_only(v) }) { return Err(EROFS); }
+        mount::check_rw(self.mnt())
+    }
     /// The place, for a descriptor or a working directory (None: ordinary).
     pub fn pos(self) -> Option<Arc<Pos>> { self.pos.map(|p| Arc::new(p.0)) }
     /// The place, also for an ordinary path.
