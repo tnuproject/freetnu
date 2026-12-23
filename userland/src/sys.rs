@@ -54,6 +54,9 @@ pub fn getppid() -> i32 { unsafe { syscall3(SYS_GETPPID, 0, 0, 0) as i32 } }
 pub fn fork() -> i64 { unsafe { syscall3(SYS_FORK, 0, 0, 0) } }
 pub fn exit(code: i32) -> ! { unsafe { syscall3(SYS_EXIT, code as u64, 0, 0); } loop {} }
 pub fn wait4(pid: i32, status: &mut i32, options: u32) -> i64 { unsafe { syscall3(SYS_WAIT4, pid as i64 as u64, status as *mut i32 as u64, options as u64) } }
+/// Hold back these signals (bit n - 1: signal n) as well; returns the mask before.
+pub fn sigblock(set: u64) -> u64 { let mut old = 0u64; unsafe { syscall6(14, 0, &set as *const u64 as u64, &mut old as *mut u64 as u64, 8, 0, 0); } old }
+pub fn sigmask(set: u64) { unsafe { syscall6(14, 2, &set as *const u64 as u64, 0, 8, 0, 0); } }
 pub fn kill(pid: i32, sig: i32) -> i64 { unsafe { syscall3(SYS_KILL, pid as i64 as u64, sig as u64, 0) } }
 /// Ignore a signal from now on; programs started later inherit it.
 pub fn ignore(sig: i32) { let act = [1u64, 0, 0, 0]; unsafe { crate::sys::syscall6(13, sig as u64, act.as_ptr() as u64, 0, 8, 0, 0); } } // rt_sigaction, SIG_IGN

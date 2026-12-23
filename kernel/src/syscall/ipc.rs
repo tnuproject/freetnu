@@ -32,7 +32,14 @@ struct Seg { perm: Perm, obj: Arc<ShmObj>, size: u64, atime: u64, dtime: u64, ct
 struct Sem { val: i32, pid: u32 }
 struct SemSet { perm: Perm, sems: Vec<Sem>, otime: u64, ctime: u64 }
 
+/// A message queue: (type, sender's bytes) in the order they came.
+struct Msgs { perm: Perm, list: Vec<(i64, Vec<u8>)>, bytes: u64, max: u64, stime: u64, rtime: u64, ctime: u64, lspid: u32, lrpid: u32 }
+const MSGMAX: u64 = 8192; const MSGMNB: u64 = 16384; const MSGMNI: usize = 32000;
+/// Moves whenever a message comes, goes, or a queue is removed.
+static MOVED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
 struct Ipc {
+    msgs: BTreeMap<i32, Msgs>,
     segs: BTreeMap<i32, Seg>,
     sets: BTreeMap<i32, SemSet>,
     /// attached segments: (tgid, address) -> (shmid, length)
@@ -42,7 +49,7 @@ struct Ipc {
     seq: u16,
 }
 
-static IPC: Mutex<Ipc> = Mutex::new(Ipc { segs: BTreeMap::new(), sets: BTreeMap::new(), att: BTreeMap::new(), undo: BTreeMap::new(), seq: 0 });
+static IPC: Mutex<Ipc> = Mutex::new(Ipc { msgs: BTreeMap::new(), segs: BTreeMap::new(), sets: BTreeMap::new(), att: BTreeMap::new(), undo: BTreeMap::new(), seq: 0 });
 
 fn now() -> u64 { crate::time::now_us() / 1_000_000 }
 
@@ -86,7 +93,7 @@ fn perm_set(p: &mut Perm, b: &[u8]) {
     p.mode = (p.mode & !0o777) | (r(20) & 0o777);
 }
 
-pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64) -> i64 {
+pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> i64 {
     match n {
         29 => shmget(a as i32, b, c),
         30 => shmat(a as i32, b, c),
@@ -96,8 +103,134 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64) -> i
         65 => semop(tf, a as i32, b, c as usize, 0),
         220 => semop(tf, a as i32, b, c as usize, d),
         66 => semctl(a as i32, b as usize, c, d),
+        68 => msgget(a as i32, b),
+        69 => msgsnd(tf, a as i32, b, c, d),
+        70 => msgrcv(tf, a as i32, b, c, d as i64, e),
+        71 => msgctl(a as i32, b, c),
         _ => ENOSYS,
     }
+}
+
+// ------------------------------------------------------------------ messages
+
+fn moved() { MOVED.fetch_add(1, core::sync::atomic::Ordering::Relaxed); proc::event(); }
+/// Sleep until messages move, then do the call again.
+fn msg_wait(tf: &mut TrapFrame) -> i64 { proc::block_current(tf, proc::Block::Seq(&MOVED, MOVED.load(core::sync::atomic::Ordering::Relaxed), 0)); 0 }
+
+fn msgget(key: i32, flags: u64) -> i64 {
+    let w = who();
+    let mut g = IPC.lock();
+    if key != IPC_PRIVATE {
+        if let Some((&id, q)) = g.msgs.iter().find(|(_, q)| q.perm.key == key) {
+            if flags & IPC_CREAT != 0 && flags & IPC_EXCL != 0 { return EEXIST; }
+            let want = ((flags & 0o777) >> 6) as u32 & 6;
+            return if want != 0 && !allowed(&q.perm, &w, want) { EACCES } else { id as i64 };
+        }
+        if flags & IPC_CREAT == 0 { return ENOENT; }
+    }
+    if g.msgs.len() >= MSGMNI { return ENOSPC; }
+    let used: Vec<i32> = g.msgs.keys().copied().collect();
+    let Some(id) = new_id(&mut g, |i| used.contains(&i)) else { return ENOSPC };
+    let perm = Perm { key, uid: w.uid, gid: w.gid, cuid: w.uid, cgid: w.gid, mode: (flags & 0o777) as u32, seq: g.seq };
+    g.msgs.insert(id, Msgs { perm, list: Vec::new(), bytes: 0, max: MSGMNB, stime: 0, rtime: 0, ctime: now(), lspid: 0, lrpid: 0 });
+    id as i64
+}
+
+fn msgsnd(tf: &mut TrapFrame, id: i32, at: u64, len: u64, flags: u64) -> i64 {
+    let kind = match get::<i64>(at) { Ok(k) => k, Err(e) => return e };
+    if kind < 1 || len > MSGMAX { return EINVAL; }
+    let data = match uslice(at + 8, len as usize) { Ok(b) => b.to_vec(), Err(e) => return e };
+    let w = who();
+    let mut g = IPC.lock();
+    let Some(q) = g.msgs.get_mut(&id) else { return EINVAL };
+    if !allowed(&q.perm, &w, 2) { return EACCES; }
+    if q.bytes + len > q.max || q.list.len() as u64 >= q.max {
+        drop(g);
+        return if flags & IPC_NOWAIT as u64 != 0 { EAGAIN } else { msg_wait(tf) };
+    }
+    q.list.push((kind, data));
+    q.bytes += len; q.stime = now(); q.lspid = w.tgid;
+    drop(g);
+    moved();
+    0
+}
+
+fn msgrcv(tf: &mut TrapFrame, id: i32, at: u64, len: u64, want: i64, flags: u64) -> i64 {
+    const NOERROR: u64 = 0o10000; const EXCEPT: u64 = 0o20000; const COPY: u64 = 0o40000;
+    if (len as i64) < 0 || flags & COPY != 0 { return EINVAL; }
+    let w = who();
+    let mut g = IPC.lock();
+    let Some(q) = g.msgs.get_mut(&id) else { return EINVAL };
+    if !allowed(&q.perm, &w, 4) { return EACCES; }
+    let i = match want {
+        0 => (!q.list.is_empty()).then_some(0),
+        t if t > 0 => q.list.iter().position(|m| (m.0 == t) != (flags & EXCEPT != 0)),
+        // the lowest type up to this
+        t => q.list.iter().enumerate().filter(|(_, m)| m.0 <= t.saturating_neg()).min_by_key(|(i, m)| (m.0, *i)).map(|(i, _)| i),
+    };
+    let Some(i) = i else { drop(g); return if flags & IPC_NOWAIT as u64 != 0 { -42 } else { msg_wait(tf) } }; // ENOMSG
+    let size = q.list[i].1.len() as u64;
+    if size > len && flags & NOERROR == 0 { return E2BIG; }
+    let n = size.min(len) as usize;
+    if let Err(e) = put(at, q.list[i].0).and_then(|_| put_bytes(at + 8, &q.list[i].1[..n])) { return e; }
+    q.list.remove(i);
+    q.bytes -= size; q.rtime = now(); q.lrpid = w.tgid;
+    drop(g);
+    moved();
+    n as i64
+}
+
+fn msgctl(id: i32, cmd: u64, buf: u64) -> i64 {
+    let cmd = cmd & 0xff;
+    let w = who();
+    let mut g = IPC.lock();
+    if cmd == IPC_INFO || cmd == 12 { // MSG_INFO
+        let (n, bytes) = (g.msgs.values().map(|q| q.list.len()).sum::<usize>(), g.msgs.values().map(|q| q.bytes).sum::<u64>());
+        // struct msginfo: msgpool msgmap msgmax msgmnb msgmni msgssz msgtql msgseg
+        let v = if cmd == 12 { [g.msgs.len() as i32, n as i32, MSGMAX as i32, MSGMNB as i32, MSGMNI as i32, 16, bytes as i32, 0xffff] } else { [MSGMNI as i32 * 16, MSGMNB as i32, MSGMAX as i32, MSGMNB as i32, MSGMNI as i32, 16, MSGMNB as i32, 0xffff] };
+        return match put(buf, v) { Ok(()) => g.msgs.keys().max().copied().unwrap_or(0) as i64, Err(e) => e };
+    }
+    let id = if cmd == 11 { match g.msgs.keys().nth(id.max(0) as usize) { Some(&k) => k, None => return EINVAL } } else { id }; // MSG_STAT
+    let Some(q) = g.msgs.get_mut(&id) else { return EINVAL };
+    match cmd {
+        IPC_STAT | 11 => {
+            if !allowed(&q.perm, &w, 4) { return EACCES; }
+            let mut b = [0u8; 120];
+            perm_bytes(&mut b, &q.perm);
+            for (o, v) in [(48, q.stime), (56, q.rtime), (64, q.ctime), (72, q.bytes), (80, q.list.len() as u64), (88, q.max), (96, q.lspid as u64 | (q.lrpid as u64) << 32)] { b[o..o + 8].copy_from_slice(&v.to_le_bytes()); }
+            match put_bytes(buf, &b) { Ok(()) => if cmd == 11 { id as i64 } else { 0 }, Err(e) => e }
+        }
+        IPC_SET => {
+            if !owner(&q.perm, &w) { return EPERM; }
+            let b = match uslice(buf, 120) { Ok(b) => b.to_vec(), Err(e) => return e };
+            let max = u64::from_le_bytes(b[88..96].try_into().unwrap());
+            if max > MSGMNB && !w.admin { return EPERM; }
+            perm_set(&mut q.perm, &b);
+            q.max = max; q.ctime = now();
+            drop(g);
+            moved();
+            0
+        }
+        IPC_RMID => {
+            if !owner(&q.perm, &w) { return EPERM; }
+            g.msgs.remove(&id);
+            drop(g);
+            moved();
+            0
+        }
+        _ => EINVAL,
+    }
+}
+
+/// /proc/sysvipc/msg
+pub fn proc_msg() -> alloc::string::String {
+    use core::fmt::Write;
+    let mut s = alloc::string::String::from("       key      msqid perms      cbytes       qnum lspid lrpid   uid   gid  cuid  cgid      stime      rtime      ctime\n");
+    for (id, x) in &IPC.lock().msgs {
+        let _ = writeln!(s, "{:10} {:10} {:5o} {:11} {:10} {:5} {:5} {:5} {:5} {:5} {:5} {:10} {:10} {:10}", x.perm.key, id, x.perm.mode, x.bytes, x.list.len(), x.lspid, x.lrpid,
+            x.perm.uid, x.perm.gid, x.perm.cuid, x.perm.cgid, x.stime, x.rtime, x.ctime);
+    }
+    s
 }
 
 // ------------------------------------------------------------------ shared memory

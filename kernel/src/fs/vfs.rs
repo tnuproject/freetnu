@@ -33,7 +33,7 @@ pub enum Device {
 pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Cmdline, Mounts, Pci, Loadavg, SchedDebug, Stat, Filesystems,
     NetDev, NetRoute, NetArp, NetTcp, NetUdp, NetTcp6, NetUdp6, NetIfInet6, NetIpv6Route, NetUnix, NetWireless, NetWlan, Gpu, Modules, AcpiDevices, SysvShm, SysvSem, Interrupts, Swaps, Partitions, RootImage, WlanDevs,
     PidStat(u32), PidStatus(u32), PidCmdline(u32), PidComm(u32), PidMaps(u32), PidEnviron(u32), PidStack(u32), PidMounts(u32),
-    PidMountinfo(u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32) }
+    PidMountinfo(u32), SysvMsg, Locks, PidLimits(u32), PidOom(u32), PidStatm(u32), PidIo(u32), PidAuxZero(u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32) }
 
 pub enum Kind {
     File(Vec<u8>),
@@ -250,7 +250,7 @@ pub fn init() {
 pub fn ensure(n: &Node) {
     let (loaded, img, vol) = { let g = n.inner.lock(); (g.loaded, g.img, g.vol) };
     if loaded { return; }
-    if img != 0 { load_image(n); } else if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); }
+    if vol == super::procfs::TASKS { super::procfs::load_tasks(n); } else if img != 0 { load_image(n); } else if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); }
 }
 
 /// The boot image bytes of a live-system file that is not in memory yet.
@@ -286,6 +286,7 @@ fn load_image(n: &Node) {
 /// Like `ensure`, for directories only (path walks never read file data).
 pub fn ensure_dir(n: &Node) {
     let (need, vol) = { let g = n.inner.lock(); (!g.loaded && matches!(g.kind, Kind::Dir(_)), g.vol) };
+    if need && vol == super::procfs::TASKS { return super::procfs::load_tasks(n); }
     if need { if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); } }
 }
 

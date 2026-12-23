@@ -182,6 +182,8 @@ pub fn set_winsize(i: u16, rows: u16, cols: u16) {
 }
 pub fn fg(i: u16) -> u32 { with(i, |p| p.fg).unwrap_or(0) }
 pub fn set_fg(i: u16, g: u32) { with(i, |p| p.fg = g); }
+/// The terminal of session `sid` and its foreground group.
+pub fn of_session(sid: u32) -> Option<(u16, u32)> { PTYS.lock().iter().enumerate().find_map(|(i, p)| p.as_ref().filter(|p| p.sid == sid).map(|p| (i as u16, p.fg))) }
 pub fn sid(i: u16) -> u32 { with(i, |p| p.sid).unwrap_or(0) }
 pub fn set_ctty(i: u16, sid: u32, pgid: u32) { with(i, |p| { p.sid = sid; p.fg = pgid; }); }
 pub fn clear_ctty(i: u16) { with(i, |p| { p.sid = 0; }); }

@@ -30,6 +30,10 @@ pub fn init() {
     let _ = vfs::mkdir_p("/proc/sysvipc", 0o555, 0, 0);
     let _ = vfs::create("/proc/sysvipc/shm", Kind::Proc(ProcFile::SysvShm), 0o444, 0, 0);
     let _ = vfs::create("/proc/sysvipc/sem", Kind::Proc(ProcFile::SysvSem), 0o444, 0, 0);
+    let _ = vfs::create("/proc/sysvipc/msg", Kind::Proc(ProcFile::SysvMsg), 0o444, 0, 0);
+    let _ = vfs::create("/proc/locks", Kind::Proc(ProcFile::Locks), 0o444, 0, 0);
+    let _ = vfs::mkdir_p("/proc/sys/fs/mqueue", 0o555, 0, 0);
+    for (n, v) in [("queues_max", "256\n"), ("msg_max", "10\n"), ("msgsize_max", "8192\n"), ("msg_default", "10\n"), ("msgsize_default", "8192\n")] { let _ = vfs::write_file(&format!("/proc/sys/fs/mqueue/{}", n), v.as_bytes(), 0o444); }
     let _ = vfs::mkdir_p("/proc/sys/kernel", 0o555, 0, 0);
     let _ = vfs::write_file("/proc/sys/kernel/ostype", b"FreeTNU\n", 0o444);
     let _ = vfs::write_file("/proc/sys/kernel/osrelease", alloc::format!("6.6.0-freetnu-{}\n", crate::RELEASE).as_bytes(), 0o444);
@@ -54,7 +58,8 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
     use crate::proc::{PROCS, current_pid};
     let procs = crate::proc::PROCS.lock();
     let pid = match name {
-        "self" | "thread-self" => procs.get(&current_pid()).map(|p| p.tgid)?,
+        "thread-self" => current_pid(),
+        "self" => procs.get(&current_pid()).map(|p| p.tgid)?,
         n => { let pid: u32 = n.parse().ok()?; procs.get(&pid)?; pid }
     };
     let p = procs.get(&pid)?;
@@ -97,6 +102,11 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
         add("uid_map", Kind::Proc(ProcFile::PidUidMap(pid)), 0o644);
         add("gid_map", Kind::Proc(ProcFile::PidGidMap(pid)), 0o644);
         add("setgroups", Kind::Proc(ProcFile::PidSetgroups(pid)), 0o644);
+        add("limits", Kind::Proc(ProcFile::PidLimits(pid)), 0o444);
+        add("statm", Kind::Proc(ProcFile::PidStatm(pid)), 0o444);
+        add("io", Kind::Proc(ProcFile::PidIo(pid)), 0o400);
+        add("oom_score", Kind::Proc(ProcFile::PidAuxZero(pid)), 0o444);
+        add("loginuid", Kind::Proc(ProcFile::PidOom(pid)), 0o444);
         m.insert(String::from("stack"), Node::new(Kind::Proc(ProcFile::PidStack(pid)), 0o400, 0, 0));
         let ns = Node::new_dir(0o511, uid, gid);
         if let Kind::Dir(nm) = &mut ns.inner.lock().kind {
@@ -110,8 +120,57 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
             for (i, d) in fds { fm.insert(format!("{}", i), Node::new(Kind::Symlink(d), 0o700, uid, gid)); }
         }
         m.insert(String::from("fd"), fd);
+        // the threads: filled in when somebody goes there
+        let task = Node::new_dir(0o555, uid, gid);
+        { let mut t = task.inner.lock(); (t.loaded, t.vol, t.disk) = (false, TASKS, pid); }
+        m.insert(String::from("task"), task);
     }
     Some(dir)
+}
+
+/// The `vol` of a /proc/PID/task directory; `disk` is the process.
+pub const TASKS: u16 = u16::MAX;
+
+/// /proc/PID/task: a directory for each thread.
+pub fn load_tasks(dir: &Node) {
+    let (pid, uid, gid) = { let g = dir.inner.lock(); (g.disk, g.uid, g.gid) };
+    let tids: Vec<u32> = { let p = crate::proc::PROCS.lock(); let tgid = p.get(&pid).map_or(0, |x| x.tgid); if tgid == 0 { Vec::new() } else { p.values().filter(|t| t.tgid == tgid).map(|t| t.pid).collect() } };
+    let mut g = dir.inner.lock();
+    g.loaded = true;
+    let Kind::Dir(m) = &mut g.kind else { return };
+    for t in tids {
+        let d = Node::new_dir(0o555, uid, gid);
+        if let Kind::Dir(f) = &mut d.inner.lock().kind {
+            for (n, k, mode) in [("stat", ProcFile::PidStat(t), 0o444), ("status", ProcFile::PidStatus(t), 0o444), ("comm", ProcFile::PidComm(t), 0o644), ("cmdline", ProcFile::PidCmdline(t), 0o444), ("statm", ProcFile::PidStatm(t), 0o444)] {
+                f.insert(String::from(n), Node::new(Kind::Proc(k), mode, uid, gid));
+            }
+        }
+        m.insert(format!("{}", t), d);
+    }
+}
+
+/// R, S, T, Z.
+fn state_of(p: &crate::proc::Process) -> char {
+    match p.state { crate::proc::State::Zombie(_) => 'Z', _ if p.stop != 0 => 'T', crate::proc::State::Blocked(_) => 'S', _ => 'R' }
+}
+
+/// Bytes of address space.
+fn vsize(p: &crate::proc::Process) -> u64 { p.space.as_ref().map_or(0, |s| s.vmas.lock().iter().map(|v| v.end - v.start).sum()) }
+
+/// Of a program's memory: its arguments (a program may write another title
+/// there, which can go on into the environment) or its environment.
+fn block(pid: u32, env: bool) -> Option<Vec<u8>> {
+    let (space, (a, e, end)) = { let g = crate::proc::PROCS.lock(); let p = g.get(&pid)?; (p.space.clone()?, p.args_at) };
+    let get = |from: u64, to: u64| { let mut b = alloc::vec![0u8; to.saturating_sub(from).min(1 << 20) as usize]; space.read(from, &mut b).then_some(b) };
+    if env { return get(e, end); }
+    let mut b = get(a, e)?;
+    if b.last().is_some_and(|c| *c != 0) {
+        let more = get(e, end)?;
+        b.extend(more.iter().take_while(|c| **c != 0));
+        if let Some(n) = b.iter().position(|c| *c == 0) { b.truncate(n); }
+        b.push(0);
+    }
+    Some(b)
 }
 
 /// /proc/PID/stack (root only): what every thread of the process waits for and
@@ -136,14 +195,15 @@ fn stacks(pid: u32, s: &mut String) {
                 for (f, ev) in v { let _ = writeln!(s, "    {} events={:x} ready={:x}", crate::fs::file::describe(f), ev, crate::fs::file::poll(f)); }
             }
             Block::Epoll(e, dl) => { let _ = writeln!(s, "waits in epoll, {}", left(*dl)); e.lock().show(s); }
-            Block::Futex(_, a, dl) => { let _ = writeln!(s, "waits for futex {:#x}, {}", a, left(*dl)); }
+            Block::Futex(on, dl) => { let _ = writeln!(s, "waits for futex {:x?}, {}", on.first().map_or(0, |k| k.0.1), left(*dl)); }
             Block::Until(t) => { let _ = writeln!(s, "sleeps, {}", left(*t)); }
             Block::Tty(n) => { let _ = writeln!(s, "reads tty{}", n); }
             Block::PipeRead(q) => { let _ = writeln!(s, "reads {}", crate::fs::file::pipe_name(q)); }
             Block::Fifo(..) => { let _ = writeln!(s, "opens a FIFO"); }
             Block::PipeWrite(q) => { let _ = writeln!(s, "writes {}", crate::fs::file::pipe_name(q)); }
-            Block::Child(c) => { let _ = writeln!(s, "waits for child {}", c); }
+            Block::Child(c, _) => { let _ = writeln!(s, "waits for child {}", c); }
             Block::Vfork(c) => { let _ = writeln!(s, "waits for vfork child {}", c); }
+            Block::Seq(_, _, dl) => { let _ = writeln!(s, "waits for a lock or a message, {}", left(*dl)); }
             Block::Forever => s.push_str("waits for a signal\n"),
             Block::Sleep(dl, intr) => { let _ = writeln!(s, "sleeps in the kernel{}, {}", if *intr { " (a signal ends it)" } else { "" }, left(*dl)); }
         }
@@ -180,12 +240,14 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
             let _ = writeln!(s, "Buffers:      {:>10} kB", 0);
             let _ = writeln!(s, "Cached:       {:>10} kB", cached / 1024);
             let _ = writeln!(s, "Dirty:        {:>10} kB", dirty / 1024);
+            let _ = writeln!(s, "SwapCached:   {:>10} kB\nSwapTotal:    {:>10} kB\nSwapFree:     {:>10} kB\nShmem:        {:>10} kB\nSReclaimable: {:>10} kB", 0, 0, 0, 0, 0);
             let _ = writeln!(s, "KernelHeap:   {:>10} kB", hs / 1024);
             let _ = writeln!(s, "KernelHeapUsed:{:>9} kB", hu / 1024);
         }
         ProcFile::Uptime => {
             let us = crate::arch::pit::uptime_us();
-            let _ = writeln!(s, "{}.{:02} 0.00", us / 1_000_000, (us / 10_000) % 100);
+            let idle: u64 = (0..crate::arch::smp::count()).map(crate::arch::smp::idle_ticks).sum();
+            let _ = writeln!(s, "{}.{:02} {}.{:02}", us / 1_000_000, (us / 10_000) % 100, idle / 1000, idle / 10 % 100);
         }
         ProcFile::Cpuinfo => {
             let mut b = [0u8; 48]; let mut v = [0u8; 12];
@@ -252,18 +314,38 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
             crate::net::procfs(p, &mut s);
         }
         ProcFile::PidStatus(pid) => pid_status(pid, &mut s),
-        ProcFile::PidStat(pid) | ProcFile::PidCmdline(pid) | ProcFile::PidComm(pid)
-        | ProcFile::PidMaps(pid) | ProcFile::PidEnviron(pid) => {
+        ProcFile::PidEnviron(pid) => return block(pid, true).unwrap_or_default(),
+        ProcFile::PidCmdline(pid) => match block(pid, false) {
+            Some(b) if !b.is_empty() => return b,
+            _ => if let Some(p) = crate::proc::PROCS.lock().get(&pid) { if p.space.is_some() { for a in &p.cmdline { s.push_str(a); s.push('\0'); } } }
+        },
+        ProcFile::PidAuxZero(_) => s.push_str("0\n"),
+        ProcFile::PidOom(_) => s.push_str("4294967295\n"), // loginuid: not set
+        ProcFile::PidIo(_) => s.push_str("rchar: 0\nwchar: 0\nsyscr: 0\nsyscw: 0\nread_bytes: 0\nwrite_bytes: 0\ncancelled_write_bytes: 0\n"),
+        ProcFile::PidLimits(pid) => {
+            let Some((l, n)) = crate::proc::PROCS.lock().get(&pid).map(|p| (p.limits, p.nofile)) else { return Vec::new() };
+            let _ = writeln!(s, "{:<25} {:<20} {:<20} {:<10}", "Limit", "Soft Limit", "Hard Limit", "Units");
+            let show = |v: u64| if v == u64::MAX { String::from("unlimited") } else { format!("{}", v) };
+            for (i, (name, unit)) in [("Max cpu time", "seconds"), ("Max file size", "bytes"), ("Max data size", "bytes"), ("Max stack size", "bytes"), ("Max core file size", "bytes"), ("Max resident set", "bytes"), ("Max processes", "processes"), ("Max open files", "files"),
+                ("Max locked memory", "bytes"), ("Max address space", "bytes"), ("Max file locks", "locks"), ("Max pending signals", "signals"), ("Max msgqueue size", "bytes"), ("Max nice priority", ""), ("Max realtime priority", ""), ("Max realtime timeout", "us")].iter().enumerate() {
+                let (a, b) = if i == 7 { (n.0 as u64, n.1 as u64) } else { l[i] };
+                let _ = writeln!(s, "{:<25} {:<20} {:<20} {:<10}", name, show(a), show(b), unit);
+            }
+        }
+        ProcFile::PidStatm(pid) => if let Some(p) = crate::proc::PROCS.lock().get(&pid) { let _ = writeln!(s, "{} {} 0 0 0 {} 0", vsize(p) / 4096, p.mem_kb() / 4, p.mem_kb() / 4); },
+        ProcFile::PidStat(pid) | ProcFile::PidComm(pid) | ProcFile::PidMaps(pid) => {
             let procs = crate::proc::PROCS.lock();
             if let Some(pr) = procs.get(&pid) {
-                let st = match pr.state { crate::proc::State::Zombie(_) => 'Z', crate::proc::State::Blocked(_) => 'S', _ => 'R' };
                 match p {
                     ProcFile::PidStat(_) => {
-                        let _ = writeln!(s, "{} ({}) {} {} {} {} 0 {} 0 0 0 0 0 {} 0 0 0 20 0 1 0 {} {} {} 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0",
-                            pid, pr.name, st, pr.ppid, pr.pgid, pr.sid, pr.pgid, pr.cpu_ms / 10, pr.start_ms / 10,
-                            pr.mem_kb() * 1024, pr.mem_kb() / 4);
+                        let (tty, fg) = if pr.sid == 0 { (0, -1) } else if let Some((n, fg)) = crate::tty::of_session(pr.sid) { (4 << 8 | n as u32 + 1, fg as i64) }
+                            else if let Some((i, fg)) = crate::pty::of_session(pr.sid) { (136 << 8 | i as u32, fg as i64) } else { (0, -1) };
+                        let threads = procs.values().filter(|t| t.tgid == pr.tgid).count();
+                        let prio = if pr.rtprio != 0 { -1 - pr.rtprio as i64 } else { 20 + pr.nice as i64 };
+                        let _ = writeln!(s, "{} ({}) {} {} {} {} {} {} 0 0 0 0 0 {} 0 {} 0 {} {} {} 0 {} {} {} 18446744073709551615 0 0 0 0 0 {} {} 0 0 0 0 0 17 {} {} {} 0 0 0 0 0 0 0 0 0 0 0",
+                            pid, pr.name, state_of(pr), pr.ppid, pr.pgid, pr.sid, tty, fg, (pr.cpu_us + pr.dead_us) / 10_000, pr.child_us / 10_000, prio, pr.nice, threads, pr.start_ms / 10,
+                            vsize(pr), pr.mem_kb() / 4, pr.sig.pending & 0x7fff_ffff, pr.sig.mask & 0x7fff_ffff, pr.home, pr.rtprio, pr.policy);
                     }
-                    ProcFile::PidCmdline(_) => { for a in &pr.cmdline { s.push_str(a); s.push('\0'); } }
                     ProcFile::PidComm(_) => { let _ = writeln!(s, "{}", pr.name); }
                     ProcFile::PidMaps(_) => {
                         if let Some(sp) = &pr.space {
@@ -284,11 +366,19 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
         }
         ProcFile::WlanDevs => { s.push_str(&crate::drivers::wlan::proc_text()); }
         ProcFile::SchedDebug => s.push_str(&crate::proc::sched_debug()),
-        ProcFile::Loadavg => { let _ = writeln!(s, "0.00 0.00 0.00 1/{} 0", crate::proc::count()); }
+        ProcFile::Loadavg => {{
+            use core::sync::atomic::Ordering::Relaxed;
+            for l in &crate::proc::LOAD { let v = l.load(Relaxed) + 10; let _ = write!(s, "{}.{:02} ", v >> 11, (v & 2047) * 100 >> 11); }
+            let g = crate::proc::PROCS.lock();
+            let run = g.values().filter(|p| p.pid != 0 && state_of(p) == 'R').count();
+            let _ = writeln!(s, "{}/{} {}", run, g.len(), g.keys().last().copied().unwrap_or(0));
+        } }
         ProcFile::Gpu => s.push_str(&crate::drivers::gpu::report()),
         ProcFile::Modules => s.push_str(&crate::kmod::report()),
         ProcFile::AcpiDevices => s.push_str(&crate::drivers::aml::report()),
         ProcFile::SysvShm => s.push_str(&crate::syscall::ipc::proc_shm()),
+        ProcFile::SysvMsg => s.push_str(&crate::syscall::ipc::proc_msg()),
+        ProcFile::Locks => s.push_str(&super::locks::report(|p| p as u64)),
         ProcFile::SysvSem => s.push_str(&crate::syscall::ipc::proc_sem()),
         ProcFile::Pci => {
             for d in crate::drivers::pci::DEVICES.lock().iter() {
@@ -311,7 +401,7 @@ fn pid_status(pid: u32, s: &mut String) {
     let Some(p) = procs.get(&pid) else { return };
     let reader = procs.get(&crate::proc::current_pid()).and_then(|c| c.userns.clone());
     let id = |v: u32, gid: bool| crate::proc::cred::show_id(&reader, v, gid);
-    let state = match p.state { crate::proc::State::Zombie(_) => 'Z', crate::proc::State::Blocked(_) => 'S', _ => 'R' };
+    let state = match state_of(p) { 'R' => "R (running)", 'S' => "S (sleeping)", 'T' => "T (stopped)", _ => "Z (zombie)" };
     let threads = procs.values().filter(|t| t.tgid == p.tgid).count();
     let _ = write!(s, "Name:\t{}\nState:\t{}\nTgid:\t{}\nPid:\t{}\nPPid:\t{}\n", p.name, state, p.tgid, p.pid, p.ppid);
     for (name, v, gid) in [("Uid", [p.ruid, p.uid, p.suid, p.uid], false), ("Gid", [p.rgid, p.gid, p.cred.sgid, p.gid], true)] {
@@ -320,9 +410,10 @@ fn pid_status(pid: u32, s: &mut String) {
     s.push_str("Groups:\t");
     for g in &p.groups { let _ = write!(s, "{} ", id(*g, true)); }
     let set = |handler: fn(u64) -> bool| (1..65).filter(|&i| handler(p.sig.actions[i].handler)).fold(0u64, |m, i| m | 1 << (i - 1));
-    let _ = write!(s, "\nVmRSS:\t{} kB\nThreads:\t{}\nSigPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{:016x}\nSigCgt:\t{:016x}\n",
-        p.mem_kb(), threads, p.sig.pending, p.sig.mask, set(|h| h == 1), set(|h| h > 1));
+    let _ = write!(s, "\nVmSize:\t{} kB\nVmRSS:\t{} kB\nThreads:\t{}\nSigPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{:016x}\nSigCgt:\t{:016x}\n",
+        vsize(p) / 1024, p.mem_kb(), threads, p.sig.pending, p.sig.mask, set(|h| h == 1), set(|h| h > 1));
     let c = &p.cred;
     for (name, v) in [("CapInh", c.inh), ("CapPrm", c.perm), ("CapEff", c.eff), ("CapBnd", c.bset), ("CapAmb", c.amb)] { let _ = writeln!(s, "{}:\t{:016x}", name, v); }
-    let _ = writeln!(s, "NoNewPrivs:\t{}", c.no_new_privs as u32);
+    let cpus = p.cpus & if crate::arch::smp::count() >= 64 { !0 } else { (1u64 << crate::arch::smp::count()) - 1 };
+    let _ = writeln!(s, "NoNewPrivs:\t{}\nSeccomp:\t{}\nCpus_allowed:\t{:x}", c.no_new_privs as u32, if p.seccomp.is_some() { 2 } else { 0 }, cpus);
 }

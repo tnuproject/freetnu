@@ -32,7 +32,13 @@ pub fn set_mode(m: u64) {
 pub fn raw() -> u64 { let old = get_mode(); set_mode(0); old }
 pub fn cooked() { set_mode(MODE_CANON | MODE_ECHO | MODE_ISIG); }
 /// TIOCSPGRP takes a pointer to the process group (as on Linux)
-pub fn set_foreground(pgrp: i32) { let g = pgrp; sys::ioctl(0, 0x5410, &g as *const i32 as u64); }
+/// (from the background too: SIGTTOU, which would stop us, is held back)
+pub fn set_foreground(pgrp: i32) {
+    let g = pgrp;
+    let old = sys::sigblock(1 << (22 - 1));
+    sys::ioctl(0, 0x5410, &g as *const i32 as u64);
+    sys::sigmask(old);
+}
 pub fn size() -> (usize, usize) {
     let mut ws = [0u16; 4];
     if sys::ioctl(1, 0x5413, ws.as_mut_ptr() as u64) < 0 && sys::ioctl(0, 0x5413, ws.as_mut_ptr() as u64) < 0 { return (80, 25); }

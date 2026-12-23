@@ -36,6 +36,11 @@ pub fn dispatch(tf: &mut TrapFrame) {
         a[1] = tf.rbp as u32;
         a[5] = get::<u32>(tf.rsp as u32 as u64).unwrap_or(0);
     }
+    if let Some(r) = crate::seccomp::check(tf.rax as u32, crate::seccomp::ARCH_32, tf.rip & 0xffff_ffff, a.map(zx)) {
+        tf.rax = r as i32 as i64 as u64;
+        crate::hardening::clac();
+        return;
+    }
     let r = match call(tf, &saved, tf.rax as u32, a) { Ok(r) => r, Err(e) => Ret::Val(e) };
     match r {
         Ret::Val(v) => {
@@ -213,6 +218,9 @@ pub fn siginfo32(s: &[u8; 128]) -> [u8; 128] {
         wr32(&mut o, 28, rd64(s, 40) as u32);
     } else if matches!(signo, 4 | 7 | 8 | 11) && code > 0 {
         wr32(&mut o, 12, rd64(s, 16) as u32); // si_addr
+    } else if signo == 31 && code > 0 {
+        wr32(&mut o, 12, rd64(s, 16) as u32); // address of the call, its number, the architecture
+        o[16..24].copy_from_slice(&s[24..32]);
     } else {
         o[12..24].copy_from_slice(&s[16..28]); // pid/tid, uid/overrun, sigval
     }
@@ -231,6 +239,24 @@ fn rusage_out(native: u64, p: u32) -> Result<(), i64> {
     let mut o = [0i32; 18];
     for i in 0..18 { o[i] = r[i] as i32; }
     put(zx(p), o)
+}
+
+/// What sigqueue(3) sends: signal, errno, code, pid, uid, value.
+fn siginfo_in(sc: &mut Scratch, p: u32) -> Result<u64, i64> {
+    let s: [u8; 128] = get(zx(p))?;
+    let mut b = [0u8; 128];
+    b[..12].copy_from_slice(&s[..12]);
+    b[16..28].copy_from_slice(&s[12..24]);
+    sc.bytes(&b)
+}
+
+/// struct sigevent: value, signal, how, thread.
+fn sigevent_in(sc: &mut Scratch, p: u32) -> Result<u64, i64> {
+    if p == 0 { return Ok(0); }
+    let e: [u32; 4] = get(zx(p))?;
+    let mut b = [0u8; 64];
+    wr32(&mut b, 0, e[0]); wr32(&mut b, 8, e[1]); wr32(&mut b, 12, e[2]); wr32(&mut b, 16, e[3]);
+    sc.bytes(&b)
 }
 
 /// struct iovec[n] (32-bit) -> native.
@@ -405,7 +431,7 @@ fn simple(nr: u32) -> Option<(u64, u8)> {
         133 => (81, 1), 143 => (73, 1), 144 => (26, 0), 147 => (124, 1), 148 => (75, 1), 150 => (149, 0),
         151 => (150, 0), 152 => (151, 0), 153 => (152, 0), 154 => (142, 1), 155 => (143, 1), 156 => (144, 1),
         157 => (145, 1), 158 => (24, 0), 159 => (146, 0), 160 => (147, 0), 163 => (25, 0), 168 => (7, 4),
-        172 => (157, 0), 175 => (14, 0), 176 => (127, 0), 179 => (130, 0), 183 => (79, 0), 184 => (125, 0),
+        175 => (14, 0), 176 => (127, 0), 179 => (130, 0), 183 => (79, 0), 184 => (125, 0),
         185 => (126, 0), 198 => (94, 6), 199 => (102, 0), 200 => (104, 0), 201 => (107, 0), 202 => (108, 0),
         203 => (113, 3), 204 => (114, 3), 205 => (115, 1), 206 => (116, 1), 207 => (93, 7), 208 => (117, 7),
         209 => (118, 0), 210 => (119, 7), 211 => (120, 0), 212 => (92, 6), 213 => (105, 1), 214 => (106, 1),
@@ -424,7 +450,9 @@ fn simple(nr: u32) -> Option<(u64, u8)> {
         368 => (52, 1), 369 => (44, 1), 371 => (45, 1), 373 => (48, 1), 375 => (324, 0), 377 => (326, 5),
         383 => (332, 1), 403 => (228, 0), 404 => (227, 0), 406 => (229, 0), 407 => (230, 0), 410 => (287, 1),
         411 => (286, 1), 412 => (280, 1), 414 => (271, 0), 422 => (202, 0),
-        424 | 434 | 436 | 437 | 439 | 441 => (nr as u64, 1),
+        424 | 434 | 436 | 437 | 438 | 439 | 441 | 452 => (nr as u64, 1), 449 => (449, 0),
+        136 => (135, 0), 262 => (225, 1), 263 => (226, 1), 278 => (241, 0), 289 => (251, 3), 290 => (252, 3), 315 => (276, 3), 349 => (312, 0), 351 => (314, 1), 352 => (315, 1),
+        376 => (325, 0), 405 => (305, 1), 408 => (224, 1), 409 => (223, 1), 418 => (242, 1), 419 => (243, 1),
         _ => return None,
     })
 }
@@ -660,6 +688,56 @@ fn call(tf: &mut TrapFrame, saved: &TrapFrame, nr: u32, a: [u32; 6]) -> Result<R
             if r > 0 { siginfo_out(info, a[1])?; }
             v(r)
         }
+        172 if a[0] == 22 => v(match a[1] { 1 => crate::seccomp::sys_seccomp(0, 0, 0, true), 2 => crate::seccomp::sys_seccomp(1, 0, z(2), true), _ => EINVAL }),
+        178 => { let i = siginfo_in(&mut sc, a[2])?; Ok(native(tf, saved, 129, [s(0), z(1), i, 0, 0, 0])) }
+        335 => { let i = siginfo_in(&mut sc, a[3])?; Ok(native(tf, saved, 297, [s(0), s(1), z(2), i, 0, 0])) }
+        259 => { let e = sigevent_in(&mut sc, a[1])?; Ok(native(tf, saved, 222, [s(0), e, z(2), 0, 0, 0])) }
+        260 => {
+            let n = tvs_in(&mut sc, a[2], 2)?;
+            let o = sc.alloc(32)?;
+            let r = nat!(tf, saved, 223, s(0), z(1), n, if a[3] != 0 { o } else { 0 });
+            if r >= 0 { tvs_out(o, a[3], 2)?; }
+            v(r)
+        }
+        261 => { let o = sc.alloc(32)?; let r = nat!(tf, saved, 224, s(0), o); if r >= 0 { tvs_out(o, a[1], 2)?; } v(r) }
+        124 | 343 => {
+            // struct timex with longs of 4 bytes: modes, 8 numbers, the time, tick, 5 more, TAI
+            let (p, n) = if nr == 124 { (z(0), 124) } else { (z(1), a[0]) };
+            let t: [i32; 21] = get(p)?;
+            let mut b = [0u8; 208];
+            wr32(&mut b, 0, t[0] as u32);
+            for i in 1..20 { wr64(&mut b, 8 * i, t[i] as i64 as u64); }
+            let o = sc.bytes(&b)?;
+            let r = if n == 124 { nat!(tf, saved, 159, o) } else { nat!(tf, saved, 305, n as u64, o) };
+            if r >= 0 {
+                let b: [u8; 208] = get(o)?;
+                let mut t = [0u32; 21];
+                for i in 1..20 { t[i] = rd64(&b, 8 * i) as u32; }
+                t[0] = rd32(&b, 0);
+                t[20] = rd32(&b, 160);
+                put(p, t)?;
+            }
+            v(r)
+        }
+        347 | 348 => {
+            let (l, m) = (iov_in(&mut sc, a[1], a[2])?, iov_in(&mut sc, a[3], a[4])?);
+            Ok(native(tf, saved, if nr == 347 { 310 } else { 311 }, [z(0), l, z(2), m, z(4), z(5)]))
+        }
+        316 => { let i = iov_in(&mut sc, a[1], a[2])?; Ok(native(tf, saved, 278, [s(0), i, z(2), z(3), 0, 0])) }
+        277 => {
+            let at = if a[3] != 0 { let m: [i32; 8] = get(z(3))?; let o = sc.alloc(64)?; put(o, m.map(|x| x as i64))?; o } else { 0 };
+            Ok(native(tf, saved, 240, [z(0), z(1), z(2), at, 0, 0]))
+        }
+        279 | 280 => { let t = tv_in(&mut sc, a[4])?; Ok(native(tf, saved, if nr == 279 { 242 } else { 243 }, [s(0), z(1), z(2), z(3), t, 0])) }
+        281 => { let e = sigevent_in(&mut sc, a[1])?; Ok(native(tf, saved, 244, [s(0), e, 0, 0, 0, 0])) }
+        282 => {
+            let new = if a[1] != 0 { let m: [i32; 8] = get(z(1))?; let o = sc.alloc(64)?; put(o, m.map(|x| x as i64))?; o } else { 0 };
+            let o = sc.alloc(64)?;
+            let r = nat!(tf, saved, 245, s(0), new, if a[2] != 0 { o } else { 0 });
+            if r >= 0 && a[2] != 0 { let m: [i64; 8] = get(o)?; put(z(2), m.map(|x| x as i32))?; }
+            v(r)
+        }
+        172 => Ok(native(tf, saved, 157, [z(0), z(1), z(2), z(3), z(4), 0])),
         145 | 146 => { let iov = iov_in(&mut sc, a[1], a[2])?; Ok(native(tf, saved, if nr == 145 { 19 } else { 20 }, [s(0), iov, z(2), 0, 0, 0])) }
         187 => {
             let off = if a[2] != 0 { let o: i32 = get(z(2))?; sc.bytes(&(o as i64).to_le_bytes())? } else { 0 };
@@ -728,7 +806,13 @@ fn call(tf: &mut TrapFrame, saved: &TrapFrame, nr: u32, a: [u32; 6]) -> Result<R
             v(r)
         }
         102 => socketcall(tf, saved, a[0], a[1]),
-        117 => ipc(tf, saved, a),
+        117 => ipc(tf, saved, &mut sc, a),
+        393 => Ok(native(tf, saved, 64, [z(0), s(1), z(2), 0, 0, 0])),
+        394 => semctl(tf, saved, z(0), z(1), z(2), a[3]),
+        399 => Ok(native(tf, saved, 68, [z(0), z(1), 0, 0, 0, 0])),
+        400 => { let m = msg_in(&mut sc, a[1], a[2])?; Ok(native(tf, saved, 69, [z(0), m, z(2), z(3), 0, 0])) }
+        401 => msgrcv(tf, saved, &mut sc, [z(0), z(1), z(2), s(3), z(4)]),
+        402 if a[1] & 0xff == 0 => Ok(native(tf, saved, 71, [z(0), 0, 0, 0, 0, 0])),
         395 => Ok(native(tf, saved, 29, [z(0), z(1), z(2), 0, 0, 0])),
         396 => Ok(native(tf, saved, 31, [z(0), z(1) & !0x100, z(2), 0, 0, 0])),
         397 => Ok(native(tf, saved, 30, [z(0), z(1), z(2), 0, 0, 0])),
@@ -736,7 +820,7 @@ fn call(tf: &mut TrapFrame, saved: &TrapFrame, nr: u32, a: [u32; 6]) -> Result<R
         243 => v(set_thread_area(a[0])),
         123 => v(modify_ldt(z(0), z(1), z(2))),
         244 => v(get_thread_area(a[0])),
-        136 => v(0), // personality: PER_LINUX
+        354 => v(crate::seccomp::sys_seccomp(a[0], z(1), z(2), true)),
         23 | 46 => { let id = if a[0] & 0xffff == 0xffff { u64::MAX } else { z(0) & 0xffff }; Ok(native(tf, saved, if nr == 23 { 105 } else { 106 }, [id, 0, 0, 0, 0, 0])) }
         24 | 47 | 49 | 50 => {
             let n = match nr { 24 => 102, 47 => 104, 49 => 107, _ => 108 };
@@ -783,8 +867,45 @@ fn socketcall(tf: &mut TrapFrame, saved: &TrapFrame, call_nr: u32, args: u32) ->
 }
 
 /// ipc(call, first, second, third, ptr, fifth): SysV shared memory.
-fn ipc(tf: &mut TrapFrame, saved: &TrapFrame, a: [u32; 6]) -> Result<Ret, i64> {
+/// semctl: the commands whose argument is a number or an array of shorts
+/// (struct semid_ds is laid out differently).
+fn semctl(tf: &mut TrapFrame, saved: &TrapFrame, id: u64, num: u64, cmd: u64, arg: u32) -> Result<Ret, i64> {
+    match cmd & 0xff { 0 | 11..=17 => Ok(native(tf, saved, 66, [id, num, cmd & 0xff, zx(arg), 0, 0])), _ => Err(EINVAL) }
+}
+
+/// struct msgbuf: the type is a long.
+fn msg_in(sc: &mut Scratch, at: u32, len: u32) -> Result<u64, i64> {
+    if len > 8192 { return Err(EINVAL); }
+    let kind: i32 = get(zx(at))?;
+    let mut b = (kind as i64).to_le_bytes().to_vec();
+    b.extend_from_slice(uslice(zx(at) + 4, len as usize)?);
+    sc.bytes(&b)
+}
+fn msgrcv(tf: &mut TrapFrame, saved: &TrapFrame, sc: &mut Scratch, a: [u64; 5]) -> Result<Ret, i64> {
+    let o = sc.alloc(8 + a[2].min(8192))?;
+    let r = nat!(tf, saved, 70, a[0], o, a[2].min(8192), a[3], a[4]);
+    if r >= 0 {
+        let b = uslice(o, 8 + r as usize)?.to_vec();
+        put_bytes(a[1], &b[..4])?;
+        put_bytes(a[1] + 4, &b[8..])?;
+    }
+    Ok(Ret::Val(r))
+}
+
+fn ipc(tf: &mut TrapFrame, saved: &TrapFrame, sc: &mut Scratch, a: [u32; 6]) -> Result<Ret, i64> {
     match a[0] & 0xffff {
+        1 => Ok(native(tf, saved, 65, [zx(a[1]), zx(a[4]), zx(a[2]), 0, 0, 0])),
+        2 => Ok(native(tf, saved, 64, [zx(a[1]), a[2] as i32 as i64 as u64, zx(a[3]), 0, 0, 0])),
+        3 => { let arg: u32 = get(zx(a[4]))?; semctl(tf, saved, zx(a[1]), zx(a[2]), zx(a[3]), arg) }
+        4 => { let t = tv_in(sc, a[5])?; Ok(native(tf, saved, 220, [zx(a[1]), zx(a[4]), zx(a[2]), t, 0, 0])) }
+        11 => { let m = msg_in(sc, a[4], a[2])?; Ok(native(tf, saved, 69, [zx(a[1]), m, zx(a[2]), zx(a[3]), 0, 0])) }
+        12 => {
+            // the old form passes the buffer and the type in a structure
+            let (buf, kind) = if a[0] >> 16 == 0 { let x: [u32; 2] = get(zx(a[4]))?; (x[0], x[1]) } else { (a[4], a[5]) };
+            msgrcv(tf, saved, sc, [zx(a[1]), zx(buf), zx(a[2]), kind as i32 as i64 as u64, zx(a[3])])
+        }
+        13 => Ok(native(tf, saved, 68, [zx(a[1]), zx(a[2]), 0, 0, 0, 0])),
+        14 if a[2] & 0xff == 0 => Ok(native(tf, saved, 71, [zx(a[1]), 0, 0, 0, 0, 0])),
         21 => {
             let r = nat!(tf, saved, 30, a[1], a[4], a[2]);
             if r >= 0 { put(zx(a[3]), r as u32)?; return Ok(Ret::Val(0)); }

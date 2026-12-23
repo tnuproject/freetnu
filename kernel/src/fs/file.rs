@@ -50,6 +50,7 @@ pub type PipeRef = Arc<Mutex<Pipe>>;
 /// `writes` counts write(2) calls, so that edge-triggered epoll sees each one.
 pub struct EventFd { pub count: u64, pub semaphore: bool, pub writes: u64 }
 
+#[derive(Clone)]
 pub enum FileKind {
     Node(Arc<Node>),
     Snapshot(Vec<u8>),
@@ -109,6 +110,7 @@ impl Drop for OpenFile {
             FileKind::PipeBoth(p) => { let mut g = p.lock(); g.readers -= 1; g.writers -= 1; }
             FileKind::Socket(s) => { crate::net::socket::release(s); }
             FileKind::Node(n) => {
+                super::locks::file_gone(Arc::as_ptr(n) as usize, self as *const OpenFile as usize);
                 match n.inner.lock().kind {
                     Kind::Dev(Device::Kbd) => crate::drivers::keyboard::raw_close(),
                     Kind::Dev(Device::Input(i)) => crate::drivers::input::close(i as usize),
@@ -230,11 +232,17 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
             if bits == 0 { drop(of); return would_block(flags, crate::proc::Block::Files(alloc::vec![(f.clone(), POLLIN)], 0)); }
             let sig = bits.trailing_zeros() + 1;
             let bit = 1u64 << (sig - 1);
-            crate::proc::with_current(|p| p.sig.pending &= !bit);
-            crate::proc::signal::clear_group_pending(tgid, bit);
-            s.lock().pending &= !bit;
+            // (a child reads its own through the descriptor it inherited)
+            let own = crate::proc::with_current(|p| (p.sig.pending & bit != 0).then_some(p.tgid));
+            let (i, more) = crate::proc::signal::take_group(own.unwrap_or(tgid), sig);
+            if !more { s.lock().pending &= !bit; }
+            // struct signalfd_siginfo
             buf[..128].fill(0);
-            buf[0..4].copy_from_slice(&sig.to_le_bytes());
+            let mut w = |o: usize, v: u32| buf[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            let (lo, hi) = (|v: u64| v as u32, |v: u64| (v >> 32) as u32);
+            w(0, sig); w(4, i.errno as u32); w(8, i.code as u32);
+            if i.code == crate::proc::signal::SI_TIMER { w(24, lo(i.f[0])); w(32, hi(i.f[0])); } else { w(12, lo(i.f[0])); w(16, hi(i.f[0])); }
+            if sig == crate::proc::signal::SIGCHLD && i.code > 0 { w(40, lo(i.f[1])); } else { w(44, lo(i.f[1])); w(48, lo(i.f[1])); w(52, hi(i.f[1])); }
             (Io::Done(128), 0)
         }
         FileKind::Inotify(i) => {
@@ -277,6 +285,7 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                     Device::Console | Device::Vt(_) => {
                         let n = dev.vt().unwrap_or(0);
                         drop(g);
+                        if let Err(e) = crate::proc::background(crate::tty::sid_of(n), crate::tty::fg(n), crate::proc::signal::SIGTTIN) { return if e == crate::proc::RESTART { Io::Block(crate::proc::Block::Forever) } else { Io::Done(e) }; }
                         match crate::tty::read(n, buf) {
                             Some(k) => (Io::Done(k as i64), 0),
                             None => (would_block(flags, crate::proc::Block::Tty(n as u8)), 0),
@@ -297,6 +306,7 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                     Device::PtyM(i) | Device::Pts(i) => {
                         let master = matches!(dev, Device::PtyM(_));
                         drop(g);
+                        if !master { if let Err(e) = crate::proc::background(crate::pty::sid(i), crate::pty::fg(i), crate::proc::signal::SIGTTIN) { return if e == crate::proc::RESTART { Io::Block(crate::proc::Block::Forever) } else { Io::Done(e) }; } }
                         let r = if master { crate::pty::master_read(i, buf) } else { crate::pty::slave_read(i, buf) };
                         match r {
                             Some(n) => (Io::Done(n), 0),

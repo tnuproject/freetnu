@@ -5,7 +5,7 @@ usage: tools/qemu_script.py <iso|none> <script> [--out FILE] [--qemu-args "..."]
 
 Script lines:
   WAIT <text>      wait (QS_WAIT seconds, default 300) until <text> appears on the serial console
-  SEND <text>      type <text>; a trailing \\n becomes Enter
+  SEND <text>      type <text>; a trailing \\n becomes Enter; ^X is a control key
   SLEEP <seconds>  pause
   MON <command>    send a QEMU monitor command (sendkey, mouse_move, screendump ...)
 
@@ -74,6 +74,7 @@ def main():
                 if not ok: failed = True; break
             elif op == "SEND":
                 t = arg[:-2] + "\r" if arg.endswith("\\n") else arg
+                if t.startswith("^") and len(t) == 2: t = chr(ord(t[1]) & 31)  # ^Z
                 for ch in t:
                     s.sendall(ch.encode()); time.sleep(0.004)
                 pump()

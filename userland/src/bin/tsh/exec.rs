@@ -40,9 +40,39 @@ impl Shell {
     }
 
     /// Wait for a child in the foreground.
-    pub fn wait_child(&mut self, pid: i32) -> i32 {
-        let mut st = 0;
-        loop { let r = sys::wait4(pid, &mut st, 0); if r == -4 { continue; } if r < 0 { return 127; } break; }
+    pub fn wait_child(&mut self, pid: i32) -> i32 { self.wait_group(&[pid], None) }
+
+    /// Wait for the children of one command line. If they are stopped (^Z)
+    /// they become a job; `job`: they are that one already.
+    pub fn wait_group(&mut self, pids: &[i32], job: Option<usize>) -> i32 {
+        let (mut last, mut bad) = (0, 0);
+        for &pid in pids {
+            let mut st = 0;
+            let how = if self.interactive { process::WUNTRACED } else { 0 };
+            loop { let r = sys::wait4(pid, &mut st, how); if r == -4 { continue; } if r < 0 { st = 127 << 8; } break; }
+            if let Some(s) = process::stopped(st) {
+                let k = job.unwrap_or_else(|| {
+                    let n = self.jobs.iter().map(|j| j.n).max().unwrap_or(0) + 1;
+                    self.jobs.push(Job { n, pids: Vec::new(), text: self.now.clone(), status: None, stopped: true });
+                    self.jobs.len() - 1
+                });
+                let j = &mut self.jobs[k];
+                // (the ones before this have ended; the first names the group)
+                if job.is_none() { j.pids = pids.to_vec(); }
+                j.stopped = true;
+                println!();
+                Self::show_job(j);
+                if self.loops > 0 { self.stop = Some(Stop::Abort); }
+                return 128 + s;
+            }
+            last = self.ended(st);
+            if last != 0 { bad = last; }
+        }
+        if self.opts.pipefail { bad } else { last }
+    }
+
+    /// What a child's end means for the shell, and its status.
+    fn ended(&mut self, st: i32) -> i32 {
         // ^C at the prompt ends the whole command line, not one step of it
         if self.interactive && st & 0x7f == 2 { println!(); self.stop = Some(Stop::Abort); }
         else if st & 0x7f != 0 && !matches!(st & 0x7f, 2 | 13) && (self.interactive || st & 0x7f != 15) {
@@ -90,6 +120,7 @@ impl Shell {
     pub fn run_list(&mut self, l: &List) -> i32 {
         for ao in l {
             if self.stop.is_some() { break; }
+            if self.interactive && self.calls == 0 { self.now.clone_from(&ao.text); }
             if ao.background { self.background(ao); } else { self.last = self.run_andor(ao); }
             self.run_traps();
         }
@@ -113,7 +144,7 @@ impl Shell {
         let pid = pid as i32;
         if at_prompt { sys::setpgid(pid, pid); }
         let n = self.jobs.iter().map(|j| j.n).max().unwrap_or(0) + 1;
-        self.jobs.push(Job { n, pids: vec![pid], text: ao.text.clone(), status: None });
+        self.jobs.push(Job { n, pids: vec![pid], text: ao.text.clone(), status: None, stopped: false });
         if at_prompt { println!("[{}] {}", n, pid); }
         self.bg = pid;
         self.last = 0;
@@ -173,10 +204,9 @@ impl Shell {
             pids.push(pid);
         }
         if from >= 0 { sys::close(from); }
-        let (mut st, mut bad) = (1, 0);
-        for p in pids { st = self.wait_child(p); if st != 0 { bad = st; } }
+        let st = if pids.is_empty() { 1 } else { self.wait_group(&pids, None) };
         self.foreground_back();
-        if self.opts.pipefail { bad } else { st }
+        st
     }
     fn foreground_back(&self) { if self.interactive { term::set_foreground(self.pgid); term::cooked(); } }
 
@@ -485,11 +515,12 @@ impl Shell {
             if j.status.is_some() { continue; }
             let mut st = 0;
             let p = *j.pids.last().unwrap();
-            let r = sys::wait4(p, &mut st, process::WNOHANG);
-            if r == p as i64 { j.status = Some(process::exit_code(st)); } else if r < 0 && r != -4 { j.status = Some(127); }
+            let r = sys::wait4(p, &mut st, process::WNOHANG | process::WUNTRACED | process::WCONTINUED);
+            if r == p as i64 && process::stopped(st).is_some() { j.stopped = true; } else if r == p as i64 && st == process::CONTINUED { j.stopped = false; }
+            else if r == p as i64 { j.status = Some(process::exit_code(st)); } else if r < 0 && r != -4 { j.status = Some(127); }
         }
     }
-    pub fn show_job(j: &Job) { println!("[{}]  {:<22} {}", j.n, match j.status { None => String::from("Running"), Some(0) => String::from("Done"), Some(c) if c > 128 => String::from(posix::SIGNALS.get(c as usize - 128).copied().unwrap_or("Killed")), Some(c) => format!("Exit {}", c) }, j.text); }
+    pub fn show_job(j: &Job) { println!("[{}]  {:<22} {}", j.n, match j.status { None if j.stopped => String::from("Stopped"), None => String::from("Running"), Some(0) => String::from("Done"), Some(c) if c > 128 => String::from(posix::SIGNALS.get(c as usize - 128).copied().unwrap_or("Killed")), Some(c) => format!("Exit {}", c) }, j.text); }
     pub fn report_jobs(&mut self) {
         self.poll_jobs();
         for j in &self.jobs { if j.status.is_some() { Self::show_job(j); } }

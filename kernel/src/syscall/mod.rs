@@ -7,6 +7,10 @@ mod mount;
 mod net;
 mod path;
 mod process;
+pub mod pidfd;
+pub mod mq;
+mod lock;
+mod misc;
 pub mod anon;
 pub mod compat;
 pub mod ipc;
@@ -155,6 +159,8 @@ pub fn close_fd(fd: u64) -> i64 {
         let mut g = files.lock();
         match g.fds.get_mut(fd as usize) { Some(slot) if slot.is_some() => slot.take(), _ => return EBADF }
     };
+    // fcntl's locks: closing any descriptor of the file gives them up
+    if let Some(n) = old.as_ref().and_then(crate::fs::file::node_of) { crate::fs::locks::closed(alloc::sync::Arc::as_ptr(&n) as usize, proc::with_current(|p| p.tgid)); }
     drop(old);
     crate::compat::gfx::release_dead();
     0
@@ -196,7 +202,10 @@ pub fn dispatch(tf: &mut TrapFrame) {
     // system calls read and write user buffers directly: allow it (SMAP)
     // for the call; the trap entry clears AC again for anything else
     crate::hardening::stac();
-    dispatch_inner(tf);
+    match crate::seccomp::check(tf.rax as u32, crate::seccomp::ARCH_64, tf.rip, [tf.rdi, tf.rsi, tf.rdx, tf.r10, tf.r8, tf.r9]) {
+        None => dispatch_inner(tf),
+        Some(r) => tf.rax = r as u64,
+    }
     crate::hardening::clac();
 }
 
@@ -219,8 +228,9 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
         9 | 10 | 11 | 12 | 25 | 26 | 27 | 28 | 149 | 150 | 151 | 152 => mem::dispatch(tf, n, a, b, c, d, e, f),
         41..=55 | 288 | 299 | 307 => net::dispatch(tf, n, a, b, c, d, e, f),
         253 | 254 | 255 | 282 | 283 | 286 | 287 | 289 | 294 | 319 => anon::dispatch(tf, n, a, b, c, d),
-        29 | 30 | 31 | 64 | 65 | 66 | 67 | 220 => ipc::dispatch(tf, n, a, b, c, d),
-        _ => process::dispatch(tf, n, a, b, c, d, e, f),
+        29 | 30 | 31 | 64..=71 | 220 => ipc::dispatch(tf, n, a, b, c, d, e),
+        240..=245 => mq::dispatch(tf, n, a, b, c, d, e),
+        _ => match misc::dispatch(tf, n, a, b, c, d, e, f) { Some(r) => r, None => process::dispatch(tf, n, a, b, c, d, e, f) },
     };
     // a blocked syscall keeps its registers intact for the restart
     let blocked = proc::with_current(|p| {

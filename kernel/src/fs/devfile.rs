@@ -28,6 +28,10 @@ pub trait DevFile: Send + Sync {
     fn node(&self) -> Option<Arc<super::vfs::Node>> { None }
     /// The `struct file` of OpenBSD's code behind this file, or 0.
     fn bsd_file(&self) -> usize { 0 }
+    /// A process (pidfd_open).
+    fn pidfd(&self) -> Option<&crate::syscall::pidfd::PidFile> { None }
+    /// A message queue (mq_open).
+    fn mqueue(&self) -> Option<&crate::syscall::mq::MqFile> { None }
     /// Size in bytes if the object has one (lseek SEEK_END, fstat).
     fn size(&self) -> Option<u64> { None }
 }

@@ -1,4 +1,5 @@
 pub mod vfs;
+pub mod locks;
 pub mod mount;
 pub mod volume;
 pub mod epoll;

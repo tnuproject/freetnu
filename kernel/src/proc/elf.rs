@@ -8,7 +8,9 @@ use crate::mm::paging::{AddressSpace, Backing, Vma, PROT_EXEC, PROT_READ, PROT_W
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub struct Image { pub entry: u64, pub rsp: u64, pub brk: u64, pub compat: bool }
+pub struct Image { pub entry: u64, pub rsp: u64, pub brk: u64, pub compat: bool,
+    /// where the arguments start, the environment starts and ends
+    pub args: (u64, u64, u64) }
 
 pub struct Creds { pub uid: u32, pub euid: u32, pub gid: u32, pub egid: u32, pub secure: bool }
 
@@ -126,6 +128,8 @@ pub fn load(space: &AddressSpace, d: &[u8], argv: &[String], envp: &[String], ex
     env_ptrs.reverse();
     let mut arg_ptrs: Vec<u64> = argv.iter().rev().map(|a| push_str(a, &mut sp)).collect();
     arg_ptrs.reverse();
+    let env = env_ptrs.first().copied().unwrap_or(execfn_p);
+    let args = (arg_ptrs.first().copied().unwrap_or(env), env, execfn_p);
     let platform = push_str("x86_64", &mut sp);
     let mut rnd = [0u8; 16];
     crate::fs::file::random_bytes(&mut rnd);
@@ -160,7 +164,7 @@ pub fn load(space: &AddressSpace, d: &[u8], argv: &[String], envp: &[String], ex
     // a little randomisation-free gap after the image, like Linux
     let brk = brk + 0x1000;
     space.add_vma(Vma { start: brk, end: brk, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "heap" });
-    Ok(Image { entry, rsp: sp, brk, compat: false })
+    Ok(Image { entry, rsp: sp, brk, compat: false, args })
 }
 
 // ------------------------------------------------------------ i386
@@ -253,6 +257,8 @@ fn load32(space: &AddressSpace, d: &[u8], argv: &[String], envp: &[String], exec
     env_ptrs.reverse();
     let mut arg_ptrs: Vec<u64> = argv.iter().rev().map(|a| push_str(a, &mut sp)).collect();
     arg_ptrs.reverse();
+    let env = env_ptrs.first().copied().unwrap_or(execfn_p);
+    let args = (arg_ptrs.first().copied().unwrap_or(env), env, execfn_p);
     let platform = push_str("i686", &mut sp);
     let mut rnd = [0u8; 16];
     crate::fs::file::random_bytes(&mut rnd);
@@ -282,5 +288,5 @@ fn load32(space: &AddressSpace, d: &[u8], argv: &[String], envp: &[String], exec
     if top - sp > USER_STACK_SIZE / 4 { return Err(-7); }
     let brk = ((main.end + 0xfff) & !0xfff) + 0x1000;
     space.add_vma(Vma { start: brk, end: brk, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "heap" });
-    Ok(Image { entry, rsp: sp, brk, compat: true })
+    Ok(Image { entry, rsp: sp, brk, compat: true, args })
 }

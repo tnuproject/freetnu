@@ -204,14 +204,20 @@ impl Shell {
                 let k = match arg(1) { Some(s) => self.job(s), None => self.jobs.len().checked_sub(1) };
                 let Some(k) = k else { return self.bad(name, "no such job", 1) };
                 let p = self.jobs[k].pids[0];
-                sys::kill(-p, 18);
+                self.poll_jobs();
+                if name == "bg" {
+                    if self.jobs[k].stopped { self.jobs[k].stopped = false; println!("[{}] {} &", self.jobs[k].n, self.jobs[k].text); tnu::io::flush(); sys::kill(-p, 18); }
+                    return 0;
+                }
                 println!("{}", self.jobs[k].text);
-                if name == "bg" { return 0; }
                 tnu::io::flush();
                 if self.interactive { term::set_foreground(p); }
-                let st = match self.jobs[k].status { Some(s) => s, None => self.wait_child(p) };
+                self.jobs[k].stopped = false;
+                sys::kill(-p, 18);
+                let pids = self.jobs[k].pids.clone();
+                let st = match self.jobs[k].status { Some(s) => s, None => self.wait_group(&pids, Some(k)) };
                 if self.interactive { term::set_foreground(self.pgid); term::cooked(); }
-                self.jobs.remove(k);
+                if !self.jobs[k].stopped { self.jobs.remove(k); }
                 st
             }
             "wait" => self.wait(a),
@@ -482,6 +488,8 @@ impl Shell {
             let p = if t.starts_with('%') { self.job(t).map(|k| if self.interactive { -self.jobs[k].pids[0] } else { self.jobs[k].pids[0] }) } else { t.parse().ok() };
             let Some(p) = p else { st = self.bad("kill", &format!("{}: no such process or job", t), 1); continue };
             let r = sys::kill(p, sig);
+            // a stopped job can only end once it goes on
+            if r == 0 && matches!(sig, 1 | 15) && t.starts_with('%') { sys::kill(p, 18); }
             if r < 0 { st = self.bad("kill", &format!("{}: {}", t, sys::strerror(r)), 1); }
         }
         st

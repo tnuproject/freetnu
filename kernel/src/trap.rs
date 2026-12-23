@@ -182,10 +182,13 @@ fn finish(frame: *mut TrapFrame) -> *mut TrapFrame {
     if proc::needs_resched() { switch_from(frame) } else { deliver_at(frame) }
 }
 
-fn deliver_at(f: *mut TrapFrame) -> *mut TrapFrame {
-    let tf = unsafe { &mut *f };
-    if tf.from_user() { proc::signal::deliver(tf); }
-    f
+fn deliver_at(mut f: *mut TrapFrame) -> *mut TrapFrame {
+    loop {
+        let tf = unsafe { &mut *f };
+        if !tf.from_user() || proc::signal::deliver(tf) { return f; }
+        // a signal ended or stopped it
+        f = proc::schedule(f);
+    }
 }
 
 /// Leave the current task (`frame` is where it continues) for the next one

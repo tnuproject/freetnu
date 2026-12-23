@@ -94,6 +94,9 @@ pub fn woken(pid: u32) -> bool {
     SLEEPERS.lock().get(&pid).map_or(true, |s| s.woken || s.interrupted)
 }
 
+/// Task `old` is called `new` from now on.
+pub fn renumber(old: u32, new: u32) { let mut s = SLEEPERS.lock(); if let Some(x) = s.remove(&old) { s.insert(new, x); } }
+
 /// `pid` was killed while asleep in the kernel: end the sleep if it allows.
 pub fn interrupt(pid: u32) {
     if let Some(s) = SLEEPERS.lock().get_mut(&pid) { if s.intr { s.interrupted = true; } }

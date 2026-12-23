@@ -473,7 +473,7 @@ impl AddressSpace {
     /// so: these copies go through the kernel's own mapping, and the address
     /// is the program's (its stack pointer at a signal). Not kernel memory,
     /// not a read-only page, not a page still shared copy-on-write.
-    fn user_page(&self, v: u64, write: bool) -> Option<u64> {
+    pub fn user_page(&self, v: u64, write: bool) -> Option<u64> {
         if !user_ok(self.pml4, v, write) && !(self.fault(v, write) && user_ok(self.pml4, v, write)) { return None; }
         translate(self.pml4, v)
     }

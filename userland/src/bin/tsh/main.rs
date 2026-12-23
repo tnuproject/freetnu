@@ -34,7 +34,8 @@ pub enum Stop { Break(u32), Continue(u32), Return(i32), Exit(i32), /// back to t
 #[derive(Clone, Default)]
 pub struct Opts { pub errexit: bool, pub nounset: bool, pub xtrace: bool, pub noglob: bool, pub noexec: bool, pub allexport: bool, pub noclobber: bool, pub verbose: bool, pub pipefail: bool }
 
-pub struct Job { pub n: usize, pub pids: Vec<i32>, pub text: String, pub status: Option<i32> }
+pub struct Job { pub n: usize, pub pids: Vec<i32>, pub text: String, pub status: Option<i32>, /// by a signal (^Z)
+    pub stopped: bool }
 
 pub struct Shell {
     pub vars: BTreeMap<String, Var>,
@@ -63,6 +64,8 @@ pub struct Shell {
     pub in_trap: bool,
     pub jobs: Vec<Job>,
     pub bg: i32,
+    /// the command line being run, for the list of jobs
+    pub now: String,
     pub line: u32,
     pub getopt: usize,
     pub start: u64,
@@ -179,7 +182,7 @@ fn main() -> i32 {
     let mut sh = Shell {
         vars: BTreeMap::new(), foreign: Vec::new(), aliases: Rc::new(BTreeMap::new()), funcs: BTreeMap::new(), args: vec![name], last: 0, subst: None, history: Vec::new(),
         interactive: false, pid: sys::getpid(), pgid: sys::getpgid(), stop: None, opts: Opts::default(), tested: 0, loops: 0, calls: 0, locals: Vec::new(), traps: BTreeMap::new(),
-        in_trap: false, jobs: Vec::new(), bg: 0, line: 1, getopt: 0, start: sys::clock_monotonic_ms(),
+        in_trap: false, jobs: Vec::new(), bg: 0, now: String::new(), line: 1, getopt: 0, start: sys::clock_monotonic_ms(),
     };
     for kv in env::vars() {
         match kv.split_once('=') { Some((k, v)) if parse::is_name(k) => { sh.vars.insert(k.to_string(), Var { val: Some(v.to_string()), exported: true, readonly: false }); } _ => sh.foreign.push(kv) }

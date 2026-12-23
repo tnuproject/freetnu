@@ -38,10 +38,11 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         32 => match get_fd(a) { Ok(f) => alloc_fd(f, false), Err(e) => e },
         33 => sys_dup3(a, b, 0, true),
         40 => sys_sendfile(tf, a, b, c, d),
-        72 => sys_fcntl(a, b as u32, c),
+        72 => sys_fcntl(tf, a, b as u32, c),
+        73 => super::lock::sys_flock(tf, a, b as u32),
         // sync, syncfs, fsync, fdatasync: commit the changes to the root journal
         162 | 306 | 74 | 75 => crate::fs::persist::sync(false),
-        73 | 187 | 221 | 277 => 0, // flock, readahead, fadvise, sync_file_range
+        187 | 221 | 277 => 0, // readahead, fadvise, sync_file_range
         76 => sys_truncate(a, b as i64),
         77 => sys_ftruncate(a, b as i64),
         78 => sys_getdents(a, b, c, false),
@@ -108,7 +109,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         327 => if d as i64 == -1 { sys_readv(tf, a, b, c, -1) } else { sys_prwv(tf, a, b, c, d as i64, false) },
         328 => if d as i64 == -1 { sys_writev(tf, a, b, c, -1) } else { sys_prwv(tf, a, b, c, d as i64, true) },
         316 => sys_renameat(a as i64, b, c as i64, d, e as u32),
-        326 => ENOSYS, // copy_file_range: callers fall back to read/write
+        326 => sys_copy_file_range(a, b, c, d, e, f),
         _ => ENOSYS,
     }
 }
@@ -244,7 +245,7 @@ fn finish_fifo(tf: &mut TrapFrame, f: FileRef, seen: u64) -> i64 {
     alloc_fd(f, flags & O_CLOEXEC != 0)
 }
 
-fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32) -> i64 {
+pub fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32) -> i64 {
     if let Some((f, seen)) = proc::with_current(|p| p.opening.take()) { return finish_fifo(tf, f, seen); }
     let follow = flags & O_NOFOLLOW == 0;
     let mut at = match upath_at(dirfd, p, follow) { Ok(x) => x, Err(e) => return e };
@@ -375,7 +376,7 @@ fn sys_pread(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, off: i64, write: b
     r
 }
 
-fn iovecs(iov: u64, cnt: u64) -> Result<Vec<(u64, u64)>, i64> {
+pub fn iovecs(iov: u64, cnt: u64) -> Result<Vec<(u64, u64)>, i64> {
     if cnt > 1024 { return Err(EINVAL); }
     let mut v = Vec::with_capacity(cnt as usize);
     for i in 0..cnt { let x: [u64; 2] = get(iov + i * 16)?; v.push((x[0], x[1])); }
@@ -458,6 +459,103 @@ fn sys_sendfile(tf: &mut TrapFrame, out: u64, inp: u64, offp: u64, count: u64) -
     if w < n && seekable(&fi) { fi.lock().offset -= (n - w) as u64; }
     if offp != 0 { let end = fi.lock().offset; let _ = put(offp, end as i64); fi.lock().offset = saved; }
     w as i64
+}
+
+/// Read from or write to an open file at `at`, its own position untouched.
+fn at_offset<R>(f: &FileRef, at: u64, io: impl FnOnce(&FileRef) -> R) -> (R, u64) {
+    let saved = core::mem::replace(&mut f.lock().offset, at);
+    let r = io(f);
+    let end = core::mem::replace(&mut f.lock().offset, saved);
+    (r, end)
+}
+
+fn sys_copy_file_range(inp: u64, inoff: u64, out: u64, outoff: u64, len: u64, flags: u64) -> i64 {
+    if flags != 0 { return EINVAL; }
+    let (fi, fo) = match (get_fd(inp), get_fd(out)) { (Ok(a), Ok(b)) => (a, b), _ => return EBADF };
+    if fi.lock().flags & O_ACCMODE == O_WRONLY || fo.lock().flags & O_ACCMODE == O_RDONLY || fo.lock().flags & O_APPEND != 0 { return EBADF; }
+    let (Some(ni), Some(no)) = (file::node_of(&fi), file::node_of(&fo)) else { return EINVAL };
+    if ni.is_dir() || no.is_dir() { return EISDIR; }
+    let regular = |n: &Node| matches!(n.inner.lock().kind, Kind::File(_) | Kind::Shm(_));
+    if !regular(&ni) || !regular(&no) { return EINVAL; }
+    let place = |f: &FileRef, p: u64| if p == 0 { Ok(f.lock().offset) } else { get::<i64>(p).and_then(|o| if o < 0 { Err(EINVAL) } else { Ok(o as u64) }) };
+    let (mut from, mut to) = match (place(&fi, inoff), place(&fo, outoff)) { (Ok(a), Ok(b)) => (a, b), (Err(e), _) | (_, Err(e)) => return e };
+    let len = len.min(1 << 30);
+    if Arc::ptr_eq(&ni, &no) && from < to.saturating_add(len) && to < from.saturating_add(len) { return EINVAL; }
+    let mut buf = vec![0u8; len.min(256 << 10) as usize];
+    let mut done = 0u64;
+    while done < len {
+        let n = ((len - done) as usize).min(buf.len());
+        let (r, _) = at_offset(&fi, from, |f| file::read(f, &mut buf[..n]));
+        let n = match r { Io::Done(n) if n > 0 => n as usize, Io::Done(n) if n < 0 && done == 0 => return n, _ => break };
+        let (w, _) = at_offset(&fo, to, |f| file::write(f, &buf[..n]));
+        let w = match w { Io::Done(w) if w > 0 => w as u64, Io::Done(w) if w < 0 && done == 0 => return w, _ => break };
+        from += w; to += w; done += w;
+        if w < n as u64 { break; }
+    }
+    if inoff == 0 { fi.lock().offset = from; } else if let Err(e) = put(inoff, from) { return e; }
+    if outoff == 0 { fo.lock().offset = to; } else if let Err(e) = put(outoff, to) { return e; }
+    done as i64
+}
+
+/// A pipe at one end: data moves without passing through the program.
+pub fn sys_splice(tf: &mut TrapFrame, inp: u64, inoff: u64, out: u64, outoff: u64, len: u64, flags: u32) -> i64 {
+    let (fi, fo) = match (get_fd(inp), get_fd(out)) { (Ok(a), Ok(b)) => (a, b), _ => return EBADF };
+    if len == 0 { return 0; }
+    let pipe = |f: &FileRef| match &f.lock().kind { FileKind::PipeRead(p) | FileKind::PipeWrite(p) | FileKind::PipeBoth(p) => Some(p.clone()), _ => None };
+    let (pi, po) = (pipe(&fi), pipe(&fo));
+    if pi.is_none() && po.is_none() { return EINVAL; }
+    if pi.is_some() && inoff != 0 || po.is_some() && outoff != 0 { return ESPIPE; }
+    if let (Some(a), Some(b)) = (&pi, &po) { if Arc::ptr_eq(a, b) { return EINVAL; } }
+    let (ai, ao) = (fi.lock().flags, fo.lock().flags);
+    if ai & O_ACCMODE == O_WRONLY && pi.is_none() || ao & O_ACCMODE == O_RDONLY && po.is_none() && !matches!(fo.lock().kind, FileKind::Socket(_)) { return EBADF; }
+    if file::poll(&fo) & (POLLOUT | 0x18) == 0 {
+        if flags & 2 != 0 || ao & O_NONBLOCK != 0 { return EAGAIN; }
+        proc::block_current(tf, Block::Files(vec![(fo, POLLOUT)], 0));
+        return 0;
+    }
+    if let Some(p) = &po { if p.lock().readers == 0 { return sigpipe(EPIPE); } }
+    let room = po.as_ref().map_or(usize::MAX, |p| file::PIPE_CAP.saturating_sub(p.lock().buf.len()));
+    let mut buf = vec![0u8; (len as usize).min(file::PIPE_CAP).min(room.max(1))];
+    let at = if inoff != 0 { match get::<i64>(inoff) { Ok(o) if o >= 0 => Some(o as u64), Ok(_) => return EINVAL, Err(e) => return e } } else { None };
+    let to = if outoff != 0 { match get::<i64>(outoff) { Ok(o) if o >= 0 => Some(o as u64), Ok(_) => return EINVAL, Err(e) => return e } } else { None };
+    if flags & 2 != 0 && pi.as_ref().is_some_and(|p| { let g = p.lock(); g.buf.is_empty() && g.writers > 0 }) { return EAGAIN; }
+    let r = match at { Some(o) => at_offset(&fi, o, |f| file::read(f, &mut buf)).0, None => file::read(&fi, &mut buf) };
+    let n = match r { Io::Done(n) if n <= 0 => return n, Io::Done(n) => n as usize, Io::Block(b) => { proc::block_current(tf, b); return 0; } };
+    let w = match to { Some(o) => at_offset(&fo, o, |f| file::write(f, &buf[..n])).0, None => file::write(&fo, &buf[..n]) };
+    let w = match w { Io::Done(w) => w, Io::Block(_) => EAGAIN };
+    // what was not taken goes back
+    let took = w.max(0) as usize;
+    if took < n {
+        if let Some(p) = &pi { let mut g = p.lock(); for b in buf[took..n].iter().rev() { g.buf.push_front(*b); } }
+        else if at.is_none() && seekable(&fi) { fi.lock().offset -= (n - took) as u64; }
+    }
+    if w < 0 { return sigpipe(w); }
+    if let Some(o) = at { let _ = put(inoff, o + w as u64); }
+    if let Some(o) = to { let _ = put(outoff, o + w as u64); }
+    w
+}
+
+/// Copy what is in one pipe to another one, and leave it there.
+pub fn sys_tee(tf: &mut TrapFrame, inp: u64, out: u64, len: u64, flags: u32) -> i64 {
+    let (fi, fo) = match (get_fd(inp), get_fd(out)) { (Ok(a), Ok(b)) => (a, b), _ => return EBADF };
+    let (FileKind::PipeRead(pi) | FileKind::PipeBoth(pi)) = fi.lock().kind.clone() else { return EINVAL };
+    let (FileKind::PipeWrite(po) | FileKind::PipeBoth(po)) = fo.lock().kind.clone() else { return EINVAL };
+    if Arc::ptr_eq(&pi, &po) { return EINVAL; }
+    let data: Vec<u8> = { let g = pi.lock(); if g.buf.is_empty() && g.writers == 0 { return 0; } g.buf.iter().take(len as usize).copied().collect() };
+    let wait = |tf: &mut TrapFrame, b| { if flags & 2 != 0 { return EAGAIN; } proc::block_current(tf, b); 0 };
+    if data.is_empty() { return wait(tf, Block::PipeRead(pi)); }
+    let mut g = po.lock();
+    if g.readers == 0 { drop(g); return sigpipe(EPIPE); }
+    let n = data.len().min(file::PIPE_CAP.saturating_sub(g.buf.len()));
+    if n == 0 { drop(g); return wait(tf, Block::PipeWrite(po)); }
+    g.buf.extend(&data[..n]);
+    n as i64
+}
+
+pub fn sys_vmsplice(tf: &mut TrapFrame, fd: u64, iov: u64, n: u64) -> i64 {
+    let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
+    let reads = match &f.lock().kind { FileKind::PipeRead(_) => true, FileKind::PipeWrite(_) | FileKind::PipeBoth(_) => false, _ => return EBADF };
+    if reads { sys_readv(tf, fd, iov, n, -1) } else { sys_writev(tf, fd, iov, n, -1) }
 }
 
 fn sys_lseek(fd: u64, off: i64, whence: u32) -> i64 {
@@ -559,7 +657,7 @@ fn sys_dup3(old: u64, new: u64, flags: u32, dup2: bool) -> i64 {
     new as i64
 }
 
-fn sys_fcntl(fd: u64, cmd: u32, arg: u64) -> i64 {
+fn sys_fcntl(tf: &mut TrapFrame, fd: u64, cmd: u32, arg: u64) -> i64 {
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
     let files = proc::with_current(|p| p.files.clone());
     match cmd {
@@ -574,13 +672,7 @@ fn sys_fcntl(fd: u64, cmd: u32, arg: u64) -> i64 {
             g.flags = (g.flags & keep) | (arg as u32 & (O_NONBLOCK | O_APPEND | 0o40000 | 0o1000000));
             0
         }
-        // F_GETLK, F_OFD_GETLK: nothing is ever locked. The answer is in l_type:
-        // left alone, it says that somebody holds the lock (Samba refused every write)
-        5 | 36 => match get::<[u8; 32]>(arg) {
-            Ok(mut l) => { l[0..2].copy_from_slice(&2i16.to_le_bytes()); match put(arg, l) { Ok(()) => 0, Err(e) => e } }
-            Err(e) => e,
-        },
-        6 | 7 | 37 | 38 => 0, // F_SETLK/F_SETLKW/OFD locks: advisory, single user of the file
+        5 | 6 | 7 | 36 | 37 | 38 => super::lock::fcntl(tf, &f, cmd, arg),
         8 | 9 | 10 | 11 => 0,
         1024 | 1025 => 0, // F_SETLEASE/F_GETLEASE
         1031 | 1032 => file::PIPE_CAP as i64,
@@ -590,7 +682,6 @@ fn sys_fcntl(fd: u64, cmd: u32, arg: u64) -> i64 {
 }
 
 fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
-    let _ = tf;
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
     // generic
     match req {
@@ -658,9 +749,9 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
     if let Some(d) = obj { return d.ioctl(req as u64, arg); }
     let dev = file::node_of(&f).and_then(|n| if let Kind::Dev(d) = n.inner.lock().kind { Some(d) } else { None });
     match dev {
-        Some(d @ (Device::Console | Device::Vt(_))) => tty_ioctl(d.vt().unwrap_or(0), req, arg),
-        Some(Device::PtyM(i)) => pty_ioctl(i, true, req, arg),
-        Some(Device::Pts(i)) => pty_ioctl(i, false, req, arg),
+        Some(d @ (Device::Console | Device::Vt(_))) => tty_ioctl(tf, d.vt().unwrap_or(0), req, arg),
+        Some(Device::PtyM(i)) => pty_ioctl(tf, i, true, req, arg),
+        Some(Device::Pts(i)) => pty_ioctl(tf, i, false, req, arg),
         Some(Device::Fb) => match req {
             0x4600 => match crate::drivers::fbdev::vscreeninfo() { Some(v) => match put_bytes(arg, &v) { Ok(()) => 0, Err(e) => e }, None => ENODEV },
             0x4602 => match crate::drivers::fbdev::fscreeninfo() { Some(v) => match put_bytes(arg, &v) { Ok(()) => 0, Err(e) => e }, None => ENODEV },
@@ -712,13 +803,22 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
     }
 }
 
-fn tty_ioctl(n: usize, req: u32, arg: u64) -> i64 {
+/// A background process may not change its terminal: SIGTTOU stops it, and
+/// the call is made again when it is back in the foreground.
+fn bg(tf: &mut TrapFrame, sid: u32, fg: u32) -> Result<(), i64> {
+    match proc::background(sid, fg, crate::proc::signal::SIGTTOU) {
+        Err(proc::RESTART) => { proc::block_current(tf, Block::Forever); Err(0) }
+        r => r,
+    }
+}
+
+fn tty_ioctl(tf: &mut TrapFrame, n: usize, req: u32, arg: u64) -> i64 {
     use crate::tty;
     let r = match req {
         0x5401 => { let t = tty::termios(n); put(arg, t).map(|_| 0) }
-        0x5402 | 0x5403 | 0x5404 => get::<tty::Termios>(arg).map(|t| { tty::set_termios(n, t, req == 0x5404); 0 }),
+        0x5402 | 0x5403 | 0x5404 => bg(tf, tty::sid_of(n), tty::fg(n)).and_then(|_| get::<tty::Termios>(arg)).map(|t| { tty::set_termios(n, t, req == 0x5404); 0 }),
         0x540F => put(arg, tty::fg(n) as i32).map(|_| 0),
-        0x5410 => get::<i32>(arg).map(|g| { tty::set_fg(n, g as u32); 0 }),
+        0x5410 => bg(tf, tty::sid_of(n), tty::fg(n)).and_then(|_| get::<i32>(arg)).and_then(|g| if g <= 0 { Err(EINVAL) } else { tty::set_fg(n, g as u32); Ok(0) }),
         0x5413 => { let (rows, cols) = tty::winsize(n); put(arg, [rows, cols, 0u16, 0u16]).map(|_| 0) }
         0x5414 => get::<[u16; 4]>(arg).map(|w| { tty::set_winsize(n, w[0], w[1]); 0 }),
         0x541B => put(arg, tty::available(n) as i32).map(|_| 0),
@@ -747,13 +847,13 @@ fn tty_ioctl(n: usize, req: u32, arg: u64) -> i64 {
     r.unwrap_or_else(|e| e)
 }
 
-fn pty_ioctl(i: u16, master: bool, req: u32, arg: u64) -> i64 {
+fn pty_ioctl(tf: &mut TrapFrame, i: u16, master: bool, req: u32, arg: u64) -> i64 {
     use crate::pty;
     let r = match req {
         0x5401 => put(arg, pty::termios(i)).map(|_| 0),
-        0x5402 | 0x5403 | 0x5404 => get::<crate::tty::Termios>(arg).map(|t| { pty::set_termios(i, t, req == 0x5404); 0 }),
+        0x5402 | 0x5403 | 0x5404 => (if master { Ok(()) } else { bg(tf, pty::sid(i), pty::fg(i)) }).and_then(|_| get::<crate::tty::Termios>(arg)).map(|t| { pty::set_termios(i, t, req == 0x5404); 0 }),
         0x540F => put(arg, pty::fg(i) as i32).map(|_| 0),                        // TIOCGPGRP
-        0x5410 => get::<i32>(arg).map(|g| { pty::set_fg(i, g as u32); 0 }),       // TIOCSPGRP
+        0x5410 => (if master { Ok(()) } else { bg(tf, pty::sid(i), pty::fg(i)) }).and_then(|_| get::<i32>(arg)).and_then(|g| if g <= 0 { Err(EINVAL) } else { pty::set_fg(i, g as u32); Ok(0) }),       // TIOCSPGRP
         0x5413 => { let (r, c) = pty::winsize(i); put(arg, [r, c, 0u16, 0u16]).map(|_| 0) }
         0x5414 => get::<[u16; 4]>(arg).map(|w| { pty::set_winsize(i, w[0], w[1]); 0 }),
         0x541B => put(arg, pty::input_pending(i, master) as i32).map(|_| 0),      // FIONREAD
@@ -1048,7 +1148,7 @@ fn fchange(fd: u64, f: impl FnOnce(&Node) -> i64) -> i64 {
     match fd_check_rw(&file) { Ok(()) => f(&n), Err(e) => e }
 }
 
-fn sys_fchmodat(dirfd: i64, p: u64, mode: u32) -> i64 { change(upath_at(dirfd, p, true), |n| chmod_node(n, mode)) }
+pub fn sys_fchmodat(dirfd: i64, p: u64, mode: u32) -> i64 { change(upath_at(dirfd, p, true), |n| chmod_node(n, mode)) }
 
 fn sys_fchmod(fd: u64, mode: u32) -> i64 { fchange(fd, |n| chmod_node(n, mode)) }
 
@@ -1107,7 +1207,7 @@ fn set_mtime(n: &Node, t: Option<u64>) -> i64 {
     0
 }
 
-fn sys_utime(dirfd: i64, p: u64, times: u64, kind: u32) -> i64 {
+pub fn sys_utime(dirfd: i64, p: u64, times: u64, kind: u32) -> i64 {
     let t = if times == 0 { None } else {
         match if kind == 1 { get::<[i64; 2]>(times).map(|x| x[1]) } else { get::<[i64; 4]>(times).map(|x| x[2]) } { Ok(t) => Some(t as u64), Err(e) => return e }
     };

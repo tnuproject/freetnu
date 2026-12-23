@@ -4,6 +4,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub const WNOHANG: u32 = 1;
+/// also children that a signal stopped, or that go on after that
+pub const WUNTRACED: u32 = 2;
+pub const WCONTINUED: u32 = 8;
+/// The signal that stopped the child, if it was stopped and did not end.
+pub fn stopped(status: i32) -> Option<i32> { if status & 0xff == 0x7f { Some(status >> 8 & 0xff) } else { None } }
+pub const CONTINUED: i32 = 0xffff;
 
 pub fn exit_code(status: i32) -> i32 { if status & 0x7f != 0 { 128 + (status & 0x7f) } else { (status >> 8) & 0xff } }
 

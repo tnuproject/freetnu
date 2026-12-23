@@ -53,12 +53,16 @@ pub struct PerCpu {
     /// sys/systm.h): the `struct proc` of the task running here (0: it has
     /// none yet, or this is the idle context)
     pub bsd_curproc: u64,
+    /// `slice_start` in µs of uptime, for the accounts (under the kernel lock)
+    pub slice_us: u64,
+    /// how long the task here may run while others wait (ms)
+    pub slice_len: u32,
 }
 const _: () = assert!(core::mem::offset_of!(PerCpu, bsd_curproc) == 120);
 
 const fn blank() -> PerCpu {
     PerCpu {
-        kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), slice_start: AtomicU32::new(0),
+        kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), slice_start: AtomicU32::new(0), slice_us: 0, slice_len: 10,
         cr3: AtomicU64::new(0), flush: AtomicU32::new(0), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
         idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0),
         tickless_since: AtomicU64::new(0), ldt_want: AtomicU64::new(0), in_irq: 0, bsd_curproc: 0,
@@ -262,6 +266,16 @@ pub fn kick_idle() {
             super::lapic::send_ipi(c.lapic_id, IPI_RESCHED);
             return;
         }
+    }
+}
+
+/// Wake an idle CPU among these (one bit each), for a task that may not run
+/// on the others.
+pub fn kick_one(cpus: u64) {
+    if !started() { return; }
+    for i in (0..count().min(64)).filter(|i| cpus >> i & 1 != 0 && *i != id()) {
+        let c = cpu(i);
+        if c.online.load(Ordering::Acquire) && c.current.load(Ordering::Acquire) == 0 { super::lapic::send_ipi(c.lapic_id, IPI_RESCHED); return; }
     }
 }
 

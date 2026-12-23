@@ -20,6 +20,8 @@ zig cc -target x86-linux-musl $cflags "$here/stacklayout.c" -o "$out/bin/stackla
 zig cc -target x86_64-linux-musl $cflags "$here/epoll.c" -o "$out/bin/epoll"
 zig cc -target x86_64-linux-musl $cflags "$here/regress.c" -o "$out/bin/regress64"
 zig cc -target x86-linux-musl $cflags "$here/regress.c" -o "$out/bin/regress32"
+zig cc -target x86_64-linux-musl $cflags -pthread "$here/posix.c" -o "$out/bin/posix64"
+zig cc -target x86-linux-musl $cflags -pthread "$here/posix.c" -o "$out/bin/posix32"
 zig cc -target x86_64-linux-musl $cflags "$here/devmap.c" -o "$out/bin/devmap"
 zig cc -target x86_64-linux-musl $cflags "$here/fwload.c" -o "$out/bin/fwload"
 zig cc -target x86_64-linux-musl $cflags "$here/kmodns.c" -o "$out/bin/kmodns"
@@ -33,5 +35,5 @@ zig cc -target x86_64-linux-musl $cflags "$here/eatmem.c" -o "$out/bin/eatmem"
 # driver images for tests/qemu/kmod.txt, linked for the kernel built last
 sh "$here/../kmod/build.sh" "$out" > /dev/null
 rm -f "$out/progs.img"
-"$mke2fs" -q -t ext2 -d "$out/bin" "$out/progs.img" 32M
+"$mke2fs" -q -t ext2 -d "$out/bin" "$out/progs.img" 64M
 echo "$out/progs.img"

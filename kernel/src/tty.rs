@@ -215,6 +215,8 @@ pub fn open(n: usize, noctty: bool) {
 }
 pub fn set_ctty(n: usize, sid: u32, pgid: u32) { let mut v = vt(n).lock(); v.sid = sid; v.fg = pgid; }
 pub fn clear_ctty(n: usize) { vt(n).lock().sid = 0; }
+/// The terminal of session `sid` and its foreground group.
+pub fn of_session(sid: u32) -> Option<(usize, u32)> { (0..NVT).find_map(|i| { let v = vt(i).lock(); (v.sid == sid).then_some((i, v.fg)) }) }
 pub fn sid_of(n: usize) -> u32 { let v = vt(n).lock(); if v.sid != 0 && crate::proc::exists(v.sid) { v.sid } else { 0 } }
 
 pub fn write(n: usize, b: &[u8]) {
