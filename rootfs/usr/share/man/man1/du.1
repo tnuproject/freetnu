@@ -11,6 +11,7 @@
 .Op Fl B Ar size
 .Op Fl d Ar depth
 .Op Fl t Ar size
+.Op Fl X Ar file
 .Op Fl -apparent-size
 .Op Fl -exclude Ns = Ns Ar pattern
 .Op Fl -si
@@ -65,6 +66,10 @@ Leave directories below out of the size of a directory.
 One line for each operand.
 .It Fl t Ar size , Fl -threshold Ns = Ns Ar size
 Leave out lines below this size or, if it is negative, above it.
+.It Fl X Ar file , Fl -exclude-from Ns = Ns Ar file
+Leave out what matches a pattern in
+.Ar file ,
+one on each line.
 .It Fl x , -one-file-system
 Stay on the file system of the operand.
 .El

@@ -101,11 +101,11 @@ fn mounted() -> Vec<Line> { lines("/proc/mounts") }
 fn real(p: &str) -> String { crate::misc::resolve_as(p, 1).unwrap_or_else(|_| p.to_string()) }
 
 pub fn mount(a: &[String]) -> i32 {
-    let o = args!("mount", "[-t type] [-o options] [-r | -w] device directory\n       mount [-o options] device | directory     as /etc/fstab says\n       mount --bind | --rbind | --move directory directory\n       mount -a [-t type]                        all of /etc/fstab", a, "aBfhilLMnRrsvVwo:t:U:L:T:\x01\x02:\x03\x04", &[("all", 'a'), ("bind", 'B'), ("rbind", 'R'), ("move", 'M'), ("fake", 'f'), ("no-mtab", 'n'), ("options", 'o'), ("read-only", 'r'), ("read-write", 'w'), ("rw", 'w'), ("types", 't'), ("verbose", 'v'), ("uuid", 'U'), ("label", 'L'), ("fstab", 'T'), ("source", '\x02'), ("target", '\x02'),
+    let o = args!("mount", "[-t type] [-o options] [-r | -w] device directory\n       mount [-o options] device | directory     as /etc/fstab says\n       mount --bind | --rbind | --move directory directory\n       mount -a [-t type]                        all of /etc/fstab", a, "aBfhilLMnRrsvVwo:t:U:L:T:\x01\x02:\x03\x04\x05:", &[("all", 'a'), ("bind", 'B'), ("rbind", 'R'), ("move", 'M'), ("fake", 'f'), ("no-mtab", 'n'), ("options", 'o'), ("read-only", 'r'), ("read-write", 'w'), ("rw", 'w'), ("types", 't'), ("verbose", 'v'), ("uuid", 'U'), ("label", 'L'), ("fstab", 'T'), ("source", '\x02'), ("target", '\x05'),
         ("make-private", '\x01'), ("make-rprivate", '\x01'), ("make-slave", '\x01'), ("make-rslave", '\x01'), ("make-unbindable", '\x01'), ("make-shared", '\x03'), ("make-rshared", '\x03'), ("mkdir", '\x04')]);
     let tab = o.val('T').unwrap_or("/etc/fstab");
     let ty = o.val('t').unwrap_or("").to_string();
-    let kind = |t: &str| { let (no, l) = ty.strip_prefix("no").map(|l| (true, l)).unwrap_or((false, &ty)); ty.is_empty() || l.split(',').any(|x| x == t) != no };
+    let kind = |t: &str| { let (no, l) = ty.strip_prefix("no").filter(|_| !ty.starts_with("none")).map(|l| (true, l)).unwrap_or((false, &ty)); ty.is_empty() || l.split(',').any(|x| x == t) != no };
     let mut opts: Vec<String> = o.all('o').map(String::from).collect();
     for (c, n) in [('r', "ro"), ('w', "rw"), ('B', "bind"), ('R', "rbind"), ('M', "move"), ('\x01', "private"), ('\x03', "shared")] { if o.has(c) { opts.push(n.into()); } }
     let opts = opts.join(",");
@@ -124,6 +124,7 @@ pub fn mount(a: &[String]) -> i32 {
     }
     let mut rest = o.rest.clone();
     if let Some(u) = o.val('U') { rest.insert(0, format!("UUID={}", u)); } if let Some(u) = o.val('L') { rest.insert(0, format!("LABEL={}", u)); }
+    if let Some(u) = o.val('\x02') { rest.insert(0, u.to_string()); } if let Some(u) = o.val('\x05') { rest.push(u.to_string()); }
     match rest.len() {
         0 => { for m in mounted() { if kind(&m.ty) { println!("{} on {} type {} ({})", m.what, m.dir, m.ty, m.opts); } } 0 }
         1 => {
@@ -144,11 +145,11 @@ pub fn mount(a: &[String]) -> i32 {
 }
 
 pub fn umount(a: &[String]) -> i32 {
-    let o = args!("umount", "[-flqRv] directory | device ...\n       umount -a [-t type]", a, "adfilnqrRvt:", &[("all", 'a'), ("force", 'f'), ("lazy", 'l'), ("recursive", 'R'), ("verbose", 'v'), ("types", 't'), ("quiet", 'q'), ("read-only", 'r'), ("no-mtab", 'n')]);
+    let o = args!("umount", "[-flqrRv] directory | device ...\n       umount -a [-t type]", a, "adfilnqrRvt:", &[("all", 'a'), ("force", 'f'), ("lazy", 'l'), ("recursive", 'R'), ("verbose", 'v'), ("types", 't'), ("quiet", 'q'), ("read-only", 'r'), ("no-mtab", 'n')]);
     let now = mounted();
     let mut dirs: Vec<String> = Vec::new(); let mut st = 0;
     if o.has('a') {
-        dirs = now.iter().rev().filter(|m| m.dir != "/" && !["/proc", "/sys", "/dev", "/run"].iter().any(|d| m.dir == *d || m.dir.starts_with(&format!("{}/", d))) && o.val('t').is_none_or(|t| t.split(',').any(|x| x == m.ty))).map(|m| m.dir.clone()).collect();
+        dirs = now.iter().rev().filter(|m| m.dir != "/" && !["/proc", "/sys", "/dev", "/run"].iter().any(|d| m.dir == *d || m.dir.starts_with(&format!("{}/", d))) && o.val('t').is_none_or(|t| { let (no, l) = t.strip_prefix("no").filter(|_| !t.starts_with("none")).map(|l| (true, l)).unwrap_or((false, t)); l.split(',').any(|x| x == m.ty) != no })).map(|m| m.dir.clone()).collect();
     } else if o.rest.is_empty() { eprintln!("umount: a directory or device is needed"); return 1; }
     for p in &o.rest {
         let q = real(p);
@@ -160,6 +161,8 @@ pub fn umount(a: &[String]) -> i32 {
     for d in dirs {
         let c = sys::cstr(&d);
         let r = unsafe { sys::syscall3(166, c.as_ptr() as u64, o.has('f') as u64 | (o.has('l') as u64) << 1, 0) };
+        // -r: what is in use stays, but nothing more is written
+        if r == -16 && o.has('r') && sys::mount_data("none", &d, "", REMOUNT | RDONLY, "") >= 0 { eprintln!("umount: {}: in use, now read-only", d); continue; }
         if r < 0 { eprintln!("umount: {}: {}", d, match r { -16 => "in use (umount -l lets go of it as soon as it can)", -22 => "not mounted", _ => sys::strerror(r) }); st = 32; } else if o.has('v') { println!("umount: {} unmounted", d); }
     }
     st

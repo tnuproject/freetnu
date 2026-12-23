@@ -1,17 +1,17 @@
 //! tar: archives as streams. Reads ustar, GNU and pax; writes ustar with GNU
 //! entries for names that do not fit. Compression runs in a filter program.
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use tnu::{env, eprintln, fs, println, process, sys, time, users, util};
 
-const HELP: &str = "usage: tar -c|-x|-t|-r [-ahJjkmOpvz] [-C directory] [-f archive] [-T file] [-X file]\n           [--exclude=pattern] [--strip-components=n] [--no-same-owner] [file ...]";
+const HELP: &str = "usage: tar -c|-x|-t|-r|-u [-ahJjkmOpvz] [-C directory] [-f archive] [-T file] [-X file]\n           [--exclude=pattern] [--strip-components=n] [--no-same-owner] [file ...]";
 
 #[derive(Default)]
 struct Opt {
-    mode: char, verbose: u32, file: String, filter: Option<&'static str>, auto: bool,
+    mode: char, verbose: u32, file: String, filter: Option<&'static str>, fargs: Vec<String>, update: bool, auto: bool,
     keep: bool, keep_newer: bool, no_mtime: bool, stdout: bool, perms: bool, owner: bool, follow: bool, one_fs: bool, numeric: bool,
     no_recurse: bool, absolute: bool, strip: usize, exclude: Vec<String>, uid: Option<(u32, String)>, gid: Option<(u32, String)>, mtime: Option<u64>, omode: Option<u32>,
     overwrite_dir: bool, wildcards: bool, remove: bool,
@@ -25,6 +25,14 @@ fn id_of(v: &str, group: bool) -> (u32, String) {
     let (n, i) = v.split_once(':').unwrap_or((v, ""));
     let id = i.parse().ok().or_else(|| if group { users::gid_by_name(n) } else { users::by_name(n).map(|u| u.uid) }).or_else(|| n.parse().ok()).unwrap_or(0);
     (id, if n.parse::<u32>().is_ok() { String::new() } else { n.to_string() })
+}
+
+/// The program of -I, and its options
+fn program(o: &mut Opt, p: &str) -> Result<(), i32> {
+    let mut w = p.split_whitespace();
+    o.filter = Some(match w.next().map(fs::basename) { Some("xz") => "xz", Some("bzip2") => "bzip2", Some("zstd") => "zstd", Some("pigz" | "gzip") => "gzip", _ => return Err(fail(&format!("cannot use {} as a filter", p))) });
+    o.fargs = w.map(String::from).collect();
+    Ok(())
 }
 
 fn parse(a: &[String]) -> Result<Opt, i32> {
@@ -51,10 +59,10 @@ fn parse(a: &[String]) -> Result<Opt, i32> {
             let (k, v) = l.split_once('=').map(|(k, v)| (k, Some(v.to_string()))).unwrap_or((l, None));
             let mut val = || -> Result<String, i32> { match &v { Some(v) => Ok(v.clone()), None => { i += 1; args.get(i - 1).cloned().ok_or_else(|| fail(&format!("--{} needs a value", k))) } } };
             match k {
-                "create" => o.mode = 'c', "extract" | "get" => o.mode = 'x', "list" => o.mode = 't', "append" => o.mode = 'r',
+                "create" => o.mode = 'c', "extract" | "get" => o.mode = 'x', "list" => o.mode = 't', "append" => o.mode = 'r', "update" => { o.mode = 'r'; o.update = true; }
                 "file" => o.file = val()?, "verbose" => o.verbose += 1, "directory" => { let d = val()?; o.dir = fs::join(&o.dir, &d); }
                 "gzip" | "gunzip" | "ungzip" => o.filter = Some("gzip"), "bzip2" => o.filter = Some("bzip2"), "xz" => o.filter = Some("xz"), "zstd" => o.filter = Some("zstd"), "auto-compress" => o.auto = true,
-                "use-compress-program" => { let p = val()?; o.filter = Some(match p.split_whitespace().next().map(fs::basename) { Some("xz") => "xz", Some("bzip2") => "bzip2", Some("zstd") => "zstd", Some("pigz" | "gzip") => "gzip", _ => return Err(fail(&format!("cannot use {} as a filter", p))) }); }
+                "use-compress-program" => { let p = val()?; program(&mut o, &p)?; }
                 "exclude" => { let p = val()?; o.exclude.push(p); } "exclude-from" => { let p = val()?; o.exclude.extend(lists(&p)?); }
                 "exclude-vcs" => o.exclude.extend([".git", ".gitignore", ".gitmodules", ".gitattributes", ".hg", ".svn", "CVS"].map(String::from)),
                 "files-from" => { let p = val()?; let d = o.dir.clone(); o.names.extend(lists(&p)?.into_iter().map(|n| (n, d.clone()))); }
@@ -79,12 +87,12 @@ fn parse(a: &[String]) -> Result<Opt, i32> {
             let c = cs[j]; j += 1;
             let mut val = || -> Result<String, i32> { if j < cs.len() { let v = cs[j..].iter().collect(); j = cs.len(); Ok(v) } else { i += 1; args.get(i - 1).cloned().ok_or_else(|| fail(&format!("-{} needs a value", c))) } };
             match c {
-                'c' | 'x' | 't' | 'r' => o.mode = c, 'u' => o.mode = 'r', 'v' => o.verbose += 1, 'f' => o.file = val()?, 'C' => { let d = val()?; o.dir = fs::join(&o.dir, &d); }
+                'c' | 'x' | 't' | 'r' => o.mode = c, 'u' => { o.mode = 'r'; o.update = true; } 'v' => o.verbose += 1, 'f' => o.file = val()?, 'C' => { let d = val()?; o.dir = fs::join(&o.dir, &d); }
                 'z' => o.filter = Some("gzip"), 'j' => o.filter = Some("bzip2"), 'J' => o.filter = Some("xz"), 'a' => o.auto = true,
                 'k' => o.keep = true, 'm' => o.no_mtime = true, 'O' => o.stdout = true, 'p' => o.perms = true, 'h' => o.follow = true, 'P' => o.absolute = true, 'o' => o.owner = false,
                 'T' => { let p = val()?; let d = o.dir.clone(); o.names.extend(lists(&p)?.into_iter().map(|n| (n, d.clone()))); } 'X' => { let p = val()?; o.exclude.extend(lists(&p)?); }
                 'b' | 'I' if c == 'b' => { val()?; } 'S' | 'U' | 'B' | 'l' => {}
-                'I' => { let p = val()?; o.filter = Some(match p.as_str() { "xz" => "xz", "bzip2" => "bzip2", "zstd" => "zstd", "gzip" | "pigz" => "gzip", _ => return Err(fail(&format!("cannot use {} as a filter", p))) }); }
+                'I' => { let p = val()?; program(&mut o, &p)?; }
                 _ => return Err(fail(&format!("unknown option -{}\n{}", c, HELP))),
             }
         }
@@ -113,7 +121,7 @@ impl In {
 
 /// Starts `filter` with `input` as its standard input; returns a pipe with its
 /// output, or (for `input` = -1) a pipe into it whose output goes to `out`.
-fn filter(prog: &str, flag: &str, input: i32, out: i32) -> Result<(i32, i32), i32> {
+fn filter(prog: &str, flag: &str, more: &[String], input: i32, out: i32) -> Result<(i32, i32), i32> {
     let Some(p) = process::find_in_path(prog) else { return Err(fail(&format!("{} is not installed (tpkg install {})", prog, prog))) };
     let (r, w) = sys::pipe().map_err(|e| fail(sys::strerror(e)))?;
     tnu::io::flush();
@@ -122,7 +130,8 @@ fn filter(prog: &str, flag: &str, input: i32, out: i32) -> Result<(i32, i32), i3
     if pid == 0 {
         if input >= 0 { sys::dup2(input, 0); sys::dup2(w, 1); } else { sys::dup2(r, 0); sys::dup2(out, 1); }
         sys::close(r); sys::close(w);
-        sys::execve(&p, &[prog, flag], &env::vars());
+        let mut a = vec![prog, flag]; a.extend(more.iter().map(|s| s.as_str()));
+        sys::execve(&p, &a, &env::vars());
         sys::exit(127);
     }
     if input >= 0 { sys::close(w); Ok((r, pid as i32)) } else { sys::close(r); Ok((w, pid as i32)) }
@@ -153,7 +162,7 @@ fn open_in(o: &Opt) -> Result<(In, Vec<i32>), i32> {
         }
         sys::close(w); pids.push(pid as i32); r
     };
-    let (r, pid) = filter(prog, "-dc", src, -1)?;
+    let (r, pid) = filter(prog, "-dc", &[], src, -1)?;
     if src != 0 { sys::close(src); }
     pids.push(pid); i.fd = r;
     Ok((i, pids))
@@ -250,6 +259,21 @@ fn target(o: &Opt, p: &str) -> Option<String> {
     Some(if o.absolute && p.starts_with('/') { format!("/{}", v.join("/")) } else if v.is_empty() { String::from(".") } else { v.join("/") })
 }
 
+/// Does the way to `p` lead out of the directory by a link that this archive
+/// made? (`made`: device and inode of those links.) Links that were there
+/// before, such as /bin, are the administrator's and are followed.
+fn astray(p: &str, made: &BTreeSet<(u64, u64)>, root: &str) -> bool {
+    if made.is_empty() { return false; }
+    let ends: Vec<usize> = p.match_indices('/').map(|x| x.0).filter(|i| *i > 0).collect();
+    for i in ends {
+        let Ok(s) = sys::lstat(&p[..i]) else { return false };
+        if !s.is_link() || !made.contains(&(s.dev, s.ino)) { continue; }
+        let Ok(real) = crate::misc::resolve_as(&p[..i], 1) else { return true };
+        if real != root && !real.starts_with(&format!("{}/", root.trim_end_matches('/'))) { return true; }
+    }
+    false
+}
+
 fn extract(o: &Opt) -> i32 {
     let (mut i, pids) = match open_in(o) { Ok(x) => x, Err(c) => return c };
     let mut st = 0;
@@ -261,6 +285,7 @@ fn extract(o: &Opt) -> i32 {
     let mut ids: BTreeMap<String, Option<u32>> = BTreeMap::new();
     let mut dirs: Vec<(String, Head)> = Vec::new();
     let mut made = String::new();
+    let (mut links, root) = (BTreeSet::new(), crate::misc::resolve_as(".", 1).unwrap_or_else(|_| sys::getcwd()));
     let mut buf = vec![0u8; 256 << 10];
     let mask = sys::umask(0); sys::umask(mask);
     loop {
@@ -273,6 +298,7 @@ fn extract(o: &Opt) -> i32 {
         let Some(p) = target(o, &e.path) else { i.skip(e.size + pad); continue };
         if o.verbose > 0 { listing(o, &e); }
         let mut bad = |what: &str, r: i64| { eprintln!("tar: {}: {}: {}", p, what, sys::strerror(r)); st = 2; };
+        if !o.stdout && !o.absolute && astray(&p, &links, &root) { eprintln!("tar: {}: goes out of the directory through a link of the archive: skipped", p); st = 2; i.skip(e.size + pad); continue; }
         let old = if o.stdout { None } else { sys::lstat(&p).ok() };
         if e.kind != b'5' && !o.stdout {
             if let Some(s) = &old { if o.keep || (o.keep_newer && s.mtime >= e.mtime) { i.skip(e.size + pad); continue; } }
@@ -294,8 +320,8 @@ fn extract(o: &Opt) -> i32 {
                 let mut e = e; e.uid = uid; e.gid = gid; e.mode = mode;
                 dirs.push((p.clone(), e));
             }
-            b'2' => { if o.stdout { continue; } let r = sys::symlink(&e.link, &p); if r < 0 { bad("cannot make the link", r); } else { own(&p); if !o.no_mtime { sys::utimens(&p, (e.mtime, 0), (e.mtime, e.mtime_ns), true); } } }
-            b'1' => { if o.stdout { continue; } let Some(t) = target(o, &e.link) else { continue }; let r = sys::link(&t, &p); if r < 0 { bad(&format!("cannot link to {}", t), r); } }
+            b'2' => { if o.stdout { continue; } let r = sys::symlink(&e.link, &p); if r < 0 { bad("cannot make the link", r); } else { if let Ok(s) = sys::lstat(&p) { links.insert((s.dev, s.ino)); } own(&p); if !o.no_mtime { sys::utimens(&p, (e.mtime, 0), (e.mtime, e.mtime_ns), true); } } }
+            b'1' => { if o.stdout { continue; } let Some(t) = target(o, &e.link) else { continue }; if !o.absolute && astray(&t, &links, &root) { eprintln!("tar: {}: links to a file outside the directory: skipped", p); st = 2; continue; } let r = sys::link(&t, &p); if r < 0 { bad(&format!("cannot link to {}", t), r); } }
             b'3' | b'4' | b'6' => {
                 if o.stdout { continue; }
                 let t = match e.kind { b'3' => sys::S_IFCHR, b'4' => 0o060000, _ => sys::S_IFIFO };
@@ -322,6 +348,8 @@ fn extract(o: &Opt) -> i32 {
     // directories last: writing into them changes their time, and one without
     // write permission could not be filled
     for (p, e) in dirs.iter().rev() {
+        // it may have become a link since
+        if !sys::lstat(p).is_ok_and(|s| s.is_dir() || o.overwrite_dir) || (!o.absolute && astray(p, &links, &root)) { continue; }
         if o.owner { sys::lchown(p, e.uid, e.gid); }
         sys::chmod(p, e.mode);
         if !o.no_mtime { sys::utimens(p, (e.mtime, 0), (e.mtime, e.mtime_ns), true); }
@@ -373,7 +401,9 @@ impl Out {
     }
 }
 
-struct Walk { links: BTreeMap<(u64, u64), String>, users: BTreeMap<u32, String>, groups: BTreeMap<u32, String>, skip: Option<(u64, u64)>, st: i32, warned: bool }
+struct Walk { links: BTreeMap<(u64, u64), String>, users: BTreeMap<u32, String>, groups: BTreeMap<u32, String>, skip: Option<(u64, u64)>, there: BTreeMap<String, u64>, st: i32, warned: bool }
+
+fn name_of(e: &Head) -> &str { e.path.trim_end_matches('/') }
 
 fn add(o: &Opt, w: &mut Walk, out: &mut Out, p: &str, dev: Option<u64>) {
     if excluded(o, p) || out.bad { return; }
@@ -387,11 +417,12 @@ fn add(o: &Opt, w: &mut Walk, out: &mut Out, p: &str, dev: Option<u64>) {
     let mut e = Head { path: name.clone(), mode: o.omode.unwrap_or(s.mode & 0o7777), uid, gid, user, group, mtime: o.mtime.unwrap_or(s.mtime), dev: s.rdev, ..Default::default() };
     e.kind = match s.mode & sys::S_IFMT { sys::S_IFDIR => b'5', sys::S_IFLNK => b'2', sys::S_IFCHR => b'3', 0o060000 => b'4', sys::S_IFIFO => b'6', sys::S_IFREG => b'0', _ => { eprintln!("tar: {}: socket ignored", p); return; } };
     if e.kind == b'2' { e.link = sys::readlink(p).unwrap_or_default(); }
-    if e.kind != b'5' && s.nlink > 1 { match w.links.get(&(s.dev, s.ino)) { Some(l) => { e.kind = b'1'; e.link = l.clone(); } None => { w.links.insert((s.dev, s.ino), name); } } }
+    if e.kind != b'5' && s.nlink > 1 && !w.there.contains_key(name_of(&e)) { match w.links.get(&(s.dev, s.ino)) { Some(l) => { e.kind = b'1'; e.link = l.clone(); } None => { w.links.insert((s.dev, s.ino), name); } } }
+    // -u: only what is newer than the archive has it
+    let have = w.there.get(name_of(&e)).is_some_and(|t| *t >= s.mtime);
     let mut fd = -1;
-    if e.kind == b'0' { e.size = s.size; let r = sys::open(p, sys::O_RDONLY, 0); if r < 0 { eprintln!("tar: {}: {}", p, sys::strerror(r)); w.st = 2; return; } fd = r as i32; }
-    if o.verbose > 0 { listing(o, &e); }
-    out.head(&e);
+    if e.kind == b'0' && !have { e.size = s.size; let r = sys::open(p, sys::O_RDONLY, 0); if r < 0 { eprintln!("tar: {}: {}", p, sys::strerror(r)); w.st = 2; return; } fd = r as i32; }
+    if !have { if o.verbose > 0 { listing(o, &e); } out.head(&e); }
     if fd >= 0 {
         let mut left = e.size; let mut b = vec![0u8; left.clamp(1, 256 << 10) as usize];
         while left > 0 {
@@ -417,6 +448,7 @@ fn create(o: &Opt) -> i32 {
     let mut prog = o.filter;
     if o.auto && prog.is_none() { prog = [(".gz", "gzip"), (".tgz", "gzip"), (".bz2", "bzip2"), (".tbz", "bzip2"), (".xz", "xz"), (".txz", "xz"), (".zst", "zstd")].iter().find(|(s, _)| o.file.ends_with(s)).map(|x| x.1); }
     let mut end = 0;
+    let mut there: BTreeMap<String, u64> = BTreeMap::new();
     let fd = if o.file == "-" { if tnu::io::is_tty(1) { return fail("an archive is not written to a terminal (use -f)"); } 1 } else {
         let r = sys::open(&o.file, if o.mode == 'r' { 2 | sys::O_CREAT } else { sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC }, 0o666);
         if r < 0 { return fail(&format!("{}: {}", o.file, sys::strerror(r))); } r as i32
@@ -424,13 +456,13 @@ fn create(o: &Opt) -> i32 {
     if o.mode == 'r' {
         if prog.is_some() || fd == 1 { return fail("files cannot be added to a compressed archive or a pipe"); }
         let mut i = In { fd, head: Vec::new(), at: 0, short: false };
-        loop { match next(&mut i) { Ok(Some(e)) => { let n = e.size + (512 - e.size % 512) % 512; sys::lseek(fd, n as i64, 1); end = sys::lseek(fd, 0, 1) as u64; } Ok(None) => break, Err(c) => return c } }
+        loop { match next(&mut i) { Ok(Some(e)) => { if o.update { let t = there.entry(e.path.trim_end_matches('/').to_string()).or_insert(0); *t = e.mtime.max(*t); } let n = e.size + (512 - e.size % 512) % 512; sys::lseek(fd, n as i64, 1); end = sys::lseek(fd, 0, 1) as u64; } Ok(None) => break, Err(c) => return c } }
         sys::lseek(fd, end as i64, 0); sys::ftruncate(fd, end);
     }
     let skip = if fd == 1 { None } else { sys::fstat(fd).ok().map(|s| (s.dev, s.ino)) };
-    let (to, pid) = match prog { Some(p) => match filter(p, "-c", -1, fd) { Ok(x) => x, Err(c) => return c }, None => (fd, 0) };
+    let (to, pid) = match prog { Some(p) => match filter(p, "-c", &o.fargs, -1, fd) { Ok(x) => x, Err(c) => return c }, None => (fd, 0) };
     let mut out = Out { fd: to, buf: Vec::new(), total: end, bad: false };
-    let mut w = Walk { links: BTreeMap::new(), users: BTreeMap::new(), groups: BTreeMap::new(), skip, st: 0, warned: false };
+    let mut w = Walk { links: BTreeMap::new(), users: BTreeMap::new(), groups: BTreeMap::new(), skip, there, st: 0, warned: false };
     let home = sys::getcwd();
     let mut cur = String::from(".");
     for (n, d) in &o.names {

@@ -8,11 +8,13 @@
 .Sh SYNOPSIS
 .Nm
 .Op Fl cfhRv
+.Op Fl H | L | P
 .Op Fl -from Ns = Ns Ar user Ns : Ns Ar group
 .Ar user Ns Op : Ns Ar group
 .Ar
 .Nm
 .Op Fl cfhRv
+.Op Fl H | L | P
 .Op Fl -from Ns = Ns Ar user Ns : Ns Ar group
 .Fl -reference Ns = Ns Ar reference
 .Ar
@@ -39,6 +41,11 @@ Print no message about files that cannot be changed.
 .It Fl -from Ns = Ns Ar user Ns : Ns Ar group
 Change only files that belong to this user and group.
 Either part may be left out.
+.It Fl H , L , P
+With
+.Fl R ,
+follow the symbolic links given as arguments, all of them, or none.
+The last one counts; none is the default.
 .It Fl h , -no-dereference
 Change a symbolic link itself, not what it points to.
 .It Fl R , -recursive

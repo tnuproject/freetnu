@@ -109,6 +109,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         327 => if d as i64 == -1 { sys_readv(tf, a, b, c, -1) } else { sys_prwv(tf, a, b, c, d as i64, false) },
         328 => if d as i64 == -1 { sys_writev(tf, a, b, c, -1) } else { sys_prwv(tf, a, b, c, d as i64, true) },
         316 => sys_renameat(a as i64, b, c as i64, d, e as u32),
+        332 => sys_statx(a as i64, b, c as u32, d as u32, e),
         326 => sys_copy_file_range(a, b, c, d, e, f),
         _ => ENOSYS,
     }
@@ -192,18 +193,37 @@ fn sys_fstat(fd: u64, out: u64) -> i64 {
     match put(out, stat_file(&f)) { Ok(()) => 0, Err(e) => e }
 }
 
-fn sys_fstatat(dirfd: i64, p: u64, out: u64, flags: u64) -> i64 {
-    let s = match ustr(p) { Ok(s) => s, Err(e) => return e };
+fn stat_at(dirfd: i64, p: u64, flags: u64) -> Result<Stat, i64> {
+    // statx takes no name at all with AT_EMPTY_PATH
+    let s = if p == 0 && flags & AT_EMPTY_PATH != 0 { String::new() } else { ustr(p)? };
     if s.is_empty() {
-        if flags & AT_EMPTY_PATH != 0 { return if dirfd == AT_FDCWD { match resolve_at(AT_FDCWD, ".", true).and_then(|a| a.node()) { Ok(n) => match put(out, stat_node(&n)) { Ok(()) => 0, Err(e) => e }, Err(e) => e } } else { sys_fstat(dirfd as u64, out) }; }
-        return ENOENT;
+        if flags & AT_EMPTY_PATH == 0 { return Err(ENOENT); }
+        if dirfd != AT_FDCWD { return Ok(stat_file(&get_fd(dirfd as u64)?)); }
+        return Ok(stat_node(&*resolve_at(AT_FDCWD, ".", true)?.node()?));
     }
-    let at = match resolve_at(dirfd, &s, flags & AT_SYMLINK_NOFOLLOW == 0) { Ok(a) => a, Err(e) => return e };
-    if let Some(f) = &at.file { return match put(out, stat_file(f)) { Ok(()) => 0, Err(e) => e }; }
-    match at.node() {
-        Ok(n) => match put(out, stat_node(&n)) { Ok(()) => 0, Err(e) => e },
-        Err(e) => e,
-    }
+    let at = resolve_at(dirfd, &s, flags & AT_SYMLINK_NOFOLLOW == 0)?;
+    if let Some(f) = &at.file { return Ok(stat_file(f)); }
+    Ok(stat_node(&*at.node()?))
+}
+
+fn sys_fstatat(dirfd: i64, p: u64, out: u64, flags: u64) -> i64 {
+    match stat_at(dirfd, p, flags).and_then(|s| put(out, s)) { Ok(()) => 0, Err(e) => e }
+}
+
+/// The same facts in a structure of fixed size (256 bytes) that says which of
+/// them it holds: no time of birth, which no file system here keeps.
+fn sys_statx(dirfd: i64, p: u64, flags: u32, mask: u32, out: u64) -> i64 {
+    // NOFOLLOW, NO_AUTOMOUNT, EMPTY_PATH, and how fresh the answer must be
+    if flags & !0x7900 != 0 || flags & 0x6000 == 0x6000 || mask & 1 << 31 != 0 { return EINVAL; }
+    let s = match stat_at(dirfd, p, flags as u64) { Ok(s) => s, Err(e) => return e };
+    let two = |d: u64| [(d >> 8 & 0xfff) as u32 | (d >> 32) as u32 & !0xfff, (d & 0xff) as u32 | (d >> 12) as u32 & !0xff];
+    let mut x = [0u32; 64];
+    let mut long = |at: usize, v: u64| { x[at] = v as u32; x[at + 1] = (v >> 32) as u32; };
+    long(8, s.ino); long(10, s.size as u64); long(12, s.blocks as u64);
+    for (at, t, ns) in [(16, s.atime, s.atime_ns), (24, s.ctime, s.ctime_ns), (28, s.mtime, s.mtime_ns)] { long(at, t as u64); long(at + 2, ns as u64); }
+    x[0] = 0x7ff; x[1] = s.blksize as u32; x[4] = s.nlink as u32; x[5] = s.uid; x[6] = s.gid; x[7] = s.mode;
+    x[32..34].copy_from_slice(&two(s.rdev)); x[34..36].copy_from_slice(&two(s.dev));
+    match put(out, x) { Ok(()) => 0, Err(e) => e }
 }
 
 fn sys_statfs(path: Option<u64>, fd: Option<u64>, out: u64) -> i64 {
@@ -1064,13 +1084,14 @@ fn sys_unlinkat(dirfd: i64, p: u64, flags: u64) -> i64 {
 }
 
 fn sys_renameat(od: i64, a: u64, nd: i64, b: u64, flags: u32) -> i64 {
-    // RENAME_EXCHANGE and RENAME_WHITEOUT are not there
-    if flags & !1 != 0 { return EINVAL; }
+    // NOREPLACE or EXCHANGE; RENAME_WHITEOUT is for overlay file systems
+    if flags & !3 != 0 || flags == 3 { return EINVAL; }
     let rename = || -> Result<(), i64> {
         let from = upath_at(od, a, false)?;
         let to = upath_at(nd, b, false)?;
         if !from.same_mount(&to, false) { return Err(EXDEV); }
         let (fd, fname) = from.removable()?;
+        if flags & 2 != 0 { let (td, tname) = to.removable()?; return vfs::exchange_in(&fd, &fname, &td, &tname); }
         if flags & 1 != 0 && to.exists() { return Err(EEXIST); }
         let (td, tname) = if to.exists() { to.removable()? } else { to.creatable()? };
         vfs::rename_in(&fd, &fname, &td, &tname)

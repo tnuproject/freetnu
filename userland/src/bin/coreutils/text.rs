@@ -1,4 +1,5 @@
 //! Commands on lines of text.
+use crate::files::Args;
 use super::{err, for_inputs, lines_of, opts};
 use core::cmp::Ordering;
 use tnu::io::Reader;
@@ -165,8 +166,8 @@ pub fn tr(a: &[String]) -> i32 {
 }
 
 pub fn wc(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    let mut on = [o.has('l') || o.lng("lines"), o.has('w') || o.lng("words"), o.has('m') || o.lng("chars"), o.has('c') || o.lng("bytes"), o.has('L') || o.lng("max-line-length")];
+    let o = match Args::parse("wc", "[-clLmw] [file ...]", a, "lwmcL", &[("lines", 'l'), ("words", 'w'), ("chars", 'm'), ("bytes", 'c'), ("max-line-length", 'L')]) { Ok(o) => o, Err(c) => return c };
+    let mut on = ['l', 'w', 'm', 'c', 'L'].map(|c| o.has(c));
     if !on.contains(&true) { on = [true, true, false, true, false]; }
     let one = on.iter().filter(|x| **x).count() == 1;
     let show = |v: [u64; 5], name: &str, w: usize| { let s: Vec<String> = v.iter().zip(on).filter(|x| x.1).map(|x| format!("{:>w$}", x.0)).collect(); println!("{}{}{}", s.join(" "), if name.is_empty() { "" } else { " " }, name) };
@@ -212,7 +213,7 @@ fn old_count(a: &[String]) -> Vec<String> { a.iter().enumerate().flat_map(|(i, s
 fn count(s: &str) -> Option<i64> { let (d, m) = match s.chars().last()? { 'k' | 'K' => (&s[..s.len() - 1], 1024), 'M' => (&s[..s.len() - 1], 1 << 20), 'G' => (&s[..s.len() - 1], 1 << 30), 'b' => (&s[..s.len() - 1], 512), _ => (s, 1) }; Some(d.parse::<i64>().ok()? * m) }
 
 pub fn head(a: &[String]) -> i32 {
-    let o = opts(&old_count(a), "nc");
+    let o = match Args::parse("head", "[-qv] [-n lines | -c bytes] [file ...]", &old_count(a), "n:c:qv", &[("lines", 'n'), ("bytes", 'c'), ("quiet", 'q'), ("silent", 'q'), ("verbose", 'v')]) { Ok(o) => o, Err(c) => return c };
     let bytes = o.val('c').is_some();
     let v = o.val('c').or(o.val('n')).unwrap_or("10");
     let Some(n) = count(v) else { return bad("head", &format!("{}: not a number", v)) };
@@ -290,7 +291,10 @@ fn tail_of(fd: i32, n: usize, bytes: bool, from_start: bool) -> bool {
 }
 
 pub fn tail(a: &[String]) -> i32 {
-    let o = opts(&old_count(a), "ncs");
+    let o = match Args::parse("tail", "[-fFqv] [-n [+]lines | -c [+]bytes] [-s seconds] [--pid=pid] [file ...]", &old_count(a), "n:c:s:fFqv\x01:\x02", &[("lines", 'n'), ("bytes", 'c'), ("sleep-interval", 's'), ("follow?", 'f'), ("quiet", 'q'), ("silent", 'q'), ("verbose", 'v'), ("pid", '\x01'), ("retry", '\x02')]) { Ok(o) => o, Err(c) => return c };
+    let byname = o.has('F') || o.val('f') == Some("name");
+    let pause = (o.val('s').and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.3).max(0.01) * 1000.0) as u64;
+    let pid = o.val('\x01').and_then(|p| p.parse::<i32>().ok());
     let bytes = o.val('c').is_some();
     let v = o.val('c').or(o.val('n')).unwrap_or("10");
     let from_start = v.starts_with('+');
@@ -306,15 +310,16 @@ pub fn tail(a: &[String]) -> i32 {
         if !tail_of(fd as i32, n, bytes, from_start) { return 1; }
         if fd > 0 { sys::close(fd as i32); }
     }
-    if !(o.has('f') || o.has('F') || o.long.iter().any(|l| l.starts_with("follow"))) { return st; }
+    if !(o.has('f') || o.has('F')) { return st; }
     // follow: what is added; from the start again when the file is a new or shorter one
     let mut at: Vec<(u64, u64)> = files.iter().map(|f| sys::stat(f).map_or((0, 0), |s| (s.ino, s.size))).collect();
     let mut shown = files.len() - 1;
     loop {
-        sys::sleep_ms(300);
+        sys::sleep_ms(pause as _);
+        if pid.is_some_and(|p| sys::kill(p, 0) == -3) { return st; }
         for (k, f) in files.iter().enumerate() {
             let Ok(s) = sys::stat(f) else { continue };
-            if s.ino != at[k].0 && o.has('F') || s.size < at[k].1 { at[k] = (s.ino, 0); }
+            if s.ino != at[k].0 && byname || s.size < at[k].1 { at[k] = (s.ino, 0); }
             if s.size <= at[k].1 { continue; }
             let Ok(h) = fs::File::open(f) else { continue };
             sys::lseek(h.fd, at[k].1 as i64, 0);

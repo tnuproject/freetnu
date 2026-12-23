@@ -153,7 +153,7 @@ fn remote(quiet: bool) -> Result<Remote, String> {
     let server = conf("Server");
     if server.is_empty() { return Err(String::from("no Server= in /etc/tnu-update.conf")); }
     let ch = { let c = conf("Channel"); if c.is_empty() { String::from("stable") } else { c } };
-    let tmp = format!("/tmp/.tnu-update-{}", sys::getpid());
+    let tmp = fs::temp_file("tnu-update", 0o600).map_err(|e| format!("/tmp: {}", sys::strerror(e)))?;
     let base = server.trim_end_matches('/');
     // the bundle for this edition; a server without one has the bundle of the
     // base system, which every edition can use
@@ -468,9 +468,7 @@ fn apply(path: Option<&String>, yes: bool) -> i32 {
     }
     println!("[4/5] Running post-update hooks");
     if let Some(p) = entries.iter().find(|e| e.path == "UPDATE/post-update") {
-        let _ = fs::write_mode("/tmp/post-update", &p.data, 0o755);
-        tnu::process::run(&["/bin/tsh", "/tmp/post-update"]);
-        sys::unlink("/tmp/post-update");
+        if let Err(e) = fs::run_script("post-update", &p.data) { eprintln!("tnu-update: the hook did not run: {}", sys::strerror(e)); }
     }
     step(80, "Updating the packages");
     println!("[5/5] Upgrading packages");

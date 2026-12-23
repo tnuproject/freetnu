@@ -7,7 +7,7 @@
 .Nd tell what kind of file it is
 .Sh SYNOPSIS
 .Nm
-.Op Fl bEhiLNs
+.Op Fl 0bEhiLNnpsz
 .Op Fl F Ar separator
 .Op Fl f Ar list
 .Op Fl -mime-encoding
@@ -26,6 +26,8 @@ is the standard input.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
+.It Fl 0 , -print0
+End each name with a null byte.
 .It Fl b , -brief
 Do not print the name.
 .It Fl E
@@ -46,8 +48,14 @@ print one of them.
 Follow symbolic links.
 .It Fl N , -no-pad
 Do not line up the descriptions.
+.It Fl n , -no-buffer
+Write each line out at once.
+.It Fl p , -preserve-date
+Put the time of the last access back.
 .It Fl s , -special-files
 Read block devices too, for the file system on them.
+.It Fl z , -uncompress
+Look into compressed files too.
 .El
 .Sh EXIT STATUS
 .Bl -tag -width Ds -compact

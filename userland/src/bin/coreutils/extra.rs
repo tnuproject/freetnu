@@ -234,12 +234,23 @@ pub fn gzip(a: &[String]) -> i32 {
     let (keep, force, quiet, list) = (o.has('k') || o.lng("keep"), o.has('f') || o.lng("force"), o.has('q'), o.has('l') || o.lng("list"));
     let level = if o.lng("best") { 9 } else if o.lng("fast") { 1 } else { o.flags.iter().rev().find_map(|c| c.to_digit(10)).unwrap_or(6) as u8 };
     let mut st = 0;
-    let files = if o.rest.is_empty() { vec![String::from("-")] } else { o.rest.clone() };
+    let mut files = if o.rest.is_empty() { vec![String::from("-")] } else { o.rest.clone() };
+    if o.has('r') || o.lng("recursive") {
+        // directories stand for the files in them that can be done
+        let mut todo = files; todo.reverse(); files = Vec::new();
+        while let Some(p) = todo.pop() {
+            if p == "-" || !fs::is_dir(&p) { files.push(p); continue; }
+            match fs::read_dir(&p) {
+                Ok(mut v) => { v.sort_by(|a, b| b.name.cmp(&a.name)); for e in v { let q = fs::join(&p, &e.name); if let Ok(s) = sys::lstat(&q) { if s.is_dir() || s.is_file() && (e.name.ends_with(".gz") == dec) { todo.push(q); } } } }
+                Err(e) => { st = err(&name, &p, e); }
+            }
+        }
+    }
     for f in &files {
         let std = f == "-";
         let mut path = f.clone();
         if dec && !std && !fs::exists(&path) && fs::exists(&format!("{}.gz", f)) { path.push_str(".gz"); }
-        if !std && fs::is_dir(&path) { if !o.has('r') { eprintln!("{}: {} is a directory -- ignored", name, f); } st = 2; continue; }
+        if !std && fs::is_dir(&path) { eprintln!("{}: {} is a directory -- ignored", name, f); st = 2; continue; }
         if list {
             let Ok(d) = fs::read(&path) else { st = err(&name, f, -2); continue };
             let n = d.len().checked_sub(4).map_or(0, |i| u32::from_le_bytes(d[i..].try_into().unwrap_or_default()));

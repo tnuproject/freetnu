@@ -657,6 +657,28 @@ pub fn rename_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str) -
     Ok(())
 }
 
+/// RENAME_EXCHANGE: two names change places, with no moment without either.
+pub fn exchange_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str) -> Result<(), i64> {
+    crate::fs::persist::touch();
+    ensure_dir(fdir);
+    ensure_dir(tdir);
+    let get = |d: &Arc<Node>, n: &str| match &d.inner.lock().kind { Kind::Dir(m) => m.get(n).cloned(), _ => None };
+    let (a, b) = (get(fdir, fname).ok_or(-2i64)?, get(tdir, tname).ok_or(-2i64)?);
+    if Arc::ptr_eq(&a, &b) { return Ok(()); }
+    if !Arc::ptr_eq(fdir, tdir) && (a.is_dir() && super::mount::find_below(&a, tdir).is_some() || b.is_dir() && super::mount::find_below(&b, fdir).is_some()) { return Err(-22); }
+    let of = |n: &Arc<Node>| { let g = n.inner.lock(); (g.vol, g.on_disk) };
+    // mounted volumes (FAT...) write a rename out in their own way
+    if of(&a).0 != of(&b).0 || of(fdir) != of(tdir) { return Err(-18); }
+    if of(fdir).0 != 0 { return Err(-22); }
+    for (d, name, n) in [(fdir, fname, &b), (tdir, tname, &a)] { let mut g = d.inner.lock(); if let Kind::Dir(m) = &mut g.kind { m.insert(name.to_string(), n.clone()); } dir_changed(&mut g); }
+    for (d, name) in [(fdir, fname), (tdir, tname)] {
+        crate::fs::anonfd::notify(d.ino, name, crate::fs::anonfd::IN_MOVED_FROM);
+        crate::fs::anonfd::notify(d.ino, name, crate::fs::anonfd::IN_MOVED_TO);
+    }
+    a.inner.lock().mark_meta(); b.inner.lock().mark_meta();
+    Ok(())
+}
+
 /// Unix permission check. `want`: 4 read, 2 write, 1 exec.
 pub fn access(node: &Node, uid: u32, gid: u32, want: u32) -> bool {
     if access_as(node, uid, gid, want, false) { return true; }

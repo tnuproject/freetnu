@@ -94,73 +94,39 @@ priority-inheritance locks
 Programs run on all processors at once; kernel code runs under one lock,
 on one processor at a time.
 .It Partial
-Scheduling calls are accepted and change nothing:
-.Fn setpriority ,
-.Fn sched_setscheduler ,
-.Fn sched_setparam ,
-.Fn sched_setaffinity .
-.Fn getpriority
-always answers the default,
-.Fn getcpu
-always answers processor 0.
-.Fn set_robust_list
-is accepted, but the list is not walked when a thread dies.
-Of the resource limits only the number of open files
+Priorities, scheduling policies and processor sets are kept and reported, but
+do not change who runs when.
+The priority-inheritance locks do not raise the priority of the owner.
+Of the resource limits the number of open files
 .Pq at most 65536
-is enforced.
-.Fn getrusage
-reports processor time and memory only, and
-.Fn wait4
-reports no resource usage.
-.It Absent
+is enforced; the size of a file or of the address space is not.
+.It Works, for debuggers
 .Fn ptrace ,
-so no debugger and no strace: see
-.Sx Debugging .
-.Fn clone3 ,
-.Fn pidfd_open
-and the other pidfd calls,
-.Fn kcmp ,
 .Fn process_vm_readv ,
-.Fn personality ,
+.Fn kcmp ,
+the pidfd calls.
+seccomp filters are checked at every call, except for
+.Dv SECCOMP_RET_TRACE .
+.It Absent
+.Fn clone3
+.Pq C libraries fall back on Fn clone ,
 .Fn rseq ,
-.Fn seccomp ,
-.Fn sched_setattr ,
-.Fn ioprio_set .
+.Fn process_madvise ,
+.Fn perf_event_open ,
+.Fn kexec_load .
 .El
 .Ss Signals
-.Bl -tag -width "Partial"
-.It Works
-The 64 signals; handlers with
-.Dv SA_SIGINFO ,
-.Dv SA_RESTART ,
-.Dv SA_ONSTACK ,
-.Dv SA_NODEFER
-and
-.Dv SA_RESETHAND ;
-masks, alternate stacks,
+The 64 signals with their information, real-time signals queued;
+.Fn sigaction
+with all its flags; masks, alternate stacks,
 .Fn sigsuspend ,
 .Fn sigtimedwait ,
+.Fn sigqueue ,
 .Fn kill ,
-.Fn tkill ,
-.Fn tgkill ,
-signalfd, interval timers and
-.Fn alarm .
-.It Partial
-A signal is pending or not: signals are not queued, a real-time signal
-sent twice before it is taken arrives once.
-The stop signals
-.Dv SIGSTOP ,
-.Dv SIGTSTP ,
-.Dv SIGTTIN
-and
-.Dv SIGTTOU
-do nothing by default, so a job cannot be suspended from the terminal.
-.It Absent
-.Fn rt_sigqueueinfo
-.Pq Fn sigqueue ,
-POSIX timers
-.Pq Fn timer_create .
-.El
+.Fn tgkill ;
+job control with the stop signals; signalfd; interval timers,
+.Fn alarm
+and POSIX timers.
 .Ss Memory
 .Bl -tag -width "Partial"
 .It Works
@@ -170,7 +136,9 @@ of anonymous memory, of files and of shared memory, private and shared;
 .Fn munmap ,
 .Fn mremap ,
 .Fn brk ,
-.Fn mincore ;
+.Fn mincore ,
+.Fn madvise ,
+.Fn msync ;
 copy-on-write
 .Fn fork ;
 demand paging;
@@ -178,19 +146,13 @@ demand paging;
 Writable shared mappings of files on the root file system of an installed
 system are written back to the disk.
 .It Partial
-Accepted without effect:
-.Fn madvise ,
-.Fn msync
-.Pq the data is written at the next commit of the file system ,
-.Fn mlock ,
-.Fn mlockall
-and their opposites.
+.Fn mlock
+and its relatives, and the NUMA calls such as
+.Fn mbind ,
+are accepted and change nothing: memory is never swapped out, and there is
+one node.
 .It Absent
-Swap space.
-.Fn mbind
-and the other NUMA calls,
-.Fn mlock2 ,
-memory protection keys,
+Swap space, memory protection keys,
 .Fn userfaultfd ,
 .Fn remap_file_pages .
 .El
@@ -207,7 +169,20 @@ and their relatives;
 .Fn fallocate ,
 .Fn renameat2
 with
-.Dv RENAME_NOREPLACE ,
+.Dv RENAME_NOREPLACE
+and
+.Dv RENAME_EXCHANGE ,
+.Fn statx ,
+.Fn openat2 ,
+.Fn copy_file_range ,
+.Fn splice ,
+.Fn tee ,
+.Fn close_range ;
+named pipes and device nodes; the locks of
+.Fn flock
+and
+.Fn fcntl ,
+those of open files included; memfd with its seals;
 .Fn faccessat2 ,
 .Fn utimensat ;
 extended attributes, and POSIX access control lists, which the permission
@@ -224,15 +199,9 @@ tmpfs, proc, sysfs, devtmpfs, devpts, FAT and exFAT read-write, ext2, ext3
 and ext4 volumes read-only; see
 .Xr mount 8 .
 .It Partial
-File locks lock nothing:
-.Fn flock
-and the
-.Fn fcntl
-lock commands always succeed, and
-.Dv F_GETLK
-always reports the file unlocked.
-Two programs that rely on a lock to keep each other out both go ahead.
-Leases and memfd seals are accepted and not enforced.
+Times of files are kept in whole seconds, and the time of the last access is
+that of the last change.
+Leases are accepted and not enforced.
 .Fn fadvise ,
 .Fn readahead
 and
@@ -252,63 +221,29 @@ or
 .Ql binfmt_misc
 succeeds and gives an empty directory.
 .It Absent
-.Fn statx
-and
-.Fn openat2
-.Pq C libraries fall back on the older calls ,
-.Fn copy_file_range ,
-.Fn splice ,
-.Fn tee ,
-.Fn close_range ,
-.Fn name_to_handle_at ,
-the calls of the newer mount interface
+The calls of the newer mount interface
 .Pq Fn fsopen , Fn move_mount ,
 asynchronous I/O
-.Pq Fn io_setup ,
-.Fn io_uring_setup ,
+.Pq Fn io_setup , Fn io_uring_setup ,
 .Fn quotactl ,
 .Fn swapon .
-Named pipes and new device nodes:
-.Fn mknod
-makes regular files only and fails with
-.Er EPERM
-for every other type.
-.Dv RENAME_EXCHANGE .
-FUSE, overlay file systems, loop devices, ISO 9660, network file systems.
+FUSE, overlay file systems, loop devices, network file systems.
 .El
 .Ss Waiting for events
-.Bl -tag -width "Partial"
-.It Works
 .Fn select ,
-.Fn pselect6 ,
-.Fn poll ,
-.Fn ppoll ;
-epoll with
-.Dv EPOLLONESHOT ;
+.Fn poll
+and their relatives; epoll, level-triggered, edge-triggered and one-shot;
 eventfd; timerfd; signalfd; inotify.
-.It Partial
-epoll is level-triggered only:
-.Dv EPOLLET
-is accepted and ignored, so a descriptor that stays ready is reported at
-every call.
-.It Absent
-fanotify.
-.El
+fanotify is absent.
 .Ss Interprocess communication
-.Bl -tag -width "Partial"
-.It Works
-Pipes; local sockets with descriptor passing; System V shared
-memory and semaphores; POSIX shared memory through
+Pipes; local sockets with descriptor passing; System V shared memory,
+semaphores and message queues; POSIX message queues; POSIX shared memory
+through
 .Pa /dev/shm ;
 memfd.
-.It Absent
-System V message queues
-.Pq Fn msgget ;
-POSIX message queues
-.Pq Fn mq_open ;
-the key management calls
-.Pq Fn add_key .
-.El
+The key management calls
+.Pq Fn add_key
+are absent.
 .Ss Sockets
 .Bl -tag -width "Partial"
 .It Works
@@ -323,7 +258,8 @@ stream, datagram and sequenced-packet sockets, names in the file system
 and abstract names,
 .Fn socketpair ,
 .Dv SO_PEERCRED ,
-.Dv SCM_RIGHTS .
+.Dv SCM_RIGHTS ,
+.Dv SCM_CREDENTIALS .
 .Dv AF_PACKET
 for root.
 .Fn accept4 ,
@@ -365,12 +301,11 @@ is
 .Fn settimeofday ,
 .Fn clock_settime
 of the real-time clock.
-.It Absent
+.It Partial
 .Fn adjtimex
 and
-.Fn clock_adjtime :
-the clock can be set but not slewed, so time daemons that discipline the
-clock do not work;
+.Fn clock_adjtime
+report the state of the clock;
 .Xr timesync 8
 sets it.
 .El
@@ -406,12 +341,9 @@ bubblewrap runs on them.
 PID, network, UTS, IPC, cgroup and time namespaces: asking for one fails
 with
 .Er EINVAL .
-.Fn setns
-always fails with
-.Er EINVAL .
 Control groups.
 File capabilities.
-seccomp filters, Landlock, and every Linux security module.
+Landlock, and every Linux security module.
 .Fn setfsuid
 and
 .Fn setfsgid
@@ -434,20 +366,16 @@ block devices for disks and partitions; evdev input devices
 the framebuffer
 .Pa /dev/fb0 ;
 the mode setting device
-.Pa /dev/dri/card0
-with dumb buffers; ALSA playback, capture, control and timer devices
+.Pa /dev/dri/card0 ,
+and its render node when the graphics chip has a driver; ALSA playback, capture, control and timer devices
 .Pq Pa /dev/snd ;
 USB devices for libusb
 .Pq Pa /dev/bus/usb ,
 without isochronous transfers.
 .It Absent
-Kernel modules:
-.Fn init_module
-and
-.Fn finit_module
-do not exist, and a driver built for Linux cannot be loaded.
-GPU acceleration; see
-.Xr invidio 8 .
+Kernel modules of Linux: a driver built for Linux cannot be loaded.
+The graphics drivers of FreeTNU are images of its own kind, made from the
+sources of Linux for this kernel.
 Device events over netlink, so no udev daemon.
 .Pa /dev/kvm ,
 .Pa /dev/fuse ,
@@ -479,16 +407,19 @@ with
 .Pa /proc/self
 and
 .Pa /proc/thread-self .
-There is no
-.Pa task
-directory, no
-.Pa fdinfo ,
+There are also
+.Pa task ,
 .Pa limits ,
-.Pa smaps ,
+.Pa io ,
 .Pa statm ,
-.Pa cgroup
+.Pa stack
+and
+.Pa oom_score ,
+but no
+.Pa fdinfo ,
+.Pa smaps
 or
-.Pa oom_score .
+.Pa cgroup .
 .Pp
 For the system there are
 .Pa cmdline ,
@@ -496,7 +427,9 @@ For the system there are
 .Pa filesystems ,
 .Pa interrupts ,
 .Pa loadavg ,
+.Pa locks ,
 .Pa meminfo ,
+.Pa modules ,
 .Pa mounts ,
 .Pa partitions ,
 .Pa stat ,
@@ -521,7 +454,6 @@ Files of FreeTNU alone are
 and
 .Pa /proc/net/filter .
 There is no
-.Pa /proc/modules ,
 .Pa /proc/kallsyms
 or
 .Pa /proc/config.gz .
@@ -538,7 +470,7 @@ and
 The following cannot work, each for the reason given above:
 .Bl -bullet -compact
 .It
-kernel modules, among them the NVIDIA driver, VirtualBox and ZFS;
+kernel modules, among them VirtualBox and ZFS;
 .It
 eBPF programs and tools
 .Pq no Fn bpf ;
@@ -547,25 +479,19 @@ programs that require io_uring;
 .It
 virtual machine monitors that need KVM;
 .It
-debuggers and tracers built on
-.Fn ptrace :
-gdb, strace, ltrace;
-.Fn perf_event_open
-is missing too;
+profilers built on
+.Fn perf_event_open ;
 .It
 container runtimes such as Docker, Podman and LXC, which need control
 groups, PID and network namespaces and an overlay file system;
 .It
-sandboxes built on seccomp filters; the desktop session starts Firefox
-with its sandboxes switched off for this reason;
+sandboxes that need a process namespace: Chromium and the programs made with
+it run without their own;
 .It
-iptables, nftables and whatever drives them;
-.It
-programs that need working file locks to be safe against a second copy of
-themselves.
+iptables, nftables and whatever drives them.
 .El
 .Ss Debugging
-In place of strace there is
+Besides strace and gdb there is
 .Xr ktrace 1 :
 the kernel logs every system call of the processes whose name starts with
 a given word, with number, arguments and result, to the kernel log.
@@ -604,5 +530,5 @@ dmesg | grep 'trace myprog' | grep '= -38'
 .Xr tnufw 8 ,
 .Xr tuxjail 8
 .Sh BUGS
-Calls that are accepted without effect, file locks above all, report
-success, so a program cannot tell that it is not protected.
+Calls that are accepted without effect report success, so a program cannot
+tell.

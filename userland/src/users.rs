@@ -144,6 +144,15 @@ pub fn must_change(user: &str) -> bool {
     !f.get(1).is_none_or(|h| h.is_empty()) && n(2) == Some(0) || matches!((n(2), n(4)), (Some(d), Some(m)) if m < 99999 && today() > d + m)
 }
 
+/// Asks for a new password and sets it: for one that has run out.
+pub fn renew(user: &str) -> bool {
+    crate::println!("The password must be changed now.");
+    let p = read_password("New password: ");
+    let ok = !p.is_empty() && p == read_password("Retype new password: ") && !check_password(user, &p) && set_password(user, &p).is_ok();
+    if !ok { crate::println!("The password was not changed."); }
+    ok
+}
+
 /// (locked, has a password)
 pub fn password_state(user: &str) -> (bool, bool) {
     let f = shadow_field(user).unwrap_or_default();
@@ -153,8 +162,10 @@ pub fn password_state(user: &str) -> (bool, bool) {
 pub fn has_password(user: &str) -> bool { shadow_field(user).map(|f| !f.is_empty()).unwrap_or(true) }
 
 pub fn set_password(user: &str, pw: &str) -> Result<(), i64> {
-    let s = crate::fs::read_to_string("/etc/shadow").unwrap_or_default();
     let hash = if pw.is_empty() { String::new() } else { hash_password(pw) };
+    // read under the lock too: two changes at once would lose one
+    let _lock = PwLock::take();
+    let s = crate::fs::read_to_string("/etc/shadow").unwrap_or_default();
     let mut out = String::new();
     let mut found = false;
     for l in s.lines() {
@@ -166,18 +177,25 @@ pub fn set_password(user: &str, pw: &str) -> Result<(), i64> {
     write_shadow(&out)
 }
 
+struct PwLock(i32);
+impl PwLock {
+    fn take() -> PwLock {
+        let fd = crate::sys::open("/etc/.pwd.lock", crate::sys::O_WRONLY | crate::sys::O_CREAT | crate::sys::O_CLOEXEC, 0o600) as i32;
+        if fd >= 0 { crate::sys::flock(fd, 2); }
+        PwLock(fd)
+    }
+}
+impl Drop for PwLock { fn drop(&mut self) { if self.0 >= 0 { crate::sys::close(self.0); } } }
+
 /// The whole file at once: a crash or a full disk leaves the old one.
 fn write_shadow(s: &str) -> Result<(), i64> {
-    let lock = crate::sys::open("/etc/.pwd.lock", crate::sys::O_WRONLY | crate::sys::O_CREAT | crate::sys::O_CLOEXEC, 0o600) as i32;
-    if lock >= 0 { crate::sys::flock(lock, 2); }
     crate::sys::unlink("/etc/shadow+");
-    let r = crate::fs::write_mode("/etc/shadow+", s.as_bytes(), 0o600).and_then(|_| match crate::sys::rename("/etc/shadow+", "/etc/shadow") { 0 => Ok(()), e => Err(e) });
-    if lock >= 0 { crate::sys::close(lock); }
-    r
+    crate::fs::write_mode("/etc/shadow+", s.as_bytes(), 0o600).and_then(|_| match crate::sys::rename("/etc/shadow+", "/etc/shadow") { 0 => Ok(()), e => Err(e) })
 }
 
 /// Change the password field of `user` as it is written.
 pub fn edit_hash(user: &str, f: impl Fn(&str) -> String) -> Result<(), i64> {
+    let _lock = PwLock::take();
     let s = crate::fs::read_to_string("/etc/shadow")?;
     let mut found = false;
     let out: String = s.lines().map(|l| {

@@ -7,7 +7,7 @@
 .Nd detach file systems
 .Sh SYNOPSIS
 .Nm
-.Op Fl flqRv
+.Op Fl flqRrv
 .Ar directory | device ...
 .Nm
 .Fl a
@@ -50,6 +50,8 @@ any more.
 Say nothing when it is not mounted.
 .It Fl R , -recursive
 Detach what is mounted below first.
+.It Fl r , -read-only
+If the file system is in use, make it read-only instead.
 .It Fl t Ar type , Fl -types Ns = Ns Ar type
 With
 .Fl a ,

@@ -117,7 +117,7 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
     if url.starts_with("https://") || url.starts_with("http://") {
         // TLS comes from curl (universev2 package, preinstalled in the base system)
         if let Some(curl) = tnu::process::find_in_path("curl") {
-            let tmp = format!("/tmp/.tpkg-dl-{}", sys::getpid());
+            let tmp = fs::temp_file("tpkg", 0o600).map_err(|e| format!("/tmp: {}", sys::strerror(e)))?;
             let code = match tnu::process::spawn(&curl, &["curl", "-fsSL", "--retry", "3", "--connect-timeout", "15", "--speed-limit", "200", "--speed-time", "60", "-A", "tpkg/0.2 (FreeTNU)", "-o", &tmp, url], &env::vars()) {
                 Ok(pid) => tnu::process::wait(pid), Err(e) => return Err(format!("{}: cannot start curl: {}", url, sys::strerror(e))),
             };
@@ -316,10 +316,7 @@ fn install_archive(data: &[u8], origin: &str) -> Result<Pkg, String> {
     let _ = fs::write(&format!("{}/origin", db), origin.as_bytes());
     if conf.is_empty() { sys::unlink(&format!("{}/conffiles", db)); } else { let _ = fs::write(&format!("{}/conffiles", db), conf.as_bytes()); }
     if let Some(post) = entries.iter().find(|e| e.path == "TPKG/postinst") {
-        let tmp = format!("/tmp/{}.postinst", p.name);
-        let _ = fs::write_mode(&tmp, &post.data, 0o755);
-        tnu::process::run(&["/bin/tsh", &tmp]);
-        sys::unlink(&tmp);
+        if let Err(e) = fs::run_script("postinst", &post.data) { eprintln!("tpkg: {}: the setup script did not run: {}", p.name, sys::strerror(e)); }
     }
     Ok(p)
 }

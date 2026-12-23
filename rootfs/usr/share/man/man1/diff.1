@@ -7,7 +7,7 @@
 .Nd show the differences between files
 .Sh SYNOPSIS
 .Nm
-.Op Fl aBbcipNqrsuw
+.Op Fl aBbcipNqrsTtuw
 .Op Fl C Ar lines | Fl U Ar lines
 .Op Fl L Ar label
 .Op Fl x Ar pattern
@@ -59,6 +59,10 @@ Compare directories below too.
 Say when files are the same.
 .It Fl -strip-trailing-cr
 Ignore a carriage return at the end of a line.
+.It Fl T , -initial-tab
+Put a tab before the text of each line, so that its columns stay in place.
+.It Fl t , -expand-tabs
+Write spaces for tabs.
 .It Fl U Ar lines , Fl u , Fl Ns Ar lines
 The unified format, with this many lines around each change, 3 for
 .Fl u .

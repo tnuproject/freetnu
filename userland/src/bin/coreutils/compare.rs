@@ -98,7 +98,15 @@ impl Diff<'_> {
     }
     fn line(&self, mark: &str, l: &[u8], open: bool) {
         let c = if !self.color { "" } else { match mark.as_bytes().first() { Some(b'+' | b'>') => "\x1b[32m", Some(b'-' | b'<') => "\x1b[31m", Some(b'!') => "\x1b[33m", _ => "" } };
-        print!("{}{}", c, mark); tnu::io::flush(); tnu::io::write_all(1, l);
+        // -T: a tab after the mark keeps the columns of the text
+        let tab = self.o.has('T') && !l.is_empty();
+        let mark = if tab { mark.trim_end_matches(' ') } else { mark };
+        print!("{}{}{}", c, if tab && mark.is_empty() { "" } else { mark }, if tab { "\t" } else { "" }); tnu::io::flush();
+        if self.o.has('t') {
+            let (mut v, mut col) = (Vec::new(), 0);
+            for &b in l { if b == b'\t' { let n = 8 - col % 8; v.resize(v.len() + n, b' '); col += n; } else { v.push(b); if b & 0xc0 != 0x80 { col += 1; } } }
+            tnu::io::write_all(1, &v);
+        } else { tnu::io::write_all(1, l); }
         println!("{}{}", if c.is_empty() { "" } else { "\x1b[0m" }, if open { "\n\\ No newline at end of file" } else { "" });
     }
     fn files(&mut self, p: &str, q: &str, cmdline: &str) {
@@ -176,7 +184,7 @@ impl Diff<'_> {
 pub fn diff(a: &[String]) -> i32 {
     // -5 is the old way to say -U5
     let v: Vec<String> = a.iter().enumerate().map(|(i, w)| if i > 0 && w.len() > 1 && w.starts_with('-') && w[1..].bytes().all(|b| b.is_ascii_digit()) { format!("-U{}", &w[1..]) } else { w.clone() }).collect();
-    let o = args!("diff", "[-aBbciNpqrsuw] [-C lines] [-L label] [-U lines] [-x pattern] [--color[=when]] file1 file2", &v, "aBbcdiNPpqrsTtuwC:L:U:x:\x01\x02:\x03", &[("text", 'a'), ("ignore-blank-lines", 'B'), ("ignore-space-change", 'b'), ("ignore-all-space", 'w'), ("ignore-case", 'i'), ("new-file", 'N'), ("show-c-function", 'p'), ("brief", 'q'), ("recursive", 'r'), ("report-identical-files", 's'), ("unified?", 'U'), ("context?", 'C'), ("label", 'L'), ("exclude", 'x'), ("strip-trailing-cr", '\x01'), ("color?", '\x02'), ("minimal", 'd'), ("normal", '\x03'), ("no-dereference", 'P')]);
+    let o = args!("diff", "[-aBbciNpqrstTuw] [-C lines] [-L label] [-U lines] [-x pattern] [--color[=when]] file1 file2", &v, "aBbcdiNPpqrsTtuwC:L:U:x:\x01\x02:\x03", &[("text", 'a'), ("ignore-blank-lines", 'B'), ("ignore-space-change", 'b'), ("ignore-all-space", 'w'), ("ignore-case", 'i'), ("new-file", 'N'), ("show-c-function", 'p'), ("brief", 'q'), ("recursive", 'r'), ("report-identical-files", 's'), ("unified?", 'U'), ("context?", 'C'), ("label", 'L'), ("exclude", 'x'), ("strip-trailing-cr", '\x01'), ("color?", '\x02'), ("expand-tabs", 't'), ("initial-tab", 'T'), ("minimal", 'd'), ("normal", '\x03'), ("no-dereference", 'P')]);
     if o.rest.len() != 2 { eprintln!("diff: two files or directories are needed"); return 2; }
     let n = match o.last("UC").and_then(|c| o.val(c)) { Some("") | None => 3, Some(n) => match n.parse() { Ok(n) => n, Err(_) => { eprintln!("diff: invalid number of lines '{}'", n); return 2; } } };
     let color = match o.val('\x02') { Some("never") => false, Some("auto") => tnu::io::is_tty(1), Some(_) => true, None => false };
@@ -298,8 +306,28 @@ fn magic(d: &[u8], name: &str) -> (String, &'static str) {
     (format!("{}, {}{}", kind.0, enc, tail), kind.1)
 }
 
+/// The first part of what a compressed file holds
+fn inside(d: &[u8], p: &str) -> Option<Vec<u8>> {
+    let prog = if d.starts_with(&[0x1f, 0x8b]) { "gzip" } else if d.starts_with(b"BZh") { "bzip2" } else if d.starts_with(b"\xfd7zXZ") { "xz" } else if d.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) { "zstd" } else { return None };
+    let exe = tnu::process::find_in_path(prog)?;
+    let (r, w) = sys::pipe().ok()?;
+    tnu::io::flush();
+    let pid = sys::fork();
+    if pid == 0 {
+        let fd = sys::open(p, sys::O_RDONLY, 0); if fd < 0 { sys::exit(1); }
+        sys::dup2(fd as i32, 0); sys::dup2(w, 1); sys::close(r); sys::close(w);
+        sys::execve(&exe, &[prog, "-dc"], &tnu::env::vars()); sys::exit(127);
+    }
+    sys::close(w);
+    let mut b = vec![0u8; 256 << 10]; let mut n = 0;
+    while n < b.len() { let k = sys::read(r, &mut b[n..]); if k == -4 { continue; } if k <= 0 { break; } n += k as usize; }
+    b.truncate(n); sys::close(r);
+    if pid > 0 { tnu::process::wait(pid as i32); }
+    if n == 0 { None } else { Some(b) }
+}
+
 pub fn file(a: &[String]) -> i32 {
-    let o = args!("file", "[-bhiLNsz] [-F separator] [-f list] [--mime-type] file ...", a, "0bhIiLNnpskzEF:f:\x01\x02", &[("brief", 'b'), ("no-dereference", 'h'), ("mime", 'i'), ("mime-type", '\x01'), ("mime-encoding", '\x02'), ("dereference", 'L'), ("no-pad", 'N'), ("separator", 'F'), ("files-from", 'f'), ("special-files", 's'), ("uncompress", 'z')]);
+    let o = args!("file", "[-0bhiLnNpsz] [-F separator] [-f list] [--mime-type] file ...", a, "0bhIiLNnpskzEF:f:\x01\x02", &[("brief", 'b'), ("no-dereference", 'h'), ("mime", 'i'), ("mime-type", '\x01'), ("mime-encoding", '\x02'), ("dereference", 'L'), ("no-pad", 'N'), ("separator", 'F'), ("files-from", 'f'), ("special-files", 's'), ("uncompress", 'z'), ("keep-going", 'k'), ("no-buffer", 'n'), ("preserve-date", 'p'), ("print0", '0')]);
     let mut files = o.rest.clone();
     if let Some(f) = o.val('f') { match if f == "-" { Ok(tnu::io::Reader::new(0).read_all()) } else { fs::read(f) } { Ok(d) => { let mut l = crate::lines_of(&d); l.append(&mut files); files = l; } Err(e) => return crate::err("file", f, e) } }
     if files.is_empty() { eprintln!("file: no file given"); return 1; }
@@ -322,7 +350,9 @@ pub fn file(a: &[String]) -> i32 {
                         let fd = if p == "-" { 0 } else { sys::open(p, sys::O_RDONLY, 0) as i32 };
                         if fd < 0 { x(format!("{}, no read permission", if s.size == 0 { "empty" } else { "regular file" }), "application/octet-stream") } else {
                             let mut d = vec![0u8; 256 << 10]; let mut n = 0; while n < d.len() { let k = sys::read(fd, &mut d[n..]); if k <= 0 { break; } n += k as usize; } d.truncate(n); if fd > 0 { sys::close(fd); }
-                            let (mut t, m) = magic(&d, p);
+                            if o.has('p') && p != "-" { sys::utimens(p, (s.atime, s.atime_ns), (s.mtime, s.mtime_ns), true); }
+                            let (mut t, mut m) = magic(&d, p);
+                            if o.has('z') && p != "-" { if let Some(d) = inside(&d, p) { let (u, n) = magic(&d, p); t = format!("{} ({})", u, t); m = n; } }
                             if s.mode & 0o4000 != 0 { t.insert_str(0, "setuid "); }
                             let enc = if m.starts_with("text/") || t.contains(" text") { if t.contains("ASCII") { "us-ascii" } else if t.contains("UTF-8") { "utf-8" } else if t.contains("UTF-16") { "utf-16le" } else { "iso-8859-1" } } else { "binary" };
                             (t, m, enc)
@@ -332,7 +362,8 @@ pub fn file(a: &[String]) -> i32 {
             }
         };
         let what = if o.has('\x01') { mime.to_string() } else if o.has('\x02') { enc.to_string() } else if o.has('i') || o.has('I') { format!("{}; charset={}", mime, enc) } else { text };
-        if o.has('b') { println!("{}", what); } else { let h = format!("{}{}", p, sep); println!("{:<w$} {}", h, what, w = if o.has('N') { 0 } else { w }); }
+        if o.has('b') { println!("{}", what); } else if o.has('0') { print!("{}\0{} {}\n", p, sep, what); } else { let h = format!("{}{}", p, sep); println!("{:<w$} {}", h, what, w = if o.has('N') { 0 } else { w }); }
+        if o.has('n') { tnu::io::flush(); }
     }
     st
 }
@@ -340,12 +371,25 @@ pub fn file(a: &[String]) -> i32 {
 // ---------------------------------------------------------------- nl
 
 pub fn nl(a: &[String]) -> i32 {
-    let o = args!("nl", "[-p] [-b a|t|n|pREGEX] [-i step] [-n ln|rn|rz] [-s separator] [-v start] [-w width] [file ...]", a, "pb:i:n:s:v:w:h:f:l:d:", &[("body-numbering", 'b'), ("line-increment", 'i'), ("number-format", 'n'), ("number-separator", 's'), ("starting-line-number", 'v'), ("number-width", 'w')]);
+    let o = args!("nl", "[-p] [-b | -h | -f a|t|n|pREGEX] [-d delimiter] [-i step] [-l lines] [-n ln|rn|rz] [-s separator] [-v start] [-w width] [file ...]", a, "pb:i:n:s:v:w:h:f:l:d:", &[("body-numbering", 'b'), ("header-numbering", 'h'), ("footer-numbering", 'f'), ("section-delimiter", 'd'), ("join-blank-lines", 'l'), ("no-renumber", 'p'), ("line-increment", 'i'), ("number-format", 'n'), ("number-separator", 's'), ("starting-line-number", 'v'), ("number-width", 'w')]);
     let num = |c: char, d: i64| o.val(c).and_then(|v| v.parse().ok()).unwrap_or(d);
-    let (mut n, step, w, sep, b) = (num('v', 1), num('i', 1), num('w', 6).max(1) as usize, o.val('s').unwrap_or("\t"), o.val('b').unwrap_or("t"));
-    let re = match b.strip_prefix('p').map(|r| tnu::regex::Regex::new(r, false, false)) { Some(Ok(r)) => Some(r), Some(Err(e)) => { eprintln!("nl: {}", e); return 1; } None => None };
+    let (first, step, w, sep) = (num('v', 1), num('i', 1), num('w', 6).max(1) as usize, o.val('s').unwrap_or("\t"));
+    let join = num('l', 1).max(1);
+    // a page: \:\:\: starts its header, \:\: its body, \: its footer
+    let mark = match o.val('d').unwrap_or("\\:") { "" => String::from("\n"), d if d.chars().count() == 1 => format!("{}:", d), d => d.to_string() };
+    let mut style = Vec::new();
+    for (c, d) in [('h', "n"), ('b', "t"), ('f', "n")] {
+        let v = o.val(c).unwrap_or(d);
+        let re = match v.strip_prefix('p') { Some(r) => match tnu::regex::Regex::new(r, false, false) { Ok(r) => Some(r), Err(e) => { eprintln!("nl: {}", e); return 1; } }, None => { if !matches!(v, "a" | "t" | "n") { eprintln!("nl: invalid style '{}'", v); return 1; } None } };
+        style.push((v.to_string(), re));
+    }
+    let (mut n, mut part, mut blank) = (first, 1, 0);
     crate::for_inputs("nl", &o.rest, |_, d| for l in String::from_utf8_lossy(&d).lines() {
-        if match &re { Some(r) => r.is_match(l), None => b == "a" || (b == "t" && !l.is_empty()) } {
+        if let Some(p) = [3, 2, 1].into_iter().find(|k| l == mark.repeat(*k)) { part = 3 - p; if p == 3 && !o.has('p') { n = first; } blank = 0; println!(); continue; }
+        blank = if l.is_empty() { blank + 1 } else { 0 };
+        let (s, re) = &style[part];
+        let hit = match re { Some(r) => r.is_match(l), None => (s == "a" && (blank == 0 || blank % join == 0)) || (s == "t" && !l.is_empty()) };
+        if hit {
             let s = match o.val('n') { Some("ln") => format!("{:<w$}", n), Some("rz") => format!("{:0w$}", n), _ => format!("{:>w$}", n) };
             println!("{}{}{}", s, sep, l); n += step;
         } else { println!("{:w$}{}", "", l, w = w + sep.chars().count()); }

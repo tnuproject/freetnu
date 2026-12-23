@@ -8,6 +8,8 @@
 .Sh SYNOPSIS
 .Nm
 .Op Fl Ffqv
+.Op Fl s Ar seconds
+.Op Fl -pid Ns = Ns Ar pid
 .Op Fl n Ar count | Fl c Ar bytes | Fl Ns Ar count
 .Op Ar
 .Sh DESCRIPTION
@@ -22,7 +24,7 @@ With several files each has its name above it, as
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
-.It Fl c Ar bytes
+.It Fl c Ar bytes , Fl -bytes Ns = Ns Ar bytes
 The last
 .Ar bytes
 bytes instead of lines.
@@ -34,13 +36,19 @@ are rotated.
 .It Fl f , -follow
 Do not stop at the end: print what is added to the files, until interrupted.
 A file that gets shorter is read again from its beginning.
-.It Fl n Ar count , Fl Ns Ar count
+.It Fl n Ar count , Fl -lines Ns = Ns Ar count , Fl Ns Ar count
 The last
 .Ar count
 lines.
 The short form must be the first argument.
 .It Fl q
 Never print the names.
+.It Fl s Ar seconds , Fl -sleep-interval Ns = Ns Ar seconds
+Look at the files this often, by default three times a second.
+.It Fl -pid Ns = Ns Ar pid
+With
+.Fl f ,
+end when this process does.
 .It Fl v
 Always print the names.
 .El
@@ -60,17 +68,7 @@ A number may end in b (512), k, M or G.
 .It "tail: %s: not a number"
 The count is wrong.
 .El
-.Sh COMPATIBILITY
-.Fl s
-is accepted with its argument, which is not used: the files are looked at about
-three times a second.
 .Sh SEE ALSO
 .Xr cat 1 ,
 .Xr head 1 ,
 .Xr more 1
-.Sh BUGS
-The long forms
-.Fl -lines
-and
-.Fl -bytes
-and unknown options are ignored without a message.

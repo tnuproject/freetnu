@@ -409,14 +409,15 @@ pub fn rm(a: &[String]) -> i32 {
 // ---------------------------------------------------------------- times, modes, owners
 
 /// [[CC]YY]MMDDhhmm[.ss] of touch -t and of date's own argument order aside
-fn touch_time(s: &str) -> Option<i64> {
+fn touch_time(s: &str, utc: bool) -> Option<i64> {
     let (d, sec) = s.split_once('.').unwrap_or((s, "0"));
     if !d.bytes().all(|b| b.is_ascii_digit()) { return None; }
     let y = match d.len() { 8 => time::localtime(time::now()).0.year, 10 => { let y: i64 = d[..2].parse().ok()?; y + if y < 69 { 2000 } else { 1900 } } 12 => d[..4].parse().ok()?, _ => return None };
     let r = &d[d.len() - 8..]; let n = |i: usize| r[i..i + 2].parse::<i64>().unwrap_or(99);
     let (mo, da, h, mi, sec) = (n(0), n(2), n(4), n(6), sec.parse::<i64>().ok()?);
     if !(1..=12).contains(&mo) || !(1..=31).contains(&da) || h > 23 || mi > 59 || sec > 60 { return None; }
-    Some(time::from_local(time::days_from_civil(y, mo as u32, da as u32) * 86400 + h * 3600 + mi * 60 + sec))
+    let t = time::days_from_civil(y, mo as u32, da as u32) * 86400 + h * 3600 + mi * 60 + sec;
+    Some(if utc { t } else { time::from_local(t) })
 }
 
 pub fn touch(a: &[String]) -> i32 {
@@ -427,7 +428,7 @@ pub fn touch(a: &[String]) -> i32 {
     let (mut at, mut mt) = (NOW, NOW);
     let base = match o.val('r') { Some(r) => match sys::stat(r) { Ok(s) => { at = (s.atime, s.atime_ns); mt = (s.mtime, s.mtime_ns); (s.mtime as i64, s.mtime_ns as u32) } Err(e) => return crate::err("touch", r, e) }, None => { let n = sys::clock_realtime(); (n.0 as i64, n.1 as u32) } };
     if let Some(d) = o.val('d') { match time::parse_when(d, base, false) { Some((t, n)) => { at = (t.max(0) as u64, n as u64); mt = at; } None => { eprintln!("touch: '{}' is not a date", d); return 1; } } }
-    if let Some(t) = o.val('t') { match touch_time(t) { Some(t) => { at = (t.max(0) as u64, 0); mt = at; } None => { eprintln!("touch: '{}' is not a time ([[CC]YY]MMDDhhmm[.SS])", t); return 1; } } }
+    if let Some(t) = o.val('t') { match touch_time(t, false) { Some(t) => { at = (t.max(0) as u64, 0); mt = at; } None => { eprintln!("touch: '{}' is not a time ([[CC]YY]MMDDhhmm[.SS])", t); return 1; } } }
     let (oa, om) = match o.val('\x01') { Some("access" | "atime" | "use") => (true, false), Some("modify" | "mtime") => (false, true), _ => (o.has('a'), o.has('m')) };
     if oa && !om { mt = OMIT; } if om && !oa { at = OMIT; }
     let mut st = 0;
@@ -447,16 +448,24 @@ pub fn touch(a: &[String]) -> i32 {
 }
 
 /// `p` and, with `rec`, everything below, never through links found there.
-fn walk(cmd: &str, p: &str, rec: bool, quiet: bool, st: &mut i32, f: &mut dyn FnMut(&str, &Stat, bool) -> bool) {
-    fn below(cmd: &str, p: &str, s: Stat, top: bool, rec: bool, quiet: bool, st: &mut i32, f: &mut dyn FnMut(&str, &Stat, bool) -> bool) {
+fn walk(cmd: &str, p: &str, rec: bool, quiet: bool, st: &mut i32, f: &mut dyn FnMut(&str, &Stat, bool) -> bool) { walk_links(cmd, p, rec, 'P', quiet, st, f) }
+
+/// `links`: P follows none, H those that were named, L all of them.
+fn walk_links(cmd: &str, p: &str, rec: bool, links: char, quiet: bool, st: &mut i32, f: &mut dyn FnMut(&str, &Stat, bool) -> bool) {
+    struct W<'a> { cmd: &'a str, links: char, quiet: bool, up: Vec<(u64, u64)> }
+    fn below(w: &mut W, p: &str, s: Stat, top: bool, rec: bool, st: &mut i32, f: &mut dyn FnMut(&str, &Stat, bool) -> bool) {
         if !f(p, &s, top) { *st = 1; }
-        if rec && s.is_dir() { match fs::read_dir(p) {
-            Ok(v) => for e in v { let q = fs::join(p, &e.name); if let Ok(s) = sys::lstat(&q) { below(cmd, &q, s, false, rec, quiet, st, f); } },
-            Err(e) => { if !quiet { crate::err(cmd, p, e); } *st = 1; }
-        } }
+        // a link may lead back to where we came from
+        if !rec || !s.is_dir() || w.up.contains(&(s.dev, s.ino)) { return; }
+        w.up.push((s.dev, s.ino));
+        match fs::read_dir(p) {
+            Ok(v) => for e in v { let q = fs::join(p, &e.name); if let Ok(s) = if w.links == 'L' { sys::stat(&q).or_else(|_| sys::lstat(&q)) } else { sys::lstat(&q) } { below(w, &q, s, false, rec, st, f); } },
+            Err(e) => { if !w.quiet { crate::err(w.cmd, p, e); } *st = 1; }
+        }
+        w.up.pop();
     }
-    let s = if rec { sys::lstat(p) } else { sys::stat(p).or_else(|_| sys::lstat(p)) };
-    match s { Ok(s) => below(cmd, p, s, true, rec, quiet, st, f), Err(e) => { if !quiet { crate::err(cmd, &format!("cannot access '{}'", p), e); } *st = 1; } }
+    let s = if rec && links == 'P' { sys::lstat(p) } else { sys::stat(p).or_else(|_| sys::lstat(p)) };
+    match s { Ok(s) => below(&mut W { cmd, links, quiet, up: Vec::new() }, p, s, true, rec, st, f), Err(e) => { if !quiet { crate::err(cmd, &format!("cannot access '{}'", p), e); } *st = 1; } }
 }
 
 pub fn chmod(a: &[String]) -> i32 {
@@ -488,7 +497,7 @@ pub fn chmod(a: &[String]) -> i32 {
 pub fn chown(a: &[String]) -> i32 {
     let grp = fs::basename(&a[0]) == "chgrp";
     let cmd = if grp { "chgrp" } else { "chown" };
-    let o = args!(cmd, if grp { "[-cfhRv] group file ..." } else { "[-cfhRv] [--from=user:group] user[:group] file ..." }, a, "cfhRvHLP\x01:\x02:", &[("changes", 'c'), ("silent", 'f'), ("quiet", 'f'), ("no-dereference", 'h'), ("dereference", 'P'), ("recursive", 'R'), ("verbose", 'v'), ("reference", '\x01'), ("from", '\x02')]);
+    let o = args!(cmd, if grp { "[-cfhRv] [-H | -L | -P] group file ..." } else { "[-cfhRv] [-H | -L | -P] [--from=user:group] user[:group] file ..." }, a, "cfhRvHLP\x01:\x02:\x03", &[("changes", 'c'), ("silent", 'f'), ("quiet", 'f'), ("no-dereference", 'h'), ("dereference", '\x03'), ("recursive", 'R'), ("verbose", 'v'), ("reference", '\x01'), ("from", '\x02')]);
     let parse = |w: &str| -> Result<(u32, u32), String> {
         let (u, g) = if grp { ("", Some(w)) } else { match w.split_once(':') { Some((u, g)) => (u, Some(g)), None => (w, None) } };
         let uid = if u.is_empty() { u32::MAX } else { users::by_name(u).map(|x| x.uid).or_else(|| u.parse().ok()).ok_or(format!("no user '{}'", u))? };
@@ -501,10 +510,11 @@ pub fn chown(a: &[String]) -> i32 {
     if files.is_empty() { eprintln!("{}: no file given", cmd); return 1; }
     let mut st = 0;
     for p in &files {
-        walk(cmd, p, o.has('R'), o.has('f'), &mut st, &mut |p, s, _| {
+        walk_links(cmd, p, o.has('R'), if o.has('R') { o.last("HLP").unwrap_or('P') } else { 'P' }, o.has('f'), &mut st, &mut |p, s, top| {
             if (from.0 != u32::MAX && from.0 != s.uid) || (from.1 != u32::MAX && from.1 != s.gid) { return true; }
             // below a directory a link itself changes hands, not what it names
-            let r = if o.has('h') || o.has('R') { sys::lchown(p, uid, gid) } else { sys::chown(p, uid, gid) };
+            let deref = o.has('\x03') || match o.last("HLP") { Some('L') => true, Some('H') => top, _ => false };
+            let r = if o.has('h') || (o.has('R') && !deref) { sys::lchown(p, uid, gid) } else { sys::chown(p, uid, gid) };
             if r < 0 { if !o.has('f') { crate::err(cmd, &format!("cannot change '{}'", p), r); } return false; }
             let same = (uid == u32::MAX || uid == s.uid) && (gid == u32::MAX || gid == s.gid);
             if o.has('v') || (o.has('c') && !same) { println!("ownership of '{}' {} {}:{}", p, if same { "kept as" } else { "changed to" }, users::name_of(if uid == u32::MAX { s.uid } else { uid }), users::group_name(if gid == u32::MAX { s.gid } else { gid })); }
@@ -526,7 +536,7 @@ fn unit(o: &Args) -> Option<u64> {
     } }
 }
 
-struct Du<'a> { o: &'a Args, seen: BTreeSet<(u64, u64)>, max: usize, unit: u64, dev: u64, st: i32, floor: i64, bytes: bool }
+struct Du<'a> { o: &'a Args, out: Vec<String>, seen: BTreeSet<(u64, u64)>, max: usize, unit: u64, dev: u64, st: i32, floor: i64, bytes: bool }
 impl Du<'_> {
     fn show(&self, v: u64, p: &str) {
         if self.floor > 0 && (v as i64) < self.floor || self.floor < 0 && v as i64 > -self.floor { return; }
@@ -539,7 +549,7 @@ impl Du<'_> {
         if depth > 0 && self.o.has('x') && s.dev != self.dev { return 0; }
         if depth == 0 { self.dev = s.dev; }
         let name = p.rsplit('/').next().unwrap_or(p);
-        if depth > 0 && self.o.all('\x03').any(|x| util::glob_match(x, name) || util::glob_match(x, p)) { return 0; }
+        if depth > 0 && self.out.iter().any(|x| util::glob_match(x, name) || util::glob_match(x, p)) { return 0; }
         // a file with several names is counted once
         if (s.nlink > 1 || follow) && !self.o.has('l') && !self.seen.insert((s.dev, s.ino)) { return 0; }
         let mut t = if self.bytes { if s.is_dir() && !self.o.has('b') { 0 } else { s.size } } else { s.blocks as u64 * 512 };
@@ -554,10 +564,13 @@ impl Du<'_> {
 }
 
 pub fn du(a: &[String]) -> i32 {
-    let o = args!("du", "[-0abcDhHklLmsSx] [-B size] [-d depth] [-t size] [--si] [--apparent-size] [--exclude=pattern] [file ...]", a, "0abcDhHklLmsSxB:d:t:X:\x01\x02\x03:", &[("null", '0'), ("all", 'a'), ("bytes", 'b'), ("total", 'c'), ("dereference-args", 'D'), ("human-readable", 'h'), ("si", '\x01'), ("count-links", 'l'), ("dereference", 'L'), ("summarize", 's'), ("separate-dirs", 'S'), ("one-file-system", 'x'), ("block-size", 'B'), ("max-depth", 'd'), ("threshold", 't'), ("apparent-size", '\x02'), ("exclude", '\x03')]);
+    let o = args!("du", "[-0abcDhHklLmsSx] [-B size] [-d depth] [-t size] [--si] [--apparent-size] [--exclude=pattern] [file ...]", a, "0abcDhHklLmsSxB:d:t:X:\x01\x02\x03:", &[("null", '0'), ("all", 'a'), ("bytes", 'b'), ("total", 'c'), ("dereference-args", 'D'), ("human-readable", 'h'), ("si", '\x01'), ("count-links", 'l'), ("dereference", 'L'), ("summarize", 's'), ("separate-dirs", 'S'), ("one-file-system", 'x'), ("block-size", 'B'), ("max-depth", 'd'), ("threshold", 't'), ("apparent-size", '\x02'), ("exclude", '\x03'), ("exclude-from", 'X')]);
+    let mut out = Vec::new();
+    for f in o.all('X') { match fs::read_to_string(f) { Ok(t) => out.extend(t.lines().filter(|l| !l.is_empty()).map(String::from)), Err(e) => return crate::err("du", f, e) } }
+    out.extend(o.all('\x03').map(String::from));
     let max = if o.has('s') { 0 } else { match o.val('d') { Some(d) => match d.parse() { Ok(n) => n, Err(_) => { eprintln!("du: invalid depth '{}'", d); return 1; } }, None => usize::MAX } };
     let floor = o.val('t').and_then(|t| { let n = t.trim_end_matches(|c: char| c.is_ascii_alphabetic()); Some(n.parse::<i64>().ok()? * match &t[n.len()..] { "K" | "k" => 1 << 10, "M" => 1 << 20, "G" => 1 << 30, _ => 1 }) }).unwrap_or(0);
-    let mut d = Du { o: &o, seen: BTreeSet::new(), max, unit: unit(&o).unwrap_or(1024), dev: 0, st: 0, floor, bytes: o.has('b') || o.has('\x02') };
+    let mut d = Du { o: &o, out, seen: BTreeSet::new(), max, unit: unit(&o).unwrap_or(1024), dev: 0, st: 0, floor, bytes: o.has('b') || o.has('\x02') };
     let here = [String::from(".")];
     let mut t = 0;
     for p in if o.rest.is_empty() { &here[..] } else { &o.rest } { t += d.go(p, 0); }
@@ -590,6 +603,7 @@ pub fn df(a: &[String]) -> i32 {
     let ino = o.has('i');
     let (c1, c2) = if ino { ("Inodes".to_string(), "IFree") } else if o.has('h') || si { ("Size".to_string(), "Avail") } else if u == 1024 { (if o.has('P') { "1024-blocks" } else { "1K-blocks" }.to_string(), "Available") } else { (format!("{}-blocks", hum(u)), "Available") };
     let mut rows = vec![vec!["Filesystem".to_string(), "Type".into(), c1, if ino { "IUsed" } else { "Used" }.into(), c2.into(), if ino { "IUse%" } else if o.has('P') { "Capacity" } else { "Use%" }.into(), "Mounted on".into()]];
+    let f = |v: u64| if ino && !o.has('h') { v.to_string() } else { size(v) };
     let mut sum = [0u64; 3]; let mut seen = BTreeSet::new();
     let pct = |used: u64, av: u64| if used + av == 0 { "-".to_string() } else { format!("{}%", (used * 100).div_ceil(used + av)) };
     for x in want {
@@ -601,10 +615,9 @@ pub fn df(a: &[String]) -> i32 {
         let (t, free, av) = if ino { (b[5], b[6], b[6]) } else { (b[2] * bs, b[3] * bs, b[4] * bs) };
         if o.rest.is_empty() && !o.has('a') && (b[2] == 0 || (x[0].starts_with("/dev/") && !seen.insert(x[0].clone()))) { continue; }
         let used = t.saturating_sub(free); sum[0] += t; sum[1] += used; sum[2] += av;
-        let f = |v: u64| if ino && !o.has('h') { v.to_string() } else { size(v) };
         rows.push(vec![x[0].clone(), x[2].clone(), f(t), f(used), f(av), pct(used, av), x[1].clone()]);
     }
-    if o.has('\x02') { rows.push(vec!["total".into(), "-".into(), size(sum[0]), size(sum[1]), size(sum[2]), pct(sum[1], sum[2]), "-".into()]); }
+    if o.has('\x02') { rows.push(vec!["total".into(), "-".into(), f(sum[0]), f(sum[1]), f(sum[2]), pct(sum[1], sum[2]), "-".into()]); }
     let mut cols: Vec<usize> = (0..7).filter(|c| *c != 1 || o.has('T')).collect();
     if let Some(l) = o.val('\x03') { cols = if l.is_empty() { (0..7).collect() } else { l.split(',').filter_map(|n| ["source", "fstype", "size", "used", "avail", "pcent", "target"].iter().position(|x| *x == n)).collect() }; }
     let w: Vec<usize> = (0..7).map(|c| rows.iter().map(|r| r[c].len()).max().unwrap_or(0)).collect();
@@ -627,7 +640,7 @@ pub fn date(a: &[String]) -> i32 {
     let mut set = o.val('s').map(|s| s.to_string());
     for r in &o.rest { if let Some(f) = r.strip_prefix('+') { fmt = f.to_string(); } else if r.len() >= 8 && r.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         // MMDDhhmm[[CC]YY][.ss]
-        let (d, s) = r.split_once('.').unwrap_or((r, "00")); let y = &d[8..]; set = touch_time(&format!("{}{}.{}", y, &d[..8], s)).map(|t| format!("@{}", t)); if set.is_none() { eprintln!("date: '{}' is not a time", r); return 1; }
+        let (d, s) = r.split_once('.').unwrap_or((r, "00")); set = if d.len() < 8 { None } else { touch_time(&format!("{}{}.{}", &d[8..], &d[..8], s), utc) }.map(|t| format!("@{}", t)); if set.is_none() { eprintln!("date: '{}' is not a time", r); return 1; }
     } else { eprintln!("date: '{}' is not a format (+...) nor a time", r); return 1; } }
     if let Some(s) = set {
         let Some((t, ns)) = time::parse_when(&s, now, utc) else { eprintln!("date: '{}' is not a date", s); return 1 };

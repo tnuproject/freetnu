@@ -9,11 +9,11 @@
 .Nd compress and expand files
 .Sh SYNOPSIS
 .Nm
-.Op Fl cdfklqtv
+.Op Fl cdfklqrtv
 .Op Fl 1 No ... Fl 9
 .Op Ar
 .Nm gunzip
-.Op Fl cfklqtv
+.Op Fl cfklqrtv
 .Op Ar
 .Nm zcat
 .Op Ar
@@ -44,6 +44,8 @@ Keep the original files.
 List the sizes.
 .It Fl q , -quiet
 No warnings.
+.It Fl r , -recursive
+Take directories for all the files in them.
 .It Fl t , -test
 Check the files.
 .It Fl v , -verbose

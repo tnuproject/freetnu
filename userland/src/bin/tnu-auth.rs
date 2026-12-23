@@ -61,6 +61,7 @@ fn exec_shell(u: &users::User, login: bool, keep: bool, args: &[&str]) -> i32 {
     let argv0 = if login { format!("-{}", fs::basename(&u.shell)) } else { fs::basename(&u.shell).to_string() };
     let mut argv = vec![argv0.as_str()];
     argv.extend(args);
+    tnu::io::flush();
     let r = sys::execve(&u.shell, &argv, &envp);
     eprintln!("cannot execute {}: {}", u.shell, sys::strerror(r));
     if r == -2 { 127 } else { 126 }
@@ -69,6 +70,15 @@ fn exec_shell(u: &users::User, login: bool, keep: bool, args: &[&str]) -> i32 {
 fn su(a: &[String]) -> i32 {
     const USAGE: &str = "usage: su [-] [-lmp] [-c command] [-s shell] [user [argument ...]]";
     let (mut login, mut keep, mut cmd, mut shell, mut rest, mut i) = (false, false, None, None, Vec::<&str>::new(), 1);
+    // -lmc is -l -m -c
+    let mut v: Vec<String> = Vec::new();
+    let mut open = true;
+    for (k, w) in a.iter().enumerate() {
+        if k > 0 && (w == "--" || !w.starts_with('-') && !matches!(v.last().map(|s| s.as_str()), Some("-c" | "-s" | "--command" | "--shell"))) { open = false; }
+        if k == 0 || !open || w.starts_with("--") || w.len() < 3 || !w.starts_with('-') || matches!(v.last().map(|s| s.as_str()), Some("-c" | "-s" | "--command" | "--shell")) { v.push(w.clone()); continue; }
+        for (j, c) in w.char_indices().skip(1) { v.push(format!("-{}", c)); if (c == 'c' || c == 's') && j + 1 < w.len() { v.push(w[j + 1..].to_string()); break; } }
+    }
+    let a = &v;
     while i < a.len() {
         let x = a[i].as_str();
         let value = |i: &mut usize| { *i += 1; a.get(*i).cloned() };
@@ -96,6 +106,7 @@ fn su(a: &[String]) -> i32 {
         if !users::check_password(target, &pw) { sys::sleep_ms(1500); eprintln!("su: Authentication failure"); return 1; }
     }
     if let Some(why) = users::refused(target).filter(|_| !root) { eprintln!("su: {}", why); return 1; }
+    if !root && users::must_change(target) && !users::renew(target) { return 1; }
     if let Some(s) = shell {
         // an account with a shell that is none (nologin) stays closed to others
         let allowed = fs::read_to_string("/etc/shells").unwrap_or_default();
@@ -180,25 +191,26 @@ fn may(text: &str, me: &users::User, groups: &[String], target: &users::User, cm
 
 fn sudo(a: &[String]) -> i32 {
     let me = invoker();
+    let mut back = false;
     let (mut target, mut shell, mut login, mut quiet, mut stdin, mut keep, mut home, mut list, mut check) = (String::from("root"), false, false, false, false, false, false, false, false);
     let mut prompt = format!("[sudo] password for {}: ", me.name);
     let mut set: Vec<String> = Vec::new();
     let stamp = format!("/run/sudo.{}", me.uid);
     let mut i = 1;
-    let usage = || { eprintln!("usage: sudo [-EHknSv] [-p PROMPT] [-u USER] [-i | -s] [NAME=VALUE...] [COMMAND [ARGUMENT...]]\n       sudo -l"); 1 };
+    let usage = || { eprintln!("usage: sudo [-bEHknSv] [-p PROMPT] [-u USER] [-i | -s] [NAME=VALUE...] [COMMAND [ARGUMENT...]]\n       sudo -l"); 1 };
     'o: while i < a.len() && a[i].starts_with('-') {
         match a[i].as_str() {
             "--" => { i += 1; break; }
             "--user" | "--prompt" => { let v = a.get(i + 1).cloned().unwrap_or_default(); if a[i] == "--user" { target = v } else { prompt = v } i += 2; continue; }
             "--login" => { login = true; i += 1; continue; } "--shell" => { shell = true; i += 1; continue; }
-            "--non-interactive" => { quiet = true; i += 1; continue; } "--preserve-env" => { keep = true; i += 1; continue; }
+            "--non-interactive" => { quiet = true; i += 1; continue; } "--preserve-env" => { keep = true; i += 1; continue; } "--background" => { back = true; i += 1; continue; }
             x if x.starts_with("--") => return usage(),
             _ => {}
         }
         let o: Vec<char> = a[i].chars().skip(1).collect();
         for (k, c) in o.iter().enumerate() {
             match c {
-                'i' => login = true, 's' => shell = true, 'n' => quiet = true, 'S' => stdin = true, 'E' => keep = true, 'H' => home = true, 'l' => list = true, 'v' => check = true, 'b' => {}
+                'i' => login = true, 's' => shell = true, 'n' => quiet = true, 'S' => stdin = true, 'E' => keep = true, 'H' => home = true, 'l' => list = true, 'v' => check = true, 'b' => back = true,
                 'k' | 'K' => { sys::unlink(&stamp); if a.len() == 2 { return 0; } }
                 'u' | 'p' => {
                     let rest: String = o[k + 1..].iter().collect();
@@ -289,6 +301,8 @@ fn sudo(a: &[String]) -> i32 {
         v
     } else { cmd.to_vec() };
     let p = path.unwrap_or_default();
+    tnu::io::flush();
+    if back { if sys::fork() > 0 { return 0; } }
     let r = sys::execve(&p, &args.iter().map(|s| s.as_str()).collect::<Vec<_>>(), &envp);
     eprintln!("sudo: {}: {}", p, sys::strerror(r));
     1
@@ -341,6 +355,7 @@ fn passwd(a: &[String]) -> i32 {
     let me = invoker();
     let flags: Vec<&str> = a.iter().skip(1).filter(|x| x.starts_with('-')).map(|x| x.as_str()).collect();
     let named = a.iter().skip(1).find(|x| !x.starts_with('-')).cloned();
+    if flags.len() > 1 { eprintln!("passwd: one option at a time"); return 1; }
     if let Some(&f) = flags.first() {
         let t = named.unwrap_or(me.name.clone());
         if users::by_name(&t).is_none() { eprintln!("passwd: user '{}' does not exist", t); return 1; }

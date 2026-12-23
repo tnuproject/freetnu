@@ -48,6 +48,10 @@ Write a new archive of the
 operands, directories with all they contain.
 .It Fl r , -append
 Add files at the end of an archive that is not compressed.
+.It Fl u , -update
+Like
+.Fl r ,
+but only the files that are not in the archive or are newer than it has them.
 .It Fl t , -list
 List what is in the archive.
 .It Fl x , -extract
@@ -83,6 +87,8 @@ or
 .Pa .zst .
 .It Fl I Ar program , Fl -use-compress-program Ns = Ns Ar program
 Compress with this program: gzip, pigz, bzip2, xz or zstd.
+The program may come with options:
+.Ql \-I \(dqxz \-9\(dq .
 .It Fl v , -verbose
 Print the names.
 Given twice, or with
@@ -206,5 +212,5 @@ and
 .Xr gzip 1 ,
 .Xr tnusnap 8
 .Sh BUGS
-A symbolic link in an archive is followed by the members after it.
-Do not unpack an archive you do not trust as root.
+Owners and modes are those of the archive when root unpacks it: a set-user-ID
+program stays one.

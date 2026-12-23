@@ -7,7 +7,7 @@
 .Nd run a command as root or as another user
 .Sh SYNOPSIS
 .Nm
-.Op Fl EHknS
+.Op Fl bEHknS
 .Op Fl p Ar prompt
 .Op Fl u Ar user
 .Op Fl i | s
@@ -38,6 +38,8 @@ Refusals and commands are written to the kernel log.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
+.It Fl b , -background
+Ask for the password, then run the command in the background.
 .It Fl E , -preserve-env
 Keep the environment of the caller, except variables that begin with
 .Ql LD_ .
@@ -144,9 +146,7 @@ There is no
 .Pq sudoedit ,
 .Fl A
 or
-.Fl g ;
-.Fl b
-is ignored.
+.Fl g .
 There are no plugins and no I/O logs.
 .Sh SEE ALSO
 .Xr passwd 1 ,

@@ -54,11 +54,7 @@ fn main() -> i32 {
         }
         let u = user.unwrap();
         if let Some(why) = users::refused(&name) { println!("\n{}", why); sys::sleep_ms(1500); continue; }
-        if users::must_change(&name) {
-            println!("The password must be changed now.");
-            let p = users::read_password("New password: ");
-            if p.is_empty() || p != users::read_password("Retype new password: ") || users::check_password(&name, &p) || users::set_password(&name, &p).is_err() { println!("The password was not changed."); continue; }
-        }
+        if users::must_change(&name) && !users::renew(&name) { continue; }
         let (_, nsec) = sys::clock_realtime();
         let _ = nsec;
         let last = format!("/var/log/lastlog.{}", u.name);
