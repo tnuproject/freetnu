@@ -75,6 +75,7 @@ mod compat {
 
     pub fn build(kernel: &Path) {
         let bsd = kernel.join("compat/bsd");
+        if !bsd.join("freetnu").is_dir() { panic!("kernel/compat/bsd is empty: it is a repository of its own (git submodule update --init)"); }
         println!("cargo:rerun-if-changed=compat");
         println!("cargo:rerun-if-env-changed=FREETNU_CC");
         let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("compat");

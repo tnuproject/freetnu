@@ -239,6 +239,7 @@ kernel/        the kernel: arch, mm, proc, fs, net, drivers, syscall
 userland/      libtnu runtime and every base-system program
 rootfs/        static files of the root filesystem (/etc, services, D-Bus policies)
 invidio/       GPU manager (submodule)
+kernel/compat/bsd/  BSD drivers in C (submodule: tnuproject/freetnu-bsd)
 boot/          limine.conf
 tools/         image builders, OTA bundles, QEMU test harness
 docs/          documentation and screenshots
