@@ -106,7 +106,12 @@
 #define	O_NOCTTY	0x8000		/* don't assign controlling terminal */
 
 /* defined by POSIX Issue 7 */
+#ifdef __FreeTNU__
+/* programs pass Linux's to the graphics drivers */
+#define	O_CLOEXEC	0x80000
+#else
 #define	O_CLOEXEC	0x10000		/* atomically set FD_CLOEXEC */
+#endif
 #define	O_DIRECTORY	0x20000		/* fail if not a directory */
 
 /* defined by POSIX Issue 8 */

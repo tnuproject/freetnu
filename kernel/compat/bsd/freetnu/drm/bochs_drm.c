@@ -194,6 +194,11 @@ static const struct drm_mode_config_funcs mode_config_funcs = {
 	.atomic_commit	= drm_atomic_helper_commit,
 };
 
+/* setting a mode resets where the picture starts: planes come after it */
+static const struct drm_mode_config_helper_funcs mode_config_helpers = {
+	.atomic_commit_tail = drm_atomic_helper_commit_tail_rpm,
+};
+
 static void
 copy_rect(struct bochs_softc *sc, struct drm_framebuffer *fb,
     struct drm_rect *r)
@@ -451,6 +456,7 @@ modeset_init(struct bochs_softc *sc)
 	dev->mode_config.max_height = MAX_HEIGHT;
 	dev->mode_config.preferred_depth = 24;
 	dev->mode_config.funcs = &mode_config_funcs;
+	dev->mode_config.helper_private = &mode_config_helpers;
 
 	error = drm_universal_plane_init(dev, &sc->plane, 1, &plane_funcs,
 	    formats, nitems(formats), NULL, DRM_PLANE_TYPE_PRIMARY, NULL);
