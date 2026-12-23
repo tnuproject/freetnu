@@ -1,0 +1,92 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt USERMOD 8
+.Os
+.Sh NAME
+.Nm usermod
+.Nd change a user account
+.Sh SYNOPSIS
+.Nm
+.Op Fl aLorU
+.Op Fl c Ar comment
+.Op Fl d Ar home Op Fl m
+.Op Fl e Ar date
+.Op Fl g Ar group
+.Op Fl G Ar group Ns Op , Ns Ar group ...
+.Op Fl l Ar newname
+.Op Fl p Ar hash
+.Op Fl s Ar shell
+.Op Fl u Ar uid
+.Ar name
+.Sh DESCRIPTION
+.Nm
+changes what the options say and leaves the rest as it is.
+.Bl -tag -width Ds
+.It Fl c Ar comment
+The full name.
+.It Fl d Ar home
+The home directory; with
+.Fl m
+what the old one contains is moved there.
+.It Fl e Ar date
+The day from which the account cannot be used,
+.Ar YYYY-MM-DD ;
+an empty one for never.
+.It Fl g Ar group
+The first group.
+.It Fl G Ar group Ns Op , Ns Ar group ...
+The further groups.
+The user leaves the others, unless
+.Fl a
+.Pq add
+is given; with
+.Fl r
+the user leaves the ones named.
+.It Fl l Ar newname
+The login name.
+The home directory keeps its name; see
+.Fl d .
+.It Fl L , U
+Lock or unlock the password.
+Keys of
+.Xr ssh 1
+still work on a locked account; use
+.Fl e Ar 1
+to close it.
+.It Fl p Ar hash
+The password as it is stored in
+.Xr shadow 5 .
+.It Fl s Ar shell
+The login shell.
+.It Fl u Ar uid
+The user ID.
+What the user owns in the home directory gets the new one; files
+elsewhere do not.
+With
+.Fl o
+the ID may belong to somebody else.
+.El
+.Pp
+Programs that run already keep their groups and IDs.
+.Sh FILES
+.Bl -tag -width /etc/passwd -compact
+.It Pa /etc/passwd
+.It Pa /etc/group
+.It Pa /etc/shadow
+The account files.
+.It Pa /etc/.pwd.lock
+Held while they are changed; each file is replaced whole.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+Let bob use
+.Xr sudo 8 :
+.Pp
+.Dl usermod -aG wheel bob
+.Sh SEE ALSO
+.Xr chsh 1 ,
+.Xr passwd 1 ,
+.Xr chage 8 ,
+.Xr gpasswd 8 ,
+.Xr useradd 8

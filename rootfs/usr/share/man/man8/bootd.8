@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt BOOTD 8
 .Os
 .Sh NAME
@@ -70,6 +70,14 @@ on the command line it loads
 .Ar name
 instead, unless that is
 .Ql us ;
+.It
+mounts the file systems of
+.Xr fstab 5
+with
+.Dq mount -a ,
+if it names any besides the root that is not
+.Cm noauto ;
+a failure is shown and does not stop the boot;
 .It
 reads every unit, in the order of their file names, and rotates logs
 that are too large;
@@ -159,7 +167,7 @@ names it; a unit whose file is gone is forgotten once it no longer runs.
 The command of a unit is executed directly, without a shell, with this
 environment and nothing else:
 .Bd -literal -offset indent
-PATH=/bin:/sbin:/usr/bin:/usr/sbin:/Applications/.bin
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin:/Applications/.bin
 TERM=freetnu
 HOME=/root
 LANG=C.UTF-8
@@ -408,6 +416,9 @@ Scripts of the units of the base system.
 .It Pa /etc/bootd/tmpfiles.conf
 Files and directories made at boot; see
 .Xr tmpfiles.conf 5 .
+.It Pa /etc/fstab
+File systems to mount; see
+.Xr fstab 5 .
 .It Pa /etc/hostname
 Host name; see
 .Xr hostname 5 .

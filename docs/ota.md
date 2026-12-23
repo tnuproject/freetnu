@@ -20,28 +20,45 @@ AutoCheck=yes
 
 `latest/download` always points at the newest FreeTNU release on GitHub, so
 `<Server>/stable.manifest` describes the newest version. With `AutoCheck=yes`
-the `60-update-check` service checks 30 seconds after boot and prints a line
-when an update is available. Nothing is installed without `apply`.
+the `60-update-check` service checks 30 seconds after boot and leaves a notice
+that `login` shows when an update is available. Nothing is installed without
+`apply`.
+
+An edition such as the desktop first looks for a manifest of its own,
+`<Server>/stable-<VARIANT_ID>.manifest`. Its bundle has the files of that edition
+as well. If there is none, `stable.manifest` is used.
+
+The live system is not updated: it starts afresh at every boot
+(`apply --live` does it all the same). `check --porcelain` prints `key=value`
+lines for programs.
 
 What `apply` does:
 
-1. Downloads `stable.manifest` and `stable.manifest.sig`, and checks the Ed25519
+1. Downloads the manifest and its `.sig`, and checks the Ed25519
    signature against `/etc/tnu-update/keys/*.pub`. An unsigned or tampered
    manifest is refused.
 2. Downloads the bundle the manifest names into `/var/tnu-update/incoming` and
    checks its SHA-256 against the signed manifest.
-3. Takes a `pre-update` snapshot (`tnusnap`).
+3. Takes a `pre-update` snapshot (`tnusnap`): copies of `/etc` and `/var/tpkg`,
+   hard links to `/usr`, `/bin`, `/sbin` and `/Applications`. The last three are kept.
 4. Applies the system overlay: binaries, libraries, `/usr/share`, system
    configs. It never touches `/home`, `/root`, `/var`, accounts (`passwd`,
    `shadow`, `group`), `hostname`, `hosts`, `sudoers`, `fstab`, `resolv.conf`,
    `wlan.conf`, `tnu-update.conf` or the tpkg sources.
+   - A file in `/etc` that was changed on this machine stays; a new version is
+     written beside it as `FILE.new`. (Systems older than 0.5.1 have no checksums
+     to tell: there the file is replaced.)
+   - A file that belongs to an installed package stays; the new version goes to
+     `/var/tpkg/base`, from where it returns when the package is removed.
 5. On installed systems, writes the new kernel (and recovery image) to the EFI
    system partition. The previous kernel stays as `boot/freetnu.old`, with a
-   "FreeTNU (previous kernel)" entry in the boot menu. The live ISO skips this step.
-6. Runs the bundle's post-update hook, then `tpkg update && tpkg upgrade`.
+   "FreeTNU (previous kernel)" entry in the boot menu. A live system skips this step.
+6. Runs the bundle's post-update hook, then `tpkg update && tpkg upgrade`, and
+   installs packages that are new in this edition. Old downloaded bundles are deleted.
 
 Reboot to start the new kernel. `rollback` restores the snapshot and puts the
-previous kernel back on the EFI partition.
+previous kernel back on the EFI partition. `/home`, `/root` and the rest of
+`/var` stay as they are.
 
 A bundle can also be applied from a file: `sudo tnu-update apply freetnu-0.2.1.tnuup`.
 It is checked against a `.sha256` file next to it, if there is one. Bundles
@@ -58,6 +75,9 @@ downloaded by `tnu-update` are also checked against their signed manifest.
 | `system/...` | files overlaid onto `/` (symlinks and hard links included) |
 | `boot/freetnu` | kernel |
 | `boot/initrd.tar` | recovery image |
+
+The bundle of an edition is `freetnu-<version>-<edition>.tnuup`; its manifest,
+`stable-<edition>.manifest`, also has the field `Variant`.
 
 `stable.manifest`:
 

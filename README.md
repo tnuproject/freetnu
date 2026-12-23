@@ -13,6 +13,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 ![Rust](https://img.shields.io/badge/kernel-Rust%20no__std-orange)
 ![Arch](https://img.shields.io/badge/arch-x86__64-lightgrey)
 
+[Website](https://tnuproject.github.io/freetnu/) ·
 [Download](https://github.com/tnuproject/freetnu/releases) ·
 [Quick start](#quick-start) ·
 [Hardware](#hardware-support) ·
@@ -20,7 +21,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 [Building](#building-from-source) ·
 [Roadmap](ROADMAP.md)
 
-<img src="docs/screenshots/plasma-desktop.png" alt="KDE Plasma 6 on FreeTNU" width="80%">
+<img src="docs/screenshots/kde-installer.png" alt="The FreeTNU installer on the KDE Plasma 6 desktop" width="80%">
 
 </div>
 
@@ -30,15 +31,15 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 
 | | |
 |---|---|
-| 🦀 **Rust kernel** | ~30k lines of `no_std` Rust. Higher-half kernel booted by Limine (BIOS and UEFI), preemptive scheduler, copy-on-write `fork`, NX/SMEP/UMIP. |
-| 🐧 **Linux ABI** | Linux x86_64 syscall numbers and semantics (epoll, futex, signalfd, timerfd, inotify, memfd, SysV IPC, Unix sockets…). Unmodified glibc and musl binaries run directly, 32-bit (i386) ones included. |
-| 🖥️ **Desktop** | KDE Plasma 6 on Wayland (KWin), SDDM, Firefox, Dolphin, Konsole and System Settings. Network, battery, volume and brightness work in the system tray. |
-| 📶 **Networking** | BSD-style TCP/IP stack (IPv4/IPv6, TCP with congestion control, DHCP, DNS, SNTP). Native Intel Wi-Fi 6/6E driver (iwx, WPA2) and Ethernet drivers. NetworkManager D-Bus API for Plasma. |
+| 🦀 **Rust kernel** | ~50k lines of `no_std` Rust. Higher-half kernel booted by Limine (BIOS and UEFI), preemptive scheduler, copy-on-write `fork`, NX/SMEP/UMIP. |
+| 🐧 **Linux ABI** | Linux x86_64 syscall numbers and semantics (epoll, futex, ptrace, seccomp filters, mount and user namespaces, SysV and POSIX IPC, Unix sockets…). Unmodified glibc and musl binaries run directly, 32-bit (i386) ones included. |
+| 🖥️ **Desktop** | KDE Plasma 6 on Wayland (KWin), SDDM, Firefox, Dolphin, Konsole and System Settings, with a graphical installer and system updates in System Settings. Hyprland, Sway, i3, bspwm, Xfce and others are a `desktop-install` away. Network, battery, volume and brightness work in the system tray. |
+| 📶 **Networking** | BSD-style TCP/IP stack (IPv4/IPv6, TCP with congestion control, DHCP, DNS, SNTP). OpenBSD's wireless stack with its 22 PCI and the USB Wi-Fi drivers, and all its PCI Ethernet drivers. NetworkManager D-Bus API for Plasma. |
 | 🔊 **Sound** | Intel HD Audio driver with a native ALSA interface: playback, microphone/line-in capture, controls, timers, headphone-jack switching. PipeWire, WirePlumber and `plasma-pa` on the desktop. |
 | 💻 **Laptops** | ACPI AML interpreter: battery, AC, lid, power button, Fn hotkeys, ASUS WMI, keyboard backlight. I2C HID precision touchpads (multitouch through libinput). Panel backlight for both LCD and OLED. |
 | 💾 **Storage** | NVMe, AHCI/SATA, USB mass storage (including behind hubs) and VirtIO disks. Journaled ext3/ext4 root filesystem with extents, a page cache, extended attributes and POSIX ACLs. USB sticks and external disks are mounted automatically. |
 | ⚙️ **SMP** | All CPUs run programs in parallel; USB and network interrupts arrive through PCI MSI/MSI-X. |
-| 📦 **Packages and updates** | `tpkg` with Ed25519-signed repositories ([universev2](https://github.com/tnuproject/universev2), 960+ packages: GCC, Rust/Cargo, OpenJDK 21/25, VLC, mpv, Prism Launcher, a PaperMC server, nginx, Apache, MariaDB, PostgreSQL, Redis, OpenSSH…). Signed OTA updates with snapshots and rollback (`tnu-update`, `tnusnap`). |
+| 📦 **Packages and updates** | `tpkg` with Ed25519-signed repositories ([universev2](https://github.com/tnuproject/universev2), 1380+ packages: Visual Studio Code (VSCodium), GCC, Rust/Cargo, OpenJDK 21/25, VLC, mpv, Prism Launcher, a PaperMC server, nginx, Apache, MariaDB, PostgreSQL, Redis, OpenSSH…). Signed OTA updates with snapshots and rollback (`tnu-update`, `tnusnap`). `.tpkg` files and AppImages open with a double click or as `./NAME`. |
 
 ## Quick start
 
@@ -50,7 +51,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
    |---|---|---|
    | `minimal` | the base system: text console, `tpkg`, Wi-Fi, installer | ~50 MB |
    | `server` | minimal + OpenSSH (sshd on at boot), nginx, rsync, tmux, htop, git, cron… | ~120 MB |
-   | `kde-desktop` | minimal + KDE Plasma on Wayland, SDDM, Firefox, PipeWire | ~900 MB |
+   | `kde-desktop` | minimal + KDE Plasma on Wayland, SDDM, Firefox, PipeWire, graphical installer | ~1 GB |
 
    They are hybrid BIOS/UEFI images.
 2. **Write it to a USB stick.** On macOS use `/dev/rdiskN` (find it with
@@ -71,11 +72,11 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
    ```
    The installed system keeps nothing of the live medium: no live user, no
    installer, no "live system" notices.
-6. **Install the desktop** on a minimal or server install (KDE Plasma, SDDM,
-   Firefox, Dolphin, Konsole, PipeWire; about 900 MB). The kde-desktop edition
-   has it already. See [docs/editions.md](docs/editions.md).
+6. **Install a desktop** on a minimal or server install. The command asks
+   which one, and removes it again too. The kde-desktop edition has KDE already.
    ```bash
-   sudo tnu-setup desktop
+   sudo tpkg update && sudo tpkg install desktop-install
+   sudo desktop-install
    ```
 7. **Run servers.** Choose what the computer does; packages, services and
    first configuration follow (`sudo tnu-setup` shows menus):
@@ -93,9 +94,9 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 
 ## Screenshots
 
-| SDDM | Plasma 6 (Wayland) | KWin + foot | X11 (twm) |
+| SDDM | Plasma 6 and the installer | KWin + foot | X11 (twm) |
 |---|---|---|---|
-| <img src="docs/screenshots/sddm-greeter.png" width="200"> | <img src="docs/screenshots/plasma-desktop.png" width="200"> | <img src="docs/screenshots/kwin-wayland-foot.png" width="200"> | <img src="docs/screenshots/x11-twm-xterm.png" width="200"> |
+| <img src="docs/screenshots/sddm-greeter.png" width="200"> | <img src="docs/screenshots/kde-installer.png" width="200"> | <img src="docs/screenshots/kwin-wayland-foot.png" width="200"> | <img src="docs/screenshots/x11-twm-xterm.png" width="200"> |
 
 ## Hardware support
 
@@ -103,14 +104,14 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 |---|---|
 | **CPU** | x86_64 with SSE2. AVX/AVX-512 state is saved with XSAVE. SMP: every CPU runs user programs (the kernel itself is serialized by one lock). |
 | **Firmware** | BIOS and UEFI (Limine). ACPI: poweroff, reboot, AML namespace, EC queries. |
-| **Graphics** | Native resolution through the firmware framebuffer (simpledrm-style DRM/KMS). Rendering is on the CPU (Mesa llvmpipe/lavapipe). `invidio` manages Intel iGPUs and NVIDIA Optimus (power down to D3hot), see [invidio](https://github.com/tnuproject/invidio). |
+| **Graphics** | Native resolution through the firmware framebuffer, drawn by the CPU (Mesa llvmpipe/lavapipe). The kde-desktop edition also has the Intel (i915), Radeon and AMDGPU kernel drivers, from OpenBSD's port of Linux's: they are **new and not tested on real hardware yet**. If one hangs, or nobody logs in after its first start, the next boot leaves it off; *Safe graphics* in the boot menu does too. NVIDIA GPUs can be powered down, not used for drawing. See [invidio](https://github.com/tnuproject/invidio). |
 | **Backlight** | Intel PCH PWM (LCD) and eDP AUX DPCD (OLED). ACPI `_BCM` and brightness hotkeys. |
 | **Storage** | NVMe, AHCI (SATA SSD/HDD), USB mass storage (bulk-only SCSI), virtio-blk and virtio-scsi disks. GPT and MBR partitions. |
 | **Filesystems** | ext3/ext4 root (JBD2 journal, extents, htree directories, page cache for large files, xattrs and POSIX ACLs). FAT12/16/32 and exFAT volumes read-write with long names; ext2/ext3/ext4 volumes (USB disks, other partitions) read-only. |
 | **USB** | xHCI (USB 2/3, MSI-X), hubs at any depth, HID boot keyboards and mice, mass storage, hot-plug. Every other device is reachable from user space through usbfs (`/dev/bus/usb`, libusb): fingerprint readers (libfprint/fprintd), `lsusb`, pyusb… (no isochronous transfers yet, so no webcams or USB audio). |
 | **Input** | PS/2 keyboard and mouse, USB HID, I2C HID touchpads (Windows Precision → Linux multitouch). All FreeBSD console keymaps (`keymap=`, chosen in the installer). |
-| **Wi-Fi** | Intel AX200/AX201/AX210/AX211/9560 (iwx, ported from OpenBSD; firmware preinstalled). WPA2-PSK/CCMP, 2.4 and 5 GHz, A-MSDU. A database of 1462 PCI/USB IDs reports which other chips exist and which driver they would need. |
-| **Ethernet** | Intel e1000/e1000e/igb class, Realtek RTL8111/8168/8169 and RTL8139, virtio-net. |
+| **Wi-Fi** | OpenBSD's drivers: Intel (iwx, iwm, iwn, wpi…), Realtek (rtwn, urtwn…), Atheros (athn, ath), Ralink and MediaTek (ral, run, mwx), Broadcom (bwfm) and more, PCI and USB. WPA2-PSK. Only Intel AX201 has been used on a real computer so far. Not covered: recent Realtek chips (rtw88/rtw89), ath10k and later. |
+| **Ethernet** | All PCI Ethernet drivers of OpenBSD (Intel, Realtek, Broadcom, Marvell, Aquantia…), 30 USB adapters' drivers, virtio-net. |
 | **Virtual machines** | KVM/QEMU guests with VirtIO devices only: virtio-blk, virtio-scsi, virtio-net, virtio-rng, on the VirtIO 1.x and the legacy PCI transport ([details and limits](docs/virtual-machines.md)). |
 | **Audio** | Intel HD Audio (Realtek/Conexant/… codecs, speaker/headphone jack switching, analog microphone and line-in capture), exposed through ALSA (`/dev/snd/*`). DSP-attached digital microphones (SOF) are not supported. |
 | **Laptop** | Batteries and AC (`/sys/class/power_supply`), lid switch, power and sleep buttons, ASUS WMI hotkeys, keyboard backlight (`/sys/class/leds`). |
@@ -155,9 +156,10 @@ flowchart TB
 | `tpkg` | APT-like package manager: dependencies, SHA-256 checks, signed indexes, automatic snapshots |
 | `tnu-update` | Signed OTA system updates from GitHub releases, with rollback and history |
 | `tnusnap` | System snapshots, backups and rollback |
+| `man`, `apropos` | A manual page for every command, file format and concept of the system |
 | `sysinstall` | TUI and `--auto` installer for NVMe, SATA and VirtIO disks |
 | `wifi` | `scan`, `connect`, `status`, saved networks, autoconnect at boot |
-| `invidio` | GPU report, driver choice (`drivers`, `setup`, `check`), Mesa/Vulkan install, backlight, discrete GPU power |
+| `invidio` | (package, preinstalled on kde-desktop) GPU report, driver choice (`drivers`, `setup`, `check`), Mesa/Vulkan install, backlight, discrete GPU power |
 | `tuxjail` | Linux subsystems (Alpine, Ubuntu), with `export` of their programs to the main system |
 | network tools | `ifconfig`, `route`, `dhclient`, `ping`/`ping6`, `netstat`, `arp`, `host`, `nc`, `timesync` |
 | `mail` | Local mail and SMTP/IMAP accounts from the shell |
@@ -204,6 +206,7 @@ sudo mount -t vfat -o uid=1000 /dev/sdb1 /mnt   # manual mount (FAT read-write, 
 - [Mail](docs/mail.md): local delivery, SMTP and IMAP
 - [Virtual machines](docs/virtual-machines.md): VirtIO devices, a QEMU/libvirt machine without emulated hardware, limits
 - [Testing with QEMU](docs/testing.md): scripted VM tests (`tools/qemu_script.py`)
+- [maketnu](https://github.com/tnuproject/maketnu): make a distribution of your own from FreeTNU
 - [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Third-party notices](NOTICE.md)
 
 ## Building from source
@@ -252,15 +255,16 @@ are still simpler than Linux's:
 - **Suspend.** Only suspend-to-idle: devices stay powered (no D3/S0ix),
   so a sleeping laptop uses more battery than under Linux. No S3, no
   hibernation.
-- **No GPU acceleration.** Rendering is done on the CPU (llvmpipe). A
-  DRM driver for Intel Xe is planned. NVIDIA dGPUs can only be powered down.
+- **GPU acceleration is experimental.** The Intel and AMD drivers are there but
+  have not run on real hardware; there is no NVIDIA driver.
 - **Filesystems.** ext4 filesystems with 64bit, flex_bg or metadata checksums
   (the `mkfs.ext4` default) are mounted read-only; inline data is not
   supported. NTFS is not supported.
 - **Devices.** No Bluetooth stack, no webcams (USB isochronous transfers and
   V4L2 are missing) and no DSP microphones yet.
-- **Wi-Fi.** Only Intel iwx chips have a native driver. Others need a USB
-  Ethernet adapter for now.
+- **Wi-Fi.** WPA3 is missing, and so are the newest Realtek and Qualcomm chips.
+- **Containers.** Mount and user namespaces work (bubblewrap); PID and network
+  namespaces, overlay file systems and control groups do not exist yet.
 - **Untested hardware paths.** These are tested in QEMU and only partly on the
   reference laptop: HDA codecs other than QEMU's, touchpads, and other vendors'
   ACPI quirks. Please report problems with `invidio report`, `dmesg`, and

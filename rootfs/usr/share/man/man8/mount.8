@@ -1,131 +1,187 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt MOUNT 8
 .Os
 .Sh NAME
 .Nm mount
-.Nd attach a filesystem, or list the attached ones
+.Nd attach a file system, or list the attached ones
 .Sh SYNOPSIS
 .Nm
+.Op Fl t Ar type
 .Nm
-.Op Fl r | Fl w
+.Op Fl fnrvw
 .Op Fl t Ar type
 .Op Fl o Ar options
+.Op Fl -mkdir
 .Ar device
 .Ar directory
 .Nm
-.Fl h | Fl -help
+.Op Fl o Ar options
+.Ar device | directory
+.Nm
+.Fl -bind | -rbind | -move
+.Ar olddir
+.Ar newdir
+.Nm
+.Fl a
+.Op Fl t Ar type
+.Op Fl T Ar file
 .Sh DESCRIPTION
 With two operands
 .Nm
-attaches the filesystem on
+attaches the file system on
 .Ar device
 to the tree at
 .Ar directory ,
-which must exist and be a directory.
+which must exist.
 Its files hide what the directory held until
 .Xr umount 8
 detaches it.
-Only the superuser may mount.
+With one operand the rest is taken from
+.Xr fstab 5 .
+Only root may mount.
 .Pp
 Without operands
 .Nm
-prints
-.Pa /proc/mounts ,
-the filesystems attached in the mount namespace of the caller, one per
-line:
-.Bd -literal -offset indent
-rootfs / tnuramfs rw,relatime 0 0
-proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
-/dev/sdb1 /mnt vfat rw,uid=0,gid=0,fmask=0000,dmask=0000,relatime 0 0
-.Ed
+prints the mounted file systems, one on each line:
 .Pp
-The fields are the device or a name in its place, the directory, the type,
-the options in force and two zeros.
+.Dl /dev/sdb1 on /mnt type vfat (rw,relatime,uid=0,gid=0)
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
-.It Fl h , Fl -help
-Print a summary and exit.
-.It Fl o Ar options
-Options for the filesystem, separated by commas; see below.
+.It Fl a , -all
+Mount every file system in
+.Xr fstab 5
+that is not mounted yet, except the root, swap space and those with the option
+.Cm noauto .
+Missing directories are made.
+A missing device is no error with the option
+.Cm nofail .
+.It Fl B , -bind
+Show the directory
+.Ar olddir
+at
+.Ar newdir
+as well.
+.It Fl f , -fake
+Do everything except the mount itself.
+.It Fl L Ar label , Fl U Ar uuid
+The device with this label or UUID.
+.It Fl M , -move
+Move what is mounted at
+.Ar olddir
+to
+.Ar newdir .
+.It Fl -mkdir
+Make the directory if it is missing.
+.It Fl o Ar options , Fl -options Ns = Ns Ar options
+Options, separated by commas, see below.
 Several
 .Fl o
 add up.
-.It Fl r
-Read-only; the same as
+.It Fl R , -rbind
+As
+.Fl -bind ,
+with what is mounted below.
+.It Fl r , -read-only
+The same as
 .Fl o Cm ro .
-.It Fl t Ar type
-The type of the filesystem.
+.It Fl -source Ar device , Fl -target Ar directory
+Another way to give the two arguments.
+.It Fl T Ar file , Fl -fstab Ns = Ns Ar file
+Read this file instead of
+.Pa /etc/fstab .
+.It Fl t Ar type , Fl -types Ns = Ns Ar type
+The type of the file system.
 Without it, or with
 .Cm auto ,
-the type of a volume is found by looking at it.
-.It Fl w
-Read-write; the same as
+it is found by looking at the device.
+With
+.Fl a
+and in the list it selects: several types are separated by commas, and
+.Ql no
+in front turns the choice round.
+.It Fl v , -verbose
+Print what is mounted.
+.It Fl w , -rw
+The same as
 .Fl o Cm rw .
 .El
 .Pp
-Every option is a word of its own, and
-.Fl t
+A device may also be named by what is on it:
+.Li UUID= Ns Ar uuid ,
+.Li LABEL= Ns Ar label ,
+.Li PARTUUID= Ns Ar uuid
+or
+.Li PARTLABEL= Ns Ar name .
+.Xr blkid 8
+prints these.
+.Ss Options of every file system
+.Bl -tag -width "noatime, relatime" -compact
+.It Cm ro , rw
+read-only, read and write
+.It Cm nosuid , suid
+ignore set-user-ID and set-group-ID bits, or not
+.It Cm nodev , dev
+ignore device files, or not
+.It Cm noexec , exec
+run no programs from it, or do
+.It Cm noatime , relatime , strictatime , nodiratime
+when to note the time of the last access
+.It Cm sync , async
+write at once, or later
+.It Cm remount
+change the options of what is mounted at
+.Ar directory
+.It Cm bind , rbind , move
+as the options of
+.Nm
+.El
+.Pp
+With
+.Cm remount ,
+those of
+.Cm ro , nosuid , nodev
 and
-.Fl o
-take the next word:
-.Ql -o ro ,
-not
-.Ql -oro .
-Other words that begin with
-.Ql -
-are ignored.
+.Cm noexec
+that are not mentioned stay as they are.
+.Pp
+.Cm defaults , auto , noauto , nofail , user , nouser , users , owner , group , _netdev
+and those beginning with
+.Ql x-
+are for
+.Xr fstab 5
+and not given to the kernel.
+All others go to the file system.
+.Pp
+A disk that is write protected is mounted read-only, with a message.
 .Ss Volumes on disks
-.Ar device
-is a block device such as
-.Pa /dev/sdb1 ;
-.Xr lsblk 8
-lists them.
-A device can be mounted in one place at a time.
 .Bl -tag -width Ds
 .It Cm vfat , msdos , fat , fat12 , fat16 , fat32 , exfat
 A FAT or exFAT volume, read and written.
-The seven names mean the same; the kind of FAT is read from the volume
-and shows as
-.Ql vfat
-or
-.Ql exfat
-in the list.
+The kind of FAT is read from the volume.
 .It Cm ext2 , ext3 , ext4
 A Linux ext volume.
 It is always mounted read-only, whatever the options say.
 .El
 .Pp
-Without a type, a volume with an ext superblock is mounted as such and
-anything else is tried as FAT.
 NTFS and ISO 9660 volumes cannot be mounted.
+A device that is mounted may be mounted in a second place with the same
+options.
 .Pp
 The options of a FAT volume, which stores no owners and no permissions:
 .Bl -tag -width "umask=mode" -compact
-.It Cm ro
-Read-only.
-.It Cm rw
-Read-write, the default.
-.It Cm uid= Ns Ar n
-Owner of every file, a number; default 0.
-.It Cm gid= Ns Ar n
-Group of every file, a number; default 0.
+.It Cm uid= Ns Ar n , Cm gid= Ns Ar n
+Owner and group of every file, as numbers; default 0.
 .It Cm umask= Ns Ar mode
 Permission bits, in octal, taken away from every file and directory;
 default 0, which lets everyone read and write.
-.It Cm fmask= Ns Ar mode
-The same for files only.
-.It Cm dmask= Ns Ar mode
-The same for directories only.
+.It Cm fmask= Ns Ar mode , Cm dmask= Ns Ar mode
+The same for files only and for directories only.
 .El
 .Pp
-Files are shown with the permissions 666 less the mask, directories with
-777 less the mask.
-Options that are not in this list are ignored without a message.
-.Pp
-Volumes mounted this way have no extended attributes and no access
-control lists, and a FAT volume holds only files and directories.
+These volumes have no extended attributes and no access control lists, and a
+FAT volume holds only files and directories.
 Changes reach the device at the latest when the volume is unmounted;
 .Xr sync 8
 writes them at once.
@@ -135,7 +191,7 @@ For these
 is only a name shown in the list.
 .Bl -tag -width Ds
 .It Cm tmpfs , ramfs
-A new, empty filesystem in memory.
+A new, empty file system in memory.
 Options:
 .Cm mode= Ns Ar mode
 for the permissions of its top directory in octal, default 1777;
@@ -154,18 +210,26 @@ or
 An empty directory, for programs that insist on finding these mounted.
 .El
 .Sh FILES
-.Bl -tag -width Ds -compact
+.Bl -tag -width /proc/mounts -compact
+.It Pa /etc/fstab
+File systems to mount, see
+.Xr fstab 5 .
 .It Pa /proc/mounts
-The list printed without operands.
+The mounted file systems.
 .El
 .Sh EXIT STATUS
 .Bl -tag -width Ds -compact
 .It 0
-Mounted, or the list or the summary was printed.
+Mounted, or printed.
 .It 1
-One operand, or more than two.
+A wrong use, or the operand is not in
+.Pa /etc/fstab .
 .It 32
-The kernel refused the mount.
+The mount failed.
+.It 64
+With
+.Fl a ,
+at least one mount failed.
 .El
 .Sh EXAMPLES
 A USB stick, with its files owned by user 1000:
@@ -177,9 +241,11 @@ mount -o uid=1000,gid=1000,umask=022 /dev/sdb1 /mnt
 A private scratch directory in memory:
 .Pp
 .Dl mount -t tmpfs -o mode=700 tmpfs /mnt
+.Pp
+Let nobody write to a stick that is mounted already:
+.Pp
+.Dl mount -o remount,ro /mnt
 .Sh DIAGNOSTICS
-Failures are reported as
-.Dq "mount: device on directory: reason" .
 .Bl -diag
 .It "not a block device"
 .Ar device
@@ -187,50 +253,40 @@ is not a disk or partition, and
 .Ar type
 is not one of the types that need none.
 .It "already mounted"
-The device is mounted somewhere.
-.It "unknown filesystem type"
+The device is mounted with other options, or is in use.
+.It "unknown file system type"
 .Ar type
 is not a name from this page.
-.It "wrong fs type, bad superblock, or unsupported filesystem (see dmesg)"
+.It "wrong file system type, bad superblock, or not supported (see dmesg)"
 The volume could not be read as the type asked for or found; the kernel
 log has the detail.
-.It "Operation not permitted"
-The caller is not the superuser.
-.It "Not a directory"
-.Ar directory
-is something else.
-.It "mount: usage: mount [-t type] [-o options] <device> <directory>"
-One operand, or more than two.
+.It "not a mount point, or not possible here"
+.Cm remount
+or
+.Fl -move
+needs a directory where something is mounted.
+.It "the directory does not exist"
+Make it, or use
+.Fl -mkdir .
 .El
 .Sh COMPATIBILITY
-.Pa /etc/fstab
-is not read by anything:
-there is no
-.Ql mount -a
-and no mounting by directory alone.
-Devices cannot be named by label or UUID.
-The words
-.Cm remount ,
-.Cm bind ,
-.Cm nosuid ,
-.Cm nodev
+.Fl -make-private
 and
-.Cm noexec
-are not understood in
-.Ar options ,
-so a mounted filesystem cannot be changed and directories cannot be bound
-with this command.
+.Fl -make-slave
+are accepted: mounts are private always.
+.Fl -make-shared
+is an error.
+.Fl n
+changes nothing.
+.Pp
+The root and boot file systems cannot be made read-only.
 .Sh SEE ALSO
 .Xr df 1 ,
+.Xr mountpoint 1 ,
+.Xr fstab 5 ,
+.Xr blkid 8 ,
 .Xr dmesg 8 ,
+.Xr findmnt 8 ,
 .Xr lsblk 8 ,
 .Xr sync 8 ,
 .Xr umount 8
-.Sh BUGS
-The summary printed by
-.Fl h
-names fewer types and options than exist.
-.Pp
-Because unknown options are ignored,
-.Ql mount -a
-prints the list and exits 0.

@@ -1,0 +1,90 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt GROUPADD 8
+.Os
+.Sh NAME
+.Nm groupadd ,
+.Nm addgroup ,
+.Nm groupmod ,
+.Nm groupdel ,
+.Nm delgroup
+.Nd create, change and remove groups
+.Sh SYNOPSIS
+.Nm groupadd
+.Op Fl for
+.Op Fl g Ar gid
+.Op Fl U Ar user Ns Op , Ns Ar user ...
+.Ar group
+.Nm addgroup
+.Op Fl S
+.Op Fl g Ar gid
+.Ar group
+.Nm addgroup
+.Ar user
+.Ar group
+.Nm groupmod
+.Op Fl ao
+.Op Fl g Ar gid
+.Op Fl n Ar newname
+.Op Fl U Ar user Ns Op , Ns Ar user ...
+.Ar group
+.Nm groupdel
+.Op Fl f
+.Ar group
+.Nm delgroup
+.Op Ar user
+.Ar group
+.Sh DESCRIPTION
+.Nm groupadd
+creates a group.
+.Bl -tag -width Ds
+.It Fl f
+It is no error when the group exists; when only the ID of
+.Fl g
+is taken, use another.
+.It Fl g Ar gid
+The group ID.
+.It Fl o
+It may belong to another group.
+.It Fl r , S
+A group for a service: an ID below 1000.
+.It Fl U Ar user Ns Op , Ns Ar user ...
+The members.
+.El
+.Pp
+.Nm groupmod
+changes the ID
+.Pq Fl g ,
+the name
+.Pq Fl n
+or the members
+.Pq Fl U ,
+with
+.Fl a
+in addition to those there are.
+Files keep the number of the group they had.
+.Pp
+.Nm groupdel
+removes a group, unless it is the first group of a user and there is no
+.Fl f .
+.Pp
+.Nm addgroup
+and
+.Nm delgroup
+with two names put a user in a group and take the user out.
+.Sh FILES
+.Bl -tag -width /etc/passwd -compact
+.It Pa /etc/passwd
+.It Pa /etc/group
+.It Pa /etc/shadow
+The account files.
+.It Pa /etc/.pwd.lock
+Held while they are changed; each file is replaced whole.
+.El
+.Sh EXIT STATUS
+.Ex -std groupadd addgroup groupmod groupdel delgroup
+.Sh SEE ALSO
+.Xr groups 1 ,
+.Xr group 5 ,
+.Xr gpasswd 8 ,
+.Xr usermod 8

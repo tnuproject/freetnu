@@ -33,7 +33,11 @@ pub enum Device {
 pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Cmdline, Mounts, Pci, Loadavg, SchedDebug, Stat, Filesystems,
     NetDev, NetRoute, NetArp, NetTcp, NetUdp, NetTcp6, NetUdp6, NetIfInet6, NetIpv6Route, NetUnix, NetWireless, NetWlan, Gpu, Modules, AcpiDevices, SysvShm, SysvSem, Interrupts, Swaps, Partitions, RootImage, WlanDevs,
     PidStat(u32), PidStatus(u32), PidCmdline(u32), PidComm(u32), PidMaps(u32), PidEnviron(u32), PidStack(u32), PidMounts(u32),
-    PidMountinfo(u32), SysvMsg, Locks, PidLimits(u32), PidOom(u32), PidStatm(u32), PidIo(u32), PidAuxZero(u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32) }
+    PidMountinfo(u32), SysvMsg, Locks, PidLimits(u32), PidOom(u32), PidStatm(u32), PidIo(u32), PidAuxZero(u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32),
+    /// an attribute of /sys/class/net/<interface index>
+    NetAttr(u32, u8),
+    /// /proc/sys/debug/exception-trace
+    FaultTrace }
 
 pub enum Kind {
     File(Vec<u8>),
@@ -323,18 +327,50 @@ pub fn lookup_in(base: &Arc<Node>, abs: &str) -> Option<Arc<Node>> {
 // ------------------------------------------------------------ path handling
 
 pub fn normalize(cwd: &str, path: &str) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    let full = if path.starts_with('/') { path.to_string() } else { alloc::format!("{}/{}", cwd, path) };
-    for c in full.split('/') {
+    let base = if path.starts_with('/') { "" } else { cwd };
+    let mut s = String::with_capacity(base.len() + path.len() + 2);
+    for c in base.split('/').chain(path.split('/')) {
         match c {
             "" | "." => {}
-            ".." => { parts.pop(); }
-            x => parts.push(x),
+            ".." => s.truncate(s.rfind('/').unwrap_or(0)),
+            x => { s.push('/'); s.push_str(x); }
         }
     }
-    let mut s = String::from("/");
-    s.push_str(&parts.join("/"));
+    if s.is_empty() { s.push('/'); }
     s
+}
+
+const MAX_LINKS: u32 = 16;
+
+/// Like `normalize`, but ".." after a symbolic link to a directory is the
+/// parent of that directory, not the place of the link.
+pub fn physical(cwd: &str, path: &str, depth: u32) -> Result<String, i64> {
+    let base = if path.starts_with('/') { "" } else { cwd };
+    let mut dots = false;
+    let mut below = 0usize;
+    for c in path.split('/') { match c { "" | "." => {} ".." => { dots = true; } _ => below += 1 } }
+    if !dots || (below == 0 && base.is_empty()) { return Ok(normalize(cwd, path)); }
+    let mut s = String::with_capacity(base.len() + path.len() + 2);
+    let mut n = depth;
+    for c in base.split('/').chain(path.split('/')) {
+        match c {
+            "" | "." => {}
+            ".." => {
+                while !s.is_empty() {
+                    let Ok(node) = lookup_depth(&s, false, n) else { break };
+                    let t = match &node.inner.lock().kind { Kind::Symlink(t) => t.clone(), _ => break };
+                    n += 1;
+                    if n > MAX_LINKS { return Err(-40); }
+                    let up = s.rfind('/').unwrap_or(0);
+                    s = physical(&s[..up], &t, n)?;
+                }
+                s.truncate(s.rfind('/').unwrap_or(0));
+            }
+            x => { s.push('/'); s.push_str(x); }
+        }
+    }
+    if s.is_empty() { s.push('/'); }
+    Ok(s)
 }
 
 pub fn split_parent(abs: &str) -> (String, String) {
@@ -350,32 +386,31 @@ pub fn split_parent(abs: &str) -> (String, String) {
 pub fn lookup(abs: &str, follow: bool) -> Result<Arc<Node>, i64> { lookup_depth(abs, follow, 0) }
 
 fn lookup_depth(abs: &str, follow: bool, depth: u32) -> Result<Arc<Node>, i64> {
-    if depth > 8 { return Err(-40); } // ELOOP
+    if depth > MAX_LINKS { return Err(-40); } // ELOOP
     let mut cur = root();
-    let mut walked = String::new();
-    let comps: Vec<&str> = abs.split('/').filter(|c| !c.is_empty()).collect();
-    for (i, c) in comps.iter().enumerate() {
+    let mut pos = 0;
+    loop {
+        let from = pos + abs[pos..].len() - abs[pos..].trim_start_matches('/').len();
+        if from == abs.len() { return Ok(cur); }
+        let c = abs[from..].split('/').next().unwrap_or("");
+        pos = from + c.len();
         let next = match child(&cur, c) { Some(n) => n, None => return Err(if cur.is_dir() { -2 } else { -20 }) };
-        let last = i + 1 == comps.len();
-        let link = if let Kind::Symlink(t) = &next.inner.lock().kind { Some(t.clone()) } else { None };
-        if let Some(target) = link {
-            if !last || follow {
-                let base = if walked.is_empty() { "/".to_string() } else { walked.clone() };
-                let mut rest = normalize(&base, &target);
-                for r in &comps[i + 1..] { rest.push('/'); rest.push_str(r); }
-                return lookup_depth(&normalize("/", &rest), follow, depth + 1);
-            }
-        }
-        walked.push('/');
-        walked.push_str(c);
+        let rest = &abs[pos..];
+        let to = match &next.inner.lock().kind {
+            Kind::Symlink(t) if follow || !rest.trim_start_matches('/').is_empty() => Some(alloc::format!("{}{}", t, rest)),
+            _ => None,
+        };
+        if let Some(to) = to { return lookup_depth(&physical(&abs[..from], &to, depth + 1)?, follow, depth + 1); }
         cur = next;
     }
-    Ok(cur)
 }
 
 /// Entry `name` of directory `dir` (/proc/<pid> is made on the spot).
 pub fn child(dir: &Arc<Node>, name: &str) -> Option<Arc<Node>> {
     if dir.ino == PROC_ROOT_INO.load(Ordering::Relaxed) { if let Some(n) = super::procfs::dynamic(name) { return Some(n); } }
+    let g = dir.inner.lock();
+    if g.loaded { return match &g.kind { Kind::Dir(m) => m.get(name).cloned(), _ => None }; }
+    drop(g);
     ensure_dir(dir);
     match &dir.inner.lock().kind { Kind::Dir(m) => m.get(name).cloned(), _ => None }
 }
@@ -619,6 +654,28 @@ pub fn rename_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str) -
     // a moved directory's ".." changes
     node.inner.lock().mark_meta();
     if crossing { crate::fs::diskroot::convert(&node, to_disk); }
+    Ok(())
+}
+
+/// RENAME_EXCHANGE: two names change places, with no moment without either.
+pub fn exchange_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str) -> Result<(), i64> {
+    crate::fs::persist::touch();
+    ensure_dir(fdir);
+    ensure_dir(tdir);
+    let get = |d: &Arc<Node>, n: &str| match &d.inner.lock().kind { Kind::Dir(m) => m.get(n).cloned(), _ => None };
+    let (a, b) = (get(fdir, fname).ok_or(-2i64)?, get(tdir, tname).ok_or(-2i64)?);
+    if Arc::ptr_eq(&a, &b) { return Ok(()); }
+    if !Arc::ptr_eq(fdir, tdir) && (a.is_dir() && super::mount::find_below(&a, tdir).is_some() || b.is_dir() && super::mount::find_below(&b, fdir).is_some()) { return Err(-22); }
+    let of = |n: &Arc<Node>| { let g = n.inner.lock(); (g.vol, g.on_disk) };
+    // mounted volumes (FAT...) write a rename out in their own way
+    if of(&a).0 != of(&b).0 || of(fdir) != of(tdir) { return Err(-18); }
+    if of(fdir).0 != 0 { return Err(-22); }
+    for (d, name, n) in [(fdir, fname, &b), (tdir, tname, &a)] { let mut g = d.inner.lock(); if let Kind::Dir(m) = &mut g.kind { m.insert(name.to_string(), n.clone()); } dir_changed(&mut g); }
+    for (d, name) in [(fdir, fname), (tdir, tname)] {
+        crate::fs::anonfd::notify(d.ino, name, crate::fs::anonfd::IN_MOVED_FROM);
+        crate::fs::anonfd::notify(d.ino, name, crate::fs::anonfd::IN_MOVED_TO);
+    }
+    a.inner.lock().mark_meta(); b.inner.lock().mark_meta();
     Ok(())
 }
 

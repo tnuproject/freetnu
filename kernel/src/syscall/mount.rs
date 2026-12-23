@@ -118,7 +118,8 @@ fn new_mnt(ns: Option<&MountNs>, fst: &str, source: &str, flags: u64, data: &str
         }
         // no such filesystems: empty directories for programs at boot that
         // want them mounted
-        "mqueue" | "cgroup" | "cgroup2" | "securityfs" | "debugfs" | "binfmt_misc" => {
+        "binfmt_misc" => { if ns.is_some() { return Err(ENODEV); } Ok(Mnt::new(vfs::lookup("/proc/sys/fs/binfmt_misc", true)?, "/", fst, &name("binfmt_misc"), mflags)) }
+        "mqueue" | "cgroup" | "cgroup2" | "securityfs" | "debugfs" => {
             if ns.is_some() { return Err(ENODEV); }
             Ok(Mnt::new(Node::new_dir(0o755, 0, 0), "/", fst, &name("none"), mflags))
         }
@@ -207,6 +208,20 @@ pub fn sys_umount(tgt: u64, flags: u64) -> i64 {
     }
 }
 
+/// Somebody works below this mount point, runs a program of it or has a file
+/// of it open.
+fn in_use(target: &str) -> bool {
+    let under = |p: &str| p == target || mount::beneath(p, target).is_some();
+    let files: Vec<_> = {
+        let g = proc::PROCS.lock();
+        if g.values().filter(|p| p.view.is_none()).any(|p| under(&p.cwd) || under(&p.exe)) { return true; }
+        g.values().filter(|p| p.view.is_none()).map(|p| p.files.clone()).collect()
+    };
+    // a file whose lock is taken belongs to a call that is waiting on it: in use
+    // or not, it is left out rather than waited for
+    files.iter().any(|t| t.try_lock().is_some_and(|t| t.fds.iter().flatten().any(|f| f.try_lock().is_some_and(|f| under(&f.path)))))
+}
+
 /// Returns the volumes that were unmounted.
 fn umount(tgt: u64, flags: u64) -> Result<Vec<u16>, i64> {
     if flags & !15 != 0 { return Err(EINVAL); }
@@ -224,6 +239,7 @@ fn umount(tgt: u64, flags: u64) -> Result<Vec<u16>, i64> {
     // what is mounted below it goes first
     let mut below: Vec<String> = vfs::MOUNTS.lock().iter().map(|m| m.target.clone()).filter(|t| *t != target && mount::beneath(t, &target).is_some()).collect();
     if !below.is_empty() && !detach { return Err(EBUSY); }
+    if !detach && in_use(&target) { return Err(EBUSY); }
     below.reverse();
     let mut vols = Vec::new();
     for t in below { vols.extend(vfs::umount(&t)?.vol()); }

@@ -99,6 +99,12 @@ pub fn map(pml4: u64, virt: u64, phys: u64, flags: u64) -> bool {
     }
 }
 
+/// Can some process write to the object through a shared mapping?
+pub fn mapped_writable(o: &alloc::sync::Arc<super::shm::ShmObj>) -> bool {
+    let spaces: alloc::vec::Vec<_> = crate::proc::PROCS.lock().values().filter_map(|p| p.space.clone()).collect();
+    spaces.iter().any(|s| s.vmas.lock().iter().any(|m| !m.name.starts_with("shared-ro") && matches!(&m.backing, Backing::Shm { obj, shared: true, .. } if alloc::sync::Arc::ptr_eq(obj, o))))
+}
+
 /// The table entry of a user page, if its tables exist (mm::devmap).
 pub fn pte_of(pml4: u64, virt: u64) -> Option<&'static mut u64> { walk(pml4, virt, false, false) }
 
@@ -271,6 +277,34 @@ impl AddressSpace {
         for f in frames { pmm::free(f); }
     }
 
+    /// The pages of [from, from + len) appear at `to` instead (mremap). The
+    /// range at `to` has none yet. False if there is no memory for its tables;
+    /// then nothing has moved.
+    pub fn move_pages(&self, from: u64, to: u64, len: u64) -> bool {
+        let used = |v: u64| walk(self.pml4, v, false, false).is_some_and(|e| *e & (P | (1 << 10)) != 0);
+        let mut v = from;
+        while v < from + len {
+            if used(v) && walk(self.pml4, to + (v - from), true, true).is_none() { return false; }
+            v = next_page(self.pml4, v);
+        }
+        let mut v = from;
+        while v < from + len {
+            if used(v) {
+                if let Some(e) = walk(self.pml4, v, false, false) {
+                    let old = *e;
+                    *e = 0;
+                    unsafe { cpu::invlpg(v); }
+                    // device pages: the pager enters them again at the new place
+                    if old & DEV != 0 { super::devmap::forget(self.pml4, v, old & ADDR); }
+                    else if let Some(n) = walk(self.pml4, to + (v - from), false, false) { *n = old; }
+                }
+            }
+            v = next_page(self.pml4, v);
+        }
+        crate::arch::smp::flush_tlb_others(self.pml4);
+        true
+    }
+
     pub fn unmap_user(&self, virt: u64, len: u64) { self.unmap_pages(virt, len); }
 
     // ---------------------------------------------------------------- VMAs
@@ -279,6 +313,21 @@ impl AddressSpace {
         let mut v = self.vmas.lock();
         let pos = v.iter().position(|x| x.start > vma.start).unwrap_or(v.len());
         v.insert(pos, vma);
+        Self::merge(&mut v, pos);
+    }
+
+    /// Anonymous neighbours that differ in nothing are one mapping, as on
+    /// Linux: mremap may name several at once, and the list stays short.
+    fn merge(v: &mut alloc::vec::Vec<Vma>, pos: usize) {
+        let same = |a: &Vma, b: &Vma| a.end == b.start && a.prot == b.prot && a.name == b.name && matches!((&a.backing, &b.backing), (Backing::Anon, Backing::Anon));
+        if pos + 1 < v.len() && same(&v[pos], &v[pos + 1]) { v[pos].end = v[pos + 1].end; v.remove(pos + 1); }
+        if pos > 0 && pos < v.len() && same(&v[pos - 1], &v[pos]) { v[pos - 1].end = v[pos].end; v.remove(pos); }
+    }
+
+    /// The mapping that begins at `start` ends at `end` now.
+    pub fn grow_vma(&self, start: u64, end: u64) {
+        let mut v = self.vmas.lock();
+        if let Some(i) = v.iter().position(|m| m.start == start) { v[i].end = end; Self::merge(&mut v, i); }
     }
 
     /// Remove [start, end) from the VMA list (splitting as needed) and free
@@ -324,6 +373,8 @@ impl AddressSpace {
                 b.start = e; out.push(b);
             }
         }
+        let mut i = out.partition_point(|m| m.start < start).saturating_sub(1);
+        while i < out.len() && out[i].start <= end { let n = out.len(); Self::merge(&mut out, i); if out.len() == n { i += 1; } }
         *v = out;
         drop(v);
         let flags = prot_flags(prot);
@@ -653,6 +704,14 @@ pub fn map_wc(phys: u64, len: u64) -> u64 {
 
 const VMAP_WINDOW: u64 = 0xffff_d000_0000_0000;
 static VMAP_NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(VMAP_WINDOW);
+
+/// Gives back what `vmap_alloc` gave; the addresses are not used again.
+pub fn vmap_free(base: u64, pages: u64) {
+    let pml4 = kernel_pml4();
+    let frames: alloc::vec::Vec<u64> = (0..pages).filter_map(|i| translate(pml4, base + i * PAGE_SIZE)).map(|p| p & ADDR).collect();
+    super::kva::unmap(base, pages * PAGE_SIZE);
+    for f in frames { super::pmm::free(f); }
+}
 
 /// `pages` frames, not necessarily contiguous, mapped one after the other in a
 /// kernel window (for a large boot-time buffer such as the unpacked initramfs).

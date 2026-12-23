@@ -246,7 +246,7 @@ pub fn may_signal(me: &Process, t: &Process, sig: u32) -> bool {
 /// passed to a more privileged program must not gain its rights.
 pub struct MapFile { pub what: MapKind, ns: UserNsRef, cred: Cred, uid: u32, gid: u32, opener: UserNsRef }
 #[derive(Clone, Copy, PartialEq)]
-pub enum MapKind { Uid, Gid, Setgroups }
+pub enum MapKind { Uid, Gid, Setgroups, /** the name of a thread */ Comm(u32), /** log faults that programs handle */ FaultTrace }
 
 impl MapFile {
     pub fn open(what: MapKind, pid: u32) -> Option<MapFile> {
@@ -257,6 +257,17 @@ impl MapFile {
     fn can(&self, target: &UserNsRef, cap: u32) -> bool { cred_cap(&self.cred, self.uid, &self.opener, target, cap) }
 
     pub fn write(&self, off: u64, data: &[u8]) -> i64 {
+        if let MapKind::Comm(tid) = self.what {
+            // a thread of one's own process: pthread_setname_np
+            let me = with_current(|p| p.tgid);
+            let text = alloc::string::String::from_utf8_lossy(data);
+            let mut g = super::PROCS.lock();
+            let Some(p) = g.get_mut(&tid) else { return -3 };
+            if p.tgid != me { return -22; }
+            p.name = text.trim_end_matches(|c| c == '\n' || c == '\0').chars().take(15).collect();
+            return data.len() as i64;
+        }
+        if self.what == MapKind::FaultTrace { crate::trap::TRACE_FAULTS.store(data.first() == Some(&b'1'), Ordering::Relaxed); return data.len() as i64; }
         if off != 0 || data.len() >= 4096 { return -22; }
         let Ok(text) = core::str::from_utf8(data) else { return -22 };
         let Some(u) = &self.ns else { return -1 }; // the initial namespace's are fixed

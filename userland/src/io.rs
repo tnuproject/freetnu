@@ -21,6 +21,7 @@ pub fn output_error() -> Option<i64> {
 pub fn write_all(fd: i32, mut b: &[u8]) -> bool {
     while !b.is_empty() {
         let n = sys::write(fd, b);
+        if n == -4 { continue; } // a signal came first
         if n <= 0 { if fd == 1 { OUT_ERROR.store(n, Ordering::Relaxed); } return false; }
         b = &b[n as usize..];
     }
@@ -34,12 +35,22 @@ pub fn flush() {
     if !o.buf.is_empty() { let b = core::mem::take(&mut o.buf); write_all(1, &b); }
 }
 
+/// A byte that is no text of its own (printf '\377'), as a character of the last
+/// private plane: strings here are UTF-8. `push` turns it back into the byte.
+pub fn raw(b: u8) -> char { if b < 0x80 { b as char } else { char::from_u32(0x10fe00 + b as u32).unwrap_or('?') } }
+
+/// The bytes of a string, with those `raw` made
+pub fn push(out: &mut Vec<u8>, s: &str) {
+    if !s.as_bytes().contains(&0xf4) { out.extend_from_slice(s.as_bytes()); return; }
+    for c in s.chars() { let v = c as u32; if (0x10fe80..=0x10feff).contains(&v) { out.push(v as u8); } else { let mut b = [0u8; 4]; out.extend_from_slice(c.encode_utf8(&mut b).as_bytes()); } }
+}
+
 pub struct Stdout;
 impl Write for Stdout {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let mut o = STDOUT.lock();
         if o.tty.is_none() { o.tty = Some(is_tty(1)); }
-        o.buf.extend_from_slice(s.as_bytes());
+        push(&mut o.buf, s);
         if o.buf.len() > 8192 || (o.tty == Some(true) && s.contains('\n')) {
             let b = core::mem::take(&mut o.buf);
             drop(o);
@@ -51,7 +62,7 @@ impl Write for Stdout {
 
 pub struct Stderr;
 impl Write for Stderr {
-    fn write_str(&mut self, s: &str) -> fmt::Result { flush(); write_all(2, s.as_bytes()); Ok(()) }
+    fn write_str(&mut self, s: &str) -> fmt::Result { flush(); let mut b = Vec::new(); push(&mut b, s); write_all(2, &b); Ok(()) }
 }
 
 pub fn _print(a: fmt::Arguments) { let _ = Stdout.write_fmt(a); }

@@ -1,0 +1,32 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt NOHUP 1
+.Os
+.Sh NAME
+.Nm nohup
+.Nd run a command that outlives the terminal
+.Sh SYNOPSIS
+.Nm
+.Ar command
+.Op Ar argument ...
+.Sh DESCRIPTION
+.Nm
+runs
+.Ar command
+with
+.Dv SIGHUP
+ignored, so it goes on after a logout.
+Output to a terminal is added to
+.Pa nohup.out
+in the current directory or, if that is not possible, in the home directory;
+errors go to the same place as the output.
+Input from a terminal is closed.
+.Sh EXIT STATUS
+That of the command; 125 if
+.Nm
+fails, 126 if the command cannot be run, 127 if it is not found.
+.Sh EXAMPLES
+.Dl nohup ./build-all &
+.Sh SEE ALSO
+.Xr nice 1 ,
+.Xr setsid 1

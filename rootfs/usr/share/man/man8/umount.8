@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt UMOUNT 8
 .Os
 .Sh NAME
@@ -7,78 +7,89 @@
 .Nd detach file systems
 .Sh SYNOPSIS
 .Nm
+.Op Fl flqRrv
 .Ar directory | device ...
+.Nm
+.Fl a
+.Op Fl flqv
+.Op Fl t Ar type
 .Sh DESCRIPTION
 .Nm
-removes the file system that is mounted on
+detaches the file system that is mounted at
 .Ar directory
-from the tree of files.
-If the operand is the source of a line of
-.Pa /proc/mounts ,
-as a
-.Ar device
-such as
-.Pa /dev/sda1
-is, the mount point of the last such line is taken.
-.Pp
-The file system is detached at once, whether it is in use or not, and
-what is mounted below it is detached with it.
-Changes that are still in memory are written to the device before
-.Nm
-returns.
+or from
+.Ar device .
+What is still in memory is written to the device first.
 A mount point below
 .Pa /media
 is removed afterwards.
+Only root may detach file systems.
 .Pp
-The root file system and the file systems the kernel sets up itself
-cannot be detached:
+A file system that is in use, or that has another one mounted below it, is not
+detached without
+.Fl l
+or
+.Fl R .
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl a , -all
+Everything except the root,
 .Pa /proc ,
+.Pa /sys ,
 .Pa /dev
 and
-.Pa /sys ,
-and on an installed system also
-.Pa /tmp
-and
-.Pa /run .
-.Pp
-There are no options: every argument that begins with a dash is ignored
-without a message.
-Only the superuser may detach file systems.
+.Pa /run ,
+the last mounted first.
+.It Fl f , -force
+Accepted for scripts.
+.It Fl l , -lazy
+Take it out of the tree at once, and let go of the device when nobody uses it
+any more.
+.It Fl q , -quiet
+Say nothing when it is not mounted.
+.It Fl R , -recursive
+Detach what is mounted below first.
+.It Fl r , -read-only
+If the file system is in use, make it read-only instead.
+.It Fl t Ar type , Fl -types Ns = Ns Ar type
+With
+.Fl a ,
+only these types, as for
+.Xr mount 8 .
+.It Fl v , -verbose
+Print a line for each.
+.El
 .Sh FILES
-.Bl -tag -width Ds -compact
+.Bl -tag -width /proc/mounts -compact
 .It Pa /proc/mounts
-What is mounted where.
+The mounted file systems.
 .El
 .Sh EXIT STATUS
 .Bl -tag -width Ds -compact
 .It 0
-Every operand was detached.
+Everything was detached.
 .It 1
 No operand was given.
 .It 32
-At least one operand could not be detached; the others were tried.
+Something could not be detached; the rest was tried.
 .El
 .Sh EXAMPLES
-Detach a memory stick before pulling it out:
+Before pulling out a memory stick:
 .Pp
-.Dl sudo umount /media/usb
+.Dl umount /media/usb
 .Sh DIAGNOSTICS
 .Bl -diag
-.It "umount: usage: umount <directory|device>"
-There is no operand.
 .It "umount: %s: not mounted"
-Nothing is mounted on that directory, or the device is not mounted.
-.It "umount: %s: Device or resource busy"
-It is the root or one of the file systems of the kernel.
-.It "umount: %s: Operation not permitted"
-The caller is not the superuser.
+Nothing is mounted there.
+.It "in use (umount -l lets go of it as soon as it can)"
+A program has a file open there or stands in one of its directories.
 .El
 .Sh COMPATIBILITY
-The options of other systems
-.Pq Fl a , Fl f , Fl l , Fl r , Fl t
-are not there.
-A file system is never refused because files on it are open; the
-detaching is always what other systems call lazy.
+.Fl d , i , n
+and
+.Fl r
+are accepted and change nothing.
 .Sh SEE ALSO
 .Xr lsblk 8 ,
 .Xr mount 8 ,

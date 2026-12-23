@@ -1,0 +1,28 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt CHROOT 8
+.Os
+.Sh NAME
+.Nm chroot
+.Nd run a command with another root directory
+.Sh SYNOPSIS
+.Nm
+.Op Fl -userspec Ns = Ns Ar user Ns Op : Ns Ar group
+.Ar directory
+.Op Ar command Op Ar argument ...
+.Sh DESCRIPTION
+.Nm
+makes
+.Ar directory
+the root directory of
+.Ar command ,
+by default an interactive shell.
+Only root may use it.
+.Bl -tag -width Ds
+.It Fl -userspec Ns = Ns Ar user Ns Op : Ns Ar group
+Run the command as this user.
+.El
+.Sh EXIT STATUS
+That of the command; 125 if
+.Nm
+fails, 126 or 127 if the command cannot be run or found.

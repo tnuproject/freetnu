@@ -1,114 +1,101 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt NC 1
 .Os
 .Sh NAME
 .Nm nc
-.Nd connect the terminal or a pipe to a TCP connection
+.Nd TCP, UDP and Unix sockets for the shell
 .Sh SYNOPSIS
 .Nm
+.Op Fl 46dnuvz
+.Op Fl p Ar port
+.Op Fl s Ar address
+.Op Fl w Ar seconds
 .Ar host
-.Ar port
+.Ar port Ns Op - Ns Ar port
 .Nm
 .Fl l
+.Op Fl 46dkuv
+.Op Fl s Ar address
+.Op Fl w Ar seconds
+.Op Fl p
 .Ar port
+.Nm
+.Fl U
+.Op Fl dlkuv
+.Ar path
 .Sh DESCRIPTION
 .Nm
-opens one TCP connection, sends what it reads from the standard input
-over it and writes what arrives to the standard output.
-.Pp
-In the first form it connects to
-.Ar port
-of
-.Ar host ,
-a name or an IPv4 or IPv6 address.
-A name is resolved as described in
-.Xr host 1 ;
-its IPv4 addresses are tried first, then the IPv6 ones, until one
-accepts the connection.
-.Pp
+connects, sends its standard input and prints what arrives.
 With
 .Fl l
-.Nm
-listens on
-.Ar port
-of every address of the machine, IPv4 and IPv6, and serves the first
-connection that arrives.
-A port below 1024 needs root.
+it waits for one connection instead.
 .Pp
 When the standard input ends,
 .Nm
-closes its half of the connection and goes on printing what the other
-side sends.
-It ends when the other side closes the connection.
+closes its half of the connection and goes on printing until the other
+side has closed the other half as well.
 .Pp
-.Ar port
-is a number;
-names of services are not known.
-Arguments that begin with
-.Ql -
-other than
-.Fl l
-are ignored, and in the second form the last other argument is the
-port.
-.Sh EXIT STATUS
+A port is a number or a name in
+.Pa /etc/services .
+.Bl -tag -width Ds
+.It Fl 4 , 6
+Only IPv4 or only IPv6.
+.It Fl d
+Do not read the standard input.
+.It Fl k
+With
+.Fl l :
+wait for the next connection when one has ended.
+.It Fl l
+Listen, on every address or on the one of
+.Fl s .
+.It Fl N
+Accepted: it is what
 .Nm
-exits 0 when the connection was made and has ended, and 1 when it
-could not connect or listen, or an argument is missing.
-.Sh EXAMPLES
-Ask a web server for its headers:
-.Pp
-.Dl printf 'HEAD / HTTP/1.0\er\en\er\en' | nc www.example.org 80
-.Pp
-Copy a file from one machine to another:
-.Bd -literal -offset indent
-receiver$ nc -l 9000 > file
-sender$   nc receiver 9000 < file
-.Ed
-.Sh DIAGNOSTICS
-.Bl -diag
-.It "nc: %s: Connection refused"
-With the address that was tried last.
-.It "nc: cannot listen on port %d"
-The port is in use, or below 1024 and the user is not root.
+always does when its input ends.
+.It Fl n
+.Ar host
+is an address; do not ask the name servers.
+.It Fl p Ar port
+The own port.
+.It Fl s Ar address
+The own address.
+.It Fl U
+.Ar path
+is a Unix socket.
+.It Fl u
+UDP.
+The end of the standard input says nothing to the other side;
+.Nm
+ends when nothing has come for a second, or for the time of
+.Fl w .
+.It Fl v
+Say what happens.
+.It Fl w Ar seconds
+Give up connecting, or end a connection on which nothing moves, after
+this time.
+.It Fl z
+Only see whether a connection is possible.
+With a range, the open ports are printed.
 .El
-.Sh COMPATIBILITY
-.Nm
-is TCP only.
-It has no
-.Fl u
-(UDP),
-.Fl p ,
-.Fl s ,
-.Fl k
-(it serves one connection),
-.Fl v ,
-.Fl w
-(no timeouts),
-.Fl z ,
-.Fl U
-or
-.Fl x ,
-and does not scan port ranges.
-.Dq nc -l -p Ar port
-works because
-.Fl p
-is ignored.
-.Sh SEE ALSO
-.Xr host 1 ,
-.Xr httpget 1 ,
-.Xr netstat 1 ,
-.Xr netutils 8
-.Sh HISTORY
-.Nm
-appeared in
-FreeTNU 0.2.
-.Sh BUGS
-A
-.Ar port
-that is not a number counts as 0: connecting fails, and
-.Fl l
-then listens on a port chosen by the kernel without saying which.
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+Send a file to another machine:
+.Bd -literal -offset indent
+nc -l 9000 > file          # there
+nc there 9000 < file       # here
+.Ed
 .Pp
-.Fl u
-is ignored without a message: the connection is TCP all the same.
+See which ports are open:
+.Pp
+.Dl nc -z -w 1 192.168.1.1 20-1024
+.Sh SEE ALSO
+.Xr curl 1 ,
+.Xr httpget 1 ,
+.Xr netstat 1
+.Sh CAVEATS
+Nothing is encrypted; use
+.Xr ssh 1
+across networks that are not yours.

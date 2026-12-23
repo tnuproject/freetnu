@@ -1,19 +1,57 @@
-//! A small NETLINK_ROUTE implementation: link and address dumps
-//! (RTM_GETLINK / RTM_GETADDR / RTM_GETROUTE), enough for musl/glibc
-//! getifaddrs(), if_nameindex() and `ip addr`/`ip route` listings.
+//! AF_NETLINK, NETLINK_ROUTE: links, addresses, routes and neighbours are
+//! listed, changed and watched with it (getifaddrs, iproute2, status bars,
+//! avahi). What changes by any way, ioctl included, is told to the sockets
+//! that joined the multicast group of that kind.
+use super::iface::{IfKind, Ifnet, IFF_LOOPBACK, IFF_RUNNING, IFF_UP};
 use super::socket::EINVAL;
-use super::NetState;
+use super::{addr, NetState};
 use alloc::vec::Vec;
+use alloc::string::String;
 
-const NLMSG_DONE: u16 = 3;
 const NLMSG_ERROR: u16 = 2;
-const RTM_NEWLINK: u16 = 16;
-const RTM_GETLINK: u16 = 18;
-const RTM_NEWADDR: u16 = 20;
-const RTM_GETADDR: u16 = 22;
-const RTM_NEWROUTE: u16 = 24;
-const RTM_GETROUTE: u16 = 26;
-const NLM_F_MULTI: u16 = 2;
+const NLMSG_DONE: u16 = 3;
+const NEWLINK: u16 = 16;
+const DELLINK: u16 = 17;
+const GETLINK: u16 = 18;
+const SETLINK: u16 = 19;
+const NEWADDR: u16 = 20;
+const DELADDR: u16 = 21;
+const GETADDR: u16 = 22;
+const NEWROUTE: u16 = 24;
+const DELROUTE: u16 = 25;
+const GETROUTE: u16 = 26;
+const NEWNEIGH: u16 = 28;
+const DELNEIGH: u16 = 29;
+const GETNEIGH: u16 = 30;
+const NEWRULE: u16 = 32;
+const GETRULE: u16 = 34;
+
+const F_MULTI: u16 = 2;
+const F_ACK: u16 = 4;
+const F_DUMP: u16 = 0x300;
+const F_REPLACE: u16 = 0x100;
+const F_EXCL: u16 = 0x200;
+const F_CREATE: u16 = 0x400;
+const F_DUMP_FILTERED: u16 = 0x20;
+
+// multicast groups
+const G_LINK: u32 = 1;
+const G_NEIGH: u32 = 3;
+const G_ADDR4: u32 = 5;
+const G_ROUTE4: u32 = 7;
+const G_ADDR6: u32 = 9;
+const G_ROUTE6: u32 = 11;
+
+/// What a program that does not read may let pile up.
+const QUEUE_MAX: usize = 1024;
+
+const EPERM: i64 = -1;
+const ESRCH: i64 = -3;
+const EEXIST: i64 = -17;
+const ENODEV: i64 = -19;
+const ENETUNREACH: i64 = -101;
+const EADDRNOTAVAIL: i64 = -99;
+const EOPNOTSUPP: i64 = -95;
 
 fn align4(v: &mut Vec<u8>) { while v.len() % 4 != 0 { v.push(0); } }
 
@@ -23,6 +61,8 @@ fn attr(v: &mut Vec<u8>, ty: u16, data: &[u8]) {
     v.extend_from_slice(data);
     align4(v);
 }
+fn attr32(v: &mut Vec<u8>, ty: u16, x: u32) { attr(v, ty, &x.to_le_bytes()); }
+fn name_attr(v: &mut Vec<u8>, i: &Ifnet) { let mut n = i.name.as_bytes().to_vec(); n.push(0); attr(v, 3, &n); }
 
 fn msg(ty: u16, flags: u16, seq: u32, pid: u32, body: &[u8]) -> Vec<u8> {
     let mut m = Vec::with_capacity(16 + body.len());
@@ -36,82 +76,393 @@ fn msg(ty: u16, flags: u16, seq: u32, pid: u32, body: &[u8]) -> Vec<u8> {
     m
 }
 
-pub fn request(n: &mut NetState, id: usize, data: &[u8]) -> Result<i64, i64> {
-    if data.len() < 16 { return Err(EINVAL); }
-    let ty = u16::from_le_bytes([data[4], data[5]]);
-    let seq = u32::from_le_bytes(data[8..12].try_into().unwrap());
-    let pid = n.sockets.get(&id).map(|s| s.pid).unwrap_or(0);
+/// One attribute of a request.
+fn find(d: &[u8], ty: u16) -> Option<&[u8]> {
+    let mut at = 0;
+    while at + 4 <= d.len() {
+        let len = u16::from_le_bytes([d[at], d[at + 1]]) as usize;
+        if len < 4 || at + len > d.len() { return None; }
+        if u16::from_le_bytes([d[at + 2], d[at + 3]]) & 0x3fff == ty { return Some(&d[at + 4..at + len]); }
+        at += (len + 3) & !3;
+    }
+    None
+}
+fn find32(d: &[u8], ty: u16) -> Option<u32> { find(d, ty).and_then(|v| v.get(..4)).map(|v| u32::from_le_bytes([v[0], v[1], v[2], v[3]])) }
+fn get32(d: &[u8], at: usize) -> u32 { d.get(at..at + 4).map_or(0, |v| u32::from_le_bytes([v[0], v[1], v[2], v[3]])) }
+
+// ------------------------------------------------------------ what there is
+
+/// Counters change all the time: they are in answers, not in what is compared
+/// for the multicast groups.
+fn link_body(i: &Ifnet, counters: bool) -> Vec<u8> {
+    let lo = i.kind == IfKind::Loopback;
+    let running = super::sysfs::running(i);
+    let mut b = alloc::vec![0u8, 0];
+    b.extend_from_slice(&(if lo { 772u16 } else { 1 }).to_le_bytes());
+    b.extend_from_slice(&i.index.to_le_bytes());
+    let mut fl = super::ioctl::linux_flags(i) & !IFF_RUNNING;
+    if running { fl |= IFF_RUNNING | super::iface::IFF_LOWER_UP; }
+    b.extend_from_slice(&fl.to_le_bytes());
+    b.extend_from_slice(&0u32.to_le_bytes());
+    name_attr(&mut b, i);
+    attr32(&mut b, 13, 1000); // TXQLEN
+    attr(&mut b, 16, &[if lo { 0 } else if running { 6 } else { 2 }]); // OPERSTATE: unknown, up, down
+    attr(&mut b, 17, &[0]); // LINKMODE
+    attr32(&mut b, 4, i.mtu as u32);
+    attr32(&mut b, 27, 0); // GROUP
+    attr32(&mut b, 30, 0); // PROMISCUITY
+    attr32(&mut b, 31, 1); attr32(&mut b, 32, 1); // NUM_TX_QUEUES, NUM_RX_QUEUES
+    attr(&mut b, 33, &[running as u8]); // CARRIER
+    attr(&mut b, 6, if lo { b"noqueue\0" } else { b"fq_codel\0" }); // QDISC
+    attr(&mut b, 1, &i.mac); // ADDRESS
+    attr(&mut b, 2, &if lo { [0u8; 6] } else { [0xff; 6] }); // BROADCAST
+    if counters {
+        let st = &i.stats;
+        let f = [st.ipackets, st.opackets, st.ibytes, st.obytes, st.ierrors, st.oerrors, st.idrops, st.odrops];
+        let (mut s32, mut s64) = ([0u8; 96], [0u8; 192]);
+        for (k, v) in f.iter().enumerate() { s32[k * 4..k * 4 + 4].copy_from_slice(&(*v as u32).to_le_bytes()); s64[k * 8..k * 8 + 8].copy_from_slice(&v.to_le_bytes()); }
+        attr(&mut b, 23, &s64); attr(&mut b, 7, &s32);
+    }
+    b
+}
+
+fn scope6(a: &[u8; 16]) -> u8 { if a[0] == 0xfe && a[1] & 0xc0 == 0x80 { 253 } else if *a == addr::LOOPBACK6 { 254 } else { 0 } }
+
+fn addr_bodies(i: &Ifnet, fam: u8) -> Vec<(u32, Vec<u8>)> {
     let mut out = Vec::new();
-    match ty {
-        RTM_GETLINK => {
-            for i in &n.ifs {
-                let mut b = Vec::new();
-                b.extend_from_slice(&[0, 0]); // family, pad
-                let hw: u16 = if i.kind == super::iface::IfKind::Loopback { 772 } else { 1 };
-                b.extend_from_slice(&hw.to_le_bytes());
-                b.extend_from_slice(&(i.index as i32).to_le_bytes());
-                let mut fl = i.flags & 0xffff;
-                if i.flags & super::iface::IFF_UP != 0 { fl |= super::iface::IFF_RUNNING; }
-                b.extend_from_slice(&fl.to_le_bytes());
-                b.extend_from_slice(&0xffff_ffffu32.to_le_bytes());
-                let mut name = i.name.as_bytes().to_vec(); name.push(0);
-                attr(&mut b, 3, &name); // IFLA_IFNAME
-                attr(&mut b, 4, &(i.mtu as u32).to_le_bytes()); // IFLA_MTU
-                attr(&mut b, 1, &i.mac); // IFLA_ADDRESS
-                attr(&mut b, 2, &if i.kind == super::iface::IfKind::Loopback { [0u8; 6] } else { [0xff; 6] }); // IFLA_BROADCAST
-                let st = &i.stats;
-                let mut stats = [0u8; 96]; // rtnl_link_stats (u32 fields)
-                let f = [st.ipackets, st.opackets, st.ibytes, st.obytes, st.ierrors, st.oerrors, st.idrops, st.odrops];
-                for (k, v) in f.iter().enumerate() { stats[k * 4..k * 4 + 4].copy_from_slice(&(*v as u32).to_le_bytes()); }
-                attr(&mut b, 7, &stats); // IFLA_STATS
-                out.extend(msg(RTM_NEWLINK, NLM_F_MULTI, seq, pid, &b));
-            }
-        }
-        RTM_GETADDR => {
-            for i in &n.ifs {
-                for a in &i.v4 {
-                    let mut b = alloc::vec![2u8, a.prefix, 0x80, 0];
-                    b.extend_from_slice(&i.index.to_le_bytes());
-                    attr(&mut b, 1, &a.addr); attr(&mut b, 2, &a.addr); // IFA_ADDRESS, IFA_LOCAL
-                    if i.kind != super::iface::IfKind::Loopback { attr(&mut b, 4, &a.broadcast); }
-                    let mut name = i.name.as_bytes().to_vec(); name.push(0);
-                    attr(&mut b, 3, &name);
-                    out.extend(msg(RTM_NEWADDR, NLM_F_MULTI, seq, pid, &b));
-                }
-                for a in &i.v6 {
-                    let scope = if a.addr[0] == 0xfe && a.addr[1] & 0xc0 == 0x80 { 253 } else if a.addr == super::addr::LOOPBACK6 { 254 } else { 0 };
-                    let mut b = alloc::vec![10u8, a.prefix, 0x80, scope];
-                    b.extend_from_slice(&i.index.to_le_bytes());
-                    attr(&mut b, 1, &a.addr);
-                    out.extend(msg(RTM_NEWADDR, NLM_F_MULTI, seq, pid, &b));
-                }
-            }
-        }
-        RTM_GETROUTE => {
-            for r in &n.routes.v4 {
-                let mut b = alloc::vec![2u8, r.prefix, 0, 0, 254, 3, 0, 1]; // family, dst_len, src_len, tos, table main, proto boot, scope, type unicast
-                b.extend_from_slice(&0u32.to_le_bytes());
-                if r.prefix > 0 { attr(&mut b, 1, &r.dst); }
-                if let Some(g) = r.gateway { attr(&mut b, 5, &g); }
-                attr(&mut b, 4, &r.ifindex.to_le_bytes());
-                attr(&mut b, 6, &r.metric.to_le_bytes());
-                out.extend(msg(RTM_NEWROUTE, NLM_F_MULTI, seq, pid, &b));
-            }
-        }
-        _ => {
-            // ack with an error message (EOPNOTSUPP)
-            let mut b = (-95i32).to_le_bytes().to_vec();
-            b.extend_from_slice(&data[..16]);
-            let m = msg(NLMSG_ERROR, 0, seq, pid, &b);
-            if let Some(s) = n.sockets.get_mut(&id) { s.nl_reply.push_back(m); }
-            return Ok(data.len() as i64);
+    // valid and preferred lifetimes, creation and change times
+    let life = |b: &mut Vec<u8>, forever: bool| { let mut c = [0u8; 16]; let v = if forever { u32::MAX } else { 86400 }; c[..4].copy_from_slice(&v.to_le_bytes()); c[4..8].copy_from_slice(&v.to_le_bytes()); attr(b, 6, &c); };
+    if fam != 10 {
+        for a in &i.v4 {
+            let mut b = alloc::vec![2u8, a.prefix, 0x80, if i.kind == IfKind::Loopback { 254 } else { 0 }];
+            b.extend_from_slice(&i.index.to_le_bytes());
+            attr(&mut b, 1, &a.addr); attr(&mut b, 2, &a.addr); // ADDRESS, LOCAL
+            if i.kind != IfKind::Loopback { attr(&mut b, 4, &a.broadcast); }
+            name_attr(&mut b, i);
+            attr32(&mut b, 8, 0x80); // FLAGS: permanent
+            life(&mut b, true);
+            out.push((G_ADDR4, b));
         }
     }
-    let done = msg(NLMSG_DONE, NLM_F_MULTI, seq, pid, &0i32.to_le_bytes());
-    if let Some(s) = n.sockets.get_mut(&id) {
-        // deliver as one datagram per message batch, like Linux does for dumps
-        if !out.is_empty() { s.nl_reply.push_back(out); }
-        s.nl_reply.push_back(done);
+    if fam != 2 {
+        for a in &i.v6 {
+            let fl: u32 = if a.flags & super::iface::IN6_IFF_TENTATIVE != 0 { 0x40 } else { 0 } | if a.flags & super::iface::IN6_IFF_AUTOCONF == 0 { 0x80 } else { 0 };
+            let mut b = alloc::vec![10u8, a.prefix, fl as u8, scope6(&a.addr)];
+            b.extend_from_slice(&i.index.to_le_bytes());
+            attr(&mut b, 1, &a.addr);
+            life(&mut b, fl & 0x80 != 0);
+            attr32(&mut b, 8, fl);
+            out.push((G_ADDR6, b));
+        }
     }
+    out
+}
+
+fn route4(n: &NetState, r: &super::route::Route4) -> Vec<u8> {
+    // table main, protocol kernel or boot, scope link or universe, unicast
+    let mut b = alloc::vec![2u8, r.prefix, 0, 0, 254, if r.gateway.is_some() { 3 } else { 2 }, if r.gateway.is_some() { 0 } else { 253 }, 1, 0, 0, 0, 0];
+    attr32(&mut b, 15, 254); // TABLE
+    if r.prefix > 0 { attr(&mut b, 1, &r.dst); }
+    if r.metric > 0 { attr32(&mut b, 6, r.metric); }
+    if r.gateway.is_none() { if let Some(a) = n.ifp(r.ifindex).and_then(|i| i.v4.iter().find(|a| addr::match4(&r.dst, &a.addr, r.prefix)).map(|a| a.addr).or(i.primary4())) { attr(&mut b, 7, &a); } } // PREFSRC
+    if let Some(g) = r.gateway { attr(&mut b, 5, &g); }
+    attr32(&mut b, 4, r.ifindex);
+    b
+}
+
+fn route6(r: &super::route::Route6) -> Vec<u8> {
+    let mut b = alloc::vec![10u8, r.prefix, 0, 0, 254, if r.gateway.is_some() { 9 } else { 2 }, 0, 1, 0, 0, 0, 0];
+    attr32(&mut b, 15, 254);
+    if r.prefix > 0 { attr(&mut b, 1, &r.dst); }
+    attr32(&mut b, 6, r.metric);
+    if let Some(g) = r.gateway { attr(&mut b, 5, &g); }
+    attr32(&mut b, 4, r.ifindex);
+    attr(&mut b, 20, &[0]); // PREF: medium
+    b
+}
+
+fn neigh(fam: u8, ip: &[u8], ifindex: u32, mac: Option<[u8; 6]>, permanent: bool, fresh: bool, router: bool) -> Vec<u8> {
+    // NUD_: incomplete, reachable, stale, permanent
+    let state: u16 = if permanent { 0x80 } else if mac.is_none() { 1 } else if fresh { 2 } else { 4 };
+    let mut b = alloc::vec![fam, 0, 0, 0];
+    b.extend_from_slice(&ifindex.to_le_bytes());
+    b.extend_from_slice(&state.to_le_bytes());
+    b.extend_from_slice(&[if router { 0x80 } else { 0 }, 1]);
+    attr(&mut b, 1, ip);
+    if let Some(m) = mac { attr(&mut b, 2, &m); }
+    b
+}
+
+fn neighbours(n: &NetState, fam: u8) -> Vec<Vec<u8>> {
+    let now = super::now_ms();
+    let mut v = Vec::new();
+    if fam != 10 { for e in &n.arp.entries { v.push(neigh(2, &e.ip, e.ifindex, e.mac, e.permanent, e.expires > now, false)); } }
+    if fam != 2 { for e in &n.nd.entries { v.push(neigh(10, &e.ip, e.ifindex, e.mac, false, e.expires > now, e.router)); } }
+    v
+}
+
+// ------------------------------------------------------------- multicast
+
+/// Everything the groups are about, as (group, what identifies it, message).
+fn state(n: &NetState, groups: u64) -> Vec<(u32, Vec<u8>, Vec<u8>)> {
+    let on = |g: u32| groups & 1 << (g - 1) != 0;
+    let mut v = Vec::new();
+    for i in &n.ifs {
+        if on(G_LINK) { v.push((G_LINK, i.index.to_le_bytes().to_vec(), link_body(i, false))); }
+        if on(G_ADDR4) || on(G_ADDR6) { for (g, b) in addr_bodies(i, 0) { if on(g) { let mut k = b[..2].to_vec(); k.extend_from_slice(&b[4..]); k.truncate(if g == G_ADDR4 { 14 } else { 26 }); v.push((g, k, b)); } } }
+    }
+    if on(G_ROUTE4) { for r in &n.routes.v4 { let b = route4(n, r); v.push((G_ROUTE4, b.clone(), b)); } }
+    if on(G_ROUTE6) { for r in &n.routes.v6 { let b = route6(r); v.push((G_ROUTE6, b.clone(), b)); } }
+    if on(G_NEIGH) { for b in neighbours(n, 0) { let mut k = b[..8].to_vec(); k.extend_from_slice(&b[12..if b[0] == 2 { 20 } else { 32 }]); v.push((G_NEIGH, k, b)); } }
+    v
+}
+
+static LAST: spin::Mutex<(u64, Vec<(u32, Vec<u8>, Vec<u8>)>)> = spin::Mutex::new((0, Vec::new()));
+
+/// Tell the listeners what is different from the last time. True if there was
+/// something to tell.
+pub fn notify(n: &mut NetState) -> bool {
+    let groups = n.sockets.values().filter(|s| s.domain == super::socket::Domain::Netlink).fold(0, |a, s| a | s.nl_groups);
+    let mut last = LAST.lock();
+    if groups == 0 { if last.0 != 0 { *last = (0, Vec::new()); } return false; }
+    let now = state(n, groups);
+    // a group nobody listened to until now starts from what there is
+    let known = last.0;
+    let before = core::mem::replace(&mut *last, (groups, now.clone())).1;
+    drop(last);
+    let mut out: Vec<(u32, Vec<u8>)> = Vec::new();
+    let new_type = |g: u32| match g { G_LINK => NEWLINK, G_ADDR4 | G_ADDR6 => NEWADDR, G_NEIGH => NEWNEIGH, _ => NEWROUTE };
+    for (g, k, b) in &before { if !now.iter().any(|x| x.0 == *g && x.1 == *k) { out.push((*g, msg(new_type(*g) + 1, 0, 0, 0, b))); } }
+    for (g, k, b) in &now {
+        if known & 1 << (g - 1) == 0 { continue; }
+        if !before.iter().any(|x| x.0 == *g && x.1 == *k && x.2 == *b) { out.push((*g, msg(new_type(*g), 0, 0, 0, b))); }
+    }
+    if out.is_empty() { return false; }
+    for s in n.sockets.values_mut().filter(|s| s.nl_groups != 0) {
+        for (g, m) in &out { if s.nl_groups & 1 << (g - 1) != 0 && s.nl_reply.len() < QUEUE_MAX { s.nl_reply.push_back(m.clone()); } }
+    }
+    true
+}
+
+// -------------------------------------------------------------- requests
+
+/// A port of its own for a socket that did not choose one.
+pub fn autobind(n: &mut NetState, id: usize) -> u32 {
+    let Some((port, pid)) = n.sockets.get(&id).map(|s| (s.nl_port, s.pid)) else { return 0 };
+    if port != 0 { return port; }
+    let taken = n.sockets.values().any(|s| s.nl_port == pid);
+    let port = if taken || pid == 0 { 0x8000_0000 | id as u32 } else { pid };
+    if let Some(s) = n.sockets.get_mut(&id) { s.nl_port = port; }
+    port
+}
+
+pub fn request(n: &mut NetState, id: usize, data: &[u8], admin: bool) -> Result<i64, i64> {
+    if data.len() < 16 { return Err(EINVAL); }
+    let pid = autobind(n, id);
+    let proto = n.sockets.get(&id).map_or(0, |s| s.proto);
+    let mut at = 0;
+    while at + 16 <= data.len() {
+        let len = get32(data, at) as usize;
+        if len < 16 || at + len > data.len() { break; }
+        let m = &data[at..at + len];
+        at += (len + 3) & !3;
+        let (ty, flags, seq) = (u16::from_le_bytes([m[4], m[5]]), u16::from_le_bytes([m[6], m[7]]), get32(m, 8));
+        if ty < 16 { continue; } // NOOP, DONE...
+        let mut out = Vec::new();
+        let r = match proto {
+            0 if ty >= NEWRULE && ty != GETRULE => Err(EOPNOTSUPP),
+            // GET requests are the ones that end in 2
+            0 if ty & 3 == 2 => get(n, ty, flags, &m[16..], &mut out),
+            0 if !admin => Err(EPERM),
+            0 => set(n, ty, flags, &m[16..]).map(|_| ()),
+            // generic netlink: no family has a name here
+            16 => Err(-2),
+            _ => Err(EOPNOTSUPP),
+        };
+        let mut replies = Vec::new();
+        let dump = ty & 3 == 2 && (flags & F_DUMP == F_DUMP || ty == GETADDR || ty == GETRULE);
+        match r {
+            Ok(()) => {
+                // as much as fits a page goes together
+                let mut page: Vec<u8> = Vec::new();
+                for (t, b) in &out {
+                    let x = msg(*t, if dump { F_MULTI } else { 0 }, seq, pid, b);
+                    if page.len() + x.len() > 4096 && !page.is_empty() { replies.push(core::mem::take(&mut page)); }
+                    page.extend(x);
+                }
+                if !page.is_empty() { replies.push(page); }
+                if dump { replies.push(msg(NLMSG_DONE, F_MULTI, seq, pid, &0i32.to_le_bytes())); }
+                else if flags & F_ACK != 0 { let mut b = 0i32.to_le_bytes().to_vec(); b.extend_from_slice(&m[..16]); replies.push(msg(NLMSG_ERROR, 0x100, seq, pid, &b)); }
+            }
+            Err(e) => { let mut b = (e as i32).to_le_bytes().to_vec(); b.extend_from_slice(m); replies.push(msg(NLMSG_ERROR, 0, seq, pid, &b)); }
+        }
+        if let Some(s) = n.sockets.get_mut(&id) { s.nl_reply.extend(replies); }
+    }
+    notify(n);
     Ok(data.len() as i64)
+}
+
+fn link_of(n: &NetState, b: &[u8]) -> Result<u32, i64> {
+    let idx = get32(b, 4);
+    if idx != 0 { return n.ifp(idx).map(|i| i.index).ok_or(ENODEV); }
+    let name = find(b.get(16..).unwrap_or(&[]), 3).map(|v| String::from_utf8_lossy(v).trim_end_matches('\0').into()).unwrap_or(String::new());
+    n.ifindex(&name).ok_or(ENODEV)
+}
+
+fn get(n: &mut NetState, ty: u16, flags: u16, b: &[u8], out: &mut Vec<(u16, Vec<u8>)>) -> Result<(), i64> {
+    let dump = flags & F_DUMP == F_DUMP;
+    let fam = b.first().copied().unwrap_or(0);
+    let _ = F_DUMP_FILTERED;
+    match ty {
+        GETLINK if dump => for i in &n.ifs { out.push((NEWLINK, link_body(i, true))); },
+        GETLINK => { let i = link_of(n, b)?; if let Some(i) = n.ifp(i) { out.push((NEWLINK, link_body(i, true))); } }
+        GETADDR => {
+            let only = get32(b, 4);
+            for i in n.ifs.iter().filter(|i| only == 0 || i.index == only) { for (_, a) in addr_bodies(i, fam) { out.push((NEWADDR, a)); } }
+        }
+        GETROUTE if dump => {
+            if fam != 10 { for r in &n.routes.v4 { out.push((NEWROUTE, route4(n, r))); } }
+            if fam != 2 { for r in &n.routes.v6 { out.push((NEWROUTE, route6(r))); } }
+        }
+        GETROUTE => {
+            // which way to an address (`ip route get`)
+            let dst = find(b.get(12..).ok_or(EINVAL)?, 1).ok_or(EINVAL)?;
+            let mut r = alloc::vec![fam, (dst.len() * 8) as u8, 0, 0, 254, 0, 0, 1, 0, 2, 0, 0];
+            attr32(&mut r, 15, 254);
+            attr(&mut r, 1, dst);
+            if fam == 2 {
+                let d: [u8; 4] = dst.try_into().map_err(|_| EINVAL)?;
+                if n.is_local(&addr::IpAddr::V4(d)) { r[7] = 2; attr32(&mut r, 4, n.ifs.iter().find(|i| i.v4.iter().any(|a| a.addr == d)).map_or(1, |i| i.index)); attr(&mut r, 7, &d); }
+                else {
+                    let w = n.routes.lookup4(&d).ok_or(ENETUNREACH)?;
+                    if let Some(g) = w.gateway { attr(&mut r, 5, &g); }
+                    attr32(&mut r, 4, w.ifindex);
+                    if let Some(a) = n.ifp(w.ifindex).and_then(|i| i.primary4()) { attr(&mut r, 7, &a); }
+                }
+            } else {
+                let d: [u8; 16] = dst.try_into().map_err(|_| EINVAL)?;
+                let w = n.routes.lookup6(&d).ok_or(ENETUNREACH)?;
+                if let Some(g) = w.gateway { attr(&mut r, 5, &g); }
+                attr32(&mut r, 4, w.ifindex);
+                if let Some(a) = n.ifp(w.ifindex).and_then(|i| i.source6(&d)) { attr(&mut r, 7, &a); }
+            }
+            out.push((NEWROUTE, r));
+        }
+        GETNEIGH => { let only = get32(b, 4); for x in neighbours(n, fam) { if only == 0 || get32(&x, 4) == only { out.push((NEWNEIGH, x)); } } }
+        GETRULE => {
+            // the rules every system starts with: local, main, default
+            for f in [2u8, 10] {
+                if fam != 0 && fam != f { continue; }
+                for (prio, table) in [(0u32, 255u8), (32766, 254), (32767, 253)] {
+                    if f == 10 && table == 253 { continue; }
+                    let mut r = alloc::vec![f, 0, 0, 0, table, 0, 0, 1, 0, 0, 0, 0];
+                    attr32(&mut r, 15, table as u32); if prio > 0 { attr32(&mut r, 6, prio); }
+                    out.push((NEWRULE, r));
+                }
+            }
+        }
+        _ => return Err(EOPNOTSUPP),
+    }
+    Ok(())
+}
+
+fn set(n: &mut NetState, ty: u16, flags: u16, b: &[u8]) -> Result<(), i64> {
+    let v4 = |d: &[u8]| <[u8; 4]>::try_from(d).map_err(|_| EINVAL);
+    let v6 = |d: &[u8]| <[u8; 16]>::try_from(d).map_err(|_| EINVAL);
+    if b.len() < 8 { return Err(EINVAL); }
+    match ty {
+        NEWLINK | SETLINK => {
+            if ty == NEWLINK && flags & F_CREATE != 0 && find(b.get(16..).unwrap_or(&[]), 18).is_some() { return Err(EOPNOTSUPP); } // no virtual links
+            let idx = link_of(n, b)?;
+            let (fl, change) = (get32(b, 8), get32(b, 12));
+            let a = b.get(16..).unwrap_or(&[]);
+            if let Some(m) = find32(a, 4) {
+                let i = n.ifp_mut(idx).ok_or(ENODEV)?;
+                if !(576..=9000).contains(&m) || !i.driver.set_mtu(m as usize) { return Err(EINVAL); }
+                i.mtu = m as usize;
+            }
+            if change & IFF_UP != 0 { n.set_up(idx, fl & IFF_UP != 0); }
+            if change & 0x100 != 0 { if let Some(i) = n.ifp_mut(idx) { i.driver.set_promisc(fl & 0x100 != 0); i.flags = i.flags & !0x100 | fl & 0x100; } }
+            Ok(())
+        }
+        DELLINK => Err(EOPNOTSUPP),
+        NEWADDR | DELADDR => {
+            let (fam, prefix, idx) = (b[0], b[1], get32(b, 4));
+            let i = n.ifp(idx).ok_or(ENODEV)?;
+            let a = find(&b[8..], 2).or_else(|| find(&b[8..], 1)).ok_or(EINVAL)?;
+            if prefix as usize > a.len() * 8 { return Err(EINVAL); }
+            if fam == 2 {
+                let a = v4(a)?;
+                let have = i.v4.iter().any(|x| x.addr == a);
+                if ty == DELADDR { if !have { return Err(EADDRNOTAVAIL); } n.del_addr4(idx, a); return Ok(()); }
+                if have && flags & F_REPLACE == 0 { return Err(EEXIST); }
+                let ether = i.flags & IFF_LOOPBACK == 0;
+                n.add_addr4(idx, a, prefix);
+                if ether { super::ether::announce(n, idx, a); }
+            } else {
+                let a = v6(a)?;
+                let have = i.v6.iter().any(|x| x.addr == a);
+                if ty == DELADDR { if !have { return Err(EADDRNOTAVAIL); } n.del_addr6(idx, a); return Ok(()); }
+                if have && flags & F_REPLACE == 0 { return Err(EEXIST); }
+                n.del_addr6(idx, a); n.add_addr6(idx, a, prefix, 0);
+            }
+            Ok(())
+        }
+        NEWROUTE | DELROUTE => {
+            let a = b.get(12..).ok_or(EINVAL)?;
+            let (fam, prefix) = (b[0], b[1]);
+            if b[7] > 1 && ty == NEWROUTE { return Err(EOPNOTSUPP); } // blackhole, unreachable...
+            if find32(a, 15).unwrap_or(b[4] as u32) & !254 != 0 && b[4] != 0 && b[4] != 254 { return Err(EOPNOTSUPP); }
+            let metric = find32(a, 6);
+            let oif = find32(a, 4).unwrap_or(0);
+            if oif != 0 && n.ifp(oif).is_none() { return Err(ENODEV); }
+            if fam == 2 {
+                if prefix > 32 { return Err(EINVAL); }
+                let dst = match find(a, 1) { Some(d) => v4(d)?, None => [0; 4] };
+                let gw = match find(a, 5) { Some(d) => Some(v4(d)?), None => None };
+                if ty == DELROUTE {
+                    let before = n.routes.v4.len();
+                    n.routes.v4.retain(|r| !(r.dst == dst && r.prefix == prefix && (oif == 0 || r.ifindex == oif) && (gw.is_none() || r.gateway == gw) && metric.map_or(true, |m| r.metric == m)));
+                    return if n.routes.v4.len() == before { Err(ESRCH) } else { Ok(()) };
+                }
+                let oif = if oif != 0 { oif } else { gw.and_then(|g| n.routes.lookup4(&g)).filter(|r| r.gateway.is_none()).ok_or(ENETUNREACH)?.ifindex };
+                let metric = metric.unwrap_or(0);
+                let same = |r: &super::route::Route4| r.dst == dst && r.prefix == prefix && r.metric == metric;
+                if flags & F_REPLACE != 0 { n.routes.v4.retain(|r| !same(r)); } else if flags & F_EXCL != 0 && n.routes.v4.iter().any(same) { return Err(EEXIST); }
+                n.routes.add4(dst, prefix, gw, oif, metric);
+            } else if fam == 10 {
+                if prefix > 128 { return Err(EINVAL); }
+                let dst = match find(a, 1) { Some(d) => v6(d)?, None => [0; 16] };
+                let gw = match find(a, 5) { Some(d) => Some(v6(d)?), None => None };
+                if ty == DELROUTE {
+                    let before = n.routes.v6.len();
+                    n.routes.v6.retain(|r| !(r.dst == dst && r.prefix == prefix && (oif == 0 || r.ifindex == oif) && (gw.is_none() || r.gateway == gw) && metric.map_or(true, |m| r.metric == m)));
+                    return if n.routes.v6.len() == before { Err(ESRCH) } else { Ok(()) };
+                }
+                let oif = if oif != 0 { oif } else { gw.and_then(|g| n.routes.lookup6(&g)).ok_or(ENETUNREACH)?.ifindex };
+                let metric = metric.filter(|m| *m != 0).unwrap_or(1024);
+                let same = |r: &super::route::Route6| r.dst == dst && r.prefix == prefix && r.metric == metric;
+                if flags & F_REPLACE != 0 { n.routes.v6.retain(|r| !same(r)); } else if flags & F_EXCL != 0 && n.routes.v6.iter().any(same) { return Err(EEXIST); }
+                n.routes.add6(dst, prefix, gw, oif, metric);
+            } else { return Err(EOPNOTSUPP); }
+            Ok(())
+        }
+        NEWNEIGH | DELNEIGH => {
+            let (fam, idx) = (b[0], get32(b, 4));
+            n.ifp(idx).ok_or(ENODEV)?;
+            let a = b.get(12..).ok_or(EINVAL)?;
+            if fam != 2 { return Err(EOPNOTSUPP); }
+            let ip = v4(find(a, 1).ok_or(EINVAL)?)?;
+            let had = n.arp.entries.iter().any(|e| e.ifindex == idx && e.ip == ip);
+            if ty == DELNEIGH && !had { return Err(-2); }
+            if ty == NEWNEIGH && had && flags & F_REPLACE == 0 { return Err(EEXIST); }
+            n.arp.entries.retain(|e| !(e.ifindex == idx && e.ip == ip));
+            if ty == NEWNEIGH {
+                let mac: [u8; 6] = find(a, 2).ok_or(EINVAL)?.try_into().map_err(|_| EINVAL)?;
+                n.arp.entries.push(super::ether::ArpEntry { ip, ifindex: idx, mac: Some(mac), expires: u64::MAX, asked: 0, last_ask: 0, hold: Vec::new(), permanent: true });
+            }
+            Ok(())
+        }
+        _ => Err(EOPNOTSUPP),
+    }
 }

@@ -17,6 +17,7 @@ pub mod tar;
 pub mod util;
 pub mod snap;
 pub mod tui;
+pub mod nc;
 pub mod net;
 pub mod inflate;
 pub mod sign;

@@ -7,7 +7,7 @@ use tnu::{env, fs, process};
 /// The path without symbolic links, . and ..; the last name need not exist.
 pub fn resolve(p: &str) -> Result<String, i64> { resolve_as(p, 1) }
 /// `missing`: names that may be missing: 0 none, 1 the last, 2 any.
-fn resolve_as(p: &str, missing: u8) -> Result<String, i64> {
+pub fn resolve_as(p: &str, missing: u8) -> Result<String, i64> {
     if p.is_empty() { return Err(-2); }
     let mut todo: Vec<String> = p.split('/').rev().map(String::from).collect();
     let mut done: Vec<String> = if p.starts_with('/') { Vec::new() } else { sys::getcwd().split('/').filter(|s| !s.is_empty()).map(String::from).collect() };

@@ -1,0 +1,59 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt INSTALL 1
+.Os
+.Sh NAME
+.Nm install
+.Nd copy files and set their mode and owner
+.Sh SYNOPSIS
+.Nm
+.Op Fl vD
+.Op Fl g Ar group
+.Op Fl m Ar mode
+.Op Fl o Ar owner
+.Ar file target
+.Nm
+.Op Fl vD
+.Op Fl g Ar group
+.Op Fl m Ar mode
+.Op Fl o Ar owner
+.Op Fl t Ar directory
+.Ar
+.Op Ar directory
+.Nm
+.Fl d
+.Op Fl g Ar group
+.Op Fl m Ar mode
+.Op Fl o Ar owner
+.Ar directory ...
+.Sh DESCRIPTION
+.Nm
+copies files and gives them the mode 755.
+The copy is made beside the target and then moved into place, so a program that
+is running goes on with the old file.
+.Bl -tag -width Ds
+.It Fl D
+Make missing directories of the target.
+.It Fl d
+Make directories, with their parents.
+.It Fl g Ar group , Fl o Ar owner
+Give the files to this group and owner, names or numbers.
+.It Fl m Ar mode
+The mode, in octal.
+.It Fl t Ar directory
+Copy into this directory; all operands are files.
+.It Fl v
+Print each copy.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+.Dl install -Dm644 tool.1 /usr/local/share/man/man1/tool.1
+.Sh COMPATIBILITY
+Modes in letters are not supported, and unknown options are ignored without
+a message.
+.Sh SEE ALSO
+.Xr chmod 1 ,
+.Xr chown 1 ,
+.Xr cp 1 ,
+.Xr mkdir 1

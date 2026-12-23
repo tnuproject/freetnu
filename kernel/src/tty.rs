@@ -1,4 +1,4 @@
-//! The virtual terminals (tty1..tty6) with a Linux-compatible termios line discipline
+//! The virtual terminals (tty1..tty12; login prompts are on the first six) with a Linux-compatible termios line discipline
 //! (canonical/raw, echo, ICRNL/ONLCR, VMIN, signal characters), keyboard and
 //! serial input.
 use alloc::collections::VecDeque;
@@ -164,7 +164,7 @@ pub fn opost(t: &Termios, data: &[u8], out: &mut VecDeque<u8>) {
 
 /// Virtual terminals tty1..tty6 (index 0..5). VT 0 is also /dev/console
 /// and gets the serial console's output and input.
-pub const NVT: usize = 6;
+pub const NVT: usize = 12;
 
 pub struct Vt { pub ld: Ldisc, pub fg: u32, pub sid: u32 }
 

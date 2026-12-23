@@ -1,0 +1,90 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt GZIP 1
+.Os
+.Sh NAME
+.Nm gzip ,
+.Nm gunzip ,
+.Nm zcat
+.Nd compress and expand files
+.Sh SYNOPSIS
+.Nm
+.Op Fl cdfklqrtv
+.Op Fl 1 No ... Fl 9
+.Op Ar
+.Nm gunzip
+.Op Fl cfklqrtv
+.Op Ar
+.Nm zcat
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+replaces each file with a compressed
+.Ar file Ns Pa .gz
+that has the same mode, owner and times.
+.Nm gunzip
+does the reverse, and
+.Nm zcat
+writes the expanded data to the standard output.
+Without operands, and for
+.Ql - ,
+the standard input is copied to the standard output.
+.Bl -tag -width Ds
+.It Fl 1 No ... Fl 9 , Fl -fast , Fl -best
+From the fastest to the smallest; the default is 6.
+.It Fl c , -stdout
+Write to the standard output and keep the files.
+.It Fl d , -decompress
+Expand.
+.It Fl f , -force
+Overwrite existing files, and write compressed data to a terminal.
+.It Fl k , -keep
+Keep the original files.
+.It Fl l , -list
+List the sizes.
+.It Fl q , -quiet
+No warnings.
+.It Fl r , -recursive
+Take directories for all the files in them.
+.It Fl t , -test
+Check the files.
+.It Fl v , -verbose
+Name each file.
+.El
+.Pp
+.Nm gunzip
+also takes names without the
+.Pa .gz ,
+and makes a
+.Pa .tar
+from a
+.Pa .tgz .
+.Pp
+The compressed file consists of independent members of 4 MiB of data, which
+every program that reads the format accepts.
+They are compressed on all processors at once.
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Everything was done.
+.It 1
+An error occurred.
+.It 2
+A file was left out with a warning.
+.El
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "%s: already has .gz suffix -- unchanged"
+.It "%s: unknown suffix -- ignored"
+.It "%s: already exists (use -f to overwrite)"
+Warnings: the file was left as it is.
+.El
+.Sh COMPATIBILITY
+.Fl n , N
+and
+.Fl S
+are accepted and change nothing.
+.Fl r
+does not go into directories: they are left out, without the warning.
+.Sh SEE ALSO
+.Xr tar 1

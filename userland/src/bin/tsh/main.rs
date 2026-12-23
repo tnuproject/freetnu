@@ -190,7 +190,7 @@ fn main() -> i32 {
     // IFS from the environment is not to be trusted
     sh.vars.insert(String::from("IFS"), Var { val: Some(String::from(" \t\n")), ..Var::default() });
     let set = |sh: &mut Shell, k: &str, v: &str| { let _ = sh.assign(k, v); sh.export(k); };
-    if sh.var("PATH").is_none() { set(&mut sh, "PATH", "/bin:/sbin:/usr/bin:/usr/sbin:/Applications/.bin"); }
+    if sh.var("PATH").is_none() { set(&mut sh, "PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin:/Applications/.bin"); }
     if sh.var("HOME").is_none() { let h = tnu::users::by_uid(sys::getuid()).map(|u| u.home).unwrap_or(String::from("/")); set(&mut sh, "HOME", &h); }
     if sh.var("USER").is_none() { let u = tnu::users::name_of(sys::getuid()); set(&mut sh, "USER", &u); }
     if sh.var("SHELL").is_none() { set(&mut sh, "SHELL", "/bin/tsh"); }

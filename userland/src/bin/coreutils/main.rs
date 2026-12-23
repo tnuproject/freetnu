@@ -9,6 +9,12 @@ use tnu::{env, fs, process, sys, term, time, users, util};
 extern crate alloc;
 
 mod awk;
+mod copy;
+mod extra;
+mod files;
+mod compare;
+mod mount;
+mod tar;
 mod find;
 mod misc;
 mod sed;
@@ -21,23 +27,24 @@ tnu::entry!(main);
 type Util = fn(&[String]) -> i32;
 
 const UTILS: &[(&str, Util)] = &[
-    ("arch", arch), ("base64", base64), ("basename", basename), ("cal", cal), ("cat", cat), ("chmod", chmod),
-    ("chown", chown), ("clear", clear), ("cmp", cmp), ("cp", cp), ("cut", cut), ("date", date), ("dd", dd), ("df", df),
-    ("diff", diff), ("dirname", dirname), ("dmesg", dmesg), ("du", du), ("echo", echo), ("env", envcmd),
-    ("expr", expr), ("false", |_| 1), ("fetch", fetch), ("file", file), ("find", find::main), ("free", free), ("grep", grep),
-    ("groups", groups), ("head", head), ("hexdump", xxd), ("hostname", hostname), ("id", id), ("kill", kill),
-    ("killall", killall), ("less", more), ("ln", ln), ("loadkeys", loadkeys), ("kbdmap", kbdmap), ("tzsetup", tzsetup), ("getfattr", getfattr), ("setfattr", setfattr), ("getfacl", getfacl), ("setfacl", setfacl), ("logname", whoami), ("ls", ls),
-    ("lsblk", lsblk), ("pgrep", pgrep), ("pkill", pgrep), ("egrep", grep), ("lspci", lspci), ("mkdir", mkdir), ("mktemp", mktemp), ("more", more), ("mount", mount),
-    ("mv", mv), ("nl", nl), ("nproc", |_| { println!("{}", tnu::util::ncpus()); 0 }), ("printenv", printenv), ("printf", printf),
+    ("arch", arch), ("base64", files::base64), ("basename", basename), ("cal", cal), ("cat", files::cat), ("chmod", files::chmod),
+    ("chown", files::chown), ("clear", clear), ("cmp", compare::cmp), ("cp", copy::cp), ("cut", cut), ("date", files::date), ("dd", dd), ("df", files::df),
+    ("diff", compare::diff), ("dirname", dirname), ("dmesg", dmesg), ("du", files::du), ("echo", echo), ("env", envcmd),
+    ("expr", expr), ("false", |_| 1), ("fetch", fetch), ("file", compare::file), ("find", find::main), ("free", free), ("grep", grep),
+    ("groups", groups), ("head", head), ("hexdump", compare::hexdump), ("hd", compare::hexdump), ("hostname", hostname), ("id", id), ("kill", kill),
+    ("killall", killall), ("less", more), ("ln", copy::ln), ("loadkeys", loadkeys), ("kbdmap", kbdmap), ("tzsetup", tzsetup), ("getfattr", getfattr), ("setfattr", setfattr), ("getfacl", getfacl), ("setfacl", setfacl), ("logname", whoami), ("ls", files::ls),
+    ("lsblk", lsblk), ("pgrep", pgrep), ("pkill", pgrep), ("egrep", grep), ("lspci", lspci), ("mkdir", files::mkdir), ("mktemp", mktemp), ("more", more), ("mount", mount::mount),
+    ("mv", copy::mv), ("nl", compare::nl), ("nproc", extra::nproc), ("printenv", printenv), ("printf", printf),
     ("ps", ps), ("pwd", |_| { println!("{}", sys::getcwd()); 0 }), ("readlink", readlink), ("realpath", realpath),
-    ("reset", |_| { print!("\x1bc"); term::cooked(); 0 }), ("rev", rev), ("rm", rm), ("rmdir", rmdir), ("seq", seq),
+    ("reset", |_| { print!("\x1bc"); term::cooked(); 0 }), ("rev", rev), ("rm", files::rm), ("rmdir", files::rmdir), ("seq", seq),
     ("sha256sum", sums), ("sha1sum", sums), ("sha512sum", sums), ("md5sum", sums), ("cksum", cksum), ("od", od),
     ("sed", sed::main), ("awk", awk::main), ("fgrep", grep), ("paste", paste), ("comm", comm), ("fold", fold), ("tac", tac), ("expand", expand), ("unexpand", expand), ("strings", strings), ("split", split),
-    ("timeout", timeout), ("nohup", nohup), ("nice", nice), ("install", install), ("truncate", truncate), ("mkfifo", mkfifo), ("getconf", getconf), ("sleep", sleep), ("sort", sort), ("stat", stat), ("stty", stty), ("sysctl", sysctl), ("sync", |_| { tnu::sys::sync(); 0 }), ("ktrace", ktrace),
-    ("tail", tail), ("tar", tar), ("tee", tee), ("test", test), ("[", test), ("top", top), ("touch", touch),
-    ("tr", tr), ("true", |_| 0), ("tty", |_| { match sys::readlink("/proc/self/fd/0") { Ok(p) if p.starts_with("/dev/") => { println!("{}", if p == "/dev/console" { "/dev/tty1" } else { &p }); 0 } _ => { println!("not a tty"); 1 } } }), ("umount", umount),
+    ("timeout", timeout), ("nohup", nohup), ("nologin", |_| { println!("This account is not available."); 1 }), ("nice", nice), ("install", install), ("truncate", truncate), ("mkfifo", mkfifo), ("getconf", getconf), ("sleep", sleep), ("sort", sort), ("stat", extra::stat), ("stty", stty), ("sysctl", sysctl), ("sync", |_| { tnu::sys::sync(); 0 }), ("ktrace", ktrace),
+    ("tail", tail), ("tar", tar::tar), ("tee", tee), ("test", test), ("[", test), ("top", top), ("touch", files::touch),
+    ("tr", tr), ("true", |_| 0), ("tty", |_| { match sys::readlink("/proc/self/fd/0") { Ok(p) if p.starts_with("/dev/") => { println!("{}", if p == "/dev/console" { "/dev/tty1" } else { &p }); 0 } _ => { println!("not a tty"); 1 } } }), ("umount", mount::umount),
     ("uname", uname), ("uniq", uniq), ("uptime", uptime), ("users", whoami), ("watch", watch), ("wc", wc),
-    ("which", which), ("who", who), ("whoami", whoami), ("xargs", xargs), ("xxd", xxd), ("yes", yes),
+    ("which", which), ("who", who), ("whoami", whoami), ("xargs", xargs), ("xxd", compare::xxd), ("yes", yes),
+    ("gzip", extra::gzip), ("gunzip", extra::gzip), ("zcat", extra::gzip), ("setsid", extra::setsid), ("flock", extra::flock), ("chroot", extra::chroot), ("pidof", extra::pidof), ("renice", extra::renice), ("taskset", extra::taskset), ("ionice", extra::ionice), ("chrt", extra::ionice), ("stdbuf", extra::ionice), ("getent", extra::getent), ("getopt", extra::getopt), ("chgrp", files::chown), ("mknod", extra::mknod), ("link", extra::link), ("unlink", extra::unlink), ("mountpoint", extra::mountpoint), ("findmnt", extra::findmnt), ("shuf", extra::shuf), ("fmt", extra::fmt), ("join", extra::join), ("column", extra::column), ("factor", extra::factor), ("numfmt", extra::numfmt), ("tsort", extra::tsort), ("base32", extra::base32), ("dir", extra::dir), ("vdir", extra::dir), ("lscpu", extra::lscpu), ("lsmod", extra::lsmod), ("blkid", extra::blkid), ("vmstat", extra::vmstat), ("logger", extra::logger), ("hwclock", extra::hwclock), ("chvt", extra::chvt), ("locale", extra::locale), ("tput", extra::tput), ("wget", extra::wget), ("ip", extra::ip), ("ss", extra::ss),
     ("man", tnu::man::man), ("apropos", tnu::man::apropos), ("whatis", tnu::man::whatis),
 ];
 
@@ -230,322 +237,6 @@ fn for_inputs(cmd: &str, files: &[String], mut f: impl FnMut(&str, Vec<u8>)) -> 
 
 // ----------------------------------------------------------------- files
 
-fn ls(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    let long = o.has('l'); let all = o.has('a') || o.has('A'); let human = o.has('h'); let one = o.has('1');
-    let rec = o.has('R'); let dir_only = o.has('d'); let sort_t = o.has('t'); let sort_s = o.has('S'); let rev = o.has('r'); let classify = o.has('F');
-    let color = tnu::io::is_tty(1) && !o.lng("color=never");
-    let targets = if o.rest.is_empty() { vec![String::from(".")] } else { o.rest.clone() };
-    let mut st = 0;
-    let multi = targets.len() > 1 || rec;
-    let (cols, _) = term::size();
-    fn paint(name: &str, s: &sys::Stat, color: bool, classify: bool) -> String {
-        let suffix = if classify { if s.is_dir() { "/" } else if s.is_link() { "@" } else if s.mode & 0o111 != 0 && s.is_file() { "*" } else { "" } } else { "" };
-        if !color { return format!("{}{}", name, suffix); }
-        let c = if s.is_dir() { "\x1b[1;34m" } else if s.is_link() { "\x1b[1;36m" } else if s.mode & sys::S_IFMT == sys::S_IFCHR { "\x1b[1;33m" }
-            else if s.mode & 0o111 != 0 { "\x1b[1;32m" } else if name.ends_with(".tpkg") || name.ends_with(".tar") { "\x1b[1;31m" } else { "" };
-        if c.is_empty() { format!("{}{}", name, suffix) } else { format!("{}{}\x1b[0m{}", c, name, suffix) }
-    }
-    let mut queue: Vec<String> = targets;
-    let mut first = true;
-    while !queue.is_empty() {
-        let t = queue.remove(0);
-        let Ok(tst) = sys::lstat(&t) else { st = err("ls", &format!("cannot access '{}'", t), -2); continue };
-        let mut entries: Vec<(String, String, sys::Stat)> = Vec::new();
-        let is_listing = tst.is_dir() && !dir_only || (sys::stat(&t).map(|s| s.is_dir()).unwrap_or(false) && !dir_only && !long);
-        if is_listing {
-            let Ok(es) = fs::read_dir(&t) else { st = err("ls", &t, -13); continue };
-            if all && o.has('a') { entries.push((String::from("."), t.clone(), sys::stat(&t).unwrap_or_default())); entries.push((String::from(".."), fs::join(&t, ".."), sys::stat(&fs::join(&t, "..")).unwrap_or_default())); }
-            for e in es { if !all && e.name.starts_with('.') { continue; } let p = fs::join(&t, &e.name); let s = sys::lstat(&p).unwrap_or_default(); entries.push((e.name, p, s)); }
-        } else { entries.push((t.clone(), t.clone(), tst)); }
-        entries.sort_by(|x, y| if sort_t { y.2.mtime.cmp(&x.2.mtime) } else if sort_s { y.2.size.cmp(&x.2.size) } else { x.0.to_lowercase().cmp(&y.0.to_lowercase()) });
-        if rev { entries.reverse(); }
-        if multi && is_listing { if !first { println!(); } println!("{}:", t); }
-        first = false;
-        if long {
-            if is_listing { let total: u64 = entries.iter().map(|e| (e.2.size + 1023) / 1024).sum(); println!("total {}", total); }
-            let wl = entries.iter().map(|e| format!("{}", e.2.nlink).len()).max().unwrap_or(1);
-            let ws = entries.iter().map(|e| if human { util::human_size(e.2.size).len() } else { format!("{}", e.2.size).len() }).max().unwrap_or(1);
-            for (name, path, s) in &entries {
-                let size = if human { util::human_size(s.size) } else { format!("{}", s.size) };
-                let mut line = format!("{} {:>wl$} {:<8} {:<8} {:>ws$} {} {}", util::mode_string(s.mode), s.nlink, users::name_of(s.uid), users::group_name(s.gid), size, time::format_short(s.mtime), paint(name, s, color, classify), wl = wl, ws = ws);
-                if s.is_link() { if let Ok(t) = sys::readlink(path) { line.push_str(&format!(" -> {}", t)); } }
-                println!("{}", line);
-            }
-        } else if one || !tnu::io::is_tty(1) {
-            for (name, _, s) in &entries { println!("{}", paint(name, s, color, classify)); }
-        } else {
-            let w = entries.iter().map(|e| e.0.chars().count() + if classify { 1 } else { 0 }).max().unwrap_or(1) + 2;
-            let per = (cols / w).max(1);
-            let rows = (entries.len() + per - 1) / per;
-            for r in 0..rows {
-                let mut line = String::new();
-                for c in 0..per {
-                    let idx = c * rows + r;
-                    if let Some((name, _, s)) = entries.get(idx) {
-                        let pad = w - name.chars().count() - if classify && paint(name, s, false, true).len() > name.len() { 1 } else { 0 };
-                        line.push_str(&paint(name, s, color, classify));
-                        if c + 1 < per { for _ in 0..pad { line.push(' '); } }
-                    }
-                }
-                println!("{}", line.trim_end());
-            }
-        }
-        if rec { for (name, path, s) in &entries { if s.is_dir() && name != "." && name != ".." && is_listing { queue.push(path.clone()); } } }
-    }
-    st
-}
-
-fn cat(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    let number = o.has('n');
-    let mut n = 1;
-    let files = if o.rest.is_empty() { vec![String::from("-")] } else { o.rest.clone() };
-    let mut st = 0;
-    for f in &files {
-        let fd = if f == "-" { 0 } else { if fs::is_dir(f) { st = err("cat", f, -21); continue; } let r = sys::open(f, sys::O_RDONLY, 0); if r < 0 { st = err("cat", f, r); continue; } r as i32 };
-        if number {
-            let mut rd = Reader::new(fd);
-            while let Some(l) = rd.read_line() { println!("{:6}\t{}", n, l); n += 1; }
-        } else {
-            tnu::io::flush();
-            let mut buf = vec![0u8; 16384];
-            loop { let k = sys::read(fd, &mut buf); if k <= 0 { break; } if !tnu::io::write_all(1, &buf[..k as usize]) { break; } }
-        }
-        if fd != 0 { sys::close(fd); }
-    }
-    st
-}
-
-fn mkdir(a: &[String]) -> i32 {
-    let o = opts(a, "m");
-    let mode = o.val('m').and_then(|m| u32::from_str_radix(m, 8).ok()).unwrap_or(0o755);
-    let mut st = 0;
-    if o.rest.is_empty() { eprintln!("mkdir: missing operand"); return 1; }
-    for p in &o.rest {
-        let r = if o.has('p') { fs::mkdir_p(p, mode).err().unwrap_or(0) } else { sys::mkdir(p, mode).min(0) };
-        if r < 0 { st = err("mkdir", &format!("cannot create directory '{}'", p), r); } else if o.has('v') { println!("mkdir: created directory '{}'", p); }
-    }
-    st
-}
-
-fn rmdir(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    let mut st = 0;
-    for p in &o.rest { let r = sys::rmdir(p); if r < 0 { st = err("rmdir", &format!("failed to remove '{}'", p), r); } }
-    st
-}
-
-fn rm(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    let (rec, force, verbose) = (o.has('r') || o.has('R'), o.has('f'), o.has('v'));
-    let mut st = 0;
-    if o.rest.is_empty() && !force { eprintln!("rm: missing operand"); return 1; }
-    for p in &o.rest {
-        if p == "/" || p == "/*" { eprintln!("rm: refusing to remove '/' (use tnusnap rollback instead)"); st = 1; continue; }
-        let Ok(s) = sys::lstat(p) else { if !force { st = err("rm", &format!("cannot remove '{}'", p), -2); } continue };
-        let r = if s.is_dir() { if !rec { eprintln!("rm: cannot remove '{}': Is a directory", p); st = 1; continue; } fs::remove_all(p).err().unwrap_or(0) } else { sys::unlink(p).min(0) };
-        if r < 0 { if !force { st = err("rm", &format!("cannot remove '{}'", p), r); } } else if verbose { println!("removed '{}'", p); }
-    }
-    st
-}
-
-fn cp(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    let rec = o.has('r') || o.has('R') || o.has('a');
-    if o.rest.len() < 2 { eprintln!("cp: missing destination file operand"); return 1; }
-    let (srcs, dst) = o.rest.split_at(o.rest.len() - 1);
-    let dst = &dst[0];
-    let dst_dir = fs::is_dir(dst);
-    if srcs.len() > 1 && !dst_dir { eprintln!("cp: target '{}' is not a directory", dst); return 1; }
-    let mut st = 0;
-    for s in srcs {
-        let target = if dst_dir { fs::join(dst, fs::basename(s)) } else { dst.clone() };
-        if o.has('n') && fs::exists(&target) { continue; }
-        let r = if fs::is_dir(s) { if !rec { eprintln!("cp: -r not specified; omitting directory '{}'", s); st = 1; continue; } fs::copy_tree(s, &target) } else { fs::copy_file(s, &target) };
-        match r { Err(e) => st = err("cp", s, e), Ok(()) => if o.has('v') { println!("'{}' -> '{}'", s, target); } }
-    }
-    st
-}
-
-fn mv(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    if o.rest.len() < 2 { eprintln!("mv: missing destination file operand"); return 1; }
-    let (srcs, dst) = o.rest.split_at(o.rest.len() - 1);
-    let dst = &dst[0];
-    let dst_dir = fs::is_dir(dst);
-    let mut st = 0;
-    for s in srcs {
-        let target = if dst_dir { fs::join(dst, fs::basename(s)) } else { dst.clone() };
-        let r = sys::rename(s, &target);
-        if r < 0 { st = err("mv", &format!("cannot move '{}' to '{}'", s, target), r); } else if o.has('v') { println!("renamed '{}' -> '{}'", s, target); }
-    }
-    st
-}
-
-fn ln(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    if o.rest.is_empty() { eprintln!("ln: missing file operand"); return 1; }
-    let target = &o.rest[0];
-    let link = o.rest.get(1).cloned().unwrap_or_else(|| fs::basename(target).to_string());
-    let link = if fs::is_dir(&link) { fs::join(&link, fs::basename(target)) } else { link };
-    if o.has('f') { sys::unlink(&link); }
-    let r = if o.has('s') { sys::symlink(target, &link) } else { sys::link(target, &link) };
-    if r < 0 { return err("ln", &format!("failed to create link '{}'", link), r); }
-    0
-}
-
-fn touch(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    let mut st = 0;
-    for p in &o.rest {
-        let fd = sys::open(p, sys::O_WRONLY | sys::O_CREAT, 0o644);
-        if fd < 0 { st = err("touch", p, fd); continue; }
-        sys::write(fd as i32, &[]);
-        sys::close(fd as i32);
-    }
-    st
-}
-
-fn chmod(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    if o.rest.len() < 2 { eprintln!("chmod: missing operand"); return 1; }
-    let spec = &o.rest[0];
-    let mut st = 0;
-    for p in &o.rest[1..] {
-        let Ok(s) = sys::stat(p) else { st = err("chmod", p, -2); continue };
-        let mut mode = s.mode & 0o7777;
-        if let Ok(m) = u32::from_str_radix(spec, 8) { mode = m; }
-        else {
-            for clause in spec.split(',') {
-                let who_end = clause.find(|c| "+-=".contains(c)).unwrap_or(0);
-                let who = &clause[..who_end]; let op = clause[who_end..].chars().next().unwrap_or('+'); let perms = &clause[who_end + 1..];
-                let mut bits = 0;
-                for c in perms.chars() { bits |= match c { 'r' => 0o444, 'w' => 0o222, 'x' => 0o111, 's' => 0o4000, 't' => 0o1000, _ => 0 }; }
-                let mut mask = 0;
-                if who.is_empty() || who.contains('a') { mask = 0o7777; }
-                if who.contains('u') { mask |= 0o4700; } if who.contains('g') { mask |= 0o2070; } if who.contains('o') { mask |= 0o1007; }
-                let b = bits & mask;
-                match op { '+' => mode |= b, '-' => mode &= !b, _ => mode = (mode & !mask) | b }
-            }
-        }
-        let r = sys::chmod(p, mode);
-        if r < 0 { st = err("chmod", p, r); }
-    }
-    st
-}
-
-fn chown(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    if o.rest.len() < 2 { eprintln!("chown: missing operand"); return 1; }
-    let (u, g) = match o.rest[0].split_once(':') { Some((u, g)) => (u, Some(g)), None => (o.rest[0].as_str(), None) };
-    // u32::MAX leaves the id as it is: only for a part that was not given
-    let uid = if u.is_empty() { u32::MAX } else {
-        match u.parse().ok().or_else(|| users::by_name(u).map(|x| x.uid)) { Some(n) => n, None => { eprintln!("chown: invalid user: '{}'", u); return 1; } }
-    };
-    let gid = match g {
-        None => u32::MAX,
-        // `user:` means the user's own group
-        Some("") => if u.is_empty() { u32::MAX } else { users::by_uid(uid).map(|x| x.gid).unwrap_or(u32::MAX) },
-        Some(g) => match g.parse().ok().or_else(|| users::gid_by_name(g)) { Some(n) => n, None => { eprintln!("chown: invalid group: '{}'", g); return 1; } },
-    };
-    let mut st = 0;
-    fn walk(p: &str, uid: u32, gid: u32, rec: bool) -> i64 {
-        let r = sys::chown(p, uid, gid);
-        if rec && fs::is_dir(p) { if let Ok(es) = fs::read_dir(p) { for e in es { walk(&fs::join(p, &e.name), uid, gid, rec); } } }
-        r
-    }
-    for p in &o.rest[1..] { let r = walk(p, uid, gid, o.has('R')); if r < 0 { st = err("chown", p, r); } }
-    st
-}
-
-fn stat(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    let mut st = 0;
-    for p in &o.rest {
-        match sys::lstat(p) {
-            Ok(s) => {
-                let kind = if s.is_dir() { "directory" } else if s.is_link() { "symbolic link" } else if s.mode & sys::S_IFMT == sys::S_IFCHR { "character special file" } else { "regular file" };
-                println!("  File: {}", p);
-                println!("  Size: {:<12} Links: {:<6} Type: {}", s.size, s.nlink, kind);
-                println!(" Inode: {:<12} Device: tnuramfs", s.ino);
-                println!("Access: ({:04o}/{})  Uid: ({:>5}/{:>8})   Gid: ({:>5}/{:>8})", s.mode & 0o7777, util::mode_string(s.mode), s.uid, users::name_of(s.uid), s.gid, users::group_name(s.gid));
-                println!("Modify: {}", time::format_iso(s.mtime));
-            }
-            Err(e) => st = err("stat", p, e),
-        }
-    }
-    st
-}
-
-fn du(a: &[String]) -> i32 {
-    let o = opts(a, "d");
-    let human = o.has('h'); let summary = o.has('s');
-    fn size(p: &str, depth: usize, max: usize, human: bool, summary: bool) -> u64 {
-        let Ok(s) = sys::lstat(p) else { return 0 };
-        let mut t = s.size;
-        if s.is_dir() {
-            if let Ok(es) = fs::read_dir(p) { for e in es { t += size(&fs::join(p, &e.name), depth + 1, max, human, summary); } }
-            if !summary && depth <= max { println!("{}\t{}", if human { util::human_size(t) } else { format!("{}", (t + 1023) / 1024) }, p); }
-        }
-        t
-    }
-    let max = o.val('d').and_then(|d| d.parse().ok()).unwrap_or(usize::MAX);
-    let targets = if o.rest.is_empty() { vec![String::from(".")] } else { o.rest.clone() };
-    for t in &targets { let s = size(t, 0, max, human, summary); if summary || !fs::is_dir(t) { println!("{}\t{}", if human { util::human_size(s) } else { format!("{}", (s + 1023) / 1024) }, t); } }
-    0
-}
-
-fn df(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    let si = sys::sysinfo();
-    let total = si.total_kb * 1024; let used = si.fs_bytes;
-    let f = |v: u64| if o.has('h') { util::human_size(v) } else { format!("{}", v / 1024) };
-    println!("{:<14} {:>10} {:>10} {:>10} {:>5} {}", "Filesystem", if o.has('h') { "Size" } else { "1K-blocks" }, "Used", "Avail", "Use%", "Mounted on");
-    let root = fs::read_to_string("/proc/rootimage").unwrap_or_default();
-    let field = |k: &str| root.lines().find_map(|l| l.strip_prefix(k)).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-    if root.lines().any(|l| l == "fs=ext3") {
-        let bs = field("block_size=");
-        let (t, fr) = (field("blocks=") * bs, field("free_blocks=") * bs);
-        let dev = root.lines().find_map(|l| l.strip_prefix("device=")).unwrap_or("/dev/root");
-        println!("{:<14} {:>10} {:>10} {:>10} {:>4}% {}", dev, f(t), f(t - fr), f(fr), (t - fr) * 100 / t.max(1), "/");
-        println!("{:<14} {:>10} {:>10} {:>10} {:>4}% {}", "tmpfs", f(total), f(0), f(total), 0, "/tmp");
-    } else {
-        println!("{:<14} {:>10} {:>10} {:>10} {:>4}% {}", "tnuramfs", f(total), f(used), f(total.saturating_sub(used)), used * 100 / total.max(1), "/");
-    }
-    println!("{:<14} {:>10} {:>10} {:>10} {:>4}% {}", "devfs", f(0), f(0), f(0), 0, "/dev");
-    println!("{:<14} {:>10} {:>10} {:>10} {:>4}% {}", "proc", f(0), f(0), f(0), 0, "/proc");
-    // mounted volumes (USB sticks, other disks)
-    for l in fs::read_to_string("/proc/mounts").unwrap_or_default().lines() {
-        let w: Vec<&str> = l.split_whitespace().collect();
-        if w.len() < 3 || !w[0].starts_with("/dev/") || w[1] == "/" { continue; }
-        if let Ok((bs, blocks, free)) = sys::statfs(w[1]) {
-            let (t, fr) = (blocks * bs, free * bs);
-            println!("{:<14} {:>10} {:>10} {:>10} {:>4}% {}", w[0], f(t), f(t - fr.min(t)), f(fr), (t - fr.min(t)) * 100 / t.max(1), w[1]);
-        }
-    }
-    0
-}
-
-fn file(a: &[String]) -> i32 {
-    for p in &a[1..] {
-        let Ok(s) = sys::lstat(p) else { println!("{}: cannot open", p); continue };
-        let desc = if s.is_dir() { String::from("directory") } else if s.is_link() { format!("symbolic link to {}", sys::readlink(p).unwrap_or_default()) }
-            else if s.mode & sys::S_IFMT == sys::S_IFCHR { String::from("character special") }
-            else {
-                let d = fs::read(p).unwrap_or_default();
-                if d.is_empty() { String::from("empty") }
-                else if d.starts_with(b"\x7fELF") { String::from("ELF 64-bit LSB executable, x86-64, statically linked, FreeTNU") }
-                else if d.starts_with(b"#!") { format!("script, interpreter {}", String::from_utf8_lossy(&d[2..d.iter().position(|&c| c == b'\n').unwrap_or(d.len()).min(64)]).trim()) }
-                else if d.len() > 262 && &d[257..262] == b"ustar" { if p.ends_with(".tpkg") { String::from("FreeTNU package (tpkg, ustar)") } else { String::from("POSIX tar archive") } }
-                else if core::str::from_utf8(&d).is_ok() { String::from("UTF-8 text") }
-                else { String::from("data") }
-            };
-        println!("{}: {}", p, desc);
-    }
-    0
-}
-
 // ------------------------------------------------------------------ text
 
 fn echo(a: &[String]) -> i32 {
@@ -612,65 +303,7 @@ fn pgrep(a: &[String]) -> i32 {
     if found { 0 } else { 1 }
 }
 
-fn nl(a: &[String]) -> i32 { let o = opts(a, ""); let mut n = 1; for_inputs("nl", &o.rest, |_, d| for l in String::from_utf8_lossy(&d).lines() { if l.trim().is_empty() { println!(); } else { println!("{:6}\t{}", n, l); n += 1; } }) }
 fn rev(a: &[String]) -> i32 { let o = opts(a, ""); for_inputs("rev", &o.rest, |_, d| for l in String::from_utf8_lossy(&d).lines() { println!("{}", l.chars().rev().collect::<String>()); }) }
-
-fn diff(a: &[String]) -> i32 {
-    if a.len() < 3 { eprintln!("diff: missing operand"); return 2; }
-    let (x, y) = match (fs::read(&a[1]), fs::read(&a[2])) { (Ok(x), Ok(y)) => (lines_of(&x), lines_of(&y)), _ => { eprintln!("diff: cannot read input"); return 2; } };
-    // LCS-based line diff
-    let (n, m) = (x.len(), y.len());
-    if n * m > 4_000_000 { eprintln!("diff: files too large"); return 2; }
-    let mut t = vec![vec![0u16; m + 1]; n + 1];
-    for i in (0..n).rev() { for j in (0..m).rev() { t[i][j] = if x[i] == y[j] { t[i + 1][j + 1] + 1 } else { t[i + 1][j].max(t[i][j + 1]) }; } }
-    let (mut i, mut j, mut changed) = (0, 0, false);
-    let color = tnu::io::is_tty(1);
-    while i < n || j < m {
-        if i < n && j < m && x[i] == y[j] { i += 1; j += 1; }
-        else if j < m && (i == n || t[i][j + 1] >= t[i + 1][j]) { println!("{}+ {}{}", if color { "\x1b[32m" } else { "" }, y[j], if color { "\x1b[0m" } else { "" }); j += 1; changed = true; }
-        else { println!("{}- {}{}", if color { "\x1b[31m" } else { "" }, x[i], if color { "\x1b[0m" } else { "" }); i += 1; changed = true; }
-    }
-    changed as i32
-}
-
-fn cmp(a: &[String]) -> i32 {
-    if a.len() < 3 { eprintln!("cmp: missing operand"); return 2; }
-    let (x, y) = match (fs::read(&a[1]), fs::read(&a[2])) { (Ok(x), Ok(y)) => (x, y), _ => return 2 };
-    for (i, (p, q)) in x.iter().zip(y.iter()).enumerate() { if p != q { println!("{} {} differ: byte {}", a[1], a[2], i + 1); return 1; } }
-    if x.len() != y.len() { println!("cmp: EOF on {}", if x.len() < y.len() { &a[1] } else { &a[2] }); return 1; }
-    0
-}
-
-fn xxd(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    for_inputs("xxd", &o.rest, |_, d| {
-        for (i, ch) in d.chunks(16).enumerate() {
-            let mut hex = String::new();
-            for (j, b) in ch.iter().enumerate() { hex.push_str(&format!("{:02x}", b)); if j % 2 == 1 { hex.push(' '); } }
-            let asc: String = ch.iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' }).collect();
-            println!("{:08x}: {:<40} {}", i * 16, hex, asc);
-        }
-    })
-}
-
-fn base64(a: &[String]) -> i32 {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let o = opts(a, "");
-    for_inputs("base64", &o.rest, |_, d| {
-        if o.has('d') {
-            let mut out = Vec::new(); let mut acc = 0u32; let mut bits = 0;
-            for &c in d.iter() { let v = match T.iter().position(|&t| t == c) { Some(v) => v as u32, None => continue }; acc = (acc << 6) | v; bits += 6; if bits >= 8 { bits -= 8; out.push((acc >> bits) as u8); } }
-            tnu::io::flush(); tnu::io::write_all(1, &out);
-        } else {
-            let mut s = String::new();
-            for ch in d.chunks(3) {
-                let n = (ch[0] as u32) << 16 | (*ch.get(1).unwrap_or(&0) as u32) << 8 | *ch.get(2).unwrap_or(&0) as u32;
-                for k in 0..4 { if k <= ch.len() { s.push(T[((n >> (18 - 6 * k)) & 63) as usize] as char); } else { s.push('='); } }
-            }
-            for line in s.as_bytes().chunks(76) { println!("{}", core::str::from_utf8(line).unwrap()); }
-        }
-    })
-}
 
 /// The SHA-256 of a file ("-" = standard input), streamed in 1 MiB blocks
 fn sha256_file(f: &str, buf: &mut [u8]) -> Result<String, i64> {
@@ -785,42 +418,6 @@ fn more(a: &[String]) -> i32 {
     st
 }
 
-fn tar(a: &[String]) -> i32 {
-    if a.len() < 2 { eprintln!("Usage: tar -c|-x|-t [-v] -f ARCHIVE [FILES...]"); return 1; }
-    let o = opts(&[vec![String::new()], vec![format!("-{}", a[1].trim_start_matches('-'))], a[2..].to_vec()].concat(), "fC");
-    let Some(arch) = o.val('f') else { eprintln!("tar: -f ARCHIVE required"); return 1 };
-    let verbose = o.has('v');
-    if o.has('c') {
-        let mut out = Vec::new();
-        fn add(out: &mut Vec<u8>, p: &str, v: bool) {
-            let Ok(s) = sys::lstat(p) else { return };
-            let name = p.trim_start_matches('/');
-            if v { println!("{}", name); }
-            if s.is_dir() {
-                tnu::tar::write_entry(out, &format!("{}/", name), s.mode & 0o7777, b'5', &[]);
-                if let Ok(es) = fs::read_dir(p) { for e in es { add(out, &fs::join(p, &e.name), v); } }
-            } else if s.is_link() {
-                tnu::tar::write_entry(out, name, 0o777, b'2', &[]);
-            } else { tnu::tar::write_entry(out, name, s.mode & 0o7777, b'0', &fs::read(p).unwrap_or_default()); }
-        }
-        for p in &o.rest { add(&mut out, p, verbose); }
-        tnu::tar::finish(&mut out);
-        if let Err(e) = fs::write(arch, &out) { return err("tar", arch, e); }
-        return 0;
-    }
-    let data = match fs::read(arch) { Ok(d) => d, Err(e) => return err("tar", arch, e) };
-    let dest = o.val('C').unwrap_or(".").to_string();
-    for e in tnu::tar::read(&data) {
-        if o.has('t') { if verbose { println!("{} {:>8} {}", util::mode_string(e.mode | if e.kind == b'5' { sys::S_IFDIR } else { sys::S_IFREG }), e.data.len(), e.path); } else { println!("{}", e.path); } continue; }
-        if o.has('x') {
-            let p = fs::join(&dest, e.path.trim_start_matches('/'));
-            if verbose { println!("{}", e.path); }
-            match e.kind { b'5' => { let _ = fs::mkdir_p(&p, 0o755); } b'2' => { sys::symlink(&e.link, &p); } _ => { let _ = fs::mkdir_p(&fs::dirname(&p), 0o755); let _ = fs::write_mode(&p, &e.data, e.mode); sys::chmod(&p, e.mode); } }
-        }
-    }
-    0
-}
-
 // -------------------------------------------------------------- system
 
 fn uname(a: &[String]) -> i32 {
@@ -864,11 +461,40 @@ fn hostname(a: &[String]) -> i32 {
 fn whoami(_: &[String]) -> i32 { println!("{}", users::name_of(sys::geteuid())); 0 }
 
 fn id(a: &[String]) -> i32 {
-    let u = match a.get(1) { Some(n) => match users::by_name(n) { Some(u) => u, None => { eprintln!("id: '{}': no such user", n); return 1; } }, None => users::by_uid(sys::geteuid()).unwrap_or(users::User { name: format!("{}", sys::geteuid()), uid: sys::geteuid(), gid: sys::getgid(), gecos: String::new(), home: String::new(), shell: String::new() }) };
-    let gs = users::groups_of(&u.name);
-    print!("uid={}({}) gid={}({})", u.uid, u.name, u.gid, users::group_name(u.gid));
-    if !gs.is_empty() { print!(" groups={}", gs.join(",")); }
-    println!();
+    let (mut what, mut name, mut real, mut who) = (' ', false, false, None);
+    for x in &a[1..] {
+        match x.strip_prefix('-') {
+            Some(o) if !o.is_empty() && o != "-" => for c in o.chars() {
+                match c {
+                    'u' | 'g' | 'G' if what == ' ' || what == c => what = c,
+                    'n' => name = true, 'r' => real = true, 'a' => {}
+                    _ => { eprintln!("usage: id [-u | -g | -G] [-nr] [USER]"); return 1; }
+                }
+            },
+            _ => who = Some(x.clone()),
+        }
+    }
+    let me = who.is_none();
+    let u = match who {
+        Some(n) => match users::by_name(&n).or_else(|| users::by_uid(n.parse().ok()?)) { Some(u) => u, None => { eprintln!("id: '{}': no such user", n); return 1; } },
+        None => {
+            let uid = if real { sys::getuid() } else { sys::geteuid() };
+            let mut u = users::by_uid(uid).unwrap_or(users::User { name: format!("{}", uid), uid, gid: 0, gecos: String::new(), home: String::new(), shell: String::new() });
+            u.gid = if real { sys::getgid() } else { sys::getegid() };
+            u
+        }
+    };
+    // the groups this process has; for another user, those of the files
+    let mut gs: Vec<u32> = vec![u.gid];
+    let more: Vec<u32> = if me { sys::getgroups() } else { users::groups_of(&u.name).iter().filter_map(|g| users::gid_by_name(g)).collect() };
+    for g in more { if !gs.contains(&g) { gs.push(g); } }
+    let show = |n: u32, s: String| if name { s } else { format!("{}", n) };
+    match what {
+        'u' => println!("{}", show(u.uid, u.name.clone())),
+        'g' => println!("{}", show(u.gid, users::group_name(u.gid))),
+        'G' => println!("{}", gs.iter().map(|&g| show(g, users::group_name(g))).collect::<Vec<_>>().join(" ")),
+        _ => println!("uid={}({}) gid={}({}) groups={}", u.uid, u.name, u.gid, users::group_name(u.gid), gs.iter().map(|&g| format!("{}({})", g, users::group_name(g))).collect::<Vec<_>>().join(",")),
+    }
     0
 }
 
@@ -881,36 +507,6 @@ fn groups(a: &[String]) -> i32 {
 }
 
 fn who(_: &[String]) -> i32 { println!("{:<10} tty0         {}", users::name_of(sys::getuid()), time::format_iso(sys::sysinfo().boot_time)); 0 }
-
-fn date(a: &[String]) -> i32 {
-    let o = opts(a, "d");
-    let t = o.val('d').and_then(|d| d.trim_start_matches('@').parse().ok()).unwrap_or_else(time::now);
-    let utc = o.has('u');
-    let (tm, off, abbr) = if utc { (time::gmtime(t), 0, String::from("UTC")) } else { time::localtime(t) };
-    if let Some(f) = o.rest.iter().find(|r| r.starts_with('+')) {
-        let mut out = String::new(); let mut it = f[1..].chars();
-        while let Some(c) = it.next() {
-            if c != '%' { out.push(c); continue; }
-            match it.next() {
-                Some('Y') => out.push_str(&format!("{}", tm.year)), Some('m') => out.push_str(&format!("{:02}", tm.month)), Some('d') => out.push_str(&format!("{:02}", tm.day)),
-                Some('H') => out.push_str(&format!("{:02}", tm.hour)), Some('M') => out.push_str(&format!("{:02}", tm.min)), Some('S') => out.push_str(&format!("{:02}", tm.sec)),
-                Some('s') => out.push_str(&format!("{}", t)), Some('a') => out.push_str(time::WDAYS[tm.wday as usize]), Some('b') => out.push_str(time::MONTHS[tm.month as usize - 1]),
-                Some('F') => out.push_str(&format!("{}-{:02}-{:02}", tm.year, tm.month, tm.day)), Some('T') => out.push_str(&format!("{:02}:{:02}:{:02}", tm.hour, tm.min, tm.sec)),
-                Some('Z') => out.push_str(&abbr),
-                Some('z') => { let m = off.abs() / 60; out.push_str(&format!("{}{:02}{:02}", if off < 0 { '-' } else { '+' }, m / 60, m % 60)); }
-                Some('y') => out.push_str(&format!("{:02}", tm.year % 100)), Some('e') => out.push_str(&format!("{:2}", tm.day)),
-                Some('A') => out.push_str(["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][tm.wday as usize]),
-                Some('B') => out.push_str(["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][tm.month as usize - 1]),
-                Some('R') => out.push_str(&format!("{:02}:{:02}", tm.hour, tm.min)), Some('n') => out.push('\n'), Some('t') => out.push('\t'),
-                Some('%') => out.push('%'), Some(x) => { out.push('%'); out.push(x); } None => {}
-            }
-        }
-        println!("{}", out);
-    } else {
-        println!("{} {} {:2} {:02}:{:02}:{:02} {} {}", time::WDAYS[tm.wday as usize], time::MONTHS[tm.month as usize - 1], tm.day, tm.hour, tm.min, tm.sec, abbr, tm.year);
-    }
-    0
-}
 
 /// tzsetup [ZONE]: set the system time zone (FreeBSD's tzsetup(8)); without
 /// an argument, pick region, country and zone from menus (zone.tab).
@@ -1129,59 +725,6 @@ fn fstype(dev: &str) -> String {
     if le16(510) == 0xAA55 && &b[512..520] == b"EFI PART" { return String::new(); }
     String::new()
 }
-/// mount [-t type] [-o options] [-r|-w] <device> <directory>
-/// FAT (vfat) volumes are read-write, ext2/ext3 read-only; with no type the
-/// filesystem is detected.
-fn mount(a: &[String]) -> i32 {
-    let (mut ty, mut opts, mut pos) = (String::new(), String::new(), Vec::new());
-    let mut i = 1;
-    while i < a.len() {
-        match a[i].as_str() {
-            "-t" => { i += 1; ty = a.get(i).cloned().unwrap_or_default(); }
-            "-o" => { i += 1; if !opts.is_empty() { opts.push(','); } opts.push_str(a.get(i).map(|s| s.as_str()).unwrap_or("")); }
-            "-r" => { if !opts.is_empty() { opts.push(','); } opts.push_str("ro"); }
-            "-w" => { if !opts.is_empty() { opts.push(','); } opts.push_str("rw"); }
-            "-h" | "--help" => { println!("usage: mount [-t vfat|ext2|ext3] [-o ro,uid=N,gid=N,umask=NNN] <device> <directory>\n       mount            (list mounted filesystems)"); return 0; }
-            s if s.starts_with('-') => {}
-            s => pos.push(s.to_string()),
-        }
-        i += 1;
-    }
-    if pos.is_empty() { print!("{}", fs::read_to_string("/proc/mounts").unwrap_or_default()); return 0; }
-    if pos.len() != 2 { eprintln!("mount: usage: mount [-t type] [-o options] <device> <directory>"); return 1; }
-    if ty == "auto" { ty.clear(); }
-    let ro = opts.split(',').any(|o| o == "ro");
-    let mut r = sys::mount_data(&pos[0], &pos[1], &ty, if ro { sys::MS_RDONLY } else { 0 }, &opts);
-    // a write-protected disk (EACCES): read-only instead, as mount(8) does
-    if r == -13 && !ro {
-        r = sys::mount_data(&pos[0], &pos[1], &ty, sys::MS_RDONLY, &opts);
-        if r >= 0 { eprintln!("mount: {} is write-protected, mounted read-only", pos[0]); }
-    }
-    if r < 0 {
-        let why = match r { -15 => "not a block device".to_string(), -16 => "already mounted".to_string(), -19 => "unknown filesystem type".to_string(),
-            -22 => "wrong fs type, bad superblock, or unsupported filesystem (see dmesg)".to_string(), _ => sys::strerror(r).to_string() };
-        eprintln!("mount: {} on {}: {}", pos[0], pos[1], why);
-        return 32;
-    }
-    0
-}
-
-/// umount <directory|device>
-fn umount(a: &[String]) -> i32 {
-    let mut st = 0;
-    let targets: Vec<&String> = a[1..].iter().filter(|s| !s.starts_with('-')).collect();
-    if targets.is_empty() { eprintln!("umount: usage: umount <directory|device>"); return 1; }
-    let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
-    for t in targets {
-        // a device: its (last) mount point
-        let dir = mounts.lines().rev().filter_map(|l| { let mut w = l.split_whitespace(); Some((w.next()?, w.next()?)) })
-            .find(|(src, _)| *src == t.as_str()).map(|(_, d)| d.to_string()).unwrap_or_else(|| t.trim_end_matches('/').to_string());
-        let r = sys::umount(if dir.is_empty() { "/" } else { &dir });
-        if r < 0 { eprintln!("umount: {}: {}", t, if r == -22 { "not mounted" } else { sys::strerror(r) }); st = 32; }
-    }
-    st
-}
-
 fn loadkeys(a: &[String]) -> i32 {
     match a.get(1).map(|s| s.as_str()) {
         None => { println!("current keymap: {}\n(loadkeys -l lists the {} keymaps in {})", sys::get_keymap(), tnu::kbd::index("en").len(), tnu::kbd::DIR); 0 }

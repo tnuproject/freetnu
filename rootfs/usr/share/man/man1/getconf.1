@@ -1,0 +1,38 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt GETCONF 1
+.Os
+.Sh NAME
+.Nm getconf
+.Nd print limits of the system
+.Sh SYNOPSIS
+.Nm
+.Ar name
+.Sh DESCRIPTION
+.Nm
+prints the value of
+.Ar name :
+.Pp
+.Bl -tag -width _NPROCESSORS_ONLN -compact
+.It Li ARG_MAX
+bytes of arguments and environment
+.It Li CLK_TCK
+clock ticks in a second
+.It Li LONG_BIT
+bits of a long integer
+.It Li NAME_MAX , PATH_MAX
+length of a file name and of a path
+.It Li _NPROCESSORS_CONF , _NPROCESSORS_ONLN
+processors
+.It Li OPEN_MAX
+files a process may have open
+.It Li PAGESIZE , PAGE_SIZE
+bytes of a memory page
+.It Li PATH
+a search path that finds the standard commands
+.El
+.Sh EXIT STATUS
+0 on success, 1 for an unknown name, 2 without one.
+.Sh SEE ALSO
+.Xr nproc 1 ,
+.Xr sysctl 8

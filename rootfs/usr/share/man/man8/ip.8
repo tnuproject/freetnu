@@ -1,0 +1,46 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt IP 8
+.Os
+.Sh NAME
+.Nm ip
+.Nd show and change network addresses, links and routes
+.Sh SYNOPSIS
+.Nm
+.Op Fl br
+.Op Fl 6
+.Cm address | link | route | neighbour
+.Op Cm show
+.Nm
+.Cm address add | del
+.Ar address Ns / Ns Ar length
+.Cm dev
+.Ar interface
+.Nm
+.Cm link set
+.Ar interface
+.Cm up | down | mtu Ar n
+.Nm
+.Cm route add | del
+.Ar prefix | Cm default
+.Op Cm via Ar address
+.Op Cm dev Ar interface
+.Op Cm metric Ar n
+.Sh DESCRIPTION
+The part of the Linux command that scripts and people use most.
+Words may be shortened, as in
+.Li ip a .
+Changes last until the next start; see
+.Xr network.conf 5
+for the permanent configuration.
+.Bl -tag -width Ds
+.It Fl 6
+Only IPv6.
+.It Fl br
+One short line for each interface.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr netstat 1 ,
+.Xr ifconfig 8

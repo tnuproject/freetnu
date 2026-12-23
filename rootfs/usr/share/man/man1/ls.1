@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt LS 1
 .Os
 .Sh NAME
@@ -7,226 +7,257 @@
 .Nd list files and directories
 .Sh SYNOPSIS
 .Nm
-.Op Fl 1AaFRSdhlrt
-.Op Fl -color=never
+.Op Fl 1AaBbCcdFfGgHhiklLmNnopQqRrSstUuvXx
+.Op Fl I Ar pattern
+.Op Fl w Ar columns
+.Op Fl -color Ns Op = Ns Ar when
+.Op Fl -time-style Ns = Ns Ar style
+.Op Fl -group-directories-first
 .Op Ar
 .Sh DESCRIPTION
 .Nm
-lists each
+lists the
 .Ar file
-that is not a directory by name, and for each directory the files in it.
-Without operands the current directory is listed.
-Names that begin with a period are left out unless
-.Fl a
-or
-.Fl A
-is given.
+operands and what the directories among them contain; without operands, the
+current directory.
+Operands that are not directories come first.
+Names beginning with a dot are left out.
+On a terminal the names stand in columns, elsewhere one on each line.
 .Pp
-The operands are handled one after the other in the order they are
-written.
-When there is more than one, or with
-.Fl R ,
-the list of each directory comes after a line with its name and a colon,
-with an empty line in between.
-An operand that is a symbolic link to a directory is listed as that
-directory, unless
+What is listed:
+.Bl -tag -width Ds
+.It Fl a , -all
+Names beginning with a dot too.
+.It Fl A , -almost-all
+The same without
+.Pa \&.
+and
+.Pa .. .
+.It Fl B , -ignore-backups
+Leave out names ending in
+.Ql ~ .
+.It Fl d , -directory
+The directories themselves, not what they contain.
+.It Fl I Ar pattern , Fl -ignore Ns = Ns Ar pattern
+Leave out names that match the pattern.
+.Fl -hide Ns = Ns Ar pattern
+does the same.
+.It Fl R , -recursive
+Directories below as well.
+.It Fl H , -dereference-command-line
+Follow symbolic links given as operands.
+.It Fl L , -dereference
+Follow every symbolic link.
+.El
+.Pp
+What is shown of each file:
+.Bl -tag -width Ds
+.It Fl l
+The long format, see below.
+.It Fl g
+The long format without the owner.
+.It Fl o , G
+The long format without the group
+.Pq Fl o ;
+leave the group out
+.Pq Fl G .
+.It Fl n , -numeric-uid-gid
+The long format with user and group IDs.
+.It Fl i , -inode
+The inode number.
+.It Fl s , -size
+The blocks taken, in KiB.
+.It Fl h , -human-readable
+Sizes with K, M, G and so on, in powers of 1024.
+.It Fl -si
+The same in powers of 1000.
+.It Fl p , -indicator-style Ns = Ns Cm slash
+A slash after directories.
+.It Fl F , -classify
+A mark after the name:
+.Ql /
+directory,
+.Ql @
+symbolic link,
+.Ql |
+FIFO,
+.Ql =
+socket,
+.Ql *
+program.
+.It Fl b , -escape
+Blanks, tabs, new lines and backslashes as escape sequences.
+.It Fl Q , -quote-name
+Names in double quotes.
+.It Fl q , -hide-control-chars
+Control characters as
+.Ql \&? .
+This is the default on a terminal.
+.It Fl N , -literal
+Names as they are.
+.It Fl -color Ns Op = Ns Ar when
+Colours:
+.Cm always ,
+.Cm never
+or
+.Cm auto ,
+on a terminal only, which is the default.
+.El
+.Pp
+The order:
+.Bl -tag -width Ds
+.It Fl S
+By size, the largest first.
+.It Fl t
+By time, the newest first.
+.It Fl v
+By name, with numbers in it taken as numbers.
+.It Fl X
+By suffix.
+.It Fl U
+As the directory has them.
+.It Fl f
+As
+.Fl aU .
+.It Fl r , -reverse
+The other way round.
+.It Fl u , c
+Use the time of the last access
+.Pq Fl u
+or change of the inode
+.Pq Fl c
+instead of the last modification.
+Without
 .Fl l
-or
-.Fl d
-is given.
+this sorts by that time too.
+.It Fl -sort Ns = Ns Ar word , Fl -time Ns = Ns Ar word
+The same in words:
+.Cm none , size , time , version , extension , name ;
+.Cm atime , ctime , mtime .
+.It Fl -group-directories-first
+Directories before the rest.
+.El
 .Pp
-On a terminal the names are set in columns that read downwards, as many
-as fit its width.
-When the standard output is not a terminal there is one name per line.
-.Pp
-The options are as follows:
+The arrangement:
 .Bl -tag -width Ds
 .It Fl 1
-One name per line.
-.It Fl A
-Include names that begin with a period.
-.It Fl a
-Include names that begin with a period, and the directory itself and its
-parent,
-.Ql \&.
-and
-.Ql .. .
-.It Fl d
-List a directory operand itself, not what it holds.
-.It Fl F
-Mark the names: a slash after a directory, an at sign after a symbolic
-link and an asterisk after a regular file that somebody may execute.
-.It Fl h
-With
-.Fl l ,
-write sizes with a unit, a power of 1024:
-.Ql 512B ,
-.Ql 1.5K ,
-.Ql 23M .
-.It Fl l
-Long format, described below.
-.It Fl R
-List the directories found as well, to any depth.
-Symbolic links are not followed.
-The directories found below an operand come after all the operands.
-.It Fl r
-Reverse the order.
-.It Fl S
-Sort by size, largest first.
-.It Fl t
-Sort by time of last modification, newest first.
-With both
-.Fl t
-and
-.Fl S
-the time decides.
-.It Fl -color=never
-No colours.
+One name on each line.
+.It Fl C , x
+In columns, sorted downwards
+.Pq Fl C
+or across
+.Pq Fl x .
+.It Fl m
+One after the other with commas.
+.It Fl w Ar columns , Fl -width Ns = Ns Ar columns
+The width of the output.
+.It Fl -time-style Ns = Ns Ar style
+Dates in the long format:
+.Cm full-iso , long-iso , iso , locale
+or
+.Cm + Ns Ar format
+as for
+.Xr date 1 .
+.Fl -full-time
+is
+.Fl l
+with
+.Cm full-iso .
 .El
 .Pp
-Without
-.Fl S
+Names are sorted without regard to case and leading dots.
+If
+.Ev LC_ALL ,
+.Ev LC_COLLATE
 or
-.Fl t
-the names are sorted alphabetically without regard to case.
-Option letters may be joined
-.Pq Ql ls -la ,
-.Ql --
-ends the options, and options not listed here are ignored.
-.Ss Long format
-With
-.Fl l
-each file takes one line:
-.Bd -literal -offset indent
--rw-r--r-- 1 root     root     221 Dec 22 17:35 group
-.Ed
+.Ev LANG
+says
+.Li C
+or
+.Li POSIX
+they are sorted by their bytes.
+.Ss The long format
+A line has the type and mode, the number of links, the owner, the group, the
+size, the date and the name, with the target of a symbolic link after
+.Ql -> .
+Devices have their major and minor number in place of the size.
+A date more than about six months away has the year instead of the time.
+The first line of a directory,
+.Dq total ,
+is the space its files take in KiB.
 .Pp
-The fields are the type and permissions, the number of links, the owner,
-the group, the size in bytes, the month, day, hour and minute of the last
-modification in local time, and the name.
-A symbolic link is followed by
-.Ql ->
-and the path it holds.
-Owner and group are names from
-.Pa /etc/passwd
-and
-.Pa /etc/group ,
-or numbers when those files do not know them.
-.Pp
-The first character is the type:
-.Ql -
-regular file,
+The first letter is
 .Ql d
-directory,
+for a directory,
 .Ql l
-symbolic link,
+a symbolic link,
 .Ql c
-character device,
+and
 .Ql b
-block device,
+devices,
 .Ql p
-FIFO,
+a FIFO,
 .Ql s
-socket.
-Then come three groups of
-.Ql r ,
-.Ql w
-and
-.Ql x
-for the owner, the group and everyone else, with
+a socket and
 .Ql -
-for a permission that is not granted.
-In the place of the owner's
-.Ql x ,
+a file.
+In the mode,
 .Ql s
-stands for set-user-ID with execute permission and
-.Ql S
-for set-user-ID without it; in the place of the last
-.Ql x ,
+in place of
+.Ql x
+is set-user-ID or set-group-ID and
 .Ql t
-and
-.Ql T
-do the same for the sticky bit.
-.Pp
-The list of a directory begins with a line
-.Ql total Ar n ,
-the sum of the sizes of the files shown, each rounded up to whole
-kibibytes.
-.Ss Colours
-When the standard output is a terminal, names are coloured, in this order
-of precedence: directories bold blue, symbolic links bold cyan, character
-devices bold yellow, other files with an execute bit bold green, names
-ending in
-.Pa .tpkg
-or
-.Pa .tar
-bold red.
-.Sh FILES
-.Bl -tag -width Ds -compact
-.It Pa /etc/passwd , /etc/group
-Names of owners and groups.
+the sticky bit; they are capitals when the execute bit is missing.
+.Sh ENVIRONMENT
+.Bl -tag -width LC_COLLATE
+.It Ev COLUMNS
+The width when the output is not a terminal.
+.It Ev LC_ALL , LC_COLLATE , LANG
+The order of the names, see above.
+.It Ev NO_COLOR
+If set and not empty, no colours unless
+.Fl -color
+asks for them.
+.It Ev TERM
+With
+.Li dumb
+no colours either.
+.It Ev TZ
+The time zone of the dates.
 .El
 .Sh EXIT STATUS
-.Nm
-exits 0, or 1 when an operand does not exist or a directory could not be
-read.
+.Bl -tag -width Ds -compact
+.It 0
+Everything was listed.
+.It 1
+Something inside a directory could not be read.
+.It 2
+An operand could not be read, or an option is wrong.
+.El
 .Sh EXAMPLES
-Everything in
-.Pa /etc ,
-newest last, with readable sizes:
+The newest files last, with their sizes:
 .Pp
-.Dl ls -lahtr /etc
+.Dl ls -lhtr
 .Sh DIAGNOSTICS
 .Bl -diag
-.It "ls: cannot access 'file': No such file or directory"
-The operand could not be examined.
-.It "ls: directory: Permission denied"
-The directory could not be read.
+.It "ls: cannot access '%s': %s"
+The file does not exist or cannot be looked at.
+.It "ls: cannot open directory '%s': %s"
+The directory cannot be read.
 .El
 .Sh COMPATIBILITY
-Missing, among the options of other systems:
-.Fl C ,
-.Fl c ,
-.Fl g ,
-.Fl H ,
-.Fl i ,
-.Fl L ,
-.Fl m ,
-.Fl n ,
-.Fl o ,
-.Fl p ,
-.Fl q ,
-.Fl s ,
-.Fl T ,
-.Fl u ,
-.Fl x
-and every long option but
-.Fl -color=never ;
-.Fl -color=always
-does not force colours into a pipe.
-The
-.Ev LS_COLORS
+.Fl k , T ,
+.Fl -block-size
 and
-.Ev COLUMNS
-variables are not read.
+.Fl -quoting-style
+are accepted and change nothing.
+The colours are fixed:
+.Ev LS_COLORS
+is not read.
+Files with an access control list have no mark.
 .Sh SEE ALSO
 .Xr chmod 1 ,
+.Xr file 1 ,
 .Xr find 1 ,
 .Xr getfacl 1 ,
 .Xr stat 1
-.Sh BUGS
-Operands that are not directories are not gathered: each is formatted and
-sorted alone, so with
-.Fl l
-their columns do not line up and
-.Fl t
-does not order them.
-.Pp
-The two messages always give the reason shown above, whatever the real
-one is.
-.Pp
-The set-group-ID bit is not shown.
-The date has no year, however old the file is.
-Device files show a size, not their device numbers.
-A file with an access control list has no mark; see
-.Xr getfacl 1 .

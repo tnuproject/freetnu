@@ -102,6 +102,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         // setns: namespaces cannot be opened, so no descriptor is one
         308 => match get_fd(a) { Ok(_) => EINVAL, Err(e) => e },
         302 => sys_prlimit(a as u32, b as u32, c, d),
+        318 if c as u32 & !7 != 0 || c & 6 == 6 => EINVAL,
         318 => match uslice_mut(a, (b as usize).min(1 << 20)) { Ok(s) => { crate::fs::file::random_bytes(s); s.len() as i64 } Err(e) => e },
         322 => sys_execve(tf, a as i64, b, c, d, e),
         // FreeTNU private calls
@@ -907,6 +908,16 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
             let mut nargs = vec![interp.clone()];
             if let Some(x) = it.next() { let x = x.trim(); if !x.is_empty() { nargs.push(String::from(x)); } }
             nargs.push(at.virt.clone());
+            nargs.extend(args.iter().skip(1).cloned());
+            args = nargs;
+            at = match resolve_at(AT_FDCWD, &interp, true) { Ok(x) => x, Err(e) => return e };
+            depth += 1;
+            continue;
+        }
+        if let Some((interp, argv0)) = crate::binfmt::find(&at.virt, &data) {
+            if depth >= 4 { return -40; }
+            let mut nargs = vec![interp.clone(), at.virt.clone()];
+            if argv0 { nargs.push(args[0].clone()); }
             nargs.extend(args.iter().skip(1).cloned());
             args = nargs;
             at = match resolve_at(AT_FDCWD, &interp, true) { Ok(x) => x, Err(e) => return e };

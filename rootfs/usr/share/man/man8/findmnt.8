@@ -1,0 +1,30 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt FINDMNT 8
+.Os
+.Sh NAME
+.Nm findmnt
+.Nd list mounted file systems
+.Sh SYNOPSIS
+.Nm
+.Op Fl n
+.Op Fl o Ar columns
+.Op Fl t Ar type
+.Op Ar directory | device
+.Sh DESCRIPTION
+Lists what is mounted where, or only the file system of the argument.
+.Bl -tag -width Ds
+.It Fl n
+No heading.
+.It Fl o Ar columns
+Of
+.Li TARGET , SOURCE , FSTYPE , OPTIONS ,
+separated by commas.
+.It Fl t Ar type
+Only file systems of this type.
+.El
+.Sh EXIT STATUS
+0, or 1 if nothing matches.
+.Sh SEE ALSO
+.Xr df 1 ,
+.Xr mount 8

@@ -1,0 +1,23 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt CKSUM 1
+.Os
+.Sh NAME
+.Nm cksum
+.Nd print the CRC and size of files
+.Sh SYNOPSIS
+.Nm
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+prints the 32-bit CRC that POSIX describes, the number of bytes and the name of
+each
+.Ar file .
+Without operands it reads the standard input and prints no name.
+A CRC finds damage, not changes made on purpose; see
+.Xr sha256sum 1
+for that.
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr sha256sum 1

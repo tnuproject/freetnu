@@ -62,6 +62,9 @@ fn new_sock_fd(s: SocketRef, flags: u32) -> i64 {
 /// The network code asks for uid 0: what a capability gives.
 pub(super) fn net_uid(cap: u32) -> u32 { if capable(cap) { 0 } else { creds().0.max(1) } }
 
+/// May the caller change the network?
+pub fn net_admin() -> bool { capable(crate::proc::cred::CAP_NET_ADMIN) }
+
 fn sock_creds() -> socket::Creds { let (uid, gid) = creds(); socket::Creds { uid, gid, pid: proc::with_current(|p| p.tgid) } }
 
 fn sys_socket(domain: u16, ty: u32, proto: u32) -> i64 {
@@ -73,9 +76,9 @@ fn sys_socketpair(domain: u16, ty: u32, _proto: u32, out: u64) -> i64 {
     if let Err(e) = check(out, 8, true) { return e; }
     let c = sock_creds();
     let (a, b) = crate::net::with(|n| crate::net::unix::socketpair(n, ty & 0xf, c.uid, c.pid, c.gid));
-    let fa = new_sock_fd(Arc::new(SockHandle { id: a }), ty);
+    let fa = new_sock_fd(Arc::new(SockHandle { id: a, netlink: false }), ty);
     if fa < 0 { return fa; }
-    let fb = new_sock_fd(Arc::new(SockHandle { id: b }), ty);
+    let fb = new_sock_fd(Arc::new(SockHandle { id: b, netlink: false }), ty);
     if fb < 0 { close_fd(fa as u64); return fb; }
     let _ = put(out, [fa as i32, fb as i32]);
     0
@@ -99,6 +102,7 @@ fn sys_connect(tf: &mut TrapFrame, fd: u64, sa: u64, len: u64) -> i64 {
 }
 
 fn sys_accept(tf: &mut TrapFrame, fd: u64, sa: u64, lenp: u64, flags: u32) -> i64 {
+    if flags & !0x80800 != 0 { return EINVAL; } // SOCK_NONBLOCK, SOCK_CLOEXEC
     let (f, s) = match sock_of(fd) { Ok(x) => x, Err(e) => return e };
     let r = socket::accept(&s);
     f.lock().rd_seq += 1;
@@ -122,7 +126,7 @@ fn sys_sendto(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, flags: u32, to: u
     let data = match uslice(buf, len.min(1 << 24) as usize) { Ok(v) => v, Err(e) => return e };
     let dst = if to != 0 { match uslice(to, (tolen as usize).min(128)) { Ok(v) => Some(v.to_vec()), Err(e) => return e } } else { None };
     let nb = nonblock(&f);
-    let r = io_result(tf, socket::send(&s, &f, data, dst.as_deref(), flags, nb, alloc::vec::Vec::new()));
+    let r = io_result(tf, socket::send(&s, &f, data, dst.as_deref(), flags, nb, alloc::vec::Vec::new(), None));
     if r == EPIPE && flags & socket::MSG_NOSIGNAL == 0 { crate::proc::signal::send(proc::current_pid(), 13); }
     r
 }
@@ -165,8 +169,9 @@ fn sys_sendmsg(tf: &mut TrapFrame, fd: u64, msg: u64, flags: u32) -> i64 {
         match uslice(v[0], v[1] as usize) { Ok(b) => data.extend_from_slice(b), Err(e) => return e }
     }
     let dst = if name != 0 && namelen > 0 { match uslice(name, (namelen as usize).min(128)) { Ok(v) => Some(v.to_vec()), Err(e) => return e } } else { None };
-    // SCM_RIGHTS
+    // SCM_RIGHTS, SCM_CREDENTIALS
     let mut fds = alloc::vec::Vec::new();
+    let mut cred = None;
     if control != 0 && controllen >= 16 {
         let c = match uslice(control, controllen.min(4096) as usize) { Ok(c) => c.to_vec(), Err(e) => return e };
         let mut off = 0;
@@ -182,11 +187,22 @@ fn sys_sendmsg(tf: &mut TrapFrame, fd: u64, msg: u64, flags: u32) -> i64 {
                     match get_fd(fdn as u64) { Ok(x) => fds.push(x), Err(e) => return e }
                 }
             }
+            // who sends it: only the administrator may name another
+            if level == 1 && ty == 2 {
+                if len != 28 { return EINVAL; }
+                let v = |k: usize| u32::from_le_bytes(c[off + 16 + k * 4..off + 20 + k * 4].try_into().unwrap());
+                let (pid, uid, gid) = (v(0), proc::cred::real_id(v(1), false), proc::cred::real_id(v(2), true));
+                let (Some(uid), Some(gid)) = (uid, gid) else { return EINVAL };
+                let may = proc::with_current(|p| (p.tgid == pid || p.capable(CAP_SYS_ADMIN)) && ([p.uid, p.ruid, p.suid].contains(&uid) || p.capable(proc::cred::CAP_SETUID)) && ([p.gid, p.rgid, p.cred.sgid].contains(&gid) || p.capable(proc::cred::CAP_SETGID)));
+                if !may { return EPERM; }
+                if !proc::PROCS.lock().contains_key(&pid) { return ESRCH; }
+                cred = Some((pid, uid, gid));
+            }
             off += (len + 7) & !7;
         }
     }
     let nb = nonblock(&f);
-    let r = io_result(tf, socket::send(&s, &f, &data, dst.as_deref(), flags, nb, fds));
+    let r = io_result(tf, socket::send(&s, &f, &data, dst.as_deref(), flags, nb, fds, cred));
     if r == EPIPE && flags & socket::MSG_NOSIGNAL == 0 { crate::proc::signal::send(proc::current_pid(), 13); }
     r
 }
@@ -230,14 +246,36 @@ fn sys_recvmsg(tf: &mut TrapFrame, fd: u64, msg: u64, flags: u32) -> i64 {
             let _ = put(msg + 8, a.len() as u32);
         } else { let _ = put(msg + 8, 0u32); }
     }
-    // control messages: SCM_RIGHTS for passed descriptors. Only those the
-    // caller can be told about are installed; the others are closed
+    // control messages, as far as there is room for them
     let mut cused = 0u64;
     let mut mflags = if r.truncated { socket::MSG_TRUNC } else { 0 };
+    let mut tell = |level: i32, ty: i32, data: &[u8]| {
+        let room = if control == 0 { 0 } else { controllen.saturating_sub(cused) };
+        if room < 16 + data.len() as u64 { mflags |= socket::MSG_CTRUNC; return; }
+        let mut c = alloc::vec::Vec::with_capacity(16 + data.len());
+        c.extend_from_slice(&(16 + data.len() as u64).to_le_bytes());
+        c.extend_from_slice(&level.to_le_bytes());
+        c.extend_from_slice(&ty.to_le_bytes());
+        c.extend_from_slice(data);
+        let _ = put_bytes(control + cused, &c);
+        cused += ((c.len() as u64 + 7) & !7).min(room);
+    };
+    if let Some((pid, uid, gid)) = r.cred {
+        let (uid, gid) = proc::cred::view_ids(uid, gid);
+        tell(1, 2, &[pid.to_le_bytes(), uid.to_le_bytes(), gid.to_le_bytes()].concat()); // SCM_CREDENTIALS
+    }
+    if let Some((idx, dst)) = r.pktinfo {
+        match dst {
+            crate::net::IpAddr::V4(a) => tell(0, 8, &[idx.to_le_bytes(), a, a].concat()),
+            crate::net::IpAddr::V6(a) => tell(41, 50, &[&a[..], &idx.to_le_bytes()].concat()),
+        }
+    }
+    // SCM_RIGHTS: passed descriptors. Only those the caller can be told about
+    // are installed; the others are closed
     if !r.fds.is_empty() {
-        let room = if control == 0 { 0 } else { controllen.saturating_sub(16) / 4 };
+        let room = if control == 0 { 0 } else { controllen.saturating_sub(cused + 16) / 4 };
         let mut fit = (room as usize).min(r.fds.len());
-        if fit > 0 && check(control, 16 + fit * 4, true).is_err() { fit = 0; }
+        if fit > 0 && check(control + cused, 16 + fit * 4, true).is_err() { fit = 0; }
         let mut c = alloc::vec![0u8; 16];
         let cloexec = flags & 0x40000000 != 0; // MSG_CMSG_CLOEXEC
         let total = r.fds.len();
@@ -255,8 +293,8 @@ fn sys_recvmsg(tf: &mut TrapFrame, fd: u64, msg: u64, flags: u32) -> i64 {
             c[..8].copy_from_slice(&len.to_le_bytes());
             c[8..12].copy_from_slice(&1i32.to_le_bytes()); // SOL_SOCKET
             c[12..16].copy_from_slice(&1i32.to_le_bytes()); // SCM_RIGHTS
-            let _ = put_bytes(control, &c);
-            cused = ((len + 7) & !7).min(controllen);
+            let _ = put_bytes(control + cused, &c);
+            cused += ((len + 7) & !7).min(controllen - cused);
         }
     }
     let _ = put(msg + 40, cused);

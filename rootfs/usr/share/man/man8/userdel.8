@@ -1,117 +1,52 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt USERDEL 8
 .Os
 .Sh NAME
-.Nm userdel
+.Nm userdel ,
+.Nm deluser
 .Nd remove a user account
 .Sh SYNOPSIS
-.Nm
-.Op Fl r
+.Nm userdel
+.Op Fl fr
 .Ar name
+.Nm deluser
+.Op Fl -remove-home
+.Ar name
+.Nm deluser
+.Ar name
+.Ar group
 .Sh DESCRIPTION
-.Nm
-removes the line of the account
-.Ar name
-from
-.Pa /etc/passwd
-and from
-.Pa /etc/shadow .
-It must be run by root, and it refuses to remove the account
-.Ql root .
-.Pp
-The options are as follows:
+.Nm userdel
+removes the account, its password, its place in the groups and the group
+of the same name if nobody else is in it.
 .Bl -tag -width Ds
+.It Fl f
+Also when programs of the user are running.
 .It Fl r
-Also remove the home directory of the account, whatever directory
-.Xr passwd 5
-names, with everything in it.
+Remove the home directory too, if it belongs to the user, and the mail
+and
+.Xr cron 8
+tables.
 .El
 .Pp
-The option may come before or after
-.Ar name ;
-other arguments that begin with a hyphen are ignored, and so are names
-after the first.
+Files elsewhere stay and show the number of the user.
+The account with the ID 0 is never removed.
 .Pp
-.Nm
-does nothing else.
-In particular it leaves
-.Bl -bullet -compact
-.It
-.Pa /etc/group :
-the group of the user and the name of the user in the member lists of
-other groups;
-.It
-the processes of the user, which keep running;
-.It
-files of the user outside the home directory, such as the mailbox
-.Pa /var/mail/ Ns Ar name ;
-.It
-.Pa /var/log/lastlog. Ns Ar name
-and the time stamp of
-.Xr sudo 8 .
-.El
+.Nm deluser
+with two names takes the user out of the group.
 .Sh FILES
 .Bl -tag -width /etc/passwd -compact
 .It Pa /etc/passwd
+.It Pa /etc/group
 .It Pa /etc/shadow
 The account files.
+.It Pa /etc/.pwd.lock
+Held while they are changed; each file is replaced whole.
 .El
 .Sh EXIT STATUS
-.Ex -std
-.Sh EXAMPLES
-Remove the account
-.Ql bob
-and the home directory:
-.Pp
-.Dl userdel -r bob
-.Pp
-Then remove
-.Ql bob
-from
-.Pa /etc/group
-with an editor.
-.Sh DIAGNOSTICS
-.Bl -diag
-.It "userdel: removed %s"
-Success.
-.It "userdel: Permission denied"
-The caller is not root.
-.It "userdel: refusing to delete root"
-.It "userdel: user '%s' does not exist"
-.It "usage: userdel [-r] NAME"
-No name was given.
-.El
-.Sh COMPATIBILITY
-There is no
-.Fl f
-and no
-.Fl Z ;
-.Nm
-does not look whether the user is logged in.
+.Ex -std userdel deluser
 .Sh SEE ALSO
-.Xr group 5 ,
-.Xr passwd 5 ,
-.Xr shadow 5 ,
-.Xr useradd 8
-.Sh BUGS
-Because
-.Pa /etc/group
-is left alone, a user created later with the same name is at once a
-member of the groups the removed user was in, including
-.Ql wheel ,
-and the file then has two groups of that name.
-Edit the file after removing a user.
-.Pp
-The user ID of the removed account is given to the next new account
-when it was the highest; files that the removed user left behind then
-belong to the new one.
-.Pp
-With
-.Fl r ,
-the home directory is removed without a check of its name: for an
-account whose home is a system directory, such as
-.Pa /run/dbus
-of
-.Ql messagebus ,
-that directory is removed.
+.Xr groupadd 8 ,
+.Xr useradd 8 ,
+.Xr usermod 8

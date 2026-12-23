@@ -168,7 +168,7 @@ fn start(u: &mut Unit) {
     }
     if u.exec.is_empty() { u.state = St::Failed; u.exit_code = 127; return; }
     let env = vec![
-        String::from("PATH=/bin:/sbin:/usr/bin:/usr/sbin:/Applications/.bin"),
+        String::from("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin:/Applications/.bin"),
         String::from("TERM=freetnu"), String::from("HOME=/root"), String::from("LANG=C.UTF-8"),
     ];
     tnu::io::flush();
@@ -464,6 +464,11 @@ fn main() -> i32 {
         if k != "us" { load_keymap(k); }
     }
     status(OK, "Mounted /proc, /dev, /run, /tmp.");
+    // disks of the administrator's own; one that fails does not stop the boot
+    let tab = fs::read_to_string("/etc/fstab").unwrap_or_default();
+    if tab.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).any(|w| w.len() > 2 && !w[0].starts_with('#') && w[1] != "/" && !w.get(3).is_some_and(|o| o.split(',').any(|x| x == "noauto"))) {
+        if tnu::process::run(&["/bin/mount", "-a"]) == 0 { status(OK, "Mounted the file systems of /etc/fstab."); } else { status(FAIL, "Mounting the file systems of /etc/fstab (see above; mount -a tries again)."); }
+    }
     status(OK, "Reached target Local File Systems.");
 
     let mut units: Vec<Unit> = Vec::new();

@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt RM 1
 .Os
 .Sh NAME
@@ -7,85 +7,95 @@
 .Nd remove files
 .Sh SYNOPSIS
 .Nm
-.Op Fl fRrv
+.Op Fl dfIiRrv
+.Op Fl -interactive Ns Op = Ns Ar when
+.Op Fl -one-file-system
+.Op Fl -no-preserve-root
 .Ar
 .Sh DESCRIPTION
 .Nm
 removes each
 .Ar file .
-It never asks.
-A symbolic link is removed, not the file it points to.
-A directory is removed only with
+A symbolic link is removed itself, not what it points to.
+Directories are removed only with
+.Fl d
+or
 .Fl r .
+.Pp
+If the standard input is a terminal,
+.Nm
+asks before it removes a file the user may not write to.
+An answer that begins with
+.Ql y
+means yes.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
-.It Fl f
-Do not complain about files that do not exist or cannot be removed, and
-do not count them as errors; accept an empty list of files.
-.It Fl R , Fl r
-Remove directories and everything in them.
-The removal of a directory stops at the first file in it that cannot be
-removed.
-.It Fl v
-Print
-.Dq "removed 'file'"
-for each operand removed; files inside a directory are not listed.
+.It Fl d , -dir
+Remove empty directories too.
+.It Fl f , -force
+Never ask, and say nothing about files that do not exist.
+Other failures are still errors.
+An empty list of files is accepted.
+.It Fl i
+Ask about each file.
+.It Fl I
+Ask once if there are more than three files or
+.Fl r
+is given.
+.It Fl -interactive Ns Op = Ns Ar when
+.Cm never ,
+.Cm once
+.Pq as Fl I
+or
+.Cm always
+.Pq as Fl i ,
+the default.
+.It Fl -one-file-system
+With
+.Fl r ,
+leave out directories on other file systems.
+.It Fl -no-preserve-root
+Let
+.Fl r
+remove
+.Pa / .
+.It Fl r , R , -recursive
+Remove directories with all they contain.
+What cannot be removed is reported and the rest goes on.
+.It Fl v , -verbose
+Print a line for everything removed.
 .El
 .Pp
-Other options are ignored, among them
-.Fl i :
-.Ql rm -i
-removes at once.
-.Pp
-The operands
-.Pa /
+Of
+.Fl f ,
+.Fl i
 and
-.Pa /*
-are refused, whatever the options.
+.Fl I
+the last one counts.
+.Pa \&.
+and
+.Pa ..
+are never removed, nor is
+.Pa /
+without
+.Fl -no-preserve-root .
 .Sh EXIT STATUS
 .Ex -std
-With
-.Fl f ,
-only a refused operand and a directory without
-.Fl r
-count as errors.
+.Sh EXAMPLES
+Remove a file whose name begins with a dash:
+.Pp
+.Dl rm -- -name
 .Sh DIAGNOSTICS
 .Bl -diag
-.It "rm: missing operand"
-No file was named and
-.Fl f
-was not given.
-.It "rm: cannot remove 'file': No such file or directory"
-The file could not be removed, for the reason shown.
-.It "rm: cannot remove 'file': Is a directory"
-A directory needs
-.Fl r .
-.It "rm: refusing to remove '/' (use tnusnap rollback instead)"
-The operand was
-.Pa /
-or
-.Pa /* ;
-see
+.It "rm: no file given"
+There is no operand, and no
+.Fl f .
+.It "rm: refusing to remove '/' (to go back to an earlier system, use tnusnap)"
+See
 .Xr tnusnap 8 .
 .El
-.Sh COMPATIBILITY
-.Fl i ,
-.Fl I ,
-.Fl d
-and
-.Fl -one-file-system
-are missing.
 .Sh SEE ALSO
 .Xr rmdir 1 ,
+.Xr unlink 1 ,
 .Xr tnusnap 8
-.Sh BUGS
-Only the two spellings above protect the root directory;
-.Ql rm -r /.
-or
-.Ql rm -r //
-goes ahead.
-.Pp
-A file that cannot be examined is reported as
-.Dq "No such file or directory" ,
-whatever the reason.

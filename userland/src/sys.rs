@@ -31,12 +31,13 @@ pub const O_APPEND: u32 = 0o2000; pub const O_NONBLOCK: u32 = 0o4000; pub const 
 pub const O_CLOEXEC: u32 = 0o2000000;
 
 /// Build a NUL-terminated copy of `s` on the stack when short, else heap.
-pub fn cstr(s: &str) -> alloc::vec::Vec<u8> { let mut v = alloc::vec::Vec::with_capacity(s.len() + 1); v.extend_from_slice(s.as_bytes()); v.push(0); v }
+pub fn cstr(s: &str) -> alloc::vec::Vec<u8> { let mut v = alloc::vec::Vec::with_capacity(s.len() + 1); crate::io::push(&mut v, s); v.push(0); v }
 
 pub fn read(fd: i32, buf: &mut [u8]) -> i64 { unsafe { syscall3(SYS_READ, fd as u64, buf.as_mut_ptr() as u64, buf.len() as u64) } }
 pub fn write(fd: i32, buf: &[u8]) -> i64 { unsafe { syscall3(SYS_WRITE, fd as u64, buf.as_ptr() as u64, buf.len() as u64) } }
 pub fn open(path: &str, flags: u32, mode: u32) -> i64 { let p = cstr(path); unsafe { syscall3(SYS_OPEN, p.as_ptr() as u64, flags as u64, mode as u64) } }
 pub fn close(fd: i32) -> i64 { unsafe { syscall3(SYS_CLOSE, fd as u64, 0, 0) } }
+pub fn flock(fd: i32, op: i32) -> i64 { unsafe { syscall3(73, fd as u64, op as u64, 0) } }
 pub fn fsync(fd: i32) -> i64 { unsafe { syscall3(74, fd as u64, 0, 0) } }
 pub fn lseek(fd: i32, off: i64, whence: u32) -> i64 { unsafe { syscall3(SYS_LSEEK, fd as u64, off as u64, whence as u64) } }
 pub fn brk(addr: u64) -> u64 { unsafe { syscall3(SYS_BRK, addr, 0, 0) as u64 } }
@@ -70,6 +71,7 @@ pub fn unlink(p: &str) -> i64 { let c = cstr(p); unsafe { syscall3(SYS_UNLINK, c
 pub fn chmod(p: &str, mode: u32) -> i64 { let c = cstr(p); unsafe { syscall3(SYS_CHMOD, c.as_ptr() as u64, mode as u64, 0) } }
 pub fn chown(p: &str, uid: u32, gid: u32) -> i64 { let c = cstr(p); unsafe { syscall3(SYS_CHOWN, c.as_ptr() as u64, uid as u64, gid as u64) } }
 pub fn getuid() -> u32 { unsafe { syscall3(SYS_GETUID, 0, 0, 0) as u32 } }
+pub fn getgroups() -> alloc::vec::Vec<u32> { let mut b = [0u32; 256]; let n = unsafe { syscall3(115, 256, b.as_mut_ptr() as u64, 0) }; b[..n.max(0) as usize].to_vec() }
 pub fn getgid() -> u32 { unsafe { syscall3(SYS_GETGID, 0, 0, 0) as u32 } }
 pub fn setuid(u: u32) -> i64 { unsafe { syscall3(SYS_SETUID, u as u64, 0, 0) } }
 pub fn setgid(g: u32) -> i64 { unsafe { syscall3(SYS_SETGID, g as u64, 0, 0) } }
@@ -181,21 +183,28 @@ pub fn clock_monotonic_ms() -> u64 { let mut t = [0u64; 2]; unsafe { syscall3(SY
 
 pub fn strerror(e: i64) -> &'static str {
     match -e {
-        1 => "Operation not permitted", 2 => "No such file or directory", 3 => "No such process",
-        4 => "Interrupted system call", 5 => "I/O error", 7 => "Argument list too long", 8 => "Exec format error",
-        9 => "Bad file descriptor", 10 => "No child processes", 11 => "Resource temporarily unavailable",
-        12 => "Cannot allocate memory", 13 => "Permission denied", 14 => "Bad address", 16 => "Device or resource busy",
-        17 => "File exists", 18 => "Invalid cross-device link", 20 => "Not a directory", 21 => "Is a directory",
-        22 => "Invalid argument", 24 => "Too many open files", 25 => "Inappropriate ioctl for device",
-        28 => "No space left on device", 29 => "Illegal seek", 30 => "Read-only file system", 32 => "Broken pipe", 34 => "Result too large",
-        36 => "File name too long", 38 => "Function not implemented", 39 => "Directory not empty",
-        40 => "Too many levels of symbolic links", 61 => "No data available", 62 => "Timer expired", 71 => "Protocol error",
-        88 => "Socket operation on non-socket", 90 => "Message too long", 93 => "Protocol not supported", 95 => "Operation not supported",
-        97 => "Address family not supported by protocol", 98 => "Address already in use", 99 => "Cannot assign requested address",
-        100 => "Network is down", 101 => "Network is unreachable", 103 => "Software caused connection abort", 104 => "Connection reset by peer",
-        105 => "No buffer space available", 106 => "Transport endpoint is already connected", 107 => "Transport endpoint is not connected",
-        110 => "Connection timed out", 111 => "Connection refused", 113 => "No route to host", 114 => "Operation already in progress",
-        115 => "Operation now in progress", _ => "Unknown error",
+        1 => "Operation not permitted", 2 => "No such file or directory", 3 => "No such process", 4 => "Interrupted system call",
+        5 => "I/O error", 6 => "No such device or address", 7 => "Argument list too long", 8 => "Exec format error",
+        9 => "Bad file descriptor", 10 => "No child processes", 11 => "Resource temporarily unavailable", 12 => "Cannot allocate memory",
+        13 => "Permission denied", 14 => "Bad address", 15 => "Block device required", 16 => "Device or resource busy",
+        17 => "File exists", 18 => "Invalid cross-device link", 19 => "No such device", 20 => "Not a directory",
+        21 => "Is a directory", 22 => "Invalid argument", 23 => "Too many open files in system", 24 => "Too many open files",
+        25 => "Inappropriate ioctl for device", 26 => "Text file busy", 27 => "File too large", 28 => "No space left on device",
+        29 => "Illegal seek", 30 => "Read-only file system", 31 => "Too many links", 32 => "Broken pipe",
+        33 => "Numerical argument out of domain", 34 => "Result too large", 35 => "Resource deadlock avoided", 36 => "File name too long",
+        37 => "No locks available", 38 => "Function not implemented", 39 => "Directory not empty", 40 => "Too many levels of symbolic links",
+        42 => "No message of desired type", 43 => "Identifier removed", 61 => "No data available", 62 => "Timer expired",
+        71 => "Protocol error", 74 => "Bad message", 75 => "Value too large for defined data type", 84 => "Invalid or incomplete multibyte character",
+        88 => "Socket operation on non-socket", 89 => "Destination address required", 90 => "Message too long", 91 => "Protocol wrong type for socket",
+        92 => "Protocol not available", 93 => "Protocol not supported", 94 => "Socket type not supported", 95 => "Operation not supported",
+        96 => "Protocol family not supported", 97 => "Address family not supported by protocol", 98 => "Address already in use", 99 => "Cannot assign requested address",
+        100 => "Network is down", 101 => "Network is unreachable", 102 => "Network dropped connection on reset", 103 => "Software caused connection abort",
+        104 => "Connection reset by peer", 105 => "No buffer space available", 106 => "Transport endpoint is already connected", 107 => "Transport endpoint is not connected",
+        108 => "Cannot send after transport endpoint shutdown", 110 => "Connection timed out", 111 => "Connection refused", 112 => "Host is down",
+        113 => "No route to host", 114 => "Operation already in progress", 115 => "Operation now in progress", 116 => "Stale file handle",
+        117 => "Structure needs cleaning", 122 => "Disk quota exceeded", 123 => "No medium found", 124 => "Wrong medium type",
+        125 => "Operation canceled", 130 => "Owner died", 131 => "State not recoverable", 132 => "Operation not possible due to RF-kill",
+        _ => "Unknown error",
     }
 }
 pub fn geteuid() -> u32 { unsafe { syscall3(107, 0, 0, 0) as u32 } }
@@ -263,6 +272,13 @@ pub fn signal(sig: i32, h: Sig) -> i64 {
 pub fn is_ignored(sig: i32) -> bool { let mut o = [0u64; 4]; unsafe { syscall6(13, sig as u64, 0, o.as_mut_ptr() as u64, 8, 0, 0); } o[0] == 1 }
 
 pub fn fcntl(fd: i32, cmd: i32, arg: u64) -> i64 { unsafe { syscall3(72, fd as u64, cmd as u64, arg) } }
+/// utimensat(2): (seconds, nanoseconds) of access and modification.
+pub fn utimens(p: &str, a: (u64, u64), m: (u64, u64), nofollow: bool) -> i64 {
+    let c = cstr(p); let t = [a.0, a.1, m.0, m.1];
+    unsafe { syscall6(280, -100i64 as u64, c.as_ptr() as u64, t.as_ptr() as u64, if nofollow { 0x100 } else { 0 }, 0, 0) }
+}
+pub fn mknod(p: &str, mode: u32, dev: u64) -> i64 { let c = cstr(p); unsafe { syscall3(133, c.as_ptr() as u64, mode as u64, dev) } }
+pub fn ftruncate(fd: i32, len: u64) -> i64 { unsafe { syscall3(77, fd as u64, len, 0) } }
 pub fn umask(m: u32) -> u32 { unsafe { syscall3(95, m as u64, 0, 0) as u32 } }
 pub fn memfd(name: &str) -> i64 { let n = cstr(name); unsafe { syscall3(319, n.as_ptr() as u64, 0, 0) } }
 /// May this process read (4), write (2) or run (1) the file? With its effective ids.

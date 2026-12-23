@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt TPKG.CONF 5
 .Os
 .Sh NAME
@@ -31,7 +31,9 @@ Take a snapshot of the system before packages are unpacked by
 and
 .Cm upgrade ,
 and before packages are removed by
-.Cm remove .
+.Cm remove
+and
+.Cm autoremove .
 The snapshot has the type
 .Li pre-tpkg
 and the name
@@ -40,8 +42,8 @@ or
 .Li pre-remove ;
 .Xr tnusnap 8
 lists it and rolls back to it.
-A snapshot is a full copy of the system directories, so it takes time and
-space.
+It holds the system without the files of users and takes little space; the last
+three of this type are kept.
 .It Cm KeepCache=yes
 Keep downloaded package files in
 .Pa /var/tpkg/cache

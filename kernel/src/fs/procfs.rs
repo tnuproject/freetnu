@@ -48,6 +48,10 @@ pub fn init() {
     let _ = vfs::write_file("/proc/sys/user/max_mnt_namespaces", b"15000\n", 0o444);
     let _ = vfs::mkdir_p("/proc/sys/vm", 0o555, 0, 0);
     let _ = vfs::write_file("/proc/sys/vm/overcommit_memory", b"0\n", 0o444);
+    let _ = vfs::mkdir_p("/proc/sys/debug", 0o555, 0, 0);
+    let _ = vfs::create("/proc/sys/debug/exception-trace", Kind::Proc(ProcFile::FaultTrace), 0o644, 0, 0);
+    let _ = vfs::mkdir_p("/proc/sys/fs/inotify", 0o555, 0, 0);
+    for (n, v) in [("max_user_watches", "524288\n"), ("max_user_instances", "1024\n"), ("max_queued_events", "16384\n")] { let _ = vfs::write_file(&format!("/proc/sys/fs/inotify/{}", n), v.as_bytes(), 0o444); }
     let _ = vfs::mkdir_p("/proc/sys/net/ipv4", 0o555, 0, 0);
     let _ = vfs::write_file("/proc/sys/net/ipv4/ip_forward", b"0\n", 0o444);
     if let Ok(n) = vfs::lookup("/proc", true) { vfs::PROC_ROOT_INO.store(n.ino, core::sync::atomic::Ordering::Relaxed); }
@@ -94,7 +98,7 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
         add("stat", Kind::Proc(ProcFile::PidStat(pid)), 0o444);
         add("status", Kind::Proc(ProcFile::PidStatus(pid)), 0o444);
         add("cmdline", Kind::Proc(ProcFile::PidCmdline(pid)), 0o444);
-        add("comm", Kind::Proc(ProcFile::PidComm(pid)), 0o444);
+        add("comm", Kind::Proc(ProcFile::PidComm(pid)), 0o644);
         add("maps", Kind::Proc(ProcFile::PidMaps(pid)), 0o444);
         add("environ", Kind::Proc(ProcFile::PidEnviron(pid)), 0o400);
         add("mounts", Kind::Proc(ProcFile::PidMounts(pid)), 0o444);
@@ -313,12 +317,14 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
         | ProcFile::NetUdp6 | ProcFile::NetIfInet6 | ProcFile::NetIpv6Route | ProcFile::NetUnix | ProcFile::NetWireless | ProcFile::NetWlan => {
             crate::net::procfs(p, &mut s);
         }
+        ProcFile::NetAttr(i, a) => s.push_str(&crate::net::sysfs::read(i, a).unwrap_or_default()),
         ProcFile::PidStatus(pid) => pid_status(pid, &mut s),
         ProcFile::PidEnviron(pid) => return block(pid, true).unwrap_or_default(),
         ProcFile::PidCmdline(pid) => match block(pid, false) {
             Some(b) if !b.is_empty() => return b,
             _ => if let Some(p) = crate::proc::PROCS.lock().get(&pid) { if p.space.is_some() { for a in &p.cmdline { s.push_str(a); s.push('\0'); } } }
         },
+        ProcFile::FaultTrace => s.push_str(if crate::trap::TRACE_FAULTS.load(core::sync::atomic::Ordering::Relaxed) { "1\n" } else { "0\n" }),
         ProcFile::PidAuxZero(_) => s.push_str("0\n"),
         ProcFile::PidOom(_) => s.push_str("4294967295\n"), // loginuid: not set
         ProcFile::PidIo(_) => s.push_str("rchar: 0\nwchar: 0\nsyscr: 0\nsyscw: 0\nread_bytes: 0\nwrite_bytes: 0\ncancelled_write_bytes: 0\n"),

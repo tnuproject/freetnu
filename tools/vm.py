@@ -15,7 +15,7 @@
 The guest listens on ports P (serial) and P+1 (monitor), P from --port or
 VM_PORT (4660). Its log and pid are in build/test/vm-P.*
 """
-import os, re, random, shutil, signal, socket, struct, subprocess, sys, time, zlib
+import json, os, re, random, shutil, signal, socket, struct, subprocess, sys, time, zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 args = sys.argv[1:]
 PORT = int(os.environ.get("VM_PORT", "4660"))
@@ -60,7 +60,7 @@ def start(a):
     while a: assert a[0] in o, a[0]; o[a[0]] = a[1]; a = a[2:]
     q = ["qemu-system-x86_64", "-machine", "q35", "-cpu", o["--cpu"], "-m", o["--mem"], "-smp", o["--smp"], "-display", "none", "-vga", "std",
          "-no-reboot", "-boot", o["--boot"], "-serial", f"tcp:127.0.0.1:{PORT},server=on,wait=off,logfile={BASE}.log",
-         "-monitor", f"tcp:127.0.0.1:{PORT+1},server=on,wait=off", "-device", "usb-ehci", "-device", "usb-tablet",
+         "-monitor", f"tcp:127.0.0.1:{PORT+1},server=on,wait=off", "-qmp", f"unix:{BASE}.qmp,server=on,wait=off", "-device", "qemu-xhci", "-device", "usb-tablet",
          "-netdev", "user,id=n0", "-device", "e1000e,netdev=n0"]
     if iso != "none": q += ["-cdrom", iso]
     if o["--disk"]: q += ["-drive", f"file={o['--disk']},if=none,id=d0", "-device", "ide-hd,drive=d0,bus=ide.0,serial=TESTDISK1"]
@@ -75,7 +75,7 @@ def start(a):
 def run(cmd, secs):
     s = connect(PORT)
     m = f"ZZ{random.randrange(10**6)}Q"
-    s.sendall((cmd + f'; echo {m}""=$?\n').encode())
+    s.sendall((cmd + (" " if cmd.rstrip().endswith("&") else "; ") + f'echo {m}""=$?\n').encode())
     out, ok = read_until(s, lambda t: re.search(m + r"=\d+", t), secs)
     s.close()
     out = re.sub(r"^.*?" + m + r'""=\$\?\n', "", out, count=1, flags=re.S)
@@ -99,7 +99,7 @@ def shot(png):
     chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
     open(png, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
 
-KEYS = {" ": "spc", "\n": "ret", "-": "minus", ".": "dot", "/": "slash", ",": "comma", "=": "equal", "_": "shift-minus", ":": "shift-semicolon"}
+KEYS = {" ": "spc", "\n": "ret", "-": "minus", ".": "dot", "/": "slash", ",": "comma", "=": "equal", "_": "shift-minus", ":": "shift-semicolon", ";": "semicolon", ">": "shift-dot", "<": "shift-comma", "|": "shift-backslash", "\\": "backslash", "&": "shift-7", "*": "shift-8", "(": "shift-9", ")": "shift-0", "!": "shift-1", "@": "shift-2", "#": "shift-3", "$": "shift-4", "%": "shift-5", "+": "shift-equal", "'": "apostrophe", '"': "shift-apostrophe", "?": "shift-slash", "~": "shift-grave_accent", "`": "grave_accent", "[": "bracket_left", "]": "bracket_right", "{": "shift-bracket_left", "}": "shift-bracket_right"}
 def main():
     if not args: sys.exit(__doc__)
     c, a = args[0], args[1:]
@@ -122,8 +122,18 @@ def main():
     elif c == "click":
         r = re.search(rb"^(\d+) (\d+)$", open(BASE + ".ppm", "rb").read(40), re.M) if os.path.exists(BASE + ".ppm") else None
         w, h = (int(r[1]), int(r[2])) if r else (1280, 800)
-        mon(f"mouse_move {int(a[0]) * 32767 // w} {int(a[1]) * 32767 // h}"); time.sleep(.2)
-        mon("mouse_button 1"); time.sleep(.1); mon("mouse_button 0")
+        # the monitor's mouse_move is relative: absolute positions go through QMP
+        q = socket.socket(socket.AF_UNIX); q.connect(BASE + ".qmp"); f = q.makefile("rw")
+        def ask(cmd, **args):
+            f.write(json.dumps({"execute": cmd, "arguments": args}) + "\n"); f.flush()
+            while True:
+                r = json.loads(f.readline())
+                if "return" in r or "error" in r: return r
+        f.readline(); ask("qmp_capabilities")
+        ev = lambda *e: ask("input-send-event", events=list(e))
+        ev(*({"type": "abs", "data": {"axis": n, "value": int(v) * 32767 // m}} for n, v, m in (("x", a[0], w), ("y", a[1], h)))); time.sleep(.2)
+        for _ in range(int(a[2]) if len(a) > 2 else 1):
+            for down in (True, False): ev({"type": "btn", "data": {"button": "left", "down": down}}); time.sleep(.08)
     elif c == "shot": shot(a[0])
     elif c == "mon": print(mon(" ".join(a)))
     elif c == "stop":

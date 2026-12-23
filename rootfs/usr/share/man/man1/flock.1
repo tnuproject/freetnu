@@ -1,0 +1,45 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt FLOCK 1
+.Os
+.Sh NAME
+.Nm flock
+.Nd hold a lock while a command runs
+.Sh SYNOPSIS
+.Nm
+.Op Fl nsux
+.Op Fl w Ar seconds
+.Op Fl E Ar status
+.Ar file command Op Ar argument ...
+.Nm
+.Op Fl nsux
+.Ar file Fl c Ar command
+.Nm
+.Op Fl nsux
+.Ar descriptor
+.Sh DESCRIPTION
+.Nm
+locks
+.Ar file ,
+creating it if needed, runs the command and lets the lock go.
+The last form locks a file the shell has open.
+.Bl -tag -width Ds
+.It Fl E Ar status
+Exit status when the lock is not obtained; default 1.
+.It Fl c Ar command
+Run
+.Ar command
+with the shell.
+.It Fl n
+Do not wait.
+.It Fl s
+A shared lock.
+.It Fl u
+Drop a lock.
+.It Fl w Ar seconds
+Wait at most that long.
+.It Fl x
+An exclusive lock, the default.
+.El
+.Sh EXIT STATUS
+That of the command, or 1 if the lock was not obtained.

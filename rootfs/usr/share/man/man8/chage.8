@@ -1,0 +1,54 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt CHAGE 8
+.Os
+.Sh NAME
+.Nm chage
+.Nd how long a password and an account are good
+.Sh SYNOPSIS
+.Nm
+.Fl l
+.Ar user
+.Nm
+.Op Fl d Ar date
+.Op Fl E Ar date
+.Op Fl I Ar days
+.Op Fl m Ar days
+.Op Fl M Ar days
+.Op Fl W Ar days
+.Ar user
+.Sh DESCRIPTION
+.Nm
+shows
+.Pq Fl l
+or changes the dates in
+.Xr shadow 5 .
+A date is
+.Ar YYYY-MM-DD
+or the days since 1970, and \-1 stands for never.
+.Bl -tag -width Ds
+.It Fl d Ar date
+The day of the last change of the password.
+With 0 it has to be changed at the next login.
+.It Fl E Ar date
+The account cannot be used from this day on.
+.It Fl M Ar days
+The password must be changed after so many days.
+.It Fl m , I , W Ar days
+The days before it may be changed again, after which an old password
+closes the account, and of warning.
+They are kept for programs that look at them;
+.Xr login 8
+does not.
+.El
+.Sh FILES
+.Bl -tag -width /etc/shadow -compact
+.It Pa /etc/shadow
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr passwd 1 ,
+.Xr shadow 5 ,
+.Xr login 8 ,
+.Xr usermod 8

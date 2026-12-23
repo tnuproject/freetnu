@@ -1,0 +1,37 @@
+# The website: site/ and the manual, for the latest release.
+name: website
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", "tools/mksite.py", "rootfs/usr/share/man/**", "docs/screenshots/**", ".github/workflows/pages.yml"]
+  workflow_run:
+    workflows: [build-and-release]
+    types: [completed]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  site:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mandoc
+      - run: python3 tools/mksite.py build/site
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/site
+      - id: deploy
+        uses: actions/deploy-pages@v4

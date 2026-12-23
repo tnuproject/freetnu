@@ -1,0 +1,35 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt PASTE 1
+.Os
+.Sh NAME
+.Nm paste
+.Nd join the lines of files side by side
+.Sh SYNOPSIS
+.Nm
+.Op Fl s
+.Op Fl d Ar list
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+prints lines made of the first lines of all files, then of the second lines,
+and so on, with tabs between them.
+.Ql -
+is the standard input; given several times, its lines are taken in turn.
+.Bl -tag -width Ds
+.It Fl d Ar list
+Use these characters in turn instead of the tab.
+.Li \en , \et
+and
+.Li \e0
+are a new line, a tab and nothing.
+.It Fl s
+Join the lines of each file into one.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+.Dl seq 5 | paste -sd+ -
+.Sh SEE ALSO
+.Xr cut 1 ,
+.Xr join 1

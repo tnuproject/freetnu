@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt SYSINSTALL 8
 .Os
 .Sh NAME
@@ -289,8 +289,8 @@ Without the lines for
 With a changed comment above the repository
 .Li local .
 .It Pa /etc/fstab
-A description of the two file systems, for the reader.
-No program reads it.
+The two file systems of the new system; see
+.Xr fstab 5 .
 .El
 .Pp
 These are left out of the new system:
@@ -403,6 +403,7 @@ partition is too small or the disk failed.
 .El
 .Sh SEE ALSO
 .Xr kbdmap 1 ,
+.Xr fstab 5 ,
 .Xr vconsole.conf 5 ,
 .Xr wlan.conf 5 ,
 .Xr boot 7 ,

@@ -122,21 +122,21 @@ impl Dw {
 // ------------------------------------------------------------------ HID report descriptors
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind { Input, Output, Feature }
+pub(super) enum Kind { Input, Output, Feature }
 
 #[derive(Clone)]
-struct Field {
-    kind: Kind, rid: u8, bit: usize, size: usize, page: u16, usage: u16,
-    lmin: i32, lmax: i32, pmin: i32, pmax: i32, exp: i32, unit: u32, variable: bool, relative: bool,
+pub(super) struct Field {
+    pub(super) kind: Kind, pub(super) rid: u8, bit: usize, size: usize, pub(super) page: u16, pub(super) usage: u16,
+    pub(super) lmin: i32, pub(super) lmax: i32, pmin: i32, pmax: i32, exp: i32, unit: u32, pub(super) variable: bool, pub(super) relative: bool,
     /// innermost application/logical collection (page, usage), and the finger index (PTP)
-    top: (u16, u16), finger: Option<usize>, in_finger: bool,
+    pub(super) top: (u16, u16), finger: Option<usize>, in_finger: bool,
 }
 
 fn sext(v: u32, bytes: usize) -> i32 {
     match bytes { 1 => v as u8 as i8 as i32, 2 => v as u16 as i16 as i32, _ => v as i32 }
 }
 
-fn parse_descriptor(d: &[u8]) -> Vec<Field> {
+pub(super) fn parse_descriptor(d: &[u8]) -> Vec<Field> {
     let mut out = Vec::new();
     // globals
     let (mut page, mut lmin, mut lmax, mut pmin, mut pmax, mut exp, mut unit, mut size, mut count, mut rid) = (0u16, 0i32, 0i32, 0i32, 0i32, 0i32, 0u32, 0usize, 0usize, 0u8);
@@ -259,7 +259,7 @@ fn set_bits(r: &mut [u8], bit: usize, size: usize, v: u32) {
     }
 }
 
-fn value(f: &Field, r: &[u8]) -> i32 {
+pub(super) fn value(f: &Field, r: &[u8]) -> i32 {
     let v = get_bits(r, f.bit, f.size);
     if f.lmin < 0 && f.size < 32 && v & (1 << (f.size - 1)) != 0 { (v | !((1u32 << f.size) - 1)) as i32 } else { v as i32 }
 }
@@ -525,20 +525,35 @@ fn handle(p: &mut Pad, r: &[u8]) {
             return;
         }
     }
-    // mouse: relative X/Y, wheel, AC pan, buttons
-    let mut dx = 0; let mut dy = 0; let mut wheel = 0; let mut hwheel = 0; let mut btn = 0u8; let mut any = false;
-    for f in p.fields.iter().filter(|f| f.kind == Kind::Input && f.rid == rid) {
+    pointer_report(&p.fields, rid, data);
+}
+
+/// Pointer fields of an input report (I2C and USB HID): relative or absolute
+/// X/Y, wheel, AC pan, buttons.
+pub(super) fn pointer_report(fields: &[Field], rid: u8, data: &[u8]) {
+    let (mut dx, mut dy, mut wheel, mut hwheel, mut btn, mut any) = (0, 0, 0, 0, 0u8, false);
+    let (mut ax, mut ay) = (None, None);
+    for f in fields.iter().filter(|f| f.kind == Kind::Input && f.rid == rid && f.variable && f.top.0 != 0x0D) {
         let v = value(f, data);
         match (f.page, f.usage) {
             (1, 0x30) if f.relative => { dx = v; any = true; }
             (1, 0x31) if f.relative => { dy = v; any = true; }
+            (1, 0x30) => { ax = Some(scale_abs(f, v)); any = true; }
+            (1, 0x31) => { ay = Some(scale_abs(f, v)); any = true; }
             (1, 0x38) => { wheel = v; any = true; }
             (0x0C, 0x238) => { hwheel = v; any = true; }
-            (9, b @ 1..=3) => { if v != 0 { btn |= 1 << (b - 1); } any = true; }
+            (9, b @ 1..=5) => { if v != 0 { btn |= 1 << (b - 1); } any = true; }
             _ => {}
         }
     }
-    if any { input::mouse_hv(dx, dy, wheel, hwheel, btn); }
+    if !any { return; }
+    if let (Some(x), Some(y)) = (ax, ay) { input::tablet(x, y, wheel, hwheel, btn); } else { input::mouse_hv(dx, dy, wheel, hwheel, btn); }
+}
+
+/// An absolute axis on 0..=ABS_MAX, whatever range the device has.
+fn scale_abs(f: &Field, v: i32) -> i32 {
+    let span = (f.lmax as i64 - f.lmin as i64).max(1);
+    ((v as i64 - f.lmin as i64).clamp(0, span) * input::ABS_MAX as i64 / span) as i32
 }
 
 fn ptp_report(p: &mut Pad, rid: u8, data: &[u8]) {

@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt GROUP 5
 .Os
 .Sh NAME
@@ -56,17 +56,23 @@ the user as supplementary groups.
 .Xr su 1
 and
 .Xr sudo 8
-give the programs they start the primary group of the account only.
-They do not set supplementary groups, so membership of a group in this
-file does not by itself open the files of that group to a user who
-logged in on the console.
+give the programs they start all the groups of the account.
+A change is seen at the next login.
 .Pp
 .Xr useradd 8
 appends a group with the name and the ID of each new user and adds the
 user to the groups named with
 .Fl G .
 .Xr userdel 8
-does not touch the file.
+takes the user out of all groups and removes the group of the same name if
+nobody else is in it.
+.Xr groupadd 8 ,
+.Xr groupmod 8 ,
+.Xr groupdel 8 ,
+.Xr gpasswd 8
+and
+.Xr usermod 8
+do the rest.
 .Xr sysinstall 8
 puts the first user of an installed system in
 .Ql users ,
@@ -98,18 +104,14 @@ nobody:x:65534:
 .Sh COMPATIBILITY
 There are no group passwords, no
 .Pa /etc/gshadow ,
-and no groupadd, groupdel, usermod or gpasswd: to create a group or to
-change its members, edit the file as root.
+and no administrators of a group.
 .Sh SEE ALSO
 .Xr groups 1 ,
 .Xr id 1 ,
 .Xr passwd 5 ,
 .Xr sudoers 5 ,
+.Xr gpasswd 8 ,
+.Xr groupadd 8 ,
 .Xr sudo 8 ,
-.Xr useradd 8
-.Sh BUGS
-.Xr userdel 8
-leaves the group of the removed user and the name of the user in the
-member lists.
-A user created later under the same name is a member of those groups
-again.
+.Xr useradd 8 ,
+.Xr usermod 8

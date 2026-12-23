@@ -23,6 +23,7 @@ pub mod trap;
 mod futex;
 mod hardening;
 mod rng;
+mod binfmt;
 mod ptrace;
 mod seccomp;
 pub mod sysctl;
@@ -232,7 +233,7 @@ extern "C" fn kmain() -> ! {
     for d in ["/dev", "/dev/shm", "/dev/pts", "/tmp", "/proc", "/run", "/sys"] { let _ = vfs::mkdir_p(d, 0o755, 0, 0); }
     for (name, dev) in [("console", Device::Console), ("tty", Device::Console), ("tty0", Device::Console),
         ("null", Device::Null), ("zero", Device::Zero), ("random", Device::Random), ("urandom", Device::Random), ("kmsg", Device::Kmsg),
-        ("fb0", Device::Fb), ("kbd", Device::Kbd), ("full", Device::Full), ("tty1", Device::Vt(0)), ("tty2", Device::Vt(1)), ("tty3", Device::Vt(2)), ("tty4", Device::Vt(3)), ("tty5", Device::Vt(4)), ("tty6", Device::Vt(5)), ("ptmx", Device::Ptmx)] {
+        ("fb0", Device::Fb), ("kbd", Device::Kbd), ("full", Device::Full), ("tty1", Device::Vt(0)), ("tty2", Device::Vt(1)), ("tty3", Device::Vt(2)), ("tty4", Device::Vt(3)), ("tty5", Device::Vt(4)), ("tty6", Device::Vt(5)), ("tty7", Device::Vt(6)), ("tty8", Device::Vt(7)), ("tty9", Device::Vt(8)), ("tty10", Device::Vt(9)), ("tty11", Device::Vt(10)), ("tty12", Device::Vt(11)), ("ptmx", Device::Ptmx)] {
         let _ = vfs::create(&alloc::format!("/dev/{}", name), Kind::Dev(dev), 0o666, 0, 0);
     }
     if drivers::gfxtest::enabled() { let _ = vfs::create("/dev/gfxtest", Kind::Dev(Device::GfxTest), 0o666, 0, 0); }
@@ -366,6 +367,8 @@ extern "C" fn kmain() -> ! {
 
     // -------------------------------------------------------------- userland
     proc::init();
+    // a driver knows its place on the bus only once it has attached
+    net::sysfs::sync();
     let init = cmdline_arg("init").unwrap_or("/sbin/bootd");
     klog!("Run {} as init process", init);
     match proc::spawn_init(init, &[init]) {

@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt TNU-UPDATE 8
 .Os
 .Sh NAME
@@ -8,10 +8,12 @@
 .Sh SYNOPSIS
 .Nm
 .Op Cm check
-.Op Fl -boot
+.Op Fl -boot | -porcelain
 .Nm
 .Cm apply
 .Op Fl y
+.Op Fl -live
+.Op Fl -progress
 .Op Ar bundle
 .Nm
 .Cm download
@@ -40,7 +42,7 @@ runs at the end.
 .Pp
 The commands are as follows:
 .Bl -tag -width Ds
-.It Cm check Op Fl -boot
+.It Cm check Op Fl -boot | -porcelain
 Tell whether an update is available.
 This is the default command.
 .Nm
@@ -73,6 +75,8 @@ the newest bundle in
 that is newer than the system is used; if there is none, the server is
 asked and its bundle is downloaded as by
 .Cm download .
+The live system is not updated, because it starts afresh at every boot; see
+.Fl -live .
 With
 .Ar bundle ,
 that file is installed whatever its version, also an older one.
@@ -100,8 +104,12 @@ as
 does, then, on an installed system, put the kernel saved as
 .Pa boot/freetnu.old
 back in place on the EFI system partition.
-Everything in the directories a snapshot covers goes back to its state at
-the time of the update, including files of users changed since then; see
+The programs,
+.Pa /etc
+and the package database go back to their state at the time of the update.
+The files of users and the rest of
+.Pa /var
+stay as they are; see
 .Xr tnusnap 8 .
 The snapshot is kept.
 A reboot starts the restored kernel.
@@ -130,6 +138,25 @@ instead of printing.
 With
 .Cm download :
 download the bundle of the server whatever its version.
+.It Fl -live
+With
+.Cm apply :
+update a live system all the same.
+.It Fl -porcelain
+With
+.Cm check :
+print lines of the form
+.Ar key Ns = Ns Ar value
+for programs, with the keys
+.Li current , name , variant , channel , version , codename , released , notes , size
+and
+.Li bundle ,
+or
+.Li error .
+.It Fl -progress
+With
+.Cm apply :
+print lines that tell a program how far it is.
 .It Fl y , Fl -yes
 With
 .Cm apply :
@@ -153,8 +180,17 @@ fetches
 and
 .Ar Server Ns / Ns Ar Channel Ns Pa .manifest.sig
 with the program
-.Nm curl ,
+.Xr curl 1 ,
 which must be installed.
+On an edition other than the minimal one
+.Ar Server Ns / Ns Ar Channel Ns - Ns Ar edition Ns Pa .manifest
+is tried first, with the edition from
+.Va VARIANT_ID
+in
+.Pa /etc/os-release :
+its bundle has the files of that edition as well.
+An update is also offered when the version is the same and only these files are
+missing.
 The signature must verify against one of the keys in
 .Pa /etc/tnu-update/keys ;
 a manifest without signature or with a bad one is refused.
@@ -170,6 +206,8 @@ Its name.
 Its date.
 .It Li Notes
 One line of release notes.
+.It Li Variant
+The edition, if the bundle is for one.
 .It Li Bundle
 File name of the bundle on the server, without a slash, ending in
 .Pa .tnuup .
@@ -257,6 +295,17 @@ A regular file is written beside the old one and renamed into its place, so
 running programs keep the file they started from.
 Directories, symbolic links and hard links are created.
 Nothing is deleted: a file the new release no longer has stays.
+A file that belongs to an installed package stays as it is; the new version
+goes to
+.Pa /var/tpkg/base ,
+where
+.Xr tpkg 8
+keeps files of the base system.
+A file in
+.Pa /etc
+that was changed on this machine stays too; if the release has a new version of
+it, that is written beside it as
+.Ar file Ns Pa .new .
 If a file cannot be written the snapshot is restored and the update ends.
 .It
 If the bundle has a kernel,
@@ -283,10 +332,11 @@ it is run with
 .Dq tpkg update
 and
 .Dq tpkg upgrade -y
-are run.
+are run, and packages that are new in this edition are installed.
 .It
 A line is added to
-.Pa /var/tnu-update/history .
+.Pa /var/tnu-update/history ,
+and downloaded bundles that are no longer needed are deleted.
 .El
 .Pp
 The results of the last two steps and of the script do not change the exit
@@ -297,7 +347,9 @@ says so.
 Services that were running keep running the old programs until they are
 restarted.
 .Pp
-On a live system the files are replaced in memory and the update is lost at
+On a live system, with
+.Fl -live ,
+the files are replaced in memory and the update is lost at
 power-off.
 .Ss What a release bundle contains
 The bundles of FreeTNU releases hold the base system as it is on the
@@ -332,7 +384,8 @@ and
 .Pa /etc/bootd/enabled
 and
 .Pa /etc/bootd/disabled .
-Every other file of the base system is replaced.
+Every other file of the base system is replaced, except as said above.
+The bundle of an edition also has the files that edition adds.
 .Ss Bundle format
 A bundle is a tar archive, as it is or compressed with
 .Xr gzip 1 ,
@@ -396,6 +449,12 @@ is the version of the system.
 .It Pa /var/tnu-update/incoming
 Bundles, downloaded or put there by the administrator, with the files that
 verify them.
+.It Pa /var/tnu-update/edition-packages
+The packages of the edition that were offered already.
+.It Pa /usr/share/freetnu/etc.sums
+Checksums of the files in
+.Pa /etc
+as they were installed.
 .It Pa /var/tnu-update/history
 Applied updates: time in seconds since the epoch, old version, new version
 and snapshot number, separated by tabs.
@@ -414,12 +473,16 @@ Success.
 .Cm status
 and
 .Cm history
-always exit 0.
+exit 0, except
+.Cm check Fl -porcelain
+when the server cannot be asked.
 .Cm apply
 also exits 0 when there is nothing to install, and when there is no local
 bundle and the server could not be asked.
 .It 1
-Not run as root; unknown command; the confirmation was refused; a bundle,
+Not run as root; a live system without
+.Fl -live ;
+unknown command; the confirmation was refused; a bundle,
 manifest or signature failed verification; a download failed; the snapshot
 could not be taken; the update failed and was rolled back;
 .Cm rollback :
@@ -466,6 +529,8 @@ could not be fetched.
 The bundle is not the file the manifest describes.
 .It "tnu-update: curl is not installed (tpkg install curl)"
 The server cannot be reached without it.
+.It "tnu-update: this is the live system, which starts afresh at every boot: ..."
+Install FreeTNU to update it, or download the new image.
 .It "tnu-update: no pre-update snapshot found"
 .Cm rollback
 has nothing to restore.
@@ -475,6 +540,7 @@ Printed by
 when the update it undid did not replace the kernel.
 .El
 .Sh SEE ALSO
+.Xr curl 1 ,
 .Xr tnu-update.conf 5 ,
 .Xr bootd 8 ,
 .Xr tnusnap 8 ,
@@ -485,14 +551,10 @@ when the update it undid did not replace the kernel.
 runs
 .Cm check .
 .Pp
-Files of
+Changes in
 .Pa /etc
-that a bundle contains, such as
-.Pa /etc/motd ,
-.Pa /etc/issue
-and
-.Pa /etc/profile ,
-replace the ones on disk without regard to local changes.
+are recognised by checksums that releases before 0.5.1 did not have: updating
+from one of those, the files of the bundle replace the ones on disk.
 .Pp
 .Cm rollback
 always puts

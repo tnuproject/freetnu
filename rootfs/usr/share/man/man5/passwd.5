@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt PASSWD 5
 .Os
 .Sh NAME
@@ -16,11 +16,14 @@ separated by colons:
 .Bl -tag -width password
 .It Ar name
 The login name.
-.Xr useradd 8
-accepts lower case letters, digits,
+It begins with a small letter or
+.Ql _
+and has small letters, digits,
+.Ql - ,
 .Ql _
 and
-.Ql - .
+.Ql \&. ,
+at most 32 of them.
 .It Ar password
 Not used.
 The base system writes
@@ -46,8 +49,12 @@ and
 .Xr sudo 8
 .Fl i
 start for the user, by its full path.
+.Xr nologin 8
+or
 .Pa /bin/false
 makes an account that cannot log in.
+The login shells are listed in
+.Pa /etc/shells .
 .El
 .Pp
 A line with fewer than seven fields, or whose
@@ -64,15 +71,28 @@ The file is readable by everybody.
 The programs of the base system read it again each time they look up a
 user; there is no database to rebuild after a change.
 .Pp
-.Xr useradd 8
-appends a line,
+.Xr useradd 8 ,
+.Xr usermod 8 ,
 .Xr userdel 8
-removes one, and
+and
+.Xr chsh 1
+change the file, and
+.Xr pwck 8
+looks for mistakes in it.
 .Xr sysinstall 8
 writes the file of an installed system with the account chosen during
 the installation, which gets user ID 1000.
 .Xr useradd 8
-gives a new account the next free ID from 1000 up, below 60000.
+gives a new account an ID one above the highest between 1000 and 59999.
+.Sh FILES
+.Bl -tag -width /etc/.pwd.lock -compact
+.It Pa /etc/passwd
+The accounts.
+.It Pa /etc/.pwd.lock
+Held by these programs while they change the file, which is replaced whole.
+.It Pa /etc/shells
+The login shells.
+.El
 .Sh EXAMPLES
 The file of the live system:
 .Bd -literal -offset indent
@@ -83,22 +103,17 @@ liveuser:x:1000:1000:Live User:/home/liveuser:/bin/tsh
 nobody:x:65534:65534:nobody:/nonexistent:/bin/false
 .Ed
 .Sh COMPATIBILITY
-There is no vipw and no lock file: edit the file with care, as root.
-No program of the base system changes the
-.Ar gecos ,
-.Ar home
-or
-.Ar shell
-of an existing account
-.Pq no chsh, chfn or usermod ;
-edit the line.
+There is no vipw and no chfn.
 A password hash in the second field, as old systems had it, is ignored.
 .Sh SEE ALSO
+.Xr chsh 1 ,
 .Xr id 1 ,
 .Xr passwd 1 ,
 .Xr su 1 ,
 .Xr group 5 ,
 .Xr shadow 5 ,
 .Xr login 8 ,
+.Xr pwck 8 ,
 .Xr useradd 8 ,
-.Xr userdel 8
+.Xr userdel 8 ,
+.Xr usermod 8

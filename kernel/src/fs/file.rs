@@ -71,6 +71,9 @@ pub enum FileKind {
 pub struct OpenFile {
     pub kind: FileKind,
     pub offset: u64,
+    /// a directory being listed: the name before `offset`, so that entries that
+    /// come and go meanwhile make the listing neither skip nor repeat others
+    pub listed: Option<(u64, String)>,
     pub flags: u32,
     pub path: String,
     /// opened by a task in a mount namespace or a chroot: the place, with
@@ -111,14 +114,17 @@ impl Drop for OpenFile {
             FileKind::Socket(s) => { crate::net::socket::release(s); }
             FileKind::Node(n) => {
                 super::locks::file_gone(Arc::as_ptr(n) as usize, self as *const OpenFile as usize);
-                match n.inner.lock().kind {
-                    Kind::Dev(Device::Kbd) => crate::drivers::keyboard::raw_close(),
-                    Kind::Dev(Device::Input(i)) => crate::drivers::input::close(i as usize),
-                    Kind::Dev(Device::Dri) => crate::drivers::drm::close(self as *const OpenFile as usize),
-                    Kind::Dev(Device::Snd(d)) => crate::drivers::sound::close(d, self as *const OpenFile as usize),
-                    Kind::Dev(Device::Usb(u)) => crate::drivers::xhci::usbfs_close(u, self as *const OpenFile as usize),
-                    Kind::Dev(Device::PtyM(i)) => crate::pty::master_close(i),
-                    Kind::Dev(Device::Pts(i)) => crate::pty::slave_close(i),
+                // not under the node's lock: the last close of a terminal removes
+                // the node from /dev/pts, which takes it
+                let dev = match n.inner.lock().kind { Kind::Dev(d) => Some(d), _ => None };
+                match dev {
+                    Some(Device::Kbd) => crate::drivers::keyboard::raw_close(),
+                    Some(Device::Input(i)) => crate::drivers::input::close(i as usize),
+                    Some(Device::Dri) => crate::drivers::drm::close(self as *const OpenFile as usize),
+                    Some(Device::Snd(d)) => crate::drivers::sound::close(d, self as *const OpenFile as usize),
+                    Some(Device::Usb(u)) => crate::drivers::xhci::usbfs_close(u, self as *const OpenFile as usize),
+                    Some(Device::PtyM(i)) => crate::pty::master_close(i),
+                    Some(Device::Pts(i)) => crate::pty::slave_close(i),
                     _ => {}
                 }
             }
@@ -128,7 +134,7 @@ impl Drop for OpenFile {
 }
 
 pub fn new_file(kind: FileKind, flags: u32, path: &str) -> FileRef {
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path: String::from(path), at: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None, fifo: None }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path: String::from(path), at: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None, fifo: None }))
 }
 
 /// Open the FIFO `node`; the number is how often its other side was opened.
@@ -145,6 +151,16 @@ pub fn open_fifo(node: &Arc<Node>, p: PipeRef, path: String, flags: u32) -> (Fil
     let f = new_file(if r && w { FileKind::PipeBoth(p) } else if r { FileKind::PipeRead(p) } else { FileKind::PipeWrite(p) }, flags, &path);
     f.lock().fifo = Some((node.clone(), other));
     (f, other)
+}
+
+/// Another descriptor of a pipe, for the end `flags` ask for.
+pub fn reopen_pipe(p: PipeRef, fifo: Option<(Arc<Node>, u64)>, flags: u32) -> FileRef {
+    let acc = flags & O_ACCMODE;
+    let (r, w) = (acc != O_WRONLY, acc != O_RDONLY);
+    { let mut g = p.lock(); g.readers += r as usize; g.writers += w as usize; g.opened[0] += r as u64; g.opened[1] += w as u64; }
+    let f = new_file(if r && w { FileKind::PipeBoth(p) } else if r { FileKind::PipeRead(p) } else { FileKind::PipeWrite(p) }, flags, "pipe:");
+    f.lock().fifo = fifo;
+    f
 }
 
 pub fn new_pipe() -> (FileRef, FileRef) {
@@ -472,7 +488,12 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
                     (Io::Done(data.len() as i64), Some((off + data.len()) as u64))
                 }
                 Kind::Shm(o) => {
+                    use crate::mm::shm::{SEAL_FUTURE_WRITE, SEAL_GROW, SEAL_WRITE};
                     let off = if flags & O_APPEND != 0 { o.size() as usize } else { cur };
+                    if o.sealed(SEAL_WRITE | SEAL_FUTURE_WRITE) { return Io::Done(-1); }
+                    let room = if o.sealed(SEAL_GROW) { (o.size() as usize).saturating_sub(off).min(data.len()) } else { data.len() };
+                    if room == 0 && !data.is_empty() { return Io::Done(-1); }
+                    let data = &data[..room];
                     let n = o.write(off as u64, data);
                     g.mtime = crate::time::now();
                     if n == 0 && !data.is_empty() { return Io::Done(-28); }
@@ -666,11 +687,13 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
     let map = match proc_kind {
         Some(vfs::ProcFile::PidUidMap(p)) => MapFile::open(MapKind::Uid, p),
         Some(vfs::ProcFile::PidGidMap(p)) => MapFile::open(MapKind::Gid, p),
+        Some(vfs::ProcFile::FaultTrace) => MapFile::open(MapKind::FaultTrace, crate::proc::current_pid()),
+        Some(vfs::ProcFile::PidComm(p)) => MapFile::open(MapKind::Comm(p), p),
         Some(vfs::ProcFile::PidSetgroups(p)) => MapFile::open(MapKind::Setgroups, p),
         _ => None,
     };
     let mnt_event = (proc_kind.is_some() && (path.ends_with("/mounts") || path.ends_with("/mountinfo"))).then(super::vfs::mount_event);
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, flags, path, at: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, proc_src: proc_kind, fifo: None }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, proc_src: proc_kind, fifo: None }))
 }
 
 pub fn is_tty(f: &FileRef) -> bool {

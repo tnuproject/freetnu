@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt RMDIR 1
 .Os
 .Sh NAME
@@ -7,29 +7,39 @@
 .Nd remove empty directories
 .Sh SYNOPSIS
 .Nm
+.Op Fl pv
+.Op Fl -ignore-fail-on-non-empty
 .Ar directory ...
 .Sh DESCRIPTION
 .Nm
 removes each
 .Ar directory ,
 which must be empty.
-Without operands it does nothing.
 .Pp
-There are no options; arguments that begin with
-.Ql -
-are ignored.
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl -ignore-fail-on-non-empty
+A directory that is not empty stays, and that is no error.
+.It Fl p , -parents
+Remove the parents named in the operand too:
+.Dq rmdir -p a/b/c
+removes
+.Pa a/b/c ,
+.Pa a/b
+and
+.Pa a .
+.It Fl v , -verbose
+Print a line for each directory before it is removed.
+.El
 .Sh EXIT STATUS
 .Ex -std
 .Sh DIAGNOSTICS
 .Bl -diag
-.It "rmdir: failed to remove 'directory': Directory not empty"
+.It "rmdir: no directory given"
+There is no operand.
+.It "rmdir: failed to remove '%s': %s"
 The directory could not be removed, for the reason shown.
 .El
-.Sh COMPATIBILITY
-.Fl p
-and
-.Fl v
-are missing.
 .Sh SEE ALSO
 .Xr mkdir 1 ,
 .Xr rm 1

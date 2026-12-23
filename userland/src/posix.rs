@@ -30,8 +30,8 @@ pub fn unescape(s: &str, octal0: bool) -> (String, bool) {
         match c[i - 1] {
             'a' => o.push('\x07'), 'b' => o.push('\x08'), 'e' | 'E' => o.push('\x1b'), 'f' => o.push('\x0c'), 'n' => o.push('\n'), 'r' => o.push('\r'), 't' => o.push('\t'), 'v' => o.push('\x0b'),
             '\\' => o.push('\\'), 'c' => return (o, true),
-            d @ '0'..='7' => { if !(octal0 && d == '0') { i -= 1; } o.push(char::from(num(&mut i, 8, 3).unwrap_or(0) as u8)); }
-            'x' => match num(&mut i, 16, 2) { Some(v) => o.push(char::from(v as u8)), None => o.push_str("\\x") },
+            d @ '0'..='7' => { if !(octal0 && d == '0') { i -= 1; } o.push(crate::io::raw(num(&mut i, 8, 3).unwrap_or(0) as u8)); }
+            'x' => match num(&mut i, 16, 2) { Some(v) => o.push(crate::io::raw(v as u8)), None => o.push_str("\\x") },
             'u' => o.push(num(&mut i, 16, 4).and_then(char::from_u32).unwrap_or('\u{fffd}')),
             'U' => o.push(num(&mut i, 16, 8).and_then(char::from_u32).unwrap_or('\u{fffd}')),
             x => { o.push('\\'); o.push(x); }

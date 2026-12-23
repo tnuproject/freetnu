@@ -1,0 +1,5 @@
+[Service]
+Description=System updates D-Bus service for the desktop (tnu-updated)
+Type=simple
+Restart=on-failure
+Exec=/bin/tsh /etc/bootd/scripts/updated.sh

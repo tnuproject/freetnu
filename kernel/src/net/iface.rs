@@ -21,6 +21,8 @@ pub trait NetDriver: Send {
     fn receive(&mut self) -> Option<Vec<u8>>;
     fn link_up(&self) -> bool { true }
     fn poll_link(&mut self) {}
+    /// The PCI function the device is, if it is one.
+    fn pci(&self) -> Option<(u8, u8, u8)> { None }
     fn describe(&self) -> String { String::new() }
     /// 802.11 drivers: access the wlan state.
     fn wlan(&mut self) -> Option<&mut dyn super::wlan::WlanDriver> { None }

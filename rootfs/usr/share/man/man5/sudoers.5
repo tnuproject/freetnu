@@ -1,112 +1,91 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt SUDOERS 5
 .Os
 .Sh NAME
 .Nm sudoers
-.Nd users who may use sudo
+.Nd who may use sudo, and for what
 .Sh SYNOPSIS
 .Nm /etc/sudoers
+.Nm /etc/sudoers.d/*
 .Sh DESCRIPTION
 .Nm
-is a list of login names, one per line.
-A user whose name is the first word of a line may run every command as
-every user with
-.Xr sudo 8 .
+holds the rules of
+.Xr sudo 8 ,
+one per line:
 .Pp
-The syntax is as follows:
-.Bl -bullet
-.It
-Blanks at both ends of a line are dropped.
-.It
-A line that begins with
-.Ql #
-is a comment.
-.It
-On any other line the first word, up to the first blank, is a login
-name.
-The rest of the line is ignored.
+.D1 Ar users hosts Ns = Ns Po Ar runas Pc Oo Ar tag : Oc Ar command , ...
+.Bl -tag -width commands
+.It Ar users
+A login name,
+.Ql % Ns Ar group ,
+.Ql # Ns Ar uid
+or
+.Ql ALL ;
+several are separated by commas.
+.It Ar hosts
+.Ql ALL ,
+.Ql localhost
+or the name of this computer.
+.It Ar runas
+The user the command runs as: a login name, or
+.Ql ALL .
+Without it, root.
+.It Ar tag
+.Ql NOPASSWD
+asks for no password,
+.Ql PASSWD
+asks again.
+A tag stays in force for the commands after it on the line.
+Other tags are accepted and ignored.
+.It Ar command
+.Ql ALL ,
+the full path of a program, or a directory with a slash at the end for
+the programs directly in it.
+A path alone allows any arguments; with arguments, exactly those;
+.Ql \(dq\(dq
+means none.
+.Ql \&!
+before a command forbids it.
 .El
 .Pp
-That is the whole format.
-A rule of the
-.Nm
-file of other systems, such as
-.Ql alice ALL=(ALL) NOPASSWD: /sbin/reboot ,
-is accepted, but only its first word counts: it lets
-.Ql alice
-run everything, after a password as for everybody else.
+When several rules match, the last one counts.
+A
+.Ql #
+followed by anything but a digit starts a comment, and a backslash at the
+end of a line continues it.
 .Pp
-The file is not the only source of the right.
 The members of the groups
 .Ql wheel
 and
 .Ql sudo
-in
-.Xr group 5
-may always use
-.Xr sudo 8 ,
-whatever
-.Nm
-holds, and root needs no entry.
-A missing file means that only the members of those groups may.
+may run everything, with their password, even when no line says so; a later
+.Ql \&!
+rule takes that away.
+A line with nothing but a login name gives that user the same right.
 .Pp
-.Xr sudo 8
-reads the file on every call and does not check its owner or its mode;
-it must be writable by root only.
+The files of
+.Pa /etc/sudoers.d
+are read after
+.Pa /etc/sudoers ,
+in the order of their names.
+Files whose name has a dot or ends in
+.Ql ~ ,
+and files that somebody other than root owns or may write, are skipped.
 .Sh EXAMPLES
-The file as shipped:
 .Bd -literal -offset indent
-# Users listed here (or members of the 'wheel' group) may use sudo.
-root
-.Ed
-.Pp
-Let two more users in:
-.Bd -literal -offset indent
-# Users listed here (or members of the 'wheel' group) may use sudo.
-root
-alice
-bob
+%wheel  ALL=(ALL) ALL
+alice   ALL=(ALL) NOPASSWD: ALL
+backup  ALL=(root) NOPASSWD: /usr/bin/rsync, /sbin/tnusnap list
 .Ed
 .Sh COMPATIBILITY
-Nothing of the sudoers language of other systems is implemented
-beyond the name at the start of a line:
-.Bl -bullet -compact
-.It
-no
-.Ql % Ns Ar group
-entries: a line
-.Ql %wheel ALL=(ALL) ALL
-names a user called
-.Ql %wheel ,
-and removing it takes nothing from the group
-.Ql wheel ;
-.It
-no host lists, no
-.Pq Ar runas
-lists and no command lists: an entry allows everything;
-.It
-no tags such as
-.Ql NOPASSWD:
-and no
-.Ql Defaults
-lines; a line that begins with
-.Ql Defaults
-or
-.Ql ALL
-names a user of that name;
-.It
-no aliases, no
-.Ql #include
-or
+Aliases,
 .Ql @include
-and no
-.Pa /etc/sudoers.d ;
-.It
-no continuation lines.
-.El
-.Pp
-There is no visudo; edit the file as root.
+lines and patterns in commands are not supported: a rule that needs them
+gives no right.
+.Ql Defaults
+lines are ignored.
+There is no visudo; a mistake in a line only makes that line useless.
 .Sh SEE ALSO
 .Xr group 5 ,
 .Xr passwd 5 ,

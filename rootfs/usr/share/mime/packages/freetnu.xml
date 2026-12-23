@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-tpkg">
+    <comment>FreeTNU package</comment>
+    <comment xml:lang="it">Pacchetto FreeTNU</comment>
+    <generic-icon name="package-x-generic"/>
+    <glob pattern="*.tpkg" weight="80"/>
+  </mime-type>
+</mime-info>

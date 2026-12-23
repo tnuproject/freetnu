@@ -3,11 +3,12 @@
 # nopage PROGRAM reason       an installed program that deliberately has no page of its own
 # extern name(N) reason       a page of a package (not in the base system) that base pages may cite
 
-nopage tnu-auth the program behind su, sudo, passwd, useradd and userdel, never run by this name: see their pages
+nopage tnu-auth the program behind su, sudo, passwd, chpasswd and chsh, never run by this name: see their pages
 nopage tnu-checkpass helper of the display manager, not a command: documented in passwd(1)
 
-extern gzip(1) package gzip
+extern cron(8) package cronie
 extern nano(1) package nano, part of every edition
 extern nginx(8) package nginx
 extern ssh(1) package openssh
 extern sshd(8) package openssh
+extern curl(1) package curl, part of every edition

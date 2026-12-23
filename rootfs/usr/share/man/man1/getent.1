@@ -1,0 +1,24 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt GETENT 1
+.Os
+.Sh NAME
+.Nm getent
+.Nd look up users, groups, hosts and services
+.Sh SYNOPSIS
+.Nm
+.Ar database
+.Op Ar key ...
+.Sh DESCRIPTION
+Prints the entries of
+.Ar database :
+.Li passwd , group , shadow , hosts , ahosts , services , protocols
+or
+.Li shells .
+With keys, only those.
+Hosts are looked up as programs do, with the name servers too.
+.Sh EXIT STATUS
+0; 1 for an unknown database, 2 if a key was not found.
+.Sh SEE ALSO
+.Xr host 1 ,
+.Xr id 1

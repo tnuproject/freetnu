@@ -1,4 +1,5 @@
 //! Commands on lines of text.
+use crate::files::Args;
 use super::{err, for_inputs, lines_of, opts};
 use core::cmp::Ordering;
 use tnu::io::Reader;
@@ -165,21 +166,43 @@ pub fn tr(a: &[String]) -> i32 {
 }
 
 pub fn wc(a: &[String]) -> i32 {
-    let o = opts(a, "");
-    let mut on = [o.has('l') || o.lng("lines"), o.has('w') || o.lng("words"), o.has('m') || o.lng("chars"), o.has('c') || o.lng("bytes"), o.has('L')];
+    let o = match Args::parse("wc", "[-clLmw] [file ...]", a, "lwmcL", &[("lines", 'l'), ("words", 'w'), ("chars", 'm'), ("bytes", 'c'), ("max-line-length", 'L')]) { Ok(o) => o, Err(c) => return c };
+    let mut on = ['l', 'w', 'm', 'c', 'L'].map(|c| o.has(c));
     if !on.contains(&true) { on = [true, true, false, true, false]; }
     let one = on.iter().filter(|x| **x).count() == 1;
-    let show = |v: [usize; 5], name: &str, w: usize| { let s: Vec<String> = v.iter().zip(on).filter(|x| x.1).map(|x| format!("{:>w$}", x.0)).collect(); println!("{}{}{}", s.join(" "), if name.is_empty() { "" } else { " " }, name) };
-    let mut tot = [0usize; 5];
+    let show = |v: [u64; 5], name: &str, w: usize| { let s: Vec<String> = v.iter().zip(on).filter(|x| x.1).map(|x| format!("{:>w$}", x.0)).collect(); println!("{}{}{}", s.join(" "), if name.is_empty() { "" } else { " " }, name) };
+    let mut tot = [0u64; 5];
     let mut rows = Vec::new();
-    let st = for_inputs("wc", &o.rest, |name, d| {
-        let s = String::from_utf8_lossy(&d);
-        let v = [d.iter().filter(|b| **b == b'\n').count(), s.split_ascii_whitespace().count(), s.chars().count(), d.len(), if on[4] { s.lines().map(|l| l.chars().count()).max().unwrap_or(0) } else { 0 }];
+    let mut st = 0;
+    let dash = [String::from("-")];
+    let mut b = vec![0u8; 256 << 10];
+    for f in if o.rest.is_empty() { &dash[..] } else { &o.rest } {
+        let fd = if f == "-" { 0 } else { let r = sys::open(f, sys::O_RDONLY, 0); if r < 0 { st = err("wc", f, r); continue; } r as i32 };
+        let mut v = [0u64; 5]; let (mut word, mut col) = (false, 0u64);
+        // the size of a file is known without reading it
+        let size = if on == [false, false, false, true, false] { sys::fstat(fd).ok().filter(|s| s.is_file() && s.size > 0) } else { None };
+        if let Some(s) = size { v[3] = s.size.saturating_sub(sys::lseek(fd, 0, 1).max(0) as u64); } else {
+            loop {
+                let k = sys::read(fd, &mut b);
+                if k == -4 { continue; }
+                if k < 0 { st = err("wc", f, k); }
+                if k <= 0 { break; }
+                let d = &b[..k as usize]; v[3] += k as u64;
+                if !on[1] && !on[2] && !on[4] { v[0] += d.iter().filter(|c| **c == b'\n').count() as u64; continue; }
+                for &c in d {
+                    if c == b'\n' { v[0] += 1; v[4] = v[4].max(col); col = 0; } else if c & 0xc0 != 0x80 { col += 1; }
+                    if c & 0xc0 != 0x80 { v[2] += 1; }
+                    let sp = matches!(c, b' ' | 9..=13); if !sp && !word { v[1] += 1; } word = !sp;
+                }
+            }
+            v[4] = v[4].max(col);
+        }
+        if fd != 0 { sys::close(fd); }
         for i in 0..4 { tot[i] += v[i]; }
         tot[4] = tot[4].max(v[4]);
-        rows.push((v, if name == "-" && o.rest.is_empty() { String::new() } else { name.to_string() }));
-    });
-    let w = if one && rows.len() < 2 { 1 } else { rows.iter().map(|r| r.0[3]).sum::<usize>().to_string().len().max(if o.rest.is_empty() { 7 } else { 1 }) };
+        rows.push((v, if o.rest.is_empty() { String::new() } else { f.clone() }));
+    }
+    let w = if one && rows.len() < 2 { 1 } else { rows.iter().map(|r| r.0[3]).sum::<u64>().to_string().len().max(if o.rest.is_empty() { 7 } else { 1 }) };
     for (v, n) in &rows { show(*v, n, w); }
     if o.rest.len() > 1 { show(tot, "total", w); }
     st
@@ -190,7 +213,7 @@ fn old_count(a: &[String]) -> Vec<String> { a.iter().enumerate().flat_map(|(i, s
 fn count(s: &str) -> Option<i64> { let (d, m) = match s.chars().last()? { 'k' | 'K' => (&s[..s.len() - 1], 1024), 'M' => (&s[..s.len() - 1], 1 << 20), 'G' => (&s[..s.len() - 1], 1 << 30), 'b' => (&s[..s.len() - 1], 512), _ => (s, 1) }; Some(d.parse::<i64>().ok()? * m) }
 
 pub fn head(a: &[String]) -> i32 {
-    let o = opts(&old_count(a), "nc");
+    let o = match Args::parse("head", "[-qv] [-n lines | -c bytes] [file ...]", &old_count(a), "n:c:qv", &[("lines", 'n'), ("bytes", 'c'), ("quiet", 'q'), ("silent", 'q'), ("verbose", 'v')]) { Ok(o) => o, Err(c) => return c };
     let bytes = o.val('c').is_some();
     let v = o.val('c').or(o.val('n')).unwrap_or("10");
     let Some(n) = count(v) else { return bad("head", &format!("{}: not a number", v)) };
@@ -224,8 +247,54 @@ pub fn head(a: &[String]) -> i32 {
     st
 }
 
+/// Where the last `n` lines (or bytes) of `d` begin; None if it holds fewer.
+fn last_of(d: &[u8], n: usize, bytes: bool) -> Option<usize> {
+    if bytes { return d.len().checked_sub(n); }
+    if n == 0 { return Some(d.len()); }
+    let e = if d.last() == Some(&b'\n') { d.len() - 1 } else { d.len() };
+    d[..e].iter().enumerate().rev().filter(|c| *c.1 == b'\n').nth(n - 1).map(|c| c.0 + 1)
+}
+
+/// The end of a file to standard output: read from its end when it can be, and
+/// never held whole.
+fn tail_of(fd: i32, n: usize, bytes: bool, from_start: bool) -> bool {
+    let mut b = vec![0u8; 256 << 10];
+    let copy = |b: &mut [u8]| loop { let k = sys::read(fd, b); if k == -4 { continue; } if k <= 0 { return true; } if !tnu::io::write_all(1, &b[..k as usize]) { return false; } };
+    if from_start {
+        let mut left = n.max(1) - 1;
+        while left > 0 {
+            let k = sys::read(fd, &mut b); if k == -4 { continue; } if k <= 0 { return true; }
+            let d = &b[..k as usize];
+            let at = if bytes { let t = left.min(d.len()); left -= t; t } else { let mut e = d.len(); for (i, c) in d.iter().enumerate() { if *c == b'\n' { left -= 1; if left == 0 { e = i + 1; break; } } } e };
+            if left == 0 && !tnu::io::write_all(1, &d[at..]) { return false; }
+        }
+        return copy(&mut b);
+    }
+    let here = sys::lseek(fd, 0, 1);
+    let size = if here >= 0 && sys::fstat(fd).is_ok_and(|s| s.is_file() && s.size > 0) { sys::lseek(fd, 0, 2) } else { -1 };
+    if size >= 0 {
+        // back in growing steps until enough lines are there
+        let (mut step, mut d) = (if bytes { n as i64 } else { 64 << 10 }, Vec::new());
+        loop {
+            let from = (size - step).max(here); d.clear(); sys::lseek(fd, from, 0);
+            while (d.len() as i64) < size - from { let k = sys::read(fd, &mut b); if k <= 0 { break; } d.extend_from_slice(&b[..k as usize]); }
+            match last_of(&d, n, bytes) { Some(s) => return tnu::io::write_all(1, &d[s..]), None if from <= here => return tnu::io::write_all(1, &d), None => step *= 8 }
+        }
+    }
+    let mut d: Vec<u8> = Vec::new(); let mut limit = 4 << 20;
+    loop {
+        let k = sys::read(fd, &mut b); if k == -4 { continue; } if k <= 0 { break; }
+        d.extend_from_slice(&b[..k as usize]);
+        if d.len() > limit { if let Some(s) = last_of(&d, n + 1, bytes) { d.drain(..s); } limit = (d.len() * 2).max(4 << 20); }
+    }
+    tnu::io::write_all(1, &d[last_of(&d, n, bytes).unwrap_or(0)..])
+}
+
 pub fn tail(a: &[String]) -> i32 {
-    let o = opts(&old_count(a), "ncs");
+    let o = match Args::parse("tail", "[-fFqv] [-n [+]lines | -c [+]bytes] [-s seconds] [--pid=pid] [file ...]", &old_count(a), "n:c:s:fFqv\x01:\x02", &[("lines", 'n'), ("bytes", 'c'), ("sleep-interval", 's'), ("follow?", 'f'), ("quiet", 'q'), ("silent", 'q'), ("verbose", 'v'), ("pid", '\x01'), ("retry", '\x02')]) { Ok(o) => o, Err(c) => return c };
+    let byname = o.has('F') || o.val('f') == Some("name");
+    let pause = (o.val('s').and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.3).max(0.01) * 1000.0) as u64;
+    let pid = o.val('\x01').and_then(|p| p.parse::<i32>().ok());
     let bytes = o.val('c').is_some();
     let v = o.val('c').or(o.val('n')).unwrap_or("10");
     let from_start = v.starts_with('+');
@@ -237,22 +306,20 @@ pub fn tail(a: &[String]) -> i32 {
         let fd = if f == "-" { 0 } else { sys::open(f, sys::O_RDONLY, 0) };
         if fd < 0 { st = err("tail", f, fd); continue; }
         if titles { println!("{}==> {} <==", if k > 0 { "\n" } else { "" }, if f == "-" { "standard input" } else { f }); }
-        let d = Reader::new(fd as i32).read_all();
-        let s = if from_start { let n = n.max(1) - 1; if bytes { n.min(d.len()) } else if n == 0 { 0 } else { d.iter().enumerate().filter(|c| *c.1 == b'\n').nth(n - 1).map_or(d.len(), |c| c.0 + 1) } }
-            else if bytes { d.len().saturating_sub(n) } else if n == 0 { d.len() } else { let e = if d.last() == Some(&b'\n') { d.len() - 1 } else { d.len() }; d[..e].iter().enumerate().rev().filter(|c| *c.1 == b'\n').nth(n - 1).map_or(0, |c| c.0 + 1) };
         tnu::io::flush();
-        if !tnu::io::write_all(1, &d[s..]) { return 1; }
+        if !tail_of(fd as i32, n, bytes, from_start) { return 1; }
         if fd > 0 { sys::close(fd as i32); }
     }
-    if !(o.has('f') || o.has('F') || o.long.iter().any(|l| l.starts_with("follow"))) { return st; }
+    if !(o.has('f') || o.has('F')) { return st; }
     // follow: what is added; from the start again when the file is a new or shorter one
     let mut at: Vec<(u64, u64)> = files.iter().map(|f| sys::stat(f).map_or((0, 0), |s| (s.ino, s.size))).collect();
     let mut shown = files.len() - 1;
     loop {
-        sys::sleep_ms(300);
+        sys::sleep_ms(pause as _);
+        if pid.is_some_and(|p| sys::kill(p, 0) == -3) { return st; }
         for (k, f) in files.iter().enumerate() {
             let Ok(s) = sys::stat(f) else { continue };
-            if s.ino != at[k].0 && o.has('F') || s.size < at[k].1 { at[k] = (s.ino, 0); }
+            if s.ino != at[k].0 && byname || s.size < at[k].1 { at[k] = (s.ino, 0); }
             if s.size <= at[k].1 { continue; }
             let Ok(h) = fs::File::open(f) else { continue };
             sys::lseek(h.fd, at[k].1 as i64, 0);

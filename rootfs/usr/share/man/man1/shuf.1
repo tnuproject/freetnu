@@ -1,0 +1,35 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt SHUF 1
+.Os
+.Sh NAME
+.Nm shuf
+.Nd put lines in random order
+.Sh SYNOPSIS
+.Nm
+.Op Fl r
+.Op Fl n Ar count
+.Op Ar file
+.Nm
+.Fl e Oo Fl r Oc Oo Fl n Ar count Oc
+.Op Ar argument ...
+.Nm
+.Fl i Ar low Ns - Ns Ar high Oo Fl r Oc Oo Fl n Ar count Oc
+.Sh DESCRIPTION
+Prints the lines of
+.Ar file
+or of standard input in random order.
+.Bl -tag -width Ds
+.It Fl e
+The arguments are the lines.
+.It Fl i Ar low Ns - Ns Ar high
+The numbers of the range are the lines.
+.It Fl n Ar count
+At most that many.
+.It Fl r
+Lines may come more than once.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr sort 1

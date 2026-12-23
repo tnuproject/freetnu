@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt WC 1
 .Os
 .Sh NAME
@@ -7,61 +7,43 @@
 .Nd count lines, words and bytes
 .Sh SYNOPSIS
 .Nm
-.Op Fl clmw
+.Op Fl cLlmw
 .Op Ar
 .Sh DESCRIPTION
 .Nm
-prints the number of lines, words and bytes of every
-.Ar file ,
-in that order, followed by the name of the file.
-Without operands, or for the name
+prints the number of lines, words and bytes of each
+.Ar file
+and its name, and a total when there are several.
+Without operands, and for
 .Ql - ,
-it counts the standard input and prints no name.
+it reads the standard input.
 .Pp
-A line is a newline character.
-A word is a run of characters that are not white space.
-Each number is right aligned in seven columns and followed by a blank.
-.Pp
-The options are as follows:
+With options only what they name is printed, always in this order:
 .Bl -tag -width Ds
-.It Fl c
-Print the number of bytes.
 .It Fl l
-Print the number of lines.
-.It Fl m
-The same as
-.Fl c :
-bytes, not characters.
+Lines: the new line characters.
 .It Fl w
-Print the number of words.
+Words, separated by blanks.
+.It Fl m
+Characters.
+.It Fl c
+Bytes.
+.It Fl L
+The length of the longest line.
+In the total it is the longest of all.
 .El
 .Pp
-With options only the chosen numbers are printed, still in the order
-lines, words, bytes.
-Other options are ignored without a message.
-.Pp
-With more than one operand a last line with the three sums and the word
-.Dq total
-follows.
+The long names are
+.Fl -lines ,
+.Fl -words ,
+.Fl -chars ,
+.Fl -bytes
+and
+.Fl -max-line-length .
 .Sh EXIT STATUS
 .Ex -std
 .Sh EXAMPLES
-The number of accounts:
-.Pp
-.Dl wc -l < /etc/passwd
-.Sh COMPATIBILITY
-The option
-.Fl L
-is not there, and
-.Fl m
-does not count characters.
+.Dl ls | wc -l
 .Sh SEE ALSO
-.Xr cat 1 ,
+.Xr du 1 ,
 .Xr nl 1
-.Sh BUGS
-The total line always has all three numbers, also when
-.Fl c ,
-.Fl l
-or
-.Fl w
-chose fewer for the other lines.

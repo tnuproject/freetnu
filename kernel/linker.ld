@@ -22,7 +22,9 @@ SECTIONS
     } :limine_requests
 
     . = ALIGN(0x1000);
-    .text : { *(.text .text.*) } :text
+    /* the loop that unpacks the initramfs starts a page: with an instruction
+       across two pages an emulator (QEMU without KVM) runs it ten times slower */
+    .text : { *(.text .text._start*) . = ALIGN(4096); *(.text.*decompress_fast*) *(.text.*) } :text
 
     . = ALIGN(0x1000);
     .rodata : {

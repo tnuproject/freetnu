@@ -1,0 +1,80 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt OD 1
+.Os
+.Sh NAME
+.Nm od
+.Nd print files in octal and other forms
+.Sh SYNOPSIS
+.Nm
+.Op Fl bcdovx
+.Op Fl A Ar base
+.Op Fl j Ar skip
+.Op Fl N Ar length
+.Op Fl t Ar type
+.Op Fl w Ar width
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+prints the
+.Ar file
+operands, joined, or the standard input, in lines of 16 bytes with the offset
+in front, as octal numbers of two bytes.
+.Bl -tag -width Ds
+.It Fl A Ar base
+The offsets:
+.Cm o
+octal,
+.Cm d
+decimal,
+.Cm x
+hexadecimal,
+.Cm n
+none.
+.It Fl b , c , d , o , x
+The same as
+.Fl t Cm o1 , c , u2 , o2
+and
+.Cm x2 .
+.It Fl j Ar skip
+Begin after so many bytes.
+.It Fl N Ar length
+Stop after so many bytes.
+.It Fl t Ar type
+How to print:
+.Cm c
+characters,
+.Cm d
+signed and
+.Cm u
+unsigned decimal,
+.Cm o
+octal,
+.Cm x
+hexadecimal, followed by the bytes of a number or
+.Cm C , S , I , L
+for 1, 2, 4 and 8.
+The option may be repeated; each type gets a line.
+.It Fl v
+Print every line.
+Without it, lines like the one before are shown as one
+.Ql * .
+.It Fl w Ar width
+Bytes on a line.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+.Dl od -An -tx1 -N16 /dev/urandom
+.Sh COMPATIBILITY
+Floating point
+.Pq Cm f
+is not supported, only one type may follow each
+.Fl t ,
+and
+.Cm a
+is the same as
+.Cm c .
+.Sh SEE ALSO
+.Xr hexdump 1 ,
+.Xr xxd 1

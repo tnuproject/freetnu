@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt LOGIN 8
 .Os
 .Sh NAME
@@ -68,6 +68,13 @@ waits one and a half seconds, prints
 and goes back to step 2.
 The number of attempts is not limited.
 .It
+If the account has expired it says so, waits and goes back to step 2.
+If the password is too old, or root wants it changed, it asks twice for a new
+one, which must not be empty or the old one, and goes back to step 2 if that
+fails.
+See
+.Xr chage 8 .
+.It
 After a successful login it prints
 .Ql Last login:
 and the time and terminal of the previous login of the user, if there
@@ -77,8 +84,10 @@ and the notes in
 .Pa /run/motd.d
 .Pq see Xr motd 5 .
 .It
-It takes the group ID and the user ID of the account from
-.Xr passwd 5 ,
+It takes the user ID, the group ID and all the groups of the account from
+.Xr passwd 5
+and
+.Xr group 5 ,
 changes to the home directory, or to
 .Pa /
 if that fails, and replaces itself with the shell of the account.
@@ -108,10 +117,7 @@ The login name.
 .It Ev SHELL
 The shell of the account.
 .It Ev PATH
-.Pa /bin:/sbin:/usr/bin:/usr/sbin:/Applications/.bin
-for root and
-.Pa /bin:/usr/bin:/Applications/.bin
-for everybody else.
+.Pa /usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin:/Applications/.bin
 .It Ev TERM
 .Ql freetnu
 if the terminal description
@@ -122,6 +128,9 @@ exists,
 .Ql linux
 otherwise.
 .It Ev LANG
+The language of the system from
+.Pa /etc/locale.conf ,
+or
 .Ql C.UTF-8 .
 .El
 .Sh FILES
@@ -160,6 +169,12 @@ It exits 1 when the shell of the account cannot be executed.
 The name is not an account, the password is wrong, the account is
 locked or it has no line in
 .Xr shadow 5 .
+.It "this account has expired"
+.It "The password must be changed now."
+Set with
+.Xr chage 8 .
+.It "The password was not changed."
+The two new passwords differ, are empty or are the old one.
 .It "login: cannot execute %s: %s"
 The shell named in
 .Xr passwd 5
@@ -181,10 +196,9 @@ The following do not exist:
 .Pa /etc/securetty
 .Pq root may log in on every terminal ,
 .Pa /etc/login.defs ,
-.Pa /etc/shells ,
 .Pa ~/.hushlogin ,
 PAM, a time limit at the prompt, a limit or a growing delay for failed
-attempts, expiry of passwords and accounts, and the records
+attempts, and the records
 .Pa utmp
 and
 .Pa wtmp .
@@ -196,17 +210,14 @@ is not passed on.
 .Xr su 1 ,
 .Xr tsh 1 ,
 .Xr bootd.unit 5 ,
+.Xr group 5 ,
 .Xr issue 5 ,
 .Xr motd 5 ,
 .Xr passwd 5 ,
 .Xr shadow 5 ,
-.Xr bootd 8
+.Xr bootd 8 ,
+.Xr chage 8
 .Sh BUGS
-The process gets the primary group of the account only: the
-supplementary groups of
-.Xr group 5
-are not set.
-.Pp
 Failed attempts are not logged.
 .Pp
 .Nm
@@ -214,6 +225,4 @@ does not check that changing the user ID succeeded before it starts the
 shell.
 .Pp
 An account with an empty password field is open to everybody at every
-prompt, and
-.Xr useradd 8
-creates accounts that way.
+prompt.

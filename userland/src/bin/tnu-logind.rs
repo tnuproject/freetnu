@@ -386,6 +386,20 @@ fn power(action: &str) {
     let _ = process::spawn(cmd, &[cmd], &[]);
 }
 
+/// The same facts as files, for sd_uid_get_display(3), sd_session_get_seat(3)
+/// and friends of libelogind and libsystemd, which do not ask over D-Bus
+/// (libseat, so Hyprland and Sway; xdg-desktop-portal, polkit agents).
+fn publish(st: &State) {
+    let d = "/run/systemd";
+    for s in ["sessions", "users", "seats"] { let _ = fs::mkdir_p(&format!("{}/{}", d, s), 0o755); }
+    for e in fs::read_dir(&format!("{}/users", d)).unwrap_or_default() { sys::unlink(&format!("{}/users/{}", d, e.name)); }
+    let name = user_name(st.uid);
+    let put = |f: String, t: String| { let _ = fs::write(&format!("{}/{}", d, f), t.as_bytes()); };
+    put(String::from("sessions/c1"), format!("UID={}\nUSER={}\nACTIVE=1\nIS_DISPLAY=1\nSTATE=active\nREMOTE=0\nTYPE=wayland\nCLASS=user\nSEAT=seat0\nVTNR=1\nREALTIME={}\n", st.uid, name, st.since));
+    put(format!("users/{}", st.uid), format!("NAME={}\nSTATE=active\nRUNTIME=/run/user/{}\nDISPLAY=c1\nSESSIONS=c1\nACTIVE_SESSIONS=c1\nSEATS=seat0\nACTIVE_SEATS=seat0\nONLINE_SESSIONS=c1\nONLINE_SEATS=seat0\n", name, st.uid));
+    put(String::from("seats/seat0"), format!("IS_SEAT0=1\nCAN_MULTI_SESSION=0\nCAN_TTY=1\nCAN_GRAPHICAL=1\nACTIVE=c1\nACTIVE_UID={}\nSESSIONS=c1\nUIDS={}\n", st.uid, st.uid));
+}
+
 fn handle(bus: &mut Bus, st: &mut State, m: &Msg) {
     if m.kind != 1 { return; }
     let iface = m.iface.as_str();
@@ -433,7 +447,7 @@ fn handle(bus: &mut Bus, st: &mut State, m: &Msg) {
                 let (_, pid, _) = args_su(&m.body);
                 // the session belongs to whoever runs it: the greeter (sddm) until a
                 // user's session starts, which happens while the greeter still runs
-                if let Some(u) = pid.filter(|p| *p != 0).and_then(uid_of_pid) { if st.controller.is_empty() || (u >= 1000 && u != st.uid) { st.uid = u; } }
+                if let Some(u) = pid.filter(|p| *p != 0).and_then(uid_of_pid) { if st.controller.is_empty() || (u >= 1000 && u != st.uid) { st.uid = u; publish(st); } }
             }
             let mut w = W::new(); o(&mut w, SESSION); bus.reply(m, "o", &w.b, None);
         }
@@ -568,6 +582,7 @@ fn main() -> i32 {
     let mut w = W::new(); w.s("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'");
     bus.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", "s", &w.b);
     let mut st = State { uid: 1000, controller: String::new(), since: sys::clock_realtime().0 * 1_000_000, devices: Vec::new() };
+    publish(&st);
     sys::klog("tnu-logind: providing org.freedesktop.login1 (seat0)");
     for m in later.drain(..) { handle(&mut bus, &mut st, &m); }
     while let Some(m) = bus.recv() {

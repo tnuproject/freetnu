@@ -1,0 +1,36 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt COMM 1
+.Os
+.Sh NAME
+.Nm comm
+.Nd compare two sorted files line by line
+.Sh SYNOPSIS
+.Nm
+.Op Fl 123
+.Ar file1 file2
+.Sh DESCRIPTION
+.Nm
+prints three columns: the lines that only
+.Ar file1
+has, those that only
+.Ar file2
+has, and those in both.
+.Ql -
+is the standard input.
+The files must be sorted by their bytes.
+.Bl -tag -width Ds
+.It Fl 1 , 2 , 3
+Leave out this column.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+The lines that are in both files:
+.Pp
+.Dl comm -12 old new
+.Sh SEE ALSO
+.Xr diff 1 ,
+.Xr join 1 ,
+.Xr sort 1 ,
+.Xr uniq 1

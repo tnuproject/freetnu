@@ -1,0 +1,21 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt RENICE 8
+.Os
+.Sh NAME
+.Nm renice
+.Nd change the priority of running processes
+.Sh SYNOPSIS
+.Nm
+.Op Fl n
+.Ar priority
+.Op Fl p
+.Ar pid ...
+.Sh DESCRIPTION
+Sets the nice value of the processes: from \-20, the most favoured, to 19.
+Only root may lower it.
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr ps 1 ,
+.Xr top 1

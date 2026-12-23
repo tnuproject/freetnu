@@ -27,6 +27,15 @@ pub fn group_name(gid: u32) -> String {
     }
     alloc::format!("{}", gid)
 }
+/// This process becomes the user: IDs, and the groups of /etc/group in place of
+/// the caller's.
+pub fn switch_to(u: &User) {
+    let mut g = alloc::vec![u.gid];
+    for x in groups_of(&u.name).iter().filter_map(|n| gid_by_name(n)) { if !g.contains(&x) { g.push(x); } }
+    crate::sys::setgroups(&g);
+    crate::sys::setgid(u.gid);
+    crate::sys::setuid(u.uid);
+}
 pub fn groups_of(user: &str) -> Vec<String> {
     let mut v = Vec::new();
     if let Ok(s) = crate::fs::read_to_string("/etc/group") {
@@ -119,11 +128,50 @@ pub fn check_password(user: &str, pw: &str) -> bool {
     matches(&f, pw)
 }
 
+/// Why this account may not be used now, from the dates in /etc/shadow.
+pub fn refused(user: &str) -> Option<&'static str> {
+    let s = crate::fs::read_to_string("/etc/shadow").ok()?;
+    let f: Vec<&str> = s.lines().map(|l| l.split(':').collect::<Vec<_>>()).find(|f| f[0] == user)?;
+    let n = |i: usize| f.get(i).and_then(|x| x.parse::<u64>().ok());
+    if n(7).is_some_and(|e| today() >= e) { return Some("this account has expired"); }
+    None
+}
+/// Must the password be changed before the session starts?
+pub fn must_change(user: &str) -> bool {
+    let s = crate::fs::read_to_string("/etc/shadow").unwrap_or_default();
+    let Some(f) = s.lines().map(|l| l.split(':').collect::<Vec<_>>()).find(|f| f[0] == user) else { return false };
+    let n = |i: usize| f.get(i).and_then(|x| x.parse::<u64>().ok());
+    !f.get(1).is_none_or(|h| h.is_empty()) && n(2) == Some(0) || matches!((n(2), n(4)), (Some(d), Some(m)) if m < 99999 && today() > d + m)
+}
+
+/// Somebody has logged in at this computer, so its screen shows something:
+/// the graphics driver on trial (gfx-driver.sh) has passed.
+pub fn screen_works() {
+    if crate::sys::rename("/var/lib/gfx/trying", "/var/lib/gfx/good") == 0 { crate::sys::sync(); }
+}
+
+/// Asks for a new password and sets it: for one that has run out.
+pub fn renew(user: &str) -> bool {
+    crate::println!("The password must be changed now.");
+    let p = read_password("New password: ");
+    let ok = !p.is_empty() && p == read_password("Retype new password: ") && !check_password(user, &p) && set_password(user, &p).is_ok();
+    if !ok { crate::println!("The password was not changed."); }
+    ok
+}
+
+/// (locked, has a password)
+pub fn password_state(user: &str) -> (bool, bool) {
+    let f = shadow_field(user).unwrap_or_default();
+    (f.starts_with(['!', '*']), !f.trim_start_matches(['!', '*']).is_empty())
+}
+
 pub fn has_password(user: &str) -> bool { shadow_field(user).map(|f| !f.is_empty()).unwrap_or(true) }
 
 pub fn set_password(user: &str, pw: &str) -> Result<(), i64> {
-    let s = crate::fs::read_to_string("/etc/shadow").unwrap_or_default();
     let hash = if pw.is_empty() { String::new() } else { hash_password(pw) };
+    // read under the lock too: two changes at once would lose one
+    let _lock = PwLock::take();
+    let s = crate::fs::read_to_string("/etc/shadow").unwrap_or_default();
     let mut out = String::new();
     let mut found = false;
     for l in s.lines() {
@@ -132,7 +180,36 @@ pub fn set_password(user: &str, pw: &str) -> Result<(), i64> {
         out.push_str(&f.join(":")); out.push('\n');
     }
     if !found { out.push_str(&alloc::format!("{}:{}:{}:0:99999:7:::\n", user, hash, today())); }
-    crate::fs::write_mode("/etc/shadow", out.as_bytes(), 0o600)
+    write_shadow(&out)
+}
+
+struct PwLock(i32);
+impl PwLock {
+    fn take() -> PwLock {
+        let fd = crate::sys::open("/etc/.pwd.lock", crate::sys::O_WRONLY | crate::sys::O_CREAT | crate::sys::O_CLOEXEC, 0o600) as i32;
+        if fd >= 0 { crate::sys::flock(fd, 2); }
+        PwLock(fd)
+    }
+}
+impl Drop for PwLock { fn drop(&mut self) { if self.0 >= 0 { crate::sys::close(self.0); } } }
+
+/// The whole file at once: a crash or a full disk leaves the old one.
+fn write_shadow(s: &str) -> Result<(), i64> {
+    crate::sys::unlink("/etc/shadow+");
+    crate::fs::write_mode("/etc/shadow+", s.as_bytes(), 0o600).and_then(|_| match crate::sys::rename("/etc/shadow+", "/etc/shadow") { 0 => Ok(()), e => Err(e) })
+}
+
+/// Change the password field of `user` as it is written.
+pub fn edit_hash(user: &str, f: impl Fn(&str) -> String) -> Result<(), i64> {
+    let _lock = PwLock::take();
+    let s = crate::fs::read_to_string("/etc/shadow")?;
+    let mut found = false;
+    let out: String = s.lines().map(|l| {
+        let mut v: Vec<String> = l.split(':').map(String::from).collect();
+        if v[0] == user && v.len() > 1 { v[1] = f(&v[1]); found = true; }
+        v.join(":") + "\n"
+    }).collect();
+    if found { write_shadow(&out) } else { Err(-2) }
 }
 
 /// Prompt for a password with echo off.

@@ -1,0 +1,24 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt TPKG-OPEN 8
+.Os
+.Sh NAME
+.Nm tpkg-open
+.Nd install a package file that was opened
+.Sh SYNOPSIS
+.Nm
+.Ar file
+.Sh DESCRIPTION
+Runs when a
+.Pa .tpkg
+file is started from the shell or opened in a file manager.
+It shows what the package is, asks, and calls
+.Xr sudo 8
+and
+.Xr tpkg 8
+to install it.
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr sudo 8 ,
+.Xr tpkg 8
