@@ -72,6 +72,7 @@ pub fn register_mtu(name_prefix: &str, mac: [u8; 6], drv: Box<dyn NetDriver>, wl
         n.set_up(idx, true);
         let _ = IFF_UP;
     });
+    crate::net::sysfs::sync();
     crate::klog!("{}: <{}> ether {}", name, desc, crate::net::addr::fmt_mac(&mac));
 }
 

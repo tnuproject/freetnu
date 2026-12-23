@@ -25,6 +25,7 @@ pub mod ip6;
 pub mod netlink;
 pub mod route;
 pub mod socket;
+pub mod sysfs;
 pub mod tcp;
 pub mod tcptab;
 pub mod udp;
@@ -96,6 +97,7 @@ pub fn init() {
         n.add_addr6(lo, addr::LOOPBACK6, 128, 0);
         n.set_up(lo, true);
     });
+    sysfs::sync();
     if !crate::rng::selftest() { crate::klog!("random: WARNING: ChaCha20 self-test FAILED"); }
     if !wlan::crypto::selftest() { crate::klog!("net: WARNING: 802.11 crypto self-test FAILED"); }
     crate::klog!("net: BSD-style TCP/IP stack: IPv4, IPv6 (SLAAC), ICMP, UDP, TCP (NewReno), AF_UNIX, AF_PACKET");

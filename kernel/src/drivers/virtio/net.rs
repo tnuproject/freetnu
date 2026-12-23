@@ -158,6 +158,7 @@ impl VirtioNet {
 }
 
 impl NetDriver for VirtioNet {
+    fn pci(&self) -> Option<(u8, u8, u8)> { Some((self.dev.pci.bus, self.dev.pci.dev, self.dev.pci.func)) }
     fn transmit(&mut self, frame: &[u8]) -> bool {
         while let Some((i, _)) = self.tx.pop() { self.txfree.push(i); }
         if frame.is_empty() || self.hdr + frame.len() > BUF { return false; }

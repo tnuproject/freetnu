@@ -53,7 +53,7 @@ fn put_sin(b: &mut [u8], a: [u8; 4]) {
 
 fn get_sin(b: &[u8]) -> [u8; 4] { [b[20], b[21], b[22], b[23]] }
 
-fn linux_flags(i: &super::iface::Ifnet) -> u32 {
+pub fn linux_flags(i: &super::iface::Ifnet) -> u32 {
     let mut f = i.flags & 0xffff;
     if i.flags & IFF_UP != 0 && i.driver.link_up() && (i.kind != IfKind::Wlan || i.flags & IFF_LOWER_UP != 0) { f |= IFF_RUNNING; } else { f &= !IFF_RUNNING; }
     f

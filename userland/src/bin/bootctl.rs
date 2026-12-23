@@ -34,6 +34,12 @@ fn power(cmd: &str) -> i32 {
 }
 
 fn send(cmd: &str, unit: &str) -> i32 {
+    // in a chroot, or a system that is being built, there is no bootd to ask:
+    // what lasts across reboots is in files
+    if matches!(cmd, "enable" | "disable") && !fs::exists("/run/bootd") {
+        let Some(n) = bootd::find_unit("", unit) else { return not_found(unit) };
+        return match bootd::set_enabled("", &n, cmd == "enable") { Ok(()) => 0, Err(e) => { eprintln!("bootctl: /etc/bootd: {}", sys::strerror(e)); 1 } };
+    }
     match bootd::request(&format!("{} {}", cmd, unit)) {
         Ok(m) => { if !m.is_empty() { println!("{}", m); } 0 }
         Err((c, m)) => { eprintln!("bootctl: {}: {}", cmd, m); c }

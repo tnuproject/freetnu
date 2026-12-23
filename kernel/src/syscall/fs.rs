@@ -725,6 +725,13 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
         if crate::net::ioctl::is_net_ioctl(req) {
             let sz = crate::net::ioctl::arg_size(req);
             let mut buf = match uslice(arg, sz) { Ok(s) => s.to_vec(), Err(e) => return e };
+            if req == crate::net::ioctl::SIOCETHTOOL {
+                let name = alloc::string::String::from_utf8_lossy(buf[..16].split(|c| *c == 0).next().unwrap_or(&[])).into_owned();
+                let p = u64::from_le_bytes(buf[16..24].try_into().unwrap());
+                let cmd = match uslice(p, 4) { Ok(s) => u32::from_le_bytes(s.try_into().unwrap()), Err(e) => return e };
+                let given = if cmd == 0x4c { match uslice(p, 48) { Ok(s) => s.to_vec(), Err(e) => return e } } else { alloc::vec::Vec::new() };
+                return match crate::net::sysfs::ethtool(&name, cmd, &given) { Ok(v) => match put_bytes(p, &v) { Ok(_) => 0, Err(e) => e }, Err(e) => e };
+            }
             let dev = if req == crate::net::ioctl::SIOCADDRT || req == crate::net::ioctl::SIOCDELRT {
                 let p = u64::from_le_bytes(buf[88..96].try_into().unwrap());
                 if p != 0 { ustr(p).ok() } else { None }

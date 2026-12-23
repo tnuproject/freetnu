@@ -313,6 +313,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
         | ProcFile::NetUdp6 | ProcFile::NetIfInet6 | ProcFile::NetIpv6Route | ProcFile::NetUnix | ProcFile::NetWireless | ProcFile::NetWlan => {
             crate::net::procfs(p, &mut s);
         }
+        ProcFile::NetAttr(i, a) => s.push_str(&crate::net::sysfs::read(i, a).unwrap_or_default()),
         ProcFile::PidStatus(pid) => pid_status(pid, &mut s),
         ProcFile::PidEnviron(pid) => return block(pid, true).unwrap_or_default(),
         ProcFile::PidCmdline(pid) => match block(pid, false) {

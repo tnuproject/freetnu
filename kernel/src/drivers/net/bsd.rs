@@ -96,6 +96,7 @@ impl NetDriver for Bsd {
         let id = if at < 0 { String::new() } else { let id = crate::drivers::pci::read32((at >> 16) as u8, (at >> 8) as u8, at as u8, 0); alloc::format!(" {:04x}:{:04x} at {:02x}:{:02x}.{}", id & 0xffff, id >> 16, at >> 16, (at >> 8) & 255, at & 255) };
         alloc::format!("OpenBSD {}{}{}{}{}", self.name.trim_end_matches(|c: char| c.is_ascii_digit()), id, if n > 0 { ", " } else { "" }, String::from_utf8_lossy(&b[..n]), stopped)
     }
+    fn pci(&self) -> Option<(u8, u8, u8)> { let at = unsafe { freetnu_if_location(self.fi) }; (at >= 0).then_some(((at >> 16) as u8, (at >> 8) as u8, at as u8)) }
     fn set_up(&mut self, up: bool) { unsafe { freetnu_if_request(self.fi, UP, up as c_long) } }
     fn set_promisc(&mut self, on: bool) { unsafe { freetnu_if_request(self.fi, PROMISC, on as c_long) } }
     fn set_mtu(&mut self, mtu: usize) -> bool {
@@ -124,12 +125,14 @@ pub extern "C" fn freetnu_net_attach(fi: usize, name: *const c_char, mac: *const
         n.set_up(idx, true);
         crate::klog!("{}: {}ether {}", name, if wlan != 0 { alloc::format!("{}, wireless, ", own) } else { String::new() }, net::addr::fmt_mac(&mac));
     });
+    net::sysfs::sync();
     idx
 }
 
 #[no_mangle]
 pub extern "C" fn freetnu_net_detach(idx: u32) {
     net::with(|n| { n.set_up(idx, false); n.ifs.retain(|i| i.index != idx); });
+    net::sysfs::sync();
 }
 
 /// One received frame.

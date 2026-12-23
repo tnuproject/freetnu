@@ -367,6 +367,8 @@ extern "C" fn kmain() -> ! {
 
     // -------------------------------------------------------------- userland
     proc::init();
+    // a driver knows its place on the bus only once it has attached
+    net::sysfs::sync();
     let init = cmdline_arg("init").unwrap_or("/sbin/bootd");
     klog!("Run {} as init process", init);
     match proc::spawn_init(init, &[init]) {
