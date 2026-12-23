@@ -1,0 +1,51 @@
+# FreeTNU's part of the `files` description (see tools/bsd_config.py).
+#
+# The root of the device tree. On OpenBSD/amd64 mainbus attaches the CPUs,
+# ACPI and the PCI host bridges; here the Rust kernel has done all that, and
+# mainbus only gives each PCI bus that has devices to dev/pci/pci.c.
+device	mainbus: pcibus
+attach	mainbus at root
+
+# Machine-independent kernel files used as they are. Everything else of
+# OpenBSD's kern/ is replaced by the glue in freetnu/*.c (tools/bsd_config.py
+# does not list those: the build compiles every .c file there).
+file	arch/amd64/amd64/bus_space.c
+file	kern/subr_autoconf.c
+file	kern/subr_prf.c
+file	kern/subr_extent.c
+file	kern/subr_tree.c
+file	kern/subr_pool.c
+file	kern/subr_poison.c
+file	kern/subr_percpu.c
+file	kern/kern_rwlock.c
+file	kern/kern_timeout.c
+file	kern/kern_softintr.c
+file	kern/kern_task.c
+file	kern/uipc_mbuf.c
+file	kern/uipc_mbuf2.c
+file	kern/kern_smr.c
+file	net/if.c
+file	net/ifq.c
+file	dev/pci/pci_map.c
+file	dev/pci/pci_subr.c
+file	dev/pci/pci_quirks.c
+
+file	lib/libkern/bcopy.c
+file	lib/libkern/bzero.c
+file	lib/libkern/explicit_bzero.c
+file	lib/libkern/ffs.c
+file	lib/libkern/fls.c
+file	lib/libkern/flsl.c
+file	lib/libkern/memchr.c
+file	lib/libkern/strchr.c
+file	lib/libkern/strcmp.c
+file	lib/libkern/strlcat.c
+file	lib/libkern/strlcpy.c
+file	lib/libkern/strlen.c
+file	lib/libkern/strncasecmp.c
+file	lib/libkern/strncmp.c
+file	lib/libkern/strncpy.c
+file	lib/libkern/strnlen.c
+file	lib/libkern/strnstr.c
+file	lib/libkern/strrchr.c
+file	lib/libkern/timingsafe_bcmp.c

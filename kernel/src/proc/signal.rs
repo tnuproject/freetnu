@@ -83,7 +83,7 @@ pub fn action_ignores(sig: u32, handler: u64) -> bool { handler == SIG_IGN || ha
 pub fn send_locked(procs: &mut BTreeMap<u32, Process>, pid: u32, sig: u32) -> bool {
     if sig == 0 || sig > 64 { return procs.contains_key(&pid); }
     let Some(p) = procs.get_mut(&pid) else { return false };
-    if matches!(p.state, super::State::Zombie(_)) { return true; }
+    if matches!(p.state, super::State::Zombie(_)) || p.kthread { return true; }
     if sig == SIGKILL {
         let tgid = p.tgid;
         exit_group_locked(procs, tgid, sig as i32);

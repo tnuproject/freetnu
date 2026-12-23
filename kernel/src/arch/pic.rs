@@ -35,3 +35,26 @@ pub fn eoi(irq: u8) {
         outb(0x20, 0x20);
     }
 }
+
+pub fn mask(irq: u8) {
+    unsafe {
+        if irq < 8 { outb(0x21, inb(0x21) | 1 << irq); } else { outb(0xA1, inb(0xA1) | 1 << (irq - 8)); }
+    }
+}
+
+/// Is `irq` really being served (IRQ 7 and 15 are also what the 8259 reports
+/// when a request went away before it was acknowledged)?
+pub fn in_service(irq: u8) -> bool {
+    unsafe {
+        let port = if irq < 8 { 0x20 } else { 0xA0 };
+        outb(port, 0x0B); // read ISR
+        let isr = inb(port);
+        outb(port, 0x0A); // back to IRR
+        isr & (1 << (irq & 7)) != 0
+    }
+}
+
+/// Level-triggered (PCI) rather than edge-triggered (ISA), from the ELCR.
+pub fn level_triggered(irq: u8) -> bool {
+    unsafe { (inb(0x4D0) as u16 | (inb(0x4D1) as u16) << 8) & (1 << irq) != 0 }
+}

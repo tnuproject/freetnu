@@ -145,6 +145,7 @@ fn stacks(pid: u32, s: &mut String) {
             Block::Child(c) => { let _ = writeln!(s, "waits for child {}", c); }
             Block::Vfork(c) => { let _ = writeln!(s, "waits for vfork child {}", c); }
             Block::Forever => s.push_str("waits for a signal\n"),
+            Block::Sleep(dl, intr) => { let _ = writeln!(s, "sleeps in the kernel{}, {}", if *intr { " (a signal ends it)" } else { "" }, left(*dl)); }
         }
         let Some(sp) = p.space.as_ref() else { continue };
         // the user's registers are in the frame of the system call

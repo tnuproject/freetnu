@@ -27,6 +27,7 @@ pub fn attr_write(id: u16, data: &[u8]) -> i64 {
     match id { 0..=299 => gpu::attr_write(id, data), 300..=379 => aml::attr_write(id, data), 398 => bsod::sysrq(data), 1000..=1099 => power::attr_write(id, data), 2000..=2099 => crate::sysctl::attr_write(id, data), _ => laptop::attr_write(id, data) }
 }
 pub mod firmware;
+pub mod fwcfg;
 pub mod net;
 pub mod block;
 pub mod input;

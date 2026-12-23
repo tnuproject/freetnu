@@ -1,35 +1,62 @@
-//! Message-signalled interrupts (PCI MSI) for devices.
+//! Device interrupts: PCI MSI, MSI-X and the legacy INTx lines.
 //!
-//! A driver asks for an MSI vector with a handler; the device then writes
-//! straight to the boot CPU's local APIC (no IOAPIC or ACPI routing). The
-//! timer-driven polling stays as a safety net: an interrupt only makes the
-//! work happen right away. A vector firing more than STORM times a second
-//! is switched off again (the device falls back to polling), so a device
-//! that keeps its interrupt line asserted cannot lock the machine up.
-//! Boot with `nomsi` to keep everything polled.
+//! A driver asks for an interrupt with a handler. MSI and MSI-X messages are
+//! written by the device straight to the boot CPU's local APIC (no IOAPIC or
+//! ACPI routing), one vector per message. INTx lines are taken through the
+//! 8259 where the firmware routed them to one (the Interrupt Line register
+//! says which); several devices may share a line, and every handler on it is
+//! asked.
+//!
+//! Handlers run with the kernel lock held and interrupts off, on the stack
+//! of whatever task the CPU was running: they may wake sleepers, queue work
+//! and arm callouts, but not sleep (kthread::can_sleep).
+//!
+//! Safety nets. A vector firing more than STORM times a second is switched
+//! off again, so a device that keeps its line asserted cannot lock the
+//! machine up. INTx handlers are also called from the timer tick: every
+//! tick while their line has never fired (not routed: the driver works, only
+//! slower), ten times a second once it has. A handler must therefore cope
+//! with being called when its device did not interrupt, which handlers for
+//! shared lines do anyway. Boot with `nomsi` to refuse MSI and MSI-X.
 use super::pci::{self, PciDevice};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 use spin::Mutex;
 
-/// MSI vectors 0x90..0xCF (below the IPIs, clear of the PIC range and of
+/// MSI vectors 0x90..0xEF (below the IPIs, clear of the PIC range and of
 /// the 0x80 system call gate).
 pub const FIRST: u8 = 0x90;
+const LINES: usize = 96;
 const STORM: u32 = 20_000;
+
+/// What to call: a Rust function, or a C handler that says whether the
+/// interrupt was its device's (BSD's `int (*)(void *)`).
+#[derive(Clone, Copy)]
+pub enum Handler { Rust(fn(usize)), C(extern "C" fn(usize) -> i32) }
+
+impl Handler {
+    fn call(self, arg: usize) -> bool { match self { Handler::Rust(f) => { f(arg); true } Handler::C(f) => f(arg) != 0 } }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind { Msi, Msix(u16) }
 
 struct Line {
     name: &'static str,
     dev: PciDevice,
     cap: u8,
-    handler: fn(usize),
+    kind: Kind,
+    handler: Handler,
     arg: usize,
     off: bool,
-    x: bool,
+    /// disestablished: the vector can be given out again
+    free: bool,
 }
 
-static LINES: Mutex<Vec<Line>> = Mutex::new(Vec::new());
-static COUNT: [AtomicU32; 64] = [const { AtomicU32::new(0) }; 64];
-static TOTAL: [AtomicU32; 64] = [const { AtomicU32::new(0) }; 64];
+static MSI: Mutex<Vec<Line>> = Mutex::new(Vec::new());
+static COUNT: [AtomicU32; LINES] = [const { AtomicU32::new(0) }; LINES];
+static TOTAL: [AtomicU32; LINES] = [const { AtomicU32::new(0) }; LINES];
+static WINDOW: [AtomicU32; LINES] = [const { AtomicU32::new(0) }; LINES];
 
 /// Offset of PCI capability `id`, if the function has it.
 pub fn find_cap(d: &PciDevice, id: u8) -> Option<u8> {
@@ -50,16 +77,6 @@ fn set_msi_enable(d: &PciDevice, cap: u8, on: bool) {
     pci::write32(d.bus, d.dev, d.func, cap, v);
 }
 
-/// Mask a line (storm): MSI enable bit, or the MSI-X function mask.
-fn mask(l: &Line) {
-    if l.x {
-        let c = pci::read32(l.dev.bus, l.dev.dev, l.dev.func, l.cap);
-        pci::write32(l.dev.bus, l.dev.dev, l.dev.func, l.cap, c | 1 << 30);
-    } else {
-        set_msi_enable(&l.dev, l.cap, false);
-    }
-}
-
 /// Physical address of memory BAR `n`.
 fn bar(d: &PciDevice, n: u8) -> u64 {
     let lo = pci::read32(d.bus, d.dev, d.func, 0x10 + 4 * n);
@@ -69,103 +86,263 @@ fn bar(d: &PciDevice, n: u8) -> u64 {
     a
 }
 
-/// MSI-X: program table entry 0 and mask all the others.
-fn setup_msix(d: &PciDevice, cap: u8, vector: u8, dest: u32) -> bool {
+/// The MSI-X table of `d`: (virtual address, entries).
+fn msix_table(d: &PciDevice, cap: u8) -> Option<(u64, u64)> {
     let ctrl = pci::read32(d.bus, d.dev, d.func, cap) >> 16;
     let size = (ctrl & 0x7FF) as u64 + 1;
     let t = pci::read32(d.bus, d.dev, d.func, cap + 4);
     let base = bar(d, (t & 7) as u8);
-    if base == 0 { return false; }
-    let table = crate::drivers::net::map_mmio(base + (t & !7) as u64, (size * 16).max(0x1000));
+    if base == 0 { return None; }
+    Some((crate::drivers::net::map_mmio(base + (t & !7) as u64, (size * 16).max(0x1000)), size))
+}
+
+/// Number of MSI-X messages the function has (0: no MSI-X).
+pub fn msix_count(d: &PciDevice) -> u16 {
+    match find_cap(d, 0x11) { Some(cap) => ((pci::read32(d.bus, d.dev, d.func, cap) >> 16) & 0x7FF) as u16 + 1, None => 0 }
+}
+
+pub fn has_msi(d: &PciDevice) -> bool { find_cap(d, 0x05).is_some() }
+
+/// Mask or unmask one MSI-X table entry.
+fn msix_mask_entry(table: u64, entry: u64, masked: bool) {
+    unsafe { core::ptr::write_volatile((table + entry * 16 + 12) as *mut u32, masked as u32); }
+}
+
+/// MSI-X: program table entry `entry` for `vector`. The first entry set up
+/// for a function masks all the others and turns MSI-X on.
+fn setup_msix(d: &PciDevice, cap: u8, entry: u16, vector: u8, dest: u32, first: bool) -> bool {
+    let Some((table, size)) = msix_table(d, cap) else { return false };
+    if entry as u64 >= size { return false; }
     // function mask on while the table is written
     let c = pci::read32(d.bus, d.dev, d.func, cap);
     pci::write32(d.bus, d.dev, d.func, cap, c | 1 << 31 | 1 << 30);
     unsafe {
-        for i in 0..size {
-            let e = table + i * 16;
-            core::ptr::write_volatile((e + 12) as *mut u32, 1); // masked
-        }
-        core::ptr::write_volatile(table as *mut u32, 0xFEE0_0000 | (dest & 0xFF) << 12);
-        core::ptr::write_volatile((table + 4) as *mut u32, 0);
-        core::ptr::write_volatile((table + 8) as *mut u32, vector as u32);
-        core::ptr::write_volatile((table + 12) as *mut u32, 0); // unmask entry 0
+        if first { for i in 0..size { msix_mask_entry(table, i, true); } }
+        let e = table + entry as u64 * 16;
+        core::ptr::write_volatile(e as *mut u32, 0xFEE0_0000 | (dest & 0xFF) << 12);
+        core::ptr::write_volatile((e + 4) as *mut u32, 0);
+        core::ptr::write_volatile((e + 8) as *mut u32, vector as u32);
     }
+    msix_mask_entry(table, entry as u64, false);
     let c = pci::read32(d.bus, d.dev, d.func, cap) & !(1 << 30);
     pci::write32(d.bus, d.dev, d.func, cap, c | 1 << 31);
     true
 }
 
-/// Route the device's MSI (or MSI-X entry 0) to a new vector running
-/// `handler(arg)`. Returns the vector, or None (no capability, `nomsi`).
-pub fn request_msi(d: &PciDevice, name: &'static str, handler: fn(usize), arg: usize) -> Option<u8> {
-    if crate::cmdline_arg("nomsi").is_some() { return None; }
-    let msi = find_cap(d, 0x05);
-    let msix = find_cap(d, 0x11);
-    if msi.is_none() && msix.is_none() { return None; }
-    if !crate::arch::lapic::setup_for_smp(crate::arch::pit::HZ) { return None; }
-    let mut lines = LINES.lock();
-    if lines.len() >= 64 { return None; }
-    let vector = FIRST + lines.len() as u8;
-    let dest = crate::arch::lapic::id();
-    let Some(cap) = msi else {
-        let cap = msix?;
-        if !setup_msix(d, cap, vector, dest) { return None; }
-        let cmd = pci::read32(d.bus, d.dev, d.func, 0x04);
-        pci::write32(d.bus, d.dev, d.func, 0x04, cmd | 1 << 10);
-        lines.push(Line { name, dev: *d, cap, handler, arg, off: false, x: true });
-        crate::klog!("irq: {} {:02x}:{:02x}.{} uses MSI-X vector {:#x}", name, d.bus, d.dev, d.func, vector);
-        return Some(vector);
-    };
+/// Mask a line (storm, or the driver let go of it).
+fn mask(l: &Line) {
+    match l.kind {
+        Kind::Msix(e) => { if let Some((table, size)) = msix_table(&l.dev, l.cap) { if (e as u64) < size { msix_mask_entry(table, e as u64, true); } } }
+        Kind::Msi => set_msi_enable(&l.dev, l.cap, false),
+    }
+}
+
+fn same(a: &PciDevice, b: &PciDevice) -> bool { a.bus == b.bus && a.dev == b.dev && a.func == b.func }
+
+fn intx_off(d: &PciDevice) {
+    let cmd = pci::read32(d.bus, d.dev, d.func, 0x04);
+    pci::write32(d.bus, d.dev, d.func, 0x04, cmd & 0xFFFF | 1 << 10);
+}
+
+fn usable() -> bool {
+    crate::cmdline_arg("nomsi").is_none() && crate::arch::lapic::setup_for_smp(crate::arch::pit::HZ)
+}
+
+/// A free vector slot: a new one, or one a driver gave back.
+fn slot(lines: &mut Vec<Line>, l: Line) -> Option<u8> {
+    if let Some(i) = lines.iter().position(|x| x.free) { lines[i] = l; TOTAL[i].store(0, Ordering::Relaxed); return Some(FIRST + i as u8); }
+    if lines.len() >= LINES { return None; }
+    lines.push(l);
+    Some(FIRST + lines.len() as u8 - 1)
+}
+
+/// Route MSI-X message `entry` of the device to a new vector. Returns the
+/// vector.
+pub fn establish_msix(d: &PciDevice, entry: u16, name: &'static str, handler: Handler, arg: usize) -> Option<u8> {
+    if !usable() { return None; }
+    let cap = find_cap(d, 0x11)?;
+    let mut lines = MSI.lock();
+    let first = !lines.iter().any(|l| !l.free && same(&l.dev, d) && matches!(l.kind, Kind::Msix(_)));
+    let vector = slot(&mut lines, Line { name, dev: *d, cap, kind: Kind::Msix(entry), handler, arg, off: false, free: false })?;
+    if !setup_msix(d, cap, entry, vector, crate::arch::lapic::id(), first) {
+        lines[(vector - FIRST) as usize].free = true;
+        return None;
+    }
+    intx_off(d);
+    crate::klog!("irq: {} {:02x}:{:02x}.{} uses MSI-X message {} on vector {:#x}", name, d.bus, d.dev, d.func, entry, vector);
+    Some(vector)
+}
+
+/// Route the device's (single) MSI message to a new vector.
+pub fn establish_msi(d: &PciDevice, name: &'static str, handler: Handler, arg: usize) -> Option<u8> {
+    if !usable() { return None; }
+    let cap = find_cap(d, 0x05)?;
+    let mut lines = MSI.lock();
+    let vector = slot(&mut lines, Line { name, dev: *d, cap, kind: Kind::Msi, handler, arg, off: false, free: false })?;
     let ctrl = pci::read32(d.bus, d.dev, d.func, cap) >> 16;
     let is64 = ctrl & (1 << 7) != 0;
     set_msi_enable(d, cap, false);
-    pci::write32(d.bus, d.dev, d.func, cap + 4, 0xFEE0_0000 | (dest & 0xFF) << 12);
+    pci::write32(d.bus, d.dev, d.func, cap + 4, 0xFEE0_0000 | (crate::arch::lapic::id() & 0xFF) << 12);
     let data_off = if is64 { pci::write32(d.bus, d.dev, d.func, cap + 8, 0); cap + 12 } else { cap + 8 };
     pci::write32(d.bus, d.dev, d.func, data_off, vector as u32); // fixed, edge
     // one message (MME = 0), then enable; INTx off
     let c = pci::read32(d.bus, d.dev, d.func, cap) & !(0x7 << 20);
     pci::write32(d.bus, d.dev, d.func, cap, c | 1 << 16);
-    let cmd = pci::read32(d.bus, d.dev, d.func, 0x04);
-    pci::write32(d.bus, d.dev, d.func, 0x04, cmd | 1 << 10);
-    lines.push(Line { name, dev: *d, cap, handler, arg, off: false, x: false });
+    intx_off(d);
     crate::klog!("irq: {} {:02x}:{:02x}.{} uses MSI vector {:#x}", name, d.bus, d.dev, d.func, vector);
     Some(vector)
 }
 
-static WINDOW: [AtomicU32; 64] = [const { AtomicU32::new(0) }; 64];
+/// Route the device's MSI (or MSI-X entry 0) to a new vector running
+/// `handler(arg)`. Returns the vector, or None (no capability, `nomsi`).
+pub fn request_msi(d: &PciDevice, name: &'static str, handler: fn(usize), arg: usize) -> Option<u8> {
+    establish_msi(d, name, Handler::Rust(handler), arg).or_else(|| establish_msix(d, 0, name, Handler::Rust(handler), arg))
+}
+
+/// Give a vector back: the message is masked and the handler never runs
+/// again (handlers run under the kernel lock, so none is running now).
+pub fn disestablish(vector: u8) {
+    let mut lines = MSI.lock();
+    let Some(l) = lines.get_mut((vector.wrapping_sub(FIRST)) as usize) else { return };
+    if l.free { return; }
+    mask(l);
+    l.free = true;
+}
 
 /// An MSI vector fired (called with the kernel lock held). Storms are
 /// caught here, not from the timer: a device interrupting non-stop at a
 /// higher priority would starve the timer itself.
 pub fn dispatch(vector: u8) {
     let i = (vector - FIRST) as usize;
-    if i >= 64 { return; }
+    if i >= LINES { return; }
     TOTAL[i].fetch_add(1, Ordering::Relaxed);
     crate::rng::interrupt();
     let now = crate::arch::pit::uptime_ms() as u32;
     if now.wrapping_sub(WINDOW[i].load(Ordering::Relaxed)) >= 1000 { WINDOW[i].store(now, Ordering::Relaxed); COUNT[i].store(0, Ordering::Relaxed); }
     let n = COUNT[i].fetch_add(1, Ordering::Relaxed) + 1;
-    let mut lines = LINES.lock();
+    let mut lines = MSI.lock();
     let Some(l) = lines.get_mut(i) else { return };
-    if l.off { return; }
+    if l.off || l.free { return; }
     if n > STORM {
         l.off = true;
         mask(l);
-        crate::klog!("irq: {} raised {} interrupts in under a second: MSI off, polling instead", l.name, n);
+        crate::klog!("irq: {} raised {} interrupts in under a second: message off", l.name, n);
         return;
     }
     let (f, a) = (l.handler, l.arg);
     drop(lines);
-    f(a);
+    f.call(a);
 }
 
-pub fn tick() {}
+// ---------------------------------------------------------------- INTx
 
-/// /proc/interrupts lines for MSI vectors.
+struct Intx { name: &'static str, dev: PciDevice, irq: u8, handler: Handler, arg: usize, id: u32 }
+
+static INTX: Mutex<Vec<Intx>> = Mutex::new(Vec::new());
+static NEXT_INTX: AtomicU32 = AtomicU32::new(1);
+/// Per 8259 line: interrupts taken, storm window and count, masked for good.
+static PIC_TOTAL: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
+static PIC_WINDOW: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
+static PIC_COUNT: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
+static PIC_OFF: AtomicU32 = AtomicU32::new(0);
+
+/// The 8259 line the firmware routed the function's INTx pin to, if any.
+pub fn intx_line(d: &PciDevice) -> Option<u8> {
+    let r = pci::read32(d.bus, d.dev, d.func, 0x3C);
+    let (line, pin) = (r as u8, (r >> 8) as u8);
+    // 0 is the timer, 1 and 12 the keyboard and mouse, 2 the cascade, 8 the RTC, 13 the FPU
+    if pin == 0 || pin > 4 || !matches!(line, 3..=7 | 9..=11 | 14 | 15) { return None; }
+    Some(line)
+}
+
+/// Take the device's INTx line. Always succeeds: where the line is not
+/// routed to the 8259 the handler is called from the timer tick alone.
+/// Returns an id for `disestablish_intx`.
+pub fn establish_intx(d: &PciDevice, name: &'static str, handler: Handler, arg: usize) -> u32 {
+    let irq = intx_line(d).unwrap_or(0);
+    let id = NEXT_INTX.fetch_add(1, Ordering::Relaxed);
+    let cmd = pci::read32(d.bus, d.dev, d.func, 0x04);
+    pci::write32(d.bus, d.dev, d.func, 0x04, cmd & 0xFFFF & !(1 << 10));
+    INTX.lock().push(Intx { name, dev: *d, irq, handler, arg, id });
+    if irq != 0 {
+        crate::klog!("irq: {} {:02x}:{:02x}.{} uses INTx on IRQ {} ({})", name, d.bus, d.dev, d.func, irq, if crate::arch::pic::level_triggered(irq) { "level" } else { "edge" });
+        crate::arch::pic::unmask(irq);
+    } else {
+        crate::klog!("irq: {} {:02x}:{:02x}.{}: INTx is not routed to the 8259, polling at {} Hz", name, d.bus, d.dev, d.func, crate::arch::pit::HZ);
+    }
+    id
+}
+
+pub fn disestablish_intx(id: u32) {
+    let mut l = INTX.lock();
+    let Some(i) = l.iter().position(|x| x.id == id) else { return };
+    let irq = l.remove(i).irq;
+    if irq != 0 && !l.iter().any(|x| x.irq == irq) { crate::arch::pic::mask(irq); }
+}
+
+fn call_intx(irq: Option<u8>) -> bool {
+    let list: Vec<(Handler, usize)> = INTX.lock().iter().filter(|x| irq.map_or(true, |i| x.irq == i)).map(|x| (x.handler, x.arg)).collect();
+    let mut any = false;
+    for (f, a) in list { any |= f.call(a); }
+    any
+}
+
+/// An 8259 line fired (vectors 34..47; kernel lock held).
+pub fn legacy(irq: u8) {
+    let i = irq as usize & 15;
+    PIC_TOTAL[i].fetch_add(1, Ordering::Relaxed);
+    let now = crate::arch::pit::uptime_ms() as u32;
+    if now.wrapping_sub(PIC_WINDOW[i].load(Ordering::Relaxed)) >= 1000 { PIC_WINDOW[i].store(now, Ordering::Relaxed); PIC_COUNT[i].store(0, Ordering::Relaxed); }
+    if PIC_COUNT[i].fetch_add(1, Ordering::Relaxed) + 1 > STORM {
+        // a level-triggered line nobody quiets: back to polling
+        crate::arch::pic::mask(irq);
+        PIC_OFF.fetch_or(1 << i, Ordering::Relaxed);
+        crate::klog!("irq: IRQ {} raised {} interrupts in under a second: masked, its devices are polled", irq, STORM);
+        return;
+    }
+    call_intx(Some(irq));
+}
+
+/// Timer tick: the safety net for INTx (see the top of the file).
+pub fn tick() {
+    let t = crate::arch::pit::ticks();
+    let slow = t % 100 == 0;
+    let list: Vec<(Handler, usize)> = {
+        let Some(l) = INTX.try_lock() else { return };
+        if l.is_empty() { return; }
+        let off = PIC_OFF.load(Ordering::Relaxed);
+        l.iter().filter(|x| slow || x.irq == 0 || off & (1 << x.irq) != 0 || PIC_TOTAL[x.irq as usize].load(Ordering::Relaxed) == 0).map(|x| (x.handler, x.arg)).collect()
+    };
+    for (f, a) in list { f.call(a); }
+}
+
+/// /proc/interrupts lines.
 pub fn report(out: &mut alloc::string::String) {
     use core::fmt::Write;
-    for (i, l) in LINES.lock().iter().enumerate() {
-        let _ = writeln!(out, "{:>4}: {:>10}  {}  {:02x}:{:02x}.{}  {}{}", FIRST as usize + i, TOTAL[i].load(Ordering::Relaxed), if l.x { "PCI-MSI-X" } else { "PCI-MSI  " },
+    for (i, l) in MSI.lock().iter().enumerate() {
+        if l.free { continue; }
+        let kind = match l.kind { Kind::Msi => alloc::string::String::from("PCI-MSI  "), Kind::Msix(e) => alloc::format!("PCI-MSI-X {}", e) };
+        let _ = writeln!(out, "{:>4}: {:>10}  {}  {:02x}:{:02x}.{}  {}{}", FIRST as usize + i, TOTAL[i].load(Ordering::Relaxed), kind,
             l.dev.bus, l.dev.dev, l.dev.func, l.name, if l.off { " (off)" } else { "" });
     }
+    let l = INTX.lock();
+    for irq in 0..16u8 {
+        let names: Vec<alloc::string::String> = l.iter().filter(|x| x.irq == irq).map(|x| alloc::format!("{:02x}:{:02x}.{} {}", x.dev.bus, x.dev.dev, x.dev.func, x.name)).collect();
+        if names.is_empty() { continue; }
+        if irq == 0 { let _ = writeln!(out, "poll: {:>10}  timer      {}", "-", names.join(", ")); continue; }
+        let _ = writeln!(out, "{:>4}: {:>10}  XT-PIC     {}{}", irq, PIC_TOTAL[irq as usize].load(Ordering::Relaxed), names.join(", "), if PIC_OFF.load(Ordering::Relaxed) & (1 << irq) != 0 { " (masked, polled)" } else { "" });
+    }
+}
+
+/// For /proc/driver/net: the interrupts of one PCI function, as text.
+pub fn describe(d: &PciDevice) -> alloc::string::String {
+    let mut parts: Vec<alloc::string::String> = Vec::new();
+    for (i, l) in MSI.lock().iter().enumerate() {
+        if l.free || !same(&l.dev, d) { continue; }
+        parts.push(match l.kind { Kind::Msi => alloc::format!("msi:{}", TOTAL[i].load(Ordering::Relaxed)), Kind::Msix(e) => alloc::format!("msix{}:{}", e, TOTAL[i].load(Ordering::Relaxed)) });
+    }
+    for x in INTX.lock().iter().filter(|x| same(&x.dev, d)) {
+        parts.push(if x.irq == 0 { alloc::string::String::from("polled") } else { alloc::format!("intx-irq{}:{}", x.irq, PIC_TOTAL[x.irq as usize].load(Ordering::Relaxed)) });
+    }
+    if parts.is_empty() { alloc::string::String::from("none") } else { parts.join(",") }
 }

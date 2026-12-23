@@ -1,0 +1,30 @@
+# Kernel threads and sleeping in the kernel (kernel/src/kthread.rs): the kernel's self-test (threads, timed sleeps, callouts, work queue, 10^5 sleep/wake-ups between threads on 4 CPUs) with NMIs injected and user programs running, then processes that sleep in the kernel (tests/progs/ksleep.c: FPU state, SIGKILL, EINTR, exit_group)
+# tests/progs/build.sh; QS_PORT=4870 tools/qemu_script.py build/freetnu.iso tests/qemu/kthread.txt --out build/test/kthread.log --qemu-args "-smp 4 -cpu max -drive file=build/test/progs/progs.img,format=raw,if=ide,index=1"
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d && ls /mnt/d; echo M"NT"\n
+WAIT MNT
+SEND /mnt/d/ksleep run 2000; echo A"ONE" $?\n
+WAIT AONE 0
+SEND (while :; do :; done) & (while :; do cat /proc/uptime > /dev/null; done) & /mnt/d/segstress -s 40 > /dev/null & /mnt/d/ksleep run 100000; echo B"ONE" $?\n
+SLEEP 3
+MON nmi
+SLEEP 2
+MON nmi
+MON nmi
+SLEEP 2
+MON nmi
+MON nmi
+MON nmi
+WAIT BONE 0
+SEND /mnt/d/ksleep; echo C"ONE" $?\n
+WAIT CONE 0
+SEND cat /proc/sys/kernel/kthread_test; ps | grep -c kworker; echo D"ONE" $?\n
+WAIT DONE 0
+SEND dmesg | grep -iE "panic|ksleep|TLB|SMAP" | cut -c1-150; echo E"ONE"\n
+WAIT EONE
+SEND poweroff\n
+SLEEP 5

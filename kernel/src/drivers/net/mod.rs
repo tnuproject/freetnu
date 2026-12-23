@@ -74,6 +74,19 @@ pub fn register_mtu(name_prefix: &str, mac: [u8; 6], drv: Box<dyn NetDriver>, wl
     crate::klog!("{}: <{}> ether {}", name, desc, crate::net::addr::fmt_mac(&mac));
 }
 
+/// Devices for which there is a driver written in Rust here and one from
+/// OpenBSD in compat/bsd: which of the two takes them. The boot option
+/// `<name>=rust` or `<name>=bsd` (em=bsd, re=rust ...) overrides the default
+/// for one release; docs/hardware-network.md has the reasons for each
+/// default.
+pub fn bsd_driver(name: &str) -> bool {
+    match crate::cmdline_arg(name) {
+        Some("bsd") => true,
+        Some("rust") => false,
+        _ => false,
+    }
+}
+
 /// Scan the PCI bus for supported network controllers.
 pub fn probe() {
     if crate::cmdline_arg("wlansim").is_some() {
@@ -85,18 +98,24 @@ pub fn probe() {
         if d.vendor == 0x8086 && iwx::supported(d.device) {
             crate::drivers::wlan::pci_device(&d);
             if crate::cmdline_arg("iwx") == Some("off") { crate::klog!("iwx: disabled on the boot command line (iwx=off)"); continue; }
+            crate::compat::bsd::claim(&d, "iwx");
             if let Some((mac, drv)) = iwx::attach(&d) { register("wlan", mac, drv, true); }
             continue;
         }
         if d.vendor == 0x1af4 && matches!(d.device, 0x1000 | 0x1041) {
+            crate::compat::bsd::claim(&d, "vtnet");
             if let Some((mac, drv, mtu)) = crate::drivers::virtio::net::attach(&d) { register_mtu("vtnet", mac, drv, false, mtu); }
             continue;
         }
         let r: Option<(&str, [u8; 6], Box<dyn NetDriver>)> = match (d.vendor, d.device) {
-            (0x8086, id) if e1000::supported(id) => e1000::attach(&d).map(|(m, b)| ("em", m, b)),
-            (0x10ec, 0x8139) => rtl8139::attach(&d).map(|(m, b)| ("rl", m, b)),
-            (0x10ec, 0x8168) | (0x10ec, 0x8169) | (0x10ec, 0x8161) | (0x10ec, 0x8136) | (0x1186, 0x4300) => r8169::attach(&d).map(|(m, b)| ("re", m, b)),
+            (0x8086, id) if e1000::supported(id) && !bsd_driver("em") => e1000::attach(&d).map(|(m, b)| ("em", m, b)),
+            (0x10ec, 0x8139) if !bsd_driver("rl") => rtl8139::attach(&d).map(|(m, b)| ("rl", m, b)),
+            (0x10ec, 0x8168) | (0x10ec, 0x8169) | (0x10ec, 0x8161) | (0x10ec, 0x8136) | (0x1186, 0x4300) if !bsd_driver("re") => r8169::attach(&d).map(|(m, b)| ("re", m, b)),
             (_, _) if crate::drivers::wlan::pci_device(&d) => None,
+            // left for the drivers from OpenBSD (compat/bsd), which attach
+            // after this; what they do not take either is reported by
+            // /proc/driver/net
+            (_, _) if d.subclass != 0x80 => None,
             (v, id) => {
                 let kind = if d.subclass == 0x80 { "wireless" } else { "ethernet" };
                 crate::klog!("net: {} controller {:04x}:{:04x} at {:02x}:{:02x}.{} has no driver", kind, v, id, d.bus, d.dev, d.func);
@@ -105,7 +124,11 @@ pub fn probe() {
             }
         };
         match r {
-            Some((p, mac, drv)) => register(p, mac, drv, false),
+            Some((p, mac, drv)) => {
+                // a Rust driver runs the device: not for the OpenBSD ones
+                crate::compat::bsd::claim(&d, p);
+                register(p, mac, drv, false)
+            }
             None => {}
         }
     }

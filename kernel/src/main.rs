@@ -13,6 +13,10 @@ pub mod limine;
 pub mod mm;
 pub mod net;
 pub mod proc;
+pub mod kthread;
+pub mod compat;
+pub mod ksyms;
+mod kthread_test;
 pub mod syscall;
 pub mod time;
 pub mod trap;
@@ -97,7 +101,12 @@ extern "C" fn kmain() -> ! {
             }
         }
     }
-    let cl = limine::CMDLINE.response().map(|r| String::from(limine::cstr(r.cmdline))).unwrap_or_default();
+    let mut cl = limine::CMDLINE.response().map(|r| String::from(limine::cstr(r.cmdline))).unwrap_or_default();
+    // a virtual machine's host may add options (they come first, so they
+    // win over the boot image's): see drivers/fwcfg.rs
+    if let Some(more) = drivers::fwcfg::file("opt/freetnu.cmdline") {
+        cl = alloc::format!("{} {}", String::from_utf8_lossy(&more).trim(), cl);
+    }
     CMDLINE.call_once(|| cl);
     if cmdline_arg("quiet").is_some() { log::QUIET.store(true, core::sync::atomic::Ordering::Relaxed); }
 
@@ -287,6 +296,8 @@ extern "C" fn kmain() -> ! {
         let _ = vfs::create("/sys/dev/char/29:0", Kind::Symlink(String::from("../../devices/platform/simple-framebuffer.0/graphics/fb0")), 0o777, 0, 0);
     }
     net::init();
+    // the drivers from OpenBSD take the devices that are left
+    compat::bsd::init();
     // ------------------------------------------------------------- storage
     let ndisks = crate::drivers::block::init();
     klog!("block: {} disk(s) (AHCI SATA, NVMe, VirtIO)", ndisks);
@@ -365,7 +376,7 @@ extern "C" fn kmain() -> ! {
     let init = cmdline_arg("init").unwrap_or("/sbin/bootd");
     klog!("Run {} as init process", init);
     match proc::spawn_init(init, &[init]) {
-        Ok(pid) => klog!("init: started PID {}", pid),
+        Ok(pid) => { klog!("init: started PID {}", pid); kthread::init(); }
         Err(e) => {
             klog!("\x1b[31mKernel panic - not syncing: no working init found (error {}). Try passing init= option.\x1b[0m", e);
             cpu::halt_forever();
