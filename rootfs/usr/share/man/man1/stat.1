@@ -1,0 +1,78 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt STAT 1
+.Os
+.Sh NAME
+.Nm stat
+.Nd show the status of files
+.Sh SYNOPSIS
+.Nm
+.Ar
+.Sh DESCRIPTION
+.Nm
+prints five lines about every
+.Ar file .
+A symbolic link is described itself, not the file it points to.
+.Bd -literal -offset indent
+  File: /etc/passwd
+  Size: 1198         Links: 1      Type: regular file
+ Inode: 412          Device: tnuramfs
+Access: (0644/-rw-r--r--)  Uid: (    0/    root)   Gid: (    0/    root)
+Modify: 2026-12-22 17:34:56
+.Ed
+.Pp
+The fields are:
+.Bl -tag -width "Uid, Gid"
+.It File
+The name as given.
+.It Size
+The size in bytes.
+.It Links
+The number of hard links.
+.It Type
+One of
+.Dq directory ,
+.Dq symbolic link ,
+.Dq character special file
+and
+.Dq regular file .
+.It Inode
+The inode number.
+.It Device
+Always the word
+.Dq tnuramfs .
+.It Access
+The permission bits in octal, and the mode as
+.Xr ls 1
+.Fl l
+prints it.
+.It Uid , Gid
+The numeric ID and the name of the owner and of the group; the number
+again when
+.Xr passwd 5
+or
+.Xr group 5
+has no name for it.
+.It Modify
+The time of the last change of the contents, in the local time zone.
+.El
+.Pp
+There are no options; arguments that begin with a dash are ignored.
+Without operands nothing is printed.
+.Sh EXIT STATUS
+.Ex -std
+.Sh COMPATIBILITY
+The options of other systems
+.Pq Fl c , Fl f , Fl L , Fl t , Fl x
+are not there.
+The times of last access and of last status change, the number of blocks
+and the device numbers are not shown.
+.Sh SEE ALSO
+.Xr file 1 ,
+.Xr ls 1 ,
+.Xr readlink 1
+.Sh BUGS
+Block devices, FIFOs and sockets are called
+.Dq regular file .
+.Pp
+The Device field does not tell which file system the file is on.

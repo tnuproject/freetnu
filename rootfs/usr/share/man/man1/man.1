@@ -1,0 +1,241 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt MAN 1
+.Os
+.Sh NAME
+.Nm man ,
+.Nm apropos ,
+.Nm whatis
+.Nd display and search manual pages
+.Sh SYNOPSIS
+.Nm
+.Op Fl aw
+.Op Fl M Ar path
+.Op Fl P Ar pager
+.Op Fl s Ar section
+.Op Ar section
+.Ar name ...
+.Nm
+.Fl k
+.Op Fl M Ar path
+.Op Fl s Ar section
+.Ar keyword ...
+.Nm
+.Fl f
+.Op Fl M Ar path
+.Op Fl s Ar section
+.Ar name ...
+.Nm apropos
+.Ar keyword ...
+.Nm whatis
+.Ar name ...
+.Sh DESCRIPTION
+.Nm
+finds the manual page called
+.Ar name ,
+formats it for the terminal and shows it through a pager.
+With several names the pages follow each other in one pager.
+.Pp
+A
+.Ar name
+that contains a slash is a file, which is formatted as it is:
+.Dq man ./page.1 .
+.Pp
+If the first of two or more operands looks like a section (a digit,
+optionally followed by lower case letters, or
+.Ql n
+or
+.Ql l ) ,
+only that section is searched:
+.Dq man 5 passwd .
+When nothing is found for
+.Ar name
+and it ends in a period and a section,
+.Dq man passwd.5
+is read as
+.Dq man 5 passwd .
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl a
+Show every page called
+.Ar name ,
+in search order, instead of only the first.
+.It Fl f
+Act as
+.Nm whatis :
+print the one-line description of every page whose name is exactly
+.Ar name .
+.It Fl h , Fl -help
+Print a summary of the options and exit.
+.It Fl k
+Act as
+.Nm apropos :
+print the one-line description of every page with
+.Ar keyword
+in its names or in its description.
+The keyword is a plain string, not a pattern; letter case is ignored.
+.It Fl M Ar path
+Search the colon-separated list of directories
+.Ar path
+instead of
+.Ev MANPATH .
+.It Fl P Ar pager
+Use
+.Ar pager
+instead of
+.Ev MANPAGER
+and
+.Ev PAGER .
+.It Fl s Ar section , Fl S Ar section
+Search only
+.Ar section .
+With
+.Fl k
+and
+.Fl f ,
+show only pages of that section.
+.It Fl w
+Print the file names of the pages instead of showing them.
+.El
+.Pp
+.Nm apropos
+is
+.Nm
+.Fl k
+and
+.Nm whatis
+is
+.Nm
+.Fl f .
+They read the NAME section of every page on each call; there is no
+database to rebuild after pages are installed.
+.Ss Sections
+.Bl -tag -width Ds -compact
+.It 1
+Commands for every user.
+.It 5
+File formats and configuration files.
+.It 7
+Overviews and conventions; start with
+.Xr intro 7 .
+.It 8
+Commands for the administrator, and daemons.
+.El
+.Pp
+Sections 2, 3, 4, 6 and 9 (system calls, library functions, devices,
+games, kernel) have no pages in the base system; packages may install some.
+Without a section argument the sections are searched in the order
+1, 8, 2, 3, 4, 5, 6, 7, 9, n, l, then any other.
+A section may carry a suffix:
+.Dq man 3p open
+looks for
+.Pa open.3p
+in
+.Pa man3p
+and
+.Pa man3 .
+.Ss Where pages are found
+Each directory of the search path holds one directory per section,
+.Pa man1 ,
+.Pa man5
+and so on, with one file per page named
+.Ar name . Ns Ar section ,
+optionally compressed with
+.Xr gzip 1
+.Pq Ar name . Ns Ar section Ns .gz .
+A file whose first line is
+.Ql .so man1/other.1
+stands for that other page.
+.Ss Formats
+Pages are written in
+.Xr mdoc 7 ,
+the language of the
+.Fx
+manual and of every page of the base system, or in the older man
+macros that most packages ported from Linux use.
+Both are formatted by
+.Nm
+itself; there is no roff installation behind it, and constructs that only
+a typesetter needs (equations, pictures) are skipped.
+Simple tables are shown.
+.Ss Output
+On a terminal, the page is formatted to the width of the terminal less two
+columns, at least 40 and at most 100, bold and underlined text use
+escape sequences, and the result goes to the pager.
+When the standard output is not a terminal the page is written to it as
+plain text, 78 columns wide, without escape sequences and without a pager.
+.Sh ENVIRONMENT
+.Bl -tag -width MANPAGER
+.It Ev MANPATH
+Colon-separated list of directories to search.
+The default is
+.Pa /usr/share/man:/usr/local/share/man .
+.It Ev MANPAGER , PAGER
+The pager command, with its arguments separated by blanks;
+.Ev MANPAGER
+is preferred.
+The default is
+.Xr less 1 ;
+.Pa /etc/profile
+sets
+.Ev PAGER
+to
+.Xr more 1 ,
+which is the same program in the base system.
+.It Ev MANWIDTH
+Line length in columns (20 or more), whatever the terminal is.
+.It Ev LESS
+If unset, the pager is started with
+.Ev LESS
+set to
+.Fl R ,
+which the
+.Nm less
+of the package collection needs to show bold and underlined text.
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /usr/share/man/man[1578]
+The manual of the base system.
+.It Pa /usr/share/doc/freetnu/handbook
+The FreeTNU Handbook, the guide to the system, as Markdown text.
+.It Pa /etc/os-release
+Name and version printed at the bottom of the pages.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 when every page was found and shown, and 1 when a page was not
+found, a file could not be read or the command line was wrong.
+.Nm apropos
+and
+.Nm whatis
+exit 1 when a keyword or name matched nothing.
+.Sh EXAMPLES
+Where to start:
+.Pp
+.Dl man intro
+.Pp
+The format of a service unit, which is in section 5:
+.Pp
+.Dl man 5 bootd.unit
+.Pp
+Everything about the firewall:
+.Pp
+.Dl man -k firewall
+.Pp
+A page as plain text in a file:
+.Pp
+.Dl man tsh > tsh.txt
+.Sh SEE ALSO
+.Xr more 1 ,
+.Xr intro 7 ,
+.Xr mdoc 7
+.Sh HISTORY
+.Nm
+appeared in
+FreeTNU 0.6.2.
+.Sh BUGS
+The pager is given the whole formatted page at once.
+.Pp
+Tables are laid out without the alignment and box options of tbl.

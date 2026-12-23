@@ -1,0 +1,1625 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TSH 1
+.Os
+.Sh NAME
+.Nm tsh ,
+.Nm sh ,
+.Nm bash
+.Nd command interpreter (shell)
+.Sh SYNOPSIS
+.Nm
+.Nm
+.Ar file
+.Op Ar argument ...
+.Nm
+.Fl c Ar command
+.Op Ar argument ...
+.Sh DESCRIPTION
+.Nm
+is the shell of FreeTNU: it reads command lines from the terminal, from
+a file or from a string and runs them.
+It is the login shell of every account, and
+.Pa /bin/sh
+and
+.Pa /bin/bash
+are symbolic links to it.
+It behaves the same under the three names.
+.Pp
+The language is a subset of the POSIX shell with a few additions known
+from bash.
+It serves interactive work and the scripts of the base system, but
+.Nm
+is neither a POSIX shell nor bash, and scripts written for those often
+fail.
+What is missing is listed under
+.Sx COMPATIBILITY
+and what goes wrong under
+.Sx BUGS ;
+read both before writing a script.
+.Ss Invocation
+The arguments are examined from the left.
+.Bl -tag -width Ds
+.It Fl c Ar command
+Run
+.Ar command ,
+a string in the language of the shell, and exit.
+.Li $0
+is
+.Ar command
+itself, and the arguments after it are
+.Li $1 ,
+.Li $2
+and so on.
+.It Ar file
+The first argument that does not begin with a hyphen is a script.
+.Nm
+reads the file and runs it;
+.Li $0
+is
+.Ar file
+and the arguments after it are
+.Li $1 ,
+.Li $2
+and so on.
+The file is opened under the name given;
+.Ev PATH
+is not searched.
+.El
+.Pp
+Any other argument that begins with a hyphen is ignored; there are no
+further options.
+.Pp
+Without
+.Ar file
+and without
+.Fl c ,
+the shell is
+.Em interactive
+if its standard input is a terminal.
+Otherwise it reads the standard input to its end and runs what it read
+as a script.
+.Pp
+A script, whether it comes from a file, from
+.Fl c
+or from the standard input, is parsed as a whole before its first
+command runs.
+After a syntax error anywhere in it
+.Nm
+prints a message and exits with status 2, and nothing has been run.
+.Pp
+An executable file that begins with the line
+.Ql #!/bin/tsh
+is run with
+.Nm
+by the kernel.
+An executable text file without such a line is not run as a script:
+the attempt fails with
+.Ql Exec format error
+and status 126.
+.Pp
+At startup every variable of the environment becomes a shell variable
+that is marked for export.
+Then:
+.Bl -bullet -compact
+.It
+if
+.Ev PATH
+is not set, it becomes
+.Pa /bin:/sbin:/usr/bin:/usr/sbin:/Applications/.bin ;
+.It
+if
+.Ev HOME
+is not set, it becomes the home directory of the user in
+.Xr passwd 5 ,
+or
+.Pa / ;
+.It
+if
+.Ev USER
+is not set, it becomes the name of the user, or the user ID as a
+number;
+.It
+.Ev SHELL
+is set to
+.Pa /bin/tsh
+in every case;
+.It
+.Va TSH_VERSION
+is set to
+.Ql 0.1.0
+and not exported.
+.El
+.Pp
+An interactive shell then makes itself the foreground process group of
+the terminal, runs
+.Pa /etc/profile
+and
+.Pa ~/.tshrc
+.Pq see Xr profile 5 ,
+loads the history from
+.Pa ~/.tsh_history
+and prompts.
+A login shell, one whose name was passed with a hyphen in front by
+.Xr login 8 ,
+does exactly the same.
+A shell that is not interactive reads no startup file.
+.Ss Interactive use
+The shell prints the prompt
+.Va PS1
+and reads a line with the line editor described below.
+The whole line is parsed, then run.
+A syntax error is reported, nothing of the line is run,
+.Li $?
+keeps its value and the shell prompts again.
+.Pp
+When the line is not a complete command (a quote,
+.Ql $(
+or
+.Ql ${
+is still open, a compound command is not finished, or the line ends
+with
+.Ql | ,
+.Ql &&
+or
+.Ql || ) ,
+the shell prints the prompt
+.Va PS2
+and reads another line, which is added after a newline, until the
+command is complete.
+Ctrl-C at that prompt discards only the continuation line being typed;
+Ctrl-D gives up the whole command with the message
+.Ql syntax error: unexpected end of input .
+.Pp
+Ctrl-D on an empty line at the first prompt ends the shell: it prints
+.Ql logout ,
+saves the history and exits with the status of the last command.
+.Ss Words, comments and quoting
+Space and tab separate words.
+A word also ends at a newline and at each of the characters
+.Ql | ,
+.Ql & ,
+.Ql \&; ,
+.Ql < ,
+.Ql > ,
+.Ql \&(
+and
+.Ql \&) ,
+which form the operators
+.Bd -literal -offset indent
+|  ||  &  &&  ;  (  )  <  >  >>  2>  2>&1  &>
+.Ed
+.Pp
+The operators
+.Ql 2>
+and
+.Ql 2>&1
+are recognised only at the start of a line or after a blank:
+.Ql x2>f
+writes
+.Ql x2
+to the file
+.Pa f .
+.Pp
+A
+.Ql #
+at the start of a word begins a comment that runs to the end of the
+line, in scripts and at the prompt alike.
+Inside a word
+.Ql #
+is an ordinary character.
+.Pp
+A backslash followed by a newline between two words is removed and the
+command continues on the next line.
+Inside a word the backslash is removed but the newline stays, as a
+character of the word.
+.Pp
+There are three ways to quote:
+.Bl -tag -width "\e\&c"
+.It Li \e Ns Ar c
+A backslash outside quotes makes the character
+.Ar c
+an ordinary character.
+.It Li ' Ns Ar text Ns Li '
+Everything between single quotes is taken literally.
+A single quote cannot occur in it.
+.It Li \&" Ns Ar text Ns Li \&"
+Between double quotes
+.Ql $
+still starts a parameter expansion or a command substitution, and a
+backslash is special only before
+.Ql \&" ,
+.Ql \e ,
+.Ql $ ,
+.Ql `
+and a newline
+.Pq a backslash and a newline are both removed .
+All other characters are literal.
+The result of an expansion between double quotes is not split into
+words and not used as a pattern.
+.El
+.Pp
+Quoted and unquoted parts may be put together in one word:
+.Ql \&"$dir\&"/*.txt .
+The reserved words
+.Ic if , then , elif , else , fi , for , in , do , done , while , until ,
+.Ic { ,
+.Ic }
+and
+.Ic \&!
+are recognised only where a command may begin, and only when they are
+written without quotes.
+.Ic {
+and
+.Ic }
+are words, not operators: they need blanks around them, and
+.Ic }
+must follow a
+.Ql \&;
+or a newline.
+.Ss Simple commands
+A simple command is a sequence of words, optionally preceded by
+assignments and with redirections anywhere in it:
+.Pp
+.D1 Oo Ar name Ns = Ns Ar value ... Oc Oo Ar word ... Oc Oo Ar redirection ... Oc
+.Pp
+The words are expanded as described under
+.Sx Expansion .
+The first resulting word is the name of the command and is looked up in
+this order: alias, function, builtin command, program.
+A name without a slash is searched in the directories of
+.Ev PATH ,
+from the left, for a regular file with an execute permission bit; a
+name with a slash is a path.
+The program runs in a child process with the exported variables as its
+environment, and the shell waits for it.
+.Pp
+If the name is not found the shell prints
+.Ql tsh: Ar name Ns : command not found
+and the status is 127; the redirections are not performed.
+If the program is found but cannot be executed the system error is
+printed and the status is 126.
+.Pp
+An assignment
+.Ar name Ns = Ns Ar value
+sets the variable
+.Ar name ,
+whose name consists of letters, digits and
+.Ql _ .
+What it does depends on the rest of the command:
+.Bl -bullet
+.It
+Without a command name, the variables of the shell are set.
+The status is 0, also when a command substitution in the value failed.
+.It
+Before a program, the variables are added to the environment of that
+program only.
+The search for the program still uses the
+.Ev PATH
+of the shell.
+.It
+Before a builtin command or a function, the assignments are ignored.
+.El
+.Pp
+The value is expanded like any word and the resulting words are joined
+with single spaces.
+This differs from other shells: an unquoted command substitution in an
+assignment loses its newlines and runs of blanks, and an unquoted
+pattern is replaced by the matching file names.
+Write
+.Ql x=\&"$(command)\&"
+and
+.Li x='*.txt' .
+.Ss Pipelines and lists
+A
+.Em pipeline
+is one command or several joined by
+.Ql | :
+.Pp
+.D1 Oo Ic \&! Oc Ar command Oo Li | Ar command ... Oc
+.Pp
+The standard output of each command is connected to the standard input
+of the next.
+When there is more than one command, every one of them, the last
+included, runs in a child process of its own; a builtin command, an
+assignment or a
+.Ic read
+in a pipeline therefore does not change the shell.
+The commands form one process group.
+The status of a pipeline is the status of its last command.
+The reserved word
+.Ic \&!
+in front inverts it: 0 becomes 1 and everything else becomes 0.
+.Pp
+A
+.Em list
+is a sequence of pipelines joined by
+.Ql &&
+and
+.Ql || ,
+which have the same precedence and are worked from left to right:
+after
+.Ql &&
+the next pipeline runs if the status so far is 0, after
+.Ql ||
+if it is not 0.
+A newline may follow
+.Ql | ,
+.Ql &&
+and
+.Ql || .
+.Pp
+Lists are separated by
+.Ql \&;
+or a newline, and run one after the other.
+A list that ends with
+.Ql &
+runs in the background; see
+.Sx Background commands and signals .
+.Ss Compound commands
+.Bl -tag -width Ds
+.It Ic if Ar list Ic ; then Ar list Oo Ic ; elif Ar list Ic ; then Ar list Oc ... Oo Ic ; else Ar list Oc Ic ; fi
+Run the first
+.Ar list ;
+if its status is 0 run the
+.Ic then
+list, otherwise try each
+.Ic elif
+in turn, and at last the
+.Ic else
+list.
+The status is that of the list that was run, or 0 if none was.
+.It Ic for Ar name Oo Ic in Ar word ... Oc Ic ; do Ar list Ic ; done
+Expand the words and run
+.Ar list
+once for each resulting word, with the variable
+.Ar name
+set to it.
+Without
+.Ic in
+the loop runs over the positional parameters, each as one word.
+The status is that of the last run of
+.Ar list ,
+or 0.
+.It Ic while Ar list Ic ; do Ar list Ic ; done
+Run the first list and, as long as its status is 0, the second.
+The status is that of the last run of the second list, or 0.
+.It Ic until Ar list Ic ; do Ar list Ic ; done
+The same, as long as the status is not 0.
+.It Ic { Ar list Ic ; }
+Run
+.Ar list
+in the shell itself.
+Redirections may follow the
+.Ic }
+and apply to the whole group.
+.It Ic \&( Ar list Ic \&)
+Run
+.Ar list
+in a child process, a subshell.
+What it does to variables, functions, aliases and the working directory
+is lost when it ends.
+.El
+.Pp
+A newline may stand wherever a
+.Ql \&;
+is shown.
+A compound command may be an element of a pipeline; it then runs in a
+child process.
+.Pp
+Only a
+.Ic {
+group takes redirections.
+A redirection written after
+.Ic fi ,
+.Ic done
+or
+.Ql \&)
+is not an error, but it does not apply to the compound command: it is
+taken as a separate, empty command.
+To redirect a loop, put it in braces:
+.Bd -literal -offset indent
+{ while read line; do echo "$line"; done; } < file
+.Ed
+.Ss Functions
+A function is defined with
+.Pp
+.D1 Ar name Ns Li () Ar command
+.Pp
+where
+.Ar command
+is normally a
+.Ic {
+group.
+Redirections written after the body are ignored.
+Calling
+.Ar name
+runs the body in the shell itself.
+During the call
+.Li $1 ,
+.Li $2 ...
+.Li $#
+and
+.Li $@
+are the arguments of the call, and
+.Li $0
+is the name of the function; afterwards they are what they were.
+All variables are global; there are no local variables.
+Redirections of the call apply to the whole body.
+The status is that of the last command of the body.
+.Pp
+A function hides a builtin command and a program of the same name.
+It is removed with
+.Ic unset .
+.Pp
+The builtin
+.Ic return
+does not work as in other shells; see
+.Sx BUGS .
+A function should end by running the command whose status it is to
+return.
+.Ss Redirection
+.Bl -tag -width "2>&1xx" -compact
+.It Li < Ar file
+Standard input from
+.Ar file .
+.It Li > Ar file
+Standard output to
+.Ar file ,
+which is created or emptied.
+.It Li >> Ar file
+Standard output appended to
+.Ar file ,
+which is created if needed.
+.It Li 2> Ar file
+Standard error to
+.Ar file ,
+created or emptied.
+.It Li 2>&1
+Standard error to where standard output goes at this point.
+.It Li &> Ar file
+Standard output and standard error to
+.Ar file ,
+created or emptied.
+.El
+.Pp
+Redirections are carried out from left to right, so
+.Ql > file 2>&1
+sends both streams to the file.
+.Ar file
+is expanded like a word; several resulting words are joined with
+spaces.
+New files get mode 0644.
+If a file cannot be opened the shell prints the reason, does not run
+the command and sets the status to 1.
+A redirection without a command creates or empties the file.
+.Pp
+These are all the forms.
+There is no way to name another file descriptor:
+.Ql 1>file
+passes
+.Ql 1
+to the command as an argument, and
+.Ql >&2 ,
+.Ql 2>>file
+and
+.Ql <<
+are syntax errors.
+To write a message to the standard error, write to
+.Pa /dev/stderr :
+.Pp
+.Dl echo \&"cannot open $f\&" > /dev/stderr
+.Ss Expansion
+Each word is worked through from the left.
+Tilde expansion, parameter expansion and command substitution take
+place as they are met; then the unquoted results are split into words;
+then the words are matched against file names if the word had an
+unquoted pattern character.
+There is no arithmetic expansion and no brace expansion.
+.Pp
+.Em Tilde expansion .
+A word that begins with an unquoted
+.Ql ~
+or
+.Ql ~ Ns Ar user ,
+followed by
+.Ql / ,
+by a blank or by the end of the line, has that part replaced by the value of
+.Ev HOME
+or by the home directory of
+.Ar user
+in
+.Xr passwd 5 .
+An unknown user leaves the word as it is.
+A tilde anywhere else, for instance after the
+.Ql =
+of an assignment, is not expanded.
+.Pp
+.Em Parameter expansion .
+.Bl -tag -width "${name:-word}" -compact
+.It Li $ Ns Ar name
+.It Li ${ Ns Ar name Ns Li }
+The value of the variable, or nothing if it is not set.
+A name consists of letters, digits and
+.Ql _ .
+.It Li ${ Ns Ar name Ns Li :- Ns Ar word Ns Li }
+The value if the variable is set and not empty, otherwise
+.Ar word .
+.Ar word
+is used as it is written: it is not expanded and cannot contain
+.Ql } .
+.It Li ${# Ns Ar name Ns Li }
+The number of characters of the value.
+.El
+.Pp
+No other form exists.
+Anything else between
+.Ql ${
+and
+.Ql }
+is taken as the name of a variable that is not set, so
+.Ql ${x:=y} ,
+.Ql ${x:+y} ,
+.Ql ${x:?y} ,
+.Ql ${x-y} ,
+.Ql ${x#y}
+and
+.Ql ${x%y}
+expand to nothing, without a message.
+A
+.Ql $
+that is not followed by a name, a special parameter,
+.Ql {
+or
+.Ql \&(
+stands for itself.
+.Pp
+.Em Special parameters .
+.Bl -tag -width "$1 ... $9" -compact
+.It Li $?
+Exit status of the last command.
+.It Li $$
+Process ID of the shell process that expands it; in a subshell this is
+the ID of the subshell.
+.It Li $!
+Process ID of the subshell of the last background command; empty
+before the first.
+.It Li $#
+Number of positional parameters.
+.It Li $0
+Name of the script, of the running function, or the name the shell was
+started with; with
+.Fl c ,
+the command string.
+.It Li $1 ... $9
+The positional parameters: the arguments of the script or function.
+Only one digit is read after
+.Ql $ ;
+write
+.Li ${10}
+for the tenth.
+.It Li $@ , $*
+All positional parameters, joined with single spaces.
+The two are the same.
+Between double quotes the result is
+.Em one
+word; without quotes it is split at blanks like every other expansion.
+Neither form keeps parameters that contain blanks apart: use
+.Ic for
+without
+.Ic in
+to visit them one by one.
+.El
+.Pp
+.Em Command substitution .
+.Li $( Ns Ar command Ns Li \&)
+is replaced by what
+.Ar command
+writes to its standard output, without the newlines at its end.
+.Ar command
+runs in a subshell.
+Its exit status is in
+.Li $?
+for the rest of the line, but it does not become the status of an
+assignment.
+Substitutions may be nested.
+The closing parenthesis is found by counting parentheses, quoted or
+not: a single
+.Ql \&(
+or
+.Ql \&)
+inside quotes in
+.Ar command
+ends the substitution at the wrong place.
+The form with backquotes does not exist; a backquote is an ordinary
+character.
+.Pp
+.Em Field splitting .
+The result of a parameter expansion or a command substitution that is
+not between double quotes is split into words at blanks, tabs and
+newlines.
+.Ev IFS
+is not used.
+A word that expands to nothing disappears; write
+.Ql \&"$x\&"
+to keep an empty argument.
+.Pp
+.Em Pathname expansion .
+A word that contains an unquoted
+.Ql * ,
+.Ql \&?
+or
+.Ql \&[
+is a pattern and is replaced by the names of the files that match it,
+sorted by character code.
+If none matches, the word is left as it is.
+.Bl -tag -width "[!...]" -compact
+.It Li *
+Any sequence of characters, also none.
+.It Li \&?
+Any one character.
+.It Li \&[ Ns Ar ... Ns Li \&]
+Any one of the characters listed;
+.Ar a Ns Li - Ns Ar z
+is a range.
+.It Li [! Ns Ar ... Ns Li \&]
+.It Li [^ Ns Ar ... Ns Li \&]
+Any one character that is not listed.
+.El
+The first
+.Ql \&]
+ends a list; there are no character classes.
+A pattern is matched one path component at a time and never matches a
+.Ql / .
+A name that begins with a period is matched only by a component that
+begins with a period.
+A slash at the end of a pattern is dropped:
+.Ql */
+gives the same names as
+.Ql * .
+.Pp
+Two points differ from other shells.
+Pattern characters that come out of an expansion are not expanded:
+after
+.Li x='*'
+the command
+.Ql echo $x
+prints an asterisk.
+But in a word that does have an unquoted pattern character, the quoted
+parts and the results of expansions are pattern text as well:
+.Ql \&"$d\&"/*
+misbehaves for a directory whose name contains
+.Ql * ,
+.Ql \&?
+or
+.Ql \&[ .
+.Ss Variables
+A variable is set by an assignment, by
+.Ic read ,
+by
+.Ic for
+or by
+.Ic export ,
+and removed by
+.Ic unset .
+An exported variable is passed to the programs the shell starts; all
+variables that came from the environment are exported.
+Using a variable that is not set is not an error.
+.Pp
+The shell sets or uses the following variables:
+.Bl -tag -width TSH_VERSION
+.It Ev HOME
+The home directory: the default of
+.Ic cd ,
+the value of
+.Ql ~ ,
+and where the startup file and the history file are.
+.It Ev PATH
+Directories searched for programs, separated by colons.
+.It Va PS1
+The prompt; see below.
+.It Va PS2
+The prompt for continuation lines, printed as it is.
+The default is
+.Ql >\ \& .
+.It Ev USER
+The user name shown in the prompt.
+.It Va OLDPWD
+The previous working directory, set by
+.Ic cd .
+.It Va PWD
+Always expands to the current working directory, whatever was assigned
+to it.
+.It Va RANDOM
+Expands to a new random number from 0 to 32767 each time.
+.It Va UID
+Expands to the real user ID.
+.It Va REPLY
+Set by
+.Ic read
+without a name.
+.It Ev SHELL
+Set to
+.Pa /bin/tsh
+at startup.
+.It Va TSH_VERSION
+The version of the shell.
+.El
+.Pp
+The prompt
+.Va PS1
+is printed after these replacements; it is not expanded in any other
+way.
+.Bl -column "\ee[ \ee]xx" "description" -offset indent
+.It Li \eu Ta the value of Ev USER
+.It Li \eh , \eH Ta the name of the machine
+.It Li \ew Ta the working directory, with Ev HOME No written as Ql ~
+.It Li \eW Ta the last component of the working directory
+.It Li \e$ Ta Li # No for root and Li $ No for everybody else
+.It Li \e? Ta the exit status of the last command
+.It Li \et Ta the time of day as Ar HH : Ns Ar MM : Ns Ar SS
+.It Li \en Ta a newline
+.It Li \ee Ta the escape character
+.It Li \e[ , \e] Ta nothing; they may enclose escape sequences
+.El
+Any other character after a backslash is printed together with the
+backslash.
+The default prompt is
+.Bd -literal -offset indent
+\e[\ee[1;32m\e]\eu@\eh\e[\ee[0m\e]:\e[\ee[1;34m\e]\ew\e[\ee[0m\e]\e$\ \&
+.Ed
+.Pp
+and
+.Pa /etc/profile
+sets a similar one.
+.Ss Aliases
+After the words of a simple command have been expanded, a first word
+that is the name of an alias is replaced by the value of the alias,
+split at blanks.
+The value is not parsed again: it can hold a command name and plain
+arguments, but quotes, variables,
+.Ql |
+and
+.Ql \&;
+in it are passed to the command as they are.
+The replacement is done once, so an alias may bear the name of the
+command it runs.
+.Pp
+Aliases are looked up before functions and builtin commands, in scripts
+as well as at the prompt, and also when the name was quoted.
+See
+.Ic alias
+and
+.Ic unalias .
+.Ss Builtin commands
+Builtin commands run in the shell itself, with their redirections in
+effect for the duration of the command.
+.Bl -tag -width Ds
+.It Ic alias Op Ar name Ns Oo = Ns Ar value Oc ...
+Without arguments, print all aliases as
+.Li alias Ar name Ns Li =' Ns Ar value Ns Li ' .
+With
+.Ar name Ns = Ns Ar value ,
+define an alias.
+With a
+.Ar name
+alone, print that alias; if there is none, print a message and return 1
+without looking at the remaining arguments.
+.It Ic break
+Leave the innermost
+.Ic for ,
+.Ic while
+or
+.Ic until
+loop.
+It takes no number.
+Outside a loop it ends the script, or the rest of the line.
+.It Ic cd Op Ar directory | Fl \&
+Change the working directory to
+.Ar directory ,
+to
+.Ev HOME
+without an argument, or with
+.Fl \&
+to the previous directory, whose name is printed.
+.Va OLDPWD
+is set.
+The status is 1 if the directory cannot be entered.
+.It Ic continue
+Go on with the next round of the innermost loop.
+It takes no number.
+.It Ic echo Oo Fl neE Oc Op Ar argument ...
+Print the arguments, separated by spaces, and a newline.
+.Fl n
+leaves out the newline.
+.Fl e
+replaces
+.Li \en , \et , \er , \ea , \ee , \e\e
+and
+.Li \e0
+.Pq a NUL byte ;
+other backslash sequences are printed as they are.
+.Fl E
+turns that off again.
+Options are the leading arguments that consist of a hyphen and these
+three letters only; everything from the first other argument on is
+printed.
+The status is 1 after a write error.
+.It Ic eval Op Ar argument ...
+Join the arguments with spaces and run the result as a command line.
+.It Ic exec Op Ar command Op Ar argument ...
+Replace the shell with
+.Ar command ,
+which is searched in
+.Ev PATH .
+Redirections of the
+.Ic exec
+command are in effect for
+.Ar command .
+If
+.Ar command
+is not found the status is 127, if it cannot be executed 126, and the
+shell goes on in both cases.
+Without
+.Ar command ,
+.Ic exec
+does nothing: its redirections do not stay in effect.
+An interactive shell does not save its history before it is replaced.
+.It Ic exit Oo Ar n Oc , Ic logout Oo Ar n Oc
+End the shell with status
+.Ar n ,
+or with the status of the last command if
+.Ar n
+is missing or not a number.
+The system keeps the low eight bits.
+An interactive shell saves the history.
+In a subshell only the subshell ends.
+.It Ic export Op Ar name Ns Oo = Ns Ar value Oc ...
+Mark the variables for export, after setting those given with a value.
+A name that is not set is exported with an empty value.
+Without arguments, print the exported variables as
+.Ql export Ar name Ns =" Ns Ar value Ns \&" .
+.It Ic false
+Return 1.
+.It Ic help
+Print a summary of the builtin commands, the syntax and the keys.
+.It Ic history Op Fl c
+Print the history with line numbers.
+.Fl c
+empties it.
+.It Ic jobs
+Print a note that background commands are not tracked.
+It lists nothing.
+.It Ic pwd
+Print the working directory.
+.It Ic read Oo Fl r Oc Oo Fl p Ar prompt Oc Op Ar name ...
+Read one line from the standard input.
+Without a
+.Ar name
+the line is stored in
+.Va REPLY
+unchanged.
+Otherwise it is split at blanks: each
+.Ar name
+gets one word, the last gets all remaining words joined with single
+spaces, and names for which no word is left are set to nothing.
+Backslashes are ordinary characters;
+.Fl r
+is accepted and changes nothing.
+.Fl p
+prints
+.Ar prompt
+on the standard output first.
+The status is 1 at the end of the input, when no character could be
+read, and the variables are then not touched.
+.It Ic return Op Ar n
+Stop the function or the sourced file with status
+.Ar n ,
+or with the status of the last command.
+The commands after the call are skipped as well; see
+.Sx BUGS .
+.It Ic set
+Print all shell variables as
+.Ar name Ns = Ns Ar value ,
+sorted by name.
+Arguments are ignored:
+.Ic set
+has no options and cannot set the positional parameters.
+.It Ic shift Op Ar n
+Drop the first
+.Ar n
+positional parameters, or all of them if there are fewer.
+.Ar n
+is 1 if it is missing or not a number.
+The status is always 0.
+.It Ic source Ar file Oo Ar argument ... Oc , Ic \&. Ar file Oo Ar argument ... Oc
+Read
+.Ar file
+and run it in the shell itself.
+The file is opened under the name given;
+.Ev PATH
+is not searched.
+While it runs,
+.Li $0
+is
+.Ar file
+and the positional parameters are the arguments, none if none were
+given; afterwards they are what they were.
+The file is parsed as a whole first.
+The status is that of its last command, 1 if the file cannot be read
+and 2 without
+.Ar file
+or after a syntax error.
+.It Ic true
+Return 0.
+.It Ic type Ar name ...
+Say for each name whether it is an alias, a function, a builtin command
+or a program, and which.
+The status is 1 if a name is none of these.
+.It Ic umask
+Print
+.Ql 0022 .
+The file creation mask is neither read nor changed, and arguments are
+ignored.
+.It Ic unalias Ar name ...
+Remove the aliases.
+.It Ic unset Ar name ...
+Remove the variable and the function of each name.
+.El
+.Pp
+.Ic test
+is named among the builtin commands by
+.Ic help
+and
+.Ic type ,
+but
+.Ic test
+and
+.Ic \&[
+are the program
+.Xr test 1 .
+Likewise
+.Xr printf 1
+and
+.Xr kill 1
+are programs.
+.Ss History
+Each line entered at the prompt is added to the history, unless it is
+the same as the line before.
+A command typed over several lines is one entry.
+The shell keeps the last 1000 entries.
+Up and Down move through them.
+.Pp
+A line that consists only of
+.Ic !!
+is replaced by the previous entry, and a line that consists only of
+.Ic \&! Ns Ar n
+by entry number
+.Ar n
+of
+.Ic history ;
+the command is printed before it runs.
+There is no other history substitution: an exclamation mark anywhere
+else is an ordinary character.
+.Pp
+The history is read from
+.Pa .tsh_history
+in the home directory when an interactive shell starts.
+It is written there only when the shell ends through
+.Ic exit ,
+.Ic logout
+or Ctrl-D: the last 500 entries, without those of more than one line.
+A shell that is killed or that runs
+.Ic exec
+does not write it, and of several shells of one user the last to end
+overwrites the file of the others.
+.Ss Line editing
+.Bl -tag -width "Right, Ctrl-F" -compact
+.It Enter
+Run the line.
+.It Left , Ctrl-B
+One character to the left.
+.It Right , Ctrl-F
+One character to the right.
+.It Home , Ctrl-A
+To the start of the line.
+.It End , Ctrl-E
+To the end of the line.
+.It Backspace
+Delete the character before the cursor.
+.It Delete
+Delete the character under the cursor.
+.It Ctrl-D
+The same; on an empty line, end of input.
+.It Ctrl-K
+Delete from the cursor to the end of the line.
+.It Ctrl-U
+Delete from the start of the line to the cursor.
+.It Ctrl-W
+Delete the word before the cursor; words are separated by spaces.
+.It Ctrl-L
+Clear the screen.
+.It Up , Down
+Previous and next entry of the history.
+The line being typed comes back below the newest entry.
+.It Tab
+Complete the word before the cursor.
+.It Ctrl-C
+Throw the line away and prompt again;
+.Li $?
+becomes 130.
+.El
+.Pp
+Other control characters and the function keys do nothing; deleted text
+cannot be pasted back and the history cannot be searched.
+Input is UTF-8.
+A line longer than the terminal is wide wraps onto the next row.
+.Pp
+.Em Completion .
+The word to complete begins after the last blank or
+.Ql | ,
+.Ql \&; ,
+.Ql & ,
+.Ql <
+or
+.Ql > .
+If it is the first word of a command and has no slash, the candidates
+are the builtin commands, the aliases, the functions and the files in
+the directories of
+.Ev PATH .
+Otherwise they are the files in the directory part of the word, or in
+the working directory;
+.Ql ~/
+at the start is understood, names that begin with a period are offered
+only when the word begins with one, and a directory gets a
+.Ql / .
+One candidate is inserted, followed by a space unless it is a
+directory.
+Of several, the part they have in common is inserted; when there is
+nothing more in common, Tab lists them, up to 200.
+Names with blanks are inserted without quotes.
+.Ss Background commands and signals
+A list that ends with
+.Ql &
+runs in a subshell in a process group of its own.
+The shell does not wait: it sets
+.Li $!
+to the process ID of that subshell, the status is 0, and an interactive
+shell prints
+.Ql [bg] Ar pid .
+The command keeps the terminal as its standard input.
+.Pp
+There is no job control.
+Background commands are not tracked: there is no list of them, no
+message when one ends, and no builtin command to wait for one or to
+bring it to the foreground.
+Look for them with
+.Xr ps 1
+and stop them with
+.Xr kill 1
+or
+.Xr pkill 1 ;
+.Ql kill $!
+ends the subshell that waits for the command, not the command itself.
+.Pp
+An interactive shell runs each program and each pipeline in a process
+group of its own and makes it the foreground process group of the
+terminal while it waits.
+Afterwards it takes the terminal back and puts it into line mode with
+echo, whatever state the program left it in.
+.Bl -tag -width "Ctrl-C"
+.It Ctrl-C
+The terminal sends
+.Dv SIGINT
+to the foreground process group.
+A program that dies of it has status 130.
+Only that program or pipeline ends: the rest of the line, and a loop
+around it, goes on with the next command.
+.It Ctrl-\e
+.Dv SIGQUIT ,
+in the same way; the status is 131.
+.It Ctrl-Z
+The terminal prints
+.Ql ^Z
+and sends
+.Dv SIGTSTP ,
+but FreeTNU does not stop processes: the program runs on.
+.El
+.Pp
+The shell itself neither catches nor ignores any signal, and there is
+no
+.Ic trap .
+The status of a command that was killed by signal
+.Ar n
+is 128 +
+.Ar n .
+.Sh ENVIRONMENT
+.Bl -tag -width HOME
+.It Ev HOME
+Home directory; see
+.Sx Variables .
+.It Ev PATH
+Search path for programs.
+.It Ev USER
+User name for the prompt.
+.It Ev SHELL
+Set to
+.Pa /bin/tsh
+and exported by every
+.Nm .
+.El
+.Pp
+.Ev ENV ,
+.Ev IFS ,
+.Ev CDPATH ,
+.Ev HISTFILE ,
+.Ev HISTSIZE ,
+.Ev TMOUT ,
+.Ev LANG
+and
+.Ev TERM
+have no meaning to the shell.
+.Sh FILES
+.Bl -tag -width "~/.tsh_history" -compact
+.It Pa /etc/profile
+Run by every interactive shell.
+.It Pa ~/.tshrc
+Run after it.
+.It Pa ~/.tsh_history
+The history, one command per line.
+.It Pa /bin/sh , /bin/bash
+Symbolic links to
+.Pa /bin/tsh .
+.It Pa /etc/passwd
+Home directories for
+.Ql ~ Ns Ar user .
+.El
+.Sh EXIT STATUS
+The shell exits with the status of the last command it ran, or with the
+argument of
+.Ic exit .
+The statuses the shell itself produces are:
+.Pp
+.Bl -tag -width "128 + n" -compact
+.It 0
+Success; also an assignment, a function definition and a command
+started with
+.Ql & .
+.It 1
+A redirection failed, or a builtin command failed.
+.It 2
+Syntax error in a script, in a sourced file or in the arguments of
+.Ic eval ;
+.Ic source
+without a file.
+.It 126
+The command was found but could not be executed.
+.It 127
+The command was not found; the script named on the command line could
+not be read.
+.It 128 + Ar n
+The command was killed by signal
+.Ar n .
+.It 130
+Also: Ctrl-C at the prompt.
+.El
+.Sh EXAMPLES
+Count the files and directories in the directories given as arguments.
+.Ic for
+without
+.Ic in
+keeps arguments with blanks whole:
+.Bd -literal -offset indent
+#!/bin/tsh
+if [ $# = 0 ]; then
+    echo "usage: $0 directory ..." > /dev/stderr
+    exit 2
+fi
+for d; do
+    files=0
+    dirs=0
+    for f in "$d"/*; do
+        if [ -d "$f" ]; then
+            dirs=$(expr $dirs + 1)
+        elif [ -f "$f" ]; then
+            files=$(expr $files + 1)
+        fi
+    done
+    echo "$d: $files files, $dirs directories"
+done
+.Ed
+.Pp
+Read a file line by line.
+The loop stands in braces because a loop cannot be redirected, and
+.Xr cut 1
+takes the lines apart because there is no
+.Ev IFS :
+.Bd -literal -offset indent
+#!/bin/tsh
+{
+    while read line; do
+        name=$(echo "$line" | cut -d: -f1)
+        shell=$(echo "$line" | cut -d: -f7)
+        if [ "$shell" != /bin/false ]; then
+            echo "$name: $shell"
+        fi
+    done
+} < /etc/passwd
+.Ed
+.Pp
+A function that reports success or failure through its last command,
+without
+.Ic return :
+.Bd -literal -offset indent
+#!/bin/tsh
+waitfor() {
+    n=0
+    until [ -e "$1" ] || [ $n -ge $2 ]; do
+        sleep 1
+        n=$(expr $n + 1)
+    done
+    [ -e "$1" ]
+}
+if waitfor /tmp/flag 3; then
+    echo "there"
+else
+    echo "gave up"
+fi
+.Ed
+.Pp
+A default for a missing argument, and the output of a command kept
+with its line breaks:
+.Bd -literal -offset indent
+dir=${1:-/var/log}
+list="$(ls "$dir")"
+.Ed
+.Pp
+Lines for
+.Pa ~/.tshrc :
+a prompt that shows the status of the last command, an alias and a
+function.
+.Bd -literal -offset indent
+PS1='\eu@\eh:\ew [\e?]\e$ '
+alias ll='ls -lh'
+mkcd() { mkdir -p "$1" && cd "$1"; }
+.Ed
+.Sh DIAGNOSTICS
+Messages of the shell begin with
+.Ql tsh:
+and go to the standard error.
+.Bl -diag
+.It "tsh: %s: command not found"
+No alias, function, builtin command or program has that name.
+.It "tsh: syntax error: unexpected end of input"
+A quote, a substitution or a compound command was not closed.
+.It "tsh: syntax error near unexpected token '%s'"
+An operator or a word stands where it cannot.
+.It "tsh: syntax error near redirection"
+A redirection operator is not followed by a file name, as in
+.Ql >&2 .
+.It "tsh: syntax error: expected '%s'"
+A reserved word such as
+.Ic then
+or
+.Ic do
+is missing.
+.It "tsh: %s: %s"
+A file of a redirection, a script or a program could not be opened or
+executed; the second part is the reason.
+.It "tsh: !%d: event not found"
+The history has no entry of that number.
+.El
+.Sh COMPATIBILITY
+.Nm
+is not a POSIX shell.
+The following is a list of what the POSIX shell and bash have and
+.Nm
+has not; whatever is not named in
+.Sx DESCRIPTION
+does not exist either.
+.Pp
+.Em Invocation .
+No options other than
+.Fl c :
+.Fl e , x , u , n , v , i , l
+and
+.Fl s
+are ignored without a message.
+No
+.Ev ENV ,
+.Pa ~/.profile ,
+.Pa ~/.bashrc
+or
+.Pa ~/.bash_profile .
+With
+.Fl c ,
+.Li $0
+is the command string and the first argument after it is
+.Li $1 ,
+not
+.Li $0 .
+A script is parsed completely before it starts, so a syntax error in
+its last line keeps its first line from running.
+.Pp
+.Em Grammar .
+No
+.Ic case ,
+no
+.Ic select ,
+no
+.Ic function
+keyword, no
+.Ql [[ ]] ,
+no
+.Ql (( )) ,
+no arithmetic
+.Ic for ,
+no
+.Ic time ,
+no
+.Ql |& ,
+no coprocesses.
+.Ic break
+and
+.Ic continue
+take no count.
+Redirections cannot be attached to
+.Ic if ,
+.Ic for ,
+.Ic while ,
+.Ic until ,
+a subshell or a function definition.
+.Pp
+.Em Redirection .
+No here-documents
+.Po
+.Li <<
+and
+.Li <<-
+.Pc
+and no here-strings
+.Pq Li <<< .
+No file descriptor numbers except in
+.Ql 2>
+and
+.Ql 2>&1 :
+no
+.Ql >&2 ,
+.Ql 1>&2 ,
+.Ql 2>> ,
+.Ql &>> ,
+.Ql <& ,
+.Ql >&- ,
+.Ql 3> ,
+.Ql <>
+or
+.Ql >| .
+.Ic exec
+cannot redirect the shell itself.
+No process substitution.
+.Pp
+.Em Quoting and expansion .
+No backquotes, no
+.Ql $(( )) ,
+no brace expansion, no
+.Li $' Ns Ar string Ns Li '
+quoting, no arrays.
+Of the
+.Ql ${ }
+forms only
+.Ql ${name} ,
+.Ql ${name:-word}
+and
+.Ql ${#name}
+exist; not
+.Ql ${name-word} ,
+.Ql := ,
+.Ql :+ ,
+.Ql :? ,
+.Ql # ,
+.Ql ## ,
+.Ql % ,
+.Ql %% ,
+substrings or replacement.
+The word of
+.Ql ${name:-word}
+is not expanded.
+.Ev IFS
+has no effect; splitting is at white space.
+.Ql \&"$@\&"
+is one word.
+No
+.Li $- ,
+.Li $_ ,
+.Li $LINENO ,
+.Li $PPID ,
+.Li $SECONDS
+or
+.Li $OPTIND .
+.Li $$
+changes in a subshell, and
+.Li $0
+changes in a function.
+Expansion results are not used as patterns; assignments split and
+match file names like other words; there is no tilde expansion after
+.Ql =
+or
+.Ql \&: .
+No character classes in patterns, and no extended patterns.
+Unset variables are never an error.
+.Pp
+.Em Builtin commands .
+There is no
+.Ic \&:
+command (use
+.Ic true ) ,
+and no
+.Ic wait ,
+.Ic fg ,
+.Ic bg ,
+.Ic trap ,
+.Ic local ,
+.Ic readonly ,
+.Ic getopts ,
+.Ic command ,
+.Ic hash ,
+.Ic times ,
+.Ic ulimit ,
+.Ic let ,
+.Ic declare ,
+.Ic typeset ,
+.Ic builtin ,
+.Ic pushd ,
+.Ic popd ,
+.Ic shopt ,
+.Ic fc
+or
+.Ic disown .
+.Ic printf ,
+.Ic test ,
+.Ic \&[
+and
+.Ic kill
+are programs.
+.Ic set
+has no options at all: no
+.Fl e ,
+.Fl u ,
+.Fl x ,
+.Fl f ,
+.Fl o Cm pipefail ,
+and no
+.Ql set -- .
+.Ic umask
+is a stub.
+.Ic export
+has no
+.Fl p
+and
+.Fl n ,
+.Ic unset
+no
+.Fl f
+and
+.Fl v ,
+.Ic read
+no
+.Fl s ,
+.Fl n ,
+.Fl t ,
+.Fl a
+and
+.Fl d ,
+.Ic cd
+no
+.Fl L
+and
+.Fl P ,
+.Ic unalias
+no
+.Fl a ;
+such an option is taken as a name or as the directory.
+.Ic echo Fl e
+knows neither
+.Li \ec
+nor octal and hexadecimal codes.
+.Ic source
+does not search
+.Ev PATH .
+Assignments in front of a builtin command or a function have no
+effect.
+Quoting a command name does not bypass an alias, and an alias cannot
+contain shell syntax.
+.Pp
+.Em Interactive use .
+No job control.
+Of history substitution only
+.Ic !!
+and
+.Ic \&! Ns Ar n
+as a whole line.
+No
+.Ev HISTFILE ,
+.Ev HISTSIZE
+or
+.Ev PROMPT_COMMAND ,
+no incremental search, no vi mode, no programmable completion, no
+.Va PS4 ,
+and of the prompt escapes of bash only those listed above;
+.Li \e?
+is an addition.
+.Sh SEE ALSO
+.Xr echo 1 ,
+.Xr env 1 ,
+.Xr expr 1 ,
+.Xr kill 1 ,
+.Xr printf 1 ,
+.Xr test 1 ,
+.Xr profile 5 ,
+.Xr login 8
+.Sh BUGS
+A backslash as the very last character of a script or of an input line
+makes the shell crash with a panic message and status 101.
+An interactive shell is gone with it.
+.Pp
+.Ic return
+is carried out like
+.Ic break .
+After a function has run
+.Ic return ,
+the commands that follow the call are skipped too: up to the end of the
+enclosing loop, which is left, or else to the end of the script, of the
+sourced file, or of the line typed at the prompt.
+Inside a loop in the function,
+.Ic return
+only leaves that loop.
+.Pp
+While an interactive shell runs something that is not a program in the
+foreground, namely a builtin command such as
+.Ic read ,
+a loop between two programs, a subshell in parentheses or a command
+substitution, Ctrl-C kills the shell itself, and a login session ends.
+.Pp
+Programs started by a script, a subshell, a command substitution or a
+compound command inside a pipeline are in process groups of their own
+that are not the foreground group.
+Ctrl-C ends the script but not the program it was waiting for, which
+runs on in the background.
+.Pp
+When a redirection of a builtin command, a function or a
+.Ic {
+group fails, the redirections to its left stay in effect for the shell:
+after
+.Ql echo x > out < missing
+the output of all later commands goes to
+.Pa out .
+.Pp
+A tilde directly followed by an operator character is not expanded:
+.Ql cd ~;ls
+and
+.Ql ls ~|more
+pass a literal
+.Ql ~ .
+Put a blank after it.
+.Pp
+The shell never collects background commands that have ended; they
+remain as defunct processes until the shell exits.
+.Pp
+The history file is created readable by everybody.
+.Pp
+.Ic type
+calls
+.Ic test
+a builtin command.
+.Pp
+On a slow line the bytes of an arrow or function key can arrive apart
+and are then taken as an Escape key and ordinary characters.
+The cursor position assumes that every character is one column wide.
+.Pp
+In the prompt,
+.Li \ew
+replaces the value of
+.Ev HOME
+at the start of the directory name without checking that a
+.Ql /
+follows.

@@ -1,0 +1,93 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt SHA256SUM 1
+.Os
+.Sh NAME
+.Nm sha256sum
+.Nd compute and check SHA-256 digests
+.Sh SYNOPSIS
+.Nm
+.Op Ar
+.Nm
+.Fl c
+.Op Ar list ...
+.Sh DESCRIPTION
+.Nm
+prints one line for every
+.Ar file :
+the SHA-256 digest as 64 lower case hexadecimal digits, two blanks and
+the name of the file.
+Without operands, or for the name
+.Ql - ,
+the standard input is read and the name printed is
+.Ql - .
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl c
+Check.
+Every
+.Ar list
+(the standard input without operands or for
+.Ql - )
+holds lines as printed by
+.Nm .
+The digest of each file named there is computed and compared, and
+.Dq Ar name : No OK
+or
+.Dq Ar name : No FAILED
+is printed.
+A file that cannot be opened or read gives
+.Dq Ar name : No FAILED open or read
+with the reason in parentheses.
+.El
+.Pp
+A line of a list is a digest, a blank, and the name, which may be preceded
+by further blanks and by an asterisk.
+Upper and lower case digits are equal.
+A line whose first word is not 64 characters long, or that has no name,
+is skipped without a message.
+.Pp
+Other options are ignored.
+.Sh EXIT STATUS
+Without
+.Fl c ,
+.Nm
+exits 0 on success and 1 if a file could not be read.
+With
+.Fl c
+it exits 0 if every digest matches, and 1 if a digest differs, a file
+or a list could not be read, or the lists hold no line in the format above.
+.Sh EXAMPLES
+Record the digests of two files and check them later:
+.Bd -literal -offset indent
+sha256sum freetnu.iso notes.txt > SHA256SUMS
+sha256sum -c SHA256SUMS
+.Ed
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "sha256sum: no properly formatted checksum lines found"
+With
+.Fl c ,
+no line of the lists has a 64 character word followed by a name.
+.It "sha256sum: WARNING: %d computed checksums did NOT match"
+The number of files that differ or could not be read;
+.Dq checksum
+when it is one.
+.El
+.Sh COMPATIBILITY
+The options
+.Fl b ,
+.Fl t ,
+.Fl w ,
+.Fl -tag ,
+.Fl -quiet
+and
+.Fl -status
+of other systems are not there.
+Badly formatted lines of a list are not reported, and unreadable files
+are counted with the ones that differ.
+.Sh SEE ALSO
+.Xr cmp 1
+.Sh STANDARDS
+The digest is SHA-256 of FIPS 180-4.

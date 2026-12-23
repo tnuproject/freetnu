@@ -1,0 +1,104 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt PASSWD 5
+.Os
+.Sh NAME
+.Nm passwd
+.Nd user accounts
+.Sh SYNOPSIS
+.Nm /etc/passwd
+.Sh DESCRIPTION
+.Nm
+lists the accounts of the machine, one per line, in seven fields
+separated by colons:
+.Pp
+.D1 Ar name : Ns Ar password : Ns Ar uid : Ns Ar gid : Ns Ar gecos : Ns Ar home : Ns Ar shell
+.Bl -tag -width password
+.It Ar name
+The login name.
+.Xr useradd 8
+accepts lower case letters, digits,
+.Ql _
+and
+.Ql - .
+.It Ar password
+Not used.
+The base system writes
+.Ql x
+here; passwords are in
+.Xr shadow 5 .
+.It Ar uid
+The user ID, a decimal number.
+0 is the administrator.
+.It Ar gid
+The ID of the primary group, a decimal number; see
+.Xr group 5 .
+.It Ar gecos
+The full name or a comment.
+It must not contain a colon.
+.It Ar home
+The home directory.
+.It Ar shell
+The program
+.Xr login 8 ,
+.Xr su 1
+and
+.Xr sudo 8
+.Fl i
+start for the user, by its full path.
+.Pa /bin/false
+makes an account that cannot log in.
+.El
+.Pp
+A line with fewer than seven fields, or whose
+.Ar uid
+or
+.Ar gid
+is not a number, is skipped; this is also how comment lines and empty
+lines are passed over.
+There is no escape character and no continuation line.
+When two lines have the same name or the same user ID, the first one
+is found.
+.Pp
+The file is readable by everybody.
+The programs of the base system read it again each time they look up a
+user; there is no database to rebuild after a change.
+.Pp
+.Xr useradd 8
+appends a line,
+.Xr userdel 8
+removes one, and
+.Xr sysinstall 8
+writes the file of an installed system with the account chosen during
+the installation, which gets user ID 1000.
+.Xr useradd 8
+gives a new account the next free ID from 1000 up, below 60000.
+.Sh EXAMPLES
+The file of the live system:
+.Bd -literal -offset indent
+root:x:0:0:root:/root:/bin/tsh
+messagebus:x:101:101:D-Bus:/run/dbus:/bin/false
+sddm:x:102:102:SDDM greeter:/var/lib/sddm:/bin/false
+liveuser:x:1000:1000:Live User:/home/liveuser:/bin/tsh
+nobody:x:65534:65534:nobody:/nonexistent:/bin/false
+.Ed
+.Sh COMPATIBILITY
+There is no vipw and no lock file: edit the file with care, as root.
+No program of the base system changes the
+.Ar gecos ,
+.Ar home
+or
+.Ar shell
+of an existing account
+.Pq no chsh, chfn or usermod ;
+edit the line.
+A password hash in the second field, as old systems had it, is ignored.
+.Sh SEE ALSO
+.Xr id 1 ,
+.Xr passwd 1 ,
+.Xr su 1 ,
+.Xr group 5 ,
+.Xr shadow 5 ,
+.Xr login 8 ,
+.Xr useradd 8 ,
+.Xr userdel 8

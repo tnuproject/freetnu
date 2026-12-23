@@ -1,0 +1,376 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TNU-NMD 8
+.Os
+.Sh NAME
+.Nm tnu-nmd
+.Nd network service for the desktop (org.freedesktop.NetworkManager)
+.Sh SYNOPSIS
+.Nm /usr/libexec/tnu-nmd
+.Sh DESCRIPTION
+.Nm
+answers on the D-Bus system bus under the name
+.Li org.freedesktop.NetworkManager
+with a part of the interface of NetworkManager 1.50, so that the network
+applet of Plasma, System Settings and other desktop programs show the
+interfaces, the wireless networks in range and the state of the connection,
+and can join and leave networks.
+It is not NetworkManager: the kernel does the wireless work and DHCP is done
+by
+.Xr dhclient 8 ;
+.Nm
+reads their state and turns requests into calls of
+.Xr wifi 8
+and
+.Xr dhclient 8 .
+.Pp
+The saved wireless networks are those of
+.Xr wlan.conf 5 ,
+the file of
+.Xr wifi 8 :
+what one of the two programs saves or forgets, the other sees.
+.Pp
+.Nm
+takes no arguments.
+It is started at boot by the unit
+.Li 32-nm
+of
+.Xr bootd 8 ,
+through
+.Pa /etc/bootd/scripts/nm.sh ,
+which does nothing when the D-Bus daemon
+.Pq package dbus
+is not installed.
+It tries for 30 seconds to reach the bus at
+.Pa /run/dbus/system_bus_socket .
+The bus configuration
+.Pa /etc/dbus-1/system.d/org.freedesktop.NetworkManager.tnu.conf
+lets root own the name and every user call it.
+.Ss What it publishes
+The state is read again every 2 seconds, and every half second while a
+connection is being made or a scan runs; what changed is announced with
+signals.
+.Bl -tag -width Ds
+.It Devices
+Every network interface except the loopback.
+An interface listed in
+.Pa /proc/net/wlan
+is a wireless device, any other an Ethernet device.
+The state of a device is 20 (unavailable) when the interface is down or
+the cable unplugged, 30 (disconnected), 40, 50 or 70 while a connection
+is being made, 60 while the passphrase is asked for, 100 (activated) when
+there is a link and an IPv4 address, and 120 (failed) for 3 seconds after
+an attempt failed.
+.It Access points
+The scan results of the kernel and the access point in use.
+.It Connections
+One for every network in
+.Xr wlan.conf 5 ,
+one named
+.Dq Wired connection Ar N
+for every Ethernet interface, and an unsaved one for a wireless network
+that was joined without being saved.
+.It Active connections
+One for every device that is connected or connecting, with an
+.Li IP4Config
+object that has the address, the default route and the name servers of
+.Xr resolv.conf 5 .
+.It Manager state
+70 (connected, global) when an activated device has a default route, 50
+when none has, 40 while connecting, 20 otherwise.
+.Li Connectivity
+follows from the same; nothing is fetched to test it.
+.El
+.Ss Who may change things
+Reading, and asking for a scan, is open to every user.
+A request that changes something is carried out for root and for users
+listed as members of the group
+.Li wheel ,
+.Li sudo
+or
+.Li netdev
+in
+.Xr group 5 ;
+others get
+.Li org.freedesktop.NetworkManager.PermissionDenied .
+These requests are marked with an asterisk below.
+.Ss Objects and methods
+.Bl -tag -width Ds
+.It Pa /org/freedesktop/NetworkManager
+.Li org.freedesktop.NetworkManager :
+.Li GetDevices ,
+.Li GetAllDevices ,
+.Li GetDeviceByIpIface ,
+.Li GetPermissions ,
+.Li state ,
+.Li CheckConnectivity ,
+.Li GetLogging ,
+.Li ActivateConnection Ns * ,
+.Li AddAndActivateConnection Ns * ,
+.Li AddAndActivateConnection2 Ns * ,
+.Li DeactivateConnection Ns * .
+.Li Enable ,
+.Li Sleep ,
+.Li Reload
+and
+.Li SetLogging
+are accepted and do nothing.
+The checkpoint methods fail.
+The property
+.Li WirelessEnabled Ns *
+can be set: false disconnects and brings every wireless interface down,
+true brings them up.
+.It Pa /org/freedesktop/NetworkManager/Settings
+.Li org.freedesktop.NetworkManager.Settings :
+.Li ListConnections ,
+.Li GetConnectionByUuid ,
+.Li AddConnection Ns * ,
+.Li AddConnectionUnsaved Ns * ,
+.Li AddConnection2 Ns *
+(wireless networks only),
+.Li ReloadConnections ,
+.Li LoadConnections ,
+.Li SaveHostname Ns * ,
+which writes
+.Pa /etc/hostname
+and sets the host name.
+.It Pa /org/freedesktop/NetworkManager/Settings/ Ns Ar N
+.Li org.freedesktop.NetworkManager.Settings.Connection :
+.Li GetSettings
+(without the passphrase),
+.Li GetSecrets Ns * ,
+.Li Update Ns * ,
+.Li UpdateUnsaved Ns * ,
+.Li Update2 Ns * ,
+.Li ClearSecrets Ns * ,
+.Li Save ,
+.Li Delete Ns * .
+A wired connection cannot be deleted.
+.It Pa /org/freedesktop/NetworkManager/Devices/ Ns Ar N
+.Li org.freedesktop.NetworkManager.Device
+with
+.Li Device.Wireless
+or
+.Li Device.Wired :
+.Li Disconnect Ns * ,
+.Li GetAppliedConnection ,
+.Li GetAccessPoints ,
+.Li GetAllAccessPoints ,
+.Li RequestScan .
+.Li Reapply
+is accepted and does nothing;
+.Li Delete
+fails.
+.It Pa /org/freedesktop/NetworkManager/AccessPoint/ Ns Ar N
+.Li org.freedesktop.NetworkManager.AccessPoint :
+properties only.
+.It Pa /org/freedesktop/NetworkManager/ActiveConnection/ Ns Ar N
+.Li org.freedesktop.NetworkManager.Connection.Active :
+properties only.
+.It Pa /org/freedesktop/NetworkManager/IP4Config/ Ns Ar N
+.Li org.freedesktop.NetworkManager.IP4Config :
+properties only.
+.It Pa /org/freedesktop/NetworkManager/AgentManager
+.Li org.freedesktop.NetworkManager.AgentManager :
+.Li Register ,
+.Li RegisterWithCapabilities ,
+.Li Unregister .
+.El
+.Pp
+Every object answers
+.Li Get
+and
+.Li GetAll
+of
+.Li org.freedesktop.DBus.Properties ,
+.Li Introspect
+(which lists properties, not methods) and
+.Li Ping ;
+.Li GetManagedObjects
+of
+.Li org.freedesktop.DBus.ObjectManager
+returns all of them.
+A method that is not listed fails with
+.Li org.freedesktop.DBus.Error.UnknownMethod .
+.Ss Connection settings
+Of the settings a client sends,
+.Nm
+uses
+.Li connection.type
+.Po
+.Li 802-11-wireless ,
+also when it is missing, or
+.Li 802-3-ethernet
+.Pc ,
+.Li connection.uuid ,
+.Li 802-11-wireless.ssid
+and
+.Li 802-11-wireless-security.psk .
+Everything else is dropped without an error.
+The settings it reports always say IPv4 method
+.Ql auto ,
+IPv6 method
+.Ql ignore
+and, for a protected network, key management
+.Ql wpa-psk .
+.Ss Connecting
+For a wireless connection
+.Nm
+writes the network and its passphrase to
+.Xr wlan.conf 5 ,
+brings the interface up, ends the
+.Xr dhclient 8
+of that interface and runs
+.Pp
+.Dl /usr/bin/wifi -i Ar interface Li connect Ar ssid
+.Pp
+in the background, with its output in
+.Pa /run/tnu-nmd-connect.log .
+For a wired connection it runs
+.Dq /sbin/dhclient -b Ar interface .
+One connection is made at a time; a new request kills the one in progress.
+.Pp
+When the network is protected and no passphrase is saved,
+.Nm
+asks the secret agent that registered last, which is the password dialogue
+of the desktop, with
+.Li GetSecrets ,
+and once more when
+.Xr wifi 8
+reports a wrong passphrase.
+An answer shorter than 8 characters, or none, ends the attempt, and a
+network that was added by this attempt is not kept.
+.Pp
+The reason of a failed attempt is taken from the messages of
+.Xr wifi 8 :
+no secrets (7), network not found (53), DHCP failed (17), handshake failed
+(9), or else no carrier (40).
+.Pp
+To disconnect,
+.Nm
+ends
+.Xr dhclient 8 ,
+tells the kernel to leave the network and removes the IPv4 address of the
+interface.
+.Pp
+A scan is asked of the kernel at start, on
+.Li RequestScan
+and every 30 seconds for a wireless interface that is up and not
+connected.
+.Ss Signals
+.Li PropertiesChanged
+on every object;
+.Li StateChanged
+of the manager, of devices and of active connections;
+.Li DeviceAdded
+and
+.Li DeviceRemoved ;
+.Li AccessPointAdded
+and
+.Li AccessPointRemoved ;
+.Li NewConnection
+and
+.Li ConnectionRemoved
+of the settings object and
+.Li Removed
+of a connection;
+.Li InterfacesAdded
+and
+.Li InterfacesRemoved
+of the object manager, sent from the path
+.Pa /org/freedesktop .
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/wlan.conf
+Saved wireless networks, mode 0600; see
+.Xr wlan.conf 5 .
+.It Pa /run/dbus/system_bus_socket
+The system bus.
+.It Pa /etc/dbus-1/system.d/org.freedesktop.NetworkManager.tnu.conf
+Who may own and call the name.
+.It Pa /etc/bootd/services/32-nm.service , /etc/bootd/scripts/nm.sh
+How it is started.
+.It Pa /var/log/bootd/32-nm.log
+Its messages.
+.It Pa /run/tnu-nmd-connect.log
+Output of the attempt in progress.
+.It Pa /run/dhclient- Ns Ar interface Ns Pa .pid
+The DHCP client to end.
+.It Pa /proc/net/wlan , /proc/net/route
+Wireless state and scan results; default routes.
+.It Pa /etc/resolv.conf , /etc/hostname
+Name servers and host name that are reported.
+.It Pa /etc/passwd , /etc/group
+Who may change things.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 when D-Bus is not installed, and 1 when it cannot reach the bus or
+own its name and when the bus goes away.
+It does not exit otherwise.
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "tnu-nmd: D-Bus is not installed"
+Neither the bus socket nor
+.Pa /usr/bin/dbus-daemon
+exists.
+.It "tnu-nmd: cannot connect to the system bus"
+.It "tnu-nmd: cannot own org.freedesktop.NetworkManager (bus policy missing, or NetworkManager is running)"
+.It "tnu-nmd: the system bus went away"
+.El
+.Pp
+The kernel log
+.Pq Xr dmesg 8
+has a line for every attempt to connect and its result:
+.Dq "tnu-nmd: activating ..." ,
+.Dq "tnu-nmd: connected" ,
+.Dq "tnu-nmd: activation failed: ..." .
+.Sh COMPATIBILITY
+Compared with NetworkManager a client will not find:
+settings for addresses, routes and name servers (every connection uses
+DHCP; fixed addresses are set in
+.Xr network.conf 5 ) ;
+IPv6 and DHCP objects
+.Po
+.Li Ip6Config ,
+.Li Dhcp4Config
+and
+.Li Dhcp6Config
+are
+.Ql /
+.Pc ,
+although the kernel configures IPv6 by itself;
+VPN, bridges, bonds, VLANs, mobile broadband and Bluetooth;
+access point and ad-hoc mode; WPA Enterprise (802.1X) and WEP keys;
+connectivity checks; checkpoints; the
+.Li Updated
+signal of a connection; per-user secrets.
+The reported link speed and bit rates are fixed numbers.
+There are no files in
+.Pa /etc/NetworkManager ,
+no dispatcher scripts and no
+.Nm nmcli
+in the base system.
+.Sh SEE ALSO
+.Xr network.conf 5 ,
+.Xr resolv.conf 5 ,
+.Xr wlan.conf 5 ,
+.Xr bootd 8 ,
+.Xr dhclient 8 ,
+.Xr ifconfig 8 ,
+.Xr tnu-logind 8 ,
+.Xr wifi 8
+.Sh BUGS
+.Li Save
+of a connection is not restricted to the users who may change things.
+.Pp
+A user whose primary group is
+.Li wheel
+but who is not listed as a member in
+.Xr group 5
+is refused.
+The text of the refusal names only root and
+.Li wheel .
+.Pp
+Any user may register a secret agent, and the one registered last is
+asked.

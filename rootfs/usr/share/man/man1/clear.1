@@ -1,0 +1,25 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt CLEAR 1
+.Os
+.Sh NAME
+.Nm clear
+.Nd clear the terminal screen
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+writes the escape sequences that erase the screen and move the cursor
+to the upper left corner
+.Pq Ql ESC[2J ESC[H
+to the standard output.
+The sequences are the same for every terminal;
+.Ev TERM
+is not consulted.
+Arguments are ignored.
+.Sh EXIT STATUS
+.Nm
+always exits 0.
+.Sh SEE ALSO
+.Xr reset 1 ,
+.Xr tsh 1

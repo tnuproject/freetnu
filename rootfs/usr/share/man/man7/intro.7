@@ -1,0 +1,210 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt INTRO 7
+.Os
+.Sh NAME
+.Nm intro
+.Nd introduction to the system and to its manual
+.Sh DESCRIPTION
+FreeTNU is a Unix-like system for x86_64 computers.
+Its kernel implements the system calls of Linux, so programs built for
+Linux run on it unchanged.
+The base system on top of that kernel is its own: the first process, the
+shell, the commands, the package manager and the tools for the network
+were written for it and are administered as described in this manual, in
+the manner of a BSD system rather than of a Linux distribution.
+.Pp
+This page says where things are and which page to read next.
+.Ss The manual
+.Bl -column "Section" -compact
+.It Sy Section Ta Sy Contents
+.It 1 Ta commands for everybody
+.It 5 Ta formats of files, most of them configuration files
+.It 7 Ta overviews, such as this page
+.It 8 Ta commands and daemons for the administrator
+.El
+.Pp
+A reference like
+.Xr passwd 5
+names a page and its section.
+.Pp
+.Bl -tag -width "man -k keyword" -compact
+.It Nm man Ar name
+show a page
+.It Nm man Ar 5 name
+show the page of that name in section 5
+.It Nm man Fl k Ar keyword
+list the pages whose name or description contains a word
+.El
+.Pp
+Every command, configuration file and daemon of the base system has a
+page.
+Packages install the pages of their programs in the same place, when they
+have any.
+The pages describe the programs as they are: where a command lacks an
+option that the command of the same name has on other systems, the page
+says so under COMPATIBILITY, and known defects are listed under BUGS.
+.Pp
+Longer explanations by task (installing, the desktop, servers, what to
+do when the system does not start) are in the Handbook,
+.Pa /usr/share/doc/freetnu/handbook ;
+start with
+.Pa README.md .
+.Ss Overviews
+.Bl -tag -width "security(7)" -compact
+.It Xr hier 7
+the layout of the file system
+.It Xr boot 7
+how the system starts; the options of the kernel
+.It Xr editions 7
+the editions (minimal, server, kde-desktop), roles and applications
+.It Xr linux 7
+which Linux programs run, and what is different for them
+.It Xr security 7
+users, privileges, the firewall and what protects the system
+.It Xr mdoc 7
+how manual pages are written
+.El
+.Ss Where to look
+.Bl -tag -width "the keyboard, time" -compact
+.It the shell
+.Xr tsh 1 ;
+the commands in one program:
+.Xr coreutils 1
+.It users
+.Xr passwd 1 ,
+.Xr su 1 ,
+.Xr sudo 8 ,
+.Xr useradd 8 ,
+.Xr passwd 5 ,
+.Xr sudoers 5
+.It installing
+.Xr sysinstall 8 ,
+then
+.Xr tnu-setup 8
+.It packages
+.Xr tpkg 8 ,
+.Xr sources.list 5
+.It updates
+.Xr tnu-update 8 ;
+snapshots:
+.Xr tnusnap 8
+.It services
+.Xr bootctl 8 ,
+.Xr bootd 8 ,
+.Xr bootd.unit 5
+.It the network
+.Xr ifconfig 8 ,
+.Xr route 8 ,
+.Xr dhclient 8 ,
+.Xr network.conf 5 ,
+.Xr resolv.conf 5 ;
+tools:
+.Xr netutils 8
+.It wireless
+.Xr wifi 8 ,
+.Xr wlan.conf 5
+.It the firewall
+.Xr tnufw 8 ,
+.Xr tnufw.conf 5
+.It disks
+.Xr lsblk 8 ,
+.Xr mount 8 ,
+.Xr umount 8 ,
+.Xr df 1
+.It the kernel
+.Xr dmesg 8 ,
+.Xr sysctl 8 ,
+.Xr sysctl.conf 5 ,
+.Xr ktrace 1
+.It hardware
+.Xr lspci 8 ,
+.Xr invidio 8
+.It the keyboard, time
+.Xr loadkeys 1 ,
+.Xr tzsetup 8 ,
+.Xr timesync 8
+.It Linux distributions
+.Xr tuxjail 8
+.It mail
+.Xr mail 1
+.El
+.Ss For people who know Linux
+The programs are those of Linux; the administration is not.
+.Bl -column "ip, ss, iw, nmcli" "tnufw(8)"
+.It Sy On Linux Ta Sy Here
+.It systemd, systemctl Ta Xr bootd 8 , Xr bootctl 8
+.It journalctl Ta Xr dmesg 8 , Nm bootctl Cm logs
+.It "apt, dnf, pacman" Ta Xr tpkg 8
+.It "ip, ss" Ta Xr ifconfig 8 , Xr route 8 , Xr netstat 1
+.It "iw, nmcli" Ta Xr wifi 8
+.It "iptables, nft, ufw" Ta Xr tnufw 8
+.It "bash, dash" Ta Xr tsh 1
+.It strace Ta Xr ktrace 1
+.It "containers, chroot" Ta Xr tuxjail 8
+.El
+.Pp
+There are no kernel modules: every driver is part of the kernel, and
+.Xr dmesg 8
+shows which ones found their device.
+The kernel takes its options from the boot loader, see
+.Xr boot 7 .
+.Pa /proc
+and
+.Pa /sys
+exist with the files that programs read, not with all of those of Linux.
+See
+.Xr linux 7 .
+.Ss For people who know FreeBSD
+The manual, the base system kept apart from the packages and the names
+of many tools are familiar.
+The kernel interface is the one of Linux, so the programs are Linux
+programs, and packages install into
+.Pa /usr ,
+not into
+.Pa /usr/local .
+.Bl -column "ifconfig wlan0, wpa_supplicant" "tnufw(8)"
+.It Sy On FreeBSD Ta Sy Here
+.It "rc.conf, service" Ta Xr bootctl 8 , Xr bootd.unit 5
+.It "pkg, ports" Ta Xr tpkg 8
+.It "freebsd-update, bectl" Ta Xr tnu-update 8 , Xr tnusnap 8
+.It bsdinstall Ta Xr sysinstall 8
+.It "pf, ipfw" Ta Xr tnufw 8
+.It "ifconfig wlan0, wpa_supplicant" Ta Xr wifi 8
+.It "loader.conf" Ta the command line of the kernel, Xr boot 7
+.It "ktrace, truss" Ta Xr ktrace 1
+.It "kbdcontrol, kbdmap" Ta Xr loadkeys 1 , Xr kbdmap 1
+.It "jail, the Linux emulation" Ta Xr tuxjail 8 , Xr linux 7
+.It "sh, csh" Ta Xr tsh 1
+.El
+.Pp
+.Xr ifconfig 8 ,
+.Xr route 8 ,
+.Xr sysctl 8 ,
+.Xr mount 8
+and the others take fewer options than their namesakes; read their pages
+before relying on a habit.
+There is no ZFS, no kernel module and no
+.Pa /etc/rc.conf .
+.Sh FILES
+.Bl -tag -width "/usr/share/doc/freetnu/handbook" -compact
+.It Pa /usr/share/man
+the manual
+.It Pa /usr/share/doc/freetnu/handbook
+the Handbook
+.It Pa /etc/os-release
+name and version of the system, see
+.Xr os-release 5
+.It Pa /etc/motd
+shown after login, see
+.Xr motd 5
+.El
+.Sh SEE ALSO
+.Xr man 1 ,
+.Xr tsh 1 ,
+.Xr boot 7 ,
+.Xr editions 7 ,
+.Xr hier 7 ,
+.Xr linux 7 ,
+.Xr mdoc 7 ,
+.Xr security 7

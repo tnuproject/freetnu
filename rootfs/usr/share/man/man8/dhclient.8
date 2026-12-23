@@ -1,0 +1,243 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt DHCLIENT 8
+.Os
+.Sh NAME
+.Nm dhclient
+.Nd configure network interfaces with DHCP
+.Sh SYNOPSIS
+.Nm
+.Op Fl 1bq
+.Op Ar interface ...
+.Sh DESCRIPTION
+.Nm
+asks a DHCP server for an IPv4 address for each
+.Ar interface ,
+configures the interface with the answer and keeps the lease alive.
+Without an
+.Ar interface
+it handles every interface except the loopback.
+It must be run by root.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl 1
+Exit once the interfaces are configured; the leases are not renewed.
+.It Fl b
+Go to the background once the interfaces are configured.
+.It Fl q
+Do not print the messages exchanged with the server, nor the note
+about a wireless interface that is skipped.
+The result for each interface is still printed.
+.El
+.Pp
+Other arguments that begin with
+.Ql -
+are ignored.
+.Pp
+For each interface in turn,
+.Nm
+marks it up, broadcasts a DHCPDISCOVER (up to six times, waiting
+2, 4 and then 8 seconds for an offer, 38 seconds in all), and asks
+for the offered address with a DHCPREQUEST (up to three times).
+A wireless interface that is not associated with a network is skipped.
+With the acknowledgement of the server
+.Nm
+.Bl -bullet -compact
+.It
+sets the address and the netmask of the interface (255.255.255.0
+when the server sends none), in place of the address it had;
+.It
+sets the MTU, when the server sends one;
+.It
+removes every default route and adds the one through the router of
+the lease, when the server sends one;
+.It
+writes
+.Pa /etc/resolv.conf
+anew: a
+.Ql search
+line with the domain name of the lease, a
+.Ql nameserver
+line for each DNS server of the lease, and one for each IPv6 DNS
+server the kernel learned from router advertisements;
+.It
+records the lease in
+.Pa /var/db/dhclient.leases. Ns Ar interface .
+.El
+.Pp
+When at least one interface has a lease,
+.Nm
+starts
+.Xr timesync 8
+.Fl q
+in the background to set the clock.
+Then, unless
+.Fl 1
+was given, it stays and renews each lease after half of its time (but
+not sooner than 60 seconds) with a DHCPREQUEST sent to the server
+of the lease.
+A renewal is noted in the kernel log, see
+.Xr dmesg 8 .
+Without
+.Fl b
+.Nm
+stays in the foreground.
+.Pp
+Only one
+.Nm
+serves an interface: a new one kills the one named in
+.Pa /run/dhclient- Ns Ar interface Ns Pa .pid
+and takes over.
+.Pp
+The request carries the host name from
+.Pa /etc/hostname ,
+the vendor class
+.Ql FreeTNU
+and the hardware address as the client identifier.
+.Ss At boot
+The service
+.Ql network
+.Pq Pa /etc/bootd/scripts/network.sh
+ends by running
+.Dq dhclient -q ,
+which stays as the main process of the service; see
+.Xr network.conf 5
+for how to turn this off.
+.Xr wifi 8
+runs
+.Dq dhclient -b Ar interface
+after it has joined a network.
+.Ss Limits
+.Nm
+speaks DHCP for IPv4 only.
+IPv6 addresses are configured by the kernel from router advertisements;
+there is no DHCPv6 client.
+There is no configuration file: what is requested (netmask, router,
+DNS servers, domain name, MTU, lease time) is fixed, and no script
+is run.
+With several interfaces the default route and
+.Pa /etc/resolv.conf
+are those of the interface configured last.
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /etc/resolv.conf
+Rewritten with every lease and renewal; see
+.Xr resolv.conf 5 .
+.It Pa /etc/hostname
+The host name sent to the server.
+.It Pa /var/db/dhclient.leases. Ns Ar interface
+The current lease: lines
+.Ql ip ,
+.Ql mask ,
+.Ql router ,
+.Ql server
+and
+.Ql lease
+(seconds), each followed by its value.
+Written for information;
+.Nm
+does not read it.
+.It Pa /run/dhclient- Ns Ar interface Ns Pa .pid
+Process ID of the
+.Nm
+that renews the lease of
+.Ar interface .
+.El
+.Sh EXIT STATUS
+With
+.Fl 1
+or
+.Fl b ,
+.Nm
+exits 0 when at least one interface was configured.
+It exits 1 when no interface got a lease, when there is no interface,
+when a socket cannot be opened, or when it is not run by root.
+Without those options it does not exit once it has a lease.
+.Sh EXAMPLES
+Get an address for one interface and return to the shell, leaving a
+process that renews it:
+.Pp
+.Dl dhclient -b em0
+.Pp
+What it prints:
+.Bd -literal -offset indent
+DHCPDISCOVER on em0 to 255.255.255.255 port 67
+DHCPOFFER of 192.0.2.57 from 192.0.2.1
+DHCPREQUEST for 192.0.2.57 on em0
+DHCPACK of 192.0.2.57 from 192.0.2.1
+bound to 192.0.2.57 -- renewal in 43200 seconds. (em0: gw 192.0.2.1, dns 192.0.2.1)
+.Ed
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "dhclient: must be root"
+.It "dhclient: no network interfaces"
+There is only the loopback.
+.It "dhclient: %s: no such interface"
+.It "dhclient: %s: no carrier (wireless not associated: use: wifi connect <ssid>)"
+The interface is skipped.
+.It "dhclient: %s: no DHCPOFFERS received"
+No server answered.
+For a wireless interface a second line gives the receive counters of
+the radio.
+.It "dhclient: %s: DHCPNAK"
+The server refused the request for the address it had offered.
+.It "dhclient: %s: no DHCPACK"
+The server offered an address and then did not answer the request.
+.It "dhclient: bind port 68 failed"
+.El
+.Sh COMPATIBILITY
+There is no
+.Pa dhclient.conf ,
+no
+.Pa dhclient-script ,
+and none of the options of the ISC or
+.Ox
+.Nm
+other than
+.Fl 1 ,
+.Fl b
+and
+.Fl q .
+There is no option to release a lease
+.Pq Fl r .
+.Sh SEE ALSO
+.Xr network.conf 5 ,
+.Xr resolv.conf 5 ,
+.Xr ifconfig 8 ,
+.Xr netutils 8 ,
+.Xr route 8 ,
+.Xr timesync 8 ,
+.Xr wifi 8
+.Sh STANDARDS
+.Rs
+.%A R. Droms
+.%T Dynamic Host Configuration Protocol
+.%R RFC 2131
+.%D March 1997
+.Re
+.Sh HISTORY
+.Nm
+appeared in
+FreeTNU 0.2.
+.Sh BUGS
+When a renewal gets no answer
+.Nm
+tries again after the same interval, always with the server that gave
+the lease; it never looks for another server, and it leaves the address
+on the interface after the lease has run out.
+.Pp
+The lease is not given back to the server when
+.Nm
+ends, and the address is not checked for a conflict before it is used.
+.Pp
+Without
+.Fl 1
+and
+.Fl b ,
+the
+.Xr timesync 8
+process is not waited for: it stays in the process table as a zombie
+for as long as
+.Nm
+runs.

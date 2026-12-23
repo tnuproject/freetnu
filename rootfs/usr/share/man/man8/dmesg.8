@@ -1,0 +1,103 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt DMESG 8
+.Os
+.Sh NAME
+.Nm dmesg
+.Nd print the kernel messages, or keep them off the console
+.Sh SYNOPSIS
+.Nm
+.Op Fl -nocolor
+.Nm
+.Fl D | E
+.Nm
+.Fl n Ar level
+.Sh DESCRIPTION
+.Nm
+prints the message buffer of the kernel: what the kernel and its
+drivers reported since the system started, each line with the time in
+seconds since then.
+The buffer holds the last 128 kilobytes; older messages are lost.
+Every user may read it.
+.Pp
+The messages carry colour escape sequences.
+They are removed when the standard output is not a terminal.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl D
+Stop showing new kernel messages on the console and the serial port.
+They still go to the buffer.
+.It Fl E
+Show new kernel messages on the console again.
+.It Fl n Ar level
+The same as
+.Fl E
+when
+.Ar level
+is a number greater than 1, and as
+.Fl D
+when it is a smaller number.
+There are no levels in between.
+.It Fl -nocolor
+Remove the escape sequences also on a terminal.
+.El
+.Pp
+.Fl D ,
+.Fl E
+and
+.Fl n
+change the setting and print nothing; they are for the superuser.
+If more than one of them is given,
+.Fl D
+goes before
+.Fl E
+and
+.Fl E
+before
+.Fl n .
+Each option is a word of its own; letters cannot be combined.
+Other arguments are ignored.
+.Pp
+Programs add lines to the buffer too:
+.Xr ktrace 1
+logs the system calls of a program there.
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+What the kernel said about the disks:
+.Pp
+.Dl "dmesg | grep -i ahci"
+.Pp
+Keep driver messages from being written over a full-screen program:
+.Pp
+.Dl dmesg -D
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "dmesg: operation not permitted (run as root)"
+The console setting could not be changed; this text is printed whatever
+the reason.
+.El
+.Sh COMPATIBILITY
+.Fl C ,
+.Fl c ,
+.Fl H ,
+.Fl l ,
+.Fl T ,
+.Fl w
+and the other options of Linux and
+.Fx
+are missing.
+The buffer cannot be cleared.
+.Sh SEE ALSO
+.Xr grep 1 ,
+.Xr ktrace 1 ,
+.Xr sysctl 8
+.Sh BUGS
+A
+.Ar level
+that is not a number makes
+.Nm
+ignore
+.Fl n
+and print the buffer.

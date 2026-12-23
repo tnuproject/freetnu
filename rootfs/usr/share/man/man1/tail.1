@@ -1,0 +1,88 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TAIL 1
+.Os
+.Sh NAME
+.Nm tail
+.Nd print the last lines of files
+.Sh SYNOPSIS
+.Nm
+.Op Fl f
+.Op Fl n Ar number | Fl Ns Ar number
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+prints the last 10 lines of every
+.Ar file ,
+or of the standard input when there is none or the name is
+.Ql - .
+With several files the lines follow each other without headers.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl f
+After the last lines, keep watching the last
+.Ar file
+of the command line: twice a second its size is looked up and, if it
+has grown, what was added is printed.
+.Nm
+then runs until it is killed.
+The option has no effect when the standard input is read.
+.It Fl n Ar number , Fl Ns Ar number
+Print the last
+.Ar number
+lines instead of 10.
+A plus sign before
+.Ar number
+is ignored.
+A
+.Ar number
+that cannot be read leaves the 10.
+.El
+.Pp
+Other options are ignored without a message.
+Each input is read into memory as a whole, and bytes that are not UTF-8
+are replaced by U+FFFD.
+.Sh EXIT STATUS
+.Nm
+exits 0 on success and 1 if a file could not be read.
+.Sh EXAMPLES
+Follow the log of the web server:
+.Pp
+.Dl tail -n 20 -f /var/log/nginx/access.log
+.Sh COMPATIBILITY
+The options
+.Fl c ,
+.Fl F ,
+.Fl q ,
+.Fl r
+and
+.Fl v
+are not there, and several files are not separated by
+.Dq ==> name <==
+headers.
+.Fl n Cm + Ns Ar number
+does not start at line
+.Ar number :
+it means the same as
+.Fl n Ar number .
+Because unknown options are ignored,
+.Dq tail -c 100 file
+prints the last 10 lines of the files
+.Pa 100
+and
+.Pa file .
+.Sh SEE ALSO
+.Xr cat 1 ,
+.Xr head 1 ,
+.Xr more 1
+.Sh BUGS
+A file that is made shorter while
+.Fl f
+watches it is not followed again until it is longer than it was.
+.Pp
+An operand that begins with a dash is never taken as a file, not even
+after
+.Fl - ;
+write
+.Pa ./-name .

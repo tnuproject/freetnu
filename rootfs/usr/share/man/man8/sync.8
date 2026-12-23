@@ -1,0 +1,47 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt SYNC 8
+.Os
+.Sh NAME
+.Nm sync
+.Nd write changed data to disk
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+asks the kernel to write everything that was changed in memory and is
+not yet on disk: the data of the mounted volumes and, on an installed
+system, the root file system.
+It returns when the kernel has finished.
+On a live system, whose root file system is held in memory, there is
+nothing to write for the root.
+.Pp
+Arguments are ignored.
+Every user may call
+.Nm .
+.Pp
+The kernel writes changed data by itself as well: when
+.Xr umount 8
+detaches a volume, at
+.Xr shutdown 8 ,
+and every three seconds through the service
+.Pa 50-autosync ,
+which does nothing but call
+.Nm .
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/bootd/scripts/autosync.sh
+The loop of the autosync service.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0.
+.Sh COMPATIBILITY
+There are no options and no file operands: everything is written.
+.Sh SEE ALSO
+.Xr bootd 8 ,
+.Xr shutdown 8 ,
+.Xr sysctl 8 ,
+.Xr umount 8
+.Sh BUGS
+The exit status is 0 also when the kernel reports that writing failed.

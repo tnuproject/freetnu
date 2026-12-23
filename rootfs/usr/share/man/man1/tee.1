@@ -1,0 +1,42 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TEE 1
+.Os
+.Sh NAME
+.Nm tee
+.Nd copy the standard input to the standard output and to files
+.Sh SYNOPSIS
+.Nm
+.Op Fl a
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+copies its standard input to its standard output and to every
+.Ar file ,
+as the data arrives.
+A file is created with mode 644 if it does not exist and emptied if it does.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl a
+Append to the files instead of emptying them.
+.El
+.Pp
+Other options are ignored without a message.
+A file that cannot be opened is left out without a message, and errors
+of writing to the files are ignored.
+.Sh EXIT STATUS
+.Nm
+exits 0, also when a file could not be opened or written.
+.Sh EXAMPLES
+Write a line to a file that only root may change:
+.Pp
+.Dl echo 'kernel.profile = server' | sudo tee /etc/sysctl.conf
+.Sh COMPATIBILITY
+The option
+.Fl i
+is not there.
+Failing to open a file is neither reported nor shown in the exit status.
+.Sh SEE ALSO
+.Xr cat 1 ,
+.Xr sudo 8

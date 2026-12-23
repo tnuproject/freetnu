@@ -1,0 +1,311 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt HIER 7
+.Os
+.Sh NAME
+.Nm hier
+.Nd layout of the file system
+.Sh DESCRIPTION
+A sketch of the directory tree of a running FreeTNU system.
+.Ss What is kept
+On the live system, started from the installation medium, the whole tree
+is in memory.
+It is unpacked from the system image at boot, and everything written to it
+is gone when the machine is switched off.
+.Pp
+On an installed system the tree is on the disk, in the partition labelled
+.Ql FreeTNU ,
+and changes are written back every few seconds and by
+.Xr sync 8 .
+These directories are in memory there too, and made anew at every start:
+.Pa /dev ,
+.Pa /media ,
+.Pa /mnt ,
+.Pa /proc ,
+.Pa /run ,
+.Pa /sys ,
+.Pa /tmp ,
+.Pa /var/tmp
+and
+.Pa /var/cache/tpkg/tmp .
+A directory made under
+.Pa /mnt
+does not outlive a restart.
+.Ss The tree
+.Bl -tag -width "/Applications/"
+.It Pa /
+Root of the file system.
+.It Pa /.snapshots/
+Snapshots of the system taken by
+.Xr tnusnap 8 ,
+one directory for each, readable by root only.
+.It Pa /Applications/
+Applications installed as one directory each by
+.Xr tpkg 8 .
+.Bl -tag -width "sbin/" -compact
+.It Pa .bin/
+their launchers; on the search path of every user
+.El
+.It Pa /bin/
+The shell
+.Xr tsh 1
+with its names
+.Pa sh
+and
+.Pa bash ,
+the commands of
+.Xr coreutils 1 ,
+and the network clients.
+.It Pa /boot/
+.Bl -tag -width "initrd.tar" -compact
+.It Pa freetnu
+the kernel that is running, as the boot loader read it
+.It Pa initrd.tar
+the system image that came with it
+.El
+Both are read-only views of memory.
+The boot loader and its configuration are on the EFI system partition,
+which is not kept mounted; see
+.Xr boot 7 .
+.It Pa /dev/
+Device files, made by the kernel.
+.Bl -tag -width "input/" -compact
+.It Pa bus/usb/
+USB devices
+.It Pa dri/
+the display
+.It Pa input/
+keyboards, mice, touchpads
+.It Pa pts/
+pseudo-terminals
+.It Pa shm/
+shared memory of programs
+.It Pa snd/
+sound
+.El
+Disks appear as
+.Pa sda , nvme0n1
+and so on with their partitions; see
+.Xr lsblk 8 .
+.It Pa /etc/
+Configuration of this machine.
+.Bl -tag -width "sysctl.d/" -compact
+.It Pa bootd/
+units of
+.Xr bootd 8
+in
+.Pa services/ ,
+their scripts in
+.Pa scripts/ ,
+local changes in
+.Pa override/ ,
+and
+.Xr tmpfiles.conf 5
+.It Pa freetnu/
+state of the edition:
+.Pa profile ,
+.Pa live
+on the live system,
+.Pa firstboot
+until the first start is done
+.It Pa invidio/
+.Pa drivers.d/ ,
+graphics drivers added to
+.Xr invidio 8
+.It Pa skel/
+files copied to the home directory of a new user
+.It Pa sysctl.d/
+kernel settings applied at boot, with
+.Xr sysctl.conf 5
+.It Pa tnu-update/
+.Pa keys/ ,
+the keys of system updates
+.It Pa tpkg/
+.Xr sources.list 5 ,
+.Xr tpkg.conf 5
+and
+.Pa keys/ ,
+the keys of package repositories
+.El
+Accounts are in
+.Xr passwd 5 ,
+.Xr group 5
+and
+.Xr shadow 5 ;
+the name of the machine in
+.Xr hostname 5 ;
+the network in
+.Xr network.conf 5 ,
+.Xr wlan.conf 5 ,
+.Xr resolv.conf 5
+and
+.Xr hosts 5 ;
+the console in
+.Xr vconsole.conf 5 ;
+the packet filter in
+.Xr tnufw.conf 5 .
+.It Pa /home/
+Home directories of the users.
+.It Pa /lib/
+Libraries that packages need at
+.Pa /lib ,
+such as the loader of dynamic programs.
+The programs of the base system are static and need none.
+.It Pa /media/
+Volumes of removable disks, mounted by the kernel when they are plugged
+in, one directory for each, named after the label of the volume, or after
+its device when it has none.
+.It Pa /mnt/
+Empty; for mounts made by hand.
+.It Pa /proc/
+Processes and kernel state; see
+.Xr linux 7 .
+.It Pa /root/
+Home directory of root.
+.It Pa /run/
+State of the running system, made anew at every start.
+.Bl -tag -width "bootd/" -compact
+.It Pa bootd/
+control files of
+.Xr bootd 8
+.It Pa dbus/
+the socket of the system message bus
+.It Pa invidio/
+the graphics setup chosen at this start
+.It Pa lock/
+lock files;
+.Pa /var/lock
+points here
+.It Pa user/
+runtime directories of the sessions
+.El
+.Pa /var/run
+points to
+.Pa /run .
+.It Pa /sbin/
+.Xr bootd 8 ,
+.Xr login 8 ,
+the network configuration commands, and
+.Xr reboot 8
+with its relatives.
+.It Pa /sys/
+Devices and drivers, as far as the kernel shows them; see
+.Xr linux 7 .
+.It Pa /tmp/
+Temporary files, writable by everybody, emptied at every start.
+.It Pa /usr/
+.Bl -tag -width "libexec/" -compact
+.It Pa bin/
+commands for users, of the base system and of packages
+.It Pa lib/
+libraries of packages
+.It Pa libexec/
+programs run by other programs: the desktop service daemons,
+.Xr mail.local 8 ,
+and in
+.Pa freetnu/
+the scripts
+.Xr backup 8
+and
+.Xr periodic 8
+.It Pa local/
+for what the administrator installs by hand;
+.Pa local/bin
+is first on the search path
+.It Pa sbin/
+commands for the administrator
+.It Pa share/
+data that does not depend on the machine:
+.Bl -tag -width "zoneinfo/" -compact
+.It Pa doc/freetnu/
+the documents of the system
+.It Pa freetnu/
+profiles of the editions, server roles, application sets
+.It Pa limine/
+the boot loader, for
+.Xr sysinstall 8
+.It Pa man/
+manual pages
+.It Pa misc/
+.Pa wlandevs ,
+the list of wireless adapters
+.It Pa terminfo/
+terminal descriptions
+.It Pa vt/keymaps/
+keyboard layouts; see
+.Xr keymap 5
+.It Pa zoneinfo/
+time zones
+.El
+.It Pa src/freetnu/
+the sources of the system, when they were installed
+.El
+.It Pa /var/
+Data that changes while the system runs.
+.Bl -tag -width "tnu-update/" -compact
+.It Pa db/
+leases of
+.Xr dhclient 8
+.It Pa lib/
+state of programs;
+.Pa tuxjail/
+holds the Linux distributions of
+.Xr tuxjail 8
+.It Pa log/
+.Pa boot.log ,
+the kernel log of this start;
+.Pa bootd/ ,
+one log for each unit; logs of the installer, of the first start and of
+.Xr wifi 8
+.It Pa mail/
+mailboxes of the users
+.It Pa tmp/
+temporary files, emptied at every start
+.It Pa tnu-update/
+downloaded updates and the history of
+.Xr tnu-update 8
+.It Pa tpkg/
+the package database:
+.Pa installed/ ,
+the package lists in
+.Pa lists/ ,
+downloaded packages in
+.Pa cache/ ,
+and
+.Pa repo/ ,
+the repository that came with the installation medium
+.El
+.El
+.Ss The search path
+A user gets
+.Pa /usr/local/bin : Ns Pa /bin : Ns Pa /usr/bin : Ns Pa /Applications/.bin ;
+root gets
+.Pa /sbin
+and
+.Pa /usr/sbin
+as well.
+.Sh COMPATIBILITY
+.Pa /bin
+and
+.Pa /sbin
+are directories of their own, not links to
+.Pa /usr .
+There is no
+.Pa /opt
+and no
+.Pa /srv
+in the base system; packages may make them.
+.Pa /etc/fstab
+on an installed system is a note for the reader: nothing reads it, the
+root file system is named on the kernel command line.
+.Sh SEE ALSO
+.Xr ls 1 ,
+.Xr tmpfiles.conf 5 ,
+.Xr boot 7 ,
+.Xr intro 7 ,
+.Xr linux 7 ,
+.Xr lsblk 8 ,
+.Xr mount 8 ,
+.Xr sync 8 ,
+.Xr tnusnap 8 ,
+.Xr tpkg 8

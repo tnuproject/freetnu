@@ -1,0 +1,236 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt MOUNT 8
+.Os
+.Sh NAME
+.Nm mount
+.Nd attach a filesystem, or list the attached ones
+.Sh SYNOPSIS
+.Nm
+.Nm
+.Op Fl r | Fl w
+.Op Fl t Ar type
+.Op Fl o Ar options
+.Ar device
+.Ar directory
+.Nm
+.Fl h | Fl -help
+.Sh DESCRIPTION
+With two operands
+.Nm
+attaches the filesystem on
+.Ar device
+to the tree at
+.Ar directory ,
+which must exist and be a directory.
+Its files hide what the directory held until
+.Xr umount 8
+detaches it.
+Only the superuser may mount.
+.Pp
+Without operands
+.Nm
+prints
+.Pa /proc/mounts ,
+the filesystems attached in the mount namespace of the caller, one per
+line:
+.Bd -literal -offset indent
+rootfs / tnuramfs rw,relatime 0 0
+proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
+/dev/sdb1 /mnt vfat rw,uid=0,gid=0,fmask=0000,dmask=0000,relatime 0 0
+.Ed
+.Pp
+The fields are the device or a name in its place, the directory, the type,
+the options in force and two zeros.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl h , Fl -help
+Print a summary and exit.
+.It Fl o Ar options
+Options for the filesystem, separated by commas; see below.
+Several
+.Fl o
+add up.
+.It Fl r
+Read-only; the same as
+.Fl o Cm ro .
+.It Fl t Ar type
+The type of the filesystem.
+Without it, or with
+.Cm auto ,
+the type of a volume is found by looking at it.
+.It Fl w
+Read-write; the same as
+.Fl o Cm rw .
+.El
+.Pp
+Every option is a word of its own, and
+.Fl t
+and
+.Fl o
+take the next word:
+.Ql -o ro ,
+not
+.Ql -oro .
+Other words that begin with
+.Ql -
+are ignored.
+.Ss Volumes on disks
+.Ar device
+is a block device such as
+.Pa /dev/sdb1 ;
+.Xr lsblk 8
+lists them.
+A device can be mounted in one place at a time.
+.Bl -tag -width Ds
+.It Cm vfat , msdos , fat , fat12 , fat16 , fat32 , exfat
+A FAT or exFAT volume, read and written.
+The seven names mean the same; the kind of FAT is read from the volume
+and shows as
+.Ql vfat
+or
+.Ql exfat
+in the list.
+.It Cm ext2 , ext3 , ext4
+A Linux ext volume.
+It is always mounted read-only, whatever the options say.
+.El
+.Pp
+Without a type, a volume with an ext superblock is mounted as such and
+anything else is tried as FAT.
+NTFS and ISO 9660 volumes cannot be mounted.
+.Pp
+The options of a FAT volume, which stores no owners and no permissions:
+.Bl -tag -width "umask=mode" -compact
+.It Cm ro
+Read-only.
+.It Cm rw
+Read-write, the default.
+.It Cm uid= Ns Ar n
+Owner of every file, a number; default 0.
+.It Cm gid= Ns Ar n
+Group of every file, a number; default 0.
+.It Cm umask= Ns Ar mode
+Permission bits, in octal, taken away from every file and directory;
+default 0, which lets everyone read and write.
+.It Cm fmask= Ns Ar mode
+The same for files only.
+.It Cm dmask= Ns Ar mode
+The same for directories only.
+.El
+.Pp
+Files are shown with the permissions 666 less the mask, directories with
+777 less the mask.
+Options that are not in this list are ignored without a message.
+.Pp
+Volumes mounted this way have no extended attributes and no access
+control lists, and a FAT volume holds only files and directories.
+Changes reach the device at the latest when the volume is unmounted;
+.Xr sync 8
+writes them at once.
+.Ss Other types
+For these
+.Ar device
+is only a name shown in the list.
+.Bl -tag -width Ds
+.It Cm tmpfs , ramfs
+A new, empty filesystem in memory.
+Options:
+.Cm mode= Ns Ar mode
+for the permissions of its top directory in octal, default 1777;
+.Cm uid= Ns Ar n
+and
+.Cm gid= Ns Ar n
+for its owner, default the caller.
+.It Cm proc , sysfs , devtmpfs , devfs , devpts
+Another view of
+.Pa /proc ,
+.Pa /sys ,
+.Pa /dev
+or
+.Pa /dev/pts .
+.It Cm mqueue , cgroup , cgroup2 , securityfs , debugfs , binfmt_misc
+An empty directory, for programs that insist on finding these mounted.
+.El
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /proc/mounts
+The list printed without operands.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Mounted, or the list or the summary was printed.
+.It 1
+One operand, or more than two.
+.It 32
+The kernel refused the mount.
+.El
+.Sh EXAMPLES
+A USB stick, with its files owned by user 1000:
+.Bd -literal -offset indent
+lsblk
+mount -o uid=1000,gid=1000,umask=022 /dev/sdb1 /mnt
+.Ed
+.Pp
+A private scratch directory in memory:
+.Pp
+.Dl mount -t tmpfs -o mode=700 tmpfs /mnt
+.Sh DIAGNOSTICS
+Failures are reported as
+.Dq "mount: device on directory: reason" .
+.Bl -diag
+.It "not a block device"
+.Ar device
+is not a disk or partition, and
+.Ar type
+is not one of the types that need none.
+.It "already mounted"
+The device is mounted somewhere.
+.It "unknown filesystem type"
+.Ar type
+is not a name from this page.
+.It "wrong fs type, bad superblock, or unsupported filesystem (see dmesg)"
+The volume could not be read as the type asked for or found; the kernel
+log has the detail.
+.It "Operation not permitted"
+The caller is not the superuser.
+.It "Not a directory"
+.Ar directory
+is something else.
+.It "mount: usage: mount [-t type] [-o options] <device> <directory>"
+One operand, or more than two.
+.El
+.Sh COMPATIBILITY
+.Pa /etc/fstab
+is not read by anything:
+there is no
+.Ql mount -a
+and no mounting by directory alone.
+Devices cannot be named by label or UUID.
+The words
+.Cm remount ,
+.Cm bind ,
+.Cm nosuid ,
+.Cm nodev
+and
+.Cm noexec
+are not understood in
+.Ar options ,
+so a mounted filesystem cannot be changed and directories cannot be bound
+with this command.
+.Sh SEE ALSO
+.Xr df 1 ,
+.Xr dmesg 8 ,
+.Xr lsblk 8 ,
+.Xr sync 8 ,
+.Xr umount 8
+.Sh BUGS
+The summary printed by
+.Fl h
+names fewer types and options than exist.
+.Pp
+Because unknown options are ignored,
+.Ql mount -a
+prints the list and exits 0.

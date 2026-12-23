@@ -1,0 +1,84 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt ID 1
+.Os
+.Sh NAME
+.Nm id
+.Nd print user and group IDs
+.Sh SYNOPSIS
+.Nm
+.Op Ar user
+.Sh DESCRIPTION
+.Nm
+prints the IDs of
+.Ar user ,
+or without an argument of the user the effective user ID belongs to, in
+the form
+.Pp
+.Dl uid=1001(anna) gid=1001(anna) groups=wheel,users
+.Pp
+.Bl -tag -width groups -compact
+.It uid
+The user ID and login name from
+.Xr passwd 5 .
+.It gid
+The primary group of that line of
+.Xr passwd 5
+and its name from
+.Xr group 5 ,
+or the number again when the group has no name.
+.It groups
+The names of the groups of
+.Xr group 5
+that list the user as a member.
+The primary group is not among them unless it lists the user too.
+The field is left out when there is no such group.
+.El
+.Pp
+When the effective user ID has no line in
+.Xr passwd 5 ,
+the number is printed as the name and the group is the real group ID of
+the process.
+.Pp
+There are no options; an argument that begins with a dash is taken as a
+user name.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/passwd
+.It Pa /etc/group
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "id: 'name': no such user"
+The argument is not a login name of
+.Xr passwd 5 .
+.El
+.Sh COMPATIBILITY
+.Fl G ,
+.Fl g ,
+.Fl n ,
+.Fl r
+and
+.Fl u
+are missing;
+.Ql id -u
+is an error.
+In
+.Xr tsh 1
+the variable
+.Va UID
+holds the real user ID, and
+.Xr whoami 1
+prints the name of the effective user.
+.Pp
+The groups are listed by name only, without their numbers.
+They are read from the files: the real IDs and the supplementary groups
+that the running process actually has are not shown.
+.Sh SEE ALSO
+.Xr groups 1 ,
+.Xr who 1 ,
+.Xr whoami 1 ,
+.Xr group 5 ,
+.Xr passwd 5

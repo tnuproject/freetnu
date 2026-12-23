@@ -1,0 +1,127 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TIMESYNC 8
+.Os
+.Sh NAME
+.Nm timesync ,
+.Nm ntpdate
+.Nd set the clock from a network time server
+.Sh SYNOPSIS
+.Nm
+.Op Fl nq
+.Op Ar server ...
+.Nm ntpdate
+.Op Fl nq
+.Op Ar server ...
+.Sh DESCRIPTION
+.Nm
+asks a time server for the time with SNTP and sets the clock of the
+system, and with it the battery-backed clock of the machine, in one
+step.
+A machine whose clock is far off cannot check the certificates of
+HTTPS servers.
+.Pp
+The servers are tried in the order given, each on up to two of its
+IPv4 addresses, waiting 1.5 seconds for an answer; the first usable
+answer is taken.
+Without a
+.Ar server
+the servers are
+.Li time.cloudflare.com ,
+.Li pool.ntp.org
+and
+.Li time.google.com .
+An answer is usable when it comes from a server that is itself
+synchronized (stratum 1 to 15) and carries a time after
+November 2023.
+Half of the time the exchange took is added to the time of the server.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl n
+Do not set the clock: print the difference between the clock of the
+server and the local clock, and exit.
+This does not need root.
+.It Fl q
+Say nothing when no server answers, and nothing after setting the clock
+unless it was wrong by more than one second.
+.El
+.Pp
+Other arguments that begin with
+.Ql -
+are ignored.
+.Pp
+.Nm ntpdate
+is another name for
+.Nm ;
+the two do not differ.
+.Pp
+.Xr dhclient 8
+runs
+.Dq timesync -q
+each time it has configured an interface.
+Nothing runs
+.Nm
+at regular intervals.
+.Sh EXIT STATUS
+.Nm
+exits 0 when a server answered (and, without
+.Fl n ,
+the clock was set), and 1 when no server gave a usable answer, the
+clock could not be set, or it was run without
+.Fl n
+by a user other than root.
+.Sh EXAMPLES
+How wrong is the clock?
+.Bd -literal -offset indent
+$ timesync -n
+time.cloudflare.com: offset -0.412 s
+.Ed
+.Pp
+Set it from a server of the local network:
+.Bd -literal -offset indent
+# timesync 192.0.2.1
+timesync: clock set from 192.0.2.1 (was off by +37.2 s)
+.Ed
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "timesync: must be root"
+.It "timesync: no time server answered"
+No name could be resolved, or no server sent a usable answer.
+.It "timesync: cannot set the clock"
+.El
+.Pp
+The messages say
+.Ql timesync
+also when the program was started as
+.Nm ntpdate .
+.Sh COMPATIBILITY
+.Nm ntpdate
+has none of the options of the NTP distribution's program of that name;
+its
+.Fl q
+means
+.Dq quiet ,
+not
+.Dq query only ,
+which is
+.Fl n
+here.
+The clock is always stepped, never slewed, and one answer of one
+server is trusted.
+Servers are reached over IPv4 only.
+.Sh SEE ALSO
+.Xr date 1 ,
+.Xr dhclient 8 ,
+.Xr netutils 8
+.Sh STANDARDS
+.Rs
+.%A D. Mills
+.%T Simple Network Time Protocol (SNTP) Version 4 for IPv4, IPv6 and OSI
+.%R RFC 4330
+.%D January 2006
+.Re
+.Sh HISTORY
+.Nm
+appeared in
+FreeTNU 0.3.

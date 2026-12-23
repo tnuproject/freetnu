@@ -1,0 +1,184 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TAR 1
+.Os
+.Sh NAME
+.Nm tar
+.Nd create, list and extract tar archives
+.Sh SYNOPSIS
+.Nm
+.Fl c
+.Op Fl v
+.Fl f Ar archive
+.Op Ar
+.Nm
+.Fl t
+.Op Fl v
+.Fl f Ar archive
+.Nm
+.Fl x
+.Op Fl v
+.Op Fl C Ar directory
+.Fl f Ar archive
+.Sh DESCRIPTION
+.Nm
+writes files and directories into an
+.Ar archive
+in the ustar format, lists an archive, or extracts all of it.
+The first argument holds the mode and may be written without the dash:
+.Dq tar xvf a.tar .
+An option that takes a value must be the last letter of its argument;
+the value is the rest of that argument or the next one.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl c
+Create
+.Ar archive
+from the operands, replacing a file of that name.
+A directory is stored with everything below it.
+A leading slash is removed from the names.
+Symbolic links are not followed.
+An operand that does not exist is skipped without a message, and a file
+that cannot be read is stored empty.
+Without operands the archive is empty.
+.It Fl t
+List the names of the members, one per line.
+.It Fl x
+Extract every member.
+Directories, and missing directories on the way to a file, are created
+with mode 755, whatever the archive says.
+A regular file gets the permission bits of the archive and replaces a file
+of the same name.
+A symbolic link is created if nothing of its name exists.
+A leading slash is removed from the names.
+.It Fl C Ar directory
+With
+.Fl x ,
+extract below
+.Ar directory
+instead of the current directory.
+.It Fl f Ar archive
+The archive file.
+The option is required;
+.Ql -
+is not the standard input or output but a file of that name.
+.It Fl v
+With
+.Fl c
+and
+.Fl x ,
+print the name of every member as it is handled.
+With
+.Fl t ,
+print the mode and the size in bytes before the name.
+.El
+.Pp
+If more than one mode is given,
+.Fl c
+is taken first, then
+.Fl t ,
+then
+.Fl x .
+With none of them the archive is read and nothing else happens.
+Operands after the archive are ignored with
+.Fl t
+and
+.Fl x :
+the whole archive is always listed or extracted.
+Other options are ignored without a message.
+.Ss Archive format
+.Nm
+writes ustar headers.
+Every member is stored with owner and group 0 and with the time of the
+call as its time of modification; the permission bits are those of the file.
+A name longer than 100 bytes is split at a slash into the prefix and
+name fields of the header.
+The archive is closed by two empty blocks and is not padded further.
+.Pp
+On reading,
+.Nm
+understands ustar and old tar headers, the long names and long link
+names of GNU tar, the
+.Va path
+and
+.Va linkpath
+records of pax extended headers, and numbers in the GNU binary form.
+A leading
+.Ql ./
+is removed from every name.
+The header checksum is not verified.
+Owner, group and time of the members are not restored.
+.Pp
+Compression is not handled.
+A compressed archive must be expanded first, for instance with
+.Xr gzip 1 ,
+which is not part of the base system;
+.Nm
+itself does not recognize one and shows nothing, or nonsense.
+.Pp
+The archive is held in memory as a whole, both when it is written and
+when it is read.
+.Sh EXIT STATUS
+.Nm
+exits 0, and 1 when it is called without arguments, when
+.Fl f
+is missing, or when the archive cannot be read or written.
+Members that cannot be stored or extracted do not change the status.
+.Sh EXAMPLES
+Archive a directory, look at the result and unpack it elsewhere:
+.Bd -literal -offset indent
+tar -cf /tmp/etc.tar /etc
+tar -tvf /tmp/etc.tar
+tar -xf /tmp/etc.tar -C /mnt
+.Ed
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "Usage: tar -c|-x|-t [-v] -f ARCHIVE [FILES...]"
+There are no arguments.
+.It "tar: -f ARCHIVE required"
+No
+.Fl f
+option was found.
+.El
+.Sh COMPATIBILITY
+The options
+.Fl z ,
+.Fl j ,
+.Fl J ,
+.Fl r ,
+.Fl u ,
+.Fl p ,
+.Fl k ,
+.Fl O ,
+.Fl T ,
+.Fl X ,
+.Fl -exclude
+and
+.Fl -strip-components
+are not there, single members cannot be extracted, and an archive cannot
+be read from a pipe.
+.Sh SEE ALSO
+.Xr gzip 1 ,
+.Xr tpkg 8
+.Sh BUGS
+.Fl c
+stores a symbolic link without its target, so
+.Fl x
+does not create it again.
+Devices, FIFOs and sockets are opened and read like regular files.
+.Pp
+.Fl x
+writes hard links, devices and FIFOs of an archive as regular files, shows
+no message when a member cannot be written, and does not refuse names with
+.Ql ..
+components: extract archives of unknown origin in an empty directory, and
+look at them with
+.Fl t
+first.
+.Pp
+.Fl t Fl v
+shows symbolic links as regular files.
+.Pp
+A name of more than 100 bytes whose last component is longer than 100
+bytes, or that has no slash in its first 155 bytes, is stored wrongly.

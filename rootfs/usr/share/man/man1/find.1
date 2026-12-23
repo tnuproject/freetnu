@@ -1,0 +1,168 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt FIND 1
+.Os
+.Sh NAME
+.Nm find
+.Nd walk a file hierarchy
+.Sh SYNOPSIS
+.Nm
+.Op Ar path ...
+.Op Ar primary ...
+.Sh DESCRIPTION
+.Nm
+descends the directory tree of each
+.Ar path
+and prints the name of every file that satisfies all the primaries, a
+directory before its contents and the entries of a directory in the
+order of their names.
+Without a
+.Ar path
+the current directory is walked.
+Without primaries every file is printed.
+.Pp
+The paths are the arguments before the first one that begins with a
+dash.
+Slashes at the end of a
+.Ar path
+are removed.
+Symbolic links are not followed.
+.Pp
+The primaries are as follows:
+.Bl -tag -width Ds
+.It Ic -iname Ar pattern
+Like
+.Ic -name ,
+without regard to the case of letters.
+.It Ic -maxdepth Ar n
+Descend at most
+.Ar n
+levels below each
+.Ar path ;
+.Ic -maxdepth Cm 0
+examines the paths only.
+An
+.Ar n
+that is not a number means no limit.
+.It Ic -name Ar pattern
+True if the last component of the name matches
+.Ar pattern .
+In the pattern
+.Ql *
+matches any string, also one that begins with a period,
+.Ql \&?
+any single character, and
+.Ql [...]
+any one of the characters in the brackets, where
+.Ql a-z
+is a range and a leading
+.Ql \&!
+or
+.Ql ^
+inverts the choice.
+A backslash has no special meaning.
+Quote the pattern to keep the shell from expanding it.
+.It Ic -print
+Always true; has no effect, as the names are printed in any case.
+.It Ic -type Ar c
+True if the file is of type
+.Ar c :
+.Cm d
+directory,
+.Cm f
+regular file,
+.Cm l
+symbolic link.
+Any other letter is true for every file.
+.El
+.Pp
+All primaries given must be true for a file to be printed; there are no
+operators.
+When
+.Ic -name
+or
+.Ic -iname ,
+.Ic -type
+or
+.Ic -maxdepth
+is given more than once, the last one counts.
+.Sh EXIT STATUS
+.Nm
+exits 0, and 1 when a primary is not known.
+.Sh EXAMPLES
+All manual pages of section 5:
+.Pp
+.Dl "find /usr/share/man -type f -name '*.5'"
+.Pp
+The directories directly below
+.Pa /var :
+.Pp
+.Dl find /var -maxdepth 1 -type d
+.Pp
+Do something with each file found:
+.Pp
+.Dl "find . -name '*.bak' | xargs rm"
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "find: unknown predicate '-word'"
+The argument is not one of the primaries above.
+Nothing is walked.
+.El
+.Sh COMPATIBILITY
+Only the five primaries above exist.
+Missing are, among others, the operators
+.Ic \&! ,
+.Ic -a ,
+.Ic -o
+and parentheses,
+.Ic -delete ,
+.Ic -empty ,
+.Ic -exec ,
+.Ic -group ,
+.Ic -mindepth ,
+.Ic -mtime ,
+.Ic -newer ,
+.Ic -path ,
+.Ic -perm ,
+.Ic -print0 ,
+.Ic -prune ,
+.Ic -size ,
+.Ic -user
+and
+.Ic -xdev ,
+the types
+.Cm b ,
+.Cm c ,
+.Cm p
+and
+.Cm s ,
+and the options
+.Fl H ,
+.Fl L
+and
+.Fl P .
+.Sh SEE ALSO
+.Xr grep 1 ,
+.Xr ls 1 ,
+.Xr which 1 ,
+.Xr xargs 1
+.Sh BUGS
+A
+.Ar path
+that does not exist and a directory that cannot be read are passed over
+without a message, and the exit status stays 0.
+.Pp
+A primary whose argument is missing at the end of the command line is
+ignored.
+.Pp
+.Ic -name
+after
+.Ic -iname
+is compared with the names in lower case, so a pattern with capital
+letters never matches.
+.Pp
+As
+.Xr xargs 1
+splits its input at blanks, file names with blanks cannot be passed on
+safely; there is no
+.Ic -print0 .

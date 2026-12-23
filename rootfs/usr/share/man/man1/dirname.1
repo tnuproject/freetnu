@@ -1,0 +1,46 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt DIRNAME 1
+.Os
+.Sh NAME
+.Nm dirname
+.Nd print the directory part of a path name
+.Sh SYNOPSIS
+.Nm
+.Ar string
+.Sh DESCRIPTION
+.Nm
+removes the slashes at the end of
+.Ar string
+and prints what stands before the last slash that is left:
+.Ql /
+when that slash is the first character, and
+.Ql \&.
+when there is no slash.
+.Pp
+There are no options.
+Arguments after the first are ignored.
+.Sh EXIT STATUS
+.Nm
+exits 0, and 1, without a message, when no
+.Ar string
+is given.
+.Sh EXAMPLES
+.Dl dirname /usr/share/man/man1/ls.1
+.Pp
+prints
+.Dq /usr/share/man/man1 .
+.Sh SEE ALSO
+.Xr basename 1 ,
+.Xr realpath 1
+.Sh BUGS
+.Ql dirname /
+prints
+.Ql \&.
+instead of
+.Ql / .
+.Pp
+Of several slashes in a row only the last is removed:
+.Ql dirname a//b
+prints
+.Dq a/ .

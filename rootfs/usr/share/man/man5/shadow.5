@@ -1,0 +1,114 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt SHADOW 5
+.Os
+.Sh NAME
+.Nm shadow
+.Nd passwords of the user accounts
+.Sh SYNOPSIS
+.Nm /etc/shadow
+.Sh DESCRIPTION
+.Nm
+holds the password of each account of
+.Xr passwd 5 ,
+one line per account, in fields separated by colons.
+Only the first two fields are used:
+.Pp
+.D1 Ar name : Ns Ar hash : Ns Ar ...
+.Bl -tag -width "name"
+.It Ar name
+The login name.
+The first line with the name counts.
+.It Ar hash
+One of the following.
+.Bl -tag -width "empty"
+.It empty
+The account has no password.
+.Xr login 8
+lets the user in without asking,
+.Xr su 1
+changes to the account without asking, and
+.Xr sudo 8
+does not ask this user for a password.
+.It Li $tnu$ Ns Ar salt Ns Li $ Ns Ar digest
+A password.
+.Ar digest
+is the SHA-256 digest, in 64 lower case hexadecimal digits, of the
+characters of
+.Ar salt
+followed by the bytes of the password.
+The programs of the base system make a
+.Ar salt
+of 16 hexadecimal digits from 8 random bytes of
+.Pa /dev/urandom .
+.It Li \&! Ns Ar text No or Li * Ns Ar text
+No password is right: the account is locked.
+.It anything else
+No password is right.
+Hashes of other systems
+.Pq Li $6$ , $y$ , $2b$ ...
+are not understood.
+.El
+.El
+.Pp
+The remaining fields are written as
+.Ql 0:0:99999:7:::
+for the look of the file on other systems and are never read: passwords
+and accounts do not expire.
+.Pp
+An account that has no line in
+.Nm
+cannot be authenticated: every password is wrong.
+.Pp
+The file belongs to root and has mode 0600.
+.Xr passwd 1
+replaces the hash of an account or appends a line for it;
+.Xr useradd 8
+appends a line with an empty hash;
+.Xr userdel 8
+removes the line.
+The image builder gives daemon accounts the hash
+.Ql \&! .
+.Sh EXAMPLES
+The file of the live system; the password of root is
+.Ql freetnu ,
+the salt and the digest differ in every build:
+.Bd -literal -offset indent
+root:$tnu$9f1c22aa01b7e3d4$5d0e...c41a:0:0:99999:7:::
+liveuser::0:0:99999:7:::
+nobody:!:0:0:99999:7:::
+.Ed
+.Pp
+Lock an account by hand, keeping the hash:
+.Bd -literal -offset indent
+alice:!$tnu$41d2...:0:0:99999:7:::
+.Ed
+.Sh COMPATIBILITY
+The format of the hash is FreeTNU's own.
+A
+.Nm
+file copied from Linux or BSD does not work: set every password again
+with
+.Xr passwd 1 .
+The PAM configuration that the base system ships for the display
+manager of the desktop edition checks passwords with
+.Pa /usr/libexec/tnu-checkpass ;
+see
+.Xr passwd 1 .
+.Pp
+The fields for the age of a password, its expiry and the expiry of the
+account have no effect.
+.Sh SEE ALSO
+.Xr passwd 1 ,
+.Xr su 1 ,
+.Xr passwd 5 ,
+.Xr login 8 ,
+.Xr sudo 8 ,
+.Xr useradd 8
+.Sh BUGS
+The digest is one round of SHA-256: it is computed fast, so a weak
+password is found quickly by anybody who obtains the file.
+.Pp
+.Xr passwd 1
+rewrites the file in place, without a lock and without a temporary
+copy.

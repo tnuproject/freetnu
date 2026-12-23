@@ -1,0 +1,131 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TMPFILES.CONF 5
+.Os
+.Sh NAME
+.Nm tmpfiles.conf
+.Nd files and directories made at boot
+.Sh SYNOPSIS
+.Nm /etc/bootd/tmpfiles.conf
+.Sh DESCRIPTION
+.Xr bootd 8
+reads this file once, as the first thing it does at boot, before the host
+name is set and before any service starts, and carries out its lines from
+top to bottom.
+It is not read again later.
+.Pp
+A line has five fields separated by blanks:
+.Pp
+.D1 Ar type path mode uid gid
+.Pp
+.Bl -tag -width "mode" -compact
+.It Ar type
+One of the letters below.
+.It Ar path
+The file or directory.
+It cannot contain blanks.
+.It Ar mode
+The permissions in octal, such as
+.Ql 0755
+or
+.Ql 1777 .
+.It Ar uid , gid
+Owner and group as numbers; names are not looked up.
+.El
+.Pp
+The types are:
+.Bl -tag -width Ds
+.It Cm d
+Create the directory
+.Ar path
+and the directories above it that are missing, then set mode, owner and
+group of
+.Ar path .
+A directory that exists keeps its contents and gets mode, owner and group
+again.
+.It Cm f
+Create
+.Ar path
+as an empty file if it does not exist, then set its mode, owner and group.
+An existing file keeps its contents.
+The directory must exist.
+.It Cm R
+Give
+.Ar path
+and, if it is a directory, everything below it to
+.Ar uid
+and
+.Ar gid .
+.Ar mode
+must be present and is not used.
+.El
+.Pp
+Lines with fewer than five fields, lines whose first field begins with
+.Ql #
+and lines with another type are skipped.
+Fields after the fifth are ignored.
+A
+.Ar mode
+that is not an octal number counts as 0755, a
+.Ar uid
+or
+.Ar gid
+that is not a number as 0.
+Errors are not reported.
+.Pp
+.Xr sysinstall 8
+copies the file to the installed system without the lines that contain
+.Ql liveuser .
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/bootd/tmpfiles.conf
+.El
+.Sh EXAMPLES
+The file of the live system:
+.Bd -literal -offset indent
+# type path mode uid gid
+d /tmp 1777 0 0
+d /var/tmp 1777 0 0
+d /run/bootd 0755 0 0
+f /run/bootd/control 0600 0 0
+d /var/log 0755 0 0
+d /root 0700 0 0
+R /home/liveuser 0755 1000 1000
+d /home/liveuser 0755 1000 1000
+d /.snapshots 0700 0 0
+d /run/lock 1777 0 0
+d /var/lib/sddm 0750 102 102
+d /tmp/.X11-unix 1777 0 0
+.Ed
+.Pp
+A directory in
+.Pa /run ,
+which is empty after every boot, for a daemon that runs as user 130:
+.Pp
+.Dl d /run/myapp 0750 130 130
+.Sh COMPATIBILITY
+The name and the letters come from systemd-tmpfiles; the format does not.
+There is one file, no
+.Pa tmpfiles.d
+directory, no age field and no cleaning of old files, and the only types
+are
+.Cm d , f
+and
+.Cm R ,
+where
+.Cm R
+changes owners instead of removing a tree.
+.Sh SEE ALSO
+.Xr bootd 8 ,
+.Xr sysinstall 8
+.Sh BUGS
+.Cm R
+follows symbolic links, so a link inside the tree gives away what it points
+to.
+Use it only on trees whose owner is trusted.
+.Pp
+The directories that
+.Cm d
+creates above
+.Ar path
+get the same mode and stay owned by root.

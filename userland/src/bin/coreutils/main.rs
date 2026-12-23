@@ -38,6 +38,7 @@ const UTILS: &[(&str, Util)] = &[
     ("tr", tr), ("true", |_| 0), ("tty", |_| { match sys::readlink("/proc/self/fd/0") { Ok(p) if p.starts_with("/dev/") => { println!("{}", if p == "/dev/console" { "/dev/tty1" } else { &p }); 0 } _ => { println!("not a tty"); 1 } } }), ("umount", umount),
     ("uname", uname), ("uniq", uniq), ("uptime", uptime), ("users", whoami), ("watch", watch), ("wc", wc),
     ("which", which), ("who", who), ("whoami", whoami), ("xargs", xargs), ("xxd", xxd), ("yes", yes),
+    ("man", tnu::man::man), ("apropos", tnu::man::apropos), ("whatis", tnu::man::whatis),
 ];
 
 fn main() -> i32 {

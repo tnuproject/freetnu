@@ -1,0 +1,299 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt SYSCTL 8
+.Os
+.Sh NAME
+.Nm sysctl
+.Nd show or change kernel settings
+.Sh SYNOPSIS
+.Nm
+.Op Fl enqw
+.Ar name Ns Op = Ns Ar value
+.Ar ...
+.Nm
+.Op Fl en
+.Fl a
+.Nm
+.Op Fl eq
+.Fl p
+.Op Ar
+.Nm
+.Op Fl eq
+.Fl -system
+.Nm
+.Fl h | -help
+.Sh DESCRIPTION
+.Nm
+prints the kernel settings that are named, or sets those that are
+followed by
+.Ql =
+and a value.
+A setting is a file below
+.Pa /proc/sys ;
+its
+.Ar name
+is the path below that directory with periods in place of the slashes:
+.Va net.core.somaxconn
+is
+.Pa /proc/sys/net/core/somaxconn .
+The name may also be written with slashes; if the first separator in it
+is a slash, periods are left as they are.
+A
+.Ar name
+that is a directory, such as
+.Va kernel ,
+shows every setting below it.
+.Pp
+A setting is printed as
+.Dq Ar name No = Ar value .
+A value that was set is printed in the same way.
+Setting needs the rights of the superuser and lasts until the system is
+shut down; settings that are to be made at every boot go into
+.Xr sysctl.conf 5 .
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl a
+Show all settings, in the order of their names.
+Operands are ignored.
+.It Fl e
+Ignore names that do not exist: no message, and no error status
+because of them.
+.It Fl h , Fl -help
+Print a summary of the command line and exit.
+.It Fl n
+Print the values only, without
+.Dq Ar name No = .
+.It Fl p
+Apply every
+.Ar file ,
+in the format of
+.Xr sysctl.conf 5 .
+Without operands
+.Pa /etc/sysctl.conf
+is applied.
+The name
+.Ql -
+stands for the standard input.
+.It Fl q
+Do not print the settings that are set, nor the names of the files
+that
+.Fl -system
+applies.
+.It Fl w
+Every operand must be an assignment; a
+.Ar name
+without a value is an error instead of a request to show it.
+.It Fl -system
+Apply the files
+.Pa /etc/sysctl.d/*.conf
+in the order of their names and then, if it exists,
+.Pa /etc/sysctl.conf .
+Files in
+.Pa /etc/sysctl.d
+whose names begin with a period are left out.
+Before each file a line
+.Dq * Applying Ar file No ...
+is printed.
+.El
+.Pp
+.Fl -system
+takes precedence over
+.Fl p ,
+and
+.Fl p
+over
+.Fl a ;
+what loses is ignored.
+The options may stand anywhere on the command line.
+An operand must not begin with a dash.
+.Pp
+A value is handed to the kernel in one piece, which takes it or
+refuses it; a refused value leaves the setting as it was.
+.Ss Settings that can be changed
+.Bl -tag -width Ds
+.It Va kernel.profile
+One of
+.Cm balanced
+(the default),
+.Cm desktop
+and
+.Cm server .
+Writing it sets the three settings of the table to the values of the
+profile, also when the name is the one already in effect:
+.Bl -column "kernel.sched_wakeup_granularity_ms" "balanced" "desktop" "server"
+.It Ta Cm balanced Ta Cm desktop Ta Cm server
+.It Va kernel.sched_timeslice_ms Ta 10 Ta 5 Ta 20
+.It Va kernel.sched_wakeup_granularity_ms Ta 4 Ta 1 Ta 10
+.It Va vm.dirty_background_bytes Ta 1/16 Ta 1/32 Ta 1/8
+.El
+.Pp
+The fractions are parts of the memory the kernel manages in pages, which
+is less than what is installed; the result is kept between 16 and
+256 MiB for
+.Cm balanced ,
+8 and 64 MiB for
+.Cm desktop ,
+and 32 and 1024 MiB for
+.Cm server .
+The profile can also be chosen with
+.Cm profile= Ns Ar name
+on the kernel command line; see
+.Xr boot 7 .
+.It Va kernel.sched_timeslice_ms
+How long a task may run while others wait for the CPU, in milliseconds.
+1 to 1000.
+.It Va kernel.sched_wakeup_granularity_ms
+A task that wakes up, because a key or a packet has arrived, takes the
+CPU from one that has run for at least this many milliseconds.
+0 to 1000; with 0 it waits for the end of the time slice.
+.It Va vm.dirty_background_bytes
+The amount of changed file data in memory at which the kernel starts to
+write it to the disk, in bytes.
+1048576 to half of the memory.
+.It Va net.core.somaxconn
+The upper limit of the queue length a program may ask for with
+.Fn listen .
+1 to 65535; the default is 4096.
+.It Va net.ipv4.ip_local_port_range
+The lowest and the highest port for outgoing connections, two numbers
+separated by white space.
+The first must be at least 1024 and not above the second.
+The default is
+.Dq 32768 60999 .
+.It Va net.ipv4.tcp_fin_timeout
+The number of seconds a connection that was closed here waits for the
+other side to close.
+1 to 3600; the default is 60.
+.It Va net.ipv4.tcp_keepalive_time
+For connections that switch on keepalive without values of their own:
+the number of seconds without traffic before the first probe.
+1 to 32767; the default is 7200.
+.It Va net.ipv4.tcp_keepalive_intvl
+The number of seconds between two probes.
+1 to 32767; the default is 75.
+.It Va net.ipv4.tcp_keepalive_probes
+The number of probes.
+1 to 127; the default is 9.
+.El
+.Pp
+The
+.Va net.ipv4.tcp_*
+settings hold for connections over IPv6 as well.
+A value outside the range, or one that is not a number, is refused with
+.Dq Invalid argument .
+.Ss Settings that only inform
+The kernel has these mostly for programs written for Linux that read
+them.
+Writing to them is refused with
+.Dq Operation not permitted ,
+also for the superuser.
+.Pp
+.Bl -column "kernel.unprivileged_userns_clone" "6.6.0-freetnu-version" -compact
+.It Va kernel.cap_last_cap Ta 40
+.It Va kernel.osrelease Ta 6.6.0-freetnu- Ns Ar version
+.It Va kernel.ostype Ta FreeTNU
+.It Va kernel.overflowgid Ta 65534
+.It Va kernel.overflowuid Ta 65534
+.It Va kernel.pid_max Ta 4194304
+.It Va kernel.unprivileged_userns_clone Ta 1
+.It Va net.ipv4.ip_forward Ta 0
+.It Va user.max_mnt_namespaces Ta 15000
+.It Va user.max_user_namespaces Ta 15000
+.It Va vm.overcommit_memory Ta 0
+.El
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /proc/sys
+The settings.
+.It Pa /etc/sysctl.conf
+.It Pa /etc/sysctl.d/*.conf
+Settings made at boot; see
+.Xr sysctl.conf 5 .
+.It Pa /etc/bootd/services/06-sysctl.service
+The service that runs
+.Dq sysctl -q --system
+at boot.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Everything was shown or set.
+.It 1
+A setting does not exist (without
+.Fl e ) ,
+could not be read or was refused, a file could not be read, or a line
+of a file is not an assignment.
+The other operands and lines are still handled.
+.It 2
+The command line is wrong: no argument at all, or an unknown option.
+The summary is printed.
+.El
+.Sh EXAMPLES
+Show one setting, then all of the scheduler and the rest of
+.Va kernel :
+.Bd -literal -offset indent
+sysctl net.core.somaxconn
+sysctl kernel
+.Ed
+.Pp
+Make the machine a server until the next boot, and allow longer queues:
+.Pp
+.Dl sudo sysctl kernel.profile=server net.core.somaxconn=8192
+.Pp
+Apply the configuration files again after editing them:
+.Pp
+.Dl sudo sysctl --system
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "sysctl: %s: no such setting"
+There is no file of that name below
+.Pa /proc/sys ,
+or the name of a directory was given a value.
+.It "sysctl: %s = %s: Invalid argument"
+The kernel refused the value.
+.It "sysctl: %s = %s: Operation not permitted"
+The setting only informs.
+.It "sysctl: %s: Permission denied"
+The caller is not the superuser.
+.It "sysctl: %s: expected KEY=VALUE"
+With
+.Fl w ,
+an operand has no
+.Ql = .
+.It "sysctl: %s: line %d: expected key = value"
+A line of a file has no
+.Ql = .
+.El
+.Sh COMPATIBILITY
+The options
+.Fl A ,
+.Fl b ,
+.Fl N ,
+.Fl r ,
+.Fl x ,
+.Fl -ignore
+and
+.Fl -pattern
+of other systems are not there.
+.Fl -system
+reads
+.Pa /etc/sysctl.d
+only, not directories below
+.Pa /run , /usr/lib
+or
+.Pa /usr/local .
+The names are those of Linux as far as the kernel has the setting; the
+.Va kern.*
+and
+.Va hw.*
+names of the BSD systems do not exist.
+.Sh SEE ALSO
+.Xr sysctl.conf 5 ,
+.Xr boot 7 ,
+.Xr bootd 8 ,
+.Xr tnu-setup 8
+.Sh BUGS
+A command line that has options but no operand, such as
+.Dq sysctl -w ,
+does nothing and exits 0.

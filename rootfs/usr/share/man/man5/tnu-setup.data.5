@@ -1,0 +1,273 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TNU-SETUP.DATA 5
+.Os
+.Sh NAME
+.Nm tnu-setup.data
+.Nd profiles, roles and applications of tnu-setup
+.Sh SYNOPSIS
+.Nm /usr/share/freetnu/profiles/ Ns Ar id Ns Pa .profile
+.Nm /usr/share/freetnu/roles/ Ns Ar id Ns Pa .role
+.Nm /usr/share/freetnu/apps/ Ns Ar id Ns Pa .app
+.Nm /usr/share/freetnu/ Ns Ar kind Ns Pa / Ns Ar id Ns Pa .setup
+.Sh DESCRIPTION
+The profiles, server roles and desktop applications that
+.Xr tnu-setup 8
+offers are text files, one for each item.
+The name of the file without its suffix is the
+.Ar id
+of the item, the name used on the command line of
+.Xr tnu-setup 8
+and in
+.Pa /etc/freetnu/profile .
+A file in one of the three directories with another suffix is not a data
+file.
+The build of the installation images reads the same files to decide what
+an image contains; see
+.Xr editions 7 .
+.Pp
+The three kinds have one format.
+Blanks at both ends of a line are dropped.
+Empty lines and lines that begin with
+.Ql #
+are ignored.
+In other lines a blank followed by
+.Ql #
+starts a comment that runs to the end of the line.
+What remains has the form
+.Pp
+.D1 Ar key Ns = Ns Ar value
+.Pp
+with optional blanks around
+.Ar key
+and
+.Ar value .
+The value is everything after the first
+.Ql = ;
+there is no quoting.
+Lines without
+.Ql =
+and lines with a key that is not listed here are ignored.
+.Pp
+Keys marked
+.Dq list
+take words separated by blanks and may be repeated; the words of all the
+lines are put together.
+Of every other key except
+.Va sysctl
+the last line counts.
+.Bl -tag -width "description"
+.It Va name
+Title shown in menus and messages.
+The default is the
+.Ar id .
+.It Va description
+One line of text for the menus and for
+.Dq tnu-setup list .
+.It Va packages
+List.
+The packages the item consists of; their dependencies need not be named.
+.It Va services
+List.
+.Xr bootd 8
+services, by the names
+.Xr bootctl 8
+takes.
+They are enabled and started in the order given when the item is set up,
+and disabled and stopped when it is dropped.
+.It Va ports
+List.
+Ports to open in the firewall, each as
+.Ar port
+or
+.Ar port Ns / Ns Ar protocol ,
+as
+.Dq tnufw allow
+takes them; without a protocol
+.Li tcp
+is meant.
+.It Va conflicts
+List.
+Roles that cannot be selected together with this role.
+Only looked at in roles.
+.It Va default
+.Li yes
+in a role: the role is taken when the server profile is applied to a
+system without roles and no roles are named.
+In the output of
+.Dq tnu-setup list --tsv
+the fourth field is
+.Li yes
+for items with
+.Va default
+or
+.Va base .
+Every other value means no.
+.It Va base
+.Li yes
+in an application: the application belongs to the desktop profile and is
+set up with it unless the administrator removed it, and it is part of the
+desktop installation image.
+.Li yes
+in a role: its packages are part of the server installation image.
+Every other value means no.
+.It Va size
+Approximate download size in MiB, a whole number, shown in the menus.
+The sizes
+.Xr tnu-setup 8
+prints before it asks are computed from the package index instead.
+.It Va order
+Position in menus and lists, a whole number; the default is 100.
+Items are sorted by this number, then by
+.Ar id .
+Services and setup scripts of roles and applications follow this order
+too.
+.It Va hint
+One line telling the administrator what to do next, printed after the
+item was newly set up.
+.It Va variant_id , Va variant
+In a profile: the values of
+.Va VARIANT_ID
+and
+.Va VARIANT
+that
+.Xr tnu-setup 8
+writes to
+.Pa /etc/os-release .
+Nothing is written if
+.Va variant_id
+is empty.
+.It Va sysctl
+In a profile: one kernel setting,
+.Ar name Ns = Ns Ar value ,
+as in
+.Xr sysctl.conf 5 .
+The key may be repeated; all lines together become
+.Pa /etc/sysctl.d/10-profile.conf .
+.El
+.Pp
+.Xr tnu-setup 8
+has commands and menu entries for the three profiles
+.Li minimal ,
+.Li server
+and
+.Li desktop
+only; a profile file with another
+.Ar id
+is listed but cannot be chosen there.
+The packages of the profile
+.Li minimal
+are never removed.
+.Ss Setup scripts
+An item may have a script beside its data file, with the same
+.Ar id
+and the suffix
+.Pa .setup ,
+for what its packages do not do themselves.
+.Xr tnu-setup 8
+runs it as root with
+.Xr tsh 1
+and one argument:
+.Bl -tag -width "remove"
+.It Cm add
+Each time a selection that contains the item is applied, also when the
+item was set up before: after the packages are installed and before the
+services are started.
+The script must give the same result when it runs again, and must leave
+alone what the administrator changed
+.Po
+.Dq tpkg pristine Ar file
+tells whether a configuration file is still as its package installed it
+.Pc .
+.It Cm remove
+When the item leaves the selection, before its services are stopped.
+.El
+.Pp
+If the script exits with a status other than 0,
+.Xr tnu-setup 8
+prints a warning, and after
+.Cm add
+it does not start the services of the item.
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /usr/share/freetnu/profiles
+.Pa minimal.profile ,
+.Pa server.profile ,
+.Pa desktop.profile
+and the script
+.Pa server.setup .
+.It Pa /usr/share/freetnu/roles
+The server roles and their scripts.
+.It Pa /usr/share/freetnu/apps
+The desktop applications.
+.It Pa /usr/share/freetnu/conf
+Configuration files the setup scripts install.
+.El
+.Sh EXAMPLES
+The data files as shipped begin with a comment line, which is left out here.
+A profile,
+.Pa profiles/server.profile :
+.Bd -literal -offset indent
+name=Server
+description=Administration tools, scheduled jobs and log rotation; the roles decide what it serves
+variant_id=server
+variant=Server
+packages=rsync tmux htop git nano cronie logrotate gzip bind-tools jq ncdu iperf3 sqlite openssl wget
+services=crond
+sysctl=kernel.profile=server
+sysctl=net.core.somaxconn=4096
+order=20
+size=10
+.Ed
+.Pp
+Its setup script,
+.Pa profiles/server.setup :
+.Bd -literal -offset indent
+# tnu-setup runs this as root: `add` (again at every change) or `remove`
+# scheduled jobs: cronie has no job for /etc/periodic, where packages put theirs
+if [ "$1" = "remove" ]; then
+    rm -f /etc/cron.d/freetnu-periodic
+    exit 0
+fi
+mkdir -p /etc/cron.d /etc/periodic/hourly /etc/periodic/daily /etc/periodic/weekly /etc/periodic/monthly || exit 1
+cp /usr/share/freetnu/conf/cron-periodic /etc/cron.d/freetnu-periodic || exit 1
+chmod 644 /etc/cron.d/freetnu-periodic
+.Ed
+.Pp
+A role,
+.Pa roles/web.role :
+.Bd -literal -offset indent
+name=Web server (nginx)
+description=Serves static sites and proxies applications; certbot gets free certificates from Let's Encrypt
+packages=nginx certbot certbot-nginx
+services=nginx
+ports=80/tcp 443/tcp
+conflicts=web-apache
+default=no
+base=yes
+size=14
+order=20
+hint=pages go to /var/www/localhost/htdocs, sites to /etc/nginx/http.d/*.conf (then: sudo bootctl reload nginx). HTTPS: sudo certbot --nginx -d example.org
+.Ed
+.Pp
+An application,
+.Pa apps/firefox.app :
+.Bd -literal -offset indent
+name=Firefox
+description=Web browser
+packages=firefox
+base=yes
+size=90
+order=10
+.Ed
+.Sh SEE ALSO
+.Xr sysctl.conf 5 ,
+.Xr editions 7 ,
+.Xr bootctl 8 ,
+.Xr tnu-setup 8 ,
+.Xr tnufw 8 ,
+.Xr tpkg 8
+.Sh BUGS
+A value cannot contain a blank followed by
+.Ql # :
+the rest of the line would be taken as a comment.

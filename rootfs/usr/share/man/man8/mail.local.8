@@ -1,0 +1,155 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt MAIL.LOCAL 8
+.Os
+.Sh NAME
+.Nm mail.local
+.Nd deliver a message to the mailbox of a local user
+.Sh SYNOPSIS
+.Nm /usr/libexec/mail.local
+.Ar user
+.Sh DESCRIPTION
+.Nm
+reads one message from the standard input, up to its end, and appends
+it to
+.Pa /var/mail/ Ns Ar user .
+It is what
+.Xr mail 1
+runs for every local recipient and for every message it downloads;
+any user and any script may run it as well.
+There is no other mail delivery on the system: no daemon, no queue,
+no forwarding and no aliases.
+.Pp
+.Ar user
+must be an account of the machine; see
+.Xr passwd 5 .
+Arguments after it are ignored.
+.Pp
+The message should be a mail message, headers first, then an empty
+line and the text;
+.Nm
+does not check that.
+It writes, in this order:
+.Bl -enum -compact
+.It
+the separator line of the mbox format,
+.Dq From Ar sender Ns @ Ns Ar hostname date ,
+where
+.Ar sender
+is the user who runs
+.Nm
+(the real user ID, which a caller cannot choose),
+.Ar hostname
+the content of
+.Pa /etc/hostname ,
+and
+.Ar date
+the time in UTC in the form
+.Ql Tue Dec 22 14:03:11 2026 ;
+.It
+the message, with the line ends CR LF turned into LF, and with a
+.Ql >
+put in front of every line after the headers that begins with
+.Ql From\ \&
+or with
+.Ql >
+characters and then
+.Ql From\ \& ,
+so that no line of the text looks like a separator;
+.It
+an empty line.
+.El
+.Pp
+.Nm
+is installed set-user-ID root so that every user can deliver to every
+mailbox, and takes these precautions:
+.Bl -bullet -compact
+.It
+a new mailbox is created with mode 0600 and given to the recipient;
+.It
+a mailbox that exists must be a regular file with one link that
+belongs to the recipient, or nothing is delivered;
+.It
+the mailbox is opened without following a symbolic link;
+.It
+.Ar user
+may not contain a slash nor begin with a period;
+.It
+a message larger than 25 megabytes is refused.
+.El
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /var/mail/ Ns Ar user
+The mailbox.
+The directory is made, with mode 0755, when it is missing.
+.It Pa /etc/hostname
+The name of the machine;
+.Ql localhost
+without the file.
+.El
+.Sh EXIT STATUS
+.Nm
+exits with one of the following values, which are those of
+.In sysexits.h :
+.Bl -tag -width "xxxx" -compact
+.It 0
+The message was delivered.
+.It 64
+No
+.Ar user
+was given.
+.It 65
+The message is empty.
+.It 67
+There is no such user, or the name is not acceptable.
+.It 73
+The message is too large, or the mailbox cannot be opened or is not
+safe to write to.
+.It 74
+Writing to the mailbox failed.
+.El
+.Sh EXAMPLES
+Leave a message for a user from a script that runs as root:
+.Bd -literal -offset indent
+printf 'Subject: disk almost full\en\en/home is at 95%%.\en' |
+    /usr/libexec/mail.local alice
+.Ed
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "usage: mail.local <user>"
+.It "mail.local: bad recipient"
+.It "mail.local: %s: no such user"
+.It "mail.local: message too large"
+.It "mail.local: empty message"
+.It "mail.local: %s: unsafe mailbox, not delivering"
+The mailbox is a link or a directory, has more than one name, or
+belongs to somebody else.
+.It "mail.local: %s: %s"
+The mailbox could not be opened; the second part is the reason.
+.It "mail.local: write error"
+.El
+.Sh COMPATIBILITY
+The
+.Bx
+.Nm
+takes several users and the options
+.Fl f
+(sender),
+.Fl d
+and
+.Fl l ;
+this one takes one user and no options, and never lets the caller name
+the sender.
+.Sh SEE ALSO
+.Xr mail 1 ,
+.Xr hostname 5 ,
+.Xr passwd 5
+.Sh HISTORY
+.Nm
+appeared in
+FreeTNU 0.2.
+.Sh BUGS
+The mailbox is not locked while the message is appended; see
+.Xr mail 1 .
+.Pp
+The whole message is read into memory before it is written.

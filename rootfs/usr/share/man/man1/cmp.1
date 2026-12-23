@@ -1,0 +1,59 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt CMP 1
+.Os
+.Sh NAME
+.Nm cmp
+.Nd compare two files byte by byte
+.Sh SYNOPSIS
+.Nm
+.Ar file1
+.Ar file2
+.Sh DESCRIPTION
+.Nm
+compares the two files and prints nothing when they are the same.
+At the first byte that differs it prints
+.Pp
+.D1 Ar file1 Ar file2 Li differ: byte Ar n
+.Pp
+where
+.Ar n
+counts from 1.
+When one file is the beginning of the other, it prints
+.Pp
+.D1 Li "cmp: EOF on" Ar shorter-file
+.Pp
+Both messages go to the standard output.
+.Pp
+There are no options, and
+.Ql -
+is not the standard input: the first two arguments are file names
+whatever they look like.
+Further arguments are ignored.
+Both files are read into memory.
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+The files are the same.
+.It 1
+The files differ.
+.It 2
+An operand is missing or a file could not be opened.
+.El
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "cmp: missing operand"
+Fewer than two files were named.
+.El
+.Pp
+A file that cannot be opened gives status 2 without a message.
+.Sh COMPATIBILITY
+.Fl l
+and
+.Fl s ,
+the line number in the message and the
+.Ar skip
+operands are missing.
+.Sh SEE ALSO
+.Xr diff 1 ,
+.Xr sha256sum 1

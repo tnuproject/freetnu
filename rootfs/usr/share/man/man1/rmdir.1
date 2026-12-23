@@ -1,0 +1,35 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt RMDIR 1
+.Os
+.Sh NAME
+.Nm rmdir
+.Nd remove empty directories
+.Sh SYNOPSIS
+.Nm
+.Ar directory ...
+.Sh DESCRIPTION
+.Nm
+removes each
+.Ar directory ,
+which must be empty.
+Without operands it does nothing.
+.Pp
+There are no options; arguments that begin with
+.Ql -
+are ignored.
+.Sh EXIT STATUS
+.Ex -std
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "rmdir: failed to remove 'directory': Directory not empty"
+The directory could not be removed, for the reason shown.
+.El
+.Sh COMPATIBILITY
+.Fl p
+and
+.Fl v
+are missing.
+.Sh SEE ALSO
+.Xr mkdir 1 ,
+.Xr rm 1

@@ -1,0 +1,322 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TNUFW 8
+.Os
+.Sh NAME
+.Nm tnufw
+.Nd control the host firewall
+.Sh SYNOPSIS
+.Nm
+.Cm status
+.Nm
+.Op Fl -force
+.Cm enable | disable
+.Nm
+.Op Fl -force
+.Cm allow | deny
+.Op Ar what
+.Op Cm from Ar address Ns Op / Ns Ar bits
+.Op Cm on Ar interface
+.Nm
+.Op Fl -force
+.Cm delete
+.Op Cm allow | deny
+.Op Ar what
+.Op Cm from Ar address Ns Op / Ns Ar bits
+.Op Cm on Ar interface
+.Nm
+.Op Fl -force
+.Cm default
+.Cm drop | accept
+.Nm
+.Cm reload
+.Nm
+.Cm boot
+.Nm
+.Cm help
+.Sh DESCRIPTION
+.Nm
+keeps the rules of the firewall in
+.Pa /etc/tnufw.conf
+and loads them into the packet filter of the kernel.
+The filter decides which new traffic from the network reaches this
+machine; replies, connections that exist, the loopback and everything
+the machine sends itself always pass.
+What exactly is filtered, and the meaning of a rule, is described in
+.Xr tnufw.conf 5 .
+.Pp
+The firewall is off until
+.Dq tnufw enable .
+Every command that changes something writes the file and loads the
+rules in one step, so the file and the kernel agree; a change that the
+kernel refuses is not written.
+All commands except
+.Cm help
+must be run by root.
+.Pp
+The commands are as follows:
+.Bl -tag -width Ds
+.It Cm status
+Show whether the filter is active and the rules the kernel uses, in
+their order, each with the number of packets it has decided; then the
+default with the packets no rule matched, and the number of packets
+that passed as replies or as part of existing connections.
+The counters start at zero each time rules are loaded.
+When the filter is inactive, the rules waiting in the file are listed.
+A note is printed when the kernel and the file differ.
+.It Cm enable
+Switch the firewall on, now and at every boot.
+When the file has no default yet, the default becomes
+.Cm drop .
+For each SSH session that is logged in from another machine and that
+the rules would not let in again,
+.Nm
+first adds a rule that allows its port, or its port from its address
+if a rule denies that address, and says so.
+It also notes when
+.Xr sshd 8
+listens on a port that will be closed.
+.It Cm disable
+Switch the firewall off, now and at every boot: everything is
+accepted.
+The rules stay in the file.
+.It Cm allow Oo Ar what Oc Oo Cm from Ar address Ns Oo / Ns Ar bits Oc Oc Op Cm on Ar interface
+Add a rule that lets matching traffic in.
+.It Cm deny Oo Ar what Oc Oo Cm from Ar address Ns Oo / Ns Ar bits Oc Oc Op Cm on Ar interface
+Add a rule that drops it.
+.It Cm delete Oo Cm allow | deny Oc Ar ...
+Remove the rules described by the rest of the line, which is written
+as for
+.Cm allow .
+Without
+.Cm allow
+or
+.Cm deny
+both kinds are removed.
+When
+.Ar what
+names no protocol,
+.Dq tnufw delete 22
+removes the rules for port 22 of every protocol.
+.It Cm default Cm drop | accept
+Say what happens to traffic that no rule matches.
+.It Cm reload
+Load the file again, after it was edited by hand.
+A file with a mistake is refused with the number of the line, and the
+rules in the kernel stay.
+.It Cm boot
+What the service
+.Ql firewall
+runs at boot; see
+.Sx The rules at boot .
+.It Cm help
+Print a summary.
+.Fl h
+and
+.Fl -help
+do the same.
+.El
+.Pp
+.Fl -force ,
+or
+.Fl f ,
+anywhere on the command line, makes a change even when it locks out
+the SSH session it is typed in; see
+.Sx Protection against locking oneself out .
+.Ss What a rule matches
+.Ar what
+is one of
+.Bl -tag -width "tcp | udp | icmp | any" -compact
+.It Ar port
+a port number from 1 to 65535, for TCP and UDP;
+.It Ar first Ns - Ns Ar last
+a range of ports;
+.It Ar name
+a service of
+.Pa /etc/services ,
+for each protocol it is listed with;
+.It Ar port Ns /tcp , Ar port Ns /udp
+any of the three above for one protocol only;
+.It Cm tcp | udp | icmp | any
+everything of one protocol, or everything;
+.It Cm tcp | udp | any Ar port
+the form of the file: a protocol and a port or range as two words.
+.El
+.Pp
+Without
+.Ar what ,
+which is only allowed when
+.Cm from
+or
+.Cm on
+follows, the rule is about everything.
+.Cm from
+limits the rule to packets from one IPv4 or IPv6 address, or from a
+network when
+.Ar bits
+gives the length of its prefix;
+.Dq from any
+is accepted and means nothing.
+.Cm on
+limits it to packets that arrive on one interface.
+A line copied from the file works too: the word
+.Cm in
+after
+.Cm allow
+or
+.Cm deny
+is skipped.
+.Ss Where a new rule goes
+The first rule that matches a packet decides.
+.Nm
+therefore does not simply append:
+a new rule is put in front of the first rule with the opposite verdict
+that overlaps it and is not narrower than it, and at the end when
+there is no such rule.
+A ban of one address thus works although a rule allowed the port to
+everybody before.
+A rule that says the opposite about exactly the same packets is
+replaced; one that is there already is left alone.
+There can be 1024 rules.
+.Ss Protection against locking oneself out
+.Cm allow ,
+.Cm deny ,
+.Cm delete ,
+.Cm default
+and
+.Cm disable
+refuse a change after which an SSH session that is logged in now could
+not connect again.
+.Cm enable
+adds rules instead, as described above.
+.Cm reload
+does what the file says and warns.
+.Fl -force
+turns the check off, and keeps
+.Cm enable
+from adding rules.
+.Pp
+The sessions are the established TCP connections from other machines
+to a port of
+.Xr sshd 8 :
+the ports on the
+.Ql Port
+lines of
+.Pa /etc/ssh/sshd_config ,
+22 without such a line, and the port in the environment variable
+.Ev SSH_CONNECTION .
+A rule change never cuts a connection that exists.
+.Ss The rules at boot
+The service
+.Ql firewall
+.Pq Pa /etc/bootd/services/07-firewall.service
+runs
+.Dq tnufw boot
+before the services that use the network.
+.Bl -bullet
+.It
+Without the file, or when it does not say
+.Ql enabled=yes ,
+nothing is loaded: everything is accepted.
+.It
+A good file is loaded.
+.It
+When the file cannot be understood, or the kernel refuses it, the
+error is printed and a set of rules is loaded that drops everything
+except TCP to the SSH ports, so that the machine is neither open nor
+out of reach.
+The service counts as failed until the file is repaired and
+.Dq tnufw reload
+is run.
+.It
+When the file cannot be understood but has a line
+.Ql enabled=no ,
+the error is printed and nothing is loaded.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width SSH_CONNECTION
+.It Ev SSH_CONNECTION
+Its fourth field is taken as one more port of
+.Xr sshd 8 .
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /etc/tnufw.conf
+The rules; see
+.Xr tnufw.conf 5 .
+.It Pa /etc/tnufw.conf.new
+The file while it is being replaced.
+.It Pa /proc/net/filter
+The rules in the kernel with their counters; root only.
+.It Pa /run/tnufw.pid
+Lock: one
+.Nm
+changes the rules at a time.
+A second one waits up to five seconds.
+.It Pa /etc/services
+Names of ports.
+.It Pa /etc/ssh/sshd_config
+Read for the ports of
+.Xr sshd 8 .
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 on success, 1 when the command failed or was refused, and 2
+when it is called without a command, with an unknown command, or with
+arguments to
+.Cm status ,
+.Cm enable ,
+.Cm disable ,
+.Cm reload
+or
+.Cm boot .
+.Cm boot
+exits 1 whenever it could not load the file as it is.
+.Sh EXAMPLES
+A server that offers SSH to everybody and a database to one network:
+.Bd -literal -offset indent
+tnufw allow ssh
+tnufw allow 5432/tcp from 192.0.2.0/24
+tnufw enable
+tnufw status
+.Ed
+.Pp
+Answer pings, and ban one address:
+.Bd -literal -offset indent
+tnufw allow icmp
+tnufw deny from 203.0.113.7
+.Ed
+.Pp
+Close the database again:
+.Pp
+.Dl tnufw delete 5432
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "tnufw: only root can do this (sudo tnufw ...)"
+.It "tnufw: not done: the SSH session from %s could not connect again"
+The change would lock out a session; use
+.Fl -force
+if that is intended.
+.It "tnufw: no such rule (tnufw status lists them)"
+.It "tnufw: %s: no such service in /etc/services"
+.It "tnufw: /etc/tnufw.conf: line %d: %s"
+The file has a mistake; nothing was changed.
+.It "tnufw: the kernel refused the rules (%s), the old ones stay active"
+.It "tnufw: another tnufw is running (/run/tnufw.pid)"
+.It "tnufw: only SSH is reachable until this is repaired (then: tnufw reload)"
+Printed by
+.Cm boot
+after the error in the file.
+.It "The firewall is disabled: this counts after 'tnufw enable'."
+A rule was changed while the firewall is off.
+.El
+.Sh COMPATIBILITY
+.Nm
+is not pf, ipfw or iptables and shares no syntax with them.
+The kernel has no netfilter: iptables, nftables and programs that
+drive them, such as fail2ban, do not work.
+.Sh SEE ALSO
+.Xr netstat 1 ,
+.Xr tnufw.conf 5 ,
+.Xr bootctl 8 ,
+.Xr sshd 8

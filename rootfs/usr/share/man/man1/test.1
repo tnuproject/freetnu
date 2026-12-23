@@ -1,0 +1,194 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TEST 1
+.Os
+.Sh NAME
+.Nm test ,
+.Nm \&[
+.Nd evaluate a condition
+.Sh SYNOPSIS
+.Nm
+.Op Ar expression
+.Nm \&[
+.Op Ar expression
+.Cm \&]
+.Sh DESCRIPTION
+.Nm
+evaluates
+.Ar expression
+and tells the result with its exit status: 0 if it is true, 1 if it is
+false or if there is none.
+Nothing is printed.
+.Nm \&[
+is the same program; under that name the last argument must be
+.Ql \&] .
+.Xr tsh 1
+does not evaluate conditions itself: it runs this program.
+.Pp
+Every operator and operand is a separate argument.
+The expressions are:
+.Bl -tag -width "s1 != s2"
+.It Ar string
+True if
+.Ar string
+is not empty.
+.It Fl n Ar string
+True if
+.Ar string
+is not empty.
+.It Fl z Ar string
+True if
+.Ar string
+is empty.
+.It Ar s1 Cm = Ar s2
+True if the strings are equal.
+.Cm ==
+means the same.
+.It Ar s1 Cm != Ar s2
+True if the strings differ.
+.It Ar n1 Fl eq Ar n2
+True if the integers are equal.
+.It Ar n1 Fl ne Ar n2
+True if the integers differ.
+.It Ar n1 Fl lt Ar n2
+True if
+.Ar n1
+is less than
+.Ar n2 .
+.It Ar n1 Fl le Ar n2
+True if
+.Ar n1
+is less than or equal to
+.Ar n2 .
+.It Ar n1 Fl gt Ar n2
+True if
+.Ar n1
+is greater than
+.Ar n2 .
+.It Ar n1 Fl ge Ar n2
+True if
+.Ar n1
+is greater than or equal to
+.Ar n2 .
+.It Fl e Ar file
+True if
+.Ar file
+exists.
+.It Fl f Ar file
+True if
+.Ar file
+is a regular file.
+.It Fl d Ar file
+True if
+.Ar file
+is a directory.
+.It Fl L Ar file , Fl h Ar file
+True if
+.Ar file
+is a symbolic link.
+.It Fl s Ar file
+True if
+.Ar file
+exists and is not empty.
+.It Fl x Ar file
+True if
+.Ar file
+exists and at least one of its three execute bits is set, whoever asks.
+.It Fl r Ar file , Fl w Ar file
+True if
+.Ar file
+exists.
+The permissions are not looked at.
+.It Cm \&! Ar expression
+True if
+.Ar expression ,
+which consists of one or two arguments, is false.
+.It Ar expression1 Fl a Ar expression2
+True if both are true.
+.It Ar expression1 Fl o Ar expression2
+True if at least one is true.
+.Fl a
+binds more tightly than
+.Fl o .
+.El
+.Pp
+All file tests except
+.Fl L
+and
+.Fl h
+follow symbolic links.
+Integers are signed and 64 bits wide; an operand that is not an integer
+counts as 0.
+.Pp
+Nothing is diagnosed apart from the missing
+.Ql \&] :
+an unknown operator, a missing operand or too many arguments make the
+expression false.
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+The expression is true.
+.It 1
+The expression is false, missing or malformed.
+.It 2
+.Nm \&[
+was called without a closing
+.Ql \&] .
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+if [ -d /etc/sysctl.d -a ! -f /etc/sysctl.conf ]; then
+    echo "only the files in /etc/sysctl.d"
+fi
+.Ed
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "[: missing ']'"
+The last argument of
+.Nm \&[
+is not
+.Ql \&] .
+.El
+.Sh COMPATIBILITY
+The file tests
+.Fl b ,
+.Fl c ,
+.Fl g ,
+.Fl G ,
+.Fl k ,
+.Fl N ,
+.Fl O ,
+.Fl p ,
+.Fl S ,
+.Fl t
+and
+.Fl u ,
+the comparisons
+.Fl nt ,
+.Fl ot ,
+.Fl ef ,
+.Cm <
+and
+.Cm > ,
+and parentheses are not there.
+An argument
+.Fl a
+or
+.Fl o
+is taken as the operator wherever it stands, also where an operand is
+expected.
+.Sh SEE ALSO
+.Xr expr 1 ,
+.Xr find 1 ,
+.Xr tsh 1
+.Sh BUGS
+A negated comparison,
+.Dq test \&! a = b ,
+has four arguments and is false whatever the operands are; write
+.Dq test a != b .
+.Pp
+With three arguments of which the first is
+.Ql \&! ,
+the negation is taken before the comparison, so
+.Dq test \&! = \&!
+is not a comparison of two strings.

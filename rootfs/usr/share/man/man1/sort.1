@@ -1,0 +1,122 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt SORT 1
+.Os
+.Sh NAME
+.Nm sort
+.Nd sort lines of text
+.Sh SYNOPSIS
+.Nm
+.Op Fl fnru
+.Op Fl k Ar field
+.Op Fl t Ar char
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+reads the lines of every
+.Ar file ,
+or of the standard input when there is none or the name is
+.Ql - ,
+sorts all of them together and writes the result to the standard output.
+Without options whole lines are compared byte by byte.
+Lines that compare equal keep the order of the input.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl f
+Compare without regard to letter case.
+.It Fl k Ar field
+Compare field number
+.Ar field
+(the first is 1) instead of the whole line.
+Fields are separated by runs of blanks, or by
+.Ar char
+with
+.Fl t .
+A line with fewer fields has an empty key.
+Only that one field is the key, not the rest of the line.
+If a comma follows the number, it and what follows are ignored.
+A
+.Ar field
+that is not a plain number, such as
+.Ql 2n
+or
+.Ql 2.3 ,
+switches the option off without a message.
+.It Fl n
+Compare numbers: the key is the leading part of the field or line,
+after blanks, that consists of digits, minus signs and periods.
+A key that is not a number counts as 0.
+.Fl n
+takes precedence over
+.Fl f .
+.It Fl r
+Reverse the result.
+Lines that compare equal are reversed as well.
+.It Fl t Ar char
+Use the first character of
+.Ar char
+as the field separator for
+.Fl k .
+Every occurrence separates two fields, so there are empty fields.
+.It Fl u
+Of adjacent lines of the result that are identical, write only the first.
+Whole lines are compared, also with
+.Fl f ,
+.Fl k
+and
+.Fl n .
+.El
+.Pp
+Other options are ignored without a message.
+The input is read into memory, and bytes that are not UTF-8 are replaced
+by U+FFFD.
+.Sh EXIT STATUS
+.Nm
+exits 0 on success and 1 if a file could not be read; the others are
+still sorted and printed.
+.Sh EXAMPLES
+The accounts in order of their user IDs:
+.Pp
+.Dl sort -t: -k3 -n /etc/passwd
+.Pp
+The largest directories last:
+.Pp
+.Dl du /usr | sort -n
+.Sh COMPATIBILITY
+The options
+.Fl b ,
+.Fl c ,
+.Fl d ,
+.Fl h ,
+.Fl m ,
+.Fl o ,
+.Fl s ,
+.Fl V
+and
+.Fl z
+are not there, nor are key ranges
+.Pq Fl k Ar 2,3
+and key modifiers.
+Because unknown options are ignored,
+.Dq sort -o out in
+reads the files
+.Pa out
+and
+.Pa in
+and writes to the standard output.
+.Sh SEE ALSO
+.Xr cut 1 ,
+.Xr uniq 1
+.Sh BUGS
+With
+.Fl f ,
+.Fl k
+or
+.Fl n ,
+identical lines need not be adjacent, and
+.Fl u
+then leaves duplicates.
+.Pp
+.Fl k Ar 0
+gives every line an empty key.

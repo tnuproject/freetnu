@@ -1,0 +1,836 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TPKG 8
+.Os
+.Sh NAME
+.Nm tpkg
+.Nd package manager
+.Sh SYNOPSIS
+.Nm
+.Cm update
+.Nm
+.Cm upgrade
+.Op Fl d
+.Op Fl q
+.Op Fl y
+.Nm
+.Cm install
+.Op Fl d
+.Op Fl q
+.Op Fl y
+.Ar package | file ...
+.Nm
+.Cm reinstall
+.Op Fl d
+.Op Fl q
+.Op Fl y
+.Ar package ...
+.Nm
+.Cm remove
+.Op Fl y
+.Ar package ...
+.Nm
+.Cm search
+.Op Ar term ...
+.Nm
+.Cm show
+.Ar package ...
+.Nm
+.Cm list
+.Op Fl -installed
+.Op Fl -upgradable
+.Op Fl -apps
+.Op Fl -legacy
+.Nm
+.Cm files
+.Ar package ...
+.Nm
+.Cm pristine
+.Ar file
+.Nm
+.Cm clean
+.Nm
+.Cm triggers
+.Nm
+.Cm mirror
+.Op Ar directory
+.Nm
+.Cm src
+.Op Ar directory
+.Nm
+.Cm build
+.Ar directory
+.Op Ar file
+.Nm
+.Cm rebuild-index
+.Op Fl q
+.Sh DESCRIPTION
+.Nm
+installs, upgrades and removes software packages.
+Packages come from the repositories named in
+.Xr sources.list 5
+or from package files on the command line.
+A repository publishes an index of its packages, signed with an Ed25519
+key; every package is checked against the SHA-256 checksum in that index
+before it is unpacked.
+.Pp
+There are two types of package.
+A
+.Em legacy
+package is installed into the usual hierarchy under
+.Pa / .
+An
+.Em app
+package is installed into a directory of its own,
+.Pa /Applications/ Ns Ar Name ,
+and every file in its
+.Pa bin
+directory gets a symbolic link in
+.Pa /Applications/.bin ,
+which is in the default
+.Ev PATH .
+.Pp
+Without a command
+.Nm
+prints a summary of the commands.
+.Pp
+The commands are as follows:
+.Bl -tag -width Ds
+.It Cm update
+Fetch the index of every configured repository and store it in
+.Pa /var/tpkg/lists .
+For each repository the file
+.Pa Packages
+is fetched, then
+.Pa Packages.sig .
+If there is a signature it must verify against one of the keys in
+.Pa /etc/tpkg/keys ;
+an index with a bad signature is refused, also when the repository is
+marked
+.Cm [trusted] .
+An index without a signature is accepted only from a
+.Li file://
+repository or from one marked
+.Cm [trusted]
+or
+.Cm [insecure] .
+The list of a repository that could not be fetched or verified is left as
+it was.
+Then the number of installed packages that can be upgraded is printed.
+.It Cm upgrade
+Install the newest version of every installed package for which a
+repository offers a newer one, with any new dependencies.
+.Cm full-upgrade
+and
+.Cm dist-upgrade
+are other names of this command.
+.It Cm install Ar package | file ...
+Install the named packages and the packages they depend on.
+An argument that ends in
+.Pa .tpkg
+or contains a slash is a package file; see
+.Sx Package files on the command line .
+A named package that is installed already is upgraded if a repository
+has a newer version and otherwise left alone.
+See
+.Sx Installation .
+.It Cm reinstall Ar package ...
+As
+.Cm install ,
+but the named packages and all their dependencies are fetched and unpacked
+again, whatever version is installed.
+.It Cm remove Ar package ...
+Delete the files of the named packages and forget the packages.
+A package that another installed package depends on is not removed unless
+that package is named too; then nothing is removed.
+Packages that were installed as dependencies stay.
+Configuration files are deleted with the rest.
+.Cm purge
+and
+.Cm uninstall
+are other names of this command.
+.It Cm search Op Ar term ...
+Print name, repository, version, architecture, type and description of
+every available package whose name contains
+.Ar term
+or whose description contains it without regard to letter case.
+Several terms are joined with single spaces into one string.
+The term is converted to lower case before it is compared with the names.
+Without a term every available package is printed.
+.It Cm show Ar package ...
+Print the fields of each package as the repository describes it, or as it
+was installed if no repository has it, and the installed version.
+.Cm info
+is another name of this command.
+.It Cm list
+Print one line for each package that is available or installed:
+.Ar name Ns / Ns Ar repository ,
+version (the installed one, if installed), architecture, type, and
+.Li [installed]
+or
+.Li [upgradable] .
+The repository of a package installed from a file is
+.Li local .
+.Bl -tag -width "--upgradable" -compact
+.It Fl -installed
+Only installed packages.
+.It Fl -upgradable
+Only installed packages for which a newer version is available.
+.It Fl -apps
+Only packages of type
+.Li app .
+.It Fl -legacy
+Only packages of type
+.Li legacy .
+.El
+.It Cm files Ar package ...
+Print the path of every file each installed package owns.
+.It Cm pristine Ar file
+Exit 0 if
+.Ar file
+is a configuration file of an installed package and still has the content
+the package installed, and 1 if it was changed, is missing or belongs to no
+package.
+Nothing is printed.
+Setup scripts use it to decide whether a file may be replaced.
+.It Cm clean
+Delete every downloaded package file in
+.Pa /var/tpkg/cache .
+.It Cm triggers
+Run every trigger command (see
+.Sx Triggers )
+and delete
+.Pa /var/tpkg/triggers-pending .
+.It Cm mirror Op Ar directory
+Copy a whole repository into
+.Ar directory ,
+by default
+.Pa /var/tpkg/repo ,
+which the repository
+.Li local
+of the shipped
+.Xr sources.list 5
+reads.
+The first configured repository that is not a
+.Li file://
+one is copied.
+Its index must carry a good signature.
+Package files that are in
+.Ar directory
+already with the right checksum are not fetched again.
+A package that cannot be fetched or fails its checksum is skipped with a
+warning.
+.Pa Packages
+and
+.Pa Packages.sig
+are written last.
+.It Cm src Op Ar directory
+Download the FreeTNU source tree from
+.Lk https://github.com/tnuproject/freetnu
+and unpack it into
+.Ar directory ,
+by default
+.Pa /usr/src/freetnu .
+The archive of the release tag of the running system is tried first
+.Po
+.Ql v
+followed by
+.Va VERSION_ID
+of
+.Pa /etc/os-release
+.Pc ,
+then that of the branch
+.Li main .
+.It Cm build Ar directory Op Ar file
+Make a package file from
+.Ar directory ,
+which holds
+.Pa TPKG/manifest
+and the tree
+.Pa files ;
+see
+.Sx Package format .
+The package is written to
+.Ar file ,
+by default
+.Ar name Ns _ Ns Ar version Ns .tpkg
+in the current directory, and its size and the start of its SHA-256
+checksum are printed.
+This command does not need root.
+.It Cm rebuild-index
+Print the number of installed packages.
+Nothing is rebuilt.
+The
+.Xr bootd 8
+service
+.Li tpkg
+runs this command with
+.Fl -quiet
+at boot.
+.El
+.Pp
+The options are as follows.
+They are recognised anywhere on the command line and cannot be combined
+into one word
+.Pq Fl y Fl q , No not Fl yq .
+.Bl -tag -width Ds
+.It Fl d , Fl -download-only
+With
+.Cm install ,
+.Cm reinstall
+and
+.Cm upgrade :
+fetch and verify the packages into
+.Pa /var/tpkg/cache
+and stop before anything is unpacked.
+Package files named on the command line are not installed either.
+.It Fl q , Fl -quiet
+With
+.Cm install ,
+.Cm reinstall
+and
+.Cm upgrade ,
+and only together with
+.Fl y :
+do not print the list of packages and the download size.
+With
+.Cm rebuild-index :
+print nothing.
+.It Fl y , Fl -yes
+Do not ask for confirmation.
+.El
+.Pp
+Any other argument that begins with
+.Ql \-
+is ignored.
+.Pp
+All commands except
+.Cm search ,
+.Cm show ,
+.Cm list ,
+.Cm files ,
+.Cm pristine ,
+.Cm build
+and
+.Cm rebuild-index
+must be run as root.
+.Ss Installation
+.Nm
+builds the list of packages to install from the stored indexes: each
+named package preceded by the packages in its
+.Li Depends
+field, recursively.
+A dependency that is installed is left as it is, even when a newer version
+is available.
+Only the name of a dependency counts; anything after it in the
+.Li Depends
+field, such as a version, is ignored.
+When several repositories have a package, the one with the highest version
+is used.
+.Pp
+The list, the download size and a question follow; an empty answer,
+.Ql y ,
+.Ql yes ,
+.Ql s
+or
+.Ql si
+goes on.
+Before that
+.Nm
+checks that the file system of
+.Pa /var/tpkg
+has room for the package files and their
+.Li Installed-Size
+together.
+.Pp
+Then every package is fetched into
+.Pa /var/tpkg/cache
+and compared with the
+.Li SHA256
+field of the index.
+A file that is in the cache already with the right checksum is not fetched
+again.
+Packages of a
+.Li file://
+repository are read where they are.
+Nothing is unpacked before every package is there and verified, so an
+interrupted download changes nothing and the next run continues it.
+.Pp
+Each package is then unpacked, dependencies first:
+.Bl -enum
+.It
+If the package is installed already, its old files are deleted, except
+changed configuration files (below).
+.It
+Directories are created with mode 0755.
+Regular files are written with the permission bits of the archive; an
+existing file is unlinked first, never written through.
+Symbolic and hard links are made; a symbolic link is not put in the place
+of an existing directory.
+Owner and group of the archive are not used: the files belong to root.
+.It
+For an
+.Li app
+package the links in
+.Pa /Applications/.bin
+are made.
+.It
+The package is recorded in
+.Pa /var/tpkg/installed/ Ns Ar name .
+.It
+If the package has a
+.Pa TPKG/postinst
+script it is run with
+.Pa /bin/tsh .
+Its exit status is ignored.
+.El
+.Pp
+The package file is deleted from the cache afterwards unless
+.Va KeepCache
+is set in
+.Xr tpkg.conf 5 .
+When all packages are unpacked the triggers run.
+.Ss Configuration files
+A regular file under
+.Pa /etc ,
+except in
+.Pa /etc/bootd/services
+and
+.Pa /etc/init.d ,
+is a configuration file.
+Its checksum is recorded when the package is installed.
+When the package is installed again or upgraded and the file on disk
+differs both from the recorded checksum and from the file in the new
+package, the file on disk is kept and the new version is written next to it
+as
+.Ar file Ns Pa .tpkg-new .
+.Ss Package files on the command line
+A package file given to
+.Cm install
+is unpacked after the packages from repositories.
+It is not checked against any signature or checksum, its dependencies are
+not looked at, and no confirmation is asked for it.
+.Ss Triggers
+After packages were unpacked
+.Nm
+runs the following commands, each only if a file was installed under the
+directory beside it and the command is found in
+.Ev PATH :
+.Bl -column "/usr/share/glib-2.0/schemas/" "command"
+.It Pa /usr/share/glib-2.0/schemas/ Ta Li glib-compile-schemas /usr/share/glib-2.0/schemas
+.It Pa /usr/share/mime/packages/ Ta Li update-mime-database /usr/share/mime
+.It Pa /usr/share/fonts/ Ta Li fc-cache -s
+.It Pa /usr/lib/gdk-pixbuf-2.0/ Ta Li gdk-pixbuf-query-loaders --update-cache
+.It Pa /usr/lib/gio/modules/ Ta Li gio-querymodules /usr/lib/gio/modules
+.It Pa /usr/share/applications/ Ta Li update-desktop-database -q /usr/share/applications
+.El
+.Pp
+The packages that are part of an installation image were unpacked when
+the image was built.
+The image contains the file
+.Pa /var/tpkg/triggers-pending ,
+and the
+.Xr bootd 8
+service
+.Li tpkg-triggers
+runs
+.Dq tpkg triggers
+at boot as long as that file exists.
+.Ss Snapshots
+If
+.Va AutoSnapshot
+is set in
+.Xr tpkg.conf 5 ,
+a snapshot of type
+.Li pre-tpkg
+named
+.Li pre-install
+or
+.Li pre-remove
+is taken before packages are unpacked or removed; see
+.Xr tnusnap 8 .
+If the snapshot cannot be taken a message is printed and the operation
+goes on.
+.Ss Versions
+Two versions are compared piece by piece, where pieces are separated by
+.Ql \&. ,
+.Ql \-
+and
+.Ql _ .
+Of each piece only the digits count, read as one decimal number; a piece
+without digits is 0.
+The first differing number decides; if one version is the beginning of
+the other, the longer one is newer.
+So 1.10 is newer than 1.9, 1.2.0 is newer than 1.2, and 1.2a, 1.2b and 1.2
+are the same version.
+.Ss Transport
+A
+.Li file://
+URL is read from the local file system.
+.Li https://
+and
+.Li http://
+URLs are fetched with the program
+.Nm curl
+if it is found in
+.Ev PATH
+(three attempts, 15 seconds to connect, redirects followed).
+Without curl,
+.Li http://
+URLs are fetched by a built-in HTTP/1.1 client and
+.Li https://
+URLs fail.
+.Ss Package format
+A package file
+.Pq Pa .tpkg
+is a tar archive in ustar format, as it is or compressed with
+.Xr gzip 1 .
+GNU long names and pax
+.Li path
+records are understood; a leading
+.Pa ./
+of member names is dropped.
+The members are:
+.Bl -tag -width "TPKG/manifest"
+.It Pa TPKG/manifest
+Required.
+One stanza with the fields of the index (below) that describe the package:
+.Li Package ,
+.Li Version ,
+.Li Type ,
+.Li Architecture ,
+.Li Depends ,
+.Li Description ,
+.Li App-Name .
+.It Pa TPKG/postinst
+Optional script for
+.Xr tsh 1 ,
+run after the files are installed.
+.It Pa files/
+The tree to install: under
+.Pa /
+for a
+.Li legacy
+package, under
+.Pa /Applications/ Ns Ar Name
+for an
+.Li app
+package.
+The target of a hard link member names another member, with or without
+the leading
+.Pa files/ .
+.El
+.Pp
+Other members are ignored.
+.Ss Repository format
+A repository is a directory, reachable by one of the URLs of
+.Xr sources.list 5 ,
+with the files
+.Pa Packages ,
+.Pa Packages.sig
+and the package files.
+.Pp
+.Pa Packages
+is a text file of stanzas separated by one empty line.
+A stanza has one
+.Ar Field Ns : Ar value
+line for each field:
+.Bl -tag -width "Installed-Size"
+.It Li Package
+Name of the package.
+A stanza without it is ignored.
+.It Li Version
+Version; see
+.Sx Versions .
+.It Li Type
+.Li app
+or
+.Li legacy .
+Anything but
+.Li app
+is installed as a legacy package.
+.It Li Architecture
+.Li x86_64
+or
+.Li all .
+A package with another value is not installed.
+.It Li Depends
+Names of the packages this one needs, separated by commas.
+.It Li Description
+One line of text.
+.It Li Size
+Size of the package file in bytes.
+.It Li Installed-Size
+Space the unpacked package takes, in units of 1024 bytes.
+.It Li SHA256
+SHA-256 checksum of the package file, as 64 lower case hexadecimal digits.
+Without this field the package is not verified.
+.It Li Filename
+Where the package file is, relative to the URL of the repository, or a
+complete
+.Li http://
+or
+.Li https://
+URL.
+In a repository on GitHub it is
+.Ar release-tag Ns / Ns Ar file ;
+see
+.Xr sources.list 5 .
+The last component is the name of the file in the cache.
+.It Li App-Name
+For an
+.Li app
+package, the name of its directory in
+.Pa /Applications .
+The default is the package name with its first letter in upper case.
+.El
+.Pp
+Other fields are ignored.
+.Pp
+.Pa Packages.sig
+is a text file whose first word is the Ed25519 signature of the bytes of
+.Pa Packages ,
+as 128 hexadecimal digits.
+The matching public key, 64 hexadecimal digits on a line of a file in
+.Pa /etc/tpkg/keys ,
+must be on every system that uses the repository.
+.Sh ENVIRONMENT
+.Bl -tag -width TPKG_PROGRESS
+.It Ev PATH
+Searched for
+.Nm curl
+and for the trigger commands.
+.It Ev TPKG_PROGRESS
+Name of a file.
+While packages are fetched, unpacked or mirrored,
+.Nm
+replaces this file with one line of the form
+.Dq downloading 3 of 12 (nano)
+.Po
+or
+.Li installing ,
+.Li mirroring
+.Pc .
+.Xr tnu-setup 8
+uses it to show progress.
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /etc/tpkg/sources.list , /etc/tpkg/sources.list.d/*.list
+Repositories; see
+.Xr sources.list 5 .
+.It Pa /etc/tpkg/keys
+Public keys of the repositories.
+.It Pa /etc/tpkg/tpkg.conf
+Settings; see
+.Xr tpkg.conf 5 .
+.It Pa /var/tpkg/lists/ Ns Ar repository Ns Pa .Packages
+The index of each repository as
+.Cm update
+fetched it.
+The list of a repository that is no longer configured is not used.
+.It Pa /var/tpkg/cache
+Downloaded package files.
+.It Pa /var/tpkg/installed/ Ns Ar name
+One directory for each installed package:
+.Pa manifest
+(the stanza of the package),
+.Pa files
+(the paths it owns, one on a line),
+.Pa origin
+(the repository it came from, or
+.Li local )
+and
+.Pa conffiles
+(checksum and path of its configuration files as installed).
+.It Pa /var/tpkg/triggers-pending
+Its presence makes the system run
+.Dq tpkg triggers
+at boot.
+.It Pa /var/tpkg/repo
+The repository
+.Li local :
+a few packages on the installation image, a copy of a whole repository
+after
+.Cm mirror .
+.It Pa /Applications
+Packages of type
+.Li app ;
+.Pa /Applications/.bin
+holds links to their programs.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Success, or nothing to do.
+Also
+.Nm
+without a command,
+.Cm search
+without a match and
+.Cm files
+for a package that is not installed.
+.It 1
+The command needs root; the question was answered with no; unknown
+command;
+.Cm update :
+the index of a repository could not be fetched or verified;
+.Cm remove :
+a package is not installed, is needed by another one or could not be
+removed;
+.Cm show :
+unknown package;
+.Cm pristine :
+the file is not as its package installed it;
+.Cm install
+without an argument;
+.Cm mirror ,
+.Cm src ,
+.Cm build :
+any failure.
+.It 2
+.Cm pristine
+without a file.
+.It 100
+.Cm install ,
+.Cm reinstall ,
+.Cm upgrade :
+a package or dependency is in no repository, there is not enough free
+space, a package could not be fetched, failed its checksum or could not be
+unpacked.
+.El
+.Sh EXAMPLES
+Refresh the indexes and upgrade everything:
+.Pp
+.Dl tpkg update && tpkg upgrade -y
+.Pp
+Install two packages without a question:
+.Pp
+.Dl tpkg install -y nano htop
+.Pp
+Look for a package and see what it is:
+.Pp
+.Dl tpkg search editor
+.Dl tpkg show nano
+.Pp
+Build a package and install the file:
+.Bd -literal -offset indent
+mkdir -p pkg/TPKG pkg/files/usr/bin
+cp myprog pkg/files/usr/bin/
+cat > pkg/TPKG/manifest <<EOF
+Package: myprog
+Version: 1.0
+Type: legacy
+Architecture: x86_64
+Description: My program
+EOF
+tpkg build pkg
+tpkg install ./myprog_1.0.tpkg
+.Ed
+.Pp
+A stanza of
+.Pa Packages :
+.Bd -literal -offset indent
+Package: fortune
+Version: 2.0.1
+Type: legacy
+Architecture: x86_64
+Section: games
+Depends: fortune-data
+Description: Print a random, hopefully interesting, adage
+Installed-Size: 33
+Size: 15249
+SHA256: 64 hexadecimal digits
+Filename: stable-x86_64/fortune_2.0.1_x86_64.tpkg
+.Ed
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "tpkg: this operation requires root (try: sudo tpkg ...)"
+The command changes the system.
+.It "Err %s: BAD signature on the package index, ignoring repository"
+.Pa Packages.sig
+of the repository was not made with a key in
+.Pa /etc/tpkg/keys ,
+or
+.Pa Packages
+was altered.
+The stored list is not replaced.
+.It "Err %s: index is not signed (add [insecure] to trust it)"
+The repository has no
+.Pa Packages.sig
+and is not marked in
+.Xr sources.list 5 .
+.It "E: unable to locate package %s"
+No stored index has the package, or a package it depends on.
+Run
+.Dq tpkg update .
+.It "E: %s: repository '%s' is no longer configured"
+The index the package was found in belongs to a repository that was
+removed from
+.Xr sources.list 5 .
+.It "E: checksum mismatch for %s"
+The package file is not the one the index describes.
+.It "E: %s is required by: %s"
+The package cannot be removed while the others are installed.
+.It "https needs curl: install it with 'tpkg install curl' from a local repository"
+There is no
+.Nm curl
+program in
+.Ev PATH .
+.El
+.Sh COMPATIBILITY
+The commands are named after those of the APT package manager of Debian,
+but
+.Nm
+is a different program:
+.Bl -dash -compact
+.It
+Version requirements in
+.Li Depends
+are not checked, and there are no conflicts, alternatives or virtual
+packages.
+.It
+There is no
+.Cm autoremove ;
+.Cm purge
+is
+.Cm remove .
+.It
+A package has one script, run after installation; nothing is run before
+installation or at removal.
+.It
+Packages cannot be held or pinned.
+.It
+There is no
+.Fl -
+argument, and unknown options are ignored without a message.
+.El
+.Sh SEE ALSO
+.Xr sources.list 5 ,
+.Xr tpkg.conf 5 ,
+.Xr tnu-setup 8 ,
+.Xr tnu-update 8 ,
+.Xr tnusnap 8
+.Sh BUGS
+.Cm remove
+does not run the triggers and leaves the directories of a legacy package
+behind, as well as
+.Pa .tpkg-new
+files.
+.Pp
+.Cm build
+stores a symbolic link as a copy of the file it points to, and stores no
+owner.
+.Pp
+.Cm files
+exits 0 for a package that is not installed.
+.Pp
+The index of a
+.Li file://
+repository without a signature is accepted, and so is a package without a
+.Li SHA256
+field.
+.Pp
+A package can be installed while a package it conflicts with by file name
+is installed: the later one overwrites the files of the earlier one, and
+removing either deletes them.

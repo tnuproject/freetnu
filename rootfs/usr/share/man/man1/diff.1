@@ -1,0 +1,82 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt DIFF 1
+.Os
+.Sh NAME
+.Nm diff
+.Nd show the lines in which two files differ
+.Sh SYNOPSIS
+.Nm
+.Ar file1
+.Ar file2
+.Sh DESCRIPTION
+.Nm
+compares the two files line by line and prints the lines that are not
+common to both, in the order of the files:
+a line that is only in
+.Ar file1
+after a minus sign and a blank, a line that is only in
+.Ar file2
+after a plus sign and a blank.
+Lines that both files have are not printed, and there are no line
+numbers.
+When the standard output is a terminal, removed lines are red and added
+lines green.
+.Pp
+Nothing is printed when the files have the same lines.
+.Pp
+There are no options, and
+.Ql -
+is not the standard input: the first two arguments are file names
+whatever they look like, so
+.Ql diff -u a b
+compares a file called
+.Pa -u
+with
+.Pa a .
+Further arguments are ignored.
+Directories cannot be compared.
+.Pp
+The files are read into memory.
+The comparison is refused when the number of lines of one file times
+the number of lines of the other is more than 4000000.
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+The files have the same lines.
+.It 1
+The files differ.
+.It 2
+An operand is missing, a file could not be opened or the files are too
+large.
+.El
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "diff: missing operand"
+Fewer than two files were named.
+.It "diff: cannot read input"
+One of the files could not be opened; which one and why is not said.
+.It "diff: files too large"
+See above.
+.El
+.Sh COMPATIBILITY
+The output is not one of the formats of other systems
+.Pq normal, context, unified
+and cannot be fed to a patch program.
+All options
+.Pq Fl c , Fl i , Fl q , Fl r , Fl u , Fl w No and the rest ,
+the comparison of directories and
+.Ql -
+for the standard input are missing.
+.Sh SEE ALSO
+.Xr cmp 1 ,
+.Xr sha256sum 1
+.Sh BUGS
+Line ends are not compared: two files that differ only in a newline at
+the end of the last line, or in carriage returns before the newlines,
+are reported as the same.
+Use
+.Xr cmp 1
+to know whether two files are identical.
+.Pp
+Bytes that are not valid UTF-8 are all compared as U+FFFD.

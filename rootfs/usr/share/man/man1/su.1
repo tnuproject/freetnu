@@ -1,0 +1,154 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt SU 1
+.Os
+.Sh NAME
+.Nm su
+.Nd run a shell as another user
+.Sh SYNOPSIS
+.Nm
+.Op Fl \& | Fl l | Fl -login
+.Op Fl c Ar command
+.Op Ar user
+.Sh DESCRIPTION
+.Nm
+starts the shell of
+.Ar user ,
+or of root when no user is named, with the user ID and the primary
+group ID of that account.
+.Pp
+Unless it is run by root,
+.Nm
+asks for the password of
+.Ar user
+.Pq not for the password of the caller
+with the prompt
+.Ql Password:
+and reads one line from the standard input, without echo on a terminal.
+There is one attempt.
+No password is asked when the account has an empty password field in
+.Xr shadow 5 :
+everybody may change to such an account.
+Being a member of a group such as
+.Ql wheel
+is not needed.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl \& , Fl l , Fl -login
+Start a login shell: change to the home directory of
+.Ar user
+first and pass the name of the shell with a hyphen in front.
+The environment is not cleared.
+.It Fl c Ar command
+Run
+.Ar command
+with the shell
+.Pq Ar shell Fl c Ar command
+instead of an interactive shell.
+.El
+.Pp
+Options and
+.Ar user
+may come in any order.
+Every argument that is not one of the options above is taken as the
+user name, and the last one counts.
+.Pp
+The shell is the one named in
+.Xr passwd 5
+for
+.Ar user .
+Without
+.Fl \&
+the working directory stays as it is.
+The new process has no supplementary groups other than those of the
+caller.
+.Sh ENVIRONMENT
+The environment of the caller is passed on, except for the following
+variables, which are set in every case:
+.Bl -tag -width LOGNAME
+.It Ev HOME
+The home directory of
+.Ar user .
+.It Ev USER , LOGNAME
+The name of
+.Ar user .
+.It Ev PATH
+.Pa /bin:/sbin:/usr/bin:/usr/sbin:/Applications/.bin
+for root and
+.Pa /bin:/usr/bin:/Applications/.bin
+for everybody else.
+.El
+.Pp
+.Ev SHELL
+is passed unchanged;
+.Xr tsh 1
+sets it itself.
+.Sh FILES
+.Bl -tag -width /etc/passwd -compact
+.It Pa /etc/passwd
+Accounts and their shells.
+.It Pa /etc/shadow
+Passwords.
+.El
+.Sh EXIT STATUS
+.Nm
+exits with the status of the shell.
+It exits 1 when the user does not exist, the password is wrong or the
+shell cannot be executed.
+.Sh EXAMPLES
+Become root and start in the home directory of root:
+.Pp
+.Dl su -
+.Pp
+Run one command as the user
+.Ql alice :
+.Pp
+.Dl su alice -c 'ls -l ~'
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "su: user %s does not exist"
+There is no such account, or an unknown option was taken as a user
+name.
+.It "su: Authentication failure"
+The password was wrong, the account is locked or it has no line in
+.Xr shadow 5 .
+The message comes after a pause of one and a half seconds.
+.It "cannot execute %s: %s"
+The shell of the account could not be started.
+.El
+.Sh COMPATIBILITY
+There is no
+.Fl s Ar shell ,
+.Fl m ,
+.Fl p ,
+.Fl g
+or
+.Fl w ,
+and no arguments are passed to the shell after
+.Ar user .
+.Fl c
+without a command at the end of the line is ignored.
+Without
+.Fl \& ,
+.Ev HOME ,
+.Ev USER
+and
+.Ev LOGNAME
+are set all the same.
+A login shell and a plain shell differ little, because
+.Xr tsh 1
+reads the same startup files for both.
+.Sh SEE ALSO
+.Xr passwd 1 ,
+.Xr tsh 1 ,
+.Xr passwd 5 ,
+.Xr shadow 5 ,
+.Xr login 8 ,
+.Xr sudo 8
+.Sh BUGS
+Neither successful nor failed attempts are logged.
+.Pp
+.Nm
+does not check that changing the user ID succeeded before it starts the
+shell.

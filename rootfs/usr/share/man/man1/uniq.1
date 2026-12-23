@@ -1,0 +1,61 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt UNIQ 1
+.Os
+.Sh NAME
+.Nm uniq
+.Nd leave out repeated lines
+.Sh SYNOPSIS
+.Nm
+.Op Fl cdiu
+.Op Ar file
+.Sh DESCRIPTION
+.Nm
+reads
+.Ar file ,
+or the standard input when there is none or the name is
+.Ql - ,
+and writes one line for every run of adjacent identical lines.
+Lines that are equal but not adjacent are not found: sort the input first.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl c
+Write before each line how many times it occurred, right aligned in
+seven columns and followed by a blank.
+.It Fl d
+Write only the lines that are repeated.
+.It Fl i
+Compare without regard to letter case.
+The first line of a run is the one written.
+.It Fl u
+Write only the lines that are not repeated.
+.El
+.Pp
+With
+.Fl d
+and
+.Fl u
+together nothing is written.
+Other options are ignored without a message, and so is every operand
+after the first.
+The input is read into memory, and bytes that are not UTF-8 are replaced
+by U+FFFD.
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+The login shells in use and how many accounts have each, the most
+frequent first:
+.Pp
+.Dl cut -d: -f7 /etc/passwd | sort | uniq -c | sort -n -r
+.Sh COMPATIBILITY
+The options
+.Fl D ,
+.Fl f ,
+.Fl s
+and
+.Fl w
+are not there.
+A second operand does not name an output file.
+.Sh SEE ALSO
+.Xr sort 1

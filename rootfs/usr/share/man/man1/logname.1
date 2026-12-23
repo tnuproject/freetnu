@@ -1,0 +1,39 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt LOGNAME 1
+.Os
+.Sh NAME
+.Nm logname
+.Nd print the name of the user
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+prints the name of the effective user ID of the process: the name of the
+entry of
+.Pa /etc/passwd
+with that ID, or the number itself when there is none.
+Arguments are ignored.
+.Pp
+It is the same code as
+.Xr whoami 1 .
+It does not look at who logged in on the terminal or at the
+.Ev LOGNAME
+variable: under
+.Xr su 1
+or
+.Xr sudo 8
+it prints the new user.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/passwd
+User names.
+.El
+.Sh EXIT STATUS
+.Nm
+always exits 0.
+.Sh SEE ALSO
+.Xr id 1 ,
+.Xr who 1 ,
+.Xr whoami 1 ,
+.Xr passwd 5

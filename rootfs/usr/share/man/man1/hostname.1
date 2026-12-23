@@ -1,0 +1,58 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt HOSTNAME 1
+.Os
+.Sh NAME
+.Nm hostname
+.Nd print or set the name of the host
+.Sh SYNOPSIS
+.Nm
+.Op Ar name
+.Sh DESCRIPTION
+Without an argument,
+.Nm
+prints the name of the running system.
+.Pp
+With an argument it makes
+.Ar name
+the name of the running system and writes it to
+.Pa /etc/hostname ,
+so that it is still the name after a restart; see
+.Xr hostname 5 .
+Only the superuser can set the name.
+A name is at most 64 bytes long.
+.Pp
+There are no options.
+Any first argument is taken as the new name, also one that begins with
+a dash:
+.Ql hostname -f
+names the host
+.Dq -f .
+Arguments after the first are ignored.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/hostname
+The name of the host, read when the system starts.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "hostname: cannot set hostname: Operation not permitted"
+The kernel refused the name, for the reason shown.
+.El
+.Sh COMPATIBILITY
+.Fl d ,
+.Fl f ,
+.Fl i
+and
+.Fl s
+are missing.
+.Sh SEE ALSO
+.Xr uname 1 ,
+.Xr hostname 5 ,
+.Xr hosts 5
+.Sh BUGS
+A failure to write
+.Pa /etc/hostname
+is not reported.

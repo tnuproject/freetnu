@@ -1,0 +1,265 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt BOOTD.UNIT 5
+.Os
+.Sh NAME
+.Nm bootd.unit
+.Nd service description for bootd
+.Sh SYNOPSIS
+.Nm /etc/bootd/services/ Ns Ar name Ns Nm .service
+.Nm /etc/bootd/override/ Ns Ar name
+.Sh DESCRIPTION
+A unit tells
+.Xr bootd 8
+how to run one service: the command, whether it is a daemon or a job
+that ends, what to do when it ends and how to stop it.
+The units are read in the order of their file names, which is the order
+in which they are started at boot; by convention a name begins with two
+digits and a dash
+.Pq Pa 65-nginx.service ,
+and
+.Xr bootctl 8
+accepts the name without them.
+.Pp
+A unit is a text file with one
+.Ar Key Ns = Ns Ar value
+per line.
+Blanks around the key and around the value are dropped; the value is the
+rest of the line, so a comment cannot follow it.
+Empty lines, lines that begin with
+.Ql #
+and lines that begin with
+.Ql \&[ ,
+such as the customary
+.Ql [Service]
+at the top, are ignored, and so are lines without
+.Ql =
+and keys that are not listed here.
+Keys are case sensitive.
+When a key is repeated the last one counts.
+A value that is not valid leaves the default in place; nothing is
+reported.
+.Pp
+The lines of
+.Pa /etc/bootd/override/ Ns Ar name ,
+where
+.Ar name
+is the unit without number and
+.Pa .service ,
+are read after the unit as if they were appended to it.
+That file belongs to the administrator: an upgrade of the package replaces
+the unit and keeps the override.
+.Pp
+The file is read each time the service is started.
+.Ss Keys
+.Bl -tag -width Ds
+.It Va Description
+One line of text for
+.Xr bootctl 8
+and the boot messages.
+The default is the name of the unit.
+.It Va Exec , ExecStart
+The command: a program and its arguments, separated by blanks.
+There is no shell: no quoting, no variables, no redirection, and the
+program is not searched for in
+.Ev PATH ,
+so give its full path.
+A command that needs any of this is a script, run as
+.Ql /bin/tsh Ar script .
+A unit without this key cannot be started.
+.It Va Type
+.Bl -tag -width oneshot -compact
+.It Cm simple
+A daemon: the command runs for as long as the service does and must not
+put itself in the background.
+This is the default.
+.It Cm oneshot
+A job that ends.
+At boot the units after it wait until it has ended.
+.El
+.It Va Restart
+What to do when the command ends:
+.Bl -tag -width on-failure -compact
+.It Cm no
+Nothing.
+This is the default.
+.It Cm on-failure
+Start it again if its exit status is not 0.
+.It Cm always
+Start it again.
+.El
+.Pp
+A service stopped with
+.Xr bootctl 8
+is not started again.
+The delays and the limit of restarts are described in
+.Xr bootd 8 .
+.It Va User
+The user the command runs as, a name or a user ID of
+.Xr passwd 5 .
+The group is the primary group of that user, which is also the only
+supplementary group.
+The default is root.
+A name that is not in
+.Xr passwd 5
+gives user and group 65534; a number that is not there is used for both.
+.It Va Enabled
+.Cm no
+or
+.Cm false :
+the unit is not started at boot until it is enabled with
+.Xr bootctl 8 .
+Any other value, and a unit without the key, is started at boot.
+This key is read from the unit file only, not from the override, and
+the files that
+.Cm bootctl enable
+and
+.Cm bootctl disable
+write take precedence over it.
+.It Va Foreground
+.Cm yes
+or
+.Cm true :
+the command runs on the console, with the console as its standard input,
+output and error, and is started after every background unit.
+Its output is not logged.
+This is for the login prompt.
+.It Va Tty
+The path of a terminal device, such as
+.Pa /dev/tty2 .
+The command runs in a new session with that terminal as its controlling
+terminal and as its standard input, output and error.
+Implies
+.Va Foreground .
+.It Va TimeoutStart
+How long a
+.Cm oneshot
+may run before it is killed.
+A number of seconds, optionally followed by
+.Ql s ,
+or a number of minutes followed by
+.Ql m ;
+the number is from 1 to 86400.
+The default is 300 seconds.
+.It Va TimeoutStop
+How long the service has to end after the stop signal before it is killed
+with
+.Dv SIGKILL ,
+in the same notation.
+The default is 10 seconds.
+.It Va StopSignal
+The signal that asks the service to stop, sent to its process group:
+.Cm HUP , INT , QUIT , USR1 , USR2 , TERM
+or
+.Cm WINCH ,
+with or without
+.Ql SIG
+in front, or a signal number from 1 to 64.
+The default is
+.Cm TERM .
+.It Va ReloadSignal
+The signal that
+.Cm bootctl reload
+sends to the main process, in the same notation.
+The default is
+.Cm HUP .
+.It Va LogMax
+The size at which the log of the service is rotated: a number of bytes,
+or a number followed by
+.Ql K
+(kibibytes) or
+.Ql M
+(mebibytes), upper case; with a suffix the number is at most 1048576.
+The smallest size is 4096 bytes.
+The default is
+.Cm 4M .
+.El
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/bootd/services/*.service
+Units.
+.It Pa /etc/bootd/override/ Ns Ar name
+Keys added to the unit
+.Ar name .
+.It Pa /etc/bootd/enabled/ , /etc/bootd/disabled/
+Enable state; see
+.Xr bootd 8 .
+.It Pa /usr/libexec/freetnu/svc/ Ns Ar name
+Start scripts of the units that packages install.
+.It Pa /var/log/bootd/ Ns Ar unit Ns Pa .log
+Output of a background service.
+.El
+.Sh EXAMPLES
+A daemon: the unit that the nginx package installs as
+.Pa /etc/bootd/services/65-nginx.service
+.Bd -literal -offset indent
+[Service]
+Description=nginx (nginx)
+Type=simple
+Restart=on-failure
+Exec=/bin/tsh /usr/libexec/freetnu/svc/nginx
+Enabled=no
+.Ed
+.Pp
+and its start script
+.Pa /usr/libexec/freetnu/svc/nginx ,
+which prepares the directories and ends by replacing itself with the
+daemon, kept in the foreground:
+.Bd -literal -offset indent
+#!/bin/tsh
+mkdir -p /run/nginx /var/lib/nginx/tmp /var/log/nginx
+chown nginx /var/lib/nginx/tmp
+exec /usr/sbin/nginx -g 'daemon off;'
+.Ed
+.Pp
+It is switched on with
+.Dq bootctl enable --now nginx .
+.Pp
+An override: the base system ships
+.Pa /etc/bootd/override/postgresql
+for the unit of the PostgreSQL package:
+.Bd -literal -offset indent
+# SIGTERM waits until the last client has gone:
+# SIGINT disconnects them and writes everything to disk
+StopSignal=INT
+TimeoutStop=60
+.Ed
+.Pp
+A job that runs once at every boot, after the network unit has been
+started, as
+.Pa /etc/bootd/services/45-scratch.service :
+.Bd -literal -offset indent
+[Service]
+Description=Scratch directory
+Type=oneshot
+Exec=/bin/mkdir -p /var/scratch/build
+TimeoutStart=30
+.Ed
+.Pp
+.Dq bootctl start scratch
+runs it at once and reports whether it ended with status 0.
+.Sh COMPATIBILITY
+The file looks like a service unit of systemd and is not one.
+Only the keys above exist: there are no
+.Ql [Unit]
+or
+.Ql [Install]
+sections, no dependencies
+.Pq Va After , Requires , WantedBy ,
+no
+.Va ExecStartPre , ExecStop
+or
+.Va ExecReload ,
+no
+.Va Environment , WorkingDirectory
+or
+.Va Group ,
+no types
+.Cm forking
+or
+.Cm notify ,
+and no resource limits.
+.Sh SEE ALSO
+.Xr passwd 5 ,
+.Xr bootctl 8 ,
+.Xr bootd 8

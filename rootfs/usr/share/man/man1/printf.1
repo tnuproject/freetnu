@@ -1,0 +1,127 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt PRINTF 1
+.Os
+.Sh NAME
+.Nm printf
+.Nd formatted output
+.Sh SYNOPSIS
+.Nm
+.Ar format
+.Op Ar argument ...
+.Sh DESCRIPTION
+.Nm
+writes
+.Ar format
+to the standard output, with each conversion in it replaced by the next
+.Ar argument .
+No newline is added.
+.Pp
+If arguments are left when the end of
+.Ar format
+is reached and it used at least one, the format is applied again to the
+remaining ones.
+A conversion without an argument left prints as the empty string or as 0.
+.Pp
+The escape sequences in
+.Ar format
+are:
+.Pp
+.Bl -tag -width "\ee" -compact
+.It Li \ea
+bell
+.It Li \ee
+escape
+.It Li \en
+newline
+.It Li \er
+carriage return
+.It Li \et
+tab
+.It Li \e\e
+backslash
+.El
+.Pp
+Any other character after a backslash is written with its backslash.
+.Pp
+A conversion is a percent sign, an optional
+.Ql -
+to align to the left or
+.Ql 0
+to pad with zeros, an optional width, and one of:
+.Pp
+.Bl -tag -width "d, i" -compact
+.It Li c
+the first character of the argument;
+.It Li d , i
+the argument as a decimal integer;
+.It Li s
+the argument as it is;
+.It Li x
+the argument, a decimal integer, in hexadecimal;
+.It Li %
+a percent sign.
+.El
+.Pp
+An argument of
+.Li d ,
+.Li i
+or
+.Li x
+that is not a decimal integer counts as 0, without a message.
+A precision
+.Pq Ql %.3s
+is read and ignored.
+Any other conversion is written as a percent sign and its letter, and
+takes no argument.
+.Pp
+There are no options, and
+.Ql --
+is not special.
+.Sh EXIT STATUS
+.Nm
+exits 0, or 1 when there is no
+.Ar format .
+.Sh EXAMPLES
+.Bd -literal -offset indent
+$ printf '%-8s %5d\en' apples 12 pears 7
+apples      12
+pears        7
+.Ed
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "printf: missing operand"
+.El
+.Sh COMPATIBILITY
+Missing: the conversions
+.Li u ,
+.Li o ,
+.Li X ,
+.Li e ,
+.Li f ,
+.Li g
+and
+.Li b ,
+the flags
+.Ql + ,
+.Ql #
+and blank, the width
+.Ql * ,
+precisions, the escapes
+.Li \eb ,
+.Li \ef ,
+.Li \ev ,
+.Li \e0 Ns Ar nnn
+and
+.Li \ex Ns Ar hh ,
+and hexadecimal or octal arguments.
+.Sh SEE ALSO
+.Xr echo 1
+.Sh BUGS
+Zero padding goes before the sign:
+.Ql printf %05d -5
+prints
+.Ql 000-5 .
+A negative argument of
+.Li x
+prints as sixteen digits.

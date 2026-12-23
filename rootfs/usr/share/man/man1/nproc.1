@@ -1,0 +1,32 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt NPROC 1
+.Os
+.Sh NAME
+.Nm nproc
+.Nd print the number of processors
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+prints the number of processors that are online, as listed in
+.Pa /sys/devices/system/cpu/online ,
+or 1 if that file cannot be read.
+Arguments are ignored.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /sys/devices/system/cpu/online
+The processors in use, as ranges:
+.Ql 0-3 .
+.El
+.Sh EXIT STATUS
+.Nm
+always exits 0.
+.Sh COMPATIBILITY
+.Fl -all
+and
+.Fl -ignore
+are missing.
+.Sh SEE ALSO
+.Xr top 1 ,
+.Xr uname 1

@@ -1,0 +1,55 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt FORTUNE 1
+.Os
+.Sh NAME
+.Nm fortune
+.Nd print a random adage
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+prints one entry of
+.Pa /usr/share/fortune/fortunes ,
+chosen at random.
+In that file the entries are separated by lines that hold only the
+character
+.Ql % .
+Arguments are ignored.
+.Pp
+.Nm
+is not part of the base system.
+It is installed with
+.Pp
+.Dl tpkg install fortune
+.Pp
+from the repository on the installation images or from the network.
+The entries are in the package
+.Li fortune-data ,
+which is installed with it.
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /usr/share/fortune/fortunes
+The entries.
+.It Pa /dev/urandom
+Source of the random number.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 after printing an entry and 1 if the file cannot be read or has no
+entry.
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "fortune: no fortunes installed (tpkg install fortune-data)"
+.Pa /usr/share/fortune/fortunes
+cannot be read.
+.El
+.Sh COMPATIBILITY
+This is not the
+.Bx
+program of the same name.
+It has no options, reads one file only and needs no index file.
+.Sh SEE ALSO
+.Xr cowsay 1 ,
+.Xr hello 1 ,
+.Xr tpkg 8

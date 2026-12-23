@@ -1,0 +1,108 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt HOST 1
+.Os
+.Sh NAME
+.Nm host ,
+.Nm nslookup
+.Nd look up the addresses of a host name
+.Sh SYNOPSIS
+.Nm
+.Ar name
+.Nm nslookup
+.Ar name
+.Sh DESCRIPTION
+.Nm
+prints the IPv4 and IPv6 addresses of
+.Ar name ,
+one per line:
+.Bd -literal -offset indent
+www.example.org has address 192.0.2.80
+www.example.org has IPv6 address 2001:db8::80
+.Ed
+.Pp
+The name is resolved as every tool of the base system does it:
+.Bl -enum -compact
+.It
+A numeric IPv4 or IPv6 address is the answer itself.
+.It
+Every line of
+.Xr hosts 5
+that carries the name gives an address.
+.It
+.Ql localhost
+is 127.0.0.1 and ::1.
+.It
+The name servers of
+.Xr resolv.conf 5
+are asked in turn, over UDP, for the A and the AAAA records; the
+first server that returns an address ends the search.
+Each query is sent twice and waited for 2 seconds each time.
+.El
+.Pp
+.Nm nslookup
+is another name for
+.Nm ;
+the two do not differ, and there is no interactive mode.
+.Pp
+The first argument that does not begin with
+.Ql -
+is the name.
+Options and further arguments are ignored: a name server cannot be
+chosen on the command line.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/hosts
+Names known without a server.
+.It Pa /etc/resolv.conf
+The name servers.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 when the name has at least one address, and 1 when it has
+none, the lookup failed or no name was given.
+.Sh DIAGNOSTICS
+The messages begin with
+.Ql host:
+under both names.
+.Bl -diag
+.It "host: %s: host not found (NXDOMAIN)"
+A name server says that the name does not exist.
+.It "host: %s: no address records"
+The name exists and has neither an A nor an AAAA record.
+.It "host: %s: timed out"
+No name server answered.
+.It "host: %s: server failure"
+The name server answered with an error.
+.It "host: %s: network unreachable"
+The query could not be sent.
+.It "host: %s: invalid name"
+A part of the name is empty or longer than 63 bytes.
+.It "host: no DNS servers configured (/etc/resolv.conf)"
+.El
+.Sh COMPATIBILITY
+Only addresses are looked up.
+There is no reverse lookup (an address given as
+.Ar name
+is printed back), no query for other record types
+.Pq Fl t ,
+no choice of the server, and no
+.Fl a ,
+.Fl v
+or
+.Fl W .
+Canonical names are followed only as far as the server includes the
+addresses in its answer; the alias itself is not printed.
+The
+.Ql search
+list of
+.Xr resolv.conf 5
+is not applied: give the full name.
+.Sh SEE ALSO
+.Xr hosts 5 ,
+.Xr resolv.conf 5 ,
+.Xr netutils 8
+.Sh HISTORY
+.Nm
+appeared in
+FreeTNU 0.2.

@@ -1,0 +1,61 @@
+PKGDEMO(1)              User Contributed Documentation              PKGDEMO(1)
+
+NAME
+       pkgdemo - convert archives between formats
+
+SYNOPSIS
+       pkgdemo [-v] [--format=name] input [output]
+
+DESCRIPTION
+       pkgdemo reads input and writes it again in another format.  It does not
+       change the file it reads.  Options that take a value accept
+       "--name=value" and "--name value".
+
+       With no output the result goes to the standard output, so that
+
+           pkgdemo in.tar | gzip > out.tgz
+           pkgdemo --format=cpio in.tar out.cpio
+
+       both do what one expects.
+
+OPTIONS
+       -v, --verbose
+           Name every member on the standard error.
+
+       --format=name
+           The format to write: "tar" (the default), "cpio" or "zip".
+
+           A second paragraph of the same item.
+
+       o   A bullet item.
+
+       o   Another one, with an em dash -- here -- and a copyright sign (C).
+
+EXIT STATUS
+       0      Success.
+
+       1, 2   An error; see pkgdemo.conf(5).
+
+       --long-option=value
+                   A tag wider than its column goes on a line of its own.
+
+FILES
+       File               Purpose
+       ---------------------------------------
+       /etc/pkgdemo.conf  settings, read before the command line; a long cell
+                          is filled into its column
+       ~/.pkgdemorc       per user
+
+NOTES
+           An indented block.
+                  Nested once more.
+           Back to the first level.
+       if [ -f in.tar ]; then
+            pkgdemo in.tar > /dev/null
+       fi
+       A backslash is \ and a dash is -; italic, then roman again.
+
+SEE ALSO
+       tar(1), gzip(1) the home page <https://example.org/pkgdemo>.
+
+pkgdemo 2.4.1                     2026-12-22                        PKGDEMO(1)

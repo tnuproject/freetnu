@@ -1,0 +1,79 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt WATCH 1
+.Os
+.Sh NAME
+.Nm watch
+.Nd run a command again and again
+.Sh SYNOPSIS
+.Nm
+.Op Fl n Ar seconds
+.Op Fl -
+.Ar command
+.Op Ar argument ...
+.Sh DESCRIPTION
+.Nm
+clears the screen, prints a header with the interval, the command and
+the date, runs
+.Ar command
+and waits; then it starts again, until it is killed, for instance with
+Ctrl-C.
+.Pp
+.Ar command
+and its arguments are joined with blanks and handed to
+.Dq tsh -c ,
+so the line may hold everything
+.Xr tsh 1
+understands, such as pipes.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl n Ar seconds
+Wait
+.Ar seconds ,
+a whole number, between the end of one run and the start of the next.
+The default is 2, also when
+.Ar seconds
+cannot be read.
+With 0 there is no pause.
+.El
+.Pp
+Options are looked for in all arguments, not only before
+.Ar command :
+an argument of the command that begins with a dash is taken by
+.Nm
+and dropped.
+Put
+.Fl -
+before the command, or quote the whole command:
+.Bd -literal -offset indent
+watch -- ls -l /tmp
+watch 'ls -l /tmp'
+.Ed
+.Sh EXIT STATUS
+.Nm
+does not exit by itself.
+It exits 1 when no command is given.
+.Sh EXAMPLES
+Watch the memory every 5 seconds:
+.Pp
+.Dl watch -n 5 free -m
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "Usage: watch [-n SECS] COMMAND"
+No command was given.
+.El
+.Sh COMPATIBILITY
+The options
+.Fl d ,
+.Fl e ,
+.Fl g ,
+.Fl t
+and
+.Fl x
+are not there, the header cannot be switched off, and the interval has
+no fractions.
+.Sh SEE ALSO
+.Xr sleep 1 ,
+.Xr top 1 ,
+.Xr tsh 1

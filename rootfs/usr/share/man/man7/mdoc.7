@@ -1,0 +1,412 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt MDOC 7
+.Os
+.Sh NAME
+.Nm mdoc
+.Nd the language of manual pages, as man formats it
+.Sh DESCRIPTION
+Manual pages are text files with formatting requests.
+.Xr man 1
+understands two sets of them:
+.Nm ,
+which marks up meaning (this is an option, that is a file name) and is
+the language of every page of the base system, and the older
+.Sy man
+macros, which name fonts and indentation and which most pages of
+packages use.
+This page lists what
+.Xr man 1
+implements of both, and how the pages of the base system are written.
+A request it does not know is skipped without output.
+.Pp
+A line that begins with a period is a request: the name of a macro and
+its arguments, separated by blanks.
+Every other line is text.
+Text is filled into lines of the output width; the line breaks of the
+source do not matter, but a sentence that ends at the end of a source
+line is followed by two blanks, so each sentence starts on a new line.
+.Ss A page
+.Bd -literal -offset indent
+\&.Dd December 22, 2026
+\&.Dt TPKG 8
+\&.Os
+\&.Sh NAME
+\&.Nm tpkg
+\&.Nd package manager
+\&.Sh SYNOPSIS
+\&.Nm
+\&.Cm install
+\&.Op Fl y
+\&.Ar package ...
+\&.Sh DESCRIPTION
+\&.Nm
+installs packages.
+\&.Pp
+The options are as follows:
+\&.Bl -tag -width Ds
+\&.It Fl y
+Do not ask.
+\&.El
+\&.Sh SEE ALSO
+\&.Xr tnusnap 8
+.Ed
+.Pp
+The sections of a page, in this order and each only if there is
+something to say: NAME, SYNOPSIS, DESCRIPTION, ENVIRONMENT, FILES,
+EXIT STATUS, EXAMPLES, DIAGNOSTICS, COMPATIBILITY, SEE ALSO, STANDARDS,
+HISTORY, BUGS.
+.Ss Document and structure
+.Bl -tag -width "Bd, Ed" -compact
+.It Ic \&Dd
+date of the last change:
+.Ar month day , year
+.It Ic \&Dt
+title in capitals and section
+.It Ic \&Os
+system name in the footer; without argument, the running system
+.It Ic \&Sh
+section heading
+.It Ic \&Ss
+subsection heading
+.It Ic \&Pp
+new paragraph
+.It Ic \&Nd
+one-line description, in NAME
+.It Ic "Bd, Ed"
+display:
+.Fl literal
+or
+.Fl unfilled
+(lines as they are),
+.Fl filled ,
+.Fl ragged ;
+.Fl offset Ar width ,
+.Fl compact
+.It Ic "D1, Dl"
+one indented line; one indented literal line
+.It Ic "Bl, El"
+list:
+.Fl tag ,
+.Fl hang ,
+.Fl bullet ,
+.Fl dash ,
+.Fl enum ,
+.Fl item ,
+.Fl ohang ,
+.Fl inset ,
+.Fl diag ,
+.Fl column ;
+.Fl width Ar width ,
+.Fl offset Ar width ,
+.Fl compact
+.It Ic \&It
+list item; its arguments are the tag
+.It Ic \&Ta
+next cell of a
+.Fl column
+row
+.It Ic "Rs, Re"
+a reference, made of
+.Ic %A
+(author),
+.Ic %T
+(title),
+.Ic %B , %J , %I , %R , %N , %V , %U , %P , %Q , %C , %D , %O
+.It Ic "Bf, Ef"
+font for a stretch of text:
+.Fl emphasis ,
+.Fl symbolic ,
+.Fl literal
+.It Ic "Bk, Ek"
+accepted; in the SYNOPSIS the output of a macro line is kept on one line anyway
+.It Ic \&Sm
+.Cm on | off :
+blanks between macro arguments
+.El
+.Pp
+A
+.Ar width
+is a number of columns
+.Pq Ql 12n ,
+the word
+.Cm indent
+(6 columns) or
+.Cm indent-two ,
+the name of a macro
+.Po
+.Cm \&Ds
+is 6
+.Pc
+or any other string, which counts as wide as it is.
+.Ss What things are
+These macros may also follow another macro on the same line.
+.Bl -tag -width "Dv, Er, Ev" -compact
+.It Ic \&Nm
+name of the program; without argument, the first name given
+.It Ic \&Fl
+option:
+.Ql \&.Fl a
+prints
+.Fl a ,
+.Ql \&.Fl -all
+prints
+.Fl -all
+.It Ic \&Ar
+argument to replace
+.It Ic \&Op
+optional part, in brackets
+.It Ic \&Cm
+command modifier, typed as it is
+.It Ic \&Ic
+internal or interactive command
+.It Ic \&Pa
+file name
+.It Ic "Dv, Er, Ev"
+constant, error name, environment variable
+.It Ic "Va, Vt, Fa, Ft"
+variable, type, function argument, function type
+.It Ic "Fn, Fo, Fc"
+function with its arguments
+.It Ic "In, Fd, Lb, Cd"
+include file, preprocessor line, library, kernel configuration
+.It Ic \&Xr
+other page:
+.Ar name section
+.It Ic \&Sx
+section of the same page
+.It Ic "Lk, Mt"
+link, mail address
+.It Ic \&An
+author
+.It Ic \&St
+a standard, such as
+.Fl p1003.1-2008
+.It Ic "At, Bx, Bsx, Dx, Fx, Nx, Ox, Ux"
+names of systems, with a version
+.It Ic "Ex, Rv"
+with
+.Fl std :
+the standard sentence on the exit status or the return value
+.It Ic "Em, Sy, Li, No"
+emphasis, strong, literal, normal text
+.It Ic "Ad, Ms, Tn, Ot, Fr"
+address, mathematical symbol and three obsolete ones
+.El
+.Ss Quotes and spacing
+.Bl -tag -width "Dv, Er, Ev" -compact
+.It Ic "Dq, Do, Dc"
+.Dq double quotes ;
+the first form encloses the rest of its line, the other two open and close
+.It Ic "Sq, So, Sc"
+.Sq single quotes
+.It Ic \&Ql
+.Ql literal text ,
+quoted
+.It Ic "Qq, Qo, Qc"
+straight double quotes
+.It Ic "Pq, Po, Pc"
+.Pq parentheses
+.It Ic "Bq, Bo, Bc"
+.Bq brackets
+.It Ic "Brq, Bro, Brc"
+.Brq braces
+.It Ic "Aq, Ao, Ac"
+.Aq angle brackets
+.It Ic "Oo, Oc"
+optional part over several lines
+.It Ic "Eo, Ec"
+enclosure with given delimiters
+.It Ic "Xo, Xc"
+continue the tag of a list item on the following lines
+.It Ic \&Ns
+no blank before what follows
+.It Ic \&Pf
+prefix:
+.Ql \&.Pf ( Ar x
+prints
+.Pf ( Ar x
+.It Ic \&Ap
+apostrophe
+.El
+.Pp
+On a macro line, a period, comma, colon, semicolon, question or
+exclamation mark and closing bracket or parenthesis that stands alone
+as an argument is set in the normal font directly after the word before
+it; an opening one directly before the next word.
+A bar alone is set in the normal font between blanks.
+.Ss Escape sequences
+.Bl -tag -width "\ef(CW" -compact
+.It Li \ee
+a backslash
+.It Li \e&
+nothing; keeps the next character from being special: a period at
+the start of a line, a word that is a macro name, punctuation
+.It Li \e-
+a minus sign, at which lines are not broken
+.It Li "\e\ " , \e~
+a blank at which lines are not broken
+.It Li \e\(dq
+the rest of the line is a comment
+.It Li \e(em
+and other special characters
+.Po
+.Li \e(bu \e(co \e(lq \e(rq \e(aq \e(<= \e(->
+\&...
+.Pc ,
+also written
+.Li \e[em] ;
+they are shown with ASCII characters
+.It Li \efB
+bold;
+.Li \efI
+italic, shown underlined;
+.Li \efR
+normal;
+.Li \efP
+the font before
+.It Li \e*x
+the string
+.Ar x
+defined with
+.Ic ds
+.It Li \ec
+at the end of a line: the next line continues the word
+.El
+.Pp
+Sequences that change the size or move
+.Pq Li \es , \ev , \ek , \ez
+do nothing;
+.Li \eh
+moves by whole columns.
+.Ss The man macros
+.Bl -tag -width "UR, UE, MT, ME" -compact
+.It Ic TH
+title, section, date, source, manual
+.It Ic "SH, SS"
+section and subsection heading
+.It Ic "PP, P, LP"
+paragraph
+.It Ic "TP, TQ"
+paragraph with a tag, which is the next line; a further tag
+.It Ic IP
+paragraph with the tag and the indentation as arguments
+.It Ic HP
+paragraph whose first line hangs out
+.It Ic "RS, RE"
+move the margin right, and back
+.It Ic "B, I, SM, SB"
+the arguments, or the next line, in bold, italic, small, small bold
+.It Ic "BR, BI, IR, IB, RB, RI"
+the arguments in alternating fonts, without blanks between them
+.It Ic "nf, fi, EX, EE"
+lines as they are, and filled again
+.It Ic "UR, UE, MT, ME"
+link and mail address
+.It Ic "SY, OP, YS"
+synopsis of a command
+.It Ic PD
+distance between paragraphs:
+.Ql \&.PD 0
+for none
+.It Ic "TS, TE"
+a table: one row per line, cells separated by tabs or the character named in
+.Ql tab(x) ;
+text blocks between
+.Ql T{
+and
+.Ql T}
+.El
+.Ss Requests of roff
+.Ic br
+(break the line),
+.Ic sp
+(blank line),
+.Ic in
+(indentation),
+.Ic ft
+(font),
+.Ic ds
+and
+.Ic as
+(define a string),
+.Ic de
+and
+.Ic am
+(define a macro, with arguments
+.Li \e\e$1
+to
+.Li \e\e$9 ) ,
+.Ic ig
+(ignore up to
+.Ql .. ) ,
+.Ic if , ie
+and
+.Ic el
+with the conditions
+.Cm n
+(true),
+.Cm t
+(false), a number, a comparison of two strings and
+.Cm d Ns Ar name ,
+and
+.Ic so
+as the only request of a file that stands for another page.
+The other requests, such as
+.Ic nr , ne , na , hy , ta ,
+are accepted and do nothing.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /usr/share/man/man[1578]/*
+The pages of the base system, to read as examples.
+.El
+.Sh EXAMPLES
+A tagged list with a nested literal display:
+.Bd -literal -offset indent
+\&.Bl -tag -width Ds
+\&.It Fl o Ar file
+Write to
+\&.Ar file .
+\&.It Ev HOME
+Where
+\&.Pa ~
+points to:
+\&.Bd -literal -offset indent
+echo $HOME
+\&.Ed
+\&.El
+.Ed
+.Pp
+A table:
+.Bd -literal -offset indent
+\&.Bl -column "Signal" "Meaning"
+\&.It Sy Signal Ta Sy Meaning
+\&.It Dv SIGHUP Ta read the configuration again
+\&.El
+.Ed
+.Pp
+Read a page while writing it:
+.Pp
+.Dl man ./tpkg.8
+.Sh COMPATIBILITY
+Pages written for mandoc or groff are formatted the same way, with
+these differences: output is ASCII, so quotes and dashes are plain;
+there is no hyphenation other than at hyphens between letters;
+equations (eqn), pictures (pic) and the box and alignment options of
+tables are not implemented; of the roff language only the requests
+above work, which is what generated pages (pod2man, DocBook) use.
+In
+.Nm
+a quoted argument is never taken as a macro name.
+.Sh SEE ALSO
+.Xr man 1
+.Sh HISTORY
+The
+.Nm
+language first appeared in
+.Bx 4.4 .
+The formatter in
+.Xr man 1
+is the one of FreeTNU; it was written to format the pages of
+.Fx
+and of Linux packages alike.

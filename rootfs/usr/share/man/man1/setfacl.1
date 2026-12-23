@@ -1,0 +1,187 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt SETFACL 1
+.Os
+.Sh NAME
+.Nm setfacl
+.Nd change the access control lists of files
+.Sh SYNOPSIS
+.Nm
+.Op Fl d
+.Brq Fl m Ar entries | Fl x Ar entries | Fl b | Fl k
+.Ar ...
+.Ar
+.Sh DESCRIPTION
+.Nm
+changes the access control list of each
+.Ar file :
+the entries that give permissions to users and groups other than the owner
+and the group of the file.
+.Xr getfacl 1
+shows the result.
+The operations are applied in the order they are written, to one file
+after the other, and the list is stored once per file at the end.
+Only the owner of a file and the superuser may change its list.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl b
+Remove every entry for other users and groups and the mask, leaving the
+owner, group and other entries, and remove the default list.
+.It Fl d
+Work on the default list of a directory, the list that files created in
+it start with, instead of the access list.
+.It Fl k
+Remove the default list.
+.It Fl m Ar entries
+Add the
+.Ar entries ,
+replacing those for the same user or group.
+.It Fl x Ar entries
+Remove the
+.Ar entries ;
+their permissions field is not needed.
+.El
+.Pp
+Each option is a word of its own; letters cannot be joined.
+Any other argument, also one that begins with
+.Ql - ,
+is taken as a file name.
+.Ss Entries
+.Ar entries
+is a list separated by commas of
+.Pp
+.Bl -tag -width "g[roup]:name:perms" -compact
+.It Li u Ns Oo Li ser Oc Ns Li :: Ns Ar perms
+the owner;
+.It Li u Ns Oo Li ser Oc Ns Li \&: Ns Ar name : Ns Ar perms
+the user
+.Ar name ,
+a name or a number;
+.It Li g Ns Oo Li roup Oc Ns Li :: Ns Ar perms
+the group of the file;
+.It Li g Ns Oo Li roup Oc Ns Li \&: Ns Ar name : Ns Ar perms
+the group
+.Ar name ,
+a name or a number;
+.It Li m Ns Oo Li ask Oc Ns Li :: Ns Ar perms
+the mask;
+.It Li o Ns Oo Li ther Oc Ns Li :: Ns Ar perms
+everyone else.
+.El
+.Pp
+.Ar perms
+holds the letters
+.Ql r ,
+.Ql w
+and
+.Ql x
+for the permissions granted;
+.Ql X
+counts as
+.Ql x
+and any other character, such as
+.Ql - ,
+grants nothing.
+Both colons must be written, also for the mask and for other:
+.Ql o::r ,
+not
+.Ql o:r .
+.Pp
+An entry with the prefix
+.Ql d:
+or
+.Ql default:
+goes to the default list, as do all entries after it in the same command.
+If the directory has no default list yet, the one made this way starts as
+a copy of the access list, while one made with
+.Fl d
+starts empty.
+.Pp
+When a list has entries for other users or groups and no mask,
+.Nm
+adds a mask that is the union of those entries and the entry of the
+group.
+A mask that is already there is kept as it is.
+A new default list gets the owner, group and other entries of the access
+list when it lacks them.
+.Pp
+The group permission bits of a file with a list show its mask, and
+.Xr chmod 1
+on such a file changes the mask.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/passwd , /etc/group
+Names of users and groups.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Success.
+.It 1
+An entry was wrong or the list of a file could not be stored; the other
+files are still changed.
+.It 2
+No file or no operation was given.
+.El
+.Sh EXAMPLES
+Let anna read and write a file, and see the result:
+.Bd -literal -offset indent
+setfacl -m u:anna:rw report
+getfacl report
+.Ed
+.Pp
+Files made in
+.Pa shared
+from now on are readable by the group staff:
+.Pp
+.Dl setfacl -d -m g:staff:rx shared
+.Pp
+Back to plain permission bits:
+.Pp
+.Dl setfacl -b report
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "usage: setfacl [-d] {-m acl | -x acl | -b | -k} file..."
+No file or no operation was given.
+.It "setfacl: entry: bad entry"
+The entry does not begin with one of the six keywords.
+.It "setfacl: name: unknown user or group"
+.It "setfacl: file: Invalid argument"
+The kernel refused the list, for instance one without an owner entry.
+.It "setfacl: file: Operation not permitted"
+The caller does not own the file.
+.El
+.Sh COMPATIBILITY
+The options
+.Fl R ,
+.Fl n ,
+.Fl M ,
+.Fl X ,
+.Fl -set
+and
+.Fl -restore
+of the Linux
+.Nm
+are missing, permissions cannot be written as a digit, and the mask is
+not recomputed when entries are added to a list that has one.
+.Sh SEE ALSO
+.Xr chmod 1 ,
+.Xr getfacl 1 ,
+.Xr setfattr 1
+.Sh BUGS
+Access and default entries cannot be changed in one command: from the
+first default entry, or from
+.Fl k ,
+on, the changes made to the access list before it are dropped.
+.Pp
+.Fl d
+together with
+.Fl b
+stores the owner, group and other entries as a default list instead of
+removing it.
+.Pp
+Lists are kept as extended attributes, which FAT and ext volumes attached
+with
+.Xr mount 8
+do not have.

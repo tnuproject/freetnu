@@ -1,0 +1,228 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt COREUTILS 1
+.Os
+.Sh NAME
+.Nm coreutils
+.Nd the basic commands in one multi-call binary
+.Sh SYNOPSIS
+.Nm
+.Ar command
+.Op Ar argument ...
+.Nm
+.Op Fl -list | Fl -help
+.Sh DESCRIPTION
+.Nm
+is one program that holds the basic commands of the system.
+It takes the last component of the name it was started with and runs
+the command of that name:
+.Pa /bin/ls ,
+.Pa /bin/cat
+and the others are hard links to
+.Pa /bin/coreutils .
+Started under its own name, it takes the first argument as the name of
+the command and what follows as the arguments of that command.
+.Pp
+Without arguments, or with
+.Fl -list
+or
+.Fl -help
+as the first argument,
+.Nm
+prints its version and the names of the commands, ten to a line, and
+exits 0.
+.Ss Commands
+For every user:
+.Xr apropos 1 ,
+.Xr arch 1 ,
+.Xr base64 1 ,
+.Xr basename 1 ,
+.Xr cal 1 ,
+.Xr cat 1 ,
+.Xr chmod 1 ,
+.Xr chown 1 ,
+.Xr clear 1 ,
+.Xr cmp 1 ,
+.Xr cp 1 ,
+.Xr cut 1 ,
+.Xr date 1 ,
+.Xr dd 1 ,
+.Xr df 1 ,
+.Xr diff 1 ,
+.Xr dirname 1 ,
+.Xr du 1 ,
+.Xr echo 1 ,
+.Xr egrep 1 ,
+.Xr env 1 ,
+.Xr expr 1 ,
+.Xr false 1 ,
+.Xr fetch 1 ,
+.Xr file 1 ,
+.Xr find 1 ,
+.Xr free 1 ,
+.Xr getfacl 1 ,
+.Xr getfattr 1 ,
+.Xr grep 1 ,
+.Xr groups 1 ,
+.Xr head 1 ,
+.Xr hexdump 1 ,
+.Xr hostname 1 ,
+.Xr id 1 ,
+.Xr kbdmap 1 ,
+.Xr kill 1 ,
+.Xr killall 1 ,
+.Xr ktrace 1 ,
+.Xr less 1 ,
+.Xr ln 1 ,
+.Xr loadkeys 1 ,
+.Xr logname 1 ,
+.Xr ls 1 ,
+.Xr man 1 ,
+.Xr mkdir 1 ,
+.Xr mktemp 1 ,
+.Xr more 1 ,
+.Xr mv 1 ,
+.Xr nl 1 ,
+.Xr nproc 1 ,
+.Xr pgrep 1 ,
+.Xr pkill 1 ,
+.Xr printenv 1 ,
+.Xr printf 1 ,
+.Xr ps 1 ,
+.Xr pwd 1 ,
+.Xr readlink 1 ,
+.Xr realpath 1 ,
+.Xr reset 1 ,
+.Xr rev 1 ,
+.Xr rm 1 ,
+.Xr rmdir 1 ,
+.Xr seq 1 ,
+.Xr setfacl 1 ,
+.Xr setfattr 1 ,
+.Xr sha256sum 1 ,
+.Xr sleep 1 ,
+.Xr sort 1 ,
+.Xr stat 1 ,
+.Xr stty 1 ,
+.Xr tail 1 ,
+.Xr tar 1 ,
+.Xr tee 1 ,
+.Xr test 1
+(also under the name
+.Ql \&[ ) ,
+.Xr top 1 ,
+.Xr touch 1 ,
+.Xr tr 1 ,
+.Xr true 1 ,
+.Xr tty 1 ,
+.Xr uname 1 ,
+.Xr uniq 1 ,
+.Xr uptime 1 ,
+.Xr users 1 ,
+.Xr watch 1 ,
+.Xr wc 1 ,
+.Xr whatis 1 ,
+.Xr which 1 ,
+.Xr who 1 ,
+.Xr whoami 1 ,
+.Xr xargs 1 ,
+.Xr xxd 1 ,
+.Xr yes 1 .
+.Pp
+For the administrator:
+.Xr dmesg 8 ,
+.Xr lsblk 8 ,
+.Xr lspci 8 ,
+.Xr mount 8 ,
+.Xr sync 8 ,
+.Xr sysctl 8 ,
+.Xr tzsetup 8 ,
+.Xr umount 8 .
+.Ss Command line conventions
+Most of the commands read their command line with the same routine.
+The page of each command lists its options; for all of these commands
+the following holds.
+.Bl -bullet
+.It
+Options are single letters after a dash and may be written together:
+.Ql ls -la .
+.It
+An option that takes a value takes the rest of the word or, when
+nothing follows the letter, the next argument:
+.Ql head -n5
+and
+.Ql head -n 5 .
+.It
+Options are recognised anywhere on the command line, also after the
+operands.
+The argument
+.Fl -
+ends the options; everything after it is an operand.
+A single
+.Ql -
+is an operand, which most commands read as the standard input.
+.It
+An option letter that the command does not have is ignored without a
+message.
+So is every word that begins with two dashes, except the few long
+options that a page lists; in particular
+.Fl -help
+and
+.Fl -version
+do nothing.
+.El
+.Pp
+Some commands examine their arguments themselves and are stricter or
+simpler, among them
+.Xr dd 1 ,
+.Xr echo 1 ,
+.Xr env 1 ,
+.Xr expr 1 ,
+.Xr file 1
+and
+.Xr find 1 ;
+their pages say how.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /bin/coreutils
+The program.
+.It Pa /bin/ Ns Ar command
+A hard link to it for each command.
+.El
+.Sh EXIT STATUS
+.Nm
+exits with the status of the command it ran, and with 127 when it has
+no command of the name given.
+.Pp
+A command that ends with status 0 although a write to the standard
+output failed prints a message and exits 1 instead.
+A reader that went away
+.Pq Er EPIPE
+and a closed standard output
+.Pq Er EBADF
+do not count as failures.
+.Pp
+A command that stops on an internal error exits 101.
+.Sh EXAMPLES
+Run a command without its link, for instance when the link was removed:
+.Pp
+.Dl coreutils ln /bin/coreutils /bin/ls
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "coreutils: name: unknown utility"
+The program was started under a name, or with a first argument, that is
+not one of its commands.
+.It "name: write error: No space left on device"
+The command could not write all of its output, for the reason shown.
+.It "panic: ..."
+An internal error; the command stopped where it was.
+.El
+.Sh SEE ALSO
+.Xr tsh 1 ,
+.Xr intro 7
+.Sh BUGS
+The version that
+.Fl -list
+prints is the fixed text
+.Dq 0.1.0 ,
+not the release of the system.

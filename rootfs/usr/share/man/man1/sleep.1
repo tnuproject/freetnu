@@ -1,0 +1,51 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt SLEEP 1
+.Os
+.Sh NAME
+.Nm sleep
+.Nd wait for a while
+.Sh SYNOPSIS
+.Nm
+.Ar number Ns Op Cm s | m | h
+.Sh DESCRIPTION
+.Nm
+waits for
+.Ar number
+seconds and exits.
+The number may have a decimal fraction; the wait is counted in milliseconds.
+A suffix sets the unit:
+.Pp
+.Bl -tag -width Ds -compact
+.It Cm s
+seconds, as without a suffix
+.It Cm m
+minutes
+.It Cm h
+hours
+.El
+.Pp
+Only the first argument is read.
+A number that cannot be read counts as 0:
+.Dq sleep 1d
+and
+.Dq sleep soon
+return at once with status 0.
+.Sh EXIT STATUS
+.Nm
+exits 0, and 1 when it is called without an argument.
+.Sh EXAMPLES
+Wait for a minute and a half:
+.Pp
+.Dl sleep 1.5m
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "sleep: missing operand"
+No argument was given.
+.El
+.Sh COMPATIBILITY
+There is no suffix
+.Cm d
+for days, and several operands are not added up.
+.Sh SEE ALSO
+.Xr watch 1

@@ -1,0 +1,80 @@
+BSDDEMO(8)             FreeTNU System Manager's Manual              BSDDEMO(8)
+
+NAME
+     bsddemo, bsddemoctl - demonstration daemon
+
+SYNOPSIS
+     bsddemo [-46dv] [-c file] [-o option=value] [-p port | --any-port]
+             [user@]host [command [argument ...]]
+     bsddemoctl reload | stop
+
+DESCRIPTION
+     bsddemo (the demonstration daemon) waits for connections and runs command
+     for each of them.  It is configured in /etc/bsddemo.conf; see FILES.
+
+     The options are as follows:
+
+     -4, -6     Use IPv4 or IPv6 only.
+
+     -c file    Read file instead of the default configuration.
+
+     -o option=value [-o ...]
+                Set an option as in the configuration file.  The options are:
+
+                Port     The port, 7 by default.
+                Timeout  Seconds before an idle connection is closed (0:
+                         never).
+
+     -v         Be verbose.  Given twice, bsddemo also logs every line it
+                reads (this is slow).
+
+   Signals
+           Signal     Meaning
+           SIGHUP     read the configuration again
+           SIGTERM    close every connection, then exit
+
+ENVIRONMENT
+     BSDDEMO_HOME  Directory for state files; without it /var/db/bsddemo is
+                   used.
+
+FILES
+     /etc/bsddemo.conf  The configuration.
+     ~/.bsddemorc       Per-user settings.
+
+EXIT STATUS
+     The bsddemo and bsddemoctl utilities exit 0 on success, and >0 if an
+     error occurs.
+
+EXAMPLES
+     Listen on port 7007 and answer with the date:
+
+           # bsddemo -p 7007 date
+           # echo hello | nc localhost 7007
+           Tue Dec 22 12:00:00 UTC 2026
+
+     The same with an option:
+
+           # bsddemo -o Port=7007 date
+
+DIAGNOSTICS
+     bsddemo: %s: address already in use  Another process listens on the port.
+
+SEE ALSO
+     nc(1), services(5), inetd(8)
+
+     J. Postel, Echo Protocol, RFC 862, May 1983.
+
+STANDARDS
+     The protocol follows IEEE Std 1003.1-2008 ("POSIX.1") where it applies.
+
+HISTORY
+     A bsddemo first appeared in 4.4BSD; this one was written for
+     FreeBSD 14.0.
+
+AUTHORS
+     Jane Doe <jane@example.org>
+
+BUGS
+     bsddemo does not answer to '.', and "quoted text" is passed as it is.
+
+FreeTNU                       December 22, 2026                        FreeTNU

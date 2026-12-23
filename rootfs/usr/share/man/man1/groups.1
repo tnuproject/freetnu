@@ -1,0 +1,53 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt GROUPS 1
+.Os
+.Sh NAME
+.Nm groups
+.Nd print the groups a user is in
+.Sh SYNOPSIS
+.Nm
+.Op Ar user
+.Sh DESCRIPTION
+.Nm
+prints, on one line and separated by blanks, the primary group of
+.Ar user
+and then every group of
+.Xr group 5
+that lists the user as a member.
+Without an argument the user is the one the effective user ID belongs
+to.
+.Pp
+The primary group is the group ID of the user's line in
+.Xr passwd 5 ,
+printed as a name, or as a number when
+.Xr group 5
+has no line for it.
+.Pp
+The answer comes from the two files, not from the running process: the
+groups a process actually has may differ, for instance after the files
+were edited.
+.Pp
+There are no options; an argument that begins with a dash is taken as a
+user name.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/passwd
+.It Pa /etc/group
+.El
+.Sh EXIT STATUS
+.Nm
+always exits 0.
+.Sh SEE ALSO
+.Xr id 1 ,
+.Xr whoami 1 ,
+.Xr group 5 ,
+.Xr passwd 5
+.Sh BUGS
+A
+.Ar user
+that does not exist is not an error: the primary group is printed as an
+empty word.
+.Pp
+The primary group is printed twice when the user is also listed as a
+member of it.

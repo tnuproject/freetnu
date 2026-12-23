@@ -1,0 +1,62 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt FREE 1
+.Os
+.Sh NAME
+.Nm free
+.Nd show free and used memory
+.Sh SYNOPSIS
+.Nm
+.Op Fl h | m
+.Sh DESCRIPTION
+.Nm
+prints the amount of memory of the system in a table:
+.Bd -literal -offset indent
+          total         used         free       shared    available
+Mem:    2032407        14159      2018248            0      2018248
+Swap:         0            0            0
+.Ed
+.Pp
+.Dq used
+is the total less the free memory, and
+.Dq available
+is the same figure as
+.Dq free .
+.Dq shared
+and the whole
+.Dq Swap
+line are always 0.
+Figures are in units of 1024 bytes.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl h
+Print the figures with a unit letter
+.Pq B, K, M, G, T, P ;
+the units are powers of 1024.
+.It Fl m
+Print the figures in units of 1048576 bytes, rounded down.
+.El
+.Pp
+With both,
+.Fl h
+is used.
+Other options are ignored.
+.Sh EXIT STATUS
+.Nm
+always exits 0.
+.Sh COMPATIBILITY
+.Fl b ,
+.Fl g ,
+.Fl k ,
+.Fl s ,
+.Fl t
+and
+.Fl w
+and the
+.Dq buff/cache
+column are missing.
+.Sh SEE ALSO
+.Xr df 1 ,
+.Xr ps 1 ,
+.Xr top 1

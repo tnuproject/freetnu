@@ -1,0 +1,180 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt NETSTAT 1
+.Os
+.Sh NAME
+.Nm netstat
+.Nd show network connections, interfaces and routes
+.Sh SYNOPSIS
+.Nm
+.Op Fl altux
+.Nm
+.Fl i
+.Nm
+.Fl r
+.Sh DESCRIPTION
+Without options
+.Nm
+lists the TCP connections and the connected UDP sockets of the system,
+over IPv4 and IPv6.
+Addresses and ports are always printed as numbers.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl a
+Also list the sockets that wait for connections or datagrams.
+.It Fl i
+Print a table of the interfaces instead: name, MTU, and the packets
+and errors received and sent.
+.It Fl l
+List only the sockets that wait: TCP sockets in the state
+.Dv LISTEN
+and UDP sockets that are not connected.
+.It Fl r
+Print the routing tables instead, as
+.Dq route -n
+does; see
+.Xr route 8 .
+.It Fl t
+Only TCP.
+.It Fl u
+Only UDP.
+.It Fl x
+List the UNIX-domain sockets after the others.
+This is also done with
+.Fl a
+and
+.Fl l
+when neither
+.Fl t
+nor
+.Fl u
+is given.
+.El
+.Pp
+The letters may be given together
+.Pq Dq netstat -tl
+or apart
+.Pq Dq netstat -t -l .
+Letters other than these, such as
+.Fl n ,
+are accepted and do nothing; arguments that are not options are
+ignored.
+.Fl r
+has precedence over
+.Fl i ,
+and both over the rest.
+.Ss The list of connections
+.Bd -literal
+Active Internet connections (servers and established)
+Proto  Recv-Q Send-Q Local Address       Foreign Address     State
+tcp         0      0 0.0.0.0:22          0.0.0.0:*           LISTEN
+tcp         0      0 192.0.2.10:22       192.0.2.77:51234    ESTABLISHED
+tcp6        0      0 [::]:80             [::]:*              LISTEN
+udp         0      0 0.0.0.0:68          0.0.0.0:*
+.Ed
+.Pp
+(The address columns are 42 characters wide; they are narrowed here.)
+.Bl -tag -width "Foreign Address"
+.It Proto
+.Ql tcp
+and
+.Ql udp
+for sockets with IPv4 addresses,
+.Ql tcp6
+and
+.Ql udp6
+for IPv6.
+.It Recv-Q
+Bytes received and not yet read by the program.
+For a listening TCP socket: connections that wait to be accepted.
+.It Send-Q
+Bytes written by the program and not yet acknowledged; always 0 for
+UDP.
+For a listening TCP socket: the length of its queue as given to
+.Fn listen .
+.It Local Address , Foreign Address
+Address and port; IPv6 addresses in brackets.
+A port of 0 is printed as
+.Ql * .
+.It State
+For TCP, one of
+.Dv LISTEN ,
+.Dv SYN_SENT ,
+.Dv SYN_RECV ,
+.Dv ESTABLISHED ,
+.Dv FIN_WAIT1 ,
+.Dv FIN_WAIT2 ,
+.Dv CLOSE_WAIT ,
+.Dv CLOSING ,
+.Dv LAST_ACK ,
+.Dv TIME_WAIT
+or
+.Dv CLOSE .
+Empty for UDP.
+.El
+.Pp
+The UNIX-domain sockets follow under the line
+.Ql Active UNIX domain sockets ,
+one per line with the type
+.Pq Dv STREAM No or Dv DGRAM
+and the path the socket is bound to, if any.
+.Pp
+.Nm
+reads
+.Pa /proc/net/tcp ,
+.Pa /proc/net/tcp6 ,
+.Pa /proc/net/udp ,
+.Pa /proc/net/udp6 ,
+.Pa /proc/net/unix
+and
+.Pa /proc/net/dev ;
+every user may run it and sees the sockets of all users.
+.Sh EXIT STATUS
+.Nm
+always exits 0.
+.Sh EXAMPLES
+Which ports does this machine listen on?
+.Pp
+.Dl netstat -tl
+.Sh COMPATIBILITY
+There is no
+.Fl n
+(numbers are all there is),
+.Fl p
+(the process that owns a socket is not shown),
+.Fl s
+(no protocol statistics),
+.Fl f ,
+.Fl g ,
+.Fl m
+or
+.Fl w .
+.Sh SEE ALSO
+.Xr ifconfig 8 ,
+.Xr netutils 8 ,
+.Xr route 8
+.Sh HISTORY
+.Nm
+appeared in
+FreeTNU 0.2.
+.Sh BUGS
+The heading says
+.Ql servers and established
+with
+.Fl l
+too.
+.Pp
+UNIX-domain sockets of the type
+.Dv SOCK_SEQPACKET
+are shown as
+.Dv DGRAM .
+.Pp
+The sockets
+.Xr ping 8
+uses appear as UDP sockets.
+.Pp
+A long option is read as a row of letters:
+.Fl -inet
+contains
+.Fl i .

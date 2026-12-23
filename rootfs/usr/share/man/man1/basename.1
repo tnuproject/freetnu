@@ -1,0 +1,60 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt BASENAME 1
+.Os
+.Sh NAME
+.Nm basename
+.Nd print the last component of a path name
+.Sh SYNOPSIS
+.Nm
+.Ar string
+.Op Ar suffix
+.Sh DESCRIPTION
+.Nm
+removes the slashes at the end of
+.Ar string
+and prints what follows the last slash that is left.
+A
+.Ar string
+of slashes only gives
+.Ql / .
+If the result ends in
+.Ar suffix ,
+the suffix is removed too.
+.Pp
+There are no options:
+.Fl -
+is a
+.Ar string
+like any other.
+Arguments after
+.Ar suffix
+are ignored.
+.Sh EXIT STATUS
+.Nm
+exits 0, and 1, without a message, when no
+.Ar string
+is given.
+.Sh EXAMPLES
+.Dl "basename /usr/share/man/man1/ls.1 .1"
+.Pp
+prints
+.Dq ls .
+.Sh COMPATIBILITY
+.Fl a
+and
+.Fl s
+are missing.
+.Sh SEE ALSO
+.Xr dirname 1 ,
+.Xr realpath 1
+.Sh BUGS
+An empty
+.Ar string
+gives
+.Ql /
+instead of an empty line.
+.Pp
+A
+.Ar suffix
+that is the whole name is removed as well, leaving an empty line.

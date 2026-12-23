@@ -1,0 +1,91 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt GETFACL 1
+.Os
+.Sh NAME
+.Nm getfacl
+.Nd show the access control lists of files
+.Sh SYNOPSIS
+.Nm
+.Ar
+.Sh DESCRIPTION
+.Nm
+prints, for each
+.Ar file ,
+its name with the leading slashes removed, its owner, its group and the
+entries of its access control list, then an empty line:
+.Bd -literal -offset indent
+# file: tmp/report
+# owner: root
+# group: root
+user::rw-
+user:anna:rw-
+group::r--
+mask::rw-
+other::r--
+.Ed
+.Pp
+A file without a list shows the three entries that its permission bits
+stand for.
+A directory with a default list, the one new files in it start with,
+shows those entries after the others, each with the prefix
+.Ql default: .
+.Pp
+The entries are
+.Bl -tag -width "group:name:perms" -compact
+.It Li user:: Ns Ar perms
+the owner;
+.It Li user: Ns Ar name : Ns Ar perms
+another user;
+.It Li group:: Ns Ar perms
+the group of the file;
+.It Li group: Ns Ar name : Ns Ar perms
+another group;
+.It Li mask:: Ns Ar perms
+the most that the entries for other users, the group and other groups
+grant;
+.It Li other:: Ns Ar perms
+everyone else.
+.El
+.Pp
+An entry that the mask cuts is followed by a tab and
+.Ql #effective:
+with the permissions it really grants.
+Users and groups are shown by name when
+.Pa /etc/passwd
+and
+.Pa /etc/group
+know them, otherwise by number.
+A symbolic link is followed.
+.Pp
+There are no options; arguments that begin with
+.Ql -
+are ignored.
+Without a
+.Ar file
+nothing is printed.
+.Sh EXIT STATUS
+.Ex -std
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "getfacl: file: No such file or directory"
+The file could not be examined.
+.El
+.Sh COMPATIBILITY
+The options of the Linux
+.Nm
+.Po
+.Fl a ,
+.Fl d ,
+.Fl R ,
+.Fl n ,
+.Fl c ,
+.Fl e
+and the others
+.Pc
+are missing, and the file type flags line is not printed.
+.Sh SEE ALSO
+.Xr chmod 1 ,
+.Xr getfattr 1 ,
+.Xr ls 1 ,
+.Xr setfacl 1

@@ -1,0 +1,94 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt DF 1
+.Os
+.Sh NAME
+.Nm df
+.Nd show free space of the file systems
+.Sh SYNOPSIS
+.Nm
+.Op Fl h
+.Sh DESCRIPTION
+.Nm
+prints one line for each file system with its size, the space used, the
+space available, the percentage used and the directory where it is
+mounted.
+Sizes are in units of 1024 bytes.
+.Pp
+The lines are, in this order:
+.Bl -bullet
+.It
+The root file system.
+On an installed system
+.Po
+.Pa /proc/rootimage
+has the line
+.Ql fs=ext3
+.Pc
+this is the root device with the figures from that file, followed by a
+.Dq tmpfs
+line for
+.Pa /tmp
+with the size of the memory.
+On a system that runs from memory it is a
+.Dq tnuramfs
+line with the size of the memory and the bytes that files occupy.
+.It
+.Dq devfs
+on
+.Pa /dev
+and
+.Dq proc
+on
+.Pa /proc ,
+with zeros.
+.It
+Every other mounted file system of
+.Pa /proc/mounts
+whose device name begins with
+.Pa /dev/ .
+.El
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl h
+Print sizes with a unit letter
+.Pq B, K, M, G, T, P ;
+the units are powers of 1024.
+.El
+.Pp
+Other options and all operands are ignored: the list is always the
+whole list.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /proc/rootimage
+Description of the root file system of an installed system.
+.It Pa /proc/mounts
+The mounted file systems.
+.El
+.Sh EXIT STATUS
+.Nm
+always exits 0.
+.Sh COMPATIBILITY
+.Ar file
+operands and
+.Fl i ,
+.Fl k ,
+.Fl m ,
+.Fl T
+and
+.Fl t
+are missing.
+.Sh SEE ALSO
+.Xr du 1 ,
+.Xr free 1 ,
+.Xr lsblk 8 ,
+.Xr mount 8
+.Sh BUGS
+The space used on
+.Pa /tmp
+is always shown as 0.
+.Pp
+Mounted file systems without a device below
+.Pa /dev ,
+other than the ones named above, are not listed.

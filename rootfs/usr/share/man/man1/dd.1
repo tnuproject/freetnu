@@ -1,0 +1,201 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt DD 1
+.Os
+.Sh NAME
+.Nm dd
+.Nd copy blocks between files and devices
+.Sh SYNOPSIS
+.Nm
+.Op Ar operand ...
+.Sh DESCRIPTION
+.Nm
+copies the standard input to the standard output, or the files named by
+the operands, in blocks of 512 bytes or of the size given.
+Every argument has the form
+.Ar name Ns = Ns Ar value ;
+there are no options.
+.Pp
+The operands are as follows:
+.Bl -tag -width "status=progress"
+.It Cm if= Ns Ar file
+Read from
+.Ar file
+instead of the standard input.
+.It Cm of= Ns Ar file
+Write to
+.Ar file
+instead of the standard output.
+The file is created with mode 644 if needed and cut to length 0 first,
+unless
+.Cm conv=notrunc
+or a
+.Cm seek
+greater than 0 is given.
+.It Cm bs= Ns Ar n
+Read and write blocks of
+.Ar n
+bytes.
+The default is 512.
+.It Cm count= Ns Ar n
+Copy only
+.Ar n
+blocks, full or partial.
+.It Cm skip= Ns Ar n
+Skip
+.Ar n
+blocks of
+.Cm bs
+bytes at the start of the input, by seeking.
+.It Cm seek= Ns Ar n
+Skip
+.Ar n
+blocks of
+.Cm bs
+bytes at the start of the output, by seeking, before writing.
+.It Cm conv= Ns Ar list
+.Cm notrunc
+keeps the contents of the output file;
+.Cm fsync
+or
+.Cm fdatasync
+waits until the output has reached the medium before
+.Nm
+returns.
+Other words in
+.Ar list
+are ignored.
+.It Cm status= Ns Ar level
+.Cm none
+suppresses the final statistics;
+.Cm progress
+adds a line, once a second, with the bytes copied so far, the seconds
+elapsed and the rate.
+Other values are ignored.
+.It Cm iflag= Ns Ar list , Cm oflag= Ns Ar list
+A
+.Ar list
+that contains
+.Cm sync
+or
+.Cm direct
+has the effect of
+.Cm conv=fsync .
+Nothing else is done with these operands.
+.El
+.Pp
+A file named
+.Ql -
+is the standard input or the standard output.
+.Pp
+A number
+.Ar n
+is decimal and may end in
+.Cm K ,
+.Cm M
+or
+.Cm G ,
+in upper or lower case, for a multiple of 1024, 1048576 or 1073741824;
+.Cm B
+or
+.Cm iB
+may follow and changes nothing, so
+.Cm 4M ,
+.Cm 4MB
+and
+.Cm 4MiB
+are the same.
+.Pp
+A block read from a file is filled by as many reads as it takes; a
+block read from the standard input is whatever one read returns.
+A block shorter than
+.Cm bs
+is counted as partial.
+Copying ends at the end of the input or after
+.Cm count
+blocks.
+.Pp
+When the output is a block device,
+.Nm
+waits until all data is on the medium before it returns, as with
+.Cm conv=fsync .
+.Pp
+At the end
+.Nm
+prints the numbers of full and partial blocks, the bytes copied, the
+time and the rate in units of 1000000 bytes per second to the standard
+error:
+.Bd -literal -offset indent
+12+1 records in
+12+1 records out
+50331648 bytes copied, 1.204 s, 41 MB/s
+.Ed
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+Write an installation image to a USB stick, which erases the stick:
+.Pp
+.Dl dd if=freetnu.iso of=/dev/sdb bs=4M status=progress
+.Pp
+Save the first sector of a disk:
+.Pp
+.Dl dd if=/dev/sda of=mbr.bin bs=512 count=1
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "dd: bad operand word"
+An argument has no
+.Ql = .
+.It "dd: unknown operand name"
+The name before the
+.Ql =
+is not one of those above.
+.It "dd: file: No such file or directory"
+The input or output file could not be opened, for the reason shown.
+.It "dd: error writing file: no space left or I/O error"
+A write failed; the reason is not known more exactly.
+.El
+.Sh COMPATIBILITY
+.Cm ibs ,
+.Cm obs ,
+.Cm cbs
+and
+.Cm files ,
+the conversions other than those listed
+.Pq Cm noerror , sync , ucase , swab No and so on ,
+the number suffixes
+.Cm b
+and
+.Cm w ,
+multiplication with
+.Cm x
+and the statistics on
+.Dv SIGINFO
+or
+.Dv SIGUSR1
+are missing.
+.Cm conv=sync
+does not pad blocks.
+.Sh SEE ALSO
+.Xr cp 1 ,
+.Xr lsblk 8 ,
+.Xr sync 8
+.Sh BUGS
+A number that cannot be read counts as 0 without a message:
+.Cm count=1b
+copies nothing, and
+.Cm bs=2b
+copies single bytes.
+.Pp
+An error while reading ends the copy like the end of the input, with
+exit status 0.
+.Pp
+.Cm skip
+and
+.Cm seek
+do nothing on a pipe or another file that cannot seek.
+.Pp
+The
+.Dq "records out"
+line of the statistics is a copy of the
+.Dq "records in"
+line.

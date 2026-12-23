@@ -1,0 +1,170 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt PROFILE 5
+.Os
+.Sh NAME
+.Nm profile ,
+.Nm .tshrc
+.Nd startup files of the shell
+.Sh SYNOPSIS
+.Nm /etc/profile
+.Nm ~/.tshrc
+.Sh DESCRIPTION
+An interactive
+.Xr tsh 1
+runs the commands of two files before its first prompt:
+.Bl -enum
+.It
+.Pa /etc/profile ,
+for every user;
+.It
+.Pa .tshrc
+in the directory named by
+.Ev HOME
+after
+.Pa /etc/profile
+has run, for one user.
+.El
+.Pp
+A shell is interactive when it is started without a script and without
+.Fl c
+and its standard input is a terminal.
+Both files are read by every such shell, whether it is a login shell
+.Pq started by Xr login 8 , Xr su 1 Fl \& No or Xr sudo 8 Fl i
+or a shell started from another shell, and under each of its names
+.Pq Nm tsh , Nm sh , Nm bash .
+A shell that runs a script, a
+.Fl c
+command or commands from a pipe reads neither file.
+.Pp
+.Pa /etc/profile
+is also run by
+.Pa /usr/libexec/freetnu-wayland-session ,
+the
+.Pa /bin/sh
+script that starts a graphical session of the desktop edition.
+.Pp
+The files are shell scripts in the language of
+.Xr tsh 1
+and run in the shell itself, so that the variables, aliases and
+functions they define stay.
+Each file is read whole and checked before any of it runs: after a
+syntax error the shell prints a message, skips the file and goes on.
+A missing or unreadable file is skipped without a message.
+.Pp
+What belongs here: variables and their
+.Ic export ,
+the prompt
+.Va PS1 ,
+aliases and functions.
+Because every interactive shell reads the files, a command with a
+lasting effect is repeated in each shell that is started from another
+one.
+.Ss The shipped /etc/profile
+.Bd -literal
+# /etc/profile \(em read by tsh at startup
+PATH=/usr/local/bin:$PATH
+export PATH HOME USER SHELL TERM
+export EDITOR=nano
+export PAGER=more
+if [ "$USER" = "root" ]; then
+  PS1='\e[\ee[1;31m\e]\eu@\eh\e[\ee[0m\e]:\e[\ee[1;34m\e]\ew\e[\ee[0m\e]# '
+else
+  PS1='\e[\ee[1;32m\e]\eu@\eh\e[\ee[0m\e]:\e[\ee[1;34m\e]\ew\e[\ee[0m\e]$ '
+fi
+alias ll='ls -lh'
+alias la='ls -A'
+alias l='ls -CF'
+alias ..='cd ..'
+alias grep='grep'
+alias update='sudo tnu-update apply'
+.Ed
+.Pp
+It puts
+.Pa /usr/local/bin
+in front of the search path, exports the basic variables, names
+.Xr nano 1
+as the editor and
+.Xr more 1
+as the pager, sets a prompt of the form
+.Ar user Ns @ Ns Ar host : Ns Ar directory
+that is red for root and green for everybody else, and defines six
+aliases.
+.Ss The shipped .tshrc
+.Pa /etc/skel/.tshrc
+is copied into the home directory of every account made by
+.Xr useradd 8
+or
+.Xr sysinstall 8 ;
+.Pa /root/.tshrc
+is the same file.
+It holds two comment lines, one of them an example alias.
+.Sh FILES
+.Bl -tag -width /etc/skel/.tshrc -compact
+.It Pa /etc/profile
+For all users.
+.It Pa ~/.tshrc
+For one user.
+.It Pa /etc/skel/.tshrc
+The copy for new accounts.
+.El
+.Sh EXAMPLES
+A
+.Pa ~/.tshrc :
+.Bd -literal -offset indent
+# ~/.tshrc
+export EDITOR=nano
+export MANWIDTH=80
+PS1='\eu@\eh \eW \e$ '
+alias gs='git status'
+alias h='history'
+mkcd() { mkdir -p "$1" && cd "$1"; }
+.Ed
+.Sh COMPATIBILITY
+.Xr tsh 1
+does not read
+.Pa ~/.profile ,
+.Pa ~/.bash_profile ,
+.Pa ~/.bashrc ,
+.Pa ~/.bash_logout ,
+the directory
+.Pa /etc/profile.d
+or the file named by
+.Ev ENV ,
+under any of its names.
+A login shell and any other interactive shell read the same two files;
+.Pa /etc/profile
+is not reserved for login shells.
+.Pp
+The files must keep to what
+.Xr tsh 1
+understands: among other things no
+.Ic case ,
+no here-documents, no
+.Ql $(( )) ,
+no
+.Ql >&2
+and no
+.Ic \&:
+command.
+.Sh SEE ALSO
+.Xr tsh 1 ,
+.Xr login 8 ,
+.Xr useradd 8
+.Sh BUGS
+Each interactive shell started from another one runs
+.Pa /etc/profile
+again, and the shipped file adds
+.Pa /usr/local/bin
+to
+.Ev PATH
+once more each time.
+.Pp
+.Ic return
+or
+.Ic break
+at the top level of
+.Pa /etc/profile
+also keeps
+.Pa ~/.tshrc
+and the first command typed at the prompt from running.

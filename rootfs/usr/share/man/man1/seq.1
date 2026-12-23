@@ -1,0 +1,74 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt SEQ 1
+.Os
+.Sh NAME
+.Nm seq
+.Nd print a sequence of integers
+.Sh SYNOPSIS
+.Nm
+.Op Ar first Op Ar incr
+.Ar last
+.Sh DESCRIPTION
+.Nm
+prints the integers from
+.Ar first
+to
+.Ar last
+in steps of
+.Ar incr ,
+one per line.
+.Ar first
+and
+.Ar incr
+default to 1.
+A negative
+.Ar incr
+counts down.
+Nothing is printed when
+.Ar last
+lies in the other direction, as in
+.Dq seq 3 1 .
+.Pp
+The numbers are signed 64-bit integers.
+There are no options.
+An argument that is not an integer, an option or a decimal fraction
+included, is dropped without a message before the operands are counted:
+.Dq seq -w 5
+is
+.Dq seq 5
+and
+.Dq seq 1 0.5 3
+is
+.Dq seq 1 3 .
+.Sh EXIT STATUS
+.Nm
+exits 0 on success and 1 when no integer or more than three are given,
+or when
+.Ar incr
+is 0.
+.Sh EXAMPLES
+Count down from 10 to 0 in steps of 5:
+.Pp
+.Dl seq 10 -5 0
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "seq: missing operand"
+The arguments contain no integer, or more than three.
+.El
+.Pp
+An
+.Ar incr
+of 0 gives status 1 without a message.
+.Sh COMPATIBILITY
+The options
+.Fl f ,
+.Fl s
+and
+.Fl w
+and numbers with a fraction are not there.
+.Sh SEE ALSO
+.Xr expr 1 ,
+.Xr yes 1
+.Sh BUGS
+A sequence that reaches the largest or smallest 64-bit integer does not end.

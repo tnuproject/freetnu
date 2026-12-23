@@ -1,0 +1,108 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt MORE 1
+.Os
+.Sh NAME
+.Nm more ,
+.Nm less
+.Nd show text one screen at a time
+.Sh SYNOPSIS
+.Nm
+.Op Ar
+.Nm less
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+reads every
+.Ar file
+to its end, or the standard input when there is none or the name is
+.Ql - ,
+and shows the lines one screen at a time.
+The last line of the screen is the prompt
+.Pp
+.Dl "-- More -- (42%)  [space/b/j/k/q]"
+.Pp
+with the part of the text that has been shown so far.
+Keys are read from
+.Pa /dev/tty ,
+so the text may come from a pipe.
+.Pp
+The screen is cleared before each screenful.
+A text that fits on one screen (one line less than the height of the
+terminal) is shown with the prompt and
+.Nm
+exits without waiting for a key.
+Escape sequences in the text go to the terminal as they are, which is how
+.Xr man 1
+shows bold and underlined words.
+.Pp
+When the standard output is not a terminal the lines are copied to it and
+nothing is asked.
+.Pp
+.Nm less
+is the same program under another name; the prompt is the same.
+.Pp
+There are no options.
+Arguments that begin with
+.Ql -
+are ignored, so that
+.Ql less -R
+works;
+.Ql --
+ends them.
+.Ss Keys
+.Bl -tag -width "space, Page Down" -compact
+.It space , Page Down
+Forward one screen; at the end of the text, quit.
+.It Ic b , No Page Up
+Back one screen.
+.It Ic j , No Down , Enter
+Forward one line.
+.It Ic k , No Up
+Back one line.
+.It Ic g , No Home
+To the start of the text.
+.It Ic G , No End
+To the end of the text.
+.It Ic q , No Ctrl-C
+Quit.
+.El
+.Pp
+Other keys do nothing.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /dev/tty
+Where the keys are read.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0, or 1 when a
+.Ar file
+could not be read; the others are shown all the same.
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "more: file: No such file or directory"
+A file could not be read.
+The message begins with
+.Ql more:
+under either name.
+.El
+.Sh COMPATIBILITY
+No options, no searching, no line numbers, no jump to a line, no editor
+command and no help screen.
+The
+.Nm less
+of the package collection is a different, complete program.
+.Sh SEE ALSO
+.Xr cat 1 ,
+.Xr head 1 ,
+.Xr man 1 ,
+.Xr tail 1
+.Sh BUGS
+The whole text is read into memory before the first screen.
+.Pp
+A line longer than the terminal is wide wraps but counts as one line, so
+the top of a screen can scroll away.
+.Pp
+Bytes that are not UTF-8 are replaced, and a carriage return at the end of
+a line is removed, also when the output is not a terminal.

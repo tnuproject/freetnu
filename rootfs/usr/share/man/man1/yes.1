@@ -1,0 +1,25 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt YES 1
+.Os
+.Sh NAME
+.Nm yes
+.Nd print a line again and again
+.Sh SYNOPSIS
+.Nm
+.Op Ar string ...
+.Sh DESCRIPTION
+.Nm
+prints its arguments, joined with blanks, as one line, over and over.
+Without arguments the line is
+.Ql y .
+It runs until it is killed, which also happens when the program that
+reads its output through a pipe ends.
+.Pp
+There are no options.
+.Sh EXAMPLES
+Three lines of the same text:
+.Pp
+.Dl yes hello world | head -n 3
+.Sh SEE ALSO
+.Xr seq 1

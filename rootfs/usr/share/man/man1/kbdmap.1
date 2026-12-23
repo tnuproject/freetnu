@@ -1,0 +1,107 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt KBDMAP 1
+.Os
+.Sh NAME
+.Nm kbdmap
+.Nd choose the console keyboard map from a menu
+.Sh SYNOPSIS
+.Nm
+.Op Fl r
+.Nm
+.Ar keymap
+.Sh DESCRIPTION
+.Nm
+shows the keymaps of
+.Pa /usr/share/vt/keymaps
+in a full-screen menu, with the keymap in use selected, and loads the one
+that is chosen, exactly as
+.Xr loadkeys 1
+does: the layout changes at once and, for the superuser, the name is
+saved in
+.Pa /etc/vconsole.conf ;
+see
+.Xr vconsole.conf 5
+for when that file is used.
+.Pp
+With a
+.Ar keymap
+argument there is no menu;
+.Nm
+.Ar keymap
+is the same as
+.Nm loadkeys
+.Ar keymap .
+.Pp
+The option
+.Fl r
+is accepted and changes nothing.
+.Ss Keys
+.Bl -tag -width "Tab, Left, Right" -compact
+.It Up , Ic k
+Previous line.
+.It Down , Ic j
+Next line.
+.It Home , End
+First and last line.
+.It another letter
+The first keymap whose name begins with it.
+.It Tab , Left , Right
+Switch between the buttons
+.Sy OK
+and
+.Sy Back .
+.It Enter
+Press the selected button.
+.It Esc
+Leave without a change.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev LANG
+Its first two letters choose the language of the descriptions; the default
+is English.
+.El
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /usr/share/vt/keymaps
+Keymaps and
+.Pa INDEX.keymaps ,
+the list the menu is made from.
+.It Pa /etc/vconsole.conf
+Where the name is saved.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 when a keymap was loaded and 1 when the menu was left without a
+choice, there are no keymaps or the keymap could not be loaded.
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "kbdmap: no keymaps in /usr/share/vt/keymaps"
+.Pa INDEX.keymaps
+is missing or empty.
+.El
+.Pp
+The other messages are those of
+.Xr loadkeys 1
+and begin with
+.Ql loadkeys: .
+.Sh COMPATIBILITY
+Modelled on the
+.Nm
+of
+.Fx ,
+without its options
+.Fl K ,
+.Fl V ,
+.Fl d ,
+.Fl l ,
+.Fl p ,
+.Fl s
+and
+.Fl v ,
+and without font handling.
+.Sh SEE ALSO
+.Xr loadkeys 1 ,
+.Xr keymap 5 ,
+.Xr vconsole.conf 5

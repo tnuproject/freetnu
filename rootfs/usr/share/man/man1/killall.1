@@ -1,0 +1,64 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt KILLALL 1
+.Os
+.Sh NAME
+.Nm killall
+.Nd end processes by name
+.Sh SYNOPSIS
+.Nm
+.Ar name ...
+.Sh DESCRIPTION
+.Nm
+sends
+.Dv SIGTERM
+to every process whose name is exactly
+.Ar name .
+The name of a process is what
+.Xr ps 1
+shows in the COMMAND column.
+.Pp
+Processes that may not be signalled, such as those of other users when
+.Nm
+is not run by the superuser, are passed over without a message.
+.Pp
+There are no options: every argument is a name.
+.Sh EXIT STATUS
+.Nm
+exits 0 when at least one process was signalled, and 1 otherwise.
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "killall: no process found"
+No process of that name could be signalled, or no name was given.
+.El
+.Sh COMPATIBILITY
+The signal cannot be chosen; to send another one use
+.Xr pkill 1
+or
+.Xr kill 1 .
+.Fl e ,
+.Fl I ,
+.Fl l ,
+.Fl q ,
+.Fl r ,
+.Fl s ,
+.Fl u
+and
+.Fl v
+are missing.
+.Sh SEE ALSO
+.Xr kill 1 ,
+.Xr pgrep 1 ,
+.Xr pkill 1 ,
+.Xr ps 1
+.Sh BUGS
+An option is taken as one more name:
+.Ql killall -9 name
+sends
+.Dv SIGTERM
+to the processes called
+.Ar name
+and looks for a process called
+.Dq -9 .
+.Pp
+At most 256 processes are examined.

@@ -1,0 +1,65 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt CAT 1
+.Os
+.Sh NAME
+.Nm cat
+.Nd concatenate and print files
+.Sh SYNOPSIS
+.Nm
+.Op Fl n
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+copies each
+.Ar file
+to the standard output, in the order given.
+Without a
+.Ar file ,
+or when it is
+.Ql - ,
+the standard input is read.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl n
+Number the output lines, starting at 1.
+The number is right-aligned in six columns and followed by a tab; the
+numbering goes on from one file to the next.
+With this option the input is taken as text: bytes that are not valid
+UTF-8 are replaced by U+FFFD, and a last line without a newline gets one.
+.El
+.Pp
+Other options are ignored.
+Without
+.Fl n
+the bytes are copied unchanged.
+.Sh EXIT STATUS
+.Ex -std
+The files that can be opened are still copied.
+.Sh EXAMPLES
+Join two files into a third:
+.Pp
+.Dl "cat part1 part2 > whole"
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "cat: file: Is a directory"
+.It "cat: file: No such file or directory"
+The file could not be opened, for the reason shown.
+.El
+.Sh COMPATIBILITY
+.Fl b ,
+.Fl e ,
+.Fl s ,
+.Fl t ,
+.Fl u
+and
+.Fl v
+are missing.
+.Sh SEE ALSO
+.Xr head 1 ,
+.Xr more 1 ,
+.Xr nl 1 ,
+.Xr tail 1
+.Sh BUGS
+An error while a file is being read ends that file without a message.

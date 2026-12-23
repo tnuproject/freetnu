@@ -1,0 +1,102 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt CHOWN 1
+.Os
+.Sh NAME
+.Nm chown
+.Nd change the owner and group of files
+.Sh SYNOPSIS
+.Nm
+.Op Fl R
+.Sm off
+.Ar owner Op : Ar group
+.Sm on
+.Ar
+.Sh DESCRIPTION
+.Nm
+sets the owner, and with
+.Ar group
+also the group, of each
+.Ar file .
+A symbolic link is followed.
+.Pp
+.Ar owner
+is a numeric user ID or a user name from
+.Xr passwd 5 .
+.Ar group
+is a numeric group ID.
+An empty
+.Ar owner
+or
+.Ar group
+leaves that ID as it is:
+.Ql chown :100 file
+changes only the group.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl R
+Change directories and everything below them.
+Symbolic links to directories are followed.
+.El
+.Pp
+Other options are ignored.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/passwd
+User names.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+Give a tree to user
+.Dq anna
+and to group 100:
+.Pp
+.Dl chown -R anna:100 /home/anna
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "chown: missing operand"
+Fewer than two operands were given.
+.It "chown: file: Operation not permitted"
+The owner of the operand could not be changed, for the reason shown.
+.El
+.Sh COMPATIBILITY
+.Fl h ,
+.Fl H ,
+.Fl L ,
+.Fl P
+and
+.Fl v
+and the form
+.Ar owner . Ns Ar group
+are missing.
+There is no
+.Sy chgrp
+command; use
+.Ql "chown :gid" .
+.Sh SEE ALSO
+.Xr chmod 1 ,
+.Xr id 1 ,
+.Xr ls 1 ,
+.Xr group 5 ,
+.Xr passwd 5
+.Sh BUGS
+A name that is not found is not an error: that ID is left unchanged
+without a message and the exit status is 0.
+.Pp
+A
+.Ar group
+that is not a number is not looked up in
+.Xr group 5 .
+It is taken as a user name, and the primary group of that user is used;
+.Ql chown root:wheel file
+leaves the group alone when no user is called
+.Dq wheel .
+.Pp
+With
+.Fl R ,
+failures below an operand are not reported and do not change the exit
+status.
+As symbolic links to directories are followed, a link inside the tree
+gets the files it leads to changed too, wherever they are.
