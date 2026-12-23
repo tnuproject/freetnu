@@ -112,6 +112,14 @@ pub fn get<T: Copy>(ptr: u64) -> Result<T, i64> {
     Ok(unsafe { core::ptr::read_unaligned(s.as_ptr() as *const T) })
 }
 
+/// A word of the program's memory, writable, that its other threads may be
+/// changing at the same moment: for atomic operations only.
+pub fn atomic_u32(ptr: u64) -> Result<&'static core::sync::atomic::AtomicU32, i64> {
+    if ptr & 3 != 0 { return Err(EINVAL); }
+    let s = uslice_mut(ptr, 4)?;
+    Ok(unsafe { core::sync::atomic::AtomicU32::from_ptr(s.as_mut_ptr() as *mut u32) })
+}
+
 pub fn put_bytes(ptr: u64, b: &[u8]) -> Result<(), i64> { uslice_mut(ptr, b.len())?.copy_from_slice(b); Ok(()) }
 
 // ------------------------------------------------------------ common helpers

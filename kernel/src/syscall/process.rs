@@ -907,12 +907,18 @@ fn sys_futex(tf: &mut TrapFrame, uaddr: u64, op: u32, val: u32, timeout: u64, ua
         }
         5 => {
             // FUTEX_WAKE_OP
+            use core::sync::atomic::Ordering::SeqCst;
             let opv = (val3 >> 28) & 7; let cmp = (val3 >> 24) & 15;
-            let mut oparg = (val3 >> 12) & 0xfff; let cmparg = val3 & 0xfff;
-            if (val3 >> 28) & 8 != 0 { oparg = 1 << oparg; }
-            let old: u32 = match get(uaddr2) { Ok(v) => v, Err(e) => return e };
-            let new = match opv { 0 => oparg, 1 => old.wrapping_add(oparg), 2 => old | oparg, 3 => old & !oparg, 4 => old ^ oparg, _ => return EINVAL };
-            if let Err(e) = put(uaddr2, new) { return e; }
+            // both are signed 12-bit numbers
+            let mut oparg = ((val3 << 8) as i32 >> 20) as u32; let cmparg = (val3 << 20) as i32 >> 20;
+            if (val3 >> 28) & 8 != 0 { oparg = 1 << (oparg & 31); }
+            // in one step: the program's other threads change the same word
+            // without asking the kernel (Qt's semaphores add to it)
+            let w = match super::atomic_u32(uaddr2) { Ok(w) => w, Err(e) => return e };
+            let old = match opv {
+                0 => w.swap(oparg, SeqCst), 1 => w.fetch_add(oparg, SeqCst), 2 => w.fetch_or(oparg, SeqCst),
+                3 => w.fetch_and(!oparg, SeqCst), 4 => w.fetch_xor(oparg, SeqCst), _ => return ENOSYS,
+            } as i32;
             let mut w = proc::futex_wake(uaddr, val);
             let c = match cmp { 0 => old == cmparg, 1 => old != cmparg, 2 => old < cmparg, 3 => old <= cmparg, 4 => old > cmparg, 5 => old >= cmparg, _ => false };
             if c { w += proc::futex_wake(uaddr2, timeout as u32); }
@@ -927,7 +933,7 @@ fn sys_futex(tf: &mut TrapFrame, uaddr: u64, op: u32, val: u32, timeout: u64, ua
             if v & FUTEX_TID_MASK != me { return EPERM; }
             // release, then let one waiter retry (it marks the word again
             // when others are still queued)
-            let w = unsafe { core::sync::atomic::AtomicU32::from_ptr(uaddr as *mut u32) };
+            let w = match super::atomic_u32(uaddr) { Ok(w) => w, Err(e) => return e };
             w.store(0, core::sync::atomic::Ordering::SeqCst);
             proc::futex_wake(uaddr, 1);
             0
@@ -945,12 +951,11 @@ const FUTEX_TID_MASK: u32 = 0x3fff_ffff;
 /// timeouts) without boosting the owner's priority. Callers block like
 /// FUTEX_WAIT and retry the whole operation when woken.
 fn futex_lock_pi(tf: &mut TrapFrame, uaddr: u64, timeout: u64, cmd: u32, clock_rt: bool) -> i64 {
-    use core::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    use core::sync::atomic::Ordering::SeqCst;
     let me = proc::current_pid();
     proc::with_current(|p| p.futex_woken = false);
     // fault the word in (and check it) before touching it atomically
-    if let Err(e) = get::<u32>(uaddr) { return e; }
-    let w = unsafe { AtomicU32::from_ptr(uaddr as *mut u32) };
+    let w = match super::atomic_u32(uaddr) { Ok(w) => w, Err(e) => return e };
     let pml4 = proc::current_space().map(|s| s.pml4).unwrap_or(0);
     loop {
         let v = w.load(SeqCst);
