@@ -699,7 +699,7 @@ impl Disk {
     pub fn read_only(&self) -> bool { self.fs.lock().read_only() }
 
     /// Everything in its place on the disk, for whoever reads it next.
-    fn settle(&self) {
+    pub fn settle(&self) {
         let mut fs = self.fs.lock();
         if let Err(e) = fs.settle() { crate::klog!("\x1b[31m{}: {}\x1b[0m", block::name(fs.dev()), e); }
     }
@@ -1069,6 +1069,7 @@ fn format_with(dev: usize, img: &[u8]) -> Result<(usize, u64), &'static str> {
     let mut fs = Fs::mount(dev)?;
     let r = populate(&mut fs, img)?;
     fs.commit()?;
+    fs.settle()?;
     Ok(r)
 }
 
