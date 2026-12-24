@@ -58,3 +58,10 @@ pub fn in_service(irq: u8) -> bool {
 pub fn level_triggered(irq: u8) -> bool {
     unsafe { (inb(0x4D0) as u16 | (inb(0x4D1) as u16) << 8) & (1 << irq) != 0 }
 }
+
+/// The masks and the trigger modes, for suspend to RAM.
+pub fn save() -> [u8; 4] { unsafe { [inb(0x21), inb(0xA1), inb(0x4D0), inb(0x4D1)] } }
+pub fn restore(s: [u8; 4]) {
+    init();
+    unsafe { outb(0x4D0, s[2]); outb(0x4D1, s[3]); outb(0x21, s[0]); outb(0xA1, s[1]); }
+}

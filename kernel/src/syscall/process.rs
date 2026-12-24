@@ -435,7 +435,8 @@ fn sys_settime(ptr: u64, sub_per_us: u64) -> i64 {
 fn sys_clock_gettime(clk: u64, out: u64) -> i64 {
     let ns = match clk {
         0 | 5 | 8 | 11 => Some(crate::time::now_ns()),
-        1 | 4 | 6 | 7 | 9 => Some(crate::arch::pit::uptime_ns()),
+        1 | 4 | 6 => Some(crate::arch::pit::uptime_ns()),
+        7 | 9 => Some(crate::arch::pit::uptime_ns() + crate::time::slept_us() * 1000),
         _ => None,
     };
     if let Some(ns) = ns { return match put(out, [(ns / 1_000_000_000) as i64, (ns % 1_000_000_000) as i64]) { Ok(()) => 0, Err(e) => e }; }

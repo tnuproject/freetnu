@@ -35,3 +35,12 @@ pub fn set_us(t: u64) {
     crate::drivers::rtc::set_unix_time(t / 1_000_000);
     crate::klog!("time: clock set to epoch {} (CMOS clock now reads {})", t / 1_000_000, crate::drivers::rtc::unix_time());
 }
+
+/// Time spent suspended (CLOCK_BOOTTIME counts it, CLOCK_MONOTONIC does not).
+static SLEPT_US: AtomicU64 = AtomicU64::new(0);
+pub fn slept_us() -> u64 { SLEPT_US.load(Ordering::Relaxed) }
+/// The machine was off for `us` while the uptime stood still.
+pub fn slept(us: u64) {
+    BOOT_US.fetch_add(us, Ordering::Relaxed);
+    SLEPT_US.fetch_add(us, Ordering::Relaxed);
+}

@@ -27,6 +27,7 @@ pub mod touchpad;
 pub mod sound;
 pub mod sof;
 pub mod power;
+pub mod sleep;
 
 /// sysfs-style attribute files (vfs Device::Attr): 0-299 gpu, 300-379 ACPI, 380+ laptop,
 /// 1000-1099 power, 2000-2099 /proc/sys and /proc/net/filter

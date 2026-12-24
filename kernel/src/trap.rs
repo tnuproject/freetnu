@@ -87,7 +87,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         32 => {
             pit::tick();
             crate::drivers::power::cpu_tick();
-            crate::drivers::power::tick();
+            if crate::drivers::power::waiting() { crate::drivers::power::tick(); }
+            else {
             crate::tty::poll_serial();
             crate::drivers::keyboard::tick();
             crate::drivers::xhci::poll();
@@ -101,6 +102,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             crate::drivers::virtio::tick();
             crate::net::poll();
             crate::drivers::console::tick();
+            }
             report_nmis();
             if crate::arch::lapic::active() { crate::arch::lapic::eoi(); } else { pic::eoi(0); }
         }

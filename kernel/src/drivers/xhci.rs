@@ -188,8 +188,18 @@ struct Hc {
     /// does not say when it has one, so waiting reads are asked for again
     /// at every tick (a doorbell changes nothing for a real controller)
     qemu: bool,
+    pci: pci::PciDevice,
+    /// pages the controller reads and writes for itself (scratchpads, event ring)
+    own: Vec<u64>,
+    /// asleep with the machine
+    off: bool,
 }
 unsafe impl Send for Hc {}
+
+/// A disk from before the suspend: found again by its serial number and its
+/// size, or where it was if it has no number.
+struct Kept { hc: usize, id: u32, disk: usize, serial: String, root: u8, route: u32, size: (u64, usize) }
+static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 
 /// For OpenBSD's drivers: transfers that have ended (cookie, completion
 /// code, bytes) and devices without a driver here (uid, speed; 0: gone).
@@ -258,7 +268,7 @@ pub fn init() -> usize {
 fn irq(i: usize) {
     {
         let Some(mut hcs) = HCS.try_lock() else { return };
-        let Some(hc) = hcs.get_mut(i) else { return };
+        let Some(hc) = hcs.get_mut(i).filter(|h| !h.off) else { return };
         w32(hc.op + 4, 1 << 3);                      // USBSTS.EINT
         w32(hc.rt + 0x20, r32(hc.rt + 0x20) | 1);    // IMAN.IP (IE kept)
         hc.poll();
@@ -270,6 +280,7 @@ fn irq(i: usize) {
 pub fn poll() {
     if let Some(mut hcs) = HCS.try_lock() {
         for hc in hcs.iter_mut() {
+            if hc.off { continue; }
             hc.poll();
             hc.service_later();
             hc.service_hid();
@@ -347,12 +358,16 @@ impl Hc {
         if !wait(|| r32(op) & 2 == 0 && r32(op + 4) & (1 << 11) == 0, 1000) { return None; }
 
         w32(op + 0x38, max_slots as u32);
+        let mut own = Vec::new();
         let dcbaa = pmm::alloc_zeroed()?;
+        own.push(dcbaa);
         let sp = (((hcs2 >> 21) & 0x1F) << 5) | ((hcs2 >> 27) & 0x1F);
         if sp > 0 {
             let arr = pmm::alloc_zeroed()?;
+            own.push(arr);
             for i in 0..sp.min(512) as usize {
                 let pg = pmm::alloc_zeroed()?;
+                own.push(pg);
                 *(phys_to_virt(arr) as *mut u64).add(i) = pg;
             }
             *(phys_to_virt(dcbaa) as *mut u64) = arr;
@@ -364,6 +379,9 @@ impl Hc {
         // event ring (one segment) for interrupter 0
         let ev = pmm::alloc_contig(EV_TRBS / 256)?;
         let erst = pmm::alloc_zeroed()?;
+        own.push(erst);
+        own.push(cmd_ring.phys);
+        for i in 0..EV_TRBS / 256 { own.push(ev + i as u64 * 4096); }
         let e = phys_to_virt(erst) as *mut u64;
         *e = ev;
         *(e.add(1)) = EV_TRBS as u64;
@@ -378,7 +396,7 @@ impl Hc {
         for p in 0..max_ports as u64 { let a = op + 0x400 + 0x10 * p; let v = r32(a); if v & PP == 0 { w32(a, v & KEEP | PP); } }
         crate::klog!("xhci {:02x}:{:02x}.{}: xHCI {}.{}, {} ports, {} slots, {}-byte contexts",
             d.bus, d.dev, d.func, r32(mmio) >> 24, (r32(mmio) >> 16) & 0xFF, max_ports, max_slots, csz);
-        Some(Hc { index: 0, devs: Vec::new(), mscs: Vec::new(), mmio, op, rt, db, csz, max_ports, dcbaa, cmd: cmd_ring, ev_phys: ev, ev_idx: 0, ev_cycle: 1, kbds: Vec::new(), port_dev: [0; 256], pending_ports: Vec::new(), later: Vec::new(), usb3, failed: [false; 256], why: "", whys: Vec::new(), check_at: 0, scratch: Vec::new(), place: (d.bus, d.dev, d.func), urbs: Vec::new(), ctrl_resid: 0, urb_seq: 0, bsd: Vec::new(), streams: Vec::new(), qemu: d.vendor == 0x1b36 && d.device == 0x000d })
+        Some(Hc { index: 0, devs: Vec::new(), mscs: Vec::new(), mmio, op, rt, db, csz, max_ports, dcbaa, cmd: cmd_ring, ev_phys: ev, ev_idx: 0, ev_cycle: 1, kbds: Vec::new(), port_dev: [0; 256], pending_ports: Vec::new(), later: Vec::new(), usb3, failed: [false; 256], why: "", whys: Vec::new(), check_at: 0, scratch: Vec::new(), place: (d.bus, d.dev, d.func), urbs: Vec::new(), ctrl_resid: 0, urb_seq: 0, bsd: Vec::new(), streams: Vec::new(), qemu: d.vendor == 0x1b36 && d.device == 0x000d, pci: *d, own, off: false })
     }
 
     fn portsc(&self, p: u8) -> u64 { self.op + 0x400 + 0x10 * (p as u64 - 1) }
@@ -1042,17 +1060,22 @@ impl Hc {
         for k in self.kbds.iter_mut().filter(|k| k.slot == slot) {
             k.h.release();
         }
+        let mut pages: Vec<u64> = self.kbds.iter().filter(|k| k.slot == slot).map(|k| k.ring.phys).collect();
         self.kbds.retain(|k| k.slot != slot);
         for m in self.mscs.iter_mut().filter(|m| m.slot == slot && !m.gone) {
             m.gone = true;
             if let Some(d) = m.disk { if let Some(mut g) = GONE_DISKS.try_lock() { g.push(d); } }
+        }
+        for m in self.mscs.iter().filter(|m| m.gone) {
+            pages.extend([m.in_ring.phys, m.out_ring.phys, m.cmd]);
+            pages.extend((0..MSC_BUF / 4096).map(|i| m.data + i as u64 * 4096));
         }
         self.mscs.retain(|m| !m.gone);
         self.later.retain(|l| l.hub != slot);
         let off = self.command([0, 0, 0, (TRB_DISABLE_SLOT << 10) | ((slot as u32) << 24)]).is_some();
         let ctx = unsafe { let p = (phys_to_virt(self.dcbaa) as *mut u64).add(slot as usize); core::mem::replace(&mut *p, 0) };
         pmm::free(d.buf);
-        if off { for p in [ctx, d.input, d.ep0.phys] { if p != 0 { pmm::free(p); } } }
+        if off { for p in [ctx, d.input, d.ep0.phys].into_iter().chain(pages) { if p != 0 { pmm::free(p); } } }
     }
 
     /// Hubs whose status-change endpoint fired: look at their ports
@@ -2195,4 +2218,125 @@ pub fn report() -> String {
         }
     }
     s
+}
+
+// ------------------------------------------------------------------ suspend
+
+/// The machine goes to sleep. Every device is let go and found again
+/// afterwards: a controller forgets them in S3, and in s2idle one that runs
+/// keeps the whole platform awake. With `keys` (s2idle) a controller with a
+/// keyboard goes on, so that a key wakes the machine.
+pub fn suspend(keys: bool) {
+    let sizes: Vec<(u64, usize)> = crate::drivers::block::DISKS.lock().iter().map(|d| (d.dev.sectors(), d.dev.sector_size())).collect();
+    let mut hcs = HCS.lock();
+    let mut kept = KEPT.lock();
+    kept.clear();
+    for h in hcs.iter_mut() {
+        if h.off || keys && h.kbds.iter().any(|k| !k.mouse) { continue; }
+        for mi in 0..h.mscs.len() {
+            let _ = h.scsi(mi, 0, &[0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0], true, 0);
+            let m = &mut h.mscs[mi];
+            // (without a name of its own yet: it is found as a new one)
+            let Some(disk) = m.disk.take() else { continue };
+            let Some(d) = h.devs.iter().find(|d| d.slot == m.slot) else { continue };
+            kept.push(Kept { hc: h.index, id: m.id, disk, serial: m.serial.clone(), root: d.root, route: d.route, size: sizes.get(disk).copied().unwrap_or((0, 0)) });
+        }
+        for p in 1..=h.max_ports {
+            let slot = core::mem::take(&mut h.port_dev[p as usize]);
+            if slot != 0 { h.remove(slot); }
+        }
+        h.pending_ports.clear();
+        h.later.clear();
+        w32(h.op, r32(h.op) & !(1 | 4));
+        wait(|| r32(h.op + 4) & 1 != 0, 100);
+        h.off = true;
+        crate::drivers::gpu::set_power(&h.pci, 3);
+    }
+    PENDING_MSC.lock().retain(|(hc, id)| hcs.get(*hc).is_some_and(|h| h.mscs.iter().any(|m| m.id == *id)));
+}
+
+/// Start the controllers again and look at their ports.
+pub fn resume() {
+    let mut hcs = HCS.lock();
+    for i in 0..hcs.len() {
+        if !hcs[i].off { continue; }
+        let d = hcs[i].pci;
+        if crate::drivers::gpu::power_state(&d).unwrap_or(0) != 0 { crate::drivers::gpu::set_power(&d, 0); }
+        let Some(mut n) = (unsafe { Hc::start(&d) }) else {
+            crate::klog!("xhci {:02x}:{:02x}.{}: does not come back", d.bus, d.dev, d.func);
+            continue;
+        };
+        n.index = i;
+        n.urb_seq = hcs[i].urb_seq;
+        // what programs still have to fetch
+        n.urbs = core::mem::take(&mut hcs[i].urbs);
+        for f in core::mem::take(&mut hcs[i].own) { pmm::free(f); }
+        hcs[i] = n;
+    }
+    // devices need a moment to show themselves
+    if !hcs.is_empty() { drop_wait(100); }
+    for h in hcs.iter_mut().filter(|h| !h.off) {
+        for p in 1..=h.max_ports { if h.port_dev[p as usize] == 0 { h.probe_port(p, 0); } }
+        w32(h.op, r32(h.op) | 4);
+    }
+}
+
+/// Give the disks that are back their old place; true: all are.
+pub fn rejoin() -> bool {
+    let mut kept = KEPT.lock();
+    if kept.is_empty() { return true; }
+    let mut hcs = HCS.lock();
+    let news = core::mem::take(&mut *PENDING_MSC.lock());
+    for (hc, id) in news {
+        let mut found = false;
+        if let Some(h) = hcs.get_mut(hc) {
+            if let Some(mi) = h.mscs.iter().position(|m| m.id == id && !m.gone) {
+                let slot = h.mscs[mi].slot;
+                let (root, route) = h.devs.iter().find(|d| d.slot == slot).map_or((0, 0), |d| (d.root, d.route));
+                let serial = h.mscs[mi].serial.clone();
+                let k = kept.iter().position(|k| k.serial == serial && (!serial.is_empty() || (k.hc, k.root, k.route) == (hc, root, route)));
+                if let Some(k) = k {
+                    let mut size = (0, 0);
+                    for lun in 0..h.mscs[mi].luns {
+                        for _ in 0..50 {
+                            if h.scsi(mi, lun, &[0, 0, 0, 0, 0, 0], true, 0).is_ok() { break; }
+                            let _ = h.scsi(mi, lun, &[0x03, 0, 0, 0, 18, 0], true, 18);
+                            drop_wait(100);
+                        }
+                        if let Some(z) = h.capacity(mi, lun) { size = z; if z == kept[k].size { break; } }
+                    }
+                    if size == kept[k].size {
+                        let k = kept.remove(k);
+                        // the disk goes on under its number
+                        h.mscs[mi].id = k.id;
+                        h.mscs[mi].disk = Some(k.disk);
+                        found = true;
+                    }
+                }
+            }
+        }
+        if !found { PENDING_MSC.lock().push((hc, id)); }
+    }
+    kept.is_empty()
+}
+
+/// Those that did not come back are gone.
+pub fn give_up() {
+    for k in KEPT.lock().drain(..) {
+        crate::klog!("usb: disk {} is not there after the suspend", k.serial);
+        GONE_DISKS.lock().push(k.disk);
+    }
+}
+
+impl Hc {
+    /// Number of sectors and their size.
+    fn capacity(&mut self, mi: usize, lun: u8) -> Option<(u64, usize)> {
+        self.scsi(mi, lun, &[0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0], true, 8).ok()?;
+        let d = unsafe { core::slice::from_raw_parts(phys_to_virt(self.mscs[mi].data), 32) };
+        let (last, bs) = (u32::from_be_bytes([d[0], d[1], d[2], d[3]]) as u64, u32::from_be_bytes([d[4], d[5], d[6], d[7]]));
+        if last != 0xFFFF_FFFF { return Some((last + 1, bs as usize)); }
+        self.scsi(mi, lun, &[0x9E, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 0, 0], true, 32).ok()?;
+        let d = unsafe { core::slice::from_raw_parts(phys_to_virt(self.mscs[mi].data), 32) };
+        Some((u64::from_be_bytes(d[0..8].try_into().unwrap()) + 1, u32::from_be_bytes([d[8], d[9], d[10], d[11]]) as usize))
+    }
 }

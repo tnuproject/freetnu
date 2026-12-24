@@ -75,6 +75,8 @@ pub fn chain(a: At) -> Vec<At> {
     v
 }
 
+pub fn is_express(a: At) -> bool { cap(a, 0x10).is_some() }
+
 /// Remember the registers of a device that works, and of the ports above it.
 pub fn save(a: At) {
     for x in chain(a) {

@@ -236,6 +236,8 @@ pub fn touch_frame(contacts: &[Option<(i32, i32, i32)>; MT_SLOTS], button: bool,
     syn(d);
 }
 
+/// Is any key of a keyboard down?
+pub fn key_down() -> bool { DEVS[KBD].lock().down.iter().any(|w| *w != 0) }
 pub fn lid_closed() -> bool { DEVS[BUTTONS].lock().sw & 1 != 0 }
 
 pub fn available(d: usize) -> bool { !DEVS[ix(d)].lock().q.is_empty() }

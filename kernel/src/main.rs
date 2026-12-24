@@ -79,7 +79,12 @@ extern "C" fn kmain() -> ! {
     let memmap = limine::MEMMAP.response().expect("no memory map");
     let mut usable = 0u64;
     for e in memmap.entries() {
-        if e.kind == limine::MEMMAP_USABLE { usable += e.length; mm::pmm::add_region(e.base, e.length); }
+        if e.kind == limine::MEMMAP_USABLE {
+            usable += e.length;
+            // (the first pages below 1 MiB are for processors that start)
+            let (base, len) = crate::arch::wake::reserve(e.base, e.length);
+            mm::pmm::add_region(base, len);
+        }
     }
     let (nx, smep, umip) = cpu::enable_features();
     mm::paging::NX_ON.store(nx, core::sync::atomic::Ordering::Relaxed);
@@ -410,7 +415,7 @@ extern "C" fn kmain() -> ! {
     // direct map, until start_aps hands them our entry point)
     let (wx_fixed, text) = crate::hardening::wx_audit();
     klog!("W^X: kernel mappings checked: {} KiB executable (read-only), {} MiB were writable+executable and are now NX", text * 4, wx_fixed * 4 / 1024);
-    loop { cpu::sti(); cpu::hlt(); }
+    loop { drivers::power::idle_wait(); }
 }
 
 fn trace_word(rbp: u64, n: usize) -> u64 {

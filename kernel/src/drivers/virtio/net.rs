@@ -158,6 +158,16 @@ impl VirtioNet {
 }
 
 impl NetDriver for VirtioNet {
+    fn resume(&mut self) {
+        let r = self.dev.restart().and_then(|_| self.dev.negotiate(WANT, 0)).and_then(|_| self.dev.program(&mut self.rx)).and_then(|_| self.dev.program(&mut self.tx));
+        if let Err(e) = r { crate::klog!("vtnet {}: {}", addr(&self.dev.pci), e); self.dev.fail(); return; }
+        self.txfree = (0..self.txbuf.len() as u32).rev().collect();
+        for i in 0..self.rxbuf.len() { self.post_rx(i as u32); }
+        self.dev.driver_ok();
+        self.rx.kick();
+        self.posted = false;
+        self.read_link();
+    }
     fn pci(&self) -> Option<(u8, u8, u8)> { Some((self.dev.pci.bus, self.dev.pci.dev, self.dev.pci.func)) }
     fn transmit(&mut self, frame: &[u8]) -> bool {
         while let Some((i, _)) = self.tx.pop() { self.txfree.push(i); }

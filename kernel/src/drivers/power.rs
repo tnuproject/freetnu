@@ -17,13 +17,12 @@
 //! scaling_cur_freq, base_frequency, affected_cpus, related_cpus},
 //! /sys/devices/system/cpu/intel_pstate/{status, no_turbo}.
 //!
-//! Suspend-to-idle (`echo freeze > /sys/power/state`, or `mem`, which is
-//! s2idle here): every task is frozen, the panel backlight goes off, the
-//! application processors sleep without a tick and the boot CPU halts
-//! between ticks until a key, a mouse or touchpad event, the power button or
-//! opening the lid wakes the machine up. Devices are not put into D3 and
-//! the platform does not enter S0ix, so this saves less power than Linux's
-//! s2idle; S3 (suspend to RAM) is not implemented.
+//! Suspend: `echo mem > /sys/power/state` does what /sys/power/mem_sleep
+//! says (`deep`: to RAM, S3; `s2idle`), `freeze` is always s2idle. The work
+//! is in sleep.rs; here is what the rest of the kernel asks (may this task
+//! run?) and the idle wait of s2idle: the processors are in their deepest
+//! state, the boot processor looks every 200 ms for a key, the power button,
+//! the lid or the clock's alarm (/sys/class/rtc/rtc0/wakealarm).
 use crate::fs::vfs::{self, Device, Kind};
 use alloc::format;
 use alloc::string::String;
@@ -31,6 +30,11 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::R
 
 const A_STATE: u16 = 1000;
 const A_MEM_SLEEP: u16 = 1001;
+const A_GOOD: u16 = 1002;
+const A_BAD: u16 = 1003;
+const A_ALARM: u16 = 1040;
+const A_EPOCH: u16 = 1041;
+const A_RTCNAME: u16 = 1042;
 const A_DRIVER: u16 = 1010;
 const A_GOV: u16 = 1011;
 const A_GOVS: u16 = 1012;
@@ -132,6 +136,13 @@ fn publish() {
     let _ = vfs::mkdir_p("/sys/power", 0o755, 0, 0);
     file("/sys/power/state", A_STATE, 0o644);
     file("/sys/power/mem_sleep", A_MEM_SLEEP, 0o644);
+    let _ = vfs::mkdir_p("/sys/power/suspend_stats", 0o755, 0, 0);
+    file("/sys/power/suspend_stats/success", A_GOOD, 0o444);
+    file("/sys/power/suspend_stats/fail", A_BAD, 0o444);
+    let _ = vfs::mkdir_p("/sys/class/rtc/rtc0", 0o755, 0, 0);
+    file("/sys/class/rtc/rtc0/wakealarm", A_ALARM, 0o644);
+    file("/sys/class/rtc/rtc0/since_epoch", A_EPOCH, 0o444);
+    file("/sys/class/rtc/rtc0/name", A_RTCNAME, 0o444);
     if mode() == Kind2::None { return; }
     let d = "/sys/devices/system/cpu/cpufreq/policy0";
     let _ = vfs::mkdir_p(d, 0o755, 0, 0);
@@ -181,7 +192,12 @@ pub fn attr_read(id: u16) -> String {
     let top = if NO_TURBO.load(Relaxed) || epp == 0xFF { base } else { hi };
     match id {
         A_STATE => String::from("freeze mem\n"),
-        A_MEM_SLEEP => String::from("[s2idle]\n"),
+        A_MEM_SLEEP => String::from(if super::sleep::deep().is_err() { "[s2idle]\n" } else if to_ram() { "s2idle [deep]\n" } else { "[s2idle] deep\n" }),
+        A_GOOD => format!("{}\n", super::sleep::GOOD.load(Relaxed)),
+        A_BAD => format!("{}\n", super::sleep::BAD.load(Relaxed)),
+        A_ALARM => match super::rtc::alarm() { a if a > super::rtc::unix_time() => format!("{}\n", a), _ => String::new() },
+        A_EPOCH => format!("{}\n", super::rtc::unix_time()),
+        A_RTCNAME => String::from("rtc_cmos rtc_cmos\n"),
         A_DRIVER => String::from(if mode() == Kind2::Hwp { "intel_pstate\n" } else { "acpi-cpufreq\n" }),
         A_GOV => String::from(if epp >= 0xC0 || (mode() == Kind2::Hwp && epp != 0) { "powersave\n" } else { "performance\n" }),
         A_GOVS => String::from("performance powersave\n"),
@@ -210,10 +226,22 @@ pub fn attr_write(id: u16, data: &[u8]) -> i64 {
     let v = core::str::from_utf8(data).unwrap_or("").trim();
     match id {
         A_STATE => match v {
-            "freeze" | "mem" => { suspend(); data.len() as i64 }
+            "freeze" | "mem" => match super::sleep::request(v == "mem" && to_ram()) { 0 => data.len() as i64, e => e },
             _ => -22,
         },
-        A_MEM_SLEEP => if v == "s2idle" { data.len() as i64 } else { -22 },
+        A_MEM_SLEEP => match v {
+            "s2idle" => { MEM.store(1, Relaxed); data.len() as i64 }
+            "deep" if super::sleep::deep().is_ok() => { MEM.store(2, Relaxed); data.len() as i64 }
+            _ => -22,
+        },
+        A_ALARM => {
+            // seconds since the epoch, or from now with a plus sign
+            let (rel, n) = match v.strip_prefix('+') { Some(n) => (true, n), None => (false, v) };
+            let Ok(t) = n.trim_start_matches('=').parse::<u64>() else { return -22 };
+            let t = if rel { super::rtc::unix_time() + t } else { t };
+            if t != 0 && super::rtc::alarm() > super::rtc::unix_time() { return -16; }
+            if super::rtc::set_alarm(t) { data.len() as i64 } else { -22 }
+        }
         A_GOV => {
             match v {
                 "performance" => EPP.store(0, Relaxed),
@@ -242,37 +270,155 @@ pub fn attr_write(id: u16, data: &[u8]) -> i64 {
     }
 }
 
-// ---------------------------------------------------------------- s2idle
+// ---------------------------------------------------------------- suspend
 
-static FROZEN: AtomicBool = AtomicBool::new(false);
-static WAKE_BASE: AtomicU64 = AtomicU64::new(0);
-static SINCE: AtomicU64 = AtomicU64::new(0);
-
-pub fn frozen() -> bool { FROZEN.load(Relaxed) }
-
-fn suspend() {
-    if FROZEN.swap(true, Relaxed) { return; }
-    crate::klog!("PM: suspend entry (s2idle)");
-    crate::fs::volume::sync_all();
-    WAKE_BASE.store(crate::drivers::input::events(), Relaxed);
-    SINCE.store(crate::arch::pit::uptime_ms(), Relaxed);
-    let _ = crate::drivers::acpi::take_power_button();
-    let _ = crate::drivers::gpu::attr_write(3, b"4"); // bl_power: panel off
+/// What `mem` means: 0 the firmware's preference, 1 s2idle, 2 deep.
+static MEM: AtomicU8 = AtomicU8::new(0);
+fn to_ram() -> bool {
+    match MEM.load(Relaxed) { 1 => false, 2 => true, _ => !super::acpi::prefers_idle() && super::sleep::deep().is_ok() }
 }
 
-/// Boot CPU timer tick while frozen: look for a wake-up event.
+/// 0: everything runs; 1: programs stop where they enter user mode or sleep,
+/// what is inside the kernel goes on, kernel threads run; 2: only `ONLY` runs.
+static LEVEL: AtomicU8 = AtomicU8::new(0);
+static ONLY: AtomicU32 = AtomicU32::new(0);
+
+pub fn freeze(level: u8, only: u32) { ONLY.store(only, Relaxed); LEVEL.store(level, Relaxed); }
+pub fn frozen() -> bool { LEVEL.load(Relaxed) != 0 }
+/// For the scheduler: may this task run now?
+pub fn may_run(p: &crate::proc::Process) -> bool {
+    match LEVEL.load(Relaxed) { 0 => true, 1 => p.kthread || p.kctx, _ => p.pid == ONLY.load(Relaxed) }
+}
+
+/// The processors lost what they knew: apply the frequency settings again.
+pub fn lost() { EPOCH.fetch_add(1, Relaxed); cpu_tick(); }
+
+static WAITING: AtomicBool = AtomicBool::new(false);
+static WAKE_BASE: AtomicU64 = AtomicU64::new(0);
+static SINCE: AtomicU64 = AtomicU64::new(0);
+static REASON: AtomicU8 = AtomicU8::new(0);
+/// between two looks for a reason to wake up
+const LOOK_MS: u64 = 200;
+
+/// s2idle: every device is asleep, the timer tick only calls `tick` below.
+pub fn waiting() -> bool { WAITING.load(Relaxed) }
+pub fn wakeup_chan() -> usize { &WAITING as *const _ as usize }
+pub fn reason() -> &'static str { ["nothing", "key", "power button", "lid", "clock"][REASON.load(Relaxed) as usize] }
+
+pub fn wait_for_wakeup() {
+    WAKE_BASE.store(super::input::events(), Relaxed);
+    SINCE.store(crate::arch::pit::uptime_ms(), Relaxed);
+    let _ = super::acpi::take_power_button();
+    WAITING.store(true, Relaxed);
+    crate::arch::lapic::tick_every(LOOK_MS);
+}
+
+/// Boot CPU timer tick in s2idle: look for a wake-up event.
 pub fn tick() {
-    if !frozen() { return; }
-    crate::drivers::laptop::poll();
-    // ignore the first half second (the key release that started it)
-    if crate::arch::pit::uptime_ms() - SINCE.load(Relaxed) < 500 { WAKE_BASE.store(crate::drivers::input::events(), Relaxed); return; }
-    let input = crate::drivers::input::events() != WAKE_BASE.load(Relaxed) && !crate::drivers::input::lid_closed();
-    let button = crate::drivers::acpi::take_power_button();
-    if !input && !button { return; }
-    FROZEN.store(false, Relaxed);
-    crate::proc::runq::mark_all();
-    let _ = crate::drivers::gpu::attr_write(3, b"0");
-    crate::klog!("PM: resume from s2idle after {} s ({})", (crate::arch::pit::uptime_ms() - SINCE.load(Relaxed)) / 1000,
-        if button { "power button" } else { "input" });
-    crate::arch::smp::kick_idle();
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let now = crate::arch::pit::uptime_ms();
+    let keys = super::input::events() != WAKE_BASE.load(Relaxed);
+    if !keys && now < NEXT.load(Relaxed) { return; }
+    NEXT.store(now + LOOK_MS - 1, Relaxed);
+    let shut = super::input::lid_closed();
+    super::laptop::poll();
+    let alarm = super::rtc::alarm();
+    let why = if super::acpi::take_power_button() { 2 }
+        else if shut && !super::input::lid_closed() { 3 }
+        else if keys && !super::input::lid_closed() { 1 }
+        else if alarm != 0 && alarm <= super::rtc::unix_time() { 4 }
+        else { return };
+    REASON.store(why, Relaxed);
+    crate::arch::lapic::tick_every(1);
+    WAITING.store(false, Relaxed);
+    crate::kthread::kwakeup(wakeup_chan());
+}
+
+/// The deepest state of this processor (MWAIT), None: HLT will do.
+fn deepest() -> Option<u32> {
+    use crate::arch::cpu::cpuid;
+    let c = cpuid(1, 0).ecx;
+    if c & (1 << 3) == 0 || c & (1 << 31) != 0 || cpuid(0, 0).eax < 5 { return None; }
+    let r = cpuid(5, 0);
+    if r.ecx & 1 == 0 { return None; }
+    let n = (1..8u32).rev().find(|n| r.edx >> (4 * n) & 15 != 0)?;
+    let sub = if n == 7 { 0 } else { (r.edx >> (4 * n) & 15) - 1 };
+    Some((n - 1) << 4 | sub)
+}
+
+/// The idle wait of the boot processor, interrupts on afterwards.
+pub fn idle_wait() {
+    if waiting() {
+        if let Some(hint) = deepest() {
+            unsafe {
+                let line = &raw const WAITING as *const u8;
+                core::arch::asm!("monitor", in("rax") line, in("ecx") 0, in("edx") 0, options(nostack));
+                core::arch::asm!("sti", "mwait", in("eax") hint, in("ecx") 1, options(nostack));
+            }
+            return;
+        }
+    }
+    unsafe { core::arch::asm!("sti", "hlt", options(nostack)); }
+}
+
+/// An application processor while the machine sleeps: until it is started
+/// again.
+pub fn park() -> ! {
+    static LINE: AtomicU64 = AtomicU64::new(0);
+    crate::arch::cpu::cli();
+    let hint = deepest();
+    loop {
+        match hint {
+            Some(h) => unsafe {
+                core::arch::asm!("monitor", in("rax") &raw const LINE, in("ecx") 0, in("edx") 0, options(nostack));
+                core::arch::asm!("mwait", in("eax") h, in("ecx") 0, options(nostack));
+            },
+            None => crate::arch::cpu::hlt(),
+        }
+    }
+}
+
+/// Counters of the time the whole processor (C10) and the platform (S0ix)
+/// were off: to tell from a laptop's log whether s2idle saves power there.
+pub fn residency() -> (Option<u64>, Option<u64>) {
+    use crate::arch::cpu::{cpuid, rdmsr, vendor};
+    let (v, one) = (cpuid(1, 0).eax, cpuid(1, 0).ecx);
+    let model = v >> 4 & 15 | (v >> 16 & 15) << 4;
+    let mut vb = [0u8; 12];
+    let known = vendor(&mut vb) == "GenuineIntel" && one & (1 << 31) == 0 && v >> 8 & 15 == 6
+        && matches!(model, 0x7D | 0x7E | 0x8C | 0x8D | 0x8E | 0x9E | 0xA5 | 0xA6 | 0x97 | 0x9A | 0xB7 | 0xBA | 0xBF);
+    let pc10 = known.then(|| unsafe { rdmsr(0x632) });
+    // LPIT: the counter of the deepest platform state, in memory
+    let mut s0 = None;
+    for t in (0..).map_while(super::acpi::table) {
+        unsafe {
+            if core::slice::from_raw_parts(t, 4) != b"LPIT" { continue; }
+            let len = core::ptr::read_unaligned(t.add(4) as *const u32) as usize;
+            let mut o = 36;
+            while o + 56 <= len {
+                let at = t.add(o);
+                let size = core::ptr::read_unaligned(at.add(4) as *const u32) as usize;
+                let flags = core::ptr::read_unaligned(at.add(12) as *const u32);
+                let addr = core::ptr::read_unaligned(at.add(40) as *const u64);
+                if core::ptr::read_unaligned(at as *const u32) == 0 && flags & 1 == 0 && *at.add(36) == 0 && addr != 0 {
+                    crate::mm::paging::map_phys(addr, 8, true);
+                    s0 = Some(core::ptr::read_volatile(crate::mm::phys_to_virt(addr) as *const u32) as u64);
+                }
+                if size < 56 { break; }
+                o += size;
+            }
+        }
+        break;
+    }
+    (pc10, s0)
+}
+
+pub fn residency_report(before: &(Option<u64>, Option<u64>), us: u64) -> String {
+    let now = residency();
+    let mut s = String::new();
+    if let (Some(a), Some(b)) = (before.0, now.0) {
+        s.push_str(&format!(", processor off (C10) {} %", b.wrapping_sub(a) / crate::arch::pit::tsc_mhz().max(1) * 100 / us.max(1)));
+    }
+    if let (Some(a), Some(b)) = (before.1, now.1) { s.push_str(&format!(", platform off (S0ix) counter {:+}", b as i64 - a as i64)); }
+    s
 }

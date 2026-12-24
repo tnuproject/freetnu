@@ -31,6 +31,8 @@ pub trait NetDriver: Send {
     fn station(&mut self) -> Option<&mut dyn super::wlan::Station> { None }
     fn speed_mbps(&self) -> u32 { 1000 }
     fn set_up(&mut self, _up: bool) {}
+    /// After suspend to RAM: the device has forgotten everything.
+    fn resume(&mut self) {}
     fn set_promisc(&mut self, _on: bool) {}
     /// Can it have this MTU? (The driver then uses it.)
     fn set_mtu(&mut self, _mtu: usize) -> bool { true }
