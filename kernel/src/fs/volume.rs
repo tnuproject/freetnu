@@ -13,6 +13,7 @@ use super::diskfs::DiskFs;
 use super::diskroot::{self, Disk};
 use super::ext2;
 use super::mount::Volume;
+use super::ntfs;
 use super::vfs::{Kind, Node, CLEAN};
 use crate::drivers::block;
 use crate::drivers::rtc::{civil_from_days, days_from_civil};
@@ -86,12 +87,13 @@ fn le32(b: &[u8], o: usize) -> u32 { u32::from_le_bytes([b[o], b[o + 1], b[o + 2
 pub fn mount(dev: usize, target: &str, fstype: &str, opts: Opts) -> Result<(Arc<Node>, &'static str, Arc<Volume>), i64> {
     let want_fat = matches!(fstype, "vfat" | "msdos" | "fat" | "fat32" | "fat16" | "fat12" | "exfat");
     let want_ext = matches!(fstype, "ext2" | "ext3" | "ext4");
-    if !(want_fat || want_ext || fstype.is_empty() || fstype == "auto" || fstype == "none") { return Err(-19); }
+    let want_ntfs = matches!(fstype, "ntfs" | "ntfs3" | "ntfs-3g");
+    if !(want_fat || want_ext || want_ntfs || fstype.is_empty() || fstype == "auto" || fstype == "none") { return Err(-19); }
     if let Some(v) = VOLS.lock().iter().find(|v| v.dev == dev) {
-        let fat = matches!(v.be, Backend::Fat(_));
+        let (fat, ntfs) = (matches!(v.be, Backend::Fat(_)), v.fstype == "ntfs");
         let ro = opts.ro || matches!(&v.be, Backend::Disk(d) if d.read_only());
         // as another type, or read-only and writable at once: EBUSY
-        let held = v.held.upgrade().filter(|_| !(want_fat && !fat || want_ext && fat) && v.opts.ro == ro).ok_or(-16i64)?;
+        let held = v.held.upgrade().filter(|_| !(want_fat && !fat || want_ext && (fat || ntfs) || want_ntfs && !ntfs) && v.opts.ro == ro).ok_or(-16i64)?;
         return Ok((v.root.clone(), v.fstype, held));
     }
     // a write-protected disk mounts read-only or not at all (EACCES, as mount(2) on Linux)
@@ -101,11 +103,14 @@ pub fn mount(dev: usize, target: &str, fstype: &str, opts: Opts) -> Result<(Arc<
     let is_ext = le16(&head, 1024 + 56) == 0xEF53;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let fail = |e| { crate::klog!("mount: {}: {}", block::name(dev), e); -22i64 };
-    let (be, name, ro, root, label) = if want_ext || (!want_fat && is_ext) {
-        let fs: Box<dyn DiskFs> = Box::new(ext2::Fs::mount(dev).map_err(fail)?);
+    let is_ntfs = ntfs::probe(&head);
+    let (be, name, ro, root, label) = if want_ext || want_ntfs || (!want_fat && (is_ext || is_ntfs)) {
+        let fs: Box<dyn DiskFs> = if want_ntfs || !want_ext && is_ntfs {
+            Box::new(ntfs::Ntfs::mount(dev, ntfs::Owner { uid: opts.uid, gid: opts.gid, fmask: opts.fmask, dmask: opts.dmask }).map_err(fail)?)
+        } else { Box::new(ext2::Fs::mount(dev).map_err(fail)?) };
         let (name, only) = (fs.name(), fs.read_only());
         let (d, root) = diskroot::open(id, fs).map_err(fail)?;
-        (Backend::Disk(d), name, opts.ro || only, root, String::from(if only && !opts.ro { "it has features that cannot be written" } else { "" }))
+        (Backend::Disk(d), name, opts.ro || only, root, String::from(if only && !opts.ro { "it cannot be written" } else { "" }))
     } else {
         let f = Fat::open(dev, &head).map_err(fail)?;
         let root = Node::new_dir(0o777 & !opts.dmask, opts.uid, opts.gid);
@@ -142,12 +147,12 @@ pub fn umount(vol: u16) {
 pub fn automount(dev: usize) {
     let mut head = vec![0u8; 2048];
     if block::read(dev, 0, &mut head) < 2048 { return; }
-    let label = if le16(&head, 1024 + 56) == 0xEF53 {
+    let label = if ntfs::probe(&head) { String::new() } else if le16(&head, 1024 + 56) == 0xEF53 {
         let l = &head[1024 + 120..1024 + 136];
         String::from_utf8_lossy(&l[..l.iter().position(|&c| c == 0).unwrap_or(16)]).trim().to_string()
     } else if &head[3..11] == b"EXFAT   " {
         String::new() // named after the volume label once mounted (below)
-    } else if le16(&head, 11).is_power_of_two() && le16(&head, 11) >= 512 && head[13] != 0 && &head[3..11] != b"NTFS    " {
+    } else if le16(&head, 11).is_power_of_two() && le16(&head, 11) >= 512 && head[13] != 0 {
         let off = if le16(&head, 22) == 0 { 71 } else { 43 };
         let l = core::str::from_utf8(&head[off..off + 11]).unwrap_or("").trim().to_string();
         if l == "NO NAME" { String::new() } else { l }
@@ -229,7 +234,7 @@ pub fn remount(vol: u16, ro: bool) -> Result<(), i64> {
 /// its type.
 pub fn mount_opts(vol: u16) -> (bool, String) {
     match VOLS.lock().iter().find(|v| v.id == vol) {
-        Some(v) if matches!(v.be, Backend::Fat(_)) => (v.opts.ro, format!(",uid={},gid={},fmask={:04o},dmask={:04o}", v.opts.uid, v.opts.gid, v.opts.fmask, v.opts.dmask)),
+        Some(v) if matches!(v.be, Backend::Fat(_)) || v.fstype == "ntfs" => (v.opts.ro, format!(",uid={},gid={},fmask={:04o},dmask={:04o}", v.opts.uid, v.opts.gid, v.opts.fmask, v.opts.dmask)),
         Some(v) => (v.opts.ro, String::new()),
         None => (true, String::new()), // its disk was removed
     }
@@ -399,7 +404,7 @@ const EOC: u32 = 0x0FFF_FFFF;
 impl Fat {
     fn open(dev: usize, b: &[u8]) -> R<Fat> {
         if &b[3..11] == b"EXFAT   " { return Fat::open_exfat(dev, b); }
-        if &b[3..11] == b"NTFS    " { return Err("NTFS is not supported"); }
+        if ntfs::probe(b) { return Err("it is NTFS"); }
         let bps = le16(b, 11) as usize;
         let spc = b[13] as usize;
         let reserved = le16(b, 14) as u64;

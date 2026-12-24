@@ -42,7 +42,7 @@ pub trait DiskFs: Send {
     fn commit(&mut self) -> R<()>;
     /// Bytes of metadata waiting for that.
     fn pending(&self) -> usize;
-    fn space(&self) -> Space;
+    fn space(&mut self) -> Space;
     /// Lines "name=value" for tools.
     fn describe(&self) -> String;
 }
@@ -69,7 +69,7 @@ impl DiskFs for ext2::Fs {
     fn write_xattrs(&mut self, ino: u32, list: &[(String, Vec<u8>)]) -> R<()> { self.write_xattrs(ino, list) }
     fn commit(&mut self) -> R<()> { self.commit() }
     fn pending(&self) -> usize { self.pending_bytes() }
-    fn space(&self) -> Space { Space { bs: self.bs as u64, blocks: self.blocks as u64, free: self.free_blocks, inodes: self.inodes as u64, free_inodes: self.free_inodes as u64 } }
+    fn space(&mut self) -> Space { Space { bs: self.bs as u64, blocks: self.blocks as u64, free: self.free_blocks, inodes: self.inodes as u64, free_inodes: self.free_inodes as u64 } }
     fn describe(&self) -> String {
         alloc::format!("fs={}\nuuid={}\nlabel={}\nblock_size={}\nblocks={}\nfree_blocks={}\ninodes={}\nfree_inodes={}\njournal_blocks={}\n",
             self.kind(), self.uuid_string(), self.label, self.bs, self.blocks, self.free_blocks, self.inodes, self.free_inodes, self.journal_blocks())

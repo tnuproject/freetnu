@@ -6,22 +6,30 @@
 //!   mkfs                                make one
 extern crate alloc;
 mod drivers;
-#[path = "../../../kernel/src/fs/ext2.rs"] pub mod ext2_impl;
-mod fs { pub use crate::ext2_impl as ext2; pub mod file { pub fn random_bytes(b: &mut [u8]) { for (i, x) in b.iter_mut().enumerate() { *x = (i as u8).wrapping_mul(37) ^ 0x5a; } } } }
+mod fs;
 mod time { pub fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() } }
 #[macro_export]
 macro_rules! klog { ($($a:tt)*) => { eprintln!("kernel: {}", format!($($a)*)) } }
-use fs::ext2::{self, Fs, FT_DIR, FT_REG, FT_SYMLINK, S_IFDIR, S_IFREG};
+use fs::diskfs::DiskFs;
+use fs::ext2::{self, FT_DIR, FT_REG, FT_SYMLINK, S_IFDIR, S_IFREG};
 use std::collections::BTreeMap;
 
-fn find(fs: &mut Fs, path: &str) -> u32 {
-    let mut at = ext2::ROOT_INO;
+/// "ext" or "ntfs" on an image.
+fn mount(kind: &str, img: usize) -> Box<dyn DiskFs> {
+    match kind {
+        "ntfs" => Box::new(fs::ntfs::Ntfs::mount(img, fs::ntfs::Owner { uid: 0, gid: 0, fmask: 0o022, dmask: 0o022 }).unwrap()),
+        _ => Box::new(ext2::Fs::mount(img).unwrap()),
+    }
+}
+
+fn find(fs: &mut dyn DiskFs, path: &str) -> u32 {
+    let mut at = fs.root();
     for c in path.split('/').filter(|c| !c.is_empty()) { at = fs.read_dir(at).unwrap().into_iter().find(|e| e.0 == c).unwrap_or_else(|| panic!("{}: not found", path)).1; }
     at
 }
 fn hash(d: &[u8]) -> u64 { d.iter().fold(0xcbf29ce484222325, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3)) }
 
-fn walk(fs: &mut Fs, ino: u32, path: &str, out: &mut Vec<String>) {
+fn walk(fs: &mut dyn DiskFs, ino: u32, path: &str, out: &mut Vec<String>) {
     let mut l = fs.read_dir(ino).unwrap();
     l.sort();
     for (n, i, t) in l {
@@ -42,14 +50,15 @@ struct Dir { ino: u32, parent: u32, kids: BTreeMap<String, (u32, u8)> }
 
 /// Random changes, as the kernel makes them at a sync: all of a round, then
 /// the directories, then a commit.
-fn work(img: usize, seed: u64, rounds: u64) {
+fn work(kind: &str, img: usize, seed: u64, rounds: u64) {
+    let ntfs = kind == "ntfs";
     let mut r = Rng(seed * 2 + 1);
     let mut files: BTreeMap<u32, (Vec<u8>, u16, Vec<(String, Vec<u8>)>)> = BTreeMap::new();
     let mut dirs: BTreeMap<u32, Dir> = BTreeMap::new();
     {
-        let mut fs = Fs::mount(img).unwrap();
-        assert!(!fs.ro, "mounted read-only");
-        let mut todo = vec![(ext2::ROOT_INO, ext2::ROOT_INO)];
+        let mut fs = mount(kind, img);
+        assert!(!fs.read_only(), "mounted read-only");
+        let mut todo = vec![(fs.root(), fs.root())];
         while let Some((i, p)) = todo.pop() {
             let kids: BTreeMap<String, (u32, u8)> = fs.read_dir(i).unwrap().into_iter().map(|(n, i, t)| (n, (i, t))).collect();
             for (c, t) in kids.values() {
@@ -61,7 +70,7 @@ fn work(img: usize, seed: u64, rounds: u64) {
         fs.commit().unwrap();
     }
     for round in 0..rounds {
-        let mut fs = Fs::mount(img).unwrap();
+        let mut fs = mount(kind, img);
         let mut dirty: std::collections::BTreeSet<u32> = Default::default();
         for _ in 0..r.below(60) + 1 {
             let dn: Vec<u32> = dirs.keys().copied().collect();
@@ -147,7 +156,7 @@ fn work(img: usize, seed: u64, rounds: u64) {
                     if kids.is_empty() { continue; }
                     for _ in 0..r.below(kids.len() as u64 / 2 + 2) {
                         let (n, (i, t)) = kids[r.below(kids.len() as u64) as usize].clone();
-                        if !dirs[&d].kids.contains_key(&n) || i < 12 { continue; }
+                        if !dirs[&d].kids.contains_key(&n) || i < if ntfs { 24 } else { 12 } { continue; }
                         if t == FT_REG && !files.contains_key(&i) { continue; }
                         if t == FT_DIR { if !dirs[&i].kids.is_empty() { continue; } dirs.remove(&i); dirty.remove(&i); }
                         files.remove(&i);
@@ -169,7 +178,7 @@ fn work(img: usize, seed: u64, rounds: u64) {
         fs.commit().unwrap();
         let _ = round;
     }
-    let mut fs = Fs::mount(img).unwrap();
+    let mut fs = mount(kind, img);
     for (i, (d, _, x)) in &files {
         let got = fs.read_file(*i).unwrap();
         assert_eq!(got.len(), d.len(), "size of inode {}", i);
@@ -186,23 +195,25 @@ fn work(img: usize, seed: u64, rounds: u64) {
         let got: BTreeMap<String, (u32, u8)> = fs.read_dir(d.ino).unwrap().into_iter().map(|(n, i, t)| (n, (i, t))).collect();
         assert!(got == d.kids, "directory {}", d.ino);
     }
-    println!("work: {} files, {} directories, {} free blocks: as they should be", files.len(), dirs.len(), fs.free_blocks);
+    println!("work: {} files, {} directories, {} free blocks: as they should be", files.len(), dirs.len(), fs.space().free);
 }
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let img = drivers::block::open(&a[2]);
+    let kind = a[1].as_str();
     let arg = |i: usize| a.get(i).map(|s| s.as_str()).unwrap_or("");
     match arg(3) {
         "mkfs" => ext2::mkfs(img, "test").unwrap(),
-        "work" => work(img, arg(4).parse().unwrap(), arg(5).parse().unwrap()),
+        "work" => work(kind, img, arg(4).parse().unwrap(), arg(5).parse().unwrap()),
         c => {
-            let mut fs = Fs::mount(img).unwrap();
-            eprintln!("{} blocks of {}, {} free, read-only: {}", fs.blocks, fs.bs, fs.free_blocks, fs.ro);
+            let mut fs = mount(kind, img);
+            let x = fs.space();
+            eprintln!("{}: {} blocks of {}, {} free, read-only: {}", fs.name(), x.blocks, x.bs, x.free, fs.read_only());
             match c {
-                "ls" => { let i = find(&mut fs, arg(4)); for e in fs.read_dir(i).unwrap() { println!("{} {} {}", e.1, e.2, e.0); } }
-                "cat" => { use std::io::Write; let i = find(&mut fs, arg(4)); std::io::stdout().write_all(&fs.read_file(i).unwrap()).unwrap(); }
-                "sum" => { let mut o = Vec::new(); walk(&mut fs, ext2::ROOT_INO, "", &mut o); for l in o { println!("{}", l); } }
+                "ls" => { let i = find(fs.as_mut(), arg(4)); for e in fs.read_dir(i).unwrap() { println!("{} {} {}", e.1, e.2, e.0); } }
+                "cat" => { use std::io::Write; let i = find(fs.as_mut(), arg(4)); std::io::stdout().write_all(&fs.read_file(i).unwrap()).unwrap(); }
+                "sum" => { let mut o = Vec::new(); let root = fs.root(); walk(fs.as_mut(), root, "", &mut o); for l in o { println!("{}", l); } }
                 "commit" => fs.commit().unwrap(),
                 _ => panic!("what?"),
             }
