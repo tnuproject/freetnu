@@ -113,6 +113,19 @@ static void proc_files(void) {
 }
 
 /* getaddrinfo asks one IPv6 socket for its address towards IPv6 and IPv4. */
+/* lsof accepts these tables only with the column names Linux gives them */
+static void net_tables(void) {
+    const struct { const char *file, *third; } t[] = {{"/proc/net/tcp", "rem_address"}, {"/proc/net/udp", "rem_address"}, {"/proc/net/tcp6", "remote_address"}, {"/proc/net/udp6", "remote_address"}};
+    int good = 1;
+    for (int i = 0; i < 4; i++) {
+        char l[512], a[40], b[40], c[40];
+        FILE *f = fopen(t[i].file, "r");
+        if (!f || !fgets(l, sizeof l, f) || sscanf(l, "%39s %39s %39s", a, b, c) != 3 || strcmp(b, "local_address") || strcmp(c, t[i].third)) good = 0;
+        if (f) fclose(f);
+    }
+    check("names of the columns in /proc/net/tcp and its like", good);
+}
+
 static void source_address(void) {
     int s = socket(AF_INET6, SOCK_DGRAM, 0); struct sockaddr_in6 six = { .sin6_family = AF_INET6, .sin6_port = htons(9), .sin6_addr = IN6ADDR_LOOPBACK_INIT }, me;
     struct sockaddr none = { .sa_family = AF_UNSPEC }; socklen_t l = sizeof me;
@@ -131,6 +144,7 @@ int main(void) {
     heap_of_threads();
     link_by_fd();
     proc_files();
+    net_tables();
     source_address();
     printf(failed ? "STEAMREG-FAILED %d of %d (%d-bit)\n" : "STEAMREG-OK %d/%d (%d-bit)\n", failed ? failed : ran, ran, (int)sizeof(void *) * 8);
     return failed != 0;
