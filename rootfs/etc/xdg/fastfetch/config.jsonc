@@ -1,0 +1,37 @@
+// What `fastfetch` shows on FreeTNU. Your own is ~/.config/fastfetch/config.jsonc.
+{
+  "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
+  // (colours as the terminal takes them: this version does not know #rrggbb)
+  "logo": {
+    "type": "file",
+    "source": "/usr/share/freetnu/logo.txt",
+    "color": { "1": "38;2;125;207;255", "2": "38;2;111;148;248", "3": "38;2;180;142;245", "4": "38;2;43;131;189", "5": "38;2;44;77;180", "6": "38;2;122;81;189" },
+    "padding": { "top": 1, "left": 1, "right": 3 }
+  },
+  "display": { "color": { "keys": "38;2;111;148;248", "title": "38;2;125;207;255" } },
+  "modules": [
+    "break",
+    "title",
+    "separator",
+    "os",
+    "host",
+    // uname says 6.6.0-freetnu-VERSION, for programs that look for a Linux version
+    { "type": "kernel", "format": "{sysname} {release~6}" },
+    "uptime",
+    { "type": "command", "key": "Packages", "shell": "/bin/sh", "text": "echo $(ls /var/tpkg/installed | wc -l) '(tpkg)'" },
+    "shell",
+    "display",
+    "de",
+    "wm",
+    "terminal",
+    "cpu",
+    "gpu",
+    "memory",
+    "disk",
+    "battery",
+    "poweradapter",
+    "locale",
+    "break",
+    "colors"
+  ]
+}

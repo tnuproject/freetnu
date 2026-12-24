@@ -16,11 +16,13 @@
 //! actual_brightness, bl_power, type}, /sys/bus/pci/devices/<addr>/power/
 //! {control, runtime_status}, and /proc/driver/gpu (a report for invidio).
 use crate::drivers::pci::{self, PciDevice};
+use crate::drivers::pcipower;
 use crate::fs::vfs::{self, Device, Kind};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
+use core::sync::atomic::{AtomicBool, Ordering};
 use spin::Mutex;
 
 pub struct Gpu {
@@ -126,7 +128,16 @@ pub fn export_symbols() {
 
 /// The image for a PCI device, from /lib/modules/freetnu/modules.pci
 /// (`vvvv:dddd name` per line, written with the images at build time).
+/// NVIDIA's are not listed one by one: nouveau looks at the chip itself. It
+/// has run on a simulated card only, so it is used where someone asked for it:
+/// with the package nouveau-firmware (or `gfx=nouveau`), and without NVIDIA's
+/// own driver.
 fn image_for(d: &PciDevice) -> Option<String> {
+    if d.vendor == 0x10DE {
+        let theirs = crate::cmdline_arg("nvidia") != Some("off") && vfs::lookup(&nvidia_dir(), true).is_ok();
+        let asked = vfs::lookup("/lib/firmware/nvidia/tu102", true).is_ok();
+        return if theirs || !asked || !crate::kmod::exists("nouveau") { None } else { Some(String::from("nouveau")) };
+    }
     let table = crate::kmod::read_table("modules.pci")?;
     let want = format!("{:04x}:{:04x}", d.vendor, d.device);
     core::str::from_utf8(&table).ok()?.lines().find_map(|l| {
@@ -146,6 +157,8 @@ pub fn load_driver() -> Result<(), i64> {
     r
 }
 
+fn nvidia_dir() -> String { format!("/lib/firmware/nvidia/{}", crate::compat::nvidia::VERSION) }
+
 /// The GPU that is not the display's in a laptop with two (Optimus), or an
 /// NVIDIA card of its own: NVIDIA's driver runs it if the system has the
 /// firmware that belongs to it (package nvidia-driver). Without it nothing
@@ -153,12 +166,22 @@ pub fn load_driver() -> Result<(), i64> {
 fn load_nvidia() {
     if matches!(policy(), Policy::Safe) || crate::cmdline_arg("nvidia") == Some("off") { return; }
     if !GPUS.lock().iter().any(|g| g.pci.vendor == 0x10DE) { return; }
-    let dir = format!("/lib/firmware/nvidia/{}", crate::compat::nvidia::VERSION);
+    if BOUND.lock().iter().any(|(n, _)| *n == "nouveau") { return; }
+    let dir = nvidia_dir();
     if vfs::lookup(&dir, true).is_err() {
         crate::klog!("gpu: an NVIDIA GPU is not used: {} is missing (invidio, or the package nvidia-driver)", dir);
         return;
     }
-    if crate::kmod::loaded("nvidia") || crate::kmod::load("nvidia").is_err() { return; }
+    if crate::kmod::loaded("nvidia") { return; }
+    // it may have been switched off to save energy
+    let cards: Vec<PciDevice> = GPUS.lock().iter().map(|g| g.pci).filter(|d| d.vendor == 0x10DE).collect();
+    for d in cards { for f in functions(&d) { if let Err(e) = pcipower::wake(at(&f)) { crate::klog!("gpu: cannot wake the NVIDIA GPU: {}", e); } } }
+    // NVIDIA's binary resource manager, where its package is installed; the
+    // one built from source otherwise, or with nvidia=open
+    let object = format!("{}/nv-kernel.o_binary", dir);
+    let closed = crate::cmdline_arg("nvidia") != Some("open") && vfs::lookup(&object, true).is_ok();
+    if closed && crate::kmod::load_with_object("nvidia", "nvidia-closed", &object).is_ok() { crate::klog!("gpu: the NVIDIA driver uses NVIDIA's binary resource manager"); }
+    else if crate::kmod::load("nvidia").is_err() { return; }
     let _ = crate::kmod::load("nvidia-modeset");
 }
 
@@ -171,7 +194,8 @@ fn load_display_driver() -> Result<(), i64> {
             match image_for(&d) {
                 Some(n) => n,
                 None => {
-                    crate::klog!("gpu: no driver image for {:04x}:{:04x}: the display stays on the firmware framebuffer", d.vendor, d.device);
+                    crate::klog!("gpu: no driver image for {:04x}:{:04x}: the display stays on the firmware framebuffer{}", d.vendor, d.device,
+                        if d.vendor == 0x10DE { " (drivers: invidio, or the package nouveau-firmware)" } else { "" });
                     return Ok(());
                 }
             }
@@ -223,6 +247,8 @@ fn intel_family(id: u16) -> (&'static str, u8) {
         0x7D00..=0x7DFF => ("Meteor Lake / Arrow Lake (Xe-LPG)", 14),
         0x6400..=0x64FF => ("Lunar Lake (Xe2)", 20),
         0xE200..=0xE2FF => ("Battlemage (Xe2)", 20),
+        0xB080..=0xB0BF => ("Panther Lake (Xe3)", 30),
+        0xFD80 | 0xFD81 => ("Wildcat Lake (Xe3)", 30),
         _ => ("unknown Intel GPU", 0),
     }
 }
@@ -401,30 +427,31 @@ fn apply(level: u32) -> bool {
 
 // ------------------------------------------------------------------ PCI power management
 
-fn pm_cap(d: &PciDevice) -> Option<u8> {
-    if pci::read32(d.bus, d.dev, d.func, 0x04) & (1 << 20) == 0 { return None; }
-    let mut p = (pci::read32(d.bus, d.dev, d.func, 0x34) & 0xFC) as u8;
-    for _ in 0..48 {
-        if p < 0x40 { return None; }
-        let v = pci::read32(d.bus, d.dev, d.func, p);
-        if v & 0xFF == 0x01 { return Some(p); }
-        p = ((v >> 8) & 0xFC) as u8;
-    }
-    None
-}
+fn at(d: &PciDevice) -> pcipower::At { (d.bus, d.dev, d.func) }
 
-pub fn power_state(d: &PciDevice) -> Option<u8> {
-    let c = pm_cap(d)?;
-    Some((pci::read32(d.bus, d.dev, d.func, c + 4) & 3) as u8)
-}
+/// 0 to 3: D0 to D3hot; 4: without power (D3cold).
+pub fn power_state(d: &PciDevice) -> Option<u8> { pcipower::state(at(d)) }
 
+/// The device alone, without what is above it. True if it is in that state now.
 pub fn set_power(d: &PciDevice, state: u8) -> bool {
-    let Some(c) = pm_cap(d) else { return false };
-    let v = pci::read32(d.bus, d.dev, d.func, c + 4);
-    pci::write32(d.bus, d.dev, d.func, c + 4, (v & !3) | state as u32);
-    crate::drivers::net::spin_ms(if state == 0 { 10 } else { 1 }); // D3hot -> D0 needs 10 ms
-    true
+    if state == 0 {
+        if let Err(e) = pcipower::wake(at(d)) { crate::klog!("pci: {}", e); return false; }
+        return true;
+    }
+    pcipower::sleep(&[at(d)], false);
+    power_state(d) == Some(state)
 }
+
+/// The GPUs work now, or did when the system started: their registers, and
+/// those of the ports they hang off, are remembered.
+pub fn remember() {
+    let list: Vec<PciDevice> = pci::DEVICES.lock().iter().filter(|d| d.class == 3).copied().collect();
+    for d in list { for f in functions(&d) { pcipower::save(at(&f)); } }
+}
+
+/// Whether switching a GPU off may take its supply away as well
+/// (power/d3cold_allowed): off until somebody asks for it.
+static COLD: AtomicBool = AtomicBool::new(false);
 
 /// The functions of a GPU's PCI device (the GPU and its HDMI audio).
 fn functions(d: &PciDevice) -> Vec<PciDevice> {
@@ -449,8 +476,9 @@ pub fn attr_read(id: u16) -> String {
             let Some(g) = gpus.get(gi) else { return String::new() };
             let st = power_state(&g.pci);
             match a {
-                0 => String::from(if st == Some(3) { "auto\n" } else { "on\n" }),
-                _ => String::from(match st { Some(0) => "active\n", Some(3) => "suspended\n", Some(_) => "suspending\n", None => "unsupported\n" }),
+                0 => String::from(if matches!(st, Some(3 | 4)) { "auto\n" } else { "on\n" }),
+                2 => format!("{}\n", COLD.load(Ordering::Relaxed) as u8),
+                _ => String::from(match st { Some(0) => "active\n", Some(3 | 4) => "suspended\n", Some(_) => "suspending\n", None => "unsupported\n" }),
             }
         }
         _ => String::new(),
@@ -475,20 +503,29 @@ pub fn attr_write(id: u16, data: &[u8]) -> i64 {
             data.len() as i64
         }
         n if n >= ATTR_PM => {
-            let pm = PM.lock();
-            let Some(&(gi, a)) = pm.get((n - ATTR_PM) as usize) else { return -22 };
+            let Some((gi, a)) = PM.lock().get((n - ATTR_PM) as usize).copied() else { return -22 };
+            if a == 2 {
+                let v = match s { "0" => false, "1" => true, _ => return -22 };
+                COLD.store(v, Ordering::Relaxed);
+                return data.len() as i64;
+            }
             if a != 0 { return -13; }
-            let gpus = GPUS.lock();
-            let Some(g) = gpus.get(gi) else { return -19 };
-            if g.boot { return -16; } // the display hangs off it
-            if bound_driver(&g.pci) == Some("nvidia") { return -16; } // its driver decides
+            let Some((d, boot, what)) = GPUS.lock().get(gi).map(|g| (g.pci, g.boot, format!("{} {}", g.vendor, g.family))) else { return -19 };
+            if boot { return -16; } // the display hangs off it
+            if bound_driver(&d) == Some("nvidia") { return -16; } // its driver decides
             let state = match s { "auto" => 3, "on" => 0, _ => return -22 };
             // audio function first when going down, GPU first when coming up
-            let mut f = functions(&g.pci);
-            if state == 3 { f.reverse(); }
-            for d in f { set_power(&d, state); }
-            crate::klog!("gpu: {:02x}:{:02x}.{} ({} {}) {}", g.pci.bus, g.pci.dev, g.pci.func, g.vendor, g.family,
-                if state == 3 { "powered down (D3hot)" } else { "powered up (D0)" });
+            let mut f: Vec<pcipower::At> = functions(&d).iter().map(at).collect();
+            let said = if state == 3 {
+                f.reverse();
+                if pcipower::sleep(&f, COLD.load(Ordering::Relaxed)) { "switched off (D3cold)" } else { "powered down (D3hot)" }
+            } else {
+                for x in f {
+                    if let Err(e) = pcipower::wake(x) { crate::klog!("gpu: cannot wake the {} GPU: {}", what, e); return -5; }
+                }
+                "powered up (D0)"
+            };
+            crate::klog!("gpu: {:02x}:{:02x}.{} ({}) {}", d.bus, d.dev, d.func, what, said);
             data.len() as i64
         }
         _ => -13,
@@ -501,7 +538,9 @@ pub fn brightness_step(up: bool) -> bool {
     if max == 0 { return false; }
     let step = (max / 16).max(1);
     let v = if up { (level + step).min(max) } else { level.saturating_sub(step).max(max / 100).max(1) };
-    apply(v)
+    let ok = apply(v);
+    if ok { crate::net::uevent("change", "/sys/class/backlight/intel_backlight", "backlight", "SOURCE=hotkey"); }
+    ok
 }
 
 pub fn report() -> String {
@@ -519,11 +558,12 @@ pub fn report() -> String {
     let _ = writeln!(s, "policy: {}", match policy() { Policy::Auto => String::from("auto"), Policy::Safe => String::from("safe"), Policy::Force(n) => format!("force {}", n) });
     let gpus = GPUS.lock();
     for g in gpus.iter() {
-        let st = match power_state(&g.pci) { Some(0) => "D0", Some(1) => "D1", Some(2) => "D2", Some(3) => "D3hot", _ => "?" };
+        let st = match power_state(&g.pci) { Some(0) => "D0", Some(1) => "D1", Some(2) => "D2", Some(3) => "D3hot", Some(4) => "D3cold", _ => "?" };
         let _ = writeln!(s, "gpu: {:02x}:{:02x}.{} vendor={} id={:04x}:{:04x} family=\"{}\" gen={} boot_display={} power={} driver={}",
             g.pci.bus, g.pci.dev, g.pci.func, g.vendor, g.pci.vendor, g.pci.device, g.family, g.gen, g.boot as u8, st,
             bound_driver(&g.pci).unwrap_or(if g.boot && fb { "simpledrm" } else { "none" }));
     }
+    for g in gpus.iter().filter(|g| !g.boot && g.pci.bus != 0) { s.push_str(&pcipower::report(at(&g.pci))); }
     s.push_str(&crate::compat::nvidia::report());
     let bl = BL.lock();
     let m = match bl.method { Method::None => "none", Method::PwmSpt => "pch-pwm", Method::PwmCnp => "pch-pwm-cnp", Method::Dpcd { .. } => "edp-aux-dpcd" };
@@ -577,6 +617,7 @@ pub fn init() {
         if cmd & 2 == 0 { pci::write32(g.pci.bus, g.pci.dev, g.pci.func, 0x04, cmd | 2); }
     }
     *GPUS.lock() = list;
+    remember();
     super::gfxsysfs::pci_devices(boot_device());
     match policy() {
         Policy::Auto => {}
@@ -600,12 +641,15 @@ pub fn init() {
     let gpus = GPUS.lock();
     let mut pm = PM.lock();
     for (i, g) in gpus.iter().enumerate() {
-        if g.boot || pm_cap(&g.pci).is_none() { continue; }
+        if g.boot || power_state(&g.pci).is_none() { continue; }
         let dir = format!("{}/power", super::gfxsysfs::pci_dir(&g.pci));
         let _ = vfs::mkdir_p(&dir, 0o755, 0, 0);
         pm.push((i, 0));
         attr_file(&format!("{}/control", dir), ATTR_PM + (pm.len() - 1) as u16, 0o644);
         pm.push((i, 1));
         attr_file(&format!("{}/runtime_status", dir), ATTR_PM + (pm.len() - 1) as u16, 0o444);
+        pm.push((i, 2));
+        let _ = vfs::mkdir_p(&super::gfxsysfs::pci_dir(&g.pci), 0o755, 0, 0);
+        attr_file(&format!("{}/d3cold_allowed", super::gfxsysfs::pci_dir(&g.pci)), ATTR_PM + (pm.len() - 1) as u16, 0o644);
     }
 }

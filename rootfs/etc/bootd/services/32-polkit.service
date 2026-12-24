@@ -1,0 +1,5 @@
+[Service]
+Description=Authorization D-Bus API for the desktop (tnu-polkitd)
+Type=simple
+Restart=on-failure
+Exec=/bin/tsh /etc/bootd/scripts/polkit.sh

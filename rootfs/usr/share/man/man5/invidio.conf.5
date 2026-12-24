@@ -46,13 +46,16 @@ in its place and logs the reason;
 .Dq invidio check
 then exits with status 1.
 .It Va dgpu
-.Ql on
+.Ql on ,
+.Ql off
 or
-.Ql off :
+.Ql deep :
 power of the discrete GPUs that do not drive the display, such as the
 NVIDIA GPU of a laptop with two GPUs.
 .Ql off
-puts them in the PCI power state D3hot.
+puts them in the PCI power state D3hot,
+.Ql deep
+takes their supply away as well.
 It is ignored, with a message, for a driver that runs only such a GPU.
 Any other value is reported as a problem.
 Without the key the power state is left as the firmware set it.

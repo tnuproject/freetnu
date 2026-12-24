@@ -442,7 +442,7 @@ static void t_covered(void) {
     FAILS(mount("d", "/mnt", "devtmpfs", 0, 0), EPERM);
     FAILS(mount("/dev/sda", "/mnt", "ext2", 0, 0), EPERM);
     FAILS(mount("o", "/mnt", "overlay", 0, 0), EPERM);
-    FAILS(mount("o", "/mnt", "cgroup2", 0, 0), ENODEV);
+    FAILS(mount("o", "/mnt", "cgroup2", 0, 0), EPERM);
     FAILS(mount("none", "/", 0, MS_SHARED | MS_REC, 0), EINVAL);
 }
 

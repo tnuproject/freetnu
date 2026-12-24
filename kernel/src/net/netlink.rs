@@ -220,10 +220,13 @@ fn state(n: &NetState, groups: u64) -> Vec<(u32, Vec<u8>, Vec<u8>)> {
 /// What the listeners were told last (NetState::told): their groups, and (group, key, message).
 pub type Told = (u64, Vec<(u32, Vec<u8>, Vec<u8>)>);
 
+/// A listener of NETLINK_ROUTE (NETLINK_KOBJECT_UEVENT has groups of its own).
+fn routes(s: &super::socket::Socket) -> bool { s.domain == super::socket::Domain::Netlink && s.proto != KOBJECT_UEVENT }
+
 /// Tell the listeners what is different from the last time. True if there was
 /// something to tell.
 pub fn notify(n: &mut NetState) -> bool {
-    let groups = n.sockets.values().filter(|s| s.domain == super::socket::Domain::Netlink).fold(0, |a, s| a | s.nl_groups);
+    let groups = n.sockets.values().filter(|s| routes(s)).fold(0, |a, s| a | s.nl_groups);
     if groups == 0 { if n.told.0 != 0 { n.told = (0, Vec::new()); } return false; }
     let now = state(n, groups);
     // a group nobody listened to until now starts from what there is
@@ -237,11 +240,63 @@ pub fn notify(n: &mut NetState) -> bool {
         if !before.iter().any(|x| x.0 == *g && x.1 == *k && x.2 == *b) { out.push((*g, msg(new_type(*g), 0, 0, 0, b))); }
     }
     if out.is_empty() { return false; }
-    for s in n.sockets.values_mut().filter(|s| s.nl_groups != 0) {
+    for s in n.sockets.values_mut().filter(|s| s.nl_groups != 0 && routes(s)) {
         for (g, m) in &out { if s.nl_groups & 1 << (g - 1) != 0 && s.nl_reply.len() < QUEUE_MAX { s.nl_reply.push_back(m.clone()); } }
     }
     true
 }
+
+// --------------------------------------------------------------- uevents
+
+/// NETLINK_KOBJECT_UEVENT: which devices came, went or changed. Group 1 has
+/// the kernel's messages, group 2 the same in the form in which udevd passes
+/// them on: there is no udevd here, and libudev may listen to either. The
+/// libudev of the desktop, libudev-zero, wants the kernel's in group 3.
+pub const KOBJECT_UEVENT: u32 = 15;
+
+static UEVENTS: spin::Mutex<Vec<(String, Vec<u8>)>> = spin::Mutex::new(Vec::new());
+static SEQNUM: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// A device came, went or changed: `path` is its directory in /sys, `props`
+/// lines of KEY=VALUE. They are sent at the next tick: the caller may hold
+/// any lock.
+pub fn uevent(action: &str, path: &str, subsystem: &str, props: &str) {
+    let dev = path.strip_prefix("/sys").unwrap_or(path);
+    let seq = SEQNUM.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+    let mut b = alloc::format!("ACTION={}\0DEVPATH={}\0SUBSYSTEM={}\0", action, dev, subsystem);
+    for l in props.lines().filter(|l| l.contains('=')) { b.push_str(l); b.push('\0'); }
+    b.push_str(&alloc::format!("SEQNUM={}\0", seq));
+    let mut q = UEVENTS.lock();
+    if q.len() < QUEUE_MAX { q.push((alloc::format!("{}@{}\0", action, dev), b.into_bytes())); }
+}
+pub fn uevents_waiting() -> bool { UEVENTS.try_lock().is_some_and(|q| !q.is_empty()) }
+pub fn seqnum() -> u64 { SEQNUM.load(core::sync::atomic::Ordering::Relaxed) }
+
+/// Hand the waiting messages to those who listen. True if somebody does.
+pub fn send_uevents(n: &mut NetState) -> bool {
+    let all = core::mem::take(&mut *UEVENTS.lock());
+    let mut any = false;
+    for s in n.sockets.values_mut().filter(|s| s.domain == super::socket::Domain::Netlink && s.proto == KOBJECT_UEVENT && s.nl_groups & 7 != 0) {
+        for (head, props) in &all {
+            if s.nl_reply.len() >= QUEUE_MAX { break; }
+            if s.nl_groups & 5 != 0 { let mut m = Vec::from(head.as_bytes()); m.extend_from_slice(props); s.nl_reply.push_back(m); }
+            if s.nl_groups & 2 != 0 {
+                // struct udev_monitor_netlink_header; the hashes are for packet
+                // filters, which nobody runs here: libudev looks again itself
+                let mut m = Vec::from(&b"libudev\0"[..]);
+                m.extend_from_slice(&0xFEED_CAFEu32.to_be_bytes());
+                for v in [40u32, 40, props.len() as u32, 0, 0, 0, 0] { m.extend_from_slice(&v.to_le_bytes()); }
+                m.extend_from_slice(props);
+                s.nl_reply.push_back(m);
+            }
+            any = true;
+        }
+    }
+    any
+}
+
+/// The group a message came by: the kernel's, or the other.
+pub fn uevent_group(m: &[u8]) -> u32 { if m.starts_with(b"libudev\0") { 2 } else { 1 } }
 
 // -------------------------------------------------------------- requests
 

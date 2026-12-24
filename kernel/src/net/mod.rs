@@ -38,7 +38,7 @@ use alloc::vec::Vec;
 use spin::Mutex;
 
 pub use addr::{IpAddr, SockAddr};
-pub use netlink::request as netlink_request;
+pub use netlink::{request as netlink_request, uevent};
 
 pub struct NetState {
     pub ifs: Vec<iface::Ifnet>,
@@ -171,8 +171,9 @@ pub fn poll() {
     if t % 1000 == 0 { n.arp.expire(); n.nd.expire(); n.frags.expire(now_ms()); n.icmp_tokens = ICMP_PER_SEC; ip6::periodic(n); }
     if t % 10_000 == 0 { n.filter.expire(); }
     n.drain_loopback();
+    let told = netlink::uevents_waiting() && netlink::send_uevents(n);
     // links, addresses and routes that changed by themselves or by an ioctl
-    if t % 50 == 0 && netlink::notify(n) { drop(g); crate::proc::event(); }
+    if t % 50 == 0 && netlink::notify(n) || told { drop(g); crate::proc::event(); }
 }
 
 impl NetState {

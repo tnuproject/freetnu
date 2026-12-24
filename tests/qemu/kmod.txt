@@ -7,7 +7,7 @@ WAIT assword
 SEND freetnu\n
 WAIT #
 SEND mkdir -p /mnt/d /lib/modules/freetnu; mount /dev/sda /mnt/d; cp /mnt/d/kmod/*.kmod /lib/modules/freetnu/; chown 0:0 /lib/modules/freetnu/*; chmod 644 /lib/modules/freetnu/*; cp /mnt/d/runas /mnt/d/kmodns /usr/bin/; L=/proc/sys/kernel/kmod_load; ls /lib/modules/freetnu | wc -l; echo R"DY" $(cat /proc/modules | wc -l)\n
-WAIT RDY 0
+WAIT RDY 2
 # the GPU's driver by its PCI id (modules.pci): what the boot unit gfx-driver asks for
 SEND echo "1234:1111 hello" > /lib/modules/freetnu/modules.pci; echo @gfx > $L; echo G"FX" $?; cat /proc/modules; echo @gfx > $L; echo G"FX2" $?\n
 WAIT GFX 0
@@ -52,6 +52,6 @@ WAIT USER 1
 WAIT user namespace: Operation not permitted
 WAIT NS 0
 SEND echo E"ND" $(cat /proc/modules | wc -l) $(grep -c "wx=0" /proc/modules) $(dmesg | grep -c -E "panic|page fault")\n
-WAIT END 3 3 0
+WAIT END 5 5 0
 SEND poweroff\n
 SLEEP 5

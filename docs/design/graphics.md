@@ -16,7 +16,8 @@ refuses another tree unless told). DRM core with GEM, TTM, the scheduler,
 atomic KMS, PRIME, sync files and syncobj; `i915` (OpenBSD: inteldrm), `amd`
 (amdgpu), `radeon` (radeondrm). The driver code is MIT, OpenBSD's Linux
 compatibility headers (`drm/include`) and `drm_linux.c` are ISC: both fit
-FreeTNU's BSD licence. Nothing is taken from Linux's own tree.
+FreeTNU's BSD licence. Two drivers that OpenBSD does not have come from Linux:
+section 12.
 
 Measured with `/usr/bin/clang --target=x86_64-unknown-openbsd -ffreestanding
 -mcmodel=kernel -mno-sse... -D_KERNEL -DMULTIPROCESSOR` against OpenBSD's own
@@ -416,11 +417,11 @@ virtio-gpu has no 3D). What can be shown, and how:
 NVIDIA's open kernel modules (MIT) consist of a large part that knows nothing
 of an operating system (`src/nvidia`, the resource manager; `src/nvidia-modeset`,
 displays) and a thin one for Linux. FreeTNU uses the first unchanged and has
-its own instead of the second. Nothing of NVIDIA's closed driver layers is used.
+its own instead of the second.
 
 - Repository `tnuproject/freetnu-nvidia`, submodule `kernel/compat/nvidia`.
   `tools/mknvidia.py` builds `nvidia.kmod` (13 MiB) and `nvidia-modeset.kmod`.
-  FreeTNU's side is `freetnu/{prim,os,nv,reg,modeset}.c` there and
+  FreeTNU's side is `freetnu/{prim,os,nv,reg,modeset,closed}.c` there and
   `kernel/src/compat/nvidia.rs`: `/dev/nvidiactl`, `/dev/nvidiaN`,
   `/dev/nvidia-modeset`, `/proc/driver/nvidia`.
 - Turing and later (GTX 16, RTX 20 on): the driver talks to NVIDIA's firmware
@@ -432,16 +433,50 @@ its own instead of the second. Nothing of NVIDIA's closed driver layers is used.
 - `nvidia-driver` has NVIDIA's Vulkan, OpenGL and EGL libraries, unchanged, in
   the tree of `glibc-runtime`: programs for glibc use them (`glibc-run`, Steam).
 - A driver that fails while it starts is given up without the other GPU's.
+- A GPU that does not start says why in `/proc/driver/nvidia/gpus/*/failure`,
+  in `/proc/driver/gpu` and through `invidio`. The start is tried twice, with a
+  function-level reset in between: a GPU that the system before this one left
+  half started refuses a second start until then.
 
-Tested in QEMU with a device that has the PCI identity and the chip id of a
-laptop RTX 3050 (`tests/qemu/fakepci.py --id 10de:25a2`, `tests/progs/nvtest.c`):
-the driver loads, names the GPU, answers its clients, reads the firmware, and
-stops at the card's BIOS, which the device does not have; the failure is
-reported and the system goes on. **Not tested: a real GPU.**
+**NVIDIA's binary resource manager** (`nv-kernel.o_binary` of the driver for
+Linux) can take the place of the one built from source. It is not part of
+FreeTNU: the package `nvidia-kernel-closed` has the file as NVIDIA published it,
+which its licence allows, and the kernel binds it to `nvidia-closed.kmod`,
+FreeTNU's side compiled for it, in memory (`load_object` in
+`kernel/src/kmod.rs`). It is a relocatable object for a kernel in the last
+2 GiB of the address space, so the two are mapped there, above the kernel. What
+differs from the open one: calls into it bring a stack of their own, calls
+through registers go through thunks, and it can run a GPU without the GSP
+firmware, which is what the second attempt does. `nvidia=open` on the command
+line leaves it out; `invidio setup --driver nvidia` and `nvidia-open` change
+between them.
+
+**Power** (`kernel/src/drivers/pcipower.rs`). An Optimus laptop switches the
+GPU's supply through ACPI: `_PR0`/`_PR3` of the PCI Express port above it name
+the power resource. Waking a GPU therefore goes from the root down: the port's
+supply, the port out of D3hot, the link, then the GPU's own supply, `_PS0`, D0,
+and its configuration registers, which are remembered at boot, before anything
+was switched off. Every step is checked, and what fails is named. Taking the
+supply away (`D3cold`) needs `d3cold_allowed` in the GPU's sysfs directory
+(`invidio power off --deep`).
+
+The registers above 0x100 (PCI Express) are read through memory, at the address
+in ACPI's MCFG table. Without them the resource manager took all-ones for the
+description of the GPU's virtual functions and gave that to the firmware.
+
+Tested in QEMU with a device that has the PCI identity, the chip id and the
+supply of a laptop RTX 3050 (`tests/qemu/devices/dev-testgpu.c` with the ACPI
+table of `tests/qemu/ssdt-gpu.py`; `tests/progs/nvtest.c`): both drivers load,
+wake the GPU out of D3hot and D3cold, name it, answer their clients, read the
+firmware, and stop at the card's BIOS, which the device does not have; the
+failure is reported and the system goes on. On a real laptop the open driver of
+0.5.5 loaded and the GPU did not start (an I/O error); what is described here
+under power, reset and registers is the answer to that. **Not tested: a real GPU
+that starts.**
 
 Missing: `nvidia-drm` (a render node and shared buffers, which a program needs
 to show in a window of the other GPU's desktop what the NVIDIA GPU drew), power
-saving while a program has the GPU open, `nvidia-uvm` (CUDA), ACPI methods.
+saving while a program has the GPU open, `nvidia-uvm` (CUDA).
 
 ## 11. Order of work
 
@@ -454,3 +489,64 @@ saving while a program has the GPU open, `nvidia-uvm` (CUDA), ACPI methods.
 4. With kbase merged: loader, `drm.kmod` + `bochs.kmod` in QEMU up to Plasma,
    then the three drivers as images; firmware packages; Mesa selection.
 5. User documents, PCI id coverage, ROADMAP entries for what was verified.
+
+## 12. Drivers that OpenBSD does not have: xe
+
+`xe` is Intel's driver for Lunar Lake, Battlemage and what comes after them. It
+is MIT, and it is written for the DRM of the same Linux version (6.18) that
+OpenBSD's code follows, so it runs on the core that is already there.
+
+- The files are in `kernel/compat/bsd/fromlinux/xe`. `tools/linux_sync.py` makes
+  them from Linux's: it changes the names that OpenBSD changes too (`mutex` to
+  `rwlock`, `page` to `vm_page`, the opposite meaning of `PAGE_MASK`). Changes of
+  FreeTNU are inside `#ifdef __FreeTNU__`. `linux_sync.py check` proves both.
+- Files that are not MIT are never copied. What the driver needs of them is
+  written again, from how it is used; `fromlinux/SYNC` marks them `own`.
+- `freetnu/drm/linux_drm.c` is what such a driver finds instead of Linux: PCI,
+  interrupts, the console, opening and closing. `fromlinux/xe.build` says what
+  goes into `xe.kmod`.
+- `xe` is the default from Lunar Lake on and for the cards (DG1, Arc), `i915` before.
+  `gfx=xe` on the kernel command line forces it for the older ones it knows
+  (Tiger Lake and later). `drm.debug=0x1e` makes the drivers say what they do.
+- Firmware: the package `xe-firmware`.
+
+Without: memory of the program used as a buffer (userptr), buffers imported from
+another GPU, observation counters, encrypted content (GSC proxy, PXP), a dump of
+the card's state after a hang, resizing of the memory window.
+
+Tested in QEMU on a simulated card (`tests/qemu/devices/dev-testxe.c`) as Lunar
+Lake, Battlemage, Panther Lake and Tiger Lake: start, firmware loading, memory,
+all engines, fences, recovery from a hang. **Not tested: a real card, and any
+picture on a real screen.**
+
+## 13. nouveau
+
+The community's driver for NVIDIA's cards, from Linux like `xe`, in
+`kernel/compat/bsd/fromlinux/nouveau`.
+
+- Linux's files with the MIT licence, and 53 headers written anew from how the
+  files use them, because Linux's name no licence. An error in one of them is an
+  error that Linux does not have: look there first.
+- `freetnu/drm/nouveau_entry.c` is the glue. Left out: AGP, Tegra, TV encoders on
+  I2C, sensors in `/sys`, shared virtual memory, PRIME import.
+- Chips from Ampere (GA10x) on are driven only through NVIDIA's firmware on the
+  card (GSP).
+- The kernel uses it for the chip that drives the screen when the package
+  `nouveau-firmware` is installed and NVIDIA's own driver is not, or with
+  `gfx=nouveau`. It is not the default because no real card has run it.
+- In a laptop with two chips it does not take the second one: there is one DRM
+  card at a time.
+
+Tested in QEMU on a simulated Kepler card (`tests/qemu/devices/dev-testnv.c`).
+The firmware path of Turing and later is not tested at all.
+
+## 14. Waiting in a driver
+
+The kernel runs with interrupts off. `DELAY()` therefore keeps out what the driver
+waits for when that comes from an interrupt or from another thread. OpenBSD's DRM
+turns `usleep_range()` into `DELAY()`; here it is `freetnu_usleep()`, which waits
+on the spot for the first 0.3 ms and then sleeps, 1 ms at a time.
+
+A driver that meets a fatal error while it attaches is not taken down again: it
+stays as it is, its interrupts and its access to memory are switched off, and the
+display stays with the firmware's framebuffer.

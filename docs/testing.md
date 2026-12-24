@@ -61,12 +61,57 @@ there: `python3 tests/qemu/ssdt.py ssdt.bin` writes the table. Then
     -acpitable sig=SSDT,rev=2,data=ssdt.bin -device testpad,addr=0x15
 
 and `tests/qemu/touchpad.txt`. What a real touchpad would not accept is printed
-as `pad: ERROR`.
+as `pad: ERROR`. `ssdt.py ssdt.bin 22` and `gsi=22` connect its interrupt to an
+input of the I/O APIC (without them the kernel has to ask by the clock);
+`vendor=0x1234` is another maker's; `noaddr=1300` leaves the controller without
+an address for the first 1300 ms, as the firmware of some laptops does.
+
+A whole laptop, to look at Plasma's power pages, is `dev-testlaptop.c`: battery,
+mains, lid and what an ASUS switches by WMI. Its table comes from
+`python3 tests/qemu/ssdt-laptop.py laptop.bin`; then
+
+    -acpitable sig=SSDT,rev=2,data=laptop.bin -device testlaptop,id=lap
+
+and in QEMU's monitor `qom-set /machine/peripheral/lap charge 6000` empties the
+battery (of 50000), `mains 1` and `state 2` plug it in. What the system sets
+(`limit`, `profile`, `light`) is printed on standard error.
+
+Intel's newer graphics (the `xe` driver) have `dev-testxe.c`, a card with the
+parts that a driver without a display talks to: two GTs, page tables, the GuC
+with its mailbox and command buffers, interrupts, and engines that run copies,
+fills and stores. `devid=` picks the chip: `0x64a0` Lunar Lake, `0xe20b,vram=1G`
+Battlemage, `0xb080` Panther Lake, `0x9a49` Tiger Lake. It draws nothing.
+`python3 tests/qemu/devices/mkxefw.py DIR` writes firmware files with valid
+headers and no code. `tests/qemu/xe.txt` then loads the driver and runs
+`tests/progs/xetest.c`: buffers, mappings, copies, fences, 500 batches in a row,
+and a batch that hangs. What a real card would not accept is printed as
+`xe: ERROR`.
+
+NVIDIA's cards of the Kepler generation (the `nouveau` driver) have
+`dev-testnv.c`: `-device nvidia-test`, with a video BIOS made on the spot, timers,
+interrupts, page tables, channels with semaphores and a copy engine, a monitor
+that answers over I2C, and a display that shows its picture in a console of
+QEMU's (`id=nv`, then `screendump FILE nv` in the monitor). It draws nothing by
+itself. `tests/qemu/nouveau.txt` loads the driver and runs
+`tests/progs/nouveautest.c`: copies both ways, more buffers than the card has
+memory, the older and the newer way to hand in commands, page flips and a cursor.
+Driver mistakes are printed as `nv: ERROR`. Newer cards need NVIDIA's firmware on
+the card, which nothing here simulates.
 
 USB devices that fail have `dev-testkbd.c`, a keyboard whose first `fail=N`
 control transfers end in an error and whose every `ioerr=N`th or `stall=N`th
 report does too. It prints what its lamps show. `tests/qemu/usb.txt` puts
 several of them on two controllers and behind a hub.
+
+`tests/qemu/cgroup.txt` checks control groups (`tests/progs/cgroup.c`), and
+`dev-testgpu.c` is the discrete GPU of a laptop, as far as its power goes: PCI
+Express, D3hot, a supply that the ACPI table of `tests/qemu/ssdt-gpu.py`
+switches, a reset. What a careful driver does not do is printed as `gpu: ERROR`.
+`tests/qemu/gpupower.txt` switches it off and on. With the package
+`nvidia-firmware` in the guest, `tests/progs/nvtest.c` starts NVIDIA's driver on
+it, which gets as far as the card's BIOS.
+
+`tests/progs/uevent.c` prints the messages about devices that come and go.
 
 `tests/qemu/run.sh ISO SCRIPT [QEMU ARGS]` runs a script and keeps the log in
 `build/test`. `REPO=all` serves `universev2/out` to the guest on port 4758;

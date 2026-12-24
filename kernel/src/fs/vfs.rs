@@ -37,7 +37,7 @@ pub enum Device {
 pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Cmdline, Mounts, Pci, Loadavg, SchedDebug, FreeDebug, Stat, Filesystems,
     NetDev, NetRoute, NetArp, NetTcp, NetUdp, NetTcp6, NetUdp6, NetIfInet6, NetIpv6Route, NetUnix, NetWireless, NetWlan, Gpu, Modules, AcpiDevices, SysvShm, SysvSem, Interrupts, Swaps, Partitions, RootImage, WlanDevs,
     PidStat(u32), PidStatus(u32), PidCmdline(u32), PidComm(u32), PidMaps(u32), PidEnviron(u32), PidStack(u32), PidMounts(u32),
-    PidMountinfo(u32), SysvMsg, Locks, PidLimits(u32), PidOom(u32), PidStatm(u32), PidChildren(u32), PidIo(u32), PidAuxZero(u32), /** how readily the memory killer takes it (-1000 never, 1000 first), the old scale */ PidOomAdj(u32), PidOomOld(u32), PidFdInfo(u32, u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32),
+    PidMountinfo(u32), SysvMsg, Locks, PidLimits(u32), PidOom(u32), PidCgroup(u32), PidStatm(u32), PidChildren(u32), PidIo(u32), PidAuxZero(u32), /** how readily the memory killer takes it (-1000 never, 1000 first), the old scale */ PidOomAdj(u32), PidOomOld(u32), PidFdInfo(u32, u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32),
     /// an attribute of /sys/class/net/<interface index>
     NetAttr(u32, u8),
     /// /proc/sys/debug/exception-trace
@@ -457,6 +457,7 @@ pub fn create_in(dir: &Arc<Node>, name: &str, kind: Kind, mode: u32, uid: u32, g
     crate::fs::persist::touch();
     if name.is_empty() { return Err(-17); }
     if name.len() > 255 { return Err(-36); }
+    if let Some(r) = crate::cgroup::make(dir, name, &kind, uid, gid) { return r; }
     ensure_dir(dir);
     let kind = match kind {
         Kind::File(d) if dir.ino == SHM_DIR_INO.load(Ordering::Relaxed) => match crate::mm::shm::ShmObj::from_bytes(&d) {
@@ -622,6 +623,7 @@ pub fn unlink(abs: &str, want_dir: bool) -> Result<(), i64> {
 pub fn unlink_in(dir: &Arc<Node>, name: &str, want_dir: bool) -> Result<(), i64> {
     crate::fs::persist::touch();
     if name.is_empty() { return Err(-16); } // EBUSY (root)
+    if let Some(r) = crate::cgroup::remove(dir, name, want_dir) { return r; }
     ensure_dir(dir);
     if dir.inner.lock().vol == super::overlay::OVERLAY { return super::overlay::unlink(dir, name, want_dir).inspect(|_| crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_DELETE | if want_dir { crate::fs::anonfd::IN_ISDIR } else { 0 })); }
     { let v = dir.inner.lock().vol; if v != 0 && crate::fs::volume::read_only(v) { return Err(-30); } }
@@ -656,6 +658,7 @@ pub fn unlink_in(dir: &Arc<Node>, name: &str, want_dir: bool) -> Result<(), i64>
 pub fn rename_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str) -> Result<(), i64> {
     crate::fs::persist::touch();
     if fname.is_empty() || tname.is_empty() { return Err(-16); }
+    if crate::cgroup::holds(fdir) || crate::cgroup::holds(tdir) { return Err(-1); }
     if tname.len() > 255 { return Err(-36); }
     if !tdir.is_dir() { return Err(-20); }
     ensure_dir(fdir);

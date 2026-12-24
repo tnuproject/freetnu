@@ -35,7 +35,7 @@
 .Op Ar value
 .Nm
 .Cm power
-.Op Cm on | off Op Fl -boot
+.Op Cm on | off Op Fl -deep Op Fl -boot
 .Nm
 .Cm report
 .Op Fl -proc-file Ar file
@@ -48,7 +48,7 @@
 shows the graphics adapters of the machine, lists the drivers that exist
 for them and says which of them this kernel can run, sets the chosen driver
 up, and controls the two things the kernel drives on graphics hardware
-today: the backlight of a laptop panel and the power of a discrete GPU that
+itself: the backlight of a laptop panel and the power of a discrete GPU that
 is not in use.
 .Pp
 Without a command,
@@ -57,45 +57,42 @@ acts as
 .Nm
 .Cm status .
 .Ss Graphics on FreeTNU
-The kernel has no driver for the acceleration hardware of any GPU.
-What it has is:
-.Bl -bullet
-.It
-the text console on the framebuffer that the firmware set up, at the
-resolution the firmware chose, and the same framebuffer as
-.Pa /dev/fb0 ;
-.It
-.Pa /dev/dri/card0 ,
-a mode setting (DRM/KMS) device on that framebuffer, which the kernel
-reports under the name
-.Ql simpledrm :
-one output at its fixed mode, buffers in main memory, page flips paced at
-60 Hz;
-.It
-the panel backlight of Intel integrated graphics, and PCI power management
-of a discrete GPU.
+The kernel starts with the framebuffer that the firmware set up, at the
+resolution the firmware chose.
+Programs get it as
+.Pa /dev/fb0
+and as the mode setting device
+.Pa /dev/dri/card0
+with one output, which is called
+.Ql simpledrm .
+Then it loads the driver image for the graphics chip that shows the picture,
+if there is one in
+.Pa /lib/modules/freetnu :
+i915 and xe for Intel, amdgpu and radeon for AMD.
+With such a driver the chip draws, resolutions can be changed, and external
+screens work.
+Without one everything is drawn by the processor: OpenGL by Mesa llvmpipe,
+Vulkan by Mesa lavapipe.
+The driver of that arrangement is called
+.Ql software .
+.Pp
+NVIDIA cards from Turing on
+.Pq GTX 16, RTX 20
+have two drivers, which need NVIDIA's packages:
+.Bl -tag -width nvidia-open
+.It Ql nvidia-open
+is built from NVIDIA's open kernel modules and comes with the kernel;
+.It Ql nvidia
+is NVIDIA's binary resource manager
+.Pq package nvidia-kernel-closed ,
+which the kernel binds to its own layer when it starts.
+It can run a card without the firmware processor that the open one depends on.
 .El
 .Pp
-Everything is therefore drawn by the processor: OpenGL by Mesa llvmpipe,
-Vulkan by Mesa lavapipe, the Plasma desktop by KWin with QPainter
-compositing.
-The driver of this arrangement is called
-.Ql software
-and is the only one that can be set up.
-.Pp
-The drivers i915, xe, amdgpu and nouveau are parts of the Linux kernel
-that have not been ported.
-The proprietary NVIDIA driver, and NVIDIA's open kernel modules, are
-modules for the Linux kernel.
-FreeTNU has its own kernel, which offers programs the Linux system call
-interface
-.Pq see Xr linux 7
-but has neither the Linux module interface nor a module loader, so they
-cannot be loaded.
-.Nm
-lists these drivers as unsupported with the reason, and prints, as
-information for an NVIDIA GPU, which branch of NVIDIA's driver supports it
-on Linux.
+They run the card that a laptop has besides the one of its display, too:
+.Dl nvidia-run Ar program
+Setting one of them up starts the card, and says why if it does not start.
+Changing from one to the other takes a restart.
 .Ss Commands
 .Bl -tag -width Ds
 .It Cm status
@@ -205,7 +202,7 @@ The first directory of
 is used; writing it needs root.
 .Cm bl
 is another name of this command.
-.It Cm power Op Cm on | off Op Fl -boot
+.It Cm power Op Cm on | off Op Fl -deep Op Fl -boot
 Without an argument, list the discrete GPUs that do not drive the display
 and whether each is on, off or cannot be controlled.
 .Cm off
@@ -218,6 +215,11 @@ file;
 writes
 .Ql on .
 A GPU that a kernel driver uses is not powered off.
+With
+.Fl -deep
+the supply of the GPU is taken away as well
+.Pq D3cold ,
+where the firmware has a switch for it.
 With
 .Fl -boot
 the choice is also stored as
@@ -550,12 +552,13 @@ the driver becomes usable when a kernel reports
 .Ql nouveau :
 .Bd -literal -offset indent
 id=nouveau
-title=nouveau (open source, Linux kernel)
+title=nouveau (the community's driver, from Linux)
 match=10de:*
 kernel=nouveau
-priority=50
-packages=mesa-dri-gallium mesa-egl mesa-gbm mesa-gl mesa-gles
-unsupported=The nouveau driver has not been ported to FreeTNU.
+priority=5
+packages=nouveau-firmware mesa-dri-gallium mesa-egl mesa-gbm mesa-gl mesa-gles
+conflicts=nvidia-driver nvidia-kernel-closed nvidia-firmware
+unsupported=This FreeTNU has no nouveau driver image.
 .Ed
 .Sh DIAGNOSTICS
 .Bl -diag

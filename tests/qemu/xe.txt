@@ -1,0 +1,23 @@
+# The xe driver on the simulated Intel graphics of devices/dev-testxe.c (docs/testing.md), on the minimal ISO:
+#   -m 4G -vga vmware -device intel-xe-test,addr=0x10[,devid=0xe20b,vram=1G | ,devid=0xb080 | ,devid=0x9a49]
+# /dev/sda has build/kmods/{drm,xe}.kmod, modules.pci, xetest and the firmware of devices/mkxefw.py
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d /lib/modules/freetnu /lib/firmware; mount /dev/sda /mnt/d; cp /mnt/d/kmods/* /lib/modules/freetnu/; cp -r /mnt/d/fw/* /lib/firmware/; echo A"0"\n
+WAIT A0
+SEND echo xe > /proc/sys/kernel/kmod_load; dmesg | grep -c "bound to xe"; ls /dev/dri; echo A"1" $?\n
+WAIT renderD128
+WAIT A1 0
+SEND /mnt/d/xetest; echo A"2" $?\n
+WAIT checks passed
+WAIT A2 0
+# a batch that never ends: the engine is reset, and what comes after it works
+SEND /mnt/d/xetest hang; echo A"3" $?\n
+WAIT checks passed
+WAIT A3 0
+SEND /mnt/d/xetest | tail -1; dmesg | grep -ciE "panic|page fault|KERNEL BUG"; echo A"4"\n
+WAIT checks passed
+WAIT A4

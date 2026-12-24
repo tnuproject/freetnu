@@ -5,7 +5,7 @@ WAIT assword
 SEND freetnu\n
 WAIT #
 # 1. the suite with the sample machines
-SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d; sh /mnt/d/run.sh; echo S"UITE"\n
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d; cp /mnt/d/invidio /usr/bin/; sh /mnt/d/run.sh; echo S"UITE"\n
 WAIT invidio tests: all passed
 WAIT SUITE
 # 2. the real adapter: detected, software rendering in use since boot
@@ -40,8 +40,8 @@ SEND clear; echo nonsense > /etc/invidio/drivers.d/bad.conf; invidio drivers --t
 WAIT bad.conf: line 1: expected key=value
 WAIT status=0
 # 5. the configured driver is gone (another kernel, another GPU): the boot
-#    service falls back to software rendering, says so, and check fails
-SEND clear; echo driver=nouveau > /etc/invidio.conf; bootctl restart invidio; sleep 2; cat /run/invidio/active /run/invidio/env.sh; dmesg | grep invidio; invidio; invidio check; echo status=$?\n
+#    service (invidio boot) falls back to software rendering, says so, and check fails
+SEND clear; echo driver=nouveau > /etc/invidio.conf; invidio boot; sleep 2; cat /run/invidio/active /run/invidio/env.sh; dmesg | grep invidio; invidio; invidio check; echo status=$?\n
 WAIT driver=software
 WAIT problem=driver 'nouveau' is not usable
 WAIT LIBGL_ALWAYS_SOFTWARE=1
@@ -49,7 +49,7 @@ WAIT falling back to software rendering
 WAIT in use: software
 WAIT Driver 'nouveau' is not usable
 WAIT status=1
-SEND clear; invidio setup -y --driver software && bootctl restart invidio; sleep 2; cat /run/invidio/active; invidio check; echo status=$?\n
+SEND clear; invidio setup -y --driver software && invidio boot; sleep 2; cat /run/invidio/active; invidio check; echo status=$?\n
 WAIT driver=software
 WAIT is usable
 WAIT status=0

@@ -1,0 +1,108 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 24, 2026
+.Dt TNU-POLKITD 8
+.Os
+.Sh NAME
+.Nm tnu-polkitd
+.Nd authorization service for the desktop (org.freedesktop.PolicyKit1)
+.Sh SYNOPSIS
+.Nm /usr/libexec/tnu-polkitd
+.Sh DESCRIPTION
+.Nm
+is the PolicyKit authority of FreeTNU.
+Programs that do something as root on behalf of a user, such as the helpers
+of Plasma for the charge limit of the battery, the clock or the fonts, ask it
+whether that user may.
+It answers on the D-Bus system bus under the name
+.Li org.freedesktop.PolicyKit1 ,
+object
+.Pa /org/freedesktop/PolicyKit1/Authority .
+.Pp
+.Nm
+takes no arguments.
+It is started at boot by the unit
+.Li 32-polkit
+of
+.Xr bootd 8 ,
+through
+.Pa /etc/bootd/scripts/polkit.sh ,
+which does nothing when the D-Bus daemon is not installed.
+.Ss How it decides
+Every action has an entry in a file of
+.Pa /usr/share/polkit-1/actions ,
+which the package of the program brings.
+The entry has one answer for the user of the desktop session
+.Pq Li allow_active
+and one for everybody else
+.Pq Li allow_any :
+.Bl -tag -width "auth_admin_keep" -offset indent
+.It Li yes
+Allowed.
+.It Li no
+Refused.
+.It Li auth_self
+After the user types their password.
+.It Li auth_admin
+After somebody who administers the computer types theirs: the user, if
+.Xr sudoers 5
+lets them run everything, otherwise one of those it does.
+.It Li auth_self_keep , auth_admin_keep
+The same, and the answer counts for this action for five minutes.
+.El
+.Pp
+Root may do everything.
+No password is asked from an administrator whom a rule of
+.Xr sudoers 5
+with
+.Ql NOPASSWD
+frees from it, or whose account has none.
+Only root may ask about other users.
+.Ss The password
+.Nm
+never sees it.
+It asks the agent of the user's session, a window of the desktop, and that
+starts
+.Pa /usr/lib/polkit-1/polkit-agent-helper-1 ,
+a program with the rights of root that checks the password and tells
+.Nm
+whose it was.
+Without an agent, or if the program that asks wants no questions, the answer
+is that a password would be needed.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /usr/share/polkit-1/actions/*.policy
+The actions; read again when the directory changes.
+.It Pa /etc/sudoers , /etc/sudoers.d/
+Who administers the computer.
+.It Pa /usr/lib/polkit-1/polkit-agent-helper-1
+Checks the password.
+.It Pa /etc/dbus-1/system.d/org.freedesktop.PolicyKit1.tnu.conf
+Who may own and call the name.
+.It Pa /etc/bootd/services/32-polkit.service , /etc/bootd/scripts/polkit.sh
+How it is started.
+.It Pa /var/log/bootd/32-polkit.log
+Its messages.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 1 when it cannot reach the bus or own its name, and when the bus goes
+away.
+.Sh DIAGNOSTICS
+The kernel log
+.Pq Xr dmesg 8
+has
+.Dq "polkit: ACTION for USER: allowed after a password"
+or
+.Dq refused
+for every question that was put to somebody.
+.Sh COMPATIBILITY
+Rules in JavaScript
+.Pq Pa /etc/polkit-1/rules.d
+are not read, a session that is not in front is treated as none, and
+.Li EnumerateTemporaryAuthorizations
+gives an empty list.
+.Sh SEE ALSO
+.Xr pkexec 1 ,
+.Xr sudoers 5 ,
+.Xr sudo 8 ,
+.Xr tnu-logind 8

@@ -244,6 +244,7 @@ fn sys_statfs(path: Option<u64>, fd: Option<u64>, out: u64) -> i64 {
         let at = match upath_at(AT_FDCWD, p, true) { Ok(x) => x, Err(e) => return e };
         match at.node() { Ok(n) => (Some(n), at.flags(), magic(&at.path)), Err(e) => return e }
     } else { match get_fd(fd.unwrap()) { Ok(f) => { let n = file::node_of(&f); let g = f.lock(); (n, g.at.as_ref().map_or(0, |a| a.last().mnt.flags()), magic(&g.path)) } Err(e) => return e } };
+    let pseudo = if node.as_ref().is_some_and(crate::cgroup::holds) { 0x6367_7270 } else { pseudo };
     let procfs = node.as_ref().map(|n| matches!(n.inner.lock().kind, Kind::Proc(_)) || n.ino == vfs::PROC_ROOT_INO.load(core::sync::atomic::Ordering::Relaxed)).unwrap_or(false);
     let (total, free) = crate::mm::pmm::stats();
     let mut s = [0i64; 15];
@@ -318,6 +319,9 @@ pub fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32)
             n
         }
         Err(ENOENT) if flags & O_CREAT != 0 => {
+            // the files of /sys and /proc are the kernel's: programs look whether one is
+            // there by opening it, and must not make it that way
+            if at.pos_none() && ["/sys", "/proc"].iter().any(|d| mount::beneath(&at.path, d).is_some()) && !["/sys/fs", "/sys/firmware/efi", "/sys/kernel/debug"].iter().any(|d| mount::beneath(&at.path, d).is_some()) { return EACCES; }
             let n = match at.creatable().and_then(|(d, n)| vfs::create_in(&d, &n, Kind::File(Vec::new()), mode & 0o7777 & !umask(), uid, gid)) { Ok(n) => n, Err(e) => return e };
             created = true;
             at.created(n.clone());

@@ -27,6 +27,7 @@ use crate::mm::devmap::{self, Cache, DevPager, Fault};
 use crate::mm::paging::{AddressSpace, Backing, Vma};
 use crate::mm::{contig, kva, pmm};
 use crate::syscall::{put_bytes, uslice};
+use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -147,6 +148,16 @@ extern "C" fn user_enter(space: *const c_void, va: u64, pa: u64, prot: c_int, c:
     devmap::enter(sp, va, pa, prot as u32, cache(c)) as c_int
 }
 extern "C" fn user_revoke(pa: u64) { devmap::revoke(pa); }
+
+/// The current program's address space, to write to it later from a thread
+/// of a driver; NULL in a thread of the kernel. To be given back.
+extern "C" fn space_get() -> *const c_void { crate::proc::current_space().map_or(core::ptr::null(), |s| Arc::into_raw(s) as *const c_void) }
+extern "C" fn space_put(space: *const c_void) { if !space.is_null() { drop(unsafe { Arc::from_raw(space as *const AddressSpace) }); } }
+extern "C" fn space_write(space: *const c_void, va: u64, buf: *const u8, len: usize) -> c_int {
+    let Some(sp) = (unsafe { (space as *const AddressSpace).as_ref() }) else { return 0 };
+    sp.write(va, unsafe { core::slice::from_raw_parts(buf, len) }) as c_int
+}
+extern "C" fn in_program() -> c_int { crate::proc::current_space().is_some() as c_int }
 
 /// Map an object into the current program (uvm_map): the address, or 0.
 /// Takes over one reference to the object if it succeeds.
@@ -418,7 +429,7 @@ extern "C" fn connectors(list: *const CConnector, n: usize) {
         name: super::bsd::cstr(c.name), connected: c.connected != 0, enabled: c.enabled != 0,
         edid: if c.edid.is_null() { &[] } else { unsafe { core::slice::from_raw_parts(c.edid, c.edid_len) } }, modes: m,
     }).collect();
-    gfxsysfs::set_connectors(&parent, 0, &all);
+    if gfxsysfs::set_connectors(&parent, 0, &all) { crate::net::uevent("change", &format!("{}/drm/card0", parent.dir()), "drm", "HOTPLUG=1\nMAJOR=226\nMINOR=0\nDEVNAME=dri/card0\nDEVTYPE=drm_minor"); }
     crate::proc::event();
 }
 
@@ -432,10 +443,16 @@ extern "C" fn framebuffer(va: u64, width: c_int, height: c_int, stride: c_int, d
 /// ACPI table number `n` as mapped memory, or null after the last.
 extern "C" fn acpi_table(n: c_int) -> *const u8 { crate::drivers::acpi::table(n as usize).map_or(core::ptr::null(), |t| t as *const u8) }
 
+/// Bytes of the framebuffer the firmware left: amdgpu keeps them out of what
+/// it gives to programs until it has a picture of its own.
+extern "C" fn efifb_stolen() -> usize { crate::drivers::fbdev::info().map_or(0, |f| f.pitch as usize * f.height as usize) }
+
 pub fn export_symbols() {
     for (n, a) in [
         ("freetnu_gfx_register", register as *const () as usize), ("freetnu_gfx_card_up", card_up as *const () as usize), ("freetnu_gfx_connectors", connectors as *const () as usize),
         ("freetnu_gfx_framebuffer", framebuffer as *const () as usize), ("freetnu_gfx_user_enter", user_enter as *const () as usize), ("freetnu_gfx_user_revoke", user_revoke as *const () as usize),
+        ("efifb_stolen", efifb_stolen as *const () as usize), ("freetnu_option_num", super::bsd::freetnu_option_num as *const () as usize),
+        ("freetnu_gfx_space_get", space_get as *const () as usize), ("freetnu_gfx_space_put", space_put as *const () as usize), ("freetnu_gfx_space_write", space_write as *const () as usize), ("freetnu_gfx_in_program", in_program as *const () as usize),
         ("freetnu_gfx_user_map", user_map as *const () as usize), ("freetnu_gfx_page_free", page_free as *const () as usize), ("freetnu_gfx_memory", memory as *const () as usize),
         ("freetnu_gfx_page_fill", set_page_fill as *const () as usize), ("freetnu_gfx_fpu_enter", fpu_enter as *const () as usize), ("freetnu_gfx_fpu_exit", fpu_exit as *const () as usize),
         ("freetnu_gfx_flush_caches", flush_caches as *const () as usize), ("freetnu_gfx_fd_reserve", fd_reserve as *const () as usize), ("freetnu_gfx_fd_set", fd_set as *const () as usize),

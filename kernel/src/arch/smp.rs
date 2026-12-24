@@ -307,21 +307,101 @@ global_asm!(
     "call ap_main",
     "2: hlt",
     "jmp 2b",
+    ".global ap_helper",
+    "ap_helper:",
+    "cli",
+    "mov rsp, [rdi + 24]",
+    "xor rbp, rbp",
+    "call ap_help",
+    "ud2",
 );
-extern "C" { fn ap_trampoline(); }
+extern "C" { fn ap_trampoline(); fn ap_helper(); }
 
 const AP_STACK: usize = 64 * 1024;
+
+/// Stages of a processor that helps during boot: not asked, on its way, at
+/// work, done and waiting for `start_aps`, let in.
+const ASKED: u32 = 1; const WORKS: u32 = 2; const WAITS: u32 = 3; const LET_IN: u32 = 4;
+static HELP: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
+static HELP_WITH: AtomicU64 = AtomicU64::new(0);
+
+fn cpu_limit() -> usize { crate::cmdline_arg("maxcpus").and_then(|v| v.parse::<usize>().ok()).unwrap_or(MAX_CPUS).clamp(1, MAX_CPUS) }
+
+fn save_modes() {
+    CR0.store(cpu::read_cr0(), Ordering::SeqCst);
+    CR4.store(cpu::read_cr4(), Ordering::SeqCst);
+    EFER.store(unsafe { cpu::rdmsr(0xC000_0080) }, Ordering::SeqCst);
+    PAT.store(unsafe { cpu::rdmsr(0x277) }, Ordering::SeqCst);
+}
+fn load_modes() {
+    unsafe {
+        cpu::write_cr3(crate::mm::paging::kernel_pml4());
+        cpu::wrmsr(0xC000_0080, EFER.load(Ordering::SeqCst));
+        cpu::write_cr0(CR0.load(Ordering::SeqCst));
+        cpu::write_cr4(CR4.load(Ordering::SeqCst));
+        cpu::wrmsr(0x277, PAT.load(Ordering::SeqCst));
+    }
+}
+
+/// Do a long piece of the boot on every processor. `work(n)` runs on each of
+/// them at the same time (n: 0 here, up to `MAX_CPUS` - 1) and returns when
+/// nothing is left to take. The others have no interrupts, no traps and no
+/// per-CPU data yet: `work` only computes, in memory that is there already.
+/// They wait for `start_aps` afterwards.
+pub fn everybody(work: fn(usize)) {
+    let r = if crate::cmdline_arg("nosmp").is_some() { None } else { crate::limine::MP.response() };
+    if let Some(r) = r.filter(|_| HELP_WITH.load(Ordering::SeqCst) == 0) {
+        save_modes();
+        HELP_WITH.store(work as usize as u64, Ordering::SeqCst);
+        let (max, mut next) = (cpu_limit(), 1);
+        for i in 0..r.cpu_count as usize {
+            let info = unsafe { &mut **r.cpus.add(i) };
+            if info.lapic_id == r.bsp_lapic_id { continue; }
+            if next >= max { break; }
+            let c = cpu(next);
+            c.lapic_id = info.lapic_id;
+            c.idle_stack_top = new_stack();
+            info.extra_argument = c.idle_stack_top;
+            HELP[next].store(ASKED, Ordering::SeqCst);
+            info.goto_address.store(ap_helper as usize as u64, Ordering::SeqCst);
+            next += 1;
+        }
+    }
+    work(0);
+    // who is still on the way has nothing left to do
+    for h in &HELP {
+        let _ = h.compare_exchange(ASKED, WAITS, Ordering::SeqCst, Ordering::SeqCst);
+        while h.load(Ordering::Acquire) == WORKS { core::hint::spin_loop(); }
+    }
+}
+
+#[no_mangle]
+extern "C" fn ap_help(info: *const MpInfo) -> ! {
+    let lapic = unsafe { (*info).lapic_id };
+    load_modes();
+    let idx = (1..MAX_CPUS).find(|&i| HELP[i].load(Ordering::Acquire) != 0 && cpu(i).lapic_id == lapic).unwrap_or(0);
+    if idx == 0 { loop { cpu::cli(); cpu::hlt(); } }
+    if HELP[idx].compare_exchange(ASKED, WORKS, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        let work: fn(usize) = unsafe { core::mem::transmute(HELP_WITH.load(Ordering::SeqCst) as usize) };
+        work(idx);
+        HELP[idx].store(WAITS, Ordering::SeqCst);
+    }
+    while HELP[idx].load(Ordering::Acquire) != LET_IN { core::hint::spin_loop(); }
+    ap_main(info)
+}
+
+fn new_stack() -> u64 {
+    let stack = alloc::vec![0u8; AP_STACK].leak();
+    (stack.as_ptr() as u64 + AP_STACK as u64) & !0xF
+}
 
 /// Start the application processors (after init is running).
 pub fn start_aps() {
     if crate::cmdline_arg("nosmp").is_some() { crate::klog!("smp: disabled (nosmp)"); return; }
     if !super::lapic::setup_for_smp(super::pit::HZ) { crate::klog!("smp: no usable local APIC, staying on one CPU"); return; }
     let Some(r) = crate::limine::MP.response() else { crate::klog!("smp: the bootloader started no other CPUs"); return };
-    let max = crate::cmdline_arg("maxcpus").and_then(|v| v.parse::<usize>().ok()).unwrap_or(MAX_CPUS).clamp(1, MAX_CPUS);
-    CR0.store(cpu::read_cr0(), Ordering::SeqCst);
-    CR4.store(cpu::read_cr4(), Ordering::SeqCst);
-    EFER.store(unsafe { cpu::rdmsr(0xC000_0080) }, Ordering::SeqCst);
-    PAT.store(unsafe { cpu::rdmsr(0x277) }, Ordering::SeqCst);
+    let max = cpu_limit();
+    save_modes();
     cpu(0).lapic_id = r.bsp_lapic_id;
     cpu(0).cr3.store(cpu::read_cr3(), Ordering::SeqCst);
     let n = r.cpu_count as usize;
@@ -333,13 +413,16 @@ pub fn start_aps() {
         let c = cpu(next);
         c.id = next as u64;
         c.lapic_id = info.lapic_id;
-        let stack = alloc::vec![0u8; AP_STACK].leak();
-        let top = (stack.as_ptr() as u64 + AP_STACK as u64) & !0xF;
-        c.idle_stack_top = top;
-        let info = unsafe { &mut **r.cpus.add(i) };
-        info.extra_argument = top;
         COUNT.store(next + 1, Ordering::SeqCst);
-        info.goto_address.store(ap_trampoline as usize as u64, Ordering::SeqCst);
+        if HELP[next].load(Ordering::SeqCst) != 0 {
+            // it helped with the boot image and waits
+            HELP[next].store(LET_IN, Ordering::SeqCst);
+        } else {
+            c.idle_stack_top = new_stack();
+            let info = unsafe { &mut **r.cpus.add(i) };
+            info.extra_argument = c.idle_stack_top;
+            info.goto_address.store(ap_trampoline as usize as u64, Ordering::SeqCst);
+        }
         // wait for it to come up before starting the next one
         let t0 = super::pit::uptime_us();
         while !c.online.load(Ordering::Acquire) && super::pit::uptime_us() - t0 < 1_000_000 { core::hint::spin_loop(); }
@@ -361,12 +444,8 @@ extern "C" fn ap_main(info: *const MpInfo) -> ! {
     let lapic = unsafe { (*info).lapic_id };
     let idx = (1..count()).find(|&i| cpu(i).lapic_id == lapic).unwrap_or(0);
     let c = cpu(idx);
+    load_modes();
     unsafe {
-        cpu::write_cr3(crate::mm::paging::kernel_pml4());
-        cpu::wrmsr(0xC000_0080, EFER.load(Ordering::SeqCst));
-        cpu::write_cr0(CR0.load(Ordering::SeqCst));
-        cpu::write_cr4(CR4.load(Ordering::SeqCst));
-        cpu::wrmsr(0x277, PAT.load(Ordering::SeqCst));
         if crate::proc::xsave_on() {
             let x = crate::proc::xcr0();
             asm!("xsetbv", in("ecx") 0u32, in("eax") x as u32, in("edx") (x >> 32) as u32, options(nostack));

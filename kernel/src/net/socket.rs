@@ -498,7 +498,8 @@ pub fn recv(s: &SocketRef, f: &FileRef, buf: &mut [u8], flags: u32, nonblock: bo
                 let k = msg.len().min(buf.len());
                 buf[..k].copy_from_slice(&msg[..k]);
                 let mut from = alloc::vec![0u8; 12]; from[0] = 16;
-                return Ok(RecvResult { n: if flags & MSG_TRUNC != 0 { msg.len() as i64 } else { k as i64 }, from: Some(from), fds: Vec::new(), truncated: k < msg.len(), pktinfo: None, cred: None });
+                if so.proto == super::netlink::KOBJECT_UEVENT { from[8..12].copy_from_slice(&super::netlink::uevent_group(&msg).to_le_bytes()); }
+                return Ok(RecvResult { n: if flags & MSG_TRUNC != 0 { msg.len() as i64 } else { k as i64 }, from: Some(from), fds: Vec::new(), truncated: k < msg.len(), pktinfo: None, cred: so.passcred.then_some((0, 0, 0)) });
             }
             _ => {}
         }

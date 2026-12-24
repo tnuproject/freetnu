@@ -41,6 +41,9 @@ pub fn flock(fd: i32, op: i32) -> i64 { unsafe { syscall3(73, fd as u64, op as u
 pub fn fsync(fd: i32) -> i64 { unsafe { syscall3(74, fd as u64, 0, 0) } }
 pub fn lseek(fd: i32, off: i64, whence: u32) -> i64 { unsafe { syscall3(SYS_LSEEK, fd as u64, off as u64, whence as u64) } }
 pub fn brk(addr: u64) -> u64 { unsafe { syscall3(SYS_BRK, addr, 0, 0) as u64 } }
+#[repr(C)]
+pub struct PollFd { pub fd: i32, pub events: u16, pub revents: u16 }
+pub fn poll(p: &mut [PollFd], ms: i32) -> i64 { unsafe { syscall3(7, p.as_mut_ptr() as u64, p.len() as u64, ms as i64 as u64) } }
 /// Is there something to read within `ms` milliseconds?
 pub fn readable(fd: i32, ms: i32) -> bool {
     let mut p = (fd as u32 as u64) | 1 << 32; // struct pollfd: fd, POLLIN, revents

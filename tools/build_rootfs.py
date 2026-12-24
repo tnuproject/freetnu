@@ -6,7 +6,7 @@
 * builds the sample tpkg repository
 * writes build/initrd.tar with correct ownership and permissions
 """
-import gzip, hashlib, io, os, re, shutil, subprocess, sys, tarfile, time
+import glob, gzip, hashlib, io, os, re, shutil, subprocess, sys, tarfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(ROOT, "userland/target/x86_64-unknown-none/release")
@@ -85,6 +85,15 @@ d=/run/user/$PAM_USER
 mkdir -p /run/user && chmod 755 /run/user
 [ -d "$d" ] || mkdir "$d"
 chown "$PAM_USER" "$d" && chmod 700 "$d"
+# the desktop session is a control group of its own (named as tnu-logind names
+# the session): who asks finds out by it which session a program belongs to.
+# Our parent, the login service, opens the session: what it starts is in it
+case "$PAM_SERVICE" in sddm|sddm-autologin)
+    g=/sys/fs/cgroup/c1
+    mkdir $g 2>/dev/null
+    [ -d $g ] && echo $PPID > $g/cgroup.procs ;;
+esac
+exit 0
 """, 0o755)
     w("etc/security/freetnu-session.conf", "XDG_RUNTIME_DIR DEFAULT=/run/user/@{PAM_USER}\n")
     # canonical copies: bootd's sddm.sh puts them back in /etc/pam.d, since the
@@ -134,12 +143,27 @@ X-KDE-autostart-phase=1
     w("usr/libexec/freetnu-panel", """#!/bin/sh
 JS='
 var added = 0;
+/* the battery says how full it is, until somebody switches that off */
+function percentage(c) {
+    c.widgets("org.kde.plasma.battery").forEach(function (b) {
+        b.currentConfigGroup = ["General"];
+        if (String(b.readConfig("freetnuDefaults", "")) !== "") return;
+        b.writeConfig("showPercentage", true);
+        b.writeConfig("freetnuDefaults", "1");
+    });
+}
 var names = ["kickoff", "pager", "icontasks", "marginsseparator", "systemtray", "digitalclock", "showdesktop"];
 panels().forEach(function (p) {
     if (p.widgetIds.length === 0) {
         names.forEach(function (n) { p.addWidget("org.kde.plasma." + n); });
         added++;
     }
+    percentage(p);
+    p.widgets("org.kde.plasma.systemtray").forEach(function (t) {
+        t.currentConfigGroup = [];
+        var tray = desktopById(t.readConfig("SystrayContainmentId", ""));
+        if (tray) percentage(tray);
+    });
     p.widgets("org.kde.plasma.icontasks").forEach(function (t) {
         t.currentConfigGroup = ["General"];
         if (String(t.readConfig("launchers", "")) === "" && !applicationExists("org.kde.discover"))
@@ -168,6 +192,32 @@ NoDisplay=true
 OnlyShowIn=KDE;
 X-KDE-autostart-phase=0
 """)
+    # KDE's programs that carry old settings over to a new version run at the
+    # first login of every user, although a new user has none (and some of them
+    # crash there). What the image has counts as done; later ones run
+    # Labels on icons (the battery's percentage, the keyboard layout) have a
+    # shadow, which Qt cannot draw without a graphics driver: it leaves the
+    # label out altogether. Plasma's label is inside a library, so the applets
+    # get one of their own.
+    badge = os.path.join(STAGE, "usr/lib/qt6/qml/org/kde/plasma/workspace/components/BadgeOverlay.qml")
+    if os.path.exists(badge):
+        t = open(badge).read().replace("layer.enabled: true", "layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software")
+        for applet, page in [("battery", "CompactRepresentation.qml"), ("keyboardlayout", "main.qml")]:
+            ui = f"usr/share/plasma/plasmoids/org.kde.plasma.{applet}/contents/ui"
+            f = os.path.join(STAGE, ui, page)
+            if not os.path.exists(f): continue
+            q = open(f).read()
+            w(f"{ui}/Badge.qml", t)
+            open(f, "w").write(re.sub(r"\b(WorkspaceComponents\.)?BadgeOverlay \{", "Badge {", q))
+    battery = os.path.join(STAGE, "usr/share/plasma/plasmoids/org.kde.plasma.battery/contents/config/main.xml")
+    if os.path.exists(battery):
+        t = open(battery).read()
+        open(battery, "w").write(t.replace("<default>false</default>", "<default>true</default>", 1))
+    done = []
+    for f in sorted(glob.glob(os.path.join(STAGE, "usr/share/kconf_update/*.upd"))):
+        ids = [l[3:].strip() for l in open(f, errors="replace") if l.startswith("Id=")]
+        done.append(f"[{os.path.basename(f)}]\ndone={','.join(ids)}\nmtime={int(os.stat(f).st_mtime)}\n")
+    if done: w("etc/xdg/kconf_updaterc", "\n".join(done))
     w("etc/sddm.conf.d/10-freetnu.conf", f"""# FreeTNU: SDDM greeter on Wayland (KWin on the boot framebuffer)
 [General]
 DisplayServer=wayland
@@ -487,6 +537,8 @@ def main():
     # /var/run and /var/lock point into /run, like on Linux (dbus, seatd, sddm use them)
     for l, t in [("var/run", "../run"), ("var/lock", "../run/lock")]:
         if not os.path.lexists(os.path.join(STAGE, l)): os.symlink(t, os.path.join(STAGE, l))
+    # the documented name; the directory itself moves with a later release
+    os.symlink("Applications", os.path.join(STAGE, "apps"))
     install("bootd", f"{STAGE}/sbin/bootd")
     install("bootctl", f"{STAGE}/usr/bin/bootctl")
     for n in ["poweroff", "reboot", "halt", "shutdown"]: os.symlink("/usr/bin/bootctl", f"{STAGE}/sbin/{n}")
@@ -496,7 +548,7 @@ def main():
     install("coreutils", f"{STAGE}/bin/coreutils")
     for n in COREUTILS: hardlink(f"{STAGE}/bin/coreutils", f"{STAGE}/bin/{n}")
     install("tnu-auth", f"{STAGE}/usr/bin/tnu-auth", 0o4755)
-    for n in ["su", "sudo", "passwd", "chpasswd", "chsh"]: hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/bin/{n}")
+    for n in ["su", "sudo", "passwd", "chpasswd", "chsh", "pkexec"]: hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/bin/{n}")
     os.makedirs(f"{STAGE}/usr/sbin", exist_ok=True)
     install("accounts", f"{STAGE}/usr/sbin/useradd")
     for n in ["adduser", "usermod", "userdel", "deluser", "groupadd", "addgroup", "groupmod", "groupdel", "delgroup", "gpasswd", "chage", "pwck"]: hardlink(f"{STAGE}/usr/sbin/useradd", f"{STAGE}/usr/sbin/{n}")
@@ -519,6 +571,9 @@ def main():
     install("tnu-logind", f"{STAGE}/usr/libexec/tnu-logind")
     install("tnu-nmd", f"{STAGE}/usr/libexec/tnu-nmd")
     install("tnu-upowerd", f"{STAGE}/usr/libexec/tnu-upowerd")
+    install("tnu-polkitd", f"{STAGE}/usr/libexec/tnu-polkitd")
+    os.makedirs(f"{STAGE}/usr/lib/polkit-1", exist_ok=True)
+    hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/lib/polkit-1/polkit-agent-helper-1")
     install("tnu-udisksd", f"{STAGE}/usr/libexec/tnu-udisksd")
     install("tnu-updated", f"{STAGE}/usr/libexec/tnu-updated")
     # invidio belongs to the desktop; the other editions get it from universev2

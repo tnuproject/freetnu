@@ -37,24 +37,45 @@ struct Ppd {
     /// holds: (cookie, profile, reason, application, sender)
     holds: Vec<(u32, String, String, String, String)>,
     next: u32,
-    cpufreq: bool,
+    cpufreq: bool, platform: bool,
 }
 
 const PPD_PATHS: [(&str, &str); 2] = [("/net/hadess/PowerProfiles", "net.hadess.PowerProfiles"), ("/org/freedesktop/UPower/PowerProfiles", "org.freedesktop.UPower.PowerProfiles")];
 const POLICY: &str = "/sys/devices/system/cpu/cpufreq/policy0";
 const PPD_STATE: &str = "/var/lib/power-profiles-daemon/state";
+/// The laptop's own switch (fans and power limits), and its word for ours.
+const PLATFORM: &str = "/sys/firmware/acpi/platform_profile";
+const PLATFORM_NAMES: [(&str, &str); 3] = [("power-saver", "quiet"), ("balanced", "balanced"), ("performance", "performance")];
+
+/// How far to charge, as it was set last: the laptop may forget it when it is off.
+const LIMIT_STATE: &str = "/var/lib/upower/charge-threshold";
+fn limit_file() -> Option<String> { names("/sys/class/power_supply").into_iter().map(|n| format!("/sys/class/power_supply/{}/charge_control_end_threshold", n)).find(|f| fs::exists(f)) }
+fn limit() -> Option<u32> { fs::read_to_string(&limit_file()?).ok()?.trim().parse().ok() }
+fn set_limit(v: u32) -> bool {
+    let Some(f) = limit_file() else { return false };
+    if fs::write(&f, format!("{}", v).as_bytes()).is_err() { return false; }
+    sys::klog(&format!("tnu-upowerd: the battery charges up to {}%", v));
+    true
+}
+fn keep_limit(v: u32) { let _ = fs::mkdir_p("/var/lib/upower", 0o755); let _ = fs::write(LIMIT_STATE, format!("{}\n", v).as_bytes()); }
+
+/// Keyboard light: /sys/class/leds/*::kbd_backlight
+fn kbd() -> Option<String> { names("/sys/class/leds").into_iter().find(|n| n.ends_with("kbd_backlight")).map(|n| format!("/sys/class/leds/{}", n)) }
+fn kbd_get(file: &str) -> i32 { kbd().and_then(|d| fs::read_to_string(&format!("{}/{}", d, file)).ok()).and_then(|t| t.trim().parse().ok()).unwrap_or(0) }
+const KBD: &str = "/org/freedesktop/UPower/KbdBacklight";
+const I_KBD: &str = "org.freedesktop.UPower.KbdBacklight";
 
 impl Ppd {
     fn new() -> Ppd {
         let cpufreq = fs::read_to_string(&format!("{}/energy_performance_preference", POLICY)).is_ok();
         let saved = fs::read_to_string(PPD_STATE).unwrap_or_default().trim().to_string();
-        let mut p = Ppd { chosen: String::from("balanced"), holds: Vec::new(), next: 1, cpufreq };
+        let mut p = Ppd { chosen: String::from("balanced"), holds: Vec::new(), next: 1, cpufreq, platform: fs::exists(PLATFORM) };
         if p.offered().contains(&saved.as_str()) { p.chosen = saved; }
         p.apply();
         p
     }
     fn offered(&self) -> Vec<&'static str> {
-        if self.cpufreq { vec!["power-saver", "balanced", "performance"] } else { vec!["power-saver", "balanced"] }
+        if self.cpufreq || self.platform { vec!["power-saver", "balanced", "performance"] } else { vec!["power-saver", "balanced"] }
     }
     /// The profile in force: a hold wins (power-saver before performance).
     fn active(&self) -> String {
@@ -63,6 +84,9 @@ impl Ppd {
         self.chosen.clone()
     }
     fn apply(&self) {
+        if self.platform {
+            if let Some(n) = PLATFORM_NAMES.iter().find(|n| n.0 == self.active()) { let _ = fs::write(PLATFORM, n.1.as_bytes()); }
+        }
         if !self.cpufreq { return; }
         let (epp, turbo) = match self.active().as_str() {
             "power-saver" => ("power", "1"),
@@ -75,7 +99,7 @@ impl Ppd {
         let _ = fs::write("/sys/devices/system/cpu/intel_pstate/no_turbo", turbo.as_bytes());
     }
     fn props(&self) -> Vec<(&'static str, Val)> {
-        let drv = if self.cpufreq { "intel_pstate" } else { "placeholder" };
+        let drv = if self.cpufreq { "intel_pstate" } else if self.platform { "platform_profile" } else { "placeholder" };
         let profiles: Vec<Val> = self.offered().into_iter().map(|p| {
             let mut v = vec![("Profile", s(p)), ("Driver", s(drv))];
             if self.cpufreq { v.push(("CpuDriver", s(drv))); } else { v.push(("PlatformDriver", s(drv))); }
@@ -146,7 +170,7 @@ fn ppd_handle(bus: &mut Bus, ppd: &mut Ppd, m: &Msg) -> bool {
         }
         (_, "HoldProfile") => {
             let prof = arg_s(0);
-            if prof != "power-saver" && !(prof == "performance" && ppd.cpufreq) {
+            if prof != "power-saver" && !(prof == "performance" && ppd.offered().contains(&"performance")) {
                 bus.error(m, "org.freedesktop.DBus.Error.InvalidArgs", "only power-saver and performance can be held");
             } else {
                 let c = ppd.next; ppd.next += 1;
@@ -180,7 +204,7 @@ struct Supply {
     name: String, battery: bool, online: bool, present: bool,
     /// Wh, W, V
     energy: f64, full: f64, design: f64, rate: f64, volt: f64,
-    percent: f64, state: u32, cycles: i32, vendor: String, model: String, serial: String,
+    percent: f64, state: u32, cycles: i32, limit: Option<u32>, vendor: String, model: String, serial: String,
 }
 
 fn uevent(name: &str) -> BTreeMap<String, String> {
@@ -228,6 +252,7 @@ fn read_supplies() -> Vec<Supply> {
             x.cycles = num("CYCLE_COUNT").map(|c| c as i32).unwrap_or(-1);
             x.vendor = u.get("MANUFACTURER").cloned().unwrap_or_default();
             x.model = u.get("MODEL_NAME").cloned().unwrap_or_default();
+            x.limit = fs::read_to_string(&format!("/sys/class/power_supply/{}/charge_control_end_threshold", n)).ok().and_then(|t| t.trim().parse().ok());
             x.serial = u.get("SERIAL_NUMBER").cloned().unwrap_or_default();
         } else { continue; }
         out.push(x);
@@ -271,8 +296,8 @@ fn dev_props(x: &Supply, now: u64) -> Vec<(&'static str, Val)> {
         ("Temperature", Val::D(0.0)), ("IsPresent", Val::B(x.present)), ("State", Val::U(x.state)), ("IsRechargeable", Val::B(x.battery)),
         ("Capacity", Val::D(if x.design > 0.0 { (x.full * 100.0 / x.design).min(100.0) } else { 100.0 })), ("Technology", Val::U(if x.battery { 1 } else { 0 })),
         ("WarningLevel", Val::U(warning)), ("BatteryLevel", Val::U(1)), ("IconName", s(&icon(x.percent, x.state, x.battery))),
-        ("ChargeStartThreshold", Val::U(0)), ("ChargeEndThreshold", Val::U(100)), ("ChargeThresholdEnabled", Val::B(false)),
-        ("ChargeThresholdSupported", Val::B(false)),
+        ("ChargeStartThreshold", Val::U(0)), ("ChargeEndThreshold", Val::U(x.limit.unwrap_or(100))), ("ChargeThresholdEnabled", Val::B(x.limit.is_some_and(|l| l < 100))),
+        ("ChargeThresholdSupported", Val::B(x.limit.is_some())),
     ]
 }
 
@@ -288,7 +313,38 @@ fn display(sup: &[Supply]) -> Supply {
     d
 }
 
-struct St { sup: Vec<Supply>, lid: Option<bool> }
+struct St { sup: Vec<Supply>, lid: Option<bool>, kbd: i32 }
+
+fn kbd_changed(bus: &mut Bus, v: i32, source: &str) {
+    bus.signal(KBD, I_KBD, "BrightnessChanged", &[Val::I(v)]);
+    bus.signal(KBD, I_KBD, "BrightnessChangedWithSource", &[Val::I(v), s(source)]);
+}
+
+/// The kernel's messages about devices: batteries and the mains say there
+/// when they change, so nobody has to look every other second.
+fn listen() -> i32 {
+    let fd = tnu::net::socket(16, 3 | 0o2004000, 15) as i32;
+    if fd < 0 { return -1; }
+    let mut a = [0u8; 12];
+    a[0] = 16; a[8] = 1;
+    if tnu::net::bind(fd, &a) < 0 { sys::close(fd); return -1; }
+    fd
+}
+
+/// Wait for the bus or a change of the power supplies. True: a change.
+fn wait(bus: &Bus, events: i32, ms: i32) -> bool {
+    let mut p = [sys::PollFd { fd: bus.fd, events: 1, revents: 0 }, sys::PollFd { fd: events, events: 1, revents: 0 }];
+    sys::poll(&mut p, ms);
+    if p[1].revents & 1 == 0 { return false; }
+    let mut b = [0u8; 4096];
+    let mut power = false;
+    loop {
+        let n = sys::read(events, &mut b);
+        if n <= 0 { return power; }
+        let m = &b[..n as usize];
+        power |= m.windows(23).any(|w| w == b"SUBSYSTEM=power_supply\0") || m.windows(15).any(|w| w == b"SUBSYSTEM=leds\0") || m.windows(17).any(|w| w == b"SUBSYSTEM=button\0");
+    }
+}
 
 fn on_battery(st: &St) -> bool {
     let ac = st.sup.iter().filter(|x| !x.battery).collect::<Vec<_>>();
@@ -320,16 +376,20 @@ fn introspect(st: &St, path: &str) -> String {
             x.push_str("  <method name=\"GetCriticalAction\"><arg type=\"s\" direction=\"out\"/></method>\n");
             x.push_str("  <signal name=\"DeviceAdded\"><arg type=\"o\"/></signal>\n  <signal name=\"DeviceRemoved\"><arg type=\"o\"/></signal>\n");
         } else {
-            x.push_str("  <method name=\"Refresh\"/>\n");
+            x.push_str("  <method name=\"Refresh\"/>\n  <method name=\"EnableChargeThreshold\"><arg type=\"b\" direction=\"in\"/></method>\n");
         }
         for (n, v) in p { x.push_str(&format!("  <property name=\"{}\" type=\"{}\" access=\"read\"/>\n", n, v.sig())); }
         x.push_str(" </interface>\n");
+    }
+    if path == KBD && kbd().is_some() {
+        x.push_str(&format!(" <interface name=\"{}\">\n  <method name=\"GetMaxBrightness\"><arg type=\"i\" direction=\"out\"/></method>\n  <method name=\"GetBrightness\"><arg type=\"i\" direction=\"out\"/></method>\n  <method name=\"SetBrightness\"><arg type=\"i\" direction=\"in\"/></method>\n  <signal name=\"BrightnessChanged\"><arg type=\"i\"/></signal>\n  <signal name=\"BrightnessChangedWithSource\"><arg type=\"i\"/><arg type=\"s\"/></signal>\n </interface>\n", I_KBD));
     }
     if path == "/" || path == "/org" || path == "/org/freedesktop" {
         let next = match path { "/" => "org", "/org" => "freedesktop", _ => "UPower" };
         x.push_str(&format!(" <node name=\"{}\"/>\n", next));
     } else if path == UP {
         x.push_str(" <node name=\"devices\"/>\n");
+        if kbd().is_some() { x.push_str(" <node name=\"KbdBacklight\"/>\n"); }
     } else if path == "/org/freedesktop/UPower/devices" {
         x.push_str(" <node name=\"DisplayDevice\"/>\n");
         for d in &st.sup { x.push_str(&format!(" <node name=\"{}\"/>\n", path_of(d).rsplit('/').next().unwrap_or(""))); }
@@ -354,6 +414,20 @@ fn handle(bus: &mut Bus, st: &mut St, m: &Msg) {
         ("org.freedesktop.DBus.Properties", "GetAll") => {
             let p = props(st, &m.path).unwrap_or_default();
             bus.reply(m, &[asv(p)])
+        }
+        (_, "GetMaxBrightness") if m.path == KBD && kbd().is_some() => bus.reply(m, &[Val::I(kbd_get("max_brightness"))]),
+        (_, "GetBrightness") if m.path == KBD && kbd().is_some() => bus.reply(m, &[Val::I(kbd_get("brightness"))]),
+        (_, "SetBrightness") if m.path == KBD && kbd().is_some() => {
+            let v = a.first().and_then(|x| x.u32()).unwrap_or(0).min(kbd_get("max_brightness") as u32);
+            let ok = kbd().is_some_and(|d| fs::write(&format!("{}/brightness", d), format!("{}", v).as_bytes()).is_ok());
+            if ok { bus.reply(m, &[]); st.kbd = v as i32; kbd_changed(bus, v as i32, "external"); } else { bus.error(m, "org.freedesktop.UPower.GeneralError", "the keyboard light cannot be set"); }
+        }
+        (_, "EnableChargeThreshold") => {
+            let on = a.first().and_then(|x| x.bool()).unwrap_or(false);
+            let user = bus.uid_of(&m.sender);
+            if user != Some(0) && !user.and_then(tnu::users::by_uid).is_some_and(|u| tnu::sudoers::admin(&u) != tnu::sudoers::Right::No) { return bus.error(m, "org.freedesktop.DBus.Error.AccessDenied", "only administrators change how the battery is charged"); }
+            let v = if on { 80 } else { 100 };
+            if set_limit(v) { keep_limit(v); st.sup = read_supplies(); bus.reply(m, &[]) } else { bus.error(m, "org.freedesktop.UPower.GeneralError", "this laptop has no charge limit") }
         }
         (_, "EnumerateDevices") => {
             let paths: Vec<String> = st.sup.iter().map(path_of).collect();
@@ -411,7 +485,11 @@ fn main() -> i32 {
     for (_, name) in PPD_PATHS { if !bus.own(name) { eprintln!("tnu-upowerd: cannot own {}", name); } }
     // holders that leave the bus lose their hold
     bus.add_match("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'");
-    let mut st = St { sup: read_supplies(), lid: lid() };
+    // what was chosen last holds again, and what is there now is remembered
+    if let Some(v) = fs::read_to_string(LIMIT_STATE).ok().and_then(|t| t.trim().parse::<u32>().ok()) { if limit().is_some_and(|l| l != v) { set_limit(v); } }
+    let mut last_limit = limit();
+    let events = listen();
+    let mut st = St { sup: read_supplies(), lid: lid(), kbd: kbd_get("brightness") };
     let mut cache: Cache = BTreeMap::new();
     publish(&mut bus, &st, &mut cache);
     sys::klog(&format!("tnu-upowerd: providing org.freedesktop.UPower ({} power supplies{})", st.sup.len(), if st.lid.is_some() { ", lid" } else { "" }));
@@ -419,8 +497,13 @@ fn main() -> i32 {
     let mut last = sys::clock_monotonic_ms();
     loop {
         let now = sys::clock_monotonic_ms();
-        let wait = (last + 2000).saturating_sub(now).min(2000) as i32;
-        match bus.recv(wait) {
+        // on battery the numbers move by themselves; a computer without one has
+        // nothing to look at
+        let every = if events < 0 { 2000 } else if st.sup.iter().any(|x| x.battery) { 20_000 } else { 3_600_000 };
+        let ms = (last + every).saturating_sub(now) as i32;
+        let quiet = bus.queue.is_empty() && events >= 0 && ms > 0;
+        let changed = quiet && wait(&bus, events, ms);
+        match if changed || (!quiet && ms == 0 && bus.queue.is_empty()) { Ok(None) } else { bus.recv(if quiet { 0 } else { ms }) } {
             Err(()) => { eprintln!("tnu-upowerd: the system bus went away"); return 1; }
             Ok(Some(m)) => {
                 if m.kind == dbus::CALL {
@@ -439,11 +522,15 @@ fn main() -> i32 {
                 }
                 continue;
             }
-            Ok(None) => {}
+            Ok(None) => if !changed && sys::clock_monotonic_ms() < last + every { continue },
         }
         last = sys::clock_monotonic_ms();
         st.sup = read_supplies();
         st.lid = lid();
+        let k = kbd_get("brightness");
+        if k != st.kbd { st.kbd = k; kbd_changed(&mut bus, k, "internal"); }
+        let l = limit();
+        if l != last_limit { last_limit = l; if let Some(v) = l { keep_limit(v); } }
         let now_paths: Vec<String> = st.sup.iter().map(path_of).collect();
         for p in now_paths.iter().filter(|p| !known.contains(p)) { bus.signal(UP, I_UP, "DeviceAdded", &[o(p)]); }
         for p in known.iter().filter(|p| !now_paths.contains(p)) { bus.signal(UP, I_UP, "DeviceRemoved", &[o(p)]); }

@@ -283,11 +283,18 @@ pub fn tick() {
 
 #[no_mangle]
 pub extern "C" fn freetnu_pci_read(bus: c_int, dev: c_int, func: c_int, reg: c_int) -> u32 {
-    pci::read32(bus as u8, dev as u8, func as u8, reg as u8)
+    pci::read_ext(bus as u8, dev as u8, func as u8, reg as u16)
 }
 #[no_mangle]
 pub extern "C" fn freetnu_pci_write(bus: c_int, dev: c_int, func: c_int, reg: c_int, v: u32) {
-    pci::write32(bus as u8, dev as u8, func as u8, reg as u8, v)
+    pci::write_ext(bus as u8, dev as u8, func as u8, reg as u16, v)
+}
+
+/// How many bytes of configuration registers a device has: 4096 if it is PCI
+/// Express and the firmware says where they are.
+#[no_mangle]
+pub extern "C" fn freetnu_pci_conf_size(bus: c_int, dev: c_int, func: c_int) -> c_int {
+    if pci::read_ext(bus as u8, dev as u8, func as u8, 0x100) == !0 { 256 } else { 4096 }
 }
 
 /// The next bus number above `after` (-1 to start) that has devices, or -1.
@@ -387,6 +394,18 @@ pub extern "C" fn freetnu_firmware(name: *const c_char, buf: *mut *mut u8, len: 
 
 #[no_mangle]
 pub extern "C" fn freetnu_option(name: *const c_char) -> c_int { crate::cmdline_arg(cstr(name)).is_some() as c_int }
+
+extern "C" { static mut hw_power: c_int; }
+/// Mains or battery, for drivers that choose clocks by it.
+pub fn on_mains(yes: bool) { unsafe { hw_power = yes as c_int; } }
+
+/// The number given to an option of the boot command line (`drm.debug=0x1e`),
+/// 0 without it.
+#[no_mangle]
+pub extern "C" fn freetnu_option_num(name: *const c_char) -> u64 {
+    let v = crate::cmdline_arg(cstr(name)).unwrap_or("");
+    match v.strip_prefix("0x") { Some(h) => u64::from_str_radix(h, 16), None => v.parse() }.unwrap_or(0)
+}
 
 
 // ------------------------------------------------------------ start

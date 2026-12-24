@@ -1,0 +1,24 @@
+# The power of a laptop's discrete GPU (kernel/src/drivers/pcipower.rs): D3hot, the supply taken away and given back, what is refused
+# QEMU with tests/qemu/devices/dev-testgpu.c; python3 tests/qemu/ssdt-gpu.py build/test/ssdt-gpu.bin
+# QS_PORT=4900 tools/qemu_script.py build/freetnu.iso tests/qemu/gpupower.txt --out build/test/gpupower.log --qemu-args "-smp 2 -machine q35 -acpitable sig=SSDT,rev=2,data=build/test/ssdt-gpu.bin -device pcie-root-port,id=peg,bus=pcie.0,addr=6.0,chassis=1 -device testgpu,bus=peg,id=gpu"
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND cd /sys/bus/pci/devices/0000:01:00.0; st() { grep -E "^(gpu|power): (01|00:06)" /proc/driver/gpu | sed "s/.*power=//;s/driver=.*//" | tr "\\n" " "; }; echo S"TART" $(st) $(cat power/runtime_status) $(cat d3cold_allowed)\n
+WAIT START D0
+SEND echo auto > power/control; echo H"OT" $? $(st) $(cat power/runtime_status)\n
+WAIT HOT 0 D3hot
+SEND echo on > power/control; echo W"ARM" $? $(st)\n
+WAIT WARM 0 D0
+SEND echo 1 > d3cold_allowed; echo auto > power/control; echo C"OLD" $? $(st)\n
+WAIT COLD 0 D3cold
+SEND echo on > power/control; echo B"ACK" $? $(st) $(cat power/runtime_status)\n
+WAIT BACK 0 D0
+SEND echo off > power/control; echo B"AD" $?; echo 2 > d3cold_allowed; echo B"AD2" $?; echo active > power/runtime_status; echo B"AD3" $?\n
+WAIT BAD 1
+WAIT BAD2 1
+SEND for i in 1 2 3 4 5 6 7 8 9 10; do echo auto > power/control; echo on > power/control || echo L"OST"; done; echo T"EN" $(st) $(dmesg | grep -c "pci: 01:00.0: registers written back") $(dmesg | grep -c "cannot wake")\n
+WAIT TEN D0
+SEND poweroff\n

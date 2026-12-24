@@ -1,0 +1,58 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 24, 2026
+.Dt PKEXEC 1
+.Os
+.Sh NAME
+.Nm pkexec
+.Nd run a program as another user, asking in a window
+.Sh SYNOPSIS
+.Nm
+.Op Fl -disable-internal-agent
+.Op Fl -user Ar user
+.Ar program Op Ar argument ...
+.Nm
+.Fl -help | -version
+.Sh DESCRIPTION
+.Nm
+runs
+.Ar program
+as root, or as
+.Ar user ,
+if
+.Xr tnu-polkitd 8
+allows it.
+In a desktop session a window asks for the password; without one,
+.Nm
+asks on the terminal, for those whom
+.Xr sudoers 5
+lets run everything.
+On a terminal
+.Xr sudo 8
+is the shorter way; this command is for menu entries and scripts of the
+desktop.
+.Pp
+The action that is asked about is
+.Li org.freedesktop.policykit.exec ,
+or the one whose policy file names the program in the annotation
+.Li org.freedesktop.policykit.exec.path .
+.Pp
+The program starts in the home directory of the user it runs as, with
+.Ev HOME , USER , LOGNAME , SHELL , PATH ,
+.Ev PKEXEC_UID
+.Pq the number of the caller ,
+and
+.Ev LANG , LC_ALL
+and
+.Ev TERM
+of the caller; nothing else of the environment is kept, so a program with
+windows does not find the display.
+.Sh EXIT STATUS
+That of
+.Ar program ;
+126 if the question was dismissed or nobody could be asked, 127 if the caller
+may not run the program or it does not exist.
+.Sh EXAMPLES
+.Dl $ pkexec tnufw status
+.Sh SEE ALSO
+.Xr sudo 8 ,
+.Xr tnu-polkitd 8

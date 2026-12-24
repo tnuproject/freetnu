@@ -141,7 +141,12 @@ fn new_mnt(ns: Option<&MountNs>, fst: &str, source: &str, flags: u64, data: &str
         // no such filesystems: empty directories for programs at boot that
         // want them mounted
         "binfmt_misc" => { if ns.is_some() { return Err(ENODEV); } Ok(Mnt::new(vfs::lookup("/proc/sys/fs/binfmt_misc", true)?, "/", fst, &name("binfmt_misc"), mflags)) }
-        "mqueue" | "cgroup" | "cgroup2" | "securityfs" | "debugfs" => {
+        "cgroup2" => {
+            // the tree from the caller's cgroup namespace on, for who has one
+            if ns.is_some() && proc::with_current(|p| p.ns.cgroup.is_none() && p.uid != 0) { return Err(EPERM); }
+            Ok(Mnt::new(crate::cgroup::root_dir().ok_or(ENODEV)?, "/", fst, &name("cgroup2"), mflags))
+        }
+        "mqueue" | "cgroup" | "securityfs" | "debugfs" => {
             if ns.is_some() { return Err(ENODEV); }
             Ok(Mnt::new(Node::new_dir(0o755, 0, 0), "/", fst, &name("none"), mflags))
         }

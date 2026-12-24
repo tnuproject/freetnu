@@ -36,6 +36,47 @@ pub fn write32(bus: u8, dev: u8, func: u8, off: u8, v: u32) {
     }
 }
 
+/// The registers of PCI Express from 0x100 on are only reached through
+/// memory, where the firmware's MCFG table says: 4 KiB for each function.
+/// (address of bus 0, first bus, last bus)
+static ECAM: spin::Once<Option<(u64, u8, u8)>> = spin::Once::new();
+
+fn ecam(bus: u8, dev: u8, func: u8) -> Option<u64> {
+    let (base, first, last) = (*ECAM.call_once(find_ecam))?;
+    if bus < first || bus > last { return None; }
+    let p = base + ((bus as u64) << 20 | (dev as u64) << 15 | (func as u64) << 12);
+    crate::mm::paging::map_phys(p, 4096, true);
+    Some(p)
+}
+
+fn find_ecam() -> Option<(u64, u8, u8)> {
+    let (t, len) = super::aml::host::table(b"MCFG")?;
+    let n = |o: u64, k: usize| super::aml::host::mem_read(t + o, k);
+    for e in (44..len.saturating_sub(15)).step_by(16) {
+        let (base, segment, first, last) = (n(e, 8), n(e + 8, 2), n(e + 10, 1) as u8, n(e + 11, 1) as u8);
+        if base == 0 || segment != 0 || first != 0 { continue; }
+        // it must show the same device as the ports do
+        crate::mm::paging::map_phys(base, 4096, true);
+        let v = unsafe { core::ptr::read_volatile(crate::mm::phys_to_virt(base) as *const u32) };
+        if v != raw_read(0, 0, 0, 0) { crate::klog!("pci: MCFG at {:#x} shows {:08x} for 00:00.0: not used", base, v); continue; }
+        return Some((base, first, last));
+    }
+    None
+}
+
+/// Any of the 4096 bytes of configuration registers. What cannot be reached
+/// reads as ones, as a register that does not exist.
+pub fn read_ext(bus: u8, dev: u8, func: u8, off: u16) -> u32 {
+    if off < 0x100 { return read32(bus, dev, func, off as u8); }
+    if off > 0xFFC || MASKS.get().is_some_and(|m| m.iter().any(|(a, ..)| *a == (bus, dev, func))) { return !0; }
+    ecam(bus, dev, func).map_or(!0, |p| unsafe { core::ptr::read_volatile(crate::mm::phys_to_virt(p + (off & 0xFFC) as u64) as *const u32) })
+}
+pub fn write_ext(bus: u8, dev: u8, func: u8, off: u16, v: u32) {
+    if off < 0x100 { return write32(bus, dev, func, off as u8, v); }
+    if off > 0xFFC || MASKS.get().is_some_and(|m| m.iter().any(|(a, ..)| *a == (bus, dev, func))) { return; }
+    if let Some(p) = ecam(bus, dev, func) { unsafe { core::ptr::write_volatile(crate::mm::phys_to_virt(p + (off & 0xFFC) as u64) as *mut u32, v) } }
+}
+
 /// Configuration registers that answer something else, for driver tests: the
 /// host of a virtual machine (nobody else) can dress a memory card of QEMU's
 /// up as a device it does not have (tests/qemu/fakepci.py). In

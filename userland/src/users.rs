@@ -53,7 +53,7 @@ fn shadow_field(user: &str) -> Option<String> {
 /// change it now", and sshd refuses the login then.
 pub fn today() -> u64 { (crate::time::now() / 86400).max(1) }
 
-fn random(buf: &mut [u8]) { if let Ok(f) = crate::fs::File::open("/dev/urandom") { crate::sys::read(f.fd, buf); } }
+pub fn random(buf: &mut [u8]) { if let Ok(f) = crate::fs::File::open("/dev/urandom") { crate::sys::read(f.fd, buf); } }
 
 const B64: &[u8; 64] = b"./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 

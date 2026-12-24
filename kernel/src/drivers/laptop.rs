@@ -20,7 +20,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt::Write;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use spin::Mutex;
 
 #[derive(Default)]
@@ -31,8 +31,10 @@ struct Found {
     buttons: Vec<(String, u16)>,
     atk: Option<String>,
     video: Vec<String>,
-    hid_i2c: Vec<(String, String)>,
+    hid_i2c: Vec<(String, String, bool)>,
     kbd_light: bool,
+    /// ASUS device of the power profiles and its numbers for them
+    profile: Option<(u32, [u32; 3])>,
     /// battery units: true = mWh (energy_*), false = mAh (charge_*)
     mwh: Vec<bool>,
 }
@@ -45,6 +47,7 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 
 // attribute ids (vfs Device::Attr): 380.. AC, 390.. LEDs and buttons, 400.. batteries
 const A_AC: u16 = 380; const A_KBD: u16 = 390; const A_KBD_MAX: u16 = 391; const A_LID: u16 = 392;
+const A_CHARGE: u16 = 900; const A_PROFILE: u16 = 901;
 const A_BAT: u16 = 400; const BAT_FIELDS: u16 = 20;
 const BAT_NAMES: [&str; 17] = ["uevent", "type", "present", "status", "capacity", "*_now", "*_full", "*_full_design", "#_now",
     "voltage_now", "voltage_min_design", "technology", "model_name", "manufacturer", "serial_number", "cycle_count", "capacity_level"];
@@ -69,8 +72,8 @@ pub fn probe() {
                 Some(Object::String(s)) => s.clone(), Some(Object::Integer(v)) => format!("{}", v), _ => String::new(),
             };
             if uid == "ATK" && aml::exists(&format!("{}.WMNB", path)) { f.atk = Some(path.clone()); }
-        } else if (id_matches(&hid, &cid, "PNP0C50") || id_matches(&hid, &cid, "ACPI0C50")) && present {
-            f.hid_i2c.push((path.clone(), hid.clone()));
+        } else if id_matches(&hid, &cid, "PNP0C50") || id_matches(&hid, &cid, "ACPI0C50") {
+            f.hid_i2c.push((path.clone(), hid.clone(), present));
         }
         if aml::exists(&format!("{}._BCM", path)) { f.video.push(path.clone()); }
     }
@@ -78,7 +81,7 @@ pub fn probe() {
     let _ = write!(log, "laptop: {} batteries, {} AC, lid {}, {} buttons, {} video outputs",
         f.batteries.len(), f.ac.len(), f.lid.as_deref().unwrap_or("none"), f.buttons.len(), f.video.len());
     if let Some(a) = &f.atk { let _ = write!(log, ", ASUS WMI {}", a); }
-    for (p, h) in &f.hid_i2c { let _ = write!(log, ", HID-over-I2C {} ({})", p, h); }
+    for (p, h, there) in &f.hid_i2c { let _ = write!(log, ", HID-over-I2C {} ({}{})", p, h, if *there { "" } else { ", not there" }); }
     crate::klog!("{}", log);
 
     use crate::fs::vfs::{self, Device, Kind};
@@ -107,6 +110,22 @@ pub fn probe() {
         file(&format!("{}/state", dir), A_LID, 0o444);
     }
     if let Some(a) = f.atk.clone() {
+        // how far the battery is charged: a battery that is always full ages
+        if dsts(&a, WMI_CHARGE).is_some() && !f.batteries.is_empty() {
+            file("/sys/class/power_supply/BAT0/charge_control_end_threshold", A_CHARGE, 0o644);
+            crate::klog!("laptop: the battery can stop charging early");
+        }
+        // quiet, balanced or fast: fans and power limits together
+        for (id, order) in WMI_PROFILES {
+            let Some(v) = dsts(&a, id) else { continue };
+            f.profile = Some((id, order));
+            PROFILE.store(order.iter().position(|x| *x == v & 0xFF).unwrap_or(1) as u32, Ordering::Relaxed);
+            let _ = vfs::mkdir_p("/sys/firmware/acpi", 0o755, 0, 0);
+            file("/sys/firmware/acpi/platform_profile", A_PROFILE, 0o644);
+            file("/sys/firmware/acpi/platform_profile_choices", A_PROFILE + 1, 0o444);
+            crate::klog!("laptop: ASUS power profiles");
+            break;
+        }
         // enable the hotkeys (sets the firmware's "OS driver present" flag)
         let _ = wmnb(&a, 0x5449_4E49, 0, 0); // INIT
         let _ = wmnb(&a, 0x5346_554E, 0, 0); // SFUN (supported functions; some firmware wants it called)
@@ -127,6 +146,7 @@ pub fn probe() {
     }
     *FOUND.lock() = Some(f);
     ACTIVE.store(true, Ordering::Relaxed);
+    mains_changed();
     let _ = vfs::mkdir_p("/proc/driver", 0o555, 0, 0);
     file("/proc/driver/touchpad", 395, 0o444);
     file("/proc/driver/usb", 394, 0o444);
@@ -135,8 +155,9 @@ pub fn probe() {
     super::touchpad::init();
 }
 
-/// The HID-over-I2C devices found in the namespace (for the touchpad driver).
-pub fn hid_i2c_devices() -> Vec<(String, String)> {
+/// The HID-over-I2C devices of the namespace and whether the firmware says
+/// that they are there (for the touchpad driver).
+pub fn hid_i2c_devices() -> Vec<(String, String, bool)> {
     FOUND.lock().as_ref().map(|f| f.hid_i2c.clone()).unwrap_or_default()
 }
 
@@ -152,6 +173,33 @@ fn wmnb(atk: &str, method: u32, a0: u32, a1: u32) -> Option<u32> {
         Object::Buffer(b) if b.len() >= 4 => Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
         _ => None,
     }
+}
+
+const WMI_CHARGE: u32 = 0x0012_0057;
+/// The switch between quiet, balanced and fast, and its numbers for the
+/// three: gaming models and most others, then Vivobooks of some years.
+const WMI_PROFILES: [(u32, [u32; 3]); 2] = [(0x0012_0075, [2, 0, 1]), (0x0011_0019, [1, 0, 2])];
+const PROFILE_NAMES: [&str; 3] = ["quiet", "balanced", "performance"];
+static PROFILE: AtomicU32 = AtomicU32::new(1);
+static CHARGE: AtomicU32 = AtomicU32::new(100);
+
+/// State of an ASUS device, if the computer has it.
+fn dsts(atk: &str, id: u32) -> Option<u32> { wmnb(atk, 0x5354_5344, id, 0).filter(|v| v & 0x1_0000 != 0 && *v != 0xFFFF_FFFE) }
+fn devs(atk: &str, id: u32, v: u32) -> bool { wmnb(atk, 0x5356_4544, id, v) == Some(1) }
+
+/// Stop charging at `v` per cent. The firmware cannot be asked for it later.
+fn charge_limit(v: u32) -> bool {
+    let Some(atk) = FOUND.lock().as_ref().and_then(|f| f.atk.clone()) else { return false };
+    let ok = devs(&atk, WMI_CHARGE, v);
+    if ok { CHARGE.store(v, Ordering::Relaxed); supplies_changed(); }
+    ok
+}
+
+fn profile_set(n: usize) -> bool {
+    let Some((atk, (id, order))) = FOUND.lock().as_ref().and_then(|f| Some((f.atk.clone()?, f.profile?))) else { return false };
+    let ok = devs(&atk, id, order[n]);
+    if ok { PROFILE.store(n as u32, Ordering::Relaxed); }
+    ok
 }
 
 fn kbd_light_get() -> Option<u32> {
@@ -172,7 +220,7 @@ fn asus_key(code: u32) {
         0xC4 | 0xC5 | 0xC7 => {
             let cur = kbd_light_get().unwrap_or(0);
             let v = match code { 0xC4 => (cur + 1).min(3), 0xC5 => cur.saturating_sub(1), _ => if cur == 0 { 3 } else { 0 } };
-            kbd_light_set(v);
+            if kbd_light_set(v) { crate::net::uevent("change", "/sys/class/leds/asus::kbd_backlight", "leds", ""); }
         }
         _ => {
             let key = match code {
@@ -294,6 +342,32 @@ fn battery(i: usize) -> Vec<(String, String)> {
     v
 }
 
+/// Tell the drivers which clocks to prefer.
+fn mains_changed() {
+    let n = FOUND.lock().as_ref().map_or(0, |f| f.ac.len());
+    if n > 0 { crate::compat::bsd::on_mains((0..n).any(|i| ac_online(i).unwrap_or(true))); }
+}
+
+/// Battery or mains changed: tell those who show it (UPower's clients).
+fn supplies_changed() {
+    let (b, a) = FOUND.lock().as_ref().map_or((0, 0), |f| (f.batteries.len(), f.ac.len()));
+    for (n, first, step, name) in [(b, A_BAT, BAT_FIELDS, "BAT"), (a, A_AC, 3, "AC")] {
+        for i in 0..n {
+            let id = first + i as u16 * step;
+            let name = if name == "AC" && i == 0 { String::from("AC") } else { format!("{}{}", name, i) };
+            crate::net::uevent("change", &format!("/sys/class/power_supply/{}", name), "power_supply", &attr_read(id));
+        }
+    }
+}
+
+/// For graphics drivers: 1 the mains are connected, 2 there is a battery,
+/// 4 the first is known.
+pub fn power_source() -> i32 {
+    let (b, a) = FOUND.lock().as_ref().map_or((0, 0), |f| (f.batteries.len(), f.ac.len()));
+    let on = (0..a).filter_map(ac_online).collect::<Vec<_>>();
+    on.contains(&true) as i32 | (b > 0) as i32 * 2 | !on.is_empty() as i32 * 4
+}
+
 fn ac_online(i: usize) -> Option<bool> {
     let path = FOUND.lock().as_ref()?.ac.get(i)?.clone();
     aml::eval_int(&format!("{}._PSR", path)).map(|v| v != 0)
@@ -305,6 +379,9 @@ pub fn attr_read(id: u16) -> String {
     match id {
         A_KBD => kbd_light_get().map_or(String::new(), |v| format!("{}\n", v)),
         A_KBD_MAX => String::from("3\n"),
+        A_CHARGE => format!("{}\n", CHARGE.load(Ordering::Relaxed)),
+        A_PROFILE => format!("{}\n", PROFILE_NAMES[PROFILE.load(Ordering::Relaxed) as usize % 3]),
+        id if id == A_PROFILE + 1 => format!("{}\n", PROFILE_NAMES.join(" ")),
         A_LID => {
             let l = FOUND.lock().as_ref().and_then(|f| f.lid.clone());
             let open = l.and_then(|l| aml::eval_int(&format!("{}._LID", l))).map_or(true, |v| v != 0);
@@ -350,6 +427,15 @@ pub fn attr_write(id: u16, data: &[u8]) -> i64 {
             if v > 3 { return -22; }
             if kbd_light_set(v) { data.len() as i64 } else { -5 }
         }
+        A_CHARGE => {
+            let Ok(v) = s.parse::<u32>() else { return -22 };
+            if !(1..=100).contains(&v) { return -22; }
+            if charge_limit(v) { data.len() as i64 } else { -5 }
+        }
+        A_PROFILE => {
+            let Some(n) = PROFILE_NAMES.iter().position(|x| *x == s) else { return -22 };
+            if profile_set(n) { data.len() as i64 } else { -5 }
+        }
         _ => -13,
     }
 }
@@ -386,7 +472,8 @@ fn handle_notify(path: &str, v: u64) {
             _ => {}
         }
     } else if is_bat {
-        // battery or AC status changed: readers see it at the next read
+        mains_changed();
+        supplies_changed();
     } else {
         crate::klog!("laptop: Notify({}, {:#x})", path, v);
     }

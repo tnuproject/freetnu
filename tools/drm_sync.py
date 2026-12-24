@@ -84,6 +84,8 @@ def read(p):
     with open(p, encoding="latin-1") as f: return f.read()
 
 def write(p, text):
+    """(A file that says this already keeps its date: nothing is built again.)"""
+    if os.path.exists(p) and read(p) == text: return
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "w", encoding="latin-1") as f: f.write(text)
 
@@ -145,6 +147,9 @@ def file_list(src, drmroot):
     # two files of amdgpu are named in files.drm for chips OpenBSD does not
     # build (their attribute is never set); drm_drv.c is in conf/files
     out["core"].append(f"{DRM}/drm_drv.c")
+    # OpenBSD has it and does not build it yet: for the drivers of Linux
+    # that it does not have (tools/linux_sync.py)
+    out["core"].append(f"{DRM}/drm_gpuvm.c")
     return out
 
 BUILD = os.path.join(COPY, "BUILD")
@@ -497,12 +502,23 @@ def cmd_changes():
 
 ID_LISTS = {"i915": "i915/i915_devlist.h", "radeon": "radeon/radeon_devlist.h", "amdgpu": "amd/amdgpu/amdgpu_devlist.h"}
 
+# Linux's xe (tools/linux_sync.py): the cards it has and i915 does not, by
+# the names of its list; i915 has those of Meteor Lake and before
+XE_IDS = ("DG1", "DG2", "ATS_M", "LNL", "BMG", "PTL", "WCL")
+
+def xe_ids(drmroot):
+    t = read(os.path.join(drmroot, "include/drm/intel/pciids.h")).replace("\\\n", " ")
+    body = dict(re.findall(r"^#define (INTEL_\w+_IDS)\(MACRO__, \.\.\.\)(.*)$", t, re.M))
+    def walk(name): return {(0x8086, int(x, 16)) for x in re.findall(r"MACRO__\(0x(\w+)", body[name])}.union(*map(walk, re.findall(r"(INTEL_\w+_IDS)\(", body[name])))
+    return set().union(*(walk(f"INTEL_{n}_IDS") for n in XE_IDS))
+
 def pci_ids(drmroot):
     """{driver: sorted [(vendor, device)]} from the lists the drivers match by."""
     out = {}
     for g, p in ID_LISTS.items():
         t = read(os.path.join(drmroot, p))
         out[g] = sorted({(int(a, 16), int(b, 16)) for a, b in re.findall(r"\{\s*0x([0-9a-fA-F]+),\s*0x([0-9a-fA-F]+)\s*\}", t)})
+    out["xe"] = sorted(xe_ids(drmroot) - set(out["i915"]))
     return out
 
 def cmd_ids(src):
