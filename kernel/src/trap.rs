@@ -219,7 +219,10 @@ pub fn backtrace(mut rbp: u64) -> alloc::string::String {
         if rbp < 0xffff_8000_0000_0000 || rbp & 7 != 0 { break; }
         let ret = unsafe { *((rbp + 8) as *const u64) };
         if ret == 0 { break; }
-        kprintln!("    [<{:#018x}>]", ret);
+        match crate::kmod::image_of(ret) {
+            Some((name, off)) => kprintln!("    [<{:#018x}>] {}+{:#x}", ret, name, off),
+            None => kprintln!("    [<{:#018x}>]", ret),
+        }
         if i < 3 { short.push_str(&alloc::format!("{:x} ", ret & 0xFFFF_FFFF)); }
         rbp = unsafe { *(rbp as *const u64) };
     }

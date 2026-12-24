@@ -16,7 +16,8 @@ refuses another tree unless told). DRM core with GEM, TTM, the scheduler,
 atomic KMS, PRIME, sync files and syncobj; `i915` (OpenBSD: inteldrm), `amd`
 (amdgpu), `radeon` (radeondrm). The driver code is MIT, OpenBSD's Linux
 compatibility headers (`drm/include`) and `drm_linux.c` are ISC: both fit
-FreeTNU's BSD licence. Nothing is taken from Linux's own tree.
+FreeTNU's BSD licence. Two drivers that OpenBSD does not have come from Linux:
+section 12.
 
 Measured with `/usr/bin/clang --target=x86_64-unknown-openbsd -ffreestanding
 -mcmodel=kernel -mno-sse... -D_KERNEL -DMULTIPROCESSOR` against OpenBSD's own
@@ -454,3 +455,32 @@ saving while a program has the GPU open, `nvidia-uvm` (CUDA), ACPI methods.
 4. With kbase merged: loader, `drm.kmod` + `bochs.kmod` in QEMU up to Plasma,
    then the three drivers as images; firmware packages; Mesa selection.
 5. User documents, PCI id coverage, ROADMAP entries for what was verified.
+
+## 12. Drivers that OpenBSD does not have: xe
+
+`xe` is Intel's driver for Lunar Lake, Battlemage and what comes after them. It
+is MIT, and it is written for the DRM of the same Linux version (6.18) that
+OpenBSD's code follows, so it runs on the core that is already there.
+
+- The files are in `kernel/compat/bsd/fromlinux/xe`. `tools/linux_sync.py` makes
+  them from Linux's: it changes the names that OpenBSD changes too (`mutex` to
+  `rwlock`, `page` to `vm_page`, the opposite meaning of `PAGE_MASK`). Changes of
+  FreeTNU are inside `#ifdef __FreeTNU__`. `linux_sync.py check` proves both.
+- Files that are not MIT are never copied. What the driver needs of them is
+  written again, from how it is used; `fromlinux/SYNC` marks them `own`.
+- `freetnu/drm/linux_drm.c` is what such a driver finds instead of Linux: PCI,
+  interrupts, the console, opening and closing. `fromlinux/xe.build` says what
+  goes into `xe.kmod`.
+- `xe` is the default from Lunar Lake on and for the cards (DG1, Arc), `i915` before.
+  `gfx=xe` on the kernel command line forces it for the older ones it knows
+  (Tiger Lake and later). `drm.debug=0x1e` makes the drivers say what they do.
+- Firmware: the package `xe-firmware`.
+
+Without: memory of the program used as a buffer (userptr), buffers imported from
+another GPU, observation counters, encrypted content (GSC proxy, PXP), a dump of
+the card's state after a hang, resizing of the memory window.
+
+Tested in QEMU on a simulated card (`tests/qemu/devices/dev-testxe.c`) as Lunar
+Lake, Battlemage, Panther Lake and Tiger Lake: start, firmware loading, memory,
+all engines, fences, recovery from a hang. **Not tested: a real card, and any
+picture on a real screen.**

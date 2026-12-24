@@ -127,6 +127,7 @@ pub fn probe() {
     }
     *FOUND.lock() = Some(f);
     ACTIVE.store(true, Ordering::Relaxed);
+    mains_changed();
     let _ = vfs::mkdir_p("/proc/driver", 0o555, 0, 0);
     file("/proc/driver/touchpad", 395, 0o444);
     file("/proc/driver/usb", 394, 0o444);
@@ -294,6 +295,12 @@ fn battery(i: usize) -> Vec<(String, String)> {
     v
 }
 
+/// Tell the drivers which clocks to prefer.
+fn mains_changed() {
+    let n = FOUND.lock().as_ref().map_or(0, |f| f.ac.len());
+    if n > 0 { crate::compat::bsd::on_mains((0..n).any(|i| ac_online(i).unwrap_or(true))); }
+}
+
 fn ac_online(i: usize) -> Option<bool> {
     let path = FOUND.lock().as_ref()?.ac.get(i)?.clone();
     aml::eval_int(&format!("{}._PSR", path)).map(|v| v != 0)
@@ -387,6 +394,7 @@ fn handle_notify(path: &str, v: u64) {
         }
     } else if is_bat {
         // battery or AC status changed: readers see it at the next read
+        mains_changed();
     } else {
         crate::klog!("laptop: Notify({}, {:#x})", path, v);
     }

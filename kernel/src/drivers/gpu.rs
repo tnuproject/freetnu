@@ -223,6 +223,8 @@ fn intel_family(id: u16) -> (&'static str, u8) {
         0x7D00..=0x7DFF => ("Meteor Lake / Arrow Lake (Xe-LPG)", 14),
         0x6400..=0x64FF => ("Lunar Lake (Xe2)", 20),
         0xE200..=0xE2FF => ("Battlemage (Xe2)", 20),
+        0xB080..=0xB0BF => ("Panther Lake (Xe3)", 30),
+        0xFD80 | 0xFD81 => ("Wildcat Lake (Xe3)", 30),
         _ => ("unknown Intel GPU", 0),
     }
 }

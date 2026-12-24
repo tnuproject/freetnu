@@ -63,6 +63,17 @@ there: `python3 tests/qemu/ssdt.py ssdt.bin` writes the table. Then
 and `tests/qemu/touchpad.txt`. What a real touchpad would not accept is printed
 as `pad: ERROR`.
 
+Intel's newer graphics (the `xe` driver) have `dev-testxe.c`, a card with the
+parts that a driver without a display talks to: two GTs, page tables, the GuC
+with its mailbox and command buffers, interrupts, and engines that run copies,
+fills and stores. `devid=` picks the chip: `0x64a0` Lunar Lake, `0xe20b,vram=1G`
+Battlemage, `0xb080` Panther Lake, `0x9a49` Tiger Lake. It draws nothing.
+`python3 tests/qemu/devices/mkxefw.py DIR` writes firmware files with valid
+headers and no code. `tests/qemu/xe.txt` then loads the driver and runs
+`tests/progs/xetest.c`: buffers, mappings, copies, fences, 500 batches in a row,
+and a batch that hangs. What a real card would not accept is printed as
+`xe: ERROR`.
+
 USB devices that fail have `dev-testkbd.c`, a keyboard whose first `fail=N`
 control transfers end in an error and whose every `ioerr=N`th or `stall=N`th
 report does too. It prints what its lamps show. `tests/qemu/usb.txt` puts

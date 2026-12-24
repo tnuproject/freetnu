@@ -509,6 +509,13 @@ pub fn give_up(what: &str, rip: u64) -> bool {
     true
 }
 
+/// The driver image an address is in, and the offset (for call traces; no
+/// waiting for the lock).
+pub fn image_of(at: u64) -> Option<(String, u64)> {
+    let images = IMAGES.try_lock()?;
+    images.iter().find(|i| at >= i.base && at < i.base + i.pages * PAGE).map(|i| (i.name.clone(), at - i.base))
+}
+
 /// The end of the task `give_up` was about.
 pub extern "C" fn abandon() -> ! {
     crate::proc::exit_current(1);

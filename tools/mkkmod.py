@@ -55,6 +55,37 @@ def build_id(kernel):
         if typ == 3: return b[off + 12 + (namesz + 3 & ~3):][:descsz]
     sys.exit(f"{kernel}: no build id (kernel/build.rs links with --build-id)")
 
+def sections(b):
+    """The sections of a 64-bit ELF file: {name: (bytes, link, entry size)}, the last of each name."""
+    shoff, = struct.unpack_from("<Q", b, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", b, 0x3A)
+    sec = [struct.unpack_from("<IIQQQQIIQQ", b, shoff + i * shentsize) for i in range(shnum)]
+    stro = sec[shstrndx][4]
+    name = lambda o: b[stro + o:b.index(b"\0", stro + o)].decode()
+    return {name(x[0]): (b[x[4]:x[4] + x[5]] if x[1] != 8 else b"", x[6], x[9]) for x in sec}
+
+def dynamic_symbols(path):
+    """The names an image takes from others, and those it gives."""
+    s = sections(open(path, "rb").read())
+    if ".dynsym" not in s: return set(), set()
+    sym, names = s[".dynsym"][0], s[".dynstr"][0]
+    want, have = set(), set()
+    for i in range(24, len(sym), 24):
+        n, info, _, shndx = struct.unpack_from("<IBBH", sym, i)
+        text = names[n:names.index(b"\0", n)].decode()
+        if shndx: have.add(text)
+        elif info >> 4 != 2: want.add(text)     # a weak one may stay open
+    return want, have
+
+def missing(out, kernel, needs):
+    """What neither the kernel nor the images below gives: the loader would
+    refuse the image at boot. The names the kernel gives, its table of C
+    functions and those bound by name (kmod::export), are read-only data."""
+    want = dynamic_symbols(out)[0]
+    for n in needs: want -= dynamic_symbols(n)[1]
+    text = b"".join(v[0] for k, v in sections(open(kernel, "rb").read()).items() if k.startswith((".rodata", ".ksym")))
+    return sorted(w for w in want if w.encode() not in text)
+
 def run(cmd):
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0: sys.exit(f"{' '.join(cmd[:3])} ...: failed\n{r.stderr}")
@@ -108,6 +139,10 @@ def main():
         run(linker() + ["-shared", "-o", out, "-soname", name, "--hash-style=sysv", "-Bsymbolic", "-z", "now", "-z", "relro",
              "-z", "text", "-z", "noexecstack", "-z", "max-page-size=4096", "-z", "separate-loadable-segments", "--build-id=none",
              "-e", "kmod_init"] + only + objs + [meta[:-2] + ".o"] + needs)
+        gone = missing(out, kernel, needs) if kernel else []
+        if gone:
+            os.unlink(out)
+            sys.exit(f"{out}: the kernel does not have " + ", ".join(gone[:20]) + (f" and {len(gone) - 20} more" if len(gone) > 20 else ""))
     return 0
 
 if __name__ == "__main__":

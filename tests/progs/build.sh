@@ -24,6 +24,7 @@ zig cc -target x86_64-linux-musl $cflags -pthread "$here/posix.c" -o "$out/bin/p
 zig cc -target x86-linux-musl $cflags -pthread "$here/posix.c" -o "$out/bin/posix32"
 zig cc -target x86_64-linux-musl $cflags "$here/devmap.c" -o "$out/bin/devmap"
 zig cc -target x86_64-linux-musl $cflags "$here/fwload.c" -o "$out/bin/fwload"
+zig cc -target x86_64-linux-musl $cflags "$here/xetest.c" -o "$out/bin/xetest"
 zig cc -target x86_64-linux-musl $cflags "$here/kmodns.c" -o "$out/bin/kmodns"
 zig cc -target x86_64-linux-musl $cflags "$here/ksleep.c" -o "$out/bin/ksleep"
 zig cc -target x86_64-linux-musl $cflags "$here/steamreg.c" -o "$out/bin/steamreg64"
