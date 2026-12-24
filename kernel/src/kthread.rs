@@ -184,6 +184,13 @@ fn switch_away() {
     crate::arch::smp::bkl_enter();
 }
 
+/// Does something wait for `p` that ends a sleep with `intr`?
+fn has_signal(p: &proc::Process) -> bool { p.kill.is_some() || !p.kthread && p.sig.deliverable() != 0 }
+
+/// Would the current task's `ksleep` with `intr` be refused? Code that loops
+/// around such a sleep must ask, and give up.
+pub fn signal_pending() -> bool { can_sleep() && proc::with_current(|p| has_signal(p)) }
+
 /// Sleep until `kwakeup(chan)`, for at most `timeout_ms` (0: no limit). With
 /// `intr`, a signal ends the sleep too. See the rules at the top of the file.
 pub fn ksleep(chan: usize, timeout_ms: u64, intr: bool) -> Wake {
@@ -194,7 +201,7 @@ pub fn ksleep(chan: usize, timeout_ms: u64, intr: bool) -> Wake {
         let mut procs = PROCS.lock();
         let p = procs.get_mut(&pid).expect("no current process");
         // already killed, or a signal is waiting: do not go to sleep at all
-        if intr && (p.kill.is_some() || !p.kthread && p.sig.deliverable() != 0) { return Wake::Interrupted; }
+        if intr && has_signal(p) { return Wake::Interrupted; }
         SLEEPERS.lock().insert(pid, Sleeper { chan, intr, woken: false, interrupted: false, kthread: p.kthread });
         p.state = State::Blocked(Block::Sleep(deadline, intr));
         p.kctx = true;

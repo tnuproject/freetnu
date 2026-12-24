@@ -127,6 +127,18 @@ pub fn send_ipi(dest: u32, vector: u8) {
     }
 }
 
+/// An NMI to the CPU with local APIC id `dest`: it arrives with interrupts
+/// off too.
+pub fn send_nmi(dest: u32) {
+    if X2.load(Ordering::Relaxed) {
+        unsafe { wrmsr(0x830, (dest as u64) << 32 | 1 << 14 | 4 << 8); }
+    } else {
+        for _ in 0..100_000 { if rd(ICR_LO) & (1 << 12) == 0 { break; } core::hint::spin_loop(); }
+        wr(ICR_HI, dest << 24);
+        wr(ICR_LO, 1 << 14 | 4 << 8);
+    }
+}
+
 pub fn tsc_deadline() -> bool { TSC_DL.load(Ordering::Relaxed) }
 
 fn tsc_period() -> u64 { (super::pit::tsc_mhz().max(1) * 1_000_000 / super::pit::HZ).max(1000) }

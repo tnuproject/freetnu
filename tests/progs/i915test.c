@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +26,7 @@ struct reloc { u32 target, delta; u64 offset, presumed; u32 read, write; };
 struct exec { u64 buffers; u32 count, start, len, dr1, dr4, ncliprects; u64 cliprects, flags, rsvd1, rsvd2; };
 struct ctx { u32 id, pad; };
 struct prime { u32 handle, flags; int fd; };
+struct resets { u32 ctx, flags, count, active, pending, pad; };
 struct userptr { u64 ptr, size; u32 flags, handle; };
 #define IO(nr, t) _IOWR('d', 0x40 + (nr), t)
 #define GETPARAM IO(0x06, struct getparam)
@@ -35,6 +37,7 @@ struct userptr { u64 ptr, size; u32 flags, handle; };
 #define WAITBO   IO(0x2c, struct bowait)
 #define CTXNEW   IO(0x2d, struct ctx)
 #define CTXDEL   _IOW('d', 0x40 + 0x2e, struct ctx)
+#define RESETS   IO(0x32, struct resets)
 #define MMAPOFF  IO(0x24, struct mmapoff)
 #define GEMCLOSE _IOW('d', 9, struct ctx)
 #define TOFD     _IOWR('d', 0x2d, struct prime)
@@ -149,14 +152,84 @@ static void many(int seed)
     printf("i915test: %d buffers in %.0f ms\n", N, now() - t);
 }
 
+/* A batch that goes round until the word at its start becomes an end. `kind`: 0 other
+ * work may come between, 1 nothing may (then only a reset gets the engine back) */
+static int spin(u32 ctx, int engine, u32 b, volatile u32 *bp, int kind)
+{
+    u64 at = 0x500000000ull + ctx * 0x10000;
+    bp[0] = kind ? 0x08 << 23 : 0x05 << 23;     /* MI_ARB_ON_OFF (off), MI_ARB_CHECK */
+    bp[1] = 0x05 << 23; bp[2] = 0x31 << 23 | 1 << 8 | 1; bp[3] = at + 4; bp[4] = at >> 32; bp[5] = 0;
+    __sync_synchronize();
+    struct object o = { .handle = b, .offset = at, .flags = PINNED | B48 };
+    struct exec e = { .buffers = (uintptr_t)&o, .count = 1, .len = 24, .flags = engine | NO_RELOC, .rsvd1 = ctx };
+    return ioctl(fd, EXEC2, &e);
+}
+static void busy(int kind)
+{
+    static const char *const names[] = { "", "render", "video", "copy", "enhance" };
+    for (int e = 1; e <= 4; e++) {
+        struct ctx a = { 0 }, c = { 0 }; CHECK(ioctl(fd, CTXNEW, &a) == 0 && ioctl(fd, CTXNEW, &c) == 0);
+        u32 s = bo(4096), h = bo(4096), b = bo(4096); volatile u32 *sp = map(s, 4096, 1), *p = map(h, 4096, 1), *bp = map(b, 4096, 1);
+        CHECK(sp && p && bp); if (!sp || !p || !bp) return;
+        CHECK(spin(a.id, e, s, sp, kind) == 0);
+        CHECK(ready(s, 50000000) != 0);         /* it does not end by itself */
+        double t = now();
+        for (int i = 0; i < 20; i++) CHECK(store(c.id, e, h, 0x400000000ull + 4 * i, i + 1, b, bp, -1, NULL) == 0);
+        CHECK(ready(h, 30000000000ll) == 0);
+        for (int i = 0; i < 20; i++) CHECK(p[i] == (u32)i + 1);
+        printf("i915test: %s engine: others' work was done after %.0f ms\n", names[e], now() - t);
+        CHECK(now() - t < (kind ? 20000 : 1000));
+        if (!kind) { sp[1] = 0x0a << 23; __sync_synchronize(); }
+        CHECK(ready(s, 20000000000ll) == 0);
+        struct resets r = { a.id }; CHECK(ioctl(fd, RESETS, &r) == 0 && !!r.active == kind);
+        r = (struct resets) { c.id }; CHECK(ioctl(fd, RESETS, &r) == 0 && r.active == 0);
+        ioctl(fd, CTXDEL, &a); ioctl(fd, CTXDEL, &c); munmap((void *)sp, 4096); munmap((void *)p, 4096); munmap((void *)bp, 4096); done(s); done(h); done(b);
+    }
+}
+/* programs that are killed while the engine works for them */
+static void killed(int kind)
+{
+    double t = now();
+    for (int i = 0; i < 8; i++) {
+        int go[2]; char x; CHECK(pipe(go) == 0);
+        int pid = fork();
+        if (pid == 0) {
+            close(fd); fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+            struct ctx a = { 0 }; ioctl(fd, CTXNEW, &a);
+            u32 s = bo(4096); volatile u32 *sp = map(s, 4096, 1);
+            if (!sp || spin(a.id, 1 + i % 4, s, sp, kind)) _exit(1);
+            if (write(go[1], "x", 1) != 1) _exit(1);
+            ready(s, -1); _exit(1);             /* waits for ever */
+        }
+        close(go[1]); CHECK(read(go[0], &x, 1) == 1);
+        usleep(20000); kill(pid, SIGKILL);
+        int st; CHECK(waitpid(pid, &st, 0) == pid && WIFSIGNALED(st));
+        close(go[0]);
+    }
+    printf("i915test: 8 programs killed in %.0f ms\n", now() - t);
+    if (kind) {     /* what they left is found by the driver's heartbeat, and ended by resets */
+        struct ctx c = { 0 }; CHECK(ioctl(fd, CTXNEW, &c) == 0);
+        for (int e = 1; e <= 4; e++) {
+            u32 h = bo(4096), b = bo(4096); volatile u32 *p = map(h, 4096, 1), *bp = map(b, 4096, 1);
+            CHECK(p && bp && store(c.id, e, h, 0x400000000ull, 5, b, bp, -1, NULL) == 0 && ready(h, 40000000000ll) == 0 && p[0] == 5);
+            munmap((void *)p, 4096); munmap((void *)bp, 4096); done(h); done(b);
+        }
+        ioctl(fd, CTXDEL, &c);
+        printf("i915test: the engines were free after %.0f ms\n", now() - t);
+    }
+    engines(); fences();
+}
+
 int main(int argc, char **argv)
 {
     int v = -1; struct getparam g = { 4, &v };
     fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
     if (fd < 0) { perror("renderD128"); return 1; }
     CHECK(ioctl(fd, GETPARAM, &g) == 0 && v == 0x9a49);
-    engines(); fences(); many(getpid());
-    if (argc > 1) {                             /* several programs at once */
+    if (argc > 1 && !strcmp(argv[1], "busy")) { busy(0); killed(0); }
+    else if (argc > 1 && !strcmp(argv[1], "hang")) { busy(1); killed(1); }
+    else { engines(); fences(); many(getpid()); }
+    if (argc > 1 && atoi(argv[1]) > 0) {                             /* several programs at once */
         int n = atoi(argv[1]), s, k = 0;
         fflush(stdout);
         for (int i = 0; i < n; i++) if (fork() == 0) { close(fd); fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC); bad = all = 0; engines(); fences(); many(getpid()); _exit(bad != 0); }

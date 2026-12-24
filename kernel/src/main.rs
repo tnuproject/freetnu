@@ -25,7 +25,7 @@ mod hardening;
 mod rng;
 mod binfmt;
 mod ptrace;
-mod seccomp;
+mod seccomp; mod lockup;
 pub mod cgroup;
 pub mod sysctl;
 pub mod kmod;

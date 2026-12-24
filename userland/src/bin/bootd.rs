@@ -192,9 +192,14 @@ fn start(u: &mut Unit) {
             for i in 0..3 { sys::dup2(fd as i32, i); }
             if fd > 2 { sys::close(fd as i32); }
             term::set_foreground(sys::getpid());
+        } else if u.foreground {
+            // the login on the console: a session of its own too, with the
+            // console as its controlling terminal (/dev/tty: pagers, sudo)
+            sys::setsid();
+            sys::ioctl(0, 0x540E, 0); // TIOCSCTTY
+            term::set_foreground(sys::getpid());
         } else {
             sys::setpgid(0, 0);
-            if u.foreground { term::set_foreground(sys::getpid()); }
         }
         if !u.foreground {
             // background services never write on the console (it belongs to

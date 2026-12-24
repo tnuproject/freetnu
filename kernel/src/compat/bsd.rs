@@ -239,6 +239,11 @@ pub extern "C" fn freetnu_kwakeup(chan: usize, one: c_int) {
     if one != 0 { kthread::kwakeup_one(chan); } else { kthread::kwakeup(chan); }
 }
 
+/// Would a sleep with `intr` be refused, because a signal waits for the
+/// current task or it was killed? (SIGPENDING of the BSD and Linux code.)
+#[no_mangle]
+pub extern "C" fn freetnu_sigpending() -> c_int { kthread::signal_pending() as c_int }
+
 #[no_mangle]
 pub extern "C" fn freetnu_yield() { kthread::yield_now(); }
 
