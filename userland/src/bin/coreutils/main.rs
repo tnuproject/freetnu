@@ -817,28 +817,40 @@ fn fetch(_: &[String]) -> i32 {
     let pkgs = fs::read_dir("/var/tpkg/installed").map(|v| v.len()).unwrap_or(0);
     let apps = fs::read_dir("/Applications").map(|v| v.into_iter().filter(|e| !e.name.starts_with('.')).count()).unwrap_or(0);
     let (c, r) = term::size();
-    // a 3D "T": top and right faces drawn with / and |
-    const T: [&str; 12] = [
-        "      ____________________  ", "     /                   /| ", "    /                   / | ",
-        "   /___________________/ /  ", "   |                   |/   ", "   |_______     _______|    ",
-        "           |   |  |         ", "           |   |  |         ", "           |   |  |         ",
-        "           |   |  |         ", "           |   | /          ", "           |___|/           ",
-    ];
-    const SHADE: [&str; 12] = ["96", "96", "96", "96", "36", "36", "94", "94", "94", "34", "35", "35"];
-    let logo: Vec<String> = T.iter().zip(SHADE.iter()).map(|(l, c)| format!("\x1b[1;{}m{}\x1b[0m", c, l)).collect();
-    let blank = " ".repeat(T[0].len());
+    // the same picture as fastfetch's (/etc/xdg/fastfetch/config.jsonc): $1 to $6 change the colour
+    const LOGO: &str = include_str!("../../../../rootfs/usr/share/freetnu/logo.txt");
+    let mut color = "0";
+    let logo: Vec<String> = LOGO.lines().map(|l| {
+        let mut line = format!("\x1b[{}m", color);
+        let mut n = 0;
+        let mut it = l.chars();
+        while let Some(ch) = it.next() {
+            if ch != '$' { line.push(ch); n += 1; continue; }
+            color = match it.next() { Some('1') => "1;38;2;125;207;255", Some('2') => "1;38;2;111;148;248", Some('3') => "1;38;2;180;142;245", Some('4') => "1;38;2;43;131;189", Some('5') => "1;38;2;44;77;180", _ => "1;38;2;122;81;189" };
+            line.push_str(&format!("\x1b[{}m", color));
+        }
+        line.push_str("\x1b[0m");
+        while n < 36 { line.push(' '); n += 1; }
+        line
+    }).collect();
+    let blank = " ".repeat(36);
+    // uname's release begins with the Linux version that programs look for
+    let release = u.release.split_once('-').map_or(u.release.as_str(), |r| r.1);
+    let shell = env::var("SHELL").map(|s| fs::basename(&s).to_string()).unwrap_or(String::from("tsh"));
+    let terminal = if env::var("KONSOLE_VERSION").is_some() { String::from("konsole") } else { env::var("TERM").unwrap_or(String::from("console")) };
     let info = [
         format!("\x1b[1;96m{}\x1b[0m@\x1b[1;96m{}\x1b[0m", user, u.nodename), String::from("-----------------"),
-        format!("\x1b[1;96mOS\x1b[0m: {} {}", pretty, u.machine), format!("\x1b[1;96mKernel\x1b[0m: {} {}", u.sysname, u.release),
+        format!("\x1b[1;96mOS\x1b[0m: {} {}", pretty, u.machine), format!("\x1b[1;96mKernel\x1b[0m: {} {}", u.sysname, release),
         format!("\x1b[1;96mUptime\x1b[0m: {}", time::format_duration(si.uptime_ms)), format!("\x1b[1;96mPackages\x1b[0m: {} (tpkg), {} apps", pkgs, apps),
-        format!("\x1b[1;96mShell\x1b[0m: tsh 0.2.0"), format!("\x1b[1;96mTerminal\x1b[0m: fbcon {}x{}", c, r),
+        format!("\x1b[1;96mShell\x1b[0m: {}", shell), format!("\x1b[1;96mTerminal\x1b[0m: {} {}x{}", terminal, c, r),
         format!("\x1b[1;96mCPU\x1b[0m: {} ({} cores)", cpu, tnu::util::ncpus()), format!("\x1b[1;96mMemory\x1b[0m: {} MiB / {} MiB", (si.total_kb - si.free_kb) / 1024, si.total_kb / 1024),
     ];
+    let mut info: Vec<String> = info.into_iter().collect();
+    info.push(String::new());
+    info.push((0..8).map(|i| format!("\x1b[4{}m   ", i)).collect::<String>() + "\x1b[0m");
     println!();
-    for i in 0..logo.len().max(info.len()) { println!("{} {}", logo.get(i).cloned().unwrap_or_else(|| blank.clone()), info.get(i).cloned().unwrap_or_default()); }
-    let mut colors = format!("{} ", blank);
-    for i in 0..8 { colors.push_str(&format!("\x1b[4{}m   ", i)); }
-    println!("{}\x1b[0m\n", colors);
+    for i in 0..logo.len().max(info.len()) { println!("{} {}", logo.get(i).unwrap_or(&blank), info.get(i).cloned().unwrap_or_default()); }
+    println!();
     0
 }
 
