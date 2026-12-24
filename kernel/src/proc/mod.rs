@@ -295,6 +295,10 @@ pub fn with_current<R>(f: impl FnOnce(&mut Process) -> R) -> R {
     f(cur)
 }
 
+/// Is `pid` a kernel thread? For code without the kernel lock: also "yes"
+/// when the process table is in use.
+pub fn is_kthread_quiet(pid: u32) -> bool { PROCS.try_lock().map_or(true, |p| p.get(&pid).map_or(true, |p| p.kthread)) }
+
 pub fn current_space() -> Option<Arc<AddressSpace>> { with_current(|p| p.space.clone()) }
 
 fn new_kstack() -> Box<[u8]> { vec![0u8; KSTACK_SIZE].into_boxed_slice() }

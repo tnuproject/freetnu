@@ -1,0 +1,3 @@
+# Functions of the Rust kernel that only driver images call, not the C code in
+# the kernel itself (kernel/build.rs adds what that calls to the table)
+freetnu_sigpending

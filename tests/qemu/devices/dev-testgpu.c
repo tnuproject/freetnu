@@ -9,7 +9,7 @@
  * - D3hot, out of which it comes with its addresses forgotten too.
  * - a function-level reset.
  *
- * -device pcie-root-port,id=peg,addr=6.0 -device testgpu,bus=peg,id=gpu[,on=off]
+ * -device pcie-root-port,id=peg,addr=6.0 -device testgpu,bus=peg,id=gpu[,on=off][,intx=off]
  * What happens to it is reported on standard error ("gpu: ...").
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -31,7 +31,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(TestGpu, TESTGPU)
 struct TestGpu {
     PCIDevice pci;
     MemoryRegion regs, fb, sw;
-    bool on;                /* the supply */
+    bool on, intx;                /* the supply */
     int64_t ready;          /* when it answers again */
     uint8_t pm;
     uint32_t switched;
@@ -98,7 +98,7 @@ static void gpu_realize(PCIDevice *d, Error **errp)
     if (!memory_region_init_ram(&s->regs, OBJECT(s), "gpu-regs", 16 * MiB, errp) || !memory_region_init_ram(&s->fb, OBJECT(s), "gpu-fb", 256 * MiB, errp)) return;
     pci_register_bar(d, 0, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->regs);
     pci_register_bar(d, 1, PCI_BASE_ADDRESS_SPACE_MEMORY | PCI_BASE_ADDRESS_MEM_TYPE_64 | PCI_BASE_ADDRESS_MEM_PREFETCH, &s->fb);
-    pci_config_set_interrupt_pin(d->config, 1);
+    pci_config_set_interrupt_pin(d->config, s->intx ? 1 : 0);
     if (pcie_endpoint_cap_init(d, 0x78) < 0) { error_setg(errp, "testgpu wants a PCI Express port"); return; }
     s->pm = 0x60;
     if (pci_pm_init(d, s->pm, errp) < 0) return;
@@ -113,7 +113,7 @@ static void gpu_realize(PCIDevice *d, Error **errp)
     memory_region_add_subregion(get_system_io(), 0x5e0, &s->sw);
 }
 static void gpu_exit(PCIDevice *d) { memory_region_del_subregion(get_system_io(), &TESTGPU(d)->sw); }
-static const Property gpu_props[] = { DEFINE_PROP_BOOL("on", TestGpu, on, true) };
+static const Property gpu_props[] = { DEFINE_PROP_BOOL("on", TestGpu, on, true), DEFINE_PROP_BOOL("intx", TestGpu, intx, true) };
 static void gpu_class(ObjectClass *k, const void *data)
 {
     PCIDeviceClass *p = PCI_DEVICE_CLASS(k);

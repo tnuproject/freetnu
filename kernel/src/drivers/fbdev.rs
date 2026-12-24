@@ -6,17 +6,20 @@ pub fn info() -> Option<FbInfo> { *FBINFO.lock() }
 
 fn size(i: &FbInfo) -> usize { i.pitch * i.height }
 
+/// The framebuffer in the kernel's memory.
+pub fn base(i: &FbInfo) -> *mut u8 { if i.virt != 0 { i.virt as *mut u8 } else { crate::mm::phys_to_virt(i.phys) } }
+
 pub fn read(off: usize, buf: &mut [u8]) -> usize {
     let Some(i) = info() else { return 0 };
     let n = buf.len().min(size(&i).saturating_sub(off));
-    unsafe { core::ptr::copy_nonoverlapping(crate::mm::phys_to_virt(i.phys).add(off), buf.as_mut_ptr(), n); }
+    unsafe { core::ptr::copy_nonoverlapping(base(&i).add(off), buf.as_mut_ptr(), n); }
     n
 }
 
 pub fn write(off: usize, data: &[u8]) -> usize {
     let Some(i) = info() else { return 0 };
     let n = data.len().min(size(&i).saturating_sub(off));
-    unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), crate::mm::phys_to_virt(i.phys).add(off), n); }
+    unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), base(&i).add(off), n); }
     n
 }
 

@@ -361,12 +361,12 @@ fn conn_settings(st: &St, c: &Conn, secrets: bool) -> Val {
     match &c.wired {
         Some(dev) => {
             g.push(("connection", vec![("id", s(&wired_name(st, dev))), ("uuid", s(&c.uuid)), ("type", s("802-3-ethernet")),
-                ("interface-name", s(dev)), ("autoconnect", Val::B(true)), ("timestamp", Val::T(c.stamp))]));
+                ("interface-name", s(dev)), ("autoconnect", Val::B(true))]));
             g.push(("802-3-ethernet", vec![]));
         }
         None => {
             g.push(("connection", vec![("id", s(&c.ssid)), ("uuid", s(&c.uuid)), ("type", s("802-11-wireless")),
-                ("autoconnect", Val::B(true)), ("timestamp", Val::T(c.stamp)), ("permissions", Val::A("s".into(), vec![]))]));
+                ("autoconnect", Val::B(true)), ("permissions", Val::A("s".into(), vec![]))]));
             let mut w = vec![("ssid", ay(c.ssid.as_bytes())), ("mode", s("infrastructure"))];
             let secured = !c.psk.is_empty() || st.aps.iter().any(|a| a.ssid == c.ssid && a.sec != "open");
             if secured { w.push(("security", s("802-11-wireless-security"))); }
@@ -378,6 +378,8 @@ fn conn_settings(st: &St, c: &Conn, secrets: bool) -> Val {
             }
         }
     }
+    // when it was last used, if this is known (a small number only sorts them)
+    if c.stamp >= 1_000_000 { g[0].1.push(("timestamp", Val::T(c.stamp))); }
     g.push(("ipv4", vec![("method", s("auto"))]));
     g.push(("ipv6", vec![("method", s("ignore"))]));
     asasv(g)
@@ -720,6 +722,8 @@ fn scan(st: &mut St, dev: u32) {
         // a scan while joining would abort the join
         if st.job.as_ref().map_or(false, |j| j.dev == dev) { return; }
         let name = d.name.clone();
+        // (at boot it is `wifi auto` that joins)
+        if fs::exists(&format!("/run/wifi-{}.lock", name)) { return; }
         let _ = net::text_ioctl(0x89F0, &name, &[]); // SIOCSWLANSCAN
         let now = sys::clock_monotonic_ms();
         st.scan_until = now + 6000;

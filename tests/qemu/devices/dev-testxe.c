@@ -8,7 +8,10 @@
  * answers through the mailbox and the command transport buffers, registers
  * and schedules contexts), and engines that run rings and batches through
  * the page tables of the context: memory writes, register loads, copies,
- * fills, user interrupts. 3D and compute commands are skipped.
+ * fills, user interrupts. 3D and compute commands are skipped. Tiger Lake can
+ * do without the GuC: then its engines take contexts through their submit
+ * queue (execlists), run them bit by bit, let one interrupt another, wait at
+ * semaphores, can be kept busy for ever and be reset.
  *
  * -device intel-xe-test[,id=0x64a0][,vram=SIZE]: 0x64a0 Lunar Lake (default),
  * 0xb080 Panther Lake, 0x9a49 Tiger Lake; 0xe20b Battlemage with vram=1G.
@@ -46,6 +49,18 @@ typedef struct {
     XeCtx ctx[64];
 } XeGuc;
 
+/* an engine without the GuC (Tiger Lake): where a context is, and the queue */
+typedef struct { uint64_t lrca; uint32_t head; int depth; uint64_t at[4]; bool gg[4]; } XePos;
+typedef struct {
+    uint32_t base; int class, inst;
+    uint64_t sq[2], port[2];       /* submitted; what runs and what is next */
+    bool load, arb, stopped, stuck, waits;
+    int n;
+    XePos c, saved[64];            /* saved: interrupted inside a batch */
+    uint32_t wr;                   /* the last event written */
+    int64_t from;                  /* the context is being restored until then */
+} XeEls;
+
 struct XeTest {
     PCIDevice pci;
     MemoryRegion mmio, vram, aperture;
@@ -61,6 +76,9 @@ struct XeTest {
     uint32_t pend[2], identity[2], intr[2][32];
     bool master;
     uint64_t jobs, dwords;
+    XeEls els[5];
+    QEMUTimer *step;
+    uint64_t switches, interrupted, resets, stalls;
 };
 
 /* ---- interrupts ---- */
@@ -162,6 +180,15 @@ static uint32_t xe_len(uint32_t d)
     default: return (d & 0xff) + 2;
     }
 }
+static void xe_raise_engine(XeTest *s, int c, int inst, int what)
+{
+    static const struct { int bank, bit, dir; } where[] = { { 0, 0, 1 }, { 1, 0, 1 }, { 1, 31, -1 }, { 0, 15, -1 }, { 0, 0, 0 }, { 0, 4, 1 } };
+    /* 0 render, 1 video, 2 enhance, 3 copy, 5 compute */
+    if (c > 5) return;
+    if (c == 4) xe_raise(s, 0, 31, 4, 6, what);
+    else if (c == 3 && inst == 8) xe_raise(s, 0, 23, 3, 8, what);
+    else xe_raise(s, where[c].bank, where[c].bit + where[c].dir * inst, c, inst, what);
+}
 /* returns false when the engine cannot go on */
 static bool xe_exec(XeTest *s, XeEng *e, const uint32_t *d, uint32_t n, uint64_t *batch)
 {
@@ -170,15 +197,7 @@ static bool xe_exec(XeTest *s, XeEng *e, const uint32_t *d, uint32_t n, uint64_t
     *batch = 0;
     s->dwords += n;
     if (d[0] >> 29 == 0) switch (op) {
-    case 0x02: {    /* MI_USER_INTERRUPT */
-        static const struct { int bank, bit, dir; } where[] = { { 0, 0, 1 }, { 1, 0, 1 }, { 1, 31, -1 }, { 0, 15, -1 }, { 0, 0, 0 }, { 0, 4, 1 } };
-        int c = e->class;   /* 0 render, 1 video, 2 enhance, 3 copy, 5 compute */
-        if (c > 5) return true;
-        if (c == 4) xe_raise(s, 0, 31, 4, 6, 1);
-        else if (c == 3 && e->inst == 8) xe_raise(s, 0, 23, 3, 8, 1);
-        else xe_raise(s, where[c].bank, where[c].bit + where[c].dir * e->inst, c, e->inst, 1);
-        return true;
-    }
+    case 0x02: xe_raise_engine(s, e->class, e->inst, 1); return true;       /* MI_USER_INTERRUPT */
     case 0x20: return xe_rw(s, e, d[0] & (1 << 22), a, (void *)&d[3], (n - 3) * 4, true);
     case 0x22: for (uint32_t i = 1; i + 1 < n; i += 2) *xe_creg(s, d[i] + ((d[0] & (1 << 19)) ? e->base : 0)) = d[i + 1]; return true;
     case 0x24: case 0x29: {
@@ -305,6 +324,166 @@ static void xe_run(XeTest *s, int gt, XeCtx *c)
     xe_gw32(s, regs + 4 * 0x23, xe_now());
 }
 
+/* ---- execlists: Tiger Lake's engines without the GuC ---- */
+
+enum { ELS_IDLE = 0x7ff, ELS_EVENTS = 12 };
+static const struct { uint32_t base; int class, inst; } els_engines[5] = { { 0x2000, 0, 0 }, { 0x22000, 3, 0 }, { 0x1c0000, 1, 0 }, { 0x1d0000, 1, 2 }, { 0x1c8000, 2, 0 } };
+static uint32_t els_id(uint64_t desc) { return desc >> 37 & 0x7ff; }
+
+static void els_event(XeTest *s, XeEls *x, uint32_t to, uint32_t away, bool queue)
+{
+    uint64_t hws = s->reg[(x->base + 0x80) / 4] & ~4095u;
+    uint32_t e[2] = { to << 15 | queue, away << 15 };
+    x->wr = (x->wr + 1) % ELS_EVENTS;
+    s->switches++;
+    if (s->verbose) XLOG("engine %#x: event %u, %#x after %#x%s", x->base, x->wr, to, away, queue ? ", a new queue" : "");
+    xe_ggtt(s, hws + 0x40 + 8 * x->wr, e, 8, true);
+    xe_ggtt(s, hws + 0xbc, &x->wr, 4, true);
+    xe_raise_engine(s, x->class, x->inst, 1 << 8);
+}
+/* a context leaves the engine: its place in the ring goes to its image, that in a batch stays here */
+static void els_leave(XeTest *s, XeEls *x)
+{
+    uint64_t regs = x->c.lrca + 4096;
+    if (s->verbose) XLOG("engine %#x: context %#lx left at %#x of %#x, depth %d at %#lx%s", x->base, (unsigned long)x->c.lrca, x->c.head, xe_gr32(s, regs + 4 * 7), x->c.depth, (unsigned long)(x->c.depth ? x->c.at[x->c.depth - 1] : 0), x->waits ? ", waiting" : "");
+    xe_gw32(s, regs + 4 * 5, x->c.head);
+    xe_gw32(s, regs + 4 * 3, xe_gr32(s, regs + 4 * 3) & ~1u);
+    xe_gw32(s, regs + 4 * 0x23, xe_now());
+    if (!x->c.depth) return;
+    s->interrupted++;
+    for (int i = 0; i < 64; i++) if (!x->saved[i].lrca || x->saved[i].lrca == x->c.lrca) { x->saved[i] = x->c; return; }
+    XERR("too many interrupted contexts for the simulation");
+}
+static void els_enter(XeTest *s, XeEls *x)
+{
+    uint64_t lrca = x->port[0] & 0xfffff000, regs = lrca + 4096;
+    bool fresh = xe_gr32(s, regs + 4 * 3) & 1;      /* do not restore: the driver has begun it anew */
+    x->c = (XePos) { .lrca = lrca, .head = xe_gr32(s, regs + 4 * 5) & 0x1ffffc };
+    for (int i = 0; i < 64; i++) if (x->saved[i].lrca == lrca) {
+        if (!fresh && x->saved[i].head == x->c.head) x->c = x->saved[i];
+        x->saved[i].lrca = 0;
+    }
+    x->arb = true; x->waits = false; x->from = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 200000;
+    s->jobs++;
+}
+static void els_reset(XeTest *s, XeEls *x)
+{
+    if (x->n || x->stuck) { s->resets++; XLOG("engine %#x: reset while it was at work", x->base); }
+    x->load = x->stopped = x->stuck = x->waits = false; x->n = 0; x->wr = ELS_EVENTS - 1;
+    memset(x->saved, 0, sizeof(x->saved)); memset(&x->c, 0, sizeof(x->c));
+    s->reg[(x->base + 0x9c) / 4] = 0; s->reg[(x->base + 0xd0) / 4] = 0;
+}
+/* one command; false: nothing to do now */
+static bool els_step(XeTest *s, XeEls *x)
+{
+    XeEng e = { .class = x->class, .inst = x->inst, .base = x->base };
+    XePos *c = &x->c;
+    uint64_t regs, next = 0;
+    uint32_t d[1026], n, start = 0, size = 0, op;
+    bool ring;
+
+    if (x->load && (!x->n || x->arb)) {             /* a new queue takes over */
+        uint32_t away = x->n ? els_id(x->port[0]) : ELS_IDLE;
+        bool ran = x->n != 0;
+        if (ran) els_leave(s, x);
+        x->load = false;
+        x->port[0] = x->sq[0]; x->port[1] = x->sq[1];
+        x->n = (x->port[0] & 1) + (x->port[1] & 1);
+        if (!(x->port[0] & 1)) { XERR("engine %#x: an empty queue", x->base); return false; }
+        els_enter(s, x);
+        els_event(s, x, els_id(x->port[0]), away, ran);
+        return true;
+    }
+    if (!x->n) return false;
+    regs = c->lrca + 4096;
+    e.status = c->lrca; e.root = (uint64_t)xe_gr32(s, regs + 4 * 0x31) << 32 | xe_gr32(s, regs + 4 * 0x33);
+    ring = c->depth == 0;
+    if (ring) {
+        uint32_t ctl = xe_gr32(s, regs + 4 * 11), tail = xe_gr32(s, regs + 4 * 7) & 0x1ffff8;
+        start = xe_gr32(s, regs + 4 * 9); size = (ctl & 0x1ff000) + 4096;
+        if (c->head == tail) {                      /* done */
+            uint32_t away = els_id(x->port[0]);
+            els_leave(s, x);
+            x->n--; x->port[0] = x->port[1]; x->port[1] = 0;
+            if (x->n) els_enter(s, x);
+            els_event(s, x, x->n ? els_id(x->port[0]) : ELS_IDLE, away, false);
+            return true;
+        }
+        if (!(ctl & 1) || c->head >= size || tail >= size) { XERR("engine %#x: ring control %#x, head %#x, tail %#x", x->base, ctl, c->head, tail); goto stuck; }
+        d[0] = xe_gr32(s, start + c->head); n = xe_len(d[0]);
+        for (uint32_t i = 1; i < n; i++) d[i] = xe_gr32(s, start + (c->head + i * 4) % size);
+    } else {
+        uint64_t at = c->at[c->depth - 1]; bool gg = c->gg[c->depth - 1];
+        if (!xe_rw(s, &e, gg, at, d, 4, false)) goto stuck;
+        n = xe_len(d[0]);
+        if (n > 1 && !xe_rw(s, &e, gg, at + 4, d + 1, (n - 1) * 4, false)) goto stuck;
+        if (d[0] >> 23 == 0x0a) { c->depth--; return true; }
+    }
+    op = d[0] >> 23;
+    if (op == 0x08) x->arb = d[0] & 1;
+    else if (op == 0x1c) {                          /* MI_SEMAPHORE_WAIT, of memory or a register */
+        uint32_t v = 0, how = d[0] >> 12 & 7; uint64_t at = (d[2] & ~3u) | (uint64_t)d[3] << 32;
+        if (d[0] & (1 << 16)) v = xe_cs_read(s, d[2]);
+        else if (!xe_rw(s, &e, d[0] & (1 << 22), at, &v, 4, false)) goto stuck;
+        if (!(how == 0 ? v > d[1] : how == 1 ? v >= d[1] : how == 2 ? v < d[1] : how == 3 ? v <= d[1] : how == 4 ? v == d[1] : v != d[1])) {
+            if (!x->waits) { x->waits = true; s->stalls++; xe_raise_engine(s, x->class, x->inst, 1 << 11); }
+            return false;
+        }
+        x->waits = false;
+    } else if (!xe_exec(s, &e, d, n, &next)) { XERR("engine %#x: %s %08x", x->base, ring ? "ring" : "batch", d[0]); goto stuck; }
+    if (op == 0x22) for (uint32_t i = 1; i + 1 < n; i += 2)     /* address caches dropped at once */
+        if (d[i] == 0x4208 || d[i] == 0x4218 || d[i] == 0x4238 || d[i] == 0x4248 || d[i] == 0x4298) *xe_creg(s, d[i]) = 0;
+    if (ring) c->head = (c->head + n * 4) % size; else c->at[c->depth - 1] += n * 4;
+    if (op == 0x31) {
+        int k = ring || ((d[0] & (1 << 22)) && c->depth < 4) ? c->depth++ : c->depth - 1;
+        c->at[k] = next; c->gg[k] = !(d[0] & (1 << 8));
+    }
+    return true;
+stuck:
+    x->stuck = true;
+    return false;
+}
+static void els_kick(XeTest *s, int64_t ns) { int64_t t = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + ns; if (!timer_pending(s->step) || timer_expire_time_ns(s->step) > t) timer_mod(s->step, t); }
+static void els_work(void *p)
+{
+    XeTest *s = p;
+    int64_t again = 0, now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    for (int i = 0; i < 5; i++) {
+        XeEls *x = &s->els[i];
+        int64_t next = 0;
+        int k = 0;
+        if (x->stopped || x->stuck) continue;
+        if (x->n && x->from > now) next = x->from - now;
+        else {
+            while (k < 1500 && (!x->n || x->from <= now) && els_step(s, x)) k++;
+            if (x->n || x->load) next = 20000;
+        }
+        if (next && (!again || next < again)) again = next;
+    }
+    if (again) els_kick(s, again);
+}
+static bool els_write(XeTest *s, uint32_t r, uint32_t v)
+{
+    for (int i = 0; i < 5; i++) {
+        XeEls *x = &s->els[i];
+        if (r == x->base + 0x3a0) { x->wr = v & 0xff; return true; }
+        if (r == x->base + 0x550) {
+            if (!(v & 1)) return true;
+            for (int k = 0; k < 2; k++) x->sq[k] = s->reg[(x->base + 0x510) / 4 + 2 * k] | (uint64_t)s->reg[(x->base + 0x514) / 4 + 2 * k] << 32;
+            x->load = true; els_kick(s, 5000);
+            return true;
+        }
+        if (r == x->base + 0x9c) {                  /* stop the ring: it says that it is idle */
+            uint32_t *m = &s->reg[r / 4];
+            *m = (*m & ~(v >> 16)) | (v & (v >> 16) & 0xffff);
+            x->stopped = *m & 0x100;
+            if (x->stopped) *m |= 0x200; else { *m &= ~0x200u; els_kick(s, 5000); }
+            return true;
+        }
+    }
+    return false;
+}
+
 /* ---- the GuC ---- */
 
 static void xe_g2h(XeTest *s, int gt, uint32_t fence, const uint32_t *m, int n)
@@ -422,6 +601,10 @@ static uint64_t xe_read(void *p, hwaddr at, unsigned n)
     case 0x190010: return (s->pend[0] ? 1 : 0) | (s->pend[1] ? 2 : 0) | (s->ver < 1210 && s->master ? 1u << 31 : 0);
     case 0x190008: return s->pend[0] | s->pend[1] ? 1 : 0;
     }
+    if (s->ver == 1200) for (int i = 0; i < 5; i++) if (r == s->els[i].base + 0x234 || r == s->els[i].base + 0x238) {
+        XeEls *x = &s->els[i];                  /* what runs: the halves of its descriptor */
+        return !x->n ? 0 : r & 4 ? (uint32_t)x->port[0] : (uint32_t)(x->port[0] >> 32);
+    }
     if (r < 0x200000 && ((r & 0xfff) == 0x358 || (r & 0xfff) == 0x3a8) && ((r & 0xff000) == 0x2000 || (r & 0xff000) == 0x22000)) return xe_now();
     memcpy(&v, (uint8_t *)s->reg + at, n);
     return v;
@@ -441,6 +624,7 @@ static void xe_write(void *p, hwaddr at, uint64_t v, unsigned n)
     uint32_t r = at, off = 0; int gt = 0;
     if (at >= GGTT_AT) { memcpy((uint8_t *)s->reg + at, &v, n); return; }
     if (r >= MEDIA && r < MEDIA + 0x40000 && s->two_gts) { r -= MEDIA; off = MEDIA; gt = 1; }
+    if (s->ver == 1200 && els_write(s, r, v)) return;
 #define ACK(to) do { uint32_t *a = &s->reg[(off + (to)) / 4]; *a = (*a & ~(uint32_t)(v >> 16)) | (v & (v >> 16) & 0xffff); } while (0)
     switch (r) {
     case 0xd8c: return;                         /* read-only: the driver writes there to flush */
@@ -455,7 +639,13 @@ static void xe_write(void *p, hwaddr at, uint64_t v, unsigned n)
     case 0x44408: case 0x44418: case 0x44428: case 0x44438: case 0x44448: case 0x44468: case 0x44478:
     case 0x444e8: case 0x444f8: case 0xc4008: case 0x16fe58: s->reg[r / 4] &= ~v; return;    /* written to clear */
     case 0xc050: case 0xc340: if (s->reg[(off + r) / 4] & 1) return; v |= 1; break;             /* write once */
-    case 0x941c: if (v & 9) xe_guc_reset(s, gt); v = 0; break;
+    case 0x941c:
+        if (v & 9) xe_guc_reset(s, gt);
+        if (s->ver == 1200) {
+            static const uint32_t bit[5] = { 1 << 1, 1 << 2, 1 << 5, 1 << 7, 1 << 13 };
+            for (int i = 0; i < 5; i++) if (v & (1 | bit[i])) els_reset(s, &s->els[i]);
+        }
+        v = 0; break;
     case 0x138124: s->reg[0x138128 / 4] = (v & 0xff) == 0x7e ? 1 : 0; v = 0; break;    /* done at once, no error */
     case 0xc314:                                /* firmware goes to the GuC */
         if (v & 1) {
@@ -535,9 +725,13 @@ static void xe_realize(PCIDevice *d, Error **errp)
     }
     if (msi_init(d, 0, 1, true, false, errp)) return;
     s->work = timer_new_ns(QEMU_CLOCK_VIRTUAL, xe_work, s);
+    s->step = timer_new_ns(QEMU_CLOCK_VIRTUAL, els_work, s);
+    for (int i = 0; i < 5; i++) s->els[i] = (XeEls) { .base = els_engines[i].base, .class = els_engines[i].class, .inst = els_engines[i].inst, .wr = ELS_EVENTS - 1 };
     XLOG("%04x, graphics %d.%02d", s->id, s->ver / 100, s->ver % 100);
 }
-static void xe_exit(PCIDevice *d) { XeTest *s = XE_TEST(d); XLOG("%lu jobs, %lu words of commands", (unsigned long)s->jobs, (unsigned long)s->dwords); timer_free(s->work); }
+static void xe_exit(PCIDevice *d) { XeTest *s = XE_TEST(d); XLOG("%lu jobs, %lu words of commands", (unsigned long)s->jobs, (unsigned long)s->dwords);
+    if (s->switches) XLOG("execlists: %lu events, %lu batches interrupted, %lu waits, %lu resets of busy engines", (unsigned long)s->switches, (unsigned long)s->interrupted, (unsigned long)s->stalls, (unsigned long)s->resets);
+    timer_free(s->work); timer_free(s->step); }
 
 static const Property xe_props[] = {
     DEFINE_PROP_UINT32("devid", XeTest, id, 0x64a0),
