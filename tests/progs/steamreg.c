@@ -8,7 +8,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <netinet/in.h>
 #include <pthread.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
@@ -85,11 +88,50 @@ static void heap_of_threads(void) {
     check("the heap shrinks", syscall(SYS_brk, a) == a && syscall(SYS_brk, 0) == a);
 }
 
+/* What Chromium and Steam's shared memory ask /proc. */
+static void proc_files(void) {
+    struct stat a, b; int st = 1;
+    pid_t c = fork();
+    if (!c) { pause(); _exit(0); }
+    char p[64]; snprintf(p, sizeof p, "/proc/%d/ns/pid", c);
+    int same = !stat("/proc/self/ns/pid", &a) && !stat(p, &b) && a.st_ino == b.st_ino && a.st_dev == b.st_dev && a.st_ino > 4000000000u;
+    snprintf(p, sizeof p, "/proc/%d/oom_score_adj", c);
+    int f = open(p, O_RDWR); char t[256] = "";
+    int adj = f >= 0 && write(f, "300", 3) == 3 && lseek(f, 0, SEEK_SET) == 0 && read(f, t, 255) == 4 && !memcmp(t, "300\n", 4);
+    close(f);
+    int alive = kill(c, 0) == 0; kill(c, SIGKILL); waitpid(c, &st, 0);
+    check("processes of a namespace see one number for it", same);
+    check("oom_score_adj of another process", adj);
+    check("kill(pid, 0) tells the living from the dead", alive && WTERMSIG(st) == SIGKILL && kill(c, 0) == -1 && errno == ESRCH);
+    f = open("/proc/self/stat", O_RDONLY); lseek(f, 7, SEEK_SET);
+    snprintf(p, sizeof p, "/proc/self/fdinfo/%d", f);
+    int g = open(p, O_RDONLY); memset(t, 0, sizeof t); if (read(g, t, 255) < 0) t[0] = 0;
+    int pos = strstr(t, "pos:\t7\n") != 0; close(g); close(f);
+    if (!(c = fork())) _exit(chroot("/proc/self/fdinfo/") ? errno == EPERM ? 0 : 1 : chdir("/") ? 2 : 0);
+    waitpid(c, &st, 0);
+    check("fdinfo", pos && st == 0);
+}
+
+/* getaddrinfo asks one IPv6 socket for its address towards IPv6 and IPv4. */
+static void source_address(void) {
+    int s = socket(AF_INET6, SOCK_DGRAM, 0); struct sockaddr_in6 six = { .sin6_family = AF_INET6, .sin6_port = htons(9), .sin6_addr = IN6ADDR_LOOPBACK_INIT }, me;
+    struct sockaddr none = { .sa_family = AF_UNSPEC }; socklen_t l = sizeof me;
+    int ok = !connect(s, (void *)&six, sizeof six) && !getsockname(s, (void *)&me, &l) && IN6_IS_ADDR_LOOPBACK(&me.sin6_addr);
+    ok &= !connect(s, &none, sizeof none);
+    memset(&six.sin6_addr, 0, 16); six.sin6_addr.s6_addr[10] = six.sin6_addr.s6_addr[11] = 255; six.sin6_addr.s6_addr[12] = 127; six.sin6_addr.s6_addr[15] = 1;
+    l = sizeof me;
+    ok &= !connect(s, (void *)&six, sizeof six) && !getsockname(s, (void *)&me, &l) && IN6_IS_ADDR_V4MAPPED(&me.sin6_addr);
+    close(s);
+    check("a socket's own address after another connect", ok);
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     pipe_writes();
     heap_of_threads();
     link_by_fd();
+    proc_files();
+    source_address();
     printf(failed ? "STEAMREG-FAILED %d of %d (%d-bit)\n" : "STEAMREG-OK %d/%d (%d-bit)\n", failed ? failed : ran, ran, (int)sizeof(void *) * 8);
     return failed != 0;
 }

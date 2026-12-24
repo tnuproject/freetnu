@@ -407,9 +407,11 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
                                 let w = if v.prot & 2 != 0 { 'w' } else { '-' };
                                 let x = if v.prot & 4 != 0 { 'x' } else { '-' };
                                 let file = crate::mm::paging::map_name(&v.backing);
-                                let off = match &v.backing { crate::mm::paging::Backing::File { offset, .. } => *offset, _ => 0 };
+                                use crate::mm::paging::Backing;
+                                let off = match &v.backing { Backing::File { offset, .. } | Backing::Shm { offset, .. } | Backing::Dev { offset, .. } => *offset, _ => 0 };
+                                let shared = matches!(&v.backing, Backing::Shm { shared: true, .. } | Backing::Dev { .. } | Backing::Phys { .. });
                                 let name = match (v.name, &file) { (_, Some(f)) => f.as_str(), ("stack", _) => "[stack]", ("heap", _) => "[heap]", ("elf", _) => pr.exe.as_str(), _ => "" };
-                                let _ = writeln!(s, "{:012x}-{:012x} {}{}{}p {:08x} 00:00 0          {}", v.start, v.end, r, w, x, off, name);
+                                let _ = writeln!(s, "{:012x}-{:012x} {}{}{}{} {:08x} 00:00 0          {}", v.start, v.end, r, w, x, if shared { 's' } else { 'p' }, off, name);
                             }
                         }
                     }

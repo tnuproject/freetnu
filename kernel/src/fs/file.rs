@@ -183,7 +183,7 @@ fn would_block(flags: u32, b: crate::proc::Block) -> Io {
 
 pub fn read(f: &FileRef, buf: &mut [u8]) -> Io {
     // a /proc file kept open and rewound (top, mount monitors) is current again
-    let again = { let of = f.lock(); if of.offset == 0 && of.rd_seq > 0 { of.proc_src } else { None } };
+    let again = { let of = f.lock(); if of.offset == 0 && (of.rd_seq > 0 || of.map.is_some()) { of.proc_src } else { None } };
     if let Some(p) = again {
         let text = super::procfs::generate(p); // may look at this very file: not locked
         f.lock().kind = FileKind::Snapshot(text);

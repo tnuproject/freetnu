@@ -529,6 +529,11 @@ impl AddressSpace {
                 if *shared {
                     let Some(f) = obj.map_frame(idx, m.prot & 2 != 0) else { return false };
                     map(self.pml4, page, f, flags | SHM)
+                } else if let (false, Some(f)) = (write, obj.map_frame(idx, false)) {
+                    // private, only read so far: the object's own page, so what
+                    // others write to it is seen (Wine relies on it); the first
+                    // write makes the copy
+                    map(self.pml4, page, f, (flags & !W) | COW)
                 } else {
                     let Some(f) = user_frame(true) else { return false };
                     obj.copy_page(idx, f);
