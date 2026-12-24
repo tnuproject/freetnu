@@ -21,7 +21,7 @@
 use super::aml::{self, buf, int};
 use super::input::{self, MT_SLOTS};
 use super::pci::{self, PciDevice};
-use acpi::aml::object::{Object, WrappedObject};
+use super::aml::{Object, WrappedObject};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -284,7 +284,7 @@ struct Pad {
     pending: Vec<(u32, i32, i32, bool)>, expect: usize,
     /// contact id -> slot, tracking ids
     slot_of: [Option<u32>; MT_SLOTS], track: [i32; MT_SLOTS], next_track: i32,
-    reports: u64, dups: u64, errors: u64, last_err: String,
+    reports: u64, dups: u64, errors: u64, failing: u32, last_err: String,
 }
 
 static PAD: Mutex<Option<Pad>> = Mutex::new(None);
@@ -325,6 +325,17 @@ fn i2c_resource(crs: &[u8]) -> Option<(u16, u32, String)> {
             return Some((addr, speed, src));
         }
         i += 3 + len;
+    }
+    None
+}
+
+/// The first memory range of a _CRS (32-bit, fixed or not).
+fn memory_resource(crs: &[u8]) -> Option<u64> {
+    let mut i = 0;
+    while i + 3 <= crs.len() {
+        if crs[i] & 0x80 == 0 { if (crs[i] >> 3) & 0xF == 0xF { break; } i += 1 + (crs[i] & 7) as usize; continue; }
+        if matches!(crs[i], 0x85 | 0x86) && i + 8 <= crs.len() { return Some(u32::from_le_bytes([crs[i + 4], crs[i + 5], crs[i + 6], crs[i + 7]]) as u64); }
+        i += 3 + u16::from_le_bytes([crs[i + 1], crs[i + 2]]) as usize;
     }
     None
 }
@@ -392,6 +403,17 @@ impl Pad {
         Ok(v)
     }
 
+    /// What Windows reads before it switches the pad over: the contact count
+    /// limit, the pad type and the certification blob. Some pads stay in
+    /// mouse mode, or silent, until the last one has been fetched.
+    fn read_ptp_features(&self) {
+        for (page, usage) in [(0x0D, 0x55), (0x0D, 0x59), (0xFF00, 0xC5)] {
+            let Some(rid) = self.fields.iter().find(|f| f.kind == Kind::Feature && f.page == page && f.usage == usage).map(|f| f.rid) else { continue };
+            let n = self.report_bytes(Kind::Feature, rid);
+            if let Err(e) = self.get_feature(rid, n) { note(&format!("feature report {}: {}", rid, e)); }
+        }
+    }
+
     fn report_bytes(&self, kind: Kind, rid: u8) -> usize {
         self.fields.iter().filter(|f| f.kind == kind && f.rid == rid).map(|f| f.bit + f.size).max().unwrap_or(0).div_ceil(8)
     }
@@ -436,21 +458,36 @@ fn setup(path: &str, hid: &str) -> Result<Pad, String> {
     let (addr, speed, ctrl) = i2c_resource(&crs).ok_or_else(|| String::from("no I2cSerialBus in _CRS"))?;
     let ctrl = if ctrl.starts_with('\\') { ctrl } else { format!("\\{}", ctrl) };
     note(&format!("{} ({}): I2C address {:#x}, {} kHz, on {}", path, hid, addr, speed / 1000, ctrl));
-    let pdev = controller(&ctrl).ok_or_else(|| format!("controller {} not found on PCI", ctrl))?;
-    note(&format!("controller {:02x}:{:02x}.{} [{:04x}:{:04x}]", pdev.bus, pdev.dev, pdev.func, pdev.vendor, pdev.device));
-    // power: the controller's and the device's _PS0, PCI D0, memory and bus mastering
+    // power: the controller's _PS0 and, on PCI, D0
     let _ = aml::eval_opt(&format!("{}._PS0", ctrl), Vec::new());
-    if super::gpu::power_state(&pdev).unwrap_or(0) != 0 { super::gpu::set_power(&pdev, 0); }
-    let cmd = pci::read32(pdev.bus, pdev.dev, pdev.func, 0x04);
-    pci::write32(pdev.bus, pdev.dev, pdev.func, 0x04, cmd | 0x6);
-    let bar0 = pci::read32(pdev.bus, pdev.dev, pdev.func, 0x10);
-    let mut phys = (bar0 & !0xF) as u64;
-    if bar0 & 0x6 == 0x4 { phys |= (pci::read32(pdev.bus, pdev.dev, pdev.func, 0x14) as u64) << 32; }
-    if phys == 0 { return Err(String::from("controller has no MMIO BAR")); }
+    let (phys, lpss) = match controller(&ctrl) {
+        Some(p) => {
+            note(&format!("controller {:02x}:{:02x}.{} [{:04x}:{:04x}]", p.bus, p.dev, p.func, p.vendor, p.device));
+            // (going to D0 clears the BAR of some of them: put it back)
+            let (lo, hi) = (pci::read32(p.bus, p.dev, p.func, 0x10), pci::read32(p.bus, p.dev, p.func, 0x14));
+            if super::gpu::power_state(&p).unwrap_or(0) != 0 { super::gpu::set_power(&p, 0); crate::drivers::net::spin_ms(10); }
+            if pci::read32(p.bus, p.dev, p.func, 0x10) & !0xF != lo & !0xF {
+                pci::write32(p.bus, p.dev, p.func, 0x10, lo);
+                if lo & 0x6 == 0x4 { pci::write32(p.bus, p.dev, p.func, 0x14, hi); }
+            }
+            let cmd = pci::read32(p.bus, p.dev, p.func, 0x04) & 0xFFFF;
+            pci::write32(p.bus, p.dev, p.func, 0x04, cmd | 0x6);
+            ((lo & !0xF) as u64 | if lo & 0x6 == 0x4 { (hi as u64) << 32 } else { 0 }, p.vendor == 0x8086)
+        }
+        // AMD's, and Intel's when the firmware hides them from PCI: the
+        // registers are in the controller's own _CRS
+        None => {
+            let crs = match aml::eval_opt(&format!("{}._CRS", ctrl), Vec::new())?.as_deref() { Some(Object::Buffer(b)) => b.clone(), _ => return Err(format!("controller {} is not on PCI and has no _CRS", ctrl)) };
+            let phys = memory_resource(&crs).ok_or_else(|| format!("controller {} has no registers in its _CRS", ctrl))?;
+            note(&format!("controller {} at {:#x}", ctrl, phys));
+            (phys, false)
+        }
+    };
+    if phys == 0 { return Err(String::from("the firmware gave the controller no address")); }
     crate::mm::paging::map_phys(phys, 0x1000, true);
     let base = crate::mm::phys_to_virt(phys) as usize;
     // out of LPSS reset (function and DMA)
-    unsafe { core::ptr::write_volatile((base + LPSS_RESETS) as *mut u32, 0x7); }
+    if lpss { unsafe { core::ptr::write_volatile((base + LPSS_RESETS) as *mut u32, 0x7); } }
     crate::drivers::net::spin_ms(2);
     let mut dw = Dw { base, tx_depth: 32, rx_depth: 32, addr };
     let comp = dw.r(IC_COMP_TYPE);
@@ -466,8 +503,15 @@ fn setup(path: &str, hid: &str) -> Result<Pad, String> {
     let desc_reg = hid_desc_reg(path).unwrap_or(1);
     let mut pad = Pad { dw, path: String::from(path), hid: String::from(hid), input_reg: 0, cmd_reg: 0, data_reg: 0, max_input: 0, vid: 0, pid: 0,
         fields: Vec::new(), ptp: None, mode_ok: false, last_scan: None, last_raw: Vec::new(), pending: Vec::new(), expect: 0,
-        slot_of: [None; MT_SLOTS], track: [-1; MT_SLOTS], next_track: 1, reports: 0, dups: 0, errors: 0, last_err: String::new() };
-    let d = pad.read_reg(desc_reg, 30).map_err(|e| format!("HID descriptor at {:#x}: {}", desc_reg, e))?;
+        slot_of: [None; MT_SLOTS], track: [-1; MT_SLOTS], next_track: 1, reports: 0, dups: 0, errors: 0, failing: 0, last_err: String::new() };
+    // the first address byte may only wake the device up
+    let mut d = Err(String::new());
+    for wait in [0, 1, 10, 50, 100] {
+        crate::drivers::net::spin_ms(wait);
+        d = pad.read_reg(desc_reg, 30);
+        if d.as_ref().is_ok_and(|d| d[0] == 30 && d[1] == 0) { break; }
+    }
+    let d = d.map_err(|e| format!("HID descriptor at {:#x}: {}", desc_reg, e))?;
     let w = |o: usize| u16::from_le_bytes([d[o], d[o + 1]]);
     if w(0) != 30 || w(2) != 0x0100 { return Err(format!("bad HID descriptor at {:#x}: {:02x?}", desc_reg, &d[..8])); }
     let (rd_len, rd_reg) = (w(4) as usize, w(6));
@@ -481,6 +525,8 @@ fn setup(path: &str, hid: &str) -> Result<Pad, String> {
     crate::drivers::net::spin_ms(100);
     let mut junk = alloc::vec![0u8; pad.max_input];
     let _ = pad.dw.xfer(&[], &mut junk);
+    // some go back to sleep with the reset
+    let _ = pad.command(0x08, 0x00, &[]);
     let rdesc = pad.read_reg(rd_reg, rd_len.min(4096)).map_err(|e| format!("report descriptor: {}", e))?;
     pad.fields = parse_descriptor(&rdesc);
     // a Precision Touchpad: an input report with fingers inside a touch pad collection
@@ -488,7 +534,8 @@ fn setup(path: &str, hid: &str) -> Result<Pad, String> {
     if let Some(rid) = ptp_rid {
         let fingers = pad.fields.iter().filter(|f| f.kind == Kind::Input && f.rid == rid && f.page == 0x0D && f.usage == 0x42).count().max(1);
         pad.ptp = Some((rid, fingers));
-        match pad.set_ptp_mode() {
+        pad.read_ptp_features();
+        match pad.set_ptp_mode().or_else(|_| { crate::drivers::net::spin_ms(20); pad.set_ptp_mode() }) {
             Ok(()) => { pad.mode_ok = true; note(&format!("Precision Touchpad: report {}, {} fingers per report, multitouch mode on", rid, fingers)); }
             Err(e) => note(&format!("Precision Touchpad, but the mode switch failed ({}): using mouse reports", e)),
         }
@@ -507,7 +554,6 @@ fn setup(path: &str, hid: &str) -> Result<Pad, String> {
         };
         let (rx, ry) = (res(&x), res(&y));
         let clickpad = !pad.fields.iter().any(|f| f.kind == Kind::Input && f.rid == rid && f.page == 9 && f.usage == 2);
-        if let Ok(rep) = pad.get_feature(0, 0) { let _ = rep; }
         *input::PAD.lock() = Some(input::PadInfo {
             max_x: x.lmax, max_y: y.lmax, res_x: if rx > 0 { rx } else { (x.lmax / 100).max(1) }, res_y: if ry > 0 { ry } else { (y.lmax / 65).max(1) },
             clickpad, name: format!("{} {:04X}:{:04X} Touchpad", hid, pad.vid, pad.pid),
@@ -629,17 +675,22 @@ pub fn poll() {
     let mut b = alloc::vec![0u8; p.max_input];
     match p.dw.xfer(&[], &mut b) {
         Ok(()) => {
+            p.failing = 0;
             let len = u16::from_le_bytes([b[0], b[1]]) as usize;
             if len <= 2 || len > p.max_input { return; }
             let r = b[2..len].to_vec();
             handle(p, &r);
         }
         Err(e) => {
+            // A pad nobody touches may be asleep and not answer at all: that is
+            // cheap to ask again. A bus that hangs is not: every try takes 20 ms.
             p.errors += 1;
+            p.failing += 1;
+            let hung = e.starts_with("timeout");
             p.last_err = e;
-            if p.errors > 200 && p.reports == 0 {
-                ACTIVE.store(false, Ordering::Release);
-                note("too many errors, giving up (see /proc/driver/touchpad)");
+            if hung {
+                if p.failing == 3 { p.dw.enable(false); p.dw.enable(true); }
+                NEXT.store(now + (100u64 << p.failing.min(6)), Ordering::Relaxed);
             }
         }
     }

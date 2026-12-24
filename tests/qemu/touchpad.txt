@@ -1,0 +1,13 @@
+# The simulated touchpad of devices/dev-testpad.c (docs/testing.md):
+#   -acpitable sig=SSDT,rev=2,data=ssdt.bin -device testpad,addr=0x15
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND dmesg | grep -i "acpi\\|touchpad"; echo A"A1"\n
+WAIT AA1
+SEND sleep 11; head -12 /proc/driver/touchpad; cat /proc/bus/input/devices | grep -A8 -i touchpad; echo A"A2"\n
+WAIT AA2
+SEND timeout 11 cat /dev/input/event3 > /tmp/raw; hexdump -C /tmp/raw > /tmp/ev; wc -l /tmp/ev; awk '{print $10 $11 " " $12 $13}' /tmp/ev | sort | uniq -c | sort -rn | head -12; echo A"A3"\n
+WAIT AA3

@@ -123,10 +123,18 @@ pub extern "C" fn freetnu_net_attach(fi: usize, name: *const c_char, mac: *const
         if wlan != 0 { ifp.kind = IfKind::Wlan; ifp.wlan = Some(Box::new(Vap::new())); }
         idx = n.attach(ifp);
         n.set_up(idx, true);
-        crate::klog!("{}: {}ether {}", name, if wlan != 0 { alloc::format!("{}, wireless, ", own) } else { String::new() }, net::addr::fmt_mac(&mac));
+        crate::klog!("{}: {}ether {}", name, if wlan != 0 { alloc::format!("{}, wireless, ", own) } else { String::new() }, if mac == [0; 6] { String::from("address not known yet") } else { net::addr::fmt_mac(&mac) });
     });
     net::sysfs::sync();
     idx
+}
+
+/// if_setlladdr(): the driver learnt its address after it was attached.
+#[no_mangle]
+pub extern "C" fn freetnu_net_lladdr(idx: u32, mac: *const u8) {
+    let mac: [u8; 6] = unsafe { core::ptr::read_unaligned(mac as *const [u8; 6]) };
+    let changed = net::with(|n| n.set_mac(idx, mac));
+    if changed { net::sysfs::sync(); }
 }
 
 #[no_mangle]

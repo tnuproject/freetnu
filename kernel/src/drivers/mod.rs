@@ -29,7 +29,7 @@ pub mod power;
 /// sysfs-style attribute files (vfs Device::Attr): 0-299 gpu, 300-379 ACPI, 380+ laptop,
 /// 1000-1099 power, 2000-2099 /proc/sys and /proc/net/filter
 pub fn attr_read(id: u16) -> alloc::string::String {
-    match id { 0..=299 => gpu::attr_read(id), 300..=379 => aml::attr_read(id), 395 => touchpad::report(), 396 => sound::cards(), 397 => sound::report(), 398 => alloc::string::String::new(), 1000..=1099 => power::attr_read(id), 2000..=2099 => crate::sysctl::attr_read(id), crate::binfmt::FIRST_ID..=crate::binfmt::LAST_ID => crate::binfmt::attr_read(id), _ => laptop::attr_read(id) }
+    match id { 0..=299 => gpu::attr_read(id), 300..=379 => aml::attr_read(id), 393 => input::devices(), 394 => xhci::report(), 395 => touchpad::report(), 396 => sound::cards(), 397 => sound::report(), 398 => alloc::string::String::new(), 1000..=1099 => power::attr_read(id), 2000..=2099 => crate::sysctl::attr_read(id), crate::binfmt::FIRST_ID..=crate::binfmt::LAST_ID => crate::binfmt::attr_read(id), _ => laptop::attr_read(id) }
 }
 pub fn attr_write(id: u16, data: &[u8]) -> i64 {
     match id { 0..=299 => gpu::attr_write(id, data), 300..=379 => aml::attr_write(id, data), 398 => bsod::sysrq(data), 1000..=1099 => power::attr_write(id, data), 2100 => crate::kmod::attr_write(data), 2000..=2099 => crate::sysctl::attr_write(id, data), crate::binfmt::FIRST_ID..=crate::binfmt::LAST_ID => crate::binfmt::attr_write(id, data), _ => laptop::attr_write(id, data) }

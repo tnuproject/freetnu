@@ -271,11 +271,11 @@ are still simpler than Linux's:
   network interfaces between them and control groups do not exist yet.
 - **Untested hardware paths.** These are tested in QEMU and only partly on the
   reference laptop: HDA codecs other than QEMU's, touchpads, and other vendors'
-  ACPI quirks. Please report problems with `invidio report`, `dmesg`, and
-  `cat /proc/driver/{gpu,sound,touchpad}`.
+  ACPI quirks. Please report problems with the file that `sudo tnu-report`
+  writes (read it first: it names networks and addresses).
 
 ## License
 
 FreeTNU is released under the [BSD-2-Clause license](LICENSE). Third-party
-code (Limine, the OpenBSD iwx driver, the `acpi` crate, firmware) keeps its own
+code (Limine, the OpenBSD iwx driver, firmware) keeps its own
 license; see [NOTICE.md](NOTICE.md).

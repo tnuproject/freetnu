@@ -104,6 +104,7 @@ pub fn init(rsdp_addr: u64) -> Option<(u8, usize)> {
             if &s == b"FACP" { dsdt = parse_fadt(p); }
             if &s == b"SSDT" { ssdts.push(p); }
         }
+        if dsdt != 0 { DSDT.store(dsdt, Relaxed); }
         // \_S5 is normally in the DSDT, sometimes in an SSDT
         let mut found = dsdt != 0 && find_s5(dsdt);
         for t in ssdts { if found { break; } found = find_s5(t); }
@@ -115,6 +116,11 @@ pub fn init(rsdp_addr: u64) -> Option<(u8, usize)> {
 
 /// Physical addresses of the tables the firmware lists (all are mapped).
 static TABLES: spin::Mutex<alloc::vec::Vec<u64>> = spin::Mutex::new(alloc::vec::Vec::new());
+static DSDT: AtomicU64 = AtomicU64::new(0);
+/// Every table's address, the DSDT first.
+pub fn addresses() -> alloc::vec::Vec<u64> {
+    core::iter::once(DSDT.load(Relaxed)).filter(|p| *p != 0).chain(TABLES.lock().iter().copied()).collect()
+}
 /// Table number `n`, for drivers that look for theirs (amdgpu: the video
 /// BIOS is in VFCT).
 pub fn table(n: usize) -> Option<*const u8> { TABLES.lock().get(n).map(|p| phys_to_virt(*p) as *const u8) }

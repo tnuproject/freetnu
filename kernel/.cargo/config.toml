@@ -4,6 +4,6 @@ target = "x86_64-unknown-none"
 [target.x86_64-unknown-none]
 rustflags = ["-C", "relocation-model=pie", "-C", "code-model=kernel", "-C", "force-frame-pointers=yes", "-Z", "stack-protector=strong"]
 
-# the acpi crate (AML interpreter) uses #![feature(allocator_api)]
+# -Z stack-protector
 [env]
 RUSTC_BOOTSTRAP = "1"

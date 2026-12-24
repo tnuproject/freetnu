@@ -1,0 +1,27 @@
+# USB devices that fail at first or now and then (devices/dev-testkbd.c), on
+# two controllers and behind a hub, plugged in and pulled out; keyboard lamps.
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SLEEP 4
+SEND dmesg | grep -i "usb\\|xhci"; echo A"A1"\n
+WAIT AA1
+SEND cat /proc/driver/usb; echo A"A2"\n
+WAIT AA2
+MON device_add usb-testkbd,id=k5,bus=x1.0,port=2,fail=3
+MON device_del k1
+SLEEP 4
+SEND cat /proc/driver/usb; echo A"A3"\n
+WAIT AA3
+MON device_add usb-testkbd,id=k1b,bus=x0.0,port=1
+MON sendkey caps_lock
+SLEEP 3
+SEND dmesg | tail -12; timeout 5 cat /dev/input/event0 > /tmp/ev; ls -l /tmp/ev; echo A"A4"\n
+WAIT AA4
+MON sendkey caps_lock
+MON device_del hub
+SLEEP 2
+SEND cat /proc/driver/usb; cat /proc/bus/input/devices | head -20; echo A"A5"\n
+WAIT AA5

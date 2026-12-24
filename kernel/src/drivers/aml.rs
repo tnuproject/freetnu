@@ -4,92 +4,130 @@
 //! touchpads (I2C HID addresses and interrupts come from _CRS), batteries,
 //! the lid, hotkeys and the keyboard backlight.
 //!
-//! The interpreter is the `acpi` crate's (rust-osdev). Loading it is opt-in
-//! while it is new on real firmware: boot with `acpi.aml=1`, or run
-//! `echo 1 > /sys/firmware/acpi/aml` (as root) on a running system.
+//! The interpreter is in aml/vm.rs. The namespace is loaded once the system
+//! starts its services (`acpi.aml=1`, or `echo 1 > /sys/firmware/acpi/aml`).
 //!
 //! Files: /sys/firmware/acpi/aml (state; write 1 to load), /proc/acpi/devices
 //! (every device: path, _HID, _CID, _STA), /sys/firmware/acpi/call (write a
 //! path such as `\_SB.BAT0._BST`, read the result back; root only).
-use acpi::aml::namespace::{AmlName, NamespaceLevelKind};
-use acpi::aml::op_region::{OpRegion, RegionHandler, RegionSpace};
-use acpi::aml::AmlError;
-use acpi::aml::object::{Object, WrappedObject};
-use acpi::aml::Interpreter;
-use acpi::platform::AcpiPlatform;
-use acpi::{AcpiTables, Handle, Handler, PciAddress, PhysicalMapping};
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::Write;
-use core::ptr::NonNull;
-use core::str::FromStr;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use spin::Mutex;
+use vm::Vm;
+
+#[path = "aml/vm.rs"]
+mod vm;
+
+/// A value of the firmware's, as our drivers see it.
+#[derive(Debug, Clone)]
+pub enum Object {
+    Uninitialized,
+    Integer(u64),
+    String(String),
+    Buffer(Vec<u8>),
+    Package(Vec<WrappedObject>),
+    /// objects of the namespace, by their paths
+    Device(String),
+    Other(String),
+}
+pub type WrappedObject = Arc<Object>;
 
 pub static RSDP: AtomicU64 = AtomicU64::new(0);
 static STATE: Mutex<String> = Mutex::new(String::new());
-static INTERP: Mutex<Option<Interpreter<K>>> = Mutex::new(None);
+static INTERP: Mutex<Option<Vm>> = Mutex::new(None);
 static LAST_CALL: Mutex<String> = Mutex::new(String::new());
-static NEXT_MUTEX: AtomicU32 = AtomicU32::new(1);
 
-#[derive(Clone)]
-pub struct K;
-
-fn virt(phys: usize, len: usize) -> *mut u8 {
-    crate::mm::paging::map_phys(phys as u64, len.max(1) as u64, true);
-    crate::mm::phys_to_virt(phys as u64)
+/// The answers to `_OSI`: what firmware asks to find out for which Windows it
+/// should prepare the machine. ("Linux" is not among them, as on Linux.)
+fn os_known(s: &[u8]) -> bool {
+    matches!(s, b"Windows 2000" | b"Windows 2001" | b"Windows 2001 SP1" | b"Windows 2001 SP2" | b"Windows 2001.1" | b"Windows 2001.1 SP1" | b"Windows 2006" | b"Windows 2006 SP1"
+        | b"Windows 2006 SP2" | b"Windows 2006.1" | b"Windows 2009" | b"Windows 2012" | b"Windows 2013" | b"Windows 2015" | b"Windows 2016" | b"Windows 2017" | b"Windows 2017.2"
+        | b"Windows 2018" | b"Windows 2018.2" | b"Windows 2019" | b"Windows 2020" | b"Windows 2021" | b"Windows 2022"
+        | b"Module Device" | b"Processor Device" | b"3.0 _SCP Extensions" | b"Processor Aggregator Device" | b"Extended Address Space Descriptor")
 }
 
-impl Handler for K {
-    unsafe fn map_physical_region<T>(&self, phys: usize, size: usize) -> PhysicalMapping<Self, T> {
-        let v = virt(phys, size);
-        PhysicalMapping { physical_start: phys, virtual_start: NonNull::new(v as *mut T).unwrap(), region_length: size, mapped_length: size, handler: self.clone() }
+/// The machine, as the interpreter sees it.
+mod host {
+    use crate::arch::cpu::{inb, inl, inw, outb, outl, outw};
+    fn virt(a: u64, n: usize) -> *mut u8 { crate::mm::paging::map_phys(a, n as u64, true); crate::mm::phys_to_virt(a) }
+    fn good(a: u64, n: usize) -> bool { a >= 0x400 && a.checked_add(n as u64).is_some_and(|e| e < 1 << 46) }
+    pub fn now_us() -> u64 { crate::arch::pit::uptime_us() }
+    pub fn stall(us: u64) { let end = now_us() + us; while now_us() < end { core::hint::spin_loop(); } }
+    pub fn mem_read(a: u64, n: usize) -> u64 {
+        if !good(a, n) { return 0; }
+        let v = virt(a, n);
+        unsafe {
+            if a % n as u64 != 0 { return (0..n).fold(0, |x, i| x | (core::ptr::read_volatile(v.add(i)) as u64) << (8 * i)); }
+            match n { 1 => core::ptr::read_volatile(v) as u64, 2 => core::ptr::read_volatile(v as *const u16) as u64, 4 => core::ptr::read_volatile(v as *const u32) as u64, _ => core::ptr::read_volatile(v as *const u64) }
+        }
     }
-    fn unmap_physical_region<T>(_region: &PhysicalMapping<Self, T>) {}
-    fn read_u8(&self, a: usize) -> u8 { unsafe { core::ptr::read_volatile(virt(a, 1)) } }
-    fn read_u16(&self, a: usize) -> u16 { unsafe { core::ptr::read_volatile(virt(a, 2) as *const u16) } }
-    fn read_u32(&self, a: usize) -> u32 { unsafe { core::ptr::read_volatile(virt(a, 4) as *const u32) } }
-    fn read_u64(&self, a: usize) -> u64 { unsafe { core::ptr::read_volatile(virt(a, 8) as *const u64) } }
-    fn write_u8(&self, a: usize, v: u8) { unsafe { core::ptr::write_volatile(virt(a, 1), v) } }
-    fn write_u16(&self, a: usize, v: u16) { unsafe { core::ptr::write_volatile(virt(a, 2) as *mut u16, v) } }
-    fn write_u32(&self, a: usize, v: u32) { unsafe { core::ptr::write_volatile(virt(a, 4) as *mut u32, v) } }
-    fn write_u64(&self, a: usize, v: u64) { unsafe { core::ptr::write_volatile(virt(a, 8) as *mut u64, v) } }
-    fn read_io_u8(&self, p: u16) -> u8 { unsafe { crate::arch::cpu::inb(p) } }
-    fn read_io_u16(&self, p: u16) -> u16 { unsafe { crate::arch::cpu::inw(p) } }
-    fn read_io_u32(&self, p: u16) -> u32 { unsafe { crate::arch::cpu::inl(p) } }
-    fn write_io_u8(&self, p: u16, v: u8) { unsafe { crate::arch::cpu::outb(p, v) } }
-    fn write_io_u16(&self, p: u16, v: u16) { unsafe { crate::arch::cpu::outw(p, v) } }
-    fn write_io_u32(&self, p: u16, v: u32) { unsafe { crate::arch::cpu::outl(p, v) } }
-    fn read_pci_u8(&self, a: PciAddress, off: u16) -> u8 { (self.read_pci_u32(a, off & !3) >> ((off & 3) * 8)) as u8 }
-    fn read_pci_u16(&self, a: PciAddress, off: u16) -> u16 { (self.read_pci_u32(a, off & !3) >> ((off & 2) * 8)) as u16 }
-    fn read_pci_u32(&self, a: PciAddress, off: u16) -> u32 {
-        if a.segment() != 0 || off > 0xFF { return 0xFFFF_FFFF; }
-        crate::drivers::pci::read32(a.bus(), a.device(), a.function(), off as u8)
+    pub fn mem_write(a: u64, n: usize, x: u64) {
+        if !good(a, n) { return; }
+        let v = virt(a, n);
+        unsafe {
+            if a % n as u64 != 0 { for i in 0..n { core::ptr::write_volatile(v.add(i), (x >> (8 * i)) as u8); } return; }
+            match n { 1 => core::ptr::write_volatile(v, x as u8), 2 => core::ptr::write_volatile(v as *mut u16, x as u16), 4 => core::ptr::write_volatile(v as *mut u32, x as u32), _ => core::ptr::write_volatile(v as *mut u64, x) }
+        }
     }
-    fn write_pci_u8(&self, a: PciAddress, off: u16, v: u8) {
-        let sh = (off & 3) * 8;
-        let old = self.read_pci_u32(a, off & !3);
-        self.write_pci_u32(a, off & !3, (old & !(0xFF << sh)) | (v as u32) << sh);
+    pub fn io_read(p: u16, n: usize) -> u64 { unsafe { match n { 1 => inb(p) as u64, 2 => inw(p) as u64, 4 => inl(p) as u64, _ => inl(p) as u64 | (inl(p.wrapping_add(4)) as u64) << 32 } } }
+    pub fn io_write(p: u16, n: usize, v: u64) { unsafe { match n { 1 => outb(p, v as u8), 2 => outw(p, v as u16), 4 => outl(p, v as u32), _ => { outl(p, v as u32); outl(p.wrapping_add(4), (v >> 32) as u32); } } } }
+    pub fn pci_read(b: u8, d: u8, f: u8, off: u64, n: usize) -> u64 {
+        if off + n as u64 > 256 { return !0 >> (64 - 8 * n); }
+        (0..n).fold(0, |x, i| { let o = off as u8 + i as u8; x | ((crate::drivers::pci::read32(b, d, f, o & !3) >> ((o & 3) * 8)) as u64 & 0xFF) << (8 * i) })
     }
-    fn write_pci_u16(&self, a: PciAddress, off: u16, v: u16) {
-        let sh = (off & 2) * 8;
-        let old = self.read_pci_u32(a, off & !3);
-        self.write_pci_u32(a, off & !3, (old & !(0xFFFF << sh)) | (v as u32) << sh);
+    pub fn pci_write(b: u8, d: u8, f: u8, off: u64, n: usize, v: u64) {
+        if off + n as u64 > 256 { return; }
+        let (mut i, end) = (0usize, n);
+        while i < end {
+            let o = off as u8 + i as u8;
+            let (word, sh) = (o & !3, (o & 3) as usize);
+            let k = (4 - sh).min(end - i);
+            let old = if k == 4 { 0 } else { crate::drivers::pci::read32(b, d, f, word) };
+            let m = ((!0u32) >> (32 - 8 * k)) << (8 * sh);
+            crate::drivers::pci::write32(b, d, f, word, old & !m | ((v >> (8 * i)) as u32) << (8 * sh) & m);
+            i += k;
+        }
     }
-    fn write_pci_u32(&self, a: PciAddress, off: u16, v: u32) {
-        if a.segment() != 0 || off > 0xFF { return; }
-        crate::drivers::pci::write32(a.bus(), a.device(), a.function(), off as u8, v)
+    pub fn ec_read(a: u8) -> Option<u8> { super::Ec::get()?.read(a) }
+    pub fn ec_write(a: u8, v: u8) -> bool { super::Ec::get().is_some_and(|e| e.write(a, v)) }
+    pub fn cmos_read(a: u8) -> u8 { unsafe { outb(0x70, a & 0x7F); inb(0x71) } }
+    /// A table by its signature: address and length.
+    pub fn table(sig: &[u8]) -> Option<(u64, u64)> {
+        super::tables().into_iter().find(|(p, _)| mem_read(*p, 4).to_le_bytes()[..4] == *sig)
     }
-    fn nanos_since_boot(&self) -> u64 { crate::arch::pit::uptime_us() * 1000 }
-    fn stall(&self, us: u64) {
-        let end = crate::arch::pit::uptime_us() + us;
-        while crate::arch::pit::uptime_us() < end { core::hint::spin_loop(); }
+}
+
+/// Address and length of every table the firmware lists, the DSDT first.
+fn tables() -> Vec<(u64, u64)> {
+    let len = |p: u64| host::mem_read(p + 4, 4);
+    crate::drivers::acpi::addresses().into_iter().map(|p| (p, len(p))).filter(|(_, l)| (36..=16 << 20).contains(l)).collect()
+}
+
+/// Run on a stack of its own: firmware nests its terms and methods as it
+/// likes, and a kernel stack is small. (Interrupts are off, nothing sleeps.)
+fn on_stack<T>(f: impl FnOnce() -> T) -> T {
+    #[cfg(target_os = "none")]
+    {
+        static STACK: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+        let mut s = STACK.lock();
+        if s.is_empty() { *s = alloc::vec![0; 512 * 1024]; }
+        let top = (s.as_ptr() as usize + s.len()) & !63;
+        struct Job<F, T>(Option<F>, Option<T>);
+        extern "C" fn go<F: FnOnce() -> T, T>(j: *mut Job<F, T>) { unsafe { let j = &mut *j; let f = j.0.take().unwrap(); j.1 = Some(f()); } }
+        fn entry<F: FnOnce() -> T, T>(_: &Job<F, T>) -> usize { go::<F, T> as *const () as usize }
+        let mut j = Job(Some(f), None);
+        unsafe {
+            core::arch::asm!("mov r12, rsp", "mov rsp, {top}", "call {go}", "mov rsp, r12",
+                top = in(reg) top, go = in(reg) entry(&j), in("rdi") &raw mut j, out("r12") _, clobber_abi("C"));
+        }
+        return j.1.take().unwrap();
     }
-    fn sleep(&self, ms: u64) { self.stall(ms.min(1000) * 1000); }
-    fn create_mutex(&self) -> Handle { Handle(NEXT_MUTEX.fetch_add(1, Ordering::Relaxed)) }
-    fn acquire(&self, _m: Handle, _timeout: u16) -> Result<(), acpi::aml::AmlError> { Ok(()) } // one CPU, interrupts off in the kernel
-    fn release(&self, _m: Handle) {}
+    #[cfg(not(target_os = "none"))]
+    f()
 }
 
 pub fn loaded() -> bool { INTERP.lock().is_some() }
@@ -140,47 +178,6 @@ impl Ec {
     }
 }
 
-struct EcRegion;
-
-impl RegionHandler for EcRegion {
-    fn read(&self, region: &OpRegion, offset: usize, length: usize) -> Result<u64, AmlError> {
-        let ec = Ec::get().ok_or(AmlError::NoHandlerForRegionAccess(RegionSpace::EmbeddedControl))?;
-        let mut v = 0u64;
-        for i in 0..length {
-            let a = region.base as usize + offset + i;
-            let b = ec.read(a as u8).ok_or(AmlError::MutexAcquireTimeout)?;
-            v |= (b as u64) << (8 * i);
-        }
-        Ok(v)
-    }
-    fn write(&self, region: &OpRegion, offset: usize, length: usize, value: u64) -> Result<(), AmlError> {
-        let ec = Ec::get().ok_or(AmlError::NoHandlerForRegionAccess(RegionSpace::EmbeddedControl))?;
-        for i in 0..length {
-            let a = region.base as usize + offset + i;
-            if !ec.write(a as u8, (value >> (8 * i)) as u8) { return Err(AmlError::MutexAcquireTimeout); }
-        }
-        Ok(())
-    }
-}
-
-/// The CMOS/RTC address space (some firmware keeps flags there)
-struct CmosRegion;
-
-impl RegionHandler for CmosRegion {
-    fn read(&self, region: &OpRegion, offset: usize, length: usize) -> Result<u64, AmlError> {
-        let mut v = 0u64;
-        for i in 0..length {
-            let a = (region.base as usize + offset + i) as u8;
-            let b = unsafe { crate::arch::cpu::outb(0x70, a & 0x7F); crate::arch::cpu::inb(0x71) };
-            v |= (b as u64) << (8 * i);
-        }
-        Ok(v)
-    }
-    fn write(&self, _region: &OpRegion, _offset: usize, _length: usize, _value: u64) -> Result<(), AmlError> {
-        Ok(()) // never let firmware methods rewrite the clock or the BIOS settings behind our back
-    }
-}
-
 /// `_CRS` of the EC: the first two I/O port descriptors are data and command/status.
 fn ec_ports(crs: &[u8]) -> Option<(u16, u16)> {
     let mut ports = Vec::new();
@@ -204,73 +201,61 @@ fn ec_ports(crs: &[u8]) -> Option<(u16, u16)> {
 
 /// Find the EC (ECDT first, else the PNP0C09 device's _CRS) and tell the firmware
 /// it is usable (_REG(3, 1)): DSDTs gate EC fields on that.
-fn setup_ec(i: &Interpreter<K>) {
-    let mut ecs = Vec::new();
-    let _ = i.namespace.lock().traverse(|name, level| {
-        if matches!(level.kind, NamespaceLevelKind::Device) { ecs.push(name.clone()); }
-        Ok(!matches!(level.kind, NamespaceLevelKind::MethodLocals))
-    });
-    for dev in ecs {
-        let hid = |p: &str| i.evaluate(AmlName::from_str(&format!("{}.{}", dev, p)).ok()?, Vec::new()).ok();
-        let is_ec = match hid("_HID").as_deref() {
-            Some(Object::Integer(v)) => eisa(*v) == "PNP0C09",
-            Some(Object::String(s)) => s == "PNP0C09",
-            _ => false,
-        };
+fn setup_ec(i: &mut Vm) {
+    for d in i.devices() {
+        let dev = i.path(d);
+        let is_ec = match i.eval(&format!("{}._HID", dev), Vec::new()).as_deref() { Ok(Object::Integer(v)) => eisa(*v) == "PNP0C09", Ok(Object::String(s)) => s == "PNP0C09", _ => false };
         if !is_ec { continue; }
-        let ports = match hid("_CRS").as_deref() { Some(Object::Buffer(b)) => ec_ports(b), _ => None }.unwrap_or((0x62, 0x66));
+        let ports = match i.eval(&format!("{}._CRS", dev), Vec::new()).as_deref() { Ok(Object::Buffer(b)) => ec_ports(b), _ => None }.unwrap_or((0x62, 0x66));
         if EC_PORTS.load(Ordering::Relaxed) == 0 {
             EC_PORTS.store(ports.0 as u32 | (ports.1 as u32) << 16, Ordering::Relaxed);
         }
         crate::klog!("acpi: embedded controller {} (data {:#x}, command {:#x})", dev, ports.0, ports.1);
-        *EC_PATH.lock() = dev.to_string();
-        if let Ok(reg) = AmlName::from_str(&format!("{}._REG", dev)) {
-            let args = alloc::vec![WrappedObject::new(Object::Integer(3)), WrappedObject::new(Object::Integer(1))];
-            if let Err(e) = i.evaluate_if_present(reg, args) { crate::klog!("acpi: {}._REG: {:?}", dev, e); }
-        }
+        *EC_PATH.lock() = dev.clone();
+        let reg = format!("{}._REG", dev);
+        if i.lookup(&reg).is_some() { if let Err(e) = i.eval(&reg, alloc::vec![vm::V::Int(3), vm::V::Int(1)]) { crate::klog!("acpi: {}: {}", reg, e); } }
     }
 }
 
 /// The ECDT (EC boot resources): ports before the namespace is up.
-fn ecdt_ports(tables: &AcpiTables<K>) -> Option<(u16, u16)> {
-    let (phys, _) = tables.table_headers().find(|(_, h)| h.signature.as_str() == "ECDT")?;
+fn ecdt_ports() -> Option<(u16, u16)> {
+    let (p, len) = host::table(b"ECDT")?;
+    if len < 60 { return None; }
     // header 36, EC_CONTROL GAS (12) at 36, EC_DATA GAS (12) at 48: address at +4
-    let b = unsafe { core::slice::from_raw_parts(virt(phys, 60), 60) };
-    let cmd = u64::from_le_bytes(b[40..48].try_into().ok()?) as u16;
-    let data = u64::from_le_bytes(b[52..60].try_into().ok()?) as u16;
-    if cmd == 0 || data == 0 { return None; }
-    Some((data, cmd))
+    let (cmd, data) = (host::mem_read(p + 40, 8) as u16, host::mem_read(p + 52, 8) as u16);
+    if cmd == 0 || data == 0 { None } else { Some((data, cmd)) }
 }
 
 /// Load the DSDT and SSDTs and initialize the namespace (_INI, _STA).
 pub fn load() -> Result<usize, String> {
     if loaded() { return Ok(count_devices()); }
-    let rsdp = RSDP.load(Ordering::Relaxed);
-    if rsdp == 0 { return Err("no RSDP from the firmware".into()); }
+    if RSDP.load(Ordering::Relaxed) == 0 { return Err("no RSDP from the firmware".into()); }
     crate::klog!("acpi: loading the AML namespace (DSDT, SSDTs)...");
-    let tables = unsafe { AcpiTables::from_rsdp(K, rsdp as usize) }.map_err(|e| format!("tables: {:?}", e))?;
-    if let Some((d, c)) = ecdt_ports(&tables) { EC_PORTS.store(d as u32 | (c as u32) << 16, Ordering::Relaxed); }
-    let platform = AcpiPlatform::new(tables, K).map_err(|e| format!("platform: {:?}", e))?;
-    let interp = Interpreter::new_from_platform(&platform).map_err(|e| format!("AML: {:?}", e))?;
-    interp.install_region_handler(RegionSpace::EmbeddedControl, EcRegion);
-    interp.install_region_handler(RegionSpace::SystemCmos, CmosRegion);
-    setup_ec(&interp);
-    interp.initialize_namespace();
-    *INTERP.lock() = Some(interp);
+    let all = tables();
+    let code = |(p, l): (u64, u64)| -> Vec<u8> { crate::mm::paging::map_phys(p, l, false); unsafe { core::slice::from_raw_parts(crate::mm::phys_to_virt(p).add(36), l as usize - 36) }.to_vec() };
+    let is = |t: &(u64, u64), s: &[u8]| host::mem_read(t.0, 4).to_le_bytes()[..4] == *s;
+    let Some(dsdt) = all.iter().copied().find(|t| is(t, b"DSDT")) else { return Err("no DSDT".into()) };
+    if let Some((d, c)) = ecdt_ports() { EC_PORTS.store(d as u32 | (c as u32) << 16, Ordering::Relaxed); }
+    // (a DSDT of revision 1 calculates with 32 bits)
+    let mut i = Vm::new(host::mem_read(dsdt.0 + 8, 1) >= 2);
+    let t0 = host::now_us();
+    on_stack(|| {
+        for t in core::iter::once(dsdt).chain(all.iter().copied().filter(|t| is(t, b"SSDT"))) {
+            if let Err(e) = i.table(&code(t)) { crate::klog!("acpi: table at {:#x}: {}", t.0, e); }
+        }
+        i.again();
+        setup_ec(&mut i);
+        i.initialize();
+    });
+    *INTERP.lock() = Some(i);
     let n = count_devices();
-    crate::klog!("acpi: AML namespace loaded, {} devices", n);
+    crate::klog!("acpi: AML namespace loaded, {} devices, {} ms", n, (host::now_us() - t0) / 1000);
     *STATE.lock() = format!("loaded, {} devices\n", n);
     crate::drivers::laptop::probe();
     Ok(n)
 }
 
-fn count_devices() -> usize {
-    let g = INTERP.lock();
-    let Some(i) = g.as_ref() else { return 0 };
-    let mut n = 0;
-    let _ = i.namespace.lock().traverse(|_, level| { if matches!(level.kind, NamespaceLevelKind::Device) { n += 1; } Ok(true) });
-    n
-}
+fn count_devices() -> usize { INTERP.lock().as_ref().map_or(0, |i| i.devices().len()) }
 
 /// EISA id (compressed integer) to text: 0x0A0CD041 -> "PNP0C0A"
 fn eisa(v: u64) -> String {
@@ -293,30 +278,31 @@ pub fn describe(o: &Object, depth: usize) -> String {
             let items: Vec<String> = p.iter().map(|x| describe(x, depth + 1)).collect();
             format!("{{{}}}", items.join(", "))
         }
-        Object::Device => String::from("device"),
-        Object::Method { .. } | Object::NativeMethod { .. } => String::from("method"),
-        Object::Reference { inner, .. } => describe(inner, depth + 1),
+        Object::Device(p) | Object::Other(p) => p.clone(),
         Object::Uninitialized => String::from("uninitialized"),
-        other => format!("{:?}", core::mem::discriminant(other)),
     }
 }
 
+/// Methods that ran out of time, and how often: the machine stands still
+/// while one runs, so the third time it is not called any more.
+static SLOW: Mutex<Vec<(String, u8)>> = Mutex::new(Vec::new());
+
 /// Evaluate a path (a method is called with `args`).
 pub fn eval(path: &str, args: Vec<WrappedObject>) -> Result<WrappedObject, String> {
-    let g = INTERP.lock();
-    let i = g.as_ref().ok_or("the AML namespace is not loaded")?;
-    let name = AmlName::from_str(path).map_err(|e| format!("{:?}", e))?;
-    i.evaluate(name, args).map_err(|e| format!("{:?}", e))
+    if SLOW.lock().iter().any(|(p, n)| *n >= 2 && p == path) { return Err(String::from("took too long before: not tried again")); }
+    let mut g = INTERP.lock();
+    let i = g.as_mut().ok_or("the AML namespace is not loaded")?;
+    let args = args.iter().map(|a| Vm::import(a)).collect();
+    let r = on_stack(|| i.eval(path, args));
+    if matches!(&r, Err(e) if e == vm::TOO_LONG) {
+        let mut s = SLOW.lock();
+        match s.iter_mut().find(|(p, _)| p == path) { Some((_, n)) => *n += 1, None => s.push((String::from(path), 1)) }
+    }
+    r
 }
 
 /// Does the path exist in the namespace?
-pub fn exists(path: &str) -> bool {
-    let g = INTERP.lock();
-    let Some(i) = g.as_ref() else { return false };
-    let Ok(name) = AmlName::from_str(path) else { return false };
-    let r = i.namespace.lock().get(name).is_ok();
-    r
-}
+pub fn exists(path: &str) -> bool { INTERP.lock().as_ref().is_some_and(|i| i.lookup(path).is_some()) }
 
 /// Evaluate if present: Ok(None) when the object does not exist.
 pub fn eval_opt(path: &str, args: Vec<WrappedObject>) -> Result<Option<WrappedObject>, String> {
@@ -332,28 +318,7 @@ pub static EC_PATH: Mutex<String> = Mutex::new(String::new());
 
 /// Notify(object, value) executed by AML since the last call, as (device path, value).
 pub fn take_notifications() -> Vec<(String, u64)> {
-    let Some(g) = INTERP.try_lock() else { return Vec::new() };
-    let Some(i) = g.as_ref() else { return Vec::new() };
-    let pending: Vec<(WrappedObject, u64)> = core::mem::take(&mut *i.notifications.lock());
-    if pending.is_empty() { return Vec::new(); }
-    let mut out = Vec::new();
-    let mut ns = i.namespace.lock();
-    for (obj, v) in pending {
-        let mut found = None;
-        let _ = ns.traverse(|name, level| {
-            if found.is_some() { return Ok(false); }
-            for (seg, (_, o)) in level.values.iter() {
-                if o.same(&obj) {
-                    let base = name.to_string();
-                    found = Some(if base.ends_with('\\') { format!("\\{}", seg.as_str()) } else { format!("{}.{}", base, seg.as_str()) });
-                    return Ok(false);
-                }
-            }
-            Ok(!matches!(level.kind, NamespaceLevelKind::MethodLocals))
-        });
-        if let Some(p) = found { out.push((p, v)); }
-    }
-    out
+    INTERP.try_lock().and_then(|mut g| g.as_mut().map(|i| core::mem::take(&mut i.notes))).unwrap_or_default()
 }
 
 pub fn eval_int(path: &str) -> Option<u64> {
@@ -370,16 +335,7 @@ fn id_of(path: &str) -> Option<String> {
 
 /// Every device in the namespace with its ids.
 pub fn devices() -> Vec<(String, String, String, Option<u64>)> {
-    let paths: Vec<String> = {
-        let g = INTERP.lock();
-        let Some(i) = g.as_ref() else { return Vec::new() };
-        let mut v = Vec::new();
-        let _ = i.namespace.lock().traverse(|name, level| {
-            if matches!(level.kind, NamespaceLevelKind::Device) { v.push(name.to_string()); }
-            Ok(!matches!(level.kind, NamespaceLevelKind::MethodLocals))
-        });
-        v
-    };
+    let paths: Vec<String> = INTERP.lock().as_ref().map(|i| i.devices().into_iter().map(|d| i.path(d)).collect()).unwrap_or_default();
     paths.into_iter().map(|p| {
         let hid = id_of(&format!("{}._HID", p)).unwrap_or_default();
         let cid = match eval(&format!("{}._CID", p), Vec::new()).ok().as_deref() {

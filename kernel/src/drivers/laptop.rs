@@ -15,7 +15,7 @@
 //! at most), never from an interrupt.
 use super::aml::{self, buf, int};
 use super::input;
-use acpi::aml::object::Object;
+use super::aml::Object;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -129,6 +129,9 @@ pub fn probe() {
     ACTIVE.store(true, Ordering::Relaxed);
     let _ = vfs::mkdir_p("/proc/driver", 0o555, 0, 0);
     file("/proc/driver/touchpad", 395, 0o444);
+    file("/proc/driver/usb", 394, 0o444);
+    let _ = vfs::mkdir_p("/proc/bus/input", 0o555, 0, 0);
+    file("/proc/bus/input/devices", 393, 0o444);
     super::touchpad::init();
 }
 

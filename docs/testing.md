@@ -54,6 +54,20 @@ each microphone. Put `sof-tgl.ri` in `build/test/progs/bin` before
 `-acpitable sig=NHLT,data=nhlt.bin -device intel-hda-dsp,id=h -device
 hda-output,bus=h.0`. `fail=N` and `crash=N` on the device break it on purpose.
 
+Touchpads have `dev-testpad.c`, an I²C controller as in Intel's chipsets with a
+Precision Touchpad on it, on which two fingers move. ACPI has to say that it is
+there: `python3 tests/qemu/ssdt.py ssdt.bin` writes the table. Then
+
+    -acpitable sig=SSDT,rev=2,data=ssdt.bin -device testpad,addr=0x15
+
+and `tests/qemu/touchpad.txt`. What a real touchpad would not accept is printed
+as `pad: ERROR`.
+
+USB devices that fail have `dev-testkbd.c`, a keyboard whose first `fail=N`
+control transfers end in an error and whose every `ioerr=N`th or `stall=N`th
+report does too. It prints what its lamps show. `tests/qemu/usb.txt` puts
+several of them on two controllers and behind a hub.
+
 `tests/qemu/run.sh ISO SCRIPT [QEMU ARGS]` runs a script and keeps the log in
 `build/test`. `REPO=all` serves `universev2/out` to the guest on port 4758;
 `REPO=20` breaks the downloads after 20 packages. The first lines of each script

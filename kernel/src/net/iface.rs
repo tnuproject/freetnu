@@ -149,6 +149,19 @@ impl NetState {
         }
     }
 
+    /// The interface's own address, where it was not known at first (or has
+    /// changed): the IPv6 link-local address is made from it.
+    pub fn set_mac(&mut self, idx: u32, mac: [u8; 6]) -> bool {
+        let Some(i) = self.ifp_mut(idx) else { return false };
+        if i.mac == mac { return false; }
+        let (old, new) = (addr::link_local(&i.mac), addr::link_local(&mac));
+        i.mac = mac;
+        crate::klog!("{}: ether {}", i.name, addr::fmt_mac(&mac));
+        for a in i.v6.iter_mut().filter(|a| a.addr == old) { a.addr = new; }
+        if i.flags & IFF_UP != 0 { i.rs_sent = 0; i.rs_next = super::now_ms() + 50; }
+        true
+    }
+
     pub fn add_addr4(&mut self, idx: u32, a: [u8; 4], prefix: u8) {
         let Some(i) = self.ifp_mut(idx) else { return };
         let m = u32::from_be_bytes(addr::mask4(prefix));
