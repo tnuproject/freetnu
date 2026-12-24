@@ -101,6 +101,7 @@ pub fn resolve_at(dirfd: i64, path: &str, follow: bool) -> Result<At, i64> {
         // (ordinary tasks: as above, by the text of the path)
         None => mount::walk_from(&root, (*root).clone(), &virt, follow, if confined { Some(&search) } else { None })?,
     };
+    if let Some(f) = found.file { return Ok(At { path: virt.clone(), virt, node: None, pos: None, dotted: false, file: Some(f) }); }
     let node = if found.missing.is_none() { Some(found.pos.last().node.clone()) } else { None };
     let mut path = mount::show_path("", Some(&found.pos), view.as_deref());
     if path.is_empty() { path = virt.clone(); }

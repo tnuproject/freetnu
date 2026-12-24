@@ -3,6 +3,8 @@
  * CLONE_VFORK (posix_spawn hands its error over in shared memory). */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/socket.h>
 #include <sched.h>
 #include <signal.h>
 #include <spawn.h>
@@ -34,12 +36,20 @@ int main(void) {
     is("posix_spawn says that there is no program", posix_spawn(&q, "/no/such/program", 0, 0, av, ev) == ENOENT);
     p = fork();
     if (!p) {
+        int proc = open("/proc", O_RDONLY | O_DIRECTORY), sv[2], pp[2];
+        if (proc < 0 || socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) || pipe(pp)) _exit(8);
         if (unshare(CLONE_NEWUSER)) _exit(9);
         p = clone(moves, stack[1] + sizeof stack[1], CLONE_FS | CLONE_VM | CLONE_VFORK | SIGCHLD, 0);
         if (waitpid(p, &st, 0) != p || st) _exit(10);
         if (shared != 7) _exit(11);
         if (umask(0) != 031) _exit(12);
         if (!stat("/proc", &s)) _exit(13);
+        /* descriptors by name, from outside the new root (Chromium counts them) */
+        if (fstatat(proc, "self/fd/0", &s, 0)) _exit(14);
+        char name[32]; snprintf(name, sizeof name, "self/fd/%d", sv[0]);
+        if (fstatat(proc, name, &s, 0) || !S_ISSOCK(s.st_mode)) _exit(15);
+        snprintf(name, sizeof name, "self/fd/%d", pp[0]);
+        if (fstatat(proc, name, &s, 0) || !S_ISFIFO(s.st_mode)) _exit(16);
         _exit(0);
     }
     waitpid(p, &st, 0);
