@@ -1,0 +1,125 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt SETFATTR 1
+.Os
+.Sh NAME
+.Nm setfattr
+.Nd set or remove extended attributes of files
+.Sh SYNOPSIS
+.Nm
+.Op Fl h
+.Fl n Ar name
+.Op Fl v Ar value
+.Ar
+.Nm
+.Op Fl h
+.Fl x Ar name
+.Ar
+.Sh DESCRIPTION
+.Nm
+sets the extended attribute
+.Ar name
+of each
+.Ar file
+to
+.Ar value ,
+creating or replacing it, or removes it.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl h
+Act on a symbolic link itself, not on the file it points to.
+.It Fl n Ar name
+The attribute to set.
+.It Fl v Ar value
+Its value; without
+.Fl v
+the value is empty.
+A
+.Ar value
+that begins with
+.Ql 0x
+is a string of hexadecimal digits, two per byte.
+Any other is taken as text, with double quotes at its ends removed.
+.It Fl x Ar name
+Remove the attribute
+.Ar name .
+With both
+.Fl x
+and
+.Fl n ,
+only the removal is done.
+.El
+.Pp
+Each option is a word of its own; letters cannot be joined.
+Any other argument, also one that begins with
+.Ql - ,
+is taken as a file name.
+.Pp
+The name carries its namespace.
+.Ql user.\&
+attributes can be set on regular files and directories by whoever may
+write the file;
+.Ql trusted.\&
+and
+.Ql security.\&
+attributes only by the superuser.
+The access control lists
+.Ql system.posix_acl_access
+and
+.Ql system.posix_acl_default
+are better changed with
+.Xr setfacl 1 .
+Other names are refused.
+A name is at most 255 bytes long and a value 65536.
+.Pp
+Attributes are kept by the root filesystem; FAT and ext volumes attached
+with
+.Xr mount 8
+have none.
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Success.
+.It 1
+The attribute of a file could not be changed.
+.It 2
+No file, or neither
+.Fl n
+nor
+.Fl x .
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+setfattr -n user.origin -v https://example.org notes.txt
+setfattr -n user.key -v 0x00ff10 notes.txt
+setfattr -x user.origin notes.txt
+.Ed
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "usage: setfattr {-n name [-v value] | -x name} file..."
+The command line is incomplete.
+.It "setfattr: file: Operation not supported"
+The name is in no known namespace, or the file is on a volume without
+attributes.
+.It "setfattr: file: No data available"
+The attribute to remove does not exist.
+.El
+.Sh COMPATIBILITY
+The base64 form of a value
+.Pq Ql 0s
+and the options
+.Fl -restore
+and
+.Fl -raw
+of the Linux
+.Nm
+are missing.
+.Sh SEE ALSO
+.Xr getfattr 1 ,
+.Xr setfacl 1
+.Sh BUGS
+Digits of a
+.Ql 0x
+value that are not hexadecimal are left out without a message, as is an
+odd last digit.

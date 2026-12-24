@@ -1,0 +1,456 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt SYSINSTALL 8
+.Os
+.Sh NAME
+.Nm sysinstall
+.Nd install FreeTNU on a disk
+.Sh SYNOPSIS
+.Nm
+.Nm
+.Fl -list
+.Nm
+.Fl -auto Ar disk | Cm preview
+.Op Fl -user Ar name
+.Op Fl -password Ar password
+.Op Fl -root-password Ar password
+.Op Fl -hostname Ar name
+.Op Fl -keymap Ar keymap
+.Op Fl -timezone Ar zone
+.Op Fl -uefi-only
+.Op Fl -offline-repo
+.Op Fl -src
+.Sh DESCRIPTION
+.Nm
+installs the running live system on a disk: it writes a partition table,
+a boot partition with the Limine boot loader and the kernel, and a root
+file system that holds a copy of the system as it runs, with the settings
+chosen during the installation.
+Everything on the disk is erased.
+.Pp
+Without arguments
+.Nm
+asks its questions in full-screen dialogs.
+With
+.Fl -auto
+it installs without a question.
+It must be run as root.
+.Pp
+.Nm
+is part of the installation images only; it leaves itself out of the
+system it installs.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl -auto Ar disk | Cm preview
+Install on
+.Ar disk ,
+a device such as
+.Pa /dev/nvme0n1 ,
+with the settings of the following options.
+One line is printed for each step.
+With
+.Cm preview
+no disk is touched: only the files described in
+.Sx Files written into the new system
+are written, into
+.Pa /mnt/target .
+The account gets administrator rights.
+Names and passwords are not checked, and neither is the size of the disk.
+.It Fl -hostname Ar name
+Host name.
+The default is
+.Li freetnu .
+.It Fl -keymap Ar keymap
+Console keymap.
+The default is the keymap in use.
+.It Fl -list
+Print one line for each disk, with device, size, kind and model separated
+by tabs, and exit.
+.It Fl -offline-repo
+Fetch a copy of the whole package repository on the first boot; see
+.Sx Distribution sets .
+.It Fl -password Ar password
+Password of the user.
+The default is no password.
+.It Fl -root-password Ar password
+Password of root.
+The default is no password.
+.It Fl -src
+Fetch the FreeTNU sources on the first boot.
+.It Fl -timezone Ar zone
+Time zone, a name below
+.Pa /usr/share/zoneinfo .
+The default is
+.Li UTC .
+.It Fl -uefi-only
+Do not create the BIOS boot partition and do not install the boot loader
+for BIOS.
+.It Fl -user Ar name
+Login name of the account to create.
+The default is
+.Li user .
+.El
+.Pp
+Options other than
+.Fl -list
+have no effect without
+.Fl -auto ;
+unknown options are ignored.
+.Ss The dialogs
+A list is moved in with the arrow keys,
+.Ic j
+and
+.Ic k ,
+Home and End; another letter goes to the first entry that begins with it.
+Enter chooses, Tab moves between the buttons, and Esc goes one step back.
+In a text field Backspace deletes a character and Ctrl-U the whole field.
+The steps are:
+.Bl -tag -width Ds
+.It Welcome
+.Sy Install
+goes on,
+.Sy Shell
+starts
+.Xr tsh 1
+and comes back when it ends,
+.Sy Exit
+leaves.
+.It Keyboard
+The console keymap; see
+.Xr kbdmap 1 .
+It is loaded at once.
+.It Hostname
+Letters, digits and
+.Ql \- .
+.It Network
+If there is a wireless adapter: the networks found by
+.Xr wifi 8 ,
+with entries to scan again, to name a hidden network and to skip.
+A network joined here is saved for the installed system.
+Without a wireless adapter a message says whether a wired connection is
+up.
+.It Distribution sets
+See
+.Sx Distribution sets .
+.It Disk
+The disks the kernel found, with size, kind and model.
+A disk under 2 GiB is refused.
+The last entry installs a preview into
+.Pa /mnt/target
+without touching a disk.
+.It Partitioning
+With or without the partition and boot loader for BIOS.
+.It Root password
+Asked twice.
+An empty password leaves root without a password.
+.It User account
+A login name of lower case letters, digits,
+.Ql \-
+and
+.Ql _ ,
+a password, asked once, and whether the user may administer the system
+with
+.Xr sudo 8 .
+.It Time zone
+.Li UTC ,
+or a region and then a zone.
+.It Summary
+.Sy Install
+starts,
+.Sy Back
+returns to the questions,
+.Sy Cancel
+leaves without a change.
+Nothing is written to the disk before this point.
+.El
+.Pp
+A progress bar follows.
+If the installation fails the reason is shown and the summary comes back.
+At the end
+.Sy Reboot
+restarts the computer; the other two buttons leave the installer.
+.Ss Disk layout
+The disk gets a GUID partition table with partitions aligned to 1 MiB:
+.Bl -column "BIOS boot" "300 MiB or more" "contents"
+.It Sy Name Ta Sy Size Ta Sy Contents
+.It Li BIOS boot Ta 1 MiB Ta second stage of Limine for BIOS
+.It Li ESP Ta 300 MiB or more Ta EFI system partition, FAT32
+.It Li FreeTNU Ta the rest Ta root file system, ext3 with extents
+.El
+.Pp
+The first partition is left out with
+.Fl -uefi-only
+or the UEFI-only choice.
+The EFI system partition grows beyond 300 MiB when the kernel, the boot
+loader and the recovery image need more; if it would then take more than
+an eighth of the disk it stays at 300 MiB and the recovery image is left
+out.
+The first 64 KiB of every partition are cleared.
+.Pp
+The EFI system partition holds:
+.Pp
+.Bl -tag -width "boot/limine/limine-bios.sys" -compact
+.It Pa EFI/BOOT/BOOTX64.EFI
+Limine for 64-bit UEFI.
+.It Pa EFI/BOOT/BOOTIA32.EFI
+Limine for 32-bit UEFI.
+.It Pa boot/limine/limine-bios.sys
+Limine for BIOS.
+.It Pa boot/freetnu
+The kernel of the live system.
+.It Pa boot/initrd.tar
+The recovery image: the root of the installation image.
+.It Pa boot/limine/limine.conf
+The boot menu.
+.It Pa EFI/BOOT/limine.conf
+The same file.
+.El
+.Pp
+For BIOS,
+.Dq /usr/share/limine/limine bios-install Ar disk No 1
+writes the first stage to the disk.
+If that program is missing or fails, a warning is added to the log and the
+installation continues; the disk then boots with UEFI only.
+.Pp
+The boot menu waits 3 seconds and has the entries
+.Dq FreeTNU ,
+.Dq FreeTNU (verbose boot) ,
+.Dq FreeTNU (safe mode: no native USB, no ACPI platform drivers)
+and, with a recovery image,
+.Dq FreeTNU recovery (original system image, changes are not saved) .
+The kernel command line of the first is
+.Pp
+.D1 Li root=PARTUUID= Ns Ar uuid Li init=/sbin/bootd keymap= Ns Ar keymap Li quiet
+.Pp
+where
+.Ar uuid
+identifies the root partition.
+The second has no
+.Li quiet ,
+the third has
+.Li noxhci
+instead, and the recovery entry loads the image and has no
+.Li root= .
+.Pp
+The root file system is made by the kernel, which copies the running
+system to it: every file as it is at that moment, including packages
+installed and changes made since the live system was started.
+.Ss Files written into the new system
+These files differ from the live system:
+.Bl -tag -width Ds
+.It Pa /etc/hostname
+The host name.
+.It Pa /etc/vconsole.conf
+.Li KEYMAP= Ns Ar keymap .
+The keymap is also on the command line of every boot entry, and a keymap
+named there is the one
+.Xr bootd 8
+loads.
+.It Pa /etc/localtime , /etc/timezone
+The time zone.
+.It Pa /etc/passwd , /etc/group
+Without the user
+.Li liveuser ;
+with the new user, who has user and group ID 1000, a group of the same
+name, the home directory
+.Pa /home/ Ns Ar name
+and the shell
+.Pa /bin/tsh ,
+and is a member of the groups
+.Li users ,
+.Li video ,
+.Li input ,
+.Li audio
+and
+.Li seat ,
+and of
+.Li wheel
+if allowed to administer the system.
+.It Pa /etc/shadow
+Entries for root, the new user and
+.Li nobody
+only.
+.It Pa /home/ Ns Ar name
+A copy of
+.Pa /etc/skel ,
+owned by the user.
+.It Pa /etc/wlan.conf
+The wireless network joined in the installer, if any; see
+.Xr wlan.conf 5 .
+.It Pa /etc/firstboot-fetch
+The chosen distribution sets, if any.
+.It Pa /etc/motd , /etc/issue , /etc/os-release
+Without the notices and marks of the live system.
+.It Pa /etc/bootd/tmpfiles.conf
+Without the lines for
+.Li liveuser .
+.It Pa /etc/tpkg/sources.list
+With a changed comment above the repository
+.Li local .
+.It Pa /etc/fstab
+The two file systems of the new system; see
+.Xr fstab 5 .
+.El
+.Pp
+These are left out of the new system:
+.Pa /home/liveuser ,
+.Pa /etc/freetnu/live ,
+.Pa /etc/sddm.conf.d/20-live-autologin.conf ,
+.Pa /usr/sbin/sysinstall ,
+the contents of
+.Pa /var/log ,
+the state of the display manager in
+.Pa /var/lib/sddm ,
+.Pa /var/lib/power-profiles-daemon ,
+and
+.Pa .tsh_history ,
+.Pa .cache
+and
+.Pa .local
+in
+.Pa /root .
+.Pp
+Everything else is copied unchanged, including
+.Pa /etc/freetnu/profile :
+the installed system has the profile of the installation image, and
+.Xr tnu-setup 8
+changes it.
+.Ss Distribution sets
+Two optional sets are downloaded by the installed system itself.
+.Nm
+lists them in
+.Pa /etc/firstboot-fetch ,
+and
+.Dq tnu-setup firstboot
+fetches them at the first boot, once the network is up:
+.Bl -tag -width "repo"
+.It repo
+The line
+.Li mirror :
+a copy of the whole package repository in
+.Pa /var/tpkg/repo ,
+made by
+.Dq tpkg mirror .
+.It src
+The line
+.Li src :
+the FreeTNU sources in
+.Pa /usr/src/freetnu ,
+fetched by
+.Dq tpkg src .
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /boot/freetnu , /boot/initrd.tar
+Kernel and root image of the installation image.
+.It Pa /usr/share/limine
+The boot loader files and the program that installs the BIOS stage.
+.It Pa /run/sysinstall/overlay
+Where the files for the new system are prepared.
+.It Pa /mnt/target
+The same for a preview.
+.It Pa /var/log/sysinstall.log
+The steps of the last installation, in the live system.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+The system was installed; the dialogs were left with
+.Sy Exit ;
+.Fl -list .
+.It 1
+Not run as root; the summary was left with
+.Sy Cancel ;
+an installation with
+.Fl -auto
+failed.
+.It 2
+.Fl -auto
+without a disk.
+.El
+.Sh EXAMPLES
+Install with the dialogs:
+.Pp
+.Dl sudo sysinstall
+.Pp
+See which disks there are, then install on one without questions:
+.Bd -literal -offset indent
+sudo sysinstall --list
+sudo sysinstall --auto /dev/nvme0n1 --user anna --password secret \e
+    --root-password secret2 --hostname box --keymap it \e
+    --timezone Europe/Rome
+.Ed
+.Pp
+Look at the files an installation would write:
+.Pp
+.Dl sudo sysinstall --auto preview --user anna && ls -R /mnt/target
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "sysinstall: must be run as root (try: sudo sysinstall)"
+.It "sysinstall: %s disappeared"
+The disk named with
+.Fl -auto
+does not exist, or the chosen disk was removed.
+.It "sysinstall: cannot read /boot/freetnu (kernel image)"
+.It "sysinstall: missing /usr/share/limine/BOOTX64.EFI"
+The system
+.Nm
+runs on is not a live system started from an installation image.
+.It "sysinstall: creating the root filesystem failed: %s"
+The kernel could not make the root file system or copy the system; the
+partition is too small or the disk failed.
+.El
+.Sh SEE ALSO
+.Xr kbdmap 1 ,
+.Xr fstab 5 ,
+.Xr vconsole.conf 5 ,
+.Xr wlan.conf 5 ,
+.Xr boot 7 ,
+.Xr editions 7 ,
+.Xr lsblk 8 ,
+.Xr tnu-setup 8 ,
+.Xr tzsetup 8 ,
+.Xr wifi 8
+.Sh BUGS
+Passwords given with
+.Fl -auto
+are arguments, which other users can see in the process list while
+.Nm
+runs.
+The same holds for the passphrase of a wireless network, which is handed
+to
+.Xr wifi 8
+as an argument.
+.Pp
+Without
+.Fl -root-password ,
+.Fl -auto
+installs a system whose root account has no password.
+.Pp
+The welcome text describes a file system with subvolumes and an initial
+snapshot;
+.Nm
+creates an ext3 file system and takes no snapshot.
+.Pp
+The dialog of the distribution sets names the log
+.Pa /var/log/firstboot-fetch.log ;
+the log is
+.Pa /var/log/firstboot.log .
+.Pp
+Because the keymap is on the kernel command line, a later change of
+.Pa /etc/vconsole.conf
+has no effect until
+.Pa limine.conf
+on the EFI system partition is changed too.
+.Pp
+.Pa /etc/shadow
+of the new system has no entries for system accounts other than
+.Li nobody ,
+also when
+.Pa /etc/passwd
+has such accounts.
+.Pp
+The
+.Sy Shell
+button of the last dialog starts no shell.

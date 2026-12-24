@@ -1,0 +1,131 @@
+.\" Written for the FreeTNU test suite in the style of a BSD manual page.
+.Dd $Mdocdate: December 22 2026 $
+.Dt BSDDEMO 8
+.Os
+.Sh NAME
+.Nm bsddemo ,
+.Nm bsddemoctl
+.Nd demonstration daemon
+.Sh SYNOPSIS
+.Nm bsddemo
+.Bk -words
+.Op Fl 46dv
+.Op Fl c Ar file
+.Op Fl o Ar option Ns = Ns Ar value
+.Op Fl p Ar port | Fl -any-port
+.Oo
+.Ar user Ns @ Oc Ns Ar host
+.Op Ar command Op Ar argument ...
+.Ek
+.Nm bsddemoctl
+.Cm reload | stop
+.Sh DESCRIPTION
+.Nm
+.Pq the demonstration daemon
+waits for connections and runs
+.Ar command
+for each of them.
+It is configured in
+.Pa /etc/bsddemo.conf ;
+see
+.Sx FILES .
+.Pp
+The options are as follows:
+.Bl -tag -width "-o option"
+.It Fl 4 , 6
+Use IPv4 or IPv6 only.
+.It Fl c Ar file
+Read
+.Ar file
+instead of the default configuration.
+.It Fl o Ar option Ns = Ns Ar value Xo
+.Op Fl o Ar ...
+.Xc
+Set an option as in the configuration file.
+The options are:
+.Pp
+.Bl -tag -width Timeout -compact
+.It Cm Port
+The port, 7 by default.
+.It Cm Timeout
+Seconds before an idle connection is closed
+.Pq Dv 0 : never .
+.El
+.It Fl v
+Be verbose.
+Given twice,
+.Nm
+also logs every line it reads
+.Po
+this is
+.Em slow
+.Pc .
+.El
+.Ss Signals
+.Bl -column "SIGTERM" "meaning" -offset indent
+.It Sy Signal Ta Sy Meaning
+.It Dv SIGHUP Ta read the configuration again
+.It Dv SIGTERM Ta close every connection, then exit
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width BSDDEMO_HOME
+.It Ev BSDDEMO_HOME
+Directory for state files; without it
+.Pa /var/db/bsddemo
+is used.
+.El
+.Sh FILES
+.Bl -tag -width /etc/bsddemo.conf -compact
+.It Pa /etc/bsddemo.conf
+The configuration.
+.It Pa ~/.bsddemorc
+Per-user settings.
+.El
+.Sh EXIT STATUS
+.Ex -std bsddemo bsddemoctl
+.Sh EXAMPLES
+Listen on port 7007 and answer with the date:
+.Bd -literal -offset indent
+# bsddemo -p 7007 date
+# echo hello | nc localhost 7007
+Tue Dec 22 12:00:00 UTC 2026
+.Ed
+.Pp
+The same with an option:
+.Pp
+.Dl # bsddemo -o Port=7007 date
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "bsddemo: %s: address already in use"
+Another process listens on the port.
+.El
+.Sh SEE ALSO
+.Xr nc 1 ,
+.Xr services 5 ,
+.Xr inetd 8
+.Rs
+.%A J. Postel
+.%T Echo Protocol
+.%R RFC 862
+.%D May 1983
+.Re
+.Sh STANDARDS
+The protocol follows
+.St -p1003.1-2008
+where it applies.
+.Sh HISTORY
+A
+.Nm
+first appeared in
+.Bx 4.4 ;
+this one was written for
+.Fx 14.0 .
+.Sh AUTHORS
+.An Jane Doe Aq Mt jane@example.org
+.Sh BUGS
+.Nm
+does not answer to
+.Ql \&. ,
+and
+.Dq quoted text
+is passed as it is.

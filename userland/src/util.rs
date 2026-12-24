@@ -22,6 +22,7 @@ pub fn mode_string(mode: u32) -> String {
     for (i, (b, c)) in bits.iter().enumerate() {
         let on = mode & b != 0;
         let ch = if i == 2 && mode & 0o4000 != 0 { if on { 's' } else { 'S' } }
+            else if i == 5 && mode & 0o2000 != 0 { if on { 's' } else { 'S' } }
             else if i == 8 && mode & 0o1000 != 0 { if on { 't' } else { 'T' } }
             else if on { *c } else { '-' };
         s.push(ch);

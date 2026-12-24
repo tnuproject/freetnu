@@ -646,7 +646,7 @@ fn spawn_job(st: &mut St, argv: &[&str], dev: u32, conn: u32, new_profile: bool,
         let log = sys::open(JOBLOG, sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC, 0o600);
         if null >= 0 { sys::dup2(null as i32, 0); }
         if log >= 0 { sys::dup2(log as i32, 1); sys::dup2(log as i32, 2); }
-        sys::execve(argv[0], argv, &[String::from("PATH=/usr/bin:/bin:/usr/sbin:/sbin")]);
+        sys::execve(argv[0], argv, &[String::from("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin")]);
         sys::exit(127);
     }
     if pid < 0 { return false; }

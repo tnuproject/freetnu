@@ -1,0 +1,40 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt EXPAND 1
+.Os
+.Sh NAME
+.Nm expand ,
+.Nm unexpand
+.Nd turn tabs into blanks and back
+.Sh SYNOPSIS
+.Nm expand
+.Op Fl t Ar columns
+.Op Ar
+.Nm unexpand
+.Op Fl a
+.Op Fl t Ar columns
+.Op Ar
+.Sh DESCRIPTION
+.Nm expand
+prints each
+.Ar file ,
+or the standard input, with blanks in place of tabs.
+.Nm unexpand
+puts tabs in place of the blanks at the beginning of lines.
+.Bl -tag -width Ds
+.It Fl a
+All blanks that reach a tab stop, not only those at the beginning.
+.It Fl t Ar columns
+A tab stop every so many columns, 8 by default.
+For
+.Nm unexpand
+this implies
+.Fl a .
+.El
+.Sh EXIT STATUS
+.Ex -std expand unexpand
+.Sh COMPATIBILITY
+A list of tab stops is not supported.
+.Sh SEE ALSO
+.Xr fold 1 ,
+.Xr tr 1

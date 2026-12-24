@@ -12,7 +12,7 @@ KERNEL    := kernel/target/x86_64-unknown-none/release/freetnu
 QEMU_ARGS := -M q35 -m $(QEMU_MEM) -cdrom $(ISO) -serial stdio -no-reboot \
              -device qemu-xhci -device usb-kbd
 
-.PHONY: all kernel userland rootfs iso iso-server iso-desktop isos release universe run run-uefi run-headless clean limine
+.PHONY: all kernel kmods userland rootfs iso iso-server iso-desktop isos release universe run run-uefi run-headless clean limine check-man
 
 all: iso
 
@@ -26,7 +26,12 @@ kernel:
 userland:
 	cd userland && cargo build --release
 
-rootfs: userland
+# the graphics drivers' images, made for this kernel build
+kmods: kernel
+	python3 tools/mkdrm.py --kernel $(KERNEL) --out build/kmods
+	python3 tools/mknvidia.py --kernel $(KERNEL) --out build/kmods
+
+rootfs: userland kmods
 	FREETNU_EDITION=$(EDITION) python3 tools/build_rootfs.py
 
 iso: third_party/limine/limine kernel rootfs
@@ -49,6 +54,13 @@ isos:
 # universev2 packages for the image (clones github.com/tnuproject/universev2 into universev2/)
 universe:
 	python3 tools/fetch_universe.py
+
+# the manual: every installed program has a page, the pages are formatted without
+# an unknown macro by the formatter of man(1), cross references lead to pages that
+# exist; then the unit tests of the formatter (docs/man-pages.md)
+check-man:
+	python3 tools/check_man.py
+	mkdir -p build && rustc --edition 2021 -A dead_code --test tests/man_units.rs -o build/man_units && build/man_units -q
 
 # ISO + signed OTA bundle in build/release (FREETNU_VERSION=x.y.z make release)
 release: iso

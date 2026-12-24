@@ -1,0 +1,155 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt PASSWD 1
+.Os
+.Sh NAME
+.Nm passwd
+.Nd change the password of a user
+.Sh SYNOPSIS
+.Nm
+.Op Ar user
+.Nm
+.Fl d | e | l | S | u
+.Op Ar user
+.Nm /usr/libexec/tnu-checkpass
+.Sh DESCRIPTION
+.Nm
+sets the password of
+.Ar user ,
+or of the caller when no user is named.
+Only root may name another user.
+.Pp
+It asks, without echo, for the current password, unless the caller is root or
+the account has none, and twice for the new one.
+Any password is accepted.
+An empty one
+.Pq Enter at both questions
+removes the password: the account then has none, and
+.Xr login 8
+and
+.Xr su 1
+let everybody in.
+.Pp
+The answers are read from the standard input, one per line, so a script
+running as root can set a password through a pipe; see also
+.Xr chpasswd 8 .
+.Pp
+The options are for root, except
+.Fl S
+for the own account.
+One of them may be given:
+.Bl -tag -width Ds
+.It Fl d , -delete
+Remove the password: everybody gets in.
+.It Fl e , -expire
+The password has to be changed at the next login.
+.It Fl l , -lock
+Lock the password, by a
+.Ql \&!
+in front of its hash.
+Other ways in, such as the keys of
+.Xr ssh 1 ,
+stay open; see
+.Xr chage 8
+to close the account.
+.It Fl S , -status
+Print the name and
+.Ql P
+if there is a password,
+.Ql L
+if it is locked or
+.Ql NP
+if there is none.
+.It Fl u , -unlock
+Unlock it.
+.El
+.Pp
+The password is stored as a salted SHA-512 hash in
+.Xr shadow 5 .
+.Ss Checking a password for other programs
+.Pa /usr/libexec/tnu-checkpass
+is another name of the same program.
+It tells a program that runs as root whether a password is right.
+The PAM configuration of the display manager of the desktop edition
+calls it through
+.Ql pam_exec.so expose_authtok .
+.Pp
+The user name is taken from the environment variable
+.Ev PAM_USER
+and the password from the standard input, which is read to its end, at
+most 512 bytes; newlines and NUL bytes at the end are dropped.
+Nothing is printed.
+The exit status is 0 if the password is right and 1 if it is wrong
+.Pq after one second ,
+if
+.Ev PAM_USER
+is empty, or if the caller is not root: the real user ID must be 0.
+When
+.Ev PAM_TYPE
+is set to anything but
+.Ql auth
+the status is 0 and nothing is checked, because
+.Ql pam_exec.so
+runs the helper for its other steps as well.
+.Sh FILES
+.Bl -tag -width /etc/shadow -compact
+.It Pa /etc/shadow
+The passwords.
+.It Pa /etc/passwd
+The accounts.
+.El
+.Sh EXIT STATUS
+.Ex -std passwd
+.Sh EXAMPLES
+Change the own password:
+.Pp
+.Dl passwd
+.Pp
+As root, give the new account
+.Ql alice
+a password:
+.Pp
+.Dl passwd alice
+.Pp
+The same from a script:
+.Pp
+.Dl printf '%s\en%s\en' \&"$pw\&" \&"$pw\&" | passwd alice
+.Pp
+Check a password as root:
+.Pp
+.Dl printf '%s' \&"$pw\&" | PAM_USER=alice /usr/libexec/tnu-checkpass
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "passwd: You may not view or modify password information for %s."
+Somebody other than root named another user.
+.It "passwd: user '%s' does not exist"
+There is no such account.
+.It "passwd: Authentication token manipulation error"
+The current password was wrong.
+.It "Sorry, passwords do not match."
+The two new passwords differ; nothing was changed.
+.It "passwd: password updated successfully"
+The new hash was written.
+.It "passwd: there is no password to unlock: set one"
+.Fl u
+on an account that never had a password.
+.El
+.Sh COMPATIBILITY
+There are no rules about the quality of passwords.
+The limits on their age are set with
+.Xr chage 8 .
+.Sh SEE ALSO
+.Xr chsh 1 ,
+.Xr su 1 ,
+.Xr passwd 5 ,
+.Xr shadow 5 ,
+.Xr chage 8 ,
+.Xr chpasswd 8 ,
+.Xr login 8 ,
+.Xr sudo 8 ,
+.Xr useradd 8
+.Sh BUGS
+A wrong current password is not followed by a pause and is not logged.
+.Pp
+A password longer than 512 bytes can be set but is not accepted by
+.Pa tnu-checkpass .

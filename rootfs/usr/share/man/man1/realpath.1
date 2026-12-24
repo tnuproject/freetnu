@@ -1,0 +1,48 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt REALPATH 1
+.Os
+.Sh NAME
+.Nm realpath
+.Nd print an absolute path
+.Sh SYNOPSIS
+.Nm
+.Ar path ...
+.Sh DESCRIPTION
+.Nm
+prints each
+.Ar path
+as an absolute path, one per line: a relative
+.Ar path
+is put after the current directory, repeated slashes and
+.Ql \&.
+components are removed, and each
+.Ql ..
+component removes the one before it.
+.Pp
+The work is done on the text alone.
+The file need not exist, and symbolic links are not followed.
+.Pp
+There are no options; arguments that begin with
+.Ql -
+are ignored.
+.Sh EXIT STATUS
+.Nm
+always exits 0.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+$ cd /tmp
+$ realpath ../etc/./motd
+/etc/motd
+.Ed
+.Sh COMPATIBILITY
+Elsewhere
+.Nm
+resolves symbolic links and fails for a path that does not exist; this
+one does neither, so
+.Ql realpath /bin/sh
+prints
+.Pa /bin/sh .
+.Sh SEE ALSO
+.Xr pwd 1 ,
+.Xr readlink 1

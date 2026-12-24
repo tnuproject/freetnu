@@ -99,6 +99,34 @@ static STATE: Mutex<State> = Mutex::new(State {
 
 pub fn present() -> bool { super::fbdev::info().is_some() }
 
+/// Where this card is in /sys: a platform device, as Linux's simpledrm on
+/// the firmware framebuffer. With the boot option `gfxtest=pcicard` it is
+/// listed below the PCI display controller the firmware used instead, the
+/// place a real driver's card has (tests of the PCI layout without a driver).
+fn sysfs_parent() -> super::gfxsysfs::Parent {
+    if crate::cmdline_arg("gfxtest") == Some("pcicard") {
+        if let Some(d) = super::gpu::boot_device() { return super::gfxsysfs::Parent::Pci(d); }
+    }
+    super::gfxsysfs::Parent::Platform("simple-framebuffer.0")
+}
+
+pub fn register_sysfs() {
+    use super::gfxsysfs::{self, Connector};
+    let parent = sysfs_parent();
+    gfxsysfs::add_card(&parent, 0, None);
+    let (w, h) = screen();
+    gfxsysfs::set_connectors(&parent, 0, &[Connector { name: "Unknown-1", connected: true, enabled: true, edid: &[], modes: &[alloc::format!("{}x{}", w, h)] }]);
+    if let gfxsysfs::Parent::Pci(d) = parent { gfxsysfs::pci_bound(&d, Some("simpledrm")); }
+}
+
+/// A driver image takes the card over: this one leaves /dev and /sys. (No
+/// program uses it: images are loaded before the desktop starts.)
+pub fn retire() {
+    let parent = sysfs_parent();
+    super::gfxsysfs::remove_card(&parent, 0, None);
+    if let super::gfxsysfs::Parent::Pci(d) = parent { super::gfxsysfs::pci_bound(&d, None); }
+}
+
 /// Open files are told apart by the address of their OpenFile.
 pub fn key_of(of: &crate::fs::file::OpenFile) -> usize { of as *const _ as usize }
 

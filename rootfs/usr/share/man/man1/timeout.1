@@ -1,0 +1,62 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt TIMEOUT 1
+.Os
+.Sh NAME
+.Nm timeout
+.Nd run a command for a limited time
+.Sh SYNOPSIS
+.Nm
+.Op Fl -foreground
+.Op Fl -preserve-status
+.Op Fl k Ar time
+.Op Fl s Ar signal
+.Ar time
+.Ar command
+.Op Ar argument ...
+.Sh DESCRIPTION
+.Nm
+runs
+.Ar command
+and ends it if it still runs after
+.Ar time :
+seconds, or with
+.Ql m , h
+or
+.Ql d
+minutes, hours or days.
+With 0 there is no limit.
+.Bl -tag -width Ds
+.It Fl -foreground
+Do not make a process group; the command can read from the terminal, but
+programs it has started are not ended.
+.It Fl k Ar time , Fl -kill-after Ns = Ns Ar time
+Send
+.Dv SIGKILL
+if it still runs so long after the first signal.
+.It Fl -preserve-status
+Exit with the status of the command even when it was ended.
+.It Fl s Ar signal , Fl -signal Ns = Ns Ar signal
+Send this signal, a name or a number, instead of
+.Dv SIGTERM .
+.El
+.Sh EXIT STATUS
+That of the command, or:
+.Pp
+.Bl -tag -width Ds -compact
+.It 124
+The time was up.
+.It 125
+.Nm
+was used wrongly or failed.
+.It 126 , 127
+The command cannot be run, or is not found.
+.It 137
+It was ended with
+.Dv SIGKILL .
+.El
+.Sh EXAMPLES
+.Dl timeout -k 5 1m ./test
+.Sh SEE ALSO
+.Xr kill 1 ,
+.Xr sleep 1

@@ -1,0 +1,28 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt BLKID 8
+.Os
+.Sh NAME
+.Nm blkid
+.Nd show the file systems on disks
+.Sh SYNOPSIS
+.Nm
+.Op Fl o Ar format
+.Op Fl s Ar tag
+.Op Ar device ...
+.Sh DESCRIPTION
+Prints label, UUID and type of what each partition holds.
+.Bl -tag -width Ds
+.It Fl o Ar format
+.Li full , value
+or
+.Li export .
+.It Fl s Ar tag
+Only this tag, for example
+.Li UUID .
+.El
+.Sh EXIT STATUS
+0, or 2 if nothing was recognised.
+.Sh SEE ALSO
+.Xr lsblk 8 ,
+.Xr mount 8

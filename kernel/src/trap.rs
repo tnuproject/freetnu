@@ -25,21 +25,29 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         crate::arch::smp::bkl_nest();
         return frame;
     }
+    // a tick in the middle of a program's time slice: nothing to decide, so
+    // not worth stopping every CPU for the kernel lock
+    if v == 32 && tf.from_user() && crate::arch::smp::id() != 0 && proc::tick_alone() {
+        crate::arch::smp::account_tick();
+        ap_tick();
+        return frame;
+    }
     crate::arch::smp::bkl_enter();
     // a task killed from another CPU while it ran: no more kernel work for it
     if (v < 32 || v == 0x80) && tf.from_user() && proc::current_dead() { return finish(frame); }
     let bsp = crate::arch::smp::id() == 0;
+    // devices; not page faults or the CPUs' calls to each other
+    if (0x90..=0xCF).contains(&v) { proc::device_event(); }
+    if v == 32 && bsp { proc::tick_event(); }
     if v == 32 { crate::arch::smp::account_tick(); }
+    // interrupts of devices and the tick run on the stack of whatever task
+    // was here: they may not sleep (kthread::can_sleep)
+    let irq = v >= 32 && v != 0x80;
+    if irq { crate::arch::smp::this().in_irq += 1; }
     match v {
-        32 if !bsp => {
-            crate::arch::lapic::eoi();
-            crate::drivers::power::cpu_tick();
-            if crate::arch::lapic::tsc_deadline() && crate::arch::smp::this().tickless_since.load(core::sync::atomic::Ordering::Relaxed) == 0 {
-                crate::arch::lapic::ap_timer_arm();
-            }
-        }
+        32 if !bsp => ap_tick(),
         0xF1 => { crate::arch::lapic::eoi(); } // reschedule IPI: finish() picks the work up
-        0x90..=0xCF => { crate::drivers::irq::dispatch(v as u8); crate::arch::lapic::eoi(); }
+        0x90..=0xEF => { crate::drivers::irq::dispatch(v as u8); crate::arch::lapic::eoi(); }
         0..=31 => {
             if tf.from_user() {
                 if v == 14 {
@@ -52,62 +60,23 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                 }
                 let sig = match v { 14 | 13 | 12 | 11 => 11, 0 | 16 | 19 => 8, 6 => 4, 3 | 1 => 5, 17 => 7, _ => 11 };
                 let addr = if v == 14 { cpu::read_cr2() } else { tf.rip };
-                if !proc::signal::fault_signal(sig, addr) {
+                if proc::signal::fault_signal(sig, addr) { if TRACE_FAULTS.load(Ordering::Relaxed) { report_fault(tf, sig, addr, false); } } else {
+                    report_fault(tf, sig, addr, true);
                     let pid = proc::current_pid();
-                    let name = proc::with_current(|p| p.name.clone());
-                    let mut extra = if v == 14 { alloc::format!(" addr={:#x}", addr) } else { alloc::string::String::new() };
-                    // where the faulting instruction is: file + offset
-                    let rip = tf.rip;
-                    let place = proc::with_current(|p| p.space.as_ref().and_then(|sp| sp.vmas.lock().iter().find(|m| m.start <= rip && rip < m.end)
-                        .map(|m| match (crate::mm::paging::map_name(&m.backing), &m.backing) {
-                            (Some(n), crate::mm::paging::Backing::File { offset, .. }) => alloc::format!(" in {}+{:#x}", n, rip - m.start + offset),
-                            _ => alloc::format!(" in [{}]+{:#x}", m.name, rip - m.start),
-                        })));
-                    if let Some(pl) = place { extra.push_str(&pl); }
-                    // a short backtrace: stack words that point into executable file mappings
-                    let rsp = tf.rsp;
-                    let bt: alloc::vec::Vec<alloc::string::String> = proc::with_current(|p| {
-                        let mut out = alloc::vec::Vec::new();
-                        let Some(sp) = p.space.as_ref() else { return out };
-                        let vmas = sp.vmas.lock();
-                        for i in 0..512u64 {
-                            let a = rsp.wrapping_add(i * 8);
-                            if a >= crate::mm::paging::USER_TOP { break; }
-                            let Some(ph) = crate::mm::paging::translate(sp.pml4, a) else { break };
-                            let v = unsafe { *(crate::mm::phys_to_virt(ph & !7) as *const u64) };
-                            if let Some(m) = vmas.iter().find(|m| m.start <= v && v < m.end && m.prot & 4 != 0) {
-                                if let (Some(n), crate::mm::paging::Backing::File { offset, .. }) = (crate::mm::paging::map_name(&m.backing), &m.backing) {
-                                    out.push(alloc::format!("{}+{:#x}", n.rsplit('/').next().unwrap_or(&n), v - m.start + offset));
-                                    if out.len() >= 8 { break; }
-                                }
-                            }
-                        }
-                        out
-                    });
-                    crate::klog!("{}[{}]: {} at rip={:#x}{} err={:#x} - killed (signal {})", name, pid, EXC_NAMES[v as usize], tf.rip, extra, tf.error, sig);
-                    if !bt.is_empty() { crate::klog!("{}[{}]: stack: {}", name, pid, bt.join(" < ")); }
-                    crate::klog!("{}[{}]: rax={:x} rbx={:x} rcx={:x} rdx={:x} rsi={:x} rdi={:x} rbp={:x} rsp={:x} r8={:x} r9={:x} r10={:x} r11={:x} r12={:x} r13={:x} r14={:x} r15={:x}",
-                        name, pid, tf.rax, tf.rbx, tf.rcx, tf.rdx, tf.rsi, tf.rdi, tf.rbp, tf.rsp, tf.r8, tf.r9, tf.r10, tf.r11, tf.r12, tf.r13, tf.r14, tf.r15);
-                    // what lies around a bad address: just past the end of a mapping, or nowhere near one
-                    if v == 14 {
-                        let addr = cpu::read_cr2();
-                        let show = |m: &crate::mm::paging::Vma| alloc::format!("{:x}-{:x} {}", m.start, m.end, crate::mm::paging::map_name(&m.backing).unwrap_or_else(|| m.name.into()));
-                        let near = proc::with_current(|p| p.space.as_ref().map(|sp| {
-                            let v = sp.vmas.lock();
-                            let below = v.iter().filter(|m| m.start <= addr).max_by_key(|m| m.start).map(&show);
-                            let above = v.iter().filter(|m| m.start > addr).min_by_key(|m| m.start).map(&show);
-                            alloc::format!("below: {}; above: {}", below.as_deref().unwrap_or("nothing"), above.as_deref().unwrap_or("nothing"))
-                        }));
-                        if let Some(n) = near { crate::klog!("{}[{}]: mappings {}", name, pid, n); }
-                    }
                     let mut procs = proc::PROCS.lock();
                     let tgid = procs.get(&pid).map(|p| p.tgid).unwrap_or(pid);
                     proc::exit_group_locked(&mut procs, tgid, sig as i32 | 0x80);
                 }
+            } else if v == 14 && crate::mm::kva::page_struct_fault(cpu::read_cr2()) {
+                // first look at the driver code's description of a frame
             } else if v == 14 && crate::hardening::smap_fault(tf, cpu::read_cr2()) {
                 // logged; allowed once more unless smap=strict
             } else if v == 14 && proc::handle_fault(cpu::read_cr2(), tf.error & 2 != 0) {
                 // kernel touching a demand-paged user buffer
+            } else if crate::kmod::give_up(&alloc::format!("{} (address {:#x})", EXC_NAMES[v as usize], cpu::read_cr2()), tf.rip) {
+                backtrace(tf.rbp);
+                tf.rip = crate::kmod::abandon as usize as u64;
+                tf.rsp = (tf.rsp & !15) - 8;
             } else {
                 kernel_fault(tf);
             }
@@ -121,6 +90,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             crate::drivers::touchpad::poll();
             crate::drivers::sound::tick();
             proc::tick();
+            crate::kthread::tick();
+            crate::compat::bsd::tick();
             crate::drivers::irq::tick();
             crate::rng::interrupt();
             crate::drivers::virtio::tick();
@@ -137,8 +108,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             crate::drivers::keyboard::irq();
             pic::eoi(12);
         }
-        39 | 47 => {} // spurious
-        34..=47 => { pic::eoi((v - 32) as u8); }
+        39 | 47 if !pic::in_service((v - 32) as u8) => {} // spurious
+        34..=47 => { crate::drivers::irq::legacy((v - 32) as u8); pic::eoi((v - 32) as u8); }
         0x80 => {
             // the entry stubs say which instruction it was: 0 SYSCALL (64-bit
             // code only), 1 SYSCALL from 32-bit code, 2 int 0x80
@@ -146,16 +117,43 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         }
         _ => {}
     }
+    if irq { crate::arch::smp::this().in_irq -= 1; }
     finish(frame)
 }
 
 /// Pick the task to return to and deliver its pending signals.
-fn finish(frame: *mut TrapFrame) -> *mut TrapFrame {
-    let f = if proc::needs_resched() { proc::schedule(frame) } else { frame };
-    let tf = unsafe { &mut *f };
-    if tf.from_user() { proc::signal::deliver(tf); }
-    f
+/// The timer of a CPU that is not the first (with or without the kernel lock).
+fn ap_tick() {
+    crate::arch::lapic::eoi();
+    crate::drivers::power::cpu_tick();
+    if crate::arch::lapic::tsc_deadline() && crate::arch::smp::this().tickless_since.load(core::sync::atomic::Ordering::Relaxed) == 0 {
+        crate::arch::lapic::ap_timer_arm();
+    }
 }
+
+fn finish(frame: *mut TrapFrame) -> *mut TrapFrame {
+    // A trap inside a trap (the kernel faulting on a user buffer, with the
+    // kernel lock counted twice) goes back to where it was: tasks are only
+    // switched at the outermost level, where the lock is held exactly once
+    // and the switch can hand it over
+    if crate::arch::smp::this().bkl_depth != 1 { return frame; }
+    if unsafe { (*frame).from_user() } { proc::deferred_exit(); }
+    if proc::needs_resched() { switch_from(frame) } else { deliver_at(frame) }
+}
+
+fn deliver_at(mut f: *mut TrapFrame) -> *mut TrapFrame {
+    loop {
+        let tf = unsafe { &mut *f };
+        if !tf.from_user() || proc::signal::deliver(tf) { return f; }
+        // a signal ended or stopped it
+        f = proc::schedule(f);
+    }
+}
+
+/// Leave the current task (`frame` is where it continues) for the next one
+/// to run; returns that one's frame, signals delivered. The caller switches
+/// to it and then lets go of the kernel lock (trap_switched).
+pub fn switch_from(frame: *mut TrapFrame) -> *mut TrapFrame { deliver_at(proc::schedule(frame)) }
 
 // NMIs can interrupt anything, a holder of the console lock included: count
 // them there, report them from the timer.
@@ -221,4 +219,62 @@ pub fn backtrace(mut rbp: u64) -> alloc::string::String {
         rbp = unsafe { *(rbp as *const u64) };
     }
     short
+}
+
+/// Are faults that a program handles itself logged too?
+/// (echo 1 > /proc/sys/debug/exception-trace)
+pub static TRACE_FAULTS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// A program's fault in the log: where, with what registers, what is mapped there.
+fn report_fault(tf: &TrapFrame, sig: u32, addr: u64, killed: bool) {
+    let v = tf.vector;
+    let pid = proc::current_pid();
+    let name = proc::with_current(|p| p.name.clone());
+    let mut extra = if v == 14 { alloc::format!(" addr={:#x}", addr) } else { alloc::string::String::new() };
+    // where the faulting instruction is: file + offset
+    let rip = tf.rip;
+    let place = proc::with_current(|p| p.space.as_ref().and_then(|sp| sp.vmas.lock().iter().find(|m| m.start <= rip && rip < m.end)
+        .map(|m| match (crate::mm::paging::map_name(&m.backing), &m.backing) {
+            (Some(n), crate::mm::paging::Backing::File { offset, .. } | crate::mm::paging::Backing::Shm { offset, .. }) => alloc::format!(" in {}+{:#x}", n, rip - m.start + offset),
+            _ => alloc::format!(" in [{}]+{:#x}", m.name, rip - m.start),
+        })));
+    if let Some(pl) = place { extra.push_str(&pl); }
+    // a short backtrace: stack words that point into executable file mappings
+    let rsp = tf.rsp;
+    let bt: alloc::vec::Vec<alloc::string::String> = proc::with_current(|p| {
+        let mut out = alloc::vec::Vec::new();
+        let Some(sp) = p.space.as_ref() else { return out };
+        let vmas = sp.vmas.lock();
+        for i in 0..512u64 {
+            let a = rsp.wrapping_add(i * 8);
+            if a >= crate::mm::paging::USER_TOP { break; }
+            let Some(ph) = crate::mm::paging::translate(sp.pml4, a) else { break };
+            let v = unsafe { *(crate::mm::phys_to_virt(ph & !7) as *const u64) };
+            if let Some(m) = vmas.iter().find(|m| m.start <= v && v < m.end && m.prot & 4 != 0) {
+                if let (Some(n), crate::mm::paging::Backing::File { offset, .. } | crate::mm::paging::Backing::Shm { offset, .. }) = (crate::mm::paging::map_name(&m.backing), &m.backing) {
+                    out.push(alloc::format!("{}+{:#x}", n.rsplit('/').next().unwrap_or(&n), v - m.start + offset));
+                } else if m.name == "elf" {
+                    out.push(alloc::format!("[elf]+{:#x}", v - m.start));
+                }
+                if out.len() >= 12 { break; }
+            }
+        }
+        out
+    });
+    crate::klog!("{}[{}]: {} at rip={:#x}{} err={:#x} (signal {}{})", name, pid, EXC_NAMES[v as usize], tf.rip, extra, tf.error, sig, if killed { ", killed" } else { "" });
+    if !bt.is_empty() { crate::klog!("{}[{}]: stack: {}", name, pid, bt.join(" < ")); }
+    crate::klog!("{}[{}]: rax={:x} rbx={:x} rcx={:x} rdx={:x} rsi={:x} rdi={:x} rbp={:x} rsp={:x} r8={:x} r9={:x} r10={:x} r11={:x} r12={:x} r13={:x} r14={:x} r15={:x}",
+        name, pid, tf.rax, tf.rbx, tf.rcx, tf.rdx, tf.rsi, tf.rdi, tf.rbp, tf.rsp, tf.r8, tf.r9, tf.r10, tf.r11, tf.r12, tf.r13, tf.r14, tf.r15);
+    // what lies around a bad address: just past the end of a mapping, or nowhere near one
+    if v == 14 {
+        let addr = cpu::read_cr2();
+        let show = |m: &crate::mm::paging::Vma| alloc::format!("{:x}-{:x} {}", m.start, m.end, crate::mm::paging::map_name(&m.backing).unwrap_or_else(|| m.name.into()));
+        let near = proc::with_current(|p| p.space.as_ref().map(|sp| {
+            let v = sp.vmas.lock();
+            let below = v.iter().filter(|m| m.start <= addr).max_by_key(|m| m.start).map(&show);
+            let above = v.iter().filter(|m| m.start > addr).min_by_key(|m| m.start).map(&show);
+            alloc::format!("below: {}; above: {}", below.as_deref().unwrap_or("nothing"), above.as_deref().unwrap_or("nothing"))
+        }));
+        if let Some(n) = near { crate::klog!("{}[{}]: mappings {}", name, pid, n); }
+    }
 }

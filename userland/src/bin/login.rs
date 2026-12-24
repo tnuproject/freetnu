@@ -53,8 +53,9 @@ fn main() -> i32 {
             continue;
         }
         let u = user.unwrap();
-        let (_, nsec) = sys::clock_realtime();
-        let _ = nsec;
+        if let Some(why) = users::refused(&name) { println!("\n{}", why); sys::sleep_ms(1500); continue; }
+        if users::must_change(&name) && !users::renew(&name) { continue; }
+        users::screen_works();
         let last = format!("/var/log/lastlog.{}", u.name);
         if let Ok(prev) = fs::read_to_string(&last) { println!("Last login: {}", prev.trim()); }
         let _ = fs::write(&last, format!("{} on {}", tnu::time::format_date(tnu::time::now()), tty_name()).as_bytes());
@@ -64,10 +65,9 @@ fn main() -> i32 {
         notes.sort();
         for n in notes { if let Ok(t) = fs::read_to_string(&format!("/run/motd.d/{}", n)) { print!("{}", t); } }
         tnu::io::flush();
-        sys::setgid(u.gid);
-        sys::setuid(u.uid);
+        users::switch_to(&u);
         if sys::chdir(&u.home) < 0 { sys::chdir("/"); }
-        let path = if u.uid == 0 { "PATH=/bin:/sbin:/usr/bin:/usr/sbin:/Applications/.bin" } else { "PATH=/bin:/usr/bin:/Applications/.bin" };
+        let path = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin:/Applications/.bin";
         let env = vec![
             format!("HOME={}", u.home), format!("USER={}", u.name), format!("LOGNAME={}", u.name),
             format!("SHELL={}", u.shell), String::from(path), String::from(if fs::exists("/etc/terminfo/f/freetnu") || fs::exists("/usr/share/terminfo/f/freetnu") { "TERM=freetnu" } else { "TERM=linux" }), format!("LANG={}", tnu::env::system_lang()),

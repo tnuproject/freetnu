@@ -1,0 +1,89 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt DU 1
+.Os
+.Sh NAME
+.Nm du
+.Nd show the space that files take
+.Sh SYNOPSIS
+.Nm
+.Op Fl 0abcDHhkLlmSsx
+.Op Fl B Ar size
+.Op Fl d Ar depth
+.Op Fl t Ar size
+.Op Fl X Ar file
+.Op Fl -apparent-size
+.Op Fl -exclude Ns = Ns Ar pattern
+.Op Fl -si
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+prints the space taken by each
+.Ar file ,
+and by each directory below those that are directories, with what it
+contains.
+Without operands it begins at the current directory.
+The unit is 1024 bytes, rounded up.
+A file with several names is counted once.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl 0 , -null
+End each line with a zero byte.
+.It Fl a , -all
+A line for files too, not only for directories.
+.It Fl -apparent-size
+Count the length of the files, not the blocks they take.
+.It Fl B Ar size , Fl -block-size Ns = Ns Ar size
+The unit: a number,
+.Cm K , M , G , T
+(powers of 1024) or
+.Cm KB , MB , GB , TB
+(powers of 1000).
+.It Fl b , -bytes
+The length in bytes.
+.It Fl c , -total
+A total at the end.
+.It Fl D , H
+Follow symbolic links given as operands.
+.It Fl d Ar depth , Fl -max-depth Ns = Ns Ar depth
+Print directories down to this depth only; those below are counted.
+.It Fl -exclude Ns = Ns Ar pattern
+Leave out files that match.
+.It Fl h , -human-readable
+Sizes with K, M, G and so on.
+.Fl -si
+does the same in powers of 1000.
+.It Fl k , m
+The unit is 1 KiB or 1 MiB.
+.It Fl L , -dereference
+Follow every symbolic link.
+.It Fl l , -count-links
+Count a file once for each name.
+.It Fl S , -separate-dirs
+Leave directories below out of the size of a directory.
+.It Fl s , -summarize
+One line for each operand.
+.It Fl t Ar size , Fl -threshold Ns = Ns Ar size
+Leave out lines below this size or, if it is negative, above it.
+.It Fl X Ar file , Fl -exclude-from Ns = Ns Ar file
+Leave out what matches a pattern in
+.Ar file ,
+one on each line.
+.It Fl x , -one-file-system
+Stay on the file system of the operand.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+The largest directories of
+.Pa /usr :
+.Pp
+.Dl du -k -d 2 /usr | sort -n | tail
+.Sh COMPATIBILITY
+.Fl X
+is accepted with its argument and has no effect; use
+.Fl -exclude .
+.Sh SEE ALSO
+.Xr df 1 ,
+.Xr ls 1

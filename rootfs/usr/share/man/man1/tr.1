@@ -1,0 +1,125 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TR 1
+.Os
+.Sh NAME
+.Nm tr
+.Nd translate, squeeze or delete characters
+.Sh SYNOPSIS
+.Nm
+.Op Fl s
+.Ar set1
+.Op Ar set2
+.Nm
+.Fl d
+.Ar set1
+.Sh DESCRIPTION
+.Nm
+copies the standard input to the standard output and replaces every
+character that occurs in
+.Ar set1
+by the character at the same position of
+.Ar set2 .
+If
+.Ar set2
+is shorter, its last character stands for the remaining ones of
+.Ar set1 .
+Without
+.Ar set2
+nothing is replaced.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl d
+Delete the characters of
+.Ar set1
+instead of replacing them.
+.Ar set2
+and
+.Fl s
+are ignored.
+.It Fl s
+Squeeze: when a character of
+.Ar set1
+would, after its replacement, repeat the character written last, it is
+left out.
+With one set, runs of the same character of
+.Ar set1
+become one.
+.El
+.Pp
+Other options are ignored without a message.
+.Pp
+In a set,
+.Bl -tag -width "[:upper:]"
+.It Ar a Ns - Ns Ar b
+stands for the characters from
+.Ar a
+to
+.Ar b
+in the order of their code points; nothing if
+.Ar b
+comes first.
+.It Li \en , \et , \er , \ea , \ee , \e\e
+stand for newline, tab, carriage return, bell, escape and backslash.
+Any other character after a backslash is kept with the backslash.
+.It Li [:upper:]
+is
+.Ql A-Z ,
+.It Li [:lower:]
+is
+.Ql a-z ,
+.It Li [:digit:]
+is
+.Ql 0-9 ,
+.It Li [:space:]
+is blank, tab and newline.
+.El
+.Pp
+A class is known only when it is the whole set.
+A set that begins with a dash must follow
+.Fl - ,
+or it is taken for options.
+.Pp
+The input is read to its end before anything is written.
+It is taken as UTF-8, and bytes that are not are replaced by U+FFFD.
+.Sh EXIT STATUS
+.Nm
+exits 0, and 1 when there is no
+.Ar set1 .
+.Sh EXAMPLES
+Upper case to lower case:
+.Pp
+.Dl tr A-Z a-z < README
+.Pp
+One word per line:
+.Pp
+.Dl tr -s '[:space:]' '\en' < notes.txt
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "tr: missing operand"
+There is no
+.Ar set1 .
+.El
+.Sh COMPATIBILITY
+The options
+.Fl c ,
+.Fl C
+and
+.Fl t
+are not there;
+.Fl c
+is ignored, so that the set itself is used and not its complement.
+Octal escapes
+.Pq Li \e012 ,
+the other character classes, classes inside a longer set, equivalence
+classes and repetitions
+.Pq Li [x*n]
+are not understood.
+.Fl d
+and
+.Fl s
+do not combine.
+.Sh SEE ALSO
+.Xr cut 1 ,
+.Xr rev 1

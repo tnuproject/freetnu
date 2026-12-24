@@ -1,0 +1,76 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt ID 1
+.Os
+.Sh NAME
+.Nm id
+.Nd print user and group IDs
+.Sh SYNOPSIS
+.Nm
+.Op Fl u | g | G
+.Op Fl nr
+.Op Ar user
+.Sh DESCRIPTION
+.Nm
+prints the IDs of
+.Ar user ,
+or without an argument of the user the effective user ID belongs to, in
+the form
+.Pp
+.Dl uid=1001(anna) gid=1001(anna) groups=1001(anna),10(wheel)
+.Pp
+.Bl -tag -width groups -compact
+.It uid
+The user ID and login name from
+.Xr passwd 5 .
+.It gid
+The primary group of that line of
+.Xr passwd 5
+and its name from
+.Xr group 5 ,
+or the number again when the group has no name.
+.It groups
+The groups the process has; for another
+.Ar user ,
+those of
+.Xr group 5
+that list the user as a member.
+.El
+.Pp
+When the effective user ID has no line in
+.Xr passwd 5 ,
+the number is printed as the name and the group is the real group ID of
+the process.
+.Pp
+The options print one part only:
+.Bl -tag -width Ds
+.It Fl u
+The user ID.
+.It Fl g
+The primary group ID.
+.It Fl G
+All the group IDs, separated by spaces.
+.It Fl n
+The name in place of the number.
+.It Fl r
+The real ID in place of the effective one.
+.El
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/passwd
+.It Pa /etc/group
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "id: 'name': no such user"
+The argument is not a login name of
+.Xr passwd 5 .
+.El
+.Sh SEE ALSO
+.Xr groups 1 ,
+.Xr who 1 ,
+.Xr whoami 1 ,
+.Xr group 5 ,
+.Xr passwd 5

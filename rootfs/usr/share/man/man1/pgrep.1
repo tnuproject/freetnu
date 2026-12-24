@@ -1,0 +1,154 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt PGREP 1
+.Os
+.Sh NAME
+.Nm pgrep ,
+.Nm pkill
+.Nd find or signal processes by name
+.Sh SYNOPSIS
+.Nm
+.Op Fl flx
+.Op Fl u Ar user
+.Ar pattern
+.Nm pkill
+.Op Fl Ns Ar signal
+.Op Fl fx
+.Op Fl u Ar user
+.Ar pattern
+.Sh DESCRIPTION
+.Nm
+prints the process ID of every process whose name matches
+.Ar pattern ,
+one per line.
+.Nm pkill
+sends a signal to those processes instead, by default
+.Dv SIGTERM ,
+and prints nothing.
+Neither ever selects itself.
+.Pp
+.Ar pattern
+is an extended regular expression as in
+.Xr grep 1
+.Fl E ;
+letter case matters.
+It matches when it is found anywhere in the name:
+.Ql pgrep sh
+also finds
+.Ql sshd
+and
+.Ql tsh .
+The name of a process is the
+.Ql Name:
+line of
+.Pa /proc/ Ns Ar pid Ns Pa /status ,
+the last component of the path the program was executed as.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl f
+Match against the whole command line of the process, its arguments joined
+by blanks, instead of the name.
+.It Fl l
+Print the name after each process ID, or with
+.Fl f
+the command line.
+.Nm pkill
+ignores it.
+.It Fl u Ar user
+Only processes whose real user ID is
+.Ar user ,
+a name or a number.
+A name that
+.Pa /etc/passwd
+does not know matches no process.
+.It Fl x
+The pattern must match the whole name, or with
+.Fl f
+the whole command line.
+.It Fl Ns Ar signal
+.Pq Nm pkill No only
+The signal to send: a number, or one of the names
+.Cm HUP ,
+.Cm INT ,
+.Cm QUIT ,
+.Cm KILL ,
+.Cm TERM ,
+.Cm CONT
+and
+.Cm STOP
+in capitals, with or without the prefix
+.Cm SIG .
+It may stand anywhere on the command line.
+.El
+.Pp
+Only the first
+.Ar pattern
+is used.
+Other options are ignored.
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+At least one process matched.
+.It 1
+No process matched.
+.It 2
+No pattern was given, or the pattern is not a valid expression.
+.El
+.Sh EXAMPLES
+The processes of anna, with their names:
+.Pp
+.Dl pgrep -l -u anna \&.
+.Pp
+Make
+.Xr sshd 8
+read its configuration again:
+.Pp
+.Dl pkill -HUP -x sshd
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "Usage: pgrep [-xfl] [-u USER] PATTERN"
+.It "Usage: pkill [-SIGNAL] [-xfl] [-u USER] PATTERN"
+No pattern was given.
+.It "pgrep: unmatched )"
+The pattern is not a valid expression; the message begins with
+.Ql pgrep:
+under either name.
+.El
+.Sh COMPATIBILITY
+Missing:
+.Fl a ,
+.Fl c ,
+.Fl d ,
+.Fl g ,
+.Fl i ,
+.Fl n ,
+.Fl o ,
+.Fl P ,
+.Fl t ,
+.Fl v
+and the long options.
+A pattern is always required.
+.Sh SEE ALSO
+.Xr grep 1 ,
+.Xr kill 1 ,
+.Xr killall 1 ,
+.Xr ps 1
+.Sh BUGS
+.Nm pkill
+does not report a signal that could not be sent, for instance to the
+process of another user, and still exits 0.
+.Pp
+A word of capitals after a hyphen that is not one of the names above is
+taken as
+.Dv SIGTERM
+without a message.
+.Ql -USR1
+and
+.Ql -USR2
+are not understood either, because of the digit, and
+.Dv SIGTERM
+is sent: write
+.Ql -10
+and
+.Ql -12 .

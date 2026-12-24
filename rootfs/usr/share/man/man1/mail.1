@@ -1,0 +1,502 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt MAIL 1
+.Os
+.Sh NAME
+.Nm mail ,
+.Nm mailx
+.Nd read and send mail
+.Sh SYNOPSIS
+.Nm
+.Nm
+.Fl H
+.Nm
+.Fl e
+.Nm
+.Fl f
+.Op Ar file
+.Nm
+.Op Fl s Ar subject
+.Op Fl c Ar addresses
+.Op Fl b Ar addresses
+.Op Fl a Ar file
+.Ar address ...
+.Nm
+.Cm setup
+.Nm
+.Cm fetch
+.Nm
+.Cm test
+.Nm
+.Cm help
+.Sh DESCRIPTION
+Without arguments
+.Nm
+reads the mailbox of the user,
+.Pa /var/mail/ Ns Ar user ,
+and takes commands at a prompt.
+With addresses it sends one message.
+.Nm mailx
+is another name for
+.Nm ;
+the two do not differ.
+.Pp
+Mail between the users of the machine needs no setup.
+Mail to and from the Internet goes through one account at a mail
+provider, described under
+.Sx The Internet account ;
+there is no mail server on the machine and nothing listens for mail.
+.Pp
+The first argument selects what
+.Nm
+does:
+.Bl -tag -width Ds
+.It Fl H
+Print the list of messages of the mailbox and exit.
+.It Fl e
+Print nothing; exit 0 if the mailbox holds a message and 1 if not.
+.It Fl f Op Ar file
+Read the mailbox
+.Ar file
+instead;
+.Pa ~/mbox
+without
+.Ar file .
+.It Cm setup
+Ask for the settings of the Internet account and save them.
+.It Cm fetch
+Download the unread messages of the account into the mailbox.
+.It Cm test
+Print the settings of the account, without the password, and try to
+log in to both servers.
+.It Cm help , Fl h , Fl -help
+Print a summary and exit.
+.El
+.Pp
+Anything else is sending.
+.Ss Sending
+Each
+.Ar address
+is a recipient; several may also be written as one argument,
+separated by commas.
+The options, which may stand between the addresses, are:
+.Bl -tag -width Ds
+.It Fl a Ar file
+Attach
+.Ar file .
+May be repeated.
+.It Fl b Ar addresses
+Send a copy to each of the comma-separated
+.Ar addresses
+without naming them in the message.
+.It Fl c Ar addresses
+Send a copy to each of the comma-separated
+.Ar addresses
+and name them in the
+.Ql Cc
+header.
+.It Fl s Ar subject
+The subject of the message.
+.El
+.Pp
+The text of the message is read from the standard input.
+On a terminal
+.Nm
+first asks for the subject, if
+.Fl s
+was not given, then reads the text up to a line that holds only a
+period or up to the end of input (Control-D), and then asks for
+.Ql Cc
+addresses, if
+.Fl c
+was not given.
+When the standard input is not a terminal nothing is asked.
+.Pp
+An address without
+.Ql @ ,
+or with
+.Ql @localhost
+or
+.Ql @
+and the name of the machine
+.Pq see Xr hostname 5 ,
+is a user of this machine: the message is handed to
+.Xr mail.local 8 ,
+which appends it to
+.Pa /var/mail/ Ns Ar user .
+Every other address is an Internet address: the message is sent to
+the SMTP server of the account, and a copy is appended to
+.Pa ~/sent .
+.Pp
+The message is sent as UTF-8 text; a subject with other than ASCII
+characters is encoded as the standards ask.
+Attachments make it a MIME message with the files in base64.
+The sender is the address of the account when there is one, otherwise
+.Ar user Ns @ Ns Ar hostname .
+.Ss Reading
+.Nm
+prints one line for each message and then the prompt
+.Ql & :
+.Bd -literal
+"/var/mail/alice": 2 messages 1 new
+     1 Bob Example            22 Dec 2026 lunch
+>N   2 root                   22 Dec 2026 the backup finished
+.Ed
+.Pp
+.Ql >
+marks the current message, which at the start is the first unread one;
+.Ql N
+marks a message that was not read yet and
+.Ql D
+one that is marked as deleted.
+.Pp
+A message is shown with its
+.Ql From ,
+.Ql To ,
+.Ql Cc ,
+.Ql Date
+and
+.Ql Subject
+headers and its text.
+Encoded headers and text are decoded.
+Of a message in several parts the first text part is shown, an HTML
+part with its tags removed, and each attachment is named in a line
+.Ql [attachment: name (type, N bytes encoded)] .
+Attachments cannot be saved.
+There is no pager.
+.Pp
+In the commands below
+.Ar n
+is the number of a message; without it, or with a number that no
+message has, the command applies to the current message.
+.Bl -tag -width "s [n] [file]"
+.It Aq Sy Enter
+Show the current message if it was not read yet, otherwise the next
+one.
+.It Ic n , Ic +
+Show the next message that is not marked as deleted.
+.It Ic -
+Show the previous one.
+.It Ar n
+Show message
+.Ar n .
+.It Ic p Op Ar n
+Show a message.
+.Ic t
+and
+.Ic print
+are the same.
+.It Ic h
+Print the list of messages again.
+Also
+.Ic headers .
+.It Ic d Op Ar n
+Mark a message as deleted; the next message that is not marked
+becomes the current one.
+Also
+.Ic delete .
+.It Ic u Op Ar n
+Take the mark away.
+Also
+.Ic undelete .
+.It Ic r Op Ar n
+Reply to the sender of a message: to its
+.Ql Reply-To
+address, or else its
+.Ql From
+address.
+The subject gets
+.Ql Re:
+in front, the text is read up to a line that holds only a period, and
+the message replied to is added below it, each line after
+.Ql > .
+Also
+.Ic reply .
+.It Ic R Op Ar n
+Reply to the sender and send copies to the addresses in the
+.Ql \&To
+and
+.Ql Cc
+headers, except the address of the account.
+.It Ic m Ar address ...
+Send a new message, as on the command line, options included.
+Also
+.Ic mail .
+.It Ic s Oo Ar n Oc Op Ar file
+Append a message, as it is, to the mailbox
+.Ar file ;
+.Pa ~/mbox
+without
+.Ar file .
+Also
+.Ic save .
+The message stays in the mailbox it was read from.
+.It Ic w Oo Ar n Oc Op Ar file
+Append the text of a message as it is shown, without headers, to
+.Ar file ;
+without
+.Ar file
+also to
+.Pa ~/mbox .
+.It Ic f
+Download new mail as
+.Dq mail fetch
+does.
+The new messages are seen the next time
+.Nm
+is started.
+Also
+.Ic fetch .
+.It Ic q
+Leave.
+If a message was shown or marked as deleted, the mailbox is written
+again: without the messages marked as deleted, and with those that
+were shown marked as read.
+Messages that arrived in the meantime are kept.
+The end of input (Control-D) does the same.
+Also
+.Ic quit .
+.It Ic x
+Leave without changing the mailbox.
+Also
+.Ic exit .
+.It Ic \&?
+Print a summary of the commands.
+Also
+.Ic help .
+.El
+.Ss The mailbox
+A mailbox is a text file in the mbox format: each message begins with
+a line
+.Dq From Ar sender date
+after an empty line, and a line of the text that begins with
+.Ql From\ \&
+is stored with a
+.Ql >
+in front, which is taken away again when the message is shown.
+A message that was read has the header
+.Ql Status: RO .
+.Pp
+.Pa /var/mail/ Ns Ar user
+belongs to the user and has mode 0600; it is made by
+.Xr mail.local 8
+with the first message.
+.Ss The Internet account
+.Dq mail setup
+asks for the mail address, the name to show, the SMTP and the IMAP
+server as
+.Ar host : Ns Ar port ,
+the login name and the password, and writes them to
+.Pa ~/.config/mail/account
+with mode 0600.
+It proposes servers: those of the large providers it knows, with a
+note when an application password is needed, and otherwise
+.Li smtp. Ns Ar domain Ns Li :587
+and
+.Li imap. Ns Ar domain Ns Li :993 .
+The file holds one
+.Ar key Ns = Ns Ar value
+per line with the keys
+.Va name ,
+.Va address ,
+.Va smtp ,
+.Va imap ,
+.Va user
+and
+.Va password ;
+the password is in clear text.
+.Pp
+The connections are made by the program curl of the package
+collection, which must be installed
+.Pq Dq tpkg install curl .
+Mail is sent with SMTP: over TLS from the start when the port is
+465, otherwise with STARTTLS, which is required.
+.Dq mail fetch
+asks the IMAP server, always over TLS, for the unread messages of the
+folder INBOX, downloads each one and hands it to
+.Xr mail.local 8 ;
+the server then counts them as read, and they stay on the server.
+The password is given to curl in a file of mode 0600 in
+.Pa /tmp
+that is removed afterwards, not on the command line.
+.Pp
+Logging in with OAuth2 is not possible; providers that require it
+offer application passwords.
+.Sh FILES
+.Bl -tag -width "~/.config/mail/account"
+.It Pa /var/mail/ Ns Ar user
+The mailbox of
+.Ar user .
+.It Pa ~/mbox
+Where
+.Ic s
+saves, and what
+.Fl f
+reads, without a file name.
+.It Pa ~/sent
+Copies of the messages sent to Internet addresses, in mbox format.
+.It Pa ~/.config/mail/account
+The Internet account.
+.It Pa /usr/libexec/mail.local
+Delivers to the mailboxes; see
+.Xr mail.local 8 .
+.It Pa /etc/hostname
+The name of the machine in local addresses.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width "sending" -compact
+.It reading
+0; 1 when the mailbox does not exist, holds no message, or cannot be
+written at the end.
+.It Fl e
+0 when there is mail, 1 when not.
+.It sending
+0 when the message was delivered to every recipient, otherwise 1.
+.It Cm setup
+0 when the settings were saved, otherwise 1.
+.It Cm fetch
+0 also when some messages could not be downloaded; 1 without an
+account, without curl, or when the server refuses the login.
+.It Cm test
+0 when both logins work, otherwise 1.
+.El
+.Sh EXAMPLES
+Tell a user of this machine something from a script:
+.Pp
+.Dl echo \&"the backup finished\&" | mail -s backup alice
+.Pp
+Send a file to an Internet address:
+.Pp
+.Dl mail -s Report -a report.pdf bob@example.org < text.txt
+.Pp
+In the shell profile, say when there is mail:
+.Pp
+.Dl mail -e && echo \&"You have mail.\&"
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "No mail for %s"
+The mailbox does not exist or is empty.
+Also printed, with the name of the user, for a
+.Ar file
+given with
+.Fl f .
+.It "mail: no recipients"
+.It "mail: no account for internet mail; run 'mail setup' first"
+.It "mail: sending internet mail needs curl for TLS: sudo tpkg install curl"
+.It "mail: SMTP delivery failed (curl exit %d); check 'mail test'"
+The message of curl is printed before this line.
+.It "mail: %s: no such file"
+A file given with
+.Fl a
+does not exist; nothing was sent.
+.It "mail: no account configured; run 'mail setup'"
+From
+.Cm fetch
+and
+.Cm test .
+.It "mail: IMAP login/search failed (curl exit %d); check 'mail test'"
+.It "mail: could not download message UID %s"
+.It "mail: local delivery of UID %s failed"
+.Cm fetch
+goes on with the next message.
+.It "mail: cannot update %s"
+The mailbox could not be written at
+.Ic q .
+.It "Unknown command: %s (? for help)"
+.El
+.Sh COMPATIBILITY
+.Nm
+has the look of the
+.Bx
+program of this name and a small part of it.
+In particular:
+.Bl -bullet -compact
+.It
+.Ic r
+replies to the sender and
+.Ic R
+to everybody, the reverse of
+.Bx
+.Nm ;
+.It
+commands take one message number, not lists or ranges;
+.It
+read messages stay in
+.Pa /var/mail
+when
+.Nm
+is left, they are not moved to
+.Pa ~/mbox ;
+.It
+there are no tilde escapes while writing a message, no editor, no
+aliases, no folders, no
+.Pa ~/.mailrc
+and no variables;
+.It
+.Fl a
+attaches a file; in some other mail programs it adds a header;
+.It
+there are no
+.Fl r ,
+.Fl S ,
+.Fl u ,
+.Fl v ,
+.Fl n
+or
+.Fl N
+options, and the options are known only when sending;
+.It
+messages are not handed to a sendmail program: none exists.
+.El
+.Sh SEE ALSO
+.Xr hostname 5 ,
+.Xr mail.local 8
+.Sh HISTORY
+.Nm
+appeared in
+FreeTNU 0.2.
+.Sh BUGS
+.Ic s
+and
+.Ic w
+with one argument take it as the file name, and, when it is also the
+number of a message, as the message:
+.Dq s 3
+saves message 3 in a file called
+.Pa 3 .
+They report the file as saved also when it could not be written.
+.Pp
+A number that no message has is not an error:
+.Dq d 99
+marks the current message as deleted.
+.Pp
+The text of a message is taken as UTF-8, whatever character set its
+headers name.
+.Pp
+The copy in
+.Pa ~/sent
+is made also when the SMTP server refused the message, and
+.Pa ~/sent
+and
+.Pa ~/mbox
+are created readable by others unless the umask forbids it.
+.Pp
+The mailbox is not locked.
+A message that
+.Xr mail.local 8
+delivers in the moment
+.Nm
+writes the mailbox at
+.Ic q
+can be lost.
+.Pp
+A user named
+.Ql setup ,
+.Ql fetch ,
+.Ql test
+or
+.Ql help
+cannot be the first recipient on the command line; write
+.Ql setup@localhost .
+.Pp
+A password that contains a blank cannot be passed to curl.

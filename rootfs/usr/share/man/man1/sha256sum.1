@@ -1,0 +1,69 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt SHA256SUM 1
+.Os
+.Sh NAME
+.Nm sha256sum ,
+.Nm sha512sum ,
+.Nm sha1sum ,
+.Nm md5sum
+.Nd compute and check digests of files
+.Sh SYNOPSIS
+.Nm
+.Op Ar
+.Nm
+.Fl c
+.Op Fl -quiet | -status
+.Op Ar list ...
+.Sh DESCRIPTION
+.Nm
+prints the SHA-256 digest of each
+.Ar file
+in hexadecimal, two blanks and the name.
+Without operands, and for
+.Ql - ,
+it reads the standard input.
+The other commands do the same with the digest in their name.
+Use MD5 and SHA-1 only to find damage: files can be made to have the same one
+on purpose.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl c , -check
+Read lists as printed by these commands, compute the digest of every file
+named there, and print
+.Dq OK ,
+.Dq FAILED
+or
+.Dq FAILED open or read
+after its name.
+.It Fl -quiet
+Print only the files that are not right.
+.It Fl -status
+Print nothing; only the exit status counts.
+.El
+.Pp
+Lines of a list without a blank are skipped.
+Other options are ignored.
+.Sh EXIT STATUS
+0 on success; 1 if a file could not be read, a digest differs or a list has no
+usable line.
+.Sh EXAMPLES
+Record the digests of two files and check them later:
+.Bd -literal -offset indent
+sha256sum freetnu.iso notes.txt > SHA256SUMS
+sha256sum -c SHA256SUMS
+.Ed
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "sha256sum: no checksum lines found"
+.Fl c
+got something that is not a list.
+.It "sha256sum: %d of %d did not match"
+The number of files that differ or could not be read.
+.El
+.Sh SEE ALSO
+.Xr cksum 1 ,
+.Xr cmp 1
+.Sh STANDARDS
+FIPS 180-4 for the SHA digests, RFC 1321 for MD5.

@@ -1,0 +1,48 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt HELLO 1
+.Os
+.Sh NAME
+.Nm hello
+.Nd sample application package
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+prints a greeting and a second line with the name and release of the
+kernel and the name of the user who runs it.
+It takes no arguments.
+.Pp
+.Nm
+is not part of the base system.
+It is the package
+.Li hello ,
+an example of a package of type
+.Li app :
+.Pp
+.Dl tpkg install hello
+.Pp
+installs it into
+.Pa /Applications/Hello
+and links the program into
+.Pa /Applications/.bin ,
+which is in the default
+.Ev PATH .
+The package is in the repository on the installation images, so this works
+without a network.
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /Applications/Hello/bin/hello
+The program.
+.It Pa /Applications/Hello/Info.plist
+Name and version of the application.
+.It Pa /Applications/.bin/hello
+Symbolic link to the program.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0.
+.Sh SEE ALSO
+.Xr cowsay 1 ,
+.Xr fortune 1 ,
+.Xr tpkg 8

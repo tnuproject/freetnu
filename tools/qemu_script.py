@@ -5,7 +5,7 @@ usage: tools/qemu_script.py <iso|none> <script> [--out FILE] [--qemu-args "..."]
 
 Script lines:
   WAIT <text>      wait (QS_WAIT seconds, default 300) until <text> appears on the serial console
-  SEND <text>      type <text>; a trailing \\n becomes Enter
+  SEND <text>      type <text>; a trailing \\n becomes Enter; ^X is a control key
   SLEEP <seconds>  pause
   MON <command>    send a QEMU monitor command (sendkey, mouse_move, screendump ...)
 
@@ -26,7 +26,7 @@ def main():
     if "--out" in a: out = a[a.index("--out") + 1]
     if "--qemu-args" in a: extra = shlex.split(a[a.index("--qemu-args") + 1])
     sport = int(os.environ.get("QS_PORT", "4555")); mport = sport + 1
-    cmd = ["qemu-system-x86_64", "-M", "q35", "-m", "2G", "-display", "none", "-no-reboot",
+    cmd = [os.environ.get("QEMU", "qemu-system-x86_64"), "-M", "q35", "-m", "2G", "-display", "none", "-no-reboot",
            "-serial", f"tcp:127.0.0.1:{sport},server=on,wait=on",
            "-monitor", f"tcp:127.0.0.1:{mport},server=on,wait=off"]
     if iso != "none": cmd += ["-cdrom", iso]
@@ -74,6 +74,7 @@ def main():
                 if not ok: failed = True; break
             elif op == "SEND":
                 t = arg[:-2] + "\r" if arg.endswith("\\n") else arg
+                if t.startswith("^") and len(t) == 2: t = chr(ord(t[1]) & 31)  # ^Z
                 for ch in t:
                     s.sendall(ch.encode()); time.sleep(0.004)
                 pump()

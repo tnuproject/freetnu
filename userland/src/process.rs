@@ -4,12 +4,18 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub const WNOHANG: u32 = 1;
+/// also children that a signal stopped, or that go on after that
+pub const WUNTRACED: u32 = 2;
+pub const WCONTINUED: u32 = 8;
+/// The signal that stopped the child, if it was stopped and did not end.
+pub fn stopped(status: i32) -> Option<i32> { if status & 0xff == 0x7f { Some(status >> 8 & 0xff) } else { None } }
+pub const CONTINUED: i32 = 0xffff;
 
 pub fn exit_code(status: i32) -> i32 { if status & 0x7f != 0 { 128 + (status & 0x7f) } else { (status >> 8) & 0xff } }
 
 pub fn find_in_path(cmd: &str) -> Option<String> {
     if cmd.contains('/') { return if crate::fs::exists(cmd) { Some(String::from(cmd)) } else { None }; }
-    let path = crate::env::var("PATH").unwrap_or_else(|| String::from("/bin:/sbin:/usr/bin:/usr/sbin"));
+    let path = crate::env::var("PATH").unwrap_or_else(|| String::from("/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin"));
     for dir in path.split(':') {
         let p = crate::fs::join(dir, cmd);
         if let Ok(st) = sys::stat(&p) { if st.is_file() && st.mode & 0o111 != 0 { return Some(p); } }

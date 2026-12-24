@@ -1,0 +1,106 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt WLAN.CONF 5
+.Os
+.Sh NAME
+.Nm wlan.conf
+.Nd saved wireless networks
+.Sh SYNOPSIS
+.Nm /etc/wlan.conf
+.Sh DESCRIPTION
+.Nm
+holds the wireless networks the machine knows, with their passphrases,
+and says whether one of them is joined at boot.
+.Xr wifi 8
+writes it;
+.Xr tnu-nmd 8 ,
+which serves the network applet of the desktop, reads and writes it
+too.
+It can be edited by hand, but both programs write the whole file anew
+and keep only what is described here.
+.Pp
+The file is read line by line.
+Three kinds of lines mean something; every other line, such as a
+comment, is ignored and is gone the next time the file is written.
+.Bl -tag -width Ds
+.It Cm network Ns Ar <TAB>ssid<TAB>passphrase
+A network.
+The three fields are separated by single tab characters:
+the word
+.Cm network ,
+the name of the network, which may contain blanks, and the passphrase,
+which is everything up to the end of the line.
+An empty or missing
+.Ar passphrase
+marks an open network.
+The passphrase is kept as it was typed, in clear text: 8 to 63
+characters, or the 64 hexadecimal digits of the key.
+.It Cm network Ar ssid passphrase
+The older form, with single blanks in place of the tabs.
+It is still read; the name cannot contain a blank.
+The line is written back in the form with tabs.
+.It Cm autoconnect off
+Do not join a network at boot.
+The line must hold these two words, separated by one blank, and
+nothing else; blanks around them do not count.
+Without the line a network is joined at boot.
+.El
+.Pp
+The order of the
+.Cm network
+lines matters:
+.Xr wifi 8
+puts the network it has joined last at the top, and
+.Dq wifi auto
+tries the saved networks that are in range by signal strength and then
+the others from the top of the file.
+When a name stands on several lines the first one counts.
+.Pp
+The file as the programs write it begins with a comment line, then
+.Ql autoconnect off
+if that is set, then the networks.
+.Pp
+.Xr wifi 8
+and
+.Xr tnu-nmd 8
+create the file with mode 0600, owned by root, because it holds
+passphrases.
+They do not change the mode of a file that is already there: a file
+made by hand must be given that mode by hand.
+.Pp
+The service
+.Ql network
+runs
+.Dq wifi auto -q
+at boot when the file exists.
+.Xr sysinstall 8
+copies the file of the live system to the installed one when a
+wireless network was joined during the installation.
+.Sh EXAMPLES
+One protected and one open network, joined at boot (the gaps are
+tabs):
+.Bd -literal -offset indent
+# FreeTNU saved wireless networks (managed by 'wifi'). Format: network<TAB>ssid<TAB>passphrase
+network	Home Network	correct horse battery
+network	Cafe Guest	
+.Ed
+.Pp
+The same without joining at boot:
+.Bd -literal -offset indent
+autoconnect off
+network	Home Network	correct horse battery
+network	Cafe Guest	
+.Ed
+.Sh SEE ALSO
+.Xr sysinstall 8 ,
+.Xr tnu-nmd 8 ,
+.Xr wifi 8
+.Sh HISTORY
+.Nm
+appeared in
+FreeTNU 0.2.
+.Sh BUGS
+A network name that contains a tab cannot be written down.
+.Pp
+.Ql autoconnect off
+followed by a comment on the same line is not recognized.

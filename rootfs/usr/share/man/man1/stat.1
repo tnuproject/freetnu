@@ -1,0 +1,59 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt STAT 1
+.Os
+.Sh NAME
+.Nm stat
+.Nd show the status of files or file systems
+.Sh SYNOPSIS
+.Nm
+.Op Fl fL
+.Op Fl c Ar format | Fl -printf Ns = Ns Ar format
+.Ar file ...
+.Sh DESCRIPTION
+.Nm
+prints size, blocks, inode, links, mode, owner and times of each
+.Ar file .
+.Bl -tag -width Ds
+.It Fl c Ar format , Fl -format Ns = Ns Ar format
+Print
+.Ar format
+and a newline instead; see below.
+.It Fl f , Fl -file-system
+Show the file system that holds the file.
+.It Fl L , Fl -dereference
+Follow symbolic links.
+.It Fl -printf Ns = Ns Ar format
+As
+.Fl c ,
+but without the newline, and with
+.Ql \en ,
+.Ql \et
+and
+.Ql \e0
+understood.
+.El
+.Pp
+In
+.Ar format
+these are replaced, after an optional width:
+.Bl -column "%x %y %z" "meaning"
+.It Li %a %A Ta mode in octal, as letters
+.It Li %b %B Ta blocks, size of a block
+.It Li %d %D Ta device number, in hexadecimal
+.It Li %f %F Ta raw mode in hexadecimal, type of the file
+.It Li %g %G Ta group number, group name
+.It Li %h %i Ta number of links, inode number
+.It Li %m Ta mount point
+.It Li %n %N Ta name, quoted name with the target of a link
+.It Li %o %s Ta preferred block size, size in bytes
+.It Li %t %T Ta major and minor number of a device file
+.It Li %u %U Ta user number, user name
+.It Li %x %y %z Ta time of access, modification, status change
+.It Li %X %Y %Z Ta the same in seconds since the Epoch
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr df 1 ,
+.Xr ls 1

@@ -1,0 +1,101 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt NC 1
+.Os
+.Sh NAME
+.Nm nc
+.Nd TCP, UDP and Unix sockets for the shell
+.Sh SYNOPSIS
+.Nm
+.Op Fl 46dnuvz
+.Op Fl p Ar port
+.Op Fl s Ar address
+.Op Fl w Ar seconds
+.Ar host
+.Ar port Ns Op - Ns Ar port
+.Nm
+.Fl l
+.Op Fl 46dkuv
+.Op Fl s Ar address
+.Op Fl w Ar seconds
+.Op Fl p
+.Ar port
+.Nm
+.Fl U
+.Op Fl dlkuv
+.Ar path
+.Sh DESCRIPTION
+.Nm
+connects, sends its standard input and prints what arrives.
+With
+.Fl l
+it waits for one connection instead.
+.Pp
+When the standard input ends,
+.Nm
+closes its half of the connection and goes on printing until the other
+side has closed the other half as well.
+.Pp
+A port is a number or a name in
+.Pa /etc/services .
+.Bl -tag -width Ds
+.It Fl 4 , 6
+Only IPv4 or only IPv6.
+.It Fl d
+Do not read the standard input.
+.It Fl k
+With
+.Fl l :
+wait for the next connection when one has ended.
+.It Fl l
+Listen, on every address or on the one of
+.Fl s .
+.It Fl N
+Accepted: it is what
+.Nm
+always does when its input ends.
+.It Fl n
+.Ar host
+is an address; do not ask the name servers.
+.It Fl p Ar port
+The own port.
+.It Fl s Ar address
+The own address.
+.It Fl U
+.Ar path
+is a Unix socket.
+.It Fl u
+UDP.
+The end of the standard input says nothing to the other side;
+.Nm
+ends when nothing has come for a second, or for the time of
+.Fl w .
+.It Fl v
+Say what happens.
+.It Fl w Ar seconds
+Give up connecting, or end a connection on which nothing moves, after
+this time.
+.It Fl z
+Only see whether a connection is possible.
+With a range, the open ports are printed.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+Send a file to another machine:
+.Bd -literal -offset indent
+nc -l 9000 > file          # there
+nc there 9000 < file       # here
+.Ed
+.Pp
+See which ports are open:
+.Pp
+.Dl nc -z -w 1 192.168.1.1 20-1024
+.Sh SEE ALSO
+.Xr curl 1 ,
+.Xr httpget 1 ,
+.Xr netstat 1
+.Sh CAVEATS
+Nothing is encrypted; use
+.Xr ssh 1
+across networks that are not yours.

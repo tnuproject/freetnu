@@ -1,0 +1,27 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt IONICE 1
+.Os
+.Sh NAME
+.Nm ionice ,
+.Nm chrt ,
+.Nm stdbuf
+.Nd run a command with I/O or scheduling options
+.Sh SYNOPSIS
+.Nm
+.Op Ar options
+.Ar command Op Ar argument ...
+.Nm chrt
+.Op Ar options
+.Ar priority command Op Ar argument ...
+.Nm stdbuf
+.Op Ar options
+.Ar command Op Ar argument ...
+.Sh DESCRIPTION
+These exist for scripts written for other systems.
+The options are read and have no effect: the command runs as it would without.
+.Sh EXIT STATUS
+That of the command.
+.Sh SEE ALSO
+.Xr taskset 1 ,
+.Xr renice 8

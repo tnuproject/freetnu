@@ -1,0 +1,44 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt GPASSWD 8
+.Os
+.Sh NAME
+.Nm gpasswd
+.Nd change the members of a group
+.Sh SYNOPSIS
+.Nm
+.Fl a Ar user
+.Ar group
+.Nm
+.Fl d Ar user
+.Ar group
+.Nm
+.Fl M Ar user Ns Op , Ns Ar user ...
+.Ar group
+.Sh DESCRIPTION
+.Nm
+adds
+.Pq Fl a
+or removes
+.Pq Fl d
+one member of
+.Ar group ,
+or sets them all
+.Pq Fl M .
+It must be run by root; groups have no passwords and no administrators
+of their own.
+The change counts from the next login of the user.
+.Sh FILES
+.Bl -tag -width /etc/passwd -compact
+.It Pa /etc/passwd
+.It Pa /etc/group
+.It Pa /etc/shadow
+The account files.
+.It Pa /etc/.pwd.lock
+Held while they are changed; each file is replaced whole.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr groupadd 8 ,
+.Xr usermod 8

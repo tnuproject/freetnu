@@ -1,0 +1,30 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt FOLD 1
+.Os
+.Sh NAME
+.Nm fold
+.Nd break long lines
+.Sh SYNOPSIS
+.Nm
+.Op Fl s
+.Op Fl w Ar width | Fl Ns Ar width
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+prints each
+.Ar file ,
+or the standard input, with lines longer than 80 characters broken.
+.Bl -tag -width Ds
+.It Fl s
+Break after a blank if there is one.
+.It Fl w Ar width , Fl Ns Ar width
+The length of the lines.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh COMPATIBILITY
+Every character counts as one column, tabs and wide ones too.
+.Sh SEE ALSO
+.Xr expand 1 ,
+.Xr fmt 1

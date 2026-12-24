@@ -1,0 +1,46 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt COWSAY 1
+.Os
+.Sh NAME
+.Nm cowsay
+.Nd print a cow that says a message
+.Sh SYNOPSIS
+.Nm
+.Op Ar word ...
+.Sh DESCRIPTION
+.Nm
+prints its arguments, joined by single blanks, in a speech balloon above a
+cow drawn with characters.
+Without arguments the message is read from the standard input up to its
+end, and blanks and newlines at both ends of it are dropped.
+.Pp
+Every line of the message is one line of the balloon, which is as wide as
+the longest line.
+Lines are not wrapped.
+.Pp
+.Nm
+is not part of the base system.
+It is installed with
+.Pp
+.Dl tpkg install cowsay
+.Pp
+from the repository on the installation images or from the network.
+.Sh EXIT STATUS
+.Nm
+exits 0.
+.Sh EXAMPLES
+.Dl cowsay Hello, world
+.Dl fortune | cowsay
+.Sh COMPATIBILITY
+This is not the Perl program of the same name.
+It has no options: an argument that begins with
+.Ql \-
+is part of the message.
+There are no other figures, no changes to eyes and tongue, no
+.Nm cowthink ,
+and long lines are not folded.
+.Sh SEE ALSO
+.Xr fortune 1 ,
+.Xr hello 1 ,
+.Xr tpkg 8

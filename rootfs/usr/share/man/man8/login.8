@@ -1,0 +1,228 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt LOGIN 8
+.Os
+.Sh NAME
+.Nm login
+.Nd ask for a user name and a password and start a session
+.Sh SYNOPSIS
+.Nm /sbin/login
+.Sh DESCRIPTION
+.Nm
+shows the login prompt on a terminal, checks who sits there and starts
+the shell of that user.
+It does the work that getty and login share on other systems.
+It takes no arguments and is not meant to be run by hand:
+.Xr bootd 8
+starts one
+.Nm
+for the console and one for each of the virtual terminals 2 to 6
+.Pq Ctrl+Alt+F2 to Ctrl+Alt+F6 ,
+from the units
+.Pa getty-tty0
+and
+.Pa getty-tty2
+to
+.Pa getty-tty6 ,
+and starts it again whenever it ends, which is when the user logs out.
+.Pp
+.Nm
+works on its standard input and output, as follows.
+.Bl -enum
+.It
+It sets the terminal to line mode with echo and signals, prints an
+empty line, the file
+.Pa /etc/issue
+.Pq see Xr issue 5
+and, while
+.Xr tnu-setup 8
+is still installing what was chosen in the installer, one line that
+says so.
+.It
+It prints
+.Ar hostname
+.Ql login:
+and reads a name.
+Blanks around the name are dropped.
+An empty line gives a new prompt.
+Ctrl-C ends
+.Nm ,
+and
+.Xr bootd 8
+starts a new one, which begins at step 1.
+.It
+If the account exists and has an empty password field in
+.Xr shadow 5 ,
+the user is let in without a question.
+Otherwise
+.Nm
+prints
+.Ql Password:
+and reads the password without echo; it also asks when there is no
+account of that name.
+.It
+After a wrong name or password
+.Nm
+waits one and a half seconds, prints
+.Ql Login incorrect
+and goes back to step 2.
+The number of attempts is not limited.
+.It
+If the account has expired it says so, waits and goes back to step 2.
+If the password is too old, or root wants it changed, it asks twice for a new
+one, which must not be empty or the old one, and goes back to step 2 if that
+fails.
+See
+.Xr chage 8 .
+.It
+After a successful login it prints
+.Ql Last login:
+and the time and terminal of the previous login of the user, if there
+was one, records this login, and prints
+.Pa /etc/motd
+and the notes in
+.Pa /run/motd.d
+.Pq see Xr motd 5 .
+.It
+It takes the user ID, the group ID and all the groups of the account from
+.Xr passwd 5
+and
+.Xr group 5 ,
+changes to the home directory, or to
+.Pa /
+if that fails, and replaces itself with the shell of the account.
+The name of the shell is passed with a hyphen in front
+.Pq Ql -tsh ,
+the mark of a login shell.
+.El
+.Pp
+The live system has two accounts:
+.Ql liveuser ,
+without a password and a member of the group
+.Ql wheel ,
+and
+.Ql root
+with the password
+.Ql freetnu .
+.Xr sysinstall 8
+replaces them with the accounts and passwords chosen during the
+installation.
+.Sh ENVIRONMENT
+The shell gets exactly these variables:
+.Bl -tag -width LOGNAME
+.It Ev HOME
+The home directory of the account.
+.It Ev USER , LOGNAME
+The login name.
+.It Ev SHELL
+The shell of the account.
+.It Ev PATH
+.Pa /usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin:/Applications/.bin
+.It Ev TERM
+.Ql freetnu
+if the terminal description
+.Pa /etc/terminfo/f/freetnu
+or
+.Pa /usr/share/terminfo/f/freetnu
+exists,
+.Ql linux
+otherwise.
+.It Ev LANG
+The language of the system from
+.Pa /etc/locale.conf ,
+or
+.Ql C.UTF-8 .
+.El
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/passwd
+Accounts; see
+.Xr passwd 5 .
+.It Pa /etc/shadow
+Passwords; see
+.Xr shadow 5 .
+.It Pa /etc/issue
+Text before the prompt.
+.It Pa /etc/motd
+Text after a successful login.
+.It Pa /run/motd.d
+Notes of the running system, printed after
+.Pa /etc/motd .
+.It Pa /var/log/lastlog. Ns Ar name
+Time and terminal of the last login of
+.Ar name ,
+one line of text such as
+.Ql Tue Dec 22 14:03:11 UTC 2026 on tty1 .
+.It Pa /etc/bootd/services/9?-getty-tty?.service
+The units that start
+.Nm ;
+see
+.Xr bootd.unit 5 .
+.El
+.Sh EXIT STATUS
+.Nm
+does not return when the login succeeds.
+It exits 1 when the shell of the account cannot be executed.
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "Login incorrect"
+The name is not an account, the password is wrong, the account is
+locked or it has no line in
+.Xr shadow 5 .
+.It "this account has expired"
+.It "The password must be changed now."
+Set with
+.Xr chage 8 .
+.It "The password was not changed."
+The two new passwords differ, are empty or are the old one.
+.It "login: cannot execute %s: %s"
+The shell named in
+.Xr passwd 5
+could not be started.
+.Xr bootd 8
+then starts a new
+.Nm .
+.El
+.Sh COMPATIBILITY
+.Nm
+takes no options: there is no
+.Fl f ,
+.Fl p
+or
+.Fl h ,
+and a name on the command line is ignored.
+The following do not exist:
+.Pa /etc/nologin ,
+.Pa /etc/securetty
+.Pq root may log in on every terminal ,
+.Pa /etc/login.defs ,
+.Pa ~/.hushlogin ,
+PAM, a time limit at the prompt, a limit or a growing delay for failed
+attempts, and the records
+.Pa utmp
+and
+.Pa wtmp .
+The environment of
+.Nm
+is not passed on.
+.Sh SEE ALSO
+.Xr passwd 1 ,
+.Xr su 1 ,
+.Xr tsh 1 ,
+.Xr bootd.unit 5 ,
+.Xr group 5 ,
+.Xr issue 5 ,
+.Xr motd 5 ,
+.Xr passwd 5 ,
+.Xr shadow 5 ,
+.Xr bootd 8 ,
+.Xr chage 8
+.Sh BUGS
+Failed attempts are not logged.
+.Pp
+.Nm
+does not check that changing the user ID succeeded before it starts the
+shell.
+.Pp
+An account with an empty password field is open to everybody at every
+prompt.

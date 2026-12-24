@@ -1,0 +1,38 @@
+SVCDEMO(8)                         svcdemo                          SVCDEMO(8)
+
+NAME
+       svcdemo - a service that answers on a socket
+
+SYNOPSIS
+       svcdemo [OPTIONS...] {start | stop | status}
+
+DESCRIPTION
+       svcdemo listens on a socket and answers every line with the same line.
+       It is started by the service manager; running it by hand is only useful
+       to test a configuration.
+
+       The commands are:
+
+       start
+           Start the service and return when it is ready.
+
+       stop
+           Stop it. Clients that are connected are told so:
+
+               svcdemo: going down
+
+       o   first point of a list
+
+       o   second point, which says that it isn't over
+
+OPTIONS
+       -p, --port=PORT
+           Listen on PORT instead of 7.
+
+       -h, --help
+           Print a short help text and exit.
+
+SEE ALSO
+       inetd(8), services(5)
+
+svcdemo 1.9                       12/22/2026                        SVCDEMO(8)

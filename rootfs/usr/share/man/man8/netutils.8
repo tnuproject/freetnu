@@ -1,0 +1,75 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt NETUTILS 8
+.Os
+.Sh NAME
+.Nm netutils
+.Nd the network tools of the base system in one program
+.Sh SYNOPSIS
+.Nm
+.Ar tool
+.Op Ar argument ...
+.Sh DESCRIPTION
+.Nm
+is one executable file that holds the network tools of the base system.
+It looks at the name it was started with, without the directory, and
+acts as the tool of that name.
+The tools are installed as hard links to
+.Pa /sbin/netutils .
+.Pp
+Started under its own name with at least one argument,
+.Nm
+takes the first argument as the name of the tool and passes the rest
+to it:
+.Dq netutils ping -c 3 192.0.2.1
+is the same as
+.Dq ping -c 3 192.0.2.1 .
+.Pp
+The tools and the names they are installed under:
+.Bl -column "/sbin/timesync, /sbin/ntpdate" "description" -offset indent
+.It Pa /sbin/ifconfig Ta Xr ifconfig 8
+.It Pa /sbin/route Ta Xr route 8
+.It Pa /sbin/dhclient Ta Xr dhclient 8
+.It Pa /sbin/arp Ta Xr arp 8
+.It Pa /sbin/timesync , /sbin/ntpdate Ta Xr timesync 8
+.It Pa /bin/ping , /bin/ping6 Ta Xr ping 8
+.It Pa /bin/netstat Ta Xr netstat 1
+.It Pa /bin/host , /bin/nslookup Ta Xr host 1
+.It Pa /bin/nc Ta Xr nc 1
+.It Pa /bin/httpget Ta Xr httpget 1
+.El
+.Pp
+The tools that take a host name resolve it the same way: a numeric
+IPv4 or IPv6 address is used as it is, then
+.Xr hosts 5
+is searched, then the name servers of
+.Xr resolv.conf 5
+are asked.
+.Sh EXIT STATUS
+The exit status is that of the tool.
+When the name is not one of the tools, or
+.Nm
+is started under its own name without arguments, it prints the list of
+names to the standard error and exits 1.
+.Sh SEE ALSO
+.Xr host 1 ,
+.Xr httpget 1 ,
+.Xr nc 1 ,
+.Xr netstat 1 ,
+.Xr hosts 5 ,
+.Xr resolv.conf 5 ,
+.Xr arp 8 ,
+.Xr dhclient 8 ,
+.Xr ifconfig 8 ,
+.Xr ping 8 ,
+.Xr route 8 ,
+.Xr timesync 8
+.Sh HISTORY
+.Nm
+appeared in
+FreeTNU 0.2.
+.Sh BUGS
+The list printed for an unknown name leaves out
+.Nm timesync
+and
+.Nm ntpdate .

@@ -99,6 +99,47 @@ pub fn map(pml4: u64, virt: u64, phys: u64, flags: u64) -> bool {
     }
 }
 
+/// Can some process write to the object through a shared mapping?
+pub fn who_maps(f: u64) -> alloc::string::String {
+    use core::fmt::Write;
+    let mut o = alloc::string::String::new();
+    let procs = crate::proc::PROCS.lock();
+    let mut seen = alloc::vec::Vec::new();
+    for p in procs.values() {
+        let Some(sp) = p.space.as_ref() else { continue };
+        if seen.contains(&sp.pml4) { continue; }
+        seen.push(sp.pml4);
+        let l4 = table(sp.pml4);
+        for i in 0..256usize { if l4[i] & P == 0 { continue; }
+            if l4[i] & ADDR == f { let _ = writeln!(o, "l3 table of {} {}", p.pid, p.name); }
+            let l3 = table(l4[i] & ADDR);
+            for j in 0..512usize { if l3[j] & P == 0 || l3[j] & 128 != 0 { continue; }
+                if l3[j] & ADDR == f { let _ = writeln!(o, "l2 table of {} {}", p.pid, p.name); }
+                let l2 = table(l3[j] & ADDR);
+                for k in 0..512usize { if l2[k] & P == 0 || l2[k] & 128 != 0 { continue; }
+                    if l2[k] & ADDR == f { let _ = writeln!(o, "l1 table of {} {}", p.pid, p.name); }
+                    let l1 = table(l2[k] & ADDR);
+                    for l in 0..512usize { if l1[l] & ADDR == f && l1[l] != 0 {
+                        let v = ((i as u64) << 39) | ((j as u64) << 30) | ((k as u64) << 21) | ((l as u64) << 12);
+                        let m = sp.find_vma(v);
+                        let _ = writeln!(o, "mapped by {} {} at {:#x} pte {:#x}: {} {}", p.pid, p.name, v, l1[l], m.as_ref().map_or("no vma", |m| m.name), m.as_ref().map_or(alloc::string::String::new(), |m| alloc::format!("prot {} {:?} {}", m.prot, map_name(&m.backing), match &m.backing { Backing::Anon => "anon", Backing::File { .. } => "file", Backing::Shm { shared: true, .. } => "shared", Backing::Shm { .. } => "private", _ => "device" })));
+                    } }
+                }
+            }
+        }
+    }
+    if o.is_empty() { o.push_str("no program maps it\n"); }
+    o
+}
+
+pub fn mapped_writable(o: &alloc::sync::Arc<super::shm::ShmObj>) -> bool {
+    let spaces: alloc::vec::Vec<_> = crate::proc::PROCS.lock().values().filter_map(|p| p.space.clone()).collect();
+    spaces.iter().any(|s| s.vmas.lock().iter().any(|m| !m.name.starts_with("shared-ro") && matches!(&m.backing, Backing::Shm { obj, shared: true, .. } if alloc::sync::Arc::ptr_eq(obj, o))))
+}
+
+/// The table entry of a user page, if its tables exist (mm::devmap).
+pub fn pte_of(pml4: u64, virt: u64) -> Option<&'static mut u64> { walk(pml4, virt, false, false) }
+
 pub fn translate(pml4: u64, virt: u64) -> Option<u64> {
     let pte = walk(pml4, virt, false, false)?;
     if *pte & P == 0 { return None; }
@@ -160,6 +201,10 @@ pub const COW: u64 = 1 << 11;
 /// Software bit: page of a shared memory object (MAP_SHARED): fork keeps it
 /// shared and writable instead of copy-on-write.
 pub const SHM: u64 = 1 << 52;
+/// Software bit: a page a device pager entered (mm::devmap). The frame is the
+/// device's (NOFREE is set too) and the mapping is listed under the frame, so
+/// that the device can take it back.
+pub const DEV: u64 = 1 << 53;
 
 pub const PROT_READ: u32 = 1;
 pub const PROT_WRITE: u32 = 2;
@@ -175,13 +220,32 @@ pub enum Backing {
     /// Shared memory object at byte `offset`; `shared` is false for a
     /// MAP_PRIVATE mapping (pages are copied on fault).
     Shm { obj: alloc::sync::Arc<super::shm::ShmObj>, offset: u64, shared: bool },
+    /// Memory of a device object (a GPU buffer) at byte `offset`: every page
+    /// is asked from the object's pager when it is touched, and the pager may
+    /// take it back at any time (mm::devmap).
+    Dev { obj: alloc::sync::Arc<dyn super::devmap::DevPager>, offset: u64 },
 }
 
 /// Paths of mapped files (by node address), for crash reports and
-/// /proc/<pid>/maps. Refreshed at every mmap, so a reused address is renamed.
-pub static MAP_NAMES: spin::Mutex<alloc::collections::BTreeMap<usize, alloc::string::String>> = spin::Mutex::new(alloc::collections::BTreeMap::new());
+/// /proc/<pid>/maps. The weak pointer keeps the address from being used again
+/// while its name is here; the names of files that are gone are dropped when
+/// there are twice as many as were left the last time.
+static MAP_NAMES: spin::Mutex<(alloc::collections::BTreeMap<usize, (alloc::sync::Weak<dyn core::any::Any + Send + Sync>, alloc::string::String)>, usize)> = spin::Mutex::new((alloc::collections::BTreeMap::new(), 0));
+pub fn name_map<T: core::any::Any + Send + Sync>(node: &alloc::sync::Arc<T>, path: &str) {
+    let mut g = MAP_NAMES.lock();
+    let (names, left) = &mut *g;
+    match names.get_mut(&(alloc::sync::Arc::as_ptr(node) as usize)) {
+        Some(n) => { if n.1 != path { n.1 = path.into(); } return; }
+        None => { names.insert(alloc::sync::Arc::as_ptr(node) as usize, (alloc::sync::Arc::downgrade(node) as _, path.into())); }
+    }
+    if names.len() > 1024.max(*left * 2) {
+        names.retain(|_, n| n.0.strong_count() != 0);
+        *left = names.len();
+    }
+}
 pub fn map_name(b: &Backing) -> Option<alloc::string::String> {
-    match b { Backing::File { node, .. } => MAP_NAMES.lock().get(&(alloc::sync::Arc::as_ptr(node) as usize)).cloned(), _ => None }
+    let key = match b { Backing::File { node, .. } => alloc::sync::Arc::as_ptr(node) as usize, Backing::Shm { obj, .. } => alloc::sync::Arc::as_ptr(obj) as usize, _ => return None };
+    MAP_NAMES.lock().0.get(&key).map(|n| n.1.clone())
 }
 
 #[derive(Clone)]
@@ -192,6 +256,11 @@ pub struct AddressSpace {
     pub vmas: spin::Mutex<alloc::vec::Vec<Vma>>,
     /// a 32-bit (i386) program: mappings stay below 4 GiB
     pub compat: core::sync::atomic::AtomicBool,
+    /// new mappings go below this
+    pub mmap_top: AtomicU64,
+    /// the heap of brk(2): where it starts, where it ends. Of the address
+    /// space, not of a task: every thread moves the same end
+    pub brk: [AtomicU64; 2],
     /// the LDT (modify_ldt): fixed size, so its address never changes
     /// while a CPU has it loaded
     pub ldt: spin::Mutex<Option<alloc::boxed::Box<[u64]>>>,
@@ -216,7 +285,7 @@ impl AddressSpace {
         let k = table(kernel_pml4());
         let t = table(f);
         t[256..512].copy_from_slice(&k[256..512]);
-        Some(Self { pml4: f, vmas: spin::Mutex::new(alloc::vec::Vec::new()), compat: core::sync::atomic::AtomicBool::new(false), ldt: spin::Mutex::new(None) })
+        Some(Self { pml4: f, vmas: spin::Mutex::new(alloc::vec::Vec::new()), compat: core::sync::atomic::AtomicBool::new(false), mmap_top: AtomicU64::new(MMAP_TOP), brk: [AtomicU64::new(0), AtomicU64::new(0)], ldt: spin::Mutex::new(None) })
     }
 
     /// Map fresh zeroed user pages covering [virt, virt+len) right away.
@@ -243,10 +312,12 @@ impl AddressSpace {
         let mut v = super::align_down(virt, PAGE_SIZE);
         let end = super::align_up(virt + len, PAGE_SIZE);
         let mut frames = alloc::vec::Vec::new();
+        let mut dev = false;
         while v < end {
             if let Some(pte) = walk(self.pml4, v, false, false) {
                 if *pte & (P | (1 << 10)) != 0 {
                     if *pte & NOFREE == 0 && *pte & ADDR != 0 { frames.push(*pte & ADDR); }
+                    if *pte & DEV != 0 { super::devmap::forget(self.pml4, v, *pte & ADDR); dev = true; }
                     *pte = 0;
                     unsafe { cpu::invlpg(v); }
                 }
@@ -254,8 +325,36 @@ impl AddressSpace {
             v = next_page(self.pml4, v);
         }
         // threads on other CPUs must forget the pages before they are reused
-        if !frames.is_empty() { crate::arch::smp::flush_tlb_others(self.pml4); }
+        if !frames.is_empty() || dev { crate::arch::smp::flush_tlb_others(self.pml4); }
         for f in frames { pmm::free(f); }
+    }
+
+    /// The pages of [from, from + len) appear at `to` instead (mremap). The
+    /// range at `to` has none yet. False if there is no memory for its tables;
+    /// then nothing has moved.
+    pub fn move_pages(&self, from: u64, to: u64, len: u64) -> bool {
+        let used = |v: u64| walk(self.pml4, v, false, false).is_some_and(|e| *e & (P | (1 << 10)) != 0);
+        let mut v = from;
+        while v < from + len {
+            if used(v) && walk(self.pml4, to + (v - from), true, true).is_none() { return false; }
+            v = next_page(self.pml4, v);
+        }
+        let mut v = from;
+        while v < from + len {
+            if used(v) {
+                if let Some(e) = walk(self.pml4, v, false, false) {
+                    let old = *e;
+                    *e = 0;
+                    unsafe { cpu::invlpg(v); }
+                    // device pages: the pager enters them again at the new place
+                    if old & DEV != 0 { super::devmap::forget(self.pml4, v, old & ADDR); }
+                    else if let Some(n) = walk(self.pml4, to + (v - from), false, false) { *n = old; }
+                }
+            }
+            v = next_page(self.pml4, v);
+        }
+        crate::arch::smp::flush_tlb_others(self.pml4);
+        true
     }
 
     pub fn unmap_user(&self, virt: u64, len: u64) { self.unmap_pages(virt, len); }
@@ -266,6 +365,21 @@ impl AddressSpace {
         let mut v = self.vmas.lock();
         let pos = v.iter().position(|x| x.start > vma.start).unwrap_or(v.len());
         v.insert(pos, vma);
+        Self::merge(&mut v, pos);
+    }
+
+    /// Anonymous neighbours that differ in nothing are one mapping, as on
+    /// Linux: mremap may name several at once, and the list stays short.
+    fn merge(v: &mut alloc::vec::Vec<Vma>, pos: usize) {
+        let same = |a: &Vma, b: &Vma| a.end == b.start && a.prot == b.prot && a.name == b.name && matches!((&a.backing, &b.backing), (Backing::Anon, Backing::Anon));
+        if pos + 1 < v.len() && same(&v[pos], &v[pos + 1]) { v[pos].end = v[pos + 1].end; v.remove(pos + 1); }
+        if pos > 0 && pos < v.len() && same(&v[pos - 1], &v[pos]) { v[pos - 1].end = v[pos].end; v.remove(pos); }
+    }
+
+    /// The mapping that begins at `start` ends at `end` now.
+    pub fn grow_vma(&self, start: u64, end: u64) {
+        let mut v = self.vmas.lock();
+        if let Some(i) = v.iter().position(|m| m.start == start) { v[i].end = end; Self::merge(&mut v, i); }
     }
 
     /// Remove [start, end) from the VMA list (splitting as needed) and free
@@ -281,7 +395,7 @@ impl AddressSpace {
                 }
                 if m.end > end {
                     let mut b = m.clone();
-                    if let Backing::File { offset, .. } | Backing::Shm { offset, .. } = &mut b.backing { *offset += end - m.start; }
+                    if let Backing::File { offset, .. } | Backing::Shm { offset, .. } | Backing::Dev { offset, .. } = &mut b.backing { *offset += end - m.start; }
                     if let Backing::Phys { base } = &mut b.backing { *base += end - m.start; }
                     b.start = end; out.push(b);
                 }
@@ -301,23 +415,30 @@ impl AddressSpace {
             covered += e - s;
             if m.start < s { let mut a = m.clone(); a.end = s; out.push(a); }
             let mut mid = m.clone();
-            if let Backing::File { offset, .. } | Backing::Shm { offset, .. } = &mut mid.backing { *offset += s - m.start; }
+            if let Backing::File { offset, .. } | Backing::Shm { offset, .. } | Backing::Dev { offset, .. } = &mut mid.backing { *offset += s - m.start; }
             if let Backing::Phys { base } = &mut mid.backing { *base += s - m.start; }
             mid.start = s; mid.end = e; mid.prot = prot; out.push(mid);
             if m.end > e {
                 let mut b = m.clone();
-                if let Backing::File { offset, .. } | Backing::Shm { offset, .. } = &mut b.backing { *offset += e - m.start; }
+                if let Backing::File { offset, .. } | Backing::Shm { offset, .. } | Backing::Dev { offset, .. } = &mut b.backing { *offset += e - m.start; }
                 if let Backing::Phys { base } = &mut b.backing { *base += e - m.start; }
                 b.start = e; out.push(b);
             }
         }
+        let mut i = out.partition_point(|m| m.start < start).saturating_sub(1);
+        while i < out.len() && out[i].start <= end { let n = out.len(); Self::merge(&mut out, i); if out.len() == n { i += 1; } }
         *v = out;
         drop(v);
         let flags = prot_flags(prot);
         let mut a = start;
         while a < end {
             if let Some(pte) = walk(self.pml4, a, false, false) {
-                if *pte & P != 0 {
+                if *pte & DEV != 0 {
+                    // the pager enters it again, with the new protection
+                    super::devmap::forget(self.pml4, a, *pte & ADDR);
+                    *pte = 0;
+                    unsafe { cpu::invlpg(a); }
+                } else if *pte & P != 0 {
                     let keep = *pte & (ADDR | NOFREE | PCD | PWT | (1 << 7) | COW | SHM);
                     *pte = if prot == 0 { keep & !P } else { keep | flags | P };
                     if *pte & COW != 0 { *pte &= !W; } // write access still goes through the COW fault
@@ -342,7 +463,7 @@ impl AddressSpace {
     /// Find a free gap of `len` bytes, top-down below MMAP_TOP.
     pub fn find_free(&self, len: u64) -> Option<u64> {
         if self.compat.load(core::sync::atomic::Ordering::Relaxed) { return self.find_free_in(len, MMAP_BOTTOM32, MMAP_TOP32); }
-        self.find_free_in(len, MMAP_BOTTOM, MMAP_TOP)
+        self.find_free_in(len, MMAP_BOTTOM, self.mmap_top.load(core::sync::atomic::Ordering::Relaxed))
     }
 
     /// A free gap of `len` bytes in [bottom, top), top-down.
@@ -367,6 +488,17 @@ impl AddressSpace {
         let page = addr & !0xfff;
         let Some(m) = self.find_vma(addr) else { return false };
         if m.prot == 0 || (write && m.prot & PROT_WRITE == 0) { return false; }
+        if let Backing::Dev { obj, .. } = &m.backing {
+            // the pager alone decides what is mapped and how: a page it
+            // mapped read-only stays so until it says otherwise
+            let ok = |w: bool| user_ok(self.pml4, page, w);
+            if ok(write) { return true; }
+            return match obj.fault(self, &m, addr, write) {
+                super::devmap::Fault::Done => ok(write),
+                super::devmap::Fault::Retry => true,
+                super::devmap::Fault::Bus | super::devmap::Fault::Oom => false,
+            };
+        }
         if let Some(pte) = walk(self.pml4, page, false, false) {
             if *pte & P != 0 {
                 // present but not writable: permissions were widened later
@@ -430,12 +562,18 @@ impl AddressSpace {
                 if *shared {
                     let Some(f) = obj.map_frame(idx, m.prot & 2 != 0) else { return false };
                     map(self.pml4, page, f, flags | SHM)
+                } else if let (false, Some(f)) = (write, obj.map_frame(idx, false)) {
+                    // private, only read so far: the object's own page, so what
+                    // others write to it is seen (Wine relies on it); the first
+                    // write makes the copy
+                    map(self.pml4, page, f, (flags & !W) | COW)
                 } else {
                     let Some(f) = user_frame(true) else { return false };
                     obj.copy_page(idx, f);
                     map(self.pml4, page, f, flags)
                 }
             }
+            Backing::Dev { .. } => false, // handled above
         }
     }
 
@@ -443,7 +581,7 @@ impl AddressSpace {
     /// so: these copies go through the kernel's own mapping, and the address
     /// is the program's (its stack pointer at a signal). Not kernel memory,
     /// not a read-only page, not a page still shared copy-on-write.
-    fn user_page(&self, v: u64, write: bool) -> Option<u64> {
+    pub fn user_page(&self, v: u64, write: bool) -> Option<u64> {
         if !user_ok(self.pml4, v, write) && !(self.fault(v, write) && user_ok(self.pml4, v, write)) { return None; }
         translate(self.pml4, v)
     }
@@ -479,6 +617,8 @@ impl AddressSpace {
     /// Deep copy of the user half (fork). Device mappings are shared.
     pub fn clone_user(&self) -> Option<AddressSpace> {
         let new = AddressSpace::new()?;
+        new.mmap_top.store(self.mmap_top.load(Ordering::Relaxed), Ordering::Relaxed);
+        for i in 0..2 { new.brk[i].store(self.brk[i].load(Ordering::Relaxed), Ordering::Relaxed); }
         new.compat.store(self.compat.load(core::sync::atomic::Ordering::Relaxed), core::sync::atomic::Ordering::Relaxed);
         *new.vmas.lock() = self.vmas.lock().clone();
         *new.ldt.lock() = self.ldt.lock().clone();
@@ -492,11 +632,19 @@ impl AddressSpace {
                 for k in 0..512 {
                     if l2[k] & P == 0 { continue; }
                     let l1 = table(l2[k] & ADDR);
+                    let mut to: Option<*mut u64> = None;
                     for l in 0..512 {
                         let e = l1[l];
                         if e & (P | (1 << 10)) == 0 { continue; }
-                        let virt = ((i as u64) << 39) | ((j as u64) << 30) | ((k as u64) << 21) | ((l as u64) << 12);
-                        let pte = walk(new.pml4, virt, true, true)?;
+                        // device pages: the child asks the pager itself
+                        if e & DEV != 0 { continue; }
+                        // (the child's table is found once for its 512 entries)
+                        let first = match to { Some(t) => t, None => {
+                            let t = walk(new.pml4, ((i as u64) << 39) | ((j as u64) << 30) | ((k as u64) << 21), true, true)? as *mut u64;
+                            to = Some(t);
+                            t
+                        } };
+                        let pte = unsafe { &mut *first.add(l) };
                         if e & NOFREE != 0 { *pte = e; continue; }
                         if e & SHM != 0 { *pte = e; pmm::share(e & ADDR); continue; }
                         // copy-on-write: both sides map the frame read-only
@@ -557,6 +705,10 @@ impl Drop for AddressSpace {
                     let l1 = table(l1p);
                     for l in 0..512 {
                         let e = l1[l];
+                        if e & DEV != 0 {
+                            let virt = ((i as u64) << 39) | ((j as u64) << 30) | ((k as u64) << 21) | ((l as u64) << 12);
+                            super::devmap::forget(self.pml4, virt, e & ADDR);
+                        }
                         if e & (P | (1 << 10)) != 0 && e & NOFREE == 0 && e & ADDR != 0 { pmm::free(e & ADDR); }
                     }
                     pmm::free(l1p);
@@ -593,6 +745,10 @@ pub fn wc_bits() -> u64 {
     bits
 }
 
+/// PTE cache bits for uncached access: the PAT entry that the processor's
+/// reset value and Limine both leave uncacheable.
+pub fn uc_bits() -> u64 { PCD | PWT }
+
 const WC_WINDOW: u64 = 0xffff_e000_0000_0000;
 static WC_NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(WC_WINDOW);
 
@@ -613,6 +769,14 @@ pub fn map_wc(phys: u64, len: u64) -> u64 {
 
 const VMAP_WINDOW: u64 = 0xffff_d000_0000_0000;
 static VMAP_NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(VMAP_WINDOW);
+
+/// Gives back what `vmap_alloc` gave; the addresses are not used again.
+pub fn vmap_free(base: u64, pages: u64) {
+    let pml4 = kernel_pml4();
+    let frames: alloc::vec::Vec<u64> = (0..pages).filter_map(|i| translate(pml4, base + i * PAGE_SIZE)).map(|p| p & ADDR).collect();
+    super::kva::unmap(base, pages * PAGE_SIZE);
+    for f in frames { super::pmm::free(f); }
+}
 
 /// `pages` frames, not necessarily contiguous, mapped one after the other in a
 /// kernel window (for a large boot-time buffer such as the unpacked initramfs).

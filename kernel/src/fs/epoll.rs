@@ -151,6 +151,13 @@ fn pollable(f: &FileRef) -> bool {
     }
 }
 
+/// A task sleeps on the set: everything in it, and the set itself.
+pub fn depends(ep: &EpollRef, g: &mut crate::proc::Gate) {
+    g.on.push(crate::proc::stamp_of(Arc::as_ptr(ep) as *const u8 as u64));
+    let all: Vec<FileRef> = ep.lock().items.values().filter_map(|i| i.file.upgrade()).collect();
+    for f in &all { file::depends(f, g); }
+}
+
 /// epoll_ctl(2).
 pub fn ctl(ep: &EpollRef, op: u32, fd: i32, f: &FileRef, events: u32, data: u64) -> i64 {
     if !pollable(f) { return -1; } // EPERM

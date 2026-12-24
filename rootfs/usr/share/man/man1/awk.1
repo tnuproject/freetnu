@@ -1,0 +1,189 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt AWK 1
+.Os
+.Sh NAME
+.Nm awk
+.Nd process text by patterns and fields
+.Sh SYNOPSIS
+.Nm
+.Op Fl F Ar separator
+.Op Fl v Ar name Ns = Ns Ar value
+.Ar program | Fl f Ar file
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+reads each
+.Ar file ,
+or the standard input, line by line, cuts the lines into fields and runs
+.Ar program
+on them.
+An operand of the form
+.Ar name Ns = Ns Ar value
+sets a variable when its turn comes.
+.Bl -tag -width Ds
+.It Fl F Ar separator
+The field separator,
+.Va FS .
+.Ql t
+is a tab.
+.It Fl f Ar file
+Read the program from this file.
+The option may be repeated.
+.It Fl v Ar name Ns = Ns Ar value
+Set a variable before the program begins.
+.El
+.Ss Programs
+A program is a list of rules
+.Pp
+.D1 Ar pattern Li { Ar statements Li }
+.Pp
+Without a pattern the statements run for every line; without statements the
+line is printed.
+A pattern is an expression, a
+.Li / Ns Ar regex Ns Li /
+that the line must match, two of them with a comma for a range of lines,
+.Li BEGIN
+for before the first line, or
+.Li END
+for after the last.
+Regular expressions are extended, as in
+.Xr grep 1 .
+.Pp
+.Li $1
+is the first field and
+.Li $0
+the whole line; both may be changed.
+Variables need no declaration and are empty, or 0, at first.
+Arrays have strings as indices, as in
+.Li count[$1]++ .
+.Pp
+The statements are
+.Li if , else , while , do , for , for (k in array) , break , continue , next , nextfile , exit , delete , print , printf , return
+and expressions; operators are those of C with
+.Li ^
+for powers,
+.Li ~
+and
+.Li !~
+for matching,
+.Li in
+for arrays, and nothing at all between two values to join them.
+.Li print
+and
+.Li printf
+may be followed by
+.Li > Ar file ,
+.Li >> Ar file
+or
+.Li | Ar command .
+.Li getline
+reads the next line,
+.Li getline < Ar file
+one of a file and
+.Ar command Li | getline
+one of the output of a command.
+Functions are written
+.Li function Ar name Ns Li ( Ns Ar a , b Ns Li ) { ... } .
+.Ss Variables
+.Bl -tag -width "RSTART, RLENGTH" -compact
+.It Va NR , FNR
+number of the line, in all and in this file
+.It Va NF
+number of fields
+.It Va FS , OFS
+field separators of input and output.
+A single blank means any blanks; more than one character is a regular
+expression
+.It Va RS , ORS
+the same for lines.
+An empty
+.Va RS
+means paragraphs
+.It Va RT
+what a regular expression in
+.Va RS
+matched
+.It Va FILENAME
+the present file
+.It Va ARGC , ARGV , ENVIRON
+arguments and environment
+.It Va CONVFMT , OFMT
+how numbers become text
+.It Va RSTART , RLENGTH
+set by
+.Li match
+.It Va SUBSEP
+between several indices of an array
+.El
+.Ss Functions
+.Bl -tag -width "sub(re, text, target)" -compact
+.It Li length(s)
+characters of a string or elements of an array
+.It Li substr(s, from, n)
+part of a string
+.It Li index(s, t)
+where
+.Ar t
+is in
+.Ar s ,
+or 0
+.It Li split(s, array, sep)
+cut into an array, and return how many
+.It Li sub(re, text, target)
+replace the first match;
+.Li gsub
+replaces all
+.It Li gensub(re, text, how, target)
+return the result instead, with
+.Li \e\e1
+for groups
+.It Li match(s, re, array)
+where the match begins; the array gets the groups
+.It Li sprintf(format, ...)
+as
+.Xr printf 1
+.It Li tolower(s) , toupper(s)
+small and capital letters
+.It Li sin , cos , atan2 , exp , log , sqrt , int , rand , srand
+numbers
+.It Li system(command)
+run a command and return its status
+.It Li close(name) , fflush()
+close a file or command; write what is waiting
+.It Li systime() , strftime(format, time)
+seconds since 1970, and a date as
+.Xr date 1
+prints it
+.El
+.Sh EXIT STATUS
+0, the number given to
+.Li exit ,
+or 2 after an error or when a file could not be read.
+.Sh EXAMPLES
+.Dl awk -F: '$3 >= 1000 { print $1, $7 }' /etc/passwd
+.Pp
+.Dl df -k | awk 'NR > 1 { s += $3 } END { print s }'
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "awk: line %d: syntax error near %s"
+The program is wrong at this line of it.
+.It "awk: record %d: %s"
+An error while it ran, at this line of the input.
+.El
+.Sh COMPATIBILITY
+Long options are missing except
+.Fl -version ,
+and so are the other functions of GNU awk, such as
+.Li asort .
+.Li |&
+is taken as
+.Li | .
+.Pp
+With a separator
+.Va RS
+other than a new line the whole file is held in memory.
+.Sh SEE ALSO
+.Xr cut 1 ,
+.Xr grep 1 ,
+.Xr sed 1

@@ -1,0 +1,27 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt LOGGER 1
+.Os
+.Sh NAME
+.Nm logger
+.Nd write to the system log
+.Sh SYNOPSIS
+.Nm
+.Op Fl s
+.Op Fl t Ar tag
+.Op Fl p Ar priority
+.Op Ar message ...
+.Sh DESCRIPTION
+Writes the message, or each line of standard input, to the kernel log.
+.Bl -tag -width Ds
+.It Fl p Ar priority
+Accepted and ignored.
+.It Fl s
+To standard error as well.
+.It Fl t Ar tag
+Name in front; default the user.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr dmesg 8

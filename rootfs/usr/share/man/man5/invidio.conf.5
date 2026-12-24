@@ -1,0 +1,108 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt INVIDIO.CONF 5
+.Os
+.Sh NAME
+.Nm invidio.conf
+.Nd settings of the graphics hardware manager
+.Sh SYNOPSIS
+.Nm /etc/invidio.conf
+.Sh DESCRIPTION
+.Nm
+holds the graphics driver of the system, the power of a discrete GPU that
+does not drive the display, and the brightness of the panel.
+.Xr invidio 8
+applies it at every boot
+.Pq Dq invidio boot ,
+run by the
+.Xr bootd 8
+unit
+.Pa 35-invidio .
+The file need not exist: without it the driver is
+.Ql software
+and nothing else is changed.
+.Pp
+Each setting is a line of the form
+.Ar key Ns = Ns Ar value .
+Blanks around the key and around the value are ignored.
+If a key appears more than once, the last line counts.
+A key with an empty value counts as not set.
+Every other line is ignored, so a line that starts with
+.Ql #
+is a comment; a comment cannot follow a value on the same line.
+.Pp
+The keys are:
+.Bl -tag -width brightness
+.It Va driver
+The identifier of a driver, as
+.Dq invidio drivers
+lists it.
+The default is
+.Ql software .
+If the driver is unknown, matches no GPU of the machine, or needs a kernel
+driver that the running kernel does not have, the boot uses
+.Ql software
+in its place and logs the reason;
+.Dq invidio check
+then exits with status 1.
+.It Va dgpu
+.Ql on
+or
+.Ql off :
+power of the discrete GPUs that do not drive the display, such as the
+NVIDIA GPU of a laptop with two GPUs.
+.Ql off
+puts them in the PCI power state D3hot.
+It is ignored, with a message, for a driver that runs only such a GPU.
+Any other value is reported as a problem.
+Without the key the power state is left as the firmware set it.
+.It Va brightness
+Brightness of the panel backlight, in the forms that
+.Dq invidio brightness
+takes: a percentage
+.Pq Ql 60% ,
+a raw value, or either with a sign for a change relative to the level
+found at boot.
+.El
+.Pp
+.Dq invidio setup
+writes
+.Va driver
+and
+.Va dgpu ,
+and
+.Dq invidio power on|off --boot
+writes
+.Va dgpu ;
+both keep the other lines of the file.
+.Dq invidio setup
+removes
+.Va dgpu
+on a machine that has no such GPU.
+Nothing writes
+.Va brightness :
+it is set by hand.
+The file is replaced in one step, so a crash leaves the old or the new
+content.
+A file that does not exist is created with a comment line that names the
+keys.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/invidio.conf
+The settings.
+.It Pa /run/invidio/active
+The driver that the last boot or setup put in use.
+.El
+.Sh EXAMPLES
+A laptop with Intel graphics on the panel and an unused NVIDIA GPU:
+.Bd -literal -offset indent
+# invidio: driver=ID, dgpu=on|off, brightness=N% (applied at boot)
+driver=software
+dgpu=off
+brightness=60%
+.Ed
+.Sh SEE ALSO
+.Xr invidio 8
+.Sh HISTORY
+The file appeared in
+FreeTNU 0.3.

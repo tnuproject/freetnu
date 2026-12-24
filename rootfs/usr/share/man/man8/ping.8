@@ -1,0 +1,175 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt PING 8
+.Os
+.Sh NAME
+.Nm ping ,
+.Nm ping6
+.Nd send ICMP echo requests to a host
+.Sh SYNOPSIS
+.Nm
+.Op Fl 46nq
+.Op Fl c Ar count
+.Op Fl i Ar interval
+.Op Fl s Ar size
+.Op Fl W Ar timeout
+.Op Fl w Ar deadline
+.Ar host
+.Nm ping6
+.Op Fl c Ar count
+.Op Fl i Ar interval
+.Op Fl s Ar size
+.Ar host
+.Sh DESCRIPTION
+.Nm
+sends ICMP echo requests to
+.Ar host ,
+one after the other, and prints a line for each reply with the time
+it took.
+At the end it prints how many requests were answered and the
+shortest, mean and longest time.
+.Pp
+.Ar host
+is an IPv4 or IPv6 address, or a name, which is resolved through
+.Xr hosts 5
+and the name servers of
+.Xr resolv.conf 5 .
+.Nm
+uses the first IPv4 address of the host;
+.Nm ping6 ,
+and
+.Nm
+with
+.Fl 6 ,
+use the first IPv6 address.
+A host that has no address of the wanted kind is reached at its
+first address of the other kind.
+The name the program is started under makes no other difference.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl 4
+Ignored: IPv4 is what
+.Nm
+prefers, and the option does not change what
+.Nm ping6
+prefers.
+.It Fl 6
+Prefer an IPv6 address.
+.It Fl c Ar count
+Stop after
+.Ar count
+requests.
+Without the option
+.Nm
+goes on until it is interrupted.
+.It Fl i Ar interval
+Wait
+.Ar interval
+seconds between two requests; fractions are allowed.
+The default is 1, the minimum 0.2.
+.It Fl n
+Ignored: addresses are always printed as numbers.
+.It Fl q
+Print only the first line and the summary.
+.It Fl s Ar size
+Send
+.Ar size
+bytes of data after the ICMP header.
+The default is 56, the maximum 1400.
+.It Fl W Ar timeout
+Wait
+.Ar timeout
+seconds for each reply.
+The default is the interval, and at least one second.
+.It Fl w Ar deadline
+Stop after
+.Ar deadline
+seconds, however many requests were sent.
+.El
+.Pp
+The time is measured in whole milliseconds.
+.Pp
+.Nm
+uses the ICMP datagram sockets of the kernel
+.Pq Dv SOCK_DGRAM ,
+which every user may open: it is not installed set-user-ID and does not
+need root.
+.Sh EXIT STATUS
+.Nm
+exits 0 when at least one reply arrived, 1 when none did, and 2 when
+no host was given, the name could not be resolved or the socket could
+not be opened.
+.Sh EXAMPLES
+.Bd -literal
+$ ping -c 3 192.0.2.1
+PING 192.0.2.1 (192.0.2.1): 56 data bytes
+64 bytes from 192.0.2.1: icmp_seq=0 time=1 ms
+64 bytes from 192.0.2.1: icmp_seq=1 time=0 ms
+64 bytes from 192.0.2.1: icmp_seq=2 time=0 ms
+
+--- 192.0.2.1 ping statistics ---
+3 packets transmitted, 3 packets received, 0% packet loss, time 2004 ms
+round-trip min/avg/max = 0/0/1 ms
+.Ed
+.Pp
+Two requests over IPv6, half a second apart:
+.Pp
+.Dl ping6 -c 2 -i 0.5 www.example.org
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "ping: %s: host not found (NXDOMAIN)"
+.It "ping: no DNS servers configured (/etc/resolv.conf)"
+.It "ping: sendto: Network is unreachable"
+There is no route to the host.
+Printed for each request;
+.Nm
+goes on.
+.El
+.Sh COMPATIBILITY
+Only the options above exist.
+There is no
+.Fl f ,
+.Fl n ,
+.Fl q ,
+.Fl t ,
+.Fl w ,
+.Fl I
+or
+.Fl S ,
+no time to live in the output, and no report of ICMP errors such as
+.Dq destination unreachable :
+a request that gets one counts as lost.
+An interface for a link-local IPv6 address cannot be given: what
+follows a
+.Ql %
+in an address is dropped.
+.Sh SEE ALSO
+.Xr hosts 5 ,
+.Xr resolv.conf 5 ,
+.Xr arp 8 ,
+.Xr netutils 8 ,
+.Xr route 8
+.Sh HISTORY
+.Nm
+appeared in
+FreeTNU 0.2.
+.Sh BUGS
+An argument that is not one of the options is taken as the host, and
+the last one wins:
+.Dq ping -q host
+pings
+.Ar host ,
+.Dq ping host -q
+tries to resolve
+.Ql -q .
+.Pp
+When
+.Nm
+is interrupted it ends at once, without the statistics.
+.Pp
+A
+.Ar count
+or
+.Ar size
+that is not a number is replaced by 4 or 56 without a message.

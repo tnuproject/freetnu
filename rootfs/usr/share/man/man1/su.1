@@ -1,0 +1,127 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt SU 1
+.Os
+.Sh NAME
+.Nm su
+.Nd run a shell as another user
+.Sh SYNOPSIS
+.Nm
+.Op Fl \& | Fl l
+.Op Fl m
+.Op Fl c Ar command
+.Op Fl s Ar shell
+.Op Ar user Op Ar argument ...
+.Sh DESCRIPTION
+.Nm
+starts the shell of
+.Ar user ,
+or of root when no user is named, with the user ID and all the groups of that
+account.
+What follows
+.Ar user
+is given to the shell.
+.Pp
+Unless it is run by root,
+.Nm
+asks once for the password of
+.Ar user ,
+not the one of the caller.
+An account without a password is open to everybody, and one that has expired
+to nobody but root.
+Being a member of a group such as
+.Ql wheel
+is not needed.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl \& , l , -login
+Start a login shell: in the home directory of
+.Ar user ,
+with a clean environment, and with a hyphen in front of the name of the shell.
+.It Fl c Ar command , Fl -command Ns = Ns Ar command
+Run this command with the shell instead of an interactive one.
+.It Fl m , p , -preserve-environment
+Leave the environment as it is.
+This has no effect on a login shell.
+.It Fl s Ar shell , Fl -shell Ns = Ns Ar shell
+Use this shell instead of the one in
+.Xr passwd 5 .
+If the shell of the account is not in
+.Pa /etc/shells ,
+as with
+.Xr nologin 8 ,
+only root may do so.
+.El
+.Pp
+Options stand before
+.Ar user
+and each is a word of its own.
+.Sh ENVIRONMENT
+.Ev HOME , USER , LOGNAME , SHELL
+and
+.Ev PATH
+are set for
+.Ar user .
+The rest is passed on, except to a login shell, which gets only
+.Ev TERM
+and
+.Ev LANG
+besides.
+.Sh FILES
+.Bl -tag -width /etc/passwd -compact
+.It Pa /etc/passwd
+Accounts and their shells.
+.It Pa /etc/shadow
+Passwords.
+.It Pa /etc/shells
+Login shells.
+.El
+.Sh EXIT STATUS
+That of the shell, or 1 if the user does not exist, the password is wrong or
+an option is unknown, 127 if there is no such shell and 126 if it cannot be
+run.
+.Sh EXAMPLES
+Become root and start in the home directory of root:
+.Pp
+.Dl su -
+.Pp
+Run one command as the user
+.Ql alice :
+.Pp
+.Dl su - alice -c 'ls -l'
+.Pp
+As root, run a command for an account without a login shell:
+.Pp
+.Dl su -s /bin/sh nobody -c id
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "su: user %s does not exist"
+There is no such account.
+.It "su: Authentication failure"
+The password was wrong, or the account is locked.
+The message comes after a pause of one and a half seconds.
+.It "su: this account has expired"
+See
+.Xr chage 8 .
+.It "su: using the shell of %s: %s"
+.Fl s
+is not allowed for this account.
+.El
+.Sh COMPATIBILITY
+There is no
+.Fl g , G
+or
+.Fl w .
+A password that has to be changed is still accepted; only
+.Xr login 8
+asks for a new one.
+.Sh SEE ALSO
+.Xr chsh 1 ,
+.Xr passwd 1 ,
+.Xr passwd 5 ,
+.Xr shadow 5 ,
+.Xr login 8 ,
+.Xr sudo 8
+.Sh BUGS
+Neither successful nor failed attempts are logged.

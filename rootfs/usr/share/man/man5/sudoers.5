@@ -1,0 +1,92 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt SUDOERS 5
+.Os
+.Sh NAME
+.Nm sudoers
+.Nd who may use sudo, and for what
+.Sh SYNOPSIS
+.Nm /etc/sudoers
+.Nm /etc/sudoers.d/*
+.Sh DESCRIPTION
+.Nm
+holds the rules of
+.Xr sudo 8 ,
+one per line:
+.Pp
+.D1 Ar users hosts Ns = Ns Po Ar runas Pc Oo Ar tag : Oc Ar command , ...
+.Bl -tag -width commands
+.It Ar users
+A login name,
+.Ql % Ns Ar group ,
+.Ql # Ns Ar uid
+or
+.Ql ALL ;
+several are separated by commas.
+.It Ar hosts
+.Ql ALL ,
+.Ql localhost
+or the name of this computer.
+.It Ar runas
+The user the command runs as: a login name, or
+.Ql ALL .
+Without it, root.
+.It Ar tag
+.Ql NOPASSWD
+asks for no password,
+.Ql PASSWD
+asks again.
+A tag stays in force for the commands after it on the line.
+Other tags are accepted and ignored.
+.It Ar command
+.Ql ALL ,
+the full path of a program, or a directory with a slash at the end for
+the programs directly in it.
+A path alone allows any arguments; with arguments, exactly those;
+.Ql \(dq\(dq
+means none.
+.Ql \&!
+before a command forbids it.
+.El
+.Pp
+When several rules match, the last one counts.
+A
+.Ql #
+followed by anything but a digit starts a comment, and a backslash at the
+end of a line continues it.
+.Pp
+The members of the groups
+.Ql wheel
+and
+.Ql sudo
+may run everything, with their password, even when no line says so; a later
+.Ql \&!
+rule takes that away.
+A line with nothing but a login name gives that user the same right.
+.Pp
+The files of
+.Pa /etc/sudoers.d
+are read after
+.Pa /etc/sudoers ,
+in the order of their names.
+Files whose name has a dot or ends in
+.Ql ~ ,
+and files that somebody other than root owns or may write, are skipped.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+%wheel  ALL=(ALL) ALL
+alice   ALL=(ALL) NOPASSWD: ALL
+backup  ALL=(root) NOPASSWD: /usr/bin/rsync, /sbin/tnusnap list
+.Ed
+.Sh COMPATIBILITY
+Aliases,
+.Ql @include
+lines and patterns in commands are not supported: a rule that needs them
+gives no right.
+.Ql Defaults
+lines are ignored.
+There is no visudo; a mistake in a line only makes that line useless.
+.Sh SEE ALSO
+.Xr group 5 ,
+.Xr passwd 5 ,
+.Xr sudo 8

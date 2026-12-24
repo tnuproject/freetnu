@@ -1,4 +1,4 @@
-//! The virtual terminals (tty1..tty6) with a Linux-compatible termios line discipline
+//! The virtual terminals (tty1..tty12; login prompts are on the first six) with a Linux-compatible termios line discipline
 //! (canonical/raw, echo, ICRNL/ONLCR, VMIN, signal characters), keyboard and
 //! serial input.
 use alloc::collections::VecDeque;
@@ -164,7 +164,7 @@ pub fn opost(t: &Termios, data: &[u8], out: &mut VecDeque<u8>) {
 
 /// Virtual terminals tty1..tty6 (index 0..5). VT 0 is also /dev/console
 /// and gets the serial console's output and input.
-pub const NVT: usize = 6;
+pub const NVT: usize = 12;
 
 pub struct Vt { pub ld: Ldisc, pub fg: u32, pub sid: u32 }
 
@@ -190,6 +190,13 @@ pub fn winsize(n: usize) -> (u16, u16) {
     let (cols, rows) = crate::drivers::console::size();
     (rows as u16, cols as u16)
 }
+/// The screen has another size now: programs on the consoles look again.
+pub fn resized() {
+    for n in 0..NVT {
+        let pg = { let mut v = vt(n).lock(); v.ld.winsize = None; v.fg };
+        if pg > 1 { crate::proc::signal_group(pg, 28); }
+    }
+}
 pub fn set_winsize(n: usize, rows: u16, cols: u16) { vt(n).lock().ld.winsize = Some((rows, cols)); }
 
 /// The VT that is session `sid`'s controlling terminal.
@@ -208,6 +215,8 @@ pub fn open(n: usize, noctty: bool) {
 }
 pub fn set_ctty(n: usize, sid: u32, pgid: u32) { let mut v = vt(n).lock(); v.sid = sid; v.fg = pgid; }
 pub fn clear_ctty(n: usize) { vt(n).lock().sid = 0; }
+/// The terminal of session `sid` and its foreground group.
+pub fn of_session(sid: u32) -> Option<(usize, u32)> { (0..NVT).find_map(|i| { let v = vt(i).lock(); (v.sid == sid).then_some((i, v.fg)) }) }
 pub fn sid_of(n: usize) -> u32 { let v = vt(n).lock(); if v.sid != 0 && crate::proc::exists(v.sid) { v.sid } else { 0 } }
 
 pub fn write(n: usize, b: &[u8]) {

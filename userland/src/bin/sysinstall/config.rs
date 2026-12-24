@@ -158,7 +158,7 @@ pub fn username(u: &str) -> Result<(), String> {
     let ok = |i: usize, c: u8| c.is_ascii_lowercase() || c == b'_' || (i > 0 && (c.is_ascii_digit() || c == b'-'));
     if u.is_empty() || u.len() > 31 || !u.bytes().enumerate().all(|(i, c)| ok(i, c)) { return Err(format!("'{}' is not a valid user name: lowercase letters, digits, '-' and '_', starting with a letter, at most 31", u)); }
     let group = fs::read_to_string("/etc/group").unwrap_or_default().lines().any(|l| l.split(':').next() == Some(u));
-    if users::by_name(u).is_some() || group || u == "liveuser" { return Err(format!("the name '{}' is used by the system, choose another one", u)); }
+    if users::by_name(u).is_some() || group || u == tnu::setup::live_user() { return Err(format!("the name '{}' is used by the system, choose another one", u)); }
     Ok(())
 }
 

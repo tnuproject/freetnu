@@ -110,6 +110,7 @@ pub fn switch_vt(n: usize) {
         }
         if gfx != n { all[n].cursor_drawn = false; all[n].redraw(); }
     }
+    if gfx == cur || gfx == n { use crate::compat::gfx::{switch, Vt}; switch(if gfx == n { Vt::Back } else { Vt::Away }); }
     if gfx == n {
         GRAPHICS.store(true, AO::SeqCst);
         KBD_TO_COMPOSITOR.store(SAVED_KBD.load(AO::SeqCst), AO::SeqCst);
@@ -159,13 +160,23 @@ pub fn release_display(tgid: u32) {
 /// KD_GRAPHICS / KD_TEXT: an application owns the framebuffer.
 pub fn set_graphics(on: bool) {
     if on {
-        GFX_VT.store(crate::tty::active(), AO::SeqCst);
+        let cur = crate::tty::active();
+        let old = GFX_VT.swap(cur, AO::SeqCst);
         GRAPHICS.store(true, AO::SeqCst);
+        // a login screen on another terminal had the display until now, and
+        // was put on hold when this one came to the front: the new program
+        // must not inherit that (its page flips would never finish)
+        if old != usize::MAX && old != cur {
+            crate::drivers::input::pause(false);
+            use crate::compat::gfx::{switch, Vt};
+            switch(Vt::Back);
+        }
         return;
     }
     let gfx = GFX_VT.swap(usize::MAX, AO::SeqCst);
     crate::drivers::input::pause(false);
     let was = GRAPHICS.swap(false, AO::SeqCst);
+    if gfx != usize::MAX { crate::compat::gfx::switch(crate::compat::gfx::Vt::Text); }
     if was || gfx == crate::tty::active() {
         if let Some(c) = CONSOLE.lock().get_mut(crate::tty::active()) { c.redraw(); }
     }
@@ -209,6 +220,35 @@ pub fn remap_framebuffer(virt: u64) {
     for c in CONSOLE.lock().iter_mut() { c.fb.addr = virt as *mut u32; c.fb.dirty = true; c.fb.flush(true); }
 }
 
+/// A graphics driver has set the screen up anew, with its own framebuffer
+/// (`addr`, 32 bits per pixel, blue in the low byte, `pitch` bytes a line):
+/// the text consoles move there, and so does /dev/fb0. Their text is kept,
+/// reflowed only in the sense that lines are cut or padded.
+pub fn adopt(addr: u64, width: usize, height: usize, pitch: usize) {
+    let mut all = CONSOLE.lock();
+    let on_screen = !GRAPHICS.load(AO::SeqCst);
+    let active = crate::tty::active();
+    for (i, c) in all.iter_mut().enumerate() {
+        let hidden = i != active;
+        c.fb = Framebuffer {
+            addr: addr as *mut u32, width, height, stride: pitch / 4,
+            shadow: if hidden { Vec::new() } else { vec![0; width * height] },
+            rshift: 16, gshift: 8, bshift: 0, dirty: false, last_flush: 0, hidden,
+        };
+        c.resize(width / c.cw, height / CH);
+        c.cursor_drawn = false;
+        if !hidden && on_screen { c.redraw(); c.fb.flush(true); }
+    }
+    let phys = crate::mm::paging::translate(crate::mm::paging::kernel_pml4(), addr).unwrap_or(0);
+    // (/dev/fb0 is one contiguous piece; a scattered framebuffer has none)
+    let end = crate::mm::paging::translate(crate::mm::paging::kernel_pml4(), addr + (pitch * height) as u64 - 1).unwrap_or(0);
+    *FBINFO.lock() = if phys != 0 && end == phys + (pitch * height) as u64 - 1 {
+        Some(FbInfo { phys, width, height, pitch, bpp: 32, rshift: 16, gshift: 8, bshift: 0 })
+    } else { None };
+    drop(all);
+    crate::tty::resized();
+}
+
 /// The framebuffer for the panic screen: (address, width, height, stride, r/g/b shifts).
 pub fn fb_raw() -> Option<(usize, usize, usize, usize, u8, u8, u8)> {
     unsafe { CONSOLE.force_unlock(); }
@@ -219,6 +259,29 @@ pub fn fb_raw() -> Option<(usize, usize, usize, usize, u8, u8, u8)> {
 pub unsafe fn force_unlock() { CONSOLE.force_unlock(); }
 
 impl Console {
+    /// New number of columns and rows; the last lines stay in view.
+    fn resize(&mut self, cols: usize, rows: usize) {
+        if (cols, rows) == (self.cols, self.rows) || cols == 0 || rows == 0 { return; }
+        let blank = Cell { ch: ' ', fg: self.fg, bg: self.bg, bold: false };
+        let skip = (self.cy + 1).saturating_sub(rows);
+        let (oc, or) = (self.cols, self.rows);
+        let fit = |g: &Vec<Cell>, skip: usize| {
+            let mut n = vec![blank; cols * rows];
+            for y in 0..rows.min(or - skip) { for x in 0..cols.min(oc) { n[y * cols + x] = g[(y + skip) * oc + x]; } }
+            n
+        };
+        self.grid = fit(&self.grid, skip);
+        if let Some((g, _, _)) = &mut self.alt { *g = fit(g, 0); }
+        self.cols = cols;
+        self.rows = rows;
+        self.cx = self.cx.min(cols - 1);
+        self.cy = (self.cy - skip).min(rows - 1);
+        self.saved = (self.saved.0.min(cols - 1), self.saved.1.min(rows - 1));
+        if let Some((_, x, y)) = &mut self.alt { *x = (*x).min(cols - 1); *y = (*y).min(rows - 1); }
+        self.top = 0;
+        self.bot = rows - 1;
+    }
+
     fn feed(&mut self, b: u8) {
         match self.state {
             State::Normal => {

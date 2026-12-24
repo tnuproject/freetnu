@@ -1,0 +1,91 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt ECHO 1
+.Os
+.Sh NAME
+.Nm echo
+.Nd print arguments
+.Sh SYNOPSIS
+.Nm
+.Op Fl n
+.Op Fl e
+.Op Ar string ...
+.Sh DESCRIPTION
+.Nm
+prints the
+.Ar string
+arguments separated by single blanks and followed by a newline.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl e
+Replace these sequences in the text:
+.Pp
+.Bl -tag -width "\ee" -compact
+.It Li \ea
+alert (BEL)
+.It Li \ee
+escape (ESC)
+.It Li \en
+newline
+.It Li \er
+carriage return
+.It Li \et
+tab
+.It Li \e\e
+backslash
+.El
+.Pp
+A backslash before any other character is printed with that character.
+.It Fl n
+Do not print the newline at the end.
+.El
+.Pp
+Options are recognised only before the first
+.Ar string
+and only in the spellings
+.Fl n ,
+.Fl e ,
+.Fl ne
+and
+.Fl en ;
+they may be repeated.
+Every other argument, including
+.Fl -
+and
+.Fl E ,
+is a
+.Ar string
+and is printed.
+.Pp
+.Xr tsh 1
+has a builtin command of the same name, which is what a command line
+typed in the shell runs.
+This page describes
+.Pa /bin/echo ,
+which runs when the command is called with its path or started by
+another program such as
+.Xr env 1
+or
+.Xr xargs 1 .
+.Sh EXIT STATUS
+.Nm
+always exits 0, unless the output could not be written; see
+.Xr coreutils 1 .
+.Sh COMPATIBILITY
+With
+.Fl e ,
+the sequences
+.Li \eb ,
+.Li \ec ,
+.Li \ef ,
+.Li \ev ,
+.Li \e0 Ns Ar nnn
+and
+.Li \ex Ns Ar hh
+are missing.
+For text that must come out the same on every system use
+.Xr printf 1 .
+.Sh SEE ALSO
+.Xr printf 1 ,
+.Xr tsh 1

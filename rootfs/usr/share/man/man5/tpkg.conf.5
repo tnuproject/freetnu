@@ -1,0 +1,64 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt TPKG.CONF 5
+.Os
+.Sh NAME
+.Nm tpkg.conf
+.Nd settings of the package manager
+.Sh SYNOPSIS
+.Nm /etc/tpkg/tpkg.conf
+.Sh DESCRIPTION
+.Xr tpkg 8
+reads
+.Nm
+each time it installs or removes packages.
+The file is optional.
+.Pp
+A setting is in effect when the file has a line that, without the blanks at
+its ends, is exactly one of the following.
+There are no blanks around
+.Ql = ,
+the letter case matters and nothing may follow the value.
+Every other line is ignored, so a setting is turned off by any other value,
+by a
+.Ql #
+in front of it or by deleting the line.
+.Bl -tag -width "AutoSnapshot=yes"
+.It Cm AutoSnapshot=yes
+Take a snapshot of the system before packages are unpacked by
+.Cm install ,
+.Cm reinstall
+and
+.Cm upgrade ,
+and before packages are removed by
+.Cm remove
+and
+.Cm autoremove .
+The snapshot has the type
+.Li pre-tpkg
+and the name
+.Li pre-install
+or
+.Li pre-remove ;
+.Xr tnusnap 8
+lists it and rolls back to it.
+It holds the system without the files of users and takes little space; the last
+three of this type are kept.
+.It Cm KeepCache=yes
+Keep downloaded package files in
+.Pa /var/tpkg/cache
+after they were installed.
+By default each file is deleted once its package is unpacked.
+.Dq tpkg clean
+empties the cache.
+.El
+.Sh EXAMPLES
+The file as shipped:
+.Bd -literal -offset indent
+# Take a snapshot before every install/remove (recommended on TNUFS).
+AutoSnapshot=no
+.Ed
+.Sh SEE ALSO
+.Xr sources.list 5 ,
+.Xr tnusnap 8 ,
+.Xr tpkg 8

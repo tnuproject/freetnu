@@ -1,0 +1,267 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt TNUSNAP 8
+.Os
+.Sh NAME
+.Nm tnusnap
+.Nd snapshots and backups of the system
+.Sh SYNOPSIS
+.Nm
+.Cm list
+.Nm
+.Cm create
+.Op Fl d Ar description
+.Op Ar name
+.Nm
+.Cm rollback
+.Ar id
+.Nm
+.Cm delete
+.Ar id
+.Nm
+.Cm backup
+.Op Ar file
+.Nm
+.Cm restore
+.Ar file
+.Sh DESCRIPTION
+.Nm
+keeps copies of the system directories, called snapshots, to which the
+system can be returned, and writes and reads backup archives.
+.Pp
+A snapshot made with
+.Cm create
+is a complete copy of these directories, as far as they exist:
+.Pp
+.D1 Pa /etc /home /root /Applications /var /usr /bin /sbin
+.Pp
+It is stored in
+.Pa /.snapshots/ Ns Ar id ,
+where
+.Ar id
+is a number: one more than the highest in use, starting at 1.
+Everything outside these directories, such as
+.Pa /lib ,
+.Pa /boot
+and the EFI system partition, is not part of a snapshot.
+.Pp
+The snapshots that
+.Xr tpkg 8
+and
+.Xr tnu-update 8
+take by themselves hold the system only:
+.Pp
+.D1 Pa /etc /var/tpkg /Applications /usr /bin /sbin
+.Pp
+.Pa /etc
+and
+.Pa /var/tpkg
+are copied.
+The rest is made of hard links to the files of the running system, which takes
+almost no space: packages and updates put new files in the place of old ones
+and leave the old ones as they are.
+The last three of each type are kept and older ones are deleted.
+.Pp
+Snapshots are on the root file system.
+A complete one takes as much space as the directories it holds.
+On a system installed on a disk they are on that disk and survive a
+reboot.
+On a live system the root is in memory: a snapshot uses memory and is lost
+at power-off.
+.Pp
+.Xr tpkg 8
+takes snapshots of type
+.Li pre-tpkg
+if asked to in
+.Xr tpkg.conf 5 ,
+and
+.Xr tnu-update 8
+takes one of type
+.Li pre-update
+before every update.
+.Pp
+The commands are as follows:
+.Bl -tag -width Ds
+.It Cm list
+Print number, name, type, date, size and description of every snapshot.
+The size is what had to be copied when the snapshot was taken.
+.Cm ls
+is another name of this command.
+.It Cm create Oo Fl d Ar description Oc Op Ar name
+Take a snapshot of type
+.Li manual .
+The default
+.Ar name
+is
+.Li snap-
+followed by date and time, as in
+.Li snap-2026-12-22_183000 ;
+the default
+.Ar description
+is
+.Dq manual snapshot .
+One dot is printed for each directory copied.
+Directories and regular files are copied with their permission bits and
+owners, symbolic links as links.
+Every name of a file with several hard links becomes a file of its own, and
+modification times and extended attributes are not copied.
+.It Cm rollback Ar id
+Return the directories held in snapshot
+.Ar id
+to their state in the snapshot.
+One directory after the other is moved aside into
+.Pa /.snapshots/.trash- Ns Ar time
+and replaced by a copy from the snapshot; the directories moved aside are
+deleted at the end.
+Files created there since the snapshot are gone afterwards.
+A complete snapshot covers the files of users too; one taken by
+.Xr tpkg 8
+or
+.Xr tnu-update 8
+leaves
+.Pa /home ,
+.Pa /root
+and the rest of
+.Pa /var
+alone.
+If a directory cannot be restored it is put back as it was and
+.Nm
+stops; directories restored before it stay restored.
+The snapshot itself is kept.
+Programs that are running keep using the files they had open: restart the
+services or reboot.
+.It Cm delete Ar id
+Delete snapshot
+.Ar id .
+.Cm rm
+is another name of this command.
+.It Cm backup Op Ar file
+Write the directories
+.Pa /etc ,
+.Pa /home ,
+.Pa /root ,
+.Pa /Applications
+and
+.Pa /var
+to
+.Ar file
+as a tar archive in ustar format, not compressed.
+The default
+.Ar file
+is
+.Pa /tmp/freetnu-backup- Ns Ar seconds Ns Pa .tar ,
+where
+.Ar seconds
+is the time since the epoch.
+Directories and regular files are stored with their permission bits;
+symbolic links are left out and all owners are stored as 0.
+The archive is built in memory before it is written.
+.It Cm restore Ar file
+Write every member of the tar archive
+.Ar file
+to the path of its name below
+.Pa / ,
+replacing files that exist.
+Nothing is deleted.
+Directories are created with the mode of the archive; every other member
+is written as a regular file with the mode of the archive.
+The files belong to the user who runs
+.Nm .
+.El
+.Pp
+.Cm create
+and
+.Cm rollback
+must be run as root.
+The other commands need the permissions for what they read and write;
+.Pa /.snapshots
+is readable by root only.
+.Pp
+Without a command, or with an unknown one,
+.Nm
+prints a summary of the commands.
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /.snapshots
+The snapshots, mode 0700.
+.It Pa /.snapshots/ Ns Ar id Ns Pa /info
+Description of a snapshot, in lines
+.Ar key Ns = Ns Ar value
+with the keys
+.Li name ,
+.Li type ,
+.Li date
+(seconds since the epoch),
+.Li description ,
+.Li bytes
+and
+.Li backend .
+The copied directories are beside it.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 on success and when it prints the summary of commands, also for
+an unknown command.
+It exits 1 when a snapshot could not be taken, restored or deleted, when
+.Ar id
+or
+.Ar file
+is missing or
+.Ar id
+is not a number, and when an archive could not be written or read.
+.Sh EXAMPLES
+Take a snapshot before a change and look at the list:
+.Pp
+.Dl sudo tnusnap create before-nginx -d \&"before the web server\&"
+.Dl sudo tnusnap list
+.Pp
+Go back to snapshot 3 and restart:
+.Pp
+.Dl sudo tnusnap rollback 3 && sudo reboot
+.Pp
+Save configuration and home directories on a USB disk:
+.Pp
+.Dl sudo tnusnap backup /media/usb/backup.tar
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "tnusnap: snapshots require root privileges"
+.It "tnusnap: rollback requires root privileges"
+Run the command with
+.Xr sudo 8 .
+.It "tnusnap: snapshot %d does not exist"
+There is no such directory in
+.Pa /.snapshots ,
+or it has no
+.Pa info
+file because its creation was interrupted.
+.It "No snapshots. Create one with: tnusnap create"
+Also printed by
+.Cm list
+when it is not run as root.
+.El
+.Sh SEE ALSO
+.Xr tar 1 ,
+.Xr tpkg.conf 5 ,
+.Xr backup 8 ,
+.Xr tnu-update 8 ,
+.Xr tpkg 8
+.Sh BUGS
+A program that is changed in place, not replaced, changes in the snapshots made
+of links too.
+.Pp
+.Cm rollback
+is not atomic: while it runs,
+.Pa /bin ,
+.Pa /usr
+and the other directories are absent one after the other, and a failure
+leaves some directories restored and others not.
+.Pp
+.Cm backup
+stores a file it cannot read as an empty file, without a message.
+.Pp
+.Cm restore
+ignores write errors and reports every member as restored.
+.Pp
+The usage text calls the argument of
+.Cm backup
+required.

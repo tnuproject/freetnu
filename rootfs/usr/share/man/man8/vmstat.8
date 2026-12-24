@@ -1,0 +1,20 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt VMSTAT 8
+.Os
+.Sh NAME
+.Nm vmstat
+.Nd show memory and CPU activity
+.Sh SYNOPSIS
+.Nm
+.Op Ar seconds Op Ar count
+.Sh DESCRIPTION
+Prints a line of figures: processes, memory, input and output, CPU time.
+With
+.Ar seconds ,
+another line at that interval.
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr free 1 ,
+.Xr top 1

@@ -1,0 +1,173 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt SOURCES.LIST 5
+.Os
+.Sh NAME
+.Nm sources.list
+.Nd package repositories of tpkg
+.Sh SYNOPSIS
+.Nm /etc/tpkg/sources.list
+.Nm /etc/tpkg/sources.list.d/*.list
+.Sh DESCRIPTION
+.Nm
+names the repositories from which
+.Xr tpkg 8
+installs packages.
+.Xr tpkg 8
+reads
+.Pa /etc/tpkg/sources.list
+and then every file in
+.Pa /etc/tpkg/sources.list.d
+whose name ends in
+.Pa .list ,
+as if they were one file.
+.Pp
+Blanks at both ends of a line are dropped.
+Empty lines and lines that begin with
+.Ql #
+are ignored.
+Every other line describes one repository, in words separated by blanks:
+.Pp
+.D1 Cm repo Ar name Ar url Oo Ar suite Oc Oo Ar option ... Oc
+.Pp
+A line that does not begin with the word
+.Cm repo
+or has fewer than three words is ignored without a message.
+.Bl -tag -width "option"
+.It Ar name
+Name of the repository in the output of
+.Xr tpkg 8
+and of its stored index,
+.Pa /var/tpkg/lists/ Ns Ar name Ns Pa .Packages .
+Each repository needs a name of its own.
+.It Ar url
+Where the repository is; see
+.Sx Repository URLs .
+Slashes at the end are dropped.
+.It Ar suite
+The fourth word, unless it begins with
+.Ql \&[ .
+The default is
+.Li stable .
+Only repositories on GitHub have suites.
+.It Ar option
+.Bl -tag -width "[insecure]" -compact
+.It Cm [trusted]
+Accept the index of this repository when it has no signature.
+An index that has a signature which does not verify is refused all the
+same.
+.It Cm [insecure]
+The same.
+.El
+.Pp
+An option is a word of its own, brackets included, anywhere after
+.Ar name .
+.El
+.Pp
+After a change, run
+.Dq tpkg update
+to fetch the indexes.
+The stored index of a repository that is no longer named here is not used.
+.Ss Repository URLs
+.Bl -tag -width Ds
+.It Li file:// Ns Ar directory
+A directory of this machine.
+The index is
+.Ar directory Ns Pa /Packages ,
+its signature
+.Ar directory Ns Pa /Packages.sig ,
+and a package is
+.Ar directory Ns / Ns Ar Filename ,
+where
+.Ar Filename
+is the field of that name in the index.
+Packages are read where they are, without a copy in the cache.
+The index of a
+.Li file://
+repository is accepted without a signature, also without
+.Cm [trusted] .
+.It Li https://github.com/ Ns Ar owner Ns / Ns Ar repository
+A repository hosted on GitHub: the index is kept in the git repository and
+the packages are assets of its releases.
+The index is fetched from
+.Pp
+.D1 Li https://raw.githubusercontent.com/ Ns Ar owner Ns / Ns Ar repository Ns Li /main/dists/ Ns Ar suite Ns Li /Packages
+.Pp
+with
+.Pa Packages.sig
+beside it, and a package from
+.Pp
+.D1 Li https://github.com/ Ns Ar owner Ns / Ns Ar repository Ns Li /releases/download/ Ns Ar Filename
+.Pp
+so that
+.Ar Filename
+has the form
+.Ar release-tag Ns / Ns Ar file .
+A
+.Pa .git
+at the end of the URL and any further path components are ignored.
+The branch is always
+.Li main .
+.It Li https:// Ns Ar host Ns / Ns Ar path , Li http:// Ns Ar host Ns / Ns Ar path
+Any other web server:
+.Ar url Ns Pa /Packages ,
+.Ar url Ns Pa /Packages.sig
+and
+.Ar url Ns / Ns Ar Filename .
+The suite is not part of the address.
+.El
+.Pp
+A
+.Ar Filename
+that is itself a complete
+.Li http://
+or
+.Li https://
+URL is fetched from there, whatever the repository.
+.Ss Keys
+Every file in
+.Pa /etc/tpkg/keys
+holds one Ed25519 public key: its first line that does not begin with
+.Ql #
+is the key as 64 hexadecimal digits.
+The name of the file does not matter; it is printed when a signature made
+with that key is found good.
+An index is accepted when its signature verifies with any of the keys;
+keys are not bound to repositories.
+The format of the index and its signature is in
+.Xr tpkg 8 .
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /etc/tpkg/sources.list
+The repositories of the system.
+.It Pa /etc/tpkg/sources.list.d/*.list
+More repositories, for example one file for each added repository.
+.It Pa /etc/tpkg/keys/universev2.pub
+The key of the repository
+.Li universe .
+.El
+.Sh EXAMPLES
+The file as shipped:
+.Bd -literal -offset indent
+# repo <name> <url> [suite] [options]
+repo universe https://github.com/tnuproject/universev2 stable
+
+# Offline packages shipped on the live medium.
+repo local file:///var/tpkg/repo stable [trusted]
+.Ed
+.Pp
+A repository on a web server of the local network that does not sign its
+index, in
+.Pa /etc/tpkg/sources.list.d/lan.list :
+.Pp
+.Dl repo lan http://192.168.1.5/tpkg [trusted]
+.Sh SEE ALSO
+.Xr tpkg.conf 5 ,
+.Xr tpkg 8
+.Sh BUGS
+A comment cannot follow a repository on the same line: its words are read
+as suite and options.
+.Pp
+When two lines have the same
+.Ar name ,
+the index of the second replaces that of the first.

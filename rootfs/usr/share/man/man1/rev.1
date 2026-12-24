@@ -1,0 +1,38 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt REV 1
+.Os
+.Sh NAME
+.Nm rev
+.Nd reverse the characters of each line
+.Sh SYNOPSIS
+.Nm
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+copies each
+.Ar file ,
+or the standard input when there is none or the name is
+.Ql - ,
+to the standard output with the characters of every line in reverse
+order.
+The text is read as UTF-8; bytes that are not are replaced.
+.Pp
+There are no options; arguments that begin with
+.Ql -
+are ignored.
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+.Bd -literal -offset indent
+$ echo stressed | rev
+desserts
+.Ed
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "rev: file: No such file or directory"
+A file could not be read; the others are still copied.
+.El
+.Sh SEE ALSO
+.Xr cat 1 ,
+.Xr tr 1

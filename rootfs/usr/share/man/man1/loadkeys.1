@@ -1,0 +1,136 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt LOADKEYS 1
+.Os
+.Sh NAME
+.Nm loadkeys
+.Nd load a console keyboard map
+.Sh SYNOPSIS
+.Nm
+.Nm
+.Fl l | Fl -list
+.Nm
+.Ar keymap
+.Sh DESCRIPTION
+.Nm
+.Ar keymap
+makes
+.Ar keymap
+the keyboard layout of the console: it reads
+.Pa /usr/share/vt/keymaps/ Ns Ar keymap Ns Pa .kbd ,
+translates it and hands the table to the kernel.
+The layout holds for every virtual terminal, for PS/2 and USB keyboards,
+from the next key on.
+.Ar keymap
+may be written with or without
+.Pa .kbd .
+See
+.Xr keymap 5
+for the format.
+.Pp
+If there is no such file, the names
+.Ql us
+and
+.Ql it
+select the two layouts built into the kernel.
+.Pp
+Only the superuser may load a keymap file.
+When run by the superuser,
+.Nm
+then writes the name to
+.Pa /etc/vconsole.conf ,
+replacing the file.
+.Xr bootd 8
+loads the keymap named there at boot, unless the kernel command line names
+one, which it does on a system set up by
+.Xr sysinstall 8 ;
+see
+.Xr vconsole.conf 5 .
+.Pp
+Without arguments
+.Nm
+prints the name of the keymap in use and the number of keymaps installed.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl l , Fl -list
+List the installed keymaps, one per line: the name and its description
+from
+.Pa INDEX.keymaps ,
+sorted by description.
+.El
+.Pp
+Any other argument, also one that begins with
+.Ql - ,
+is taken as the name of a keymap.
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev LANG
+Its first two letters choose the language of the descriptions shown by
+.Fl l ;
+keymaps without a description in that language are described in English,
+which is also the default.
+.El
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /usr/share/vt/keymaps/*.kbd
+The keymaps.
+.It Pa /usr/share/vt/keymaps/INDEX.keymaps
+Their descriptions.
+.It Pa /etc/vconsole.conf
+Where the name is saved.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+Find and load the Italian layout:
+.Bd -literal -offset indent
+loadkeys -l | grep -i ital
+sudo loadkeys it
+.Ed
+.Sh DIAGNOSTICS
+Every message ends in
+.Dq (see loadkeys -l) .
+.Bl -diag
+.It "loadkeys: unknown keymap 'name'"
+There is no file of that name and it is not a built-in layout.
+.It "loadkeys: the kernel refused the table"
+The caller is not the superuser.
+.It "loadkeys: not a keymap (too few key lines)"
+The file has fewer than 50 key definitions.
+.It "loadkeys: bad action 'word'"
+A key definition holds a number that cannot be read.
+.It "loadkeys: file: cannot read"
+The file exists but cannot be read.
+.El
+.Sh COMPATIBILITY
+The keymaps are those of
+.Fx ,
+not the
+.Pa .map
+files of the Linux
+.Nm ;
+none of its options exist, and a keymap is not read from the standard
+input.
+.Sh SEE ALSO
+.Xr kbdmap 1 ,
+.Xr keymap 5 ,
+.Xr vconsole.conf 5 ,
+.Xr bootd 8 ,
+.Xr sysinstall 8
+.Sh BUGS
+On an installed system the keymap saved in
+.Pa /etc/vconsole.conf
+is not used at the next boot, because the boot entries name the keymap
+chosen at installation; see
+.Xr vconsole.conf 5 .
+.Pp
+The suffix
+.Pa .kbd
+is removed from
+.Ar keymap
+before the file is looked for, and a name with a slash is used as a path
+as it is: a keymap outside
+.Pa /usr/share/vt/keymaps
+is found only if its file name does not end in
+.Pa .kbd .

@@ -1,0 +1,39 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt CAL 1
+.Os
+.Sh NAME
+.Nm cal
+.Nd print the calendar of the current month
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+prints the name of the current month, the year and the days of the
+month in weeks that begin on Sunday.
+The date is taken in the local time zone; see
+.Xr date 1 .
+When the standard output is a terminal, today is shown in reverse video.
+.Pp
+Arguments are ignored: only the current month can be shown.
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev TZ
+The time zone, as for
+.Xr date 1 .
+.El
+.Sh EXIT STATUS
+.Nm
+always exits 0.
+.Sh COMPATIBILITY
+The
+.Ar month
+and
+.Ar year
+operands and all options of other systems
+.Pq Fl 3 , Fl j , Fl m , Fl y
+are missing;
+.Ql cal 2027
+prints the current month.
+.Sh SEE ALSO
+.Xr date 1

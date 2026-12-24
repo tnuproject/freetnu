@@ -1,0 +1,104 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt CHMOD 1
+.Os
+.Sh NAME
+.Nm chmod
+.Nd change the mode of files
+.Sh SYNOPSIS
+.Nm
+.Op Fl cfRv
+.Ar mode
+.Ar
+.Nm
+.Op Fl cfRv
+.Fl -reference Ns = Ns Ar reference
+.Ar
+.Sh DESCRIPTION
+.Nm
+sets the mode of each
+.Ar file .
+Only the owner and root may do so.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl c , -changes
+Print a line for each file whose mode changes.
+.It Fl f , -silent , -quiet
+Print no message about files that cannot be changed.
+.It Fl R , -recursive
+Directories with all they contain.
+Symbolic links found there are left alone.
+.It Fl -reference Ns = Ns Ar reference
+Use the mode of this file.
+.It Fl v , -verbose
+Print a line for each file.
+.El
+.Pp
+A symbolic link given as an operand is followed.
+.Ss Modes
+An octal
+.Ar mode
+is the sum of 400, 200 and 100 for read, write and execute by the owner, 40,
+20 and 10 for the group, 4, 2 and 1 for others, 4000 for set-user-ID, 2000 for
+set-group-ID and 1000 for the sticky bit.
+On a directory a number of fewer than five digits keeps the set-user-ID and
+set-group-ID bits that are there.
+.Pp
+In letters it is a list, with commas, of
+.Pp
+.D1 Oo Cm ugoa Oc Ns Oo Cm +-= Oc Ns Oo Cm rwxXst Oc
+.Pp
+The first part says for whom: the owner
+.Pq Cm u ,
+the group
+.Pq Cm g ,
+others
+.Pq Cm o
+or everybody
+.Pq Cm a .
+Without it everybody is meant, less the file mode creation mask.
+.Cm +
+adds,
+.Cm -
+takes away and
+.Cm =
+sets exactly.
+.Cm X
+is execute for directories and files that somebody may execute already,
+.Cm s
+is set-user-ID or set-group-ID and
+.Cm t
+the sticky bit.
+One of
+.Cm u , g
+or
+.Cm o
+in place of the last part copies the permissions of that class.
+A second operation may follow the first directly, as in
+.Li u=rw+x .
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+.Bl -tag -width "chmod -R u=rwX,go= private" -compact
+.It Li "chmod 755 script"
+everybody may run it, the owner may change it
+.It Li "chmod u+x script"
+the owner may run it
+.It Li "chmod -R u=rwX,go= private"
+for the owner alone
+.It Li "chmod -w notes"
+write protected
+.El
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "chmod: a mode and a file are needed"
+An operand is missing.
+.It "chmod: invalid mode '%s'"
+It is neither an octal number up to 7777 nor of the form above.
+.El
+.Sh SEE ALSO
+.Xr chgrp 1 ,
+.Xr chown 1 ,
+.Xr ls 1 ,
+.Xr setfacl 1

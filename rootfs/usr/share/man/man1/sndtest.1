@@ -1,0 +1,71 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt SNDTEST 1
+.Os
+.Sh NAME
+.Nm sndtest
+.Nd play a test tone on the first sound card
+.Sh SYNOPSIS
+.Nm
+.Op Ar seconds Op Ar frequency
+.Sh DESCRIPTION
+.Nm
+plays a sine tone on the first playback device of the first sound card,
+.Pa /dev/snd/pcmC0D0p ,
+to check the sound driver and the loudspeakers.
+It talks to the ALSA interface of the kernel directly, without a sound
+library and without a sound server.
+.Pp
+The tone lasts
+.Ar seconds
+.Pq default 2
+and has
+.Ar frequency
+hertz
+.Pq default 440 .
+Both are whole numbers; an argument that is not one is replaced by its
+default without a message.
+The tone is played on both channels, as 16-bit stereo at the sample rate
+the device reports, at about a quarter of full scale.
+.Pp
+Before playing,
+.Nm
+prints the sample rate and the sizes of the period and of the buffer;
+at the end it prints the duration and the frequency.
+If the device reports an underrun it is prepared again and playing goes on.
+.Pp
+The volume and the mute switches of the card are not touched; set them
+with a mixer program.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /dev/snd/pcmC0D0p
+The playback device.
+.It Pa /proc/driver/sound
+What the sound driver found.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+A five second tone of 1000 Hz:
+.Pp
+.Dl sndtest 5 1000
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "sndtest: /dev/snd/pcmC0D0p: no sound card (cat /proc/driver/sound)"
+The device could not be opened: there is no sound card that the kernel
+drives.
+.It "sndtest: HW_PARAMS failed (-16)"
+Another program is using the device.
+.It "sndtest: HW_REFINE failed (%d)"
+.It "sndtest: HW_PARAMS failed (%d)"
+.It "sndtest: PREPARE failed"
+.It "sndtest: WRITEI failed (%d)"
+The device refused a request; the number is the negative error number of
+the kernel.
+.El
+.Sh COMPATIBILITY
+.Nm
+has no options: the card, the device, the sample format and the volume
+cannot be chosen.
+.Sh SEE ALSO
+.Xr dmesg 8

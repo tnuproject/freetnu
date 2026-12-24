@@ -1,0 +1,75 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt HOSTS 5
+.Os
+.Sh NAME
+.Nm hosts
+.Nd host names known without a name server
+.Sh SYNOPSIS
+.Nm /etc/hosts
+.Sh DESCRIPTION
+.Nm
+gives addresses to host names.
+It is searched before any name server is asked; a name found here is
+never looked up in the DNS.
+.Pp
+Each line holds an address and, after it, one or more names for it,
+separated by blanks or tabs:
+.Pp
+.D1 Ar address name Op Ar name ...
+.Pp
+.Ar address
+is an IPv4 address in dotted form or an IPv6 address.
+A
+.Ql #
+begins a comment that runs to the end of the line.
+Empty lines, and lines that do not begin with an address, are skipped.
+.Pp
+Names are compared without regard to the case of letters, and as they
+are written: a name with a period at its end is another name.
+When a name stands on several lines, it has all the addresses of
+those lines, in the order of the file; this is how a name is given an
+IPv4 and an IPv6 address.
+All names of a line are equal: there is no canonical name, and the
+file is not used to find the name of an address.
+.Pp
+.Ql localhost
+is 127.0.0.1 and ::1 also when the file does not say so.
+.Ss Who reads the file
+The resolver of the base system, and with it
+.Xr ping 8 ,
+.Xr host 1 ,
+.Xr nc 1 ,
+.Xr httpget 1 ,
+.Xr timesync 8
+and
+.Xr tpkg 8 .
+Programs of the package collection, such as
+.Xr ssh 1 ,
+read the file with the resolver of their C library, which follows the
+same format.
+.Xr tuxjail 8
+copies the file into each Linux subsystem it sets up.
+.Pp
+Nothing in the base system writes the file.
+In particular it is not changed when the name of the machine is
+changed; see
+.Xr hostname 5 .
+System updates leave the file alone.
+.Sh EXAMPLES
+The file as shipped, with a machine of the local network added:
+.Bd -literal -offset indent
+127.0.0.1	localhost freetnu
+::1		localhost ip6-localhost ip6-loopback
+
+192.0.2.20	nas nas.home.example    # the file server
+2001:db8::20	nas nas.home.example
+.Ed
+.Sh SEE ALSO
+.Xr host 1 ,
+.Xr hostname 5 ,
+.Xr resolv.conf 5
+.Sh HISTORY
+.Nm
+appeared in
+FreeTNU 0.2.

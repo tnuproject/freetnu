@@ -1,0 +1,80 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt XXD 1
+.Os
+.Sh NAME
+.Nm xxd
+.Nd print a file in hexadecimal, or make one from that
+.Sh SYNOPSIS
+.Nm
+.Op Fl beipru
+.Op Fl c Ar columns
+.Op Fl g Ar bytes
+.Op Fl l Ar length
+.Op Fl n Ar name
+.Op Fl o Ar offset
+.Op Fl s Ar offset
+.Op Ar file Op Ar output
+.Sh DESCRIPTION
+.Nm
+prints
+.Ar file ,
+or the standard input, as lines of 16 bytes: the offset, the bytes in
+hexadecimal and the same as text.
+The result goes to
+.Ar output
+if it is named.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl b , bits
+Bits instead of hexadecimal digits, 6 bytes on a line.
+.It Fl c Ar columns , Fl cols Ar columns
+Bytes on a line.
+.It Fl e
+Groups of 4 bytes with the last byte first, as little-endian numbers.
+.It Fl g Ar bytes
+Bytes in a group, 2 by default.
+.It Fl i , include
+An array in C, with the name of the file.
+.It Fl l Ar length , Fl len Ar length
+Stop after so many bytes.
+.It Fl n Ar name
+The name for
+.Fl i .
+.It Fl o Ar offset
+Add this to the offsets printed.
+.It Fl p , ps , plain
+The digits only, 30 bytes on a line;
+.Fl c Ar 0
+puts them all on one.
+.It Fl r , revert
+The other way round: read such lines, or with
+.Fl p
+digits only, and write the bytes.
+.It Fl s Ar offset , Fl seek Ar offset
+Begin here.
+.It Fl u , upper
+Capital digits.
+.El
+.Pp
+Numbers may be hexadecimal with
+.Li 0x
+and may end in k or M.
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+Look at the first sector of a disk:
+.Pp
+.Dl xxd -l 512 /dev/sda
+.Pp
+.Dl echo 48656c6c6f0a | xxd -r -p
+.Sh COMPATIBILITY
+.Fl a
+and
+.Fl E
+are accepted and change nothing.
+.Sh SEE ALSO
+.Xr hexdump 1 ,
+.Xr od 1 ,
+.Xr strings 1

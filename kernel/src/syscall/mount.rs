@@ -116,9 +116,32 @@ fn new_mnt(ns: Option<&MountNs>, fst: &str, source: &str, flags: u64, data: &str
             let id = |k: &str, own: u32, g: bool| match opt(k) { Some(v) => v.parse().ok().and_then(|v| real_id(v, g)).ok_or(EINVAL), None => Ok(own) };
             Ok(Mnt::new(Node::new_dir(mode, id("uid", uid, false)?, id("gid", gid, true)?), "/", fst, &name("tmpfs"), mflags))
         }
+        "overlay" | "overlayfs" => {
+            // (only for root: the files of a lower directory are copied as they
+            // are, owner and set-id bits included)
+            if !is_root() { return Err(EPERM); }
+            // (a colon in a name is written \\:)
+            let dir = |p: &str| -> Result<Arc<Node>, i64> { let n = resolve_at(AT_FDCWD, &p.replace("\\:", ":"), true)?.node()?; if n.is_dir() { Ok(n) } else { Err(-20) } };
+            let list = opt("lowerdir").ok_or(EINVAL)?;
+            let mut names: Vec<String> = alloc::vec![String::new()];
+            let mut esc = false;
+            for c in list.chars() {
+                if c == ':' && !esc { names.push(String::new()); } else if let Some(n) = names.last_mut() { n.push(c); }
+                esc = c == '\\' && !esc;
+            }
+            let mut lowers = Vec::new();
+            for n in names.iter().filter(|n| !n.is_empty()) { lowers.push(dir(n)?); }
+            if lowers.is_empty() || lowers.len() > 500 { return Err(EINVAL); }
+            let upper = match opt("upperdir") { Some(u) => { if opt("workdir").is_none() { return Err(EINVAL); } Some(dir(u)?) } None => None };
+            // whiteouts are extended attributes
+            if upper.as_ref().is_some_and(|u| !matches!(u.inner.lock().vol, 0 | crate::fs::overlay::OVERLAY)) { crate::klog!("overlay: the upper directory must be on the root file system or a tmpfs"); return Err(EINVAL); }
+            let ro = if upper.is_none() { mount::RO } else { 0 };
+            Ok(Mnt::new(crate::fs::overlay::new(lowers, upper)?, "/", "overlay", &name("overlay"), mflags | ro))
+        }
         // no such filesystems: empty directories for programs at boot that
         // want them mounted
-        "mqueue" | "cgroup" | "cgroup2" | "securityfs" | "debugfs" | "binfmt_misc" => {
+        "binfmt_misc" => { if ns.is_some() { return Err(ENODEV); } Ok(Mnt::new(vfs::lookup("/proc/sys/fs/binfmt_misc", true)?, "/", fst, &name("binfmt_misc"), mflags)) }
+        "mqueue" | "cgroup" | "cgroup2" | "securityfs" | "debugfs" => {
             if ns.is_some() { return Err(ENODEV); }
             Ok(Mnt::new(Node::new_dir(0o755, 0, 0), "/", fst, &name("none"), mflags))
         }
@@ -207,6 +230,20 @@ pub fn sys_umount(tgt: u64, flags: u64) -> i64 {
     }
 }
 
+/// Somebody works below this mount point, runs a program of it or has a file
+/// of it open.
+fn in_use(target: &str) -> bool {
+    let under = |p: &str| p == target || mount::beneath(p, target).is_some();
+    let files: Vec<_> = {
+        let g = proc::PROCS.lock();
+        if g.values().filter(|p| p.view.is_none()).any(|p| under(&p.cwd) || under(&p.exe)) { return true; }
+        g.values().filter(|p| p.view.is_none()).map(|p| p.files.clone()).collect()
+    };
+    // a file whose lock is taken belongs to a call that is waiting on it: in use
+    // or not, it is left out rather than waited for
+    files.iter().any(|t| t.try_lock().is_some_and(|t| t.fds.iter().flatten().any(|f| f.try_lock().is_some_and(|f| under(&f.path)))))
+}
+
 /// Returns the volumes that were unmounted.
 fn umount(tgt: u64, flags: u64) -> Result<Vec<u16>, i64> {
     if flags & !15 != 0 { return Err(EINVAL); }
@@ -224,6 +261,7 @@ fn umount(tgt: u64, flags: u64) -> Result<Vec<u16>, i64> {
     // what is mounted below it goes first
     let mut below: Vec<String> = vfs::MOUNTS.lock().iter().map(|m| m.target.clone()).filter(|t| *t != target && mount::beneath(t, &target).is_some()).collect();
     if !below.is_empty() && !detach { return Err(EBUSY); }
+    if !detach && in_use(&target) { return Err(EBUSY); }
     below.reverse();
     let mut vols = Vec::new();
     for t in below { vols.extend(vfs::umount(&t)?.vol()); }
@@ -269,7 +307,8 @@ pub fn sys_chroot(path: u64) -> i64 {
     let mut v = View { ns, root: Arc::new(pos), jail: true };
     v.jail = mount::chrooted(&v);
     let view = if v.ns.is_none() && !v.jail { None } else { Some(Arc::new(v)) };
-    proc::with_current(|p| {
+    proc::with_fs(|p| {
+        let view = view.clone();
         p.cwd_at = view.as_ref().map(|v| v.root.clone());
         p.cwd = String::from("/");
         p.view = view;

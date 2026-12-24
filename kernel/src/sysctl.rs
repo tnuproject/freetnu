@@ -37,13 +37,15 @@ pub static KEEPALIVE_INTVL: Var = Var::new(75);
 pub static KEEPALIVE_PROBES: Var = Var::new(9);
 /// Seconds a closed connection waits for the peer's FIN.
 pub static FIN_TIMEOUT: Var = Var::new(60);
+/// Are programs, libraries, stacks and heaps put at random places? (0: no)
+pub static RANDOMIZE: Var = Var::new(2);
 /// Ephemeral ports, low << 16 | high (one value: both change at once).
 static PORT_RANGE: Var = Var::new(32768 << 16 | 60999);
 pub fn port_range() -> (u16, u16) { let v = PORT_RANGE.get(); ((v >> 16) as u16, v as u16) }
 
 /// path below /proc/sys, value, least, most (0: half of the memory). The
 /// index is the attribute id - 2000.
-static VARS: [(&str, &Var, u64, u64); 8] = [
+static VARS: [(&str, &Var, u64, u64); 9] = [
     ("kernel/sched_timeslice_ms", &TIMESLICE, 1, 1000),
     ("kernel/sched_wakeup_granularity_ms", &WAKEUP, 0, 1000),
     ("vm/dirty_background_bytes", &DIRTY_BYTES, 1 << 20, 0),
@@ -52,6 +54,7 @@ static VARS: [(&str, &Var, u64, u64); 8] = [
     ("net/ipv4/tcp_keepalive_intvl", &KEEPALIVE_INTVL, 1, 32767),
     ("net/ipv4/tcp_keepalive_probes", &KEEPALIVE_PROBES, 1, 127),
     ("net/ipv4/tcp_fin_timeout", &FIN_TIMEOUT, 1, 3600),
+    ("kernel/randomize_va_space", &RANDOMIZE, 0, 2),
 ];
 /// Values that never change: 2010.. to 2089.
 const FIXED_ID: u16 = 2010;
@@ -59,6 +62,8 @@ static FIXED: spin::Mutex<Vec<String>> = spin::Mutex::new(Vec::new());
 const PROFILE_ID: u16 = 2090;
 const PORTS_ID: u16 = 2091;
 const FILTER_ID: u16 = 2092;
+/// kthread_test.rs: the self-test of kernel threads and sleeps
+const KTEST_ID: u16 = 2093;
 
 /// Time slice, wake-up granularity (ms), share of the memory that may hold
 /// unwritten file data, and its limits in MiB.
@@ -109,6 +114,7 @@ pub fn init() {
     file("/proc/sys/net/ipv4/ip_local_port_range", PORTS_ID, 0o644);
     // the rules tell an intruder what is worth trying: root only
     file("/proc/net/filter", FILTER_ID, 0o600);
+    file("/proc/sys/kernel/kthread_test", KTEST_ID, 0o600);
     let want = crate::cmdline_arg("profile").unwrap_or("balanced");
     if !set_profile(want) {
         crate::klog!("sysctl: unknown profile '{}' on the command line, using balanced", want);
@@ -122,6 +128,7 @@ pub fn attr_read(id: u16) -> String {
         PROFILE_ID => format!("{}\n", PROFILES[PROFILE.load(Ordering::Relaxed)].name),
         PORTS_ID => { let (a, b) = port_range(); format!("{}\t{}\n", a, b) }
         FILTER_ID => crate::net::filter::text(),
+        KTEST_ID => crate::kthread_test::read(),
         FIXED_ID..PROFILE_ID => FIXED.lock().get((id - FIXED_ID) as usize).cloned().unwrap_or_default(),
         _ => VARS.get((id - 2000) as usize).map(|v| format!("{}\n", v.1.get())).unwrap_or_default(),
     }
@@ -129,6 +136,7 @@ pub fn attr_read(id: u16) -> String {
 
 pub fn attr_write(id: u16, data: &[u8]) -> i64 {
     if id == FILTER_ID { return crate::net::filter::replace(data); }
+    if id == KTEST_ID { return crate::kthread_test::write(data); }
     if (FIXED_ID..PROFILE_ID).contains(&id) { return EPERM; }
     let Ok(s) = core::str::from_utf8(data) else { return EINVAL };
     let s = s.trim();

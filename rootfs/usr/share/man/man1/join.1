@@ -1,0 +1,43 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt JOIN 1
+.Os
+.Sh NAME
+.Nm join
+.Nd join the lines of two files on a common field
+.Sh SYNOPSIS
+.Nm
+.Op Fl 1 Ar field
+.Op Fl 2 Ar field
+.Op Fl a Ar file
+.Op Fl v Ar file
+.Op Fl t Ar char
+.Op Fl o Ar list
+.Op Fl e Ar text
+.Ar file1 file2
+.Sh DESCRIPTION
+Both files must be sorted on the field.
+For each pair of lines with the same field one line is printed: the field,
+the rest of the first, the rest of the second.
+One file may be
+.Ql - .
+.Bl -tag -width Ds
+.It Fl 1 Ar field , Fl 2 Ar field
+The field of the first or second file; default the first.
+.It Fl a Ar file
+Print the lines of file 1 or 2 without a match too.
+.It Fl e Ar text
+Stands for missing fields.
+.It Fl o Ar list
+Fields to print, as
+.Li 1.2,2.1 .
+.It Fl t Ar char
+Separator, by default blanks.
+.It Fl v Ar file
+Print only the lines without a match.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr cut 1 ,
+.Xr sort 1

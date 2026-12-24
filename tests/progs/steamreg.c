@@ -8,6 +8,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -49,9 +54,98 @@ static void pipe_writes(void) {
     free(big);
 }
 
+/* The link a descriptor stands for, asked without a name (Steam's containers
+ * follow every link of a path like this). */
+static void link_by_fd(void) {
+    char b[64] = ""; unlink("/tmp/steamreg-l"); symlink("usr/x", "/tmp/steamreg-l");
+    int fd = open("/tmp/steamreg-l", O_PATH | O_NOFOLLOW), dir = open("/tmp", O_PATH);
+    ssize_t n = readlinkat(fd, "", b, sizeof b);
+    int plain = readlinkat(dir, "", b + 32, 8) == -1 && errno == ENOENT;
+    int nodir = open("/tmp/steamreg-l", O_DIRECTORY | O_NOFOLLOW) == -1 && errno == ENOTDIR;
+    if (n != 5 || !plain || !nodir) printf("     n %ld plain %d nodir %d\n", (long)n, plain, nodir);
+    check("readlinkat without a name reads the link behind the descriptor", n == 5 && !memcmp(b, "usr/x", 5) && plain && nodir);
+    close(fd); close(dir); unlink("/tmp/steamreg-l");
+}
+
+/* The end of the heap (brk) belongs to the process: a thread sees what another
+ * thread did, and nothing moves back (glibc's malloc in a program with threads). */
+static void *grow(void *a) { (void)a; return (void *)syscall(SYS_brk, syscall(SYS_brk, 0) + 0x5000); }
+static void heap_of_threads(void) {
+    long a = syscall(SYS_brk, 0), end = 0; int good = 1;
+    for (int i = 1; i <= 8; i++) {
+        pthread_t t; void *r;
+        pthread_create(&t, 0, grow, 0); pthread_join(t, &r);
+        end = syscall(SYS_brk, 0);
+        good &= end == (long)r && end == a + i * 0x5000L;
+        if (good) memset((void *)(end - 0x5000), i, 0x5000);
+    }
+    for (int i = 1; good && i <= 8; i++) good &= *(char *)(a + i * 0x5000L - 1) == i;
+    check("threads share the end of the heap", good);
+    pid_t c = fork();
+    if (!c) _exit(syscall(SYS_brk, end + 0x1000) == end + 0x1000 ? 0 : 1);
+    int st = 1; waitpid(c, &st, 0);
+    check("a child has its own", st == 0 && syscall(SYS_brk, 0) == end);
+    check("the heap shrinks", syscall(SYS_brk, a) == a && syscall(SYS_brk, 0) == a);
+}
+
+/* What Chromium and Steam's shared memory ask /proc. */
+static void proc_files(void) {
+    struct stat a, b; int st = 1;
+    pid_t c = fork();
+    if (!c) { pause(); _exit(0); }
+    char p[64]; snprintf(p, sizeof p, "/proc/%d/ns/pid", c);
+    int same = !stat("/proc/self/ns/pid", &a) && !stat(p, &b) && a.st_ino == b.st_ino && a.st_dev == b.st_dev && a.st_ino > 4000000000u;
+    snprintf(p, sizeof p, "/proc/%d/oom_score_adj", c);
+    int f = open(p, O_RDWR); char t[256] = "";
+    int adj = f >= 0 && write(f, "300", 3) == 3 && lseek(f, 0, SEEK_SET) == 0 && read(f, t, 255) == 4 && !memcmp(t, "300\n", 4);
+    close(f);
+    int alive = kill(c, 0) == 0; kill(c, SIGKILL); waitpid(c, &st, 0);
+    check("processes of a namespace see one number for it", same);
+    check("oom_score_adj of another process", adj);
+    check("kill(pid, 0) tells the living from the dead", alive && WTERMSIG(st) == SIGKILL && kill(c, 0) == -1 && errno == ESRCH);
+    f = open("/proc/self/stat", O_RDONLY); lseek(f, 7, SEEK_SET);
+    snprintf(p, sizeof p, "/proc/self/fdinfo/%d", f);
+    int g = open(p, O_RDONLY); memset(t, 0, sizeof t); if (read(g, t, 255) < 0) t[0] = 0;
+    int pos = strstr(t, "pos:\t7\n") != 0; close(g); close(f);
+    if (!(c = fork())) _exit(chroot("/proc/self/fdinfo/") ? errno == EPERM ? 0 : 1 : chdir("/") ? 2 : 0);
+    waitpid(c, &st, 0);
+    check("fdinfo", pos && st == 0);
+}
+
+/* getaddrinfo asks one IPv6 socket for its address towards IPv6 and IPv4. */
+/* lsof accepts these tables only with the column names Linux gives them */
+static void net_tables(void) {
+    const struct { const char *file, *third; } t[] = {{"/proc/net/tcp", "rem_address"}, {"/proc/net/udp", "rem_address"}, {"/proc/net/tcp6", "remote_address"}, {"/proc/net/udp6", "remote_address"}};
+    int good = 1;
+    for (int i = 0; i < 4; i++) {
+        char l[512], a[40], b[40], c[40];
+        FILE *f = fopen(t[i].file, "r");
+        if (!f || !fgets(l, sizeof l, f) || sscanf(l, "%39s %39s %39s", a, b, c) != 3 || strcmp(b, "local_address") || strcmp(c, t[i].third)) good = 0;
+        if (f) fclose(f);
+    }
+    check("names of the columns in /proc/net/tcp and its like", good);
+}
+
+static void source_address(void) {
+    int s = socket(AF_INET6, SOCK_DGRAM, 0); struct sockaddr_in6 six = { .sin6_family = AF_INET6, .sin6_port = htons(9), .sin6_addr = IN6ADDR_LOOPBACK_INIT }, me;
+    struct sockaddr none = { .sa_family = AF_UNSPEC }; socklen_t l = sizeof me;
+    int ok = !connect(s, (void *)&six, sizeof six) && !getsockname(s, (void *)&me, &l) && IN6_IS_ADDR_LOOPBACK(&me.sin6_addr);
+    ok &= !connect(s, &none, sizeof none);
+    memset(&six.sin6_addr, 0, 16); six.sin6_addr.s6_addr[10] = six.sin6_addr.s6_addr[11] = 255; six.sin6_addr.s6_addr[12] = 127; six.sin6_addr.s6_addr[15] = 1;
+    l = sizeof me;
+    ok &= !connect(s, (void *)&six, sizeof six) && !getsockname(s, (void *)&me, &l) && IN6_IS_ADDR_V4MAPPED(&me.sin6_addr);
+    close(s);
+    check("a socket's own address after another connect", ok);
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     pipe_writes();
+    heap_of_threads();
+    link_by_fd();
+    proc_files();
+    net_tables();
+    source_address();
     printf(failed ? "STEAMREG-FAILED %d of %d (%d-bit)\n" : "STEAMREG-OK %d/%d (%d-bit)\n", failed ? failed : ran, ran, (int)sizeof(void *) * 8);
     return failed != 0;
 }

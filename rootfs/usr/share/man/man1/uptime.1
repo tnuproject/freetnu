@@ -1,0 +1,48 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt UPTIME 1
+.Os
+.Sh NAME
+.Nm uptime
+.Nd show how long the system has been running
+.Sh SYNOPSIS
+.Nm
+.Op Fl p
+.Sh DESCRIPTION
+.Nm
+prints one line: the local time, the time since boot, a number of
+users, the number of processes and three load averages.
+.Bd -literal
+ 17:34:59 up  1:22,  1 user,  14 processes,  load average: 0.00, 0.00, 0.00
+.Ed
+.Pp
+The time since boot is printed as
+.Dq 12 min
+during the first hour, as hours and minutes after that, and with the
+number of days before them from the second day on:
+.Dq 3 days, 1:22 .
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl p
+Print only
+.Dq up
+and the time since boot.
+The option must be the first argument.
+.El
+.Pp
+Any other argument is ignored.
+.Sh EXIT STATUS
+.Nm
+exits 0.
+.Sh COMPATIBILITY
+The option
+.Fl s
+is not there.
+.Sh SEE ALSO
+.Xr date 1 ,
+.Xr top 1 ,
+.Xr who 1
+.Sh BUGS
+The number of users is always printed as 1 and the load averages are
+always printed as 0.00: neither is measured.

@@ -1,0 +1,50 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt WGET 1
+.Os
+.Sh NAME
+.Nm wget
+.Nd download files
+.Sh SYNOPSIS
+.Nm
+.Op Fl cq
+.Op Fl O Ar file
+.Op Fl P Ar directory
+.Op Fl -header Ns = Ns Ar line
+.Ar url ...
+.Sh DESCRIPTION
+Downloads each
+.Ar url
+to a file with the last part of its name.
+It understands the common options of GNU wget and runs
+.Xr curl 1 ;
+the package
+.Li wget
+is the real one.
+.Bl -tag -width Ds
+.It Fl O Ar file
+Write to this file,
+.Ql -
+for standard output.
+.It Fl P Ar directory
+Save files there.
+.It Fl T Ar seconds
+Time to wait for a connection.
+.It Fl U Ar name
+User-Agent.
+.It Fl c
+Continue a partial download.
+.It Fl q
+Quiet.
+.It Fl t Ar number
+Attempts.
+.It Fl -header Ns = Ns Ar line
+Send this header.
+.It Fl -no-check-certificate
+Do not verify the server.
+Anybody on the way can then change the file.
+.It Fl -post-data Ns = Ns Ar text
+Send a POST request.
+.El
+.Sh EXIT STATUS
+.Ex -std

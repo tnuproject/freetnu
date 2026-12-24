@@ -19,19 +19,27 @@ pub const S_IFBLK: u32 = 0o060000;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Device {
     /// virtual terminal tty1..tty6 (0-based)
-    Vt(u8), Console, Null, Zero, Random, Kmsg, Fb, Kbd, Full, Tun, Blk(u16), BootFile(u8), Input(u8), Ptmx, PtyM(u16), Pts(u16), Dri,
+    Vt(u8), Console, Null, Zero, Random, Kmsg, Fb, Kbd, Full, Tun, Blk(u16), BootFile(u8), Input(u8), Ptmx, PtyM(u16), Pts(u16), Dri, Card(u8),
+    /// NVIDIA's driver: 255 /dev/nvidiactl, 254 /dev/nvidia-modeset, n /dev/nvidiaN
+    Nvidia(u8),
     /// a sysfs-style attribute file (text read and written whole): drivers::gpu
     Attr(u16),
     /// ALSA: 0 /dev/snd/controlC0, 1 /dev/snd/pcmC0D0p, 2 timer, 3 /dev/snd/pcmC0D0c (drivers::sound)
     Snd(u8),
     /// usbfs /dev/bus/usb/BBB/DDD: bus << 8 | device number (drivers::xhci)
-    Usb(u16) }
+    Usb(u16),
+    /// /dev/gfxtest (drivers::gfxtest), only with the `gfxtest` boot option
+    GfxTest }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Cmdline, Mounts, Pci, Loadavg, Stat, Filesystems,
-    NetDev, NetRoute, NetArp, NetTcp, NetUdp, NetTcp6, NetUdp6, NetIfInet6, NetIpv6Route, NetUnix, NetWireless, NetWlan, Gpu, AcpiDevices, SysvShm, SysvSem, Interrupts, Swaps, Partitions, RootImage, WlanDevs,
+pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Cmdline, Mounts, Pci, Loadavg, SchedDebug, FreeDebug, Stat, Filesystems,
+    NetDev, NetRoute, NetArp, NetTcp, NetUdp, NetTcp6, NetUdp6, NetIfInet6, NetIpv6Route, NetUnix, NetWireless, NetWlan, Gpu, Modules, AcpiDevices, SysvShm, SysvSem, Interrupts, Swaps, Partitions, RootImage, WlanDevs,
     PidStat(u32), PidStatus(u32), PidCmdline(u32), PidComm(u32), PidMaps(u32), PidEnviron(u32), PidStack(u32), PidMounts(u32),
-    PidMountinfo(u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32) }
+    PidMountinfo(u32), SysvMsg, Locks, PidLimits(u32), PidOom(u32), PidStatm(u32), PidChildren(u32), PidIo(u32), PidAuxZero(u32), /** how readily the memory killer takes it (-1000 never, 1000 first), the old scale */ PidOomAdj(u32), PidOomOld(u32), PidFdInfo(u32, u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32),
+    /// an attribute of /sys/class/net/<interface index>
+    NetAttr(u32, u8),
+    /// /proc/sys/debug/exception-trace
+    FaultTrace }
 
 pub enum Kind {
     File(Vec<u8>),
@@ -41,6 +49,8 @@ pub enum Kind {
     Symlink(String),
     /// AF_UNIX socket bound to a path
     Socket(usize),
+    /// named pipe
+    Fifo(crate::fs::file::PipeRef),
     /// Regular file kept in shared pages (memfd, /dev/shm, RAM files mapped
     /// MAP_SHARED): every mapping sees the same memory.
     Shm(Arc<crate::mm::shm::ShmObj>),
@@ -113,10 +123,12 @@ impl Drop for Node {
     /// A tree goes from a list, not by recursion: a program can nest
     /// directories deeper than the kernel stack is.
     fn drop(&mut self) {
+        if self.inner.get_mut().vol == super::overlay::OVERLAY { super::overlay::forget(self.ino); }
         let Kind::Dir(m) = &mut self.inner.get_mut().kind else { return };
         let mut todo: Vec<Arc<Node>> = core::mem::take(m).into_values().collect();
         while let Some(n) = todo.pop() {
             let Some(mut n) = Arc::into_inner(n) else { continue };
+            if n.inner.get_mut().vol == super::overlay::OVERLAY { super::overlay::forget(n.ino); }
             if let Kind::Dir(m) = &mut n.inner.get_mut().kind { todo.extend(core::mem::take(m).into_values()); }
         }
     }
@@ -142,6 +154,7 @@ impl Node {
             Kind::Dev(_) => S_IFCHR,
             Kind::Symlink(_) => S_IFLNK,
             Kind::Socket(_) => 0o140000,
+            Kind::Fifo(_) => S_IFIFO,
         }
     }
     pub fn size(&self) -> u64 {
@@ -245,7 +258,7 @@ pub fn init() {
 pub fn ensure(n: &Node) {
     let (loaded, img, vol) = { let g = n.inner.lock(); (g.loaded, g.img, g.vol) };
     if loaded { return; }
-    if img != 0 { load_image(n); } else if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); }
+    if vol >= super::procfs::FDINFO { super::procfs::load_dir(n, vol); } else if vol == super::overlay::OVERLAY { super::overlay::load(n); } else if img != 0 { load_image(n); } else if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); }
 }
 
 /// The boot image bytes of a live-system file that is not in memory yet.
@@ -257,10 +270,29 @@ pub fn image_data(g: &Inner) -> Option<&'static [u8]> {
     Some(unsafe { core::slice::from_raw_parts((base + off) as *const u8, g.disk_size as usize) })
 }
 
+/// Pages of a file in the boot image; `key` is `Inner::img`.
+fn image_page(key: u64, idx: u64, buf: &mut [u8]) -> bool {
+    let (base, size) = *crate::fs::persist::IMAGE.lock();
+    let at = key - 1 + idx * 4096;
+    if base == 0 || at >= size { return false; }
+    let n = (buf.len() as u64).min(size - at) as usize;
+    buf[..n].copy_from_slice(unsafe { core::slice::from_raw_parts((base + at) as *const u8, n) });
+    buf[n..].fill(0);
+    true
+}
+
 fn load_image(n: &Node) {
     let mut g = n.inner.lock();
     if g.loaded { return; }
     let Some(src) = image_data(&g) else { g.loaded = true; return };
+    // (a file on its way to the installed root is written whole)
+    if src.len() as u64 >= crate::fs::diskroot::PAGED_MIN && !g.on_disk {
+        let o = Arc::new(crate::mm::shm::ShmObj::from_image(image_page, g.img, src.len() as u64));
+        crate::fs::diskroot::register(&o);
+        g.kind = Kind::Shm(o);
+        g.loaded = true;
+        return;
+    }
     let mut d = Vec::new();
     if d.try_reserve_exact(src.len()).is_err() {
         // make room: drop other live files nobody has open
@@ -281,6 +313,8 @@ fn load_image(n: &Node) {
 /// Like `ensure`, for directories only (path walks never read file data).
 pub fn ensure_dir(n: &Node) {
     let (need, vol) = { let g = n.inner.lock(); (!g.loaded && matches!(g.kind, Kind::Dir(_)), g.vol) };
+    if need && vol >= super::procfs::FDINFO { return super::procfs::load_dir(n, vol); }
+    if need && vol == super::overlay::OVERLAY { return super::overlay::load(n); }
     if need { if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); } }
 }
 
@@ -317,18 +351,50 @@ pub fn lookup_in(base: &Arc<Node>, abs: &str) -> Option<Arc<Node>> {
 // ------------------------------------------------------------ path handling
 
 pub fn normalize(cwd: &str, path: &str) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    let full = if path.starts_with('/') { path.to_string() } else { alloc::format!("{}/{}", cwd, path) };
-    for c in full.split('/') {
+    let base = if path.starts_with('/') { "" } else { cwd };
+    let mut s = String::with_capacity(base.len() + path.len() + 2);
+    for c in base.split('/').chain(path.split('/')) {
         match c {
             "" | "." => {}
-            ".." => { parts.pop(); }
-            x => parts.push(x),
+            ".." => s.truncate(s.rfind('/').unwrap_or(0)),
+            x => { s.push('/'); s.push_str(x); }
         }
     }
-    let mut s = String::from("/");
-    s.push_str(&parts.join("/"));
+    if s.is_empty() { s.push('/'); }
     s
+}
+
+const MAX_LINKS: u32 = 16;
+
+/// Like `normalize`, but ".." after a symbolic link to a directory is the
+/// parent of that directory, not the place of the link.
+pub fn physical(cwd: &str, path: &str, depth: u32) -> Result<String, i64> {
+    let base = if path.starts_with('/') { "" } else { cwd };
+    let mut dots = false;
+    let mut below = 0usize;
+    for c in path.split('/') { match c { "" | "." => {} ".." => { dots = true; } _ => below += 1 } }
+    if !dots || (below == 0 && base.is_empty()) { return Ok(normalize(cwd, path)); }
+    let mut s = String::with_capacity(base.len() + path.len() + 2);
+    let mut n = depth;
+    for c in base.split('/').chain(path.split('/')) {
+        match c {
+            "" | "." => {}
+            ".." => {
+                while !s.is_empty() {
+                    let Ok(node) = lookup_depth(&s, false, n) else { break };
+                    let t = match &node.inner.lock().kind { Kind::Symlink(t) => t.clone(), _ => break };
+                    n += 1;
+                    if n > MAX_LINKS { return Err(-40); }
+                    let up = s.rfind('/').unwrap_or(0);
+                    s = physical(&s[..up], &t, n)?;
+                }
+                s.truncate(s.rfind('/').unwrap_or(0));
+            }
+            x => { s.push('/'); s.push_str(x); }
+        }
+    }
+    if s.is_empty() { s.push('/'); }
+    Ok(s)
 }
 
 pub fn split_parent(abs: &str) -> (String, String) {
@@ -344,32 +410,32 @@ pub fn split_parent(abs: &str) -> (String, String) {
 pub fn lookup(abs: &str, follow: bool) -> Result<Arc<Node>, i64> { lookup_depth(abs, follow, 0) }
 
 fn lookup_depth(abs: &str, follow: bool, depth: u32) -> Result<Arc<Node>, i64> {
-    if depth > 8 { return Err(-40); } // ELOOP
+    if depth > MAX_LINKS { return Err(-40); } // ELOOP
     let mut cur = root();
-    let mut walked = String::new();
-    let comps: Vec<&str> = abs.split('/').filter(|c| !c.is_empty()).collect();
-    for (i, c) in comps.iter().enumerate() {
+    let mut pos = 0;
+    loop {
+        let from = pos + abs[pos..].len() - abs[pos..].trim_start_matches('/').len();
+        if from == abs.len() { return Ok(cur); }
+        let c = abs[from..].split('/').next().unwrap_or("");
+        pos = from + c.len();
         let next = match child(&cur, c) { Some(n) => n, None => return Err(if cur.is_dir() { -2 } else { -20 }) };
-        let last = i + 1 == comps.len();
-        let link = if let Kind::Symlink(t) = &next.inner.lock().kind { Some(t.clone()) } else { None };
-        if let Some(target) = link {
-            if !last || follow {
-                let base = if walked.is_empty() { "/".to_string() } else { walked.clone() };
-                let mut rest = normalize(&base, &target);
-                for r in &comps[i + 1..] { rest.push('/'); rest.push_str(r); }
-                return lookup_depth(&normalize("/", &rest), follow, depth + 1);
-            }
-        }
-        walked.push('/');
-        walked.push_str(c);
+        let rest = &abs[pos..];
+        let to = match &next.inner.lock().kind {
+            Kind::Symlink(t) if follow || !rest.trim_start_matches('/').is_empty() => Some(alloc::format!("{}{}", t, rest)),
+            _ => None,
+        };
+        if let Some(to) = to { return lookup_depth(&physical(&abs[..from], &to, depth + 1)?, follow, depth + 1); }
         cur = next;
     }
-    Ok(cur)
 }
 
 /// Entry `name` of directory `dir` (/proc/<pid> is made on the spot).
 pub fn child(dir: &Arc<Node>, name: &str) -> Option<Arc<Node>> {
     if dir.ino == PROC_ROOT_INO.load(Ordering::Relaxed) { if let Some(n) = super::procfs::dynamic(name) { return Some(n); } }
+    super::overlay::enter(dir);
+    let g = dir.inner.lock();
+    if g.loaded { return match &g.kind { Kind::Dir(m) => m.get(name).cloned(), _ => None }; }
+    drop(g);
     ensure_dir(dir);
     match &dir.inner.lock().kind { Kind::Dir(m) => m.get(name).cloned(), _ => None }
 }
@@ -398,6 +464,7 @@ pub fn create_in(dir: &Arc<Node>, name: &str, kind: Kind, mode: u32, uid: u32, g
         k => k,
     };
     let dvol = dir.inner.lock().vol;
+    if dvol == super::overlay::OVERLAY { return super::overlay::create(dir, name, kind, mode, uid, gid).inspect(|n| crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_CREATE | if n.is_dir() { crate::fs::anonfd::IN_ISDIR } else { 0 })); }
     if dvol != 0 {
         if crate::fs::volume::read_only(dvol) { return Err(-30); } // EROFS
         if !crate::fs::volume::allows(dvol, &kind) { return Err(-1); } // EPERM: FAT has no symlinks or device nodes
@@ -529,6 +596,7 @@ pub fn link_in(dir: &Arc<Node>, name: &str, node: Arc<Node>) -> Result<(), i64> 
     if name.is_empty() { return Err(-17); }
     if name.len() > 255 { return Err(-36); }
     ensure_dir(dir);
+    if dir.inner.lock().vol == super::overlay::OVERLAY { return super::overlay::link(dir, name, node); }
     let mut g = dir.inner.lock();
     if g.on_disk != node.inner.lock().on_disk || g.vol != node.inner.lock().vol { return Err(-18); } // EXDEV
     if g.vol != 0 { return Err(-1); } // no hard links on secondary volumes
@@ -553,6 +621,7 @@ pub fn unlink_in(dir: &Arc<Node>, name: &str, want_dir: bool) -> Result<(), i64>
     crate::fs::persist::touch();
     if name.is_empty() { return Err(-16); } // EBUSY (root)
     ensure_dir(dir);
+    if dir.inner.lock().vol == super::overlay::OVERLAY { return super::overlay::unlink(dir, name, want_dir).inspect(|_| crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_DELETE | if want_dir { crate::fs::anonfd::IN_ISDIR } else { 0 })); }
     { let v = dir.inner.lock().vol; if v != 0 && crate::fs::volume::read_only(v) { return Err(-30); } }
     let node = match &dir.inner.lock().kind { Kind::Dir(m) => m.get(name).cloned().ok_or(-2i64)?, _ => return Err(-20) };
     ensure_dir(&node);
@@ -589,6 +658,12 @@ pub fn rename_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str) -
     if !tdir.is_dir() { return Err(-20); }
     ensure_dir(fdir);
     ensure_dir(tdir);
+    if fdir.inner.lock().vol == super::overlay::OVERLAY || tdir.inner.lock().vol == super::overlay::OVERLAY {
+        return super::overlay::rename(fdir, fname, tdir, tname).inspect(|_| {
+            crate::fs::anonfd::notify(fdir.ino, fname, crate::fs::anonfd::IN_MOVED_FROM);
+            crate::fs::anonfd::notify(tdir.ino, tname, crate::fs::anonfd::IN_MOVED_TO);
+        });
+    }
     let get = |d: &Arc<Node>, n: &str| match &d.inner.lock().kind { Kind::Dir(m) => m.get(n).cloned(), _ => None };
     let node = get(fdir, fname).ok_or(-2i64)?;
     // a directory cannot move into itself (looked up by the nodes: a path
@@ -616,6 +691,28 @@ pub fn rename_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str) -
     Ok(())
 }
 
+/// RENAME_EXCHANGE: two names change places, with no moment without either.
+pub fn exchange_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str) -> Result<(), i64> {
+    crate::fs::persist::touch();
+    ensure_dir(fdir);
+    ensure_dir(tdir);
+    let get = |d: &Arc<Node>, n: &str| match &d.inner.lock().kind { Kind::Dir(m) => m.get(n).cloned(), _ => None };
+    let (a, b) = (get(fdir, fname).ok_or(-2i64)?, get(tdir, tname).ok_or(-2i64)?);
+    if Arc::ptr_eq(&a, &b) { return Ok(()); }
+    if !Arc::ptr_eq(fdir, tdir) && (a.is_dir() && super::mount::find_below(&a, tdir).is_some() || b.is_dir() && super::mount::find_below(&b, fdir).is_some()) { return Err(-22); }
+    let of = |n: &Arc<Node>| { let g = n.inner.lock(); (g.vol, g.on_disk) };
+    // mounted volumes (FAT...) write a rename out in their own way
+    if of(&a).0 != of(&b).0 || of(fdir) != of(tdir) { return Err(-18); }
+    if of(fdir).0 != 0 { return Err(-22); }
+    for (d, name, n) in [(fdir, fname, &b), (tdir, tname, &a)] { let mut g = d.inner.lock(); if let Kind::Dir(m) = &mut g.kind { m.insert(name.to_string(), n.clone()); } dir_changed(&mut g); }
+    for (d, name) in [(fdir, fname), (tdir, tname)] {
+        crate::fs::anonfd::notify(d.ino, name, crate::fs::anonfd::IN_MOVED_FROM);
+        crate::fs::anonfd::notify(d.ino, name, crate::fs::anonfd::IN_MOVED_TO);
+    }
+    a.inner.lock().mark_meta(); b.inner.lock().mark_meta();
+    Ok(())
+}
+
 /// Unix permission check. `want`: 4 read, 2 write, 1 exec.
 pub fn access(node: &Node, uid: u32, gid: u32, want: u32) -> bool {
     if access_as(node, uid, gid, want, false) { return true; }
@@ -630,7 +727,6 @@ pub fn access(node: &Node, uid: u32, gid: u32, want: u32) -> bool {
 
 /// The same with `over`, CAP_DAC_OVERRIDE for this node, given.
 pub fn access_as(node: &Node, uid: u32, gid: u32, want: u32, over: bool) -> bool {
-    if want & 2 != 0 { let v = node.inner.lock().vol; if v != 0 && crate::fs::volume::read_only(v) { return false; } }
     if over {
         // root may do anything except execute files without any x bit
         if want & 1 != 0 && !node.is_dir() { return node.inner.lock().mode & 0o111 != 0; }

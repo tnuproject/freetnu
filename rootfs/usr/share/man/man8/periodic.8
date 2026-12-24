@@ -1,0 +1,99 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt PERIODIC 8
+.Os
+.Sh NAME
+.Nm periodic
+.Nd run the hourly, daily, weekly and monthly jobs
+.Sh SYNOPSIS
+.Nm /usr/libexec/freetnu/periodic
+.Cm hourly | daily | weekly | monthly
+.Sh DESCRIPTION
+.Nm
+runs every program in the directory
+.Pa /etc/periodic/ Ns Ar period ,
+where
+.Ar period
+is its argument, one after the other in the order of their names.
+A program is a regular file with execute permission; other files are
+passed over.
+The standard output and standard error of the programs are appended to
+.Pa /var/log/periodic.log .
+Their exit status is not looked at.
+.Pp
+Packages put their regular jobs, such as log rotation, in these
+directories.
+.Pp
+.Nm
+is a
+.Xr tsh 1
+script meant to be run by the cron daemon of the cronie package, which the
+server profile installs together with
+.Pa /etc/cron.d/freetnu-periodic :
+.Bd -literal -offset indent
+SHELL=/bin/tsh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin
+MAILTO=""
+7  *  * * *  root  /usr/libexec/freetnu/periodic hourly
+25 2  * * *  root  /usr/libexec/freetnu/periodic daily
+47 3  * * 0  root  /usr/libexec/freetnu/periodic weekly
+52 4  1 * *  root  /usr/libexec/freetnu/periodic monthly
+.Ed
+.Pp
+The jobs therefore run as root: hourly at seven minutes past the hour,
+daily at 02:25, weekly on Sunday at 03:47 and monthly on the first day of
+the month at 04:52.
+A system with another profile has neither the directories nor the cron
+file until
+.Dq tnu-setup server
+is run; see
+.Xr tnu-setup 8 .
+The cron daemon is the service
+.Ql crond
+of
+.Xr bootd 8 .
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/periodic/hourly , /etc/periodic/daily
+.It Pa /etc/periodic/weekly , /etc/periodic/monthly
+The jobs.
+.It Pa /etc/cron.d/freetnu-periodic
+The schedule.
+.It Pa /usr/share/freetnu/conf/cron-periodic
+The copy the schedule is installed from.
+.It Pa /var/log/periodic.log
+What the jobs print.
+.El
+.Sh EXIT STATUS
+.Nm
+always exits 0.
+.Sh EXAMPLES
+Run the daily jobs now:
+.Pp
+.Dl /usr/libexec/freetnu/periodic daily
+.Pp
+Add a weekly job:
+.Pp
+.Dl cp trim-cache /etc/periodic/weekly/trim-cache
+.Dl chmod 755 /etc/periodic/weekly/trim-cache
+.Sh COMPATIBILITY
+This is not the
+.Nm
+of
+.Fx :
+there is no
+.Pa periodic.conf ,
+no numbered scripts with their own settings, no mail with the results and
+no security run.
+The directories are the ones the packages of the collection put their
+jobs in.
+.Sh SEE ALSO
+.Xr tsh 1 ,
+.Xr editions 7 ,
+.Xr bootctl 8 ,
+.Xr tnu-setup 8
+.Sh BUGS
+A missing or misspelt argument is not an error: nothing runs.
+.Pp
+Nothing rotates
+.Pa /var/log/periodic.log .

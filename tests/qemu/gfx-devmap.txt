@@ -1,0 +1,14 @@
+# Device memory in programs and driver-object descriptors, without a GPU (tests/progs/devmap.c on /dev/gfxtest)
+# tests/progs/build.sh; FREETNU_CMDLINE=gfxtest tools/mkiso.sh build/test/gfx.iso    (the device exists only with the boot option "gfxtest")
+# QS_PORT=4900 tools/qemu_script.py build/test/gfx.iso tests/qemu/gfx-devmap.txt --out build/test/gfx-devmap.log --qemu-args "-smp 2 -drive file=build/test/progs/progs.img,format=raw,if=ide,index=1"
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d; /mnt/d/devmap; echo D"ONE" $?\n
+WAIT DONE 0
+SEND n=0; for i in 1 2 3 4 5 6 7 8; do /mnt/d/devmap > /dev/null || n=$((n+1)); done; echo L"OOP" $n $(dmesg | grep -ciE "page fault|panic|killed")\n
+WAIT LOOP 0 0
+SEND poweroff\n
+SLEEP 5

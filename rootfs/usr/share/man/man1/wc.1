@@ -1,0 +1,49 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt WC 1
+.Os
+.Sh NAME
+.Nm wc
+.Nd count lines, words and bytes
+.Sh SYNOPSIS
+.Nm
+.Op Fl cLlmw
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+prints the number of lines, words and bytes of each
+.Ar file
+and its name, and a total when there are several.
+Without operands, and for
+.Ql - ,
+it reads the standard input.
+.Pp
+With options only what they name is printed, always in this order:
+.Bl -tag -width Ds
+.It Fl l
+Lines: the new line characters.
+.It Fl w
+Words, separated by blanks.
+.It Fl m
+Characters.
+.It Fl c
+Bytes.
+.It Fl L
+The length of the longest line.
+In the total it is the longest of all.
+.El
+.Pp
+The long names are
+.Fl -lines ,
+.Fl -words ,
+.Fl -chars ,
+.Fl -bytes
+and
+.Fl -max-line-length .
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+.Dl ls | wc -l
+.Sh SEE ALSO
+.Xr du 1 ,
+.Xr nl 1

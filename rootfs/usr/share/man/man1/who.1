@@ -1,0 +1,50 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt WHO 1
+.Os
+.Sh NAME
+.Nm who
+.Nd show the user of the session
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+prints one line: the user name that belongs to the real user ID of the
+process, the word
+.Dq tty0 ,
+and the date and time at which the system was started, in the local
+time zone.
+.Bd -literal -offset indent
+root       tty0         2026-12-22 17:34:52
+.Ed
+.Pp
+If
+.Xr passwd 5
+has no entry for the ID, the number is printed.
+There are no options; arguments are ignored.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/passwd
+Where the name is looked up.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0.
+.Sh COMPATIBILITY
+The options of other systems, and
+.Dq who am i ,
+are not there.
+.Sh SEE ALSO
+.Xr id 1 ,
+.Xr tty 1 ,
+.Xr users 1 ,
+.Xr whoami 1
+.Sh BUGS
+.Nm
+does not read a record of logins.
+It shows the caller only, not the other users who are logged in; the
+terminal is always called
+.Dq tty0 ,
+whatever
+.Xr tty 1
+says; and the time is that of the boot, not of the login.

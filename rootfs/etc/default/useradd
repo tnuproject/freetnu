@@ -1,0 +1,5 @@
+# useradd of the package shadow; FreeTNU's own useradd needs none of this
+SHELL=/bin/tsh
+HOME=/home
+SKEL=/etc/skel
+CREATE_MAIL_SPOOL=no

@@ -3,6 +3,8 @@
 //!   /dev/input/event1  pointer (PS/2 aux, USB HID mice, I2C HID touchpads in mouse mode)
 //!   /dev/input/event2  ACPI buttons: power, sleep, lid switch, laptop hotkeys
 //!                      (brightness, keyboard backlight, touchpad toggle, airplane mode)
+//!   /dev/input/event3  I2C HID touchpad, multitouch
+//!   /dev/input/event4  absolute USB pointer (graphics tablets as mice, virtual machines)
 //! X11 (xf86-input-evdev or libinput), Wayland compositors (libinput), SDL and
 //! friends work unmodified; sysfs under /sys/class/input describes each one
 //! so libudev(-zero) tags them (ID_INPUT_KEYBOARD, _MOUSE, _SWITCH, _KEY).
@@ -16,7 +18,10 @@ use spin::Mutex;
 pub const EV_SYN: u16 = 0; pub const EV_KEY: u16 = 1; pub const EV_REL: u16 = 2; pub const EV_MSC: u16 = 4; pub const EV_SW: u16 = 5; pub const EV_REP: u16 = 0x14;
 pub const BTN_LEFT: u16 = 0x110; pub const BTN_RIGHT: u16 = 0x111; pub const BTN_MIDDLE: u16 = 0x112;
 pub const KBD: usize = 0; pub const MOUSE: usize = 1; pub const BUTTONS: usize = 2; pub const TOUCHPAD: usize = 3;
-pub const NDEV: usize = 4;
+pub const TABLET: usize = 4;
+pub const NDEV: usize = 5;
+/// Range of the axes of TABLET (what QEMU, VirtualBox and VMware use)
+pub const ABS_MAX: i32 = 32767;
 pub const EV_ABS: u16 = 3;
 pub const ABS_X: u16 = 0; pub const ABS_Y: u16 = 1; pub const ABS_MT_SLOT: u16 = 0x2f; pub const ABS_MT_POSITION_X: u16 = 0x35;
 pub const ABS_MT_POSITION_Y: u16 = 0x36; pub const ABS_MT_TRACKING_ID: u16 = 0x39;
@@ -43,12 +48,14 @@ pub const SW_LID: u16 = 0;
 
 struct Dev { q: VecDeque<[u8; 24]>, down: [u64; 12], sw: u64 }
 const NEW: Mutex<Dev> = Mutex::new(Dev { q: VecDeque::new(), down: [0; 12], sw: 0 });
-static DEVS: [Mutex<Dev>; NDEV] = [NEW, NEW, NEW, NEW];
+static DEVS: [Mutex<Dev>; NDEV] = [NEW, NEW, NEW, NEW, NEW];
 #[allow(clippy::declare_interior_mutable_const)]
 const ZERO: AtomicUsize = AtomicUsize::new(0);
 static OPEN: [AtomicUsize; NDEV] = [ZERO; NDEV];
 static E0: AtomicBool = AtomicBool::new(false);
 static MOUSE_BTNS: Mutex<u8> = Mutex::new(0);
+static TABLET_STATE: Mutex<(i32, i32, u8)> = Mutex::new((0, 0, 0));
+const BTNS: [u16; 5] = [BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, 0x113, 0x114];
 
 fn ix(d: usize) -> usize { if d < NDEV { d } else { 0 } }
 pub fn open(d: usize) { OPEN[ix(d)].fetch_add(1, Ordering::Relaxed); }
@@ -62,7 +69,7 @@ pub fn kbd_grabbed() -> bool { OPEN[KBD].load(Ordering::Relaxed) > 0 && crate::d
 static PAUSED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub fn pause(on: bool) {
     PAUSED.store(on, Ordering::SeqCst);
-    if on { for d in [KBD, MOUSE] { DEVS[d].lock().q.clear(); } }
+    if on { for d in [KBD, MOUSE, TOUCHPAD, TABLET] { DEVS[d].lock().q.clear(); } }
 }
 
 /// Input events so far (keys, pointer, switches): wake-up source for s2idle.
@@ -123,20 +130,33 @@ pub fn scancode(sc: u8) {
     syn(KBD);
 }
 
-/// Relative pointer motion (dy positive = down) with button state bits 0..2 = L, R, M.
+/// Relative pointer motion (dy positive = down) with button state bits 0..4 = L, R, M, side, extra.
 pub fn mouse(dx: i32, dy: i32, wheel: i32, buttons: u8) { mouse_hv(dx, dy, wheel, 0, buttons) }
 
 /// As `mouse`, with horizontal scrolling too (touchpads, tilt wheels).
 pub fn mouse_hv(dx: i32, dy: i32, wheel: i32, hwheel: i32, buttons: u8) {
     let old = core::mem::replace(&mut *MOUSE_BTNS.lock(), buttons);
-    for (i, b) in [BTN_LEFT, BTN_RIGHT, BTN_MIDDLE].iter().enumerate() {
-        if (old ^ buttons) & (1 << i) != 0 { push(MOUSE, EV_KEY, *b, (buttons >> i & 1) as i32); }
+    for (i, b) in BTNS.iter().enumerate() {
+        if (old ^ buttons) & (1 << i) != 0 { key_state(MOUSE, *b, buttons >> i & 1 == 0); push(MOUSE, EV_KEY, *b, (buttons >> i & 1) as i32); }
     }
     if dx != 0 { push(MOUSE, EV_REL, 0, dx); }
     if dy != 0 { push(MOUSE, EV_REL, 1, dy); }
     if hwheel != 0 { push(MOUSE, EV_REL, 6, hwheel); }
     if wheel != 0 { push(MOUSE, EV_REL, 8, wheel); }
     syn(MOUSE);
+}
+
+/// Absolute pointer position (0..=ABS_MAX) with wheels and buttons as `mouse_hv`.
+pub fn tablet(x: i32, y: i32, wheel: i32, hwheel: i32, buttons: u8) {
+    let old = core::mem::replace(&mut *TABLET_STATE.lock(), (x, y, buttons));
+    if x != old.0 { push(TABLET, EV_ABS, ABS_X, x); }
+    if y != old.1 { push(TABLET, EV_ABS, ABS_Y, y); }
+    for (i, b) in BTNS.iter().enumerate() {
+        if (old.2 ^ buttons) & (1 << i) != 0 { key_state(TABLET, *b, buttons >> i & 1 == 0); push(TABLET, EV_KEY, *b, (buttons >> i & 1) as i32); }
+    }
+    if hwheel != 0 { push(TABLET, EV_REL, 6, hwheel); }
+    if wheel != 0 { push(TABLET, EV_REL, 8, wheel); }
+    syn(TABLET);
 }
 
 /// A key press and release on the ACPI button device (power, hotkeys).
@@ -217,7 +237,7 @@ struct Desc {
 }
 
 fn kbd_keys() -> Vec<usize> { (1..256).collect() }
-fn mouse_keys() -> Vec<usize> { alloc::vec![0x110, 0x111, 0x112] }
+fn mouse_keys() -> Vec<usize> { BTNS.iter().map(|b| *b as usize).collect() }
 fn button_keys() -> Vec<usize> { BUTTON_KEYS.iter().map(|k| *k as usize).collect() }
 fn pad_keys() -> Vec<usize> {
     let mut k = alloc::vec![BTN_LEFT as usize, BTN_TOOL_FINGER as usize, BTN_TOOL_QUINTTAP as usize, BTN_TOUCH as usize,
@@ -241,6 +261,9 @@ fn desc(d: usize) -> Desc {
         TOUCHPAD => Desc { name: "I2C HID Touchpad", phys: "i2c-PNP0C50:00/input0", id: [0x18, 0, 0, 0x100],
             ev: &[0, 1, 3], keys: pad_keys, rel: &[], msc: &[], sw: &[], abs: &PAD_ABS, props: pad_props,
             parent: "pci0000:00/i2c_designware.0/i2c-0/i2c-PNP0C50:00", uevent: "DRIVER=hid-multitouch\n" },
+        TABLET => Desc { name: "USB HID Absolute Pointer", phys: "usb-0000:00/input0", id: [3, 0x627, 1, 0x111],
+            ev: &[0, 1, 2, 3], keys: mouse_keys, rel: &[6, 8], msc: &[], sw: &[], abs: &[ABS_X as usize, ABS_Y as usize], props: no_props,
+            parent: "pci0000:00/usb1/1-1/1-1:1.0", uevent: "DRIVER=usbhid\n" },
         _ => Desc { name: "AT Translated Set 2 keyboard", phys: "isa0060/serio0/input0", id: [0x11, 1, 1, 0xab41],
             ev: &[0, 1, 4, 0x14], keys: kbd_keys, rel: &[], msc: &[4], sw: &[], abs: &[], props: no_props,
             parent: "platform/i8042/serio0", uevent: "DRIVER=atkbd\nSERIO_TYPE=06\n" },
@@ -286,13 +309,17 @@ pub fn register(d: usize) {
     let keys = (x.keys)();
     let (ev, key, rel, msc, sw, abs) = (bitmap(x.ev), bitmap(&keys), bitmap(x.rel), bitmap(x.msc), bitmap(x.sw), bitmap(x.abs));
     let props = bitmap(&(x.props)());
+    // libudev-zero takes any device with EV_REL for a relative one, and then
+    // finds no X and Y: the property it reads leaves the wheels out (programs
+    // see them through EVIOCGBIT and capabilities/ev)
+    let tag_ev = if d == TABLET { bitmap(&[0, 1, 3]) } else { ev.clone() };
     let name = dev_name(d);
     let product = format!("{:x}/{:x}/{:x}/{:x}", x.id[0], x.id[1], x.id[2], x.id[3]);
     file(&format!("{}/name", idir), &format!("{}\n", name));
     file(&format!("{}/phys", idir), &format!("{}\n", x.phys));
     file(&format!("{}/properties", idir), &format!("{}\n", props));
     file(&format!("{}/uevent", idir), &format!("PRODUCT={}\nNAME=\"{}\"\nPHYS=\"{}\"\nPROP={}\nEV={}\nKEY={}\nREL={}\nABS={}\nMSC={}\nSW={}\n",
-        product, name, x.phys, props, ev, key, rel, abs, msc, sw));
+        product, name, x.phys, props, tag_ev, key, rel, abs, msc, sw));
     link(&format!("{}/subsystem", idir), &format!("{}class/input", up(&idir)));
     link(&format!("{}/device", idir), "../..");
     for (f, v) in [("bustype", x.id[0]), ("vendor", x.id[1]), ("product", x.id[2]), ("version", x.id[3])] {
@@ -317,8 +344,12 @@ fn dev_name(d: usize) -> String {
     String::from(desc(d).name)
 }
 
-/// input_absinfo for a touchpad axis: value, min, max, fuzz, flat, resolution
-fn absinfo(code: usize) -> Option<[i32; 6]> {
+/// input_absinfo for an axis: value, min, max, fuzz, flat, resolution
+fn absinfo(d: usize, code: usize) -> Option<[i32; 6]> {
+    if d == TABLET {
+        let s = TABLET_STATE.lock();
+        return Some([if code as u16 == ABS_X { s.0 } else { s.1 }, 0, ABS_MAX, 0, 0, 0]);
+    }
     let g = PAD.lock();
     let p = g.as_ref()?;
     let slots = SLOTS.lock();
@@ -379,7 +410,7 @@ pub fn ioctl(d: usize, req: u64, arg0: u32) -> Option<(Vec<u8>, i64)> {
         0x90 | 0x91 | 0xa0 | 0x03..=0x05 => 0, // EVIOCGRAB, EVIOCREVOKE, EVIOCSCLOCKID, EVIOCSREP, keycodes
         0x40..=0x7f => { // EVIOCGABS
             if !x.abs.contains(&(nr - 0x40)) { return Some((out, -22)); }
-            let Some(a) = absinfo(nr - 0x40) else { return Some((out, -22)) };
+            let Some(a) = absinfo(d, nr - 0x40) else { return Some((out, -22)) };
             for (i, v) in a.iter().enumerate() { if i * 4 + 4 <= size { out[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes()); } }
             0
         }

@@ -1,6 +1,8 @@
 pub mod vfs;
+pub mod locks;
 pub mod mount;
 pub mod volume;
+pub mod overlay;
 pub mod epoll;
 pub mod file;
 pub mod initrd;
@@ -9,3 +11,4 @@ pub mod persist;
 pub mod ext2;
 pub mod diskroot;
 pub mod anonfd;
+pub mod devfile;

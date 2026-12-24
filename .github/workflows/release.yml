@@ -67,7 +67,7 @@ jobs:
           # answer 403: only Ubuntu's own archive is needed here
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get update || sudo apt-get update -o APT::Update::Error-Mode=any || true
-          sudo apt-get install -y --no-install-recommends xorriso musl-tools qemu-system-x86 build-essential
+          sudo apt-get install -y --no-install-recommends xorriso musl-tools qemu-system-x86 build-essential clang lld llvm
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -86,8 +86,11 @@ jobs:
         run: |
           # the desktop edition's root is large: free the runner's disk first
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          rm -rf build/ota-overlay
           make iso EDITION=server
+          python3 tools/mkota.py --overlay
           make iso EDITION=kde-desktop
+          python3 tools/mkota.py --overlay
           rm -rf build/iso_root
           make iso EDITION=minimal
           ls -la build/*.iso
@@ -116,6 +119,14 @@ jobs:
           path: build/release/
           retention-days: 14
 
+      - name: Release notes
+        id: notes
+        if: steps.ver.outputs.release == 'true'
+        run: |
+          f="docs/releases/${{ steps.ver.outputs.version }}.md"
+          [ -f "$f" ] || { f=build/notes.md; : > "$f"; }
+          echo "file=$f" >> "$GITHUB_OUTPUT"
+
       - name: Publish release
         if: steps.ver.outputs.release == 'true'
         uses: softprops/action-gh-release@v2
@@ -124,5 +135,6 @@ jobs:
           name: FreeTNU ${{ steps.ver.outputs.version }}
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.file }}
           make_latest: "true"
           files: build/release/*

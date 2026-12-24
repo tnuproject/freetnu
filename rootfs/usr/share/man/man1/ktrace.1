@@ -1,0 +1,128 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt KTRACE 1
+.Os
+.Sh NAME
+.Nm ktrace
+.Nd log the system calls of processes to the kernel log
+.Sh SYNOPSIS
+.Nm
+.Ar name Ns Op : Ns Ar number Ns Op , Ns Ar number ...
+.Nm
+.Cm off
+.Sh DESCRIPTION
+.Nm
+tells the kernel to write one line to the kernel log for every system call
+made by a process whose name begins with
+.Ar name .
+It returns at once; it does not start a program.
+The lines are read with
+.Xr dmesg 8 .
+.Pp
+The name of a process is the last component of the path it was executed as
+.Po
+.Ql ls
+for
+.Pa /bin/ls
+.Pc ,
+or the name the process gave itself, at most 15 characters.
+The comparison is a prefix match:
+.Ql ktrace s
+traces
+.Ql sh ,
+.Ql sshd
+and
+.Ql sleep
+alike.
+.Pp
+With a colon and a list of numbers after the name, only the system calls
+with those numbers are logged.
+The numbers are the decimal system call numbers of Linux on x86_64, which
+FreeTNU uses; see
+.Xr linux 7 .
+.Pp
+There is one filter for the whole system.
+A new
+.Nm
+command replaces it, and
+.Nm
+.Cm off
+stops tracing.
+An empty
+.Ar name
+also stops it.
+Only the superuser may use
+.Nm .
+.Ss Format of the log
+A call is logged when it returns, as
+.Pp
+.Dl "[trace name:pid] number(arg1, arg2, arg3, arg4) = result"
+.Pp
+after the time stamp of the kernel log.
+.Ar name
+is the full name of the process,
+.Ar number
+the system call number in decimal, the first four arguments are in
+hexadecimal and
+.Ar result
+is in decimal, a negative error number when the call failed.
+A call that blocks is logged when it completes.
+.Pp
+For the calls that take a path the string is shown, in the form
+.Pp
+.Dl "[trace name:pid] number(arg1, ""path"", arg3) = result"
+.Pp
+These are the calls 2, 4, 6, 21, 59, 80, 83, 84, 87, 89, 90, 92, 137 and 161
+.Pq open, stat, lstat, access, execve, chdir, mkdir, rmdir, unlink, readlink, chmod, chown, statfs, chroot ,
+whose path is the first argument, and 257, 262, 263, 267, 268, 269 and 439
+.Pq openat, newfstatat, unlinkat, readlinkat, fchmodat, faccessat, faccessat2 ,
+whose path is the second.
+.Pp
+The kernel log holds the last 128 KiB of messages; a busy traced program
+pushes the older ones out.
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+The filter was set or cleared.
+.It 1
+The kernel refused, because the caller is not the superuser.
+.It 2
+No argument was given.
+.El
+.Sh EXAMPLES
+See why a program fails to start:
+.Bd -literal -offset indent
+ktrace nginx
+nginx
+ktrace off
+dmesg | grep 'trace nginx'
+.Ed
+.Pp
+Only the open and openat calls of every process whose name begins with
+.Ql py :
+.Pp
+.Dl ktrace py:2,257
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "usage: ktrace <command-name>|off"
+No argument was given.
+.It "ktrace: Operation not permitted"
+The caller is not the superuser.
+.El
+.Sh COMPATIBILITY
+This is not the
+.Nm
+of the BSD systems: there is no trace file and no
+.Sy kdump ,
+no command is run, a process cannot be chosen by its ID and system calls
+are shown by number, not by name.
+.Sh SEE ALSO
+.Xr linux 7 ,
+.Xr dmesg 8
+.Sh BUGS
+For the calls whose path is the first argument, the second argument (the
+flags of open, for instance) is not shown.
+.Pp
+A process named
+.Ql off
+cannot be traced by its full name.

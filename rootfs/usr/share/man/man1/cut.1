@@ -1,0 +1,116 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt CUT 1
+.Os
+.Sh NAME
+.Nm cut
+.Nd select characters or fields of each line
+.Sh SYNOPSIS
+.Nm
+.Fl c Ar list
+.Op Ar
+.Nm
+.Fl f Ar list
+.Op Fl s
+.Op Fl d Ar delim
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+prints the selected parts of every line of each
+.Ar file .
+Without a
+.Ar file ,
+or when it is
+.Ql - ,
+the standard input is read.
+.Pp
+A
+.Ar list
+is one or more numbers or ranges separated by commas, counted from 1:
+.Ar n
+alone,
+.Ar n Ns - Ns Ar m
+from
+.Ar n
+to
+.Ar m ,
+.Ar n Ns -
+from
+.Ar n
+to the end of the line, and
+.No - Ns Ar m
+from the first to
+.Ar m .
+The selected parts are printed once each, in the order of the input,
+whatever the order of the list.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl c Ar list
+Select characters.
+A character is a UTF-8 code point, not a byte.
+.It Fl d Ar delim
+Use the first character of
+.Ar delim
+as the field delimiter instead of the tab.
+.It Fl f Ar list
+Select fields, which are separated in the input by one delimiter
+character each, and print them joined by that character.
+A line without a delimiter is printed whole.
+.It Fl s
+With
+.Fl f ,
+do not print lines without a delimiter.
+.El
+.Pp
+With both
+.Fl c
+and
+.Fl f ,
+.Fl f
+is used.
+Other options are ignored.
+.Pp
+Each input is read into memory as a whole.
+Bytes that are not valid UTF-8 are replaced by U+FFFD, and a carriage
+return before the newline is removed.
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+The login names and shells of all accounts:
+.Pp
+.Dl cut -d: -f1,7 /etc/passwd
+.Pp
+The first ten characters of every line:
+.Pp
+.Dl cut -c-10 notes.txt
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "cut: file: No such file or directory"
+The file could not be read, for the reason shown.
+.El
+.Sh COMPATIBILITY
+.Fl b ,
+.Fl n ,
+.Fl w ,
+.Fl -complement
+and
+.Fl -output-delimiter
+are missing.
+.Sh SEE ALSO
+.Xr grep 1 ,
+.Xr tr 1
+.Sh BUGS
+Without
+.Fl c
+and
+.Fl f ,
+which includes
+.Ql cut -b1 ,
+.Nm
+reads its input, prints nothing and exits 0.
+.Pp
+A member of a
+.Ar list
+that is not a number is skipped without a message, and a range with a
+bound that is not a number is taken as open on that side.

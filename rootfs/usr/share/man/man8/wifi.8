@@ -1,0 +1,435 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt WIFI 8
+.Os
+.Sh NAME
+.Nm wifi ,
+.Nm wlanctl
+.Nd manage wireless network connections
+.Sh SYNOPSIS
+.Nm
+.Op Fl i Ar interface
+.Op Cm status
+.Nm
+.Op Fl i Ar interface
+.Cm scan
+.Op Fl -raw
+.Nm
+.Op Fl i Ar interface
+.Cm connect
+.Ar ssid
+.Op Ar passphrase Op Fl -no-save
+.Nm
+.Op Fl i Ar interface
+.Cm disconnect
+.Nm
+.Cm saved
+.Nm
+.Cm forget
+.Ar ssid
+.Nm
+.Op Fl i Ar interface
+.Op Fl q
+.Cm auto
+.Nm
+.Op Fl i Ar interface
+.Cm auto
+.Cm on | off
+.Nm
+.Op Fl i Ar interface
+.Cm menu
+.Nm
+.Op Fl i Ar interface
+.Cm radio
+.Cm on | off
+.Nm
+.Cm hw
+.Op Ar vendor : Ns Ar device
+.Nm
+.Cm help
+.Sh DESCRIPTION
+.Nm
+drives the wireless station of the kernel: it looks for networks,
+joins one, gets an address for it with
+.Xr dhclient 8 ,
+and remembers networks in
+.Xr wlan.conf 5
+so that the machine joins them again at boot.
+The kernel does the 802.11 work itself, including the WPA2 handshake
+and the encryption; there is no separate supplicant.
+.Pp
+The options, which may stand anywhere on the command line, are:
+.Bl -tag -width Ds
+.It Fl i Ar interface
+Act on
+.Ar interface .
+The default is the first interface whose name begins with
+.Ql wlan ,
+or else the first interface that has a wireless state.
+.It Fl q
+With
+.Cm auto :
+do not report why nothing was joined, and do not start
+.Xr dhclient 8 .
+.El
+.Pp
+.Cm scan ,
+.Cm connect ,
+.Cm disconnect ,
+.Cm auto ,
+.Cm radio
+and
+.Cm menu
+ask the kernel for things only root may ask for, and only root reads
+and writes
+.Pa /etc/wlan.conf ;
+.Cm status
+and
+.Cm hw
+work for every user.
+.Pp
+The commands are as follows; without a command,
+.Cm status
+is run.
+.Bl -tag -width Ds
+.It Cm status
+Show the interface: whether the radio is on, the driver, and either
+the network it is connected to (name, signal strength in bars and in
+dBm, address of the access point, channel, security, receive counters
+and IPv4 address) or how far a connection attempt has come.
+When the driver cannot work, the reason is shown in place of the
+connection: missing firmware, or an adapter that is stopped.
+.It Cm scan Op Fl -raw
+Look for networks for about 2.6 seconds, up to 10 while the adapter
+is still scanning, and list them, the strongest first:
+name, signal in dBm and bars, channel and security
+.Po
+.Ql open ,
+.Ql WPA2
+or
+.Ql WEP
+.Pc ,
+with the marks
+.Ql connected
+and
+.Ql saved .
+A network that hides its name is listed as
+.Ql (hidden) .
+With
+.Fl -raw
+the output is one line per named network, made for programs:
+name, signal in dBm and security, separated by tabs.
+.It Cm connect Ar ssid Op Ar passphrase Op Fl -no-save
+Join the network called
+.Ar ssid .
+The passphrase is, in this order, the argument, the one saved for the
+network, or, when a scan shows that the network is protected, one
+that is asked for: on a terminal with a prompt and without echo,
+otherwise as one line of the standard input.
+An empty
+.Ar passphrase
+argument
+.Pq Ql \&""
+means an open network.
+.Pp
+The IPv4 address of the interface is removed, the kernel is told to
+join, and
+.Nm
+waits up to 36 seconds for the connection.
+When it stands, the network is written to the top of
+.Xr wlan.conf 5 ,
+unless
+.Fl -no-save
+follows the passphrase, and
+.Dq dhclient -b Ar interface
+is run.
+When the interface is connected to
+.Ar ssid
+already and no passphrase argument is given, nothing is joined anew.
+.Pp
+.Cm join
+is another name for
+.Cm connect .
+.It Cm disconnect
+Leave the network and remove the IPv4 address of the interface.
+.Cm leave
+and
+.Cm down
+are other names for it.
+.It Cm saved
+List the saved networks, each as
+.Ql open
+or
+.Ql WPA2-PSK ,
+and say whether joining at boot is on.
+.Cm list
+is another name for it.
+A user who cannot read
+.Pa /etc/wlan.conf
+is told that no network is saved.
+.It Cm forget Ar ssid
+Remove a network from the saved ones.
+.It Cm auto
+Join a saved network: what the boot does.
+Nothing is done when joining at boot is off or the interface is
+connected already.
+Otherwise the radio is switched on and up to three scans are made,
+two seconds apart, until a saved network shows.
+The saved networks are tried in the order of their signal, then those
+that did not show in the order of the file, three at most.
+What happened is appended to
+.Pa /var/log/wifi.log .
+.It Cm auto Cm on | off
+Switch joining at boot on or off; see
+.Xr wlan.conf 5 .
+.It Cm menu
+Scan and show the networks with numbers, then read one line:
+a number joins that network as
+.Cm connect
+does,
+.Ic h
+asks for the name and passphrase of a network that hides its name,
+.Ic d
+disconnects,
+.Ic r
+scans again, and
+.Ic q
+or an empty line leaves.
+.It Cm radio Cm on | off
+Mark the interface up or down.
+.Cm off
+leaves the network first.
+.It Cm hw Op Ar vendor : Ns Ar device
+Show the wireless hardware of this machine: each adapter the kernel
+recognized, with its bus and identifiers, where it sits, the
+.Bx
+driver that knows it, the firmware it needs, and whether the kernel
+drives it
+.Pq Ql supported natively
+or only knows its name; then the active wireless interfaces.
+With
+.Ar vendor : Ns Ar device ,
+four hexadecimal digits each, look the identifier up in
+.Pa /usr/share/misc/wlandevs
+instead.
+.Cm hardware
+is another name for
+.Cm hw .
+.It Cm help
+Print a summary of the commands.
+.Fl h
+and
+.Fl -help
+do the same.
+.El
+.Pp
+Only one
+.Nm
+joins a network on an interface at a time: a second
+.Cm connect
+or
+.Cm auto
+waits for the first, two minutes at most.
+.Ss wlanctl
+.Nm wlanctl
+is the same program under its older name, kept for scripts.
+Under that name
+.Cm scan
+does not print its first line
+.Pq Ql Scanning on ...
+and
+.Cm connect
+does not run
+.Xr dhclient 8 .
+Everything else is the same; the messages say
+.Ql wifi .
+.Ss Security
+.Nm
+joins open networks and networks with WPA2-Personal: a pre-shared key
+and CCMP (AES) encryption.
+The passphrase has 8 to 63 characters; 64 hexadecimal digits are taken
+as the key itself.
+.Pp
+Not supported are WEP, which
+.Nm
+refuses, WPA with TKIP only, WPA2- and WPA3-Enterprise (802.1X), and
+networks that accept only WPA3-Personal (SAE).
+A scan cannot tell all of them apart: every network that announces
+RSN is listed as
+.Ql WPA2 ,
+and a protected network without RSN as
+.Ql WEP .
+.Ss Hardware
+The kernel drives the Intel Wi-Fi 6 and 6E adapters (AX200, AX201,
+AX210, AX211 and their relatives) with its
+.Ql iwx
+driver.
+The adapter needs the firmware files of the package
+.Ql iwx-firmware
+in
+.Pa /lib/firmware/iwx ;
+it is not started at boot but when it is first used, which at boot
+happens only when
+.Pa /etc/wlan.conf
+exists, and
+.Nm
+waits up to 15 seconds for it.
+The kernel option
+.Ql iwx=off
+turns the driver off.
+Data rates are those of 802.11a/g, up to 54 Mbit/s.
+.Pp
+The kernel recognizes many more adapters by their PCI and USB
+identifiers without being able to drive them;
+.Dq wifi hw
+shows which case applies.
+.Ss The simulated radio
+Started with the kernel option
+.Ql wlansim
+(the boot menu has an entry for it), the kernel attaches
+.Ql wlan0
+to a simulated radio with two access points, for trying
+.Nm
+and the network stack without hardware:
+.Bl -column "FreeTNU-WPA2" "channel" "WPA2, passphrase freetnu-wifi" -offset indent
+.It Sy Name Ta Sy Channel Ta Sy Security Ta Sy Network
+.It FreeTNU-WPA2 Ta 6 Ta WPA2, passphrase freetnu-wifi Ta 192.168.77.0/24
+.It FreeTNU-Open Ta 11 Ta open Ta 192.168.78.0/24
+.El
+.Pp
+Each access point serves DHCP and answers ARP, ping and UDP echo
+(port 7) at the address 1 of its network.
+Nothing lies behind them.
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /etc/wlan.conf
+The saved networks with their passphrases; see
+.Xr wlan.conf 5 .
+.It Pa /usr/share/misc/wlandevs
+The table behind
+.Dq wifi hw Ar vendor : Ns Ar device :
+one line for each PCI or USB identifier that a wireless driver of
+.Fx ,
+.Ox
+or
+.Nx
+claims, with the fields bus, identifier, driver, systems and
+description separated by tabs.
+Only
+.Nm
+reads it; the kernel has the same table built in.
+.It Pa /proc/wlandevs
+The adapters the kernel recognized in this machine.
+.It Pa /proc/net/wlan
+The wireless state of each interface, with the result of the last
+scan.
+.It Pa /var/log/wifi.log
+What
+.Cm auto
+did.
+.It Pa /run/wifi- Ns Ar interface Ns Pa .lock
+Held while a network is being joined.
+.It Pa /lib/firmware/iwx
+Firmware of the Intel adapters.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 on success, 1 when the command failed, and 2 when the command
+is unknown or lacks an argument.
+In particular:
+.Bl -bullet -compact
+.It
+without a wireless interface every command except
+.Cm hw ,
+.Cm saved ,
+.Cm forget
+and
+.Cm help
+exits 1;
+.It
+.Cm scan
+exits 0 when it finds no network;
+.It
+.Cm connect
+exits 1 also when the network was joined and
+.Xr dhclient 8
+got no address;
+.It
+.Cm auto
+exits 0 when joining at boot is off, and 1 when no network is saved
+or none could be joined;
+.It
+.Cm hw Ar vendor : Ns Ar device
+exits 1 when the identifier is not in the table.
+.El
+.Sh EXAMPLES
+Join a network; the passphrase is asked for:
+.Bd -literal -offset indent
+# wifi scan
+# wifi connect "Home Network"
+.Ed
+.Pp
+The same from a script, without leaving the passphrase in the list of
+processes:
+.Pp
+.Dl printf '%s\en' \&"$passphrase\&" | wifi connect \&"Home Network\&"
+.Pp
+Is the adapter of this machine supported?
+.Pp
+.Dl wifi hw
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "wifi: no wireless interface."
+The kernel has no wireless interface: no adapter, or none it can drive.
+.It "wifi: '%s' is not in range (try 'wifi scan')"
+No passphrase was given or saved, and a scan does not show the
+network.
+For a network that hides its name, give the passphrase as an argument.
+.It "wifi: '%s' uses WEP, which is insecure and not supported"
+.It "wifi: '%s' needs a passphrase"
+.It "wifi: a WPA2 passphrase is 8-63 characters (or 64 hex digits)"
+.It "wifi: could not connect to '%s' (%s)"
+With the step that failed: the network was not found, the access point
+did not answer, or the handshake failed, which is what a wrong
+passphrase looks like.
+.It "wifi: DHCP failed; configure an address with: ifconfig %s <addr>/<prefix>"
+The network is joined, and saved, but has given no address.
+.It "wifi: Operation not permitted (run as root: sudo wifi ...)"
+.It "wifi: cannot write /etc/wlan.conf (run as root to save networks)"
+.El
+.Sh SEE ALSO
+.Xr wlan.conf 5 ,
+.Xr dhclient 8 ,
+.Xr ifconfig 8 ,
+.Xr tnu-nmd 8
+.Sh HISTORY
+.Nm
+appeared in
+FreeTNU 0.2, the driver for Intel adapters in FreeTNU 0.3.
+.Sh BUGS
+.Fl -no-save
+is understood only after a passphrase;
+.Dq wifi connect Ar ssid Fl -no-save
+uses
+.Ql --no-save
+as the passphrase.
+For an open network write
+.Dq wifi connect Ar ssid Qo Qc Fl -no-save .
+.Pp
+A passphrase given as an argument can be seen by other users in the
+list of processes while
+.Nm
+runs.
+.Pp
+.Cm status ,
+.Cm scan
+and
+.Cm menu
+print colour escape sequences also when the output is not a terminal.
+.Pp
+.Cm auto Cm on | off
+needs a wireless interface although it only changes the file.
+.Pp
+A leading or trailing blank in the name of a network is lost in the
+scan list, so that such a network can only be joined with its
+passphrase given as an argument.

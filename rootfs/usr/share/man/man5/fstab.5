@@ -1,0 +1,96 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt FSTAB 5
+.Os
+.Sh NAME
+.Nm fstab
+.Nd file systems to mount
+.Sh SYNOPSIS
+.Nm /etc/fstab
+.Sh DESCRIPTION
+.Nm
+names the file systems of this machine.
+.Xr bootd 8
+mounts them at every start with
+.Dq mount -a ,
+and
+.Xr mount 8
+looks here when it gets a directory or a device alone.
+.Pp
+Each line has these fields, separated by blanks or tabs:
+.Pp
+.D1 Ar device directory type options dump pass
+.Bl -tag -width Ds
+.It Ar device
+A device such as
+.Pa /dev/sda3 ,
+or
+.Li UUID= ,
+.Li LABEL= ,
+.Li PARTUUID=
+or
+.Li PARTLABEL=
+and the value that
+.Xr blkid 8
+prints.
+.It Ar directory
+Where to mount it.
+.It Ar type
+The type, or
+.Cm auto .
+.It Ar options
+Separated by commas,
+.Cm defaults
+for none.
+Besides those of
+.Xr mount 8
+there are
+.Cm noauto ,
+to mount it only when asked for, and
+.Cm nofail ,
+for a device that may be missing.
+.It Ar dump , pass
+Two numbers for programs of other systems.
+Nothing here uses them.
+.El
+.Pp
+The last three fields may be left out.
+A blank in a name is written
+.Li \e040 ,
+a tab
+.Li \e011
+and a backslash
+.Li \e134 .
+Lines beginning with
+.Ql #
+are comments.
+.Pp
+The line of the root file system is for the reader: the kernel has mounted it
+already, from the word
+.Li root=
+of its command line.
+Lines for swap space are skipped.
+.Sh FILES
+.Bl -tag -width /etc/fstab -compact
+.It Pa /etc/fstab
+Written by
+.Xr sysinstall 8 .
+A system started from the installation medium has none.
+.El
+.Sh EXAMPLES
+What the installation program writes, a second disk, and a directory in
+memory:
+.Bd -literal -offset indent
+PARTLABEL=FreeTNU  /          ext3   defaults       0 1
+PARTLABEL=ESP      /boot/efi  vfat   noauto         0 2
+LABEL=DATA         /data      exfat  nofail,uid=1000
+tmpfs              /scratch   tmpfs  mode=1777
+.Ed
+.Pp
+Try a new line without restarting:
+.Pp
+.Dl mount -a
+.Sh SEE ALSO
+.Xr bootd 8 ,
+.Xr mount 8 ,
+.Xr umount 8

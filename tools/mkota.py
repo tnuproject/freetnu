@@ -51,7 +51,51 @@ def os_release():
     return dict((k, v.strip('"')) for k, v in (l.split("=", 1) for l in open(os.path.join(STAGE, "etc/os-release")).read().splitlines() if "=" in l))
 
 
-def build_bundle(version, codename, notes):
+def owned():
+    """What packages installed: tpkg updates it, not the bundle."""
+    out = set()
+    for f in glob.glob(os.path.join(STAGE, "var/tpkg/installed/*/files")): out.update(l.lstrip("/") for l in open(f).read().splitlines())
+    return out
+
+
+# An edition's own bundle (stable-VARIANT.manifest): its system files are put
+# aside right after `make iso EDITION=...` with `mkota.py --overlay`, before the
+# next edition replaces build/rootfs; the kernel and the recovery image are the
+# same for all.
+OVERLAYS = os.path.join(ROOT, "build/ota-overlay")
+
+
+def save_overlay():
+    osr, skip = os_release(), owned()
+    os.makedirs(OVERLAYS, exist_ok=True)
+    path = os.path.join(OVERLAYS, f"{osr['VERSION_ID']}-{osr['VARIANT_ID']}.tar")
+    with tarfile.open(path, "w", format=tarfile.GNU_FORMAT) as t: add_system(t, int(time.time()), skip)
+    print(f"mkota: {path} ({os.path.getsize(path) >> 20} MiB)")
+
+
+def add_system(t, now, skip=()):
+    def filt0(ti):
+        ti.uid = ti.gid = 0; ti.uname = ti.gname = "root"; ti.mtime = now
+        return ti
+    def filt(ti):
+        rel = ti.name[len("system/"):] if ti.name.startswith("system/") else ""
+        if rel and (excluded(rel) or rel in skip): return None
+        ti.uid = ti.gid = 0; ti.uname = ti.gname = "root"; ti.mtime = now
+        if rel in br.SPECIAL_MODES: ti.mode = br.SPECIAL_MODES[rel]
+        return ti
+    # top-level entries one by one, so excluded trees are never walked
+    for name in sorted(os.listdir(STAGE)):
+        if not excluded(name) or name == "etc":
+            t.add(os.path.join(STAGE, name), arcname=f"system/{name}", filter=filt)
+    # the base system's own files under those of preinstalled packages
+    base = os.path.join(STAGE, "var/tpkg/base")
+    for d, _, fs in sorted(os.walk(base)):
+        for f in sorted(fs):
+            rel = os.path.relpath(os.path.join(d, f), base)
+            if rel in skip and not excluded(rel): t.add(os.path.join(d, f), arcname=f"system/{rel}", filter=filt0)
+
+
+def build_bundle(version, codename, notes, overlay=None):
     now = int(time.time())
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as t:
@@ -61,17 +105,12 @@ def build_bundle(version, codename, notes):
         manifest = (f"Version: {version}\nCodename: {codename}\nReleased: {time.strftime('%Y-%m-%d', time.gmtime(now))}\n"
                     f"Notes: {notes}\n").encode()
         add_bytes("UPDATE/manifest", manifest)
+        add_bytes("UPDATE/post-update", b"/usr/sbin/tnu-update migrate\n", 0o755)
 
-        def filt(ti):
-            rel = ti.name[len("system/"):] if ti.name.startswith("system/") else ""
-            if rel and excluded(rel): return None
-            ti.uid = ti.gid = 0; ti.uname = ti.gname = "root"; ti.mtime = now
-            if rel in br.SPECIAL_MODES: ti.mode = br.SPECIAL_MODES[rel]
-            return ti
-        # top-level entries one by one, so excluded trees are never walked
-        for name in sorted(os.listdir(STAGE)):
-            if not excluded(name) or name == "etc":
-                t.add(os.path.join(STAGE, name), arcname=f"system/{name}", filter=filt)
+        if overlay:
+            with tarfile.open(overlay) as o:
+                for m in o: t.addfile(m, o.extractfile(m) if m.isreg() else None)
+        else: add_system(t, now)
         add_bytes("boot/freetnu", open(KERNEL, "rb").read(), 0o644)
         add_bytes("boot/initrd.tar", open(INITRD, "rb").read(), 0o644)
     return gzip.compress(buf.getvalue(), compresslevel=9, mtime=0)
@@ -89,7 +128,9 @@ def main():
     ap.add_argument("--channel", default="stable")
     ap.add_argument("--notes", default="")
     ap.add_argument("--require-signature", action="store_true")
+    ap.add_argument("--overlay", action="store_true", help="put the staged edition's system files aside for its own bundle")
     a = ap.parse_args()
+    if a.overlay: return save_overlay()
     for f in (KERNEL, INITRD, ISO, os.path.join(STAGE, "etc/os-release")):
         if not os.path.exists(f): sys.exit(f"mkota: {f} is missing: run 'make iso' first")
     osr = os_release()
@@ -106,31 +147,38 @@ def main():
     for p in isos: shutil.copyfile(p, os.path.join(OUT, os.path.basename(p)))
     iso = f"FreeTNU-{version}-x86_64-minimal.iso"
     if not os.path.exists(os.path.join(OUT, iso)): iso = os.path.basename(isos[0])
-    data = build_bundle(version, codename, notes)
-    bundle = f"freetnu-{version}.tnuup"
-    open(os.path.join(OUT, bundle), "wb").write(data)
-    digest = hashlib.sha256(data).hexdigest()
-    open(os.path.join(OUT, bundle + ".sha256"), "w").write(f"{digest}  {bundle}\n")
-
-    manifest = (f"Version: {version}\nCodename: {codename}\nReleased: {time.strftime('%Y-%m-%d', time.gmtime())}\n"
-                f"Channel: {a.channel}\nBuild: {osr.get('BUILD_ID', '')}\nBundle: {bundle}\nSize: {len(data)}\n"
-                f"SHA256: {digest}\nISO: {iso}\nNotes: {notes}\n").encode()
-    open(os.path.join(OUT, f"{a.channel}.manifest"), "wb").write(manifest)
-
     seed = signing_seed()
     if seed:
         pub = ed25519.public(seed).hex()
         shipped = [open(p).read() for p in glob.glob(os.path.join(STAGE, "etc/tnu-update/keys/*.pub"))]
         if not any(pub in s for s in shipped):
             sys.exit("mkota: the signing key does not match any key in rootfs/etc/tnu-update/keys: systems would reject this update")
-        sig = ed25519.sign(seed, manifest)
-        assert ed25519.verify(ed25519.public(seed), manifest, sig)
-        open(os.path.join(OUT, f"{a.channel}.manifest.sig"), "w").write(sig.hex() + "\n")
-        print(f"signed {a.channel}.manifest with key {pub[:16]}…")
     elif a.require_signature:
         sys.exit("mkota: no signing key (set FREETNU_OTA_KEY or create keys/freetnu-ota.key)")
     else:
         print("warning: no signing key: the manifest is unsigned and tnu-update will refuse it online")
+
+    def publish(variant, overlay):
+        tail = f"-{variant}" if variant else ""
+        data = build_bundle(version, codename, notes, overlay)
+        bundle, channel = f"freetnu-{version}{tail}.tnuup", f"{a.channel}{tail}"
+        open(os.path.join(OUT, bundle), "wb").write(data)
+        digest = hashlib.sha256(data).hexdigest()
+        open(os.path.join(OUT, bundle + ".sha256"), "w").write(f"{digest}  {bundle}\n")
+        own = f"FreeTNU-{version}-x86_64-{variant}.iso"
+        manifest = (f"Version: {version}\nCodename: {codename}\nReleased: {time.strftime('%Y-%m-%d', time.gmtime())}\n"
+                    f"Channel: {a.channel}\nBuild: {osr.get('BUILD_ID', '')}\n" + (f"Variant: {variant}\n" if variant else "") +
+                    f"Bundle: {bundle}\nSize: {len(data)}\nSHA256: {digest}\nISO: {own if variant else iso}\nNotes: {notes}\n").encode()
+        open(os.path.join(OUT, f"{channel}.manifest"), "wb").write(manifest)
+        if seed:
+            sig = ed25519.sign(seed, manifest)
+            assert ed25519.verify(ed25519.public(seed), manifest, sig)
+            open(os.path.join(OUT, f"{channel}.manifest.sig"), "w").write(sig.hex() + "\n")
+            print(f"signed {channel}.manifest with key {pub[:16]}…")
+
+    publish("", None)
+    for o in sorted(glob.glob(os.path.join(OVERLAYS, f"{version}-*.tar"))):
+        publish(os.path.basename(o)[len(version) + 1:-4], o)
 
     with open(os.path.join(OUT, "SHA256SUMS"), "w") as f:
         for n in sorted(os.listdir(OUT)):

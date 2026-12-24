@@ -1,0 +1,183 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TZSETUP 8
+.Os
+.Sh NAME
+.Nm tzsetup
+.Nd set the time zone of the system
+.Sh SYNOPSIS
+.Nm
+.Nm
+.Ar zone
+.Nm
+.Fl l
+.Nm
+.Fl p
+.Sh DESCRIPTION
+.Nm
+.Ar zone
+makes
+.Ar zone ,
+a name such as
+.Ql Europe/Rome ,
+the time zone in which programs show the time.
+It replaces
+.Pa /etc/localtime
+by a symbolic link to
+.Pa /usr/share/zoneinfo/ Ns Ar zone ,
+writes the name to
+.Pa /etc/timezone
+and prints the new local time.
+The name
+.Ql UTC
+is always accepted.
+Only the superuser can do this.
+The clock itself is not touched; see
+.Xr date 1
+and
+.Xr timesync 8 .
+.Pp
+Without arguments
+.Nm
+asks for the zone in a full-screen menu, first the region, then the zone
+with its country, starting at the zone in force.
+.Ql UTC
+is the first line of the first menu.
+The keys are the arrows or
+.Ic j
+and
+.Ic k ,
+Home and End, a letter to jump to the first entry that begins with it,
+Enter to choose, Tab to reach the
+.Sy Back
+button and Esc to go back; going back from the list of regions leaves
+without a change.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl l
+List the zones of
+.Pa zone.tab ,
+sorted by name, each with its country code and comment.
+.It Fl p
+Print the name of the zone in force: what
+.Pa /etc/localtime
+points to below a directory named
+.Pa zoneinfo ,
+else the content of
+.Pa /etc/timezone ,
+else
+.Ql UTC .
+.El
+.Pp
+Only the first argument is looked at, and any other word, also one that
+begins with
+.Ql - ,
+is taken as a zone.
+.Ss How programs find the zone
+Programs of the base system read the zone each time they start: from the
+.Ev TZ
+variable if it is set and not empty, otherwise from
+.Pa /etc/localtime .
+A change shows in programs started afterwards.
+If no zone can be read, times are in UTC.
+.Pp
+The zone files are in the TZif format, versions 1 to 4, compiled from the
+IANA time zone database when the system is built.
+Daylight saving time after the last change listed in a file follows the
+rule at its end.
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev TZ
+The zone for one program or session, in place of
+.Pa /etc/localtime :
+the name of a zone below
+.Pa /usr/share/zoneinfo
+.Pq Ql Asia/Tokyo ,
+the absolute path of a zone file, either with an optional colon in front,
+or a POSIX rule such as
+.Ql CET-1CEST,M3.5.0,M10.5.0/3 .
+A name with
+.Ql ..
+in it is not used as a file.
+.El
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/localtime
+Symbolic link to the zone file in force.
+The live system has none and runs in UTC;
+.Xr sysinstall 8
+makes it for an installed system.
+.It Pa /etc/timezone
+The name of the zone, one line.
+Only
+.Nm
+.Fl p
+and the menus read it, when
+.Pa /etc/localtime
+does not tell.
+.It Pa /usr/share/zoneinfo
+One file per zone, in directories by region.
+.It Pa /usr/share/zoneinfo/zone.tab
+Zones by country, for
+.Fl l
+and the menu.
+.It Pa /usr/share/zoneinfo/iso3166.tab
+Names of the countries.
+.It Pa /usr/share/zoneinfo/tzdata.zi
+The database the zone files are compiled from.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 when the zone was set or printed, and 1 when it could not be set
+or the menu was left without a choice.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+# tzsetup -l | grep -i rome
+Europe/Rome                      IT
+# tzsetup Europe/Rome
+Time zone set to Europe/Rome (Tue Dec 22 18:40:12 CET 2026)
+.Ed
+.Pp
+The time in another zone, once:
+.Pp
+.Dl TZ=America/New_York date
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "tzsetup: zone: no such zone in /usr/share/zoneinfo"
+There is no file of that name.
+.It "tzsetup: Permission denied"
+The caller may not write in
+.Pa /etc .
+.It "tzsetup: Invalid argument"
+The name holds
+.Ql .. .
+.El
+.Sh COMPATIBILITY
+Named after the
+.Nm
+of
+.Fx ;
+its options
+.Fl C ,
+.Fl n ,
+.Fl r
+and
+.Fl s
+are missing, and nothing asks whether the hardware clock keeps UTC.
+.Sh SEE ALSO
+.Xr date 1 ,
+.Xr sysinstall 8 ,
+.Xr timesync 8
+.Sh BUGS
+.Ql tzsetup -h
+looks for a zone named
+.Ql -h .
+.Pp
+The name of a directory of zones, such as
+.Ql Europe ,
+is accepted as a zone; times are then in UTC.
+.Pp
+.Pa /etc/localtime
+is removed before the new link is made; if making it fails for a reason
+other than permission, the system is left without a zone.

@@ -148,6 +148,9 @@ impl ModuleResponse {
 }
 
 #[repr(C)]
+pub struct SmbiosResponse { pub revision: u64, pub entry_32: u64, pub entry_64: u64 }
+
+#[repr(C)]
 pub struct RsdpResponse {
     pub revision: u64,
     pub address: u64,
@@ -207,6 +210,9 @@ pub static MODULES: ModuleRequest = ModuleRequest {
 #[used]
 #[link_section = ".limine_requests"]
 pub static RSDP: Request<RsdpResponse> = Request::new(0xc5e77b6b397e7b43, 0x27637845accdcf3c);
+#[used]
+#[link_section = ".limine_requests"]
+pub static SMBIOS: Request<SmbiosResponse> = Request::new(0x9e9046f11e095391, 0xaa4a520fefbde5ee);
 
 #[used]
 #[link_section = ".limine_requests"]

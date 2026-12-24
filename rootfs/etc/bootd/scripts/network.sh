@@ -21,4 +21,5 @@ if [ -f /etc/network.conf ]; then
   grep -q '^dhcp no' /etc/network.conf && exit 0
 fi
 [ -f /etc/wlan.conf ] && wifi auto -q
-exec /sbin/dhclient -q
+# stays: cables and adapters that are plugged in later
+exec /sbin/dhclient -w

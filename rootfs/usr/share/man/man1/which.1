@@ -1,0 +1,57 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt WHICH 1
+.Os
+.Sh NAME
+.Nm which
+.Nd find a program in the search path
+.Sh SYNOPSIS
+.Nm
+.Ar name ...
+.Sh DESCRIPTION
+.Nm
+prints, for every
+.Ar name ,
+the path of the file that would be run as that command: the first
+regular file of that name with an execute bit set in the directories of
+.Ev PATH .
+A
+.Ar name
+that contains a slash is not searched for; it is printed as it is if
+the file exists.
+.Pp
+Nothing is printed for a name that is not found.
+There are no options: an argument that begins with a dash is looked up
+like any other name.
+.Pp
+.Nm
+knows nothing of the aliases, functions and builtin commands of the
+shell; the builtin
+.Ic type
+of
+.Xr tsh 1
+does.
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev PATH
+Colon-separated list of directories to search.
+If it is not set,
+.Pa /usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin
+is used.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 if every name was found, and 1 if one was not.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+$ which ls tpkg
+/bin/ls
+/usr/bin/tpkg
+.Ed
+.Sh COMPATIBILITY
+The option
+.Fl a
+is not there.
+.Sh SEE ALSO
+.Xr find 1 ,
+.Xr tsh 1

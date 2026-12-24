@@ -1,0 +1,158 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt SUDO 8
+.Os
+.Sh NAME
+.Nm sudo
+.Nd run a command as root or as another user
+.Sh SYNOPSIS
+.Nm
+.Op Fl bEHknS
+.Op Fl p Ar prompt
+.Op Fl u Ar user
+.Op Fl i | s
+.Op Ar name Ns = Ns Ar value ...
+.Op Ar command Op Ar argument ...
+.Nm
+.Fl l | v
+.Sh DESCRIPTION
+.Nm
+runs
+.Ar command
+as root, or as
+.Ar user ,
+for a caller whom
+.Xr sudoers 5
+allows to do so.
+It is FreeTNU's own small program, not the
+.Nm
+of other systems.
+.Pp
+The caller types their own password, not the one of root.
+It is read from the terminal, with three attempts.
+No password is asked for a rule with
+.Ql NOPASSWD ,
+if the caller has none, or for five minutes after the last use.
+Root is never asked.
+Refusals and commands are written to the kernel log.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl b , -background
+Ask for the password, then run the command in the background.
+.It Fl E , -preserve-env
+Keep the environment of the caller, except variables that begin with
+.Ql LD_ .
+.It Fl H
+Set
+.Ev HOME
+to the target user's even with
+.Fl E .
+.It Fl i , -login
+Run a login shell of the target user, in their home directory; with a
+.Ar command ,
+run it through that shell.
+.It Fl k , K
+Forget the last use: the next
+.Nm
+asks for the password.
+.It Fl l
+List what the caller may run.
+.It Fl n , -non-interactive
+Never ask: fail if a password is needed.
+.It Fl p Ar prompt , Fl -prompt Ar prompt
+Use another prompt.
+.It Fl S
+Read the password from standard input.
+.It Fl s , -shell
+Run a shell, or the
+.Ar command
+through it.
+.It Fl u Ar user , Fl -user Ar user
+Run as
+.Ar user ,
+a login name or
+.Ql # Ns Ar uid .
+.It Fl v
+Only check the password, for the next five minutes.
+.El
+.Pp
+The command gets the user ID and all the groups of the target user, and is
+looked for in
+.Pa /usr/local/sbin , /usr/local/bin , /usr/sbin , /sbin , /usr/bin , /bin
+and
+.Pa /Applications/.bin ,
+not in the
+.Ev PATH
+of the caller.
+.Sh ENVIRONMENT
+Only the variables for the terminal, the language and the graphical session
+are kept.
+.Ev HOME , USER , LOGNAME , SHELL
+and
+.Ev PATH
+are set for the target user;
+.Ev SUDO_USER , SUDO_UID , SUDO_GID
+and
+.Ev SUDO_COMMAND
+tell who called and what.
+.Sh FILES
+.Bl -tag -width /run/sudo.uid -compact
+.It Pa /etc/sudoers
+The rules, see
+.Xr sudoers 5 .
+.It Pa /etc/group
+The groups
+.Ql wheel
+and
+.Ql sudo .
+.It Pa /etc/shadow
+Passwords.
+.It Pa /run/sudo. Ns Ar uid
+Time of the last successful use by the user with that ID.
+.El
+.Sh EXIT STATUS
+.Nm
+exits with the status of
+.Ar command
+or of the shell.
+It exits 1 when it is called without arguments, the caller is not
+allowed, a password is needed with
+.Fl n ,
+the password is wrong, the target user does not exist, or the
+command is not found or cannot be executed.
+.Sh EXAMPLES
+Install a package:
+.Pp
+.Dl sudo tpkg install nano
+.Pp
+A root shell:
+.Pp
+.Dl sudo -i
+.Pp
+Run a command as the user
+.Ql nobody :
+.Pp
+.Dl sudo -u nobody id
+.Pp
+Read a password from a script:
+.Pp
+.Dl echo secret | sudo -S reboot
+.Sh COMPATIBILITY
+The time stamp is per user, not per terminal, and the five minutes are
+fixed.
+There is no
+.Fl e
+.Pq sudoedit ,
+.Fl A
+or
+.Fl g .
+There are no plugins and no I/O logs.
+.Sh SEE ALSO
+.Xr passwd 1 ,
+.Xr su 1 ,
+.Xr group 5 ,
+.Xr shadow 5 ,
+.Xr sudoers 5 ,
+.Xr dmesg 8 ,
+.Xr login 8

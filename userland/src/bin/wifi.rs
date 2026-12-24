@@ -52,14 +52,15 @@ fn main() -> i32 {
         "status" => status(&dev),
         "scan" if rest.first().map(|s| s.as_str()) == Some("--raw") => scan_raw(&dev),
         "scan" => scan(&dev, legacy),
-        "connect" | "join" => match rest.first() {
-            // for other programs: the command line of a process is no place for a secret
-            Some(ssid) if rest.get(1).is_some_and(|x| x == "--stdin") => {
-                let pass = tnu::io::read_line_stdin().unwrap_or_default();
-                connect(&dev, ssid, Some(pass.as_str()), true, true)
+        "connect" | "join" => {
+            let w: Vec<&String> = rest.iter().filter(|x| *x != "--no-save").collect();
+            let save = !rest.iter().any(|x| x == "--no-save");
+            match (w.first().copied(), w.get(1).copied()) {
+                // for other programs: the command line of a process is no place for a secret
+                (Some(ssid), Some(o)) if o == "--stdin" => { let pass = tnu::io::read_line_stdin().unwrap_or_default(); connect(&dev, ssid, Some(pass.as_str()), save, !legacy) }
+                (Some(ssid), pass) => connect(&dev, ssid, pass.map(|s| s.as_str()), save, !legacy),
+                (None, _) => { eprintln!("usage: wifi connect <ssid> [passphrase | --stdin] [--no-save]"); 2 }
             }
-            Some(ssid) => connect(&dev, ssid, rest.get(1).map(|s| s.as_str()), !rest.iter().any(|x| x == "--no-save"), !legacy),
-            None => { eprintln!("usage: wifi connect <ssid> [passphrase | --stdin] [--no-save]"); 2 }
         },
         "disconnect" | "leave" | "down" => { let r = net::text_ioctl(SIOCSWLANLEAVE, &dev, &[]); drop_addr(&dev); report(r.map(|_| ()), "disconnected") }
         "saved" | "list" => saved(),
@@ -196,8 +197,14 @@ fn driver_hint(s: &Status) -> bool {
         println!("  the adapter starts by itself a few seconds later");
         return true;
     }
+    if s.driver.contains("firmware is not installed") {
+        println!("  \x1b[33mthe adapter's firmware is not installed:\x1b[0m connect a network cable, then run");
+        println!("    sudo tpkg install wifi-firmware iwx-firmware bsd-firmware");
+        println!("  and restart the computer");
+        return true;
+    }
     if s.driver.contains(", stopped: ") {
-        println!("  \x1b[33mthe adapter is stopped\x1b[0m; it is retried automatically (details: dmesg | grep iwx)");
+        println!("  \x1b[33mthe adapter is stopped\x1b[0m; it is retried automatically (details: dmesg | grep -i firmware)");
         return true;
     }
     false
@@ -359,7 +366,7 @@ fn connect_locked(dev: &str, ssid: &str, pass: Option<&str>, save: bool, dhcp: b
     println!();
     if !ok {
         let why = match last.as_str() {
-            "scan" => "network not found: out of range, or on a channel this adapter does not scan (see: dmesg | grep iwx)",
+            "scan" => "network not found: out of range, or on a channel this adapter does not scan",
             "handshake" => "WPA2 handshake failed: wrong passphrase?",
             "auth" => "the access point did not answer the authentication",
             "assoc" => "the access point did not answer the association",

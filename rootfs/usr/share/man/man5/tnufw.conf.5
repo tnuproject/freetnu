@@ -1,0 +1,262 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TNUFW.CONF 5
+.Os
+.Sh NAME
+.Nm tnufw.conf
+.Nd rules of the host firewall
+.Sh SYNOPSIS
+.Nm /etc/tnufw.conf
+.Sh DESCRIPTION
+.Nm
+says whether the firewall is on and holds its rules.
+.Xr tnufw 8
+reads it, changes it and loads the rules into the packet filter of
+the kernel; at boot the service
+.Ql firewall
+does the same with
+.Dq tnufw boot .
+After editing the file by hand, run
+.Dq tnufw reload .
+.Pp
+The file does not exist until the first
+.Xr tnufw 8
+command that changes something; without it the firewall is off.
+.Ss What is filtered
+The filter looks at packets that arrive from the network for this
+machine, IPv4 and IPv6, and only at those that begin something new:
+a TCP connection request, a UDP datagram nobody asked for, a ping, a
+packet of another protocol.
+Fragments are put together first, so a rule sees the whole datagram.
+A packet that is not let in is dropped without an answer: no TCP
+reset and no ICMP error is sent.
+.Pp
+The following always passes, whatever the rules say:
+.Bl -bullet -compact
+.It
+everything on the loopback interface;
+.It
+everything this machine sends: outgoing traffic is not filtered;
+.It
+packets of TCP connections that exist;
+.It
+UDP datagrams from an address and port to which the same local port
+sent a datagram in the last three minutes, such as the answers to
+DNS and NTP queries;
+.It
+the answers of DHCP and DHCPv6 servers;
+.It
+ICMP echo replies and the ICMP errors destination unreachable, time
+exceeded and parameter problem; for IPv6 also packet too big;
+.It
+IPv6 neighbour discovery and router advertisements (with a hop limit
+of 255) and multicast listener discovery.
+.El
+.Pp
+The kernel does not forward packets, so there is nothing to filter
+between interfaces, and no address translation.
+Programs that open a packet socket, such as tcpdump of the package
+collection, see frames before the filter.
+.Ss Syntax
+The file is read line by line.
+A
+.Ql #
+begins a comment that runs to the end of the line; empty lines are
+skipped.
+Words are separated by blanks and written in lower case.
+Any other line is one of these:
+.Bl -tag -width Ds
+.It Cm enabled= Ns Cm yes | no
+Whether the rules are used.
+With
+.Cm no ,
+or without this line, the firewall is off and everything is accepted;
+the rules are kept for later.
+Blanks around the
+.Ql =
+are allowed.
+The line may appear once.
+.It Cm default in Cm accept | drop
+What happens to a new packet that no rule matches.
+The line may appear once, anywhere.
+A file that is enabled and has no such line drops.
+.It Cm allow in Ar protocol Oo Ar port Ns Oo - Ns Ar port Oc Oc Oo Cm from Ar address Ns Oo / Ns Ar bits Oc Oc Op Cm on Ar interface
+Let matching packets in.
+.It Cm deny in Ar protocol Oo Ar port Ns Oo - Ns Ar port Oc Oc Oo Cm from Ar address Ns Oo / Ns Ar bits Oc Oc Op Cm on Ar interface
+Drop matching packets.
+.El
+.Pp
+The word
+.Cm in
+is required: only incoming packets are filtered.
+The parts of a rule are:
+.Bl -tag -width "from address/bits"
+.It Ar protocol
+.Cm tcp ,
+.Cm udp ,
+.Cm icmp
+(ICMP in IPv4 packets, ICMPv6 in IPv6 packets) or
+.Cm any
+(every IP protocol).
+.It Ar port
+The destination port, a number from 1 to 65535, or a range
+.Ar first Ns - Ns Ar last .
+Not allowed with
+.Cm icmp .
+With
+.Cm any ,
+a port makes the rule match TCP and UDP only.
+Names of services are not known here;
+.Xr tnufw 8
+translates them when it adds a rule.
+.It Cm from Ar address Ns Op / Ns Ar bits
+The source address of the packet: one IPv4 or IPv6 address, or a
+network with the length of its prefix (0 to 32, or 0 to 128).
+Bits beyond the prefix are cleared.
+Host names are not allowed.
+An IPv4 network never matches an IPv6 packet, nor the reverse:
+.Ql from 0.0.0.0/0
+means all of IPv4.
+.It Cm on Ar interface
+The interface the packet arrived on, such as
+.Ql em0 :
+up to 15 letters, digits, periods, underscores and hyphens.
+.El
+.Pp
+.Cm from
+and
+.Cm on
+may come in either order, each once.
+A rule without them matches packets from everywhere.
+.Ss Order of evaluation
+A new packet is compared with the rules from the first line to the
+last.
+The first rule that matches decides; the rest is not looked at.
+When no rule matches, the default decides.
+A narrow exception therefore stands before the wider rule it is an
+exception from.
+.Xr tnufw 8
+places the rules it adds accordingly.
+.Pp
+There can be at most 1024 rules.
+.Ss Counters and logging
+Single packets are not logged.
+The kernel counts the packets each rule decided, those that fell to
+the default, and those that passed as replies;
+.Dq tnufw status
+shows the counters, and loading rules resets them.
+When the kernel refuses a set of rules, a line in the kernel log
+.Pq Xr dmesg 8
+names the line and the reason.
+.Ss How the file is written
+.Xr tnufw 8
+keeps comments and the order of the lines when it changes the file.
+It writes the new text to
+.Pa /etc/tnufw.conf.new
+with mode 0600, has the kernel accept the rules, and then renames the
+file into place.
+.Xr tnu-setup 8
+opens and closes the ports of the roles it installs by running
+.Dq tnufw allow
+and
+.Dq tnufw delete allow .
+.Pp
+A file with a mistake is refused as a whole, with the number of the
+line: nothing of it is loaded.
+At boot such a file leaves only SSH reachable; see
+.Xr tnufw 8 .
+.Ss The kernel interface
+The rules in use can be read from
+.Pa /proc/net/filter ,
+by root, in the syntax above, each followed by a comment with its
+counter.
+Writing to that file replaces them: one
+.Fn write
+is one complete set, of at most 256 kilobytes.
+The kernel knows only the
+.Cm default ,
+.Cm allow
+and
+.Cm deny
+lines, not
+.Cm enabled ,
+and a set without a
+.Cm default
+line accepts.
+.Sh EXAMPLES
+A web server that is administered over SSH, serves a database to the
+office network, answers pings, and takes nothing over the wireless
+interface:
+.Bd -literal -offset indent
+# Host firewall, managed by tnufw(8); after editing run: tnufw reload
+# The first rule that matches decides, then the default.
+enabled=yes
+default in drop
+
+deny in any on wlan0
+deny in any from 203.0.113.7      # a nuisance
+allow in tcp 22
+allow in tcp 80
+allow in tcp 443
+allow in udp 443
+# office
+allow in tcp 5432 from 192.0.2.0/24
+allow in tcp 8000-8100 from 2001:db8:1::/48 on em0
+allow in icmp
+.Ed
+.Pp
+A machine that accepts everything except one port:
+.Bd -literal -offset indent
+enabled=yes
+default in accept
+deny in any 5353
+.Ed
+.Sh DIAGNOSTICS
+Mistakes are reported by
+.Xr tnufw 8
+as
+.Dq "/etc/tnufw.conf: line N:"
+followed by one of:
+.Bl -diag
+.It "expected enabled=yes or enabled=no"
+The line contains a
+.Ql =
+outside a comment and is not one of the two.
+.It "this is set twice"
+A second
+.Cm enabled
+or
+.Cm default
+line.
+.It "expected 'allow', 'deny' or 'default'"
+.It "expected 'in' (only incoming packets are filtered)"
+.It "expected 'default in accept' or 'default in drop'"
+.It "unknown protocol (tcp, udp, icmp or any)"
+.It "protocol missing"
+.It "invalid port"
+Not a number from 1 to 65535.
+.It "port range is backwards"
+.It "icmp has no ports"
+.It "invalid address"
+.It "invalid prefix length"
+.It "address missing after 'from'"
+.It "interface missing after 'on'"
+.It "invalid interface name"
+.It "unexpected word"
+Also a second
+.Cm from
+or
+.Cm on .
+.El
+.Pp
+A file with too many rules is refused with
+.Dq "/etc/tnufw.conf: more than 1024 rules" .
+.Sh SEE ALSO
+.Xr bootctl 8 ,
+.Xr dmesg 8 ,
+.Xr tnu-setup 8 ,
+.Xr tnufw 8
+.Sh BUGS
+There are no rules for outgoing traffic, no limits on the rate of
+packets or connections, no way to answer a refused packet instead of
+dropping it, and no matching on ICMP types.

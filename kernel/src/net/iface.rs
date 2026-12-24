@@ -21,10 +21,19 @@ pub trait NetDriver: Send {
     fn receive(&mut self) -> Option<Vec<u8>>;
     fn link_up(&self) -> bool { true }
     fn poll_link(&mut self) {}
+    /// The PCI function the device is, if it is one.
+    fn pci(&self) -> Option<(u8, u8, u8)> { None }
     fn describe(&self) -> String { String::new() }
     /// 802.11 drivers: access the wlan state.
     fn wlan(&mut self) -> Option<&mut dyn super::wlan::WlanDriver> { None }
+    /// Wireless drivers that bring their own 802.11 stack: frames are
+    /// Ethernet both ways, and this is how a network is joined.
+    fn station(&mut self) -> Option<&mut dyn super::wlan::Station> { None }
     fn speed_mbps(&self) -> u32 { 1000 }
+    fn set_up(&mut self, _up: bool) {}
+    fn set_promisc(&mut self, _on: bool) {}
+    /// Can it have this MTU? (The driver then uses it.)
+    fn set_mtu(&mut self, _mtu: usize) -> bool { true }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -117,7 +126,15 @@ impl NetState {
     pub fn set_up(&mut self, idx: u32, up: bool) {
         let Some(i) = self.ifp_mut(idx) else { return };
         let was = i.flags & IFF_UP != 0;
+        if up != was { i.driver.set_up(up); }
         if up { i.flags |= IFF_UP | IFF_RUNNING; } else { i.flags &= !(IFF_UP | IFF_RUNNING); }
+        // the loopback has its address as soon as it is up
+        if up && !was && i.kind == IfKind::Loopback {
+            let (no4, no6) = (i.v4.is_empty(), i.v6.is_empty());
+            if no4 { self.add_addr4(idx, [127, 0, 0, 1], 8); }
+            if no6 { self.add_addr6(idx, addr::LOOPBACK6, 128, 0); }
+            return;
+        }
         if up && !was && i.kind != IfKind::Loopback {
             // IPv6 link-local address + router solicitation (SLAAC)
             let ll = addr::link_local(&i.mac);
@@ -184,7 +201,7 @@ impl NetState {
     pub fn if_output(&mut self, idx: u32, frame: &[u8]) -> bool {
         let Some(i) = self.ifp_mut(idx) else { return false };
         if i.flags & IFF_UP == 0 { i.stats.odrops += 1; return false; }
-        let ok = if i.kind == IfKind::Wlan {
+        let ok = if i.kind == IfKind::Wlan && i.driver.station().is_none() {
             super::wlan::from_ether(i, frame)
         } else {
             i.driver.transmit(frame)

@@ -1,0 +1,59 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt HEAD 1
+.Os
+.Sh NAME
+.Nm head
+.Nd print the first lines of files
+.Sh SYNOPSIS
+.Nm
+.Op Fl qv
+.Op Fl n Ar count | Fl c Ar bytes | Fl Ns Ar count
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+prints the first 10 lines of each
+.Ar file .
+Without operands, and for
+.Ql - ,
+it reads the standard input.
+With several files each has its name above it, as
+.Dq ==> name <== .
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl c Ar bytes , Fl -bytes Ns = Ns Ar bytes
+The first
+.Ar bytes
+bytes instead of lines.
+.It Fl n Ar count , Fl -lines Ns = Ns Ar count , Fl Ns Ar count
+The first
+.Ar count
+lines.
+.It Fl q
+Never print the names.
+.It Fl v
+Always print the names.
+.El
+.Pp
+With a negative number everything but the last
+.Ar count
+lines or
+.Ar bytes
+is printed.
+A number may end in b (512), k, M or G.
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+The five largest files of a directory:
+.Pp
+.Dl "ls -S | head -5"
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "head: %s: not a number"
+The count is wrong.
+.El
+.Sh SEE ALSO
+.Xr cat 1 ,
+.Xr more 1 ,
+.Xr tail 1

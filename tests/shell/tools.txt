@@ -1,0 +1,79 @@
+#### sed basic
+printf 'one\ntwo\nthree\nfour\n' > f
+sed s/o/0/ f; sed s/e/E/g f; sed -n 2p f; sed -n '2,3p' f; sed '2d' f; sed '$d' f; sed -n '/t/p' f; sed '/two/,/three/d' f; sed '/two/!d' f; sed -n '$=' f; sed 2q f
+sed 's/\(.\)\(.\)/\2\1/' f; sed 's/o/&&/2' f; sed 's/[aeiou]/<&>/g' f; sed -E 's/(t)(.)/\2\1/' f; sed 's,/,|,;s|t|/|' f; sed -n 's/t/T/p' f; sed -e 's/one/1/' -e 's/two/2/' f
+sed 'y/abcdefo/ABCDEFO/' f; sed 's/$/!/' f; sed 's/^/> /' f; sed 's/x*/-/g' f; echo 'baaac' | sed 's/a*/x/g'; echo abc | sed 's/b*/X/2'; echo 'a.b' | sed 's/\./-/'; echo 'a/b' | sed 's/\//-/'; rm f
+#### sed multi
+printf 'a\nb\nc\nd\n' | sed N\;s/\\n/+/; printf 'a\nb\nc\n' | sed -n 'H;${x;s/\n/,/g;p;}'; printf 'a\nb\nc\n' | sed -n '1!G;h;$p'; printf 'a\nb\n' | sed G
+printf 'a\nb\nc\n' | sed ':a
+N
+$!ba
+s/\n/ /g'
+printf 'x\ny\n' | sed '/x/{
+s/x/z/
+p
+}'; printf 'a\n\n\nb\n' | sed '/^$/d'; printf '1\n2\n3\n4\n' | sed -n '2{p;q;}'; printf 'a b\n' | sed 's/ /\
+/'
+printf 'l1\nl2\nl3\n' | sed '2i\
+before
+2a\
+after
+3c\
+changed'
+printf 'k=v\nk2=v2\n' | sed -n 's/^k=//p'; printf 'aXbXc\n' | sed 's/X/-/2;t e
+s/$/ no/
+:e
+s/$/ end/'; printf 'a\nb\nc\nd\ne\n' | sed '2,4!d;s/c/C/'; printf 'a\tb\n' | sed -n l; printf 'a\nb\n' | sed 'n;d'; printf 'a\nb\nc\n' | sed '$!N;P;D'
+#### sed errors
+echo x | sed 's/a' 2>/dev/null || echo e1; echo x | sed 'k' 2>/dev/null || echo e2; echo x | sed 's/\(/x/' 2>/dev/null || echo e3; sed p /nonexistent 2>/dev/null || echo e4
+#### awk basic
+printf 'a b c\n1 2 3\nx y\n' > f
+awk '{print $1}' f; awk '{print $NF, NF, NR}' f; awk 'NR==2' f; awk '/x/{print "m:" $0}' f; awk 'END{print NR}' f; awk '{$2="Q"; print}' f; awk -F: '{print $1}' /dev/null; awk 'BEGIN{print 1+2*3, 2^10, 7%3, 1/4}'
+awk 'BEGIN{print length("abc"), substr("hello",2,3), index("hello","l"), toupper("ab"), tolower("AB")}'; awk '{s+=$1} END{print s+0}' f; awk 'NR>1 && NF==3 {print "ok"}' f; awk 'NR==1,NR==2{print NR}' f
+awk 'BEGIN{for(i=0;i<3;i++)printf "%d,",i; print ""; while(i>0)i--; print i; do i++; while(i<5); print i}'; awk 'BEGIN{a["x"]=1; a["y"]=2; for(k in a)n++; print n, ("x" in a), ("z" in a); delete a["x"]; print ("x" in a)}'
+awk -v v=3 'BEGIN{print v*2}'; echo '5 apples' | awk '{print $1*2, $2 "s"}'; echo 'a:b:c' | awk -F: '{print $2; $1=$1; print}' OFS=-; awk 'BEGIN{print substr("hello",0), substr("hello",2,0), substr("hello",4,100)}'; rm f
+#### awk functions
+awk 'function f(n){return n<2?n:f(n-1)+f(n-2)} BEGIN{print f(15)}'; awk 'function s(a,k){a[k]=5} BEGIN{s(z,"q"); print z["q"]}'; awk 'BEGIN{n=split("a,b,c",p,","); print n, p[1], p[3]; n=split("x1y22z",q,/[0-9]+/); print n, q[2]}'
+awk 'BEGIN{s="hello world"; n=gsub(/o/,"0",s); print n, s; sub(/l+/,"[&]",s); print s; print match("foobar",/o+/), RSTART, RLENGTH; t="a.b.c"; gsub(/\./,"\\&",t); print t}'
+awk 'BEGIN{printf "%5d|%-5s|%05.1f|%x|%c|%c|%e|%g\n", 42, "ab", 3.14159, 255, "xyz", 65, 12345.678, 0.0001}'; awk 'BEGIN{print 1e6, 123456789, 0.1+0.2, 1e300*1e10 > "/dev/null"; print 100000 * 100000, 3.0, 1e6}'; awk 'BEGIN{x="A"; y=x++; print x, y; print -3 % 2, 2^3^2, !0, !1, 1 " " 2, (1==1.0), ("a"<"b"), ("10"<"9"), (10<9)}'
+awk 'BEGIN{"echo hi" | getline x; print x; while(("printf \"1\\n2\\n\"" | getline l)>0) s=s l; print s; print "b\na" | "sort"; close("sort"); print "end"; r=system("exit 3"); print r}'
+#### awk input
+printf 'l1\nl2\nl3\n' > f; awk 'NR==1{getline; print "g:" $0} NR==3{print FILENAME, FNR}' f; awk '{while((getline l < "f")>0)n++} END{print n}' f; awk 'BEGIN{RS=""}{print NR": "$1}' <<X
+p1 a
+b
+
+p2 c
+X
+awk 'BEGIN{RS=";"}{print}' <<X
+a;b;c
+X
+awk 'FNR==1{n++} END{print n, NR}' f f; awk '{print > ("o_" NR)}' f; cat o_1 o_3; rm o_1 o_2 o_3; awk 'NR==2{next} {print} ' f; awk 'NR==2{exit 4} {print} END{print "e"}' f; echo $?; awk 'BEGIN{exit 1}'; echo $?; awk '{print $1 $2}' x=1 f; awk '{print x}' x=7 f; rm f
+printf '10 a\n9 b\n' | awk '$1 > 9'; printf 'abc\n' | awk '{print ($0 ~ /^a.c$/), ($0 ~ "b"), $0 !~ /z/}'; printf 'x  y\n' | awk '{$3="z"; print; print NF; NF=2; print}'; echo 'a b' | awk '{ print; } # comment
+END { print "x" \
+ "y" }'
+awk 'BEGIN { if (1) print "a"; else print "b"; if (0) { print "c" } else if (1) { print "d" } else print "e"
+  a = 5; a += 2; a *= 3; print a; print (a > 3 ? "x" : "y") }'; awk 'BEGIN{print length()}' ; echo ab | awk '{print length, length($0)}'; awk 'BEGIN{while(1){if(++i==3)continue; if(i>5)break}; print i; print substr("x",1,0) "|"; print index("a","")}'
+#### find
+mkdir -p d/a/b d/c; touch d/f.txt d/a/g.txt d/a/b/h.c; echo hello > d/c/big; ln -s f.txt d/l
+find d | sort; find d -name '*.txt' | sort; find d -type d | sort; find d -type f -name '[gh]*' | sort; find d -maxdepth 1 -type f; find d ! -name '*.txt' -type f | sort; find d -name a -prune -o -type f -print | sort
+find d \( -name '*.c' -o -name big \) -print | sort; find d -type f -exec echo F {} \; | sort; find d -name '*.txt' -exec echo {} + | wc -l | tr -d ' '; find d -size +0c -type f; find d -type l; find d -newer d/f.txt -name nosuch; find d -empty -type f | sort
+find d/a -depth -type d; find d -name big -exec cat {} \;; find d -type f -print0 | tr '\0' '\n' | sort; find /nonexistent 2>/dev/null; echo $?; find d -name h.c -delete; find d -name h.c; find d -perm -400 -name big; rm -r d
+#### sort uniq cut
+printf 'b 2\na 10\nc 1\na 9\n' > f; sort f; sort -r f; sort -k2 -n f; sort -k1,1 -k2,2n f; sort -t' ' -k2,2nr f; sort -u -k1,1 f; printf '3\n1\n2\n1\n' | sort -nu; sort -c f 2>/dev/null; echo $?; printf 'B\na\nC\n' | sort -f
+printf 'a\na\nb\nc\nc\n' | uniq -c | sed 's/^ *//'; printf 'a\na\nb\n' | uniq -d; printf 'a\na\nb\n' | uniq -u; cut -d' ' -f2 f; cut -c1 f; echo a:b:c:d | cut -d: -f2-3; echo a:b:c | cut -d: -f1,3; echo abcdef | cut -c2-4; echo nodelim | cut -d: -f2; echo nodelim | cut -s -d: -f2; rm f
+#### tr wc head tail
+echo hello | tr a-z A-Z; echo hello | tr -d l; echo aabbcc | tr -s ab; echo 'a b' | tr ' ' '\n'; echo abc123 | tr -cd '0-9'; echo; echo Hi | tr '[:upper:][:lower:]' '[:lower:][:upper:]'; echo 'x\y' | tr '\\' /
+printf 'a b\nc\n' | wc -l | tr -d ' '; printf 'a b\nc\n' | wc -w | tr -d ' '; printf 'abc' | wc -c | tr -d ' '; seq 1 20 > f; head -3 f; head -n 2 f; tail -2 f; tail -n +19 f; head -c 4 f; tail -c 3 f; tail -n 1 < f; rm f
+seq 3 | paste -s -d, -; printf '1\n2\n' > a; printf 'x\ny\n' > b; paste a b; paste -d: a b; comm a b; comm -12 a a; seq 6 | paste - - -; rm a b; echo abcdefgh | fold -w 3; seq 1 2 7; seq 3 -1 1
+#### xargs expr
+echo a b c | xargs echo x; echo a b c | xargs -n 1 echo; printf 'a b\0c\0' | xargs -0 -n1 echo; echo "'a b' c" | xargs -n1 echo; seq 3 | xargs -I{} echo '<{}>'; echo x | xargs false; echo $? | tr 123 nnn | tr -s n; echo a | xargs -n1 sh -c 'echo $0-$1' p
+expr 1 + 2; expr 2 '*' 3 + 1; expr 7 / 2; expr 7 % 2; expr a = a; expr 1 '>' 2; echo $?; expr abc : 'a\(.\)c'; expr abcd : 'ab'; expr '(' 1 + 2 ')' '*' 3; expr 0 '|' 5; expr 1 '&' 0; echo $?; expr x : y; echo $?
+#### grep
+printf 'foo\nbar\nFoo bar\nbaz\n' > f; grep foo f; grep -i foo f; grep -v ba f; grep -c ba f; grep -n bar f; grep -E 'foo|baz' f; grep '^b' f; grep 'r$' f; grep -w bar f; grep -x bar f; grep -o 'ba.' f; grep -q zzz f; echo $?; grep -l foo f; grep -e foo -e baz f; grep 'ba[rz]' f; echo 'a.b' | grep -F .; grep -A1 foo f; grep -B1 baz f; grep 'o\{2\}' f; grep nofile /nonexistent 2>/dev/null; echo $?; grep foo f /dev/null; echo aXb | grep -E 'a(X|Y)b'; echo abab | grep '\(ab\)\1'; rm f
+#### misc
+basename /a/b.c .c; basename /a/b/; dirname /a/b/c; dirname a; dirname /a; printf 'hello' | cksum; mkdir -p x/y; ln -s y x/l; (cd x/l && basename "$(pwd -P)"); basename "$(readlink x/l)"; rm -r x; t=$(mktemp -d); [ -d "$t" ] && echo ok; rmdir "$t"; t=$(mktemp ./abc.XXXXXX); case $t in ./abc.??????) echo ok;; esac; rm "$t"
+echo a | tee f; cat f; echo b | tee -a f >/dev/null; cat f; rm f; env -i A=1 env; A=5 env -u A sh -c 'echo "[$A]"'; nohup echo nh 2>/dev/null | cat; printf 'abc' | od -An -tx1 | tr -d ' \n'; echo; printf 'a\nb\n' | od -c | sed 's/  */ /g;s/ $//'
+#### fifo
+mkfifo p; [ -p p ] && echo fifo; echo hi > p & cat p; wait; (cat p > out) & exec 3> p; echo a >&3; echo b >&3; exec 3>&-; wait; cat out; rm p out
+mkfifo p; exec 4<> p; echo x >&4; read y <&4; echo "$y"; exec 4>&-; ls -l p | cut -c1; rm p
+mkfifo p; exec 4<> p; readlink /dev/fd/4 >/dev/null || :; exec 4>&-; rm p; echo a | { ls -l /dev/fd/ >/dev/null; cat; }

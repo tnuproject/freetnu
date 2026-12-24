@@ -1,0 +1,133 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt KILL 1
+.Os
+.Sh NAME
+.Nm kill
+.Nd send a signal to processes
+.Sh SYNOPSIS
+.Nm
+.Op Fl s Ar signal | Fl Ns Ar number
+.Ar pid ...
+.Nm
+.Fl l
+.Sh DESCRIPTION
+.Nm
+sends a signal to each process whose process ID is given.
+The default signal is
+.Dv SIGTERM
+(15), which asks a process to end;
+.Dv SIGKILL
+(9) ends it without asking.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl l
+Print the signals that have names here
+.Po
+.Dv SIGHUP
+1,
+.Dv SIGINT
+2,
+.Dv SIGKILL
+9,
+.Dv SIGTERM
+15
+.Pc
+and exit.
+.It Fl s Ar signal
+Send
+.Ar signal ,
+which is a number or one of the names
+.Cm HUP ,
+.Cm INT ,
+.Cm KILL
+and
+.Cm TERM
+in capitals, with or without
+.Cm SIG
+before it.
+Anything else is taken as
+.Cm TERM .
+.It Fl Ns Ar number
+Send the signal with that number:
+.Ql kill -9 1234 .
+The option may also stand between the process IDs and then holds for
+the ones after it.
+.El
+.Pp
+A
+.Ar pid
+is a decimal number.
+A negative number is read as
+.Fl Ns Ar number ,
+so a process group cannot be named; only the
+.Ar pid
+0 stands for a group, the one
+.Nm
+itself is in.
+Any signal number is passed to the kernel as it is.
+.Pp
+Only the superuser may signal the processes of other users.
+.Pp
+.Xr tsh 1
+has no builtin
+.Nm ;
+job numbers such as
+.Ql %1
+are not understood.
+.Sh EXIT STATUS
+.Ex -std
+Without a
+.Ar pid
+nothing is done and the status is 0.
+.Sh EXAMPLES
+End a program that does not react any more:
+.Pp
+.Dl kill -9 1234
+.Pp
+Ask a daemon to end by name of the signal:
+.Pp
+.Dl kill -s TERM 310
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "kill: word: arguments must be process IDs"
+An operand is not a number.
+.It "kill: (pid): No such process"
+The signal could not be sent, for the reason shown.
+.El
+.Sh COMPATIBILITY
+Signal names after a dash
+.Pq Ql "kill -KILL pid" ,
+names other than the four above, negative process IDs, job numbers and
+.Ql "kill -l number"
+are missing.
+.Sh SEE ALSO
+.Xr killall 1 ,
+.Xr pgrep 1 ,
+.Xr pkill 1 ,
+.Xr ps 1
+.Sh BUGS
+A signal name after a dash is not refused.
+Its letters are read as options and ignored, and
+.Dv SIGTERM
+is sent:
+.Ql "kill -KILL 1234"
+and
+.Ql "kill -HUP 1234"
+both send signal 15.
+If the word contains a lower-case
+.Ql l ,
+the list of
+.Fl l
+is printed instead and nothing is sent.
+.Pp
+An unknown name after
+.Fl s ,
+such as
+.Cm STOP
+or
+.Cm USR1 ,
+sends
+.Dv SIGTERM
+without a message.

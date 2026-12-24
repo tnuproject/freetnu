@@ -22,6 +22,17 @@ pub const QUEUE: &str = "/etc/freetnu/firstboot";
 /// what older installers wrote (`mirror`, `src`)
 pub const OLD_QUEUE: &str = "/etc/firstboot-fetch";
 pub const LIVE: &str = "/etc/freetnu/live";
+
+/// The user of the live system: a distribution made with maketnu names its own
+/// in a line `user=NAME` of that file.
+pub fn live_user() -> String {
+    fs::read_to_string(LIVE).unwrap_or_default().lines().find_map(|l| l.strip_prefix("user=").map(|u| String::from(u.trim()))).filter(|u| !u.is_empty() && !u.contains('/')).unwrap_or_else(|| String::from("liveuser"))
+}
+
+/// The name of the system: FreeTNU, or that of a distribution made from it
+pub fn system_name() -> String {
+    fs::read_to_string("/etc/os-release").unwrap_or_default().lines().find_map(|l| l.strip_prefix("NAME=").map(|n| String::from(n.trim_matches('"')))).filter(|n| !n.is_empty()).unwrap_or_else(|| String::from("FreeTNU"))
+}
 const SYSCTL: &str = "/etc/sysctl.d/10-profile.conf";
 /// packages tnu-setup itself installed, one file per profile, role or application
 const RECORDS: &str = "/var/lib/freetnu/setup";
@@ -268,7 +279,7 @@ impl Pkgs {
         let kept = self.needs(&kept);
         let base: BTreeSet<String> = fs::read_to_string(&format!("{}/base-files", DATA)).unwrap_or_default().lines().map(String::from).collect();
         cand.retain(|n| self.installed.contains_key(n) && !kept.contains(n)
-            && !fs::read_to_string(&format!("/var/tpkg/installed/{}/files", n)).unwrap_or_default().lines().any(|f| f.starts_with("/bin/") || f.starts_with("/sbin/") || base.contains(f)));
+            && !fs::read_to_string(&format!("/var/tpkg/installed/{}/files", n)).unwrap_or_default().lines().any(|f| base.contains(f) && sys::lstat(&format!("{}{}", REPLACED, f)).is_err()));
         loop {
             let used: Vec<String> = cand.iter().filter(|c| self.installed.iter().any(|(n, d)| !cand.contains(n) && d.contains(c))).cloned().collect();
             if used.is_empty() { break; }
@@ -635,4 +646,38 @@ fn firewall(open: bool, port: &str, warnings: &mut Vec<String>) {
 pub fn report(warnings: &[String]) -> i32 {
     for w in warnings { eprintln!("\x1b[1;33mwarning:\x1b[0m {}", w); }
     if warnings.is_empty() { println!("\n\x1b[1;32mDone.\x1b[0m"); 0 } else { println!("\nDone, with {} warning(s).", warnings.len()); 1 }
+}
+
+/// What /etc held as shipped: `sha256  path` per file (tools/build_rootfs.py)
+pub const ETC_SUMS: &str = "/usr/share/freetnu/etc.sums";
+
+/// Files of /etc that an installed system has in another form than the live
+/// one: sysinstall writes them, and an update must bring them in the same form.
+/// Files of the base system that packages have replaced (tpkg).
+pub const REPLACED: &str = "/var/tpkg/base";
+
+pub const INSTALLED_FORMS: [&str; 5] = ["etc/issue", "etc/motd", "etc/os-release", "etc/bootd/tmpfiles.conf", "etc/tpkg/sources.list"];
+
+/// The form on an installed system of the live system's file `path` (no leading /).
+pub fn installed_form(path: &str, live: &str) -> Option<String> {
+    let keep = |f: &dyn Fn(&str) -> bool| -> String { live.lines().filter(|l| f(l)).map(|l| format!("{}\n", l)).collect() };
+    Some(match path {
+        "etc/issue" => format!("\x1b[1;36m{}\x1b[0m \\r — \\s \\m (\\l)\n\n", system_name()),
+        "etc/motd" => keep(&|l| !l.contains("sysinstall")).replace(" — live system", "").replace(" - live system", ""),
+        "etc/os-release" => keep(&|l| l != "BUILD_ID=live"),
+        "etc/bootd/tmpfiles.conf" => { let home = format!("/home/{}", live_user()); keep(&|l| !l.split_whitespace().any(|w| w == home)) }
+        "etc/tpkg/sources.list" => live.lines().map(|l| if l.contains("live medium") { "# Local repository: a mirror made with 'tpkg mirror' (offline installs).\n".into() } else { format!("{}\n", l) }).collect(),
+        _ => return None,
+    })
+}
+
+/// The list of shipped files (etc.sums) with the installed forms' checksums.
+pub fn installed_sums(sums: &str, live: impl Fn(&str) -> Option<String>) -> String {
+    sums.lines().map(|l| match l.split_once("  ") {
+        Some((_, p)) if INSTALLED_FORMS.contains(&p) => match live(p).and_then(|t| installed_form(p, &t)) {
+            Some(t) => format!("{}  {}\n", crate::sha256::hex(t.as_bytes()), p),
+            None => format!("{}\n", l),
+        },
+        _ => format!("{}\n", l),
+    }).collect()
 }

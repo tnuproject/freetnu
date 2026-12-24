@@ -33,20 +33,18 @@ At boot, `/etc/bootd/scripts/network.sh` runs `wifi auto -q` and then
 
 ## The 802.11 stack
 
-`kernel/src/net/wlan/` is modelled on FreeBSD's net80211: a per-interface
-VAP with the station state machine (INIT → SCAN → AUTH → ASSOC → handshake →
-RUN), active scanning across 2.4 and 5 GHz channels, open-system
-authentication, association with an RSN IE, an in-kernel WPA2-PSK supplicant
-(PBKDF2 passphrase → PMK, 4-way handshake, group-key handshake, AES key unwrap)
-and software CCMP. Drivers move raw 802.11 frames; "softmac" ones (wlsim) also let
-the stack hop channels, firmware-driven ones (iwx) implement the `hw_scan`,
-`join_bss` and `assoc_done` hooks of `WlanDriver` instead; the stack turns Ethernet frames into 802.11 data frames (LLC/SNAP)
-and back, so IPv4/IPv6, DHCP, SLAAC and sockets work unchanged on `wlan0`.
+Scanning, association, WPA2 (4-way and group-key handshakes), encryption,
+802.11n/ac/ax rates and aggregation are OpenBSD's net80211(9), and so are the
+drivers below it: both are compiled into the kernel from OpenBSD's sources
+(`kernel/compat/bsd`, unchanged but for blocks marked `__FreeTNU__`). What
+OpenBSD's `ifconfig join` does is in `compat/bsd/freetnu/if_wlan.c`, for the
+`wifi` command and the desktop's network manager. Frames enter and leave
+FreeTNU's own network stack as Ethernet frames, so IPv4/IPv6, DHCP, SLAAC and
+sockets work on `wlan0` as on a cable. Every wireless interface is `wlanN`.
 
-Supported: open networks, WPA2-Personal (CCMP). Not yet: WPA3-SAE,
-WPA2-Enterprise (802.1X/EAP), TKIP-only networks, WEP (deliberately
-refused: insecure), 802.11n/ac aggregation and rate control (these
-belong in the drivers).
+Supported: open networks and WPA2-Personal (CCMP), with protected management
+frames. Not yet: WPA3-only networks (a network in WPA2/WPA3 transition mode
+works), WPA2-Enterprise (802.1X/EAP). Refused: WEP, and WPA1/TKIP.
 
 ## Hardware: the BSD driver database
 
@@ -75,78 +73,65 @@ and listed by `wifi hw` and `/proc/wlandevs`.
 
 ## Native drivers
 
-`drivers::wlan::PORTED` lists the chip families that have a native driver;
-every other recognized adapter is reported but not driven.
+All of OpenBSD's wireless drivers, PCI and USB (`drivers::wlan::PORTED`):
 
-### iwx: Intel Wi-Fi 6 / 6E
-
-`kernel/src/drivers/net/iwx/` is a port of OpenBSD's `iwx(4)`
-(if_iwx.c, ISC licence). It drives:
-
-| Adapter | PCI IDs | Firmware |
+| Maker | Drivers | Chips |
 |---|---|---|
-| Wi-Fi 6 AX200 | 8086:2723 | `iwx-cc-a0-77` |
-| Wi-Fi 6 AX201, 9560/9461/9462 CNVi on Qu/QuZ platforms | 8086:02f0, 06f0, a0f0, 34f0, 3df0, 4df0, 43f0 | `iwx-Qu*-{hr,jf}-b0-77` (picked from the silicon and RF revisions) |
-| Wi-Fi 6E AX210 | 8086:2725 | `iwx-ty-a0-gf-a0-77` + `.pnvm` |
-| Wi-Fi 6E AX211 / AX411 / Killer 1675-1690 | 8086:2726, 51f0, 51f1, 54f0, 7a70, 7af0, 7f70 | `iwx-so-a0-gf-a0-77` (`gf4` for Killer) + `.pnvm` |
+| Intel | ipw iwi wpi iwn iwm iwx | from PRO/Wireless 2100 to Wi-Fi 7 cards in Wi-Fi 6E mode: 3945, 4965, 5000, 6000, 7260, 8265, 9560, AX200, AX201, AX210, AX211 |
+| Realtek | rtw rtwn urtw urtwn rsu | RTL8180, 8185, 8187; 8188CE, 8192CE, 8188EE, 8723AE; USB 8188CU/EU, 8192CU/EU, 8188SU, 8192SU |
+| Qualcomm/Atheros | ath athn otus uath qwx qwz | AR5xxx, AR9xxx, AR9271; Wi-Fi 6 QCA6390, WCN6855; Wi-Fi 7 WCN7850 |
+| MediaTek/Ralink | ral ural rum run mtw mwx | RT2500 to RT5390, MT7601U, MT7921, MT7922, MT7925 |
+| Broadcom | bwi bwfm | BCM43xx AirForce, FullMAC PCIe and USB |
+| Others | malo acx pgt upgt atw atu wi an zyd | Marvell 88W8335, TI, Prism, ADMtek, Atmel, WaveLAN, Aironet, ZyDAS |
 
-Meteor Lake adapters (8086:7e40) need the newer MLD firmware interface and are
-not supported yet.
+Recognized but without a driver, because OpenBSD has none: Realtek
+RTL8821CE, 8822BE/CE, 8723DE, 8852AE/BE/CE, 8922AE (FreeBSD's rtw88 and
+rtw89), Qualcomm Atheros QCA6174, QCA9377, QCA988x (ath10k), Marvell's Wi-Fi 5
+and MediaTek MT7615/MT7663. `wifi hw` says so.
 
-The firmware comes preinstalled (package `iwx-firmware`, on the ISO and on
-installed systems, kept up to date by OTA). If it was removed, install it again
-over a wired Ethernet connection:
+### Firmware
 
-```bash
-sudo tpkg install iwx-firmware
-```
+Most chips need firmware, in `/lib/firmware`. Three packages have it, and all
+three are in every edition:
 
-The package installs Intel's redistributable images (linux-firmware tag
-20241210, SHA-256 pinned) as `/lib/firmware/iwx/iwx-*`. The driver notices
-them within a few seconds, starts the firmware and `wlan0` is ready: `wifi
-scan`, `wifi connect <ssid>`. No reboot needed.
+| Package | For |
+|---|---|
+| `iwx-firmware` | Intel Wi-Fi 6 and 6E |
+| `wifi-firmware` | the other Intel cards, MediaTek, Broadcom, Qualcomm (from linux-firmware, fixed by SHA-256) |
+| `bsd-firmware` | Ralink, Realtek, and Ethernet cards that need some (built from OpenBSD's sources) |
 
-What the driver does: PCIe bring-up and power gating, firmware loading through
-the context-info DMA interface (gen2 for AX200/AX201, gen3 with image loader
-and platform NVM for AX210/AX211), the command queue, the RX ring, the
-management/data TX queue, NVM and regulatory (LAR) channel list,
-firmware-driven 2.4/5 GHz scanning (UMAC scan), PHY/MAC/binding/station
-contexts, session protection during association, power and multicast setup,
-firmware rate control (legacy OFDM/CCK rates). WPA2 runs in FreeTNU's stack
-(software CCMP), so the firmware never sees keys. A firmware crash or rfkill
-restarts the adapter and the stack reconnects by itself.
+ipw, iwi, malo, acx, pgt, upgt, atu, bwi and Apple's
+Broadcom cards need files whose licence does not allow us to ship them, or
+that we do not have: `dmesg | grep firmware` names the file, which goes in
+`/lib/firmware`.
 
-Not yet: 802.11n/ac/ax rates and aggregation (throughput is limited to
-legacy rates, up to 54 Mbit/s), 6 GHz channels, hardware crypto, power
-saving, MSI-X interrupts (the driver is polled from the 1 kHz timer).
+### What has been tested
 
-**Testing status:** the driver compiles against layouts generated from
-OpenBSD's headers (`tools/iwxgen/iwxgen.py`), the firmware files and command
-versions were checked offline, and the shared 802.11 path is tested end to end
-with `wlansim`. It has **not yet run on real Intel hardware**: there is no
-emulator for these chips. If it fails on your machine, `dmesg | grep iwx`
-shows the step that failed; please open an issue with that output and
-`lspci -nn`. Boot with `iwx=off` to disable the driver.
+The whole path (scan, WPA2, a wrong passphrase, DHCP, traffic with aggregated
+frames) runs in every test build on a simulated radio below OpenBSD's
+net80211. **No real wireless card has run these drivers on FreeTNU yet.** If
+yours does not work, please open an issue with `dmesg` and `lspci -nn`; the
+kernel options for finding out more:
 
-### Others
+- `wlandebug`: every state change of net80211 in `dmesg`;
+- `iwx=rust`: the older driver of our own for Intel Wi-Fi 6 (54 Mbit/s at most);
+- `iwx=off`: no driver for Intel Wi-Fi 6 (the boot menu has an entry for it).
 
-The remaining families (3,000 to 15,000 lines of C each, plus firmware) are
-ported one at a time; the planned order follows how common the hardware is:
-iwm (older Intel), rtwn/urtwn and run (USB dongles, which also need USB bulk
-transfers in the xHCI driver), athn, bwfm, mwx/mt76, rtw88/rtw89, qwx.
+## USB network adapters and phones
 
-Until your chip is ported, use wired Ethernet (USB network adapters and phone
-tethering need USB bulk transfers, not supported yet).
-
-Right after boot the driver loads the firmware from disk; `wifi status` and
-`wifi scan` wait for it (a few seconds). `dmesg | grep -i firmware` shows the
-files the kernel loaded, `dmesg | grep -i iwx` how the adapter started.
+The same way, all of OpenBSD's: ASIX AX88172/178/179 (axe, axen), Realtek
+RTL8150, 8152, 8153, 8156 (url, ure), Aquantia (uaq), SMSC and Microchip
+(smsc, mue), Moschip (mos), Davicom (udav), ADMtek (aue), CATC (cue), Kawasaki
+(kue), and by class CDC Ethernet, NCM and RNDIS (cdce, uncm, urndis): most
+phones sharing their connection by USB. An adapter may be plugged in at any
+time: it gets an address by itself (`dhclient -w`, the network service).
 
 ## Testing without hardware: the `wlansim` radio
 
 Boot the menu entry **"FreeTNU Live (WiFi test radio)"**, or add `wlansim` to
 the kernel command line. It attaches `wlan0`, a simulated radio (like Linux's
-mac80211_hwsim or FreeBSD's wtap) with two access points:
+mac80211_hwsim) with a small driver of its own below OpenBSD's net80211, and
+two access points:
 
 | SSID | Channel | Security | Network |
 |---|---|---|---|
@@ -164,13 +149,3 @@ ping 192.168.77.1
 
 This exercises the whole stack end to end, including the wrong-passphrase path
 (the AP logs a bad MIC and `wifi` reports the failure).
-
-## Intel adapters start on first use
-
-The iwx driver recognizes the adapter at boot but brings it up (loads the
-firmware into it) only at the first `wifi` command, or at boot when a network
-is saved in `/etc/wlan.conf`. A problem during bring-up can therefore not
-stop the machine from booting. If the machine still hangs at boot, the boot
-menu entry "no Intel Wi-Fi driver" (`iwx=off debug`) turns the driver off and
-keeps the kernel log on screen. While the adapter is not ready, the kernel
-log (`dmesg | grep iwx`) gets a line every 30 s saying why.

@@ -1,0 +1,81 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TOP 1
+.Os
+.Sh NAME
+.Nm top
+.Nd show the processes that used the most CPU time
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+fills the screen with a summary of the system and a table of processes,
+and draws it again every second until it is ended with a key.
+There are no options; arguments are ignored.
+.Pp
+The first line shows the date and time, the time since boot, the number
+of processes, and the name and release of the kernel.
+The second shows the memory in MiB (total, free, used) and how much of
+the kernel heap is in use.
+.Pp
+The table holds the 30 processes that have used the most CPU time since
+they started, the largest first.
+Its columns are:
+.Bl -tag -width "COMMAND"
+.It PID
+The process ID.
+.It USER
+The owner; the numeric ID if
+.Xr passwd 5
+has no name for it.
+.It S
+The state:
+.Ql R
+running or ready to run,
+.Ql S
+waiting,
+.Ql Z
+ended and not yet collected by its parent.
+.It TIME+
+The CPU time used, in seconds and hundredths.
+.It RES
+The memory the process has in use (resident), in KiB.
+.It COMMAND
+The name of the program.
+.El
+.Pp
+The keys are read from the controlling terminal:
+.Bl -tag -width "Ctrl-C"
+.It Ic q
+Quit.
+.It Ic Ctrl-C
+Quit.
+.El
+.Pp
+Every other key is ignored.
+On exit the screen is cleared and the terminal modes are restored.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /dev/tty
+Where the keys are read.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0.
+.Sh COMPATIBILITY
+There is no batch mode, no option and no interactive command other than
+quitting.
+The table cannot be sorted differently, has no column for the share of
+the CPU a process is using now, and does not adapt to the height of the
+terminal.
+.Sh SEE ALSO
+.Xr free 1 ,
+.Xr kill 1 ,
+.Xr ps 1 ,
+.Xr uptime 1
+.Sh BUGS
+At most 256 processes are looked at.
+.Pp
+Without a controlling terminal
+.Nm
+can only be ended by a signal.

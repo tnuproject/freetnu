@@ -1,0 +1,14 @@
+# running out of memory: the program that eats it dies, the system goes on (tests/progs/eatmem.c); try -m 256M, 512M and 2G
+#   tests/progs/build.sh; QS_PORT=4690 python3 tools/qemu_script.py build/freetnu.iso tests/qemu/oom.txt --out build/test/oom.log --qemu-args "-cpu max -drive file=build/test/progs/progs.img,format=raw,if=ide,index=1"
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/p; mount /dev/sda /mnt/p; free -m; /mnt/p/eatmem; /mnt/p/eatmem fork; /mnt/p/eatmem file; free -m; dmesg | tail -4; echo E"ND"\n
+WAIT EAT-OK
+WAIT EAT-OK
+WAIT FILE-OK
+WAIT END
+SEND poweroff\n
+SLEEP 2

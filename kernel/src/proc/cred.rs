@@ -24,8 +24,10 @@ pub const CAP_NET_ADMIN: u32 = 12;
 pub const CAP_NET_RAW: u32 = 13;
 pub const CAP_IPC_OWNER: u32 = 15;
 pub const CAP_SYS_CHROOT: u32 = 18;
+pub const CAP_SYS_PTRACE: u32 = 19;
 pub const CAP_SYS_ADMIN: u32 = 21;
 pub const CAP_SYS_BOOT: u32 = 22;
+pub const CAP_SYS_NICE: u32 = 23;
 pub const CAP_SYS_RESOURCE: u32 = 24;
 pub const CAP_SYS_TIME: u32 = 25;
 pub const CAP_SYSLOG: u32 = 34;
@@ -244,7 +246,7 @@ pub fn may_signal(me: &Process, t: &Process, sig: u32) -> bool {
 /// passed to a more privileged program must not gain its rights.
 pub struct MapFile { pub what: MapKind, ns: UserNsRef, cred: Cred, uid: u32, gid: u32, opener: UserNsRef }
 #[derive(Clone, Copy, PartialEq)]
-pub enum MapKind { Uid, Gid, Setgroups }
+pub enum MapKind { Uid, Gid, Setgroups, /** the name of a thread */ Comm(u32), /** oom_score_adj, oom_adj */ OomAdj(u32, bool), /** log faults that programs handle */ FaultTrace }
 
 impl MapFile {
     pub fn open(what: MapKind, pid: u32) -> Option<MapFile> {
@@ -255,6 +257,30 @@ impl MapFile {
     fn can(&self, target: &UserNsRef, cap: u32) -> bool { cred_cap(&self.cred, self.uid, &self.opener, target, cap) }
 
     pub fn write(&self, off: u64, data: &[u8]) -> i64 {
+        if let MapKind::Comm(tid) = self.what {
+            // a thread of one's own process: pthread_setname_np
+            let me = with_current(|p| p.tgid);
+            let text = alloc::string::String::from_utf8_lossy(data);
+            let mut g = super::PROCS.lock();
+            let Some(p) = g.get_mut(&tid) else { return -3 };
+            if p.tgid != me { return -22; }
+            p.name = text.trim_end_matches(|c| c == '\n' || c == '\0').chars().take(15).collect();
+            return data.len() as i64;
+        }
+        if let MapKind::OomAdj(pid, old) = self.what {
+            let Some(v) = core::str::from_utf8(data).ok().and_then(|t| t.trim_matches(|c: char| c.is_whitespace() || c == '\0').parse::<i32>().ok()) else { return -22 };
+            if if old { !(-17..=15).contains(&v) } else { !(-1000..=1000).contains(&v) } { return -22; }
+            let v = if !old { v } else if v == 15 { 1000 } else { v * 1000 / 17 };
+            let mut g = super::PROCS.lock();
+            let Some(tgid) = g.get(&pid).map(|p| p.tgid) else { return -3 };
+            let Some(p) = g.get_mut(&tgid) else { return -3 };
+            // less likely than it was set to be: only with the right to
+            if v < p.oom_min && !cred_cap(&self.cred, self.uid, &self.opener, &None, CAP_SYS_RESOURCE) { return -13; }
+            if cred_cap(&self.cred, self.uid, &self.opener, &None, CAP_SYS_RESOURCE) { p.oom_min = v; }
+            p.oom_adj = v;
+            return data.len() as i64;
+        }
+        if self.what == MapKind::FaultTrace { crate::trap::TRACE_FAULTS.store(data.first() == Some(&b'1'), Ordering::Relaxed); return data.len() as i64; }
         if off != 0 || data.len() >= 4096 { return -22; }
         let Ok(text) = core::str::from_utf8(data) else { return -22 };
         let Some(u) = &self.ns else { return -1 }; // the initial namespace's are fixed

@@ -1,8 +1,11 @@
 //! System snapshots, rollback and backups.
 //!
-//! A snapshot is a copy of the tracked trees in /.snapshots/<id>/ (on the
-//! ext3 root of installed systems, in RAM on the live system). Native
-//! copy-on-write snapshots will come with TNUFS.
+//! A snapshot is a copy of the tracked trees in /.snapshots/<id>/. The ones
+//! tpkg and tnu-update take before they change the system are different: they
+//! hold the system only, never /home, /root or the data in /var (going back
+//! must not lose what people wrote since), and the programs in them are hard
+//! links, which take no space: updates put new files in place of the old ones
+//! and never write into them. The last KEEP of each kind stay.
 use crate::{fs, sys, time};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -10,6 +13,28 @@ use alloc::vec::Vec;
 
 pub const SNAP_DIR: &str = "/.snapshots";
 pub const TRACKED: [&str; 8] = ["/etc", "/home", "/root", "/Applications", "/var", "/usr", "/bin", "/sbin"];
+
+/// Of an automatic snapshot: tree, and is it linked rather than copied
+const SYSTEM: [(&str, bool); 6] = [("/etc", false), ("/var/tpkg", false), ("/Applications", true), ("/usr", true), ("/bin", true), ("/sbin", true)];
+const KEEP: usize = 3;
+
+/// Like `fs::copy_tree`, with hard links in place of copies. Returns the bytes
+/// that had to be copied.
+fn link_tree(from: &str, to: &str) -> Result<u64, i64> {
+    let st = sys::lstat(from)?;
+    if st.is_link() { if let Ok(t) = sys::readlink(from) { sys::symlink(&t, to); } return Ok(0); }
+    if !st.is_dir() {
+        if sys::link(from, to) >= 0 { return Ok(0); }
+        fs::copy_file(from, to)?;
+        return Ok(st.size);
+    }
+    fs::mkdir_p(to, st.mode & 0o7777)?;
+    sys::chmod(to, st.mode & 0o7777);
+    if sys::geteuid() == 0 { sys::chown(to, st.uid, st.gid); }
+    let mut n = 0;
+    for e in fs::read_dir(from)? { n += link_tree(&fs::join(from, &e.name), &fs::join(to, &e.name))?; }
+    Ok(n)
+}
 
 #[derive(Clone, Debug)]
 pub struct Snapshot { pub id: u32, pub name: String, pub kind: String, pub date: u64, pub desc: String, pub bytes: u64 }
@@ -40,15 +65,26 @@ pub fn create(name: &str, kind: &str, desc: &str, mut progress: impl FnMut(&str)
     let base = format!("{}/{}", SNAP_DIR, id);
     fs::mkdir_p(&base, 0o700).map_err(|e| String::from(sys::strerror(e)))?;
     let mut bytes = 0;
-    for t in TRACKED.iter() {
+    let trees: Vec<(&str, bool)> = if kind == "manual" { TRACKED.iter().map(|t| (*t, false)).collect() } else { SYSTEM.to_vec() };
+    for (t, link) in trees {
         if !fs::exists(t) { continue; }
         progress(t);
-        fs::copy_tree(t, &format!("{}{}", base, t)).map_err(|e| format!("{}: {}", t, sys::strerror(e)))?;
-        bytes += tree_size(t);
+        let to = format!("{}{}", base, t);
+        let _ = fs::mkdir_p(&fs::dirname(&to), 0o755);
+        let r = if link { link_tree(t, &to) } else { fs::copy_tree(t, &to).map(|_| tree_size(t)) };
+        match r {
+            Ok(n) => bytes += n,
+            // half a snapshot is none, and the disk may be full
+            Err(e) => { let _ = fs::remove_all(&base); return Err(format!("{}: {}", t, sys::strerror(e))); }
+        }
     }
     let date = time::now();
-    let info = format!("name={}\ntype={}\ndate={}\ndescription={}\nbytes={}\nbackend=ramfs-copy\n", name, kind, date, desc, bytes);
+    let info = format!("name={}\ntype={}\ndate={}\ndescription={}\nbytes={}\nbackend=copy\n", name, kind, date, desc, bytes);
     let _ = fs::write(&format!("{}/info", base), info.as_bytes());
+    if kind != "manual" {
+        let old: Vec<u32> = list().iter().filter(|s| s.kind == kind).map(|s| s.id).collect();
+        for i in &old[..old.len().saturating_sub(KEEP)] { let _ = delete(*i); }
+    }
     Ok(Snapshot { id, name: name.to_string(), kind: kind.to_string(), date, desc: desc.to_string(), bytes })
 }
 
@@ -65,13 +101,16 @@ pub fn rollback(id: u32, mut progress: impl FnMut(&str)) -> Result<(), String> {
     if !fs::exists(&format!("{}/info", base)) { return Err(format!("snapshot {} does not exist", id)); }
     let trash = format!("{}/.trash-{}", SNAP_DIR, time::now());
     let _ = fs::mkdir_p(&trash, 0o700);
-    for t in TRACKED.iter() {
+    let auto = !list().iter().any(|s| s.id == id && s.kind == "manual");
+    let trees: Vec<(&str, bool)> = if auto && !fs::exists(&format!("{}/home", base)) { SYSTEM.to_vec() } else { TRACKED.iter().map(|t| (*t, false)).collect() };
+    for (t, link) in trees.iter() {
         let src = format!("{}{}", base, t);
         if !fs::exists(&src) { continue; }
+        let _ = fs::mkdir_p(&fs::dirname(&format!("{}{}", trash, t)), 0o700);
         progress(t);
         let moved = format!("{}{}", trash, t);
         if fs::exists(t) { let r = sys::rename(t, &moved); if r < 0 { return Err(format!("{}: {}", t, sys::strerror(r))); } }
-        if let Err(e) = fs::copy_tree(&src, t) {
+        if let Err(e) = if *link { link_tree(&src, t).map(|_| ()) } else { fs::copy_tree(&src, t) } {
             // put the old tree back if the restore failed
             let _ = fs::remove_all(t);
             sys::rename(&moved, t);

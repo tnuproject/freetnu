@@ -1,0 +1,42 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt BASE64 1
+.Os
+.Sh NAME
+.Nm base64
+.Nd encode and decode base64
+.Sh SYNOPSIS
+.Nm
+.Op Fl di
+.Op Fl w Ar columns
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+prints each
+.Ar file ,
+or the standard input, in base64, in lines of 76 characters.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl d , D , -decode
+Decode instead.
+.It Fl i , -ignore-garbage
+When decoding, skip characters that are not of the alphabet.
+.It Fl w Ar columns , Fl -wrap Ns = Ns Ar columns
+The length of the lines.
+With 0 there are no line breaks, not even at the end.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+.Dl echo aGVsbG8K | base64 -d
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "base64: invalid input"
+What is to be decoded is not base64.
+.El
+.Sh SEE ALSO
+.Xr base32 1 ,
+.Xr xxd 1
+.Sh STANDARDS
+RFC 4648.

@@ -1,0 +1,71 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt XARGS 1
+.Os
+.Sh NAME
+.Nm xargs
+.Nd run a command with arguments read from the standard input
+.Sh SYNOPSIS
+.Nm
+.Op Ar command Op Ar argument ...
+.Sh DESCRIPTION
+.Nm
+reads the standard input to its end, splits it into words at blanks,
+tabs and newlines, and runs
+.Ar command
+once with its
+.Ar argument Ns s
+followed by all the words.
+Without
+.Ar command ,
+.Xr echo 1
+is run.
+.Pp
+Quotes and backslashes in the input have no special meaning, so a word
+cannot contain white space.
+The command is also run when the input holds no word.
+.Pp
+There are no options: the first argument is always the command, also
+when it begins with a dash.
+.Ar command
+is looked for in
+.Ev PATH
+unless it contains a slash.
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev PATH
+Where
+.Ar command
+is searched; see
+.Xr which 1 .
+.El
+.Sh EXIT STATUS
+.Nm
+exits with the status of
+.Ar command ,
+or with 128 plus the number of the signal that killed it.
+It exits 127 if the command was not found or could not be executed, and
+126 if no process could be created.
+.Sh EXAMPLES
+Remove the files a search finds:
+.Pp
+.Dl find /tmp -name '*.core' | xargs rm -f
+.Sh COMPATIBILITY
+None of the options of other systems is there, among them
+.Fl 0 ,
+.Fl I ,
+.Fl L ,
+.Fl n ,
+.Fl P ,
+.Fl r
+and
+.Fl t .
+The words are never spread over several runs of the command: input that
+does not fit on one command line makes the command fail with
+.Dq Argument list too long .
+.Sh SEE ALSO
+.Xr echo 1 ,
+.Xr find 1 ,
+.Xr tsh 1
+.Sh BUGS
+A command that is not found gives status 127 without a message.

@@ -1,0 +1,34 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt TASKSET 1
+.Os
+.Sh NAME
+.Nm taskset
+.Nd choose the CPUs a process may run on
+.Sh SYNOPSIS
+.Nm
+.Op Fl c
+.Ar mask | list
+.Ar command Op Ar argument ...
+.Nm
+.Fl p
+.Op Fl c
+.Op Ar mask | list
+.Ar pid
+.Sh DESCRIPTION
+Runs a command on some CPUs only, or shows or changes the CPUs of a process.
+.Ar mask
+is in hexadecimal, bit 0 for CPU 0;
+.Ar list
+looks like
+.Li 0,2-3 .
+.Bl -tag -width Ds
+.It Fl c
+CPUs are given as a list.
+.It Fl p
+Work on a running process.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr nproc 1

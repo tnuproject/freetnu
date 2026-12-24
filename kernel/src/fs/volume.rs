@@ -230,6 +230,7 @@ pub fn mount_opts(vol: u16) -> (bool, String) {
 
 /// Is `vol` mounted read-only (or gone)?
 pub fn read_only(vol: u16) -> bool {
+    if vol == super::overlay::OVERLAY { return false; } // (its mount says so)
     VOLS.lock().iter().find(|v| v.id == vol).map(|v| v.opts.ro).unwrap_or(true)
 }
 
@@ -313,7 +314,7 @@ pub fn load(node: &Node) {
         let mut g = node.inner.lock();
         if let Kind::Dir(m) = &mut g.kind { for (k, n) in map { m.entry(k).or_insert(n); } }
         g.loaded = true;
-    } else if size >= crate::fs::diskroot::PAGED_MIN {
+    } else if size >= 1 << 20 {
         drop(vols);
         let obj = Arc::new(crate::mm::shm::ShmObj::paged(page_in, (vol as u64) << 40 | disk as u64, size));
         crate::fs::diskroot::register(&obj);

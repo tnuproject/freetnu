@@ -1,0 +1,3 @@
+#!/bin/sh
+# what the kernel runs for an executable NAME.tpkg (/usr/lib/binfmt.d/tpkg.conf)
+exec /usr/bin/tpkg open "$1"

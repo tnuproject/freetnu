@@ -1,0 +1,5 @@
+# what GitHub counts as source: manual pages are documentation, and the C and
+# Python programs under tests/ are not part of the system
+rootfs/usr/share/man/** linguist-documentation
+tests/** linguist-documentation
+site/** linguist-documentation

@@ -1,0 +1,85 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt FILE 1
+.Os
+.Sh NAME
+.Nm file
+.Nd tell what kind of file it is
+.Sh SYNOPSIS
+.Nm
+.Op Fl 0bEhiLNnpsz
+.Op Fl F Ar separator
+.Op Fl f Ar list
+.Op Fl -mime-encoding
+.Op Fl -mime-type
+.Ar
+.Sh DESCRIPTION
+.Nm
+looks at the beginning of each
+.Ar file ,
+up to 256 KiB, and prints what it is: a program and the machine it is for, a
+script and its interpreter, a picture and its size, an archive, a file system,
+text and its encoding, or
+.Dq data .
+.Ql -
+is the standard input.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl 0 , -print0
+End each name with a null byte.
+.It Fl b , -brief
+Do not print the name.
+.It Fl E
+Exit 1 if a file cannot be opened.
+.It Fl F Ar separator , Fl -separator Ns = Ns Ar separator
+Print this after the name instead of a colon.
+.It Fl f Ar list , Fl -files-from Ns = Ns Ar list
+Read names from this file, one on each line.
+.It Fl h , -no-dereference
+Describe a symbolic link itself.
+.It Fl i , I , -mime
+The MIME type and encoding.
+.Fl -mime-type
+and
+.Fl -mime-encoding
+print one of them.
+.It Fl L , -dereference
+Follow symbolic links.
+.It Fl N , -no-pad
+Do not line up the descriptions.
+.It Fl n , -no-buffer
+Write each line out at once.
+.It Fl p , -preserve-date
+Put the time of the last access back.
+.It Fl s , -special-files
+Read block devices too, for the file system on them.
+.It Fl z , -uncompress
+Look into compressed files too.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Everything was looked at.
+A file that cannot be opened is no error without
+.Fl E .
+.It 1
+A wrong use, or see
+.Fl E .
+.El
+.Sh EXAMPLES
+.Dl file -b --mime-type picture.png
+.Pp
+.Dl file -s /dev/sda1
+.Sh COMPATIBILITY
+The kinds are part of the program: there is no
+.Pa magic
+file.
+.Fl 0 , k , n , p
+and
+.Fl z
+are accepted and change nothing; compressed files are not looked into.
+.Sh SEE ALSO
+.Xr ls 1 ,
+.Xr stat 1 ,
+.Xr strings 1

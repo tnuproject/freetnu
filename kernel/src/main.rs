@@ -13,12 +13,21 @@ pub mod limine;
 pub mod mm;
 pub mod net;
 pub mod proc;
+pub mod kthread;
+pub mod compat;
+pub mod ksyms;
+mod kthread_test;
 pub mod syscall;
 pub mod time;
 pub mod trap;
+mod futex;
 mod hardening;
 mod rng;
+mod binfmt;
+mod ptrace;
+mod seccomp;
 pub mod sysctl;
+pub mod kmod;
 pub mod tty;
 pub mod pty;
 
@@ -97,7 +106,12 @@ extern "C" fn kmain() -> ! {
             }
         }
     }
-    let cl = limine::CMDLINE.response().map(|r| String::from(limine::cstr(r.cmdline))).unwrap_or_default();
+    let mut cl = limine::CMDLINE.response().map(|r| String::from(limine::cstr(r.cmdline))).unwrap_or_default();
+    // a virtual machine's host may add options (they come first, so they
+    // win over the boot image's): see drivers/fwcfg.rs
+    if let Some(more) = drivers::fwcfg::file("opt/freetnu.cmdline") {
+        cl = alloc::format!("{} {}", String::from_utf8_lossy(&more).trim(), cl);
+    }
     CMDLINE.call_once(|| cl);
     if cmdline_arg("quiet").is_some() { log::QUIET.store(true, core::sync::atomic::Ordering::Relaxed); }
 
@@ -219,9 +233,10 @@ extern "C" fn kmain() -> ! {
     for d in ["/dev", "/dev/shm", "/dev/pts", "/tmp", "/proc", "/run", "/sys"] { let _ = vfs::mkdir_p(d, 0o755, 0, 0); }
     for (name, dev) in [("console", Device::Console), ("tty", Device::Console), ("tty0", Device::Console),
         ("null", Device::Null), ("zero", Device::Zero), ("random", Device::Random), ("urandom", Device::Random), ("kmsg", Device::Kmsg),
-        ("fb0", Device::Fb), ("kbd", Device::Kbd), ("full", Device::Full), ("tty1", Device::Vt(0)), ("tty2", Device::Vt(1)), ("tty3", Device::Vt(2)), ("tty4", Device::Vt(3)), ("tty5", Device::Vt(4)), ("tty6", Device::Vt(5)), ("ptmx", Device::Ptmx)] {
+        ("fb0", Device::Fb), ("kbd", Device::Kbd), ("full", Device::Full), ("tty1", Device::Vt(0)), ("tty2", Device::Vt(1)), ("tty3", Device::Vt(2)), ("tty4", Device::Vt(3)), ("tty5", Device::Vt(4)), ("tty6", Device::Vt(5)), ("tty7", Device::Vt(6)), ("tty8", Device::Vt(7)), ("tty9", Device::Vt(8)), ("tty10", Device::Vt(9)), ("tty11", Device::Vt(10)), ("tty12", Device::Vt(11)), ("ptmx", Device::Ptmx)] {
         let _ = vfs::create(&alloc::format!("/dev/{}", name), Kind::Dev(dev), 0o666, 0, 0);
     }
+    if drivers::gfxtest::enabled() { let _ = vfs::create("/dev/gfxtest", Kind::Dev(Device::GfxTest), 0o666, 0, 0); }
     // for a devpts mounted elsewhere, whose /dev/ptmx is a link to it
     let _ = vfs::create("/dev/pts/ptmx", Kind::Dev(Device::Ptmx), 0o666, 0, 0);
     if let Ok(n) = vfs::lookup("/dev/shm", true) {
@@ -240,6 +255,8 @@ extern "C" fn kmain() -> ! {
     fs::procfs::init();
     klog!("procfs: mounted on /proc");
     sysctl::init();
+    kmod::init();
+    kmod::init_files();
     drivers::gpu::init();
     drivers::power::init();
     drivers::sound::init();
@@ -268,25 +285,13 @@ extern "C" fn kmain() -> ! {
         // libdrm look up (drmGetDevice: /sys/dev/char/226:0/device/subsystem)
         let _ = vfs::mkdir_p("/dev/dri", 0o755, 0, 0);
         let _ = vfs::create("/dev/dri/card0", Kind::Dev(Device::Dri), 0o666, 0, 27);
-        let _ = vfs::mkdir_p("/dev/dri/by-path", 0o755, 0, 0);
-        let _ = vfs::create("/dev/dri/by-path/platform-simple-framebuffer.0-card", Kind::Symlink(String::from("../card0")), 0o777, 0, 0);
-        let drm = "/sys/devices/platform/simple-framebuffer.0/drm/card0";
-        let _ = vfs::mkdir_p(drm, 0o755, 0, 0);
-        let _ = vfs::create(&alloc::format!("{}/dev", drm), Kind::File(alloc::vec::Vec::from(&b"226:0\n"[..])), 0o444, 0, 0);
-        let _ = vfs::create(&alloc::format!("{}/uevent", drm), Kind::File(alloc::vec::Vec::from(&b"MAJOR=226\nMINOR=0\nDEVNAME=dri/card0\nDEVTYPE=drm_minor\n"[..])), 0o444, 0, 0);
-        let _ = vfs::create(&alloc::format!("{}/device", drm), Kind::Symlink(String::from("../../../simple-framebuffer.0")), 0o777, 0, 0);
-        let _ = vfs::create(&alloc::format!("{}/subsystem", drm), Kind::Symlink(String::from("../../../../../class/drm")), 0o777, 0, 0);
-        let _ = vfs::mkdir_p(&alloc::format!("{}/card0-Unknown-1", drm), 0o755, 0, 0);
-        let _ = vfs::create(&alloc::format!("{}/card0-Unknown-1/status", drm), Kind::File(alloc::vec::Vec::from(&b"connected\n"[..])), 0o444, 0, 0);
-        let _ = vfs::create(&alloc::format!("{}/card0-Unknown-1/enabled", drm), Kind::File(alloc::vec::Vec::from(&b"enabled\n"[..])), 0o444, 0, 0);
-        let _ = vfs::mkdir_p("/sys/class/drm", 0o755, 0, 0);
-        let _ = vfs::create("/sys/class/drm/card0", Kind::Symlink(String::from("../../devices/platform/simple-framebuffer.0/drm/card0")), 0o777, 0, 0);
-        let _ = vfs::create("/sys/class/drm/card0-Unknown-1", Kind::Symlink(String::from("../../devices/platform/simple-framebuffer.0/drm/card0/card0-Unknown-1")), 0o777, 0, 0);
-        let _ = vfs::create("/sys/class/drm/version", Kind::File(alloc::vec::Vec::from(&b"drm 1.1.0 20060810\n"[..])), 0o444, 0, 0);
-        let _ = vfs::create("/sys/dev/char/226:0", Kind::Symlink(String::from("../../devices/platform/simple-framebuffer.0/drm/card0")), 0o777, 0, 0);
+        drivers::drm::register_sysfs();
         let _ = vfs::create("/sys/dev/char/29:0", Kind::Symlink(String::from("../../devices/platform/simple-framebuffer.0/graphics/fb0")), 0o777, 0, 0);
     }
+    drivers::smbios::init();
     net::init();
+    // the drivers from OpenBSD take the devices that are left
+    compat::bsd::init();
     // ------------------------------------------------------------- storage
     let ndisks = crate::drivers::block::init();
     klog!("block: {} disk(s) (AHCI SATA, NVMe, VirtIO)", ndisks);
@@ -362,10 +367,12 @@ extern "C" fn kmain() -> ! {
 
     // -------------------------------------------------------------- userland
     proc::init();
+    // a driver knows its place on the bus only once it has attached
+    net::sysfs::sync();
     let init = cmdline_arg("init").unwrap_or("/sbin/bootd");
     klog!("Run {} as init process", init);
     match proc::spawn_init(init, &[init]) {
-        Ok(pid) => klog!("init: started PID {}", pid),
+        Ok(pid) => { klog!("init: started PID {}", pid); kthread::init(); }
         Err(e) => {
             klog!("\x1b[31mKernel panic - not syncing: no working init found (error {}). Try passing init= option.\x1b[0m", e);
             cpu::halt_forever();

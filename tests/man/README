@@ -1,0 +1,15 @@
+Test data for man(1): pages in the forms that packages install.
+
+  pkgdemo.1    man(7) macros as pod2man writes them (preamble with .de, .ie,
+               .ds; .IP, .Vb/.Ve, .IX) plus hand-written parts (.TP, .RS, .nf,
+               font escapes, a tbl table)
+  svcdemo.8    man(7) macros as DocBook XSL writes them (.RS 4, .ie n \{ ... \},
+               \h motions, .sp, .PP)
+  bsddemo.8    mdoc(7) in the style of a BSD page (nested lists, .Bd, .Xo,
+               columns, .Rs)
+  *.txt        what `man` must make of them at 78 columns (tests/man_units.rs
+               compares; regenerate with build/manhost render FILE > FILE.txt
+               after a deliberate change of the formatter and read the diff)
+
+tests/qemu/man.txt puts these files on a disk for the guest, one of them
+compressed with gzip.

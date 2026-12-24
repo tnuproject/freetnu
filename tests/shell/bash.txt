@@ -1,0 +1,26 @@
+#### double bracket
+x='a b'; [[ $x == a* ]] && echo 1; [[ $x == "a*" ]] || echo 2; [[ -n $x && ! -z $x ]] && echo 3; [[ ( a < b ) || x == y ]] && echo 4
+[[ abc =~ ^a.c$ ]] && echo 5; [[ $x != b* ]] && echo 6; [[ 10 -gt 9 ]] && echo 7; [[ -d / && -f /etc/passwd ]] && echo 8; [[ $nope ]] || echo 9
+[[ foo123 =~ [0-9]+ ]] && echo 10; [[ a = a ]]; echo $?; [[ x =~ (a|x) ]] && echo 11
+#### arith commands
+((x=3)); echo $x; ((x>2)) && echo big; ((x++)); echo $x; ((0)) || echo zero; for ((i=0;i<3;i++)); do echo -n "$i "; done; echo; let y=x*2; echo $y; echo $((2**10)) $((x--)) $((--x)) $((1,2)) $((16#ff))
+#### strings
+s='hello world hello'; echo ${s/hello/bye}; echo ${s//hello/bye}; echo ${s/#hello/X}; echo ${s/%hello/X}; echo ${s:6}; echo ${s:0:5}; echo ${s: -5}; echo ${s//o}
+set -- a b c d; echo ${@:2} . ${@:2:2} . "${*:3}"
+#### redirections
+cat <<< "here $((1+1))"; { echo o; echo e >&2; } &> f; cat f; rm f
+#### quoting
+echo $'a\tb\n\'q\'\x41\101'; eval "echo $(printf '%q ' 'a  b' x "it's")"; printf -v v '%03d' 7; echo $v; echo -e 'a\tb\c' ; echo; echo -n x; echo -e '\0101'
+#### functions
+function f { echo f$1; }; f 1; function g() { local a=1 b=2; echo $a$b; }; g; declare -x DX=5; env | grep ^DX; typeset z=3; echo $z; x+=ab; x+=c; echo $x
+i=5; f2() { local i=1; ((i++)); echo $i; }; f2; echo $i
+#### pipefail
+set -o pipefail; false | true; echo $?; set +o pipefail; false | true; echo $?
+#### read options
+read -r a b <<< "1 2 3"; echo "$b"; read -n 2 c <<< abcdef; echo $c; read -d : d <<< "x:y"; echo $d; echo "p q" | while read -r l; do echo "[$l]"; done
+#### source
+echo 'echo in $1' > ./s.sh; source ./s.sh arg; rm s.sh; type -t cd; type -t if; type -t nosuch; echo $?
+#### newer than bash 3.2
+{ echo o; echo e >&2; } &> f; { echo o2; echo e2 >&2; } &>> f; cat f; rm f; { echo z >&2; } |& cat
+case a in a) echo 1;& b) echo 2;; c) echo 3;; esac
+s='hello world'; echo ${s:1:-1} ${s^} ${s^^}; u=ABC; echo ${u,,} ${u,}; b=a; a=6; echo $((b+1))

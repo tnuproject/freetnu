@@ -1,0 +1,536 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt LINUX 7
+.Os
+.Sh NAME
+.Nm linux
+.Nd the Linux programming interface of the FreeTNU kernel
+.Sh DESCRIPTION
+The FreeTNU kernel is not Linux, but it is called like Linux: system calls
+have the numbers, arguments, structures and error numbers of Linux on
+x86_64.
+Programs built for Linux therefore run unchanged, and the packages of
+FreeTNU are such programs.
+The programs of the base system are written for FreeTNU and use the same
+calls, plus a few private ones numbered from 500.
+.Pp
+What follows lists, area by area, what the kernel does, what it accepts
+without doing it, and what it does not have.
+A call that the kernel does not have fails with
+.Er ENOSYS .
+About 240 of the system call numbers of Linux are answered.
+.Ss Identity
+.Xr uname 1
+and
+.Pa /proc/sys/kernel/ostype
+name the system
+.Ql FreeTNU .
+The release is
+.Ql 6.6.0-freetnu- Ns Ar version :
+it starts with a Linux version because programs and C libraries read it to
+decide which calls to try.
+They find calls missing that Linux 6.6 has, and fall back on older ones
+where they can.
+To a process whose root directory was changed with
+.Fn chroot
+the system name is
+.Ql Linux .
+.Ss Executables
+.Bl -tag -width "Partial"
+.It Works
+ELF executables for x86_64 and for i386: static, position independent,
+and dynamic with the loader they name, which makes programs built against
+musl and against glibc run.
+Scripts that start with
+.Ql #! .
+Set-user-ID and set-group-ID executables.
+.It Absent
+Other formats, and
+.Pa binfmt_misc
+to register them.
+A vDSO: every call, the time calls included, enters the kernel.
+Address space randomization: programs, their loader and their stack are
+at fixed addresses.
+Core dumps.
+.El
+.Ss 32-bit programs
+Programs for i386 make their calls with
+.Ql int 0x80 ,
+which the kernel translates to the native ones, with the i386 layouts of
+the structures, the 64-bit time calls, i386 signal frames,
+.Fn set_thread_area
+and
+.Fn modify_ldt .
+They are loaded below 4 GiB.
+64-bit programs may run 32-bit code and make calls from it, as Wine does.
+Segments for 16-bit code are refused with
+.Er EINVAL ,
+so 16-bit Windows programs cannot run.
+A 32-bit program needs its 32-bit libraries; the base system has none.
+.Ss Processes and threads
+.Bl -tag -width "Partial"
+.It Works
+.Fn fork ,
+.Fn vfork ,
+.Fn clone
+with threads, thread-local storage and the child-ID options;
+.Fn execve
+and
+.Fn execveat ;
+.Fn wait4
+and
+.Fn waitid ;
+process groups and sessions;
+.Fn exit_group ;
+.Fn prctl
+for the name, the parent-death signal, the dumpable flag, the child
+subreaper, keep-capabilities, secure bits and
+.Dv PR_SET_NO_NEW_PRIVS ;
+.Fn arch_prctl
+for the FS and GS bases.
+Futexes: wait, wake, requeue, wake-op, the bitset forms and the
+priority-inheritance locks
+.Pq without raising the priority of the owner .
+Programs run on all processors at once; kernel code runs under one lock,
+on one processor at a time.
+.It Partial
+Priorities, scheduling policies and processor sets are kept and reported, but
+do not change who runs when.
+The priority-inheritance locks do not raise the priority of the owner.
+Of the resource limits the number of open files
+.Pq at most 65536
+is enforced; the size of a file or of the address space is not.
+.It Works, for debuggers
+.Fn ptrace ,
+.Fn process_vm_readv ,
+.Fn kcmp ,
+the pidfd calls.
+seccomp filters are checked at every call, except for
+.Dv SECCOMP_RET_TRACE .
+.It Absent
+.Fn clone3
+.Pq C libraries fall back on Fn clone ,
+.Fn rseq ,
+.Fn process_madvise ,
+.Fn perf_event_open ,
+.Fn kexec_load .
+.El
+.Ss Signals
+The 64 signals with their information, real-time signals queued;
+.Fn sigaction
+with all its flags; masks, alternate stacks,
+.Fn sigsuspend ,
+.Fn sigtimedwait ,
+.Fn sigqueue ,
+.Fn kill ,
+.Fn tgkill ;
+job control with the stop signals; signalfd; interval timers,
+.Fn alarm
+and POSIX timers.
+.Ss Memory
+.Bl -tag -width "Partial"
+.It Works
+.Fn mmap
+of anonymous memory, of files and of shared memory, private and shared;
+.Fn mprotect ,
+.Fn munmap ,
+.Fn mremap ,
+.Fn brk ,
+.Fn mincore ,
+.Fn madvise ,
+.Fn msync ;
+copy-on-write
+.Fn fork ;
+demand paging;
+.Dv MAP_32BIT .
+Writable shared mappings of files on the root file system of an installed
+system are written back to the disk.
+.It Partial
+.Fn mlock
+and its relatives, and the NUMA calls such as
+.Fn mbind ,
+are accepted and change nothing: memory is never swapped out, and there is
+one node.
+.It Absent
+Swap space, memory protection keys,
+.Fn userfaultfd ,
+.Fn remap_file_pages .
+.El
+.Ss Files
+.Bl -tag -width "Partial"
+.It Works
+The usual calls on files, directories, links and attributes, with their
+.Ql at
+forms;
+.Fn readv ,
+.Fn pread
+and their relatives;
+.Fn sendfile ,
+.Fn fallocate ,
+.Fn renameat2
+with
+.Dv RENAME_NOREPLACE
+and
+.Dv RENAME_EXCHANGE ,
+.Fn statx ,
+.Fn openat2 ,
+.Fn copy_file_range ,
+.Fn splice ,
+.Fn tee ,
+.Fn close_range ;
+named pipes and device nodes; the locks of
+.Fn flock
+and
+.Fn fcntl ,
+those of open files included; memfd with its seals;
+.Fn faccessat2 ,
+.Fn utimensat ;
+extended attributes, and POSIX access control lists, which the permission
+checks honour;
+.Fn mount ,
+.Fn umount2 ,
+.Fn chroot ,
+.Fn pivot_root ;
+.Fn statfs ;
+pipes; memfd.
+File systems: the root file system
+.Pq ext3 with extents on an installed system, memory on the live one ,
+tmpfs, proc, sysfs, devtmpfs, devpts, FAT and exFAT read-write, ext2, ext3
+and ext4 volumes read-only; see
+.Xr mount 8 .
+.It Partial
+Times of files are kept in whole seconds, and the time of the last access is
+that of the last change.
+Leases are accepted and not enforced.
+.Fn fadvise ,
+.Fn readahead
+and
+.Fn sync_file_range
+do nothing.
+.Fn fsync
+and
+.Fn fdatasync
+commit the whole root file system.
+Mounting
+.Ql cgroup ,
+.Ql cgroup2 ,
+.Ql mqueue ,
+.Ql securityfs ,
+.Ql debugfs
+or
+.Ql binfmt_misc
+succeeds and gives an empty directory.
+.It Absent
+The calls of the newer mount interface
+.Pq Fn fsopen , Fn move_mount ,
+asynchronous I/O
+.Pq Fn io_setup , Fn io_uring_setup ,
+.Fn quotactl ,
+.Fn swapon .
+FUSE, overlay file systems, loop devices, network file systems.
+.El
+.Ss Waiting for events
+.Fn select ,
+.Fn poll
+and their relatives; epoll, level-triggered, edge-triggered and one-shot;
+eventfd; timerfd; signalfd; inotify.
+fanotify is absent.
+.Ss Interprocess communication
+Pipes; local sockets with descriptor passing; System V shared memory,
+semaphores and message queues; POSIX message queues; POSIX shared memory
+through
+.Pa /dev/shm ;
+memfd.
+The key management calls
+.Pq Fn add_key
+are absent.
+.Ss Sockets
+.Bl -tag -width "Partial"
+.It Works
+.Dv AF_INET
+and
+.Dv AF_INET6 :
+TCP, UDP, ICMP echo sockets for unprivileged
+.Xr ping 8 ,
+raw sockets for root.
+.Dv AF_UNIX :
+stream, datagram and sequenced-packet sockets, names in the file system
+and abstract names,
+.Fn socketpair ,
+.Dv SO_PEERCRED ,
+.Dv SCM_RIGHTS ,
+.Dv SCM_CREDENTIALS .
+.Dv AF_PACKET
+for root.
+.Fn accept4 ,
+.Fn sendmmsg ,
+.Fn recvmmsg .
+.It Partial
+.Dv AF_NETLINK
+answers the route protocol's requests to list links, addresses and routes,
+which is what
+.Fn getifaddrs
+needs.
+Nothing can be configured through it; interfaces and routes are set with
+the
+.Fn ioctl
+requests that
+.Xr ifconfig 8
+and
+.Xr route 8
+use.
+.Pa /dev/net/tun
+exists but cannot create an interface.
+.It Absent
+Every other address family, such as Bluetooth,
+.Dv AF_ALG
+and
+.Dv AF_VSOCK ;
+SCTP; packet forwarding and network address translation; bridges, VLANs
+and tunnels; netfilter, so no iptables and no nftables: the packet filter
+is
+.Xr tnufw 8 .
+.El
+.Ss Time
+.Bl -tag -width "Partial"
+.It Works
+.Fn clock_gettime ,
+.Fn gettimeofday ,
+.Fn nanosleep ,
+.Fn clock_nanosleep ,
+.Fn settimeofday ,
+.Fn clock_settime
+of the real-time clock.
+.It Partial
+.Fn adjtimex
+and
+.Fn clock_adjtime
+report the state of the clock;
+.Xr timesync 8
+sets it.
+.El
+.Ss Users, capabilities and namespaces
+.Bl -tag -width "Partial"
+.It Works
+User and group IDs with their real, effective and saved forms and
+supplementary groups; capabilities with
+.Fn capget
+and
+.Fn capset ,
+the bounding and ambient sets and the secure bits;
+.Dv PR_SET_NO_NEW_PRIVS ;
+the mount options
+.Cm nosuid ,
+.Cm nodev ,
+.Cm noexec
+and read-only.
+Mount, user, process, network, UTS, IPC and cgroup namespaces, also for unprivileged
+users, through
+.Fn unshare ,
+.Fn clone
+and
+.Fn setns
+on the files of
+.Pa /proc/PID/ns ,
+with
+.Pa uid_map ,
+.Pa gid_map
+and
+.Pa setgroups
+in
+.Pa /proc .
+bubblewrap runs on them.
+A network namespace has a loopback interface and no way out.
+Overlay file systems, for the superuser.
+.It Absent
+Time namespaces: asking for one fails
+with
+.Er EINVAL .
+Control groups.
+File capabilities.
+Landlock, and every Linux security module.
+.Fn setfsuid
+and
+.Fn setfsgid
+change nothing.
+.El
+.Ss Devices
+.Bl -tag -width "Partial"
+.It Works
+Six virtual terminals and pseudo-terminals
+.Pq Pa /dev/ptmx , /dev/pts
+with the termios requests;
+.Pa /dev/null ,
+.Pa zero ,
+.Pa full ,
+.Pa random ,
+.Pa urandom ,
+.Pa kmsg ;
+block devices for disks and partitions; evdev input devices
+.Pq Pa /dev/input/event* ;
+the framebuffer
+.Pa /dev/fb0 ;
+the mode setting device
+.Pa /dev/dri/card0 ,
+and its render node when the graphics chip has a driver; ALSA playback, capture, control and timer devices
+.Pq Pa /dev/snd ;
+USB devices for libusb
+.Pq Pa /dev/bus/usb ,
+without isochronous transfers.
+.It Absent
+Kernel modules of Linux: a driver built for Linux cannot be loaded.
+The graphics drivers of FreeTNU are images of its own kind, made from the
+sources of Linux for this kernel.
+Device events over netlink, so no udev daemon.
+.Pa /dev/kvm ,
+.Pa /dev/fuse ,
+.Pa /dev/loop* ,
+.Pa /dev/mem ,
+serial ports, video capture devices.
+.El
+.Ss The proc and sys file systems
+.Pa /proc
+has, for every process,
+.Pa cmdline ,
+.Pa comm ,
+.Pa cwd ,
+.Pa environ ,
+.Pa exe ,
+.Pa fd ,
+.Pa gid_map ,
+.Pa maps ,
+.Pa mountinfo ,
+.Pa mounts ,
+.Pa ns ,
+.Pa root ,
+.Pa setgroups ,
+.Pa stat ,
+.Pa status
+and
+.Pa uid_map ,
+with
+.Pa /proc/self
+and
+.Pa /proc/thread-self .
+There are also
+.Pa task ,
+.Pa limits ,
+.Pa io ,
+.Pa statm ,
+.Pa stack
+and
+.Pa oom_score ,
+but no
+.Pa fdinfo ,
+.Pa smaps
+or
+.Pa cgroup .
+.Pp
+For the system there are
+.Pa cmdline ,
+.Pa cpuinfo ,
+.Pa filesystems ,
+.Pa interrupts ,
+.Pa loadavg ,
+.Pa locks ,
+.Pa meminfo ,
+.Pa modules ,
+.Pa mounts ,
+.Pa partitions ,
+.Pa stat ,
+.Pa swaps ,
+.Pa uptime ,
+.Pa version ,
+.Pa net ,
+.Pa sysvipc ,
+.Pa asound
+and
+.Pa sys ;
+the files of
+.Pa /proc/sys
+that can be written are those of
+.Xr sysctl 8 ,
+the others refuse to be changed.
+Files of FreeTNU alone are
+.Pa /proc/pci ,
+.Pa /proc/wlandevs ,
+.Pa /proc/rootimage ,
+.Pa /proc/driver
+and
+.Pa /proc/net/filter .
+There is no
+.Pa /proc/kallsyms
+or
+.Pa /proc/config.gz .
+.Pp
+.Pa /sys
+holds what the programs of a desktop look for, not a complete device tree:
+PCI devices, the input devices, the DRM and framebuffer device, sound
+cards, the backlight, LEDs, batteries and the mains adapter, the
+processors with their frequency control,
+.Pa /sys/power/state
+and
+.Pa /sys/firmware/acpi .
+.Ss Software that depends on the Linux kernel
+The following cannot work, each for the reason given above:
+.Bl -bullet -compact
+.It
+kernel modules, among them VirtualBox and ZFS;
+.It
+eBPF programs and tools
+.Pq no Fn bpf ;
+.It
+programs that require io_uring;
+.It
+virtual machine monitors that need KVM;
+.It
+profilers built on
+.Fn perf_event_open ;
+.It
+container runtimes such as Docker, Podman and LXC, which need control
+groups and virtual network interfaces;
+.It
+iptables, nftables and whatever drives them.
+.El
+.Ss Debugging
+Besides strace and gdb there is
+.Xr ktrace 1 :
+the kernel logs every system call of the processes whose name starts with
+a given word, with number, arguments and result, to the kernel log.
+A call that a program misses shows there as a result of \-38
+.Pq Er ENOSYS .
+.Ss Linux distributions and Windows programs
+.Xr tuxjail 8
+installs the root file system of Alpine Linux or Ubuntu and runs programs
+in it.
+The package wine runs 64-bit and 32-bit Windows programs.
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /proc/sys/kernel/ostype
+.It Pa /proc/sys/kernel/osrelease
+Name and release of the kernel.
+.It Pa /proc/filesystems
+File system types.
+.El
+.Sh EXAMPLES
+Find the system calls that a program asks for in vain:
+.Bd -literal -offset indent
+sudo ktrace myprog
+\&./myprog
+sudo ktrace off
+dmesg | grep 'trace myprog' | grep '= -38'
+.Ed
+.Sh SEE ALSO
+.Xr ktrace 1 ,
+.Xr uname 1 ,
+.Xr boot 7 ,
+.Xr intro 7 ,
+.Xr security 7 ,
+.Xr invidio 8 ,
+.Xr mount 8 ,
+.Xr sysctl 8 ,
+.Xr tnufw 8 ,
+.Xr tuxjail 8
+.Sh BUGS
+Calls that are accepted without effect report success, so a program cannot
+tell.

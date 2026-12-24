@@ -1,0 +1,28 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt COLUMN 1
+.Os
+.Sh NAME
+.Nm column
+.Nd arrange text in columns
+.Sh SYNOPSIS
+.Nm
+.Op Fl t
+.Op Fl s Ar chars
+.Op Fl o Ar text
+.Op Fl c Ar width
+.Op Ar
+.Sh DESCRIPTION
+Arranges lines in as many columns as fit.
+.Bl -tag -width Ds
+.It Fl c Ar width
+Width of the output.
+.It Fl o Ar text
+Between the columns of a table.
+.It Fl s Ar chars
+Characters that separate the fields.
+.It Fl t
+Make a table of the fields of each line.
+.El
+.Sh EXIT STATUS
+.Ex -std

@@ -1,0 +1,155 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt DATE 1
+.Os
+.Sh NAME
+.Nm date
+.Nd print or set the date and time
+.Sh SYNOPSIS
+.Nm
+.Op Fl Ru
+.Op Fl I Ns Op Ar precision
+.Op Fl -rfc-3339 Ns = Ns Ar precision
+.Op Fl d Ar date | Fl f Ar file | Fl r Ar file
+.Op Cm + Ns Ar format
+.Nm
+.Op Fl u
+.Fl s Ar date
+.Nm
+.Ar MMDDhhmm Ns Oo Oo Ar CC Oc Ns Ar YY Oc Ns Op Ar .ss
+.Sh DESCRIPTION
+.Nm
+prints the date and time, or sets the clock, which only root may do.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl d Ar date , Fl -date Ns = Ns Ar date
+Print this time instead of the present.
+.It Fl f Ar file , Fl -file Ns = Ns Ar file
+Print the time on each line of the file.
+.It Fl I Ns Oo Ar precision Oc , Fl -iso-8601 Ns Op = Ns Ar precision
+ISO 8601:
+.Cm date
+(the default),
+.Cm hours , minutes , seconds
+or
+.Cm ns .
+.It Fl R , -rfc-email
+The form used in mail.
+.It Fl r Ar file , Fl -reference Ns = Ns Ar file
+The time of the last modification of the file.
+.It Fl -rfc-3339 Ns = Ns Ar precision
+As
+.Fl I ,
+with a blank between date and time.
+.It Fl s Ar date , Fl -set Ns = Ns Ar date
+Set the clock.
+.It Fl u , -utc
+Use UTC, not the local time.
+.El
+.Pp
+An operand of digits sets the clock too: month, day, hour and minute, then
+the year and the seconds if given.
+.Ss Dates
+.Fl d , f
+and
+.Fl s
+read dates in English in these forms, and combinations of them:
+.Bd -literal -offset indent
+2026-12-24 18:30        24 Dec 2026         @1798137000
+2026-12-24T18:30:00Z    Dec 24 2026 6:30 pm now, today, noon
+12/24/2026              20261224 1830       yesterday, tomorrow
+3 days ago              +2 hours            next friday
+.Ed
+.Pp
+.Li 12/24/2026
+has the month first.
+A date without a time means midnight.
+.Li @
+is followed by seconds since 1970.
+The time may have a zone:
+.Li Z , UTC , GMT , +0100
+or
+.Li -05:30 .
+The units are sec, min, hour, day, week, fortnight, month and year.
+.Ss Formats
+In
+.Ar format
+these are replaced; the rest is printed as it is:
+.Pp
+.Bl -tag -width "%A, %a" -compact
+.It Li \&%Y , \&%y , \&%C
+year, its last two digits, century
+.It Li \&%m , \&%d , \&%e , \&%j
+month, day, day with a blank for a zero, day of the year
+.It Li \&%H , \&%I , \&%k , \&%l
+hour of 24 and of 12, with zeros and with blanks
+.It Li \&%M , \&%S , \&%N
+minute, second, nanosecond
+.Pq Li %3N : No milliseconds
+.It Li \&%p , \&%P
+AM or PM, am or pm
+.It Li \&%A , \&%a , \&%B , \&%b
+names of the day and the month, whole and short
+.It Li \&%u , \&%w
+day of the week, 1 to 7 from Monday, 0 to 6 from Sunday
+.It Li \&%V , \&%G , \&%g , \&%U , \&%W
+week and year of ISO 8601, week counted from Sunday or Monday
+.It Li \&%F , \&%T , \&%R , \&%D
+.Li \&%Y-%m-%d , \&%H:%M:%S , \&%H:%M , \&%m/%d/%y
+.It Li \&%c , \&%x , \&%X , \&%r
+date and time in the usual forms
+.It Li \&%s
+seconds since 1970
+.It Li \&%z , \&%:z , \&%Z
+the time zone: +0100, +01:00, its name
+.It Li \&%n , \&%t , \&%%
+new line, tab, percent sign
+.El
+.Pp
+Between the percent sign and the letter may stand
+.Ql -
+(no filling),
+.Ql _
+(blanks),
+.Ql 0
+(zeros),
+.Ql ^
+(capitals) or
+.Ql #
+(the other case), and then a width.
+Without a format it is
+.Dq %a %b %e %H:%M:%S %Z %Y .
+.Sh ENVIRONMENT
+.Bl -tag -width TZ
+.It Ev TZ
+The time zone, in place of the one of the system; see
+.Xr tzsetup 8 .
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+.Dl date +%F
+.Pp
+.Dl date -d '3 days ago' '+%A, %e %B'
+.Pp
+.Dl date -d @1798137000 -u -Iseconds
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "date: '%s' is not a date"
+The argument has none of the forms above.
+.It "date: cannot set the clock: %s"
+Usually the caller is not root.
+.El
+.Sh SEE ALSO
+.Xr cal 1 ,
+.Xr touch 1 ,
+.Xr hwclock 8 ,
+.Xr timesync 8 ,
+.Xr tzsetup 8
+.Sh BUGS
+The names of days and months are always English.
+.Pp
+With an operand of digits
+.Fl u
+has no effect: the time is taken as local.

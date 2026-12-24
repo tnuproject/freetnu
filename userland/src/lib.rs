@@ -17,6 +17,7 @@ pub mod tar;
 pub mod util;
 pub mod snap;
 pub mod tui;
+pub mod nc;
 pub mod net;
 pub mod inflate;
 pub mod sign;
@@ -26,6 +27,9 @@ pub mod kbd;
 pub mod bootd;
 pub mod setup;
 pub mod regex;
+pub mod posix;
+pub mod roff;
+pub mod man;
 /// Firewall rule syntax, shared with the kernel's packet filter.
 #[path = "../../kernel/src/net/fwrule.rs"]
 pub mod fwrule;

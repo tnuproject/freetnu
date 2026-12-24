@@ -12,13 +12,19 @@
 //! (libfprint fingerprint readers, SANE scanners, game controllers, SDR,
 //! firmware tools) drive devices the kernel has no driver for.
 //! Isochronous transfers (webcams, USB audio) are not supported.
+//!
+//! Devices of no class above are offered to OpenBSD's drivers (Ethernet and
+//! wireless adapters, phones): the calls at the end of this file, and
+//! compat/bsd/freetnu/usb.c on the other side.
 use crate::arch::pit;
-use crate::drivers::{keyboard, pci};
+use crate::drivers::{keyboard, pci, touchpad::{self, Field}};
 use crate::mm::{paging::map_phys, phys_to_virt, pmm};
 use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use spin::Mutex;
 
 const TRB_NORMAL: u32 = 1;
@@ -64,7 +70,9 @@ impl Ring {
             unsafe {
                 let l = self.virt.add(RING_TRBS - 1);
                 let c = read_volatile(&(*l)[3]);
-                write_volatile(&mut (*l)[3], (c & !1) | self.cycle);
+                // inside a chained transfer the link is part of the chain
+                let chain = if (t[3] >> 10) & 0x3F == TRB_NORMAL { t[3] & (1 << 4) } else { 0 };
+                write_volatile(&mut (*l)[3], (c & !(1 | 1 << 4)) | chain | self.cycle);
             }
             self.idx = 0;
             self.cycle ^= 1;
@@ -74,7 +82,9 @@ impl Ring {
 }
 
 #[allow(dead_code)]
-struct Keyboard { slot: u8, dci: u8, ring: Ring, buf_phys: u64, prev: [u8; 8], repeat_code: u16, repeat_at: u64, port: u8, mouse: bool }
+struct Keyboard { slot: u8, dci: u8, ring: Ring, buf_phys: u64, prev: [u8; 8], repeat_code: u16, repeat_at: u64, port: u8, mouse: bool,
+    /// report protocol: the fields of the reports; bytes asked for; consumer key held
+    fields: Vec<Field>, len: usize, media: u16 }
 
 #[derive(PartialEq)]
 enum Kind { Other, Hid, Hub, Msc }
@@ -82,6 +92,10 @@ enum Kind { Other, Hid, Hub, Msc }
 /// A configured device: where it sits, its control ring, and hub state
 #[allow(dead_code)]
 struct Dev {
+    /// never used again, unlike the slot (compat/bsd/freetnu/usb.c)
+    uid: u32,
+    /// EP0 stopped after an error of a transfer of OpenBSD's
+    ep0_halted: bool,
     slot: u8, root: u8, route: u32, depth: u8, speed: u32, parent: u8, pport: u8, tt: (u8, u8),
     ep0: Ring, input: u64, buf: u64, kind: Kind,
     /// usbfs: device descriptor + configuration descriptor, configuration value,
@@ -92,7 +106,14 @@ struct Dev {
 }
 
 /// An endpoint opened through usbfs
-struct UEp { addr: u8, dci: u8, iface: u8, ring: Ring, halted: bool }
+struct UEp { addr: u8, dci: u8, iface: u8, ring: Ring, halted: bool, mps: u32 }
+
+/// UEp.iface of an endpoint one of OpenBSD's drivers has opened
+const BSD_IFACE: u8 = 0xFE;
+
+/// A transfer of one of OpenBSD's drivers. `short`: bytes that arrived, once
+/// a control request's data stage has ended early.
+struct BsdXfer { uid: u32, slot: u8, dci: u8, cookie: usize, trbs: Vec<(u64, u32)>, len: u32, short: Option<u32> }
 
 /// A usbfs request block in flight or completed
 struct Urb {
@@ -128,8 +149,29 @@ struct Hc {
     deferred: Vec<u8>,
     /// usbfs URBs, and the residual of the last control data stage
     urbs: Vec<Urb>, ctrl_resid: u32, urb_seq: u64,
+    bsd: Vec<BsdXfer>,
+    /// QEMU's controller: usb-net refuses a read while it has no frame and
+    /// does not say when it has one, so waiting reads are asked for again
+    /// at every tick (a doorbell changes nothing for a real controller)
+    qemu: bool,
 }
 unsafe impl Send for Hc {}
+
+/// For OpenBSD's drivers: transfers that have ended (cookie, completion
+/// code, bytes) and devices without a driver here (uid, speed; 0: gone).
+static BSD_DONE: Mutex<VecDeque<(usize, u32, u32)>> = Mutex::new(VecDeque::new());
+static BSD_DEVS: Mutex<VecDeque<(u32, u8)>> = Mutex::new(VecDeque::new());
+/// devices to be found again (usb_needs_reattach)
+static BSD_RESET: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static BSD_NEWS: AtomicBool = AtomicBool::new(false);
+static UID: AtomicU32 = AtomicU32::new(1);
+/// completion code of a transfer whose device is gone
+const CODE_GONE: u32 = 255;
+
+extern "C" { fn freetnu_usb_intr(); }
+
+/// Tell the C side what has happened, with no lock of ours held.
+fn bsd_news() { if BSD_NEWS.swap(false, Ordering::AcqRel) { unsafe { freetnu_usb_intr() } } }
 
 static HCS: Mutex<Vec<Hc>> = Mutex::new(Vec::new());
 
@@ -178,11 +220,14 @@ pub fn init() -> usize {
 
 /// MSI: the event ring has new entries.
 fn irq(i: usize) {
-    let Some(mut hcs) = HCS.try_lock() else { return };
-    let Some(hc) = hcs.get_mut(i) else { return };
-    w32(hc.op + 4, 1 << 3);                      // USBSTS.EINT
-    w32(hc.rt + 0x20, r32(hc.rt + 0x20) | 1);    // IMAN.IP (IE kept)
-    hc.poll();
+    {
+        let Some(mut hcs) = HCS.try_lock() else { return };
+        let Some(hc) = hcs.get_mut(i) else { return };
+        w32(hc.op + 4, 1 << 3);                      // USBSTS.EINT
+        w32(hc.rt + 0x20, r32(hc.rt + 0x20) | 1);    // IMAN.IP (IE kept)
+        hc.poll();
+    }
+    bsd_news();
 }
 
 /// Called from the timer interrupt.
@@ -192,8 +237,11 @@ pub fn poll() {
             hc.poll();
             // one deferred port per tick, so the system never stalls for long
             if let Some(p) = hc.deferred.pop() { if hc.port_dev[p as usize] == 0 { hc.probe_port(p); } }
+            hc.service_resets();
+            if hc.qemu { for x in hc.bsd.iter().filter(|x| x.dci > 1 && x.dci & 1 == 1) { w32(hc.db + 4 * x.slot as u64, x.dci as u32); } }
         }
     }
+    bsd_news();
 }
 
 impl Hc {
@@ -272,7 +320,7 @@ impl Hc {
         if !wait(|| r32(op + 4) & 1 == 0, 1000) { return None; }
         crate::klog!("xhci {:02x}:{:02x}.{}: xHCI {}.{}, {} ports, {} slots, {}-byte contexts",
             d.bus, d.dev, d.func, r32(mmio) >> 24, (r32(mmio) >> 16) & 0xFF, max_ports, max_slots, csz);
-        Some(Hc { index: 0, devs: Vec::new(), mscs: Vec::new(), mmio, op, rt, db, csz, max_ports, dcbaa, cmd: cmd_ring, ev_phys: ev, ev_idx: 0, ev_cycle: 1, kbds: Vec::new(), port_dev: [0; 256], pending_ports: Vec::new(), deferred: Vec::new(), urbs: Vec::new(), ctrl_resid: 0, urb_seq: 0 })
+        Some(Hc { index: 0, devs: Vec::new(), mscs: Vec::new(), mmio, op, rt, db, csz, max_ports, dcbaa, cmd: cmd_ring, ev_phys: ev, ev_idx: 0, ev_cycle: 1, kbds: Vec::new(), port_dev: [0; 256], pending_ports: Vec::new(), deferred: Vec::new(), urbs: Vec::new(), ctrl_resid: 0, urb_seq: 0, bsd: Vec::new(), qemu: d.vendor == 0x1b36 && d.device == 0x000d })
     }
 
     fn portsc(&self, p: u8) -> u64 { self.op + 0x400 + 0x10 * (p as u64 - 1) }
@@ -297,12 +345,17 @@ impl Hc {
                     d.int_changed = true;
                     return;
                 }
-                if self.urb_event(slot, ep, t) { return; }
+                if self.bsd_event(slot, ep, t) || self.urb_event(slot, ep, t) { return; }
                 if let Some(i) = self.kbds.iter().position(|k| k.slot == slot && k.dci == ep) {
                     let code = t[2] >> 24;
                     if code == 1 || code == 13 {
                         let rep: [u8; 8] = unsafe { read_volatile(phys_to_virt(self.kbds[i].buf_phys) as *const [u8; 8]) };
-                        if self.kbds[i].mouse {
+                        if !self.kbds[i].fields.is_empty() {
+                            let k = &mut self.kbds[i];
+                            let n = k.len - ((t[2] & 0xFF_FFFF) as usize).min(k.len);
+                            let r = unsafe { core::slice::from_raw_parts(phys_to_virt(k.buf_phys) as *const u8, n) };
+                            hid_report(k, r);
+                        } else if self.kbds[i].mouse {
                             let len = 8 - (t[2] & 0xFF_FFFF).min(8) as usize;
                             crate::drivers::input::mouse(rep[1] as i8 as i32, rep[2] as i8 as i32, if len >= 4 { rep[3] as i8 as i32 } else { 0 }, rep[0] & 7);
                         } else {
@@ -310,7 +363,7 @@ impl Hc {
                         }
                     }
                     let k = &mut self.kbds[i];
-                    k.ring.push([k.buf_phys as u32, (k.buf_phys >> 32) as u32, 8, (TRB_NORMAL << 10) | (1 << 5)]);
+                    k.ring.push([k.buf_phys as u32, (k.buf_phys >> 32) as u32, k.len as u32, (TRB_NORMAL << 10) | (1 << 5)]);
                     w32(self.db + 4 * slot as u64, ep as u32);
                 }
             }
@@ -390,6 +443,7 @@ impl Hc {
             let Some(t) = self.next_event() else { continue };
             let ety = (t[3] >> 10) & 0x3F;
             if ety == EV_TRANSFER && (t[3] >> 24) as u8 == slot && (t[3] >> 16) & 0x1F == 1 {
+                if self.bsd_event(slot, 1, t) { continue; }
                 let c = t[2] >> 24;
                 let ptr = t[0] as u64 | (t[1] as u64) << 32;
                 if c == 1 || c == 13 {
@@ -477,7 +531,7 @@ impl Hc {
         self.command([input as u32, (input >> 32) as u32, 0, (TRB_ADDRESS_DEVICE << 10) | ((slot as u32) << 24)])?;
         let buf = pmm::alloc_zeroed()?;
         let bv = phys_to_virt(buf);
-        let mut dev = Dev { slot, root, route, depth, speed, parent, pport, tt, ep0, input, buf, kind: Kind::Other, children: [0; 16], hub_ports: 0, hub_ss: false, int_ring: None, int_dci: 0, int_changed: false,
+        let mut dev = Dev { uid: UID.fetch_add(1, Ordering::Relaxed), ep0_halted: false, slot, root, route, depth, speed, parent, pport, tt, ep0, input, buf, kind: Kind::Other, children: [0; 16], hub_ports: 0, hub_ss: false, int_ring: None, int_dci: 0, int_changed: false,
             desc: Vec::new(), cfg_val: 0, ueps: Vec::new(), max_dci: 1, claims: Vec::new() };
         // device descriptor (first 8 bytes) to learn the real EP0 max packet size
         if !self.control(slot, &mut dev.ep0, [0x80, 6, 0, 1, 0, 0, 8, 0], buf, 8) { pmm::free(buf); return None; }
@@ -514,10 +568,24 @@ impl Hc {
         let mut in_sel = false; // parsing the endpoints of the chosen interface
         let mut iface = 0u8;
         let mut eps: Vec<(u8, u8, u32, u8, u8)> = Vec::new(); // (address, attributes, max packet, interval, burst)
+        let mut hids: Vec<HidIf> = Vec::new();
+        let mut in_hid = false;
         let mut i = 0;
         while i + 2 <= cfg.len() {
             let len = cfg[i] as usize;
             if len < 2 || i + len > cfg.len() { break; }
+            // every HID interface of the device: receivers and gaming mice have several
+            match cfg[i + 1] {
+                4 if len >= 9 => {
+                    in_hid = cfg[i + 5] == 3 && cfg[i + 3] == 0;
+                    if in_hid { hids.push(HidIf { iface: cfg[i + 2], boot: cfg[i + 6] == 1, proto: cfg[i + 7], rlen: 0, ep: None, fields: Vec::new() }); }
+                }
+                0x21 if len >= 9 && in_hid && cfg[i + 6] == 0x22 => if let Some(h) = hids.last_mut() { h.rlen = u16::from_le_bytes([cfg[i + 7], cfg[i + 8]]); },
+                5 if len >= 7 && in_hid && cfg[i + 2] & 0x80 != 0 && cfg[i + 3] & 3 == 3 => if let Some(h) = hids.last_mut() {
+                    if h.ep.is_none() { h.ep = Some((cfg[i + 2], (u16::from_le_bytes([cfg[i + 4], cfg[i + 5]]) & 0x7FF) as u32, cfg[i + 6])); }
+                },
+                _ => {}
+            }
             match cfg[i + 1] {
                 4 if len >= 9 => {
                     let (c, sc, p) = (cfg[i + 5], cfg[i + 6], cfg[i + 7]);
@@ -538,22 +606,48 @@ impl Hc {
             i += len;
         }
         if !self.control(slot, &mut dev.ep0, [0x00, 9, cfg_val, 0, 0, 0, 0, 0], 0, 0) { return None; }
+        // report descriptors: pointers of any kind, and the media keys beside a keyboard
+        if matches!(want, Want::None | Want::Kbd | Want::Mouse) && dev_class != 9 {
+            for h in hids.iter_mut().filter(|h| h.ep.is_some() && !(h.boot && h.proto == 1)) {
+                let l = h.rlen.min(4096);
+                if l == 0 || !self.control(slot, &mut dev.ep0, [0x81, 6, 0, 0x22, h.iface, 0, l as u8, (l >> 8) as u8], buf, l) { continue; }
+                h.fields = touchpad::parse_descriptor(unsafe { core::slice::from_raw_parts(bv, l as usize) });
+                h.fields.retain(|f| f.kind == touchpad::Kind::Input);
+            }
+            hids.retain(|h| h.ep.is_some() && (h.boot && matches!(h.proto, 1 | 2) || h.pointer() || h.media()));
+            if hids.iter().any(|h| h.boot && matches!(h.proto, 1 | 2) || h.pointer()) {
+                if want == Want::None { want = Want::Mouse; }
+            } else { hids.clear(); }
+        }
         let r = match want {
             Want::Kbd | Want::Mouse => {
-                let &(ep_addr, _, ep_mps, ep_int, _) = eps.iter().find(|e| e.0 & 0x80 != 0 && e.1 == 3)?;
-                self.control(slot, &mut dev.ep0, [0x21, 0x0B, 0, 0, iface, 0, 0, 0], 0, 0); // SET_PROTOCOL boot
-                self.control(slot, &mut dev.ep0, [0x21, 0x0A, 0, 0, iface, 0, 0, 0], 0, 0); // SET_IDLE 0
-                let dci = ((ep_addr & 0xF) * 2 + 1) as u32;
-                let ring = Ring::new()?;
-                self.configure(&dev, &[(dci, 7, ep_mps, ep_int, 0, ring.phys)], None)?;
-                dev.claims.push((iface, 0));
-                let kbuf = pmm::alloc_zeroed()?;
-                let mut k = Keyboard { slot, dci: dci as u8, ring, buf_phys: kbuf, prev: [0; 8], repeat_code: 0, repeat_at: 0, port: root, mouse: want == Want::Mouse };
-                k.ring.push([kbuf as u32, (kbuf >> 32) as u32, 8, (TRB_NORMAL << 10) | (1 << 5)]);
-                w32(self.db + 4 * slot as u64, dci);
-                self.kbds.push(k);
+                let mut conf = Vec::new();
+                let mut new = Vec::new();
+                let (mut kbd, mut ptr) = (false, false);
+                for h in hids {
+                    let Some((addr, mps, int)) = h.ep else { continue };
+                    let is_kbd = h.boot && h.proto == 1;
+                    let abs = h.pointer() && h.fields.iter().any(|f| (f.page, f.usage) == (1, 0x30) && !f.relative && f.top.0 != 0x0D);
+                    // boot keyboards in the boot protocol; the rest say what their reports hold
+                    if h.boot { self.control(slot, &mut dev.ep0, [0x21, 0x0B, !h.fields.is_empty() as u8, 0, h.iface, 0, 0, 0], 0, 0); } // SET_PROTOCOL
+                    self.control(slot, &mut dev.ep0, [0x21, 0x0A, 0, 0, h.iface, 0, 0, 0], 0, 0); // SET_IDLE 0
+                    let dci = ((addr & 0xF) * 2 + 1) as u32;
+                    let ring = Ring::new()?;
+                    conf.push((dci, 7, mps, int, 0, ring.phys));
+                    dev.claims.push((h.iface, 0));
+                    if is_kbd { kbd = true } else if h.fields.is_empty() || h.pointer() { ptr = true }
+                    if abs { TABLET_NEW.store(true, Ordering::Release); }
+                    let len = if h.fields.is_empty() { 8 } else { mps.clamp(8, 1024) as usize };
+                    new.push(Keyboard { slot, dci: dci as u8, ring, buf_phys: pmm::alloc_zeroed()?, prev: [0; 8], repeat_code: 0, repeat_at: 0, port: root, mouse: !is_kbd, fields: h.fields, len, media: 0 });
+                }
+                self.configure(&dev, &conf, None)?;
+                for mut k in new {
+                    k.ring.push([k.buf_phys as u32, (k.buf_phys >> 32) as u32, k.len as u32, (TRB_NORMAL << 10) | (1 << 5)]);
+                    w32(self.db + 4 * slot as u64, k.dci as u32);
+                    self.kbds.push(k);
+                }
                 dev.kind = Kind::Hid;
-                if want == Want::Mouse { "HID boot mouse" } else { "HID boot keyboard" }
+                match (kbd, ptr) { (true, true) => "HID keyboard and pointer", (true, _) => "HID keyboard", _ => "HID pointer" }
             }
             Want::Hub => {
                 if depth >= 5 { return None; }
@@ -585,8 +679,10 @@ impl Hc {
                 "mass storage"
             }
             Want::None => {
-                // not ours (webcam, Bluetooth, audio...): addressed and configured, left alone
-                "no driver"
+                // not ours: addressed and configured, and offered to OpenBSD's drivers
+                BSD_DEVS.lock().push_back((dev.uid, speed as u8));
+                BSD_NEWS.store(true, Ordering::Release);
+                "no driver of its own"
             }
         };
         USB_NODES.lock().push((true, self.index as u8 + 1, slot));
@@ -617,7 +713,7 @@ impl Hc {
                 *e.add(1) = (3 << 1) | (ty << 3) | ((burst as u32) << 8) | (mps << 16);
                 *e.add(2) = (ring as u32) | 1;
                 *e.add(3) = (ring >> 32) as u32;
-                *e.add(4) = if ty & 3 == 3 { mps | (mps << 16) } else { 3072 };
+                *e.add(4) = if ty & 3 == 3 { mps | ((mps * (burst as u32 + 1)) << 16) } else { 3072 };
             }
         }
         self.command([input as u32, (input >> 32) as u32, 0, (TRB_CONFIGURE_EP << 10) | ((dev.slot as u32) << 24)])?;
@@ -711,6 +807,13 @@ impl Hc {
         for e in d.ueps.iter() { pmm::free(e.ring.phys); }
         // URBs of the device end with ENODEV (their buffers are freed when reaped)
         for u in self.urbs.iter_mut().filter(|u| u.slot == slot && !u.done) { u.done = true; u.status = -19; u.actual = 0; }
+        for x in self.bsd.extract_if(.., |x| x.uid == d.uid) { BSD_DONE.lock().push_back((x.cookie, CODE_GONE, 0)); }
+        if d.kind == Kind::Other { BSD_DEVS.lock().push_back((d.uid, 0)); }
+        BSD_NEWS.store(true, Ordering::Release);
+        // unplugged with keys down: they go up
+        for k in self.kbds.iter_mut().filter(|k| k.slot == slot) {
+            if !k.mouse { process_report(k, [0; 8]); } else if k.media != 0 { feed(k.media, true); }
+        }
         self.kbds.retain(|k| k.slot != slot);
         for m in self.mscs.iter_mut().filter(|m| m.slot == slot && !m.gone) {
             m.gone = true;
@@ -999,6 +1102,40 @@ fn feed(code: u16, release: bool) {
     keyboard::handle_scancode((code as u8 & 0x7F) | if release { 0x80 } else { 0 });
 }
 
+/// An interface of class HID: interrupt endpoint (address, max packet, interval), input fields
+struct HidIf { iface: u8, boot: bool, proto: u8, rlen: u16, ep: Option<(u8, u32, u8)>, fields: Vec<Field> }
+impl HidIf {
+    fn has(&self, page: u16, usage: u16) -> bool { self.fields.iter().any(|f| f.page == page && f.usage == usage && f.variable && f.top.0 != 0x0D) }
+    fn pointer(&self) -> bool { self.has(1, 0x30) && self.has(1, 0x31) && self.has(9, 1) && !self.fields.iter().any(|f| matches!(f.top, (1, 4) | (1, 5))) } // (no joysticks)
+    fn media(&self) -> bool { self.fields.iter().any(|f| f.page == 0x0C && f.top.0 == 0x0C) }
+}
+/// An absolute pointer has appeared: /dev/input/event4 is made in process context
+static TABLET_NEW: AtomicBool = AtomicBool::new(false);
+
+/// A report in the report protocol: pointer motion, media keys.
+fn hid_report(k: &mut Keyboard, r: &[u8]) {
+    let ids = k.fields.iter().any(|f| f.rid != 0);
+    if r.is_empty() { return; }
+    let (rid, data) = if ids { (r[0], &r[1..]) } else { (0, r) };
+    touchpad::pointer_report(&k.fields, rid, data);
+    let (mut seen, mut now) = (false, 0u16);
+    for f in k.fields.iter().filter(|f| f.rid == rid && f.page == 0x0C && f.top.0 == 0x0C) {
+        seen = true;
+        let v = touchpad::value(f, data);
+        let usage = if f.variable { if v != 0 { f.usage as i32 } else { 0 } } else if v == 0 { 0 } else { f.usage as i32 + v - f.lmin };
+        let c = match usage {
+            0xE9 => 0xE030, 0xEA => 0xE02E, 0xE2 => 0xE020, 0xCD => 0xE022, 0xB5 => 0xE019, 0xB6 => 0xE010, 0xB7 => 0xE024,
+            0x6F => 0xE041, 0x70 => 0xE040, 0x192 => 0xE021, 0x18A => 0xE06C, 0x223 => 0xE032, 0x224 => 0xE06A, 0x225 => 0xE069, _ => 0,
+        };
+        if c != 0 { now = c; }
+    }
+    if seen && now != k.media {
+        if k.media != 0 { feed(k.media, true); }
+        if now != 0 { feed(now, false); }
+        k.media = now;
+    }
+}
+
 fn process_report(k: &mut Keyboard, rep: [u8; 8]) {
     if rep[2] == 1 { return; } // phantom / rollover error
     let (old, new) = (k.prev[0], rep[0]);
@@ -1028,6 +1165,7 @@ static USB_NODES: Mutex<Vec<(bool, u8, u8)>> = Mutex::new(Vec::new());
 /// Create and remove /dev/bus/usb nodes (from syscall context).
 pub fn service_usbfs() {
     use crate::fs::vfs::{self, Device, Kind as VK};
+    if TABLET_NEW.swap(false, Ordering::AcqRel) && vfs::lookup("/dev/input/event4", true).is_err() { crate::drivers::input::register(crate::drivers::input::TABLET); }
     let Some(ev) = USB_NODES.try_lock().map(|mut n| core::mem::take(&mut *n)) else { return };
     for (add, bus, dev) in ev {
         let dir = alloc::format!("/dev/bus/usb/{:03}", bus);
@@ -1353,7 +1491,7 @@ impl Hc {
             let dci = ep_dci(addr);
             let ty = attr as u32 + if addr & 0x80 != 0 { 4 } else { 0 };
             add.push((dci as u32, ty, mps, int, burst, ring.phys));
-            new_eps.push(UEp { addr, dci, iface, ring, halted: false });
+            new_eps.push(UEp { addr, dci, iface, ring, halted: false, mps });
         }
         let mut drop_mask = 0u32;
         for d in &old { drop_mask |= 1 << d; }
@@ -1517,3 +1655,202 @@ impl Hc {
         if self.urbs.iter().any(|u| u.slot == slot && u.dci == dci && !u.done) { w32(self.db + 4 * slot as u64, dci as u32); }
     }
 }
+
+// ------------------------------------------------------------ OpenBSD's drivers (compat/bsd/freetnu/usb.c)
+
+impl Hc {
+    /// A transfer event of one of OpenBSD's transfers. True when it was one.
+    fn bsd_event(&mut self, slot: u8, dci: u8, t: Trb) -> bool {
+        let ptr = t[0] as u64 | (t[1] as u64) << 32;
+        let (code, resid) = (t[2] >> 24, t[2] & 0xFF_FFFF);
+        let Some(i) = self.bsd.iter().position(|x| x.slot == slot && x.dci == dci && x.trbs.iter().any(|b| b.0 == ptr)) else { return false };
+        if code == 26 || code == 27 || code == 28 { return true; } // stopped: bsd_stop() is at work
+        let x = &mut self.bsd[i];
+        let j = x.trbs.iter().position(|b| b.0 == ptr).unwrap_or(0);
+        let got = (x.trbs[..j].iter().map(|b| b.1).sum::<u32>() + x.trbs[j].1).saturating_sub(resid).min(x.len);
+        let ok = code == 1 || code == 13;
+        if dci == 1 && ok && j + 1 != x.trbs.len() {
+            // the data stage ended early; the status stage is still to come
+            x.short = Some(got);
+            return true;
+        }
+        let actual = if dci == 1 && ok { x.short.unwrap_or(x.len) } else { got };
+        let x = self.bsd.swap_remove(i);
+        if !ok {
+            if let Some(d) = self.devs.iter_mut().find(|d| d.uid == x.uid) {
+                if dci == 1 { d.ep0_halted = true; } else if let Some(e) = d.ueps.iter_mut().find(|e| e.dci == dci) { e.halted = true; }
+            }
+        }
+        BSD_DONE.lock().push_back((x.cookie, code, actual));
+        BSD_NEWS.store(true, Ordering::Release);
+        true
+    }
+
+    fn bsd_start(&mut self, uid: u32, ep: u8, req: Option<[u8; 8]>, pa: u64, len: u32, zlp: bool, cookie: usize) -> i32 {
+        let Some(di) = self.devs.iter().position(|d| d.uid == uid) else { return 19 };
+        let slot = self.devs[di].slot;
+        let mut trbs = Vec::new();
+        let dci = if let Some(r) = req {
+            if self.devs[di].ep0_halted {
+                self.devs[di].ep0_halted = false;
+                let ring = core::mem::replace(&mut self.devs[di].ep0, Ring { phys: 0, virt: core::ptr::null_mut(), idx: 0, cycle: 0 });
+                self.reset_ep(slot, 1, &ring);
+                // (events handled meanwhile do not add or remove devices)
+                self.devs[di].ep0 = ring;
+            }
+            let ring = &mut self.devs[di].ep0;
+            let input = r[0] & 0x80 != 0;
+            let trt = if len == 0 { 0 } else if input { 3 } else { 2 };
+            let w = |i: usize| u32::from_le_bytes([r[i], r[i + 1], r[i + 2], r[i + 3]]);
+            trbs.push((ring.push([w(0), w(4), 8, (TRB_SETUP << 10) | (1 << 6) | (trt << 16)]), 0));
+            if len > 0 { trbs.push((ring.push([pa as u32, (pa >> 32) as u32, len, (TRB_DATA << 10) | if input { (1 << 16) | (1 << 2) } else { 0 }]), len)); }
+            trbs.push((ring.push([0, 0, 0, (TRB_STATUS << 10) | (1 << 5) | if input && len > 0 { 0 } else { 1 << 16 }]), 0));
+            // the configuration a program sees through usbfs
+            if r[0] == 0 && r[1] == 9 { self.devs[di].cfg_val = r[2]; }
+            1
+        } else {
+            let dci = ep_dci(ep);
+            let Some(k) = self.devs[di].ueps.iter().position(|e| e.dci == dci && e.iface == BSD_IFACE) else { return 22 };
+            if self.devs[di].ueps[k].halted { self.reset_uep(di, k); }
+            let e = &mut self.devs[di].ueps[k];
+            let mps = e.mps.max(1);
+            // a TRB does not cross a 64 KiB boundary
+            let (mut at, mut left) = (pa, len);
+            loop {
+                let n = left.min(0x1_0000 - (at & 0xFFFF) as u32);
+                left -= n;
+                let fl = (TRB_NORMAL << 10) | if ep & 0x80 != 0 { 1 << 2 } else { 0 } | if left > 0 { 1 << 4 } else if zlp { 0 } else { 1 << 5 };
+                trbs.push((e.ring.push([at as u32, (at >> 32) as u32, n | (left.div_ceil(mps).min(31) << 17), fl]), n));
+                at += n as u64;
+                if left == 0 { break; }
+            }
+            if zlp { trbs.push((e.ring.push([0, 0, 0, (TRB_NORMAL << 10) | (1 << 5)]), 0)); }
+            dci
+        };
+        self.bsd.push(BsdXfer { uid, slot, dci, cookie, trbs, len, short: None });
+        core::sync::atomic::fence(Ordering::SeqCst);
+        w32(self.db + 4 * slot as u64, dci as u32);
+        0
+    }
+
+    /// Take back the transfer of an endpoint. False when it has just ended.
+    fn bsd_stop(&mut self, uid: u32, ep: u8) -> bool {
+        let dci = if ep == 0 { 1 } else { ep_dci(ep) };
+        let find = |h: &Hc| h.bsd.iter().position(|x| x.uid == uid && x.dci == dci);
+        let Some(i) = find(self) else { return false };
+        let slot = self.bsd[i].slot;
+        let _ = self.command([0, 0, 0, (15 << 10) | ((dci as u32) << 16) | ((slot as u32) << 24)]); // Stop Endpoint
+        let Some(i) = find(self) else { return false };
+        self.bsd.swap_remove(i);
+        if dci == 1 {
+            let Some(d) = self.devs.iter().find(|d| d.uid == uid) else { return true };
+            let ptr = d.ep0.phys + (d.ep0.idx * 16) as u64 | d.ep0.cycle as u64;
+            let _ = self.command([ptr as u32, (ptr >> 32) as u32, 0, (TRB_SET_TR_DEQ << 10) | (1 << 16) | ((slot as u32) << 24)]);
+        } else {
+            self.set_deq(slot, dci);
+        }
+        true
+    }
+
+    fn bsd_max_dci(&self, di: usize) -> u32 {
+        let d = &self.devs[di];
+        d.ueps.iter().map(|e| e.dci).chain([1, d.int_dci]).max().unwrap_or(1) as u32
+    }
+
+    fn bsd_open(&mut self, uid: u32, ep: u8, ty: u8, mps: u32, int: u8, burst: u8) -> i32 {
+        let Some(di) = self.devs.iter().position(|d| d.uid == uid) else { return 19 };
+        let dci = ep_dci(ep);
+        if self.devs[di].ueps.iter().any(|e| e.dci == dci) { return 16; }
+        let Some(ring) = Ring::new() else { return 12 };
+        let max = self.bsd_max_dci(di).max(dci as u32);
+        let kind = ty as u32 + if ep & 0x80 != 0 { 4 } else { 0 };
+        if self.cfg_eps(di, 0, &[(dci as u32, kind, mps, int, burst, ring.phys)], max).is_none() { pmm::free(ring.phys); return 5; }
+        self.devs[di].ueps.push(UEp { addr: ep, dci, iface: BSD_IFACE, ring, halted: false, mps });
+        self.devs[di].max_dci = max;
+        0
+    }
+
+    fn bsd_close(&mut self, uid: u32, ep: u8) {
+        self.bsd_stop(uid, ep);
+        let Some(di) = self.devs.iter().position(|d| d.uid == uid) else { return };
+        let dci = ep_dci(ep);
+        let Some(k) = self.devs[di].ueps.iter().position(|e| e.dci == dci && e.iface == BSD_IFACE) else { return };
+        let e = self.devs[di].ueps.swap_remove(k);
+        let max = self.bsd_max_dci(di);
+        // the ring is freed only when the controller has let go of it
+        if self.cfg_eps(di, 1 << dci, &[], max).is_some() { pmm::free(e.ring.phys); }
+        self.devs[di].max_dci = max;
+    }
+
+    /// Devices that want to be enumerated again: gone, then found on the same port.
+    fn service_resets(&mut self) {
+        let Some(mut q) = BSD_RESET.try_lock() else { return };
+        let mine: Vec<u32> = q.extract_if(.., |u| self.devs.iter().any(|d| d.uid == *u)).collect();
+        drop(q);
+        for uid in mine {
+            let Some(d) = self.devs.iter().find(|d| d.uid == uid) else { continue };
+            let (slot, root, parent, pport) = (d.slot, d.root, d.parent, d.pport);
+            crate::klog!("usb: device in slot {} is started again", slot);
+            self.remove(slot);
+            if parent == 0 {
+                self.port_dev[root as usize] = 0;
+                // a full reset: the port is enabled, probe_port() would leave it
+                let psc = self.portsc(root);
+                w32(psc, (r32(psc) & 0x0E00_C3E0) | (1 << 4));
+                wait(|| r32(psc) & (1 << 21) != 0, 120);
+                w32(psc, (r32(psc) & 0x0E00_C3E0) | (1 << 21) | (1 << 17));
+                pit::udelay(10_000);
+                self.probe_port(root);
+            } else if let Some(i) = self.devs.iter().position(|d| d.slot == parent) {
+                let mut hub = self.devs.remove(i);
+                hub.children[pport as usize] = 0;
+                self.hub_port(&mut hub, pport);
+                let at = i.min(self.devs.len());
+                self.devs.insert(at, hub);
+            }
+        }
+    }
+}
+
+/// The controller that has a device, for the calls from C.
+fn bsd_hc<R>(uid: u32, f: impl FnOnce(&mut Hc) -> R) -> Option<R> {
+    HCS.lock().iter_mut().find(|h| h.devs.iter().any(|d| d.uid == uid)).map(f)
+}
+
+#[no_mangle]
+pub extern "C" fn freetnu_usb_event(uid: *mut u32, speed: *mut i32) -> i32 {
+    let Some((u, s)) = BSD_DEVS.lock().pop_front() else { return 0 };
+    // OpenBSD counts low, full, high, super; the controller full, low, high
+    let sp = match s { 1 => 2, 2 => 1, 3 => 3, _ => 4 };
+    unsafe { *uid = u; *speed = sp; }
+    if s == 0 { 2 } else { 1 }
+}
+#[no_mangle]
+pub extern "C" fn freetnu_usb_done(cookie: *mut usize, code: *mut i32, actlen: *mut u32) -> i32 {
+    let Some((c, k, n)) = BSD_DONE.lock().pop_front() else { return 0 };
+    unsafe { *cookie = c; *code = k as i32; *actlen = n; }
+    1
+}
+#[no_mangle]
+pub extern "C" fn freetnu_usb_open(uid: u32, ep: i32, ty: i32, mps: i32, interval: i32, burst: i32) -> i32 {
+    bsd_hc(uid, |h| h.bsd_open(uid, ep as u8, ty as u8, mps as u32, interval.clamp(1, 255) as u8, burst as u8)).unwrap_or(19)
+}
+#[no_mangle]
+pub extern "C" fn freetnu_usb_close(uid: u32, ep: i32) { if ep & 0xF != 0 { bsd_hc(uid, |h| h.bsd_close(uid, ep as u8)); } }
+#[no_mangle]
+pub extern "C" fn freetnu_usb_start(uid: u32, ep: i32, req: *const [u8; 8], pa: u64, len: u32, zlp: i32, cookie: usize) -> i32 {
+    let r = if req.is_null() { None } else { Some(unsafe { core::ptr::read_unaligned(req) }) };
+    bsd_hc(uid, |h| h.bsd_start(uid, ep as u8, r, pa, len, zlp != 0, cookie)).unwrap_or(19)
+}
+#[no_mangle]
+pub extern "C" fn freetnu_usb_stop(uid: u32, ep: i32) -> i32 { bsd_hc(uid, |h| h.bsd_stop(uid, ep as u8)).unwrap_or(false) as i32 }
+/// A driver has the interface (-1: the whole device): not for usbfs.
+#[no_mangle]
+pub extern "C" fn freetnu_usb_claim(uid: u32, iface: i32) {
+    bsd_hc(uid, |h| {
+        let Some(di) = h.devs.iter().position(|d| d.uid == uid) else { return };
+        for i in 0..32u8 { if (iface < 0 || iface == i as i32) && h.iface_exists(di, i) && !h.devs[di].claims.iter().any(|c| c.0 == i) { h.devs[di].claims.push((i, 0)); } }
+    });
+}
+#[no_mangle]
+pub extern "C" fn freetnu_usb_reset(uid: u32) { let mut q = BSD_RESET.lock(); if !q.contains(&uid) { q.push(uid); } }

@@ -53,7 +53,7 @@ fn put_sin(b: &mut [u8], a: [u8; 4]) {
 
 fn get_sin(b: &[u8]) -> [u8; 4] { [b[20], b[21], b[22], b[23]] }
 
-fn linux_flags(i: &super::iface::Ifnet) -> u32 {
+pub fn linux_flags(i: &super::iface::Ifnet) -> u32 {
     let mut f = i.flags & 0xffff;
     if i.flags & IFF_UP != 0 && i.driver.link_up() && (i.kind != IfKind::Wlan || i.flags & IFF_LOWER_UP != 0) { f |= IFF_RUNNING; } else { f &= !IFF_RUNNING; }
     f
@@ -75,7 +75,7 @@ pub fn arg_size(cmd: u32) -> usize {
 pub fn ioctl(cmd: u32, b: &mut [u8], uid: u32, dev: Option<String>) -> i64 {
     let privileged = matches!(cmd, SIOCADDRT | SIOCDELRT | SIOCSIFFLAGS | SIOCSIFADDR | SIOCSIFNETMASK | SIOCSIFBRDADDR | SIOCSIFMTU | SIOCDIFADDR | SIOCWLANJOIN | SIOCWLANLEAVE | SIOCWLANSCAN);
     if privileged && uid != 0 { return -1; }
-    super::with(|n| match cmd {
+    super::with_mine(|n| match cmd {
         SIOCADDRT | SIOCDELRT => route_req(n, cmd, b, dev),
         SIOCGIFNAME => {
             let idx = i32::from_le_bytes([b[16], b[17], b[18], b[19]]) as u32;
@@ -107,7 +107,7 @@ pub fn ioctl(cmd: u32, b: &mut [u8], uid: u32, dev: Option<String>) -> i64 {
                 SIOCSIFFLAGS => {
                     let f = u16::from_le_bytes([b[16], b[17]]) as u32;
                     n.set_up(idx, f & IFF_UP != 0);
-                    if let Some(i) = n.ifp_mut(idx) { i.flags = (i.flags & !0x100) | (f & 0x100); }
+                    if let Some(i) = n.ifp_mut(idx) { if (i.flags ^ f) & 0x100 != 0 { i.driver.set_promisc(f & 0x100 != 0); } i.flags = (i.flags & !0x100) | (f & 0x100); }
                     0
                 }
                 SIOCGIFADDR | SIOCGIFNETMASK | SIOCGIFBRDADDR => {
@@ -136,7 +136,9 @@ pub fn ioctl(cmd: u32, b: &mut [u8], uid: u32, dev: Option<String>) -> i64 {
                 SIOCSIFMTU => {
                     let m = i32::from_le_bytes([b[16], b[17], b[18], b[19]]);
                     if !(576..=9000).contains(&m) { return -22; }
-                    n.ifp_mut(idx).unwrap().mtu = m as usize; 0
+                    let i = n.ifp_mut(idx).unwrap();
+                    if !i.driver.set_mtu(m as usize) { return -22; }
+                    i.mtu = m as usize; 0
                 }
                 SIOCGIFMETRIC => { for x in &mut b[16..20] { *x = 0; } 0 }
                 SIOCGIFTXQLEN => { b[16..20].copy_from_slice(&1000i32.to_le_bytes()); 0 }
@@ -203,7 +205,7 @@ fn route_req(n: &mut NetState, cmd: u32, b: &mut [u8], dev: Option<String>) -> i
     let mut idx = match dev { Some(d) => match n.ifindex(&d) { Some(i) => i, None => return -19 }, None => 0 };
     if idx == 0 {
         let via = gateway.unwrap_or(dst);
-        idx = n.ifs.iter().find(|i| i.v4.iter().any(|a| addr::match4(&a.addr, &via, a.prefix))).map(|i| i.index).unwrap_or(0);
+        idx = n.routes.lookup4(&via).filter(|r| gateway.is_some() || r.prefix > 0).map_or(0, |r| r.ifindex);
         if idx == 0 && cmd == SIOCADDRT { return -101; }
     }
     if cmd == SIOCADDRT {
@@ -214,7 +216,7 @@ fn route_req(n: &mut NetState, cmd: u32, b: &mut [u8], dev: Option<String>) -> i
 
 /// SIOCGIFCONF: array of struct ifreq with IPv4 addresses.
 pub fn ifconf() -> Vec<u8> {
-    super::with(|n| {
+    super::with_mine(|n| {
         let mut out = Vec::new();
         for i in &n.ifs {
             for a in &i.v4 {

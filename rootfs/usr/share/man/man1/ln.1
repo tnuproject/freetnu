@@ -1,0 +1,59 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt LN 1
+.Os
+.Sh NAME
+.Nm ln
+.Nd make links to files
+.Sh SYNOPSIS
+.Nm
+.Op Fl bfinrsTv
+.Ar target Op Ar link
+.Nm
+.Op Fl bfinrsv
+.Ar target ... directory
+.Sh DESCRIPTION
+.Nm
+makes
+.Ar link
+another name of
+.Ar target ,
+or makes a link to every
+.Ar target
+in
+.Ar directory
+.Pq by default the current one .
+.Bl -tag -width Ds
+.It Fl b
+Rename a file that is in the way to
+.Ar name Ns ~ .
+.It Fl f
+Replace an existing
+.Ar link .
+.It Fl i
+Ask before replacing.
+.It Fl n
+If
+.Ar link
+is a symbolic link to a directory, replace it instead of making the link
+inside that directory.
+.It Fl r
+With
+.Fl s ,
+make the link relative to where it is.
+.It Fl s
+Make a symbolic link.
+.Ar target
+is stored as typed and need not exist.
+.It Fl T
+Do not treat
+.Ar link
+as a directory.
+.It Fl v
+Print each link made.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr cp 1 ,
+.Xr readlink 1

@@ -1,0 +1,24 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt MKFIFO 1
+.Os
+.Sh NAME
+.Nm mkfifo
+.Nd make FIFOs
+.Sh SYNOPSIS
+.Nm
+.Op Fl m Ar mode
+.Ar name ...
+.Sh DESCRIPTION
+.Nm
+makes a FIFO, a pipe with a name, for each operand.
+What one program writes to it another one reads.
+.Bl -tag -width Ds
+.It Fl m Ar mode
+The mode in octal, 666 by default.
+The file mode creation mask is taken away from both.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr mknod 8

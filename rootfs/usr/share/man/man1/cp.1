@@ -1,0 +1,98 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt CP 1
+.Os
+.Sh NAME
+.Nm cp
+.Nd copy files and directories
+.Sh SYNOPSIS
+.Nm
+.Op Fl abdfHiLlnPpRrsTuvx
+.Ar source target
+.Nm
+.Op Fl abdfHiLlnPpRrsuvx
+.Ar source ... directory
+.Nm
+.Op Ar options
+.Fl t Ar directory source ...
+.Sh DESCRIPTION
+.Nm
+copies
+.Ar source
+to
+.Ar target ,
+or every
+.Ar source
+into
+.Ar directory
+under its own name.
+An existing file is overwritten without a question.
+Holes in a file stay holes.
+.Bl -tag -width Ds
+.It Fl a , -archive
+The same as
+.Fl pPR ,
+with extended attributes and access lists.
+.It Fl b , -backup
+Rename a file that is in the way to
+.Ar name Ns ~ .
+.It Fl f
+If the target cannot be opened, delete it and try again.
+.It Fl i
+Ask before overwriting.
+.It Fl L
+Follow every symbolic link.
+.It Fl H
+Follow the links named on the command line only.
+.It Fl P , d
+Copy symbolic links as links.
+This is what
+.Fl R
+does unless
+.Fl H
+or
+.Fl L
+is given.
+.It Fl l , s
+Make hard links, or symbolic links, instead of copies.
+.It Fl n
+Do not overwrite.
+.It Fl p , -preserve Ns Op = Ns Ar list
+Keep mode, owner and times; the
+.Ar list
+may hold
+.Cm mode , ownership , timestamps , xattr , all .
+.It Fl -parents
+Keep the whole path of
+.Ar source
+below
+.Ar directory .
+.It Fl R , r
+Copy directories with everything in them.
+Files with several names keep them, and devices and pipes are made anew.
+.It Fl T
+Do not treat
+.Ar target
+as a directory to copy into.
+.It Fl t Ar directory
+Copy into
+.Ar directory .
+.It Fl u
+Skip files that are not newer than their target.
+.It Fl v
+Print what is copied.
+.It Fl x
+Stay on one file system.
+.El
+.Pp
+Without
+.Fl p
+a copy belongs to the caller, and set-user-ID bits are dropped.
+.Sh EXIT STATUS
+.Ex -std
+After an error the other files are still copied.
+.Sh EXAMPLES
+.Dl cp -a /etc /root/etc.saved
+.Sh SEE ALSO
+.Xr ln 1 ,
+.Xr mv 1

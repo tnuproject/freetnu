@@ -47,14 +47,25 @@ pub struct PerCpu {
     /// with `flush`: the LDT of the address space loaded here appeared or
     /// changed (its address), 0 = no
     pub ldt_want: AtomicU64,
+    /// in an interrupt handler, the timer tick or a callout: no sleeping
+    pub in_irq: u32,
+    /// for the C code in compat/bsd, which reads it through %gs (curproc in
+    /// sys/systm.h): the `struct proc` of the task running here (0: it has
+    /// none yet, or this is the idle context)
+    pub bsd_curproc: u64,
+    /// `slice_start` in µs of uptime, for the accounts (under the kernel lock)
+    pub slice_us: u64,
+    /// how long the task here may run while others wait (ms)
+    pub slice_len: u32,
 }
+const _: () = assert!(core::mem::offset_of!(PerCpu, bsd_curproc) == 120);
 
 const fn blank() -> PerCpu {
     PerCpu {
-        kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), slice_start: AtomicU32::new(0),
+        kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), slice_start: AtomicU32::new(0), slice_us: 0, slice_len: 10,
         cr3: AtomicU64::new(0), flush: AtomicU32::new(0), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
         idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0),
-        tickless_since: AtomicU64::new(0), ldt_want: AtomicU64::new(0),
+        tickless_since: AtomicU64::new(0), ldt_want: AtomicU64::new(0), in_irq: 0, bsd_curproc: 0,
     }
 }
 
@@ -144,7 +155,8 @@ pub unsafe fn bkl_force_release() { BKL.store(0, Ordering::Release); this().bkl_
 fn flush_local() {
     unsafe { cpu::write_cr3(cpu::read_cr3()); }
     let c = this();
-    let ldt = c.ldt_want.load(Ordering::Acquire);
+    if c.flush.load(Ordering::Acquire) == 2 { unsafe { core::arch::asm!("wbinvd"); } }
+    let ldt = c.ldt_want.swap(0, Ordering::AcqRel);
     if ldt != 0 {
         super::gdt::set_ldt(Some(ldt));
         super::gdt::reload_user_segs();
@@ -193,7 +205,43 @@ pub fn flush_tlb_others(pml4: u64) {
         sent[i] = true;
         any = true;
     }
-    if !any { return; }
+    if any { wait_flushed(&sent); }
+}
+
+/// After removing kernel mappings: every CPU drops its TLB entries.
+pub fn flush_tlb_kernel() {
+    flush_local();
+    if !started() { return; }
+    let me = id();
+    let mut sent = [false; MAX_CPUS];
+    for i in 0..count() {
+        let c = cpu(i);
+        if i == me || !c.online.load(Ordering::Acquire) { continue; }
+        c.flush.store(1, Ordering::Release);
+        super::lapic::send_ipi(c.lapic_id, IPI_TLB);
+        sent[i] = true;
+    }
+    wait_flushed(&sent);
+}
+
+/// Every CPU writes back and empties its caches (devices that do not look
+/// into them: old GPUs).
+pub fn flush_caches() {
+    unsafe { core::arch::asm!("wbinvd"); }
+    if !started() { return; }
+    let me = id();
+    let mut sent = [false; MAX_CPUS];
+    for i in 0..count() {
+        let c = cpu(i);
+        if i == me || !c.online.load(Ordering::Acquire) { continue; }
+        c.flush.store(2, Ordering::Release);
+        super::lapic::send_ipi(c.lapic_id, IPI_TLB);
+        sent[i] = true;
+    }
+    wait_flushed(&sent);
+}
+
+fn wait_flushed(sent: &[bool; MAX_CPUS]) {
     let start = super::pit::uptime_us();
     for i in 0..count() {
         if !sent[i] { continue; }
@@ -218,6 +266,16 @@ pub fn kick_idle() {
             super::lapic::send_ipi(c.lapic_id, IPI_RESCHED);
             return;
         }
+    }
+}
+
+/// Wake an idle CPU among these (one bit each), for a task that may not run
+/// on the others.
+pub fn kick_one(cpus: u64) {
+    if !started() { return; }
+    for i in (0..count().min(64)).filter(|i| cpus >> i & 1 != 0 && *i != id()) {
+        let c = cpu(i);
+        if c.online.load(Ordering::Acquire) && c.current.load(Ordering::Acquire) == 0 { super::lapic::send_ipi(c.lapic_id, IPI_RESCHED); return; }
     }
 }
 

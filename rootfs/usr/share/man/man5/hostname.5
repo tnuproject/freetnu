@@ -1,0 +1,67 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt HOSTNAME 5
+.Os
+.Sh NAME
+.Nm hostname
+.Nd name of the machine
+.Sh SYNOPSIS
+.Nm /etc/hostname
+.Sh DESCRIPTION
+.Nm
+holds the name of the machine on one line.
+Blanks and the newline around the name do not count.
+The file as shipped holds
+.Ql freetnu .
+.Pp
+The kernel reads the file when it starts and takes
+.Ql freetnu
+when there is none;
+.Xr bootd 8
+sets the name from the file once more when it starts the system.
+The name in use is shown by
+.Xr hostname 1
+and
+.Xr uname 1 .
+It can be 64 bytes long; the kernel does not check its characters.
+.Pp
+The file is written by
+.Bl -bullet -compact
+.It
+.Xr hostname 1
+with an argument, which also sets the name in use;
+.It
+.Xr sysinstall 8 ,
+with the name chosen during the installation (letters, digits and
+hyphens);
+.It
+.Xr tnu-nmd 8 ,
+when a program, such as the settings of a desktop, asks it to change
+the name; it sets the name in use as well.
+.El
+.Pp
+Besides the kernel and
+.Xr bootd 8 ,
+the file is read by
+.Xr dhclient 8 ,
+which sends the name to the DHCP server when it is shorter than 64
+bytes, by
+.Xr mail 1
+and
+.Xr mail.local 8 ,
+for which
+.Ar user Ns @ Ns Ar name
+is a local address, and by
+.Xr tuxjail 8 ,
+which copies it into each Linux subsystem.
+.Pp
+Changing the name does not change
+.Xr hosts 5 :
+add the new name there, on the line of 127.0.0.1, if programs are to
+find the machine under its own name.
+System updates leave the file alone.
+.Sh SEE ALSO
+.Xr hostname 1 ,
+.Xr uname 1 ,
+.Xr hosts 5 ,
+.Xr bootd 8

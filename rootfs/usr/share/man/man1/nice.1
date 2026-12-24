@@ -1,0 +1,42 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt NICE 1
+.Os
+.Sh NAME
+.Nm nice
+.Nd run a command with another priority
+.Sh SYNOPSIS
+.Nm
+.Op Fl n Ar number | Fl Ns Ar number
+.Ar command
+.Op Ar argument ...
+.Nm
+.Sh DESCRIPTION
+.Nm
+runs
+.Ar command
+with
+.Ar number
+added to its nice value, 10 by default.
+The value goes from \-20, the most processor time, to 19, the least.
+Only root may lower it.
+Without a command
+.Nm
+prints the present value.
+.Pp
+.Fl -adjustment Ns = Ns Ar number
+is the same as
+.Fl n .
+.Sh EXIT STATUS
+That of the command; 125 without a command, 126 if it cannot be run, 127 if it
+is not found.
+.Sh EXAMPLES
+.Dl nice -n 19 tar czf home.tar.gz /home
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "nice: priority: %s"
+The value could not be set; the command runs all the same.
+.El
+.Sh SEE ALSO
+.Xr ps 1 ,
+.Xr renice 8

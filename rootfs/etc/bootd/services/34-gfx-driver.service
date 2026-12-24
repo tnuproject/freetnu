@@ -1,0 +1,4 @@
+[Service]
+Description=GPU driver (the kernel's driver image for the display's graphics chip)
+Type=oneshot
+Exec=/bin/tsh /etc/bootd/scripts/gfx-driver.sh

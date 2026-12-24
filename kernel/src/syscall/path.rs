@@ -6,6 +6,7 @@
 //! the mount a file is on.
 use super::*;
 use crate::fs::mount::{self, Loc, Mnt, Pos, View};
+use crate::fs::file;
 use crate::fs::vfs::Node;
 use crate::proc::cred::CAP_FOWNER;
 use alloc::sync::Arc;
@@ -20,6 +21,37 @@ pub struct At {
     pos: Option<(Pos, Option<String>)>,
     /// ends in "." or ".."
     dotted: bool,
+    /// /proc/PID/fd/N of something that is in no directory: a pipe, a socket
+    pub file: Option<FileRef>,
+}
+
+/// The open file /proc/PID/fd/N (or /dev/stdin) names, if the caller may see it.
+fn fd_link(virt: &str) -> Option<FileRef> {
+    let (who, fd) = match virt {
+        "/dev/stdin" => ("self", "0"), "/dev/stdout" => ("self", "1"), "/dev/stderr" => ("self", "2"),
+        _ => {
+            if let Some(n) = virt.strip_prefix("/dev/fd/") { ("self", n) } else {
+                let (who, rest) = virt.strip_prefix("/proc/")?.split_once('/')?;
+                let rest = match rest.strip_prefix("task/") { Some(r) => r.split_once('/')?.1, None => rest };
+                if let Some(kind) = rest.strip_prefix("ns/") {
+                    let pid = match who { "self" => proc::with_current(|p| p.tgid), "thread-self" => proc::current_pid(), w => proc::ns::real(w.parse().ok()?) };
+                    return proc::ns::open(pid, kind).ok();
+                }
+                (who, rest.strip_prefix("fd/")?)
+            }
+        }
+    };
+    let fd: usize = fd.parse().ok()?;
+    let files = if who == "self" || who == "thread-self" { proc::with_current(|p| p.files.clone()) } else {
+        let pid = proc::ns::real(who.parse().ok()?);
+        let (uid, me, all) = proc::with_current(|p| (p.uid, p.tgid, p.uid == 0 && p.userns.is_none()));
+        let g = proc::PROCS.lock();
+        let p = g.get(&pid)?;
+        if p.tgid != me && !all && (p.uid != uid || p.dumpable == 0) { return None; }
+        p.files.clone()
+    };
+    let f = files.lock().fds.get(fd)?.clone();
+    f
 }
 
 /// Resolve a user path relative to `dirfd`. Only the last component may be
@@ -33,7 +65,18 @@ pub fn resolve_at(dirfd: i64, path: &str, follow: bool) -> Result<At, i64> {
         if p.is_empty() { return Err(ENOTDIR); }
         (p, if at || view.is_some() { Some(mount::file_pos(&f).ok_or(ENOTDIR)?) } else { None })
     };
-    let virt = vfs::normalize(&base, path);
+    // (with a view or a place of its own the walk below does it)
+    let virt = if view.is_none() && start.is_none() { vfs::physical(&base, path, 0)? } else { vfs::normalize(&base, path) };
+    // the name of an open file in /proc is that file, whatever has become of
+    // the path it was opened by
+    if let Some(f) = if follow && !path.ends_with('/') { fd_link(&virt) } else { None } {
+        let (at, path) = { let g = f.lock(); (g.at.clone(), g.path.clone()) };
+        match file::node_of(&f) {
+            Some(n) if view.is_none() || at.is_some() => return Ok(At { virt, path, node: Some(n), pos: at.map(|p| ((*p).clone(), None)), dotted: false, file: None }),
+            Some(_) => {}
+            None => return Ok(At { virt, path, node: None, pos: None, dotted: false, file: Some(f) }),
+        }
+    }
     // a descriptor from a namespace, by its name in /proc: an ordinary task
     // cannot follow that link by its text
     let (start, path) = match virt.strip_prefix("/proc/self/fd/").map(|r| r.split_once('/').unwrap_or((r, ""))) {
@@ -47,7 +90,7 @@ pub fn resolve_at(dirfd: i64, path: &str, follow: bool) -> Result<At, i64> {
     let dotted = matches!(path.trim_end_matches('/').rsplit('/').next(), Some("." | ".."));
     if view.is_none() && start.is_none() && !vfs::restricted() {
         let node = match vfs::lookup(&virt, follow) { Ok(n) => Some(n), Err(ENOENT) => None, Err(e) => return Err(e) };
-        return Ok(At { path: virt.clone(), virt, node, pos: None, dotted: false });
+        return Ok(At { path: virt.clone(), virt, node, pos: None, dotted: false, file: None });
     }
     let confined = view.is_some() || start.is_some();
     let root = match &view { Some(v) => v.root.clone(), None => mount::global_pos() };
@@ -58,11 +101,12 @@ pub fn resolve_at(dirfd: i64, path: &str, follow: bool) -> Result<At, i64> {
         // (ordinary tasks: as above, by the text of the path)
         None => mount::walk_from(&root, (*root).clone(), &virt, follow, if confined { Some(&search) } else { None })?,
     };
+    if let Some(f) = found.file { return Ok(At { path: virt.clone(), virt, node: None, pos: None, dotted: false, file: Some(f) }); }
     let node = if found.missing.is_none() { Some(found.pos.last().node.clone()) } else { None };
     let mut path = mount::show_path("", Some(&found.pos), view.as_deref());
     if path.is_empty() { path = virt.clone(); }
     if let Some(n) = &found.missing { if !path.ends_with('/') { path.push('/'); } path.push_str(n); }
-    Ok(At { virt, path, node, pos: Some((found.pos, found.missing)), dotted: dotted && confined })
+    Ok(At { virt, path, node, pos: Some((found.pos, found.missing)), dotted: dotted && confined, file: None })
 }
 
 pub fn upath_at(dirfd: i64, ptr: u64, follow: bool) -> Result<At, i64> {
@@ -81,6 +125,22 @@ impl At {
         }
         self.node = Some(node);
     }
+    /// The node, to change it: of an overlay, the one in its upper directory.
+    /// `empty`: what is in it is not needed.
+    pub fn node_w(&mut self, empty: bool) -> Result<Arc<Node>, i64> {
+        let n = self.node()?;
+        self.check_rw()?;
+        if !crate::fs::overlay::any() { return Ok(n); }
+        let link = matches!(n.inner.lock().kind, vfs::Kind::Symlink(_));
+        let walked = if self.pos.is_some() { None } else { let r = mount::global_pos(); mount::walk_from(&r, (*r).clone(), &self.path, !link, None).ok().map(|f| f.pos) };
+        let Some(p) = walked.as_ref().or(self.pos.as_ref().map(|p| &p.0)) else { return Ok(n) };
+        let k = p.chain.len();
+        if k < 2 || !Arc::ptr_eq(&p.last().node, &n) { return Ok(n); }
+        let new = crate::fs::overlay::copy_up(&p.chain[k - 2].1.node, &p.chain[k - 1].0, &n, empty)?;
+        if let Some((p, None)) = &mut self.pos { if let Some(l) = p.chain.last_mut() { l.1.node = new.clone(); } }
+        self.node = Some(new.clone());
+        Ok(new)
+    }
     pub fn exists(&self) -> bool { self.node.is_some() }
     pub fn mnt(&self) -> Option<&Arc<Mnt>> { self.pos.as_ref().map(|p| &p.0.last().mnt) }
     /// Flags of the mount it is on (0: an ordinary path, where none count).
@@ -94,7 +154,19 @@ impl At {
             _ => false,
         }
     }
-    pub fn check_rw(&self) -> Result<(), i64> { mount::check_rw(self.mnt()) }
+    /// Is it seen through an overlay (whose lower directories nobody changes)?
+    fn in_overlay(&self) -> bool {
+        if !crate::fs::overlay::any() { return false; }
+        let walked = if self.pos.is_some() { None } else { let r = mount::global_pos(); mount::walk_from(&r, (*r).clone(), &self.path, false, None).ok().map(|f| f.pos) };
+        let Some(p) = walked.as_ref().or(self.pos.as_ref().map(|p| &p.0)) else { return false };
+        p.chain.iter().rev().take(2).any(|(_, l)| crate::fs::overlay::is_overlay(&l.node))
+    }
+    pub fn check_rw(&self) -> Result<(), i64> {
+        // (also a filesystem the kernel can only read)
+        let node = self.node.clone().or_else(|| self.pos.as_ref().map(|p| p.0.last().node.clone()));
+        if node.is_some_and(|n| { let v = n.inner.lock().vol; v != 0 && v != crate::fs::overlay::OVERLAY && crate::fs::volume::read_only(v) }) && !self.in_overlay() { return Err(EROFS); }
+        mount::check_rw(self.mnt())
+    }
     /// The place, for a descriptor or a working directory (None: ordinary).
     pub fn pos(self) -> Option<Arc<Pos>> { self.pos.map(|p| Arc::new(p.0)) }
     /// The place, also for an ordinary path.
@@ -180,9 +252,18 @@ pub fn set_cwd(at: At) -> i64 {
     if !n.is_dir() { return ENOTDIR; }
     let (uid, gid) = creds();
     if !vfs::access(&n, uid, gid, 1) { return EACCES; }
-    let path = at.path.clone();
+    let mut path = at.path.clone();
     let pos = at.pos();
-    proc::with_current(|p| {
+    if pos.is_none() {
+        // where it really is, not the symbolic links that led there
+        let r = mount::global_pos();
+        if let Ok(f) = mount::walk_from(&r, (*r).clone(), &path, true, None) {
+            let real = mount::show_path("", Some(&f.pos), None);
+            if f.missing.is_none() && !real.is_empty() && vfs::lookup(&real, true).is_ok_and(|x| Arc::ptr_eq(&x, &n)) { path = real; }
+        }
+    }
+    proc::with_fs(|p| {
+        let (path, pos) = (path.clone(), pos.clone());
         // an ordinary task goes on with the path alone if that leads there
         p.cwd_at = if p.view.is_none() && pos.as_ref().is_some_and(|x| x.ns.is_none()) { None } else { pos };
         p.cwd = path;
@@ -195,8 +276,8 @@ pub fn at_fd(f: &FileRef) -> Result<At, i64> {
     let view: Option<Arc<View>> = proc::with_current(|p| p.view.clone());
     let (path, at) = { let g = f.lock(); (g.path.clone(), g.at.is_some()) };
     let node = crate::fs::file::node_of(f).ok_or(ENOTDIR)?;
-    if view.is_none() && !at { return Ok(At { virt: path.clone(), path, node: Some(node), pos: None, dotted: false }); }
+    if view.is_none() && !at { return Ok(At { virt: path.clone(), path, node: Some(node), pos: None, dotted: false, file: None }); }
     let pos = mount::file_pos(f).ok_or(ENOTDIR)?;
     let path = mount::show_path(&path, Some(&pos), view.as_deref());
-    Ok(At { virt: path.clone(), path, node: Some(node), pos: Some((pos, None)), dotted: false })
+    Ok(At { virt: path.clone(), path, node: Some(node), pos: Some((pos, None)), dotted: false, file: None })
 }

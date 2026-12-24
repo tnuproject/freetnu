@@ -109,7 +109,7 @@ eval exec "$@"
     w("usr/libexec/freetnu-audio-session", """#!/bin/sh
 # PipeWire, WirePlumber and pipewire-pulse for this session (once)
 command -v pipewire >/dev/null 2>&1 || exit 0
-[ -e /dev/snd/pcmC0D0p ] || exit 0
+# (without a sound card too: programs then find a server with a silent output)
 [ -n "$XDG_RUNTIME_DIR" ] || exit 0
 [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && exit 0
 pipewire &
@@ -146,15 +146,17 @@ panels().forEach(function (p) {
 });
 print("panels: " + panels().length + ", repaired: " + added);
 '
-# plasmashell answers once its layout is loaded: minutes on a slow machine
+# plasmashell answers before its panels exist: ask until there is one. That
+# can take minutes on a slow machine; somebody who wants no panel has none
+LOG="${XDG_RUNTIME_DIR:-/tmp}/freetnu-panel.log"
 for i in $(seq 1 100); do
     if out="$(dbus-send --session --print-reply=literal --reply-timeout=20000 --dest=org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "string:$JS" 2>/dev/null)"; then
-        echo "freetnu-panel:$out"
-        exit 0
+        echo "$out" > "$LOG"
+        case "$out" in *"panels: 0"*) ;; *) exit 0 ;; esac
     fi
     sleep 3
 done
-echo "freetnu-panel: plasmashell does not answer"
+echo "no panel after 5 minutes" >> "$LOG"
 """, 0o755)
     w("etc/xdg/autostart/freetnu-panel.desktop", """[Desktop Entry]
 Type=Application
@@ -162,7 +164,7 @@ Name=Panel check
 Exec=/usr/libexec/freetnu-panel
 NoDisplay=true
 OnlyShowIn=KDE;
-X-KDE-autostart-phase=1
+X-KDE-autostart-phase=0
 """)
     w("etc/sddm.conf.d/10-freetnu.conf", f"""# FreeTNU: SDDM greeter on Wayland (KWin on the boot framebuffer)
 [General]
@@ -217,15 +219,11 @@ SPECIAL_MODES = {"etc/shadow": 0o600, "root": 0o700, "tmp": 0o1777, "var/tmp": 0
 # offline repository on the live medium (works without network)
 OFFLINE_PKGS = ["hello", "cowsay", "fortune", "fortune-data", "tuxjail", "nano", "ncurses-libs"]
 
-COREUTILS = ["arch", "base64", "basename", "cal", "cat", "chmod", "chown", "clear", "cmp", "cp", "cut", "date", "dd", "df", "diff",
-    "dirname", "dmesg", "du", "echo", "env", "expr", "false", "fetch", "file", "find", "free", "grep", "groups", "head", "hexdump",
-    "hostname", "id", "kill", "killall", "ktrace", "less", "ln", "loadkeys", "kbdmap", "tzsetup", "getfattr", "setfattr", "getfacl", "setfacl", "logname", "ls", "lsblk", "lspci", "pgrep", "pkill", "egrep", "mkdir", "mktemp", "more",
-    "mount", "mv", "nl", "nproc", "printenv", "printf", "ps", "pwd", "readlink", "realpath", "reset", "rev", "rm", "rmdir", "seq",
-    "sha256sum", "sleep", "sort", "stat", "stty", "sync", "sysctl", "tail", "tar", "tee", "test", "[", "top", "touch", "tr", "true", "tty",
-    "umount", "uname", "uniq", "uptime", "users", "watch", "wc", "which", "who", "whoami", "xargs", "xxd", "yes"]
+# every name src/bin/coreutils/main.rs answers to
+COREUTILS = re.findall(r'\("([a-z0-9\[]+)", ', open(os.path.join(ROOT, "userland/src/bin/coreutils/main.rs")).read())
 
 # empty directories of the image (git does not store empty directories)
-EMPTY_DIRS = ["mnt", "run", "tmp", "var/log", "var/tmp", "Applications/.bin", "usr/share/freetnu", "usr/share/doc/freetnu",
+EMPTY_DIRS = ["etc/binfmt.d", "mnt", "run", "tmp", "var/log", "var/tmp", "Applications/.bin", "usr/share/freetnu", "usr/share/doc/freetnu",
               "var/tpkg/cache", "var/tpkg/lists", "var/tpkg/installed", "var/tnu-update/incoming"]
 
 def install(src, dst, mode=0o755):
@@ -275,6 +273,13 @@ def closure(names, idx):
 
 def preinstall(names, idx):
     """Unpack universev2 packages into the live root and register them with tpkg."""
+    mine = set()  # files of packages; what else they replace is kept, as tpkg does (tpkg.rs, BASE)
+    def clear(dest, rel):
+        if not os.path.lexists(dest) or os.path.isdir(dest) and not os.path.islink(dest): return
+        if rel in mine: os.remove(dest); return
+        kept = os.path.join(STAGE, "var/tpkg/base", rel)
+        os.makedirs(os.path.dirname(kept), exist_ok=True)
+        os.replace(dest, kept)
     for n in closure(names, idx):
         m = idx[n]
         data = open(os.path.join(UNIVERSE_OUT, m["Filename"]), "rb").read()
@@ -289,13 +294,15 @@ def preinstall(names, idx):
                 dest = os.path.join(STAGE, rel)
                 if ti.isdir(): os.makedirs(dest, exist_ok=True); continue
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
-                if os.path.lexists(dest) and not os.path.isdir(dest): os.remove(dest)
+                clear(dest, rel); mine.add(rel)
                 if ti.issym(): os.symlink(ti.linkname, dest)
                 elif ti.islnk():
                     src = os.path.join(STAGE, ti.linkname[6:] if ti.linkname.startswith("files/") else ti.linkname)
                     if os.path.exists(src): shutil.copyfile(src, dest); os.chmod(dest, ti.mode & 0o7777)
                 elif ti.isfile():
                     open(dest, "wb").write(t.extractfile(ti).read()); os.chmod(dest, ti.mode & 0o7777)
+                    # an ordinary user's chmod may drop these two bits silently (macOS)
+                    if ti.mode & 0o6000: SPECIAL_MODES[rel] = ti.mode & 0o7777
                 files.append("/" + rel)
         db = os.path.join(STAGE, "var/tpkg/installed", n)
         os.makedirs(db, exist_ok=True)
@@ -459,6 +466,9 @@ def zoneinfo():
         if os.path.isdir(s): shutil.copytree(s, t, dirs_exist_ok=True)
         elif os.path.isfile(s): shutil.copyfile(s, t)
 
+# a password "of day 0" would have to be changed at the first login
+DAY = 20000
+
 def shadow_hash(pw):
     salt = os.urandom(8).hex()
     return f"$tnu${salt}${hashlib.sha256((salt + pw).encode()).hexdigest()}"
@@ -484,8 +494,11 @@ def main():
     install("coreutils", f"{STAGE}/bin/coreutils")
     for n in COREUTILS: hardlink(f"{STAGE}/bin/coreutils", f"{STAGE}/bin/{n}")
     install("tnu-auth", f"{STAGE}/usr/bin/tnu-auth", 0o4755)
-    for n in ["su", "sudo", "passwd"]: hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/bin/{n}")
-    for n in ["useradd", "userdel", "adduser"]: hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/sbin/{n}") if os.makedirs(f"{STAGE}/usr/sbin", exist_ok=True) is None else None
+    for n in ["su", "sudo", "passwd", "chpasswd", "chsh"]: hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/bin/{n}")
+    os.makedirs(f"{STAGE}/usr/sbin", exist_ok=True)
+    install("accounts", f"{STAGE}/usr/sbin/useradd")
+    for n in ["adduser", "usermod", "userdel", "deluser", "groupadd", "addgroup", "groupmod", "groupdel", "delgroup", "gpasswd", "chage", "pwck"]: hardlink(f"{STAGE}/usr/sbin/useradd", f"{STAGE}/usr/sbin/{n}")
+    hardlink(f"{STAGE}/bin/coreutils", f"{STAGE}/sbin/nologin")
     install("netutils", f"{STAGE}/sbin/netutils")
     for n in ["ifconfig", "route", "dhclient", "arp", "timesync", "ntpdate"]: hardlink(f"{STAGE}/sbin/netutils", f"{STAGE}/sbin/{n}")
     for n in ["ping", "ping6", "netstat", "host", "nslookup", "nc", "httpget"]: hardlink(f"{STAGE}/sbin/netutils", f"{STAGE}/bin/{n}")
@@ -502,17 +515,28 @@ def main():
     install("tnu-nmd", f"{STAGE}/usr/libexec/tnu-nmd")
     install("tnu-upowerd", f"{STAGE}/usr/libexec/tnu-upowerd")
     install("tnu-udisksd", f"{STAGE}/usr/libexec/tnu-udisksd")
-    install("invidio", f"{STAGE}/usr/bin/invidio")
+    install("tnu-updated", f"{STAGE}/usr/libexec/tnu-updated")
+    # invidio belongs to the desktop; the other editions get it from universev2
+    if DESKTOP: install("invidio", f"{STAGE}/usr/bin/invidio")
+    else:
+        for f in ("services/35-invidio.service", "scripts/invidio.sh"): os.remove(f"{STAGE}/etc/bootd/{f}")
     install("sndtest", f"{STAGE}/usr/bin/sndtest")
     install("tnufw", f"{STAGE}/usr/sbin/tnufw")
     install("sysinstall", f"{STAGE}/usr/sbin/sysinstall")
     install("tnu-setup", f"{STAGE}/usr/sbin/tnu-setup")
     install_limine()
     install_terminfo()
+    # the graphics drivers, for the kernel of this image only (make kmods)
+    mods = os.path.join(ROOT, "build/kmods")
+    if os.path.isdir(mods): shutil.copytree(mods, f"{STAGE}/lib/modules/freetnu", dirs_exist_ok=True)
     for doc in ["README.md", "ROADMAP.md"]:
         if os.path.exists(os.path.join(ROOT, doc)): shutil.copyfile(os.path.join(ROOT, doc), f"{STAGE}/usr/share/doc/freetnu/{doc}")
+    # the Handbook and the documents its chapters link to (the manual pages are in rootfs/usr/share/man)
+    if os.path.isdir(os.path.join(ROOT, "docs/handbook")):
+        shutil.copytree(os.path.join(ROOT, "docs/handbook"), f"{STAGE}/usr/share/doc/freetnu/handbook")
+        for doc in sorted(f for f in os.listdir(os.path.join(ROOT, "docs")) if f.endswith(".md")): shutil.copyfile(os.path.join(ROOT, "docs", doc), f"{STAGE}/usr/share/doc/freetnu/{doc}")
     with open(f"{STAGE}/etc/shadow", "w") as f:
-        f.write(f"root:{shadow_hash('freetnu')}:0:0:99999:7:::\nliveuser::0:0:99999:7:::\nnobody:!:0:0:99999:7:::\n")
+        f.write(f"root:{shadow_hash('freetnu')}:{DAY}:0:99999:7:::\nliveuser::{DAY}:0:99999:7:::\nnobody:!:{DAY}:0:99999:7:::\n")
     # programs and libraries of the base system: tnu-setup never removes a
     # package that replaced one of these (dash's /bin/sh), it would leave a hole
     base = sorted("/" + os.path.relpath(os.path.join(d, f), STAGE) for top in ("bin", "sbin", "lib", "usr/bin", "usr/sbin", "usr/lib", "usr/libexec")
@@ -540,6 +564,13 @@ def main():
     pub = os.path.join(UNIVERSE, "keys/universev2.pub")
     if os.path.exists(pub): shutil.copyfile(pub, f"{STAGE}/etc/tpkg/keys/universev2.pub")
     stamp_version()
+    open(f"{STAGE}/usr/share/freetnu/ota-edition", "w").write(f"{EDITION} {VERSION}\n")
+    # what /etc looks like before anybody changes it (tnu-update.rs, ETC_SUMS)
+    with open(f"{STAGE}/usr/share/freetnu/etc.sums", "w") as o:
+        for d, _, fs in sorted(os.walk(f"{STAGE}/etc")):
+            for f in sorted(fs):
+                p = os.path.join(d, f)
+                if os.path.isfile(p) and not os.path.islink(p): o.write(f"{hashlib.sha256(open(p, 'rb').read()).hexdigest()}  {os.path.relpath(p, STAGE)}\n")
 
     special = SPECIAL_MODES
     def filt(ti):

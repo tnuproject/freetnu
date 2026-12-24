@@ -1,0 +1,138 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt USERADD 8
+.Os
+.Sh NAME
+.Nm useradd ,
+.Nm adduser
+.Nd create a user account
+.Sh SYNOPSIS
+.Nm useradd
+.Op Fl mMrNU
+.Op Fl b Ar directory
+.Op Fl c Ar comment
+.Op Fl d Ar home
+.Op Fl e Ar date
+.Op Fl g Ar group
+.Op Fl G Ar group Ns Op , Ns Ar group ...
+.Op Fl k Ar skel
+.Op Fl p Ar hash
+.Op Fl s Ar shell
+.Op Fl u Ar uid
+.Ar name
+.Nm adduser
+.Op Fl DHSq
+.Op Fl g Ar comment
+.Op Fl G Ar group
+.Op Fl h Ar home
+.Op Fl k Ar skel
+.Op Fl s Ar shell
+.Op Fl u Ar uid
+.Ar name
+.Nm adduser
+.Ar name
+.Ar group
+.Sh DESCRIPTION
+.Nm useradd
+creates the account
+.Ar name
+with a group of the same name, a home directory filled from
+.Pa /etc/skel
+and the shell
+.Xr tsh 1 .
+The account is locked until it has a password; set one with
+.Xr passwd 1 .
+.Pp
+A name begins with a small letter or
+.Ql _
+and has small letters, digits,
+.Ql - ,
+.Ql _
+and
+.Ql \&. ,
+at most 32 of them.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl b Ar directory
+Put the home directory below this one instead of
+.Pa /home .
+.It Fl c Ar comment
+The full name.
+.It Fl d Ar home
+The home directory.
+.It Fl e Ar date
+The account cannot be used from this day on
+.Pq Ar YYYY-MM-DD .
+.It Fl g Ar group
+The first group, by name or number, in place of one of its own.
+.It Fl G Ar group Ns Op , Ns Ar group ...
+Further groups.
+.It Fl k Ar skel
+Fill the home directory from here.
+.It Fl m
+Create the home directory: the default, except with
+.Fl r .
+.It Fl M
+Do not create it.
+.It Fl N
+No group of its own: the first group is
+.Ql users .
+.It Fl p Ar hash
+The password as it is stored in
+.Xr shadow 5 .
+.It Fl r
+An account for a service: an ID below 1000, the shell
+.Pa /sbin/nologin ,
+no home directory.
+.It Fl s Ar shell
+The login shell.
+.It Fl u Ar uid
+The user ID.
+Without it, one more than the highest between 1000 and 59999.
+.El
+.Pp
+.Nm adduser
+does the same with the options that scripts written for Alpine and Debian
+use.
+At a terminal it goes on to ask for the password.
+.Fl S
+makes an account for a service,
+.Fl D
+does not ask for a password,
+.Fl H
+creates no home directory and
+.Fl q
+prints nothing.
+With two names it adds the user to the group.
+.Sh FILES
+.Bl -tag -width /etc/passwd -compact
+.It Pa /etc/passwd
+.It Pa /etc/group
+.It Pa /etc/shadow
+The account files.
+.It Pa /etc/.pwd.lock
+Held while they are changed; each file is replaced whole.
+.It Pa /etc/skel
+What a new home directory contains.
+.El
+.Sh EXIT STATUS
+.Ex -std useradd adduser
+.Sh EXAMPLES
+An administrator:
+.Bd -literal -offset indent
+useradd -c 'Alice Example' -G wheel,audio,video alice
+passwd alice
+.Ed
+.Pp
+An account for a service:
+.Pp
+.Dl useradd -r -d /srv/wiki wiki
+.Sh SEE ALSO
+.Xr passwd 1 ,
+.Xr group 5 ,
+.Xr passwd 5 ,
+.Xr shadow 5 ,
+.Xr groupadd 8 ,
+.Xr userdel 8 ,
+.Xr usermod 8

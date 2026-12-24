@@ -1,0 +1,52 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt USERDEL 8
+.Os
+.Sh NAME
+.Nm userdel ,
+.Nm deluser
+.Nd remove a user account
+.Sh SYNOPSIS
+.Nm userdel
+.Op Fl fr
+.Ar name
+.Nm deluser
+.Op Fl -remove-home
+.Ar name
+.Nm deluser
+.Ar name
+.Ar group
+.Sh DESCRIPTION
+.Nm userdel
+removes the account, its password, its place in the groups and the group
+of the same name if nobody else is in it.
+.Bl -tag -width Ds
+.It Fl f
+Also when programs of the user are running.
+.It Fl r
+Remove the home directory too, if it belongs to the user, and the mail
+and
+.Xr cron 8
+tables.
+.El
+.Pp
+Files elsewhere stay and show the number of the user.
+The account with the ID 0 is never removed.
+.Pp
+.Nm deluser
+with two names takes the user out of the group.
+.Sh FILES
+.Bl -tag -width /etc/passwd -compact
+.It Pa /etc/passwd
+.It Pa /etc/group
+.It Pa /etc/shadow
+The account files.
+.It Pa /etc/.pwd.lock
+Held while they are changed; each file is replaced whole.
+.El
+.Sh EXIT STATUS
+.Ex -std userdel deluser
+.Sh SEE ALSO
+.Xr groupadd 8 ,
+.Xr useradd 8 ,
+.Xr usermod 8

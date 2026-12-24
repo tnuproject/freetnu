@@ -1,0 +1,79 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt DF 1
+.Os
+.Sh NAME
+.Nm df
+.Nd show the free space of file systems
+.Sh SYNOPSIS
+.Nm
+.Op Fl aHhiklmPT
+.Op Fl B Ar size
+.Op Fl t Ar type
+.Op Fl x Ar type
+.Op Fl -output Ns Op = Ns Ar field Ns Op , Ns Ar ...
+.Op Fl -total
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+prints the size, the used and the free space of the mounted file systems, in
+units of 1024 bytes.
+With operands it prints the file system each
+.Ar file
+is on, or for a device the one mounted from it.
+Without operands, file systems without a size and those shown already are
+left out.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl a , -all
+Leave nothing out.
+.It Fl B Ar size , Fl -block-size Ns = Ns Ar size
+The unit, as for
+.Xr du 1 .
+.It Fl h , -human-readable
+Sizes with K, M, G and so on, in powers of 1024.
+.It Fl H , -si
+The same in powers of 1000.
+.It Fl i , -inodes
+Inodes instead of space.
+.It Fl k , m
+The unit is 1 KiB or 1 MiB.
+.It Fl -output Ns Op = Ns Ar field Ns Op , Ns Ar ...
+Only these columns:
+.Cm source , fstype , size , used , avail , pcent , target .
+.It Fl P , -portability
+The headings that POSIX names.
+.It Fl T , -print-type
+The type of each file system.
+.It Fl t Ar type , Fl -type Ns = Ns Ar type
+Only this type.
+.It Fl -total
+A total at the end.
+.It Fl x Ar type , Fl -exclude-type Ns = Ns Ar type
+Not this type.
+.El
+.Sh FILES
+.Bl -tag -width /proc/mounts -compact
+.It Pa /proc/mounts
+The mounted file systems.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "df: no file systems to show"
+Nothing is left after
+.Fl t
+and
+.Fl x .
+.El
+.Sh COMPATIBILITY
+.Fl l ,
+.Fl -sync
+and
+.Fl -no-sync
+have no effect.
+.Sh SEE ALSO
+.Xr du 1 ,
+.Xr mount 8

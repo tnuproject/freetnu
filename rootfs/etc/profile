@@ -1,5 +1,5 @@
 # /etc/profile — read by tsh at startup
-PATH=/usr/local/bin:$PATH
+case ":$PATH:" in *:/usr/local/bin:*) ;; *) PATH=/usr/local/bin:$PATH ;; esac
 export PATH HOME USER SHELL TERM
 # language, numbers and dates (LANG=..., LC_...=...): programs see it as
 # environment variables, graphical sessions too
@@ -18,5 +18,5 @@ alias ll='ls -lh'
 alias la='ls -A'
 alias l='ls -CF'
 alias ..='cd ..'
-alias grep='grep'
+alias grep='grep --color=auto'
 alias update='sudo tnu-update apply'

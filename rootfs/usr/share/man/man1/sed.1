@@ -1,0 +1,187 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt SED 1
+.Os
+.Sh NAME
+.Nm sed
+.Nd edit text as it passes
+.Sh SYNOPSIS
+.Nm
+.Op Fl Ensu
+.Op Fl i Ns Op Ar suffix
+.Ar script
+.Op Ar
+.Nm
+.Op Fl Ensu
+.Op Fl i Ns Op Ar suffix
+.Op Fl e Ar script
+.Op Fl f Ar file
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+reads each
+.Ar file ,
+or the standard input, line by line, does what the script says to the line,
+called the pattern space, and prints it.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl E , r
+Regular expressions are extended, see
+.Xr grep 1 .
+.It Fl e Ar script , Fl f Ar file
+A script, or a file with one.
+Several are joined.
+.It Fl i Ns Op Ar suffix
+Change the files themselves.
+With a suffix the old file is kept under the name with it; a
+.Ql *
+in the suffix stands for the name.
+.It Fl n
+Print only what the script prints.
+.It Fl s
+Count lines in each file by itself.
+.It Fl u
+Accepted; changes nothing.
+.El
+.Ss Addresses
+Before a command may stand one address, or two with a comma between them for
+all lines from the first to the second.
+A
+.Ql \&!
+after them means all other lines.
+.Pp
+.Bl -tag -width "first~step" -compact
+.It Ar n
+the line of this number
+.It Li $
+the last line
+.It Li / Ns Ar regex Ns Li /
+lines that match;
+.Li I
+after it ignores case.
+With a backslash in front another character may take the place of the slash
+.It Ar first Ns Li ~ Ns Ar step
+every
+.Ar step Ns th
+line from
+.Ar first
+.It , Ns Li + Ns Ar n
+as the second: so many lines more
+.It , Ns Li ~ Ns Ar n
+as the second: up to a multiple of this number
+.It Li 0,/ Ns Ar regex Ns Li /
+like
+.Li 1 ,
+but the first line may be the end already
+.El
+.Ss Commands
+.Bl -tag -width "s/regex/text/" -compact
+.It Li s/ Ns Ar regex Ns Li / Ns Ar text Ns Li / Ns Ar flags
+replace the first match, see below
+.It Li y/ Ns Ar abc Ns Li / Ns Ar xyz Ns Li /
+replace characters by those at the same place
+.It Li d , D
+delete the pattern space; or up to its first new line, and begin again
+.It Li p , P
+print the pattern space; or up to its first new line
+.It Li n , N
+the next line; or add it after a new line
+.It Li h , H
+copy to the hold space; or add to it
+.It Li g , G
+copy from the hold space; or add from it
+.It Li x
+exchange the two
+.It Li a , i , c Ar text
+print text after the line, before it, or in its place
+.It Li r Ar file , Li w Ar file
+print a file after the line; write the line to one
+.It Li b , t , T Ar label
+go to the label, or to the end without one: always, after a replacement, or
+without one
+.It Li \&: Ns Ar label
+a label
+.It Li q , Q Ar status
+stop, with or without printing the line
+.It Li =
+print the line number
+.It Li l
+print the line with escape sequences
+.It Li z
+empty the pattern space
+.It Li { Ar commands Li }
+several commands for the same lines
+.El
+.Pp
+In the text of
+.Li s ,
+.Ql &
+is what matched,
+.Li \e1
+to
+.Li \e9
+are its groups and
+.Li \en
+a new line;
+.Li \eU , \eL
+and
+.Li \eE
+begin capitals, small letters and neither,
+.Li \eu
+and
+.Li \el
+change the next letter.
+The flags are
+.Li g
+for all matches, a number for the one of that number,
+.Li I
+to ignore case,
+.Li p
+to print the line and
+.Li w Ar file
+to write it.
+An empty
+.Ar regex
+is the last one used.
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Everything was done.
+.It 1
+The script or an option is wrong.
+.It 2
+A file could not be read.
+.It 4
+The output could not be written.
+.El
+.Pp
+.Li q
+and
+.Li Q
+may set another.
+.Sh EXAMPLES
+.Dl sed -i.bak 's/^#Port 22$/Port 2222/' sshd_config
+.Pp
+.Dl sed -n '10,20p' notes.txt
+.Pp
+.Dl sed '/^#/d; /^$/d' /etc/services
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "sed: at character %d: %s"
+The script is wrong at this place.
+.El
+.Sh COMPATIBILITY
+.Fl z
+is missing, as are the commands
+.Li e , F , R
+and
+.Li W .
+The flag
+.Li M
+has no effect.
+A last line without a new line gets one.
+.Sh SEE ALSO
+.Xr awk 1 ,
+.Xr grep 1 ,
+.Xr tr 1

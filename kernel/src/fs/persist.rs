@@ -160,6 +160,14 @@ fn excluded(path: &str, skip: &[String]) -> bool {
     VOLATILE.iter().any(|p| m(p)) || skip.iter().any(|p| m(p))
 }
 
+/// What an image keeps; devices, proc files and sockets are recreated at boot.
+fn kept(k: &Kind) -> bool {
+    match k {
+        Kind::Dir(_) | Kind::File(_) | Kind::Symlink(_) | Kind::Shm(_) => true,
+        Kind::Dev(_) | Kind::Proc(_) | Kind::Socket(_) | Kind::Fifo(_) => false,
+    }
+}
+
 /// Serialize `src` (a directory) as the tar root. `skip` are absolute paths
 /// (in the source tree) left out entirely.
 fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, skip: &[String], links: &mut BTreeMap<u64, String>, apply_volatile: bool,
@@ -187,7 +195,7 @@ fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, ski
         if !child.is_dir() && vfs::image_data(&child.inner.lock()).is_none() { vfs::ensure(&child); }
         let g = child.inner.lock();
         if let Some(r) = rec.as_mut() {
-            if matches!(g.kind, Kind::Dir(_) | Kind::File(_) | Kind::Symlink(_)) { r.note(sp, &child, &g); }
+            if kept(&g.kind) { r.note(sp, &child, &g); }
         }
         match &g.kind {
             Kind::Dir(_) => {
@@ -195,13 +203,20 @@ fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, ski
                 drop(g);
                 dirs.push((list(&child), src.len(), tar.len()));
             }
-            Kind::File(d) => {
+            Kind::File(_) | Kind::Shm(_) => {
                 if g.nlink > 1 {
                     if let Some(first) = links.get(&child.ino) { header(out, tp, b'1', g.mode, g.uid, g.gid, 0, g.mtime, first); continue; }
                     links.insert(child.ino, String::from(tp));
                 }
-                let data: &[u8] = match vfs::image_data(&g) { Some(img) if !g.loaded => img, _ => d };
-                if !g.loaded && g.img != 0 && IMAGE_REFS.load(Ordering::Relaxed) && !data.is_empty() {
+                // a file some program has mapped shared lives in shared pages
+                let shared;
+                let data: &[u8] = match (&g.kind, vfs::image_data(&g)) {
+                    (Kind::Shm(o), _) => { shared = o.to_vec(); &shared }
+                    (_, Some(img)) if !g.loaded => img,
+                    (Kind::File(d), _) => d,
+                    _ => unreachable!(),
+                };
+                if matches!(g.kind, Kind::File(_)) && !g.loaded && g.img != 0 && IMAGE_REFS.load(Ordering::Relaxed) && !data.is_empty() {
                     // installer: a reference into the boot image instead of a copy
                     // (the desktop root is 2.4 GB: copying it all into one buffer
                     // needs that much contiguous kernel heap, twice while growing)
@@ -216,7 +231,8 @@ fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, ski
                 pad(out);
             }
             Kind::Symlink(t) => header(out, tp, b'2', 0o777, g.uid, g.gid, 0, g.mtime, t),
-            _ => {} // devices, proc files and sockets are recreated at boot
+            // not `_`: a new kind of node must not be left out in silence
+            Kind::Dev(_) | Kind::Proc(_) | Kind::Socket(_) | Kind::Fifo(_) => {}
         }
     }
 }
@@ -437,7 +453,7 @@ fn visit(root: &Arc<Node>, f: &mut dyn FnMut(&str, &Arc<Node>)) {
         if excluded(&path, &[]) { continue; }
         let is_dir = {
             let g = child.inner.lock();
-            if !matches!(g.kind, Kind::Dir(_) | Kind::File(_) | Kind::Symlink(_)) { continue; }
+            if !kept(&g.kind) { continue; }
             matches!(g.kind, Kind::Dir(_))
         };
         f(&path, &child);
@@ -511,12 +527,19 @@ fn commit(dev: usize, g: u64) -> Option<i64> {
             Kind::Symlink(t) => {
                 body.push(OP_SYMLINK); put_str(&mut body, p); put_meta(&mut body, &gi); put_str(&mut body, t);
             }
-            Kind::File(d) => {
+            Kind::File(_) | Kind::Shm(_) => {
+                let shared;
+                // writes through a mapping leave no mark: such a file is saved whole
+                let (d, dirty_from): (&[u8], usize) = match &gi.kind {
+                    Kind::File(d) => (d, gi.dirty_from),
+                    Kind::Shm(o) => { shared = o.to_vec(); (&shared, 0) }
+                    _ => unreachable!(),
+                };
                 let a = anchor.get(&n.ino).copied().unwrap_or(p.as_str());
                 if same_node {
                     // changed in place: only the dirty tail (once per inode)
                     if patched.insert(n.ino, ()).is_some() { continue; }
-                    let from = gi.dirty_from.min(d.len());
+                    let from = dirty_from.min(d.len());
                     body.push(OP_PATCH); put_str(&mut body, p); put_meta(&mut body, &gi);
                     body.extend_from_slice(&(d.len() as u64).to_le_bytes());
                     body.extend_from_slice(&(from as u64).to_le_bytes());
@@ -531,7 +554,7 @@ fn commit(dev: usize, g: u64) -> Option<i64> {
                     body.extend_from_slice(d);
                 }
             }
-            _ => {}
+            Kind::Dev(_) | Kind::Proc(_) | Kind::Socket(_) | Kind::Fifo(_) => {}
         }
     }
     for (p, a) in &links { body.push(OP_LINK); put_str(&mut body, p); put_str(&mut body, a); }

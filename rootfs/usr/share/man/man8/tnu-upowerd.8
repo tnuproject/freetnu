@@ -1,0 +1,305 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TNU-UPOWERD 8
+.Os
+.Sh NAME
+.Nm tnu-upowerd
+.Nd battery and power profile service for the desktop (org.freedesktop.UPower)
+.Sh SYNOPSIS
+.Nm /usr/libexec/tnu-upowerd
+.Sh DESCRIPTION
+.Nm
+answers on the D-Bus system bus for two services of a Linux desktop:
+.Bl -bullet
+.It
+UPower, under the name
+.Li org.freedesktop.UPower :
+the batteries, the mains adapter and the lid of a laptop, for the battery
+applet and the power management of Plasma;
+.It
+power-profiles-daemon, under the names
+.Li net.hadess.PowerProfiles
+and
+.Li org.freedesktop.UPower.PowerProfiles :
+the choice between power saving, balanced and performance.
+.El
+.Pp
+.Nm
+takes no arguments.
+It is started at boot by the unit
+.Li 33-upower
+of
+.Xr bootd 8 ,
+through
+.Pa /etc/bootd/scripts/upower.sh ,
+which does nothing when the D-Bus daemon
+.Pq package dbus
+is not installed.
+It tries for 30 seconds to reach the bus at
+.Pa /run/dbus/system_bus_socket .
+The bus configuration
+.Pa /etc/dbus-1/system.d/org.freedesktop.UPower.tnu.conf
+lets root own the three names and every user call them.
+No caller is checked: every user may choose the power profile.
+.Ss Power supplies
+Every 2 seconds
+.Nm
+reads
+.Pa /sys/class/power_supply/*/uevent
+and the lid state in
+.Pa /proc/acpi/button/lid/*/state ,
+which the ACPI drivers of the kernel provide, and announces what changed.
+A supply of type
+.Ql Mains
+or
+.Ql USB
+is a line power device, one of type
+.Ql Battery
+a battery; other types are left out.
+.Pp
+Objects:
+.Bl -tag -width Ds
+.It Pa /org/freedesktop/UPower
+.Li org.freedesktop.UPower .
+Methods:
+.Li EnumerateDevices ,
+.Li GetDisplayDevice ,
+.Li GetCriticalAction
+.Pq always Ql PowerOff .
+Properties:
+.Li DaemonVersion
+.Pq Ql 1.90.4 ,
+.Li OnBattery ,
+.Li LidIsPresent ,
+.Li LidIsClosed .
+Signals:
+.Li DeviceAdded ,
+.Li DeviceRemoved .
+.It Pa /org/freedesktop/UPower/devices/battery_ Ns Ar name
+.It Pa /org/freedesktop/UPower/devices/line_power_ Ns Ar name
+.Li org.freedesktop.UPower.Device ,
+one for each supply;
+.Ar name
+is the name of its directory with every character that is not a letter or
+a digit replaced by
+.Ql _ .
+Methods:
+.Li Refresh ,
+and
+.Li GetHistory
+and
+.Li GetStatistics ,
+which return empty lists.
+.It Pa /org/freedesktop/UPower/devices/DisplayDevice
+The batteries that are present taken together: energies and rate added
+up, charging if one of them charges.
+.El
+.Pp
+All of them answer
+.Li Get
+and
+.Li GetAll
+of
+.Li org.freedesktop.DBus.Properties ,
+.Li Introspect
+and
+.Li Ping ,
+and send
+.Li PropertiesChanged .
+.Pp
+.Li OnBattery
+is true when there are line power devices and none is online, or, without
+any, when a battery discharges.
+.Pp
+The properties of a battery come from the kernel as follows.
+.Bl -tag -width Ds
+.It Li Energy , EnergyFull , EnergyFullDesign , EnergyRate
+In Wh and W, from
+.Li ENERGY_NOW , ENERGY_FULL , ENERGY_FULL_DESIGN
+and
+.Li POWER_NOW .
+A battery that reports charge instead
+.Pq Li CHARGE_NOW , CURRENT_NOW
+is converted with its design voltage, or its present voltage, or 11.1 V.
+.It Li Percentage
+.Li CAPACITY ,
+or energy divided by full energy.
+.It Li State
+From
+.Li STATUS :
+1 charging, 2 discharging, 4 fully charged, 5 pending charge
+.Pq Dq "Not charging" ;
+otherwise 4 at 99 percent or more and 0 (unknown) below.
+.It Li TimeToEmpty , TimeToFull
+Seconds, from energy and rate, while the rate is above 0.05 W.
+.It Li WarningLevel
+While discharging 3 (low) at 10 percent or less and 4 (critical) at 5 percent
+or less; otherwise 1 (none).
+.Nm
+itself does nothing at these levels.
+.It Li Capacity
+Full energy as a percentage of the design value.
+.It Li Voltage , ChargeCycles , Vendor , Model , Serial , IsPresent
+From
+.Li VOLTAGE_NOW , CYCLE_COUNT
+(\-1 if unknown),
+.Li MANUFACTURER , MODEL_NAME , SERIAL_NUMBER , PRESENT .
+.It Li IconName
+A battery icon name for the level and state.
+.El
+.Pp
+The remaining properties of the interface exist with fixed values:
+.Li Technology
+1 (lithium ion) for every battery,
+.Li Temperature
+and
+.Li Luminosity
+0,
+.Li BatteryLevel
+1,
+.Li HasHistory ,
+.Li HasStatistics
+and the charge threshold properties false.
+.Ss Power profiles
+The object
+.Pa /net/hadess/PowerProfiles
+with the interface
+.Li net.hadess.PowerProfiles
+and the object
+.Pa /org/freedesktop/UPower/PowerProfiles
+with the interface
+.Li org.freedesktop.UPower.PowerProfiles
+are the same thing under the old and the new name.
+.Pp
+The profiles are
+.Ql power-saver
+and
+.Ql balanced ,
+and also
+.Ql performance
+when the kernel has a processor frequency driver, that is when
+.Pa /sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference
+can be read.
+Without one the choice is remembered and changes nothing.
+.Bl -tag -width Ds
+.It Li ActiveProfile
+The profile in force.
+Setting it chooses a profile, releases every hold and saves the choice in
+.Pa /var/lib/power-profiles-daemon/state ,
+from where it is taken at the next start.
+The first choice is
+.Ql balanced .
+.It Li HoldProfile
+A program asks for
+.Ql power-saver
+or
+.Ql performance
+for as long as it runs, with a reason and its application ID, and gets a
+number back.
+A held power-saver wins over a held performance, and both over the choice
+of the user.
+.It Li ReleaseProfile
+End the hold with that number.
+A hold also ends when its program leaves the bus.
+.El
+.Pp
+The other properties are
+.Li Profiles ,
+.Li ActiveProfileHolds ,
+.Li PerformanceInhibited
+and
+.Li PerformanceDegraded
+(empty),
+.Li Actions
+(empty),
+.Li Version
+.Pq Ql 0.23
+and
+.Li BatteryAware
+(false).
+The signal
+.Li ProfileReleased
+is sent when a hold ends.
+.Pp
+A profile is applied by writing to
+.Pa /sys/devices/system/cpu :
+.Bl -column "power-saver" "performance" "balance_performance" "no_turbo" -offset indent
+.It Sy profile Ta Sy governor Ta Sy preference Ta Sy no_turbo
+.It power-saver Ta powersave Ta power Ta 1
+.It balanced Ta powersave Ta balance_performance Ta 0
+.It performance Ta performance Ta performance Ta 0
+.El
+.Pp
+The governor goes to
+.Pa cpufreq/policy0/scaling_governor ,
+the preference to
+.Pa cpufreq/policy0/energy_performance_preference
+and the last column to
+.Pa intel_pstate/no_turbo .
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /sys/class/power_supply/*/uevent
+Batteries and adapters.
+.It Pa /proc/acpi/button/lid/*/state
+The lid.
+.It Pa /sys/devices/system/cpu/cpufreq/policy0/
+.It Pa /sys/devices/system/cpu/intel_pstate/no_turbo
+Where a profile is applied.
+.It Pa /var/lib/power-profiles-daemon/state
+The chosen profile.
+.It Pa /run/dbus/system_bus_socket
+The system bus.
+.It Pa /etc/dbus-1/system.d/org.freedesktop.UPower.tnu.conf
+Who may own and call the names.
+.It Pa /etc/bootd/services/33-upower.service , /etc/bootd/scripts/upower.sh
+How it is started.
+.It Pa /var/log/bootd/33-upower.log
+Its messages.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 1 when it cannot reach the bus or own
+.Li org.freedesktop.UPower ,
+and when the bus goes away.
+It does not exit otherwise.
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "tnu-upowerd: cannot connect to the system bus"
+.It "tnu-upowerd: cannot own org.freedesktop.UPower"
+.It "tnu-upowerd: cannot own %s"
+One of the two power profile names is taken or not allowed;
+.Nm
+goes on without it.
+.It "tnu-upowerd: the system bus went away"
+.El
+.Pp
+The kernel log
+.Pq Xr dmesg 8
+has
+.Dq "tnu-upowerd: providing org.freedesktop.UPower (%d power supplies%s)"
+at start, with
+.Dq ", lid"
+when there is one, and
+.Dq "power-profiles: %s"
+for every profile chosen.
+.Sh COMPATIBILITY
+Compared with UPower a client will not find: history and statistics;
+devices other than batteries and adapters (mice, keyboards, phones, UPS);
+the keyboard backlight object; an action at critical charge; the
+.Pa UPower.conf
+file and the
+.Nm upower
+command.
+Compared with power-profiles-daemon: actions, degraded and inhibited
+states, battery awareness and the
+.Nm powerprofilesctl
+command.
+.Sh SEE ALSO
+.Xr bootd 8 ,
+.Xr tnu-logind 8 ,
+.Xr tnu-nmd 8 ,
+.Xr tnu-udisksd 8
+.Sh BUGS
+A profile is written to the first frequency policy only, and the driver is
+always reported as
+.Ql intel_pstate .

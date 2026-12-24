@@ -1,6 +1,7 @@
 //! AF_UNIX (local) sockets: stream, datagram and seqpacket, filesystem and
-//! abstract names, socketpair, SO_PEERCRED and SCM_RIGHTS descriptor passing.
-use super::socket::{Datagram, Domain, RecvResult, SoState, EAGAIN, EINVAL, ENOENT, ENOTCONN, SOCK_DGRAM, SOCK_STREAM};
+//! abstract names, socketpair, SO_PEERCRED, SCM_RIGHTS descriptor passing and
+//! SCM_CREDENTIALS.
+use super::socket::{Cred, Datagram, Domain, RecvResult, SoState, EAGAIN, EINVAL, ENOENT, ENOTCONN, SOCK_DGRAM, SOCK_STREAM};
 use super::{NetState, SockAddr};
 use crate::fs::file::{FileRef, POLLHUP, POLLIN, POLLOUT};
 use alloc::string::String;
@@ -17,7 +18,10 @@ fn parse_path(sa: &[u8]) -> Result<String, i64> {
     if p[0] == 0 {
         // abstract namespace
         let name: Vec<u8> = p[1..].to_vec();
-        return Ok(alloc::format!("@{}", String::from_utf8_lossy(&name).trim_end_matches('\0')));
+        let name = String::from_utf8_lossy(&name);
+        let name = name.trim_end_matches('\0');
+        // (another network's have its number in front)
+        return Ok(match super::mine() { Some(n) => alloc::format!("@\x01{}\x01{}", n.id, name), None => alloc::format!("@{}", name) });
     }
     let end = p.iter().position(|&c| c == 0).unwrap_or(p.len());
     // ('@' marks an abstract name here)
@@ -28,7 +32,7 @@ fn parse_path(sa: &[u8]) -> Result<String, i64> {
 pub fn sockaddr(path: Option<String>) -> Vec<u8> {
     let mut b = alloc::vec![1u8, 0];
     if let Some(p) = path {
-        if let Some(a) = p.strip_prefix('@') { b.push(0); b.extend_from_slice(a.as_bytes()); }
+        if let Some(a) = p.strip_prefix('@') { let a = a.strip_prefix('\x01').and_then(|x| x.split_once('\x01')).map_or(a, |x| x.1); b.push(0); b.extend_from_slice(a.as_bytes()); }
         else { b.extend_from_slice(p.as_bytes()); b.push(0); } // as it was bound
     }
     b
@@ -37,7 +41,8 @@ pub fn sockaddr(path: Option<String>) -> Vec<u8> {
 fn resolve(path: &str, follow: bool) -> Result<crate::syscall::At, i64> { crate::syscall::resolve_at(crate::syscall::AT_FDCWD, path, follow) }
 
 pub fn bind(n: &mut NetState, id: usize, sa: &[u8]) -> i64 {
-    let path = match parse_path(sa) { Ok(p) => p, Err(e) => return e };
+    // no name at all: an abstract one of the kernel's choice
+    let path = if sa.len() == 2 { alloc::format!("@{:05x}", id & 0xfffff) } else { match parse_path(sa) { Ok(p) => p, Err(e) => return e } };
     if path.starts_with('@') {
         if n.sockets.values().any(|s| s.domain == Domain::Unix && s.unix_path.as_deref() == Some(path.as_str())) { return EADDRINUSE; }
     } else {
@@ -81,7 +86,7 @@ pub fn connect(n: &mut NetState, id: usize, sa: &[u8]) -> Result<i64, i64> {
         return Ok(0);
     }
     if n.sockets.get(&id).map(|s| s.state == SoState::Connected).unwrap_or(false) { return Err(super::socket::EISCONN); }
-    let (tstate, ttype, tq, tbl, tcred) = { let t = n.sockets.get(&target).unwrap(); (t.state, t.stype, t.accept_q.len(), t.backlog, (t.pid, t.uid, t.gid)) };
+    let (tstate, ttype, tq, tbl, tcred, passcred) = { let t = n.sockets.get(&target).unwrap(); (t.state, t.stype, t.accept_q.len(), t.backlog, (t.pid, t.uid, t.gid), t.passcred) };
     if tstate != SoState::Listening || ttype != stype { return Err(ECONNREFUSED); }
     if tq >= tbl * 2 + 4 { return Err(EAGAIN); }
     // server side endpoint, queued for accept()
@@ -91,7 +96,7 @@ pub fn connect(n: &mut NetState, id: usize, sa: &[u8]) -> Result<i64, i64> {
         let s = n.sockets.get_mut(&sid).unwrap();
         s.peer = Some(id); s.state = SoState::Connected; s.connected = true; s.unix_path = tpath; s.listen_parent = Some(target);
         s.peer_cred = (pid, uid, gid);
-        s.pid = tcred.0; s.gid = tcred.2;
+        s.pid = tcred.0; s.gid = tcred.2; s.passcred = passcred;
     }
     {
         let c = n.sockets.get_mut(&id).unwrap();
@@ -99,6 +104,7 @@ pub fn connect(n: &mut NetState, id: usize, sa: &[u8]) -> Result<i64, i64> {
         c.peer_cred = tcred;
     }
     n.sockets.get_mut(&target).unwrap().accept_q.push_back(sid);
+    crate::proc::stamp(stamp_of(target));
     Ok(0)
 }
 
@@ -113,7 +119,7 @@ pub fn socketpair(n: &mut NetState, stype: u32, uid: u32, pid: u32, gid: u32) ->
     (a, b)
 }
 
-pub fn send(n: &mut NetState, id: usize, data: &[u8], to: Option<&[u8]>, fds: Vec<FileRef>) -> Result<i64, i64> {
+pub fn send(n: &mut NetState, id: usize, data: &[u8], to: Option<&[u8]>, fds: Vec<FileRef>, cred: Cred) -> Result<i64, i64> {
     let so = n.sockets.get(&id).ok_or(-9i64)?;
     if so.shut_wr { return Err(EPIPE); }
     let stype = so.stype;
@@ -122,6 +128,7 @@ pub fn send(n: &mut NetState, id: usize, data: &[u8], to: Option<&[u8]>, fds: Ve
         Some(t) if t.len() > 2 && stype == SOCK_DGRAM => { let p = parse_path(t)?; find_bound(n, &p).ok_or(ECONNREFUSED)? }
         _ => match so.peer { Some(p) => p, None => return Err(if stype == SOCK_DGRAM { super::socket::EDESTADDRREQ } else { ENOTCONN }) },
     };
+    crate::proc::stamp(stamp_of(target));
     let Some(peer) = n.sockets.get_mut(&target) else { return Err(if stype == SOCK_STREAM { EPIPE } else { ECONNREFUSED }) };
     if peer.shut_rd || peer.peer_closed && stype == SOCK_STREAM { return Err(EPIPE); }
     if stype == SOCK_STREAM {
@@ -132,20 +139,17 @@ pub fn send(n: &mut NetState, id: usize, data: &[u8], to: Option<&[u8]>, fds: Ve
         peer.stream.extend(&data[..k]);
         // (they travel with bytes: without any, nothing is sent)
         if !fds.is_empty() && k > 0 { peer.unix_fds.push_back((at, at + k as u64, fds)); }
+        if k > 0 {
+            let end = at + k as u64;
+            match peer.unix_creds.back_mut() { Some(l) if l.1 == cred => l.0 = end, _ => peer.unix_creds.push_back((end, cred)) }
+        }
         Ok(k as i64)
     } else {
-        if peer.rq_bytes + data.len() > peer.rcvbuf { return Err(EAGAIN); }
+        if data.len() > peer.rcvbuf { return Err(-90); } // EMSGSIZE
+        // (the last one may go over: poll says "room" by the same measure)
+        if peer.rq_bytes >= peer.rcvbuf { return Err(EAGAIN); }
         peer.rq_bytes += data.len();
-        let path_addr = from.map(|p| p.into_bytes()).unwrap_or_default();
-        let mut sa = SockAddr::any4();
-        sa.port = 0;
-        let mut d = Datagram { from: sa, data: data.to_vec(), fds, ifindex: 0, dst: super::IpAddr::V4([0; 4]) };
-        // stash the sender path in `dst`-less form: encode length in ifindex and keep bytes in front of data? keep simple:
-        d.ifindex = path_addr.len() as u32;
-        let mut payload = path_addr;
-        payload.extend_from_slice(&d.data);
-        d.data = payload;
-        peer.rq.push_back(d);
+        peer.rq.push_back(Datagram { from: SockAddr::any4(), data: data.to_vec(), fds, ifindex: 0, dst: super::IpAddr::V4([0; 4]), unix: Some((from, cred)) });
         Ok(data.len() as i64)
     }
 }
@@ -156,7 +160,7 @@ pub fn recv(n: &mut NetState, id: usize, buf: &mut [u8], flags: u32) -> Result<R
     if so.state == SoState::Listening { return Err(EINVAL); }
     if so.stype == SOCK_STREAM {
         if so.stream.is_empty() {
-            if so.peer_closed || so.shut_rd { return Ok(RecvResult { n: 0, from: None, fds: Vec::new(), truncated: false, pktinfo: None }); }
+            if so.peer_closed || so.shut_rd { return Ok(RecvResult { n: 0, from: None, fds: Vec::new(), truncated: false, pktinfo: None, cred: None }); }
             if so.peer.is_none() { return Err(ENOTCONN); }
             return Err(EAGAIN);
         }
@@ -167,27 +171,30 @@ pub fn recv(n: &mut NetState, id: usize, buf: &mut [u8], flags: u32) -> Result<R
             Some(&(start, end, _)) if start < so.stream_read + k as u64 => { k = k.min((end - so.stream_read) as usize); k > 0 }
             _ => false,
         };
+        // and one call never mixes the bytes of two senders, if it is to tell
+        let cred = if so.passcred { so.unix_creds.front().copied() } else { None };
+        if let Some((end, _)) = cred { k = k.min((end - so.stream_read) as usize); }
         for (i, b) in so.stream.iter().take(k).enumerate() { buf[i] = *b; }
         let mut fds = Vec::new();
         if !peek {
             so.stream.drain(..k);
             so.stream_read += k as u64;
+            while so.unix_creds.front().is_some_and(|c| c.0 <= so.stream_read) { so.unix_creds.pop_front(); }
             if with_fds { fds = so.unix_fds.pop_front().map(|f| f.2).unwrap_or_default(); }
         }
-        return Ok(RecvResult { n: k as i64, from: None, fds, truncated: false, pktinfo: None });
+        return Ok(RecvResult { n: k as i64, from: None, fds, truncated: false, pktinfo: None, cred: cred.map(|c| c.1) });
     }
-    let Some(d) = (if peek { so.rq.front().map(|d| Datagram { from: d.from, data: d.data.clone(), fds: Vec::new(), ifindex: d.ifindex, dst: d.dst }) } else { so.rq.pop_front() }) else {
-        if so.peer_closed && so.stype != SOCK_DGRAM { return Ok(RecvResult { n: 0, from: None, fds: Vec::new(), truncated: false, pktinfo: None }); }
+    let Some(d) = (if peek { so.rq.front().map(|d| Datagram { from: d.from, data: d.data.clone(), fds: Vec::new(), ifindex: d.ifindex, dst: d.dst, unix: d.unix.clone() }) } else { so.rq.pop_front() }) else {
+        if so.peer_closed && so.stype != SOCK_DGRAM { return Ok(RecvResult { n: 0, from: None, fds: Vec::new(), truncated: false, pktinfo: None, cred: None }); }
         return Err(EAGAIN);
     };
-    if !peek { so.rq_bytes = so.rq_bytes.saturating_sub(d.data.len() - d.ifindex as usize); }
-    let plen = d.ifindex as usize;
-    let path = if plen > 0 { Some(String::from_utf8_lossy(&d.data[..plen]).into_owned()) } else { None };
-    let data = &d.data[plen..];
+    if !peek { so.rq_bytes = so.rq_bytes.saturating_sub(d.data.len()); }
+    let (path, cred) = d.unix.unwrap_or((None, (0, 0, 0)));
+    let data = &d.data[..];
     let k = data.len().min(buf.len());
     buf[..k].copy_from_slice(&data[..k]);
     let total = data.len();
-    Ok(RecvResult { n: if flags & super::socket::MSG_TRUNC != 0 { total as i64 } else { k as i64 }, from: Some(sockaddr(path)), fds: d.fds, truncated: k < total, pktinfo: None })
+    Ok(RecvResult { n: if flags & super::socket::MSG_TRUNC != 0 { total as i64 } else { k as i64 }, from: Some(sockaddr(path)), fds: d.fds, truncated: k < total, pktinfo: None, cred: so.passcred.then_some(cred) })
 }
 
 pub fn poll(n: &NetState, id: usize) -> u16 {
@@ -210,7 +217,8 @@ pub fn poll(n: &NetState, id: usize) -> u16 {
         if so.peer.is_none() && so.state != SoState::Connected { r |= POLLOUT | POLLHUP; }
     } else {
         if !so.rq.is_empty() { r |= POLLIN; }
-        r |= POLLOUT;
+        // (no room at the other end: a write would wait)
+        if !so.peer.and_then(|p| n.sockets.get(&p)).is_some_and(|p| p.rq_bytes >= p.rcvbuf) { r |= POLLOUT; }
         if so.peer_closed && so.stype != SOCK_DGRAM { r |= POLLHUP | POLLIN; }
     }
     r
@@ -242,4 +250,18 @@ pub fn close(n: &mut NetState, id: usize) {
         for s in n.sockets.values_mut() { if s.peer == Some(id) { s.peer = None; s.peer_closed = true; } }
     }
     let _ = path;
+}
+
+fn stamp_of(id: usize) -> u16 { crate::proc::stamp_of((id as u64) << 1 | 1) }
+
+/// The counters (proc::STAMPS) of a local socket: its own and its peer's (a
+/// writer waits for room there). `connect` and `send` tell the socket they
+/// reach. False for the other families.
+pub fn stamps(id: usize, on: &mut Vec<u16>) -> bool {
+    let g = super::NET.lock();
+    let Some(so) = g.as_ref().and_then(|n| n.sockets.get(&id)) else { return false };
+    if so.domain != Domain::Unix { return false; }
+    on.push(stamp_of(id));
+    if let Some(peer) = so.peer { on.push(stamp_of(peer)); }
+    true
 }

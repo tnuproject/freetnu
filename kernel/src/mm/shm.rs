@@ -27,7 +27,18 @@ pub type PageIn = fn(key: u64, idx: u64, buf: &mut [u8]) -> bool;
 pub static CACHED: AtomicUsize = AtomicUsize::new(0);
 pub static DIRTY: AtomicUsize = AtomicUsize::new(0);
 
+/// Seals (F_ADD_SEALS): what can no longer be done to a memfd.
+pub const SEAL_SEAL: u32 = 1;
+pub const SEAL_SHRINK: u32 = 2;
+pub const SEAL_GROW: u32 = 4;
+pub const SEAL_WRITE: u32 = 8;
+pub const SEAL_FUTURE_WRITE: u32 = 16;
+pub const SEAL_EXEC: u32 = 32;
+/// Not a seal: the object is no memfd, and has none.
+pub const NO_SEALS: u32 = 1 << 31;
+
 pub struct ShmObj {
+    pub seals: core::sync::atomic::AtomicU32,
     inner: Mutex<Inner>,
 }
 
@@ -41,6 +52,9 @@ struct Pager {
     disk_valid: u64,
     /// The size differs from the one on disk.
     size_dirty: bool,
+    /// a file of the boot image: what is changed stays in memory, nothing
+    /// waits to be written
+    local: bool,
     /// Last use (uptime ms), for choosing what to evict first.
     used: u64,
     /// Page after the last read-in (sequential access: read ahead).
@@ -52,13 +66,13 @@ struct Inner { frames: BTreeMap<u64, u64>, size: u64, pager: Option<Pager> }
 impl Inner {
     fn set_dirty(&mut self, idx: u64) {
         if let Some(p) = &mut self.pager {
-            if p.dirty.insert(idx) { DIRTY.fetch_add(1, Ordering::Relaxed); }
+            if p.dirty.insert(idx) && !p.local { DIRTY.fetch_add(1, Ordering::Relaxed); }
         }
     }
 }
 
 impl ShmObj {
-    pub fn new(size: u64) -> ShmObj { ShmObj { inner: Mutex::new(Inner { frames: BTreeMap::new(), size, pager: None }) } }
+    pub fn new(size: u64) -> ShmObj { ShmObj { seals: core::sync::atomic::AtomicU32::new(NO_SEALS), inner: Mutex::new(Inner { frames: BTreeMap::new(), size, pager: None }) } }
 
     pub fn from_bytes(data: &[u8]) -> Option<ShmObj> {
         let o = ShmObj::new(0);
@@ -69,7 +83,14 @@ impl ShmObj {
     /// A file of `size` bytes on disk whose pages `load` reads on demand.
     pub fn paged(load: PageIn, key: u64, size: u64) -> ShmObj {
         let o = ShmObj::new(size);
-        o.inner.lock().pager = Some(Pager { load, key, dirty: BTreeSet::new(), disk_valid: size, size_dirty: false, used: crate::arch::pit::uptime_ms(), next: 0 });
+        o.inner.lock().pager = Some(Pager { load, key, dirty: BTreeSet::new(), disk_valid: size, size_dirty: false, local: false, used: crate::arch::pit::uptime_ms(), next: 0 });
+        o
+    }
+
+    /// A file of the boot image, read from there page by page.
+    pub fn from_image(load: PageIn, key: u64, size: u64) -> ShmObj {
+        let o = ShmObj::paged(load, key, size);
+        o.inner.lock().pager.as_mut().unwrap().local = true;
         o
     }
 
@@ -86,7 +107,9 @@ impl ShmObj {
         Some(o)
     }
 
+    pub fn sealed(&self, what: u32) -> bool { let s = self.seals.load(Ordering::Relaxed); s & NO_SEALS == 0 && s & what != 0 }
     pub fn is_paged(&self) -> bool { self.inner.lock().pager.is_some() }
+    pub fn is_local(&self) -> bool { self.inner.lock().pager.as_ref().is_some_and(|p| p.local) }
     pub fn key(&self) -> u64 { self.inner.lock().pager.as_ref().map_or(0, |p| p.key) }
 
     pub fn size(&self) -> u64 { self.inner.lock().size }
@@ -225,6 +248,26 @@ impl ShmObj {
         done
     }
 
+    /// Zero `len` bytes at `off` (a punched hole), for everybody who maps them.
+    pub fn zero(&self, off: u64, len: u64) -> bool {
+        let mut g = self.inner.lock();
+        let end = off.saturating_add(len).min(g.size);
+        let mut pos = off;
+        while pos < end {
+            let idx = pos / PAGE_SIZE;
+            let po = pos % PAGE_SIZE;
+            let k = (PAGE_SIZE - po).min(end - pos);
+            // a page nobody has used is zero already, unless the disk has it
+            let f = if g.pager.is_some() { let Some(f) = Self::frame_locked(&mut g, idx) else { return false }; Some(f) } else { g.frames.get(&idx).copied() };
+            if let Some(f) = f {
+                unsafe { core::ptr::write_bytes(phys_to_virt(f).add(po as usize), 0, k as usize); }
+                g.set_dirty(idx);
+            }
+            pos += k;
+        }
+        true
+    }
+
     /// ftruncate: shrinking frees the object's references to the pages past
     /// the end (and zeroes the tail of the last page).
     pub fn truncate(&self, size: u64) {
@@ -237,7 +280,7 @@ impl ShmObj {
                 pmm::free(f);
                 if let Some(p) = &mut g.pager {
                     CACHED.fetch_sub(1, Ordering::Relaxed);
-                    if p.dirty.remove(&i) { DIRTY.fetch_sub(1, Ordering::Relaxed); }
+                    if p.dirty.remove(&i) && !p.local { DIRTY.fetch_sub(1, Ordering::Relaxed); }
                 }
             }
             let po = (size % PAGE_SIZE) as usize;
@@ -333,7 +376,7 @@ impl ShmObj {
         for i in 0..pages { if Self::frame_locked(&mut g, i).is_none() { return false; } }
         let p = g.pager.take().unwrap();
         CACHED.fetch_sub(g.frames.len(), Ordering::Relaxed);
-        DIRTY.fetch_sub(p.dirty.len(), Ordering::Relaxed);
+        if !p.local { DIRTY.fetch_sub(p.dirty.len(), Ordering::Relaxed); }
         true
     }
 
@@ -345,7 +388,7 @@ impl ShmObj {
         let dirty: BTreeSet<u64> = g.frames.keys().copied().collect();
         CACHED.fetch_add(g.frames.len(), Ordering::Relaxed);
         DIRTY.fetch_add(dirty.len(), Ordering::Relaxed);
-        g.pager = Some(Pager { load, key: 0, dirty, disk_valid: 0, size_dirty: true, used: crate::arch::pit::uptime_ms(), next: 0 });
+        g.pager = Some(Pager { load, key: 0, dirty, disk_valid: 0, size_dirty: true, local: false, used: crate::arch::pit::uptime_ms(), next: 0 });
     }
 }
 
@@ -355,7 +398,7 @@ impl Drop for ShmObj {
         for &f in g.frames.values() { pmm::free(f); }
         if let Some(p) = &g.pager {
             CACHED.fetch_sub(g.frames.len(), Ordering::Relaxed);
-            DIRTY.fetch_sub(p.dirty.len(), Ordering::Relaxed);
+            if !p.local { DIRTY.fetch_sub(p.dirty.len(), Ordering::Relaxed); }
         }
     }
 }

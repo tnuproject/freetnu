@@ -1,0 +1,388 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt SECURITY 7
+.Os
+.Sh NAME
+.Nm security
+.Nd what protects a FreeTNU system, and what does not
+.Sh DESCRIPTION
+This page lists the security features of FreeTNU as they are, then what is
+missing, then what to do on a new server.
+Read the second part with the same care as the first: several protections
+that an administrator of Linux or FreeBSD takes for granted are not there.
+.Ss Users and passwords
+Accounts are lines of
+.Xr passwd 5 ,
+groups lines of
+.Xr group 5 ,
+password hashes are in
+.Xr shadow 5 ,
+which only root can read.
+A hash is SHA-512 crypt,
+.Ql $6$ ,
+with a random salt and 5000 rounds, as on Linux systems.
+Hashes of FreeTNU 0.5.0 and older,
+.Ql $tnu$ ,
+are one round of SHA-256, which is open to guessing at great speed: set those
+passwords again.
+An empty field means the account has no password and
+.Xr login 8
+lets it in without asking;
+.Xr su 1
+to such an account asks nothing either.
+A field that starts with
+.Ql \&!
+or
+.Ql *
+locks the account.
+.Pp
+After a wrong password
+.Xr login 8 ,
+.Xr su 1
+and
+.Xr sudo 8
+wait one and a half seconds.
+Wrong attempts are not counted, accounts are never locked by them, and
+those at
+.Xr login 8
+are not logged.
+.Xr passwd 1
+accepts any password.
+A new account is locked until it has one.
+With
+.Xr chage 8
+an account gets a last day, and a password an age after which
+.Xr login 8
+asks for a new one.
+.Pp
+The live system has the well-known root password
+.Ql freetnu
+and a user
+.Ql liveuser
+without password who may use
+.Xr sudo 8 .
+.Xr sysinstall 8
+asks for both passwords of the installed system and accepts empty ones.
+.Ss Becoming root
+.Xr sudo 8
+runs a command as root for members of the groups
+.Ql wheel
+and
+.Ql sudo
+and for the users named in
+.Xr sudoers 5 .
+It asks for the password of the caller, remembers it for five minutes, and
+writes each command to the kernel log.
+The command gets a clean environment with a fixed
+.Ev PATH .
+The rules may name single commands.
+.Pp
+The set-user-ID programs of the base system are
+.Pa /usr/bin/tnu-auth ,
+under its names
+.Xr su 1 ,
+.Xr sudo 8 ,
+.Xr passwd 1 ,
+.Xr chpasswd 8 ,
+.Xr chsh 1
+and
+.Pa /usr/libexec/tnu-checkpass ,
+and
+.Xr mail.local 8 .
+The package tuxjail adds
+.Pa /usr/sbin/tuxjail ,
+which gives every local user the rights of root; see
+.Xr tuxjail 8
+before installing it on a machine with more than one user.
+.Ss Files
+The kernel checks the permission bits, the owner and group, the sticky bit
+of directories, POSIX access control lists
+.Pq Xr setfacl 1
+and keeps extended attributes
+.Pq Xr setfattr 1 .
+The default file creation mask is 022.
+File systems can be mounted read-only and with
+.Cm nosuid ,
+.Cm nodev
+and
+.Cm noexec
+.Pq Xr mount 8 .
+.Pa /proc
+and
+.Pa /sys
+are mounted with all three,
+.Pa /dev
+with
+.Cm nosuid ,
+and on an installed system
+.Pa /tmp
+and
+.Pa /run
+with
+.Cm nosuid
+and
+.Cm nodev .
+FAT volumes have no owners: the
+.Cm uid ,
+.Cm gid
+and mask options of the mount decide.
+.Ss Privileges of a process
+Root is user ID 0 with all capabilities.
+A process can drop capabilities, clear its bounding set, set the secure
+bits, and set
+.Dv PR_SET_NO_NEW_PRIVS ,
+after which set-user-ID programs give it nothing.
+Set-user-ID and set-group-ID bits are also ignored on a
+.Cm nosuid
+mount and for files that do not belong to the mount namespace of the
+caller.
+A set-ID program is told so by the kernel
+.Pq Dv AT_SECURE ,
+and the C library then ignores variables such as
+.Ev LD_PRELOAD .
+.Pp
+Ports below 1024, raw sockets, the clock, mounts,
+.Fn chroot
+and
+.Fn reboot
+need the matching capability.
+.Ss Confining a program
+An unprivileged process can make a user namespace and a mount namespace
+and build its own view of the file system in them, as bubblewrap does.
+It gains no rights over the system by it.
+.Fn chroot
+needs privilege, and a process inside a changed root cannot make a user
+namespace.
+This confines what a program can see and open in the file system.
+It does not confine what else the program does: there are no PID or
+network namespaces, so the program sees and signals the processes of its
+user and uses the network.
+A program can limit its own system calls with a
+.Fn seccomp
+filter, which its children keep.
+.Ss The network
+What listens on the network is what the roles of
+.Xr tnu-setup 8
+and the installed packages start;
+.Dq netstat -l
+lists it.
+The packet filter is
+.Xr tnufw 8 .
+It is off in every edition until
+.Dq tnufw enable ,
+which drops what comes in, lets answers and what was asked for through,
+and keeps the SSH port open.
+It filters what arrives at this machine, for IPv4 and IPv6; what the
+machine sends is not filtered, and packets are never forwarded.
+The rules are in
+.Xr tnufw.conf 5 ;
+the roles of
+.Xr tnu-setup 8
+open and close their ports there.
+.Ss Software and updates
+.Xr tpkg 8
+verifies the Ed25519 signature of a repository index against the keys in
+.Pa /etc/tpkg/keys ,
+and the SHA-256 of every package against the index.
+A source marked
+.Ql [trusted]
+or
+.Ql [insecure]
+in
+.Xr sources.list 5
+is not verified; the local repository in
+.Pa /var/tpkg/repo
+is such a source.
+.Xr tnu-update 8
+verifies the signature of the update manifest against
+.Pa /etc/tnu-update/keys
+and the digest of the bundle, takes a snapshot first and can roll back.
+.Xr tnusnap 8
+keeps snapshots of the system in
+.Pa /.snapshots ,
+which only root can enter.
+.Ss The kernel
+The kernel is written in Rust.
+At boot it reports its protections in the kernel log:
+.Bl -bullet -compact
+.It
+its image is loaded at a random address;
+.It
+kernel memory is never both writable and executable, and write protection
+holds in kernel mode;
+.It
+data pages are not executable where the processor has NX;
+.It
+the kernel cannot execute user memory where the processor has SMEP;
+.It
+with SMAP the kernel touches user memory only during a system call; an
+access at another time is logged and allowed, or stops the system with
+.Cm smap=strict
+.Pq Xr boot 7 ;
+.It
+with UMIP programs cannot read the descriptor table addresses;
+.It
+kernel functions check a stack guard word.
+.El
+.Pp
+64-bit programs, their libraries, heaps and stacks are at addresses that
+differ in every run
+.Pq Va kernel.randomize_va_space No in Xr sysctl 8 ;
+32-bit programs are not.
+.Pp
+.Pa /dev/random ,
+.Pa /dev/urandom
+and
+.Fn getrandom
+give the output of a ChaCha20 generator, fed by RDRAND where the processor has
+it, by the times of interrupts, and by the host of a virtual machine.
+.Pp
+There is no
+.Pa /dev/mem .
+Graphics drivers are parts of the kernel that are loaded when the hardware
+needs them, only from
+.Pa /lib/modules/freetnu ,
+only if root alone can write there, and only if they were made for this very
+kernel.
+With
+.Fn ptrace
+a process can look into another one and change it if both belong to the same
+user, or if it is privileged.
+.Pa /proc/ Ns Ar pid Ns Pa /environ
+is readable by the owner of the process only.
+.Ss What is not there
+.Bl -bullet
+.It
+No mitigations for the speculative execution flaws of processors, and no
+separate page tables for the kernel.
+.It
+No disk encryption and no encrypted swap; there is no swap at all.
+Whoever holds the disk reads it.
+.It
+No protection of the boot path.
+The boot menu asks no password, and its rescue and recovery entries give a
+root shell and the recovery system with its known password
+.Pq Xr boot 7 .
+Signatures of the boot loader, kernel and system image are not checked at
+boot.
+.It
+No mandatory access control and no Landlock.
+Programs that sandbox themselves with these run without that sandbox or
+not at all.
+.It
+No resource limits except the number of open files and of processes and the
+size of files, no disk quotas and no control groups.
+A user can use all memory.
+.It
+No audit trail.
+The kernel log is the only record of
+.Xr sudo 8 ,
+and every user can read it
+.Pq Xr dmesg 8
+and write lines of any content into it through
+.Pa /dev/kmsg .
+.It
+No separation of the users at the console.
+.Pa /dev/kbd ,
+.Pa /dev/fb0
+and the virtual terminals
+.Pa /dev/tty1
+to
+.Pa /dev/tty6
+are open to every user: a local user can read what is typed on the
+keyboard, passwords included, read the screen, and write to the terminal
+of another.
+Every user sees the processes and command lines of all others.
+.El
+.Ss A new server
+.Bl -enum
+.It
+Install to disk; do not serve from the live system, whose passwords are
+public.
+Give root and the first user long passwords.
+.It
+Give shell accounts only to people you would trust with root, and do not
+install tuxjail.
+.It
+Turn the packet filter on and look at what it lets in:
+.Dq tnufw enable ,
+.Dq tnufw status .
+.It
+For SSH, put your public key in
+.Pa ~/.ssh/authorized_keys ,
+then set
+.Ql PasswordAuthentication no
+in a file of
+.Pa /etc/ssh/sshd_config.d
+and restart the service.
+.It
+Keep the system current:
+.Dq tpkg update ,
+.Dq tpkg upgrade ,
+.Dq tnu-update check .
+Add only signed package sources.
+.It
+Keep the machine itself where only its administrators can reach it: the
+console and the disk are not protected.
+.It
+Set up backups
+.Pq Xr backup 8 ;
+a snapshot on the same disk is not one.
+.El
+.Sh FILES
+.Bl -tag -width "/etc/tnu-update/keys" -compact
+.It Pa /etc/shadow
+Password hashes, mode 0600.
+.It Pa /etc/sudoers
+Users who may use
+.Xr sudo 8 .
+.It Pa /etc/tnufw.conf
+Rules of the packet filter.
+.It Pa /etc/tpkg/keys
+Keys that package indexes are checked against.
+.It Pa /etc/tnu-update/keys
+Keys that updates are checked against.
+.It Pa /.snapshots
+Snapshots.
+.El
+.Sh EXAMPLES
+See which protections the processor of this machine gives the kernel:
+.Pp
+.Dl dmesg | grep -E 'KASLR|protections'
+.Pp
+Look at the set-user-ID programs of the base system:
+.Pp
+.Dl ls -l /usr/bin/tnu-auth /usr/libexec/mail.local
+.Pp
+Lock the password of an account, and close the account altogether:
+.Pp
+.Dl passwd -l alice
+.Dl chage -E 1 alice
+.Sh SEE ALSO
+.Xr netstat 1 ,
+.Xr passwd 1 ,
+.Xr setfacl 1 ,
+.Xr setfattr 1 ,
+.Xr su 1 ,
+.Xr group 5 ,
+.Xr passwd 5 ,
+.Xr shadow 5 ,
+.Xr sources.list 5 ,
+.Xr sudoers 5 ,
+.Xr tnufw.conf 5 ,
+.Xr boot 7 ,
+.Xr linux 7 ,
+.Xr backup 8 ,
+.Xr chage 8 ,
+.Xr dmesg 8 ,
+.Xr login 8 ,
+.Xr mail.local 8 ,
+.Xr mount 8 ,
+.Xr sudo 8 ,
+.Xr sysinstall 8 ,
+.Xr tnu-setup 8 ,
+.Xr tnu-update 8 ,
+.Xr tnufw 8 ,
+.Xr tnusnap 8 ,
+.Xr tpkg 8 ,
+.Xr tuxjail 8

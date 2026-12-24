@@ -1,0 +1,85 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt FETCH 1
+.Os
+.Sh NAME
+.Nm fetch
+.Nd show a summary of the system next to a logo
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+.Nm
+prints the FreeTNU logo and, beside it, a few facts about the running
+system:
+.Pp
+.Bl -tag -width "Packages" -compact
+.It user@host
+The name of the effective user and the host name.
+.It OS
+.Va PRETTY_NAME
+from
+.Pa /etc/os-release
+.Po
+.Dq FreeTNU
+without that file
+.Pc
+and the machine architecture.
+.It Kernel
+Name and release of the kernel, as from
+.Ql uname -sr .
+.It Uptime
+Time since the system was started.
+.It Packages
+The number of entries in
+.Pa /var/tpkg/installed
+and the number of entries in
+.Pa /Applications
+whose names do not begin with a period.
+.It Shell
+The fixed text
+.Dq "tsh 0.1.0" .
+.It Terminal
+The fixed name
+.Dq fbcon
+and the size of the terminal in columns and lines.
+.It CPU
+The first
+.Dq "model name"
+of
+.Pa /proc/cpuinfo
+and the number of processors that are online.
+.It Memory
+Memory in use and total memory, in mebibytes.
+.El
+.Pp
+A row of the eight basic terminal colours follows.
+The output always contains colour escape sequences, also when it does
+not go to a terminal.
+Arguments are ignored.
+.Pp
+This is not the
+.Nm
+of
+.Fx ,
+which retrieves files from the network.
+To retrieve a URL use
+.Xr httpget 1 .
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa /etc/os-release
+.It Pa /proc/cpuinfo
+.It Pa /var/tpkg/installed
+.It Pa /Applications
+.El
+.Sh EXIT STATUS
+.Nm
+always exits 0.
+.Sh SEE ALSO
+.Xr free 1 ,
+.Xr httpget 1 ,
+.Xr uname 1 ,
+.Xr uptime 1 ,
+.Xr os-release 5
+.Sh BUGS
+The shell and the terminal are not examined: the two lines say the same
+in every shell and on every terminal.

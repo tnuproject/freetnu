@@ -1,0 +1,605 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 22, 2026
+.Dt TNU-SETUP 8
+.Os
+.Sh NAME
+.Nm tnu-setup
+.Nd set a system up as desktop, server or minimal system
+.Sh SYNOPSIS
+.Nm
+.Nm
+.Cm status
+.Nm
+.Cm list
+.Op Cm profiles | roles | apps
+.Op Fl -tsv
+.Nm
+.Cm desktop
+.Op Fl -apps Ar list
+.Op Fl -purge
+.Op Fl y
+.Nm
+.Cm server
+.Op Fl -roles Ar list
+.Op Fl -purge
+.Op Fl y
+.Nm
+.Cm minimal
+.Op Fl -purge
+.Op Fl y
+.Nm
+.Cm role
+.Cm add | remove
+.Ar name ...
+.Op Fl -purge
+.Op Fl y
+.Nm
+.Cm app
+.Cm add | remove
+.Ar name ...
+.Op Fl y
+.Nm
+.Cm firstboot
+.Nm
+.Fl h | Fl -help
+.Sh DESCRIPTION
+.Nm
+changes what a running FreeTNU system is set up as, without a new
+installation.
+A system has one
+.Em profile
+.Po
+.Li minimal ,
+.Li server
+or
+.Li desktop
+.Pc ,
+any number of server
+.Em roles
+such as
+.Li web
+or
+.Li database ,
+and any number of desktop
+.Em applications .
+Each of them is described by a data file that names packages, services,
+firewall ports and settings; see
+.Xr tnu-setup.data 5 .
+.Nm
+compares the wanted selection with the current one, installs what is
+missing with
+.Xr tpkg 8 ,
+enables and starts services through
+.Xr bootd 8 ,
+stops those no longer wanted and records the result.
+.Pp
+Without a command
+.Nm
+shows menus; see
+.Sx Menus .
+.Pp
+The commands are as follows:
+.Bl -tag -width Ds
+.It Cm status
+Print the profile, each role with the state of its services and its ports,
+the applications, and the work still waiting for
+.Cm firstboot .
+.It Cm list Op Cm profiles | roles | apps
+List the profiles, roles or applications there are, or all three.
+Those of the current selection are marked with
+.Ql * .
+An item is marked
+.Dq not in the repository
+when a package it needs is in no package index, and
+.Dq packages installed
+when its packages are installed but it is not part of the selection.
+.Pp
+With
+.Fl -tsv
+each item is one line of fields separated by tabs, without marks: id,
+name, description,
+.Li yes
+or
+.Li no
+for an item that is preselected or preinstalled
+.Po
+.Va default
+or
+.Va base
+in its data file
+.Pc ,
+.Li yes
+or
+.Li no
+for all its packages being installed, size in MiB, and the packages
+separated by blanks.
+.It Cm desktop
+Make the profile
+.Li desktop .
+The applications become those already chosen, every application with
+.Va base Ns =yes
+in its data file that the administrator did not remove earlier, and those
+of
+.Fl -apps .
+An application named with
+.Fl -apps
+must be available; one that is only preselected and whose packages are in
+no repository is left out with a message.
+The roles stay as they are.
+.Cm kde-desktop
+is another name of this command.
+.It Cm server
+Make the profile
+.Li server .
+With
+.Fl -roles
+the roles become exactly those of the list.
+Without it the roles stay as they are; if there are none, the roles with
+.Va default Ns =yes
+are taken.
+The applications stay as they are.
+.It Cm minimal
+Make the profile
+.Li minimal
+and drop all roles.
+The applications stay as they are.
+.It Cm role add Ar name ...
+Add roles to the selection.
+The profile does not change.
+.It Cm role remove Ar name ...
+Drop roles from the selection.
+It is an error if one of them is not set up.
+.It Cm app add Ar name ...
+Add applications.
+.It Cm app remove Ar name ...
+Drop applications; their packages are removed.
+A preinstalled application that is removed this way does not come back
+when
+.Cm desktop
+is run again, unless it is named with
+.Fl -apps
+or added with
+.Cm app add .
+.It Cm firstboot
+Do the work listed in
+.Pa /etc/freetnu/firstboot ;
+see
+.Sx First boot .
+.El
+.Pp
+Several names may also be given as one argument, separated by commas.
+.Pp
+The options are as follows; they may stand anywhere on the command line:
+.Bl -tag -width Ds
+.It Fl -apps Ar list , Fl -apps Ns = Ns Ar list
+With
+.Cm desktop :
+applications to add, separated by commas or blanks.
+.It Fl h , Fl -help
+Print a summary of the commands and exit.
+.It Fl -purge
+With
+.Cm desktop ,
+.Cm server ,
+.Cm minimal
+and
+.Cm role :
+also remove the packages of the profile and roles that leave the
+selection; see
+.Sx Removing packages .
+.It Fl -roles Ar list , Fl -roles Ns = Ns Ar list
+With
+.Cm server :
+the complete list of roles, separated by commas or blanks.
+.It Fl -tsv
+With
+.Cm list :
+output for programs.
+.It Fl y , Fl -yes
+Do not ask for confirmation.
+.El
+.Pp
+.Cm status
+and
+.Cm list
+work for every user; everything else must be run as root.
+.Ss Applying a selection
+Every command that changes the selection goes through these steps.
+.Bl -enum
+.It
+The names are checked: unknown profiles, roles and applications are
+errors, and so are two roles of which one names the other in
+.Va conflicts .
+.It
+The lock
+.Pa /run/tnu-setup.lock
+is taken; a second
+.Nm
+that runs at the same time ends with an error.
+.It
+If a package of the selection is not installed,
+.Dq tpkg update
+is run.
+The packages to install are those of the selected items that are not
+installed, with their dependencies.
+A package that no repository has is an error.
+.It
+The plan is printed: profile, roles, applications, the number and size of
+the packages to install, the packages to remove, the services to start
+and stop, the ports.
+If packages must come from a repository on the network and there is no
+network, or the file system of
+.Pa /var/tpkg
+has less free space than the downloads, the unpacked packages and 64 MiB
+together,
+.Nm
+stops here.
+.It
+Unless
+.Fl y
+was given the question
+.Dq Continue? [Y/n]
+is asked.
+An empty answer,
+.Ql y ,
+.Ql yes ,
+.Ql s
+or
+.Ql si
+goes on.
+When the standard input gives no answer nothing is changed.
+.It
+All packages are downloaded and verified
+.Pq Dq tpkg install -y -q --download-only .
+If that fails nothing has been changed; the files already downloaded are
+kept, and the same command continues the download.
+.It
+The packages are installed
+.Pq Dq tpkg install -y -q .
+Which packages were installed for which item is recorded in
+.Pa /var/lib/freetnu/setup .
+.It
+The selection is written to
+.Pa /etc/freetnu/profile .
+.It
+The
+.Va sysctl
+lines of the profile are written to
+.Pa /etc/sysctl.d/10-profile.conf ,
+and each of them whose file exists below
+.Pa /proc/sys
+is set at once.
+If the profile has none the file is deleted.
+.Va VARIANT
+and
+.Va VARIANT_ID
+in
+.Pa /etc/os-release
+are set from the profile.
+.It
+For every item that left the selection its setup script, if it has one, is
+run with the argument
+.Cm remove ;
+then for every item of the selection, new or not, its setup script is run
+with
+.Cm add .
+.It
+If
+.Xr tnufw 8
+is installed, the ports of the items that left are closed
+.Pq Dq tnufw delete allow Ar port ,
+unless a selected item uses them, and the ports of the selection are
+opened
+.Pq Dq tnufw allow Ar port .
+.It
+The services of the selection are enabled and the services of the items
+that left are disabled.
+Then the services of the roles that left are stopped; the services of the
+selection that are not running are started, in the order of the data
+files, profile first; last the services of the profile that left are
+stopped.
+The services of an item whose setup script failed are not started.
+A service that is no longer running 4 seconds after its start is reported.
+.It
+Packages are removed, if any are to be; see
+.Sx Removing packages .
+.It
+The
+.Va hint
+of every item that is new in the selection is printed.
+.El
+.Pp
+Problems from step 9 on are collected as warnings and printed at the end;
+they do not undo the rest.
+Applying the same selection again is harmless and repeats steps 9 to 12.
+.Pp
+On a live system, where
+.Pa /etc/freetnu/live
+exists, a notice says that the changes are in memory and lost at power-off.
+.Ss Removing packages
+Dropping an application removes its packages.
+Dropping a profile or a role stops and disables its services and keeps its
+packages, unless
+.Fl -purge
+is given; then its packages are removed too, and so are those of profiles
+and roles dropped earlier without
+.Fl -purge .
+Data that the services made is not deleted;
+.Xr tpkg 8
+deletes the files of the removed packages, their configuration files
+included.
+.Pp
+The packages of an item are those
+.Nm
+installed for it according to
+.Pa /var/lib/freetnu/setup ,
+or, for an item that came with the installation image, the packages its
+data file names and what they depend on.
+Of these, a package is kept if
+.Bl -dash -compact
+.It
+an item of the new selection or the profile
+.Li minimal
+needs it, directly or through dependencies;
+.It
+it owns a file in
+.Pa /bin
+or
+.Pa /sbin ,
+or a file listed in
+.Pa /usr/share/freetnu/base-files ,
+the programs and libraries of the base system;
+.It
+an installed package that is not being removed depends on it.
+.El
+.Pp
+The rest is removed with
+.Dq tpkg remove -y .
+.Ss Menus
+The menus need a terminal and root.
+The first menu offers
+.Sy Desktop ,
+.Sy Server ,
+.Sy Minimal ,
+.Sy Roles ,
+.Sy Applications
+and
+.Sy Exit .
+.Sy Desktop
+and
+.Sy Applications
+lead to a list of applications,
+.Sy Server
+and
+.Sy Roles
+to a list of roles, each line with a mark, the name, and its size or
+.Dq installed .
+The description of the selected line is shown below the list.
+An item whose packages are in no repository is shown as not available and
+cannot be marked.
+.Pp
+The arrow keys,
+.Ic j ,
+.Ic k ,
+Page Up, Page Down, Home and End move; a letter goes to the next line that
+begins with it.
+Space marks or unmarks a line, Enter confirms, Tab moves between
+.Sy OK
+and
+.Sy Back ,
+Esc goes back.
+After the confirmation the menus end, and the plan and the question of
+.Sx Applying a selection
+follow as text.
+Packages are never removed for a profile or role from the menus; there is
+no
+.Fl -purge
+there.
+.Ss First boot
+An installer can leave work for the first start of the installed system
+in
+.Pa /etc/freetnu/firstboot ,
+one job on a line:
+.Pp
+.Bl -tag -width "profile name" -compact
+.It Li profile Ar name
+Apply the profile, as the command of that name does.
+If no roles are set up the server profile is applied without roles.
+.It Li role Ar name
+As
+.Cm role add .
+.It Li app Ar name
+As
+.Cm app add .
+.It Li pkg Ar name
+Install one package.
+.It Li mirror
+Run
+.Dq tpkg mirror /var/tpkg/repo .
+.It Li src
+Run
+.Dq tpkg src /usr/src/freetnu .
+.El
+.Pp
+Empty lines and lines that begin with
+.Ql #
+are ignored.
+The lines of
+.Pa /etc/firstboot-fetch ,
+which
+.Xr sysinstall 8
+writes, are read as well, and that file is then merged into the first.
+.Pp
+The
+.Xr bootd 8
+service
+.Li firstboot
+runs
+.Dq tnu-setup firstboot
+at every boot.
+With nothing to do it exits at once.
+Otherwise it does the jobs one after the other, the profile first, without
+questions, and removes each line when its job is done, so that a reboot
+or a power failure continues with the rest.
+A job that fails for a reason that may pass, such as a missing network or
+a broken download, is tried again after 10 seconds, then after 20, and so
+on up to 5 minutes between attempts; it is given up when it has failed
+more than 12 times with the network up.
+A job that is given up stays in the file and is tried again at the next
+boot or by
+.Dq tnu-setup firstboot .
+.Pp
+While it works a line in
+.Pa /run/motd.d/10-firstboot
+says what is being done;
+.Xr login 8
+shows it.
+When the standard output is not a terminal, all output goes to
+.Pa /var/log/firstboot.log .
+.Pp
+.Cm firstboot
+also sets
+.Va VARIANT
+and
+.Va VARIANT_ID
+in
+.Pa /etc/os-release
+from the recorded profile, each time it runs as root.
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /usr/share/freetnu/profiles , /usr/share/freetnu/roles , /usr/share/freetnu/apps
+The data files; see
+.Xr tnu-setup.data 5 .
+.It Pa /usr/share/freetnu/base-files
+Paths of the programs and libraries of the base system, one on a line.
+A package that owns one of them is never removed.
+.It Pa /etc/freetnu/profile
+The current selection, in the lines
+.Li PROFILE= Ns Ar name ,
+.Li ROLES= Ns Ar names ,
+.Li APPS= Ns Ar names
+and, if any,
+.Li REMOVED= Ns Ar names
+for preinstalled applications the administrator removed; names are
+separated by blanks.
+Without this file the selection is derived from the installed packages and
+enabled services.
+.It Pa /etc/freetnu/firstboot
+Jobs for the first boot.
+.It Pa /etc/firstboot-fetch
+The same, in the place
+.Xr sysinstall 8
+uses.
+.It Pa /etc/freetnu/live
+Exists on a live system only.
+.It Pa /etc/sysctl.d/10-profile.conf
+Kernel settings of the profile; see
+.Xr sysctl.conf 5 .
+Replaced whenever a selection is applied.
+.It Pa /etc/os-release
+.Va VARIANT
+and
+.Va VARIANT_ID
+name the profile.
+.It Pa /var/lib/freetnu/setup
+One file for each profile, role and application
+.Po
+.Pa profile- Ns Ar name ,
+.Pa role- Ns Ar name ,
+.Pa app- Ns Ar name
+.Pc
+with the packages
+.Nm
+installed for it.
+.It Pa /var/log/firstboot.log
+Output of
+.Cm firstboot
+when it is run by
+.Xr bootd 8 .
+.It Pa /run/motd.d/10-firstboot
+Progress and result of
+.Cm firstboot
+for the login screen.
+.It Pa /run/tnu-setup.lock
+Process ID of the running
+.Nm .
+.It Pa /run/tpkg.progress
+Progress of
+.Xr tpkg 8
+during
+.Cm firstboot .
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Success;
+.Cm firstboot :
+every job is done or there was none.
+.It 1
+The selection could not be applied, was applied with warnings, or the
+question was answered with no; not run as root;
+.Cm role remove
+or
+.Cm app remove
+of an item that is not set up;
+.Cm firstboot :
+a job was given up.
+.It 2
+Wrong command line; the menus were asked for without a terminal.
+.El
+.Sh EXAMPLES
+A web server with a database, without questions:
+.Pp
+.Dl sudo tnu-setup server --roles ssh,web,database -y
+.Pp
+Add a role, and later remove it with its packages:
+.Pp
+.Dl sudo tnu-setup role add php
+.Dl sudo tnu-setup role remove php --purge
+.Pp
+The desktop with one more application:
+.Pp
+.Dl sudo tnu-setup desktop --apps mpv
+.Pp
+Back to a text console, keeping the packages:
+.Pp
+.Dl sudo tnu-setup minimal
+.Pp
+The identifiers of all roles whose packages are installed:
+.Pp
+.Dl tnu-setup list roles --tsv | cut -f1,5 | grep yes
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "tnu-setup: there is no role '%s' (see: tnu-setup list roles)"
+The same for profiles and applications.
+.It "tnu-setup: the roles '%s' and '%s' cannot be used together: both answer on the same port"
+One of the two must be dropped.
+.It "tnu-setup: no repository has the package %s"
+A selected item needs a package that is in no stored package index.
+.It "tnu-setup: no network connection, nothing was changed (try: dhclient, or wifi menu)"
+.It "tnu-setup: another setup is running (pid %d); its log may be /var/log/firstboot.log"
+The first boot may still be at work.
+.It "warning: configuring %s failed (exit %d)"
+The setup script of the item failed; its services were not started.
+.It "warning: %s started and stopped again; see: bootctl logs %s"
+.It "Done, with %d warning(s)."
+The selection is recorded; the exit status is 1.
+.El
+.Sh SEE ALSO
+.Xr sysctl.conf 5 ,
+.Xr tnu-setup.data 5 ,
+.Xr editions 7 ,
+.Xr bootctl 8 ,
+.Xr sysinstall 8 ,
+.Xr tnufw 8 ,
+.Xr tpkg 8
+.Sh BUGS
+.Fl -help
+before another word on the command line is reported as an unknown
+command.
+.Pp
+The setup script of an item that leaves the selection runs while the
+services of that item are still running.
+.Pp
+The services of an item whose setup script failed are enabled all the
+same and start at the next boot.

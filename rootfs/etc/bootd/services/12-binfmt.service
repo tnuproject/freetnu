@@ -1,0 +1,4 @@
+[Service]
+Description=Programs for other file formats (.tpkg, AppImage)
+Type=oneshot
+Exec=/bin/tsh /etc/bootd/scripts/binfmt.sh

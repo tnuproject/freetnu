@@ -4,9 +4,14 @@
 mod fs;
 mod mem;
 mod mount;
-mod net;
+pub mod net;
+pub use net::net_admin;
 mod path;
 mod process;
+pub mod pidfd;
+pub mod mq;
+mod lock;
+mod misc;
 pub mod anon;
 pub mod compat;
 pub mod ipc;
@@ -73,29 +78,39 @@ pub fn uslice_mut<'a>(ptr: u64, len: usize) -> Result<&'a mut [u8], i64> {
     Ok(unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len) })
 }
 
-pub fn ustr(ptr: u64) -> Result<String, i64> {
+pub fn ustr(ptr: u64) -> Result<String, i64> { ustr_max(ptr, 4096, ENAMETOOLONG) }
+
+/// The string at `ptr`, at most `max` bytes (else `err`).
+fn ustr_max(ptr: u64, max: usize, err: i64) -> Result<String, i64> {
     let mut v = Vec::new();
     let mut p = ptr;
     loop {
-        if p & 0xfff == 0 || v.is_empty() { check(p, 1, false)?; }
-        let b = unsafe { *(p as *const u8) };
-        if b == 0 { break; }
-        v.push(b);
-        if v.len() > 4096 { return Err(ENAMETOOLONG); }
-        p += 1;
+        // what is left of this page
+        check(p, 1, false)?;
+        let n = 4096 - (p & 0xfff) as usize;
+        let s = uslice(p, n)?;
+        let k = s.iter().position(|&b| b == 0);
+        v.extend_from_slice(&s[..k.unwrap_or(n)]);
+        if v.len() > max { return Err(err); }
+        if k.is_some() { break; }
+        p += n as u64;
     }
     Ok(String::from_utf8(v).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
+/// Arguments and environment: as on Linux, 128 KiB each and 2 MiB in all.
 pub fn ustr_array(ptr: u64) -> Result<Vec<String>, i64> {
-    let mut out = Vec::new();
+    let mut out: Vec<String> = Vec::new();
     if ptr == 0 { return Ok(out); }
     let mut p = ptr;
+    let mut all = 0;
     loop {
         let s: u64 = get(p)?;
         if s == 0 { break; }
-        out.push(ustr(s)?);
-        if out.len() > 8192 { return Err(E2BIG); }
+        let a = ustr_max(s, 128 << 10, E2BIG)?;
+        all += a.len() + 9;
+        if all > 2 << 20 { return Err(E2BIG); }
+        out.push(a);
         p += 8;
     }
     Ok(out)
@@ -110,6 +125,14 @@ pub fn put<T: Copy>(ptr: u64, v: T) -> Result<(), i64> {
 pub fn get<T: Copy>(ptr: u64) -> Result<T, i64> {
     let s = uslice(ptr, core::mem::size_of::<T>())?;
     Ok(unsafe { core::ptr::read_unaligned(s.as_ptr() as *const T) })
+}
+
+/// A word of the program's memory, writable, that its other threads may be
+/// changing at the same moment: for atomic operations only.
+pub fn atomic_u32(ptr: u64) -> Result<&'static core::sync::atomic::AtomicU32, i64> {
+    if ptr & 3 != 0 { return Err(EINVAL); }
+    let s = uslice_mut(ptr, 4)?;
+    Ok(unsafe { core::sync::atomic::AtomicU32::from_ptr(s.as_mut_ptr() as *mut u32) })
 }
 
 pub fn put_bytes(ptr: u64, b: &[u8]) -> Result<(), i64> { uslice_mut(ptr, b.len())?.copy_from_slice(b); Ok(()) }
@@ -147,7 +170,10 @@ pub fn close_fd(fd: u64) -> i64 {
         let mut g = files.lock();
         match g.fds.get_mut(fd as usize) { Some(slot) if slot.is_some() => slot.take(), _ => return EBADF }
     };
+    // fcntl's locks: closing any descriptor of the file gives them up
+    if let Some(n) = old.as_ref().and_then(crate::fs::file::node_of) { crate::fs::locks::closed(alloc::sync::Arc::as_ptr(&n) as usize, proc::with_current(|p| p.tgid)); }
     drop(old);
+    crate::compat::gfx::release_dead();
     0
 }
 
@@ -187,12 +213,51 @@ pub fn dispatch(tf: &mut TrapFrame) {
     // system calls read and write user buffers directly: allow it (SMAP)
     // for the call; the trap entry clears AC again for anything else
     crate::hardening::stac();
-    dispatch_inner(tf);
+    if crate::ptrace::enter(tf) { crate::hardening::clac(); return; }
+    match crate::seccomp::check(tf.rax as u32, crate::seccomp::ARCH_64, tf.rip, [tf.rdi, tf.rsi, tf.rdx, tf.r10, tf.r8, tf.r9]) {
+        None => dispatch_inner(tf),
+        Some(r) => tf.rax = r as u64,
+    }
+    crate::ptrace::leave();
     crate::hardening::clac();
 }
 
+/// Which arguments of a call are descriptors (bit 0: the first). They are
+/// `int`s: what the program has in the upper half of the register means
+/// nothing, and compilers do leave things there.
+fn descriptors(n: u64) -> u32 {
+    match n {
+        // read, write, close, fstat, lseek, ioctl, pread64 to writev, dup
+        0 | 1 | 3 | 5 | 8 | 16..=20 | 32
+        // connect to getsockopt
+        | 42..=52 | 54 | 55
+        // fcntl to fdatasync, ftruncate, getdents, fchdir, fchmod, fchown, fstatfs
+        | 72..=75 | 77 | 78 | 81 | 91 | 93 | 138
+        // readahead, f*xattr, getdents64, fadvise64, epoll_wait
+        | 187 | 190 | 193 | 196 | 199 | 217 | 221 | 232
+        // mq_*, inotify, the *at family
+        | 241..=245 | 254 | 255 | 257..=263 | 267..=269 | 280 | 281 | 285..=289
+        // vmsplice, sync_file_range, preadv, pwritev, accept4..., syncfs, setns
+        | 277 | 278 | 295 | 296 | 299 | 300 | 301 | 303 | 306..=308
+        // execveat, preadv2, pwritev2, statx, pidfd_send_signal, close_range, openat2...
+        | 322 | 327 | 328 | 332 | 424 | 434 | 437..=439 | 441 | 452 => 1,
+        9 => 1 << 4,                            // mmap
+        33 | 40 | 276 | 292 => 3,               // dup2, sendfile, tee, dup3
+        // epoll_ctl, renameat, linkat, splice, renameat2, copy_file_range
+        233 | 264 | 265 | 275 | 316 | 326 => 5,
+        266 => 2,                               // symlinkat
+        _ => 0,
+    }
+}
+
 pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
-    let (n, a, b, c, d, e, f) = (tf.rax, tf.rdi, tf.rsi, tf.rdx, tf.r10, tf.r8, tf.r9);
+    let mut args = [tf.rdi, tf.rsi, tf.rdx, tf.r10, tf.r8, tf.r9];
+    let n = tf.rax;
+    let mut fds = descriptors(n);
+    while fds != 0 { let i = fds.trailing_zeros() as usize; args[i] = args[i] as i32 as i64 as u64; fds &= fds - 1; }
+    proc::ns::translate_in(n, &mut args);
+    let [a, b, c, d, e, f] = args;
+    proc::call_event(n, a);
     crate::pty::deliver_pending();
     crate::drivers::acpi::poll_power_button();
     crate::drivers::laptop::poll();
@@ -205,18 +270,20 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
         0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 32 | 33 | 40 | 72 | 73 | 74 | 75 | 76 | 77 | 78
         | 79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 132 | 133 | 137 | 138 | 161 | 162
         | 165 | 166 | 187 | 188 | 189 | 190 | 191 | 192 | 193 | 194 | 195 | 196 | 197 | 198 | 199 | 213 | 217 | 221 | 232 | 233 | 235 | 257 | 258 | 259 | 260 | 262 | 263 | 264 | 265 | 266 | 267
-        | 268 | 269 | 270 | 271 | 277 | 280 | 281 | 284 | 285 | 290 | 291 | 292 | 293 | 295 | 296 | 306 | 316 | 326 | 327 | 328 | 439 | 441 => fs::dispatch(tf, n, a, b, c, d, e, f),
+        | 268 | 269 | 270 | 271 | 277 | 280 | 281 | 284 | 285 | 290 | 291 | 292 | 293 | 295 | 296 | 306 | 316 | 326 | 327 | 328 | 332 | 439 | 441 => fs::dispatch(tf, n, a, b, c, d, e, f),
         9 | 10 | 11 | 12 | 25 | 26 | 27 | 28 | 149 | 150 | 151 | 152 => mem::dispatch(tf, n, a, b, c, d, e, f),
         41..=55 | 288 | 299 | 307 => net::dispatch(tf, n, a, b, c, d, e, f),
         253 | 254 | 255 | 282 | 283 | 286 | 287 | 289 | 294 | 319 => anon::dispatch(tf, n, a, b, c, d),
-        29 | 30 | 31 | 64 | 65 | 66 | 67 | 220 => ipc::dispatch(tf, n, a, b, c, d),
-        _ => process::dispatch(tf, n, a, b, c, d, e, f),
+        29 | 30 | 31 | 64..=71 | 220 => ipc::dispatch(tf, n, a, b, c, d, e),
+        240..=245 => mq::dispatch(tf, n, a, b, c, d, e),
+        _ => match misc::dispatch(tf, n, a, b, c, d, e, f) { Some(r) => r, None => process::dispatch(tf, n, a, b, c, d, e, f) },
     };
     // a blocked syscall keeps its registers intact for the restart
     let blocked = proc::with_current(|p| {
         let b = matches!(p.state, State::Blocked(_));
         if !b && !matches!(p.state, State::Zombie(_)) {
             p.deadline = 0;
+            p.opening = None;
             if let Some(old) = p.sig.saved_mask {
                 // the end of a wait with a mask of its own. If nothing was
                 // ready but the mask lets a signal in, that ends it (also with
@@ -227,6 +294,7 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
         b
     });
     if !blocked && n != 15 {
+        r = proc::ns::translate_out(n, r);
         tf.rax = r as u64;
     }
     if TRACING.load(core::sync::atomic::Ordering::Relaxed) && !blocked { trace(n, [a, b, c, d], r); }
@@ -238,7 +306,7 @@ pub static TRACING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicB
 pub static TRACE_COMM: spin::Mutex<String> = spin::Mutex::new(String::new());
 
 fn trace(n: u64, a: [u64; 4], r: i64) {
-    let name = proc::with_current(|p| p.name.clone());
+    let (name, pid) = proc::with_current(|p| (p.name.clone(), p.pid));
     let spec = TRACE_COMM.lock().clone();
     // "NAME" or "NAME:n,n,..." to trace only some syscall numbers
     let (want, nums) = match spec.split_once(':') { Some((w, l)) => (w, Some(l)), None => (spec.as_str(), None) };
@@ -247,7 +315,7 @@ fn trace(n: u64, a: [u64; 4], r: i64) {
     let path_arg = match n { 2 | 4 | 6 | 21 | 59 | 80 | 83 | 84 | 87 | 89 | 90 | 92 | 137 | 161 => Some(a[0]), 257 | 262 | 263 | 267 | 268 | 269 | 439 => Some(a[1]), _ => None };
     let s = path_arg.and_then(|p| if p > 0x1000 && p < 0x0000_8000_0000_0000 && crate::mm::paging::user_ok(crate::arch::cpu::read_cr3() & 0x000f_ffff_ffff_f000, p, false) { ustr(p).ok() } else { None });
     match s {
-        Some(s) => crate::klog!("[trace {}] {}({:#x}, \"{}\", {:#x}) = {}", name, n, a[0], s, a[2], r),
-        None => crate::klog!("[trace {}] {}({:#x}, {:#x}, {:#x}, {:#x}) = {}", name, n, a[0], a[1], a[2], a[3], r),
+        Some(s) => crate::klog!("[trace {}:{}] {}({:#x}, \"{}\", {:#x}) = {}", name, pid, n, a[0], s, a[2], r),
+        None => crate::klog!("[trace {}:{}] {}({:#x}, {:#x}, {:#x}, {:#x}) = {}", name, pid, n, a[0], a[1], a[2], a[3], r),
     }
 }

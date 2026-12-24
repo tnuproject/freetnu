@@ -1,0 +1,108 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt DIFF 1
+.Os
+.Sh NAME
+.Nm diff
+.Nd show the differences between files
+.Sh SYNOPSIS
+.Nm
+.Op Fl aBbcipNqrsTtuw
+.Op Fl C Ar lines | Fl U Ar lines
+.Op Fl L Ar label
+.Op Fl x Ar pattern
+.Op Fl -color Ns Op = Ns Ar when
+.Ar file1 file2
+.Sh DESCRIPTION
+.Nm
+prints what has to change in
+.Ar file1
+to make it
+.Ar file2 .
+.Ql -
+is the standard input.
+If one is a directory, the file of the same name in it is taken.
+Two directories are compared file by file.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl a , -text
+Treat every file as text.
+.It Fl B , -ignore-blank-lines
+Ignore changes that are empty lines only.
+.It Fl b , -ignore-space-change
+Ignore how many blanks there are.
+.It Fl C Ar lines , Fl c
+The context format, with this many lines around each change, 3 for
+.Fl c .
+.It Fl -color Ns Op = Ns Ar when
+Colours:
+.Cm always , never
+or
+.Cm auto ,
+on a terminal only.
+Without the option there are none.
+.It Fl i , -ignore-case
+Ignore upper and lower case.
+.It Fl L Ar label , Fl -label Ns = Ns Ar label
+Print this in place of the file name and time.
+The second one is for the second file.
+.It Fl N , -new-file
+Treat a missing file as an empty one.
+.It Fl p , -show-c-function
+Print the function each change is in.
+.It Fl q , -brief
+Say only that the files differ.
+.It Fl r , -recursive
+Compare directories below too.
+.It Fl s , -report-identical-files
+Say when files are the same.
+.It Fl -strip-trailing-cr
+Ignore a carriage return at the end of a line.
+.It Fl T , -initial-tab
+Put a tab before the text of each line, so that its columns stay in place.
+.It Fl t , -expand-tabs
+Write spaces for tabs.
+.It Fl U Ar lines , Fl u , Fl Ns Ar lines
+The unified format, with this many lines around each change, 3 for
+.Fl u .
+.It Fl w , -ignore-all-space
+Ignore blanks.
+.It Fl x Ar pattern , Fl -exclude Ns = Ns Ar pattern
+Leave out files that match when comparing directories.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+The files are the same.
+.It 1
+They differ.
+.It 2
+An error occurred.
+.El
+.Sh EXAMPLES
+Make a patch of a source tree:
+.Pp
+.Dl diff -Naru old new > fix.patch
+.Sh DIAGNOSTICS
+.Bl -diag
+.It "Binary files %s and %s differ"
+At least one is not text; see
+.Fl a
+and
+.Xr cmp 1 .
+.It "\e No newline at end of file"
+Part of the output: the line above has none.
+.El
+.Sh COMPATIBILITY
+.Fl d , P , T
+and
+.Fl t
+are accepted and change nothing.
+There is no output side by side
+.Pq Fl y
+or as a script for an editor
+.Pq Fl e .
+.Sh SEE ALSO
+.Xr cmp 1 ,
+.Xr comm 1

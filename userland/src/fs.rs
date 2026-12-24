@@ -33,6 +33,27 @@ pub fn read(path: &str) -> Result<Vec<u8>, i64> { Ok(File::open(path)?.read_all(
 pub fn read_to_string(path: &str) -> Result<String, i64> { read(path).map(|v| String::from_utf8_lossy(&v).into_owned()) }
 pub fn write(path: &str, data: &[u8]) -> Result<(), i64> { let f = File::create(path, 0o644)?; if f.write(data) { Ok(()) } else { Err(-5) } }
 pub fn write_mode(path: &str, data: &[u8], mode: u32) -> Result<(), i64> { let f = File::create(path, mode)?; if f.write(data) { Ok(()) } else { Err(-5) } }
+/// A new empty file in /tmp under a name nobody can know: a fixed one could be
+/// a link that somebody else left there. The caller deletes it.
+pub fn temp_file(what: &str, mode: u32) -> Result<String, i64> {
+    for _ in 0..8 {
+        let mut b = [0u8; 8];
+        let r = File::open("/dev/urandom")?;
+        if sys::read(r.fd, &mut b) != 8 { return Err(-5); }
+        let p = alloc::format!("/tmp/.{}-{:016x}", what, u64::from_le_bytes(b));
+        let fd = sys::open(&p, sys::O_WRONLY | sys::O_CREAT | sys::O_CLOEXEC | 0o200 | 0o400000, mode); // O_EXCL, O_NOFOLLOW
+        if fd >= 0 { sys::close(fd as i32); return Ok(p); }
+        if fd != -17 { return Err(fd); }
+    }
+    Err(-17)
+}
+/// A script given to the shell, from such a file.
+pub fn run_script(what: &str, data: &[u8]) -> Result<i32, i64> {
+    let p = temp_file(what, 0o700)?;
+    let r = write(&p, data).map(|_| crate::process::run(&["/bin/tsh", &p]));
+    sys::unlink(&p);
+    r
+}
 pub fn append(path: &str, data: &[u8]) -> Result<(), i64> { let f = File::append(path)?; if f.write(data) { Ok(()) } else { Err(-5) } }
 pub fn exists(path: &str) -> bool { sys::stat(path).is_ok() }
 pub fn is_dir(path: &str) -> bool { sys::stat(path).map(|s| s.is_dir()).unwrap_or(false) }
@@ -121,9 +142,9 @@ pub fn copy_file(from: &str, to: &str) -> Result<(), i64> {
 }
 
 pub fn copy_tree(from: &str, to: &str) -> Result<(), i64> {
-    let st: Stat = sys::stat(from)?;
-    let lst = sys::lstat(from)?;
-    if lst.is_link() {
+    // a link stays a link, wherever it leads
+    let st: Stat = sys::lstat(from)?;
+    if st.is_link() {
         if let Ok(t) = sys::readlink(from) { sys::symlink(&t, to); }
         return Ok(());
     }

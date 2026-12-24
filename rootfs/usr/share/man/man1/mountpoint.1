@@ -1,0 +1,25 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 23, 2026
+.Dt MOUNTPOINT 1
+.Os
+.Sh NAME
+.Nm mountpoint
+.Nd tell whether a directory is a mount point
+.Sh SYNOPSIS
+.Nm
+.Op Fl dq
+.Ar directory
+.Sh DESCRIPTION
+Says whether something is mounted on
+.Ar directory .
+.Bl -tag -width Ds
+.It Fl d
+Print the device number of the file system.
+.It Fl q
+Print nothing.
+.El
+.Sh EXIT STATUS
+0 for a mount point, 1 otherwise.
+.Sh SEE ALSO
+.Xr findmnt 8 ,
+.Xr mount 8
