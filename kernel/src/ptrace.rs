@@ -318,7 +318,7 @@ pub fn poke(space: &crate::mm::paging::AddressSpace, at: u64, data: &[u8]) -> bo
     let end = at + data.len() as u64;
     let mut page = at & !0xfff;
     while page < end {
-        let vma = space.vmas.lock().iter().find(|m| m.start <= page && page < m.end).map(|m| (m.prot, matches!(m.backing, Backing::Anon | Backing::File { .. } | Backing::Shm { shared: false, .. })));
+        let vma = space.vmas.lock().at(page).map(|m| (m.prot, matches!(m.backing, Backing::Anon | Backing::File { .. } | Backing::Shm { shared: false, .. })));
         let Some((prot, own)) = vma else { return false };
         if !own { return false; }
         let (from, to) = (at.max(page), end.min(page + 4096));

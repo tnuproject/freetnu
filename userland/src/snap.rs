@@ -12,10 +12,10 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 pub const SNAP_DIR: &str = "/.snapshots";
-pub const TRACKED: [&str; 8] = ["/etc", "/home", "/root", "/Applications", "/var", "/usr", "/bin", "/sbin"];
+pub const TRACKED: [&str; 8] = ["/etc", "/home", "/root", "/apps", "/var", "/usr", "/bin", "/sbin"];
 
 /// Of an automatic snapshot: tree, and is it linked rather than copied
-const SYSTEM: [(&str, bool); 6] = [("/etc", false), ("/var/tpkg", false), ("/Applications", true), ("/usr", true), ("/bin", true), ("/sbin", true)];
+const SYSTEM: [(&str, bool); 6] = [("/etc", false), ("/var/tpkg", false), ("/apps", true), ("/usr", true), ("/bin", true), ("/sbin", true)];
 const KEEP: usize = 3;
 
 /// Like `fs::copy_tree`, with hard links in place of copies. Returns the bytes
@@ -104,6 +104,14 @@ pub fn rollback(id: u32, mut progress: impl FnMut(&str)) -> Result<(), String> {
     let auto = !list().iter().any(|s| s.id == id && s.kind == "manual");
     let trees: Vec<(&str, bool)> = if auto && !fs::exists(&format!("{}/home", base)) { SYSTEM.to_vec() } else { TRACKED.iter().map(|t| (*t, false)).collect() };
     for (t, link) in trees.iter() {
+        // a snapshot of FreeTNU 0.5 or older: its system has the applications
+        // in /Applications, and the next update moves them again
+        let old = *t == crate::apps::DIR && !fs::exists(&format!("{}{}", base, t)) && sys::lstat(&format!("{}{}", base, crate::apps::OLD)).is_ok_and(|s| s.is_dir());
+        if old {
+            let _ = sys::unlink(crate::apps::OLD);
+            sys::rename(t, &format!("{}{}", trash, t));
+        }
+        let t = &if old { crate::apps::OLD } else { *t };
         let src = format!("{}{}", base, t);
         if !fs::exists(&src) { continue; }
         let _ = fs::mkdir_p(&fs::dirname(&format!("{}{}", trash, t)), 0o700);

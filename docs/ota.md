@@ -40,7 +40,7 @@ What `apply` does:
 2. Downloads the bundle the manifest names into `/var/tnu-update/incoming` and
    checks its SHA-256 against the signed manifest.
 3. Takes a `pre-update` snapshot (`tnusnap`): copies of `/etc` and `/var/tpkg`,
-   hard links to `/usr`, `/bin`, `/sbin` and `/Applications`. The last three are kept.
+   hard links to `/usr`, `/bin`, `/sbin` and `/apps`. The last three are kept.
 4. Applies the system overlay: binaries, libraries, `/usr/share`, system
    configs. It never touches `/home`, `/root`, `/var`, accounts (`passwd`,
    `shadow`, `group`), `hostname`, `hosts`, `sudoers`, `fstab`, `resolv.conf`,

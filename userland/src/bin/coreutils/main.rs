@@ -815,7 +815,7 @@ fn fetch(_: &[String]) -> i32 {
     let cpu = fs::read_to_string("/proc/cpuinfo").unwrap_or_default().lines().find_map(|l| l.strip_prefix("model name\t: ").map(String::from)).unwrap_or_default();
     let user = users::name_of(sys::geteuid());
     let pkgs = fs::read_dir("/var/tpkg/installed").map(|v| v.len()).unwrap_or(0);
-    let apps = fs::read_dir("/Applications").map(|v| v.into_iter().filter(|e| !e.name.starts_with('.')).count()).unwrap_or(0);
+    let apps = fs::read_dir("/apps").map(|v| v.into_iter().filter(|e| !e.name.starts_with('.')).count()).unwrap_or(0);
     let (c, r) = term::size();
     // the same picture as fastfetch's (/etc/xdg/fastfetch/config.jsonc): $1 to $6 change the colour
     const LOGO: &str = include_str!("../../../../rootfs/usr/share/freetnu/logo.txt");

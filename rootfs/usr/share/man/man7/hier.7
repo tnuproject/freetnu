@@ -32,20 +32,24 @@ A directory made under
 .Pa /mnt
 does not outlive a restart.
 .Ss The tree
-.Bl -tag -width "/Applications/"
+.Bl -tag -width "/apps/"
 .It Pa /
 Root of the file system.
 .It Pa /.snapshots/
 Snapshots of the system taken by
 .Xr tnusnap 8 ,
 one directory for each, readable by root only.
-.It Pa /Applications/
+.It Pa /apps/
 Applications installed as one directory each by
 .Xr tpkg 8 .
 .Bl -tag -width "sbin/" -compact
 .It Pa .bin/
 their launchers; on the search path of every user
 .El
+.Pp
+Until FreeTNU 0.5 this directory was called
+.Pa /Applications ,
+which is a link to it now.
 .It Pa /bin/
 The shell
 .Xr tsh 1
@@ -282,7 +286,7 @@ the repository that came with the installation medium
 .El
 .Ss The search path
 Every user gets
-.Pa /usr/local/sbin : Ns Pa /usr/local/bin : Ns Pa /usr/sbin : Ns Pa /sbin : Ns Pa /usr/bin : Ns Pa /bin : Ns Pa /Applications/.bin .
+.Pa /usr/local/sbin : Ns Pa /usr/local/bin : Ns Pa /usr/sbin : Ns Pa /sbin : Ns Pa /usr/bin : Ns Pa /bin : Ns Pa /apps/.bin .
 .Sh COMPATIBILITY
 .Pa /bin
 and

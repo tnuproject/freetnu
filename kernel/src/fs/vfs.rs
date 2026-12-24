@@ -263,51 +263,56 @@ pub fn ensure(n: &Node) {
     if vol >= super::procfs::FDINFO { super::procfs::load_dir(n, vol); } else if vol == super::overlay::OVERLAY { super::overlay::load(n); } else if img != 0 { load_image(n); } else if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); }
 }
 
-/// The boot image bytes of a live-system file that is not in memory yet.
-pub fn image_data(g: &Inner) -> Option<&'static [u8]> {
+/// Is the file's data, as it is now, in the boot image? (`img` goes when a
+/// file is written, and a shared mapping leaves changed pages.)
+pub fn in_image(g: &Inner) -> bool {
+    g.img != 0 && match &g.kind { Kind::Shm(o) => o.is_local() && !o.has_dirty() && o.size() == g.disk_size, _ => true }
+}
+
+/// The data of a live-system file that is not in memory yet.
+pub fn image_data(g: &Inner) -> Option<Vec<u8>> {
     if g.img == 0 { return None; }
-    let (base, size) = *crate::fs::persist::IMAGE.lock();
-    let off = g.img - 1;
-    if base == 0 || off + g.disk_size > size { return None; }
-    Some(unsafe { core::slice::from_raw_parts((base + off) as *const u8, g.disk_size as usize) })
+    let mut d = Vec::new();
+    d.try_reserve_exact(g.disk_size as usize).ok()?;
+    d.resize(g.disk_size as usize, 0);
+    super::image::read(g.img - 1, &mut d).then_some(d)
 }
 
 /// Pages of a file in the boot image; `key` is `Inner::img`.
 fn image_page(key: u64, idx: u64, buf: &mut [u8]) -> bool {
-    let (base, size) = *crate::fs::persist::IMAGE.lock();
     let at = key - 1 + idx * 4096;
-    if base == 0 || at >= size { return false; }
-    let n = (buf.len() as u64).min(size - at) as usize;
-    buf[..n].copy_from_slice(unsafe { core::slice::from_raw_parts((base + at) as *const u8, n) });
+    let n = (buf.len() as u64).min(super::image::size().saturating_sub(at)) as usize;
     buf[n..].fill(0);
-    true
+    n > 0 && super::image::read(at, &mut buf[..n])
 }
 
 fn load_image(n: &Node) {
     let mut g = n.inner.lock();
     if g.loaded { return; }
-    let Some(src) = image_data(&g) else { g.loaded = true; return };
+    let len = g.disk_size as usize;
+    if g.img - 1 + g.disk_size > super::image::size() { g.loaded = true; return; }
     // (a file on its way to the installed root is written whole)
-    if src.len() as u64 >= crate::fs::diskroot::PAGED_MIN && !g.on_disk {
-        let o = Arc::new(crate::mm::shm::ShmObj::from_image(image_page, g.img, src.len() as u64));
+    if g.disk_size >= crate::fs::diskroot::PAGED_MIN && !g.on_disk {
+        let o = Arc::new(crate::mm::shm::ShmObj::from_image(image_page, g.img, g.disk_size));
         crate::fs::diskroot::register(&o);
         g.kind = Kind::Shm(o);
         g.loaded = true;
         return;
     }
     let mut d = Vec::new();
-    if d.try_reserve_exact(src.len()).is_err() {
+    if d.try_reserve_exact(len).is_err() {
         // make room: drop other live files nobody has open
         drop(g);
         crate::fs::diskroot::reclaim();
         g = n.inner.lock();
         if g.loaded { return; }
-        if d.try_reserve_exact(src.len()).is_err() {
-            crate::klog!("\x1b[31mvfs: out of memory loading a {} KiB file\x1b[0m", src.len() / 1024);
+        if d.try_reserve_exact(len).is_err() {
+            crate::klog!("\x1b[31mvfs: out of memory loading a {} KiB file\x1b[0m", len / 1024);
             return; // stays unloaded: reads fail with EIO
         }
     }
-    d.extend_from_slice(src);
+    d.resize(len, 0);
+    if !super::image::read(g.img - 1, &mut d) { return; }
     if let Kind::File(f) = &mut g.kind { *f = d; }
     g.loaded = true;
 }

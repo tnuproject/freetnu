@@ -51,7 +51,10 @@ menu. No driver is loaded then. Repair from there:
 
 Words for the kernel command line: `gfx=safe` loads no driver, `gfx=NAME`
 prefers one, `drm.debug=0x1e` writes more into `dmesg`, `nvdebug` does so for
-NVIDIA's driver.
+NVIDIA's driver. Every option of Intel's `i915` driver can be given as
+`i915.NAME=NUMBER`. Two that save power are off, because they are known to leave
+marks on the screens of some laptops: `i915.enable_psr=1` lets the panel show the
+last picture by itself, `i915.enable_fbc=1` compresses the picture in memory.
 
 ## Sound
 

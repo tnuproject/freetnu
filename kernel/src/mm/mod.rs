@@ -5,6 +5,7 @@ pub mod shm;
 pub mod devmap;
 pub mod contig;
 pub mod kva;
+pub mod vmas;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 

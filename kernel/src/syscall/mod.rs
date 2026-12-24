@@ -267,6 +267,7 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
     crate::drivers::firmware::service();
     crate::fs::mount::service();
     crate::fs::diskroot::relieve();
+    if crate::mm::pmm::starving() && must_wait(tf, n) { return; }
     let mut r: i64 = match n {
         0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 32 | 33 | 40 | 72 | 73 | 74 | 75 | 76 | 77 | 78
         | 79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 132 | 133 | 137 | 138 | 161 | 162
@@ -299,6 +300,18 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
         tf.rax = r as u64;
     }
     if TRACING.load(core::sync::atomic::Ordering::Relaxed) && !blocked { trace(n, [a, b, c, d], r); }
+}
+
+/// Not even the kernel has memory left for itself: the largest program ends,
+/// and a call that may need more waits until its memory is back. Calls that
+/// give memory back, or end something, go on.
+fn must_wait(tf: &mut TrapFrame, n: u64) -> bool {
+    // close, munmap, rt_sigreturn, exit, wait4, kill, tkill, exit_group, tgkill, waitid
+    if matches!(n, 3 | 11 | 15 | 60 | 61 | 62 | 200 | 231 | 234 | 247) { return false; }
+    crate::fs::diskroot::reclaim();
+    if !crate::mm::pmm::starving() || !proc::kill_largest() { return false; }
+    proc::block_current(tf, proc::Block::Until(crate::arch::pit::uptime_ms() + 10));
+    true
 }
 
 /// FreeTNU syscall tracer (`ktrace <command name>`): logs every syscall of

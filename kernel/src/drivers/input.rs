@@ -240,8 +240,18 @@ pub fn lid_closed() -> bool { DEVS[BUTTONS].lock().sw & 1 != 0 }
 
 pub fn available(d: usize) -> bool { !DEVS[ix(d)].lock().q.is_empty() }
 
+/// Events; a 32-bit program's have a time of two 32-bit numbers in front.
 pub fn read(d: usize, buf: &mut [u8]) -> usize {
+    let small = crate::proc::with_current(|p| p.c32.on);
     let mut g = DEVS[ix(d)].lock();
+    if small {
+        let n = (buf.len() / 16).min(g.q.len());
+        for i in 0..n {
+            let (e, o) = (g.q.pop_front().unwrap(), i * 16);
+            buf[o..o + 4].copy_from_slice(&e[..4]); buf[o + 4..o + 8].copy_from_slice(&e[8..12]); buf[o + 8..o + 16].copy_from_slice(&e[16..24]);
+        }
+        return n * 16;
+    }
     let n = (buf.len() / 24).min(g.q.len());
     for i in 0..n { let e = g.q.pop_front().unwrap(); buf[i * 24..i * 24 + 24].copy_from_slice(&e); }
     n * 24

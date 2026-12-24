@@ -196,7 +196,10 @@ fn intx_off(d: &PciDevice) {
     pci::write32(d.bus, d.dev, d.func, 0x04, cmd & 0xFFFF | 1 << 10);
 }
 
-fn usable() -> bool {
+/// Can this machine take message signaled interrupts? Its local APIC decides,
+/// not whether that also drives the clock (`lapic::active`): older processors
+/// keep the PIT for that.
+pub fn usable() -> bool {
     crate::cmdline_arg("nomsi").is_none() && crate::arch::lapic::setup_for_smp(crate::arch::pit::HZ)
 }
 

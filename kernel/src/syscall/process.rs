@@ -13,7 +13,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         13 => sys_sigaction(a as u32, b, c),
         14 => sys_sigprocmask(a as u32, b, c),
         15 => signal::sigreturn(tf),
-        24 => 0,
+        24 => { proc::give_way(); 0 }
         34 => { proc::block_current(tf, Block::Forever); 0 }
         35 => sys_nanosleep(tf, a, b, false, 1),
         36 => sys_getitimer(a as u32, b),
@@ -85,7 +85,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         228 => sys_clock_gettime(a, b),
         164 => sys_settime(a, 1000),         // settimeofday (timeval)
         227 => if a == 0 { sys_settime(b, 1) } else { EINVAL }, // clock_settime(CLOCK_REALTIME)
-        229 => { if b != 0 { let _ = put(b, [0i64, 1000]); } 0 }
+        229 => { if b != 0 { let _ = put(b, [0i64, 1]); } 0 }
         230 => sys_nanosleep(tf, c, d, b & 1 != 0, a),
         231 => { proc::exit_current((a & 0xff) as i32); 0 }
         234 => sys_tgkill(a as u32, b as u32, c as u32),
@@ -433,9 +433,13 @@ fn sys_settime(ptr: u64, sub_per_us: u64) -> i64 {
 }
 
 fn sys_clock_gettime(clk: u64, out: u64) -> i64 {
+    let ns = match clk {
+        0 | 5 | 8 | 11 => Some(crate::time::now_ns()),
+        1 | 4 | 6 | 7 | 9 => Some(crate::arch::pit::uptime_ns()),
+        _ => None,
+    };
+    if let Some(ns) = ns { return match put(out, [(ns / 1_000_000_000) as i64, (ns % 1_000_000_000) as i64]) { Ok(()) => 0, Err(e) => e }; }
     let us = match clk {
-        0 | 5 | 8 | 11 => crate::time::now_us(),
-        1 | 4 | 6 | 7 | 9 => crate::arch::pit::uptime_us(),
         2 => proc::cpu_time(tgid()).0,
         3 => proc::with_current(|p| p.cpu_us),
         // the CPU clock of another process or thread (clock_getcpuclockid):

@@ -1,0 +1,26 @@
+# Intel's i915 driver on the simulated Tiger Lake of devices/dev-testxe.c (docs/testing.md), on the minimal ISO:
+#   -m 4G -vga vmware -device intel-xe-test,addr=0x10,devid=0x9a49 -fw_cfg name=opt/freetnu.cmdline,string=i915.enable_guc=3
+# /dev/sda has build/kmods/{drm,i915}.kmod, modules.pci, the firmware of devices/mkxefw.py and from
+# tests/progs/build.sh drmabi64, drmabi32, i915test64, i915test32
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d /lib/modules/freetnu /lib/firmware; mount /dev/sda /mnt/d; cp /mnt/d/kmods/* /lib/modules/freetnu/; cp -r /mnt/d/fw/* /lib/firmware/; echo A"0"\n
+WAIT A0
+SEND echo i915 > /proc/sys/kernel/kmod_load; dmesg | grep -c "bound to i915"; ls /dev/dri; echo A"1" $?\n
+WAIT renderD128
+WAIT A1 0
+# the questions every graphics library asks, as a 64-bit and as a 32-bit program
+SEND /mnt/d/drmabi64 && /mnt/d/drmabi32; echo A"2" $?\n
+WAIT A2 0
+# work on the four engines, alone and from four programs at once
+SEND /mnt/d/i915test64 4; echo A"3" $?\n
+WAIT checks passed
+WAIT A3 0
+SEND /mnt/d/i915test32 4; echo A"4" $?\n
+WAIT checks passed
+WAIT A4 0
+SEND dmesg | grep -ciE "panic|page fault|KERNEL BUG|wedged"; echo A"5"\n
+WAIT A5

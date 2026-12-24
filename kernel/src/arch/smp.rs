@@ -32,7 +32,7 @@ pub struct PerCpu {
     pub current: AtomicU32,   // pid running here (0 = idle)
     pub slice_start: AtomicU32,
     pub cr3: AtomicU64,       // address space loaded here
-    pub flush: AtomicU32,     // TLB shootdown requested
+    pub flush: AtomicU32,     // TLB shootdowns requested, counted
     pub online: AtomicBool,
     pub lapic_id: u32,
     pub bkl_depth: u32,
@@ -53,6 +53,8 @@ pub struct PerCpu {
     /// sys/systm.h): the `struct proc` of the task running here (0: it has
     /// none yet, or this is the idle context)
     pub bsd_curproc: u64,
+    pub flushed: AtomicU32,   // the count this CPU has served
+    pub empty: AtomicBool,    // with the next one, write back the caches too
     /// `slice_start` in µs of uptime, for the accounts (under the kernel lock)
     pub slice_us: u64,
     /// how long the task here may run while others wait (ms)
@@ -63,7 +65,7 @@ const _: () = assert!(core::mem::offset_of!(PerCpu, bsd_curproc) == 120);
 const fn blank() -> PerCpu {
     PerCpu {
         kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), slice_start: AtomicU32::new(0), slice_us: 0, slice_len: 10,
-        cr3: AtomicU64::new(0), flush: AtomicU32::new(0), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
+        cr3: AtomicU64::new(0), flush: AtomicU32::new(0), flushed: AtomicU32::new(0), empty: AtomicBool::new(false), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
         idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0),
         tickless_since: AtomicU64::new(0), ldt_want: AtomicU64::new(0), in_irq: 0, bsd_curproc: 0,
     }
@@ -125,7 +127,7 @@ pub fn bkl_enter() {
     if c.bkl_depth > 0 { c.bkl_depth += 1; return; }
     let me = c.id as u32 + 1;
     while BKL.compare_exchange_weak(0, me, Ordering::Acquire, Ordering::Relaxed).is_err() {
-        if c.flush.load(Ordering::Acquire) != 0 { flush_local(); }
+        if c.flush.load(Ordering::Acquire) != c.flushed.load(Ordering::Relaxed) { flush_local(); }
         core::hint::spin_loop();
     }
     c.bkl_depth = 1;
@@ -152,16 +154,21 @@ pub unsafe fn bkl_force_release() { BKL.store(0, Ordering::Release); this().bkl_
 
 // ---------------------------------------------------------------- IPIs
 
+/// Serve the requests made so far. Which ones is read before the entries are
+/// dropped: one that comes in between stays open. (With a mere flag, the late
+/// interrupt of a request already served while waiting for the kernel lock
+/// could answer the next request without having seen its page tables.)
 fn flush_local() {
-    unsafe { cpu::write_cr3(cpu::read_cr3()); }
     let c = this();
-    if c.flush.load(Ordering::Acquire) == 2 { unsafe { core::arch::asm!("wbinvd"); } }
+    let asked = c.flush.load(Ordering::SeqCst);
+    unsafe { cpu::write_cr3(cpu::read_cr3()); }
+    if c.empty.swap(false, Ordering::AcqRel) { unsafe { core::arch::asm!("wbinvd"); } }
     let ldt = c.ldt_want.swap(0, Ordering::AcqRel);
     if ldt != 0 {
         super::gdt::set_ldt(Some(ldt));
         super::gdt::reload_user_segs();
     }
-    c.flush.store(0, Ordering::Release);
+    c.flushed.store(asked, Ordering::Release);
 }
 
 /// The LDT of address space `pml4` (at `table`) changed: the other CPUs
@@ -200,7 +207,7 @@ pub fn flush_tlb_others(pml4: u64) {
         let c = cpu(i);
         if i == me || !c.online.load(Ordering::Acquire) { continue; }
         if c.cr3.load(Ordering::Acquire) & !0xfff != pml4 & !0xfff { continue; }
-        c.flush.store(1, Ordering::Release);
+        c.flush.fetch_add(1, Ordering::SeqCst);
         super::lapic::send_ipi(c.lapic_id, IPI_TLB);
         sent[i] = true;
         any = true;
@@ -217,7 +224,7 @@ pub fn flush_tlb_kernel() {
     for i in 0..count() {
         let c = cpu(i);
         if i == me || !c.online.load(Ordering::Acquire) { continue; }
-        c.flush.store(1, Ordering::Release);
+        c.flush.fetch_add(1, Ordering::SeqCst);
         super::lapic::send_ipi(c.lapic_id, IPI_TLB);
         sent[i] = true;
     }
@@ -234,7 +241,8 @@ pub fn flush_caches() {
     for i in 0..count() {
         let c = cpu(i);
         if i == me || !c.online.load(Ordering::Acquire) { continue; }
-        c.flush.store(2, Ordering::Release);
+        c.empty.store(true, Ordering::Release);
+        c.flush.fetch_add(1, Ordering::SeqCst);
         super::lapic::send_ipi(c.lapic_id, IPI_TLB);
         sent[i] = true;
     }
@@ -245,10 +253,11 @@ fn wait_flushed(sent: &[bool; MAX_CPUS]) {
     let start = super::pit::uptime_us();
     for i in 0..count() {
         if !sent[i] { continue; }
-        while cpu(i).flush.load(Ordering::Acquire) != 0 {
+        // only the holder of the kernel lock asks: the count stands still
+        let asked = cpu(i).flush.load(Ordering::Relaxed);
+        while cpu(i).flushed.load(Ordering::Acquire) != asked {
             if super::pit::uptime_us() - start > 100_000 {
                 crate::klog!("smp: CPU{} did not answer a TLB shootdown", i);
-                cpu(i).flush.store(0, Ordering::Relaxed);
                 break;
             }
             core::hint::spin_loop();
@@ -425,7 +434,7 @@ pub fn start_aps() {
         }
         // wait for it to come up before starting the next one
         let t0 = super::pit::uptime_us();
-        while !c.online.load(Ordering::Acquire) && super::pit::uptime_us() - t0 < 1_000_000 { core::hint::spin_loop(); }
+        while !c.online.load(Ordering::Acquire) && super::pit::uptime_us() - t0 < 1_000_000 { super::tsc::answer(); core::hint::spin_loop(); }
         if !c.online.load(Ordering::Acquire) {
             crate::klog!("smp: CPU{} (APIC {}) did not start", next, info.lapic_id);
             COUNT.store(next, Ordering::SeqCst);
@@ -434,6 +443,7 @@ pub fn start_aps() {
         next += 1;
     }
     if next > 1 { STARTED.store(true, Ordering::SeqCst); }
+    super::tsc::report(count());
     publish_sysfs();
     crate::klog!("smp: {} CPUs online ({} reported by firmware), big kernel lock, per-CPU run queues, {} idle", count(), n,
         if super::lapic::tsc_deadline() { "TSC-deadline timers, tickless" } else { "APIC timers, tickless" });
@@ -457,6 +467,7 @@ extern "C" fn ap_main(info: *const MpInfo) -> ! {
     super::gdt::init_cpu(idx);
     super::idt::load();
     set_gs(c);
+    super::tsc::align(idx);
     super::syscall_entry::init();
     super::lapic::ap_init();
     c.cr3.store(cpu::read_cr3(), Ordering::SeqCst);
@@ -501,6 +512,10 @@ pub fn tickless_cpus() -> usize {
 /// Account one timer tick on this CPU.
 pub fn account_tick() {
     let c = this();
+    if (c.idle_ticks.load(Ordering::Relaxed) + c.busy_ticks.load(Ordering::Relaxed)) & 1023 == 0 {
+        super::tsc::watch();
+        if c.id == 0 { super::tsc::tell(); }
+    }
     if c.current.load(Ordering::Relaxed) == 0 { c.idle_ticks.fetch_add(1, Ordering::Relaxed); } else { c.busy_ticks.fetch_add(1, Ordering::Relaxed); }
 }
 

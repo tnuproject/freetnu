@@ -43,6 +43,16 @@ pub fn lseek(fd: i32, off: i64, whence: u32) -> i64 { unsafe { syscall3(SYS_LSEE
 pub fn brk(addr: u64) -> u64 { unsafe { syscall3(SYS_BRK, addr, 0, 0) as u64 } }
 #[repr(C)]
 pub struct PollFd { pub fd: i32, pub events: u16, pub revents: u16 }
+/// A descriptor that is readable when one of the signals in `mask` (bit n - 1
+/// for signal n) has come; they are blocked, so they come no other way.
+pub fn signal_fd(mask: u64) -> i64 {
+    unsafe { syscall6(14, 0, &mask as *const u64 as u64, 0, 8, 0, 0); syscall6(289, u64::MAX, &mask as *const u64 as u64, 8, 0o2004000, 0, 0) }
+}
+/// No signal is blocked any more (a child of somebody who uses signal_fd).
+pub fn unblock_signals() { let none = 0u64; unsafe { syscall6(14, 2, &none as *const u64 as u64, 0, 8, 0, 0); } }
+/// inotify: a descriptor (not blocking, closed at exec), and what it watches
+pub fn inotify() -> i64 { unsafe { syscall3(294, 0o2004000, 0, 0) } }
+pub fn inotify_watch(fd: i32, p: &str, mask: u32) -> i64 { let c = cstr(p); unsafe { syscall3(254, fd as u64, c.as_ptr() as u64, mask as u64) } }
 pub fn poll(p: &mut [PollFd], ms: i32) -> i64 { unsafe { syscall3(7, p.as_mut_ptr() as u64, p.len() as u64, ms as i64 as u64) } }
 /// Is there something to read within `ms` milliseconds?
 pub fn readable(fd: i32, ms: i32) -> bool {

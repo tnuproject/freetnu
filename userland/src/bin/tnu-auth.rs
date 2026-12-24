@@ -163,7 +163,7 @@ fn exec_shell(u: &users::User, login: bool, keep: bool, args: &[&str]) -> i32 {
     let mut envp: Vec<String> = env::vars().into_iter().filter(|v| if login { v.starts_with("TERM=") || v.starts_with("LANG=") } else { keep || !ours(v) }).collect();
     if !keep || login {
         envp.push(format!("HOME={}", u.home)); envp.push(format!("USER={}", u.name)); envp.push(format!("LOGNAME={}", u.name)); envp.push(format!("SHELL={}", u.shell));
-        envp.push(String::from("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin:/Applications/.bin"));
+        envp.push(String::from("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin:/apps/.bin"));
     }
     if login && sys::chdir(&u.home) < 0 { sys::chdir("/"); }
     let argv0 = if login { format!("-{}", fs::basename(&u.shell)) } else { fs::basename(&u.shell).to_string() };
@@ -268,7 +268,7 @@ fn sudo(a: &[String]) -> i32 {
     let u = match target.strip_prefix('#').and_then(|n| n.parse().ok()) { Some(n) => users::by_uid(n), None => users::by_name(&target) };
     let Some(u) = u else { eprintln!("sudo: unknown user {}", target); return 1 };
     if cmd.is_empty() && !(shell || login || list || check) { return usage(); }
-    const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin:/Applications/.bin";
+    const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin:/apps/.bin";
     env::set_var("PATH", PATH);
     // a shell for a command goes through `SHELL -c`: that is what is allowed
     let path = if shell || login { Some(u.shell.clone()) } else if cmd.is_empty() { None } else { match process::find_in_path(&cmd[0]) { Some(p) => Some(p), None => { eprintln!("sudo: {}: command not found", cmd[0]); return 1; } } };

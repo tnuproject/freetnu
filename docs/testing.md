@@ -87,6 +87,12 @@ headers and no code. `tests/qemu/xe.txt` then loads the driver and runs
 and a batch that hangs. What a real card would not accept is printed as
 `xe: ERROR`.
 
+The older `i915` driver runs on the same card with `devid=0x9a49` and
+`i915.enable_guc=3` on the kernel's command line (the card has no execution
+lists of its own): `tests/qemu/i915.txt`, with `tests/progs/i915test.c` and
+`tests/progs/drmabi.c`, both also built for 32 bits, where the structures of the
+requests are laid out differently.
+
 NVIDIA's cards of the Kepler generation (the `nouveau` driver) have
 `dev-testnv.c`: `-device nvidia-test`, with a video BIOS made on the spot, timers,
 interrupts, page tables, channels with semaphores and a copy engine, a monitor

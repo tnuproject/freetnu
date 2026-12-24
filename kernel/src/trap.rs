@@ -52,11 +52,11 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             if tf.from_user() {
                 if v == 14 {
                     let addr = cpu::read_cr2();
-                    crate::mm::paging::take_out_of_memory();
-                    if proc::handle_fault(addr, tf.error & 2 != 0) { return finish(frame); }
+                    if crate::mm::paging::waiting(|| proc::handle_fault(addr, tf.error & 2 != 0)) { return finish(frame); }
                     // no memory left for it: the largest program goes, and
-                    // this one tries again (or dies with it)
-                    if crate::mm::paging::take_out_of_memory() && proc::kill_largest() { return finish(frame); }
+                    // this one tries again (or dies with it). The others run
+                    // first: one of them has to end and give its memory back
+                    if crate::mm::paging::take_out_of_memory() && proc::kill_largest() { proc::give_way(); return finish(frame); }
                 }
                 let sig = match v { 14 | 13 | 12 | 11 => 11, 0 | 16 | 19 => 8, 6 => 4, 3 | 1 => 5, 17 => 7, _ => 11 };
                 let addr = if v == 14 { cpu::read_cr2() } else { tf.rip };
@@ -240,7 +240,7 @@ fn report_fault(tf: &TrapFrame, sig: u32, addr: u64, killed: bool) {
     let mut extra = if v == 14 { alloc::format!(" addr={:#x}", addr) } else { alloc::string::String::new() };
     // where the faulting instruction is: file + offset
     let rip = tf.rip;
-    let place = proc::with_current(|p| p.space.as_ref().and_then(|sp| sp.vmas.lock().iter().find(|m| m.start <= rip && rip < m.end)
+    let place = proc::with_current(|p| p.space.as_ref().and_then(|sp| sp.vmas.lock().at(rip)
         .map(|m| match (crate::mm::paging::map_name(&m.backing), &m.backing) {
             (Some(n), crate::mm::paging::Backing::File { offset, .. } | crate::mm::paging::Backing::Shm { offset, .. }) => alloc::format!(" in {}+{:#x}", n, rip - m.start + offset),
             _ => alloc::format!(" in [{}]+{:#x}", m.name, rip - m.start),
@@ -257,7 +257,7 @@ fn report_fault(tf: &TrapFrame, sig: u32, addr: u64, killed: bool) {
             if a >= crate::mm::paging::USER_TOP { break; }
             let Some(ph) = crate::mm::paging::translate(sp.pml4, a) else { break };
             let v = unsafe { *(crate::mm::phys_to_virt(ph & !7) as *const u64) };
-            if let Some(m) = vmas.iter().find(|m| m.start <= v && v < m.end && m.prot & 4 != 0) {
+            if let Some(m) = vmas.at(v).filter(|m| m.prot & 4 != 0) {
                 if let (Some(n), crate::mm::paging::Backing::File { offset, .. } | crate::mm::paging::Backing::Shm { offset, .. }) = (crate::mm::paging::map_name(&m.backing), &m.backing) {
                     out.push(alloc::format!("{}+{:#x}", n.rsplit('/').next().unwrap_or(&n), v - m.start + offset));
                 } else if m.name == "elf" {

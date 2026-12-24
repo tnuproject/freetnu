@@ -425,7 +425,7 @@ pub fn deliver(tf: &mut TrapFrame) -> bool {
             sp -= 128; // red zone
         }
         let fsz = super::fpu_size() as u64;
-        sp -= fsz;
+        sp -= fsz + 4; // and FP_XSTATE_MAGIC2
         sp &= !63;
         let fp_addr = sp;
         sp -= FRAME_SIZE;
@@ -448,7 +448,7 @@ pub fn deliver(tf: &mut TrapFrame) -> bool {
         let w = |b: &mut [u8], off: usize, v: u64| b[off..off + 8].copy_from_slice(&v.to_le_bytes());
         w(&mut buf, 0, act.restorer);
         let u = 8usize;
-        w(&mut buf, u, UC_SIGCONTEXT_SS | UC_STRICT_RESTORE_SS); // uc_flags
+        w(&mut buf, u, UC_SIGCONTEXT_SS | UC_STRICT_RESTORE_SS | super::xsave_on() as u64); // uc_flags, UC_FP_XSTATE
         w(&mut buf, u + 8, 0); // uc_link
         w(&mut buf, u + 16, p.sig.alt_sp);
         buf[u + 24..u + 28].copy_from_slice(&(p.sig.alt_flags | if on_alt { 1 } else { 0 }).to_le_bytes());
@@ -470,7 +470,8 @@ pub fn deliver(tf: &mut TrapFrame) -> bool {
         w(&mut buf, u + 296, restore_mask); // uc_sigmask
         let i = 8 + 304;
         buf[i..i + 128].copy_from_slice(&info.seen(&p.ns.pid));
-        if !space.write(fp_addr, &fpu.0[..fsz as usize]) || !space.write(frame, &buf) {
+        let magic2 = !super::xsave_on() || space.write(fp_addr + fsz, &0x46505845u32.to_le_bytes());
+        if !magic2 || !space.write(fp_addr, &fpu.0[..fsz as usize]) || !space.write(frame, &buf) {
             let tgid = p.tgid;
             crate::klog!("{}[{}]: cannot build signal frame - killed", p.name, pid);
             exit_group_locked(&mut procs, tgid, SIGSEGV as i32);
