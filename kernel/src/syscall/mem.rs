@@ -62,7 +62,7 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
         name = match (flags & MAP_SHARED != 0 && g.flags & 3 == 0, nx) { (true, false) => "shared-ro", (true, true) => "shared-ro-nx", (false, true) => "file-nx", _ => "file" };
         match &g.kind {
             FileKind::Node(node) => {
-                let k = match &node.inner.lock().kind { Kind::File(_) => 0, Kind::Dev(Device::Fb) => 1, Kind::Dev(Device::Zero) => 2, Kind::Dir(_) => 3, Kind::Shm(_) => 5, Kind::Dev(Device::Dri) => 6, Kind::Dev(Device::Snd(_)) => 7, _ => 4 };
+                let k = match &node.inner.lock().kind { Kind::File(_) => 0, Kind::Dev(Device::Fb) => 1, Kind::Dev(Device::Zero) => 2, Kind::Dir(_) => 3, Kind::Shm(_) => 5, Kind::Dev(Device::Dri) => 6, Kind::Dev(Device::Snd(_)) => 7, Kind::Dev(Device::Video(_)) => 8, _ => 4 };
                 if (k == 0 || k == 5) && g.flags & 3 == 1 { return EACCES; }
                 if (k == 0 || k == 5) && flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0 && g.flags & 3 == 0 { return EACCES; }
                 // shared writable mappings of volume files: plain data (volumes write whole files)
@@ -119,6 +119,10 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
                             Some(obj) => Backing::Shm { obj, offset: 0, shared: true },
                             None => return -6,
                         }
+                    }
+                    8 => {
+                        let n = match node.inner.lock().kind { Kind::Dev(Device::Video(n)) => n, _ => 0 };
+                        match crate::drivers::uvc::mmap_obj(n, off) { Some(obj) => Backing::Shm { obj, offset: 0, shared: true }, None => return EINVAL }
                     }
                     _ => return -19,
                 }

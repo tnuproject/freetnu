@@ -11,7 +11,8 @@
 //! interfaces), so libusb and the user-space drivers built on it
 //! (libfprint fingerprint readers, SANE scanners, game controllers, SDR,
 //! firmware tools) drive devices the kernel has no driver for.
-//! Isochronous transfers (webcams, USB audio) are not supported.
+//! Isochronous transfers exist inside the kernel only (`Stream`: webcams,
+//! drivers/uvc.rs); usbfs refuses them.
 //!
 //! Devices of no class above are offered to OpenBSD's drivers (Ethernet and
 //! wireless adapters, phones): the calls at the end of this file, and
@@ -31,6 +32,7 @@ const TRB_NORMAL: u32 = 1;
 const TRB_SETUP: u32 = 2;
 const TRB_DATA: u32 = 3;
 const TRB_STATUS: u32 = 4;
+const TRB_ISOCH: u32 = 5;
 const TRB_LINK: u32 = 6;
 const TRB_ENABLE_SLOT: u32 = 9;
 const TRB_ADDRESS_DEVICE: u32 = 11;
@@ -43,6 +45,8 @@ const EV_TRANSFER: u32 = 32;
 const EV_CMD_COMPLETE: u32 = 33;
 const EV_PORT_CHANGE: u32 = 34;
 const RING_TRBS: usize = 256;
+/// The event ring: a camera makes 8 events in a millisecond
+const EV_TRBS: usize = 1024;
 
 type Trb = [u32; 4];
 
@@ -71,7 +75,7 @@ impl Ring {
                 let l = self.virt.add(RING_TRBS - 1);
                 let c = read_volatile(&(*l)[3]);
                 // inside a chained transfer the link is part of the chain
-                let chain = if (t[3] >> 10) & 0x3F == TRB_NORMAL { t[3] & (1 << 4) } else { 0 };
+                let chain = if matches!((t[3] >> 10) & 0x3F, TRB_NORMAL | TRB_ISOCH) { t[3] & (1 << 4) } else { 0 };
                 write_volatile(&mut (*l)[3], (c & !(1 | 1 << 4)) | chain | self.cycle);
             }
             self.idx = 0;
@@ -87,7 +91,7 @@ struct Keyboard { slot: u8, dci: u8, ring: Ring, buf_phys: u64, prev: [u8; 8], r
     fields: Vec<Field>, len: usize, media: u16 }
 
 #[derive(PartialEq)]
-enum Kind { Other, Hid, Hub, Msc }
+enum Kind { Other, Hid, Hub, Msc, Video }
 
 /// A configured device: where it sits, its control ring, and hub state
 #[allow(dead_code)]
@@ -122,6 +126,17 @@ struct Urb {
     done: bool, status: i32, actual: usize, seq: u64,
 }
 
+/// Data that keeps coming in, for a driver of the kernel: every transfer goes
+/// back to the ring when `sink` has seen what it brought (in the interrupt).
+struct Stream { uid: u32, slot: u8, dci: u8, ring: Ring, iso: bool, burst: u32, mps: u32, size: usize,
+    /// the buffer of each transfer, contiguous
+    bufs: Vec<u64>,
+    /// by position in the ring: transfer (0: none, else its number + 1) and bytes before this part
+    at: Vec<(u16, u32)>,
+    /// the transfers on the ring, oldest first
+    order: VecDeque<u16>,
+    sink: fn(u32, &[u8]) }
+
 /// A bulk-only mass storage interface
 #[allow(dead_code)]
 struct Msc { id: u32, disk: Option<usize>, slot: u8, iface: u8, in_dci: u8, out_dci: u8, in_addr: u8, out_addr: u8, in_ring: Ring, out_ring: Ring, data: u64, cmd: u64, tag: u32, gone: bool, luns: u8, serial: String }
@@ -150,6 +165,7 @@ struct Hc {
     /// usbfs URBs, and the residual of the last control data stage
     urbs: Vec<Urb>, ctrl_resid: u32, urb_seq: u64,
     bsd: Vec<BsdXfer>,
+    streams: Vec<Stream>,
     /// QEMU's controller: usb-net refuses a read while it has no frame and
     /// does not say when it has one, so waiting reads are asked for again
     /// at every tick (a doorbell changes nothing for a real controller)
@@ -305,11 +321,11 @@ impl Hc {
         w64(op + 0x18, cmd_ring.phys | 1);
 
         // event ring (one segment) for interrupter 0
-        let ev = pmm::alloc_zeroed()?;
+        let ev = pmm::alloc_contig(EV_TRBS / 256)?;
         let erst = pmm::alloc_zeroed()?;
         let e = phys_to_virt(erst) as *mut u64;
         *e = ev;
-        *(e.add(1)) = RING_TRBS as u64;
+        *(e.add(1)) = EV_TRBS as u64;
         let ir = rt + 0x20;
         w32(ir + 0x08, 1);
         w64(ir + 0x18, ev);
@@ -320,7 +336,7 @@ impl Hc {
         if !wait(|| r32(op + 4) & 1 == 0, 1000) { return None; }
         crate::klog!("xhci {:02x}:{:02x}.{}: xHCI {}.{}, {} ports, {} slots, {}-byte contexts",
             d.bus, d.dev, d.func, r32(mmio) >> 24, (r32(mmio) >> 16) & 0xFF, max_ports, max_slots, csz);
-        Some(Hc { index: 0, devs: Vec::new(), mscs: Vec::new(), mmio, op, rt, db, csz, max_ports, dcbaa, cmd: cmd_ring, ev_phys: ev, ev_idx: 0, ev_cycle: 1, kbds: Vec::new(), port_dev: [0; 256], pending_ports: Vec::new(), deferred: Vec::new(), urbs: Vec::new(), ctrl_resid: 0, urb_seq: 0, bsd: Vec::new(), qemu: d.vendor == 0x1b36 && d.device == 0x000d })
+        Some(Hc { index: 0, devs: Vec::new(), mscs: Vec::new(), mmio, op, rt, db, csz, max_ports, dcbaa, cmd: cmd_ring, ev_phys: ev, ev_idx: 0, ev_cycle: 1, kbds: Vec::new(), port_dev: [0; 256], pending_ports: Vec::new(), deferred: Vec::new(), urbs: Vec::new(), ctrl_resid: 0, urb_seq: 0, bsd: Vec::new(), streams: Vec::new(), qemu: d.vendor == 0x1b36 && d.device == 0x000d })
     }
 
     fn portsc(&self, p: u8) -> u64 { self.op + 0x400 + 0x10 * (p as u64 - 1) }
@@ -330,7 +346,7 @@ impl Hc {
         let t = unsafe { read_volatile(p) };
         if t[3] & 1 != self.ev_cycle { return None; }
         self.ev_idx += 1;
-        if self.ev_idx == RING_TRBS { self.ev_idx = 0; self.ev_cycle ^= 1; }
+        if self.ev_idx == EV_TRBS { self.ev_idx = 0; self.ev_cycle ^= 1; }
         w64(self.rt + 0x20 + 0x18, (self.ev_phys + (self.ev_idx * 16) as u64) | 8);
         Some(t)
     }
@@ -345,7 +361,7 @@ impl Hc {
                     d.int_changed = true;
                     return;
                 }
-                if self.bsd_event(slot, ep, t) || self.urb_event(slot, ep, t) { return; }
+                if self.stream_event(slot, ep, t) || self.bsd_event(slot, ep, t) || self.urb_event(slot, ep, t) { return; }
                 if let Some(i) = self.kbds.iter().position(|k| k.slot == slot && k.dci == ep) {
                     let code = t[2] >> 24;
                     if code == 1 || code == 13 {
@@ -377,7 +393,7 @@ impl Hc {
 
     fn poll(&mut self) {
         let mut n = 0;
-        while let Some(t) = self.next_event() { self.handle_async(t); n += 1; if n > 64 { break; } }
+        while let Some(t) = self.next_event() { self.handle_async(t); n += 1; if n > EV_TRBS { break; } }
         // hot-plug: (dis)connections reported by port status change events
         while let Some(p) = self.pending_ports.pop() {
             if p == 0 || p > self.max_ports { continue; }
@@ -678,6 +694,12 @@ impl Hc {
                 dev.kind = Kind::Msc;
                 "mass storage"
             }
+            Want::None if crate::drivers::uvc::is_camera(&cfg) => {
+                for f in crate::drivers::uvc::interfaces(&cfg) { dev.claims.push((f, 0)); }
+                dev.kind = Kind::Video;
+                VIDEO.lock().push((dev.uid, self.index as u8 + 1, slot, Some(dev.desc.clone())));
+                "camera"
+            }
             Want::None => {
                 // not ours: addressed and configured, and offered to OpenBSD's drivers
                 BSD_DEVS.lock().push_back((dev.uid, speed as u8));
@@ -805,6 +827,8 @@ impl Hc {
         for &c in d.children.iter() { if c != 0 { self.remove(c); } }
         if let Some(mut n) = USB_NODES.try_lock() { n.push((false, self.index as u8 + 1, slot)); }
         for e in d.ueps.iter() { pmm::free(e.ring.phys); }
+        while let Some(k) = self.streams.iter().position(|x| x.slot == slot) { self.stream_free(k); }
+        if d.kind == Kind::Video { VIDEO.lock().push((d.uid, self.index as u8 + 1, slot, None)); }
         // URBs of the device end with ENODEV (their buffers are freed when reaped)
         for u in self.urbs.iter_mut().filter(|u| u.slot == slot && !u.done) { u.done = true; u.status = -19; u.actual = 0; }
         for x in self.bsd.extract_if(.., |x| x.uid == d.uid) { BSD_DONE.lock().push_back((x.cookie, CODE_GONE, 0)); }
@@ -950,7 +974,33 @@ static MSC_ID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::ne
 static GONE_DISKS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 /// Run from syscall context: register new USB disks.
-pub fn service() {
+pub fn service() { disks(true); }
+
+/// The system starts from a disk that is not there yet: USB disks take
+/// seconds to appear. They are not mounted anywhere before the root is.
+pub fn wait_for_root(spec: &str) -> Option<usize> {
+    let t = pit::uptime_ms();
+    let mut said = false;
+    loop {
+        if let Some(b) = crate::drivers::block::find(spec) {
+            LATE.lock().retain(|d| !crate::drivers::block::volumes_of(*d).contains(&b));
+            return Some(b);
+        }
+        if HCS.lock().is_empty() || pit::uptime_ms() - t > 15_000 { return None; }
+        if !said { crate::klog!("usb: waiting for the disk with the root filesystem"); said = true; }
+        poll();
+        disks(false);
+        drop_wait(20);
+    }
+}
+/// Disks found while waiting, still to be mounted
+static LATE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+fn disks(mount: bool) {
+    if mount && !LATE.lock().is_empty() {
+        let late = core::mem::take(&mut *LATE.lock());
+        if crate::cmdline_arg("noautomount").is_none() { for d in late { for b in crate::drivers::block::volumes_of(d) { crate::fs::volume::automount(b); } } }
+    }
     let gone = GONE_DISKS.try_lock().map(|mut p| core::mem::take(&mut *p)).unwrap_or_default();
     for d in gone {
         crate::fs::volume::device_gone(&crate::drivers::block::blocks_of(d));
@@ -1006,7 +1056,8 @@ pub fn service() {
                 // still there? (it may have been pulled while we were busy)
                 let present = HCS.lock().get(hc).map_or(false, |h| h.mscs.iter().any(|m| m.id == id && !m.gone));
                 if !present { crate::drivers::block::remove_disk(n - 1); continue; }
-                if crate::cmdline_arg("noautomount").is_none() {
+                if !mount { LATE.lock().push(n - 1); }
+                else if crate::cmdline_arg("noautomount").is_none() {
                     for b in crate::drivers::block::volumes_of(n - 1) { crate::fs::volume::automount(b); }
                 }
             }
@@ -1158,6 +1209,10 @@ fn process_report(k: &mut Keyboard, rep: [u8; 8]) {
 
 // ------------------------------------------------------------ usbfs (/dev/bus/usb)
 
+/// Cameras found (with their descriptors) or gone: (uid, bus, device number)
+static VIDEO: Mutex<Vec<(u32, u8, u8, Option<Vec<u8>>)>> = Mutex::new(Vec::new());
+pub fn video_news() -> Vec<(u32, u8, u8, Option<Vec<u8>>)> { VIDEO.try_lock().map(|mut v| core::mem::take(&mut *v)).unwrap_or_default() }
+
 /// Devices added (true) or removed: (bus, device number = slot); the nodes
 /// are made in process context (service_usbfs).
 static USB_NODES: Mutex<Vec<(bool, u8, u8)>> = Mutex::new(Vec::new());
@@ -1295,7 +1350,7 @@ pub fn usbfs_ioctl(id: u16, key: usize, req: u64, arg: u64, nonblock: bool) -> U
         8 => { // GETDRIVER { interface, driver[256] }
             let iface = rd32(&inb, 0) as u8;
             let name = match (hc.devs[di].claims.iter().any(|c| c.0 == iface && c.1 == 0), &hc.devs[di].kind) {
-                (true, Kind::Hid) => "usbhid", (true, Kind::Msc) => "usb-storage", (_, Kind::Hub) => "hub", _ => return Done(-61),
+                (true, Kind::Hid) => "usbhid", (true, Kind::Msc) => "usb-storage", (true, Kind::Video) => "uvcvideo", (_, Kind::Hub) => "hub", _ => return Done(-61),
             };
             let mut out = alloc::vec![0u8; 260];
             out[0..4].copy_from_slice(&(iface as u32).to_le_bytes());
@@ -1520,15 +1575,15 @@ impl Hc {
             *s.add(1) = (root as u32) << 16;
             *s.add(2) = tt.0 as u32 | (tt.1 as u32) << 8;
             for &(dci, ty, mps, int, burst, ring) in eps {
-                let interval: u32 = if ty & 3 != 3 { 0 } else if speed >= 3 { (int.clamp(1, 16) - 1) as u32 } else {
+                let interval: u32 = if ty & 3 == 1 { int.clamp(1, 16) as u32 - 1 + if speed >= 3 { 0 } else { 3 } } else if ty & 3 != 3 { 0 } else if speed >= 3 { (int.clamp(1, 16) - 1) as u32 } else {
                     let frames = int.max(1) as u32 * 8; let mut l = 0; while (1u32 << (l + 1)) <= frames { l += 1; } l.clamp(3, 10)
                 };
                 let e = self.ctx(input, dci as usize + 1);
                 *e = interval << 16;
-                *e.add(1) = (3 << 1) | (ty << 3) | ((burst as u32) << 8) | (mps << 16);
+                *e.add(1) = (if ty & 3 == 1 { 0 } else { 3 } << 1) | (ty << 3) | ((burst as u32) << 8) | (mps << 16);
                 *e.add(2) = (ring as u32) | 1;
                 *e.add(3) = (ring >> 32) as u32;
-                *e.add(4) = if ty & 3 == 3 { mps | (mps << 16) } else { 3072 };
+                *e.add(4) = if ty & 3 == 1 { let n = mps * (burst as u32 + 1); n | n << 16 } else if ty & 3 == 3 { mps | (mps << 16) } else { 3072 };
             }
         }
         self.command([input as u32, (input >> 32) as u32, 0, (TRB_CONFIGURE_EP << 10) | ((slot as u32) << 24)])?;
@@ -1854,3 +1909,141 @@ pub extern "C" fn freetnu_usb_claim(uid: u32, iface: i32) {
 }
 #[no_mangle]
 pub extern "C" fn freetnu_usb_reset(uid: u32) { let mut q = BSD_RESET.lock(); if !q.contains(&uid) { q.push(uid); } }
+
+// ------------------------------------------------------------ streams (cameras)
+
+fn with_uid<R>(uid: u32, f: impl FnOnce(&mut Hc, usize) -> Result<R, i64>) -> Result<R, i64> {
+    for hc in HCS.lock().iter_mut() { if let Some(di) = hc.devs.iter().position(|d| d.uid == uid) { return f(hc, di); } }
+    Err(-19)
+}
+
+/// A control request of a driver of the kernel; the bytes transferred.
+pub fn control(uid: u32, setup: [u8; 8], data: &mut [u8]) -> Result<usize, i64> {
+    let len = u16::from_le_bytes([setup[6], setup[7]]) as usize;
+    if len > data.len() || len > 4096 { return Err(-22); }
+    with_uid(uid, |hc, di| {
+        let page = pmm::alloc_zeroed().ok_or(-12i64)?;
+        let v = phys_to_virt(page);
+        let input = setup[0] & 0x80 != 0;
+        if !input { unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), v, len) } }
+        let slot = hc.devs[di].slot;
+        let mut ep0 = core::mem::replace(&mut hc.devs[di].ep0, Ring { phys: 0, virt: core::ptr::null_mut(), idx: 0, cycle: 0 });
+        let ok = hc.control(slot, &mut ep0, setup, page, len as u16);
+        let n = if input { len.saturating_sub(hc.ctrl_resid as usize) } else { len };
+        if let Some(d) = dev_of(hc, slot) { hc.devs[d].ep0 = ep0; }
+        if ok && input { unsafe { core::ptr::copy_nonoverlapping(v, data.as_mut_ptr(), n) } }
+        pmm::free(page);
+        if ok { Ok(n) } else { Err(-32) }
+    })
+}
+
+/// Start reading from endpoint `ep`: transfers of `size` bytes, handed to
+/// `sink` as they arrive. `mps` and `burst`: bytes in a packet, packets more
+/// than one in a service interval (or a burst).
+pub fn stream_start(uid: u32, ep: u8, iso: bool, mps: u32, burst: u8, int: u8, size: usize, sink: fn(u32, &[u8])) -> Result<(), i64> {
+    with_uid(uid, |hc, di| {
+        let dci = ep_dci(ep);
+        if hc.streams.iter().any(|x| x.uid == uid && x.dci == dci) { return Err(-16); }
+        let pages = size.div_ceil(4096).max(1);
+        // 24 ms of a high-speed camera; at least two transfers
+        let n = (240 / pages).min(if iso { 192 } else { 16 });
+        if n < 2 { return Err(-22); }
+        let ring = Ring::new().ok_or(-12i64)?;
+        let mut bufs = Vec::new();
+        let give_up = |bufs: &Vec<u64>, ring: &Ring| { for b in bufs { for k in 0..pages { pmm::free(b + 4096 * k as u64); } } pmm::free(ring.phys); };
+        for _ in 0..n { match pmm::alloc_contig(pages) { Some(b) => bufs.push(b), None => { give_up(&bufs, &ring); return Err(-12); } } }
+        let max = (dci as u32).max(hc.devs[di].max_dci);
+        if hc.cfg_eps(di, 0, &[(dci as u32, if iso { 5 } else { 6 }, mps, int, burst, ring.phys)], max).is_none() { give_up(&bufs, &ring); return Err(-28); }
+        hc.devs[di].max_dci = max;
+        let slot = hc.devs[di].slot;
+        let mut s = Stream { uid, slot, dci, ring, iso, burst: burst as u32, mps, size, bufs, at: alloc::vec![(0, 0); RING_TRBS], order: VecDeque::new(), sink };
+        for i in 0..n { s.queue(i); }
+        hc.streams.push(s);
+        w32(hc.db + 4 * slot as u64, dci as u32);
+        Ok(())
+    })
+}
+
+pub fn stream_stop(uid: u32) {
+    let _ = with_uid(uid, |hc, di| {
+        while let Some(k) = hc.streams.iter().position(|x| x.uid == uid) {
+            let (slot, dci) = (hc.streams[k].slot, hc.streams[k].dci);
+            let _ = hc.command([0, 0, 0, (15 << 10) | ((dci as u32) << 16) | ((slot as u32) << 24)]); // Stop Endpoint
+            let _ = hc.cfg_eps(di, 1 << dci, &[], 1);
+            hc.devs[di].max_dci = 1;
+            hc.stream_free(k);
+        }
+        Ok(())
+    });
+}
+
+impl Stream {
+    /// Put transfer `i` on the ring.
+    fn queue(&mut self, i: usize) {
+        let pages = self.size.div_ceil(4096).max(1);
+        for k in 0..pages {
+            let (off, last) = (k * 4096, k + 1 == pages);
+            let len = (self.size - off).min(4096) as u32;
+            let left = ((self.size - off - len as usize) as u32).div_ceil(self.mps.max(1)).min(31);
+            let mut ctl = if k == 0 && self.iso {
+                // start as soon as possible; packets of the last burst
+                let packets = (self.size as u32).div_ceil(self.mps).max(1);
+                let per = self.burst + 1;
+                (TRB_ISOCH << 10) | 1 << 31 | (packets.div_ceil(per) - 1) << 7 | ((packets - 1) % per) << 16
+            } else { TRB_NORMAL << 10 };
+            ctl |= 1 << 2 | if last { 1 << 5 } else { 1 << 4 };
+            // every eighth transfer interrupts, the others only leave their event
+            if self.iso && i % 8 != 7 { ctl |= 1 << 9; }
+            let slot = self.ring.idx;
+            let p = self.bufs[i] + off as u64;
+            self.ring.push([p as u32, (p >> 32) as u32, len | left << 17, ctl]);
+            self.at[slot] = (i as u16 + 1, off as u32);
+        }
+        self.order.push_back(i as u16);
+    }
+}
+
+impl Hc {
+    fn stream_free(&mut self, k: usize) {
+        let s = self.streams.remove(k);
+        let pages = s.size.div_ceil(4096).max(1);
+        for b in &s.bufs { for j in 0..pages { pmm::free(b + 4096 * j as u64); } }
+        pmm::free(s.ring.phys);
+    }
+
+    fn stream_event(&mut self, slot: u8, dci: u8, t: Trb) -> bool {
+        let Some(s) = self.streams.iter_mut().find(|s| s.slot == slot && s.dci == dci) else { return false };
+        let code = t[2] >> 24;
+        let bell = self.db + 4 * slot as u64;
+        if code == 26 || code == 27 || code == 28 { return true; } // being stopped
+        // underrun or overrun: nothing was queued in time; it names no transfer
+        if code == 14 || code == 15 { w32(bell, dci as u32); return true; }
+        let ptr = t[0] as u64 | (t[1] as u64) << 32;
+        let k = (ptr.wrapping_sub(s.ring.phys) / 16) as usize;
+        if k >= RING_TRBS { return true; }
+        let (n, off) = s.at[k];
+        if n == 0 { return true; }          // the second event of a short transfer
+        let i = n as usize - 1;
+        let part = (s.size - off as usize).min(4096);
+        let got = off as usize + part.saturating_sub((t[2] & 0xFF_FFFF) as usize);
+        if (code == 1 || code == 13) && got > 0 { (s.sink)(s.uid, unsafe { core::slice::from_raw_parts(phys_to_virt(s.bufs[i]), got) }); }
+        if !s.iso && !matches!(code, 1 | 13) {
+            // a bulk endpoint stops at an error: everything is queued anew behind it
+            let ring = Ring { phys: s.ring.phys, virt: s.ring.virt, idx: s.ring.idx, cycle: s.ring.cycle };
+            self.reset_ep(slot, dci, &ring);
+            let Some(s) = self.streams.iter_mut().find(|s| s.slot == slot && s.dci == dci) else { return true };
+            for a in s.at.iter_mut() { a.0 = 0; }
+            for i in core::mem::take(&mut s.order) { s.queue(i as usize); }
+        } else {
+            // transfers end in their order: one older than this was left out
+            // (its time was missed) and says nothing of its own
+            while let Some(o) = s.order.pop_front() {
+                for a in s.at.iter_mut().filter(|a| a.0 == o + 1) { a.0 = 0; }
+                s.queue(o as usize);
+                if o as usize == i { break; }
+            }
+        }
+        w32(bell, dci as u32);
+        true
+    }
+}

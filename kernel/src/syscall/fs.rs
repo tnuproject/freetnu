@@ -132,6 +132,7 @@ fn rdev_of(d: Device) -> u64 {
         Device::BootFile(_) | Device::Attr(_) => return 0,
         Device::Snd(d) => (116, match d { 0 => 0, 1 => 16, 3 => 24, _ => 33 }),
         Device::Usb(u) => (189, ((u >> 8) as u64).saturating_sub(1) * 128 + ((u & 0xFF) as u64).saturating_sub(1)),
+        Device::Video(n) => (81, n as u64),
         Device::Input(i) => (13, 64 + i as u64),
         Device::Ptmx => (5, 2),
         Device::Dri => (226, 0),
@@ -874,6 +875,13 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
             match crate::drivers::xhci::usbfs_ioctl(u, key, req as u64, arg, nonblock) {
                 crate::drivers::xhci::UIoctl::Done(v) => v,
                 crate::drivers::xhci::UIoctl::Block(dl) => { proc::block_current(tf, proc::Block::Files(alloc::vec![(f.clone(), 4)], dl)); 0 }
+            }
+        }
+        Some(Device::Video(n)) => {
+            let (key, nonblock) = { let g = f.lock(); (&*g as *const crate::fs::file::OpenFile as usize, g.flags & O_NONBLOCK != 0) };
+            match crate::drivers::uvc::ioctl(n, key, req as u32 as u64, arg, nonblock) {
+                crate::drivers::xhci::UIoctl::Done(v) => v,
+                crate::drivers::xhci::UIoctl::Block(dl) => { proc::block_current(tf, proc::Block::Files(alloc::vec![(f.clone(), 1)], dl)); 0 }
             }
         }
         Some(Device::Kbd) => match req { 0x4B44 => { let _ = put(arg, 0i32); 0 } 0x4B45 => 0, _ => ENOTTY },

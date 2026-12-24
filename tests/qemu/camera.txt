@@ -1,0 +1,12 @@
+# A USB camera (kernel/src/drivers/uvc.rs, tests/progs/camera.c). Needs a QEMU with usb-testcam (docs/testing.md).
+#   QEMU=... QS_PORT=4840 tests/qemu/run.sh build/freetnu.iso tests/qemu/camera.txt -smp 4 -drive file=build/test/progs/progs.img,format=raw,if=ide,index=1 -device qemu-xhci,id=x -device usb-testcam,bus=x.0,jpeg=ANY.jpg
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/p; mount /dev/sda /mnt/p; dmesg | grep uvc; ls -l /dev/video0 /sys/class/video4linux/; /mnt/p/camera; echo E"ND"\n
+WAIT CAMERA-OK
+WAIT END
+SEND poweroff\n
+SLEEP 2
