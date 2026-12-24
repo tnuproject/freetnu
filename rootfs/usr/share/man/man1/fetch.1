@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 24, 2026
 .Dt FETCH 1
 .Os
 .Sh NAME
@@ -25,8 +25,9 @@ without that file
 .Pc
 and the machine architecture.
 .It Kernel
-Name and release of the kernel, as from
-.Ql uname -sr .
+Name and version of the kernel.
+.Xr uname 1
+puts the version of Linux that programs look for in front of it.
 .It Uptime
 Time since the system was started.
 .It Packages
@@ -36,12 +37,11 @@ and the number of entries in
 .Pa /Applications
 whose names do not begin with a period.
 .It Shell
-The fixed text
-.Dq "tsh 0.1.0" .
+The name of the shell in
+.Ev SHELL .
 .It Terminal
-The fixed name
-.Dq fbcon
-and the size of the terminal in columns and lines.
+.Ev TERM ,
+or konsole, and the size of the terminal in columns and lines.
 .It CPU
 The first
 .Dq "model name"
@@ -80,6 +80,3 @@ always exits 0.
 .Xr uname 1 ,
 .Xr uptime 1 ,
 .Xr os-release 5
-.Sh BUGS
-The shell and the terminal are not examined: the two lines say the same
-in every shell and on every terminal.

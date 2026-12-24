@@ -14,6 +14,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 ![Arch](https://img.shields.io/badge/arch-x86__64-lightgrey)
 
 [Website](https://tnuproject.github.io/freetnu/) ·
+[Documentation](https://tnuproject.github.io/freetnu/docs/) ·
 [Download](https://github.com/tnuproject/freetnu/releases) ·
 [Quick start](#quick-start) ·
 [Hardware](#hardware-support) ·
@@ -197,6 +198,8 @@ sudo mount -t vfat -o uid=1000 /dev/sdb1 /mnt   # manual mount (FAT read-write, 
 
 ## Documentation
 
+- [The handbook](docs/handbook/01-introduction.md): installing, desktop, laptops, servers, troubleshooting, coming from Linux
+- [Laptops](docs/laptops.md): battery, power profiles, touchpad
 - [Wi-Fi](docs/wifi.md): chips, firmware, `wifi` tool, troubleshooting
 - [KDE Plasma and Wayland](docs/desktop-kde-wayland.md): how the desktop runs on FreeTNU
 - [Editions, roles and applications](docs/editions.md): `tnu-setup`, first boot, services

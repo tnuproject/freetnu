@@ -1,16 +1,14 @@
 # KDE Plasma, SDDM and Firefox on Wayland
 
-**Status:** KDE Plasma 6 starts on FreeTNU: KWin on Wayland, wallpaper,
-panel and system tray (tested in QEMU, screenshot below). The SDDM greeter
-starts through KWin. Firefox and the full login flow through SDDM are in
-progress. No GPU acceleration yet: everything renders in software.
+How the desktop edition is put together. For using it, see the
+[handbook](handbook/01-introduction.md).
 
 ![Plasma on FreeTNU](screenshots/plasma-desktop.png)
 
 ## Desktop ISO
 
 ```bash
-make iso-desktop        # build/FreeTNU-<version>-x86_64-kde-desktop.iso, about 900 MB (gzip-compressed root)
+make iso-desktop        # build/FreeTNU-<version>-x86_64-kde-desktop.iso, about 1.1 GB
 ```
 
 It contains the normal live system plus these packages, already installed:
@@ -46,10 +44,15 @@ the packages).
 | Piece | On FreeTNU |
 |---|---|
 | Display | `/dev/dri/card0`: a KMS driver over the boot framebuffer (dumb buffers, page flips, PRIME export/import) |
-| Compositor | KWin with QPainter compositing (`KWIN_COMPOSE=Q`) |
-| OpenGL clients | Mesa llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`); QtQuick uses its software renderer |
+| Display | with a driver for the graphics chip, that driver's `/dev/dri/card0`; KWin and programs then draw with it through Mesa |
+| Without one | KWin with QPainter compositing (`KWIN_COMPOSE=Q`), Mesa llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`), QtQuick's software renderer. `invidio boot` decides which |
 | Seat, devices | `tnu-logind`: the subset of `org.freedesktop.login1` that KWin and SDDM use (TakeControl, TakeDevice, sessions, seats, power off and reboot) |
 | D-Bus | `dbus-daemon --system`, started by bootd |
+| Power | `tnu-upowerd`: UPower and power-profiles-daemon |
+| Permissions | `tnu-polkitd`: PolicyKit; the window that asks for the password is Plasma's own |
+| Bluetooth | `tnu-btd`, with the D-Bus interface of BlueZ |
+| Network | `tnu-nmd`, with the D-Bus interface of NetworkManager |
+| Sound | PipeWire and WirePlumber on ALSA |
 | Input | evdev devices for libinput. While a compositor owns the display, the keyboard no longer also types into the text console |
 | Login | SDDM. PAM checks passwords through `tnu-checkpass` (FreeTNU `$tnu$` hashes). A PAM session helper creates `/run/user/<name>` (`XDG_RUNTIME_DIR`) |
 | Environment | `/etc/xdg/plasma-workspace/env/10-freetnu-graphics.sh`, also applied to SDDM sessions by `/usr/libexec/freetnu-wayland-session` |
@@ -67,13 +70,6 @@ dbus-run-session startplasma-wayland
 
 ## Known limits
 
-- Single CPU and software rendering: Plasma takes minutes to appear in QEMU
-  on an ARM Mac (x86 emulation). On real x86 hardware it is much faster, but
-  still without GPU acceleration.
-- No PipeWire (audio, screen sharing), NetworkManager, UDisks2 or UPower:
-  those applets stay empty. Use the `wifi` tool for networking.
-- Xwayland is not installed: Wayland applications only.
-- Some `kconf_update` helpers crash at exit (harmless: they are one-shot
-  settings migrations).
-- GPU drivers (i915, amdgpu, nouveau) would need a LinuxKPI-style layer in
-  the kernel. Until then there is no hardware acceleration.
+- Without a graphics driver everything is drawn by the processor: smooth enough
+  for work, slow for video and 3D.
+- One graphics card at a time drives screens.

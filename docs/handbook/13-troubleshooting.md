@@ -1,0 +1,62 @@
+# When something goes wrong
+
+## It does not start
+
+| What you see | Try |
+|---|---|
+| No FreeTNU menu | turn Secure Boot off; choose the disk or stick in the firmware's boot menu |
+| It stops with messages on screen | the entry *verbose boot* of the menu, and take a photo of the last lines |
+| A black screen after the messages | *safe graphics* |
+| It stops at USB, or restarts | *safe mode* |
+| It worked before an update | *previous kernel*, then `sudo tnu-update rollback` |
+| None of it helps | *recovery*: the system as it was installed, in memory |
+
+Words can be added to the command line for one start: press `E` on an entry of
+the menu, change the line that begins with `cmdline`, and press F10.
+
+## A forgotten password
+
+1. In the boot menu, press `E` on the first entry.
+2. In the line that begins with `cmdline`, change `init=/sbin/bootd` to
+   `init=/bin/tsh`, and press F10. A shell starts, as root, without a login.
+3. `passwd NAME`
+4. `sync`, then `reboot -f`
+
+Whoever can do this has the computer in their hands. A password in the
+firmware settings, and one for its boot menu, keep others from it.
+
+## The desktop does not appear
+
+Ctrl+Alt+F2 leads to a text console, Ctrl+Alt+F1 back. Then:
+
+    bootctl status sddm
+    bootctl logs sddm -n 50
+    invidio check
+
+`sudo bootctl restart sddm` starts the login screen again. If a graphics driver
+is to blame, `sudo invidio setup --driver software` goes without.
+
+## No network
+
+    ip addr                 # is there a card, and has it an address?
+    wifi hw                 # Wi-Fi: is there a driver, did its firmware load?
+    bootctl logs network
+    dmesg | grep -i -E 'firmware|eth|wlan'
+
+## A program does not start
+
+Run it in a terminal and read what it says. `not found` for a file that is
+there means that its loader is missing: programs built with glibc need
+`sudo tpkg install glibc-runtime`. `Function not implemented` names something
+the kernel does not have yet: please report it, with the output of
+`ktrace PROGRAM`.
+
+## Reporting a problem
+
+    sudo tnu-report
+
+writes one file about the computer and what the kernel said. Read it, take out
+what is private, and attach it to an
+[issue](https://github.com/tnuproject/freetnu/issues) together with what you
+did, what you expected and what happened. Reports from real computers are what
+helps most now.

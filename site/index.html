@@ -4,12 +4,12 @@
 <meta name="description" content="FreeTNU is a free operating system for PCs. Its own kernel, written in Rust, runs unmodified Linux programs.">
 <meta property="og:title" content="FreeTNU"><meta property="og:description" content="An operating system with its own kernel that runs Linux programs."><meta property="og:image" content="@SITE@/img/kde-installer.png">
 <link rel="icon" href="icon.svg" type="image/svg+xml"><link rel="stylesheet" href="style.css"></head><body>
-<nav><a class="name" href="./">FreeTNU</a><a href="#download">Download</a><a href="#hardware">Hardware</a><a href="man/">Manual</a><a href="@REPO@">Source</a></nav>
+<nav><a class="name" href="./">FreeTNU</a><a href="#download">Download</a><a href="#hardware">Hardware</a><a href="docs/">Documentation</a><a href="man/">Manual</a><a href="@REPO@">Source</a></nav>
 
 <header class="band hero"><div class="in"><div>
 <h1>An operating system with its own kernel that runs Linux programs</h1>
 <p>FreeTNU is not a Linux distribution. The kernel is written from scratch in Rust and answers the same system calls as Linux, so KDE Plasma, Firefox, Python or nginx run on it as they are.</p>
-<div class="go"><a href="#download">Download @VERSION@</a><a href="@REPO@">Read the source</a></div>
+<div class="go"><a href="#download">Download @VERSION@</a><a href="docs/">Read the documentation</a></div>
 </div>
 <svg viewBox="0 0 640 610" role="img" aria-label="Three stacked layers: Linux programs on top, the FreeTNU base system in the middle, the FreeTNU kernel below">
 <defs><linearGradient id="a" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#a9e3ff"/><stop offset="1" stop-color="#6cc4fb"/></linearGradient><linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#86a9ff"/><stop offset="1" stop-color="#5f86f2"/></linearGradient><linearGradient id="c" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#c9a7ff"/><stop offset="1" stop-color="#a67cec"/></linearGradient></defs>
@@ -66,8 +66,9 @@ sudo desktop-install</pre></li></ol></div></section>
 <section class="band" style="padding-top:0"><div class="in split"><div><h2>Make it yours</h2></div><div class="rule">
 <h3><a href="https://github.com/tnuproject/maketnu">maketnu</a></h3><p>Builds a distribution of your own from FreeTNU: name, packages, files, services. The result is an image that starts and installs.</p>
 <h3><a href="https://github.com/tnuproject/universev2">universev2</a></h3><p>The package repository, with the recipes. Packages and index are signed.</p>
+<h3><a href="docs/">Documentation</a></h3><p>The handbook, in @CHAPTERS@ chapters: installing, the desktop, laptops, servers, updates, what to do when something goes wrong, and what is different from Linux.</p>
 <h3><a href="man/">The manual</a></h3><p>@PAGES@ pages for every command, file format and concept. The same pages are on the system: <code>man intro</code>.</p>
-<h3><a href="@REPO@/issues">Report a problem</a></h3><p>Reports from real computers help most: say what hardware it is, and add the output of <code>dmesg</code>.</p>
+<h3><a href="@REPO@/issues">Report a problem</a></h3><p>Reports from real computers help most: say what hardware it is, and add the file that <code>sudo tnu-report</code> writes.</p>
 </div></div></section>
 </main>
 @FOOTER@
