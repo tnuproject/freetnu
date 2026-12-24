@@ -499,11 +499,12 @@ pub fn give_up(what: &str, rip: u64) -> bool {
     let failed = at.map_or(false, |i| images[i].state != State::Live);
     if !start && !failed { return false; }
     let place = at.map(|i| format!("{}+{:#x}", images[i].name, rip - images[i].base)).unwrap_or_else(|| format!("{:#x}", rip));
+    let nvidia = images.last().map_or(false, |i| i.name.starts_with("nvidia"));
     if start { if let Some(i) = images.last_mut() { i.state = State::Failed(-5); } }
     drop(images);
     STARTING.store(0, Ordering::Relaxed);
     crate::klog!("\x1b[31mkmod: a driver failed: {} at {}\x1b[0m", what, place);
-    if start { crate::drivers::gpu::give_up(); }
+    if start { crate::drivers::gpu::give_up(nvidia); }
     true
 }
 
@@ -580,6 +581,7 @@ pub fn init() {
     if crate::ksyms::lookup("__stack_smash_handler").is_none() { export("__stack_smash_handler", stack_smash as usize as u64); }
     crate::drivers::gpu::export_symbols();
     crate::compat::gfx::export_symbols();
+    crate::compat::nvidia::export_symbols();
     let id = build_id();
     if id.is_empty() { crate::klog!("kmod: this kernel has no build id: driver images cannot be loaded"); }
 }

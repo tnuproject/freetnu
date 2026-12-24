@@ -58,7 +58,7 @@ def start(a):
     a = [x for x in a if x != "--uefi"]
     iso, a = a[0], a[1:]
     while a: assert a[0] in o, a[0]; o[a[0]] = a[1]; a = a[2:]
-    q = ["qemu-system-x86_64", "-machine", "q35", "-cpu", o["--cpu"], "-m", o["--mem"], "-smp", o["--smp"], "-display", "none", "-vga", "std",
+    q = [os.environ.get("QEMU", "qemu-system-x86_64"), "-machine", "q35", "-cpu", o["--cpu"], "-m", o["--mem"], "-smp", o["--smp"], "-display", "none", "-vga", "std",
          "-no-reboot", "-boot", o["--boot"], "-serial", f"tcp:127.0.0.1:{PORT},server=on,wait=off,logfile={BASE}.log",
          "-monitor", f"tcp:127.0.0.1:{PORT+1},server=on,wait=off", "-qmp", f"unix:{BASE}.qmp,server=on,wait=off", "-device", "qemu-xhci", "-device", "usb-tablet",
          "-netdev", "user,id=n0", "-device", "e1000e,netdev=n0"]

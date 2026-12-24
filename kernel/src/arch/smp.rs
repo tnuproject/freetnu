@@ -156,7 +156,7 @@ fn flush_local() {
     unsafe { cpu::write_cr3(cpu::read_cr3()); }
     let c = this();
     if c.flush.load(Ordering::Acquire) == 2 { unsafe { core::arch::asm!("wbinvd"); } }
-    let ldt = c.ldt_want.load(Ordering::Acquire);
+    let ldt = c.ldt_want.swap(0, Ordering::AcqRel);
     if ldt != 0 {
         super::gdt::set_ldt(Some(ldt));
         super::gdt::reload_user_segs();

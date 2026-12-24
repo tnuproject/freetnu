@@ -100,6 +100,38 @@ pub fn map(pml4: u64, virt: u64, phys: u64, flags: u64) -> bool {
 }
 
 /// Can some process write to the object through a shared mapping?
+pub fn who_maps(f: u64) -> alloc::string::String {
+    use core::fmt::Write;
+    let mut o = alloc::string::String::new();
+    let procs = crate::proc::PROCS.lock();
+    let mut seen = alloc::vec::Vec::new();
+    for p in procs.values() {
+        let Some(sp) = p.space.as_ref() else { continue };
+        if seen.contains(&sp.pml4) { continue; }
+        seen.push(sp.pml4);
+        let l4 = table(sp.pml4);
+        for i in 0..256usize { if l4[i] & P == 0 { continue; }
+            if l4[i] & ADDR == f { let _ = writeln!(o, "l3 table of {} {}", p.pid, p.name); }
+            let l3 = table(l4[i] & ADDR);
+            for j in 0..512usize { if l3[j] & P == 0 || l3[j] & 128 != 0 { continue; }
+                if l3[j] & ADDR == f { let _ = writeln!(o, "l2 table of {} {}", p.pid, p.name); }
+                let l2 = table(l3[j] & ADDR);
+                for k in 0..512usize { if l2[k] & P == 0 || l2[k] & 128 != 0 { continue; }
+                    if l2[k] & ADDR == f { let _ = writeln!(o, "l1 table of {} {}", p.pid, p.name); }
+                    let l1 = table(l2[k] & ADDR);
+                    for l in 0..512usize { if l1[l] & ADDR == f && l1[l] != 0 {
+                        let v = ((i as u64) << 39) | ((j as u64) << 30) | ((k as u64) << 21) | ((l as u64) << 12);
+                        let m = sp.find_vma(v);
+                        let _ = writeln!(o, "mapped by {} {} at {:#x} pte {:#x}: {} {}", p.pid, p.name, v, l1[l], m.as_ref().map_or("no vma", |m| m.name), m.as_ref().map_or(alloc::string::String::new(), |m| alloc::format!("prot {} {:?} {}", m.prot, map_name(&m.backing), match &m.backing { Backing::Anon => "anon", Backing::File { .. } => "file", Backing::Shm { shared: true, .. } => "shared", Backing::Shm { .. } => "private", _ => "device" })));
+                    } }
+                }
+            }
+        }
+    }
+    if o.is_empty() { o.push_str("no program maps it\n"); }
+    o
+}
+
 pub fn mapped_writable(o: &alloc::sync::Arc<super::shm::ShmObj>) -> bool {
     let spaces: alloc::vec::Vec<_> = crate::proc::PROCS.lock().values().filter_map(|p| p.space.clone()).collect();
     spaces.iter().any(|s| s.vmas.lock().iter().any(|m| !m.name.starts_with("shared-ro") && matches!(&m.backing, Backing::Shm { obj, shared: true, .. } if alloc::sync::Arc::ptr_eq(obj, o))))
@@ -195,10 +227,25 @@ pub enum Backing {
 }
 
 /// Paths of mapped files (by node address), for crash reports and
-/// /proc/<pid>/maps. Refreshed at every mmap, so a reused address is renamed.
-pub static MAP_NAMES: spin::Mutex<alloc::collections::BTreeMap<usize, alloc::string::String>> = spin::Mutex::new(alloc::collections::BTreeMap::new());
+/// /proc/<pid>/maps. The weak pointer keeps the address from being used again
+/// while its name is here; the names of files that are gone are dropped when
+/// there are twice as many as were left the last time.
+static MAP_NAMES: spin::Mutex<(alloc::collections::BTreeMap<usize, (alloc::sync::Weak<dyn core::any::Any + Send + Sync>, alloc::string::String)>, usize)> = spin::Mutex::new((alloc::collections::BTreeMap::new(), 0));
+pub fn name_map<T: core::any::Any + Send + Sync>(node: &alloc::sync::Arc<T>, path: &str) {
+    let mut g = MAP_NAMES.lock();
+    let (names, left) = &mut *g;
+    match names.get_mut(&(alloc::sync::Arc::as_ptr(node) as usize)) {
+        Some(n) => { if n.1 != path { n.1 = path.into(); } return; }
+        None => { names.insert(alloc::sync::Arc::as_ptr(node) as usize, (alloc::sync::Arc::downgrade(node) as _, path.into())); }
+    }
+    if names.len() > 1024.max(*left * 2) {
+        names.retain(|_, n| n.0.strong_count() != 0);
+        *left = names.len();
+    }
+}
 pub fn map_name(b: &Backing) -> Option<alloc::string::String> {
-    match b { Backing::File { node, .. } => MAP_NAMES.lock().get(&(alloc::sync::Arc::as_ptr(node) as usize)).cloned(), _ => None }
+    let key = match b { Backing::File { node, .. } => alloc::sync::Arc::as_ptr(node) as usize, Backing::Shm { obj, .. } => alloc::sync::Arc::as_ptr(obj) as usize, _ => return None };
+    MAP_NAMES.lock().0.get(&key).map(|n| n.1.clone())
 }
 
 #[derive(Clone)]
@@ -211,6 +258,9 @@ pub struct AddressSpace {
     pub compat: core::sync::atomic::AtomicBool,
     /// new mappings go below this
     pub mmap_top: AtomicU64,
+    /// the heap of brk(2): where it starts, where it ends. Of the address
+    /// space, not of a task: every thread moves the same end
+    pub brk: [AtomicU64; 2],
     /// the LDT (modify_ldt): fixed size, so its address never changes
     /// while a CPU has it loaded
     pub ldt: spin::Mutex<Option<alloc::boxed::Box<[u64]>>>,
@@ -235,7 +285,7 @@ impl AddressSpace {
         let k = table(kernel_pml4());
         let t = table(f);
         t[256..512].copy_from_slice(&k[256..512]);
-        Some(Self { pml4: f, vmas: spin::Mutex::new(alloc::vec::Vec::new()), compat: core::sync::atomic::AtomicBool::new(false), mmap_top: AtomicU64::new(MMAP_TOP), ldt: spin::Mutex::new(None) })
+        Some(Self { pml4: f, vmas: spin::Mutex::new(alloc::vec::Vec::new()), compat: core::sync::atomic::AtomicBool::new(false), mmap_top: AtomicU64::new(MMAP_TOP), brk: [AtomicU64::new(0), AtomicU64::new(0)], ldt: spin::Mutex::new(None) })
     }
 
     /// Map fresh zeroed user pages covering [virt, virt+len) right away.
@@ -512,6 +562,11 @@ impl AddressSpace {
                 if *shared {
                     let Some(f) = obj.map_frame(idx, m.prot & 2 != 0) else { return false };
                     map(self.pml4, page, f, flags | SHM)
+                } else if let (false, Some(f)) = (write, obj.map_frame(idx, false)) {
+                    // private, only read so far: the object's own page, so what
+                    // others write to it is seen (Wine relies on it); the first
+                    // write makes the copy
+                    map(self.pml4, page, f, (flags & !W) | COW)
                 } else {
                     let Some(f) = user_frame(true) else { return false };
                     obj.copy_page(idx, f);
@@ -563,6 +618,7 @@ impl AddressSpace {
     pub fn clone_user(&self) -> Option<AddressSpace> {
         let new = AddressSpace::new()?;
         new.mmap_top.store(self.mmap_top.load(Ordering::Relaxed), Ordering::Relaxed);
+        for i in 0..2 { new.brk[i].store(self.brk[i].load(Ordering::Relaxed), Ordering::Relaxed); }
         new.compat.store(self.compat.load(core::sync::atomic::Ordering::Relaxed), core::sync::atomic::Ordering::Relaxed);
         *new.vmas.lock() = self.vmas.lock().clone();
         *new.ldt.lock() = self.ldt.lock().clone();
@@ -576,13 +632,19 @@ impl AddressSpace {
                 for k in 0..512 {
                     if l2[k] & P == 0 { continue; }
                     let l1 = table(l2[k] & ADDR);
+                    let mut to: Option<*mut u64> = None;
                     for l in 0..512 {
                         let e = l1[l];
                         if e & (P | (1 << 10)) == 0 { continue; }
-                        let virt = ((i as u64) << 39) | ((j as u64) << 30) | ((k as u64) << 21) | ((l as u64) << 12);
                         // device pages: the child asks the pager itself
                         if e & DEV != 0 { continue; }
-                        let pte = walk(new.pml4, virt, true, true)?;
+                        // (the child's table is found once for its 512 entries)
+                        let first = match to { Some(t) => t, None => {
+                            let t = walk(new.pml4, ((i as u64) << 39) | ((j as u64) << 30) | ((k as u64) << 21), true, true)? as *mut u64;
+                            to = Some(t);
+                            t
+                        } };
+                        let pte = unsafe { &mut *first.add(l) };
                         if e & NOFREE != 0 { *pte = e; continue; }
                         if e & SHM != 0 { *pte = e; pmm::share(e & ADDR); continue; }
                         // copy-on-write: both sides map the frame read-only

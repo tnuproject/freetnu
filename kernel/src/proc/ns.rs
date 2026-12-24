@@ -320,7 +320,7 @@ fn join(f: &crate::fs::file::FileRef, kind: u64) -> i64 {
             p.cwd_at = v.as_ref().map(|v| v.root.clone());
             p.cwd = String::from("/");
             p.view = v.clone();
-            p.own_fs = true;
+            super::own_fs(p);
             0
         });
     }

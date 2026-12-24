@@ -22,7 +22,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use spin::Mutex;
 
 /// `Inner::vol` of the directories here.
-pub const OVERLAY: u16 = u16::MAX - 1;
+pub const OVERLAY: u16 = u16::MAX - 3;
 const WHITEOUT: &str = "trusted.overlay.whiteout";
 const OPAQUE: &str = "trusted.overlay.opaque";
 const EIO: i64 = -5; const EXDEV: i64 = -18; const EROFS: i64 = -30;
@@ -42,7 +42,7 @@ pub fn forget(ino: u64) {
 }
 
 fn info(d: &Node) -> Result<Info, i64> { DIRS.lock().get(&d.ino).cloned().ok_or(EIO) }
-fn is_overlay(d: &Node) -> bool { d.inner.lock().vol == OVERLAY }
+pub fn is_overlay(d: &Node) -> bool { d.inner.lock().vol == OVERLAY }
 
 fn has(n: &Node, attr: &str) -> bool { vfs::ensure_xattrs(n); n.inner.lock().xattrs.iter().any(|x| x.0 == attr) }
 fn is_whiteout(n: &Arc<Node>) -> bool { !n.is_dir() && n.size() == 0 && has(n, WHITEOUT) }

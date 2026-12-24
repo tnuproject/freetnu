@@ -53,7 +53,7 @@ the packages).
 | Input | evdev devices for libinput. While a compositor owns the display, the keyboard no longer also types into the text console |
 | Login | SDDM. PAM checks passwords through `tnu-checkpass` (FreeTNU `$tnu$` hashes). A PAM session helper creates `/run/user/<name>` (`XDG_RUNTIME_DIR`) |
 | Environment | `/etc/xdg/plasma-workspace/env/10-freetnu-graphics.sh`, also applied to SDDM sessions by `/usr/libexec/freetnu-wayland-session` |
-| Firefox | native Wayland. Its sandboxes are off: the kernel has no seccomp filters, PID or network namespaces yet |
+| Firefox | native Wayland, with its sandboxes on (seccomp filters and namespaces) |
 
 ## Starting Plasma by hand (without SDDM)
 

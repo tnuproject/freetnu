@@ -25,6 +25,14 @@ python3 tools/qemu_script.py build/freetnu.iso test.txt --out log.txt \
 To pick another boot menu entry, send `MON sendkey down` (and `ret`) in the
 first two seconds.
 
+`QEMU=/path/to/qemu-system-x86_64` makes `qemu_script.py` and `vm.py` use another
+build of QEMU. Without hardware virtualization, QEMU 11.1.4 has a bug that looks
+like a kernel bug: an 80-bit x87 store across the end of a page writes into
+whatever page follows in physical memory. Wine and Chromium do that, and the
+machine then reports `free page ... was changed`. `tests/qemu/x87cross.txt` tells
+whether a QEMU has it; the cause is the unsigned subtraction in `access_ptr()`
+in `target/i386/tcg/access.c`.
+
 `tests/qemu/run.sh ISO SCRIPT [QEMU ARGS]` runs a script and keeps the log in
 `build/test`. `REPO=all` serves `universev2/out` to the guest on port 4758;
 `REPO=20` breaks the downloads after 20 packages. The first lines of each script

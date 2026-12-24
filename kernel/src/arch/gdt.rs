@@ -34,8 +34,14 @@ pub struct Tss {
 
 const BLANK_TSS: Tss = Tss { _r0: 0, rsp: [0; 3], _r1: 0, ist: [0; 7], _r2: 0, _r3: 0, iomap: size_of::<Tss>() as u16 };
 const NCPU: usize = super::smp::MAX_CPUS;
-static mut TSS: [Tss; NCPU] = [BLANK_TSS; NCPU];
-static mut GDT: [[u64; NENT]; NCPU] = [[0; NENT]; NCPU];
+/// Each table within one page: the processor reads a TSS by physical address
+/// (Intel's manual forbids a page boundary in it), and an emulator that finds
+/// one while a 32-bit program runs reads the second half from the wrong place.
+#[repr(C, align(128))]
+struct Whole<T>(T);
+static mut TSS: [Whole<Tss>; NCPU] = [const { Whole(BLANK_TSS) }; NCPU];
+static mut GDT: [Whole<[u64; NENT]>; NCPU] = [const { Whole([0; NENT]) }; NCPU];
+const _: () = assert!(size_of::<Whole<Tss>>() == 128 && size_of::<Whole<[u64; NENT]>>() == 128);
 
 /// Stacks of the exceptions that cannot trust RSP: double fault, NMI,
 /// machine check, debug (IST 1-4).
@@ -62,8 +68,8 @@ pub fn init_cpu(cpu: usize) {
 
 fn load(cpu: usize, stacks: u64) {
     unsafe {
-        let gdt = &raw mut (*(&raw mut GDT))[cpu];
-        let tss = &raw mut (*(&raw mut TSS))[cpu];
+        let gdt = &raw mut (*(&raw mut GDT))[cpu].0;
+        let tss = &raw mut (*(&raw mut TSS))[cpu].0;
         for i in 0..NIST { (*tss).ist[i] = stacks + ((i + 1) * IST_SIZE) as u64; }
         let g = &mut *gdt;
         g[0] = 0;
@@ -105,14 +111,14 @@ fn load(cpu: usize, stacks: u64) {
 /// Set the stack used when an interrupt arrives while in ring 3 (this CPU).
 pub fn set_kernel_stack(top: u64) {
     let c = super::smp::id();
-    unsafe { (*(&raw mut TSS))[c].rsp[0] = top; }
+    unsafe { (*(&raw mut TSS))[c].0.rsp[0] = top; }
 }
 
 /// Install the TLS descriptors of the task about to run on this CPU.
 pub fn set_tls(desc: &[u64; 3]) {
     let c = super::smp::id();
     unsafe {
-        let g = &mut (*(&raw mut GDT))[c];
+        let g = &mut (*(&raw mut GDT))[c].0;
         g[TLS_MIN..TLS_MIN + 3].copy_from_slice(desc);
     }
 }
@@ -123,7 +129,7 @@ pub fn set_ldt(table: Option<u64>) {
     // whatever another CPU asked for before is out of date now
     me.ldt_want.store(0, Ordering::Relaxed);
     unsafe {
-        let g = &mut (*(&raw mut GDT))[me.id as usize];
+        let g = &mut (*(&raw mut GDT))[me.id as usize].0;
         match table {
             Some(base) => {
                 let limit = (LDT_ENTRIES * 8 - 1) as u64;

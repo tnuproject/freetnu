@@ -20,6 +20,8 @@ pub const S_IFBLK: u32 = 0o060000;
 pub enum Device {
     /// virtual terminal tty1..tty6 (0-based)
     Vt(u8), Console, Null, Zero, Random, Kmsg, Fb, Kbd, Full, Tun, Blk(u16), BootFile(u8), Input(u8), Ptmx, PtyM(u16), Pts(u16), Dri, Card(u8),
+    /// NVIDIA's driver: 255 /dev/nvidiactl, 254 /dev/nvidia-modeset, n /dev/nvidiaN
+    Nvidia(u8),
     /// a sysfs-style attribute file (text read and written whole): drivers::gpu
     Attr(u16),
     /// ALSA: 0 /dev/snd/controlC0, 1 /dev/snd/pcmC0D0p, 2 timer, 3 /dev/snd/pcmC0D0c (drivers::sound)
@@ -30,10 +32,10 @@ pub enum Device {
     GfxTest }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Cmdline, Mounts, Pci, Loadavg, SchedDebug, Stat, Filesystems,
+pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Cmdline, Mounts, Pci, Loadavg, SchedDebug, FreeDebug, Stat, Filesystems,
     NetDev, NetRoute, NetArp, NetTcp, NetUdp, NetTcp6, NetUdp6, NetIfInet6, NetIpv6Route, NetUnix, NetWireless, NetWlan, Gpu, Modules, AcpiDevices, SysvShm, SysvSem, Interrupts, Swaps, Partitions, RootImage, WlanDevs,
     PidStat(u32), PidStatus(u32), PidCmdline(u32), PidComm(u32), PidMaps(u32), PidEnviron(u32), PidStack(u32), PidMounts(u32),
-    PidMountinfo(u32), SysvMsg, Locks, PidLimits(u32), PidOom(u32), PidStatm(u32), PidChildren(u32), PidIo(u32), PidAuxZero(u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32),
+    PidMountinfo(u32), SysvMsg, Locks, PidLimits(u32), PidOom(u32), PidStatm(u32), PidChildren(u32), PidIo(u32), PidAuxZero(u32), /** how readily the memory killer takes it (-1000 never, 1000 first), the old scale */ PidOomAdj(u32), PidOomOld(u32), PidFdInfo(u32, u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32),
     /// an attribute of /sys/class/net/<interface index>
     NetAttr(u32, u8),
     /// /proc/sys/debug/exception-trace
@@ -256,7 +258,7 @@ pub fn init() {
 pub fn ensure(n: &Node) {
     let (loaded, img, vol) = { let g = n.inner.lock(); (g.loaded, g.img, g.vol) };
     if loaded { return; }
-    if vol == super::procfs::TASKS { super::procfs::load_tasks(n); } else if vol == super::overlay::OVERLAY { super::overlay::load(n); } else if img != 0 { load_image(n); } else if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); }
+    if vol >= super::procfs::FDINFO { super::procfs::load_dir(n, vol); } else if vol == super::overlay::OVERLAY { super::overlay::load(n); } else if img != 0 { load_image(n); } else if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); }
 }
 
 /// The boot image bytes of a live-system file that is not in memory yet.
@@ -268,10 +270,29 @@ pub fn image_data(g: &Inner) -> Option<&'static [u8]> {
     Some(unsafe { core::slice::from_raw_parts((base + off) as *const u8, g.disk_size as usize) })
 }
 
+/// Pages of a file in the boot image; `key` is `Inner::img`.
+fn image_page(key: u64, idx: u64, buf: &mut [u8]) -> bool {
+    let (base, size) = *crate::fs::persist::IMAGE.lock();
+    let at = key - 1 + idx * 4096;
+    if base == 0 || at >= size { return false; }
+    let n = (buf.len() as u64).min(size - at) as usize;
+    buf[..n].copy_from_slice(unsafe { core::slice::from_raw_parts((base + at) as *const u8, n) });
+    buf[n..].fill(0);
+    true
+}
+
 fn load_image(n: &Node) {
     let mut g = n.inner.lock();
     if g.loaded { return; }
     let Some(src) = image_data(&g) else { g.loaded = true; return };
+    // (a file on its way to the installed root is written whole)
+    if src.len() as u64 >= crate::fs::diskroot::PAGED_MIN && !g.on_disk {
+        let o = Arc::new(crate::mm::shm::ShmObj::from_image(image_page, g.img, src.len() as u64));
+        crate::fs::diskroot::register(&o);
+        g.kind = Kind::Shm(o);
+        g.loaded = true;
+        return;
+    }
     let mut d = Vec::new();
     if d.try_reserve_exact(src.len()).is_err() {
         // make room: drop other live files nobody has open
@@ -292,7 +313,7 @@ fn load_image(n: &Node) {
 /// Like `ensure`, for directories only (path walks never read file data).
 pub fn ensure_dir(n: &Node) {
     let (need, vol) = { let g = n.inner.lock(); (!g.loaded && matches!(g.kind, Kind::Dir(_)), g.vol) };
-    if need && vol == super::procfs::TASKS { return super::procfs::load_tasks(n); }
+    if need && vol >= super::procfs::FDINFO { return super::procfs::load_dir(n, vol); }
     if need && vol == super::overlay::OVERLAY { return super::overlay::load(n); }
     if need { if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); } }
 }
@@ -706,7 +727,6 @@ pub fn access(node: &Node, uid: u32, gid: u32, want: u32) -> bool {
 
 /// The same with `over`, CAP_DAC_OVERRIDE for this node, given.
 pub fn access_as(node: &Node, uid: u32, gid: u32, want: u32, over: bool) -> bool {
-    if want & 2 != 0 { let v = node.inner.lock().vol; if v != 0 && crate::fs::volume::read_only(v) { return false; } }
     if over {
         // root may do anything except execute files without any x bit
         if want & 1 != 0 && !node.is_dir() { return node.inner.lock().mode & 0o111 != 0; }

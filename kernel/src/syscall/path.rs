@@ -101,6 +101,7 @@ pub fn resolve_at(dirfd: i64, path: &str, follow: bool) -> Result<At, i64> {
         // (ordinary tasks: as above, by the text of the path)
         None => mount::walk_from(&root, (*root).clone(), &virt, follow, if confined { Some(&search) } else { None })?,
     };
+    if let Some(f) = found.file { return Ok(At { path: virt.clone(), virt, node: None, pos: None, dotted: false, file: Some(f) }); }
     let node = if found.missing.is_none() { Some(found.pos.last().node.clone()) } else { None };
     let mut path = mount::show_path("", Some(&found.pos), view.as_deref());
     if path.is_empty() { path = virt.clone(); }
@@ -153,7 +154,19 @@ impl At {
             _ => false,
         }
     }
-    pub fn check_rw(&self) -> Result<(), i64> { mount::check_rw(self.mnt()) }
+    /// Is it seen through an overlay (whose lower directories nobody changes)?
+    fn in_overlay(&self) -> bool {
+        if !crate::fs::overlay::any() { return false; }
+        let walked = if self.pos.is_some() { None } else { let r = mount::global_pos(); mount::walk_from(&r, (*r).clone(), &self.path, false, None).ok().map(|f| f.pos) };
+        let Some(p) = walked.as_ref().or(self.pos.as_ref().map(|p| &p.0)) else { return false };
+        p.chain.iter().rev().take(2).any(|(_, l)| crate::fs::overlay::is_overlay(&l.node))
+    }
+    pub fn check_rw(&self) -> Result<(), i64> {
+        // (also a filesystem the kernel can only read)
+        let node = self.node.clone().or_else(|| self.pos.as_ref().map(|p| p.0.last().node.clone()));
+        if node.is_some_and(|n| { let v = n.inner.lock().vol; v != 0 && v != crate::fs::overlay::OVERLAY && crate::fs::volume::read_only(v) }) && !self.in_overlay() { return Err(EROFS); }
+        mount::check_rw(self.mnt())
+    }
     /// The place, for a descriptor or a working directory (None: ordinary).
     pub fn pos(self) -> Option<Arc<Pos>> { self.pos.map(|p| Arc::new(p.0)) }
     /// The place, also for an ordinary path.

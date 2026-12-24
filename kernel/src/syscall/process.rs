@@ -246,8 +246,13 @@ fn sys_kill(pid: i64, sig: u32) -> i64 {
     if sig > 64 { return EINVAL; }
     let (my_pgid, me, uid, ns) = proc::with_current(|p| (p.pgid, p.tgid, p.ruid, p.ns.pid.clone()));
     let mut procs = proc::PROCS.lock();
+    // "is it alive?": Steam asks this thousands of times a second
+    if pid > 0 && sig == 0 {
+        let Some(t) = u32::try_from(pid).ok().filter(|t| procs.get(t).is_some_and(|q| q.is_leader())) else { return ESRCH };
+        return if may_signal(&procs, t, 0) { 0 } else { EPERM };
+    }
     let targets: Vec<u32> = match pid {
-        p if p > 0 => procs.values().filter(|q| q.tgid as i64 == p && q.is_leader()).map(|q| q.pid).collect(),
+        p if p > 0 => u32::try_from(p).ok().filter(|t| procs.get(t).is_some_and(|q| q.is_leader())).into_iter().collect(),
         0 => procs.values().filter(|q| q.pgid == my_pgid && q.is_leader() && q.pid != 0).map(|q| q.pid).collect(),
         -1 => procs.values().filter(|q| q.pid > 1 && q.tgid != me && q.is_leader() && (ns.is_none() || proc::ns::inner(&ns, q.pid) > 1)).map(|q| q.pid).collect(),
         p => procs.values().filter(|q| q.pgid as i64 == -p && q.is_leader() && q.pid != 0).map(|q| q.pid).collect(),
@@ -491,6 +496,7 @@ fn sys_sysinfo_linux(out: u64) -> i64 {
     let mut b = [0u8; 112];
     let w = |b: &mut [u8], o: usize, v: u64| b[o..o + 8].copy_from_slice(&v.to_le_bytes());
     w(&mut b, 0, crate::arch::pit::uptime_ms() / 1000);
+    for (i, l) in proc::LOAD.iter().enumerate() { w(&mut b, 8 + 8 * i, l.load(core::sync::atomic::Ordering::Relaxed) << 5); } // 16 bits of fraction
     w(&mut b, 32, total * 4096);
     w(&mut b, 40, free * 4096);
     b[80..82].copy_from_slice(&(proc::count() as u16).to_le_bytes());
@@ -517,8 +523,8 @@ fn sys_sysinfo_tnu(out: u64) -> i64 {
 fn sys_uname(out: u64) -> i64 {
     let mut u = [[0u8; 65]; 6];
     let (host, dom) = match proc::with_current(|p| p.ns.uts.clone()) { Some(u) => (u.host.lock().clone(), u.domain.lock().clone()), None => (HOSTNAME.lock().clone(), DOMAINNAME.lock().clone()) };
-    // inside a chroot (tuxjail) present a Linux-compatible identity
-    let jailed = proc::with_current(|p| p.view.as_ref().is_some_and(|v| v.jail));
+    // inside a chroot (tuxjail) and to programs for glibc present a Linux-compatible identity
+    let jailed = proc::with_current(|p| p.c32.glibc || p.view.as_ref().is_some_and(|v| v.jail));
     let rel = alloc::format!("6.6.0-freetnu-{}", crate::RELEASE);
     let fields = if jailed { ["Linux", host.as_str(), rel.as_str(), crate::BUILD, "x86_64", if dom.is_empty() { "(none)" } else { dom.as_str() }] }
         // the release keeps a Linux-style version first: programs (libusb,
@@ -676,7 +682,7 @@ fn sys_unshare(flags: u64) -> i64 {
     if flags & (proc::CLONE_NEWNS | proc::CLONE_NEWUSER | proc::ns::ALL) != 0 {
         match proc::new_namespaces(flags) { Ok(s) => proc::with_current(|p| s.enter(p)), Err(e) => return e }
     }
-    if flags & (proc::CLONE_FS | proc::CLONE_NEWNS) != 0 { proc::with_current(|p| p.own_fs = true); }
+    if flags & (proc::CLONE_FS | proc::CLONE_NEWNS | proc::CLONE_NEWUSER) != 0 { proc::with_current(|p| proc::own_fs(p)); }
     if flags & proc::CLONE_FILES != 0 {
         let own = proc::with_current(|p| p.files.clone()).lock().duplicate();
         let old = proc::with_current(|p| core::mem::replace(&mut p.files, own));
@@ -870,14 +876,11 @@ fn sys_waitid(tf: &mut TrapFrame, idtype: u32, id: u32, info: u64, options: u32,
 }
 
 /// The contents of a file to execute.
-fn program(at: &At) -> Result<Vec<u8>, i64> {
+fn program(at: &At) -> Result<elf::Prog, i64> {
     let node = at.node()?;
     let (uid, gid) = creds();
     if node.is_dir() || at.flags() & mount::NOEXEC != 0 || !vfs::access(&node, uid, gid, 1) { return Err(EACCES); }
-    vfs::ensure(&node);
-    let g = node.inner.lock();
-    if !g.loaded { return Err(EIO); }
-    match &g.kind { Kind::File(d) => Ok(d.clone()), Kind::Shm(o) => Ok(o.to_vec()), _ => Err(EACCES) }
+    elf::Prog::of(&node, &at.path)
 }
 
 /// The ids a program's set-user-id and set-group-id bits give it, if they
@@ -900,10 +903,11 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
     let mut args = match ustr_array(argv) { Ok(a) => a, Err(e) => return e };
     let env = match ustr_array(envp) { Ok(a) => a, Err(e) => return e };
     if args.is_empty() { args.push(at.virt.clone()); }
-    let mut data;
+    let prog;
     let mut depth = 0;
     loop {
-        data = match program(&at) { Ok(d) => d, Err(e) => return e };
+        let file = match program(&at) { Ok(d) => d, Err(e) => return e };
+        let data = &file.head;
         if data.starts_with(b"#!") {
             if depth >= 4 { return -40; }
             let line_end = data.iter().position(|&c| c == b'\n').unwrap_or(data.len()).min(256);
@@ -920,7 +924,7 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
             depth += 1;
             continue;
         }
-        if let Some((interp, argv0)) = crate::binfmt::find(&at.virt, &data) {
+        if let Some((interp, argv0)) = crate::binfmt::find(&at.virt, data) {
             if depth >= 4 { return -40; }
             let mut nargs = vec![interp.clone(), at.virt.clone()];
             if argv0 { nargs.push(args[0].clone()); }
@@ -930,9 +934,10 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
             depth += 1;
             continue;
         }
+        prog = file;
         break;
     }
-    if !elf::is_elf(&data) { return ENOEXEC; }
+    if !elf::is_elf(&prog.head) { return ENOEXEC; }
     let Some(space) = AddressSpace::new() else { return ENOMEM };
     // (of the interpreter, for a script)
     let (setuid, setgid) = match at.node() { Ok(n) => set_ids(&at, &n), Err(e) => return e };
@@ -948,8 +953,8 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
         let ((vr, vrg), (ve, veg)) = (cred::view_ids(ruid, rgid), cred::view_ids(uid, gid));
         elf::Creds { uid: vr, euid: ve, gid: vrg, egid: veg, secure: uid != ruid || gid != rgid }
     };
-    let img = match elf::load(&space, &data, &args, &env, &virt, &cr, &|ip| resolve_at(AT_FDCWD, ip, true).and_then(|a| program(&a))) { Ok(i) => i, Err(e) => return e };
-    drop(data);
+    let img = match elf::load(&space, &prog, &args, &env, &virt, &cr, &|ip| resolve_at(AT_FDCWD, ip, true).and_then(|a| program(&a))) { Ok(i) => i, Err(e) => return e };
+    drop(prog);
     let name = String::from(virt.rsplit('/').next().unwrap_or(&virt));
     // /proc/self/exe is the file itself, symlinks resolved, as on Linux
     // (musl and glibc expand $ORIGIN from it: /usr/bin/java -> .../jvm/.../bin/java)
@@ -962,13 +967,11 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
         let pid = proc::lead(&mut procs, proc::current_pid());
         let tgid = pid;
         let others: Vec<u32> = procs.values().filter(|p| p.tgid == tgid && p.pid != pid).map(|p| p.pid).collect();
-        for o in others { if let Some(p) = procs.get_mut(&o) { p.autoreap = true; } proc::exit_locked(&mut procs, o, 0); }
+        for o in others { if let Some(p) = procs.get_mut(&o) { p.autoreap = true; proc::runq::died(); } proc::exit_locked(&mut procs, o, 0); }
         pid
     };
     let (old_space, closed) = proc::with_current(|pr| {
         space.activate();
-        pr.brk_start = img.brk;
-        pr.brk = img.brk;
         pr.name = name;
         pr.exe = exe;
         pr.exe_at = exe_at;
@@ -978,7 +981,7 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
         pr.fs_base = 0;
         pr.clear_tid = 0;
         pr.robust = 0;
-        pr.c32 = proc::Compat { on: img.compat, ..Default::default() };
+        pr.c32 = proc::Compat { on: img.compat, glibc: img.glibc, ..Default::default() };
         pr.sig.exec_reset();
         // a private descriptor table, close-on-exec applied
         let mut files = pr.files.lock().duplicate();
@@ -1007,6 +1010,7 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
     proc::exec_signals(tgid);
     timers::forget(tgid, true);
     proc::fxrstor_from(&proc::fresh_fpu());
+    proc::exec_fs();
     proc::vfork_release(pid);
     crate::ptrace::execed(was);
     *tf = TrapFrame {

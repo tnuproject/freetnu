@@ -386,7 +386,7 @@ impl MountNs {
         let start = Pos::at(Some(ns.clone()), Loc::root_of(&root));
         for (t, mnt, under) in rows {
             let (dir, name) = vfs::split_parent(&t);
-            let Ok(Found { pos, missing: None }) = walk(&start, start.clone(), 0, &dir, true, None) else { continue };
+            let Ok(Found { pos, missing: None, file: None }) = walk(&start, start.clone(), 0, &dir, true, None) else { continue };
             let d = pos.last();
             let rel = format!("{}/{}", pos.in_mount(), name);
             ns.table.lock().insert(Entry { mnt, parent: d.mnt.id, on: On::Graft { dir: d.node.clone(), name, under }, rel, locked: false });
@@ -605,7 +605,7 @@ pub fn unshare(view: Option<&View>, cwd: &str, cwd_at: Option<&Arc<Pos>>, owner:
     let top = Pos::at(Some(new.clone()), first);
     // the same places by path, if they are still there
     let find = |p: &str, node: Option<&Arc<Node>>| -> Option<Arc<Pos>> {
-        let Ok(Found { pos, missing: None }) = walk(&top, top.clone(), 0, p, true, None) else { return None };
+        let Ok(Found { pos, missing: None, file: None }) = walk(&top, top.clone(), 0, p, true, None) else { return None };
         if node.is_some_and(|n| !Arc::ptr_eq(n, &pos.last().node)) { return None; }
         Some(Arc::new(pos))
     };
@@ -629,8 +629,13 @@ pub fn is_at(p: &Pos, l: &Loc) -> bool { p.last().same(l) }
 
 // ------------------------------------------------------------ the walk
 
-pub struct Found { pub pos: Pos, /// the last component, if nothing has that name
-    pub missing: Option<String> }
+pub struct Found {
+    pub pos: Pos,
+    /// the last component, if nothing has that name
+    pub missing: Option<String>,
+    /// a pipe or socket, by its link in /proc/self/fd
+    pub file: Option<super::file::FileRef>,
+}
 
 /// Ids and rights the walk is made with (None: the kernel's).
 pub type Walker<'a> = Option<&'a dyn Fn(&Node) -> bool>;
@@ -671,13 +676,16 @@ pub fn walk(root: &Pos, start: Pos, floor: usize, path: &str, follow: bool, may_
             if !todo.is_empty() { return Err(ENOENT); }
             // a directory that was removed takes no new entries
             if cur.node.inner.lock().nlink == 0 { return Err(ENOENT); }
-            return Ok(Found { pos: Pos { ns, chain }, missing: Some(c) });
+            return Ok(Found { pos: Pos { ns, chain }, missing: Some(c), file: None });
         };
         let link = match &node.inner.lock().kind { Kind::Symlink(t) => Some(t.clone()), _ => None };
         if let (Some(t), true) = (link, follow || !todo.is_empty()) {
             links += 1;
             if links > MAX_LINKS { return Err(ELOOP); }
-            if let Some(p) = own_fd(&chain, &c) {
+            if let Some(f) = own_fd(&chain, &c) {
+                let Some(p) = file_pos(&f) else {
+                    return if todo.is_empty() { Ok(Found { pos: Pos { ns, chain }, missing: None, file: Some(f) }) } else { Err(ENOTDIR) };
+                };
                 // /proc/self/fd/N is the open file itself, not its path
                 match p.floor(root) { Some(i) => floor = i, None => floor = p.chain.len() - 1 }
                 (ns, chain) = (p.ns, p.chain);
@@ -695,18 +703,18 @@ pub fn walk(root: &Pos, start: Pos, floor: usize, path: &str, follow: bool, may_
         };
         chain.push((c, l));
     }
-    Ok(Found { pos: Pos { ns, chain }, missing: None })
+    Ok(Found { pos: Pos { ns, chain }, missing: None, file: None })
 }
 
-/// `name` in the directory /proc/self/fd: where that file is.
-fn own_fd(chain: &[(String, Loc)], name: &str) -> Option<Pos> {
+/// `name` in the directory /proc/self/fd: that file.
+fn own_fd(chain: &[(String, Loc)], name: &str) -> Option<super::file::FileRef> {
     let n = chain.len();
     if n < 3 || chain[n - 1].0 != "fd" || chain[n - 3].1.node.ino != vfs::PROC_ROOT_INO.load(Relaxed) { return None; }
     let who = &chain[n - 2].0;
     let fd: usize = name.parse().ok()?;
     let files = crate::proc::with_current(|p| if who == "self" || who == "thread-self" || who.parse() == Ok(p.tgid) { Some(p.files.clone()) } else { None })?;
-    let f = files.lock().fds.get(fd)?.clone()?;
-    file_pos(&f)
+    let f = files.lock().fds.get(fd)?.clone();
+    f
 }
 
 /// Where an open file is. One opened by an ordinary task has no chain: it

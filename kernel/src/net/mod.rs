@@ -333,7 +333,7 @@ pub fn procfs(p: crate::fs::vfs::ProcFile, s: &mut String) {
         }
         P::NetTcp | P::NetTcp6 => {
             let v6 = matches!(p, P::NetTcp6);
-            let _ = writeln!(s, "  sl  local_address                         rem_address                           st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode");
+            let _ = writeln!(s, "{}st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode", table_head(v6));
             for (k, (id, cb)) in n.tcp.iter().enumerate() {
                 if cb.local.ip.is_v6() != v6 || cb.state == tcp::TcpState::Closed { continue; }
                 let uid = n.sockets.get(id).map(|so| so.uid).unwrap_or(0);
@@ -349,7 +349,7 @@ pub fn procfs(p: crate::fs::vfs::ProcFile, s: &mut String) {
         }
         P::NetUdp | P::NetUdp6 => {
             let v6 = matches!(p, P::NetUdp6);
-            let _ = writeln!(s, "  sl  local_address                         rem_address                           st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops");
+            let _ = writeln!(s, "{}st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops", table_head(v6));
             for (k, (id, so)) in n.sockets.iter().filter(|(_, so)| so.stype == socket::SOCK_DGRAM && matches!(so.domain, socket::Domain::Inet | socket::Domain::Inet6)).enumerate() {
                 if so.local.ip.is_v6() != v6 { continue; }
                 let _ = writeln!(s, "{:>4}: {}:{:04X} {}:{:04X} 07 00000000:{:08X} 00:00000000 00000000 {:>5}        0 {} 2 0000000000000000 0",
@@ -381,4 +381,10 @@ pub fn procfs(p: crate::fs::vfs::ProcFile, s: &mut String) {
         }
         _ => {}
     })
+}
+
+/// lsof (and Steam with it) knows the tables by the names of these columns,
+/// which are not the same in both.
+fn table_head(v6: bool) -> &'static str {
+    if v6 { "  sl  local_address                         remote_address                        " } else { "  sl  local_address rem_address   " }
 }

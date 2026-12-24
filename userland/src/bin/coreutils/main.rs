@@ -564,7 +564,12 @@ fn uptime(a: &[String]) -> i32 {
     let si = sys::sysinfo();
     if a.get(1).map(|s| s.as_str()) == Some("-p") { println!("up {}", time::format_duration(si.uptime_ms)); return 0; }
     let tm = time::localtime(time::now()).0;
-    println!(" {:02}:{:02}:{:02} up {},  1 user,  {} processes,  load average: 0.00, 0.00, 0.00", tm.hour, tm.min, tm.sec, time::format_duration(si.uptime_ms), si.procs);
+    let load = fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let mut l = load.split_whitespace();
+    let mut next = || l.next().unwrap_or("0.00");
+    // (someone at each terminal with a shell; there is no login record)
+    let users = 1;
+    println!(" {:02}:{:02}:{:02} up {},  {} user{},  {} processes,  load average: {}, {}, {}", tm.hour, tm.min, tm.sec, time::format_duration(si.uptime_ms), users, if users == 1 { "" } else { "s" }, si.procs, next(), next(), next());
     0
 }
 

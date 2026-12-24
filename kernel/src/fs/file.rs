@@ -183,7 +183,7 @@ fn would_block(flags: u32, b: crate::proc::Block) -> Io {
 
 pub fn read(f: &FileRef, buf: &mut [u8]) -> Io {
     // a /proc file kept open and rewound (top, mount monitors) is current again
-    let again = { let of = f.lock(); if of.offset == 0 && of.rd_seq > 0 { of.proc_src } else { None } };
+    let again = { let of = f.lock(); if of.offset == 0 && (of.rd_seq > 0 || of.map.is_some()) { of.proc_src } else { None } };
     if let Some(p) = again {
         let text = super::procfs::generate(p); // may look at this very file: not locked
         f.lock().kind = FileKind::Snapshot(text);
@@ -332,7 +332,7 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                             None => { drop(of); return would_block(flags, crate::proc::Block::Files(alloc::vec![(f.clone(), POLLIN)], 0)); }
                         }
                     }
-                    Device::Ptmx | Device::Card(_) => (Io::Done(-5), 0),
+                    Device::Ptmx | Device::Card(_) | Device::Nvidia(_) => (Io::Done(-5), 0),
                     Device::Input(i) => {
                         drop(g);
                         if buf.len() < 24 { return Io::Done(-22); }
@@ -692,6 +692,8 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
         Some(vfs::ProcFile::PidGidMap(p)) => MapFile::open(MapKind::Gid, p),
         Some(vfs::ProcFile::FaultTrace) => MapFile::open(MapKind::FaultTrace, crate::proc::current_pid()),
         Some(vfs::ProcFile::PidComm(p)) => MapFile::open(MapKind::Comm(p), p),
+        Some(vfs::ProcFile::PidOomAdj(p)) => MapFile::open(MapKind::OomAdj(p, false), p),
+        Some(vfs::ProcFile::PidOomOld(p)) => MapFile::open(MapKind::OomAdj(p, true), p),
         Some(vfs::ProcFile::PidSetgroups(p)) => MapFile::open(MapKind::Setgroups, p),
         _ => None,
     };

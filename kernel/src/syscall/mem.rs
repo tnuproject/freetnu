@@ -70,7 +70,8 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
                 let k = if k == 5 && matches!(node.inner.lock().kind, Kind::File(_)) { 0 } else { k };
                 // a RAM file mapped shared becomes a shared memory object, so
                 // every process mapping it sees the same pages
-                if k == 0 && flags & MAP_SHARED != 0 {
+                let big = |g: &crate::fs::vfs::Inner| matches!(&g.kind, Kind::File(d) if d.len() as u64 >= crate::fs::diskroot::PAGED_MIN);
+                if k == 0 && (flags & MAP_SHARED != 0 || { let g = node.inner.lock(); !g.on_disk && g.vol == 0 && big(&g) }) {
                     let mut ng = node.inner.lock();
                     if !ng.on_disk {
                         let obj = match &ng.kind { Kind::File(d) => crate::mm::shm::ShmObj::from_bytes(d), _ => None };
@@ -84,10 +85,7 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
                 let k = if k == 0 && matches!(node.inner.lock().kind, Kind::Shm(_)) { 5 } else { k };
                 match k {
                     0 => {
-                        let key = alloc::sync::Arc::as_ptr(node) as usize;
-                        let mut names = crate::mm::paging::MAP_NAMES.lock();
-                        if names.len() > 4096 { names.clear(); }
-                        names.insert(key, g.path.clone());
+                        crate::mm::paging::name_map(node, &g.path);
                         Backing::File { node: node.clone(), offset: off }
                     }
                     5 => {
@@ -96,6 +94,7 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
                             if prot & PROT_WRITE != 0 { return EPERM; }
                             name = "shared-ro"; // and mprotect may not make it so
                         }
+                        crate::mm::paging::name_map(o, &g.path);
                         Backing::Shm { obj: o.clone(), offset: off, shared: flags & MAP_SHARED != 0 }
                     }
                     1 => match crate::drivers::fbdev::info() {
@@ -290,29 +289,19 @@ fn sys_mremap(old: u64, old_len: u64, new_len: u64, flags: u64, new_addr: u64) -
 }
 
 fn sys_brk(addr: u64) -> i64 {
-    let (start, cur, sp) = proc::with_current(|p| (p.brk_start, p.brk, p.space.clone()));
-    let Some(sp) = sp else { return cur as i64 };
-    if addr == 0 || addr < start { return cur as i64; }
-    if addr > start + (1 << 36) || !user_range(addr, 0x1000) { return cur as i64; }
-    let old_end = (cur + 0xfff) & !0xfff;
-    let new_end = (addr + 0xfff) & !0xfff;
+    use core::sync::atomic::Ordering::Relaxed;
+    let Ok(sp) = space() else { return 0 };
+    let (start, cur) = (sp.brk[0].load(Relaxed), sp.brk[1].load(Relaxed));
+    if addr < start || addr > start + (1 << 36) || !user_range(addr, 0x1000) || sp.compat.load(Relaxed) && addr > 0xffff_0000 { return cur as i64; }
+    let (old_end, new_end) = (cur.next_multiple_of(0x1000), addr.next_multiple_of(0x1000));
     if new_end > old_end {
-        if !sp.range_free(old_end, new_end) {
-            // the heap VMA itself may cover it; otherwise something is in the way
-            let blocked = sp.vmas.lock().iter().any(|m| m.start < new_end && m.end > old_end && m.name != "heap");
-            if blocked { return cur as i64; }
-        }
+        if !sp.range_free(old_end, new_end) { return cur as i64; }
         let mut v = sp.vmas.lock();
-        if let Some(h) = v.iter_mut().find(|m| m.name == "heap" && m.start <= start + 0x1000 && m.start >= start.saturating_sub(0x1000)) {
-            if h.end < new_end { h.end = new_end; }
-        } else {
-            drop(v);
-            sp.add_vma(Vma { start: old_end.max(start & !0xfff), end: new_end, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "heap" });
+        match v.iter_mut().find(|m| m.end == old_end && m.start < old_end && m.name == "heap" && m.prot == PROT_READ | PROT_WRITE) {
+            Some(h) => h.end = new_end,
+            None => { drop(v); sp.add_vma(Vma { start: old_end, end: new_end, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "heap" }); }
         }
-    } else if new_end < old_end {
-        sp.unmap_pages(new_end, old_end - new_end);
-        if let Some(h) = sp.vmas.lock().iter_mut().find(|m| m.name == "heap") { if h.end > new_end && h.start <= new_end { h.end = new_end; } }
-    }
-    proc::with_current(|p| p.brk = addr);
+    } else if new_end < old_end { sp.munmap(new_end, old_end); }
+    sp.brk[1].store(addr, Relaxed);
     addr as i64
 }

@@ -99,14 +99,14 @@ pub fn renumber(old: u32, new: u32) { let mut s = SLEEPERS.lock(); if let Some(x
 
 /// `pid` was killed while asleep in the kernel: end the sleep if it allows.
 pub fn interrupt(pid: u32) {
-    if let Some(s) = SLEEPERS.lock().get_mut(&pid) { if s.intr { s.interrupted = true; } }
+    if let Some(s) = SLEEPERS.lock().get_mut(&pid) { if s.intr { s.interrupted = true; proc::mark(pid); } }
 }
 
 /// Wake every task sleeping on `chan`. Returns how many.
 pub fn kwakeup(chan: usize) -> usize {
     let mut n = 0;
     for (pid, s) in SLEEPERS.lock().iter_mut() {
-        if s.chan == chan && !s.woken { s.woken = true; n += 1; if s.kthread { mark_urgent(*pid); } }
+        if s.chan == chan && !s.woken { s.woken = true; n += 1; proc::mark(*pid); if s.kthread { mark_urgent(*pid); } }
     }
     // this CPU may go back to what it was doing: let an idle one take them
     if n > 0 { crate::arch::smp::kick_idle(); }
@@ -116,7 +116,7 @@ pub fn kwakeup(chan: usize) -> usize {
 /// Wake one task sleeping on `chan` (the one with the lowest pid).
 pub fn kwakeup_one(chan: usize) -> bool {
     for (pid, s) in SLEEPERS.lock().iter_mut() {
-        if s.chan == chan && !s.woken { s.woken = true; if s.kthread { mark_urgent(*pid); } crate::arch::smp::kick_idle(); return true; }
+        if s.chan == chan && !s.woken { s.woken = true; proc::mark(*pid); if s.kthread { mark_urgent(*pid); } crate::arch::smp::kick_idle(); return true; }
     }
     false
 }
@@ -242,7 +242,7 @@ extern "C" fn kthread_start(arg: *mut Entry) -> ! {
 pub fn exit() -> ! {
     proc::with_current(|p| {
         assert!(p.kthread, "kthread::exit called by a process");
-        p.autoreap = true;
+        p.autoreap = true; proc::runq::died();
         p.state = State::Zombie(0);
     });
     // never picked again; a later schedule() frees the stack once this CPU

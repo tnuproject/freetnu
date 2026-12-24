@@ -136,6 +136,7 @@ fn rdev_of(d: Device) -> u64 {
         Device::Ptmx => (5, 2),
         Device::Dri => (226, 0),
         Device::Card(n) => (226, n as u64),
+        Device::Nvidia(n) => (195, n as u64),
         Device::GfxTest => (10, 240),
         Device::PtyM(i) => (128 + (i as u64 >> 8), i as u64 & 0xff),
         Device::Pts(i) => (136 + (i as u64 >> 8), i as u64 & 0xff),
@@ -177,6 +178,12 @@ fn stat_file(f: &FileRef) -> Stat {
     let card = match &f.lock().kind { FileKind::Dev(d) => d.node(), _ => None };
     if let Some(n) = card { return stat_node(&n); }
     let g = f.lock();
+    // a namespace: the same number for everybody in it (nsfs)
+    if let FileKind::Dev(d) = &g.kind {
+        if let Some(ino) = d.ns().and_then(|_| d.label().split(['[', ']']).nth(1).and_then(|n| n.parse().ok())) {
+            return Stat { dev: 4, ino, nlink: 1, mode: vfs::S_IFREG | 0o444, blksize: 4096, ..Default::default() };
+        }
+    }
     let (mode, size, ino) = match &g.kind {
         FileKind::Snapshot(d) => (vfs::S_IFREG | 0o444, d.len() as i64, 0),
         FileKind::Socket(s) => (0o140000 | 0o777, 0, s.id as u64),
@@ -306,7 +313,7 @@ pub fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32)
     let mut node = match at.node() {
         Ok(n) => {
             if flags & O_CREAT != 0 && flags & O_EXCL != 0 { return EEXIST; }
-            if !follow && matches!(n.inner.lock().kind, Kind::Symlink(_)) && flags & O_PATH == 0 { return -40; }
+            if !follow && matches!(n.inner.lock().kind, Kind::Symlink(_)) && flags & O_PATH == 0 { return if flags & O_DIRECTORY != 0 { ENOTDIR } else { -40 }; }
             n
         }
         Err(ENOENT) if flags & O_CREAT != 0 => {
@@ -371,6 +378,9 @@ pub fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32)
     }
     if let Some(Device::Card(n)) = dev {
         if flags & O_PATH == 0 { return crate::compat::gfx::open(&node, n >= 128, flags & !(O_CREAT | O_EXCL | O_TRUNC)); }
+    }
+    if let Some(Device::Nvidia(n)) = dev {
+        if flags & O_PATH == 0 { return crate::compat::nvidia::open(&node, n, flags & !(O_CREAT | O_EXCL | O_TRUNC)); }
     }
     let f = file::open_node(node, path, flags & !(O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC));
     if let Some(pos) = at.pos() { f.lock().place(pos); }
@@ -1127,8 +1137,12 @@ fn sys_symlinkat(t: u64, dirfd: i64, l: u64) -> i64 {
 }
 
 fn sys_readlinkat(dirfd: i64, p: u64, buf: u64, len: u64) -> i64 {
-    let n = match upath_at(dirfd, p, false).and_then(|a| a.node()) { Ok(n) => n, Err(e) => return e };
-    let t = match &n.inner.lock().kind { Kind::Symlink(t) => t.clone(), _ => return EINVAL };
+    // without a name: the link that `dirfd` is (O_PATH | O_NOFOLLOW)
+    let empty = matches!(ustr(p), Ok(s) if s.is_empty());
+    let n = if empty {
+        match get_fd(dirfd as u64) { Ok(f) => match &f.lock().kind { FileKind::Node(n) => n.clone(), _ => return ENOENT }, Err(e) => return e }
+    } else { match upath_at(dirfd, p, false).and_then(|a| a.node()) { Ok(n) => n, Err(e) => return e } };
+    let t = match &n.inner.lock().kind { Kind::Symlink(t) => t.clone(), _ => return if empty { ENOENT } else { EINVAL } };
     let k = t.len().min(len as usize);
     match put_bytes(buf, &t.as_bytes()[..k]) { Ok(()) => k as i64, Err(e) => e }
 }

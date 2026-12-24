@@ -56,6 +56,8 @@ pub struct Socket {
     pub remote: SockAddr,
     pub bound: bool,
     pub connected: bool,
+    /// the local address was chosen by connect(), not by bind()
+    pub picked: bool,
     pub error: i64,
     pub refs: usize,
     pub uid: u32, pub pid: u32, pub gid: u32,
@@ -136,7 +138,7 @@ impl NetState {
         self.next_sock += 1;
         let local = if domain == Domain::Inet6 { SockAddr::any6() } else { SockAddr::any4() };
         self.sockets.insert(id, Socket {
-            domain, stype, proto, state: SoState::Idle, local, remote: local, bound: false, connected: false, error: 0, refs: 0,
+            domain, stype, proto, state: SoState::Idle, local, remote: local, bound: false, connected: false, picked: false, error: 0, refs: 0,
             uid, pid: 0, gid: 0, rq: VecDeque::new(), rq_bytes: 0, rcvbuf: 212_992, sndbuf: 212_992, accept_q: VecDeque::new(), backlog: 0,
             listen_parent: None, reuseaddr: false, reuseport: false, broadcast: false, bind_dev: 0, v6only: false, nodelay: false, keepalive: false, keep: tcp::Keep::default(), tcp_bufs: (0, 0), ttl: 0,
             hdrincl: false, shut_rd: false, shut_wr: false, pending_connect: false, rcvtimeo: 0, sndtimeo: 0, linger: None, pktinfo: false,
@@ -343,6 +345,9 @@ pub fn connect(s: &SocketRef, sa: &[u8], nonblock: bool) -> Io {
             // AF_UNSPEC: dissolve the association (UDP)
             let so = n.sockets.get_mut(&s.id).unwrap();
             so.connected = false;
+            so.remote = if so.domain == Domain::Inet { SockAddr::any4() } else { SockAddr::any6() };
+            // (getaddrinfo asks one socket for the source towards each address)
+            if core::mem::take(&mut so.picked) { so.local.ip = so.remote.ip; }
             return Ok(Some(0));
         }
         if so.domain == Domain::Inet && dst.ip.is_v6() { return Err(EAFNOSUPPORT); }
@@ -369,7 +374,7 @@ pub fn connect(s: &SocketRef, sa: &[u8], nonblock: bool) -> Io {
         }
         let so = n.sockets.get_mut(&s.id).unwrap();
         let v6 = want_v6(so);
-        if so.local.ip.unmap().is_unspecified() { so.local.ip = if v6 { src.mapped() } else { src }; }
+        if so.local.ip.unmap().is_unspecified() { so.local.ip = if v6 { src.mapped() } else { src }; so.picked = true; }
         so.remote = SockAddr { ip: if v6 { dip.mapped() } else { dip }, port: dst.port };
         so.connected = true;
         if stype != SOCK_STREAM { so.state = SoState::Connected; return Ok(Some(0)); }

@@ -4,3 +4,6 @@
 [submodule "kernel/compat/bsd"]
 	path = kernel/compat/bsd
 	url = https://github.com/tnuproject/freetnu-bsd
+[submodule "kernel/compat/nvidia"]
+	path = kernel/compat/nvidia
+	url = https://github.com/tnuproject/freetnu-nvidia

@@ -10,7 +10,7 @@ pub fn init() {
     for (name, p) in [
         ("meminfo", ProcFile::Meminfo), ("uptime", ProcFile::Uptime), ("cpuinfo", ProcFile::Cpuinfo),
         ("version", ProcFile::Version), ("cmdline", ProcFile::Cmdline), ("mounts", ProcFile::Mounts),
-        ("pci", ProcFile::Pci), ("wlandevs", ProcFile::WlanDevs), ("loadavg", ProcFile::Loadavg), ("sched_debug", ProcFile::SchedDebug), ("stat", ProcFile::Stat),
+        ("pci", ProcFile::Pci), ("wlandevs", ProcFile::WlanDevs), ("loadavg", ProcFile::Loadavg), ("sched_debug", ProcFile::SchedDebug), ("free_debug", ProcFile::FreeDebug), ("stat", ProcFile::Stat),
         ("filesystems", ProcFile::Filesystems), ("interrupts", ProcFile::Interrupts), ("swaps", ProcFile::Swaps), ("partitions", ProcFile::Partitions), ("rootimage", ProcFile::RootImage),
     ] {
         let _ = vfs::create(&format!("/proc/{}", name), Kind::Proc(p), 0o444, 0, 0);
@@ -80,11 +80,6 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
     let exe = show(&p.exe, p.exe_at.as_deref());
     let cwd = show(&p.cwd, p.cwd_at.as_deref());
     let proot = match &p.view { Some(v) => show("/", Some(&v.root)), None => String::from("/") };
-    let fds: Vec<(usize, String)> = p.files.lock().fds.iter().enumerate().filter_map(|(i, f)| {
-        let f = f.as_ref()?;
-        let (d, at) = (crate::fs::file::describe(f), f.lock().at.clone());
-        Some((i, if at.is_some() || d.starts_with('/') { show(&d, at.as_deref()) } else { d }))
-    }).collect();
     let spaces = ns::ids(p);
     drop(procs);
     let dir = Node::new_dir(0o555, uid, gid);
@@ -113,6 +108,8 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
         add("statm", Kind::Proc(ProcFile::PidStatm(pid)), 0o444);
         add("io", Kind::Proc(ProcFile::PidIo(pid)), 0o400);
         add("oom_score", Kind::Proc(ProcFile::PidAuxZero(pid)), 0o444);
+        add("oom_score_adj", Kind::Proc(ProcFile::PidOomAdj(pid)), 0o644);
+        add("oom_adj", Kind::Proc(ProcFile::PidOomOld(pid)), 0o644);
         add("loginuid", Kind::Proc(ProcFile::PidOom(pid)), 0o444);
         m.insert(String::from("stack"), Node::new(Kind::Proc(ProcFile::PidStack(pid)), 0o400, 0, 0));
         let ns = Node::new_dir(0o511, uid, gid);
@@ -122,21 +119,42 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
             }
         }
         m.insert(String::from("ns"), ns);
-        let fd = Node::new_dir(0o500, uid, gid);
-        if let Kind::Dir(fm) = &mut fd.inner.lock().kind {
-            for (i, d) in fds { fm.insert(format!("{}", i), Node::new(Kind::Symlink(d), 0o700, uid, gid)); }
+        // the descriptors, the threads: filled in when somebody goes there
+        for (n, vol, mode) in [("fd", FDS, 0o500), ("fdinfo", FDINFO, 0o555), ("task", TASKS, 0o555)] {
+            let d = Node::new_dir(mode, uid, gid);
+            { let mut t = d.inner.lock(); (t.loaded, t.vol, t.disk) = (false, vol, pid); }
+            m.insert(String::from(n), d);
         }
-        m.insert(String::from("fd"), fd);
-        // the threads: filled in when somebody goes there
-        let task = Node::new_dir(0o555, uid, gid);
-        { let mut t = task.inner.lock(); (t.loaded, t.vol, t.disk) = (false, TASKS, pid); }
-        m.insert(String::from("task"), task);
     }
     Some(dir)
 }
 
-/// The `vol` of a /proc/PID/task directory; `disk` is the process.
+/// The `vol` of a /proc/PID/task, fd or fdinfo directory; `disk` is the process.
 pub const TASKS: u16 = u16::MAX;
+const FDS: u16 = u16::MAX - 1;
+pub const FDINFO: u16 = u16::MAX - 2;
+
+pub fn load_dir(dir: &Node, vol: u16) { if vol == TASKS { load_tasks(dir) } else { load_fds(dir, vol == FDINFO) } }
+
+/// /proc/PID/fd: links to what is open; fdinfo: a text about each.
+fn load_fds(dir: &Node, info: bool) {
+    let (pid, uid, gid) = { let g = dir.inner.lock(); (g.disk, g.uid, g.gid) };
+    let (files, view) = {
+        let p = crate::proc::PROCS.lock();
+        (p.get(&pid).map(|p| p.files.clone()), p.get(&crate::proc::current_pid()).and_then(|c| c.view.clone()))
+    };
+    let fds: Vec<(usize, crate::fs::file::FileRef)> = files.map_or(Vec::new(), |f| f.lock().fds.iter().enumerate().filter_map(|(i, f)| Some((i, f.as_ref()?.clone()))).collect());
+    let made: Vec<(String, alloc::sync::Arc<Node>)> = fds.into_iter().map(|(i, f)| {
+        let n = if info { Node::new(Kind::Proc(ProcFile::PidFdInfo(pid, i as u32)), 0o400, uid, gid) } else {
+            let (d, at) = (crate::fs::file::describe(&f), f.lock().at.clone());
+            Node::new(Kind::Symlink(if at.is_some() || d.starts_with('/') { super::mount::show_path(&d, at.as_deref(), view.as_deref()) } else { d }), 0o700, uid, gid)
+        };
+        (format!("{}", i), n)
+    }).collect();
+    let mut g = dir.inner.lock();
+    g.loaded = true;
+    if let Kind::Dir(m) = &mut g.kind { m.extend(made); }
+}
 
 /// /proc/PID/task: a directory for each thread.
 pub fn load_tasks(dir: &Node) {
@@ -330,6 +348,20 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
         },
         ProcFile::FaultTrace => s.push_str(if crate::trap::TRACE_FAULTS.load(core::sync::atomic::Ordering::Relaxed) { "1\n" } else { "0\n" }),
         ProcFile::PidAuxZero(_) => s.push_str("0\n"),
+        ProcFile::PidOomAdj(pid) => { let v = crate::proc::oom_adj(pid); let _ = writeln!(s, "{}", v); }
+        ProcFile::PidOomOld(pid) => { let v = crate::proc::oom_adj(pid); let _ = writeln!(s, "{}", if v == 1000 { 15 } else { v * 17 / 1000 }); }
+        ProcFile::PidFdInfo(pid, fd) => {
+            let files = crate::proc::PROCS.lock().get(&pid).map(|p| p.files.clone());
+            let Some(f) = files.and_then(|f| f.lock().fds.get(fd as usize).cloned().flatten()) else { return Vec::new() };
+            let (pos, flags) = { let g = f.lock(); (g.offset, g.flags) };
+            let ino = super::file::node_of(&f).map_or(0, |n| n.ino);
+            let _ = write!(s, "pos:\t{}\nflags:\t0{:o}\nmnt_id:\t1\nino:\t{}\n", pos, flags, ino);
+            if let Ok((p, _)) = crate::syscall::pidfd::of(&f) {
+                let n = crate::proc::ns::show(p);
+                let n = if crate::proc::PROCS.lock().contains_key(&p) { n as i64 } else { -1 };
+                let _ = write!(s, "Pid:\t{}\nNSpid:\t{}\n", n, n);
+            }
+        }
         ProcFile::PidOom(_) => s.push_str("4294967295\n"), // loginuid: not set
         ProcFile::PidIo(_) => s.push_str("rchar: 0\nwchar: 0\nsyscr: 0\nsyscw: 0\nread_bytes: 0\nwrite_bytes: 0\ncancelled_write_bytes: 0\n"),
         ProcFile::PidLimits(pid) => {
@@ -375,9 +407,11 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
                                 let w = if v.prot & 2 != 0 { 'w' } else { '-' };
                                 let x = if v.prot & 4 != 0 { 'x' } else { '-' };
                                 let file = crate::mm::paging::map_name(&v.backing);
-                                let off = match &v.backing { crate::mm::paging::Backing::File { offset, .. } => *offset, _ => 0 };
+                                use crate::mm::paging::Backing;
+                                let off = match &v.backing { Backing::File { offset, .. } | Backing::Shm { offset, .. } | Backing::Dev { offset, .. } => *offset, _ => 0 };
+                                let shared = matches!(&v.backing, Backing::Shm { shared: true, .. } | Backing::Dev { .. } | Backing::Phys { .. });
                                 let name = match (v.name, &file) { (_, Some(f)) => f.as_str(), ("stack", _) => "[stack]", ("heap", _) => "[heap]", ("elf", _) => pr.exe.as_str(), _ => "" };
-                                let _ = writeln!(s, "{:012x}-{:012x} {}{}{}p {:08x} 00:00 0          {}", v.start, v.end, r, w, x, off, name);
+                                let _ = writeln!(s, "{:012x}-{:012x} {}{}{}{} {:08x} 00:00 0          {}", v.start, v.end, r, w, x, if shared { 's' } else { 'p' }, off, name);
                             }
                         }
                     }
@@ -387,6 +421,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
         }
         ProcFile::WlanDevs => { s.push_str(&crate::drivers::wlan::proc_text()); }
         ProcFile::SchedDebug => s.push_str(&crate::proc::sched_debug()),
+        ProcFile::FreeDebug => s.push_str(&crate::mm::pmm::check_free()),
         ProcFile::Loadavg => {{
             use core::sync::atomic::Ordering::Relaxed;
             for l in &crate::proc::LOAD { let v = l.load(Relaxed) + 10; let _ = write!(s, "{}.{:02} ", v >> 11, (v & 2047) * 100 >> 11); }

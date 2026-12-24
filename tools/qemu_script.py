@@ -26,7 +26,7 @@ def main():
     if "--out" in a: out = a[a.index("--out") + 1]
     if "--qemu-args" in a: extra = shlex.split(a[a.index("--qemu-args") + 1])
     sport = int(os.environ.get("QS_PORT", "4555")); mport = sport + 1
-    cmd = ["qemu-system-x86_64", "-M", "q35", "-m", "2G", "-display", "none", "-no-reboot",
+    cmd = [os.environ.get("QEMU", "qemu-system-x86_64"), "-M", "q35", "-m", "2G", "-display", "none", "-no-reboot",
            "-serial", f"tcp:127.0.0.1:{sport},server=on,wait=on",
            "-monitor", f"tcp:127.0.0.1:{mport},server=on,wait=off"]
     if iso != "none": cmd += ["-cdrom", iso]

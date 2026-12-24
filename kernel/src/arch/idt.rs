@@ -1405,7 +1405,10 @@ global_asm!(
 #[derive(Clone, Copy)]
 struct Gate { off_lo: u16, sel: u16, ist: u8, attr: u8, off_mid: u16, off_hi: u32, _z: u32 }
 
-static mut IDT: [Gate; 256] = [Gate { off_lo: 0, sel: 0, ist: 0, attr: 0, off_mid: 0, off_hi: 0, _z: 0 }; 256];
+/// (in one page: see gdt.rs)
+#[repr(C, align(4096))]
+struct Idt([Gate; 256]);
+static mut IDT: Idt = Idt([Gate { off_lo: 0, sel: 0, ist: 0, attr: 0, off_mid: 0, off_hi: 0, _z: 0 }; 256]);
 
 extern "C" { static isr_table: [u64; 256]; }
 
@@ -1414,7 +1417,7 @@ struct Dtr { limit: u16, base: u64 }
 
 pub fn init() {
     unsafe {
-        let idt = &mut *(&raw mut IDT);
+        let idt = &mut (*(&raw mut IDT)).0;
         for i in 0..256 {
             let h = isr_table[i];
             // int3 and int 0x80 (the i386 system call) are allowed from ring 3

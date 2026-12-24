@@ -141,6 +141,28 @@ fn image_for(d: &PciDevice) -> Option<String> {
 /// the display stays on the firmware framebuffer: nothing is taken from it
 /// before a driver has attached.
 pub fn load_driver() -> Result<(), i64> {
+    let r = load_display_driver();
+    load_nvidia();
+    r
+}
+
+/// The GPU that is not the display's in a laptop with two (Optimus), or an
+/// NVIDIA card of its own: NVIDIA's driver runs it if the system has the
+/// firmware that belongs to it (package nvidia-driver). Without it nothing
+/// is loaded, and the GPU can be powered down.
+fn load_nvidia() {
+    if matches!(policy(), Policy::Safe) || crate::cmdline_arg("nvidia") == Some("off") { return; }
+    if !GPUS.lock().iter().any(|g| g.pci.vendor == 0x10DE) { return; }
+    let dir = format!("/lib/firmware/nvidia/{}", crate::compat::nvidia::VERSION);
+    if vfs::lookup(&dir, true).is_err() {
+        crate::klog!("gpu: an NVIDIA GPU is not used: {} is missing (invidio, or the package nvidia-driver)", dir);
+        return;
+    }
+    if crate::kmod::loaded("nvidia") || crate::kmod::load("nvidia").is_err() { return; }
+    let _ = crate::kmod::load("nvidia-modeset");
+}
+
+fn load_display_driver() -> Result<(), i64> {
     let name = match policy() {
         Policy::Safe => { crate::klog!("gpu: safe graphics: no driver image is loaded"); return Ok(()); }
         Policy::Force(n) => String::from(n),
@@ -163,16 +185,17 @@ pub fn load_driver() -> Result<(), i64> {
 }
 
 /// The driver failed while it started: the display controllers are kept from
-/// interrupting and from reaching memory, and nobody drives them.
-pub fn give_up() {
-    let list: Vec<PciDevice> = pci::DEVICES.lock().iter().filter(|d| d.class == 3).copied().collect();
+/// interrupting and from reaching memory, and nobody drives them. `nvidia`:
+/// it was NVIDIA's driver, the display of another GPU goes on.
+pub fn give_up(nvidia: bool) {
+    let list: Vec<PciDevice> = pci::DEVICES.lock().iter().filter(|d| d.class == 3 && (!nvidia || d.vendor == 0x10DE)).copied().collect();
     for d in list {
         super::irq::drop_device(&d);
         let c = pci::read32(d.bus, d.dev, d.func, 4) & 0xffff;
         pci::write32(d.bus, d.dev, d.func, 4, c & !4 | 0x400);
         unbind(&d);
     }
-    crate::klog!("gpu: the display stays on the firmware framebuffer");
+    if !nvidia { crate::klog!("gpu: the display stays on the firmware framebuffer"); }
 }
 
 /// The display controller the firmware lit the screen with.
@@ -458,6 +481,7 @@ pub fn attr_write(id: u16, data: &[u8]) -> i64 {
             let gpus = GPUS.lock();
             let Some(g) = gpus.get(gi) else { return -19 };
             if g.boot { return -16; } // the display hangs off it
+            if bound_driver(&g.pci) == Some("nvidia") { return -16; } // its driver decides
             let state = match s { "auto" => 3, "on" => 0, _ => return -22 };
             // audio function first when going down, GPU first when coming up
             let mut f = functions(&g.pci);
@@ -487,6 +511,8 @@ pub fn report() -> String {
     let fb = crate::drivers::fbdev::info().is_some();
     s.push_str(if fb { "drivers: simpledrm" } else { "drivers:" });
     let mut names: Vec<&str> = BOUND.lock().iter().map(|(n, _)| *n).collect();
+    // (an image that waits for its firmware: invidio installs that)
+    if vfs::lookup("/lib/modules/freetnu/nvidia.kmod", true).is_ok() { names.push("nvidia"); }
     names.sort(); names.dedup();
     for n in names { if n != "simpledrm" { s.push(' '); s.push_str(n); } }
     s.push('\n');
@@ -498,6 +524,7 @@ pub fn report() -> String {
             g.pci.bus, g.pci.dev, g.pci.func, g.vendor, g.pci.vendor, g.pci.device, g.family, g.gen, g.boot as u8, st,
             bound_driver(&g.pci).unwrap_or(if g.boot && fb { "simpledrm" } else { "none" }));
     }
+    s.push_str(&crate::compat::nvidia::report());
     let bl = BL.lock();
     let m = match bl.method { Method::None => "none", Method::PwmSpt => "pch-pwm", Method::PwmCnp => "pch-pwm-cnp", Method::Dpcd { .. } => "edp-aux-dpcd" };
     let _ = writeln!(s, "backlight: method={} level={} max={}", m, bl.level, bl.max);

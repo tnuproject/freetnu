@@ -37,7 +37,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     if (v < 32 || v == 0x80) && tf.from_user() && proc::current_dead() { return finish(frame); }
     let bsp = crate::arch::smp::id() == 0;
     // devices; not page faults or the CPUs' calls to each other
-    if (0x90..=0xCF).contains(&v) { proc::event(); }
+    if (0x90..=0xCF).contains(&v) { proc::device_event(); }
     if v == 32 && bsp { proc::tick_event(); }
     if v == 32 { crate::arch::smp::account_tick(); }
     // interrupts of devices and the tick run on the stack of whatever task
@@ -235,7 +235,7 @@ fn report_fault(tf: &TrapFrame, sig: u32, addr: u64, killed: bool) {
     let rip = tf.rip;
     let place = proc::with_current(|p| p.space.as_ref().and_then(|sp| sp.vmas.lock().iter().find(|m| m.start <= rip && rip < m.end)
         .map(|m| match (crate::mm::paging::map_name(&m.backing), &m.backing) {
-            (Some(n), crate::mm::paging::Backing::File { offset, .. }) => alloc::format!(" in {}+{:#x}", n, rip - m.start + offset),
+            (Some(n), crate::mm::paging::Backing::File { offset, .. } | crate::mm::paging::Backing::Shm { offset, .. }) => alloc::format!(" in {}+{:#x}", n, rip - m.start + offset),
             _ => alloc::format!(" in [{}]+{:#x}", m.name, rip - m.start),
         })));
     if let Some(pl) = place { extra.push_str(&pl); }
@@ -251,7 +251,7 @@ fn report_fault(tf: &TrapFrame, sig: u32, addr: u64, killed: bool) {
             let Some(ph) = crate::mm::paging::translate(sp.pml4, a) else { break };
             let v = unsafe { *(crate::mm::phys_to_virt(ph & !7) as *const u64) };
             if let Some(m) = vmas.iter().find(|m| m.start <= v && v < m.end && m.prot & 4 != 0) {
-                if let (Some(n), crate::mm::paging::Backing::File { offset, .. }) = (crate::mm::paging::map_name(&m.backing), &m.backing) {
+                if let (Some(n), crate::mm::paging::Backing::File { offset, .. } | crate::mm::paging::Backing::Shm { offset, .. }) = (crate::mm::paging::map_name(&m.backing), &m.backing) {
                     out.push(alloc::format!("{}+{:#x}", n.rsplit('/').next().unwrap_or(&n), v - m.start + offset));
                 } else if m.name == "elf" {
                     out.push(alloc::format!("[elf]+{:#x}", v - m.start));

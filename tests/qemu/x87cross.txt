@@ -1,0 +1,12 @@
+# a long double across two pages (tests/progs/x87cross.c): fails on the emulated CPU of QEMU 11.1.4 and older
+#   tests/progs/build.sh; QS_PORT=4690 python3 tools/qemu_script.py build/freetnu.iso tests/qemu/x87cross.txt --out build/test/x87cross.log --qemu-args "-cpu max -drive file=build/test/progs/progs.img,format=raw,if=ide,index=1"
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/p; mount /dev/sda /mnt/p; /mnt/p/x87cross; echo E"ND"\n
+WAIT x87cross: ok
+WAIT END
+SEND poweroff\n
+SLEEP 2

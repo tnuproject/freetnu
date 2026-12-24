@@ -28,6 +28,8 @@ pub trait DevFile: Send + Sync {
     fn node(&self) -> Option<Arc<super::vfs::Node>> { None }
     /// The `struct file` of OpenBSD's code behind this file, or 0.
     fn bsd_file(&self) -> usize { 0 }
+    /// NVIDIA's driver: the minor number and the driver's own file.
+    fn nv_file(&self) -> Option<(u8, usize)> { None }
     /// A process (pidfd_open).
     fn pidfd(&self) -> Option<&crate::syscall::pidfd::PidFile> { None }
     /// A namespace (/proc/PID/ns).
