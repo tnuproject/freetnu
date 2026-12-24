@@ -682,7 +682,7 @@ fn sys_unshare(flags: u64) -> i64 {
     if flags & (proc::CLONE_NEWNS | proc::CLONE_NEWUSER | proc::ns::ALL) != 0 {
         match proc::new_namespaces(flags) { Ok(s) => proc::with_current(|p| s.enter(p)), Err(e) => return e }
     }
-    if flags & (proc::CLONE_FS | proc::CLONE_NEWNS) != 0 { proc::with_current(|p| p.own_fs = true); }
+    if flags & (proc::CLONE_FS | proc::CLONE_NEWNS | proc::CLONE_NEWUSER) != 0 { proc::with_current(|p| proc::own_fs(p)); }
     if flags & proc::CLONE_FILES != 0 {
         let own = proc::with_current(|p| p.files.clone()).lock().duplicate();
         let old = proc::with_current(|p| core::mem::replace(&mut p.files, own));
@@ -1010,6 +1010,7 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
     proc::exec_signals(tgid);
     timers::forget(tgid, true);
     proc::fxrstor_from(&proc::fresh_fpu());
+    proc::exec_fs();
     proc::vfork_release(pid);
     crate::ptrace::execed(was);
     *tf = TrapFrame {

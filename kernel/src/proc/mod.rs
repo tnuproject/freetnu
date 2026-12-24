@@ -144,8 +144,8 @@ pub struct Process {
     pub args_at: (u64, u64, u64),
     /// somebody looks into it (ptrace)
     pub trace: Option<Box<crate::ptrace::Trace>>,
-    /// it does not share directory, root and umask with its process (unshare)
-    pub own_fs: bool,
+    /// tasks with the same number share directory, root and umask (CLONE_FS)
+    pub fs_group: u32,
     /// pidfds of it share this
     pub pidfd: Option<Arc<crate::syscall::pidfd::PidFile>>,
     /// nice value; SCHED_OTHER, FIFO, RR, BATCH, IDLE; real-time priority
@@ -387,7 +387,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         pid, tgid: pid, ppid: 0, pgid: pid, sid: pid, uid: 0, ruid: 0, suid: 0, gid: 0, rgid: 0, groups: Vec::new(),
         name: String::from(name), exe: String::new(), cmdline: Vec::new(),
         state: State::Ready, gate: Mutex::new(Gate::default()), kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), view: None, cwd_at: None, exe_at: None,
-        umask: 0o022, nofile: (DEF_FDS, MAX_FDS), start_ms: pit::uptime_ms(), cpu_us: 0, child_us: 0, dead_us: 0, stop: 0, report: 0, done: None, robust: 0, args_at: (0, 0, 0), trace: None, own_fs: false, pidfd: None, nice: 0, policy: 0, rtprio: 0, cpus: !0, persona: 0, limits: LIMITS, seccomp: None, deadline: 0, opening: None,
+        umask: 0o022, nofile: (DEF_FDS, MAX_FDS), start_ms: pit::uptime_ms(), cpu_us: 0, child_us: 0, dead_us: 0, stop: 0, report: 0, done: None, robust: 0, args_at: (0, 0, 0), trace: None, fs_group: 0, pidfd: None, nice: 0, policy: 0, rtprio: 0, cpus: !0, persona: 0, limits: LIMITS, seccomp: None, deadline: 0, opening: None,
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: 0, interrupted: false,
         autoreap: false, exit_signal: 17, vfork_parent: 0, on_cpu: 0, home: 0, c32: Compat::default(),
         cred: cred::Cred::root(), userns: None, ns: ns::Set::default(), numbers: ns::Numbers::none(), pdeath: 0, dumpable: 1, oom_adj: 0, oom_min: 0, subreaper: false,
@@ -504,7 +504,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
     let birth = spaces.as_ref().map_or_else(|| parent.ns.birth(), |s| s.set.birth());
     let thread = flags & CLONE_THREAD != 0;
     if thread && parent.ns.kids.is_some() { return -22; }
-    let share_vm = flags & CLONE_VM != 0 && flags & CLONE_VFORK == 0;
+    let share_vm = flags & CLONE_VM != 0;
     let space = if share_vm { parent.space.clone() } else {
         match parent.space.as_ref().and_then(|s| s.clone_user()) { Some(s) => Some(Arc::new(s)), None => return -12 }
     };
@@ -534,7 +534,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         state: State::Ready, gate: Mutex::new(Gate::default()), kstack, frame, space,
         files: if flags & CLONE_FILES != 0 { parent.files.clone() } else { parent.files.lock().duplicate() },
         cwd: parent.cwd.clone(), view: parent.view.clone(), cwd_at: parent.cwd_at.clone(), exe_at: parent.exe_at.clone(), umask: parent.umask, nofile: parent.nofile,
-        start_ms: pit::uptime_ms(), cpu_us: 0, child_us: 0, dead_us: 0, stop: 0, report: 0, done: None, robust: 0, args_at: parent.args_at, trace: None, own_fs: thread && flags & CLONE_FS == 0, pidfd: None, nice: parent.nice, policy: parent.policy, rtprio: parent.rtprio, cpus: parent.cpus, persona: parent.persona, limits: parent.limits, seccomp: parent.seccomp.clone(), deadline: 0, opening: None,
+        start_ms: pit::uptime_ms(), cpu_us: 0, child_us: 0, dead_us: 0, stop: 0, report: 0, done: None, robust: 0, args_at: parent.args_at, trace: None, fs_group: if flags & CLONE_FS != 0 { parent.fs_group } else { new_fs_group() }, pidfd: None, nice: parent.nice, policy: parent.policy, rtprio: parent.rtprio, cpus: parent.cpus, persona: parent.persona, limits: parent.limits, seccomp: parent.seccomp.clone(), deadline: 0, opening: None,
         fpu, fs_base,
         sig: parent.sig.inherit(), clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 },
         futex_woken: 0, interrupted: false, autoreap: thread,
@@ -1366,12 +1366,23 @@ pub fn list(out: &mut [ProcInfo]) -> usize {
     n
 }
 
-/// Directory, root and umask belong to the process, all its threads (as the
-/// C library makes them), except one that asked for its own.
+/// Directory, root and umask belong to everybody created with CLONE_FS: the
+/// threads of a process, and children that asked for it (a browser's sandbox
+/// changes its root from such a child).
 pub fn with_fs(f: impl Fn(&mut Process)) {
     let mut procs = PROCS.lock();
-    let me = current_pid();
-    let Some((tgid, own)) = procs.get(&me).map(|p| (p.tgid, p.own_fs)) else { return };
-    if own { if let Some(p) = procs.get_mut(&me) { f(p); } return; }
-    for p in procs.values_mut().filter(|p| p.tgid == tgid && !p.own_fs && !matches!(p.state, State::Zombie(_))) { f(p); }
+    let Some(group) = procs.get(&current_pid()).map(|p| p.fs_group) else { return };
+    for p in procs.values_mut().filter(|p| p.fs_group == group && !matches!(p.state, State::Zombie(_))) { f(p); }
+}
+static FS_GROUP: AtomicU32 = AtomicU32::new(1);
+fn new_fs_group() -> u32 { FS_GROUP.fetch_add(1, Ordering::Relaxed) }
+/// From now on the task has a directory, root and umask of its own.
+pub fn own_fs(p: &mut Process) { p.fs_group = new_fs_group(); }
+/// execve: a new program shares them with no other process.
+pub fn exec_fs() {
+    let mut procs = PROCS.lock();
+    let Some((tgid, group)) = procs.get(&current_pid()).map(|p| (p.tgid, p.fs_group)) else { return };
+    if procs.values().any(|p| p.fs_group == group && p.tgid != tgid && !matches!(p.state, State::Zombie(_))) {
+        if let Some(p) = procs.get_mut(&current_pid()) { own_fs(p); }
+    }
 }
