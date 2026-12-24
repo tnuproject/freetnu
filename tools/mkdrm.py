@@ -3,8 +3,8 @@
 
 usage: tools/mkdrm.py --kernel KERNEL --out DIR [--work DIR] [IMAGE...]
   KERNEL   the kernel binary the images are for
-  DIR      gets drm.kmod, the drivers (i915, radeon, amdgpu, bochs, xe) and
-           modules.pci, which says which card wants which
+  DIR      gets drm.kmod, the drivers (i915, radeon, amdgpu, bochs, xe,
+           nouveau) and modules.pci, which says which card wants which
   IMAGE    only these (drm is always made)
 
 drm.kmod is OpenBSD's port of Linux's DRM core with the glue in
@@ -26,6 +26,7 @@ IMAGES = {
     "amdgpu": (["amdgpu"], ["amdgpu_entry"], []),
     "bochs": ([], ["bochs_drm"], []),
     "xe": ([], ["xe_entry", "xe_stubs", "linux_drm"], []),
+    "nouveau": ([], ["nouveau_entry", "linux_drm"], []),
 }
 # an image is position independent, unlike OpenBSD's kernel, and has the
 # hardening of the rest of the C in the kernel (kernel/build.rs)
@@ -50,7 +51,7 @@ def from_linux(name):
     return out
 
 def stale(obj, tool_time):
-    """Does the object have to be made (again)?"""
+    """Does the object have to be made (again)? tool_time: of what the command line comes from."""
     dep = obj[:-2] + ".d"
     if not os.path.exists(obj) or not os.path.exists(dep): return True
     t = os.path.getmtime(obj)
@@ -83,8 +84,9 @@ def main():
     for n in names:
         groups, glue, other = IMAGES[n]
         objs[n] = []
-        lx, flags, own, pre = from_linux(n), CFLAGS, inc, ""
+        lx, flags, own, pre, since = from_linux(n), CFLAGS, inc, "", tool_time
         if lx:
+            since = max(since, os.path.getmtime(os.path.join(SRC, "fromlinux", n + ".build")))
             # its headers come before OpenBSD's of the same name, and what
             # it shares with another driver is compiled again its way
             other, pre = lx["file"], n + "+"
@@ -93,7 +95,7 @@ def main():
         for f, extra in ([(f, []) for g in groups for f in lists[g]] + [(f"{GLUE}/{g}.c", STRICT) for g in glue] + [(f, []) for f in other]):
             obj = d.obj_name(work, f) if f.startswith(d.DRM + "/") and not lx else f"{work}/obj/{pre}{f.replace('/', '_')[:-2]}.o"
             objs[n].append(obj)
-            if not stale(obj, tool_time): continue
+            if not stale(obj, since): continue
             path = os.path.join(d.COPY, f[len(d.DRM) + 1:]) if f.startswith(d.DRM + "/") else os.path.join(SRC, f)
             jobs.append((f, obj, [d.CLANG, "-c", path, "-o", obj, "-MD", "-MF", obj[:-2] + ".d", f"-ffile-prefix-map={d.COPY}=drm",
                                   f"-ffile-prefix-map={SRC}=sys"] + flags + own + (["-msse", "-msse2"] if f in hard else []) + extra))

@@ -87,6 +87,17 @@ headers and no code. `tests/qemu/xe.txt` then loads the driver and runs
 and a batch that hangs. What a real card would not accept is printed as
 `xe: ERROR`.
 
+NVIDIA's cards of the Kepler generation (the `nouveau` driver) have
+`dev-testnv.c`: `-device nvidia-test`, with a video BIOS made on the spot, timers,
+interrupts, page tables, channels with semaphores and a copy engine, a monitor
+that answers over I2C, and a display that shows its picture in a console of
+QEMU's (`id=nv`, then `screendump FILE nv` in the monitor). It draws nothing by
+itself. `tests/qemu/nouveau.txt` loads the driver and runs
+`tests/progs/nouveautest.c`: copies both ways, more buffers than the card has
+memory, the older and the newer way to hand in commands, page flips and a cursor.
+Driver mistakes are printed as `nv: ERROR`. Newer cards need NVIDIA's firmware on
+the card, which nothing here simulates.
+
 USB devices that fail have `dev-testkbd.c`, a keyboard whose first `fail=N`
 control transfers end in an error and whose every `ioerr=N`th or `stall=N`th
 report does too. It prints what its lamps show. `tests/qemu/usb.txt` puts

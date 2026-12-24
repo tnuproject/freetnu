@@ -1,0 +1,25 @@
+# nouveau on the simulated Kepler card of devices/dev-testnv.c (docs/testing.md), on the minimal ISO:
+#   -m 4G -vga vmware -device nvidia-test,addr=0x10
+# /dev/sda has build/kmods/{drm,nouveau}.kmod, modules.pci and nouveautest
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d /lib/modules/freetnu; mount /dev/sda /mnt/d; cp /mnt/d/kmods/* /lib/modules/freetnu/; echo A"0"\n
+WAIT A0
+SEND echo nouveau > /proc/sys/kernel/kmod_load; dmesg | grep -c "bound to nouveau"; ls /dev/dri; echo A"1" $?\n
+WAIT renderD128
+WAIT A1 0
+SEND cat /sys/class/drm/card0-HDMI-A-1/status; echo A"2" $?\n
+WAIT connected
+WAIT A2 0
+SEND /mnt/d/nouveautest; echo A"3" $?\n
+WAIT checks passed
+WAIT A3 0
+# twice at once: two channels, two address spaces
+SEND /mnt/d/nouveautest > /tmp/1 & /mnt/d/nouveautest > /tmp/2; wait; tail -n1 /tmp/1 /tmp/2; echo A"4"\n
+WAIT A4
+SEND dmesg | grep -cE "PANIC|Page Fault|KERNEL BUG|WARNING|timeout"; echo A"5"\n
+WAIT 0
+WAIT A5

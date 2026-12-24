@@ -21,7 +21,8 @@ drawn by it, resolutions can be changed, and external screens work.
 | Intel Lunar Lake, Battlemage and later | `xe` | tested with a simulated chip only |
 | AMD, GCN and later | `amdgpu` | not tested on a real card |
 | ATI/AMD, older | `radeon` | not tested on a real card |
-| NVIDIA, Turing (GTX 16, RTX 20) and later | `nvidia-open`, `nvidia`, `nouveau` | being worked on |
+| NVIDIA, Turing (GTX 16, RTX 20) and later | `nvidia-open`, `nvidia` | being worked on |
+| NVIDIA, any | `nouveau` | tested with a simulated card only |
 
 The kernel chooses the driver by itself. `invidio` shows which one runs and
 changes it:
@@ -37,6 +38,11 @@ not start with the first; `invidio` says why it did not.
 
     sudo invidio setup --driver nvidia-open
     sudo invidio setup --driver nvidia      # changes with the next restart
+
+`nouveau` is the community's driver, for older NVIDIA cards too. The kernel uses
+it once its firmware is there, and only for the chip that drives the screen:
+
+    sudo tpkg install nouveau-firmware
 
 **If the screen stays black**, start with the entry *safe graphics* of the boot
 menu. No driver is loaded then. Repair from there:

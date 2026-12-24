@@ -438,6 +438,9 @@ fn read_image(name: &str) -> Result<Vec<u8>, Refusal> { read_trusted(&format!("{
 
 /// A file of the image directory under the same rule (the table that says
 /// which image a PCI device needs is as trusted as the images).
+/// There is an image of this name (whether it can be loaded is another question).
+pub fn exists(name: &str) -> bool { crate::fs::vfs::lookup(&format!("{}/{}.kmod", DIR, name), true).is_ok() }
+
 pub fn read_table(file: &str) -> Option<Vec<u8>> { read_trusted(file).ok() }
 
 fn read_trusted(file: &str) -> Result<Vec<u8>, Refusal> { read_trusted_at(&format!("{}/{}", DIR, file), MAX_FILE) }
@@ -676,6 +679,8 @@ pub fn image_of(at: u64) -> Option<(String, u64)> {
 
 /// The end of the task `give_up` was about.
 pub extern "C" fn abandon() -> ! {
+    extern "C" { fn freetnu_survived(); }
+    unsafe { freetnu_survived(); }
     crate::proc::exit_current(1);
     unsafe { crate::kthread::leave(); }
 }

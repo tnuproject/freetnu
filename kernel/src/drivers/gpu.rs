@@ -128,7 +128,16 @@ pub fn export_symbols() {
 
 /// The image for a PCI device, from /lib/modules/freetnu/modules.pci
 /// (`vvvv:dddd name` per line, written with the images at build time).
+/// NVIDIA's are not listed one by one: nouveau looks at the chip itself. It
+/// has run on a simulated card only, so it is used where someone asked for it:
+/// with the package nouveau-firmware (or `gfx=nouveau`), and without NVIDIA's
+/// own driver.
 fn image_for(d: &PciDevice) -> Option<String> {
+    if d.vendor == 0x10DE {
+        let theirs = crate::cmdline_arg("nvidia") != Some("off") && vfs::lookup(&nvidia_dir(), true).is_ok();
+        let asked = vfs::lookup("/lib/firmware/nvidia/tu102", true).is_ok();
+        return if theirs || !asked || !crate::kmod::exists("nouveau") { None } else { Some(String::from("nouveau")) };
+    }
     let table = crate::kmod::read_table("modules.pci")?;
     let want = format!("{:04x}:{:04x}", d.vendor, d.device);
     core::str::from_utf8(&table).ok()?.lines().find_map(|l| {
@@ -148,6 +157,8 @@ pub fn load_driver() -> Result<(), i64> {
     r
 }
 
+fn nvidia_dir() -> String { format!("/lib/firmware/nvidia/{}", crate::compat::nvidia::VERSION) }
+
 /// The GPU that is not the display's in a laptop with two (Optimus), or an
 /// NVIDIA card of its own: NVIDIA's driver runs it if the system has the
 /// firmware that belongs to it (package nvidia-driver). Without it nothing
@@ -155,7 +166,8 @@ pub fn load_driver() -> Result<(), i64> {
 fn load_nvidia() {
     if matches!(policy(), Policy::Safe) || crate::cmdline_arg("nvidia") == Some("off") { return; }
     if !GPUS.lock().iter().any(|g| g.pci.vendor == 0x10DE) { return; }
-    let dir = format!("/lib/firmware/nvidia/{}", crate::compat::nvidia::VERSION);
+    if BOUND.lock().iter().any(|(n, _)| *n == "nouveau") { return; }
+    let dir = nvidia_dir();
     if vfs::lookup(&dir, true).is_err() {
         crate::klog!("gpu: an NVIDIA GPU is not used: {} is missing (invidio, or the package nvidia-driver)", dir);
         return;
@@ -182,7 +194,8 @@ fn load_display_driver() -> Result<(), i64> {
             match image_for(&d) {
                 Some(n) => n,
                 None => {
-                    crate::klog!("gpu: no driver image for {:04x}:{:04x}: the display stays on the firmware framebuffer", d.vendor, d.device);
+                    crate::klog!("gpu: no driver image for {:04x}:{:04x}: the display stays on the firmware framebuffer{}", d.vendor, d.device,
+                        if d.vendor == 0x10DE { " (drivers: invidio, or the package nouveau-firmware)" } else { "" });
                     return Ok(());
                 }
             }

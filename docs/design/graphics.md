@@ -518,3 +518,35 @@ Tested in QEMU on a simulated card (`tests/qemu/devices/dev-testxe.c`) as Lunar
 Lake, Battlemage, Panther Lake and Tiger Lake: start, firmware loading, memory,
 all engines, fences, recovery from a hang. **Not tested: a real card, and any
 picture on a real screen.**
+
+## 13. nouveau
+
+The community's driver for NVIDIA's cards, from Linux like `xe`, in
+`kernel/compat/bsd/fromlinux/nouveau`.
+
+- Linux's files with the MIT licence, and 53 headers written anew from how the
+  files use them, because Linux's name no licence. An error in one of them is an
+  error that Linux does not have: look there first.
+- `freetnu/drm/nouveau_entry.c` is the glue. Left out: AGP, Tegra, TV encoders on
+  I2C, sensors in `/sys`, shared virtual memory, PRIME import.
+- Chips from Ampere (GA10x) on are driven only through NVIDIA's firmware on the
+  card (GSP).
+- The kernel uses it for the chip that drives the screen when the package
+  `nouveau-firmware` is installed and NVIDIA's own driver is not, or with
+  `gfx=nouveau`. It is not the default because no real card has run it.
+- In a laptop with two chips it does not take the second one: there is one DRM
+  card at a time.
+
+Tested in QEMU on a simulated Kepler card (`tests/qemu/devices/dev-testnv.c`).
+The firmware path of Turing and later is not tested at all.
+
+## 14. Waiting in a driver
+
+The kernel runs with interrupts off. `DELAY()` therefore keeps out what the driver
+waits for when that comes from an interrupt or from another thread. OpenBSD's DRM
+turns `usleep_range()` into `DELAY()`; here it is `freetnu_usleep()`, which waits
+on the spot for the first 0.3 ms and then sleeps, 1 ms at a time.
+
+A driver that meets a fatal error while it attaches is not taken down again: it
+stays as it is, its interrupts and its access to memory are switched off, and the
+display stays with the firmware's framebuffer.
