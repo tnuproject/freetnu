@@ -88,11 +88,11 @@ package is installed into the usual hierarchy under
 An
 .Em app
 package is installed into a directory of its own,
-.Pa /Applications/ Ns Ar Name ,
+.Pa /apps/ Ns Ar Name ,
 and every file in its
 .Pa bin
 directory gets a symbolic link in
-.Pa /Applications/.bin ,
+.Pa /apps/.bin ,
 which is in the default
 .Ev PATH .
 .Pp
@@ -402,7 +402,7 @@ Owner and group of the archive are not used: the files belong to root.
 For an
 .Li app
 package the links in
-.Pa /Applications/.bin
+.Pa /apps/.bin
 are made.
 .It
 The package is recorded in
@@ -554,7 +554,7 @@ The tree to install: under
 for a
 .Li legacy
 package, under
-.Pa /Applications/ Ns Ar Name
+.Pa /apps/ Ns Ar Name
 for an
 .Li app
 package.
@@ -623,7 +623,7 @@ The last component is the name of the file in the cache.
 For an
 .Li app
 package, the name of its directory in
-.Pa /Applications .
+.Pa /apps .
 The default is the package name with its first letter in upper case.
 .El
 .Pp
@@ -699,10 +699,10 @@ The repository
 a few packages on the installation image, a copy of a whole repository
 after
 .Cm mirror .
-.It Pa /Applications
+.It Pa /apps
 Packages of type
 .Li app ;
-.Pa /Applications/.bin
+.Pa /apps/.bin
 holds links to their programs.
 .El
 .Sh EXIT STATUS

@@ -10,7 +10,7 @@ pub fn init() {
     for (name, p) in [
         ("meminfo", ProcFile::Meminfo), ("uptime", ProcFile::Uptime), ("cpuinfo", ProcFile::Cpuinfo),
         ("version", ProcFile::Version), ("cmdline", ProcFile::Cmdline), ("mounts", ProcFile::Mounts),
-        ("pci", ProcFile::Pci), ("wlandevs", ProcFile::WlanDevs), ("loadavg", ProcFile::Loadavg), ("sched_debug", ProcFile::SchedDebug), ("free_debug", ProcFile::FreeDebug), ("stat", ProcFile::Stat),
+        ("pci", ProcFile::Pci), ("wlandevs", ProcFile::WlanDevs), ("loadavg", ProcFile::Loadavg), ("sched_debug", ProcFile::SchedDebug), ("bootimage", ProcFile::BootImage), ("free_debug", ProcFile::FreeDebug), ("stat", ProcFile::Stat),
         ("filesystems", ProcFile::Filesystems), ("interrupts", ProcFile::Interrupts), ("swaps", ProcFile::Swaps), ("partitions", ProcFile::Partitions), ("rootimage", ProcFile::RootImage),
     ] {
         let _ = vfs::create(&format!("/proc/{}", name), Kind::Proc(p), 0o444, 0, 0);
@@ -241,7 +241,7 @@ fn stacks(pid: u32, s: &mut String) {
         // the user's registers are in the frame of the system call
         let tf = unsafe { &*(p.frame as *const crate::arch::idt::TrapFrame) };
         let vmas = sp.vmas.lock();
-        let place = |v: u64| vmas.iter().find(|m| m.start <= v && v < m.end && m.prot & 4 != 0).and_then(|m| match (map_name(&m.backing), &m.backing) {
+        let place = |v: u64| vmas.at(v).filter(|m| m.prot & 4 != 0).and_then(|m| match (map_name(&m.backing), &m.backing) {
             (Some(n), Backing::File { offset, .. }) => Some(format!("{}+{:#x}", n.rsplit('/').next().unwrap_or(&n), v - m.start + offset)),
             _ => None,
         });
@@ -425,6 +425,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
             }
         }
         ProcFile::WlanDevs => { s.push_str(&crate::drivers::wlan::proc_text()); }
+        ProcFile::BootImage => s.push_str(&super::image::status()),
         ProcFile::SchedDebug => s.push_str(&crate::proc::sched_debug()),
         ProcFile::FreeDebug => s.push_str(&crate::mm::pmm::check_free()),
         ProcFile::Loadavg => {{

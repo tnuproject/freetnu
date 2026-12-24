@@ -1052,6 +1052,13 @@ pub fn tick_alone() -> bool {
     c.current.load(Ordering::Relaxed) != 0 && ran + 1 < c.slice_len as u64 && now.wrapping_add(c.id as u32) % 4 != 0
 }
 
+/// The current task gives up the rest of its time slice (sched_yield): the
+/// next one in turn runs, if there is one.
+pub fn give_way() {
+    let c = crate::arch::smp::this();
+    c.slice_start.store((pit::uptime_ms() as u32).wrapping_sub(c.slice_len), Ordering::Relaxed);
+}
+
 pub fn needs_resched() -> bool {
     let c = crate::arch::smp::this();
     let procs = PROCS.lock();
@@ -1313,17 +1320,26 @@ pub fn current_dead() -> bool {
 /// Memory has run out: kill the program that holds most of it (never init).
 /// False if there is none to kill.
 pub fn kill_largest() -> bool {
+    // the one before is on its way out: its threads end one after the other,
+    // and its memory is back only after the last. Ending more programs in the
+    // meantime would end them all.
+    static VICTIM: Mutex<Option<(alloc::sync::Weak<AddressSpace>, u64)>> = Mutex::new(None);
+    let now = pit::uptime_ms();
+    let mut last = VICTIM.lock();
+    if last.as_ref().is_some_and(|(space, until)| space.strong_count() != 0 && now < *until) { return true; }
     let total = crate::mm::pmm::stats().0 as i64;
     let mut procs = PROCS.lock();
     let victim = procs.iter().filter(|(pid, p)| **pid == p.tgid && p.tgid > 1 && !matches!(p.state, State::Zombie(_)))
-        .filter(|(_, p)| p.oom_adj != -1000)
-        .filter_map(|(pid, p)| p.space.as_ref().map(|s| { let r = s.rss(); (r as i64 + p.oom_adj as i64 * total / 1000, r, *pid, p.name.clone()) })).max_by_key(|v| v.0);
-    let Some((_, pages, pid, name)) = victim else { return false };
-    // asked already, and still on its way out: just wait for its memory
-    if procs.get(&pid).is_some_and(|p| p.sig.pending & 1 << 9 == 0) {
-        crate::klog!("\x1b[31mOut of memory: killed {} (process {}, {} MiB)\x1b[0m", name, pid, pages / 256);
-    }
-    signal::send_locked(&mut procs, pid, 9)
+        .filter(|(_, p)| p.oom_adj != -1000 && p.kill.is_none())
+        .filter_map(|(pid, p)| p.space.as_ref().map(|s| { let r = s.rss(); (r as i64 + p.oom_adj as i64 * total / 1000, r, *pid, s.clone(), p.name.clone()) })).max_by_key(|v| v.0);
+    let Some((_, pages, pid, space, name)) = victim else { return false };
+    crate::klog!("\x1b[31mOut of memory: killed {} (process {}, {} MiB)\x1b[0m", name, pid, pages / 256);
+    *last = Some((Arc::downgrade(&space), now + 5000));
+    drop(space);
+    // (the caller goes on after this: its own process ends at the signal)
+    if procs.get(&current_pid()).is_some_and(|p| p.tgid == pid) { return signal::send_group(&mut procs, pid, signal::Info::new(9, signal::SI_KERNEL)); }
+    exit_group_locked(&mut procs, pid, 9);
+    true
 }
 
 /// /proc/PID/oom_score_adj

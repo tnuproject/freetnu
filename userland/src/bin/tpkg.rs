@@ -1,7 +1,7 @@
 //! tpkg — the FreeTNU package manager (APT-like).
 //!
-//! * Type `app` packages install into /Applications/<Name>/ (launchers are
-//!   linked into /Applications/.bin, which is on $PATH).
+//! * Type `app` packages install into /apps/<Name>/ (launchers are
+//!   linked into /apps/.bin, which is on $PATH).
 //! * Type `legacy` packages are classic POSIX software installed into the
 //!   usual hierarchy (/bin, /usr/bin, /usr/share, ...).
 #![no_std]
@@ -251,7 +251,7 @@ fn install_archive(data: &[u8], origin: &str) -> Result<Pkg, String> {
     let man = entries.iter().find(|e| e.path == "TPKG/manifest").ok_or("not a tpkg package (missing TPKG/manifest)")?;
     let p = parse_stanzas(&String::from_utf8_lossy(&man.data)).into_iter().next().ok_or("invalid manifest")?;
     if !p.arch.is_empty() && p.arch != "x86_64" && p.arch != "all" { return Err(format!("{}: architecture {} not supported", p.name, p.arch)); }
-    let app_dir = format!("/Applications/{}", if p.app_name.is_empty() { cap(&p.name) } else { p.app_name.clone() });
+    let app_dir = format!("/apps/{}", if p.app_name.is_empty() { cap(&p.name) } else { p.app_name.clone() });
     let root = if p.kind == "app" { app_dir.clone() } else { String::new() };
     // configuration the administrator changed stays (the package's own version
     // goes next to it as FILE.tpkg-new); the rest of a previous version goes first
@@ -298,9 +298,9 @@ fn install_archive(data: &[u8], origin: &str) -> Result<Pkg, String> {
         }
     }
     if p.kind == "app" {
-        let _ = fs::mkdir_p("/Applications/.bin", 0o755);
+        tnu::apps::migrate();
         for b in fs::read_dir(&format!("{}/bin", app_dir)).unwrap_or_default() {
-            let link = format!("/Applications/.bin/{}", b.name);
+            let link = format!("/apps/.bin/{}", b.name);
             sys::unlink(&link);
             sys::symlink(&format!("{}/bin/{}", app_dir, b.name), &link);
             files.push(link);
@@ -572,7 +572,7 @@ fn install_inner(names: &[String], yes: bool, reinstall: bool, only_download: bo
         let data = match fs::read(&src) { Ok(d) => d, Err(e) => { eprintln!("\x1b[31mE:\x1b[0m {}: {}", src, sys::strerror(e)); return 100; } };
         if !verified(p, &data) { eprintln!("\x1b[31mE:\x1b[0m checksum mismatch for {}", p.name); return 100; }
         match install_archive(&data, &p.repo) {
-            Ok(q) => { if !asked.contains(&q.name.as_str()) && !inst.contains_key(&q.name) { let _ = fs::write(&auto_mark(&q.name), b""); } println!("Setting up {} ({}) {}", q.name, q.version, if q.kind == "app" { format!("→ /Applications/{}", if q.app_name.is_empty() { cap(&q.name) } else { q.app_name.clone() }) } else { String::from("→ /") }) }
+            Ok(q) => { if !asked.contains(&q.name.as_str()) && !inst.contains_key(&q.name) { let _ = fs::write(&auto_mark(&q.name), b""); } println!("Setting up {} ({}) {}", q.name, q.version, if q.kind == "app" { format!("→ /apps/{}", if q.app_name.is_empty() { cap(&q.name) } else { q.app_name.clone() }) } else { String::from("→ /") }) }
             Err(e) => { eprintln!("\x1b[31mE:\x1b[0m {}", e); return 100; }
         }
         if local.is_none() && !keep { sys::unlink(&src); }
@@ -724,7 +724,7 @@ fn usage() -> i32 {
     println!("  pristine <file>         succeeds if a configuration file was never changed");
     println!("  build <dir> [out.tpkg]  build a package from a directory");
     println!("  clean                   clear the download cache\n");
-    println!("Options: -y/--yes assume yes; -d/--download-only only fetch into the cache.  App packages go to /Applications, legacy packages to /bin, /usr, ...");
+    println!("Options: -y/--yes assume yes; -d/--download-only only fetch into the cache.  App packages go to /apps, legacy packages to /bin, /usr, ...");
     0
 }
 
@@ -771,7 +771,7 @@ fn main() -> i32 {
             for n in rest {
                 let Some(p) = av.get(n).or(inst.get(n)) else { eprintln!("E: no package {}", n); st = 1; continue };
                 println!("Package: {}\nVersion: {}\nType: {} ({})\nArchitecture: {}\nDepends: {}\nSize: {}\nRepository: {}\nInstalled: {}\nDescription: {}\n",
-                    p.name, p.version, p.kind, if p.kind == "app" { "/Applications" } else { "legacy POSIX hierarchy" }, p.arch, p.depends.join(", "), util::human_size(p.size), p.repo,
+                    p.name, p.version, p.kind, if p.kind == "app" { "/apps" } else { "legacy POSIX hierarchy" }, p.arch, p.depends.join(", "), util::human_size(p.size), p.repo,
                     inst.get(n).map(|i| i.version.clone()).unwrap_or(String::from("no")), p.desc);
             }
             st

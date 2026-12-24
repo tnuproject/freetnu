@@ -5,10 +5,14 @@ SEND root\n
 WAIT assword
 SEND freetnu\n
 WAIT #
-SEND mkdir -p /mnt/p; mount /dev/sda /mnt/p; free -m; /mnt/p/eatmem; /mnt/p/eatmem fork; /mnt/p/eatmem file; free -m; dmesg | tail -4; echo E"ND"\n
+SEND mkdir -p /mnt/p; mount /dev/sda /mnt/p; free -m; /mnt/p/eatmem; /mnt/p/eatmem fork; /mnt/p/eatmem file; /mnt/p/eatmem one; for i in 1 2 3; do /mnt/p/eatmem press /bin/bash; done; free -m; dmesg | tail -4; echo E"ND"\n
 WAIT EAT-OK
 WAIT EAT-OK
 WAIT FILE-OK
+WAIT ONE-OK
+WAIT PRESS-OK
+WAIT PRESS-OK
+WAIT PRESS-OK
 WAIT END
 SEND poweroff\n
 SLEEP 2

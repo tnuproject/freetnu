@@ -18,8 +18,8 @@ At first boot `tpkg triggers` builds the caches (GSettings schemas, MIME
 database, fonts, pixbuf loaders), which takes a minute. Then bootd starts
 SDDM.
 
-Requirements: **at least 8 GB of RAM**. The live system runs from memory.
-After `sysinstall` the system is on disk and RAM matters much less.
+Requirements: **at least 4 GB of RAM**. The live system runs from memory: its
+files stay packed there and are read when they are needed.
 
 ## Installing on a FreeTNU system (real hardware)
 

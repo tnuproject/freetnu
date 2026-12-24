@@ -333,9 +333,9 @@ pub extern "C" fn freetnu_intr_caps(bus: c_int, dev: c_int, func: c_int) -> u32 
     let Some(d) = device(bus, dev, func) else { return 0 };
     let mut caps = 0;
     if irq::intx_line(&d).is_some() { caps |= 1; }
-    if irq::has_msi(&d) && crate::arch::lapic::active() { caps |= 2; }
+    if irq::has_msi(&d) && irq::usable() { caps |= 2; }
     let n = irq::msix_count(&d) as u32;
-    if n != 0 && crate::arch::lapic::active() { caps |= 4 | n << 16; }
+    if n != 0 && irq::usable() { caps |= 4 | n << 16; }
     caps
 }
 
@@ -402,9 +402,13 @@ pub fn on_mains(yes: bool) { unsafe { hw_power = yes as c_int; } }
 /// The number given to an option of the boot command line (`drm.debug=0x1e`),
 /// 0 without it.
 #[no_mangle]
-pub extern "C" fn freetnu_option_num(name: *const c_char) -> u64 {
-    let v = crate::cmdline_arg(cstr(name)).unwrap_or("");
-    match v.strip_prefix("0x") { Some(h) => u64::from_str_radix(h, 16), None => v.parse() }.unwrap_or(0)
+pub extern "C" fn freetnu_option_num(name: *const c_char) -> u64 { freetnu_option_or(name, 0) as u64 }
+
+/// ... `def` without it, or if it is no number (`i915.enable_psr=-1`).
+#[no_mangle]
+pub extern "C" fn freetnu_option_or(name: *const c_char, def: i64) -> i64 {
+    let Some(v) = crate::cmdline_arg(cstr(name)) else { return def };
+    match v.strip_prefix("0x") { Some(h) => u64::from_str_radix(h, 16).map(|n| n as i64), None => v.parse() }.unwrap_or(def)
 }
 
 

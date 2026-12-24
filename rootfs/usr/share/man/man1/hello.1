@@ -23,20 +23,20 @@ an example of a package of type
 .Dl tpkg install hello
 .Pp
 installs it into
-.Pa /Applications/Hello
+.Pa /apps/Hello
 and links the program into
-.Pa /Applications/.bin ,
+.Pa /apps/.bin ,
 which is in the default
 .Ev PATH .
 The package is in the repository on the installation images, so this works
 without a network.
 .Sh FILES
 .Bl -tag -width Ds
-.It Pa /Applications/Hello/bin/hello
+.It Pa /apps/Hello/bin/hello
 The program.
-.It Pa /Applications/Hello/Info.plist
+.It Pa /apps/Hello/Info.plist
 Name and version of the application.
-.It Pa /Applications/.bin/hello
+.It Pa /apps/.bin/hello
 Symbolic link to the program.
 .El
 .Sh EXIT STATUS

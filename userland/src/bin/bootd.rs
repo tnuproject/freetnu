@@ -168,12 +168,13 @@ fn start(u: &mut Unit) {
     }
     if u.exec.is_empty() { u.state = St::Failed; u.exit_code = 127; return; }
     let env = vec![
-        String::from("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin:/Applications/.bin"),
+        String::from("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin:/apps/.bin"),
         String::from("TERM=freetnu"), String::from("HOME=/root"), String::from("LANG=C.UTF-8"),
     ];
     tnu::io::flush();
     let pid = sys::fork();
     if pid == 0 {
+        sys::unblock_signals();
         if let Some(t) = &u.tty {
             // a login on another virtual terminal: new session, the VT becomes
             // its controlling terminal and stdin/stdout/stderr
@@ -469,6 +470,7 @@ fn main() -> i32 {
     if tab.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).any(|w| w.len() > 2 && !w[0].starts_with('#') && w[1] != "/" && !w.get(3).is_some_and(|o| o.split(',').any(|x| x == "noauto"))) {
         if tnu::process::run(&["/bin/mount", "-a"]) == 0 { status(OK, "Mounted the file systems of /etc/fstab."); } else { status(FAIL, "Mounting the file systems of /etc/fstab (see above; mount -a tries again)."); }
     }
+    if tnu::apps::migrate() { status(OK, "Moved /Applications to /apps (the old name is a link now)."); }
     status(OK, "Reached target Local File Systems.");
 
     let mut units: Vec<Unit> = Vec::new();
@@ -514,7 +516,12 @@ fn main() -> i32 {
     let ctl = "/run/bootd/control";
     let mut waits: Vec<Wait> = Vec::new();
     let mut next_rotate = 0;
+    // nothing is asked for in turns: children that end, requests and the old
+    // control file wake the loop (0x80 moved here, 8 written and closed)
+    let (chld, news) = (sys::signal_fd(1 << 16), sys::inotify());
+    let events = news >= 0 && chld >= 0 && sys::inotify_watch(news as i32, proto::REQUESTS, 0x88) >= 0 && sys::inotify_watch(news as i32, "/run/bootd", 0x88) >= 0;
     loop {
+        for fd in [chld, news] { if fd >= 0 { let mut b = [0u8; 4096]; while sys::read(fd as i32, &mut b) > 0 {} } }
         let mut changed = false;
         // reap children (services and orphans)
         loop {
@@ -546,7 +553,7 @@ fn main() -> i32 {
         answer(&mut units, &mut waits);
         let now = sys::clock_monotonic_ms();
         if now >= next_rotate {
-            next_rotate = now + 10_000;
+            next_rotate = now + 60_000;
             rotate_logs(&units);
             // answers nobody fetched (bootctl was interrupted)
             for e in fs::read_dir(proto::REPLIES).unwrap_or_default() {
@@ -555,6 +562,14 @@ fn main() -> i32 {
             }
             units.retain(|u| u.pid > 0 || fs::exists(&format!("{}/{}.service", proto::UNITS, u.name)));
         }
-        sys::sleep_ms(if waits.is_empty() { 200 } else { 50 });
+        if !events || !waits.is_empty() { sys::sleep_ms(if waits.is_empty() { 200 } else { 50 }); continue; }
+        let due = units.iter().filter_map(|u| match u.state {
+            St::Waiting => Some(u.due),
+            St::Stopping if !u.killed => Some(u.due),
+            St::Running if u.kind == Kind::Oneshot && !u.killed => Some(u.last_start + u.timeout_start + 1),
+            _ => None,
+        }).min().unwrap_or(next_rotate).min(next_rotate);
+        let mut p = [chld, news].map(|fd| sys::PollFd { fd: fd as i32, events: 1, revents: 0 });
+        sys::poll(&mut p, due.saturating_sub(sys::clock_monotonic_ms()).clamp(1, 60_000) as i32);
     }
 }

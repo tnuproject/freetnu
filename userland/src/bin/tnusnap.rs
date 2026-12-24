@@ -12,7 +12,7 @@ fn usage() -> i32 {
     println!("  create [name] [-d desc]    take a snapshot of the system");
     println!("  rollback <id>              restore the system to snapshot <id>");
     println!("  delete <id>                delete a snapshot");
-    println!("  backup <file.tar>          write a backup archive (etc, home, root, Applications, var)");
+    println!("  backup <file.tar>          write a backup archive (etc, home, root, apps, var)");
     println!("  restore <file.tar>         restore a backup archive");
     0
 }

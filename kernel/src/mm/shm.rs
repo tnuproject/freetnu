@@ -71,6 +71,15 @@ impl Inner {
     }
 }
 
+/// What a page is wanted for when memory runs out.
+#[derive(Clone, Copy, PartialEq)]
+enum For {
+    /// a program that has a right to it: another program goes instead
+    Program,
+    /// more data in a file: that ends with "no space left"
+    Data,
+}
+
 impl ShmObj {
     pub fn new(size: u64) -> ShmObj { ShmObj { seals: core::sync::atomic::AtomicU32::new(NO_SEALS), inner: Mutex::new(Inner { frames: BTreeMap::new(), size, pager: None }) } }
 
@@ -114,27 +123,26 @@ impl ShmObj {
 
     pub fn size(&self) -> u64 { self.inner.lock().size }
 
-    fn new_frame() -> Option<u64> {
-        if let Some(f) = pmm::alloc_zeroed() { return Some(f); }
-        // memory is short: drop clean cached pages of other files and retry
-        crate::fs::diskroot::reclaim_pages(usize::MAX);
-        pmm::alloc_zeroed()
+    /// (memory is short: other files' clean pages go first)
+    fn new_frame(why: For) -> Option<u64> {
+        if why == For::Program { return super::paging::user_frame(true); }
+        pmm::alloc_zeroed().or_else(|| { crate::fs::diskroot::reclaim(); pmm::alloc_zeroed() })
     }
 
     /// The frame of page `idx`: read from disk (paged objects) or zeroed on
     /// first use. `None` when memory is exhausted or the read fails.
-    fn frame_locked(g: &mut Inner, idx: u64) -> Option<u64> {
+    fn frame_locked(g: &mut Inner, idx: u64, why: For) -> Option<u64> {
         if let Some(&f) = g.frames.get(&idx) { return Some(f); }
         let Inner { frames, size, pager } = g;
         let Some(p) = pager else {
-            let f = Self::new_frame()?;
+            let f = Self::new_frame(why)?;
             frames.insert(idx, f);
             return Some(f);
         };
         p.used = crate::arch::pit::uptime_ms();
         let start = idx * PAGE_SIZE;
         if p.key == 0 || start >= p.disk_valid {
-            let f = Self::new_frame()?;
+            let f = Self::new_frame(why)?;
             frames.insert(idx, f);
             CACHED.fetch_add(1, Ordering::Relaxed);
             return Some(f);
@@ -144,9 +152,11 @@ impl ShmObj {
         let max = if idx == p.next || idx == 0 { 32 } else { 1 };
         let mut n = 1u64;
         while n < max && idx + n < valid_pages && !frames.contains_key(&(idx + n)) { n += 1; }
+        // (reading ahead is for when there is room)
+        if pmm::short() { n = 1; }
         let mut tmp: Vec<u8> = Vec::new();
         if n > 1 && tmp.try_reserve_exact((n * PAGE_SIZE) as usize).is_err() { n = 1; }
-        let first = Self::new_frame()?;
+        let first = Self::new_frame(why)?;
         if n == 1 {
             let buf = unsafe { core::slice::from_raw_parts_mut(phys_to_virt(first), PAGE_SIZE as usize) };
             if !(p.load)(p.key, idx, buf) { pmm::free(first); return None; }
@@ -156,7 +166,7 @@ impl ShmObj {
         }
         p.next = idx + n;
         for k in 0..n {
-            let f = if k == 0 { first } else { match Self::new_frame() { Some(f) => f, None => break } };
+            let f = if k == 0 { first } else { match Self::new_frame(why) { Some(f) => f, None => break } };
             let pg = unsafe { core::slice::from_raw_parts_mut(phys_to_virt(f), PAGE_SIZE as usize) };
             if n > 1 { pg.copy_from_slice(&tmp[(k * PAGE_SIZE) as usize..((k + 1) * PAGE_SIZE) as usize]); }
             // bytes past the valid end (a truncation not written yet)
@@ -176,7 +186,7 @@ impl ShmObj {
         let mut g = self.inner.lock();
         let idx = idx as u64;
         if idx * PAGE_SIZE >= g.size.max(PAGE_SIZE) { return None; }
-        let f = Self::frame_locked(&mut g, idx)?;
+        let f = Self::frame_locked(&mut g, idx, For::Program)?;
         if write && g.pager.is_some() { g.set_dirty(idx); crate::fs::persist::touch(); }
         pmm::share(f);
         Some(f)
@@ -186,20 +196,24 @@ impl ShmObj {
     /// for drivers that hand the pages to a device (DMA buffers)
     pub fn frame(&self, idx: usize) -> Option<u64> {
         let mut g = self.inner.lock();
-        Self::frame_locked(&mut g, idx as u64)
+        Self::frame_locked(&mut g, idx as u64, For::Data)
     }
 
-    /// Copy of page `idx` for a private mapping.
-    pub fn copy_page(&self, idx: usize, dst: u64) {
+    /// Copy of page `idx` for a private mapping. False: it could not be read,
+    /// or there is no memory for it (zeros must not take its place).
+    pub fn copy_page(&self, idx: usize, dst: u64) -> bool {
         let mut g = self.inner.lock();
         let idx = idx as u64;
         let f = if g.pager.is_some() {
-            if idx * PAGE_SIZE >= g.size { return; }
-            Self::frame_locked(&mut g, idx)
+            if idx * PAGE_SIZE >= g.size { return true; }
+            let f = Self::frame_locked(&mut g, idx, For::Program);
+            if f.is_none() { return false; }
+            f
         } else { g.frames.get(&idx).copied() };
         if let Some(f) = f {
             unsafe { core::ptr::copy_nonoverlapping(phys_to_virt(f), phys_to_virt(dst), PAGE_SIZE as usize); }
         }
+        true
     }
 
     /// Read at `off`. Returns the bytes read (fewer at the end of the
@@ -215,7 +229,7 @@ impl ShmObj {
             let idx = pos / PAGE_SIZE;
             let po = (pos % PAGE_SIZE) as usize;
             let k = (PAGE_SIZE as usize - po).min(n - done);
-            let f = if paged { match Self::frame_locked(&mut g, idx) { Some(f) => Some(f), None => break } } else { g.frames.get(&idx).copied() };
+            let f = if paged { match Self::frame_locked(&mut g, idx, For::Program) { Some(f) => Some(f), None => break } } else { g.frames.get(&idx).copied() };
             match f {
                 Some(f) => unsafe { core::ptr::copy_nonoverlapping(phys_to_virt(f).add(po), buf.as_mut_ptr().add(done), k); },
                 None => buf[done..done + k].fill(0),
@@ -235,7 +249,7 @@ impl ShmObj {
             let idx = pos / PAGE_SIZE;
             let po = (pos % PAGE_SIZE) as usize;
             let k = (PAGE_SIZE as usize - po).min(data.len() - done);
-            let Some(f) = Self::frame_locked(&mut g, idx) else { break };
+            let Some(f) = Self::frame_locked(&mut g, idx, For::Data) else { break };
             unsafe { core::ptr::copy_nonoverlapping(data.as_ptr().add(done), phys_to_virt(f).add(po), k); }
             g.set_dirty(idx);
             done += k;
@@ -258,7 +272,7 @@ impl ShmObj {
             let po = pos % PAGE_SIZE;
             let k = (PAGE_SIZE - po).min(end - pos);
             // a page nobody has used is zero already, unless the disk has it
-            let f = if g.pager.is_some() { let Some(f) = Self::frame_locked(&mut g, idx) else { return false }; Some(f) } else { g.frames.get(&idx).copied() };
+            let f = if g.pager.is_some() { let Some(f) = Self::frame_locked(&mut g, idx, For::Data) else { return false }; Some(f) } else { g.frames.get(&idx).copied() };
             if let Some(f) = f {
                 unsafe { core::ptr::write_bytes(phys_to_virt(f).add(po as usize), 0, k as usize); }
                 g.set_dirty(idx);
@@ -373,7 +387,7 @@ impl ShmObj {
         let mut g = self.inner.lock();
         if g.pager.is_none() { return true; }
         let pages = (g.size + PAGE_SIZE - 1) / PAGE_SIZE;
-        for i in 0..pages { if Self::frame_locked(&mut g, i).is_none() { return false; } }
+        for i in 0..pages { if Self::frame_locked(&mut g, i, For::Data).is_none() { return false; } }
         let p = g.pager.take().unwrap();
         CACHED.fetch_sub(g.frames.len(), Ordering::Relaxed);
         if !p.local { DIRTY.fetch_sub(p.dirty.len(), Ordering::Relaxed); }

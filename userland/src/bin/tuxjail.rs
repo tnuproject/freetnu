@@ -11,7 +11,7 @@
 //! * the host's whole file system is visible inside at /mnt/freetnu;
 //! * `tuxjail export` puts Linux commands (wine, firefox, a desktop
 //!   session...) on the host PATH, `export-apps` turns every .desktop entry
-//!   into a host launcher in /Applications/.bin;
+//!   into a host launcher in /apps/.bin;
 //! * the user keeps the same uid/gid, username and home directory.
 #![no_std]
 #![no_main]
@@ -362,7 +362,7 @@ fn export_apps(args: &[String]) -> i32 {
     if !installed(name) { return die(&format!("no subsystem named '{}' (tuxjail list)", name)); }
     let dir = format!("{}/usr/share/applications", root_of(name));
     let mut n = 0;
-    let _ = fs::mkdir_p("/Applications/.bin", 0o755);
+    let _ = fs::mkdir_p("/apps/.bin", 0o755);
     for e in fs::read_dir(&dir).unwrap_or_default() {
         if !e.name.ends_with(".desktop") { continue; }
         let t = fs::read_to_string(&format!("{}/{}", dir, e.name)).unwrap_or_default();
@@ -372,10 +372,10 @@ fn export_apps(args: &[String]) -> i32 {
         if cmd.is_empty() { continue; }
         let host = format!("{}", e.name.trim_end_matches(".desktop").to_lowercase().replace(' ', "-"));
         let script = format!("#!/bin/tsh\n# Linux app from tuxjail subsystem '{}': {}\nexec /usr/sbin/tuxjail run {} -- {} \"$@\"\n", name, t.lines().find_map(|l| l.strip_prefix("Name=")).unwrap_or(""), name, cmd.join(" "));
-        let path = format!("/Applications/.bin/{}", host);
+        let path = format!("/apps/.bin/{}", host);
         if fs::write_mode(&path, script.as_bytes(), 0o755).is_ok() { let _ = fs::append(&format!("{}/{}/exports", BASE, name), format!("{}\n", path).as_bytes()); println!("  {} → {}", host, cmd.join(" ")); n += 1; }
     }
-    println!("{} application launcher(s) exported to /Applications/.bin", n);
+    println!("{} application launcher(s) exported to /apps/.bin", n);
     0
 }
 

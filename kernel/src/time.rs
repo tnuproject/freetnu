@@ -5,12 +5,13 @@ pub fn init() { BOOT_US.store(crate::drivers::rtc::unix_time() * 1_000_000, Orde
 pub fn boot_time() -> u64 { BOOT_US.load(Ordering::Relaxed) / 1_000_000 }
 /// Seconds since the epoch.
 pub fn now() -> u64 { now_us() / 1_000_000 }
-pub fn now_us() -> u64 {
-    let up = crate::arch::pit::uptime_us();
+pub fn now_us() -> u64 { now_ns() / 1000 }
+pub fn now_ns() -> u64 {
+    let up = crate::arch::pit::uptime_ns();
     let f = FREQ.load(Ordering::Relaxed);
-    let t = BOOT_US.load(Ordering::Relaxed) + up;
+    let t = BOOT_US.load(Ordering::Relaxed) * 1000 + up;
     if f == 0 { return t; }
-    let d = (up - FREQ_AT.load(Ordering::Relaxed).min(up)) as i128 * f as i128 / (1_000_000 << 16);
+    let d = up.saturating_sub(FREQ_AT.load(Ordering::Relaxed) * 1000) as i128 * f as i128 / (1_000_000 << 16);
     t.saturating_add_signed(d as i64)
 }
 /// How much faster the wall clock runs than the processor's counter (ppm,

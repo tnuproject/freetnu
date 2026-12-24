@@ -940,12 +940,15 @@ impl Fs {
 
     /// Store `data` as the content of `ino`; bytes before `from` are known to
     /// be on disk already. Data blocks are written directly (ordered mode).
-    pub fn write_file(&mut self, ino: u32, data: &[u8], from: usize) -> R<()> {
+    pub fn write_file(&mut self, ino: u32, data: &[u8], from: usize) -> R<()> { self.write_from(ino, data.len(), from, |r| Ok(data[r].into())) }
+
+    /// The same with data that `get` brings a piece at a time.
+    pub fn write_from<'a>(&mut self, ino: u32, len: usize, from: usize, get: impl Fn(core::ops::Range<usize>) -> R<alloc::borrow::Cow<'a, [u8]>>) -> R<()> {
         if self.ro { return Err("read-only filesystem"); }
         let mut i = self.read_inode(ino)?;
         let bs = self.bs;
         let old_nb = ((i.size() as usize) + bs - 1) / bs;
-        let nb = (data.len() + bs - 1) / bs;
+        let nb = (len + bs - 1) / bs;
         let first = (from / bs).min(old_nb).min(nb);
         // Copy on write: changed blocks go to newly allocated blocks and the
         // old ones are released at commit, so the previous metadata still
@@ -963,16 +966,16 @@ impl Fs {
             let mut j = k + 1;
             while j < list.len() && list[j].0 == list[j - 1].0 + 1 && j - k < 64 { j += 1; }
             let (l0, l1) = (list[k].1, list[j - 1].1 + 1);
-            let (s, e) = (l0 * bs, (l1 * bs).min(data.len()));
-            if e - s == (l1 - l0) * bs { self.wr(list[k].0, &data[s..e])?; } else {
+            let (s, e) = (l0 * bs, (l1 * bs).min(len));
+            if e - s == (l1 - l0) * bs { self.wr(list[k].0, &get(s..e)?)?; } else {
                 let mut buf = vec![0u8; (l1 - l0) * bs];
-                buf[..e - s].copy_from_slice(&data[s..e]);
+                buf[..e - s].copy_from_slice(&get(s..e)?);
                 self.wr(list[k].0, &buf)?;
             }
             k = j;
         }
-        i.set_size(data.len() as u64);
-        if data.len() > 0x7fff_ffff && le32(&self.sb, 100) & RO_LARGE_FILE == 0 {
+        i.set_size(len as u64);
+        if len > 0x7fff_ffff && le32(&self.sb, 100) & RO_LARGE_FILE == 0 {
             let v = le32(&self.sb, 100) | RO_LARGE_FILE; put32(&mut self.sb, 100, v); self.sb_dirty = true;
         }
         self.write_inode(ino, &i)

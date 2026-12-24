@@ -168,18 +168,38 @@ pub const USER_TOP: u64 = 0x0000_7fff_ffff_f000;
 /// Is [start, start + len) inside the user half?
 pub fn user_range(start: u64, len: u64) -> bool { start.checked_add(len).map_or(false, |e| e <= USER_TOP) }
 
-/// A program touched memory and there was none left for it.
+/// A program touched memory and there was none left for it. Whoever sees this
+/// with no locks held ends the largest program (proc::kill_largest): the next
+/// system call (diskroot::relieve), or the page fault itself.
 static OUT_OF_MEMORY: AtomicBool = AtomicBool::new(false);
-pub fn take_out_of_memory() -> bool { OUT_OF_MEMORY.swap(false, Ordering::Relaxed) }
+pub fn take_out_of_memory() -> bool { OUT_OF_MEMORY.load(Ordering::Relaxed) && OUT_OF_MEMORY.swap(false, Ordering::Relaxed) }
 
-/// A frame for a page fault; caches shrink when memory runs out.
-fn user_frame(zeroed: bool) -> Option<u64> {
-    let f = pmm::alloc().or_else(|| { crate::fs::diskroot::reclaim(); pmm::alloc() });
-    match f {
-        Some(f) => { if zeroed { unsafe { core::ptr::write_bytes(phys_to_virt(f), 0, PAGE_SIZE as usize); } } }
-        None => OUT_OF_MEMORY.store(true, Ordering::Relaxed),
-    }
-    f
+/// A system call could not copy for want of memory (its answer would be
+/// EFAULT): it has to be made again. Asked once, after the call.
+static REFUSED: AtomicBool = AtomicBool::new(false);
+pub fn take_refused() -> bool { REFUSED.load(Ordering::Relaxed) && REFUSED.swap(false, Ordering::Relaxed) }
+
+/// The page being entered is for a program that faulted by itself: it can try
+/// again until there is memory. (The kernel lock is held.)
+static CAN_WAIT: AtomicBool = AtomicBool::new(false);
+pub fn waiting<R>(f: impl FnOnce() -> R) -> R {
+    CAN_WAIT.store(true, Ordering::Relaxed);
+    let r = f();
+    CAN_WAIT.store(false, Ordering::Relaxed);
+    r
+}
+
+/// A frame for a page of a program; caches shrink when memory runs out. The
+/// middle of a system call cannot wait for memory, and "bad address" is no
+/// answer to a program whose address is good: that takes a page from the
+/// kernel's reserve, down to half of it.
+pub fn user_frame(zeroed: bool) -> Option<u64> {
+    let f = pmm::alloc().or_else(|| { crate::fs::diskroot::reclaim(); pmm::alloc() }).or_else(|| {
+        OUT_OF_MEMORY.store(true, Ordering::Relaxed);
+        if CAN_WAIT.load(Ordering::Relaxed) { None } else { pmm::alloc_half().or_else(|| { REFUSED.store(true, Ordering::Relaxed); None }) }
+    })?;
+    if zeroed { unsafe { core::ptr::write_bytes(phys_to_virt(f), 0, PAGE_SIZE as usize); } }
+    Some(f)
 }
 
 /// Is `virt` mapped user-accessible (and writable if `write`) in `pml4`?
@@ -253,7 +273,7 @@ pub struct Vma { pub start: u64, pub end: u64, pub prot: u32, pub backing: Backi
 
 pub struct AddressSpace {
     pub pml4: u64,
-    pub vmas: spin::Mutex<alloc::vec::Vec<Vma>>,
+    pub vmas: spin::Mutex<super::vmas::Vmas>,
     /// a 32-bit (i386) program: mappings stay below 4 GiB
     pub compat: core::sync::atomic::AtomicBool,
     /// new mappings go below this
@@ -285,7 +305,7 @@ impl AddressSpace {
         let k = table(kernel_pml4());
         let t = table(f);
         t[256..512].copy_from_slice(&k[256..512]);
-        Some(Self { pml4: f, vmas: spin::Mutex::new(alloc::vec::Vec::new()), compat: core::sync::atomic::AtomicBool::new(false), mmap_top: AtomicU64::new(MMAP_TOP), brk: [AtomicU64::new(0), AtomicU64::new(0)], ldt: spin::Mutex::new(None) })
+        Some(Self { pml4: f, vmas: spin::Mutex::new(super::vmas::Vmas::new()), compat: core::sync::atomic::AtomicBool::new(false), mmap_top: AtomicU64::new(MMAP_TOP), brk: [AtomicU64::new(0), AtomicU64::new(0)], ldt: spin::Mutex::new(None) })
     }
 
     /// Map fresh zeroed user pages covering [virt, virt+len) right away.
@@ -361,74 +381,21 @@ impl AddressSpace {
 
     // ---------------------------------------------------------------- VMAs
 
-    pub fn add_vma(&self, vma: Vma) {
-        let mut v = self.vmas.lock();
-        let pos = v.iter().position(|x| x.start > vma.start).unwrap_or(v.len());
-        v.insert(pos, vma);
-        Self::merge(&mut v, pos);
-    }
-
-    /// Anonymous neighbours that differ in nothing are one mapping, as on
-    /// Linux: mremap may name several at once, and the list stays short.
-    fn merge(v: &mut alloc::vec::Vec<Vma>, pos: usize) {
-        let same = |a: &Vma, b: &Vma| a.end == b.start && a.prot == b.prot && a.name == b.name && matches!((&a.backing, &b.backing), (Backing::Anon, Backing::Anon));
-        if pos + 1 < v.len() && same(&v[pos], &v[pos + 1]) { v[pos].end = v[pos + 1].end; v.remove(pos + 1); }
-        if pos > 0 && pos < v.len() && same(&v[pos - 1], &v[pos]) { v[pos - 1].end = v[pos].end; v.remove(pos); }
-    }
+    pub fn add_vma(&self, vma: Vma) { self.vmas.lock().add(vma); }
 
     /// The mapping that begins at `start` ends at `end` now.
-    pub fn grow_vma(&self, start: u64, end: u64) {
-        let mut v = self.vmas.lock();
-        if let Some(i) = v.iter().position(|m| m.start == start) { v[i].end = end; Self::merge(&mut v, i); }
-    }
+    pub fn grow_vma(&self, start: u64, end: u64) { self.vmas.lock().grow(start, end); }
 
-    /// Remove [start, end) from the VMA list (splitting as needed) and free
+    /// Take [start, end) out of the mappings (splitting as needed) and free
     /// the pages.
     pub fn munmap(&self, start: u64, end: u64) {
-        {
-            let mut v = self.vmas.lock();
-            let mut out = alloc::vec::Vec::with_capacity(v.len() + 1);
-            for m in v.drain(..) {
-                if m.end <= start || m.start >= end { out.push(m); continue; }
-                if m.start < start {
-                    let mut a = m.clone(); a.end = start; out.push(a);
-                }
-                if m.end > end {
-                    let mut b = m.clone();
-                    if let Backing::File { offset, .. } | Backing::Shm { offset, .. } | Backing::Dev { offset, .. } = &mut b.backing { *offset += end - m.start; }
-                    if let Backing::Phys { base } = &mut b.backing { *base += end - m.start; }
-                    b.start = end; out.push(b);
-                }
-            }
-            *v = out;
-        }
+        self.vmas.lock().cut(start, end);
         self.unmap_pages(start, end - start);
     }
 
+    /// False if parts of it are not mapped (the rest is done all the same).
     pub fn mprotect(&self, start: u64, end: u64, prot: u32) -> bool {
-        let mut v = self.vmas.lock();
-        let mut out = alloc::vec::Vec::with_capacity(v.len() + 2);
-        let mut covered = 0u64;
-        for m in v.drain(..) {
-            if m.end <= start || m.start >= end { out.push(m); continue; }
-            let (s, e) = (m.start.max(start), m.end.min(end));
-            covered += e - s;
-            if m.start < s { let mut a = m.clone(); a.end = s; out.push(a); }
-            let mut mid = m.clone();
-            if let Backing::File { offset, .. } | Backing::Shm { offset, .. } | Backing::Dev { offset, .. } = &mut mid.backing { *offset += s - m.start; }
-            if let Backing::Phys { base } = &mut mid.backing { *base += s - m.start; }
-            mid.start = s; mid.end = e; mid.prot = prot; out.push(mid);
-            if m.end > e {
-                let mut b = m.clone();
-                if let Backing::File { offset, .. } | Backing::Shm { offset, .. } | Backing::Dev { offset, .. } = &mut b.backing { *offset += e - m.start; }
-                if let Backing::Phys { base } = &mut b.backing { *base += e - m.start; }
-                b.start = e; out.push(b);
-            }
-        }
-        let mut i = out.partition_point(|m| m.start < start).saturating_sub(1);
-        while i < out.len() && out[i].start <= end { let n = out.len(); Self::merge(&mut out, i); if out.len() == n { i += 1; } }
-        *v = out;
-        drop(v);
+        let covered = self.vmas.lock().protect(start, end, prot);
         let flags = prot_flags(prot);
         let mut a = start;
         while a < end {
@@ -453,12 +420,10 @@ impl AddressSpace {
             a = next_page(self.pml4, a);
         }
         crate::arch::smp::flush_tlb_others(self.pml4);
-        covered > 0
+        covered
     }
 
-    pub fn find_vma(&self, addr: u64) -> Option<Vma> {
-        self.vmas.lock().iter().find(|m| addr >= m.start && addr < m.end).cloned()
-    }
+    pub fn find_vma(&self, addr: u64) -> Option<Vma> { self.vmas.lock().at(addr).cloned() }
 
     /// Find a free gap of `len` bytes, top-down below MMAP_TOP.
     pub fn find_free(&self, len: u64) -> Option<u64> {
@@ -467,20 +432,9 @@ impl AddressSpace {
     }
 
     /// A free gap of `len` bytes in [bottom, top), top-down.
-    pub fn find_free_in(&self, len: u64, bottom: u64, top: u64) -> Option<u64> {
-        let v = self.vmas.lock();
-        let mut top = top;
-        for m in v.iter().rev() {
-            if m.start >= top { continue; }
-            if m.end <= top && top - m.end >= len { return Some(top - len); }
-            top = top.min(m.start);
-        }
-        if top >= bottom + len { Some(top - len) } else { None }
-    }
+    pub fn find_free_in(&self, len: u64, bottom: u64, top: u64) -> Option<u64> { self.vmas.lock().room(len, bottom, top) }
 
-    pub fn range_free(&self, start: u64, end: u64) -> bool {
-        !self.vmas.lock().iter().any(|m| m.start < end && m.end > start)
-    }
+    pub fn range_free(&self, start: u64, end: u64) -> bool { self.vmas.lock().over(start, end).next().is_none() }
 
     /// Demand paging: populate the page containing `addr` if a VMA allows
     /// the access. Returns false for a genuine fault (SIGSEGV).
@@ -569,7 +523,7 @@ impl AddressSpace {
                     map(self.pml4, page, f, (flags & !W) | COW)
                 } else {
                     let Some(f) = user_frame(true) else { return false };
-                    obj.copy_page(idx, f);
+                    if !obj.copy_page(idx, f) { pmm::free(f); return false; }
                     map(self.pml4, page, f, flags)
                 }
             }

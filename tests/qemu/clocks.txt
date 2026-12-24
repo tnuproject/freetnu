@@ -1,0 +1,13 @@
+# one time on all processors, also when the firmware left their counters apart (kernel option tsc.skew=MS simulates that; tests/progs/clocks.c)
+#   tests/progs/build.sh; python3 tools/qemu_script.py build/freetnu.iso tests/qemu/clocks.txt --qemu-args "-smp 4 -cpu max -drive file=build/test/progs/progs.img,format=raw,if=ide,index=1 -fw_cfg name=opt/freetnu.cmdline,string=tsc.skew=420"
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/p; mount /dev/sda /mnt/p; dmesg | grep tsc:; /mnt/p/clocks; /mnt/p/unixend; echo E"ND"\n
+WAIT CLOCKS-OK
+WAIT UNIXEND-OK
+WAIT END
+SEND poweroff\n
+SLEEP 2

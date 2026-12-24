@@ -42,9 +42,6 @@ static SYNC_LOCK: Mutex<()> = Mutex::new(());
 
 /// Kernel image and boot module, readable as /boot/freetnu and /boot/initrd.tar.
 pub static BOOT_FILES: Mutex<[(u64, u64); 2]> = Mutex::new([(0, 0); 2]);
-/// The unpacked root image live files read from: the boot module itself, or
-/// the buffer a gzip-compressed module was unpacked into.
-pub static IMAGE: Mutex<(u64, u64)> = Mutex::new((0, 0));
 
 pub fn boot_file(i: u8) -> &'static [u8] {
     let (a, s) = BOOT_FILES.lock()[i as usize & 1];
@@ -192,7 +189,7 @@ fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, ski
         }
         if !apply_volatile && skip.iter().any(|p| p == sp) { continue; }
         // live-system files still in the boot image are copied from there directly
-        if !child.is_dir() && vfs::image_data(&child.inner.lock()).is_none() { vfs::ensure(&child); }
+        if !child.is_dir() && !vfs::in_image(&child.inner.lock()) { vfs::ensure(&child); }
         let g = child.inner.lock();
         if let Some(r) = rec.as_mut() {
             if kept(&g.kind) { r.note(sp, &child, &g); }
@@ -208,15 +205,7 @@ fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, ski
                     if let Some(first) = links.get(&child.ino) { header(out, tp, b'1', g.mode, g.uid, g.gid, 0, g.mtime, first); continue; }
                     links.insert(child.ino, String::from(tp));
                 }
-                // a file some program has mapped shared lives in shared pages
-                let shared;
-                let data: &[u8] = match (&g.kind, vfs::image_data(&g)) {
-                    (Kind::Shm(o), _) => { shared = o.to_vec(); &shared }
-                    (_, Some(img)) if !g.loaded => img,
-                    (Kind::File(d), _) => d,
-                    _ => unreachable!(),
-                };
-                if matches!(g.kind, Kind::File(_)) && !g.loaded && g.img != 0 && IMAGE_REFS.load(Ordering::Relaxed) && !data.is_empty() {
+                if vfs::in_image(&g) && IMAGE_REFS.load(Ordering::Relaxed) && g.disk_size > 0 {
                     // installer: a reference into the boot image instead of a copy
                     // (the desktop root is 2.4 GB: copying it all into one buffer
                     // needs that much contiguous kernel heap, twice while growing)
@@ -226,6 +215,14 @@ fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, ski
                     pad(out);
                     continue;
                 }
+                // a file some program has mapped shared lives in shared pages
+                let shared;
+                let data: &[u8] = match &g.kind {
+                    Kind::Shm(o) => { shared = o.to_vec(); &shared }
+                    Kind::File(_) if !g.loaded => { shared = vfs::image_data(&g).unwrap_or_default(); &shared }
+                    Kind::File(d) => d,
+                    _ => unreachable!(),
+                };
                 header(out, tp, b'0', g.mode, g.uid, g.gid, data.len() as u64, g.mtime, "");
                 out.extend_from_slice(data);
                 pad(out);
@@ -243,7 +240,7 @@ fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, ski
 pub fn build_image(overlay: Option<&str>) -> Vec<u8> { build_image_rec(overlay, None) }
 
 /// Typeflag 'I' entries: files still in the boot image are given as
-/// (offset, length) into persist::IMAGE (only for diskroot::populate).
+/// (offset, length) into fs::image (only for diskroot::populate).
 static IMAGE_REFS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub fn build_image_refs(overlay: Option<&str>) -> Vec<u8> {
     IMAGE_REFS.store(true, Ordering::Relaxed);
@@ -252,14 +249,11 @@ pub fn build_image_refs(overlay: Option<&str>) -> Vec<u8> {
     v
 }
 
-/// The bytes an 'I' entry refers to.
-pub fn image_ref(body: &[u8]) -> Option<&'static [u8]> {
-    if body.len() < 16 { return None; }
-    let off = u64::from_le_bytes(body[0..8].try_into().ok()?);
-    let len = u64::from_le_bytes(body[8..16].try_into().ok()?);
-    let (base, size) = *IMAGE.lock();
-    if base == 0 || off.checked_add(len)? > size { return None; }
-    Some(unsafe { core::slice::from_raw_parts((base + off) as *const u8, len as usize) })
+/// What an 'I' entry refers to: offset and length in fs::image.
+pub fn image_ref(body: &[u8]) -> Option<(u64, u64)> {
+    let off = u64::from_le_bytes(body.get(0..8)?.try_into().ok()?);
+    let len = u64::from_le_bytes(body.get(8..16)?.try_into().ok()?);
+    (off.checked_add(len)? <= super::image::size()).then_some((off, len))
 }
 
 fn build_image_rec(overlay: Option<&str>, mut rec: Option<&mut Saved>) -> Vec<u8> {
@@ -325,7 +319,7 @@ pub fn load(dev: usize) -> Result<super::initrd::Stats, &'static str> {
         let mut img = vec![0u8; len as usize];
         if block::read(dev, h.slot_off(slot), &mut img) != len as i64 { continue; }
         if fnv(&img) != h.sum[slot as usize] { crate::klog!("persist: slot {} is damaged, trying the other one", if slot == 0 { 'A' } else { 'B' }); continue; }
-        let st = super::initrd::load(&img, None);
+        let st = super::initrd::load(&img, super::initrd::Bodies::Copy);
         drop(img);
         crate::klog!("persist: root image slot {} generation {} ({} KiB)", if slot == 0 { 'A' } else { 'B' }, h.gen, len / 1024);
         // the journal belongs to the active image only

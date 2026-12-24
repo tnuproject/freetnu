@@ -35,6 +35,7 @@ pub mod pty;
 use alloc::string::String;
 use arch::{cpu, gdt, idt, pic, pit, syscall_entry};
 use drivers::{acpi, console, fb::Framebuffer, keyboard, pci, serial};
+use fs::initrd::{Bodies, Unpacked};
 use fs::vfs::{self, Device, Kind};
 use spin::Once;
 
@@ -64,6 +65,7 @@ extern "C" fn kmain() -> ! {
     // one can return (kmain itself never returns)
     hardening::seed_canary();
     let has_serial = serial::init();
+    arch::tsc::init();
     pit::set_boot_tsc();
 
     if !limine::BASE_REVISION.supported() {
@@ -83,6 +85,7 @@ extern "C" fn kmain() -> ! {
     mm::paging::NX_ON.store(nx, core::sync::atomic::Ordering::Relaxed);
     mm::paging::init();
     log::heap_ready();
+    if !mm::vmas::selftest() { klog!("\x1b[31mmappings: SELF-TEST FAILED\x1b[0m"); }
     if !mm::heap::self_test() { klog!("\x1b[31mheap: SELF-TEST FAILED\x1b[0m"); }
     match mm::pmm::dma_pool() { Some(b) => klog!("mm: DMA pool of 16 MiB at {:#x}", b), None => klog!("mm: no DMA pool (no large region below 4 GiB)") }
 
@@ -344,19 +347,30 @@ extern "C" fn kmain() -> ! {
         for (i, f) in m.modules().enumerate() {
             if i == 0 { crate::fs::persist::BOOT_FILES.lock()[1] = (f.address as u64, f.size); }
             if root_loaded { found_initrd = true; continue; }
-            let mut data = unsafe { core::slice::from_raw_parts(f.address, f.size as usize) };
+            let raw: &'static [u8] = unsafe { core::slice::from_raw_parts(f.address, f.size as usize) };
+            let mut data = raw;
+            let mut bodies = if i == 0 { Bodies::Lazy } else { Bodies::Copy };
+            let mut index = None;
             if data.len() > 2 && data[0] == 0x1f && data[1] == 0x8b {
                 let t0 = crate::arch::pit::uptime_us();
                 match fs::initrd::gunzip(data) {
-                    Ok((a, n)) => {
+                    Ok(Unpacked::Whole(a, n)) => {
                         klog!("initramfs: unpacked {} MiB of gzip into {} MiB in {} ms", data.len() >> 20, n >> 20, (crate::arch::pit::uptime_us() - t0) / 1000);
                         data = unsafe { core::slice::from_raw_parts(a as *const u8, n as usize) };
+                    }
+                    Ok(Unpacked::Packed(parts, size, (a, n, pages))) => {
+                        klog!("initramfs: {} MiB of files packed in {} MiB, read when they are needed (index: {} KiB in {} ms)", size >> 20, data.len() >> 20, n >> 10, (crate::arch::pit::uptime_us() - t0) / 1000);
+                        fs::image::set(raw, parts, size);
+                        data = unsafe { core::slice::from_raw_parts(a as *const u8, n as usize) };
+                        bodies = Bodies::Index;
+                        index = Some((a, pages));
                     }
                     Err(e) => { klog!("\x1b[31minitramfs: {}\x1b[0m", e); why = Some(e); continue; }
                 }
             }
-            if i == 0 { *crate::fs::persist::IMAGE.lock() = (data.as_ptr() as u64, data.len() as u64); }
-            let st = fs::initrd::load(data, if i == 0 { Some(0) } else { None });
+            if bodies == Bodies::Lazy { fs::image::set(data, alloc::vec::Vec::new(), data.len() as u64); }
+            let st = fs::initrd::load(data, bodies);
+            if let Some((a, pages)) = index { crate::mm::paging::vmap_free(a, pages); }
             klog!("Unpacking initramfs {} ({} KiB): {} files, {} dirs, {} links",
                 limine::cstr(f.path), f.size / 1024, st.files, st.dirs, st.links);
             found_initrd = true;
@@ -381,7 +395,7 @@ extern "C" fn kmain() -> ! {
         Err(e) => {
             // (also with a quiet boot: this must not end in silence)
             if let Some(r) = cmdline_arg("root").filter(|_| !root_loaded) { panic!("the root filesystem {} was not found, and there is nothing else to start", r); }
-            if let Some(e) = why { panic!("the live system cannot start: {} (the desktop edition needs 6 GB of memory; installed, it needs 2)", e); }
+            if let Some(e) = why { panic!("the live system cannot start: {} (the desktop edition needs 4 GB of memory; installed, it needs 2)", e); }
             panic!("no working init found (error {}): try the boot option init=", e);
         }
     }

@@ -4,7 +4,11 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 pub const HZ: u64 = 1000;
 static TICKS: AtomicU64 = AtomicU64::new(0);
-static TSC_PER_US: AtomicU64 = AtomicU64::new(0);
+/// cycles per millisecond, and nanoseconds per cycle (32 bits of fraction)
+static TSC_KHZ: AtomicU64 = AtomicU64::new(0);
+static NS_PER: AtomicU64 = AtomicU64::new(0);
+/// The latest time anybody was told.
+static LAST: AtomicU64 = AtomicU64::new(0);
 static TSC_BOOT: AtomicU64 = AtomicU64::new(0);
 
 pub fn init() {
@@ -25,21 +29,21 @@ pub fn tsc_source() -> &'static str { *TSC_SOURCE.lock() }
 /// then a safe default. Works before IRQs are enabled.
 pub fn calibrate_tsc() {
     use super::cpu::cpuid;
-    let set = |per_us: u64, src: &'static str| { TSC_PER_US.store(per_us.max(1), Ordering::Relaxed); *TSC_SOURCE.lock() = src; };
+    let set = |khz: u64, src: &'static str| { set_khz(khz); *TSC_SOURCE.lock() = src; };
     let max = cpuid(0, 0).eax;
     if max >= 0x15 {
         let r = cpuid(0x15, 0);
         if r.eax != 0 && r.ebx != 0 && r.ecx != 0 {
             let hz = r.ecx as u64 * r.ebx as u64 / r.eax as u64;
-            if (200_000_000..20_000_000_000).contains(&hz) { set(hz / 1_000_000, "CPUID.15h"); return; }
+            if (200_000_000..20_000_000_000).contains(&hz) { set(hz / 1000, "CPUID.15h"); return; }
         }
     }
-    if let Some(mhz) = pit_measure() { set(mhz, "PIT"); return; }
+    if let Some(khz) = pit_measure() { set(khz, "PIT"); return; }
     if max >= 0x16 {
         let base = (cpuid(0x16, 0).eax & 0xffff) as u64;
-        if (200..20_000).contains(&base) { set(base, "CPUID.16h"); return; }
+        if (200..20_000).contains(&base) { set(base * 1000, "CPUID.16h"); return; }
     }
-    set(2000, "assumed 2 GHz");
+    set(2_000_000, "assumed 2 GHz");
 }
 
 fn pit_measure() -> Option<u64> {
@@ -62,23 +66,37 @@ fn pit_measure() -> Option<u64> {
         let end = rdtsc();
         outb(0x61, p61);
         if !ok { return None; }
-        let per_us = (end - start) / 10_000;
-        if (200..20_000).contains(&per_us) { Some(per_us) } else { None }
+        let khz = (end - start) / 10;
+        if (200_000..20_000_000).contains(&khz) { Some(khz) } else { None }
     }
 }
 
-pub fn set_boot_tsc() { TSC_BOOT.store(rdtsc(), Ordering::Relaxed); }
+fn set_khz(khz: u64) {
+    let khz = khz.max(1);
+    TSC_KHZ.store(khz, Ordering::Relaxed);
+    NS_PER.store((1_000_000u64 << 32) / khz, Ordering::Relaxed);
+}
+
+pub fn set_boot_tsc() { LAST.store(0, Ordering::Relaxed); TSC_BOOT.store(rdtsc(), Ordering::Relaxed); }
 
 pub fn tick() { TICKS.fetch_add(1, Ordering::Relaxed); }
 pub fn ticks() -> u64 { TICKS.load(Ordering::Relaxed) }
-pub fn tsc_mhz() -> u64 { TSC_PER_US.load(Ordering::Relaxed) }
+pub fn tsc_khz() -> u64 { TSC_KHZ.load(Ordering::Relaxed) }
+pub fn tsc_mhz() -> u64 { tsc_khz() / 1000 }
 
-/// Microseconds since boot, TSC based (falls back to the tick counter).
-pub fn uptime_us() -> u64 {
-    let per = TSC_PER_US.load(Ordering::Relaxed);
-    if per <= 1 { return ticks() * (1_000_000 / HZ); }
-    (rdtsc() - TSC_BOOT.load(Ordering::Relaxed)) / per
+/// Nanoseconds since boot, TSC based (falls back to the tick counter). Never
+/// less than what somebody was told before, on whatever processor: the
+/// counters agree to within some 100 ns only (arch::tsc).
+pub fn uptime_ns() -> u64 {
+    let per = NS_PER.load(Ordering::Relaxed);
+    if tsc_khz() <= 1000 { return ticks() * (1_000_000_000 / HZ); }
+    let cycles = super::tsc::now().saturating_sub(TSC_BOOT.load(Ordering::Relaxed));
+    let t = ((cycles as u128 * per as u128) >> 32) as u64;
+    if super::tsc::test_apart() { return t; }
+    t.max(LAST.fetch_max(t, Ordering::Relaxed))
 }
+/// Microseconds since boot.
+pub fn uptime_us() -> u64 { uptime_ns() / 1000 }
 pub fn uptime_ms() -> u64 { uptime_us() / 1000 }
 
 /// Busy-wait (usable with interrupts off).
@@ -108,9 +126,9 @@ pub fn calibrate_tsc_rtc() -> bool {
     let Some(t1) = wait_change(s0) else { return false };
     let s1 = sec();
     let Some(t2) = wait_change(s1) else { return false };
-    let per_us = (t2 - t1) / 1_000_000;
-    if !(200..20_000).contains(&per_us) { return false; }
-    TSC_PER_US.store(per_us, Ordering::Relaxed);
+    let khz = (t2 - t1) / 1000;
+    if !(200_000..20_000_000).contains(&khz) { return false; }
+    set_khz(khz);
     *TSC_SOURCE.lock() = "CMOS RTC";
     true
 }
