@@ -303,7 +303,7 @@ extern "C" fn kmain() -> ! {
     let mut found_initrd = false;
     let mut root_loaded = false;
     if let Some(spec) = cmdline_arg("root") {
-        match crate::drivers::block::find(spec) {
+        match crate::drivers::xhci::wait_for_root(spec) {
             Some(b) if crate::fs::ext2::probe(b) => match crate::fs::diskroot::mount_root(b) {
                 Ok((inodes, _)) => { klog!("VFS: mounted root (ext3) from /dev/{} ({} inodes in use)", crate::drivers::block::name(b), inodes); root_loaded = true; }
                 Err(e) => klog!("\x1b[31mVFS: cannot mount root from {}: {}; falling back to the boot image\x1b[0m", spec, e),
@@ -374,8 +374,9 @@ extern "C" fn kmain() -> ! {
     match proc::spawn_init(init, &[init]) {
         Ok(pid) => { klog!("init: started PID {}", pid); kthread::init(); }
         Err(e) => {
-            klog!("\x1b[31mKernel panic - not syncing: no working init found (error {}). Try passing init= option.\x1b[0m", e);
-            cpu::halt_forever();
+            // (also with a quiet boot: this must not end in silence)
+            if let Some(r) = cmdline_arg("root").filter(|_| !root_loaded) { panic!("the root filesystem {} was not found, and there is nothing else to start", r); }
+            panic!("no working init found (error {}): try the boot option init=", e);
         }
     }
     // the PIT interrupt only when it is the tick: with the APIC timer it would

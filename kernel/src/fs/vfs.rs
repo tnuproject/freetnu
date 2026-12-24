@@ -28,6 +28,8 @@ pub enum Device {
     Snd(u8),
     /// usbfs /dev/bus/usb/BBB/DDD: bus << 8 | device number (drivers::xhci)
     Usb(u16),
+    /// cameras, /dev/videoN (drivers::uvc)
+    Video(u8),
     /// /dev/gfxtest (drivers::gfxtest), only with the `gfxtest` boot option
     GfxTest }
 
