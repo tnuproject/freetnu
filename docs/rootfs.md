@@ -23,10 +23,9 @@ itself (`fs/ext2.rs`, `mkfs`):
 `e2fsck`, `debugfs`, `dumpe2fs` and the Linux ext4 driver read it.
 
 **Filesystems made elsewhere.** FreeTNU reads every ext2/ext3/ext4 filesystem
-that does not use inline data, meta_bg, compression or an external journal:
-extents, 64bit, flex_bg, metadata checksums, huge files... A filesystem with
-features FreeTNU does not write consistently (64bit, flex_bg, metadata_csum:
-what a default `mkfs.ext4` creates) is mounted **read-only**. Directories
+that does not use compression or an external journal, and writes it: extents,
+64bit, flex_bg, meta_bg, metadata checksums, inline data, orphan lists, huge
+files, and so what a default `mkfs.ext4` creates. Directories
 with an htree index (Linux) are read linearly; when FreeTNU rewrites one it
 drops the index (the directory stays valid; `e2fsck -D` rebuilds it).
 
@@ -36,8 +35,8 @@ drops the index (the directory stays valid; `e2fsck -D` rebuilds it).
   goes through it; a file's data is read when it is opened, executed or
   mapped. `stat` uses the size from the inode, without reading the data.
 * **Write-back.** Changes are made to the in-memory nodes. Every 3 seconds
-  (`/etc/bootd/scripts/autosync.sh`), on `sync`/`fsync` and at shutdown the
-  kernel walks the changed nodes, writes the changed file data, rewrites the
+  (`/etc/bootd/scripts/autosync.sh`), on `sync` and at shutdown the
+  kernel takes the list of changed nodes (`fsync` takes only its file), writes the changed file data, rewrites the
   changed directories and inodes, and commits all metadata as **one
   journal transaction**: descriptor and block copies, commit block, then the
   blocks at their home location.
@@ -55,7 +54,8 @@ drops the index (the directory stays valid; `e2fsck -D` rebuilds it).
   metadata transaction). Clean pages that no mapping uses are dropped,
   least recently used files first, when the cache passes half of memory or
   when memory runs short. When more than 1/16 of memory (16..256 MiB) is
-  dirty, a write triggers a commit at once. A single file can therefore be
+  dirty, a write sends pages out at once, 512 KiB at a time, so that other
+  programs get their turn; much data before a `sync` goes the same way. A single file can therefore be
   far larger than RAM (tested: 1.4 GiB on a 1 GiB machine), and `MAP_SHARED`
   writable mappings of files on disk write back to the file. After a crash
   the pages written since the last commit may be partly old and partly new

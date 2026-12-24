@@ -161,11 +161,19 @@ A disk that is write protected is mounted read-only, with a message.
 A FAT or exFAT volume, read and written.
 The kind of FAT is read from the volume.
 .It Cm ext2 , ext3 , ext4
-A Linux ext volume.
-It is always mounted read-only, whatever the options say.
+A Linux ext volume, read and written.
+One with features the kernel does not know is mounted read-only or refused,
+with a message.
+.It Cm ntfs , ntfs3
+A Windows volume, read and written.
+It is mounted read-only while Windows is asleep on it
+.Pq Dq fast startup
+or did not finish writing.
+Compressed files can be read, encrypted ones cannot.
+Owners and permissions are those of the mount, as for FAT.
 .El
 .Pp
-NTFS and ISO 9660 volumes cannot be mounted.
+ISO 9660 volumes cannot be mounted.
 A device that is mounted may be mounted in a second place with the same
 options.
 .Pp

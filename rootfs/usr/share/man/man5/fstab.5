@@ -69,7 +69,10 @@ The line of the root file system is for the reader: the kernel has mounted it
 already, from the word
 .Li root=
 of its command line.
-Lines for swap space are skipped.
+A line of the type
+.Li swap
+names swap space that is used from the start on, see
+.Xr swapon 8 .
 .Sh FILES
 .Bl -tag -width /etc/fstab -compact
 .It Pa /etc/fstab

@@ -52,7 +52,7 @@ sudo desktop-install</pre></li></ol></div></section>
 
 <section class="band" id="hardware" style="padding-top:0"><div class="in split"><div><h2>What works, and what does not yet</h2><p style="margin-top:18px" class="dim">FreeTNU is young. It is tested in virtual machines on every change, and on one laptop. Do not put your only copy of anything on it.</p></div>
 <div class="rule"><table class="stack"><thead><tr><th>Part</th><th>State</th></tr></thead><tbody>
-<tr><td>Disks</td><td>NVMe, SATA, USB and VirtIO. Installs to ext4; reads and writes FAT and exFAT. <span class="no">No NTFS.</span></td></tr>
+<tr><td>Disks</td><td>NVMe, SATA, USB and VirtIO. Installs to ext4; reads and writes ext4, NTFS, FAT and exFAT.</td></tr>
 <tr><td>Network cards</td><td>The PCI and USB Ethernet drivers of OpenBSD, and VirtIO.</td></tr>
 <tr><td>Wi-Fi</td><td>OpenBSD's drivers for Intel, Realtek, Atheros, Ralink, MediaTek and Broadcom, with WPA2. Used on real hardware so far: Intel AX201. <span class="no">No WPA3, and no recent Realtek or Qualcomm chips.</span></td></tr>
 <tr><td>Graphics</td><td>Any screen the firmware can light, drawn by the processor. Drivers for Intel, AMD and NVIDIA graphics exist and are <span class="no">not yet tested on real cards.</span></td></tr>

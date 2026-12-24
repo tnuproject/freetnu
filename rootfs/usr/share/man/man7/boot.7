@@ -268,6 +268,12 @@ The default is
 or the map named in
 .Xr vconsole.conf 5
 when the option is not given.
+.It Cm lockup.ms= Ns Ar n
+Write to the kernel log where the kernel is when one processor keeps it busy
+for
+.Ar n
+milliseconds.
+The default is 8000; a smaller number finds out why a system stutters.
 .It Cm maxcpus= Ns Ar n
 Use at most
 .Ar n

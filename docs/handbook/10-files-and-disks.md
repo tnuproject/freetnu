@@ -25,8 +25,9 @@ there, or:
 | File system | |
 |---|---|
 | FAT12/16/32, exFAT | read and write |
-| ext2, ext3, ext4 | the disk of the system: read and write; other disks: read |
-| NTFS, Btrfs, XFS, ZFS | not supported |
+| ext2, ext3, ext4 | read and write |
+| NTFS | read and write; only read while Windows is asleep on it (turn off its "fast startup") |
+| Btrfs, XFS, ZFS | not supported |
 
 ## Disks
 
@@ -39,6 +40,12 @@ To have a second disk at every start, add a line to `/etc/fstab`:
     LABEL=DATA  /data  exfat  nofail,uid=1000
 
 and try it with `sudo mount -a`.
+
+If programs need more memory than the computer has, add swap space:
+
+    sudo mkswap -F -s 4G /swapfile
+    sudo swapon /swapfile
+    echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 
 `dd` copies whole disks: `sudo dd if=image.iso of=/dev/sdX bs=4M
 status=progress`. It overwrites its target without a question.

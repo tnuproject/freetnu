@@ -1,0 +1,80 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 24, 2026
+.Dt MKSWAP 8
+.Os
+.Sh NAME
+.Nm mkswap ,
+.Nm swapon ,
+.Nm swapoff
+.Nd set up and use swap space
+.Sh SYNOPSIS
+.Nm mkswap
+.Op Fl f
+.Op Fl L Ar label
+.Op Fl U Ar uuid
+.Ar device | file
+.Nm mkswap
+.Fl F
+.Op Fl s Ar size
+.Ar file
+.Nm swapon
+.Op Fl p Ar priority
+.Ar device | file | Li LABEL= Ns Ar label | Li UUID= Ns Ar uuid
+.Nm swapon
+.Fl a
+.Nm swapoff
+.Fl a | Ar device | Ar file
+.Sh DESCRIPTION
+When memory runs short, the kernel writes pages of programs that were not used
+for a while to swap space, and reads them back when they are needed.
+.Pp
+.Nm mkswap
+writes the mark of a swap area on a partition or into a file.
+What was there is lost.
+.Nm swapon
+puts an area into use, and
+.Nm swapoff
+reads back what is on it and lets go of it; that is refused when there is no
+room for the pages.
+Without arguments
+.Nm swapon
+prints the areas in use, as
+.Pa /proc/swaps
+does.
+.Bl -tag -width Ds
+.It Fl F
+Make a new file for the area.
+.It Fl s Ar size
+Its size, with
+.Li K , M
+or
+.Li G .
+The default is 1G.
+.It Fl p Ar priority
+Areas with a higher number are filled first.
+.It Fl a
+All areas of
+.Xr fstab 5 ,
+or all in use.
+.El
+.Pp
+A swap file lies on an ext2, ext3 or ext4 file system.
+While it is in use it cannot be written, shortened or removed, and its file
+system cannot be unmounted.
+.Sh EXAMPLES
+Four gigabytes in a file, also after the next start:
+.Bd -literal -offset indent
+# mkswap -F -s 4G /swapfile
+# swapon /swapfile
+# echo '/swapfile none swap sw 0 0' >> /etc/fstab
+.Ed
+.Sh SEE ALSO
+.Xr free 1 ,
+.Xr fstab 5 ,
+.Xr mount 8
+.Sh SECURITY CONSIDERATIONS
+Swap space is not encrypted: what programs hold in memory, passwords among it,
+can be read from the disk later.
+Memory that a program locks with
+.Fn mlock
+is never written there.
