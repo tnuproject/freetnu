@@ -15,6 +15,8 @@ usage: tools/mkkmod.py --kernel KERNEL -o OUT.kmod [--needs IMAGE.kmod]... [--cf
            loader loads it first
   --exports A,B   keep only what kmod_init and these need, and make only them
            visible (large images); FILE may be @LIST, a file that names files
+  --later PREFIX   names that begin so come from an object the kernel binds the
+           image to when it loads it (kmod.rs, load_object)
   --id HEX use this build id instead of KERNEL's (tests of the refusal)
   --print-cflags   the flags C files of an image must be compiled with
 
@@ -93,13 +95,14 @@ def run(cmd):
 def main():
     a = sys.argv[1:]
     kernel = out = ident = None
-    needs, files, cflags, exports, check = [], [], [], None, True
+    needs, files, cflags, exports, check, later = [], [], [], None, True, None
     while a:
         x = a.pop(0)
         if x == "--kernel" and a: kernel = a.pop(0)
         elif x == "-o" and a: out = a.pop(0)
         elif x == "--needs" and a: needs.append(a.pop(0))
         elif x == "--exports" and a: exports = ["kmod_init"] + [e for e in a.pop(0).split(",") if e]
+        elif x == "--later" and a: later = a.pop(0)
         elif x == "--missing-ok": check = False      # (for the test of the loader)
         elif x == "--id" and a: ident = bytes.fromhex(a.pop(0))
         elif x == "--cflags" and a: cflags += a.pop(0).split()
@@ -141,6 +144,7 @@ def main():
              "-z", "text", "-z", "noexecstack", "-z", "max-page-size=4096", "-z", "separate-loadable-segments", "--build-id=none",
              "-e", "kmod_init"] + only + objs + [meta[:-2] + ".o"] + needs)
         gone = missing(out, kernel, needs) if kernel and check else []
+        if later: gone = [g for g in gone if not g.startswith(later)]
         if gone:
             os.unlink(out)
             sys.exit(f"{out}: the kernel does not have " + ", ".join(gone[:20]) + (f" and {len(gone) - 20} more" if len(gone) > 20 else ""))

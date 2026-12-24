@@ -42,6 +42,8 @@ use spin::Mutex;
 pub const DIR: &str = "/lib/modules/freetnu";
 /// Largest image file. amdgpu, the biggest driver, is 9 MiB.
 const MAX_FILE: usize = 64 << 20;
+/// Largest object of others: NVIDIA's has 100 MiB.
+const MAX_OBJECT: usize = 192 << 20;
 /// Largest address range of one image.
 const MAX_SPAN: u64 = 256 << 20;
 const PAGE: u64 = 4096;
@@ -61,6 +63,22 @@ const CAP_SYS_MODULE: u32 = 16;
 /// write-combining mappings at 0xffff_e000 (mm/paging.rs, mm/heap.rs).
 const WINDOW: u64 = 0xffff_a000_0000_0000;
 static NEXT: Mutex<u64> = Mutex::new(WINDOW);
+/// Above the kernel itself (the boot loader puts it somewhere in the first
+/// GiB of the last two), for code that is compiled to be there: `load_object`.
+const TOP: u64 = 0xffff_ffff_d000_0000;
+const TOP_END: u64 = 0xffff_ffff_ff00_0000;
+static NEXT_TOP: Mutex<u64> = Mutex::new(TOP);
+
+/// A free range for `len` bytes and the unmapped gap after them.
+fn place(len: u64, top: bool) -> Option<u64> {
+    let mut next = if top { NEXT_TOP.lock() } else { NEXT.lock() };
+    let b = *next;
+    // 2 MiB steps, and a gap that stays unmapped after every image
+    let end = b + crate::mm::align_up(len, 0x20_0000) + 0x20_0000;
+    if top && end > TOP_END { return None; }
+    *next = end;
+    Some(b)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum State { Live, Failed(i32) }
@@ -366,8 +384,9 @@ impl Frames {
     }
 }
 
-fn install(name: &str, p: &Parsed) -> Result<(u64, u64, u64), Refusal> {
-    let oom = || Refusal(ENOMEM, String::from("out of memory"));
+fn oom() -> Refusal { Refusal(ENOMEM, String::from("out of memory")) }
+
+fn install(p: &Parsed, top: bool) -> Result<(u64, u64, u64), Refusal> {
     let pages = (p.hi - p.lo) / PAGE;
     let mut frames = Frames { lo: p.lo, list: alloc::vec![None; pages as usize], keep: false };
     for s in &p.load {
@@ -376,13 +395,7 @@ fn install(name: &str, p: &Parsed) -> Result<(u64, u64, u64), Refusal> {
         let data = &p.file[s.offset as usize..(s.offset + s.filesz) as usize];
         if !frames.write(s.vaddr, data) { return Err(bad("a segment does not fit its pages")); }
     }
-    let base = {
-        let mut next = NEXT.lock();
-        let b = *next;
-        // 2 MiB steps, and a gap that stays unmapped after every image
-        *next = b + crate::mm::align_up(p.hi - p.lo, 0x20_0000) + 0x20_0000;
-        b
-    };
+    let base = place(p.hi - p.lo, top).ok_or_else(oom)?;
     let bias = base.wrapping_sub(p.lo);
     for &(off, v, here) in &p.fixups {
         let v = if here { v.wrapping_add(bias) } else { v };
@@ -410,7 +423,6 @@ fn install(name: &str, p: &Parsed) -> Result<(u64, u64, u64), Refusal> {
         }
     }
     frames.keep = true;
-    let _ = name;
     Ok((base, pages, bias))
 }
 
@@ -428,19 +440,21 @@ fn read_image(name: &str) -> Result<Vec<u8>, Refusal> { read_trusted(&format!("{
 /// which image a PCI device needs is as trusted as the images).
 pub fn read_table(file: &str) -> Option<Vec<u8>> { read_trusted(file).ok() }
 
-fn read_trusted(file: &str) -> Result<Vec<u8>, Refusal> {
+fn read_trusted(file: &str) -> Result<Vec<u8>, Refusal> { read_trusted_at(&format!("{}/{}", DIR, file), MAX_FILE) }
+
+fn read_trusted_at(path: &str, most: usize) -> Result<Vec<u8>, Refusal> {
     use crate::fs::vfs::{self, Kind};
-    let dir = vfs::lookup(DIR, true).map_err(|_| Refusal(ENOENT, format!("{} does not exist", DIR)))?;
+    let dirname = path.rsplit_once('/').map_or("/", |d| d.0);
+    let dir = vfs::lookup(dirname, true).map_err(|_| Refusal(ENOENT, format!("{} does not exist", dirname)))?;
     let trusted = |n: &vfs::Node| { let g = n.inner.lock(); g.uid == 0 && g.mode & 0o022 == 0 };
-    if !dir.is_dir() || !trusted(&dir) { return Err(Refusal(EACCES, format!("{} is not a directory that only root can write", DIR))); }
-    let path = format!("{}/{}", DIR, file);
-    let node = vfs::lookup(&path, false).map_err(|_| Refusal(ENOENT, format!("{} does not exist", path)))?;
+    if !dir.is_dir() || !trusted(&dir) { return Err(Refusal(EACCES, format!("{} is not a directory that only root can write", dirname))); }
+    let node = vfs::lookup(path, false).map_err(|_| Refusal(ENOENT, format!("{} does not exist", path)))?;
     if !trusted(&node) { return Err(Refusal(EACCES, format!("{} is not a file that only root can write", path))); }
     vfs::ensure(&node);
     // (a large file of the live system is kept in shared pages: Shm)
     if !matches!(node.inner.lock().kind, Kind::File(_) | Kind::Shm(_)) { return Err(Refusal(EACCES, format!("{} is not a plain file", path))); }
-    if node.size() as usize > MAX_FILE { return Err(Refusal(ENOEXEC, format!("{} is larger than {} MiB", path, MAX_FILE >> 20))); }
-    vfs::read_file(&path).ok_or_else(|| Refusal(ENOENT, format!("{} cannot be read", path)))
+    if node.size() as usize > most { return Err(Refusal(ENOEXEC, format!("{} is larger than {} MiB", path, most >> 20))); }
+    vfs::read_file(path).ok_or_else(|| Refusal(ENOENT, format!("{} cannot be read", path)))
 }
 
 fn load_one(name: &str, depth: u32) -> Result<(), Refusal> {
@@ -462,12 +476,16 @@ fn load_one(name: &str, depth: u32) -> Result<(), Refusal> {
         }
     }
     let parsed = parse(&file, &kernel_symbol)?;
-    let (base, pages, bias) = install(name, &parsed)?;
+    let (base, pages, bias) = install(&parsed, false)?;
+    crate::klog!("kmod: {} loaded: {} KiB, {} symbols bound, built for this kernel ({})", name, pages * 4, parsed.fixups.len(), &hex(build_id())[..12]);
+    start(name, &parsed, base, pages, bias)
+}
+
+/// The image's own start: registers its drivers, attaches to hardware.
+fn start(name: &str, parsed: &Parsed, base: u64, pages: u64, bias: u64) -> Result<(), Refusal> {
     let init: extern "C" fn() -> i32 = unsafe { core::mem::transmute(parsed.init.unwrap_or(0).wrapping_add(bias)) };
     let exports: BTreeMap<String, u64> = parsed.exports.iter().map(|(n, v)| (n.clone(), v.wrapping_add(bias))).collect();
-    crate::klog!("kmod: {} loaded: {} KiB, {} symbols bound, built for this kernel ({})", name, pages * 4, parsed.fixups.len(), &hex(build_id())[..12]);
     IMAGES.lock().push(Image { name: String::from(name), base, pages, state: State::Live, exports });
-    // the image's own start: registers its drivers, attaches to hardware
     STARTING.store(crate::proc::current_pid(), Ordering::Relaxed);
     let r = init();
     // (kmodcrash=NAME: is a driver that fails given up properly?)
@@ -478,6 +496,146 @@ fn load_one(name: &str, depth: u32) -> Result<(), Refusal> {
         return Err(Refusal(if r < 0 && r > -4096 { r as i64 } else { -5 }, format!("its start failed with {}", r)));
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- objects of others
+
+/// A relocatable object (`ld -r`) that somebody else compiled for a kernel
+/// in the last 2 GiB of the address space, as Linux is: NVIDIA's binary
+/// resource manager. It is loaded with an image made for it (`layer`), and
+/// each binds what it needs of the other. The rules of images hold: nothing
+/// runs before everything is resolved, and no page is writable and
+/// executable.
+struct Part { file: (usize, usize), size: u64, at: u64, flags: u64 }
+struct Object<'a> {
+    file: &'a [u8],
+    /// by section number
+    parts: Vec<Option<Part>>,
+    /// (section it applies to, offset and length of the entries)
+    relas: Vec<(usize, usize, usize)>,
+    symtab: &'a [u8],
+    strtab: &'a [u8],
+    span: u64,
+}
+const SHF_WRITE: u64 = 1;
+const SHF_ALLOC: u64 = 2;
+const SHF_EXEC: u64 = 4;
+
+fn parse_object(file: &[u8]) -> Result<Object<'_>, Refusal> {
+    let short = || bad("the object is cut short");
+    if file.len() < 64 || &file[..4] != b"\x7fELF" || file[4] != 2 || file[5] != 1 || le16(file, 16) != Some(1) || le16(file, 18) != Some(62) { return Err(bad("not a relocatable object for x86-64")); }
+    let (shoff, n) = (le64(file, 40).ok_or_else(short)? as usize, le16(file, 60).ok_or_else(short)? as usize);
+    if le16(file, 58) != Some(64) || n == 0 || n > 4096 { return Err(bad("unexpected section headers")); }
+    let mut o = Object { file, parts: Vec::new(), relas: Vec::new(), symtab: &[], strtab: &[], span: 0 };
+    let mut names = 0;
+    for i in 0..n {
+        let h = shoff.checked_add(i * 64).and_then(|a| file.get(a..a.checked_add(64)?)).ok_or_else(short)?;
+        let (typ, flags, off, size, link, info, align) = (le32(h, 4).unwrap_or(0), le64(h, 8).unwrap_or(0), le64(h, 24).unwrap_or(0) as usize, le64(h, 32).unwrap_or(0), le32(h, 40).unwrap_or(0) as usize, le32(h, 44).unwrap_or(0) as usize, le64(h, 48).unwrap_or(0).max(1));
+        if typ != 8 && typ != 0 && off.checked_add(size as usize).map_or(true, |e| e > file.len()) { return Err(short()); }
+        let mut part = None;
+        match typ {
+            2 => { o.symtab = &file[off..off + size as usize]; names = link; }
+            4 => o.relas.push((info, off, size as usize)),
+            1 | 8 if flags & SHF_ALLOC != 0 && size != 0 => {
+                if flags & SHF_WRITE != 0 && flags & SHF_EXEC != 0 { return Err(bad("a section is writable and executable")); }
+                if align > PAGE || size > MAX_SPAN { return Err(bad("a section is too large")); }
+                // every section starts a page: it has a protection of its own
+                part = Some(Part { file: if typ == 8 { (0, 0) } else { (off, size as usize) }, size, at: o.span, flags });
+                o.span += crate::mm::align_up(size, PAGE);
+            }
+            9 | 17 | 18 => return Err(bad("sections of a kind the loader does not read")),
+            _ => {}
+        }
+        o.parts.push(part);
+    }
+    if o.span == 0 || o.span > MAX_SPAN || o.symtab.is_empty() { return Err(bad("nothing to load, or too much")); }
+    let h = shoff + names * 64;
+    let (off, size) = (le64(file, h + 24).ok_or_else(short)? as usize, le64(file, h + 32).ok_or_else(short)? as usize);
+    o.strtab = file.get(off..off.checked_add(size).ok_or_else(short)?).ok_or_else(short)?;
+    Ok(o)
+}
+
+impl Object<'_> {
+    /// Symbol `i`: its name, whether others may see it, and its address with
+    /// the object at `base` (None: it comes from elsewhere).
+    fn symbol(&self, i: usize, base: u64) -> Option<(&str, bool, Option<u64>)> {
+        let s = self.symtab.get(i * 24..i * 24 + 24)?;
+        let (name, shndx, val) = (cstr(self.strtab, le32(s, 0)? as usize)?, le16(s, 6)?, le64(s, 8)?);
+        let at = match shndx { 0 => None, 0xfff1 => Some(val), n => Some(base + self.parts.get(n as usize)?.as_ref()?.at + val) };
+        Some((name, s[4] >> 4 != 0, at))
+    }
+}
+
+/// Load the image `layer` as `name`, together with the object `file`.
+fn load_object(name: &str, layer: &str, file: &[u8]) -> Result<(), Refusal> {
+    if IMAGES.lock().iter().any(|i| i.name == name) { return Err(Refusal(EEXIST, String::from("already loaded"))); }
+    let o = parse_object(file)?;
+    let count = o.symtab.len() / 24;
+    let base = place(o.span, true).ok_or_else(oom)?;
+    let mut given: BTreeMap<&str, u64> = BTreeMap::new();
+    for i in 1..count { if let Some((n, true, Some(a))) = o.symbol(i, base) { given.insert(n, a); } }
+    // the layer: the object's symbols first, then the kernel's
+    let image = read_image(layer)?;
+    let parsed = parse(&image, &|n| given.get(n).copied().or_else(|| kernel_symbol(n)))?;
+    let (lbase, lpages, bias) = install(&parsed, true)?;
+    let theirs: BTreeMap<&str, u64> = parsed.exports.iter().map(|(n, v)| (n.as_str(), v.wrapping_add(bias))).collect();
+    // the addresses of the object's symbols
+    let mut value: Vec<u64> = Vec::with_capacity(count);
+    let mut gone: Vec<&str> = Vec::new();
+    for i in 0..count {
+        value.push(match o.symbol(i, base) {
+            Some((_, _, Some(a))) => a,
+            Some((n, _, None)) if !n.is_empty() => theirs.get(n).copied().unwrap_or_else(|| { gone.push(n); 0 }),
+            // (sections that are not loaded have symbols too)
+            _ => 0,
+        });
+    }
+    if !gone.is_empty() { gone.truncate(8); return Err(Refusal(ENOEXEC, format!("the object wants what {} does not have: {}", layer, gone.join(" ")))); }
+
+    let mut frames = Frames { lo: base, list: alloc::vec![None; (o.span / PAGE) as usize], keep: false };
+    for f in frames.list.iter_mut() { *f = Some(pmm::alloc_zeroed().ok_or_else(oom)?); }
+    for p in o.parts.iter().flatten() { if !frames.write(base + p.at, &o.file[p.file.0..p.file.0 + p.file.1]) { return Err(bad("a section does not fit its pages")); } }
+    let mut bound = 0;
+    for &(sec, off, len) in &o.relas {
+        let Some(p) = o.parts.get(sec).and_then(|p| p.as_ref()) else { continue }; // (of a section that is not loaded)
+        for r in o.file[off..off + len].chunks_exact(24) {
+            let (at, info, addend) = (le64(r, 0).unwrap_or(0), le64(r, 8).unwrap_or(0), le64(r, 16).unwrap_or(0));
+            let v = value.get((info >> 32) as usize).copied().unwrap_or(0).wrapping_add(addend);
+            if value.get((info >> 32) as usize).map_or(true, |v| *v == 0) { return Err(bad("a relocation names nothing")); }
+            let here = base + p.at + at;
+            let wide = info as u32 == R_X86_64_64;
+            if at.checked_add(if wide { 8 } else { 4 }).map_or(true, |e| e > p.size) { return Err(bad("a relocation outside its section")); }
+            let ok = match info as u32 {
+                R_X86_64_64 => frames.write(here, &v.to_le_bytes()),
+                // PC32, PLT32
+                2 | 4 => { let d = v.wrapping_sub(here) as i64; d as i32 as i64 == d && frames.write(here, &(d as i32).to_le_bytes()) }
+                // 32S
+                11 => v as i64 as i32 as i64 == v as i64 && frames.write(here, &(v as u32).to_le_bytes()),
+                k => return Err(Refusal(ENOEXEC, format!("relocation type {} is not supported", k))),
+            };
+            if !ok { return Err(bad("a relocation does not reach its target")); }
+            bound += 1;
+        }
+    }
+    let pml4 = paging::kernel_pml4();
+    for p in o.parts.iter().flatten() {
+        let flags = if p.flags & SHF_EXEC != 0 { 0 } else if p.flags & SHF_WRITE != 0 { paging::W | paging::nx() } else { paging::nx() };
+        for i in p.at / PAGE..(p.at + p.size).div_ceil(PAGE) {
+            if !paging::map(pml4, base + i * PAGE, frames.list[i as usize].ok_or_else(oom)?, flags) { return Err(oom()); }
+        }
+    }
+    frames.keep = true;
+    let kib = o.span >> 10;
+    // its functions have names in traces, and its pages are counted
+    IMAGES.lock().push(Image { name: format!("{}-object", name), base, pages: o.span / PAGE, state: State::Live, exports: BTreeMap::new() });
+    crate::klog!("kmod: {} loaded: {} KiB and an object of {} KiB, {} places bound", name, lpages * 4, kib, bound);
+    start(name, &parsed, lbase, lpages, bias)
+}
+
+/// Load `LAYER.kmod` and the object at `path` as `name`, for the kernel.
+pub fn load_with_object(name: &str, layer: &str, path: &str) -> Result<(), i64> {
+    let r = read_trusted_at(path, MAX_OBJECT).and_then(|f| load_object(name, layer, &f));
+    r.map_err(|Refusal(e, why)| { crate::klog!("kmod: {} ({}) not loaded: {}", name, path, why); e })
 }
 
 /// The task that runs a driver's start (0: none).
@@ -588,6 +746,7 @@ pub fn init() {
     export("freetnu_kmod_log", kmod_log as usize as u64);
     if crate::ksyms::lookup("__stack_smash_handler").is_none() { export("__stack_smash_handler", stack_smash as usize as u64); }
     crate::drivers::gpu::export_symbols();
+    crate::drivers::pcipower::export_symbols();
     crate::compat::gfx::export_symbols();
     crate::compat::nvidia::export_symbols();
     let id = build_id();

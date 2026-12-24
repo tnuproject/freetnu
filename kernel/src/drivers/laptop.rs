@@ -360,6 +360,14 @@ fn supplies_changed() {
     }
 }
 
+/// For graphics drivers: 1 the mains are connected, 2 there is a battery,
+/// 4 the first is known.
+pub fn power_source() -> i32 {
+    let (b, a) = FOUND.lock().as_ref().map_or((0, 0), |f| (f.batteries.len(), f.ac.len()));
+    let on = (0..a).filter_map(ac_online).collect::<Vec<_>>();
+    on.contains(&true) as i32 | (b > 0) as i32 * 2 | !on.is_empty() as i32 * 4
+}
+
 fn ac_online(i: usize) -> Option<bool> {
     let path = FOUND.lock().as_ref()?.ac.get(i)?.clone();
     aml::eval_int(&format!("{}._PSR", path)).map(|v| v != 0)

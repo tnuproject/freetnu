@@ -3,13 +3,16 @@
 
 usage: tools/mknvidia.py --kernel KERNEL --out DIR [--work DIR] [--objects]
   KERNEL     the kernel binary the image is for
-  DIR        gets nvidia.kmod and nvidia-modeset.kmod
+  DIR        gets nvidia.kmod, nvidia-modeset.kmod and nvidia-closed.kmod
   --objects  compile only
 
 The source is kernel/compat/nvidia: NVIDIA's open kernel modules (MIT), whose
 system independent part (src/nvidia, src/nvidia-modeset) is used as it is.
 What it asks of the system (os-interface.h, nv.h, nvidia-modeset-os-interface.h)
 is freetnu/*.c there, written for FreeTNU. Turing and newer GPUs only: they run NVIDIA's GSP firmware.
+
+nvidia-closed.kmod is that layer alone. The kernel loads it with NVIDIA's binary
+resource manager where the package nvidia-kernel-closed is installed.
 """
 import concurrent.futures, os, re, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -74,15 +77,16 @@ def main():
             b = [x for x in base if not (lang and x == "-std=gnu11")]
             jobs.append((f"{part}/{f}", obj, [d.CLANG, *lang, "-c", f, "-o", obj, "-MD", "-MF", obj[:-2] + ".d", *b, *flags, *(extra if f in with_spdm else []), *WARN], f"{NV}/src/{part}"))
     # the system's side, against the headers of the part it serves
-    layer = {"nvidia": ["os.c", "nv.c", "reg.c", "spdm.c", "prim.c"], "nvidia-modeset": ["modeset.c", "prim.c"]}
+    layer = [("nvidia", "", ["os.c", "nv.c", "reg.c", "spdm.c", "prim.c"], []), ("nvidia-modeset", "", ["modeset.c", "prim.c"], []),
+             ("nvidia", "closed_", ["os.c", "nv.c", "reg.c", "prim.c", "closed.c"], ["-DFREETNU_CLOSED_RM", "-fvisibility=default"])]
     head = max(os.path.getmtime(f"{NV}/freetnu/kern.h"), tool_time)
-    for part, files in layer.items():
+    for part, kind, files, more in layer:
         for f in files:
-            obj = f"{work}/{part}_layer_{f}.o"
+            obj = f"{work}/{kind or part + '_'}layer_{f}.o"
             objs.append(obj)
             if not mkdrm.stale(obj, head): continue
             inc = ["-DNVRM", "-I../../kernel-open/common/inc", "-I../../kernel-open/nvidia"] if part == "nvidia" else ["-I../../kernel-open/common/inc", "-Ikapi/interface", "-Ikapi/include"]
-            jobs.append((f"freetnu/{f}", obj, [d.CLANG, "-c", f"../../freetnu/{f}", "-o", obj, "-MD", "-MF", obj[:-2] + ".d", *base, *make_flags(part), *inc, "-Wall", "-Werror=implicit-function-declaration", "-Wno-unused-variable"], f"{NV}/src/{part}"))
+            jobs.append((f"freetnu/{f}", obj, [d.CLANG, "-c", f"../../freetnu/{f}", "-o", obj, "-MD", "-MF", obj[:-2] + ".d", *base, *make_flags(part), *inc, *more, "-Wall", "-Werror=implicit-function-declaration", "-Wno-unused-variable"], f"{NV}/src/{part}"))
     def one(j):
         r = subprocess.run(j[2], capture_output=True, text=True, cwd=j[3])
         if r.returncode and os.path.exists(j[1]): os.unlink(j[1])
@@ -106,6 +110,11 @@ def main():
         r = subprocess.run(mk + ["-o", f"{out}/{part}.kmod", "--exports", exports, "@" + lst] + more)
         if r.returncode: return r.returncode
         print(f"{part}.kmod: {os.path.getsize(f'{out}/{part}.kmod') >> 10} KiB")
+    # the names the binary one asks for; what it gives in return (rm_*) is open until then
+    names = d.read(f"{NV}/freetnu/closed.names").split()
+    r = subprocess.run(mk + ["-o", f"{out}/nvidia-closed.kmod", "--exports", ",".join(["nvidia_get_rm_ops", *names]), "--later", "rm_"] + [o for o in objs if os.path.basename(o).startswith("closed_")])
+    if r.returncode: return r.returncode
+    print(f"nvidia-closed.kmod: {os.path.getsize(f'{out}/nvidia-closed.kmod') >> 10} KiB")
     return 0
 
 def shader_object(work):

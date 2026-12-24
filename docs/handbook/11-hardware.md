@@ -21,7 +21,7 @@ drawn by it, resolutions can be changed, and external screens work.
 | Intel Lunar Lake, Battlemage and later | `xe` | tested with a simulated chip only |
 | AMD, GCN and later | `amdgpu` | not tested on a real card |
 | ATI/AMD, older | `radeon` | not tested on a real card |
-| NVIDIA, Turing (GTX 16, RTX 20) and later | `nvidia-open`, `nouveau` | being worked on |
+| NVIDIA, Turing (GTX 16, RTX 20) and later | `nvidia-open`, `nvidia`, `nouveau` | being worked on |
 
 The kernel chooses the driver by itself. `invidio` shows which one runs and
 changes it:
@@ -31,13 +31,21 @@ changes it:
     sudo invidio setup --driver NAME        # choose one
     sudo invidio setup --driver auto        # let the system choose
 
+NVIDIA has two drivers of its own: `nvidia-open` is built from the source NVIDIA
+publishes, `nvidia` uses NVIDIA's binary core. Try the other one if a card does
+not start with the first; `invidio` says why it did not.
+
+    sudo invidio setup --driver nvidia-open
+    sudo invidio setup --driver nvidia      # changes with the next restart
+
 **If the screen stays black**, start with the entry *safe graphics* of the boot
 menu. No driver is loaded then. Repair from there:
 
     sudo invidio setup --driver software
 
 Words for the kernel command line: `gfx=safe` loads no driver, `gfx=NAME`
-prefers one, `drm.debug=0x1e` writes more into `dmesg`.
+prefers one, `drm.debug=0x1e` writes more into `dmesg`, `nvdebug` does so for
+NVIDIA's driver.
 
 ## Sound
 

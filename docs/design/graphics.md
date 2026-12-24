@@ -417,11 +417,11 @@ virtio-gpu has no 3D). What can be shown, and how:
 NVIDIA's open kernel modules (MIT) consist of a large part that knows nothing
 of an operating system (`src/nvidia`, the resource manager; `src/nvidia-modeset`,
 displays) and a thin one for Linux. FreeTNU uses the first unchanged and has
-its own instead of the second. Nothing of NVIDIA's closed driver layers is used.
+its own instead of the second.
 
 - Repository `tnuproject/freetnu-nvidia`, submodule `kernel/compat/nvidia`.
   `tools/mknvidia.py` builds `nvidia.kmod` (13 MiB) and `nvidia-modeset.kmod`.
-  FreeTNU's side is `freetnu/{prim,os,nv,reg,modeset}.c` there and
+  FreeTNU's side is `freetnu/{prim,os,nv,reg,modeset,closed}.c` there and
   `kernel/src/compat/nvidia.rs`: `/dev/nvidiactl`, `/dev/nvidiaN`,
   `/dev/nvidia-modeset`, `/proc/driver/nvidia`.
 - Turing and later (GTX 16, RTX 20 on): the driver talks to NVIDIA's firmware
@@ -433,16 +433,50 @@ its own instead of the second. Nothing of NVIDIA's closed driver layers is used.
 - `nvidia-driver` has NVIDIA's Vulkan, OpenGL and EGL libraries, unchanged, in
   the tree of `glibc-runtime`: programs for glibc use them (`glibc-run`, Steam).
 - A driver that fails while it starts is given up without the other GPU's.
+- A GPU that does not start says why in `/proc/driver/nvidia/gpus/*/failure`,
+  in `/proc/driver/gpu` and through `invidio`. The start is tried twice, with a
+  function-level reset in between: a GPU that the system before this one left
+  half started refuses a second start until then.
 
-Tested in QEMU with a device that has the PCI identity and the chip id of a
-laptop RTX 3050 (`tests/qemu/fakepci.py --id 10de:25a2`, `tests/progs/nvtest.c`):
-the driver loads, names the GPU, answers its clients, reads the firmware, and
-stops at the card's BIOS, which the device does not have; the failure is
-reported and the system goes on. **Not tested: a real GPU.**
+**NVIDIA's binary resource manager** (`nv-kernel.o_binary` of the driver for
+Linux) can take the place of the one built from source. It is not part of
+FreeTNU: the package `nvidia-kernel-closed` has the file as NVIDIA published it,
+which its licence allows, and the kernel binds it to `nvidia-closed.kmod`,
+FreeTNU's side compiled for it, in memory (`load_object` in
+`kernel/src/kmod.rs`). It is a relocatable object for a kernel in the last
+2 GiB of the address space, so the two are mapped there, above the kernel. What
+differs from the open one: calls into it bring a stack of their own, calls
+through registers go through thunks, and it can run a GPU without the GSP
+firmware, which is what the second attempt does. `nvidia=open` on the command
+line leaves it out; `invidio setup --driver nvidia` and `nvidia-open` change
+between them.
+
+**Power** (`kernel/src/drivers/pcipower.rs`). An Optimus laptop switches the
+GPU's supply through ACPI: `_PR0`/`_PR3` of the PCI Express port above it name
+the power resource. Waking a GPU therefore goes from the root down: the port's
+supply, the port out of D3hot, the link, then the GPU's own supply, `_PS0`, D0,
+and its configuration registers, which are remembered at boot, before anything
+was switched off. Every step is checked, and what fails is named. Taking the
+supply away (`D3cold`) needs `d3cold_allowed` in the GPU's sysfs directory
+(`invidio power off --deep`).
+
+The registers above 0x100 (PCI Express) are read through memory, at the address
+in ACPI's MCFG table. Without them the resource manager took all-ones for the
+description of the GPU's virtual functions and gave that to the firmware.
+
+Tested in QEMU with a device that has the PCI identity, the chip id and the
+supply of a laptop RTX 3050 (`tests/qemu/devices/dev-testgpu.c` with the ACPI
+table of `tests/qemu/ssdt-gpu.py`; `tests/progs/nvtest.c`): both drivers load,
+wake the GPU out of D3hot and D3cold, name it, answer their clients, read the
+firmware, and stop at the card's BIOS, which the device does not have; the
+failure is reported and the system goes on. On a real laptop the open driver of
+0.5.5 loaded and the GPU did not start (an I/O error); what is described here
+under power, reset and registers is the answer to that. **Not tested: a real GPU
+that starts.**
 
 Missing: `nvidia-drm` (a render node and shared buffers, which a program needs
 to show in a window of the other GPU's desktop what the NVIDIA GPU drew), power
-saving while a program has the GPU open, `nvidia-uvm` (CUDA), ACPI methods.
+saving while a program has the GPU open, `nvidia-uvm` (CUDA).
 
 ## 11. Order of work
 

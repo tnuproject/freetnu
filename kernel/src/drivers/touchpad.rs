@@ -357,17 +357,7 @@ fn irq_resource(crs: &[u8]) -> Option<(u32, bool, bool)> {
 }
 
 /// Power for an ACPI device: the power resources of its D0, then _PS0.
-fn power_on(path: &str) {
-    if let Ok(Some(o)) = aml::eval_opt(&format!("{}._PR0", path), Vec::new()) {
-        if let Object::Package(p) = &*o {
-            for r in p { if let Object::Device(r) | Object::Other(r) | Object::String(r) = &**r {
-                if aml::eval_int(&format!("{}._STA", r)) == Some(1) { continue; }
-                match aml::eval_opt(&format!("{}._ON", r), Vec::new()) { Ok(_) => note(&format!("{} on", r)), Err(e) => note(&format!("{}._ON: {}", r, e)) }
-            } }
-        }
-    }
-    if let Err(e) = aml::eval_opt(&format!("{}._PS0", path), Vec::new()) { note(&format!("{}._PS0: {}", path, e)); }
-}
+fn power_on(path: &str) { super::pcipower::acpi_on(path, false, &mut |s| note(&s)); }
 
 /// The first memory range of a _CRS (32-bit, fixed or not).
 fn memory_resource(crs: &[u8]) -> Option<u64> {

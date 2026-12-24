@@ -82,9 +82,9 @@ pub fn pci_devices(boot_vga: Option<PciDevice>) {
         text(&format!("{}/revision", p), &format!("0x{:02x}\n", rev));
         text(&format!("{}/class", p), &format!("0x{:02x}{:02x}{:02x}\n", d.class, d.subclass, d.prog_if));
         text(&format!("{}/uevent", p), &pci_uevent(d, sub, None));
-        // the standard header as it is now; programs read ids and class from it
-        let mut cfg = Vec::with_capacity(64);
-        for off in (0..64u8).step_by(4) { cfg.extend_from_slice(&pci::read32(d.bus, d.dev, d.func, off).to_le_bytes()); }
+        // the registers as they are now; programs read ids, class and capabilities from it
+        let mut cfg = Vec::with_capacity(256);
+        for off in (0..256u16).step_by(4) { cfg.extend_from_slice(&pci::read_ext(d.bus, d.dev, d.func, off).to_le_bytes()); }
         let _ = vfs::unlink(&format!("{}/config", p), false);
         let _ = vfs::create(&format!("{}/config", p), Kind::File(cfg), 0o444, 0, 0);
         if d.class == 0x03 {

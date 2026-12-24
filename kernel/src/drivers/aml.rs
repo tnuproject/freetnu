@@ -51,7 +51,7 @@ fn os_known(s: &[u8]) -> bool {
 }
 
 /// The machine, as the interpreter sees it.
-mod host {
+pub mod host {
     use crate::arch::cpu::{inb, inl, inw, outb, outl, outw};
     fn virt(a: u64, n: usize) -> *mut u8 { crate::mm::paging::map_phys(a, n as u64, true); crate::mm::phys_to_virt(a) }
     fn good(a: u64, n: usize) -> bool { a >= 0x400 && a.checked_add(n as u64).is_some_and(|e| e < 1 << 46) }
@@ -76,19 +76,19 @@ mod host {
     pub fn io_read(p: u16, n: usize) -> u64 { unsafe { match n { 1 => inb(p) as u64, 2 => inw(p) as u64, 4 => inl(p) as u64, _ => inl(p) as u64 | (inl(p.wrapping_add(4)) as u64) << 32 } } }
     pub fn io_write(p: u16, n: usize, v: u64) { unsafe { match n { 1 => outb(p, v as u8), 2 => outw(p, v as u16), 4 => outl(p, v as u32), _ => { outl(p, v as u32); outl(p.wrapping_add(4), (v >> 32) as u32); } } } }
     pub fn pci_read(b: u8, d: u8, f: u8, off: u64, n: usize) -> u64 {
-        if off + n as u64 > 256 { return !0 >> (64 - 8 * n); }
-        (0..n).fold(0, |x, i| { let o = off as u8 + i as u8; x | ((crate::drivers::pci::read32(b, d, f, o & !3) >> ((o & 3) * 8)) as u64 & 0xFF) << (8 * i) })
+        if off + n as u64 > 4096 { return !0 >> (64 - 8 * n); }
+        (0..n).fold(0, |x, i| { let o = off as u16 + i as u16; x | ((crate::drivers::pci::read_ext(b, d, f, o & !3) >> ((o & 3) * 8)) as u64 & 0xFF) << (8 * i) })
     }
     pub fn pci_write(b: u8, d: u8, f: u8, off: u64, n: usize, v: u64) {
-        if off + n as u64 > 256 { return; }
+        if off + n as u64 > 4096 { return; }
         let (mut i, end) = (0usize, n);
         while i < end {
-            let o = off as u8 + i as u8;
+            let o = off as u16 + i as u16;
             let (word, sh) = (o & !3, (o & 3) as usize);
             let k = (4 - sh).min(end - i);
-            let old = if k == 4 { 0 } else { crate::drivers::pci::read32(b, d, f, word) };
+            let old = if k == 4 { 0 } else { crate::drivers::pci::read_ext(b, d, f, word) };
             let m = ((!0u32) >> (32 - 8 * k)) << (8 * sh);
-            crate::drivers::pci::write32(b, d, f, word, old & !m | ((v >> (8 * i)) as u32) << (8 * sh) & m);
+            crate::drivers::pci::write_ext(b, d, f, word, old & !m | ((v >> (8 * i)) as u32) << (8 * sh) & m);
             i += k;
         }
     }
@@ -252,6 +252,7 @@ pub fn load() -> Result<usize, String> {
     crate::klog!("acpi: AML namespace loaded, {} devices, {} ms", n, (host::now_us() - t0) / 1000);
     *STATE.lock() = format!("loaded, {} devices\n", n);
     crate::drivers::pciroom::assign();
+    crate::drivers::gpu::remember();
     crate::drivers::laptop::probe();
     Ok(n)
 }
@@ -334,10 +335,17 @@ fn id_of(path: &str) -> Option<String> {
     }
 }
 
+/// The paths of all devices, without asking them anything.
+pub fn device_paths() -> Vec<String> { INTERP.lock().as_ref().map(|i| i.devices().into_iter().map(|d| i.path(d)).collect()).unwrap_or_default() }
+
+/// A PCI host bridge: PNP0A03 (PCI) or PNP0A08 (PCI Express)?
+pub fn is_pci_root(path: &str) -> bool {
+    ["_HID", "_CID"].iter().any(|n| { let p = format!("{}.{}", path, n); exists(&p) && matches!(id_of(&p).as_deref(), Some("PNP0A03" | "PNP0A08")) })
+}
+
 /// Every device in the namespace with its ids.
 pub fn devices() -> Vec<(String, String, String, Option<u64>)> {
-    let paths: Vec<String> = INTERP.lock().as_ref().map(|i| i.devices().into_iter().map(|d| i.path(d)).collect()).unwrap_or_default();
-    paths.into_iter().map(|p| {
+    device_paths().into_iter().map(|p| {
         let hid = id_of(&format!("{}._HID", p)).unwrap_or_default();
         let cid = match eval(&format!("{}._CID", p), Vec::new()).ok().as_deref() {
             Some(Object::Integer(v)) => eisa(*v),

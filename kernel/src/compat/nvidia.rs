@@ -46,7 +46,7 @@ const MODESET: u8 = 254;
 const CONTROL: u8 = 255;
 fn ops(minor: u8) -> Option<&'static Ops> { unsafe { OPS[(minor == MODESET) as usize].load(Ordering::Acquire).as_ref() } }
 
-struct Gpu { minor: u8, addr: String, name: String }
+struct Gpu { minor: u8, addr: String, name: String, failed: Option<String> }
 static GPUS: Mutex<Vec<Gpu>> = Mutex::new(Vec::new());
 static EVENTS: AtomicU64 = AtomicU64::new(1);
 
@@ -186,7 +186,17 @@ extern "C" fn device(minor: c_int, bus: c_int, dev: c_int, func: c_int, name: *c
     let _ = vfs::write_file(&format!("{}/information", dir), format!("Model: \t\t {}\nBus Type: \t PCIe\nBus Location: \t {}\nDevice Minor: \t {}\nGPU Firmware: \t {}\n", name, addr, minor, VERSION).as_bytes(), 0o444);
     let pci = crate::drivers::pci::DEVICES.lock().iter().find(|d| (d.bus as c_int, d.dev as c_int, d.func as c_int) == (bus, dev, func)).copied();
     if let Some(d) = pci { crate::drivers::gpu::bind("nvidia", &d); }
-    GPUS.lock().push(Gpu { minor, addr, name });
+    GPUS.lock().push(Gpu { minor, addr, name, failed: None });
+}
+
+/// A program opened the GPU and it did not start (or did again).
+extern "C" fn failed(minor: c_int, why: *const c_char) {
+    let why = if why.is_null() { None } else { Some(String::from(super::bsd::cstr(why).trim_end())) };
+    let mut g = GPUS.lock();
+    let Some(g) = g.iter_mut().find(|g| g.minor as c_int == minor) else { return };
+    let p = format!("/proc/driver/nvidia/gpus/{}/failure", g.addr);
+    match &why { Some(w) => { let _ = vfs::write_file(&p, format!("{}\n", w).as_bytes(), 0o444); } None => if g.failed.is_some() { let _ = vfs::unlink(&p, false); } }
+    g.failed = why;
 }
 
 extern "C" fn params(text: *const c_char) {
@@ -244,7 +254,7 @@ extern "C" fn flush_caches() { crate::arch::smp::flush_caches(); }
 
 pub fn export_symbols() {
     for (n, a) in [
-        ("freetnu_nv_register", register as *const () as usize), ("freetnu_nv_device", device as *const () as usize), ("freetnu_nv_range", range as *const () as usize),
+        ("freetnu_nv_register", register as *const () as usize), ("freetnu_nv_device", device as *const () as usize), ("freetnu_nv_failed", failed as *const () as usize), ("freetnu_nv_range", range as *const () as usize),
         ("freetnu_nv_file_get", file_get as *const () as usize), ("freetnu_nv_file_put", file_put as *const () as usize), ("freetnu_nv_event", event as *const () as usize),
         ("freetnu_nv_user_page", user_page as *const () as usize), ("freetnu_nv_user_unpin", user_unpin as *const () as usize), ("freetnu_nv_user_device_page", user_device_page as *const () as usize),
         ("freetnu_nv_console", console as *const () as usize), ("freetnu_nv_euid", euid as *const () as usize), ("freetnu_nv_capable", capable as *const () as usize),
@@ -257,5 +267,10 @@ pub fn export_symbols() {
 
 /// For /proc/driver/gpu.
 pub fn report() -> String {
-    GPUS.lock().iter().map(|g| format!("nvidia: {} is /dev/nvidia{} ({}), driver {}\n", g.addr, g.minor, g.name, VERSION)).collect()
+    GPUS.lock().iter().map(|g| {
+        let mut s = format!("nvidia: {} is /dev/nvidia{} ({}), driver {}\n", g.addr, g.minor, g.name, VERSION);
+        // (the line that names the failure's code comes last)
+        if let Some(l) = g.failed.as_ref().and_then(|f| f.lines().last()) { s.push_str(&format!("nvidia: {} did not start: {}\n", g.addr, l)); }
+        s
+    }).collect()
 }

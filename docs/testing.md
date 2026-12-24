@@ -93,6 +93,13 @@ report does too. It prints what its lamps show. `tests/qemu/usb.txt` puts
 several of them on two controllers and behind a hub.
 
 `tests/qemu/cgroup.txt` checks control groups (`tests/progs/cgroup.c`), and
+`dev-testgpu.c` is the discrete GPU of a laptop, as far as its power goes: PCI
+Express, D3hot, a supply that the ACPI table of `tests/qemu/ssdt-gpu.py`
+switches, a reset. What a careful driver does not do is printed as `gpu: ERROR`.
+`tests/qemu/gpupower.txt` switches it off and on. With the package
+`nvidia-firmware` in the guest, `tests/progs/nvtest.c` starts NVIDIA's driver on
+it, which gets as far as the card's BIOS.
+
 `tests/progs/uevent.c` prints the messages about devices that come and go.
 
 `tests/qemu/run.sh ISO SCRIPT [QEMU ARGS]` runs a script and keeps the log in
