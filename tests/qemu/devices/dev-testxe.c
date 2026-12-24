@@ -48,7 +48,7 @@ typedef struct {
 
 struct XeTest {
     PCIDevice pci;
-    MemoryRegion mmio, vram;
+    MemoryRegion mmio, vram, aperture;
     uint32_t *reg;                 /* the whole BAR, the GGTT included */
     uint8_t *vptr;
     uint32_t id;
@@ -157,8 +157,8 @@ static uint32_t xe_cs_read(XeTest *s, uint32_t r)
 static uint32_t xe_len(uint32_t d)
 {
     switch (d >> 29) {
-    case 0: return ((d >> 23) & 0x3f) < 0x10 ? 1 : ((d >> 23) & 0x3f) == 0x20 ? (d & 0x3ff) + 2 : (d & 0xff) + 2;
-    case 3: return (d >> 16) == 0x6904 || (d >> 16) == 0x680b ? 1 : (d & 0xff) + 2;
+    case 0: return ((d >> 23) & 0x3f) < 0x10 ? 1 : ((d >> 23) & 0x3f) == 0x20 ? (d & 0x3ff) + 2 : ((d >> 23) & 0x3f) == 0x26 ? (d & 0x3f) + 2 : (d & 0xff) + 2;
+    case 3: return (d >> 16) == 0x6904 || (d >> 16) == 0x680b || (d >> 16) == 0x6800 ? 1 : (d & 0xff) + 2;
     default: return (d & 0xff) + 2;
     }
 }
@@ -291,12 +291,14 @@ static void xe_run(XeTest *s, int gt, XeCtx *c)
     if (!(ctl & 1)) { XERR("context %u: its ring is not valid (control %#x)", c->id, ctl); return; }
     if (s->verbose) XLOG("GT%d context %u class %d: ring %#x+%#x head %#x tail %#x root %#lx", gt, c->id, e.class, start, size, head, tail, (unsigned long)e.root);
     if (head != tail) s->jobs++;
-    while (head != tail) {
+    if (head >= size || tail >= size) { XERR("context %u: head %#x, tail %#x of a ring of %#x", c->id, head, tail, size); return; }
+    for (uint32_t words = 0; head != tail;) {
         uint32_t d[260], n; uint64_t next;
         d[0] = xe_gr32(s, start + head); n = xe_len(d[0]);
         for (uint32_t i = 1; i < n; i++) d[i] = xe_gr32(s, start + (head + i * 4) % size);
         if (!xe_exec(s, &e, d, n, &next)) { XERR("context %u ring at %#x: %08x", c->id, head, d[0]); return; }
         head = (head + n * 4) % size;
+        if ((words += n) > size / 4) { XERR("context %u ran past its tail %#x (class %d)", c->id, tail, e.class); for (uint32_t i = 0; i < tail / 4 + 2 && i < 40; i++) fprintf(stderr, " %08x", xe_gr32(s, start + i * 4)); fprintf(stderr, "\n"); return; }
         if (d[0] >> 23 == 0x31 && !xe_batch(s, &e, next, !(d[0] & (1 << 8)), 0)) return;
     }
     xe_gw32(s, ring_at + 4 * head_i, head);
@@ -442,11 +444,14 @@ static void xe_write(void *p, hwaddr at, uint64_t v, unsigned n)
 #define ACK(to) do { uint32_t *a = &s->reg[(off + (to)) / 4]; *a = (*a & ~(uint32_t)(v >> 16)) | (v & (v >> 16) & 0xffff); } while (0)
     switch (r) {
     case 0xd8c: return;                         /* read-only: the driver writes there to flush */
+    case 0xced8 ... 0xcee4: case 0xcf04: s->reg[(off + r) / 4] = 0; return; /* address caches dropped at once */
     case 0xa188: ACK(0xdfc); if (!gt) ACK(0x130044); break;
     case 0xa278: ACK(0xd84); break;
     case 0xa540 ... 0xa55c: ACK(0xd50 + r - 0xa540); break;
     case 0xa560 ... 0xa56c: ACK(0xd70 + r - 0xa560); break;
     case 0xa618: ACK(0xdf8); break;
+    case 0x20d0: case 0x220d0: case 0x1c00d0: case 0x1c40d0: case 0x1c80d0: case 0x1d00d0: case 0x1d40d0: case 0x1d80d0:
+        ACK(r); if (s->reg[(off + r) / 4] & 1) s->reg[(off + r) / 4] |= 2; else s->reg[(off + r) / 4] &= ~2u; return;    /* ready for a reset */
     case 0x44408: case 0x44418: case 0x44428: case 0x44438: case 0x44448: case 0x44468: case 0x44478:
     case 0x444e8: case 0x444f8: case 0xc4008: case 0x16fe58: s->reg[r / 4] &= ~v; return;    /* written to clear */
     case 0xc050: case 0xc340: if (s->reg[(off + r) / 4] & 1) return; v |= 1; break;             /* write once */
@@ -473,6 +478,11 @@ static void xe_write(void *p, hwaddr at, uint64_t v, unsigned n)
 }
 static const MemoryRegionOps xe_ops = { .read = xe_read, .write = xe_write, .endianness = DEVICE_LITTLE_ENDIAN, .valid = { 1, 8 }, .impl = { 1, 8 } };
 
+/* the first 256 MiB of the GGTT, for the processor (what older chips have) */
+static uint64_t xe_aread(void *p, hwaddr at, unsigned n) { uint64_t v = 0; xe_ggtt(p, at, &v, n, false); return v; }
+static void xe_awrite(void *p, hwaddr at, uint64_t v, unsigned n) { xe_ggtt(p, at, &v, n, true); }
+static const MemoryRegionOps xe_aops = { .read = xe_aread, .write = xe_awrite, .endianness = DEVICE_LITTLE_ENDIAN, .valid = { 1, 8 }, .impl = { 1, 8 } };
+
 static void xe_realize(PCIDevice *d, Error **errp)
 {
     XeTest *s = XE_TEST(d);
@@ -498,6 +508,10 @@ static void xe_realize(PCIDevice *d, Error **errp)
     s->reg[0x9118 / 4] = 0xf000f; s->reg[0x9114 / 4] = 1 << 16; s->reg[0x9134 / 4] = 0xff;     /* L3, one compute engine, EUs */
     s->reg[0x913c / 4] = 0xff; s->reg[0x9144 / 4] = 0xff;                                       /* 8 shader cores */
     s->reg[0x9140 / 4] = s->two_gts ? 1 << 16 | 1 : 0xfffffffe & ~(1 << 16); s->reg[(MEDIA + 0x9140) / 4] = 1 << 16 | 1;
+    if (s->ver == 1200) {                       /* here the fuses say what is missing, but for slice and subslices */
+        s->reg[0x9118 / 4] = 0; s->reg[0x9134 / 4] = 0; s->reg[0x9138 / 4] = 1; s->reg[0x913c / 4] = 0x3f;
+        pci_set_byte(d->config + PCI_REVISION_ID, 1);
+    }
     s->local = s->vram_size ? s->vram_size : s->two_gts ? 256 * MiB : 0;
     if (!s->vram_size) s->reg[0x108040 / 4] = 4 << 8 | 3 << 6;    /* 128 MiB stolen, 8 MiB of GGTT */
     if (s->vram_size) {
@@ -514,6 +528,10 @@ static void xe_realize(PCIDevice *d, Error **errp)
         memory_region_init_ram(&s->vram, OBJECT(s), "xe-vram", s->local, errp);
         s->vptr = memory_region_get_ram_ptr(&s->vram);
         pci_register_bar(d, 2, PCI_BASE_ADDRESS_SPACE_MEMORY | PCI_BASE_ADDRESS_MEM_TYPE_64 | PCI_BASE_ADDRESS_MEM_PREFETCH, &s->vram);
+    }
+    if (s->ver == 1200) {
+        memory_region_init_io(&s->aperture, OBJECT(s), &xe_aops, s, "xe-aperture", 256 * MiB);
+        pci_register_bar(d, 2, PCI_BASE_ADDRESS_SPACE_MEMORY | PCI_BASE_ADDRESS_MEM_TYPE_64 | PCI_BASE_ADDRESS_MEM_PREFETCH, &s->aperture);
     }
     if (msi_init(d, 0, 1, true, false, errp)) return;
     s->work = timer_new_ns(QEMU_CLOCK_VIRTUAL, xe_work, s);

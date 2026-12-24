@@ -34,7 +34,7 @@ def gsc():
 def main():
     d = sys.argv[1]
     for sub in ("xe", "i915"): os.makedirs(os.path.join(d, sub), exist_ok=True)
-    files = {"xe/lnl_gsc_1.bin": gsc(), "i915/tgl_guc_70.bin": css((70, 44, 1)), "i915/tgl_huc.bin": css((7, 9, 3))}
+    files = {"xe/lnl_gsc_1.bin": gsc(), "i915/tgl_guc_70.bin": css((70, 44, 1)), "i915/tgl_guc_70.1.1.bin": css((70, 1, 1)), "i915/tgl_huc.bin": css((7, 9, 3)), "i915/tgl_huc_7.9.3.bin": css((7, 9, 3))}
     for n in ("lnl", "bmg", "ptl"): files.update({f"xe/{n}_guc_70.bin": css((70, 49, 4)), f"xe/{n}_huc.bin": huc()})
     for n, data in files.items(): open(os.path.join(d, n), "wb").write(data)
 

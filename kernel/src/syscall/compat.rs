@@ -460,7 +460,58 @@ fn simple(nr: u32) -> Option<(u64, u8)> {
     })
 }
 
+/// The requests of ioctl(2) whose structure is another one for a 32-bit
+/// program: type, number, and the members in order. `i`: 32 bits; `l`: a long
+/// or a pointer; `q`: 64 bits, which i386 aligns to 4. All of them are the
+/// graphics drivers': every newer structure is laid out alike for both.
+const IOCTLS: [(u32, u32, &str); 6] = [
+    (0x64, 0x00, "iiillllll"),              // DRM_IOCTL_VERSION
+    (0x64, 0x01, "ll"),                     // DRM_IOCTL_GET_UNIQUE
+    (0x64, 0x05, "iillll"),                 // DRM_IOCTL_GET_CLIENT
+    (0x64, 0x3a, "iill"),                   // DRM_IOCTL_WAIT_VBLANK
+    (0x64, 0x46, "il"),                     // DRM_IOCTL_I915_GETPARAM
+    (0x64, 0xb8, "iiiiiiiiiiiiiiiiiqqqq"),  // DRM_IOCTL_MODE_ADDFB2
+];
+
+/// Where each member is, for i386 and natively: (length, offset, offset), and
+/// both sizes.
+fn layout(members: &str) -> (Vec<(usize, usize, usize)>, usize, usize) {
+    let (mut at, mut o, mut n) = (Vec::new(), 0usize, 0usize);
+    for m in members.bytes() {
+        let (small, wide) = match m { b'i' => (4, 4), b'l' => (4, 8), _ => (8, 8) };
+        n = (n + wide - 1) & !(wide - 1);
+        at.push((small, o, n));
+        o += small; n += wide;
+    }
+    (at, o, (n + 7) & !7)
+}
+
+/// ioctl(2) with a structure to convert; None: the native call will do.
+fn ioctl(tf: &mut TrapFrame, saved: &TrapFrame, a: [u32; 6]) -> Option<Result<Ret, i64>> {
+    let (req, p) = (a[1], zx(a[2]));
+    let members = IOCTLS.iter().find(|e| e.0 == req >> 8 & 0xff && e.1 == req & 0xff)?.2;
+    let (at, small, wide) = layout(members);
+    if (req >> 16 & 0x3fff) as usize != small { return None; }
+    let mut go = || -> Result<Ret, i64> {
+        let mut sc = Scratch::new()?;
+        let old = uslice(p, small)?.to_vec();
+        let mut b = alloc::vec![0u8; wide];
+        for &(k, o, n) in &at { b[n..n + k].copy_from_slice(&old[o..o + k]); }
+        let q = sc.bytes(&b)?;
+        let r = nat!(tf, saved, 16, sx(a[0]), zx(req & !(0x3fff << 16) | (wide as u32) << 16), q);
+        if req & 2 << 30 != 0 {
+            b.copy_from_slice(uslice(q, wide)?);
+            let mut new = old;
+            for &(k, o, n) in &at { new[o..o + k].copy_from_slice(&b[n..n + k]); }
+            put_bytes(p, &new)?;
+        }
+        Ok(Ret::Val(r))
+    };
+    Some(go())
+}
+
 fn call(tf: &mut TrapFrame, saved: &TrapFrame, nr: u32, a: [u32; 6]) -> Result<Ret, i64> {
+    if nr == 54 { if let Some(r) = ioctl(tf, saved, a) { return r; } }
     let s = |i: usize| sx(a[i]);
     let z = |i: usize| zx(a[i]);
     let v = |r: i64| Ok(Ret::Val(r));

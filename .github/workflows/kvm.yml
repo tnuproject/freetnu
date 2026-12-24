@@ -1,0 +1,27 @@
+# The desktop at work on a real processor (GitHub's machines have KVM).
+# Runs on branches named kvm/*, with the ISO of a release or, if the branch
+# has a file kvm/BUILD, one built from the branch.
+name: real-processor
+on:
+  push:
+    branches: ["kvm/**"]
+permissions:
+  contents: read
+jobs:
+  firefox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: QEMU and KVM
+        run: |
+          sudo apt-get update -q; sudo apt-get install -yq --no-install-recommends qemu-system-x86 >/dev/null
+          sudo chmod 666 /dev/kvm; grep -m1 "model name" /proc/cpuinfo; nproc; free -g | head -2
+      - name: The ISO
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release download $(cat kvm/RELEASE) -p '*-kde-desktop.iso' -O kde.iso; ls -la kde.iso
+      - name: Firefox at work
+        run: python3 tests/kvm/firefox.py kde.iso $(cat kvm/MINUTES) out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: out, path: "out", retention-days: 5 }

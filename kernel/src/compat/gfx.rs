@@ -245,7 +245,8 @@ fn with_arg(req: u64, arg: u64, f: impl FnOnce(*mut u8) -> i64) -> i64 {
     // what the driver does not get from the program is zero
     let mut b = if req & 1 << 30 != 0 { match uslice(arg, size) { Ok(s) => s.to_vec(), Err(e) => return e } } else { alloc::vec![0u8; size] };
     let r = f(b.as_mut_ptr());
-    if r >= 0 && req & 2 << 30 != 0 { if let Err(e) = put_bytes(arg, &b) { return e; } }
+    // (also after an error, as on Linux: a wait that timed out says what is left)
+    if req & 2 << 30 != 0 { if let Err(e) = put_bytes(arg, &b) { return e; } }
     r
 }
 
@@ -451,7 +452,7 @@ pub fn export_symbols() {
     for (n, a) in [
         ("freetnu_gfx_register", register as *const () as usize), ("freetnu_gfx_card_up", card_up as *const () as usize), ("freetnu_gfx_connectors", connectors as *const () as usize),
         ("freetnu_gfx_framebuffer", framebuffer as *const () as usize), ("freetnu_gfx_user_enter", user_enter as *const () as usize), ("freetnu_gfx_user_revoke", user_revoke as *const () as usize),
-        ("efifb_stolen", efifb_stolen as *const () as usize), ("freetnu_option_num", super::bsd::freetnu_option_num as *const () as usize),
+        ("efifb_stolen", efifb_stolen as *const () as usize), ("freetnu_option_or", super::bsd::freetnu_option_or as *const () as usize), ("freetnu_option_num", super::bsd::freetnu_option_num as *const () as usize),
         ("freetnu_gfx_space_get", space_get as *const () as usize), ("freetnu_gfx_space_put", space_put as *const () as usize), ("freetnu_gfx_space_write", space_write as *const () as usize), ("freetnu_gfx_in_program", in_program as *const () as usize),
         ("freetnu_gfx_user_map", user_map as *const () as usize), ("freetnu_gfx_page_free", page_free as *const () as usize), ("freetnu_gfx_memory", memory as *const () as usize),
         ("freetnu_gfx_page_fill", set_page_fill as *const () as usize), ("freetnu_gfx_fpu_enter", fpu_enter as *const () as usize), ("freetnu_gfx_fpu_exit", fpu_exit as *const () as usize),

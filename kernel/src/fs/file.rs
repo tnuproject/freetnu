@@ -336,7 +336,7 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                     Device::Ptmx | Device::Card(_) | Device::Nvidia(_) => (Io::Done(-5), 0),
                     Device::Input(i) => {
                         drop(g);
-                        if buf.len() < 24 { return Io::Done(-22); }
+                        if buf.len() < if crate::proc::with_current(|p| p.c32.on) { 16 } else { 24 } { return Io::Done(-22); }
                         let n = crate::drivers::input::read(i as usize, buf);
                         if n == 0 { drop(of); return would_block(flags, crate::proc::Block::Files(alloc::vec![(f.clone(), POLLIN)], 0)); }
                         (Io::Done(n as i64), 0)

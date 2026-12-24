@@ -402,9 +402,13 @@ pub fn on_mains(yes: bool) { unsafe { hw_power = yes as c_int; } }
 /// The number given to an option of the boot command line (`drm.debug=0x1e`),
 /// 0 without it.
 #[no_mangle]
-pub extern "C" fn freetnu_option_num(name: *const c_char) -> u64 {
-    let v = crate::cmdline_arg(cstr(name)).unwrap_or("");
-    match v.strip_prefix("0x") { Some(h) => u64::from_str_radix(h, 16), None => v.parse() }.unwrap_or(0)
+pub extern "C" fn freetnu_option_num(name: *const c_char) -> u64 { freetnu_option_or(name, 0) as u64 }
+
+/// ... `def` without it, or if it is no number (`i915.enable_psr=-1`).
+#[no_mangle]
+pub extern "C" fn freetnu_option_or(name: *const c_char, def: i64) -> i64 {
+    let Some(v) = crate::cmdline_arg(cstr(name)) else { return def };
+    match v.strip_prefix("0x") { Some(h) => u64::from_str_radix(h, 16).map(|n| n as i64), None => v.parse() }.unwrap_or(def)
 }
 
 
