@@ -3,7 +3,7 @@
 //! alsa-lib (aplay, Firefox, PipeWire, PulseAudio) plays sound unmodified.
 //!
 //! - controller: PCI class 04:03 (HDA), and Intel's audio DSPs (04:01, 04:80)
-//!   driven in HDA mode (speakers and headphones; no DSP microphones)
+//!   driven in HDA mode (speakers and headphones)
 //! - codec: a generic parser routes every output pin (speaker, headphone,
 //!   line out) to a DAC through the mixers/selectors in between, unmutes the
 //!   path, turns external amplifiers on (EAPD) and mutes the speakers while
@@ -13,8 +13,9 @@
 //!   layer converts other formats and rates
 //! - capture (/dev/snd/pcmC0D0c): the first input stream, from an ADC routed
 //!   to the internal microphone, else the headset/mic jack, else line in;
-//!   mic bias on, input amplifiers at 0 dB. (Digital microphones wired to
-//!   Intel's audio DSP instead of the codec need SOF firmware: not driven.)
+//!   mic bias on, input amplifiers at 0 dB. Digital microphones wired to
+//!   Intel's audio DSP instead of the codec come from sof.rs; they are used
+//!   unless a headset microphone is plugged in
 //!
 //! Diagnostics: /proc/asound/cards, /proc/driver/sound
 use super::pci::{self, PciDevice};
@@ -47,6 +48,8 @@ struct Hda {
     codec: u8, out_sd: usize, in_sd: usize,
     /// capture: the ADC and its input pin (adc 0 = no capture path)
     adc: u16, in_pin: u16, in_kind: &'static str,
+    /// the microphones behind Intel's DSP, and whether capture uses them now
+    sof: Option<Mutex<super::sof::Sof>>, dmic: bool,
     cbdl: u64, cring: alloc::sync::Arc<ShmObj>, cring_phys: Vec<u64>,
     /// the configured output paths: (pin, is headphone, path nodes from the pin to the DAC)
     outs: Vec<(u16, bool, Vec<u16>)>, dacs: Vec<u16>, hp_pins: Vec<u16>, spk_pins: Vec<u16>,
@@ -402,7 +405,26 @@ impl Hda {
         self.w32(SSYNC, 0);
     }
 
+    fn has_capture(&self) -> bool { self.adc != 0 || self.sof.is_some() }
+    fn capture_kind(&self) -> &'static str { if self.dmic || (self.adc == 0 && self.sof.is_some()) { "digital microphones" } else if self.adc != 0 { self.in_kind } else { "none" } }
+
+    /// Choose the source of a recording and program it: the digital
+    /// microphones, unless there is a microphone in the headset jack (or the
+    /// DSP does not work and the codec has some input).
+    fn capture_setup(&mut self, bytes: usize) -> bool {
+        self.dmic = false;
+        let jack = self.adc != 0 && self.in_kind == "microphone jack" && { let p = self.in_pin; self.cmd(p, 0xF09, 0).unwrap_or(0) & 0x8000_0000 != 0 };
+        if !jack { if let Some(s) = &self.sof { if s.lock().prepare() { self.dmic = true; return true; } } }
+        if self.adc == 0 { return false; }
+        self.stream_setup(1, bytes);
+        true
+    }
+
     fn run(&self, c: usize, on: bool) {
+        if c == 1 && self.dmic {
+            if let Some(s) = &self.sof { if on { s.lock().start() } else { s.lock().stop(100_000) } }
+            return;
+        }
         let v = self.r8(self.sdc(c, SD_CTL));
         self.w8(self.sdc(c, SD_CTL), if on { v | 2 } else { v & !2 });
     }
@@ -490,6 +512,19 @@ fn queued(p: &Pcm) -> u64 { if p.c == 1 { avail(p) } else { p.buffer.saturating_
 /// Advance the hardware pointer from the DMA position; silence what was played.
 fn update(h: &Hda, p: &mut Pcm) {
     if p.state != ST_RUNNING && p.state != ST_DRAINING { return; }
+    if p.c == 1 && h.dmic {
+        let Some(s) = &h.sof else { return };
+        let (hw, buffer) = (p.hw, p.buffer);
+        let frames = s.lock().pull(|i, v| {
+            let at = (((hw + i) % buffer) * FRAME) as usize;
+            unsafe { core::ptr::write_volatile(phys_to_virt(h.cring_phys[at / 4096]).add(at % 4096) as *mut u32, v); }
+        });
+        p.hw = (p.hw + frames) % p.boundary;
+        // (the application prepares the stream again, which restarts the DSP)
+        if frames == 0 && s.lock().stalled() { stop(h, p, ST_XRUN); return; }
+        if frames > 0 && avail(p) >= p.stop_th.min(p.buffer) && p.stop_th < p.boundary { stop(h, p, ST_XRUN); }
+        return;
+    }
     let size = (p.buffer * FRAME) as usize;
     let l = h.lpib(p.c) % size;
     let delta = (l + size - p.last_lpib) % size;
@@ -715,7 +750,7 @@ fn name_of(h: &Hda) -> String {
 }
 
 /// (never with HDA locked)
-fn has_capture() -> bool { HDA.lock().as_ref().map_or(false, |h| h.adc != 0) }
+fn has_capture() -> bool { HDA.lock().as_ref().map_or(false, |h| h.has_capture()) }
 
 /// (never with HDA locked)
 fn card_name() -> String { HDA.lock().as_ref().map_or(String::from("HDA"), name_of) }
@@ -764,7 +799,7 @@ fn pcm(dev: u8, key: usize, nr: u32, b: &mut [u8], nonblock: bool, append: bool)
     use Ioctl::Done;
     let mut hg = HDA.lock();
     let Some(h) = hg.as_mut() else { return Done(-19) };
-    if dev == 3 && h.adc == 0 { return Done(-19); }
+    if dev == 3 && !h.has_capture() { return Done(-19); }
     let mut p = pcm_of(dev).lock();
     let c = p.c;
     update(h, &mut p);
@@ -859,7 +894,9 @@ fn pcm(dev: u8, key: usize, nr: u32, b: &mut [u8], nonblock: bool, append: bool)
         0x40 => { // PREPARE
             if !configured { return Done(-77); }
             if p.state == ST_RUNNING || p.state == ST_DRAINING || p.state == ST_PAUSED { h.run(c, false); }
-            h.stream_setup(c, (p.buffer * FRAME) as usize);
+            if c == 1 {
+                if !h.capture_setup((p.buffer * FRAME) as usize) { p.state = ST_SETUP; return Done(-5); }
+            } else { h.stream_setup(c, (p.buffer * FRAME) as usize); }
             if c == 0 { h.ring_zero(0, (p.buffer * FRAME) as usize, RING); }
             p.hw = 0; p.appl = 0; p.last_lpib = 0;
             p.state = ST_PREPARED;
@@ -893,7 +930,12 @@ fn pcm(dev: u8, key: usize, nr: u32, b: &mut [u8], nonblock: bool, append: bool)
         0x45 => { // PAUSE
             let push = rd_u32(b, 0) != 0;
             match (push, p.state) {
-                (true, ST_RUNNING) => { h.run(c, false); p.state = ST_PAUSED; }
+                (true, ST_RUNNING) => { if c == 0 || !h.dmic { h.run(c, false); } p.state = ST_PAUSED; }
+                (false, ST_PAUSED) if c == 1 && h.dmic => {
+                    // (the digital microphones never stopped: drop what they heard)
+                    if let Some(s) = &h.sof { s.lock().skip(); }
+                    p.state = ST_RUNNING;
+                }
                 (false, ST_PAUSED) => { p.last_lpib = h.lpib(c) % (p.buffer * FRAME) as usize; h.run(c, true); p.state = ST_RUNNING; }
                 _ => return Done(-77),
             }
@@ -971,7 +1013,8 @@ pub fn ioctl(dev: u8, key: usize, req: u64, arg: u64, nonblock: bool, append: bo
     let magic = (req >> 8) & 0xFF;
     let nr = (req & 0xFF) as u32;
     let size = ((req >> 16) & 0x3FFF) as usize;
-    let mut b = if size > 0 { match crate::syscall::uslice(arg, size) { Ok(s) => s.to_vec(), Err(e) => return Ioctl::Done(e) } } else { Vec::new() };
+    // (PAUSE is declared with a pointer but takes its argument by value)
+    let mut b = if magic == 0x41 && nr == 0x45 { (arg as u32).to_le_bytes().to_vec() } else if size > 0 { match crate::syscall::uslice(arg, size) { Ok(s) => s.to_vec(), Err(e) => return Ioctl::Done(e) } } else { Vec::new() };
     if DEBUG.load(Ordering::Relaxed) { crate::klog!("sound: ioctl dev {} {:#x} size {}", dev, req, size); }
     let r = match (dev, magic) {
         (0, 0x55) => Ioctl::Done(control(key, nr, &mut b, arg)),
@@ -1399,7 +1442,7 @@ fn probe(d: PciDevice) -> Result<Hda, String> {
     if bar0 & 0x6 == 0x4 { phys |= (pci::read32(d.bus, d.dev, d.func, 0x14) as u64) << 32; }
     if phys == 0 { return Err(String::from("no MMIO BAR")); }
     crate::mm::paging::map_phys(phys, 0x4000, true);
-    let mut h = Hda { base: phys_to_virt(phys) as usize, pci: d, corb: 0, rirb: 0, rirb_rp: 0, immediate: false, codec: 0, out_sd: 0, in_sd: 0x80, adc: 0, in_pin: 0, in_kind: "",
+    let mut h = Hda { base: phys_to_virt(phys) as usize, pci: d, corb: 0, rirb: 0, rirb_rp: 0, immediate: false, codec: 0, out_sd: 0, in_sd: 0x80, adc: 0, in_pin: 0, in_kind: "", sof: None, dmic: false,
         cbdl: 0, cring: alloc::sync::Arc::new(ShmObj::new(RING as u64)), cring_phys: Vec::new(),
         outs: Vec::new(), dacs: Vec::new(), hp_pins: Vec::new(), spk_pins: Vec::new(), fmt: 0x11, rate: 48000, bdl: 0, ring: alloc::sync::Arc::new(ShmObj::new(RING as u64)), ring_phys: Vec::new(),
         vendor: 0, log: String::new(), hp_in: false };
@@ -1431,7 +1474,8 @@ fn probe(d: PciDevice) -> Result<Hda, String> {
     h.bdl = pmm::alloc_zeroed().ok_or("out of memory")?;
     for i in 0..RING_PAGES { h.ring_phys.push(h.ring.frame(i).ok_or("out of memory")?); }
     if iss == 0 && h.adc != 0 { let _ = writeln!(h.log, "capture: the controller has no input stream"); h.adc = 0; }
-    if h.adc != 0 {
+    { let mut l = String::new(); h.sof = super::sof::Sof::detect(h.base, d, iss, oss, &mut l).map(Mutex::new); h.log.push_str(&l); }
+    if h.has_capture() {
         h.cbdl = pmm::alloc_zeroed().ok_or("out of memory")?;
         for i in 0..RING_PAGES { h.cring_phys.push(h.cring.frame(i).ok_or("out of memory")?); }
     }
@@ -1448,7 +1492,7 @@ pub fn init() {
     for d in devs {
         match probe(d) {
             Ok(h) => {
-                crate::klog!("sound: {:04x}:{:04x} codec {:08x}, {} output(s), {} Hz, capture: {}", d.vendor, d.device, h.vendor, h.outs.len(), h.rate, if h.adc != 0 { h.in_kind } else { "none" });
+                crate::klog!("sound: {:04x}:{:04x} codec {:08x}, {} output(s), {} Hz, capture: {}", d.vendor, d.device, h.vendor, h.outs.len(), h.rate, h.capture_kind());
                 let _ = write!(log, "{}", h.log);
                 *HDA.lock() = Some(h);
                 PRESENT.store(true, Ordering::Release);
@@ -1471,8 +1515,9 @@ pub fn report() -> String {
     let mut s = REPORT.lock().clone();
     if let Some(h) = HDA.lock().as_ref() {
         let c = CAP.lock();
-        if h.adc != 0 {
-            let _ = writeln!(s, "capture ({}): state {} hw {} appl {} buffer {} lpib {}", h.in_kind, c.state, c.hw, c.appl, c.buffer, h.lpib(1));
+        if let Some(d) = &h.sof { s.push_str(&d.lock().log); }
+        if h.has_capture() {
+            let _ = writeln!(s, "capture ({}): state {} hw {} appl {} buffer {} lpib {}", h.capture_kind(), c.state, c.hw, c.appl, c.buffer, h.lpib(1));
         }
         drop(c);
         let p = PCM.lock();
@@ -1505,7 +1550,7 @@ fn files() {
     let _ = vfs::create("/dev/snd/timer", Kind::Dev(Device::Snd(2)), 0o666, 0, 18);
     let h = HDA.lock();
     let Some(h) = h.as_ref() else { return };
-    if h.adc != 0 { let _ = vfs::create("/dev/snd/pcmC0D0c", Kind::Dev(Device::Snd(3)), 0o666, 0, 18); }
+    if h.has_capture() { let _ = vfs::create("/dev/snd/pcmC0D0c", Kind::Dev(Device::Snd(3)), 0o666, 0, 18); }
     let card = format!("/sys/devices/pci0000:00/0000:{:02x}:{:02x}.{}/sound/card0", h.pci.bus, h.pci.dev, h.pci.func);
     let _ = vfs::mkdir_p("/sys/class/sound", 0o755, 0, 0);
     let _ = vfs::mkdir_p("/sys/dev/char", 0o755, 0, 0);
@@ -1515,7 +1560,7 @@ fn files() {
     file(&format!("{}/uevent", card), "SOUND_INITIALIZED=1\n");
     link(&format!("{}/subsystem", card), "../../../../../class/sound");
     link("/sys/class/sound/card0", &format!("../../devices/pci0000:00/0000:{:02x}:{:02x}.{}/sound/card0", h.pci.bus, h.pci.dev, h.pci.func));
-    let nodes: &[(&str, u32)] = if h.adc != 0 { &[("controlC0", 0), ("pcmC0D0p", 16), ("pcmC0D0c", 24)] } else { &[("controlC0", 0), ("pcmC0D0p", 16)] };
+    let nodes: &[(&str, u32)] = if h.has_capture() { &[("controlC0", 0), ("pcmC0D0p", 16), ("pcmC0D0c", 24)] } else { &[("controlC0", 0), ("pcmC0D0p", 16)] };
     for &(name, minor) in nodes {
         let d = format!("{}/{}", card, name);
         let _ = vfs::mkdir_p(&d, 0o755, 0, 0);

@@ -1,0 +1,16 @@
+# Digital microphones behind Intel's DSP (kernel/src/drivers/sof.rs, tests/progs/mic.c).
+# Needs a QEMU with intel-hda-dsp, the ACPI table made by tests/qemu/nhlt.py and
+# sof-tgl.ri (package sof-firmware) in the test image (docs/testing.md).
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/p /lib/firmware/intel/sof; mount /dev/sda /mnt/p; dmesg | grep sound; cat /proc/driver/sound; echo RE"ADY"\n
+WAIT READY
+SEND /mnt/p/mic quick; dmesg | grep -a sound: | tail -3; echo WITHOUT-FIRM"WARE"\n
+WAIT WITHOUT-FIRMWARE
+SEND sleep 6; cp /mnt/p/sof-tgl.ri /lib/firmware/intel/sof/; /mnt/p/mic; dmesg | grep -a sound: | tail -4; cat /proc/driver/sound; echo E"ND"\n
+WAIT END
+SEND poweroff\n
+SLEEP 2

@@ -23,6 +23,7 @@ pub mod aml;
 pub mod laptop;
 pub mod touchpad;
 pub mod sound;
+pub mod sof;
 pub mod power;
 
 /// sysfs-style attribute files (vfs Device::Attr): 0-299 gpu, 300-379 ACPI, 380+ laptop,

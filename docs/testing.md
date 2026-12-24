@@ -45,6 +45,15 @@ a keyboard that wants a code, headphones, a phone) are `tests/qemu/btsim.py`;
 `python3 tests/qemu/bluetooth.py build/freetnu.iso` pairs with all of them and
 checks the loading of Intel's and Realtek's firmware.
 
+The microphones behind Intel's audio DSP have `dev-testsof.c`: copy it to
+`hw/audio/` and include it at the end of `intel-hda.c`. It takes the real
+firmware image, checks every message as the firmware would, and plays a tone on
+each microphone. Put `sof-tgl.ri` in `build/test/progs/bin` before
+`tests/progs/build.sh`, make the ACPI table with
+`python3 tests/qemu/nhlt.py nhlt.bin`, and run `tests/qemu/microphones.txt` with
+`-acpitable sig=NHLT,data=nhlt.bin -device intel-hda-dsp,id=h -device
+hda-output,bus=h.0`. `fail=N` and `crash=N` on the device break it on purpose.
+
 `tests/qemu/run.sh ISO SCRIPT [QEMU ARGS]` runs a script and keeps the log in
 `build/test`. `REPO=all` serves `universev2/out` to the guest on port 4758;
 `REPO=20` breaks the downloads after 20 packages. The first lines of each script
