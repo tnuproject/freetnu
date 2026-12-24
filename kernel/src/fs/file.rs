@@ -692,6 +692,8 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
         Some(vfs::ProcFile::PidGidMap(p)) => MapFile::open(MapKind::Gid, p),
         Some(vfs::ProcFile::FaultTrace) => MapFile::open(MapKind::FaultTrace, crate::proc::current_pid()),
         Some(vfs::ProcFile::PidComm(p)) => MapFile::open(MapKind::Comm(p), p),
+        Some(vfs::ProcFile::PidOomAdj(p)) => MapFile::open(MapKind::OomAdj(p, false), p),
+        Some(vfs::ProcFile::PidOomOld(p)) => MapFile::open(MapKind::OomAdj(p, true), p),
         Some(vfs::ProcFile::PidSetgroups(p)) => MapFile::open(MapKind::Setgroups, p),
         _ => None,
     };

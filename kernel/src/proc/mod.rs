@@ -186,6 +186,8 @@ pub struct Process {
     /// prctl: signal when the parent dies, dumpable, adopter of orphans
     pub pdeath: u32,
     pub dumpable: u32,
+    /// /proc/PID/oom_score_adj, and the least value it may get back to
+    pub oom_adj: i32, pub oom_min: i32,
     pub subreaper: bool,
     /// A kernel thread: no address space of its own, never returns to ring
     /// 3, takes no signals.
@@ -388,7 +390,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         umask: 0o022, nofile: (DEF_FDS, MAX_FDS), start_ms: pit::uptime_ms(), cpu_us: 0, child_us: 0, dead_us: 0, stop: 0, report: 0, done: None, robust: 0, args_at: (0, 0, 0), trace: None, own_fs: false, pidfd: None, nice: 0, policy: 0, rtprio: 0, cpus: !0, persona: 0, limits: LIMITS, seccomp: None, deadline: 0, opening: None,
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: 0, interrupted: false,
         autoreap: false, exit_signal: 17, vfork_parent: 0, on_cpu: 0, home: 0, c32: Compat::default(),
-        cred: cred::Cred::root(), userns: None, ns: ns::Set::default(), numbers: ns::Numbers::none(), pdeath: 0, dumpable: 1, subreaper: false,
+        cred: cred::Cred::root(), userns: None, ns: ns::Set::default(), numbers: ns::Numbers::none(), pdeath: 0, dumpable: 1, oom_adj: 0, oom_min: 0, subreaper: false,
         kthread: false, kctx: false, kill: None, bsd: crate::compat::bsd::Task::none(),
     }
 }
@@ -538,7 +540,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         exit_signal: if thread { 0 } else { (flags & 0xff) as u32 },
         vfork_parent: if flags & CLONE_VFORK != 0 { parent.pid } else { 0 },
         on_cpu: 0, home: 0, c32,
-        cred: parent.cred, userns: parent.userns.clone(), ns: parent.ns.clone(), numbers, pdeath: 0, dumpable: parent.dumpable, subreaper: thread && parent.subreaper,
+        cred: parent.cred, userns: parent.userns.clone(), ns: parent.ns.clone(), numbers, pdeath: 0, dumpable: parent.dumpable, oom_adj: parent.oom_adj, oom_min: parent.oom_min, subreaper: thread && parent.subreaper,
         kthread: false, kctx: false, kill: None, bsd: crate::compat::bsd::Task::none(),
     };
     if let Some(s) = spaces { s.enter(&mut child); }
@@ -936,10 +938,10 @@ pub fn sched_debug() -> String {
 }
 
 /// System calls that make no file ready for anybody (or only a file opened by
-/// name, which the look every 64 ms finds).
+/// name, which the look every 64 ms finds). A signal tells its target itself.
 pub fn quiet_call(n: u64) -> bool {
-    matches!(n, 2 | 4..=15 | 21..=25 | 27 | 28 | 32 | 35 | 38 | 39 | 41 | 53 | 56..=58 | 61 | 63 | 72..=75 | 77 | 79 | 80 | 82..=95 | 96 | 97 | 98 | 99 | 102 | 104 | 107 | 108 | 110 | 111 | 131 | 137 | 138 | 141 | 157 | 158 | 186
-        | 201 | 202 | 204 | 213 | 217 | 218 | 221 | 228..=230 | 232 | 247 | 254 | 257..=271 | 273 | 280 | 281 | 283 | 284 | 290 | 291 | 293 | 302 | 316 | 318 | 319 | 324 | 332 | 334 | 435 | 439 | 441)
+    matches!(n, 2 | 4..=15 | 21..=25 | 27 | 28 | 32 | 35 | 38 | 39 | 41 | 53 | 56..=58 | 61..=63 | 72..=75 | 77 | 79 | 80 | 82..=95 | 96 | 97 | 98 | 99 | 102 | 104 | 107 | 108 | 110 | 111 | 131 | 137 | 138 | 141 | 157 | 158 | 186 | 191..=196 | 200
+        | 201 | 202 | 204 | 213 | 217 | 218 | 221 | 228..=230 | 232 | 234 | 247 | 254 | 257..=271 | 273 | 280 | 281 | 283 | 284 | 290 | 291 | 293 | 302 | 316 | 318 | 319 | 324 | 332 | 334 | 435 | 439 | 441)
 }
 
 /// Before system call `n` on descriptor `fd`: tell those who wait.
@@ -1306,16 +1308,21 @@ pub fn current_dead() -> bool {
 /// Memory has run out: kill the program that holds most of it (never init).
 /// False if there is none to kill.
 pub fn kill_largest() -> bool {
+    let total = crate::mm::pmm::stats().0 as i64;
     let mut procs = PROCS.lock();
     let victim = procs.iter().filter(|(pid, p)| **pid == p.tgid && p.tgid > 1 && !matches!(p.state, State::Zombie(_)))
-        .filter_map(|(pid, p)| p.space.as_ref().map(|s| (s.rss(), *pid, p.name.clone()))).max_by_key(|v| v.0);
-    let Some((pages, pid, name)) = victim else { return false };
+        .filter(|(_, p)| p.oom_adj != -1000)
+        .filter_map(|(pid, p)| p.space.as_ref().map(|s| { let r = s.rss(); (r as i64 + p.oom_adj as i64 * total / 1000, r, *pid, p.name.clone()) })).max_by_key(|v| v.0);
+    let Some((_, pages, pid, name)) = victim else { return false };
     // asked already, and still on its way out: just wait for its memory
     if procs.get(&pid).is_some_and(|p| p.sig.pending & 1 << 9 == 0) {
         crate::klog!("\x1b[31mOut of memory: killed {} (process {}, {} MiB)\x1b[0m", name, pid, pages / 256);
     }
     signal::send_locked(&mut procs, pid, 9)
 }
+
+/// /proc/PID/oom_score_adj
+pub fn oom_adj(pid: u32) -> i32 { let g = PROCS.lock(); g.get(&pid).and_then(|p| g.get(&p.tgid)).map_or(0, |p| p.oom_adj) }
 
 /// Demand paging entry point for the current task.
 pub fn handle_fault(addr: u64, write: bool) -> bool {

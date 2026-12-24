@@ -195,10 +195,24 @@ pub enum Backing {
 }
 
 /// Paths of mapped files (by node address), for crash reports and
-/// /proc/<pid>/maps. Refreshed at every mmap, so a reused address is renamed.
-pub static MAP_NAMES: spin::Mutex<alloc::collections::BTreeMap<usize, alloc::string::String>> = spin::Mutex::new(alloc::collections::BTreeMap::new());
+/// /proc/<pid>/maps. The weak pointer keeps the address from being used again
+/// while its name is here; the names of files that are gone are dropped when
+/// there are twice as many as were left the last time.
+static MAP_NAMES: spin::Mutex<(alloc::collections::BTreeMap<usize, (alloc::sync::Weak<crate::fs::vfs::Node>, alloc::string::String)>, usize)> = spin::Mutex::new((alloc::collections::BTreeMap::new(), 0));
+pub fn name_map(node: &alloc::sync::Arc<crate::fs::vfs::Node>, path: &str) {
+    let mut g = MAP_NAMES.lock();
+    let (names, left) = &mut *g;
+    match names.get_mut(&(alloc::sync::Arc::as_ptr(node) as usize)) {
+        Some(n) => { if n.1 != path { n.1 = path.into(); } return; }
+        None => { names.insert(alloc::sync::Arc::as_ptr(node) as usize, (alloc::sync::Arc::downgrade(node), path.into())); }
+    }
+    if names.len() > 1024.max(*left * 2) {
+        names.retain(|_, n| n.0.strong_count() != 0);
+        *left = names.len();
+    }
+}
 pub fn map_name(b: &Backing) -> Option<alloc::string::String> {
-    match b { Backing::File { node, .. } => MAP_NAMES.lock().get(&(alloc::sync::Arc::as_ptr(node) as usize)).cloned(), _ => None }
+    match b { Backing::File { node, .. } => MAP_NAMES.lock().0.get(&(alloc::sync::Arc::as_ptr(node) as usize)).map(|n| n.1.clone()), _ => None }
 }
 
 #[derive(Clone)]

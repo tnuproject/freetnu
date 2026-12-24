@@ -246,8 +246,13 @@ fn sys_kill(pid: i64, sig: u32) -> i64 {
     if sig > 64 { return EINVAL; }
     let (my_pgid, me, uid, ns) = proc::with_current(|p| (p.pgid, p.tgid, p.ruid, p.ns.pid.clone()));
     let mut procs = proc::PROCS.lock();
+    // "is it alive?": Steam asks this thousands of times a second
+    if pid > 0 && sig == 0 {
+        let Some(t) = u32::try_from(pid).ok().filter(|t| procs.get(t).is_some_and(|q| q.is_leader())) else { return ESRCH };
+        return if may_signal(&procs, t, 0) { 0 } else { EPERM };
+    }
     let targets: Vec<u32> = match pid {
-        p if p > 0 => procs.values().filter(|q| q.tgid as i64 == p && q.is_leader()).map(|q| q.pid).collect(),
+        p if p > 0 => u32::try_from(p).ok().filter(|t| procs.get(t).is_some_and(|q| q.is_leader())).into_iter().collect(),
         0 => procs.values().filter(|q| q.pgid == my_pgid && q.is_leader() && q.pid != 0).map(|q| q.pid).collect(),
         -1 => procs.values().filter(|q| q.pid > 1 && q.tgid != me && q.is_leader() && (ns.is_none() || proc::ns::inner(&ns, q.pid) > 1)).map(|q| q.pid).collect(),
         p => procs.values().filter(|q| q.pgid as i64 == -p && q.is_leader() && q.pid != 0).map(|q| q.pid).collect(),

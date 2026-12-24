@@ -178,6 +178,12 @@ fn stat_file(f: &FileRef) -> Stat {
     let card = match &f.lock().kind { FileKind::Dev(d) => d.node(), _ => None };
     if let Some(n) = card { return stat_node(&n); }
     let g = f.lock();
+    // a namespace: the same number for everybody in it (nsfs)
+    if let FileKind::Dev(d) = &g.kind {
+        if let Some(ino) = d.ns().and_then(|_| d.label().split(['[', ']']).nth(1).and_then(|n| n.parse().ok())) {
+            return Stat { dev: 4, ino, nlink: 1, mode: vfs::S_IFREG | 0o444, blksize: 4096, ..Default::default() };
+        }
+    }
     let (mode, size, ino) = match &g.kind {
         FileKind::Snapshot(d) => (vfs::S_IFREG | 0o444, d.len() as i64, 0),
         FileKind::Socket(s) => (0o140000 | 0o777, 0, s.id as u64),

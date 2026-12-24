@@ -191,7 +191,7 @@ pub fn died() { DEAD.store(true, Relaxed); }
 pub fn reap(procs: &mut Procs, keep: impl Fn(&Process) -> bool) {
     if !DEAD.swap(false, AcqRel) { return; }
     let mut left = false;
-    let dead: Vec<u32> = procs.values().filter(|p| p.autoreap && gone(p)).filter(|p| { let k = keep(p); left |= k; !k }).map(|p| p.pid).collect();
+    let dead: Vec<u32> = procs.values().filter(|p| p.autoreap && matches!(p.state, State::Zombie(_))).filter(|p| { let k = !gone(p) || keep(p); left |= k; !k }).map(|p| p.pid).collect();
     for d in dead { procs.remove(&d); }
     if left { died(); }
 }

@@ -84,10 +84,7 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
                 let k = if k == 0 && matches!(node.inner.lock().kind, Kind::Shm(_)) { 5 } else { k };
                 match k {
                     0 => {
-                        let key = alloc::sync::Arc::as_ptr(node) as usize;
-                        let mut names = crate::mm::paging::MAP_NAMES.lock();
-                        if names.len() > 4096 { names.clear(); }
-                        names.insert(key, g.path.clone());
+                        crate::mm::paging::name_map(node, &g.path);
                         Backing::File { node: node.clone(), offset: off }
                     }
                     5 => {

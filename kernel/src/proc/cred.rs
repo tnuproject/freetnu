@@ -246,7 +246,7 @@ pub fn may_signal(me: &Process, t: &Process, sig: u32) -> bool {
 /// passed to a more privileged program must not gain its rights.
 pub struct MapFile { pub what: MapKind, ns: UserNsRef, cred: Cred, uid: u32, gid: u32, opener: UserNsRef }
 #[derive(Clone, Copy, PartialEq)]
-pub enum MapKind { Uid, Gid, Setgroups, /** the name of a thread */ Comm(u32), /** log faults that programs handle */ FaultTrace }
+pub enum MapKind { Uid, Gid, Setgroups, /** the name of a thread */ Comm(u32), /** oom_score_adj, oom_adj */ OomAdj(u32, bool), /** log faults that programs handle */ FaultTrace }
 
 impl MapFile {
     pub fn open(what: MapKind, pid: u32) -> Option<MapFile> {
@@ -265,6 +265,19 @@ impl MapFile {
             let Some(p) = g.get_mut(&tid) else { return -3 };
             if p.tgid != me { return -22; }
             p.name = text.trim_end_matches(|c| c == '\n' || c == '\0').chars().take(15).collect();
+            return data.len() as i64;
+        }
+        if let MapKind::OomAdj(pid, old) = self.what {
+            let Some(v) = core::str::from_utf8(data).ok().and_then(|t| t.trim_matches(|c: char| c.is_whitespace() || c == '\0').parse::<i32>().ok()) else { return -22 };
+            if if old { !(-17..=15).contains(&v) } else { !(-1000..=1000).contains(&v) } { return -22; }
+            let v = if !old { v } else if v == 15 { 1000 } else { v * 1000 / 17 };
+            let mut g = super::PROCS.lock();
+            let Some(tgid) = g.get(&pid).map(|p| p.tgid) else { return -3 };
+            let Some(p) = g.get_mut(&tgid) else { return -3 };
+            // less likely than it was set to be: only with the right to
+            if v < p.oom_min && !cred_cap(&self.cred, self.uid, &self.opener, &None, CAP_SYS_RESOURCE) { return -13; }
+            if cred_cap(&self.cred, self.uid, &self.opener, &None, CAP_SYS_RESOURCE) { p.oom_min = v; }
+            p.oom_adj = v;
             return data.len() as i64;
         }
         if self.what == MapKind::FaultTrace { crate::trap::TRACE_FAULTS.store(data.first() == Some(&b'1'), Ordering::Relaxed); return data.len() as i64; }

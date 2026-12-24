@@ -6,8 +6,11 @@
 //! stopped, not the system.
 use super::{phys_to_virt, PAGE_SIZE};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::panic::Location;
 use spin::Mutex;
 
+/// Says that a page is in the free list, with its address mixed in.
+const MAGIC: u64 = 0x5afe_f4ee_9a6e_0001;
 const MAX_REGIONS: usize = 64;
 struct Pmm { head: u64, free: u64, total: u64, reserve: u64, fresh: [(u64, u64); MAX_REGIONS], regions: usize }
 
@@ -25,7 +28,16 @@ impl Pmm {
     fn take(&mut self) -> Option<u64> {
         if self.head != 0 {
             let f = self.head;
-            self.head = unsafe { *(phys_to_virt(f) as *const u64) };
+            let w = unsafe { *(phys_to_virt(f) as *const [u64; 8]) };
+            // written to after it was given back: say what is in it and who
+            // gave it, before the list leads anywhere
+            if w[1] != f ^ MAGIC || w[0] & (PAGE_SIZE - 1) != 0 {
+                self.head = 0;
+                let by = if w[2] == 0 || w[2] >> 40 != 0xff_ffff { None } else { Some(unsafe { &*(w[2] as *const Location) }) };
+                panic!("free page {:#x} was changed: {:x?} freed at {:?}", f, w, by);
+            }
+            self.head = w[0];
+            set_free(f, false);
             self.free -= 1;
             return Some(f);
         }
@@ -36,8 +48,10 @@ impl Pmm {
         }
         None
     }
-    fn give(&mut self, f: u64) {
-        unsafe { *(phys_to_virt(f) as *mut u64) = self.head; }
+    #[track_caller]
+    fn give(&mut self, f: u64) { self.give_by(f, Location::caller()) }
+    fn give_by(&mut self, f: u64, by: &'static Location<'static>) {
+        unsafe { *(phys_to_virt(f) as *mut [u64; 3]) = [self.head, f ^ MAGIC, by as *const _ as u64]; }
         self.head = f;
         self.free += 1;
     }
@@ -94,7 +108,22 @@ pub fn alloc() -> Option<u64> { locked(|p| if p.free <= p.reserve { None } else 
 /// A frame for the kernel itself.
 pub fn alloc_reserve() -> Option<u64> { locked(|p| p.take()) }
 /// Give back a frame from `alloc_reserve` that was never shared.
-pub fn free_reserve(f: u64) { locked(|p| p.give(f)); }
+#[track_caller]
+pub fn free_reserve(f: u64) {
+    if f == 0 || f & (PAGE_SIZE - 1) != 0 { panic!("{:#x} given back as a page", f); }
+    if set_free(f, true) { panic!("page {:#x} is free already (given back twice)", f); }
+    let by = Location::caller();
+    locked(|p| p.give_by(f, by));
+}
+/// Is in the free list. (Pages above the counters' reach are not watched.)
+const FREE: u32 = 1 << 31;
+/// Mark a page free or in use: was it free?
+fn set_free(f: u64, free: bool) -> bool {
+    if f >= COUNTED { return false; }
+    // (one that was never counted has no counter: it was not free either)
+    let Some(c) = count(f, free) else { return false };
+    (if free { c.fetch_or(FREE, Ordering::AcqRel) } else { c.fetch_and(!FREE, Ordering::AcqRel) }) & FREE != 0
+}
 /// Frames free above the reserve.
 pub fn available() -> u64 { locked(|p| p.free.saturating_sub(p.reserve)) }
 /// Is memory short? Caches should shrink before `alloc` starts to fail.
@@ -137,13 +166,14 @@ fn count(f: u64, make: bool) -> Option<&'static AtomicU32> {
 }
 
 /// One more address space maps `f` (copy-on-write fork).
+#[track_caller]
 pub fn share(f: u64) {
     if f >= COUNTED { *FAR.lock().entry(f).or_insert(0) += 1; return; }
-    if let Some(c) = count(f, true) { c.fetch_add(1, Ordering::AcqRel); }
+    if let Some(c) = count(f, true) { if c.fetch_add(1, Ordering::AcqRel) & FREE != 0 { panic!("free page {:#x} is shared", f); } }
 }
 pub fn is_shared(f: u64) -> bool {
     if f >= COUNTED { return FAR.lock().contains_key(&f); }
-    count(f, false).is_some_and(|c| c.load(Ordering::Acquire) != 0)
+    count(f, false).is_some_and(|c| c.load(Ordering::Acquire) & !FREE != 0)
 }
 /// One reference less: false if `f` had no extra one.
 fn unshare(f: u64) -> bool {
@@ -154,7 +184,7 @@ fn unshare(f: u64) -> bool {
         if *n == 0 { s.remove(&f); }
         return true;
     }
-    count(f, false).is_some_and(|c| c.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)).is_ok())
+    count(f, false).is_some_and(|c| c.try_update(Ordering::AcqRel, Ordering::Acquire, |n| if n & !FREE == 0 { None } else { Some(n - 1) }).is_ok())
 }
 
 /// Contiguous frames for device DMA come from a pool reserved at boot: on a
@@ -195,6 +225,7 @@ fn pool_free(f: u64) -> bool {
 }
 
 /// Drop one reference; the frame returns to the free list with the last one.
+#[track_caller]
 pub fn free(f: u64) {
     if pool_free(f) { return; }
     if unshare(f) { return; }
