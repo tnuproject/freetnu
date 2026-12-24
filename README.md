@@ -259,9 +259,10 @@ are still simpler than Linux's:
 - **One big kernel lock.** All CPUs run programs, but kernel code runs under
   one lock, so system-call-heavy workloads scale less well than on Linux.
   NVMe, AHCI and VirtIO disk I/O is still synchronous (polled) inside that lock.
-- **Suspend.** Only suspend-to-idle: devices stay powered (no D3/S0ix),
-  so a sleeping laptop uses more battery than under Linux. No S3, no
-  hibernation.
+- **Suspend.** To RAM (S3) where the firmware has it, else to idle with every
+  device in its lowest state (D3). Tested in virtual machines; how much a real
+  laptop saves is written to `dmesg` after each sleep (`PM: awake after …`) and
+  still has to be measured. No hibernation.
 - **GPU acceleration is experimental.** On the one laptop that has run it, Intel's
   `i915` starts but draws with errors. AMD's drivers, `xe` and `nouveau` have not
   met a real card. NVIDIA's drivers load, but no real card has been seen to start,

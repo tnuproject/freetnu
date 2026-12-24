@@ -586,7 +586,8 @@ fn free(a: &[String]) -> i32 {
 
 fn ps(a: &[String]) -> i32 {
     let o = opts(a, "");
-    let full = o.has('e') || o.has('a') || o.has('f') || a.get(1).map_or(false, |x| x.contains("aux"));
+    // (BSD's way has no dash: ax, aux, auxww)
+    let full = o.has('e') || o.has('a') || o.has('A') || o.has('f') || a.get(1).map_or(false, |x| !x.starts_with('-') && x.contains(['a', 'x', 'e']));
     let me = sys::geteuid();
     println!("\x1b[1m{:>5} {:>5} {:<9} {:>1} {:>8} {:>8} {}\x1b[0m", "PID", "PPID", "USER", "S", "TIME", "RSS", "COMMAND");
     for p in sys::proclist() {
