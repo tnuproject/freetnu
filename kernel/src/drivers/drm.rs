@@ -242,7 +242,7 @@ fn scanout(s: &State, id: u32, rows: Option<(u32, u32)>) {
     let (y0, y1) = rows.map(|(a, b)| (a as usize, (b as usize).min(h))).unwrap_or((0, h));
     let direct = i.bpp == 32 && ((i.rshift, i.gshift, i.bshift) == (16, 8, 0) && matches!(fb.format, XRGB8888 | ARGB8888));
     let mut row = vec![0u8; w * 4];
-    let base = crate::mm::phys_to_virt(i.phys);
+    let base = super::fbdev::base(&i);
     for y in y0..y1 {
         fb.obj.read(fb.offset as u64 + y as u64 * fb.pitch as u64, &mut row);
         let dst = unsafe { base.add(y * i.pitch) };
