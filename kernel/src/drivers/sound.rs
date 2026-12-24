@@ -3,7 +3,7 @@
 //! alsa-lib (aplay, Firefox, PipeWire, PulseAudio) plays sound unmodified.
 //!
 //! - controller: PCI class 04:03 (HDA), and Intel's audio DSPs (04:01, 04:80)
-//!   driven in HDA mode (speakers and headphones; no DSP microphones)
+//!   driven in HDA mode (speakers and headphones)
 //! - codec: a generic parser routes every output pin (speaker, headphone,
 //!   line out) to a DAC through the mixers/selectors in between, unmutes the
 //!   path, turns external amplifiers on (EAPD) and mutes the speakers while
@@ -13,8 +13,9 @@
 //!   layer converts other formats and rates
 //! - capture (/dev/snd/pcmC0D0c): the first input stream, from an ADC routed
 //!   to the internal microphone, else the headset/mic jack, else line in;
-//!   mic bias on, input amplifiers at 0 dB. (Digital microphones wired to
-//!   Intel's audio DSP instead of the codec need SOF firmware: not driven.)
+//!   mic bias on, input amplifiers at 0 dB. Digital microphones wired to
+//!   Intel's audio DSP instead of the codec come from sof.rs; they are used
+//!   unless a headset microphone is plugged in
 //!
 //! Diagnostics: /proc/asound/cards, /proc/driver/sound
 use super::pci::{self, PciDevice};
@@ -45,8 +46,12 @@ struct Hda {
     base: usize, pci: PciDevice,
     corb: u64, rirb: u64, rirb_rp: u16, immediate: bool,
     codec: u8, out_sd: usize, in_sd: usize,
+    /// set up and in use: commands do not wait long any more
+    up: bool,
     /// capture: the ADC and its input pin (adc 0 = no capture path)
     adc: u16, in_pin: u16, in_kind: &'static str,
+    /// the microphones behind Intel's DSP, and whether capture uses them now
+    sof: Option<Mutex<super::sof::Sof>>, dmic: bool,
     cbdl: u64, cring: alloc::sync::Arc<ShmObj>, cring_phys: Vec<u64>,
     /// the configured output paths: (pin, is headphone, path nodes from the pin to the DAC)
     outs: Vec<(u16, bool, Vec<u16>)>, dacs: Vec<u16>, hp_pins: Vec<u16>, spk_pins: Vec<u16>,
@@ -72,23 +77,38 @@ impl Hda {
         }
     }
 
-    fn reset(&mut self) -> bool {
+    /// Reset the link and see who is on it. `slow`: more time for everything.
+    fn reset(&mut self, slow: u64) -> Option<u16> {
         // stop the command rings, then cycle CRST
         self.w8(CORBCTL, 0); self.w8(RIRBCTL, 0);
         self.wait(|h| h.r8(CORBCTL) & 2 == 0 && h.r8(RIRBCTL) & 2 == 0, 10_000);
+        self.w16(STATESTS, 0x7FFF);
         self.w32(GCTL, self.r32(GCTL) & !1);
-        if !self.wait(|h| h.r32(GCTL) & 1 == 0, 100_000) { return false; }
-        crate::drivers::net::spin_ms(1);
+        if !self.wait(|h| h.r32(GCTL) & 1 == 0, 100_000) { return None; }
+        crate::drivers::net::spin_ms(1 + slow);
         self.w32(GCTL, self.r32(GCTL) | 1);
-        if !self.wait(|h| h.r32(GCTL) & 1 != 0, 100_000) { return false; }
-        // codecs need 521 us after reset to request an address
-        crate::drivers::net::spin_ms(2);
-        true
+        if !self.wait(|h| h.r32(GCTL) & 1 != 0, 100_000) { return None; }
+        // codecs need 521 us after reset to request an address; some take longer
+        crate::drivers::net::spin_ms(2 + slow);
+        self.wait(|h| h.r16(STATESTS) & 0x7FFF != 0, 20_000 * (1 + slow));
+        crate::drivers::net::spin_ms(1); // (the others, when the first is there)
+        self.w32(INTCTL, 0);
+        let codecs = self.r16(STATESTS) & 0x7FFF;
+        self.w16(STATESTS, codecs);
+        self.immediate = !self.rings();
+        if self.immediate { let _ = writeln!(self.log, "command rings do not start: immediate commands"); }
+        Some(codecs)
     }
 
     fn rings(&mut self) -> bool {
-        let (Some(corb), Some(rirb)) = (pmm::alloc_zeroed(), pmm::alloc_zeroed()) else { return false };
-        self.corb = corb; self.rirb = rirb;
+        if self.corb == 0 {
+            let (Some(corb), Some(rirb)) = (pmm::alloc_zeroed(), pmm::alloc_zeroed()) else { return false };
+            self.corb = corb; self.rirb = rirb;
+        }
+        let (corb, rirb) = (self.corb, self.rirb);
+        self.w8(CORBCTL, 0); self.w8(RIRBCTL, 0);
+        self.wait(|h| h.r8(CORBCTL) & 2 == 0 && h.r8(RIRBCTL) & 2 == 0, 10_000);
+        self.w8(RIRBSTS, 5);
         self.w32(CORBLBASE, corb as u32); self.w32(CORBUBASE, (corb >> 32) as u32);
         let cs = self.r8(CORBSIZE);
         self.w8(CORBSIZE, (cs & !3) | if cs & 0x40 != 0 { 2 } else if cs & 0x20 != 0 { 1 } else { 0 });
@@ -114,11 +134,12 @@ impl Hda {
     /// Send one verb and wait for its response.
     fn cmd(&mut self, nid: u16, verb: u32, payload: u32) -> Option<u32> {
         let v = (self.codec as u32) << 28 | (nid as u32 & 0x7F) << 20 | if verb > 0xF { (verb & 0xFFF) << 8 | (payload & 0xFF) } else { (verb & 0xF) << 16 | (payload & 0xFFFF) };
-        if !self.immediate {
+        for again in 0..3 {
+            if self.immediate { break; }
             let wp = (self.r16(CORBWP) as usize + 1) % 256;
             unsafe { core::ptr::write_volatile((phys_to_virt(self.corb) as *mut u32).add(wp), v); }
             self.w16(CORBWP, wp as u16);
-            let end = crate::arch::pit::uptime_us() + 20_000;
+            let end = crate::arch::pit::uptime_us() + if self.up { 50_000 } else { 200_000 };
             loop {
                 let hw = self.r16(RIRBWP) & 0xFF;
                 while self.rirb_rp != hw {
@@ -129,9 +150,10 @@ impl Hda {
                 if crate::arch::pit::uptime_us() > end { break; }
                 core::hint::spin_loop();
             }
-            // the rings do not answer: fall back to the immediate command interface
-            let _ = write!(self.log, "CORB/RIRB timeout: using immediate commands\n");
-            self.immediate = true;
+            // no answer: start the rings again, then without them
+            if self.log.len() < 4096 { let _ = writeln!(self.log, "codec {}: no answer to {:08x}", self.codec, v); }
+            if self.up && again > 0 { return None; }
+            if again == 2 || !self.rings() { self.immediate = true; }
         }
         if !self.wait(|h| h.r16(ICIS) & 1 == 0, 10_000) { return None; }
         self.w16(ICIS, 2);
@@ -190,8 +212,12 @@ fn setup_codec(h: &mut Hda) -> Result<(), String> {
     let mut afg = None;
     for fg in start..start + n { if h.param(fg as u16, 0x05) & 0xFF == 1 { afg = Some(fg as u16); } }
     let afg = afg.ok_or_else(|| format!("codec {:08x}: no audio function group", vid))?;
-    let _ = h.cmd(afg, 0x705, 0); // D0
-    crate::drivers::net::spin_ms(10);
+    // D0, and wait until it is there (converters and pins follow the group)
+    let _ = h.cmd(afg, 0x705, 0);
+    for _ in 0..50 {
+        crate::drivers::net::spin_ms(10);
+        if h.cmd(afg, 0xF05, 0).unwrap_or(0) & 0xF0 == 0 { break; }
+    }
     let afg_out_cap = h.param(afg, 0x12);
     let afg_in_cap = h.param(afg, 0x0D);
     let ws = h.param(afg, 0x04);
@@ -204,14 +230,25 @@ fn setup_codec(h: &mut Hda) -> Result<(), String> {
     let kind_of = |n: u16| kinds.iter().find(|k| k.0 == n).map(|k| k.1);
     // output pins: speakers first, then headphones, then line outs
     let mut pins: Vec<(u16, u32, bool)> = Vec::new();
+    let mut spare: Vec<(u16, u32, bool)> = Vec::new();
     for &(nid, kind, _) in &kinds {
         if kind != 4 { continue; }
         let cfg = h.cmd(nid, 0xF1C, 0).unwrap_or(0);
         let conn = (cfg >> 30) & 3;
         let dev = (cfg >> 20) & 0xF;
         let pcap = h.param(nid, 0x0C);
-        if conn == 1 || pcap & 0x10 == 0 || dev > 2 { continue; }
+        if pcap & 0x10 == 0 { continue; }
+        if conn == 1 || dev > 2 {
+            // not an output, says the firmware. (Digital ones never are.)
+            if kinds.iter().any(|k| k.0 == nid && k.2 & 0x200 == 0) { spare.push((nid, if pcap & 0x10000 != 0 { 1 } else { 0 }, false)); }
+            continue;
+        }
         pins.push((nid, dev, pcap & 0x4 != 0));
+    }
+    if pins.is_empty() && !spare.is_empty() {
+        // the firmware left the table of pins empty: all that can be outputs
+        let _ = writeln!(h.log, "no output pin is set up by the firmware: trying {} of them", spare.len());
+        pins = spare;
     }
     pins.sort_by_key(|p| match p.1 { 1 => 0, 2 => 1, _ => 2 });
     // the 16-bit 48 kHz (or 44.1 kHz) format
@@ -229,7 +266,7 @@ fn setup_codec(h: &mut Hda) -> Result<(), String> {
             if prev.len() > 64 { break; }
             for c in conns(h, x) {
                 if prev.iter().any(|p| p.0 == c) { continue; }
-                match kind_of(c) { Some(0) | Some(2) | Some(3) => { prev.push((c, x)); queue.push(c); } _ => {} }
+                match kind_of(c) { Some(0) if kinds.iter().any(|k| k.0 == c && k.2 & 0x200 != 0) => {} Some(0) | Some(2) | Some(3) => { prev.push((c, x)); queue.push(c); } _ => {} }
             }
         }
         let Some(dac) = dac else { let _ = writeln!(h.log, "pin {:#x}: no path to a DAC", pin); continue };
@@ -249,7 +286,11 @@ fn setup_codec(h: &mut Hda) -> Result<(), String> {
                 let idx = list.iter().position(|c| *c == next).unwrap_or(0) as u32;
                 let kind = kind_of(nid).unwrap_or(0);
                 if (kind == 3 || kind == 4) && list.len() > 1 { let _ = h.cmd(nid, 0x701, idx); }
-                if kind == 2 && caps & 2 != 0 { amp(h, nid, false, idx, afg_in_cap); }
+                if (kind == 2 || kind == 3) && caps & 2 != 0 {
+                    // this input open, the others (loops from the microphones) shut
+                    if kind == 2 { for i in 0..list.len().min(16) as u32 { if i != idx { let _ = h.cmd(nid, 0x3, 0x7080 | i << 8); } } }
+                    amp(h, nid, false, idx, afg_in_cap);
+                }
             }
             if caps & 4 != 0 { amp(h, nid, true, 0, afg_out_cap); }
         }
@@ -402,7 +443,26 @@ impl Hda {
         self.w32(SSYNC, 0);
     }
 
+    fn has_capture(&self) -> bool { self.adc != 0 || self.sof.is_some() }
+    fn capture_kind(&self) -> &'static str { if self.dmic || (self.adc == 0 && self.sof.is_some()) { "digital microphones" } else if self.adc != 0 { self.in_kind } else { "none" } }
+
+    /// Choose the source of a recording and program it: the digital
+    /// microphones, unless there is a microphone in the headset jack (or the
+    /// DSP does not work and the codec has some input).
+    fn capture_setup(&mut self, bytes: usize) -> bool {
+        self.dmic = false;
+        let jack = self.adc != 0 && self.in_kind == "microphone jack" && { let p = self.in_pin; self.cmd(p, 0xF09, 0).unwrap_or(0) & 0x8000_0000 != 0 };
+        if !jack { if let Some(s) = &self.sof { if s.lock().prepare() { self.dmic = true; return true; } } }
+        if self.adc == 0 { return false; }
+        self.stream_setup(1, bytes);
+        true
+    }
+
     fn run(&self, c: usize, on: bool) {
+        if c == 1 && self.dmic {
+            if let Some(s) = &self.sof { if on { s.lock().start() } else { s.lock().stop(100_000) } }
+            return;
+        }
         let v = self.r8(self.sdc(c, SD_CTL));
         self.w8(self.sdc(c, SD_CTL), if on { v | 2 } else { v & !2 });
     }
@@ -490,6 +550,19 @@ fn queued(p: &Pcm) -> u64 { if p.c == 1 { avail(p) } else { p.buffer.saturating_
 /// Advance the hardware pointer from the DMA position; silence what was played.
 fn update(h: &Hda, p: &mut Pcm) {
     if p.state != ST_RUNNING && p.state != ST_DRAINING { return; }
+    if p.c == 1 && h.dmic {
+        let Some(s) = &h.sof else { return };
+        let (hw, buffer) = (p.hw, p.buffer);
+        let frames = s.lock().pull(|i, v| {
+            let at = (((hw + i) % buffer) * FRAME) as usize;
+            unsafe { core::ptr::write_volatile(phys_to_virt(h.cring_phys[at / 4096]).add(at % 4096) as *mut u32, v); }
+        });
+        p.hw = (p.hw + frames) % p.boundary;
+        // (the application prepares the stream again, which restarts the DSP)
+        if frames == 0 && s.lock().stalled() { stop(h, p, ST_XRUN); return; }
+        if frames > 0 && avail(p) >= p.stop_th.min(p.buffer) && p.stop_th < p.boundary { stop(h, p, ST_XRUN); }
+        return;
+    }
     let size = (p.buffer * FRAME) as usize;
     let l = h.lpib(p.c) % size;
     let delta = (l + size - p.last_lpib) % size;
@@ -715,7 +788,7 @@ fn name_of(h: &Hda) -> String {
 }
 
 /// (never with HDA locked)
-fn has_capture() -> bool { HDA.lock().as_ref().map_or(false, |h| h.adc != 0) }
+fn has_capture() -> bool { HDA.lock().as_ref().map_or(false, |h| h.has_capture()) }
 
 /// (never with HDA locked)
 fn card_name() -> String { HDA.lock().as_ref().map_or(String::from("HDA"), name_of) }
@@ -764,7 +837,7 @@ fn pcm(dev: u8, key: usize, nr: u32, b: &mut [u8], nonblock: bool, append: bool)
     use Ioctl::Done;
     let mut hg = HDA.lock();
     let Some(h) = hg.as_mut() else { return Done(-19) };
-    if dev == 3 && h.adc == 0 { return Done(-19); }
+    if dev == 3 && !h.has_capture() { return Done(-19); }
     let mut p = pcm_of(dev).lock();
     let c = p.c;
     update(h, &mut p);
@@ -859,7 +932,9 @@ fn pcm(dev: u8, key: usize, nr: u32, b: &mut [u8], nonblock: bool, append: bool)
         0x40 => { // PREPARE
             if !configured { return Done(-77); }
             if p.state == ST_RUNNING || p.state == ST_DRAINING || p.state == ST_PAUSED { h.run(c, false); }
-            h.stream_setup(c, (p.buffer * FRAME) as usize);
+            if c == 1 {
+                if !h.capture_setup((p.buffer * FRAME) as usize) { p.state = ST_SETUP; return Done(-5); }
+            } else { h.stream_setup(c, (p.buffer * FRAME) as usize); }
             if c == 0 { h.ring_zero(0, (p.buffer * FRAME) as usize, RING); }
             p.hw = 0; p.appl = 0; p.last_lpib = 0;
             p.state = ST_PREPARED;
@@ -893,7 +968,12 @@ fn pcm(dev: u8, key: usize, nr: u32, b: &mut [u8], nonblock: bool, append: bool)
         0x45 => { // PAUSE
             let push = rd_u32(b, 0) != 0;
             match (push, p.state) {
-                (true, ST_RUNNING) => { h.run(c, false); p.state = ST_PAUSED; }
+                (true, ST_RUNNING) => { if c == 0 || !h.dmic { h.run(c, false); } p.state = ST_PAUSED; }
+                (false, ST_PAUSED) if c == 1 && h.dmic => {
+                    // (the digital microphones never stopped: drop what they heard)
+                    if let Some(s) = &h.sof { s.lock().skip(); }
+                    p.state = ST_RUNNING;
+                }
                 (false, ST_PAUSED) => { p.last_lpib = h.lpib(c) % (p.buffer * FRAME) as usize; h.run(c, true); p.state = ST_RUNNING; }
                 _ => return Done(-77),
             }
@@ -971,7 +1051,8 @@ pub fn ioctl(dev: u8, key: usize, req: u64, arg: u64, nonblock: bool, append: bo
     let magic = (req >> 8) & 0xFF;
     let nr = (req & 0xFF) as u32;
     let size = ((req >> 16) & 0x3FFF) as usize;
-    let mut b = if size > 0 { match crate::syscall::uslice(arg, size) { Ok(s) => s.to_vec(), Err(e) => return Ioctl::Done(e) } } else { Vec::new() };
+    // (PAUSE is declared with a pointer but takes its argument by value)
+    let mut b = if magic == 0x41 && nr == 0x45 { (arg as u32).to_le_bytes().to_vec() } else if size > 0 { match crate::syscall::uslice(arg, size) { Ok(s) => s.to_vec(), Err(e) => return Ioctl::Done(e) } } else { Vec::new() };
     if DEBUG.load(Ordering::Relaxed) { crate::klog!("sound: ioctl dev {} {:#x} size {}", dev, req, size); }
     let r = match (dev, magic) {
         (0, 0x55) => Ioctl::Done(control(key, nr, &mut b, arg)),
@@ -1383,55 +1464,82 @@ fn timer_poll(key: usize) -> u16 {
 
 // ------------------------------------------------------------------ probe
 
-fn probe(d: PciDevice) -> Result<Hda, String> {
-    let cmd = pci::read32(d.bus, d.dev, d.func, 0x04);
-    pci::write32(d.bus, d.dev, d.func, 0x04, cmd | 0x6);
+/// Intel's controllers since 2015 have clock gating bits at 0x48
+fn clock_bits(d: &PciDevice) -> bool {
+    d.vendor == 0x8086 && !matches!(d.device >> 8, 0x1c | 0x1d | 0x1e | 0x8c | 0x8d | 0x9c | 0x24..=0x29 | 0x3a | 0x3b | 0x0a | 0x0c | 0x0d | 0x0f | 0x16 | 0x22 | 0x08 | 0x81)
+}
+
+fn probe(d: PciDevice, log: &mut String) -> Result<Hda, String> {
+    let rd = |o: u8| pci::read32(d.bus, d.dev, d.func, o);
+    let wr = |o: u8, v: u32| pci::write32(d.bus, d.dev, d.func, o, v);
+    // awake first: on the way from D3 to D0 the registers written before may be lost
+    let bars: Vec<u32> = (0..6u8).map(|i| rd(0x10 + 4 * i)).collect();
+    let was = super::gpu::power_state(&d).unwrap_or(0);
+    if was != 0 {
+        super::gpu::set_power(&d, 0);
+        for (i, v) in bars.iter().enumerate() { let o = 0x10 + 4 * i as u8; if rd(o) != *v { wr(o, *v); } }
+    }
+    wr(0x04, rd(0x04) & 0xFFFF | 0x6);
     if d.vendor == 0x8086 {
         // TCSEL = TC0; snooped DMA (Intel PCH: DEVC NOSNOOP off)
-        let v = pci::read32(d.bus, d.dev, d.func, 0x44);
-        pci::write32(d.bus, d.dev, d.func, 0x44, v & !7);
-        let v = pci::read32(d.bus, d.dev, d.func, 0x78);
-        pci::write32(d.bus, d.dev, d.func, 0x78, v & !(1 << 11));
+        wr(0x44, rd(0x44) & !7);
+        wr(0x78, rd(0x78) & !(1 << 11));
     }
-    if super::gpu::power_state(&d).unwrap_or(0) != 0 { super::gpu::set_power(&d, 0); }
-    let bar0 = pci::read32(d.bus, d.dev, d.func, 0x10);
+    let bar0 = rd(0x10);
     let mut phys = (bar0 & !0xF) as u64;
-    if bar0 & 0x6 == 0x4 { phys |= (pci::read32(d.bus, d.dev, d.func, 0x14) as u64) << 32; }
+    if bar0 & 0x6 == 0x4 { phys |= (rd(0x14) as u64) << 32; }
+    let _ = writeln!(log, "{:02x}:{:02x}.{} [{:04x}:{:04x}] class {:02x}{:02x}, D{}, registers at {:#x}", d.bus, d.dev, d.func, d.vendor, d.device, d.class, d.subclass, was, phys);
     if phys == 0 { return Err(String::from("no MMIO BAR")); }
     crate::mm::paging::map_phys(phys, 0x4000, true);
-    let mut h = Hda { base: phys_to_virt(phys) as usize, pci: d, corb: 0, rirb: 0, rirb_rp: 0, immediate: false, codec: 0, out_sd: 0, in_sd: 0x80, adc: 0, in_pin: 0, in_kind: "",
+    let mut h = Hda { base: phys_to_virt(phys) as usize, pci: d, corb: 0, rirb: 0, rirb_rp: 0, immediate: false, codec: 0, up: false, out_sd: 0, in_sd: 0x80, adc: 0, in_pin: 0, in_kind: "", sof: None, dmic: false,
         cbdl: 0, cring: alloc::sync::Arc::new(ShmObj::new(RING as u64)), cring_phys: Vec::new(),
         outs: Vec::new(), dacs: Vec::new(), hp_pins: Vec::new(), spk_pins: Vec::new(), fmt: 0x11, rate: 48000, bdl: 0, ring: alloc::sync::Arc::new(ShmObj::new(RING as u64)), ring_phys: Vec::new(),
         vendor: 0, log: String::new(), hp_in: false };
     let gcap = h.r16(GCAP);
     let (iss, oss) = (((gcap >> 8) & 0xF) as usize, ((gcap >> 12) & 0xF) as usize);
     if oss == 0 { return Err(format!("no output streams (GCAP {:#x})", gcap)); }
-    if !h.reset() { return Err(String::from("controller does not leave reset")); }
-    h.w32(INTCTL, 0);
-    let codecs = h.r16(STATESTS);
-    h.w16(STATESTS, codecs);
-    if !h.rings() { h.immediate = true; let _ = writeln!(h.log, "command rings do not start: immediate commands"); }
-    let _ = writeln!(h.log, "controller {:02x}:{:02x}.{} [{:04x}:{:04x}] GCAP {:#x}: {} in, {} out streams, codecs {:#x}",
-        d.bus, d.dev, d.func, d.vendor, d.device, gcap, iss, oss, codecs);
+    if gcap == 0xFFFF { return Err(String::from("the controller does not answer")); }
     h.out_sd = 0x80 + 0x20 * iss;
+    // the link must keep its clock while the codecs report (Linux does the same)
+    let gate = clock_bits(&d).then(|| rd(0x48));
+    if let Some(v) = gate { wr(0x48, v & !(1 << 6)); }
     let mut last = String::new();
-    for c in 0..15u8 {
-        if codecs & (1 << c) == 0 { continue; }
-        h.codec = c;
-        let vid = h.param(0, 0);
-        // HDMI/DisplayPort codecs (Intel 8086:28xx, NVIDIA, AMD/ATI): not for the speakers
-        let vendor = vid >> 16;
-        if vendor == 0x8086 || vendor == 0x10DE || vendor == 0x1002 { let _ = writeln!(h.log, "codec {} [{:08x}]: HDMI/DP, skipped", c, vid); continue; }
-        match setup_codec(&mut h) {
-            Ok(()) => { let _ = writeln!(h.log, "codec {} [{:08x}]: {} outputs, {} Hz", c, vid, h.outs.len(), h.rate); last.clear(); break; }
-            Err(e) => { let _ = writeln!(h.log, "codec {}: {}", c, e); last = e; h.outs.clear(); h.dacs.clear(); }
+    let (mut codecs, mut bad) = (0u16, 0u16);
+    'tries: for t in 0..5u64 {
+        let Some(c) = h.reset(t * t * 5) else { last = String::from("controller does not leave reset"); continue };
+        codecs = c;
+        let _ = writeln!(h.log, "GCAP {:#x}: {} in, {} out streams, codecs {:#x}", gcap, iss, oss, codecs);
+        if codecs == 0 { last = String::from("no codec answers the reset"); continue; }
+        for c in 0..15u8 {
+            if codecs & !bad & (1 << c) == 0 { continue; }
+            h.codec = c;
+            let vid = h.param(0, 0);
+            if vid == 0 || vid == u32::MAX {
+                // a codec that does not talk upsets the link: start over without it
+                let _ = writeln!(h.log, "codec {}: no identity ({:08x})", c, vid);
+                last = format!("codec {} does not answer", c);
+                if t > 1 { bad |= 1 << c; }
+                continue 'tries;
+            }
+            // HDMI/DisplayPort codecs (Intel 8086:28xx, NVIDIA, AMD/ATI): not for the speakers
+            let vendor = vid >> 16;
+            if vendor == 0x8086 || vendor == 0x10DE || vendor == 0x1002 { let _ = writeln!(h.log, "codec {} [{:08x}]: HDMI/DP, skipped", c, vid); continue; }
+            match setup_codec(&mut h) {
+                Ok(()) => { let _ = writeln!(h.log, "codec {} [{:08x}]: {} outputs, {} Hz", c, vid, h.outs.len(), h.rate); last.clear(); break; }
+                Err(e) => { let _ = writeln!(h.log, "codec {}: {}", c, e); last = e; h.outs.clear(); h.dacs.clear(); h.hp_pins.clear(); h.spk_pins.clear(); h.adc = 0; }
+            }
         }
+        if !h.dacs.is_empty() || last.is_empty() { break; }
     }
+    if let Some(v) = gate { wr(0x48, v); }
+    h.up = true;
+    if h.dacs.is_empty() { log.push_str(&h.log); }
     if h.dacs.is_empty() { return Err(if last.is_empty() { format!("no analog codec (codecs {:#x})", codecs) } else { last }); }
     h.bdl = pmm::alloc_zeroed().ok_or("out of memory")?;
     for i in 0..RING_PAGES { h.ring_phys.push(h.ring.frame(i).ok_or("out of memory")?); }
     if iss == 0 && h.adc != 0 { let _ = writeln!(h.log, "capture: the controller has no input stream"); h.adc = 0; }
-    if h.adc != 0 {
+    { let mut l = String::new(); h.sof = super::sof::Sof::detect(h.base, d, iss, oss, &mut l).map(Mutex::new); h.log.push_str(&l); }
+    if h.has_capture() {
         h.cbdl = pmm::alloc_zeroed().ok_or("out of memory")?;
         for i in 0..RING_PAGES { h.cring_phys.push(h.cring.frame(i).ok_or("out of memory")?); }
     }
@@ -1445,10 +1553,13 @@ pub fn init() {
         .filter(|d| d.class == 0x04 && (d.subclass == 0x03 || (d.vendor == 0x8086 && (d.subclass == 0x01 || d.subclass == 0x80))))
         .copied().collect();
     let mut log = String::new();
+    // (there also when nothing is found: it says why)
+    let _ = crate::fs::vfs::mkdir_p("/proc/driver", 0o555, 0, 0);
+    let _ = crate::fs::vfs::create("/proc/driver/sound", crate::fs::vfs::Kind::Dev(crate::fs::vfs::Device::Attr(397)), 0o444, 0, 0);
     for d in devs {
-        match probe(d) {
+        match probe(d, &mut log) {
             Ok(h) => {
-                crate::klog!("sound: {:04x}:{:04x} codec {:08x}, {} output(s), {} Hz, capture: {}", d.vendor, d.device, h.vendor, h.outs.len(), h.rate, if h.adc != 0 { h.in_kind } else { "none" });
+                crate::klog!("sound: {:04x}:{:04x} codec {:08x}, {} output(s), {} Hz, capture: {}", d.vendor, d.device, h.vendor, h.outs.len(), h.rate, h.capture_kind());
                 let _ = write!(log, "{}", h.log);
                 *HDA.lock() = Some(h);
                 PRESENT.store(true, Ordering::Release);
@@ -1471,8 +1582,9 @@ pub fn report() -> String {
     let mut s = REPORT.lock().clone();
     if let Some(h) = HDA.lock().as_ref() {
         let c = CAP.lock();
-        if h.adc != 0 {
-            let _ = writeln!(s, "capture ({}): state {} hw {} appl {} buffer {} lpib {}", h.in_kind, c.state, c.hw, c.appl, c.buffer, h.lpib(1));
+        if let Some(d) = &h.sof { s.push_str(&d.lock().log); }
+        if h.has_capture() {
+            let _ = writeln!(s, "capture ({}): state {} hw {} appl {} buffer {} lpib {}", h.capture_kind(), c.state, c.hw, c.appl, c.buffer, h.lpib(1));
         }
         drop(c);
         let p = PCM.lock();
@@ -1505,17 +1617,21 @@ fn files() {
     let _ = vfs::create("/dev/snd/timer", Kind::Dev(Device::Snd(2)), 0o666, 0, 18);
     let h = HDA.lock();
     let Some(h) = h.as_ref() else { return };
-    if h.adc != 0 { let _ = vfs::create("/dev/snd/pcmC0D0c", Kind::Dev(Device::Snd(3)), 0o666, 0, 18); }
+    if h.has_capture() { let _ = vfs::create("/dev/snd/pcmC0D0c", Kind::Dev(Device::Snd(3)), 0o666, 0, 18); }
     let card = format!("/sys/devices/pci0000:00/0000:{:02x}:{:02x}.{}/sound/card0", h.pci.bus, h.pci.dev, h.pci.func);
     let _ = vfs::mkdir_p("/sys/class/sound", 0o755, 0, 0);
     let _ = vfs::mkdir_p("/sys/dev/char", 0o755, 0, 0);
     let _ = vfs::mkdir_p(&card, 0o755, 0, 0);
     file(&format!("{}/number", card), "0\n");
     file(&format!("{}/id", card), "PCH\n");
-    file(&format!("{}/uevent", card), "SOUND_INITIALIZED=1\n");
+    // (the properties udev's rules would add: there is no udev database here)
+    file(&format!("{}/uevent", card), &format!("SOUND_INITIALIZED=1\nSOUND_FORM_FACTOR=internal\nID_BUS=pci\nID_PATH=pci-0000:{:02x}:{:02x}.{}\n", h.pci.bus, h.pci.dev, h.pci.func));
     link(&format!("{}/subsystem", card), "../../../../../class/sound");
     link("/sys/class/sound/card0", &format!("../../devices/pci0000:00/0000:{:02x}:{:02x}.{}/sound/card0", h.pci.bus, h.pci.dev, h.pci.func));
-    let nodes: &[(&str, u32)] = if h.adc != 0 { &[("controlC0", 0), ("pcmC0D0p", 16), ("pcmC0D0c", 24)] } else { &[("controlC0", 0), ("pcmC0D0p", 16)] };
+    // libudev-zero lists what is in /sys/dev/char and nothing else. The card
+    // has no device node, but it is what PipeWire looks for.
+    link("/sys/dev/char/116:card0", &format!("../../devices/pci0000:00/0000:{:02x}:{:02x}.{}/sound/card0", h.pci.bus, h.pci.dev, h.pci.func));
+    let nodes: &[(&str, u32)] = if h.has_capture() { &[("controlC0", 0), ("pcmC0D0p", 16), ("pcmC0D0c", 24)] } else { &[("controlC0", 0), ("pcmC0D0p", 16)] };
     for &(name, minor) in nodes {
         let d = format!("{}/{}", card, name);
         let _ = vfs::mkdir_p(&d, 0o755, 0, 0);
@@ -1528,5 +1644,4 @@ fn files() {
     }
     let _ = vfs::mkdir_p("/proc/asound", 0o555, 0, 0);
     let _ = vfs::create("/proc/asound/cards", Kind::Dev(Device::Attr(396)), 0o444, 0, 0);
-    let _ = vfs::create("/proc/driver/sound", Kind::Dev(Device::Attr(397)), 0o444, 0, 0);
 }

@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use spin::Mutex;
 
-pub const EV_SYN: u16 = 0; pub const EV_KEY: u16 = 1; pub const EV_REL: u16 = 2; pub const EV_MSC: u16 = 4; pub const EV_SW: u16 = 5; pub const EV_REP: u16 = 0x14;
+pub const EV_SYN: u16 = 0; pub const EV_KEY: u16 = 1; pub const EV_REL: u16 = 2; pub const EV_MSC: u16 = 4; pub const EV_SW: u16 = 5; pub const EV_LED: u16 = 0x11; pub const EV_REP: u16 = 0x14;
 pub const BTN_LEFT: u16 = 0x110; pub const BTN_RIGHT: u16 = 0x111; pub const BTN_MIDDLE: u16 = 0x112;
 pub const KBD: usize = 0; pub const MOUSE: usize = 1; pub const BUTTONS: usize = 2; pub const TOUCHPAD: usize = 3;
 pub const TABLET: usize = 4;
@@ -72,12 +72,34 @@ pub fn pause(on: bool) {
     if on { for d in [KBD, MOUSE, TOUCHPAD, TABLET] { DEVS[d].lock().q.clear(); } }
 }
 
+/// The keyboard's lamps as the program that reads it set them: LED_NUML,
+/// LED_CAPSL, LED_SCROLLL.
+static LEDS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+const LAMPS: [usize; 3] = [0, 1, 2];
+/// ... None while the console has the keyboard.
+pub fn lamps() -> Option<u8> { (kbd_grabbed() && !PAUSED.load(Ordering::Relaxed)).then(|| LEDS.load(Ordering::Relaxed)) }
+
+/// A program writes events: the lamps of a keyboard are the ones that do something.
+pub fn write(d: usize, data: &[u8]) -> i64 {
+    if data.len() < 24 { return -22; }
+    let mut news = false;
+    for e in data.chunks_exact(24) {
+        let (typ, code) = (u16::from_le_bytes([e[16], e[17]]), u16::from_le_bytes([e[18], e[19]]));
+        let on = e[20..24] != [0; 4];
+        if ix(d) != KBD || typ != EV_LED || code > 2 { continue; }
+        let old = if on { LEDS.fetch_or(1 << code, Ordering::Relaxed) } else { LEDS.fetch_and(!(1 << code), Ordering::Relaxed) };
+        if (old & 1 << code != 0) != on { push(KBD, EV_LED, code, on as i32); news = true; }
+    }
+    if news { syn(KBD); }
+    (data.len() / 24 * 24) as i64
+}
+
 /// Input events so far (keys, pointer, switches): wake-up source for s2idle.
 static EVENTS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub fn events() -> u64 { EVENTS.load(Ordering::Relaxed) }
 
 fn push(d: usize, typ: u16, code: u16, value: i32) {
-    if typ != EV_SYN { EVENTS.fetch_add(1, Ordering::Relaxed); }
+    if typ != EV_SYN && typ != EV_LED { EVENTS.fetch_add(1, Ordering::Relaxed); }
     if OPEN[d].load(Ordering::Relaxed) == 0 { return; }
     if PAUSED.load(Ordering::Relaxed) && d != BUTTONS { return; }
     let us = crate::arch::pit::uptime_us();
@@ -265,7 +287,7 @@ fn desc(d: usize) -> Desc {
             ev: &[0, 1, 2, 3], keys: mouse_keys, rel: &[6, 8], msc: &[], sw: &[], abs: &[ABS_X as usize, ABS_Y as usize], props: no_props,
             parent: "pci0000:00/usb1/1-1/1-1:1.0", uevent: "DRIVER=usbhid\n" },
         _ => Desc { name: "AT Translated Set 2 keyboard", phys: "isa0060/serio0/input0", id: [0x11, 1, 1, 0xab41],
-            ev: &[0, 1, 4, 0x14], keys: kbd_keys, rel: &[], msc: &[4], sw: &[], abs: &[], props: no_props,
+            ev: &[0, 1, 4, 0x11, 0x14], keys: kbd_keys, rel: &[], msc: &[4], sw: &[], abs: &[], props: no_props,
             parent: "platform/i8042/serio0", uevent: "DRIVER=atkbd\nSERIO_TYPE=06\n" },
     }
 }
@@ -309,6 +331,7 @@ pub fn register(d: usize) {
     let keys = (x.keys)();
     let (ev, key, rel, msc, sw, abs) = (bitmap(x.ev), bitmap(&keys), bitmap(x.rel), bitmap(x.msc), bitmap(x.sw), bitmap(x.abs));
     let props = bitmap(&(x.props)());
+    let led = bitmap(if d == KBD { &LAMPS } else { &[] });
     // libudev-zero takes any device with EV_REL for a relative one, and then
     // finds no X and Y: the property it reads leaves the wheels out (programs
     // see them through EVIOCGBIT and capabilities/ev)
@@ -318,14 +341,14 @@ pub fn register(d: usize) {
     file(&format!("{}/name", idir), &format!("{}\n", name));
     file(&format!("{}/phys", idir), &format!("{}\n", x.phys));
     file(&format!("{}/properties", idir), &format!("{}\n", props));
-    file(&format!("{}/uevent", idir), &format!("PRODUCT={}\nNAME=\"{}\"\nPHYS=\"{}\"\nPROP={}\nEV={}\nKEY={}\nREL={}\nABS={}\nMSC={}\nSW={}\n",
-        product, name, x.phys, props, tag_ev, key, rel, abs, msc, sw));
+    file(&format!("{}/uevent", idir), &format!("PRODUCT={}\nNAME=\"{}\"\nPHYS=\"{}\"\nPROP={}\nEV={}\nKEY={}\nREL={}\nABS={}\nMSC={}\nLED={}\nSW={}\n",
+        product, name, x.phys, props, tag_ev, key, rel, abs, msc, led, sw));
     link(&format!("{}/subsystem", idir), &format!("{}class/input", up(&idir)));
     link(&format!("{}/device", idir), "../..");
     for (f, v) in [("bustype", x.id[0]), ("vendor", x.id[1]), ("product", x.id[2]), ("version", x.id[3])] {
         file(&format!("{}/id/{}", idir, f), &format!("{:04x}\n", v));
     }
-    for (f, v) in [("ev", &ev), ("key", &key), ("rel", &rel), ("abs", &abs), ("msc", &msc), ("led", &String::from("0")),
+    for (f, v) in [("ev", &ev), ("key", &key), ("rel", &rel), ("abs", &abs), ("msc", &msc), ("led", &led),
         ("snd", &String::from("0")), ("sw", &sw), ("ff", &String::from("0"))] {
         file(&format!("{}/capabilities/{}", idir, f), &format!("{}\n", v));
     }
@@ -399,13 +422,15 @@ pub fn ioctl(d: usize, req: u64, arg0: u32) -> Option<(Vec<u8>, i64)> {
             size as i64
         }
         0x1b => { let g = DEVS[d].lock(); if size > 0 { out[0] = g.sw as u8; } size as i64 } // EVIOCGSW
-        0x19 | 0x1a => size as i64, // LED, SND state
+        0x19 => { if size > 0 && d == KBD { out[0] = crate::drivers::keyboard::lamps(); } size as i64 } // EVIOCGLED
+        0x1a => size as i64, // SND state
         0x20 => { set_bits(&mut out, x.ev.iter().copied()); size as i64 }
         0x21 => { set_bits(&mut out, (x.keys)().into_iter()); size as i64 }
         0x22 => { set_bits(&mut out, x.rel.iter().copied()); size as i64 }
         0x23 => { set_bits(&mut out, x.abs.iter().copied()); size as i64 }
         0x24 => { set_bits(&mut out, x.msc.iter().copied()); size as i64 }
         0x25 => { set_bits(&mut out, x.sw.iter().copied()); size as i64 }
+        0x31 => { if d == KBD { set_bits(&mut out, LAMPS.into_iter()); } size as i64 }
         0x20..=0x3f => size as i64,      // other EVIOCGBIT: nothing
         0x90 | 0x91 | 0xa0 | 0x03..=0x05 => 0, // EVIOCGRAB, EVIOCREVOKE, EVIOCSCLOCKID, EVIOCSREP, keycodes
         0x40..=0x7f => { // EVIOCGABS
@@ -417,4 +442,20 @@ pub fn ioctl(d: usize, req: u64, arg0: u32) -> Option<(Vec<u8>, i64)> {
         _ => return None,
     };
     Some((out, r))
+}
+
+/// /proc/bus/input/devices
+pub fn devices() -> String {
+    let mut s = String::new();
+    for d in 0..NDEV {
+        if crate::fs::vfs::lookup(&format!("/dev/input/event{}", d), true).is_err() { continue; }
+        let x = desc(d);
+        s.push_str(&format!("I: Bus={:04x} Vendor={:04x} Product={:04x} Version={:04x}\nN: Name=\"{}\"\nP: Phys={}\nS: Sysfs=/devices/{}/input/input{}\nU: Uniq=\nH: Handlers=event{} \nB: PROP={}\nB: EV={}\n",
+            x.id[0], x.id[1], x.id[2], x.id[3], dev_name(d), x.phys, x.parent, d, d, bitmap(&(x.props)()), bitmap(x.ev)));
+        for (n, b) in [("KEY", bitmap(&(x.keys)())), ("REL", bitmap(x.rel)), ("ABS", bitmap(x.abs)), ("MSC", bitmap(x.msc)), ("LED", bitmap(if d == KBD { &LAMPS } else { &[] })), ("SW", bitmap(x.sw))] {
+            if b != "0" { s.push_str(&format!("B: {}={}\n", n, b)); }
+        }
+        s.push('\n');
+    }
+    s
 }

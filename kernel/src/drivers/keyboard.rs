@@ -187,7 +187,6 @@ fn translate(km: &Keymap, ext: bool, code: u8) {
                 2 => { SCROLL.fetch_xor(true, Ordering::Relaxed); }
                 _ => {}
             }
-            set_leds();
         }
         3 => { if meta { out.put(b"\x1b"); } fkey(arg, &mut out); emit(out.get()); }
         4 => { if arg >= 1 { crate::drivers::console::switch_vt(arg as usize - 1); } }
@@ -228,13 +227,62 @@ pub fn init() -> bool {
     true
 }
 
-fn set_leds() {
-    if !PRESENT.load(Ordering::Relaxed) { return; }
-    let v = if CAPS.load(Ordering::Relaxed) { 4 } else { 0 } | if NUM.load(Ordering::Relaxed) { 2 } else { 0 } | SCROLL.load(Ordering::Relaxed) as u8;
-    unsafe {
-        if wait_write() { outb(0x60, 0xED); }
-        if wait_write() { outb(0x60, v); }
+// ---- the lamps
+
+/// What the lamps should show, as the output report of a USB keyboard has it
+/// (and evdev numbers them): bit 0 Num Lock, bit 1 Caps Lock, bit 2 Scroll
+/// Lock. A compositor that reads the keyboard decides for itself.
+pub fn lamps() -> u8 {
+    if let Some(v) = crate::drivers::input::lamps() { return v; }
+    NUM.load(Ordering::Relaxed) as u8 | (CAPS.load(Ordering::Relaxed) as u8) << 1 | (SCROLL.load(Ordering::Relaxed) as u8) << 2
+}
+
+/// The conversation with a PS/2 keyboard: the command, its answer (FA, or FE:
+/// say it again), the lamps, the answer. The answers come as interrupts among
+/// the keys, so nothing waits for them here.
+struct Lamps { step: u8, shown: u8, sending: u8, tries: u8, until: u64 }
+static LAMPS: spin::Mutex<Lamps> = spin::Mutex::new(Lamps { step: 0, shown: 0xFF, sending: 0, tries: 0, until: 0 });
+
+/// A byte to the keyboard itself, if the controller takes it soon.
+fn send(b: u8) -> bool {
+    for _ in 0..2000 { if unsafe { inb(0x64) } & 2 == 0 { unsafe { outb(0x60, b); } return true; } }
+    false
+}
+
+impl Lamps {
+    fn say(&mut self) {
+        if self.tries == 0 { self.step = 0; self.shown = self.sending; return; } // it has no lamps, or does not talk: until the next change
+        self.tries -= 1;
+        self.step = 1;
+        self.until = crate::arch::pit::uptime_ms() + 200;
+        send(0xED);
     }
+    fn answer(&mut self, b: u8) {
+        match (b, self.step) {
+            (0xFA, 1) => {
+                // USB: Num, Caps, Scroll; PS/2: Scroll, Num, Caps
+                let v = self.sending;
+                self.step = 2;
+                self.until = crate::arch::pit::uptime_ms() + 200;
+                send(v >> 2 & 1 | (v & 3) << 1);
+            }
+            (0xFA, _) => { self.step = 0; self.shown = self.sending; }
+            _ => self.say(),
+        }
+    }
+}
+
+/// On every timer tick: lamps that show something else than they should.
+pub fn tick() {
+    if !PRESENT.load(Ordering::Relaxed) { return; }
+    let Some(mut l) = LAMPS.try_lock() else { return };
+    if l.step != 0 {
+        if crate::arch::pit::uptime_ms() < l.until { return; }
+        l.say();
+        if l.step != 0 { return; }
+    }
+    let want = lamps();
+    if want != l.shown { l.sending = want; l.tries = 4; l.say(); }
 }
 
 pub fn irq() {
@@ -242,7 +290,13 @@ pub fn irq() {
     let st = unsafe { inb(0x64) };
     if st & 1 == 0 { return; }
     let b = unsafe { inb(0x60) };
-    if st & 0x20 != 0 { mouse_byte(b); } else { handle_scancode(b); }
+    if st & 0x20 != 0 { mouse_byte(b); return; }
+    if matches!(b, 0xFA | 0xFE) {
+        // no key has these codes
+        if let Some(mut l) = LAMPS.try_lock() { if l.step != 0 { l.answer(b); } }
+        return;
+    }
+    handle_scancode(b);
 }
 
 pub static MOUSE: AtomicBool = AtomicBool::new(false);
@@ -351,8 +405,8 @@ pub fn handle_scancode(sc: u8) {
     if grabbed || raw_owner { return; }
     let km = KMAP.load(Ordering::SeqCst);
     if !km.is_null() { translate(unsafe { &*km }, ext, code); return; }
-    if !ext && code == 0x3A { CAPS.fetch_xor(true, Ordering::Relaxed); set_leds(); return; }
-    if !ext && code == 0x45 { NUM.fetch_xor(true, Ordering::Relaxed); set_leds(); return; }
+    if !ext && code == 0x3A { CAPS.fetch_xor(true, Ordering::Relaxed); return; }
+    if !ext && code == 0x45 { NUM.fetch_xor(true, Ordering::Relaxed); return; }
     if ext {
         match code {
             0x48 => emit(b"\x1b[A"), 0x50 => emit(b"\x1b[B"),

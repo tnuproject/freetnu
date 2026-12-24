@@ -1,0 +1,17 @@
+# USB disks (BOT) on a port and behind a hub, unplugged and plugged in again,
+# and a check that nothing written is lost:
+#   -device qemu-xhci,id=x, drives d1 to d3 (if=none), usb-storage u1 (d1) on
+#   port 1, a usb-hub on port 2 and usb-storage (d2) on its port 1
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND lsblk; for d in sda sdb; do dd if=/dev/urandom of=/tmp/r bs=1M count=24 2>/dev/null; dd if=/tmp/r of=/dev/$d bs=1M 2>/dev/null; sync; dd if=/dev/$d of=/tmp/s bs=1M count=24 2>/dev/null; cmp /tmp/r /tmp/s && echo $d SA"ME"; done; echo A"A1"\n
+WAIT AA1
+MON device_del u1
+SLEEP 2
+MON device_add usb-storage,id=u1b,bus=x.0,drive=d3,port=3
+SLEEP 3
+SEND lsblk; tail -n 4 /proc/driver/usb; echo A"A2"\n
+WAIT AA2

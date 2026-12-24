@@ -480,8 +480,12 @@ fn dhclient(a: &[String]) -> i32 {
             println!("dhclient: {}: no DHCPOFFERS received", ifname);
             // wireless: say what the radio got, so the cause shows (no group key, decrypt errors...)
             if let Ok(st) = net::text_ioctl(0x89F2, ifname, &[]) {
-                if let Some(rx) = st.lines().find_map(|l| l.strip_prefix("rx: ")) { println!("dhclient: {}: radio {}", ifname, rx); }
+                for l in st.lines() {
+                    if let Some(rx) = l.strip_prefix("rx: ") { println!("dhclient: {}: radio {}", ifname, rx); }
+                    if let Some(c) = l.strip_prefix("counters: ") { println!("dhclient: {}: driver: {}", ifname, c); }
+                }
             }
+            if info.mac == [0; 6] { println!("dhclient: {}: the interface has no address of its own (00:00:00:00:00:00)", ifname); }
             sys::close(fd); continue
         };
         if !quiet { println!("DHCPOFFER of {} from {}", ip4(offer.ip), ip4(offer.server)); println!("DHCPREQUEST for {} on {}", ip4(offer.ip), ifname); }

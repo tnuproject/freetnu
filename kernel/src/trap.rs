@@ -89,6 +89,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             crate::drivers::power::cpu_tick();
             crate::drivers::power::tick();
             crate::tty::poll_serial();
+            crate::drivers::keyboard::tick();
             crate::drivers::xhci::poll();
             crate::drivers::touchpad::poll();
             crate::drivers::uhid::poll();

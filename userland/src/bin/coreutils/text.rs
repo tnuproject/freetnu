@@ -272,7 +272,9 @@ fn tail_of(fd: i32, n: usize, bytes: bool, from_start: bool) -> bool {
     }
     let here = sys::lseek(fd, 0, 1);
     let size = if here >= 0 && sys::fstat(fd).is_ok_and(|s| s.is_file() && s.size > 0) { sys::lseek(fd, 0, 2) } else { -1 };
-    if size >= 0 {
+    // (a file of the kernel's may have a size but no end to go to: read it through)
+    if size <= 0 && here >= 0 { sys::lseek(fd, here, 0); }
+    if size > 0 {
         // back in growing steps until enough lines are there
         let (mut step, mut d) = (if bytes { n as i64 } else { 64 << 10 }, Vec::new());
         loop {

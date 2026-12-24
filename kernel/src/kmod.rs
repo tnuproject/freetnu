@@ -437,7 +437,8 @@ fn read_trusted(file: &str) -> Result<Vec<u8>, Refusal> {
     let node = vfs::lookup(&path, false).map_err(|_| Refusal(ENOENT, format!("{} does not exist", path)))?;
     if !trusted(&node) { return Err(Refusal(EACCES, format!("{} is not a file that only root can write", path))); }
     vfs::ensure(&node);
-    if !matches!(node.inner.lock().kind, Kind::File(_)) { return Err(Refusal(EACCES, format!("{} is not a plain file", path))); }
+    // (a large file of the live system is kept in shared pages: Shm)
+    if !matches!(node.inner.lock().kind, Kind::File(_) | Kind::Shm(_)) { return Err(Refusal(EACCES, format!("{} is not a plain file", path))); }
     if node.size() as usize > MAX_FILE { return Err(Refusal(ENOEXEC, format!("{} is larger than {} MiB", path, MAX_FILE >> 20))); }
     vfs::read_file(&path).ok_or_else(|| Refusal(ENOENT, format!("{} cannot be read", path)))
 }

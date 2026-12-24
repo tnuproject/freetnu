@@ -1,0 +1,48 @@
+#!/bin/sh
+# tnu-report: gathers what is needed to find out why some hardware does not
+# work into one text file. It stays on this computer until somebody sends it.
+case "$1" in
+-h|--help)
+    echo "usage: tnu-report [FILE]"
+    echo "Writes the kernel's messages, the state of the drivers and of the services to"
+    echo "FILE (default: freetnu-report.txt in your home directory). Run it as root to"
+    echo "have all of it. The file names the wireless networks and the addresses of this"
+    echo "computer: read it before you give it to anybody."
+    exit 0 ;;
+esac
+out=${1:-${HOME:-/tmp}/freetnu-report.txt}
+part() { echo; echo "======== $*"; }
+run() {
+    command -v "$1" > /dev/null 2>&1 || return 0
+    part "$*"
+    timeout 10 "$@" 2>&1
+}
+show() { [ -r "$1" ] || return 0; part "$1"; cat "$1" 2>&1; }
+{
+    echo "FreeTNU hardware report, $(date)"
+    [ "$(id -u)" = 0 ] || echo "(not run as root: some parts are missing)"
+    show /etc/os-release
+    run uname -a
+    show /proc/cmdline
+    for f in vendor product version; do show /sys/class/dmi/id/sys_$f; show /sys/class/dmi/id/product_$f; done
+    show /proc/driver/usb
+    show /proc/driver/touchpad
+    show /proc/driver/sound
+    show /proc/asound/cards
+    show /proc/driver/gpu
+    show /proc/driver/nvidia/version
+    run ls -l /dev/dri /dev/snd /dev/input
+    show /proc/bus/input/devices
+    run lspci -nn
+    show /proc/interrupts
+    show /proc/meminfo
+    run ip addr
+    run ip route
+    run wifi status
+    run rfkill
+    run svc status
+    run systemctl --failed
+    run wpctl status
+    run dmesg
+} > "$out" 2>&1 || { echo "tnu-report: cannot write $out" >&2; exit 1; }
+echo "Report written to $out ($(wc -c < "$out") bytes)."

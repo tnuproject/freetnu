@@ -88,7 +88,19 @@ impl Ring {
 #[allow(dead_code)]
 struct Keyboard { slot: u8, dci: u8, ring: Ring, buf_phys: u64, port: u8, mouse: bool,
     /// bytes asked for; the fields of the reports (report protocol) and keys held
-    len: usize, h: Hid }
+    len: usize, h: Hid,
+    /// the endpoint's address; its transfer ended in an error: when to start it again, and how often in a row
+    addr: u8, again: Option<u64>, errs: u8,
+    /// keyboards: the interface that has the lamps, and what they show
+    leds: Option<(u8, u8)> }
+
+/// A port to look at later. A plug bounces while it goes in, so a new
+/// connection has to hold for 100 ms before the port is reset, and a device
+/// that did not answer the first time gets more chances, with longer waits.
+/// `hub`: the slot of the hub the port is on, 0: the controller's own.
+struct Later { hub: u8, port: u8, at: u64, tries: u8 }
+/// tries before a port is left alone (until something is plugged in again)
+const TRIES: u8 = 5;
 
 #[derive(PartialEq)]
 enum Kind { Other, Hid, Hub, Msc, Video }
@@ -106,7 +118,7 @@ struct Dev {
     /// endpoints opened for user space, claimed interfaces (interface, file key)
     desc: Vec<u8>, cfg_val: u8, ueps: Vec<UEp>, max_dci: u32, claims: Vec<(u8, usize)>,
     /// hubs: the slot on each port, the port count, the status-change endpoint
-    children: [u8; 16], hub_ports: u8, hub_ss: bool, int_ring: Option<Ring>, int_dci: u8, int_changed: bool,
+    children: [u8; 16], hub_ports: u8, hub_ss: bool, int_ring: Option<Ring>, int_dci: u8, int_addr: u8, int_changed: bool, int_errs: u8, int_failed: bool,
 }
 
 /// An endpoint opened through usbfs
@@ -160,8 +172,14 @@ struct Hc {
     kbds: Vec<Keyboard>,
     port_dev: [u8; 256],
     pending_ports: Vec<u8>,
-    /// ports left for after boot (boot-time enumeration budget exceeded)
-    deferred: Vec<u8>,
+    later: Vec<Later>,
+    /// our own ports: SuperSpeed, left alone after too many tries, the last failure
+    usb3: [bool; 256], failed: [bool; 256], why: &'static str, whys: Vec<(u8, String)>,
+    /// when every port is compared with what is known of it
+    check_at: u64,
+    /// pages of the device being set up, freed if that fails
+    scratch: Vec<u64>,
+    place: (u8, u8, u8),
     /// usbfs URBs, and the residual of the last control data stage
     urbs: Vec<Urb>, ctrl_resid: u32, urb_seq: u64,
     bsd: Vec<BsdXfer>,
@@ -206,30 +224,32 @@ pub fn init() -> usize {
     if crate::cmdline_arg("noxhci").is_some() { crate::klog!("xhci: disabled by 'noxhci'"); return 0; }
     let devs: Vec<pci::PciDevice> = pci::DEVICES.lock().iter().filter(|d| d.class == 0x0C && d.subclass == 0x03 && d.prog_if == 0x30).cloned().collect();
     let mut total = 0;
-    // Boot-time budget: on real machines ports often carry hubs, webcams or
-    // Bluetooth radios that are not keyboards; never let them stall the boot.
-    let t0 = pit::uptime_ms();
+    // Every controller is started (a laptop has a second one for its Type-C
+    // ports, often the first in the list). Within a budget the ports are
+    // looked at now: a keyboard may be needed; the others follow after boot.
     let budget: u64 = crate::cmdline_arg("xhci_budget").and_then(|v| v.parse().ok()).unwrap_or(2500);
+    let mut new = Vec::new();
     for d in devs {
-        if pit::uptime_ms() - t0 > budget { crate::klog!("xhci {:02x}:{:02x}.{}: skipped (boot budget used)", d.bus, d.dev, d.func); continue; }
         match unsafe { Hc::start(&d) } {
-            Some(mut hc) => {
-                hc.index = HCS.lock().len();
-                let ports = hc.max_ports;
-                for p in 1..=ports {
-                    if pit::uptime_ms() - t0 > budget { hc.deferred.push(p); continue; }
-                    hc.probe_port(p);
-                }
-                if !hc.deferred.is_empty() { crate::klog!("xhci: {} port(s) deferred until after boot", hc.deferred.len()); }
-                total += hc.kbds.iter().filter(|k| !k.mouse).count();
-                let (op, idx) = (hc.op, hc.index);
-                HCS.lock().push(hc);
-                // event ring interrupts: keys and transfers are handled at once
-                if crate::drivers::irq::request_msi(&d, "xhci", irq, idx).is_some() { w32(op, r32(op) | 4); } // USBCMD.INTE
-
-            }
+            Some(hc) => new.push((d, hc)),
             None => crate::klog!("xhci {:02x}:{:02x}.{}: initialization failed", d.bus, d.dev, d.func),
         }
+    }
+    // the ports have just been powered: what is plugged in shows after 100 ms
+    if !new.is_empty() { crate::drivers::net::spin_ms(100); }
+    let t1 = pit::uptime_ms();
+    for (d, mut hc) in new {
+        hc.index = HCS.lock().len();
+        for p in 1..=hc.max_ports {
+            if r32(hc.portsc(p)) & 1 == 0 { continue; }
+            if pit::uptime_ms() - t1 > budget { hc.look_later(0, p, 0, 0); } else { hc.try_port(p, 0); }
+        }
+        if !hc.later.is_empty() { crate::klog!("xhci: {} port(s) are looked at again after boot", hc.later.len()); }
+        total += hc.kbds.iter().filter(|k| !k.mouse).count();
+        let (op, idx) = (hc.op, hc.index);
+        HCS.lock().push(hc);
+        // event ring interrupts: keys and transfers are handled at once
+        if crate::drivers::irq::request_msi(&d, "xhci", irq, idx).is_some() { w32(op, r32(op) | 4); } // USBCMD.INTE
     }
     total
 }
@@ -251,8 +271,8 @@ pub fn poll() {
     if let Some(mut hcs) = HCS.try_lock() {
         for hc in hcs.iter_mut() {
             hc.poll();
-            // one deferred port per tick, so the system never stalls for long
-            if let Some(p) = hc.deferred.pop() { if hc.port_dev[p as usize] == 0 { hc.probe_port(p); } }
+            hc.service_later();
+            hc.service_hid();
             hc.service_resets();
             if hc.qemu { for x in hc.bsd.iter().filter(|x| x.dci > 1 && x.dci & 1 == 1) { w32(hc.db + 4 * x.slot as u64, x.dci as u32); } }
         }
@@ -260,8 +280,25 @@ pub fn poll() {
     bsd_news();
 }
 
+// PORTSC: connected, enabled, reset, power; connection changed, every change;
+// the warm reset of SuperSpeed ports; what a write must leave as it is
+const CCS: u32 = 1; const PED: u32 = 2; const PR: u32 = 1 << 4; const PP: u32 = 1 << 9; const CSC: u32 = 1 << 17;
+const CHANGES: u32 = 0x00FE_0000; const WPR: u32 = 1 << 31; const KEEP: u32 = 0x0E00_C3E0;
+
 impl Hc {
     unsafe fn start(d: &pci::PciDevice) -> Option<Hc> {
+        // awake, with the address the firmware gave it (D3 to D0 may lose it)
+        let bars = [pci::read32(d.bus, d.dev, d.func, 0x10), pci::read32(d.bus, d.dev, d.func, 0x14)];
+        if super::gpu::power_state(d).unwrap_or(0) != 0 {
+            super::gpu::set_power(d, 0);
+            crate::drivers::net::spin_ms(10);
+            if pci::read32(d.bus, d.dev, d.func, 0x10) & !0xF != bars[0] & !0xF { for i in 0..2 { pci::write32(d.bus, d.dev, d.func, 0x10 + 4 * i as u8, bars[i]); } }
+        }
+        // Series 7 to 9 chipsets give their ports to the USB 2 controllers
+        // until told otherwise: SuperSpeed on, then the USB 2 lines over here
+        if d.vendor == 0x8086 && matches!(d.device, 0x1e31 | 0x8c31 | 0x9c31 | 0x8cb1 | 0x9cb1) {
+            for (to, can) in [(0xD8, 0xDC), (0xD0, 0xD4)] { pci::write32(d.bus, d.dev, d.func, to, pci::read32(d.bus, d.dev, d.func, can)); }
+        }
         // enable memory space + bus mastering
         let cmd = pci::read32(d.bus, d.dev, d.func, 0x04);
         pci::write32(d.bus, d.dev, d.func, 0x04, cmd | 0x6);
@@ -285,6 +322,7 @@ impl Hc {
 
         // BIOS -> OS handoff (USB Legacy Support capability)
         let mut xecp = ((hcc1 >> 16) & 0xFFFF) as u64 * 4;
+        let mut usb3 = [false; 256];
         while xecp != 0 {
             let cap = mmio + xecp;
             let v = r32(cap);
@@ -293,7 +331,9 @@ impl Hc {
                 let ok = wait(|| r32(cap) & (1 << 16) == 0, 1000);
                 w32(cap + 4, r32(cap + 4) & 0xFFFF_1FEE); // disable SMIs
                 crate::klog!("xhci: BIOS handoff {}", if ok { "complete" } else { "timed out (forced)" });
-                break;
+            } else if v & 0xFF == 2 { // Supported Protocol: which ports are SuperSpeed
+                let r = r32(cap + 8);
+                for p in (r & 0xFF)..((r & 0xFF) + (r >> 8 & 0xFF)).min(256) { usb3[p as usize] = v >> 24 >= 3; }
             }
             let next = (v >> 8) & 0xFF;
             xecp = if next == 0 { 0 } else { xecp + next as u64 * 4 };
@@ -303,6 +343,7 @@ impl Hc {
         w32(op, r32(op) & !1);
         wait(|| r32(op + 4) & 1 != 0, 100);
         w32(op, r32(op) | 2);
+        pit::udelay(1000); // Intel's may hang the machine when read sooner
         if !wait(|| r32(op) & 2 == 0 && r32(op + 4) & (1 << 11) == 0, 1000) { return None; }
 
         w32(op + 0x38, max_slots as u32);
@@ -334,9 +375,10 @@ impl Hc {
 
         w32(op, r32(op) | 1); // run
         if !wait(|| r32(op + 4) & 1 == 0, 1000) { return None; }
+        for p in 0..max_ports as u64 { let a = op + 0x400 + 0x10 * p; let v = r32(a); if v & PP == 0 { w32(a, v & KEEP | PP); } }
         crate::klog!("xhci {:02x}:{:02x}.{}: xHCI {}.{}, {} ports, {} slots, {}-byte contexts",
             d.bus, d.dev, d.func, r32(mmio) >> 24, (r32(mmio) >> 16) & 0xFF, max_ports, max_slots, csz);
-        Some(Hc { index: 0, devs: Vec::new(), mscs: Vec::new(), mmio, op, rt, db, csz, max_ports, dcbaa, cmd: cmd_ring, ev_phys: ev, ev_idx: 0, ev_cycle: 1, kbds: Vec::new(), port_dev: [0; 256], pending_ports: Vec::new(), deferred: Vec::new(), urbs: Vec::new(), ctrl_resid: 0, urb_seq: 0, bsd: Vec::new(), streams: Vec::new(), qemu: d.vendor == 0x1b36 && d.device == 0x000d })
+        Some(Hc { index: 0, devs: Vec::new(), mscs: Vec::new(), mmio, op, rt, db, csz, max_ports, dcbaa, cmd: cmd_ring, ev_phys: ev, ev_idx: 0, ev_cycle: 1, kbds: Vec::new(), port_dev: [0; 256], pending_ports: Vec::new(), later: Vec::new(), usb3, failed: [false; 256], why: "", whys: Vec::new(), check_at: 0, scratch: Vec::new(), place: (d.bus, d.dev, d.func), urbs: Vec::new(), ctrl_resid: 0, urb_seq: 0, bsd: Vec::new(), streams: Vec::new(), qemu: d.vendor == 0x1b36 && d.device == 0x000d })
     }
 
     fn portsc(&self, p: u8) -> u64 { self.op + 0x400 + 0x10 * (p as u64 - 1) }
@@ -358,13 +400,22 @@ impl Hc {
                 let slot = (t[3] >> 24) as u8;
                 let ep = ((t[3] >> 16) & 0x1F) as u8;
                 if let Some(d) = self.devs.iter_mut().find(|d| d.slot == slot && d.int_dci == ep && d.kind == Kind::Hub) {
-                    d.int_changed = true;
+                    match t[2] >> 24 { 1 | 13 => { d.int_changed = true; d.int_errs = 0; } 26 | 27 => {} _ => { d.int_failed = true; d.int_errs = d.int_errs.saturating_add(1); } }
                     return;
                 }
                 if self.stream_event(slot, ep, t) || self.bsd_event(slot, ep, t) || self.urb_event(slot, ep, t) { return; }
                 if let Some(i) = self.kbds.iter().position(|k| k.slot == slot && k.dci == ep) {
                     let code = t[2] >> 24;
-                    if code == 1 || code == 13 {
+                    if matches!(code, 26 | 27) { return; } // stopped by us
+                    if code != 1 && code != 13 {
+                        // the endpoint is halted: service_hid() starts it again
+                        let k = &mut self.kbds[i];
+                        k.again = Some(pit::uptime_ms() + (5 << k.errs.min(6)));
+                        k.errs = k.errs.saturating_add(1);
+                        return;
+                    }
+                    self.kbds[i].errs = 0;
+                    {
                         let rep: [u8; 8] = unsafe { read_volatile(phys_to_virt(self.kbds[i].buf_phys) as *const [u8; 8]) };
                         if !self.kbds[i].h.fields.is_empty() {
                             let k = &mut self.kbds[i];
@@ -395,18 +446,7 @@ impl Hc {
         let mut n = 0;
         while let Some(t) = self.next_event() { self.handle_async(t); n += 1; if n > EV_TRBS { break; } }
         // hot-plug: (dis)connections reported by port status change events
-        while let Some(p) = self.pending_ports.pop() {
-            if p == 0 || p > self.max_ports { continue; }
-            let sc = r32(self.portsc(p));
-            w32(self.portsc(p), (sc & 0x0E00_C3E0) | (sc & 0x00FE_0000)); // ack change bits
-            if sc & 1 != 0 && self.port_dev[p as usize] == 0 && sc & (1 << 17) != 0 { self.probe_port(p); }
-            if sc & 1 == 0 && self.port_dev[p as usize] != 0 {
-                let slot = self.port_dev[p as usize];
-                self.remove(slot);
-                self.port_dev[p as usize] = 0;
-                crate::klog!("usb: device on port {} disconnected", p);
-            }
-        }
+        while let Some(p) = self.pending_ports.pop() { if p != 0 && p <= self.max_ports { self.port_changed(p); } }
         self.service_hubs();
         // software typematic repeat
         for k in self.kbds.iter_mut() { k.h.repeat(); }
@@ -481,22 +521,151 @@ impl Hc {
 
     fn ctx(&self, base: u64, idx: usize) -> *mut u32 { phys_to_virt(base + (idx * self.csz) as u64) as *mut u32 }
 
-    fn probe_port(&mut self, port: u8) {
+    /// Look at a port in `ms` milliseconds.
+    fn look_later(&mut self, hub: u8, port: u8, ms: u64, tries: u8) {
+        self.later.retain(|l| (l.hub, l.port) != (hub, port));
+        self.later.push(Later { hub, port, at: pit::uptime_ms() + ms, tries });
+    }
+
+    /// Something happened on one of our own ports (or it is just checked).
+    fn port_changed(&mut self, p: u8) {
+        let psc = self.portsc(p);
+        let before = r32(psc);
+        // A port with any change bit still set reports nothing new: all of
+        // them go, and those that come while they are cleared.
+        let mut sc = before;
+        for _ in 0..4 { if sc & CHANGES == 0 { break; } w32(psc, sc & KEEP | sc & CHANGES); sc = r32(psc); }
+        let (i, plugged) = (p as usize, before & CSC != 0);
+        if self.port_dev[i] != 0 && (sc & CCS == 0 || plugged) {
+            let slot = core::mem::take(&mut self.port_dev[i]);
+            self.remove(slot);
+            crate::klog!("usb: device on port {} disconnected", p);
+        }
+        if sc & CCS == 0 {
+            self.later.retain(|l| (l.hub, l.port) != (0, p));
+            self.failed[i] = false;
+            // a SuperSpeed link that gave up (Inactive, Compliance) stays so until a warm reset
+            if self.usb3[i] && matches!(sc >> 5 & 0xF, 6 | 10) { w32(psc, sc & KEEP | WPR); }
+            return;
+        }
+        if plugged { self.failed[i] = false; }
+        if self.port_dev[i] == 0 && !self.failed[i] && (plugged || !self.later.iter().any(|l| (l.hub, l.port) == (0, p))) { self.look_later(0, p, 100, 0); }
+    }
+
+    fn try_port(&mut self, p: u8, tries: u8) {
+        let i = p as usize;
+        if self.port_dev[i] != 0 || r32(self.portsc(p)) & CCS == 0 { return; }
+        self.why = "";
+        if self.probe_port(p, tries) { self.whys.retain(|w| w.0 != p); return; }
+        if r32(self.portsc(p)) & CCS == 0 { return; } // pulled out meanwhile
+        let sc = r32(self.portsc(p));
+        self.whys.retain(|w| w.0 != p);
+        self.whys.push((p, String::from(self.why)));
+        if tries + 1 < TRIES { self.look_later(0, p, 200 << tries, tries + 1); }
+        else { self.failed[i] = true; crate::klog!("usb: port {}: the device does not work after {} tries: {} (status {:08x})", p, TRIES, self.why, sc); }
+    }
+
+    /// Reset a port and set up the device on it.
+    fn probe_port(&mut self, port: u8, tries: u8) -> bool {
         let psc = self.portsc(port);
         let sc = r32(psc);
-        if sc & 1 == 0 { return; }
-        // USB3 ports enable themselves; USB2 ports need a reset
-        if sc & 2 == 0 || (sc >> 5) & 0xF != 0 {
-            w32(psc, (sc & 0x0E00_C3E0) | (1 << 4));
-            wait(|| r32(psc) & (1 << 21) != 0, 120);
-            let s2 = r32(psc);
-            w32(psc, (s2 & 0x0E00_C3E0) | (1 << 21) | (1 << 17));
-            pit::udelay(10_000);
+        let link = sc >> 5 & 0xF;
+        let ss = self.usb3[port as usize];
+        // the third time: off and on again, as if it had been pulled out
+        if tries == 3 {
+            w32(psc, sc & KEEP & !PP);
+            crate::drivers::net::spin_ms(150);
+            w32(psc, r32(psc) & KEEP | PP);
+            wait(|| r32(psc) & CCS != 0, 500);
+            crate::drivers::net::spin_ms(100);
+        }
+        // USB 3 ports enable themselves; USB 2 ports need a reset
+        if sc & PED == 0 || link != 0 || tries > 0 {
+            let warm = ss && (tries > 0 || matches!(link, 6 | 10));
+            w32(psc, r32(psc) & KEEP | if warm { WPR } else { PR });
+            if !wait(|| { let v = r32(psc); v & (1 << 21) != 0 && v & PR == 0 }, 300) { self.why = "the port does not finish its reset"; }
+            // recovery: 10 ms are the rule, not every device keeps to it
+            crate::drivers::net::spin_ms(15 + 35 * tries.min(2) as u64);
         }
         let sc = r32(psc);
-        if sc & 2 == 0 { return; }
-        let speed = (sc >> 10) & 0xF;
-        if let Some(slot) = self.enumerate(port, 0, 0, speed, 0, 0, (0, 0)) { self.port_dev[port as usize] = slot; }
+        w32(psc, sc & KEEP | sc & CHANGES);
+        if sc & (CCS | PED) != CCS | PED { if self.why.is_empty() { self.why = "the port is not enabled after the reset"; } return false; }
+        let speed = match sc >> 10 & 0xF { 0 => if ss { 4 } else { 1 }, v => v };
+        match self.enumerate(port, 0, 0, speed, 0, 0, (0, 0)) { Some(slot) => { self.port_dev[port as usize] = slot; true } None => false }
+    }
+
+    /// One port per tick, so the system never stands still for long.
+    fn service_later(&mut self) {
+        let now = pit::uptime_ms();
+        if now >= self.check_at {
+            // an event may have been missed: compare the ports with what is known
+            self.check_at = now + 1000;
+            for p in 1..=self.max_ports {
+                let sc = r32(self.portsc(p));
+                let have = self.port_dev[p as usize] != 0;
+                if sc & CSC != 0 || (sc & CCS != 0) != have && !(self.failed[p as usize] && sc & CCS != 0) { self.port_changed(p); }
+            }
+        }
+        let Some(i) = self.later.iter().position(|l| l.at <= now) else { return };
+        let l = self.later.swap_remove(i);
+        if l.hub == 0 { self.try_port(l.port, l.tries); return; }
+        let Some(i) = self.devs.iter().position(|d| d.slot == l.hub) else { return };
+        let mut hub = self.devs.remove(i);
+        self.hub_try(&mut hub, l.port, l.tries);
+        let at = i.min(self.devs.len());
+        self.devs.insert(at, hub);
+    }
+
+    /// A control request without data to a device that is set up.
+    fn request(&mut self, slot: u8, req: [u8; 8]) -> bool { self.request_data(slot, req, 0, 0) }
+    fn request_data(&mut self, slot: u8, req: [u8; 8], buf: u64, len: u16) -> bool {
+        let Some(d) = self.devs.iter().position(|d| d.slot == slot) else { return false };
+        let mut ep0 = core::mem::replace(&mut self.devs[d].ep0, Ring { phys: 0, virt: core::ptr::null_mut(), idx: 0, cycle: 0 });
+        let ok = self.control(slot, &mut ep0, req, buf, len);
+        if let Some(d) = self.devs.iter_mut().find(|d| d.slot == slot) { d.ep0 = ep0; }
+        ok
+    }
+
+    /// Keyboards and pointers: start endpoints again that an error has
+    /// stopped, and light the lamps.
+    fn service_hid(&mut self) {
+        let now = pit::uptime_ms();
+        let lamps = crate::drivers::keyboard::lamps();
+        for i in 0..self.kbds.len() {
+            let Some(k) = self.kbds.get_mut(i) else { return };
+            let (slot, dci, addr, errs) = (k.slot, k.dci, k.addr, k.errs);
+            if k.again.is_some_and(|t| t <= now) {
+                k.again = None;
+                if errs >= 8 { k.errs = 0; self.restart(slot); return; }
+                let ring = core::mem::replace(&mut k.ring, Ring { phys: 0, virt: core::ptr::null_mut(), idx: 0, cycle: 0 });
+                self.reset_ep(slot, dci, &ring);
+                self.request(slot, [0x02, 1, 0, 0, addr, 0, 0, 0]); // CLEAR_FEATURE(HALT): both sides start at DATA0
+                let Some(k) = self.kbds.get_mut(i) else { return };
+                k.ring = ring;
+                k.ring.push([k.buf_phys as u32, (k.buf_phys >> 32) as u32, k.len as u32, (TRB_NORMAL << 10) | (1 << 5)]);
+                w32(self.db + 4 * slot as u64, dci as u32);
+                return;
+            }
+            if let Some((iface, shown)) = k.leds.filter(|l| l.1 != lamps) {
+                let _ = shown;
+                k.leds = Some((iface, lamps));
+                let Some(buf) = self.devs.iter().find(|d| d.slot == slot).map(|d| d.buf) else { continue };
+                unsafe { write_volatile(phys_to_virt(buf), lamps); }
+                self.request_data(slot, [0x21, 9, 0, 2, iface, 0, 1, 0], buf, 1); // SET_REPORT(output)
+                return;
+            }
+        }
+    }
+
+    /// Set a device up from the start: its port is reset.
+    fn restart(&mut self, slot: u8) {
+        let Some(d) = self.devs.iter().find(|d| d.slot == slot) else { return };
+        let (root, parent, pport) = (d.root, d.parent, d.pport);
+        crate::klog!("usb: device in slot {} is started again", slot);
+        self.remove(slot);
+        // (tries = 1: a reset even where the port is enabled)
+        if parent == 0 { self.port_dev[root as usize] = 0; self.look_later(0, root, 0, 1); }
+        else if let Some(h) = self.devs.iter_mut().find(|d| d.slot == parent) { h.children[pport as usize] = 0; self.look_later(parent, pport, 0, 1); }
     }
 
     /// Address a new device and set it up by class. `route`/`depth`: its
@@ -504,16 +673,22 @@ impl Hc {
     /// for a low/full-speed device.
     fn enumerate(&mut self, root: u8, route: u32, depth: u8, speed: u32, parent: u8, pport: u8, tt: (u8, u8)) -> Option<u8> {
         let speed_name = match speed { 1 => "full", 2 => "low", 3 => "high", 4 => "super", _ => "super+" };
+        self.why = "the controller has no slot for it";
         let ev = self.command([0, 0, 0, TRB_ENABLE_SLOT << 10])?;
+        self.why = "";
         let slot = (ev[3] >> 24) as u8;
+        self.scratch.clear();
         let r = self.setup_device(slot, root, route, depth, speed, parent, pport, tt);
         let place = if route == 0 { alloc::format!("{}", root) } else { alloc::format!("{}.{:x}", root, route) };
         match r {
             Some(kind) => { crate::klog!("usb 1-{}: new {}-speed USB device: {} (slot {})", place, speed_name, kind, slot); Some(slot) }
             None => {
-                crate::klog!("usb 1-{}: {}-speed device: enumeration failed", place, speed_name);
-                let _ = self.command([0, 0, 0, (TRB_DISABLE_SLOT << 10) | ((slot as u32) << 24)]);
+                crate::klog!("usb 1-{}: {}-speed device: {}", place, speed_name, if self.why.is_empty() { "cannot be set up" } else { self.why });
+                self.kbds.retain(|k| k.slot != slot);
+                let off = self.command([0, 0, 0, (TRB_DISABLE_SLOT << 10) | ((slot as u32) << 24)]).is_some();
                 unsafe { *(phys_to_virt(self.dcbaa) as *mut u64).add(slot as usize) = 0; }
+                let pages = core::mem::take(&mut self.scratch);
+                if off { for p in pages { pmm::free(p); } }
                 None
             }
         }
@@ -524,6 +699,7 @@ impl Hc {
         unsafe { *(phys_to_virt(self.dcbaa) as *mut u64).add(slot as usize) = out_ctx; }
         let input = pmm::alloc_zeroed()?;
         let ep0 = Ring::new()?;
+        self.scratch.extend([out_ctx, input, ep0.phys]);
         let mps: u32 = match speed { 2 => 8, 1 => 64, 3 => 64, _ => 512 };
         let slot_dw0 = route | (speed << 20) | (1 << 27);
         let slot_dw1 = (root as u32) << 16;
@@ -538,13 +714,22 @@ impl Hc {
             *e.add(3) = (ep0.phys >> 32) as u32;
             *e.add(4) = 8;
         }
+        self.why = "it does not take an address";
         self.command([input as u32, (input >> 32) as u32, 0, (TRB_ADDRESS_DEVICE << 10) | ((slot as u32) << 24)])?;
+        crate::drivers::net::spin_ms(10); // it may take 2 ms to listen to its new address, some take more
         let buf = pmm::alloc_zeroed()?;
+        self.scratch.push(buf);
         let bv = phys_to_virt(buf);
-        let mut dev = Dev { uid: UID.fetch_add(1, Ordering::Relaxed), ep0_halted: false, slot, root, route, depth, speed, parent, pport, tt, ep0, input, buf, kind: Kind::Other, children: [0; 16], hub_ports: 0, hub_ss: false, int_ring: None, int_dci: 0, int_changed: false,
+        let mut dev = Dev { uid: UID.fetch_add(1, Ordering::Relaxed), ep0_halted: false, slot, root, route, depth, speed, parent, pport, tt, ep0, input, buf, kind: Kind::Other, children: [0; 16], hub_ports: 0, hub_ss: false, int_ring: None, int_dci: 0, int_addr: 0, int_changed: false, int_errs: 0, int_failed: false,
             desc: Vec::new(), cfg_val: 0, ueps: Vec::new(), max_dci: 1, claims: Vec::new() };
         // device descriptor (first 8 bytes) to learn the real EP0 max packet size
-        if !self.control(slot, &mut dev.ep0, [0x80, 6, 0, 1, 0, 0, 8, 0], buf, 8) { pmm::free(buf); return None; }
+        self.why = "it does not answer";
+        let mut ok = false;
+        for i in 0..3 {
+            if i > 0 { crate::drivers::net::spin_ms(20); }
+            if self.control(slot, &mut dev.ep0, [0x80, 6, 0, 1, 0, 0, 8, 0], buf, 8) && unsafe { *bv.add(1) } == 1 { ok = true; break; }
+        }
+        if !ok { return None; }
         let real_mps = unsafe { *bv.add(7) } as u32;
         if speed <= 3 && real_mps != 0 && real_mps != mps {
             unsafe {
@@ -565,6 +750,7 @@ impl Hc {
             crate::drivers::wlan::usb_device(v, d, root);
         }
         // configuration descriptor (up to a page)
+        self.why = "it does not give its configuration";
         if !self.control(slot, &mut dev.ep0, [0x80, 6, 0, 2, 0, 0, 9, 0], buf, 9) { return None; }
         let total = (unsafe { u16::from_le_bytes([*bv.add(2), *bv.add(3)]) } as usize).clamp(9, 4096);
         if !self.control(slot, &mut dev.ep0, [0x80, 6, 0, 2, 0, 0, (total & 0xFF) as u8, (total >> 8) as u8], buf, total as u16) { return None; }
@@ -615,7 +801,9 @@ impl Hc {
             }
             i += len;
         }
+        self.why = "it does not take its configuration";
         if !self.control(slot, &mut dev.ep0, [0x00, 9, cfg_val, 0, 0, 0, 0, 0], 0, 0) { return None; }
+        self.why = "its endpoints cannot be opened";
         // report descriptors: pointers of any kind, and the media keys beside a keyboard
         if matches!(want, Want::None | Want::Kbd | Want::Mouse) && dev_class != 9 {
             for h in hids.iter_mut().filter(|h| h.ep.is_some() && !(h.boot && h.proto == 1)) {
@@ -648,7 +836,7 @@ impl Hc {
                     if is_kbd { kbd = true } else if h.fields.is_empty() || h.pointer() { ptr = true }
                     if abs { TABLET_NEW.store(true, Ordering::Release); }
                     let len = if h.fields.is_empty() { 8 } else { mps.clamp(8, 1024) as usize };
-                    new.push(Keyboard { slot, dci: dci as u8, ring, buf_phys: pmm::alloc_zeroed()?, port: root, mouse: !is_kbd, len, h: Hid::new(h.fields) });
+                    new.push(Keyboard { slot, dci: dci as u8, ring, buf_phys: pmm::alloc_zeroed()?, port: root, mouse: !is_kbd, len, h: Hid::new(h.fields), addr, again: None, errs: 0, leds: if is_kbd { Some((h.iface, 0xFF)) } else { None } });
                 }
                 self.configure(&dev, &conf, None)?;
                 for mut k in new {
@@ -703,6 +891,7 @@ impl Hc {
         };
         USB_NODES.lock().push((true, self.index as u8 + 1, slot));
         self.devs.push(dev);
+        self.why = "";
         Some(r)
     }
 
@@ -750,18 +939,22 @@ impl Hc {
         let &(ep_addr, _, ep_mps, ep_int, _) = eps.iter().find(|e| e.0 & 0x80 != 0 && e.1 == 3)?;
         let dci = ((ep_addr & 0xF) * 2 + 1) as u32;
         let ring = Ring::new()?;
+        // (A hub with a translator for each port, protocol 2, uses one for all of
+        // them until its alternate setting is chosen: one is enough here.)
+        let _ = proto;
         let ttt = if ss { 0 } else { ((chars >> 5) & 3) as u32 };
-        self.configure(dev, &[(dci, 7, ep_mps, ep_int, 0, ring.phys)], Some((ports, proto == 2, ttt)))?;
+        self.configure(dev, &[(dci, 7, ep_mps, ep_int, 0, ring.phys)], Some((ports, false, ttt)))?;
         if ss { self.control(slot, &mut dev.ep0, [0x20, 12, dev.depth, 0, 0, 0, 0, 0], 0, 0); } // SET_HUB_DEPTH
         for p in 1..=ports { self.control(slot, &mut dev.ep0, [0x23, 3, 8, 0, p, 0, 0, 0], 0, 0); } // PORT_POWER
-        pit::udelay((pwr as u64 * 2).max(20) * 1000 + 20_000);
+        crate::drivers::net::spin_ms((pwr as u64 * 2).clamp(20, 510) + 100); // and the 100 ms a connection has to hold
         dev.kind = Kind::Hub;
         dev.hub_ports = ports;
         dev.hub_ss = ss;
         dev.int_dci = dci as u8;
+        dev.int_addr = ep_addr;
         dev.int_ring = Some(ring);
         // every port once now (devices present at plug-in), then on status-change interrupts
-        for p in 1..=ports { self.hub_port(dev, p); }
+        for p in 1..=ports { if self.hub_port(dev, p) { self.hub_try(dev, p, 0); } }
         self.arm_hub(dev);
         Some(())
     }
@@ -774,11 +967,12 @@ impl Hc {
         }
     }
 
-    /// Port `p` of a hub changed (or is looked at for the first time)
-    fn hub_port(&mut self, dev: &mut Dev, p: u8) {
+    /// Port `p` of a hub changed (or is looked at for the first time). Is
+    /// there a device that is not known yet?
+    fn hub_port(&mut self, dev: &mut Dev, p: u8) -> bool {
         let slot = dev.slot;
         let bv = phys_to_virt(dev.buf);
-        if !self.control(slot, &mut dev.ep0, [0xA3, 0, 0, 0, p, 0, 4, 0], dev.buf, 4) { crate::klog!("usb: hub {} port {}: GET_STATUS failed", slot, p); return; }
+        if !self.control(slot, &mut dev.ep0, [0xA3, 0, 0, 0, p, 0, 4, 0], dev.buf, 4) { crate::klog!("usb: hub {} port {}: GET_STATUS failed", slot, p); return false; }
         let (st, ch) = unsafe { (u16::from_le_bytes([*bv, *bv.add(1)]), u16::from_le_bytes([*bv.add(2), *bv.add(3)])) };
         // acknowledge the changes
         let feats: &[(u32, u8)] = if dev.hub_ss { &[(0, 16), (3, 19), (4, 20), (5, 29), (6, 25), (7, 26)] } else { &[(0, 16), (1, 17), (2, 18), (3, 19), (4, 20)] };
@@ -792,26 +986,42 @@ impl Hc {
             dev.children[p as usize] = 0;
             crate::klog!("usb: device on hub {} port {} disconnected", slot, p);
         }
-        if !connected || dev.children[p as usize] != 0 { return; }
-        // reset the port, then it is enabled with the device's speed
-        self.control(slot, &mut dev.ep0, [0x23, 3, 4, 0, p, 0, 0, 0], 0, 0);
+        if !connected { self.later.retain(|l| (l.hub, l.port) != (slot, p)); }
+        connected && dev.children[p as usize] == 0
+    }
+
+    /// Set up the device on a hub's port, or see to it that this is tried again.
+    fn hub_try(&mut self, dev: &mut Dev, p: u8, tries: u8) {
+        if dev.children[p as usize] != 0 || !self.hub_port(dev, p) { return; }
+        self.why = "";
+        if self.hub_probe(dev, p, tries) { return; }
+        if tries + 1 < TRIES { self.look_later(dev.slot, p, 200 << tries, tries + 1); }
+        else { crate::klog!("usb: hub {} port {}: the device does not work after {} tries: {}", dev.slot, p, TRIES, self.why); }
+    }
+
+    fn hub_probe(&mut self, dev: &mut Dev, p: u8, tries: u8) -> bool {
+        let slot = dev.slot;
+        let bv = phys_to_virt(dev.buf);
+        // reset the port (a warm reset for a SuperSpeed one that failed), then
+        // it is enabled with the device's speed
+        self.control(slot, &mut dev.ep0, [0x23, 3, if dev.hub_ss && tries > 0 { 28 } else { 4 }, 0, p, 0, 0, 0], 0, 0);
         let mut st = 0u16;
         for _ in 0..50 {
             pit::udelay(10_000);
-            if !self.control(slot, &mut dev.ep0, [0xA3, 0, 0, 0, p, 0, 4, 0], dev.buf, 4) { return; }
+            if !self.control(slot, &mut dev.ep0, [0xA3, 0, 0, 0, p, 0, 4, 0], dev.buf, 4) { self.why = "the hub does not answer"; return false; }
             st = unsafe { u16::from_le_bytes([*bv, *bv.add(1)]) };
             let ch = unsafe { u16::from_le_bytes([*bv.add(2), *bv.add(3)]) };
             if st & (1 << 4) == 0 && (ch & (1 << 4) != 0 || st & 2 != 0) { break; }
         }
-        let feats: &[u8] = if dev.hub_ss { &[20, 16, 29] } else { &[20, 16] };
+        let feats: &[u8] = if dev.hub_ss { &[20, 16, 29, 25] } else { &[20, 16, 17] };
         for &feat in feats { self.control(slot, &mut dev.ep0, [0x23, 1, feat, 0, p, 0, 0, 0], 0, 0); }
-        if st & 2 == 0 { crate::klog!("usb: hub {} port {}: not enabled after reset (status {:04x})", slot, p, st); return; }
-        pit::udelay(10_000); // reset recovery
+        if st & 2 == 0 { crate::klog!("usb: hub {} port {}: not enabled after reset (status {:04x})", slot, p, st); self.why = "the port is not enabled after the reset"; return false; }
+        crate::drivers::net::spin_ms(15 + 35 * tries.min(2) as u64); // reset recovery
         let speed = if dev.hub_ss { 4 } else if st & (1 << 9) != 0 { 2 } else if st & (1 << 10) != 0 { 3 } else { 1 };
         // a low/full-speed device behind a high-speed hub talks through the hub's TT
         let tt = if speed <= 2 && dev.speed == 3 { (slot, p) } else { dev.tt };
         let route = dev.route | ((p.min(15) as u32) << (4 * dev.depth as u32));
-        if let Some(s) = self.enumerate(dev.root, route, dev.depth + 1, speed, slot, p, tt) { dev.children[p as usize] = s; }
+        match self.enumerate(dev.root, route, dev.depth + 1, speed, slot, p, tt) { Some(s) => { dev.children[p as usize] = s; true } None => false }
     }
 
     /// A device went away: its children too, then its slot
@@ -838,21 +1048,31 @@ impl Hc {
             if let Some(d) = m.disk { if let Some(mut g) = GONE_DISKS.try_lock() { g.push(d); } }
         }
         self.mscs.retain(|m| !m.gone);
-        let _ = self.command([0, 0, 0, (TRB_DISABLE_SLOT << 10) | ((slot as u32) << 24)]);
-        unsafe { *(phys_to_virt(self.dcbaa) as *mut u64).add(slot as usize) = 0; }
+        self.later.retain(|l| l.hub != slot);
+        let off = self.command([0, 0, 0, (TRB_DISABLE_SLOT << 10) | ((slot as u32) << 24)]).is_some();
+        let ctx = unsafe { let p = (phys_to_virt(self.dcbaa) as *mut u64).add(slot as usize); core::mem::replace(&mut *p, 0) };
         pmm::free(d.buf);
+        if off { for p in [ctx, d.input, d.ep0.phys] { if p != 0 { pmm::free(p); } } }
     }
 
     /// Hubs whose status-change endpoint fired: look at their ports
     fn service_hubs(&mut self) {
         let mut i = 0;
         while i < self.devs.len() {
-            if !self.devs[i].int_changed { i += 1; continue; }
+            if !self.devs[i].int_changed && !self.devs[i].int_failed { i += 1; continue; }
             let mut dev = self.devs.remove(i);
+            let failed = core::mem::take(&mut dev.int_failed);
             dev.int_changed = false;
-            let bits = unsafe { u32::from_le_bytes(*(phys_to_virt(dev.buf + 2048) as *const [u8; 4])) };
-            for p in 1..=dev.hub_ports { if bits & (1 << p) != 0 { self.hub_port(&mut dev, p); } }
-            self.arm_hub(&mut dev);
+            // after an error: every port, for what was not reported
+            let bits = if failed { !0 } else { unsafe { u32::from_le_bytes(*(phys_to_virt(dev.buf + 2048) as *const [u8; 4])) } };
+            if failed && dev.int_errs < 8 {
+                if let Some(r) = dev.int_ring.take() { self.reset_ep(dev.slot, dev.int_dci, &r); dev.int_ring = Some(r); }
+                let (slot, addr) = (dev.slot, dev.int_addr);
+                self.control(slot, &mut dev.ep0, [0x02, 1, 0, 0, addr, 0, 0, 0], 0, 0);
+            }
+            // (a new connection has to hold for 100 ms: hub_try() comes back for it)
+            if dev.int_errs < 8 { for p in 1..=dev.hub_ports { if bits & (1 << p) != 0 && self.hub_port(&mut dev, p) { self.look_later(dev.slot, p, 100, 0); } } }
+            if dev.int_errs < 8 { self.arm_hub(&mut dev); } else if dev.int_errs == 8 { crate::klog!("usb: hub {} does not answer any more", dev.slot); }
             // hub_port may have removed or added devices: put it back where it was
             let at = i.min(self.devs.len());
             self.devs.insert(at, dev);
@@ -888,11 +1108,7 @@ impl Hc {
         };
         let _ = self.command([ptr as u32, (ptr >> 32) as u32, 0, (TRB_SET_TR_DEQ << 10) | ((dci as u32) << 16) | ((slot as u32) << 24)]);
         // (control() recovers EP0 itself if CLEAR_FEATURE is refused)
-        if let Some(d) = self.devs.iter().position(|d| d.slot == slot) {
-            let mut ep0 = core::mem::replace(&mut self.devs[d].ep0, Ring { phys: 0, virt: core::ptr::null_mut(), idx: 0, cycle: 0 });
-            self.control(slot, &mut ep0, [0x02, 1, 0, 0, addr, 0, 0, 0], 0, 0);
-            self.devs[d].ep0 = ep0;
-        }
+        self.request(slot, [0x02, 1, 0, 0, addr, 0, 0, 0]);
     }
 
     /// Queue `len` bytes of the data buffer on an endpoint, one TRB per page
@@ -1765,28 +1981,7 @@ impl Hc {
         let Some(mut q) = BSD_RESET.try_lock() else { return };
         let mine: Vec<u32> = q.extract_if(.., |u| self.devs.iter().any(|d| d.uid == *u)).collect();
         drop(q);
-        for uid in mine {
-            let Some(d) = self.devs.iter().find(|d| d.uid == uid) else { continue };
-            let (slot, root, parent, pport) = (d.slot, d.root, d.parent, d.pport);
-            crate::klog!("usb: device in slot {} is started again", slot);
-            self.remove(slot);
-            if parent == 0 {
-                self.port_dev[root as usize] = 0;
-                // a full reset: the port is enabled, probe_port() would leave it
-                let psc = self.portsc(root);
-                w32(psc, (r32(psc) & 0x0E00_C3E0) | (1 << 4));
-                wait(|| r32(psc) & (1 << 21) != 0, 120);
-                w32(psc, (r32(psc) & 0x0E00_C3E0) | (1 << 21) | (1 << 17));
-                pit::udelay(10_000);
-                self.probe_port(root);
-            } else if let Some(i) = self.devs.iter().position(|d| d.slot == parent) {
-                let mut hub = self.devs.remove(i);
-                hub.children[pport as usize] = 0;
-                self.hub_port(&mut hub, pport);
-                let at = i.min(self.devs.len());
-                self.devs.insert(at, hub);
-            }
-        }
+        for uid in mine { if let Some(slot) = self.devs.iter().find(|d| d.uid == uid).map(|d| d.slot) { self.restart(slot); } }
     }
 }
 
@@ -1969,4 +2164,35 @@ impl Hc {
         w32(bell, dci as u32);
         true
     }
+}
+
+/// /proc/driver/usb: every port, what is on it, and what went wrong.
+pub fn report() -> String {
+    use core::fmt::Write;
+    let mut s = String::new();
+    let hcs = HCS.lock();
+    if hcs.is_empty() { s.push_str("no xHCI controller\n"); }
+    for hc in hcs.iter() {
+        let _ = writeln!(s, "controller {:02x}:{:02x}.{}: {} ports, status {:#x}", hc.place.0, hc.place.1, hc.place.2, hc.max_ports, r32(hc.op + 4));
+        for p in 1..=hc.max_ports {
+            let v = r32(hc.portsc(p));
+            let _ = write!(s, "  port {:<2} USB {}  {:08x}  {}", p, if hc.usb3[p as usize] { 3 } else { 2 }, v, if v & PP == 0 { "no power" } else if v & CCS == 0 { "empty" } else if v & PED == 0 { "connected, not enabled" } else { "enabled" });
+            let slot = hc.port_dev[p as usize];
+            if slot != 0 { let _ = write!(s, ", slot {}", slot); }
+            if let Some(l) = hc.later.iter().find(|l| (l.hub, l.port) == (0, p)) { let _ = write!(s, ", try {} to come", l.tries + 1); }
+            if hc.failed[p as usize] { s.push_str(", left alone"); }
+            if let Some(w) = hc.whys.iter().find(|w| w.0 == p) { let _ = write!(s, ": {}", w.1); }
+            s.push('\n');
+        }
+        for d in hc.devs.iter() {
+            let id = if d.desc.len() >= 12 { (u16::from_le_bytes([d.desc[8], d.desc[9]]), u16::from_le_bytes([d.desc[10], d.desc[11]])) } else { (0, 0) };
+            let _ = write!(s, "  slot {:<2} {:04x}:{:04x}  port {}", d.slot, id.0, id.1, d.root);
+            if d.parent != 0 { let _ = write!(s, ", port {} of the hub in slot {}", d.pport, d.parent); }
+            let _ = write!(s, ", {}", match d.speed { 1 => "full speed", 2 => "low speed", 3 => "high speed", 4 => "SuperSpeed", _ => "SuperSpeed+" });
+            let _ = write!(s, ", {}", match d.kind { Kind::Hid => "keyboard or pointer", Kind::Hub => "hub", Kind::Msc => "disk", Kind::Video => "camera", Kind::Other => "other" });
+            for k in hc.kbds.iter().filter(|k| k.slot == d.slot && k.errs > 0) { let _ = write!(s, ", endpoint {:#x}: {} errors in a row", k.addr, k.errs); }
+            s.push('\n');
+        }
+    }
+    s
 }

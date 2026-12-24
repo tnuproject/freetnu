@@ -535,6 +535,7 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
                     (Io::Done(n), if n > 0 { Some(cur as u64 + n as u64) } else { None })
                 }
                 Kind::Dev(Device::BootFile(_)) => (Io::Done(-30), None),
+                Kind::Dev(Device::Input(i)) => { let i = *i as usize; drop(g); (Io::Done(crate::drivers::input::write(i, data)), None) }
                 Kind::Dev(_) => (Io::Done(data.len() as i64), None),
                 Kind::Dir(_) => (Io::Done(-21), None),
                 _ => (Io::Done(-22), None),

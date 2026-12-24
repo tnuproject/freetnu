@@ -1,0 +1,32 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 24, 2026
+.Dt TNU-REPORT 8
+.Os
+.Sh NAME
+.Nm tnu-report
+.Nd write a report about the hardware and its drivers
+.Sh SYNOPSIS
+.Nm
+.Op Ar file
+.Sh DESCRIPTION
+.Nm
+gathers what is needed to find out why a device does not work, and writes it
+to
+.Ar file ,
+by default
+.Pa freetnu-report.txt
+in the home directory.
+The report holds the messages of the kernel, the state of the USB ports, the
+touchpad, the sound card, the graphics and the network, the list of PCI
+devices, and the services that failed.
+.Pp
+Run it as root: some parts are missing otherwise.
+.Pp
+Nothing is sent anywhere.
+The report names wireless networks and the addresses of this computer: read it
+before giving it to anybody.
+.Sh EXAMPLES
+.Dl $ sudo tnu-report /tmp/report.txt
+.Sh SEE ALSO
+.Xr dmesg 8 ,
+.Xr lspci 8
