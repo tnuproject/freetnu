@@ -875,14 +875,11 @@ fn sys_waitid(tf: &mut TrapFrame, idtype: u32, id: u32, info: u64, options: u32,
 }
 
 /// The contents of a file to execute.
-fn program(at: &At) -> Result<Vec<u8>, i64> {
+fn program(at: &At) -> Result<elf::Prog, i64> {
     let node = at.node()?;
     let (uid, gid) = creds();
     if node.is_dir() || at.flags() & mount::NOEXEC != 0 || !vfs::access(&node, uid, gid, 1) { return Err(EACCES); }
-    vfs::ensure(&node);
-    let g = node.inner.lock();
-    if !g.loaded { return Err(EIO); }
-    match &g.kind { Kind::File(d) => Ok(d.clone()), Kind::Shm(o) => Ok(o.to_vec()), _ => Err(EACCES) }
+    elf::Prog::of(&node, &at.path)
 }
 
 /// The ids a program's set-user-id and set-group-id bits give it, if they
@@ -905,10 +902,11 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
     let mut args = match ustr_array(argv) { Ok(a) => a, Err(e) => return e };
     let env = match ustr_array(envp) { Ok(a) => a, Err(e) => return e };
     if args.is_empty() { args.push(at.virt.clone()); }
-    let mut data;
+    let prog;
     let mut depth = 0;
     loop {
-        data = match program(&at) { Ok(d) => d, Err(e) => return e };
+        let file = match program(&at) { Ok(d) => d, Err(e) => return e };
+        let data = &file.head;
         if data.starts_with(b"#!") {
             if depth >= 4 { return -40; }
             let line_end = data.iter().position(|&c| c == b'\n').unwrap_or(data.len()).min(256);
@@ -925,7 +923,7 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
             depth += 1;
             continue;
         }
-        if let Some((interp, argv0)) = crate::binfmt::find(&at.virt, &data) {
+        if let Some((interp, argv0)) = crate::binfmt::find(&at.virt, data) {
             if depth >= 4 { return -40; }
             let mut nargs = vec![interp.clone(), at.virt.clone()];
             if argv0 { nargs.push(args[0].clone()); }
@@ -935,9 +933,10 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
             depth += 1;
             continue;
         }
+        prog = file;
         break;
     }
-    if !elf::is_elf(&data) { return ENOEXEC; }
+    if !elf::is_elf(&prog.head) { return ENOEXEC; }
     let Some(space) = AddressSpace::new() else { return ENOMEM };
     // (of the interpreter, for a script)
     let (setuid, setgid) = match at.node() { Ok(n) => set_ids(&at, &n), Err(e) => return e };
@@ -953,8 +952,8 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
         let ((vr, vrg), (ve, veg)) = (cred::view_ids(ruid, rgid), cred::view_ids(uid, gid));
         elf::Creds { uid: vr, euid: ve, gid: vrg, egid: veg, secure: uid != ruid || gid != rgid }
     };
-    let img = match elf::load(&space, &data, &args, &env, &virt, &cr, &|ip| resolve_at(AT_FDCWD, ip, true).and_then(|a| program(&a))) { Ok(i) => i, Err(e) => return e };
-    drop(data);
+    let img = match elf::load(&space, &prog, &args, &env, &virt, &cr, &|ip| resolve_at(AT_FDCWD, ip, true).and_then(|a| program(&a))) { Ok(i) => i, Err(e) => return e };
+    drop(prog);
     let name = String::from(virt.rsplit('/').next().unwrap_or(&virt));
     // /proc/self/exe is the file itself, symlinks resolved, as on Linux
     // (musl and glibc expand $ORIGIN from it: /usr/bin/java -> .../jvm/.../bin/java)

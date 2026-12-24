@@ -23,8 +23,75 @@ fn u16_at(d: &[u8], o: usize) -> u16 { u16::from_le_bytes([d[o], d[o + 1]]) }
 fn u32_at(d: &[u8], o: usize) -> u32 { u32::from_le_bytes(d[o..o + 4].try_into().unwrap()) }
 fn u64_at(d: &[u8], o: usize) -> u64 { u64::from_le_bytes(d[o..o + 8].try_into().unwrap()) }
 
+/// A file to execute: the start of it, and the object with its pages (large
+/// files) or all of it.
+pub struct Prog { pub head: Vec<u8>, pub size: usize, pub obj: Option<alloc::sync::Arc<crate::mm::shm::ShmObj>> }
+
+impl Prog {
+    pub fn of(node: &crate::fs::vfs::Node, path: &str) -> Result<Prog, i64> {
+        use crate::fs::vfs::Kind;
+        crate::fs::vfs::ensure(node);
+        let mut g = node.inner.lock();
+        if !g.loaded { return Err(-5); }
+        // a large file in memory: from now on by pages, as mmap does it
+        if !g.on_disk && g.vol == 0 {
+            if let Kind::File(d) = &g.kind {
+                if d.len() as u64 >= crate::fs::diskroot::PAGED_MIN {
+                    let o = crate::mm::shm::ShmObj::from_bytes(d).ok_or(-12i64)?;
+                    g.kind = Kind::Shm(alloc::sync::Arc::new(o));
+                }
+            }
+        }
+        match &g.kind {
+            Kind::File(d) => Ok(Prog { size: d.len(), head: d.clone(), obj: None }),
+            Kind::Shm(o) => {
+                let mut head = alloc::vec![0u8; (o.size() as usize).min(4096)];
+                if o.read(0, &mut head) != head.len() { return Err(-5); }
+                crate::mm::paging::name_map(o, path);
+                Ok(Prog { head, size: o.size() as usize, obj: Some(o.clone()) })
+            }
+            _ => Err(-13),
+        }
+    }
+    /// Bytes [off, off + len), as long as they are in the file.
+    fn bytes(&self, off: usize, len: usize) -> Result<alloc::borrow::Cow<'_, [u8]>, i64> {
+        let end = off.checked_add(len).filter(|e| *e <= self.size).ok_or(ENOEXEC)?;
+        if end <= self.head.len() { return Ok(self.head[off..end].into()); }
+        let o = self.obj.as_ref().ok_or(ENOEXEC)?;
+        let mut b = Vec::new();
+        b.try_reserve_exact(len).map_err(|_| -12i64)?;
+        b.resize(len, 0);
+        if o.read(off as u64, &mut b) != len { return Err(-5); }
+        Ok(b.into())
+    }
+    /// Map a segment: the pages of the file, private, then zeroes.
+    fn segment(&self, space: &AddressSpace, vaddr: u64, off: usize, filesz: usize, memsz: u64, prot: u32) -> Result<(), i64> {
+        let (start, end) = (vaddr & !0xfff, (vaddr + memsz + 0xfff) & !0xfff);
+        let filled = vaddr + filesz as u64;
+        let tail = filled & 0xfff != 0 && memsz > filesz as u64;
+        if let (Some(o), true) = (&self.obj, filesz > 0 && off as u64 & 0xfff == vaddr & 0xfff && (!tail || prot & PROT_WRITE != 0)) {
+            let split = (filled + 0xfff) & !0xfff;
+            // (a segment can begin in the last page of the one before)
+            space.munmap(start, end);
+            space.add_vma(Vma { start, end: split, prot, backing: Backing::Shm { obj: o.clone(), offset: off as u64 & !0xfff, shared: false }, name: "elf" });
+            if end > split { space.add_vma(Vma { start: split, end, prot, backing: Backing::Anon, name: "elf" }); }
+            // the rest of the last page is not the file's
+            if tail && !space.write(filled, &ZEROES[..(split - filled) as usize]) { return Err(-14); }
+            return Ok(());
+        }
+        let data = self.bytes(off, filesz)?;
+        // map writable first so we can fill it, then set the final protection
+        if !space.map_user(start, end - start, crate::mm::paging::prot_flags(prot | PROT_WRITE)) { return Err(-12); }
+        if !space.write(vaddr, &data) { return Err(-14); }
+        space.add_vma(Vma { start, end, prot, backing: Backing::Anon, name: "elf" });
+        if prot & PROT_WRITE == 0 { space.mprotect(start, end, prot); }
+        Ok(())
+    }
+}
+static ZEROES: [u8; 4096] = [0; 4096];
+
 /// Are bytes [off, off + len) in the file? (Both come from its headers.)
-fn inside(off: usize, len: usize, d: &[u8]) -> bool { off.checked_add(len).map_or(false, |e| e <= d.len()) }
+fn inside(off: usize, len: usize, size: usize) -> bool { off.checked_add(len).map_or(false, |e| e <= size) }
 
 pub fn is_elf(d: &[u8]) -> bool { d.len() >= 64 && &d[0..4] == b"\x7fELF" }
 
@@ -41,7 +108,8 @@ fn slide(on: bool, bits: u32) -> u64 {
 
 struct Loaded { base: u64, entry: u64, phdr: u64, phnum: u64, phent: u64, end: u64, interp: Option<String> }
 
-fn load_segments(space: &AddressSpace, d: &[u8], want_base: u64) -> Result<Loaded, i64> {
+fn load_segments(space: &AddressSpace, f: &Prog, want_base: u64) -> Result<Loaded, i64> {
+    let d = &f.head[..];
     if !is_elf(d) || d[4] != 2 || d[5] != 1 { return Err(ENOEXEC); }
     if u16_at(d, 18) != 0x3E { return Err(ENOEXEC); }
     let etype = u16_at(d, 16);
@@ -49,11 +117,14 @@ fn load_segments(space: &AddressSpace, d: &[u8], want_base: u64) -> Result<Loade
     let phoff = u64_at(d, 32) as usize;
     let phent = u16_at(d, 54) as usize;
     let phnum = u16_at(d, 56) as usize;
-    if !inside(phoff, phent * phnum, d) { return Err(ENOEXEC); }
+    if phent < 56 { return Err(ENOEXEC); }
+    let at = u64_at(d, 24);
+    let table = f.bytes(phoff, phent * phnum)?;
+    let d = &table[..];
     // lowest vaddr for ET_DYN bias
     let mut lo = u64::MAX;
     for i in 0..phnum {
-        let o = phoff + i * phent;
+        let o = i * phent;
         if u32_at(d, o) == 1 { lo = lo.min(u64_at(d, o + 16) & !0xfff); }
     }
     if lo == u64::MAX { return Err(ENOEXEC); }
@@ -62,7 +133,7 @@ fn load_segments(space: &AddressSpace, d: &[u8], want_base: u64) -> Result<Loade
     let mut phdr = 0u64;
     let mut interp = None;
     for i in 0..phnum {
-        let o = phoff + i * phent;
+        let o = i * phent;
         let ptype = u32_at(d, o);
         let off = u64_at(d, o + 8) as usize;
         let vaddr = u64_at(d, o + 16).wrapping_add(bias);
@@ -70,43 +141,37 @@ fn load_segments(space: &AddressSpace, d: &[u8], want_base: u64) -> Result<Loade
         let memsz = u64_at(d, o + 40);
         match ptype {
             3 => { // PT_INTERP
-                if !inside(off, filesz, d) { return Err(ENOEXEC); }
-                let s = &d[off..off + filesz];
+                if filesz > 4096 { return Err(ENOEXEC); }
+                let s = f.bytes(off, filesz)?;
                 let s = s.split(|&c| c == 0).next().unwrap_or(&[]);
                 interp = Some(String::from(core::str::from_utf8(s).map_err(|_| ENOEXEC)?));
             }
             6 => phdr = vaddr, // PT_PHDR
             1 => {
                 let flags = u32_at(d, o + 4);
-                if !crate::mm::paging::user_range(vaddr, memsz) || vaddr < 0x1000 || !inside(off, filesz, d) || memsz < filesz as u64 { return Err(ENOEXEC); }
+                if !crate::mm::paging::user_range(vaddr, memsz) || vaddr < 0x1000 || !inside(off, filesz, f.size) || memsz < filesz as u64 { return Err(ENOEXEC); }
                 let mut prot = 0;
                 if flags & 4 != 0 { prot |= PROT_READ; }
                 if flags & 2 != 0 { prot |= PROT_WRITE; }
                 if flags & 1 != 0 { prot |= PROT_EXEC; }
-                let pstart = vaddr & !0xfff;
-                let pend = (vaddr + memsz + 0xfff) & !0xfff;
-                // map writable first so we can fill it, then set the final protection
-                if !space.map_user(pstart, pend - pstart, crate::mm::paging::prot_flags(prot | PROT_WRITE)) { return Err(-12); }
-                if !space.write(vaddr, &d[off..off + filesz]) { return Err(-14); }
-                space.add_vma(Vma { start: pstart, end: pend, prot, backing: Backing::Anon, name: "elf" });
-                if prot & PROT_WRITE == 0 { space.mprotect(pstart, pend, prot); }
+                f.segment(space, vaddr, off, filesz, memsz, prot)?;
                 if off == 0 || (phoff >= off && phoff < off + filesz) { if phdr == 0 { phdr = vaddr + (phoff - off) as u64; } }
                 end = end.max(vaddr + memsz);
             }
             _ => {}
         }
     }
-    Ok(Loaded { base: bias.wrapping_add(lo), entry: u64_at(d, 24).wrapping_add(bias), phdr, phnum: phnum as u64, phent: phent as u64, end, interp })
+    Ok(Loaded { base: bias.wrapping_add(lo), entry: at.wrapping_add(bias), phdr, phnum: phnum as u64, phent: phent as u64, end, interp })
 }
 
 /// Load `d` into `space`. `read_interp` resolves the PT_INTERP path.
-pub fn load(space: &AddressSpace, d: &[u8], argv: &[String], envp: &[String], execfn: &str, cr: &Creds,
-            read_interp: &dyn Fn(&str) -> Result<Vec<u8>, i64>) -> Result<Image, i64> {
-    if is_elf(d) && d.len() >= 52 && d[4] == 1 { return load32(space, d, argv, envp, execfn, cr, read_interp); }
+pub fn load(space: &AddressSpace, f: &Prog, argv: &[String], envp: &[String], execfn: &str, cr: &Creds,
+            read_interp: &dyn Fn(&str) -> Result<Prog, i64>) -> Result<Image, i64> {
+    if is_elf(&f.head) && f.head[4] == 1 { return load32(space, f, argv, envp, execfn, cr, read_interp); }
     // (debuggers ask for the same places each time; a set-id program does not listen)
     let fixed = crate::proc::current_pid() != 0 && crate::proc::with_current(|p| p.persona & 0x4_0000 != 0) && !cr.secure; // ADDR_NO_RANDOMIZE
     let random = crate::sysctl::RANDOMIZE.get() != 0 && !fixed;
-    let main = load_segments(space, d, PIE_BASE + slide(random, 28))?;
+    let main = load_segments(space, f, PIE_BASE + slide(random, 28))?;
     // mappings go downwards from here, the dynamic linker is right above
     let top = crate::mm::paging::MMAP_TOP - slide(random, 28);
     space.mmap_top.store(top, core::sync::atomic::Ordering::Relaxed);
@@ -192,7 +257,8 @@ const PIE_BASE32: u64 = 0x5655_6000;
 const INTERP_BASE32: u64 = 0xf7f0_0000;
 pub const STACK_TOP32: u64 = 0xffff_e000;
 
-fn load_segments32(space: &AddressSpace, d: &[u8], want_base: u64) -> Result<Loaded, i64> {
+fn load_segments32(space: &AddressSpace, f: &Prog, want_base: u64) -> Result<Loaded, i64> {
+    let d = &f.head[..];
     if !is_elf(d) || d.len() < 52 || d[4] != 1 || d[5] != 1 { return Err(ENOEXEC); }
     if u16_at(d, 18) != 3 { return Err(ENOEXEC); } // EM_386
     let etype = u16_at(d, 16);
@@ -200,17 +266,20 @@ fn load_segments32(space: &AddressSpace, d: &[u8], want_base: u64) -> Result<Loa
     let phoff = u32_at(d, 28) as usize;
     let phent = u16_at(d, 42) as usize;
     let phnum = u16_at(d, 44) as usize;
-    if phent < 32 || !inside(phoff, phent * phnum, d) { return Err(ENOEXEC); }
+    if phent < 32 { return Err(ENOEXEC); }
+    let at = u32_at(d, 24) as u64;
+    let table = f.bytes(phoff, phent * phnum)?;
+    let d = &table[..];
     let mut lo = u64::MAX;
     for i in 0..phnum {
-        let o = phoff + i * phent;
+        let o = i * phent;
         if u32_at(d, o) == 1 { lo = lo.min(u32_at(d, o + 8) as u64 & !0xfff); }
     }
     if lo == u64::MAX { return Err(ENOEXEC); }
     let bias = if etype == 3 { want_base.wrapping_sub(lo) } else { 0 };
     let (mut end, mut phdr, mut interp) = (0u64, 0u64, None);
     for i in 0..phnum {
-        let o = phoff + i * phent;
+        let o = i * phent;
         let ptype = u32_at(d, o);
         let off = u32_at(d, o + 4) as usize;
         let vaddr = (u32_at(d, o + 8) as u64).wrapping_add(bias);
@@ -218,38 +287,34 @@ fn load_segments32(space: &AddressSpace, d: &[u8], want_base: u64) -> Result<Loa
         let memsz = u32_at(d, o + 20) as u64;
         match ptype {
             3 => {
-                if !inside(off, filesz, d) { return Err(ENOEXEC); }
-                let s = d[off..off + filesz].split(|&c| c == 0).next().unwrap_or(&[]);
+                if filesz > 4096 { return Err(ENOEXEC); }
+                let s = f.bytes(off, filesz)?;
+                let s = s.split(|&c| c == 0).next().unwrap_or(&[]);
                 interp = Some(String::from(core::str::from_utf8(s).map_err(|_| ENOEXEC)?));
             }
             6 => phdr = vaddr,
             1 => {
                 let flags = u32_at(d, o + 24);
-                if vaddr + memsz > STACK_TOP32 || vaddr < 0x1000 || !inside(off, filesz, d) || memsz < filesz as u64 { return Err(ENOEXEC); }
+                if vaddr + memsz > STACK_TOP32 || vaddr < 0x1000 || !inside(off, filesz, f.size) || memsz < filesz as u64 { return Err(ENOEXEC); }
                 let mut prot = 0;
                 if flags & 4 != 0 { prot |= PROT_READ; }
                 if flags & 2 != 0 { prot |= PROT_WRITE; }
                 if flags & 1 != 0 { prot |= PROT_EXEC; }
-                let pstart = vaddr & !0xfff;
-                let pend = (vaddr + memsz + 0xfff) & !0xfff;
-                if !space.map_user(pstart, pend - pstart, crate::mm::paging::prot_flags(prot | PROT_WRITE)) { return Err(-12); }
-                if !space.write(vaddr, &d[off..off + filesz]) { return Err(-14); }
-                space.add_vma(Vma { start: pstart, end: pend, prot, backing: Backing::Anon, name: "elf" });
-                if prot & PROT_WRITE == 0 { space.mprotect(pstart, pend, prot); }
+                f.segment(space, vaddr, off, filesz, memsz, prot)?;
                 if off == 0 || (phoff >= off && phoff < off + filesz) { if phdr == 0 { phdr = vaddr + (phoff - off) as u64; } }
                 end = end.max(vaddr + memsz);
             }
             _ => {}
         }
     }
-    Ok(Loaded { base: bias.wrapping_add(lo), entry: (u32_at(d, 24) as u64).wrapping_add(bias), phdr, phnum: phnum as u64, phent: phent as u64, end, interp })
+    Ok(Loaded { base: bias.wrapping_add(lo), entry: at.wrapping_add(bias), phdr, phnum: phnum as u64, phent: phent as u64, end, interp })
 }
 
 /// A 32-bit program: image, dynamic loader, stack and auxiliary vector below 4 GiB.
-fn load32(space: &AddressSpace, d: &[u8], argv: &[String], envp: &[String], execfn: &str, cr: &Creds,
-          read_interp: &dyn Fn(&str) -> Result<Vec<u8>, i64>) -> Result<Image, i64> {
+fn load32(space: &AddressSpace, f: &Prog, argv: &[String], envp: &[String], execfn: &str, cr: &Creds,
+          read_interp: &dyn Fn(&str) -> Result<Prog, i64>) -> Result<Image, i64> {
     space.compat.store(true, core::sync::atomic::Ordering::Relaxed);
-    let main = load_segments32(space, d, PIE_BASE32)?;
+    let main = load_segments32(space, f, PIE_BASE32)?;
     let mut entry = main.entry;
     let mut at_base = 0;
     if let Some(ip) = &main.interp {

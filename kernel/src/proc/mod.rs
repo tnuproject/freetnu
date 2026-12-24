@@ -414,12 +414,13 @@ pub fn init() {
 
 /// Spawn the first user process (PID 1) from a path in the VFS.
 pub fn spawn_init(path: &str, args: &[&str]) -> Result<u32, i64> {
-    let data = crate::fs::vfs::read_file(path).ok_or(-2i64)?;
+    let read = |p: &str| crate::fs::vfs::lookup(p, true).map_err(|_| -2i64).and_then(|n| elf::Prog::of(&n, p));
+    let data = read(path)?;
     let space = AddressSpace::new().ok_or(-12i64)?;
     let argv: Vec<String> = args.iter().map(|s| String::from(*s)).collect();
     let envp = vec![String::from("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin"), String::from("HOME=/root"), String::from("TERM=linux")];
     let cr = elf::Creds { uid: 0, euid: 0, gid: 0, egid: 0, secure: false };
-    let img = elf::load(&space, &data, &argv, &envp, path, &cr, &|p| crate::fs::vfs::read_file(p).ok_or(-2))?;
+    let img = elf::load(&space, &data, &argv, &envp, path, &cr, &read)?;
     let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
     let mut kstack = new_kstack();
     let tf = TrapFrame {

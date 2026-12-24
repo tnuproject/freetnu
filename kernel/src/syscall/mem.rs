@@ -70,7 +70,8 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
                 let k = if k == 5 && matches!(node.inner.lock().kind, Kind::File(_)) { 0 } else { k };
                 // a RAM file mapped shared becomes a shared memory object, so
                 // every process mapping it sees the same pages
-                if k == 0 && flags & MAP_SHARED != 0 {
+                let big = |g: &crate::fs::vfs::Inner| matches!(&g.kind, Kind::File(d) if d.len() as u64 >= crate::fs::diskroot::PAGED_MIN);
+                if k == 0 && (flags & MAP_SHARED != 0 || { let g = node.inner.lock(); !g.on_disk && g.vol == 0 && big(&g) }) {
                     let mut ng = node.inner.lock();
                     if !ng.on_disk {
                         let obj = match &ng.kind { Kind::File(d) => crate::mm::shm::ShmObj::from_bytes(d), _ => None };
@@ -93,6 +94,7 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
                             if prot & PROT_WRITE != 0 { return EPERM; }
                             name = "shared-ro"; // and mprotect may not make it so
                         }
+                        crate::mm::paging::name_map(o, &g.path);
                         Backing::Shm { obj: o.clone(), offset: off, shared: flags & MAP_SHARED != 0 }
                     }
                     1 => match crate::drivers::fbdev::info() {

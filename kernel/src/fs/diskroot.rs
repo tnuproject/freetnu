@@ -29,7 +29,8 @@ use crate::mm::shm::{self, ShmObj};
 use spin::Mutex;
 
 /// Files at least this large are page-cache objects.
-pub const PAGED_MIN: u64 = 1 << 20;
+/// (Programs and libraries: their pages are shared by all who run them.)
+pub const PAGED_MIN: u64 = 32 << 10;
 /// Every page-cache object (for eviction).
 static PAGED: Mutex<Vec<Weak<ShmObj>>> = Mutex::new(Vec::new());
 
@@ -278,6 +279,8 @@ fn convert_one(node: &Arc<Node>, to_disk: bool) -> bool {
     let disk_kind = matches!(g.kind, Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_) | Kind::Shm(_));
     if let Kind::Shm(o) = &g.kind {
         if to_disk {
+            // (pages still in the boot image would never reach the disk)
+            if o.is_local() && !o.detach() { crate::klog!("\x1b[31mext3: out of memory moving a {} MiB file to the disk\x1b[0m", o.size() >> 20); }
             o.attach(page_in);
             register(o);
         } else if !o.detach() {

@@ -52,6 +52,9 @@ struct Pager {
     disk_valid: u64,
     /// The size differs from the one on disk.
     size_dirty: bool,
+    /// a file of the boot image: what is changed stays in memory, nothing
+    /// waits to be written
+    local: bool,
     /// Last use (uptime ms), for choosing what to evict first.
     used: u64,
     /// Page after the last read-in (sequential access: read ahead).
@@ -63,7 +66,7 @@ struct Inner { frames: BTreeMap<u64, u64>, size: u64, pager: Option<Pager> }
 impl Inner {
     fn set_dirty(&mut self, idx: u64) {
         if let Some(p) = &mut self.pager {
-            if p.dirty.insert(idx) { DIRTY.fetch_add(1, Ordering::Relaxed); }
+            if p.dirty.insert(idx) && !p.local { DIRTY.fetch_add(1, Ordering::Relaxed); }
         }
     }
 }
@@ -80,7 +83,14 @@ impl ShmObj {
     /// A file of `size` bytes on disk whose pages `load` reads on demand.
     pub fn paged(load: PageIn, key: u64, size: u64) -> ShmObj {
         let o = ShmObj::new(size);
-        o.inner.lock().pager = Some(Pager { load, key, dirty: BTreeSet::new(), disk_valid: size, size_dirty: false, used: crate::arch::pit::uptime_ms(), next: 0 });
+        o.inner.lock().pager = Some(Pager { load, key, dirty: BTreeSet::new(), disk_valid: size, size_dirty: false, local: false, used: crate::arch::pit::uptime_ms(), next: 0 });
+        o
+    }
+
+    /// A file of the boot image, read from there page by page.
+    pub fn from_image(load: PageIn, key: u64, size: u64) -> ShmObj {
+        let o = ShmObj::paged(load, key, size);
+        o.inner.lock().pager.as_mut().unwrap().local = true;
         o
     }
 
@@ -99,6 +109,7 @@ impl ShmObj {
 
     pub fn sealed(&self, what: u32) -> bool { let s = self.seals.load(Ordering::Relaxed); s & NO_SEALS == 0 && s & what != 0 }
     pub fn is_paged(&self) -> bool { self.inner.lock().pager.is_some() }
+    pub fn is_local(&self) -> bool { self.inner.lock().pager.as_ref().is_some_and(|p| p.local) }
     pub fn key(&self) -> u64 { self.inner.lock().pager.as_ref().map_or(0, |p| p.key) }
 
     pub fn size(&self) -> u64 { self.inner.lock().size }
@@ -269,7 +280,7 @@ impl ShmObj {
                 pmm::free(f);
                 if let Some(p) = &mut g.pager {
                     CACHED.fetch_sub(1, Ordering::Relaxed);
-                    if p.dirty.remove(&i) { DIRTY.fetch_sub(1, Ordering::Relaxed); }
+                    if p.dirty.remove(&i) && !p.local { DIRTY.fetch_sub(1, Ordering::Relaxed); }
                 }
             }
             let po = (size % PAGE_SIZE) as usize;
@@ -365,7 +376,7 @@ impl ShmObj {
         for i in 0..pages { if Self::frame_locked(&mut g, i).is_none() { return false; } }
         let p = g.pager.take().unwrap();
         CACHED.fetch_sub(g.frames.len(), Ordering::Relaxed);
-        DIRTY.fetch_sub(p.dirty.len(), Ordering::Relaxed);
+        if !p.local { DIRTY.fetch_sub(p.dirty.len(), Ordering::Relaxed); }
         true
     }
 
@@ -377,7 +388,7 @@ impl ShmObj {
         let dirty: BTreeSet<u64> = g.frames.keys().copied().collect();
         CACHED.fetch_add(g.frames.len(), Ordering::Relaxed);
         DIRTY.fetch_add(dirty.len(), Ordering::Relaxed);
-        g.pager = Some(Pager { load, key: 0, dirty, disk_valid: 0, size_dirty: true, used: crate::arch::pit::uptime_ms(), next: 0 });
+        g.pager = Some(Pager { load, key: 0, dirty, disk_valid: 0, size_dirty: true, local: false, used: crate::arch::pit::uptime_ms(), next: 0 });
     }
 }
 
@@ -387,7 +398,7 @@ impl Drop for ShmObj {
         for &f in g.frames.values() { pmm::free(f); }
         if let Some(p) = &g.pager {
             CACHED.fetch_sub(g.frames.len(), Ordering::Relaxed);
-            DIRTY.fetch_sub(p.dirty.len(), Ordering::Relaxed);
+            if !p.local { DIRTY.fetch_sub(p.dirty.len(), Ordering::Relaxed); }
         }
     }
 }

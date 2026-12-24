@@ -270,10 +270,29 @@ pub fn image_data(g: &Inner) -> Option<&'static [u8]> {
     Some(unsafe { core::slice::from_raw_parts((base + off) as *const u8, g.disk_size as usize) })
 }
 
+/// Pages of a file in the boot image; `key` is `Inner::img`.
+fn image_page(key: u64, idx: u64, buf: &mut [u8]) -> bool {
+    let (base, size) = *crate::fs::persist::IMAGE.lock();
+    let at = key - 1 + idx * 4096;
+    if base == 0 || at >= size { return false; }
+    let n = (buf.len() as u64).min(size - at) as usize;
+    buf[..n].copy_from_slice(unsafe { core::slice::from_raw_parts((base + at) as *const u8, n) });
+    buf[n..].fill(0);
+    true
+}
+
 fn load_image(n: &Node) {
     let mut g = n.inner.lock();
     if g.loaded { return; }
     let Some(src) = image_data(&g) else { g.loaded = true; return };
+    // (a file on its way to the installed root is written whole)
+    if src.len() as u64 >= crate::fs::diskroot::PAGED_MIN && !g.on_disk {
+        let o = Arc::new(crate::mm::shm::ShmObj::from_image(image_page, g.img, src.len() as u64));
+        crate::fs::diskroot::register(&o);
+        g.kind = Kind::Shm(o);
+        g.loaded = true;
+        return;
+    }
     let mut d = Vec::new();
     if d.try_reserve_exact(src.len()).is_err() {
         // make room: drop other live files nobody has open
