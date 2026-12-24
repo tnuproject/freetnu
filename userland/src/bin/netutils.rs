@@ -456,17 +456,25 @@ fn dhclient(a: &[String]) -> i32 {
     }
     if ifs.is_empty() { eprintln!("dhclient: no network interfaces"); return 1; }
     // one client per interface: an older one (started at boot by 'wifi auto'
-    // or the network service) would compete for port 68 and the replies
+    // or the network service) would compete for port 68 and the replies. Two
+    // that start together (`wifi auto` and the desktop's panel at login) take
+    // turns, and the second is content with what the first one got
+    let locks: Vec<i32> = ifs.iter().map(|n| sys::open(&format!("/run/dhclient-{}.lock", n), sys::O_RDWR | sys::O_CREAT | sys::O_CLOEXEC, 0o600) as i32).filter(|fd| *fd >= 0).collect();
+    let client = |n: &str| fs::read_to_string(&format!("/run/dhclient-{}.pid", n)).ok().and_then(|t| t.trim().parse::<i32>().ok())
+        .filter(|&p| p > 1 && p != sys::getpid() as i32 && fs::read_to_string(&format!("/proc/{}/cmdline", p)).map_or(false, |c| c.contains("dhclient")));
+    let mut waited = false;
+    for fd in &locks { if sys::flock(*fd, 2 | 4) < 0 { waited = true; sys::flock(*fd, 2); } }
+    let unlock = || for fd in &locks { sys::flock(*fd, 8); };
+    if waited && ifs.iter().all(|n| client(n).is_some() && net::ifinfo(n).and_then(|i| i.addr).is_some_and(|a| a != [0; 4])) {
+        for n in &ifs { if let (false, Some(a)) = (quiet, net::ifinfo(n).and_then(|i| i.addr)) { println!("bound to {} ({}, by another dhclient)", ip4(a), n); } }
+        return 0;
+    }
     for ifname in &ifs {
-        if let Ok(t) = fs::read_to_string(&format!("/run/dhclient-{}.pid", ifname)) {
-            if let Ok(pid) = t.trim().parse::<i32>() {
-                if pid > 1 && pid != sys::getpid() as i32 && fs::read_to_string(&format!("/proc/{}/cmdline", pid)).map_or(false, |c| c.contains("dhclient")) {
-                    sys::kill(pid, 9); // nothing to clean up: the new client takes over the lease
-                    sys::sleep_ms(200);
-                }
-            }
-            sys::unlink(&format!("/run/dhclient-{}.pid", ifname));
+        if let Some(pid) = client(ifname) {
+            sys::kill(pid, 9); // nothing to clean up: the new client takes over the lease
+            sys::sleep_ms(200);
         }
+        sys::unlink(&format!("/run/dhclient-{}.pid", ifname));
     }
     let mut leases: Vec<(String, [u8; 6], Lease)> = Vec::new();
     for ifname in &ifs {
@@ -519,11 +527,12 @@ fn dhclient(a: &[String]) -> i32 {
     if leases.is_empty() { return 1; }
     // the network is up: set the clock (HTTPS needs it) without holding up the caller
     if sys::fork() == 0 { if background { detach(); } sys::exit(timesync(&[String::from("-q")])); }
-    if once { return 0; }
+    if once { unlock(); return 0; }
     // keep the leases: renew at T1 (lease/2); -b detaches first
     if background { if sys::fork() != 0 { return 0; } detach(); }
     let me = format!("{}\n", sys::getpid());
     for (ifname, _, _) in &leases { let _ = fs::write(&format!("/run/dhclient-{}.pid", ifname), me.as_bytes()); }
+    unlock();
     loop {
         let wait = leases.iter().map(|l| (l.2.lease as u64 / 2).max(60)).min().unwrap_or(1800);
         sys::sleep_ms(wait * 1000);

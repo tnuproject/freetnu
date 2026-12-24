@@ -459,9 +459,12 @@ fn auto(dev: &str, quiet: bool) -> i32 {
     // missed probe response): try a few times before falling back
     let mut seen: Vec<(String, String)> = Vec::new();
     for attempt in 1..=3 {
-        match scan_until(dev, |s| s.scan.iter().any(|n| known.iter().any(|(k, _)| *k == n.ssid))) {
+        // the network used last is worth a moment more than any other
+        let begun = sys::clock_monotonic_ms();
+        let there = |s: &Status, k: &str| s.scan.iter().any(|n| n.ssid == k);
+        match scan_until(dev, |s| there(s, &known[0].0) || sys::clock_monotonic_ms() > begun + 3000 && known.iter().any(|(k, _)| there(s, k))) {
             Ok(s) => {
-                for n in &s.scan { if let Some(k) = known.iter().find(|(k, _)| *k == n.ssid) { if !seen.contains(k) { seen.push(k.clone()); } } }
+                seen.extend(known.iter().filter(|(k, _)| there(&s, k)).cloned());
                 if !seen.is_empty() { break; }
                 log(&format!("auto: scan {} found {} networks, none saved", attempt, s.scan.len()));
             }
@@ -469,8 +472,9 @@ fn auto(dev: &str, quiet: bool) -> i32 {
         }
         sys::sleep_ms(2000);
     }
-    // strongest visible saved networks first, then the rest (hidden SSIDs or
-    // a scan that missed them): the join probes for the SSID itself
+    // visible saved networks first, the last used one before the others (the
+    // order of the file), then the rest (hidden SSIDs or a scan that missed
+    // them): the join probes for the SSID itself
     for (k, _) in &known { if !seen.iter().any(|(s, _)| s == k) { seen.push((k.clone(), String::new())); } }
     for (k, _) in seen.iter().take(3) {
         let p = known.iter().find(|(n, _)| n == k).map(|(_, p)| p.clone()).unwrap_or_default();
