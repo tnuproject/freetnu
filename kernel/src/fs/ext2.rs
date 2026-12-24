@@ -180,7 +180,17 @@ impl Inode {
         let hi = if self.mode() & S_IFMT == S_IFREG { (s >> 32) as u32 } else { 0 };
         put32(&mut self.raw, 108, hi);
     }
-    pub fn mtime(&self) -> u32 { le32(&self.raw, 16) }
+    /// The higher part of a time (and its nanoseconds) at `o`, if this inode is
+    /// large enough for one.
+    fn has_extra(&self, o: usize) -> bool { self.raw.len() > 128 && 128 + le16(&self.raw, 128) as usize >= o + 4 }
+    pub fn mtime(&self) -> u64 {
+        let hi = if self.has_extra(136) { (le32(&self.raw, 136) & 3) as i64 } else { 0 };
+        (le32(&self.raw, 16) as i32 as i64 + (hi << 32)).max(0) as u64
+    }
+    fn set_time(&mut self, at: usize, extra: usize, t: u64) {
+        put32(&mut self.raw, at, t as u32);
+        if self.has_extra(extra) { put32(&mut self.raw, extra, ((t as i64 - t as i32 as i64) >> 32) as u32 & 3); }
+    }
     pub fn set_times(&mut self, t: u32) { put32(&mut self.raw, 8, t); put32(&mut self.raw, 12, t); put32(&mut self.raw, 16, t); }
     pub fn links(&self) -> u16 { le16(&self.raw, 26) }
     pub fn set_links(&mut self, n: u16) { put16(&mut self.raw, 26, n) }
@@ -199,7 +209,7 @@ struct Gd { bb: u32, ib: u32, it: u32, free_b: u32, free_i: u32, dirs: u32, flag
 
 struct Journal { map: Vec<u32>, maxlen: u32, first: u32, seq: u32 }
 
-pub struct Meta { pub mode: u16, pub uid: u32, pub gid: u32, pub size: u64, pub mtime: u32, pub links: u16, pub xattr: bool }
+pub struct Meta { pub mode: u16, pub uid: u32, pub gid: u32, pub size: u64, pub mtime: u64, pub links: u16, pub xattr: bool }
 
 pub struct Fs {
     pub dev: usize,
@@ -1126,14 +1136,14 @@ impl Fs {
         Ok(())
     }
 
-    pub fn set_meta(&mut self, ino: u32, mode: u16, uid: u32, gid: u32, mtime: u32, links: u16) -> R<()> {
+    pub fn set_meta(&mut self, ino: u32, mode: u16, uid: u32, gid: u32, mtime: u64, links: u16) -> R<()> {
         if self.ro { return Err("read-only filesystem"); }
         let mut i = self.read_inode(ino)?;
         i.set_mode(mode);
         i.set_owner(uid, gid);
-        put32(&mut i.raw, 8, mtime);
-        put32(&mut i.raw, 12, crate::time::now() as u32);
-        put32(&mut i.raw, 16, mtime);
+        i.set_time(8, 140, mtime);
+        i.set_time(12, 132, crate::time::now());
+        i.set_time(16, 136, mtime);
         // more subdirectories than the field can count: 1 stands for that
         i.set_links(if mode & S_IFMT == S_IFDIR && links >= 65000 { 1 } else { links });
         self.write_inode(ino, &i)
@@ -2097,6 +2107,11 @@ impl Fs {
         self.dirty.clear();
         self.trim_cache();
         Ok(())
+    }
+
+    /// What people call it: by what it has.
+    pub fn kind(&self) -> &'static str {
+        if le32(&self.sb, 96) & INCOMPAT_EXTENTS != 0 { "ext4" } else if le32(&self.sb, 92) & COMPAT_HAS_JOURNAL != 0 { "ext3" } else { "ext2" }
     }
 
     pub fn uuid_string(&self) -> String {

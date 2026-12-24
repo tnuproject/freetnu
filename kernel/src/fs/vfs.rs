@@ -258,9 +258,9 @@ pub fn init() {
 /// Read a node's directory entries or file data from the root disk if they
 /// are not in memory yet.
 pub fn ensure(n: &Node) {
-    let (loaded, img, vol) = { let g = n.inner.lock(); (g.loaded, g.img, g.vol) };
+    let (loaded, img, vol, on_disk) = { let g = n.inner.lock(); (g.loaded, g.img, g.vol, g.on_disk) };
     if loaded { return; }
-    if vol >= super::procfs::FDINFO { super::procfs::load_dir(n, vol); } else if vol == super::overlay::OVERLAY { super::overlay::load(n); } else if img != 0 { load_image(n); } else if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); }
+    if vol >= super::procfs::FDINFO { super::procfs::load_dir(n, vol); } else if vol == super::overlay::OVERLAY { super::overlay::load(n); } else if img != 0 { load_image(n); } else if vol != 0 && !on_disk { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); }
 }
 
 /// Is the file's data, as it is now, in the boot image? (`img` goes when a
@@ -319,10 +319,10 @@ fn load_image(n: &Node) {
 
 /// Like `ensure`, for directories only (path walks never read file data).
 pub fn ensure_dir(n: &Node) {
-    let (need, vol) = { let g = n.inner.lock(); (!g.loaded && matches!(g.kind, Kind::Dir(_)), g.vol) };
+    let (need, vol, on_disk) = { let g = n.inner.lock(); (!g.loaded && matches!(g.kind, Kind::Dir(_)), g.vol, g.on_disk) };
     if need && vol >= super::procfs::FDINFO { return super::procfs::load_dir(n, vol); }
     if need && vol == super::overlay::OVERLAY { return super::overlay::load(n); }
-    if need { if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); } }
+    if need { if vol != 0 && !on_disk { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); } }
 }
 
 /// Grow file data to `len` bytes without aborting the kernel when memory
@@ -576,8 +576,8 @@ pub fn acl_chmod(g: &mut Inner) {
 
 /// Read a node's extended attributes from disk if they are not in memory.
 pub fn ensure_xattrs(n: &Node) {
-    let (need, vol) = { let g = n.inner.lock(); (g.xa_disk, g.vol) };
-    if need && vol == 0 { crate::fs::diskroot::load_xattrs(n); }
+    let need = { let g = n.inner.lock(); g.xa_disk && g.on_disk };
+    if need { crate::fs::diskroot::load_xattrs(n); }
 }
 
 pub fn mkdir_p(abs: &str, mode: u32, uid: u32, gid: u32) -> Result<Arc<Node>, i64> {
@@ -607,7 +607,7 @@ pub fn link_in(dir: &Arc<Node>, name: &str, node: Arc<Node>) -> Result<(), i64> 
     if dir.inner.lock().vol == super::overlay::OVERLAY { return super::overlay::link(dir, name, node); }
     let mut g = dir.inner.lock();
     if g.on_disk != node.inner.lock().on_disk || g.vol != node.inner.lock().vol { return Err(-18); } // EXDEV
-    if g.vol != 0 { return Err(-1); } // no hard links on secondary volumes
+    if g.vol != 0 && !g.on_disk { return Err(-1); } // FAT has no hard links
     match &mut g.kind {
         Kind::Dir(m) => {
             if m.contains_key(name) { return Err(-17); }
@@ -713,7 +713,7 @@ pub fn exchange_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str)
     let of = |n: &Arc<Node>| { let g = n.inner.lock(); (g.vol, g.on_disk) };
     // mounted volumes (FAT...) write a rename out in their own way
     if of(&a).0 != of(&b).0 || of(fdir) != of(tdir) { return Err(-18); }
-    if of(fdir).0 != 0 { return Err(-22); }
+    if of(fdir).0 != 0 && !of(fdir).1 { return Err(-22); }
     for (d, name, n) in [(fdir, fname, &b), (tdir, tname, &a)] { let mut g = d.inner.lock(); if let Kind::Dir(m) = &mut g.kind { m.insert(name.to_string(), n.clone()); } dir_changed(&mut g); }
     for (d, name) in [(fdir, fname), (tdir, tname)] {
         crate::fs::anonfd::notify(d.ino, name, crate::fs::anonfd::IN_MOVED_FROM);

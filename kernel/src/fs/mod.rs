@@ -10,6 +10,7 @@ pub mod image;
 pub mod procfs;
 pub mod persist;
 pub mod ext2;
+pub mod diskfs;
 pub mod diskroot;
 pub mod anonfd;
 pub mod devfile;

@@ -76,8 +76,8 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
                     if !ng.on_disk {
                         let obj = match &ng.kind { Kind::File(d) => crate::mm::shm::ShmObj::from_bytes(d), _ => None };
                         match obj { Some(o) => ng.kind = Kind::Shm(alloc::sync::Arc::new(o)), None => return ENOMEM }
-                    } else if ng.loaded && ng.vol == 0 {
-                        // a file on the installed root: shared pages are the
+                    } else if ng.loaded {
+                        // a file on a disk: shared pages are the
                         // page cache, written back by sync/msync
                         crate::fs::diskroot::make_paged(&mut ng);
                     }

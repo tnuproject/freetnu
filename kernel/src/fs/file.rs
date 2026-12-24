@@ -457,11 +457,11 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
             super::vfs::ensure(node);
             let mut g = node.inner.lock();
             if !g.loaded { return Io::Done(-5); }
-            let vol = g.vol;
+            let whole = g.vol != 0 && !g.on_disk;
             match &mut g.kind {
                 Kind::File(d) => {
                     let off = if flags & O_APPEND != 0 { d.len() } else { cur };
-                    // large files on the installed root go to the page cache
+                    // large files on a disk go to the page cache
                     // instead of one block of kernel memory
                     let big = g.on_disk && (off + data.len()) as u64 >= crate::fs::diskroot::PAGED_MIN;
                     if big && crate::fs::diskroot::make_paged(&mut g) {
@@ -480,8 +480,8 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
                         (Io::Done(data.len() as i64), Some((off + data.len()) as u64))
                     }
                 }
-                Kind::Shm(o) if vol != 0 && o.is_paged() => {
-                    // a large file on a volume being changed: plain data again
+                Kind::Shm(o) if whole && o.is_paged() => {
+                    // a large file on a FAT volume being changed: plain data again
                     if !crate::fs::volume::unpage(&mut g) { return Io::Done(-12); }
                     let Kind::File(d) = &mut g.kind else { return Io::Done(-5) };
                     let off = if flags & O_APPEND != 0 { d.len() } else { cur };
@@ -544,7 +544,7 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
     };
     if let Some(o) = newoff { of.offset = o; }
     drop(of);
-    if crate::fs::diskroot::writeback_needed() { crate::fs::diskroot::sync(); }
+    if crate::fs::diskroot::writeback_needed() { crate::fs::diskroot::sync_disks(); }
     io
 }
 

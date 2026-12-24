@@ -260,17 +260,17 @@ fn sys_statfs(path: Option<u64>, fd: Option<u64>, out: u64) -> i64 {
     let vol = node.as_ref().map(|n| n.inner.lock().vol).unwrap_or(0);
     if vol == crate::fs::overlay::OVERLAY { s[0] = 0x794c7630; return match put(out, s) { Ok(()) => 0, Err(e) => e }; }
     if vol != 0 {
-        if let Some((magic, bs, blocks, freeb)) = crate::fs::volume::statfs(vol) {
+        if let Some((magic, bs, blocks, freeb, inodes, freei)) = crate::fs::volume::statfs(vol) {
             s[0] = magic; s[1] = bs as i64; s[9] = bs as i64;
             s[2] = blocks as i64; s[3] = freeb as i64; s[4] = freeb as i64;
-            s[5] = 0; s[6] = 0;
+            s[5] = inodes as i64; s[6] = freei as i64;
             if crate::fs::volume::read_only(vol) { s[10] |= 1; }
         }
         return match put(out, s) { Ok(()) => 0, Err(e) => e };
     }
     let on_disk = node.as_ref().map(|n| n.inner.lock().on_disk).unwrap_or(false);
     if on_disk {
-        if let Some((bs, blocks, freeb, inodes, freei)) = crate::fs::diskroot::statfs() {
+        if let Some(crate::fs::diskfs::Space { bs, blocks, free: freeb, inodes, free_inodes: freei }) = crate::fs::diskroot::statfs() {
             s[0] = 0xEF53; // EXT2/3/4_SUPER_MAGIC
             s[1] = bs as i64; s[9] = bs as i64;
             s[2] = blocks as i64; s[3] = freeb as i64; s[4] = freeb as i64;
@@ -346,7 +346,7 @@ pub fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32)
         if flags & O_TRUNC != 0 && acc != O_RDONLY {
             let mut g = node.inner.lock();
             if let Kind::File(d) = &mut g.kind { d.clear(); g.loaded = true; g.mtime = crate::time::now(); g.mark(0); }
-            if g.vol != 0 && matches!(&g.kind, Kind::Shm(o) if o.is_paged()) { g.kind = Kind::File(Vec::new()); g.dirty_from = crate::fs::vfs::CLEAN; g.mark(0); }
+            if g.vol != 0 && !g.on_disk && matches!(&g.kind, Kind::Shm(o) if o.is_paged()) { g.kind = Kind::File(Vec::new()); g.dirty_from = crate::fs::vfs::CLEAN; g.mark(0); }
             if let Kind::Shm(o) = &g.kind { o.truncate(0); g.mtime = crate::time::now(); g.mark(0); }
         }
         vfs::ensure(&node);
@@ -1211,7 +1211,7 @@ fn acl_ids(v: &mut [u8], to_real: bool) -> Result<(), i64> {
 /// May the caller read (`write` false) or change attribute `name` of `n`?
 fn xattr_allowed(n: &Node, name: &str, write: bool) -> Result<(), i64> {
     let (uid, gid) = creds();
-    if !matches!(n.inner.lock().vol, 0 | crate::fs::overlay::OVERLAY) { return Err(ENOTSUP); }
+    if { let g = n.inner.lock(); !g.on_disk && !matches!(g.vol, 0 | crate::fs::overlay::OVERLAY) } { return Err(ENOTSUP); }
     if name.starts_with("user.") {
         let g = n.inner.lock();
         // user attributes only on regular files and directories
@@ -1280,7 +1280,7 @@ fn sys_getxattr(kind: u64, a: u64, name: u64, val: u64, size: u64) -> i64 {
 
 fn sys_listxattr(kind: u64, a: u64, list: u64, size: u64) -> i64 {
     let n = match xattr_node(kind, a, false) { Ok(n) => n, Err(e) => return e };
-    if !matches!(n.inner.lock().vol, 0 | crate::fs::overlay::OVERLAY) { return 0; }
+    if { let g = n.inner.lock(); !g.on_disk && !matches!(g.vol, 0 | crate::fs::overlay::OVERLAY) } { return 0; }
     vfs::ensure_xattrs(&n);
     let root = is_root();
     let mut out = Vec::new();
