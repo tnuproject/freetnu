@@ -127,16 +127,54 @@ pub fn send_ipi(dest: u32, vector: u8) {
     }
 }
 
-/// An NMI to the CPU with local APIC id `dest`: it arrives with interrupts
-/// off too.
-pub fn send_nmi(dest: u32) {
-    if X2.load(Ordering::Relaxed) {
-        unsafe { wrmsr(0x830, (dest as u64) << 32 | 1 << 14 | 4 << 8); }
-    } else {
+fn icr(dest: u32, low: u32) {
+    if X2.load(Ordering::Relaxed) { unsafe { wrmsr(0x830, (dest as u64) << 32 | low as u64); } } else {
         for _ in 0..100_000 { if rd(ICR_LO) & (1 << 12) == 0 { break; } core::hint::spin_loop(); }
         wr(ICR_HI, dest << 24);
-        wr(ICR_LO, 1 << 14 | 4 << 8);
+        wr(ICR_LO, low);
     }
+}
+/// INIT: the processor waits for a start-up IPI.
+pub fn send_init(dest: u32) { icr(dest, 0x4500); }
+/// Start-up IPI: run the real mode code at `page` (below 1 MiB).
+pub fn send_startup(dest: u32, page: u64) { icr(dest, 0x4600 | (page >> 12) as u32 & 0xFF); }
+/// An NMI to the CPU with local APIC id `dest`: it arrives with interrupts
+/// off too.
+pub fn send_nmi(dest: u32) { icr(dest, 1 << 14 | 4 << 8); }
+
+/// Registers of the boot processor's APIC that suspend to RAM loses.
+const SAVED: [u32; 9] = [0x80, 0xD0, 0xE0, LVT_LINT0, LVT_LINT1, 0x370, 0x340, 0x330, TMR_DIV];
+/// The boot processor's tick every `ms` (1: as always).
+pub fn tick_every(ms: u64) {
+    if ACTIVE.load(Ordering::Relaxed) { wr(TMR_INIT, (PER_TICK.load(Ordering::Relaxed) * ms).min(u32::MAX as u64) as u32); }
+}
+
+pub fn save() -> Option<[u32; 9]> {
+    if !ACTIVE.load(Ordering::Relaxed) && PER_TICK.load(Ordering::Relaxed) == 0 { return None; }
+    let x2 = X2.load(Ordering::Relaxed);
+    // (the destination registers do not exist or are read-only in x2APIC mode)
+    Some(SAVED.map(|r| if x2 && matches!(r, 0xD0 | 0xE0) { 0 } else { rd(r) }))
+}
+pub fn restore(s: &[u32; 9]) {
+    let x2 = X2.load(Ordering::Relaxed);
+    on(x2);
+    wr(SVR, rd(SVR) | 0x1FF);
+    for (r, v) in SAVED.iter().zip(s) { if !(x2 && matches!(*r, 0xD0 | 0xE0)) { wr(*r, *v); } }
+    // forget what the firmware left unfinished
+    for _ in 0..8 { wr(EOI, 0); }
+    wr(TMR_INIT, 0);
+    if ACTIVE.load(Ordering::Relaxed) {
+        wr(LVT_TIMER, 1 << 17 | TIMER_VECTOR);
+        wr(TMR_INIT, PER_TICK.load(Ordering::Relaxed) as u32);
+    } else { wr(LVT_TIMER, 1 << 16 | TIMER_VECTOR); }
+}
+
+/// Enable this CPU's APIC in the mode the kernel uses: from off to x2APIC
+/// goes only through xAPIC mode.
+fn on(x2: bool) {
+    let base = unsafe { rdmsr(0x1B) };
+    if base & (1 << 11) == 0 { unsafe { wrmsr(0x1B, base | 1 << 11); } }
+    if x2 { unsafe { wrmsr(0x1B, rdmsr(0x1B) | 3 << 10); } }
 }
 
 pub fn tsc_deadline() -> bool { TSC_DL.load(Ordering::Relaxed) }
@@ -163,10 +201,7 @@ pub fn ap_timer_stop() {
 /// BSP's calibration: the APIC timers share the bus clock). The timer is
 /// left stopped: the CPU starts idle.
 pub fn ap_init() {
-    let mut base = unsafe { rdmsr(0x1B) };
-    base |= 1 << 11;
-    if X2.load(Ordering::Relaxed) { base |= 1 << 10; }
-    unsafe { wrmsr(0x1B, base); }
+    on(X2.load(Ordering::Relaxed));
     wr(SVR, rd(SVR) | 0x1FF);
     wr(LVT_LINT0, 1 << 16);
     wr(LVT_LINT1, 0x400); // NMI

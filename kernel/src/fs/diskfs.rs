@@ -1,0 +1,84 @@
+//! What a format has to know to be a file system here: files are numbers
+//! ("inodes") with metadata and data, directories are lists that are written
+//! whole, and nothing counts before `commit`. Reading it into the tree of
+//! nodes, the page cache and writing back are the same for every format
+//! (fs::diskroot).
+use super::ext2;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+pub type R<T> = Result<T, &'static str>;
+
+/// Blocks of the device, all and free, files likewise (0: no fixed number).
+pub struct Space { pub bs: u64, pub blocks: u64, pub free: u64, pub inodes: u64, pub free_inodes: u64 }
+
+pub trait DiskFs: Send {
+    fn dev(&self) -> usize;
+    fn name(&self) -> &'static str;
+    /// statfs's f_type
+    fn magic(&self) -> i64;
+    /// It can be read, but not changed without doing harm.
+    fn read_only(&self) -> bool;
+    fn root(&self) -> u32;
+    fn meta(&mut self, ino: u32) -> R<ext2::Meta>;
+    /// Names, numbers and types (ext2::FT_*), without "." and "..".
+    fn read_dir(&mut self, ino: u32) -> R<Vec<(String, u32, u8)>>;
+    /// The directory a directory is in (its "..").
+    fn parent(&mut self, ino: u32) -> R<u32>;
+    fn read_link(&mut self, ino: u32) -> R<String>;
+    fn read_file(&mut self, ino: u32) -> R<Vec<u8>>;
+    /// Pages from page `idx` on; zeros behind the end.
+    fn read_pages(&mut self, ino: u32, idx: u64, buf: &mut [u8]) -> R<()>;
+    fn alloc_inode(&mut self, mode: u16, parent: u32) -> R<u32>;
+    fn free_inode(&mut self, ino: u32) -> R<()>;
+    fn set_meta(&mut self, ino: u32, mode: u16, uid: u32, gid: u32, mtime: u64, links: u16) -> R<()>;
+    /// All of a file; what is before `from` is there already.
+    fn write_file(&mut self, ino: u32, data: &[u8], from: usize) -> R<()>;
+    /// Some pages of a file that is `size` bytes long now.
+    fn write_pages(&mut self, ino: u32, pages: &[(u64, &[u8])], size: u64) -> R<()>;
+    fn write_link(&mut self, ino: u32, target: &str) -> R<()>;
+    fn write_dir(&mut self, ino: u32, parent: u32, entries: &[(String, u32, u8)]) -> R<()>;
+    fn read_xattrs(&mut self, ino: u32) -> R<Vec<(String, Vec<u8>)>>;
+    fn write_xattrs(&mut self, ino: u32, list: &[(String, Vec<u8>)]) -> R<()>;
+    /// Where the pages of a file are, if the file can be used without the file
+    /// system (swap): no holes, no page in two pieces.
+    fn extents(&mut self, _ino: u32) -> R<Vec<crate::mm::swap::Extent>> { Err("this file system has no files for swap") }
+    /// All changes until now reach the disk, or none.
+    fn commit(&mut self) -> R<()>;
+    /// Bytes of metadata waiting for that.
+    fn pending(&self) -> usize;
+    fn space(&mut self) -> Space;
+    /// Lines "name=value" for tools.
+    fn describe(&self) -> String;
+}
+
+impl DiskFs for ext2::Fs {
+    fn dev(&self) -> usize { self.dev }
+    fn name(&self) -> &'static str { self.kind() }
+    fn magic(&self) -> i64 { 0xEF53 }
+    fn read_only(&self) -> bool { self.ro }
+    fn root(&self) -> u32 { ext2::ROOT_INO }
+    fn meta(&mut self, ino: u32) -> R<ext2::Meta> { self.meta(ino) }
+    fn read_dir(&mut self, ino: u32) -> R<Vec<(String, u32, u8)>> { self.read_dir(ino) }
+    fn parent(&mut self, ino: u32) -> R<u32> { self.parent(ino) }
+    fn read_link(&mut self, ino: u32) -> R<String> { self.read_link(ino) }
+    fn read_file(&mut self, ino: u32) -> R<Vec<u8>> { self.read_file(ino) }
+    fn read_pages(&mut self, ino: u32, idx: u64, buf: &mut [u8]) -> R<()> { self.read_pages(ino, idx, buf) }
+    fn alloc_inode(&mut self, mode: u16, parent: u32) -> R<u32> { self.alloc_inode(mode, parent) }
+    fn free_inode(&mut self, ino: u32) -> R<()> { self.free_inode(ino) }
+    fn set_meta(&mut self, ino: u32, mode: u16, uid: u32, gid: u32, mtime: u64, links: u16) -> R<()> { self.set_meta(ino, mode, uid, gid, mtime, links) }
+    fn write_file(&mut self, ino: u32, data: &[u8], from: usize) -> R<()> { self.write_file(ino, data, from) }
+    fn write_pages(&mut self, ino: u32, pages: &[(u64, &[u8])], size: u64) -> R<()> { self.write_pages(ino, pages, size) }
+    fn write_link(&mut self, ino: u32, target: &str) -> R<()> { self.write_link(ino, target) }
+    fn write_dir(&mut self, ino: u32, parent: u32, entries: &[(String, u32, u8)]) -> R<()> { self.write_dir(ino, parent, entries) }
+    fn read_xattrs(&mut self, ino: u32) -> R<Vec<(String, Vec<u8>)>> { self.read_xattrs(ino) }
+    fn write_xattrs(&mut self, ino: u32, list: &[(String, Vec<u8>)]) -> R<()> { self.write_xattrs(ino, list) }
+    fn extents(&mut self, ino: u32) -> R<Vec<crate::mm::swap::Extent>> { self.extents(ino) }
+    fn commit(&mut self) -> R<()> { self.commit() }
+    fn pending(&self) -> usize { self.pending_bytes() }
+    fn space(&mut self) -> Space { Space { bs: self.bs as u64, blocks: self.blocks as u64, free: self.free_blocks, inodes: self.inodes as u64, free_inodes: self.free_inodes as u64 } }
+    fn describe(&self) -> String {
+        alloc::format!("fs={}\nuuid={}\nlabel={}\nblock_size={}\nblocks={}\nfree_blocks={}\ninodes={}\nfree_inodes={}\njournal_blocks={}\n",
+            self.kind(), self.uuid_string(), self.label, self.bs, self.blocks, self.free_blocks, self.inodes, self.free_inodes, self.journal_blocks())
+    }
+}

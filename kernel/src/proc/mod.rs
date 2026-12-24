@@ -166,6 +166,8 @@ pub struct Process {
     pub clear_tid: u64,
     /// woken by FUTEX_WAKE: which one of those it waits for, plus one
     pub futex_woken: u32,
+    /// When the sync call began that is being done in pieces (0: none).
+    pub sync_since: u64,
     pub interrupted: bool,
     pub autoreap: bool,
     pub exit_signal: u32,
@@ -394,7 +396,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         name: String::from(name), exe: String::new(), cmdline: Vec::new(),
         state: State::Ready, gate: Mutex::new(Gate::default()), kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), view: None, cwd_at: None, exe_at: None,
         umask: 0o022, nofile: (DEF_FDS, MAX_FDS), start_ms: pit::uptime_ms(), cpu_us: 0, child_us: 0, dead_us: 0, stop: 0, report: 0, done: None, robust: 0, args_at: (0, 0, 0), trace: None, fs_group: 0, pidfd: None, nice: 0, policy: 0, rtprio: 0, cpus: !0, persona: 0, limits: LIMITS, seccomp: None, deadline: 0, opening: None,
-        fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: 0, interrupted: false,
+        fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: 0, sync_since: 0, interrupted: false,
         autoreap: false, exit_signal: 17, vfork_parent: 0, on_cpu: 0, home: 0, c32: Compat::default(),
         cred: cred::Cred::root(), userns: None, ns: ns::Set::default(), cgroup: 0, numbers: ns::Numbers::none(), pdeath: 0, dumpable: 1, oom_adj: 0, oom_min: 0, subreaper: false,
         kthread: false, kctx: false, kill: None, bsd: crate::compat::bsd::Task::none(),
@@ -544,7 +546,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         start_ms: pit::uptime_ms(), cpu_us: 0, child_us: 0, dead_us: 0, stop: 0, report: 0, done: None, robust: 0, args_at: parent.args_at, trace: None, fs_group: if flags & CLONE_FS != 0 { parent.fs_group } else { new_fs_group() }, pidfd: None, nice: parent.nice, policy: parent.policy, rtprio: parent.rtprio, cpus: parent.cpus, persona: parent.persona, limits: parent.limits, seccomp: parent.seccomp.clone(), deadline: 0, opening: None,
         fpu, fs_base,
         sig: parent.sig.inherit(), clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 },
-        futex_woken: 0, interrupted: false, autoreap: thread,
+        futex_woken: 0, sync_since: 0, interrupted: false, autoreap: thread,
         exit_signal: if thread { 0 } else { (flags & 0xff) as u32 },
         vfork_parent: if flags & CLONE_VFORK != 0 { parent.pid } else { 0 },
         on_cpu: 0, home: 0, c32,
@@ -1037,7 +1039,7 @@ fn allowed(p: &Process, c: usize) -> bool { p.cpus >> (c & 63) & 1 != 0 }
 fn wake_for(p: &Process) { if p.cpus == !0 { crate::arch::smp::kick_idle() } else { crate::arch::smp::kick_one(p.cpus) } }
 
 fn ready(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
-    !crate::drivers::power::frozen() && p.pid != 0 && p.on_cpu == 0 && (p.stop == 0 && !crate::ptrace::held(p) || p.kctx) && !matches!(p.state, State::Running) && runnable(p, procs)
+    crate::drivers::power::may_run(p) && p.pid != 0 && p.on_cpu == 0 && (p.stop == 0 && !crate::ptrace::held(p) || p.kctx) && !matches!(p.state, State::Running) && runnable(p, procs)
 }
 
 /// Per CPU: the last time slice that went to a waiting task in turn (pid and
@@ -1072,8 +1074,8 @@ pub fn needs_resched() -> bool {
         q.refresh(&procs);
         return q.ready.iter().any(|pid| procs.get(pid).is_some_and(|p| allowed(p, c.id as usize)));
     }
-    if crate::drivers::power::frozen() { return true; } // s2idle: off the CPU
     let Some(p) = procs.get(&cur) else { return true };
+    if !crate::drivers::power::may_run(p) { return true; } // suspending: off the CPU
     if !matches!(p.state, State::Running) || (p.stop != 0 || crate::ptrace::held(p)) && !p.kctx { return true; }
     // a kernel thread was woken (by an interrupt handler, as a rule): it
     // runs now, not when this task's time is up
@@ -1335,7 +1337,7 @@ pub fn kill_largest() -> bool {
     let mut procs = PROCS.lock();
     let victim = procs.iter().filter(|(pid, p)| **pid == p.tgid && p.tgid > 1 && !matches!(p.state, State::Zombie(_)))
         .filter(|(_, p)| p.oom_adj != -1000 && p.kill.is_none())
-        .filter_map(|(pid, p)| p.space.as_ref().map(|s| { let r = s.rss(); (r as i64 + p.oom_adj as i64 * total / 1000, r, *pid, s.clone(), p.name.clone()) })).max_by_key(|v| v.0);
+        .filter_map(|(pid, p)| p.space.as_ref().map(|s| { let (r, away) = s.pages(); let r = r + away; (r as i64 + p.oom_adj as i64 * total / 1000, r, *pid, s.clone(), p.name.clone()) })).max_by_key(|v| v.0);
     let Some((_, pages, pid, space, name)) = victim else { return false };
     crate::klog!("\x1b[31mOut of memory: killed {} (process {}, {} MiB)\x1b[0m", name, pid, pages / 256);
     *last = Some((Arc::downgrade(&space), now + 5000));

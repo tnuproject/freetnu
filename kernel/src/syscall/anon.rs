@@ -70,7 +70,7 @@ fn get_timerfd(fd: u64) -> Result<Arc<spin::Mutex<TimerFd>>, i64> {
 fn timerfd_create(clock: u32, flags: u32) -> i64 {
     // CLOCK_REALTIME 0, MONOTONIC 1, BOOTTIME 7, REALTIME_ALARM 8, BOOTTIME_ALARM 9
     if !matches!(clock, 0 | 1 | 7 | 8 | 9) || flags & !(O_NONBLOCK | O_CLOEXEC) != 0 { return EINVAL; }
-    let t = Arc::new(spin::Mutex::new(TimerFd { next_us: 0, interval_us: 0, realtime: matches!(clock, 0 | 8) }));
+    let t = Arc::new(spin::Mutex::new(TimerFd { next_us: 0, interval_us: 0, realtime: matches!(clock, 0 | 8), boottime: matches!(clock, 7 | 9) }));
     let f = file::new_file(FileKind::TimerFd(t), file::O_RDWR | (flags & O_NONBLOCK), "anon_inode:[timerfd]");
     alloc_fd(f, flags & O_CLOEXEC != 0)
 }
@@ -96,7 +96,7 @@ fn timerfd_settime(fd: u64, flags: u32, new: u64, old: u64) -> i64 {
     let now = crate::arch::pit::uptime_us();
     g.next_us = if value == 0 { 0 } else if flags & 1 != 0 {
         // TFD_TIMER_ABSTIME: value is on the timer's clock
-        let clock_now = if g.realtime { crate::time::now_us() } else { now };
+        let clock_now = if g.realtime { crate::time::now_us() } else if g.boottime { now + crate::time::slept_us() } else { now };
         now + value.saturating_sub(clock_now).max(1)
     } else { now + value.max(1) };
     0

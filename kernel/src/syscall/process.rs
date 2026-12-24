@@ -435,7 +435,8 @@ fn sys_settime(ptr: u64, sub_per_us: u64) -> i64 {
 fn sys_clock_gettime(clk: u64, out: u64) -> i64 {
     let ns = match clk {
         0 | 5 | 8 | 11 => Some(crate::time::now_ns()),
-        1 | 4 | 6 | 7 | 9 => Some(crate::arch::pit::uptime_ns()),
+        1 | 4 | 6 => Some(crate::arch::pit::uptime_ns()),
+        7 | 9 => Some(crate::arch::pit::uptime_ns() + crate::time::slept_us() * 1000),
         _ => None,
     };
     if let Some(ns) = ns { return match put(out, [(ns / 1_000_000_000) as i64, (ns % 1_000_000_000) as i64]) { Ok(()) => 0, Err(e) => e }; }
@@ -503,6 +504,9 @@ fn sys_sysinfo_linux(out: u64) -> i64 {
     for (i, l) in proc::LOAD.iter().enumerate() { w(&mut b, 8 + 8 * i, l.load(core::sync::atomic::Ordering::Relaxed) << 5); } // 16 bits of fraction
     w(&mut b, 32, total * 4096);
     w(&mut b, 40, free * 4096);
+    let (all, used) = crate::mm::swap::stats();
+    w(&mut b, 64, all * 4096);
+    w(&mut b, 72, all.saturating_sub(used) * 4096);
     b[80..82].copy_from_slice(&(proc::count() as u16).to_le_bytes());
     b[104..108].copy_from_slice(&1u32.to_le_bytes());
     match put_bytes(out, &b) { Ok(()) => 0, Err(e) => e }

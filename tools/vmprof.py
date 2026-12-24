@@ -23,7 +23,7 @@ def mon(c):
     return b.decode("latin1")
 time.sleep(.3); s.recv(65536)
 # the slide: the IDT handler table is not known, take it from the page of a `pause`
-idle = lambda n: n and ("bkl_enter" in n)
+idle = lambda n: n and ("bkl_enter" in n or "bkl_wait" in n or "smp::lock" in n)
 slide = None
 top, stacks, waiting, n = collections.Counter(), collections.Counter(), 0, 0
 dis = [int(m[1], 16) for m in re.finditer(r"^\s*([0-9a-f]+):\s+pause", subprocess.check_output([od, "-d", "--no-show-raw-insn", K], text=True), re.M)]

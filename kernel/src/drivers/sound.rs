@@ -1469,14 +1469,15 @@ fn clock_bits(d: &PciDevice) -> bool {
     d.vendor == 0x8086 && !matches!(d.device >> 8, 0x1c | 0x1d | 0x1e | 0x8c | 0x8d | 0x9c | 0x24..=0x29 | 0x3a | 0x3b | 0x0a | 0x0c | 0x0d | 0x0f | 0x16 | 0x22 | 0x08 | 0x81)
 }
 
-fn probe(d: PciDevice, log: &mut String) -> Result<Hda, String> {
+/// The controller in D0 and allowed to read memory. Returns the state it was in.
+fn power_up(d: &PciDevice) -> u32 {
     let rd = |o: u8| pci::read32(d.bus, d.dev, d.func, o);
     let wr = |o: u8, v: u32| pci::write32(d.bus, d.dev, d.func, o, v);
     // awake first: on the way from D3 to D0 the registers written before may be lost
     let bars: Vec<u32> = (0..6u8).map(|i| rd(0x10 + 4 * i)).collect();
-    let was = super::gpu::power_state(&d).unwrap_or(0);
+    let was = super::gpu::power_state(d).unwrap_or(0);
     if was != 0 {
-        super::gpu::set_power(&d, 0);
+        super::gpu::set_power(d, 0);
         for (i, v) in bars.iter().enumerate() { let o = 0x10 + 4 * i as u8; if rd(o) != *v { wr(o, *v); } }
     }
     wr(0x04, rd(0x04) & 0xFFFF | 0x6);
@@ -1485,21 +1486,16 @@ fn probe(d: PciDevice, log: &mut String) -> Result<Hda, String> {
         wr(0x44, rd(0x44) & !7);
         wr(0x78, rd(0x78) & !(1 << 11));
     }
-    let bar0 = rd(0x10);
-    let mut phys = (bar0 & !0xF) as u64;
-    if bar0 & 0x6 == 0x4 { phys |= (rd(0x14) as u64) << 32; }
-    let _ = writeln!(log, "{:02x}:{:02x}.{} [{:04x}:{:04x}] class {:02x}{:02x}, D{}, registers at {:#x}", d.bus, d.dev, d.func, d.vendor, d.device, d.class, d.subclass, was, phys);
-    if phys == 0 { return Err(String::from("no MMIO BAR")); }
-    crate::mm::paging::map_phys(phys, 0x4000, true);
-    let mut h = Hda { base: phys_to_virt(phys) as usize, pci: d, corb: 0, rirb: 0, rirb_rp: 0, immediate: false, codec: 0, up: false, out_sd: 0, in_sd: 0x80, adc: 0, in_pin: 0, in_kind: "", sof: None, dmic: false,
-        cbdl: 0, cring: alloc::sync::Arc::new(ShmObj::new(RING as u64)), cring_phys: Vec::new(),
-        outs: Vec::new(), dacs: Vec::new(), hp_pins: Vec::new(), spk_pins: Vec::new(), fmt: 0x11, rate: 48000, bdl: 0, ring: alloc::sync::Arc::new(ShmObj::new(RING as u64)), ring_phys: Vec::new(),
-        vendor: 0, log: String::new(), hp_in: false };
+    was as u32
+}
+
+/// Reset the link and set up the codec that has the speakers.
+fn bring_up(h: &mut Hda) -> Result<(), String> {
+    let d = h.pci;
+    let rd = |o: u8| pci::read32(d.bus, d.dev, d.func, o);
+    let wr = |o: u8, v: u32| pci::write32(d.bus, d.dev, d.func, o, v);
     let gcap = h.r16(GCAP);
     let (iss, oss) = (((gcap >> 8) & 0xF) as usize, ((gcap >> 12) & 0xF) as usize);
-    if oss == 0 { return Err(format!("no output streams (GCAP {:#x})", gcap)); }
-    if gcap == 0xFFFF { return Err(String::from("the controller does not answer")); }
-    h.out_sd = 0x80 + 0x20 * iss;
     // the link must keep its clock while the codecs report (Linux does the same)
     let gate = clock_bits(&d).then(|| rd(0x48));
     if let Some(v) = gate { wr(0x48, v & !(1 << 6)); }
@@ -1524,7 +1520,7 @@ fn probe(d: PciDevice, log: &mut String) -> Result<Hda, String> {
             // HDMI/DisplayPort codecs (Intel 8086:28xx, NVIDIA, AMD/ATI): not for the speakers
             let vendor = vid >> 16;
             if vendor == 0x8086 || vendor == 0x10DE || vendor == 0x1002 { let _ = writeln!(h.log, "codec {} [{:08x}]: HDMI/DP, skipped", c, vid); continue; }
-            match setup_codec(&mut h) {
+            match setup_codec(h) {
                 Ok(()) => { let _ = writeln!(h.log, "codec {} [{:08x}]: {} outputs, {} Hz", c, vid, h.outs.len(), h.rate); last.clear(); break; }
                 Err(e) => { let _ = writeln!(h.log, "codec {}: {}", c, e); last = e; h.outs.clear(); h.dacs.clear(); h.hp_pins.clear(); h.spk_pins.clear(); h.adc = 0; }
             }
@@ -1533,8 +1529,29 @@ fn probe(d: PciDevice, log: &mut String) -> Result<Hda, String> {
     }
     if let Some(v) = gate { wr(0x48, v); }
     h.up = true;
-    if h.dacs.is_empty() { log.push_str(&h.log); }
     if h.dacs.is_empty() { return Err(if last.is_empty() { format!("no analog codec (codecs {:#x})", codecs) } else { last }); }
+    Ok(())
+}
+
+fn probe(d: PciDevice, log: &mut String) -> Result<Hda, String> {
+    let rd = |o: u8| pci::read32(d.bus, d.dev, d.func, o);
+    let was = power_up(&d);
+    let bar0 = rd(0x10);
+    let mut phys = (bar0 & !0xF) as u64;
+    if bar0 & 0x6 == 0x4 { phys |= (rd(0x14) as u64) << 32; }
+    let _ = writeln!(log, "{:02x}:{:02x}.{} [{:04x}:{:04x}] class {:02x}{:02x}, D{}, registers at {:#x}", d.bus, d.dev, d.func, d.vendor, d.device, d.class, d.subclass, was, phys);
+    if phys == 0 { return Err(String::from("no MMIO BAR")); }
+    crate::mm::paging::map_phys(phys, 0x4000, true);
+    let mut h = Hda { base: phys_to_virt(phys) as usize, pci: d, corb: 0, rirb: 0, rirb_rp: 0, immediate: false, codec: 0, up: false, out_sd: 0, in_sd: 0x80, adc: 0, in_pin: 0, in_kind: "", sof: None, dmic: false,
+        cbdl: 0, cring: alloc::sync::Arc::new(ShmObj::new(RING as u64)), cring_phys: Vec::new(),
+        outs: Vec::new(), dacs: Vec::new(), hp_pins: Vec::new(), spk_pins: Vec::new(), fmt: 0x11, rate: 48000, bdl: 0, ring: alloc::sync::Arc::new(ShmObj::new(RING as u64)), ring_phys: Vec::new(),
+        vendor: 0, log: String::new(), hp_in: false };
+    let gcap = h.r16(GCAP);
+    let (iss, oss) = (((gcap >> 8) & 0xF) as usize, ((gcap >> 12) & 0xF) as usize);
+    if oss == 0 { return Err(format!("no output streams (GCAP {:#x})", gcap)); }
+    if gcap == 0xFFFF { return Err(String::from("the controller does not answer")); }
+    h.out_sd = 0x80 + 0x20 * iss;
+    if let Err(e) = bring_up(&mut h) { log.push_str(&h.log); return Err(e); }
     h.bdl = pmm::alloc_zeroed().ok_or("out of memory")?;
     for i in 0..RING_PAGES { h.ring_phys.push(h.ring.frame(i).ok_or("out of memory")?); }
     if iss == 0 && h.adc != 0 { let _ = writeln!(h.log, "capture: the controller has no input stream"); h.adc = 0; }
@@ -1545,6 +1562,33 @@ fn probe(d: PciDevice, log: &mut String) -> Result<Hda, String> {
     }
     jack_check(&mut h);
     Ok(h)
+}
+
+/// The machine goes to sleep: streams stop as in an overrun (programs start
+/// them again), the codec and the controller go off.
+pub fn suspend() {
+    let mut g = HDA.lock();
+    let Some(h) = g.as_mut() else { return };
+    for m in [&PCM, &CAP] {
+        let mut p = m.lock();
+        if p.state == ST_RUNNING { stop(h, &mut p, ST_XRUN); } else if p.state == ST_PREPARED { p.state = ST_XRUN; }
+    }
+    for p in h.spk_pins.clone() { mute_pin(h, p, false, false); }
+    if let Some(s) = &h.sof { s.lock().forget(); }
+    h.w8(CORBCTL, 0); h.w8(RIRBCTL, 0);
+    h.w32(GCTL, h.r32(GCTL) & !1);
+    super::gpu::set_power(&h.pci, 3);
+}
+
+pub fn resume() {
+    let mut g = HDA.lock();
+    let Some(h) = g.as_mut() else { return };
+    power_up(&h.pci);
+    h.log.clear();
+    (h.outs, h.dacs, h.hp_pins, h.spk_pins, h.hp_in, h.adc) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), false, 0);
+    if let Err(e) = bring_up(h) { crate::klog!("sound: after the sleep: {}", e); }
+    jack_check(h);
+    crate::proc::event();
 }
 
 pub fn init() {

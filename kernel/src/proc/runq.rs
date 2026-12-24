@@ -105,7 +105,11 @@ impl Runq {
             others = procs.keys().copied().filter(|p| *p != 0 && self.on.binary_search(p).is_err()).collect();
         }
         // asleep until the machine wakes up (which marks everybody)
-        if crate::drivers::power::frozen() { self.ready.clear(); return; }
+        if crate::drivers::power::frozen() {
+            self.ready = procs.values().filter(|p| super::ready(p, procs)).map(|p| p.pid).collect();
+            FULL.store(true, Relaxed);
+            return;
+        }
         let on = core::mem::take(&mut self.on);
         self.ready.clear();
         for pid in on { if self.look(pid, procs) { self.on.push(pid); } }

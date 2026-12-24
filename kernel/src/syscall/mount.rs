@@ -134,7 +134,7 @@ fn new_mnt(ns: Option<&MountNs>, fst: &str, source: &str, flags: u64, data: &str
             if lowers.is_empty() || lowers.len() > 500 { return Err(EINVAL); }
             let upper = match opt("upperdir") { Some(u) => { if opt("workdir").is_none() { return Err(EINVAL); } Some(dir(u)?) } None => None };
             // whiteouts are extended attributes
-            if upper.as_ref().is_some_and(|u| !matches!(u.inner.lock().vol, 0 | crate::fs::overlay::OVERLAY)) { crate::klog!("overlay: the upper directory must be on the root file system or a tmpfs"); return Err(EINVAL); }
+            if upper.as_ref().is_some_and(|u| { let g = u.inner.lock(); !g.on_disk && !matches!(g.vol, 0 | crate::fs::overlay::OVERLAY) }) { crate::klog!("overlay: the upper directory must be on a Linux file system or a tmpfs"); return Err(EINVAL); }
             let ro = if upper.is_none() { mount::RO } else { 0 };
             Ok(Mnt::new(crate::fs::overlay::new(lowers, upper)?, "/", "overlay", &name("overlay"), mflags | ro))
         }
@@ -267,6 +267,7 @@ fn umount(tgt: u64, flags: u64) -> Result<Vec<u16>, i64> {
     let mut below: Vec<String> = vfs::MOUNTS.lock().iter().map(|m| m.target.clone()).filter(|t| *t != target && mount::beneath(t, &target).is_some()).collect();
     if !below.is_empty() && !detach { return Err(EBUSY); }
     if !detach && in_use(&target) { return Err(EBUSY); }
+    if vfs::lookup(&target, true).is_ok_and(|n| { let vol = n.inner.lock().vol; crate::mm::swap::on_volume(vol) }) { return Err(EBUSY); }
     below.reverse();
     let mut vols = Vec::new();
     for t in below { vols.extend(vfs::umount(&t)?.vol()); }

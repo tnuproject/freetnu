@@ -146,13 +146,11 @@ demand paging;
 Writable shared mappings of files on the root file system of an installed
 system are written back to the disk.
 .It Partial
-.Fn mlock
-and its relatives, and the NUMA calls such as
-.Fn mbind ,
-are accepted and change nothing: memory is never swapped out, and there is
-one node.
+The NUMA calls such as
+.Fn mbind
+are accepted and change nothing: there is one node.
 .It Absent
-Swap space, memory protection keys,
+Memory protection keys,
 .Fn userfaultfd ,
 .Fn remap_file_pages .
 .El
@@ -195,8 +193,7 @@ checks honour;
 pipes; memfd.
 File systems: the root file system
 .Pq ext3 with extents on an installed system, memory on the live one ,
-tmpfs, proc, sysfs, devtmpfs, devpts, FAT and exFAT read-write, ext2, ext3
-and ext4 volumes read-only; see
+tmpfs, proc, sysfs, devtmpfs, devpts, and ext2, ext3, ext4, FAT, exFAT and NTFS volumes, all read-write; see
 .Xr mount 8 .
 .It Partial
 Times of files are kept in whole seconds, and the time of the last access is
@@ -225,8 +222,7 @@ The calls of the newer mount interface
 .Pq Fn fsopen , Fn move_mount ,
 asynchronous I/O
 .Pq Fn io_setup , Fn io_uring_setup ,
-.Fn quotactl ,
-.Fn swapon .
+.Fn quotactl .
 FUSE, overlay file systems, loop devices, network file systems.
 .El
 .Ss Waiting for events

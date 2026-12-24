@@ -16,9 +16,9 @@ const REC: u64 = 16384;
 
 /// Device, directory, type, options; and the fields of fstab for dump and pass
 #[derive(Clone)]
-struct Line { what: String, dir: String, ty: String, opts: String, pass: u32 }
+pub struct Line { pub what: String, pub dir: String, pub ty: String, pub opts: String, pub pass: u32 }
 
-fn lines(file: &str) -> Vec<Line> {
+pub fn lines(file: &str) -> Vec<Line> {
     let un = |s: &str| s.replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\");
     fs::read_to_string(file).unwrap_or_default().lines().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with('#')).filter_map(|l| {
         let w: Vec<&str> = l.split_whitespace().collect();

@@ -126,12 +126,16 @@ impl VirtioBlk {
         Ok(())
     }
 
-    /// After a timeout or a ring fault: reset, shake hands again. The
-    /// request that failed stays failed.
+    /// After a timeout or a ring fault. The request that failed stays failed.
     fn recover(&mut self, why: RunError) {
         crate::klog!("vtblk {}: {}{}; resetting the device", self.name,
             match why { RunError::Timeout => "request timed out", RunError::Broken => "the device corrupted its queue", RunError::Rejected => "request did not fit the queue" },
             if self.dev.needs_reset() { " (the device asks for a reset)" } else { "" });
+        self.again();
+    }
+
+    /// Reset, shake hands again.
+    fn again(&mut self) {
         let (ss, sectors, ro) = (self.ss, self.sectors, self.ro);
         let r = self.dev.restart().and_then(|_| start(&mut self.dev, Some(&mut self.vq))).and_then(|_| self.configure());
         match r {
@@ -191,6 +195,7 @@ impl VirtioBlk {
 }
 
 impl Disk for VirtioBlk {
+    fn resume(&mut self, lost: bool) { if lost && !self.dead { self.again(); } }
     fn sector_size(&self) -> usize { self.ss }
     fn sectors(&self) -> u64 { self.sectors }
     fn max_xfer(&self) -> usize { self.max_xfer }

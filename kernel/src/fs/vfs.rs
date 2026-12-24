@@ -3,7 +3,7 @@
 use super::mount::Mnt;
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
@@ -93,6 +93,10 @@ pub struct Inner {
     pub xattrs: Vec<(String, Vec<u8>)>,
     pub xa_disk: bool,
     pub xa_dirty: bool,
+    /// The node this is, and whether it stands in the list of changed nodes
+    /// (fs::diskroot::changed).
+    me: Weak<Node>,
+    pub listed: bool,
 }
 
 /// `dirty_from` value of a node whose data is saved.
@@ -106,11 +110,17 @@ impl Inner {
         self.img = 0;
         if from < self.dirty_from { self.dirty_from = from; }
         crate::fs::persist::touch();
+        self.list();
     }
     /// Only metadata (mode, owner, times) changed.
     pub fn mark_meta(&mut self) {
         self.ver = NEXT_VER.fetch_add(1, Ordering::Relaxed);
         crate::fs::persist::touch();
+        self.list();
+    }
+    /// What is on a disk is written there from a list of what changed.
+    pub fn list(&mut self) {
+        if self.on_disk && !self.listed { self.listed = true; crate::fs::diskroot::changed(self.vol, self.me.clone()); }
     }
 }
 
@@ -138,11 +148,11 @@ impl Drop for Node {
 
 impl Node {
     pub fn new(kind: Kind, mode: u32, uid: u32, gid: u32) -> Arc<Node> {
-        Arc::new(Node {
+        Arc::new_cyclic(|me| Node {
             ino: NEXT_INO.fetch_add(1, Ordering::Relaxed),
             inner: Mutex::new(Inner { kind, mode, uid, gid, mtime: crate::time::now(), nlink: 1, ver: NEXT_VER.fetch_add(1, Ordering::Relaxed), dirty_from: 0,
                 on_disk: false, loaded: true, disk: 0, disk_size: 0, saved_ver: 0, img: 0, vol: 0,
-                xattrs: Vec::new(), xa_disk: false, xa_dirty: false }),
+                xattrs: Vec::new(), xa_disk: false, xa_dirty: false, me: me.clone(), listed: false }),
         })
     }
     pub fn new_dir(mode: u32, uid: u32, gid: u32) -> Arc<Node> { Node::new(Kind::Dir(BTreeMap::new()), mode, uid, gid) }
@@ -258,9 +268,9 @@ pub fn init() {
 /// Read a node's directory entries or file data from the root disk if they
 /// are not in memory yet.
 pub fn ensure(n: &Node) {
-    let (loaded, img, vol) = { let g = n.inner.lock(); (g.loaded, g.img, g.vol) };
+    let (loaded, img, vol, on_disk) = { let g = n.inner.lock(); (g.loaded, g.img, g.vol, g.on_disk) };
     if loaded { return; }
-    if vol >= super::procfs::FDINFO { super::procfs::load_dir(n, vol); } else if vol == super::overlay::OVERLAY { super::overlay::load(n); } else if img != 0 { load_image(n); } else if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); }
+    if vol >= super::procfs::FDINFO { super::procfs::load_dir(n, vol); } else if vol == super::overlay::OVERLAY { super::overlay::load(n); } else if img != 0 { load_image(n); } else if vol != 0 && !on_disk { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); }
 }
 
 /// Is the file's data, as it is now, in the boot image? (`img` goes when a
@@ -319,10 +329,10 @@ fn load_image(n: &Node) {
 
 /// Like `ensure`, for directories only (path walks never read file data).
 pub fn ensure_dir(n: &Node) {
-    let (need, vol) = { let g = n.inner.lock(); (!g.loaded && matches!(g.kind, Kind::Dir(_)), g.vol) };
+    let (need, vol, on_disk) = { let g = n.inner.lock(); (!g.loaded && matches!(g.kind, Kind::Dir(_)), g.vol, g.on_disk) };
     if need && vol >= super::procfs::FDINFO { return super::procfs::load_dir(n, vol); }
     if need && vol == super::overlay::OVERLAY { return super::overlay::load(n); }
-    if need { if vol != 0 { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); } }
+    if need { if vol != 0 && !on_disk { crate::fs::volume::load(n); } else { crate::fs::diskroot::load(n); } }
 }
 
 /// Grow file data to `len` bytes without aborting the kernel when memory
@@ -576,8 +586,8 @@ pub fn acl_chmod(g: &mut Inner) {
 
 /// Read a node's extended attributes from disk if they are not in memory.
 pub fn ensure_xattrs(n: &Node) {
-    let (need, vol) = { let g = n.inner.lock(); (g.xa_disk, g.vol) };
-    if need && vol == 0 { crate::fs::diskroot::load_xattrs(n); }
+    let need = { let g = n.inner.lock(); g.xa_disk && g.on_disk };
+    if need { crate::fs::diskroot::load_xattrs(n); }
 }
 
 pub fn mkdir_p(abs: &str, mode: u32, uid: u32, gid: u32) -> Result<Arc<Node>, i64> {
@@ -607,7 +617,7 @@ pub fn link_in(dir: &Arc<Node>, name: &str, node: Arc<Node>) -> Result<(), i64> 
     if dir.inner.lock().vol == super::overlay::OVERLAY { return super::overlay::link(dir, name, node); }
     let mut g = dir.inner.lock();
     if g.on_disk != node.inner.lock().on_disk || g.vol != node.inner.lock().vol { return Err(-18); } // EXDEV
-    if g.vol != 0 { return Err(-1); } // no hard links on secondary volumes
+    if g.vol != 0 && !g.on_disk { return Err(-1); } // FAT has no hard links
     match &mut g.kind {
         Kind::Dir(m) => {
             if m.contains_key(name) { return Err(-17); }
@@ -633,6 +643,7 @@ pub fn unlink_in(dir: &Arc<Node>, name: &str, want_dir: bool) -> Result<(), i64>
     if dir.inner.lock().vol == super::overlay::OVERLAY { return super::overlay::unlink(dir, name, want_dir).inspect(|_| crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_DELETE | if want_dir { crate::fs::anonfd::IN_ISDIR } else { 0 })); }
     { let v = dir.inner.lock().vol; if v != 0 && crate::fs::volume::read_only(v) { return Err(-30); } }
     let node = match &dir.inner.lock().kind { Kind::Dir(m) => m.get(name).cloned().ok_or(-2i64)?, _ => return Err(-20) };
+    if crate::mm::swap::is_area(&node) { return Err(-1); }
     ensure_dir(&node);
     let mut g = dir.inner.lock();
     let Kind::Dir(m) = &mut g.kind else { return Err(-20) };
@@ -713,7 +724,7 @@ pub fn exchange_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str)
     let of = |n: &Arc<Node>| { let g = n.inner.lock(); (g.vol, g.on_disk) };
     // mounted volumes (FAT...) write a rename out in their own way
     if of(&a).0 != of(&b).0 || of(fdir) != of(tdir) { return Err(-18); }
-    if of(fdir).0 != 0 { return Err(-22); }
+    if of(fdir).0 != 0 && !of(fdir).1 { return Err(-22); }
     for (d, name, n) in [(fdir, fname, &b), (tdir, tname, &a)] { let mut g = d.inner.lock(); if let Kind::Dir(m) = &mut g.kind { m.insert(name.to_string(), n.clone()); } dir_changed(&mut g); }
     for (d, name) in [(fdir, fname), (tdir, tname)] {
         crate::fs::anonfd::notify(d.ino, name, crate::fs::anonfd::IN_MOVED_FROM);

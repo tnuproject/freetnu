@@ -1,10 +1,10 @@
-//! The installed root filesystem: an ext3 partition (fs::ext2) presented
-//! through the VFS.
+//! File systems on disks (fs::diskfs: ext4 and its elders, NTFS), presented
+//! through the VFS: the installed root, and every other disk that is mounted.
 //!
 //! Directory contents and file data are read from disk the first time they
 //! are needed. Changes are made to the VFS nodes in memory and written back
 //! by `sync()` (sync(2), the periodic flush, shutdown, too many dirty pages)
-//! as one journaled transaction. Clean file data that no process has open is
+//! as one transaction for each disk. Clean file data that no process has open is
 //! dropped from memory again when the cache grows past its budget, so the
 //! size of the installed system is bounded by the disk, not by RAM.
 //!
@@ -15,11 +15,13 @@
 //! file can be far larger than RAM; writing one only needs memory for the
 //! pages written since the last sync.
 //!
-//! RAM-only trees (/dev, /proc, /sys, /run, /tmp, ...) are grafted over their
+//! Over the installed root, RAM-only trees (/dev, /proc, /sys, /run, /tmp, ...) are grafted over their
 //! directories on disk at boot and never written.
+use super::diskfs::{DiskFs, Space};
 use super::ext2::{self, Fs, FT_DIR, FT_REG, FT_SYMLINK, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use super::vfs::{self, Kind, Node, CLEAN};
 use crate::drivers::block;
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
@@ -34,25 +36,41 @@ pub const PAGED_MIN: u64 = 32 << 10;
 /// Every page-cache object (for eviction).
 static PAGED: Mutex<Vec<Weak<ShmObj>>> = Mutex::new(Vec::new());
 
-static FS: Mutex<Option<Fs>> = Mutex::new(None);
+/// A file system on a disk that is in use.
+pub struct Disk {
+    /// `Inner::vol` of its nodes: 0 is the installed root
+    pub id: u16,
+    fs: Mutex<Box<dyn DiskFs>>,
+    root: Mutex<Option<Arc<Node>>>,
+    /// inode -> node, so hard links share one node.
+    icache: Mutex<BTreeMap<u32, Weak<Node>>>,
+    /// Unlinked nodes whose inode is freed once nobody holds them open.
+    orphans: Mutex<Vec<Arc<Node>>>,
+    /// Inodes to free at the next sync (subtrees moved off the disk).
+    free_inos: Mutex<Vec<u32>>,
+    /// Entries of on-disk directories that the VFS does not show (device nodes,
+    /// FIFOs and sockets created by another system), by directory node: they
+    /// are kept when the directory is rewritten.
+    hidden: Mutex<BTreeMap<u64, Vec<(String, u32, u8)>>>,
+    /// Directories whose contents could not be read: never rewritten.
+    broken: Mutex<BTreeSet<u64>>,
+    saved_gen: AtomicU64,
+    last_err: AtomicU64,
+    sync: Mutex<()>,
+    /// Size of `icache` at which it is cleaned up.
+    icache_max: core::sync::atomic::AtomicUsize,
+}
+
+static DISKS: Mutex<Vec<Arc<Disk>>> = Mutex::new(Vec::new());
 static MOUNTED: AtomicBool = AtomicBool::new(false);
-/// ext inode -> node, so hard links share one node.
-static ICACHE: Mutex<BTreeMap<u32, Weak<Node>>> = Mutex::new(BTreeMap::new());
-/// Unlinked nodes whose inode is freed once nobody holds them open.
-static ORPHANS: Mutex<Vec<Arc<Node>>> = Mutex::new(Vec::new());
-/// Inodes to free at the next sync (subtrees moved off the disk).
-static FREE_INOS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-/// Entries of on-disk directories that the VFS does not show (device nodes,
-/// FIFOs and sockets created by another system), by directory node: they
-/// are kept when the directory is rewritten.
-static HIDDEN: Mutex<BTreeMap<u64, Vec<(String, u32, u8)>>> = Mutex::new(BTreeMap::new());
-/// Directories whose contents could not be read: never rewritten.
-static BROKEN: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 /// RAM trees grafted over on-disk directories at boot: (parent, name, disk node).
 static GRAFTS: Mutex<Vec<(Arc<Node>, String, Arc<Node>)>> = Mutex::new(Vec::new());
-static SAVED_GEN: AtomicU64 = AtomicU64::new(0);
-static LAST_SYNC_ERR: AtomicU64 = AtomicU64::new(0);
-static SYNC_LOCK: Mutex<()> = Mutex::new(());
+
+/// The disk of the nodes with this `vol`.
+fn disk(id: u16) -> Option<Arc<Disk>> { DISKS.lock().iter().find(|d| d.id == id).cloned() }
+
+/// Page cache keys: the disk and the inode.
+fn page_key(id: u16, ino: u32) -> u64 { (id as u64) << 40 | ino as u64 }
 
 /// Directories kept in RAM over the installed root.
 pub const RAM_DIRS: &[&str] = &["/dev", "/proc", "/sys", "/run", "/tmp", "/mnt", "/media", "/var/tmp", "/var/cache/tpkg/tmp"];
@@ -65,9 +83,9 @@ fn ft_of(mode: u16) -> u8 {
 
 // ------------------------------------------------------------ loading
 
-/// The node for ext inode `ino` (shared with other links to it).
-fn node_for(fs: &mut Fs, ino: u32) -> ext2::R<Arc<Node>> {
-    if let Some(n) = ICACHE.lock().get(&ino).and_then(|w| w.upgrade()) { return Ok(n); }
+/// The node for inode `ino` (shared with other links to it).
+fn node_for(id: u16, cache: &Mutex<BTreeMap<u32, Weak<Node>>>, fs: &mut dyn DiskFs, ino: u32) -> ext2::R<Arc<Node>> {
+    if let Some(n) = cache.lock().get(&ino).and_then(|w| w.upgrade()) { return Ok(n); }
     let m = fs.meta(ino)?;
     let (kind, loaded) = match m.mode & S_IFMT {
         S_IFDIR => (Kind::Dir(BTreeMap::new()), false),
@@ -77,8 +95,9 @@ fn node_for(fs: &mut Fs, ino: u32) -> ext2::R<Arc<Node>> {
     let n = Node::new(kind, (m.mode & 0o7777) as u32, m.uid, m.gid);
     {
         let mut g = n.inner.lock();
-        g.mtime = m.mtime as u64;
+        g.mtime = m.mtime;
         g.nlink = m.links as u32;
+        g.vol = id;
         g.disk = ino;
         g.on_disk = true;
         g.loaded = loaded;
@@ -87,26 +106,27 @@ fn node_for(fs: &mut Fs, ino: u32) -> ext2::R<Arc<Node>> {
         g.saved_ver = g.ver;
         g.xa_disk = m.xattr;
     }
-    ICACHE.lock().insert(ino, Arc::downgrade(&n));
+    cache.lock().insert(ino, Arc::downgrade(&n));
     Ok(n)
 }
 
 /// Read a directory's entries or a file's data from disk.
 pub fn load(node: &Node) {
-    let (ino, is_dir) = {
+    let (vol, ino, is_dir) = {
         let g = node.inner.lock();
         if g.loaded || g.disk == 0 { drop(g); node.inner.lock().loaded = true; return; }
-        (g.disk, matches!(g.kind, Kind::Dir(_)))
+        (g.vol, g.disk, matches!(g.kind, Kind::Dir(_)))
     };
-    let mut guard = FS.lock();
-    let Some(fs) = guard.as_mut() else { node.inner.lock().loaded = true; return };
+    let Some(d) = disk(vol) else { node.inner.lock().loaded = true; return };
+    let mut guard = d.fs.lock();
+    let fs = guard.as_mut();
     if is_dir {
         let mut map = BTreeMap::new();
         let mut hidden = Vec::new();
         let res = (|| -> ext2::R<()> {
             for (name, e, ft) in fs.read_dir(ino)? {
                 match ft {
-                    FT_REG | FT_DIR | FT_SYMLINK => { map.insert(name, node_for(fs, e)?); }
+                    FT_REG | FT_DIR | FT_SYMLINK => { map.insert(name, node_for(d.id, &d.icache, fs, e)?); }
                     _ => hidden.push((name, e, ft)),
                 }
             }
@@ -114,10 +134,10 @@ pub fn load(node: &Node) {
         })();
         drop(guard);
         if let Err(e) = res {
-            crate::klog!("\x1b[31mext3: cannot read directory inode {}: {}\x1b[0m", ino, e);
-            BROKEN.lock().insert(node.ino);
+            crate::klog!("\x1b[31m{}: cannot read directory inode {}: {}\x1b[0m", d.name(), ino, e);
+            d.broken.lock().insert(node.ino);
         }
-        if !hidden.is_empty() { HIDDEN.lock().insert(node.ino, hidden); }
+        if !hidden.is_empty() { d.hidden.lock().insert(node.ino, hidden); }
         let mut g = node.inner.lock();
         if let Kind::Dir(m) = &mut g.kind {
             // entries already present (RAM grafts) win over the disk
@@ -127,7 +147,7 @@ pub fn load(node: &Node) {
     } else if node.inner.lock().disk_size >= PAGED_MIN {
         drop(guard);
         let size = node.inner.lock().disk_size;
-        let obj = Arc::new(ShmObj::paged(page_in, ino as u64, size));
+        let obj = Arc::new(ShmObj::paged(page_in, page_key(vol, ino), size));
         register(&obj);
         let mut g = node.inner.lock();
         g.kind = Kind::Shm(obj);
@@ -137,17 +157,17 @@ pub fn load(node: &Node) {
         let mut res = fs.read_file(ino);
         drop(guard);
         if matches!(res, Err("out of memory")) && reclaim() > 0 {
-            res = FS.lock().as_mut().map(|fs| fs.read_file(ino)).unwrap_or(Err("not mounted"));
+            res = d.fs.lock().read_file(ino);
         }
         let mut g = node.inner.lock();
         match res {
-            Ok(d) => {
-                if let Kind::File(f) = &mut g.kind { *f = d; }
+            Ok(data) => {
+                if let Kind::File(f) = &mut g.kind { *f = data; }
                 g.loaded = true;
                 g.dirty_from = CLEAN;
             }
             Err(e) => {
-                crate::klog!("\x1b[31mext3: cannot read inode {}: {}\x1b[0m", ino, e);
+                crate::klog!("\x1b[31m{}: cannot read inode {}: {}\x1b[0m", d.name(), ino, e);
                 // keep the node unloaded (no partial data is ever written back)
             }
         }
@@ -156,8 +176,8 @@ pub fn load(node: &Node) {
 
 /// Read the extended attributes of a node's inode.
 pub fn load_xattrs(node: &Node) {
-    let ino = { let g = node.inner.lock(); if !g.xa_disk || g.disk == 0 { return; } g.disk };
-    let res = FS.lock().as_mut().map(|fs| fs.read_xattrs(ino));
+    let (vol, ino) = { let g = node.inner.lock(); if !g.xa_disk || g.disk == 0 { return; } (g.vol, g.disk) };
+    let res = disk(vol).map(|d| d.fs.lock().read_xattrs(ino));
     let mut g = node.inner.lock();
     g.xa_disk = false;
     match res {
@@ -165,13 +185,13 @@ pub fn load_xattrs(node: &Node) {
             // attributes set before they were read win
             for (k, v) in list { if !g.xattrs.iter().any(|x| x.0 == k) { g.xattrs.push((k, v)); } }
         }
-        Some(Err(e)) => crate::klog!("\x1b[31mext3: cannot read the attributes of inode {}: {}\x1b[0m", ino, e),
+        Some(Err(e)) => crate::klog!("\x1b[31mdisk: cannot read the attributes of inode {}: {}\x1b[0m", ino, e),
         None => {}
     }
 }
 
 /// Write a node's changed extended attributes.
-fn sync_xattrs(fs: &mut Fs, g: &mut vfs::Inner, cx: &mut Ctx) {
+fn sync_xattrs(fs: &mut dyn DiskFs, g: &mut vfs::Inner, cx: &mut Ctx) {
     if !g.xa_dirty || g.disk == 0 { return; }
     if g.xa_disk {
         // never replace attributes on disk that were not read
@@ -188,14 +208,13 @@ fn sync_xattrs(fs: &mut Fs, g: &mut vfs::Inner, cx: &mut Ctx) {
 
 // ------------------------------------------------------------ page cache
 
-/// Pager of the installed root: pages of inode `key` (read-ahead: `buf` may
-/// hold several pages).
+/// Pager of files on disks (read-ahead: `buf` may hold several pages).
 fn page_in(key: u64, idx: u64, buf: &mut [u8]) -> bool {
-    let mut g = FS.lock();
-    let Some(fs) = g.as_mut() else { return false };
-    match fs.read_pages(key as u32, idx, buf) {
+    let Some(d) = disk((key >> 40) as u16) else { return false };
+    let r = d.fs.lock().read_pages(key as u32, idx, buf);
+    match r {
         Ok(()) => true,
-        Err(e) => { crate::klog!("\x1b[31mext3: cannot read inode {} page {}: {}\x1b[0m", key, idx, e); false }
+        Err(e) => { crate::klog!("\x1b[31m{}: cannot read inode {} page {}: {}\x1b[0m", d.name(), key as u32, idx, e); false }
     }
 }
 
@@ -205,13 +224,13 @@ pub fn register(o: &Arc<ShmObj>) {
     l.push(Arc::downgrade(o));
 }
 
-/// Turn the data of a file on the installed root into a page-cache object
+/// Turn the data of a file on a disk into a page-cache object
 /// (it grew past PAGED_MIN, or it is mapped shared). Every page counts as
 /// changed until the next sync.
 pub fn make_paged(g: &mut vfs::Inner) -> bool {
-    if !mounted() || !g.on_disk || g.vol != 0 || !g.loaded { return false; }
+    if !g.on_disk || !g.loaded { return false; }
     let Kind::File(d) = &g.kind else { return false };
-    let Some(o) = ShmObj::paged_from(page_in, g.disk as u64, d) else { return false };
+    let Some(o) = ShmObj::paged_from(page_in, page_key(g.vol, g.disk), d) else { return false };
     let o = Arc::new(o);
     register(&o);
     g.kind = Kind::Shm(o);
@@ -221,7 +240,7 @@ pub fn make_paged(g: &mut vfs::Inner) -> bool {
 
 /// Too much changed file data waits in memory: write it back now.
 pub fn writeback_needed() -> bool {
-    if !mounted() { return false; }
+    if DISKS.lock().is_empty() { return false; }
     shm::DIRTY.load(Ordering::Relaxed) as u64 * 4096 > crate::sysctl::DIRTY_BYTES.get()
 }
 
@@ -258,12 +277,14 @@ pub fn page_cache() -> (u64, u64) {
 
 /// `node` lost its last name.
 pub fn orphan(node: &Arc<Node>) {
-    if !mounted() { return; }
     let g = node.inner.lock();
-    if g.on_disk && g.disk != 0 { drop(g); ORPHANS.lock().push(node.clone()); }
+    if !g.on_disk || g.disk == 0 { return; }
+    let vol = g.vol;
+    drop(g);
+    if let Some(d) = disk(vol) { d.orphans.lock().push(node.clone()); }
 }
 
-/// A subtree moved between the disk and a RAM directory.
+/// A subtree moved between the installed root and a RAM directory.
 pub fn convert(node: &Arc<Node>, to_disk: bool) {
     if !mounted() { return; }
     let mut todo = alloc::vec![node.clone()];
@@ -280,11 +301,11 @@ fn convert_one(node: &Arc<Node>, to_disk: bool) -> bool {
     if let Kind::Shm(o) = &g.kind {
         if to_disk {
             // (pages still in the boot image would never reach the disk)
-            if o.is_local() && !o.detach() { crate::klog!("\x1b[31mext3: out of memory moving a {} MiB file to the disk\x1b[0m", o.size() >> 20); }
+            if o.is_local() && !o.detach() { crate::klog!("\x1b[31mdisk: out of memory moving a {} MiB file to the disk\x1b[0m", o.size() >> 20); }
             o.attach(page_in);
             register(o);
         } else if !o.detach() {
-            crate::klog!("\x1b[31mext3: out of memory moving a {} MiB file off the disk\x1b[0m", o.size() >> 20);
+            crate::klog!("\x1b[31mdisk: out of memory moving a {} MiB file off the disk\x1b[0m", o.size() >> 20);
         }
     }
     if to_disk {
@@ -298,7 +319,7 @@ fn convert_one(node: &Arc<Node>, to_disk: bool) -> bool {
     } else {
         if !g.on_disk { return false; }
         g.on_disk = false;
-        if g.disk != 0 { FREE_INOS.lock().push(g.disk); ICACHE.lock().remove(&g.disk); }
+        if let Some(d) = disk(g.vol).filter(|_| g.disk != 0) { d.free_inos.lock().push(g.disk); d.icache.lock().remove(&g.disk); }
         g.disk = 0;
     }
     matches!(g.kind, Kind::Dir(_))
@@ -324,74 +345,167 @@ fn disk_child(dir: &Arc<Node>, name: &str, c: &Arc<Node>) -> Option<Arc<Node>> {
     GRAFTS.lock().iter().find(|g| Arc::ptr_eq(&g.0, dir) && g.1 == name).map(|g| g.2.clone()).filter(|o| o.inner.lock().on_disk)
 }
 
-struct Ctx { err: Option<&'static str>, files: usize, dirs: usize }
+struct Ctx<'a> { d: &'a Disk, err: Option<&'static str>, files: usize, dirs: usize }
 
-/// A directory being written: what is in it comes first.
+/// A directory being written, when all that is new in it has a number.
 struct Open {
     node: Arc<Node>,
     ino: u32,
-    parent: u32,
     loaded: bool,
     changed: bool,
-    children: alloc::vec::IntoIter<(String, Arc<Node>)>,
     entries: Vec<(String, u32, u8)>,
     subdirs: u16,
-    /// the subdirectory being written now
-    below: Option<(String, Arc<Node>)>,
 }
 
-impl Open {
-    fn new(node: &Arc<Node>, parent: u32) -> Open {
-        let (ino, loaded, changed) = { let g = node.inner.lock(); (g.disk, g.loaded, g.ver != g.saved_ver) };
-        let children = if loaded { vfs::entries(node) } else { Vec::new() };
-        Open { node: node.clone(), ino, parent, loaded, changed, entries: Vec::with_capacity(children.len()), children: children.into_iter(), subdirs: 0, below: None }
-    }
-    fn entry(&mut self, name: String, c: &Arc<Node>) {
-        let g = c.inner.lock();
-        if g.disk != 0 {
-            let ft = match g.kind { Kind::Dir(_) => FT_DIR, Kind::Symlink(_) => FT_SYMLINK, _ => FT_REG };
-            self.entries.push((name, g.disk, ft));
+/// Nodes on disks that changed since they were written, by the number of
+/// their disk. A node is in it once (`Inner::listed`).
+static CHANGED: Mutex<Vec<(u16, Weak<Node>)>> = Mutex::new(Vec::new());
+pub fn changed(vol: u16, n: Weak<Node>) { CHANGED.lock().push((vol, n)); }
+
+/// How much of what changed is to be written.
+#[derive(Clone, Copy)]
+pub enum What<'a> {
+    All,
+    /// fsync: this node, every directory and every small file. Other large
+    /// files that have been written once can wait.
+    Node(&'a Arc<Node>),
+    /// Too much waits: about so many pages of the large files. (What the
+    /// metadata says about them counts only after the next commit.)
+    Pages(usize),
+}
+
+/// Write what changed. It is found from the list, never by looking through
+/// the tree: that takes as long as there are files, and all stands still.
+/// Returns whether there was anything.
+fn sync_changed(fs: &mut dyn DiskFs, what: What, cx: &mut Ctx) -> bool {
+    let id = cx.d.id;
+    if let What::Pages(max) = what {
+        // files that have their place on the disk already are enough mostly
+        let l: Vec<Arc<ShmObj>> = PAGED.lock().iter().filter_map(|w| w.upgrade()).filter(|o| { let k = o.key(); k != 0 && (k >> 40) as u16 == id && o.dirty_pages() >= 16 }).collect();
+        let before = shm::DIRTY.load(Ordering::Relaxed);
+        for o in l {
+            let done = before.saturating_sub(shm::DIRTY.load(Ordering::Relaxed));
+            if done >= max { break; }
+            let Some(n) = cx.d.icache.lock().get(&(o.key() as u32)).and_then(|w| w.upgrade()) else { continue };
+            { let g = n.inner.lock(); if g.nlink == 0 || !matches!(&g.kind, Kind::Shm(x) if Arc::ptr_eq(x, &o)) { continue; } }
+            sync_leaf(fs, &n, 0, max - done, cx);
+            let mut g = n.inner.lock();
+            if g.ver != g.saved_ver { g.list(); }
         }
+        if shm::DIRTY.load(Ordering::Relaxed) < before { return true; }
     }
-}
-
-fn sync_tree(fs: &mut Fs, root: &Arc<Node>, cx: &mut Ctx) {
-    let mut open = alloc::vec![Open::new(root, ext2::ROOT_INO)];
-    while let Some(d) = open.last_mut() {
-        if let Some((name, c)) = d.below.take() { d.subdirs += 1; d.entry(name, &c); }
-        let Some((name, c)) = d.children.next() else {
-            if let Some(d) = open.pop() { sync_dir(fs, d, cx); }
-            continue;
+    let mut mine: Vec<Weak<Node>> = Vec::new();
+    CHANGED.lock().retain(|(v, n)| { if *v != id { return true; } mine.push(n.clone()); false });
+    let mut dirs: Vec<Arc<Node>> = Vec::new();
+    let mut leaves: Vec<Arc<Node>> = Vec::new();
+    for n in mine.into_iter().filter_map(|w| w.upgrade()) {
+        let dir = {
+            let mut g = n.inner.lock();
+            g.listed = false;
+            // (gone: `orphans` has it; or it left the disk)
+            if !g.on_disk || g.nlink == 0 { continue; }
+            matches!(g.kind, Kind::Dir(_))
         };
-        let Some(c) = disk_child(&d.node, &name, &c) else { continue };
-        let (dir, new) = { let g = c.inner.lock(); (matches!(g.kind, Kind::Dir(_)), g.disk == 0) };
-        if !dir {
-            sync_leaf(fs, &c, d.ino, cx);
-            d.entry(name, &c);
-            continue;
-        }
-        if new {
-            let mode = S_IFDIR | (c.inner.lock().mode & 0o7777) as u16;
-            match fs.alloc_inode(mode, d.ino) {
-                Ok(n) => { let mut g = c.inner.lock(); g.disk = n; g.saved_ver = 0; ICACHE.lock().insert(n, Arc::downgrade(&c)); }
-                Err(e) => { cx.err = Some(e); continue; }
-            }
-        }
-        let next = Open::new(&c, d.ino);
-        d.below = Some((name, c));
-        open.push(next);
+        if dir { dirs.push(n) } else { leaves.push(n) }
     }
+    // pages changed through a mapping: nobody marked the node
+    let objs: Vec<Arc<ShmObj>> = PAGED.lock().iter().filter_map(|w| w.upgrade()).filter(|o| { let k = o.key(); k != 0 && (k >> 40) as u16 == id && o.has_dirty() }).collect();
+    for o in objs {
+        let Some(n) = cx.d.icache.lock().get(&(o.key() as u32)).and_then(|w| w.upgrade()) else { continue };
+        let g = n.inner.lock();
+        let has = g.nlink != 0 && matches!(&g.kind, Kind::Shm(x) if Arc::ptr_eq(x, &o));
+        drop(g);
+        if has { leaves.push(n); }
+    }
+    if dirs.is_empty() && leaves.is_empty() { return false; }
+
+    // first everything new gets its number and its contents, from the
+    // directory down that it is in
+    let mut parent: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut open: Vec<Open> = Vec::new();
+    let mut seen: BTreeSet<u32> = BTreeSet::new();
+    let (mut early, mut undone): (Vec<Arc<Node>>, Vec<Arc<Node>>) = (Vec::new(), Vec::new());
+    while let Some(n) = dirs.pop() {
+        let (ino, loaded, changed) = { let g = n.inner.lock(); (g.disk, g.loaded, g.ver != g.saved_ver) };
+        // (a new one: comes with the directory it is in)
+        if ino == 0 { early.push(n); continue; }
+        if !changed || !seen.insert(ino) { continue; }
+        let children = if loaded { vfs::entries(&n) } else { Vec::new() };
+        let mut d = Open { node: n.clone(), ino, loaded, changed, entries: Vec::with_capacity(children.len()), subdirs: 0 };
+        for (name, c) in children {
+            let Some(c) = disk_child(&n, &name, &c) else { continue };
+            let (dir, new) = { let g = c.inner.lock(); (matches!(g.kind, Kind::Dir(_)), g.disk == 0) };
+            if dir {
+                if new {
+                    let mode = S_IFDIR | (c.inner.lock().mode & 0o7777) as u16;
+                    match fs.alloc_inode(mode, ino) {
+                        Ok(k) => { let mut g = c.inner.lock(); g.disk = k; g.saved_ver = 0; drop(g); cx.d.icache.lock().insert(k, Arc::downgrade(&c)); dirs.push(c.clone()); }
+                        Err(e) => { cx.err = Some(e); }
+                    }
+                }
+                d.subdirs += 1;
+                parent.insert(c.inner.lock().disk, ino);
+            } else if new { sync_leaf(fs, &c, ino, usize::MAX, cx); }
+            let g = c.inner.lock();
+            if g.disk == 0 { drop(g); undone.push(n.clone()); continue; }
+            d.entries.push((name, g.disk, match g.kind { Kind::Dir(_) => FT_DIR, Kind::Symlink(_) => FT_SYMLINK, _ => FT_REG }));
+        }
+        open.push(d);
+    }
+    for d in open {
+        let up = if d.ino == fs.root() { d.ino } else { match parent.get(&d.ino) { Some(p) => *p, None => fs.parent(d.ino).unwrap_or(d.ino) } };
+        sync_dir(fs, d, up, cx);
+    }
+    // a directory without some of what is in it is not done
+    for n in undone { let mut g = n.inner.lock(); g.saved_ver = 0; g.list(); }
+    for n in early { let mut g = n.inner.lock(); if g.disk == 0 && g.nlink != 0 { g.list(); } }
+
+    let mut left = match what { What::Pages(n) => n, _ => usize::MAX };
+    for n in leaves {
+        {
+            let mut g = n.inner.lock();
+            let large = matches!(&g.kind, Kind::Shm(o) if o.key() != 0);
+            let wait = g.disk == 0 || match what { What::Node(m) => large && !Arc::ptr_eq(m, &n), What::Pages(_) => large && left == 0, What::All => false };
+            if wait { if g.nlink != 0 { g.list(); } continue; }
+        }
+        let before = shm::DIRTY.load(Ordering::Relaxed);
+        sync_leaf(fs, &n, 0, left, cx);
+        if left != usize::MAX { left = left.saturating_sub(before.saturating_sub(shm::DIRTY.load(Ordering::Relaxed))); }
+        // (it could not be written, or not all)
+        let mut g = n.inner.lock();
+        if g.ver != g.saved_ver { g.list(); }
+    }
+    true
+}
+
+/// `sync.check` on the command line: is everything on the disk after a sync?
+/// Looks through the whole tree, as writing back once did.
+fn check(d: &Disk) {
+    let Some(root) = d.root.lock().clone() else { return };
+    let mut todo = alloc::vec![(root, String::new())];
+    let mut bad = 0;
+    while let Some((n, path)) = todo.pop() {
+        let (dirty, dir) = {
+            let g = n.inner.lock();
+            (g.disk == 0 || g.ver != g.saved_ver || matches!(&g.kind, Kind::Shm(o) if o.has_dirty()), matches!(g.kind, Kind::Dir(_)) && g.loaded)
+        };
+        if dirty { bad += 1; if bad < 8 { crate::klog!("\x1b[31msync.check: /{} is not on the disk\x1b[0m", path); } }
+        if dir { for (name, c) in vfs::entries(&n) { if let Some(c) = disk_child(&n, &name, &c) { let p = alloc::format!("{}/{}", path, name); todo.push((c, p)); } } }
+    }
+    static RUNS: AtomicU64 = AtomicU64::new(0);
+    let k = RUNS.fetch_add(1, Ordering::Relaxed);
+    if k % 50 == 0 { crate::klog!("sync.check: {} syncs looked at", k + 1); }
 }
 
 /// Write a directory whose contents are written.
-fn sync_dir(fs: &mut Fs, d: Open, cx: &mut Ctx) {
-    let Open { node, ino, parent, loaded, changed, mut entries, subdirs, .. } = d;
-    if !changed || !loaded || BROKEN.lock().contains(&node.ino) {
+fn sync_dir(fs: &mut dyn DiskFs, d: Open, parent: u32, cx: &mut Ctx) {
+    let Open { node, ino, loaded, changed, mut entries, subdirs } = d;
+    if !changed || !loaded || cx.d.broken.lock().contains(&node.ino) {
         if changed && !loaded {
             // metadata only (chmod/chown/utime on a directory never listed)
             let g = node.inner.lock();
             let links = fs.meta(ino).map(|m| m.links).unwrap_or(2);
-            if let Err(e) = fs.set_meta(ino, S_IFDIR | (g.mode & 0o7777) as u16, g.uid, g.gid, g.mtime as u32, links) { cx.err = Some(e); return; }
+            if let Err(e) = fs.set_meta(ino, S_IFDIR | (g.mode & 0o7777) as u16, g.uid, g.gid, g.mtime, links) { cx.err = Some(e); return; }
             drop(g);
             let mut g = node.inner.lock();
             sync_xattrs(fs, &mut g, cx);
@@ -399,21 +513,22 @@ fn sync_dir(fs: &mut Fs, d: Open, cx: &mut Ctx) {
         }
         return;
     }
-    if let Some(h) = HIDDEN.lock().get(&node.ino) {
+    if let Some(h) = cx.d.hidden.lock().get(&node.ino) {
         for e in h { if !entries.iter().any(|x| x.0 == e.0) { entries.push(e.clone()); } }
     }
     if let Err(e) = fs.write_dir(ino, parent, &entries) { cx.err = Some(e); return; }
     let g = node.inner.lock();
     let (mode, uid, gid, mtime, ver) = (g.mode, g.uid, g.gid, g.mtime, g.ver);
     drop(g);
-    if let Err(e) = fs.set_meta(ino, S_IFDIR | (mode & 0o7777) as u16, uid, gid, mtime as u32, 2 + subdirs) { cx.err = Some(e); return; }
+    if let Err(e) = fs.set_meta(ino, S_IFDIR | (mode & 0o7777) as u16, uid, gid, mtime, 2 + subdirs) { cx.err = Some(e); return; }
     let mut g = node.inner.lock();
     sync_xattrs(fs, &mut g, cx);
     g.saved_ver = ver;
     cx.dirs += 1;
 }
 
-fn sync_leaf(fs: &mut Fs, c: &Arc<Node>, parent: u32, cx: &mut Ctx) {
+/// `max`: pages of a large file; the rest stays for the next time.
+fn sync_leaf(fs: &mut dyn DiskFs, c: &Arc<Node>, parent: u32, max: usize, cx: &mut Ctx) {
     let mut g = c.inner.lock();
     let pages_dirty = matches!(&g.kind, Kind::Shm(o) if o.has_dirty());
     if g.ver == g.saved_ver && g.disk != 0 && !pages_dirty { return; }
@@ -421,11 +536,12 @@ fn sync_leaf(fs: &mut Fs, c: &Arc<Node>, parent: u32, cx: &mut Ctx) {
     let (tbits, perm) = match g.kind { Kind::Symlink(_) => (S_IFLNK, 0o777), _ => (S_IFREG, (g.mode & 0o7777) as u16) };
     if new {
         match fs.alloc_inode(tbits | perm, parent) {
-            Ok(n) => { g.disk = n; ICACHE.lock().insert(n, Arc::downgrade(c)); }
+            Ok(n) => { g.disk = n; cx.d.icache.lock().insert(n, Arc::downgrade(c)); }
             Err(e) => { cx.err = Some(e); return; }
         }
     }
     let ino = g.disk;
+    let mut whole = true;
     let res = match &g.kind {
         Kind::File(d) => {
             if g.loaded && (new || g.dirty_from != CLEAN) {
@@ -442,18 +558,18 @@ fn sync_leaf(fs: &mut Fs, c: &Arc<Node>, parent: u32, cx: &mut Ctx) {
         Kind::Shm(o) => {
             if new || o.has_dirty() {
                 let o = o.clone();
-                let r = o.flush(ino as u64, &mut |pages, size| fs.write_pages(ino, pages, size));
+                let r = o.flush(page_key(cx.d.id, ino), max, &mut |pages, size| fs.write_pages(ino, pages, size));
                 if r.is_ok() { g.disk_size = o.size(); }
-                r
+                r.map(|all| whole = all)
             } else { Ok(()) }
         }
         _ => Ok(()),
     };
     if let Err(e) = res { cx.err = Some(e); return; }
     let links = g.nlink.clamp(1, 65000) as u16;
-    if let Err(e) = fs.set_meta(ino, tbits | perm, g.uid, g.gid, g.mtime as u32, links) { cx.err = Some(e); return; }
+    if let Err(e) = fs.set_meta(ino, tbits | perm, g.uid, g.gid, g.mtime, links) { cx.err = Some(e); return; }
     sync_xattrs(fs, &mut g, cx);
-    g.saved_ver = g.ver;
+    if whole { g.saved_ver = g.ver; }
     cx.files += 1;
 }
 
@@ -465,7 +581,14 @@ fn cache_budget() -> usize {
 
 /// Drop the data of clean on-disk files nobody has open. Returns the bytes
 /// still cached.
-fn evict(root: &Arc<Node>, force: bool, freed: &mut usize) -> usize {
+fn evict(force: bool, freed: &mut usize) -> usize {
+    let mut kept = evict_below(&vfs::root(), force, freed);
+    let Some(others) = DISKS.try_lock().map(|l| l.iter().filter(|d| d.id != 0).cloned().collect::<Vec<_>>()) else { return kept };
+    for d in others { let root = d.root.try_lock().and_then(|r| r.clone()); if let Some(r) = root { kept += evict_below(&r, force, freed); } }
+    kept
+}
+
+fn evict_below(root: &Arc<Node>, force: bool, freed: &mut usize) -> usize {
     let mut kept = 0usize;
     let mut once = vfs::Once::new();
     let mut todo = alloc::vec![root.clone()];
@@ -499,56 +622,165 @@ fn evict(root: &Arc<Node>, force: bool, freed: &mut usize) -> usize {
     kept
 }
 
-/// Write every change since the last sync to disk as one transaction.
-pub fn sync() -> i64 {
-    let _l = SYNC_LOCK.lock();
-    let gen = super::persist::GEN.load(Ordering::Relaxed);
-    let root = vfs::root();
-    let mut guard = FS.lock();
-    let Some(fs) = guard.as_mut() else { return 0 };
-    let mut cx = Ctx { err: None, files: 0, dirs: 0 };
-    sync_tree(fs, &root, &mut cx);
-    // inodes nobody references any more
-    let mut gone: Vec<u32> = core::mem::take(&mut *FREE_INOS.lock());
-    ORPHANS.lock().retain(|n| {
-        if Arc::strong_count(n) > 1 { return true; }
-        let mut g = n.inner.lock();
-        if g.nlink == 0 && g.disk != 0 { gone.push(g.disk); ICACHE.lock().remove(&g.disk); g.disk = 0; }
-        false
-    });
-    for ino in gone { if let Err(e) = fs.free_inode(ino) { cx.err = Some(e); } }
-    // the data just written is clean now: make room for the commit if needed
-    if (crate::mm::pmm::available() as usize * 4096) < (16 << 20) + fs.pending_bytes() / 8 {
-        let mut freed = 0usize;
-        evict(&root, true, &mut freed);
+impl Disk {
+    fn name(&self) -> String { self.fs.try_lock().map_or_else(|| String::from("disk"), |f| block::name(f.dev())) }
+
+    /// Write every change since the last sync to the disk as one transaction.
+    pub fn sync(&self) -> i64 { self.write(What::All) }
+
+    pub fn write(&self, what: What) -> i64 {
+        let _l = self.sync.lock();
+        let gen = super::persist::GEN.load(Ordering::Relaxed);
+        if self.root.lock().is_none() { return 0; }
+        let mut guard = self.fs.lock();
+        let fs = guard.as_mut();
+        if fs.read_only() { return 0; }
+        let dev = block::name(fs.dev());
+        let mut cx = Ctx { d: self, err: None, files: 0, dirs: 0 };
+        let some = sync_changed(fs, what, &mut cx);
+        if matches!(what, What::Pages(_)) && cx.err.is_none() && fs.pending() < 8 << 20 { return 0; }
+        // inodes nobody references any more
+        let mut gone: Vec<u32> = core::mem::take(&mut *self.free_inos.lock());
+        self.orphans.lock().retain(|n| {
+            if Arc::strong_count(n) > 1 { return true; }
+            let mut g = n.inner.lock();
+            if g.nlink == 0 && g.disk != 0 { gone.push(g.disk); self.icache.lock().remove(&g.disk); g.disk = 0; }
+            false
+        });
+        if !some && gone.is_empty() && fs.pending() == 0 {
+            if matches!(what, What::All) { self.saved_gen.store(gen, Ordering::Relaxed); }
+            return 0;
+        }
+        for ino in gone { if let Err(e) = fs.free_inode(ino) { cx.err = Some(e); } }
+        // the data just written is clean now: make room for the commit if needed
+        if (crate::mm::pmm::available() as usize * 4096) < (16 << 20) + fs.pending() / 8 { evict(true, &mut 0); }
+        let res = fs.commit();
+        let err = cx.err;
+        drop(guard);
+        {
+            // (nodes that are gone; looking at all of them pays when there are many)
+            let mut c = self.icache.lock();
+            if c.len() > self.icache_max.load(Ordering::Relaxed) {
+                c.retain(|_, w| w.strong_count() > 0);
+                self.icache_max.store(c.len() * 2 + 1024, Ordering::Relaxed);
+            }
+        }
+        if let Err(e) = res {
+            crate::klog!("\x1b[31m{}: commit failed: {}\x1b[0m", dev, e);
+            return -5;
+        }
+        if let Some(e) = err {
+            // report once per distinct failure burst
+            if self.last_err.swap(gen, Ordering::Relaxed) == 0 { crate::klog!("\x1b[31m{}: sync incomplete: {}\x1b[0m", dev, e); }
+            return if e.contains("space") || e.contains("inodes") { -28 } else { -5 };
+        }
+        self.last_err.store(0, Ordering::Relaxed);
+        if matches!(what, What::All) && super::persist::GEN.load(Ordering::Relaxed) == gen { self.saved_gen.store(gen, Ordering::Relaxed); }
+        if matches!(what, What::All) && crate::cmdline_arg("sync.check").is_some() { check(self); }
+        0
     }
-    let res = fs.commit();
-    drop(guard);
-    ICACHE.lock().retain(|_, w| w.strong_count() > 0);
-    if let Err(e) = res {
-        crate::klog!("\x1b[31mext3: commit failed: {}\x1b[0m", e);
-        return -5;
+
+    /// Some pages of one large file, without a commit.
+    fn write_part(&self, n: &Arc<Node>) {
+        let _l = self.sync.lock();
+        let mut guard = self.fs.lock();
+        if guard.read_only() { return; }
+        let mut cx = Ctx { d: self, err: None, files: 0, dirs: 0 };
+        sync_leaf(guard.as_mut(), n, 0, PIECE, &mut cx);
+        drop(guard);
+        n.inner.lock().list();
     }
-    if let Some(e) = cx.err {
-        // report once per distinct failure burst
-        if LAST_SYNC_ERR.swap(gen, Ordering::Relaxed) == 0 { crate::klog!("\x1b[31mext3: sync incomplete: {}\x1b[0m", e); }
-        return if e.contains("space") || e.contains("inodes") { -28 } else { -5 };
+
+    /// Has anything changed since the last sync?
+    pub fn dirty(&self) -> bool { super::persist::GEN.load(Ordering::Relaxed) != self.saved_gen.load(Ordering::Relaxed) }
+    pub fn space(&self) -> Space { self.fs.lock().space() }
+    pub fn magic(&self) -> i64 { self.fs.lock().magic() }
+    pub fn describe(&self) -> String { self.fs.lock().describe() }
+    pub fn read_only(&self) -> bool { self.fs.lock().read_only() }
+
+    /// The last mount of it is gone.
+    pub fn close(&self) {
+        DISKS.lock().retain(|d| d.id != self.id);
+        *self.root.lock() = None;
     }
-    LAST_SYNC_ERR.store(0, Ordering::Relaxed);
-    if super::persist::GEN.load(Ordering::Relaxed) == gen { SAVED_GEN.store(gen, Ordering::Relaxed); }
-    let mut freed = 0usize;
-    if evict(&root, false, &mut freed) > cache_budget() { evict(&root, true, &mut freed); }
-    trim_pages();
-    0
 }
 
-/// Drop cached file data when it is over the budget (sync with nothing to
-/// write).
+/// Show the file system `fs` through the VFS: the disk and its root.
+pub fn open(id: u16, mut fs: Box<dyn DiskFs>) -> Result<(Arc<Disk>, Arc<Node>), &'static str> {
+    let icache = Mutex::new(BTreeMap::new());
+    let ino = fs.root();
+    let root = node_for(id, &icache, fs.as_mut(), ino)?;
+    let d = Arc::new(Disk { id, fs: Mutex::new(fs), root: Mutex::new(Some(root.clone())), icache, orphans: Mutex::new(Vec::new()),
+        free_inos: Mutex::new(Vec::new()), hidden: Mutex::new(BTreeMap::new()), broken: Mutex::new(BTreeSet::new()),
+        saved_gen: AtomicU64::new(super::persist::GEN.load(Ordering::Relaxed)), last_err: AtomicU64::new(0), sync: Mutex::new(()), icache_max: core::sync::atomic::AtomicUsize::new(1024) });
+    DISKS.lock().push(d.clone());
+    Ok((d, root))
+}
+
+/// Write back the installed root.
+pub fn sync() -> i64 {
+    let Some(d) = disk(0) else { return 0 };
+    let r = d.sync();
+    if r == 0 { trim(); }
+    r
+}
+
+/// Too much waits in memory. Some of it is written and the program that
+/// writes goes on; all of it at once would hold up everybody.
+pub fn sync_disks() {
+    let l: Vec<Arc<Disk>> = DISKS.lock().clone();
+    for d in l { d.write(What::Pages(PIECE)); }
+}
+
+/// Pages of files written before others get their turn at the kernel (512 KiB).
+const PIECE: usize = 128;
+
+/// Before a sync: is there so much to write (all, or this file) that it is
+/// better done in pieces? Then one has been written, and the call is made
+/// again after others had their turn.
+pub fn piece(n: Option<&Arc<Node>>) -> bool {
+    let (dirty, vol) = match n {
+        Some(n) => { let g = n.inner.lock(); (match &g.kind { Kind::Shm(o) if g.on_disk && g.disk != 0 => o.dirty_pages(), _ => 0 }, Some(g.vol)) }
+        None => (shm::DIRTY.load(Ordering::Relaxed), None),
+    };
+    if dirty <= 2 * PIECE { return false; }
+    let l: Vec<Arc<Disk>> = DISKS.lock().iter().filter(|d| vol.is_none_or(|v| v == d.id)).cloned().collect();
+    match n {
+        Some(n) => { for d in l { d.write_part(n); } }
+        None => for d in l { d.write(What::Pages(PIECE)); },
+    }
+    let after = match n { Some(n) => { let g = n.inner.lock(); match &g.kind { Kind::Shm(o) => o.dirty_pages(), _ => 0 } } None => shm::DIRTY.load(Ordering::Relaxed) };
+    after < dirty // (else it does not work this way)
+}
+
+/// fsync: this file, or this directory with what is in it.
+pub fn sync_node(n: &Arc<Node>) -> i64 {
+    let vol = {
+        let g = n.inner.lock();
+        if !g.on_disk { return 0; }
+        if g.disk != 0 && g.ver == g.saved_ver && !matches!(&g.kind, Kind::Shm(o) if o.has_dirty()) { return 0; }
+        g.vol
+    };
+    disk(vol).map_or(0, |d| d.write(What::Node(n)))
+}
+
+/// msync of a mapped file.
+pub fn sync_object(o: &ShmObj) -> i64 {
+    let k = o.key();
+    if k == 0 { return super::persist::sync(false); }
+    let n = disk((k >> 40) as u16).and_then(|d| { let n = d.icache.lock().get(&(k as u32)).and_then(|w| w.upgrade()); n });
+    n.map_or(0, |n| sync_node(&n))
+}
+
+/// Drop cached file data when it is over the budget.
 pub fn trim() {
-    if !mounted() { return; }
-    let root = vfs::root();
+    // (this looks at every file)
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = crate::arch::pit::uptime_ms();
+    if now.saturating_sub(LAST.load(Ordering::Relaxed)) < 30_000 && !crate::mm::pmm::short() { return; }
+    LAST.store(now, Ordering::Relaxed);
     let mut freed = 0usize;
-    if evict(&root, false, &mut freed) > cache_budget() { evict(&root, true, &mut freed); }
+    if evict(false, &mut freed) > cache_budget() { evict(true, &mut freed); }
     trim_pages();
 }
 
@@ -559,10 +791,30 @@ pub fn relieve() {
     if crate::mm::paging::take_out_of_memory() { crate::proc::kill_largest(); }
     if !crate::mm::pmm::short() { return; }
     let now = crate::arch::pit::uptime_ms();
-    if now.saturating_sub(LAST.load(Ordering::Relaxed)) < 1000 { return; }
-    LAST.store(now, Ordering::Relaxed);
-    reclaim();
+    if now.saturating_sub(LAST.load(Ordering::Relaxed)) >= 1000 {
+        LAST.store(now, Ordering::Relaxed);
+        reclaim();
+        if !crate::mm::pmm::short() { return; }
+    }
+    // (no page of the program is in use by the kernel here)
+    crate::mm::swap::make_room(1024, true);
 }
+
+/// Where a file lies on its device, page by page, for swap. It is on the disk
+/// then, and whole.
+pub fn extents(node: &Arc<Node>) -> Result<(usize, Vec<crate::mm::swap::Extent>), &'static str> {
+    let (vol, on_disk) = { let g = node.inner.lock(); (g.vol, g.on_disk) };
+    let d = disk(vol).filter(|_| on_disk).ok_or("not a file on a disk")?;
+    if d.sync() != 0 { return Err("the file system cannot be written"); }
+    let ino = node.inner.lock().disk;
+    if ino == 0 { return Err("not a file on a disk"); }
+    let mut fs = d.fs.lock();
+    let l = fs.extents(ino)?;
+    Ok((fs.dev(), l))
+}
+
+/// Is a file system mounted from `dev`?
+pub fn on_device(dev: usize) -> bool { DISKS.lock().iter().any(|d| d.fs.lock().dev() == dev) }
 
 /// Memory is short: drop the data of every clean file nobody has open.
 /// Returns the bytes freed.
@@ -575,9 +827,8 @@ pub fn reclaim() -> usize {
     let start = crate::arch::pit::uptime_us();
     if start < NOT_BEFORE.load(Ordering::Relaxed) { return 0; }
     // installed root: clean files read from disk; live system: files still in the boot image
-    let root = vfs::root();
     let mut freed = 0usize;
-    evict(&root, true, &mut freed);
+    evict(true, &mut freed);
     freed += reclaim_pages(usize::MAX) * 4096 + super::image::shrink();
     let end = crate::arch::pit::uptime_us();
     let little = (freed as u64) < crate::mm::pmm::stats().0 * 4096 / 256;
@@ -585,31 +836,28 @@ pub fn reclaim() -> usize {
     freed
 }
 
-pub fn dirty() -> bool { super::persist::GEN.load(Ordering::Relaxed) != SAVED_GEN.load(Ordering::Relaxed) }
+pub fn dirty() -> bool { disk(0).is_some_and(|d| d.dirty()) }
 
 pub fn status() -> String {
-    let dev = FS.lock().as_ref().map(|f| f.dev);
-    let Some(d) = dev else { return String::from("device=none\n") };
-    let g = FS.lock();
-    let f = g.as_ref().unwrap();
-    alloc::format!("device=/dev/{}\nfs=ext3\nuuid={}\nlabel={}\nblock_size={}\nblocks={}\nfree_blocks={}\ninodes={}\nfree_inodes={}\njournal_blocks={}\ndirty={}\n",
-        block::name(d), f.uuid_string(), f.label, f.bs, f.blocks, f.free_blocks, f.inodes, f.free_inodes, f.journal_blocks(), dirty())
+    let Some(d) = disk(0) else { return String::from("device=none\n") };
+    let f = d.fs.lock();
+    alloc::format!("device=/dev/{}\n{}dirty={}\n", block::name(f.dev()), f.describe(), d.dirty())
 }
 
-/// statfs numbers: (block size, blocks, free blocks, inodes, free inodes).
-pub fn statfs() -> Option<(u64, u64, u64, u64, u64)> {
-    FS.lock().as_ref().map(|f| (f.bs as u64, f.blocks as u64, f.free_blocks, f.inodes as u64, f.free_inodes as u64))
-}
+/// The type of the installed root ("ext4").
+pub fn root_type() -> &'static str { disk(0).map_or("ext4", |d| d.fs.lock().name()) }
+
+/// Numbers of the installed root for statfs.
+pub fn statfs() -> Option<Space> { disk(0).map(|d| d.space()) }
 
 // ------------------------------------------------------------ mount
 
 /// Mount `dev` as the root filesystem. The RAM trees already set up under
 /// the current root (/dev, /proc, /sys) move over to the new root.
 pub fn mount_root(dev: usize) -> Result<(usize, usize), &'static str> {
-    let mut fs = Fs::mount(dev)?;
-    let root = node_for(&mut fs, ext2::ROOT_INO)?;
-    let (files, groups) = (fs.inodes - fs.free_inodes, fs.groups);
-    *FS.lock() = Some(fs);
+    let fs = Fs::mount(dev)?;
+    let files = fs.inodes - fs.free_inodes;
+    let (_, root) = open(0, Box::new(fs))?;
     MOUNTED.store(true, Ordering::Relaxed);
     vfs::ensure(&root);
     let old = vfs::root();
@@ -629,7 +877,6 @@ pub fn mount_root(dev: usize) -> Result<(usize, usize), &'static str> {
     }
     if let Ok(n) = vfs::lookup("/tmp", true) { n.inner.lock().mode = 0o1777; }
     if let Ok(n) = vfs::lookup("/var/tmp", true) { n.inner.lock().mode = 0o1777; }
-    let _ = groups;
     // write the directories created above
     let _ = sync();
     Ok((files as usize, block::size(dev) as usize))
@@ -651,7 +898,7 @@ fn cstr(f: &[u8]) -> String { let n = f.iter().position(|&c| c == 0).unwrap_or(f
 struct Pop { ino: BTreeMap<String, u32>, kids: BTreeMap<u32, BTreeMap<String, (u32, u8)>>, parent: BTreeMap<u32, u32>, links: BTreeMap<u32, u16> }
 
 impl Pop {
-    fn dir_of(&mut self, fs: &mut Fs, path: &str, now: u32) -> ext2::R<u32> {
+    fn dir_of(&mut self, fs: &mut Fs, path: &str, now: u64) -> ext2::R<u32> {
         if path == "/" { return Ok(ext2::ROOT_INO); }
         if let Some(&i) = self.ino.get(path) { return Ok(i); }
         let (p, name) = vfs::split_parent(path);
@@ -688,7 +935,7 @@ impl Pop {
 /// Write the files of a ustar image (as made by persist::build_image) into
 /// the freshly made filesystem on `dev`.
 fn populate(fs: &mut Fs, img: &[u8]) -> ext2::R<(usize, u64)> {
-    let now = crate::time::now() as u32;
+    let now = crate::time::now();
     let mut p = Pop { ino: BTreeMap::new(), kids: BTreeMap::new(), parent: BTreeMap::new(), links: BTreeMap::new() };
     p.kids.insert(ext2::ROOT_INO, BTreeMap::new());
     p.ino.insert(String::from("/lost+found"), 11);
@@ -708,7 +955,7 @@ fn populate(fs: &mut Fs, img: &[u8]) -> ext2::R<(usize, u64)> {
         let mode = (octal(&h[100..108]) as u32 & 0o7777) as u16;
         let uid = octal(&h[108..116]) as u32;
         let gid = octal(&h[116..124]) as u32;
-        let mtime = octal(&h[136..148]) as u32;
+        let mtime = octal(&h[136..148]);
         let mut name = String::new();
         if &h[257..262] == b"ustar" { let pre = cstr(&h[345..500]); if !pre.is_empty() { name.push_str(&pre); name.push('/'); } }
         name.push_str(&cstr(&h[0..100]));
@@ -782,7 +1029,7 @@ fn populate(fs: &mut Fs, img: &[u8]) -> ext2::R<(usize, u64)> {
             }
             _ => {}
         }
-        if bytes >> 26 != last_report { last_report = bytes >> 26; crate::klog!("ext3: {} files, {} MiB written", files, bytes >> 20); }
+        if bytes >> 26 != last_report { last_report = bytes >> 26; crate::klog!("ext4: {} files, {} MiB written", files, bytes >> 20); }
     }
     // directory contents and link counts
     let dirs: Vec<u32> = p.kids.keys().copied().collect();
@@ -807,24 +1054,24 @@ fn format_with(dev: usize, img: &[u8]) -> Result<(usize, u64), &'static str> {
 }
 
 /// Install the running system (+ overlay, see persist::build_image) on `dev`
-/// as a new ext3 root filesystem.
+/// as a new ext4 root filesystem.
 pub fn install(dev: usize, overlay: Option<&str>) -> i64 {
     if block::size(dev) < 256 << 20 { return -28; }
-    if mounted() && FS.lock().as_ref().map(|f| f.dev) == Some(dev) { return -16; }
+    if DISKS.lock().iter().any(|d| d.fs.lock().dev() == dev) { return -16; }
     let img = super::persist::build_image_refs(overlay);
-    crate::klog!("ext3: installing the system ({} MiB) on /dev/{}", img.len() >> 20, block::name(dev));
+    crate::klog!("ext4: installing the system ({} MiB) on /dev/{}", img.len() >> 20, block::name(dev));
     match format_with(dev, &img) {
-        Ok((files, bytes)) => { crate::klog!("ext3: installed {} files ({} MiB)", files, bytes >> 20); 0 }
-        Err(e) => { crate::klog!("\x1b[31mext3: install failed: {}\x1b[0m", e); if e.contains("space") || e.contains("inodes") { -28 } else { -5 } }
+        Ok((files, bytes)) => { crate::klog!("ext4: installed {} files ({} MiB)", files, bytes >> 20); 0 }
+        Err(e) => { crate::klog!("\x1b[31mext4: install failed: {}\x1b[0m", e); if e.contains("space") || e.contains("inodes") { -28 } else { -5 } }
     }
 }
 
 /// Turn a partition holding an old FreeTNU root image (already loaded into
-/// the RAM tree) into an ext3 filesystem with the same contents.
+/// the RAM tree) into an ext4 filesystem with the same contents.
 pub fn convert_legacy(dev: usize) -> Result<(), &'static str> {
     let img = super::persist::build_image(None);
-    crate::klog!("ext3: converting the root image on /dev/{} ({} MiB) to an ext3 filesystem; do not power off", block::name(dev), img.len() >> 20);
+    crate::klog!("ext4: converting the root image on /dev/{} ({} MiB) to ext4; do not power off", block::name(dev), img.len() >> 20);
     format_with(dev, &img)?;
-    crate::klog!("ext3: conversion done");
+    crate::klog!("ext4: conversion done");
     Ok(())
 }

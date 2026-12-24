@@ -66,6 +66,12 @@ pub fn init_cpu(cpu: usize) {
     load(cpu, (st.as_ptr() as u64 + 15) & !0xF);
 }
 
+/// A processor starts again after suspend to RAM: the tables it had.
+pub fn reload(cpu: usize) {
+    let first = unsafe { (*(&raw const TSS))[cpu].0.ist[0] };
+    load(cpu, first - IST_SIZE as u64);
+}
+
 fn load(cpu: usize, stacks: u64) {
     unsafe {
         let gdt = &raw mut (*(&raw mut GDT))[cpu].0;

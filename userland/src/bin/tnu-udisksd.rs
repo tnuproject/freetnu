@@ -189,7 +189,7 @@ fn block_ifaces(devs: &[Dev], d: &Dev) -> Vec<(&'static str, Vec<(&'static str, 
 }
 
 fn mgr_props() -> Vec<(&'static str, Val)> {
-    vec![("Version", s("2.10.1")), ("SupportedFilesystems", as_(&["vfat", "exfat", "ext2", "ext3", "ext4"])),
+    vec![("Version", s("2.10.1")), ("SupportedFilesystems", as_(&["vfat", "exfat", "ext2", "ext3", "ext4", "ntfs"])),
         ("SupportedEncryptionTypes", as_(&[])), ("DefaultEncryptionType", s(""))]
 }
 

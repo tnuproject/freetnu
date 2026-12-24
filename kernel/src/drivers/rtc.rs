@@ -1,5 +1,6 @@
 //! CMOS real time clock -> UNIX time.
 use crate::arch::cpu::{inb, outb};
+use core::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
 
 fn read(reg: u8) -> u8 { unsafe { outb(0x70, reg); inb(0x71) } }
 fn updating() -> bool { read(0x0A) & 0x80 != 0 }
@@ -24,6 +25,39 @@ pub fn unix_time() -> u64 {
     if b & 0x02 == 0 && h & 0x80 != 0 { h = ((h & 0x7F) + 12) % 24; }
     let year = 2000 + y as i64;
     days_from_civil(year, mo as i64, d as i64) as u64 * 86400 + h as u64 * 3600 + m as u64 * 60 + s as u64
+}
+
+/// The CMOS register with the alarm's day of the month (FADT; 0: none).
+pub static ALARM_DAY: AtomicU8 = AtomicU8::new(0);
+static ALARM: AtomicU64 = AtomicU64::new(0);
+/// When the alarm goes off (UNIX time; 0: not set).
+pub fn alarm() -> u64 { ALARM.load(Relaxed) }
+
+/// Set the clock's alarm, which can wake the machine up; 0 turns it off.
+/// False: too far away for this clock.
+pub fn set_alarm(t: u64) -> bool {
+    let day_reg = ALARM_DAY.load(Relaxed);
+    let b = read(0x0B) & !0x20;
+    unsafe { outb(0x70, 0x0B); outb(0x71, b); }
+    let _ = read(0x0C); // clears what is pending
+    ALARM.store(0, Relaxed);
+    if t == 0 { return true; }
+    let now = unix_time();
+    if t <= now || t - now >= if day_reg == 0 { 86400 } else { 28 * 86400 } { return false; }
+    let enc = |v: u8| if b & 0x04 == 0 { (v / 10) << 4 | v % 10 } else { v };
+    let (secs, h24) = (t % 86400, (t % 86400 / 3600) as u8);
+    let h = if b & 0x02 != 0 { enc(h24) } else { enc(if h24 % 12 == 0 { 12 } else { h24 % 12 }) | if h24 >= 12 { 0x80 } else { 0 } };
+    unsafe {
+        for (r, v) in [(1, enc((secs % 60) as u8)), (3, enc((secs / 60 % 60) as u8)), (5, h)] { outb(0x70, r); outb(0x71, v); }
+        if day_reg != 0 {
+            let d = enc(civil_from_days((t / 86400) as i64).2 as u8);
+            let old = read(day_reg);
+            outb(0x70, day_reg); outb(0x71, old & 0xC0 | d);
+        }
+        outb(0x70, 0x0B); outb(0x71, b | 0x20);
+    }
+    ALARM.store(t, Relaxed);
+    true
 }
 
 /// Write UNIX time (UTC) to the CMOS clock, in the format it already uses.

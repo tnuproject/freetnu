@@ -57,7 +57,7 @@ pub fn build(c: &Config, t: &Target, root: &str, config_file: Option<&str>) -> R
 fn base(c: &Config, o: &mut Out) -> Result<(), String> {
     o.put("/etc/hostname", &format!("{}\n", c.hostname), 0o644)?;
     tnu::time::set_zone(o.root, &c.timezone).map_err(|e| format!("time zone {}: {}", c.timezone, sys::strerror(e)))?;
-    o.put("/etc/fstab", "# / is an ext3 filesystem on the FreeTNU partition (mounted by the kernel\n# from root= on the boot command line; changes are committed every few seconds).\n# <device>              <mount>  <type>\nPARTLABEL=FreeTNU       /        ext3    defaults  0 1\nPARTLABEL=ESP           /boot/efi vfat   noauto    0 2\n", 0o644)?;
+    o.put("/etc/fstab", "# / is an ext4 filesystem on the FreeTNU partition (mounted by the kernel\n# from root= on the boot command line; changes are committed every few seconds).\n# <device>              <mount>  <type>\nPARTLABEL=FreeTNU       /        ext3    defaults  0 1\nPARTLABEL=ESP           /boot/efi vfat   noauto    0 2\n", 0o644)?;
     for p in tnu::setup::INSTALLED_FORMS {
         let f = format!("/{}", p);
         let t = live(&f);

@@ -32,6 +32,13 @@ impl Queue {
         Some(Queue { sq: Dma::new(QD as usize * 64)?, cq: Dma::new(QD as usize * 16)?, tail: 0, head: 0, phase: 1,
             sq_db: mmio + 0x1000 + (2 * qid) * (4 << dstrd), cq_db: mmio + 0x1000 + (2 * qid + 1) * (4 << dstrd), cid: 0 })
     }
+    /// As new: the controller was reset.
+    fn clear(&mut self) {
+        let (s, c) = (self.sq.len, self.cq.len);
+        self.sq.slice_mut(0, s).fill(0);
+        self.cq.slice_mut(0, c).fill(0);
+        (self.tail, self.head, self.phase, self.cid) = (0, 0, 1, 0);
+    }
     /// Submit and poll for the completion; returns the status field (0 = success) and dword 0.
     fn submit(&mut self, mut cmd: [u32; 16], ms: u64) -> Option<(u16, u32)> {
         self.cid = self.cid.wrapping_add(1);
@@ -62,7 +69,7 @@ impl Queue {
     }
 }
 
-pub struct Ctrl { admin: Queue, io: Queue, buf: Dma, prp: Dma, max_xfer: usize }
+pub struct Ctrl { admin: Queue, io: Queue, buf: Dma, prp: Dma, max_xfer: usize, mmio: u64, to_ms: u64, pci: PciDevice, off: bool }
 unsafe impl Send for Ctrl {}
 
 pub struct NvmeNs { ctrl: Arc<Mutex<Ctrl>>, nsid: u32, sectors: u64, ss: usize, model: String, serial: String }
@@ -72,6 +79,52 @@ pub fn probe() {
     for d in devs { unsafe { attach(&d); } }
     if pci::DEVICES.lock().iter().any(|d| d.vendor == 0x8086 && matches!(d.device, 0x201D | 0x467F | 0x4C3D | 0x7D0B | 0x9A0B | 0xA77F | 0xAD0B | 0x0B26 | 0x28C0)) {
         crate::klog!("nvme: Intel VMD controller present: NVMe drives behind it are hidden; disable VMD (\"RST\") in the firmware setup");
+    }
+}
+
+/// Reset the controller and start it with the admin queue.
+fn enable_ctrl(d: &PciDevice, mmio: u64, to_ms: u64, admin: &Queue) -> bool {
+    w32(mmio + 0x14, r32(mmio + 0x14) & !1);
+    if !wait(|| r32(mmio + 0x1C) & 1 == 0, to_ms) { crate::klog!("nvme {:02x}:{:02x}.{}: reset timed out", d.bus, d.dev, d.func); return false; }
+    w32(mmio + 0x24, ((QD as u32 - 1) << 16) | (QD as u32 - 1));
+    w64(mmio + 0x28, admin.sq.phys);
+    w64(mmio + 0x30, admin.cq.phys);
+    w32(mmio + 0x0C, 0xFFFF_FFFF); // mask interrupts
+    w32(mmio + 0x14, 1 | (6 << 16) | (4 << 20));
+    if !wait(|| r32(mmio + 0x1C) & 3 != 0, to_ms) || r32(mmio + 0x1C) & 2 != 0 {
+        crate::klog!("nvme {:02x}:{:02x}.{}: controller failed to become ready (CSTS {:#x})", d.bus, d.dev, d.func, r32(mmio + 0x1C)); return false;
+    }
+    true
+}
+
+fn io_queues(admin: &mut Queue, io: &Queue) -> bool {
+    let mut c = [0u32; 16];
+    c[0] = 0x05; c[6] = io.cq.phys as u32; c[7] = (io.cq.phys >> 32) as u32; c[10] = ((QD as u32 - 1) << 16) | 1; c[11] = 1;
+    if !matches!(admin.submit(c, 2000), Some((0, _))) { crate::klog!("nvme: create I/O CQ failed"); return false; }
+    let mut c = [0u32; 16];
+    c[0] = 0x01; c[6] = io.sq.phys as u32; c[7] = (io.sq.phys >> 32) as u32; c[10] = ((QD as u32 - 1) << 16) | 1; c[11] = (1 << 16) | 1;
+    if !matches!(admin.submit(c, 2000), Some((0, _))) { crate::klog!("nvme: create I/O SQ failed"); return false; }
+    true
+}
+
+impl Ctrl {
+    /// An orderly shutdown (CC.SHN), then D3.
+    fn stop(&mut self) {
+        if self.off { return; }
+        self.off = true;
+        let m = self.mmio;
+        w32(m + 0x14, r32(m + 0x14) & !(3 << 14) | 1 << 14);
+        if !wait(|| r32(m + 0x1C) >> 2 & 3 == 2, 5000) { crate::klog!("nvme: no answer to the shutdown"); }
+        crate::drivers::gpu::set_power(&self.pci, 3);
+    }
+    fn start(&mut self) {
+        if !self.off { return; }
+        self.off = false;
+        if crate::drivers::gpu::power_state(&self.pci).unwrap_or(0) != 0 { crate::drivers::gpu::set_power(&self.pci, 0); }
+        enable(&self.pci);
+        self.admin.clear();
+        self.io.clear();
+        if !enable_ctrl(&self.pci, self.mmio, self.to_ms, &self.admin) || !io_queues(&mut self.admin, &self.io) { crate::klog!("nvme: the drive does not come back"); }
     }
 }
 
@@ -85,18 +138,8 @@ unsafe fn attach(d: &PciDevice) {
     let to_ms = (((cap >> 24) & 0xFF) * 500).clamp(500, 10_000);
     let vs = r32(mmio + 8);
     if (cap >> 48) & 0xF != 0 { crate::klog!("nvme: controller does not support 4 KiB pages"); return; }
-    // disable
-    w32(mmio + 0x14, r32(mmio + 0x14) & !1);
-    if !wait(|| r32(mmio + 0x1C) & 1 == 0, to_ms) { crate::klog!("nvme {:02x}:{:02x}.{}: reset timed out", d.bus, d.dev, d.func); return; }
     let Some(mut admin) = Queue::new(mmio, 0, dstrd) else { return };
-    w32(mmio + 0x24, ((QD as u32 - 1) << 16) | (QD as u32 - 1));
-    w64(mmio + 0x28, admin.sq.phys);
-    w64(mmio + 0x30, admin.cq.phys);
-    w32(mmio + 0x0C, 0xFFFF_FFFF); // mask interrupts
-    w32(mmio + 0x14, 1 | (6 << 16) | (4 << 20));
-    if !wait(|| r32(mmio + 0x1C) & 3 != 0, to_ms) || r32(mmio + 0x1C) & 2 != 0 {
-        crate::klog!("nvme {:02x}:{:02x}.{}: controller failed to become ready (CSTS {:#x})", d.bus, d.dev, d.func, r32(mmio + 0x1C)); return;
-    }
+    if !enable_ctrl(d, mmio, to_ms, &admin) { return; }
     let Some(buf) = Dma::new(XFER) else { return };
     let Some(prp) = Dma::new(4096) else { return };
     // identify controller
@@ -112,13 +155,8 @@ unsafe fn attach(d: &PciDevice) {
     crate::klog!("nvme {:02x}:{:02x}.{}: {} (NVMe {}.{}), {} namespace(s)", d.bus, d.dev, d.func, model, vs >> 16, (vs >> 8) & 0xFF, nn);
     // I/O queues (qid 1)
     let Some(io) = Queue::new(mmio, 1, dstrd) else { return };
-    let mut c = [0u32; 16];
-    c[0] = 0x05; c[6] = io.cq.phys as u32; c[7] = (io.cq.phys >> 32) as u32; c[10] = ((QD as u32 - 1) << 16) | 1; c[11] = 1;
-    if !matches!(admin.submit(c, 2000), Some((0, _))) { crate::klog!("nvme: create I/O CQ failed"); return; }
-    let mut c = [0u32; 16];
-    c[0] = 0x01; c[6] = io.sq.phys as u32; c[7] = (io.sq.phys >> 32) as u32; c[10] = ((QD as u32 - 1) << 16) | 1; c[11] = (1 << 16) | 1;
-    if !matches!(admin.submit(c, 2000), Some((0, _))) { crate::klog!("nvme: create I/O SQ failed"); return; }
-    let ctrl = Arc::new(Mutex::new(Ctrl { admin, io, buf, prp, max_xfer }));
+    if !io_queues(&mut admin, &io) { return; }
+    let ctrl = Arc::new(Mutex::new(Ctrl { admin, io, buf, prp, max_xfer, mmio, to_ms, pci: *d, off: false }));
     for nsid in 1..=nn.min(8) {
         let mut g = ctrl.lock();
         let mut c = [0u32; 16];
@@ -162,6 +200,8 @@ impl NvmeNs {
 }
 
 impl Disk for NvmeNs {
+    fn suspend(&mut self) { if !self.ctrl.lock().off { self.flush(); } self.ctrl.lock().stop(); }
+    fn resume(&mut self, _lost: bool) { self.ctrl.lock().start(); }
     fn sector_size(&self) -> usize { self.ss }
     fn sectors(&self) -> u64 { self.sectors }
     fn max_xfer(&self) -> usize { self.ctrl.lock().max_xfer }

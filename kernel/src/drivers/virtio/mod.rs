@@ -611,3 +611,7 @@ pub fn init() {
 pub fn tick() {
     rng::tick();
 }
+
+/// Disks and network cards have ways of their own (block::, NetDriver).
+pub fn suspend() {}
+pub fn resume() { rng::resume(); }

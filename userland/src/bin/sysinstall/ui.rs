@@ -113,7 +113,7 @@ impl Ui {
             "server" => "This medium installs a server: accounts, network, remote access, the services you choose and a firewall.\n\n",
             _ => "This medium installs a small text system, a server or a desktop; what is not on the medium comes from the network.\n\n",
         };
-        let text = format!("Welcome to FreeTNU {}!\n\n{}One disk is erased: it gets a boot partition and a root partition with a journaled file system (ext4 extents, ext3 journal). Nothing is written before you confirm the summary at the end.", self.ver, what);
+        let text = format!("Welcome to FreeTNU {}!\n\n{}One disk is erased: it gets a boot partition and a root partition with a journaled file system (ext4). Nothing is written before you confirm the summary at the end.", self.ver, what);
         match self.msg("Welcome", &text, &["Install", "Shell", "Exit"]) {
             Some(0) => Next,
             Some(1) => {

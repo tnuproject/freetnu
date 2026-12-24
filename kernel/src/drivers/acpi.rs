@@ -36,6 +36,17 @@ static PM1_EVT_LEN: AtomicU8 = AtomicU8::new(0);
 static RESET_VAL: AtomicU8 = AtomicU8::new(0);
 static SLP_A: AtomicU16 = AtomicU16::new(0xffff);
 static SLP_B: AtomicU16 = AtomicU16::new(0xffff);
+static SLP3_A: AtomicU16 = AtomicU16::new(0xffff);
+static SLP3_B: AtomicU16 = AtomicU16::new(0xffff);
+/// the firmware control structure, which takes the wake-up address
+static FACS: AtomicU64 = AtomicU64::new(0);
+/// general purpose events: status registers, then as many enable registers
+static GPE0: Reg = Reg::new();
+static GPE1: Reg = Reg::new();
+static GPE0_LEN: AtomicU8 = AtomicU8::new(0);
+static GPE1_LEN: AtomicU8 = AtomicU8::new(0);
+static GPE1_BASE: AtomicU8 = AtomicU8::new(0);
+static FLAGS: AtomicU32 = AtomicU32::new(0);
 static SMI_CMD: AtomicU32 = AtomicU32::new(0);
 static ACPI_ENABLE: AtomicU8 = AtomicU8::new(0);
 static HW_REDUCED: AtomicBool = AtomicBool::new(false);
@@ -106,9 +117,11 @@ pub fn init(rsdp_addr: u64) -> Option<(u8, usize)> {
         }
         if dsdt != 0 { DSDT.store(dsdt, Relaxed); }
         // \_S5 is normally in the DSDT, sometimes in an SSDT
-        let mut found = dsdt != 0 && find_s5(dsdt);
-        for t in ssdts { if found { break; } found = find_s5(t); }
-        if !found { crate::klog!("ACPI: no \\_S5 package found: poweroff will use EFI or fall back"); }
+        let find = |name| core::iter::once(dsdt).chain(ssdts.iter().copied()).filter(|t| *t != 0).find_map(|t| find_sleep(t, name));
+        if let Some((a, b)) = find(b"_S3_") { SLP3_A.store(a, Relaxed); SLP3_B.store(b, Relaxed); }
+        let found = find(b"_S5_");
+        if let Some((a, b)) = found { SLP_A.store(a, Relaxed); SLP_B.store(b, Relaxed); }
+        if found.is_none() { crate::klog!("ACPI: no \\_S5 package found: poweroff will use EFI or fall back"); }
         enable_power_button();
         Some((rev, n))
     }
@@ -143,9 +156,19 @@ unsafe fn parse_fadt(f: u64) -> u64 {
         let g = gas_at(f + 116);
         if g.addr != 0 && (flags & (1 << 10) != 0 || g.space <= 2) { RESET.set(g); RESET_VAL.store(rd(f + 128), Relaxed); }
     }
+    FLAGS.store(flags, Relaxed);
+    GPE0.set(io16(rd::<u32>(f + 80)));
+    GPE1.set(io16(rd::<u32>(f + 84)));
+    GPE0_LEN.store(rd(f + 92), Relaxed);
+    GPE1_LEN.store(rd(f + 93), Relaxed);
+    GPE1_BASE.store(rd(f + 94), Relaxed);
+    let xfacs: u64 = if flen >= 140 { rd(f + 132) } else { 0 };
+    let facs = if xfacs != 0 { xfacs } else { rd::<u32>(f + 36) as u64 };
+    if facs != 0 { map_phys(facs, 64, false); if rd::<[u8; 4]>(facs) == *b"FACS" { FACS.store(facs, Relaxed); } }
+    super::rtc::ALARM_DAY.store(rd::<u8>(f + 106), Relaxed);
     // 64-bit X_ registers win when present
     let mut x = |off: u32, r: &Reg| { if at(off) { let g = gas_at(f + off as u64); if g.addr != 0 && g.space <= 1 { r.set(g); } } };
-    x(148, &PM1A_EVT); x(160, &PM1B_EVT); x(172, &PM1A_CNT); x(184, &PM1B_CNT);
+    x(220, &GPE0); x(232, &GPE1); x(148, &PM1A_EVT); x(160, &PM1B_EVT); x(172, &PM1A_CNT); x(184, &PM1B_CNT);
     if flags & (1 << 20) != 0 {
         HW_REDUCED.store(true, Relaxed);
         if at(244) { let g = gas_at(f + 244); if g.addr != 0 { SLEEP_CTL.set(g); } }
@@ -172,12 +195,13 @@ unsafe fn aml_int(p: &mut u64) -> u64 {
     }
 }
 
-/// Find `Name(\_S5, Package(){a, b, ...})` in an AML table.
-unsafe fn find_s5(t: u64) -> bool {
+/// Find `Name(\_Sx, Package(){a, b, ...})` in an AML table: SLP_TYP for the
+/// two control registers.
+unsafe fn find_sleep(t: u64, name: &[u8; 4]) -> Option<(u16, u16)> {
     let len = table_len(t) as u64;
     let mut i = 36;
     while i + 8 < len {
-        if rd::<[u8; 4]>(t + i) == *b"_S5_" {
+        if rd::<[u8; 4]>(t + i) == *name {
             let b1: u8 = rd(t + i - 1);
             let b2: u8 = rd(t + i - 2);
             let named = b1 == 0x08 || ((b1 == b'\\' || b1 == b'^') && b2 == 0x08);
@@ -190,14 +214,12 @@ unsafe fn find_s5(t: u64) -> bool {
                 if count == 0 { i += 1; continue; }
                 let a = aml_int(&mut p) as u16 & 7;
                 let b = if count > 1 { aml_int(&mut p) as u16 & 7 } else { a };
-                SLP_A.store(a, Relaxed);
-                SLP_B.store(b, Relaxed);
-                return true;
+                return Some((a, b));
             }
         }
         i += 1;
     }
-    false
+    None
 }
 
 /// Switch the chipset to ACPI mode (SCI_EN), as Linux does at boot.
@@ -237,6 +259,18 @@ pub fn take_power_button() -> bool {
     true
 }
 
+/// When the machine woke up last (uptime in ms).
+static WOKE: AtomicU64 = AtomicU64::new(0);
+
+/// The machine is up again. The press that woke it is not one to turn it
+/// off, and it may show only now, or stay until somebody looks.
+pub fn woke() {
+    WOKE.store(crate::arch::pit::uptime_ms().max(1), Relaxed);
+    if !PWRBTN.load(Relaxed) { return; }
+    let evt = PM1A_EVT.get();
+    unsafe { if reg_read(evt, 16) & PWR != 0 { reg_write(evt, 16, PWR); } }
+}
+
 pub fn poll_power_button() {
     if !PWRBTN.load(Relaxed) { return; }
     let now = crate::arch::pit::ticks();
@@ -247,11 +281,26 @@ pub fn poll_power_button() {
         if reg_read(evt, 16) & (1 << 8) == 0 { return; }
         reg_write(evt, 16, 1 << 8);
     }
+    // the press that woke the machine up is not one to turn it off
+    let woke = WOKE.load(Relaxed);
+    if woke != 0 && crate::arch::pit::uptime_ms() - woke < 2000 { return; }
     if PWRBTN_PRESSED.swap(true, Relaxed) { return; }
     crate::klog!("ACPI: power button pressed, shutting down");
     if let Ok(n) = crate::fs::vfs::lookup("/run/bootd/control", true) {
         let mut g = n.inner.lock();
         if let crate::fs::vfs::Kind::File(d) = &mut g.kind { d.extend_from_slice(b"poweroff\n"); }
+    }
+}
+
+/// Write SLP_TYP, then SLP_TYP | SLP_EN (as ACPICA does).
+unsafe fn sleep_now(a: u16, b: u16) {
+    let cnt = PM1A_CNT.get();
+    for en in [0u32, 1 << 13] {
+        for (reg, typ) in [(cnt, a), (PM1B_CNT.get(), b)] {
+            if reg.addr == 0 { continue; }
+            let v = (reg_read(reg, 16) & !((7 << 10) | (1 << 13))) | ((typ as u32 & 7) << 10) | en;
+            reg_write(reg, 16, v);
+        }
     }
 }
 
@@ -263,23 +312,140 @@ unsafe fn sleep_s5() {
         if g.addr != 0 { reg_write(g, 8, (((a & 7) << 2) | (1 << 5)) as u32); }
         return;
     }
-    let cnt = PM1A_CNT.get();
-    if cnt.addr == 0 { return; }
+    if PM1A_CNT.get().addr == 0 { return; }
     acpi_mode();
-    // clear WAK_STS, then write SLP_TYP and SLP_TYP|SLP_EN (as ACPICA does)
+    // clear WAK_STS
     let evt = PM1A_EVT.get();
     if evt.addr != 0 { reg_write(evt, 16, 1 << 15); }
-    for (reg, typ) in [(cnt, a), (PM1B_CNT.get(), b)] {
-        if reg.addr == 0 { continue; }
-        let v = (reg_read(reg, 16) & !((7 << 10) | (1 << 13))) | ((typ as u32 & 7) << 10);
-        reg_write(reg, 16, v);
-    }
-    for (reg, typ) in [(cnt, a), (PM1B_CNT.get(), b)] {
-        if reg.addr == 0 { continue; }
-        let v = (reg_read(reg, 16) & !((7 << 10) | (1 << 13))) | ((typ as u32 & 7) << 10) | (1 << 13);
-        reg_write(reg, 16, v);
-    }
+    sleep_now(a, b);
     crate::arch::pit::udelay(200_000);
+}
+
+// ---------------------------------------------------------------- suspend
+
+/// PM1 events: power button, sleep button, real time clock, awake
+const PWR: u32 = 1 << 8;
+const SLPBTN: u32 = 1 << 9;
+const RTC: u32 = 1 << 10;
+const WAK: u32 = 1 << 15;
+
+pub fn has_s3() -> bool { SLP3_A.load(Relaxed) != 0xffff && FACS.load(Relaxed) != 0 && !HW_REDUCED.load(Relaxed) && PM1A_CNT.get().addr != 0 && PM1A_EVT.get().addr != 0 }
+/// The firmware prefers idle to S3 (FADT flag LOW_POWER_S0_IDLE_CAPABLE).
+pub fn prefers_idle() -> bool { FLAGS.load(Relaxed) & (1 << 21) != 0 }
+
+/// The events (GPEs) that wake the machine: of the lid and of the buttons.
+static WAKE_GPES: spin::Mutex<alloc::vec::Vec<u32>> = spin::Mutex::new(alloc::vec::Vec::new());
+static GPE_SAVED: spin::Mutex<alloc::vec::Vec<(Gas, u8)>> = spin::Mutex::new(alloc::vec::Vec::new());
+
+fn aml_call(path: &str, arg: u64) {
+    if let Err(e) = super::aml::eval_opt(path, alloc::vec![super::aml::int(arg)]) { crate::klog!("PM: {}: {}", path, e); }
+}
+
+/// Tell the firmware (`\_PTS`) and find what may wake the machine.
+pub fn prepare_to_sleep(state: u64) {
+    if !super::aml::loaded() { if let Err(e) = super::aml::load() { crate::klog!("PM: {}", e); } }
+    let mut g = WAKE_GPES.lock();
+    g.clear();
+    for d in super::laptop::wake_devices() {
+        let Ok(Some(o)) = super::aml::eval_opt(&alloc::format!("{}._PRW", d), alloc::vec::Vec::new()) else { continue };
+        if let Some(n) = super::laptop::first_int(&o) { if n < 256 { g.push(n as u32); } }
+    }
+    drop(g);
+    aml_call("\\_TTS", state);
+    aml_call("\\_PTS", state);
+}
+
+/// Every GPE enable register, with its number of the first event.
+fn gpe_enables() -> alloc::vec::Vec<(Gas, Gas, u32)> {
+    let mut v = alloc::vec::Vec::new();
+    for (r, len, base) in [(&GPE0, &GPE0_LEN, 0u32), (&GPE1, &GPE1_LEN, GPE1_BASE.load(Relaxed) as u32)] {
+        let (g, half) = (r.get(), len.load(Relaxed) as u64 / 2);
+        if g.addr == 0 { continue; }
+        for i in 0..half { v.push((Gas { addr: g.addr + i, ..g }, Gas { addr: g.addr + half + i, ..g }, base + 8 * i as u32)); }
+    }
+    v
+}
+
+/// The machine goes off; returns only when it does not. `page`: where the
+/// firmware continues, in real mode.
+pub fn enter_s3(page: u64) {
+    let facs = FACS.load(Relaxed);
+    unsafe {
+        core::ptr::write_volatile(phys_to_virt(facs + 12) as *mut u32, page as u32);
+        if rd::<u32>(facs + 4) >= 32 { core::ptr::write_unaligned(phys_to_virt(facs + 24) as *mut u64, 0); }
+        let half = (PM1_EVT_LEN.load(Relaxed) / 2) as u64;
+        for evt in [PM1A_EVT.get(), PM1B_EVT.get()] {
+            if evt.addr == 0 { continue; }
+            reg_write(evt, 16, reg_read(evt, 16)); // write 1 to clear
+            let f = FLAGS.load(Relaxed);
+            let en = if f & (1 << 4) == 0 { PWR } else { 0 } | if f & (1 << 5) == 0 { SLPBTN } else { 0 } | if super::rtc::alarm() != 0 { RTC } else { 0 };
+            reg_write(Gas { addr: evt.addr + half, ..evt }, 16, en);
+        }
+        let want = WAKE_GPES.lock().clone();
+        let mut saved = GPE_SAVED.lock();
+        saved.clear();
+        for (sts, en, first) in gpe_enables() {
+            saved.push((en, reg_read(en, 8) as u8));
+            reg_write(en, 8, 0);
+            reg_write(sts, 8, 0xFF);
+            reg_write(en, 8, want.iter().filter(|n| **n >= first && **n < first + 8).fold(0, |a, n| a | 1 << (n - first)));
+        }
+        drop(saved);
+        core::arch::asm!("wbinvd");
+        sleep_now(SLP3_A.load(Relaxed), SLP3_B.load(Relaxed));
+        // it takes a moment
+        let t = crate::arch::pit::uptime_us();
+        while reg_read(PM1A_EVT.get(), 16) & WAK == 0 && crate::arch::pit::uptime_us() - t < 2_000_000 { core::hint::spin_loop(); }
+    }
+}
+
+/// Do the registers of the power management answer?
+pub fn answers() -> bool {
+    let evt = PM1A_EVT.get();
+    evt.addr == 0 || unsafe { reg_read(evt, 16) } & 0xFFFF != 0xFFFF
+}
+
+/// Awake again (or still): events as they were, `\_WAK`. Says what woke the
+/// machine.
+pub fn awake(state: u64) -> &'static str {
+    let mut why = 0;
+    unsafe {
+        acpi_mode();
+        let half = (PM1_EVT_LEN.load(Relaxed) / 2) as u64;
+        for evt in [PM1A_EVT.get(), PM1B_EVT.get()] {
+            if evt.addr == 0 { continue; }
+            let s = reg_read(evt, 16);
+            why |= s;
+            reg_write(evt, 16, s);
+            reg_write(Gas { addr: evt.addr + half, ..evt }, 16, if PWRBTN.load(Relaxed) { PWR } else { 0 });
+        }
+        for (en, v) in GPE_SAVED.lock().drain(..) { reg_write(en, 8, v as u32); }
+    }
+    PWRBTN_PRESSED.store(false, Relaxed);
+    aml_call("\\_WAK", state);
+    if why & PWR != 0 { "power button" } else if why & RTC != 0 { "clock" } else if why & SLPBTN != 0 { "sleep button" } else { "lid, keyboard or another device" }
+}
+
+/// The platform's own low power state while everything is idle: the methods
+/// of the device PNP0D80 (Intel's and Microsoft's _DSM), which laptops
+/// without S3 want to be called.
+pub fn low_power_s0(enter: bool) {
+    use super::aml::{self, buf, int};
+    // c4eb40a0-6cd2-11e2-bcfd-0800200c9a66 and 11e00d56-ce64-47ce-837b-1f898f9aa461
+    const INTEL: [u8; 16] = [0xa0, 0x40, 0xeb, 0xc4, 0xd2, 0x6c, 0xe2, 0x11, 0xbc, 0xfd, 0x08, 0x00, 0x20, 0x0c, 0x9a, 0x66];
+    const MICROSOFT: [u8; 16] = [0x56, 0x0d, 0xe0, 0x11, 0x64, 0xce, 0xce, 0x47, 0x83, 0x7b, 0x1f, 0x89, 0x8f, 0x9a, 0xa4, 0x61];
+    let Some(path) = super::laptop::low_power_device() else { return };
+    let dsm = alloc::format!("{}._DSM", path);
+    let call = |uuid: &[u8; 16], rev: u64, f: u64| aml::eval_opt(&dsm, alloc::vec![buf(uuid), int(rev), int(f), aml::package()]);
+    let mask = |uuid: &[u8; 16], rev| call(uuid, rev, 0).ok().flatten().and_then(|o| super::laptop::first_byte(&o)).unwrap_or(0);
+    let (i, m) = (mask(&INTEL, 0), mask(&MICROSOFT, 0));
+    // screen off 3, screen on 4, entry 5, exit 6; Microsoft: 7 and 8 around them
+    let steps: &[(u64, bool)] = if enter { &[(3, true), (7, false), (5, true)] } else { &[(6, true), (8, false), (4, true)] };
+    for &(f, both) in steps {
+        if both && i & (1 << f) != 0 { let _ = call(&INTEL, 0, f); }
+        if m & (1 << f) != 0 { let _ = call(&MICROSOFT, 0, f); }
+    }
+    if enter { crate::klog!("PM: low power S0 device {} (functions {:#x}, {:#x})", path, i, m); }
 }
 
 pub fn poweroff() -> ! {

@@ -55,6 +55,7 @@ pub struct PerCpu {
     pub bsd_curproc: u64,
     pub flushed: AtomicU32,   // the count this CPU has served
     pub empty: AtomicBool,    // with the next one, write back the caches too
+    pub park: AtomicBool,     // with the next one, stop: suspend to RAM
     /// `slice_start` in µs of uptime, for the accounts (under the kernel lock)
     pub slice_us: u64,
     /// how long the task here may run while others wait (ms)
@@ -67,7 +68,7 @@ const _: () = assert!(core::mem::offset_of!(PerCpu, bsd_curproc) == 120);
 const fn blank() -> PerCpu {
     PerCpu {
         kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), slice_start: AtomicU32::new(0), slice_us: 0, slice_len: 10,
-        cr3: AtomicU64::new(0), flush: AtomicU32::new(0), flushed: AtomicU32::new(0), empty: AtomicBool::new(false), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
+        cr3: AtomicU64::new(0), flush: AtomicU32::new(0), flushed: AtomicU32::new(0), empty: AtomicBool::new(false), park: AtomicBool::new(false), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
         idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0),
         tickless_since: AtomicU64::new(0), ldt_want: AtomicU64::new(0), in_irq: 0, bsd_curproc: 0, bkl_turn: AtomicU32::new(0),
     }
@@ -139,12 +140,31 @@ pub fn bkl_enter() {
 fn bkl_wait(c: &PerCpu, me: u32) {
     let mut watch = crate::lockup::Watch::new();
     let mut n = 0u32;
+    WAITING.fetch_add(1, Ordering::Relaxed);
     while BKL.compare_exchange_weak(0, me, Ordering::Acquire, Ordering::Relaxed).is_err() {
         if c.flush.load(Ordering::Acquire) != c.flushed.load(Ordering::Relaxed) { flush_local(); }
         core::hint::spin_loop();
         n = n.wrapping_add(1);
         if n & 0xfff == 0 { watch.look(BKL.load(Ordering::Relaxed)); }
     }
+    WAITING.fetch_sub(1, Ordering::Relaxed);
+}
+static WAITING: AtomicU32 = AtomicU32::new(0);
+
+/// In the middle of long work for the current program: whoever waits for the
+/// kernel gets it first. Only where a system call holds nothing: no lock, no
+/// address it checked, nothing it remembers of what others can change.
+pub fn breathe() {
+    let c = this();
+    if WAITING.load(Ordering::Relaxed) == 0 || c.bkl_depth != 1 || c.in_irq != 0 { return; }
+    c.bkl_depth = 0;
+    BKL.store(0, Ordering::Release);
+    // (this processor has the lock in its cache, and would win every time)
+    for _ in 0..2000 {
+        if BKL.load(Ordering::Relaxed) != 0 || WAITING.load(Ordering::Relaxed) == 0 { break; }
+        core::hint::spin_loop();
+    }
+    bkl_enter();
 }
 
 /// An exception inside the kernel that returns without having taken the lock:
@@ -176,6 +196,19 @@ fn flush_local() {
     let asked = c.flush.load(Ordering::SeqCst);
     unsafe { cpu::write_cr3(cpu::read_cr3()); }
     if c.empty.swap(false, Ordering::AcqRel) { unsafe { core::arch::asm!("wbinvd"); } }
+    if c.park.load(Ordering::Acquire) {
+        super::lapic::ap_timer_stop();
+        unsafe {
+            // not on page tables that may go away
+            cpu::write_cr3(crate::mm::paging::kernel_pml4());
+            c.cr3.store(cpu::read_cr3(), Ordering::SeqCst);
+            asm!("wbinvd");
+        }
+        c.park.store(false, Ordering::Release);
+        c.flushed.store(asked, Ordering::Release);
+        c.online.store(false, Ordering::Release);
+        crate::drivers::power::park();
+    }
     let ldt = c.ldt_want.swap(0, Ordering::AcqRel);
     if ldt != 0 {
         super::gdt::set_ldt(Some(ldt));
@@ -466,18 +499,19 @@ pub fn start_aps() {
 extern "C" fn ap_main(info: *const MpInfo) -> ! {
     let lapic = unsafe { (*info).lapic_id };
     let idx = (1..count()).find(|&i| cpu(i).lapic_id == lapic).unwrap_or(0);
+    ap_run(idx, true)
+}
+
+/// An application processor, on its idle stack: everything it needs, then
+/// idle. Not `first`: again, after suspend to RAM.
+fn ap_run(idx: usize, first: bool) -> ! {
     let c = cpu(idx);
     load_modes();
-    unsafe {
-        if crate::proc::xsave_on() {
-            let x = crate::proc::xcr0();
-            asm!("xsetbv", in("ecx") 0u32, in("eax") x as u32, in("edx") (x >> 32) as u32, options(nostack));
-        }
-        asm!("fninit", options(nostack));
-        let mxcsr: u32 = 0x1F80;
-        asm!("ldmxcsr [{}]", in(reg) &mxcsr, options(nostack));
+    fpu_on();
+    if first { super::gdt::init_cpu(idx); } else {
+        super::gdt::reload(idx);
+        if let Some(m) = &*MTRRS.lock() { super::wake::mtrr_restore(m); }
     }
-    super::gdt::init_cpu(idx);
     super::idt::load();
     set_gs(c);
     super::tsc::align(idx);
@@ -488,6 +522,77 @@ extern "C" fn ap_main(info: *const MpInfo) -> ! {
     c.tickless_since.store(super::pit::uptime_us().max(1), Ordering::SeqCst);
     c.online.store(true, Ordering::Release);
     loop { cpu::sti(); cpu::hlt(); }
+}
+
+fn fpu_on() {
+    unsafe {
+        if crate::proc::xsave_on() {
+            let x = crate::proc::xcr0();
+            asm!("xsetbv", in("ecx") 0u32, in("eax") x as u32, in("edx") (x >> 32) as u32, options(nostack));
+        }
+        asm!("fninit", options(nostack));
+        let mxcsr: u32 = 0x1F80;
+        asm!("ldmxcsr [{}]", in(reg) &mxcsr, options(nostack));
+    }
+}
+
+// ---------------------------------------------------------------- suspend to RAM
+
+static MTRRS: spin::Mutex<Option<super::wake::Mtrr>> = spin::Mutex::new(None);
+
+/// Stop the other processors for good: they are idle (nothing runs on them)
+/// and start again from the beginning with `unpark`. The kernel lock is held.
+/// False: one did not answer.
+pub fn park_others() -> bool {
+    *MTRRS.lock() = Some(super::wake::mtrr_read());
+    if !started() { return true; }
+    for i in 0..count() {
+        let c = cpu(i);
+        if i == id() || !c.online.load(Ordering::Acquire) { continue; }
+        c.park.store(true, Ordering::Release);
+        c.flush.fetch_add(1, Ordering::SeqCst);
+        super::lapic::send_ipi(c.lapic_id, IPI_TLB);
+        let t0 = super::pit::uptime_us();
+        while c.online.load(Ordering::Acquire) {
+            if super::pit::uptime_us() - t0 > 200_000 { crate::klog!("smp: CPU{} does not stop", i); c.park.store(false, Ordering::Release); return false; }
+            core::hint::spin_loop();
+        }
+    }
+    true
+}
+
+extern "C" fn ap_again(idx: u64) -> ! { ap_run(idx as usize, false) }
+
+/// Start the processors `park_others` stopped. Returns how many came.
+pub fn unpark() -> usize {
+    let mut n = 0;
+    for i in 1..count() {
+        let c = cpu(i);
+        if c.online.load(Ordering::Acquire) { continue; }
+        // whatever it was doing on its idle stack is forgotten
+        c.bkl_depth = 0;
+        c.in_irq = 0;
+        c.flushed.store(c.flush.load(Ordering::SeqCst), Ordering::SeqCst);
+        if !super::wake::prepare(ap_again as *const () as u64, c.idle_stack_top - 8, i as u64) { break; }
+        for sipi in 0..2 {
+            if sipi == 0 { super::lapic::send_init(c.lapic_id); super::pit::udelay(10_000); }
+            super::lapic::send_startup(c.lapic_id, super::wake::page());
+            let t0 = super::pit::uptime_us();
+            while !c.online.load(Ordering::Acquire) && super::pit::uptime_us() - t0 < if sipi == 0 { 20_000 } else { 500_000 } { super::tsc::answer(); core::hint::spin_loop(); }
+            if c.online.load(Ordering::Acquire) { n += 1; break; }
+        }
+        if !c.online.load(Ordering::Acquire) { crate::klog!("smp: CPU{} (APIC {}) did not come back", i, c.lapic_id); }
+    }
+    n
+}
+
+/// The boot processor after suspend to RAM: control registers are set.
+pub fn bsp_back() {
+    fpu_on();
+    super::gdt::reload(0);
+    super::idt::load();
+    set_gs(cpu(0));
+    super::syscall_entry::init();
 }
 
 /// This application processor goes idle: stop its tick (tickless idle).

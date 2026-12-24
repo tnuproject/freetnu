@@ -49,8 +49,8 @@ notice.
 - modules for the Linux kernel: VirtualBox as host, ZFS, DKMS;
 - KVM: FreeTNU runs in virtual machines, not as their host;
 - io_uring, eBPF, perf;
-- swap space, and disks with LUKS or LVM;
-- NTFS, printers.
+- disks with LUKS or LVM;
+- printers.
 
 The [list of known limitations](https://github.com/tnuproject/freetnu#status-and-known-limitations)
 is kept up to date.

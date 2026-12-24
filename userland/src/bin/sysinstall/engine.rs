@@ -259,7 +259,7 @@ fn contents(uuid: &str) -> Result<(), String> {
         .ok_or("the root partition is not in the partition table of the kernel")?;
     let at = format!("{}/root", WORK);
     fs::mkdir_p(&at, 0o700).map_err(|e| err(&at, e))?;
-    let e = sys::mount_data(&dev, &at, "ext3", sys::MS_RDONLY, "ro");
+    let e = sys::mount_data(&dev, &at, "ext4", sys::MS_RDONLY, "ro");
     if e < 0 { return Err(format!("the root file system cannot be mounted: {}", sys::strerror(e))); }
     let res = same(OVERLAY, &at, "").and_then(|_| {
         for f in ["/sbin/bootd", "/bin/tsh", "/sbin/login"] { equal(f, &format!("{}{}", at, f))?; }

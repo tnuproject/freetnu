@@ -88,6 +88,7 @@ fn shift(by: i64) {
 
 /// Another processor starts: bring its counter in step with the first one's.
 pub fn align(id: usize) {
+    OFF[id].store(0, Relaxed);
     let adjust = HAS_ADJUST.load(Relaxed);
     // for tests: counters as that laptop's firmware leaves them
     if let Some(ms) = crate::cmdline_arg("tsc.skew").and_then(|v| v.parse::<i64>().ok()) {

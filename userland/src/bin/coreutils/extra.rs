@@ -72,7 +72,7 @@ pub fn stat(a: &[String]) -> i32 {
             let c = sys::cstr(p);
             let r = sc(137, c.as_ptr() as u64, b.as_mut_ptr() as u64, 0);
             if r < 0 { st = err("stat", p, r); continue; }
-            let name = match b[0] { 0xef53 => "ext2/ext3", 0x01021994 => "tmpfs", 0x4d44 => "msdos", 0x9fa0 => "proc", 0x9660 => "isofs", _ => "unknown" };
+            let name = match b[0] { 0xef53 => "ext2/ext3", 0x7366746e | 0x5346544e => "ntfs", 0x2011bab0 => "exfat", 0x01021997 => "v9fs", 0x63677270 => "cgroup2fs", 0x794c7630 => "overlayfs", 0x62656572 => "sysfs", 0x1cd1 => "devpts", 0x58465342 => "xfs", 0x73717368 => "squashfs", 0x01021994 => "tmpfs", 0x4d44 => "msdos", 0x9fa0 => "proc", 0x9660 => "isofs", _ => "unknown" };
             match &fmt {
                 Some(f) => { let t = f.replace("%T", name).replace("%b", &b[2].to_string()).replace("%f", &b[3].to_string()).replace("%a", &b[4].to_string()).replace("%s", &b[1].to_string()).replace("%S", &b[1].to_string()).replace("%t", &format!("{:x}", b[0])).replace("%n", p); if printf.is_some() { print!("{}", t) } else { println!("{}", t) } }
                 None => println!("  File: \"{}\"\n  Type: {}\nBlock size: {}\nBlocks: Total: {}  Free: {}  Available: {}\nInodes: Total: {}  Free: {}", p, name, b[1], b[2], b[3], b[4], b[5], b[6]),
@@ -744,7 +744,11 @@ pub fn probe(d: &str) -> Vec<(&'static str, String)> {
         tags.push(("UUID", format!("{:02X}{:02X}-{:02X}{:02X}", b[q + 3], b[q + 2], b[q + 1], b[q]))); tags.push(("TYPE", String::from("vfat")));
     } else if &b[3..7] == b"NTFS" { tags.push(("UUID", b[0x48..0x50].iter().rev().map(|x| format!("{:02X}", x)).collect())); tags.push(("TYPE", String::from("ntfs")));
     } else if n > 32774 && &b[0x8001..0x8006] == b"CD001" { tags.push(("LABEL", text(&b[0x8028..0x8048]))); tags.push(("TYPE", String::from("iso9660")));
-    } else if &b[..4] == b"hsqs" { tags.push(("TYPE", String::from("squashfs"))); } else if &b[4086..4096] == b"SWAPSPACE2" { tags.push(("TYPE", String::from("swap"))); } else if &b[..6] == b"LUKS\xba\xbe" { tags.push(("TYPE", String::from("crypto_LUKS"))); }
+    } else if &b[..4] == b"hsqs" { tags.push(("TYPE", String::from("squashfs"))); } else if &b[4086..4096] == b"SWAPSPACE2" {
+        let l = text(&b[1052..1068]); if !l.is_empty() { tags.push(("LABEL", l)); }
+        let h: String = b[1036..1052].iter().map(|x| format!("{:02x}", x)).collect();
+        tags.push(("UUID", format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])));
+        tags.push(("TYPE", String::from("swap"))); } else if &b[..6] == b"LUKS\xba\xbe" { tags.push(("TYPE", String::from("crypto_LUKS"))); }
     tags
 }
 

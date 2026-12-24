@@ -56,7 +56,8 @@ keys are in `sysinstall(8)`.
 | EFI system partition | the boot loader (Limine), the kernel, the one before it, and the recovery system |
 | `FreeTNU` | everything else: ext4 with a journal |
 
-There is no swap space. The boot menu of an installed system has entries for a
+The installer makes no swap space; `sudo mkswap -F -s 4G /swapfile` makes a
+file for it later (`man mkswap`). The boot menu of an installed system has entries for a
 verbose start, for safe mode, for the previous kernel after an update, and
 **recovery**, which starts the system image from the installation without
 touching the disk.

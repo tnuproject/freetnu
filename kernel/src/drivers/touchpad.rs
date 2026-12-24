@@ -32,7 +32,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use spin::Mutex;
 
 /// Wait without holding anybody up.
@@ -518,6 +518,7 @@ fn serve(mut p: Pad) -> ! {
     ACTIVE.store(true, Ordering::Release);
     let (mut nothing, mut quiet_since) = (0, crate::arch::pit::uptime_ms());
     loop {
+        if NIGHT.load(Ordering::Acquire) == TO_SLEEP { night(&mut p, line); quiet_since = crate::arch::pit::uptime_ms(); }
         let now = crate::arch::pit::uptime_ms();
         if now < TOUCHING_UNTIL.load(Ordering::Relaxed) { quiet_since = now; }
         let ms = if p.failing > 2 { 100 << p.failing.min(6) }
@@ -666,7 +667,7 @@ fn setup(path: &str, hid: &str, slow: bool) -> Result<Pad, String> {
             clickpad, name: format!("{} {:04X}:{:04X} Touchpad", hid, pad.vid, pad.pid), vid: pad.vid, pid: pad.pid,
         });
         note(&format!("axes {}x{} ({}x{} units/mm), {}", x.lmax, y.lmax, rx, ry, if clickpad { "clickpad" } else { "separate buttons" }));
-        if pad.mode_ok { input::register(input::TOUCHPAD); }
+        if pad.mode_ok && NIGHT.load(Ordering::Relaxed) == AWAKE { input::register(input::TOUCHPAD); }
     } else {
         note("not a Precision Touchpad: read as a mouse");
     }
@@ -827,4 +828,43 @@ pub fn report() -> String {
         s.push_str("no HID-over-I2C device found (the ACPI namespace must be loaded: see /sys/firmware/acpi/aml)\n");
     }
     s
+}
+
+// the thread of the touchpad puts it to sleep and wakes it: nobody else talks
+// to it, and never in the middle of something
+const AWAKE: u8 = 0; const TO_SLEEP: u8 = 1; const ASLEEP: u8 = 2; const TO_WAKE: u8 = 3;
+static NIGHT: AtomicU8 = AtomicU8::new(AWAKE);
+
+/// The touchpad goes to sleep, before the threads of the kernel stop.
+pub fn suspend() {
+    if !ACTIVE.load(Ordering::Acquire) { return; }
+    NIGHT.store(TO_SLEEP, Ordering::Release);
+    crate::kthread::kwakeup(&CHAN as *const _ as usize);
+    let t = crate::arch::pit::uptime_ms();
+    while NIGHT.load(Ordering::Acquire) != ASLEEP && crate::arch::pit::uptime_ms() - t < 1000 { pause(5); }
+}
+/// Both may have forgotten everything: they are set up from the start.
+pub fn resume() {
+    if NIGHT.load(Ordering::Acquire) == AWAKE { return; }
+    NIGHT.store(TO_WAKE, Ordering::Release);
+    crate::kthread::kwakeup(&CHAN as *const _ as usize);
+}
+/// In the thread: the pad sleeps until the machine is back.
+fn night(p: &mut Pad, line: Option<u32>) {
+    if let Some(n) = line { super::irq::gsi_mask(n, true); }
+    let _ = p.command(0x08, 0x01, &[]); // SET_POWER, sleep
+    let _ = aml::eval_opt(&format!("{}._PS3", p.path), Vec::new());
+    p.dw.enable(false);
+    NIGHT.store(ASLEEP, Ordering::Release);
+    while NIGHT.load(Ordering::Acquire) != TO_WAKE { crate::kthread::ksleep(&CHAN as *const _ as usize, 1000, false); }
+    LOG.lock().clear();
+    for round in 0..5 {
+        match setup(&p.path, &p.hid, round % 2 == 1) {
+            Ok(n) => { *p = n; break; }
+            Err(e) => { note(&format!("after the sleep: {}", e)); pause(200 << round); }
+        }
+    }
+    PENDING.store(false, Ordering::Release);
+    NIGHT.store(AWAKE, Ordering::Release);
+    if let Some(n) = line { super::irq::gsi_mask(n, false); }
 }

@@ -270,7 +270,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
             let _ = writeln!(s, "Buffers:      {:>10} kB", 0);
             let _ = writeln!(s, "Cached:       {:>10} kB", cached / 1024);
             let _ = writeln!(s, "Dirty:        {:>10} kB", dirty / 1024);
-            let _ = writeln!(s, "SwapCached:   {:>10} kB\nSwapTotal:    {:>10} kB\nSwapFree:     {:>10} kB\nShmem:        {:>10} kB\nSReclaimable: {:>10} kB", 0, 0, 0, 0, 0);
+            let _ = writeln!(s, "SwapCached:   {:>10} kB\nSwapTotal:    {:>10} kB\nSwapFree:     {:>10} kB\nShmem:        {:>10} kB\nSReclaimable: {:>10} kB", 0, crate::mm::swap::stats().0 * 4, (crate::mm::swap::stats().0.saturating_sub(crate::mm::swap::stats().1)) * 4, 0, 0);
             let _ = writeln!(s, "KernelHeap:   {:>10} kB", hs / 1024);
             let _ = writeln!(s, "KernelHeapUsed:{:>9} kB", hu / 1024);
         }
@@ -338,7 +338,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
         }
         ProcFile::Partitions => { s.push_str(&crate::drivers::block::proc_partitions()); }
         ProcFile::RootImage => { s.push_str(&crate::fs::persist::status()); }
-        ProcFile::Swaps => { let _ = writeln!(s, "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority"); }
+        ProcFile::Swaps => { s.push_str(&crate::mm::swap::report()); }
         ProcFile::NetDev | ProcFile::NetRoute | ProcFile::NetArp | ProcFile::NetTcp | ProcFile::NetUdp | ProcFile::NetTcp6
         | ProcFile::NetUdp6 | ProcFile::NetIfInet6 | ProcFile::NetIpv6Route | ProcFile::NetUnix | ProcFile::NetWireless | ProcFile::NetWlan => {
             crate::net::procfs(p, &mut s);

@@ -79,6 +79,14 @@ fn set_khz(khz: u64) {
 
 pub fn set_boot_tsc() { LAST.store(0, Ordering::Relaxed); TSC_BOOT.store(rdtsc(), Ordering::Relaxed); }
 
+/// After suspend to RAM the counter starts anywhere: the uptime goes on from `us`.
+pub fn set_uptime_us(us: u64) {
+    let cycles = (us as u128 * tsc_khz() as u128 / 1000) as u64;
+    TSC_BOOT.store(rdtsc().wrapping_sub(cycles), Ordering::Relaxed);
+    // (somebody may have looked at the clock before it was set)
+    LAST.store(us * 1000, Ordering::Relaxed);
+}
+
 pub fn tick() { TICKS.fetch_add(1, Ordering::Relaxed); }
 pub fn ticks() -> u64 { TICKS.load(Ordering::Relaxed) }
 pub fn tsc_khz() -> u64 { TSC_KHZ.load(Ordering::Relaxed) }
@@ -90,7 +98,7 @@ pub fn tsc_mhz() -> u64 { tsc_khz() / 1000 }
 pub fn uptime_ns() -> u64 {
     let per = NS_PER.load(Ordering::Relaxed);
     if tsc_khz() <= 1000 { return ticks() * (1_000_000_000 / HZ); }
-    let cycles = super::tsc::now().saturating_sub(TSC_BOOT.load(Ordering::Relaxed));
+    let cycles = (super::tsc::now().wrapping_sub(TSC_BOOT.load(Ordering::Relaxed)) as i64).max(0);
     let t = ((cycles as u128 * per as u128) >> 32) as u64;
     if super::tsc::test_apart() { return t; }
     t.max(LAST.fetch_max(t, Ordering::Relaxed))

@@ -92,3 +92,11 @@ pub fn tick() {
     let Some(mut g) = RNGS.try_lock() else { return };
     for r in g.iter_mut() { r.step(); }
 }
+
+/// The device has forgotten its queue (suspend to RAM).
+pub fn resume() {
+    for r in RNGS.lock().iter_mut() {
+        let ok = r.dev.restart().and_then(|_| r.dev.negotiate(F_ANY_LAYOUT, 0)).and_then(|_| r.dev.program(&mut r.vq));
+        match ok { Ok(()) => { r.dev.driver_ok(); r.pending = false; r.next = 0; } Err(e) => crate::klog!("vtrng: {}", e) }
+    }
+}
