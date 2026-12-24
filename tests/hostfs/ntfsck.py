@@ -185,7 +185,8 @@ for n in range(count):
     b = unfix(r, 'record %d' % n)
     seq, links, _, flags = struct.unpack_from('<HHHH', b, 0x10)
     base = struct.unpack_from('<Q', b, 0x20)[0]
-    if struct.unpack_from('<I', b, 0x2C)[0] != n:
+    # (mkntfs numbers the spare records 16 to 23 as 0)
+    if struct.unpack_from('<I', b, 0x2C)[0] not in ((n, 0) if 16 <= n < 24 else (n,)):
         err('record', n, 'has the number', struct.unpack_from('<I', b, 0x2C)[0])
     if flags & 1:
         recs[n] = (seq, links, flags, base, attrs(b, 'record %d' % n), struct.unpack_from('<H', b, 0x28)[0])

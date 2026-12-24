@@ -323,6 +323,8 @@ impl Ntfs {
         // the table is a file in itself: its first piece finds the others
         let lcn = le64(&b, 0x30);
         fs.mft.attrs.push(Attr { typ: DATA, name: Vec::new(), flags: 0, indexed: false, body: Body::Out { runs: vec![Run { vcn: 0, lcn, len: (16 * rs as u64).div_ceil(cs) }], size: 16 * rs as u64, init: 16 * rs as u64, unit: 0 } });
+        fs.mirror = vec![Run { vcn: 0, lcn: le64(&b, 0x38), len: (4 * rs as u64).div_ceil(cs) }];
+        fs.heal()?;
         let rec = fs.record(0)?;
         let mut first = empty;
         fs.parse(&rec, 0, &mut first)?;
@@ -353,6 +355,28 @@ impl Ntfs {
         fs.ro = why.is_some();
         fs.next = fs.mft.get(DATA, &[]).map_or(0, |a| end_of(a.runs())).max(lcn) + clusters / 16;
         Ok(fs)
+    }
+
+    /// The first four records have a copy. They are written one after the
+    /// other, so that one of them is always whole.
+    fn heal(&mut self) -> R<()> {
+        let (main, copy) = (self.mft_runs().to_vec(), self.mirror.clone());
+        for n in 0..4 {
+            let at = n * self.rs as u64;
+            let (mut a, mut b) = (vec![0u8; self.rs], vec![0u8; self.rs]);
+            self.meta_read(&main, at, &mut a)?;
+            if self.meta_read(&copy, at, &mut b).is_err() { return Ok(()); }
+            let whole = |r: &[u8]| &r[..4] == b"FILE" && unfix(&mut r.to_vec()).is_ok();
+            if whole(&a) || !whole(&b) { continue; }
+            crate::klog!("ntfs: {}: record {} from its copy", block::name(self.dev), n);
+            self.meta_write(&main, at, &b)?;
+        }
+        if !block::read_only(self.dev) && !self.dirty.is_empty() {
+            for x in core::mem::take(&mut self.dirty) { self.wr(x * self.bs as u64, &self.cache[&x])?; }
+            self.flush()?;
+        }
+        self.dirty.clear();
+        Ok(())
     }
 
     /// Did Windows finish with its journal?
@@ -688,6 +712,8 @@ impl Ntfs {
             let big = f.attrs.iter().enumerate().filter(|(_, a)| a.typ == DATA && a.value().len() > 64).max_by_key(|(_, a)| a.value().len()).map(|x| x.0);
             let Some(i) = big else { break };
             self.move_out(&mut f.attrs[i])?;
+            // (it takes another space now, which directories show)
+            self.copies.insert(n);
         }
         if n == 0 { return Err("the file table is in too many pieces to grow (no space left)"); }
         // in several records, with a list of what is where
@@ -1480,7 +1506,10 @@ impl Ntfs {
         // (Windows has used the disk since)
         if top.iter().any(|x| *x != 0xFF) { return Ok(false); }
         let (whole, count, sum) = (le32(&h, 8) == 2, le32(&h, 12) as u64, le32(&h, 16));
-        if whole && le32(&h, 20) == self.bs as u32 && (count + 1) * (self.bs as u64 + 8) + 2 * self.bs as u64 <= size - Self::OURS {
+        let mut more = Vec::new();
+        for i in 0..(le32(&h, 24) as usize).min((self.bs - 32) / 16) { more.push((le64(&h, 32 + i * 16), le64(&h, 40 + i * 16))); }
+        let (runs, size) = self.log_with(&runs, size, &more);
+        if whole && le32(&h, 20) == self.bs as u32 && Self::log_need(count, self.bs as u64) <= size {
             let ll = (count * 8).next_multiple_of(self.bs as u64);
             let mut list = vec![0u8; ll as usize];
             self.log_read(&runs, Self::OURS + self.bs as u64, &mut list)?;
@@ -1500,6 +1529,41 @@ impl Ntfs {
         self.log_write(&runs, Self::OURS, &vec![0xFF; self.bs])?;
         self.flush()?;
         Ok(true)
+    }
+
+    /// The journal and what it has besides, one after the other.
+    fn log_with(&self, log: &[Run], size: u64, more: &[(u64, u64)]) -> (Vec<Run>, u64) {
+        if more.is_empty() { return (log.to_vec(), size); }
+        let mut end = size / self.cs;
+        let mut runs: Vec<Run> = log.iter().filter(|r| r.vcn < end).map(|r| Run { len: r.len.min(end - r.vcn), ..*r }).collect();
+        for (lcn, len) in more { runs.push(Run { vcn: end, lcn: *lcn, len: *len }); end += len; }
+        (runs, end * self.cs)
+    }
+    /// How long a journal with `n` blocks is.
+    fn log_need(n: u64, bs: u64) -> u64 { Self::OURS + bs + (n * 8).next_multiple_of(bs) + n * bs }
+
+    /// Free clusters for a journal of `n` blocks that is too large for the place
+    /// Windows gave it. They stay free: nobody else asks before the commit is over.
+    fn log_space(&mut self, n: u64) -> R<Vec<(u64, u64)>> {
+        let (cs, bs, max) = (self.cs, self.bs as u64, (self.bs - 32) / 16);
+        // (setting and clearing their bits changes blocks of the bitmap, too)
+        let need = Self::log_need(n + 2 * max as u64, bs).saturating_sub(self.log_size / cs * cs).div_ceil(cs);
+        let (next, pieces) = (self.next, self.pieces);
+        let mut out: Vec<(u64, u64)> = Vec::new();
+        let (mut left, mut goal) = (need, next.min(self.clusters - 1));
+        while left > 0 && out.len() < max {
+            let Some((lcn, len)) = self.find_free(left, goal)? else { break };
+            self.set_bits(lcn, len, true)?;
+            out.push((lcn, len));
+            left -= len; goal = (lcn + len) % self.clusters;
+        }
+        for (lcn, len) in &out {
+            self.set_bits(*lcn, *len, false)?;
+            let l: Vec<u64> = self.cache.range(lcn * cs / bs..((lcn + len) * cs).div_ceil(bs)).map(|x| *x.0).collect();
+            for x in l { self.cache.remove(&x); }
+        }
+        (self.next, self.pieces) = (next, pieces);
+        Ok(if left > 0 { Vec::new() } else { out })
     }
 
     fn log_read(&self, runs: &[Run], off: u64, b: &mut [u8]) -> R<()> {
@@ -1546,6 +1610,7 @@ impl Ntfs {
             let mut c = vec![0u8; n];
             self.log_read(&m, VOLUME as u64 * self.rs as u64 - (at - base), &mut c)?;
             c[(at - base) as usize..(at - base) as usize + self.rs].copy_from_slice(&rec);
+            self.flush()?;
             self.log_write(&m, VOLUME as u64 * self.rs as u64 - (at - base), &c)?;
         }
         for r in [&runs, &m] {
@@ -1556,12 +1621,20 @@ impl Ntfs {
 
     fn commit_all(&mut self) -> R<()> {
         if self.ro { return Ok(()); }
-        for ino in core::mem::take(&mut self.copies) {
-            let Ok(f) = self.load(ino) else { continue };
-            let me = ino as u64 | (f.seq as u64) << 48;
-            let names: Vec<Vec<u8>> = f.attrs.iter().filter(|a| a.typ == NAME).map(|a| a.value().to_vec()).collect();
-            for k in names { let new = self.key_of(&f, le64(&k, 0), &name_of(&k), k[65]); if let Err(e) = self.tell(me, &new) { if e.contains("space") { return Err(e); } } }
+        // (telling a directory can move the data of another file out of its record: look again)
+        for _ in 0..4 {
+            for ino in core::mem::take(&mut self.copies) {
+                let Ok(f) = self.load(ino) else { continue };
+                let me = ino as u64 | (f.seq as u64) << 48;
+                let names: Vec<Vec<u8>> = f.attrs.iter().filter(|a| a.typ == NAME).map(|a| a.value().to_vec()).collect();
+                for k in names { let new = self.key_of(&f, le64(&k, 0), &name_of(&k), k[65]); if let Err(e) = self.tell(me, &new) { if e.contains("space") { return Err(e); } } }
+            }
+            if self.copies.is_empty() { break; }
         }
+        // is the journal large enough? (what gets free now is still in use on the disk)
+        let bits = self.bs as u64 * 8;
+        let most = self.dirty.len() as u64 + self.frees.iter().map(|x| x.1 / bits + 2).sum::<u64>().min(self.clusters / bits + 1);
+        let more = if Self::log_need(most, self.bs as u64) > self.log_size { self.log_space(most)? } else { Vec::new() };
         for (lcn, len) in core::mem::take(&mut self.frees) { self.set_bits(lcn, len, false)?; }
         self.pieces = false;
         if self.dirty.is_empty() { return Ok(()); }
@@ -1582,13 +1655,19 @@ impl Ntfs {
         let list: Vec<u64> = self.dirty.iter().copied().collect();
         let bs = self.bs as u64;
         let ll = (list.len() as u64 * 8).next_multiple_of(bs);
-        let fits = Self::OURS + bs + ll + list.len() as u64 * bs <= self.log_size;
+        let (runs, size) = self.log_with(&runs, self.log_size, &more);
+        // (on a full disk it can happen that it does not)
+        let fits = Self::log_need(list.len() as u64, bs) <= size;
         let mut h = vec![0u8; self.bs];
         h[..8].copy_from_slice(b"FreeTNU\0");
         put32(&mut h, 8, 1);
         put32(&mut h, 12, list.len() as u32);
         put32(&mut h, 20, self.bs as u32);
+        put32(&mut h, 24, more.len() as u32);
+        for (i, (lcn, len)) in more.iter().enumerate() { put64(&mut h, 32 + i * 16, *lcn); put64(&mut h, 40 + i * 16, *len); }
         self.log_write(&runs, Self::OURS, &h)?;
+        // (never the mark alone: without a journal it is Windows' business)
+        self.flush()?;
         self.mark_dirty(true)?;
         if fits {
             let mut b: Vec<u8> = list.iter().flat_map(|x| x.to_le_bytes()).collect();
@@ -1624,7 +1703,9 @@ impl Ntfs {
             self.wr(list[i] * bs, &b)?;
             i += k;
         }
-        if !last.is_empty() { self.flush()?; for x in last { self.wr(x * bs, &self.cache[&x])?; } }
+        // the first records, one copy after the other
+        let (copy, main): (Vec<u64>, Vec<u64>) = last.into_iter().partition(|b| m2.contains(b));
+        for l in [copy, main] { if !l.is_empty() { self.flush()?; for x in l { self.wr(x * bs, &self.cache[&x])?; } } }
         self.dirty.clear();
         self.flush()?;
         self.mark_dirty(false)?;
