@@ -1,0 +1,47 @@
+<!doctype html><meta charset="utf-8"><title>stress</title>
+<style>body{font:14px sans-serif}canvas{border:1px solid #888}.b{display:inline-block;width:40px;height:40px;animation:s 2s infinite}@keyframes s{50%{transform:rotate(180deg) scale(1.4);background:#09f}}</style>
+<h1 id="h">stress</h1><canvas id="c" width="500" height="260"></canvas><canvas id="g" width="300" height="260"></canvas><div id="d"></div><pre id="o"></pre>
+<script>
+// Work for every part of a browser's content process, on several threads at
+// once: compilers, the garbage collector, WebAssembly, the disk database,
+// pictures. Reloads itself, so processes and mappings come and go too.
+const N = +(new URLSearchParams(location.search).get("n") || 0), out = t => { document.getElementById("o").textContent += t + "\n"; };
+const work = () => {
+  const rnd = s => () => (s = Math.imul(s ^ s >>> 15, 0x2c1b3c6d) + 0x9e3779b9 | 0) >>> 0;
+  let r = rnd(1), k = 0;
+  const hash = a => { let h = 0; for (let i = 0; i < a.length; i++) h = Math.imul(h, 31) + a[i] | 0; return h; };
+  const add = new Uint8Array([0,97,115,109,1,0,0,0,1,7,1,96,2,127,127,1,127,3,2,1,0,7,7,1,3,97,100,100,0,0,10,9,1,7,0,32,0,32,1,106,11]);
+  const step = () => {
+    k++;
+    const a = new Float64Array(20000).map(() => r()), s = [...a].sort((x, y) => x - y); a.sort();
+    for (let i = 0; i < s.length; i += 97) if (s[i] !== a[i]) throw Error("sort " + i);
+    const o = {}; for (let i = 0; i < 4000; i++) o["k" + r() % 9000] = { i, t: "x".repeat(r() % 60), n: [i, i + 1] };
+    const j = JSON.stringify(o); if (JSON.stringify(JSON.parse(j)) !== j) throw Error("json");
+    const m = j.match(/"t":"(x+)","n":\[(\d+),(\d+)\]/g); if (!m || !m.length) throw Error("regexp");
+    const u = new Uint8Array(3 << 20); for (let i = 0; i < u.length; i += 5) u[i] = i; const v = u.slice(); if (hash(u.subarray(0, 1e5)) !== hash(v.subarray(0, 1e5))) throw Error("copy");
+    const f = new Function("a", "let t=0;for(let i=0;i<a;i++)t=(t+i*" + (k % 97 + 1) + ")|0;return t"); let t = 0; for (let i = 0; i < 60000; i++) t = (t + i * (k % 97 + 1)) | 0; if (f(60000) !== t) throw Error("jit");
+    let big = 1n; for (let i = 1n; i < 300n; i++) big *= i; if (big % 293n !== 0n) throw Error("bigint");
+    const w = new WebAssembly.Instance(new WebAssembly.Module(add)).exports.add; let z = 0; for (let i = 0; i < 50000; i++) z = w(z, i); if (z !== 1249975000) throw Error("wasm " + z);
+    return k;
+  };
+  const go = () => { try { postMessage(step()); setTimeout(go, 0); } catch (e) { postMessage("ERROR " + e); } };
+  go();
+};
+const url = URL.createObjectURL(new Blob(["(" + work + ")()"])), count = [];
+for (let i = 0; i < 3; i++) { const w = new Worker(url); w.onmessage = e => { count[i] = e.data; if (typeof e.data === "string") { document.title = "WRONG"; out(e.data); } }; }
+const c = document.getElementById("c").getContext("2d");
+let gl; try { gl = document.getElementById("g").getContext("webgl"); } catch (e) {}
+let n = 0;
+(function draw() {
+  n++; c.fillStyle = `hsl(${n % 360} 70% 50% / .3)`; c.beginPath(); c.arc(250 + 200 * Math.sin(n / 30), 130 + 100 * Math.cos(n / 17), 30, 0, 7); c.fill();
+  c.font = "20px serif"; c.fillText("FreeTNU " + n, (n * 7) % 500, (n * 3) % 260);
+  if (n % 40 === 0) { const im = c.getImageData(0, 0, 500, 260); for (let i = 0; i < im.data.length; i += 4) im.data[i] ^= 1; c.putImageData(im, 0, 0); document.getElementById("c").toBlob(() => {}); }
+  if (gl) { gl.clearColor(n % 100 / 100, .3, .5, 1); gl.clear(gl.COLOR_BUFFER_BIT); }
+  document.getElementById("h").textContent = "stress " + N + ": " + count.join(" ");
+  if (n % 10 === 0) { const d = document.getElementById("d"); d.innerHTML = ""; for (let i = 0; i < 60; i++) d.insertAdjacentHTML("beforeend", `<span class="b" style="background:hsl(${i * 6} 60% 60%)">${i}</span>`); }
+  requestAnimationFrame(draw);
+})();
+const q = indexedDB.open("s", 1); q.onupgradeneeded = () => q.result.createObjectStore("t"); q.onsuccess = () => { let i = 0; const put = () => { const t = q.result.transaction("t", "readwrite"); t.objectStore("t").put(new Uint8Array(200000).fill(i), i++ % 20); t.oncomplete = () => setTimeout(put, 50); }; put(); };
+try { const a = new AudioContext(), osc = a.createOscillator(); osc.connect(a.destination); osc.start(); } catch (e) {}
+setTimeout(() => location.reload(), 15000 + 2000 * N);
+</script>
