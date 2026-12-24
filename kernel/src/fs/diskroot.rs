@@ -698,10 +698,17 @@ impl Disk {
     pub fn describe(&self) -> String { self.fs.lock().describe() }
     pub fn read_only(&self) -> bool { self.fs.lock().read_only() }
 
+    /// Everything in its place on the disk, for whoever reads it next.
+    fn settle(&self) {
+        let mut fs = self.fs.lock();
+        if let Err(e) = fs.settle() { crate::klog!("\x1b[31m{}: {}\x1b[0m", block::name(fs.dev()), e); }
+    }
+
     /// The last mount of it is gone.
     pub fn close(&self) {
         DISKS.lock().retain(|d| d.id != self.id);
         *self.root.lock() = None;
+        self.settle();
     }
 }
 
@@ -723,6 +730,18 @@ pub fn sync() -> i64 {
     let r = d.sync();
     if r == 0 { trim(); }
     r
+}
+
+/// Disks where nothing changes put things in their place (at every sync).
+pub fn idle() {
+    let l: Vec<Arc<Disk>> = DISKS.lock().clone();
+    for d in l { if !d.dirty() { let mut fs = d.fs.lock(); if let Err(e) = fs.idle() { crate::klog!("\x1b[31m{}: {}\x1b[0m", block::name(fs.dev()), e); } } }
+}
+
+/// The computer is about to go off, after the last sync.
+pub fn settle() {
+    let l: Vec<Arc<Disk>> = DISKS.lock().clone();
+    for d in l { d.settle(); }
 }
 
 /// Too much waits in memory. Some of it is written and the program that

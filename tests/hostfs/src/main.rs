@@ -70,8 +70,10 @@ fn work(kind: &str, img: usize, seed: u64, rounds: u64) {
         }
         fs.commit().unwrap();
     }
+    // several commits to a mount; it ends properly, or as if the power had failed
+    let mut kept: Option<Box<dyn DiskFs>> = None;
     for round in 0..rounds {
-        let mut fs = mount(kind, img);
+        let mut fs = kept.take().unwrap_or_else(|| mount(kind, img));
         let mut dirty: std::collections::BTreeSet<u32> = Default::default();
         for _ in 0..r.below(60) + 1 {
             let dn: Vec<u32> = dirs.keys().copied().collect();
@@ -177,8 +179,10 @@ fn work(kind: &str, img: usize, seed: u64, rounds: u64) {
         }
         for i in files.keys() { let m = fs.meta(*i).unwrap(); if m.links == 0 { fs.set_meta(*i, m.mode, 1000, 1000, 1_700_000_000, 1).unwrap(); } }
         fs.commit().unwrap();
-        let _ = round;
+        match round % 9 { _ if std::env::var("REMOUNT").is_ok() => {} 4 => {} 8 => fs.settle().unwrap(), _ => kept = Some(fs) }
     }
+    if let Some(mut fs) = kept { fs.settle().unwrap(); }
+    mount(kind, img).settle().unwrap();
     let mut fs = mount(kind, img);
     for (i, (d, _, x)) in &files {
         let got = fs.read_file(*i).unwrap();
@@ -215,7 +219,7 @@ fn main() {
                 "ls" => { let i = find(fs.as_mut(), arg(4)); for e in fs.read_dir(i).unwrap() { println!("{} {} {}", e.1, e.2, e.0); } }
                 "cat" => { use std::io::Write; let i = find(fs.as_mut(), arg(4)); std::io::stdout().write_all(&fs.read_file(i).unwrap()).unwrap(); }
                 "sum" => { let mut o = Vec::new(); let root = fs.root(); walk(fs.as_mut(), root, "", &mut o); for l in o { println!("{}", l); } }
-                "commit" => fs.commit().unwrap(),
+                "commit" => { fs.commit().unwrap(); fs.settle().unwrap(); }
                 _ => panic!("what?"),
             }
         }

@@ -38,8 +38,10 @@ drops the index (the directory stays valid; `e2fsck -D` rebuilds it).
   (`/etc/bootd/scripts/autosync.sh`), on `sync` and at shutdown the
   kernel takes the list of changed nodes (`fsync` takes only its file), writes the changed file data, rewrites the
   changed directories and inodes, and commits all metadata as **one
-  journal transaction**: descriptor and block copies, commit block, then the
-  blocks at their home location.
+  journal transaction**: descriptor and block copies, then the commit block.
+  Transactions follow each other in the journal; the blocks go to their home
+  location when it is two thirds full, after five quiet seconds, at unmount
+  and shutdown, and when a block that the journal holds is given back.
 * **Copy-on-write file data (files below 1 MiB).** Changed data blocks go
   to newly allocated blocks; the old blocks are freed only when the
   transaction commits. If the power fails before the commit, the old metadata

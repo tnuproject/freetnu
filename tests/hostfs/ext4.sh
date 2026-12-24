@@ -23,7 +23,7 @@ one plain 200M -b 4096 -t ext4 -O ^metadata_csum,^64bit,^flex_bg,^has_journal &
 one ext3 400M -b 4096 -t ext3 &
 one ext2 200M -b 4096 -t ext2 &
 one k1 200M -t ext4 -b 1024 &
-one k2 200M -t ext4 -b 2048 &
+one k2 260M -t ext4 -b 2048 &
 wait
 one inline 300M -b 4096 -t ext4 -O inline_data -I 256 &
 one inline1k 200M -t ext4 -O inline_data -b 1024 -I 512 &

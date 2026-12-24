@@ -45,6 +45,10 @@ pub trait DiskFs: Send {
     fn extents(&mut self, _ino: u32) -> R<Vec<crate::mm::swap::Extent>> { Err("this file system has no files for swap") }
     /// All changes until now reach the disk, or none.
     fn commit(&mut self) -> R<()>;
+    /// Nothing has changed for a moment: work that could wait.
+    fn idle(&mut self) -> R<()> { Ok(()) }
+    /// The last use of it: everything in its place.
+    fn settle(&mut self) -> R<()> { Ok(()) }
     /// Bytes of metadata waiting for that.
     fn pending(&self) -> usize;
     fn space(&mut self) -> Space;
@@ -75,6 +79,8 @@ impl DiskFs for ext2::Fs {
     fn write_xattrs(&mut self, ino: u32, list: &[(String, Vec<u8>)]) -> R<()> { self.write_xattrs(ino, list) }
     fn extents(&mut self, ino: u32) -> R<Vec<crate::mm::swap::Extent>> { self.extents(ino) }
     fn commit(&mut self) -> R<()> { self.commit() }
+    fn idle(&mut self) -> R<()> { self.idle() }
+    fn settle(&mut self) -> R<()> { self.settle() }
     fn pending(&self) -> usize { self.pending_bytes() }
     fn space(&mut self) -> Space { Space { bs: self.bs as u64, blocks: self.blocks as u64, free: self.free_blocks, inodes: self.inodes as u64, free_inodes: self.free_inodes as u64 } }
     fn describe(&self) -> String {
