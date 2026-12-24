@@ -552,12 +552,13 @@ the driver becomes usable when a kernel reports
 .Ql nouveau :
 .Bd -literal -offset indent
 id=nouveau
-title=nouveau (open source, Linux kernel)
+title=nouveau (the community's driver, from Linux)
 match=10de:*
 kernel=nouveau
-priority=50
-packages=mesa-dri-gallium mesa-egl mesa-gbm mesa-gl mesa-gles
-unsupported=The nouveau driver has not been ported to FreeTNU.
+priority=5
+packages=nouveau-firmware mesa-dri-gallium mesa-egl mesa-gbm mesa-gl mesa-gles
+conflicts=nvidia-driver nvidia-kernel-closed nvidia-firmware
+unsupported=This FreeTNU has no nouveau driver image.
 .Ed
 .Sh DIAGNOSTICS
 .Bl -diag

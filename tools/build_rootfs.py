@@ -537,6 +537,8 @@ def main():
     # /var/run and /var/lock point into /run, like on Linux (dbus, seatd, sddm use them)
     for l, t in [("var/run", "../run"), ("var/lock", "../run/lock")]:
         if not os.path.lexists(os.path.join(STAGE, l)): os.symlink(t, os.path.join(STAGE, l))
+    # the documented name; the directory itself moves with a later release
+    os.symlink("Applications", os.path.join(STAGE, "apps"))
     install("bootd", f"{STAGE}/sbin/bootd")
     install("bootctl", f"{STAGE}/usr/bin/bootctl")
     for n in ["poweroff", "reboot", "halt", "shutdown"]: os.symlink("/usr/bin/bootctl", f"{STAGE}/sbin/{n}")

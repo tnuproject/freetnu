@@ -262,9 +262,11 @@ are still simpler than Linux's:
 - **Suspend.** Only suspend-to-idle: devices stay powered (no D3/S0ix),
   so a sleeping laptop uses more battery than under Linux. No S3, no
   hibernation.
-- **GPU acceleration is experimental.** The Intel and AMD drivers are there but
-  have not run on real hardware. NVIDIA's open kernel modules load, but have not
-  met a real card either, and cannot share pictures with another GPU yet.
+- **GPU acceleration is experimental.** On the one laptop that has run it, Intel's
+  `i915` starts but draws with errors. AMD's drivers, `xe` and `nouveau` have not
+  met a real card. NVIDIA's drivers load, but no real card has been seen to start,
+  and they cannot share pictures with another GPU yet. **Safe graphics** in the
+  boot menu does without them.
 - **Filesystems.** ext4 filesystems with 64bit, flex_bg or metadata checksums
   (the `mkfs.ext4` default) are mounted read-only; inline data is not
   supported. NTFS is not supported.

@@ -663,7 +663,7 @@ fn setup(path: &str, hid: &str, slow: bool) -> Result<Pad, String> {
         let clickpad = !pad.fields.iter().any(|f| f.kind == Kind::Input && f.rid == rid && f.page == 9 && f.usage == 2);
         *input::PAD.lock() = Some(input::PadInfo {
             max_x: x.lmax, max_y: y.lmax, res_x: if rx > 0 { rx } else { (x.lmax / 100).max(1) }, res_y: if ry > 0 { ry } else { (y.lmax / 65).max(1) },
-            clickpad, name: format!("{} {:04X}:{:04X} Touchpad", hid, pad.vid, pad.pid),
+            clickpad, name: format!("{} {:04X}:{:04X} Touchpad", hid, pad.vid, pad.pid), vid: pad.vid, pid: pad.pid,
         });
         note(&format!("axes {}x{} ({}x{} units/mm), {}", x.lmax, y.lmax, rx, ry, if clickpad { "clickpad" } else { "separate buttons" }));
         if pad.mode_ok { input::register(input::TOUCHPAD); }

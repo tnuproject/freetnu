@@ -30,7 +30,7 @@ pub const BTN_TOOL_DOUBLETAP: u16 = 0x14d; pub const BTN_TOOL_TRIPLETAP: u16 = 0
 pub const MT_SLOTS: usize = 5;
 
 /// Touchpad axes (set by the touchpad driver): (max x, max y, resolution x, resolution y in units/mm), clickpad
-pub struct PadInfo { pub max_x: i32, pub max_y: i32, pub res_x: i32, pub res_y: i32, pub clickpad: bool, pub name: String }
+pub struct PadInfo { pub max_x: i32, pub max_y: i32, pub res_x: i32, pub res_y: i32, pub clickpad: bool, pub name: String, pub vid: u16, pub pid: u16 }
 pub static PAD: Mutex<Option<PadInfo>> = Mutex::new(None);
 /// per-slot state for EVIOCGMTSLOTS: tracking id, x, y
 static SLOTS: Mutex<[[i32; 3]; MT_SLOTS]> = Mutex::new([[-1, 0, 0]; MT_SLOTS]);
@@ -338,7 +338,8 @@ pub fn register(d: usize) {
     // see them through EVIOCGBIT and capabilities/ev)
     let tag_ev = if d == TABLET { bitmap(&[0, 1, 3]) } else { ev.clone() };
     let name = dev_name(d);
-    let product = format!("{:x}/{:x}/{:x}/{:x}", x.id[0], x.id[1], x.id[2], x.id[3]);
+    let id = ids(d);
+    let product = format!("{:x}/{:x}/{:x}/{:x}", id[0], id[1], id[2], id[3]);
     file(&format!("{}/name", idir), &format!("{}\n", name));
     file(&format!("{}/phys", idir), &format!("{}\n", x.phys));
     file(&format!("{}/properties", idir), &format!("{}\n", props));
@@ -346,7 +347,7 @@ pub fn register(d: usize) {
         product, name, x.phys, props, tag_ev, key, rel, abs, msc, led, sw));
     link(&format!("{}/subsystem", idir), &format!("{}class/input", up(&idir)));
     link(&format!("{}/device", idir), "../..");
-    for (f, v) in [("bustype", x.id[0]), ("vendor", x.id[1]), ("product", x.id[2]), ("version", x.id[3])] {
+    for (f, v) in [("bustype", id[0]), ("vendor", id[1]), ("product", id[2]), ("version", id[3])] {
         file(&format!("{}/id/{}", idir, f), &format!("{:04x}\n", v));
     }
     for (f, v) in [("ev", &ev), ("key", &key), ("rel", &rel), ("abs", &abs), ("msc", &msc), ("led", &led),
@@ -365,6 +366,13 @@ pub fn register(d: usize) {
     let tag = format!("ID_INPUT=1\nID_INPUT_{}=1", tag);
     crate::net::uevent("add", &idir, "input", &format!("PRODUCT={}\nNAME=\"{}\"\n{}", product, name, tag));
     crate::net::uevent("add", &edir, "input", &format!("MAJOR=13\nMINOR={}\nDEVNAME=input/event{}\n{}", 64 + d, d, tag));
+}
+
+/// Bus, vendor, product, version: programs look settings for a model up by them.
+fn ids(d: usize) -> [u16; 4] {
+    let mut id = desc(d).id;
+    if d == TOUCHPAD { if let Some(p) = PAD.lock().as_ref() { id[1] = p.vid; id[2] = p.pid; } }
+    id
 }
 
 fn dev_name(d: usize) -> String {
@@ -404,7 +412,7 @@ pub fn ioctl(d: usize, req: u64, arg0: u32) -> Option<(Vec<u8>, i64)> {
     let str_out = |s: &[u8], out: &mut Vec<u8>| { let k = s.len().min(out.len().saturating_sub(1)); out[..k].copy_from_slice(&s[..k]); (k + 1) as i64 };
     let r = match nr {
         0x01 => { out[..4.min(size)].copy_from_slice(&0x010001i32.to_le_bytes()[..4.min(size)]); 0 } // EVIOCGVERSION
-        0x02 => { for (i, v) in x.id.iter().enumerate() { if i * 2 + 2 <= size { out[i * 2..i * 2 + 2].copy_from_slice(&v.to_le_bytes()); } } 0 }
+        0x02 => { for (i, v) in ids(d).iter().enumerate() { if i * 2 + 2 <= size { out[i * 2..i * 2 + 2].copy_from_slice(&v.to_le_bytes()); } } 0 }
         0x03 => { if size >= 8 { out[..4].copy_from_slice(&250u32.to_le_bytes()); out[4..8].copy_from_slice(&33u32.to_le_bytes()); } 0 } // EVIOCGREP
         0x06 => str_out(dev_name(d).as_bytes(), &mut out),
         0x07 => str_out(x.phys.as_bytes(), &mut out),
@@ -456,7 +464,7 @@ pub fn devices() -> String {
         if crate::fs::vfs::lookup(&format!("/dev/input/event{}", d), true).is_err() { continue; }
         let x = desc(d);
         s.push_str(&format!("I: Bus={:04x} Vendor={:04x} Product={:04x} Version={:04x}\nN: Name=\"{}\"\nP: Phys={}\nS: Sysfs=/devices/{}/input/input{}\nU: Uniq=\nH: Handlers=event{} \nB: PROP={}\nB: EV={}\n",
-            x.id[0], x.id[1], x.id[2], x.id[3], dev_name(d), x.phys, x.parent, d, d, bitmap(&(x.props)()), bitmap(x.ev)));
+            ids(d)[0], ids(d)[1], ids(d)[2], ids(d)[3], dev_name(d), x.phys, x.parent, d, d, bitmap(&(x.props)()), bitmap(x.ev)));
         for (n, b) in [("KEY", bitmap(&(x.keys)())), ("REL", bitmap(x.rel)), ("ABS", bitmap(x.abs)), ("MSC", bitmap(x.msc)), ("LED", bitmap(if d == KBD { &LAMPS } else { &[] })), ("SW", bitmap(x.sw))] {
             if b != "0" { s.push_str(&format!("B: {}={}\n", n, b)); }
         }
