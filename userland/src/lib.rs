@@ -23,6 +23,8 @@ pub mod inflate;
 pub mod sign;
 pub mod diskfmt;
 pub mod dbus;
+pub mod sudoers;
+pub mod polkit;
 pub mod kbd;
 pub mod bootd;
 pub mod setup;

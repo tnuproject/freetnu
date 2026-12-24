@@ -27,6 +27,7 @@ use crate::mm::devmap::{self, Cache, DevPager, Fault};
 use crate::mm::paging::{AddressSpace, Backing, Vma};
 use crate::mm::{contig, kva, pmm};
 use crate::syscall::{put_bytes, uslice};
+use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -428,7 +429,7 @@ extern "C" fn connectors(list: *const CConnector, n: usize) {
         name: super::bsd::cstr(c.name), connected: c.connected != 0, enabled: c.enabled != 0,
         edid: if c.edid.is_null() { &[] } else { unsafe { core::slice::from_raw_parts(c.edid, c.edid_len) } }, modes: m,
     }).collect();
-    gfxsysfs::set_connectors(&parent, 0, &all);
+    if gfxsysfs::set_connectors(&parent, 0, &all) { crate::net::uevent("change", &format!("{}/drm/card0", parent.dir()), "drm", "HOTPLUG=1\nMAJOR=226\nMINOR=0\nDEVNAME=dri/card0\nDEVTYPE=drm_minor"); }
     crate::proc::event();
 }
 

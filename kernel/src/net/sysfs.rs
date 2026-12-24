@@ -38,6 +38,7 @@ pub fn sync() {
     shown.retain(|(idx, name, dir)| {
         if now.iter().any(|x| x.0 == *idx && *dir == format!("{}/net/{}", x.4, name) && x.1 == *name) { return true; }
         let _ = vfs::unlink(&format!("/sys/class/net/{}", name), false);
+        super::uevent("remove", dir, "net", &format!("INTERFACE={}\nIFINDEX={}", name, idx));
         for a in ATTRS { let _ = vfs::unlink(&format!("{}/{}", dir, a), false); }
         for c in COUNTERS { let _ = vfs::unlink(&format!("{}/statistics/{}", dir, c), false); }
         for l in ["subsystem", "device", "phy80211"] { let _ = vfs::unlink(&format!("{}/{}", dir, l), false); }
@@ -61,6 +62,7 @@ pub fn sync() {
             link(format!("{}/phy80211", dir), format!("../../ieee80211/{}", phy));
         }
         link(format!("/sys/class/net/{}", name), format!("../..{}", &dir["/sys".len()..]));
+        super::uevent("add", &dir, "net", &format!("INTERFACE={}\nIFINDEX={}", name, idx));
         shown.push((idx, name, dir));
     }
 }

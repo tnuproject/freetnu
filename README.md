@@ -36,7 +36,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 | 🖥️ **Desktop** | KDE Plasma 6 on Wayland (KWin), SDDM, Firefox, Dolphin, Konsole and System Settings, with a graphical installer and system updates in System Settings. Hyprland, Sway, i3, bspwm, Xfce and others are a `desktop-install` away. Network, battery, volume and brightness work in the system tray. |
 | 📶 **Networking** | BSD-style TCP/IP stack (IPv4/IPv6, TCP with congestion control, DHCP, DNS, SNTP). OpenBSD's wireless stack with its 22 PCI and the USB Wi-Fi drivers, and all its PCI Ethernet drivers. NetworkManager D-Bus API for Plasma. |
 | 🔊 **Sound** | Intel HD Audio driver with a native ALSA interface: playback, microphone/line-in capture, controls, timers, headphone-jack switching. PipeWire, WirePlumber and `plasma-pa` on the desktop. |
-| 💻 **Laptops** | ACPI AML interpreter: battery, AC, lid, power button, Fn hotkeys, ASUS WMI, keyboard backlight. I2C HID precision touchpads (multitouch through libinput). Panel backlight for both LCD and OLED. |
+| 💻 **Laptops** | Battery percentage, time left and health, charge limit and power profiles (ASUS), sleep and lid settings in Plasma ([guide](docs/laptops.md)). ACPI AML interpreter: AC, lid, power button, Fn hotkeys, keyboard backlight. I2C HID precision touchpads (multitouch through libinput). Panel backlight for both LCD and OLED. |
 | 💾 **Storage** | NVMe, AHCI/SATA, USB mass storage (including behind hubs) and VirtIO disks. Journaled ext3/ext4 root filesystem with extents, a page cache, extended attributes and POSIX ACLs. USB sticks and external disks are mounted automatically. |
 | ⚙️ **SMP** | All CPUs run programs in parallel; USB and network interrupts arrive through PCI MSI/MSI-X. |
 | 📦 **Packages and updates** | `tpkg` with Ed25519-signed repositories ([universev2](https://github.com/tnuproject/universev2), 1380+ packages: Visual Studio Code (VSCodium), GCC, Rust/Cargo, OpenJDK 21/25, VLC, mpv, Prism Launcher, a PaperMC server, nginx, Apache, MariaDB, PostgreSQL, Redis, OpenSSH…). Signed OTA updates with snapshots and rollback (`tnu-update`, `tnusnap`). `.tpkg` files and AppImages open with a double click or as `./NAME`. |
@@ -117,7 +117,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 | **Ethernet** | All PCI Ethernet drivers of OpenBSD (Intel, Realtek, Broadcom, Marvell, Aquantia…), 30 USB adapters' drivers, virtio-net. |
 | **Virtual machines** | KVM/QEMU guests with VirtIO devices only: virtio-blk, virtio-scsi, virtio-net, virtio-rng, on the VirtIO 1.x and the legacy PCI transport ([details and limits](docs/virtual-machines.md)). |
 | **Audio** | Intel HD Audio (Realtek/Conexant/… codecs, speaker/headphone jack switching, analog microphone and line-in capture), exposed through ALSA (`/dev/snd/*`). DSP-attached digital microphones (SOF) are not supported. |
-| **Laptop** | Batteries and AC (`/sys/class/power_supply`), lid switch, power and sleep buttons, ASUS WMI hotkeys, keyboard backlight (`/sys/class/leds`). |
+| **Laptop** | Batteries and AC (`/sys/class/power_supply`), charge limit, `platform_profile`, lid switch, power and sleep buttons, ASUS WMI hotkeys, keyboard backlight (`/sys/class/leds`). |
 | **Power** | Suspend-to-idle (`/sys/power/state`, Sleep in Plasma): tasks frozen, panel off, idle CPUs without a tick; wakes on a key, the touchpad, the power button or the lid. Intel HWP frequency scaling with energy/performance preferences (`/sys/devices/system/cpu/cpufreq`); Power-saver / Balanced / Performance profiles in Plasma (power-profiles-daemon API). No S3. |
 
 The reference machine is an ASUS Vivobook (Intel Tiger Lake + NVIDIA RTX 3050,
@@ -267,8 +267,9 @@ are still simpler than Linux's:
   supported. NTFS is not supported.
 - **Devices.** No headset microphones or file transfer over Bluetooth, no USB audio yet.
 - **Wi-Fi.** WPA3 is missing, and so are the newest Realtek and Qualcomm chips.
-- **Containers.** Namespaces and overlay file systems work (bubblewrap); virtual
-  network interfaces between them and control groups do not exist yet.
+- **Containers.** Namespaces, overlay file systems (bubblewrap) and control groups
+  (version 2, with the controller `pids` only) work; virtual network interfaces
+  between namespaces do not exist yet.
 - **Untested hardware paths.** These are tested in QEMU and only partly on the
   reference laptop: HDA codecs other than QEMU's, touchpads, and other vendors'
   ACPI quirks. Please report problems with the file that `sudo tnu-report`

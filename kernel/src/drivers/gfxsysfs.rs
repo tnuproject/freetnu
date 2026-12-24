@@ -44,7 +44,7 @@ pub fn pci_name(d: &PciDevice) -> String { format!("0000:{:02x}:{:02x}.{}", d.bu
 pub fn pci_dir(d: &PciDevice) -> String { format!("/sys/devices/pci0000:00/{}", pci_name(d)) }
 
 impl Parent {
-    fn dir(&self) -> String {
+    pub fn dir(&self) -> String {
         match self { Parent::Platform(n) => format!("/sys/devices/platform/{}", n), Parent::Pci(d) => pci_dir(d) }
     }
     /// Name under /dev/dri/by-path, as udev's rules make it.
@@ -150,8 +150,15 @@ pub fn add_card(parent: &Parent, index: u32, render: Option<u32>) {
     }
 }
 
-/// The outputs of card `index`, replacing the ones listed before.
-pub fn set_connectors(parent: &Parent, index: u32, list: &[Connector]) {
+/// The outputs of card `index`, replacing the ones listed before. True if
+/// a monitor came or went.
+pub fn set_connectors(parent: &Parent, index: u32, list: &[Connector]) -> bool {
+    static LAST: spin::Mutex<Vec<(u32, String, bool, Vec<u8>)>> = spin::Mutex::new(Vec::new());
+    let now: Vec<_> = list.iter().map(|c| (index, String::from(c.name), c.connected, Vec::from(c.edid))).collect();
+    let mut last = LAST.lock();
+    let changed = !last.is_empty() && *last != now;
+    *last = now;
+    drop(last);
     let card = format!("{}/drm/card{}", parent.dir(), index);
     remove_connectors(&card, index);
     for c in list {
@@ -166,6 +173,7 @@ pub fn set_connectors(parent: &Parent, index: u32, list: &[Connector]) {
         let _ = vfs::create(&format!("{}/edid", d), Kind::File(Vec::from(c.edid)), 0o444, 0, 0);
         link(&format!("/sys/class/drm/{}", name), &format!("../..{}", &d["/sys".len()..]));
     }
+    changed
 }
 
 fn rmtree(path: &str) {

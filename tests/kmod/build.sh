@@ -12,7 +12,7 @@ mk="python3 $top/tools/mkkmod.py --kernel $kernel"
 mkdir -p "$out"
 $mk -o "$out/hello.kmod" "$here/hello.c"
 $mk -o "$out/dep.kmod" --needs "$out/hello.kmod" "$here/dep.c"
-$mk -o "$out/unresolved.kmod" "$here/unresolved.c"
+$mk --missing-ok -o "$out/unresolved.kmod" "$here/unresolved.c"
 $mk -o "$out/failing.kmod" "$here/failing.c"
 # the same image as hello, made for another kernel
 python3 "$top/tools/mkkmod.py" --id 00112233445566778899aabbccddeeff00112233 -o "$out/otherkernel.kmod" "$here/hello.c"

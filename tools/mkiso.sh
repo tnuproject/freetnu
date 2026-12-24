@@ -17,7 +17,7 @@ cp "$ROOT/kernel/target/x86_64-unknown-none/release/freetnu" "$ISO_ROOT/boot/fre
 # large roots (the desktop edition) are gzip-compressed: the kernel unpacks
 # them at boot, and the ISO stays under GitHub's 2 GiB limit for release files
 if [ "$(wc -c < "$BUILD/initrd.tar")" -gt 536870912 ] || [ "${FREETNU_GZIP:-}" = 1 ]; then
-    if command -v pigz >/dev/null 2>&1; then pigz -6 -n -c "$BUILD/initrd.tar"; else gzip -6 -n -c "$BUILD/initrd.tar"; fi > "$ISO_ROOT/boot/initrd.tar"
+    python3 "$ROOT/tools/pgzip.py" "$BUILD/initrd.tar" "$ISO_ROOT/boot/initrd.tar"
 else
     cp "$BUILD/initrd.tar" "$ISO_ROOT/boot/initrd.tar"
 fi

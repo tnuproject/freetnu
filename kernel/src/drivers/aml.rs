@@ -251,6 +251,7 @@ pub fn load() -> Result<usize, String> {
     let n = count_devices();
     crate::klog!("acpi: AML namespace loaded, {} devices, {} ms", n, (host::now_us() - t0) / 1000);
     *STATE.lock() = format!("loaded, {} devices\n", n);
+    crate::drivers::pciroom::assign();
     crate::drivers::laptop::probe();
     Ok(n)
 }
@@ -270,7 +271,7 @@ pub fn describe(o: &Object, depth: usize) -> String {
         Object::String(s) => format!("\"{}\"", s),
         Object::Buffer(b) => {
             let mut s = format!("buffer[{}]", b.len());
-            for (i, x) in b.iter().take(64).enumerate() { if i % 16 == 0 { s.push('\n'); s.push_str("    "); } let _ = write!(s, "{:02x} ", x); }
+            for (i, x) in b.iter().take(1024).enumerate() { if i % 16 == 0 { s.push('\n'); s.push_str("    "); } let _ = write!(s, "{:02x} ", x); }
             s
         }
         Object::Package(p) => {

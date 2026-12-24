@@ -503,7 +503,9 @@ pub fn brightness_step(up: bool) -> bool {
     if max == 0 { return false; }
     let step = (max / 16).max(1);
     let v = if up { (level + step).min(max) } else { level.saturating_sub(step).max(max / 100).max(1) };
-    apply(v)
+    let ok = apply(v);
+    if ok { crate::net::uevent("change", "/sys/class/backlight/intel_backlight", "backlight", "SOURCE=hotkey"); }
+    ok
 }
 
 pub fn report() -> String {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A QEMU guest to drive by hand or from a script, over its serial console.
 
-  vm.py start ISO [--disk FILE] [--cpu IvyBridge] [--mem 8G] [--boot d|c] [--uefi] [-- QEMU ARGS]
+  vm.py start ISO [--disk FILE] [--cpu IvyBridge] [--mem 8G] [--boot d|c] [--uefi] [--no-tablet] [-- QEMU ARGS]
   vm.py wait TEXT [SECONDS]        until TEXT appears on the console
   vm.py login [USER PASSWORD]      root / freetnu by default
   vm.py run COMMAND [SECONDS]      print its output, exit with its status
@@ -55,12 +55,13 @@ def start(a):
     if "--" in a: i = a.index("--"); extra = a[i + 1:]; a = a[:i]
     o = {"--disk": None, "--cpu": "IvyBridge", "--mem": "8G", "--boot": "d", "--smp": "6"}
     uefi = "--uefi" in a
-    a = [x for x in a if x != "--uefi"]
+    tablet = [] if "--no-tablet" in a else ["-device", "usb-tablet"]
+    a = [x for x in a if x not in ("--uefi", "--no-tablet")]
     iso, a = a[0], a[1:]
     while a: assert a[0] in o, a[0]; o[a[0]] = a[1]; a = a[2:]
     q = [os.environ.get("QEMU", "qemu-system-x86_64"), "-machine", "q35", "-cpu", o["--cpu"], "-m", o["--mem"], "-smp", o["--smp"], "-display", "none", "-vga", "std",
          "-no-reboot", "-boot", o["--boot"], "-serial", f"tcp:127.0.0.1:{PORT},server=on,wait=off,logfile={BASE}.log",
-         "-monitor", f"tcp:127.0.0.1:{PORT+1},server=on,wait=off", "-qmp", f"unix:{BASE}.qmp,server=on,wait=off", "-device", "qemu-xhci", "-device", "usb-tablet",
+         "-monitor", f"tcp:127.0.0.1:{PORT+1},server=on,wait=off", "-qmp", f"unix:{BASE}.qmp,server=on,wait=off", "-device", "qemu-xhci", *tablet,
          "-netdev", "user,id=n0", "-device", "e1000e,netdev=n0"]
     if iso != "none": q += ["-cdrom", iso]
     if o["--disk"]: q += ["-drive", f"file={o['--disk']},if=none,id=d0", "-device", "ide-hd,drive=d0,bus=ide.0,serial=TESTDISK1"]

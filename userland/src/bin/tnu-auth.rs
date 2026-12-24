@@ -1,8 +1,10 @@
-//! Privilege tools (installed setuid root): su, sudo, passwd, chpasswd, chsh.
+//! Privilege tools (installed setuid root): su, sudo, passwd, chpasswd, chsh,
+//! pkexec and the helper of the desktop's password window (PolicyKit).
 #![no_std]
 #![no_main]
 use tnu::prelude::*;
-use tnu::{env, fs, process, sys, users};
+use tnu::sudoers::{is_who, may, sudoers, Right};
+use tnu::{dbus, env, fs, process, sys, users};
 
 tnu::entry!(main);
 
@@ -12,6 +14,8 @@ fn main() -> i32 {
         "su" => su(&a), "sudo" => sudo(&a), "passwd" => passwd(&a), "chpasswd" => chpasswd(),
         "chsh" => chsh(&a),
         "tnu-checkpass" => checkpass(),
+        "polkit-agent-helper-1" => agent_helper(&a),
+        "pkexec" => pkexec(&a),
         x => { eprintln!("tnu-auth: unknown applet {}", x); 1 }
     }
 }
@@ -41,6 +45,110 @@ fn checkpass() -> i32 {
     }
     let pw = core::str::from_utf8(&buf[..n]).unwrap_or("").trim_end_matches(|c| c == '\0' || c == '\n');
     if users::check_password(&user, pw) { users::screen_works(); 0 } else { sys::sleep_ms(1000); 1 }
+}
+
+// -------------------------------------------------------------- PolicyKit
+
+const POLKIT: &str = "org.freedesktop.PolicyKit1";
+const AUTHORITY: &str = "/org/freedesktop/PolicyKit1/Authority";
+
+fn read_line() -> Option<String> {
+    let mut v = Vec::new();
+    let mut c = [0u8; 1];
+    while v.len() < 4096 {
+        if sys::read(0, &mut c) != 1 { return if v.is_empty() { None } else { String::from_utf8(v).ok() }; }
+        if c[0] == b'\n' { return String::from_utf8(v).ok(); }
+        v.push(c[0]);
+    }
+    None
+}
+
+/// polkit-agent-helper-1 USER: the desktop's agent starts it, writes the
+/// cookie of the question and then the password on its standard input. If the
+/// password is USER's, the authority hears it from here, as root.
+fn agent_helper(a: &[String]) -> i32 {
+    let ok = answer_agent(a);
+    println!("{}", if ok { "SUCCESS" } else { "FAILURE" });
+    tnu::io::flush();
+    // the agent's library reads the answer and the end of the pipe as two
+    // events; it crashes if they arrive together
+    sys::sleep_ms(200);
+    !ok as i32
+}
+
+fn answer_agent(a: &[String]) -> bool {
+    let me = sys::getuid();
+    if sys::geteuid() != 0 { eprintln!("polkit-agent-helper-1: needs to be setuid root"); return false; }
+    let (Some(user), Some(cookie)) = (a.get(1).and_then(|u| users::by_name(u)), read_line()) else { return false };
+    if users::has_password(&user.name) {
+        println!("PAM_PROMPT_ECHO_OFF Password: ");
+        tnu::io::flush();
+        let Some(pw) = read_line() else { return false };
+        if !users::check_password(&user.name, &pw) { sys::sleep_ms(1500); return false; }
+    }
+    if let Some(why) = users::refused(&user.name) { println!("PAM_ERROR_MSG {}", why); return false; }
+    users::screen_works();
+    sys::setuid(0);
+    let told = dbus::Bus::connect(dbus::SYSTEM_BUS).ok().and_then(|mut b| b.call_wait(POLKIT, AUTHORITY, "org.freedesktop.PolicyKit1.Authority", "AuthenticationAgentResponse2",
+        &[dbus::Val::U(me), dbus::s(&cookie), dbus::Val::R(vec![dbus::s("unix-user"), dbus::asv(vec![("uid", dbus::Val::U(user.uid))])])]));
+    told.is_some_and(|m| m.kind == dbus::RETURN)
+}
+
+/// pkexec [--user USER] PROGRAM [ARGUMENT...]: PROGRAM as root (or USER), if
+/// the authority agrees. It asks in a window; without one, here.
+fn pkexec(a: &[String]) -> i32 {
+    const USAGE: &str = "usage: pkexec [--disable-internal-agent] [--user USER] PROGRAM [ARGUMENT...]";
+    let (mut i, mut target) = (1, String::from("root"));
+    while i < a.len() && a[i].starts_with('-') {
+        match a[i].as_str() {
+            "--user" | "-u" if i + 1 < a.len() => { target = a[i + 1].clone(); i += 2; }
+            "--disable-internal-agent" | "--keep-cwd" => i += 1,
+            "--help" | "-h" => { println!("{}", USAGE); return 0; }
+            "--version" => { println!("pkexec version 125 (FreeTNU)"); return 0; }
+            _ => { eprintln!("{}", USAGE); return 127; }
+        }
+    }
+    let me = invoker();
+    let Some(user) = users::by_name(&target) else { eprintln!("pkexec: user {} does not exist", target); return 127 };
+    let Some(prog) = a.get(i).and_then(|p| if p.starts_with('/') { Some(p.clone()) } else {
+        ["/usr/sbin", "/usr/bin", "/sbin", "/bin"].iter().map(|d| format!("{}/{}", d, p)).find(|f| sys::stat(f).is_ok_and(|s| s.mode & 0o111 != 0))
+    }).filter(|p| sys::stat(p).is_ok()) else { eprintln!("{}", if a.len() > i { format!("pkexec: {}: not found", a[i]) } else { String::from(USAGE) }); return 127 };
+    if me.uid != 0 {
+        // the program that asks is the one that started pkexec
+        let pid = sys::getppid() as u32;
+        let subject = dbus::Val::R(vec![dbus::s("unix-process"), dbus::asv(vec![("pid", dbus::Val::U(pid)), ("start-time", dbus::Val::T(0)), ("uid", dbus::Val::I(me.uid as i32))])]);
+        let details = dbus::Val::A("{ss}".into(), [("user", target.as_str()), ("program", prog.as_str()), ("command_line", a[i..].join(" ").as_str())].iter().map(|(k, v)| dbus::Val::E(Box::new(dbus::s(k)), Box::new(dbus::s(v)))).collect());
+        let action = tnu::polkit::for_program(&prog).unwrap_or_else(|| String::from("org.freedesktop.policykit.exec"));
+        let real = sys::getuid();
+        sys::setresuid(real, 0, 0);
+        let r = dbus::Bus::connect(dbus::SYSTEM_BUS).ok().and_then(|mut b| b.call_wait_for(120_000, POLKIT, AUTHORITY, "org.freedesktop.PolicyKit1.Authority", "CheckAuthorization",
+            &[subject, dbus::s(&action), details, dbus::Val::U(1), dbus::s("")]));
+        let (yes, ask) = match r.as_ref().and_then(|m| if m.kind == dbus::RETURN { m.args().into_iter().next() } else { None }) {
+            Some(dbus::Val::R(v)) => (v.first().and_then(|x| x.bool()).unwrap_or(false), v.get(1).and_then(|x| x.bool()).unwrap_or(false)),
+            _ => (false, r.is_none()),
+        };
+        let mut yes = yes;
+        if !yes && ask && tnu::io::is_tty(2) {
+            // no window to ask in: as sudo does
+            match tnu::sudoers::admin(&me) {
+                Right::Free => yes = true,
+                Right::Password => { let pw = users::read_password(&format!("[pkexec] password for {}: ", me.name)); yes = users::check_password(&me.name, &pw); if !yes { sys::sleep_ms(1500); } }
+                Right::No => {}
+            }
+        }
+        if !yes { eprintln!("Error executing command as another user: Not authorized"); return if ask { 126 } else { 127 }; }
+    }
+    sys::klog(&format!("pkexec: {} runs {} as {}", me.name, prog, target));
+    users::switch_to(&user);
+    let mut envp = vec![format!("HOME={}", user.home), format!("USER={}", user.name), format!("LOGNAME={}", user.name), format!("SHELL={}", user.shell), format!("PKEXEC_UID={}", me.uid),
+        String::from("PATH=/usr/sbin:/usr/bin:/sbin:/bin")];
+    envp.extend(env::vars().into_iter().filter(|v| ["LANG=", "LC_ALL=", "TERM="].iter().any(|n| v.starts_with(n)) && !v.contains('/') && !v.contains('%')));
+    sys::chdir(&user.home);
+    let argv: Vec<&str> = core::iter::once(prog.as_str()).chain(a[i + 1..].iter().map(|x| x.as_str())).collect();
+    tnu::io::flush();
+    let r = sys::execve(&prog, &argv, &envp);
+    eprintln!("pkexec: cannot execute {}: {}", prog, sys::strerror(r));
+    127
 }
 
 fn invoker() -> users::User {
@@ -119,75 +227,6 @@ fn su(a: &[String]) -> i32 {
 }
 
 // ------------------------------------------------------------------- sudo
-
-/// What /etc/sudoers (and /etc/sudoers.d) lets a user do. The usual syntax:
-///   USER HOSTS=(RUNAS) [NOPASSWD:] COMMANDS     USER: name, %group, #uid, ALL
-/// The last rule that matches counts, `!COMMAND` forbids. A line with only a
-/// name allows everything, and so does the group wheel without any line.
-/// Aliases are not supported: such a line gives no right.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Right { No, Password, Free }
-
-fn sudoers() -> String {
-    let mut t = fs::read_to_string("/etc/sudoers").unwrap_or_default();
-    let mut names: Vec<String> = fs::read_dir("/etc/sudoers.d").unwrap_or_default().into_iter().map(|e| e.name).filter(|n| !n.contains('.') && !n.ends_with('~')).collect();
-    names.sort();
-    for n in names {
-        let f = format!("/etc/sudoers.d/{}", n);
-        // somebody else's file gives no rights
-        if sys::stat(&f).is_ok_and(|s| s.uid == 0 && s.mode & 0o022 == 0) { t.push('\n'); t.push_str(&fs::read_to_string(&f).unwrap_or_default()); }
-    }
-    t.replace("\\\n", " ")
-}
-
-fn is_who(w: &str, u: &users::User, groups: &[String]) -> bool {
-    let (w, no) = match w.strip_prefix('!') { Some(x) => (x, true), None => (w, false) };
-    let r = w == "ALL" || w == u.name || w.strip_prefix('%').is_some_and(|g| groups.iter().any(|x| x == g)) || w.strip_prefix('#').is_some_and(|n| n.parse() == Ok(u.uid));
-    r != no
-}
-
-fn may(text: &str, me: &users::User, groups: &[String], target: &users::User, cmd: Option<&str>, args: &[String]) -> Right {
-    let mut right = if groups.iter().any(|g| g == "wheel" || g == "sudo") { Right::Password } else { Right::No };
-    for l in text.lines() {
-        let l = l.trim();
-        // `#1000` at the start is a user, other `#` a comment
-        if l.is_empty() || l.starts_with('@') || l.starts_with("Defaults") || (l.starts_with('#') && !l[1..].starts_with(|c: char| c.is_ascii_digit())) { continue; }
-        let Some((left, spec)) = l.split_once('=') else {
-            if l.split_whitespace().count() == 1 && l == me.name { right = Right::Password; }
-            continue;
-        };
-        let mut f: Vec<&str> = left.split(|c: char| c == ',' || c.is_whitespace()).filter(|x| !x.is_empty()).collect();
-        let host = f.pop().unwrap_or("");
-        if host != "ALL" && host != sys::uname().nodename && host != "localhost" { continue; }
-        if f.is_empty() || !f.iter().any(|w| is_who(w, me, groups)) { continue; }
-        // (RUNAS) and the tags stay in force for the commands after them
-        let (mut runas, mut tag) = (String::from("root"), Right::Password);
-        for part in spec.split(',') {
-            let mut c = part.trim();
-            if let Some((r, rest)) = c.strip_prefix('(').and_then(|x| x.split_once(')')) { runas = r.split(':').next().unwrap_or("").trim().to_string(); c = rest.trim(); }
-            while let Some((t, rest)) = c.split_once(':') {
-                if t.is_empty() || !t.chars().all(|x| x.is_ascii_uppercase() || x == '_') { break; }
-                match t { "NOPASSWD" => tag = Right::Free, "PASSWD" => tag = Right::Password, _ => {} }
-                c = rest.trim();
-            }
-            if !(runas == "ALL" || runas == target.name || (runas.is_empty() && target.uid == me.uid)) { continue; }
-            let (c, no) = match c.strip_prefix('!') { Some(x) => (x.trim(), true), None => (c, false) };
-            let hit = c == "ALL" || cmd.is_some_and(|p| {
-                let mut w = c.split_whitespace();
-                let path = w.next().unwrap_or("");
-                // the file itself and not its path: /bin is /usr/bin. The name counts
-                // too, because one file has many names (cat, chmod, rm...)
-                let one = |a: &str, b: &str| matches!((sys::stat(a), sys::stat(b)), (Ok(x), Ok(y)) if x.dev == y.dev && x.ino == y.ino);
-                let dir = p.rsplit_once('/').map_or("/", |(d, _)| if d.is_empty() { "/" } else { d });
-                let same = if path.ends_with('/') { one(path, dir) } else { fs::basename(path) == fs::basename(p) && one(path, p) };
-                let want: Vec<&str> = w.collect();
-                same && (want.is_empty() || (want == ["\"\""] && args.is_empty()) || want == args.iter().map(|a| a.as_str()).collect::<Vec<_>>())
-            });
-            if hit { right = if no { Right::No } else { tag }; }
-        }
-    }
-    right
-}
 
 fn sudo(a: &[String]) -> i32 {
     let me = invoker();

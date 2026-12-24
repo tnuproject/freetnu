@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 24, 2026
 .Dt TNU-UPOWERD 8
 .Os
 .Sh NAME
@@ -40,9 +40,15 @@ It tries for 30 seconds to reach the bus at
 The bus configuration
 .Pa /etc/dbus-1/system.d/org.freedesktop.UPower.tnu.conf
 lets root own the three names and every user call them.
-No caller is checked: every user may choose the power profile.
+Every user may choose the power profile and set the keyboard light; the
+charge limit only root and those whom
+.Xr sudoers 5
+lets run everything.
 .Ss Power supplies
-Every 2 seconds
+When the kernel announces a change of a battery, the adapter, the lid or a
+light (the netlink messages of kind
+.Dv NETLINK_KOBJECT_UEVENT ) ,
+and every 20 seconds while there is a battery,
 .Nm
 reads
 .Pa /sys/class/power_supply/*/uevent
@@ -85,6 +91,8 @@ a digit replaced by
 .Ql _ .
 Methods:
 .Li Refresh ,
+.Li EnableChargeThreshold
+.Pq limit the charge to 80 percent, or not ,
 and
 .Li GetHistory
 and
@@ -93,6 +101,14 @@ which return empty lists.
 .It Pa /org/freedesktop/UPower/devices/DisplayDevice
 The batteries that are present taken together: energies and rate added
 up, charging if one of them charges.
+.It Pa /org/freedesktop/UPower/KbdBacklight
+.Li org.freedesktop.UPower.KbdBacklight ,
+when there is a
+.Pa /sys/class/leds/*::kbd_backlight .
+Methods:
+.Li GetBrightness , GetMaxBrightness , SetBrightness .
+Signals:
+.Li BrightnessChanged , BrightnessChangedWithSource .
 .El
 .Pp
 All of them answer
@@ -146,6 +162,13 @@ From
 .Li MANUFACTURER , MODEL_NAME , SERIAL_NUMBER , PRESENT .
 .It Li IconName
 A battery icon name for the level and state.
+.It Li ChargeThresholdSupported , ChargeThresholdEnabled , ChargeEndThreshold
+From
+.Pa charge_control_end_threshold
+of the battery, if the laptop can stop charging early.
+The limit set last, by this service or by writing to that file, is kept in
+.Pa /var/lib/upower/charge-threshold
+and set again at boot: many laptops forget it when they are off.
 .El
 .Pp
 The remaining properties of the interface exist with fixed values:
@@ -157,9 +180,9 @@ and
 0,
 .Li BatteryLevel
 1,
-.Li HasHistory ,
+.Li HasHistory  ,
 .Li HasStatistics
-and the charge threshold properties false.
+false.
 .Ss Power profiles
 The object
 .Pa /net/hadess/PowerProfiles
@@ -179,8 +202,9 @@ and also
 .Ql performance
 when the kernel has a processor frequency driver, that is when
 .Pa /sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference
-can be read.
-Without one the choice is remembered and changes nothing.
+can be read, or the laptop has a switch of its own for fans and power limits,
+.Pa /sys/firmware/acpi/platform_profile .
+Without either the choice is remembered and changes nothing.
 .Bl -tag -width Ds
 .It Li ActiveProfile
 The profile in force.
@@ -236,6 +260,10 @@ the preference to
 .Pa cpufreq/policy0/energy_performance_preference
 and the last column to
 .Pa intel_pstate/no_turbo .
+The switch of the laptop is set to
+.Ql quiet , balanced
+or
+.Ql performance .
 .Sh FILES
 .Bl -tag -width Ds -compact
 .It Pa /sys/class/power_supply/*/uevent
@@ -245,8 +273,12 @@ The lid.
 .It Pa /sys/devices/system/cpu/cpufreq/policy0/
 .It Pa /sys/devices/system/cpu/intel_pstate/no_turbo
 Where a profile is applied.
+.It Pa /sys/firmware/acpi/platform_profile
+The laptop's own switch.
 .It Pa /var/lib/power-profiles-daemon/state
 The chosen profile.
+.It Pa /var/lib/upower/charge-threshold
+The charge limit.
 .It Pa /run/dbus/system_bus_socket
 The system bus.
 .It Pa /etc/dbus-1/system.d/org.freedesktop.UPower.tnu.conf
@@ -285,11 +317,11 @@ for every profile chosen.
 .Sh COMPATIBILITY
 Compared with UPower a client will not find: history and statistics;
 devices other than batteries and adapters (mice, keyboards, phones, UPS);
-the keyboard backlight object; an action at critical charge; the
+an action at critical charge
+.Pq Plasma does that itself ;
+the
 .Pa UPower.conf
-file and the
-.Nm upower
-command.
+file.
 Compared with power-profiles-daemon: actions, degraded and inhibited
 states, battery awareness and the
 .Nm powerprofilesctl
@@ -298,6 +330,7 @@ command.
 .Xr bootd 8 ,
 .Xr tnu-logind 8 ,
 .Xr tnu-nmd 8 ,
+.Xr tnu-polkitd 8 ,
 .Xr tnu-udisksd 8
 .Sh BUGS
 A profile is written to the first frequency policy only, and the driver is

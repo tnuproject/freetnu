@@ -110,6 +110,7 @@ pub fn dynamic(name: &str) -> Option<alloc::sync::Arc<Node>> {
         add("oom_score", Kind::Proc(ProcFile::PidAuxZero(pid)), 0o444);
         add("oom_score_adj", Kind::Proc(ProcFile::PidOomAdj(pid)), 0o644);
         add("oom_adj", Kind::Proc(ProcFile::PidOomOld(pid)), 0o644);
+        add("cgroup", Kind::Proc(ProcFile::PidCgroup(pid)), 0o444);
         add("loginuid", Kind::Proc(ProcFile::PidOom(pid)), 0o444);
         m.insert(String::from("stack"), Node::new(Kind::Proc(ProcFile::PidStack(pid)), 0o400, 0, 0));
         let ns = Node::new_dir(0o511, uid, gid);
@@ -137,6 +138,9 @@ pub const FDINFO: u16 = u16::MAX - 2;
 pub fn load_dir(dir: &Node, vol: u16) { if vol == TASKS { load_tasks(dir) } else { load_fds(dir, vol == FDINFO) } }
 
 /// /proc/PID/fd: links to what is open; fdinfo: a text about each.
+/// A task's name as programs know it: at most 15 bytes.
+fn comm(name: &str) -> &str { let mut n = name.len().min(15); while !name.is_char_boundary(n) { n -= 1; } &name[..n] }
+
 fn load_fds(dir: &Node, info: bool) {
     let (pid, uid, gid) = { let g = dir.inner.lock(); (g.disk, g.uid, g.gid) };
     let (files, view) = {
@@ -321,7 +325,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
             let running = (0..n).filter(|&i| crate::arch::smp::cpu(i).current.load(Relaxed) != 0).count().max(1);
             let _ = writeln!(s, "btime {}\nprocesses {}\nprocs_running {}\nprocs_blocked 0", crate::time::boot_time(), crate::proc::count(), running);
         }
-        ProcFile::Filesystems => { let _ = write!(s, "nodev\ttnuramfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\tsysfs\nnodev\ttmpfs\nnodev\toverlay\n\ttnufs\n"); }
+        ProcFile::Filesystems => { let _ = write!(s, "nodev\ttnuramfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\tsysfs\nnodev\tcgroup2\nnodev\ttmpfs\nnodev\toverlay\n\ttnufs\n"); }
         ProcFile::Interrupts => {
             let n = crate::arch::smp::count();
             s.push_str("     ");
@@ -362,6 +366,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
                 let _ = write!(s, "Pid:\t{}\nNSpid:\t{}\n", n, n);
             }
         }
+        ProcFile::PidCgroup(pid) => s.push_str(&crate::cgroup::show(pid)),
         ProcFile::PidOom(_) => s.push_str("4294967295\n"), // loginuid: not set
         ProcFile::PidIo(_) => s.push_str("rchar: 0\nwchar: 0\nsyscr: 0\nsyscw: 0\nread_bytes: 0\nwrite_bytes: 0\ncancelled_write_bytes: 0\n"),
         ProcFile::PidLimits(pid) => {
@@ -396,10 +401,10 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
                         let threads = procs.values().filter(|t| t.tgid == pr.tgid).count();
                         let prio = if pr.rtprio != 0 { -1 - pr.rtprio as i64 } else { 20 + pr.nice as i64 };
                         let _ = writeln!(s, "{} ({}) {} {} {} {} {} {} 0 0 0 0 0 {} 0 {} 0 {} {} {} 0 {} {} {} 18446744073709551615 0 0 0 0 0 {} {} 0 0 0 0 0 17 {} {} {} 0 0 0 0 0 0 0 0 0 0 0",
-                            num(pid), pr.name, state_of(pr), num(pr.ppid), num(pr.pgid), num(pr.sid), tty, if fg > 0 { num(fg as u32) as i64 } else { fg }, (pr.cpu_us + pr.dead_us) / 10_000, pr.child_us / 10_000, prio, pr.nice, threads, pr.start_ms / 10,
+                            num(pid), comm(&pr.name), state_of(pr), num(pr.ppid), num(pr.pgid), num(pr.sid), tty, if fg > 0 { num(fg as u32) as i64 } else { fg }, (pr.cpu_us + pr.dead_us) / 10_000, pr.child_us / 10_000, prio, pr.nice, threads, pr.start_ms / 10,
                             vsize(pr), pr.mem_kb() / 4, pr.sig.pending & 0x7fff_ffff, pr.sig.mask & 0x7fff_ffff, pr.home, pr.rtprio, pr.policy);
                     }
-                    ProcFile::PidComm(_) => { let _ = writeln!(s, "{}", pr.name); }
+                    ProcFile::PidComm(_) => { let _ = writeln!(s, "{}", comm(&pr.name)); }
                     ProcFile::PidMaps(_) => {
                         if let Some(sp) = &pr.space {
                             for v in sp.vmas.lock().iter() {
@@ -461,7 +466,7 @@ fn pid_status(pid: u32, s: &mut String) {
     let threads = procs.values().filter(|t| t.tgid == p.tgid).count();
     let me = procs.get(&crate::proc::current_pid()).and_then(|c| c.ns.pid.clone());
     let num = |v: u32| crate::proc::ns::inner(&me, v);
-    let _ = write!(s, "Name:\t{}\nState:\t{}\nTgid:\t{}\nPid:\t{}\nPPid:\t{}\nTracerPid:\t{}\n", p.name, state, num(p.tgid), num(p.pid), num(p.ppid), num(crate::ptrace::tracer(p)));
+    let _ = write!(s, "Name:\t{}\nState:\t{}\nTgid:\t{}\nPid:\t{}\nPPid:\t{}\nTracerPid:\t{}\n", comm(&p.name), state, num(p.tgid), num(p.pid), num(p.ppid), num(crate::ptrace::tracer(p)));
     for (name, v, gid) in [("Uid", [p.ruid, p.uid, p.suid, p.uid], false), ("Gid", [p.rgid, p.gid, p.cred.sgid, p.gid], true)] {
         let _ = writeln!(s, "{}:\t{}\t{}\t{}\t{}", name, id(v[0], gid), id(v[1], gid), id(v[2], gid), id(v[3], gid));
     }

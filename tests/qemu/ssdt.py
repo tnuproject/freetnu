@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Write the body of an SSDT with the touchpad of dev-testpad.c, for QEMU's
--acpitable sig=SSDT,rev=2,data=FILE -device testpad,addr=0x15.  usage: ssdt.py FILE"""
+-acpitable sig=SSDT,rev=2,data=FILE -device testpad,addr=0x15.  usage: ssdt.py FILE [INTERRUPT]
+INTERRUPT is what the table says (default 40, which QEMU does not have: the pad
+is read by the clock); with -device testpad,gsi=22 and 22 here it works."""
 import struct, sys
 
 def pkg(b):
@@ -19,7 +21,7 @@ def method(n, args, b): return b"\x14" + pkg(n + bytes([args]) + b)
 
 source = b"\\_SB.PCI0.I2C1\0"
 i2c = struct.pack("<BHBBBBHBHIH", 0x8E, 15 + len(source), 1, 0, 1, 2, 0, 1, 6, 400000, 0x15) + source
-irq = struct.pack("<BHBBI", 0x89, 6, 5, 1, 0x28)
+irq = struct.pack("<BHBBI", 0x89, 6, 5, 1, int(sys.argv[2]) if len(sys.argv) > 2 else 0x28)
 guid = bytes.fromhex("f7f6df3c67425545ad05b30a3d8938de")
 # If (Arg0 == guid && Arg2 == 1) { Return (1) } Return (0), as firmware writes it
 dsm = method(b"_DSM", 4, b"\xa0" + pkg(b"\x90" + b"\x93\x68" + buffer(guid) + b"\x93\x6a\x01" + b"\xa4\x01") + b"\xa4\x00")

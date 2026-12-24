@@ -267,7 +267,7 @@ impl Bus {
         sa.extend_from_slice(path.as_bytes());
         sa.push(0);
         if net::connect(fd, &sa) < 0 { sys::close(fd); return Err(format!("cannot connect to {}", path)); }
-        let uid = format!("{}", sys::getuid());
+        let uid = format!("{}", sys::geteuid());
         let hex: String = uid.bytes().map(|c| format!("{:02x}", c)).collect();
         let mut b = Bus { fd, serial: 0, buf: Vec::new(), queue: Vec::new(), name: String::new() };
         b.raw(format!("\0AUTH EXTERNAL {}\r\n", hex).as_bytes());
@@ -395,11 +395,12 @@ impl Bus {
         self.send(CALL, &|w| { field(w, 1, Val::O(p.clone())); field(w, 2, s(&i)); field(w, 3, s(&m)); field(w, 6, s(&d)); }, body, None)
     }
     /// Call and wait for the answer; other traffic is queued for `recv`.
-    pub fn call_wait(&mut self, dest: &str, path: &str, iface: &str, member: &str, body: &[Val]) -> Option<Msg> {
+    pub fn call_wait(&mut self, dest: &str, path: &str, iface: &str, member: &str, body: &[Val]) -> Option<Msg> { self.call_wait_for(25_000, dest, path, iface, member, body) }
+    pub fn call_wait_for(&mut self, ms: i32, dest: &str, path: &str, iface: &str, member: &str, body: &[Val]) -> Option<Msg> {
         let serial = self.call(dest, path, iface, member, body);
         let mut later = Vec::new();
         let r = loop {
-            match self.recv_raw(25_000) {
+            match self.recv_raw(ms) {
                 Some(m) if (m.kind == RETURN || m.kind == ERROR) && m.reply_to == serial => break Some(m),
                 Some(m) => later.push(m),
                 None => break None,

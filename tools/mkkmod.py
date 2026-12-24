@@ -93,13 +93,14 @@ def run(cmd):
 def main():
     a = sys.argv[1:]
     kernel = out = ident = None
-    needs, files, cflags, exports = [], [], [], None
+    needs, files, cflags, exports, check = [], [], [], None, True
     while a:
         x = a.pop(0)
         if x == "--kernel" and a: kernel = a.pop(0)
         elif x == "-o" and a: out = a.pop(0)
         elif x == "--needs" and a: needs.append(a.pop(0))
         elif x == "--exports" and a: exports = ["kmod_init"] + [e for e in a.pop(0).split(",") if e]
+        elif x == "--missing-ok": check = False      # (for the test of the loader)
         elif x == "--id" and a: ident = bytes.fromhex(a.pop(0))
         elif x == "--cflags" and a: cflags += a.pop(0).split()
         elif x == "--print-cflags": print(" ".join(CFLAGS)); return 0
@@ -139,7 +140,7 @@ def main():
         run(linker() + ["-shared", "-o", out, "-soname", name, "--hash-style=sysv", "-Bsymbolic", "-z", "now", "-z", "relro",
              "-z", "text", "-z", "noexecstack", "-z", "max-page-size=4096", "-z", "separate-loadable-segments", "--build-id=none",
              "-e", "kmod_init"] + only + objs + [meta[:-2] + ".o"] + needs)
-        gone = missing(out, kernel, needs) if kernel else []
+        gone = missing(out, kernel, needs) if kernel and check else []
         if gone:
             os.unlink(out)
             sys.exit(f"{out}: the kernel does not have " + ", ".join(gone[:20]) + (f" and {len(gone) - 20} more" if len(gone) > 20 else ""))

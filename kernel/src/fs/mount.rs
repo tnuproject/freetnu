@@ -186,6 +186,7 @@ pub fn statics() -> Vec<(&'static str, &'static str, &'static str, u32)> {
     v.push(("/proc", "proc", "proc", NOSUID | NODEV | NOEXEC));
     v.push(("/dev", "devtmpfs", "devfs", NOSUID));
     v.push(("/sys", "sysfs", "sysfs", NOSUID | NODEV | NOEXEC));
+    v.push((crate::cgroup::TOP, "cgroup2", "cgroup2", NOSUID | NODEV | NOEXEC));
     v
 }
 

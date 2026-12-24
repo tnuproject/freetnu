@@ -26,6 +26,7 @@ mod rng;
 mod binfmt;
 mod ptrace;
 mod seccomp;
+pub mod cgroup;
 pub mod sysctl;
 pub mod kmod;
 pub mod tty;
@@ -231,6 +232,7 @@ extern "C" fn kmain() -> ! {
     // ---------------------------------------------------------- filesystems
     vfs::init();
     for d in ["/dev", "/dev/shm", "/dev/pts", "/tmp", "/proc", "/run", "/sys"] { let _ = vfs::mkdir_p(d, 0o755, 0, 0); }
+    crate::cgroup::init();
     for (name, dev) in [("console", Device::Console), ("tty", Device::Console), ("tty0", Device::Console),
         ("null", Device::Null), ("zero", Device::Zero), ("random", Device::Random), ("urandom", Device::Random), ("kmsg", Device::Kmsg),
         ("fb0", Device::Fb), ("kbd", Device::Kbd), ("full", Device::Full), ("tty1", Device::Vt(0)), ("tty2", Device::Vt(1)), ("tty3", Device::Vt(2)), ("tty4", Device::Vt(3)), ("tty5", Device::Vt(4)), ("tty6", Device::Vt(5)), ("tty7", Device::Vt(6)), ("tty8", Device::Vt(7)), ("tty9", Device::Vt(8)), ("tty10", Device::Vt(9)), ("tty11", Device::Vt(10)), ("tty12", Device::Vt(11)), ("ptmx", Device::Ptmx)] {

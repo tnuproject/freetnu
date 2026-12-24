@@ -5,7 +5,8 @@
 //! ACPI routing), one vector per message. INTx lines are taken through the
 //! 8259 where the firmware routed them to one (the Interrupt Line register
 //! says which); several devices may share a line, and every handler on it is
-//! asked.
+//! asked. Interrupts of devices that are not on PCI (a touchpad's) come by
+//! their number on the I/O APICs (GSI), which ACPI gives.
 //!
 //! Handlers run with the kernel lock held and interrupts off, on the stack
 //! of whatever task the CPU was running: they may wake sleepers, queue work
@@ -39,7 +40,7 @@ impl Handler {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind { Msi, Msix(u16) }
+enum Kind { Msi, Msix(u16), Gsi(u32) }
 
 struct Line {
     name: &'static str,
@@ -134,7 +135,58 @@ fn mask(l: &Line) {
     match l.kind {
         Kind::Msix(e) => { if let Some((table, size)) = msix_table(&l.dev, l.cap) { if (e as u64) < size { msix_mask_entry(table, e as u64, true); } } }
         Kind::Msi => set_msi_enable(&l.dev, l.cap, false),
+        Kind::Gsi(n) => gsi_mask(n, true),
     }
+}
+
+// ---------------------------------------------------------------- GSIs
+
+/// The interrupts in use: number, registers of the I/O APIC, pin.
+static ROUTES: Mutex<Vec<(u32, usize, u32)>> = Mutex::new(Vec::new());
+
+/// The I/O APIC that has interrupt `gsi`: its registers and the pin.
+fn ioapic(gsi: u32) -> Option<(usize, u32)> {
+    let t = (0..).map_while(crate::drivers::acpi::table).find(|t| unsafe { core::slice::from_raw_parts(*t, 4) } == b"APIC")?;
+    let len = unsafe { (t.add(4) as *const u32).read_unaligned() } as usize;
+    let b = unsafe { core::slice::from_raw_parts(t, len) };
+    let w = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    let mut at = 44;
+    while at + 2 <= len && b[at + 1] >= 2 {
+        if b[at] == 1 && at + 12 <= len && gsi >= w(at + 8) {
+            let base = crate::drivers::net::map_mmio(w(at + 4) as u64, 0x1000) as usize;
+            let pin = gsi - w(at + 8);
+            if pin <= io_read(base, 1) >> 16 & 0xFF { return Some((base, pin)); }
+        }
+        at += b[at + 1] as usize;
+    }
+    None
+}
+fn io_read(base: usize, r: u32) -> u32 { unsafe { core::ptr::write_volatile(base as *mut u32, r); core::ptr::read_volatile((base + 0x10) as *const u32) } }
+fn io_write(base: usize, r: u32, v: u32) { unsafe { core::ptr::write_volatile(base as *mut u32, r); core::ptr::write_volatile((base + 0x10) as *mut u32, v); } }
+
+/// Hold an interrupt back, or let it come again. A device that keeps its line
+/// up until it is read, which takes a thread that sleeps, is held back by its
+/// handler and let go by the thread.
+pub fn gsi_mask(gsi: u32, held: bool) {
+    let Some((_, base, pin)) = ROUTES.lock().iter().copied().find(|r| r.0 == gsi) else { return };
+    let v = io_read(base, 0x10 + pin * 2);
+    io_write(base, 0x10 + pin * 2, if held { v | 1 << 16 } else { v & !(1 << 16) });
+}
+
+/// Route interrupt `gsi` of the I/O APICs to a new vector.
+pub fn establish_gsi(gsi: u32, level: bool, active_low: bool, name: &'static str, handler: Handler, arg: usize) -> Option<u8> {
+    if !usable() { return None; }
+    let (base, pin) = ioapic(gsi)?;
+    let nobody = PciDevice { bus: 0xFF, dev: 0xFF, func: 0xFF, vendor: 0, device: 0, class: 0, subclass: 0, prog_if: 0 };
+    let vector = slot(&mut MSI.lock(), Line { name, dev: nobody, cap: 0, kind: Kind::Gsi(gsi), handler, arg, off: false, free: false })?;
+    let mut routes = ROUTES.lock();
+    if !routes.iter().any(|r| r.0 == gsi) { routes.push((gsi, base, pin)); }
+    drop(routes);
+    io_write(base, 0x10 + pin * 2, 1 << 16);
+    io_write(base, 0x11 + pin * 2, crate::arch::lapic::id() << 24);
+    io_write(base, 0x10 + pin * 2, vector as u32 | (active_low as u32) << 13 | (level as u32) << 15);
+    crate::klog!("irq: {} uses interrupt {} ({}, active {}) on vector {:#x}", name, gsi, if level { "level" } else { "edge" }, if active_low { "low" } else { "high" }, vector);
+    Some(vector)
 }
 
 fn same(a: &PciDevice, b: &PciDevice) -> bool { a.bus == b.bus && a.dev == b.dev && a.func == b.func }
@@ -329,7 +381,8 @@ pub fn report(out: &mut alloc::string::String) {
     use core::fmt::Write;
     for (i, l) in MSI.lock().iter().enumerate() {
         if l.free { continue; }
-        let kind = match l.kind { Kind::Msi => alloc::string::String::from("PCI-MSI  "), Kind::Msix(e) => alloc::format!("PCI-MSI-X {}", e) };
+        let kind = match l.kind { Kind::Msi => alloc::string::String::from("PCI-MSI  "), Kind::Msix(e) => alloc::format!("PCI-MSI-X {}", e), Kind::Gsi(n) => alloc::format!("IO-APIC {}", n) };
+        if let Kind::Gsi(_) = l.kind { let _ = writeln!(out, "{:>4}: {:>10}  {}  {}{}", FIRST as usize + i, TOTAL[i].load(Ordering::Relaxed), kind, l.name, if l.off { " (off)" } else { "" }); continue; }
         let _ = writeln!(out, "{:>4}: {:>10}  {}  {:02x}:{:02x}.{}  {}{}", FIRST as usize + i, TOTAL[i].load(Ordering::Relaxed), kind,
             l.dev.bus, l.dev.dev, l.dev.func, l.name, if l.off { " (off)" } else { "" });
     }
@@ -347,7 +400,7 @@ pub fn describe(d: &PciDevice) -> alloc::string::String {
     let mut parts: Vec<alloc::string::String> = Vec::new();
     for (i, l) in MSI.lock().iter().enumerate() {
         if l.free || !same(&l.dev, d) { continue; }
-        parts.push(match l.kind { Kind::Msi => alloc::format!("msi:{}", TOTAL[i].load(Ordering::Relaxed)), Kind::Msix(e) => alloc::format!("msix{}:{}", e, TOTAL[i].load(Ordering::Relaxed)) });
+        parts.push(match l.kind { Kind::Msi => alloc::format!("msi:{}", TOTAL[i].load(Ordering::Relaxed)), Kind::Msix(e) => alloc::format!("msix{}:{}", e, TOTAL[i].load(Ordering::Relaxed)), Kind::Gsi(n) => alloc::format!("gsi{}", n) });
     }
     for x in INTX.lock().iter().filter(|x| same(&x.dev, d)) {
         parts.push(if x.irq == 0 { alloc::string::String::from("polled") } else { alloc::format!("intx-irq{}:{}", x.irq, PIC_TOTAL[x.irq as usize].load(Ordering::Relaxed)) });

@@ -200,6 +200,7 @@ pub fn switch(sw: u16, on: bool) {
     }
     push(BUTTONS, EV_SW, sw, on as i32);
     syn(BUTTONS);
+    if sw == SW_LID { crate::net::uevent("change", "/sys/class/button/lid", "button", if on { "LID=closed" } else { "LID=open" }); }
 }
 
 /// One touchpad frame: contacts (tracking id, x, y) by slot (None = no finger), the
@@ -360,6 +361,10 @@ pub fn register(d: usize) {
     link(&format!("/sys/class/input/input{}", d), &rel_i);
     link(&format!("/sys/class/input/event{}", d), &format!("{}/event{}", rel_i, d));
     link(&format!("/sys/dev/char/13:{}", 64 + d), &format!("../../devices/{}/input/input{}/event{}", x.parent, d, d));
+    let tag = match d { KBD => "KEYBOARD=1\nID_INPUT_KEY", MOUSE | TABLET => "MOUSE", TOUCHPAD => "TOUCHPAD", _ => "KEY" };
+    let tag = format!("ID_INPUT=1\nID_INPUT_{}=1", tag);
+    crate::net::uevent("add", &idir, "input", &format!("PRODUCT={}\nNAME=\"{}\"\n{}", product, name, tag));
+    crate::net::uevent("add", &edir, "input", &format!("MAJOR=13\nMINOR={}\nDEVNAME=input/event{}\n{}", 64 + d, d, tag));
 }
 
 fn dev_name(d: usize) -> String {

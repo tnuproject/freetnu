@@ -61,7 +61,20 @@ there: `python3 tests/qemu/ssdt.py ssdt.bin` writes the table. Then
     -acpitable sig=SSDT,rev=2,data=ssdt.bin -device testpad,addr=0x15
 
 and `tests/qemu/touchpad.txt`. What a real touchpad would not accept is printed
-as `pad: ERROR`.
+as `pad: ERROR`. `ssdt.py ssdt.bin 22` and `gsi=22` connect its interrupt to an
+input of the I/O APIC (without them the kernel has to ask by the clock);
+`vendor=0x1234` is another maker's; `noaddr=1300` leaves the controller without
+an address for the first 1300 ms, as the firmware of some laptops does.
+
+A whole laptop, to look at Plasma's power pages, is `dev-testlaptop.c`: battery,
+mains, lid and what an ASUS switches by WMI. Its table comes from
+`python3 tests/qemu/ssdt-laptop.py laptop.bin`; then
+
+    -acpitable sig=SSDT,rev=2,data=laptop.bin -device testlaptop,id=lap
+
+and in QEMU's monitor `qom-set /machine/peripheral/lap charge 6000` empties the
+battery (of 50000), `mains 1` and `state 2` plug it in. What the system sets
+(`limit`, `profile`, `light`) is printed on standard error.
 
 Intel's newer graphics (the `xe` driver) have `dev-testxe.c`, a card with the
 parts that a driver without a display talks to: two GTs, page tables, the GuC
@@ -78,6 +91,9 @@ USB devices that fail have `dev-testkbd.c`, a keyboard whose first `fail=N`
 control transfers end in an error and whose every `ioerr=N`th or `stall=N`th
 report does too. It prints what its lamps show. `tests/qemu/usb.txt` puts
 several of them on two controllers and behind a hub.
+
+`tests/qemu/cgroup.txt` checks control groups (`tests/progs/cgroup.c`), and
+`tests/progs/uevent.c` prints the messages about devices that come and go.
 
 `tests/qemu/run.sh ISO SCRIPT [QEMU ARGS]` runs a script and keeps the log in
 `build/test`. `REPO=all` serves `universev2/out` to the guest on port 4758;

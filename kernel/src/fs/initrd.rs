@@ -2,6 +2,7 @@
 use super::vfs::{self, Kind};
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 fn octal(f: &[u8]) -> u64 {
     let mut v = 0u64;
@@ -101,7 +102,9 @@ pub fn gunzip(gz: &[u8]) -> Result<(u64, u64), &'static str> {
     if member(gz).is_none() { return Err("not a gzip file"); }
     // members that say how long they are give the size without unpacking; else
     // the trailer has it, if this is a single member
-    let mut size = walk(gz).unwrap_or_else(|| u32::from_le_bytes(gz[gz.len() - 4..].try_into().unwrap()) as u64);
+    let known = walk(gz);
+    if let Some((parts, size)) = &known { if parts.len() > 1 { return together(gz, parts, *size); } }
+    let mut size = known.map(|k| k.1).unwrap_or_else(|| u32::from_le_bytes(gz[gz.len() - 4..].try_into().unwrap()) as u64);
     for pass in 0..2 {
         let pages = (size + 4095) / 4096 + 1;
         let base = crate::mm::paging::vmap_alloc(pages).ok_or("not enough memory to unpack the root image")?;
@@ -135,14 +138,58 @@ fn member(d: &[u8]) -> Option<(usize, Option<usize>)> {
     Some((p, all))
 }
 
-fn walk(gz: &[u8]) -> Option<u64> {
-    let (mut at, mut size) = (0, 0u64);
+/// A member whose length is known: where its data starts and ends, and where
+/// what is in it goes.
+struct Part { data: usize, end: usize, to: usize, len: usize }
+
+fn walk(gz: &[u8]) -> Option<(Vec<Part>, u64)> {
+    let (mut at, mut size, mut parts) = (0, 0usize, Vec::new());
     while at < gz.len() && gz[at] != 0 {
-        let n = member(&gz[at..])?.1.filter(|n| *n >= 18)?;
-        size += u32::from_le_bytes(gz.get(at + n - 4..at + n)?.try_into().ok()?) as u64;
+        let (head, n) = member(&gz[at..])?;
+        let n = n.filter(|n| *n >= head + 8)?;
+        let len = u32::from_le_bytes(gz.get(at + n - 4..at + n)?.try_into().ok()?) as usize;
+        parts.push(Part { data: at + head, end: at + n - 8, to: size, len });
+        size += len;
         at += n;
     }
-    Some(size)
+    Some((parts, size as u64))
+}
+
+/// What the processors share while they unpack the members side by side.
+struct Shared { gz: *const u8, out: *mut u8, parts: *const Part, states: *mut miniz_oxide::inflate::core::DecompressorOxide }
+static SHARED: AtomicU64 = AtomicU64::new(0);
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+static PARTS: AtomicUsize = AtomicUsize::new(0);
+static BAD: AtomicUsize = AtomicUsize::new(0);
+
+fn unpack_parts(cpu: usize) {
+    use miniz_oxide::inflate::core::{decompress, inflate_flags::*};
+    loop {
+        let i = NEXT.fetch_add(1, Ordering::SeqCst);
+        if i >= PARTS.load(Ordering::SeqCst) { return; }
+        // these stay until every processor that got a number is done
+        let s = unsafe { &*(SHARED.load(Ordering::SeqCst) as *const Shared) };
+        let (p, st) = unsafe { (&*s.parts.add(i), &mut *s.states.add(cpu)) };
+        let (from, to) = unsafe { (core::slice::from_raw_parts(s.gz.add(p.data), p.end - p.data), core::slice::from_raw_parts_mut(s.out.add(p.to), p.len)) };
+        st.init();
+        let (r, _, n) = decompress(st, from, to, 0, TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+        if r != miniz_oxide::inflate::TINFLStatus::Done || n != p.len { BAD.fetch_add(1, Ordering::SeqCst); }
+    }
+}
+
+fn together(gz: &[u8], parts: &[Part], size: u64) -> Result<(u64, u64), &'static str> {
+    let pages = (size + 4095) / 4096 + 1;
+    let base = crate::mm::paging::vmap_alloc(pages).ok_or("not enough memory to unpack the root image")?;
+    let mut states: Vec<_> = (0..crate::arch::smp::MAX_CPUS).map(|_| miniz_oxide::inflate::core::DecompressorOxide::new()).collect();
+    let shared = Shared { gz: gz.as_ptr(), out: base as *mut u8, parts: parts.as_ptr(), states: states.as_mut_ptr() };
+    SHARED.store(&shared as *const Shared as u64, Ordering::SeqCst);
+    BAD.store(0, Ordering::SeqCst);
+    NEXT.store(0, Ordering::SeqCst);
+    PARTS.store(parts.len(), Ordering::SeqCst);
+    crate::arch::smp::everybody(unpack_parts);
+    PARTS.store(0, Ordering::SeqCst);
+    if BAD.load(Ordering::SeqCst) != 0 { crate::mm::paging::vmap_free(base, pages); return Err("corrupt gzip data"); }
+    Ok((base, size))
 }
 
 /// Unpacks every member into `out`, or only measures them.

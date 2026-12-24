@@ -89,7 +89,7 @@ impl Drop for Numbers {
 pub struct Uts { pub id: u64, pub owner: UserNsRef, pub host: Mutex<String>, pub domain: Mutex<String> }
 
 /// IPC and cgroup namespaces: what belongs to one is marked with its number.
-pub struct Mark { pub id: u64, pub owner: UserNsRef, ipc: bool }
+pub struct Mark { pub id: u64, pub owner: UserNsRef, ipc: bool, /** the group at the top of a cgroup namespace */ pub root: u16 }
 impl Drop for Mark { fn drop(&mut self) { if self.ipc { ENDED.lock().push(self.id); } } }
 /// IPC namespaces nobody is in any more, whose objects can go.
 pub static ENDED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
@@ -124,8 +124,8 @@ impl Set {
             let (h, d) = match &self.uts { Some(u) => (u.host.lock().clone(), u.domain.lock().clone()), None => (crate::syscall::HOSTNAME.lock().clone(), crate::syscall::DOMAINNAME.lock().clone()) };
             s.uts = Some(Arc::new(Uts { id: new_id(), owner: owner.clone(), host: Mutex::new(h), domain: Mutex::new(d) }));
         }
-        if flags & NEWIPC != 0 { s.ipc = Some(Arc::new(Mark { id: new_id(), owner: owner.clone(), ipc: true })); }
-        if flags & NEWCGROUP != 0 { s.cgroup = Some(Arc::new(Mark { id: new_id(), owner: owner.clone(), ipc: false })); }
+        if flags & NEWIPC != 0 { s.ipc = Some(Arc::new(Mark { id: new_id(), owner: owner.clone(), ipc: true, root: 0 })); }
+        if flags & NEWCGROUP != 0 { s.cgroup = Some(Arc::new(Mark { id: new_id(), owner: owner.clone(), ipc: false, root: super::with_current(|p| p.cgroup) })); }
         if flags & NEWNET != 0 { s.net = Some(NetNs::new(new_id(), owner.clone())); }
         Ok(s)
     }
