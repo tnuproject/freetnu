@@ -40,6 +40,11 @@ pub fn close(fd: i32) -> i64 { unsafe { syscall3(SYS_CLOSE, fd as u64, 0, 0) } }
 pub fn fsync(fd: i32) -> i64 { unsafe { syscall3(74, fd as u64, 0, 0) } }
 pub fn lseek(fd: i32, off: i64, whence: u32) -> i64 { unsafe { syscall3(SYS_LSEEK, fd as u64, off as u64, whence as u64) } }
 pub fn brk(addr: u64) -> u64 { unsafe { syscall3(SYS_BRK, addr, 0, 0) as u64 } }
+/// Is there something to read within `ms` milliseconds?
+pub fn readable(fd: i32, ms: i32) -> bool {
+    let mut p = (fd as u32 as u64) | 1 << 32; // struct pollfd: fd, POLLIN, revents
+    unsafe { syscall3(7, &mut p as *mut u64 as u64, 1, ms as i64 as u64) > 0 }
+}
 pub fn ioctl(fd: i32, req: u64, arg: u64) -> i64 { unsafe { syscall3(SYS_IOCTL, fd as u64, req, arg) } }
 pub fn pipe() -> Result<(i32, i32), i64> { let mut fds = [0i32; 2]; let r = unsafe { syscall3(SYS_PIPE, fds.as_mut_ptr() as u64, 0, 0) }; if r < 0 { Err(r) } else { Ok((fds[0], fds[1])) } }
 pub fn dup(fd: i32) -> i64 { unsafe { syscall3(SYS_DUP, fd as u64, 0, 0) } }
@@ -215,6 +220,8 @@ pub fn statfs(path: &str) -> Result<(u64, u64, u64), i64> {
     if r < 0 { return Err(r); }
     Ok((buf[1], buf[2], buf[3]))
 }
+/// Fails with EBUSY while a program uses the file system (`umount` detaches it).
+pub fn umount_idle(target: &str) -> i64 { let t = cstr(target); unsafe { syscall3(166, t.as_ptr() as u64, 0, 0) } }
 pub fn umount(target: &str) -> i64 { let t = cstr(target); unsafe { syscall3(166, t.as_ptr() as u64, 2, 0) } }
 pub fn lchown(p: &str, uid: u32, gid: u32) -> i64 { let c = cstr(p); unsafe { syscall3(94, c.as_ptr() as u64, uid as u64, gid as u64) } }
 pub fn getegid() -> u32 { unsafe { syscall3(108, 0, 0, 0) as u32 } }

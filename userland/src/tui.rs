@@ -6,7 +6,11 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-pub struct Tui { pub keys: Keys, pub cols: usize, pub rows: usize, old_mode: u64, pub title: String }
+pub struct Tui {
+    pub keys: Keys, pub cols: usize, pub rows: usize, old_mode: u64, pub title: String,
+    /// Ctrl-C was pressed: every dialog answers "back" until this is reset
+    pub cancel: bool,
+}
 
 pub const BG: &str = "\x1b[0;37;44m";
 pub const DLG: &str = "\x1b[0;30;47m";
@@ -36,10 +40,10 @@ impl Check {
 
 impl Tui {
     pub fn new(title: &str) -> Self {
-        let (cols, rows) = term::size();
         let old_mode = term::raw();
         print!("\x1b[?25l");
-        Tui { keys: Keys::new(), cols, rows, old_mode, title: String::from(title) }
+        let (cols, rows) = term::ask_size();
+        Tui { keys: Keys::new(), cols, rows, old_mode, title: String::from(title), cancel: false }
     }
     pub fn end(&mut self) { print!("\x1b[0m\x1b[2J\x1b[H\x1b[?25h"); io::flush(); term::set_mode(self.old_mode); }
 
@@ -74,7 +78,14 @@ impl Tui {
         let mut out = Vec::new();
         for para in text.split('\n') {
             let mut line = String::new();
-            for word in para.split(' ') {
+            for mut word in para.split(' ') {
+                // a path or a key that is longer than the line
+                while word.chars().count() > w {
+                    if !line.is_empty() { out.push(core::mem::take(&mut line)); }
+                    let at = word.char_indices().nth(w).map_or(word.len(), |(i, _)| i);
+                    out.push(String::from(&word[..at]));
+                    word = &word[at..];
+                }
                 if line.chars().count() + word.chars().count() + 1 > w && !line.is_empty() { out.push(core::mem::take(&mut line)); }
                 if !line.is_empty() { line.push(' '); }
                 line.push_str(word);
@@ -93,25 +104,38 @@ impl Tui {
         }
     }
 
-    /// Message with buttons; returns the chosen button index.
-    pub fn message(&mut self, title: &str, text: &str, labels: &[&str]) -> usize {
+    /// Message with buttons; returns the chosen button index, the last one for Esc.
+    pub fn message(&mut self, title: &str, text: &str, labels: &[&str]) -> usize { self.choose(title, text, labels).unwrap_or(labels.len() - 1) }
+
+    /// Message with buttons; None for Esc. A text that is too long for the
+    /// screen scrolls.
+    pub fn choose(&mut self, title: &str, text: &str, labels: &[&str]) -> Option<usize> {
         let w = self.cols.saturating_sub(12).clamp(40, 76);
         let lines = Self::wrap(text, w - 6);
-        let h = lines.len() + 6;
-        let mut sel = 0;
-        loop {
+        let visible = lines.len().min(self.rows.saturating_sub(9).max(3));
+        let h = visible + 6;
+        let (mut sel, mut top) = (0, 0);
+        while !self.cancel {
             let (x, y) = self.dialog(w, h, title);
-            for (i, l) in lines.iter().enumerate() { self.text_at(x + 1, y + 1 + i, l); }
+            for (i, l) in lines.iter().skip(top).take(visible).enumerate() { self.text_at(x + 1, y + 1 + i, l); }
+            if top > 0 { self.text_at(x + w - 5, y + 1, "↑"); }
+            if top + visible < lines.len() { self.text_at(x + w - 5, y + visible, "↓"); }
             self.buttons(x, y + h - 3, w - 4, labels, sel);
             io::flush();
             match self.keys.next() {
                 Key::Left | Key::Char('h') => sel = sel.saturating_sub(1),
                 Key::Right | Key::Tab | Key::Char('l') => sel = (sel + 1) % labels.len(),
-                Key::Enter | Key::Char(' ') => return sel,
-                Key::Esc | Key::Eof => return labels.len() - 1,
+                Key::Up | Key::Char('k') => top = top.saturating_sub(1),
+                Key::Down | Key::Char('j') => if top + visible < lines.len() { top += 1 },
+                Key::PageUp => top = top.saturating_sub(visible),
+                Key::PageDown => top = (top + visible).min(lines.len() - visible),
+                Key::Enter | Key::Char(' ') => return Some(sel),
+                Key::Ctrl(b'c') => self.cancel = true,
+                Key::Esc | Key::Eof => return None,
                 _ => {}
             }
         }
+        None
     }
 
     /// Menu: returns Some(index) or None on cancel.
@@ -122,7 +146,7 @@ impl Tui {
         let h = lines.len() + visible + 7;
         let mut sel = start.min(items.len().saturating_sub(1)); let mut top = 0; let mut btn = 0;
         let kw = items.iter().map(|i| i.0.chars().count()).max().unwrap_or(4) + 2;
-        loop {
+        while !self.cancel {
             let (x, y) = self.dialog(w, h, title);
             for (i, l) in lines.iter().enumerate() { self.text_at(x + 1, y + 1 + i, l); }
             if sel < top { top = sel; } if sel >= top + visible { top = sel + 1 - visible; }
@@ -145,6 +169,7 @@ impl Tui {
                 Key::Home => sel = 0, Key::End => sel = items.len() - 1,
                 Key::Tab | Key::Left | Key::Right => btn ^= 1,
                 Key::Enter => return if btn == 0 { Some(sel) } else { None },
+                Key::Ctrl(b'c') => self.cancel = true,
                 Key::Esc | Key::Eof => return None,
                 Key::PageUp => sel = sel.saturating_sub(visible),
                 Key::PageDown => sel = (sel + visible).min(items.len().saturating_sub(1)),
@@ -156,6 +181,7 @@ impl Tui {
                 _ => {}
             }
         }
+        None
     }
 
     /// Check list: Space toggles the selected line, Enter confirms, arrows,
@@ -177,7 +203,7 @@ impl Tui {
             if s.chars().count() <= n { return String::from(s); }
             s.chars().take(n.saturating_sub(1)).chain(['…']).collect()
         };
-        loop {
+        while !self.cancel {
             let (x, y) = self.dialog(w, h, title);
             for (i, l) in lines.iter().enumerate() { self.text_at(x + 1, y + i, l); }
             if sel < top { top = sel; } if sel >= top + visible { top = sel + 1 - visible; }
@@ -212,7 +238,8 @@ impl Tui {
                 Key::Char(' ') => if let Some(it) = items.get_mut(sel) { if it.locked.is_none() { it.on = !it.on; } },
                 Key::Tab | Key::Left | Key::Right => btn ^= 1,
                 Key::Enter if btn == 0 => return true,
-                Key::Enter | Key::Esc | Key::Eof => { for (it, on) in items.iter_mut().zip(before) { it.on = on; } return false; }
+                Key::Ctrl(b'c') => self.cancel = true,
+                Key::Enter | Key::Esc | Key::Eof => break,
                 Key::Char(c) => {
                     // the next line starting with that letter, going round
                     let n = items.len();
@@ -222,6 +249,8 @@ impl Tui {
                 _ => {}
             }
         }
+        for (it, on) in items.iter_mut().zip(before) { it.on = on; }
+        false
     }
 
     /// Text input; `secret` masks the characters. None = cancelled.
@@ -231,7 +260,7 @@ impl Tui {
         let h = lines.len() + 8;
         let mut val: Vec<char> = initial.chars().collect();
         let mut btn = 0;
-        loop {
+        while !self.cancel {
             // a pasted text (an SSH key) is drawn once, not once per character
             if self.keys.pending() { if self.edit(&mut val) { continue; } }
             let (x, y) = self.dialog(w, h, title);
@@ -246,12 +275,14 @@ impl Tui {
                 Key::Char(c) => val.push(c),
                 Key::Backspace => { val.pop(); }
                 Key::Ctrl(b'u') => val.clear(),
+                Key::Ctrl(b'c') => self.cancel = true,
                 Key::Tab => btn ^= 1,
                 Key::Enter => return if btn == 0 { Some(val.iter().collect()) } else { None },
                 Key::Esc | Key::Eof => return None,
                 _ => {}
             }
         }
+        None
     }
 
     /// Take the waiting characters into `val`; false at anything else.
@@ -263,14 +294,16 @@ impl Tui {
 
     pub fn progress(&self, title: &str, step: &str, pct: usize, log: &[String]) {
         let w = (self.cols * 3 / 4).clamp(50, 90);
-        let h = 10 + log.len().min(6);
+        // always the same height: a growing box would leave traces of the smaller one
+        let h = 16;
+        let clip = |s: &str| -> String { s.chars().take(w - 6).collect() };
         let (x, y) = self.dialog(w, h, title);
-        self.text_at(x + 1, y + 1, &format!("{:<width$}", step, width = w - 6));
+        self.text_at(x + 1, y + 1, &format!("{:<width$}", clip(step), width = w - 6));
         let bw = w - 14;
         let filled = bw * pct.min(100) / 100;
         print!("\x1b[{};{}H\x1b[1;97;42m{}\x1b[0;30;47m{}\x1b[0;30;47m {:>3}%", y + 4, x + 2, " ".repeat(filled), "░".repeat(bw - filled), pct.min(100));
         for (i, l) in log.iter().rev().take(6).collect::<Vec<_>>().into_iter().rev().enumerate() {
-            let l: String = l.chars().take(w - 6).collect();
+            let l = clip(l);
             print!("\x1b[{};{}H\x1b[0;90;47m{:<width$}", y + 6 + i + 1, x + 2, l, width = w - 6);
         }
         io::flush();
@@ -286,6 +319,7 @@ pub fn zone_menu(t: &mut Tui, cur: &str) -> Option<String> {
     let mut items: Vec<(String, String)> = alloc::vec![(String::from("UTC"), String::from("Coordinated Universal Time"))];
     items.extend(regions.iter().map(|r| (r.clone(), String::new())));
     loop {
+        t.background("Up/Down move  Tab switch  Enter select  Esc back");
         let start = items.iter().position(|(r, _)| cur.starts_with(r.as_str())).unwrap_or(0);
         let r = t.menu("Time zone", "Select a region:", &items, start)?;
         if r == 0 { return Some(String::from("UTC")); }
@@ -295,6 +329,7 @@ pub fn zone_menu(t: &mut Tui, cur: &str) -> Option<String> {
             (z[reg.len() + 1..].to_string(), if c.is_empty() { country.to_string() } else { alloc::format!("{} — {}", country, c) })
         }).collect();
         let start = list.iter().position(|(z, _)| cur.ends_with(z.as_str())).unwrap_or(0);
+        t.background("Up/Down move  Tab switch  Enter select  Esc back");
         if let Some(i) = t.menu("Time zone", &alloc::format!("Select a zone in {}:", reg), &list, start) {
             return Some(alloc::format!("{}/{}", reg, list[i].0));
         }

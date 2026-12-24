@@ -10,7 +10,9 @@ pub struct Disk {
     pub model: String,
     pub serial: String,
     /// why it cannot be used
-    pub reason: Option<&'static str>,
+    pub reason: Option<String>,
+    /// what is mounted from it: device and directory
+    pub mounts: Vec<(String, String)>,
     pub parts: Vec<String>,
 }
 
@@ -49,6 +51,9 @@ fn signature(fd: i32) -> &'static str {
 /// What a tab separated line or a comma separated list can hold.
 fn plain(s: &str) -> String { s.chars().map(|c| if c == ',' || c == '\t' || c.is_control() { ' ' } else { c }).collect::<String>().trim().to_string() }
 
+/// A name from /proc/mounts: blanks are written in octal there.
+fn unescape(s: &str) -> String { s.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\") }
+
 pub fn all(desktop: bool) -> Vec<Disk> {
     let text = sys::block_devices();
     let rows: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f.len() >= 5).collect();
@@ -81,29 +86,29 @@ pub fn all(desktop: bool) -> Vec<Disk> {
             for x in [label.as_str(), fsys] { if !x.is_empty() { t.push(' '); t.push_str(x); } }
             parts.push(format!("{} {}", t, util::human_size(p[1].parse().unwrap_or(0))));
         }
-        let mounted = mounts.lines().filter_map(|l| l.split_whitespace().next()).any(|s| of(f[0], s));
-        let reason = if of(f[0], &root) { Some("FreeTNU is running from this disk") }
-            else if live && medium { Some("The live system is running from this disk") }
-            else if mounted { Some("This disk is in use") }
-            else if readonly { Some("This disk is read-only") }
-            else if bytes < MIN { Some("Too small: FreeTNU needs at least 2 GiB") }
-            else if desktop && bytes < MIN_DESKTOP { Some("Too small: at least 8 GiB are needed") }
+        let mounts: Vec<(String, String)> = mounts.lines().filter_map(|l| { let mut w = l.split_whitespace(); Some((String::from(w.next()?), unescape(w.next()?))) }).filter(|(s, _)| of(f[0], s)).collect();
+        let reason = if of(f[0], &root) { Some(String::from("FreeTNU is running from this disk")) }
+            else if live && medium { Some(String::from("The live system is running from this disk")) }
+            else if let Some((_, at)) = mounts.first() { Some(plain(&format!("This disk is in use: it is mounted on {}", at))) }
+            else if readonly { Some(String::from("This disk is read-only")) }
+            else if bytes < MIN { Some(String::from("Too small: FreeTNU needs at least 2 GiB")) }
+            else if desktop && bytes < MIN_DESKTOP { Some(String::from("Too small: the desktop needs at least 8 GiB")) }
             else { None };
         let serial = f.get(7).map(|s| plain(s)).filter(|s| !s.is_empty()).unwrap_or_else(|| String::from("-"));
-        v.push(Disk { dev, bytes, ss: f[2].parse().unwrap_or(512), kind: plain(f[3]), model: plain(f[4]), serial, reason, parts });
+        v.push(Disk { dev, bytes, ss: f[2].parse().unwrap_or(512), kind: plain(f[3]), model: plain(f[4]), serial, reason, mounts, parts });
     }
     v
 }
 
 pub fn find(dev: &str, desktop: bool) -> Result<Disk, String> {
     let d = all(desktop).into_iter().find(|d| d.dev == dev).ok_or_else(|| format!("{}: no such disk (see: sysinstall --list)", dev))?;
-    match d.reason { Some(r) => Err(format!("{}: {}", dev, r)), None => Ok(d) }
+    match &d.reason { Some(r) => Err(format!("{}: {}", dev, r)), None => Ok(d) }
 }
 
 pub fn list(tsv: bool, desktop: bool) {
     for d in all(desktop) {
-        if tsv { println!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", d.dev, d.bytes, d.ss, d.kind, d.model, if d.reason.is_none() { "yes" } else { "no" }, d.reason.unwrap_or(""), d.parts.join(","), d.serial); continue; }
-        println!("{}\t{}\t{}\t{}{}", d.dev, util::human_size(d.bytes), d.kind, d.model, d.reason.map(|r| format!("  ({})", r)).unwrap_or_default());
+        if tsv { println!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", d.dev, d.bytes, d.ss, d.kind, d.model, if d.reason.is_none() { "yes" } else { "no" }, d.reason.as_deref().unwrap_or(""), d.parts.join(","), d.serial); continue; }
+        println!("{}\t{}\t{}\t{}{}", d.dev, util::human_size(d.bytes), d.kind, d.model, d.reason.as_ref().map(|r| format!("  ({})", r)).unwrap_or_default());
         for p in &d.parts { println!("\t{}", p); }
     }
 }

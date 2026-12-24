@@ -39,6 +39,31 @@ pub fn size() -> (usize, usize) {
     (ws[1] as usize, ws[0] as usize)
 }
 
+/// The size of the smallest terminal that shows our output, in raw mode. The
+/// first virtual terminal is also on the serial port, and the kernel does not
+/// know how large the terminal at the other end is: each of them is asked where
+/// its cursor is after moving it as far as possible.
+pub fn ask_size() -> (usize, usize) {
+    let (mut cols, mut rows) = size();
+    if cols == 0 || rows == 0 { (cols, rows) = (80, 25); }
+    crate::print!("\x1b[999;999H\x1b[6n");
+    crate::io::flush();
+    let mut got: Vec<u8> = Vec::new();
+    let mut t = [0u8; 64];
+    // the kernel's own console answers at once, a serial terminal a little later
+    while got.len() < 256 && sys::readable(0, 250) {
+        let n = sys::read(0, &mut t);
+        if n <= 0 { break; }
+        got.extend_from_slice(&t[..n as usize]);
+    }
+    let text = alloc::string::String::from_utf8_lossy(&got);
+    for a in text.split("\x1b[").skip(1) {
+        let Some((r, c)) = a.split('R').next().and_then(|a| a.split_once(';')) else { continue };
+        if let (Ok(r), Ok(c)) = (r.parse::<usize>(), c.parse::<usize>()) { if r >= 10 && c >= 40 { rows = rows.min(r); cols = cols.min(c); } }
+    }
+    (cols, rows)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Key { Char(char), Enter, Backspace, Delete, Tab, Esc, Up, Down, Left, Right, Home, End, PageUp, PageDown, Ctrl(u8), F(u8), Eof }
 
@@ -58,7 +83,11 @@ impl Keys {
     pub fn pending(&self) -> bool { !self.buf.is_empty() }
     /// Is the next waiting key an ASCII character?
     pub fn plain(&self) -> bool { self.buf.first().is_some_and(|b| (0x20..0x7f).contains(b)) }
-    fn peek_more(&self) -> bool { !self.buf.is_empty() }
+    /// Forget what was typed so far (while the program was busy).
+    pub fn flush(&mut self) { self.buf.clear(); sys::ioctl(0, 0x540B, 0); }
+    /// Does the Escape go on? The rest of a function key may come later than its
+    /// first byte: serial lines and networks deliver one byte at a time.
+    fn peek_more(&self) -> bool { !self.buf.is_empty() || sys::readable(0, 60) }
     pub fn next(&mut self) -> Key {
         let Some(b) = self.byte() else { return Key::Eof };
         match b {
@@ -82,7 +111,9 @@ impl Keys {
                         b'H' => return Key::Home, b'F' => return Key::End,
                         b'~' => return match num { 1 | 7 => Key::Home, 4 | 8 => Key::End, 3 => Key::Delete, 5 => Key::PageUp, 6 => Key::PageDown,
                             15 => Key::F(5), 17 => Key::F(6), 18 => Key::F(7), 19 => Key::F(8), 20 => Key::F(9), 21 => Key::F(10), _ => Key::Esc },
-                        b';' => {}
+                        b';' | b'?' => {}
+                        // not a key: a late answer of the terminal (see `ask_size`)
+                        b'@'..=b'~' => return self.next(),
                         _ => return Key::Esc,
                     }
                 }

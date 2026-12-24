@@ -1249,7 +1249,7 @@ fn tzsetup(a: &[String]) -> i32 {
     }
     let mut t = tnu::tui::Tui::new("Time zone");
     let r = tnu::tui::zone_menu(&mut t, &time::zone_name());
-    drop(t);
+    t.end();
     match r { Some(z) => set(&z), None => 1 }
 }
 
@@ -1541,8 +1541,9 @@ fn kbdmap(a: &[String]) -> i32 {
     let cur = sys::get_keymap();
     let start = items.iter().position(|(n, _)| *n == cur).unwrap_or(0);
     let mut t = tnu::tui::Tui::new("Keyboard");
+    t.background("Up/Down move  Tab switch  Enter select  Esc back");
     let r = t.menu("Keyboard", "Choose your keyboard layout:", &items, start);
-    drop(t);
+    t.end();
     match r { Some(i) => set_keymap(&items[i].0), None => 1 }
 }
 
