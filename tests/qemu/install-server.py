@@ -545,6 +545,7 @@ def complete():
         if not os.path.isfile(f): lost.append(name)
         elif os.path.getsize(f) != int(size) or f"{fnv(f):016x}" != want: bad.append(name)
     allowed = {"/usr/sbin/sysinstall"}      # stays behind on purpose
+    bad = [b for b in bad if b != "/usr/share/freetnu/etc.sums"]   # written anew by the installer
     check(len(sums) > 100 and set(lost) <= allowed, f"{len(sums)} files looked for, {len(lost)} left behind", lost[:20])
     check(not bad, "the same content", bad[:20])
     shutil.rmtree(out)
