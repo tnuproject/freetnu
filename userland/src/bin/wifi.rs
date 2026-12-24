@@ -210,14 +210,17 @@ fn driver_hint(s: &Status) -> bool {
     false
 }
 
-fn do_scan(dev: &str) -> Result<Status, i64> {
+fn do_scan(dev: &str) -> Result<Status, i64> { scan_until(dev, |_| false) }
+
+/// Scan until it is over, or until `enough` was seen.
+fn scan_until(dev: &str, enough: impl Fn(&Status) -> bool) -> Result<Status, i64> {
     net::text_ioctl(SIOCSWLANSCAN, dev, &[])?;
     // softmac radios hop 2.4 + 5 GHz in ~2.5 s; firmware scans (iwx) with
     // passive 5 GHz channels can take longer: wait until the scan is over
     sys::sleep_ms(2600);
     let mut s = get(dev)?;
     let mut waited = 2600;
-    while s.state.eq_ignore_ascii_case("scan") && s.ssid.is_empty() && waited < 10_000 {
+    while s.state.eq_ignore_ascii_case("scan") && s.ssid.is_empty() && waited < 10_000 && !enough(&s) {
         sys::sleep_ms(400);
         waited += 400;
         s = get(dev)?;
@@ -456,7 +459,7 @@ fn auto(dev: &str, quiet: bool) -> i32 {
     // missed probe response): try a few times before falling back
     let mut seen: Vec<(String, String)> = Vec::new();
     for attempt in 1..=3 {
-        match do_scan(dev) {
+        match scan_until(dev, |s| s.scan.iter().any(|n| known.iter().any(|(k, _)| *k == n.ssid))) {
             Ok(s) => {
                 for n in &s.scan { if let Some(k) = known.iter().find(|(k, _)| *k == n.ssid) { if !seen.contains(k) { seen.push(k.clone()); } } }
                 if !seen.is_empty() { break; }
@@ -472,7 +475,8 @@ fn auto(dev: &str, quiet: bool) -> i32 {
     for (k, _) in seen.iter().take(3) {
         let p = known.iter().find(|(n, _)| n == k).map(|(_, p)| p.clone()).unwrap_or_default();
         if !quiet { println!("Joining saved network '{}'", k); }
-        let r = connect_locked(dev, k, Some(&p), false, !quiet);
+        // (an address too: -q is only about what is printed)
+        let r = connect_locked(dev, k, Some(&p), false, true);
         log(&format!("auto: join '{}' -> {}", k, if r == 0 { "connected" } else { "failed" }));
         if r == 0 { return 0; }
     }

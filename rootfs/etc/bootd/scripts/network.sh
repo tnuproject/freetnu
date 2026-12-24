@@ -20,6 +20,7 @@ if [ -f /etc/network.conf ]; then
   grep -q '^static ' /etc/network.conf && timesync -q &
   grep -q '^dhcp no' /etc/network.conf && exit 0
 fi
-[ -f /etc/wlan.conf ] && wifi auto -q
+# (in the background: a cable does not wait for the radio)
+[ -f /etc/wlan.conf ] && wifi auto -q &
 # stays: cables and adapters that are plugged in later
 exec /sbin/dhclient -w

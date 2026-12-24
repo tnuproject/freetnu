@@ -720,6 +720,8 @@ fn scan(st: &mut St, dev: u32) {
         // a scan while joining would abort the join
         if st.job.as_ref().map_or(false, |j| j.dev == dev) { return; }
         let name = d.name.clone();
+        // (at boot it is `wifi auto` that joins)
+        if fs::exists(&format!("/run/wifi-{}.lock", name)) { return; }
         let _ = net::text_ioctl(0x89F0, &name, &[]); // SIOCSWLANSCAN
         let now = sys::clock_monotonic_ms();
         st.scan_until = now + 6000;
