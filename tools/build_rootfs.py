@@ -111,6 +111,8 @@ eval exec "$@"
 command -v pipewire >/dev/null 2>&1 || exit 0
 # (without a sound card too: programs then find a server with a silent output)
 [ -n "$XDG_RUNTIME_DIR" ] || exit 0
+# the package has a launcher of its own, with its own autostart entry
+[ -x /usr/libexec/pipewire-launcher ] && exit 0
 [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && exit 0
 pipewire &
 sleep 1
@@ -505,6 +507,9 @@ def main():
     install("tpkg", f"{STAGE}/usr/bin/tpkg")
     install("tnusnap", f"{STAGE}/usr/sbin/tnusnap")
     install("wifi", f"{STAGE}/usr/bin/wifi")
+    install("bluetooth", f"{STAGE}/usr/bin/bluetooth")
+    install("rfkill", f"{STAGE}/usr/sbin/rfkill")
+    install("tnu-btd", f"{STAGE}/usr/libexec/tnu-btd")
     install("mail", f"{STAGE}/usr/bin/mail")
     hardlink(f"{STAGE}/usr/bin/mail", f"{STAGE}/usr/bin/mailx")
     install("mail-local", f"{STAGE}/usr/libexec/mail.local")

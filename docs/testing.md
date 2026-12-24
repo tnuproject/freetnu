@@ -39,6 +39,12 @@ file to `hw/usb/` of QEMU's sources, add it beside `dev-wacom.c` in
 `hw/usb/meson.build`, and build with `--target-list=x86_64-softmmu`. Then set
 `QEMU` as above and run `tests/qemu/camera.txt`.
 
+Bluetooth has a simulated controller, `tests/qemu/devices/dev-testbt.c`, built
+into QEMU the same way. The radio behind it and the devices around it (a mouse,
+a keyboard that wants a code, headphones, a phone) are `tests/qemu/btsim.py`;
+`python3 tests/qemu/bluetooth.py build/freetnu.iso` pairs with all of them and
+checks the loading of Intel's and Realtek's firmware.
+
 `tests/qemu/run.sh ISO SCRIPT [QEMU ARGS]` runs a script and keeps the log in
 `build/test`. `REPO=all` serves `universev2/out` to the guest on port 4758;
 `REPO=20` breaks the downloads after 20 packages. The first lines of each script

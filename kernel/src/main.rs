@@ -249,6 +249,8 @@ extern "C" fn kmain() -> ! {
     }
     if fs::vfs::lookup("/dev/net", true).is_err() { let _ = vfs::mkdir_p("/dev/net", 0o755, 0, 0); }
     let _ = vfs::create("/dev/net/tun", Kind::Dev(Device::Tun), 0o666, 0, 0);
+    let _ = vfs::create("/dev/rfkill", Kind::Dev(Device::Rfkill), 0o664, 0, 10);
+    let _ = vfs::create("/dev/uhid", Kind::Dev(Device::Uhid), 0o600, 0, 0);
     // evdev devices and their sysfs (see drivers/input.rs)
     drivers::input::register(drivers::input::KBD);
     drivers::input::register(drivers::input::MOUSE);

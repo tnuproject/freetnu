@@ -1,0 +1,27 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 24, 2026
+.Dt RFKILL 8
+.Os
+.Sh NAME
+.Nm rfkill
+.Nd switch radios off and on
+.Sh SYNOPSIS
+.Nm
+.Op Cm list
+.Nm
+.Cm block | unblock | toggle
+.Ar what
+.Sh DESCRIPTION
+.Nm
+shows the switches of the radios in
+.Pa /dev/rfkill ,
+or changes them.
+.Ar what
+is a number from the list, a kind such as
+.Li bluetooth ,
+or
+.Li all .
+Only Bluetooth is there today; Wi-Fi has
+.Xr wifi 8 .
+.Sh SEE ALSO
+.Xr bluetooth 1

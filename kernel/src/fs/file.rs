@@ -364,7 +364,7 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                         let n = crate::drivers::xhci::usbfs_read(u, off as u64, buf);
                         (Io::Done(n), n.max(0) as usize)
                     }
-                    Device::Tun | Device::Snd(_) | Device::Video(_) => (Io::Done(-22), 0),
+                    Device::Tun | Device::Uhid | Device::Rfkill | Device::Snd(_) | Device::Video(_) => (Io::Done(-22), 0),
                     Device::Attr(id) => {
                         drop(g);
                         let t = crate::drivers::attr_read(id);
