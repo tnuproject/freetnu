@@ -337,6 +337,11 @@ fn large(l: &Layout) -> Option<(usize, usize)> {
     if k < ORDERS { Some((n, k)) } else { None }
 }
 
+/// A large block may not take the reserve: pages of programs go to swap first.
+fn make_way(n: usize) {
+    if n > 16 && pmm::available() < n as u64 + 64 { super::swap::make_room(n + 256, false); }
+}
+
 struct Kheap;
 
 #[global_allocator]
@@ -356,7 +361,7 @@ unsafe impl GlobalAlloc for Kheap {
         if l.size() <= PAGE && l.align() <= PAGE {
             return match pmm::alloc_reserve() { Some(f) => { locked(|h| h.pages += 1); phys_to_virt(f) } None => null_mut() };
         }
-        match large(&l) { Some((n, k)) => locked(|h| h.large_alloc(n, k)), None => null_mut() }
+        match large(&l) { Some((n, k)) => { make_way(n); locked(|h| h.large_alloc(n, k)) } None => null_mut() }
     }
 
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
@@ -376,6 +381,7 @@ unsafe impl GlobalAlloc for Kheap {
                 (true, true) => return p,
                 (false, false) => {
                     let (Some((n, k)), Some((m, j))) = (large(&l), large(&nl)) else { return null_mut() };
+                    if m > n { make_way(m - n); }
                     return locked(|h| h.large_realloc(p as u64, n, k, m, j));
                 }
                 _ => {}

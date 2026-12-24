@@ -140,12 +140,31 @@ pub fn bkl_enter() {
 fn bkl_wait(c: &PerCpu, me: u32) {
     let mut watch = crate::lockup::Watch::new();
     let mut n = 0u32;
+    WAITING.fetch_add(1, Ordering::Relaxed);
     while BKL.compare_exchange_weak(0, me, Ordering::Acquire, Ordering::Relaxed).is_err() {
         if c.flush.load(Ordering::Acquire) != c.flushed.load(Ordering::Relaxed) { flush_local(); }
         core::hint::spin_loop();
         n = n.wrapping_add(1);
         if n & 0xfff == 0 { watch.look(BKL.load(Ordering::Relaxed)); }
     }
+    WAITING.fetch_sub(1, Ordering::Relaxed);
+}
+static WAITING: AtomicU32 = AtomicU32::new(0);
+
+/// In the middle of long work for the current program: whoever waits for the
+/// kernel gets it first. Only where a system call holds nothing: no lock, no
+/// address it checked, nothing it remembers of what others can change.
+pub fn breathe() {
+    let c = this();
+    if WAITING.load(Ordering::Relaxed) == 0 || c.bkl_depth != 1 || c.in_irq != 0 { return; }
+    c.bkl_depth = 0;
+    BKL.store(0, Ordering::Release);
+    // (this processor has the lock in its cache, and would win every time)
+    for _ in 0..2000 {
+        if BKL.load(Ordering::Relaxed) != 0 || WAITING.load(Ordering::Relaxed) == 0 { break; }
+        core::hint::spin_loop();
+    }
+    bkl_enter();
 }
 
 /// An exception inside the kernel that returns without having taken the lock:

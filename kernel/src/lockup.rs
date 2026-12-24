@@ -13,10 +13,12 @@ use crate::arch::{lapic, smp};
 use crate::arch::idt::TrapFrame;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 
-/// Seconds of waiting for one holder until it is asked, and until a program
-/// stuck in a driver is ended. Drivers give up on their hardware by
+/// Milliseconds of waiting for one holder until it is asked (`lockup.ms=` on
+/// the command line finds what makes a system stutter), and seconds until a
+/// program stuck in a driver is ended. Drivers give up on their hardware by
 /// themselves within less (atombios: 20 s, but that is while they start).
-const ASK: u64 = 8;
+static ASK: AtomicU64 = AtomicU64::new(8000);
+pub fn init() { if let Some(n) = crate::cmdline_arg("lockup.ms").and_then(|v| v.parse::<u64>().ok()) { ASK.store(n.clamp(5, 8000), Relaxed); } }
 const END: u64 = 12;
 const END_THREAD: u64 = 30;
 
@@ -53,13 +55,12 @@ impl Watch {
         let ms = crate::arch::pit::tsc_mhz().max(1) * 1000;
         self.spent += now.wrapping_sub(self.last).min(50 * ms);
         self.last = now;
-        let secs = self.spent / (1000 * ms);
-        if secs < ASK || !smp::started() { return; }
-        self.held(owner as usize - 1, turn, secs, now, ms);
+        if self.spent < ASK.load(Relaxed) * ms || !smp::started() { return; }
+        self.held(owner as usize - 1, turn, self.spent / ms, now, ms);
     }
 
     #[cold]
-    fn held(&mut self, who: usize, turn: u32, secs: u64, now: u64, ms: u64) {
+    fn held(&mut self, who: usize, turn: u32, spent: u64, now: u64, ms: u64) {
         let mine = || WHO.load(Relaxed) == who as u32 && TURN.load(Relaxed) == turn;
         match STATE.load(Acquire) {
             // nobody asked yet, or what was asked is about an older case
@@ -70,12 +71,12 @@ impl Watch {
                 self.asked = now;
                 lapic::send_nmi(smp::cpu(who).lapic_id);
             }
-            ANSWERED if STATE.compare_exchange(ANSWERED, REPORTED, AcqRel, Relaxed).is_ok() => report(who, secs),
+            ANSWERED if STATE.compare_exchange(ANSWERED, REPORTED, AcqRel, Relaxed).is_ok() => report(who, spent),
             REPORTED if now.wrapping_sub(self.asked) > 20 * ms => {
                 self.asked = now;
                 let pid = PID.load(Relaxed);
                 let after = if pid != 0 && !crate::proc::is_kthread_quiet(pid) { END } else { END_THREAD };
-                if secs < after || STATE.compare_exchange(REPORTED, LEAVE, AcqRel, Relaxed).is_err() { return; }
+                if spent < after * 1000 || STATE.compare_exchange(REPORTED, LEAVE, AcqRel, Relaxed).is_err() { return; }
                 lapic::send_nmi(smp::cpu(who).lapic_id);
             }
             _ => {}
@@ -85,8 +86,8 @@ impl Watch {
 
 /// The holder's answer, by a processor that waits. (Without the kernel lock:
 /// nothing here may allocate.)
-fn report(who: usize, secs: u64) {
-    crate::klog!("\x1b[31mlockup: processor {} has kept the kernel busy for {} s, for task {}; it is at\x1b[0m", who, secs, PID.load(Relaxed));
+fn report(who: usize, ms: u64) {
+    crate::klog!("\x1b[31mlockup: processor {} has kept the kernel busy for {}.{:03} s, for task {}; it is at\x1b[0m", who, ms / 1000, ms % 1000, PID.load(Relaxed));
     for a in &TRACE {
         let a = a.load(Relaxed);
         if a == 0 { break; }

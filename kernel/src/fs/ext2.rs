@@ -635,6 +635,24 @@ impl Fs {
         Ok(b)
     }
 
+    pub fn extents(&mut self, ino: u32) -> R<Vec<crate::mm::swap::Extent>> {
+        let i = self.read_inode(ino)?;
+        let k = (4096 / self.bs) as u32;
+        if k == 0 { return Err("blocks larger than a page"); }
+        let mut out: Vec<crate::mm::swap::Extent> = Vec::new();
+        for p in 0..(i.size() / 4096).min(u32::MAX as u64 / k as u64) as u32 {
+            let b = self.bmap(&i, p * k)?;
+            if b == 0 { return Err("the file has holes"); }
+            for j in 1..k { if self.bmap(&i, p * k + j)? != b + j { return Err("the file is in too many pieces"); } }
+            let at = b as u64 * self.bs as u64;
+            match out.last_mut() {
+                Some(x) if x.at + x.pages as u64 * 4096 == at => x.pages += 1,
+                _ => out.push(crate::mm::swap::Extent { first: p, at, pages: 1 }),
+            }
+        }
+        Ok(out)
+    }
+
     /// Like bmap, allocating the data block and any missing indirect blocks.
     fn bmap_alloc(&mut self, ino: &mut Inode, l: u32, goal: u32) -> R<u32> {
         let per = self.per();
@@ -1035,17 +1053,27 @@ impl Fs {
         if b >= self.first_data && b < self.blocks { self.pending_free.push(b); }
     }
 
+    /// The bitmaps learn what was given back. (Deleting one large file gives
+    /// back hundreds of thousands of blocks: a bitmap is looked up once for
+    /// all that follow each other in its group, not once for each.)
     fn apply_frees(&mut self) -> R<()> {
         let list = core::mem::take(&mut self.pending_free);
-        for b in list {
-            let g = (b - self.first_data) / self.bpg;
-            let bit = ((b - self.first_data) % self.bpg) as usize;
+        let (first, bpg) = (self.first_data, self.bpg);
+        for part in list.chunk_by(|a, b| (a - first) / bpg == (b - first) / bpg) {
+            let g = (part[0] - first) / bpg;
             let bmb = self.block_bitmap(g)?;
             let bm = self.get_mut(bmb)?;
-            if bm[bit / 8] & (1 << (bit % 8)) != 0 {
-                bm[bit / 8] &= !(1 << (bit % 8));
-                self.gd[g as usize].free_b += 1;
-                self.free_blocks += 1;
+            let mut n = 0;
+            for b in part {
+                let bit = ((b - first) % bpg) as usize;
+                if bm[bit / 8] & 1 << (bit % 8) != 0 {
+                    bm[bit / 8] &= !(1 << (bit % 8));
+                    n += 1;
+                }
+            }
+            if n > 0 {
+                self.gd[g as usize].free_b += n;
+                self.free_blocks += n as u64;
                 self.gd_dirty = true;
             }
         }
@@ -1581,6 +1609,20 @@ impl Fs {
             }
         }
         Ok(out)
+    }
+
+    /// The directory that ".." of directory `ino` names.
+    pub fn parent(&mut self, ino: u32) -> R<u32> {
+        let i = self.read_inode(ino)?;
+        let p = if Self::is_inline(&i) { i.block(0) } else {
+            let b = self.bmap(&i, 0)?;
+            if b == 0 { return Err("directory has a hole"); }
+            let d = self.get(b)?;
+            // "." is 12 bytes, and ".." comes after it, in every format
+            if &d[8..9] != b"." || &d[20..22] != b".." { return Err("directory without \"..\""); }
+            le32(d, 12)
+        };
+        if p == 0 { Err("directory without \"..\"") } else { Ok(p) }
     }
 
     /// Rewrite directory `ino` with `entries` (plus "." and "..").

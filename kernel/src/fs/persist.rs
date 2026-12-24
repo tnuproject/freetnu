@@ -1,6 +1,6 @@
 //! Root persistence entry points and the FreeTNU 0.2 root image format.
 //!
-//! Installed systems now keep / on an ext3 filesystem (fs::ext2 and
+//! Installed systems now keep / on an ext4 filesystem (fs::ext2 and
 //! fs::diskroot); `sync`, `status` and `install` here delegate to it, and
 //! `build_image` produces the tar stream the installer copies onto it.
 //!
@@ -292,7 +292,7 @@ pub fn install(dev: usize, overlay: Option<&str>) -> i64 {
     super::diskroot::install(dev, overlay)
 }
 
-/// The pre-ext3 format: the system as a tar image in A/B slots. Kept to read
+/// The format before ext4: the system as a tar image in A/B slots. Kept to read
 /// partitions installed by FreeTNU 0.2 (they are converted at boot).
 fn install_image(dev: usize, overlay: Option<&str>) -> i64 {
     let _l = SYNC_LOCK.lock();

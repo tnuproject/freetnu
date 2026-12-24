@@ -20,8 +20,7 @@ pub fn dispatch(_tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: 
         25 => sys_mremap(a, b, c, d, e),
         26 => sys_msync(a, b, c as u32 as u64),
         28 => sys_madvise(a, b, c as i32),
-        // mlock, munlock, mlockall, munlockall: nothing is ever paged out
-        149..=152 => 0,
+        149..=152 => sys_mlock(n, a, b),
         27 => { // mincore: ENOMEM for any page outside a mapping (Mesa and
             // others use it to tell pointers from small integers), else resident
             if a & 0xfff != 0 { return EINVAL; }
@@ -175,9 +174,11 @@ fn sys_msync(addr: u64, len: u64, flags: u64) -> i64 {
     let Some(len) = page_len(len) else { return ENOMEM };
     let sp = match space() { Ok(s) => s, Err(e) => return e };
     if !covered(&sp, addr, addr.saturating_add(len)) { return ENOMEM; }
-    let file = sp.vmas.lock().over(addr, addr + len).any(|m| matches!(&m.backing, Backing::Shm { obj, shared: true, .. } if obj.is_paged()));
+    if flags & 4 == 0 { return 0; }
     // MS_SYNC: on the disk when this returns
-    if flags & 4 != 0 && file { crate::fs::persist::sync(false) } else { 0 }
+    let files: Vec<_> = sp.vmas.lock().over(addr, addr + len).filter_map(|m| match &m.backing { Backing::Shm { obj, shared: true, .. } if obj.is_paged() => Some(obj.clone()), _ => None }).collect();
+    for o in files { let r = crate::fs::diskroot::sync_object(&o); if r < 0 { return r; } }
+    0
 }
 
 /// Is every page of [start, end) in some mapping?
@@ -189,6 +190,27 @@ fn covered(sp: &crate::mm::paging::AddressSpace, start: u64, end: u64) -> bool {
         at = m.end;
     }
     at >= end
+}
+
+/// mlock, munlock, mlockall, munlockall: what does not go to swap.
+pub fn sys_mlock(n: u64, a: u64, len: u64) -> i64 {
+    let sp = match space() { Ok(s) => s, Err(e) => return e };
+    let mut l = sp.locked.lock();
+    let (from, to) = (a & !0xfff, (a.saturating_add(len)).saturating_add(0xfff) & !0xfff);
+    match n {
+        151 => { l.clear(); l.push((0, u64::MAX)); }
+        152 => l.clear(),
+        _ if from >= to => {}
+        _ => {
+            let mut v: Vec<(u64, u64)> = l.iter().flat_map(|r| [(r.0, r.1.min(from)), (r.0.max(to), r.1)]).filter(|r| r.0 < r.1).collect();
+            if n == 149 { v.push((from, to)); }
+            // (touching neighbours become one, or many small locks would add up)
+            v.sort_unstable();
+            l.clear();
+            for r in v { match l.last_mut() { Some(p) if p.1 >= r.0 => p.1 = p.1.max(r.1), _ => l.push(r) } }
+        }
+    }
+    0
 }
 
 fn sys_madvise(addr: u64, len: u64, advice: i32) -> i64 {

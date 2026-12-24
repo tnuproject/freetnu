@@ -3,6 +3,7 @@
 # recovery, or e2fsck's, has to find a whole file system. And journals that
 # another system left behind (debugfs writes them) are replayed.
 cd "$(dirname "$0")" || exit 1
+cargo build --offline -q || exit 1 # (never the program of an older state)
 N=${1:-12}
 P=${E2FSPROGS:-/opt/homebrew/opt/e2fsprogs/sbin}
 D=$(mktemp -d "${TMPDIR:-/tmp}/hostfs.XXXXXX")

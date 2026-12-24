@@ -1,9 +1,11 @@
 #!/bin/sh
 # ntfs.sh IMAGE... : many changes on copies of empty NTFS volumes (mkntfs; one per
 # cluster size), checked by ntfsck.py; then with the power failing in between (N times)
+[ $# -gt 0 ] || { echo "usage: ntfs.sh IMAGE..."; exit 2; }
 D=$(mktemp -d "${TMPDIR:-/tmp}/ntfs.XXXXXX"); N=${N:-12}
 IM=$(for i in "$@"; do echo "$(cd "$(dirname "$i")" && pwd)/$(basename "$i")"; done)
 cd "$(dirname "$0")" || exit 1
+cargo build --offline -q || exit 1 # (never the program of an older state)
 H=./target/debug/hostfs
 one() {
     img=$1; n=$(basename "$img" .img); a=$D/$n.a; bad=0; cut=0

@@ -19,7 +19,7 @@ static KERNEL_PML4: AtomicU64 = AtomicU64::new(0);
 pub fn kernel_pml4() -> u64 { KERNEL_PML4.load(Ordering::Relaxed) }
 pub fn nx() -> u64 { if NX_ON.load(Ordering::Relaxed) { NX } else { 0 } }
 
-#[inline] fn table(phys: u64) -> &'static mut [u64; 512] { unsafe { &mut *(phys_to_virt(phys) as *mut [u64; 512]) } }
+#[inline] pub(super) fn table(phys: u64) -> &'static mut [u64; 512] { unsafe { &mut *(phys_to_virt(phys) as *mut [u64; 512]) } }
 
 pub fn init() {
     let pml4 = cpu::read_cr3() & ADDR;
@@ -194,13 +194,17 @@ pub fn waiting<R>(f: impl FnOnce() -> R) -> R {
 /// answer to a program whose address is good: that takes a page from the
 /// kernel's reserve, down to half of it.
 pub fn user_frame(zeroed: bool) -> Option<u64> {
-    let f = pmm::alloc().or_else(|| { crate::fs::diskroot::reclaim(); pmm::alloc() }).or_else(|| {
+    let f = pmm::alloc().or_else(|| { crate::fs::diskroot::reclaim(); pmm::alloc() })
+        .or_else(|| { super::swap::make_room(512, CAN_WAIT.load(Ordering::Relaxed)); pmm::alloc() }).or_else(|| {
         OUT_OF_MEMORY.store(true, Ordering::Relaxed);
         if CAN_WAIT.load(Ordering::Relaxed) { None } else { pmm::alloc_half().or_else(|| { REFUSED.store(true, Ordering::Relaxed); None }) }
     })?;
     if zeroed { unsafe { core::ptr::write_bytes(phys_to_virt(f), 0, PAGE_SIZE as usize); } }
     Some(f)
 }
+
+/// The last-level entry of `virt`, if there is a table for it.
+pub(super) fn entry(pml4: u64, virt: u64) -> Option<&'static mut u64> { walk(pml4, virt, false, false) }
 
 /// Is `virt` mapped user-accessible (and writable if `write`) in `pml4`?
 pub fn user_ok(pml4: u64, virt: u64, write: bool) -> bool {
@@ -218,6 +222,8 @@ pub fn user_ok(pml4: u64, virt: u64, write: bool) -> bool {
 pub const NOFREE: u64 = 1 << 9;
 /// Software bit: page shared copy-on-write (mapped read-only until written).
 pub const COW: u64 = 1 << 11;
+/// Not present: the page is in swap (mm::swap), its place is where the address was.
+pub const SWP: u64 = 1 << 8;
 /// Software bit: page of a shared memory object (MAP_SHARED): fork keeps it
 /// shared and writable instead of copy-on-write.
 pub const SHM: u64 = 1 << 52;
@@ -281,6 +287,8 @@ pub struct AddressSpace {
     /// the heap of brk(2): where it starts, where it ends. Of the address
     /// space, not of a task: every thread moves the same end
     pub brk: [AtomicU64; 2],
+    /// ranges that stay in memory (mlock); all of it: (0, u64::MAX)
+    pub locked: spin::Mutex<alloc::vec::Vec<(u64, u64)>>,
     /// the LDT (modify_ldt): fixed size, so its address never changes
     /// while a CPU has it loaded
     pub ldt: spin::Mutex<Option<alloc::boxed::Box<[u64]>>>,
@@ -305,7 +313,7 @@ impl AddressSpace {
         let k = table(kernel_pml4());
         let t = table(f);
         t[256..512].copy_from_slice(&k[256..512]);
-        Some(Self { pml4: f, vmas: spin::Mutex::new(super::vmas::Vmas::new()), compat: core::sync::atomic::AtomicBool::new(false), mmap_top: AtomicU64::new(MMAP_TOP), brk: [AtomicU64::new(0), AtomicU64::new(0)], ldt: spin::Mutex::new(None) })
+        Some(Self { pml4: f, vmas: spin::Mutex::new(super::vmas::Vmas::new()), compat: core::sync::atomic::AtomicBool::new(false), mmap_top: AtomicU64::new(MMAP_TOP), brk: [AtomicU64::new(0), AtomicU64::new(0)], locked: spin::Mutex::new(alloc::vec::Vec::new()), ldt: spin::Mutex::new(None) })
     }
 
     /// Map fresh zeroed user pages covering [virt, virt+len) right away.
@@ -340,6 +348,9 @@ impl AddressSpace {
                     if *pte & DEV != 0 { super::devmap::forget(self.pml4, v, *pte & ADDR); dev = true; }
                     *pte = 0;
                     unsafe { cpu::invlpg(v); }
+                } else if *pte & SWP != 0 {
+                    super::swap::free(*pte);
+                    *pte = 0;
                 }
             }
             v = next_page(self.pml4, v);
@@ -353,7 +364,7 @@ impl AddressSpace {
     /// range at `to` has none yet. False if there is no memory for its tables;
     /// then nothing has moved.
     pub fn move_pages(&self, from: u64, to: u64, len: u64) -> bool {
-        let used = |v: u64| walk(self.pml4, v, false, false).is_some_and(|e| *e & (P | (1 << 10)) != 0);
+        let used = |v: u64| walk(self.pml4, v, false, false).is_some_and(|e| *e & (P | (1 << 10) | SWP) != 0);
         let mut v = from;
         while v < from + len {
             if used(v) && walk(self.pml4, to + (v - from), true, true).is_none() { return false; }
@@ -480,6 +491,17 @@ impl AddressSpace {
             }
         }
         let flags = prot_flags(m.prot);
+        if let Some(pte) = walk(self.pml4, page, false, false) {
+            if *pte & (P | SWP) == SWP {
+                let Some(f) = user_frame(false) else { return false };
+                // (making room for it can have moved nothing here: it was away already)
+                let e = *pte;
+                if !super::swap::read(e, f) { pmm::free(f); return false; }
+                *pte = f | flags | P;
+                super::swap::free(e);
+                return true;
+            }
+        }
         match &m.backing {
             Backing::Phys { base } => {
                 let phys = base + (page - m.start);
@@ -589,7 +611,7 @@ impl AddressSpace {
                     let mut to: Option<*mut u64> = None;
                     for l in 0..512 {
                         let e = l1[l];
-                        if e & (P | (1 << 10)) == 0 { continue; }
+                        if e & (P | (1 << 10) | SWP) == 0 { continue; }
                         // device pages: the child asks the pager itself
                         if e & DEV != 0 { continue; }
                         // (the child's table is found once for its 512 entries)
@@ -599,6 +621,7 @@ impl AddressSpace {
                             t
                         } };
                         let pte = unsafe { &mut *first.add(l) };
+                        if e & (P | SWP) == SWP { *pte = e; super::swap::share(e); continue; }
                         if e & NOFREE != 0 { *pte = e; continue; }
                         if e & SHM != 0 { *pte = e; pmm::share(e & ADDR); continue; }
                         // copy-on-write: both sides map the frame read-only
@@ -616,24 +639,58 @@ impl AddressSpace {
         Some(new)
     }
 
-    /// Resident set size in pages.
-    pub fn rss(&self) -> u64 {
+    /// Every last-level table entry that is not empty.
+    fn each(&self, mut f: impl FnMut(&mut u64) -> bool) -> bool {
         let l4 = table(self.pml4);
-        let mut n = 0;
         for i in 0..256 {
             if l4[i] & P == 0 { continue; }
-            let l3 = table(l4[i] & ADDR);
-            for j in 0..512 {
-                if l3[j] & P == 0 { continue; }
-                let l2 = table(l3[j] & ADDR);
-                for k in 0..512 {
-                    if l2[k] & P == 0 { continue; }
-                    let l1 = table(l2[k] & ADDR);
-                    n += l1.iter().filter(|e| **e & P != 0 && **e & NOFREE == 0).count() as u64;
+            for l3 in table(l4[i] & ADDR).iter().filter(|e| **e & P != 0) {
+                for l2 in table(l3 & ADDR).iter().filter(|e| **e & P != 0) {
+                    for e in table(l2 & ADDR).iter_mut() { if *e != 0 && !f(e) { return false; } }
                 }
             }
         }
-        n
+        true
+    }
+    /// Pages in memory and in swap.
+    pub fn pages(&self) -> (u64, u64) {
+        let (mut n, mut away) = (0, 0);
+        self.each(|e| { if *e & P != 0 { n += (*e & NOFREE == 0) as u64; } else if *e & SWP != 0 { away += 1; } true });
+        (n, away)
+    }
+    /// Resident set size in pages.
+    pub fn rss(&self) -> u64 { self.pages().0 }
+
+    /// Must the page at `va` stay in memory?
+    pub fn is_locked(&self, va: u64) -> bool { self.locked.lock().iter().any(|r| va >= r.0 && va < r.1) }
+
+    /// Processors forget what they know of this space.
+    pub fn flush(&self) {
+        if cpu::read_cr3() & ADDR == self.pml4 { unsafe { cpu::write_cr3(cpu::read_cr3()); } }
+        crate::arch::smp::flush_tlb_others(self.pml4);
+    }
+
+    /// Pages in swap that `which` names come back (swapoff), from address
+    /// `from` on and at most `max` of them: where to go on, if there may be
+    /// more. Err: no memory, or the disk does not give them.
+    pub fn bring_back(&self, from: u64, max: usize, which: impl Fn(u64) -> bool) -> Result<Option<u64>, ()> {
+        let (mut a, mut n) = (from, 0);
+        while a < 0x0000_8000_0000_0000 {
+            if let Some(e) = walk(self.pml4, a, false, false).filter(|e| **e & (P | SWP) == SWP && which(**e)) {
+                if n == max { return Ok(Some(a)); }
+                let f = pmm::alloc().or_else(|| { crate::fs::diskroot::reclaim(); pmm::alloc() })
+                    .or_else(|| { super::swap::make_room(512, true); pmm::alloc() }).ok_or(())?;
+                if !super::swap::read(*e, f) { pmm::free(f); return Err(()); }
+                super::swap::free(*e);
+                // as the program may use it now: a page that is there gets no
+                // more than write access from a fault
+                let prot = self.find_vma(a).map_or(0, |m| m.prot);
+                *e = if prot == 0 { f | U | nx() | 1 << 10 } else { f | prot_flags(prot) | P };
+                n += 1;
+            }
+            a = next_page(self.pml4, a);
+        }
+        Ok(None)
     }
 
     pub fn activate(&self) {
@@ -663,7 +720,8 @@ impl Drop for AddressSpace {
                             let virt = ((i as u64) << 39) | ((j as u64) << 30) | ((k as u64) << 21) | ((l as u64) << 12);
                             super::devmap::forget(self.pml4, virt, e & ADDR);
                         }
-                        if e & (P | (1 << 10)) != 0 && e & NOFREE == 0 && e & ADDR != 0 { pmm::free(e & ADDR); }
+                        if e & (P | (1 << 10)) != 0 { if e & NOFREE == 0 && e & ADDR != 0 { pmm::free(e & ADDR); } }
+                        else if e & SWP != 0 { super::swap::free(e); }
                     }
                     pmm::free(l1p);
                 }

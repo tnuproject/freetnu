@@ -326,6 +326,8 @@ impl ShmObj {
 
     // ------------------------------------------------------------ page cache
 
+    pub fn dirty_pages(&self) -> usize { self.inner.lock().pager.as_ref().map_or(0, |p| p.dirty.len()) }
+
     pub fn has_dirty(&self) -> bool {
         let g = self.inner.lock();
         g.pager.as_ref().map_or(false, |p| !p.dirty.is_empty() || p.size_dirty || p.key == 0)
@@ -334,11 +336,15 @@ impl ShmObj {
     /// Write the dirty pages back: `out(key, pages, size)` gets each dirty
     /// page (index and contents) and the size; on success the pages are
     /// clean and `key` is the file from now on.
-    pub fn flush(&self, key: u64, out: &mut dyn FnMut(&[(u64, &[u8])], u64) -> Result<(), &'static str>) -> Result<(), &'static str> {
+    /// At most `max` pages; true if that was all.
+    pub fn flush(&self, key: u64, max: usize, out: &mut dyn FnMut(&[(u64, &[u8])], u64) -> Result<(), &'static str>) -> Result<bool, &'static str> {
         let mut g = self.inner.lock();
         let size = g.size;
-        let Some(p) = &g.pager else { return Ok(()) };
-        let idxs: Vec<u64> = p.dirty.iter().copied().filter(|&i| i * PAGE_SIZE < size).collect();
+        let Some(p) = &g.pager else { return Ok(true) };
+        let idxs: Vec<u64> = p.dirty.iter().copied().filter(|&i| i * PAGE_SIZE < size).take(max).collect();
+        // (a page that is not written yet stays, changed, in memory: nobody
+        // reads its place on the disk)
+        let part = idxs.len() == max && p.dirty.len() > max;
         let mut list: Vec<(u64, &[u8])> = Vec::with_capacity(idxs.len());
         for &i in &idxs {
             if let Some(&f) = g.frames.get(&i) {
@@ -348,12 +354,17 @@ impl ShmObj {
         out(&list, size)?;
         drop(list);
         let p = g.pager.as_mut().unwrap();
-        DIRTY.fetch_sub(p.dirty.len(), Ordering::Relaxed);
-        p.dirty.clear();
+        if part {
+            for i in &idxs { p.dirty.remove(i); }
+            DIRTY.fetch_sub(idxs.len(), Ordering::Relaxed);
+        } else {
+            DIRTY.fetch_sub(p.dirty.len(), Ordering::Relaxed);
+            p.dirty.clear();
+        }
         p.key = key;
         p.disk_valid = size;
         p.size_dirty = false;
-        Ok(())
+        Ok(!part)
     }
 
     /// Drop clean pages no mapping uses. Returns the frames freed.
@@ -362,17 +373,22 @@ impl ShmObj {
         let g = &mut *g;
         let Some(p) = &g.pager else { return 0 };
         if p.key == 0 { return 0; }
-        let mut gone = Vec::new();
-        for (&i, &f) in g.frames.iter() {
-            if gone.len() >= max { break; }
-            if !p.dirty.contains(&i) && !pmm::is_shared(f) { gone.push(i); }
+        // (there may be no memory for a list of them: a few at a time)
+        let (mut n, mut from) = (0, 0u64);
+        loop {
+            let mut gone = [0u64; 256];
+            let mut k = 0;
+            for (&i, &f) in g.frames.range(from..) {
+                if k == gone.len() || n + k >= max { break; }
+                from = i + 1;
+                if !p.dirty.contains(&i) && !pmm::is_shared(f) { gone[k] = i; k += 1; }
+            }
+            for i in &gone[..k] { if let Some(f) = g.frames.remove(i) { pmm::free(f); } }
+            n += k;
+            if k < gone.len() { break; }
         }
-        for i in &gone {
-            let f = g.frames.remove(i).unwrap();
-            pmm::free(f);
-        }
-        CACHED.fetch_sub(gone.len(), Ordering::Relaxed);
-        gone.len()
+        CACHED.fetch_sub(n, Ordering::Relaxed);
+        n
     }
 
     /// Bytes of the object in memory, and when it was last used.

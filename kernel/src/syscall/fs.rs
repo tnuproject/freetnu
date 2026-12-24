@@ -41,7 +41,8 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         72 => sys_fcntl(tf, a, b as u32, c),
         73 => super::lock::sys_flock(tf, a, b as u32),
         // sync, syncfs, fsync, fdatasync: commit the changes to the root journal
-        162 | 306 | 74 | 75 => crate::fs::persist::sync(false),
+        162 | 306 => { if in_pieces(tf, None) { return 0; } crate::fs::persist::sync(false) }
+        74 | 75 => match get_fd(a) { Ok(f) => { if file::node_of(&f).is_some_and(|n| in_pieces(tf, Some(&n))) { return 0; } sys_fsync(&f) } Err(e) => e },
         187 | 221 | 277 => 0, // readahead, fadvise, sync_file_range
         76 => sys_truncate(a, b as i64),
         77 => sys_ftruncate(a, b as i64),
@@ -70,6 +71,11 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         161 => super::mount::sys_chroot(a),
         165 => super::mount::sys_mount(a, b, c, d, e),
         166 => super::mount::sys_umount(a, b),
+        167 | 168 => {
+            let at = match upath_at(AT_FDCWD, a, true) { Ok(x) => x, Err(e) => return e };
+            let node = match at.node() { Ok(n) => n, Err(e) => return e };
+            if n == 167 { crate::mm::swap::on(&node, &at.path, b as u32) } else { crate::mm::swap::off(&node) }
+        }
         213 => sys_epoll_create(0),
         217 => sys_getdents(a, b, c, true),
         232 => sys_epoll_wait(tf, a, b, c as i32, d as i32 as i64),
@@ -343,6 +349,8 @@ pub fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32)
         let want = match acc { O_RDONLY => 4, O_WRONLY => 2, _ => 6 };
         if !created && !vfs::access(&node, uid, gid, want) { return EACCES; }
         if !created && !device && acc != O_RDONLY { node = match at.node_w(flags & O_TRUNC != 0) { Ok(n) => n, Err(e) => return e }; }
+        // (the kernel writes to its swap files by itself: ETXTBSY)
+        if acc != O_RDONLY && crate::mm::swap::is_area(&node) { return -26; }
         if flags & O_TRUNC != 0 && acc != O_RDONLY {
             let mut g = node.inner.lock();
             if let Kind::File(d) = &mut g.kind { d.clear(); g.loaded = true; g.mtime = crate::time::now(); g.mark(0); }
@@ -403,7 +411,31 @@ fn sigpipe(r: i64) -> i64 {
     r
 }
 
-fn sys_read(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64) -> i64 {
+/// Bytes read or written before others get their turn at the kernel.
+const PIECE: u64 = 128 << 10;
+
+/// A long read or write of a file, piece by piece: `one` does `n` bytes from
+/// byte `at` of the request on.
+fn in_turns(fd: u64, len: u64, mut one: impl FnMut(u64, u64) -> i64) -> i64 {
+    let len = len.min(0x7fff_f000);
+    if len <= PIECE || !get_fd(fd).is_ok_and(|f| file::node_of(&f).is_some_and(|n| matches!(n.inner.lock().kind, Kind::File(_) | Kind::Shm(_)))) { return one(0, len); }
+    let mut done = 0;
+    while done < len {
+        let n = (len - done).min(PIECE);
+        let r = one(done, n);
+        if r < 0 { return if done > 0 { done as i64 } else { r }; }
+        done += r as u64;
+        if (r as u64) < n || proc::with_current(|p| p.kill.is_some()) { break; }
+        crate::arch::smp::breathe();
+    }
+    done as i64
+}
+
+fn sys_read(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64) -> i64 { in_turns(fd, len, |at, n| read_piece(tf, fd, buf.wrapping_add(at), n)) }
+fn sys_write(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64) -> i64 { in_turns(fd, len, |at, n| write_piece(tf, fd, buf.wrapping_add(at), n)) }
+fn sys_pread(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, off: i64, write: bool) -> i64 { in_turns(fd, len, |at, n| pread_piece(tf, fd, buf.wrapping_add(at), n, off.saturating_add(at as i64), write)) }
+
+fn read_piece(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64) -> i64 {
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
     let fl = f.lock().flags;
     if fl & O_ACCMODE == O_WRONLY || fl & O_PATH != 0 { return EBADF; }
@@ -412,7 +444,7 @@ fn sys_read(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64) -> i64 {
     io_result(tf, io)
 }
 
-fn sys_write(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64) -> i64 {
+fn write_piece(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64) -> i64 {
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
     let fl = f.lock().flags;
     if (fl & O_ACCMODE == O_RDONLY && !file::is_tty(&f) && !matches!(f.lock().kind, FileKind::Socket(_) | FileKind::EventFd(_) | FileKind::PipeWrite(_))) || fl & O_PATH != 0 { return EBADF; }
@@ -430,7 +462,7 @@ fn seekable(f: &FileRef) -> bool {
     }
 }
 
-fn sys_pread(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, off: i64, write: bool) -> i64 {
+fn pread_piece(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, off: i64, write: bool) -> i64 {
     if off < 0 { return EINVAL; }
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
     if !seekable(&f) { return ESPIPE; }
@@ -471,12 +503,21 @@ fn sys_prwv(tf: &mut TrapFrame, fd: u64, iov: u64, cnt: u64, off: i64, write: bo
     total
 }
 
+fn gathered(f: &FileRef) -> bool { file::node_of(f).is_some_and(|n| matches!(n.inner.lock().kind, Kind::File(_) | Kind::Shm(_))) }
+
 fn sys_readv(tf: &mut TrapFrame, fd: u64, iov: u64, cnt: u64, _off: i64) -> i64 {
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
     let v = match iovecs(iov, cnt) { Ok(v) => v, Err(e) => return e };
     let mut total = 0i64;
     for (base, len) in v {
         if len == 0 { continue; }
+        if len > PIECE && gathered(&f) {
+            let r = sys_read(tf, fd, base, len);
+            if r < 0 { return if total > 0 { total } else { r }; }
+            total += r;
+            if (r as u64) < len { break; }
+            continue;
+        }
         let s = match uslice_mut(base, len as usize) { Ok(s) => s, Err(e) => return if total > 0 { total } else { e } };
         match file::read(&f, s) {
             Io::Done(n) if n < 0 => return if total > 0 { total } else { n },
@@ -501,6 +542,13 @@ fn sys_writev(tf: &mut TrapFrame, fd: u64, iov: u64, cnt: u64, _off: i64) -> i64
     let mut total = 0i64;
     for (base, len) in v {
         if len == 0 { continue; }
+        if len > PIECE && gathered(&f) {
+            let r = sys_write(tf, fd, base, len);
+            if r < 0 { return if total > 0 { total } else { r }; }
+            total += r;
+            if (r as u64) < len { break; }
+            continue;
+        }
         let s = match uslice(base, len as usize) { Ok(s) => s, Err(e) => return if total > 0 { total } else { e } };
         match file::write(&f, s) {
             Io::Done(n) if n < 0 => return if total > 0 { total } else { sigpipe(n) },
@@ -563,7 +611,8 @@ fn sys_copy_file_range(inp: u64, inoff: u64, out: u64, outoff: u64, len: u64, fl
         let (w, _) = at_offset(&fo, to, |f| file::write(f, &buf[..n]));
         let w = match w { Io::Done(w) if w > 0 => w as u64, Io::Done(w) if w < 0 && done == 0 => return w, _ => break };
         from += w; to += w; done += w;
-        if w < n as u64 { break; }
+        if w < n as u64 || proc::with_current(|p| p.kill.is_some()) { break; }
+        crate::arch::smp::breathe();
     }
     if inoff == 0 { fi.lock().offset = from; } else if let Err(e) = put(inoff, from) { return e; }
     if outoff == 0 { fo.lock().offset = to; } else if let Err(e) = put(outoff, to) { return e; }
@@ -657,10 +706,36 @@ fn sys_lseek(fd: u64, off: i64, whence: u32) -> i64 {
     new
 }
 
+/// A lot to write: a piece is done, and the call comes back for the next.
+/// One that has gone on for ten seconds writes the rest at once: another
+/// program may be adding all the time.
+fn in_pieces(tf: &mut TrapFrame, n: Option<&alloc::sync::Arc<vfs::Node>>) -> bool {
+    let now = crate::arch::pit::uptime_ms();
+    let first = proc::with_current(|p| { if p.sync_since == 0 { p.sync_since = now.max(1); } p.sync_since });
+    if now - first.min(now) < 10_000 && crate::fs::diskroot::piece(n) {
+        proc::block_current(tf, proc::Block::Until(now + 1));
+        return true;
+    }
+    proc::with_current(|p| p.sync_since = 0);
+    false
+}
+
+/// fsync and fdatasync: this file is on its disk when the call returns.
+fn sys_fsync(f: &file::FileRef) -> i64 {
+    let Some(n) = file::node_of(f) else { return EINVAL }; // a pipe, a socket
+    let (vol, on_disk, blk) = { let g = n.inner.lock(); (g.vol, g.on_disk, match &g.kind { Kind::Dev(vfs::Device::Blk(b)) => Some(*b as usize), _ => None }) };
+    if let Some(b) = blk { crate::drivers::block::flush(b); return 0; }
+    if on_disk { return crate::fs::diskroot::sync_node(&n); }
+    if vol == crate::fs::overlay::OVERLAY { return crate::fs::persist::sync(false); }
+    if vol != 0 { crate::fs::volume::flush(vol); }
+    0
+}
+
 fn sys_truncate(p: u64, len: i64) -> i64 {
     let mut at = match upath_at(AT_FDCWD, p, true) { Ok(x) => x, Err(e) => return e };
     let n = match at.node() { Ok(n) => n, Err(e) => return e };
     if n.is_dir() { return EISDIR; }
+    if crate::mm::swap::is_area(&n) { return -26; }
     if let Err(e) = at.check_rw() { return e; }
     let (uid, gid) = creds();
     if !vfs::access(&n, uid, gid, 2) { return EACCES; }

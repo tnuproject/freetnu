@@ -504,6 +504,9 @@ fn sys_sysinfo_linux(out: u64) -> i64 {
     for (i, l) in proc::LOAD.iter().enumerate() { w(&mut b, 8 + 8 * i, l.load(core::sync::atomic::Ordering::Relaxed) << 5); } // 16 bits of fraction
     w(&mut b, 32, total * 4096);
     w(&mut b, 40, free * 4096);
+    let (all, used) = crate::mm::swap::stats();
+    w(&mut b, 64, all * 4096);
+    w(&mut b, 72, all.saturating_sub(used) * 4096);
     b[80..82].copy_from_slice(&(proc::count() as u16).to_le_bytes());
     b[104..108].copy_from_slice(&1u32.to_le_bytes());
     match put_bytes(out, &b) { Ok(()) => 0, Err(e) => e }

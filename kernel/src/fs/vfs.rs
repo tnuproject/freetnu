@@ -3,7 +3,7 @@
 use super::mount::Mnt;
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
@@ -93,6 +93,10 @@ pub struct Inner {
     pub xattrs: Vec<(String, Vec<u8>)>,
     pub xa_disk: bool,
     pub xa_dirty: bool,
+    /// The node this is, and whether it stands in the list of changed nodes
+    /// (fs::diskroot::changed).
+    me: Weak<Node>,
+    pub listed: bool,
 }
 
 /// `dirty_from` value of a node whose data is saved.
@@ -106,11 +110,17 @@ impl Inner {
         self.img = 0;
         if from < self.dirty_from { self.dirty_from = from; }
         crate::fs::persist::touch();
+        self.list();
     }
     /// Only metadata (mode, owner, times) changed.
     pub fn mark_meta(&mut self) {
         self.ver = NEXT_VER.fetch_add(1, Ordering::Relaxed);
         crate::fs::persist::touch();
+        self.list();
+    }
+    /// What is on a disk is written there from a list of what changed.
+    pub fn list(&mut self) {
+        if self.on_disk && !self.listed { self.listed = true; crate::fs::diskroot::changed(self.vol, self.me.clone()); }
     }
 }
 
@@ -138,11 +148,11 @@ impl Drop for Node {
 
 impl Node {
     pub fn new(kind: Kind, mode: u32, uid: u32, gid: u32) -> Arc<Node> {
-        Arc::new(Node {
+        Arc::new_cyclic(|me| Node {
             ino: NEXT_INO.fetch_add(1, Ordering::Relaxed),
             inner: Mutex::new(Inner { kind, mode, uid, gid, mtime: crate::time::now(), nlink: 1, ver: NEXT_VER.fetch_add(1, Ordering::Relaxed), dirty_from: 0,
                 on_disk: false, loaded: true, disk: 0, disk_size: 0, saved_ver: 0, img: 0, vol: 0,
-                xattrs: Vec::new(), xa_disk: false, xa_dirty: false }),
+                xattrs: Vec::new(), xa_disk: false, xa_dirty: false, me: me.clone(), listed: false }),
         })
     }
     pub fn new_dir(mode: u32, uid: u32, gid: u32) -> Arc<Node> { Node::new(Kind::Dir(BTreeMap::new()), mode, uid, gid) }
@@ -633,6 +643,7 @@ pub fn unlink_in(dir: &Arc<Node>, name: &str, want_dir: bool) -> Result<(), i64>
     if dir.inner.lock().vol == super::overlay::OVERLAY { return super::overlay::unlink(dir, name, want_dir).inspect(|_| crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_DELETE | if want_dir { crate::fs::anonfd::IN_ISDIR } else { 0 })); }
     { let v = dir.inner.lock().vol; if v != 0 && crate::fs::volume::read_only(v) { return Err(-30); } }
     let node = match &dir.inner.lock().kind { Kind::Dir(m) => m.get(name).cloned().ok_or(-2i64)?, _ => return Err(-20) };
+    if crate::mm::swap::is_area(&node) { return Err(-1); }
     ensure_dir(&node);
     let mut g = dir.inner.lock();
     let Kind::Dir(m) = &mut g.kind else { return Err(-20) };

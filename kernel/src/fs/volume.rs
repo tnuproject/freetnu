@@ -89,6 +89,7 @@ pub fn mount(dev: usize, target: &str, fstype: &str, opts: Opts) -> Result<(Arc<
     let want_ext = matches!(fstype, "ext2" | "ext3" | "ext4");
     let want_ntfs = matches!(fstype, "ntfs" | "ntfs3" | "ntfs-3g");
     if !(want_fat || want_ext || want_ntfs || fstype.is_empty() || fstype == "auto" || fstype == "none") { return Err(-19); }
+    if crate::mm::swap::uses_all(dev) { return Err(-16); }
     if let Some(v) = VOLS.lock().iter().find(|v| v.dev == dev) {
         let (fat, ntfs) = (matches!(v.be, Backend::Fat(_)), v.fstype == "ntfs");
         let ro = opts.ro || matches!(&v.be, Backend::Disk(d) if d.read_only());
@@ -131,6 +132,9 @@ pub fn mount(dev: usize, target: &str, fstype: &str, opts: Opts) -> Result<(Arc<
     VOLS.lock().push(Vol { id, dev, target: target.to_string(), opts, root: root.clone(), be, seen: BTreeSet::new(), broken: false, fstype: name, held: Arc::downgrade(&held) });
     Ok((root, name, held))
 }
+
+/// Is a file system of the device in use?
+pub fn in_use(dev: usize) -> bool { VOLS.lock().iter().any(|v| v.dev == dev) || diskroot::on_device(dev) }
 
 /// The last mount of a volume is gone: write back and forget it.
 pub fn umount(vol: u16) {

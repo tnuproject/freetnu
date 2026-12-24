@@ -14,6 +14,7 @@ mod extra;
 mod files;
 mod compare;
 mod mount;
+mod swap;
 mod tar;
 mod find;
 mod misc;
@@ -33,7 +34,7 @@ const UTILS: &[(&str, Util)] = &[
     ("expr", expr), ("false", |_| 1), ("fetch", fetch), ("file", compare::file), ("find", find::main), ("free", free), ("grep", grep),
     ("groups", groups), ("head", head), ("hexdump", compare::hexdump), ("hd", compare::hexdump), ("hostname", hostname), ("id", id), ("kill", kill),
     ("killall", killall), ("less", more), ("ln", copy::ln), ("loadkeys", loadkeys), ("kbdmap", kbdmap), ("tzsetup", tzsetup), ("getfattr", getfattr), ("setfattr", setfattr), ("getfacl", getfacl), ("setfacl", setfacl), ("logname", whoami), ("ls", files::ls),
-    ("lsblk", lsblk), ("pgrep", pgrep), ("pkill", pgrep), ("egrep", grep), ("lspci", lspci), ("mkdir", files::mkdir), ("mktemp", mktemp), ("more", more), ("mount", mount::mount),
+    ("lsblk", lsblk), ("pgrep", pgrep), ("pkill", pgrep), ("egrep", grep), ("lspci", lspci), ("mkdir", files::mkdir), ("mktemp", mktemp), ("more", more), ("mount", mount::mount), ("mkswap", swap::mkswap), ("swapon", swap::swapon), ("swapoff", swap::swapoff),
     ("mv", copy::mv), ("nl", compare::nl), ("nproc", extra::nproc), ("printenv", printenv), ("printf", printf),
     ("ps", ps), ("pwd", |_| { println!("{}", sys::getcwd()); 0 }), ("readlink", readlink), ("realpath", realpath),
     ("reset", |_| { print!("\x1bc"); term::cooked(); 0 }), ("rev", rev), ("rm", files::rm), ("rmdir", files::rmdir), ("seq", seq),
@@ -271,10 +272,9 @@ fn pgrep(a: &[String]) -> i32 {
     let mut sig = 15;
     let mut args: Vec<String> = Vec::new();
     for x in a.iter() {
-        if kill && x.len() > 1 && x.starts_with('-') && x[1..].chars().all(|c| c.is_ascii_digit()) { sig = x[1..].parse().unwrap_or(15); continue; }
-        if kill && x.len() > 1 && x.starts_with('-') && x[1..].chars().all(|c| c.is_ascii_uppercase()) {
-            sig = match x[1..].trim_start_matches("SIG") { "HUP" => 1, "INT" => 2, "QUIT" => 3, "KILL" => 9, "USR1" => 10, "USR2" => 12, "TERM" => 15, "CONT" => 18, "STOP" => 19, _ => 15 };
-            continue;
+        // -9, -USR1, -SIGHUP (small letters are options)
+        if kill && x.len() > 1 && x.starts_with('-') && !x[1..].contains(|c: char| c.is_ascii_lowercase()) {
+            if let Some(n) = tnu::posix::signal_number(&x[1..]) { sig = n; continue; }
         }
         args.push(x.clone());
     }
@@ -577,10 +577,13 @@ fn free(a: &[String]) -> i32 {
     let o = opts(a, "");
     let si = sys::sysinfo();
     let (t, f) = (si.total_kb, si.free_kb);
+    let info = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let of = |k: &str| info.lines().find_map(|l| l.strip_prefix(k)).and_then(|l| l.split_whitespace().next()).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+    let (st, sf) = (of("SwapTotal:"), of("SwapFree:"));
     let fmt = |kb: u64| if o.has('h') { util::human_size(kb * 1024) } else if o.has('m') { format!("{}", kb / 1024) } else { format!("{}", kb) };
     println!("{:>15} {:>12} {:>12} {:>12} {:>12}", "total", "used", "free", "shared", "available");
-    println!("{:<6}{:>9} {:>12} {:>12} {:>12} {:>12}", "Mem:", fmt(t), fmt(t - f), fmt(f), fmt(0), fmt(f));
-    println!("{:<6}{:>9} {:>12} {:>12}", "Swap:", fmt(0), fmt(0), fmt(0));
+    println!("{:<6}{:>9} {:>12} {:>12} {:>12} {:>12}", "Mem:", fmt(t), fmt(t - f), fmt(f), fmt(0), fmt(of("MemAvailable:").min(t)));
+    println!("{:<6}{:>9} {:>12} {:>12}", "Swap:", fmt(st), fmt(st - sf), fmt(sf));
     0
 }
 

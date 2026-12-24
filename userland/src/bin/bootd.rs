@@ -480,8 +480,11 @@ fn main() -> i32 {
     status(OK, "Mounted /proc, /dev, /run, /tmp.");
     // disks of the administrator's own; one that fails does not stop the boot
     let tab = fs::read_to_string("/etc/fstab").unwrap_or_default();
-    if tab.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).any(|w| w.len() > 2 && !w[0].starts_with('#') && w[1] != "/" && !w.get(3).is_some_and(|o| o.split(',').any(|x| x == "noauto"))) {
+    if tab.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).any(|w| w.len() > 2 && !w[0].starts_with('#') && w[1].starts_with('/') && w[1] != "/" && !w.get(3).is_some_and(|o| o.split(',').any(|x| x == "noauto"))) {
         if tnu::process::run(&["/bin/mount", "-a"]) == 0 { status(OK, "Mounted the file systems of /etc/fstab."); } else { status(FAIL, "Mounting the file systems of /etc/fstab (see above; mount -a tries again)."); }
+    }
+    if tab.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).any(|w| w.len() > 2 && !w[0].starts_with('#') && w[2] == "swap" && !w.get(3).is_some_and(|o| o.split(',').any(|x| x == "noauto"))) {
+        if tnu::process::run(&["/bin/swapon", "-a"]) == 0 { status(OK, "Swap space is in use."); } else { status(FAIL, "Swap space (see above; swapon -a tries again)."); }
     }
     if tnu::apps::migrate() { status(OK, "Moved /Applications to /apps (the old name is a link now)."); }
     status(OK, "Reached target Local File Systems.");

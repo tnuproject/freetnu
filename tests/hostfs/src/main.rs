@@ -8,6 +8,7 @@ extern crate alloc;
 mod drivers;
 mod fs;
 mod time { pub fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() } }
+mod mm { pub mod swap { #[allow(dead_code)] #[derive(Clone, Copy)] pub struct Extent { pub first: u32, pub at: u64, pub pages: u32 } } }
 #[macro_export]
 macro_rules! klog { ($($a:tt)*) => { eprintln!("kernel: {}", format!($($a)*)) } }
 use fs::diskfs::DiskFs;

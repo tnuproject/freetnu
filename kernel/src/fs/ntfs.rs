@@ -1974,6 +1974,9 @@ impl DiskFs for Ntfs {
         self.note_reparse(tag, me, true)
     }
 
+    /// (a directory's own names say where it is: write_dir does not ask)
+    fn parent(&mut self, ino: u32) -> R<u32> { Ok(ino) }
+
     fn write_dir(&mut self, ino: u32, _parent: u32, entries: &[(String, u32, u8)]) -> R<()> {
         self.change()?;
         let mut f = self.load(ino)?;

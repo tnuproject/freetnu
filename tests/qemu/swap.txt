@@ -1,0 +1,30 @@
+# Swap: more memory than the machine has, on a partition and on a file, and swapoff
+# qemu-img create -f raw build/test/swap.img 2G; mke2fs -t ext4 on build/test/swapfs.img (1500M); tests/progs/build.sh
+# QEMU-ARGS -smp 4 -cpu max -m 1024 -drive file=build/test/progs/progs.img,format=raw,if=ide,index=1,snapshot=on -drive file=build/test/swap.img,format=raw,if=virtio -drive file=build/test/swapfs.img,format=raw,if=virtio
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d /mnt/e; mount /dev/sda /mnt/d; mount /dev/vdb /mnt/e; echo M"NT" $?\n
+WAIT MNT 0
+SEND mkswap -L sw /dev/vda && swapon LABEL=sw && swapon; blkid /dev/vda; echo O"N" $?\n
+WAIT ON 0
+SEND mount /dev/vda /mnt/e; echo BU"SY" $?; swapon /dev/vda; echo TWI"CE" $?; free -m\n
+WAIT TWICE 1
+SEND free -m; /mnt/d/swap fill 1200 1; echo FI"LL" $?; cat /proc/swaps; free -m\n
+WAIT FILL 0
+SEND cat /proc/swaps; time /mnt/d/swap fill 350 4; echo FO"UR" $?; cat /proc/swaps\n
+WAIT FOUR 0
+SEND mkswap -F -s 600M /mnt/e/swapfile && swapon -p 5 /mnt/e/swapfile; echo FI"LE" $?; cat /proc/swaps\n
+WAIT FILE 0
+SEND (/mnt/d/swap hold 1000 > /tmp/h; echo done $? >> /tmp/h) & sleep 20; cat /tmp/h /proc/swaps\n
+WAIT READY
+WAIT /mnt/e/swapfile
+SEND echo x > /mnt/e/swapfile; umount /mnt/e; echo BU"SY" $?; rm /mnt/e/swapfile; ls /mnt/e; pgrep -l swap; swapoff /mnt/e/swapfile; echo OF"F" $?; cat /proc/swaps; pkill -USR1 swap; for i in $(seq 1 100); do grep -q done /tmp/h && break; sleep 1; done; echo after $i s; cat /tmp/h\n
+WAIT OFF 0
+WAIT done 0
+SEND umount /mnt/e; echo UM"NT" $?; swapoff -a; echo O"FF" $?; free -m; dmesg | grep -i -e swap -e memory | tail -5; dmesg | grep -c lockup; echo E"ND"\n
+WAIT UMNT 0
+WAIT OFF 0
+WAIT END

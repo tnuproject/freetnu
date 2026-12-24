@@ -267,6 +267,7 @@ fn umount(tgt: u64, flags: u64) -> Result<Vec<u16>, i64> {
     let mut below: Vec<String> = vfs::MOUNTS.lock().iter().map(|m| m.target.clone()).filter(|t| *t != target && mount::beneath(t, &target).is_some()).collect();
     if !below.is_empty() && !detach { return Err(EBUSY); }
     if !detach && in_use(&target) { return Err(EBUSY); }
+    if vfs::lookup(&target, true).is_ok_and(|n| { let vol = n.inner.lock().vol; crate::mm::swap::on_volume(vol) }) { return Err(EBUSY); }
     below.reverse();
     let mut vols = Vec::new();
     for t in below { vols.extend(vfs::umount(&t)?.vol()); }

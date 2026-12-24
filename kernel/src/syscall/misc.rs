@@ -40,7 +40,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         315 => sched_getattr(a as u32, b, c as u32),
         321 => EPERM, // bpf
         324 => membarrier(a as i32, b as u32),
-        325 => if c & !1 != 0 { EINVAL } else { 0 }, // mlock2: nothing is ever swapped out
+        325 => if c & !1 != 0 { EINVAL } else { super::mem::sys_mlock(149, a, b) },
         424 => super::pidfd::sys_send_signal(a, b as u32, c, d as u32),
         434 => super::pidfd::sys_open(a as u32, b as u32),
         436 => close_range(a, b, c as u32),

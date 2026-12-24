@@ -210,6 +210,11 @@ pub fn share(f: u64) {
     if f >= COUNTED { *FAR.lock().entry(f).or_insert(0) += 1; return; }
     if let Some(c) = count(f, true) { if c.fetch_add(1, Ordering::AcqRel) & FREE != 0 { panic!("free page {:#x} is shared", f); } }
 }
+/// How many more than one use `f`.
+pub fn sharers(f: u64) -> u32 {
+    if f >= COUNTED { return FAR.lock().get(&f).map_or(0, |n| *n as u32); }
+    count(f, false).map_or(0, |c| c.load(Ordering::Acquire) & !FREE)
+}
 pub fn is_shared(f: u64) -> bool {
     if f >= COUNTED { return FAR.lock().contains_key(&f); }
     count(f, false).is_some_and(|c| c.load(Ordering::Acquire) & !FREE != 0)

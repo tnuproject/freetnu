@@ -1,7 +1,7 @@
 //! Firmware files for drivers that run from the timer interrupt.
 //!
 //! Reading the root filesystem may need disk I/O, which must not happen in
-//! interrupt context (the ext3 root loads files lazily). Drivers call
+//! interrupt context (the root on disk loads files lazily). Drivers call
 //! `get(path)`: it returns the file if it has been read already, otherwise it
 //! queues the path and returns `Pending`. The queue is served from process
 //! context at the next system call (`service`), and the driver tries again.

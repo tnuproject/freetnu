@@ -2,6 +2,7 @@
 # ext4.sh [ROUNDS]: the kernel's ext4 code on images of mke2fs, with the features
 # people meet. e2fsck has the last word on every one. Needs e2fsprogs.
 cd "$(dirname "$0")" || exit 1
+cargo build --offline -q || exit 1 # (never the program of an older state)
 R=${1:-40}
 P=${E2FSPROGS:-/opt/homebrew/opt/e2fsprogs/sbin}
 D=$(mktemp -d "${TMPDIR:-/tmp}/hostfs.XXXXXX")
