@@ -305,6 +305,7 @@ extern "C" fn kmain() -> ! {
         crate::fs::persist::BOOT_FILES.lock()[0] = (f.address as u64, f.size);
     }
     let mut found_initrd = false;
+    let mut why = None;
     let mut root_loaded = false;
     if let Some(spec) = cmdline_arg("root") {
         match crate::drivers::xhci::wait_for_root(spec) {
@@ -351,7 +352,7 @@ extern "C" fn kmain() -> ! {
                         klog!("initramfs: unpacked {} MiB of gzip into {} MiB in {} ms", data.len() >> 20, n >> 20, (crate::arch::pit::uptime_us() - t0) / 1000);
                         data = unsafe { core::slice::from_raw_parts(a as *const u8, n as usize) };
                     }
-                    Err(e) => { klog!("\x1b[31minitramfs: {}\x1b[0m", e); continue; }
+                    Err(e) => { klog!("\x1b[31minitramfs: {}\x1b[0m", e); why = Some(e); continue; }
                 }
             }
             if i == 0 { *crate::fs::persist::IMAGE.lock() = (data.as_ptr() as u64, data.len() as u64); }
@@ -380,6 +381,7 @@ extern "C" fn kmain() -> ! {
         Err(e) => {
             // (also with a quiet boot: this must not end in silence)
             if let Some(r) = cmdline_arg("root").filter(|_| !root_loaded) { panic!("the root filesystem {} was not found, and there is nothing else to start", r); }
+            if let Some(e) = why { panic!("the live system cannot start: {} (the desktop edition needs 6 GB of memory; installed, it needs 2)", e); }
             panic!("no working init found (error {}): try the boot option init=", e);
         }
     }
