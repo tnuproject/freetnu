@@ -6,3 +6,4 @@ pub mod pic;
 pub mod pit;
 pub mod smp;
 pub mod syscall_entry;
+pub mod wake;

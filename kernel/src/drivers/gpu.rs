@@ -609,3 +609,46 @@ pub fn init() {
         attr_file(&format!("{}/runtime_status", dir), ATTR_PM + (pm.len() - 1) as u16, 0o444);
     }
 }
+
+// ------------------------------------------------------------------ suspend
+
+/// QEMU's standard card and VirtualBox's: the mode is in a few registers.
+fn bochs(d: &PciDevice) -> bool { matches!((d.vendor, d.device), (0x1234, 0x1111) | (0x80EE, 0xBEEF)) }
+unsafe fn dispi(i: u16) -> u16 { crate::arch::cpu::outw(0x1CE, i); crate::arch::cpu::inw(0x1CF) }
+
+/// Can the screen be set up again after S3? With a driver of its own, or a
+/// card we know, or when there is no screen.
+pub fn outlives_s3() -> Result<(), &'static str> {
+    let gpus = GPUS.lock();
+    if gpus.iter().any(|g| bound_driver(&g.pci) == Some("nvidia")) { return Err("the NVIDIA driver cannot do it yet"); }
+    match gpus.iter().find(|g| g.boot) {
+        None => Ok(()),
+        Some(g) if bound_driver(&g.pci).is_some() || bochs(&g.pci) => Ok(()),
+        Some(_) => Err("no driver could light the screen again"),
+    }
+}
+
+/// The mode of a card without a driver.
+pub fn save_mode() -> Option<[u16; 10]> {
+    let g = GPUS.lock();
+    let d = g.iter().find(|g| g.boot && bochs(&g.pci) && bound_driver(&g.pci).is_none())?;
+    let _ = d;
+    unsafe { (dispi(0) & 0xFFF0 == 0xB0C0).then(|| core::array::from_fn(|i| dispi(i as u16))) }
+}
+pub fn restore_mode(m: Option<[u16; 10]>) {
+    let Some(m) = m else { return };
+    unsafe {
+        let set = |i: u16, v: u16| { crate::arch::cpu::outw(0x1CE, i); crate::arch::cpu::outw(0x1CF, v) };
+        // unblank the VGA side (attribute controller), then the mode, off and on
+        crate::arch::cpu::inb(0x3DA);
+        crate::arch::cpu::outb(0x3C0, 0x20);
+        set(4, 0);
+        for i in [1u16, 2, 3, 5, 6, 7, 8, 9] { set(i, m[i as usize]); }
+        // (do not clear the memory)
+        set(4, m[4] | 0x80);
+        for i in [8u16, 9] { set(i, m[i as usize]); }
+    }
+}
+
+/// The panel's backlight off and on, when no driver does it.
+pub fn panel(on: bool) { let _ = attr_write(ATTR_BLPOWER, if on { b"0" } else { b"4" }); }

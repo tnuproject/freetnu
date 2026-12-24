@@ -69,6 +69,9 @@ fn pit_measure() -> Option<u64> {
 
 pub fn set_boot_tsc() { TSC_BOOT.store(rdtsc(), Ordering::Relaxed); }
 
+/// After suspend to RAM the counter starts anywhere: the uptime goes on from `us`.
+pub fn set_uptime_us(us: u64) { TSC_BOOT.store(rdtsc().wrapping_sub(us * tsc_mhz()), Ordering::Relaxed); }
+
 pub fn tick() { TICKS.fetch_add(1, Ordering::Relaxed); }
 pub fn ticks() -> u64 { TICKS.load(Ordering::Relaxed) }
 pub fn tsc_mhz() -> u64 { TSC_PER_US.load(Ordering::Relaxed) }
@@ -77,7 +80,7 @@ pub fn tsc_mhz() -> u64 { TSC_PER_US.load(Ordering::Relaxed) }
 pub fn uptime_us() -> u64 {
     let per = TSC_PER_US.load(Ordering::Relaxed);
     if per <= 1 { return ticks() * (1_000_000 / HZ); }
-    (rdtsc() - TSC_BOOT.load(Ordering::Relaxed)) / per
+    rdtsc().wrapping_sub(TSC_BOOT.load(Ordering::Relaxed)) / per
 }
 pub fn uptime_ms() -> u64 { uptime_us() / 1000 }
 

@@ -418,3 +418,22 @@ pub fn poll() {
     }
     BUSY.store(false, Ordering::Release);
 }
+
+/// What may wake the machine up: the lid and the buttons.
+pub fn wake_devices() -> Vec<String> {
+    let g = FOUND.lock();
+    let Some(f) = g.as_ref() else { return Vec::new() };
+    f.lid.iter().cloned().chain(f.buttons.iter().map(|b| b.0.clone())).collect()
+}
+/// The first element of a package, as an integer (`_PRW`: the event; it can
+/// be a package of its own, {block device, number}, which we do not follow).
+pub fn first_int(o: &Object) -> Option<u64> { ints(o).first().copied().flatten() }
+/// The first byte of a buffer (the function mask of a `_DSM`).
+pub fn first_byte(o: &Object) -> Option<u32> { match o { Object::Buffer(b) => b.first().map(|b| *b as u32 | (b_at(o, 1) as u32) << 8), Object::Integer(v) => Some(*v as u32), _ => None } }
+fn b_at(o: &Object, i: usize) -> u8 { if let Object::Buffer(b) = o { b.get(i).copied().unwrap_or(0) } else { 0 } }
+/// The device that knows about low power in S0 (PNP0D80).
+pub fn low_power_device() -> Option<String> {
+    static P: spin::Once<Option<String>> = spin::Once::new();
+    if !aml::loaded() { return None; }
+    P.call_once(|| aml::devices().into_iter().find(|(p, h, c, _)| id_matches(h, c, "PNP0D80") && aml::exists(&format!("{}._DSM", p))).map(|d| d.0)).clone()
+}

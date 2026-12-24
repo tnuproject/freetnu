@@ -131,3 +131,60 @@ pub fn scan() -> usize {
     *DEVICES.lock() = list;
     n
 }
+
+/// Configuration space of every function, for suspend to RAM.
+pub fn save() -> Vec<(PciDevice, [u32; 64])> {
+    DEVICES.lock().iter().map(|d| (*d, core::array::from_fn(|i| read32(d.bus, d.dev, d.func, i as u8 * 4)))).collect()
+}
+
+/// Write back what is different: power state first, then the header from its
+/// end (base addresses before the command register), then the capabilities
+/// that hold settings. Bridges come before what is behind them (the list is
+/// sorted by bus).
+pub fn restore(all: &[(PciDevice, [u32; 64])]) {
+    for (d, c) in all {
+        let put = |off: u8, v: u32| if read32(d.bus, d.dev, d.func, off) != v { write32(d.bus, d.dev, d.func, off, v); };
+        if read32(d.bus, d.dev, d.func, 0) != c[0] { crate::klog!("pci {:02x}:{:02x}.{}: not there after the suspend", d.bus, d.dev, d.func); continue; }
+        if super::gpu::power_state(d).unwrap_or(0) != 0 { super::gpu::set_power(d, 0); }
+        let bridge = (c[3] >> 16) & 0x7F == 1;
+        for i in (1..16).rev() {
+            let off = i as u8 * 4;
+            match off {
+                0x04 => write32(d.bus, d.dev, d.func, off, c[i] & 0xFFFF),
+                // (a bridge's secondary status is write 1 to clear)
+                0x1C if bridge => write32(d.bus, d.dev, d.func, off, c[i] & 0xFFFF),
+                0x08 => {}
+                _ => put(off, c[i]),
+            }
+        }
+        if c[1] & (1 << 20) == 0 { continue; }
+        let mut p = (c[13] & 0xFC) as usize;
+        for _ in 0..48 {
+            if p < 0x40 { break; }
+            let v = c[p / 4];
+            let at = |o: usize| (p + o < 256).then(|| (p as u8 + o as u8, c[(p + o) / 4]));
+            match v & 0xFF {
+                0x05 => {
+                    // MSI: address and data, then the control word
+                    for o in [4usize, 8, 12, 16] { if let Some((r, x)) = at(o) { put(r, x); } }
+                    put(p as u8, v);
+                }
+                0x11 => put(p as u8, v),
+                0x10 => {
+                    // PCI Express: the control halves (device, link, slot, root, and
+                    // their second registers); the status halves are write 1 to clear
+                    let ver = (v >> 16) & 0xF;
+                    for o in [0x08usize, 0x10, 0x18, 0x1C, 0x28, 0x30, 0x38] {
+                        if ver < 2 && o >= 0x28 { break; }
+                        if let Some((r, x)) = at(o) {
+                            let x = if o == 0x10 { x & !(1 << 5) } else { x };
+                            if read32(d.bus, d.dev, d.func, r) & 0xFFFF != x & 0xFFFF { write32(d.bus, d.dev, d.func, r, x & 0xFFFF); }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            p = ((v >> 8) & 0xFC) as usize;
+        }
+    }
+}

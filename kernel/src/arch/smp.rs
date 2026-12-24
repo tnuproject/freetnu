@@ -152,9 +152,24 @@ pub unsafe fn bkl_force_release() { BKL.store(0, Ordering::Release); this().bkl_
 
 // ---------------------------------------------------------------- IPIs
 
+/// `flush`: write the caches back and stop, for suspend to RAM.
+const FLUSH_PARK: u32 = 3;
+
 fn flush_local() {
     unsafe { cpu::write_cr3(cpu::read_cr3()); }
     let c = this();
+    if c.flush.load(Ordering::Acquire) == FLUSH_PARK {
+        super::lapic::ap_timer_stop();
+        unsafe {
+            // not on page tables that may go away
+            cpu::write_cr3(crate::mm::paging::kernel_pml4());
+            c.cr3.store(cpu::read_cr3(), Ordering::SeqCst);
+            asm!("wbinvd");
+        }
+        c.flush.store(0, Ordering::Release);
+        c.online.store(false, Ordering::Release);
+        crate::drivers::power::park();
+    }
     if c.flush.load(Ordering::Acquire) == 2 { unsafe { core::arch::asm!("wbinvd"); } }
     let ldt = c.ldt_want.swap(0, Ordering::AcqRel);
     if ldt != 0 {
@@ -360,6 +375,12 @@ pub fn start_aps() {
 extern "C" fn ap_main(info: *const MpInfo) -> ! {
     let lapic = unsafe { (*info).lapic_id };
     let idx = (1..count()).find(|&i| cpu(i).lapic_id == lapic).unwrap_or(0);
+    ap_run(idx, true)
+}
+
+/// An application processor, on its idle stack: everything it needs, then
+/// idle. Not `first`: again, after suspend to RAM.
+fn ap_run(idx: usize, first: bool) -> ! {
     let c = cpu(idx);
     unsafe {
         cpu::write_cr3(crate::mm::paging::kernel_pml4());
@@ -367,15 +388,12 @@ extern "C" fn ap_main(info: *const MpInfo) -> ! {
         cpu::write_cr0(CR0.load(Ordering::SeqCst));
         cpu::write_cr4(CR4.load(Ordering::SeqCst));
         cpu::wrmsr(0x277, PAT.load(Ordering::SeqCst));
-        if crate::proc::xsave_on() {
-            let x = crate::proc::xcr0();
-            asm!("xsetbv", in("ecx") 0u32, in("eax") x as u32, in("edx") (x >> 32) as u32, options(nostack));
-        }
-        asm!("fninit", options(nostack));
-        let mxcsr: u32 = 0x1F80;
-        asm!("ldmxcsr [{}]", in(reg) &mxcsr, options(nostack));
     }
-    super::gdt::init_cpu(idx);
+    fpu_on();
+    if first { super::gdt::init_cpu(idx); } else {
+        super::gdt::reload(idx);
+        if let Some(m) = &*MTRRS.lock() { super::wake::mtrr_restore(m); }
+    }
     super::idt::load();
     set_gs(c);
     super::syscall_entry::init();
@@ -385,6 +403,76 @@ extern "C" fn ap_main(info: *const MpInfo) -> ! {
     c.tickless_since.store(super::pit::uptime_us().max(1), Ordering::SeqCst);
     c.online.store(true, Ordering::Release);
     loop { cpu::sti(); cpu::hlt(); }
+}
+
+fn fpu_on() {
+    unsafe {
+        if crate::proc::xsave_on() {
+            let x = crate::proc::xcr0();
+            asm!("xsetbv", in("ecx") 0u32, in("eax") x as u32, in("edx") (x >> 32) as u32, options(nostack));
+        }
+        asm!("fninit", options(nostack));
+        let mxcsr: u32 = 0x1F80;
+        asm!("ldmxcsr [{}]", in(reg) &mxcsr, options(nostack));
+    }
+}
+
+// ---------------------------------------------------------------- suspend to RAM
+
+static MTRRS: spin::Mutex<Option<super::wake::Mtrr>> = spin::Mutex::new(None);
+
+/// Stop the other processors for good: they are idle (nothing runs on them)
+/// and start again from the beginning with `unpark`. The kernel lock is held.
+/// False: one did not answer.
+pub fn park_others() -> bool {
+    *MTRRS.lock() = Some(super::wake::mtrr_read());
+    if !started() { return true; }
+    for i in 0..count() {
+        let c = cpu(i);
+        if i == id() || !c.online.load(Ordering::Acquire) { continue; }
+        c.flush.store(FLUSH_PARK, Ordering::Release);
+        super::lapic::send_ipi(c.lapic_id, IPI_TLB);
+        let t0 = super::pit::uptime_us();
+        while c.online.load(Ordering::Acquire) {
+            if super::pit::uptime_us() - t0 > 200_000 { crate::klog!("smp: CPU{} does not stop", i); c.flush.store(0, Ordering::Release); return false; }
+            core::hint::spin_loop();
+        }
+    }
+    true
+}
+
+extern "C" fn ap_again(idx: u64) -> ! { ap_run(idx as usize, false) }
+
+/// Start the processors `park_others` stopped. Returns how many came.
+pub fn unpark() -> usize {
+    let mut n = 0;
+    for i in 1..count() {
+        let c = cpu(i);
+        if c.online.load(Ordering::Acquire) { continue; }
+        // whatever it was doing on its idle stack is forgotten
+        c.bkl_depth = 0;
+        c.in_irq = 0;
+        c.flush.store(0, Ordering::SeqCst);
+        if !super::wake::prepare(ap_again as *const () as u64, c.idle_stack_top - 8, i as u64) { break; }
+        for sipi in 0..2 {
+            if sipi == 0 { super::lapic::send_init(c.lapic_id); super::pit::udelay(10_000); }
+            super::lapic::send_startup(c.lapic_id, super::wake::page());
+            let t0 = super::pit::uptime_us();
+            while !c.online.load(Ordering::Acquire) && super::pit::uptime_us() - t0 < if sipi == 0 { 20_000 } else { 500_000 } { core::hint::spin_loop(); }
+            if c.online.load(Ordering::Acquire) { n += 1; break; }
+        }
+        if !c.online.load(Ordering::Acquire) { crate::klog!("smp: CPU{} (APIC {}) did not come back", i, c.lapic_id); }
+    }
+    n
+}
+
+/// The boot processor after suspend to RAM: control registers are set.
+pub fn bsp_back() {
+    fpu_on();
+    super::gdt::reload(0);
+    super::idt::load();
+    set_gs(cpu(0));
+    super::syscall_entry::init();
 }
 
 /// This application processor goes idle: stop its tick (tickless idle).

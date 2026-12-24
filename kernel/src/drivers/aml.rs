@@ -325,6 +325,7 @@ pub fn eval_opt(path: &str, args: Vec<WrappedObject>) -> Result<Option<WrappedOb
 }
 
 pub fn int(v: u64) -> WrappedObject { WrappedObject::new(Object::Integer(v)) }
+pub fn package() -> WrappedObject { WrappedObject::new(Object::Package(Vec::new())) }
 pub fn buf(b: &[u8]) -> WrappedObject { WrappedObject::new(Object::Buffer(Vec::from(b))) }
 
 /// The path of the EC device (for _Qxx queries)

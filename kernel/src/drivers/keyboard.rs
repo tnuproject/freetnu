@@ -456,3 +456,11 @@ fn map_it(code: u8, shift: bool, altgr: bool) -> Option<&'static str> {
         _ => letters(code, shift),
     }
 }
+
+/// After suspend to RAM: the controller and what hangs off it, as at boot.
+pub fn resume() {
+    if PRESENT.load(Ordering::Relaxed) { init(); }
+    if MOUSE.load(Ordering::Relaxed) { init_mouse(); }
+    *MPKT.lock() = ([0; 4], 0);
+    set_leds();
+}

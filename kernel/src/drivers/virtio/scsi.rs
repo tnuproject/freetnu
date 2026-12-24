@@ -206,6 +206,10 @@ impl Ctrl {
         crate::klog!("vtscsi {}: {}{}; resetting the adapter", self.name,
             match why { RunError::Timeout => "command timed out", RunError::Broken => "the device corrupted its queue", RunError::Rejected => "command did not fit the queue" },
             if self.dev.needs_reset() { " (the device asks for a reset)" } else { "" });
+        self.again();
+    }
+
+    fn again(&mut self) {
         if let Err(e) = self.dev.restart().and_then(|_| start(&mut self.dev, Some(&mut self.vq))) {
             self.dead = true;
             self.dev.fail();
@@ -327,6 +331,8 @@ impl ScsiDisk {
 }
 
 impl Disk for ScsiDisk {
+    // (one adapter for several disks: once more does no harm)
+    fn resume(&mut self, lost: bool) { let mut c = self.ctrl.lock(); if lost && !c.dead { c.again(); } }
     fn sector_size(&self) -> usize { self.ss }
     fn sectors(&self) -> u64 { self.sectors }
     fn max_xfer(&self) -> usize { self.max_xfer }

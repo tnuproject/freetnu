@@ -435,7 +435,8 @@ fn sys_settime(ptr: u64, sub_per_us: u64) -> i64 {
 fn sys_clock_gettime(clk: u64, out: u64) -> i64 {
     let us = match clk {
         0 | 5 | 8 | 11 => crate::time::now_us(),
-        1 | 4 | 6 | 7 | 9 => crate::arch::pit::uptime_us(),
+        1 | 4 | 6 => crate::arch::pit::uptime_us(),
+        7 | 9 => crate::arch::pit::uptime_us() + crate::time::slept_us(),
         2 => proc::cpu_time(tgid()).0,
         3 => proc::with_current(|p| p.cpu_us),
         // the CPU clock of another process or thread (clock_getcpuclockid):

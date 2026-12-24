@@ -20,6 +20,10 @@ pub trait Disk: Send {
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> bool;
     fn write(&mut self, lba: u64, buf: &[u8]) -> bool;
     fn flush(&mut self) -> bool { true }
+    /// The machine is going to sleep: caches are written, the disk stops.
+    fn suspend(&mut self) { self.flush(); }
+    /// It is awake; `lost`: the controller has forgotten everything.
+    fn resume(&mut self, _lost: bool) {}
     /// The device takes no writes (a write-protected or read-only disk).
     fn read_only(&self) -> bool { false }
     fn model(&self) -> String;
@@ -57,6 +61,9 @@ pub fn init() -> usize {
     for i in 0..n { scan_partitions(i); }
     n
 }
+
+pub fn suspend() { for d in DISKS.lock().iter_mut() { d.dev.suspend(); } }
+pub fn resume(lost: bool) { for d in DISKS.lock().iter_mut() { d.dev.resume(lost); } }
 
 /// How a disk is named and numbered, as Linux does it: sdX (major 8, 16
 /// minors a disk), nvmeXn1 (major 259, 64 minors here) and, for virtio-blk,

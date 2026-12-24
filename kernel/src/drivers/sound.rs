@@ -90,8 +90,11 @@ impl Hda {
     }
 
     fn rings(&mut self) -> bool {
-        let (Some(corb), Some(rirb)) = (pmm::alloc_zeroed(), pmm::alloc_zeroed()) else { return false };
-        self.corb = corb; self.rirb = rirb;
+        if self.corb == 0 {
+            let (Some(corb), Some(rirb)) = (pmm::alloc_zeroed(), pmm::alloc_zeroed()) else { return false };
+            self.corb = corb; self.rirb = rirb;
+        }
+        let (corb, rirb) = (self.corb, self.rirb);
         self.w32(CORBLBASE, corb as u32); self.w32(CORBUBASE, (corb >> 32) as u32);
         let cs = self.r8(CORBSIZE);
         self.w8(CORBSIZE, (cs & !3) | if cs & 0x40 != 0 { 2 } else if cs & 0x20 != 0 { 1 } else { 0 });
@@ -1481,6 +1484,38 @@ fn probe(d: PciDevice) -> Result<Hda, String> {
     }
     jack_check(&mut h);
     Ok(h)
+}
+
+/// The machine goes to sleep: streams stop as in an overrun (programs start
+/// them again), the codec and the controller go off.
+pub fn suspend() {
+    let mut g = HDA.lock();
+    let Some(h) = g.as_mut() else { return };
+    for m in [&PCM, &CAP] {
+        let mut p = m.lock();
+        if p.state == ST_RUNNING { stop(h, &mut p, ST_XRUN); } else if p.state == ST_PREPARED { p.state = ST_XRUN; }
+    }
+    for p in h.spk_pins.clone() { mute_pin(h, p, false, false); }
+    if let Some(s) = &h.sof { s.lock().forget(); }
+    h.w8(CORBCTL, 0); h.w8(RIRBCTL, 0);
+    h.w32(GCTL, h.r32(GCTL) & !1);
+    super::gpu::set_power(&h.pci, 3);
+}
+
+pub fn resume() {
+    let mut g = HDA.lock();
+    let Some(h) = g.as_mut() else { return };
+    if super::gpu::power_state(&h.pci).unwrap_or(0) != 0 { super::gpu::set_power(&h.pci, 0); }
+    h.w32(INTCTL, 0);
+    if !h.reset() { crate::klog!("sound: the controller does not come back"); return; }
+    let codecs = h.r16(STATESTS);
+    h.w16(STATESTS, codecs);
+    if !h.rings() { h.immediate = true; }
+    h.log.clear();
+    (h.outs, h.dacs, h.hp_pins, h.spk_pins, h.hp_in) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), false);
+    if let Err(e) = setup_codec(h) { crate::klog!("sound: {}", e); }
+    jack_check(h);
+    crate::proc::event();
 }
 
 pub fn init() {

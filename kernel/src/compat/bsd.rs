@@ -395,6 +395,7 @@ extern "C" {
     /// compat/bsd/freetnu/kern_init.c
     fn freetnu_bsd_init();
     fn freetnu_bsd_start();
+    fn freetnu_bsd_activate(act: c_int) -> c_int;
 }
 
 static UP: AtomicBool = AtomicBool::new(false);
@@ -409,5 +410,8 @@ pub fn init() {
     // interfaces up) runs as a thread, which starts with the first process
     kthread::spawn("bsd", || unsafe { freetnu_bsd_start() });
 }
+
+/// Tell every driver about suspend and resume (DVACT_*). False: one refuses.
+pub fn activate(act: c_int) -> bool { !up() || unsafe { freetnu_bsd_activate(act) } == 0 }
 
 pub fn up() -> bool { UP.load(Ordering::Acquire) }

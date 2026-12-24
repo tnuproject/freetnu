@@ -11,6 +11,7 @@ const XFER: usize = 64 * 1024;
 
 pub struct AhciPort {
     port: u64,     // port register base (virtual)
+    hba: u64,
     clb: Dma,      // command list (32 headers)
     _fis: Dma,     // received FIS (kept alive for the HBA)
     tbl: Dma,      // command table for slot 0
@@ -102,7 +103,7 @@ impl AhciPort {
         w32(port + 0x18, r32(port + 0x18) | 1);
         // wait for BSY/DRQ to clear
         wait(|| r32(port + 0x20) & 0x88 == 0, 1000);
-        let mut ap = AhciPort { port, clb, _fis: fis, tbl, buf, sectors: 0, ss: 512, model: String::new(), serial: String::new(), lba48: true };
+        let mut ap = AhciPort { port, hba: port & !0xFFF, clb, _fis: fis, tbl, buf, sectors: 0, ss: 512, model: String::new(), serial: String::new(), lba48: true };
         if !ap.cmd(0xEC, 0, 0, 512, false) { return None; }
         let id = ap.buf.slice(0, 512);
         let w = |i: usize| u16::from_le_bytes([id[i * 2], id[i * 2 + 1]]);
@@ -158,6 +159,34 @@ impl AhciPort {
         }
     }
 
+    /// The controller has forgotten the port (suspend to RAM): everything
+    /// `init` did, with the memory it has.
+    fn again(&mut self) {
+        unsafe {
+            let (hba, port) = (self.hba, self.port);
+            w32(hba + 0x04, (r32(hba + 0x04) | 1 << 31) & !2);
+            w32(port + 0x18, r32(port + 0x18) & !(1 | 1 << 4));
+            wait(|| r32(port + 0x18) & (1 << 15 | 1 << 14) == 0, 500);
+            w32(port + 0x00, self.clb.phys as u32); w32(port + 0x04, (self.clb.phys >> 32) as u32);
+            w32(port + 0x08, self._fis.phys as u32); w32(port + 0x0C, (self._fis.phys >> 32) as u32);
+            // power, spin up, link active
+            w32(port + 0x18, r32(port + 0x18) & !(0xF << 28) | 2 | 4 | 1 << 28 | 1 << 4);
+            if !wait(|| r32(port + 0x28) & 0xF == 3, 1000) {
+                w32(port + 0x2C, r32(port + 0x2C) & !0xF | 1);
+                pit::udelay(2000);
+                w32(port + 0x2C, r32(port + 0x2C) & !0xF);
+                wait(|| r32(port + 0x28) & 0xF == 3, 5000);
+            }
+            w32(port + 0x30, 0xFFFF_FFFF);
+            w32(port + 0x10, 0xFFFF_FFFF);
+            w32(port + 0x14, 0);
+            // (a hard disk takes its time to spin up)
+            wait(|| r32(port + 0x20) & 0x88 == 0, 15_000);
+            w32(port + 0x18, r32(port + 0x18) | 1);
+        }
+        if !self.cmd(0xEC, 0, 0, 512, false) { crate::klog!("ahci: {} does not come back", self.model); }
+    }
+
     fn recover(&mut self) {
         unsafe {
             let p = self.port;
@@ -171,6 +200,9 @@ impl AhciPort {
 }
 
 impl Disk for AhciPort {
+    // FLUSH CACHE, STANDBY IMMEDIATE
+    fn suspend(&mut self) { self.flush(); self.cmd(0xE0, 0, 0, 0, false); }
+    fn resume(&mut self, lost: bool) { if lost { self.again(); } }
     fn sector_size(&self) -> usize { self.ss }
     fn sectors(&self) -> u64 { self.sectors }
     fn max_xfer(&self) -> usize { XFER }

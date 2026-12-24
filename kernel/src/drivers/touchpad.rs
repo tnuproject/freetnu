@@ -513,7 +513,7 @@ fn setup(path: &str, hid: &str) -> Result<Pad, String> {
             clickpad, name: format!("{} {:04X}:{:04X} Touchpad", hid, pad.vid, pad.pid),
         });
         note(&format!("axes {}x{} ({}x{} units/mm), {}", x.lmax, y.lmax, rx, ry, if clickpad { "clickpad" } else { "separate buttons" }));
-        if pad.mode_ok { input::register(input::TOUCHPAD); }
+        if pad.mode_ok && PAD.lock().is_none() { input::register(input::TOUCHPAD); }
     } else {
         note("not a Precision Touchpad: read as a mouse");
     }
@@ -663,4 +663,25 @@ pub fn report() -> String {
         s.push_str("no HID-over-I2C device found (the ACPI namespace must be loaded: see /sys/firmware/acpi/aml)\n");
     }
     s
+}
+
+/// The touchpad and its controller go to sleep.
+pub fn suspend() {
+    if !ACTIVE.swap(false, Ordering::AcqRel) { return; }
+    if let Some(p) = PAD.lock().as_ref() {
+        let _ = p.command(0x08, 0x01, &[]); // SET_POWER, sleep
+        let _ = aml::eval_opt(&format!("{}._PS3", p.path), Vec::new());
+        AGAIN.store(true, Ordering::Release);
+    }
+}
+static AGAIN: AtomicBool = AtomicBool::new(false);
+/// Both have forgotten everything: set them up from the start.
+pub fn resume() {
+    if !AGAIN.swap(false, Ordering::AcqRel) { return; }
+    let Some((path, hid)) = PAD.lock().as_ref().map(|p| (p.path.clone(), p.hid.clone())) else { return };
+    LOG.lock().clear();
+    match setup(&path, &hid) {
+        Ok(p) => { *PAD.lock() = Some(p); ACTIVE.store(true, Ordering::Release); }
+        Err(e) => note(&format!("after the suspend: {}", e)),
+    }
 }

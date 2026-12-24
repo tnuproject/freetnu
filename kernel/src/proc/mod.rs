@@ -1029,7 +1029,7 @@ fn allowed(p: &Process, c: usize) -> bool { p.cpus >> (c & 63) & 1 != 0 }
 fn wake_for(p: &Process) { if p.cpus == !0 { crate::arch::smp::kick_idle() } else { crate::arch::smp::kick_one(p.cpus) } }
 
 fn ready(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
-    !crate::drivers::power::frozen() && p.pid != 0 && p.on_cpu == 0 && (p.stop == 0 && !crate::ptrace::held(p) || p.kctx) && !matches!(p.state, State::Running) && runnable(p, procs)
+    crate::drivers::power::may_run(p) && p.pid != 0 && p.on_cpu == 0 && (p.stop == 0 && !crate::ptrace::held(p) || p.kctx) && !matches!(p.state, State::Running) && runnable(p, procs)
 }
 
 /// Per CPU: the last time slice that went to a waiting task in turn (pid and
@@ -1057,8 +1057,8 @@ pub fn needs_resched() -> bool {
         q.refresh(&procs);
         return q.ready.iter().any(|pid| procs.get(pid).is_some_and(|p| allowed(p, c.id as usize)));
     }
-    if crate::drivers::power::frozen() { return true; } // s2idle: off the CPU
     let Some(p) = procs.get(&cur) else { return true };
+    if !crate::drivers::power::may_run(p) { return true; } // suspending: off the CPU
     if !matches!(p.state, State::Running) || (p.stop != 0 || crate::ptrace::held(p)) && !p.kctx { return true; }
     // a kernel thread was woken (by an interrupt handler, as a rule): it
     // runs now, not when this task's time is up

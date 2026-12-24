@@ -209,6 +209,21 @@ pub fn disestablish(vector: u8) {
     l.free = true;
 }
 
+/// After suspend to RAM: the messages of MSI-X are in the devices' memory
+/// (those of MSI in the configuration space, which is back already).
+pub fn resume() {
+    let lines = MSI.lock();
+    let mut seen: Vec<(u8, u8, u8)> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let Kind::Msix(entry) = l.kind else { continue };
+        if l.free || l.off { continue; }
+        let at = (l.dev.bus, l.dev.dev, l.dev.func);
+        let first = !seen.contains(&at);
+        if first { seen.push(at); }
+        setup_msix(&l.dev, l.cap, entry, FIRST + i as u8, crate::arch::lapic::id(), first);
+    }
+}
+
 /// An MSI vector fired (called with the kernel lock held). Storms are
 /// caught here, not from the timer: a device interrupting non-stop at a
 /// higher priority would starve the timer itself.

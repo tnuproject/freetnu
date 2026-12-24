@@ -9,7 +9,7 @@ use spin::Mutex;
 // ------------------------------------------------------------ timerfd
 
 /// Times are in microseconds of uptime (CLOCK_MONOTONIC base).
-pub struct TimerFd { pub next_us: u64, pub interval_us: u64, pub realtime: bool }
+pub struct TimerFd { pub next_us: u64, pub interval_us: u64, pub realtime: bool, pub boottime: bool }
 
 fn now_us() -> u64 { crate::arch::pit::uptime_us() }
 
