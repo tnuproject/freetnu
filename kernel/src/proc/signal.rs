@@ -295,7 +295,7 @@ pub fn send(pid: u32, sig: u32) -> bool { let mut procs = PROCS.lock(); send_loc
 
 /// Synchronous fault signal for the current task (page fault, #GP, ...).
 /// Returns false when the task has no handler (caller kills it with a log).
-pub fn fault_signal(sig: u32, addr: u64) -> bool {
+pub fn fault_signal(sig: u32, addr: u64, code: i32) -> bool {
     let mut procs = PROCS.lock();
     let Some(p) = procs.get_mut(&super::current_pid()) else { return false };
     let act = p.sig.actions[sig as usize];
@@ -306,8 +306,9 @@ pub fn fault_signal(sig: u32, addr: u64) -> bool {
     } else if act.handler <= SIG_IGN || blocked { return false; }
     p.sig.discard(1u64 << (sig - 1));
     p.sig.pending |= 1u64 << (sig - 1);
-    // SEGV_MAPERR, BUS_ADRALN, FPE_INTDIV, ILL_ILLOPC: all 1
-    p.sig.queue.push(Info { sig, errno: 0, code: if sig == SIGSEGV && addr == 0 { SI_KERNEL } else if sig == 5 && crate::ptrace::stepping(p) { 2 } else { 1 }, f: [addr, 0, 0, 0] });
+    // `code`: SEGV_MAPERR, SEGV_ACCERR or SI_KERNEL (a general protection fault has
+    // no address); BUS_ADRALN, FPE_INTDIV, ILL_ILLOPC: all 1
+    p.sig.queue.push(Info { sig, errno: 0, code: if sig == 5 && crate::ptrace::stepping(p) { 2 } else { code }, f: [addr, 0, 0, 0] });
     p.sig.fault_addr = addr;
     true
 }
@@ -315,7 +316,7 @@ pub fn fault_signal(sig: u32, addr: u64) -> bool {
 /// The signal frame of the current task cannot be read: SIGSEGV, to its
 /// handler if it has one, else the end of the process.
 fn bad_frame() {
-    if fault_signal(SIGSEGV, 0) { return; }
+    if fault_signal(SIGSEGV, 0, SI_KERNEL) { return; }
     let mut procs = PROCS.lock();
     let pid = super::current_pid();
     let Some(p) = procs.get(&pid) else { return };

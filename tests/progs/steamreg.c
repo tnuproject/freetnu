@@ -2,6 +2,8 @@
  * made for them. Prints "ok"/"FAIL" per check and "STEAMREG-OK n/n".
  * Built for x86_64 and i386 by tests/progs/build.sh; tests/qemu/steamreg.txt runs it. */
 #define _GNU_SOURCE
+#include <sys/mman.h>
+#include <setjmp.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -126,6 +128,23 @@ static void net_tables(void) {
     check("names of the columns in /proc/net/tcp and its like", good);
 }
 
+/* why an access failed, as the handler sees it: Go and Java tell a null pointer by it */
+static sigjmp_buf back; static siginfo_t seen;
+static void fault(int s, siginfo_t *i, void *u) { (void)s; (void)u; seen = *i; siglongjmp(back, 1); }
+static void fault_codes(void) {
+    struct sigaction sa = { .sa_sigaction = fault, .sa_flags = SA_SIGINFO }, old;
+    sigaction(SIGSEGV, &sa, &old);
+    char *ro = mmap(0, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); int ok = 1;
+    if (!sigsetjmp(back, 1)) { *(volatile int *)0 = 1; ok = 0; }
+    ok &= seen.si_code == SEGV_MAPERR && seen.si_addr == 0;
+    if (!sigsetjmp(back, 1)) { *(volatile char *)ro = 1; ok = 0; }
+    ok &= seen.si_code == SEGV_ACCERR && seen.si_addr == ro;
+    if (!sigsetjmp(back, 1)) { __asm__ volatile("hlt"); ok = 0; }
+    ok &= seen.si_code == SI_KERNEL && seen.si_addr == 0;
+    sigaction(SIGSEGV, &old, 0); munmap(ro, 4096);
+    check("si_code and si_addr of a fault", ok);
+}
+
 static void source_address(void) {
     int s = socket(AF_INET6, SOCK_DGRAM, 0); struct sockaddr_in6 six = { .sin6_family = AF_INET6, .sin6_port = htons(9), .sin6_addr = IN6ADDR_LOOPBACK_INIT }, me;
     struct sockaddr none = { .sa_family = AF_UNSPEC }; socklen_t l = sizeof me;
@@ -145,6 +164,7 @@ int main(void) {
     link_by_fd();
     proc_files();
     net_tables();
+    fault_codes();
     source_address();
     printf(failed ? "STEAMREG-FAILED %d of %d (%d-bit)\n" : "STEAMREG-OK %d/%d (%d-bit)\n", failed ? failed : ran, ran, (int)sizeof(void *) * 8);
     return failed != 0;
