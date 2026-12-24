@@ -1052,6 +1052,13 @@ pub fn tick_alone() -> bool {
     c.current.load(Ordering::Relaxed) != 0 && ran + 1 < c.slice_len as u64 && now.wrapping_add(c.id as u32) % 4 != 0
 }
 
+/// The current task gives up the rest of its time slice (sched_yield): the
+/// next one in turn runs, if there is one.
+pub fn give_way() {
+    let c = crate::arch::smp::this();
+    c.slice_start.store((pit::uptime_ms() as u32).wrapping_sub(c.slice_len), Ordering::Relaxed);
+}
+
 pub fn needs_resched() -> bool {
     let c = crate::arch::smp::this();
     let procs = PROCS.lock();

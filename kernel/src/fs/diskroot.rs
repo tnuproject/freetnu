@@ -435,7 +435,7 @@ fn sync_leaf(fs: &mut Fs, c: &Arc<Node>, parent: u32, cx: &mut Ctx) {
                 r
             } else if new && !g.loaded {
                 // a live-system file never opened: its data is still in the boot image
-                match vfs::image_data(&g) { Some(img) => fs.write_file(ino, img, 0), None => Ok(()) }
+                match vfs::image_data(&g) { Some(img) => fs.write_file(ino, &img, 0), None if g.img != 0 => Err("out of memory"), None => Ok(()) }
             } else { Ok(()) }
         }
         Kind::Symlink(t) => if new { fs.write_link(ino, t) } else { Ok(()) },
@@ -556,6 +556,7 @@ pub fn trim() {
 /// memory left, at most once a second.
 pub fn relieve() {
     static LAST: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    if crate::mm::paging::take_out_of_memory() { crate::proc::kill_largest(); }
     if !crate::mm::pmm::short() { return; }
     let now = crate::arch::pit::uptime_ms();
     if now.saturating_sub(LAST.load(Ordering::Relaxed)) < 1000 { return; }
@@ -565,12 +566,23 @@ pub fn relieve() {
 
 /// Memory is short: drop the data of every clean file nobody has open.
 /// Returns the bytes freed.
+///
+/// Every page fault comes here once memory is gone, and looking through all
+/// files takes many milliseconds: where that found next to nothing it is not
+/// done again at once, or the system would do nothing else.
 pub fn reclaim() -> usize {
+    static NOT_BEFORE: AtomicU64 = AtomicU64::new(0);
+    let start = crate::arch::pit::uptime_us();
+    if start < NOT_BEFORE.load(Ordering::Relaxed) { return 0; }
     // installed root: clean files read from disk; live system: files still in the boot image
     let root = vfs::root();
     let mut freed = 0usize;
     evict(&root, true, &mut freed);
-    freed + reclaim_pages(usize::MAX) * 4096
+    freed += reclaim_pages(usize::MAX) * 4096 + super::image::shrink();
+    let end = crate::arch::pit::uptime_us();
+    let little = (freed as u64) < crate::mm::pmm::stats().0 * 4096 / 256;
+    NOT_BEFORE.store(if little { end + 100_000 + 20 * (end - start) } else { 0 }, Ordering::Relaxed);
+    freed
 }
 
 pub fn dirty() -> bool { super::persist::GEN.load(Ordering::Relaxed) != SAVED_GEN.load(Ordering::Relaxed) }
@@ -731,7 +743,6 @@ fn populate(fs: &mut Fs, img: &[u8]) -> ext2::R<(usize, u64)> {
                 }
             }
             b'0' | 0 | b'7' | b'2' | b'I' => {
-                let body = if typ == b'I' { super::persist::image_ref(body).ok_or("bad boot image reference")? } else { body };
                 p.drop_entry(fs, &path)?;
                 let (tb, ft) = if typ == b'2' { (S_IFLNK, FT_SYMLINK) } else { (S_IFREG, FT_REG) };
                 let perm = if typ == b'2' { 0o777 } else { mode };
@@ -740,9 +751,16 @@ fn populate(fs: &mut Fs, img: &[u8]) -> ext2::R<(usize, u64)> {
                     let t = long_link.take().unwrap_or_else(|| cstr(&h[157..257]));
                     fs.write_link(i, &t)?;
                 } else {
-                    fs.write_file(i, body, 0)?;
+                    let len = if typ == b'I' {
+                        let (at, len) = super::persist::image_ref(body).ok_or("bad boot image reference")?;
+                        fs.write_from(i, len as usize, 0, |r| {
+                            let mut d = alloc::vec![0u8; r.len()];
+                            if super::image::read(at + r.start as u64, &mut d) { Ok(d.into()) } else { Err("the boot image cannot be read") }
+                        })?;
+                        len
+                    } else { fs.write_file(i, body, 0)?; body.len() as u64 };
                     files += 1;
-                    bytes += body.len() as u64;
+                    bytes += len;
                 }
                 fs.set_meta(i, tb | perm, uid, gid, mtime, 1)?;
                 p.ino.insert(path.clone(), i);

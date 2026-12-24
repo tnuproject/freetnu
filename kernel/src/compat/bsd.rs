@@ -333,9 +333,9 @@ pub extern "C" fn freetnu_intr_caps(bus: c_int, dev: c_int, func: c_int) -> u32 
     let Some(d) = device(bus, dev, func) else { return 0 };
     let mut caps = 0;
     if irq::intx_line(&d).is_some() { caps |= 1; }
-    if irq::has_msi(&d) && crate::arch::lapic::active() { caps |= 2; }
+    if irq::has_msi(&d) && irq::usable() { caps |= 2; }
     let n = irq::msix_count(&d) as u32;
-    if n != 0 && crate::arch::lapic::active() { caps |= 4 | n << 16; }
+    if n != 0 && irq::usable() { caps |= 4 | n << 16; }
     caps
 }
 

@@ -10,7 +10,7 @@
 - [x] Native xHCI driver with USB HID boot keyboards (hot-plug, repeat)
 - [x] ACPI poweroff/reboot, PCI enumeration
 - [x] bootd init + bootctl, login, tsh, coreutils, su/sudo/passwd/useradd
-- [x] tpkg (apps → /Applications, legacy → /usr, /bin), local repository
+- [x] tpkg (apps → /apps, legacy → /usr, /bin), local repository
 - [x] tnu-update OTA bundles with snapshot and rollback
 - [x] tnusnap snapshot/backup/rollback (copy-based on the in-memory FS)
 - [x] sysinstall TUI (preview install)

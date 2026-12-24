@@ -1,5 +1,8 @@
 /* eatmem: take and touch memory until killed; eatmem fork: with children;
- * eatmem file: fill /tmp instead (must end with ENOSPC, not with a kill).
+ * eatmem file: fill /tmp instead (must end with ENOSPC, not with a kill);
+ * eatmem press FILE: children that read FILE into fresh memory with system
+ * calls and through mappings until memory is gone: they may only be killed,
+ * never see an error, a wrong byte or a signal of another kind.
  * tests/qemu/oom.txt */
 #include <errno.h>
 #include <fcntl.h>
@@ -22,7 +25,33 @@ static int run(int kids) {
     while (wait(&st) > 0) if ((WIFSIGNALED(st) && WTERMSIG(st) == 9) || (WIFEXITED(st) && WEXITSTATUS(st) == 3)) killed++;
     return killed == kids;
 }
+static void press(const char *path, int me) {
+    int fd = open(path, O_RDONLY);
+    off_t size = lseek(fd, 0, SEEK_END);
+    static unsigned char want[1 << 20];
+    size_t part = size < (off_t)sizeof want ? size : sizeof want;
+    if (pread(fd, want, part, 0) != (ssize_t)part) exit(4);
+    for (unsigned n = me;; n++) {
+        unsigned char *p = mmap(0, part, PROT_READ | PROT_WRITE, MAP_PRIVATE | (n % 3 ? MAP_ANONYMOUS : 0), n % 3 ? -1 : fd, 0);
+        if (p == MAP_FAILED) exit(5);
+        if (n % 3) { ssize_t k = pread(fd, p, part, 0); if (k != (ssize_t)part) { printf("read: %zd %s\n", k, strerror(errno)); exit(6); } }
+        else for (size_t i = 0; i < part; i += 4096) p[i] ^= 0;     /* a copy of each page */
+        if (memcmp(p, want, part)) { puts("wrong bytes"); exit(7); }
+        if (n % 3 == 2) {                                           /* the program's own pages again */
+            unsigned char *q = mmap(0, part, PROT_READ, MAP_PRIVATE, fd, 0);
+            if (memcmp(q, want, part)) { puts("wrong page"); exit(8); }
+            munmap(q, part);
+        }
+    }
+}
 int main(int c, char **v) {
+    if (c > 2 && !strcmp(v[1], "press")) {
+        int st, bad = 0;
+        for (int i = 0; i < 6; i++) if (!fork()) press(v[2], i);
+        while (wait(&st) > 0) if (!WIFSIGNALED(st) || WTERMSIG(st) != 9) { bad++; printf("ended with %#x\n", st); }
+        puts(bad ? "PRESS-BAD" : "PRESS-OK");
+        return bad;
+    }
     if (c > 1 && !strcmp(v[1], "file")) {
         static char b[1 << 20]; long n = 0, first = 0; int rounds = 0;
     again:

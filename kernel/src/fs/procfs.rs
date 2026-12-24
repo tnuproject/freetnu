@@ -241,7 +241,7 @@ fn stacks(pid: u32, s: &mut String) {
         // the user's registers are in the frame of the system call
         let tf = unsafe { &*(p.frame as *const crate::arch::idt::TrapFrame) };
         let vmas = sp.vmas.lock();
-        let place = |v: u64| vmas.iter().find(|m| m.start <= v && v < m.end && m.prot & 4 != 0).and_then(|m| match (map_name(&m.backing), &m.backing) {
+        let place = |v: u64| vmas.at(v).filter(|m| m.prot & 4 != 0).and_then(|m| match (map_name(&m.backing), &m.backing) {
             (Some(n), Backing::File { offset, .. }) => Some(format!("{}+{:#x}", n.rsplit('/').next().unwrap_or(&n), v - m.start + offset)),
             _ => None,
         });

@@ -1,4 +1,5 @@
 //! ustar initramfs loader: unpacks the boot module into the root VFS.
+use super::image::{self, Part};
 use super::vfs::{self, Kind};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -21,12 +22,23 @@ fn cstr(f: &[u8]) -> &str {
 
 pub struct Stats { pub files: usize, pub dirs: usize, pub links: usize, pub bytes: u64 }
 
-/// `image_base`: Some(offset of `data` inside the boot module recorded in
-/// persist::BOOT_FILES[1]) to reference file data there instead of copying
-/// it; None for a temporary buffer.
-pub fn load(data: &[u8], image_base: Option<u64>) -> Stats {
+/// Where the contents of the files are.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Bodies {
+    /// in the data given, which goes away afterwards
+    Copy,
+    /// there too, and fs::image has the same bytes: they stay until a file is opened
+    Lazy,
+    /// only in fs::image: the data given is the index, the tar file without
+    /// the contents of its files (tools/pgzip.py)
+    Index,
+}
+
+pub fn load(data: &[u8], bodies: Bodies) -> Stats {
     let mut st = Stats { files: 0, dirs: 0, links: 0, bytes: 0 };
-    let mut off = 0usize;
+    // where we are in `data`, and in the tar file
+    let (mut off, mut at) = (0usize, 0u64);
+    let whole = image::size();
     let mut long_name: Option<String> = None;
     let mut long_link: Option<String> = None;
     while off + 512 <= data.len() {
@@ -44,7 +56,8 @@ pub fn load(data: &[u8], image_base: Option<u64>) -> Stats {
         }
         name.push_str(cstr(&h[0..100]));
         if let Some(l) = long_name.take() { name = l; }
-        let body = &data[(off + 512).min(data.len())..(off + 512 + size).min(data.len())];
+        let here = bodies != Bodies::Index || matches!(typ, b'L' | b'K');
+        let body = if here { &data[(off + 512).min(data.len())..(off + 512 + size).min(data.len())] } else { &[] };
         let path = vfs::normalize("/", &name);
         match typ {
             b'L' => { long_name = Some(String::from(cstr(body))); }
@@ -53,14 +66,14 @@ pub fn load(data: &[u8], image_base: Option<u64>) -> Stats {
                 if let Some(pos) = path.rfind('/') { let _ = vfs::mkdir_p(&path[..pos.max(1)], 0o755, 0, 0); }
                 let _ = vfs::unlink(&path, false);
                 // the data stays in the boot image until the file is opened
-                let lazy = image_base.is_some() && size > 0 && body.len() == size;
+                let lazy = bodies != Bodies::Copy && size > 0 && at + 512 + size as u64 <= whole;
                 let kind = Kind::File(if lazy { Vec::new() } else { Vec::from(body) });
                 if let Ok(n) = vfs::create(&path, kind, mode, uid, gid) {
                     if lazy {
                         let mut g = n.inner.lock();
                         g.loaded = false;
                         g.disk_size = size as u64;
-                        g.img = (body.as_ptr() as u64 - data.as_ptr() as u64) + image_base.unwrap_or(0) + 1;
+                        g.img = at + 512 + 1;
                     }
                     st.files += 1; st.bytes += size as u64;
                 }
@@ -86,31 +99,46 @@ pub fn load(data: &[u8], image_base: Option<u64>) -> Stats {
             }
             _ => {} // pax headers etc. are ignored
         }
-        off += 512 + ((size + 511) & !511);
+        let padded = (size + 511) & !511;
+        off += 512 + if here { padded } else { 0 };
+        at += 512 + padded as u64;
     }
     st
 }
 
-/// A gzip-compressed initramfs (initrd.tar.gz renamed initrd.tar): unpacked
-/// into a kernel buffer, which then stands for the boot image (live files
-/// read their data from it lazily, as from an uncompressed module).
-/// Returns the buffer (address, length).
+/// What a packed module turned out to be.
+pub enum Unpacked {
+    /// a buffer with the tar file (address, length)
+    Whole(u64, u64),
+    /// it stays packed: its members, the length of the tar file, and the index
+    /// (address, length, pages)
+    Packed(Vec<Part>, u64, (u64, u64, u64)),
+}
+
+/// A gzip-compressed initramfs (initrd.tar.gz renamed initrd.tar).
 ///
 /// A gzip file may be a row of members (pigz, FreeTNU's own gzip): they unpack
-/// to one image.
-pub fn gunzip(gz: &[u8]) -> Result<(u64, u64), &'static str> {
+/// to one image. Is there an index among them (tools/pgzip.py), then only that
+/// is unpacked here, and fs::image reads the rest when it is needed.
+pub fn gunzip(gz: &[u8]) -> Result<Unpacked, &'static str> {
     if member(gz).is_none() { return Err("not a gzip file"); }
     // members that say how long they are give the size without unpacking; else
     // the trailer has it, if this is a single member
     let known = walk(gz);
-    if let Some((parts, size)) = &known { if parts.len() > 1 { return together(gz, parts, *size); } }
-    let mut size = known.map(|k| k.1).unwrap_or_else(|| u32::from_le_bytes(gz[gz.len() - 4..].try_into().unwrap()) as u64);
+    if let Some((parts, size, index, n)) = known {
+        if !index.is_empty() {
+            let (a, n) = together(gz, &index, n)?;
+            return Ok(Unpacked::Packed(parts, size, (a, n, pages(n))));
+        }
+        if parts.len() > 1 { let (a, n) = together(gz, &parts, size)?; return Ok(Unpacked::Whole(a, n)); }
+    }
+    let mut size = u32::from_le_bytes(gz[gz.len() - 4..].try_into().unwrap()) as u64;
     for pass in 0..2 {
-        let pages = (size + 4095) / 4096 + 1;
+        let pages = pages(size);
         let base = crate::mm::paging::vmap_alloc(pages).ok_or("not enough memory to unpack the root image")?;
         let out = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, (pages * 4096) as usize) };
         match unpack(gz, Some(out)) {
-            Ok(n) if n == size => return Ok((base, n)),
+            Ok(n) if n == size => return Ok(Unpacked::Whole(base, n)),
             r => {
                 crate::mm::paging::vmap_free(base, pages);
                 if pass > 0 { return Err(r.err().unwrap_or("the unpacked size changed")); }
@@ -121,38 +149,39 @@ pub fn gunzip(gz: &[u8]) -> Result<(u64, u64), &'static str> {
     Err("corrupt gzip data")
 }
 
-/// Header of a gzip member: its length, and that of the whole member when the
-/// extra field "TN" gives it.
-fn member(d: &[u8]) -> Option<(usize, Option<usize>)> {
+fn pages(size: u64) -> u64 { (size + 4095) / 4096 + 1 }
+
+/// Header of a gzip member: its length, that of the whole member when the
+/// extra field "TN" (contents) or "TI" (index) gives it, and which it is.
+fn member(d: &[u8]) -> Option<(usize, Option<usize>, bool)> {
     if d.len() < 18 || d[0] != 0x1f || d[1] != 0x8b || d[2] != 8 { return None; }
     let flg = d[3];
-    let (mut p, mut all) = (10usize, None);
+    let (mut p, mut all, mut index) = (10usize, None, false);
     if flg & 4 != 0 {
         let e = d.get(12..12 + u16::from_le_bytes([d[10], d[11]]) as usize)?;
-        if e.len() == 8 && &e[..4] == b"TN\x04\0" { all = Some(u32::from_le_bytes([e[4], e[5], e[6], e[7]]) as usize); }
+        if e.len() == 8 && (&e[..4] == b"TN\x04\0" || &e[..4] == b"TI\x04\0") { index = e[1] == b'I'; all = Some(u32::from_le_bytes([e[4], e[5], e[6], e[7]]) as usize); }
         p = 12 + e.len();
     }
     for bit in [8, 16] { if flg & bit != 0 { p += d.get(p..)?.iter().position(|b| *b == 0)? + 1; } }
     if flg & 2 != 0 { p += 2; }
     if p + 8 >= d.len() { return None; }
-    Some((p, all))
+    Some((p, all, index))
 }
 
-/// A member whose length is known: where its data starts and ends, and where
-/// what is in it goes.
-struct Part { data: usize, end: usize, to: usize, len: usize }
-
-fn walk(gz: &[u8]) -> Option<(Vec<Part>, u64)> {
-    let (mut at, mut size, mut parts) = (0, 0usize, Vec::new());
+/// The members of the contents and of the index, each with their length.
+fn walk(gz: &[u8]) -> Option<(Vec<Part>, u64, Vec<Part>, u64)> {
+    let (mut at, mut sum, mut lists) = (0, [0usize; 2], [Vec::new(), Vec::new()]);
     while at < gz.len() && gz[at] != 0 {
-        let (head, n) = member(&gz[at..])?;
+        let (head, n, index) = member(&gz[at..])?;
         let n = n.filter(|n| *n >= head + 8)?;
         let len = u32::from_le_bytes(gz.get(at + n - 4..at + n)?.try_into().ok()?) as usize;
-        parts.push(Part { data: at + head, end: at + n - 8, to: size, len });
-        size += len;
+        let k = index as usize;
+        lists[k].push(Part { data: at + head, end: at + n - 8, to: sum[k], len });
+        sum[k] += len;
         at += n;
     }
-    Some((parts, size as u64))
+    let [parts, index] = lists;
+    Some((parts, sum[0] as u64, index, sum[1] as u64))
 }
 
 /// What the processors share while they unpack the members side by side.
@@ -178,7 +207,7 @@ fn unpack_parts(cpu: usize) {
 }
 
 fn together(gz: &[u8], parts: &[Part], size: u64) -> Result<(u64, u64), &'static str> {
-    let pages = (size + 4095) / 4096 + 1;
+    let pages = pages(size);
     let base = crate::mm::paging::vmap_alloc(pages).ok_or("not enough memory to unpack the root image")?;
     let mut states: Vec<_> = (0..crate::arch::smp::MAX_CPUS).map(|_| miniz_oxide::inflate::core::DecompressorOxide::new()).collect();
     let shared = Shared { gz: gz.as_ptr(), out: base as *mut u8, parts: parts.as_ptr(), states: states.as_mut_ptr() };

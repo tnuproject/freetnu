@@ -6,6 +6,7 @@ pub mod overlay;
 pub mod epoll;
 pub mod file;
 pub mod initrd;
+pub mod image;
 pub mod procfs;
 pub mod persist;
 pub mod ext2;

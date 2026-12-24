@@ -275,7 +275,7 @@ OFFLINE_PKGS = ["hello", "cowsay", "fortune", "fortune-data", "tuxjail", "nano",
 COREUTILS = re.findall(r'\("([a-z0-9\[]+)", ', open(os.path.join(ROOT, "userland/src/bin/coreutils/main.rs")).read())
 
 # empty directories of the image (git does not store empty directories)
-EMPTY_DIRS = ["etc/binfmt.d", "mnt", "run", "tmp", "var/log", "var/tmp", "Applications/.bin", "usr/share/freetnu", "usr/share/doc/freetnu",
+EMPTY_DIRS = ["etc/binfmt.d", "mnt", "run", "tmp", "var/log", "var/tmp", "apps/.bin", "usr/share/freetnu", "usr/share/doc/freetnu",
               "var/tpkg/cache", "var/tpkg/lists", "var/tpkg/installed", "var/tnu-update/incoming"]
 
 def install(src, dst, mode=0o755):
@@ -537,8 +537,8 @@ def main():
     # /var/run and /var/lock point into /run, like on Linux (dbus, seatd, sddm use them)
     for l, t in [("var/run", "../run"), ("var/lock", "../run/lock")]:
         if not os.path.lexists(os.path.join(STAGE, l)): os.symlink(t, os.path.join(STAGE, l))
-    # the documented name; the directory itself moves with a later release
-    os.symlink("Applications", os.path.join(STAGE, "apps"))
+    # its name until 0.5
+    os.symlink("apps", os.path.join(STAGE, "Applications"))
     install("bootd", f"{STAGE}/sbin/bootd")
     install("bootctl", f"{STAGE}/usr/bin/bootctl")
     for n in ["poweroff", "reboot", "halt", "shutdown"]: os.symlink("/usr/bin/bootctl", f"{STAGE}/sbin/{n}")

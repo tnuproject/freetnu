@@ -46,6 +46,7 @@ zig cc -target x86_64-linux-musl $cflags "$here/clonefs.c" -o "$out/bin/clonefs"
 zig cc -target x86_64-linux-musl $cflags "$here/x87cross.c" -o "$out/bin/x87cross"
 zig cc -target x86_64-linux-musl $cflags "$here/mapshared.c" -o "$out/bin/mapshared"
 zig cc -target x86_64-linux-musl $cflags "$here/eatmem.c" -o "$out/bin/eatmem"
+zig cc -target x86_64-linux-musl $cflags "$here/clocks.c" -o "$out/bin/clocks"
 # driver images for tests/qemu/kmod.txt, linked for the kernel built last
 sh "$here/../kmod/build.sh" "$out" > /dev/null
 rm -f "$out/progs.img"

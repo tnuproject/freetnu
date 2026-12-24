@@ -33,8 +33,6 @@ pub struct PerCpu {
     pub slice_start: AtomicU32,
     pub cr3: AtomicU64,       // address space loaded here
     pub flush: AtomicU32,     // TLB shootdowns requested, counted
-    pub flushed: AtomicU32,   // the count this CPU has served
-    pub empty: AtomicBool,    // with the next one, write back the caches too
     pub online: AtomicBool,
     pub lapic_id: u32,
     pub bkl_depth: u32,
@@ -55,6 +53,8 @@ pub struct PerCpu {
     /// sys/systm.h): the `struct proc` of the task running here (0: it has
     /// none yet, or this is the idle context)
     pub bsd_curproc: u64,
+    pub flushed: AtomicU32,   // the count this CPU has served
+    pub empty: AtomicBool,    // with the next one, write back the caches too
     /// `slice_start` in µs of uptime, for the accounts (under the kernel lock)
     pub slice_us: u64,
     /// how long the task here may run while others wait (ms)
@@ -434,7 +434,7 @@ pub fn start_aps() {
         }
         // wait for it to come up before starting the next one
         let t0 = super::pit::uptime_us();
-        while !c.online.load(Ordering::Acquire) && super::pit::uptime_us() - t0 < 1_000_000 { core::hint::spin_loop(); }
+        while !c.online.load(Ordering::Acquire) && super::pit::uptime_us() - t0 < 1_000_000 { super::tsc::answer(); core::hint::spin_loop(); }
         if !c.online.load(Ordering::Acquire) {
             crate::klog!("smp: CPU{} (APIC {}) did not start", next, info.lapic_id);
             COUNT.store(next, Ordering::SeqCst);
@@ -443,6 +443,7 @@ pub fn start_aps() {
         next += 1;
     }
     if next > 1 { STARTED.store(true, Ordering::SeqCst); }
+    super::tsc::report(count());
     publish_sysfs();
     crate::klog!("smp: {} CPUs online ({} reported by firmware), big kernel lock, per-CPU run queues, {} idle", count(), n,
         if super::lapic::tsc_deadline() { "TSC-deadline timers, tickless" } else { "APIC timers, tickless" });
@@ -466,6 +467,7 @@ extern "C" fn ap_main(info: *const MpInfo) -> ! {
     super::gdt::init_cpu(idx);
     super::idt::load();
     set_gs(c);
+    super::tsc::align(idx);
     super::syscall_entry::init();
     super::lapic::ap_init();
     c.cr3.store(cpu::read_cr3(), Ordering::SeqCst);
@@ -510,6 +512,10 @@ pub fn tickless_cpus() -> usize {
 /// Account one timer tick on this CPU.
 pub fn account_tick() {
     let c = this();
+    if (c.idle_ticks.load(Ordering::Relaxed) + c.busy_ticks.load(Ordering::Relaxed)) & 1023 == 0 {
+        super::tsc::watch();
+        if c.id == 0 { super::tsc::tell(); }
+    }
     if c.current.load(Ordering::Relaxed) == 0 { c.idle_ticks.fetch_add(1, Ordering::Relaxed); } else { c.busy_ticks.fetch_add(1, Ordering::Relaxed); }
 }
 

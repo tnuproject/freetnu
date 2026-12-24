@@ -33,7 +33,7 @@ OUT = os.path.join(ROOT, "build/release")
 
 # Never shipped by an update: user data, machine state and configs the
 # administrator owns (accounts, host name, network, sudoers, sources).
-EXCLUDE_DIRS = ("home", "root", "tmp", "var", "run", "dev", "proc", "sys", "mnt", "media", "Applications", "boot")
+EXCLUDE_DIRS = ("home", "root", "tmp", "var", "run", "dev", "proc", "sys", "mnt", "media", "apps", "Applications", "boot")
 EXCLUDE_FILES = {
     "etc/passwd", "etc/shadow", "etc/group", "etc/gshadow", "etc/hostname", "etc/hosts", "etc/sudoers", "etc/fstab",
     "etc/resolv.conf", "etc/wlan.conf", "etc/tnu-update.conf", "etc/bootd/tmpfiles.conf", "etc/localtime",

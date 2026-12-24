@@ -2,7 +2,8 @@
 
 Emulated processors never look ahead into page tables, have no AVX-512 and
 are slow; what goes wrong only on real ones shows here. .github/workflows/kvm.yml
-runs it on GitHub's machines. Extra pages come from the web if there is one."""
+runs it on GitHub's machines. Extra pages come from the web if there is one.
+Environment: MEM, SMP, CPU, PAGES, OPTIONS (for the kernel, such as tsc.skew=420)."""
 import os, re, subprocess, sys, time
 iso, minutes, out = sys.argv[1], float(sys.argv[2]), sys.argv[3]
 os.environ.setdefault("VM_PORT", "4660")
@@ -14,17 +15,18 @@ def v(*a, t=700, show=False):
     return r.stdout
 def run(c, s=30): return v("run", c, str(s))
 def stop(why): print(why, flush=True); v("shot", out + "/end.png"); v("stop"); sys.exit(1)
+opt = os.path.abspath(os.path.join(out, "options.txt")); open(opt, "w").write(os.environ.get("OPTIONS", ""))
 web = subprocess.Popen([sys.executable, "-m", "http.server", "8099", "--bind", "127.0.0.1", "-d", here], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 kvm = os.path.exists("/dev/kvm")
 t0 = time.time()
-v("start", iso, "--mem", os.environ.get("MEM", "10G"), "--smp", os.environ.get("SMP", "4"), "--cpu", os.environ.get("CPU", "host" if kvm else "max"), "--", *(["-accel", "kvm"] if kvm else []), show=True)
+v("start", iso, "--mem", os.environ.get("MEM", "10G"), "--smp", os.environ.get("SMP", "4"), "--cpu", os.environ.get("CPU", "host" if kvm else "max"), "--", *(["-accel", "kvm"] if kvm else []), "-fw_cfg", "name=opt/freetnu.cmdline,file=" + opt, show=True)
 v("wait", "login:", "400"); print(f"login after {time.time() - t0:.0f} s", flush=True); v("login", show=True)
 for _ in range(100):
     if "yes" in run("pgrep plasmashell >/dev/null && echo yes", 20): break
     time.sleep(3)
 else: stop("no desktop")
 print(f"desktop after {time.time() - t0:.0f} s", flush=True); time.sleep(15); v("shot", out + "/desktop.png")
-print(run("grep -E 'model name|flags' /proc/cpuinfo | sort -u | cut -c1-900; dmesg | grep -E 'cpu:|XSAVE|smp:'; free -m; echo 1 > /proc/sys/debug/exception-trace"), flush=True)
+print(run("grep -E 'model name|flags' /proc/cpuinfo | sort -u | cut -c1-900; dmesg | grep -E 'cpu:|XSAVE|smp:|tsc:|initramfs'; free -m; echo 1 > /proc/sys/debug/exception-trace"), flush=True)
 pages = [f"http://10.0.2.2:8099/stress.html?n={i}" for i in range(4)] + os.environ.get("PAGES", "https://en.wikipedia.org/wiki/Linux https://github.com/torvalds/linux https://www.youtube.com https://www.reddit.com https://www.repubblica.it").split()
 run("tr '\\0' '\\n' < /proc/$(pgrep plasmashell | head -1)/environ | grep -E 'DISPLAY|XDG_|DBUS|XAUTH|KWIN|QT_|LIBGL' > /tmp/env; printf 'set -a; . /tmp/env; set +a\\ncd; exec \"$@\"\\n' > /tmp/s.sh; su liveuser -c \"sh /tmp/s.sh firefox " + " ".join("'%s'" % p for p in pages) + "\" > /tmp/fx.log 2>&1 &", 8)
 def procs():

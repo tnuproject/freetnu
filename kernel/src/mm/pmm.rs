@@ -138,6 +138,9 @@ const RESERVE_MAX: u64 = (64 << 20) / PAGE_SIZE;
 
 /// A frame for a program or a cache: None when only the reserve is left.
 pub fn alloc() -> Option<u64> { locked(|p| if p.free <= p.reserve { None } else { p.take() }) }
+/// A frame for a program where the kernel cannot wait: half of the reserve
+/// may go for that.
+pub fn alloc_half() -> Option<u64> { locked(|p| if p.free <= p.reserve / 2 { None } else { p.take() }) }
 /// A frame for the kernel itself.
 pub fn alloc_reserve() -> Option<u64> { locked(|p| p.take()) }
 /// Give back a frame from `alloc_reserve` that was never shared.
@@ -159,6 +162,9 @@ fn set_free(f: u64, free: bool) -> bool {
 }
 /// Frames free above the reserve.
 pub fn available() -> u64 { locked(|p| p.free.saturating_sub(p.reserve)) }
+/// Is the kernel's own memory running out? Programs that take more of it
+/// (mappings, open files, sockets) have to wait (syscall::must_wait).
+pub fn starving() -> bool { locked(|p| p.free < p.reserve / 4) }
 /// Is memory short? Caches should shrink before `alloc` starts to fail.
 pub fn short() -> bool { locked(|p| p.free < p.reserve * 2 + p.total / 32) }
 

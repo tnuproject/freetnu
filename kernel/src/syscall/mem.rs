@@ -29,7 +29,7 @@ pub fn dispatch(_tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: 
             let sp = match space() { Ok(s) => s, Err(e) => return e };
             let mapped = {
                 let vmas = sp.vmas.lock();
-                (0..pages as u64).all(|i| { let p = a + i * 0x1000; vmas.iter().any(|m| m.start <= p && p < m.end) })
+                (0..pages as u64).all(|i| vmas.at(a + i * 0x1000).is_some())
             };
             if !mapped { return ENOMEM; }
             match uslice_mut(c, pages) { Ok(s) => { s.fill(1); 0 } Err(e) => e }
@@ -175,7 +175,7 @@ fn sys_msync(addr: u64, len: u64, flags: u64) -> i64 {
     let Some(len) = page_len(len) else { return ENOMEM };
     let sp = match space() { Ok(s) => s, Err(e) => return e };
     if !covered(&sp, addr, addr.saturating_add(len)) { return ENOMEM; }
-    let file = sp.vmas.lock().iter().any(|m| m.start < addr + len && m.end > addr && matches!(&m.backing, Backing::Shm { obj, shared: true, .. } if obj.is_paged()));
+    let file = sp.vmas.lock().over(addr, addr + len).any(|m| matches!(&m.backing, Backing::Shm { obj, shared: true, .. } if obj.is_paged()));
     // MS_SYNC: on the disk when this returns
     if flags & 4 != 0 && file { crate::fs::persist::sync(false) } else { 0 }
 }
@@ -184,9 +184,8 @@ fn sys_msync(addr: u64, len: u64, flags: u64) -> i64 {
 fn covered(sp: &crate::mm::paging::AddressSpace, start: u64, end: u64) -> bool {
     let v = sp.vmas.lock();
     let mut at = start;
-    for m in v.iter() {
-        if m.end <= at { continue; }
-        if at >= end || m.start > at { break; }
+    for m in v.over(start, end) {
+        if m.start > at { break; }
         at = m.end;
     }
     at >= end
@@ -216,8 +215,8 @@ fn sys_madvise(addr: u64, len: u64, advice: i32) -> i64 {
             let anon_only = advice == 8;
             let parts: Vec<(u64, u64)> = {
                 let v = sp.vmas.lock();
-                if anon_only && v.iter().any(|m| m.start < end && m.end > addr && !matches!(m.backing, Backing::Anon)) { return EINVAL; }
-                v.iter().filter(|m| m.start < end && m.end > addr && !matches!(m.backing, Backing::Phys { .. } | Backing::Dev { .. })).map(|m| (m.start.max(addr), m.end.min(end))).collect()
+                if anon_only && v.over(addr, end).any(|m| !matches!(m.backing, Backing::Anon)) { return EINVAL; }
+                v.over(addr, end).filter(|m| !matches!(m.backing, Backing::Phys { .. } | Backing::Dev { .. })).map(|m| (m.start.max(addr), m.end.min(end))).collect()
             };
             for (s, e) in parts { sp.unmap_pages(s, e - s); }
         }
@@ -226,7 +225,7 @@ fn sys_madvise(addr: u64, len: u64, advice: i32) -> i64 {
             let parts: Vec<_> = {
                 let v = sp.vmas.lock();
                 let mut out = Vec::new();
-                for m in v.iter().filter(|m| m.start < end && m.end > addr) {
+                for m in v.over(addr, end) {
                     let Backing::Shm { obj, offset, shared: true } = &m.backing else { return EINVAL };
                     if m.prot & PROT_WRITE == 0 { return EACCES; }
                     let s = m.start.max(addr);
@@ -251,8 +250,7 @@ fn sys_mprotect(addr: u64, len: u64, prot: u32) -> i64 {
     let Some(len) = page_len(len) else { return ENOMEM };
     if !user_range(addr, len) { return ENOMEM; }
     let sp = match space() { Ok(s) => s, Err(e) => return e };
-    if prot & (PROT_WRITE | PROT_EXEC) != 0 && sp.vmas.lock().iter().any(|m| m.start < addr + len && m.end > addr
-        && (prot & PROT_WRITE != 0 && m.name.starts_with("shared-ro") || prot & PROT_EXEC != 0 && m.name.ends_with("-nx"))) { return EACCES; }
+    if prot & (PROT_WRITE | PROT_EXEC) != 0 && sp.vmas.lock().over(addr, addr + len).any(|m| (prot & PROT_WRITE != 0 && m.name.starts_with("shared-ro") || prot & PROT_EXEC != 0 && m.name.ends_with("-nx"))) { return EACCES; }
     // grow the heap VMA's tail case: mprotect on unmapped memory is ENOMEM
     if sp.mprotect(addr, addr + len, prot & 7) { 0 } else { ENOMEM }
 }
@@ -301,8 +299,8 @@ fn sys_brk(addr: u64) -> i64 {
     if new_end > old_end {
         if !sp.range_free(old_end, new_end) { return cur as i64; }
         let mut v = sp.vmas.lock();
-        match v.iter_mut().find(|m| m.end == old_end && m.start < old_end && m.name == "heap" && m.prot == PROT_READ | PROT_WRITE) {
-            Some(h) => h.end = new_end,
+        match v.ending_at(old_end).filter(|m| m.name == "heap" && m.prot == PROT_READ | PROT_WRITE).map(|m| m.start) {
+            Some(h) => v.grow(h, new_end),
             None => { drop(v); sp.add_vma(Vma { start: old_end, end: new_end, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "heap" }); }
         }
     } else if new_end < old_end { sp.munmap(new_end, old_end); }
