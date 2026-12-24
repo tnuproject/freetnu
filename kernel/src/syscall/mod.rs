@@ -280,6 +280,12 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
         240..=245 => mq::dispatch(tf, n, a, b, c, d, e),
         _ => match misc::dispatch(tf, n, a, b, c, d, e, f) { Some(r) => r, None => process::dispatch(tf, n, a, b, c, d, e, f) },
     };
+    // no memory for a page of the program's: not its fault. Once more, when
+    // the largest program has given its memory back
+    if crate::mm::paging::take_refused() && (r == EFAULT || n == 17 && r >= 0 && r < c as i64) && proc::with_current(|p| matches!(p.state, State::Running)) && proc::kill_largest() {
+        proc::block_current(tf, proc::Block::Until(crate::arch::pit::uptime_ms() + 5));
+        return;
+    }
     // a blocked syscall keeps its registers intact for the restart
     let blocked = proc::with_current(|p| {
         let b = matches!(p.state, State::Blocked(_));

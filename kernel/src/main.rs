@@ -395,7 +395,7 @@ extern "C" fn kmain() -> ! {
         Err(e) => {
             // (also with a quiet boot: this must not end in silence)
             if let Some(r) = cmdline_arg("root").filter(|_| !root_loaded) { panic!("the root filesystem {} was not found, and there is nothing else to start", r); }
-            if let Some(e) = why { panic!("the live system cannot start: {} (the desktop edition needs 6 GB of memory; installed, it needs 2)", e); }
+            if let Some(e) = why { panic!("the live system cannot start: {} (the desktop edition needs 4 GB of memory; installed, it needs 2)", e); }
             panic!("no working init found (error {}): try the boot option init=", e);
         }
     }

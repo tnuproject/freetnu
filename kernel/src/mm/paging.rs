@@ -174,6 +174,11 @@ pub fn user_range(start: u64, len: u64) -> bool { start.checked_add(len).map_or(
 static OUT_OF_MEMORY: AtomicBool = AtomicBool::new(false);
 pub fn take_out_of_memory() -> bool { OUT_OF_MEMORY.load(Ordering::Relaxed) && OUT_OF_MEMORY.swap(false, Ordering::Relaxed) }
 
+/// A system call could not copy for want of memory (its answer would be
+/// EFAULT): it has to be made again. Asked once, after the call.
+static REFUSED: AtomicBool = AtomicBool::new(false);
+pub fn take_refused() -> bool { REFUSED.load(Ordering::Relaxed) && REFUSED.swap(false, Ordering::Relaxed) }
+
 /// The page being entered is for a program that faulted by itself: it can try
 /// again until there is memory. (The kernel lock is held.)
 static CAN_WAIT: AtomicBool = AtomicBool::new(false);
@@ -191,7 +196,7 @@ pub fn waiting<R>(f: impl FnOnce() -> R) -> R {
 pub fn user_frame(zeroed: bool) -> Option<u64> {
     let f = pmm::alloc().or_else(|| { crate::fs::diskroot::reclaim(); pmm::alloc() }).or_else(|| {
         OUT_OF_MEMORY.store(true, Ordering::Relaxed);
-        if CAN_WAIT.load(Ordering::Relaxed) { None } else { pmm::alloc_half() }
+        if CAN_WAIT.load(Ordering::Relaxed) { None } else { pmm::alloc_half().or_else(|| { REFUSED.store(true, Ordering::Relaxed); None }) }
     })?;
     if zeroed { unsafe { core::ptr::write_bytes(phys_to_virt(f), 0, PAGE_SIZE as usize); } }
     Some(f)

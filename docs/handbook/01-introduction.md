@@ -18,7 +18,7 @@ There is one FreeTNU, in three images that differ in what is installed already:
 
 | Edition | What is in it | Memory for the live system |
 |---|---|---|
-| Desktop (`kde-desktop`) | KDE Plasma 6, Firefox, sound, a graphical installer | 8 GB |
+| Desktop (`kde-desktop`) | KDE Plasma 6, Firefox, sound, a graphical installer | 4 GB |
 | Server (`server`) | OpenSSH, nginx, git, tmux, cron and roles for web, database, files and mail | 2 GB |
 | Minimal (`minimal`) | the text console, the package manager, Wi-Fi | 1 GB |
 

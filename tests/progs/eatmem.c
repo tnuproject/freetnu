@@ -3,9 +3,13 @@
  * eatmem press FILE: children that read FILE into fresh memory with system
  * calls and through mappings until memory is gone: they may only be killed,
  * never see an error, a wrong byte or a signal of another kind.
+ * eatmem one: programs of many threads that keep a little memory beside one
+ * that takes all: only that one may end, five times in a row.
  * tests/qemu/oom.txt */
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +28,35 @@ static int run(int kids) {
     for (int i = 0; i < kids; i++) if (!fork()) eat();
     while (wait(&st) > 0) if ((WIFSIGNALED(st) && WTERMSIG(st) == 9) || (WIFEXITED(st) && WEXITSTATUS(st) == 3)) killed++;
     return killed == kids;
+}
+static void *sleeper(void *a) { (void)a; for (;;) { char b[4096]; memset(b, 1, sizeof b); usleep(60000); } }
+/* a program like a browser's: threads that wake up now and then */
+static void crowd(int mib) {
+    pthread_t t;
+    for (int i = 0; i < 12; i++) pthread_create(&t, 0, sleeper, 0);
+    for (int i = 0; !mib || i < mib; i++) {
+        char *p = mmap(0, 1 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) exit(3);
+        memset(p, 0x5a, 1 << 20);
+    }
+    for (;;) pause();
+}
+static int one(void) {
+    pid_t kept[6]; int st, bad = 0;
+    for (int i = 0; i < 6; i++) if (!(kept[i] = fork())) crowd(12);
+    sleep(2);
+    for (int n = 0; n < 5; n++) {
+        pid_t hog = fork();
+        if (!hog) crowd(0);
+        pid_t p = wait(&st);
+        if (p != hog || !WIFSIGNALED(st) || WTERMSIG(st) != 9) { bad++; printf("round %d: another program ended (%#x)\n", n, st); break; }
+    }
+    usleep(300000);
+    while (waitpid(-1, &st, WNOHANG) > 0) bad++;
+    for (int i = 0; i < 6; i++) kill(kept[i], 9);
+    while (wait(&st) > 0) ;
+    printf(bad ? "ONE-BAD %d\n" : "ONE-OK\n", bad);
+    return bad;
 }
 static void press(const char *path, int me) {
     int fd = open(path, O_RDONLY);
@@ -45,6 +78,7 @@ static void press(const char *path, int me) {
     }
 }
 int main(int c, char **v) {
+    if (c > 1 && !strcmp(v[1], "one")) return one();
     if (c > 2 && !strcmp(v[1], "press")) {
         int st, bad = 0;
         for (int i = 0; i < 6; i++) if (!fork()) press(v[2], i);
