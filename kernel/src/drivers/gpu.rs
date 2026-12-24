@@ -512,8 +512,9 @@ pub fn attr_write(id: u16, data: &[u8]) -> i64 {
             if a != 0 { return -13; }
             let Some((d, boot, what)) = GPUS.lock().get(gi).map(|g| (g.pci, g.boot, format!("{} {}", g.vendor, g.family))) else { return -19 };
             if boot { return -16; } // the display hangs off it
-            if bound_driver(&d) == Some("nvidia") { return -16; } // its driver decides
             let state = match s { "auto" => 3, "on" => 0, _ => return -22 };
+            // its driver decides, and wakes it when a program opens it
+            if bound_driver(&d) == Some("nvidia") { return if state == 0 { data.len() as i64 } else { -16 }; }
             // audio function first when going down, GPU first when coming up
             let mut f: Vec<pcipower::At> = functions(&d).iter().map(at).collect();
             let said = if state == 3 {

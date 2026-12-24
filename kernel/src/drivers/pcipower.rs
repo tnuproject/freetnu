@@ -94,7 +94,10 @@ fn restore(a: At) -> bool {
     let regs: &[u8] = if bridge { &[0x10, 0x14, 0x18, 0x1C, 0x20, 0x24, 0x28, 0x2C, 0x30] } else { &[0x10, 0x14, 0x18, 0x1C, 0x20, 0x24, 0x30] };
     // (the status half of 0x1C of a bridge changes by itself)
     let keep = |r: u8| if bridge && r == 0x1C { 0xFFFF } else { !0 };
-    if regs.iter().all(|r| rd(a, *r) & keep(*r) == s[*r as usize / 4] & keep(*r)) && rd(a, 4) & 7 == s[1] & 7 { return false; }
+    // (what a driver has switched on since, like bus mastering, is not lost: only
+    // a device that had no power, or was reset, has less on than it was saved with)
+    let cmd = rd(a, 4);
+    if regs.iter().all(|r| rd(a, *r) & keep(*r) == s[*r as usize / 4] & keep(*r)) && s[1] & 7 & !cmd == 0 { return false; }
     wr(a, 4, s[1] & 0xFFFF & !7);
     for r in regs { wr(a, *r, s[*r as usize / 4] & keep(*r)); }
     wr(a, 0x0C, s[3]);
@@ -108,8 +111,16 @@ fn restore(a: At) -> bool {
             wr(a, c + o, s[(c + o) as usize / 4] & 0xFFFF);
         }
     }
-    wr(a, 4, s[1] & 0xFFFF);
+    wr(a, 4, (s[1] | cmd & 7) & 0xFFFF);
     true
+}
+
+/// A port passes on what its device writes to memory (its interrupts too)
+/// only if it may master the bus itself. Firmware leaves that off where it
+/// had no use for the device: a laptop's second GPU.
+fn pass_on(port: At) {
+    let c = rd(port, 4) & 0xFFFF;
+    if c != 0xFFFF && c & 6 != 6 { wr(port, 4, c | 6); }
 }
 
 /// D0 to D3hot are 0 to 3; 4: no power at all, nobody answers.
@@ -237,7 +248,7 @@ pub fn wake(a: At) -> Result<(), String> {
             }
         }
         if restore(x) { crate::klog!("pci: {}: registers written back after it was without power", name(x)); }
-        if let Some(&below) = c.get(i + 1) { if is_bridge(x) { wait_link(x, below); } }
+        if let Some(&below) = c.get(i + 1) { if is_bridge(x) { pass_on(x); wait_link(x, below); } }
     }
     save(a);
     Ok(())
