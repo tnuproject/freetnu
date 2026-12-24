@@ -100,6 +100,38 @@ pub fn map(pml4: u64, virt: u64, phys: u64, flags: u64) -> bool {
 }
 
 /// Can some process write to the object through a shared mapping?
+pub fn who_maps(f: u64) -> alloc::string::String {
+    use core::fmt::Write;
+    let mut o = alloc::string::String::new();
+    let procs = crate::proc::PROCS.lock();
+    let mut seen = alloc::vec::Vec::new();
+    for p in procs.values() {
+        let Some(sp) = p.space.as_ref() else { continue };
+        if seen.contains(&sp.pml4) { continue; }
+        seen.push(sp.pml4);
+        let l4 = table(sp.pml4);
+        for i in 0..256usize { if l4[i] & P == 0 { continue; }
+            if l4[i] & ADDR == f { let _ = writeln!(o, "l3 table of {} {}", p.pid, p.name); }
+            let l3 = table(l4[i] & ADDR);
+            for j in 0..512usize { if l3[j] & P == 0 || l3[j] & 128 != 0 { continue; }
+                if l3[j] & ADDR == f { let _ = writeln!(o, "l2 table of {} {}", p.pid, p.name); }
+                let l2 = table(l3[j] & ADDR);
+                for k in 0..512usize { if l2[k] & P == 0 || l2[k] & 128 != 0 { continue; }
+                    if l2[k] & ADDR == f { let _ = writeln!(o, "l1 table of {} {}", p.pid, p.name); }
+                    let l1 = table(l2[k] & ADDR);
+                    for l in 0..512usize { if l1[l] & ADDR == f && l1[l] != 0 {
+                        let v = ((i as u64) << 39) | ((j as u64) << 30) | ((k as u64) << 21) | ((l as u64) << 12);
+                        let m = sp.find_vma(v);
+                        let _ = writeln!(o, "mapped by {} {} at {:#x} pte {:#x}: {} {}", p.pid, p.name, v, l1[l], m.as_ref().map_or("no vma", |m| m.name), m.as_ref().map_or(alloc::string::String::new(), |m| alloc::format!("prot {} {:?} {}", m.prot, map_name(&m.backing), match &m.backing { Backing::Anon => "anon", Backing::File { .. } => "file", Backing::Shm { shared: true, .. } => "shared", Backing::Shm { .. } => "private", _ => "device" })));
+                    } }
+                }
+            }
+        }
+    }
+    if o.is_empty() { o.push_str("no program maps it\n"); }
+    o
+}
+
 pub fn mapped_writable(o: &alloc::sync::Arc<super::shm::ShmObj>) -> bool {
     let spaces: alloc::vec::Vec<_> = crate::proc::PROCS.lock().values().filter_map(|p| p.space.clone()).collect();
     spaces.iter().any(|s| s.vmas.lock().iter().any(|m| !m.name.starts_with("shared-ro") && matches!(&m.backing, Backing::Shm { obj, shared: true, .. } if alloc::sync::Arc::ptr_eq(obj, o))))

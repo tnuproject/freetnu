@@ -52,9 +52,42 @@ impl Pmm {
     fn give(&mut self, f: u64) { self.give_by(f, Location::caller()) }
     fn give_by(&mut self, f: u64, by: &'static Location<'static>) {
         unsafe { *(phys_to_virt(f) as *mut [u64; 3]) = [self.head, f ^ MAGIC, by as *const _ as u64]; }
+        unsafe { *(phys_to_virt(f) as *mut u64).add(511) = by as *const _ as u64; }
         self.head = f;
         self.free += 1;
     }
+}
+
+/// Look at every free page: how many, and the first few written to since.
+pub fn check_free() -> alloc::string::String {
+    use core::fmt::Write;
+    let mut bad = [(0u64, [0u64; 8], 0u64); 8];
+    let (mut n, mut k) = (0u64, 0usize);
+    let mut prev = (0u64, [0u64; 8], 0u64);
+    locked(|p| {
+        let mut f = p.head;
+        while f != 0 {
+            let w = unsafe { *(phys_to_virt(f) as *const [u64; 8]) };
+            n += 1;
+            if w[1] != f ^ MAGIC || w[0] & (PAGE_SIZE - 1) != 0 {
+                if k < 8 { bad[k] = (f, w, unsafe { *(phys_to_virt(f) as *const u64).add(511) }); k += 1; }
+                break;
+            }
+            prev = (f, w, unsafe { *(phys_to_virt(f) as *const u64).add(511) });
+            f = w[0];
+        }
+    });
+    let state = |f: u64| count(f, false).map(|c| c.load(Ordering::Relaxed));
+    let mut o = alloc::format!("free list: {} pages\n", n);
+    for (f, w, by) in &bad[..k] {
+        let by = if by >> 40 != 0xff_ffff { None } else { Some(unsafe { &*(*by as *const Location) }) };
+        let _ = writeln!(o, "{:#x} changed: {:x?} freed at {:?}; counter {:x?}", f, w, by, state(*f));
+        o.push_str(&super::paging::who_maps(*f));
+        let (f, w, b2) = prev;
+        let by = if w[2] >> 40 != 0xff_ffff { None } else { Some(unsafe { &*(w[2] as *const Location) }) };
+        let _ = writeln!(o, "before it {:#x}: {:x?} freed at {:?}, tail {:x}, counter {:x?}", f, w, by, b2, state(f));
+    }
+    o
 }
 
 /// Add a physical range (must be mapped in the HHDM) to the allocator.
