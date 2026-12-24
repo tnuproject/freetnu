@@ -60,7 +60,10 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                 }
                 let sig = match v { 14 | 13 | 12 | 11 => 11, 0 | 16 | 19 => 8, 6 => 4, 3 | 1 => 5, 17 => 7, _ => 11 };
                 let addr = if v == 14 { cpu::read_cr2() } else { tf.rip };
-                if proc::signal::fault_signal(sig, addr) { if TRACE_FAULTS.load(Ordering::Relaxed) { report_fault(tf, sig, addr, false); } } else {
+                // SEGV_MAPERR: nothing there; SEGV_ACCERR: no such right.
+                // A general protection fault has no address: the user sees 0.
+                let (seen, code) = if sig != 11 { (addr, 1) } else if v != 14 { (0, proc::signal::SI_KERNEL) } else { (addr, if proc::mapped(addr) { 2 } else { 1 }) };
+                if proc::signal::fault_signal(sig, seen, code) { if TRACE_FAULTS.load(Ordering::Relaxed) { report_fault(tf, sig, addr, false); } } else {
                     report_fault(tf, sig, addr, true);
                     let pid = proc::current_pid();
                     let mut procs = proc::PROCS.lock();

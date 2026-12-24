@@ -1326,6 +1326,12 @@ pub fn kill_largest() -> bool {
 pub fn oom_adj(pid: u32) -> i32 { let g = PROCS.lock(); g.get(&pid).and_then(|p| g.get(&p.tgid)).map_or(0, |p| p.oom_adj) }
 
 /// Demand paging entry point for the current task.
+/// Whether the current program has a mapping at `addr`.
+pub fn mapped(addr: u64) -> bool {
+    let space = PROCS.lock().get(&current_pid()).and_then(|p| p.space.clone());
+    space.is_some_and(|s| s.find_vma(addr).is_some())
+}
+
 pub fn handle_fault(addr: u64, write: bool) -> bool {
     if addr >= 0x0000_8000_0000_0000 { return false; }
     match PROCS.try_lock() {

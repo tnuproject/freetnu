@@ -10,6 +10,7 @@ pub mod acpi;
 pub mod efi;
 pub mod pci;
 pub mod xhci;
+pub mod uvc;
 pub mod fbdev;
 pub mod drm;
 pub mod gpu;

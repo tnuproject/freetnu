@@ -263,6 +263,7 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
     crate::drivers::laptop::poll();
     crate::drivers::xhci::service();
     crate::drivers::xhci::service_usbfs();
+    crate::drivers::uvc::service();
     crate::drivers::firmware::service();
     crate::fs::mount::service();
     crate::fs::diskroot::relieve();

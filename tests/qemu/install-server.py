@@ -2,29 +2,40 @@
 """sysinstall in QEMU: installations from a configuration file and with the text
 menus, booted afterwards from the disk under UEFI and BIOS.
 
-usage: tests/qemu/install-server.py [--iso FILE] SUITE...
+usage: tests/qemu/install-server.py [--iso FILE] [--minimal-iso FILE] SUITE...
 
-Suites (default: refuse server powercut menus complete):
+Suites (default: all, about 15 minutes one after the other):
+  options   the command line: what is unknown gives the usage and status 2
   refuse    what must be refused leaves the disk as it was, bit for bit
-  server    unattended server installation; UEFI and BIOS boot; accounts, ssh
+  server[:sata|virtio|scsi|nvme|usb]
+            unattended server installation; UEFI and BIOS boot; accounts, ssh
             from this machine with a throwaway key, nginx, firewall, fsck
   powercut  QEMU killed at several moments: the disk never looks installed
-  menus     the server text menus from the first to the last page
+  menus[:sata|virtio|scsi|nvme|usb]
+            the text menus from the first to the last page on an 80x25 serial
+            terminal, with wrong answers, back and Ctrl-C; then as `server`
+  screen    the menus on the framebuffer console, typed on the PC keyboard;
+            pictures in the directory of the transcripts
+  minimal   the minimal ISO without a network: server and desktop are chosen,
+            the installed system knows what its first boot has to complete
   complete  every file of the live system arrives on the disk with its content,
             also those a program has mapped shared (needs tests/progs/build.sh)
 
-Run it from the repository root after `make iso EDITION=server`. Needs mke2fs
-and e2fsck (--e2fs DIR), OpenSSH's client and OVMF (--ovmf FILE). Uses the ports
-QS_PORT..QS_PORT+4 on 127.0.0.1 (default 4760). Transcripts: build/test/net-*.log.
+Run it from the repository root after `make iso EDITION=server` and `make iso
+EDITION=minimal`. Needs mke2fs and e2fsck (--e2fs DIR), OpenSSH's client and OVMF
+(--ovmf FILE). Uses the ports QS_PORT..QS_PORT+4 on 127.0.0.1 (default 4760);
+several can run at once on ports 5 apart. Transcripts and disks:
+build/test/install-QS_PORT/.
 """
-import hashlib, os, re, shutil, struct, subprocess, sys, time, urllib.request
+import glob, hashlib, os, re, shutil, socket, struct, subprocess, sys, time, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import net_test
 from net_test import VM, check, fails
 
 PORT = int(os.environ.get("QS_PORT", "4760"))
-OUT = "build/test"
-ISO = "build/freetnu.iso"
+OUT = f"build/test/install-{PORT}"
+def newest(edition): return max(glob.glob(f"build/FreeTNU-*-{edition}.iso"), key=os.path.getmtime, default="")
+ISO, MINIMAL_ISO = newest("server"), newest("minimal")
 E2FS = "/opt/homebrew/opt/e2fsprogs/sbin"
 OVMF = "/opt/homebrew/share/qemu/edk2-x86_64-code.fd"
 KEY = f"{OUT}/install-key"
@@ -70,20 +81,26 @@ def conf(pub, **kw):
     c.update(kw)
     return "# test\n" + "".join(f"{k}={v}\n" for k, v in c.items() if v is not None)
 
-def drives(hd, extra=None):
-    a = ["-drive", f"file={hd},format=raw,if=ide,index=0"]
+BUS = {"sata": ["ide-hd,bus=ide.0"], "virtio": ["virtio-blk-pci"], "scsi": ["virtio-scsi-pci,id=s", "scsi-hd,bus=s.0"], "nvme": ["nvme,serial=N1"], "usb": ["qemu-xhci", "usb-storage"]}
+# the disk to install on, and the one with the files
+DEV = {"sata": ("/dev/sda", "/dev/sdb"), "virtio": ("/dev/vda", "/dev/sda"), "scsi": ("/dev/sdb", "/dev/sda"), "nvme": ("/dev/nvme0n1", "/dev/sda"), "usb": ("/dev/sdb", "/dev/sda")}
+def drives(hd, extra=None, bus="sata"):
+    *ctl, dev = BUS[bus]
+    a = ["-drive", f"file={hd},format=raw,if=none,id=hd"] + [x for c in ctl for x in ("-device", c)] + ["-device", f"{dev},drive=hd,bootindex=1"]
     return a + (["-drive", f"file={extra},format=raw,if=ide,index=1"] if extra else [])
 
-def live(name, hd, extra, nic=("-nic", "user,model=e1000e"), mem="2G"):
-    vm = VM(name, PORT, drives(hd, extra) + list(nic) + ["-smp", "2"], mem=mem).login()
+def live(name, hd, extra, nic=("-nic", "user,model=e1000e"), mem="2G", bus="sata", more=()):
+    # the ISO is started by -boot d, unless a disk has a boot index
+    a = [x.replace(",bootindex=1", "") for x in drives(hd, extra, bus)]
+    vm = VM(name, PORT, a + list(nic) + ["-smp", "2", *more], mem=mem).login()
     if extra:
-        vm.ok("mkdir -p /mnt/d && mount /dev/sdb /mnt/d", f"{name}: up, files mounted")
+        vm.ok(f"mkdir -p /mnt/d && mount {DEV[bus][1]} /mnt/d", f"{name}: up, files mounted")
     return vm
 
-def boot(name, hd, uefi, fwd=True):
+def boot(name, hd, uefi, fwd=True, bus="sata"):
     ports = f",hostfwd=tcp:127.0.0.1:{PORT + 2}-10.0.2.77:22,hostfwd=tcp:127.0.0.1:{PORT + 3}-10.0.2.77:80,hostfwd=tcp:127.0.0.1:{PORT + 4}-10.0.2.77:3306" if fwd else ""
     fw = ["-drive", f"if=pflash,format=raw,readonly=on,file={OVMF}"] if uefi else []
-    return VM(name, PORT, fw + drives(hd) + ["-nic", "user,model=e1000e" + ports, "-smp", "2"], iso=False, mem="1G")
+    return VM(name, PORT, fw + drives(hd, bus=bus) + ["-nic", "user,model=e1000e" + ports, "-smp", "2"], iso=False, mem="1G")
 
 def login(vm, user, pw):
     vm.wait("login:", 240); vm.type(user); vm.wait("assword", 30); vm.type(pw); vm.wait("$ " if user != "root" else "# ", 60)
@@ -152,20 +169,20 @@ def refuse():
         "clash": conf(pub, roles="web,web-apache"), "locked": conf(None, ssh_key=None, ssh_password="no"), "noadmin": conf(pub, admin="no"), "badgw": conf(pub, net_gw="192.168.9.1"),
         "badip": conf(pub, net_addr="10.0.2.255/24"), "baddev": conf(pub, net_dev="em9"), "cutkey": conf(pub[:50]), "private": conf("-----BEGIN OPENSSH PRIVATE KEY-----"),
         "twice": conf(pub) + "hostname=other\n", "nodisk": conf(pub, disk="/dev/sdz"), "small": conf(pub, disk="/dev/sdc"), "auto": conf(pub, autologin="yes"), "desk": conf(pub, profile="desktop", disk="/dev/sda"),
-        "busy": conf(pub, disk="/dev/sdb"), "good": conf(pub)}
+        "busy": conf(pub, disk="/dev/sdb"), "good": conf(pub), "preview": conf(pub, disk="preview")}
     img = files(bad)
     before = sha(hd), sha(small)
-    vm = VM("refuse", PORT, drives(hd, img) + ["-drive", f"file={small},format=raw,if=ide,index=2", "-nic", "user,model=e1000e", "-smp", "2"], mem="2G").login()
+    vm = VM("refuse", PORT, drives(hd, img) + ["-drive", f"file={small},format=raw,if=ide,index=3", "-nic", "user,model=e1000e", "-smp", "2"], mem="2G").login()
     try:
         vm.ok("mkdir -p /mnt/d && mount /dev/sdb /mnt/d", "files mounted")
         print(vm.run("sysinstall --list --tsv")[1])
         rows = [l.split("\t") for l in vm.run("sysinstall --list --tsv")[1].splitlines()]
         check(all(len(r) == 9 for r in rows) and len(rows) == 3, "--list --tsv: nine columns, three disks", rows)
         r = {x[0]: x for x in rows}
-        check(r["/dev/sda"][5] == "yes" and r["/dev/sdb"][5:7] == ["no", "This disk is in use"] and r["/dev/sdc"][5] == "no" and "2 GiB" in r["/dev/sdc"][6], "usable, mounted and small disks", r)
+        check(r["/dev/sda"][5] == "yes" and r["/dev/sdb"][5:7] == ["no", "This disk is in use: it is mounted on /mnt/d"] and r["/dev/sdc"][5] == "no" and "2 GiB" in r["/dev/sdc"][6], "usable, mounted and small disks", r)
         check(vm.run("sysinstall --list --tsv")[1] == vm.run("sysinstall --list --tsv")[1], "the same disks give the same lines")
         for n in bad:
-            if n == "good": continue
+            if n in ("good", "preview"): continue
             rc, out = install(vm, n, 60)
             err = [l for l in out.splitlines() if l.startswith("@error ")]
             check(rc == 1 and len(err) == 1 and "partition table" not in out, f"refused: {n}: {err[0][7:] if err else out[-200:]}", (rc, out))
@@ -174,7 +191,7 @@ def refuse():
         vm.ok("cp /mnt/d/good /root/c; chown 0:0 /root/c; chmod 644 /root/c"); out = vm.fails("sysinstall --config /root/c", "a file that others can read"); check("chmod 600" in out, "... says what to do", out)
         vm.ok("chmod 600 /root/c; chown 1000 /root/c"); vm.fails("sysinstall --config /root/c", "a file of another user")
         vm.ok("chown 0 /root/c; sysinstall --config /root/c --check", "--check accepts a good file"); vm.ok("test -f /root/c", "... and keeps it")
-        vm.ok("cp /root/c /run/c2; sed -i 's,^disk=.*,disk=preview,' /run/c2; chmod 600 /run/c2; sysinstall --config /run/c2 && test -s /mnt/target/etc/shadow", "disk=preview", 120)
+        vm.ok("cp /mnt/d/preview /run/c2 && chown 0:0 /run/c2 && chmod 600 /run/c2 && sysinstall --config /run/c2 && test -s /mnt/target/etc/shadow", "disk=preview", 120)
         vm.run("sync")
     finally: vm.kill()
     check((sha(hd), sha(small)) == before, "both disks are unchanged, bit for bit")
@@ -196,11 +213,11 @@ def installed(vm, what, first):
     vm.ok("test ! -e /home/liveuser && ! grep -q liveuser /etc/passwd /etc/group /etc/shadow", "no live user")
     return vm.ok("cat /etc/machine-id; cat /etc/ssh/ssh_host_ed25519_key.pub")
 
-def server(menus=False):
+def server(bus="sata", menus=False):
     hd = f"{OUT}/ins-server.img"
     if not menus:
-        pub = key(); hd = disk("ins-server", "4G"); img = files({"server": conf(pub)})
-        vm = live("server-install", hd, img)
+        pub = key(); hd = disk("ins-server", "4G"); img = files({"server": conf(pub, disk=DEV[bus][0])})
+        vm = live("server-install", hd, img, bus=bus)
         try:
             liveid = vm.run("cat /etc/ssh/ssh_host_ed25519_key.pub")[1]
             t = time.time(); rc, out = install(vm, "server"); print(out)
@@ -208,7 +225,7 @@ def server(menus=False):
             if rc: raise RuntimeError("not installed")
             vm.fails("test -e /run/install.conf", "the file with the passwords is gone"); vm.fails("test -e /run/sysinstall", "nothing left in /run")
             check(PW not in vm.run("cat /var/log/sysinstall.log")[1], "no password in the log")
-            check(vm.run("sysinstall --list --tsv | grep '^/dev/sda'")[1] == vm.run("sysinstall --list --tsv | grep '^/dev/sda'")[1], "--list is stable after an installation")
+            check(vm.run(f"sysinstall --list --tsv | grep '^{DEV[bus][0]}'")[1] == vm.run(f"sysinstall --list --tsv | grep '^{DEV[bus][0]}'")[1], "--list is stable after an installation")
             print(vm.run("sysinstall --list --tsv")[1])
             vm.type("poweroff"); vm.wait("Power-Off", 60)
         finally: vm.kill()
@@ -218,18 +235,18 @@ def server(menus=False):
     for uefi in (True, False):
         what = "UEFI" if uefi else "BIOS"
         print(f"-- {what}", flush=True)
-        vm = boot(f"server-{what.lower()}", hd, uefi)
+        vm = boot(f"server-{what.lower()}", hd, uefi, bus=bus)
         try:
             ids.append(installed(vm, what, uefi)); check(liveid == "" or liveid.split()[1] not in ids[-1], "its own SSH host key")
             end = time.time() + 180
             while time.time() < end:
-                rc, out, e = ssh("id -un; cat /etc/hostname")
+                rc, out, e = ssh("whoami; cat /etc/hostname")
                 if rc == 0: break
                 time.sleep(5)
             check(rc == 0 and out.startswith(USER), "ssh with the key", (rc, out, e))
-            rc, out, e = ssh("id -un", pw=PW); check(rc == 0 and out == USER, "ssh with the password", (rc, out, e))
-            rc, out, e = ssh("id -un", pw=PW + "x"); check(rc != 0, "... not with a wrong one", (rc, out, e))
-            rc, out, e = ssh("id -un", user="root"); check(rc != 0 and "denied" in e, "no root over ssh", (rc, out, e))
+            rc, out, e = ssh("whoami", pw=PW); check(rc == 0 and out == USER, "ssh with the password", (rc, out, e))
+            rc, out, e = ssh("whoami", pw=PW + "x"); check(rc != 0, "... not with a wrong one", (rc, out, e))
+            rc, out, e = ssh("whoami", user="root"); check(rc != 0 and "denied" in e, "no root over ssh", (rc, out, e))
             # nginx is a role of the medium's packages: set up by the first boot
             code = None; end = time.time() + 240
             while time.time() < end and code is None:
@@ -238,6 +255,9 @@ def server(menus=False):
                 except OSError: time.sleep(4)
             check(code == 200, "nginx answers", code)
             if not menus or code != 200: print(vm.run("cat /var/log/firstboot.log; cat /etc/freetnu/profile; tnufw status")[1][-1500:])
+            for _ in range(30):
+                if vm.run("test -e /etc/freetnu/firstboot")[0]: break
+                time.sleep(3)
             out = vm.run("cat /etc/freetnu/profile; tnufw status; ls /etc/freetnu")[1]; check("ROLES=ssh web" in out or "web" in out.split("ROLES=")[1].split("\n")[0], "role recorded", out); check("firstboot" not in out.split("\n")[-1], "nothing left to do", out)
             vm.type("poweroff"); vm.wait("Power-Off", 90)
         finally: vm.kill()
@@ -268,9 +288,247 @@ def powercut():
     finally: vm.kill()
     fsck(hd, "after the second attempt")
 
+class Screen:
+    """What a terminal shows: enough of a VT100 for the dialogs of tnu::tui."""
+    def __init__(self, vm, cols, rows): self.vm, self.w, self.h, self.answers = vm, cols, rows, True; self.g = [[" "] * cols for _ in range(rows)]; self.x = self.y = 0
+    def feed(self):
+        raw = bytes(self.vm.buf)
+        # keep an unfinished character or sequence for the next round
+        cut = re.search(rb"(\x1b(\[[0-9;?]*)?|[\xc0-\xff][\x80-\xbf]?)$", raw)
+        if cut and not (cut.group(0)[0] >= 0xc0 and len(cut.group(0)) == 2 and cut.group(0)[0] < 0xe0): self.vm.buf[:] = cut.group(0); raw = raw[:cut.start()]
+        else: self.vm.buf[:] = b""
+        text = raw.decode("utf-8", "replace")
+        for m in re.finditer(r"\x1b\[([0-9;?]*)([A-Za-z])|([^\x1b])", text):
+            a, k, ch = m.groups()
+            if ch == "\n": self.y = min(self.y + 1, self.h - 1)
+            elif ch == "\r": self.x = 0
+            elif ch:
+                if ch >= " ":
+                    if self.x < self.w and self.y < self.h: self.g[self.y][self.x] = ch
+                    self.x += 1
+            elif k == "H": n = [int(v or 1) for v in a.split(";")] if a else [1, 1]; self.y, self.x = n[0] - 1, (n + [1])[1] - 1
+            # what a real terminal answers: the cursor stays inside
+            elif k == "n" and a == "6" and self.answers: self.vm.s.sendall(f"\x1b[{min(self.y + 1, self.h)};{min(self.x + 1, self.w)}R".encode())
+            elif k == "J" and a == "2": self.g = [[" "] * self.w for _ in range(self.h)]
+    def text(self): return "\n".join("".join(r).rstrip() for r in self.g)
+    def flat(self): return re.sub(r"[\s\u2500-\u257f]+", " ", self.text())
+    def wait(self, text, limit=30):
+        end = time.time() + limit
+        while time.time() < end:
+            self.vm.pump(); self.feed()
+            if text in self.flat():
+                quiet = time.time()             # the whole page
+                while time.time() - quiet < 0.5:
+                    n = len(self.vm.buf); self.vm.pump()
+                    if len(self.vm.buf) != n: quiet = time.time(); self.feed()
+                return self.flat()
+        raise RuntimeError(f"no {text!r} within {limit} s; the screen:\n{self.text()}")
+
+CR, ESC, CLEAR, TAB, CTRL_C = "\r", "\x1b", "\x15", "\t", "\x03"
+
+def pages(vm, s, send=None):
+    """page(TEXT, KEY...) waits for a page and sends its keys, each on its own."""
+    send = send or (lambda k: vm.s.sendall(k.encode()))
+    def page(text, *keys, limit=30):
+        shown = s.wait(text, limit)
+        # the whole frame, with the buttons above its last line: nothing is cut off
+        rows = s.text().split("\n"); last = [n for n, r in enumerate(rows) if "\u2518" in r]
+        if not last or "<" not in rows[last[-1] - 1] or not any("\u2510" in r for r in rows): check(False, f"page '{text}' fits on {s.w}x{s.h}", s.text())
+        wide = [r for r in rows if r.count("\u2502") % 2]
+        if wide: check(False, f"page '{text}' keeps its lines inside the frame", s.text())
+        for k in keys: send(k); time.sleep(0.25)
+        return shown
+    return page
+
+def menus(bus="sata"):
+    pub = key(); hd = disk("ins-server", "4G")
+    # a used stick or external disk: mounted as soon as the system sees it
+    if bus == "usb": subprocess.run([f"{E2FS}/mke2fs", "-q", "-F", "-t", "ext2", "-L", "STICK", hd], check=True)
+    blank = sha(hd)
+    vm = live("menus-install", hd, None, bus=bus)
+    try:
+        print(vm.run("stty size; sysinstall --list; mount")[1])
+        vm.start("sysinstall"); s = Screen(vm, 80, 25); page = pages(vm, s)
+        page("before you confirm the summary", CTRL_C)
+        page("Leave the installer?", CR)                     # no: go on
+        page("before you confirm the summary", CR)
+        page("What to install", CR)                          # the server of this medium
+        page("Language of the programs", "i", "i", "i", "i", CR)
+        page("Keyboard layout, used", CR)
+        page("Disk to install on", CR)
+        if bus == "usb":
+            page("mounted on /media/STICK", CR)
+            page("Disk to install on", CR)
+        shown = page("Use this disk?", CR)
+        check(("ext2" in shown) == (bus == "usb"), "what is on the disk now", shown)
+        page("new GPT partition table", CR)
+        page("Network of the installed system", "j", CR)
+        page("Address and prefix", CLEAR, "10.0.2.255/24", CR)
+        page("broadcast address", CR)                        # refused, with the reason
+        page("Address and prefix", CLEAR, "10.0.2.77/24", CR)
+        page("Router (gateway)", CR)
+        page("Name servers (DNS)", CR)
+        page("Name of this computer", CLEAR, "bad_name", CR)
+        page("not a valid host name", CR)
+        page("Name of this computer", CLEAR, "box.example.org", CR)
+        page("Select a region", ESC)
+        check("box.example.org" in page("Name of this computer", CR), "going back keeps the value")
+        page("Select a region", CR)
+        page("Select a zone in Europe", CR)                  # Rome comes with the language
+        page("User name (lowercase", USER, CR)
+        page("Full name of anna", "Anna Rossi", CR)
+        page("Password for anna", "abc", CR)
+        page("easy to guess", ESC)                           # Esc is not "use it anyway"
+        page("Password for anna", CR)
+        page("Really without a password?", ESC)              # nor "no password"
+        page("Password for anna", PW, CR)
+        page("The same password", "something else", CR)
+        page("passwords are different", CR)
+        page("Password for anna", PW, CR)
+        page("The same password", PW, CR)
+        page("may do everything", CTRL_C)
+        page("Leave the installer?", CR)
+        page("may do everything", CR)                        # root locked
+        page("log in from other computers", CR)
+        page("Public keys that may", "j", CR)
+        page("line of the .pub", "ssh-ed25519 AAAA", CR)
+        page("damaged or incomplete", CR)
+        page("Public keys that may", "j", CR)
+        page("line of the .pub", pub, CR)
+        page("install-test", CR)
+        page("What should this server do", " ", CR)          # the web server
+        page("Only what the chosen services", CR)
+        page("Look for updates", " ", CR)
+        out = page("select another line to change it", limit=60)
+        print(s.text())
+        # an arrow key whose bytes come one by one is not Esc
+        for b in b"\x1b[B": vm.s.sendall(bytes([b])); time.sleep(0.02)
+        time.sleep(0.3)
+        for k in ("j", CR): vm.s.sendall(k.encode()); time.sleep(0.25)
+        check(all(x in out for x in ["WILL BE ERASED", "box.example.org", "Europe/Rome", "locked", "10.0.2.77/24", "anna, administrator"]), "summary", s.text())
+        page("new GPT partition table", CR)                  # one line changed: straight back
+        page("select another line to change it", CR, limit=60)
+        page("This cannot be undone", CR)                    # the first button is "Back"
+        page("select another line to change it", CR, limit=60)
+        page("This cannot be undone"); check(sha(hd) == blank, "the disk is untouched until the last question")
+        for k in (TAB, CR): vm.s.sendall(k.encode()); time.sleep(0.25)
+        s.wait("Creating the root filesystem", 60); vm.s.sendall(b"\r\r\r")      # impatience does not reboot
+        out = page("Remove the installation medium", limit=400); print(s.text())
+        check("ssh anna@10.0.2.77" in out and "SHA256:" in out and "http://10.0.2.77/" in out, "result page: address, ssh, host key, web", s.text())
+        for k in (TAB, TAB, CR): vm.s.sendall(k.encode()); time.sleep(0.4)
+        rc, _ = vm.done(30); check(rc == 0, "exit status")
+        vm.type("poweroff"); vm.wait("Power-Off", 60)
+    finally: vm.kill()
+    server(bus, menus=True)
+
+def options():
+    hd = disk("ins-opt", "4G"); before = sha(hd)
+    vm = live("options", hd, None)
+    try:
+        for a in ("--list-disks", "--lsit", "-x", "/dev/sda", "--config", "--config /run/x --chekc", "--check", "--progress", "--tsv", "--list --check", "--auto", "--auto /dev/sda --usr anna", "--auto /dev/sda --user"):
+            rc, out = vm.run(f"sysinstall {a}", 20)
+            check(rc == 2 and "Usage: sysinstall" in out and out.startswith("sysinstall: "), f"sysinstall {a}: {out.splitlines()[0] if out else ''}", (rc, out))
+        rc, out = vm.run("sysinstall < /dev/null", 20); check(rc == 2, "no terminal: no menus", (rc, out))
+        rc, out = vm.run("sysinstall --help", 20); check(rc == 0 and out.startswith("Usage:"), "--help", (rc, out))
+        rc, out = vm.run("sudo -u liveuser sysinstall --list-disks", 20); check(rc == 2, "the same without root", (rc, out))
+        rc, out = vm.run("sudo -u liveuser sysinstall --list", 20); check(rc == 1 and "root" in out, "--list needs root", (rc, out))
+        # Ctrl-C and Exit leave the terminal usable
+        vm.start("sysinstall"); s = Screen(vm, 80, 25); page = pages(vm, s)
+        page("before you confirm", CR); page("What to install", CTRL_C); page("Leave the installer?", TAB, CR)
+        rc, _ = vm.done(20); check(rc == 1, "Ctrl-C and Quit: status 1", rc)
+        vm.start("sysinstall"); s = Screen(vm, 80, 25); page = pages(vm, s)
+        page("before you confirm", TAB, TAB, CR)
+        rc, _ = vm.done(20); check(rc == 0, "Exit: status 0", rc)
+        out = vm.run("stty")[1]; check(" icanon" in out and " isig" in out, "the terminal is as before", out)
+        vm.run("sync")
+    finally: vm.kill()
+    check(sha(hd) == before, "the disk is unchanged, bit for bit")
+
+def screen():
+    """The same program on the framebuffer, with QEMU's keyboard."""
+    pub = key(); hd = disk("ins-screen", "4G")
+    vm = live("screen", hd, None, more=("-vga", "std", "-monitor", f"tcp:127.0.0.1:{PORT + 1},server=on,wait=off"))
+    NAMES = {"\r": "ret", "\x1b": "esc", "\t": "tab", " ": "spc", "\x15": "ctrl-u", "\x03": "ctrl-c", "UP": "up", "DOWN": "down", "PGDN": "pgdn", "END": "end", "-": "minus", ".": "dot", "/": "slash"}
+    mon = socket.create_connection(("127.0.0.1", PORT + 1)); mon.settimeout(0.3)
+    def cmd(c):
+        mon.sendall((c + "\n").encode()); time.sleep(0.08)
+        try: mon.recv(65536)
+        except OSError: pass
+    def send(k):
+        for c in ([k] if k in NAMES else k): cmd("sendkey " + (NAMES.get(c) or (f"shift-{c.lower()}" if c.isupper() else c)))
+    n = [0]
+    def shot(name): n[0] += 1; f = f"{OUT}/screen-{n[0]:02}-{name}.ppm"; cmd(f"screendump {f}"); time.sleep(0.3); print(f"        {f}")
+    try:
+        r, c = map(int, vm.run("stty size")[1].split()); check(c > 80, f"framebuffer console of {c}x{r}")
+        # the serial line shows the same; nobody answers there, so the size is the framebuffer's
+        vm.start("sysinstall"); s = Screen(vm, c, r); s.answers = False; page = pages(vm, s, send)
+        page("before you confirm"); shot("welcome"); send(CR)
+        page("What to install"); shot("profile"); send(CR)
+        page("Language of the programs", "END", "UP"); shot("language"); send("e"); send(CR)
+        page("Keyboard layout, used", CR)
+        page("Disk to install on"); shot("disk"); send(CR); page("Use this disk?"); shot("disk2"); send(CR); page("new GPT partition table", CR)
+        page("Network of the installed system"); shot("network"); send(CR)
+        page("Name of this computer", CLEAR, "box", CR)
+        page("Select a region", CR); page("Select a zone in", CR)
+        page("User name (lowercase", "anna", CR); page("Full name of anna", "Anna", CR)
+        page("Password for anna", "quiet-river.42", CR); page("The same password", "quiet-river.42"); shot("password"); send(CR)
+        page("may do everything", CR); page("log in from other computers", CR); page("Public keys that may", CR)
+        page("What should this server do", "DOWN"); shot("roles"); send(CR)
+        page("Only what the chosen services", CR); page("Look for updates", CR)
+        page("select another line to change it", limit=60); shot("summary"); send(CR); page("This cannot be undone"); shot("last"); send(TAB); send(CR)
+        s.wait("Creating the root filesystem", 60); shot("progress")
+        page("Remove the installation medium", limit=400); shot("result"); send(TAB); send(TAB); send(CR)
+        rc, _ = vm.done(30); check(rc == 0, "installed from the framebuffer console")
+        shot("after")
+        vm.type("poweroff"); vm.wait("Power-Off", 60)
+    finally: mon.close(); vm.kill()
+    fsck(hd, "after the installation")
+
+def minimal():
+    net_test.ISO = MINIMAL_ISO
+    # DHCP answers, but there is no way out: nothing can be downloaded
+    nic = ("-nic", "user,model=e1000e,restrict=on")
+    try:
+        for what, size in (("server", "4G"), ("desktop", "9G"), ("minimal", "4G")):
+            print(f"-- {what}", flush=True)
+            hd = disk("ins-minimal", size); vm = live(f"minimal-{what}", hd, None, nic)
+            try:
+                vm.start("sysinstall"); s = Screen(vm, 80, 25); page = pages(vm, s)
+                page("before you confirm the summary", CR)
+                page("What to install", *{"minimal": [], "server": ["s"], "desktop": ["j", "j"]}[what], CR)
+                page("Language of the programs", CR); page("Keyboard layout, used", CR)
+                page("Disk to install on", CR); page("Use this disk?", CR); page("new GPT partition table", CR)
+                page("Network of the installed system", CR); page("Name of this computer", CLEAR, "box", CR)
+                page("Select a region", CR); page("Select a zone in", CR)
+                page("User name (lowercase", USER, CR); page("Full name of anna", CR); page("Password for anna", PW, CR); page("The same password", PW, CR)
+                if what == "desktop": page("Log in automatically", CR)
+                page("may do everything", CR)
+                if what != "desktop":
+                    page("log in from other computers", CR)
+                    if what == "server": page("Public keys that may", CR); page("What should this server do", " ", CR)
+                else: page("in addition to those of the desktop", CR)
+                page("Only what the chosen services", CR); page("Look for updates", CR)
+                out = page("select another line to change it", CR, limit=60); print(s.text()); check(f"System {what}" in out, "summary", out)
+                page("This cannot be undone", TAB, CR)
+                out = page("Remove the installation medium", limit=400); print(s.text())
+                check(("first boot" in out) == (what != "minimal"), "the result says what is left to the first boot", out)
+                for k in (TAB, TAB, CR): vm.s.sendall(k.encode()); time.sleep(0.4)
+                check(vm.done(30)[0] == 0, "exit status"); vm.type("poweroff"); vm.wait("Power-Off", 60)
+            finally: vm.kill()
+            fsck(hd, what)
+            vm = VM(f"minimal-{what}-boot", PORT, drives(hd) + [*nic, "-smp", "2"], iso=False, mem="1G")
+            try:
+                login(vm, USER, PW); out = vm.ok("cat /etc/freetnu/profile; cat /etc/freetnu/firstboot 2>/dev/null; true", f"{what}: boots, logged in"); print(out)
+                want = {"server": ["profile server", "role ssh", "role web"], "desktop": ["profile desktop"], "minimal": ["PROFILE=minimal"]}[what]
+                check(all(w in out for w in want) and (what != "minimal" or "\nprofile" not in out), "the first boot knows what to complete", out)
+                vm.type("sudo poweroff"); vm.wait("assword", 20); vm.type(PW); vm.wait("Power-Off", 90)
+            finally: vm.kill()
+            fsck(hd, f"{what}, after the first boot")
+    finally: net_test.ISO = ISO
+
 def complete():
     pub = key(); hd = disk("ins-complete", "4G"); img = files({"server": conf(pub, roles="ssh", updates="off")})
-    progs = f"{OUT}/progs/progs.img"
+    progs = f"build/test/progs/progs.img"
     vm = VM("complete", PORT, drives(hd, img) + ["-drive", f"file={progs},format=raw,if=ide,index=3,snapshot=on", "-nic", "user,model=e1000e", "-smp", "2"], mem="2G").login()
     try:
         vm.ok("mkdir -p /mnt/d /mnt/p && mount /dev/sdb /mnt/d && mount /dev/sdc /mnt/p", "up, files mounted")
@@ -287,6 +545,7 @@ def complete():
         if not os.path.isfile(f): lost.append(name)
         elif os.path.getsize(f) != int(size) or f"{fnv(f):016x}" != want: bad.append(name)
     allowed = {"/usr/sbin/sysinstall"}      # stays behind on purpose
+    bad = [b for b in bad if b != "/usr/share/freetnu/etc.sums"]   # written anew by the installer
     check(len(sums) > 100 and set(lost) <= allowed, f"{len(sums)} files looked for, {len(lost)} left behind", lost[:20])
     check(not bad, "the same content", bad[:20])
     shutil.rmtree(out)
@@ -295,12 +554,12 @@ def complete():
 if __name__ == "__main__":
     a = sys.argv[1:]
     if "-h" in a or "--help" in a: print(__doc__); sys.exit(0)
-    for o in ("--iso", "--e2fs", "--ovmf"):
-        if o in a: i = a.index(o); globals()[o[2:].upper()] = a[i + 1]; del a[i:i + 2]
-    net_test.ISO = ISO; os.makedirs(OUT, exist_ok=True)
-    for name in a or ["refuse", "server", "powercut", "menus", "complete"]:
+    for o in ("--iso", "--minimal-iso", "--e2fs", "--ovmf"):
+        if o in a: i = a.index(o); globals()[o[2:].upper().replace("-", "_")] = a[i + 1]; del a[i:i + 2]
+    net_test.ISO, net_test.OUT = ISO, OUT; os.makedirs(OUT, exist_ok=True)
+    for name in a or ["options", "refuse", "server", "server:virtio", "server:usb", "powercut", "menus", "menus:usb", "screen", "minimal", "complete"]:
         print(f"== {name}", flush=True)
-        try: globals()[name]()
+        try: f, _, v = name.partition(":"); globals()[f](*[v] if v else [])
         except Exception as e: check(False, f"{name} stopped: {e!r}")
     print(f"\n{len(fails)} failed" if fails else "\nall passed")
     for f in fails: print("  " + f)
