@@ -1,0 +1,50 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 24, 2026
+.Dt BLUETOOTH 1
+.Os
+.Sh NAME
+.Nm bluetooth
+.Nd connect Bluetooth devices
+.Sh SYNOPSIS
+.Nm
+.Nm
+.Cm scan Op Ar seconds
+.Nm
+.Cm pair | connect | disconnect | remove
+.Ar device
+.Nm
+.Cm on | off
+.Nm
+.Cm visible Op Cm off
+.Sh DESCRIPTION
+Without arguments,
+.Nm
+shows the controller and the paired devices.
+A
+.Ar device
+is an address or a name.
+Only root and the members of the group
+.Li wheel
+may use it.
+.Bl -tag -width Ds
+.It Cm scan Op Ar seconds
+Look for devices, 12 seconds unless told otherwise, and list them.
+.It Cm pair Ar device
+Pair and connect.
+A code to type on the device, or numbers to compare, appear here.
+A paired keyboard, mouse or headset connects by itself from then on.
+.It Cm connect , disconnect Ar device
+What they say.
+.It Cm remove Ar device
+Forget the device and its key.
+.It Cm on , off
+The radio; the choice lasts across restarts.
+.It Cm visible Op Cm off
+Let other devices find this computer for 3 minutes, or stop it.
+.El
+.Sh EXAMPLES
+.Dl $ bluetooth scan
+.Dl $ bluetooth pair 'MX Keys'
+.Sh SEE ALSO
+.Xr rfkill 8 ,
+.Xr tnu-btd 8

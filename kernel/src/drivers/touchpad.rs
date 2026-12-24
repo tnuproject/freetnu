@@ -126,7 +126,7 @@ pub(super) enum Kind { Input, Output, Feature }
 
 #[derive(Clone)]
 pub(super) struct Field {
-    pub(super) kind: Kind, pub(super) rid: u8, bit: usize, size: usize, pub(super) page: u16, pub(super) usage: u16,
+    pub(super) kind: Kind, pub(super) rid: u8, bit: usize, size: usize, count: usize, pub(super) page: u16, pub(super) usage: u16,
     pub(super) lmin: i32, pub(super) lmax: i32, pmin: i32, pmax: i32, exp: i32, unit: u32, pub(super) variable: bool, pub(super) relative: bool,
     /// innermost application/logical collection (page, usage), and the finger index (PTP)
     pub(super) top: (u16, u16), finger: Option<usize>, in_finger: bool,
@@ -191,7 +191,7 @@ pub(super) fn parse_descriptor(d: &[u8]) -> Vec<Field> {
                             let n = if variable { count } else { 1 };
                             for k in 0..n {
                                 let (p, u) = if variable { list.get(k).or(list.last()).copied().unwrap_or((page, 0)) } else { list.first().copied().unwrap_or((page, 0)) };
-                                out.push(Field { kind, rid, bit: base + k * size, size: if variable { size } else { size * count }, page: p, usage: u,
+                                out.push(Field { kind, rid, bit: base + k * size, size, count: if variable { 1 } else { count }, page: p, usage: u,
                                     lmin, lmax, pmin, pmax, exp, unit, variable, relative, top: tops.last().copied().unwrap_or((0, 0)), finger, in_finger });
                             }
                         }
@@ -262,6 +262,12 @@ fn set_bits(r: &mut [u8], bit: usize, size: usize, v: u32) {
 pub(super) fn value(f: &Field, r: &[u8]) -> i32 {
     let v = get_bits(r, f.bit, f.size);
     if f.lmin < 0 && f.size < 32 && v & (1 << (f.size - 1)) != 0 { (v | !((1u32 << f.size) - 1)) as i32 } else { v as i32 }
+}
+
+/// The usages a report says are on: a bit that is set, or a list of numbers.
+pub(super) fn usages(f: &Field, r: &[u8]) -> Vec<i32> {
+    if f.variable { return if value(f, r) != 0 { alloc::vec![f.usage as i32] } else { Vec::new() }; }
+    (0..f.count.min(64)).map(|i| get_bits(r, f.bit + i * f.size, f.size) as i32).filter(|v| *v != 0 && *v >= f.lmin && *v <= f.lmax).map(|v| f.usage as i32 + v - f.lmin).collect()
 }
 
 // ------------------------------------------------------------------ the device

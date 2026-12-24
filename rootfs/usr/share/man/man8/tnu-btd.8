@@ -1,0 +1,52 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 24, 2026
+.Dt TNU-BTD 8
+.Os
+.Sh NAME
+.Nm tnu-btd
+.Nd Bluetooth
+.Sh SYNOPSIS
+.Nm
+.Op Fl -selftest
+.Sh DESCRIPTION
+.Nm
+drives a Bluetooth controller on USB.
+It is started at boot, waits for a controller, and does all of Bluetooth itself: pairing, keyboards and mice, sound for headphones and loudspeakers.
+.Xr bluetooth 1
+talks to it, and so do the programs of a desktop, by the D-Bus interface of BlueZ
+.Pq Li org.bluez .
+.Bl -tag -width Ds
+.It Keyboards and mice
+of old Bluetooth (HID) and of Low Energy (HID over GATT) become input devices through
+.Pa /dev/uhid .
+.It Headphones and loudspeakers
+(A2DP) are an output of PipeWire, which needs its package
+.Li pipewire-spa-bluez
+and chooses the codec.
+.El
+.Pp
+Not there: microphones of headsets (HFP), sending of files, a remote control's keys (AVRCP), Bluetooth networks.
+.Pp
+Most controllers in laptops need the package
+.Li bt-firmware ,
+which the desktop edition has.
+Intel's work from the Wireless-AC 8260 to the AX211 and BE200, those built into the processors with Wi-Fi 7 do not; Realtek's work; MediaTek's and Qualcomm's do not yet.
+.Bl -tag -width Ds
+.It Fl -selftest
+Check the cryptography against the values in the Bluetooth specification.
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /var/lib/tnu-btd/devices
+The paired devices and their keys, for root only.
+.It Pa /lib/firmware/intel , /lib/firmware/rtl_bt
+Firmware.
+.It Pa /run/tnu-btd.sock
+Where
+.Xr bluetooth 1
+finds it.
+.El
+.Sh SEE ALSO
+.Xr bluetooth 1 ,
+.Xr bootctl 8 ,
+.Xr rfkill 8

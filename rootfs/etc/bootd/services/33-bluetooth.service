@@ -1,0 +1,5 @@
+[Service]
+Description=Bluetooth (tnu-btd)
+Type=simple
+Restart=on-failure
+Exec=/usr/libexec/tnu-btd
