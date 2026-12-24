@@ -124,7 +124,7 @@ pub fn shrink() -> usize {
     im.bufs.drain(..n).map(|b| b.data.capacity()).sum()
 }
 
-/// For /proc/driver/bootimage: how the image is packed and used.
+/// /proc/bootimage: how the image is packed and used.
 pub fn status() -> alloc::string::String {
     let g = IMAGE.lock();
     let Some(im) = g.as_ref() else { return alloc::string::String::from("no root image\n") };
