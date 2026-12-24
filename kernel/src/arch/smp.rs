@@ -60,6 +60,8 @@ pub struct PerCpu {
     pub slice_us: u64,
     /// how long the task here may run while others wait (ms)
     pub slice_len: u32,
+    /// how often this CPU has taken the kernel lock (lockup.rs)
+    pub bkl_turn: AtomicU32,
 }
 const _: () = assert!(core::mem::offset_of!(PerCpu, bsd_curproc) == 120);
 
@@ -68,7 +70,7 @@ const fn blank() -> PerCpu {
         kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), slice_start: AtomicU32::new(0), slice_us: 0, slice_len: 10,
         cr3: AtomicU64::new(0), flush: AtomicU32::new(0), flushed: AtomicU32::new(0), empty: AtomicBool::new(false), park: AtomicBool::new(false), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
         idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0),
-        tickless_since: AtomicU64::new(0), ldt_want: AtomicU64::new(0), in_irq: 0, bsd_curproc: 0,
+        tickless_since: AtomicU64::new(0), ldt_want: AtomicU64::new(0), in_irq: 0, bsd_curproc: 0, bkl_turn: AtomicU32::new(0),
     }
 }
 
@@ -127,12 +129,23 @@ pub fn bkl_enter() {
     let c = this();
     if c.bkl_depth > 0 { c.bkl_depth += 1; return; }
     let me = c.id as u32 + 1;
+    if BKL.compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed).is_err() { bkl_wait(c, me); }
+    c.bkl_turn.store(c.bkl_turn.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
+    c.bkl_depth = 1;
+    crate::mm::heap::cpu_sync(c.id as usize);
+}
+
+/// Wait for the kernel lock, and see to it that this has an end.
+#[inline(never)]
+fn bkl_wait(c: &PerCpu, me: u32) {
+    let mut watch = crate::lockup::Watch::new();
+    let mut n = 0u32;
     while BKL.compare_exchange_weak(0, me, Ordering::Acquire, Ordering::Relaxed).is_err() {
         if c.flush.load(Ordering::Acquire) != c.flushed.load(Ordering::Relaxed) { flush_local(); }
         core::hint::spin_loop();
+        n = n.wrapping_add(1);
+        if n & 0xfff == 0 { watch.look(BKL.load(Ordering::Relaxed)); }
     }
-    c.bkl_depth = 1;
-    crate::mm::heap::cpu_sync(c.id as usize);
 }
 
 /// An exception inside the kernel that returns without having taken the lock:

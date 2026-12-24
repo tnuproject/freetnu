@@ -17,7 +17,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     let v = tf.vector;
     // TLB shootdown and halt IPIs are served without the kernel lock
     if v >= 0xF0 && v <= 0xF2 && crate::arch::smp::ipi(v) { return frame; }
-    if v == 2 { nmi(); return frame; }
+    if v == 2 { nmi(tf); return frame; }
     // the kernel loaded a selector of the user's that is not (or no longer)
     // valid: it becomes null. Before the lock, because a CPU does this while
     // another one, holding the lock, waits for it (LDT changes)
@@ -166,9 +166,9 @@ pub fn switch_from(frame: *mut TrapFrame) -> *mut TrapFrame { deliver_at(proc::s
 static NMIS: AtomicU32 = AtomicU32::new(0);
 static NMIS_REPORTED: AtomicU32 = AtomicU32::new(0);
 
-/// Nothing in FreeTNU uses NMIs. Like Linux, take one of unknown origin
-/// (a watchdog, a button, a chipset error) as a message, not as the end.
-fn nmi() { NMIS.fetch_add(1, Ordering::Relaxed); }
+/// Only lockup.rs uses NMIs. Like Linux, take one of unknown origin (a
+/// watchdog, a button, a chipset error) as a message, not as the end.
+fn nmi(tf: &mut TrapFrame) { if !crate::lockup::nmi(tf) { NMIS.fetch_add(1, Ordering::Relaxed); } }
 
 fn report_nmis() {
     let n = NMIS.load(Ordering::Relaxed);
@@ -181,7 +181,7 @@ fn report_nmis() {
 /// stack, possibly in the middle of kernel entry or exit.
 pub fn paranoid(tf: &mut TrapFrame) {
     match tf.vector {
-        2 => nmi(),
+        2 => nmi(tf),
         // The kernel sets no breakpoints and never single-steps: disarm
         // whatever is left (from the firmware) and go on
         1 => {

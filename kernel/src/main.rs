@@ -25,7 +25,7 @@ mod hardening;
 mod rng;
 mod binfmt;
 mod ptrace;
-mod seccomp;
+mod seccomp; mod lockup;
 pub mod cgroup;
 pub mod sysctl;
 pub mod kmod;
@@ -109,7 +109,7 @@ extern "C" fn kmain() -> ! {
                 });
                 fb_info = Some((w, h, f.pitch, f.address as u64 - hhdm));
                 *console::FBINFO.lock() = Some(console::FbInfo {
-                    phys: f.address as u64 - hhdm, width: w, height: h, pitch: f.pitch as usize, bpp: 32,
+                    phys: f.address as u64 - hhdm, virt: 0, width: w, height: h, pitch: f.pitch as usize, bpp: 32,
                     rshift: f.red_mask_shift, gshift: f.green_mask_shift, bshift: f.blue_mask_shift,
                 });
             }

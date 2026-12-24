@@ -71,6 +71,14 @@ const INFO: &str = "\x1b[1;36m INFO \x1b[0m";
 
 fn status(tag: &str, msg: &str) { println!("[{}] {}", tag, msg); }
 
+/// Why a service failed, as far as the last line of its log tells.
+fn last_words(u: &Unit) -> String {
+    let log = fs::read(&format!("/var/log/bootd/{}.log", u.name)).unwrap_or_default();
+    let log = String::from_utf8_lossy(&log[log.len().saturating_sub(2000)..]).into_owned();
+    let l: String = log.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().filter(|c| !c.is_control()).take(200).collect();
+    if l.is_empty() { format!(" (exit {}).", u.exit_code) } else { format!(": {}\r\n         more: bootctl logs {}", l, proto::short(&u.name)) }
+}
+
 fn load_keymap(k: &str) {
     match tnu::kbd::load(k) {
         Ok(()) => status(OK, &format!("Loaded keymap {}.", k)),
@@ -184,9 +192,14 @@ fn start(u: &mut Unit) {
             for i in 0..3 { sys::dup2(fd as i32, i); }
             if fd > 2 { sys::close(fd as i32); }
             term::set_foreground(sys::getpid());
+        } else if u.foreground {
+            // the login on the console: a session of its own too, with the
+            // console as its controlling terminal (/dev/tty: pagers, sudo)
+            sys::setsid();
+            sys::ioctl(0, 0x540E, 0); // TIOCSCTTY
+            term::set_foreground(sys::getpid());
         } else {
             sys::setpgid(0, 0);
-            if u.foreground { term::set_foreground(sys::getpid()); }
         }
         if !u.foreground {
             // background services never write on the console (it belongs to
@@ -493,7 +506,7 @@ fn main() -> i32 {
                 u.state = if u.exit_code == 0 { St::Exited } else { St::Failed };
                 u.pid = 0;
             }
-            if u.state == St::Exited { status(OK, &format!("Finished {}.", u.desc)); } else { status(FAIL, &format!("Failed to start {}.", u.desc)); }
+            if u.state == St::Exited { status(OK, &format!("Finished {}.", u.desc)); } else { status(FAIL, &format!("Failed to start {}{}", u.desc, last_words(u))); }
         } else {
             start(u);
             status(if u.state == St::Running { OK } else { FAIL }, &format!("Started {}.", u.desc));

@@ -677,6 +677,14 @@ pub fn image_of(at: u64) -> Option<(String, u64)> {
     images.iter().find(|i| at >= i.base && at < i.base + i.pages * PAGE).map(|i| (i.name.clone(), at - i.base))
 }
 
+/// The same without a copy of the name, for code that may not allocate. `f`
+/// gets None too when the list of images is in use.
+pub fn with_image<R>(at: u64, f: impl FnOnce(Option<(&str, u64)>) -> R) -> R {
+    let images = IMAGES.try_lock();
+    let i = images.as_ref().and_then(|v| v.iter().find(|i| at >= i.base && at < i.base + i.pages * PAGE));
+    f(i.map(|i| (i.name.as_str(), at - i.base)))
+}
+
 /// The end of the task `give_up` was about.
 pub extern "C" fn abandon() -> ! {
     extern "C" { fn freetnu_survived(); }

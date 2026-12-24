@@ -550,3 +550,23 @@ on the spot for the first 0.3 ms and then sleeps, 1 ms at a time.
 A driver that meets a fatal error while it attaches is not taken down again: it
 stays as it is, its interrupts and its access to memory are switched off, and the
 display stays with the firmware's framebuffer.
+
+A sleep that a signal may end is refused at once while a signal waits, also the
+one that ends the task. Linux's code asks `signal_pending_state()` in the same
+loop, so that must give the same answer: `SIGPENDING()` asks the kernel
+(`freetnu_sigpending()`), which keeps the signals; `struct proc` does not have
+them. If the two disagree, the loop never sleeps and never ends, and the kernel
+lock stays taken: up to 0.5.7 a program that was killed while it waited for the
+GPU stopped the machine.
+
+`kernel/src/lockup.rs` is there for the next mistake of this kind. A processor
+that has waited 8 seconds for one and the same holder of the lock sends it an
+NMI, and the holder's place and callers go to the log (`tools/ksymbolize.py`
+names them). When it is in a driver image on behalf of a program, that program's
+task is led out of the driver after 12 seconds and exits (a kernel thread after
+30). What the driver had begun stays half done. Work of the kernel itself is only
+reported.
+
+`tests/progs/i915test.c` has both cases (`busy`, `hang`): programs killed while
+the engine works for them, work of others beside a batch that does not end, and a
+batch that only a reset ends.

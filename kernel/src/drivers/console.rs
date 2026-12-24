@@ -126,7 +126,9 @@ pub fn write_kernel(b: &[u8]) { write_vt(0, b, false); }
 pub static GRAPHICS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
-pub struct FbInfo { pub phys: u64, pub width: usize, pub height: usize, pub pitch: usize, pub bpp: usize, pub rshift: u8, pub gshift: u8, pub bshift: u8 }
+/// (`virt`: where the kernel has it mapped, for a driver's own framebuffer: that
+/// can be in the card's window, which is not in the map of all memory; else 0)
+pub struct FbInfo { pub phys: u64, pub virt: u64, pub width: usize, pub height: usize, pub pitch: usize, pub bpp: usize, pub rshift: u8, pub gshift: u8, pub bshift: u8 }
 pub static FBINFO: Mutex<Option<FbInfo>> = Mutex::new(None);
 
 pub fn graphics() -> bool { GRAPHICS.load(core::sync::atomic::Ordering::Relaxed) }
@@ -243,7 +245,7 @@ pub fn adopt(addr: u64, width: usize, height: usize, pitch: usize) {
     // (/dev/fb0 is one contiguous piece; a scattered framebuffer has none)
     let end = crate::mm::paging::translate(crate::mm::paging::kernel_pml4(), addr + (pitch * height) as u64 - 1).unwrap_or(0);
     *FBINFO.lock() = if phys != 0 && end == phys + (pitch * height) as u64 - 1 {
-        Some(FbInfo { phys, width, height, pitch, bpp: 32, rshift: 16, gshift: 8, bshift: 0 })
+        Some(FbInfo { phys, virt: addr, width, height, pitch, bpp: 32, rshift: 16, gshift: 8, bshift: 0 })
     } else { None };
     drop(all);
     crate::tty::resized();

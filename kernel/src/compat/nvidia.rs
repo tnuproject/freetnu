@@ -270,7 +270,7 @@ pub fn report() -> String {
     GPUS.lock().iter().map(|g| {
         let mut s = format!("nvidia: {} is /dev/nvidia{} ({}), driver {}\n", g.addr, g.minor, g.name, VERSION);
         // (the line that names the failure's code comes last)
-        if let Some(l) = g.failed.as_ref().and_then(|f| f.lines().last()) { s.push_str(&format!("nvidia: {} did not start: {}\n", g.addr, l)); }
+        if let Some(l) = g.failed.as_ref().and_then(|f| f.lines().rev().find(|l| !l.starts_with("state:"))) { s.push_str(&format!("nvidia: {} did not start: {}\n", g.addr, l)); }
         s
     }).collect()
 }

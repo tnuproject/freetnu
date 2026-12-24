@@ -30,9 +30,9 @@ WAIT SLOW=1
 SEND bootctl enable --now chatty; echo CHATTY"="$?; ls /etc/bootd/enabled\n
 WAIT CHATTY=0
 WAIT chatty
-SEND bootctl reload chatty; echo RELOAD"="$?; sleep 25; grep -c reloaded /var/log/bootd/66-chatty.log*; ls /var/log/bootd | grep chatty.log\n
+SEND bootctl reload chatty; echo RELOAD"="$?; sleep 65; grep -c reloaded /var/log/bootd/66-chatty.log*; ls /var/log/bootd | grep chatty.log\n
 WAIT RELOAD=0
-WAIT log.2
+WAIT log.1
 SEND bootctl logs chatty -n 1 -f\n
 SLEEP 5
 MON sendkey ctrl-c

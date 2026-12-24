@@ -138,6 +138,9 @@ fn icr(dest: u32, low: u32) {
 pub fn send_init(dest: u32) { icr(dest, 0x4500); }
 /// Start-up IPI: run the real mode code at `page` (below 1 MiB).
 pub fn send_startup(dest: u32, page: u64) { icr(dest, 0x4600 | (page >> 12) as u32 & 0xFF); }
+/// An NMI to the CPU with local APIC id `dest`: it arrives with interrupts
+/// off too.
+pub fn send_nmi(dest: u32) { icr(dest, 1 << 14 | 4 << 8); }
 
 /// Registers of the boot processor's APIC that suspend to RAM loses.
 const SAVED: [u32; 9] = [0x80, 0xD0, 0xE0, LVT_LINT0, LVT_LINT1, 0x370, 0x340, 0x330, TMR_DIV];
