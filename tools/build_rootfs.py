@@ -195,12 +195,20 @@ X-KDE-autostart-phase=0
     # KDE's programs that carry old settings over to a new version run at the
     # first login of every user, although a new user has none (and some of them
     # crash there). What the image has counts as done; later ones run
-    # labels on icons (the battery's percentage) have a shadow, which Qt cannot
-    # draw without a graphics driver: it left the label out altogether
+    # Labels on icons (the battery's percentage, the keyboard layout) have a
+    # shadow, which Qt cannot draw without a graphics driver: it leaves the
+    # label out altogether. Plasma's label is inside a library, so the applets
+    # get one of their own.
     badge = os.path.join(STAGE, "usr/lib/qt6/qml/org/kde/plasma/workspace/components/BadgeOverlay.qml")
     if os.path.exists(badge):
-        t = open(badge).read()
-        open(badge, "w").write(t.replace("layer.enabled: true", "layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software"))
+        t = open(badge).read().replace("layer.enabled: true", "layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software")
+        for applet, page in [("battery", "CompactRepresentation.qml"), ("keyboardlayout", "main.qml")]:
+            ui = f"usr/share/plasma/plasmoids/org.kde.plasma.{applet}/contents/ui"
+            f = os.path.join(STAGE, ui, page)
+            if not os.path.exists(f): continue
+            q = open(f).read()
+            w(f"{ui}/Badge.qml", t)
+            open(f, "w").write(re.sub(r"\b(WorkspaceComponents\.)?BadgeOverlay \{", "Badge {", q))
     battery = os.path.join(STAGE, "usr/share/plasma/plasmoids/org.kde.plasma.battery/contents/config/main.xml")
     if os.path.exists(battery):
         t = open(battery).read()
