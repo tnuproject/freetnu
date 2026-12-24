@@ -104,7 +104,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 |---|---|
 | **CPU** | x86_64 with SSE2. AVX/AVX-512 state is saved with XSAVE. SMP: every CPU runs user programs (the kernel itself is serialized by one lock). |
 | **Firmware** | BIOS and UEFI (Limine). ACPI: poweroff, reboot, AML namespace, EC queries. |
-| **Graphics** | Native resolution through the firmware framebuffer, drawn by the CPU (Mesa llvmpipe/lavapipe). The kde-desktop edition also has the Intel (i915), Radeon and AMDGPU kernel drivers, from OpenBSD's port of Linux's: they are **new and not tested on real hardware yet**. If one hangs, or nobody logs in after its first start, the next boot leaves it off; *Safe graphics* in the boot menu does too. NVIDIA GPUs can be powered down, not used for drawing. See [invidio](https://github.com/tnuproject/invidio). |
+| **Graphics** | Native resolution through the firmware framebuffer, drawn by the CPU (Mesa llvmpipe/lavapipe). The kde-desktop edition also has the Intel (i915), Radeon and AMDGPU kernel drivers, from OpenBSD's port of Linux's: they are **new and not tested on real hardware yet**. If one hangs, or nobody logs in after its first start, the next boot leaves it off; *Safe graphics* in the boot menu does too. For NVIDIA GPUs from Turing (GTX 16, RTX 20) on there are NVIDIA's open kernel modules, installed by invidio together with NVIDIA's libraries: they load and look for the card in a simulation, and have **never run on a real one**; drawing on the laptop's panel through them (PRIME) is not there yet. See [invidio](https://github.com/tnuproject/invidio). |
 | **Backlight** | Intel PCH PWM (LCD) and eDP AUX DPCD (OLED). ACPI `_BCM` and brightness hotkeys. |
 | **Storage** | NVMe, AHCI (SATA SSD/HDD), USB mass storage (bulk-only SCSI), virtio-blk and virtio-scsi disks. GPT and MBR partitions. |
 | **Filesystems** | ext3/ext4 root (JBD2 journal, extents, htree directories, page cache for large files, xattrs and POSIX ACLs). FAT12/16/32 and exFAT volumes read-write with long names; ext2/ext3/ext4 volumes (USB disks, other partitions) read-only. |
@@ -257,7 +257,8 @@ are still simpler than Linux's:
   so a sleeping laptop uses more battery than under Linux. No S3, no
   hibernation.
 - **GPU acceleration is experimental.** The Intel and AMD drivers are there but
-  have not run on real hardware; there is no NVIDIA driver.
+  have not run on real hardware. NVIDIA's open kernel modules load, but have not
+  met a real card either, and cannot share pictures with another GPU yet.
 - **Filesystems.** ext4 filesystems with 64bit, flex_bg or metadata checksums
   (the `mkfs.ext4` default) are mounted read-only; inline data is not
   supported. NTFS is not supported.
