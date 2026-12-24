@@ -108,7 +108,8 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 | **Backlight** | Intel PCH PWM (LCD) and eDP AUX DPCD (OLED). ACPI `_BCM` and brightness hotkeys. |
 | **Storage** | NVMe, AHCI (SATA SSD/HDD), USB mass storage (bulk-only SCSI), virtio-blk and virtio-scsi disks. GPT and MBR partitions. |
 | **Filesystems** | ext3/ext4 root (JBD2 journal, extents, htree directories, page cache for large files, xattrs and POSIX ACLs). FAT12/16/32 and exFAT volumes read-write with long names; ext2/ext3/ext4 volumes (USB disks, other partitions) read-only. |
-| **USB** | xHCI (USB 2/3, MSI-X), hubs at any depth, HID boot keyboards and mice, mass storage, hot-plug. Every other device is reachable from user space through usbfs (`/dev/bus/usb`, libusb): fingerprint readers (libfprint/fprintd), `lsusb`, pyusb… (no isochronous transfers yet, so no webcams or USB audio). |
+| **USB** | xHCI (USB 2/3, MSI-X), hubs at any depth, HID boot keyboards and mice, mass storage, hot-plug. Every other device is reachable from user space through usbfs (`/dev/bus/usb`, libusb): fingerprint readers (libfprint/fprintd), `lsusb`, pyusb… USB audio does not work yet. |
+| **Webcams** | USB cameras (UVC 1.0 to 1.5: YUYV, NV12, MJPEG, H.264, infrared) as `/dev/video*` with the V4L2 interface. Tested with a simulated camera and Firefox, not with a real one yet. |
 | **Input** | PS/2 keyboard and mouse, USB HID, I2C HID touchpads (Windows Precision → Linux multitouch). All FreeBSD console keymaps (`keymap=`, chosen in the installer). |
 | **Wi-Fi** | OpenBSD's drivers: Intel (iwx, iwm, iwn, wpi…), Realtek (rtwn, urtwn…), Atheros (athn, ath), Ralink and MediaTek (ral, run, mwx), Broadcom (bwfm) and more, PCI and USB. WPA2-PSK. Only Intel AX201 has been used on a real computer so far. Not covered: recent Realtek chips (rtw88/rtw89), ath10k and later. |
 | **Ethernet** | All PCI Ethernet drivers of OpenBSD (Intel, Realtek, Broadcom, Marvell, Aquantia…), 30 USB adapters' drivers, virtio-net. |
@@ -262,8 +263,7 @@ are still simpler than Linux's:
 - **Filesystems.** ext4 filesystems with 64bit, flex_bg or metadata checksums
   (the `mkfs.ext4` default) are mounted read-only; inline data is not
   supported. NTFS is not supported.
-- **Devices.** No Bluetooth stack, no webcams (USB isochronous transfers and
-  V4L2 are missing) and no DSP microphones yet.
+- **Devices.** No Bluetooth stack, no USB audio and no DSP microphones yet.
 - **Wi-Fi.** WPA3 is missing, and so are the newest Realtek and Qualcomm chips.
 - **Containers.** Namespaces and overlay file systems work (bubblewrap); virtual
   network interfaces between them and control groups do not exist yet.

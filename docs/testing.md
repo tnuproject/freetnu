@@ -33,6 +33,12 @@ machine then reports `free page ... was changed`. `tests/qemu/x87cross.txt` tell
 whether a QEMU has it; the cause is the unsigned subtraction in `access_ptr()`
 in `target/i386/tcg/access.c`.
 
+`tests/qemu/devices` has devices that QEMU does not: `dev-testcam.c` is a USB
+camera whose picture `tests/progs/camera.c` can check pixel by pixel. Copy the
+file to `hw/usb/` of QEMU's sources, add it beside `dev-wacom.c` in
+`hw/usb/meson.build`, and build with `--target-list=x86_64-softmmu`. Then set
+`QEMU` as above and run `tests/qemu/camera.txt`.
+
 `tests/qemu/run.sh ISO SCRIPT [QEMU ARGS]` runs a script and keeps the log in
 `build/test`. `REPO=all` serves `universev2/out` to the guest on port 4758;
 `REPO=20` breaks the downloads after 20 packages. The first lines of each script
