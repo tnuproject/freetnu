@@ -37,12 +37,12 @@ const USAGE: &str = "Usage: sysinstall                              text menus
                   given like this: use --config
 ";
 
-fn usage(e: &str) -> i32 { eprintln!("sysinstall: {}\nTry 'sysinstall --help'.", e); 2 }
+fn usage(e: &str) -> i32 { eprintln!("sysinstall: {}\n\n{}", e, USAGE.trim_end()); 2 }
 
 fn main() -> i32 {
     let args: Vec<String> = tnu::env::args().into_iter().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") { print!("{}", USAGE); return 0; }
-    if sys::geteuid() != 0 { eprintln!("sysinstall: must be run as root (try: sudo sysinstall)"); return 1; }
+    if args.iter().any(|a| a == "--auto") { return auto(&args); }
     let (mut list, mut tsv, mut check, mut progress, mut file) = (false, false, false, false, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -52,13 +52,14 @@ fn main() -> i32 {
             "--check" => check = true,
             "--progress" => progress = true,
             "--config" => match it.next() { Some(f) => file = Some(f.clone()), None => return usage("--config needs a file") },
-            "--auto" => return auto(&args),
             x => match x.strip_prefix("--config=") { Some(f) => file = Some(String::from(f)), None => return usage(&format!("unknown option '{}'", x)) },
         }
     }
+    if list && (file.is_some() || check || progress) { return usage("--list goes with --tsv only"); }
+    if tsv && !list || file.is_none() && (check || progress) { return usage("--check and --progress go with --config, --tsv with --list"); }
+    if sys::geteuid() != 0 { eprintln!("sysinstall: must be run as root (try: sudo sysinstall)"); return 1; }
     if list { disks::list(tsv, setup::State::current().profile == "desktop"); return 0; }
     if let Some(f) = file { return from_file(&f, check, progress); }
-    if check || progress || tsv { return usage("--check and --progress go with --config, --tsv with --list"); }
     if !tnu::io::is_tty(0) || !tnu::io::is_tty(1) { return usage("the menus need a terminal"); }
     ui::run()
 }
@@ -90,6 +91,14 @@ fn fail(e: &str, progress: bool) -> i32 {
 fn auto(args: &[String]) -> i32 {
     let get = |k: &str| args.iter().position(|a| a == k).and_then(|j| args.get(j + 1)).cloned();
     let has = |k: &str| args.iter().any(|a| a == k);
+    // every word must be known here too: a mistyped option must not erase a disk
+    const VALUED: [&str; 7] = ["--auto", "--user", "--password", "--root-password", "--hostname", "--keymap", "--timezone"];
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if VALUED.contains(&a.as_str()) { if it.next().is_none() { return usage(&format!("{} needs a value", a)); } }
+        else if !["--uefi-only", "--offline-repo", "--src"].contains(&a.as_str()) { return usage(&format!("unknown option '{}'", a)); }
+    }
+    if sys::geteuid() != 0 { eprintln!("sysinstall: must be run as root (try: sudo sysinstall)"); return 1; }
     let Some(disk) = get("--auto").filter(|d| !d.starts_with("--")) else { return usage("--auto needs a disk (or 'preview')") };
     if get("--password").is_some() || get("--root-password").is_some() { eprintln!("sysinstall: warning: passwords on the command line are visible to every user; use --config FILE"); }
     let mut c = Config::new();

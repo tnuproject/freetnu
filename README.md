@@ -70,7 +70,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
    ```bash
    sudo sysinstall
    ```
-   The installed system keeps nothing of the live medium: no live user, no
+   [Its menus and unattended installations](docs/install.md). The installed system keeps nothing of the live medium: no live user, no
    installer, no "live system" notices.
 6. **Install a desktop** on a minimal or server install. The command asks
    which one, and removes it again too. The kde-desktop edition has KDE already.
@@ -157,7 +157,7 @@ flowchart TB
 | `tnu-update` | Signed OTA system updates from GitHub releases, with rollback and history |
 | `tnusnap` | System snapshots, backups and rollback |
 | `man`, `apropos` | A manual page for every command, file format and concept of the system |
-| `sysinstall` | TUI and `--auto` installer for NVMe, SATA and VirtIO disks |
+| `sysinstall` | Text menus and [unattended installation](docs/install.md) on NVMe, SATA, USB and VirtIO disks |
 | `wifi` | `scan`, `connect`, `status`, saved networks, autoconnect at boot |
 | `invidio` | (package, preinstalled on kde-desktop) GPU report, driver choice (`drivers`, `setup`, `check`), Mesa/Vulkan install, backlight, discrete GPU power |
 | `tuxjail` | Linux subsystems (Alpine, Ubuntu), with `export` of their programs to the main system |
