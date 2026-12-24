@@ -101,6 +101,8 @@ pub struct Socket {
     pub passcred: bool,
     pub peer_cred: (u32, u32, u32),
     pub peer_closed: bool,
+    /// the name of the other side, which is gone
+    pub peer_was: Option<Option<String>>,
     // AF_PACKET
     pub pkt_proto: u16,
     pub pkt_ifindex: u32,
@@ -142,7 +144,7 @@ impl NetState {
             uid, pid: 0, gid: 0, rq: VecDeque::new(), rq_bytes: 0, rcvbuf: 212_992, sndbuf: 212_992, accept_q: VecDeque::new(), backlog: 0,
             listen_parent: None, reuseaddr: false, reuseport: false, broadcast: false, bind_dev: 0, v6only: false, nodelay: false, keepalive: false, keep: tcp::Keep::default(), tcp_bufs: (0, 0), ttl: 0,
             hdrincl: false, shut_rd: false, shut_wr: false, pending_connect: false, rcvtimeo: 0, sndtimeo: 0, linger: None, pktinfo: false,
-            unix_path: None, peer: None, stream: VecDeque::new(), unix_fds: VecDeque::new(), stream_read: 0, unix_creds: VecDeque::new(), passcred: false, peer_cred: (0, 0, 0), peer_closed: false,
+            unix_path: None, peer: None, stream: VecDeque::new(), unix_fds: VecDeque::new(), stream_read: 0, unix_creds: VecDeque::new(), passcred: false, peer_cred: (0, 0, 0), peer_closed: false, peer_was: None,
             pkt_proto: 0, pkt_ifindex: 0, nl_reply: VecDeque::new(), nl_port: 0, nl_groups: 0,
         });
         match (domain, stype) {
@@ -221,11 +223,18 @@ fn close(n: &mut NetState, id: usize) -> Vec<FileRef> {
     let domain = so.domain;
     let stype = so.stype;
     let reset = so.linger == Some(0);
-    for d in so.rq.drain(..) { out.extend(d.fds); }
+    // (the messages stay for now: the other side hears that they were not read)
+    for d in so.rq.iter_mut() { out.append(&mut d.fds); }
     for v in so.unix_fds.drain(..) { out.extend(v.2); }
     let accept: Vec<usize> = so.accept_q.drain(..).collect();
     match domain {
-        Domain::Unix => { super::unix::close(n, id); }
+        Domain::Unix => {
+            for c in &accept { if let Some(s) = n.sockets.get_mut(c) {
+                for d in s.rq.iter_mut() { out.append(&mut d.fds); }
+                for v in s.unix_fds.drain(..) { out.extend(v.2); }
+            } }
+            super::unix::close(n, id, accept);
+        }
         Domain::Inet | Domain::Inet6 if stype == SOCK_STREAM => {
             // abort embryonic and unaccepted connections of a listener
             let embryos = n.tcp.half_ids(id);
@@ -459,6 +468,7 @@ pub fn sockname(s: &SocketRef, peer: bool) -> Result<Vec<u8>, i64> {
         match so.domain {
             Domain::Unix => {
                 if peer {
+                    if let (None, Some(name)) = (so.peer, &so.peer_was) { return Ok(super::unix::sockaddr(name.clone())); }
                     let p = so.peer.ok_or(ENOTCONN)?;
                     Ok(super::unix::sockaddr(n.sockets.get(&p).and_then(|p| p.unix_path.clone())))
                 } else { Ok(super::unix::sockaddr(so.unix_path.clone())) }

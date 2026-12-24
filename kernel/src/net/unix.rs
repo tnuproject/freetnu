@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 const ECONNREFUSED: i64 = -111;
 const EADDRINUSE: i64 = -98;
 const EPIPE: i64 = -32;
+const ECONNRESET: i64 = -104;
 const STREAM_CAP: usize = 256 * 1024;
 
 fn parse_path(sa: &[u8]) -> Result<String, i64> {
@@ -126,11 +127,11 @@ pub fn send(n: &mut NetState, id: usize, data: &[u8], to: Option<&[u8]>, fds: Ve
     let from = so.unix_path.clone();
     let target = match to {
         Some(t) if t.len() > 2 && stype == SOCK_DGRAM => { let p = parse_path(t)?; find_bound(n, &p).ok_or(ECONNREFUSED)? }
-        _ => match so.peer { Some(p) => p, None => return Err(if stype == SOCK_DGRAM { super::socket::EDESTADDRREQ } else { ENOTCONN }) },
+        _ => match so.peer { Some(p) => p, None => return Err(match (so.peer_closed, stype == SOCK_DGRAM) { (true, true) => ECONNREFUSED, (true, false) => EPIPE, _ => ENOTCONN }) },
     };
     crate::proc::stamp(stamp_of(target));
-    let Some(peer) = n.sockets.get_mut(&target) else { return Err(if stype == SOCK_STREAM { EPIPE } else { ECONNREFUSED }) };
-    if peer.shut_rd || peer.peer_closed && stype == SOCK_STREAM { return Err(EPIPE); }
+    let Some(peer) = n.sockets.get_mut(&target) else { return Err(if stype == SOCK_DGRAM { ECONNREFUSED } else { EPIPE }) };
+    if peer.shut_rd || peer.peer_closed && stype != SOCK_DGRAM { return Err(EPIPE); }
     if stype == SOCK_STREAM {
         let space = STREAM_CAP.saturating_sub(peer.stream.len());
         if space == 0 { return Err(EAGAIN); }
@@ -160,6 +161,7 @@ pub fn recv(n: &mut NetState, id: usize, buf: &mut [u8], flags: u32) -> Result<R
     if so.state == SoState::Listening { return Err(EINVAL); }
     if so.stype == SOCK_STREAM {
         if so.stream.is_empty() {
+            if so.error != 0 { return Err(core::mem::take(&mut so.error)); }
             if so.peer_closed || so.shut_rd { return Ok(RecvResult { n: 0, from: None, fds: Vec::new(), truncated: false, pktinfo: None, cred: None }); }
             if so.peer.is_none() { return Err(ENOTCONN); }
             return Err(EAGAIN);
@@ -185,6 +187,8 @@ pub fn recv(n: &mut NetState, id: usize, buf: &mut [u8], flags: u32) -> Result<R
         return Ok(RecvResult { n: k as i64, from: None, fds, truncated: false, pktinfo: None, cred: cred.map(|c| c.1) });
     }
     let Some(d) = (if peek { so.rq.front().map(|d| Datagram { from: d.from, data: d.data.clone(), fds: Vec::new(), ifindex: d.ifindex, dst: d.dst, unix: d.unix.clone() }) } else { so.rq.pop_front() }) else {
+        if so.error != 0 { return Err(core::mem::take(&mut so.error)); }
+        if so.stype != SOCK_DGRAM && so.peer.is_none() && !so.peer_closed { return Err(ENOTCONN); }
         if so.peer_closed && so.stype != SOCK_DGRAM { return Ok(RecvResult { n: 0, from: None, fds: Vec::new(), truncated: false, pktinfo: None, cred: None }); }
         return Err(EAGAIN);
     };
@@ -229,18 +233,23 @@ pub fn shutdown_write(n: &mut NetState, id: usize) {
     if let Some(p) = peer { if let Some(ps) = n.sockets.get_mut(&p) { ps.peer_closed = true; } }
 }
 
-pub fn close(n: &mut NetState, id: usize) {
-    let (peer, path, accept) = match n.sockets.get_mut(&id) {
-        Some(s) => (s.peer, s.unix_path.clone(), core::mem::take(&mut s.accept_q)),
+/// `accept`: connections to it that nobody took.
+pub fn close(n: &mut NetState, id: usize, accept: Vec<usize>) {
+    let (peer, path, unread) = match n.sockets.get_mut(&id) {
+        Some(s) => (s.peer, s.unix_path.clone(), !s.stream.is_empty() || !s.rq.is_empty()),
         None => return,
     };
     if let Some(p) = peer {
-        if let Some(ps) = n.sockets.get_mut(&p) { ps.peer_closed = true; if ps.stype != SOCK_DGRAM { ps.peer = None; } }
+        if let Some(ps) = n.sockets.get_mut(&p) {
+            ps.peer_closed = true;
+            // it still knows who it was, and hears if something was not read
+            if ps.stype != SOCK_DGRAM { ps.peer = None; ps.peer_was = Some(path.clone()); if unread { ps.error = ECONNRESET; } }
+        }
     }
     // unaccepted connections of a listener
     for c in accept {
         let cp = n.sockets.get(&c).and_then(|s| s.peer);
-        if let Some(cp) = cp { if let Some(s) = n.sockets.get_mut(&cp) { s.peer_closed = true; s.peer = None; } }
+        if let Some(cp) = cp { if let Some(s) = n.sockets.get_mut(&cp) { s.peer_closed = true; s.peer = None; s.peer_was = Some(path.clone()); s.error = ECONNRESET; } }
         n.sockets.remove(&c);
     }
     // a listening/bound socket leaves its filesystem entry behind (like Unix);
@@ -249,7 +258,6 @@ pub fn close(n: &mut NetState, id: usize) {
     if is_listener {
         for s in n.sockets.values_mut() { if s.peer == Some(id) { s.peer = None; s.peer_closed = true; } }
     }
-    let _ = path;
 }
 
 fn stamp_of(id: usize) -> u16 { crate::proc::stamp_of((id as u64) << 1 | 1) }

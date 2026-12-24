@@ -5,8 +5,9 @@ SEND root\n
 WAIT assword
 SEND freetnu\n
 WAIT #
-SEND mkdir -p /mnt/p; mount /dev/sda /mnt/p; dmesg | grep tsc:; /mnt/p/clocks; echo E"ND"\n
+SEND mkdir -p /mnt/p; mount /dev/sda /mnt/p; dmesg | grep tsc:; /mnt/p/clocks; /mnt/p/unixend; echo E"ND"\n
 WAIT CLOCKS-OK
+WAIT UNIXEND-OK
 WAIT END
 SEND poweroff\n
 SLEEP 2
