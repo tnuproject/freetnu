@@ -495,7 +495,7 @@ def minimal():
             try:
                 vm.start("sysinstall"); s = Screen(vm, 80, 25); page = pages(vm, s)
                 page("before you confirm the summary", CR)
-                page("What to install", *{"minimal": [], "server": ["s"], "desktop": ["d"]}[what], CR)
+                page("What to install", *{"minimal": [], "server": ["s"], "desktop": ["k"]}[what], CR)
                 page("Language of the programs", CR); page("Keyboard layout, used", CR)
                 page("Disk to install on", CR); page("Use this disk?", CR); page("new GPT partition table", CR)
                 page("Network of the installed system", CR); page("Name of this computer", CLEAR, "box", CR)
