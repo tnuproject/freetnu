@@ -1,0 +1,12 @@
+# The kernel's file system code, built for the machine you work on: it runs on
+# image files, which the usual tools (mke2fs, e2fsck, ...) make and check.
+[package]
+name = "hostfs"
+version = "0.1.0"
+edition = "2021"
+
+
+[profile.dev]
+opt-level = 1
+
+[workspace]

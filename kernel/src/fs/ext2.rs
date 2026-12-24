@@ -1,19 +1,22 @@
-//! ext3/ext4: the on-disk format of FreeTNU's root filesystem.
+//! ext2, ext3 and ext4: FreeTNU's root filesystem and the disks of others.
 //!
-//! A standard ext2 revision 1 filesystem (4 KiB blocks, 256-byte inodes,
-//! sparse superblocks, uninit_bg group checksums) with an ext3 journal
-//! (JBD2, inode 8) and the ext4 features FreeTNU writes: extent-mapped files
-//! (new installations; block-mapped files of older ones keep working),
-//! extended attributes (in the inode and in an attribute block; POSIX ACLs
-//! in ext4's compact format), large files, htree directories (dir_index:
-//! a directory of more than one block gets a hash index, rebuilt whenever
-//! FreeTNU rewrites the directory; half-MD4, TEA and legacy hashes, one or
-//! two index levels).
-//! Linux, e2fsck, debugfs and dumpe2fs read and check it.
+//! What `mkfs.ext4` makes by default is read and written: extent-mapped and
+//! block-mapped files, 64-bit group descriptors, flexible block groups,
+//! meta block groups, checksums of all metadata (crc32c; crc16 of the
+//! descriptors in older ones), a journal (JBD2), hashed directories (rebuilt
+//! whenever the directory is rewritten; half-MD4, TEA and legacy hashes, one
+//! or two index levels), small files and directories kept in the inode
+//! (written back to blocks when they change), extended attributes (in the
+//! inode and in an attribute block; POSIX ACLs in ext4's compact format),
+//! large files, and the lists of deleted files that were still open when the
+//! power failed. Linux, e2fsck, debugfs and dumpe2fs read and check it.
 //!
-//! Filesystems with features FreeTNU cannot update consistently (64-bit
-//! descriptors, flex_bg, metadata checksums: a default `mkfs.ext4`) are
-//! mounted read-only.
+//! What FreeTNU itself makes (`mkfs`) is a plainer one: 4 KiB blocks,
+//! 256-byte inodes, extents, crc16 descriptors, a journal.
+//!
+//! Filesystems with features FreeTNU cannot update consistently (clusters
+//! of blocks, quotas, encryption, case folding, multi-mount protection,
+//! attributes in inodes of their own) are mounted read-only.
 //!
 //! Consistency follows ext3's "ordered" mode, with copy-on-write for file
 //! data: changed data blocks are written to newly allocated blocks first, then every metadata block changed since the last commit
@@ -50,6 +53,13 @@ pub const FT_DIR: u8 = 2;
 pub const FT_SYMLINK: u8 = 7;
 
 const COMPAT_HAS_JOURNAL: u32 = 0x4;
+const COMPAT_SPARSE_SUPER2: u32 = 0x200;
+const COMPAT_ORPHAN_FILE: u32 = 0x1000;
+const INCOMPAT_META_BG: u32 = 0x10;
+const INCOMPAT_EA_INODE: u32 = 0x400;
+const INCOMPAT_INLINE_DATA: u32 = 0x8000;
+const RO_METADATA_CSUM: u32 = 0x400;
+const RO_ORPHAN_PRESENT: u32 = 0x10000;
 const COMPAT_EXT_ATTR: u32 = 0x8;
 const COMPAT_DIR_INDEX: u32 = 0x20;
 const INCOMPAT_FILETYPE: u32 = 0x2;
@@ -70,10 +80,13 @@ const RO_DIR_NLINK: u32 = 0x20;
 const RO_EXTRA_ISIZE: u32 = 0x40;
 /// Features FreeTNU reads (any other incompatible feature: no mount).
 const INCOMPAT_READ: u32 = INCOMPAT_FILETYPE | INCOMPAT_RECOVER | INCOMPAT_EXTENTS | INCOMPAT_64BIT | INCOMPAT_MMP
-    | INCOMPAT_FLEX_BG | INCOMPAT_CSUM_SEED | INCOMPAT_LARGEDIR | INCOMPAT_ENCRYPT | INCOMPAT_CASEFOLD;
+    | INCOMPAT_FLEX_BG | INCOMPAT_CSUM_SEED | INCOMPAT_LARGEDIR | INCOMPAT_ENCRYPT | INCOMPAT_CASEFOLD | INCOMPAT_META_BG
+    | INCOMPAT_EA_INODE | INCOMPAT_INLINE_DATA;
 /// Features FreeTNU also writes (any other feature: read-only mount).
-const INCOMPAT_WRITE: u32 = INCOMPAT_FILETYPE | INCOMPAT_RECOVER | INCOMPAT_EXTENTS;
-const RO_WRITE: u32 = RO_SPARSE_SUPER | RO_LARGE_FILE | RO_HUGE_FILE | RO_GDT_CSUM | RO_DIR_NLINK | RO_EXTRA_ISIZE;
+const INCOMPAT_WRITE: u32 = INCOMPAT_FILETYPE | INCOMPAT_RECOVER | INCOMPAT_EXTENTS | INCOMPAT_64BIT | INCOMPAT_FLEX_BG
+    | INCOMPAT_CSUM_SEED | INCOMPAT_LARGEDIR | INCOMPAT_META_BG | INCOMPAT_INLINE_DATA;
+const RO_WRITE: u32 = RO_SPARSE_SUPER | RO_LARGE_FILE | RO_HUGE_FILE | RO_GDT_CSUM | RO_DIR_NLINK | RO_EXTRA_ISIZE
+    | RO_METADATA_CSUM | RO_ORPHAN_PRESENT;
 const EXT_MAGIC_TREE: u16 = 0xF30A;
 const XATTR_MAGIC: u32 = 0xEA02_0000;
 const PAGE: usize = 4096;
@@ -81,6 +94,9 @@ const BG_INODE_UNINIT: u16 = 1;
 const BG_BLOCK_UNINIT: u16 = 2;
 const INDEX_FL: u32 = 0x1000;
 const EXTENTS_FL: u32 = 0x80000;
+const HUGE_FILE_FL: u32 = 0x40000;
+const INLINE_FL: u32 = 0x1000_0000;
+const ORPHAN_MAGIC: u32 = 0x0b10_ca04;
 
 #[inline] fn le16(b: &[u8], o: usize) -> u16 { u16::from_le_bytes([b[o], b[o + 1]]) }
 #[inline] fn le32(b: &[u8], o: usize) -> u32 { u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) }
@@ -97,6 +113,39 @@ fn crc16(mut crc: u16, data: &[u8]) -> u16 {
     }
     crc
 }
+
+/// CRC-32C (Castagnoli), as ext4 uses it: no inversion at either end.
+fn crc32c(mut crc: u32, data: &[u8]) -> u32 {
+    const fn table() -> [[u32; 256]; 8] {
+        let mut t = [[0u32; 256]; 8];
+        let mut i = 0;
+        while i < 256 {
+            let mut c = i as u32;
+            let mut k = 0;
+            while k < 8 { c = if c & 1 != 0 { c >> 1 ^ 0x82F6_3B78 } else { c >> 1 }; k += 1; }
+            t[0][i] = c;
+            i += 1;
+        }
+        let mut n = 1;
+        while n < 8 {
+            let mut i = 0;
+            while i < 256 { let c = t[n - 1][i]; t[n][i] = c >> 8 ^ t[0][(c & 0xff) as usize]; i += 1; }
+            n += 1;
+        }
+        t
+    }
+    static T: [[u32; 256]; 8] = table();
+    let mut it = data.chunks_exact(8);
+    for w in &mut it {
+        let a = crc ^ le32(w, 0);
+        crc = T[7][(a & 0xff) as usize] ^ T[6][(a >> 8 & 0xff) as usize] ^ T[5][(a >> 16 & 0xff) as usize] ^ T[4][(a >> 24) as usize]
+            ^ T[3][w[4] as usize] ^ T[2][w[5] as usize] ^ T[1][w[6] as usize] ^ T[0][w[7] as usize];
+    }
+    for &b in it.remainder() { crc = crc >> 8 ^ T[0][((crc ^ b as u32) & 0xff) as usize]; }
+    crc
+}
+
+const BAD_SUPER: &str = "the superblock's checksum is wrong (run e2fsck)";
 
 fn sparse_group(g: u32) -> bool {
     if g <= 1 { return true; }
@@ -135,8 +184,10 @@ impl Inode {
     pub fn set_times(&mut self, t: u32) { put32(&mut self.raw, 8, t); put32(&mut self.raw, 12, t); put32(&mut self.raw, 16, t); }
     pub fn links(&self) -> u16 { le16(&self.raw, 26) }
     pub fn set_links(&mut self, n: u16) { put16(&mut self.raw, 26, n) }
-    fn blocks512(&self) -> u32 { le32(&self.raw, 28) }
-    fn add_blocks512(&mut self, d: i64) { let v = (self.blocks512() as i64 + d).max(0) as u32; put32(&mut self.raw, 28, v) }
+    /// Space it takes, in sectors.
+    fn blocks512(&self) -> u64 { le32(&self.raw, 28) as u64 | (le16(&self.raw, 116) as u64) << 32 }
+    fn set_blocks512(&mut self, v: u64) { put32(&mut self.raw, 28, v as u32); put16(&mut self.raw, 116, (v >> 32) as u16); }
+    fn add_blocks512(&mut self, d: i64) { let v = (self.blocks512() as i64 + d).max(0) as u64; self.set_blocks512(v) }
     fn flags(&self) -> u32 { le32(&self.raw, 32) }
     fn set_flags(&mut self, f: u32) { put32(&mut self.raw, 32, f) }
     fn block(&self, i: usize) -> u32 { le32(&self.raw, 40 + 4 * i) }
@@ -144,7 +195,7 @@ impl Inode {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Gd { bb: u32, ib: u32, it: u32, free_b: u32, free_i: u32, dirs: u32, flags: u16, unused: u32 }
+struct Gd { bb: u32, ib: u32, it: u32, free_b: u32, free_i: u32, dirs: u32, flags: u16, unused: u32, /** checksums of the two bitmaps */ bbc: u32, ibc: u32 }
 
 struct Journal { map: Vec<u32>, maxlen: u32, first: u32, seq: u32 }
 
@@ -168,7 +219,14 @@ pub struct Fs {
     first_ino: u32,
     sb: Vec<u8>,
     sb_dirty: bool,
+    /// the descriptors have a checksum (and groups may be uninitialised)
     csum: bool,
+    /// all metadata has one: crc32c, started with this
+    seed: Option<u32>,
+    /// bitmaps changed since the last commit, by group
+    touched: BTreeSet<u32>,
+    /// the superblock was read half written: the journal has to have a copy
+    torn: bool,
     filetype: bool,
     uuid: [u8; 16],
     cache: BTreeMap<u32, Vec<u8>>,
@@ -276,12 +334,13 @@ impl Fs {
         let incompat = le32(&sb, 96);
         let ro = le32(&sb, 100);
         if incompat & !INCOMPAT_READ != 0 {
-            return Err("unsupported ext4 features (inline_data, meta_bg, journal device or compression)");
+            return Err("unsupported ext4 features (a journal device, or compression)");
         }
-        let read_only = incompat & !INCOMPAT_WRITE != 0 || ro & !RO_WRITE != 0;
+        let own_journal = le32(&sb, 92) & COMPAT_HAS_JOURNAL == 0 || le32(&sb, 224) == JOURNAL_INO;
+        let read_only = incompat & !INCOMPAT_WRITE != 0 || ro & !RO_WRITE != 0 || !own_journal || block::read_only(dev);
         if incompat & INCOMPAT_64BIT != 0 && le32(&sb, 0x150) != 0 { return Err("filesystem larger than 16 TiB"); }
         let desc = if incompat & INCOMPAT_64BIT != 0 { (le16(&sb, 254) as usize).max(32) } else { 32 };
-        if desc > 1024 || desc & (desc - 1) != 0 { return Err("bad group descriptor size"); }
+        if desc != 32 && desc != 64 { return Err("bad group descriptor size"); }
         let blocks = le32(&sb, 4);
         let first_data = le32(&sb, 20);
         let bpg = le32(&sb, 32);
@@ -289,7 +348,23 @@ impl Fs {
         if bpg == 0 || ipg == 0 || bpg as usize > bs * 8 || ipg as usize > bs * 8 { return Err("corrupt superblock"); }
         let isz = if rev >= 1 { le16(&sb, 88) as usize } else { 128 };
         if isz < 128 || isz > bs || isz & (isz - 1) != 0 { return Err("bad inode size"); }
-        let groups = (blocks - first_data + bpg - 1) / bpg;
+        if blocks <= first_data { return Err("corrupt superblock"); }
+        let groups = (blocks - first_data).div_ceil(bpg);
+        let all_csum = ro & RO_METADATA_CSUM != 0;
+        let sealed = |sb: &[u8]| crc32c(!0, &sb[..0x3FC]) == le32(sb, 0x3FC);
+        let mut torn = false;
+        if all_csum && !sealed(&sb) {
+            // Power failed while it was written, on a disk that writes less of
+            // it at once: either only the mark is of another time, or the
+            // journal has a good copy.
+            let marked = incompat & INCOMPAT_RECOVER != 0;
+            put32(&mut sb, 96, incompat ^ INCOMPAT_RECOVER);
+            if !sealed(&sb) {
+                if !marked { return Err(BAD_SUPER); }
+                torn = true;
+            }
+            put32(&mut sb, 96, incompat | INCOMPAT_RECOVER);
+        }
         let gdt_blocks = (groups as usize * desc + bs - 1) / bs;
         let mut uuid = [0u8; 16];
         uuid.copy_from_slice(&sb[104..120]);
@@ -302,10 +377,12 @@ impl Fs {
             dev, bs, blocks, first_data, bpg, ipg, isz, groups, gdt_blocks: gdt_blocks as u32, gd: Vec::new(), gd_dirty: false,
             free_blocks: le32(&sb, 12) as u64, free_inodes: le32(&sb, 16), inodes: le32(&sb, 0),
             first_ino: if rev >= 1 { le32(&sb, 84) } else { 11 }, sb, sb_dirty: false,
-            csum: ro & RO_GDT_CSUM != 0, filetype: incompat & INCOMPAT_FILETYPE != 0, uuid,
+            csum: all_csum || ro & RO_GDT_CSUM != 0,
+            seed: all_csum.then(|| if incompat & INCOMPAT_CSUM_SEED != 0 { 0 } else { crc32c(!0, &uuid) }), touched: BTreeSet::new(), torn, filetype: incompat & INCOMPAT_FILETYPE != 0, uuid,
             cache: BTreeMap::new(), dirty: BTreeSet::new(), pending_free: Vec::new(), journal: None, last_dir_group: 0, label,
             ro: read_only, desc, extents: incompat & INCOMPAT_EXTENTS != 0, last_read: (0, 0),
         };
+        if fs.seed.is_some() && incompat & INCOMPAT_CSUM_SEED != 0 { fs.seed = Some(le32(&fs.sb, 0x270)); }
         fs.read_gdt()?;
         if le32(&fs.sb, 92) & COMPAT_HAS_JOURNAL != 0 && le32(&fs.sb, 224) == JOURNAL_INO {
             if !fs.ro {
@@ -318,6 +395,12 @@ impl Fs {
         fs.free_blocks = fs.gd.iter().map(|g| g.free_b as u64).sum();
         fs.free_inodes = fs.gd.iter().map(|g| g.free_i).sum();
         if !fs.ro {
+            if let Err(e) = fs.finish_deletes() {
+                crate::klog!("ext4: {}: files deleted while open: {} (run e2fsck)", block::name(dev), e);
+                fs.ro = true;
+            }
+        }
+        if !fs.ro {
             let mc = le16(&fs.sb, 52);
             put16(&mut fs.sb, 52, mc.wrapping_add(1));
             put32(&mut fs.sb, 44, crate::time::now() as u32);
@@ -326,22 +409,108 @@ impl Fs {
         Ok(fs)
     }
 
+    /// Does group `g` begin with a copy of the superblock?
+    fn has_super(&self, g: u32) -> bool {
+        if le32(&self.sb, 92) & COMPAT_SPARSE_SUPER2 != 0 { return g == 0 || g == le32(&self.sb, 0x24C) || g == le32(&self.sb, 0x250); }
+        le32(&self.sb, 100) & RO_SPARSE_SUPER == 0 || sparse_group(g)
+    }
+    /// From this block of descriptors on they lie in the groups they
+    /// describe (meta block groups).
+    fn first_meta(&self) -> u32 { if le32(&self.sb, 96) & INCOMPAT_META_BG != 0 { le32(&self.sb, 0x104) } else { u32::MAX } }
+    fn group_start(&self, g: u32) -> u32 { self.first_data + g * self.bpg }
+
+    /// Where block `n` of the group descriptor table is.
+    fn gdt_loc(&self, n: u32) -> u32 {
+        if n < self.first_meta() { return self.first_data + 1 + n; }
+        let g = n * (self.bs / self.desc) as u32;
+        self.group_start(g) + self.has_super(g) as u32
+    }
+
+    /// Blocks at the start of group `g` for the superblock and descriptors.
+    fn base_meta(&self, g: u32) -> u32 {
+        let per = (self.bs / self.desc) as u32;
+        let sup = self.has_super(g) as u32;
+        if g / per < self.first_meta() {
+            if sup == 0 { return 0; }
+            return 1 + self.gdt_blocks.min(self.first_meta()) + le16(&self.sb, 206) as u32;
+        }
+        sup + matches!(g % per, 0 | 1) as u32 + (g % per == per - 1) as u32
+    }
+
     /// Read the group descriptor table.
     fn read_gdt(&mut self) -> R<()> {
-        let mut gdt = vec![0u8; self.gdt_blocks as usize * self.bs];
-        self.rd(self.first_data + 1, &mut gdt)?;
         let ds = self.desc;
+        let mut blk = vec![0u8; self.bs];
+        let per = self.bs / ds;
         self.gd.clear();
         for g in 0..self.groups as usize {
-            let d = &gdt[g * ds..g * ds + ds];
+            if g % per == 0 { self.rd(self.gdt_loc((g / per) as u32), &mut blk)?; }
+            let d = &blk[g % per * ds..(g % per + 1) * ds];
             if ds >= 64 && (le32(d, 0x20) | le32(d, 0x24) | le32(d, 0x28)) != 0 { return Err("group metadata past 16 TiB"); }
             let hi = |o: usize| if ds >= 64 { (le16(d, o) as u32) << 16 } else { 0 };
             let gd = Gd { bb: le32(d, 0), ib: le32(d, 4), it: le32(d, 8), free_b: le16(d, 12) as u32 | hi(0x2C), free_i: le16(d, 14) as u32 | hi(0x2E),
-                dirs: le16(d, 16) as u32 | hi(0x30), flags: le16(d, 18), unused: le16(d, 28) as u32 | hi(0x32) };
+                dirs: le16(d, 16) as u32 | hi(0x30), flags: le16(d, 18), unused: le16(d, 28) as u32 | hi(0x32),
+                bbc: le16(d, 0x18) as u32 | hi(0x38), ibc: le16(d, 0x1A) as u32 | hi(0x3A) };
             if gd.bb >= self.blocks || gd.ib >= self.blocks || gd.it >= self.blocks { return Err("corrupt group descriptor"); }
+            if self.csum && self.gd_csum(g as u32, d) != le16(d, 30) { return Err("a group descriptor's checksum is wrong (run e2fsck)"); }
             self.gd.push(gd);
         }
         Ok(())
+    }
+
+    /// The checksum of a descriptor.
+    fn gd_csum(&self, g: u32, d: &[u8]) -> u16 {
+        if let Some(seed) = self.seed {
+            let c = crc32c(crc32c(seed, &g.to_le_bytes()), &d[..30]);
+            return crc32c(crc32c(c, &[0, 0]), &d[32..]) as u16;
+        }
+        let c = crc16(crc16(crc16(0xffff, &self.uuid), &g.to_le_bytes()), &d[..30]);
+        crc16(c, &d[32..])
+    }
+
+    // ------------------------------------------------------------ checksums
+
+    /// What the checksums of everything that belongs to an inode start with.
+    fn inode_seed(&self, ino: u32, i: &Inode) -> Option<u32> {
+        self.seed.map(|s| crc32c(crc32c(s, &ino.to_le_bytes()), &i.raw[100..104]))
+    }
+
+    /// Bytes of a directory block for entries: the last 12 may hold a checksum.
+    fn dir_room(&self) -> usize { if self.seed.is_some() { self.bs - 12 } else { self.bs } }
+
+    /// Put its checksum into a directory block (`nodes`: an htree's index
+    /// block, whose entries begin at `at`).
+    fn seal_dir(&self, seed: Option<u32>, blk: &mut [u8], at: Option<usize>) {
+        let Some(seed) = seed else { return };
+        match at {
+            None => {
+                let t = self.bs - 12;
+                blk[t..].fill(0);
+                put16(blk, t + 4, 12);
+                blk[t + 7] = 0xDE;
+                let c = crc32c(seed, &blk[..t]);
+                put32(blk, t + 8, c);
+            }
+            Some(at) => {
+                let (limit, count) = (le16(blk, at) as usize, le16(blk, at + 2) as usize);
+                let t = at + limit * 8;
+                put32(blk, t, 0);
+                let c = crc32c(crc32c(crc32c(seed, &blk[..at + count * 8]), &[0; 4]), &[0; 4]);
+                put32(blk, t + 4, c);
+            }
+        }
+    }
+
+    /// ... and into a block of an extent tree.
+    fn seal_ext(&mut self, seed: Option<u32>, b: u32) {
+        let (Some(seed), Some(blk)) = (seed, self.cache.get_mut(&b)) else { return };
+        let t = 12 + 12 * le16(blk, 4) as usize;
+        let c = crc32c(seed, &blk[..t]);
+        put32(blk, t, c);
+    }
+
+    fn seal_super(&mut self) {
+        if self.seed.is_some() { let c = crc32c(!0, &self.sb[..0x3FC]); put32(&mut self.sb, 0x3FC, c); }
     }
 
     // ------------------------------------------------------------ inodes
@@ -357,15 +526,73 @@ impl Fs {
     pub fn read_inode(&mut self, ino: u32) -> R<Inode> {
         let (b, o) = self.inode_loc(ino)?;
         let isz = self.isz;
-        let blk = self.get(b)?;
-        Ok(Inode { raw: blk[o..o + isz].to_vec() })
+        let mut i = Inode { raw: self.get(b)?[o..o + isz].to_vec() };
+        if i.flags() & HUGE_FILE_FL != 0 {
+            // its space is counted in blocks: in sectors from here on
+            let n = i.blocks512() * (self.bs / 512) as u64;
+            i.set_blocks512(n);
+            let f = i.flags() & !HUGE_FILE_FL;
+            i.set_flags(f);
+        }
+        Ok(i)
     }
 
     pub fn write_inode(&mut self, ino: u32, i: &Inode) -> R<()> {
         let (b, o) = self.inode_loc(ino)?;
         let isz = self.isz;
-        let blk = self.get_mut(b)?;
-        blk[o..o + isz].copy_from_slice(&i.raw[..isz]);
+        let mut raw = i.raw[..isz].to_vec();
+        if let Some(seed) = self.inode_seed(ino, i) {
+            let hi = isz > 128 && le16(&raw, 128) >= 4;
+            put16(&mut raw, 124, 0);
+            if hi { put16(&mut raw, 130, 0); }
+            let c = crc32c(seed, &raw);
+            put16(&mut raw, 124, c as u16);
+            if hi { put16(&mut raw, 130, (c >> 16) as u16); }
+        }
+        self.get_mut(b)?[o..o + isz].copy_from_slice(&raw);
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ data in the inode
+
+    fn is_inline(i: &Inode) -> bool { i.flags() & INLINE_FL != 0 }
+
+    /// The attribute "system.data", which holds what does not fit into the
+    /// 60 bytes of the block map: where it is in the inode.
+    fn inline_rest(&self, i: &Inode) -> Option<(usize, usize)> {
+        let b = self.ibody(i)?;
+        if le32(&i.raw, b) != XATTR_MAGIC { return None; }
+        let mut o = b + 4;
+        while o + 16 <= self.isz && le32(&i.raw, o) != 0 {
+            let nl = i.raw[o] as usize;
+            if i.raw[o + 1] == 7 && nl == 4 && o + 20 <= self.isz && &i.raw[o + 16..o + 20] == b"data" {
+                let (at, len) = (b + 4 + le16(&i.raw, o + 2) as usize, le32(&i.raw, o + 8) as usize);
+                return (at + len <= self.isz).then_some((at, len));
+            }
+            o += (16 + nl + 3) & !3;
+        }
+        None
+    }
+
+    fn inline_data(&self, i: &Inode) -> Vec<u8> {
+        let mut d = i.raw[40..100].to_vec();
+        if let Some((at, len)) = self.inline_rest(i) { d.extend_from_slice(&i.raw[at..at + len]); }
+        d.resize(i.size() as usize, 0);
+        d
+    }
+
+    /// The inode shall keep its data in blocks from now on (none yet).
+    fn uninline(&mut self, ino: u32, i: &mut Inode) -> R<()> {
+        if !Self::is_inline(i) { return Ok(()); }
+        let keep = self.read_xattrs(ino)?;
+        i.raw[40..100].fill(0);
+        let f = i.flags() & !INLINE_FL;
+        i.set_flags(f);
+        if self.extents { ext_root_init(i); }
+        i.set_size(0);
+        if let Some(b) = self.ibody(i) { let isz = self.isz; i.raw[b..isz].fill(0); }
+        self.write_inode(ino, i)?;
+        if !keep.is_empty() { self.write_xattrs(ino, &keep)?; *i = self.read_inode(ino)?; }
         Ok(())
     }
 
@@ -465,12 +692,13 @@ impl Fs {
     }
 
     /// Free every block of `ino` from logical block `keep` on.
-    fn truncate(&mut self, ino: &mut Inode, keep: u32) -> R<()> {
+    fn truncate(&mut self, num: u32, ino: &mut Inode, keep: u32) -> R<()> {
+        if Self::is_inline(ino) { return Ok(()); }
         if is_ext(ino) {
             let (mut exts, tree) = self.ext_list(ino)?;
             let goal = exts.first().map_or(0, |e| e.p);
             self.ext_cut(ino, &mut exts, keep);
-            return self.ext_store(ino, exts, &tree, goal);
+            return self.ext_store(num, ino, exts, &tree, goal);
         }
         for i in 0..12 {
             if i as u32 >= keep && ino.block(i) != 0 {
@@ -600,7 +828,8 @@ impl Fs {
     /// Write `exts` as the inode's extent tree (the old tree blocks are
     /// freed and a new tree is built: depth 0 up to 4 extents, then leaf and
     /// index blocks of (block size - 12) / 12 entries).
-    fn ext_store(&mut self, ino: &mut Inode, exts: Vec<Ext>, old_tree: &[u32], goal: u32) -> R<()> {
+    fn ext_store(&mut self, num: u32, ino: &mut Inode, exts: Vec<Ext>, old_tree: &[u32], goal: u32) -> R<()> {
+        let seed = self.inode_seed(num, ino);
         let unit = (self.bs / 512) as i64;
         for &b in old_tree { self.free_block(b); ino.add_blocks512(-unit); }
         let mut m: Vec<Ext> = Vec::with_capacity(exts.len());
@@ -653,6 +882,7 @@ impl Fs {
             let d = self.set_new(b);
             header(d, chunk.len(), per, 0);
             for (k, e) in chunk.iter().enumerate() { leaf_entry(d, 12 + 12 * k, e); }
+            self.seal_ext(seed, b);
             items.push((chunk[0].l, b));
         }
         let mut depth = 1u16;
@@ -665,6 +895,7 @@ impl Fs {
                 let d = self.set_new(b);
                 header(d, chunk.len(), per, depth);
                 for (k, &(l, c)) in chunk.iter().enumerate() { put32(d, 12 + 12 * k, l); put32(d, 16 + 12 * k, c); }
+                self.seal_ext(seed, b);
                 up.push((chunk[0].0, b));
             }
             items = up;
@@ -679,7 +910,7 @@ impl Fs {
 
     /// Physical blocks for the logical blocks `ls` (sorted), allocating
     /// holes (near `goal`) and turning unwritten extents into written ones.
-    fn map_alloc(&mut self, ino: &mut Inode, ls: &[u32], goal: u32) -> R<Vec<u32>> {
+    fn map_alloc(&mut self, num: u32, ino: &mut Inode, ls: &[u32], goal: u32) -> R<Vec<u32>> {
         let mut goal = goal;
         let mut out = Vec::with_capacity(ls.len());
         if !is_ext(ino) {
@@ -719,7 +950,7 @@ impl Fs {
                 out.push(p);
             }
         }
-        if changed { self.ext_store(ino, exts, &tree, goal)?; }
+        if changed { self.ext_store(num, ino, exts, &tree, goal)?; }
         Ok(out)
     }
 
@@ -735,11 +966,7 @@ impl Fs {
         let gd = self.gd[g as usize];
         if self.csum && gd.flags & BG_BLOCK_UNINIT != 0 {
             let base = self.first_data + g * self.bpg;
-            let mut used: Vec<u32> = Vec::new();
-            if sparse_group(g) || le32(&self.sb, 100) & RO_SPARSE_SUPER == 0 {
-                let n = 1 + self.gdt_blocks + le16(&self.sb, 206) as u32;
-                for i in 0..n { used.push(i); }
-            }
+            let mut used: Vec<u32> = (0..self.base_meta(g)).collect();
             for b in [gd.bb, gd.ib] { if b >= base && b < base + self.bpg { used.push(b - base); } }
             let itb = (self.ipg as usize * self.isz / self.bs) as u32;
             for i in 0..itb { let b = gd.it + i; if b >= base && b < base + self.bpg { used.push(b - base); } }
@@ -751,6 +978,7 @@ impl Fs {
             self.gd[g as usize].flags &= !BG_BLOCK_UNINIT;
             self.gd_dirty = true;
         }
+        self.touched.insert(g);
         Ok(gd.bb)
     }
 
@@ -789,7 +1017,7 @@ impl Fs {
             if !self.dirty.contains(&b) { self.cache.remove(&b); }
             return Ok(b);
         }
-        Err("no space left on the root filesystem")
+        Err("no space left on the filesystem")
     }
 
     /// Freed blocks become reusable only after the transaction commits.
@@ -821,6 +1049,7 @@ impl Fs {
             let bm = self.set_new(gd.ib);
             for i in ipg..bs * 8 { bm[i / 8] |= 1 << (i % 8); }
         }
+        self.touched.insert(g);
         Ok(gd.ib)
     }
 
@@ -867,7 +1096,7 @@ impl Fs {
             self.write_inode(ino, &n)?;
             return Ok(ino);
         }
-        Err("no free inodes left on the root filesystem")
+        Err("no free inodes left on the filesystem")
     }
 
     /// Delete an inode and all its blocks.
@@ -877,7 +1106,7 @@ impl Fs {
         let dir = i.mode() & S_IFMT == S_IFDIR;
         if self.ro { return Err("read-only filesystem"); }
         let fast_link = i.mode() & S_IFMT == S_IFLNK && self.data_blocks(&i) == 0;
-        if !fast_link { self.truncate(&mut i, 0)?; }
+        if !fast_link { self.truncate(ino, &mut i, 0)?; }
         self.drop_xattr_block(&mut i)?;
         let mut z = Inode::new(self.isz);
         put32(&mut z.raw, 20, crate::time::now() as u32);
@@ -905,13 +1134,16 @@ impl Fs {
         put32(&mut i.raw, 8, mtime);
         put32(&mut i.raw, 12, crate::time::now() as u32);
         put32(&mut i.raw, 16, mtime);
-        i.set_links(links);
+        // more subdirectories than the field can count: 1 stands for that
+        i.set_links(if mode & S_IFMT == S_IFDIR && links >= 65000 { 1 } else { links });
         self.write_inode(ino, &i)
     }
 
     fn goal_for(&self, ino: u32) -> u32 {
         let g = (ino - 1) / self.ipg;
         let gd = self.gd[g as usize];
+        // (with flexible groups the tables of many are together in the first)
+        if gd.it < self.group_start(g) || gd.it - self.group_start(g) >= self.bpg { return self.group_start(g); }
         gd.it + (self.ipg as usize * self.isz / self.bs) as u32
     }
 
@@ -919,6 +1151,7 @@ impl Fs {
 
     pub fn read_file(&mut self, ino: u32) -> R<Vec<u8>> {
         let i = self.read_inode(ino)?;
+        if Self::is_inline(&i) { return Ok(self.inline_data(&i)); }
         let size = i.size() as usize;
         let nb = (size + self.bs - 1) / self.bs;
         let mut out: Vec<u8> = Vec::new();
@@ -946,6 +1179,7 @@ impl Fs {
     pub fn write_from<'a>(&mut self, ino: u32, len: usize, from: usize, get: impl Fn(core::ops::Range<usize>) -> R<alloc::borrow::Cow<'a, [u8]>>) -> R<()> {
         if self.ro { return Err("read-only filesystem"); }
         let mut i = self.read_inode(ino)?;
+        self.uninline(ino, &mut i)?; // (then nothing is on disk, and all is written)
         let bs = self.bs;
         let old_nb = ((i.size() as usize) + bs - 1) / bs;
         let nb = (len + bs - 1) / bs;
@@ -953,12 +1187,12 @@ impl Fs {
         // Copy on write: changed blocks go to newly allocated blocks and the
         // old ones are released at commit, so the previous metadata still
         // describes intact data if power fails before the commit.
-        if first < old_nb { self.truncate(&mut i, first as u32)?; }
+        if first < old_nb { self.truncate(ino, &mut i, first as u32)?; }
         let mut goal = if first > 0 { self.bmap(&i, first as u32 - 1)? + 1 } else { 0 };
         if goal <= 1 { goal = self.goal_for(ino); }
         if is_ext(&i) && i.raw[40..42] != EXT_MAGIC_TREE.to_le_bytes() { ext_root_init(&mut i); }
         let ls: Vec<u32> = (first as u32..nb as u32).collect();
-        let ps = self.map_alloc(&mut i, &ls, goal)?;
+        let ps = self.map_alloc(ino, &mut i, &ls, goal)?;
         let list: Vec<(u32, usize)> = ps.into_iter().zip(first..nb).collect();
         // runs of consecutive blocks in one write each
         let mut k = 0;
@@ -984,7 +1218,7 @@ impl Fs {
     pub fn read_link(&mut self, ino: u32) -> R<String> {
         let i = self.read_inode(ino)?;
         let size = i.size() as usize;
-        let bytes = if self.data_blocks(&i) == 0 && size < 60 && !is_ext(&i) { i.raw[40..40 + size].to_vec() } else {
+        let bytes = if self.data_blocks(&i) == 0 && size < 60 && !is_ext(&i) && !Self::is_inline(&i) { i.raw[40..40 + size].to_vec() } else {
             let mut d = self.read_file(ino)?; d.truncate(size); d
         };
         Ok(String::from_utf8_lossy(&bytes).into_owned())
@@ -995,7 +1229,8 @@ impl Fs {
         let t = target.as_bytes();
         if t.len() < 60 {
             let mut i = self.read_inode(ino)?;
-            if self.data_blocks(&i) != 0 || is_ext(&i) { self.truncate(&mut i, 0)?; }
+            self.uninline(ino, &mut i)?;
+            if self.data_blocks(&i) != 0 || is_ext(&i) { self.truncate(ino, &mut i, 0)?; }
             for b in &mut i.raw[40..100] { *b = 0; }
             let f = i.flags() & !EXTENTS_FL;
             i.set_flags(f);
@@ -1023,6 +1258,13 @@ impl Fs {
         let size = i.size();
         let bs = self.bs;
         buf.fill(0);
+        if Self::is_inline(&i) {
+            let d = self.inline_data(&i);
+            let from = (idx as usize * PAGE).min(d.len());
+            let n = (d.len() - from).min(buf.len());
+            buf[..n].copy_from_slice(&d[from..from + n]);
+            return Ok(());
+        }
         let first = idx * PAGE as u64 / bs as u64;
         let n = (buf.len() / bs) as u64;
         let nb = ((size + bs as u64 - 1) / bs as u64).saturating_sub(first).min(n) as usize;
@@ -1051,12 +1293,17 @@ impl Fs {
     pub fn write_pages(&mut self, ino: u32, pages: &[(u64, &[u8])], size: u64) -> R<()> {
         if self.ro { return Err("read-only filesystem"); }
         let mut i = self.read_inode(ino)?;
+        if Self::is_inline(&i) {
+            let old = self.read_file(ino)?;
+            self.write_file(ino, &old, 0)?;
+            i = self.read_inode(ino)?;
+        }
         let bs = self.bs;
         let per = PAGE / bs;
         let nb = (size + bs as u64 - 1) / bs as u64;
         if nb > u32::MAX as u64 { return Err("file too large"); }
         let old_nb = (i.size() + bs as u64 - 1) / bs as u64;
-        if nb < old_nb { self.truncate(&mut i, nb as u32)?; }
+        if nb < old_nb { self.truncate(ino, &mut i, nb as u32)?; }
         let mut ls: Vec<u32> = Vec::with_capacity(pages.len() * per);
         let mut src: Vec<&[u8]> = Vec::with_capacity(pages.len() * per);
         for &(idx, data) in pages {
@@ -1071,7 +1318,7 @@ impl Fs {
             Some(&l) if l > 0 => match self.bmap(&i, l - 1)? { 0 => self.goal_for(ino), p => p + 1 },
             _ => self.goal_for(ino),
         };
-        let ps = self.map_alloc(&mut i, &ls, goal)?;
+        let ps = self.map_alloc(ino, &mut i, &ls, goal)?;
         // runs of consecutive blocks in one write each
         let mut buf: Vec<u8> = Vec::new();
         let mut k = 0;
@@ -1098,8 +1345,8 @@ impl Fs {
     fn file_acl(i: &Inode) -> u32 { le32(&i.raw, 104) }
 
     /// Blocks holding file data (i_blocks without the attribute block).
-    fn data_blocks(&self, i: &Inode) -> u32 {
-        let ea = if Self::file_acl(i) != 0 { (self.bs / 512) as u32 } else { 0 };
+    fn data_blocks(&self, i: &Inode) -> u64 {
+        let ea = if Self::file_acl(i) != 0 { (self.bs / 512) as u64 } else { 0 };
         i.blocks512().saturating_sub(ea)
     }
 
@@ -1123,7 +1370,7 @@ impl Fs {
             let vsz = le32(area, o + 8) as usize;
             if o + 16 + nl > area.len() { break; }
             let name = &area[o + 16..o + 16 + nl];
-            if inum == 0 && rel + voff + vsz <= area.len() {
+            if inum == 0 && rel + voff + vsz <= area.len() && !(idx == 7 && name == b"data") {
                 let v = &area[rel + voff..rel + voff + vsz];
                 if let Some(full) = xattr_name(idx, name) {
                     let v = if idx == 2 || idx == 3 { acl_from_disk(v) } else { Some(v.to_vec()) };
@@ -1180,6 +1427,13 @@ impl Fs {
         true
     }
 
+    fn seal_xattr(&mut self, b: u32) {
+        let (Some(seed), Some(blk)) = (self.seed, self.cache.get_mut(&b)) else { return };
+        put32(blk, 16, 0);
+        let c = crc32c(crc32c(seed, &(b as u64).to_le_bytes()), blk);
+        put32(blk, 16, c);
+    }
+
     /// Release the attribute block of `i` (shared blocks lose a reference).
     fn drop_xattr_block(&mut self, i: &mut Inode) -> R<()> {
         let blk = Self::file_acl(i);
@@ -1187,6 +1441,7 @@ impl Fs {
         let refs = le32(self.get(blk)?, 4);
         if refs > 1 {
             put32(self.get_mut(blk)?, 4, refs - 1);
+            self.seal_xattr(blk);
         } else {
             self.free_block(blk);
         }
@@ -1209,6 +1464,13 @@ impl Fs {
         }
         items.sort_by(|a, b| (a.0, a.1.len(), &a.1).cmp(&(b.0, b.1.len(), &b.1)));
         let mut i = self.read_inode(ino)?;
+        if Self::is_inline(&i) {
+            // (its data is among the attributes)
+            if i.mode() & S_IFMT == S_IFDIR { return Err("attributes of a directory kept in its inode"); }
+            let d = self.inline_data(&i);
+            self.write_file(ino, &d, 0)?;
+            i = self.read_inode(ino)?;
+        }
         if !items.is_empty() && le32(&self.sb, 92) & COMPAT_EXT_ATTR == 0 {
             let v = le32(&self.sb, 92) | COMPAT_EXT_ATTR; put32(&mut self.sb, 92, v); self.sb_dirty = true;
         }
@@ -1263,6 +1525,7 @@ impl Fs {
                 b
             };
             self.set_new(target).copy_from_slice(&blk);
+            self.seal_xattr(target);
         }
         self.write_inode(ino, &i)
     }
@@ -1272,26 +1535,34 @@ impl Fs {
     pub fn read_dir(&mut self, ino: u32) -> R<Vec<(String, u32, u8)>> {
         let i = self.read_inode(ino)?;
         if i.mode() & S_IFMT != S_IFDIR { return Err("not a directory"); }
-        let nb = (i.size() as usize + self.bs - 1) / self.bs;
         let mut out = Vec::new();
-        for l in 0..nb {
-            let p = self.bmap(&i, l as u32)?;
-            if p == 0 { continue; }
-            let blk = self.get(p)?.clone();
+        let filetype = self.filetype;
+        let mut take = |blk: &[u8]| {
             let mut off = 0;
-            while off + 8 <= self.bs {
-                let ino = le32(&blk, off);
-                let rec = le16(&blk, off + 4) as usize;
+            while off + 8 <= blk.len() {
+                let ino = le32(blk, off);
+                let rec = le16(blk, off + 4) as usize;
                 let nl = blk[off + 6] as usize;
-                if rec < 8 || off + rec > self.bs || 8 + nl > rec { break; }
+                if rec < 8 || off + rec > blk.len() || 8 + nl > rec { break; }
                 if ino != 0 {
                     let name = &blk[off + 8..off + 8 + nl];
                     if name != b"." && name != b".." {
-                        let ft = if self.filetype { blk[off + 7] } else { FT_UNKNOWN };
+                        let ft = if filetype { blk[off + 7] } else { FT_UNKNOWN };
                         out.push((String::from_utf8_lossy(name).into_owned(), ino, ft));
                     }
                 }
                 off += rec;
+            }
+        };
+        if Self::is_inline(&i) {
+            // the parent, then entries; more entries in the attribute
+            take(&i.raw[44..100]);
+            if let Some((at, len)) = self.inline_rest(&i) { take(&i.raw[at..at + len]); }
+        } else {
+            let nb = (i.size() as usize + self.bs - 1) / self.bs;
+            for l in 0..nb {
+                let p = self.bmap(&i, l as u32)?;
+                if p != 0 { take(self.get(p)?); }
             }
         }
         for e in out.iter_mut() {
@@ -1306,6 +1577,10 @@ impl Fs {
     pub fn write_dir(&mut self, ino: u32, parent: u32, entries: &[(String, u32, u8)]) -> R<()> {
         if self.ro { return Err("read-only filesystem"); }
         let bs = self.bs;
+        let room = self.dir_room();
+        let mut i = self.read_inode(ino)?;
+        self.uninline(ino, &mut i)?;
+        let seed = self.inode_seed(ino, &i);
         let mut blocks: Vec<Vec<u8>> = Vec::new();
         let mut cur = vec![0u8; bs];
         let mut off = 0usize;
@@ -1313,9 +1588,9 @@ impl Fs {
         let ft = self.filetype;
         let push = |name: &[u8], e_ino: u32, t: u8, blocks: &mut Vec<Vec<u8>>, cur: &mut Vec<u8>, off: &mut usize, last: &mut usize| {
             let need = (8 + name.len() + 3) & !3;
-            if *off + need > bs {
+            if *off + need > room {
                 let lo = *last;
-                put16(cur, lo + 4, (bs - lo) as u16);
+                put16(cur, lo + 4, (room - lo) as u16);
                 blocks.push(core::mem::replace(cur, vec![0u8; bs]));
                 *off = 0;
             }
@@ -1334,22 +1609,22 @@ impl Fs {
             if nb.is_empty() || nb.len() > 255 { continue; }
             push(nb, *e, *t, &mut blocks, &mut cur, &mut off, &mut last);
         }
-        put16(&mut cur, last + 4, (bs - last) as u16);
+        put16(&mut cur, last + 4, (room - last) as u16);
         blocks.push(cur);
         // more than one block on a dir_index filesystem: a hashed tree
         let mut indexed = false;
         if blocks.len() > 1 && le32(&self.sb, 92) & COMPAT_DIR_INDEX != 0 {
-            if let Some(b) = self.build_htree(ino, parent, entries) { blocks = b; indexed = true; }
+            if let Some(b) = self.build_htree(ino, parent, entries, seed) { blocks = b; indexed = true; }
         }
-        let mut i = self.read_inode(ino)?;
+        if !indexed { for b in blocks.iter_mut() { self.seal_dir(seed, b, None); } }
         let old_nb = (i.size() as usize + bs - 1) / bs;
         let goal = self.goal_for(ino);
         let ls: Vec<u32> = (0..blocks.len() as u32).collect();
-        let ps = self.map_alloc(&mut i, &ls, goal)?;
+        let ps = self.map_alloc(ino, &mut i, &ls, goal)?;
         for (p, content) in ps.into_iter().zip(blocks.iter()) {
             self.set_new(p).copy_from_slice(content);
         }
-        if old_nb > blocks.len() { self.truncate(&mut i, blocks.len() as u32)?; }
+        if old_nb > blocks.len() { self.truncate(ino, &mut i, blocks.len() as u32)?; }
         i.set_size((blocks.len() * bs) as u64);
         i.set_flags(if indexed { i.flags() | INDEX_FL } else { i.flags() & !INDEX_FL });
         self.write_inode(ino, &i)
@@ -1368,8 +1643,9 @@ impl Fs {
     /// are more leaves than the root holds, then the leaves (entries sorted
     /// by hash; equal hashes never straddle two leaves). None if the
     /// directory is too large for two index levels.
-    fn build_htree(&self, ino: u32, parent: u32, entries: &[(String, u32, u8)]) -> Option<Vec<Vec<u8>>> {
+    fn build_htree(&self, ino: u32, parent: u32, entries: &[(String, u32, u8)], seed: Option<u32>) -> Option<Vec<Vec<u8>>> {
         let bs = self.bs;
+        let room = self.dir_room();
         let ft = self.filetype;
         let mut ents: Vec<(u32, &[u8], u32, u8)> = entries.iter()
             .filter(|(n, _, _)| !n.is_empty() && n.len() <= 255)
@@ -1389,8 +1665,8 @@ impl Fs {
                 let mut j = i;
                 let mut need_run = 0;
                 while j < ents.len() && ents[j].0 == h { need_run += (8 + ents[j].1.len() + 3) & !3; j += 1; }
-                if off != 0 && (off + need_run > bs || off > bs * 3 / 4) { break; }
-                if need_run > bs { return None; }
+                if off != 0 && (off + need_run > room || off > bs * 3 / 4) { break; }
+                if need_run > room { return None; }
                 for k in i..j {
                     let (_, name, e, t) = ents[k];
                     let need = (8 + name.len() + 3) & !3;
@@ -1404,12 +1680,14 @@ impl Fs {
                 }
                 i = j;
             }
-            if off == 0 { put16(&mut blk, 0, 0); put16(&mut blk, 4, bs as u16); } else { put16(&mut blk, last + 4, (bs - last) as u16); }
+            put16(&mut blk, last + 4, (room - last) as u16);
             leaves.push((start_hash, blk));
         }
-        if leaves.is_empty() { let mut b = vec![0u8; bs]; put16(&mut b, 4, bs as u16); leaves.push((0, b)); }
-        let root_limit = (bs - 32) / 8;
-        let node_limit = (bs - 8) / 8;
+        if leaves.is_empty() { let mut b = vec![0u8; bs]; put16(&mut b, 4, room as u16); leaves.push((0, b)); }
+        // (a checksum takes the place of the last entry)
+        let tail = seed.is_some() as usize;
+        let root_limit = (bs - 32) / 8 - tail;
+        let node_limit = (bs - 8) / 8 - tail;
         let n = leaves.len();
         let levels = if n <= root_limit { 0 } else if n <= root_limit * node_limit { 1 } else { return None };
         let nodes = if levels == 0 { 0 } else { (n + node_limit - 1) / node_limit };
@@ -1439,20 +1717,23 @@ impl Fs {
         let mut out = Vec::new();
         if levels == 0 {
             fill(&mut root, 32, root_limit, &leaf_list);
+            self.seal_dir(seed, &mut root, Some(32));
             out.push(root);
         } else {
             let chunks: Vec<&[(u32, u32)]> = leaf_list.chunks(node_limit).collect();
             let top: Vec<(u32, u32)> = chunks.iter().enumerate().map(|(k, c)| (c[0].0, 1 + k as u32)).collect();
             fill(&mut root, 32, root_limit, &top);
+            self.seal_dir(seed, &mut root, Some(32));
             out.push(root);
             for c in &chunks {
                 let mut nb = vec![0u8; bs];
                 put16(&mut nb, 4, bs as u16); // empty fake entry covering the block
                 fill(&mut nb, 8, node_limit, c);
+                self.seal_dir(seed, &mut nb, Some(8));
                 out.push(nb);
             }
         }
-        out.extend(leaves.into_iter().map(|l| l.1));
+        for (_, mut l) in leaves { self.seal_dir(seed, &mut l, None); out.push(l); }
         Some(out)
     }
 
@@ -1467,16 +1748,22 @@ impl Fs {
         let mut jsb = vec![0u8; self.bs];
         self.rd(map[0], &mut jsb)?;
         if be32(&jsb, 0) != J_MAGIC || !matches!(be32(&jsb, 4), 3 | 4) { return Err("bad journal superblock"); }
-        let maxlen = be32(&jsb, 16).min(n);
+        // (the end of it may be set aside for fast commits)
+        let maxlen = be32(&jsb, 16).min(n) - if be32(&jsb, 4) == 4 && be32(&jsb, 36) & 0x20 != 0 { match be32(&jsb, 84) { 0 => 256, n => n } } else { 0 }.min(n / 2);
         let first = be32(&jsb, 20);
         let seq = be32(&jsb, 24);
         let start = be32(&jsb, 28);
         if first == 0 || first >= maxlen { return Err("bad journal geometry"); }
-        let (incompat, ver2) = (if be32(&jsb, 4) == 4 { be32(&jsb, 40) } else { 0 }, be32(&jsb, 4) == 4);
-        let _ = ver2;
+        let incompat = if be32(&jsb, 4) == 4 { be32(&jsb, 40) } else { 0 };
+        if start != 0 && incompat & !0x1F != 0 {
+            crate::klog!("ext4: {}: the journal has to be replayed by the system that wrote it: read-only until then", block::name(self.dev));
+            self.ro = true;
+            return Ok(());
+        }
         self.journal = Some(Journal { map, maxlen, first, seq });
+        if self.torn && start == 0 { return Err(BAD_SUPER); }
         if start != 0 {
-            crate::klog!("ext3: replaying the journal");
+            crate::klog!("ext4: replaying the journal");
             let next = self.recover(start, seq, incompat)?;
             self.journal.as_mut().unwrap().seq = next;
         }
@@ -1485,10 +1772,71 @@ impl Fs {
             put32(&mut self.sb, 96, v);
             self.sb_dirty = true;
             self.write_jsb(0)?;
+            self.flush()?;
             // persist the cleared flag at once so a later crash does not replay twice
             self.write_super_direct()?;
         }
+        // An empty journal can change its format: FreeTNU writes the plain
+        // one (32-bit block numbers, no checksums).
+        if incompat & !1 != 0 || (be32(&jsb, 4) == 4 && be32(&jsb, 36) != 0) {
+            let p = self.jblk(0);
+            self.rd(p, &mut jsb)?;
+            putbe32(&mut jsb, 36, 0);
+            putbe32(&mut jsb, 40, incompat & 1);
+            jsb[80] = 0;
+            putbe32(&mut jsb, 252, 0);
+            self.wr(p, &jsb)?;
+            self.flush()?;
+        }
         Ok(())
+    }
+
+    /// Files that were deleted (or cut) while a program had them open when the
+    /// power failed: finish that. A list through the inodes, and the file of
+    /// newer filesystems.
+    fn finish_deletes(&mut self) -> R<()> {
+        let mut n = 0;
+        let mut at = le32(&self.sb, 0xE8);
+        while at != 0 {
+            if n > self.inodes { return Err("their list has no end"); }
+            let i = self.read_inode(at)?;
+            let next = le32(&i.raw, 20);
+            self.finish_delete(at)?;
+            (at, n) = (next, n + 1);
+        }
+        if n > 0 { put32(&mut self.sb, 0xE8, 0); self.sb_dirty = true; }
+        if le32(&self.sb, 100) & RO_ORPHAN_PRESENT != 0 {
+            let of = le32(&self.sb, 0x280);
+            if le32(&self.sb, 92) & COMPAT_ORPHAN_FILE == 0 || of == 0 { return Err("their file is missing"); }
+            let oi = self.read_inode(of)?;
+            let seed = self.inode_seed(of, &oi);
+            for l in 0..(oi.size() / self.bs as u64) as u32 {
+                let b = self.bmap(&oi, l)?;
+                if b == 0 { continue; }
+                let t = self.bs - 8;
+                let list: Vec<u32> = { let blk = self.get(b)?; if le32(blk, t) != ORPHAN_MAGIC { return Err("their file is damaged"); } (0..t / 4).map(|k| le32(blk, k * 4)).filter(|x| *x != 0).collect() };
+                if list.is_empty() { continue; }
+                for ino in list { self.finish_delete(ino)?; n += 1; }
+                let blk = self.get_mut(b)?;
+                blk[..t].fill(0);
+                if let Some(s) = seed { let c = crc32c(crc32c(s, &(b as u64).to_le_bytes()), &blk[..t]); put32(blk, t + 4, c); }
+            }
+            let v = le32(&self.sb, 100) & !RO_ORPHAN_PRESENT;
+            put32(&mut self.sb, 100, v);
+            self.sb_dirty = true;
+        }
+        if n > 0 { crate::klog!("ext4: {}: {} files deleted while open are gone now", block::name(self.dev), n); self.commit()?; }
+        Ok(())
+    }
+
+    fn finish_delete(&mut self, ino: u32) -> R<()> {
+        let mut i = self.read_inode(ino)?;
+        if i.mode() == 0 { return Ok(()); }
+        if i.links() == 0 { return self.free_inode(ino); }
+        let keep = i.size().div_ceil(self.bs as u64) as u32;
+        self.truncate(ino, &mut i, keep)?;
+        put32(&mut i.raw, 20, 0);
+        self.write_inode(ino, &i)
     }
 
     fn jblk(&self, pos: u32) -> u32 { self.journal.as_ref().unwrap().map[pos as usize] }
@@ -1571,44 +1919,51 @@ impl Fs {
             n += 1;
         }
         self.flush()?;
-        crate::klog!("ext3: journal replayed ({} blocks, {} transactions)", n, seq.wrapping_sub(seq0));
+        crate::klog!("ext4: journal replayed ({} blocks, {} transactions)", n, seq.wrapping_sub(seq0));
         // the replay may have changed the superblock and descriptors
         let mut sb = vec![0u8; 1024];
         if block::read(self.dev, 1024, &mut sb) == 1024 && le16(&sb, 56) == EXT_MAGIC { self.sb = sb; }
+        if self.seed.is_some() && crc32c(!0, &self.sb[..0x3FC]) != le32(&self.sb, 0x3FC) { return Err(BAD_SUPER); }
+        self.gd_dirty = false;
         self.read_gdt()?;
         Ok(seq)
     }
 
+    /// Fold a group's numbers into its descriptor (what else is in it stays).
     fn encode_gd(&self, g: usize, d: &mut [u8]) {
         let x = self.gd[g];
-        d.fill(0);
         put32(d, 0, x.bb); put32(d, 4, x.ib); put32(d, 8, x.it);
         put16(d, 12, x.free_b as u16); put16(d, 14, x.free_i as u16); put16(d, 16, x.dirs as u16);
         put16(d, 18, x.flags);
-        if self.csum {
-            put16(d, 28, x.unused as u16);
-            let mut c = crc16(0xffff, &self.uuid);
-            c = crc16(c, &(g as u32).to_le_bytes());
-            c = crc16(c, &d[..30]);
-            put16(d, 30, c);
+        if self.csum { put16(d, 28, x.unused as u16); }
+        if self.seed.is_some() { put16(d, 0x18, x.bbc as u16); put16(d, 0x1A, x.ibc as u16); }
+        if d.len() >= 64 {
+            for (o, v) in [(0x2C, x.free_b), (0x2E, x.free_i), (0x30, x.dirs), (0x32, x.unused), (0x38, x.bbc), (0x3A, x.ibc)] { put16(d, o, (v >> 16) as u16); }
         }
+        if self.csum { let c = self.gd_csum(g as u32, d); put16(d, 30, c); }
     }
 
     fn sb_loc(&self) -> (u32, usize) { ((1024 / self.bs) as u32, 1024 % self.bs) }
 
     /// Fold the descriptors and the superblock into the dirty block set.
     fn stage_super(&mut self) -> R<()> {
+        for g in core::mem::take(&mut self.touched) {
+            let Some(seed) = self.seed else { break };
+            let x = self.gd[g as usize];
+            if self.dirty.contains(&x.bb) { self.gd[g as usize].bbc = crc32c(seed, &self.cache[&x.bb][..self.bpg as usize / 8]); self.gd_dirty = true; }
+            if self.dirty.contains(&x.ib) { self.gd[g as usize].ibc = crc32c(seed, &self.cache[&x.ib][..self.ipg as usize / 8]); self.gd_dirty = true; }
+        }
         if self.gd_dirty {
-            let base = self.first_data + 1;
-            for gb in 0..self.gdt_blocks {
-                let mut blk = vec![0u8; self.bs];
-                let per = self.bs / 32;
+            let per = self.bs / self.desc;
+            for n in 0..self.gdt_blocks {
+                let at = self.gdt_loc(n);
+                let mut blk = self.get(at)?.clone();
                 for k in 0..per {
-                    let g = gb as usize * per + k;
+                    let g = n as usize * per + k;
                     if g >= self.groups as usize { break; }
-                    self.encode_gd(g, &mut blk[k * 32..k * 32 + 32]);
+                    self.encode_gd(g, &mut blk[k * self.desc..(k + 1) * self.desc]);
                 }
-                self.set_new(base + gb).copy_from_slice(&blk);
+                if self.cache[&at] != blk { *self.get_mut(at)? = blk; }
             }
             self.gd_dirty = false;
             self.sb_dirty = true;
@@ -1617,8 +1972,15 @@ impl Fs {
             put32(&mut self.sb, 12, self.free_blocks.min(u32::MAX as u64) as u32);
             put32(&mut self.sb, 16, self.free_inodes);
             put32(&mut self.sb, 48, crate::time::now() as u32);
+            self.seal_super();
             let (b, o) = self.sb_loc();
-            let sb = self.sb.clone();
+            let mut sb = self.sb.clone();
+            // (while this copy is on the disk the journal still counts)
+            if self.journal.is_some() {
+                let v = le32(&sb, 96) | INCOMPAT_RECOVER;
+                put32(&mut sb, 96, v);
+                if self.seed.is_some() { let c = crc32c(!0, &sb[..0x3FC]); put32(&mut sb, 0x3FC, c); }
+            }
             self.get_mut(b)?[o..o + 1024].copy_from_slice(&sb);
             self.sb_dirty = false;
         }
@@ -1626,12 +1988,30 @@ impl Fs {
     }
 
     fn write_super_direct(&mut self) -> R<()> {
+        self.seal_super();
         let (b, o) = self.sb_loc();
         let mut blk = self.get(b)?.clone();
         blk[o..o + 1024].copy_from_slice(&self.sb);
         self.cache.insert(b, blk.clone());
         self.wr(b, &blk)?;
         self.flush()
+    }
+
+    /// Mark the filesystem on the disk as one whose journal has to be
+    /// replayed, or no longer. (Linux throws the journal away of one that is
+    /// not marked: the mark stays until the journal is empty.)
+    fn set_recover(&mut self, on: bool) -> R<()> {
+        let (b, o) = self.sb_loc();
+        let mut blk = vec![0u8; self.bs];
+        self.rd(b, &mut blk)?;
+        if le16(&blk, o + 56) != EXT_MAGIC { return Err("the superblock is gone"); }
+        let was = le32(&blk, o + 96);
+        let v = if on { was | INCOMPAT_RECOVER } else { was & !INCOMPAT_RECOVER };
+        put32(&mut blk, o + 96, v);
+        if self.seed.is_some() { let c = crc32c(!0, &blk[o..o + 0x3FC]); put32(&mut blk, o + 0x3FC, c); }
+        if v != was { self.wr(b, &blk)?; }
+        if !on { if let Some(c) = self.cache.get_mut(&b) { *c = blk; } }
+        Ok(())
     }
 
     /// Commit every pending metadata change as one journal transaction.
@@ -1647,18 +2027,9 @@ impl Fs {
         let fits = self.journal.as_ref().map_or(false, |j| (ndesc + list.len() + 1) as u32 + j.first < j.maxlen);
         if fits {
             let (first, seq) = { let j = self.journal.as_ref().unwrap(); (j.first, j.seq) };
-            // 1. mark the journal busy (and the filesystem as needing recovery)
-            self.write_jsb(first)?;
-            {
-                let (b, o) = self.sb_loc();
-                let mut blk = vec![0u8; bs];
-                self.rd(b, &mut blk)?;
-                if le16(&blk, o + 56) == EXT_MAGIC {
-                    let v = le32(&blk, o + 96) | INCOMPAT_RECOVER;
-                    put32(&mut blk, o + 96, v);
-                    self.wr(b, &blk)?;
-                }
-            }
+            // 1. the filesystem needs recovery from here on; the journal says
+            //    where to begin only when what it holds is on the disk
+            self.set_recover(true)?;
             // 2. descriptors and block copies, written in runs of at most 64
             //    blocks so a large transaction needs little memory
             let mut pos = first;
@@ -1700,7 +2071,8 @@ impl Fs {
             if !run.is_empty() { self.wr(run_start, &run)?; }
             drop(run);
             self.flush()?;
-            // 3. commit block
+            // 3. where to begin, and the commit block
+            self.write_jsb(first)?;
             let mut c = vec![0u8; bs];
             putbe32(&mut c, 0, J_MAGIC); putbe32(&mut c, 4, 2); putbe32(&mut c, 8, seq);
             c[48..56].copy_from_slice(&(crate::time::now()).to_be_bytes());
@@ -1714,10 +2086,12 @@ impl Fs {
             self.journal.as_mut().unwrap().seq = seq.wrapping_add(1);
             self.write_jsb(0)?;
             self.flush()?;
+            self.set_recover(false)?;
         } else {
-            if self.journal.is_some() { crate::klog!("ext3: transaction of {} blocks exceeds the journal, writing in place", list.len()); }
+            if self.journal.is_some() { crate::klog!("ext4: transaction of {} blocks exceeds the journal, writing in place", list.len()); }
             let home: Vec<(u32, &[u8])> = list.iter().map(|b| (*b, self.cache.get(b).map(|v| v.as_slice()).unwrap_or(&[]))).collect();
             self.write_runs(&home)?;
+            if self.journal.is_some() { self.set_recover(false)?; }
             self.flush()?;
         }
         self.dirty.clear();
@@ -1778,7 +2152,7 @@ pub fn mkfs(dev: usize, label: &str) -> R<()> {
         let off = base + if sparse_group(g) { 1 + gdtb } else { 0 };
         let nb = (blocks - base).min(bpg);
         let used = off - base + 2 + itb;
-        let x = Gd { bb: off, ib: off + 1, it: off + 2, free_b: nb - used, free_i: ipg, dirs: 0, flags: BG_INODE_UNINIT, unused: ipg };
+        let x = Gd { bb: off, ib: off + 1, it: off + 2, free_b: nb - used, free_i: ipg, dirs: 0, flags: BG_INODE_UNINIT, unused: ipg, bbc: 0, ibc: 0 };
         free_total += x.free_b as u64;
         gd.push(x);
     }
@@ -1843,7 +2217,7 @@ pub fn mkfs(dev: usize, label: &str) -> R<()> {
 
     let mut fs = Fs {
         dev, bs, blocks, first_data: 0, bpg, ipg, isz, groups, gdt_blocks: gdtb, gd, gd_dirty: true,
-        free_blocks: free_total, free_inodes: inodes, inodes, first_ino: 11, sb, sb_dirty: true, csum: true, filetype: true, uuid,
+        free_blocks: free_total, free_inodes: inodes, inodes, first_ino: 11, sb, sb_dirty: true, csum: true, seed: None, touched: BTreeSet::new(), torn: false, filetype: true, uuid,
         cache: BTreeMap::new(), dirty: BTreeSet::new(), pending_free: Vec::new(), journal: None, last_dir_group: 0, label: String::from(label),
         ro: false, desc: 32, extents: true, last_read: (0, 0),
     };
