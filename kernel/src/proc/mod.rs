@@ -171,6 +171,8 @@ pub struct Process {
     /// The fsync or sync being done in pieces: of what (0: none), since when
     /// (uptime in ms), and the commit it waits for.
     pub saving: (usize, u64, u64),
+    /// io_uring
+    pub uring: crate::syscall::uring::Mine,
     pub interrupted: bool,
     pub autoreap: bool,
     pub exit_signal: u32,
@@ -401,7 +403,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         name: String::from(name), exe: String::new(), cmdline: Vec::new(),
         state: State::Ready, gate: Mutex::new(Gate::default()), kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), view: None, cwd_at: None, exe_at: None, exe_node: None,
         umask: 0o022, nofile: (DEF_FDS, 65536), start_ms: pit::uptime_ms(), cpu_us: 0, child_us: 0, dead_us: 0, stop: 0, report: 0, done: None, robust: 0, args_at: (0, 0, 0), trace: None, fs_group: 0, pidfd: None, nice: 0, policy: 0, rtprio: 0, cpus: !0, persona: 0, limits: LIMITS, seccomp: None, deadline: 0, opening: None,
-        fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: 0, saving: (0, 0, 0), interrupted: false,
+        fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: 0, saving: (0, 0, 0), uring: Default::default(), interrupted: false,
         autoreap: false, exit_signal: 17, vfork_parent: 0, on_cpu: 0, home: 0, c32: Compat::default(),
         cred: cred::Cred::root(), userns: None, ns: ns::Set::default(), cgroup: 0, numbers: ns::Numbers::none(), pdeath: 0, dumpable: 1, exec_ns: None, oom_adj: 0, oom_min: 0, subreaper: false,
         kthread: false, kctx: false, kill: None, bsd: crate::compat::bsd::Task::none(),
@@ -551,7 +553,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         start_ms: pit::uptime_ms(), cpu_us: 0, child_us: 0, dead_us: 0, stop: 0, report: 0, done: None, robust: 0, args_at: parent.args_at, trace: None, fs_group: if flags & CLONE_FS != 0 { parent.fs_group } else { new_fs_group() }, pidfd: None, nice: parent.nice, policy: parent.policy, rtprio: parent.rtprio, cpus: parent.cpus, persona: parent.persona, limits: parent.limits, seccomp: parent.seccomp.clone(), deadline: 0, opening: None,
         fpu, fs_base,
         sig: parent.sig.inherit(share_vm && flags & CLONE_VFORK == 0), clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 },
-        futex_woken: 0, saving: (0, 0, 0), interrupted: false, autoreap: thread,
+        futex_woken: 0, saving: (0, 0, 0), uring: Default::default(), interrupted: false, autoreap: thread,
         exit_signal: if thread { 0 } else { (flags & 0xff) as u32 },
         vfork_parent: if flags & CLONE_VFORK != 0 { parent.pid } else { 0 },
         on_cpu: 0, home: 0, c32,
@@ -613,6 +615,7 @@ fn exit_one(procs: &mut BTreeMap<u32, Process>, pid: u32, status: i32, todo: &mu
         return;
     }
     p.state = State::Zombie(status);
+    if p.uring.waiting() { crate::syscall::uring::leave(p, true); }
     // whoever waits for it, or for a file it had
     event();
     runq::died();
@@ -918,6 +921,7 @@ pub struct Gate { pub on: Vec<u16>, pub timed: bool, /// a timer runs out (uptim
     pub until: u64, events: u64, ticks: u64, sum: u32, pub listed: runq::Listed }
 
 impl Gate {
+    pub fn forget(&mut self) { self.events = 0; }
     fn sum(&self) -> u32 { self.on.iter().fold(0, |a, i| a.wrapping_add(STAMPS[*i as usize & 1023].load(Ordering::Relaxed))) }
     /// Nothing moved since the last look (`events` 0: there was none).
     fn still(&self) -> bool {
@@ -976,6 +980,9 @@ pub fn call_event(n: u64, fd: u64) {
 }
 
 fn condition_met(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
+    // an entry of an io_uring can go on: the call it waits in is made again,
+    // and on the way that is done
+    if p.uring.waiting() && matches!(&p.state, State::Blocked(b) if !matches!(b, Block::Sleep(..) | Block::Vfork(_))) && crate::syscall::uring::due(p) { return true; }
     let State::Blocked(b @ (Block::Tty(_) | Block::PipeRead(_) | Block::PipeWrite(_) | Block::Files(..) | Block::Epoll(..))) = &p.state else { return look(p, procs) };
     let dl = match b { Block::Files(_, dl) | Block::Epoll(_, dl) => *dl, _ => 0 };
     let mut g = p.gate.lock();
@@ -997,23 +1004,55 @@ fn condition_met(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
     false
 }
 
+/// The same for others that wait (an entry of an io_uring): `look`, unless
+/// nothing in the gate moved since the last time; then `deps` fills it anew.
+pub fn gate_check(g: &mut Gate, look: impl FnOnce() -> bool, deps: impl FnOnce(&mut Gate)) -> bool {
+    if g.events != 0 && g.still() { return false; }
+    let (events, ticks) = (EVENTS.load(Ordering::Relaxed), TICKS.load(Ordering::Relaxed));
+    if look() { g.events = 0; return true; }
+    g.on.clear();
+    g.timed = false;
+    g.until = 0;
+    deps(g);
+    g.on.sort_unstable();
+    g.on.dedup();
+    (g.events, g.ticks, g.sum) = (events, ticks, g.sum());
+    false
+}
+/// What `b` depends on.
+pub fn gate_on(b: &Block, g: &mut Gate) {
+    match b {
+        Block::PipeRead(p) | Block::PipeWrite(p) => g.on.push(stamp_of(Arc::as_ptr(p) as *const u8 as u64)),
+        Block::Files(fs, dl) => { for (f, _) in fs.iter() { crate::fs::file::depends(f, g); } if *dl != 0 && (g.until == 0 || *dl < g.until) { g.until = *dl; } }
+        Block::Until(t) => if g.until == 0 || *t < g.until { g.until = *t; },
+        _ => g.timed = true,
+    }
+}
+/// Is this wait over (one that no task's state is needed for)?
+pub fn block_over(b: &Block) -> bool {
+    match b {
+        Block::Tty(n) => crate::tty::has_input(*n as usize),
+        Block::PipeRead(pp) => { let g = pp.lock(); !g.buf.is_empty() || g.writers == 0 }
+        Block::PipeWrite(pp) => { let g = pp.lock(); g.buf.len() < crate::fs::file::PIPE_CAP || g.readers == 0 }
+        Block::Fifo(pp, side, seen) => pp.lock().opened[*side] != *seen,
+        Block::Until(t) => pit::uptime_ms() >= *t,
+        Block::Files(fs, dl) => (*dl != 0 && pit::uptime_ms() >= *dl) || fs.iter().any(|(f, ev)| crate::fs::file::poll(f) & (if *ev & crate::fs::file::POLL_EXACT != 0 { *ev & !crate::fs::file::POLL_EXACT } else { *ev | 0x18 }) != 0),
+        Block::Epoll(e, dl) => (*dl != 0 && pit::uptime_ms() >= *dl) || e.lock().ready(),
+        Block::Seq(s, seen, dl) => s.load(Ordering::Relaxed) != *seen || (*dl != 0 && pit::uptime_ms() >= *dl),
+        _ => true,
+    }
+}
+
 fn look(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
     match &p.state {
         State::Ready | State::Running => true,
         State::Zombie(_) => false,
         State::Blocked(b) => match b {
-            Block::Tty(n) => crate::tty::has_input(*n as usize),
-            Block::PipeRead(pp) => { let g = pp.lock(); !g.buf.is_empty() || g.writers == 0 }
-            Block::PipeWrite(pp) => { let g = pp.lock(); g.buf.len() < crate::fs::file::PIPE_CAP || g.readers == 0 }
-            Block::Fifo(pp, side, seen) => pp.lock().opened[*side] != *seen,
-            Block::Until(t) => pit::uptime_ms() >= *t,
-            Block::Files(fs, dl) => (*dl != 0 && pit::uptime_ms() >= *dl) || fs.iter().any(|(f, ev)| crate::fs::file::poll(f) & (if *ev & crate::fs::file::POLL_EXACT != 0 { *ev & !crate::fs::file::POLL_EXACT } else { *ev | 0x18 }) != 0),
-            Block::Epoll(e, dl) => (*dl != 0 && pit::uptime_ms() >= *dl) || e.lock().ready(),
             Block::Futex(_, dl) => *dl != 0 && pit::uptime_ms() >= *dl,
             Block::Forever => false,
-            Block::Seq(s, seen, dl) => s.load(Ordering::Relaxed) != *seen || (*dl != 0 && pit::uptime_ms() >= *dl),
             Block::Sleep(dl, _) => (*dl != 0 && pit::uptime_ms() >= *dl) || crate::kthread::woken(p.pid),
             Block::Vfork(c) => !procs.contains_key(c),
+            b @ (Block::Tty(_) | Block::PipeRead(_) | Block::PipeWrite(_) | Block::Fifo(..) | Block::Until(_) | Block::Files(..) | Block::Epoll(..) | Block::Seq(..)) => block_over(b),
             Block::Child(target, options) => {
                 let (mut any, mut hit) = (false, false);
                 for c in procs.values().filter(|c| waited(c, p.tgid, p.pgid, *target)) { any = true; if news(c, p.tgid, *options, procs).is_some() { hit = true; break; } }
@@ -1060,6 +1099,8 @@ pub fn tick_alone() -> bool {
     let c = crate::arch::smp::this();
     let now = pit::uptime_ms() as u32;
     let ran = now.wrapping_sub(c.slice_start.load(Ordering::Relaxed)) as u64;
+    // (entries of an io_uring go on when the timer interrupts their task)
+    if crate::syscall::uring::any() { return false; }
     c.current.load(Ordering::Relaxed) != 0 && ran + 1 < c.slice_len as u64 && now.wrapping_add(c.id as u32) % 4 != 0
 }
 
@@ -1367,6 +1408,12 @@ pub fn oom_adj(pid: u32) -> i32 { let g = PROCS.lock(); g.get(&pid).and_then(|p|
 pub fn mapped(addr: u64) -> bool {
     let space = PROCS.lock().get(&current_pid()).and_then(|p| p.space.clone());
     space.is_some_and(|s| s.find_vma(addr).is_some())
+}
+
+/// May the program run what is at this address?
+pub fn runs(addr: u64) -> bool {
+    let space = PROCS.lock().get(&current_pid()).and_then(|p| p.space.clone());
+    space.and_then(|s| s.find_vma(addr)).is_some_and(|m| m.prot & 4 != 0)
 }
 
 pub fn handle_fault(addr: u64, write: bool) -> bool {

@@ -522,8 +522,8 @@ fn pread_piece(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, off: i64, write:
     if !seekable(&f) { return ESPIPE; }
     let saved = f.lock().offset;
     f.lock().offset = off as u64;
-    let appending = f.lock().flags & O_APPEND;
-    f.lock().flags &= !O_APPEND;
+    // (a file opened with O_APPEND is written at its end: Linux does so here
+    // too, against POSIX, and programs know it)
     let r = if write {
         match uslice(buf, len.min(1 << 24) as usize) { Ok(s) => io_result(tf, file::write(&f, s)), Err(e) => e }
     } else {
@@ -531,7 +531,6 @@ fn pread_piece(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, off: i64, write:
     };
     let mut g = f.lock();
     g.offset = saved;
-    g.flags |= appending;
     r
 }
 
@@ -714,6 +713,7 @@ pub fn sys_splice(tf: &mut TrapFrame, inp: u64, inoff: u64, out: u64, outoff: u6
 /// Copy what is in one pipe to another one, and leave it there.
 pub fn sys_tee(tf: &mut TrapFrame, inp: u64, out: u64, len: u64, flags: u32) -> i64 {
     let (fi, fo) = match (get_fd(inp), get_fd(out)) { (Ok(a), Ok(b)) => (a, b), _ => return EBADF };
+    if len == 0 { return 0; }
     let (FileKind::PipeRead(pi) | FileKind::PipeBoth(pi)) = fi.lock().kind.clone() else { return EINVAL };
     let (FileKind::PipeWrite(po) | FileKind::PipeBoth(po)) = fo.lock().kind.clone() else { return EINVAL };
     if Arc::ptr_eq(&pi, &po) { return EINVAL; }
@@ -835,6 +835,8 @@ fn truncate_node(n: &Node, len: i64) -> i64 {
     if len < 0 { return EINVAL; }
     vfs::written(n);
     if len == 0 { n.inner.lock().loaded = true; } else { vfs::ensure(n); }
+    let size = match &n.inner.lock().kind { Kind::File(d) => d.len() as i64, Kind::Shm(o) => o.size() as i64, _ => i64::MAX };
+    if len > size && file::too_large(len as u64) { return -27; }
     let mut g = n.inner.lock();
     if !crate::fs::volume::unpage(&mut g) { return -12; }
     match &mut g.kind {
@@ -975,6 +977,7 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
     let sock = if let FileKind::Socket(s) = &f.lock().kind { Some(s.clone()) } else { None };
     if let Some(s) = sock {
         if req == 0x541B { return match put(arg, crate::net::socket::pending_bytes(&s) as i32) { Ok(()) => 0, Err(e) => e }; }
+        if req == 0x5411 { return match put(arg, crate::net::socket::unsent_bytes(&s) as i32) { Ok(()) => 0, Err(e) => e }; }
         if req == 0x8912 { // SIOCGIFCONF
             let conf: [u64; 2] = match get(arg) { Ok(c) => c, Err(e) => return e };
             let len = conf[0] as i32 as usize;
@@ -1310,7 +1313,10 @@ fn sys_renameat(od: i64, a: u64, nd: i64, b: u64, flags: u32) -> i64 {
 fn sys_linkat(od: i64, a: u64, nd: i64, b: u64, flags: u64) -> i64 {
     if flags as u32 & !(0x400 | 0x1000) != 0 { return EINVAL; }
     let link = || -> Result<(), i64> {
-        let mut from = upath_at(od, a, flags & 0x400 != 0)?; // AT_SYMLINK_FOLLOW
+        // AT_SYMLINK_FOLLOW; without a name, the open file itself: for those who
+        // may read every file, as the descriptor can come from anywhere
+        let empty = flags & AT_EMPTY_PATH != 0 && proc::cred::capable(proc::cred::CAP_DAC_READ_SEARCH);
+        let mut from = super::mount::at_or_fd(od, a, empty, flags & 0x400 != 0)?;
         let n = from.node()?;
         let to = upath_at(nd, b, false)?;
         let (dir, name) = to.creatable()?;

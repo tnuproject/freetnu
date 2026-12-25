@@ -362,7 +362,7 @@ fn place_fd(pos: Pos, cloexec: bool) -> i64 {
 }
 
 /// The path of the *at calls, or the descriptor itself.
-fn at_or_fd(dfd: i64, path: u64, empty: bool, follow: bool) -> Result<At, i64> {
+pub(super) fn at_or_fd(dfd: i64, path: u64, empty: bool, follow: bool) -> Result<At, i64> {
     if empty && (path == 0 || ustr(path)?.is_empty()) {
         if dfd == AT_FDCWD { return resolve_at(AT_FDCWD, ".", true); }
         return super::path::at_fd(&get_fd(dfd as u64)?).map(|a| a.placed());

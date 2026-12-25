@@ -50,5 +50,26 @@ again. A certificate, once the name of the server points to it:
 
 All kernel code runs under one lock. That is fine at home and for small
 servers, and slower than Linux on machines with many processors and much
-traffic. There is no netfilter, so `iptables`, `nftables`, `fail2ban` and
-Docker do not work.
+traffic.
+
+## Containers
+
+```
+sudo tpkg install podman
+sudo podman run --rm docker.io/library/alpine:3.21 echo hello
+```
+
+Podman takes the images that Docker does, and most of its commands. It works
+without `sudo` too: each user has containers of their own, which cannot do more
+than the user can.
+
+```
+podman run -d -p 8080:80 docker.io/library/nginx:alpine
+podman ps
+podman build -t mine .
+```
+
+`--memory` and `--cpus` limit the administrator's containers; for those of other
+users they do nothing yet. The rules of `nftables` and `iptables` are those of
+Linux; the ones you add last until the next start. The firewall of
+FreeTNU itself is [`tnufw`](06-networking.md).

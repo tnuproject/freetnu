@@ -1029,6 +1029,7 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
         pr.robust = 0;
         pr.c32 = proc::Compat { on: img.compat, glibc: img.glibc, ..Default::default() };
         pr.sig.exec_reset();
+        super::uring::leave(pr, false);
         // a private descriptor table, close-on-exec applied
         let mut files = pr.files.lock().duplicate();
         let mut closed = Vec::new();

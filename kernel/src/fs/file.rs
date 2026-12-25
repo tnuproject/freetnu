@@ -410,6 +410,14 @@ pub fn write(f: &FileRef, data: &[u8]) -> Io {
     r
 }
 
+/// RLIMIT_FSIZE: may a file reach `end`? If not, SIGXFSZ is on its way.
+pub fn too_large(end: u64) -> bool {
+    let most = crate::proc::with_current(|p| p.limits[1].0);
+    if end <= most { return false; }
+    crate::proc::signal::send(crate::proc::current_pid(), 25);
+    true
+}
+
 fn write_file(f: &FileRef, data: &[u8]) -> Io {
     let mut of = f.lock();
     let flags = of.flags;
@@ -462,8 +470,20 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
         FileKind::Node(node) => {
             super::vfs::ensure(node);
             super::vfs::written(node);
+            let most = crate::proc::with_current(|p| p.limits[1].0);
             let mut g = node.inner.lock();
             if !g.loaded { return Io::Done(-5); }
+            // what still fits below the limit is written
+            let mut data = data;
+            if most != u64::MAX && !data.is_empty() {
+                let size = match &g.kind { Kind::File(d) => Some(d.len()), Kind::Shm(o) => Some(o.size() as usize), _ => None };
+                if let Some(size) = size {
+                    let off = if flags & O_APPEND != 0 { size } else { cur };
+                    let room = (most as usize).saturating_sub(off);
+                    if room == 0 { drop(g); drop(of); too_large(u64::MAX - 1); return Io::Done(-27); }
+                    data = &data[..room.min(data.len())];
+                }
+            }
             let whole = g.vol != 0 && !g.on_disk;
             // a file in memory that grows large goes on in pages: one block
             // would be copied whole each time it has to be larger
@@ -638,6 +658,7 @@ fn stamps(f: &FileRef, moved: bool, on: &mut Vec<u16>) -> bool {
         // plain files and texts of /proc are always ready
         FileKind::Node(n) => return moved && matches!(n.inner.lock().kind, Kind::File(_) | Kind::Shm(_) | Kind::Dir(_) | Kind::Dev(Device::Null | Device::Zero)),
         FileKind::Snapshot(_) => return moved && of.mnt_event.is_none() && of.map.is_none(),
+        FileKind::Dev(d) => match d.stamp() { Some(o) => on.push(stamp_of(o)), None => return false },
         _ => return false,
     }
     true

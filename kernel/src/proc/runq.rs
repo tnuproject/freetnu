@@ -142,6 +142,8 @@ impl Runq {
     }
 
     fn park(&mut self, p: &Process, b: &Block) -> bool {
+        // (what its io_uring waits for is asked every time)
+        if p.uring.waiting() { return true; }
         let mut g = p.gate.lock();
         let g = &mut *g;
         let until = match b {

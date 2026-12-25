@@ -740,6 +740,15 @@ fn pending_in(n: &NetState, s: &SocketRef) -> usize {
     if so.stype == SOCK_STREAM { n.tcp.get(&s.id).map(|c| c.rcvbuf.len()).unwrap_or(0) } else { so.rq.front().map(|d| d.data.len()).unwrap_or(0) }
 }
 
+/// Bytes sent that the other side has not taken yet (SIOCOUTQ).
+pub fn unsent_bytes(s: &SocketRef) -> usize {
+    s.with(|n| {
+        let Some(so) = n.sockets.get(&s.id) else { return 0 };
+        if so.domain == Domain::Unix { return so.peer.and_then(|p| n.sockets.get(&p)).map_or(0, |p| if so.stype == SOCK_STREAM { p.stream.len() } else { p.rq.iter().map(|d| d.data.len()).sum() }); }
+        n.tcp.get(&s.id).map_or(0, |c| c.sndbuf.len())
+    })
+}
+
 pub fn set_nonblock_hint(_s: &SocketRef) {}
 
 // ------------------------------------------------------------ options
@@ -836,6 +845,7 @@ pub fn setsockopt(s: &SocketRef, level: i32, opt: i32, v: &[u8]) -> i64 {
 }
 
 pub fn getsockopt(s: &SocketRef, level: i32, opt: i32) -> Result<Vec<u8>, i64> {
+    if (level, opt) == (1, 28) { return sockname(s, true); } // SO_PEERNAME
     s.with(|n| {
         let so = n.sockets.get_mut(&s.id).ok_or(-9i64)?;
         let i = |v: i32| Ok(v.to_le_bytes().to_vec());

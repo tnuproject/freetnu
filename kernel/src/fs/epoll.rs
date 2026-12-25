@@ -38,6 +38,13 @@ struct Item {
 pub struct Epoll { items: BTreeMap<Key, Item>, last: Key, above: u32 }
 pub type EpollRef = Arc<Mutex<Epoll>>;
 
+/// Is there such a file in the epoll set `f`?
+pub fn holds(f: &FileRef, is: impl Fn(&FileRef) -> bool) -> bool {
+    let e = match &f.lock().kind { FileKind::Epoll(e) => e.clone(), _ => return false };
+    let v: Vec<FileRef> = e.lock().items.values().filter_map(|i| i.file.upgrade()).collect();
+    v.iter().any(is)
+}
+
 /// Order-dependent mix of a few counters into one value.
 pub fn fold(v: &[u64]) -> u64 {
     v.iter().fold(0xcbf2_9ce4_8422_2325, |h, x| (h ^ x).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29))

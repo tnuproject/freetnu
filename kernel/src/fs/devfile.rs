@@ -20,6 +20,9 @@ pub trait DevFile: Send + Sync {
     /// A number that changes when something new can be read (edge-triggered
     /// epoll); files whose readiness never goes back may leave it at 0.
     fn edge(&self) -> u64 { self.poll() as u64 }
+    /// The object whose changes are announced (proc::stamp); None: it has to
+    /// be asked at every tick.
+    fn stamp(&self) -> Option<u64> { None }
     fn ioctl(&self, _req: u64, _arg: u64) -> i64 { -25 }
     /// The mapping of [off, off + len); `shared` is MAP_SHARED.
     fn mmap(&self, _off: u64, _len: u64, _prot: u32, _shared: bool) -> Result<Backing, i64> { Err(-19) }

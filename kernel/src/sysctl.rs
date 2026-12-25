@@ -39,13 +39,15 @@ pub static KEEPALIVE_PROBES: Var = Var::new(9);
 pub static FIN_TIMEOUT: Var = Var::new(60);
 /// Are programs, libraries, stacks and heaps put at random places? (0: no)
 pub static RANDOMIZE: Var = Var::new(2);
+/// io_uring: 0 for everybody, 1 for the superuser, 2 for nobody.
+pub static IO_URING_DISABLED: Var = Var::new(0);
 /// Ephemeral ports, low << 16 | high (one value: both change at once).
 static PORT_RANGE: Var = Var::new(32768 << 16 | 60999);
 pub fn port_range() -> (u16, u16) { let v = PORT_RANGE.get(); ((v >> 16) as u16, v as u16) }
 
 /// path below /proc/sys, value, least, most (0: half of the memory). The
 /// index is the attribute id - 2000.
-static VARS: [(&str, &Var, u64, u64); 9] = [
+static VARS: [(&str, &Var, u64, u64); 10] = [
     ("kernel/sched_timeslice_ms", &TIMESLICE, 1, 1000),
     ("kernel/sched_wakeup_granularity_ms", &WAKEUP, 0, 1000),
     ("vm/dirty_background_bytes", &DIRTY_BYTES, 1 << 20, 0),
@@ -55,6 +57,7 @@ static VARS: [(&str, &Var, u64, u64); 9] = [
     ("net/ipv4/tcp_keepalive_probes", &KEEPALIVE_PROBES, 1, 127),
     ("net/ipv4/tcp_fin_timeout", &FIN_TIMEOUT, 1, 3600),
     ("kernel/randomize_va_space", &RANDOMIZE, 0, 2),
+    ("kernel/io_uring_disabled", &IO_URING_DISABLED, 0, 2),
 ];
 /// Values that never change: 2010.. to 2089.
 const FIXED_ID: u16 = 2010;
