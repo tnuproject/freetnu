@@ -17,6 +17,7 @@ pub mod rfkill;
 pub mod uhid;
 pub mod usbsysfs;
 pub mod uvc;
+pub mod uaudio;
 pub mod fbdev;
 pub mod drm;
 pub mod gpu;

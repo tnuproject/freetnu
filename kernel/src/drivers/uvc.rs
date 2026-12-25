@@ -296,7 +296,7 @@ impl Cam {
     fn drop_buffers(&mut self) { self.bufs.clear(); self.queue.clear(); self.ready.clear(); self.cur = None; }
 }
 
-fn sink(uid: u32, d: &[u8]) {
+fn sink(uid: u32, _ep: u8, d: &[u8]) {
     let Some(mut cams) = CAMS.try_lock() else { return };
     // both cameras of one device do not send at once: there is one stream
     let Some(c) = cams.iter_mut().find(|c| c.uid == uid && c.on) else { return };
@@ -337,14 +337,18 @@ fn start(n: u8) -> Result<(), i64> {
         (a.alt, a.mps, a.burst, a.int, if bulk { payload.clamp(512, 32 * 1024) } else { room(a) })
     };
     let r = (if alt != 0 || !bulk { xhci::control(uid, [0x01, 11, alt, 0, vs, 0, 0, 0], &mut []).map(|_| ()) } else { Ok(()) })
-        .and_then(|_| xhci::stream_start(uid, ep, !bulk, mps, burst, int, size as usize, sink));
+        .and_then(|_| {
+            // 24 ms of a high-speed camera; at least two transfers
+            let count = (240 / (size as usize).div_ceil(4096).max(1)).min(if bulk { 16 } else { 192 });
+            xhci::stream_start(uid, &xhci::Way { ep, iso: !bulk, mps, burst, int, size: size as usize, count, every: 8 }, xhci::Side::In(sink))
+        });
     if r.is_err() { stop(n); }
     r
 }
 
 fn stop(n: u8) {
     let Some((uid, vs, bulk, ep)) = CAMS.lock().iter_mut().find(|c| c.n == n && c.on).map(|c| { c.on = false; (c.uid, c.vs, c.bulk, c.ep) }) else { return };
-    xhci::stream_stop(uid);
+    xhci::stream_stop(uid, ep);
     // the camera rests (and its light goes out)
     let _ = if bulk { xhci::control(uid, [0x02, 1, 0, 0, ep, 0, 0, 0], &mut []) } else { xhci::control(uid, [0x01, 11, 0, 0, vs, 0, 0, 0], &mut []) };
 }

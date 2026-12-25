@@ -103,7 +103,7 @@ struct Later { hub: u8, port: u8, at: u64, tries: u8 }
 const TRIES: u8 = 5;
 
 #[derive(PartialEq)]
-enum Kind { Other, Hid, Hub, Msc, Video }
+enum Kind { Other, Hid, Hub, Msc, Video, Audio }
 
 /// A configured device: where it sits, its control ring, and hub state
 #[allow(dead_code)]
@@ -118,7 +118,7 @@ struct Dev {
     /// endpoints opened for user space, claimed interfaces (interface, file key)
     desc: Vec<u8>, cfg_val: u8, ueps: Vec<UEp>, max_dci: u32, claims: Vec<(u8, usize)>,
     /// hubs: the slot on each port, the port count, the status-change endpoint
-    children: [u8; 16], hub_ports: u8, hub_ss: bool, int_ring: Option<Ring>, int_dci: u8, int_addr: u8, int_changed: bool, int_errs: u8, int_failed: bool,
+    audio: bool, children: [u8; 16], hub_ports: u8, hub_ss: bool, int_ring: Option<Ring>, int_dci: u8, int_addr: u8, int_changed: bool, int_errs: u8, int_failed: bool,
 }
 
 /// An endpoint opened through usbfs
@@ -140,14 +140,28 @@ struct Urb {
 
 /// Data that keeps coming in, for a driver of the kernel: every transfer goes
 /// back to the ring when `sink` has seen what it brought (in the interrupt).
-struct Stream { uid: u32, slot: u8, dci: u8, ring: Ring, iso: bool, burst: u32, mps: u32, size: usize,
-    /// the buffer of each transfer, contiguous
-    bufs: Vec<u64>,
+struct Stream { uid: u32, slot: u8, dci: u8, ep: u8, ring: Ring, iso: bool, burst: u32, mps: u32, size: usize,
+    /// every how many transfers there is an interrupt
+    every: usize,
+    /// the buffer of each transfer, contiguous, and the pages they lie in
+    bufs: Vec<u64>, pages: Vec<u64>,
     /// by position in the ring: transfer (0: none, else its number + 1) and bytes before this part
     at: Vec<(u16, u32)>,
     /// the transfers on the ring, oldest first
     order: VecDeque<u16>,
-    sink: fn(u32, &[u8]) }
+    side: Side }
+
+/// Who takes what arrives (device, endpoint, the bytes), or gives what is to
+/// be sent (fills in a transfer and returns its length).
+#[derive(Clone, Copy)]
+pub enum Side { In(fn(u32, u8, &[u8])), Out(fn(u32, u8, &mut [u8]) -> usize) }
+
+/// How a stream is to run.
+pub struct Way { pub ep: u8, pub iso: bool,
+    /// bytes in a packet, packets more than one in a service interval (or a burst), bInterval
+    pub mps: u32, pub burst: u8, pub int: u8,
+    /// bytes in a transfer; transfers on their way; an interrupt every so many
+    pub size: usize, pub count: usize, pub every: usize }
 
 /// A bulk-only mass storage interface
 #[allow(dead_code)]
@@ -738,7 +752,7 @@ impl Hc {
         let buf = pmm::alloc_zeroed()?;
         self.scratch.push(buf);
         let bv = phys_to_virt(buf);
-        let mut dev = Dev { uid: UID.fetch_add(1, Ordering::Relaxed), ep0_halted: false, slot, root, route, depth, speed, parent, pport, tt, ep0, input, buf, kind: Kind::Other, children: [0; 16], hub_ports: 0, hub_ss: false, int_ring: None, int_dci: 0, int_addr: 0, int_changed: false, int_errs: 0, int_failed: false,
+        let mut dev = Dev { uid: UID.fetch_add(1, Ordering::Relaxed), ep0_halted: false, slot, root, route, depth, speed, parent, pport, tt, ep0, input, buf, kind: Kind::Other, audio: false, children: [0; 16], hub_ports: 0, hub_ss: false, int_ring: None, int_dci: 0, int_addr: 0, int_changed: false, int_errs: 0, int_failed: false,
             desc: Vec::new(), cfg_val: 0, ueps: Vec::new(), max_dci: 1, claims: Vec::new() };
         // device descriptor (first 8 bytes) to learn the real EP0 max packet size
         self.why = "it does not answer";
@@ -822,6 +836,7 @@ impl Hc {
         self.why = "it does not take its configuration";
         if !self.control(slot, &mut dev.ep0, [0x00, 9, cfg_val, 0, 0, 0, 0, 0], 0, 0) { return None; }
         self.why = "its endpoints cannot be opened";
+        let audio = super::uaudio::is_audio(&cfg);
         // report descriptors: pointers of any kind, and the media keys beside a keyboard
         if matches!(want, Want::None | Want::Kbd | Want::Mouse) && dev_class != 9 {
             for h in hids.iter_mut().filter(|h| h.ep.is_some() && !(h.boot && h.proto == 1)) {
@@ -831,7 +846,8 @@ impl Hc {
                 h.fields.retain(|f| f.kind == touchpad::Kind::Input);
             }
             hids.retain(|h| h.ep.is_some() && (h.boot && matches!(h.proto, 1 | 2) || h.pointer() || h.media()));
-            if hids.iter().any(|h| h.boot && matches!(h.proto, 1 | 2) || h.pointer()) {
+            // (the buttons of a headset too)
+            if hids.iter().any(|h| h.boot && matches!(h.proto, 1 | 2) || h.pointer() || audio && h.media()) {
                 if want == Want::None { want = Want::Mouse; }
             } else { hids.clear(); }
         }
@@ -863,7 +879,7 @@ impl Hc {
                     self.kbds.push(k);
                 }
                 dev.kind = Kind::Hid;
-                match (kbd, ptr) { (true, true) => "HID keyboard and pointer", (true, _) => "HID keyboard", _ => "HID pointer" }
+                match (kbd, ptr) { (true, true) => "HID keyboard and pointer", (true, _) => "HID keyboard", (_, true) => "HID pointer", _ => "audio device with buttons" }
             }
             Want::Hub => {
                 if depth >= 5 { return None; }
@@ -900,6 +916,7 @@ impl Hc {
                 VIDEO.lock().push((dev.uid, self.index as u8 + 1, slot + 1, Some(dev.desc.clone())));
                 "camera"
             }
+            Want::None if audio => { dev.kind = Kind::Audio; "audio device" }
             Want::None => {
                 // not ours: addressed and configured, and offered to OpenBSD's drivers
                 BSD_DEVS.lock().push_back((dev.uid, speed as u8));
@@ -907,6 +924,11 @@ impl Hc {
                 "no driver of its own"
             }
         };
+        if audio {
+            for f in super::uaudio::interfaces(&cfg) { dev.claims.push((f, 0)); }
+            dev.audio = true;
+            AUDIO.lock().push((dev.uid, self.index as u8 + 1, slot + 1, Some(dev.desc.clone())));
+        }
         let mut names = [String::new(), String::new(), String::new()];
         for (k, n) in names.iter_mut().enumerate() { let id = dev.desc.get(14 + k).copied().unwrap_or(0); if id != 0 { match self.string(slot, &mut dev.ep0, id, buf) { Some(s) => *n = s, None => break } } }
         let mut ports = alloc::vec![dev.root];
@@ -1064,6 +1086,7 @@ impl Hc {
         if let Some(mut n) = USB_NODES.try_lock() { n.push((self.index as u8 + 1, slot + 1, None)); }
         for e in d.ueps.iter() { pmm::free(e.ring.phys); }
         while let Some(k) = self.streams.iter().position(|x| x.slot == slot) { self.stream_free(k); }
+        if d.audio { AUDIO.lock().push((d.uid, self.index as u8 + 1, slot + 1, None)); }
         if d.kind == Kind::Video { VIDEO.lock().push((d.uid, self.index as u8 + 1, slot + 1, None)); }
         // URBs of the device end with ENODEV (their buffers are freed when reaped)
         for u in self.urbs.iter_mut().filter(|u| u.slot == slot && !u.done) { u.done = true; u.status = -19; u.actual = 0; }
@@ -1388,6 +1411,9 @@ static TABLET_NEW: AtomicBool = AtomicBool::new(false);
 /// Cameras found (with their descriptors) or gone: (uid, bus, device number)
 static VIDEO: Mutex<Vec<(u32, u8, u8, Option<Vec<u8>>)>> = Mutex::new(Vec::new());
 pub fn video_news() -> Vec<(u32, u8, u8, Option<Vec<u8>>)> { VIDEO.try_lock().map(|mut v| core::mem::take(&mut *v)).unwrap_or_default() }
+/// The same for sound
+static AUDIO: Mutex<Vec<(u32, u8, u8, Option<Vec<u8>>)>> = Mutex::new(Vec::new());
+pub fn audio_news() -> Vec<(u32, u8, u8, Option<Vec<u8>>)> { AUDIO.try_lock().map(|mut v| core::mem::take(&mut *v)).unwrap_or_default() }
 
 /// Devices added (true) or removed: (bus, device number = slot); the nodes
 /// are made in process context (service_usbfs).
@@ -2085,26 +2111,32 @@ pub fn control(uid: u32, setup: [u8; 8], data: &mut [u8]) -> Result<usize, i64> 
     })
 }
 
-/// Start reading from endpoint `ep`: transfers of `size` bytes, handed to
-/// `sink` as they arrive. `mps` and `burst`: bytes in a packet, packets more
-/// than one in a service interval (or a burst).
-pub fn stream_start(uid: u32, ep: u8, iso: bool, mps: u32, burst: u8, int: u8, size: usize, sink: fn(u32, &[u8])) -> Result<(), i64> {
+/// Low, full, high or super speed, as xHCI numbers them.
+pub fn speed(uid: u32) -> u32 { with_uid(uid, |hc, di| Ok(hc.devs[di].speed)).unwrap_or(0) }
+
+/// Keep transfers going to or from an endpoint.
+pub fn stream_start(uid: u32, w: &Way, side: Side) -> Result<(), i64> {
     with_uid(uid, |hc, di| {
-        let dci = ep_dci(ep);
+        let dci = ep_dci(w.ep);
         if hc.streams.iter().any(|x| x.uid == uid && x.dci == dci) { return Err(-16); }
-        let pages = size.div_ceil(4096).max(1);
-        // 24 ms of a high-speed camera; at least two transfers
-        let n = (240 / pages).min(if iso { 192 } else { 16 });
-        if n < 2 { return Err(-22); }
+        let n = w.count.min(RING_TRBS - 16);
+        if n < 2 || w.size == 0 { return Err(-22); }
         let ring = Ring::new().ok_or(-12i64)?;
-        let mut bufs = Vec::new();
-        let give_up = |bufs: &Vec<u64>, ring: &Ring| { for b in bufs { for k in 0..pages { pmm::free(b + 4096 * k as u64); } } pmm::free(ring.phys); };
-        for _ in 0..n { match pmm::alloc_contig(pages) { Some(b) => bufs.push(b), None => { give_up(&bufs, &ring); return Err(-12); } } }
-        let max = (dci as u32).max(hc.devs[di].max_dci);
-        if hc.cfg_eps(di, 0, &[(dci as u32, if iso { 5 } else { 6 }, mps, int, burst, ring.phys)], max).is_none() { give_up(&bufs, &ring); return Err(-28); }
+        let (mut bufs, mut pages) = (Vec::new(), Vec::new());
+        let give_up = |pages: &Vec<u64>, ring: &Ring| { for p in pages { pmm::free(*p); } pmm::free(ring.phys); };
+        // (small ones share a page)
+        let (each, per) = if w.size > 2048 { (w.size.div_ceil(4096), 1) } else { (1, 4096 / w.size.next_power_of_two()) };
+        while bufs.len() < n {
+            let Some(b) = pmm::alloc_contig(each) else { give_up(&pages, &ring); return Err(-12) };
+            for k in 0..each { pages.push(b + 4096 * k as u64); }
+            for k in 0..per { if bufs.len() < n { bufs.push(b + (k * 4096 / per) as u64); } }
+        }
+        let max = (dci as u32).max(hc.used_dci(di));
+        let ty = if w.iso { 1 } else { 2 } + if w.ep & 0x80 != 0 { 4 } else { 0 };
+        if hc.cfg_eps(di, 0, &[(dci as u32, ty, w.mps, w.int, w.burst, ring.phys)], max).is_none() { give_up(&pages, &ring); return Err(-28); }
         hc.devs[di].max_dci = max;
         let slot = hc.devs[di].slot;
-        let mut s = Stream { uid, slot, dci, ring, iso, burst: burst as u32, mps, size, bufs, at: alloc::vec![(0, 0); RING_TRBS], order: VecDeque::new(), sink };
+        let mut s = Stream { uid, slot, dci, ep: w.ep, ring, iso: w.iso, burst: w.burst as u32, mps: w.mps, size: w.size, every: w.every.max(1), bufs, pages, at: alloc::vec![(0, 0); RING_TRBS], order: VecDeque::new(), side };
         for i in 0..n { s.queue(i); }
         hc.streams.push(s);
         w32(hc.db + 4 * slot as u64, dci as u32);
@@ -2112,13 +2144,15 @@ pub fn stream_start(uid: u32, ep: u8, iso: bool, mps: u32, burst: u8, int: u8, s
     })
 }
 
-pub fn stream_stop(uid: u32) {
+pub fn stream_stop(uid: u32, ep: u8) {
     let _ = with_uid(uid, |hc, di| {
-        while let Some(k) = hc.streams.iter().position(|x| x.uid == uid) {
-            let (slot, dci) = (hc.streams[k].slot, hc.streams[k].dci);
+        let dci = ep_dci(ep);
+        if let Some(k) = hc.streams.iter().position(|x| x.uid == uid && x.dci == dci) {
+            let slot = hc.streams[k].slot;
             let _ = hc.command([0, 0, 0, (15 << 10) | ((dci as u32) << 16) | ((slot as u32) << 24)]); // Stop Endpoint
-            let _ = hc.cfg_eps(di, 1 << dci, &[], 1);
-            hc.devs[di].max_dci = 1;
+            let max = hc.used_dci_but(di, dci);
+            let _ = hc.cfg_eps(di, 1 << dci, &[], max);
+            hc.devs[di].max_dci = max;
             hc.stream_free(k);
         }
         Ok(())
@@ -2128,20 +2162,24 @@ pub fn stream_stop(uid: u32) {
 impl Stream {
     /// Put transfer `i` on the ring.
     fn queue(&mut self, i: usize) {
-        let pages = self.size.div_ceil(4096).max(1);
+        let size = match self.side {
+            Side::In(_) => self.size,
+            Side::Out(f) => f(self.uid, self.ep, unsafe { core::slice::from_raw_parts_mut(phys_to_virt(self.bufs[i]), self.size) }).min(self.size),
+        };
+        let pages = size.div_ceil(4096).max(1);
         for k in 0..pages {
             let (off, last) = (k * 4096, k + 1 == pages);
-            let len = (self.size - off).min(4096) as u32;
-            let left = ((self.size - off - len as usize) as u32).div_ceil(self.mps.max(1)).min(31);
+            let len = (size - off).min(4096) as u32;
+            let left = ((size - off - len as usize) as u32).div_ceil(self.mps.max(1)).min(31);
             let mut ctl = if k == 0 && self.iso {
                 // start as soon as possible; packets of the last burst
-                let packets = (self.size as u32).div_ceil(self.mps).max(1);
+                let packets = (size as u32).div_ceil(self.mps).max(1);
                 let per = self.burst + 1;
                 (TRB_ISOCH << 10) | 1 << 31 | (packets.div_ceil(per) - 1) << 7 | ((packets - 1) % per) << 16
             } else { TRB_NORMAL << 10 };
             ctl |= 1 << 2 | if last { 1 << 5 } else { 1 << 4 };
-            // every eighth transfer interrupts, the others only leave their event
-            if self.iso && i % 8 != 7 { ctl |= 1 << 9; }
+            // every so many transfers interrupt, the others only leave their event
+            if self.iso && i % self.every != self.every - 1 { ctl |= 1 << 9; }
             let slot = self.ring.idx;
             let p = self.bufs[i] + off as u64;
             self.ring.push([p as u32, (p >> 32) as u32, len | left << 17, ctl]);
@@ -2154,9 +2192,17 @@ impl Stream {
 impl Hc {
     fn stream_free(&mut self, k: usize) {
         let s = self.streams.remove(k);
-        let pages = s.size.div_ceil(4096).max(1);
-        for b in &s.bufs { for j in 0..pages { pmm::free(b + 4096 * j as u64); } }
+        for p in &s.pages { pmm::free(*p); }
         pmm::free(s.ring.phys);
+    }
+
+    /// The highest endpoint in use on a device, whoever uses it.
+    fn used_dci(&self, di: usize) -> u32 { self.used_dci_but(di, 0) }
+    fn used_dci_but(&self, di: usize, but: u8) -> u32 {
+        let slot = self.devs[di].slot;
+        self.bsd_max_dci(di).max(self.streams.iter().filter(|s| s.slot == slot && s.dci != but).map(|s| s.dci as u32).max().unwrap_or(1))
+            .max(self.kbds.iter().filter(|k| k.slot == slot).map(|k| k.dci as u32).max().unwrap_or(1))
+            .max(self.mscs.iter().filter(|m| m.slot == slot && !m.gone).map(|m| m.in_dci.max(m.out_dci) as u32).max().unwrap_or(1))
     }
 
     fn stream_event(&mut self, slot: u8, dci: u8, t: Trb) -> bool {
@@ -2174,7 +2220,7 @@ impl Hc {
         let i = n as usize - 1;
         let part = (s.size - off as usize).min(4096);
         let got = off as usize + part.saturating_sub((t[2] & 0xFF_FFFF) as usize);
-        if (code == 1 || code == 13) && got > 0 { (s.sink)(s.uid, unsafe { core::slice::from_raw_parts(phys_to_virt(s.bufs[i]), got) }); }
+        if (code == 1 || code == 13) && got > 0 { if let Side::In(f) = s.side { f(s.uid, s.ep, unsafe { core::slice::from_raw_parts(phys_to_virt(s.bufs[i]), got) }); } }
         if !s.iso && !matches!(code, 1 | 13) {
             // a bulk endpoint stops at an error: everything is queued anew behind it
             let ring = Ring { phys: s.ring.phys, virt: s.ring.virt, idx: s.ring.idx, cycle: s.ring.cycle };
@@ -2219,7 +2265,7 @@ pub fn report() -> String {
             let _ = write!(s, "  slot {:<2} {:04x}:{:04x}  port {}", d.slot, id.0, id.1, d.root);
             if d.parent != 0 { let _ = write!(s, ", port {} of the hub in slot {}", d.pport, d.parent); }
             let _ = write!(s, ", {}", match d.speed { 1 => "full speed", 2 => "low speed", 3 => "high speed", 4 => "SuperSpeed", _ => "SuperSpeed+" });
-            let _ = write!(s, ", {}", match d.kind { Kind::Hid => "keyboard or pointer", Kind::Hub => "hub", Kind::Msc => "disk", Kind::Video => "camera", Kind::Other => "other" });
+            let _ = write!(s, ", {}", match d.kind { Kind::Hid => "keyboard or pointer", Kind::Hub => "hub", Kind::Msc => "disk", Kind::Video => "camera", Kind::Audio => "sound", Kind::Other => "other" });
             for k in hc.kbds.iter().filter(|k| k.slot == d.slot && k.errs > 0) { let _ = write!(s, ", endpoint {:#x}: {} errors in a row", k.addr, k.errs); }
             s.push('\n');
         }

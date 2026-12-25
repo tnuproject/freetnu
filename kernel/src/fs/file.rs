@@ -357,7 +357,7 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                         let key = crate::drivers::drm::key_of(&of);
                         drop(of);
                         return if d == 2 { crate::drivers::sound::timer_read(key, f, buf, flags & O_NONBLOCK != 0) }
-                            else { crate::drivers::sound::control_read(key, f, buf, flags & O_NONBLOCK != 0) };
+                            else { crate::drivers::sound::control_read(d >> 4, key, f, buf, flags & O_NONBLOCK != 0) };
                     }
                     Device::Usb(u) => {
                         drop(g);

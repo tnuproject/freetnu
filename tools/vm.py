@@ -141,4 +141,5 @@ def main():
         try: os.kill(int(open(BASE + ".pid").read()), signal.SIGTERM)
         except (OSError, ValueError): pass
     else: sys.exit(__doc__)
-main()
+try: main()
+except OSError as e: sys.exit(f"vm.py: no machine answers on port {PORT}: {e}")

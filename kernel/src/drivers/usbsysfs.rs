@@ -157,15 +157,20 @@ fn root(of: &Info) -> Info {
     Info { bus: of.bus, num: 1, pci: of.pci.clone(), ports: Vec::new(), speed: 4, desc, names: [String::from("FreeTNU"), String::from("USB controller"), String::from(pci)], hub_ports: of.root_ports, root_ports: 0 }
 }
 
+fn number(bus: u8, num: u8) -> String { format!("/sys/dev/char/189:{}", (bus as u32 - 1) * 128 + num as u32 - 1) }
+
+/// The directory of a device
+pub fn dir_of(bus: u8, num: u8) -> Option<String> {
+    let n = vfs::lookup(&number(bus, num), false).ok()?;
+    let to = match &n.inner.lock().kind { Kind::Symlink(s) => s.clone(), _ => return None };
+    Some(format!("/sys{}", to.trim_start_matches("../..")))
+}
+
 /// Everything about device `num` of bus `bus` goes again.
 pub fn remove(bus: u8, num: u8) {
     let _ = vfs::unlink(&node(bus, num), false);
-    let minor = (bus as u32 - 1) * 128 + num as u32 - 1;
-    let c = format!("/sys/dev/char/189:{}", minor);
-    let Ok(n) = vfs::lookup(&c, false) else { return };
-    let to = match &n.inner.lock().kind { Kind::Symlink(s) => s.clone(), _ => return };
-    let _ = vfs::unlink(&c, false);
-    let at = format!("/sys{}", to.trim_start_matches("../.."));
+    let Some(at) = dir_of(bus, num) else { return };
+    let _ = vfs::unlink(&number(bus, num), false);
     let ue = vfs::read_file(&format!("{}/uevent", at)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     if let Ok(d) = vfs::lookup(&at, true) {
         for (name, _) in vfs::entries(&d) {
@@ -177,7 +182,7 @@ pub fn remove(bus: u8, num: u8) {
     crate::net::uevent("remove", &at, "usb", &ue);
 }
 
-fn rmtree(path: &str) {
+pub fn rmtree(path: &str) {
     let Ok(n) = vfs::lookup(path, false) else { return };
     if n.is_dir() {
         for (name, _) in vfs::entries(&n) { rmtree(&format!("{}/{}", path, name)); }
