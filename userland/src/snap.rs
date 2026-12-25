@@ -12,10 +12,12 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 pub const SNAP_DIR: &str = "/.snapshots";
-pub const TRACKED: [&str; 8] = ["/etc", "/home", "/root", "/apps", "/var", "/usr", "/bin", "/sbin"];
+pub const TRACKED: [&str; 11] = ["/etc", "/home", "/root", "/apps", "/var", "/usr", "/lib", "/lib64", "/bin", "/sbin", "/System"];
 
 /// Of an automatic snapshot: tree, and is it linked rather than copied
-const SYSTEM: [(&str, bool); 6] = [("/etc", false), ("/var/tpkg", false), ("/apps", true), ("/usr", true), ("/bin", true), ("/sbin", true)];
+// (/lib holds the drivers, which only work with their kernel; /System is where
+// systems made from FreeTNU keep their own programs)
+const SYSTEM: [(&str, bool); 9] = [("/etc", false), ("/var/tpkg", false), ("/apps", true), ("/usr", true), ("/lib", true), ("/lib64", true), ("/bin", true), ("/sbin", true), ("/System", true)];
 const KEEP: usize = 3;
 
 /// Like `fs::copy_tree`, with hard links in place of copies. Returns the bytes
@@ -103,28 +105,45 @@ pub fn rollback(id: u32, mut progress: impl FnMut(&str)) -> Result<(), String> {
     let _ = fs::mkdir_p(&trash, 0o700);
     let auto = !list().iter().any(|s| s.id == id && s.kind == "manual");
     let trees: Vec<(&str, bool)> = if auto && !fs::exists(&format!("{}/home", base)) { SYSTEM.to_vec() } else { TRACKED.iter().map(|t| (*t, false)).collect() };
+    // everything is made ready beside the system first: it can fail there (a
+    // full disk) without harm, and what follows is over in a moment
+    let ready = format!("{}/.ready-{}", SNAP_DIR, time::now());
+    let mut swaps: Vec<&str> = Vec::new();
     for (t, link) in trees.iter() {
         // a snapshot of FreeTNU 0.5 or older: its system has the applications
         // in /Applications, and the next update moves them again
-        let old = *t == crate::apps::DIR && !fs::exists(&format!("{}{}", base, t)) && sys::lstat(&format!("{}{}", base, crate::apps::OLD)).is_ok_and(|s| s.is_dir());
-        if old {
-            let _ = sys::unlink(crate::apps::OLD);
-            sys::rename(t, &format!("{}{}", trash, t));
-        }
-        let t = &if old { crate::apps::OLD } else { *t };
-        let src = format!("{}{}", base, t);
-        if !fs::exists(&src) { continue; }
-        let _ = fs::mkdir_p(&fs::dirname(&format!("{}{}", trash, t)), 0o700);
+        let old = *t == crate::apps::DIR && sys::lstat(&format!("{}{}", base, t)).is_err() && sys::lstat(&format!("{}{}", base, crate::apps::OLD)).is_ok_and(|s| s.is_dir());
+        let t = if old { crate::apps::OLD } else { *t };
+        let (src, to) = (format!("{}{}", base, t), format!("{}{}", ready, t));
+        if sys::lstat(&src).is_err() { continue; }
         progress(t);
-        let moved = format!("{}{}", trash, t);
-        if fs::exists(t) { let r = sys::rename(t, &moved); if r < 0 { return Err(format!("{}: {}", t, sys::strerror(r))); } }
-        if let Err(e) = if *link { link_tree(&src, t).map(|_| ()) } else { fs::copy_tree(&src, t) } {
-            // put the old tree back if the restore failed
-            let _ = fs::remove_all(t);
-            sys::rename(&moved, t);
+        let _ = fs::mkdir_p(&fs::dirname(&to), 0o700);
+        if let Err(e) = if *link { link_tree(&src, &to).map(|_| ()) } else { fs::copy_tree(&src, &to) } {
+            let _ = fs::remove_all(&ready); let _ = fs::remove_all(&trash);
             return Err(format!("{}: {}", t, sys::strerror(e)));
         }
+        swaps.push(t);
     }
+    sys::sync();
+    if swaps.contains(&crate::apps::OLD) {
+        let _ = sys::unlink(crate::apps::OLD);
+        sys::rename(crate::apps::DIR, &format!("{}{}", trash, crate::apps::DIR));
+    }
+    for (i, t) in swaps.iter().enumerate() {
+        let (moved, to) = (format!("{}{}", trash, t), format!("{}{}", ready, t));
+        let _ = fs::mkdir_p(&fs::dirname(&moved), 0o700);
+        let there = sys::lstat(t).is_ok();
+        let r = if there { sys::rename(t, &moved) } else { 0 };
+        let r = if r < 0 { r } else { let q = sys::rename(&to, t); if q < 0 && there { sys::rename(&moved, t); } q };
+        if r < 0 {
+            // back to how it was
+            for u in swaps[..i].iter().rev() { let _ = fs::remove_all(u); sys::rename(&format!("{}{}", trash, u), u); }
+            let _ = fs::remove_all(&ready);
+            return Err(format!("{}: {}", t, sys::strerror(r)));
+        }
+    }
+    sys::sync();
+    let _ = fs::remove_all(&ready);
     let _ = fs::remove_all(&trash);
     Ok(())
 }
@@ -142,7 +161,7 @@ pub fn backup(dest: &str) -> Result<u64, String> {
             crate::tar::write_entry(out, name, s.mode & 0o7777, b'0', &fs::read(p).unwrap_or_default());
         }
     }
-    for t in TRACKED.iter() { if *t != "/bin" && *t != "/sbin" && *t != "/usr" { add(&mut out, t); } }
+    for t in TRACKED.iter() { if !["/bin", "/sbin", "/usr", "/lib", "/lib64", "/System"].contains(t) { add(&mut out, t); } }
     crate::tar::finish(&mut out);
     fs::write(dest, &out).map_err(|e| String::from(sys::strerror(e)))?;
     Ok(out.len() as u64)
