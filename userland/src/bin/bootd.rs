@@ -69,6 +69,8 @@ const OK: &str = "\x1b[1;32m  OK  \x1b[0m";
 const FAIL: &str = "\x1b[1;31mFAILED\x1b[0m";
 const INFO: &str = "\x1b[1;36m INFO \x1b[0m";
 
+/// How far the start is, for the line below the picture (option `splash`).
+fn far(percent: usize) { let _ = fs::write("/proc/sys/kernel/splash", format!("{}", percent).as_bytes()); }
 fn status(tag: &str, msg: &str) { println!("[{}] {}", tag, msg); }
 
 /// Why a service failed, as far as the last line of its log tells.
@@ -527,8 +529,11 @@ fn main() -> i32 {
     rotate_logs(&units);
     status(INFO, &format!("Loaded {} service units.", units.len()));
 
+    let (all, mut done) = (units.iter().filter(|u| u.enabled && !u.foreground).count().max(1), 0);
     for u in units.iter_mut() {
         if !u.enabled || u.foreground { continue; }
+        far(50 + 46 * done / all);
+        done += 1;
         if u.kind == Kind::Oneshot {
             start(u);
             if u.pid > 0 {
@@ -548,6 +553,7 @@ fn main() -> i32 {
             status(if u.state == St::Running { OK } else { FAIL }, &format!("Started {}.", u.desc));
         }
     }
+    far(98);
     status(OK, "Reached target Multi-User System.");
     // From here on the console belongs to the login prompt and the shell:
     // kernel messages only go to dmesg (boot with `debug` to keep them).

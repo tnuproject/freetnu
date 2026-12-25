@@ -121,6 +121,7 @@ pub fn init() {
     };
     for (i, v) in VARS.iter().enumerate() { file(&format!("/proc/sys/{}", v.0), 2000 + i as u16, 0o644); }
     file("/proc/sys/kernel/profile", PROFILE_ID, 0o644);
+    file("/proc/sys/kernel/splash", 2101, 0o644);
     file("/proc/sys/net/ipv4/ip_local_port_range", PORTS_ID, 0o644);
     // the rules tell an intruder what is worth trying: root only
     file("/proc/net/filter", FILTER_ID, 0o600);

@@ -53,18 +53,37 @@ pub fn show(name: &str, code: u32, params: [u64; 4], detail: &[String]) {
         text.push(s);
     }
     text.push(String::new());
-    let secs = crate::cmdline_arg("panic").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let plain = super::splash::plain();
+    let secs = crate::cmdline_arg("panic").and_then(|v| v.parse::<u64>().ok()).unwrap_or(if plain { 8 } else { 0 });
     text.push(String::from("Beginning dump of kernel state to the serial console"));
     text.push(String::from("Kernel state dump complete."));
     if secs > 0 { text.push(format!("The computer will restart in {} seconds.", secs)); }
     else { text.push(String::from("Press the power button to restart the computer.")); }
 
     for l in &text { crate::kprintln!("{}", l); }
-    draw(&text);
+    if plain { calm(secs > 0); } else { draw(&text); }
     if secs > 0 {
         let t = crate::arch::pit::uptime_ms();
         while crate::arch::pit::uptime_ms() < t + secs * 1000 { core::hint::spin_loop(); }
         crate::drivers::acpi::reboot();
+    }
+}
+
+/// The same for people who only use the computer: what happened and what comes
+/// next, nothing else (the details are in the log).
+fn calm(restarts: bool) {
+    let Some((addr, width, height, stride, rs, gs, bs)) = fb_raw() else { return };
+    let px = |x: usize, y: usize, c: u32| { if x < width && y < height { unsafe { (addr as *mut u32).add(y * stride + x).write_volatile(c << rs | c << gs | c << bs); } } };
+    for y in 0..height { for x in 0..width { px(x, y, 0); } }
+    let size = RasterHeight::Size24;
+    let cw = get_raster_width(FontWeight::Regular, size);
+    let lines = ["The computer had a problem and had to stop.", if restarts { "It starts again by itself in a moment." } else { "Hold the power button to turn it off, then turn it on again." }];
+    for (i, l) in lines.iter().enumerate() {
+        let (x0, y0) = (width.saturating_sub(l.len() * cw) / 2, height / 2 - 30 + i * 38);
+        for (n, ch) in l.chars().enumerate() {
+            let Some(r) = get_raster(ch, FontWeight::Regular, size) else { continue };
+            for (gy, row) in r.raster().iter().enumerate() { for (gx, a) in row.iter().enumerate() { if *a != 0 { px(x0 + n * cw + gx, y0 + gy, if i == 0 { *a as u32 } else { *a as u32 * 5 / 8 }); } } }
+        }
     }
 }
 

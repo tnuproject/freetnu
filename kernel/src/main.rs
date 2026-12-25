@@ -124,6 +124,8 @@ extern "C" fn kmain() -> ! {
     }
     CMDLINE.call_once(|| cl);
     if cmdline_arg("quiet").is_some() { log::QUIET.store(true, core::sync::atomic::Ordering::Relaxed); }
+    drivers::splash::init();
+    drivers::splash::at(3);
 
     pit::calibrate_tsc();
     pit::set_boot_tsc();
@@ -224,6 +226,7 @@ extern "C" fn kmain() -> ! {
         klog!("ACPI: no RSDP provided by firmware");
     }
 
+    drivers::splash::at(8);
     let n = pci::scan();
     klog!("pci: enumerated {} functions", n);
     for d in pci::DEVICES.lock().iter() {
@@ -239,6 +242,7 @@ extern "C" fn kmain() -> ! {
     klog!("usb: {} HID keyboard(s) attached via native xHCI", usb_kbds);
     if let Some(k) = cmdline_arg("keymap") { if keyboard::set_layout(k) { klog!("input: keymap set to '{}'", k); } }
 
+    drivers::splash::at(16);
     // ---------------------------------------------------------- filesystems
     vfs::init();
     for d in ["/dev", "/dev/shm", "/dev/pts", "/tmp", "/proc", "/run", "/sys"] { let _ = vfs::mkdir_p(d, 0o755, 0, 0); }
@@ -311,6 +315,7 @@ extern "C" fn kmain() -> ! {
     net::init();
     // the drivers from OpenBSD take the devices that are left
     compat::bsd::init();
+    drivers::splash::at(24);
     // ------------------------------------------------------------- storage
     let ndisks = crate::drivers::block::init();
     klog!("block: {} disk(s) (AHCI SATA, NVMe, VirtIO)", ndisks);
@@ -319,6 +324,7 @@ extern "C" fn kmain() -> ! {
         let f = unsafe { &*k.file };
         crate::fs::persist::BOOT_FILES.lock()[0] = (f.address as u64, f.size);
     }
+    drivers::splash::at(32);
     let mut found_initrd = false;
     let mut why = None;
     let mut root_loaded = false;
@@ -360,6 +366,7 @@ extern "C" fn kmain() -> ! {
             if i == 0 { crate::fs::persist::BOOT_FILES.lock()[1] = (f.address as u64, f.size); }
             if root_loaded { found_initrd = true; continue; }
             let raw: &'static [u8] = unsafe { core::slice::from_raw_parts(f.address, f.size as usize) };
+            if drivers::splash::is_art(raw) { continue; }
             let mut data = raw;
             let mut bodies = if i == 0 { Bodies::Lazy } else { Bodies::Copy };
             let mut index = None;
@@ -388,6 +395,7 @@ extern "C" fn kmain() -> ! {
             found_initrd = true;
         }
     }
+    drivers::splash::at(46);
     if !found_initrd && !root_loaded { klog!("\x1b[31mNo initramfs found!\x1b[0m"); }
     let _ = vfs::mkdir_p("/boot", 0o755, 0, 0);
     if !crate::fs::persist::boot_file(0).is_empty() { let _ = vfs::unlink("/boot/freetnu", false); let _ = vfs::create("/boot/freetnu", Kind::Dev(Device::BootFile(0)), 0o444, 0, 0); }
