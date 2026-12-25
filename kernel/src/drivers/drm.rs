@@ -284,7 +284,10 @@ fn queue_flip(s: &mut State, owner: usize, user_data: u64) {
     w32(&mut e, 24, s.seq);
     w32(&mut e, 28, CRTC);
     s.events.push((owner, at, e));
+    crate::proc::tell(crate::proc::thing::DISPLAY);
 }
+/// When (uptime in ms) the next picture's event is due, 0: none.
+pub fn due() -> u64 { STATE.lock().events.iter().map(|e| e.1.div_ceil(1000)).min().unwrap_or(0) }
 
 fn show(s: &mut State, fb: u32) {
     s.crtc_fb = fb;

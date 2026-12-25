@@ -923,6 +923,7 @@ pub fn timers(n: &mut NetState) {
     while let Some(id) = n.tcp.pop_due(now) {
         run_timers(n, id, now);
         n.tcp.kick(id);
+        crate::proc::tell(crate::proc::thing::NET);
     }
 }
 

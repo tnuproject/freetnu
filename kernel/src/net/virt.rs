@@ -119,6 +119,7 @@ impl NetState {
         if group || dst == own {
             if let Some(i) = self.ifp_mut(bridge) { i.stats.ipackets += 1; i.stats.ibytes += f.len() as u64; }
             super::ether::input(self, bridge, f);
+            crate::proc::tell(crate::proc::thing::NET);
         }
     }
 

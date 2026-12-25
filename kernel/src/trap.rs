@@ -18,6 +18,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     // TLB shootdown and halt IPIs are served without the kernel lock
     if v >= 0xF0 && v <= 0xF2 && crate::arch::smp::ipi(v) { return frame; }
     if v == 2 { nmi(tf); return frame; }
+    if v == 32 { crate::arch::smp::this().timer_irqs.fetch_add(1, Ordering::Relaxed); }
+    if v == 0xF1 { crate::arch::smp::this().calls.fetch_add(1, Ordering::Relaxed); }
     // the kernel loaded a selector of the user's that is not (or no longer)
     // valid: it becomes null. Before the lock, because a CPU does this while
     // another one, holding the lock, waits for it (LDT changes)
@@ -46,7 +48,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     if irq { crate::arch::smp::this().in_irq += 1; }
     match v {
         32 if !bsp => ap_tick(),
-        0xF1 => { crate::arch::lapic::eoi(); } // reschedule IPI: finish() picks the work up
+        0xF1 => { crate::arch::lapic::eoi(); if bsp { crate::drivers::power::hurry(); } } // reschedule IPI: finish() picks the work up
         0x90..=0xEF => { crate::drivers::irq::dispatch(v as u8); crate::arch::lapic::eoi(); }
         0..=31 => {
             if tf.from_user() {
@@ -105,6 +107,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             crate::drivers::virtio::tick();
             crate::net::poll();
             crate::drivers::console::tick();
+            crate::drivers::power::pace();
             }
             report_nmis();
             if crate::arch::lapic::active() { crate::arch::lapic::eoi(); } else { pic::eoi(0); }

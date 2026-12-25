@@ -22,7 +22,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicU8, Ordering};
 use spin::Mutex;
 
 pub struct Gpu {
@@ -154,6 +154,7 @@ fn image_for(d: &PciDevice) -> Option<String> {
 pub fn load_driver() -> Result<(), i64> {
     let r = load_display_driver();
     load_nvidia();
+    rest_unused();
     r
 }
 
@@ -450,8 +451,59 @@ pub fn remember() {
 }
 
 /// Whether switching a GPU off may take its supply away as well
-/// (power/d3cold_allowed): off until somebody asks for it.
-static COLD: AtomicBool = AtomicBool::new(false);
+/// (power/d3cold_allowed): 0 no, 1 yes, 2 if the firmware says it can.
+static COLD: AtomicU8 = AtomicU8::new(2);
+fn cold(d: &PciDevice) -> bool {
+    match COLD.load(Ordering::Relaxed) { 0 => false, 1 => true, _ => pcipower::has_switch(at(d)) }
+}
+
+/// Put a GPU that nobody uses to sleep, with the functions beside it (the
+/// sound of its HDMI output). It stays awake if a USB controller on it (USB-C
+/// of some GPUs) is in use. What it is in then: 3 D3hot, 4 without its supply.
+pub fn rest(bus: u8, dev: u8) -> u8 {
+    // the function that is woken first goes last
+    let mut f: Vec<PciDevice> = pci::DEVICES.lock().iter().filter(|x| x.bus == bus && x.dev == dev).copied().collect();
+    f.sort_by_key(|x| core::cmp::Reverse(x.func));
+    let Some(d) = f.last().copied() else { return 0 };
+    if f.iter().any(|x| (x.class, x.subclass) == (0x0C, 3) && super::xhci::runs(x)) { return power_state(&d).unwrap_or(0); }
+    if power_state(&d) == Some(4) { return 4; }
+    let f: Vec<pcipower::At> = f.iter().map(at).collect();
+    if pcipower::sleep(&f, cold(&d)) { 4 } else { power_state(&d).unwrap_or(0) }
+}
+
+/// A GPU of its own (not the one of the display, and not a part of the
+/// processor) that no driver has taken: nobody will use it, but left alone it
+/// draws several watts and warms the machine, awake and asleep. It is switched
+/// off; a driver that comes later wakes it, and so does `power/control = on`.
+fn rest_unused() {
+    if matches!(policy(), Policy::Safe) || crate::cmdline_arg("gpu.rest") == Some("off") { return; }
+    let list: Vec<(PciDevice, String)> = {
+        let g = GPUS.lock();
+        if !g.iter().any(|g| g.boot) { return; }
+        g.iter().filter(|g| !g.boot && g.pci.bus != 0 && bound_driver(&g.pci).is_none()).map(|g| (g.pci, format!("{} {}", g.vendor, g.family))).collect()
+    };
+    if list.is_empty() { return; }
+    crate::kthread::spawn("gpurest", move || {
+        for (d, what) in list {
+            if bound_driver(&d).is_some() || power_state(&d) != Some(0) { continue; }
+            let st = pcipower::gently(|| rest(d.bus, d.dev));
+            crate::klog!("gpu: {:02x}:{:02x}.{} ({}) is not used: {}", d.bus, d.dev, d.func, what,
+                match st { 4 => "switched off (D3cold)", 3 => "powered down (D3hot)", _ => "it does not power down" });
+        }
+    });
+}
+
+/// May this display controller sleep while the machine does? Yes if its
+/// driver has put its state away before (they all do when they are told), and
+/// if there is none and the picture does not come from it. NVIDIA's own
+/// driver does it itself.
+pub fn may_sleep(d: &PciDevice) -> bool {
+    match bound_driver(d) {
+        Some("i915" | "xe" | "nouveau") => true,
+        Some(_) => false,
+        None => d.bus != 0 && GPUS.lock().iter().any(|g| g.boot && !(g.pci.bus == d.bus && g.pci.dev == d.dev)),
+    }
+}
 
 /// The functions of a GPU's PCI device (the GPU and its HDMI audio).
 fn functions(d: &PciDevice) -> Vec<PciDevice> {
@@ -477,7 +529,7 @@ pub fn attr_read(id: u16) -> String {
             let st = power_state(&g.pci);
             match a {
                 0 => String::from(if matches!(st, Some(3 | 4)) { "auto\n" } else { "on\n" }),
-                2 => format!("{}\n", COLD.load(Ordering::Relaxed) as u8),
+                2 => format!("{}\n", cold(&g.pci) as u8),
                 _ => String::from(match st { Some(0) => "active\n", Some(3 | 4) => "suspended\n", Some(_) => "suspending\n", None => "unsupported\n" }),
             }
         }
@@ -506,7 +558,7 @@ pub fn attr_write(id: u16, data: &[u8]) -> i64 {
             let Some((gi, a)) = PM.lock().get((n - ATTR_PM) as usize).copied() else { return -22 };
             if a == 2 {
                 let v = match s { "0" => false, "1" => true, _ => return -22 };
-                COLD.store(v, Ordering::Relaxed);
+                COLD.store(v as u8, Ordering::Relaxed);
                 return data.len() as i64;
             }
             if a != 0 { return -13; }
@@ -515,13 +567,10 @@ pub fn attr_write(id: u16, data: &[u8]) -> i64 {
             let state = match s { "auto" => 3, "on" => 0, _ => return -22 };
             // its driver decides, and wakes it when a program opens it
             if bound_driver(&d) == Some("nvidia") { return if state == 0 { data.len() as i64 } else { -16 }; }
-            // audio function first when going down, GPU first when coming up
-            let mut f: Vec<pcipower::At> = functions(&d).iter().map(at).collect();
             let said = if state == 3 {
-                f.reverse();
-                if pcipower::sleep(&f, COLD.load(Ordering::Relaxed)) { "switched off (D3cold)" } else { "powered down (D3hot)" }
+                match rest(d.bus, d.dev) { 4 => "switched off (D3cold)", 3 => "powered down (D3hot)", _ => return -16 }
             } else {
-                for x in f {
+                for x in functions(&d).iter().map(at) {
                     if let Err(e) = pcipower::wake(x) { crate::klog!("gpu: cannot wake the {} GPU: {}", what, e); return -5; }
                 }
                 "powered up (D0)"
@@ -696,4 +745,7 @@ pub fn restore_mode(m: Option<[u16; 10]>) {
 }
 
 /// The panel's backlight off and on, when no driver does it.
-pub fn panel(on: bool) { let _ = attr_write(ATTR_BLPOWER, if on { b"0" } else { b"4" }); }
+pub fn panel(on: bool) {
+    if GPUS.lock().iter().any(|g| g.boot && matches!(bound_driver(&g.pci), Some("i915" | "xe"))) { return; }
+    let _ = attr_write(ATTR_BLPOWER, if on { b"0" } else { b"4" });
+}

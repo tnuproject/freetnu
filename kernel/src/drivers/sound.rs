@@ -1229,6 +1229,7 @@ fn notify(c: &mut Ctls, mask: u32, id: &[u8; 64]) {
         ev[8..72].copy_from_slice(id);
         q.push_back(ev);
     }
+    crate::proc::tell(crate::proc::thing::SOUND);
 }
 
 fn elem_info(e: &Elem, b: &mut [u8]) {

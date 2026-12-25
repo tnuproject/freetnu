@@ -1740,6 +1740,18 @@ impl NetDriver for Iwx {
         Some(f)
     }
     fn link_up(&self) -> bool { self.st == St::Ready && self.sta_active }
+    fn suspend(&mut self) {
+        if self.st != St::Ready { return; }
+        self.lost = true;
+        self.stop_device();
+        self.st = St::Failed;
+        self.why = String::from("asleep");
+        self.next_try = u64::MAX;
+    }
+    fn resume(&mut self) {
+        // (without counting it as a fault: those make the next try wait)
+        if self.why == "asleep" { self.why.clear(); self.tries = 0; self.next_try = 0; }
+    }
     fn poll_link(&mut self) {
         let now = now_ms();
         if self.st != St::Ready {

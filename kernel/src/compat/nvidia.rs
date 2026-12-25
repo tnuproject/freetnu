@@ -23,7 +23,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_int, c_void};
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
 /// `struct nv_file_ops` (compat/nvidia/freetnu/kern.h). Results: 0 or a
@@ -122,6 +122,7 @@ impl DevFile for NvFile {
     fn nv_file(&self) -> Option<(u8, usize)> { Some((self.minor, self.file)) }
     fn poll(&self) -> u16 { ops(self.minor).map_or(8, |o| (o.poll)(self.file as *mut c_void) as u16) }
     fn edge(&self) -> u64 { EVENTS.load(Ordering::Relaxed) }
+    fn stamp(&self) -> Option<u64> { Some(crate::proc::thing::ALL) }
     fn ioctl(&self, req: u64, arg: u64) -> i64 {
         let Some(o) = ops(self.minor) else { return -19 };
         (o.ioctl)(self.file as *mut c_void, req as u32, arg) as i64
@@ -216,6 +217,18 @@ extern "C" fn file_get(fd: c_int, minor: *mut c_int, hold: *mut *mut c_void) -> 
 }
 extern "C" fn file_put(hold: *mut c_void) { if !hold.is_null() { drop(unsafe { Box::from_raw(hold as *mut Arc<dyn DevFile>) }); } }
 
+/// What the driver does when the machine goes to sleep (0) and wakes up (1).
+static POWER: AtomicUsize = AtomicUsize::new(0);
+extern "C" fn on_power(f: extern "C" fn(c_int) -> c_int) { POWER.store(f as usize, Ordering::Release); }
+/// GPUs that a program uses put their state away (their memory is lost, as
+/// with NVIDIA's own setup), all of them go to sleep; and back.
+pub fn power(on: bool) {
+    let f = POWER.load(Ordering::Acquire);
+    if f == 0 { return; }
+    let f: extern "C" fn(c_int) -> c_int = unsafe { core::mem::transmute(f) };
+    if f(on as c_int) != 0 { crate::klog!("PM: a GPU of NVIDIA's driver {}", if on { "does not come back" } else { "stays awake" }); }
+}
+
 extern "C" fn event() { EVENTS.fetch_add(1, Ordering::Relaxed); crate::proc::event(); }
 
 /// A page of the calling program, which stays in memory until it is unpinned
@@ -259,7 +272,7 @@ pub fn export_symbols() {
         ("freetnu_nv_user_page", user_page as *const () as usize), ("freetnu_nv_user_unpin", user_unpin as *const () as usize), ("freetnu_nv_user_device_page", user_device_page as *const () as usize),
         ("freetnu_nv_console", console as *const () as usize), ("freetnu_nv_euid", euid as *const () as usize), ("freetnu_nv_capable", capable as *const () as usize),
         ("freetnu_nv_exiting", exiting as *const () as usize), ("freetnu_nv_ncpu", ncpu as *const () as usize), ("freetnu_nv_memory", memory as *const () as usize),
-        ("freetnu_nv_flush_caches", flush_caches as *const () as usize), ("freetnu_nv_params", params as *const () as usize),
+        ("freetnu_nv_flush_caches", flush_caches as *const () as usize), ("freetnu_nv_params", params as *const () as usize), ("freetnu_nv_on_power", on_power as *const () as usize),
         // (the C code in the kernel does not call these, so they are not in its symbol table)
         ("freetnu_cpu", super::bsd::freetnu_cpu as *const () as usize), ("freetnu_in_interrupt", super::bsd::freetnu_in_interrupt as *const () as usize),
     ] { export(n, a as u64); }

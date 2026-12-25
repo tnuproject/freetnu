@@ -223,7 +223,7 @@ pub fn restricted() -> bool { RO_MOUNTS.load(Ordering::Relaxed) != 0 }
 /// Counts changes of the mount table (poll on /proc/mounts and mountinfo).
 static MOUNT_EVENT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
 pub fn mount_event() -> u64 { MOUNT_EVENT.load(core::sync::atomic::Ordering::Relaxed) }
-pub fn mount_changed() { MOUNT_EVENT.fetch_add(1, core::sync::atomic::Ordering::Relaxed); }
+pub fn mount_changed() { MOUNT_EVENT.fetch_add(1, core::sync::atomic::Ordering::Relaxed); crate::proc::tell(crate::proc::thing::MOUNTS); }
 
 /// Mount over the directory or file at `target` (canonical path).
 pub fn mount_node(target: &str, mnt: Arc<Mnt>) -> Result<(), i64> {

@@ -430,7 +430,7 @@ extern "C" fn kmain() -> ! {
     // direct map, until start_aps hands them our entry point)
     let (wx_fixed, text) = crate::hardening::wx_audit();
     klog!("W^X: kernel mappings checked: {} KiB executable (read-only), {} MiB were writable+executable and are now NX", text * 4, wx_fixed * 4 / 1024);
-    loop { drivers::power::idle_wait(); }
+    loop { drivers::power::rest(); }
 }
 
 fn trace_word(rbp: u64, n: usize) -> u64 {

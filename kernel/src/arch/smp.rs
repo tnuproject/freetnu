@@ -62,6 +62,9 @@ pub struct PerCpu {
     pub slice_len: u32,
     /// how often this CPU has taken the kernel lock (lockup.rs)
     pub bkl_turn: AtomicU32,
+    /// Interrupts of its timer, and calls of the other processors to look for work.
+    pub timer_irqs: AtomicU64,
+    pub calls: AtomicU64,
 }
 const _: () = assert!(core::mem::offset_of!(PerCpu, bsd_curproc) == 120);
 
@@ -69,7 +72,7 @@ const fn blank() -> PerCpu {
     PerCpu {
         kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), slice_start: AtomicU32::new(0), slice_us: 0, slice_len: 10,
         cr3: AtomicU64::new(0), flush: AtomicU32::new(0), flushed: AtomicU32::new(0), empty: AtomicBool::new(false), park: AtomicBool::new(false), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
-        idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0),
+        idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0), timer_irqs: AtomicU64::new(0), calls: AtomicU64::new(0),
         tickless_since: AtomicU64::new(0), ldt_want: AtomicU64::new(0), in_irq: 0, bsd_curproc: 0, bkl_turn: AtomicU32::new(0),
     }
 }
@@ -535,7 +538,7 @@ fn ap_run(idx: usize, first: bool) -> ! {
     c.current.store(0, Ordering::SeqCst);
     c.tickless_since.store(super::pit::uptime_us().max(1), Ordering::SeqCst);
     c.online.store(true, Ordering::Release);
-    loop { cpu::sti(); cpu::hlt(); }
+    loop { cpu::cli(); crate::drivers::power::rest(); }
 }
 
 fn fpu_on() {
@@ -621,6 +624,8 @@ pub fn go_idle() {
 /// the time it slept as idle time.
 pub fn go_busy() {
     let c = this();
+    crate::drivers::power::nap_over();
+    crate::drivers::power::hurry();
     let since = c.tickless_since.swap(0, Ordering::AcqRel);
     if c.id == 0 || since == 0 { return; }
     let slept_ms = super::pit::uptime_us().saturating_sub(since) * super::pit::HZ / 1_000_000;
@@ -644,11 +649,12 @@ pub fn tickless_cpus() -> usize {
 /// Account one timer tick on this CPU.
 pub fn account_tick() {
     let c = this();
+    let n = if c.id == 0 { crate::drivers::power::step() } else { 1 };
     if (c.idle_ticks.load(Ordering::Relaxed) + c.busy_ticks.load(Ordering::Relaxed)) & 1023 == 0 {
         super::tsc::watch();
         if c.id == 0 { super::tsc::tell(); }
     }
-    if c.current.load(Ordering::Relaxed) == 0 { c.idle_ticks.fetch_add(1, Ordering::Relaxed); } else { c.busy_ticks.fetch_add(1, Ordering::Relaxed); }
+    if c.current.load(Ordering::Relaxed) == 0 { c.idle_ticks.fetch_add(n, Ordering::Relaxed); } else { c.busy_ticks.fetch_add(n, Ordering::Relaxed); }
 }
 
 /// /sys/devices/system/cpu/{online,possible,present,cpuN} (glibc's get_nprocs

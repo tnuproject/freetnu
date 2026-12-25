@@ -356,9 +356,13 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
             s.push_str("     ");
             for i in 0..n { let _ = write!(s, "      CPU{}", i); }
             s.push('\n');
-            let _ = write!(s, "  0:");
-            for i in 0..n { let c = crate::arch::smp::cpu(i); let _ = write!(s, " {:>9}", c.busy_ticks.load(core::sync::atomic::Ordering::Relaxed) + crate::arch::smp::idle_ticks(i)); }
-            let _ = writeln!(s, "  LAPIC     timer");
+            let mut line = |name: &str, what: &str, of: &dyn Fn(&crate::arch::smp::PerCpu) -> u64| {
+                let _ = write!(s, "{:>3}:", name);
+                for i in 0..n { let _ = write!(s, " {:>9}", of(crate::arch::smp::cpu(i))); }
+                let _ = writeln!(s, "  {}", what);
+            };
+            line("0", "LAPIC     timer", &|c| c.timer_irqs.load(core::sync::atomic::Ordering::Relaxed));
+            line("RES", "Rescheduling interrupts", &|c| c.calls.load(core::sync::atomic::Ordering::Relaxed));
             crate::drivers::irq::report(&mut s);
         }
         ProcFile::Partitions => { s.push_str(&crate::drivers::block::proc_partitions()); }

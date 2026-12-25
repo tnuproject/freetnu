@@ -81,4 +81,5 @@ impl crate::fs::devfile::DevFile for File {
         d.len() as i64
     }
     fn poll(&self) -> u16 { 4 | if self.0.q.lock().is_empty() { 0 } else { 1 } }
+    fn stamp(&self) -> Option<u64> { Some(crate::proc::thing::ALL) }
 }

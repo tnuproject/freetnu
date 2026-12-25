@@ -320,7 +320,7 @@ fn push_frame(kstack: &mut [u8], tf: &TrapFrame) -> u64 {
 }
 
 extern "C" fn idle_loop() -> ! {
-    loop { crate::arch::cpu::sti(); crate::arch::cpu::hlt(); }
+    loop { crate::arch::cpu::cli(); crate::drivers::power::rest(); }
 }
 
 // ------------------------------------------------------------ FPU / SSE
@@ -912,6 +912,23 @@ pub fn tick_event() { TICKS.fetch_add(1, Ordering::Relaxed); runq::moved(); }
 /// Something about a file whose waiters are not known by object: a device interrupt.
 pub fn device_event() { tick_event(); }
 
+/// Things without an address whose changes are announced (`tell`), as numbers
+/// no address has; the ones with a number behind them have 256 of these.
+pub mod thing {
+    pub const INPUT: u64 = 0x100;
+    pub const TTY: u64 = 0x200;
+    pub const SOUND: u64 = 0x300;
+    pub const NET: u64 = 0x400;
+    pub const MOUNTS: u64 = 0x401;
+    pub const LOG: u64 = 0x402;
+    pub const DISPLAY: u64 = 0x403;
+    /// changes of these are an event for all (`event`)
+    pub const ALL: u64 = 0x404;
+    pub const PTY: u64 = 0x10000;
+}
+/// `object` changed: who waits for it looks again.
+pub fn tell(object: u64) { stamp(stamp_of(object)); }
+
 /// The counter of an object, from its address or number.
 pub fn stamp_of(object: u64) -> u16 { (object.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) as u16 }
 
@@ -998,6 +1015,7 @@ fn condition_met(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
         Block::PipeRead(pp) | Block::PipeWrite(pp) => g.on.push(stamp_of(Arc::as_ptr(pp) as *const u8 as u64)),
         Block::Files(fs, _) => for (f, _) in fs.iter() { crate::fs::file::depends(f, &mut g); },
         Block::Epoll(e, _) => crate::fs::epoll::depends(e, &mut g),
+        Block::Tty(n) => g.on.push(stamp_of(thing::TTY + *n as u64)),
         _ => g.timed = true,
     }
     (g.events, g.ticks, g.sum) = (events, ticks, g.sum());
@@ -1025,6 +1043,7 @@ pub fn gate_on(b: &Block, g: &mut Gate) {
         Block::PipeRead(p) | Block::PipeWrite(p) => g.on.push(stamp_of(Arc::as_ptr(p) as *const u8 as u64)),
         Block::Files(fs, dl) => { for (f, _) in fs.iter() { crate::fs::file::depends(f, g); } if *dl != 0 && (g.until == 0 || *dl < g.until) { g.until = *dl; } }
         Block::Until(t) => if g.until == 0 || *t < g.until { g.until = *t; },
+        Block::Tty(n) => g.on.push(stamp_of(thing::TTY + *n as u64)),
         _ => g.timed = true,
     }
 }
@@ -1160,6 +1179,14 @@ pub fn tick() {
     load_tick();
 }
 
+/// When (uptime in ms) somebody next wants the clock: a sleep that ends, a
+/// timer, a callout. `now`: at the next tick, for all we know.
+pub fn next_due(now: u64) -> u64 {
+    let Some(q) = runq::RUNQ.try_lock() else { return now };
+    let Some(p) = q.due() else { return now };
+    p.min(timers::due()).min(crate::kthread::due())
+}
+
 /// Load averages over 1, 5 and 15 minutes, 11 bits of fraction: tasks that
 /// run or could, looked at every 5 s.
 pub static LOAD: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
@@ -1249,6 +1276,11 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
         // still on its stack until the switch, but the kernel lock is only
         // released after it: no other CPU can pick or reap it before
         p.on_cpu = 0;
+        // now it is gone, and can be waited for (`news`)
+        if matches!(p.state, State::Zombie(_)) {
+            let up = [p.ppid, crate::ptrace::tracer(p)];
+            for q in procs.values().filter(|q| up.contains(&q.tgid) && matches!(q.state, State::Blocked(Block::Child(..)))) { mark(q.pid); }
+        }
     }
     // reap finished threads, never the one whose stack we are on. That need
     // not be `cur`: when a signal ends the task just chosen, trap::deliver_at

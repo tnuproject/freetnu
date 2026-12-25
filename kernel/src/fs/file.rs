@@ -654,9 +654,25 @@ fn stamps(f: &FileRef, moved: bool, on: &mut Vec<u16>) -> bool {
         // (a signal is an event for all)
         FileKind::SignalFd(_) => {}
         FileKind::Epoll(e) if moved => on.push(stamp_of(Arc::as_ptr(e) as *const u8 as u64)),
-        FileKind::Socket(s) => { let s = s.clone(); drop(of); return crate::net::unix::stamps(s.id, on); }
+        FileKind::Socket(s) => { let s = s.clone(); drop(of); return crate::net::unix::stamps(&s, on); }
         // plain files and texts of /proc are always ready
-        FileKind::Node(n) => return moved && matches!(n.inner.lock().kind, Kind::File(_) | Kind::Shm(_) | Kind::Dir(_) | Kind::Dev(Device::Null | Device::Zero)),
+        FileKind::Node(n) => {
+            let g = n.inner.lock();
+            let Kind::Dev(d) = &g.kind else { return moved && matches!(g.kind, Kind::File(_) | Kind::Shm(_) | Kind::Dir(_)) };
+            use crate::proc::thing::*;
+            on.push(stamp_of(match *d {
+                Device::Null | Device::Zero => return moved,
+                Device::Input(i) => INPUT + i as u64,
+                d @ (Device::Console | Device::Vt(_)) => TTY + d.vt().unwrap_or(0) as u64,
+                Device::PtyM(i) | Device::Pts(i) => PTY + i as u64,
+                // (the streams go on with the clock)
+                Device::Snd(d) if d & 15 == 0 => SOUND,
+                Device::Dri => DISPLAY,
+                Device::Kmsg => LOG,
+                _ => return false,
+            }));
+        }
+        FileKind::Snapshot(_) if !moved && of.mnt_event.is_some() => on.push(stamp_of(crate::proc::thing::MOUNTS)),
         FileKind::Snapshot(_) => return moved && of.mnt_event.is_none() && of.map.is_none(),
         FileKind::Dev(d) => match d.stamp() { Some(o) => on.push(stamp_of(o)), None => return false },
         _ => return false,
@@ -672,6 +688,8 @@ pub fn depends(f: &FileRef, g: &mut crate::proc::Gate) {
         let t = t.lock().deadline_ms();
         if t != 0 && (g.until == 0 || t < g.until) { g.until = t; }
     }
+    // (the simple display driver's events have a time)
+    if let FileKind::Node(n) = &f.lock().kind { if matches!(n.inner.lock().kind, Kind::Dev(Device::Dri)) { let t = crate::drivers::drm::due(); if t != 0 && (g.until == 0 || t < g.until) { g.until = t; } } }
     if !stamps(f, false, &mut g.on) { g.timed = true; }
 }
 

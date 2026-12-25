@@ -63,6 +63,19 @@ Lines with `lockup:` name the part of the kernel that kept everything else
 waiting. If it happens with an NVIDIA card, start once with `nvidia=off` (boot
 menu, Edit) to see whether it is the card.
 
+## Words that switch power saving off
+
+If the computer hangs or a device is gone after sleep or while nothing happens,
+these words on the command line (above: press `E`) tell which part it is:
+
+| Word | |
+|---|---|
+| `gpu.rest=off` | a graphics card nobody uses stays on |
+| `d3cold=off` | graphics cards keep their supply |
+| `cstate=1` | idle processors only pause |
+| `tick=1` | the clock ticks a thousand times a second, always |
+| `sci=off` | asleep, the firmware is asked once a second instead of listened to |
+
 ## Reporting a problem
 
     sudo tnu-report

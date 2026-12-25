@@ -87,7 +87,7 @@ pub fn set_uptime_us(us: u64) {
     LAST.store(us * 1000, Ordering::Relaxed);
 }
 
-pub fn tick() { TICKS.fetch_add(1, Ordering::Relaxed); }
+pub fn tick() { TICKS.fetch_add(crate::drivers::power::step(), Ordering::Relaxed); }
 pub fn ticks() -> u64 { TICKS.load(Ordering::Relaxed) }
 pub fn tsc_khz() -> u64 { TSC_KHZ.load(Ordering::Relaxed) }
 pub fn tsc_mhz() -> u64 { tsc_khz() / 1000 }

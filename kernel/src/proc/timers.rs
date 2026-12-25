@@ -91,6 +91,9 @@ pub fn set(tgid: u32, id: i32, first: u64, interval: u64) -> bool {
 /// The signal of a timer is delivered: how often it ran out since it was sent.
 fn told(p: &Process, t: &Timer) -> bool { p.sig.queue.iter().any(|q| q.code == signal::SI_TIMER && q.f[0] as u32 as i32 == t.id && q.sig == t.sig) }
 
+/// Uptime (ms) of the next one.
+pub fn due() -> u64 { NEXT.load(Ordering::Relaxed) / 1000 }
+
 /// Every clock tick of the first CPU.
 pub fn tick() {
     let up = pit::uptime_us();

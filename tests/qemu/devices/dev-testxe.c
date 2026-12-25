@@ -687,6 +687,9 @@ static void xe_realize(PCIDevice *d, Error **errp)
     pci_set_word(d->config + PCI_DEVICE_ID, s->id);
     pci_set_word(d->config + PCI_COMMAND, PCI_COMMAND_MEMORY);
     if (!s->two_gts) pci_set_word(d->config + 0x50, 3 << 6);     /* 8 MiB of GGTT */
+    if (pci_pm_init(d, 0xd0, errp) < 0) return;                  /* D3hot: its registers do not answer */
+    pci_set_word(d->config + 0xd0 + PCI_PM_PMC, 3);
+    pci_set_word(d->wmask + 0xd0 + PCI_PM_CTRL, PCI_PM_CTRL_STATE_MASK);
     s->reg = g_malloc0(MMIO_SIZE);
     s->reg[0xd8c / 4] = gfx; s->reg[(MEDIA + 0xd8c) / 4] = media;
     static const uint32_t rings[] = { 0x2000, 0x22000, 0x1a000, 0x1c000, 0x1e000, 0x26000, 0x1c0000, 0x1c4000, 0x1d0000, 0x1d4000, 0x1c8000, 0x1d8000, 0x11a000, 0x3ee000 };

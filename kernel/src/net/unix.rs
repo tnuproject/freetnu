@@ -269,12 +269,14 @@ fn stamp_of(id: usize) -> u16 { crate::proc::stamp_of((id as u64) << 1 | 1) }
 
 /// The counters (proc::STAMPS) of a local socket: its own and its peer's (a
 /// writer waits for room there). `connect` and `send` tell the socket they
-/// reach. False for the other families.
-pub fn stamps(id: usize, on: &mut Vec<u16>) -> bool {
-    let g = super::NET.lock();
-    let Some(so) = g.as_ref().and_then(|n| n.sockets.get(&id)) else { return false };
-    if so.domain != Domain::Unix { return false; }
-    on.push(stamp_of(id));
-    if let Some(peer) = so.peer { on.push(stamp_of(peer)); }
-    true
+/// reach. The other families have one for all: something arrived, or a timer
+/// of a connection ran out.
+pub fn stamps(s: &super::socket::SocketRef, on: &mut Vec<u16>) -> bool {
+    s.with(|n| {
+        let Some(so) = n.sockets.get(&s.id) else { return false };
+        if so.domain != Domain::Unix { on.push(crate::proc::stamp_of(crate::proc::thing::NET)); return true; }
+        on.push(stamp_of(s.id));
+        if let Some(peer) = so.peer { on.push(stamp_of(peer)); }
+        true
+    })
 }

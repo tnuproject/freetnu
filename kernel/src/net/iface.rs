@@ -31,7 +31,10 @@ pub trait NetDriver: Send {
     fn station(&mut self) -> Option<&mut dyn super::wlan::Station> { None }
     fn speed_mbps(&self) -> u32 { 1000 }
     fn set_up(&mut self, _up: bool) {}
-    /// After suspend to RAM: the device has forgotten everything.
+    /// The machine goes to sleep: the device is stopped (its firmware too, if
+    /// it has any: that keeps the whole platform awake otherwise).
+    fn suspend(&mut self) {}
+    /// Awake again: it may have forgotten everything.
     fn resume(&mut self) {}
     fn set_promisc(&mut self, _on: bool) {}
     /// Can it have this MTU? (The driver then uses it.)

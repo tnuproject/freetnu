@@ -67,6 +67,12 @@ pub fn pending() -> bool { MOVED.load(Relaxed) }
 pub struct Listed { until: u64, timed: bool, asleep: bool }
 
 impl Runq {
+    /// The next deadline (uptime in ms). None: somebody has to be looked at
+    /// with every tick.
+    pub fn due(&self) -> Option<u64> {
+        if !self.timed.is_empty() || !self.ready.is_empty() || pending() { return None; }
+        Some(self.until.first().map_or(u64::MAX, |u| u.0))
+    }
     /// Look at everybody something was announced for; `ready` is right after.
     pub fn refresh(&mut self, procs: &Procs) {
         let now = crate::arch::pit::uptime_ms();
@@ -117,9 +123,13 @@ impl Runq {
         // (nothing it knows of moved: ask its files all the same)
         for pid in others { if let Some(p) = procs.get(&pid) { p.gate.lock().events = 0; } if self.look(pid, procs) { self.on.push(pid); } }
         if self.ready.len() > known {
-            if !asked {
-                self.late += (self.ready.len() - known) as u64;
-                self.last_late = self.ready[known..].iter().filter_map(|p| procs.get(p)).map(|p| alloc::format!(" {}({}) {}", p.name, p.pid, what(p))).collect();
+            // (a deadline that came during this look is no mistake)
+            let now = crate::arch::pit::uptime_ms();
+            let late = |p: &&u32| procs.get(p).is_some_and(|p| { let t = p.gate.lock().listed.until; t == 0 || t > now + 1 });
+            let n = self.ready[known..].iter().filter(late).count();
+            if !asked && n != 0 {
+                self.late += n as u64;
+                self.last_late = self.ready[known..].iter().filter(late).filter_map(|p| procs.get(p)).map(|p| alloc::format!(" {}({}) {}", p.name, p.pid, what(p))).collect();
             }
             self.ready.sort_unstable();
         }
@@ -190,7 +200,8 @@ fn what(p: &Process) -> String {
             Block::Tty(_) => "tty".into(), Block::PipeRead(_) | Block::PipeWrite(_) => "pipe".into(), Block::Fifo(..) => "fifo".into(), Block::Child(..) => "child".into(),
             Block::Until(_) => "until".into(), Block::Epoll(..) => "epoll".into(), Block::Futex(..) => "futex".into(), Block::Seq(..) => "seq".into(), Block::Vfork(_) => "vfork".into(),
             Block::Forever => "forever".into(), Block::Sleep(..) => "sleep".into(),
-            Block::Files(f, _) => f.iter().map(|(f, _)| alloc::format!("[{}]", crate::fs::file::describe(f))).collect(),
+            // (with an exclamation mark: what is ready)
+            Block::Files(f, _) => f.iter().map(|(f, ev)| alloc::format!("[{}{}]", crate::fs::file::describe(f), if crate::fs::file::poll(f) & (*ev | 0x18) != 0 { "!" } else { "" })).collect(),
         },
         _ => String::new(),
     }
