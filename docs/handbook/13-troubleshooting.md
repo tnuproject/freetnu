@@ -74,6 +74,7 @@ these words on the command line (above: press `E`) tell which part it is:
 | `d3cold=off` | graphics cards keep their supply |
 | `cstate=1` | idle processors only pause |
 | `tick=1` | the clock ticks a thousand times a second, always |
+| `vdso=off` | programs ask the kernel for the time |
 | `sci=off` | asleep, the firmware is asked once a second instead of listened to |
 
 ## Reporting a problem

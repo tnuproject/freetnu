@@ -23,6 +23,11 @@ pub trait Disk: Send {
     /// Largest transfer per command, in bytes (multiple of the sector size).
     fn max_xfer(&self) -> usize { 64 * 1024 }
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> bool;
+    /// Read `bytes` (at most `max_xfer`) and hand them to `sink`, piece by
+    /// piece with their place. Called without the kernel lock: no heap, no
+    /// log, and whoever waits calls `smp::serve`. False: read them with `read`
+    /// (it cannot be done so, or something went wrong and should be told).
+    fn fetch(&mut self, _lba: u64, _bytes: usize, _sink: &mut dyn FnMut(usize, &[u8])) -> bool { false }
     fn write(&mut self, lba: u64, buf: &[u8]) -> bool;
     fn flush(&mut self) -> bool { true }
     /// Begin a write or a flush and go on; how it ends is learned later, from
@@ -358,6 +363,36 @@ pub fn read(b: usize, off: u64, buf: &mut [u8]) -> i64 {
         done += want;
     }
     len as i64
+}
+
+/// Read pieces of a device, (byte of the request, byte of the device, length)
+/// each, while the other processors use the kernel (smp::unlocked: the caller
+/// holds nothing). `before` runs first, `sink` gets the data. False: some of it
+/// could not be had like this.
+pub fn read_unlocked(b: usize, runs: &[(usize, u64, usize)], before: &mut dyn FnMut(), sink: &mut dyn FnMut(usize, &[u8])) -> bool {
+    if dm::is(b) { return false; }
+    let Some(i) = info(b) else { return false };
+    let ss = i.ss as u64;
+    if runs.iter().any(|r| r.1 % ss != 0 || r.2 as u64 % ss != 0 || r.1 + r.2 as u64 > i.count * ss) { return false; }
+    crate::arch::smp::unlocked(|| {
+        before();
+        let mut disks = loop {
+            if let Some(d) = DISKS.try_lock() { break d; }
+            crate::arch::smp::serve();
+            core::hint::spin_loop();
+        };
+        let e = &mut disks[i.disk];
+        let mx = e.dev.max_xfer().max(i.ss);
+        for &(at, off, len) in runs {
+            let mut done = 0;
+            while done < len {
+                let n = (len - done).min(mx);
+                if !e.dev.fetch(i.start + (off + done as u64) / ss, n, &mut |o, b| sink(at + done + o, b)) { return false; }
+                done += n;
+            }
+        }
+        true
+    })
 }
 
 /// Byte-granular write (read-modify-write at the edges).

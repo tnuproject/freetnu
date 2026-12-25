@@ -19,6 +19,7 @@ pub mod ksyms;
 mod kthread_test;
 pub mod syscall;
 pub mod time;
+pub mod vdso;
 pub mod trap;
 mod futex;
 mod hardening;

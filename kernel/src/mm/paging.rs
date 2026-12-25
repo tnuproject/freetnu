@@ -511,7 +511,7 @@ impl AddressSpace {
             }
             Backing::Anon => {
                 let Some(f) = user_frame(true) else { return false };
-                map(self.pml4, page, f, flags)
+                map(self.pml4, page, f, flags) && { if write { self.ahead(&m, page, flags); } true }
             }
             Backing::File { node, offset } => {
                 let Some(f) = user_frame(true) else { return false };
@@ -529,6 +529,7 @@ impl AddressSpace {
                             let o = o.clone();
                             drop(g);
                             o.read(foff, unsafe { core::slice::from_raw_parts_mut(phys_to_virt(f), PAGE_SIZE as usize) });
+                            if crate::arch::smp::this().wants { pmm::free(f); return false; }
                         }
                         _ => {}
                     }
@@ -539,12 +540,13 @@ impl AddressSpace {
                 let idx = ((offset + (page - m.start)) / PAGE_SIZE) as usize;
                 if *shared {
                     let Some(f) = obj.map_frame(idx, m.prot & 2 != 0) else { return false };
-                    map(self.pml4, page, f, flags | SHM)
+                    // (a page of a file that can be written counts as changed)
+                    map(self.pml4, page, f, flags | SHM) && { if m.prot & 2 == 0 || !obj.is_paged() { self.around(&m, page, idx, obj, flags | SHM); } true }
                 } else if let (false, Some(f)) = (write, obj.map_frame(idx, false)) {
                     // private, only read so far: the object's own page, so what
                     // others write to it is seen (Wine relies on it); the first
                     // write makes the copy
-                    map(self.pml4, page, f, (flags & !W) | COW)
+                    map(self.pml4, page, f, (flags & !W) | COW) && { self.around(&m, page, idx, obj, (flags & !W) | COW); true }
                 } else {
                     let Some(f) = user_frame(true) else { return false };
                     if !obj.copy_page(idx, f) { pmm::free(f); return false; }
@@ -552,6 +554,43 @@ impl AddressSpace {
                 }
             }
             Backing::Dev { .. } => false, // handled above
+        }
+    }
+
+    /// A page of a file was mapped: its neighbours that are in memory too, so
+    /// that a program does not fault for each of them.
+    fn around(&self, m: &Vma, page: u64, idx: usize, obj: &super::shm::ShmObj, flags: u64) {
+        const N: usize = 16;
+        let from = (page & !(N as u64 * PAGE_SIZE - 1)).max(m.start);
+        let to = ((page & !(N as u64 * PAGE_SIZE - 1)) + N as u64 * PAGE_SIZE).min(m.end);
+        let n = ((to - from) / PAGE_SIZE) as usize;
+        // (all of them have their entries in one table)
+        let Some(pte) = walk(self.pml4, from, false, false) else { return };
+        let ptes = unsafe { core::slice::from_raw_parts_mut(pte as *mut u64, n) };
+        if ptes.iter().filter(|p| **p == 0).count() == 0 { return; }
+        let mut near = [0u64; N];
+        obj.near(idx as u64 - (page - from) / PAGE_SIZE, &mut near[..n]);
+        for (p, &f) in ptes.iter_mut().zip(&near[..n]) {
+            if f == 0 { continue; }
+            if *p == 0 { *p = (f & ADDR) | flags | P; } else { pmm::free(f); }
+        }
+    }
+
+    /// Fresh memory is written from the bottom upwards: when the pages before
+    /// this one are there, the next ones will be wanted as well.
+    fn ahead(&self, m: &Vma, page: u64, flags: u64) {
+        let there = |back: u64| page >= m.start + back * PAGE_SIZE && walk(self.pml4, page - back * PAGE_SIZE, false, false).is_some_and(|p| *p & P != 0);
+        let n: u64 = if !there(1) { return } else if there(8) && there(4) { 16 } else { 4 };
+        if pmm::short() { return; }
+        let to = (page + n * PAGE_SIZE).min(m.end).min((page | 0x1f_ffff) + 1);
+        let mut v = page + PAGE_SIZE;
+        while v < to {
+            let Some(p) = walk(self.pml4, v, false, false) else { return };
+            if *p != 0 { return; }
+            let Some(f) = pmm::alloc_zeroed() else { return };
+            crate::cgroup::page();
+            *p = f | flags | P;
+            v += PAGE_SIZE;
         }
     }
 

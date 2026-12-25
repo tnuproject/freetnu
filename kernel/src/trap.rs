@@ -35,6 +35,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         return frame;
     }
     crate::arch::smp::bkl_enter();
+    { let c = crate::arch::smp::this(); if c.bkl_depth == 1 { c.why = if v == 0x80 { crate::arch::smp::why_call(tf.rax) } else { crate::arch::smp::why_trap(v) }; } }
     // a task killed from another CPU while it ran: no more kernel work for it
     if (v < 32 || v == 0x80) && tf.from_user() && proc::current_dead() { return finish(frame); }
     let bsp = crate::arch::smp::id() == 0;
@@ -57,7 +58,15 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                     // (a jump into data: the page is there and can be read, so
                     // nothing would be done for it, again and again)
                     let data = tf.error & 16 != 0 && !proc::runs(addr);
-                    if !data && crate::mm::paging::waiting(|| proc::handle_fault(addr, tf.error & 2 != 0)) { crate::cgroup::charge(); return finish(frame); }
+                    let write = tf.error & 2 != 0;
+                    let mut ok = !data && crate::mm::paging::waiting(|| { let c = crate::arch::smp::this(); c.lazy = true; let r = proc::handle_fault(addr, write); c.lazy = false; r });
+                    // it has to come from the disk: the others go on meanwhile
+                    if !ok && core::mem::take(&mut crate::arch::smp::this().wants) {
+                        proc::bring(addr);
+                        if proc::current_dead() { return finish(frame); }
+                        ok = crate::mm::paging::waiting(|| proc::handle_fault(addr, write));
+                    }
+                    if ok { crate::cgroup::charge(); return finish(frame); }
                     // no memory left for it: the largest program goes, and
                     // this one tries again (or dies with it). The others run
                     // first: one of them has to end and give its memory back

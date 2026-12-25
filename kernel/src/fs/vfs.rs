@@ -39,7 +39,7 @@ pub enum Device {
     GfxTest }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Release, Cmdline, Mounts, Pci, Loadavg, SchedDebug, BootImage, FreeDebug, Stat, Filesystems,
+pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Release, Cmdline, Mounts, Pci, Loadavg, SchedDebug, LockStat, BootImage, FreeDebug, Stat, Filesystems,
     NetDev, NetRoute, NetArp, NetTcp, NetUdp, NetTcp6, NetUdp6, NetIfInet6, NetIpv6Route, NetUnix, NetWireless, NetWlan, Gpu, Modules, AcpiDevices, SysvShm, SysvSem, Interrupts, Swaps, Partitions, RootImage, WlanDevs,
     PidStat(u32), PidStatus(u32), PidCmdline(u32), PidComm(u32), PidMaps(u32), PidEnviron(u32), PidStack(u32), PidMounts(u32),
     PidMountinfo(u32), SysvMsg, Locks, PidLimits(u32), PidOom(u32), PidCgroup(u32), PidStatm(u32), PidChildren(u32), PidIo(u32), PidAuxZero(u32), /** how readily the memory killer takes it (-1000 never, 1000 first), the old scale */ PidOomAdj(u32), PidOomOld(u32), PidFdInfo(u32, u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32),
@@ -48,7 +48,7 @@ pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Release, Cmdline, Mounts,
     /// a setting of an interface (net::conf)
     NetConf(u32),
     /// /proc/sys/debug/exception-trace
-    FaultTrace }
+    FaultTrace, DropCaches }
 
 pub enum Kind {
     File(Vec<u8>),

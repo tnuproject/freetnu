@@ -1462,6 +1462,22 @@ pub fn handle_fault(addr: u64, write: bool) -> bool {
     }
 }
 
+/// Get the page of a file that is mapped at `addr` from the disk, without
+/// keeping the others from the kernel (nothing is held here).
+pub fn bring(addr: u64) {
+    let Some(space) = PROCS.lock().get(&current_pid()).and_then(|p| p.space.clone()) else { return };
+    let Some(m) = space.find_vma(addr) else { return };
+    let page = (addr & !0xfff) - m.start;
+    match &m.backing {
+        crate::mm::paging::Backing::Shm { obj, offset, .. } => { obj.bring((offset + page) / 4096, true); }
+        crate::mm::paging::Backing::File { node, offset } => {
+            let o = match &node.inner.lock().kind { crate::fs::vfs::Kind::Shm(o) => o.clone(), _ => return };
+            o.bring((offset + page) / 4096, true);
+        }
+        _ => {}
+    }
+}
+
 #[repr(C)]
 pub struct ProcInfo {
     pub pid: u32, pub ppid: u32, pub uid: u32, pub pgid: u32,

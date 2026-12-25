@@ -25,11 +25,13 @@ pub struct AhciPort {
     /// first sector and since when.
     going: Option<(u8, u64, u64)>,
     failed: bool,
+    /// a command that failed and has not been told yet
+    bad: Option<(u8, u64, u32, u32, bool)>,
 }
 
 fn wait(mut f: impl FnMut() -> bool, ms: u64) -> bool {
     let start = pit::uptime_us();
-    while pit::uptime_us() - start < ms * 1000 { if f() { return true; } core::hint::spin_loop(); }
+    while pit::uptime_us() - start < ms * 1000 { if f() { return true; } crate::arch::smp::serve(); core::hint::spin_loop(); }
     f()
 }
 
@@ -107,7 +109,7 @@ impl AhciPort {
         w32(port + 0x18, r32(port + 0x18) | 1);
         // wait for BSY/DRQ to clear
         wait(|| r32(port + 0x20) & 0x88 == 0, 1000);
-        let mut ap = AhciPort { port, hba: port & !0xFFF, clb, _fis: fis, tbl, buf, sectors: 0, ss: 512, model: String::new(), serial: String::new(), lba48: true, going: None, failed: false };
+        let mut ap = AhciPort { port, hba: port & !0xFFF, clb, _fis: fis, tbl, buf, sectors: 0, ss: 512, model: String::new(), serial: String::new(), lba48: true, going: None, failed: false, bad: None };
         if !ap.cmd(0xEC, 0, 0, 512, false) { return None; }
         let id = ap.buf.slice(0, 512);
         let w = |i: usize| u16::from_le_bytes([id[i * 2], id[i * 2 + 1]]);
@@ -130,7 +132,13 @@ impl AhciPort {
     /// Issue one ATA command on slot 0 using the bounce buffer.
     fn cmd(&mut self, op: u8, lba: u64, count: u32, bytes: usize, write: bool) -> bool {
         self.finish();
-        self.issue(op, lba, count, bytes, write) && { self.end(op, lba, pit::uptime_us()) }
+        let ok = self.issue(op, lba, count, bytes, write) && self.end(op, lba, pit::uptime_us());
+        self.tell();
+        ok
+    }
+
+    fn tell(&mut self) {
+        if let Some((op, lba, tfd, is, ended)) = self.bad.take() { crate::klog!("ahci: command {:#x} lba {} failed (tfd {:#x}, is {:#x}{})", op, lba, tfd, is, if ended { "" } else { ", timeout" }); }
     }
 
     fn issue(&mut self, op: u8, lba: u64, count: u32, bytes: usize, write: bool) -> bool {
@@ -170,7 +178,7 @@ impl AhciPort {
             let ok = wait(|| self.ended(), 8000u64.saturating_sub((pit::uptime_us() - since) / 1000));
             let tfd = r32(p + 0x20);
             if !ok || tfd & 1 != 0 || r32(p + 0x10) & (1 << 30) != 0 {
-                crate::klog!("ahci: command {:#x} lba {} failed (tfd {:#x}, is {:#x}{})", op, lba, tfd, r32(p + 0x10), if ok { "" } else { ", timeout" });
+                self.bad = Some((op, lba, tfd, r32(p + 0x10), ok));
                 self.recover();
                 return false;
             }
@@ -233,6 +241,15 @@ impl Disk for AhciPort {
         buf[..n * self.ss].copy_from_slice(self.buf.slice(0, n * self.ss));
         true
     }
+    fn fetch(&mut self, lba: u64, bytes: usize, sink: &mut dyn FnMut(usize, &[u8])) -> bool {
+        let n = bytes / self.ss;
+        if n == 0 || lba + n as u64 > self.sectors { return false; }
+        let op = if self.lba48 { 0x25 } else { 0xC8 };
+        self.finish();
+        if !self.issue(op, lba, n as u32, bytes, false) || !self.end(op, lba, pit::uptime_us()) { return false; }
+        sink(0, self.buf.slice(0, bytes));
+        true
+    }
     fn write(&mut self, lba: u64, buf: &[u8]) -> bool { self.begin_write(lba, buf) && { self.finish(); !self.failed() } }
     fn begin_write(&mut self, lba: u64, buf: &[u8]) -> bool {
         self.finish();
@@ -257,7 +274,7 @@ impl Disk for AhciPort {
         self.going.map_or((false, false), |g| (g.0 & 0xF0 != 0xE0, g.0 & 0xF0 == 0xE0))
     }
     fn finish(&mut self) { if let Some((op, lba, since)) = self.going.take() { if !self.end(op, lba, since) { self.failed = true; } } }
-    fn failed(&mut self) -> bool { core::mem::take(&mut self.failed) }
+    fn failed(&mut self) -> bool { self.tell(); core::mem::take(&mut self.failed) }
     fn model(&self) -> String { self.model.clone() }
     fn serial(&self) -> String { self.serial.clone() }
     fn kind(&self) -> &'static str { "ATA" }

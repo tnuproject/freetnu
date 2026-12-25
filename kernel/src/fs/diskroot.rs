@@ -166,7 +166,7 @@ pub fn load(node: &Node) {
     } else if node.inner.lock().disk_size >= PAGED_MIN {
         drop(guard);
         let size = node.inner.lock().disk_size;
-        let obj = Arc::new(ShmObj::paged(page_in, page_key(vol, ino), size));
+        let obj = Arc::new(ShmObj::paged(page_in, page_key(vol, ino), size).placed(place));
         register(&obj);
         let mut g = node.inner.lock();
         g.kind = Kind::Shm(obj);
@@ -238,6 +238,13 @@ fn page_in(key: u64, idx: u64, buf: &mut [u8]) -> bool {
     }
 }
 
+fn place(key: u64, idx: u64, n: usize) -> Option<(usize, Vec<(usize, u64, usize)>)> {
+    let d = disk((key >> 40) as u16)?;
+    let mut fs = d.fs.lock();
+    let dev = fs.dev();
+    fs.where_is(key as u32, idx, n).map(|r| (dev, r))
+}
+
 pub fn register(o: &Arc<ShmObj>) {
     let mut l = PAGED.lock();
     if l.len() > 64 && l.len().is_power_of_two() { l.retain(|w| w.strong_count() > 0); }
@@ -251,7 +258,7 @@ pub fn make_paged(g: &mut vfs::Inner) -> bool {
     if !g.on_disk || !g.loaded { return false; }
     let Kind::File(d) = &g.kind else { return false };
     let Some(o) = ShmObj::paged_from(page_in, page_key(g.vol, g.disk), d) else { return false };
-    let o = Arc::new(o);
+    let o = Arc::new(o.placed(place));
     register(&o);
     g.kind = Kind::Shm(o);
     g.mark(0);
@@ -325,7 +332,7 @@ fn convert_one(node: &Arc<Node>, to_disk: bool) -> bool {
         if to_disk {
             // (pages still in the boot image would never reach the disk)
             if o.is_local() && !o.detach() { crate::klog!("\x1b[31mdisk: out of memory moving a {} MiB file to the disk\x1b[0m", o.size() >> 20); }
-            o.attach(page_in);
+            o.attach(page_in, place);
             register(o);
         } else if !o.detach() {
             crate::klog!("\x1b[31mdisk: out of memory moving a {} MiB file off the disk\x1b[0m", o.size() >> 20);
