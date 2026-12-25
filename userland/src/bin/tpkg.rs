@@ -293,6 +293,7 @@ fn install_archive(data: &[u8], origin: &str) -> Result<Pkg, String> {
                 clear(&dest);
                 fs::write_mode(&dest, &e.data, e.mode & 0o7777).map_err(|er| format!("{}: {}", dest, sys::strerror(er)))?;
                 sys::chmod(&dest, e.mode & 0o7777);
+                if !e.caps.is_empty() { sys::setxattr(&dest, "security.capability", &e.caps, 0, true); }
                 files.push(dest);
             }
         }

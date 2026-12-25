@@ -141,8 +141,7 @@ impl Pos {
     /// In the directory of a task in /proc, which is made anew for each look:
     /// nothing can be mounted there.
     pub fn ephemeral(&self) -> bool {
-        let id = vfs::PROC_ROOT_INO.load(Relaxed);
-        self.chain.windows(2).any(|w| w[0].1.node.ino == id && (matches!(w[1].0.as_str(), "self" | "thread-self") || w[1].0.parse::<u32>().is_ok()))
+        self.chain.windows(2).any(|w| vfs::proc_space(w[0].1.node.ino).is_some() && (matches!(w[1].0.as_str(), "self" | "thread-self") || w[1].0.parse::<u32>().is_ok()))
     }
     /// Path of the last place inside its own mount ("" for its root).
     fn in_mount(&self) -> String {
@@ -249,7 +248,14 @@ struct Table {
 
 fn addr(n: &Arc<Node>) -> usize { Arc::as_ptr(n) as usize }
 
-pub struct MountNs { pub id: u64, pub owner: UserNsRef, table: Mutex<Table> }
+pub struct MountNs {
+    pub id: u64,
+    pub owner: UserNsRef,
+    /// a tree that is mounted nowhere yet (open_tree, fsmount): only
+    /// descriptors lead there
+    pub anon: bool,
+    table: Mutex<Table>,
+}
 static NEXT_NS: AtomicU64 = AtomicU64::new(1);
 static ALL: Mutex<Vec<alloc::sync::Weak<MountNs>>> = Mutex::new(Vec::new());
 
@@ -377,8 +383,9 @@ pub fn find_below(top: &Arc<Node>, node: &Arc<Node>) -> Option<String> {
 }
 
 impl MountNs {
-    fn new(owner: UserNsRef) -> Arc<MountNs> {
-        let ns = Arc::new(MountNs { id: NEXT_NS.fetch_add(1, Relaxed), owner, table: Mutex::new(Table::default()) });
+    fn new(owner: UserNsRef) -> Arc<MountNs> { Self::make(owner, false) }
+    fn make(owner: UserNsRef, anon: bool) -> Arc<MountNs> {
+        let ns = Arc::new(MountNs { id: NEXT_NS.fetch_add(1, Relaxed), owner, anon, table: Mutex::new(Table::default()) });
         let mut all = ALL.lock();
         all.retain(|w| w.strong_count() != 0);
         all.push(Arc::downgrade(&ns));
@@ -463,6 +470,83 @@ impl MountNs {
 
     /// mount --bind, --rbind
     pub fn bind(&self, src: &Pos, on: &Pos, recurse: bool) -> Result<(), i64> {
+        let (new, masks) = self.pick(src, recurse)?;
+        self.attach(on, new)?;
+        let mut t = self.table.lock();
+        for m in masks { t.mask(m); }
+        Ok(())
+    }
+
+    /// open_tree(OPEN_TREE_CLONE): a copy of what is at `src`, mounted nowhere.
+    pub fn clone_tree(&self, src: &Pos, recurse: bool, owner: UserNsRef) -> Result<Pos, i64> {
+        let (new, masks) = self.pick(src, recurse)?;
+        Ok(Self::apart(new, masks, owner))
+    }
+    /// fsmount: a new mount, mounted nowhere.
+    pub fn detached(mnt: Arc<Mnt>, owner: UserNsRef) -> Pos {
+        Self::apart(alloc::vec![Entry { mnt, parent: 0, on: On::Root, rel: String::new(), locked: false }], Vec::new(), owner)
+    }
+    fn apart(mut new: Vec<Entry>, masks: Vec<Mask>, owner: UserNsRef) -> Pos {
+        let ns = Self::make(owner, true);
+        let top = Loc::root_of(&new[0].mnt);
+        new[0].parent = top.mnt.id;
+        {
+            let mut t = ns.table.lock();
+            for e in new { t.insert(e); }
+            for m in masks { t.mask(m); }
+        }
+        Pos::at(Some(ns), top)
+    }
+    /// The mounts of such a tree, the topmost first, each with its path there.
+    pub fn parts(&self) -> Vec<(String, Arc<Mnt>)> {
+        let t = self.table.lock();
+        let Some(top) = t.live.values().find(|e| matches!(e.on, On::Root)) else { return Vec::new() };
+        let mut path: BTreeMap<u64, String> = BTreeMap::new();
+        t.tree(top.mnt.id).into_iter().filter_map(|id| {
+            let e = t.live.get(&id)?;
+            let p = if id == top.mnt.id { String::new() } else { format!("{}{}", path.get(&e.parent)?, e.rel) };
+            path.insert(id, p.clone());
+            Some((p, e.mnt.clone()))
+        }).collect()
+    }
+    /// It is mounted somewhere now.
+    pub fn emptied(&self) { *self.table.lock() = Table::default(); }
+    /// move_mount: such a tree is mounted here. Returns its new place.
+    pub fn adopt(self: &Arc<Self>, from: &MountNs, on: &Pos) -> Result<Pos, i64> {
+        let (mut all, masks) = {
+            let t = from.table.lock();
+            let Some(top) = t.live.values().find(|e| matches!(e.on, On::Root)) else { return Err(EINVAL) };
+            (t.tree(top.mnt.id).iter().filter_map(|i| t.live.get(i).cloned()).collect::<Vec<Entry>>(), t.masks.values().cloned().collect::<Vec<Mask>>())
+        };
+        let top = Loc::root_of(&all[0].mnt);
+        // who has less rights than who made it cannot take it apart
+        if !same_ns(&from.owner, &self.owner) { for (i, e) in all.iter_mut().enumerate() { e.locked = i > 0; e.mnt.lock.fetch_or(e.mnt.flags(), Relaxed); } }
+        self.attach(on, all)?;
+        let mut t = self.table.lock();
+        for m in masks { t.mask(m); }
+        drop(t);
+        from.emptied();
+        let mut chain = on.chain.clone();
+        if let Some(l) = chain.last_mut() { l.1 = top; }
+        Ok(Pos { ns: Some(self.clone()), chain })
+    }
+    /// mount_setattr: flags of a mount, and with `all` of those on it.
+    pub fn setattr(&self, at: Pos, set: u32, clear: u32, all: bool) -> Result<(), i64> {
+        let t = self.table.lock();
+        let e = self.topmost(&t, at)?;
+        let ids = if all { t.tree(e.mnt.id) } else { alloc::vec![e.mnt.id] };
+        let on: Vec<(&Arc<Mnt>, u32)> = ids.iter().filter_map(|i| t.live.get(i)).map(|e| (&e.mnt, (e.mnt.flags() & !clear | set) & FLAGS)).collect();
+        for (m, f) in &on {
+            if m.lock.load(Relaxed) & !f != 0 { return Err(EPERM); }
+            if f & RO != 0 && !m.ro() && m.writers.load(Relaxed) > 0 { return Err(EBUSY); }
+        }
+        for (m, f) in &on { m.flags.store(*f, Relaxed); }
+        vfs::mount_changed();
+        Ok(())
+    }
+
+    /// What a bind mount of `src` consists of, the topmost mount first.
+    fn pick(&self, src: &Pos, recurse: bool) -> Result<(Vec<Entry>, Vec<Mask>), i64> {
         let l = src.last();
         let mut masks: Vec<Mask> = Vec::new();
         let new = {
@@ -494,10 +578,7 @@ impl MountNs {
             for m in t.masks.values() { if let Some(&p) = ids.get(&m.parent) { masks.push(Mask { parent: p, ..m.clone() }); } }
             new
         };
-        self.attach(on, new)?;
-        let mut t = self.table.lock();
-        for m in masks { t.mask(m); }
-        Ok(())
+        Ok((new, masks))
     }
 
     /// The mount whose root `at` is, with what is stacked on it.
@@ -580,10 +661,11 @@ impl MountNs {
     }
 
     /// Is a whole instance of this filesystem visible? A new one may show no
-    /// more than those there are. Some(flags it must keep).
+    /// more than those there are. Some(flags it must keep). (What is mounted
+    /// on it in the tree made at boot is in the new one as well.)
     pub fn visible(&self, node: &Arc<Node>) -> Option<u32> {
         let t = self.table.lock();
-        t.live.values().find(|e| Arc::ptr_eq(&e.mnt.node, node) && t.children(e.mnt.id).is_empty() && !t.masks.keys().any(|m| m.0 == e.mnt.id)).map(|e| e.mnt.lock.load(Relaxed))
+        t.live.values().find(|e| (Arc::ptr_eq(&e.mnt.node, node) || vfs::proc_space(node.ino).is_some() && vfs::proc_space(e.mnt.node.ino).is_some()) && t.children(e.mnt.id).iter().all(|c| t.mount(*c).is_some_and(|c| matches!(c.on, On::Graft { .. }))) && !t.masks.keys().any(|m| m.0 == e.mnt.id)).map(|e| e.mnt.lock.load(Relaxed))
     }
 }
 
@@ -744,7 +826,7 @@ fn steps(root: &Pos, start: Pos, floor: usize, path: &str, follow: bool, may_sea
                 if how & NO_MAGICLINKS != 0 { return Err(ELOOP); }
                 if how & (BENEATH | IN_ROOT | NO_XDEV) != 0 { return Err(EXDEV); }
             }
-            if let Some(f) = own_fd(&chain, &c) {
+            if let Some(f) = own_fd(&chain, &c)? {
                 let Some(p) = file_pos(&f) else {
                     return if todo.is_empty() { Ok(Found { pos: Pos { ns, chain }, missing: None, file: Some(f) }) } else { Err(ENOTDIR) };
                 };
@@ -753,7 +835,7 @@ fn steps(root: &Pos, start: Pos, floor: usize, path: &str, follow: bool, may_sea
                 (ns, chain) = (p.ns, p.chain);
                 continue;
             }
-            if let Some((path, at, node)) = own_exe(&chain, &c) {
+            if let Some((path, at, node)) = own_exe(&chain, &c)? {
                 let p = match at { Some(p) => (*p).clone(), None => Pos { ns: None, chain: alloc::vec![(path, Loc { node, mnt: global_root().mnt })] } };
                 match p.floor(root) { Some(i) => floor = i, None => floor = p.chain.len() - 1 }
                 (ns, chain) = (p.ns, p.chain);
@@ -779,38 +861,62 @@ fn steps(root: &Pos, start: Pos, floor: usize, path: &str, follow: bool, may_sea
 
 /// Is this a directory of /proc whose links are not followed by their text?
 fn magic(chain: &[(String, Loc)]) -> bool {
-    let proc = vfs::PROC_ROOT_INO.load(Relaxed);
-    chain.iter().position(|(_, l)| l.node.ino == proc).is_some_and(|i| chain.len() - 1 > i)
+    chain.iter().position(|(_, l)| vfs::proc_space(l.node.ino).is_some()).is_some_and(|i| chain.len() - 1 > i)
 }
 
 /// The program of the task `who` (a name in /proc), if the caller may see it:
-/// its path, its place and the file itself.
-pub fn exe_of(who: &str) -> Option<(String, Option<Arc<Pos>>, Arc<Node>)> {
+/// its path, its place and the file itself. `space`: whose /proc it is.
+/// EACCES: it is there, but not for the caller (programs tell that from
+/// ENOENT, a task that ended).
+pub type Exe = (String, Option<Arc<Pos>>, Arc<Node>);
+pub fn exe_of(who: &str, space: u64) -> Result<Option<Exe>, i64> {
     use crate::proc;
-    let (uid, me, all) = proc::with_current(|p| (p.uid, p.tgid, p.uid == 0 && p.userns.is_none()));
-    let pid = match who { "self" | "thread-self" => me, w => proc::ns::real(w.parse().ok()?) };
+    let Some(pid) = proc::ns::named(who, space) else { return Ok(None) };
     let g = proc::PROCS.lock();
-    let p = g.get(&pid)?;
-    if p.tgid != me && !all && (p.uid != uid || p.dumpable == 0) { return None; }
-    Some((p.exe.clone(), p.exe_at.clone(), p.exe_node.clone()?))
+    let (Some(p), Some(me)) = (g.get(&pid), g.get(&proc::current_pid())) else { return Ok(None) };
+    if !proc::cred::may_look(me, p) { return Err(EACCES); }
+    Ok(p.exe_node.clone().map(|n| (p.exe.clone(), p.exe_at.clone(), n)))
+}
+
+/// The task a directory of /proc is about, if `chain` ends in PID/`dir`, or
+/// in PID/task/TID/`dir` (then that thread, if `thread`): its name, and whose
+/// /proc it is.
+fn proc_dir<'a>(chain: &'a [(String, Loc)], thread: bool) -> Option<(&'a str, u64)> {
+    let i = chain.iter().rposition(|(_, l)| vfs::proc_space(l.node.ino).is_some())?;
+    let space = vfs::proc_space(chain[i].1.node.ino)?;
+    let who = match &chain[i + 1..] { [p, _] => p, [p, t, tid, _] if t.0 == "task" => if thread { tid } else { p }, _ => return None };
+    Some((&who.0, space))
 }
 
 /// `name` in /proc/PID: the program.
-fn own_exe(chain: &[(String, Loc)], name: &str) -> Option<(String, Option<Arc<Pos>>, Arc<Node>)> {
+fn own_exe(chain: &[(String, Loc)], name: &str) -> Result<Option<Exe>, i64> {
     let n = chain.len();
-    if name != "exe" || n < 2 || chain[n - 2].1.node.ino != vfs::PROC_ROOT_INO.load(Relaxed) { return None; }
-    exe_of(&chain[n - 1].0)
+    if name != "exe" || n < 2 { return Ok(None); }
+    match vfs::proc_space(chain[n - 2].1.node.ino) { Some(s) => exe_of(&chain[n - 1].0, s), None => Ok(None) }
 }
 
-/// `name` in the directory /proc/self/fd: that file.
-fn own_fd(chain: &[(String, Loc)], name: &str) -> Option<super::file::FileRef> {
-    let n = chain.len();
-    if n < 3 || chain[n - 1].0 != "fd" || chain[n - 3].1.node.ino != vfs::PROC_ROOT_INO.load(Relaxed) { return None; }
-    let who = &chain[n - 2].0;
-    let fd: usize = name.parse().ok()?;
-    let files = crate::proc::with_current(|p| if who == "self" || who == "thread-self" || who.parse() == Ok(p.tgid) { Some(p.files.clone()) } else { None })?;
-    let f = files.lock().fds.get(fd)?.clone();
-    f
+/// `name` in the directory /proc/PID/fd: that file; in /proc/PID/ns: that
+/// namespace.
+fn own_fd(chain: &[(String, Loc)], name: &str) -> Result<Option<super::file::FileRef>, i64> {
+    let dir = chain.last().map_or("", |c| c.0.as_str());
+    if dir != "fd" && dir != "ns" { return Ok(None); }
+    let Some((who, space)) = proc_dir(chain, dir == "ns") else { return Ok(None) };
+    fd_of(who, space, dir == "ns", name)
+}
+/// The open file `name` (or the namespace) of the task `who` in the /proc of `space`.
+pub fn fd_of(who: &str, space: u64, ns: bool, name: &str) -> Result<Option<super::file::FileRef>, i64> {
+    use crate::proc;
+    let Some(pid) = proc::ns::named(who, space) else { return Ok(None) };
+    if ns { return match proc::ns::open(pid, name) { Ok(f) => Ok(Some(f)), Err(-1) => Err(EACCES), Err(_) => Ok(None) }; }
+    let Ok(fd) = name.parse::<usize>() else { return Ok(None) };
+    let files = {
+        let g = proc::PROCS.lock();
+        let (Some(t), Some(me)) = (g.get(&pid), g.get(&proc::current_pid())) else { return Ok(None) };
+        if !proc::cred::may_look(me, t) { return Err(EACCES); }
+        t.files.clone()
+    };
+    let f = files.lock().fds.get(fd).cloned().flatten();
+    Ok(f)
 }
 
 /// Where an open file is. One opened by an ordinary task has no chain: it

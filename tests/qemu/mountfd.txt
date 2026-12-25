@@ -1,0 +1,12 @@
+# tests/progs/mountfd.c
+#   tests/progs/build.sh && QS_PORT=4840 tests/qemu/run.sh build/freetnu.iso tests/qemu/mountfd.txt -smp 4 -drive file=build/test/progs/progs.img,format=raw,if=ide,index=1
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/p; mount /dev/sda /mnt/p; /mnt/p/mountfd && echo MOUNTFD-"OK"; echo E"ND"\n
+WAIT MOUNTFD-OK
+WAIT END
+SEND poweroff\n
+SLEEP 2

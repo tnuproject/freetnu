@@ -55,7 +55,7 @@ const EOPNOTSUPP: i64 = -95;
 
 fn align4(v: &mut Vec<u8>) { while v.len() % 4 != 0 { v.push(0); } }
 
-fn attr(v: &mut Vec<u8>, ty: u16, data: &[u8]) {
+pub(super) fn attr(v: &mut Vec<u8>, ty: u16, data: &[u8]) {
     v.extend_from_slice(&((4 + data.len()) as u16).to_le_bytes());
     v.extend_from_slice(&ty.to_le_bytes());
     v.extend_from_slice(data);
@@ -64,7 +64,7 @@ fn attr(v: &mut Vec<u8>, ty: u16, data: &[u8]) {
 fn attr32(v: &mut Vec<u8>, ty: u16, x: u32) { attr(v, ty, &x.to_le_bytes()); }
 fn name_attr(v: &mut Vec<u8>, i: &Ifnet) { let mut n = i.name.as_bytes().to_vec(); n.push(0); attr(v, 3, &n); }
 
-fn msg(ty: u16, flags: u16, seq: u32, pid: u32, body: &[u8]) -> Vec<u8> {
+pub(super) fn msg(ty: u16, flags: u16, seq: u32, pid: u32, body: &[u8]) -> Vec<u8> {
     let mut m = Vec::with_capacity(16 + body.len());
     m.extend_from_slice(&((16 + body.len()) as u32).to_le_bytes());
     m.extend_from_slice(&ty.to_le_bytes());
@@ -77,7 +77,7 @@ fn msg(ty: u16, flags: u16, seq: u32, pid: u32, body: &[u8]) -> Vec<u8> {
 }
 
 /// One attribute of a request.
-fn find(d: &[u8], ty: u16) -> Option<&[u8]> {
+pub(super) fn find(d: &[u8], ty: u16) -> Option<&[u8]> {
     let mut at = 0;
     while at + 4 <= d.len() {
         let len = u16::from_le_bytes([d[at], d[at + 1]]) as usize;
@@ -230,7 +230,7 @@ fn state(n: &NetState, groups: u64) -> Vec<(u32, Vec<u8>, Vec<u8>)> {
 pub type Told = (u64, Vec<(u32, Vec<u8>, Vec<u8>)>);
 
 /// A listener of NETLINK_ROUTE (NETLINK_KOBJECT_UEVENT has groups of its own).
-fn routes(s: &super::socket::Socket) -> bool { s.domain == super::socket::Domain::Netlink && s.proto != KOBJECT_UEVENT }
+fn routes(s: &super::socket::Socket) -> bool { s.domain == super::socket::Domain::Netlink && s.proto == 0 }
 
 /// Tell the listeners what is different from the last time. True if there was
 /// something to tell.
@@ -319,10 +319,18 @@ pub fn autobind(n: &mut NetState, id: usize) -> u32 {
     port
 }
 
-pub fn request(n: &mut NetState, id: usize, data: &[u8], admin: bool, to: &Named) -> Result<i64, i64> {
+/// What nftables, iptables and conntrack use.
+pub const NETFILTER: u32 = 12;
+
+pub fn request(n: &mut NetState, id: usize, data: &[u8], admin: bool, to: &Named, who: (u32, &str)) -> Result<i64, i64> {
     if data.len() < 16 { return Err(EINVAL); }
     let pid = autobind(n, id);
     let proto = n.sockets.get(&id).map_or(0, |s| s.proto);
+    if proto == NETFILTER {
+        let out = super::nft::request(n, data, pid, admin, who);
+        if let Some(s) = n.sockets.get_mut(&id) { s.nl_reply.extend(out); }
+        return Ok(data.len() as i64);
+    }
     let mut at = 0;
     while at + 16 <= data.len() {
         let len = get32(data, at) as usize;

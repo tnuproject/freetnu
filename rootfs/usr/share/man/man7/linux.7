@@ -26,10 +26,12 @@ and
 name the system
 .Ql FreeTNU .
 The release is
-.Ql 6.6.0-freetnu- Ns Ar version :
-it starts with a Linux version because programs and C libraries read it to
-decide which calls to try.
-They find calls missing that Linux 6.6 has, and fall back on older ones
+.Ql freetnu- Ns Ar version
+for the programs that show it, and in the form
+.Ql 100.6.0-freetnu
+(for version 0.6.0) for all others:
+many take it apart and refuse to run below some number.
+They find calls missing that they expect, and fall back on older ones
 where they can.
 To a process whose root directory was changed with
 .Fn chroot

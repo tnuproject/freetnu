@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use spin::Mutex;
 
+pub const CAP_DAC_READ_SEARCH: u32 = 2;
 pub const CAP_CHOWN: u32 = 0;
 pub const CAP_DAC_OVERRIDE: u32 = 1;
 pub const CAP_FOWNER: u32 = 3;
@@ -173,6 +174,8 @@ impl Process {
     fn ns_root(&self) -> Option<u32> { ns_out(&self.userns, 0, false) }
 }
 
+/// Do both ids exist in `ns`?
+pub fn mapped(ns: &UserNsRef, uid: u32, gid: u32) -> bool { ns_in(ns, uid, false).is_some() && ns_in(ns, gid, true).is_some() }
 pub fn capable(cap: u32) -> bool { with_current(|p| p.capable(cap)) }
 /// In the current task's own user namespace.
 pub fn own_capable(cap: u32) -> bool { with_current(|p| p.cred.has(cap)) }
@@ -215,23 +218,72 @@ pub fn set_gids(p: &mut Process, r: u32, e: u32, s: u32) -> i64 {
     0
 }
 
+/// Capabilities a file gives who runs it (the attribute security.capability).
+#[derive(Clone, Copy, Default)]
+pub struct FileCaps { perm: u64, inh: u64, eff: bool }
+impl FileCaps {
+    /// Version 2 (20 bytes), or 3 (24): with the id of the root it is for.
+    pub fn parse(v: &[u8]) -> Option<(FileCaps, u32)> {
+        let w = |i: usize| v.get(i * 4..i * 4 + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+        let root = match (w(0)? >> 24, v.len()) { (2, 20) => 0, (3, 24) => w(5)?, _ => return None };
+        Some((FileCaps { perm: w(1)? as u64 | (w(3)? as u64) << 32, inh: w(2)? as u64 | (w(4)? as u64) << 32, eff: w(0)? & 1 != 0 }, root))
+    }
+    /// They count for `p`: made by the root of the system, or of its namespace.
+    pub fn of(p: &Process, v: &[u8]) -> Option<FileCaps> { Self::parse(v).filter(|(_, r)| *r == 0 || Some(*r) == p.ns_root()).map(|x| x.0) }
+    /// What it gives `p` that may be used at once; `None`: it needs more than it can get.
+    pub fn for_task(&self, p: &Process) -> Option<u64> {
+        let got = p.cred.bset & self.perm | p.cred.inh & self.inh;
+        if self.eff && self.perm & !got != 0 { None } else { Some(got) }
+    }
+}
+/// How the attribute is kept for a file changed by `p`: that of another user
+/// namespace counts for that one only.
+pub fn caps_to_disk(p: &Process, v: &[u8]) -> Option<Vec<u8>> {
+    FileCaps::parse(v)?;
+    let root = p.ns_root()?;
+    if root == 0 { return Some(v.to_vec()); }
+    let mut o = v[..20].to_vec();
+    o[3] = 3;
+    o.extend_from_slice(&root.to_le_bytes());
+    Some(o)
+}
+pub fn caps_from_disk(p: &Process, v: Vec<u8>) -> Vec<u8> {
+    if v.len() == 24 && p.ns_root().is_some_and(|r| r.to_le_bytes() == v[20..24]) { let mut o = v[..20].to_vec(); o[3] = 2; return o; }
+    v
+}
+
 /// Ids and capabilities after execve of a file whose set-id bits give
 /// `suid`/`sgid` (None: no such bit, or it does not count).
-pub fn exec(p: &mut Process, suid: Option<u32>, sgid: Option<u32>) {
+pub fn exec(p: &mut Process, suid: Option<u32>, sgid: Option<u32>, file: Option<FileCaps>) {
+    let given = file.and_then(|f| f.for_task(p));
+    p.exec_ns = p.userns.clone();
     let (uid, gid) = (suid.unwrap_or(p.uid), sgid.unwrap_or(p.gid));
     let changed = uid != p.uid || gid != p.gid;
     p.uid = uid; p.suid = uid;
     p.gid = gid; p.cred.sgid = gid;
     let root = if p.cred.secure & SECURE_NOROOT == 0 { p.ns_root() } else { None };
     let c = &mut p.cred;
-    if changed { c.amb = 0; }
+    if changed || file.is_some() { c.amb = 0; }
     // root's programs carry every capability, limited by the bounding set
     let (all, on) = (root.is_some_and(|r| r == uid || r == p.ruid), root == Some(uid));
-    c.perm = if all { c.inh | c.bset } else { 0 } | c.amb;
-    c.eff = if on { c.perm } else { c.amb };
+    c.perm = if all { c.inh | c.bset } else { 0 } | c.amb | given.unwrap_or(0);
+    c.eff = if on || file.is_some_and(|f| f.eff) { c.perm } else { c.amb };
+    let more = !all && given.is_some_and(|g| g != 0);
     c.secure &= !SECURE_KEEP_CAPS;
-    p.dumpable = if changed || p.ruid != uid || p.rgid != gid { 0 } else { 1 };
+    p.dumpable = if changed || more || p.ruid != uid || p.rgid != gid { 0 } else { 1 };
     if changed { p.pdeath = 0; }
+}
+
+/// Who has the files in /proc of a task whose memory is not for others: the
+/// root of the user namespace its program was started in.
+pub fn owner_of_hidden(p: &Process) -> (u32, u32) { (ns_out(&p.exec_ns, 0, false).unwrap_or(0), ns_out(&p.exec_ns, 0, true).unwrap_or(0)) }
+
+/// May `me` look into `t` (its memory, its files): ptrace's rule.
+pub fn may_look(me: &Process, t: &Process) -> bool {
+    if me.tgid == t.tgid { return true; }
+    let same = me.uid == t.uid && me.uid == t.ruid && me.uid == t.suid && me.gid == t.gid && me.gid == t.rgid && me.gid == t.cred.sgid;
+    let cap = me.ns_capable(&t.userns, CAP_SYS_PTRACE);
+    (cap || same && same_ns(&me.userns, &t.userns) && t.cred.perm & !me.cred.perm == 0) && (t.dumpable == 1 || me.ns_capable(&t.exec_ns, CAP_SYS_PTRACE))
 }
 
 /// May `me` signal `t`?

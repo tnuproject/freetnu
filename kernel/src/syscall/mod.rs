@@ -5,14 +5,15 @@ pub mod fs;
 mod mem;
 mod mount;
 pub mod net;
-pub use net::net_admin;
+pub use net::{admin_of, net_admin};
 mod path;
-mod process;
+pub mod process;
 pub mod pidfd;
 pub mod mq;
 mod lock;
 mod misc;
 pub mod aio;
+pub mod uring;
 pub mod anon;
 pub mod compat;
 pub mod ipc;
@@ -52,7 +53,7 @@ fn cur_space() -> Option<alloc::sync::Arc<crate::mm::paging::AddressSpace>> { pr
 /// Validate a user range, faulting in demand-paged memory.
 pub fn check(ptr: u64, len: usize, write: bool) -> Result<(), i64> {
     if len == 0 { return Ok(()); }
-    if ptr == 0 || ptr.checked_add(len as u64).map_or(true, |e| e > 0x0000_8000_0000_0000) { return Err(EFAULT); }
+    if ptr == 0 || ptr.checked_add(len as u64).map_or(true, |e| e > 0x0000_8000_0000_0000) { return if ptr >> 63 != 0 && uring::lent_mem(ptr, len) { Ok(()) } else { Err(EFAULT) }; }
     let pml4 = crate::arch::cpu::read_cr3() & 0x000f_ffff_ffff_f000;
     let mut p = ptr & !0xfff;
     let mut space = None;
@@ -147,7 +148,8 @@ pub fn is_root() -> bool { capable(CAP_SYS_ADMIN) }
 pub fn get_fd(fd: u64) -> Result<FileRef, i64> {
     let files = proc::with_current(|p| p.files.clone());
     let g = files.lock();
-    g.fds.get(fd as usize).and_then(|f| f.clone()).ok_or(EBADF)
+    if let Some(Some(f)) = g.fds.get(fd as usize) { return Ok(f.clone()); }
+    proc::with_current(|p| uring::lent_file(&p.uring.lent, fd)).ok_or(EBADF)
 }
 
 pub fn alloc_fd_from(f: FileRef, cloexec: bool, min: usize) -> i64 {
@@ -181,8 +183,23 @@ pub fn close_fd(fd: u64) -> i64 {
 pub fn io_result(tf: &mut TrapFrame, io: Io) -> i64 {
     match io {
         Io::Done(n) => n,
-        Io::Block(b) => { proc::block_current(tf, b); 0 }
+        Io::Block(b) => wait_on(tf, b),
     }
+}
+
+/// Wait and begin again, at most as long as the socket waited for allows
+/// (SO_RCVTIMEO, SO_SNDTIMEO).
+pub fn wait_on(tf: &mut TrapFrame, b: proc::Block) -> i64 {
+    let b = match b {
+        proc::Block::Files(v, 0) if v.len() == 1 => {
+            let s = match &v[0].0.lock().kind { crate::fs::file::FileKind::Socket(s) => Some(s.clone()), _ => None };
+            let ms = s.map_or(0, |s| s.timeout(v[0].1 & 4 != 0));
+            match wait_deadline(if ms == 0 { -1 } else { ms as i64 }) { Ok(d) => proc::Block::Files(v, d), Err(()) => return EAGAIN }
+        }
+        b => b,
+    };
+    proc::block_current(tf, b);
+    0
 }
 
 /// Deadline handling for restartable timed waits. `ms` < 0: no timeout.
@@ -241,13 +258,32 @@ fn descriptors(n: u64) -> u32 {
         // vmsplice, sync_file_range, preadv, pwritev, accept4..., syncfs, setns
         | 277 | 278 | 295 | 296 | 299 | 300 | 301 | 303 | 306..=308
         // execveat, preadv2, pwritev2, statx, pidfd_send_signal, close_range, openat2...
-        | 322 | 327 | 328 | 332 | 424 | 434 | 437..=439 | 441 | 452 => 1,
+        | 322 | 426 | 427 | 327 | 328 | 332 | 424 | 428 | 431..=434 | 437..=439 | 441 | 442 | 452 => 1,
         9 => 1 << 4,                            // mmap
         33 | 40 | 276 | 292 => 3,               // dup2, sendfile, tee, dup3
         // epoll_ctl, renameat, linkat, splice, renameat2, copy_file_range
-        233 | 264 | 265 | 275 | 316 | 326 => 5,
+        233 | 264 | 265 | 275 | 316 | 326 | 429 => 5,
         266 => 2,                               // symlinkat
         _ => 0,
+    }
+}
+
+/// Carry out call `n`. (Also for an entry of an io_uring.)
+fn route(tf: &mut TrapFrame, n: u64, [a, b, c, d, e, f]: [u64; 6]) -> i64 {
+    match n {
+        0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 32 | 33 | 40 | 72 | 73 | 74 | 75 | 76 | 77 | 78
+        | 79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 132 | 133 | 137 | 138 | 161 | 162
+        | 165 | 166 | 167 | 168 | 187 | 188 | 189 | 190 | 191 | 192 | 193 | 194 | 195 | 196 | 197 | 198 | 199 | 206..=210 | 213 | 217 | 221 | 232 | 233 | 235 | 257 | 258 | 259 | 260 | 262 | 263 | 264 | 265 | 266 | 267
+        | 268 | 269 | 270 | 271 | 277 | 280 | 281 | 284 | 285 | 290 | 291 | 292 | 293 | 295 | 296 | 306 | 316 | 326 | 327 | 328 | 332 | 333 | 428..=433 | 439 | 441 | 442 => fs::dispatch(tf, n, a, b, c, d, e, f),
+        9 | 10 | 11 | 12 | 25 | 26 | 27 | 28 | 149 | 150 | 151 | 152 => mem::dispatch(tf, n, a, b, c, d, e, f),
+        41..=55 | 288 | 299 | 307 => net::dispatch(tf, n, a, b, c, d, e, f),
+        253 | 254 | 255 | 282 | 283 | 286 | 287 | 289 | 294 | 319 => anon::dispatch(tf, n, a, b, c, d),
+        29 | 30 | 31 | 64..=71 | 220 => ipc::dispatch(tf, n, a, b, c, d, e),
+        240..=245 => mq::dispatch(tf, n, a, b, c, d, e),
+        425 => uring::setup(a as u32, b),
+        426 => uring::enter(tf, a, b as u32, c as u32, d as u32, e, f),
+        427 => uring::register(a, b as u32, c, d as u32),
+        _ => match misc::dispatch(tf, n, a, b, c, d, e, f) { Some(r) => r, None => process::dispatch(tf, n, a, b, c, d, e, f) },
     }
 }
 
@@ -265,24 +301,16 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
     crate::drivers::xhci::service();
     crate::drivers::xhci::service_usbfs();
     crate::drivers::uvc::service();
+    crate::drivers::uaudio::service();
     crate::drivers::firmware::service();
     crate::fs::mount::service();
     crate::fs::diskroot::relieve();
     crate::fs::diskroot::tend();
     crate::net::virt::service();
+    crate::cgroup::charge();
     if crate::mm::pmm::starving() && must_wait(tf, n) { return; }
-    let mut r: i64 = match n {
-        0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 32 | 33 | 40 | 72 | 73 | 74 | 75 | 76 | 77 | 78
-        | 79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 132 | 133 | 137 | 138 | 161 | 162
-        | 165 | 166 | 167 | 168 | 187 | 188 | 189 | 190 | 191 | 192 | 193 | 194 | 195 | 196 | 197 | 198 | 199 | 206..=210 | 213 | 217 | 221 | 232 | 233 | 235 | 257 | 258 | 259 | 260 | 262 | 263 | 264 | 265 | 266 | 267
-        | 268 | 269 | 270 | 271 | 277 | 280 | 281 | 284 | 285 | 290 | 291 | 292 | 293 | 295 | 296 | 306 | 316 | 326 | 327 | 328 | 332 | 333 | 439 | 441 => fs::dispatch(tf, n, a, b, c, d, e, f),
-        9 | 10 | 11 | 12 | 25 | 26 | 27 | 28 | 149 | 150 | 151 | 152 => mem::dispatch(tf, n, a, b, c, d, e, f),
-        41..=55 | 288 | 299 | 307 => net::dispatch(tf, n, a, b, c, d, e, f),
-        253 | 254 | 255 | 282 | 283 | 286 | 287 | 289 | 294 | 319 => anon::dispatch(tf, n, a, b, c, d),
-        29 | 30 | 31 | 64..=71 | 220 => ipc::dispatch(tf, n, a, b, c, d, e),
-        240..=245 => mq::dispatch(tf, n, a, b, c, d, e),
-        _ => match misc::dispatch(tf, n, a, b, c, d, e, f) { Some(r) => r, None => process::dispatch(tf, n, a, b, c, d, e, f) },
-    };
+    if uring::any() { uring::work(); }
+    let mut r: i64 = route(tf, n, args);
     // no memory for a page of the program's: not its fault. Once more, when
     // the largest program has given its memory back
     if crate::mm::paging::take_refused() && (r == EFAULT || n == 17 && r >= 0 && r < c as i64) && proc::with_current(|p| matches!(p.state, State::Running)) && proc::kill_largest() {

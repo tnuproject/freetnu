@@ -31,11 +31,15 @@ pub enum Device {
     Usb(u16),
     /// cameras, /dev/videoN (drivers::uvc)
     Video(u8),
+    /// /dev/tty: the terminal of whoever opens it
+    Tty,
+    /// a device there is no driver for: major << 20 | minor, block device
+    Num(u32, bool),
     /// /dev/gfxtest (drivers::gfxtest), only with the `gfxtest` boot option
     GfxTest }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Cmdline, Mounts, Pci, Loadavg, SchedDebug, BootImage, FreeDebug, Stat, Filesystems,
+pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Release, Cmdline, Mounts, Pci, Loadavg, SchedDebug, BootImage, FreeDebug, Stat, Filesystems,
     NetDev, NetRoute, NetArp, NetTcp, NetUdp, NetTcp6, NetUdp6, NetIfInet6, NetIpv6Route, NetUnix, NetWireless, NetWlan, Gpu, Modules, AcpiDevices, SysvShm, SysvSem, Interrupts, Swaps, Partitions, RootImage, WlanDevs,
     PidStat(u32), PidStatus(u32), PidCmdline(u32), PidComm(u32), PidMaps(u32), PidEnviron(u32), PidStack(u32), PidMounts(u32),
     PidMountinfo(u32), SysvMsg, Locks, PidLimits(u32), PidOom(u32), PidCgroup(u32), PidStatm(u32), PidChildren(u32), PidIo(u32), PidAuxZero(u32), /** how readily the memory killer takes it (-1000 never, 1000 first), the old scale */ PidOomAdj(u32), PidOomOld(u32), PidFdInfo(u32, u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32),
@@ -152,21 +156,25 @@ impl Drop for Node {
 }
 
 impl Node {
-    pub fn new(kind: Kind, mode: u32, uid: u32, gid: u32) -> Arc<Node> {
+    pub fn new(kind: Kind, mode: u32, uid: u32, gid: u32) -> Arc<Node> { Node::numbered(NEXT_INO.fetch_add(1, Ordering::Relaxed), kind, mode, uid, gid) }
+    fn numbered(ino: u64, kind: Kind, mode: u32, uid: u32, gid: u32) -> Arc<Node> {
         Arc::new_cyclic(|me| Node {
-            ino: NEXT_INO.fetch_add(1, Ordering::Relaxed),
+            ino,
             inner: Mutex::new(Inner { kind, mode, uid, gid, mtime: crate::time::now(), nlink: 1, ver: NEXT_VER.fetch_add(1, Ordering::Relaxed), dirty_from: 0,
                 on_disk: false, loaded: true, disk: 0, disk_size: 0, saved_ver: 0, img: 0, vol: 0,
                 xattrs: Vec::new(), xa_disk: false, xa_dirty: false, me: me.clone(), listed: false }),
         })
     }
+    /// The root of the /proc of a pid namespace: the tasks (procfs::dynamic),
+    /// and all else as in the first one's.
+    pub fn proc_root(space: u64) -> Arc<Node> { Node::numbered(PROC_ROOTS | space, Kind::Dir(BTreeMap::new()), 0o555, 0, 0) }
     pub fn new_dir(mode: u32, uid: u32, gid: u32) -> Arc<Node> { Node::new(Kind::Dir(BTreeMap::new()), mode, uid, gid) }
     pub fn is_dir(&self) -> bool { matches!(self.inner.lock().kind, Kind::Dir(_)) }
     pub fn type_bits(&self) -> u32 {
         match self.inner.lock().kind {
             Kind::File(_) | Kind::Ns(_) | Kind::Proc(_) | Kind::Shm(_) => S_IFREG,
             Kind::Dir(_) => S_IFDIR,
-            Kind::Dev(Device::Blk(_)) => S_IFBLK,
+            Kind::Dev(Device::Blk(_) | Device::Num(_, true)) => S_IFBLK,
             Kind::Dev(Device::BootFile(_)) | Kind::Dev(Device::Attr(_)) => S_IFREG,
             Kind::Dev(_) => S_IFCHR,
             Kind::Symlink(_) => S_IFLNK,
@@ -194,6 +202,12 @@ pub static ROOT: Mutex<Option<Arc<Node>>> = Mutex::new(None);
 /// /dev/shm: regular files created there are shared memory objects.
 pub static SHM_DIR_INO: AtomicU64 = AtomicU64::new(u64::MAX);
 pub static PROC_ROOT_INO: AtomicU64 = AtomicU64::new(u64::MAX);
+/// The roots of the /proc of other pid namespaces have this and its number.
+const PROC_ROOTS: u64 = 1 << 62;
+/// Is this the root of a /proc? The pid namespace it shows (0: the first).
+pub fn proc_space(ino: u64) -> Option<u64> {
+    if ino == PROC_ROOT_INO.load(Ordering::Relaxed) { Some(0) } else if ino >> 62 == 1 { Some(ino & (PROC_ROOTS - 1)) } else { None }
+}
 
 // ------------------------------------------------------------ mounts
 
@@ -453,7 +467,10 @@ fn lookup_depth(abs: &str, follow: bool, depth: u32) -> Result<Arc<Node>, i64> {
 
 /// Entry `name` of directory `dir` (/proc/<pid> is made on the spot).
 pub fn child(dir: &Arc<Node>, name: &str) -> Option<Arc<Node>> {
-    if dir.ino == PROC_ROOT_INO.load(Ordering::Relaxed) { if let Some(n) = super::procfs::dynamic(name) { return Some(n); } }
+    if let Some(space) = proc_space(dir.ino) {
+        if let Some(n) = super::procfs::dynamic(name, space) { return Some(n); }
+        if space != 0 { return child(&lookup("/proc", true).ok()?, name); }
+    }
     if let Some(v6) = super::procfs::conf_dir(dir.ino) { return super::procfs::conf(v6, name); }
     super::overlay::enter(dir);
     let g = dir.inner.lock();
@@ -506,7 +523,7 @@ pub fn create_in(dir: &Arc<Node>, name: &str, kind: Kind, mode: u32, uid: u32, g
     crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_CREATE | if matches!(node.inner.lock().kind, Kind::Dir(_)) { crate::fs::anonfd::IN_ISDIR } else { 0 });
     if g.on_disk {
         let mut n = node.inner.lock();
-        if matches!(n.kind, Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_)) { n.on_disk = true; }
+        if n.kind.keeps(g.vol) { n.on_disk = true; }
     }
     let default_acl = g.xattrs.iter().find(|(k, _)| k == "system.posix_acl_default").map(|(_, v)| v.clone());
     dir_changed(&mut g);
@@ -594,6 +611,23 @@ pub fn acl_chmod(g: &mut Inner) {
 pub fn ensure_xattrs(n: &Node) {
     let need = { let g = n.inner.lock(); g.xa_disk && g.on_disk };
     if need { crate::fs::diskroot::load_xattrs(n); }
+}
+
+/// The contents or the owner of a file change: what it could do with the
+/// rights of its owner, or by its capabilities, is no longer what it was.
+pub fn written(n: &Node) {
+    let (uid, gid, ids, attrs) = { let g = n.inner.lock(); (g.uid, g.gid, g.mode & 0o6000 != 0 && matches!(g.kind, Kind::File(_) | Kind::Shm(_)), g.xa_disk || !g.xattrs.is_empty()) };
+    if ids && crate::proc::current_pid() != 0 && !crate::proc::with_current(|p| p.inode_capable(uid, gid, crate::proc::cred::CAP_FSETID)) {
+        let mut g = n.inner.lock();
+        // (set-group-id without group execute is something else)
+        g.mode &= if g.mode & 0o010 != 0 { !0o6000 } else { !0o4000 };
+        g.mark_meta();
+    }
+    if attrs {
+        ensure_xattrs(n);
+        let mut g = n.inner.lock();
+        if let Some(i) = g.xattrs.iter().position(|x| x.0 == "security.capability") { g.xattrs.remove(i); g.xa_dirty = true; g.mark_meta(); }
+    }
 }
 
 pub fn mkdir_p(abs: &str, mode: u32, uid: u32, gid: u32) -> Result<Arc<Node>, i64> {
@@ -701,7 +735,7 @@ pub fn rename_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str) -
     if fvol != tvol { return Err(-18); } // EXDEV: mv copies across volumes
     if tvol != 0 && crate::fs::volume::read_only(tvol) { return Err(-30); }
     let (from_disk, to_disk) = (node.inner.lock().on_disk, tdir.inner.lock().on_disk);
-    let crossing = from_disk != to_disk && matches!(node.inner.lock().kind, Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_));
+    let crossing = from_disk != to_disk && node.inner.lock().kind.keeps(tvol);
     if crossing && from_disk && !crate::fs::diskroot::can_leave(&node) { return Err(-18); }
     if let Some(existing) = get(tdir, tname) {
         if Arc::ptr_eq(&existing, &node) { return Ok(()); }
@@ -745,7 +779,8 @@ pub fn exchange_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str)
 pub fn access(node: &Node, uid: u32, gid: u32, want: u32) -> bool {
     if access_as(node, uid, gid, want, false) { return true; }
     // only what the mode denies needs a capability
-    let (ouid, ogid) = { let g = node.inner.lock(); (g.uid, g.gid) };
+    let (ouid, ogid, attr) = { let g = node.inner.lock(); (g.uid, g.gid, match g.kind { Kind::Dev(Device::Attr(i)) => Some(i), _ => None }) };
+    if want & 1 == 0 && attr.is_some_and(crate::sysctl::of_network) && crate::syscall::net_admin() { return true; }
     // (the kernel's own work at boot has no task)
     let over = if crate::proc::current_pid() == 0 { uid == 0 } else {
         crate::proc::with_current(|p| p.inode_capable(ouid, ogid, crate::proc::cred::CAP_DAC_OVERRIDE))
@@ -861,7 +896,39 @@ pub fn count_nodes(root: &Arc<Node>) -> (usize, u64) {
     (n, bytes)
 }
 
+/// The /dev the kernel fills: programs may see another.
+pub static DEVICES: Mutex<Option<Arc<Node>>> = Mutex::new(None);
+
+impl Kind {
+    /// Does a node of this kind stay on disk `vol`?
+    pub fn keeps(&self, vol: u16) -> bool {
+        match self {
+            Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_) => true,
+            Kind::Fifo(_) | Kind::Socket(_) | Kind::Dev(_) => crate::fs::diskroot::special(vol),
+            _ => false,
+        }
+    }
+}
+
 impl Device {
+    pub fn is_blk(&self) -> bool { matches!(self, Device::Blk(_) | Device::Num(_, true)) }
+    /// major << 20 | minor
+    pub fn number(&self) -> u32 {
+        let r = crate::syscall::fs::rdev_of(*self);
+        ((r >> 8 & 0xFFF) as u32) << 20 | (r & 0xFF | r >> 12 & 0xFFF00) as u32
+    }
+    /// The device with this number: what a node in /dev has it for, if one has.
+    pub fn numbered(n: u32, blk: bool) -> Device {
+        fn find(node: &Arc<Node>, n: u32, blk: bool, deep: u8) -> Option<Device> {
+            let kids: Vec<Arc<Node>> = match &node.inner.try_lock()?.kind {
+                Kind::Dev(d) => return (!matches!(d, Device::Num(..)) && d.is_blk() == blk && d.number() == n).then_some(*d),
+                Kind::Dir(m) if deep < 4 => m.values().cloned().collect(),
+                _ => return None,
+            };
+            kids.iter().find_map(|k| find(k, n, blk, deep + 1))
+        }
+        DEVICES.lock().as_ref().and_then(|d| find(d, n, blk, 0)).unwrap_or(Device::Num(n, blk))
+    }
     /// The virtual terminal behind a console device (/dev/console is tty1).
     pub fn vt(&self) -> Option<usize> {
         match self { Device::Console => Some(0), Device::Vt(n) => Some(*n as usize), _ => None }

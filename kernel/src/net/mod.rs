@@ -24,7 +24,9 @@ pub mod ip;
 pub mod ip6;
 pub mod nat;
 pub mod conf;
+pub mod ct;
 pub mod netlink;
+pub mod nft;
 pub mod route;
 pub mod socket;
 pub mod sysfs;
@@ -57,7 +59,7 @@ pub struct NetState {
     pub next_sock: usize,
     pub tcp: tcptab::TcpTable, // keyed by socket id
     pub ip_id: u16,
-    pub loopq: VecDeque<(u32, Vec<u8>)>,
+    pub loopq: VecDeque<(u32, Vec<u8>, Option<ct::Seen>)>,
     pub frags: frag::Reassembly,
     pub filter: filter::Filter,
     /// ICMP errors that may still be sent in this second
@@ -68,6 +70,8 @@ pub struct NetState {
     told: netlink::Told,
     last_index: u32,
     pub nat: nat::Nat,
+    pub nft: nft::Nft,
+    pub ct: ct::Table,
     pub conf_all: conf::Conf,
     /// groups that may open sockets for ping (net.ipv4.ping_group_range)
     pub ping_groups: (u32, u32),
@@ -146,7 +150,7 @@ fn poll_spaces(t: u64) {
     for s in &live {
         let Some(mut n) = s.state.try_lock() else { continue };
         tcp::timers(&mut n);
-        if t % 1000 == 0 { n.frags.expire(now_ms()); n.icmp_tokens = ICMP_PER_SEC; n.arp.expire(); n.nd.expire(); n.nat.expire(); }
+        if t % 1000 == 0 { n.frags.expire(now_ms()); n.icmp_tokens = ICMP_PER_SEC; n.arp.expire(); n.nd.expire(); n.ct.expire(); }
         if t % 50 == 0 && netlink::notify(&mut n) { virt::WORK.store(true, core::sync::atomic::Ordering::Relaxed); }
         n.drain_loopback();
     }
@@ -204,7 +208,7 @@ pub fn poll() {
     let t = crate::arch::pit::ticks();
     if t % 10 == 0 { tcp::timers(n); }
     if t % 100 == 0 { wlan::periodic(n); }
-    if t % 1000 == 0 { n.arp.expire(); n.nd.expire(); n.nat.expire(); n.frags.expire(now_ms()); n.icmp_tokens = ICMP_PER_SEC; ip6::periodic(n); }
+    if t % 1000 == 0 { n.arp.expire(); n.nd.expire(); n.ct.expire(); n.frags.expire(now_ms()); n.icmp_tokens = ICMP_PER_SEC; ip6::periodic(n); }
     if t % 10_000 == 0 { n.filter.expire(); }
     n.drain_loopback();
     let told = netlink::uevents_waiting() && netlink::send_uevents(n);
@@ -217,16 +221,16 @@ impl NetState {
         ifs: Vec::new(), arp: ether::ArpTable::new(), nd: ip6::NeighborTable::new(), routes: route::Table::new(),
         sockets: BTreeMap::new(), dgrams: BTreeSet::new(), raws: BTreeSet::new(), next_sock: 1, tcp: tcptab::TcpTable::new(),
         ip_id: crate::arch::cpu::rdtsc() as u16, loopq: VecDeque::new(), frags: frag::Reassembly::new(), filter: filter::Filter::new(), icmp_tokens: ICMP_PER_SEC, stats: Stats::default(),
-        dns6: Vec::new(), hostname_hint: String::new(), told: (0, Vec::new()), last_index: 0, nat: nat::Nat::default(), conf_all: Default::default(), ping_groups: (0, i32::MAX as u32), conf_default: Default::default(), leaving: Vec::new(),
+        dns6: Vec::new(), hostname_hint: String::new(), told: (0, Vec::new()), last_index: 0, nat: nat::Nat::default(), nft: nft::Nft::new(), ct: Default::default(), conf_all: Default::default(), ping_groups: (0, i32::MAX as u32), conf_default: Default::default(), leaving: Vec::new(),
     } }
 
     pub fn drain_loopback(&mut self) {
         let mut guard = 0;
-        while let Some((idx, pkt)) = self.loopq.pop_front() {
+        while let Some((idx, pkt, seen)) = self.loopq.pop_front() {
             guard += 1;
             if guard > 10000 { break; }
             socket::packet_input_ip(self, idx, &pkt, true);
-            if pkt.first().map(|b| b >> 4) == Some(6) { ip6::input(self, idx, &pkt); } else { ip::input(self, idx, &pkt); }
+            if pkt.first().map(|b| b >> 4) == Some(6) { ip6::input(self, idx, &pkt, seen); } else { ip::input(self, idx, &pkt, seen); }
         }
     }
 
@@ -240,7 +244,7 @@ impl NetState {
         match kind {
             Some(iface::IfKind::Loopback | iface::IfKind::Tun) => {
                 socket::packet_input_ip(self, idx, frame, false);
-                if frame.first().map(|b| b >> 4) == Some(6) { ip6::input(self, idx, frame); } else { ip::input(self, idx, frame); }
+                if frame.first().map(|b| b >> 4) == Some(6) { ip6::input(self, idx, frame, None); } else { ip::input(self, idx, frame, None); }
             }
             Some(iface::IfKind::Wlan) => {
                 for eth in wlan::to_ether(self, idx, frame) { ether::input(self, idx, &eth); }

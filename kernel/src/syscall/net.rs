@@ -64,6 +64,8 @@ pub(super) fn net_uid(cap: u32) -> u32 { if net_capable(cap) { 0 } else { creds(
 
 /// A capability over the network the caller is in.
 pub fn net_capable(cap: u32) -> bool { proc::with_current(|p| match &p.ns.net { Some(n) => p.ns_capable(&n.owner, cap), None => p.capable(cap) }) }
+/// The same for the network of a socket, wherever the caller is now.
+pub fn admin_of(ns: &crate::net::NetNsRef) -> bool { use crate::proc::cred::CAP_NET_ADMIN; proc::with_current(|p| match ns { Some(n) => p.ns_capable(&n.owner, CAP_NET_ADMIN), None => p.capable(CAP_NET_ADMIN) }) }
 /// May the caller change the network?
 pub fn net_admin() -> bool { net_capable(crate::proc::cred::CAP_NET_ADMIN) }
 
@@ -96,9 +98,8 @@ fn sys_connect(tf: &mut TrapFrame, fd: u64, sa: u64, len: u64) -> i64 {
         Io::Done(r) => r,
         Io::Block(_) => {
             // wait for the handshake; the restarted call reports the result
-            match wait_deadline(-1) {
-                _ => { proc::block_current(tf, Block::Files(alloc::vec![(f, POLLOUT)], 0)); 0 }
-            }
+            // (after SO_SNDTIMEO it goes on by itself)
+            match wait_on(tf, Block::Files(alloc::vec![(f, POLLOUT)], 0)) { EAGAIN => socket::EINPROGRESS, r => r }
         }
     }
 }
@@ -116,8 +117,7 @@ fn sys_accept(tf: &mut TrapFrame, fd: u64, sa: u64, lenp: u64, flags: u32) -> i6
         }
         Ok(None) => {
             if nonblock(&f) { return EAGAIN; }
-            proc::block_current(tf, Block::Files(alloc::vec![(f, POLLIN)], 0));
-            0
+            wait_on(tf, Block::Files(alloc::vec![(f, POLLIN)], 0))
         }
         Err(e) => e,
     }
@@ -135,23 +135,20 @@ fn sys_sendto(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, flags: u32, to: u
 
 fn sys_recvfrom(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, flags: u32, from: u64, fromlen: u64) -> i64 {
     let (f, s) = match sock_of(fd) { Ok(x) => x, Err(e) => return e };
-    let out = match uslice_mut(buf, len.min(1 << 24) as usize) { Ok(v) => v, Err(e) => return e };
+    let len = len.min(0x7fff_f000) as usize;
+    // MSG_TRUNC of TCP: they are dropped, wherever `buf` points
+    let drop_it = flags & socket::MSG_TRUNC != 0 && socket::is_tcp(&s);
+    let out = match if drop_it { Ok(&mut [][..]) } else { uslice_mut(buf, socket::room(&s, len, flags)) } { Ok(v) => v, Err(e) => return e };
+    let len = if drop_it { len } else { out.len() };
     let nb = nonblock(&f);
     let block_ok = flags & socket::MSG_DONTWAIT == 0 && !nb;
-    // SO_RCVTIMEO
-    let tmo = crate::net::with(|n| n.sockets.get(&s.id).map(|so| so.rcvtimeo).unwrap_or(0));
-    match socket::recv(&s, &f, out, flags, nb) {
+    match socket::recv_n(&s, &f, out, len, flags, nb) {
         Ok(r) => {
             if from != 0 { if let Some(a) = &r.from { let _ = write_addr(a, from, fromlen); } }
             drop(r.fds);
             r.n
         }
-        Err(Io::Block(b)) if block_ok => {
-            let dl = match wait_deadline(if tmo == 0 { -1 } else { tmo as i64 }) { Ok(d) => d, Err(()) => return EAGAIN };
-            let b = match b { Block::Files(v, _) => Block::Files(v, dl), o => o };
-            proc::block_current(tf, b);
-            0
-        }
+        Err(Io::Block(b)) if block_ok => wait_on(tf, b),
         Err(Io::Block(_)) => EAGAIN,
         Err(Io::Done(e)) => e,
     }
@@ -221,14 +218,13 @@ fn sys_recvmsg(tf: &mut TrapFrame, fd: u64, msg: u64, flags: u32) -> i64 {
         total += v[1] as usize;
         vecs.push(v);
     }
-    let mut buf = alloc::vec![0u8; total.min(1 << 24)];
+    let mut buf = alloc::vec![0u8; socket::room(&s, total.min(1 << 24), flags)];
     let nb = nonblock(&f);
     let r = match socket::recv(&s, &f, &mut buf, flags, nb) {
         Ok(r) => r,
         Err(Io::Block(b)) => {
             if flags & socket::MSG_DONTWAIT != 0 || nb { return EAGAIN; }
-            proc::block_current(tf, b);
-            return 0;
+            return wait_on(tf, b);
         }
         Err(Io::Done(e)) => return e,
     };
@@ -307,11 +303,18 @@ fn sys_recvmsg(tf: &mut TrapFrame, fd: u64, msg: u64, flags: u32) -> i64 {
 
 fn sys_recvmmsg(tf: &mut TrapFrame, fd: u64, vec: u64, vlen: u32, flags: u32) -> i64 {
     if vlen == 0 { return 0; }
-    let r = sys_recvmsg(tf, fd, vec, flags);
-    if r < 0 { return r; }
-    if proc::with_current(|p| matches!(p.state, crate::proc::State::Blocked(_))) { return 0; }
-    let _ = put(vec + 56, r as u32);
-    1
+    // MSG_WAITFORONE: only the first is waited for. (So it is without: a
+    // program that waits for all of them asks again.)
+    let flags = flags & !0x10000;
+    for i in 0..vlen.min(1024) as u64 {
+        let r = sys_recvmsg(tf, fd, vec + i * 64, if i == 0 { flags } else { flags | socket::MSG_DONTWAIT });
+        if r < 0 { return if i > 0 { i as i64 } else { r }; }
+        if i == 0 && proc::with_current(|p| matches!(p.state, crate::proc::State::Blocked(_))) { return 0; }
+        let _ = put(vec + i * 64 + 56, r as u32);
+        // (the end of a stream comes once)
+        if r == 0 && socket::is_tcp(&match sock_of(fd) { Ok(x) => x.1, Err(_) => return i as i64 + 1 }) { return i as i64 + 1; }
+    }
+    vlen.min(1024) as i64
 }
 
 fn sys_sendmmsg(tf: &mut TrapFrame, fd: u64, vec: u64, vlen: u32, flags: u32) -> i64 {

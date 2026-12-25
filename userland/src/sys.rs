@@ -189,7 +189,7 @@ pub fn sysinfo() -> SysInfo { let mut s = SysInfo::default(); unsafe { syscall3(
 pub struct Utsname { pub sysname: alloc::string::String, pub nodename: alloc::string::String, pub release: alloc::string::String, pub version: alloc::string::String, pub machine: alloc::string::String }
 pub fn uname() -> Utsname {
     let mut u = [[0u8; 65]; 6];
-    unsafe { syscall3(SYS_UNAME, u.as_mut_ptr() as u64, 0, 0); }
+    unsafe { syscall3(SYS_UNAME, u.as_mut_ptr() as u64, 0x55_4E54_4652, 0); }
     let f = |i: usize| { let n = u[i].iter().position(|&c| c == 0).unwrap_or(65); alloc::string::String::from_utf8_lossy(&u[i][..n]).into_owned() };
     Utsname { sysname: f(0), nodename: f(1), release: f(2), version: f(3), machine: f(4) }
 }

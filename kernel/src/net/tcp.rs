@@ -194,7 +194,7 @@ fn send_segment(n: &mut NetState, local: &SockAddr, remote: &SockAddr, ifindex: 
     n.stats.tcp_out += 1;
     let _ = match (src, dst) {
         (IpAddr::V4(s), IpAddr::V4(d)) => super::ip::output(n, Some(s), d, 6, &seg, super::ip::OutOpts { ifindex, ..Default::default() }),
-        (IpAddr::V6(s), IpAddr::V6(d)) => super::ip6::output(n, Some(s), d, 6, &seg, super::ip6::OutOpts6 { hops: 0, ifindex }),
+        (IpAddr::V6(s), IpAddr::V6(d)) => super::ip6::output(n, Some(s), d, 6, &seg, super::ip6::OutOpts6 { ifindex, ..Default::default() }),
         _ => Ok(()),
     };
 }
@@ -342,17 +342,37 @@ pub fn send(n: &mut NetState, id: usize, data: &[u8]) -> i64 {
     k as i64
 }
 
-/// Read received data: >0 bytes, 0 = EOF, -EAGAIN when nothing yet.
-pub fn recv(n: &mut NetState, id: usize, buf: &mut [u8], peek: bool) -> i64 {
+/// recv(MSG_WAITALL) of `k` bytes: does it have to wait? Then there will be
+/// room for all of them.
+pub fn want(n: &mut NetState, id: usize, k: usize) -> bool {
+    let Some(cb) = n.tcp.get_mut(&id) else { return false };
+    if cb.rcvbuf.len() >= k || cb.rcvbuf.is_empty() || cb.error != 0 || cb.rcv_fin || matches!(cb.state, TcpState::Closed | TcpState::TimeWait | TcpState::CloseWait | TcpState::LastAck | TcpState::Closing) { return false; }
+    if cb.rcvcap < k + 65536 { cb.rcvcap = k + 65536; output(n, id); }
+    true
+}
+
+/// Read received data: >0 bytes, 0 = EOF, -EAGAIN when nothing yet. `len` can
+/// be more than `buf` takes: the rest is dropped. `peek`: from that byte on,
+/// and nothing is taken.
+pub fn recv(n: &mut NetState, id: usize, buf: &mut [u8], len: usize, peek: Option<usize>) -> i64 {
     let Some(cb) = n.tcp.get_mut(&id) else { return 0 };
-    if cb.rcvbuf.is_empty() {
+    let skip = peek.unwrap_or(0);
+    if cb.rcvbuf.len() <= skip {
         if cb.error != 0 { let e = cb.error; return e; }
         if cb.rcv_fin || matches!(cb.state, TcpState::Closed | TcpState::TimeWait | TcpState::CloseWait | TcpState::LastAck | TcpState::Closing) { return 0; }
         return -11;
     }
-    let k = buf.len().min(cb.rcvbuf.len());
-    for (i, b) in cb.rcvbuf.iter().take(k).enumerate() { buf[i] = *b; }
-    if !peek {
+    let k = len.min(cb.rcvbuf.len() - skip);
+    {
+        let m = k.min(buf.len());
+        let (a, b) = cb.rcvbuf.as_slices();
+        let x = a.get(skip..).unwrap_or_default();
+        let y = &b[skip.saturating_sub(a.len())..];
+        let i = m.min(x.len());
+        buf[..i].copy_from_slice(&x[..i]);
+        buf[i..m].copy_from_slice(&y[..m - i]);
+    }
+    if peek.is_none() {
         cb.rcvbuf.drain(..k);
         if cb.rcvbuf.is_empty() && cb.rcvbuf.capacity() > SHRINK_MIN { cb.t_shrink = super::now_ms() + SHRINK_MS; }
         // window opened noticeably: tell the peer

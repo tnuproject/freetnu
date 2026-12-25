@@ -18,7 +18,7 @@
 //! Over the installed root, RAM-only trees (/dev, /proc, /sys, /run, /tmp, ...) are grafted over their
 //! directories on disk at boot and never written.
 use super::diskfs::{DiskFs, Space};
-use super::ext2::{self, Fs, FT_DIR, FT_REG, FT_SYMLINK, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+use super::ext2::{self, Fs, FT_BLK, FT_CHR, FT_DIR, FT_FIFO, FT_REG, FT_SOCK, FT_SYMLINK, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use super::vfs::{self, Kind, Node, CLEAN};
 use crate::drivers::block;
 use alloc::boxed::Box;
@@ -40,6 +40,7 @@ static PAGED: Mutex<Vec<Weak<ShmObj>>> = Mutex::new(Vec::new());
 pub struct Disk {
     /// `Inner::vol` of its nodes: 0 is the installed root
     pub id: u16,
+    special: bool,
     fs: Mutex<Box<dyn DiskFs>>,
     root: Mutex<Option<Arc<Node>>>,
     /// inode -> node, so hard links share one node.
@@ -48,9 +49,8 @@ pub struct Disk {
     orphans: Mutex<Vec<Arc<Node>>>,
     /// Inodes to free at the next sync (subtrees moved off the disk).
     free_inos: Mutex<Vec<u32>>,
-    /// Entries of on-disk directories that the VFS does not show (device nodes,
-    /// FIFOs and sockets created by another system), by directory node: they
-    /// are kept when the directory is rewritten.
+    /// Entries of on-disk directories that are of no known type, by directory
+    /// node: they are kept when the directory is rewritten.
     hidden: Mutex<BTreeMap<u64, Vec<(String, u32, u8)>>>,
     /// Directories whose contents could not be read: never rewritten.
     broken: Mutex<BTreeSet<u64>>,
@@ -85,8 +85,16 @@ pub const RAM_DIRS: &[&str] = &["/dev", "/proc", "/sys", "/run", "/tmp", "/mnt",
 pub fn mounted() -> bool { MOUNTED.load(Ordering::Relaxed) }
 
 fn ft_of(mode: u16) -> u8 {
-    match mode & S_IFMT { S_IFDIR => FT_DIR, S_IFREG => FT_REG, S_IFLNK => FT_SYMLINK, _ => 0 }
+    match mode & S_IFMT { S_IFDIR => FT_DIR, S_IFREG => FT_REG, S_IFLNK => FT_SYMLINK, 0o020000 => FT_CHR, 0o060000 => FT_BLK, 0o010000 => FT_FIFO, 0o140000 => FT_SOCK, _ => 0 }
 }
+
+/// The type bits of a node's mode
+fn bits_of(k: &Kind) -> u16 {
+    match k { Kind::Dir(_) => S_IFDIR, Kind::Symlink(_) => S_IFLNK, Kind::Fifo(_) => 0o010000, Kind::Socket(_) => 0o140000, Kind::Dev(d) => if d.is_blk() { 0o060000 } else { 0o020000 }, _ => S_IFREG }
+}
+
+/// Can pipes, sockets and devices be kept on this disk?
+pub fn special(vol: u16) -> bool { disk(vol).is_some_and(|d| d.special) }
 
 // ------------------------------------------------------------ loading
 
@@ -97,6 +105,10 @@ fn node_for(id: u16, cache: &Mutex<BTreeMap<u32, Weak<Node>>>, fs: &mut dyn Disk
     let (kind, loaded) = match m.mode & S_IFMT {
         S_IFDIR => (Kind::Dir(BTreeMap::new()), false),
         S_IFLNK => (Kind::Symlink(fs.read_link(ino)?), true),
+        0o010000 => (Kind::Fifo(Arc::new(Mutex::new(super::file::Pipe::new()))), true),
+        // (whoever listened there is long gone)
+        0o140000 => (Kind::Socket(usize::MAX), true),
+        t @ (0o020000 | 0o060000) => (Kind::Dev(vfs::Device::numbered(fs.read_dev(ino)?, t == 0o060000)), true),
         _ => (Kind::File(Vec::new()), m.size == 0),
     };
     let n = Node::new(kind, (m.mode & 0o7777) as u32, m.uid, m.gid);
@@ -133,7 +145,7 @@ pub fn load(node: &Node) {
         let res = (|| -> ext2::R<()> {
             for (name, e, ft) in fs.read_dir(ino)? {
                 match ft {
-                    FT_REG | FT_DIR | FT_SYMLINK => { map.insert(name, node_for(d.id, &d.icache, fs, e)?); }
+                    FT_REG | FT_DIR | FT_SYMLINK | FT_CHR | FT_BLK | FT_FIFO | FT_SOCK => { map.insert(name, node_for(d.id, &d.icache, fs, e)?); }
                     _ => hidden.push((name, e, ft)),
                 }
             }
@@ -305,7 +317,7 @@ pub fn convert(node: &Arc<Node>, to_disk: bool) {
 fn convert_one(node: &Arc<Node>, to_disk: bool) -> bool {
     if !to_disk { vfs::ensure(node); }
     let mut g = node.inner.lock();
-    let disk_kind = matches!(g.kind, Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_) | Kind::Shm(_));
+    let disk_kind = matches!(g.kind, Kind::Shm(_)) || g.kind.keeps(0);
     if let Kind::Shm(o) = &g.kind {
         if to_disk {
             // (pages still in the boot image would never reach the disk)
@@ -457,7 +469,7 @@ fn sync_changed(fs: &mut dyn DiskFs, what: What, cx: &mut Ctx) -> bool {
             } else if new { sync_leaf(fs, &c, ino, usize::MAX, cx); }
             let g = c.inner.lock();
             if g.disk == 0 { drop(g); undone.push(n.clone()); continue; }
-            d.entries.push((name, g.disk, match g.kind { Kind::Dir(_) => FT_DIR, Kind::Symlink(_) => FT_SYMLINK, _ => FT_REG }));
+            d.entries.push((name, g.disk, ft_of(bits_of(&g.kind))));
         }
         open.push(d);
     }
@@ -542,7 +554,8 @@ fn ahead(fs: &mut dyn DiskFs, only: Option<&Arc<Node>>, until: u64, cx: &mut Ctx
             let g = c.inner.lock();
             // (something new has come since: later)
             if g.disk == 0 { return true; }
-            let t = match g.kind { Kind::Dir(_) => { d.subdirs += 1; FT_DIR } Kind::Symlink(_) => FT_SYMLINK, _ => FT_REG };
+            let t = ft_of(bits_of(&g.kind));
+            if t == FT_DIR { d.subdirs += 1; }
             d.entries.push((name, g.disk, t));
         }
         let up = if ino == fs.root() { ino } else { cx.d.parent_of(fs, ino) };
@@ -618,7 +631,7 @@ fn sync_leaf(fs: &mut dyn DiskFs, c: &Arc<Node>, parent: u32, max: usize, cx: &m
     let pages_dirty = matches!(&g.kind, Kind::Shm(o) if o.has_dirty());
     if g.ver == g.saved_ver && g.disk != 0 && !pages_dirty { return; }
     let new = g.disk == 0;
-    let (tbits, perm) = match g.kind { Kind::Symlink(_) => (S_IFLNK, 0o777), _ => (S_IFREG, (g.mode & 0o7777) as u16) };
+    let (tbits, perm) = match g.kind { Kind::Symlink(_) => (S_IFLNK, 0o777), _ => (bits_of(&g.kind), (g.mode & 0o7777) as u16) };
     if new {
         match fs.alloc_inode(tbits | perm, parent) {
             Ok(n) => { g.disk = n; cx.d.icache.lock().insert(n, Arc::downgrade(c)); }
@@ -641,6 +654,7 @@ fn sync_leaf(fs: &mut dyn DiskFs, c: &Arc<Node>, parent: u32, max: usize, cx: &m
             } else { Ok(()) }
         }
         Kind::Symlink(t) => if new { fs.write_link(ino, t) } else { Ok(()) },
+        Kind::Dev(d) => if new { fs.write_dev(ino, d.number()) } else { Ok(()) },
         Kind::Shm(o) => {
             if new || o.has_dirty() {
                 let o = o.clone();
@@ -847,7 +861,7 @@ pub fn open(id: u16, mut fs: Box<dyn DiskFs>) -> Result<(Arc<Disk>, Arc<Node>), 
     let icache = Mutex::new(BTreeMap::new());
     let ino = fs.root();
     let root = node_for(id, &icache, fs.as_mut(), ino)?;
-    let d = Arc::new(Disk { id, fs: Mutex::new(fs), root: Mutex::new(Some(root.clone())), icache, orphans: Mutex::new(Vec::new()),
+    let d = Arc::new(Disk { id, special: fs.special(), fs: Mutex::new(fs), root: Mutex::new(Some(root.clone())), icache, orphans: Mutex::new(Vec::new()),
         free_inos: Mutex::new(Vec::new()), hidden: Mutex::new(BTreeMap::new()), broken: Mutex::new(BTreeSet::new()),
         saved_gen: AtomicU64::new(super::persist::GEN.load(Ordering::Relaxed)), last_err: AtomicU64::new(0), loose: core::sync::atomic::AtomicBool::new(false), up: Mutex::new(BTreeMap::new()), sync: Mutex::new(()), icache_max: core::sync::atomic::AtomicUsize::new(1024) });
     DISKS.lock().push(d.clone());

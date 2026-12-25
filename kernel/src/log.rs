@@ -1,6 +1,6 @@
 //! Kernel log: Linux-style timestamped messages to the framebuffer console,
 //! the serial port and an in-memory ring (read by `dmesg`).
-use alloc::collections::VecDeque;
+use alloc::{collections::VecDeque, string::String, vec::Vec};
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use spin::Mutex;
@@ -11,6 +11,8 @@ pub static QUIET: AtomicBool = AtomicBool::new(false);
 /// Bytes since the start, and how many of them were read with `unread`.
 static TOTAL: AtomicU64 = AtomicU64::new(0);
 static READ: AtomicU64 = AtomicU64::new(0);
+/// What `dmesg` shows begins here (dmesg -c, -C).
+static CLEARED: AtomicU64 = AtomicU64::new(0);
 static HEAP_READY: AtomicBool = AtomicBool::new(false);
 
 pub fn heap_ready() { HEAP_READY.store(true, Ordering::Relaxed); }
@@ -52,10 +54,42 @@ pub fn _log(args: fmt::Arguments) {
 
 pub fn dmesg(out: &mut [u8]) -> usize {
     let d = DMESG.lock();
-    let n = out.len().min(d.len());
+    let n = out.len().min(d.len()).min((TOTAL.load(Ordering::Relaxed) - CLEARED.load(Ordering::Relaxed)) as usize);
     let skip = d.len() - n;
     for (i, b) in d.iter().skip(skip).enumerate() { out[i] = *b; }
     n
+}
+
+pub fn clear() { CLEARED.store(TOTAL.load(Ordering::Relaxed), Ordering::Relaxed); }
+/// Where the next message will be, and the first one after `clear`.
+pub fn end() -> u64 { TOTAL.load(Ordering::Relaxed) }
+pub fn cleared() -> u64 { CLEARED.load(Ordering::Relaxed) }
+
+/// One message for a reader of /dev/kmsg that is at `pos`, in Linux's form
+/// ("6,NUMBER,MICROSECONDS,-;TEXT"), and where the next one begins.
+pub fn record(pos: u64) -> Option<(Vec<u8>, u64)> {
+    let d = DMESG.lock();
+    let start = TOTAL.load(Ordering::Relaxed) - d.len() as u64;
+    let mut i = pos.saturating_sub(start) as usize;
+    // (the first line in the ring can have lost its beginning)
+    if pos < start { while i < d.len() && d[i] != b'\n' { i += 1; } i += 1; }
+    if i >= d.len() { return None; }
+    let len = d.range(i..).position(|b| *b == b'\n')?;
+    let line: Vec<u8> = d.range(i..i + len).copied().collect();
+    let next = start + (i + len + 1) as u64;
+    drop(d);
+    let line = String::from_utf8_lossy(&line);
+    let (us, text) = match line.strip_prefix("\x1b[32m[").and_then(|l| l.split_once("]\x1b[0m ")) {
+        Some((t, text)) => { let (s, u) = t.trim().split_once('.').unwrap_or(("0", "0")); (s.parse::<u64>().unwrap_or(0) * 1_000_000 + u.parse::<u64>().unwrap_or(0), text) }
+        None => (0, &*line),
+    };
+    let mut o = alloc::format!("6,{},{},-;", next, us);
+    let mut esc = false;
+    for c in text.chars() {
+        if esc { esc = !c.is_ascii_alphabetic(); } else if c == '\x1b' { esc = true; } else if c.is_control() && c != '\t' { let _ = write!(o, "\\x{:02x}", c as u32); } else { o.push(c); }
+    }
+    o.push('\n');
+    Some((o.into_bytes(), next))
 }
 
 /// How much nobody has read yet with `unread`, which gives it out once.

@@ -27,7 +27,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         60 => { proc::exit_thread((a & 0xff) as i32); 0 }
         61 => sys_wait4(tf, a as i32 as i64, b, c, d),
         62 => sys_kill(a as i32 as i64, b as u32),
-        63 => sys_uname(a),
+        63 => sys_uname(a, b == 0x55_4E54_4652), // (FreeTNU's own programs say who they are)
         96 => sys_gettimeofday(a),
         97 => sys_prlimit(0, a as u32, 0, b),
         98 => sys_getrusage(a as i32, b),
@@ -528,15 +528,37 @@ fn sys_sysinfo_tnu(out: u64) -> i64 {
     match put(out, si) { Ok(()) => 0, Err(e) => e }
 }
 
-fn sys_uname(out: u64) -> i64 {
+/// The kernel's name for itself: "freetnu-0.6.0".
+///
+/// Many programs do not show the release but take it apart: they want three
+/// numbers, and to be larger than those of the Linux they were made for (old
+/// C libraries, libusb, LVM). For these it is FreeTNU's version with a
+/// hundred in front, "100.6.0-freetnu"; there is no Linux with that number.
+/// Those that show it are known by name.
+pub fn release(plain: bool) -> String {
+    let plain = plain || !contained() && shows();
+    fn shows() -> bool {
+        const SHOW: &[&str] = &["uname", "fastfetch", "flashfetch", "neofetch", "hyfetch", "pfetch", "screenfetch", "inxi", "hostnamectl", "kinfocenter", "systemsettings", "kcmshell6", "plasmashell", "kde-inhibit",
+        "drkonqi", "plasma-systemmonitor", "ksystemstats", "htop", "btop", "bottom", "btm", "glances", "hardinfo", "cpu-x", "gnome-control-center", "xfce4-about", "lxqt-about", "login", "getty", "agetty", "sddm", "sddm-greeter", "sddm-greeter-qt6",
+        "sysctl", "cat", "tsh", "sh", "bash", "busybox", "grep", "head", "less"];
+        proc::with_current(|p| { let e = p.exe.rsplit('/').next().unwrap_or(""); SHOW.contains(&e) || SHOW.contains(&p.name.as_str()) })
+    }
+    if plain { return alloc::format!("freetnu-{}", crate::RELEASE); }
+    let mut n = crate::RELEASE.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse::<u32>().ok());
+    alloc::format!("{}.{}.{}-freetnu", 100 + n.next().unwrap_or(0), n.next().unwrap_or(0), n.next().unwrap_or(0))
+}
+
+/// In a container (a process namespace of its own): what runs there was made
+/// for Linux, its scripts look for that name and take the numbers apart.
+fn contained() -> bool { proc::with_current(|p| p.ns.pid.is_some()) }
+
+fn sys_uname(out: u64, own: bool) -> i64 {
     let mut u = [[0u8; 65]; 6];
     let (host, dom) = match proc::with_current(|p| p.ns.uts.clone()) { Some(u) => (u.host.lock().clone(), u.domain.lock().clone()), None => (HOSTNAME.lock().clone(), DOMAINNAME.lock().clone()) };
     // inside a chroot (tuxjail) and to programs for glibc present a Linux-compatible identity
-    let jailed = proc::with_current(|p| p.c32.glibc || p.view.as_ref().is_some_and(|v| v.jail));
-    let rel = alloc::format!("6.6.0-freetnu-{}", crate::RELEASE);
+    let jailed = proc::with_current(|p| p.c32.glibc || p.view.as_ref().is_some_and(|v| v.jail) || p.ns.pid.is_some()) && !own;
+    let rel = release(own);
     let fields = if jailed { ["Linux", host.as_str(), rel.as_str(), crate::BUILD, "x86_64", if dom.is_empty() { "(none)" } else { dom.as_str() }] }
-        // the release keeps a Linux-style version first: programs (libusb,
-        // glibc, build systems) parse it to tell which kernel features exist
         else { ["FreeTNU", host.as_str(), rel.as_str(), crate::BUILD, "x86_64", if dom.is_empty() { "(none)" } else { dom.as_str() }] };
     for (i, f) in fields.iter().enumerate() {
         let b = f.as_bytes();
@@ -553,8 +575,9 @@ fn sys_syslog(action: i32, buf: u64, len: i64) -> i64 {
         0 | 1 => 0,
         2 if !capable(CAP_SYSLOG) => EPERM,
         2 => match uslice_mut(buf, len.max(0) as usize) { Ok(s) => crate::log::unread(s) as i64, Err(e) => e },
-        3 | 4 => match uslice_mut(buf, len.max(0) as usize) { Ok(s) => crate::log::dmesg(s) as i64, Err(e) => e },
-        5 => 0,
+        4 | 5 if !capable(CAP_SYSLOG) => EPERM,
+        3 | 4 => match uslice_mut(buf, len.max(0) as usize) { Ok(s) => { let n = crate::log::dmesg(s) as i64; if action == 4 { crate::log::clear(); } n } Err(e) => e },
+        5 => { crate::log::clear(); 0 }
         6 | 7 | 8 => {
             if !capable(CAP_SYSLOG) { return EPERM; }
             let on = match action { 6 => false, 7 => true, _ => len > 1 };
@@ -907,6 +930,15 @@ fn set_ids(at: &At, node: &vfs::Node) -> (Option<u32>, Option<u32>) {
     if ok { (su.then_some(uid), sg.then_some(gid)) } else { (None, None) }
 }
 
+/// The capabilities the file gives, under the same conditions.
+fn file_caps(at: &At, node: &Arc<vfs::Node>) -> Option<cred::FileCaps> {
+    vfs::ensure_xattrs(node);
+    let v = node.inner.lock().xattrs.iter().find(|x| x.0 == "security.capability").map(|x| x.1.clone())?;
+    let nosuid = match at.mnt() { Some(m) => m.flags(), None => mount::global_flags(&canonical(&at.path)) } & mount::NOSUID != 0;
+    if nosuid || !at.in_own_ns() { return None; }
+    proc::with_current(|p| if p.cred.no_new_privs { None } else { cred::FileCaps::of(p, &v) })
+}
+
 fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flags: u64) -> i64 {
     let s = match ustr(p) { Ok(s) => s, Err(e) => return e };
     let mut at = match if s.is_empty() && flags & AT_EMPTY_PATH != 0 { get_fd(dirfd as u64).and_then(|f| super::path::at_fd(&f)) }
@@ -951,18 +983,19 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
     if !elf::is_elf(&prog.head) { return ENOEXEC; }
     let Some(space) = AddressSpace::new() else { return ENOMEM };
     // (of the interpreter, for a script)
-    let (setuid, setgid) = match at.node() { Ok(n) => set_ids(&at, &n), Err(e) => return e };
+    let ((setuid, setgid), caps) = match at.node() { Ok(n) => (set_ids(&at, &n), file_caps(&at, &n)), Err(e) => return e };
+    if caps.is_some_and(|c| proc::with_current(|p| c.for_task(p).is_none())) { return EPERM; }
     // nobody gets more rights while somebody without them holds the strings
-    let (setuid, setgid) = {
+    let (setuid, setgid, caps) = {
         let g = proc::PROCS.lock();
         let by = g.get(&proc::current_pid()).map_or(0, crate::ptrace::tracer);
-        if by != 0 && g.get(&by).is_none_or(|t| !t.capable(cred::CAP_SYS_PTRACE)) { (None, None) } else { (setuid, setgid) }
+        if by != 0 && g.get(&by).is_none_or(|t| !t.capable(cred::CAP_SYS_PTRACE)) { (None, None, None) } else { (setuid, setgid, caps) }
     };
     let virt = at.virt.clone();
     let cr = {
         let (ruid, rgid, uid, gid) = proc::with_current(|p| (p.ruid, p.rgid, setuid.unwrap_or(p.uid), setgid.unwrap_or(p.gid)));
         let ((vr, vrg), (ve, veg)) = (cred::view_ids(ruid, rgid), cred::view_ids(uid, gid));
-        elf::Creds { uid: vr, euid: ve, gid: vrg, egid: veg, secure: uid != ruid || gid != rgid }
+        elf::Creds { uid: vr, euid: ve, gid: vrg, egid: veg, secure: uid != ruid || gid != rgid || caps.is_some() && uid != 0 }
     };
     let img = match elf::load(&space, &prog, &args, &env, &virt, &cr, &|ip| resolve_at(AT_FDCWD, ip, true).and_then(|a| program(&a))) { Ok(i) => i, Err(e) => return e };
     drop(prog);
@@ -990,12 +1023,13 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
         pr.exe_node = exe_node;
         pr.cmdline = args.clone();
         pr.args_at = img.args;
-        cred::exec(pr, setuid, setgid);
+        cred::exec(pr, setuid, setgid, caps);
         pr.fs_base = 0;
         pr.clear_tid = 0;
         pr.robust = 0;
         pr.c32 = proc::Compat { on: img.compat, glibc: img.glibc, ..Default::default() };
         pr.sig.exec_reset();
+        super::uring::leave(pr, false);
         // a private descriptor table, close-on-exec applied
         let mut files = pr.files.lock().duplicate();
         let mut closed = Vec::new();

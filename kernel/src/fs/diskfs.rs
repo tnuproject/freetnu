@@ -37,6 +37,10 @@ pub trait DiskFs: Send {
     /// Some pages of a file that is `size` bytes long now.
     fn write_pages(&mut self, ino: u32, pages: &[(u64, &[u8])], size: u64) -> R<()>;
     fn write_link(&mut self, ino: u32, target: &str) -> R<()>;
+    /// Pipes, sockets and devices have a place here (devices: major << 20 | minor).
+    fn special(&self) -> bool { false }
+    fn read_dev(&mut self, _ino: u32) -> R<u32> { Ok(0) }
+    fn write_dev(&mut self, _ino: u32, _dev: u32) -> R<()> { Err("this file system has no devices") }
     fn write_dir(&mut self, ino: u32, parent: u32, entries: &[(String, u32, u8)]) -> R<()>;
     fn read_xattrs(&mut self, ino: u32) -> R<Vec<(String, Vec<u8>)>>;
     fn write_xattrs(&mut self, ino: u32, list: &[(String, Vec<u8>)]) -> R<()>;
@@ -84,6 +88,9 @@ impl DiskFs for ext2::Fs {
     fn write_file(&mut self, ino: u32, data: &[u8], from: usize) -> R<()> { self.write_file(ino, data, from) }
     fn write_pages(&mut self, ino: u32, pages: &[(u64, &[u8])], size: u64) -> R<()> { self.write_pages(ino, pages, size) }
     fn write_link(&mut self, ino: u32, target: &str) -> R<()> { self.write_link(ino, target) }
+    fn special(&self) -> bool { true }
+    fn read_dev(&mut self, ino: u32) -> R<u32> { ext2::Fs::read_dev(self, ino) }
+    fn write_dev(&mut self, ino: u32, dev: u32) -> R<()> { ext2::Fs::write_dev(self, ino, dev) }
     fn write_dir(&mut self, ino: u32, parent: u32, entries: &[(String, u32, u8)]) -> R<()> { self.write_dir(ino, parent, entries) }
     fn read_xattrs(&mut self, ino: u32) -> R<Vec<(String, Vec<u8>)>> { self.read_xattrs(ino) }
     fn write_xattrs(&mut self, ino: u32, list: &[(String, Vec<u8>)]) -> R<()> { self.write_xattrs(ino, list) }

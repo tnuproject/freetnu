@@ -109,7 +109,8 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 | **Backlight** | Intel PCH PWM (LCD) and eDP AUX DPCD (OLED). ACPI `_BCM` and brightness hotkeys. |
 | **Storage** | NVMe, AHCI (SATA SSD/HDD), USB mass storage (bulk-only SCSI), virtio-blk and virtio-scsi disks. GPT and MBR partitions. |
 | **Filesystems** | ext3/ext4 root (JBD2 journal, extents, htree directories, page cache for large files, xattrs and POSIX ACLs). FAT12/16/32 and exFAT volumes read-write with long names; ext2/ext3/ext4 and NTFS volumes (USB disks, other partitions) read-write. Swap on partitions and files. |
-| **USB** | xHCI (USB 2/3, MSI-X), hubs at any depth, HID boot keyboards and mice, mass storage, hot-plug. Every other device is reachable from user space through usbfs (`/dev/bus/usb`, libusb): fingerprint readers (libfprint/fprintd), `lsusb`, pyusb… USB audio does not work yet. |
+| **USB** | xHCI (USB 2/3, MSI-X), hubs at any depth, HID boot keyboards and mice, mass storage, hot-plug. Every other device is reachable from user space through usbfs (`/dev/bus/usb`, libusb): fingerprint readers (libfprint/fprintd), `lsusb`, pyusb… |
+| **USB audio** | Headsets, microphones, speakers and converters (USB audio class 1 and 2), each as a sound card of its own, with their volume buttons. Tested with a simulated device, not with real ones yet. |
 | **Bluetooth** | Keyboards, mice and headphones (classic and Low Energy, secure pairing, A2DP sound through PipeWire), from KDE or with `bluetooth`. A stack of our own in Rust, `tnu-btd`. Tested with simulated devices, not with real ones yet. |
 | **Sound** | Intel HD Audio codecs: speakers, headphones, line and microphone jacks. The microphones in the lid of Intel laptops (Cannon Lake to Raptor Lake), which are behind the audio DSP: the kernel loads the Sound Open Firmware (package `sof-firmware`, in kde-desktop) and takes their sound. The DSP part is tested against a simulated one, not on a real laptop yet. |
 | **Webcams** | USB cameras (UVC 1.0 to 1.5: YUYV, NV12, MJPEG, H.264, infrared) as `/dev/video*` with the V4L2 interface. Tested with a simulated camera and Firefox, not with a real one yet. |
@@ -272,12 +273,13 @@ are still simpler than Linux's:
 - **Disks.** LUKS and LVM work for data disks, not yet for the system itself, and
   LVM without mirrors, snapshots and thin volumes. No Btrfs or XFS. NTFS is new: it was tested with
   volumes made by `mkntfs`, not yet with a disk that Windows has used.
-- **Devices.** No headset microphones or file transfer over Bluetooth, no USB audio yet.
+- **Devices.** No headset microphones or file transfer over Bluetooth. USB audio
+  is new and has not met a real headset yet.
 - **Wi-Fi.** WPA3 is missing, and so are the newest Realtek and Qualcomm chips.
-- **Containers.** Namespaces, overlay file systems (bubblewrap), control groups
-  (version 2, with the controller `pids` and device rules) and virtual networks
-  with address translation work; Docker and Podman do not start containers yet:
-  they need `nftables`.
+- **Containers.** Podman runs, pulls and builds containers, for the administrator
+  and for ordinary users. Limits of processor time and memory work for the
+  administrator's only, there is no limit for disk traffic, and file data in memory
+  is not counted. Docker has not been tried. No VLANs or VXLAN between machines.
 - **Untested hardware paths.** These are tested in QEMU and only partly on the
   reference laptop: HDA codecs other than QEMU's, touchpads, and other vendors'
   ACPI quirks. Please report problems with the file that `sudo tnu-report`

@@ -151,7 +151,7 @@ pub fn sys_seccomp(op: u32, flags: u64, arg: u64, narrow: bool) -> i64 {
         1 => {
             // TSYNC, LOG, SPEC_ALLOW, TSYNC_ESRCH; no listener
             if flags & !0b10111 != 0 { return EINVAL; }
-            if !proc::with_current(|p| p.cred.no_new_privs) && !is_root() { return EACCES; }
+            if !proc::with_current(|p| p.cred.no_new_privs || p.cred.has(proc::cred::CAP_SYS_ADMIN)) { return EACCES; }
             let (n, at) = if narrow { match get::<[u32; 2]>(arg) { Ok(v) => (v[0] & 0xffff, v[1] as u64), Err(e) => return e } }
                 else { match get::<[u64; 2]>(arg) { Ok(v) => (v[0] as u32 & 0xffff, v[1]), Err(e) => return e } };
             if n == 0 || n > 4096 { return EINVAL; }

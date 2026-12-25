@@ -32,11 +32,9 @@ The same as
 .Fl m .
 .It Fl r
 The release of the kernel,
-.Dq 6.6.0-freetnu- Ns Ar version .
-It begins with a version number in the form Linux uses, for the programs
-that read it to learn what the kernel can do;
-.Ar version
-is the version of FreeTNU.
+.Dq freetnu- Ns Ar version .
+Programs that calculate with the release are given it as numbers; see
+.Xr linux 7 .
 .It Fl s
 The name of the kernel,
 .Dq FreeTNU .
@@ -60,7 +58,7 @@ exits 0.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 $ uname -sr
-FreeTNU 6.6.0-freetnu-0.6.2
+FreeTNU freetnu-0.6.0
 .Ed
 .Sh COMPATIBILITY
 The option

@@ -114,6 +114,12 @@ pub struct Socket {
     /// of the name a Unix socket is bound to
     pub mode: u32,
     pub filter: Option<Arc<crate::bpf::Filter>>,
+    /// SO_PEEK_OFF: where the next MSG_PEEK begins (None: at the first byte)
+    pub peek_off: Option<usize>,
+    /// SO_RCVLOWAT: bytes that make it readable
+    pub lowat: usize,
+    /// bytes somebody waits for (MSG_WAITALL)
+    pub want: usize,
 }
 
 /// What a queued datagram costs besides its data: empty datagrams must not
@@ -121,6 +127,10 @@ pub struct Socket {
 const DGRAM_COST: usize = 128;
 
 impl Socket {
+    /// A read or a look at `k` bytes of a stream moves where the next look begins.
+    pub fn looked(&mut self, k: usize, peek: bool) {
+        if let Some(o) = &mut self.peek_off { *o = if peek { *o + k } else { o.saturating_sub(k) }; }
+    }
     pub fn tcp_options(&self) -> tcp::Options {
         tcp::Options { nodelay: self.nodelay, keepalive: self.keepalive, keep: self.keep, rcvcap: self.tcp_bufs.0, sndcap: self.tcp_bufs.1 }
     }
@@ -148,7 +158,7 @@ impl NetState {
             listen_parent: None, reuseaddr: false, reuseport: false, broadcast: false, bind_dev: 0, v6only: false, nodelay: false, keepalive: false, keep: tcp::Keep::default(), tcp_bufs: (0, 0), ttl: 0,
             hdrincl: false, shut_rd: false, shut_wr: false, pending_connect: false, rcvtimeo: 0, sndtimeo: 0, linger: None, pktinfo: false,
             unix_path: None, peer: None, stream: VecDeque::new(), unix_fds: VecDeque::new(), stream_read: 0, unix_creds: VecDeque::new(), passcred: false, peer_cred: (0, 0, 0), peer_closed: false, peer_was: None,
-            pkt_proto: 0, pkt_ifindex: 0, nl_reply: VecDeque::new(), nl_port: 0, nl_groups: 0, mode: 0o777, filter: None,
+            peek_off: None, lowat: 1, want: 0, pkt_proto: 0, pkt_ifindex: 0, nl_reply: VecDeque::new(), nl_port: 0, nl_groups: 0, mode: 0o777, filter: None,
         });
         match (domain, stype) {
             (Domain::Packet, _) | (Domain::Inet | Domain::Inet6, SOCK_RAW) => { self.raws.insert(id); }
@@ -161,7 +171,11 @@ impl NetState {
 
 /// Handle stored in the open file: the socket id.
 pub struct SockHandle { pub id: usize, pub netlink: bool, pub ns: super::NetNsRef }
-impl SockHandle { fn with<R>(&self, f: impl FnOnce(&mut NetState) -> R) -> R { super::with_in(&self.ns, f) } }
+impl SockHandle {
+    fn with<R>(&self, f: impl FnOnce(&mut NetState) -> R) -> R { super::with_in(&self.ns, f) }
+    /// How long a program waits at most to read or to write (ms; 0: as long as it takes).
+    pub fn timeout(&self, write: bool) -> u64 { self.with(|n| n.sockets.get(&self.id).map_or(0, |s| if write { s.sndtimeo } else { s.rcvtimeo })) }
+}
 pub type SocketRef = Arc<SockHandle>;
 
 pub struct Creds { pub uid: u32, pub gid: u32, pub pid: u32 }
@@ -511,14 +525,37 @@ pub const MSG_NOSIGNAL: u32 = 0x4000;
 
 pub struct RecvResult { pub n: i64, pub from: Option<Vec<u8>>, pub fds: Vec<FileRef>, pub truncated: bool, pub pktinfo: Option<(u32, IpAddr)>, pub cred: Option<Cred> }
 
+/// Most that MSG_WAITALL waits for in one piece.
+const MAX_WANT: usize = 64 << 20;
+/// (inside: MSG_WAITALL has to wait)
+const EMORE: i64 = -4095;
+
+/// Is it a stream over TCP (whose data MSG_TRUNC drops unread)?
+pub fn is_tcp(s: &SocketRef) -> bool { s.with(|n| n.sockets.get(&s.id).is_some_and(|so| so.stype == SOCK_STREAM && matches!(so.domain, Domain::Inet | Domain::Inet6))) }
+/// Room for one recvmsg: no more than is there, of a stream.
+pub fn room(s: &SocketRef, asked: usize, flags: u32) -> usize {
+    if flags & MSG_WAITALL != 0 { return asked; }
+    s.with(|n| match n.sockets.get(&s.id) { Some(so) if so.stype == SOCK_STREAM => asked.min(pending_in(n, s).max(1)), _ => asked })
+}
+
 /// recvfrom/recvmsg core. Io::Block means "would block" for blocking sockets.
 pub fn recv(s: &SocketRef, f: &FileRef, buf: &mut [u8], flags: u32, nonblock: bool) -> Result<RecvResult, Io> {
-    let block = |f: &FileRef| Err(Io::Block(crate::proc::Block::Files(alloc::vec![(f.clone(), POLLIN)], 0)));
+    let len = buf.len();
+    recv_n(s, f, buf, len, flags, nonblock)
+}
+/// `len`: how many bytes; more than `buf` has only to drop them (MSG_TRUNC).
+pub fn recv_n(s: &SocketRef, f: &FileRef, buf: &mut [u8], len: usize, flags: u32, nonblock: bool) -> Result<RecvResult, Io> {
+    let wait = |f: &FileRef, ev: u16| Err(Io::Block(crate::proc::Block::Files(alloc::vec![(f.clone(), ev)], 0)));
+    let all = flags & (MSG_WAITALL | MSG_PEEK | MSG_DONTWAIT) == MSG_WAITALL && !nonblock;
     let res = s.with(|n| -> Result<RecvResult, i64> {
         let Some(so) = n.sockets.get_mut(&s.id) else { return Err(-9) };
         let peek = flags & MSG_PEEK != 0;
         match so.domain {
-            Domain::Unix => return super::unix::recv(n, s.id, buf, flags),
+            Domain::Unix => {
+                if all && so.stype == SOCK_STREAM && so.unix_fds.is_empty() && !so.stream.is_empty() && !so.peer_closed && !so.shut_rd && so.stream.len() < len.min(MAX_WANT) { so.want = len.min(MAX_WANT); return Err(EMORE); }
+                so.want = 0;
+                return super::unix::recv(n, s.id, buf, flags);
+            }
             Domain::Netlink => {
                 let Some(msg) = (if peek { so.nl_reply.front().cloned() } else { so.nl_reply.pop_front() }) else { return Err(EAGAIN) };
                 let k = msg.len().min(buf.len());
@@ -537,8 +574,12 @@ pub fn recv(s: &SocketRef, f: &FileRef, buf: &mut [u8], flags: u32, nonblock: bo
                 if so.state == SoState::Idle { return Err(ENOTCONN); }
                 return if e != 0 { Err(e) } else { Ok(RecvResult { n: 0, from: None, fds: Vec::new(), truncated: false, pktinfo: None, cred: None }) };
             }
-            let r = tcp::recv(n, s.id, buf, peek);
+            let from = if peek { Some(so.peek_off.unwrap_or(0)) } else { None };
+            so.want = 0;
+            if all && tcp::want(n, s.id, len.min(MAX_WANT)) { if let Some(so) = n.sockets.get_mut(&s.id) { so.want = len.min(MAX_WANT); } return Err(EMORE); }
+            let r = tcp::recv(n, s.id, buf, len, from);
             if r == EAGAIN { return Err(EAGAIN); }
+            if r > 0 { if let Some(so) = n.sockets.get_mut(&s.id) { so.looked(r as usize, peek); } }
             if r < 0 { if let Some(cb) = n.tcp.get_mut(&s.id) { if cb.error == r { cb.error = 0; } } if let Some(so) = n.sockets.get_mut(&s.id) { so.error = 0; } return Err(r); }
             return Ok(RecvResult { n: r, from: None, fds: Vec::new(), truncated: false, pktinfo: None, cred: None });
         }
@@ -569,7 +610,8 @@ pub fn recv(s: &SocketRef, f: &FileRef, buf: &mut [u8], flags: u32, nonblock: bo
     if took { f.lock().rd_seq += 1; }
     match res {
         Ok(r) => Ok(r),
-        Err(EAGAIN) if !nonblock && flags & MSG_DONTWAIT == 0 => block(f),
+        Err(EMORE) => wait(f, crate::fs::file::POLL_ALL),
+        Err(EAGAIN) if !nonblock && flags & MSG_DONTWAIT == 0 => wait(f, POLLIN),
         Err(e) => Err(Io::Done(e)),
     }
 }
@@ -577,14 +619,15 @@ pub fn recv(s: &SocketRef, f: &FileRef, buf: &mut [u8], flags: u32, nonblock: bo
 /// sendto/sendmsg core.
 pub fn send(s: &SocketRef, f: &FileRef, data: &[u8], to: Option<&[u8]>, flags: u32, nonblock: bool, fds: Vec<FileRef>, cred: Option<Cred>) -> Io {
     let cred = cred.unwrap_or_else(|| crate::proc::with_current(|p| (p.tgid, p.uid, p.gid)));
-    let admin = s.netlink && crate::syscall::net_admin();
+    let admin = s.netlink && crate::syscall::admin_of(&s.ns);
+    let who = if s.netlink { crate::proc::with_current(|p| p.name.clone()) } else { Default::default() };
     let named = if admin { super::netlink::named(data) } else { Vec::new() };
     let res = s.with(|n| -> Result<i64, i64> {
         let Some(so) = n.sockets.get(&s.id) else { return Err(-9) };
         match so.domain {
             Domain::Unix => return super::unix::send(n, s.id, data, to, fds, cred),
             Domain::Packet => return packet_send(n, s.id, data, to),
-            Domain::Netlink => return super::netlink_request(n, s.id, data, admin, &named),
+            Domain::Netlink => return super::netlink_request(n, s.id, data, admin, &named, (cred.0 as u32, &who)),
             _ => {}
         }
         if so.shut_wr { return Err(tcp::EPIPE); }
@@ -649,17 +692,18 @@ fn poll_in(n: &NetState, s: &SocketRef) -> u16 {
             SoState::Listening => { if !so.accept_q.is_empty() { r |= POLLIN; } }
             SoState::Connecting => {}
             SoState::Idle => r |= POLLOUT | POLLHUP,
-            SoState::Closed => r |= POLLIN | POLLHUP | POLLOUT,
+            SoState::Closed => r |= POLLIN | POLLHUP | POLLOUT | crate::fs::file::POLL_ALL,
             SoState::Connected => {
                 match n.tcp.get(&s.id) {
                     Some(cb) => {
-                        if !cb.rcvbuf.is_empty() || cb.rcv_fin { r |= POLLIN; }
+                        if cb.rcvbuf.len() >= so.lowat || cb.rcv_fin { r |= POLLIN; }
+                        if so.want != 0 && (cb.rcvbuf.len() >= so.want || cb.rcv_fin || cb.error != 0 || cb.state == tcp::TcpState::Closed) { r |= crate::fs::file::POLL_ALL; }
                         if cb.rcv_fin { r |= POLLRDHUP; }
                         if cb.error != 0 { r |= POLLERR | POLLHUP | POLLIN; }
                         if cb.state == tcp::TcpState::Closed { r |= POLLHUP | POLLIN; }
                         if cb.sndbuf.len() < cb.sndcap / 2 + 1 && !cb.fin_pending { r |= POLLOUT; }
                     }
-                    None => r |= POLLIN | POLLHUP,
+                    None => r |= POLLIN | POLLHUP | crate::fs::file::POLL_ALL,
                 }
             }
         }
@@ -694,6 +738,15 @@ fn pending_in(n: &NetState, s: &SocketRef) -> usize {
     let Some(so) = n.sockets.get(&s.id) else { return 0 };
     if so.domain == Domain::Unix { return if so.stype == SOCK_STREAM { so.stream.len() } else { so.rq.front().map(|d| d.data.len()).unwrap_or(0) }; }
     if so.stype == SOCK_STREAM { n.tcp.get(&s.id).map(|c| c.rcvbuf.len()).unwrap_or(0) } else { so.rq.front().map(|d| d.data.len()).unwrap_or(0) }
+}
+
+/// Bytes sent that the other side has not taken yet (SIOCOUTQ).
+pub fn unsent_bytes(s: &SocketRef) -> usize {
+    s.with(|n| {
+        let Some(so) = n.sockets.get(&s.id) else { return 0 };
+        if so.domain == Domain::Unix { return so.peer.and_then(|p| n.sockets.get(&p)).map_or(0, |p| if so.stype == SOCK_STREAM { p.stream.len() } else { p.rq.iter().map(|d| d.data.len()).sum() }); }
+        n.tcp.get(&s.id).map_or(0, |c| c.sndbuf.len())
+    })
 }
 
 pub fn set_nonblock_hint(_s: &SocketRef) {}
@@ -735,20 +788,30 @@ pub fn setsockopt(s: &SocketRef, level: i32, opt: i32, v: &[u8]) -> i64 {
             (1, 16) => so.passcred = iv != 0,
             (1, 15) => so.reuseport = iv != 0,
             (1, 6) => so.broadcast = iv != 0,
-            (1, 7) => { so.sndbuf = (iv.max(4096) as usize).min(4 << 20); so.tcp_bufs.1 = so.sndbuf * 2; }
-            (1, 8) => {
+            (1, 7 | 32) => { so.sndbuf = (iv.max(4096) as usize).min(4 << 20); so.tcp_bufs.1 = so.sndbuf * 2; }
+            (1, 8 | 33) => {
                 so.rcvbuf = (iv.max(4096) as usize).min(4 << 20) * 2;
                 // for connections made from now on (the window scale is agreed then)
                 so.tcp_bufs.0 = so.rcvbuf.max(65536);
             }
             (1, 9) => { so.keepalive = iv != 0; let k = so.keep; tcp::set_keepalive(n, s.id, iv != 0, k); }
             (1, 13) => { so.linger = if iv != 0 && v.len() >= 8 { Some(u32::from_le_bytes([v[4], v[5], v[6], v[7]])) } else { None }; }
-            (1, 20) | (1, 21) => {
+            (1, 20 | 21 | 66 | 67) => {
                 let ms = if v.len() >= 16 { u64::from_le_bytes(v[0..8].try_into().unwrap()) * 1000 + u64::from_le_bytes(v[8..16].try_into().unwrap()) / 1000 } else { 0 };
-                if opt == 20 { so.rcvtimeo = ms; } else { so.sndtimeo = ms; }
+                if matches!(opt, 20 | 66) { so.rcvtimeo = ms; } else { so.sndtimeo = ms; }
             }
             (1, 25) => { match dev_idx { Some(i) => so.bind_dev = i, None => return -19 } }
-            (1, _) => {}
+            (1, 62) => { if iv < 0 { return EINVAL; } so.bind_dev = iv as u32; }
+            (1, 18) => so.lowat = (iv.max(1) as usize).min(so.rcvbuf / 2),
+            // SO_PEEK_OFF: of streams only
+            (1, 42) => { if so.stype != SOCK_STREAM { return EOPNOTSUPP; } so.peek_off = usize::try_from(iv).ok(); }
+            // What changes nothing a program could count on: debug, dontroute, oobinline,
+            // no_check, priority, sndlowat, the timestamps (their absence is seen), mark,
+            // rxq_ovfl, nofcs, lock_filter, select_err_queue, busy_poll, max_pacing_rate,
+            // incoming_cpu, the programs of reuseport, cnx_advice, busy polling, buf_lock, txrehash
+            (1, 1 | 5 | 10 | 11 | 12 | 19 | 29 | 35 | 63 | 64 | 36 | 40 | 43 | 44 | 45 | 46 | 47 | 49 | 51 | 52 | 53 | 69 | 70 | 72 | 74) => {}
+            // zero-copy sends, send times, ...: who gets no error waits for what never comes
+            (1, _) => return ENOPROTOOPT,
             (6, 1) => { so.nodelay = iv != 0; if let Some(cb) = n.tcp.get_mut(&s.id) { cb.nodelay = iv != 0; } }
             // TCP_KEEPIDLE, TCP_KEEPINTVL (seconds), TCP_KEEPCNT
             (6, 4..=6) => {
@@ -757,7 +820,15 @@ pub fn setsockopt(s: &SocketRef, level: i32, opt: i32, v: &[u8]) -> i64 {
                 let (on, k) = (so.keepalive, so.keep);
                 tcp::set_keepalive(n, s.id, on, k);
             }
+            // TCP_CONGESTION: there is one kind
+            (6, 13) => { if !v.starts_with(b"reno") { return -2; } }
+            // TCP_ULP (tls): not here; without the error data would go out in the clear
+            (6, 31) => return -2,
+            // md5 and ao signatures, repair, zero-copy receive, inq, tx_delay
+            (6, 14 | 19..=22 | 32 | 35..=43) => return ENOPROTOOPT,
             (6, _) => {}
+            // the tables of the old iptables
+            (0 | 41, 64..=67) => return ENOPROTOOPT,
             (0, 2) => so.ttl = iv.clamp(0, 255) as u8,
             (0, 3) => so.hdrincl = iv != 0,
             (0, 8) => so.pktinfo = iv != 0,
@@ -774,6 +845,7 @@ pub fn setsockopt(s: &SocketRef, level: i32, opt: i32, v: &[u8]) -> i64 {
 }
 
 pub fn getsockopt(s: &SocketRef, level: i32, opt: i32) -> Result<Vec<u8>, i64> {
+    if (level, opt) == (1, 28) { return sockname(s, true); } // SO_PEERNAME
     s.with(|n| {
         let so = n.sockets.get_mut(&s.id).ok_or(-9i64)?;
         let i = |v: i32| Ok(v.to_le_bytes().to_vec());
@@ -791,6 +863,10 @@ pub fn getsockopt(s: &SocketRef, level: i32, opt: i32) -> Result<Vec<u8>, i64> {
             (0, 8) | (41, 49) => i(so.pktinfo as i32),
             (1, 15) => i(so.reuseport as i32),
             (1, 6) => i(so.broadcast as i32),
+            (1, 18) => i(so.lowat as i32),
+            (1, 42) => i(so.peek_off.map_or(-1, |o| o as i32)),
+            (1, 62) => i(so.bind_dev as i32),
+            (6, 13) => { let mut b = b"reno".to_vec(); b.resize(16, 0); Ok(b) }
             (1, 7) => i(so.sndbuf as i32),
             (1, 8) => i(so.rcvbuf as i32),
             (1, 9) => i(so.keepalive as i32),
@@ -826,6 +902,11 @@ pub fn getsockopt(s: &SocketRef, level: i32, opt: i32) -> Result<Vec<u8>, i64> {
             // IP_OPTIONS: none came. Not four zero bytes: sshd refuses connections
             // with IP options (they could be source routed)
             (0, 4) => Ok(Vec::new()),
+            // SO_ORIGINAL_DST, IP6T_SO_ORIGINAL_DST
+            (0 | 41, 80) => {
+                let (l, r) = (so.local, so.remote);
+                match super::ct::original(n, (l.ip.unmap(), l.port), (r.ip.unmap(), r.port)) { Some((ip, port)) => Ok(addr::encode_sockaddr(&SockAddr { ip, port }, level == 41)), None => Err(-2) }
+            }
             (0, _) | (41, _) | (6, _) => i(0),
             _ => Err(ENOPROTOOPT),
         }
@@ -864,7 +945,7 @@ fn raw_send(n: &mut NetState, id: usize, dst: IpAddr, data: &[u8], stype: u32, p
                 let c = super::pseudo_checksum(&IpAddr::V6(src), &IpAddr::V6(d), 58, &msg);
                 msg[2..4].copy_from_slice(&c.to_be_bytes());
             }
-            super::ip6::output(n, Some(src), d, proto as u8, &msg, super::ip6::OutOpts6 { hops: ttl, ifindex: dev })?;
+            super::ip6::output(n, Some(src), d, proto as u8, &msg, super::ip6::OutOpts6 { hops: ttl, ifindex: dev, quiet: false })?;
         }
     }
     n.stats.icmp_out += 1;

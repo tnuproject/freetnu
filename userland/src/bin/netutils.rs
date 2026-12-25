@@ -143,8 +143,8 @@ fn cksum(d: &[u8]) -> u16 {
 
 fn ping(a: &[String], force6: bool) -> i32 {
     let mut count: u32 = u32::MAX; let mut target = None; let mut v6 = force6; let mut interval = 1000u64; let mut size = 56usize;
-    let (mut quiet, mut wait_ms, mut end_ms) = (false, 0u64, u64::MAX);
-    let usage = "usage: ping [-46nq] [-c count] [-i interval] [-s size] [-W timeout] [-w deadline] host";
+    let (mut quiet, mut wait_ms, mut end_ms, mut hops, mut dev) = (false, 0u64, u64::MAX, 0i32, String::new());
+    let usage = "usage: ping [-46nq] [-c count] [-I interface] [-i interval] [-s size] [-t ttl] [-W timeout] [-w deadline] host";
     let ms = |v: &str| v.parse::<f64>().ok().filter(|f| *f >= 0.0).map(|f| (f * 1000.0) as u64);
     let mut i = 0;
     while i < a.len() {
@@ -154,12 +154,14 @@ fn ping(a: &[String], force6: bool) -> i32 {
         for (k, c) in s.char_indices().skip(1) {
             match c {
                 '4' | 'n' => {} '6' => v6 = true, 'q' => quiet = true,
-                'c' | 'i' | 's' | 'W' | 'w' => {
+                'c' | 'i' | 's' | 't' | 'I' | 'W' | 'w' => {
                     // the rest of this word, or the next one
                     let v = if k + 1 < s.len() { &s[k + 1..] } else { i += 1; a.get(i - 1).map_or("", |x| x.as_str()) };
                     let ok = match c {
                         'c' => v.parse().ok().filter(|n| *n > 0).map(|n| count = n),
-                        's' => v.parse::<usize>().ok().map(|n| size = n.min(1400)),
+                        's' => v.parse::<usize>().ok().filter(|n| *n <= 65507).map(|n| size = n),
+                        't' => v.parse::<i32>().ok().filter(|n| (1..256).contains(n)).map(|n| hops = n),
+                        'I' => Some(v).filter(|v| !v.is_empty()).map(|v| dev = String::from(v)),
                         'i' => ms(v).map(|n| interval = n.max(200)),
                         'W' => ms(v).map(|n| wait_ms = n.max(1)),
                         _ => ms(v).map(|n| end_ms = n),
@@ -180,12 +182,15 @@ fn ping(a: &[String], force6: bool) -> i32 {
     if fd < 0 { eprintln!("ping: socket: {}", sys::strerror(fd)); return 2; }
     let fd = fd as i32;
     net::set_timeout(fd, wait_ms);
+    if hops != 0 { net::setsockopt(fd, if v6 { 41 } else { 0 }, if v6 { 16 } else { 2 }, &hops.to_le_bytes()); }
+    if !dev.is_empty() { let r = net::setsockopt(fd, 1, 25, dev.as_bytes()); if r < 0 { eprintln!("ping: {}: {}", dev, sys::strerror(r)); return 2; } }
     println!("PING {} ({}): {} data bytes", t, ip, size);
     let sa = net::sockaddr(ip, 0);
     let (mut sent, mut recv) = (0u32, 0u32);
     let (mut tmin, mut tmax, mut tsum) = (u64::MAX, 0u64, 0u64);
     let start = sys::clock_monotonic_ms();
     let mut seq: u16 = 0;
+    let mut buf = vec![0u8; size + 2048];
     while sent < count && sys::clock_monotonic_ms() - start < end_ms {
         let mut p = vec![0u8; 8 + size];
         p[0] = if v6 { 128 } else { 8 };
@@ -199,7 +204,6 @@ fn ping(a: &[String], force6: bool) -> i32 {
         if r < 0 { println!("ping: sendto: {}", sys::strerror(r)); }
         // (nothing will answer what was not sent)
         let deadline = if r < 0 { t0 } else { t0 + wait_ms };
-        let mut buf = [0u8; 2048];
         loop {
             let (n, from) = net::recvfrom(fd, &mut buf);
             let now = sys::clock_monotonic_ms();
@@ -386,7 +390,8 @@ fn dhcp_watch() -> i32 {
     loop {
         let conf = fs::read_to_string(NETCONF).unwrap_or_default();
         let fixed: Vec<&str> = conf.lines().filter_map(|l| l.strip_prefix("static ")?.split_whitespace().next()).collect();
-        let names: Vec<String> = net::interfaces().into_iter().filter(|n| !fixed.contains(&n.as_str())).collect();
+        // (the cables and bridges of containers get their addresses from who made them)
+        let names: Vec<String> = net::interfaces().into_iter().filter(|n| !fixed.contains(&n.as_str()) && !fs::exists(&format!("/sys/devices/virtual/net/{}", n))).collect();
         known.retain(|k| names.contains(&k.name));
         let now = sys::clock_monotonic_ms();
         for n in names {

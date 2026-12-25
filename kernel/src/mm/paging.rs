@@ -200,6 +200,7 @@ pub fn user_frame(zeroed: bool) -> Option<u64> {
         if CAN_WAIT.load(Ordering::Relaxed) { None } else { pmm::alloc_half().or_else(|| { REFUSED.store(true, Ordering::Relaxed); None }) }
     })?;
     if zeroed { unsafe { core::ptr::write_bytes(phys_to_virt(f), 0, PAGE_SIZE as usize); } }
+    crate::cgroup::page();
     Some(f)
 }
 
@@ -656,6 +657,12 @@ impl AddressSpace {
     pub fn pages(&self) -> (u64, u64) {
         let (mut n, mut away) = (0, 0);
         self.each(|e| { if *e & P != 0 { n += (*e & NOFREE == 0) as u64; } else if *e & SWP != 0 { away += 1; } true });
+        (n, away)
+    }
+    /// Bytes in memory, a page with several users in parts, and in swap.
+    pub fn charged(&self) -> (u64, u64) {
+        let (mut n, mut away) = (0, 0);
+        self.each(|e| { if *e & P != 0 { if *e & NOFREE == 0 { n += 4096 / (1 + pmm::sharers(*e & ADDR) as u64); } } else if *e & SWP != 0 { away += 4096; } true });
         (n, away)
     }
     /// Resident set size in pages.

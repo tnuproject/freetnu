@@ -2,7 +2,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub struct Entry { pub path: String, pub mode: u32, pub kind: u8, pub data: Vec<u8>, pub link: String, pub uid: u32, pub gid: u32, pub mtime: u64 }
+pub struct Entry { pub path: String, pub mode: u32, pub kind: u8, pub data: Vec<u8>, pub link: String, pub uid: u32, pub gid: u32, pub mtime: u64, /** security.capability */ pub caps: Vec<u8> }
 
 fn octal(f: &[u8]) -> u64 {
     if !f.is_empty() && f[0] & 0x80 != 0 { // GNU base-256
@@ -12,7 +12,7 @@ fn octal(f: &[u8]) -> u64 {
 }
 fn cstr(f: &[u8]) -> String { let n = f.iter().position(|&c| c == 0).unwrap_or(f.len()); String::from_utf8_lossy(&f[..n]).into_owned() }
 
-fn pax(body: &[u8], path: &mut Option<String>, link: &mut Option<String>) {
+fn pax(body: &[u8], path: &mut Option<String>, link: &mut Option<String>, caps: &mut Vec<u8>) {
     let mut i = 0;
     while i < body.len() {
         let Some(sp) = body[i..].iter().position(|&c| c == b' ') else { break };
@@ -21,6 +21,7 @@ fn pax(body: &[u8], path: &mut Option<String>, link: &mut Option<String>) {
         let rec = &body[i + sp + 1..i + len - 1];
         if let Some(eq) = rec.iter().position(|&c| c == b'=') {
             let (k, v) = (&rec[..eq], String::from_utf8_lossy(&rec[eq + 1..]).into_owned());
+            if k == b"SCHILY.xattr.security.capability" { *caps = rec[eq + 1..].to_vec(); }
             if k == b"path" { *path = Some(v); } else if k == b"linkpath" { *link = Some(v); }
         }
         i += len;
@@ -31,6 +32,7 @@ fn pax(body: &[u8], path: &mut Option<String>, link: &mut Option<String>) {
 pub fn each(data: &[u8], mut f: impl FnMut(Entry)) {
     let mut off = 0;
     let (mut long_name, mut long_link): (Option<String>, Option<String>) = (None, None);
+    let mut caps = Vec::new();
     while off + 512 <= data.len() {
         let h = &data[off..off + 512];
         if h.iter().all(|&b| b == 0) { break; }
@@ -41,7 +43,7 @@ pub fn each(data: &[u8], mut f: impl FnMut(Entry)) {
         match kind {
             b'L' => { long_name = Some(cstr(body)); continue; }
             b'K' => { long_link = Some(cstr(body)); continue; }
-            b'x' => { pax(body, &mut long_name, &mut long_link); continue; }
+            b'x' => { pax(body, &mut long_name, &mut long_link, &mut caps); continue; }
             b'g' => continue,
             _ => {}
         }
@@ -52,8 +54,9 @@ pub fn each(data: &[u8], mut f: impl FnMut(Entry)) {
         } };
         let path = String::from(path.trim_start_matches("./"));
         let link = long_link.take().unwrap_or_else(|| cstr(&h[157..257]));
+        let caps = core::mem::take(&mut caps);
         if path.is_empty() { continue; }
-        f(Entry { path, mode: octal(&h[100..108]) as u32, kind, data: body.to_vec(), link, uid: octal(&h[108..116]) as u32, gid: octal(&h[116..124]) as u32, mtime: octal(&h[136..148]) });
+        f(Entry { caps, path, mode: octal(&h[100..108]) as u32, kind, data: body.to_vec(), link, uid: octal(&h[108..116]) as u32, gid: octal(&h[116..124]) as u32, mtime: octal(&h[136..148]) });
     }
 }
 

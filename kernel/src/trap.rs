@@ -52,11 +52,14 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             if tf.from_user() {
                 if v == 14 {
                     let addr = cpu::read_cr2();
-                    if crate::mm::paging::waiting(|| proc::handle_fault(addr, tf.error & 2 != 0)) { return finish(frame); }
+                    // (a jump into data: the page is there and can be read, so
+                    // nothing would be done for it, again and again)
+                    let data = tf.error & 16 != 0 && !proc::runs(addr);
+                    if !data && crate::mm::paging::waiting(|| proc::handle_fault(addr, tf.error & 2 != 0)) { crate::cgroup::charge(); return finish(frame); }
                     // no memory left for it: the largest program goes, and
                     // this one tries again (or dies with it). The others run
                     // first: one of them has to end and give its memory back
-                    if crate::mm::paging::take_out_of_memory() && proc::kill_largest() { proc::give_way(); return finish(frame); }
+                    if !data && crate::mm::paging::take_out_of_memory() && proc::kill_largest() { proc::give_way(); return finish(frame); }
                 }
                 let sig = match v { 14 | 13 | 12 | 11 => 11, 0 | 16 | 19 => 8, 6 => 4, 3 | 1 => 5, 17 => 7, _ => 11 };
                 let addr = if v == 14 { cpu::read_cr2() } else { tf.rip };
@@ -143,7 +146,7 @@ fn finish(frame: *mut TrapFrame) -> *mut TrapFrame {
     // switched at the outermost level, where the lock is held exactly once
     // and the switch can hand it over
     if crate::arch::smp::this().bkl_depth != 1 { return frame; }
-    if unsafe { (*frame).from_user() } { proc::deferred_exit(); }
+    if unsafe { (*frame).from_user() } { proc::deferred_exit(); if crate::syscall::uring::any() { crate::hardening::stac(); crate::syscall::uring::work(); crate::hardening::clac(); } }
     if proc::needs_resched() { switch_from(frame) } else { deliver_at(frame) }
 }
 

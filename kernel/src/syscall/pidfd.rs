@@ -73,8 +73,7 @@ pub fn sys_send_signal(fd: u64, sig: u32, info: u64, flags: u32) -> i64 {
 pub fn may_look(pid: u32) -> Result<(), i64> {
     let procs = proc::PROCS.lock();
     let (Some(me), Some(t)) = (procs.get(&proc::current_pid()), procs.get(&pid)) else { return Err(ESRCH) };
-    let same = me.uid == t.uid && me.uid == t.ruid && me.uid == t.suid && me.gid == t.gid && me.gid == t.rgid && me.gid == t.cred.sgid;
-    if me.tgid == t.tgid || same && t.dumpable == 1 && t.cred.perm & !me.cred.perm == 0 || me.ns_capable(&t.userns, cred::CAP_SYS_PTRACE) { Ok(()) } else { Err(EPERM) }
+    if cred::may_look(me, t) { Ok(()) } else { Err(EPERM) }
 }
 
 pub fn sys_getfd(fd: u64, target: u64, flags: u32) -> i64 {

@@ -31,6 +31,8 @@ pub const POLLNVAL: u16 = 0x20;
 pub const POLLRDHUP: u16 = 0x2000;
 /// Block::Files: wait for these bits only (poll(2) adds POLLERR and POLLHUP).
 pub const POLL_EXACT: u16 = 0x8000;
+/// A socket: all that recv(MSG_WAITALL) waits for is there, or no more will come.
+pub const POLL_ALL: u16 = 0x4000;
 
 pub const PIPE_CAP: usize = 64 * 1024;
 /// Writes of up to this many bytes are never split (POSIX PIPE_BUF).
@@ -42,8 +44,10 @@ pub struct Pipe {
     pub writers: usize,
     /// How often a FIFO was opened for reading and for writing.
     pub opened: [u64; 2],
+    /// uid, gid and mode of one without a name
+    pub own: (u32, u32, u32),
 }
-impl Pipe { pub fn new() -> Pipe { Pipe { buf: VecDeque::new(), readers: 0, writers: 0, opened: [0; 2] } } }
+impl Pipe { pub fn new() -> Pipe { Pipe { buf: VecDeque::new(), readers: 0, writers: 0, opened: [0; 2], own: (0, 0, 0o600) } } }
 
 pub type PipeRef = Arc<Mutex<Pipe>>;
 
@@ -90,7 +94,7 @@ pub struct OpenFile {
     /// /proc files: the text is made again when it is read from the start
     /// An open FIFO, and how often its other side had been opened before.
     pub fifo: Option<(Arc<Node>, u64)>,
-    pub proc_src: Option<super::vfs::ProcFile>,
+    pub proc_src: Option<(super::vfs::ProcFile, u64)>,
 }
 
 pub type FileRef = Arc<Mutex<OpenFile>>;
@@ -165,7 +169,8 @@ pub fn reopen_pipe(p: PipeRef, fifo: Option<(Arc<Node>, u64)>, flags: u32) -> Fi
 }
 
 pub fn new_pipe() -> (FileRef, FileRef) {
-    let p = Arc::new(Mutex::new(Pipe { readers: 1, writers: 1, ..Pipe::new() }));
+    let (uid, gid) = crate::proc::with_current(|p| (p.uid, p.gid));
+    let p = Arc::new(Mutex::new(Pipe { readers: 1, writers: 1, own: (uid, gid, 0o600), ..Pipe::new() }));
     let r = new_file(FileKind::PipeRead(p.clone()), O_RDONLY, "pipe:");
     let w = new_file(FileKind::PipeWrite(p), O_WRONLY, "pipe:");
     (r, w)
@@ -185,8 +190,8 @@ fn would_block(flags: u32, b: crate::proc::Block) -> Io {
 pub fn read(f: &FileRef, buf: &mut [u8]) -> Io {
     // a /proc file kept open and rewound (top, mount monitors) is current again
     let again = { let of = f.lock(); if of.offset == 0 && (of.rd_seq > 0 || of.map.is_some()) { of.proc_src } else { None } };
-    if let Some(p) = again {
-        let text = super::procfs::generate(p); // may look at this very file: not locked
+    if let Some((p, space)) = again {
+        let text = super::procfs::generate(p, space); // may look at this very file: not locked
         f.lock().kind = FileKind::Snapshot(text);
     }
     let r = read_file(f, buf);
@@ -317,11 +322,12 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                     Device::Full => { buf.fill(0); (Io::Done(buf.len() as i64), 0) }
                     Device::Random | Device::Urandom => { random_bytes(buf); (Io::Done(buf.len() as i64), 0) }
                     Device::Kmsg => {
-                        let mut tmp = alloc::vec![0u8; 128 * 1024];
-                        let n = crate::log::dmesg(&mut tmp);
-                        let k = buf.len().min(n.saturating_sub(off));
-                        buf[..k].copy_from_slice(&tmp[off..off + k]);
-                        (Io::Done(k as i64), k)
+                        // one message each time, and then those to come
+                        match crate::log::record(off as u64) {
+                            Some((m, _)) if m.len() > buf.len() => (Io::Done(-22), 0),
+                            Some((m, next)) => { buf[..m.len()].copy_from_slice(&m); (Io::Done(m.len() as i64), next as usize - off) }
+                            None => { drop(g); drop(of); return would_block(flags, crate::proc::Block::Files(alloc::vec![(f.clone(), POLLIN)], 0)); }
+                        }
                     }
                     Device::PtyM(i) | Device::Pts(i) => {
                         let master = matches!(dev, Device::PtyM(_));
@@ -357,14 +363,14 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                         let key = crate::drivers::drm::key_of(&of);
                         drop(of);
                         return if d == 2 { crate::drivers::sound::timer_read(key, f, buf, flags & O_NONBLOCK != 0) }
-                            else { crate::drivers::sound::control_read(key, f, buf, flags & O_NONBLOCK != 0) };
+                            else { crate::drivers::sound::control_read(d >> 4, key, f, buf, flags & O_NONBLOCK != 0) };
                     }
                     Device::Usb(u) => {
                         drop(g);
                         let n = crate::drivers::xhci::usbfs_read(u, off as u64, buf);
                         (Io::Done(n), n.max(0) as usize)
                     }
-                    Device::Tun | Device::Uhid | Device::Rfkill | Device::DmControl | Device::Snd(_) | Device::Video(_) => (Io::Done(-22), 0),
+                    Device::Tun | Device::Uhid | Device::Rfkill | Device::DmControl | Device::Snd(_) | Device::Video(_) | Device::Tty | Device::Num(..) => (Io::Done(-22), 0),
                     Device::Attr(id) => {
                         drop(g);
                         let t = crate::drivers::attr_read(id);
@@ -402,6 +408,14 @@ pub fn write(f: &FileRef, data: &[u8]) -> Io {
     let r = write_file(f, data);
     if !matches!(r, Io::Done(n) if n == data.len() as i64) { f.lock().wr_seq += 1; }
     r
+}
+
+/// RLIMIT_FSIZE: may a file reach `end`? If not, SIGXFSZ is on its way.
+pub fn too_large(end: u64) -> bool {
+    let most = crate::proc::with_current(|p| p.limits[1].0);
+    if end <= most { return false; }
+    crate::proc::signal::send(crate::proc::current_pid(), 25);
+    true
 }
 
 fn write_file(f: &FileRef, data: &[u8]) -> Io {
@@ -455,8 +469,21 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
         }
         FileKind::Node(node) => {
             super::vfs::ensure(node);
+            super::vfs::written(node);
+            let most = crate::proc::with_current(|p| p.limits[1].0);
             let mut g = node.inner.lock();
             if !g.loaded { return Io::Done(-5); }
+            // what still fits below the limit is written
+            let mut data = data;
+            if most != u64::MAX && !data.is_empty() {
+                let size = match &g.kind { Kind::File(d) => Some(d.len()), Kind::Shm(o) => Some(o.size() as usize), _ => None };
+                if let Some(size) = size {
+                    let off = if flags & O_APPEND != 0 { size } else { cur };
+                    let room = (most as usize).saturating_sub(off);
+                    if room == 0 { drop(g); drop(of); too_large(u64::MAX - 1); return Io::Done(-27); }
+                    data = &data[..room.min(data.len())];
+                }
+            }
             let whole = g.vol != 0 && !g.on_disk;
             // a file in memory that grows large goes on in pages: one block
             // would be copied whole each time it has to be larger
@@ -594,6 +621,7 @@ pub fn poll(f: &FileRef) -> u16 {
             match k {
                 Some(d @ (Device::Console | Device::Vt(_))) => POLLOUT | if crate::tty::has_input(d.vt().unwrap_or(0)) { POLLIN } else { 0 },
                 Some(Device::Kbd) => if crate::drivers::keyboard::raw_available() { POLLIN } else { 0 },
+                Some(Device::Kmsg) => POLLOUT | if of.offset < crate::log::end() { POLLIN } else { 0 },
                 Some(Device::Input(i)) => if crate::drivers::input::available(i as usize) { POLLIN } else { 0 },
                 Some(Device::Dri) => crate::drivers::drm::poll(crate::drivers::drm::key_of(&of)),
                 Some(Device::Snd(d)) => crate::drivers::sound::poll(d, crate::drivers::drm::key_of(&of)),
@@ -630,6 +658,7 @@ fn stamps(f: &FileRef, moved: bool, on: &mut Vec<u16>) -> bool {
         // plain files and texts of /proc are always ready
         FileKind::Node(n) => return moved && matches!(n.inner.lock().kind, Kind::File(_) | Kind::Shm(_) | Kind::Dir(_) | Kind::Dev(Device::Null | Device::Zero)),
         FileKind::Snapshot(_) => return moved && of.mnt_event.is_none() && of.map.is_none(),
+        FileKind::Dev(d) => match d.stamp() { Some(o) => on.push(stamp_of(o)), None => return false },
         _ => return false,
     }
     true
@@ -687,12 +716,12 @@ pub fn edge(f: &FileRef) -> (u64, u64) {
 }
 
 pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
-    let proc_kind = if let Kind::Proc(p) = node.inner.lock().kind { Some(p) } else { None };
+    let (proc_kind, space) = { let g = node.inner.lock(); (if let Kind::Proc(p) = g.kind { Some(p) } else { None }, g.disk_size) };
     let dev = if let Kind::Dev(d) = node.inner.lock().kind { Some(d) } else { None };
     if dev == Some(Device::Kbd) { crate::drivers::keyboard::raw_open(); }
     if let Some(Device::Input(i)) = dev { crate::drivers::input::open(i as usize); }
     let kind = match proc_kind {
-        Some(p) => FileKind::Snapshot(super::procfs::generate(p)),
+        Some(p) => FileKind::Snapshot(super::procfs::generate(p, space)),
         None => FileKind::Node(node),
     };
     use crate::proc::cred::{MapFile, MapKind};
@@ -708,7 +737,7 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
         _ => None,
     };
     let mnt_event = (proc_kind.is_some() && (path.ends_with("/mounts") || path.ends_with("/mountinfo"))).then(super::vfs::mount_event);
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, proc_src: proc_kind, fifo: None }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, proc_src: proc_kind.map(|p| (p, space)), fifo: None }))
 }
 
 pub fn is_tty(f: &FileRef) -> bool {

@@ -37,7 +37,7 @@ pub fn sys_mount(src: u64, tgt: u64, fstype: u64, flags: u64, data: u64) -> i64 
 
 fn mount(src: u64, tgt: u64, fstype: u64, flags: u64, data: u64) -> Result<(), i64> {
     let ns = may_mount()?;
-    let at = upath_at(AT_FDCWD, tgt, true)?;
+    let at = upath_at(AT_FDCWD, tgt, true)?.placed();
     let node = at.node()?;
     let mflags = flags as u32 & mount::FLAGS;
     if flags & MS_REMOUNT != 0 { return remount(ns, at, mflags, flags & MS_BIND != 0); }
@@ -50,6 +50,7 @@ fn mount(src: u64, tgt: u64, fstype: u64, flags: u64, data: u64) -> Result<(), i
             let mnt = Mnt::new(Node::new(Kind::Ns(d), 0o444, 0, 0), "/", "nsfs", "nsfs", mflags);
             return match ns { Some(ns) => ns.mount(&target(at)?, mnt), None => vfs::mount_node(&global(at)?, mnt) };
         }
+        let from = from.placed();
         if from.node()?.is_dir() != node.is_dir() { return Err(ENOTDIR); }
         return bind(ns, from, at, flags & MS_REC != 0);
     }
@@ -97,7 +98,7 @@ fn new_mnt(ns: Option<&MountNs>, fst: &str, source: &str, flags: u64, data: &str
     let opt = |k: &str| data.split(',').find_map(|o| o.strip_prefix(k).and_then(|v| v.strip_prefix('=')));
     // a view of a filesystem there is only one of
     let shared = |path: &str, fst: &str| -> Result<Arc<Mnt>, i64> {
-        let n = vfs::lookup(path, true)?;
+        let n = if fst == "proc" { proc::ns::proc_root()? } else { vfs::lookup(path, true)? };
         // a namespace of an ordinary user gets one only where it sees all of
         // another: mounts over parts of it may hide them on purpose
         let lock = match ns { Some(ns) if ns.owner.is_some() => ns.visible(&n).ok_or(EPERM)?, _ => 0 };
@@ -126,9 +127,10 @@ fn new_mnt(ns: Option<&MountNs>, fst: &str, source: &str, flags: u64, data: &str
             Ok(Mnt::new(Node::new_dir(mode, id("uid", uid, false)?, id("gid", gid, true)?), "/", fst, &name(if fst == "mqueue" { "mqueue" } else { "tmpfs" }), mflags))
         }
         "overlay" | "overlayfs" => {
-            // (only for root: the files of a lower directory are copied as they
-            // are, owner and set-id bits included)
-            if !is_root() { return Err(EPERM); }
+            // (the files of a lower directory are copied as they are, owner and
+            // set-id bits included: by the root of a user namespace, only those
+            // of its users)
+            let by = if is_root() { None } else { match ns { Some(ns) if ns.owner.is_some() => ns.owner.clone(), _ => return Err(EPERM) } };
             // (a colon in a name is written \\:)
             let dir = |p: &str| -> Result<Arc<Node>, i64> { let n = resolve_at(AT_FDCWD, &p.replace("\\:", ":"), true)?.node()?; if n.is_dir() { Ok(n) } else { Err(-20) } };
             let list = opt("lowerdir").ok_or(EINVAL)?;
@@ -142,10 +144,12 @@ fn new_mnt(ns: Option<&MountNs>, fst: &str, source: &str, flags: u64, data: &str
             for n in names.iter().filter(|n| !n.is_empty()) { lowers.push(dir(n)?); }
             if lowers.is_empty() || lowers.len() > 500 { return Err(EINVAL); }
             let upper = match opt("upperdir") { Some(u) => { if opt("workdir").is_none() { return Err(EINVAL); } Some(dir(u)?) } None => None };
+            // nothing is made where its root could not have
+            if by.is_some() && upper.as_ref().is_some_and(|u| { let (o, g) = { let g = u.inner.lock(); (g.uid, g.gid) }; let (uid, gid) = creds(); !vfs::access(u, uid, gid, 2) && !proc::with_current(|p| p.inode_capable(o, g, crate::proc::cred::CAP_DAC_OVERRIDE)) }) { return Err(EACCES); }
             // whiteouts are extended attributes
             if upper.as_ref().is_some_and(|u| { let g = u.inner.lock(); !g.on_disk && !matches!(g.vol, 0 | crate::fs::overlay::OVERLAY) }) { crate::klog!("overlay: the upper directory must be on a Linux file system or a tmpfs"); return Err(EINVAL); }
             let ro = if upper.is_none() { mount::RO } else { 0 };
-            Ok(Mnt::new(crate::fs::overlay::new(lowers, upper)?, "/", "overlay", &name("overlay"), mflags | ro))
+            Ok(Mnt::new(crate::fs::overlay::new(lowers, upper, by)?, "/", "overlay", &name("overlay"), mflags | ro))
         }
         // no such filesystems: empty directories for programs at boot that
         // want them mounted
@@ -175,19 +179,23 @@ fn new_mnt(ns: Option<&MountNs>, fst: &str, source: &str, flags: u64, data: &str
 
 fn bind(ns: Option<Arc<MountNs>>, from: At, at: At, recurse: bool) -> Result<(), i64> {
     if let Some(ns) = ns { return ns.bind(&from.place()?, &target(at)?, recurse); }
+    let mnt = again(from)?;
+    vfs::mount_node(&global(at)?, mnt)
+}
+
+/// What is at a place of the global tree, to be mounted once more.
+fn again(from: At) -> Result<Arc<Mnt>, i64> {
     let (node, flags, vol_of) = (from.node()?, from.flags(), from.mnt().cloned());
     let p = from.place()?;
     if p.ns.is_some() { return Err(EINVAL); }
     let source = p.global_path();
-    let target = global(at)?;
     // the global tree shows mounts below the source anyway. Its mount gives
     // the flags and, for a volume, keeps that mounted
     let inner = { let g = vfs::MOUNTS.lock(); g.iter().filter(|m| mount::beneath(&source, &m.target).is_some()).max_by_key(|m| m.target.len()).map(|m| (m.mnt.clone(), m.target.clone())) };
-    let mnt = match inner.map(|(m, t)| (vol_of.unwrap_or(m), t)) {
+    Ok(match inner.map(|(m, t)| (vol_of.unwrap_or(m), t)) {
         Some((m, t)) => m.again(node, &vfs::normalize("/", &alloc::format!("{}{}", m.root, mount::beneath(&source, &t).unwrap_or("")))),
         None => Mnt::new(node, &source, "none", &source, flags),
-    };
-    vfs::mount_node(&target, mnt)
+    })
 }
 
 fn move_global(from: At, at: At) -> Result<(), i64> {
@@ -264,7 +272,7 @@ fn umount(tgt: u64, flags: u64) -> Result<Vec<u16>, i64> {
     let ns = may_mount()?;
     // expiry is not implemented
     if flags & MNT_EXPIRE != 0 { return Err(EINVAL); }
-    let at = upath_at(AT_FDCWD, tgt, flags & UMOUNT_NOFOLLOW == 0)?;
+    let at = upath_at(AT_FDCWD, tgt, flags & UMOUNT_NOFOLLOW == 0)?.placed();
     at.node()?;
     let detach = flags & MNT_DETACH != 0;
     if let Some(ns) = ns { return ns.umount(at.place()?, detach); }
@@ -329,4 +337,214 @@ pub fn sys_chroot(path: u64) -> i64 {
         p.view = view;
     });
     0
+}
+
+// ------------------------------------------------------------ mounts as descriptors
+//
+// open_tree, move_mount, fsopen, fsconfig, fsmount, fspick, mount_setattr: a
+// tree of mounts is made or copied first, is reached by a descriptor, and
+// gets a name when all of it is as it should be.
+
+const OPEN_TREE_CLONE: u64 = 1;
+const AT_RECURSIVE: u64 = 0x8000;
+const AT_NO_AUTOMOUNT: u64 = 0x800;
+const ENODATA: i64 = -61;
+
+fn is_anon(p: &Pos) -> bool { p.ns.as_ref().is_some_and(|n| n.anon) }
+fn owner(ns: &Option<Arc<MountNs>>) -> crate::proc::cred::UserNsRef { ns.as_ref().and_then(|n| n.owner.clone()) }
+
+/// A descriptor (O_PATH) for a place.
+fn place_fd(pos: Pos, cloexec: bool) -> i64 {
+    let node = pos.last().node.clone();
+    let f = crate::fs::file::open_node(node, String::from("/"), crate::fs::file::O_PATH);
+    f.lock().place(Arc::new(pos));
+    alloc_fd(f, cloexec)
+}
+
+/// The path of the *at calls, or the descriptor itself.
+pub(super) fn at_or_fd(dfd: i64, path: u64, empty: bool, follow: bool) -> Result<At, i64> {
+    if empty && (path == 0 || ustr(path)?.is_empty()) {
+        if dfd == AT_FDCWD { return resolve_at(AT_FDCWD, ".", true); }
+        return super::path::at_fd(&get_fd(dfd as u64)?).map(|a| a.placed());
+    }
+    upath_at(dfd, path, follow).map(|a| a.placed())
+}
+
+pub fn sys_open_tree(dfd: i64, path: u64, flags: u64) -> i64 {
+    let cloexec = flags & crate::fs::file::O_CLOEXEC as u64 != 0;
+    if flags & !(OPEN_TREE_CLONE | crate::fs::file::O_CLOEXEC as u64 | AT_EMPTY_PATH | AT_NO_AUTOMOUNT | AT_RECURSIVE | AT_SYMLINK_NOFOLLOW) != 0 || flags & (AT_RECURSIVE | OPEN_TREE_CLONE) == AT_RECURSIVE { return EINVAL; }
+    let one = || -> Result<Pos, i64> {
+        let ns = if flags & OPEN_TREE_CLONE != 0 { may_mount()? } else { None };
+        let at = at_or_fd(dfd, path, flags & AT_EMPTY_PATH != 0, flags & AT_SYMLINK_NOFOLLOW == 0)?;
+        at.node()?;
+        if flags & OPEN_TREE_CLONE == 0 { return at.place(); }
+        let p = at.place()?;
+        let from = if is_anon(&p) { p.ns.clone() } else { ns.clone() };
+        match from {
+            Some(from) => from.clone_tree(&p, flags & AT_RECURSIVE != 0, owner(&ns)),
+            None => Ok(MountNs::detached(again(at_or_fd(dfd, path, flags & AT_EMPTY_PATH != 0, flags & AT_SYMLINK_NOFOLLOW == 0)?)?, None)),
+        }
+    };
+    match one() { Ok(p) => place_fd(p, cloexec), Err(e) => e }
+}
+
+pub fn sys_move_mount(fdfd: i64, fpath: u64, tdfd: i64, tpath: u64, flags: u64) -> i64 {
+    // F_SYMLINKS, F_AUTOMOUNTS, F_EMPTY_PATH, T_SYMLINKS, T_AUTOMOUNTS, T_EMPTY_PATH
+    if flags & !0x77 != 0 { return EINVAL; }
+    let one = || -> Result<(), i64> {
+        let ns = may_mount()?;
+        let from = at_or_fd(fdfd, fpath, flags & 4 != 0, flags & 1 != 0)?;
+        from.node()?;
+        let to = at_or_fd(tdfd, tpath, flags & 0x40 != 0, flags & 0x10 != 0)?;
+        to.node()?;
+        let p = from.place()?;
+        let Some(tree) = p.ns.clone().filter(|n| n.anon) else {
+            let Some(ns) = ns else { return move_global(at_or_fd(fdfd, fpath, flags & 4 != 0, flags & 1 != 0)?, to) };
+            return ns.move_mount(p, &target(to)?);
+        };
+        // only the whole tree
+        if p.chain.len() != 1 { return Err(EINVAL); }
+        let now = match ns {
+            Some(ns) => ns.adopt(&tree, &target(to)?)?,
+            None => {
+                let on = target(to)?;
+                if on.ns.is_some() { return Err(EINVAL); }
+                let (path, parts) = (on.global_path(), tree.parts());
+                let mut done: Vec<String> = Vec::new();
+                if parts.is_empty() { return Err(EINVAL); }
+                for (rel, m) in parts {
+                    let t = vfs::normalize("/", &alloc::format!("{}{}", path, rel));
+                    if let Err(e) = vfs::mount_node(&t, m) { for t in done.iter().rev() { let _ = vfs::umount(t); } return Err(e); }
+                    done.push(t);
+                }
+                tree.emptied();
+                let r = mount::global_pos();
+                mount::walk_from(&r, (*r).clone(), &path, true, None)?.pos
+            }
+        };
+        // the descriptor goes on meaning the same mount
+        if flags & 4 != 0 { if let Ok(f) = get_fd(fdfd as u64) { let mut g = f.lock(); if g.at.as_ref().is_some_and(|a| is_anon(a)) { g.at = Some(Arc::new(now)); } } }
+        Ok(())
+    };
+    one().err().unwrap_or(0)
+}
+
+/// What fsopen begins: a filesystem with its options.
+struct FsCtx(spin::Mutex<Ctx>);
+struct Ctx { fst: String, source: String, opts: Vec<String>, ro: bool, made: Option<Arc<Mnt>>, done: bool, /** fspick: the mount to change */ of: Option<Pos> }
+impl crate::fs::devfile::DevFile for FsCtx {
+    fn label(&self) -> String { String::from("anon_inode:[fscontext]") }
+    // (messages of the filesystem: they are in the kernel's log)
+    fn read(&self, _: &mut [u8]) -> i64 { ENODATA }
+    fn any(&self) -> Option<&dyn core::any::Any> { Some(self) }
+}
+fn with_ctx(fd: u64, f: impl FnOnce(&mut Ctx) -> Result<i64, i64>) -> i64 {
+    let file = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
+    let d = match &file.lock().kind { crate::fs::file::FileKind::Dev(d) => d.clone(), _ => return EINVAL };
+    let Some(c) = d.any().and_then(|a| a.downcast_ref::<FsCtx>()) else { return EINVAL };
+    let r = f(&mut c.0.lock());
+    r.unwrap_or_else(|e| e)
+}
+
+pub fn sys_fsopen(name: u64, flags: u64) -> i64 {
+    if let Err(e) = may_mount() { return e; }
+    if flags & !1 != 0 { return EINVAL; }
+    let fst = match ustr(name) { Ok(s) => s, Err(e) => return e };
+    if !matches!(fst.as_str(), "proc" | "sysfs" | "devtmpfs" | "devpts" | "tmpfs" | "ramfs" | "mqueue" | "overlay" | "cgroup2" | "binfmt_misc" | "ext2" | "ext3" | "ext4" | "vfat" | "msdos" | "exfat" | "ntfs" | "ntfs3" | "iso9660") { return ENODEV; }
+    let c = Ctx { fst, source: String::new(), opts: Vec::new(), ro: false, made: None, done: false, of: None };
+    crate::fs::devfile::install(Arc::new(FsCtx(spin::Mutex::new(c))), 2 | if flags & 1 != 0 { crate::fs::file::O_CLOEXEC } else { 0 })
+}
+
+pub fn sys_fspick(dfd: i64, path: u64, flags: u64) -> i64 {
+    // CLOEXEC, SYMLINK_NOFOLLOW, NO_AUTOMOUNT, EMPTY_PATH
+    if flags & !15 != 0 { return EINVAL; }
+    let one = || -> Result<Pos, i64> { may_mount()?; at_or_fd(dfd, path, flags & 8 != 0, flags & 2 == 0)?.place() };
+    let p = match one() { Ok(p) => p, Err(e) => return e };
+    if !p.last().is_mount_root() { return EINVAL; }
+    let m = p.last().mnt.clone();
+    let c = Ctx { fst: m.fstype.clone(), source: m.source.clone(), opts: Vec::new(), ro: m.ro(), made: None, done: true, of: Some(p) };
+    crate::fs::devfile::install(Arc::new(FsCtx(spin::Mutex::new(c))), 2 | if flags & 1 != 0 { crate::fs::file::O_CLOEXEC } else { 0 })
+}
+
+pub fn sys_fsconfig(fd: u64, cmd: u64, key: u64, value: u64, aux: i64) -> i64 {
+    with_ctx(fd, |c| {
+        let k = opt_str(key)?;
+        match cmd {
+            // FSCONFIG_SET_FLAG
+            0 => { if k.is_empty() || value != 0 { return Err(EINVAL); } match k.as_str() { "ro" => c.ro = true, "rw" => c.ro = false, _ => c.opts.push(k) } }
+            // SET_STRING, SET_PATH, SET_PATH_EMPTY, SET_FD
+            1 | 3 | 4 | 5 => {
+                if k.is_empty() { return Err(EINVAL); }
+                let v = match cmd {
+                    5 => { get_fd(aux as u64)?; alloc::format!("/proc/self/fd/{}", aux) }
+                    1 => ustr(value)?,
+                    _ => { let at = at_or_fd(aux, value, cmd == 4, true)?; at.node()?; at.path }
+                };
+                match k.as_str() {
+                    "source" => c.source = v,
+                    // one layer at a time
+                    "lowerdir+" => {
+                        let v = v.replace(':', "\\:");
+                        match c.opts.iter_mut().find(|o| o.starts_with("lowerdir=")) { Some(o) => { o.push(':'); o.push_str(&v); } None => c.opts.push(alloc::format!("lowerdir={}", v)) }
+                    }
+                    _ => { let start = alloc::format!("{}=", k); c.opts.retain(|o| !o.starts_with(&start)); c.opts.push(alloc::format!("{}={}", k, v)); }
+                }
+            }
+            // CMD_CREATE, CMD_CREATE_EXCL
+            6 | 8 => {
+                if c.made.is_some() || c.done { return Err(EBUSY); }
+                let ns = may_mount()?;
+                c.made = Some(new_mnt(ns.as_deref(), &c.fst, &c.source, c.ro as u64, &c.opts.join(","), "a new mount")?);
+            }
+            // CMD_RECONFIGURE
+            7 => {
+                let Some(p) = c.of.clone() else { return if c.done { Ok(0) } else { Err(EINVAL) } };
+                let flags = p.last().mnt.flags() & !mount::RO | c.ro as u32;
+                let ns = may_mount()?;
+                if !is_anon(&p) && ns.is_none() { return Ok(vfs::set_mount_flags(&p.global_path(), flags).err().unwrap_or(0)); }
+                let of = if is_anon(&p) { p.ns.clone() } else { ns };
+                of.ok_or(EINVAL)?.remount(p, flags, false)?;
+            }
+            _ => return Err(-95),
+        }
+        Ok(0)
+    })
+}
+
+pub fn sys_fsmount(fd: u64, flags: u64, attr: u64) -> i64 {
+    if flags & !1 != 0 || attr & !0x2000ff != 0 { return EINVAL; }
+    let ns = match may_mount() { Ok(n) => n, Err(e) => return e };
+    with_ctx(fd, |c| {
+        let m = c.made.take().ok_or(EINVAL)?;
+        c.done = true;
+        m.flags.fetch_or(attr as u32 & mount::FLAGS, core::sync::atomic::Ordering::Relaxed);
+        Ok(place_fd(MountNs::detached(m, owner(&ns)), flags & 1 != 0))
+    })
+}
+
+pub fn sys_mount_setattr(dfd: i64, path: u64, flags: u64, attr: u64, size: u64) -> i64 {
+    if flags & !(AT_EMPTY_PATH | AT_NO_AUTOMOUNT | AT_RECURSIVE | AT_SYMLINK_NOFOLLOW) != 0 || size < 32 { return EINVAL; }
+    if size > 4096 { return E2BIG; }
+    let mut a = [0u64; 4];
+    for (i, x) in a.iter_mut().enumerate() { *x = match get(attr + i as u64 * 8) { Ok(v) => v, Err(e) => return e }; }
+    let one = || -> Result<(), i64> {
+        let ns = may_mount()?;
+        // (no maps of owners for a mount)
+        if (a[0] | a[1]) & !0x2000ff != 0 { return Err(EINVAL); }
+        let at = at_or_fd(dfd, path, flags & AT_EMPTY_PATH != 0, flags & AT_SYMLINK_NOFOLLOW == 0)?;
+        at.node()?;
+        let p = at.place()?;
+        if !p.last().is_mount_root() { return Err(EINVAL); }
+        let (set, clear, all) = (a[0] as u32 & mount::FLAGS, a[1] as u32 & mount::FLAGS, flags & AT_RECURSIVE != 0);
+        if set | clear == 0 { return Ok(()); }
+        if let Some(n) = if is_anon(&p) { p.ns.clone() } else { ns } { return n.setattr(p, set, clear, all); }
+        if p.ns.is_some() { return Err(EINVAL); }
+        let top = p.global_path();
+        let on: Vec<(String, u32)> = vfs::MOUNTS.lock().iter().filter(|m| m.target == top || all && mount::beneath(&m.target, &top).is_some()).map(|m| (m.target.clone(), m.mnt.flags() & !clear | set)).collect();
+        // the filesystems made at boot stay as they are
+        if on.is_empty() { return if set & mount::RO != 0 { Err(EBUSY) } else { Ok(()) }; }
+        for (t, f) in on { if f & mount::RO != 0 && has_writers(&t) { return Err(EBUSY); } vfs::set_mount_flags(&t, f)?; }
+        Ok(())
+    };
+    one().err().unwrap_or(0)
 }

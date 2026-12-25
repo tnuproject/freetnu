@@ -411,7 +411,9 @@ pub fn deliver(tf: &mut TrapFrame) -> bool {
             // signal(7): waits that never restart, whatever the handler asks for
             // (poll, select, nanosleep, epoll, sigtimedwait, semop, msgrcv, msgsnd)
             let never = !p.c32.on && matches!(tf.rax, 7 | 23 | 35 | 65 | 69 | 70 | 128 | 220 | 230 | 232 | 270 | 271 | 281 | 441);
-            if act.flags & SA_RESTART == 0 || in_suspend || never { tf.rip += 2; tf.rax = (-4i64) as u64; } // EINTR
+            // (io_uring_enter: what it submitted counts, not that it could not wait)
+            let sent = p.uring.entered.take().filter(|_| tf.rax == 426).map(|n| n as u64);
+            if sent.is_some() || act.flags & SA_RESTART == 0 || in_suspend || never { tf.rip += 2; tf.rax = sent.filter(|n| *n != 0).unwrap_or((-4i64) as u64); } // EINTR
         }
         let Some(space) = p.space.clone() else { return true };
         if p.c32.on {

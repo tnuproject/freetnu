@@ -45,10 +45,10 @@ notice.
 
 ## What is missing
 
-- Docker, Podman, and what needs netfilter or virtual network cards;
+- Docker has not been tried ([Podman](09-servers.md) works);
 - modules for the Linux kernel: VirtualBox as host, ZFS, DKMS;
 - KVM: FreeTNU runs in virtual machines, not as their host;
-- io_uring, eBPF, perf;
+- eBPF beyond filters for sockets and control groups, and perf;
 - the system itself on LUKS or LVM (other disks can be), and LVM's mirrors,
   snapshots and thin volumes;
 - printers.

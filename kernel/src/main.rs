@@ -243,12 +243,13 @@ extern "C" fn kmain() -> ! {
     vfs::init();
     for d in ["/dev", "/dev/shm", "/dev/pts", "/tmp", "/proc", "/run", "/sys"] { let _ = vfs::mkdir_p(d, 0o755, 0, 0); }
     crate::cgroup::init();
-    for (name, dev) in [("console", Device::Console), ("tty", Device::Console), ("tty0", Device::Console),
+    for (name, dev) in [("console", Device::Console), ("tty", Device::Tty), ("tty0", Device::Console),
         ("null", Device::Null), ("zero", Device::Zero), ("random", Device::Random), ("urandom", Device::Urandom), ("kmsg", Device::Kmsg),
         ("fb0", Device::Fb), ("kbd", Device::Kbd), ("full", Device::Full), ("tty1", Device::Vt(0)), ("tty2", Device::Vt(1)), ("tty3", Device::Vt(2)), ("tty4", Device::Vt(3)), ("tty5", Device::Vt(4)), ("tty6", Device::Vt(5)), ("tty7", Device::Vt(6)), ("tty8", Device::Vt(7)), ("tty9", Device::Vt(8)), ("tty10", Device::Vt(9)), ("tty11", Device::Vt(10)), ("tty12", Device::Vt(11)), ("ptmx", Device::Ptmx)] {
         let _ = vfs::create(&alloc::format!("/dev/{}", name), Kind::Dev(dev), 0o666, 0, 0);
     }
     if drivers::gfxtest::enabled() { let _ = vfs::create("/dev/gfxtest", Kind::Dev(Device::GfxTest), 0o666, 0, 0); }
+    *vfs::DEVICES.lock() = vfs::lookup("/dev", true).ok();
     // for a devpts mounted elsewhere, whose /dev/ptmx is a link to it
     let _ = vfs::create("/dev/pts/ptmx", Kind::Dev(Device::Ptmx), 0o666, 0, 0);
     if let Ok(n) = vfs::lookup("/dev/shm", true) {

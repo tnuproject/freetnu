@@ -134,7 +134,7 @@ pub fn send(n: &mut NetState, id: usize, data: &[u8], to: Option<&[u8]>, fds: Ve
     let Some(peer) = n.sockets.get_mut(&target) else { return Err(if stype == SOCK_DGRAM { ECONNREFUSED } else { EPIPE }) };
     if peer.shut_rd || peer.peer_closed && stype != SOCK_DGRAM { return Err(EPIPE); }
     if stype == SOCK_STREAM {
-        let space = STREAM_CAP.saturating_sub(peer.stream.len());
+        let space = STREAM_CAP.max(peer.want).saturating_sub(peer.stream.len());
         if space == 0 { return Err(EAGAIN); }
         let k = space.min(data.len());
         let at = peer.stream_read + peer.stream.len() as u64;
@@ -167,17 +167,20 @@ pub fn recv(n: &mut NetState, id: usize, buf: &mut [u8], flags: u32) -> Result<R
             if so.peer.is_none() { return Err(ENOTCONN); }
             return Err(EAGAIN);
         }
-        let mut k = buf.len().min(so.stream.len());
+        let skip = if peek { so.peek_off.unwrap_or(0) } else { 0 };
+        if skip >= so.stream.len() { return Err(EAGAIN); }
+        let mut k = buf.len().min(so.stream.len() - skip);
         // descriptors come with the bytes they were sent with, not with those
         // before; one call takes those of one message and stops at its end
         let with_fds = match so.unix_fds.front() {
-            Some(&(start, end, _)) if start < so.stream_read + k as u64 => { k = k.min((end - so.stream_read) as usize); k > 0 }
+            Some(&(start, end, _)) if skip == 0 && start < so.stream_read + k as u64 => { k = k.min((end - so.stream_read) as usize); k > 0 }
             _ => false,
         };
         // and one call never mixes the bytes of two senders, if it is to tell
         let cred = if so.passcred { so.unix_creds.front().copied() } else { None };
-        if let Some((end, _)) = cred { k = k.min((end - so.stream_read) as usize); }
-        for (i, b) in so.stream.iter().take(k).enumerate() { buf[i] = *b; }
+        if let Some((end, _)) = cred.filter(|_| skip == 0) { k = k.min((end - so.stream_read) as usize); }
+        for (i, b) in so.stream.iter().skip(skip).take(k).enumerate() { buf[i] = *b; }
+        so.looked(k, peek);
         let mut fds = Vec::new();
         if !peek {
             so.stream.drain(..k);
@@ -210,12 +213,13 @@ pub fn poll(n: &NetState, id: usize) -> u16 {
         _ => {}
     }
     if so.stype == SOCK_STREAM {
-        if !so.stream.is_empty() || so.peer_closed || so.shut_rd { r |= POLLIN; }
+        if so.stream.len() >= so.lowat || so.peer_closed || so.shut_rd { r |= POLLIN; }
+        if so.want != 0 && (so.stream.len() >= so.want || so.peer_closed || so.shut_rd || !so.unix_fds.is_empty()) { r |= crate::fs::file::POLL_ALL; }
         if so.peer_closed { r |= crate::fs::file::POLLRDHUP; }
         // half-closed by the peer: no hang-up while we can still answer
         if so.peer_closed && (so.peer.is_none() || so.shut_wr) { r |= POLLHUP; }
         match so.peer.and_then(|p| n.sockets.get(&p)) {
-            Some(p) if p.stream.len() < STREAM_CAP => r |= POLLOUT,
+            Some(p) if p.stream.len() < STREAM_CAP.max(p.want) => r |= POLLOUT,
             None if so.state == SoState::Connected => r |= POLLHUP | POLLOUT,
             _ => {}
         }

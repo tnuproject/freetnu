@@ -39,13 +39,15 @@ pub static KEEPALIVE_PROBES: Var = Var::new(9);
 pub static FIN_TIMEOUT: Var = Var::new(60);
 /// Are programs, libraries, stacks and heaps put at random places? (0: no)
 pub static RANDOMIZE: Var = Var::new(2);
+/// io_uring: 0 for everybody, 1 for the superuser, 2 for nobody.
+pub static IO_URING_DISABLED: Var = Var::new(0);
 /// Ephemeral ports, low << 16 | high (one value: both change at once).
 static PORT_RANGE: Var = Var::new(32768 << 16 | 60999);
 pub fn port_range() -> (u16, u16) { let v = PORT_RANGE.get(); ((v >> 16) as u16, v as u16) }
 
 /// path below /proc/sys, value, least, most (0: half of the memory). The
 /// index is the attribute id - 2000.
-static VARS: [(&str, &Var, u64, u64); 9] = [
+static VARS: [(&str, &Var, u64, u64); 10] = [
     ("kernel/sched_timeslice_ms", &TIMESLICE, 1, 1000),
     ("kernel/sched_wakeup_granularity_ms", &WAKEUP, 0, 1000),
     ("vm/dirty_background_bytes", &DIRTY_BYTES, 1 << 20, 0),
@@ -55,6 +57,7 @@ static VARS: [(&str, &Var, u64, u64); 9] = [
     ("net/ipv4/tcp_keepalive_probes", &KEEPALIVE_PROBES, 1, 127),
     ("net/ipv4/tcp_fin_timeout", &FIN_TIMEOUT, 1, 3600),
     ("kernel/randomize_va_space", &RANDOMIZE, 0, 2),
+    ("kernel/io_uring_disabled", &IO_URING_DISABLED, 0, 2),
 ];
 /// Values that never change: 2010.. to 2089.
 const FIXED_ID: u16 = 2010;
@@ -65,6 +68,10 @@ const FILTER_ID: u16 = 2092;
 const FORWARD_ID: u16 = 2094;
 const NAT_ID: u16 = 2095;
 const PING_ID: u16 = 2096;
+/// connections (net/ct.rs): all of them, how many, how many at most
+const CONNS_ID: u16 = 2097;
+const CONN_COUNT_ID: u16 = 2098;
+const CONN_MAX_ID: u16 = 2099;
 /// kthread_test.rs: the self-test of kernel threads and sleeps
 const KTEST_ID: u16 = 2093;
 
@@ -118,6 +125,10 @@ pub fn init() {
     // the rules tell an intruder what is worth trying: root only
     file("/proc/net/filter", FILTER_ID, 0o600);
     file("/proc/net/nat", NAT_ID, 0o600);
+    file("/proc/net/nf_conntrack", CONNS_ID, 0o400);
+    let _ = vfs::mkdir_p("/proc/sys/net/netfilter", 0o555, 0, 0);
+    file("/proc/sys/net/netfilter/nf_conntrack_count", CONN_COUNT_ID, 0o444);
+    file("/proc/sys/net/netfilter/nf_conntrack_max", CONN_MAX_ID, 0o644);
     file("/proc/sys/net/ipv4/ip_forward", FORWARD_ID, 0o644);
     file("/proc/sys/net/ipv4/ping_group_range", PING_ID, 0o644);
     file("/proc/sys/kernel/kthread_test", KTEST_ID, 0o600);
@@ -133,15 +144,21 @@ pub fn attr_read(id: u16) -> String {
     match id {
         PROFILE_ID => format!("{}\n", PROFILES[PROFILE.load(Ordering::Relaxed)].name),
         PORTS_ID => { let (a, b) = port_range(); format!("{}\t{}\n", a, b) }
-        PING_ID => { let (a, b) = crate::net::with_mine(|n| n.ping_groups); format!("{}\t{}\n", a, b) }
+        PING_ID => { let (a, b) = crate::net::with_mine(|n| n.ping_groups); let v = |g| crate::proc::cred::view_id(g, true); if a > b { String::from("1\t0\n") } else { format!("{}\t{}\n", v(a), v(b)) } }
         FILTER_ID => crate::net::filter::text(),
         NAT_ID => crate::net::nat::text(),
+        CONNS_ID => crate::net::with_mine(|n| crate::net::ct::text(n)),
+        CONN_COUNT_ID => format!("{}\n", crate::net::with_mine(|n| n.ct.len())),
+        CONN_MAX_ID => format!("{}\n", crate::net::ct::MAX.load(Ordering::Relaxed)),
         FORWARD_ID => format!("{}\n", crate::net::conf::read(crate::net::conf::id(false, 0, crate::net::conf::ALL)).unwrap_or(0)),
         KTEST_ID => crate::kthread_test::read(),
         FIXED_ID..PROFILE_ID => FIXED.lock().get((id - FIXED_ID) as usize).cloned().unwrap_or_default(),
         _ => VARS.get((id - 2000) as usize).map(|v| format!("{}\n", v.1.get())).unwrap_or_default(),
     }
 }
+
+/// Settings each network namespace has of its own: who runs it may change them.
+pub fn of_network(id: u16) -> bool { matches!(id, FORWARD_ID | PING_ID) }
 
 pub fn attr_write(id: u16, data: &[u8]) -> i64 {
     if id == FILTER_ID { return crate::net::filter::replace(data); }
@@ -150,12 +167,15 @@ pub fn attr_write(id: u16, data: &[u8]) -> i64 {
     if (FIXED_ID..PROFILE_ID).contains(&id) { return EPERM; }
     let Ok(s) = core::str::from_utf8(data) else { return EINVAL };
     let s = s.trim();
+    if of_network(id) && !crate::syscall::net_admin() { return EPERM; }
     let ok = match id {
         PROFILE_ID => set_profile(s),
+        CONN_MAX_ID => match s.parse::<usize>() { Ok(v @ 64..=4_194_304) => { crate::net::ct::MAX.store(v, Ordering::Relaxed); true } _ => false },
+        CONNS_ID | CONN_COUNT_ID => return EPERM,
         FORWARD_ID => match s { "0" | "1" => { crate::net::with_mine(|n| crate::net::conf::set_forward(n, s == "1")); true } _ => false },
         PING_ID => {
             // (the wrong way round: nobody)
-            let v: Vec<Option<u32>> = s.split_whitespace().map(|w| w.parse().ok()).collect();
+            let v: Vec<Option<u32>> = s.split_whitespace().map(|w| w.parse().ok().and_then(|g| crate::proc::cred::real_id(g, true))).collect();
             match v[..] { [Some(a), Some(b)] => { crate::net::with_mine(|n| n.ping_groups = if a > b { (1, 0) } else { (a, b) }); true } _ => false }
         }
         PORTS_ID => {

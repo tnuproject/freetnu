@@ -23,6 +23,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -220,7 +221,28 @@ static void t_wait_mask(void) {
     struct pollfd q = { p[0], POLLIN, 0 }; struct timespec z = { 0, 0 };
     CHECK(syscall(SYS_ppoll, &q, 1L, &z, &none, 4L) == -1 && errno == EINVAL);
 }
+/* a jump into data ends the program (it was tried again and again, for ever) */
+static void t_jump_data(void) {
+    static char data[4096] = { (char)0xc3 };
+    pid_t c = fork(); int st = 0;
+    if (!c) { void (*f)(void); void *d = data; memcpy(&f, &d, sizeof f); alarm(5); f(); _exit(0); }
+    CHECK(waitpid(c, &st, 0) == c && WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV);
+    signal(SIGSEGV, on_sig);
+}
+/* pwrite to a file opened with O_APPEND goes to its end; the limit of a file's size */
+static void t_file_ends(void) {
+    char b[16] = ""; int f = open("/tmp/ends", O_RDWR | O_CREAT | O_TRUNC | O_APPEND, 0600);
+    CHECK(f >= 0 && write(f, "abc", 3) == 3 && pwrite(f, "def", 3, 0) == 3 && pread(f, b, 16, 0) == 6 && !memcmp(b, "abcdef", 6));
+    struct rlimit was, r; CHECK(!getrlimit(RLIMIT_FSIZE, &was)); r = was; r.rlim_cur = 8; CHECK(!setrlimit(RLIMIT_FSIZE, &r));
+    signal(SIGXFSZ, on_sig); hits = 0;
+    CHECK(write(f, "ghij", 4) == 2 && hits == 0);
+    CHECK(write(f, "k", 1) == -1 && errno == EFBIG && hits == 1);
+    CHECK(ftruncate(f, 9) == -1 && errno == EFBIG && hits == 2 && !ftruncate(f, 7) && lseek(f, 0, SEEK_END) == 7);
+    CHECK(!setrlimit(RLIMIT_FSIZE, &was) && write(f, "ghij", 4) == 4);
+    close(f); unlink("/tmp/ends");
+}
 static const struct { const char *n; void (*f)(void); } T[] = {
+    { "jump-data", t_jump_data }, { "file-ends", t_file_ends },
     { "pdeath-chain", t_pdeath_chain }, { "exit-chain", t_exit_chain }, { "exit-signal", t_exit_signal }, { "deep-tree", t_deep_tree },
     { "bind-loop", t_bind_loop }, { "zombie-mount", t_zombie_mount }, { "ctrunc", t_ctrunc }, { "fd-nest", t_fd_nest },
     { "epoll-nest", t_epoll_nest }, { "wait-mask", t_wait_mask },

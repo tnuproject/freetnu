@@ -10,8 +10,10 @@
 .Nm
 .Op Fl 46nq
 .Op Fl c Ar count
+.Op Fl I Ar interface
 .Op Fl i Ar interval
 .Op Fl s Ar size
+.Op Fl t Ar ttl
 .Op Fl W Ar timeout
 .Op Fl w Ar deadline
 .Ar host
@@ -63,6 +65,8 @@ requests.
 Without the option
 .Nm
 goes on until it is interrupted.
+.It Fl I Ar interface
+Send through this network interface only.
 .It Fl i Ar interval
 Wait
 .Ar interval
@@ -76,7 +80,9 @@ Print only the first line and the summary.
 Send
 .Ar size
 bytes of data after the ICMP header.
-The default is 56, the maximum 1400.
+The default is 56, the maximum 65507.
+.It Fl t Ar ttl
+How many routers a packet may pass, from 1 to 255; usually 64.
 .It Fl W Ar timeout
 Wait
 .Ar timeout
