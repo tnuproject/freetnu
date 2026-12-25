@@ -238,6 +238,7 @@ fn asus_key(code: u32) {
 
 // ------------------------------------------------------------------ batteries
 
+#[derive(Clone)]
 struct Bif { mwh: bool, design: u64, full: u64, tech: u64, design_mv: u64, cycles: Option<u64>, model: String, serial: String, oem: String }
 
 fn text(o: &Object) -> String {
@@ -290,8 +291,32 @@ fn bst(path: &str) -> Option<Bst> {
 
 fn present(path: &str) -> bool { aml::eval_int(&format!("{}._STA", path)).map_or(true, |s| s & 0x10 != 0) }
 
-/// The values of a battery, by field index (see BAT_NAMES)
+/// The values of a battery, by field index (see BAT_NAMES).
+///
+/// Asking the firmware takes many slow accesses to the embedded controller,
+/// tens of milliseconds, and nothing else runs meanwhile; and who shows the
+/// battery reads twenty files one after the other. So an answer is good for
+/// two seconds, and until something changes the design data for a minute.
 fn battery(i: usize) -> Vec<(String, String)> {
+    let now = crate::arch::pit::uptime_ms();
+    if let Some((t, v)) = VALUES.lock().get(&i) { if now < t + 2000 || aml::busy() { return v.clone(); } }
+    let v = ask_battery(i);
+    VALUES.lock().insert(i, (now, v.clone()));
+    v
+}
+static VALUES: Mutex<alloc::collections::BTreeMap<usize, (u64, Vec<(String, String)>)>> = Mutex::new(alloc::collections::BTreeMap::new());
+static DESIGN: Mutex<alloc::collections::BTreeMap<String, (u64, Bif)>> = Mutex::new(alloc::collections::BTreeMap::new());
+static MAINS: Mutex<alloc::collections::BTreeMap<usize, (u64, Option<bool>)>> = Mutex::new(alloc::collections::BTreeMap::new());
+
+fn design(path: &str) -> Option<Bif> {
+    let now = crate::arch::pit::uptime_ms();
+    if let Some((t, b)) = DESIGN.lock().get(path) { if now < t + 60_000 { return Some(b.clone()); } }
+    let b = bif(path)?;
+    DESIGN.lock().insert(path.into(), (now, b.clone()));
+    Some(b)
+}
+
+fn ask_battery(i: usize) -> Vec<(String, String)> {
     let (path, mwh) = {
         let g = FOUND.lock();
         let Some(f) = g.as_ref() else { return Vec::new() };
@@ -303,7 +328,7 @@ fn battery(i: usize) -> Vec<(String, String)> {
     v.push(("TYPE".into(), "Battery".into()));
     v.push(("PRESENT".into(), if pres { "1" } else { "0" }.into()));
     if !pres { v.push(("STATUS".into(), "Unknown".into())); return v; }
-    let info = bif(&path);
+    let info = design(&path);
     let st = bst(&path);
     let full = info.as_ref().map_or(0, |b| b.full);
     let status = match &st {
@@ -370,7 +395,11 @@ pub fn power_source() -> i32 {
 
 fn ac_online(i: usize) -> Option<bool> {
     let path = FOUND.lock().as_ref()?.ac.get(i)?.clone();
-    aml::eval_int(&format!("{}._PSR", path)).map(|v| v != 0)
+    let now = crate::arch::pit::uptime_ms();
+    if let Some((t, v)) = MAINS.lock().get(&i) { if now < t + 1000 || aml::busy() { return *v; } }
+    let v = aml::eval_int(&format!("{}._PSR", path)).map(|v| v != 0);
+    MAINS.lock().insert(i, (now, v));
+    v
 }
 
 // ------------------------------------------------------------------ files
@@ -472,6 +501,9 @@ fn handle_notify(path: &str, v: u64) {
             _ => {}
         }
     } else if is_bat {
+        VALUES.lock().clear();
+        DESIGN.lock().clear();
+        MAINS.lock().clear();
         mains_changed();
         supplies_changed();
     } else {
@@ -483,7 +515,7 @@ fn handle_notify(path: &str, v: u64) {
 pub fn poll() {
     if !ACTIVE.load(Ordering::Relaxed) { return; }
     let now = crate::arch::pit::uptime_ms();
-    if now.saturating_sub(LAST_POLL.load(Ordering::Relaxed)) < 200 { return; }
+    if now.saturating_sub(LAST_POLL.load(Ordering::Relaxed)) < 200 || aml::busy() { return; }
     if BUSY.swap(true, Ordering::Acquire) { return; }
     LAST_POLL.store(now, Ordering::Relaxed);
     // EC queries (_Qxx): hotkeys, lid, AC/battery changes on most laptops

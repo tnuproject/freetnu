@@ -19,7 +19,7 @@ pub const S_IFBLK: u32 = 0o060000;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Device {
     /// virtual terminal tty1..tty6 (0-based)
-    Vt(u8), Console, Null, Zero, Random, Kmsg, Fb, Kbd, Full, Tun, Uhid, Rfkill, /// /dev/mapper/control (drivers::block::dm)
+    Vt(u8), Console, Null, Zero, Random, Urandom, Kmsg, Fb, Kbd, Full, Tun, Uhid, Rfkill, /// /dev/mapper/control (drivers::block::dm)
     DmControl, Blk(u16), BootFile(u8), Input(u8), Ptmx, PtyM(u16), Pts(u16), Dri, Card(u8),
     /// NVIDIA's driver: 255 /dev/nvidiactl, 254 /dev/nvidia-modeset, n /dev/nvidiaN
     Nvidia(u8),
@@ -41,6 +41,8 @@ pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Cmdline, Mounts, Pci, Loa
     PidMountinfo(u32), SysvMsg, Locks, PidLimits(u32), PidOom(u32), PidCgroup(u32), PidStatm(u32), PidChildren(u32), PidIo(u32), PidAuxZero(u32), /** how readily the memory killer takes it (-1000 never, 1000 first), the old scale */ PidOomAdj(u32), PidOomOld(u32), PidFdInfo(u32, u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32),
     /// an attribute of /sys/class/net/<interface index>
     NetAttr(u32, u8),
+    /// a setting of an interface (net::conf)
+    NetConf(u32),
     /// /proc/sys/debug/exception-trace
     FaultTrace }
 
@@ -57,6 +59,8 @@ pub enum Kind {
     /// Regular file kept in shared pages (memfd, /dev/shm, RAM files mapped
     /// MAP_SHARED): every mapping sees the same memory.
     Shm(Arc<crate::mm::shm::ShmObj>),
+    /// A namespace that was given a name (mount --bind /proc/PID/ns/net FILE).
+    Ns(Arc<dyn super::devfile::DevFile>),
 }
 
 pub struct Inner {
@@ -160,7 +164,7 @@ impl Node {
     pub fn is_dir(&self) -> bool { matches!(self.inner.lock().kind, Kind::Dir(_)) }
     pub fn type_bits(&self) -> u32 {
         match self.inner.lock().kind {
-            Kind::File(_) | Kind::Proc(_) | Kind::Shm(_) => S_IFREG,
+            Kind::File(_) | Kind::Ns(_) | Kind::Proc(_) | Kind::Shm(_) => S_IFREG,
             Kind::Dir(_) => S_IFDIR,
             Kind::Dev(Device::Blk(_)) => S_IFBLK,
             Kind::Dev(Device::BootFile(_)) | Kind::Dev(Device::Attr(_)) => S_IFREG,
@@ -450,6 +454,7 @@ fn lookup_depth(abs: &str, follow: bool, depth: u32) -> Result<Arc<Node>, i64> {
 /// Entry `name` of directory `dir` (/proc/<pid> is made on the spot).
 pub fn child(dir: &Arc<Node>, name: &str) -> Option<Arc<Node>> {
     if dir.ino == PROC_ROOT_INO.load(Ordering::Relaxed) { if let Some(n) = super::procfs::dynamic(name) { return Some(n); } }
+    if let Some(v6) = super::procfs::conf_dir(dir.ino) { return super::procfs::conf(v6, name); }
     super::overlay::enter(dir);
     let g = dir.inner.lock();
     if g.loaded { return match &g.kind { Kind::Dir(m) => m.get(name).cloned(), _ => None }; }
@@ -669,6 +674,7 @@ pub fn unlink_in(dir: &Arc<Node>, name: &str, want_dir: bool) -> Result<(), i64>
         ni.nlink == 0
     };
     if gone { crate::fs::diskroot::orphan(&node); }
+    super::mount::deleted(dir, name, &node, gone);
     Ok(())
 }
 

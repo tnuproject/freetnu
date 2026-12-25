@@ -246,7 +246,7 @@ pub fn may_signal(me: &Process, t: &Process, sig: u32) -> bool {
 /// passed to a more privileged program must not gain its rights.
 pub struct MapFile { pub what: MapKind, ns: UserNsRef, cred: Cred, uid: u32, gid: u32, opener: UserNsRef }
 #[derive(Clone, Copy, PartialEq)]
-pub enum MapKind { Uid, Gid, Setgroups, /** the name of a thread */ Comm(u32), /** oom_score_adj, oom_adj */ OomAdj(u32, bool), /** log faults that programs handle */ FaultTrace }
+pub enum MapKind { Uid, Gid, Setgroups, /** the name of a thread */ Comm(u32), /** oom_score_adj, oom_adj */ OomAdj(u32, bool), /** log faults that programs handle */ FaultTrace, /** a setting of an interface */ NetConf(u32) }
 
 impl MapFile {
     pub fn open(what: MapKind, pid: u32) -> Option<MapFile> {
@@ -282,6 +282,10 @@ impl MapFile {
         }
         if self.what == MapKind::FaultTrace { crate::trap::TRACE_FAULTS.store(data.first() == Some(&b'1'), Ordering::Relaxed); return data.len() as i64; }
         if off != 0 || data.len() >= 4096 { return -22; }
+        if let MapKind::NetConf(id) = self.what {
+            let r = match core::str::from_utf8(data) { Ok(t) => crate::net::conf::write(id, t), Err(_) => -22 };
+            return if r < 0 { r } else { data.len() as i64 };
+        }
         let Ok(text) = core::str::from_utf8(data) else { return -22 };
         let Some(u) = &self.ns else { return -1 }; // the initial namespace's are fixed
         let r = if self.what == MapKind::Setgroups { self.set_groups(u, text.trim()) } else { self.set_map(u, text) };

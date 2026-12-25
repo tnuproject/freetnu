@@ -161,7 +161,7 @@ fn excluded(path: &str, skip: &[String]) -> bool {
 fn kept(k: &Kind) -> bool {
     match k {
         Kind::Dir(_) | Kind::File(_) | Kind::Symlink(_) | Kind::Shm(_) => true,
-        Kind::Dev(_) | Kind::Proc(_) | Kind::Socket(_) | Kind::Fifo(_) => false,
+        Kind::Dev(_) | Kind::Proc(_) | Kind::Socket(_) | Kind::Fifo(_) | Kind::Ns(_) => false,
     }
 }
 
@@ -229,7 +229,7 @@ fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, ski
             }
             Kind::Symlink(t) => header(out, tp, b'2', 0o777, g.uid, g.gid, 0, g.mtime, t),
             // not `_`: a new kind of node must not be left out in silence
-            Kind::Dev(_) | Kind::Proc(_) | Kind::Socket(_) | Kind::Fifo(_) => {}
+            Kind::Dev(_) | Kind::Proc(_) | Kind::Socket(_) | Kind::Fifo(_) | Kind::Ns(_) => {}
         }
     }
 }
@@ -549,7 +549,7 @@ fn commit(dev: usize, g: u64) -> Option<i64> {
                     body.extend_from_slice(d);
                 }
             }
-            Kind::Dev(_) | Kind::Proc(_) | Kind::Socket(_) | Kind::Fifo(_) => {}
+            Kind::Dev(_) | Kind::Proc(_) | Kind::Socket(_) | Kind::Fifo(_) | Kind::Ns(_) => {}
         }
     }
     for (p, a) in &links { body.push(OP_LINK); put_str(&mut body, p); put_str(&mut body, a); }

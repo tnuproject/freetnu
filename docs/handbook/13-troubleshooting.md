@@ -51,6 +51,18 @@ there means that its loader is missing: programs built with glibc need
 the kernel does not have yet: please report it, with the output of
 `ktrace PROGRAM`.
 
+## The computer stopped answering
+
+What the kernel says is written to `/var/log/kernel.log` every five seconds. If
+the computer had to be switched off, the messages of the time before are in
+`/var/log/kernel.log.1` after the next start:
+
+    sudo tail -n 50 /var/log/kernel.log.1
+
+Lines with `lockup:` name the part of the kernel that kept everything else
+waiting. If it happens with an NVIDIA card, start once with `nvidia=off` (boot
+menu, Edit) to see whether it is the card.
+
 ## Reporting a problem
 
     sudo tnu-report

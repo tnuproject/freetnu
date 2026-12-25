@@ -40,6 +40,9 @@ zig cc -target x86_64-linux-musl $cflags "$here/cgroup.c" -o "$out/bin/cgroup"
 zig cc -target x86_64-linux-musl $cflags "$here/kmodns.c" -o "$out/bin/kmodns"
 zig cc -target x86_64-linux-musl $cflags "$here/ksleep.c" -o "$out/bin/ksleep"
 zig cc -target x86_64-linux-musl $cflags "$here/steamreg.c" -o "$out/bin/steamreg64"
+zig cc -target x86_64-linux-musl $cflags "$here/altstack.c" -o "$out/bin/altstack"
+zig cc -target x86_64-linux-musl $cflags "$here/bpf.c" -o "$out/bin/bpf"
+zig cc -target x86_64-linux-musl $cflags "$here/openat2.c" -o "$out/bin/openat2"
 zig cc -target x86_64-linux-musl $cflags "$here/camera.c" -o "$out/bin/camera"
 zig cc -target x86_64-linux-musl $cflags "$here/mic.c" -lm -o "$out/bin/mic"
 zig cc -target x86-linux-musl $cflags "$here/steamreg.c" -o "$out/bin/steamreg32"
@@ -55,5 +58,5 @@ zig cc -target x86_64-linux-musl $cflags "$here/unixend.c" -o "$out/bin/unixend"
 # driver images for tests/qemu/kmod.txt, linked for the kernel built last
 sh "$here/../kmod/build.sh" "$out" > /dev/null
 rm -f "$out/progs.img"
-"$mke2fs" -q -t ext2 -d "$out/bin" "$out/progs.img" 64M
+"$mke2fs" -q -t ext2 -d "$out/bin" "$out/progs.img" 128M
 echo "$out/progs.img"

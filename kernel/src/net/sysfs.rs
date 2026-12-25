@@ -29,6 +29,7 @@ pub fn sync() {
         let parent = match (pci, i.kind) {
             (Some((b, d, f)), _) => format!("/sys/devices/pci0000:00/0000:{:02x}:{:02x}.{}", b, d, f),
             (None, IfKind::Loopback) => String::from("/sys/devices/virtual"),
+            _ if i.driver.virt().is_some() => String::from("/sys/devices/virtual"),
             _ => String::from("/sys/devices/platform"),
         };
         (i.index, i.name.clone(), i.kind, pci.is_some(), parent)
@@ -67,6 +68,13 @@ pub fn sync() {
     }
 }
 
+/// ... if interfaces came or went since.
+pub fn sync_if_changed() {
+    let now: Vec<(u32, String)> = super::with(|n| n.ifs.iter().map(|i| (i.index, i.name.clone())).collect());
+    let same = { let s = SHOWN.lock(); s.len() == now.len() && now.iter().all(|x| s.iter().any(|y| y.0 == x.0 && y.1 == x.1)) };
+    if !same { sync(); }
+}
+
 /// Contents of one attribute; None when the interface is gone.
 pub fn read(idx: u32, attr: u8) -> Option<String> {
     super::with(|n| {
@@ -87,13 +95,14 @@ pub fn read(idx: u32, attr: u8) -> Option<String> {
             "duplex" => String::from(if lo || !running(i) { "unknown\n" } else { "full\n" }),
             "flags" => format!("{:#x}\n", super::ioctl::linux_flags(i)),
             "ifalias" => String::new(),
-            "ifindex" | "iflink" => format!("{}\n", i.index),
+            "ifindex" => format!("{}\n", i.index),
+            "iflink" => format!("{}\n", if i.driver.peer() != 0 { i.driver.peer() } else { i.index }),
             "mtu" => format!("{}\n", i.mtu),
             "name_assign_type" => String::from("4\n"),
             "operstate" => String::from(if lo { "unknown\n" } else if !up || !running(i) { "down\n" } else { "up\n" }),
             "speed" => if lo || !running(i) { String::from("-1\n") } else { format!("{}\n", i.driver.speed_mbps()) },
             "tx_queue_len" => String::from("1000\n"),
-            "type" => String::from(if lo { "772\n" } else { "1\n" }),
+            "type" => String::from(if lo { "772\n" } else if i.kind == IfKind::Tun { "65534\n" } else { "1\n" }),
             "uevent" => format!("{}INTERFACE={}\nIFINDEX={}\n", if i.kind == IfKind::Wlan { "DEVTYPE=wlan\n" } else { "" }, i.name, i.index),
             _ => String::from("0\n"),
         })

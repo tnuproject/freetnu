@@ -36,10 +36,18 @@ pub trait NetDriver: Send {
     fn set_promisc(&mut self, _on: bool) {}
     /// Can it have this MTU? (The driver then uses it.)
     fn set_mtu(&mut self, _mtu: usize) -> bool { true }
+    /// An interface without a device (virt.rs): its kind.
+    fn virt(&self) -> Option<&'static str> { None }
+    /// Its other end is no more: it goes too.
+    fn gone(&self) -> bool { false }
+    /// The number of the interface at the other end.
+    fn peer(&self) -> u32 { 0 }
+    fn set_index(&mut self, _index: u32) {}
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum IfKind { Loopback, Ether, Wlan }
+pub enum IfKind { Loopback, Ether, Wlan, /// IP packets as they are (/dev/net/tun)
+    Tun }
 
 #[derive(Default, Clone, Copy)]
 pub struct IfStats { pub ipackets: u64, pub opackets: u64, pub ibytes: u64, pub obytes: u64, pub ierrors: u64, pub oerrors: u64, pub idrops: u64, pub odrops: u64 }
@@ -67,12 +75,16 @@ pub struct Ifnet {
     pub rs_sent: u32,
     pub rs_next: u64,
     pub wlan: Option<alloc::boxed::Box<super::wlan::Vap>>,
+    /// The bridge it is a port of, or 0.
+    pub master: u32,
+    pub bridge: Option<Box<super::virt::Bridge>>,
+    pub conf: super::conf::Conf,
 }
 
 impl Ifnet {
     pub fn new(name: &str, mac: [u8; 6], mtu: usize, flags: u32, driver: Box<dyn NetDriver>) -> Ifnet {
         let kind = if flags & IFF_LOOPBACK != 0 { IfKind::Loopback } else { IfKind::Ether };
-        Ifnet { index: 0, name: String::from(name), mac, mtu, flags, kind, v4: Vec::new(), v6: Vec::new(), driver, stats: IfStats::default(), rs_sent: 0, rs_next: 0, wlan: None }
+        Ifnet { index: 0, name: String::from(name), mac, mtu, flags, kind, v4: Vec::new(), v6: Vec::new(), driver, stats: IfStats::default(), rs_sent: 0, rs_next: 0, wlan: None, master: 0, bridge: None, conf: Default::default() }
     }
 
     pub fn primary4(&self) -> Option<[u8; 4]> { self.v4.first().map(|a| a.addr) }
@@ -109,9 +121,14 @@ impl NetDriver for Loopback {
 
 impl NetState {
     pub fn attach(&mut self, mut ifp: Ifnet) -> u32 {
-        let idx = self.ifs.iter().map(|i| i.index).max().unwrap_or(0) + 1;
+        // (one that comes from another network keeps its number if it can; the
+        // number of one that is gone is not given again)
+        let idx = if ifp.index != 0 && self.ifp(ifp.index).is_none() { ifp.index } else { self.last_index + 1 };
+        self.last_index = self.last_index.max(idx);
         ifp.index = idx;
-        if ifp.kind != IfKind::Loopback { ifp.flags |= IFF_BROADCAST | IFF_MULTICAST; }
+        ifp.driver.set_index(idx);
+        ifp.conf = self.conf_default;
+        if ifp.kind != IfKind::Loopback && ifp.kind != IfKind::Tun { ifp.flags |= IFF_BROADCAST | IFF_MULTICAST; }
         self.ifs.push(ifp);
         idx
     }
@@ -134,21 +151,26 @@ impl NetState {
         if up && !was && i.kind == IfKind::Loopback {
             let (no4, no6) = (i.v4.is_empty(), i.v6.is_empty());
             if no4 { self.add_addr4(idx, [127, 0, 0, 1], 8); }
-            if no6 { self.add_addr6(idx, addr::LOOPBACK6, 128, 0); }
+            if no6 && !self.ifp(idx).is_some_and(|i| i.no_v6()) { self.add_addr6(idx, addr::LOOPBACK6, 128, 0); }
             return;
         }
-        if up && !was && i.kind != IfKind::Loopback {
-            // IPv6 link-local address + router solicitation (SLAAC)
-            let ll = addr::link_local(&i.mac);
-            if !i.v6.iter().any(|a| a.addr == ll) { i.v6.push(super::iface::Addr6 { addr: ll, prefix: 64, flags: 0, valid_until: 0 }); }
-            i.rs_sent = 0; i.rs_next = super::now_ms() + 50;
-            self.routes.add6([0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 64, None, idx, 256);
-        }
+        if up && !was { self.begin_v6(idx); }
+        if up && !was { if let Some((ip, true)) = self.ifp(idx).and_then(|i| Some((i.primary4()?, i.arp_notify()))) { super::ether::announce(self, idx, ip); } }
         if !up {
             self.routes.v4.retain(|r| r.ifindex != idx);
             self.routes.v6.retain(|r| r.ifindex != idx);
             self.arp.entries.retain(|e| e.ifindex != idx);
         }
+    }
+
+    /// IPv6 link-local address + router solicitation (SLAAC)
+    pub fn begin_v6(&mut self, idx: u32) {
+        let Some(i) = self.ifp_mut(idx) else { return };
+        if matches!(i.kind, IfKind::Loopback | IfKind::Tun) || i.master != 0 || i.no_v6() { return; }
+        let ll = addr::link_local(&i.mac);
+        if !i.v6.iter().any(|a| a.addr == ll) { i.v6.push(super::iface::Addr6 { addr: ll, prefix: 64, flags: 0, valid_until: 0 }); }
+        i.rs_sent = 0; i.rs_next = super::now_ms() + 50;
+        self.routes.add6([0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 64, None, idx, 256);
     }
 
     /// The interface's own address, where it was not known at first (or has
@@ -158,7 +180,7 @@ impl NetState {
         if i.mac == mac { return false; }
         let (old, new) = (addr::link_local(&i.mac), addr::link_local(&mac));
         i.mac = mac;
-        crate::klog!("{}: ether {}", i.name, addr::fmt_mac(&mac));
+        if i.driver.virt().is_none() { crate::klog!("{}: ether {}", i.name, addr::fmt_mac(&mac)); }
         for a in i.v6.iter_mut().filter(|a| a.addr == old) { a.addr = new; }
         if i.flags & IFF_UP != 0 { i.rs_sent = 0; i.rs_next = super::now_ms() + 50; }
         true
@@ -216,6 +238,10 @@ impl NetState {
     pub fn if_output(&mut self, idx: u32, frame: &[u8]) -> bool {
         let Some(i) = self.ifp_mut(idx) else { return false };
         if i.flags & IFF_UP == 0 { i.stats.odrops += 1; return false; }
+        if i.bridge.is_some() {
+            i.stats.opackets += 1; i.stats.obytes += frame.len() as u64;
+            return self.bridged(idx, 0, frame);
+        }
         let ok = if i.kind == IfKind::Wlan && i.driver.station().is_none() {
             super::wlan::from_ether(i, frame)
         } else {

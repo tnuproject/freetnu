@@ -47,8 +47,9 @@ pub fn bind(n: &mut NetState, id: usize, sa: &[u8]) -> i64 {
     if path.starts_with('@') {
         if n.sockets.values().any(|s| s.domain == Domain::Unix && s.unix_path.as_deref() == Some(path.as_str())) { return EADDRINUSE; }
     } else {
-        let (uid, gid) = n.sockets.get(&id).map(|s| (s.uid, s.gid)).unwrap_or((0, 0));
-        let made = resolve(&path, false).and_then(|at| at.creatable()).and_then(|(d, name)| crate::fs::vfs::create_in(&d, &name, crate::fs::vfs::Kind::Socket(id), 0o777 & !0o022, uid, gid));
+        let (uid, gid, mode) = n.sockets.get(&id).map(|s| (s.uid, s.gid, s.mode)).unwrap_or((0, 0, 0o777));
+        let mode = mode & !crate::proc::with_current(|p| p.umask);
+        let made = resolve(&path, false).and_then(|at| at.creatable()).and_then(|(d, name)| crate::fs::vfs::create_in(&d, &name, crate::fs::vfs::Kind::Socket(id), mode, uid, gid));
         if let Err(e) = made { return if e == -17 { EADDRINUSE } else { e }; }
     }
     let Some(so) = n.sockets.get_mut(&id) else { return -9 };

@@ -64,6 +64,15 @@ pub fn pipe() -> Result<(i32, i32), i64> { let mut fds = [0i32; 2]; let r = unsa
 pub fn dup(fd: i32) -> i64 { unsafe { syscall3(SYS_DUP, fd as u64, 0, 0) } }
 /// syslog(2)/klogctl: 6 = kernel messages off the console, 7 = on.
 pub fn klogctl(action: i32, len: i64) -> i64 { unsafe { syscall3(103, action as u64, 0, len as u64) } }
+/// The kernel's messages that nobody has read this way yet.
+pub fn klog_new() -> alloc::vec::Vec<u8> {
+    let n = klogctl(9, 0);
+    if n <= 0 { return alloc::vec::Vec::new(); }
+    let mut b = alloc::vec![0u8; n as usize + 256];
+    let n = unsafe { syscall3(103, 2, b.as_mut_ptr() as u64, b.len() as u64) };
+    b.truncate(n.max(0) as usize);
+    b
+}
 pub fn dup2(a: i32, b: i32) -> i64 { unsafe { syscall3(SYS_DUP2, a as u64, b as u64, 0) } }
 pub fn sched_yield() { unsafe { syscall3(SYS_YIELD, 0, 0, 0); } }
 pub fn settimeofday(sec: i64, usec: i64) -> i64 { let tv = [sec, usec]; unsafe { syscall3(164, tv.as_ptr() as u64, 0, 0) } }

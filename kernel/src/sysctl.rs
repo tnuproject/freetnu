@@ -62,6 +62,9 @@ static FIXED: spin::Mutex<Vec<String>> = spin::Mutex::new(Vec::new());
 const PROFILE_ID: u16 = 2090;
 const PORTS_ID: u16 = 2091;
 const FILTER_ID: u16 = 2092;
+const FORWARD_ID: u16 = 2094;
+const NAT_ID: u16 = 2095;
+const PING_ID: u16 = 2096;
 /// kthread_test.rs: the self-test of kernel threads and sleeps
 const KTEST_ID: u16 = 2093;
 
@@ -114,6 +117,9 @@ pub fn init() {
     file("/proc/sys/net/ipv4/ip_local_port_range", PORTS_ID, 0o644);
     // the rules tell an intruder what is worth trying: root only
     file("/proc/net/filter", FILTER_ID, 0o600);
+    file("/proc/net/nat", NAT_ID, 0o600);
+    file("/proc/sys/net/ipv4/ip_forward", FORWARD_ID, 0o644);
+    file("/proc/sys/net/ipv4/ping_group_range", PING_ID, 0o644);
     file("/proc/sys/kernel/kthread_test", KTEST_ID, 0o600);
     let want = crate::cmdline_arg("profile").unwrap_or("balanced");
     if !set_profile(want) {
@@ -127,7 +133,10 @@ pub fn attr_read(id: u16) -> String {
     match id {
         PROFILE_ID => format!("{}\n", PROFILES[PROFILE.load(Ordering::Relaxed)].name),
         PORTS_ID => { let (a, b) = port_range(); format!("{}\t{}\n", a, b) }
+        PING_ID => { let (a, b) = crate::net::with_mine(|n| n.ping_groups); format!("{}\t{}\n", a, b) }
         FILTER_ID => crate::net::filter::text(),
+        NAT_ID => crate::net::nat::text(),
+        FORWARD_ID => format!("{}\n", crate::net::conf::read(crate::net::conf::id(false, 0, crate::net::conf::ALL)).unwrap_or(0)),
         KTEST_ID => crate::kthread_test::read(),
         FIXED_ID..PROFILE_ID => FIXED.lock().get((id - FIXED_ID) as usize).cloned().unwrap_or_default(),
         _ => VARS.get((id - 2000) as usize).map(|v| format!("{}\n", v.1.get())).unwrap_or_default(),
@@ -136,12 +145,19 @@ pub fn attr_read(id: u16) -> String {
 
 pub fn attr_write(id: u16, data: &[u8]) -> i64 {
     if id == FILTER_ID { return crate::net::filter::replace(data); }
+    if id == NAT_ID { return crate::net::nat::replace(data); }
     if id == KTEST_ID { return crate::kthread_test::write(data); }
     if (FIXED_ID..PROFILE_ID).contains(&id) { return EPERM; }
     let Ok(s) = core::str::from_utf8(data) else { return EINVAL };
     let s = s.trim();
     let ok = match id {
         PROFILE_ID => set_profile(s),
+        FORWARD_ID => match s { "0" | "1" => { crate::net::with_mine(|n| crate::net::conf::set_forward(n, s == "1")); true } _ => false },
+        PING_ID => {
+            // (the wrong way round: nobody)
+            let v: Vec<Option<u32>> = s.split_whitespace().map(|w| w.parse().ok()).collect();
+            match v[..] { [Some(a), Some(b)] => { crate::net::with_mine(|n| n.ping_groups = if a > b { (1, 0) } else { (a, b) }); true } _ => false }
+        }
         PORTS_ID => {
             let mut it = s.split_whitespace().map(|w| w.parse::<u16>().ok());
             match (it.next().flatten(), it.next().flatten(), it.next()) {

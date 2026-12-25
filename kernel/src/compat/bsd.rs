@@ -393,7 +393,9 @@ pub extern "C" fn freetnu_firmware(name: *const c_char, buf: *mut *mut u8, len: 
     let d = match crate::drivers::firmware::load(cstr(name)) { Ok(d) => d, Err(-22) => return 22, Err(-27) => return 27, Err(_) => return 2 };
     let m = freetnu_alloc(d.len(), 16);
     if m.is_null() { return 12; }
-    unsafe { core::ptr::copy_nonoverlapping(d.as_ptr(), m, d.len()); *buf = m; *len = d.len(); }
+    // (that of NVIDIA's GPUs has 70 MB: a little at a time)
+    for (i, c) in d.chunks(4 << 20).enumerate() { kthread::yield_now(); unsafe { core::ptr::copy_nonoverlapping(c.as_ptr(), m.add(i * (4 << 20)), c.len()); } }
+    unsafe { *buf = m; *len = d.len(); }
     0
 }
 

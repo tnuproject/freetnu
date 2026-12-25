@@ -58,6 +58,10 @@ pub struct Disk {
     /// There are files that have a place on the disk, but no directory names
     /// them there yet: no commit now without the directories.
     loose: core::sync::atomic::AtomicBool,
+    /// Directories to be written that are new or have moved, and the one they
+    /// are in: what the disk says about that is not true yet. Kept until they
+    /// are written, which may be in another round than the one they are in.
+    up: Mutex<BTreeMap<u32, u32>>,
     last_err: AtomicU64,
     sync: Mutex<()>,
     /// Size of `icache` at which it is cleaned up.
@@ -165,6 +169,7 @@ pub fn load(node: &Node) {
         let mut g = node.inner.lock();
         match res {
             Ok(data) => {
+                KEPT.fetch_add(data.len(), Ordering::Relaxed);
                 if let Kind::File(f) = &mut g.kind { *f = data; }
                 g.loaded = true;
                 g.dirty_from = CLEAN;
@@ -448,6 +453,7 @@ fn sync_changed(fs: &mut dyn DiskFs, what: What, cx: &mut Ctx) -> bool {
                 }
                 d.subdirs += 1;
                 parent.insert(c.inner.lock().disk, ino);
+                cx.d.up.lock().remove(&c.inner.lock().disk);
             } else if new { sync_leaf(fs, &c, ino, usize::MAX, cx); }
             let g = c.inner.lock();
             if g.disk == 0 { drop(g); undone.push(n.clone()); continue; }
@@ -456,7 +462,7 @@ fn sync_changed(fs: &mut dyn DiskFs, what: What, cx: &mut Ctx) -> bool {
         open.push(d);
     }
     for d in open {
-        let up = if d.ino == fs.root() { d.ino } else { match parent.get(&d.ino) { Some(p) => *p, None => fs.parent(d.ino).unwrap_or(d.ino) } };
+        let up = if d.ino == fs.root() { d.ino } else { match parent.get(&d.ino) { Some(p) => *p, None => cx.d.parent_of(fs, d.ino) } };
         sync_dir(fs, d, up, cx);
     }
     // a directory without some of what is in it is not done
@@ -506,21 +512,43 @@ fn ahead(fs: &mut dyn DiskFs, only: Option<&Arc<Node>>, until: u64, cx: &mut Ctx
         if dir { dirs.push(n.clone()); } else if leaf(fs, n, 0, cx) { return true; }
     }
     let mut new: BTreeSet<u32> = BTreeSet::new();
+    // the directories themselves, once everything in them has its number
+    let mut ready: Vec<Arc<Node>> = Vec::new();
     while let Some(n) = dirs.pop() {
         let (ino, look) = { let g = n.inner.lock(); (g.disk, g.loaded && g.ver != g.saved_ver && g.on_disk && g.nlink != 0) };
         if !look || cx.d.broken.lock().contains(&n.ino) { continue; }
         if !new.insert(ino) { continue; }
         for (name, c) in vfs::entries(&n) {
             let Some(c) = disk_child(&n, &name, &c) else { continue };
-            let (dir, disk, mode) = { let g = c.inner.lock(); (matches!(g.kind, Kind::Dir(_)), g.disk, g.mode) };
-            if disk != 0 { continue; }
+            let (dir, disk, mode, dirty) = { let g = c.inner.lock(); (matches!(g.kind, Kind::Dir(_)), g.disk, g.mode, g.ver != g.saved_ver) };
+            if disk != 0 { if dir && dirty { cx.d.up.lock().insert(disk, ino); } continue; }
             cx.d.loose.store(true, Ordering::Relaxed);
             if !dir { if leaf(fs, &c, ino, cx) { return true; } continue; }
             match fs.alloc_inode(S_IFDIR | (mode & 0o7777) as u16, ino) {
-                Ok(k) => { let mut g = c.inner.lock(); g.disk = k; g.saved_ver = 0; g.list(); drop(g); cx.d.icache.lock().insert(k, Arc::downgrade(&c)); dirs.push(c.clone()); }
+                Ok(k) => { let mut g = c.inner.lock(); g.disk = k; g.saved_ver = 0; g.list(); drop(g); cx.d.icache.lock().insert(k, Arc::downgrade(&c)); cx.d.up.lock().insert(k, ino); dirs.push(c.clone()); }
                 Err(e) => { cx.err = Some(e); return false; }
             }
         }
+        ready.push(n);
+    }
+    let mut first = true;
+    for n in ready {
+        if !first && crate::arch::pit::uptime_us() >= until { return true; }
+        first = false;
+        let ino = n.inner.lock().disk;
+        let mut d = Open { node: n.clone(), ino, loaded: true, changed: true, entries: Vec::new(), subdirs: 0 };
+        for (name, c) in vfs::entries(&n) {
+            let Some(c) = disk_child(&n, &name, &c) else { continue };
+            let g = c.inner.lock();
+            // (something new has come since: later)
+            if g.disk == 0 { return true; }
+            let t = match g.kind { Kind::Dir(_) => { d.subdirs += 1; FT_DIR } Kind::Symlink(_) => FT_SYMLINK, _ => FT_REG };
+            d.entries.push((name, g.disk, t));
+        }
+        let up = if ino == fs.root() { ino } else { cx.d.parent_of(fs, ino) };
+        cx.d.loose.store(true, Ordering::Relaxed);
+        sync_dir(fs, d, up, cx);
+        if cx.err.is_some() { return false; }
     }
     false
 }
@@ -537,7 +565,16 @@ fn check(d: &Disk) {
             (g.disk == 0 || g.ver != g.saved_ver || matches!(&g.kind, Kind::Shm(o) if o.has_dirty()), matches!(g.kind, Kind::Dir(_)) && g.loaded)
         };
         if dirty { bad += 1; if bad < 8 { crate::klog!("\x1b[31msync.check: /{} is not on the disk\x1b[0m", path); } }
-        if dir { for (name, c) in vfs::entries(&n) { if let Some(c) = disk_child(&n, &name, &c) { let p = alloc::format!("{}/{}", path, name); todo.push((c, p)); } } }
+        if dir {
+            let me = n.inner.lock().disk;
+            for (name, c) in vfs::entries(&n) {
+                let Some(c) = disk_child(&n, &name, &c) else { continue };
+                let p = alloc::format!("{}/{}", path, name);
+                let k = { let g = c.inner.lock(); if matches!(g.kind, Kind::Dir(_)) { g.disk } else { 0 } };
+                if k != 0 && d.fs.lock().parent(k).is_ok_and(|u| u != me) { bad += 1; if bad < 8 { crate::klog!("\x1b[31msync.check: /{} is not on the disk: wrong ..\x1b[0m", p); } }
+                todo.push((c, p));
+            }
+        }
     }
     static RUNS: AtomicU64 = AtomicU64::new(0);
     let k = RUNS.fetch_add(1, Ordering::Relaxed);
@@ -571,6 +608,7 @@ fn sync_dir(fs: &mut dyn DiskFs, d: Open, parent: u32, cx: &mut Ctx) {
     let mut g = node.inner.lock();
     sync_xattrs(fs, &mut g, cx);
     g.saved_ver = ver;
+    cx.d.up.lock().remove(&ino);
     cx.dirs += 1;
 }
 
@@ -594,6 +632,7 @@ fn sync_leaf(fs: &mut dyn DiskFs, c: &Arc<Node>, parent: u32, max: usize, cx: &m
             if g.loaded && (new || g.dirty_from != CLEAN) {
                 let from = if new { 0 } else { g.dirty_from.min(d.len()) };
                 let r = fs.write_file(ino, d, from);
+                KEPT.fetch_add(d.len() - from, Ordering::Relaxed);
                 if r.is_ok() { let l = d.len() as u64; g.disk_size = l; g.dirty_from = CLEAN; }
                 r
             } else if new && !g.loaded {
@@ -625,6 +664,10 @@ fn cache_budget() -> usize {
     let ram = crate::mm::pmm::stats().0 as usize * 4096;
     (ram / 10).clamp(16 << 20, 512 << 20)
 }
+
+/// Bytes of small files in memory, at most: counted when `evict` has looked at
+/// all of them, and what came since. (Looking takes long.)
+static KEPT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 /// Drop the data of clean on-disk files nobody has open. Returns the bytes
 /// still cached.
@@ -698,19 +741,12 @@ impl Disk {
             if self.loose.load(Ordering::Relaxed) { some |= sync_changed(fs, What::All, &mut cx); }
         }
         self.loose.store(false, Ordering::Relaxed);
-        // inodes nobody references any more
-        let mut gone: Vec<u32> = core::mem::take(&mut *self.free_inos.lock());
-        self.orphans.lock().retain(|n| {
-            if Arc::strong_count(n) > 1 { return true; }
-            let mut g = n.inner.lock();
-            if g.nlink == 0 && g.disk != 0 { gone.push(g.disk); self.icache.lock().remove(&g.disk); g.disk = 0; }
-            false
-        });
+        let gone = self.gone();
         if !some && gone.is_empty() && fs.pending() == 0 {
             if matches!(what, What::All) { self.saved_gen.store(gen, Ordering::Relaxed); }
             return 0;
         }
-        for ino in gone { if let Err(e) = fs.free_inode(ino) { cx.err = Some(e); } }
+        for ino in gone { self.up.lock().remove(&ino); if let Err(e) = fs.free_inode(ino) { cx.err = Some(e); } }
         // the data just written is clean now: make room for the commit if needed
         if (crate::mm::pmm::available() as usize * 4096) < (16 << 20) + fs.pending() / 8 { evict(true, &mut 0); }
         let res = fs.begin();
@@ -739,6 +775,20 @@ impl Disk {
         0
     }
 
+    fn parent_of(&self, fs: &mut dyn DiskFs, ino: u32) -> u32 { let p = self.up.lock().get(&ino).copied(); p.or_else(|| fs.parent(ino).ok()).unwrap_or(ino) }
+
+    /// Inodes nobody references any more.
+    fn gone(&self) -> Vec<u32> {
+        let mut gone: Vec<u32> = core::mem::take(&mut *self.free_inos.lock());
+        self.orphans.lock().retain(|n| {
+            if Arc::strong_count(n) > 1 { return true; }
+            let mut g = n.inner.lock();
+            if g.nlink == 0 && g.disk != 0 { gone.push(g.disk); self.icache.lock().remove(&g.disk); g.disk = 0; }
+            false
+        });
+        gone
+    }
+
     /// Some pages of one large file, without a commit.
     fn write_part(&self, n: &Arc<Node>) {
         let _l = self.sync.lock();
@@ -756,7 +806,19 @@ impl Disk {
         let mut guard = self.fs.lock();
         if guard.read_only() || self.root.lock().is_none() { return false; }
         let mut cx = Ctx { d: self, err: None, files: 0, dirs: 0 };
-        ahead(guard.as_mut(), only, crate::arch::pit::uptime_us() + 3000, &mut cx) && cx.err.is_none()
+        let until = crate::arch::pit::uptime_us() + 3000;
+        if only.is_none() {
+            // deleted files too, with the directories they were in
+            let mut gone = self.gone();
+            while let Some(ino) = gone.pop() {
+                self.loose.store(true, Ordering::Relaxed);
+                self.up.lock().remove(&ino);
+                if let Err(e) = guard.free_inode(ino) { cx.err = Some(e); }
+                if crate::arch::pit::uptime_us() >= until { break; }
+            }
+            if !gone.is_empty() { self.free_inos.lock().append(&mut gone); return cx.err.is_none(); }
+        }
+        ahead(guard.as_mut(), only, until, &mut cx) && cx.err.is_none()
     }
 
     /// Has anything changed since the last sync?
@@ -787,7 +849,7 @@ pub fn open(id: u16, mut fs: Box<dyn DiskFs>) -> Result<(Arc<Disk>, Arc<Node>), 
     let root = node_for(id, &icache, fs.as_mut(), ino)?;
     let d = Arc::new(Disk { id, fs: Mutex::new(fs), root: Mutex::new(Some(root.clone())), icache, orphans: Mutex::new(Vec::new()),
         free_inos: Mutex::new(Vec::new()), hidden: Mutex::new(BTreeMap::new()), broken: Mutex::new(BTreeSet::new()),
-        saved_gen: AtomicU64::new(super::persist::GEN.load(Ordering::Relaxed)), last_err: AtomicU64::new(0), loose: core::sync::atomic::AtomicBool::new(false), sync: Mutex::new(()), icache_max: core::sync::atomic::AtomicUsize::new(1024) });
+        saved_gen: AtomicU64::new(super::persist::GEN.load(Ordering::Relaxed)), last_err: AtomicU64::new(0), loose: core::sync::atomic::AtomicBool::new(false), up: Mutex::new(BTreeMap::new()), sync: Mutex::new(()), icache_max: core::sync::atomic::AtomicUsize::new(1024) });
     DISKS.lock().push(d.clone());
     Ok((d, root))
 }
@@ -804,6 +866,23 @@ pub fn sync() -> i64 {
 pub fn idle() {
     let l: Vec<Arc<Disk>> = DISKS.lock().clone();
     for d in l { if !d.dirty() { let mut fs = d.fs.lock(); if let Err(e) = fs.idle() { crate::klog!("\x1b[31m{}: {}\x1b[0m", block::name(fs.dev()), e); } } }
+}
+
+/// Called often, with no lock held: work of the file systems that can wait, a
+/// little every other millisecond.
+pub fn tend() {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if !super::ext2::TEND.load(Ordering::Relaxed) { return; }
+    let now = crate::arch::pit::uptime_ms();
+    if now < NEXT.load(Ordering::Relaxed) { return; }
+    NEXT.store(now + 2, Ordering::Relaxed);
+    let Some(l) = DISKS.try_lock().map(|l| l.clone()) else { return };
+    let mut more = false;
+    for d in l {
+        let Some(mut fs) = d.fs.try_lock() else { more = true; continue };
+        match fs.tend() { Ok(m) => more |= m, Err(e) => crate::klog!("\x1b[31m{}: {}\x1b[0m", block::name(fs.dev()), e) }
+    }
+    if !more { super::ext2::TEND.store(false, Ordering::Relaxed); }
 }
 
 /// The computer is about to go off, after the last sync.
@@ -908,7 +987,11 @@ pub fn trim() {
     if now.saturating_sub(LAST.load(Ordering::Relaxed)) < 30_000 && !crate::mm::pmm::short() { return; }
     LAST.store(now, Ordering::Relaxed);
     let mut freed = 0usize;
-    if evict(false, &mut freed) > cache_budget() { evict(true, &mut freed); }
+    if KEPT.load(Ordering::Relaxed) > cache_budget() {
+        let mut kept = evict(false, &mut freed);
+        if kept > cache_budget() { kept = evict(true, &mut freed); }
+        KEPT.store(kept, Ordering::Relaxed);
+    }
     trim_pages();
 }
 

@@ -274,9 +274,10 @@ are still simpler than Linux's:
   volumes made by `mkntfs`, not yet with a disk that Windows has used.
 - **Devices.** No headset microphones or file transfer over Bluetooth, no USB audio yet.
 - **Wi-Fi.** WPA3 is missing, and so are the newest Realtek and Qualcomm chips.
-- **Containers.** Namespaces, overlay file systems (bubblewrap) and control groups
-  (version 2, with the controller `pids` only) work; virtual network interfaces
-  between namespaces do not exist yet.
+- **Containers.** Namespaces, overlay file systems (bubblewrap), control groups
+  (version 2, with the controller `pids` and device rules) and virtual networks
+  with address translation work; Docker and Podman do not start containers yet:
+  they need `nftables`.
 - **Untested hardware paths.** These are tested in QEMU and only partly on the
   reference laptop: HDA codecs other than QEMU's, touchpads, and other vendors'
   ACPI quirks. Please report problems with the file that `sudo tnu-report`

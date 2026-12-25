@@ -137,9 +137,9 @@ pub struct Stat {
     atime: i64, atime_ns: i64, mtime: i64, mtime_ns: i64, ctime: i64, ctime_ns: i64, _unused: [i64; 3],
 }
 
-fn rdev_of(d: Device) -> u64 {
+pub fn rdev_of(d: Device) -> u64 {
     let (maj, min) = match d {
-        Device::Null => (1, 3), Device::Zero => (1, 5), Device::Full => (1, 7), Device::Random => (1, 8), Device::Kmsg => (1, 11),
+        Device::Null => (1, 3), Device::Zero => (1, 5), Device::Full => (1, 7), Device::Random => (1, 8), Device::Urandom => (1, 9), Device::Kmsg => (1, 11),
         Device::Console => (5, 1), Device::Vt(n) => (4, n as u64 + 1), Device::Fb => (29, 0), Device::Kbd => (10, 150), Device::Tun => (10, 200), Device::Uhid => (10, 239), Device::Rfkill => (10, 242), Device::DmControl => (10, 236),
         Device::Blk(b) => return crate::drivers::block::rdev(b as usize),
         Device::BootFile(_) | Device::Attr(_) => return 0,
@@ -159,7 +159,7 @@ fn rdev_of(d: Device) -> u64 {
 }
 
 pub fn stat_node(n: &Node) -> Stat {
-    let tb = n.type_bits();
+    let tb = if crate::fs::overlay::whiteout_here(n) { vfs::S_IFCHR } else { n.type_bits() };
     let size = n.size();
     let (uid, gid) = { let g = n.inner.lock(); (g.uid, g.gid) };
     let (uid, gid) = cred::view_ids(uid, gid);
@@ -169,6 +169,7 @@ pub fn stat_node(n: &Node) -> Stat {
     let kids: Option<Vec<Arc<Node>>> = match &n.inner.lock().kind { Kind::Dir(m) if m.len() <= 4096 => Some(m.values().cloned().collect()), _ => None };
     let subdirs = kids.map(|k| k.iter().filter(|c| c.type_bits() == vfs::S_IFDIR).count() as u64);
     let g = n.inner.lock();
+    if let Kind::Ns(d) = &g.kind { let d = d.clone(); drop(g); return stat_ns(&*d).unwrap_or_default(); }
     // a directory: its name, its "." and the ".." of each directory in it
     // (Chromium counts threads by the links of /proc/self/task). Of a very
     // large one this is not counted: 1, "unknown", as btrfs says of all
@@ -185,6 +186,11 @@ pub fn stat_node(n: &Node) -> Stat {
     }
 }
 
+fn stat_ns(d: &dyn crate::fs::devfile::DevFile) -> Option<Stat> {
+    let ino = d.ns().and_then(|_| d.label().split(['[', ']']).nth(1).and_then(|n| n.parse().ok()))?;
+    Some(Stat { dev: 4, ino, nlink: 1, mode: vfs::S_IFREG | 0o444, blksize: 4096, ..Default::default() })
+}
+
 fn stat_file(f: &FileRef) -> Stat {
     if let Some(n) = file::node_of(f) { return stat_node(&n); }
     let fifo = f.lock().fifo.as_ref().map(|x| x.0.clone());
@@ -194,9 +200,7 @@ fn stat_file(f: &FileRef) -> Stat {
     let g = f.lock();
     // a namespace: the same number for everybody in it (nsfs)
     if let FileKind::Dev(d) = &g.kind {
-        if let Some(ino) = d.ns().and_then(|_| d.label().split(['[', ']']).nth(1).and_then(|n| n.parse().ok())) {
-            return Stat { dev: 4, ino, nlink: 1, mode: vfs::S_IFREG | 0o444, blksize: 4096, ..Default::default() };
-        }
+        if let Some(s) = stat_ns(&**d) { return s; }
     }
     let (mode, size, ino) = match &g.kind {
         FileKind::Snapshot(d) => (vfs::S_IFREG | 0o444, d.len() as i64, 0),
@@ -258,6 +262,10 @@ fn sys_statfs(path: Option<u64>, fd: Option<u64>, out: u64) -> i64 {
         match at.node() { Ok(n) => (Some(n), at.flags(), magic(&at.path)), Err(e) => return e }
     } else { match get_fd(fd.unwrap()) { Ok(f) => { let n = file::node_of(&f); let g = f.lock(); (n, g.at.as_ref().map_or(0, |a| a.last().mnt.flags()), magic(&g.path)) } Err(e) => return e } };
     let pseudo = if node.as_ref().is_some_and(crate::cgroup::holds) { 0x6367_7270 } else { pseudo };
+    // a namespace is on nsfs, by whatever name it was opened
+    let space = node.as_ref().is_some_and(|n| matches!(n.inner.lock().kind, Kind::Ns(_)))
+        || node.is_none() && fd.and_then(|fd| get_fd(fd).ok()).is_some_and(|f| matches!(&f.lock().kind, FileKind::Dev(d) if d.ns().is_some()));
+    let pseudo = if space { 0x6e73_6673 } else { pseudo };
     let procfs = node.as_ref().map(|n| matches!(n.inner.lock().kind, Kind::Proc(_)) || n.ino == vfs::PROC_ROOT_INO.load(core::sync::atomic::Ordering::Relaxed)).unwrap_or(false);
     let (total, free) = crate::mm::pmm::stats();
     let mut s = [0i64; 15];
@@ -311,10 +319,13 @@ fn finish_fifo(tf: &mut TrapFrame, f: FileRef, seen: u64) -> i64 {
     alloc_fd(f, flags & O_CLOEXEC != 0)
 }
 
-pub fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32) -> i64 {
+pub fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32) -> i64 { open_how(tf, dirfd, p, flags, mode, 0) }
+
+/// `how`: RESOLVE_* of openat2
+pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, how: u32) -> i64 {
     if let Some((f, seen)) = proc::with_current(|p| p.opening.take()) { return finish_fifo(tf, f, seen); }
     let follow = flags & O_NOFOLLOW == 0;
-    let mut at = match upath_at(dirfd, p, follow) { Ok(x) => x, Err(e) => return e };
+    let mut at = match super::path::upath_how(dirfd, p, follow, how) { Ok(x) => x, Err(e) => return e };
     let (uid, gid) = creds();
     if let Some(f) = at.file.take() {
         // a pipe can be opened anew by its name in /proc; sockets and the like cannot
@@ -343,6 +354,7 @@ pub fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32)
         Err(e) => return e,
     };
     if matches!(node.inner.lock().kind, Kind::Socket(_)) && flags & O_PATH == 0 { return -6; } // ENXIO
+    if flags & O_PATH == 0 { let ns = if let Kind::Ns(d) = &node.inner.lock().kind { Some(d.clone()) } else { None }; if let Some(d) = ns { return crate::fs::devfile::install(d, flags & file::O_CLOEXEC); } }
     let is_dir = node.is_dir();
     if flags & O_DIRECTORY != 0 && !is_dir { return ENOTDIR; }
     let acc = flags & O_ACCMODE;
@@ -351,6 +363,7 @@ pub fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32)
         if is_dir && acc != O_RDONLY { return EISDIR; }
         let device = matches!(node.inner.lock().kind, Kind::Dev(d) if !matches!(d, Device::Attr(_) | Device::BootFile(_)));
         if device && at.flags() & mount::NODEV != 0 { return EACCES; }
+        if let (true, Kind::Dev(d)) = (device, &node.inner.lock().kind) { if !crate::cgroup::may_use(*d, match acc { O_RDONLY => 2, O_WRONLY => 4, _ => 6 }) { return EPERM; } }
         // a device is written to, not the filesystem it is on
         if !device && (acc != O_RDONLY || flags & O_TRUNC != 0) { if let Err(e) = at.check_rw() { return e; } }
         let want = match acc { O_RDONLY => 4, O_WRONLY => 2, _ => 6 };
@@ -398,6 +411,9 @@ pub fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32)
     }
     if let Some(Device::Rfkill) = dev {
         if flags & O_PATH == 0 { return crate::drivers::rfkill::open(flags & !(O_CREAT | O_EXCL | O_TRUNC)); }
+    }
+    if let Some(Device::Tun) = dev {
+        if flags & O_PATH == 0 { return crate::net::virt::open(flags & !(O_CREAT | O_EXCL | O_TRUNC)); }
     }
     if let Some(Device::Uhid) = dev {
         if flags & O_PATH == 0 { return crate::drivers::uhid::open(flags & !(O_CREAT | O_EXCL | O_TRUNC)); }
@@ -1160,7 +1176,7 @@ fn sys_getdents(fd: u64, buf: u64, len: u64, is64: bool) -> i64 {
         let mut prev: Option<&String> = None;
         for (name, n) in range.skip(skip) {
             let t = if Arc::ptr_eq(n, &node) { 4 } else {
-                match n.inner.lock().kind { Kind::Dir(_) => 4, Kind::File(_) | Kind::Proc(_) | Kind::Shm(_) => 8, Kind::Dev(_) => 2, Kind::Symlink(_) => 10, Kind::Socket(_) => 12, Kind::Fifo(_) => 1 }
+                match n.inner.lock().kind { Kind::Dir(_) => 4, Kind::File(_) | Kind::Ns(_) | Kind::Proc(_) | Kind::Shm(_) => 8, Kind::Dev(_) => 2, Kind::Symlink(_) => 10, Kind::Socket(_) => 12, Kind::Fifo(_) => 1 }
             };
             go = put(idx + 1, n.ino, t, name);
             if !go { break; }
@@ -1170,6 +1186,10 @@ fn sys_getdents(fd: u64, buf: u64, len: u64, is64: bool) -> i64 {
         last = prev.cloned();
     }
     drop(d);
+    if go && crate::fs::procfs::conf_dir(node.ino).is_some() {
+        for (i, name) in crate::net::conf::names().iter().enumerate().skip(idx.saturating_sub(end) as usize) { if !put(end + i as u64 + 1, 1_100_000 + i as u64, 4, name) { break; } idx = end + i as u64 + 1; }
+        last = None;
+    }
     if go && node.ino == vfs::PROC_ROOT_INO.load(core::sync::atomic::Ordering::Relaxed) {
         // the tasks, after the entries that are always there: numbered by pid
         let base = end.max(1 << 20);
@@ -1220,6 +1240,10 @@ fn sys_mknodat(dirfd: i64, p: u64, mode: u32, rdev: u64) -> i64 {
         t @ (0o020000 | 0o060000) => {
             if !is_root() { return match upath_at(dirfd, p, false).and_then(|at| at.creatable()) { Ok(_) => EPERM, Err(e) => e }; }
             let rdev = (rdev & 0xff) | (rdev >> 8 & 0xfff) << 8 | (rdev >> 12 & 0xfff00);
+            if rdev == 0 && t == vfs::S_IFCHR {
+                let (uid, gid) = creds();
+                return match upath_at(dirfd, p, false).and_then(|at| at.creatable()).and_then(|(d, n)| vfs::create_in(&d, &n, Kind::File(Vec::new()), 0, uid, gid)) { Ok(n) => { crate::fs::overlay::mark(&n); 0 } Err(e) => e };
+            }
             // the devices are the nodes of /dev: another name for one of them
             fn find(n: &Arc<vfs::Node>, rdev: u64, blk: bool) -> Option<Device> {
                 let kids: Vec<Arc<vfs::Node>> = match n.inner.lock().kind {
@@ -1230,6 +1254,7 @@ fn sys_mknodat(dirfd: i64, p: u64, mode: u32, rdev: u64) -> i64 {
                 kids.iter().find_map(|k| find(k, rdev, blk))
             }
             match vfs::lookup("/dev", true).ok().and_then(|n| find(&n, rdev, t == 0o060000)) {
+                Some(d) if !crate::cgroup::may_use(d, 1) => EPERM,
                 Some(d) => make(dirfd, p, Kind::Dev(d), mode & 0o7777 & !umask()),
                 None => match upath_at(dirfd, p, false).and_then(|at| at.creatable()) { Ok(_) => -6, Err(e) => e },
             }
@@ -1442,7 +1467,7 @@ fn change(at: Result<At, i64>, f: impl FnOnce(&Node) -> i64) -> i64 {
 }
 fn fchange(fd: u64, f: impl FnOnce(&Node) -> i64) -> i64 {
     let file = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
-    if file::node_of(&file).is_none() { return EINVAL; }
+    if file::node_of(&file).is_none() { return if file.lock().fifo.is_none() && matches!(file.lock().kind, FileKind::Socket(_)) { 0 } else { EINVAL }; }
     match fd_node_w(&file) { Ok(n) => { let r = f(&n); crate::fs::overlay::changed(&n); r } Err(e) => e }
 }
 /// The node behind a descriptor, to change its owner, mode or attributes.
@@ -1456,7 +1481,10 @@ fn fd_node_w(f: &FileRef) -> Result<Arc<Node>, i64> {
 
 pub fn sys_fchmodat(dirfd: i64, p: u64, mode: u32) -> i64 { change(upath_at(dirfd, p, true), |n| chmod_node(n, mode)) }
 
-fn sys_fchmod(fd: u64, mode: u32) -> i64 { fchange(fd, |n| chmod_node(n, mode)) }
+fn sys_fchmod(fd: u64, mode: u32) -> i64 {
+    // of a socket: the mode its name gets when it is bound
+    if let Ok(f) = get_fd(fd) { let s = if let FileKind::Socket(s) = &f.lock().kind { Some(s.clone()) } else { None }; if let Some(s) = s { crate::net::socket::set_mode(&s, mode & 0o7777); return 0; } }
+    fchange(fd, |n| chmod_node(n, mode)) }
 
 fn chown_node(n: &Node, uid: u32, gid: u32) -> i64 {
     let (Some(uid), Some(gid)) = (real_id(uid, false), real_id(gid, true)) else { return EINVAL };

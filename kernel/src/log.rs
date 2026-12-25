@@ -2,12 +2,15 @@
 //! the serial port and an in-memory ring (read by `dmesg`).
 use alloc::collections::VecDeque;
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use spin::Mutex;
 
 const DMESG_CAP: usize = 128 * 1024;
 static DMESG: Mutex<VecDeque<u8>> = Mutex::new(VecDeque::new());
 pub static QUIET: AtomicBool = AtomicBool::new(false);
+/// Bytes since the start, and how many of them were read with `unread`.
+static TOTAL: AtomicU64 = AtomicU64::new(0);
+static READ: AtomicU64 = AtomicU64::new(0);
 static HEAP_READY: AtomicBool = AtomicBool::new(false);
 
 pub fn heap_ready() { HEAP_READY.store(true, Ordering::Relaxed); }
@@ -28,6 +31,7 @@ impl Write for KWriter {
                 if d.len() >= DMESG_CAP { d.pop_front(); }
                 d.push_back(b);
             }
+            TOTAL.fetch_add(s.len() as u64, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -51,6 +55,18 @@ pub fn dmesg(out: &mut [u8]) -> usize {
     let n = out.len().min(d.len());
     let skip = d.len() - n;
     for (i, b) in d.iter().skip(skip).enumerate() { out[i] = *b; }
+    n
+}
+
+/// How much nobody has read yet with `unread`, which gives it out once.
+pub fn unread_len() -> usize { (TOTAL.load(Ordering::Relaxed) - READ.load(Ordering::Relaxed)) as usize }
+pub fn unread(out: &mut [u8]) -> usize {
+    let d = DMESG.lock();
+    let new = unread_len();
+    let left = new.min(d.len());
+    let n = out.len().min(left);
+    for (i, b) in d.iter().skip(d.len() - left).take(n).enumerate() { out[i] = *b; }
+    READ.fetch_add((new - left + n) as u64, Ordering::Relaxed);
     n
 }
 

@@ -307,6 +307,31 @@ fn timers(units: &mut [Unit]) -> bool {
     changed
 }
 
+const KERNEL_LOG: &str = "/var/log/kernel.log";
+
+/// The logs of the last starts: kernel.log.1 is the previous one's.
+fn keep_kernel_logs() {
+    for i in (1..KEEP_LOGS).rev() { sys::rename(&format!("{}.{}", KERNEL_LOG, i), &format!("{}.{}", KERNEL_LOG, i + 1)); }
+    sys::rename(KERNEL_LOG, &format!("{}.1", KERNEL_LOG));
+}
+
+/// What the kernel said since the last time goes to the disk at once: after a
+/// machine stood still and was switched off, this is all there is to look at.
+fn save_kernel_log(size: &mut usize) {
+    if *size > 4 << 20 || sys::klogctl(9, 0) <= 0 { return; }
+    let new = sys::klog_new();
+    if new.is_empty() { return; }
+    // (without the colours)
+    let (mut text, mut esc) = (Vec::with_capacity(new.len()), false);
+    for c in new { if esc { esc = !c.is_ascii_alphabetic(); } else if c == 0x1b { esc = true; } else { text.push(c); } }
+    let fd = sys::open(KERNEL_LOG, sys::O_WRONLY | sys::O_CREAT | sys::O_APPEND, 0o640) as i32;
+    if fd < 0 { return; }
+    sys::write(fd, &text);
+    sys::fsync(fd);
+    sys::close(fd);
+    *size += text.len();
+}
+
 /// Logs that grew past LogMax: NAME.log -> NAME.log.1 ... .3. The daemon keeps
 /// its descriptor (opened O_APPEND), so the file is copied and then emptied.
 fn rotate_logs(units: &[Unit]) {
@@ -493,6 +518,10 @@ fn main() -> i32 {
     if tnu::apps::migrate() { status(OK, "Moved /Applications to /apps (the old name is a link now)."); }
     status(OK, "Reached target Local File Systems.");
 
+    keep_kernel_logs();
+    let (mut logged, mut next_log) = (0, 0);
+    save_kernel_log(&mut logged);
+
     let mut units: Vec<Unit> = Vec::new();
     for n in proto::unit_names("") { if let Some(u) = load_unit(&n) { units.push(u); } }
     rotate_logs(&units);
@@ -572,6 +601,7 @@ fn main() -> i32 {
         if changed { write_status(&units); }
         answer(&mut units, &mut waits);
         let now = sys::clock_monotonic_ms();
+        if now >= next_log { next_log = now + 5000; save_kernel_log(&mut logged); }
         if now >= next_rotate {
             next_rotate = now + 60_000;
             rotate_logs(&units);
@@ -588,7 +618,7 @@ fn main() -> i32 {
             St::Stopping if !u.killed => Some(u.due),
             St::Running if u.kind == Kind::Oneshot && !u.killed => Some(u.last_start + u.timeout_start + 1),
             _ => None,
-        }).min().unwrap_or(next_rotate).min(next_rotate);
+        }).min().unwrap_or(next_rotate).min(next_rotate).min(next_log);
         let mut p = [chld, news].map(|fd| sys::PollFd { fd: fd as i32, events: 1, revents: 0 });
         sys::poll(&mut p, due.saturating_sub(sys::clock_monotonic_ms()).clamp(1, 60_000) as i32);
     }

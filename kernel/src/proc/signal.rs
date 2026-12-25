@@ -111,7 +111,14 @@ fn default_action(sig: u32) -> Default {
 impl SigState {
     pub fn new() -> Self { SigState { actions: [SigAction::default(); 65], mask: 0, pending: 0, queue: Vec::new(), alt_sp: 0, alt_size: 0, alt_flags: 2, fault_addr: 0, saved_mask: None } }
     /// fork/clone: handlers and mask are inherited, pending signals are not.
-    pub fn inherit(&self) -> Self { let mut s = self.clone(); s.pending = 0; s.queue.clear(); s }
+    /// The alternate stack is not either by one that runs in the same memory
+    /// at the same time (`beside`): two handlers would write over each other.
+    pub fn inherit(&self, beside: bool) -> Self {
+        let mut s = self.clone();
+        s.pending = 0; s.queue.clear();
+        if beside { s.alt_sp = 0; s.alt_size = 0; s.alt_flags = 2; }
+        s
+    }
     /// One of the pending signals is delivered.
     pub fn take(&mut self, sig: u32) -> Info {
         let i = self.queue.iter().position(|q| q.sig == sig).map(|i| self.queue.remove(i));

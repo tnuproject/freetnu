@@ -315,7 +315,7 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                     Device::GfxTest => (Io::Done(-22), 0),
                     Device::Zero => { buf.fill(0); (Io::Done(buf.len() as i64), 0) }
                     Device::Full => { buf.fill(0); (Io::Done(buf.len() as i64), 0) }
-                    Device::Random => { random_bytes(buf); (Io::Done(buf.len() as i64), 0) }
+                    Device::Random | Device::Urandom => { random_bytes(buf); (Io::Done(buf.len() as i64), 0) }
                     Device::Kmsg => {
                         let mut tmp = alloc::vec![0u8; 128 * 1024];
                         let n = crate::log::dmesg(&mut tmp);
@@ -390,7 +390,7 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                         (Io::Done(n as i64), n)
                     }
                 },
-                Kind::Proc(_) | Kind::Symlink(_) | Kind::Socket(_) | Kind::Fifo(_) => (Io::Done(-22), 0),
+                Kind::Proc(_) | Kind::Symlink(_) | Kind::Socket(_) | Kind::Fifo(_) | Kind::Ns(_) => (Io::Done(-22), 0),
             }
         }
     };
@@ -458,6 +458,12 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
             let mut g = node.inner.lock();
             if !g.loaded { return Io::Done(-5); }
             let whole = g.vol != 0 && !g.on_disk;
+            // a file in memory that grows large goes on in pages: one block
+            // would be copied whole each time it has to be larger
+            if g.vol == 0 && !g.on_disk && !data.is_empty() {
+                let pages = match &g.kind { Kind::File(d) if d.len() >= 1 << 20 && cur.max(if flags & O_APPEND != 0 { d.len() } else { 0 }) + data.len() > d.capacity() => crate::mm::shm::ShmObj::from_bytes(d), _ => None };
+                if let Some(o) = pages { g.kind = Kind::Shm(alloc::sync::Arc::new(o)); }
+            }
             match &mut g.kind {
                 Kind::File(d) => {
                     let off = if flags & O_APPEND != 0 { d.len() } else { cur };
@@ -521,7 +527,7 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
                 }
                 Kind::Dev(Device::Full) => (Io::Done(-28), None),
                 // stirred in; anyone may write, so it counts as nothing more
-                Kind::Dev(Device::Random) => { add_entropy(&data[..data.len().min(4096)]); (Io::Done(data.len() as i64), None) }
+                Kind::Dev(Device::Random | Device::Urandom) => { add_entropy(&data[..data.len().min(4096)]); (Io::Done(data.len() as i64), None) }
                 Kind::Dev(Device::Attr(id)) => { let id = *id; drop(g); (Io::Done(crate::drivers::attr_write(id, data)), None) }
                 Kind::Dev(Device::Fb) => {
                     drop(g);
@@ -697,6 +703,7 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
         Some(vfs::ProcFile::PidComm(p)) => MapFile::open(MapKind::Comm(p), p),
         Some(vfs::ProcFile::PidOomAdj(p)) => MapFile::open(MapKind::OomAdj(p, false), p),
         Some(vfs::ProcFile::PidOomOld(p)) => MapFile::open(MapKind::OomAdj(p, true), p),
+        Some(vfs::ProcFile::NetConf(id)) => MapFile::open(MapKind::NetConf(id), crate::proc::current_pid()),
         Some(vfs::ProcFile::PidSetgroups(p)) => MapFile::open(MapKind::Setgroups, p),
         _ => None,
     };

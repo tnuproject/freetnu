@@ -38,7 +38,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         312 => kcmp(a as u32, b as u32, c as u32, d, e),
         314 => sched_setattr(a as u32, b),
         315 => sched_getattr(a as u32, b, c as u32),
-        321 => EPERM, // bpf
+        321 => crate::bpf::sys_bpf(a as u32, b, c),
         324 => membarrier(a as i32, b as u32),
         325 => if c & !1 != 0 { EINVAL } else { super::mem::sys_mlock(149, a, b) },
         424 => super::pidfd::sys_send_signal(a, b as u32, c, d as u32),
@@ -82,10 +82,9 @@ fn openat2(tf: &mut TrapFrame, dirfd: i64, path: u64, how: u64, size: u64) -> i6
     if h[0] >> 32 != 0 || h[1] & !0o7777 != 0 || h[2] & !0x3f != 0 { return EINVAL; }
     // creating needs a mode, and nothing else has one
     if h[1] != 0 && h[0] & 0o100 == 0 && h[0] & 0o20200000 != 0o20200000 { return EINVAL; }
-    // RESOLVE_*: callers do without when the kernel does not know the call,
-    // while ignoring one could let them leave a directory they must stay in
-    if h[2] != 0 { return ENOSYS; }
-    super::fs::sys_openat(tf, dirfd, path, h[0] as u32, h[1] as u32)
+    // RESOLVE_BENEATH and RESOLVE_IN_ROOT exclude each other
+    if h[2] & 0x18 == 0x18 { return EINVAL; }
+    super::fs::open_how(tf, dirfd, path, h[0] as u32, h[1] as u32, h[2] as u32)
 }
 
 /// fchmodat2 with AT_SYMLINK_NOFOLLOW: a symbolic link has no mode of its own.

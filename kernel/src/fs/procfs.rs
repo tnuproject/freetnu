@@ -56,8 +56,23 @@ pub fn init() {
     let _ = vfs::mkdir_p("/proc/sys/fs/inotify", 0o555, 0, 0);
     for (n, v) in [("max_user_watches", "524288\n"), ("max_user_instances", "1024\n"), ("max_queued_events", "16384\n")] { let _ = vfs::write_file(&format!("/proc/sys/fs/inotify/{}", n), v.as_bytes(), 0o444); }
     let _ = vfs::mkdir_p("/proc/sys/net/ipv4", 0o555, 0, 0);
-    let _ = vfs::write_file("/proc/sys/net/ipv4/ip_forward", b"0\n", 0o444);
+    for (i, d) in ["/proc/sys/net/ipv4/conf", "/proc/sys/net/ipv6/conf"].iter().enumerate() { if let Ok(n) = vfs::mkdir_p(d, 0o555, 0, 0) { CONF[i].store(n.ino, core::sync::atomic::Ordering::Relaxed); } }
     if let Ok(n) = vfs::lookup("/proc", true) { vfs::PROC_ROOT_INO.store(n.ino, core::sync::atomic::Ordering::Relaxed); }
+}
+
+/// /proc/sys/net/ipv4/conf and ipv6/conf: a directory for each interface the
+/// caller's network has.
+static CONF: [core::sync::atomic::AtomicU64; 2] = [const { core::sync::atomic::AtomicU64::new(u64::MAX) }; 2];
+pub fn conf_dir(ino: u64) -> Option<bool> { CONF.iter().position(|c| c.load(core::sync::atomic::Ordering::Relaxed) == ino).map(|i| i == 1) }
+pub fn conf(v6: bool, name: &str) -> Option<alloc::sync::Arc<Node>> {
+    use crate::net::conf;
+    let index = conf::index(name)?;
+    // who runs this network may change it
+    let uid = if crate::syscall::net_admin() { crate::proc::with_current(|p| p.uid) } else { 0 };
+    let dir = Node::new_dir(0o555, uid, 0);
+    let vars: alloc::vec::Vec<&str> = if v6 { conf::V6.iter().map(|v| v.0).collect() } else { conf::V4.iter().map(|v| v.0).collect() };
+    if let Kind::Dir(m) = &mut dir.inner.lock().kind { for (i, v) in vars.iter().enumerate() { m.insert(String::from(*v), Node::new(Kind::Proc(ProcFile::NetConf(conf::id(v6, i, index))), 0o644, uid, 0)); } }
+    Some(dir)
 }
 
 /// /proc/self and /proc/<pid>: generated on lookup.
@@ -325,7 +340,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
             let running = (0..n).filter(|&i| crate::arch::smp::cpu(i).current.load(Relaxed) != 0).count().max(1);
             let _ = writeln!(s, "btime {}\nprocesses {}\nprocs_running {}\nprocs_blocked 0", crate::time::boot_time(), crate::proc::count(), running);
         }
-        ProcFile::Filesystems => { let _ = write!(s, "nodev\ttnuramfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\tsysfs\nnodev\tcgroup2\nnodev\ttmpfs\nnodev\toverlay\n\ttnufs\n"); }
+        ProcFile::Filesystems => { let _ = write!(s, "nodev\ttnuramfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\tsysfs\nnodev\tcgroup2\nnodev\ttmpfs\nnodev\tdevpts\nnodev\tmqueue\nnodev\toverlay\n\ttnufs\n"); }
         ProcFile::Interrupts => {
             let n = crate::arch::smp::count();
             s.push_str("     ");
@@ -379,6 +394,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
                 let _ = writeln!(s, "{:<25} {:<20} {:<20} {:<10}", name, show(a), show(b), unit);
             }
         }
+        ProcFile::NetConf(id) => if let Some(v) = crate::net::conf::read(id) { let _ = writeln!(s, "{}", v); },
         ProcFile::PidChildren(pid) => {
             // (a parent is a process here: its first thread has them all)
             let procs = crate::proc::PROCS.lock();

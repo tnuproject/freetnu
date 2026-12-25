@@ -443,7 +443,9 @@ static void t_covered(void) {
     FAILS(mount("/dev/sda", "/mnt", "ext2", 0, 0), EPERM);
     FAILS(mount("o", "/mnt", "overlay", 0, 0), EPERM);
     FAILS(mount("o", "/mnt", "cgroup2", 0, 0), EPERM);
-    FAILS(mount("none", "/", 0, MS_SHARED | MS_REC, 0), EINVAL);
+    /* what programs for containers ask for; only a mount can be shared */
+    WORKS(mount("none", "/", 0, MS_SHARED | MS_REC, 0));
+    FAILS(mount("none", "/nse", 0, MS_SHARED, 0), EINVAL);
 }
 
 static void t_magic(void) {

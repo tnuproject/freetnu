@@ -54,6 +54,38 @@ fn fd_link(virt: &str) -> Option<FileRef> {
     f
 }
 
+/// The program /proc/PID/exe names, if the caller may see it.
+fn exe_link(virt: &str) -> Option<At> {
+    let (who, rest) = virt.strip_prefix("/proc/")?.split_once('/')?;
+    let rest = match rest.strip_prefix("task/") { Some(r) => r.split_once('/')?.1, None => rest };
+    if rest != "exe" { return None; }
+    let (path, pos, node) = mount::exe_of(who)?;
+    Some(At { virt: String::from(virt), path, node: Some(node), pos: pos.map(|p| ((*p).clone(), None)), dotted: false, file: None })
+}
+
+/// openat2 with RESOLVE_*: rules for every step of the way.
+pub fn upath_how(dirfd: i64, ptr: u64, follow: bool, how: u32) -> Result<At, i64> {
+    if how == 0 { return upath_at(dirfd, ptr, follow); }
+    let path = ustr(ptr)?;
+    if path.is_empty() { return Err(ENOENT); }
+    if how & mount::CACHED != 0 { return Err(-11); }
+    let (view, cwd_at) = proc::with_current(|p| (p.view.clone(), p.cwd_at.clone()));
+    let root = match &view { Some(v) => v.root.clone(), None => mount::global_pos() };
+    let start = if dirfd != AT_FDCWD { mount::file_pos(&get_fd(dirfd as u64)?).ok_or(ENOTDIR)? } else {
+        match cwd_at { Some(c) => (*c).clone(), None => { let cwd = proc::with_current(|p| p.cwd.clone()); mount::walk_from(&root, (*root).clone(), &cwd, true, None)?.pos } }
+    };
+    let (uid, gid) = creds();
+    let search = |n: &Node| vfs::access(n, uid, gid, 1);
+    let found = mount::walk_how(&root, start, &path, follow, Some(&search), how)?;
+    if let Some(f) = found.file { return Ok(At { path: path.clone(), virt: path, node: None, pos: None, dotted: false, file: Some(f) }); }
+    let node = if found.missing.is_none() { Some(found.pos.last().node.clone()) } else { None };
+    let mut shown = mount::show_path("", Some(&found.pos), view.as_deref());
+    if shown.is_empty() { shown = path.clone(); }
+    if let Some(n) = &found.missing { if !shown.ends_with('/') { shown.push('/'); } shown.push_str(n); }
+    let dotted = matches!(path.trim_end_matches('/').rsplit('/').next(), Some("." | ".."));
+    Ok(At { virt: path, path: shown, node, pos: Some((found.pos, found.missing)), dotted, file: None })
+}
+
 /// Resolve a user path relative to `dirfd`. Only the last component may be
 /// missing (creating it is up to the caller); `follow` it if a symlink.
 pub fn resolve_at(dirfd: i64, path: &str, follow: bool) -> Result<At, i64> {
@@ -77,6 +109,7 @@ pub fn resolve_at(dirfd: i64, path: &str, follow: bool) -> Result<At, i64> {
             None => return Ok(At { virt, path, node: None, pos: None, dotted: false, file: Some(f) }),
         }
     }
+    if follow && view.is_none() { if let Some(at) = exe_link(&virt) { return Ok(at); } }
     // a descriptor from a namespace, by its name in /proc: an ordinary task
     // cannot follow that link by its text
     let (start, path) = match virt.strip_prefix("/proc/self/fd/").map(|r| r.split_once('/').unwrap_or((r, ""))) {
