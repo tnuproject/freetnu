@@ -21,6 +21,7 @@ use tnu::{diskfmt, env, fs, snap, sys, tar, time, util};
 
 tnu::entry!(main);
 
+const USAGE: &str = "Usage: tnu-update [check|download|apply [bundle]|rollback|status|history] [-y]";
 const INCOMING: &str = "/var/tnu-update/incoming";
 const HISTORY: &str = "/var/tnu-update/history";
 const KEYS: &str = "/etc/tnu-update/keys";
@@ -29,6 +30,9 @@ fn os_field(k: &str) -> String {
     fs::read_to_string("/etc/os-release").unwrap_or_default().lines()
         .find_map(|l| l.strip_prefix(&format!("{}=", k)).map(|v| v.trim_matches('"').to_string())).unwrap_or_default()
 }
+/// What this system calls itself.
+fn os() -> String { let n = os_field("NAME"); if n.is_empty() { String::from("FreeTNU") } else { n } }
+fn quoted(codename: &str) -> String { if codename.is_empty() { String::new() } else { format!(" \"{}\"", codename) } }
 fn conf(k: &str) -> String {
     fs::read_to_string("/etc/tnu-update.conf").unwrap_or_default().lines()
         .find_map(|l| l.strip_prefix(&format!("{}=", k)).map(|v| v.trim().to_string())).unwrap_or_default()
@@ -235,7 +239,7 @@ fn edit_esp(change: impl FnOnce(&mut diskfmt::FatNode) -> Result<(), String>) ->
 fn add_previous_entry(conf: &str) -> String {
     if conf.contains("boot():/boot/freetnu.old") { return conf.to_string(); }
     let cmdline = conf.split("\n/").nth(1).and_then(|e| e.lines().find_map(|l| l.trim().strip_prefix("cmdline:"))).unwrap_or(" init=/sbin/bootd").trim();
-    format!("{}\n/FreeTNU (previous kernel)\n    protocol: limine\n    path: boot():/boot/freetnu.old\n    cmdline: {}\n", conf.trim_end(), cmdline)
+    format!("{}\n/{} (previous kernel)\n    protocol: limine\n    path: boot():/boot/freetnu.old\n    cmdline: {}\n", conf.trim_end(), os(), cmdline)
 }
 
 /// Is the root in memory (booted from the image) and not on a disk?
@@ -280,15 +284,15 @@ fn check(boot: bool) -> i32 {
     let cur = os_field("VERSION_ID");
     if !boot { println!("Current system: {} {} (channel: {})", os_field("NAME"), cur, conf("Channel")); }
     if let Some(b) = candidates().into_iter().filter(|b| newer(&b.version)).last() {
-        if boot { notice(&format!("  * FreeTNU {} is available: sudo tnu-update apply", b.version)); return 0; }
-        println!("\x1b[1;32mUpdate available:\x1b[0m FreeTNU {} \"{}\" ({}) — run 'sudo tnu-update apply'", b.version, b.codename, b.released);
+        if boot { notice(&format!("  * {} {} is available: sudo tnu-update apply", os(), b.version)); return 0; }
+        println!("\x1b[1;32mUpdate available:\x1b[0m {} {}{} ({}) — run 'sudo tnu-update apply'", os(), b.version, quoted(&b.codename), b.released);
         if !boot && !b.notes.is_empty() { println!("  {}", b.notes); }
         return 0;
     }
     match remote(true) {
         Ok(r) if wanted(&r) => {
-            if boot { notice(&format!("  * FreeTNU {} is available ({}): sudo tnu-update apply", r.version, util::human_size(r.size))); return 0; }
-            println!("\x1b[1;32mUpdate available:\x1b[0m FreeTNU {} \"{}\" ({}, {}) — run 'sudo tnu-update apply'", r.version, r.codename, r.released, util::human_size(r.size));
+            if boot { notice(&format!("  * {} {} is available ({}): sudo tnu-update apply", os(), r.version, util::human_size(r.size))); return 0; }
+            println!("\x1b[1;32mUpdate available:\x1b[0m {} {}{} ({}, {}) — run 'sudo tnu-update apply'", os(), r.version, quoted(&r.codename), r.released, util::human_size(r.size));
             if !boot && !r.notes.is_empty() { println!("  {}", r.notes); }
         }
         Ok(_) => if !boot { println!("System is up to date."); },
@@ -430,7 +434,7 @@ fn migrate() -> i32 {
 fn apply(path: Option<&String>, yes: bool) -> i32 {
     if sys::geteuid() != 0 { eprintln!("tnu-update: must be run as root"); return 1; }
     if live() && !env::args().iter().any(|x| x == "--live") {
-        eprintln!("tnu-update: this is the live system, which starts afresh at every boot: install FreeTNU to update it, or download the new image");
+        eprintln!("tnu-update: this is the live system, which starts afresh at every boot: install {} to update it, or download the new image", os());
         return 1;
     }
     let cur = os_field("VERSION_ID");
@@ -448,7 +452,7 @@ fn apply(path: Option<&String>, yes: bool) -> i32 {
             },
         },
     };
-    println!("\x1b[1mFreeTNU system update\x1b[0m  {} → {} \"{}\"", cur, b.version, b.codename);
+    println!("\x1b[1m{} system update\x1b[0m  {} → {}{}", os(), cur, b.version, quoted(&b.codename));
     match &b.signed_by { Some(k) => println!("Signed by:     {}", k), None => println!("Signed by:     \x1b[33mnot signed\x1b[0m (local bundle)") }
     if !b.notes.is_empty() { println!("Release notes: {}", b.notes); }
     if !yes {
@@ -510,13 +514,16 @@ fn apply(path: Option<&String>, yes: bool) -> i32 {
     sys::sync();
     step(100, "Finished");
     let reboot = entries.iter().any(|e| e.path == "boot/freetnu");
-    println!("\n\x1b[1;32mUpdate to FreeTNU {} complete.\x1b[0m{} Roll back any time with: sudo tnu-update rollback", b.version,
+    println!("\n\x1b[1;32mUpdate to {} {} complete.\x1b[0m{} Roll back any time with: sudo tnu-update rollback", os(), b.version,
         if reboot { " Reboot to start the new kernel." } else { "" });
     0
 }
 
 fn main() -> i32 {
     let a = env::args();
+    // nothing happens by mistake: not on a question, not on a word that is not known
+    if a.iter().skip(1).any(|x| x == "-h" || x == "--help" || x == "help") { println!("{}", USAGE); return 0; }
+    if let Some(x) = a.iter().skip(1).find(|x| x.starts_with('-') && !["-y", "--yes", "--porcelain", "--boot", "--progress", "--force", "--live"].contains(&x.as_str())) { eprintln!("{}\nunknown option '{}'", USAGE, x); return 1; }
     let yes = a.iter().any(|x| x == "-y" || x == "--yes");
     let args: Vec<String> = a.iter().skip(1).filter(|x| !x.starts_with('-')).cloned().collect();
     match args.first().map(|s| s.as_str()) {
@@ -559,7 +566,7 @@ fn main() -> i32 {
                 Err(e) => println!("  kernel left as is: {}", e),
             }
             sys::sync();
-            println!("Rollback complete: now running FreeTNU {}", os_field("VERSION_ID"));
+            println!("Rollback complete: now running {} {}", os(), os_field("VERSION_ID"));
             0
         }
         Some("status") => {
@@ -579,6 +586,6 @@ fn main() -> i32 {
             }
             0
         }
-        Some(x) => { eprintln!("Usage: tnu-update [check|download|apply [bundle]|rollback|status|history] [-y]\nunknown command '{}'", x); 1 }
+        Some(x) => { eprintln!("{}\nunknown command '{}'", USAGE, x); 1 }
     }
 }
