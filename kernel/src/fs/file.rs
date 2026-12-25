@@ -458,6 +458,12 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
             let mut g = node.inner.lock();
             if !g.loaded { return Io::Done(-5); }
             let whole = g.vol != 0 && !g.on_disk;
+            // a file in memory that grows large goes on in pages: one block
+            // would be copied whole each time it has to be larger
+            if g.vol == 0 && !g.on_disk && !data.is_empty() {
+                let pages = match &g.kind { Kind::File(d) if d.len() >= 1 << 20 && cur.max(if flags & O_APPEND != 0 { d.len() } else { 0 }) + data.len() > d.capacity() => crate::mm::shm::ShmObj::from_bytes(d), _ => None };
+                if let Some(o) = pages { g.kind = Kind::Shm(alloc::sync::Arc::new(o)); }
+            }
             match &mut g.kind {
                 Kind::File(d) => {
                     let off = if flags & O_APPEND != 0 { d.len() } else { cur };

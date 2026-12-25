@@ -58,6 +58,7 @@ pub mod block {
         if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 3 != 2 { return None; }
         Some(flush(d))
     }
+    pub fn busy(_: usize) -> bool { false }
     pub fn flush_to(d: usize, _: u64) -> bool { flush(d) }
     pub fn size(d: usize) -> u64 { F.lock().unwrap()[d].f.metadata().unwrap().len() }
     pub fn read_only(_: usize) -> bool { false }

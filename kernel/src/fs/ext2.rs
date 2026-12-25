@@ -57,6 +57,11 @@ struct Half {
     freed: BTreeSet<u32>,
 }
 
+/// Blocks waiting to go home before that begins (the tests set 0).
+pub static MOVE_FROM: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(1000);
+/// Some file system has something to do for `tend`.
+pub static TEND: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// In `Fs::home`: the copy in the journal has its first word blanked.
 const ESCAPED: u32 = 1 << 31;
 const J_MAGIC: u32 = 0xC03B_3998;
@@ -266,6 +271,11 @@ pub struct Fs {
     /// A block of these was given back: it may become a file's data, which a
     /// replay must not write over. The journal is emptied after this commit.
     settle_now: bool,
+    /// Of `home`: written to their places already. When all are, the journal
+    /// can begin anew (`tend`, a little at a time).
+    moved: BTreeSet<u32>,
+    moving: bool,
+    tail: Option<u64>,
     last_commit: u64,
     pending_free: Vec<u32>,
     /// The commit under way; commits are counted: begun, ended, and the last
@@ -427,7 +437,7 @@ impl Fs {
             first_ino: if rev >= 1 { le32(&sb, 84) } else { 11 }, sb, sb_dirty: false,
             csum: all_csum || ro & RO_GDT_CSUM != 0,
             seed: all_csum.then(|| if incompat & INCOMPAT_CSUM_SEED != 0 { 0 } else { crc32c(!0, &uuid) }), touched: BTreeSet::new(), torn, filetype: incompat & INCOMPAT_FILETYPE != 0, uuid,
-            cache: BTreeMap::new(), dirty: BTreeSet::new(), home: BTreeMap::new(), settle_now: false, last_commit: 0, pending_free: Vec::new(), half: None, begun: 0, done: 0, failed: 0, journal: None, last_dir_group: 0, label,
+            cache: BTreeMap::new(), dirty: BTreeSet::new(), home: BTreeMap::new(), moved: BTreeSet::new(), moving: false, tail: None, settle_now: false, last_commit: 0, pending_free: Vec::new(), half: None, begun: 0, done: 0, failed: 0, journal: None, last_dir_group: 0, label,
             ro: read_only, desc, extents: incompat & INCOMPAT_EXTENTS != 0, last_read: (0, 0),
         };
         if fs.seed.is_some() && incompat & INCOMPAT_CSUM_SEED != 0 { fs.seed = Some(le32(&fs.sb, 0x270)); }
@@ -2136,30 +2146,73 @@ impl Fs {
         self.finish()?;
         self.settle_now = false;
         if self.ro || self.journal.as_ref().is_none_or(|j| j.head == 0) { return Ok(()); }
+        let rest: Vec<u32> = self.home.keys().copied().filter(|b| !self.moved.contains(b)).collect();
+        self.go_home(&rest)?;
+        self.flush()?;
+        self.empty_journal()
+    }
+
+    /// Committed blocks go to their places.
+    fn go_home(&mut self, list: &[u32]) -> R<()> {
         // changed again since the last commit: what was committed is in the journal
         let mut old: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
-        for (b, pos) in &self.home {
+        for b in list {
+            let Some(pos) = self.home.get(b) else { continue };
             if !self.dirty.contains(b) && self.cache.contains_key(b) { continue; }
             let mut c = vec![0u8; self.bs];
             self.rd(self.jblk(pos & !ESCAPED), &mut c)?;
             if pos & ESCAPED != 0 { putbe32(&mut c, 0, J_MAGIC); }
             old.insert(*b, c);
         }
-        let list: Vec<(u32, &[u8])> = self.home.keys().map(|b| (*b, old.get(b).or_else(|| self.cache.get(b)).map_or(&[][..], |v| v.as_slice()))).collect();
-        self.write_runs(&list)?;
-        self.flush()?;
+        let list: Vec<(u32, &[u8])> = list.iter().map(|b| (*b, old.get(b).or_else(|| self.cache.get(b)).map_or(&[][..], |v| v.as_slice()))).collect();
+        self.write_runs(&list)
+    }
+
+    /// Everything is in its place, for certain: the journal begins anew.
+    fn empty_journal(&mut self) -> R<()> {
+        self.moving = false;
+        self.tail = None;
         self.write_jsb(0)?;
         self.flush()?;
         self.home.clear();
+        self.moved.clear();
         self.journal.as_mut().unwrap().head = 0;
         // (the superblock may wait in memory for the next commit: only the mark on the disk changes)
         self.set_recover(false)
     }
 
+    /// A few committed blocks go to their places, if the disk has nothing else
+    /// to do; when the last one is there, the journal is emptied. A commit may
+    /// come in between: what it changes has to go home once more. (Written too
+    /// early is no harm: the journal has the same, and it is on the disk.)
+    /// Returns whether there is more to do.
+    pub fn tend(&mut self) -> R<bool> {
+        if !self.moving || self.ro || self.journal.as_ref().is_none_or(|j| j.head == 0) { self.moving = false; return Ok(false); }
+        if self.half.is_some() { return Ok(true); }
+        if let Some(t) = self.tail {
+            match block::landed(self.dev, t) {
+                None => return Ok(true),
+                Some(ok) => {
+                    self.tail = None;
+                    if !ok { self.moved.clear(); self.moving = false; return Err("write error"); }
+                    if self.moved.len() == self.home.len() { self.empty_journal()?; return Ok(false); }
+                }
+            }
+        }
+        if block::busy(self.dev) { return Ok(true); }
+        let list: Vec<u32> = self.home.keys().copied().filter(|b| !self.moved.contains(b)).take(24).collect();
+        self.go_home(&list)?;
+        self.moved.extend(list);
+        if self.moved.len() == self.home.len() { self.tail = Some(block::ticket(self.dev)); }
+        Ok(true)
+    }
+    fn start_moving(&mut self) { self.moving = true; TEND.store(true, core::sync::atomic::Ordering::Relaxed); }
+
     /// Nothing changes at the moment: a good time to empty the journal.
     pub fn idle(&mut self) -> R<()> {
         if self.half.is_some() || self.home.is_empty() || crate::time::now().saturating_sub(self.last_commit) < 5 { return Ok(()); }
-        self.settle()
+        self.start_moving();
+        Ok(())
     }
 
     /// Commit every pending metadata change as one journal transaction. It is
@@ -2230,6 +2283,8 @@ impl Fs {
             if !run.is_empty() { self.wr(run_start, &run)?; }
             drop(run);
             let undo = held.iter().map(|&(b, p)| (b, self.home.insert(b, p))).collect();
+            for (b, _) in &held { self.moved.remove(b); }
+            self.tail = None;
             self.dirty.clear();
             self.half = Some(Half { sealed: false, ticket: block::ticket(self.dev), first, pos, fresh, undo, freed });
             self.begun += 1;
@@ -2286,10 +2341,10 @@ impl Fs {
         let j = self.journal.as_mut().unwrap();
         j.seq = j.seq.wrapping_add(1);
         j.head = h.pos + 1;
-        let full = j.head > j.maxlen / 3 * 2;
+        let (full, early) = (j.head > j.maxlen / 4 * 3, j.head > j.maxlen / 4);
         self.last_commit = crate::time::now();
         self.done = self.begun;
-        if self.settle_now || full || self.home.len() > 3000 { self.settle()?; }
+        if self.settle_now || full || self.home.len() > 5000 { self.settle()?; } else if early || self.home.len() > MOVE_FROM.load(core::sync::atomic::Ordering::Relaxed) { self.start_moving(); }
         self.trim_cache();
         Ok(())
     }
@@ -2430,7 +2485,7 @@ pub fn mkfs(dev: usize, label: &str) -> R<()> {
     let mut fs = Fs {
         dev, bs, blocks, first_data: 0, bpg, ipg, isz, groups, gdt_blocks: gdtb, gd, gd_dirty: true,
         free_blocks: free_total, free_inodes: inodes, inodes, first_ino: 11, sb, sb_dirty: true, csum: true, seed: None, touched: BTreeSet::new(), torn: false, filetype: true, uuid,
-        cache: BTreeMap::new(), dirty: BTreeSet::new(), home: BTreeMap::new(), settle_now: false, last_commit: 0, pending_free: Vec::new(), half: None, begun: 0, done: 0, failed: 0, journal: None, last_dir_group: 0, label: String::from(label),
+        cache: BTreeMap::new(), dirty: BTreeSet::new(), home: BTreeMap::new(), moved: BTreeSet::new(), moving: false, tail: None, settle_now: false, last_commit: 0, pending_free: Vec::new(), half: None, begun: 0, done: 0, failed: 0, journal: None, last_dir_group: 0, label: String::from(label),
         ro: false, desc: 32, extents: true, last_read: (0, 0),
     };
     // reserved inodes 1..=11 are in use

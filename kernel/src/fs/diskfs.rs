@@ -55,6 +55,8 @@ pub trait DiskFs: Send {
     fn last(&self) -> (u64, bool) { (0, false) }
     /// Nothing has changed for a moment: work that could wait.
     fn idle(&mut self) -> R<()> { Ok(()) }
+    /// A little of the work that can wait; is there more?
+    fn tend(&mut self) -> R<bool> { Ok(false) }
     /// The last use of it: everything in its place.
     fn settle(&mut self) -> R<()> { Ok(()) }
     /// Bytes of metadata waiting for that.
@@ -92,6 +94,7 @@ impl DiskFs for ext2::Fs {
     fn finish(&mut self) -> R<()> { self.finish() }
     fn last(&self) -> (u64, bool) { self.last() }
     fn idle(&mut self) -> R<()> { self.idle() }
+    fn tend(&mut self) -> R<bool> { self.tend() }
     fn settle(&mut self) -> R<()> { self.settle() }
     fn pending(&self) -> usize { self.pending_bytes() }
     fn space(&mut self) -> Space { Space { bs: self.bs as u64, blocks: self.blocks as u64, free: self.free_blocks, inodes: self.inodes as u64, free_inodes: self.free_inodes as u64 } }

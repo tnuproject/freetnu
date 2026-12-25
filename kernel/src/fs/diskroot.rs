@@ -506,6 +506,9 @@ fn ahead(fs: &mut dyn DiskFs, only: Option<&Arc<Node>>, until: u64, cx: &mut Ctx
         if dir { dirs.push(n.clone()); } else if leaf(fs, n, 0, cx) { return true; }
     }
     let mut new: BTreeSet<u32> = BTreeSet::new();
+    // the directories themselves, once everything in them has its number
+    let mut parent: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut ready: Vec<Arc<Node>> = Vec::new();
     while let Some(n) = dirs.pop() {
         let (ino, look) = { let g = n.inner.lock(); (g.disk, g.loaded && g.ver != g.saved_ver && g.on_disk && g.nlink != 0) };
         if !look || cx.d.broken.lock().contains(&n.ino) { continue; }
@@ -513,14 +516,34 @@ fn ahead(fs: &mut dyn DiskFs, only: Option<&Arc<Node>>, until: u64, cx: &mut Ctx
         for (name, c) in vfs::entries(&n) {
             let Some(c) = disk_child(&n, &name, &c) else { continue };
             let (dir, disk, mode) = { let g = c.inner.lock(); (matches!(g.kind, Kind::Dir(_)), g.disk, g.mode) };
-            if disk != 0 { continue; }
+            if disk != 0 { if dir { parent.insert(disk, ino); } continue; }
             cx.d.loose.store(true, Ordering::Relaxed);
             if !dir { if leaf(fs, &c, ino, cx) { return true; } continue; }
             match fs.alloc_inode(S_IFDIR | (mode & 0o7777) as u16, ino) {
-                Ok(k) => { let mut g = c.inner.lock(); g.disk = k; g.saved_ver = 0; g.list(); drop(g); cx.d.icache.lock().insert(k, Arc::downgrade(&c)); dirs.push(c.clone()); }
+                Ok(k) => { let mut g = c.inner.lock(); g.disk = k; g.saved_ver = 0; g.list(); drop(g); cx.d.icache.lock().insert(k, Arc::downgrade(&c)); parent.insert(k, ino); dirs.push(c.clone()); }
                 Err(e) => { cx.err = Some(e); return false; }
             }
         }
+        ready.push(n);
+    }
+    let mut first = true;
+    for n in ready {
+        if !first && crate::arch::pit::uptime_us() >= until { return true; }
+        first = false;
+        let ino = n.inner.lock().disk;
+        let mut d = Open { node: n.clone(), ino, loaded: true, changed: true, entries: Vec::new(), subdirs: 0 };
+        for (name, c) in vfs::entries(&n) {
+            let Some(c) = disk_child(&n, &name, &c) else { continue };
+            let g = c.inner.lock();
+            // (something new has come since: later)
+            if g.disk == 0 { return true; }
+            let t = match g.kind { Kind::Dir(_) => { d.subdirs += 1; FT_DIR } Kind::Symlink(_) => FT_SYMLINK, _ => FT_REG };
+            d.entries.push((name, g.disk, t));
+        }
+        let up = if ino == fs.root() { ino } else { match parent.get(&ino) { Some(p) => *p, None => fs.parent(ino).unwrap_or(ino) } };
+        cx.d.loose.store(true, Ordering::Relaxed);
+        sync_dir(fs, d, up, cx);
+        if cx.err.is_some() { return false; }
     }
     false
 }
@@ -804,6 +827,23 @@ pub fn sync() -> i64 {
 pub fn idle() {
     let l: Vec<Arc<Disk>> = DISKS.lock().clone();
     for d in l { if !d.dirty() { let mut fs = d.fs.lock(); if let Err(e) = fs.idle() { crate::klog!("\x1b[31m{}: {}\x1b[0m", block::name(fs.dev()), e); } } }
+}
+
+/// Called often, with no lock held: work of the file systems that can wait, a
+/// little every other millisecond.
+pub fn tend() {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if !super::ext2::TEND.load(Ordering::Relaxed) { return; }
+    let now = crate::arch::pit::uptime_ms();
+    if now < NEXT.load(Ordering::Relaxed) { return; }
+    NEXT.store(now + 2, Ordering::Relaxed);
+    let Some(l) = DISKS.try_lock().map(|l| l.clone()) else { return };
+    let mut more = false;
+    for d in l {
+        let Some(mut fs) = d.fs.try_lock() else { more = true; continue };
+        match fs.tend() { Ok(m) => more |= m, Err(e) => crate::klog!("\x1b[31m{}: {}\x1b[0m", block::name(fs.dev()), e) }
+    }
+    if !more { super::ext2::TEND.store(false, Ordering::Relaxed); }
 }
 
 /// The computer is about to go off, after the last sync.
