@@ -352,7 +352,7 @@ fn convert_one(node: &Arc<Node>, to_disk: bool) -> bool {
 pub fn can_leave(node: &Arc<Node>) -> bool {
     let mut todo = alloc::vec![node.clone()];
     while let Some(n) = todo.pop() {
-        { let g = n.inner.lock(); if matches!(g.kind, Kind::File(_)) && g.on_disk && g.nlink > 1 { return false; } }
+        { let g = n.inner.lock(); if matches!(g.kind, Kind::File(_) | Kind::Shm(_)) && g.on_disk && g.nlink > 1 { return false; } }
         todo.extend(vfs::entries(&n).into_iter().map(|e| e.1));
     }
     true

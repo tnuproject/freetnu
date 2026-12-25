@@ -735,7 +735,9 @@ pub fn rename_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str) -
     if fvol != tvol { return Err(-18); } // EXDEV: mv copies across volumes
     if tvol != 0 && crate::fs::volume::read_only(tvol) { return Err(-30); }
     let (from_disk, to_disk) = (node.inner.lock().on_disk, tdir.inner.lock().on_disk);
-    let crossing = from_disk != to_disk && node.inner.lock().kind.keeps(tvol);
+    // (a file whose pages are shared, as after it was mapped or run, is one too:
+    // left out, it is in the directory until the next start and then gone)
+    let crossing = from_disk != to_disk && { let g = node.inner.lock(); matches!(g.kind, Kind::Shm(_)) || g.kind.keeps(tvol) };
     if crossing && from_disk && !crate::fs::diskroot::can_leave(&node) { return Err(-18); }
     if let Some(existing) = get(tdir, tname) {
         if Arc::ptr_eq(&existing, &node) { return Ok(()); }

@@ -10,6 +10,9 @@ SEND mkdir /home/u; chown 1000 /home/u; runas 1000 regress deep /home/u 3900; sy
 WAIT AONE 0
 SEND mount -t tmpfs none /srv/a; mount -t tmpfs none /srv/a; regress bind /usr /srv/b; regress bind / /srv/loop; regress bind / /srv/loop; echo gone > /srv/a/not-saved; echo saved > /srv/b/saved; echo x > /srv/new; sync; free; echo B"ONE" $?\n
 WAIT BONE 0
+# large files that lie in memory, moved to the disk (and there and back) are still there in part 3
+SEND dd if=/dev/zero of=/tmp/big bs=1M count=9; mv /tmp/big /srv/big1; cp /srv/big1 /srv/big2; mv /srv/big2 /tmp/big2; mv /tmp/big2 /srv/big2; cp /usr/bin/regress /tmp/run; /tmp/run bind-loop; mv /tmp/run /srv/run; sync; echo D"ONE" $?\n
+WAIT DONE 0
 SEND regress pdeath-chain exit-chain bind-loop zombie-mount deep-tree; echo C"ONE" $?\n
 WAIT CONE 0
 SEND dmesg | grep -iE "panic|ext3:.*(fail|incomplete)|killed"; poweroff\n
