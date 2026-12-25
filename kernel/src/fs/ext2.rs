@@ -1420,6 +1420,28 @@ impl Fs {
         Ok(())
     }
 
+    /// Where `n` pages from `idx` on are (DiskFs::place): as `read_pages` finds them.
+    pub fn place(&mut self, ino: u32, idx: u64, n: usize) -> Option<Vec<(usize, u64, usize)>> {
+        let i = self.read_inode(ino).ok()?;
+        if Self::is_inline(&i) { return None; }
+        let bs = self.bs;
+        let first = idx * PAGE as u64 / bs as u64;
+        let nb = ((i.size() + bs as u64 - 1) / bs as u64).saturating_sub(first).min((n * PAGE / bs) as u64) as usize;
+        let mut out: Vec<(usize, u64, usize)> = Vec::new();
+        for k in 0..nb {
+            let p = self.bmap(&i, (first + k as u64) as u32).ok()?;
+            if p == 0 { continue; }
+            if p >= self.blocks || self.home.contains_key(&p) { return None; }
+            let off = p as u64 * bs as u64;
+            match out.last_mut() {
+                Some(r) if r.0 + r.2 == k * bs && r.1 + r.2 as u64 == off => r.2 += bs,
+                _ => out.push((k * bs, off, bs)),
+            }
+        }
+        self.last_read = (ino, idx + n as u64);
+        Some(out)
+    }
+
     /// Write the pages `pages` (index, 4 KiB of data) of file `ino` in place
     /// and set its size (shrinking frees the blocks past the end). Data
     /// blocks are written directly (ordered mode); the block map or extent

@@ -94,7 +94,7 @@ pub fn size() -> (usize, usize) {
 /// Ctrl+Alt+F<n>: bring virtual terminal `n` (0-based) to the screen.
 pub fn switch_vt(n: usize) {
     let cur = crate::tty::active();
-    if n == cur || n >= crate::tty::NVT { return; }
+    if n == cur || n >= crate::tty::NVT || super::splash::locked() { return; }
     let gfx = GFX_VT.load(AO::SeqCst);
     {
         let mut all = CONSOLE.lock();
@@ -162,6 +162,7 @@ pub fn release_display(tgid: u32) {
 /// KD_GRAPHICS / KD_TEXT: an application owns the framebuffer.
 pub fn set_graphics(on: bool) {
     if on {
+        super::splash::yield_screen();
         let cur = crate::tty::active();
         let old = GFX_VT.swap(cur, AO::SeqCst);
         GRAPHICS.store(true, AO::SeqCst);
@@ -179,6 +180,7 @@ pub fn set_graphics(on: bool) {
     crate::drivers::input::pause(false);
     let was = GRAPHICS.swap(false, AO::SeqCst);
     if gfx != usize::MAX { crate::compat::gfx::switch(crate::compat::gfx::Vt::Text); }
+    if super::splash::hides() { if was { super::splash::back(); } return; }
     if was || gfx == crate::tty::active() {
         if let Some(c) = CONSOLE.lock().get_mut(crate::tty::active()) { c.redraw(); }
     }
@@ -190,7 +192,7 @@ pub static REPLY: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 /// Output to virtual terminal `vt`. `lf_only`: the tty does not map NL to CR NL.
 pub fn write_vt(vt: usize, b: &[u8], lf_only: bool) {
     // the VT under a graphical program keeps its text but is not drawn
-    let on_screen = vt == crate::tty::active() && !GRAPHICS.load(AO::Relaxed);
+    let on_screen = vt == crate::tty::active() && !GRAPHICS.load(AO::Relaxed) && !super::splash::hides();
     let reply = {
         let mut all = CONSOLE.lock();
         let old = LF_ONLY.swap(lf_only, AO::Relaxed);
@@ -211,15 +213,18 @@ pub fn write_vt(vt: usize, b: &[u8], lf_only: bool) {
 /// Timer tick: push batched scrolls to the screen.
 pub fn tick() {
     if GRAPHICS.load(core::sync::atomic::Ordering::Relaxed) { return; }
+    if super::splash::hides() { super::splash::tick(); return; }
     if let Some(mut g) = CONSOLE.try_lock() { if let Some(c) = g.get_mut(crate::tty::active()) { c.fb.flush(false); } }
 }
 
 /// Flush everything now (panic, shutdown).
-pub fn sync() { if let Some(mut g) = CONSOLE.try_lock() { if let Some(c) = g.get_mut(crate::tty::active()) { c.fb.flush(true); } } }
+pub fn sync() { if super::splash::hides() { return; } if let Some(mut g) = CONSOLE.try_lock() { if let Some(c) = g.get_mut(crate::tty::active()) { c.fb.flush(true); } } }
 
 /// Re-point the console at a write-combining mapping of the framebuffer.
 pub fn remap_framebuffer(virt: u64) {
-    for c in CONSOLE.lock().iter_mut() { c.fb.addr = virt as *mut u32; c.fb.dirty = true; c.fb.flush(true); }
+    let hides = super::splash::hides();
+    for c in CONSOLE.lock().iter_mut() { c.fb.addr = virt as *mut u32; if !hides { c.fb.dirty = true; c.fb.flush(true); } }
+    if hides { super::splash::moved(); }
 }
 
 /// A graphics driver has set the screen up anew, with its own framebuffer
@@ -228,7 +233,7 @@ pub fn remap_framebuffer(virt: u64) {
 /// reflowed only in the sense that lines are cut or padded.
 pub fn adopt(addr: u64, width: usize, height: usize, pitch: usize) {
     let mut all = CONSOLE.lock();
-    let on_screen = !GRAPHICS.load(AO::SeqCst);
+    let on_screen = !GRAPHICS.load(AO::SeqCst) && !super::splash::hides();
     let active = crate::tty::active();
     for (i, c) in all.iter_mut().enumerate() {
         let hidden = i != active;
@@ -248,7 +253,14 @@ pub fn adopt(addr: u64, width: usize, height: usize, pitch: usize) {
         Some(FbInfo { phys, virt: addr, width, height, pitch, bpp: 32, rshift: 16, gshift: 8, bshift: 0 })
     } else { None };
     drop(all);
+    if super::splash::hides() { super::splash::moved(); }
     crate::tty::resized();
+}
+
+/// The same for the picture of the start, which waits for nobody (it is also
+/// drawn by the timer). The screen belongs to the console in front.
+pub fn fb_try() -> Option<(usize, usize, usize, usize, u8, u8, u8)> {
+    CONSOLE.try_lock()?.get(crate::tty::active()).map(|c| (c.fb.addr as usize, c.fb.width, c.fb.height, c.fb.stride, c.fb.rshift, c.fb.gshift, c.fb.bshift))
 }
 
 /// The framebuffer for the panic screen: (address, width, height, stride, r/g/b shifts).

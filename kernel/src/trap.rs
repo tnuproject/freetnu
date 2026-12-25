@@ -18,6 +18,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     // TLB shootdown and halt IPIs are served without the kernel lock
     if v >= 0xF0 && v <= 0xF2 && crate::arch::smp::ipi(v) { return frame; }
     if v == 2 { nmi(tf); return frame; }
+    if v == 32 { crate::arch::smp::this().timer_irqs.fetch_add(1, Ordering::Relaxed); }
+    if v == 0xF1 { crate::arch::smp::this().calls.fetch_add(1, Ordering::Relaxed); }
     // the kernel loaded a selector of the user's that is not (or no longer)
     // valid: it becomes null. Before the lock, because a CPU does this while
     // another one, holding the lock, waits for it (LDT changes)
@@ -33,6 +35,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         return frame;
     }
     crate::arch::smp::bkl_enter();
+    { let c = crate::arch::smp::this(); if c.bkl_depth == 1 { c.why = if v == 0x80 { crate::arch::smp::why_call(tf.rax) } else { crate::arch::smp::why_trap(v) }; } }
     // a task killed from another CPU while it ran: no more kernel work for it
     if (v < 32 || v == 0x80) && tf.from_user() && proc::current_dead() { return finish(frame); }
     let bsp = crate::arch::smp::id() == 0;
@@ -46,7 +49,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     if irq { crate::arch::smp::this().in_irq += 1; }
     match v {
         32 if !bsp => ap_tick(),
-        0xF1 => { crate::arch::lapic::eoi(); } // reschedule IPI: finish() picks the work up
+        0xF1 => { crate::arch::lapic::eoi(); if bsp { crate::drivers::power::hurry(); } } // reschedule IPI: finish() picks the work up
         0x90..=0xEF => { crate::drivers::irq::dispatch(v as u8); crate::arch::lapic::eoi(); }
         0..=31 => {
             if tf.from_user() {
@@ -55,7 +58,15 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                     // (a jump into data: the page is there and can be read, so
                     // nothing would be done for it, again and again)
                     let data = tf.error & 16 != 0 && !proc::runs(addr);
-                    if !data && crate::mm::paging::waiting(|| proc::handle_fault(addr, tf.error & 2 != 0)) { crate::cgroup::charge(); return finish(frame); }
+                    let write = tf.error & 2 != 0;
+                    let mut ok = !data && crate::mm::paging::waiting(|| { let c = crate::arch::smp::this(); c.lazy = true; let r = proc::handle_fault(addr, write); c.lazy = false; r });
+                    // it has to come from the disk: the others go on meanwhile
+                    if !ok && core::mem::take(&mut crate::arch::smp::this().wants) {
+                        proc::bring(addr);
+                        if proc::current_dead() { return finish(frame); }
+                        ok = crate::mm::paging::waiting(|| proc::handle_fault(addr, write));
+                    }
+                    if ok { crate::cgroup::charge(); return finish(frame); }
                     // no memory left for it: the largest program goes, and
                     // this one tries again (or dies with it). The others run
                     // first: one of them has to end and give its memory back
@@ -105,6 +116,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             crate::drivers::virtio::tick();
             crate::net::poll();
             crate::drivers::console::tick();
+            crate::drivers::power::pace();
             }
             report_nmis();
             if crate::arch::lapic::active() { crate::arch::lapic::eoi(); } else { pic::eoi(0); }
@@ -146,7 +158,7 @@ fn finish(frame: *mut TrapFrame) -> *mut TrapFrame {
     // switched at the outermost level, where the lock is held exactly once
     // and the switch can hand it over
     if crate::arch::smp::this().bkl_depth != 1 { return frame; }
-    if unsafe { (*frame).from_user() } { proc::deferred_exit(); if crate::syscall::uring::any() { crate::hardening::stac(); crate::syscall::uring::work(); crate::hardening::clac(); } }
+    if unsafe { (*frame).from_user() } { proc::deferred_exit(); crate::mm::paging::call_undertaker(); if crate::syscall::uring::any() { crate::hardening::stac(); crate::syscall::uring::work(); crate::hardening::clac(); } }
     if proc::needs_resched() { switch_from(frame) } else { deliver_at(frame) }
 }
 

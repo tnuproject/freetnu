@@ -15,7 +15,7 @@ bench = false
 spin = "0.9"
 # gzip-compressed initramfs (the desktop edition's 2.4 GB root fits in under 1 GB)
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
-noto-sans-mono-bitmap = { version = "0.3", default-features = false, features = ["regular", "bold", "size_16", "unicode-basic-latin", "unicode-latin-1-supplement", "unicode-specials"] }
+noto-sans-mono-bitmap = { version = "0.3", default-features = false, features = ["regular", "bold", "size_16", "size_24", "unicode-basic-latin", "unicode-latin-1-supplement", "unicode-specials"] }
 
 [profile.dev]
 panic = "abort"

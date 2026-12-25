@@ -121,8 +121,12 @@ static APART: AtomicBool = AtomicBool::new(false);
 /// For tests (tsc.sync=off): time as it was before all this.
 pub fn test_apart() -> bool { APART.load(Relaxed) }
 
+/// Can programs read the counter themselves?
+pub fn plain() -> bool { !SOFT.load(Relaxed) && !test_apart() }
+
 /// All processors have started: what was found.
 pub fn report(cpus: usize) {
+    crate::vdso::update();
     let khz = super::pit::tsc_khz().max(1);
     let us = |c: u64| c * 1000 / khz;
     let far = (1..cpus).map(|i| (WAS[i].load(Relaxed), i)).max_by_key(|w| w.0.unsigned_abs());

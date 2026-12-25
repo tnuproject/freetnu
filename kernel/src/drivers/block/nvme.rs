@@ -21,7 +21,7 @@ const XFER: usize = 128 * 1024;
 
 fn wait(mut f: impl FnMut() -> bool, ms: u64) -> bool {
     let start = pit::uptime_us();
-    while pit::uptime_us() - start < ms * 1000 { if f() { return true; } core::hint::spin_loop(); }
+    while pit::uptime_us() - start < ms * 1000 { if f() { return true; } crate::arch::smp::serve(); core::hint::spin_loop(); }
     f()
 }
 
@@ -94,7 +94,8 @@ impl Queue {
 const LANES: usize = 5;
 struct Lane { buf: Dma, prp: Dma, cid: u16, busy: bool, later: bool, status: u16, op: u8, nsid: u32, lba: u64, n: u64, at: u64 }
 
-pub struct Ctrl { admin: Queue, io: Queue, buf: Dma, lanes: alloc::vec::Vec<Lane>, turn: u64, failed: bool, max_xfer: usize, mmio: u64, to_ms: u64, pci: PciDevice, off: bool }
+pub struct Ctrl { admin: Queue, io: Queue, buf: Dma, lanes: alloc::vec::Vec<Lane>, turn: u64, failed: bool, /// a write that failed and has not been told yet
+    bad: Option<(u8, u64, u64, u32)>, max_xfer: usize, mmio: u64, to_ms: u64, pci: PciDevice, off: bool }
 unsafe impl Send for Ctrl {}
 
 pub struct NvmeNs { ctrl: Arc<Mutex<Ctrl>>, nsid: u32, sectors: u64, ss: usize, model: String, serial: String }
@@ -186,7 +187,7 @@ unsafe fn attach(d: &PciDevice) {
     // I/O queues (qid 1)
     let Some(io) = Queue::new(mmio, 1, dstrd) else { return };
     if !io_queues(&mut admin, &io) { return; }
-    let ctrl = Arc::new(Mutex::new(Ctrl { admin, io, buf, lanes, turn: 0, failed: false, max_xfer, mmio, to_ms, pci: *d, off: false }));
+    let ctrl = Arc::new(Mutex::new(Ctrl { admin, io, buf, lanes, turn: 0, failed: false, bad: None, max_xfer, mmio, to_ms, pci: *d, off: false }));
     for nsid in 1..=nn.min(8) {
         let mut g = ctrl.lock();
         let mut c = [0u32; 16];
@@ -217,7 +218,8 @@ impl Ctrl {
         let l = &mut self.lanes[k];
         l.later = false;
         if l.status == 0 { return; }
-        crate::klog!("nvme: {} lba {} x{} failed (status {:#x})", if l.op == 0 { "flush" } else { "write" }, l.lba, l.n, l.status);
+        // (told by `failed`: here the kernel may be somebody else's)
+        self.bad = Some((l.op, l.lba, l.n, l.status as u32));
         self.failed = true;
     }
     fn wait(&mut self, k: usize) {
@@ -226,6 +228,7 @@ impl Ctrl {
             self.reap();
             if !self.lanes[k].busy { return; }
             if pit::uptime_us() - start > 8_000_000 { break; }
+            crate::arch::smp::serve();
             core::hint::spin_loop();
         }
         let l = &mut self.lanes[k];
@@ -292,6 +295,21 @@ impl Disk for NvmeNs {
         buf[..n * self.ss].copy_from_slice(l.buf.slice(0, n * self.ss));
         true
     }
+    fn fetch(&mut self, lba: u64, bytes: usize, sink: &mut dyn FnMut(usize, &[u8])) -> bool {
+        let n = (bytes / self.ss) as u64;
+        if n == 0 || lba + n > self.sectors { return false; }
+        let mut g = self.ctrl.lock();
+        if g.off { return false; }
+        g.reap();
+        // (a write to these sectors is under way: `read` waits for it)
+        if g.lanes.iter().any(|l| l.busy && l.op != 0 && l.nsid == self.nsid && l.lba < lba + n && lba < l.lba + l.n) { return false; }
+        g.send(0, self.nsid, 2, lba, n as usize, bytes, false);
+        g.wait(0);
+        let l = &g.lanes[0];
+        if l.status != 0 { return false; }
+        sink(0, l.buf.slice(0, bytes));
+        true
+    }
     fn write(&mut self, lba: u64, buf: &[u8]) -> bool {
         if !self.begin_write(lba, buf) { return false; }
         self.finish();
@@ -322,7 +340,11 @@ impl Disk for NvmeNs {
         (now(1), now(0))
     }
     fn finish(&mut self) { self.ctrl.lock().finish(); }
-    fn failed(&mut self) -> bool { core::mem::take(&mut self.ctrl.lock().failed) }
+    fn failed(&mut self) -> bool {
+        let mut g = self.ctrl.lock();
+        if let Some((op, lba, n, status)) = g.bad.take() { crate::klog!("nvme: {} lba {} x{} failed (status {:#x})", if op == 0 { "flush" } else { "write" }, lba, n, status); }
+        core::mem::take(&mut g.failed)
+    }
     fn model(&self) -> String { self.model.clone() }
     fn serial(&self) -> String { self.serial.clone() }
     fn kind(&self) -> &'static str { "NVMe" }

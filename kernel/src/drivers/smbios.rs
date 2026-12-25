@@ -9,8 +9,11 @@ use spin::Once;
 
 /// File names in /sys/class/dmi/id: (structure type, offset of the string's
 /// number in it, name).
-const FIELDS: [(u8, usize, &str); 11] = [(1, 4, "sys_vendor"), (1, 5, "product_name"), (1, 6, "product_version"), (1, 0x19, "product_sku"), (1, 0x1a, "product_family"),
-    (0, 4, "bios_vendor"), (0, 5, "bios_version"), (0, 8, "bios_date"), (2, 4, "board_vendor"), (2, 5, "board_name"), (2, 6, "board_version")];
+const FIELDS: [(u8, usize, &str); 14] = [(1, 4, "sys_vendor"), (1, 5, "product_name"), (1, 6, "product_version"), (1, 0x19, "product_sku"), (1, 0x1a, "product_family"),
+    (0, 4, "bios_vendor"), (0, 5, "bios_version"), (0, 8, "bios_date"), (2, 4, "board_vendor"), (2, 5, "board_name"), (2, 6, "board_version"),
+    (1, 7, "product_serial"), (2, 7, "board_serial"), (3, 7, "chassis_serial")];
+/// They tell one computer from all others: only root reads them.
+const OWN: [&str; 4] = ["product_uuid", "product_serial", "board_serial", "chassis_serial"];
 static FOUND: Once<Vec<(&'static str, String)>> = Once::new();
 
 fn phys(p: u64, len: usize) -> &'static [u8] {
@@ -49,6 +52,18 @@ fn parse(t: &[u8]) -> Vec<(&'static str, String)> {
             let s: String = s.iter().take(64).map(|c| if (0x20..0x7f).contains(c) { *c as char } else { '?' }).collect();
             out.push((name, String::from(s.trim())));
         }
+        // the number of the machine: its first three parts are little-endian
+        if kind == 1 && len >= 0x18 && !out.iter().any(|o| o.0 == "product_uuid") {
+            let u = &t[p + 8..p + 0x18];
+            if !u.iter().all(|b| *b == 0) && !u.iter().all(|b| *b == 0xff) {
+                let mut s = String::new();
+                for (i, k) in [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15].iter().enumerate() {
+                    if matches!(i, 4 | 6 | 8 | 10) { s.push('-'); }
+                    s.push_str(&alloc::format!("{:02x}", u[*k]));
+                }
+                out.push(("product_uuid", s));
+            }
+        }
         p += len + end + 2;
     }
     out
@@ -65,7 +80,7 @@ pub fn init() {
     let dir = "/sys/devices/virtual/dmi/id";
     let _ = vfs::mkdir_p(dir, 0o755, 0, 0);
     let _ = vfs::mkdir_p("/sys/class/dmi", 0o755, 0, 0);
-    for (n, v) in found() { let _ = vfs::create(&alloc::format!("{}/{}", dir, n), Kind::File(alloc::format!("{}\n", v).into_bytes()), 0o444, 0, 0); }
+    for (n, v) in found() { let _ = vfs::create(&alloc::format!("{}/{}", dir, n), Kind::File(alloc::format!("{}\n", v).into_bytes()), if OWN.contains(n) { 0o400 } else { 0o444 }, 0, 0); }
     let _ = vfs::create("/sys/class/dmi/id", Kind::Symlink(String::from("../../devices/virtual/dmi/id")), 0o777, 0, 0);
     crate::klog!("smbios: {} {} {}, firmware {} {}", get("sys_vendor").unwrap_or("?"), get("product_name").unwrap_or(""), get("product_version").unwrap_or(""), get("bios_version").unwrap_or(""), get("bios_date").unwrap_or(""));
 }

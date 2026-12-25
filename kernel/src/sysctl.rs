@@ -113,7 +113,23 @@ fn fix(dir: &Arc<vfs::Node>, fixed: &mut Vec<String>) {
     }
 }
 
+/// Sixteen random bytes in the usual form (version 4), and a new line.
+pub fn uuid() -> String {
+    let mut b = [0u8; 16];
+    crate::rng::random_bytes(&mut b);
+    b[6] = b[6] & 15 | 0x40;
+    b[8] = b[8] & 63 | 0x80;
+    let mut o = String::new();
+    for (i, x) in b.iter().enumerate() { if matches!(i, 4 | 6 | 8 | 10) { o.push('-'); } o.push_str(&format!("{:02x}", x)); }
+    o.push('\n');
+    o
+}
+
 pub fn init() {
+    // (boot_id: one for as long as the machine runs; uuid: a new one each time)
+    let _ = vfs::mkdir_p("/proc/sys/kernel/random", 0o555, 0, 0);
+    let _ = vfs::write_file("/proc/sys/kernel/random/boot_id", uuid().as_bytes(), 0o444);
+    for n in ["entropy_avail", "poolsize"] { let _ = vfs::write_file(&format!("/proc/sys/kernel/random/{}", n), b"256\n", 0o444); }
     if let Ok(d) = vfs::lookup("/proc/sys", true) { fix(&d, &mut FIXED.lock()); }
     for d in ["/proc/sys/net/core", "/proc/net"] { let _ = vfs::mkdir_p(d, 0o555, 0, 0); }
     let file = |path: &str, id: u16, mode: u32| {
@@ -121,6 +137,8 @@ pub fn init() {
     };
     for (i, v) in VARS.iter().enumerate() { file(&format!("/proc/sys/{}", v.0), 2000 + i as u16, 0o644); }
     file("/proc/sys/kernel/profile", PROFILE_ID, 0o644);
+    file("/proc/sys/kernel/splash", 2101, 0o644);
+    file("/proc/sys/kernel/random/uuid", 2102, 0o444);
     file("/proc/sys/net/ipv4/ip_local_port_range", PORTS_ID, 0o644);
     // the rules tell an intruder what is worth trying: root only
     file("/proc/net/filter", FILTER_ID, 0o600);

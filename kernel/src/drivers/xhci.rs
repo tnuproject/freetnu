@@ -2308,6 +2308,9 @@ pub fn suspend(keys: bool) {
     PENDING_MSC.lock().retain(|(hc, id)| hcs.get(*hc).is_some_and(|h| h.mscs.iter().any(|m| m.id == *id)));
 }
 
+/// Does this controller run? (One that is a part of a GPU keeps it awake.)
+pub fn runs(d: &super::pci::PciDevice) -> bool { HCS.lock().iter().any(|h| !h.off && (h.pci.bus, h.pci.dev, h.pci.func) == (d.bus, d.dev, d.func)) }
+
 /// Start the controllers again and look at their ports.
 pub fn resume() {
     let mut hcs = HCS.lock();
@@ -2326,11 +2329,15 @@ pub fn resume() {
         for f in core::mem::take(&mut hcs[i].own) { pmm::free(f); }
         hcs[i] = n;
     }
-    // devices need a moment to show themselves
-    if !hcs.is_empty() { drop_wait(100); }
+    // Disks have to be there before the programs go on. Everything else is
+    // found like something that is plugged in, one port at a time, while they
+    // run already. (An empty port never finishes a reset: not tried)
+    let disks = !KEPT.lock().is_empty();
+    if disks && !hcs.is_empty() { drop_wait(100); }
     for h in hcs.iter_mut().filter(|h| !h.off) {
-        for p in 1..=h.max_ports { if h.port_dev[p as usize] == 0 { h.probe_port(p, 0); } }
+        for p in 1..=h.max_ports { if disks && h.port_dev[p as usize] == 0 && r32(h.portsc(p)) & CCS != 0 { h.probe_port(p, 0); } }
         w32(h.op, r32(h.op) | 4);
+        h.check_at = pit::uptime_ms() + 100;
     }
 }
 

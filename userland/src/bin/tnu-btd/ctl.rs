@@ -18,9 +18,10 @@ impl Ctl {
         sa.extend_from_slice(SOCK.as_bytes());
         sa.push(0);
         net::bind(fd, &sa);
-        // root and the administrators
-        let wheel = fs::read_to_string("/etc/group").unwrap_or_default().lines().find_map(|l| l.strip_prefix("wheel:")?.split(':').nth(1)?.parse().ok()).unwrap_or(0);
-        sys::chown(SOCK, 0, wheel);
+        // root and the group bluetooth; without such a group, the administrators
+        let groups = fs::read_to_string("/etc/group").unwrap_or_default();
+        let gid = |name: &str| groups.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':')?.split(':').nth(1)?.parse().ok());
+        sys::chown(SOCK, 0, gid("bluetooth").or_else(|| gid("wheel")).unwrap_or(0));
         sys::chmod(SOCK, 0o660);
         net::listen(fd, 8);
         let _ = users::by_uid(0);

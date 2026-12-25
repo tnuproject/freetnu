@@ -346,6 +346,7 @@ impl DevFile for CardFile {
         match put_bytes(buf.as_mut_ptr() as u64, &b[..n]) { Ok(()) => n as i64, Err(e) => e }
     }
     fn poll(&self) -> u16 { if ops().map_or(false, |o| (o.poll)(self.minor) != 0) { POLLIN } else { 0 } }
+    fn stamp(&self) -> Option<u64> { Some(crate::proc::thing::ALL) }
     fn edge(&self) -> u64 { EVENTS.load(Ordering::Relaxed) }
     fn ioctl(&self, req: u64, arg: u64) -> i64 {
         let Some(o) = ops() else { return -19 };

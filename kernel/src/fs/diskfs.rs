@@ -29,6 +29,10 @@ pub trait DiskFs: Send {
     fn read_file(&mut self, ino: u32) -> R<Vec<u8>>;
     /// Pages from page `idx` on; zeros behind the end.
     fn read_pages(&mut self, ino: u32, idx: u64, buf: &mut [u8]) -> R<()>;
+    /// Where the `n` pages from page `idx` on are on the device: (byte of the
+    /// request, byte of the device, length). What is missing reads as zeros.
+    /// None: only `read_pages` can read them.
+    fn where_is(&mut self, _ino: u32, _idx: u64, _n: usize) -> Option<Vec<(usize, u64, usize)>> { None }
     fn alloc_inode(&mut self, mode: u16, parent: u32) -> R<u32>;
     fn free_inode(&mut self, ino: u32) -> R<()>;
     fn set_meta(&mut self, ino: u32, mode: u16, uid: u32, gid: u32, mtime: u64, links: u16) -> R<()>;
@@ -82,6 +86,7 @@ impl DiskFs for ext2::Fs {
     fn read_link(&mut self, ino: u32) -> R<String> { self.read_link(ino) }
     fn read_file(&mut self, ino: u32) -> R<Vec<u8>> { self.read_file(ino) }
     fn read_pages(&mut self, ino: u32, idx: u64, buf: &mut [u8]) -> R<()> { self.read_pages(ino, idx, buf) }
+    fn where_is(&mut self, ino: u32, idx: u64, n: usize) -> Option<Vec<(usize, u64, usize)>> { self.place(ino, idx, n) }
     fn alloc_inode(&mut self, mode: u16, parent: u32) -> R<u32> { self.alloc_inode(mode, parent) }
     fn free_inode(&mut self, ino: u32) -> R<()> { self.free_inode(ino) }
     fn set_meta(&mut self, ino: u32, mode: u16, uid: u32, gid: u32, mtime: u64, links: u16) -> R<()> { self.set_meta(ino, mode, uid, gid, mtime, links) }

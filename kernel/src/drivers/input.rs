@@ -99,7 +99,10 @@ static EVENTS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::ne
 pub fn events() -> u64 { EVENTS.load(Ordering::Relaxed) }
 
 fn push(d: usize, typ: u16, code: u16, value: i32) {
-    if typ != EV_SYN && typ != EV_LED { EVENTS.fetch_add(1, Ordering::Relaxed); }
+    if typ != EV_SYN && typ != EV_LED {
+        EVENTS.fetch_add(1, Ordering::Relaxed);
+        if super::power::waiting() { super::power::look_now(); }
+    }
     if OPEN[d].load(Ordering::Relaxed) == 0 { return; }
     if PAUSED.load(Ordering::Relaxed) && d != BUTTONS { return; }
     let us = crate::arch::pit::uptime_us();
@@ -112,6 +115,9 @@ fn push(d: usize, typ: u16, code: u16, value: i32) {
     let mut g = DEVS[d].lock();
     if g.q.len() >= 2048 { g.q.drain(..512); }
     g.q.push_back(e);
+    drop(g);
+    // (a program is told of what belongs together at once)
+    if typ == EV_SYN { crate::proc::tell(crate::proc::thing::INPUT + d as u64); }
 }
 fn syn(d: usize) { push(d, EV_SYN, 0, 0); }
 

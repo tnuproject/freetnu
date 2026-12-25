@@ -229,6 +229,7 @@ impl NetState {
         while let Some((idx, pkt, seen)) = self.loopq.pop_front() {
             guard += 1;
             if guard > 10000 { break; }
+            crate::proc::tell(crate::proc::thing::NET);
             socket::packet_input_ip(self, idx, &pkt, true);
             if pkt.first().map(|b| b >> 4) == Some(6) { ip6::input(self, idx, &pkt, seen); } else { ip::input(self, idx, &pkt, seen); }
         }
@@ -236,6 +237,7 @@ impl NetState {
 
     /// Frame received on interface `idx`.
     pub fn input(&mut self, idx: u32, frame: &[u8]) {
+        crate::proc::tell(crate::proc::thing::NET);
         let (kind, master) = match self.ifp(idx) { Some(i) => (Some(i.kind), i.master), None => return };
         if master != 0 {
             if frame.len() >= 14 { socket::packet_input(self, idx, frame, u16::from_be_bytes([frame[12], frame[13]])); }

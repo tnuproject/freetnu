@@ -23,6 +23,14 @@ use spin::Mutex;
 /// caller). False on an I/O error.
 pub type PageIn = fn(key: u64, idx: u64, buf: &mut [u8]) -> bool;
 
+/// Where on which device the pages `idx..idx + n` of the file `key` are:
+/// (byte of the request, byte of the device, length); what is missing reads as
+/// zeros. None: only the pager itself can read them.
+pub type Place = fn(key: u64, idx: u64, n: usize) -> Option<(usize, Vec<(usize, u64, usize)>)>;
+
+/// Pages read at once, at places that are a multiple of it.
+const AHEAD: u64 = 32;
+
 /// Frames held by paged objects (all of them) and how many are dirty.
 pub static CACHED: AtomicUsize = AtomicUsize::new(0);
 pub static DIRTY: AtomicUsize = AtomicUsize::new(0);
@@ -44,6 +52,9 @@ pub struct ShmObj {
 
 struct Pager {
     load: PageIn,
+    place: Option<Place>,
+    /// counts what changes the file on the disk: what was read before is old
+    turn: u64,
     /// Pager key (the inode number; 0 = not on disk yet).
     key: u64,
     dirty: BTreeSet<u64>,
@@ -92,7 +103,7 @@ impl ShmObj {
     /// A file of `size` bytes on disk whose pages `load` reads on demand.
     pub fn paged(load: PageIn, key: u64, size: u64) -> ShmObj {
         let o = ShmObj::new(size);
-        o.inner.lock().pager = Some(Pager { load, key, dirty: BTreeSet::new(), disk_valid: size, size_dirty: false, local: false, used: crate::arch::pit::uptime_ms(), next: 0 });
+        o.inner.lock().pager = Some(Pager { load, place: None, turn: 0, key, dirty: BTreeSet::new(), disk_valid: size, size_dirty: false, local: false, used: crate::arch::pit::uptime_ms(), next: 0 });
         o
     }
 
@@ -116,6 +127,93 @@ impl ShmObj {
         Some(o)
     }
 
+    /// Its pages can also be read by themselves (`bring`).
+    pub fn placed(self, place: Place) -> ShmObj { if let Some(p) = &mut self.inner.lock().pager { p.place = Some(place); } self }
+
+    /// Page `idx` is not in memory: which ones to read with it. One after the
+    /// other in a file, or (`around`) a program's own page and its neighbours:
+    /// a disk needs for 128 KiB hardly longer than for 4.
+    fn window(frames: &BTreeMap<u64, u64>, p: &Pager, size: u64, idx: u64, around: bool) -> (u64, u64) {
+        let valid = (p.disk_valid.min(size) + PAGE_SIZE - 1) / PAGE_SIZE;
+        // (reading ahead is for when there is room)
+        if pmm::short() { return (idx, 1); }
+        let (from, to) = if idx == p.next || idx == 0 { (idx, idx + AHEAD) } else if around { (idx & !(AHEAD - 1), (idx & !(AHEAD - 1)) + AHEAD) } else { (idx, idx + 1) };
+        let from = frames.range(from..idx).next_back().map_or(from, |f| f.0 + 1);
+        let to = frames.range(idx + 1..to).next().map_or(to, |f| *f.0).min(valid.max(idx + 1));
+        (from, to - from)
+    }
+
+    /// The first page of from..=to that is not in memory.
+    pub fn missing(&self, from: u64, to: u64) -> Option<u64> {
+        let g = self.inner.lock();
+        if g.pager.is_none() { return None; }
+        let to = to.min((g.size + PAGE_SIZE - 1) / PAGE_SIZE);
+        let mut at = from;
+        for &i in g.frames.range(from..to.max(from)).map(|f| f.0) { if i != at { break; } at += 1; }
+        (at < to).then_some(at)
+    }
+
+    /// Read page `idx` and others with it from the disk, and let the other
+    /// processors use the kernel meanwhile (smp::unlocked: the caller holds
+    /// nothing). False: nothing came of it, the pager has to do it.
+    pub fn bring(&self, idx: u64, around: bool) -> bool {
+        if !crate::arch::smp::may_leave() { return false; }
+        let (key, turn, valid, place, from, n) = {
+            let g = self.inner.lock();
+            if g.frames.contains_key(&idx) { return true; }
+            let Some(p) = &g.pager else { return false };
+            let Some(place) = p.place else { return false };
+            if p.key == 0 || idx * PAGE_SIZE >= p.disk_valid { return false; }
+            let (from, n) = Self::window(&g.frames, p, g.size, idx, around);
+            (p.key, p.turn, p.disk_valid, place, from, n)
+        };
+        let Some((dev, runs)) = place(key, from, n as usize) else { return false };
+        let mut fresh: Vec<u64> = Vec::with_capacity(n as usize);
+        for _ in 0..n { let Some(f) = pmm::alloc() else { break }; fresh.push(f); }
+        if (from + fresh.len() as u64) <= idx || fresh.len() < n as usize { for f in fresh { pmm::free(f); } return false; }
+        let whole = runs.iter().map(|r| r.2).sum::<usize>() == (n * PAGE_SIZE) as usize;
+        let ok = {
+            let fresh = &fresh[..];
+            crate::drivers::block::read_unlocked(dev, &runs, &mut || {
+                if !whole { for &f in fresh { unsafe { core::ptr::write_bytes(phys_to_virt(f), 0, PAGE_SIZE as usize); } } }
+            }, &mut |at, bytes| {
+                let mut done = 0;
+                while done < bytes.len() {
+                    let (pg, po) = ((at + done) / PAGE_SIZE as usize, (at + done) % PAGE_SIZE as usize);
+                    let k = (PAGE_SIZE as usize - po).min(bytes.len() - done);
+                    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr().add(done), phys_to_virt(fresh[pg]).add(po), k); }
+                    done += k;
+                }
+            })
+        };
+        let mut g = self.inner.lock();
+        let Inner { frames, pager, .. } = &mut *g;
+        let same = ok && pager.as_ref().is_some_and(|p| p.key == key && p.turn == turn && p.disk_valid == valid);
+        if !same { for f in fresh { pmm::free(f); } return false; }
+        let p = pager.as_mut().unwrap();
+        p.used = crate::arch::pit::uptime_ms();
+        p.next = from + n;
+        for (k, f) in fresh.into_iter().enumerate() {
+            let i = from + k as u64;
+            if frames.contains_key(&i) { pmm::free(f); continue; }
+            // bytes past the valid end (a truncation not written yet)
+            let v = valid.saturating_sub(i * PAGE_SIZE).min(PAGE_SIZE) as usize;
+            if v < PAGE_SIZE as usize { unsafe { core::ptr::write_bytes(phys_to_virt(f).add(v), 0, PAGE_SIZE as usize - v); } }
+            frames.insert(i, f);
+            CACHED.fetch_add(1, Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// The frames of those of the pages idx..idx + out.len() that are in
+    /// memory, each with a reference for a page table entry (0: not there).
+    pub fn near(&self, idx: u64, out: &mut [u64]) {
+        let g = self.inner.lock();
+        let end = (idx + out.len() as u64).min((g.size + PAGE_SIZE - 1) / PAGE_SIZE);
+        if end <= idx { return; }
+        for (&i, &f) in g.frames.range(idx..end) { pmm::share(f); out[(i - idx) as usize] = f; }
+    }
+
     pub fn sealed(&self, what: u32) -> bool { let s = self.seals.load(Ordering::Relaxed); s & NO_SEALS == 0 && s & what != 0 }
     pub fn is_paged(&self) -> bool { self.inner.lock().pager.is_some() }
     pub fn is_local(&self) -> bool { self.inner.lock().pager.as_ref().is_some_and(|p| p.local) }
@@ -131,7 +229,7 @@ impl ShmObj {
 
     /// The frame of page `idx`: read from disk (paged objects) or zeroed on
     /// first use. `None` when memory is exhausted or the read fails.
-    fn frame_locked(g: &mut Inner, idx: u64, why: For) -> Option<u64> {
+    fn frame_locked(g: &mut Inner, idx: u64, why: For, around: bool) -> Option<u64> {
         if let Some(&f) = g.frames.get(&idx) { return Some(f); }
         let Inner { frames, size, pager } = g;
         let Some(p) = pager else {
@@ -147,33 +245,30 @@ impl ShmObj {
             CACHED.fetch_add(1, Ordering::Relaxed);
             return Some(f);
         }
-        // sequential reads fetch up to 32 pages (128 KiB) at once
-        let valid_pages = (p.disk_valid.min(*size) + PAGE_SIZE - 1) / PAGE_SIZE;
-        let max = if idx == p.next || idx == 0 { 32 } else { 1 };
-        let mut n = 1u64;
-        while n < max && idx + n < valid_pages && !frames.contains_key(&(idx + n)) { n += 1; }
-        // (reading ahead is for when there is room)
-        if pmm::short() { n = 1; }
+        // (the page fault is served again when the page has come: trap.rs)
+        let c = crate::arch::smp::this();
+        if c.lazy && p.place.is_some() { c.wants = true; return None; }
+        let (mut from, mut n) = Self::window(frames, p, *size, idx, around);
         let mut tmp: Vec<u8> = Vec::new();
-        if n > 1 && tmp.try_reserve_exact((n * PAGE_SIZE) as usize).is_err() { n = 1; }
+        if n > 1 && tmp.try_reserve_exact((n * PAGE_SIZE) as usize).is_err() { (from, n) = (idx, 1); }
         let first = Self::new_frame(why)?;
         if n == 1 {
             let buf = unsafe { core::slice::from_raw_parts_mut(phys_to_virt(first), PAGE_SIZE as usize) };
             if !(p.load)(p.key, idx, buf) { pmm::free(first); return None; }
         } else {
             tmp.resize((n * PAGE_SIZE) as usize, 0);
-            if !(p.load)(p.key, idx, &mut tmp) { pmm::free(first); return None; }
+            if !(p.load)(p.key, from, &mut tmp) { pmm::free(first); return None; }
         }
-        p.next = idx + n;
+        p.next = from + n;
         for k in 0..n {
-            let f = if k == 0 { first } else { match Self::new_frame(why) { Some(f) => f, None => break } };
+            let f = if from + k == idx { first } else { match Self::new_frame(why) { Some(f) => f, None => continue } };
             let pg = unsafe { core::slice::from_raw_parts_mut(phys_to_virt(f), PAGE_SIZE as usize) };
             if n > 1 { pg.copy_from_slice(&tmp[(k * PAGE_SIZE) as usize..((k + 1) * PAGE_SIZE) as usize]); }
             // bytes past the valid end (a truncation not written yet)
-            let s = (idx + k) * PAGE_SIZE;
+            let s = (from + k) * PAGE_SIZE;
             let valid = p.disk_valid.saturating_sub(s).min(PAGE_SIZE) as usize;
             pg[valid..].fill(0);
-            frames.insert(idx + k, f);
+            frames.insert(from + k, f);
             CACHED.fetch_add(1, Ordering::Relaxed);
         }
         Some(first)
@@ -186,7 +281,7 @@ impl ShmObj {
         let mut g = self.inner.lock();
         let idx = idx as u64;
         if idx * PAGE_SIZE >= g.size.max(PAGE_SIZE) { return None; }
-        let f = Self::frame_locked(&mut g, idx, For::Program)?;
+        let f = Self::frame_locked(&mut g, idx, For::Program, true)?;
         if write && g.pager.is_some() { g.set_dirty(idx); crate::fs::persist::touch(); }
         pmm::share(f);
         Some(f)
@@ -196,7 +291,7 @@ impl ShmObj {
     /// for drivers that hand the pages to a device (DMA buffers)
     pub fn frame(&self, idx: usize) -> Option<u64> {
         let mut g = self.inner.lock();
-        Self::frame_locked(&mut g, idx as u64, For::Data)
+        Self::frame_locked(&mut g, idx as u64, For::Data, false)
     }
 
     /// Copy of page `idx` for a private mapping. False: it could not be read,
@@ -206,7 +301,7 @@ impl ShmObj {
         let idx = idx as u64;
         let f = if g.pager.is_some() {
             if idx * PAGE_SIZE >= g.size { return true; }
-            let f = Self::frame_locked(&mut g, idx, For::Program);
+            let f = Self::frame_locked(&mut g, idx, For::Program, true);
             if f.is_none() { return false; }
             f
         } else { g.frames.get(&idx).copied() };
@@ -229,7 +324,7 @@ impl ShmObj {
             let idx = pos / PAGE_SIZE;
             let po = (pos % PAGE_SIZE) as usize;
             let k = (PAGE_SIZE as usize - po).min(n - done);
-            let f = if paged { match Self::frame_locked(&mut g, idx, For::Program) { Some(f) => Some(f), None => break } } else { g.frames.get(&idx).copied() };
+            let f = if paged { match Self::frame_locked(&mut g, idx, For::Program, false) { Some(f) => Some(f), None => break } } else { g.frames.get(&idx).copied() };
             match f {
                 Some(f) => unsafe { core::ptr::copy_nonoverlapping(phys_to_virt(f).add(po), buf.as_mut_ptr().add(done), k); },
                 None => buf[done..done + k].fill(0),
@@ -249,7 +344,7 @@ impl ShmObj {
             let idx = pos / PAGE_SIZE;
             let po = (pos % PAGE_SIZE) as usize;
             let k = (PAGE_SIZE as usize - po).min(data.len() - done);
-            let Some(f) = Self::frame_locked(&mut g, idx, For::Data) else { break };
+            let Some(f) = Self::frame_locked(&mut g, idx, For::Data, false) else { break };
             unsafe { core::ptr::copy_nonoverlapping(data.as_ptr().add(done), phys_to_virt(f).add(po), k); }
             g.set_dirty(idx);
             done += k;
@@ -272,7 +367,7 @@ impl ShmObj {
             let po = pos % PAGE_SIZE;
             let k = (PAGE_SIZE - po).min(end - pos);
             // a page nobody has used is zero already, unless the disk has it
-            let f = if g.pager.is_some() { let Some(f) = Self::frame_locked(&mut g, idx, For::Data) else { return false }; Some(f) } else { g.frames.get(&idx).copied() };
+            let f = if g.pager.is_some() { let Some(f) = Self::frame_locked(&mut g, idx, For::Data, false) else { return false }; Some(f) } else { g.frames.get(&idx).copied() };
             if let Some(f) = f {
                 unsafe { core::ptr::write_bytes(phys_to_virt(f).add(po as usize), 0, k as usize); }
                 g.set_dirty(idx);
@@ -307,6 +402,7 @@ impl ShmObj {
         }
         let old = g.size;
         if let Some(p) = &mut g.pager {
+            p.turn += 1;
             if size < p.disk_valid { p.disk_valid = size; }
             if size != old { p.size_dirty = true; }
         }
@@ -361,6 +457,7 @@ impl ShmObj {
             DIRTY.fetch_sub(p.dirty.len(), Ordering::Relaxed);
             p.dirty.clear();
         }
+        p.turn += 1;
         p.key = key;
         p.disk_valid = size;
         p.size_dirty = false;
@@ -403,7 +500,7 @@ impl ShmObj {
         let mut g = self.inner.lock();
         if g.pager.is_none() { return true; }
         let pages = (g.size + PAGE_SIZE - 1) / PAGE_SIZE;
-        for i in 0..pages { if Self::frame_locked(&mut g, i, For::Data).is_none() { return false; } }
+        for i in 0..pages { if Self::frame_locked(&mut g, i, For::Data, false).is_none() { return false; } }
         let p = g.pager.take().unwrap();
         CACHED.fetch_sub(g.frames.len(), Ordering::Relaxed);
         if !p.local { DIRTY.fetch_sub(p.dirty.len(), Ordering::Relaxed); }
@@ -412,13 +509,13 @@ impl ShmObj {
 
     /// Become a disk file (a RAM object moved onto the installed root): every
     /// page is dirty and `key` 0 until the first flush.
-    pub fn attach(&self, load: PageIn) {
+    pub fn attach(&self, load: PageIn, place: Place) {
         let mut g = self.inner.lock();
         if g.pager.is_some() { return; }
         let dirty: BTreeSet<u64> = g.frames.keys().copied().collect();
         CACHED.fetch_add(g.frames.len(), Ordering::Relaxed);
         DIRTY.fetch_add(dirty.len(), Ordering::Relaxed);
-        g.pager = Some(Pager { load, key: 0, dirty, disk_valid: 0, size_dirty: true, local: false, used: crate::arch::pit::uptime_ms(), next: 0 });
+        g.pager = Some(Pager { load, place: Some(place), turn: 0, key: 0, dirty, disk_valid: 0, size_dirty: true, local: false, used: crate::arch::pit::uptime_ms(), next: 0 });
     }
 }
 

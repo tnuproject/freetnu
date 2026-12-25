@@ -166,7 +166,7 @@ pub fn load(node: &Node) {
     } else if node.inner.lock().disk_size >= PAGED_MIN {
         drop(guard);
         let size = node.inner.lock().disk_size;
-        let obj = Arc::new(ShmObj::paged(page_in, page_key(vol, ino), size));
+        let obj = Arc::new(ShmObj::paged(page_in, page_key(vol, ino), size).placed(place));
         register(&obj);
         let mut g = node.inner.lock();
         g.kind = Kind::Shm(obj);
@@ -238,6 +238,13 @@ fn page_in(key: u64, idx: u64, buf: &mut [u8]) -> bool {
     }
 }
 
+fn place(key: u64, idx: u64, n: usize) -> Option<(usize, Vec<(usize, u64, usize)>)> {
+    let d = disk((key >> 40) as u16)?;
+    let mut fs = d.fs.lock();
+    let dev = fs.dev();
+    fs.where_is(key as u32, idx, n).map(|r| (dev, r))
+}
+
 pub fn register(o: &Arc<ShmObj>) {
     let mut l = PAGED.lock();
     if l.len() > 64 && l.len().is_power_of_two() { l.retain(|w| w.strong_count() > 0); }
@@ -251,7 +258,7 @@ pub fn make_paged(g: &mut vfs::Inner) -> bool {
     if !g.on_disk || !g.loaded { return false; }
     let Kind::File(d) = &g.kind else { return false };
     let Some(o) = ShmObj::paged_from(page_in, page_key(g.vol, g.disk), d) else { return false };
-    let o = Arc::new(o);
+    let o = Arc::new(o.placed(place));
     register(&o);
     g.kind = Kind::Shm(o);
     g.mark(0);
@@ -279,6 +286,9 @@ pub fn reclaim_pages(max: usize) -> usize {
     }
     freed
 }
+
+/// Is there less than twice what `short` asks for?
+fn tight() -> bool { let (total, free) = crate::mm::pmm::stats(); free < total / 16 + (32 << 8) }
 
 /// Keep the page cache within half of memory and some memory free.
 fn trim_pages() {
@@ -322,7 +332,7 @@ fn convert_one(node: &Arc<Node>, to_disk: bool) -> bool {
         if to_disk {
             // (pages still in the boot image would never reach the disk)
             if o.is_local() && !o.detach() { crate::klog!("\x1b[31mdisk: out of memory moving a {} MiB file to the disk\x1b[0m", o.size() >> 20); }
-            o.attach(page_in);
+            o.attach(page_in, place);
             register(o);
         } else if !o.detach() {
             crate::klog!("\x1b[31mdisk: out of memory moving a {} MiB file off the disk\x1b[0m", o.size() >> 20);
@@ -349,7 +359,7 @@ fn convert_one(node: &Arc<Node>, to_disk: bool) -> bool {
 pub fn can_leave(node: &Arc<Node>) -> bool {
     let mut todo = alloc::vec![node.clone()];
     while let Some(n) = todo.pop() {
-        { let g = n.inner.lock(); if matches!(g.kind, Kind::File(_)) && g.on_disk && g.nlink > 1 { return false; } }
+        { let g = n.inner.lock(); if matches!(g.kind, Kind::File(_) | Kind::Shm(_)) && g.on_disk && g.nlink > 1 { return false; } }
         todo.extend(vfs::entries(&n).into_iter().map(|e| e.1));
     }
     true
@@ -797,6 +807,8 @@ impl Disk {
         self.orphans.lock().retain(|n| {
             if Arc::strong_count(n) > 1 { return true; }
             let mut g = n.inner.lock();
+            // (a mapping holds the pages, not the node: they are still read from there)
+            if matches!(&g.kind, Kind::Shm(o) if Arc::strong_count(o) > 1) { return true; }
             if g.nlink == 0 && g.disk != 0 { gone.push(g.disk); self.icache.lock().remove(&g.disk); g.disk = 0; }
             false
         });
@@ -1013,12 +1025,22 @@ pub fn trim() {
 /// memory left, at most once a second.
 pub fn relieve() {
     static LAST: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-    if crate::mm::paging::take_out_of_memory() { crate::proc::kill_largest(); }
+    // what programs that ended still hold comes first (nothing is held here:
+    // others may go in between)
+    while crate::mm::paging::graves() && crate::mm::pmm::short() { crate::mm::paging::bury(1024); crate::arch::smp::breathe(); }
+    if crate::mm::paging::take_out_of_memory() && crate::mm::pmm::short() { crate::proc::kill_largest(); }
     if !crate::mm::pmm::short() { return; }
     let now = crate::arch::pit::uptime_ms();
     if now.saturating_sub(LAST.load(Ordering::Relaxed)) >= 1000 {
         LAST.store(now, Ordering::Relaxed);
-        reclaim();
+        // a few megabytes at a time, the oldest first, until it is enough
+        let most = (crate::mm::pmm::stats().0 / 8 / 4096).max(1);
+        for _ in 0..most {
+            let n = reclaim_pages(4096);
+            crate::arch::smp::breathe();
+            if n == 0 || !tight() { break; }
+        }
+        if crate::mm::pmm::short() { reclaim(); }
         if !crate::mm::pmm::short() { return; }
     }
     // (no page of the program is in use by the kernel here)

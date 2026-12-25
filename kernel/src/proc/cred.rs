@@ -298,7 +298,7 @@ pub fn may_signal(me: &Process, t: &Process, sig: u32) -> bool {
 /// passed to a more privileged program must not gain its rights.
 pub struct MapFile { pub what: MapKind, ns: UserNsRef, cred: Cred, uid: u32, gid: u32, opener: UserNsRef }
 #[derive(Clone, Copy, PartialEq)]
-pub enum MapKind { Uid, Gid, Setgroups, /** the name of a thread */ Comm(u32), /** oom_score_adj, oom_adj */ OomAdj(u32, bool), /** log faults that programs handle */ FaultTrace, /** a setting of an interface */ NetConf(u32) }
+pub enum MapKind { Uid, Gid, Setgroups, /** the name of a thread */ Comm(u32), /** oom_score_adj, oom_adj */ OomAdj(u32, bool), /** log faults that programs handle */ FaultTrace, /** give back the memory of the page cache */ DropCaches, /** a setting of an interface */ NetConf(u32) }
 
 impl MapFile {
     pub fn open(what: MapKind, pid: u32) -> Option<MapFile> {
@@ -332,6 +332,7 @@ impl MapFile {
             p.oom_adj = v;
             return data.len() as i64;
         }
+        if self.what == MapKind::DropCaches { if matches!(data.first(), Some(b'1'..=b'7')) { crate::fs::diskroot::reclaim_pages(usize::MAX); } return data.len() as i64; }
         if self.what == MapKind::FaultTrace { crate::trap::TRACE_FAULTS.store(data.first() == Some(&b'1'), Ordering::Relaxed); return data.len() as i64; }
         if off != 0 || data.len() >= 4096 { return -22; }
         if let MapKind::NetConf(id) = self.what {

@@ -489,10 +489,23 @@ fn not_too_fast() {
 
 pub(super) fn sys_pread(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, off: i64, write: bool) -> i64 { in_turns(fd, len, |at, n| pread_piece(tf, fd, buf.wrapping_add(at), n, off.saturating_add(at as i64), write)) }
 
+/// What a read from `off` (None: where the file is) will want of the disk
+/// comes first, while the other processors use the kernel. Nothing is held.
+fn bring(f: &FileRef, off: Option<u64>, len: u64) {
+    let (n, off) = { let g = f.lock(); let FileKind::Node(n) = &g.kind else { return }; (n.clone(), off.unwrap_or(g.offset)) };
+    let o = match &n.inner.lock().kind { Kind::Shm(o) => o.clone(), _ => return };
+    let (mut at, end) = (off / 4096, off.saturating_add(len.min(PIECE)).div_ceil(4096));
+    while let Some(i) = o.missing(at, end) {
+        if !o.bring(i, false) { return; }
+        at = i + 1;
+    }
+}
+
 fn read_piece(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64) -> i64 {
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
     let fl = f.lock().flags;
     if fl & O_ACCMODE == O_WRONLY || fl & O_PATH != 0 { return EBADF; }
+    bring(&f, None, len);
     let s = match uslice_mut(buf, len.min(1 << 24) as usize) { Ok(s) => s, Err(e) => return e };
     let io = file::read(&f, s);
     io_result(tf, io)
@@ -520,6 +533,7 @@ fn pread_piece(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, off: i64, write:
     if off < 0 { return EINVAL; }
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
     if !seekable(&f) { return ESPIPE; }
+    if !write { bring(&f, Some(off as u64), len); }
     let saved = f.lock().offset;
     f.lock().offset = off as u64;
     // (a file opened with O_APPEND is written at its end: Linux does so here

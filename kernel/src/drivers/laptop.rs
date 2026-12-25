@@ -512,6 +512,9 @@ fn handle_notify(path: &str, v: u64) {
 }
 
 /// System call entry hook: EC events, notifications, the lid.
+/// An event came: the next `poll` asks the embedded controller and the lid,
+/// however short ago it did.
+pub fn ask_soon() { LAST_POLL.store(0, Ordering::Relaxed); LAST_LID.store(0, Ordering::Relaxed); }
 pub fn poll() {
     if !ACTIVE.load(Ordering::Relaxed) { return; }
     let now = crate::arch::pit::uptime_ms();

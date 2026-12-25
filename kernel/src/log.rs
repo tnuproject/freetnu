@@ -34,6 +34,7 @@ impl Write for KWriter {
                 d.push_back(b);
             }
             TOTAL.fetch_add(s.len() as u64, Ordering::Relaxed);
+            crate::proc::tell(crate::proc::thing::LOG);
         }
         Ok(())
     }

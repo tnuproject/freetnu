@@ -66,6 +66,7 @@ pub fn master_close(i: u16) {
         p.masters = p.masters.saturating_sub(1);
         if p.masters == 0 { Some((p.fg, p.sid)) } else { None }
     }).flatten();
+    crate::proc::tell(crate::proc::thing::PTY + i as u64);
     // the terminal went away: hang up its session (SIGHUP, then SIGCONT).
     // Deferred: the last close can happen while the process table is locked
     // (exit), so the signals go out from deliver_pending().
@@ -101,6 +102,7 @@ pub fn slave_open(i: u16, noctty: bool) -> bool {
 
 pub fn slave_close(i: u16) {
     with(i, |p| p.slaves = p.slaves.saturating_sub(1));
+    crate::proc::tell(crate::proc::thing::PTY + i as u64);
     release_if_unused(i);
 }
 

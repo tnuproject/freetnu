@@ -31,6 +31,7 @@ impl DevFile for MqFile {
     fn label(&self) -> String { String::from("mqueue:") }
     fn poll(&self) -> u16 { let g = self.q.lock(); (if g.msgs.is_empty() { 0 } else { POLLIN }) | if (g.msgs.len() as i64) < g.max { POLLOUT } else { 0 } }
     fn edge(&self) -> u64 { MOVED.load(Ordering::Relaxed) }
+    fn stamp(&self) -> Option<u64> { Some(crate::proc::thing::ALL) }
     fn mqueue(&self) -> Option<&MqFile> { Some(self) }
     fn read(&self, buf: &mut [u8]) -> i64 {
         let g = self.q.lock();

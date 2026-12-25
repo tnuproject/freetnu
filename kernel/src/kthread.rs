@@ -359,6 +359,9 @@ pub fn callout_cancel(id: CalloutId) -> bool {
     was
 }
 
+/// Uptime (ms) of the next callout.
+pub fn due() -> u64 { CALLOUT_DUE.load(Ordering::Acquire) }
+
 /// Timer tick (boot CPU, kernel lock held): run what is due.
 pub fn tick() {
     let now = crate::arch::pit::uptime_ms();
@@ -378,6 +381,7 @@ pub fn tick() {
 pub fn init() {
     READY.store(true, Ordering::Release);
     WORK.start("kworker");
+    spawn("reaper", crate::mm::paging::undertaker);
     let early: alloc::vec::Vec<_> = core::mem::take(&mut *EARLY.lock());
     for (name, f) in early { spawn_entry(&name, f); }
 }

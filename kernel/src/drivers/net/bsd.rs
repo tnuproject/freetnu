@@ -153,6 +153,7 @@ pub extern "C" fn freetnu_net_input(idx: u32, p: *const u8, len: usize) {
         i.stats.ibytes += len as u64;
         if i.flags & net::iface::IFF_UP != 0 { net::ether::input(n, idx, f); }
     });
+    crate::proc::tell(crate::proc::thing::NET);
 }
 
 /// The frames of one interrupt are in: what the stack sent to itself, and

@@ -62,6 +62,16 @@ pub struct PerCpu {
     pub slice_len: u32,
     /// how often this CPU has taken the kernel lock (lockup.rs)
     pub bkl_turn: AtomicU32,
+    /// Interrupts of its timer, and calls of the other processors to look for work.
+    pub timer_irqs: AtomicU64,
+    pub calls: AtomicU64,
+    /// what it holds the kernel lock for (`held`) and since when (TSC)
+    pub why: u16,
+    pub since: u64,
+    /// serving a page fault that can be done again: what would have to wait
+    /// for a disk says so in `wants` and gives up
+    pub lazy: bool,
+    pub wants: bool,
 }
 const _: () = assert!(core::mem::offset_of!(PerCpu, bsd_curproc) == 120);
 
@@ -69,7 +79,7 @@ const fn blank() -> PerCpu {
     PerCpu {
         kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), slice_start: AtomicU32::new(0), slice_us: 0, slice_len: 10,
         cr3: AtomicU64::new(0), flush: AtomicU32::new(0), flushed: AtomicU32::new(0), empty: AtomicBool::new(false), park: AtomicBool::new(false), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
-        idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0),
+        idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0), timer_irqs: AtomicU64::new(0), calls: AtomicU64::new(0), why: 0, since: 0, lazy: false, wants: false,
         tickless_since: AtomicU64::new(0), ldt_want: AtomicU64::new(0), in_irq: 0, bsd_curproc: 0, bkl_turn: AtomicU32::new(0),
     }
 }
@@ -78,7 +88,14 @@ static mut CPUS: [PerCpu; MAX_CPUS] = [const { blank() }; MAX_CPUS];
 static READY: AtomicBool = AtomicBool::new(false);
 static COUNT: AtomicUsize = AtomicUsize::new(1);
 static STARTED: AtomicBool = AtomicBool::new(false);
-static BKL: AtomicU32 = AtomicU32::new(0);
+/// The kernel lock: everybody takes a number and waits until it is served, so
+/// that nobody who holds it often keeps it from the others.
+static NEXT: AtomicU32 = AtomicU32::new(0);
+static SERVED: AtomicU32 = AtomicU32::new(0);
+/// Who holds it: processor + 1 (for lockup.rs).
+static OWNER: AtomicU32 = AtomicU32::new(0);
+/// The kernel has panicked: no lock any more.
+static BROKEN: AtomicBool = AtomicBool::new(false);
 
 // control registers of the BSP, copied onto every AP
 static CR0: AtomicU64 = AtomicU64::new(0);
@@ -128,11 +145,52 @@ pub fn init_bsp() {
 pub fn bkl_enter() {
     let c = this();
     if c.bkl_depth > 0 { c.bkl_depth += 1; return; }
-    let me = c.id as u32 + 1;
-    if BKL.compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed).is_err() { bkl_wait(c, me); }
+    let me = NEXT.fetch_add(1, Ordering::Relaxed);
+    if SERVED.load(Ordering::Acquire) != me { bkl_wait(c, me); }
+    OWNER.store(c.id as u32 + 1, Ordering::Relaxed);
     c.bkl_turn.store(c.bkl_turn.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
     c.bkl_depth = 1;
+    c.since = cpu::rdtsc();
     crate::mm::heap::cpu_sync(c.id as usize);
+}
+
+/// Give the kernel lock back.
+#[inline]
+fn bkl_free(c: &mut PerCpu) {
+    let t = cpu::rdtsc().wrapping_sub(c.since);
+    unsafe {
+        let h = &mut (*(&raw mut HELD))[c.why as usize % HELD_FOR];
+        h.0 += 1; h.1 += t; if t > h.2 { h.2 = t; }
+    }
+    OWNER.store(0, Ordering::Relaxed);
+    SERVED.store(SERVED.load(Ordering::Relaxed).wrapping_add(1), Ordering::Release);
+}
+
+/// What the kernel lock was held for: how often, how long altogether and at
+/// most (TSC). By number of the system call, then of the interrupt or
+/// exception; under the lock itself. /proc/lock_stat
+const HELD_FOR: usize = 1024 + 256;
+static mut HELD: [(u64, u64, u64); HELD_FOR] = [(0, 0, 0); HELD_FOR];
+/// ... and how long processors waited for it.
+static WAITED: AtomicU64 = AtomicU64::new(0);
+static WAITED_N: AtomicU64 = AtomicU64::new(0);
+static LONGEST: AtomicU64 = AtomicU64::new(0);
+pub const fn why_call(n: u64) -> u16 { if n < 1024 { n as u16 } else { 1023 } }
+pub const fn why_trap(v: u64) -> u16 { 1024 + (v & 255) as u16 }
+
+pub fn lock_stat() -> alloc::string::String {
+    use core::fmt::Write;
+    let khz = crate::arch::pit::tsc_khz().max(1); let us = |t: u64| t as u128 * 1000 / khz as u128;
+    let mut s = alloc::string::String::new();
+    let _ = writeln!(s, "uptime_us {}\nwaits {}\nwaited_us {}\nlongest_wait_us {}\n# what           times      total_us   longest_us", crate::arch::pit::uptime_us(), WAITED_N.load(Ordering::Relaxed), us(WAITED.load(Ordering::Relaxed)), us(LONGEST.swap(0, Ordering::Relaxed)));
+    // (the longest: since this was read the last time)
+    let mut l: alloc::vec::Vec<(usize, (u64, u64, u64))> = (0..HELD_FOR).map(|i| (i, unsafe { let h = &mut (*(&raw mut HELD))[i]; let was = *h; h.2 = 0; was })).filter(|h| h.1.0 > 0).collect();
+    l.sort_by_key(|h| core::cmp::Reverse(h.1.1));
+    for (i, h) in l {
+        let n = if i < 1024 { alloc::format!("call {}", i) } else { alloc::format!("trap {}", i - 1024) };
+        let _ = writeln!(s, "{:12} {:>9} {:>13} {:>12}", n, h.0, us(h.1), us(h.2));
+    }
+    s
 }
 
 /// Wait for the kernel lock, and see to it that this has an end.
@@ -140,14 +198,19 @@ pub fn bkl_enter() {
 fn bkl_wait(c: &PerCpu, me: u32) {
     let mut watch = crate::lockup::Watch::new();
     let mut n = 0u32;
+    let t0 = cpu::rdtsc();
     WAITING.fetch_add(1, Ordering::Relaxed);
-    while BKL.compare_exchange_weak(0, me, Ordering::Acquire, Ordering::Relaxed).is_err() {
+    while SERVED.load(Ordering::Acquire) != me && !BROKEN.load(Ordering::Relaxed) {
         if c.flush.load(Ordering::Acquire) != c.flushed.load(Ordering::Relaxed) { flush_local(); }
         core::hint::spin_loop();
         n = n.wrapping_add(1);
-        if n & 0xfff == 0 { watch.look(BKL.load(Ordering::Relaxed)); }
+        if n & 0xfff == 0 { watch.look(OWNER.load(Ordering::Relaxed)); }
     }
     WAITING.fetch_sub(1, Ordering::Relaxed);
+    let t = cpu::rdtsc().wrapping_sub(t0);
+    WAITED_N.fetch_add(1, Ordering::Relaxed);
+    WAITED.fetch_add(t, Ordering::Relaxed);
+    LONGEST.fetch_max(t, Ordering::Relaxed);
 }
 static WAITING: AtomicU32 = AtomicU32::new(0);
 
@@ -158,13 +221,29 @@ pub fn breathe() {
     let c = this();
     if WAITING.load(Ordering::Relaxed) == 0 || c.bkl_depth != 1 || c.in_irq != 0 { return; }
     c.bkl_depth = 0;
-    BKL.store(0, Ordering::Release);
-    // (this processor has the lock in its cache, and would win every time)
-    for _ in 0..2000 {
-        if BKL.load(Ordering::Relaxed) != 0 || WAITING.load(Ordering::Relaxed) == 0 { break; }
-        core::hint::spin_loop();
-    }
+    bkl_free(c);
     bkl_enter();
+}
+
+/// Do `f`, which waits for a device, without the kernel lock if that is
+/// possible: only where `breathe` is allowed. `f` uses nothing of the kernel's
+/// but what it has or has locked: no heap, no log. While it waits it calls
+/// `serve`.
+pub fn unlocked<R>(f: impl FnOnce() -> R) -> R {
+    let c = this();
+    let out = c.bkl_depth == 1 && c.in_irq == 0;
+    if out { c.bkl_depth = 0; bkl_free(c); }
+    let r = f();
+    if out { bkl_enter(); }
+    r
+}
+/// Could `unlocked` let the others work?
+pub fn may_leave() -> bool { let c = this(); c.bkl_depth == 1 && c.in_irq == 0 }
+/// Another processor may want this one to flush its TLB, and wait for it.
+#[inline]
+pub fn serve() {
+    let c = this();
+    if c.flush.load(Ordering::Acquire) != c.flushed.load(Ordering::Relaxed) { flush_local(); }
 }
 
 /// Wait for a device for about `us` microseconds, without the kernel lock if
@@ -172,7 +251,7 @@ pub fn breathe() {
 pub fn away(us: u64) {
     let c = this();
     let out = c.bkl_depth == 1 && c.in_irq == 0;
-    if out { c.bkl_depth = 0; BKL.store(0, Ordering::Release); }
+    if out { c.bkl_depth = 0; bkl_free(c); }
     let start = crate::arch::pit::uptime_us();
     while crate::arch::pit::uptime_us().saturating_sub(start) < us {
         if out && c.flush.load(Ordering::Acquire) != c.flushed.load(Ordering::Relaxed) { flush_local(); }
@@ -190,14 +269,14 @@ pub fn bkl_exit() {
     let c = this();
     if c.bkl_depth == 0 { return; }
     c.bkl_depth -= 1;
-    if c.bkl_depth == 0 { BKL.store(0, Ordering::Release); }
+    if c.bkl_depth == 0 { bkl_free(c); }
 }
 
 #[no_mangle]
 extern "C" fn trap_switched() { bkl_exit(); }
 
 /// Break the lock for the panic screen.
-pub unsafe fn bkl_force_release() { BKL.store(0, Ordering::Release); this().bkl_depth = 0; }
+pub unsafe fn bkl_force_release() { BROKEN.store(true, Ordering::SeqCst); OWNER.store(0, Ordering::Relaxed); this().bkl_depth = 0; }
 
 // ---------------------------------------------------------------- IPIs
 
@@ -535,7 +614,7 @@ fn ap_run(idx: usize, first: bool) -> ! {
     c.current.store(0, Ordering::SeqCst);
     c.tickless_since.store(super::pit::uptime_us().max(1), Ordering::SeqCst);
     c.online.store(true, Ordering::Release);
-    loop { cpu::sti(); cpu::hlt(); }
+    loop { cpu::cli(); crate::drivers::power::rest(); }
 }
 
 fn fpu_on() {
@@ -621,6 +700,8 @@ pub fn go_idle() {
 /// the time it slept as idle time.
 pub fn go_busy() {
     let c = this();
+    crate::drivers::power::nap_over();
+    crate::drivers::power::hurry();
     let since = c.tickless_since.swap(0, Ordering::AcqRel);
     if c.id == 0 || since == 0 { return; }
     let slept_ms = super::pit::uptime_us().saturating_sub(since) * super::pit::HZ / 1_000_000;
@@ -644,11 +725,12 @@ pub fn tickless_cpus() -> usize {
 /// Account one timer tick on this CPU.
 pub fn account_tick() {
     let c = this();
+    let n = if c.id == 0 { crate::drivers::power::step() } else { 1 };
     if (c.idle_ticks.load(Ordering::Relaxed) + c.busy_ticks.load(Ordering::Relaxed)) & 1023 == 0 {
         super::tsc::watch();
         if c.id == 0 { super::tsc::tell(); }
     }
-    if c.current.load(Ordering::Relaxed) == 0 { c.idle_ticks.fetch_add(1, Ordering::Relaxed); } else { c.busy_ticks.fetch_add(1, Ordering::Relaxed); }
+    if c.current.load(Ordering::Relaxed) == 0 { c.idle_ticks.fetch_add(n, Ordering::Relaxed); } else { c.busy_ticks.fetch_add(n, Ordering::Relaxed); }
 }
 
 /// /sys/devices/system/cpu/{online,possible,present,cpuN} (glibc's get_nprocs

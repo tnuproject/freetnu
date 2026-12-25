@@ -456,9 +456,17 @@ GPU's supply through ACPI: `_PR0`/`_PR3` of the PCI Express port above it name
 the power resource. Waking a GPU therefore goes from the root down: the port's
 supply, the port out of D3hot, the link, then the GPU's own supply, `_PS0`, D0,
 and its configuration registers, which are remembered at boot, before anything
-was switched off. Every step is checked, and what fails is named. Taking the
-supply away (`D3cold`) needs `d3cold_allowed` in the GPU's sysfs directory
-(`invidio power off --deep`).
+was switched off. Every step is checked, and what fails is named. The supply is
+taken away (`D3cold`) where the firmware has a switch for it (`_PR3`); if a GPU
+does not come back from that, the switch is turned once more and D3cold is not
+used again. `d3cold_allowed` in the GPU's sysfs directory says 1 or 0 for good,
+`d3cold=off` on the command line too.
+
+A discrete GPU that no driver has taken is switched off two seconds after the
+start (`gpu.rest=off`: it stays on), NVIDIA's driver puts one to sleep that
+nobody has used for ten seconds, and both are off while the computer sleeps. The
+integrated GPU goes to D3hot for s2idle after its driver has let go of it: the
+platform does not go below C10 otherwise.
 
 The registers above 0x100 (PCI Express) are read through memory, at the address
 in ACPI's MCFG table. Without them the resource manager took all-ones for the

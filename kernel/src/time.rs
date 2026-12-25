@@ -1,7 +1,7 @@
 use core::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 /// Wall-clock time at uptime 0, in microseconds since the epoch.
 static BOOT_US: AtomicU64 = AtomicU64::new(0);
-pub fn init() { BOOT_US.store(crate::drivers::rtc::unix_time() * 1_000_000, Ordering::Relaxed); }
+pub fn init() { BOOT_US.store(crate::drivers::rtc::unix_time() * 1_000_000, Ordering::Relaxed); crate::vdso::update(); }
 pub fn boot_time() -> u64 { BOOT_US.load(Ordering::Relaxed) / 1_000_000 }
 /// Seconds since the epoch.
 pub fn now() -> u64 { now_us() / 1_000_000 }
@@ -11,9 +11,13 @@ pub fn now_ns() -> u64 {
     let f = FREQ.load(Ordering::Relaxed);
     let t = BOOT_US.load(Ordering::Relaxed) * 1000 + up;
     if f == 0 { return t; }
-    let d = up.saturating_sub(FREQ_AT.load(Ordering::Relaxed) * 1000) as i128 * f as i128 / (1_000_000 << 16);
+    let d = up.saturating_sub(FREQ_AT.load(Ordering::Relaxed) * 1000) as i128 * drift(f) as i128 >> 40;
     t.saturating_add_signed(d as i64)
 }
+/// `FREQ` as a fraction with 40 bits (programs count in the same way: vdso.rs).
+fn drift(f: i64) -> i64 { ((f as i128) << 40).div_euclid(1_000_000 << 16) as i64 }
+/// The wall clock at uptime 0 in ns, how much faster it runs, and since when.
+pub fn scale() -> (u64, i64, u64) { (BOOT_US.load(Ordering::Relaxed) * 1000, drift(FREQ.load(Ordering::Relaxed)), FREQ_AT.load(Ordering::Relaxed) * 1000) }
 /// How much faster the wall clock runs than the processor's counter (ppm,
 /// 16 bits of fraction), and since when (uptime).
 static FREQ: AtomicI64 = AtomicI64::new(0);
@@ -24,14 +28,16 @@ pub fn set_freq(f: i64) {
     BOOT_US.store(t.saturating_sub(up), Ordering::Relaxed);
     FREQ_AT.store(up, Ordering::Relaxed);
     FREQ.store(f, Ordering::Relaxed);
+    crate::vdso::update();
 }
 /// Correct the wall clock by a little (NTP).
-pub fn shift_us(d: i64) { BOOT_US.store(BOOT_US.load(Ordering::Relaxed).saturating_add_signed(d), Ordering::Relaxed); }
+pub fn shift_us(d: i64) { BOOT_US.store(BOOT_US.load(Ordering::Relaxed).saturating_add_signed(d), Ordering::Relaxed); crate::vdso::update(); }
 /// settimeofday / clock_settime: move the wall clock and keep the CMOS clock
 /// in step, so the next boot starts from the right time.
 pub fn set_us(t: u64) {
     BOOT_US.store(t.saturating_sub(crate::arch::pit::uptime_us()), Ordering::Relaxed);
     FREQ_AT.store(crate::arch::pit::uptime_us(), Ordering::Relaxed);
+    crate::vdso::update();
     crate::drivers::rtc::set_unix_time(t / 1_000_000);
     crate::klog!("time: clock set to epoch {} (CMOS clock now reads {})", t / 1_000_000, crate::drivers::rtc::unix_time());
 }
@@ -43,4 +49,5 @@ pub fn slept_us() -> u64 { SLEPT_US.load(Ordering::Relaxed) }
 pub fn slept(us: u64) {
     BOOT_US.fetch_add(us, Ordering::Relaxed);
     SLEPT_US.fetch_add(us, Ordering::Relaxed);
+    crate::vdso::update();
 }

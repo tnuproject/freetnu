@@ -113,7 +113,9 @@ several of them on two controllers and behind a hub.
 `dev-testgpu.c` is the discrete GPU of a laptop, as far as its power goes: PCI
 Express, D3hot, a supply that the ACPI table of `tests/qemu/ssdt-gpu.py`
 switches, a reset. What a careful driver does not do is printed as `gpu: ERROR`.
-`tests/qemu/gpupower.txt` switches it off and on. With the package
+`tests/qemu/gpupower.txt` finds it off (nobody uses it), switches it on and off,
+and sleeps with it. The same ACPI table has the device that tells the platform's
+conditions for deep sleep (`PNP0D80`). With the package
 `nvidia-firmware` in the guest, `tests/progs/nvtest.c` starts NVIDIA's driver on
 it, which gets as far as the card's BIOS.
 

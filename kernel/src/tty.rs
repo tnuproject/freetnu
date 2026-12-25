@@ -237,6 +237,7 @@ pub fn input_byte(b: u8) { input_vt(active(), b) }
 pub fn input_vt(n: usize, b: u8) {
     let mut echo = Vec::new();
     let (sig, pg) = { let mut v = vt(n).lock(); let s = v.ld.input(b, &mut echo); (s, v.fg) };
+    crate::proc::tell(crate::proc::thing::TTY + n as u64);
     if !echo.is_empty() { write(n, &echo); }
     if sig != 0 && pg > 1 { crate::proc::signal_group(pg, sig); }
 }

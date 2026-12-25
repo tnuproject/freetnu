@@ -39,7 +39,7 @@ pub enum Device {
     GfxTest }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Release, Cmdline, Mounts, Pci, Loadavg, SchedDebug, BootImage, FreeDebug, Stat, Filesystems,
+pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Release, Cmdline, Mounts, Pci, Loadavg, SchedDebug, LockStat, BootImage, FreeDebug, Stat, Filesystems,
     NetDev, NetRoute, NetArp, NetTcp, NetUdp, NetTcp6, NetUdp6, NetIfInet6, NetIpv6Route, NetUnix, NetWireless, NetWlan, Gpu, Modules, AcpiDevices, SysvShm, SysvSem, Interrupts, Swaps, Partitions, RootImage, WlanDevs,
     PidStat(u32), PidStatus(u32), PidCmdline(u32), PidComm(u32), PidMaps(u32), PidEnviron(u32), PidStack(u32), PidMounts(u32),
     PidMountinfo(u32), SysvMsg, Locks, PidLimits(u32), PidOom(u32), PidCgroup(u32), PidStatm(u32), PidChildren(u32), PidIo(u32), PidAuxZero(u32), /** how readily the memory killer takes it (-1000 never, 1000 first), the old scale */ PidOomAdj(u32), PidOomOld(u32), PidFdInfo(u32, u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32),
@@ -48,7 +48,7 @@ pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Release, Cmdline, Mounts,
     /// a setting of an interface (net::conf)
     NetConf(u32),
     /// /proc/sys/debug/exception-trace
-    FaultTrace }
+    FaultTrace, DropCaches }
 
 pub enum Kind {
     File(Vec<u8>),
@@ -223,7 +223,7 @@ pub fn restricted() -> bool { RO_MOUNTS.load(Ordering::Relaxed) != 0 }
 /// Counts changes of the mount table (poll on /proc/mounts and mountinfo).
 static MOUNT_EVENT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
 pub fn mount_event() -> u64 { MOUNT_EVENT.load(core::sync::atomic::Ordering::Relaxed) }
-pub fn mount_changed() { MOUNT_EVENT.fetch_add(1, core::sync::atomic::Ordering::Relaxed); }
+pub fn mount_changed() { MOUNT_EVENT.fetch_add(1, core::sync::atomic::Ordering::Relaxed); crate::proc::tell(crate::proc::thing::MOUNTS); }
 
 /// Mount over the directory or file at `target` (canonical path).
 pub fn mount_node(target: &str, mnt: Arc<Mnt>) -> Result<(), i64> {
@@ -735,7 +735,9 @@ pub fn rename_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str) -
     if fvol != tvol { return Err(-18); } // EXDEV: mv copies across volumes
     if tvol != 0 && crate::fs::volume::read_only(tvol) { return Err(-30); }
     let (from_disk, to_disk) = (node.inner.lock().on_disk, tdir.inner.lock().on_disk);
-    let crossing = from_disk != to_disk && node.inner.lock().kind.keeps(tvol);
+    // (a file whose pages are shared, as after it was mapped or run, is one too:
+    // left out, it is in the directory until the next start and then gone)
+    let crossing = from_disk != to_disk && { let g = node.inner.lock(); matches!(g.kind, Kind::Shm(_)) || g.kind.keeps(tvol) };
     if crossing && from_disk && !crate::fs::diskroot::can_leave(&node) { return Err(-18); }
     if let Some(existing) = get(tdir, tname) {
         if Arc::ptr_eq(&existing, &node) { return Ok(()); }

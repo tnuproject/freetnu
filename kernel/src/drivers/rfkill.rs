@@ -87,4 +87,5 @@ impl crate::fs::devfile::DevFile for File {
     }
     fn poll(&self) -> u16 { 4 | if S.lock().reader(self.id).is_some_and(|r| !r.q.is_empty()) { 1 } else { 0 } }
     fn edge(&self) -> u64 { S.lock().reader(self.id).map_or(0, |r| r.q.len() as u64) }
+    fn stamp(&self) -> Option<u64> { Some(crate::proc::thing::ALL) }
 }

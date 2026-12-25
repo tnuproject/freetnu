@@ -38,7 +38,15 @@ battery and mains.
 
 Any key, the lid or the power button wakes the computer. `cat
 /sys/power/mem_sleep` shows how deep it can sleep: `deep` cuts the power of
-everything but the memory, `s2idle` only stops the work.
+everything but the memory, `s2idle` stops the work and lets the processor and
+the devices switch themselves off, which costs about as little if every one of
+them does. If the computer gets warm or loses much charge while it sleeps:
+
+    sudo dmesg | grep PM:
+
+`awake after … C10 … S0ix …` says for how much of the time the processor and the
+whole platform were off, and `the platform has … conditions; not met:` which
+device kept them from it.
 
 ## Touchpad
 

@@ -185,6 +185,13 @@ pub fn load(space: &AddressSpace, f: &Prog, argv: &[String], envp: &[String], ex
         at_base = li.base;
     }
 
+    // the clock (vdso.rs)
+    let vdso = space.find_free(8192).ok_or(-12i64)?;
+    for (i, (name, prot)) in [("vvar", PROT_READ), ("vdso", PROT_READ | PROT_EXEC)].into_iter().enumerate() {
+        let at = vdso + i as u64 * 4096;
+        space.add_vma(Vma { start: at, end: at + 4096, prot, backing: Backing::Shm { obj: crate::vdso::pages().clone(), offset: i as u64 * 4096, shared: false }, name });
+    }
+
     // stack: demand paged, the top 64 KiB populated now
     // (32 MiB at the end stay free: macOS programs want pages at 0x7fffffe00000)
     let stack_top = USER_STACK_TOP - (32 << 20) - slide(random, 22);
@@ -221,7 +228,8 @@ pub fn load(space: &AddressSpace, f: &Prog, argv: &[String], envp: &[String], ex
     let random_at = push_bytes(&rnd, &mut sp);
     sp &= !0xF;
     let hwcap = crate::arch::cpu::cpuid(1, 0).edx as u64;
-    let auxv: [(u64, u64); 19] = [
+    let auxv: [(u64, u64); 20] = [
+        (33, vdso + 4096), // AT_SYSINFO_EHDR
         (3, main.phdr), (4, main.phent), (5, main.phnum), (6, 4096), (7, at_base), (8, 0), (9, main.entry),
         (11, cr.uid as u64), (12, cr.euid as u64), (13, cr.gid as u64), (14, cr.egid as u64),
         (16, hwcap), (17, 100), (23, cr.secure as u64), (25, random_at), (31, execfn_p), (15, platform),

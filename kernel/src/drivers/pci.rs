@@ -191,6 +191,18 @@ pub fn restore_chipset(all: &[(PciDevice, [u32; 64])]) {
     }
 }
 
+/// Was the function in D3 when its registers were read?
+fn asleep(c: &[u32; 64]) -> bool {
+    if c[1] & 1 << 20 == 0 { return false; }
+    let mut p = (c[13] & 0xFC) as usize;
+    for _ in 0..48 {
+        if p < 0x40 { break; }
+        if c[p / 4] & 0xFF == 1 { return p + 4 < 256 && c[p / 4 + 1] & 3 == 3; }
+        p = (c[p / 4] >> 8 & 0xFC) as usize;
+    }
+    false
+}
+
 /// Write back what is different: power state first, then the header from its
 /// end (base addresses before the command register), then the capabilities
 /// that hold settings. Bridges come before what is behind them (the list is
@@ -198,6 +210,10 @@ pub fn restore_chipset(all: &[(PciDevice, [u32; 64])]) {
 pub fn restore(all: &[(PciDevice, [u32; 64])]) {
     for (d, c) in all {
         let put = |off: u8, v: u32| if read32(d.bus, d.dev, d.func, off) != v { write32(d.bus, d.dev, d.func, off, v); };
+        // (what slept before the machine did sleeps on: a GPU that is switched
+        // off, and its port, which would switch it on. pcipower.rs has what they
+        // need when somebody wakes them)
+        if c[0] & 0xFFFF == 0xFFFF || asleep(c) { continue; }
         if read32(d.bus, d.dev, d.func, 0) != c[0] { crate::klog!("pci {:02x}:{:02x}.{}: not there after the suspend", d.bus, d.dev, d.func); continue; }
         if super::gpu::power_state(d).unwrap_or(0) != 0 { super::gpu::set_power(d, 0); }
         let bridge = (c[3] >> 16) & 0x7F == 1;

@@ -12,6 +12,7 @@ pub struct PidFile { pid: u32, dead: AtomicBool }
 impl DevFile for PidFile {
     fn label(&self) -> String { String::from("anon_inode:[pidfd]") }
     fn poll(&self) -> u16 { if self.dead.load(Ordering::Relaxed) { POLLIN } else { 0 } }
+    fn stamp(&self) -> Option<u64> { Some(crate::proc::thing::ALL) }
     fn pidfd(&self) -> Option<&PidFile> { Some(self) }
 }
 

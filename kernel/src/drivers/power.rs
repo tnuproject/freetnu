@@ -297,37 +297,56 @@ static WAITING: AtomicBool = AtomicBool::new(false);
 static WAKE_BASE: AtomicU64 = AtomicU64::new(0);
 static SINCE: AtomicU64 = AtomicU64::new(0);
 static REASON: AtomicU8 = AtomicU8::new(0);
-/// between two looks for a reason to wake up
-const LOOK_MS: u64 = 200;
+/// Between two looks for a reason to wake up. The keyboard, and what the
+/// firmware reports with its interrupt (acpi::listen), do not wait for that.
+/// Every look takes the processor out of its deepest state, and the platform
+/// with it.
+const LOOK_MS: u64 = 1000;
+static NEXT: AtomicU64 = AtomicU64::new(0);
+/// An event came in: the next tick is soon, and looks.
+pub fn look_now() {
+    NEXT.store(0, Relaxed);
+    if waiting() { crate::arch::lapic::tick_every(1); }
+}
 
 /// s2idle: every device is asleep, the timer tick only calls `tick` below.
 pub fn waiting() -> bool { WAITING.load(Relaxed) }
 pub fn wakeup_chan() -> usize { &WAITING as *const _ as usize }
 pub fn reason() -> &'static str { ["nothing", "key", "power button", "lid", "clock"][REASON.load(Relaxed) as usize] }
 
+/// How often this sleep was interrupted to look around.
+static LOOKS: AtomicU64 = AtomicU64::new(0);
+
 pub fn wait_for_wakeup() {
     WAKE_BASE.store(super::input::events(), Relaxed);
     SINCE.store(crate::arch::pit::uptime_ms(), Relaxed);
     let _ = super::acpi::take_power_button();
+    // (an alarm that rang while nobody slept is over: it would wake the machine at once)
+    let a = super::rtc::alarm();
+    if a != 0 && a <= super::rtc::unix_time() { super::rtc::set_alarm(0); }
+    LOOKS.store(0, Relaxed);
+    NEXT.store(0, Relaxed);
     WAITING.store(true, Relaxed);
     crate::arch::lapic::tick_every(LOOK_MS);
 }
 
 /// Boot CPU timer tick in s2idle: look for a wake-up event.
 pub fn tick() {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let now = crate::arch::pit::uptime_ms();
     let keys = super::input::events() != WAKE_BASE.load(Relaxed);
     if !keys && now < NEXT.load(Relaxed) { return; }
     NEXT.store(now + LOOK_MS - 1, Relaxed);
+    LOOKS.fetch_add(1, Relaxed);
+    crate::arch::lapic::tick_every(LOOK_MS);
     let shut = super::input::lid_closed();
+    super::acpi::events_came();
     super::laptop::poll();
     let alarm = super::rtc::alarm();
     let why = if super::acpi::take_power_button() { 2 }
         else if shut && !super::input::lid_closed() { 3 }
         else if keys && !super::input::lid_closed() { 1 }
         else if alarm != 0 && alarm <= super::rtc::unix_time() { 4 }
-        else { return };
+        else { super::acpi::heard(); return };
     REASON.store(why, Relaxed);
     crate::arch::lapic::tick_every(1);
     WAITING.store(false, Relaxed);
@@ -346,19 +365,100 @@ fn deepest() -> Option<u32> {
     Some((n - 1) << 4 | sub)
 }
 
-/// The idle wait of the boot processor, interrupts on afterwards.
-pub fn idle_wait() {
-    if waiting() {
-        if let Some(hint) = deepest() {
-            unsafe {
-                let line = &raw const WAITING as *const u8;
-                core::arch::asm!("monitor", in("rax") line, in("ecx") 0, in("edx") 0, options(nostack));
-                core::arch::asm!("sti", "mwait", in("eax") hint, in("ecx") 1, options(nostack));
-            }
-            return;
-        }
+// ------------------------------------------------------------------ idle
+
+/// How long the idle times of a processor were lately, and when this one
+/// began (µs).
+struct Nap { usual: AtomicU32, since: AtomicU64 }
+static NAPS: [Nap; crate::arch::smp::MAX_CPUS] = [const { Nap { usual: AtomicU32::new(0), since: AtomicU64::new(0) } }; crate::arch::smp::MAX_CPUS];
+
+/// The states below HLT, and how long a processor has to be idle to gain from
+/// each: the deeper, the more it saves (from C6 a core is without power, from
+/// C8 on the parts of the chip around the cores too), and the longer it takes
+/// to come back, C10 up to a millisecond. Only where the clock and the timer
+/// of the processor go on in them (invariant TSC, ARAT). `cstate=1`: HLT only.
+fn states() -> &'static [(u32, u32)] {
+    use crate::arch::cpu::{cpuid, vendor};
+    static S: spin::Once<alloc::vec::Vec<(u32, u32)>> = spin::Once::new();
+    S.call_once(|| {
+        let mut vb = [0u8; 12];
+        let good = crate::cmdline_arg("cstate") != Some("1") && deepest().is_some() && vendor(&mut vb) == "GenuineIntel"
+            && cpuid(6, 0).eax & 1 << 2 != 0 && cpuid(0x8000_0000, 0).eax >= 0x8000_0007 && cpuid(0x8000_0007, 0).edx & 1 << 8 != 0;
+        if !good { return alloc::vec::Vec::new(); }
+        let has = cpuid(5, 0).edx;
+        [(3u32, 600u32, 0x20u32), (5, 5_000, 0x40), (7, 30_000, 0x60)].iter().filter(|s| has >> (4 * s.0) & 15 != 0).map(|s| (s.1, s.2)).collect()
+    })
+}
+
+/// An idle time is over: what was it like?
+pub fn nap_over() {
+    let n = &NAPS[crate::arch::smp::id()];
+    let t = n.since.swap(0, Relaxed);
+    if t == 0 { return; }
+    let us = crate::arch::pit::uptime_us().saturating_sub(t).min(1_000_000) as u32;
+    let u = n.usual.load(Relaxed);
+    // (short ones count at once, long ones have to be the rule)
+    n.usual.store(if us < u { (us + u) / 2 } else { u + (us - u) / 8 }, Relaxed);
+}
+
+/// A processor has nothing to do: wait for an interrupt. Interrupts are on
+/// afterwards.
+pub fn rest() {
+    let id = crate::arch::smp::id();
+    let n = &NAPS[id];
+    let hint = if waiting() { deepest() } else {
+        let usual = n.usual.load(Relaxed).min(if id == 0 { STEP.load(Relaxed) * 1000 } else { u32::MAX });
+        states().iter().rev().find(|s| usual >= s.0).map(|s| s.1)
+    };
+    n.since.store(crate::arch::pit::uptime_us().max(1), Relaxed);
+    match hint {
+        Some(hint) => unsafe {
+            let line = n as *const Nap as *const u8;
+            core::arch::asm!("monitor", in("rax") line, in("ecx") 0, in("edx") 0, options(nostack));
+            // (an interrupt after `sti` is taken only when `mwait` has begun)
+            core::arch::asm!("sti", "mwait", in("eax") hint, in("ecx") 1, options(nostack));
+        },
+        None => unsafe { core::arch::asm!("sti", "hlt", options(nostack)) },
     }
-    unsafe { core::arch::asm!("sti", "hlt", options(nostack)); }
+    nap_over();
+}
+
+/// Milliseconds from one clock tick to the next: 1, or `SLOW` while the whole
+/// system has been idle for a while. With a tick every millisecond the boot
+/// processor never sleeps long enough for the chip around it to rest.
+static STEP: AtomicU32 = AtomicU32::new(1);
+static QUIET: AtomicU32 = AtomicU32::new(0);
+const SLOW: u32 = 5;
+pub fn step() -> u64 { STEP.load(Relaxed) as u64 }
+
+/// Somebody has work: ticks as always. (Another processor asks the first.)
+pub fn hurry() {
+    if STEP.load(Relaxed) == 1 { return; }
+    if crate::arch::smp::id() != 0 { crate::arch::lapic::send_ipi(crate::arch::smp::cpu(0).lapic_id, 0xF1); return; }
+    STEP.store(1, Relaxed);
+    QUIET.store(0, Relaxed);
+    if !waiting() { crate::arch::lapic::tick_every(1); }
+}
+
+/// At the end of the boot processor's tick: how soon is the next one needed?
+pub fn pace() {
+    use crate::arch::{pit, smp};
+    static CAN: spin::Once<bool> = spin::Once::new();
+    // (a real serial port without an interrupt needs somebody to look often)
+    let can = *CAN.call_once(|| crate::cmdline_arg("tick") != Some("1") && crate::arch::lapic::active()
+        && (crate::arch::cpu::cpuid(1, 0).ecx & 1 << 31 != 0 || !super::serial::present()));
+    if !can || waiting() { return; }
+    let quiet = smp::cpu(0).current.load(Relaxed) == 0 && smp::tickless_cpus() + 1 >= smp::count();
+    let step = STEP.load(Relaxed);
+    if !quiet { hurry(); QUIET.store(0, Relaxed); return; }
+    let q = (QUIET.load(Relaxed) + step).min(1000);
+    QUIET.store(q, Relaxed);
+    if q < 10 { return; }
+    let now = pit::uptime_ms();
+    let soon = crate::proc::next_due(now) <= now + SLOW as u64;
+    if soon { if step != 1 { STEP.store(1, Relaxed); crate::arch::lapic::tick_every(1); } return; }
+    // (what is done every ten ticks counts on seeing every tenth)
+    if step == 1 && pit::ticks() % SLOW as u64 == 0 { STEP.store(SLOW, Relaxed); crate::arch::lapic::tick_every(SLOW as u64); }
 }
 
 /// An application processor while the machine sleeps: until it is started
@@ -415,7 +515,7 @@ pub fn residency() -> (Option<u64>, Option<u64>) {
 
 pub fn residency_report(before: &(Option<u64>, Option<u64>), us: u64) -> String {
     let now = residency();
-    let mut s = String::new();
+    let mut s = format!(", {} looks", LOOKS.load(Relaxed));
     if let (Some(a), Some(b)) = (before.0, now.0) {
         s.push_str(&format!(", processor off (C10) {} %", b.wrapping_sub(a) / crate::arch::pit::tsc_mhz().max(1) * 100 / us.max(1)));
     }

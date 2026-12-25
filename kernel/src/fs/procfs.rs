@@ -10,7 +10,7 @@ pub fn init() {
     for (name, p) in [
         ("meminfo", ProcFile::Meminfo), ("uptime", ProcFile::Uptime), ("cpuinfo", ProcFile::Cpuinfo),
         ("version", ProcFile::Version), ("cmdline", ProcFile::Cmdline), ("mounts", ProcFile::Mounts),
-        ("pci", ProcFile::Pci), ("wlandevs", ProcFile::WlanDevs), ("loadavg", ProcFile::Loadavg), ("sched_debug", ProcFile::SchedDebug), ("bootimage", ProcFile::BootImage), ("free_debug", ProcFile::FreeDebug), ("stat", ProcFile::Stat),
+        ("pci", ProcFile::Pci), ("wlandevs", ProcFile::WlanDevs), ("loadavg", ProcFile::Loadavg), ("sched_debug", ProcFile::SchedDebug), ("lock_stat", ProcFile::LockStat), ("bootimage", ProcFile::BootImage), ("free_debug", ProcFile::FreeDebug), ("stat", ProcFile::Stat),
         ("filesystems", ProcFile::Filesystems), ("interrupts", ProcFile::Interrupts), ("swaps", ProcFile::Swaps), ("partitions", ProcFile::Partitions), ("rootimage", ProcFile::RootImage),
     ] {
         let _ = vfs::create(&format!("/proc/{}", name), Kind::Proc(p), 0o444, 0, 0);
@@ -51,6 +51,7 @@ pub fn init() {
     let _ = vfs::write_file("/proc/sys/user/max_mnt_namespaces", b"15000\n", 0o444);
     let _ = vfs::mkdir_p("/proc/sys/vm", 0o555, 0, 0);
     let _ = vfs::write_file("/proc/sys/vm/overcommit_memory", b"0\n", 0o444);
+    let _ = vfs::create("/proc/sys/vm/drop_caches", Kind::Proc(ProcFile::DropCaches), 0o200, 0, 0);
     let _ = vfs::mkdir_p("/proc/sys/debug", 0o555, 0, 0);
     let _ = vfs::create("/proc/sys/debug/exception-trace", Kind::Proc(ProcFile::FaultTrace), 0o644, 0, 0);
     let _ = vfs::mkdir_p("/proc/sys/fs/inotify", 0o555, 0, 0);
@@ -356,9 +357,13 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
             s.push_str("     ");
             for i in 0..n { let _ = write!(s, "      CPU{}", i); }
             s.push('\n');
-            let _ = write!(s, "  0:");
-            for i in 0..n { let c = crate::arch::smp::cpu(i); let _ = write!(s, " {:>9}", c.busy_ticks.load(core::sync::atomic::Ordering::Relaxed) + crate::arch::smp::idle_ticks(i)); }
-            let _ = writeln!(s, "  LAPIC     timer");
+            let mut line = |name: &str, what: &str, of: &dyn Fn(&crate::arch::smp::PerCpu) -> u64| {
+                let _ = write!(s, "{:>3}:", name);
+                for i in 0..n { let _ = write!(s, " {:>9}", of(crate::arch::smp::cpu(i))); }
+                let _ = writeln!(s, "  {}", what);
+            };
+            line("0", "LAPIC     timer", &|c| c.timer_irqs.load(core::sync::atomic::Ordering::Relaxed));
+            line("RES", "Rescheduling interrupts", &|c| c.calls.load(core::sync::atomic::Ordering::Relaxed));
             crate::drivers::irq::report(&mut s);
         }
         ProcFile::Partitions => { s.push_str(&crate::drivers::block::proc_partitions()); }
@@ -375,6 +380,7 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
             Some(b) if !b.is_empty() => return b,
             _ => if let Some(p) = crate::proc::PROCS.lock().get(&pid) { if p.space.is_some() { for a in &p.cmdline { s.push_str(a); s.push('\0'); } } }
         },
+        ProcFile::DropCaches => {}
         ProcFile::FaultTrace => s.push_str(if crate::trap::TRACE_FAULTS.load(core::sync::atomic::Ordering::Relaxed) { "1\n" } else { "0\n" }),
         ProcFile::PidAuxZero(_) => s.push_str("0\n"),
         ProcFile::PidOomAdj(pid) => { let v = crate::proc::oom_adj(pid); let _ = writeln!(s, "{}", v); }
@@ -439,7 +445,7 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
                                 use crate::mm::paging::Backing;
                                 let off = match &v.backing { Backing::File { offset, .. } | Backing::Shm { offset, .. } | Backing::Dev { offset, .. } => *offset, _ => 0 };
                                 let shared = matches!(&v.backing, Backing::Shm { shared: true, .. } | Backing::Dev { .. } | Backing::Phys { .. });
-                                let name = match (v.name, &file) { (_, Some(f)) => f.as_str(), ("stack", _) => "[stack]", ("heap", _) => "[heap]", ("elf", _) => pr.exe.as_str(), _ => "" };
+                                let name = match (v.name, &file) { ("vdso", _) => "[vdso]", ("vvar", _) => "[vvar]", (_, Some(f)) => f.as_str(), ("stack", _) => "[stack]", ("heap", _) => "[heap]", ("elf", _) => pr.exe.as_str(), _ => "" };
                                 let _ = writeln!(s, "{:012x}-{:012x} {}{}{}{} {:08x} 00:00 0          {}", v.start, v.end, r, w, x, if shared { 's' } else { 'p' }, off, name);
                             }
                         }
@@ -450,6 +456,7 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
         }
         ProcFile::WlanDevs => { s.push_str(&crate::drivers::wlan::proc_text()); }
         ProcFile::BootImage => s.push_str(&super::image::status()),
+        ProcFile::LockStat => s.push_str(&crate::arch::smp::lock_stat()),
         ProcFile::SchedDebug => s.push_str(&crate::proc::sched_debug()),
         ProcFile::FreeDebug => s.push_str(&crate::mm::pmm::check_free()),
         ProcFile::Loadavg => {{

@@ -21,6 +21,7 @@ use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use spin::Mutex;
 
 /// Bus, device, function.
@@ -35,7 +36,7 @@ pub fn gentle() -> bool { let g = GENTLE.load(core::sync::atomic::Ordering::Rela
 fn pause(ms: u64) {
     if gentle() { crate::kthread::ksleep(&GENTLE as *const _ as usize, ms + 1, false); } else { super::net::spin_ms(ms) }
 }
-fn gently<R>(f: impl FnOnce() -> R) -> R {
+pub fn gently<R>(f: impl FnOnce() -> R) -> R {
     GENTLE.store(crate::proc::current_pid(), core::sync::atomic::Ordering::Relaxed);
     let r = f();
     GENTLE.store(0, core::sync::atomic::Ordering::Relaxed);
@@ -125,6 +126,13 @@ fn restore(a: At) -> bool {
             wr(a, c + o, s[(c + o) as usize / 4] & 0xFFFF);
         }
     }
+    // where its interrupts go: address and data first, then the switch. (The
+    // table of MSI-X is in the device's memory: irq.rs)
+    if let Some(c) = cap(a, 5) {
+        for o in [4u8, 8, 12] { if c as usize + (o as usize) < 0x100 { wr(a, c + o, s[(c + o) as usize / 4]); } }
+        wr(a, c, s[c as usize / 4]);
+    }
+    if let Some(c) = cap(a, 0x11) { wr(a, c, s[c as usize / 4]); }
     wr(a, 4, (s[1] | cmd & 7) & 0xFFFF);
     true
 }
@@ -238,9 +246,36 @@ fn wait_link(port: At, below: At) {
     for _ in 0..10 { if present(below) { return; } pause(10); }
 }
 
+/// A device whose supply was taken away did not come back at the first try:
+/// from then on supplies are left alone.
+static STUBBORN: AtomicBool = AtomicBool::new(false);
+
+/// Does the firmware say that the supply of this device may be taken away?
+/// _PR3 names what stays on in D3hot; where it is there, on the device or on
+/// its port, switching that off is the state below it (ACPI 6.5, 7.3.11).
+pub fn has_switch(a: At) -> bool {
+    if STUBBORN.load(Relaxed) || crate::cmdline_arg("d3cold") == Some("off") { return false; }
+    let c = chain(a);
+    c.len() > 1 && c[c.len() - 2..].iter().filter_map(|x| acpi_path(*x)).any(|p| !resources(&p, "_PR3").is_empty())
+}
+
 /// Bring a device to D0, whatever it is in now, with everything on the way to
 /// it. Says why if it does not come back.
 pub fn wake(a: At) -> Result<(), String> {
+    let cold = !present(a) && SAVED.lock().contains_key(&a);
+    let first = rouse(a);
+    let Err(e) = &first else { return first };
+    let c = chain(a);
+    let paths: Vec<String> = c[c.len().saturating_sub(2)..].iter().rev().filter_map(|x| acpi_path(*x)).filter(|p| !resources(p, "_PR0").is_empty()).collect();
+    if !cold || paths.is_empty() { return first; }
+    // off and on once more
+    crate::klog!("pci: {}; its supply goes off and on once more", e);
+    STUBBORN.store(true, Relaxed);
+    for p in paths { acpi_off(&p, &mut |s| crate::klog!("pci: {}: {}", name(a), s)); }
+    pause(200);
+    rouse(a)
+}
+fn rouse(a: At) -> Result<(), String> {
     let c = chain(a);
     for (i, &x) in c.iter().enumerate() {
         let was = state(x);
@@ -330,6 +365,11 @@ pub fn report(a: At) -> String {
 extern "C" fn c_wake(bus: i32, dev: i32, func: i32) -> i32 {
     match gently(|| wake((bus as u8, dev as u8, func as u8))) { Ok(()) => 0, Err(e) => { crate::klog!("pci: {}", e); -5 } }
 }
+/// A driver does not need its device for now: D3hot, or without its supply if
+/// the firmware has a switch for that. All functions of it: `c_wake` wakes the
+/// one the driver has, what is beside it (the sound of a GPU's HDMI) is woken by
+/// who needs it.
+extern "C" fn c_sleep(bus: i32, dev: i32, _func: i32) { gently(|| super::gpu::rest(bus as u8, dev as u8)); }
 extern "C" fn c_reset(bus: i32, dev: i32, func: i32) -> i32 { gently(|| reset((bus as u8, dev as u8, func as u8))) as i32 }
 
 /// Evaluate a method or object below the ACPI device of a PCI function
@@ -386,6 +426,7 @@ pub fn export_symbols() {
     crate::kmod::export("freetnu_acpi_rsdp", c_rsdp as *const () as u64);
     crate::kmod::export("freetnu_power_source", c_power_source as *const () as u64);
     crate::kmod::export("freetnu_pci_wake", c_wake as *const () as u64);
+    crate::kmod::export("freetnu_pci_sleep", c_sleep as *const () as u64);
     crate::kmod::export("freetnu_pci_reset", c_reset as *const () as u64);
     crate::kmod::export("freetnu_acpi_call", c_acpi as *const () as u64);
 }

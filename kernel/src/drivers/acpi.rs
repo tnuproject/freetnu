@@ -426,13 +426,16 @@ pub fn awake(state: u64) -> &'static str {
     if why & PWR != 0 { "power button" } else if why & RTC != 0 { "clock" } else if why & SLPBTN != 0 { "sleep button" } else { "lid, keyboard or another device" }
 }
 
+/// c4eb40a0-6cd2-11e2-bcfd-0800200c9a66
+const LPS0_INTEL: [u8; 16] = [0xa0, 0x40, 0xeb, 0xc4, 0xd2, 0x6c, 0xe2, 0x11, 0xbc, 0xfd, 0x08, 0x00, 0x20, 0x0c, 0x9a, 0x66];
+
 /// The platform's own low power state while everything is idle: the methods
 /// of the device PNP0D80 (Intel's and Microsoft's _DSM), which laptops
 /// without S3 want to be called.
 pub fn low_power_s0(enter: bool) {
     use super::aml::{self, buf, int};
-    // c4eb40a0-6cd2-11e2-bcfd-0800200c9a66 and 11e00d56-ce64-47ce-837b-1f898f9aa461
-    const INTEL: [u8; 16] = [0xa0, 0x40, 0xeb, 0xc4, 0xd2, 0x6c, 0xe2, 0x11, 0xbc, 0xfd, 0x08, 0x00, 0x20, 0x0c, 0x9a, 0x66];
+    // c4eb40a0-... and 11e00d56-ce64-47ce-837b-1f898f9aa461
+    const INTEL: [u8; 16] = LPS0_INTEL;
     const MICROSOFT: [u8; 16] = [0x56, 0x0d, 0xe0, 0x11, 0x64, 0xce, 0xce, 0x47, 0x83, 0x7b, 0x1f, 0x89, 0x8f, 0x9a, 0xa4, 0x61];
     let Some(path) = super::laptop::low_power_device() else { return };
     let dsm = alloc::format!("{}._DSM", path);
@@ -446,6 +449,154 @@ pub fn low_power_s0(enter: bool) {
         if m & (1 << f) != 0 { let _ = call(&MICROSOFT, 0, f); }
     }
     if enter { crate::klog!("PM: low power S0 device {} (functions {:#x}, {:#x})", path, i, m); }
+}
+
+/// What the platform waits for before it goes off (function 1 of Intel's
+/// _DSM): the devices whose state counts, and that state.
+pub fn low_power_wants() -> alloc::vec::Vec<(alloc::string::String, u64)> {
+    use super::aml::{self, buf, int, Object};
+    let mut v = alloc::vec::Vec::new();
+    let Some(path) = super::laptop::low_power_device() else { return v };
+    let Ok(Some(o)) = aml::eval_opt(&alloc::format!("{}._DSM", path), alloc::vec![buf(&LPS0_INTEL), int(0), int(1), aml::package()]) else { return v };
+    let Object::Package(list) = &*o else { return v };
+    for e in list {
+        // {device, enabled, {revision, {who, lowest state}, ...}}
+        let Object::Package(e) = &**e else { continue };
+        if e.len() < 3 || matches!(&*e[1], Object::Integer(0)) { continue; }
+        let name = match &*e[0] { Object::Device(n) | Object::Other(n) | Object::String(n) => n.clone(), _ => continue };
+        let Object::Package(d) = &*e[2] else { continue };
+        let least = d.iter().skip(1).filter_map(|x| if let Object::Package(x) = &**x { x.get(1).and_then(|s| if let Object::Integer(s) = &**s { Some(*s) } else { None }) } else { None }).max();
+        if let Some(l) = least { v.push((name, l.min(3))); }
+    }
+    v
+}
+
+// ---------------------------------------------------------------- the event interrupt
+
+/// Something happened that the firmware reports with its interrupt (SCI).
+/// Only used while the machine sleeps in idle: awake, events are asked for.
+static EVENT: AtomicBool = AtomicBool::new(false);
+static LISTENS: AtomicBool = AtomicBool::new(false);
+static VAIN: AtomicU8 = AtomicU8::new(0);
+static SCI: spin::Once<Option<u32>> = spin::Once::new();
+
+fn sci_came(_: usize) {
+    if let Some(Some(g)) = SCI.get() { super::irq::gsi_mask(*g, true); }
+    if LISTENS.load(Relaxed) {
+        EVENT.store(true, Relaxed);
+        super::power::look_now();
+    }
+}
+
+/// Where the interrupt comes in: the FADT names a line of the old
+/// controller, the MADT where that went and how it behaves.
+fn sci_route() -> Option<(u32, bool, bool)> {
+    let find = |sig: &[u8; 4]| (0..).map_while(table).find(|t| unsafe { core::slice::from_raw_parts(*t, 4) } == sig);
+    let irq = unsafe { (find(b"FACP")?.add(46) as *const u16).read_unaligned() } as u32;
+    let t = find(b"APIC")?;
+    let len = unsafe { (t.add(4) as *const u32).read_unaligned() } as usize;
+    let b = unsafe { core::slice::from_raw_parts(t, len) };
+    let mut at = 44;
+    while at + 2 <= len && b[at + 1] >= 2 {
+        if b[at] == 2 && at + 10 <= len && b[at + 3] as u32 == irq {
+            let gsi = u32::from_le_bytes([b[at + 4], b[at + 5], b[at + 6], b[at + 7]]);
+            let flags = u16::from_le_bytes([b[at + 8], b[at + 9]]);
+            return Some((gsi, flags >> 2 & 3 != 1, flags & 3 != 1));
+        }
+        at += b[at + 1] as usize;
+    }
+    Some((irq, true, true))
+}
+
+/// The events that end the sleep: of the lid, the buttons and the embedded
+/// controller.
+fn wake_events() -> alloc::vec::Vec<u32> {
+    let mut v = alloc::vec::Vec::new();
+    for d in super::laptop::wake_devices() {
+        let Ok(Some(o)) = super::aml::eval_opt(&alloc::format!("{}._PRW", d), alloc::vec::Vec::new()) else { continue };
+        if let Some(n) = super::laptop::first_int(&o) { if n < 256 { v.push(n as u32); } }
+    }
+    let ec = super::aml::EC_PATH.lock().clone();
+    if !ec.is_empty() { if let Some(n) = super::aml::eval_int(&alloc::format!("{}._GPE", ec)) { if n < 256 { v.push(n as u32); } } }
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// While the machine sleeps in idle: let the firmware's events interrupt, so
+/// that nobody has to look for them all the time.
+pub fn listen(on: bool) {
+    if HW_REDUCED.load(Relaxed) || PM1A_EVT.get().addr == 0 || crate::cmdline_arg("sci") == Some("off") { return; }
+    let half = (PM1_EVT_LEN.load(Relaxed) / 2) as u64;
+    unsafe {
+        if on {
+            let want = wake_events();
+            *WAKE_GPES.lock() = want.clone();
+            let mut saved = GPE_SAVED.lock();
+            saved.clear();
+            for (sts, en, first) in gpe_enables() {
+                saved.push((en, reg_read(en, 8) as u8));
+                reg_write(en, 8, 0);
+                reg_write(sts, 8, 0xFF);
+                reg_write(en, 8, want.iter().filter(|n| **n >= first && **n < first + 8).fold(0, |a, n| a | 1 << (n - first)));
+            }
+            drop(saved);
+            for evt in [PM1A_EVT.get(), PM1B_EVT.get()] {
+                if evt.addr == 0 { continue; }
+                reg_write(evt, 16, reg_read(evt, 16));
+                reg_write(Gas { addr: evt.addr + half, ..evt }, 16, if PWRBTN.load(Relaxed) { PWR } else { 0 } | if super::rtc::alarm() != 0 { RTC } else { 0 });
+            }
+            VAIN.store(0, Relaxed);
+            EVENT.store(false, Relaxed);
+            LISTENS.store(true, Relaxed);
+            let gsi = SCI.call_once(|| {
+                let (gsi, level, low) = sci_route()?;
+                super::irq::establish_gsi(gsi, level, low, "acpi", super::irq::Handler::Rust(sci_came), 0).map(|_| gsi)
+            });
+            match gsi { Some(g) => super::irq::gsi_mask(*g, false), None => LISTENS.store(false, Relaxed) }
+            crate::klog!("PM: the firmware can wake with its events {:x?}{}", want, if gsi.is_some() { "" } else { " (without an interrupt: looked for)" });
+        } else {
+            if let Some(Some(g)) = SCI.get() { super::irq::gsi_mask(*g, true); }
+            LISTENS.store(false, Relaxed);
+            for evt in [PM1A_EVT.get(), PM1B_EVT.get()] {
+                if evt.addr != 0 { reg_write(Gas { addr: evt.addr + half, ..evt }, 16, if PWRBTN.load(Relaxed) { PWR } else { 0 }); }
+            }
+            for (en, v) in GPE_SAVED.lock().drain(..) { reg_write(en, 8, v as u32); }
+        }
+    }
+}
+
+/// The look for a reason to wake up is about to be made: run the firmware's
+/// methods for the events that came. After it, `heard` lets the next one in.
+pub fn events_came() {
+    if !EVENT.swap(false, Relaxed) { return; }
+    let ec = super::aml::EC_PATH.lock().clone();
+    let ec = if ec.is_empty() { None } else { super::aml::eval_int(&alloc::format!("{}._GPE", ec)) };
+    let mut any = false;
+    for (sts, en, first) in gpe_enables() {
+        let s = unsafe { reg_read(sts, 8) & reg_read(en, 8) } & 0xFF;
+        for n in (0..8).filter(|n| s >> n & 1 != 0) {
+            any = true;
+            let n = first + n;
+            // (the embedded controller is asked by laptop::poll)
+            if ec == Some(n as u64) { super::laptop::ask_soon(); continue; }
+            for m in [alloc::format!("\\_GPE._L{:02X}", n), alloc::format!("\\_GPE._E{:02X}", n)] {
+                if super::aml::exists(&m) { if let Err(e) = super::aml::eval_opt(&m, alloc::vec::Vec::new()) { crate::klog!("PM: {}: {}", m, e); } }
+            }
+            super::laptop::ask_soon();
+        }
+        unsafe { if s != 0 { reg_write(sts, 8, s); } }
+    }
+    let evt = PM1A_EVT.get();
+    any |= unsafe { reg_read(evt, 16) } & (PWR | RTC) != 0;
+    // (an interrupt that nobody can explain is let in a few times, no more)
+    VAIN.store(if any { 0 } else { VAIN.load(Relaxed).saturating_add(1) }, Relaxed);
+}
+pub fn heard() {
+    if !LISTENS.load(Relaxed) || VAIN.load(Relaxed) > 20 { return; }
+    let evt = PM1A_EVT.get();
+    unsafe { if reg_read(evt, 16) & RTC != 0 { reg_write(evt, 16, RTC); } }
+    if let Some(Some(g)) = SCI.get() { super::irq::gsi_mask(*g, false); }
 }
 
 pub fn poweroff() -> ! {

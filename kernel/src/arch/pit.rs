@@ -75,9 +75,12 @@ fn set_khz(khz: u64) {
     let khz = khz.max(1);
     TSC_KHZ.store(khz, Ordering::Relaxed);
     NS_PER.store((1_000_000u64 << 32) / khz, Ordering::Relaxed);
+    crate::vdso::update();
 }
 
-pub fn set_boot_tsc() { LAST.store(0, Ordering::Relaxed); TSC_BOOT.store(rdtsc(), Ordering::Relaxed); }
+pub fn set_boot_tsc() { LAST.store(0, Ordering::Relaxed); TSC_BOOT.store(rdtsc(), Ordering::Relaxed); crate::vdso::update(); }
+/// The counter at uptime 0, and nanoseconds per cycle (32 bits of fraction).
+pub fn tsc_scale() -> (u64, u64) { (TSC_BOOT.load(Ordering::Relaxed), NS_PER.load(Ordering::Relaxed)) }
 
 /// After suspend to RAM the counter starts anywhere: the uptime goes on from `us`.
 pub fn set_uptime_us(us: u64) {
@@ -85,9 +88,10 @@ pub fn set_uptime_us(us: u64) {
     TSC_BOOT.store(rdtsc().wrapping_sub(cycles), Ordering::Relaxed);
     // (somebody may have looked at the clock before it was set)
     LAST.store(us * 1000, Ordering::Relaxed);
+    crate::vdso::update();
 }
 
-pub fn tick() { TICKS.fetch_add(1, Ordering::Relaxed); }
+pub fn tick() { TICKS.fetch_add(crate::drivers::power::step(), Ordering::Relaxed); }
 pub fn ticks() -> u64 { TICKS.load(Ordering::Relaxed) }
 pub fn tsc_khz() -> u64 { TSC_KHZ.load(Ordering::Relaxed) }
 pub fn tsc_mhz() -> u64 { tsc_khz() / 1000 }
