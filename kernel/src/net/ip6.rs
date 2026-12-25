@@ -1,6 +1,7 @@
 //! IPv6 (ip6_input / ip6_output), ICMPv6, Neighbor Discovery (RFC 4861)
 //! and stateless address autoconfiguration (RFC 4862) with RDNSS (RFC 8106).
 use super::addr::{self, IpAddr};
+use super::ct::{self, Pkt, Seen};
 use super::ether::{self, ETHERTYPE_IPV6};
 use super::iface::{IfKind, IFF_UP, IN6_IFF_AUTOCONF};
 use super::{pseudo_checksum, NetState};
@@ -30,7 +31,7 @@ impl NeighborTable {
 }
 
 #[derive(Clone, Copy, Default)]
-pub struct OutOpts6 { pub hops: u8, pub ifindex: u32 }
+pub struct OutOpts6 { pub hops: u8, pub ifindex: u32, pub quiet: bool }
 
 fn scoped(a: &[u8; 16]) -> bool { (a[0] == 0xfe && a[1] & 0xc0 == 0x80) || (a[0] == 0xff && a[1] & 0x0f <= 2) }
 
@@ -61,41 +62,81 @@ pub fn source_for(n: &NetState, dst: &[u8; 16], ifhint: u32) -> Option<[u8; 16]>
 pub fn output(n: &mut NetState, src: Option<[u8; 16]>, dst: [u8; 16], nh: u8, payload: &[u8], o: OutOpts6) -> Result<(), i64> {
     let (idx, nexthop) = route(n, &dst, o.ifindex)?;
     let src = match src { Some(s) if s != addr::UNSPEC6 => s, _ => source_for(n, &dst, o.ifindex).unwrap_or(addr::UNSPEC6) };
-    let mtu = n.ifp(idx).map(|i| i.mtu).unwrap_or(1500);
     if payload.len() > 65535 { return Err(super::ip::EMSGSIZE); }
-    let packet = |nh: u8, ext: &[u8], data: &[u8]| {
-        let mut pkt = Vec::with_capacity(40 + ext.len() + data.len());
-        pkt.extend_from_slice(&[0x60, 0, 0, 0]);
-        pkt.extend_from_slice(&((ext.len() + data.len()) as u16).to_be_bytes());
-        pkt.push(nh);
-        pkt.push(if o.hops != 0 { o.hops } else if dst[0] == 0xff { 1 } else { 64 });
-        pkt.extend_from_slice(&src);
-        pkt.extend_from_slice(&dst);
-        pkt.extend_from_slice(ext);
-        pkt.extend_from_slice(data);
-        pkt
-    };
+    let mut pkt = Vec::with_capacity(40 + payload.len());
+    pkt.extend_from_slice(&[0x60, 0, 0, 0]);
+    pkt.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    pkt.push(nh);
+    pkt.push(if o.hops != 0 { o.hops } else if dst[0] == 0xff { 1 } else { 64 });
+    pkt.extend_from_slice(&src);
+    pkt.extend_from_slice(&dst);
+    pkt.extend_from_slice(payload);
+    if o.quiet || !ct::active(n) { return send(n, idx, nexthop, pkt, None); }
+    let mut k = Pkt::new(pkt, 0, None);
+    k.oif = idx;
+    if !ct::run(n, ct::OUT, &mut k) { return Err(-1); }
+    let mut hop = nexthop;
+    if k.dst() != IpAddr::V6(dst) { let IpAddr::V6(d) = k.dst() else { return Err(super::ip::ENETUNREACH) }; (k.oif, hop) = route(n, &d, 0)?; }
+    if !ct::run(n, ct::POST, &mut k) { return Err(-1); }
+    send(n, k.oif, hop, k.d, k.ct)
+}
+
+/// A whole packet on its way out, in pieces if it has to be.
+fn send(n: &mut NetState, idx: u32, nexthop: [u8; 16], pkt: Vec<u8>, seen: Option<Seen>) -> Result<(), i64> {
+    let Some((mtu, kind)) = n.ifp(idx).map(|i| (i.mtu, i.kind)) else { return Err(super::ip::ENETUNREACH) };
     n.stats.ip_out += 1;
-    if payload.len() + 40 > mtu {
-        // routers do not fragment IPv6, the sender does (RFC 8200 4.5)
-        let mut id = [0u8; 4];
-        crate::fs::file::random_bytes(&mut id);
-        let step = (mtu - 48) & !7;
-        for (i, part) in payload.chunks(step).enumerate() {
-            let off = (i * step) as u16 | ((i + 1) * step < payload.len()) as u16;
-            let mut h = [nh, 0, 0, 0, id[0], id[1], id[2], id[3]];
-            h[2..4].copy_from_slice(&off.to_be_bytes());
-            output_link(n, idx, nexthop, packet(44, &h, part));
-        }
-        return Ok(());
+    if kind == IfKind::Loopback && pkt.len() <= mtu { n.loopq.push_back((idx, pkt, seen)); return Ok(()); }
+    if pkt.len() <= mtu { output_link(n, idx, nexthop, pkt); return Ok(()); }
+    // routers do not fragment IPv6, the sender does (RFC 8200 4.5)
+    let mut id = [0u8; 4];
+    crate::fs::file::random_bytes(&mut id);
+    let step = (mtu - 48) & !7;
+    let data = &pkt[40..];
+    for (i, part) in data.chunks(step).enumerate() {
+        let off = (i * step) as u16 | ((i + 1) * step < data.len()) as u16;
+        let mut f = Vec::with_capacity(48 + part.len());
+        f.extend_from_slice(&pkt[..40]);
+        f[4..6].copy_from_slice(&((8 + part.len()) as u16).to_be_bytes());
+        f[6] = 44;
+        f.extend_from_slice(&[pkt[6], 0]);
+        f.extend_from_slice(&off.to_be_bytes());
+        f.extend_from_slice(&id);
+        f.extend_from_slice(part);
+        if kind == IfKind::Loopback { n.loopq.push_back((idx, f, seen)); } else { output_link(n, idx, nexthop, f); }
     }
-    let pkt = packet(nh, &[], payload);
-    match n.ifp(idx).map(|i| i.kind) {
-        Some(IfKind::Loopback) => { n.loopq.push_back((idx, pkt)); Ok(()) }
-        Some(IfKind::Tun) => { n.if_output(idx, &pkt); Ok(()) }
-        Some(_) => { output_link(n, idx, nexthop, pkt); Ok(()) }
-        None => Err(super::ip::ENETUNREACH),
-    }
+    Ok(())
+}
+
+/// For another host: on to it, if this one is a router.
+fn forward(n: &mut NetState, mut k: Pkt) {
+    let (IpAddr::V6(src), IpAddr::V6(dst)) = (k.src(), k.dst()) else { return };
+    // (what is for this link stays on it)
+    if !n.ifp(k.iif).is_some_and(|i| i.forwards6()) || scoped(&dst) || dst[0] == 0xff || scoped(&src) || src == addr::UNSPEC6 { return; }
+    if k.d[7] <= 1 { let d = ct::as_sent(n, &k); return refuse(n, k.iif, &d, 3, 0, 0); }
+    let Ok((out, hop)) = route(n, &dst, 0) else { let d = ct::as_sent(n, &k); return refuse(n, k.iif, &d, 1, 0, 0) };
+    k.oif = out;
+    k.d[7] -= 1;
+    if ct::active(n) && !ct::run(n, ct::FWD, &mut k) { return; }
+    let mtu = n.ifp(out).map_or(1500, |i| i.mtu);
+    if k.d.len() > mtu { let d = ct::as_sent(n, &k); return refuse(n, k.iif, &d, 2, 0, mtu as u32); }
+    if ct::active(n) && !ct::run(n, ct::POST, &mut k) { return; }
+    let _ = send(n, out, hop, k.d, k.ct);
+}
+
+/// An ICMPv6 error to the sender of `p`, a whole packet that came in by `idx`.
+pub fn refuse(n: &mut NetState, idx: u32, p: &[u8], ty: u8, code: u8, more: u32) {
+    let q = Pkt::new(p.to_vec(), idx, None);
+    let (IpAddr::V6(to), IpAddr::V6(dst)) = (q.src(), q.dst()) else { return };
+    if q.proto == 58 && p.get(q.l4).is_none_or(|t| t & 0x80 == 0) || dst[0] == 0xff || to == addr::UNSPEC6 || to[0] == 0xff || !n.icmp_allowed() { return; }
+    let own = if n.is_local(&IpAddr::V6(dst)) { Some(dst) } else { n.ifp(idx).and_then(|i| i.source6(&to)) };
+    let mut m = alloc::vec![ty, code, 0, 0];
+    m.extend_from_slice(&more.to_be_bytes());
+    m.extend_from_slice(&p[..p.len().min(1232)]);
+    let s = match own { Some(s) => s, None => match source_for(n, &to, 0) { Some(s) => s, None => return } };
+    let c = pseudo_checksum(&IpAddr::V6(s), &IpAddr::V6(to), 58, &m);
+    m[2..4].copy_from_slice(&c.to_be_bytes());
+    n.stats.icmp_out += 1;
+    let _ = output(n, Some(s), to, 58, &m, OutOpts6 { quiet: true, ..Default::default() });
 }
 
 fn output_link(n: &mut NetState, idx: u32, nexthop: [u8; 16], pkt: Vec<u8>) {
@@ -119,7 +160,7 @@ fn icmp6_send(n: &mut NetState, idx: u32, src: Option<[u8; 16]>, dst: [u8; 16], 
     let c = pseudo_checksum(&IpAddr::V6(s), &IpAddr::V6(dst), 58, &m);
     m[2..4].copy_from_slice(&c.to_be_bytes());
     n.stats.icmp_out += 1;
-    let _ = output(n, Some(s), dst, 58, &m, OutOpts6 { hops, ifindex: idx });
+    let _ = output(n, Some(s), dst, 58, &m, OutOpts6 { hops, ifindex: idx, quiet: false });
 }
 
 fn send_ns(n: &mut NetState, idx: u32, target: [u8; 16]) {
@@ -155,10 +196,11 @@ pub fn periodic(n: &mut NetState) {
     for i in n.ifs.iter_mut() { i.v6.retain(|a| a.valid_until == 0 || a.valid_until > now); }
 }
 
-pub fn input(n: &mut NetState, idx: u32, p: &[u8]) { input1(n, idx, p, false) }
+/// `seen`: the connection it is of, if a program here sent it.
+pub fn input(n: &mut NetState, idx: u32, p: &[u8], seen: Option<Seen>) { input1(n, idx, p, false, seen) }
 
 /// `whole`: put together from fragments.
-fn input1(n: &mut NetState, idx: u32, p: &[u8], whole: bool) {
+fn input1(n: &mut NetState, idx: u32, p: &[u8], whole: bool, seen: Option<Seen>) {
     n.stats.ip_in += 1;
     if p.len() < 40 || p[0] >> 4 != 6 || n.ifp(idx).is_some_and(|i| i.no_v6()) { return; }
     let plen = u16::from_be_bytes([p[4], p[5]]) as usize;
@@ -173,7 +215,7 @@ fn input1(n: &mut NetState, idx: u32, p: &[u8], whole: bool) {
     let mapped = |a: &[u8; 16]| a[..10] == [0; 10] && a[10..12] == [0xff; 2];
     if !loopback && (src[0] == 0xff || src == addr::LOOPBACK6 || dst == addr::LOOPBACK6 || mapped(&src) || mapped(&dst) || n.is_local(&IpAddr::V6(src))) { n.stats.ip_bad += 1; return; }
     let ours = loopback || dst[0] == 0xff || n.ifp(idx).map(|i| i.has_addr(&IpAddr::V6(dst))).unwrap_or(false) || n.is_local(&IpAddr::V6(dst));
-    if !ours { return; }
+    if !ours && !n.ifp(idx).is_some_and(|i| i.forwards6()) { return; }
     let mut off = 40;
     let end = 40 + plen;
     // skip extension headers
@@ -197,13 +239,25 @@ fn input1(n: &mut NetState, idx: u32, p: &[u8], whole: bool) {
                 w[4..6].copy_from_slice(&(data.len() as u16).to_be_bytes());
                 w[6] = h[0];
                 w.extend_from_slice(&data);
-                input1(n, idx, &w, true);
+                input1(n, idx, &w, true, seen);
                 return;
             }
             _ => break,
         }
     }
     if off > end { return; }
+    let (mut p, mut src, mut dst) = (p, src, dst);
+    let turned: Pkt;
+    if ct::active(n) {
+        let mut k = Pkt::new(p[..end].to_vec(), idx, seen);
+        if !ct::run(n, ct::PRE, &mut k) { return; }
+        let ours = if k.dst() == IpAddr::V6(dst) { ours } else { n.is_local(&k.dst()) };
+        if !ours { return forward(n, k); }
+        if !ct::run(n, ct::IN, &mut k) { return; }
+        turned = k;
+        p = &turned.d;
+        src = p[8..24].try_into().unwrap(); dst = p[24..40].try_into().unwrap();
+    } else if !ours { return forward(n, Pkt::new(p[..end].to_vec(), idx, None)); }
     let data = &p[off..end];
     let (s, d) = (IpAddr::V6(src), IpAddr::V6(dst));
     if !super::filter::accept(n, idx, &s, &d, nh, hops, data) { return; }

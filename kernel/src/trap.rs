@@ -52,7 +52,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             if tf.from_user() {
                 if v == 14 {
                     let addr = cpu::read_cr2();
-                    if crate::mm::paging::waiting(|| proc::handle_fault(addr, tf.error & 2 != 0)) { return finish(frame); }
+                    if crate::mm::paging::waiting(|| proc::handle_fault(addr, tf.error & 2 != 0)) { crate::cgroup::charge(); return finish(frame); }
                     // no memory left for it: the largest program goes, and
                     // this one tries again (or dies with it). The others run
                     // first: one of them has to end and give its memory back

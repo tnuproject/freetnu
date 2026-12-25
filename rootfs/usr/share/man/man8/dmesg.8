@@ -1,5 +1,5 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 25, 2026
 .Dt DMESG 8
 .Os
 .Sh NAME
@@ -7,7 +7,10 @@
 .Nd print the kernel messages, or keep them off the console
 .Sh SYNOPSIS
 .Nm
+.Op Fl cTw
 .Op Fl -nocolor
+.Nm
+.Fl C
 .Nm
 .Fl D | E
 .Nm
@@ -25,6 +28,12 @@ They are removed when the standard output is not a terminal.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
+.It Fl C
+Forget the messages so far: they are not printed again.
+This is for the superuser.
+.It Fl c
+Print the messages and then forget them, like
+.Fl C .
 .It Fl D
 Stop showing new kernel messages on the console and the serial port.
 They still go to the buffer.
@@ -39,6 +48,13 @@ is a number greater than 1, and as
 .Fl D
 when it is a smaller number.
 There are no levels in between.
+.It Fl T
+Show the date and time of each message instead of the seconds.
+Time spent asleep is not counted, so messages from before a suspend
+show a later time than theirs.
+.It Fl w
+Print the messages and then each new one when it comes, until
+interrupted.
 .It Fl -nocolor
 Remove the escape sequences also on a terminal.
 .El
@@ -56,8 +72,6 @@ and
 .Fl E
 before
 .Fl n .
-Each option is a word of its own; letters cannot be combined.
-Other arguments are ignored.
 .Pp
 Programs add lines to the buffer too:
 .Xr ktrace 1
@@ -69,6 +83,10 @@ What the kernel said about the disks:
 .Pp
 .Dl "dmesg | grep -i ahci"
 .Pp
+Watch what happens when a device is plugged in:
+.Pp
+.Dl dmesg -w
+.Pp
 Keep driver messages from being written over a full-screen program:
 .Pp
 .Dl dmesg -D
@@ -79,16 +97,14 @@ The console setting could not be changed; this text is printed whatever
 the reason.
 .El
 .Sh COMPATIBILITY
-.Fl C ,
-.Fl c ,
 .Fl H ,
-.Fl l ,
-.Fl T ,
-.Fl w
+.Fl l
 and the other options of Linux and
 .Fx
 are missing.
-The buffer cannot be cleared.
+The file
+.Pa /dev/kmsg
+gives the messages one by one in the form of Linux.
 .Sh SEE ALSO
 .Xr grep 1 ,
 .Xr ktrace 1 ,

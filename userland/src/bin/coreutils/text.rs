@@ -519,7 +519,7 @@ pub fn grep(a: &[String]) -> i32 {
             n += 1;
             let mut hit = plain && pats.iter().any(|p| has(line.as_bytes(), p.as_bytes()));
             // (a line that is not shown need not be taken apart)
-            let ch: Vec<char> = if plain && !hit { Vec::new() } else { line.chars().collect() };
+            let ch: Vec<char> = if plain && !hit && !inv { Vec::new() } else { line.chars().collect() };
             if !plain { hit = res.iter().any(|r| r.matches(&ch)); }
             let hit = hit != inv;
             if !hit {

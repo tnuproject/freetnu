@@ -12,8 +12,10 @@
 //!
 //! A deleted name of a lower directory is an empty file with the attribute
 //! trusted.overlay.whiteout, and a directory that hides the ones below it
-//! has trusted.overlay.opaque, as with Linux.
+//! has trusted.overlay.opaque, as with Linux. (user.overlay.* in an overlay
+//! mounted in a user namespace, whose root may not write the others.)
 use super::vfs::{self, Kind, Node, CLEAN};
+use crate::proc::cred::{self, UserNsRef};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 use alloc::sync::{Arc, Weak};
@@ -25,10 +27,13 @@ use spin::Mutex;
 pub const OVERLAY: u16 = u16::MAX - 3;
 const WHITEOUT: &str = "trusted.overlay.whiteout";
 const OPAQUE: &str = "trusted.overlay.opaque";
+const USER_WHITEOUT: &str = "user.overlay.whiteout";
+const USER_OPAQUE: &str = "user.overlay.opaque";
+const EOVERFLOW: i64 = -75;
 const EIO: i64 = -5; const EXDEV: i64 = -18; const EROFS: i64 = -30;
 
 #[derive(Clone)]
-struct Info { upper: Option<Arc<Node>>, lowers: Vec<Arc<Node>>, parent: Weak<Node>, name: String, ro: bool }
+struct Info { upper: Option<Arc<Node>>, lowers: Vec<Arc<Node>>, parent: Weak<Node>, name: String, ro: bool, /** the user namespace it was mounted in */ by: UserNsRef }
 /// By number of the node shown.
 static DIRS: Mutex<BTreeMap<u64, Info>> = Mutex::new(BTreeMap::new());
 static COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -47,7 +52,18 @@ pub fn is_overlay(d: &Node) -> bool { d.inner.lock().vol == OVERLAY }
 fn has(n: &Node, attr: &str) -> bool { vfs::ensure_xattrs(n); n.inner.lock().xattrs.iter().any(|x| x.0 == attr) }
 /// (mode 0: how they are all made, and nothing else is asked about)
 pub fn whiteout_here(n: &Node) -> bool { n.inner.lock().mode == 0 && is_whiteout(n) }
-fn is_whiteout(n: &Node) -> bool { !n.is_dir() && n.size() == 0 && has(n, WHITEOUT) }
+fn is_whiteout(n: &Node) -> bool { !n.is_dir() && n.size() == 0 && (has(n, WHITEOUT) || has(n, USER_WHITEOUT)) }
+fn is_opaque(n: &Node) -> bool { has(n, OPAQUE) || has(n, USER_OPAQUE) }
+/// Attributes of the overlay itself.
+fn ours(name: &str) -> bool { name.starts_with("trusted.overlay.") || name.starts_with("user.overlay.") }
+/// What the root of a user namespace changes must belong to users of it: a
+/// file of anyone else is not copied to where it can be written, and nothing
+/// is made in the directory of anyone else.
+fn mapped(by: &UserNsRef, n: &Node) -> Result<(), i64> {
+    if by.is_none() { return Ok(()); }
+    let (uid, gid) = { let g = n.inner.lock(); (g.uid, g.gid) };
+    if cred::mapped(by, uid, gid) { Ok(()) } else { Err(EOVERFLOW) }
+}
 fn set(n: &Node, attr: &str, v: &[u8]) {
     let mut g = n.inner.lock();
     if g.xattrs.iter().any(|x| x.0 == attr) { return; }
@@ -60,9 +76,9 @@ fn dress(from: &Node, to: &Node) {
     vfs::ensure_xattrs(from);
     let (mode, uid, gid, mtime, xa) = { let g = from.inner.lock(); (g.mode, g.uid, g.gid, g.mtime, g.xattrs.clone()) };
     let mut g = to.inner.lock();
-    let own: Vec<_> = g.xattrs.iter().filter(|x| x.0.starts_with("trusted.overlay.")).cloned().collect();
+    let own: Vec<_> = g.xattrs.iter().filter(|x| ours(&x.0)).cloned().collect();
     (g.mode, g.uid, g.gid, g.mtime) = (mode, uid, gid, mtime);
-    g.xattrs = xa.into_iter().filter(|x| !x.0.starts_with("trusted.overlay.")).chain(own).collect();
+    g.xattrs = xa.into_iter().filter(|x| !ours(&x.0)).chain(own).collect();
     g.xa_dirty = true;
     g.mark_meta();
 }
@@ -73,7 +89,7 @@ fn show(i: Info) -> Result<Arc<Node>, i64> {
     dress(&src, &n);
     {
         let mut g = n.inner.lock();
-        g.xattrs.retain(|x| !x.0.starts_with("trusted.overlay."));
+        g.xattrs.retain(|x| !ours(&x.0));
         (g.vol, g.loaded, g.saved_ver, g.dirty_from) = (OVERLAY, false, g.ver, CLEAN);
     }
     DIRS.lock().insert(n.ino, i);
@@ -82,9 +98,11 @@ fn show(i: Info) -> Result<Arc<Node>, i64> {
 }
 
 /// The root of a new overlay. `lowers`: the topmost first.
-pub fn new(lowers: Vec<Arc<Node>>, upper: Option<Arc<Node>>) -> Result<Arc<Node>, i64> {
+/// `by`: mounted by the root of a user namespace.
+pub fn new(lowers: Vec<Arc<Node>>, upper: Option<Arc<Node>>, by: UserNsRef) -> Result<Arc<Node>, i64> {
     let ro = upper.is_none();
-    show(Info { upper, lowers, parent: Weak::new(), name: String::new(), ro })
+    if let Some(u) = &upper { mapped(&by, u)?; }
+    show(Info { upper, lowers, parent: Weak::new(), name: String::new(), ro, by })
 }
 
 /// Fill a directory.
@@ -102,7 +120,7 @@ pub fn load(d: &Node) {
             if n.is_dir() {
                 let e = dirs.entry(name.clone()).or_default();
                 if up { e.0 = Some(n.clone()); } else { e.1.push(n.clone()); }
-                if has(&n, OPAQUE) { done.insert(name); }
+                if is_opaque(&n) { done.insert(name); }
                 continue;
             }
             // a file ends the search; below a directory it is not seen
@@ -111,7 +129,7 @@ pub fn load(d: &Node) {
         }
     }
     let made: Vec<(String, Arc<Node>)> = dirs.into_iter().filter_map(|(name, (upper, lowers))| {
-        show(Info { upper, lowers, parent: Weak::new(), name: name.clone(), ro: i.ro }).ok().map(|n| (name, n))
+        show(Info { upper, lowers, parent: Weak::new(), name: name.clone(), ro: i.ro, by: i.by.clone() }).ok().map(|n| (name, n))
     }).collect();
     out.extend(made);
     let mut g = d.inner.lock();
@@ -136,12 +154,13 @@ fn upper_of(d: &Arc<Node>) -> Result<Arc<Node>, i64> {
     let mut up = loop {
         let i = info(&at)?;
         if i.ro { return Err(EROFS); }
-        if let Some(u) = i.upper { break u; }
+        if let Some(u) = i.upper { mapped(&i.by, &u)?; break u; }
         missing.push(at.clone());
         at = i.parent.upgrade().ok_or(EIO)?;
     };
     while let Some(m) = missing.pop() {
-        let name = info(&m)?.name;
+        let Info { name, by, .. } = info(&m)?;
+        mapped(&by, &m)?;
         let n = vfs::create_in(&up, &name, Kind::Dir(BTreeMap::new()), 0o755, 0, 0)?;
         dress(&m, &n);
         if let Some(i) = DIRS.lock().get_mut(&m.ino) { i.upper = Some(n.clone()); }
@@ -192,6 +211,7 @@ pub fn copy_up(dir: &Arc<Node>, name: &str, node: &Arc<Node>, empty: bool) -> Re
     if !entry(dir, name).is_some_and(|n| Arc::ptr_eq(&n, node)) { return Ok(node.clone()); }
     let up = upper_of(dir)?;
     if entry(&up, name).is_some_and(|n| Arc::ptr_eq(&n, node)) { return Ok(node.clone()); }
+    mapped(&info(dir)?.by, node)?;
     if !empty { vfs::ensure(node); }
     let kind = {
         let g = node.inner.lock();
@@ -229,7 +249,7 @@ pub fn create(dir: &Arc<Node>, name: &str, kind: Kind, mode: u32, uid: u32, gid:
     let n = match vfs::create_in(&up, name, kind, mode, uid, gid) { Ok(n) => n, Err(e) => { if hid { let _ = whiteout(&up, name); } return Err(e); } };
     let shown = if is_dir {
         if hid { set(&n, OPAQUE, b"y"); }
-        show(Info { upper: Some(n), lowers: Vec::new(), parent: Arc::downgrade(dir), name: name.to_string(), ro: false })?
+        show(Info { upper: Some(n), lowers: Vec::new(), parent: Arc::downgrade(dir), name: name.to_string(), ro: false, by: info(dir)?.by })?
     } else { n };
     put(dir, name, Some(shown.clone()));
     Ok(shown)

@@ -10,11 +10,11 @@ use alloc::vec::Vec;
 /// way of doing can be written with that value alone.
 pub const V4: [(&str, i32, i32, i32); 9] = [("forwarding", 0, 0, 1), ("rp_filter", 0, 0, 2), ("route_localnet", 0, 0, 1), ("arp_notify", 0, 0, 1),
     ("accept_redirects", 0, 0, 0), ("send_redirects", 0, 0, 0), ("accept_source_route", 0, 0, 0), ("proxy_arp", 0, 0, 0), ("secure_redirects", 0, 0, 0)];
-pub const V6: [(&str, i32, i32, i32); 7] = [("disable_ipv6", 0, 0, 1), ("accept_ra", 1, 0, 2), ("autoconf", 1, 0, 1), ("forwarding", 0, 0, 0),
+pub const V6: [(&str, i32, i32, i32); 7] = [("disable_ipv6", 0, 0, 1), ("accept_ra", 1, 0, 2), ("autoconf", 1, 0, 1), ("forwarding", 0, 0, 1),
     // (there is no test for duplicate addresses)
     ("accept_dad", 0, 0, 0), ("accept_redirects", 0, 0, 0), ("use_tempaddr", 0, 0, 0)];
 const FORWARDING: usize = 0; const RP_FILTER: usize = 1; const LOCALNET: usize = 2; const ARP_NOTIFY: usize = 3;
-const DISABLE: usize = 0; const ACCEPT_RA: usize = 1; const AUTOCONF: usize = 2;
+const DISABLE: usize = 0; const ACCEPT_RA: usize = 1; const AUTOCONF: usize = 2; const FORWARDING6: usize = 3;
 
 pub const ALL: u32 = 0xff_ffff;
 pub const DEFAULT: u32 = 0xff_fffe;
@@ -27,7 +27,9 @@ impl Ifnet {
     pub fn forwards(&self) -> bool { self.conf.v4[FORWARDING] != 0 }
     pub fn no_v6(&self) -> bool { self.conf.v6[DISABLE] != 0 }
     /// Does it listen to routers?
-    pub fn takes_ra(&self) -> bool { !self.no_v6() && self.conf.v6[ACCEPT_RA] != 0 }
+    /// (a router does not, but for accept_ra 2)
+    pub fn takes_ra(&self) -> bool { !self.no_v6() && self.conf.v6[ACCEPT_RA] > self.forwards6() as i8 }
+    pub fn forwards6(&self) -> bool { self.conf.v6[FORWARDING6] != 0 }
     pub fn autoconf(&self) -> bool { self.conf.v6[AUTOCONF] != 0 }
     pub fn arp_notify(&self) -> bool { self.conf.v4[ARP_NOTIFY] != 0 }
 }
@@ -84,7 +86,7 @@ pub fn write(id: u32, text: &str) -> i64 {
             return 0;
         }
         let which: Vec<u32> = match idx {
-            ALL => { n.conf_all.v6[var] = v as i8; if var != DISABLE { return 0; } n.conf_default.v6[var] = v as i8; n.ifs.iter().map(|i| i.index).collect() }
+            ALL => { n.conf_all.v6[var] = v as i8; if !matches!(var, DISABLE | FORWARDING6) { return 0; } n.conf_default.v6[var] = v as i8; n.ifs.iter().map(|i| i.index).collect() }
             DEFAULT => { n.conf_default.v6[var] = v as i8; return 0; }
             i => alloc::vec![i],
         };

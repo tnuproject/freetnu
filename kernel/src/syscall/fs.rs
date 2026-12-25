@@ -78,6 +78,13 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         161 => super::mount::sys_chroot(a),
         165 => super::mount::sys_mount(a, b, c, d, e),
         166 => super::mount::sys_umount(a, b),
+        428 => super::mount::sys_open_tree(a as i64, b, c as u32 as u64),
+        429 => super::mount::sys_move_mount(a as i64, b, c as i64, d, e as u32 as u64),
+        430 => super::mount::sys_fsopen(a, b as u32 as u64),
+        431 => super::mount::sys_fsconfig(a, b as u32 as u64, c, d, e as i32 as i64),
+        432 => super::mount::sys_fsmount(a, b as u32 as u64, c as u32 as u64),
+        433 => super::mount::sys_fspick(a as i64, b, c as u32 as u64),
+        442 => super::mount::sys_mount_setattr(a as i64, b, c as u32 as u64, d, e),
         167 | 168 => {
             let at = match upath_at(AT_FDCWD, a, true) { Ok(x) => x, Err(e) => return e };
             let node = match at.node() { Ok(n) => n, Err(e) => return e };
@@ -203,15 +210,16 @@ fn stat_file(f: &FileRef) -> Stat {
     if let FileKind::Dev(d) = &g.kind {
         if let Some(s) = stat_ns(&**d) { return s; }
     }
+    let mut own = (0, 0);
     let (mode, size, ino) = match &g.kind {
         FileKind::Snapshot(d) => (vfs::S_IFREG | 0o444, d.len() as i64, 0),
         FileKind::Socket(s) => (0o140000 | 0o777, 0, s.id as u64),
-        FileKind::PipeRead(p) | FileKind::PipeWrite(p) | FileKind::PipeBoth(p) => (vfs::S_IFIFO | 0o600, p.lock().buf.len() as i64, Arc::as_ptr(p) as u64 & 0xffffff),
+        FileKind::PipeRead(p) | FileKind::PipeWrite(p) | FileKind::PipeBoth(p) => { let q = p.lock(); own = (q.own.0, q.own.1); (vfs::S_IFIFO | q.own.2, q.buf.len() as i64, Arc::as_ptr(p) as u64 & 0xffffff) }
         FileKind::Dev(d) => (0o600, d.size().unwrap_or(0) as i64, Arc::as_ptr(d) as *const u8 as u64 & 0xffffff),
         _ => (0o600, 0, 0),
     };
     let now = crate::time::now() as i64;
-    Stat { dev: 8, ino, nlink: 1, mode, size, blksize: 4096, atime: now, mtime: now, ctime: now, ..Default::default() }
+    Stat { dev: 8, ino, nlink: 1, mode, uid: own.0, gid: own.1, size, blksize: 4096, atime: now, mtime: now, ctime: now, ..Default::default() }
 }
 
 fn sys_fstat(fd: u64, out: u64) -> i64 {
@@ -260,6 +268,13 @@ fn sys_statfs(path: Option<u64>, fd: Option<u64>, out: u64) -> i64 {
     };
     let (node, mflags, pseudo) = if let Some(p) = path {
         let at = match upath_at(AT_FDCWD, p, true) { Ok(x) => x, Err(e) => return e };
+        // the name of a namespace, a pipe or a socket in /proc
+        if let Some(f) = &at.file {
+            let kind = match &f.lock().kind { FileKind::Dev(d) if d.ns().is_some() => 0x6e73_6673, FileKind::PipeRead(_) | FileKind::PipeWrite(_) | FileKind::PipeBoth(_) => 0x5049_5045, FileKind::Socket(_) => 0x534f_434b, _ => 0x0904_1934 };
+            let mut s = [0i64; 15];
+            (s[0], s[1], s[8], s[9], s[10]) = (kind, 4096, 255, 4096, 0x20);
+            return match put(out, s) { Ok(()) => 0, Err(e) => e };
+        }
         match at.node() { Ok(n) => (Some(n), at.flags(), magic(&at.path)), Err(e) => return e }
     } else { match get_fd(fd.unwrap()) { Ok(f) => { let n = file::node_of(&f); let g = f.lock(); (n, g.at.as_ref().map_or(0, |a| a.last().mnt.flags()), magic(&g.path)) } Err(e) => return e } };
     let pseudo = if node.as_ref().is_some_and(crate::cgroup::holds) { 0x6367_7270 } else { pseudo };
@@ -267,7 +282,7 @@ fn sys_statfs(path: Option<u64>, fd: Option<u64>, out: u64) -> i64 {
     let space = node.as_ref().is_some_and(|n| matches!(n.inner.lock().kind, Kind::Ns(_)))
         || node.is_none() && fd.and_then(|fd| get_fd(fd).ok()).is_some_and(|f| matches!(&f.lock().kind, FileKind::Dev(d) if d.ns().is_some()));
     let pseudo = if space { 0x6e73_6673 } else { pseudo };
-    let procfs = node.as_ref().map(|n| matches!(n.inner.lock().kind, Kind::Proc(_)) || n.ino == vfs::PROC_ROOT_INO.load(core::sync::atomic::Ordering::Relaxed)).unwrap_or(false);
+    let procfs = node.as_ref().map(|n| matches!(n.inner.lock().kind, Kind::Proc(_)) || vfs::proc_space(n.ino).is_some()).unwrap_or(false);
     let (total, free) = crate::mm::pmm::stats();
     let mut s = [0i64; 15];
     s[0] = if procfs { 0x9fa0 } else { 0x01021994 }; // PROC_SUPER_MAGIC / TMPFS_MAGIC
@@ -561,7 +576,7 @@ fn sys_readv(tf: &mut TrapFrame, fd: u64, iov: u64, cnt: u64, _off: i64) -> i64 
         match file::read(&f, s) {
             Io::Done(n) if n < 0 => return if total > 0 { total } else { n },
             Io::Done(n) => { total += n; if (n as u64) < len { break; } }
-            Io::Block(b) => { if total == 0 { proc::block_current(tf, b); return 0; } break; }
+            Io::Block(b) => { if total == 0 { return wait_on(tf, b); } break; }
         }
     }
     total
@@ -592,7 +607,7 @@ fn sys_writev(tf: &mut TrapFrame, fd: u64, iov: u64, cnt: u64, _off: i64) -> i64
         match file::write(&f, s) {
             Io::Done(n) if n < 0 => return if total > 0 { total } else { sigpipe(n) },
             Io::Done(n) => { total += n; if (n as u64) < len { break; } }
-            Io::Block(b) => { if total == 0 { proc::block_current(tf, b); return 0; } break; }
+            Io::Block(b) => { if total == 0 { return wait_on(tf, b); } break; }
         }
     }
     total
@@ -738,6 +753,12 @@ fn sys_lseek(fd: u64, off: i64, whence: u32) -> i64 {
         FileKind::Dev(d) => d.size().map(|s| s as i64).ok_or(ESPIPE),
         _ => Err(ESPIPE),
     };
+    // /dev/kmsg: the first message, the next one to come, the first since the last clearing
+    if matches!(&g.kind, FileKind::Node(n) if matches!(n.inner.lock().kind, Kind::Dev(Device::Kmsg))) {
+        if off != 0 { return ESPIPE; }
+        g.offset = match whence { 0 => 0, 2 => crate::log::end(), 3 => crate::log::cleared(), _ => return EINVAL };
+        return 0;
+    }
     let size = match size { Ok(s) => s, Err(e) => return e };
     let new = match whence { 0 => off, 1 => g.offset as i64 + off, 2 => size + off, 3 => if off < size { off } else { return -6 }, 4 => size, _ => return EINVAL };
     if new < 0 { return EINVAL; }
@@ -812,6 +833,7 @@ fn sys_truncate(p: u64, len: i64) -> i64 {
 
 fn truncate_node(n: &Node, len: i64) -> i64 {
     if len < 0 { return EINVAL; }
+    vfs::written(n);
     if len == 0 { n.inner.lock().loaded = true; } else { vfs::ensure(n); }
     let mut g = n.inner.lock();
     if !crate::fs::volume::unpage(&mut g) { return -12; }
@@ -1166,6 +1188,9 @@ fn sys_getdents(fd: u64, buf: u64, len: u64, is64: bool) -> i64 {
         pos += reclen;
         true
     };
+    // a /proc of another pid namespace: the same but for the tasks
+    let space = vfs::proc_space(node.ino);
+    let node = if space.is_some_and(|s| s != 0) { match vfs::lookup("/proc", true) { Ok(n) => n, Err(e) => return e } } else { node };
     let mut f = f.lock();
     let mut idx = f.offset;
     let mut last: Option<String> = None;
@@ -1198,13 +1223,13 @@ fn sys_getdents(fd: u64, buf: u64, len: u64, is64: bool) -> i64 {
         for (i, name) in crate::net::conf::names().iter().enumerate().skip(idx.saturating_sub(end) as usize) { if !put(end + i as u64 + 1, 1_100_000 + i as u64, 4, name) { break; } idx = end + i as u64 + 1; }
         last = None;
     }
-    if go && node.ino == vfs::PROC_ROOT_INO.load(core::sync::atomic::Ordering::Relaxed) {
+    if let (true, Some(Some(ns))) = (go, space.map(proc::ns::by_id)) {
         // the tasks, after the entries that are always there: numbered by pid
         let base = end.max(1 << 20);
         if idx < base && put(base, 1_000_000, 10, "self") { idx = base; }
         if idx >= base {
             let from = (idx - base) as u32;
-            let mut pids: Vec<u32> = { let g = proc::PROCS.lock(); let ns = g.get(&proc::current_pid()).and_then(|p| p.ns.pid.clone());
+            let mut pids: Vec<u32> = { let g = proc::PROCS.lock();
                 g.values().filter(|p| p.is_leader()).map(|p| proc::ns::inner(&ns, p.pid)).filter(|k| *k > from).collect() };
             pids.sort_unstable();
             for pid in pids {
@@ -1246,8 +1271,8 @@ fn sys_mknodat(dirfd: i64, p: u64, mode: u32, rdev: u64) -> i64 {
         0 | 0o100000 => make(dirfd, p, Kind::File(Vec::new()), mode & 0o7777 & !umask()),
         vfs::S_IFIFO => make(dirfd, p, Kind::Fifo(Arc::new(spin::Mutex::new(file::Pipe::new()))), mode & 0o7777 & !umask()),
         t @ (0o020000 | 0o060000) => {
-            if !is_root() { return match upath_at(dirfd, p, false).and_then(|at| at.creatable()) { Ok(_) => EPERM, Err(e) => e }; }
             let n = ((rdev >> 8 & 0xfff) as u32) << 20 | (rdev & 0xff | rdev >> 12 & 0xfff00) as u32;
+            if !is_root() && (n != 0 || t != vfs::S_IFCHR) { return match upath_at(dirfd, p, false).and_then(|at| at.creatable()) { Ok(_) => EPERM, Err(e) => e }; }
             if n == 0 && t == vfs::S_IFCHR {
                 let (uid, gid) = creds();
                 return match upath_at(dirfd, p, false).and_then(|at| at.creatable()).and_then(|(d, n)| vfs::create_in(&d, &n, Kind::File(Vec::new()), 0, uid, gid)) { Ok(n) => { crate::fs::overlay::mark(&n); 0 } Err(e) => e };
@@ -1371,6 +1396,10 @@ fn xattr_allowed(n: &Node, name: &str, write: bool) -> Result<(), i64> {
     } else if name.starts_with("trusted.") {
         if !is_root() { return Err(if write { EPERM } else { ENODATA }); }
         Ok(())
+    } else if name == "security.capability" {
+        let (ouid, ogid) = { let g = n.inner.lock(); (g.uid, g.gid) };
+        if write && !proc::with_current(|p| p.inode_capable(ouid, ogid, 31)) { return Err(EPERM); }
+        Ok(())
     } else if name.starts_with("security.") {
         if write && !is_root() { return Err(EPERM); }
         Ok(())
@@ -1394,6 +1423,7 @@ fn sys_setxattr(kind: u64, a: u64, name: u64, val: u64, size: u64, flags: u64) -
     let acl = name.starts_with("system.posix_acl_");
     if acl && !v.is_empty() && !vfs::acl_valid(&v) { return EINVAL; }
     if acl { if let Err(e) = acl_ids(&mut v, true) { return e; } }
+    if name == "security.capability" { v = match proc::with_current(|p| cred::caps_to_disk(p, &v)) { Some(v) => v, None => return EINVAL }; }
     vfs::ensure_xattrs(&n);
     let mut g = n.inner.lock();
     let pos = g.xattrs.iter().position(|x| x.0 == name);
@@ -1422,6 +1452,7 @@ fn sys_getxattr(kind: u64, a: u64, name: u64, val: u64, size: u64) -> i64 {
     vfs::ensure_xattrs(&n);
     let mut v = match n.inner.lock().xattrs.iter().find(|x| x.0 == name) { Some(x) => x.1.clone(), None => return ENODATA };
     if name.starts_with("system.posix_acl_") { let _ = acl_ids(&mut v, false); }
+    if name == "security.capability" { v = proc::with_current(|p| cred::caps_from_disk(p, v)); }
     if size == 0 { return v.len() as i64; }
     if (size as usize) < v.len() { return ERANGE; }
     match put_bytes(val, &v) { Ok(()) => v.len() as i64, Err(e) => e }
@@ -1461,12 +1492,25 @@ fn sys_removexattr(kind: u64, a: u64, name: u64) -> i64 {
 /// Run `f` on the file a path or descriptor names, unless it is on a
 /// read-only mount.
 fn change(at: Result<At, i64>, f: impl FnOnce(&Node) -> i64) -> i64 {
+    if let Ok(At { file: Some(x), .. }) = &at { if file::node_of(x).is_none() { return change_nameless(x, f); } }
     match at.and_then(|mut at| at.node_w(false)) { Ok(n) => { let r = f(&n); crate::fs::overlay::changed(&n); r } Err(e) => e }
 }
 fn fchange(fd: u64, f: impl FnOnce(&Node) -> i64) -> i64 {
     let file = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
-    if file::node_of(&file).is_none() { return if file.lock().fifo.is_none() && matches!(file.lock().kind, FileKind::Socket(_)) { 0 } else { EINVAL }; }
+    if file::node_of(&file).is_none() { return change_nameless(&file, f); }
     match fd_node_w(&file) { Ok(n) => { let r = f(&n); crate::fs::overlay::changed(&n); r } Err(e) => e }
+}
+/// Owner and mode of a pipe or a socket, which are in no directory.
+fn change_nameless(file: &FileRef, f: impl FnOnce(&Node) -> i64) -> i64 {
+    let g = file.lock();
+    let p = match &g.kind { FileKind::Socket(_) if g.fifo.is_none() => return 0, FileKind::PipeRead(p) | FileKind::PipeWrite(p) | FileKind::PipeBoth(p) if g.fifo.is_none() => p.clone(), _ => return EINVAL };
+    drop(g);
+    let (uid, gid, mode) = p.lock().own;
+    let n = Node::new(Kind::File(Default::default()), mode, uid, gid);
+    let r = f(&n);
+    let g = n.inner.lock();
+    p.lock().own = (g.uid, g.gid, g.mode & 0o7777);
+    r
 }
 /// The node behind a descriptor, to change its owner, mode or attributes.
 fn fd_node_w(f: &FileRef) -> Result<Arc<Node>, i64> {
@@ -1498,6 +1542,8 @@ fn chown_node(n: &Node, uid: u32, gid: u32) -> i64 {
     if gid != u32::MAX { g.gid = gid; }
     if !keep && !matches!(g.kind, Kind::Dir(_)) { g.mode &= !0o6000; }
     g.mark_meta();
+    drop(g);
+    vfs::written(n);
     0
 }
 

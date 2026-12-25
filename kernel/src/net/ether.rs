@@ -52,10 +52,10 @@ pub fn input(n: &mut NetState, idx: u32, f: &[u8]) {
     let payload = &f[14..];
     super::socket::packet_input(n, idx, f, etype);
     // for another machine: not to be passed on by the way
-    if f[0] & 1 == 0 && n.ifp(idx).is_some_and(|i| f[..6] != i.mac && (n.nat.forward || i.driver.virt().is_some())) { return; }
+    if f[0] & 1 == 0 && n.ifp(idx).is_some_and(|i| f[..6] != i.mac && (n.nat.forward || i.forwards6() || i.driver.virt().is_some())) { return; }
     match etype {
-        ETHERTYPE_IP => super::ip::input(n, idx, payload),
-        ETHERTYPE_IPV6 => super::ip6::input(n, idx, payload),
+        ETHERTYPE_IP => super::ip::input(n, idx, payload, None),
+        ETHERTYPE_IPV6 => super::ip6::input(n, idx, payload, None),
         ETHERTYPE_ARP => arp_input(n, idx, payload),
         _ => {}
     }

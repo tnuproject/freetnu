@@ -26,41 +26,36 @@ pub struct At {
 }
 
 /// The open file /proc/PID/fd/N (or /dev/stdin) names, if the caller may see it.
-fn fd_link(virt: &str) -> Option<FileRef> {
-    let (who, fd) = match virt {
-        "/dev/stdin" => ("self", "0"), "/dev/stdout" => ("self", "1"), "/dev/stderr" => ("self", "2"),
-        _ => {
-            if let Some(n) = virt.strip_prefix("/dev/fd/") { ("self", n) } else {
-                let (who, rest) = virt.strip_prefix("/proc/")?.split_once('/')?;
-                let rest = match rest.strip_prefix("task/") { Some(r) => r.split_once('/')?.1, None => rest };
-                if let Some(kind) = rest.strip_prefix("ns/") {
-                    let pid = match who { "self" => proc::with_current(|p| p.tgid), "thread-self" => proc::current_pid(), w => proc::ns::real(w.parse().ok()?) };
-                    return proc::ns::open(pid, kind).ok();
-                }
-                (who, rest.strip_prefix("fd/")?)
+/// `space`: the pid namespace /proc shows.
+fn fd_link(virt: &str, space: impl Fn() -> u64) -> Result<Option<FileRef>, i64> {
+    let (who, dir, name) = match virt {
+        "/dev/stdin" => ("self", "fd", "0"), "/dev/stdout" => ("self", "fd", "1"), "/dev/stderr" => ("self", "fd", "2"),
+        _ => match virt.strip_prefix("/dev/fd/") {
+            Some(n) => ("self", "fd", n),
+            None => {
+                let Some((who, rest)) = virt.strip_prefix("/proc/").and_then(|r| r.split_once('/')) else { return Ok(None) };
+                let (thread, rest) = match rest.strip_prefix("task/").map(|r| r.split_once('/')) { Some(Some(r)) => r, Some(None) => return Ok(None), None => (who, rest) };
+                match rest.split_once('/') { Some(("fd", n)) => (who, "fd", n), Some(("ns", n)) => (thread, "ns", n), _ => return Ok(None) }
             }
         }
     };
-    let fd: usize = fd.parse().ok()?;
-    let files = if who == "self" || who == "thread-self" { proc::with_current(|p| p.files.clone()) } else {
-        let pid = proc::ns::real(who.parse().ok()?);
-        let (uid, me, all) = proc::with_current(|p| (p.uid, p.tgid, p.uid == 0 && p.userns.is_none()));
-        let g = proc::PROCS.lock();
-        let p = g.get(&pid)?;
-        if p.tgid != me && !all && (p.uid != uid || p.dumpable == 0) { return None; }
-        p.files.clone()
-    };
-    let f = files.lock().fds.get(fd)?.clone();
-    f
+    if who == "self" || who == "thread-self" {
+        if dir == "fd" { return Ok(name.parse::<usize>().ok().and_then(|n| proc::with_current(|p| p.files.lock().fds.get(n).cloned().flatten()))); }
+        return mount::fd_of(who, 0, true, name);
+    }
+    mount::fd_of(who, space(), dir == "ns", name)
+}
+
+/// The pid namespace of what a task has at /proc.
+fn proc_at(v: &View) -> u64 {
+    mount::walk_from(&v.root, (*v.root).clone(), "/proc", true, None).ok().and_then(|f| vfs::proc_space(f.pos.last().node.ino)).unwrap_or(0)
 }
 
 /// The program /proc/PID/exe names, if the caller may see it.
-fn exe_link(virt: &str) -> Option<At> {
-    let (who, rest) = virt.strip_prefix("/proc/")?.split_once('/')?;
-    let rest = match rest.strip_prefix("task/") { Some(r) => r.split_once('/')?.1, None => rest };
-    if rest != "exe" { return None; }
-    let (path, pos, node) = mount::exe_of(who)?;
-    Some(At { virt: String::from(virt), path, node: Some(node), pos: pos.map(|p| ((*p).clone(), None)), dotted: false, file: None })
+fn exe_link(virt: &str) -> Result<Option<At>, i64> {
+    let Some((who, rest)) = virt.strip_prefix("/proc/").and_then(|r| r.split_once('/')) else { return Ok(None) };
+    if rest != "exe" && !(rest.starts_with("task/") && rest.split('/').nth(2) == Some("exe") && rest.split('/').count() == 3) { return Ok(None); }
+    Ok(mount::exe_of(who, 0)?.map(|(path, pos, node)| At { virt: String::from(virt), path, node: Some(node), pos: pos.map(|p| ((*p).clone(), None)), dotted: false, file: None }))
 }
 
 /// openat2 with RESOLVE_*: rules for every step of the way.
@@ -101,7 +96,7 @@ pub fn resolve_at(dirfd: i64, path: &str, follow: bool) -> Result<At, i64> {
     let virt = if view.is_none() && start.is_none() { vfs::physical(&base, path, 0)? } else { vfs::normalize(&base, path) };
     // the name of an open file in /proc is that file, whatever has become of
     // the path it was opened by
-    if let Some(f) = if follow && !path.ends_with('/') { fd_link(&virt) } else { None } {
+    if let Some(f) = if follow && !path.ends_with('/') { fd_link(&virt, || view.as_ref().map_or(0, |v| proc_at(v)))? } else { None } {
         let (at, path) = { let g = f.lock(); (g.at.clone(), g.path.clone()) };
         match file::node_of(&f) {
             Some(n) if view.is_none() || at.is_some() => return Ok(At { virt, path, node: Some(n), pos: at.map(|p| ((*p).clone(), None)), dotted: false, file: None }),
@@ -109,7 +104,7 @@ pub fn resolve_at(dirfd: i64, path: &str, follow: bool) -> Result<At, i64> {
             None => return Ok(At { virt, path, node: None, pos: None, dotted: false, file: Some(f) }),
         }
     }
-    if follow && view.is_none() { if let Some(at) = exe_link(&virt) { return Ok(at); } }
+    if follow && view.is_none() { if let Some(at) = exe_link(&virt)? { return Ok(at); } }
     // a descriptor from a namespace, by its name in /proc: an ordinary task
     // cannot follow that link by its text
     let (start, path) = match virt.strip_prefix("/proc/self/fd/").map(|r| r.split_once('/').unwrap_or((r, ""))) {
@@ -150,6 +145,12 @@ pub fn upath_at(dirfd: i64, ptr: u64, follow: bool) -> Result<At, i64> {
 
 impl At {
     pub fn node(&self) -> Result<Arc<Node>, i64> { self.node.clone().ok_or(ENOENT) }
+    /// /proc/self/fd/N of what is no file on a disk (one in /proc, a device): it
+    /// was opened somewhere, and that is what is meant.
+    pub fn placed(mut self) -> At {
+        if self.node.is_none() { if let Some(p) = self.file.take_if(|f| f.lock().at.is_some()).and_then(|f| mount::file_pos(&f)) { self.node = Some(p.last().node.clone()); self.pos = Some((p, None)); } }
+        self
+    }
     /// open(O_CREAT) made it.
     pub fn created(&mut self, node: Arc<Node>) {
         if let Some((p, missing)) = &mut self.pos {

@@ -5,7 +5,7 @@ pub mod fs;
 mod mem;
 mod mount;
 pub mod net;
-pub use net::net_admin;
+pub use net::{admin_of, net_admin};
 mod path;
 pub mod process;
 pub mod pidfd;
@@ -181,8 +181,23 @@ pub fn close_fd(fd: u64) -> i64 {
 pub fn io_result(tf: &mut TrapFrame, io: Io) -> i64 {
     match io {
         Io::Done(n) => n,
-        Io::Block(b) => { proc::block_current(tf, b); 0 }
+        Io::Block(b) => wait_on(tf, b),
     }
+}
+
+/// Wait and begin again, at most as long as the socket waited for allows
+/// (SO_RCVTIMEO, SO_SNDTIMEO).
+pub fn wait_on(tf: &mut TrapFrame, b: proc::Block) -> i64 {
+    let b = match b {
+        proc::Block::Files(v, 0) if v.len() == 1 => {
+            let s = match &v[0].0.lock().kind { crate::fs::file::FileKind::Socket(s) => Some(s.clone()), _ => None };
+            let ms = s.map_or(0, |s| s.timeout(v[0].1 & 4 != 0));
+            match wait_deadline(if ms == 0 { -1 } else { ms as i64 }) { Ok(d) => proc::Block::Files(v, d), Err(()) => return EAGAIN }
+        }
+        b => b,
+    };
+    proc::block_current(tf, b);
+    0
 }
 
 /// Deadline handling for restartable timed waits. `ms` < 0: no timeout.
@@ -241,11 +256,11 @@ fn descriptors(n: u64) -> u32 {
         // vmsplice, sync_file_range, preadv, pwritev, accept4..., syncfs, setns
         | 277 | 278 | 295 | 296 | 299 | 300 | 301 | 303 | 306..=308
         // execveat, preadv2, pwritev2, statx, pidfd_send_signal, close_range, openat2...
-        | 322 | 327 | 328 | 332 | 424 | 434 | 437..=439 | 441 | 452 => 1,
+        | 322 | 327 | 328 | 332 | 424 | 428 | 431..=434 | 437..=439 | 441 | 442 | 452 => 1,
         9 => 1 << 4,                            // mmap
         33 | 40 | 276 | 292 => 3,               // dup2, sendfile, tee, dup3
         // epoll_ctl, renameat, linkat, splice, renameat2, copy_file_range
-        233 | 264 | 265 | 275 | 316 | 326 => 5,
+        233 | 264 | 265 | 275 | 316 | 326 | 429 => 5,
         266 => 2,                               // symlinkat
         _ => 0,
     }
@@ -271,12 +286,13 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
     crate::fs::diskroot::relieve();
     crate::fs::diskroot::tend();
     crate::net::virt::service();
+    crate::cgroup::charge();
     if crate::mm::pmm::starving() && must_wait(tf, n) { return; }
     let mut r: i64 = match n {
         0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 32 | 33 | 40 | 72 | 73 | 74 | 75 | 76 | 77 | 78
         | 79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 132 | 133 | 137 | 138 | 161 | 162
         | 165 | 166 | 167 | 168 | 187 | 188 | 189 | 190 | 191 | 192 | 193 | 194 | 195 | 196 | 197 | 198 | 199 | 206..=210 | 213 | 217 | 221 | 232 | 233 | 235 | 257 | 258 | 259 | 260 | 262 | 263 | 264 | 265 | 266 | 267
-        | 268 | 269 | 270 | 271 | 277 | 280 | 281 | 284 | 285 | 290 | 291 | 292 | 293 | 295 | 296 | 306 | 316 | 326 | 327 | 328 | 332 | 333 | 439 | 441 => fs::dispatch(tf, n, a, b, c, d, e, f),
+        | 268 | 269 | 270 | 271 | 277 | 280 | 281 | 284 | 285 | 290 | 291 | 292 | 293 | 295 | 296 | 306 | 316 | 326 | 327 | 328 | 332 | 333 | 428..=433 | 439 | 441 | 442 => fs::dispatch(tf, n, a, b, c, d, e, f),
         9 | 10 | 11 | 12 | 25 | 26 | 27 | 28 | 149 | 150 | 151 | 152 => mem::dispatch(tf, n, a, b, c, d, e, f),
         41..=55 | 288 | 299 | 307 => net::dispatch(tf, n, a, b, c, d, e, f),
         253 | 254 | 255 | 282 | 283 | 286 | 287 | 289 | 294 | 319 => anon::dispatch(tf, n, a, b, c, d),

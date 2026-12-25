@@ -78,7 +78,7 @@ pub fn output(n: &mut NetState, src: &SockAddr, dst: &SockAddr, data: &[u8], ttl
     if !dip.is_loopback() && !dip.is_multicast() && !dip.is_broadcast() { n.filter.udp_sent(src.port, dip, dst.port); }
     match (sip, dip) {
         (IpAddr::V4(s), IpAddr::V4(d)) => super::ip::output(n, Some(s), d, 17, &seg, super::ip::OutOpts { ttl, ifindex, ..Default::default() })?,
-        (IpAddr::V6(s), IpAddr::V6(d)) => super::ip6::output(n, Some(s), d, 17, &seg, super::ip6::OutOpts6 { hops: ttl, ifindex })?,
+        (IpAddr::V6(s), IpAddr::V6(d)) => super::ip6::output(n, Some(s), d, 17, &seg, super::ip6::OutOpts6 { hops: ttl, ifindex, quiet: false })?,
         _ => return Err(-97),
     }
     Ok(data.len())

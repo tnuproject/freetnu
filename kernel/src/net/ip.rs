@@ -1,5 +1,6 @@
 //! IPv4 (ip_input / ip_output / fragmentation and reassembly) and ICMP.
 use super::addr::IpAddr;
+use super::ct::{self, Pkt, Seen};
 use super::{checksum, NetState};
 use alloc::vec::Vec;
 
@@ -11,9 +12,11 @@ pub const PROTO_ICMPV6: u8 = 58;
 pub const ENETUNREACH: i64 = -101;
 pub const EHOSTUNREACH: i64 = -113;
 pub const EMSGSIZE: i64 = -90;
+const EPERM: i64 = -1;
 
 #[derive(Clone, Copy, Default)]
-pub struct OutOpts { pub ttl: u8, pub tos: u8, pub ifindex: u32, pub df: bool, pub broadcast_ok: bool }
+/// `quiet`: past all rules
+pub struct OutOpts { pub ttl: u8, pub tos: u8, pub ifindex: u32, pub df: bool, pub broadcast_ok: bool, pub quiet: bool }
 
 /// Choose the output interface and next hop for `dst`.
 pub fn route(n: &NetState, dst: &[u8; 4], ifhint: u32) -> Result<(u32, [u8; 4]), i64> {
@@ -51,44 +54,99 @@ pub fn output(n: &mut NetState, src: Option<[u8; 4]>, dst: [u8; 4], proto: u8, p
     n.ip_id = n.ip_id.wrapping_add(1);
     let id = n.ip_id;
     let ttl = if o.ttl == 0 { if dst[0] & 0xf0 == 0xe0 { 1 } else { 64 } } else { o.ttl };
-    let maxp = (mtu - 20) & !7;
     if payload.len() > mtu - 20 && o.df { return Err(EMSGSIZE); }
-    let mut off = 0;
-    loop {
-        let len = (payload.len() - off).min(if payload.len() > mtu - 20 { maxp } else { payload.len() });
-        let more = off + len < payload.len();
-        let mut h = [0u8; 20];
-        h[0] = 0x45; h[1] = o.tos;
-        h[2..4].copy_from_slice(&((20 + len) as u16).to_be_bytes());
-        h[4..6].copy_from_slice(&id.to_be_bytes());
-        let fl: u16 = ((off / 8) as u16) | if more { 0x2000 } else { 0 } | if o.df { 0x4000 } else { 0 };
-        h[6..8].copy_from_slice(&fl.to_be_bytes());
-        h[8] = ttl; h[9] = proto;
-        h[12..16].copy_from_slice(&src);
-        h[16..20].copy_from_slice(&dst);
-        let c = checksum(&h);
-        h[10..12].copy_from_slice(&c.to_be_bytes());
-        let mut pkt = Vec::with_capacity(20 + len);
-        pkt.extend_from_slice(&h);
-        pkt.extend_from_slice(&payload[off..off + len]);
+    let mut h = [0u8; 20];
+    h[0] = 0x45; h[1] = o.tos;
+    h[2..4].copy_from_slice(&((20 + payload.len()).min(65535) as u16).to_be_bytes());
+    h[4..6].copy_from_slice(&id.to_be_bytes());
+    h[6..8].copy_from_slice(&(if o.df { 0x4000u16 } else { 0 }).to_be_bytes());
+    h[8] = ttl; h[9] = proto;
+    h[12..16].copy_from_slice(&src);
+    h[16..20].copy_from_slice(&dst);
+    let c = checksum(&h);
+    h[10..12].copy_from_slice(&c.to_be_bytes());
+    let mut pkt = Vec::with_capacity(20 + payload.len());
+    pkt.extend_from_slice(&h);
+    pkt.extend_from_slice(payload);
+    if o.quiet || pkt.len() > 65535 || !ct::active(n) { return send(n, idx, nexthop, pkt, None); }
+    let mut k = Pkt::new(pkt, 0, None);
+    k.oif = idx;
+    if !ct::run(n, ct::OUT, &mut k) { return Err(EPERM); }
+    let mut hop = nexthop;
+    if k.dst() != IpAddr::V4(dst) { let IpAddr::V4(d) = k.dst() else { return Err(ENETUNREACH) }; (k.oif, hop) = route(n, &d, 0)?; }
+    if !ct::run(n, ct::POST, &mut k) { return Err(EPERM); }
+    send(n, k.oif, hop, k.d, k.ct)
+}
+
+/// A whole packet on its way out, in pieces if it has to be.
+fn send(n: &mut NetState, idx: u32, nexthop: [u8; 4], pkt: Vec<u8>, seen: Option<Seen>) -> Result<(), i64> {
+    let Some((mtu, kind)) = n.ifp(idx).map(|i| (i.mtu, i.kind)) else { return Err(ENETUNREACH) };
+    let mut one = |n: &mut NetState, pkt: Vec<u8>| {
         n.stats.ip_out += 1;
-        let kind = n.ifp(idx).map(|i| i.kind);
         match kind {
-            Some(super::iface::IfKind::Loopback) => {
+            super::iface::IfKind::Loopback => {
                 if let Some(i) = n.ifp_mut(idx) { i.stats.opackets += 1; i.stats.obytes += pkt.len() as u64; i.stats.ipackets += 1; i.stats.ibytes += pkt.len() as u64; }
-                n.loopq.push_back((idx, pkt));
+                n.loopq.push_back((idx, pkt, seen));
             }
-            Some(super::iface::IfKind::Tun) => { n.if_output(idx, &pkt); }
-            Some(_) => { super::ether::output4(n, idx, nexthop, pkt); }
-            None => return Err(ENETUNREACH),
+            super::iface::IfKind::Tun => { n.if_output(idx, &pkt); }
+            _ => { super::ether::output4(n, idx, nexthop, pkt); }
         }
-        off += len;
-        if !more { break; }
+    };
+    if pkt.len() <= mtu { one(n, pkt); return Ok(()); }
+    if pkt[6] & 0x40 != 0 { return Err(EMSGSIZE); }
+    let hl = (pkt[0] & 15) as usize * 4;
+    let (step, end) = ((mtu - hl) & !7, pkt.len());
+    // (it may be a piece already)
+    let was = u16::from_be_bytes([pkt[6], pkt[7]]);
+    let mut at = hl;
+    while at < end {
+        let len = step.min(end - at);
+        let mut f = Vec::with_capacity(hl + len);
+        f.extend_from_slice(&pkt[..hl]);
+        f.extend_from_slice(&pkt[at..at + len]);
+        f[2..4].copy_from_slice(&((hl + len) as u16).to_be_bytes());
+        let off = (was & 0x1fff) + ((at - hl) / 8) as u16 | if at + len < end { 0x2000 } else { was & 0x2000 };
+        f[6..8].copy_from_slice(&off.to_be_bytes());
+        ct::header_sum(&mut f);
+        one(n, f);
+        at += len;
     }
     Ok(())
 }
 
-pub fn input(n: &mut NetState, idx: u32, p: &[u8]) {
+/// For another host: on to it, if this one is a router.
+fn forward(n: &mut NetState, mut k: Pkt) {
+    let (IpAddr::V4(src), IpAddr::V4(dst)) = (k.src(), k.dst()) else { return };
+    if !n.nat.forward || dst[0] & 0xf0 == 0xe0 || dst[0] == 0 || dst == [255; 4] || src == [0; 4] { return; }
+    if k.d[8] <= 1 { let d = ct::as_sent(n, &k); return refuse(n, k.iif, &d, 11, 0, 0); }
+    let Ok((out, hop)) = route(n, &dst, 0) else { let d = ct::as_sent(n, &k); return refuse(n, k.iif, &d, 3, 0, 0) };
+    k.oif = out;
+    k.d[8] -= 1;
+    ct::header_sum(&mut k.d);
+    if ct::active(n) && (!ct::run(n, ct::FWD, &mut k) || !super::nat::passes(n, &k)) { return; }
+    let mtu = n.ifp(out).map_or(1500, |i| i.mtu);
+    if k.d.len() > mtu && k.d[6] & 0x40 != 0 { let d = ct::as_sent(n, &k); return refuse(n, k.iif, &d, 3, 4, mtu as u16); }
+    if ct::active(n) && !ct::run(n, ct::POST, &mut k) { return; }
+    let _ = send(n, out, hop, k.d, k.ct);
+}
+
+/// An ICMP error to the sender of `p`, a whole packet that came in by `idx`.
+pub fn refuse(n: &mut NetState, idx: u32, p: &[u8], ty: u8, code: u8, mtu: u16) {
+    let hl = (p[0] & 15) as usize * 4;
+    let (to, dst): ([u8; 4], [u8; 4]) = (p[12..16].try_into().unwrap(), p[16..20].try_into().unwrap());
+    if p[9] == PROTO_ICMP && !matches!(p.get(hl), Some(0 | 8)) || dst[0] & 0xf0 == 0xe0 || dst == [255; 4] || to == [0; 4] || !n.icmp_allowed() { return; }
+    let own = if n.is_local(&IpAddr::V4(dst)) { dst } else { match n.ifp(idx).and_then(|i| i.primary4()).or_else(|| source_for(n, &to, 0)) { Some(a) => a, None => return } };
+    let mut m = alloc::vec![ty, code, 0, 0, 0, 0];
+    m.extend_from_slice(&mtu.to_be_bytes());
+    m.extend_from_slice(&p[..(hl + 8).min(p.len())]);
+    let c = checksum(&m);
+    m[2..4].copy_from_slice(&c.to_be_bytes());
+    n.stats.icmp_out += 1;
+    let _ = output(n, Some(own), to, PROTO_ICMP, &m, OutOpts { quiet: true, ..OutOpts::default() });
+}
+
+/// `seen`: the connection it is of, if a program here sent it.
+pub fn input(n: &mut NetState, idx: u32, p: &[u8], seen: Option<Seen>) {
     n.stats.ip_in += 1;
     if p.len() < 20 || p[0] >> 4 != 4 { n.stats.ip_bad += 1; return; }
     let hl = ((p[0] & 0xf) as usize) * 4;
@@ -127,22 +185,22 @@ pub fn input(n: &mut NetState, idx: u32, p: &[u8]) {
         (&whole[..], 20)
     } else { (p, hl) };
     let mut p = p;
-    let turned: Vec<u8>;
+    let turned: Pkt;
     let (mut idx, mut s, mut d, mut src, mut dst) = (idx, s, d, src, dst);
-    if !n.nat.idle() {
-        match super::nat::input(n, idx, p, hl, ours) {
-            super::nat::Verdict::Local => {}
-            super::nat::Verdict::Done => return,
-            // an answer for a program here, with the addresses it knows
-            super::nat::Verdict::Here(q) => {
-                turned = q;
-                p = &turned;
-                src = p[12..16].try_into().unwrap(); dst = p[16..20].try_into().unwrap();
-                (s, d) = (IpAddr::V4(src), IpAddr::V4(dst));
-                if let Some(lo) = n.ifs.iter().find(|i| i.kind == super::iface::IfKind::Loopback) { idx = lo.index; }
-            }
-        }
-    }
+    if ct::active(n) {
+        let mut k = Pkt::new(p.to_vec(), idx, seen);
+        if !ct::run(n, ct::PRE, &mut k) { return; }
+        // (a rule may have sent it here, or from here to another)
+        let ours = if k.dst() == d { ours } else { n.is_local(&k.dst()) || k.dst().is_loopback() };
+        if !ours { return forward(n, k); }
+        if !ct::run(n, ct::IN, &mut k) { return; }
+        turned = k;
+        p = &turned.d;
+        src = p[12..16].try_into().unwrap(); dst = p[16..20].try_into().unwrap();
+        // an answer for a program here, with the addresses it knows
+        if dst[0] == 127 && d != IpAddr::V4(dst) { if let Some(lo) = n.ifs.iter().find(|i| i.kind == super::iface::IfKind::Loopback) { idx = lo.index; } }
+        (s, d) = (IpAddr::V4(src), IpAddr::V4(dst));
+    } else if !ours { return forward(n, Pkt::new(p.to_vec(), idx, None)); }
     let data = &p[hl..];
     if !super::filter::accept(n, idx, &s, &d, proto, p[8], data) { return; }
     super::socket::raw_input(n, &s, proto, p, data);

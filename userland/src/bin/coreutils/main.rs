@@ -659,19 +659,61 @@ fn killall(a: &[String]) -> i32 {
     st
 }
 
+/// dmesg [-cCDETw] [-n LEVEL] [--nocolor]
 fn dmesg(a: &[String]) -> i32 {
-    // -D / -E: kernel messages off / on the console, -n LEVEL like Linux
-    let ctl = if a.iter().any(|x| x == "-D") { Some(6) } else if a.iter().any(|x| x == "-E") { Some(7) }
-        else { a.iter().position(|x| x == "-n").and_then(|i| a.get(i + 1)).and_then(|l| l.parse::<i64>().ok()).map(|l| if l > 1 { 7 } else { 6 }) };
+    let has = |c: char, l: &str| a[1..].iter().any(|x| x == l || !x.starts_with("--") && x.starts_with('-') && x[1..].contains(c));
+    let ctl = if has('D', "--console-off") { Some(6) } else if has('E', "--console-on") { Some(7) }
+        else { a.iter().position(|x| x == "-n" || x == "--console-level").and_then(|i| a.get(i + 1)).and_then(|l| l.parse::<i64>().ok()).map(|l| if l > 1 { 7 } else { 6 }) };
     if let Some(c) = ctl {
         if sys::klogctl(c, 0) < 0 { eprintln!("dmesg: operation not permitted (run as root)"); return 1; }
         return 0;
     }
-    let d = sys::dmesg();
+    if let Some(x) = a[1..].iter().find(|x| x.starts_with('-') && !matches!(&x[..], "--nocolor" | "--clear" | "--read-clear" | "--ctime" | "--follow" | "-n") && (x.starts_with("--") || x[1..].chars().any(|c| !"cCTwx".contains(c)))) {
+        eprintln!("dmesg: unknown option {}\nusage: dmesg [-cCDETw] [-n level] [--nocolor]", x); return 1;
+    }
+    let (clear, only, human, follow) = (has('c', "--read-clear"), has('C', "--clear"), has('T', "--ctime"), has('w', "--follow"));
+    let color = tnu::io::is_tty(1) && !a.iter().any(|x| x == "--nocolor");
+    let boot = { let (s, ns) = sys::clock_realtime(); s as i64 * 1000 + ns as i64 / 1_000_000 - sys::clock_monotonic_ms() as i64 };
+    // from "[   12.345678]" to a line as asked for
+    let show = |stamp: &str, text: &str| {
+        let t = if human { let (s, us) = stamp.trim().split_once('.').unwrap_or(("0", "0")); let ms = boot + s.parse::<i64>().unwrap_or(0) * 1000 + us.parse::<i64>().unwrap_or(0) / 1000; tnu::time::strftime("%a %b %e %H:%M:%S %Y", ms / 1000, 0, false) } else { String::from(stamp) };
+        if color { println!("\x1b[32m[{}]\x1b[0m {}", t, text); } else { println!("[{}] {}", t, text); }
+    };
+    if follow {
+        let fd = sys::open("/dev/kmsg", 0, 0);
+        if fd < 0 { eprintln!("dmesg: /dev/kmsg: {}", sys::strerror(fd)); return 1; }
+        sys::lseek(fd as i32, 0, 3);
+        let mut b = alloc::vec![0u8; 16384];
+        loop {
+            let n = sys::read(fd as i32, &mut b);
+            if n == -4 { continue; }
+            if n <= 0 { return (n < 0) as i32; }
+            let m = String::from_utf8_lossy(&b[..n as usize]);
+            let Some((head, text)) = m.split_once(';') else { continue };
+            let us = head.split(',').nth(2).and_then(|u| u.parse::<u64>().ok()).unwrap_or(0);
+            show(&format!("{:5}.{:06}", us / 1_000_000, us % 1_000_000), text.trim_end());
+            tnu::io::flush();
+        }
+    }
+    let d = if only { Vec::new() } else { sys::dmesg() };
+    if (clear || only) && sys::klogctl(5, 0) < 0 { eprintln!("dmesg: operation not permitted (run as root)"); return 1; }
     let s = String::from_utf8_lossy(&d);
-    let nocolor = !tnu::io::is_tty(1) || a.iter().any(|x| x == "--nocolor");
-    for l in s.lines() { if nocolor { let mut o = String::new(); let mut esc = false; for c in l.chars() { if esc { if c.is_ascii_alphabetic() { esc = false; } continue; } if c == '\x1b' { esc = true; continue; } o.push(c); } println!("{}", o); } else { println!("{}", l); } }
+    for l in s.lines() {
+        match l.strip_prefix("\x1b[32m[").and_then(|l| l.split_once("]\x1b[0m ")) {
+            Some((t, text)) if color => show(t, text),
+            Some((t, text)) => show(t, &plain(text)),
+            None if color => println!("{}", l),
+            None => println!("{}", plain(l)),
+        }
+    }
     0
+}
+/// Without the escape sequences.
+fn plain(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    let mut esc = false;
+    for c in s.chars() { if esc { esc = !c.is_ascii_alphabetic(); } else if c == '\x1b' { esc = true; } else { o.push(c); } }
+    o
 }
 
 fn lspci(_: &[String]) -> i32 { let s = fs::read_to_string("/proc/pci").unwrap_or_default(); for l in s.lines() { let f: Vec<&str> = l.splitn(4, ' ').collect(); if f.len() == 4 { println!("{} {}: [{}] class {}", f[0], f[3], f[1], f[2]); } } 0 }

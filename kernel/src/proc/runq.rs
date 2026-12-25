@@ -130,6 +130,12 @@ impl Runq {
     fn look(&mut self, pid: u32, procs: &Procs) -> bool {
         let Some(p) = procs.get(&pid) else { return false };
         if super::ready(p, procs) { self.ready.push(pid); return true; }
+        // its control group has used up its time (a frozen one is marked when
+        // it goes on): look again then, at what it waits for too
+        if crate::cgroup::held(p) {
+            if let Some(t) = crate::cgroup::until(p) { p.gate.lock().listed.until = t; self.until.insert((t, pid)); }
+            return false;
+        }
         // (a stopped one is marked when it goes on; one that runs comes back
         // here when it stops running)
         match &p.state { State::Blocked(b) if p.on_cpu == 0 => self.park(p, b), _ => false }

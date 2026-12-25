@@ -39,16 +39,38 @@ pub struct PidNs {
     /// number inside -> real, and the other way
     out: Mutex<BTreeMap<u32, u32>>,
     inn: Mutex<BTreeMap<u32, u32>>,
+    /// the root of its /proc, while somebody has it mounted
+    proc: Mutex<alloc::sync::Weak<crate::fs::vfs::Node>>,
 }
 
-impl Drop for PidNs { fn drop(&mut self) { LIVE.fetch_sub(1, Ordering::Relaxed); } }
+static BY_ID: Mutex<BTreeMap<u64, alloc::sync::Weak<PidNs>>> = Mutex::new(BTreeMap::new());
+impl Drop for PidNs { fn drop(&mut self) { LIVE.fetch_sub(1, Ordering::Relaxed); BY_ID.lock().remove(&self.id); } }
+
+/// The namespace with this number (0: the first); None if it is gone.
+pub fn by_id(id: u64) -> Option<PidNsRef> {
+    if id == 0 { return Some(None); }
+    let w = BY_ID.lock().get(&id).cloned();
+    w?.upgrade().map(Some)
+}
+/// What `mount -t proc` shows in the current task: the tasks of its namespace.
+pub fn proc_root() -> Result<Arc<crate::fs::vfs::Node>, i64> {
+    use crate::fs::vfs;
+    let Some(ns) = mine() else { return vfs::lookup("/proc", true) };
+    let mut g = ns.proc.lock();
+    if let Some(n) = g.upgrade() { return Ok(n); }
+    let n = vfs::Node::proc_root(ns.id);
+    *g = Arc::downgrade(&n);
+    Ok(n)
+}
 
 impl PidNs {
     pub fn new(parent: PidNsRef, owner: UserNsRef) -> Result<Arc<PidNs>, i64> {
         let level = parent.as_ref().map_or(1, |p| p.level + 1);
         if level > MAX_LEVEL { return Err(-28); }
         LIVE.fetch_add(1, Ordering::Relaxed);
-        Ok(Arc::new(PidNs { id: new_id(), parent, level, owner, init: AtomicU32::new(0), last: AtomicU32::new(0), dead: AtomicBool::new(false), out: Mutex::new(BTreeMap::new()), inn: Mutex::new(BTreeMap::new()) }))
+        let ns = Arc::new(PidNs { proc: Mutex::new(alloc::sync::Weak::new()), id: new_id(), parent, level, owner, init: AtomicU32::new(0), last: AtomicU32::new(0), dead: AtomicBool::new(false), out: Mutex::new(BTreeMap::new()), inn: Mutex::new(BTreeMap::new()) });
+        BY_ID.lock().insert(ns.id, Arc::downgrade(&ns));
+        Ok(ns)
     }
 }
 
@@ -148,6 +170,11 @@ pub fn show(real: u32) -> u32 { inner(&mine(), real) }
 /// A number the current task gave; one that is nobody's stays so.
 pub fn real(k: u32) -> u32 { outer(&mine(), k).unwrap_or(NOBODY) }
 pub const NOBODY: u32 = 0x7fff_fffe;
+
+/// The task a directory of /proc is of: self, thread-self or a number of `space`.
+pub fn named(who: &str, space: u64) -> Option<u32> {
+    match who { "self" => Some(with_current(|p| p.tgid)), "thread-self" => Some(current_pid()), w => outer(&by_id(space)?, w.parse().ok()?) }
+}
 
 /// Is there a namespace that hides anybody from the current task?
 pub fn inside() -> bool { mine().is_some() }

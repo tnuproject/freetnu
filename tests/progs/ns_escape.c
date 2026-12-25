@@ -441,7 +441,8 @@ static void t_covered(void) {
     int st; waitpid(c, &st, 0); CHECK(st == 0, "proc unmasked");
     FAILS(mount("d", "/mnt", "devtmpfs", 0, 0), EPERM);
     FAILS(mount("/dev/sda", "/mnt", "ext2", 0, 0), EPERM);
-    FAILS(mount("o", "/mnt", "overlay", 0, 0), EPERM);
+    /* (allowed, but not without directories) */
+    FAILS(mount("o", "/mnt", "overlay", 0, 0), EINVAL);
     FAILS(mount("o", "/mnt", "cgroup2", 0, 0), EPERM);
     /* what programs for containers ask for; only a mount can be shared */
     WORKS(mount("none", "/", 0, MS_SHARED | MS_REC, 0));

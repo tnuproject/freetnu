@@ -215,7 +215,7 @@ fn setaffinity(pid: u32, len: u64, at: u64) -> i64 {
 
 fn getaffinity(pid: u32, len: u64, at: u64) -> i64 {
     if len < 8 || len & 7 != 0 { return EINVAL; }
-    match of(pid, |p| p.cpus & online()) { Ok(m) => match put(at, m) { Ok(()) => 8, Err(e) => e }, Err(e) => e }
+    match of(pid, |p| crate::cgroup::cpus(p) & online()) { Ok(m) => match put(at, m) { Ok(()) => 8, Err(e) => e }, Err(e) => e }
 }
 
 /// Every thread that runs has passed a memory barrier when this returns: an

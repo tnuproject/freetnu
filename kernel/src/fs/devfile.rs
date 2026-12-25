@@ -39,6 +39,8 @@ pub trait DevFile: Send + Sync {
     /// A program or a map (bpf).
     fn bpf_prog(&self) -> Option<Arc<crate::bpf::Prog>> { None }
     fn bpf_map(&self) -> Option<Arc<crate::bpf::Map>> { None }
+    /// The object itself, for the system calls that made it.
+    fn any(&self) -> Option<&dyn core::any::Any> { None }
     /// Size in bytes if the object has one (lseek SEEK_END, fstat).
     fn size(&self) -> Option<u64> { None }
 }

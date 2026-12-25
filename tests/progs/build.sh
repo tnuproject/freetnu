@@ -43,6 +43,8 @@ zig cc -target x86_64-linux-musl $cflags "$here/steamreg.c" -o "$out/bin/steamre
 zig cc -target x86_64-linux-musl $cflags "$here/altstack.c" -o "$out/bin/altstack"
 zig cc -target x86_64-linux-musl $cflags "$here/bpf.c" -o "$out/bin/bpf"
 zig cc -target x86_64-linux-musl $cflags "$here/openat2.c" -o "$out/bin/openat2"
+zig cc -target x86_64-linux-musl $cflags "$here/mountfd.c" -o "$out/bin/mountfd"
+zig cc -target x86_64-linux-musl $cflags "$here/sockrecv.c" -o "$out/bin/sockrecv"
 zig cc -target x86_64-linux-musl $cflags "$here/camera.c" -o "$out/bin/camera"
 zig cc -target x86_64-linux-musl $cflags "$here/mic.c" -lm -o "$out/bin/mic"
 zig cc -target x86-linux-musl $cflags "$here/steamreg.c" -o "$out/bin/steamreg32"
