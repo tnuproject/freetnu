@@ -114,25 +114,32 @@ fn package_url(s: &Source, filename: &str) -> String {
 
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
     if let Some(p) = url.strip_prefix("file://") { return fs::read(p).map_err(|e| format!("{}: {}", p, sys::strerror(e))); }
+    let tmp = fs::temp_file("tpkg", 0o600).map_err(|e| format!("/tmp: {}", sys::strerror(e)))?;
+    let r = fetch_to(url, &tmp).and_then(|_| fs::read(&tmp).map_err(|e| format!("{}: {}", tmp, sys::strerror(e))));
+    sys::unlink(&tmp);
+    r
+}
+
+/// Download into a file.
+fn fetch_to(url: &str, to: &str) -> Result<(), String> {
     if url.starts_with("https://") || url.starts_with("http://") {
         // TLS comes from curl (universev2 package, preinstalled in the base system)
         if let Some(curl) = tnu::process::find_in_path("curl") {
-            let tmp = fs::temp_file("tpkg", 0o600).map_err(|e| format!("/tmp: {}", sys::strerror(e)))?;
-            let code = match tnu::process::spawn(&curl, &["curl", "-fsSL", "--retry", "3", "--connect-timeout", "15", "--speed-limit", "200", "--speed-time", "60", "-A", "tpkg/0.2 (FreeTNU)", "-o", &tmp, url], &env::vars()) {
+            let code = match tnu::process::spawn(&curl, &["curl", "-fsSL", "--retry", "3", "--connect-timeout", "15", "--speed-limit", "200", "--speed-time", "60", "-A", "tpkg/0.2 (FreeTNU)", "-o", to, url], &env::vars()) {
                 Ok(pid) => tnu::process::wait(pid), Err(e) => return Err(format!("{}: cannot start curl: {}", url, sys::strerror(e))),
             };
-            let r = fs::read(&tmp);
-            sys::unlink(&tmp);
-            return match (code, r) {
-                (0, Ok(d)) => Ok(d),
-                (22, _) => Err(format!("{}: HTTP error (not found?)", url)),
-                (6, _) => Err(format!("{}: could not resolve host (is the network up? try: dhclient)", url)),
-                (7, _) => Err(format!("{}: could not connect", url)),
-                (28, _) => Err(format!("{}: no answer (timeout)", url)),
-                (c, _) => Err(format!("{}: download failed (curl exit {})", url, c)),
+            if code != 0 { sys::unlink(to); }
+            return match code {
+                0 => Ok(()),
+                22 => Err(format!("{}: HTTP error (not found?)", url)),
+                6 => Err(format!("{}: could not resolve host (is the network up? try: dhclient)", url)),
+                7 => Err(format!("{}: could not connect", url)),
+                28 => Err(format!("{}: no answer (timeout)", url)),
+                23 => Err(format!("{}: could not be written (disk full?)", url)),
+                c => Err(format!("{}: download failed (curl exit {})", url, c)),
             };
         }
-        if let Some(rest) = url.strip_prefix("http://") { return http_get(rest); }
+        if let Some(rest) = url.strip_prefix("http://") { return store(to, &http_get(rest)?); }
         return Err(String::from("https needs curl: install it with 'tpkg install curl' from a local repository"));
     }
     Err(format!("unsupported URL scheme: {}", url))
@@ -244,22 +251,63 @@ fn resolve(names: &[String], av: &BTreeMap<String, Pkg>, inst: &BTreeMap<String,
     Ok(order)
 }
 
-fn install_archive(data: &[u8], origin: &str) -> Result<Pkg, String> {
-    let unz;
-    let data = if tnu::inflate::is_gzip(data) { unz = tnu::inflate::gunzip(data).map_err(String::from)?; &unz[..] } else { data };
-    let entries = tar::read(data);
-    let man = entries.iter().find(|e| e.path == "TPKG/manifest").ok_or("not a tpkg package (missing TPKG/manifest)")?;
-    let p = parse_stanzas(&String::from_utf8_lossy(&man.data)).into_iter().next().ok_or("invalid manifest")?;
+/// What is known of a package before its first file: the manifest and the
+/// script. With `conf`, the whole archive is looked through for configuration
+/// files, and their checksums come along.
+struct Head { pkg: Pkg, man: Vec<u8>, post: Option<Vec<u8>>, conf: Vec<(String, String)> }
+fn head(path: &str, conf: bool) -> Result<Head, String> {
+    let mut r = tnu::inflate::Reader::open(path).map_err(String::from)?;
+    let mut t = tar::Stream::new(&mut r);
+    let (mut man, mut post, mut list) = (None, None, Vec::new());
+    while let Some((e, _)) = t.next().map_err(String::from)? {
+        if e.path == "TPKG/manifest" { man = Some(t.whole().map_err(String::from)?); }
+        else if e.path == "TPKG/postinst" { post = Some(t.whole().map_err(String::from)?); }
+        else if let Some(rel) = e.path.strip_prefix("files/") {
+            // (the packages of the repository begin with what is about them)
+            if !conf && man.is_some() { break; }
+            let dest = format!("/{}", rel);
+            if !matches!(e.kind, b'1' | b'2' | b'5') && is_conf(&dest) { list.push((dest, tnu::sha256::hex(&t.whole().map_err(String::from)?))); }
+        }
+    }
+    let man = man.ok_or("not a tpkg package (missing TPKG/manifest)")?;
+    let pkg = parse_stanzas(&String::from_utf8_lossy(&man)).into_iter().next().ok_or("invalid manifest")?;
+    Ok(Head { pkg, man, post, conf: list })
+}
+
+/// Unpack a file of an archive to `dest`, a piece at a time; the checksum when
+/// it is wanted.
+fn unpack(t: &mut tar::Stream, dest: &str, mode: u32, buf: &mut [u8], hash: bool) -> Result<String, String> {
+    let bad = |er: i64| format!("{}: {}", dest, if er == -5 { "cannot write (disk full?)" } else { sys::strerror(er) });
+    let f = fs::File::create(dest, mode).map_err(bad)?;
+    let mut h = tnu::sha256::Sha256::new();
+    loop {
+        let n = t.body(buf).map_err(|e| format!("{}: {}", dest, e))?;
+        if n == 0 { break; }
+        if hash { h.update(&buf[..n]); }
+        if !f.write(&buf[..n]) { return Err(bad(-5)); }
+    }
+    Ok(if hash { h.finish().iter().map(|b| format!("{:02x}", b)).collect() } else { String::new() })
+}
+
+fn install_archive(path: &str, origin: &str) -> Result<Pkg, String> {
+    let mut h = head(path, false)?;
+    if is_installed(&h.pkg.name) { h = head(path, true)?; }
+    let p = h.pkg;
     if !p.arch.is_empty() && p.arch != "x86_64" && p.arch != "all" { return Err(format!("{}: architecture {} not supported", p.name, p.arch)); }
     let app_dir = format!("/apps/{}", if p.app_name.is_empty() { cap(&p.name) } else { p.app_name.clone() });
     let root = if p.kind == "app" { app_dir.clone() } else { String::new() };
     // configuration the administrator changed stays (the package's own version
     // goes next to it as FILE.tpkg-new); the rest of a previous version goes first
-    let mine = edited_conf(&p.name, &entries);
+    let mine = edited_conf(&p.name, &h.conf);
     if is_installed(&p.name) { remove_files_except(&p.name, false, &mine)?; }
     let mut files = Vec::new();
     let mut conf = String::new();
-    for e in &entries {
+    let mut post = h.post;
+    let mut buf = vec![0u8; 1 << 18];
+    let mut r = tnu::inflate::Reader::open(path).map_err(String::from)?;
+    let mut t = tar::Stream::new(&mut r);
+    while let Some((e, _)) = t.next().map_err(|e| format!("{}: {}", p.name, e))? {
+        if e.path == "TPKG/postinst" { post = Some(t.whole().map_err(String::from)?); continue; }
         let Some(rel) = e.path.strip_prefix("files/") else { continue };
         if rel.is_empty() { continue; }
         let dest = format!("{}/{}", root, rel.trim_end_matches('/'));
@@ -279,21 +327,16 @@ fn install_archive(data: &[u8], origin: &str) -> Result<Pkg, String> {
             }
             _ => {
                 fs::mkdir_p(&fs::dirname(&dest), 0o755).map_err(|er| format!("{}: {}", dest, sys::strerror(er)))?;
-                if is_conf(&dest) { conf.push_str(&format!("{}  {}\n", tnu::sha256::hex(&e.data), dest)); }
-                if mine.contains(&dest) {
-                    println!("  {}: changed on this system, kept (new version: {}.tpkg-new)", dest, dest);
-                    let _ = fs::write_mode(&format!("{}.tpkg-new", dest), &e.data, e.mode & 0o7777);
-                    files.push(dest);
-                    continue;
-                }
+                let keep = mine.contains(&dest);
                 // always a new inode, as dpkg and apk do: never write through a
                 // symlink (e.g. /bin/bash -> tsh) or into a hard link shared with
                 // other names (FreeTNU's multi-call coreutils: /usr/bin/groups
                 // from shadow would otherwise replace every coreutils command)
-                clear(&dest);
-                fs::write_mode(&dest, &e.data, e.mode & 0o7777).map_err(|er| format!("{}: {}", dest, sys::strerror(er)))?;
-                sys::chmod(&dest, e.mode & 0o7777);
-                if !e.caps.is_empty() { sys::setxattr(&dest, "security.capability", &e.caps, 0, true); }
+                let to = if keep { println!("  {}: changed on this system, kept (new version: {}.tpkg-new)", dest, dest); format!("{}.tpkg-new", dest) } else { clear(&dest); dest.clone() };
+                let sum = unpack(&mut t, &to, e.mode & 0o7777, &mut buf, is_conf(&dest))?;
+                if is_conf(&dest) { conf.push_str(&format!("{}  {}\n", sum, dest)); }
+                sys::chmod(&to, e.mode & 0o7777);
+                if !keep && !e.caps.is_empty() { sys::setxattr(&dest, "security.capability", &e.caps, 0, true); }
                 files.push(dest);
             }
         }
@@ -312,12 +355,12 @@ fn install_archive(data: &[u8], origin: &str) -> Result<Pkg, String> {
     owned(|m| for f in &files { *m.entry(f.clone()).or_insert(0) += 1; });
     let db = format!("{}/installed/{}", STATE, p.name);
     let _ = fs::mkdir_p(&db, 0o755);
-    let _ = fs::write(&format!("{}/manifest", db), &man.data);
+    let _ = fs::write(&format!("{}/manifest", db), &h.man);
     let _ = fs::write(&format!("{}/files", db), (files.join("\n") + "\n").as_bytes());
     let _ = fs::write(&format!("{}/origin", db), origin.as_bytes());
     if conf.is_empty() { sys::unlink(&format!("{}/conffiles", db)); } else { let _ = fs::write(&format!("{}/conffiles", db), conf.as_bytes()); }
-    if let Some(post) = entries.iter().find(|e| e.path == "TPKG/postinst") {
-        if let Err(e) = fs::run_script("postinst", &post.data) { eprintln!("tpkg: {}: the setup script did not run: {}", p.name, sys::strerror(e)); }
+    if let Some(post) = post {
+        if let Err(e) = fs::run_script("postinst", &post) { eprintln!("tpkg: {}: the setup script did not run: {}", p.name, sys::strerror(e)); }
     }
     Ok(p)
 }
@@ -331,15 +374,14 @@ fn is_conf(path: &str) -> bool { path.starts_with("/etc/") && !path.starts_with(
 /// Configuration files of a package that differ from what the package shipped.
 /// The checksums at install time are in installed/NAME/conffiles; without a
 /// record (installed by an older tpkg) every difference counts as an edit.
-fn edited_conf(name: &str, entries: &[tar::Entry]) -> Vec<String> {
+fn edited_conf(name: &str, new: &[(String, String)]) -> Vec<String> {
     if !is_installed(name) { return Vec::new(); }
     let rec = fs::read_to_string(&format!("{}/installed/{}/conffiles", STATE, name)).unwrap_or_default();
-    entries.iter().filter(|e| !matches!(e.kind, b'1' | b'2' | b'5')).filter_map(|e| {
-        let dest = format!("/{}", e.path.strip_prefix("files/")?);
-        if !is_conf(&dest) || sys::lstat(&dest).map(|s| !s.is_file()).unwrap_or(true) { return None; }
-        let now = tnu::sha256::hex(&fs::read(&dest).ok()?);
-        let shipped = rec.lines().find_map(|l| l.split_once("  ").filter(|(_, f)| *f == dest).map(|(h, _)| h));
-        if now == tnu::sha256::hex(&e.data) || shipped == Some(now.as_str()) { None } else { Some(dest) }
+    new.iter().filter_map(|(dest, sum)| {
+        if sys::lstat(dest).map(|s| !s.is_file()).unwrap_or(true) { return None; }
+        let now = tnu::sha256::hex(&fs::read(dest).ok()?);
+        let shipped = rec.lines().find_map(|l| l.split_once("  ").filter(|(_, f)| f == dest).map(|(h, _)| h));
+        if now == *sum || shipped == Some(now.as_str()) { None } else { Some(dest.clone()) }
     }).collect()
 }
 
@@ -461,18 +503,31 @@ fn progress_text(t: &str) {
 
 fn cache_path(p: &Pkg) -> String { format!("{}/cache/{}", STATE, p.filename.rsplit('/').next().unwrap_or(&p.filename)) }
 
-fn verified(p: &Pkg, data: &[u8]) -> bool { p.sha256.is_empty() || tnu::sha256::hex(data) == p.sha256 }
+/// Is this file what the signed list says? (Hashed while it is read.)
+fn verified(p: &Pkg, path: &str) -> bool {
+    let Ok(f) = fs::File::open(path) else { return false };
+    if p.sha256.is_empty() { return true; }
+    let mut h = tnu::sha256::Sha256::new();
+    let mut b = vec![0u8; 1 << 18];
+    loop { let n = sys::read(f.fd, &mut b); if n < 0 { return false; } if n == 0 { break; } h.update(&b[..n as usize]); }
+    h.finish().iter().map(|b| format!("{:02x}", b)).collect::<String>() == p.sha256
+}
 
 /// Bring a package into the cache unless it is there with the right checksum.
 fn download(p: &Pkg, url: &str) -> Result<(), String> {
     let dst = cache_path(p);
     if fs::exists(&dst) {
-        if !p.sha256.is_empty() && fs::read(&dst).map(|d| verified(p, &d)).unwrap_or(false) { return Ok(()); }
+        if !p.sha256.is_empty() && verified(p, &dst) { return Ok(()); }
         sys::unlink(&dst);
     }
-    let data = fetch(url)?;
-    if !verified(p, &data) { return Err(format!("checksum mismatch for {}", p.name)); }
-    store(&dst, &data)
+    // straight into the cache, under another name until it is proven
+    let _ = fs::mkdir_p(&fs::dirname(&dst), 0o755);
+    let part = format!("{}.part", dst);
+    fetch_to(url, &part)?;
+    if !verified(p, &part) { sys::unlink(&part); return Err(format!("checksum mismatch for {}", p.name)); }
+    let r = sys::rename(&part, &dst);
+    if r < 0 { return Err(format!("{}: {}", dst, sys::strerror(r as i64))); }
+    Ok(())
 }
 
 /// Fetch what is missing from the cache eight at a time over connections that
@@ -492,7 +547,7 @@ fn prefetch(plan: &[Pkg], urls: &[String]) {
         for ((_, u), f) in some.iter().zip(&parts) { argv.extend(["-o", f.as_str(), u.as_str()]); }
         if let Ok(pid) = tnu::process::spawn(&curl, &argv, &env::vars()) { tnu::process::wait(pid); }
         for ((p, _), f) in some.iter().zip(&parts) {
-            if fs::read(f).is_ok_and(|d| verified(p, &d)) && sys::rename(f, &cache_path(p)) >= 0 {
+            if verified(p, f) && sys::rename(f, &cache_path(p)) >= 0 {
                 bytes += p.size;
                 println!("Get: {} {} [{}] \x1b[32m✓ verified\x1b[0m", p.name, p.version, util::human_size(p.size));
             } else { sys::unlink(f); }
@@ -522,7 +577,8 @@ fn install_inner(names: &[String], yes: bool, reinstall: bool, only_download: bo
     // file named with it
     let mut heads = Vec::new();
     for f in &local {
-        match fs::read(f).map_err(|e| String::from(sys::strerror(e))).and_then(|d| manifest(&d)) { Ok(p) => heads.push(p), Err(e) => { eprintln!("E: {}: {}", f, e); return 100; } }
+        // (all of it is read once, so that a damaged file changes nothing)
+        match head(f, true) { Ok(h) => heads.push(h.pkg), Err(e) => { eprintln!("E: {}: {}", f, e); return 100; } }
     }
     for d in heads.iter().flat_map(|p| &p.depends) {
         let n = d.split_whitespace().next().unwrap_or(d);
@@ -570,19 +626,15 @@ fn install_inner(names: &[String], yes: bool, reinstall: bool, only_download: bo
         progress("installing", i + 1, plan.len(), &p.name);
         let local = url.strip_prefix("file://");
         let src = local.map(String::from).unwrap_or_else(|| cache_path(p));
-        let data = match fs::read(&src) { Ok(d) => d, Err(e) => { eprintln!("\x1b[31mE:\x1b[0m {}: {}", src, sys::strerror(e)); return 100; } };
-        if !verified(p, &data) { eprintln!("\x1b[31mE:\x1b[0m checksum mismatch for {}", p.name); return 100; }
-        match install_archive(&data, &p.repo) {
+        if !verified(p, &src) { eprintln!("\x1b[31mE:\x1b[0m checksum mismatch for {}", p.name); return 100; }
+        match install_archive(&src, &p.repo) {
             Ok(q) => { if !asked.contains(&q.name.as_str()) && !inst.contains_key(&q.name) { let _ = fs::write(&auto_mark(&q.name), b""); } println!("Setting up {} ({}) {}", q.name, q.version, if q.kind == "app" { format!("→ /apps/{}", if q.app_name.is_empty() { cap(&q.name) } else { q.app_name.clone() }) } else { String::from("→ /") }) }
             Err(e) => { eprintln!("\x1b[31mE:\x1b[0m {}", e); return 100; }
         }
         if local.is_none() && !keep { sys::unlink(&src); }
     }
     for f in local.drain(..) {
-        match fs::read(&f) {
-            Ok(d) => match install_archive(&d, "local") { Ok(q) => println!("Setting up {} ({}) from {}", q.name, q.version, f), Err(e) => { eprintln!("E: {}: {}", f, e); return 100; } },
-            Err(e) => { eprintln!("E: {}: {}", f, sys::strerror(e)); return 100; }
-        }
+        match install_archive(&f, "local") { Ok(q) => println!("Setting up {} ({}) from {}", q.name, q.version, f), Err(e) => { eprintln!("E: {}: {}", f, e); return 100; } }
     }
     0
 }
@@ -685,7 +737,7 @@ fn open(file: &str) -> i32 {
 }
 
 fn open_inner(file: &str) -> i32 {
-    let p = match fs::read(file).map_err(|e| String::from(sys::strerror(e))).and_then(|d| manifest(&d)) { Ok(p) => p, Err(e) => { eprintln!("E: {}: {}", file, e); return 1; } };
+    let p = match manifest(file) { Ok(p) => p, Err(e) => { eprintln!("E: {}: {}", file, e); return 1; } };
     println!("\x1b[1m{}\x1b[0m {}\n{}\n", p.name, p.version, p.desc);
     match installed().get(&p.name) {
         Some(i) => println!("Installed now: {}", i.version),
@@ -700,13 +752,7 @@ fn open_inner(file: &str) -> i32 {
     tnu::process::exit_code(tnu::process::run(&["/usr/bin/sudo", "/usr/bin/tpkg", "install", "-y", &path]))
 }
 
-fn manifest(data: &[u8]) -> Result<Pkg, String> {
-    let unz;
-    let data = if tnu::inflate::is_gzip(data) { unz = tnu::inflate::gunzip(data).map_err(String::from)?; &unz[..] } else { data };
-    let entries = tar::read(data);
-    let man = entries.iter().find(|e| e.path == "TPKG/manifest").ok_or("not a tpkg package (missing TPKG/manifest)")?;
-    parse_stanzas(&String::from_utf8_lossy(&man.data)).into_iter().next().ok_or(String::from("invalid manifest"))
-}
+fn manifest(path: &str) -> Result<Pkg, String> { head(path, false).map(|h| h.pkg) }
 
 fn usage() -> i32 {
     println!("tpkg 0.2.0 — FreeTNU package manager (default repository: universev2)\n");

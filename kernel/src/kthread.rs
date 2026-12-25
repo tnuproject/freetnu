@@ -378,6 +378,7 @@ pub fn tick() {
 pub fn init() {
     READY.store(true, Ordering::Release);
     WORK.start("kworker");
+    spawn("reaper", crate::mm::paging::undertaker);
     let early: alloc::vec::Vec<_> = core::mem::take(&mut *EARLY.lock());
     for (name, f) in early { spawn_entry(&name, f); }
 }

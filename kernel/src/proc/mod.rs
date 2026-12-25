@@ -1382,6 +1382,8 @@ pub fn kill_largest_of(groups: Option<&[bool]>) -> Option<bool> {
     // and its memory is back only after the last. Ending more programs in the
     // meantime would end them all.
     static VICTIM: Mutex<Option<(alloc::sync::Weak<AddressSpace>, u64)>> = Mutex::new(None);
+    // (or has ended, and only its pages have to be given back)
+    if crate::mm::paging::graves() { crate::mm::paging::bury(4096); return Some(false); }
     let now = pit::uptime_ms();
     let mut last = VICTIM.lock();
     if last.as_ref().is_some_and(|(space, until)| space.strong_count() != 0 && now < *until) { return Some(false); }

@@ -146,7 +146,7 @@ fn finish(frame: *mut TrapFrame) -> *mut TrapFrame {
     // switched at the outermost level, where the lock is held exactly once
     // and the switch can hand it over
     if crate::arch::smp::this().bkl_depth != 1 { return frame; }
-    if unsafe { (*frame).from_user() } { proc::deferred_exit(); if crate::syscall::uring::any() { crate::hardening::stac(); crate::syscall::uring::work(); crate::hardening::clac(); } }
+    if unsafe { (*frame).from_user() } { proc::deferred_exit(); crate::mm::paging::call_undertaker(); if crate::syscall::uring::any() { crate::hardening::stac(); crate::syscall::uring::work(); crate::hardening::clac(); } }
     if proc::needs_resched() { switch_from(frame) } else { deliver_at(frame) }
 }
 

@@ -1,6 +1,7 @@
 //! 4-level paging: kernel half shared by every address space, per-process
 //! lower half.
 use super::{phys_to_virt, pmm, PAGE_SIZE};
+use spin::Mutex;
 use crate::arch::cpu;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -709,36 +710,84 @@ impl AddressSpace {
 impl Drop for AddressSpace {
     fn drop(&mut self) {
         crate::syscall::aio::drop_space(self.pml4);
-        let l4 = table(self.pml4);
-        for i in 0..256 {
-            if l4[i] & P == 0 { continue; }
-            let l3p = l4[i] & ADDR;
-            let l3 = table(l3p);
-            for j in 0..512 {
-                if l3[j] & P == 0 { continue; }
-                let l2p = l3[j] & ADDR;
-                let l2 = table(l2p);
-                for k in 0..512 {
-                    if l2[k] & P == 0 { continue; }
-                    let l1p = l2[k] & ADDR;
-                    let l1 = table(l1p);
-                    for l in 0..512 {
-                        let e = l1[l];
-                        if e & DEV != 0 {
-                            let virt = ((i as u64) << 39) | ((j as u64) << 30) | ((k as u64) << 21) | ((l as u64) << 12);
-                            super::devmap::forget(self.pml4, virt, e & ADDR);
-                        }
-                        if e & (P | (1 << 10)) != 0 { if e & NOFREE == 0 && e & ADDR != 0 { pmm::free(e & ADDR); } }
-                        else if e & SWP != 0 { super::swap::free(e); }
-                    }
-                    pmm::free(l1p);
-                }
-                pmm::free(l2p);
-            }
-            pmm::free(l3p);
-        }
-        pmm::free(self.pml4);
+        let mut some = 2048;
+        if tear_down(self.pml4, &mut some) { return; }
+        // Several gigabytes are more than a million pages. All of them here,
+        // often with the process table locked, would stop the whole system for
+        // as long as that takes: a thread gives the rest back bit by bit.
+        let mut g = GRAVES.lock();
+        // (nobody uses these page tables any more: the last entry of the
+        // kernel's half holds the next one that waits)
+        table(self.pml4)[511] = *g; *g = self.pml4;
+        WAITING.store(true, Ordering::Release);
     }
+}
+
+/// Page tables of programs that have ended and still hold memory.
+static GRAVES: Mutex<u64> = Mutex::new(0);
+static WAITING: AtomicBool = AtomicBool::new(false);
+/// Is there memory that only has to be given back? Then nothing has to end
+/// for want of it.
+pub fn graves() -> bool { WAITING.load(Ordering::Acquire) }
+/// Give back about `some` pages of those: true if there is more.
+pub fn bury(mut some: u32) -> bool {
+    while some > 0 {
+        let pml4 = { let mut g = GRAVES.lock(); if *g == 0 { WAITING.store(false, Ordering::Release); return false; } let p = *g; *g = table(p)[511]; p };
+        if !tear_down(pml4, &mut some) { let mut g = GRAVES.lock(); table(pml4)[511] = *g; *g = pml4; }
+    }
+    true
+}
+/// The thread that does it while nobody is in need.
+pub fn undertaker() {
+    let chan = &GRAVES as *const _ as usize;
+    loop { if bury(1024) { crate::kthread::yield_now(); } else { crate::kthread::ksleep(chan, 0, false); } }
+}
+/// At the end of a system call, with no locks held.
+#[inline]
+pub fn call_undertaker() { if graves() { crate::kthread::kwakeup(&GRAVES as *const _ as usize); } }
+
+/// Free what is mapped below these page tables, and then themselves; false
+/// when `some` pages were not enough. It goes on from there: what has been
+/// given back is no longer in the tables.
+fn tear_down(pml4: u64, some: &mut u32) -> bool {
+    let l4 = table(pml4);
+    for i in 0..256 {
+        if l4[i] & P == 0 { continue; }
+        let l3p = l4[i] & ADDR;
+        let l3 = table(l3p);
+        for j in 0..512 {
+            if l3[j] & P == 0 { continue; }
+            let l2p = l3[j] & ADDR;
+            let l2 = table(l2p);
+            for k in 0..512 {
+                if l2[k] & P == 0 { continue; }
+                if *some == 0 { return false; }
+                let l1p = l2[k] & ADDR;
+                let l1 = table(l1p);
+                let mut n = 1;
+                for l in 0..512 {
+                    let e = l1[l];
+                    if e == 0 { continue; }
+                    n += 1;
+                    if e & DEV != 0 {
+                        let virt = ((i as u64) << 39) | ((j as u64) << 30) | ((k as u64) << 21) | ((l as u64) << 12);
+                        super::devmap::forget(pml4, virt, e & ADDR);
+                    }
+                    if e & (P | (1 << 10)) != 0 { if e & NOFREE == 0 && e & ADDR != 0 { pmm::free(e & ADDR); } }
+                    else if e & SWP != 0 { super::swap::free(e); }
+                }
+                l2[k] = 0;
+                pmm::free(l1p);
+                *some = some.saturating_sub(n);
+            }
+            l3[j] = 0;
+            pmm::free(l2p);
+        }
+        l4[i] = 0;
+        pmm::free(l3p);
+    }
+    pmm::free(pml4);
+    true
 }
 
 /// PTE cache bits selecting the write-combining PAT entry (set up on first use).

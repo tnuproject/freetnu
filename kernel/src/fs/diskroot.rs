@@ -280,6 +280,9 @@ pub fn reclaim_pages(max: usize) -> usize {
     freed
 }
 
+/// Is there less than twice what `short` asks for?
+fn tight() -> bool { let (total, free) = crate::mm::pmm::stats(); free < total / 16 + (32 << 8) }
+
 /// Keep the page cache within half of memory and some memory free.
 fn trim_pages() {
     let (total, free) = crate::mm::pmm::stats();
@@ -797,6 +800,8 @@ impl Disk {
         self.orphans.lock().retain(|n| {
             if Arc::strong_count(n) > 1 { return true; }
             let mut g = n.inner.lock();
+            // (a mapping holds the pages, not the node: they are still read from there)
+            if matches!(&g.kind, Kind::Shm(o) if Arc::strong_count(o) > 1) { return true; }
             if g.nlink == 0 && g.disk != 0 { gone.push(g.disk); self.icache.lock().remove(&g.disk); g.disk = 0; }
             false
         });
@@ -1013,12 +1018,22 @@ pub fn trim() {
 /// memory left, at most once a second.
 pub fn relieve() {
     static LAST: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-    if crate::mm::paging::take_out_of_memory() { crate::proc::kill_largest(); }
+    // what programs that ended still hold comes first (nothing is held here:
+    // others may go in between)
+    while crate::mm::paging::graves() && crate::mm::pmm::short() { crate::mm::paging::bury(1024); crate::arch::smp::breathe(); }
+    if crate::mm::paging::take_out_of_memory() && crate::mm::pmm::short() { crate::proc::kill_largest(); }
     if !crate::mm::pmm::short() { return; }
     let now = crate::arch::pit::uptime_ms();
     if now.saturating_sub(LAST.load(Ordering::Relaxed)) >= 1000 {
         LAST.store(now, Ordering::Relaxed);
-        reclaim();
+        // a few megabytes at a time, the oldest first, until it is enough
+        let most = (crate::mm::pmm::stats().0 / 8 / 4096).max(1);
+        for _ in 0..most {
+            let n = reclaim_pages(4096);
+            crate::arch::smp::breathe();
+            if n == 0 || !tight() { break; }
+        }
+        if crate::mm::pmm::short() { reclaim(); }
         if !crate::mm::pmm::short() { return; }
     }
     // (no page of the program is in use by the kernel here)

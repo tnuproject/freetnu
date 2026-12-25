@@ -1,4 +1,5 @@
 //! Minimal ustar reader/writer (the container format of .tpkg packages).
+use crate::inflate::Source;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -28,36 +29,48 @@ fn pax(body: &[u8], path: &mut Option<String>, link: &mut Option<String>, caps: 
     }
 }
 
-/// Visit entries without collecting them (large archives).
-pub fn each(data: &[u8], mut f: impl FnMut(Entry)) {
-    let mut off = 0;
-    let (mut long_name, mut long_link): (Option<String>, Option<String>) = (None, None);
-    let mut caps = Vec::new();
-    while off + 512 <= data.len() {
-        let h = &data[off..off + 512];
-        if h.iter().all(|&b| b == 0) { break; }
-        let size = octal(&h[124..136]) as usize;
-        let body = &data[(off + 512).min(data.len())..(off + 512 + size).min(data.len())];
-        let kind = if h[156] == 0 { b'0' } else { h[156] };
-        off += 512 + ((size + 511) & !511);
-        match kind {
-            b'L' => { long_name = Some(cstr(body)); continue; }
-            b'K' => { long_link = Some(cstr(body)); continue; }
-            b'x' => { pax(body, &mut long_name, &mut long_link, &mut caps); continue; }
-            b'g' => continue,
-            _ => {}
+/// An archive that is read from its start to its end, without keeping it.
+pub struct Stream<'a> { src: &'a mut dyn Source, /** of the body that comes next */ left: u64, pad: u64, over: bool }
+impl<'a> Stream<'a> {
+    pub fn new(src: &'a mut dyn Source) -> Stream<'a> { Stream { src, left: 0, pad: 0, over: false } }
+    fn all(&mut self, b: &mut [u8]) -> Result<usize, &'static str> { let mut n = 0; while n < b.len() { let k = self.src.read(&mut b[n..])?; if k == 0 { break; } n += k; } Ok(n) }
+    /// A piece of the body of the entry that `next` gave; 0: that was all.
+    pub fn body(&mut self, b: &mut [u8]) -> Result<usize, &'static str> { let n = (b.len() as u64).min(self.left) as usize; if n == 0 { return Ok(0); } let k = self.src.read(&mut b[..n])?; if k == 0 { return Err("the archive ends in the middle of a file"); } self.left -= k as u64; Ok(k) }
+    /// All of it, for small files.
+    pub fn whole(&mut self) -> Result<Vec<u8>, &'static str> { let mut v = Vec::new(); if v.try_reserve_exact(self.left as usize).is_err() { return Err("not enough memory"); } let mut b = alloc::vec![0u8; self.left.min(1 << 16) as usize]; loop { let n = self.body(&mut b)?; if n == 0 { return Ok(v); } v.extend_from_slice(&b[..n]); } }
+    /// The next entry, without its data; what was not read of the last one is
+    /// passed over.
+    pub fn next(&mut self) -> Result<Option<(Entry, u64)>, &'static str> {
+        let (mut long_name, mut long_link): (Option<String>, Option<String>) = (None, None);
+        let mut caps = Vec::new(); let mut skip = alloc::vec::Vec::new();
+        loop {
+            if self.over { return Ok(None); }
+            while self.left + self.pad > 0 { if skip.is_empty() { skip = alloc::vec![0u8; 1 << 16]; } let n = (self.left + self.pad).min(skip.len() as u64) as usize; let k = self.src.read(&mut skip[..n])?; if k == 0 { if self.left > 0 { return Err("the archive ends in the middle of a file"); } break; } let l = self.left.min(k as u64); self.left -= l; self.pad -= (k as u64 - l).min(self.pad); }
+            self.left = 0; self.pad = 0;
+            let mut h = [0u8; 512];
+            if self.all(&mut h)? < 512 || h.iter().all(|&b| b == 0) { self.over = true; return Ok(None); }
+            let size = octal(&h[124..136]); self.left = size; self.pad = (512 - size % 512) % 512;
+            let kind = if h[156] == 0 { b'0' } else { h[156] };
+            if matches!(kind, b'L' | b'K' | b'x') { if size > 1 << 20 { return Err("damaged archive"); } let b = self.whole()?; match kind { b'L' => long_name = Some(cstr(&b)), b'K' => long_link = Some(cstr(&b)), _ => pax(&b, &mut long_name, &mut long_link, &mut caps) } continue; }
+            if kind == b'g' { continue; }
+            let path = match long_name.take() { Some(p) => p, None => {
+                let mut p = String::new();
+                if &h[257..262] == b"ustar" { let pre = cstr(&h[345..500]); if !pre.is_empty() { p.push_str(&pre); p.push('/'); } }
+                p.push_str(&cstr(&h[0..100])); p
+            } };
+            let path = String::from(path.trim_start_matches("./"));
+            let link = long_link.take().unwrap_or_else(|| cstr(&h[157..257]));
+            let caps = core::mem::take(&mut caps);
+            if path.is_empty() { continue; }
+            return Ok(Some((Entry { caps, path, mode: octal(&h[100..108]) as u32, kind, data: Vec::new(), link, uid: octal(&h[108..116]) as u32, gid: octal(&h[116..124]) as u32, mtime: octal(&h[136..148]) }, size)));
         }
-        let path = match long_name.take() { Some(p) => p, None => {
-            let mut p = String::new();
-            if &h[257..262] == b"ustar" { let pre = cstr(&h[345..500]); if !pre.is_empty() { p.push_str(&pre); p.push('/'); } }
-            p.push_str(&cstr(&h[0..100])); p
-        } };
-        let path = String::from(path.trim_start_matches("./"));
-        let link = long_link.take().unwrap_or_else(|| cstr(&h[157..257]));
-        let caps = core::mem::take(&mut caps);
-        if path.is_empty() { continue; }
-        f(Entry { caps, path, mode: octal(&h[100..108]) as u32, kind, data: body.to_vec(), link, uid: octal(&h[108..116]) as u32, gid: octal(&h[116..124]) as u32, mtime: octal(&h[136..148]) });
     }
+}
+
+/// Visit the entries of an archive in memory without collecting them.
+pub fn each(mut data: &[u8], mut f: impl FnMut(Entry)) {
+    let mut s = Stream::new(&mut data);
+    while let Ok(Some((mut e, _))) = s.next() { let Ok(d) = s.whole() else { break }; e.data = d; f(e); }
 }
 
 pub fn read(data: &[u8]) -> Vec<Entry> { let mut v = Vec::new(); each(data, |e| v.push(e)); v }
