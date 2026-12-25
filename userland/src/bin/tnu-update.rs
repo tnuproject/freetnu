@@ -106,9 +106,9 @@ fn read_bundle(path: &str) -> Result<Bundle, String> {
         released: field(&text, "Released"), signed_by, data })
 }
 
-/// `VERSION` of freetnu-VERSION[-EDITION].tnuup
+/// `VERSION` of SYSTEM-VERSION[-EDITION].tnuup, whatever the system is called
 fn name_version(n: &str) -> Option<&str> {
-    n.strip_prefix("freetnu-")?.strip_suffix(".tnuup")?.split('-').next().filter(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+    n.strip_suffix(".tnuup")?.split_once('-')?.1.split('-').next().filter(|v| v.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// Remove the bundles downloaded for this version and older ones.
