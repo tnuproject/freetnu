@@ -36,7 +36,7 @@ pub fn init() {
     for (n, v) in [("queues_max", "256\n"), ("msg_max", "10\n"), ("msgsize_max", "8192\n"), ("msg_default", "10\n"), ("msgsize_default", "8192\n")] { let _ = vfs::write_file(&format!("/proc/sys/fs/mqueue/{}", n), v.as_bytes(), 0o444); }
     let _ = vfs::mkdir_p("/proc/sys/kernel", 0o555, 0, 0);
     let _ = vfs::write_file("/proc/sys/kernel/ostype", b"FreeTNU\n", 0o444);
-    let _ = vfs::write_file("/proc/sys/kernel/osrelease", alloc::format!("6.6.0-freetnu-{}\n", crate::RELEASE).as_bytes(), 0o444);
+    let _ = vfs::create("/proc/sys/kernel/osrelease", Kind::Proc(ProcFile::Release), 0o444, 0, 0);
     let _ = vfs::write_file("/proc/sys/kernel/pid_max", b"4194304\n", 0o444);
     // bubblewrap and the Steam Runtime read these
     let _ = vfs::write_file("/proc/sys/kernel/overflowuid", b"65534\n", 0o444);
@@ -317,6 +317,7 @@ pub fn generate(p: ProcFile) -> Vec<u8> {
                 let _ = writeln!(s, "cpu MHz\t\t: {}.000\nphysical id\t: 0\nsiblings\t: {}\ncore id\t\t: {}\ncpu cores\t: {}\napicid\t\t: {}\nfpu\t\t: yes\nflags\t\t: {}\n", crate::arch::pit::tsc_mhz(), n, i, n, apic, f);
             }
         }
+        ProcFile::Release => { let _ = writeln!(s, "{}", crate::syscall::process::release(false)); }
         ProcFile::Version => { let _ = writeln!(s, "{}", crate::VERSION_STRING); }
         ProcFile::Cmdline => { let _ = writeln!(s, "{}", crate::cmdline()); }
         ProcFile::PidMountinfo(pid) => if let Some(v) = view_of(pid) { super::mount::mountinfo(v.as_deref(), &mut s) },

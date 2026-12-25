@@ -897,7 +897,7 @@ impl Hc {
             Want::None if crate::drivers::uvc::is_camera(&cfg) => {
                 for f in crate::drivers::uvc::interfaces(&cfg) { dev.claims.push((f, 0)); }
                 dev.kind = Kind::Video;
-                VIDEO.lock().push((dev.uid, self.index as u8 + 1, slot, Some(dev.desc.clone())));
+                VIDEO.lock().push((dev.uid, self.index as u8 + 1, slot + 1, Some(dev.desc.clone())));
                 "camera"
             }
             Want::None => {
@@ -907,7 +907,12 @@ impl Hc {
                 "no driver of its own"
             }
         };
-        USB_NODES.lock().push((true, self.index as u8 + 1, slot));
+        let mut names = [String::new(), String::new(), String::new()];
+        for (k, n) in names.iter_mut().enumerate() { let id = dev.desc.get(14 + k).copied().unwrap_or(0); if id != 0 { match self.string(slot, &mut dev.ep0, id, buf) { Some(s) => *n = s, None => break } } }
+        let mut ports = alloc::vec![dev.root];
+        for k in 0..dev.depth { let p = ((dev.route >> (4 * k)) & 0xF) as u8; if p != 0 { ports.push(p); } }
+        let info = super::usbsysfs::Info { bus: self.index as u8 + 1, num: slot + 1, pci: super::gfxsysfs::pci_dir(&self.pci), ports, speed: dev.speed, desc: dev.desc.clone(), names, hub_ports: dev.hub_ports, root_ports: self.max_ports.min(31) };
+        USB_NODES.lock().push((info.bus, info.num, Some(alloc::boxed::Box::new(info))));
         self.devs.push(dev);
         self.why = "";
         Some(r)
@@ -1042,15 +1047,24 @@ impl Hc {
         match self.enumerate(dev.root, route, dev.depth + 1, speed, slot, p, tt) { Some(s) => { dev.children[p as usize] = s; true } None => false }
     }
 
+    /// String descriptor `id`, in US English.
+    fn string(&mut self, slot: u8, ep0: &mut Ring, id: u8, buf: u64) -> Option<String> {
+        if !self.control(slot, ep0, [0x80, 6, id, 3, 0x09, 0x04, 255, 0], buf, 255) { return None; }
+        let d = unsafe { core::slice::from_raw_parts(phys_to_virt(buf) as *const u8, 255) };
+        let n = if d[1] == 3 { (d[0] as usize).clamp(2, 254) & !1 } else { 2 };
+        let s: String = char::decode_utf16(d[2..n].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]]))).filter_map(|c| c.ok()).filter(|c| !c.is_control()).collect();
+        Some(String::from(s.trim()))
+    }
+
     /// A device went away: its children too, then its slot
     fn remove(&mut self, slot: u8) {
         let Some(i) = self.devs.iter().position(|d| d.slot == slot) else { return };
         let d = self.devs.remove(i);
         for &c in d.children.iter() { if c != 0 { self.remove(c); } }
-        if let Some(mut n) = USB_NODES.try_lock() { n.push((false, self.index as u8 + 1, slot)); }
+        if let Some(mut n) = USB_NODES.try_lock() { n.push((self.index as u8 + 1, slot + 1, None)); }
         for e in d.ueps.iter() { pmm::free(e.ring.phys); }
         while let Some(k) = self.streams.iter().position(|x| x.slot == slot) { self.stream_free(k); }
-        if d.kind == Kind::Video { VIDEO.lock().push((d.uid, self.index as u8 + 1, slot, None)); }
+        if d.kind == Kind::Video { VIDEO.lock().push((d.uid, self.index as u8 + 1, slot + 1, None)); }
         // URBs of the device end with ENODEV (their buffers are freed when reaped)
         for u in self.urbs.iter_mut().filter(|u| u.slot == slot && !u.done) { u.done = true; u.status = -19; u.actual = 0; }
         for x in self.bsd.extract_if(.., |x| x.uid == d.uid) { BSD_DONE.lock().push_back((x.cookie, CODE_GONE, 0)); }
@@ -1377,24 +1391,17 @@ pub fn video_news() -> Vec<(u32, u8, u8, Option<Vec<u8>>)> { VIDEO.try_lock().ma
 
 /// Devices added (true) or removed: (bus, device number = slot); the nodes
 /// are made in process context (service_usbfs).
-static USB_NODES: Mutex<Vec<(bool, u8, u8)>> = Mutex::new(Vec::new());
+///
+/// To the outside a device's number is its slot + 1: the first is the
+/// controller, as everywhere.
+static USB_NODES: Mutex<Vec<(u8, u8, Option<alloc::boxed::Box<super::usbsysfs::Info>>)>> = Mutex::new(Vec::new());
 
 /// Create and remove /dev/bus/usb nodes (from syscall context).
 pub fn service_usbfs() {
-    use crate::fs::vfs::{self, Device, Kind as VK};
+    use crate::fs::vfs;
     if TABLET_NEW.swap(false, Ordering::AcqRel) && vfs::lookup("/dev/input/event4", true).is_err() { crate::drivers::input::register(crate::drivers::input::TABLET); }
     let Some(ev) = USB_NODES.try_lock().map(|mut n| core::mem::take(&mut *n)) else { return };
-    for (add, bus, dev) in ev {
-        let dir = alloc::format!("/dev/bus/usb/{:03}", bus);
-        let path = alloc::format!("{}/{:03}", dir, dev);
-        if add {
-            let _ = vfs::mkdir_p(&dir, 0o755, 0, 0);
-            let _ = vfs::unlink(&path, false);
-            let _ = vfs::create(&path, VK::Dev(Device::Usb((bus as u16) << 8 | dev as u16)), 0o664, 0, 0);
-        } else {
-            let _ = vfs::unlink(&path, false);
-        }
-    }
+    for (bus, num, info) in ev { match info { Some(i) => super::usbsysfs::add(&i), None => super::usbsysfs::remove(bus, num) } }
 }
 
 fn dev_of(hc: &Hc, slot: u8) -> Option<usize> { hc.devs.iter().position(|d| d.slot == slot) }
@@ -1549,7 +1556,7 @@ pub fn usbfs_ioctl(id: u16, key: usize, req: u64, arg: u64, nonblock: bool) -> U
         }
         17 => { // CONNECTINFO { devnum, slow }
             let mut out = [0u8; 8];
-            out[0..4].copy_from_slice(&(slot as u32).to_le_bytes());
+            out[0..4].copy_from_slice(&(slot as u32 + 1).to_le_bytes());
             out[4] = (hc.devs[di].speed == 2) as u8;
             match put(&out) { Ok(()) => Done(0), Err(e) => Done(e) }
         }
@@ -1571,7 +1578,7 @@ pub fn usbfs_ioctl(id: u16, key: usize, req: u64, arg: u64, nonblock: bool) -> U
             let mut out = alloc::vec![0u8; 24];
             out[0..4].copy_from_slice(&24u32.to_le_bytes());
             out[4..8].copy_from_slice(&((id >> 8) as u32).to_le_bytes());
-            out[8..12].copy_from_slice(&(slot as u32).to_le_bytes());
+            out[8..12].copy_from_slice(&(slot as u32 + 1).to_le_bytes());
             out[12..16].copy_from_slice(&(match d.speed { 2 => 1u32, 1 => 2, 3 => 3, 4 => 5, _ => 6 }).to_le_bytes());
             let mut ports = alloc::vec![d.root];
             for k in 0..d.depth { let p = ((d.route >> (4 * k)) & 0xF) as u8; if p != 0 { ports.push(p); } }

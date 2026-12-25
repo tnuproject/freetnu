@@ -840,8 +840,7 @@ fn fetch(_: &[String]) -> i32 {
         line
     }).collect();
     let blank = " ".repeat(36);
-    // uname's release begins with the Linux version that programs look for
-    let release = u.release.split_once('-').map_or(u.release.as_str(), |r| r.1);
+    let release = u.release.as_str();
     let shell = env::var("SHELL").map(|s| fs::basename(&s).to_string()).unwrap_or(String::from("tsh"));
     let terminal = if env::var("KONSOLE_VERSION").is_some() { String::from("konsole") } else { env::var("TERM").unwrap_or(String::from("console")) };
     let info = [

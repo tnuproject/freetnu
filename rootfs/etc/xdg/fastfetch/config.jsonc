@@ -15,8 +15,7 @@
     "separator",
     "os",
     "host",
-    // uname says 6.6.0-freetnu-VERSION, for programs that look for a Linux version
-    { "type": "kernel", "format": "{sysname} {release~6}" },
+    { "type": "kernel", "format": "{sysname} {release}" },
     "uptime",
     { "type": "command", "key": "Packages", "shell": "/bin/sh", "text": "echo $(ls /var/tpkg/installed | wc -l) '(tpkg)'" },
     "shell",

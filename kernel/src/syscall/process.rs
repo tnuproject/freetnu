@@ -27,7 +27,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         60 => { proc::exit_thread((a & 0xff) as i32); 0 }
         61 => sys_wait4(tf, a as i32 as i64, b, c, d),
         62 => sys_kill(a as i32 as i64, b as u32),
-        63 => sys_uname(a),
+        63 => sys_uname(a, b == 0x55_4E54_4652), // (FreeTNU's own programs say who they are)
         96 => sys_gettimeofday(a),
         97 => sys_prlimit(0, a as u32, 0, b),
         98 => sys_getrusage(a as i32, b),
@@ -528,15 +528,29 @@ fn sys_sysinfo_tnu(out: u64) -> i64 {
     match put(out, si) { Ok(()) => 0, Err(e) => e }
 }
 
-fn sys_uname(out: u64) -> i64 {
+/// The kernel's name for itself: "freetnu-0.6.0".
+///
+/// Many programs do not show the release but take it apart: they want three
+/// numbers, and to be larger than those of the Linux they were made for (old
+/// C libraries, libusb, LVM). For these it is FreeTNU's version with a
+/// hundred in front, "100.6.0-freetnu"; there is no Linux with that number.
+/// Those that show it are known by name.
+pub fn release(plain: bool) -> String {
+    const SHOW: &[&str] = &["uname", "fastfetch", "flashfetch", "neofetch", "hyfetch", "pfetch", "screenfetch", "inxi", "hostnamectl", "kinfocenter", "systemsettings", "kcmshell6", "plasmashell", "kde-inhibit",
+        "drkonqi", "plasma-systemmonitor", "ksystemstats", "htop", "btop", "bottom", "btm", "glances", "hardinfo", "cpu-x", "gnome-control-center", "xfce4-about", "lxqt-about", "login", "getty", "agetty", "sddm", "sddm-greeter", "sddm-greeter-qt6",
+        "sysctl", "cat", "tsh", "sh", "bash", "busybox", "grep", "head", "less"];
+    if plain || proc::with_current(|p| { let e = p.exe.rsplit('/').next().unwrap_or(""); SHOW.contains(&e) || SHOW.contains(&p.name.as_str()) }) { return alloc::format!("freetnu-{}", crate::RELEASE); }
+    let mut n = crate::RELEASE.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse::<u32>().ok());
+    alloc::format!("{}.{}.{}-freetnu", 100 + n.next().unwrap_or(0), n.next().unwrap_or(0), n.next().unwrap_or(0))
+}
+
+fn sys_uname(out: u64, own: bool) -> i64 {
     let mut u = [[0u8; 65]; 6];
     let (host, dom) = match proc::with_current(|p| p.ns.uts.clone()) { Some(u) => (u.host.lock().clone(), u.domain.lock().clone()), None => (HOSTNAME.lock().clone(), DOMAINNAME.lock().clone()) };
     // inside a chroot (tuxjail) and to programs for glibc present a Linux-compatible identity
     let jailed = proc::with_current(|p| p.c32.glibc || p.view.as_ref().is_some_and(|v| v.jail));
-    let rel = alloc::format!("6.6.0-freetnu-{}", crate::RELEASE);
+    let rel = release(own);
     let fields = if jailed { ["Linux", host.as_str(), rel.as_str(), crate::BUILD, "x86_64", if dom.is_empty() { "(none)" } else { dom.as_str() }] }
-        // the release keeps a Linux-style version first: programs (libusb,
-        // glibc, build systems) parse it to tell which kernel features exist
         else { ["FreeTNU", host.as_str(), rel.as_str(), crate::BUILD, "x86_64", if dom.is_empty() { "(none)" } else { dom.as_str() }] };
     for (i, f) in fields.iter().enumerate() {
         let b = f.as_bytes();

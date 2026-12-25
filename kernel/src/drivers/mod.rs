@@ -15,6 +15,7 @@ pub mod xhci;
 pub mod hid;
 pub mod rfkill;
 pub mod uhid;
+pub mod usbsysfs;
 pub mod uvc;
 pub mod fbdev;
 pub mod drm;

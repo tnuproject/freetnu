@@ -7,7 +7,7 @@ mod mount;
 pub mod net;
 pub use net::net_admin;
 mod path;
-mod process;
+pub mod process;
 pub mod pidfd;
 pub mod mq;
 mod lock;
