@@ -57,6 +57,8 @@ pub enum Kind {
     /// Regular file kept in shared pages (memfd, /dev/shm, RAM files mapped
     /// MAP_SHARED): every mapping sees the same memory.
     Shm(Arc<crate::mm::shm::ShmObj>),
+    /// A namespace that was given a name (mount --bind /proc/PID/ns/net FILE).
+    Ns(Arc<dyn super::devfile::DevFile>),
 }
 
 pub struct Inner {
@@ -160,7 +162,7 @@ impl Node {
     pub fn is_dir(&self) -> bool { matches!(self.inner.lock().kind, Kind::Dir(_)) }
     pub fn type_bits(&self) -> u32 {
         match self.inner.lock().kind {
-            Kind::File(_) | Kind::Proc(_) | Kind::Shm(_) => S_IFREG,
+            Kind::File(_) | Kind::Ns(_) | Kind::Proc(_) | Kind::Shm(_) => S_IFREG,
             Kind::Dir(_) => S_IFDIR,
             Kind::Dev(Device::Blk(_)) => S_IFBLK,
             Kind::Dev(Device::BootFile(_)) | Kind::Dev(Device::Attr(_)) => S_IFREG,

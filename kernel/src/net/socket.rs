@@ -562,12 +562,13 @@ pub fn recv(s: &SocketRef, f: &FileRef, buf: &mut [u8], flags: u32, nonblock: bo
 pub fn send(s: &SocketRef, f: &FileRef, data: &[u8], to: Option<&[u8]>, flags: u32, nonblock: bool, fds: Vec<FileRef>, cred: Option<Cred>) -> Io {
     let cred = cred.unwrap_or_else(|| crate::proc::with_current(|p| (p.tgid, p.uid, p.gid)));
     let admin = s.netlink && crate::syscall::net_admin();
+    let named = if admin { super::netlink::named(data) } else { Vec::new() };
     let res = s.with(|n| -> Result<i64, i64> {
         let Some(so) = n.sockets.get(&s.id) else { return Err(-9) };
         match so.domain {
             Domain::Unix => return super::unix::send(n, s.id, data, to, fds, cred),
             Domain::Packet => return packet_send(n, s.id, data, to),
-            Domain::Netlink => return super::netlink_request(n, s.id, data, admin),
+            Domain::Netlink => return super::netlink_request(n, s.id, data, admin, &named),
             _ => {}
         }
         if so.shut_wr { return Err(tcp::EPIPE); }
@@ -593,6 +594,11 @@ pub fn send(s: &SocketRef, f: &FileRef, data: &[u8], to: Option<&[u8]>, flags: u
         let local = so.local;
         udp::output(n, &local, &SockAddr { ip: dip, port: dst.port }, data, ttl, dev).map(|k| k as i64)
     });
+    if admin {
+        let list = s.with(|n| core::mem::take(&mut n.leaving));
+        if !list.is_empty() { super::virt::deliver(list); }
+        if s.ns.is_none() { super::sysfs::sync_if_changed(); }
+    }
     if !matches!(res, Ok(v) if v == data.len() as i64) { f.lock().wr_seq += 1; }
     match res {
         Ok(v) => Io::Done(v),

@@ -390,7 +390,7 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                         (Io::Done(n as i64), n)
                     }
                 },
-                Kind::Proc(_) | Kind::Symlink(_) | Kind::Socket(_) | Kind::Fifo(_) => (Io::Done(-22), 0),
+                Kind::Proc(_) | Kind::Symlink(_) | Kind::Socket(_) | Kind::Fifo(_) | Kind::Ns(_) => (Io::Done(-22), 0),
             }
         }
     };

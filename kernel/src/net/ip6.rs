@@ -92,12 +92,14 @@ pub fn output(n: &mut NetState, src: Option<[u8; 16]>, dst: [u8; 16], nh: u8, pa
     let pkt = packet(nh, &[], payload);
     match n.ifp(idx).map(|i| i.kind) {
         Some(IfKind::Loopback) => { n.loopq.push_back((idx, pkt)); Ok(()) }
+        Some(IfKind::Tun) => { n.if_output(idx, &pkt); Ok(()) }
         Some(_) => { output_link(n, idx, nexthop, pkt); Ok(()) }
         None => Err(super::ip::ENETUNREACH),
     }
 }
 
 fn output_link(n: &mut NetState, idx: u32, nexthop: [u8; 16], pkt: Vec<u8>) {
+    if n.ifp(idx).is_some_and(|i| i.kind == IfKind::Tun) { n.if_output(idx, &pkt); return; }
     if nexthop[0] == 0xff { ether::output_raw(n, idx, addr::multicast_mac6(&nexthop), ETHERTYPE_IPV6, &pkt); return; }
     let now = super::now_ms();
     if let Some(e) = n.nd.entries.iter_mut().find(|e| e.ifindex == idx && e.ip == nexthop) {
@@ -143,7 +145,7 @@ fn send_rs(n: &mut NetState, idx: u32) {
 /// Router solicitations after an interface comes up.
 pub fn periodic(n: &mut NetState) {
     let now = super::now_ms();
-    let due: Vec<u32> = n.ifs.iter().filter(|i| i.kind != IfKind::Loopback && i.flags & IFF_UP != 0 && i.rs_sent < 3 && now >= i.rs_next
+    let due: Vec<u32> = n.ifs.iter().filter(|i| !matches!(i.kind, IfKind::Loopback | IfKind::Tun) && i.master == 0 && i.flags & IFF_UP != 0 && i.rs_sent < 3 && now >= i.rs_next
         && !i.v6.iter().any(|a| a.flags & IN6_IFF_AUTOCONF != 0)).map(|i| i.index).collect();
     for idx in due {
         if let Some(i) = n.ifp_mut(idx) { i.rs_sent += 1; i.rs_next = now + 4000; }

@@ -22,6 +22,7 @@ pub mod iface;
 pub mod ioctl;
 pub mod ip;
 pub mod ip6;
+pub mod nat;
 pub mod netlink;
 pub mod route;
 pub mod socket;
@@ -30,6 +31,7 @@ pub mod tcp;
 pub mod tcptab;
 pub mod udp;
 pub mod unix;
+pub mod virt;
 pub mod wlan;
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -63,6 +65,11 @@ pub struct NetState {
     pub dns6: Vec<[u8; 16]>,
     pub hostname_hint: String,
     told: netlink::Told,
+    last_index: u32,
+    pub nat: nat::Nat,
+    /// Interfaces that go to another network when this one is unlocked, and
+    /// whether they are to be up there.
+    leaving: Vec<(NetNsRef, iface::Ifnet, bool)>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -117,6 +124,9 @@ pub fn with_in<R>(ns: &NetNsRef, f: impl FnOnce(&mut NetState) -> R) -> R {
 /// ... of the current task.
 pub fn with_mine<R>(f: impl FnOnce(&mut NetState) -> R) -> R { with_in(&mine(), f) }
 
+/// All networks but the first.
+fn spaces() -> Vec<alloc::sync::Arc<NetNs>> { SPACES.lock().iter().filter_map(|w| w.upgrade()).collect() }
+
 /// Protocol timers of the other networks.
 fn poll_spaces(t: u64) {
     if t % 10 != 0 { return; }
@@ -126,9 +136,23 @@ fn poll_spaces(t: u64) {
     for s in &live {
         let Some(mut n) = s.state.try_lock() else { continue };
         tcp::timers(&mut n);
-        if t % 1000 == 0 { n.frags.expire(now_ms()); n.icmp_tokens = ICMP_PER_SEC; }
+        if t % 1000 == 0 { n.frags.expire(now_ms()); n.icmp_tokens = ICMP_PER_SEC; n.arp.expire(); n.nd.expire(); n.nat.expire(); }
+        if t % 50 == 0 && netlink::notify(&mut n) { virt::WORK.store(true, core::sync::atomic::Ordering::Relaxed); }
         n.drain_loopback();
     }
+}
+
+/// At a tick nobody can be waited for: what is locked comes later.
+fn pump_spaces() -> bool {
+    let Some(all) = SPACES.try_lock() else { return false };
+    let live: Vec<_> = all.iter().filter_map(|w| w.upgrade()).collect();
+    drop(all);
+    virt::WORK.store(false, core::sync::atomic::Ordering::Relaxed);
+    let mut left = false;
+    for s in &live { match s.state.try_lock() { Some(mut n) => n.pump(), None => left = true } }
+    match NET.try_lock() { Some(mut g) => { if let Some(n) = g.as_mut() { n.pump(); } } None => left = true }
+    if left { virt::WORK.store(true, core::sync::atomic::Ordering::Relaxed); }
+    true
 }
 
 /// Bring up the stack: loopback, then probe NIC drivers.
@@ -150,10 +174,12 @@ pub fn init() {
 /// Timer tick: receive frames, run protocol timers.
 pub fn poll() {
     poll_spaces(crate::arch::pit::ticks());
+    if virt::WORK.load(core::sync::atomic::Ordering::Relaxed) && pump_spaces() { crate::proc::event(); }
     let Some(mut g) = NET.try_lock() else { return };
     let Some(n) = g.as_mut() else { return };
     let mut budget = 256;
     for i in 0..n.ifs.len() {
+        if n.ifs[i].driver.virt().is_some() { continue; }
         while budget > 0 {
             let Some(frame) = n.ifs[i].driver.receive() else { break };
             budget -= 1;
@@ -168,7 +194,7 @@ pub fn poll() {
     let t = crate::arch::pit::ticks();
     if t % 10 == 0 { tcp::timers(n); }
     if t % 100 == 0 { wlan::periodic(n); }
-    if t % 1000 == 0 { n.arp.expire(); n.nd.expire(); n.frags.expire(now_ms()); n.icmp_tokens = ICMP_PER_SEC; ip6::periodic(n); }
+    if t % 1000 == 0 { n.arp.expire(); n.nd.expire(); n.nat.expire(); n.frags.expire(now_ms()); n.icmp_tokens = ICMP_PER_SEC; ip6::periodic(n); }
     if t % 10_000 == 0 { n.filter.expire(); }
     n.drain_loopback();
     let told = netlink::uevents_waiting() && netlink::send_uevents(n);
@@ -181,7 +207,7 @@ impl NetState {
         ifs: Vec::new(), arp: ether::ArpTable::new(), nd: ip6::NeighborTable::new(), routes: route::Table::new(),
         sockets: BTreeMap::new(), dgrams: BTreeSet::new(), raws: BTreeSet::new(), next_sock: 1, tcp: tcptab::TcpTable::new(),
         ip_id: crate::arch::cpu::rdtsc() as u16, loopq: VecDeque::new(), frags: frag::Reassembly::new(), filter: filter::Filter::new(), icmp_tokens: ICMP_PER_SEC, stats: Stats::default(),
-        dns6: Vec::new(), hostname_hint: String::new(), told: (0, Vec::new()),
+        dns6: Vec::new(), hostname_hint: String::new(), told: (0, Vec::new()), last_index: 0, nat: nat::Nat::default(), leaving: Vec::new(),
     } }
 
     pub fn drain_loopback(&mut self) {
@@ -195,9 +221,13 @@ impl NetState {
 
     /// Frame received on interface `idx`.
     pub fn input(&mut self, idx: u32, frame: &[u8]) {
-        let kind = self.ifp(idx).map(|i| i.kind);
+        let (kind, master) = match self.ifp(idx) { Some(i) => (Some(i.kind), i.master), None => return };
+        if master != 0 {
+            if frame.len() >= 14 { socket::packet_input(self, idx, frame, u16::from_be_bytes([frame[12], frame[13]])); }
+            return self.bridge_input(master, idx, frame);
+        }
         match kind {
-            Some(iface::IfKind::Loopback) => {
+            Some(iface::IfKind::Loopback | iface::IfKind::Tun) => {
                 if frame.first().map(|b| b >> 4) == Some(6) { ip6::input(self, idx, frame); } else { ip::input(self, idx, frame); }
             }
             Some(iface::IfKind::Wlan) => {

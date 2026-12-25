@@ -43,13 +43,21 @@ fn mount(src: u64, tgt: u64, fstype: u64, flags: u64, data: u64) -> Result<(), i
     if flags & MS_REMOUNT != 0 { return remount(ns, at, mflags, flags & MS_BIND != 0); }
     if flags & MS_BIND != 0 {
         let from = upath_at(AT_FDCWD, src, true)?;
+        // a namespace gets a name, and lives as long as that
+        let ns_of = from.file.as_ref().and_then(|f| match &f.lock().kind { crate::fs::file::FileKind::Dev(d) if d.ns().is_some() => Some(d.clone()), _ => None });
+        if let Some(d) = ns_of {
+            if node.is_dir() { return Err(ENOTDIR); }
+            let mnt = Mnt::new(Node::new(Kind::Ns(d), 0o444, 0, 0), "/", "nsfs", "nsfs", mflags);
+            return match ns { Some(ns) => ns.mount(&target(at)?, mnt), None => vfs::mount_node(&global(at)?, mnt) };
+        }
         if from.node()?.is_dir() != node.is_dir() { return Err(ENOTDIR); }
         return bind(ns, from, at, flags & MS_REC != 0);
     }
     if flags & MS_PROPAGATION != 0 {
         // nothing propagates between namespaces here: that is private (or
-        // slave), and shared cannot be had
-        if flags & MS_SHARED != 0 { return Err(EINVAL); }
+        // slave). `shared` is taken and does nothing: who asks for it (ip
+        // netns, container programs) looks at the mounts from one namespace.
+        if flags & MS_SHARED != 0 && !at.place()?.last().is_mount_root() { return Err(EINVAL); }
         return Ok(());
     }
     if flags & MS_MOVE != 0 {

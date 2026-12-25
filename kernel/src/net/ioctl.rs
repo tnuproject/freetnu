@@ -144,7 +144,7 @@ pub fn ioctl(cmd: u32, b: &mut [u8], uid: u32, dev: Option<String>) -> i64 {
                 SIOCGIFTXQLEN => { b[16..20].copy_from_slice(&1000i32.to_le_bytes()); 0 }
                 SIOCGIFHWADDR => {
                     let i = n.ifp(idx).unwrap();
-                    let fam: u16 = if i.flags & IFF_LOOPBACK != 0 { 772 } else { 1 }; // ARPHRD_LOOPBACK / ETHER
+                    let fam: u16 = if i.flags & IFF_LOOPBACK != 0 { 772 } else if i.kind == IfKind::Tun { 65534 } else { 1 }; // ARPHRD_LOOPBACK / NONE / ETHER
                     b[16..18].copy_from_slice(&fam.to_le_bytes());
                     b[18..24].copy_from_slice(&i.mac);
                     0

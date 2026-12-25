@@ -343,6 +343,7 @@ pub fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32)
         Err(e) => return e,
     };
     if matches!(node.inner.lock().kind, Kind::Socket(_)) && flags & O_PATH == 0 { return -6; } // ENXIO
+    if flags & O_PATH == 0 { let ns = if let Kind::Ns(d) = &node.inner.lock().kind { Some(d.clone()) } else { None }; if let Some(d) = ns { return crate::fs::devfile::install(d, flags & file::O_CLOEXEC); } }
     let is_dir = node.is_dir();
     if flags & O_DIRECTORY != 0 && !is_dir { return ENOTDIR; }
     let acc = flags & O_ACCMODE;
@@ -398,6 +399,9 @@ pub fn sys_openat(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32)
     }
     if let Some(Device::Rfkill) = dev {
         if flags & O_PATH == 0 { return crate::drivers::rfkill::open(flags & !(O_CREAT | O_EXCL | O_TRUNC)); }
+    }
+    if let Some(Device::Tun) = dev {
+        if flags & O_PATH == 0 { return crate::net::virt::open(flags & !(O_CREAT | O_EXCL | O_TRUNC)); }
     }
     if let Some(Device::Uhid) = dev {
         if flags & O_PATH == 0 { return crate::drivers::uhid::open(flags & !(O_CREAT | O_EXCL | O_TRUNC)); }
@@ -1160,7 +1164,7 @@ fn sys_getdents(fd: u64, buf: u64, len: u64, is64: bool) -> i64 {
         let mut prev: Option<&String> = None;
         for (name, n) in range.skip(skip) {
             let t = if Arc::ptr_eq(n, &node) { 4 } else {
-                match n.inner.lock().kind { Kind::Dir(_) => 4, Kind::File(_) | Kind::Proc(_) | Kind::Shm(_) => 8, Kind::Dev(_) => 2, Kind::Symlink(_) => 10, Kind::Socket(_) => 12, Kind::Fifo(_) => 1 }
+                match n.inner.lock().kind { Kind::Dir(_) => 4, Kind::File(_) | Kind::Ns(_) | Kind::Proc(_) | Kind::Shm(_) => 8, Kind::Dev(_) => 2, Kind::Symlink(_) => 10, Kind::Socket(_) => 12, Kind::Fifo(_) => 1 }
             };
             go = put(idx + 1, n.ino, t, name);
             if !go { break; }

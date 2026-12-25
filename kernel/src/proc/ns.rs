@@ -290,6 +290,22 @@ pub fn setns(fd: u64, kinds: u64) -> i64 {
     join(&f, kinds)
 }
 
+/// The network of process `v`, or behind descriptor `v`, if the caller may put
+/// interfaces there.
+pub fn net_named(fd: bool, v: u32) -> Result<NetNsRef, i64> {
+    let ns = if fd {
+        let d = crate::fs::devfile::get(v as u64).ok_or(-9i64)?;
+        match d.ns() { Some(NsFile::Net(n)) => n.clone(), _ => return Err(-22) }
+    } else {
+        let g = open(v as i32 as _, "net")?;
+        let g = g.lock();
+        let crate::fs::file::FileKind::Dev(d) = &g.kind else { return Err(-22) };
+        match d.ns() { Some(NsFile::Net(n)) => n.clone(), _ => return Err(-22) }
+    };
+    let owner = ns.as_ref().and_then(|n| n.owner.clone());
+    if with_current(|p| p.ns_capable(&owner, cred::CAP_NET_ADMIN)) { Ok(ns) } else { Err(-1) }
+}
+
 fn join(f: &crate::fs::file::FileRef, kind: u64) -> i64 {
     let g = f.lock();
     let crate::fs::file::FileKind::Dev(d) = &g.kind else { return -22 };

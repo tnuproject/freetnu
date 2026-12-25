@@ -101,7 +101,7 @@ pub struct Loc { pub node: Arc<Node>, pub mnt: Arc<Mnt> }
 impl Loc {
     fn root_of(mnt: &Arc<Mnt>) -> Loc { Loc { node: mnt.node.clone(), mnt: mnt.clone() } }
     fn same(&self, o: &Loc) -> bool { Arc::ptr_eq(&self.node, &o.node) && self.mnt.id == o.mnt.id }
-    fn is_mount_root(&self) -> bool { Arc::ptr_eq(&self.node, &self.mnt.node) }
+    pub fn is_mount_root(&self) -> bool { Arc::ptr_eq(&self.node, &self.mnt.node) }
 }
 
 /// A place with the directories above it, as they were when it was reached.

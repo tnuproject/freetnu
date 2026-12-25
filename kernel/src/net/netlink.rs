@@ -98,7 +98,7 @@ fn link_body(i: &Ifnet, counters: bool) -> Vec<u8> {
     let lo = i.kind == IfKind::Loopback;
     let running = super::sysfs::running(i);
     let mut b = alloc::vec![0u8, 0];
-    b.extend_from_slice(&(if lo { 772u16 } else { 1 }).to_le_bytes());
+    b.extend_from_slice(&(if lo { 772u16 } else if i.kind == IfKind::Tun { 65534 } else { 1 }).to_le_bytes());
     b.extend_from_slice(&i.index.to_le_bytes());
     let mut fl = super::ioctl::linux_flags(i) & !IFF_RUNNING;
     if running { fl |= IFF_RUNNING | super::iface::IFF_LOWER_UP; }
@@ -114,6 +114,15 @@ fn link_body(i: &Ifnet, counters: bool) -> Vec<u8> {
     attr32(&mut b, 31, 1); attr32(&mut b, 32, 1); // NUM_TX_QUEUES, NUM_RX_QUEUES
     attr(&mut b, 33, &[running as u8]); // CARRIER
     attr(&mut b, 6, if lo { b"noqueue\0" } else { b"fq_codel\0" }); // QDISC
+    if i.master != 0 { attr32(&mut b, 10, i.master); }
+    if i.driver.peer() != 0 { attr32(&mut b, 5, i.driver.peer()); }
+    if let Some(k) = i.driver.virt() {
+        let mut info = Vec::new();
+        let mut z = k.as_bytes().to_vec(); z.push(0);
+        attr(&mut info, 1, &z);
+        if i.master != 0 { attr(&mut info, 4, b"bridge\0"); }
+        attr(&mut b, 18, &info);
+    }
     attr(&mut b, 1, &i.mac); // ADDRESS
     attr(&mut b, 2, &if lo { [0u8; 6] } else { [0xff; 6] }); // BROADCAST
     if counters {
@@ -310,7 +319,7 @@ pub fn autobind(n: &mut NetState, id: usize) -> u32 {
     port
 }
 
-pub fn request(n: &mut NetState, id: usize, data: &[u8], admin: bool) -> Result<i64, i64> {
+pub fn request(n: &mut NetState, id: usize, data: &[u8], admin: bool, to: &Named) -> Result<i64, i64> {
     if data.len() < 16 { return Err(EINVAL); }
     let pid = autobind(n, id);
     let proto = n.sockets.get(&id).map_or(0, |s| s.proto);
@@ -328,7 +337,7 @@ pub fn request(n: &mut NetState, id: usize, data: &[u8], admin: bool) -> Result<
             // GET requests are the ones that end in 2
             0 if ty & 3 == 2 => get(n, ty, flags, &m[16..], &mut out),
             0 if !admin => Err(EPERM),
-            0 => set(n, ty, flags, &m[16..]).map(|_| ()),
+            0 => set(n, ty, flags, &m[16..], to).map(|_| ()),
             // generic netlink: no family has a name here
             16 => Err(-2),
             _ => Err(EOPNOTSUPP),
@@ -420,26 +429,143 @@ fn get(n: &mut NetState, ty: u16, flags: u16, b: &[u8], out: &mut Vec<(u16, Vec<
     Ok(())
 }
 
-fn set(n: &mut NetState, ty: u16, flags: u16, b: &[u8]) -> Result<(), i64> {
+/// The networks a request names by a process or a descriptor: found before the
+/// caller's own network is locked.
+pub type Named = Vec<(u16, u32, Result<super::NetNsRef, i64>)>;
+
+pub fn named(data: &[u8]) -> Named {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at + 32 <= data.len() {
+        let len = get32(data, at) as usize;
+        if len < 32 || at + len > data.len() { break; }
+        let m = &data[at..at + len];
+        at += (len + 3) & !3;
+        if !matches!(u16::from_le_bytes([m[4], m[5]]), NEWLINK | SETLINK) { continue; }
+        let a = &m[32..];
+        let peer = find(a, 18).and_then(|i| find(i, 2)).and_then(|d| find(d, 1)).and_then(|p| p.get(16..));
+        for a in [Some(a), peer].into_iter().flatten() {
+            for k in [19u16, 28] { if let Some(v) = find32(a, k) { out.push((k, v, crate::proc::ns::net_named(k == 28, v))); } }
+        }
+    }
+    out
+}
+
+fn good_name(n: &NetState, name: &[u8]) -> Result<String, i64> {
+    let s = String::from(String::from_utf8_lossy(name).trim_end_matches('\0'));
+    if s.is_empty() || s.len() > 15 || s.contains(|c: char| c == '/' || c.is_whitespace()) || s == "." || s == ".." { return Err(EINVAL); }
+    if let Some(p) = s.strip_suffix("%d") { return Ok(n.unit_name(p)); }
+    if n.ifs.iter().any(|i| i.name == s) { return Err(EEXIST); }
+    Ok(s)
+}
+
+/// `ip link add`: virtual interfaces.
+fn create(n: &mut NetState, b: &[u8], to: &Named) -> Result<(), i64> {
+    use super::virt;
+    let a = b.get(16..).unwrap_or(&[]);
+    let info = find(a, 18).ok_or(ENODEV)?;
+    let kind = find(info, 1).ok_or(EINVAL)?;
+    let kind = String::from_utf8_lossy(kind);
+    let kind = kind.trim_end_matches('\0');
+    let name = |n: &NetState, a: &[u8]| match find(a, 3) { Some(x) => good_name(n, x), None => Ok(n.unit_name(kind)) };
+    let first = name(n, a)?;
+    let new = |name: &str, d| Ifnet::new(name, virt::random_mac(), 1500, 0, d);
+    match kind {
+        "dummy" => { let idx = n.attach(new(&first, alloc::boxed::Box::new(virt::Soft("dummy")))); made(n, idx, b, to) }
+        "bridge" => {
+            let mut i = new(&first, alloc::boxed::Box::new(virt::Soft("bridge")));
+            i.bridge = Some(alloc::boxed::Box::default());
+            let idx = n.attach(i);
+            made(n, idx, b, to)
+        }
+        "veth" => {
+            let none = [0u8; 16];
+            let pb = find(info, 2).and_then(|d| find(d, 1)).filter(|p| p.len() >= 16).unwrap_or(&none);
+            let (x, y) = virt::veth();
+            let one = n.attach(new(&first, x));
+            let second = match name(n, &pb[16..]) { Ok(s) => s, Err(e) => { n.remove(one); return Err(e); } };
+            let two = n.attach(new(&second, y));
+            made(n, two, pb, to).and_then(|_| made(n, one, b, to)).inspect_err(|_| { n.remove(one); n.remove(two); })
+        }
+        _ => Err(EOPNOTSUPP),
+    }
+}
+
+/// The rest of the request for a new interface; if it fails there is none.
+fn made(n: &mut NetState, idx: u32, b: &[u8], to: &Named) -> Result<(), i64> {
+    change_link(n, idx, b, to).inspect_err(|_| { n.remove(idx); })
+}
+
+fn change_link(n: &mut NetState, idx: u32, b: &[u8], to: &Named) -> Result<(), i64> {
+    let (fl, change) = (get32(b, 8), get32(b, 12));
+    let a = b.get(16..).unwrap_or(&[]);
+    let soft = n.ifp(idx).ok_or(ENODEV)?.driver.virt().is_some();
+    let away = match to.iter().find(|t| find32(a, t.0) == Some(t.1)) {
+        Some(t) => { if !soft { return Err(EINVAL); } Some(t.2.clone()?) }
+        None => None,
+    };
+    if let Some(m) = find32(a, 4) {
+        let i = n.ifp_mut(idx).ok_or(ENODEV)?;
+        if !(576..=if soft { 65535 } else { 9000 }).contains(&m) || !i.driver.set_mtu(m as usize) { return Err(EINVAL); }
+        i.mtu = m as usize;
+    }
+    if let Some(x) = find(a, 3) {
+        let was = n.ifp(idx).ok_or(ENODEV)?.name.clone();
+        if String::from_utf8_lossy(x).trim_end_matches('\0') != was {
+            let s = good_name(n, x)?;
+            if let Some(i) = n.ifp_mut(idx) { i.name = s; }
+        }
+    }
+    if let Some(m) = find(a, 1).filter(|m| m.len() == 6) {
+        let m: [u8; 6] = m.try_into().map_err(|_| EINVAL)?;
+        if n.ifp(idx).is_some_and(|i| i.mac != m) {
+            if !soft { return Err(EOPNOTSUPP); }
+            if m[0] & 1 != 0 || m == [0; 6] { return Err(EADDRNOTAVAIL); }
+            n.set_mac(idx, m);
+        }
+    }
+    if let Some(m) = find32(a, 10) {
+        if m != 0 && (m == idx || n.ifp(m).is_none_or(|i| i.bridge.is_none())) { return Err(EINVAL); }
+        let i = n.ifp_mut(idx).ok_or(ENODEV)?;
+        if m != 0 && (i.kind != IfKind::Ether || i.bridge.is_some()) { return Err(EINVAL); }
+        i.master = m;
+        i.driver.set_promisc(m != 0 || i.flags & 0x100 != 0);
+    }
+    if let Some(ns) = away {
+        let mut i = n.remove(idx).ok_or(ENODEV)?;
+        i.master = 0; i.v4.clear(); i.v6.clear();
+        n.leaving.push((ns, i, change & fl & IFF_UP != 0));
+        return Ok(());
+    }
+    if change & IFF_UP != 0 { n.set_up(idx, fl & IFF_UP != 0); }
+    if change & 0x100 != 0 { if let Some(i) = n.ifp_mut(idx) { i.driver.set_promisc(fl & 0x100 != 0 || i.master != 0); i.flags = i.flags & !0x100 | fl & 0x100; } }
+    Ok(())
+}
+
+fn set(n: &mut NetState, ty: u16, flags: u16, b: &[u8], to: &Named) -> Result<(), i64> {
     let v4 = |d: &[u8]| <[u8; 4]>::try_from(d).map_err(|_| EINVAL);
     let v6 = |d: &[u8]| <[u8; 16]>::try_from(d).map_err(|_| EINVAL);
     if b.len() < 8 { return Err(EINVAL); }
     match ty {
         NEWLINK | SETLINK => {
-            if ty == NEWLINK && flags & F_CREATE != 0 && find(b.get(16..).unwrap_or(&[]), 18).is_some() { return Err(EOPNOTSUPP); } // no virtual links
-            let idx = link_of(n, b)?;
-            let (fl, change) = (get32(b, 8), get32(b, 12));
             let a = b.get(16..).unwrap_or(&[]);
-            if let Some(m) = find32(a, 4) {
-                let i = n.ifp_mut(idx).ok_or(ENODEV)?;
-                if !(576..=9000).contains(&m) || !i.driver.set_mtu(m as usize) { return Err(EINVAL); }
-                i.mtu = m as usize;
-            }
-            if change & IFF_UP != 0 { n.set_up(idx, fl & IFF_UP != 0); }
-            if change & 0x100 != 0 { if let Some(i) = n.ifp_mut(idx) { i.driver.set_promisc(fl & 0x100 != 0); i.flags = i.flags & !0x100 | fl & 0x100; } }
+            if b[0] == 7 { return Ok(()); } // how a port of a bridge behaves
+            let idx = match link_of(n, b) {
+                Ok(_) if ty == NEWLINK && flags & F_EXCL != 0 => return Err(EEXIST),
+                Ok(i) => i,
+                Err(_) if ty == NEWLINK && flags & F_CREATE != 0 => return create(n, b, to),
+                Err(e) => return Err(e),
+            };
+            change_link(n, idx, b, to)
+        }
+        DELLINK => {
+            let idx = link_of(n, b)?;
+            if n.ifp(idx).is_none_or(|i| i.driver.virt().is_none()) { return Err(EOPNOTSUPP); }
+            n.remove(idx);
+            // (its other end, if that is here)
+            while let Some(i) = n.ifs.iter().find(|i| i.driver.gone()).map(|i| i.index) { n.remove(i); }
             Ok(())
         }
-        DELLINK => Err(EOPNOTSUPP),
         NEWADDR | DELADDR => {
             let (fam, prefix, idx) = (b[0], b[1], get32(b, 4));
             let i = n.ifp(idx).ok_or(ENODEV)?;

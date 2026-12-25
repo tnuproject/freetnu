@@ -56,7 +56,6 @@ pub fn init() {
     let _ = vfs::mkdir_p("/proc/sys/fs/inotify", 0o555, 0, 0);
     for (n, v) in [("max_user_watches", "524288\n"), ("max_user_instances", "1024\n"), ("max_queued_events", "16384\n")] { let _ = vfs::write_file(&format!("/proc/sys/fs/inotify/{}", n), v.as_bytes(), 0o444); }
     let _ = vfs::mkdir_p("/proc/sys/net/ipv4", 0o555, 0, 0);
-    let _ = vfs::write_file("/proc/sys/net/ipv4/ip_forward", b"0\n", 0o444);
     if let Ok(n) = vfs::lookup("/proc", true) { vfs::PROC_ROOT_INO.store(n.ino, core::sync::atomic::Ordering::Relaxed); }
 }
 
