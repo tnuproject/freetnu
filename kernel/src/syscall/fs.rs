@@ -29,6 +29,13 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         8 => sys_lseek(a, b as i64, c as u32),
         16 => sys_ioctl(tf, a, b as u32, c),
         17 => sys_pread(tf, a, b, c, d as i64, false),
+        206 => super::aio::setup(a, b),
+        207 => super::aio::destroy(a),
+        208 => super::aio::getevents(tf, a, b as i64, c as i64, d, e),
+        209 => super::aio::submit(tf, a, b as i64, c),
+        210 => EINVAL, // io_cancel: what was submitted is done already
+        // (the signal mask is not looked at: this does not wait for signals)
+        333 => super::aio::getevents(tf, a, b as i64, c as i64, d, e),
         18 => sys_pread(tf, a, b, c, d as i64, true),
         19 => sys_readv(tf, a, b, c, -1),
         20 => sys_writev(tf, a, b, c, -1),
@@ -41,8 +48,8 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         72 => sys_fcntl(tf, a, b as u32, c),
         73 => super::lock::sys_flock(tf, a, b as u32),
         // sync, syncfs, fsync, fdatasync: commit the changes to the root journal
-        162 | 306 => { if in_pieces(tf, None) { return 0; } crate::fs::persist::sync(false) }
-        74 | 75 => match get_fd(a) { Ok(f) => { if file::node_of(&f).is_some_and(|n| in_pieces(tf, Some(&n))) { return 0; } sys_fsync(&f) } Err(e) => e },
+        162 | 306 => sys_sync(tf),
+        74 | 75 => match get_fd(a) { Ok(f) => sys_fsync(tf, &f), Err(e) => e },
         187 | 221 | 277 => 0, // readahead, fadvise, sync_file_range
         76 => sys_truncate(a, b as i64),
         77 => sys_ftruncate(a, b as i64),
@@ -133,7 +140,7 @@ pub struct Stat {
 fn rdev_of(d: Device) -> u64 {
     let (maj, min) = match d {
         Device::Null => (1, 3), Device::Zero => (1, 5), Device::Full => (1, 7), Device::Random => (1, 8), Device::Kmsg => (1, 11),
-        Device::Console => (5, 1), Device::Vt(n) => (4, n as u64 + 1), Device::Fb => (29, 0), Device::Kbd => (10, 150), Device::Tun => (10, 200), Device::Uhid => (10, 239), Device::Rfkill => (10, 242),
+        Device::Console => (5, 1), Device::Vt(n) => (4, n as u64 + 1), Device::Fb => (29, 0), Device::Kbd => (10, 150), Device::Tun => (10, 200), Device::Uhid => (10, 239), Device::Rfkill => (10, 242), Device::DmControl => (10, 236),
         Device::Blk(b) => return crate::drivers::block::rdev(b as usize),
         Device::BootFile(_) | Device::Attr(_) => return 0,
         Device::Snd(d) => (116, match d { 0 => 0, 1 => 16, 3 => 24, _ => 33 }),
@@ -432,8 +439,16 @@ fn in_turns(fd: u64, len: u64, mut one: impl FnMut(u64, u64) -> i64) -> i64 {
 }
 
 fn sys_read(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64) -> i64 { in_turns(fd, len, |at, n| read_piece(tf, fd, buf.wrapping_add(at), n)) }
-fn sys_write(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64) -> i64 { in_turns(fd, len, |at, n| write_piece(tf, fd, buf.wrapping_add(at), n)) }
-fn sys_pread(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, off: i64, write: bool) -> i64 { in_turns(fd, len, |at, n| pread_piece(tf, fd, buf.wrapping_add(at), n, off.saturating_add(at as i64), write)) }
+fn sys_write(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64) -> i64 { in_turns(fd, len, |at, n| { let r = write_piece(tf, fd, buf.wrapping_add(at), n); not_too_fast(); r }) }
+
+/// So much waits to be written that the program has to wait for the disk; the
+/// others do not.
+fn not_too_fast() {
+    if !crate::fs::diskroot::writeback_needed() { return; }
+    for _ in 0..100 { if !crate::fs::diskroot::busy(0) { break; } crate::arch::smp::away(50); }
+}
+
+pub(super) fn sys_pread(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, off: i64, write: bool) -> i64 { in_turns(fd, len, |at, n| pread_piece(tf, fd, buf.wrapping_add(at), n, off.saturating_add(at as i64), write)) }
 
 fn read_piece(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64) -> i64 {
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
@@ -706,26 +721,55 @@ fn sys_lseek(fd: u64, off: i64, whence: u32) -> i64 {
     new
 }
 
-/// A lot to write: a piece is done, and the call comes back for the next.
-/// One that has gone on for ten seconds writes the rest at once: another
-/// program may be adding all the time.
-fn in_pieces(tf: &mut TrapFrame, n: Option<&alloc::sync::Arc<vfs::Node>>) -> bool {
-    let now = crate::arch::pit::uptime_ms();
-    let first = proc::with_current(|p| { if p.sync_since == 0 { p.sync_since = now.max(1); } p.sync_since });
-    if now - first.min(now) < 10_000 && crate::fs::diskroot::piece(n) {
-        proc::block_current(tf, proc::Block::Until(now + 1));
-        return true;
-    }
-    proc::with_current(|p| p.sync_since = 0);
-    false
+/// fsync, fdatasync, sync: what was written is on its disk when the call
+/// returns. The disk is waited for without the kernel, and a lot is written in
+/// pieces: the call comes back until all is done (`Process::saving` remembers
+/// what for). One that has gone on for ten seconds writes the rest at once:
+/// another program may be adding all the time.
+fn save(tf: &mut TrapFrame, n: Option<&alloc::sync::Arc<vfs::Node>>) -> Option<i64> {
+    use crate::fs::diskroot;
+    let key = n.map_or(1, |n| alloc::sync::Arc::as_ptr(n) as usize);
+    let vol = n.map_or(0, |n| n.inner.lock().vol);
+    let t0 = crate::arch::pit::uptime_us();
+    let now = (t0 / 1000).max(1);
+    let (since, mut number) = proc::with_current(|p| { if p.saving.0 != key { p.saving = (key, now, 0); } (p.saving.1, p.saving.2) });
+    let r = loop {
+        let wait = if number != 0 {
+            match diskroot::landed(vol, number) { Some(r) => break r, None => true }
+        } else if diskroot::busy(vol) { true }
+        else if now - since.min(now) < 10_000 && diskroot::piece(n) { false }
+        else {
+            match diskroot::begin(n) { Ok(0) => break 0, Ok(k) => number = k, Err(e) => break e }
+            proc::with_current(|p| p.saving.2 = number);
+            true
+        };
+        // a fast disk is ready before another program has run
+        if wait && crate::arch::pit::uptime_us() - t0 < 300 { crate::arch::smp::away(20); continue; }
+        // (after a piece this program stands back for a moment: it would have
+        // the kernel again before the others)
+        proc::block_current(tf, proc::Block::Until(crate::arch::pit::uptime_ms() + 1));
+        return None;
+    };
+    proc::with_current(|p| p.saving = (0, 0, 0));
+    Some(r)
 }
 
-/// fsync and fdatasync: this file is on its disk when the call returns.
-fn sys_fsync(f: &file::FileRef) -> i64 {
+fn sys_sync(tf: &mut TrapFrame) -> i64 {
+    if crate::fs::diskroot::mounted() {
+        if proc::with_current(|p| p.saving.0 != 1) {
+            crate::fs::volume::sync_all();
+            crate::fs::diskroot::idle();
+        }
+        return save(tf, None).unwrap_or(0);
+    }
+    crate::fs::persist::sync(false)
+}
+
+fn sys_fsync(tf: &mut TrapFrame, f: &file::FileRef) -> i64 {
     let Some(n) = file::node_of(f) else { return EINVAL }; // a pipe, a socket
     let (vol, on_disk, blk) = { let g = n.inner.lock(); (g.vol, g.on_disk, match &g.kind { Kind::Dev(vfs::Device::Blk(b)) => Some(*b as usize), _ => None }) };
-    if let Some(b) = blk { crate::drivers::block::flush(b); return 0; }
-    if on_disk { return crate::fs::diskroot::sync_node(&n); }
+    if let Some(b) = blk { return if crate::drivers::block::flush(b) { 0 } else { -5 }; }
+    if on_disk { return save(tf, Some(&n)).unwrap_or(0); }
     if vol == crate::fs::overlay::OVERLAY { return crate::fs::persist::sync(false); }
     if vol != 0 { crate::fs::volume::flush(vol); }
     0
@@ -977,6 +1021,7 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
             }
             None => ENOTTY,
         },
+        Some(Device::DmControl) => { if !is_root() { return EPERM; } crate::drivers::block::dm::ioctl(req, arg) }
         Some(Device::Blk(b)) => {
             let b = b as usize;
             let ss = crate::drivers::block::info(b).map(|i| i.ss).unwrap_or(512);
@@ -987,6 +1032,12 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
                 0x1268 | 0x127B => put(arg, ss as i32),      // BLKSSZGET, BLKPBSZGET
                 0x8008_1270 => put(arg, ss as u64),          // BLKBSZGET
                 0x4008_1271 => Ok(()),                       // BLKBSZSET
+                0x127E => put(arg, crate::drivers::block::rotates(b) as u16), // BLKROTATIONAL
+                0x1278 => put(arg, ss as u32),               // BLKIOMIN
+                0x1279 | 0x127A | 0x127C => put(arg, 0u32),  // BLKIOOPT, BLKALIGNOFF, BLKDISCARDZEROES
+                0x1263 | 0x1265 => put(arg, 256u64),         // BLKRAGET, BLKFRAGET: 128 KiB
+                0x1267 => put(arg, 256u16),                  // BLKSECTGET
+                0x1262 | 0x1264 => Ok(()),                   // BLKRASET, BLKFRASET
                 0x125E => put(arg, crate::drivers::block::read_only(b) as i32), // BLKROGET
                 0x1261 => { crate::drivers::block::flush(b); Ok(()) } // BLKFLSBUF
                 0x125F => { if !is_root() { return -1; } return crate::drivers::block::rescan(b); } // BLKRRPART

@@ -51,6 +51,14 @@ pub mod block {
         for (s, x) in std::mem::take(&mut g.late) { g.f.write_all_at(&x, s * 512).unwrap(); }
         true
     }
+    // A flush in the background: it has ended when it is asked for the third time.
+    pub fn ticket(_: usize) -> u64 { 1 }
+    pub fn landed(d: usize, _: u64) -> Option<bool> {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 3 != 2 { return None; }
+        Some(flush(d))
+    }
+    pub fn flush_to(d: usize, _: u64) -> bool { flush(d) }
     pub fn size(d: usize) -> u64 { F.lock().unwrap()[d].f.metadata().unwrap().len() }
     pub fn read_only(_: usize) -> bool { false }
     pub fn name(d: usize) -> String { format!("image{}", d) }

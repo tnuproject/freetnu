@@ -261,11 +261,15 @@ extern "C" fn kmain() -> ! {
     if fs::vfs::lookup("/dev/net", true).is_err() { let _ = vfs::mkdir_p("/dev/net", 0o755, 0, 0); }
     let _ = vfs::create("/dev/net/tun", Kind::Dev(Device::Tun), 0o666, 0, 0);
     let _ = vfs::create("/dev/rfkill", Kind::Dev(Device::Rfkill), 0o664, 0, 10);
+    let _ = vfs::mkdir_p("/dev/mapper", 0o755, 0, 0);
+    let _ = vfs::create("/dev/mapper/control", Kind::Dev(Device::DmControl), 0o600, 0, 0);
     let _ = vfs::create("/dev/uhid", Kind::Dev(Device::Uhid), 0o600, 0, 0);
     // evdev devices and their sysfs (see drivers/input.rs)
     drivers::input::register(drivers::input::KBD);
     drivers::input::register(drivers::input::MOUSE);
     fs::procfs::init();
+    let _ = vfs::write_file("/proc/misc", b"200 tun\n236 device-mapper\n239 uhid\n242 rfkill\n", 0o444);
+    let _ = vfs::write_file("/proc/devices", b"Character devices:\n  1 mem\n  4 tty\n  5 /dev/tty\n 10 misc\n 13 input\n 29 fb\n 81 video4linux\n116 alsa\n128 ptm\n136 pts\n189 usb_device\n195 nvidia\n195 nvidiactl\n195 nvidia-modeset\n226 drm\n\nBlock devices:\n  8 sd\n253 device-mapper\n254 virtblk\n259 blkext\n", 0o444);
     klog!("procfs: mounted on /proc");
     sysctl::init();
     kmod::init();

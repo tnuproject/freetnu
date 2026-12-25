@@ -58,7 +58,7 @@ pub fn probe() {
     let devs: Vec<PciDevice> = pci::DEVICES.lock().iter().filter(|d| d.vendor == VENDOR && matches!(d.device, 0x1001 | 0x1042)).cloned().collect();
     for d in devs {
         match attach(&d) {
-            Ok(disk) => register_as(Box::new(disk), Naming::Vd),
+            Ok(disk) => { register_as(Box::new(disk), Naming::Vd); }
             Err(e) => crate::klog!("vtblk {}: {}", addr(&d), e),
         }
     }

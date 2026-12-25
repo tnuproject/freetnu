@@ -1,9 +1,14 @@
 //! Block device layer: whole disks from the AHCI (SATA SSD/HDD), NVMe, USB
 //! and VirtIO (virtio-blk, virtio-scsi) drivers plus their GPT/MBR
 //! partitions, exposed as /dev/sdX[N], /dev/nvmeXnY[pN] and /dev/vdX[N].
-//! All I/O is synchronous and polled.
+//! Reads are synchronous and polled; writes and flushes go on in the
+//! background on AHCI and NVMe. Mapped devices (dm.rs) are put together from
+//! these.
+pub mod aes;
 pub mod ahci;
+pub mod dm;
 pub mod nvme;
+pub mod sysfs;
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -20,6 +25,17 @@ pub trait Disk: Send {
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> bool;
     fn write(&mut self, lba: u64, buf: &[u8]) -> bool;
     fn flush(&mut self) -> bool { true }
+    /// Begin a write or a flush and go on; how it ends is learned later, from
+    /// `failed`. A flush covers every write begun before it, and a command
+    /// waits for the ones before that concern the same sectors.
+    fn begin_write(&mut self, lba: u64, buf: &[u8]) -> bool { self.write(lba, buf) }
+    fn begin_flush(&mut self) -> bool { self.flush() }
+    /// Look once: are writes, is a flush under way?
+    fn poll(&mut self) -> (bool, bool) { (false, false) }
+    /// Wait for all of it.
+    fn finish(&mut self) {}
+    /// Did something fail that was begun, since the last time this was asked?
+    fn failed(&mut self) -> bool { false }
     /// The machine is going to sleep: caches are written, the disk stops.
     fn suspend(&mut self) { self.flush(); }
     /// It is awake; `lost`: the controller has forgotten everything.
@@ -46,7 +62,35 @@ pub struct BlockDev {
     pub type_guid: String,
 }
 
-pub struct DiskEntry { pub dev: Box<dyn Disk>, pub name: String, pub major: u32, pub minor_base: u32 }
+pub struct DiskEntry {
+    pub dev: Box<dyn Disk>, pub name: String, pub major: u32, pub minor_base: u32,
+    /// Writes are counted: so many were begun, and the first `safe` of them
+    /// are on the disk for good. The flush under way is for the first
+    /// `flushing`. Of the first `lost` one failed.
+    wrote: u64, safe: u64, flushing: Option<u64>, lost: u64,
+    /// Since when a flush waits for writes to end (uptime in us).
+    since: u64,
+}
+
+impl DiskEntry {
+    /// Take note of what has ended. Are writes under way?
+    fn look(&mut self) -> bool {
+        let (writes, flush) = self.dev.poll();
+        if self.dev.failed() { self.lost = self.wrote; }
+        if !flush { if let Some(n) = self.flushing.take() { if n > self.lost { self.safe = self.safe.max(n); } } }
+        writes
+    }
+    /// Are the first `n` writes safe? None: not yet.
+    fn landed(&mut self, n: u64) -> Option<bool> {
+        if self.safe >= n { return Some(true); }
+        if self.lost >= n {
+            // (said once: whoever tries again gets another chance)
+            if self.lost == self.wrote { self.wrote += 1; }
+            return Some(false);
+        }
+        None
+    }
+}
 
 pub static DISKS: Mutex<Vec<DiskEntry>> = Mutex::new(Vec::new());
 pub static BLKS: Mutex<Vec<BlockDev>> = Mutex::new(Vec::new());
@@ -70,29 +114,50 @@ pub fn resume(lost: bool) { for d in DISKS.lock().iter_mut() { d.dev.resume(lost
 /// vdX (16 minors a disk). Linux gives virtio-blk whatever dynamic major is
 /// free, most often 254 or 252; FreeTNU always uses 254.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Naming { Sd, Nvme, Vd }
+pub enum Naming { Sd, Nvme, Vd, /// a mapped device, by its number
+    Dm(u32) }
 
-pub fn register(dev: Box<dyn Disk>, nvme: bool) { register_as(dev, if nvme { Naming::Nvme } else { Naming::Sd }) }
+pub fn register(dev: Box<dyn Disk>, nvme: bool) { register_as(dev, if nvme { Naming::Nvme } else { Naming::Sd }); }
 
-pub fn register_as(dev: Box<dyn Disk>, naming: Naming) {
+/// Returns the index of the block device.
+pub fn register_as(dev: Box<dyn Disk>, naming: Naming) -> usize {
     let mut disks = DISKS.lock();
     // the lowest name not held by a disk that is still present (a removed
     // USB disk's letter is reused, as on Linux)
     let live: Vec<String> = { let blks = BLKS.lock(); disks.iter().enumerate().filter(|(i, _)| blks.iter().any(|b| b.disk == *i && b.part == 0 && b.count != 0)).map(|(_, d)| d.name.clone()).collect() };
     // sda..sdz, sdaa..sdzz (the same letters after "vd")
     let letters = |p: &str, k: usize| { let mut s = String::from(p); if k >= 26 { s.push((b'a' + ((k / 26 - 1) % 26) as u8) as char); } s.push((b'a' + (k % 26) as u8) as char); s };
-    let unit = |k: usize| match naming { Naming::Nvme => format!("nvme{}n1", k), Naming::Sd => letters("sd", k), Naming::Vd => letters("vd", k) };
-    let k = (0..).find(|&k| !live.contains(&unit(k))).unwrap_or(0);
+    let unit = |k: usize| match naming { Naming::Nvme => format!("nvme{}n1", k), Naming::Sd => letters("sd", k), Naming::Vd => letters("vd", k), Naming::Dm(_) => format!("dm-{}", k) };
+    let k = if let Naming::Dm(k) = naming { k as usize } else { (0..).find(|&k| !live.contains(&unit(k))).unwrap_or(0) };
     let name = unit(k);
-    let (major, minor_base) = match naming { Naming::Nvme => (259, k as u32 * 64), Naming::Sd => (8, k as u32 * 16), Naming::Vd => (254, k as u32 * 16) };
+    let (major, minor_base) = match naming { Naming::Nvme => (259, k as u32 * 64), Naming::Sd => (8, k as u32 * 16), Naming::Vd => (254, k as u32 * 16), Naming::Dm(k) => (dm::MAJOR, k) };
     let sz = dev.sectors() * dev.sector_size() as u64;
-    crate::klog!("{}: {} {} [{} sectors of {} bytes, {}]", name, dev.kind(), dev.model(), dev.sectors(), dev.sector_size(), human(sz));
+    if !matches!(naming, Naming::Dm(_)) { crate::klog!("{}: {} {} [{} sectors of {} bytes, {}]", name, dev.kind(), dev.model(), dev.sectors(), dev.sector_size(), human(sz)); }
     let idx = disks.len();
     let sectors = dev.sectors();
-    disks.push(DiskEntry { dev, name: name.clone(), major, minor_base });
+    disks.push(DiskEntry { dev, name: name.clone(), major, minor_base, wrote: 1, safe: 0, flushing: None, lost: 0, since: 0 });
     drop(disks);
-    add_blk(BlockDev { name, disk: idx, start: 0, count: sectors, part: 0, major, minor: minor_base, label: String::new(), uuid: String::new(), type_guid: String::new() });
+    let b = add_blk(BlockDev { name, disk: idx, start: 0, count: sectors, part: 0, major, minor: minor_base, label: String::new(), uuid: String::new(), type_guid: String::new() });
+    sysfs::disk(idx);
+    b
 }
+
+/// The node of a mapped device comes and goes with it; its number stays.
+fn present(b: usize, there: bool) {
+    let path = format!("/dev/{}", name(b));
+    let _ = crate::fs::vfs::unlink(&path, false);
+    if there { let _ = crate::fs::vfs::create(&path, crate::fs::vfs::Kind::Dev(crate::fs::vfs::Device::Blk(b as u16)), 0o660, 0, 6); }
+    show(b);
+}
+fn resize(b: usize, sectors: u64) { if let Some(x) = BLKS.lock().get_mut(b) { x.count = sectors; } }
+/// Write its entry in /sys/block anew.
+fn show(b: usize) { let d = BLKS.lock().get(b).map(|x| x.disk); if let Some(d) = d { sysfs::disk(d); } }
+
+/// Does the disk behind it turn (BLKROTATIONAL)?
+pub fn rotates(b: usize) -> bool { !dm::is(b) && info(b).is_some_and(|i| DISKS.lock()[i.disk].dev.model().contains(" rpm)")) }
+
+/// The block device with this number.
+fn by_number(major: u32, minor: u32) -> Option<usize> { BLKS.lock().iter().position(|b| b.major == major && b.minor == minor && b.count != 0) }
 
 /// A disk went away (USB unplug): drop its device nodes; I/O to it fails.
 pub fn remove_disk(d: usize) {
@@ -102,6 +167,7 @@ pub fn remove_disk(d: usize) {
         b.count = 0;
     }
     drop(blks);
+    sysfs::disk(d);
     if let Some(e) = DISKS.lock().get(d) { crate::klog!("{}: removed", e.name); }
 }
 
@@ -124,7 +190,7 @@ fn human(b: u64) -> String {
     else { format!("{} MiB", b >> 20) }
 }
 
-fn add_blk(b: BlockDev) {
+fn add_blk(b: BlockDev) -> usize {
     let path = format!("/dev/{}", b.name);
     let mut blks = BLKS.lock();
     let idx = blks.len();
@@ -132,6 +198,7 @@ fn add_blk(b: BlockDev) {
     drop(blks);
     let _ = crate::fs::vfs::unlink(&path, false);
     let _ = crate::fs::vfs::create(&path, crate::fs::vfs::Kind::Dev(crate::fs::vfs::Device::Blk(idx as u16)), 0o660, 0, 6);
+    idx
 }
 
 fn guid_str(g: &[u8]) -> String {
@@ -157,7 +224,7 @@ pub fn scan_partitions(d: usize) {
     };
     let sep = if dname.as_bytes().last().map_or(false, |c| c.is_ascii_digit()) { "p" } else { "" };
     let mut sec = vec![0u8; ss];
-    if !disk_read(d, 0, &mut sec) { return; }
+    if !disk_read(d, 0, &mut sec) { sysfs::disk(d); return; }
     let mut parts: Vec<(u64, u64, String, String, String)> = Vec::new();
     let mbr_ok = sec[510] == 0x55 && sec[511] == 0xAA;
     let gpt = mbr_ok && (0..4).any(|i| sec[446 + i * 16 + 4] == 0xEE);
@@ -184,13 +251,26 @@ pub fn scan_partitions(d: usize) {
             }
         }
     } else if mbr_ok {
+        let mut extended = None;
         for i in 0..4 {
             let e = &sec[446 + i * 16..446 + i * 16 + 16];
             let typ = e[4];
             let start = u32::from_le_bytes(e[8..12].try_into().unwrap()) as u64;
             let cnt = u32::from_le_bytes(e[12..16].try_into().unwrap()) as u64;
-            if typ == 0 || cnt == 0 || typ == 0x05 || typ == 0x0F { parts.push((0, 0, String::new(), String::new(), String::new())); continue; }
+            if matches!(typ, 0x05 | 0x0F | 0x85) && cnt != 0 && extended.is_none() { extended = Some(start); }
+            if typ == 0 || cnt == 0 || matches!(typ, 0x05 | 0x0F | 0x85) { parts.push((0, 0, String::new(), String::new(), String::new())); continue; }
             parts.push((start, cnt, String::new(), String::new(), format!("mbr:{:02x}", typ)));
+        }
+        // the logical ones, from number 5 on: a chain of tables in the
+        // extended partition, each with one partition and the next table
+        let mut at = extended;
+        while let (Some(base), Some(here)) = (extended, at.take()) {
+            if parts.len() >= 63 || !disk_read(d, here, &mut sec) || sec[510] != 0x55 || sec[511] != 0xAA { break; }
+            let f = |i: usize| (sec[446 + i * 16 + 4], u32::from_le_bytes(sec[454 + i * 16..458 + i * 16].try_into().unwrap()) as u64, u32::from_le_bytes(sec[458 + i * 16..462 + i * 16].try_into().unwrap()) as u64);
+            let ((typ, start, cnt), (link, next, _)) = (f(0), f(1));
+            if typ != 0 && cnt != 0 { parts.push((here + start, cnt, String::new(), String::new(), format!("mbr:{:02x}", typ))); }
+            // (forwards only, so that it ends)
+            if matches!(link, 0x05 | 0x0F | 0x85) && base + next > here { at = Some(base + next); }
         }
     }
     while parts.last().map_or(false, |p| p.1 == 0) { parts.pop(); }
@@ -204,6 +284,7 @@ pub fn scan_partitions(d: usize) {
         add_blk(BlockDev { name: format!("{}{}{}", dname, sep, num), disk: d, start, count: cnt, part: num, major, minor: minor_base + num, label, uuid, type_guid: ty });
         found += 1;
     }
+    sysfs::disk(d);
     if found > 0 { crate::klog!("{}: {} partition(s) ({})", dname, found, if gpt { "GPT" } else { "MBR" }); }
 }
 
@@ -229,7 +310,8 @@ fn disk_write(d: usize, lba: u64, buf: &[u8]) -> bool {
     let mut done = 0;
     while done < buf.len() {
         let n = (buf.len() - done).min(mx);
-        if !e.dev.write(lba + (done / ss) as u64, &buf[done..done + n]) { return false; }
+        e.wrote += 1;
+        if !e.dev.begin_write(lba + (done / ss) as u64, &buf[done..done + n]) { return false; }
         done += n;
     }
     true
@@ -248,10 +330,11 @@ pub fn info(b: usize) -> Option<Info> {
 pub fn size(b: usize) -> u64 { info(b).map(|i| i.count * i.ss as u64).unwrap_or(0) }
 
 /// Does the disk behind `b` refuse writes (BLKROGET)?
-pub fn read_only(b: usize) -> bool { info(b).map_or(false, |i| DISKS.lock()[i.disk].dev.read_only()) }
+pub fn read_only(b: usize) -> bool { if dm::is(b) { return dm::read_only(b); } info(b).map_or(false, |i| DISKS.lock()[i.disk].dev.read_only()) }
 
 /// Byte-granular read; returns bytes read or -errno.
 pub fn read(b: usize, off: u64, buf: &mut [u8]) -> i64 {
+    if dm::is(b) { return dm::read(b, off, buf); }
     let Some(i) = info(b) else { return -6 };
     let total = i.count * i.ss as u64;
     if off >= total { return 0; }
@@ -279,6 +362,7 @@ pub fn read(b: usize, off: u64, buf: &mut [u8]) -> i64 {
 
 /// Byte-granular write (read-modify-write at the edges).
 pub fn write(b: usize, off: u64, data: &[u8]) -> i64 {
+    if dm::is(b) { return dm::write(b, off, data); }
     let Some(i) = info(b) else { return -6 };
     if DISKS.lock()[i.disk].dev.read_only() { return -1; } // EPERM, as Linux answers a write to a read-only disk
     let total = i.count * i.ss as u64;
@@ -311,11 +395,56 @@ pub fn write(b: usize, off: u64, data: &[u8]) -> i64 {
 }
 
 pub fn flush(b: usize) -> bool {
+    if dm::is(b) { return dm::flush(b); }
     let Some(i) = info(b) else { return false };
-    DISKS.lock()[i.disk].dev.flush()
+    let e = &mut DISKS.lock()[i.disk];
+    let n = e.wrote;
+    flush_disk(e, n)
 }
 
-pub fn flush_all() { for d in DISKS.lock().iter_mut() { d.dev.flush(); } }
+/// What was written before `ticket` is safe when this returns true.
+pub fn flush_to(b: usize, ticket: u64) -> bool { if dm::is(b) { return dm::flush_to(b, ticket); } info(b).is_some_and(|i| flush_disk(&mut DISKS.lock()[i.disk], ticket)) }
+
+fn flush_disk(e: &mut DiskEntry, n: u64) -> bool {
+    loop {
+        e.look();
+        if let Some(r) = e.landed(n) { return r; }
+        if e.flushing.is_none() { begin_flush(e); }
+        e.dev.finish();
+    }
+}
+
+fn begin_flush(e: &mut DiskEntry) {
+    e.since = 0;
+    e.flushing = Some(e.wrote);
+    if !e.dev.begin_flush() { e.flushing = None; e.lost = e.wrote; }
+}
+
+pub fn flush_all() { for d in DISKS.lock().iter_mut() { let n = d.wrote; flush_disk(d, n); } }
+
+/// What was written to this disk until now, for `landed`.
+pub fn ticket(b: usize) -> u64 { if dm::is(b) { return dm::ticket(b); } info(b).map_or(0, |i| DISKS.lock()[i.disk].wrote) }
+
+/// Is it there for good? None: not yet, ask again (this never waits long, and
+/// begins the flush that is needed).
+pub fn landed(b: usize, ticket: u64) -> Option<bool> {
+    if dm::is(b) { return dm::landed(b, ticket); }
+    let Some(i) = info(b) else { return Some(false) };
+    let e = &mut DISKS.lock()[i.disk];
+    let writes = e.look();
+    if let Some(r) = e.landed(ticket) { return Some(r); }
+    if e.flushing.is_none() {
+        // the flush would hold the kernel up until they end; but others may
+        // have something to write all the time
+        let now = crate::arch::pit::uptime_us();
+        if e.since == 0 { e.since = now.max(1); }
+        if !writes || now - e.since.min(now) > 20_000 { begin_flush(e); e.look(); return e.landed(ticket); }
+    }
+    None
+}
+
+/// Is the disk still at work on what was written?
+pub fn busy(b: usize) -> bool { if dm::is(b) { return dm::busy(b); } info(b).is_some_and(|i| DISKS.lock()[i.disk].look()) }
 
 pub fn rdev(b: usize) -> u64 {
     let blks = BLKS.lock();
@@ -323,6 +452,7 @@ pub fn rdev(b: usize) -> u64 {
 }
 
 pub fn rescan(b: usize) -> i64 {
+    if dm::is(b) { return -22; } // (as Linux: kpartx is for these)
     let Some(d) = BLKS.lock().get(b).filter(|x| x.part == 0).map(|x| x.disk) else { return -22 };
     scan_partitions(d);
     0

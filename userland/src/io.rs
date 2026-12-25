@@ -80,22 +80,26 @@ impl Reader {
     pub fn new(fd: i32) -> Self { Reader { fd, buf: Vec::new(), pos: 0, eof: false } }
     fn fill(&mut self) -> bool {
         if self.eof { return false; }
-        let mut tmp = [0u8; 4096];
-        let n = sys::read(self.fd, &mut tmp);
-        if n <= 0 { self.eof = true; return false; }
         self.buf.drain(..self.pos);
         self.pos = 0;
-        self.buf.extend_from_slice(&tmp[..n as usize]);
+        // (a long line: larger pieces)
+        let have = self.buf.len();
+        self.buf.resize(have + 4096.max(have.min(1 << 20)), 0);
+        let n = sys::read(self.fd, &mut self.buf[have..]);
+        self.buf.truncate(have + n.max(0) as usize);
+        if n <= 0 { self.eof = true; return false; }
         true
     }
     /// Next line without the trailing newline; None at EOF.
     pub fn read_line(&mut self) -> Option<String> {
+        let mut seen = 0; // no line end in this much of it
         loop {
-            if let Some(i) = self.buf[self.pos..].iter().position(|&c| c == b'\n') {
+            if let Some(i) = self.buf[self.pos + seen..].iter().position(|&c| c == b'\n').map(|i| i + seen) {
                 let line = String::from_utf8_lossy(&self.buf[self.pos..self.pos + i]).into_owned();
                 self.pos += i + 1;
                 return Some(line);
             }
+            seen = self.buf.len() - self.pos;
             if !self.fill() {
                 if self.pos < self.buf.len() {
                     let line = String::from_utf8_lossy(&self.buf[self.pos..]).into_owned();

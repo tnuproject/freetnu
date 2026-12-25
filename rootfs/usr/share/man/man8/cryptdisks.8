@@ -1,0 +1,100 @@
+.\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
+.Dd December 25, 2026
+.Dt CRYPTDISKS 8
+.Os
+.Sh NAME
+.Nm cryptdisks
+.Nd open encrypted disks and volumes of LVM
+.Sh SYNOPSIS
+.Nm cryptdisks
+.Op Fl b
+.Cm start
+.Op Ar name ...
+.Nm cryptdisks
+.Cm stop
+.Op Ar name ...
+.Sh DESCRIPTION
+.Nm
+opens the encrypted disks that
+.Pa /etc/crypttab
+names, as
+.Pa /dev/mapper/ Ns Ar name ,
+and makes the volumes of LVM ready for use.
+.Xr bootd 8
+runs it at every start, before the file systems of
+.Xr fstab 5
+are mounted.
+It needs the packages
+.Dq cryptsetup
+and, for LVM,
+.Dq lvm2 .
+.Pp
+Each line of
+.Pa /etc/crypttab
+has these fields, separated by blanks or tabs:
+.Pp
+.D1 Ar name device key-file options
+.Bl -tag -width Ds
+.It Ar device
+A device, or
+.Li UUID= ,
+.Li PARTUUID=
+or
+.Li PARTLABEL=
+and the value that
+.Xr blkid 8
+prints.
+.It Ar key-file
+A file with the key;
+.Li none
+or
+.Li -
+if a password opens the disk.
+Nothing is asked while the system starts: such a disk is opened later, with
+.Dq cryptdisks start .
+.It Ar options
+Words separated by commas:
+.Cm noauto ,
+.Cm nofail ,
+.Cm readonly ,
+.Cm plain ,
+.Cm swap
+(make it new swap space each time; all that was on it is lost),
+.Cm cipher= ,
+.Cm size= ,
+.Cm hash= ,
+.Cm offset= ,
+.Cm skip= ,
+.Cm sector-size= ,
+.Cm key-slot=
+and
+.Cm header= .
+Others are passed over.
+.El
+.Pp
+The option is:
+.Bl -tag -width Ds
+.It Fl b
+Ask nothing.
+.El
+.Sh FILES
+.Bl -tag -width /etc/crypttab -compact
+.It Pa /etc/crypttab
+encrypted disks
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+A disk with a key file, and swap space with a new random key at each start:
+.Bd -literal -offset indent
+data  UUID=0a3c7a52-9f0e-4c1b-8a44-5d1f6f0e2b17  /root/data.key
+swap  /dev/sdb2  /dev/urandom  swap,cipher=aes-xts-plain64,size=512
+.Ed
+.Sh SEE ALSO
+.Xr fstab 5 ,
+.Xr mkswap 8 ,
+.Xr mount 8
+.Sh BUGS
+The system itself (the file system
+.Pa / )
+cannot be on an encrypted disk or a volume of LVM.

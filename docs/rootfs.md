@@ -38,14 +38,21 @@ drops the index (the directory stays valid; `e2fsck -D` rebuilds it).
   (`/etc/bootd/scripts/autosync.sh`), on `sync` and at shutdown the
   kernel takes the list of changed nodes (`fsync` takes only its file), writes the changed file data, rewrites the
   changed directories and inodes, and commits all metadata as **one
-  journal transaction**: descriptor and block copies, commit block, then the
-  blocks at their home location.
+  journal transaction**: descriptor and block copies, then the commit block.
+  Transactions follow each other in the journal; the blocks go to their home
+  location when it is two thirds full, after five quiet seconds, at unmount
+  and shutdown, and when a block that the journal holds is given back.
+  Contents of changed files are written before that, a few milliseconds at a
+  time. A program that waits (`fsync`, `sync`) waits for the disk without the
+  kernel lock: the commit goes on in steps (journal, flush, commit block,
+  flush), and other programs run meanwhile. Blocks that a commit gives back
+  are used again only after it has ended.
 * **Copy-on-write file data (files below 1 MiB).** Changed data blocks go
   to newly allocated blocks; the old blocks are freed only when the
   transaction commits. If the power fails before the commit, the old metadata
   still points at intact old data: after a crash such a file is either
   entirely old or entirely new. The journal is replayed at the next mount
-  (`dmesg | grep ext3`).
+  (`dmesg | grep ext4`).
 * **Page cache (files of 1 MiB and more).** Large files are not held in
   memory as a whole: they are page-cache objects. A page is read from disk
   when it is first touched (sequential reads fetch 128 KiB at once), written

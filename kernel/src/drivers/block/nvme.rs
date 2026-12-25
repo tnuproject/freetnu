@@ -39,6 +39,27 @@ impl Queue {
         self.cq.slice_mut(0, c).fill(0);
         (self.tail, self.head, self.phase, self.cid) = (0, 0, 1, 0);
     }
+    /// Give the drive a command; `next` tells when it has ended.
+    fn push(&mut self, mut cmd: [u32; 16], cid: u16) {
+        cmd[0] = (cmd[0] & 0xFFFF) | (cid as u32) << 16;
+        unsafe {
+            let e = self.sq.at::<u32>(self.tail as usize * 64);
+            for i in 0..16 { write_volatile(e.add(i), cmd[i]); }
+        }
+        self.tail = (self.tail + 1) % QD;
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        w32(self.sq_db, self.tail as u32);
+    }
+    /// The next command that has ended, and its status (0: well).
+    fn next(&mut self) -> Option<(u16, u16)> {
+        let dw3 = unsafe { read_volatile(self.cq.at::<u32>(self.head as usize * 16).add(3)) };
+        if (dw3 >> 16) & 1 != self.phase { return None; }
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        self.head = (self.head + 1) % QD;
+        if self.head == 0 { self.phase ^= 1; }
+        w32(self.cq_db, self.head as u32);
+        Some((dw3 as u16, ((dw3 >> 17) & 0x7FF) as u16))
+    }
     /// Submit and poll for the completion; returns the status field (0 = success) and dword 0.
     fn submit(&mut self, mut cmd: [u32; 16], ms: u64) -> Option<(u16, u32)> {
         self.cid = self.cid.wrapping_add(1);
@@ -69,7 +90,11 @@ impl Queue {
     }
 }
 
-pub struct Ctrl { admin: Queue, io: Queue, buf: Dma, prp: Dma, max_xfer: usize, mmio: u64, to_ms: u64, pci: PciDevice, off: bool }
+/// Commands under way at the same time: one read, and writes and flushes.
+const LANES: usize = 5;
+struct Lane { buf: Dma, prp: Dma, cid: u16, busy: bool, later: bool, status: u16, op: u8, nsid: u32, lba: u64, n: u64, at: u64 }
+
+pub struct Ctrl { admin: Queue, io: Queue, buf: Dma, lanes: alloc::vec::Vec<Lane>, turn: u64, failed: bool, max_xfer: usize, mmio: u64, to_ms: u64, pci: PciDevice, off: bool }
 unsafe impl Send for Ctrl {}
 
 pub struct NvmeNs { ctrl: Arc<Mutex<Ctrl>>, nsid: u32, sectors: u64, ss: usize, model: String, serial: String }
@@ -112,6 +137,7 @@ impl Ctrl {
     fn stop(&mut self) {
         if self.off { return; }
         self.off = true;
+        self.finish();
         let m = self.mmio;
         w32(m + 0x14, r32(m + 0x14) & !(3 << 14) | 1 << 14);
         if !wait(|| r32(m + 0x1C) >> 2 & 3 == 2, 5000) { crate::klog!("nvme: no answer to the shutdown"); }
@@ -141,7 +167,11 @@ unsafe fn attach(d: &PciDevice) {
     let Some(mut admin) = Queue::new(mmio, 0, dstrd) else { return };
     if !enable_ctrl(d, mmio, to_ms, &admin) { return; }
     let Some(buf) = Dma::new(XFER) else { return };
-    let Some(prp) = Dma::new(4096) else { return };
+    let mut lanes = alloc::vec::Vec::new();
+    for _ in 0..LANES {
+        let (Some(buf), Some(prp)) = (Dma::new(XFER), Dma::new(4096)) else { return };
+        lanes.push(Lane { buf, prp, cid: 0, busy: false, later: false, status: 0, op: 0, nsid: 0, lba: 0, n: 0, at: 0 });
+    }
     // identify controller
     let mut c = [0u32; 16];
     c[0] = 0x06; c[6] = buf.phys as u32; c[7] = (buf.phys >> 32) as u32; c[10] = 1;
@@ -156,7 +186,7 @@ unsafe fn attach(d: &PciDevice) {
     // I/O queues (qid 1)
     let Some(io) = Queue::new(mmio, 1, dstrd) else { return };
     if !io_queues(&mut admin, &io) { return; }
-    let ctrl = Arc::new(Mutex::new(Ctrl { admin, io, buf, prp, max_xfer, mmio, to_ms, pci: *d, off: false }));
+    let ctrl = Arc::new(Mutex::new(Ctrl { admin, io, buf, lanes, turn: 0, failed: false, max_xfer, mmio, to_ms, pci: *d, off: false }));
     for nsid in 1..=nn.min(8) {
         let mut g = ctrl.lock();
         let mut c = [0u32; 16];
@@ -174,29 +204,74 @@ unsafe fn attach(d: &PciDevice) {
     }
 }
 
-impl NvmeNs {
-    fn rw(&mut self, lba: u64, n: usize, write: bool) -> bool {
-        let mut g = self.ctrl.lock();
-        let bytes = n * self.ss;
-        let pages = (bytes + 4095) / 4096;
-        let phys = g.buf.phys;
-        let prp2 = if pages <= 1 { 0 } else if pages == 2 { phys + 4096 } else {
-            let l = g.prp.at::<u64>(0);
-            for i in 1..pages { unsafe { write_volatile(l.add(i - 1), phys + 4096 * i as u64); } }
-            g.prp.phys
-        };
-        let mut c = [0u32; 16];
-        c[0] = if write { 0x01 } else { 0x02 };
-        c[1] = self.nsid;
-        c[6] = phys as u32; c[7] = (phys >> 32) as u32;
-        c[8] = prp2 as u32; c[9] = (prp2 >> 32) as u32;
-        c[10] = lba as u32; c[11] = (lba >> 32) as u32;
-        c[12] = (n as u32 - 1) & 0xFFFF;
-        match g.io.submit(c, 8000) {
-            Some((0, _)) => true,
-            r => { crate::klog!("nvme: {} lba {} x{} failed ({:?})", if write { "write" } else { "read" }, lba, n, r.map(|x| x.0)); false }
+impl Ctrl {
+    /// Take every completion there is.
+    fn reap(&mut self) {
+        while let Some((cid, status)) = self.io.next() {
+            let Some(l) = self.lanes.get_mut((cid & 7) as usize) else { continue };
+            if l.busy && l.cid == cid { l.busy = false; l.status = status; if l.later { self.report((cid & 7) as usize); } }
         }
     }
+    /// A command nobody waited for has ended.
+    fn report(&mut self, k: usize) {
+        let l = &mut self.lanes[k];
+        l.later = false;
+        if l.status == 0 { return; }
+        crate::klog!("nvme: {} lba {} x{} failed (status {:#x})", if l.op == 0 { "flush" } else { "write" }, l.lba, l.n, l.status);
+        self.failed = true;
+    }
+    fn wait(&mut self, k: usize) {
+        let start = pit::uptime_us();
+        loop {
+            self.reap();
+            if !self.lanes[k].busy { return; }
+            if pit::uptime_us() - start > 8_000_000 { break; }
+            core::hint::spin_loop();
+        }
+        let l = &mut self.lanes[k];
+        (l.busy, l.status) = (false, 0xFFFF);
+        if l.later { self.report(k); }
+    }
+    /// Commands for the same sectors: one after the other.
+    fn clear_of(&mut self, nsid: u32, lba: u64, n: u64) {
+        for k in 0..LANES {
+            let l = &self.lanes[k];
+            if l.busy && l.op != 0 && l.nsid == nsid && l.lba < lba + n && lba < l.lba + l.n { self.wait(k); }
+        }
+    }
+    /// A lane for a write or a flush (the first one is for reads).
+    fn lane(&mut self) -> usize {
+        self.reap();
+        if let Some(k) = (1..LANES).find(|&k| !self.lanes[k].busy) { return k; }
+        let k = (1..LANES).min_by_key(|&k| self.lanes[k].at).unwrap();
+        self.wait(k);
+        k
+    }
+    fn send(&mut self, k: usize, nsid: u32, op: u8, lba: u64, n: usize, bytes: usize, later: bool) {
+        self.turn += 1;
+        let l = &mut self.lanes[k];
+        let mut c = [0u32; 16];
+        c[0] = op as u32;
+        c[1] = nsid;
+        if n > 0 {
+            let pages = (bytes + 4095) / 4096;
+            let phys = l.buf.phys;
+            let prp2 = if pages <= 1 { 0 } else if pages == 2 { phys + 4096 } else {
+                let p = l.prp.at::<u64>(0);
+                for i in 1..pages { unsafe { write_volatile(p.add(i - 1), phys + 4096 * i as u64); } }
+                l.prp.phys
+            };
+            c[6] = phys as u32; c[7] = (phys >> 32) as u32;
+            c[8] = prp2 as u32; c[9] = (prp2 >> 32) as u32;
+            c[10] = lba as u32; c[11] = (lba >> 32) as u32;
+            c[12] = (n as u32 - 1) & 0xFFFF;
+        }
+        l.cid = (l.cid.wrapping_add(8) & !7) | k as u16;
+        (l.busy, l.later, l.op, l.nsid, l.lba, l.n, l.at) = (true, later, op, nsid, lba, n as u64, self.turn);
+        let cid = l.cid;
+        self.io.push(c, cid);
+    }
+    fn finish(&mut self) { for k in 1..LANES { if self.lanes[k].busy { self.wait(k); } } }
 }
 
 impl Disk for NvmeNs {
@@ -208,22 +283,46 @@ impl Disk for NvmeNs {
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> bool {
         let n = buf.len() / self.ss;
         if n == 0 || lba + n as u64 > self.sectors { return false; }
-        if !self.rw(lba, n, false) { return false; }
-        buf[..n * self.ss].copy_from_slice(self.ctrl.lock().buf.slice(0, n * self.ss));
+        let mut g = self.ctrl.lock();
+        g.clear_of(self.nsid, lba, n as u64);
+        g.send(0, self.nsid, 2, lba, n, n * self.ss, false);
+        g.wait(0);
+        let l = &g.lanes[0];
+        if l.status != 0 { crate::klog!("nvme: read lba {} x{} failed (status {:#x})", lba, n, l.status); return false; }
+        buf[..n * self.ss].copy_from_slice(l.buf.slice(0, n * self.ss));
         true
     }
     fn write(&mut self, lba: u64, buf: &[u8]) -> bool {
+        if !self.begin_write(lba, buf) { return false; }
+        self.finish();
+        !self.failed()
+    }
+    fn begin_write(&mut self, lba: u64, buf: &[u8]) -> bool {
         let n = buf.len() / self.ss;
         if n == 0 || lba + n as u64 > self.sectors { return false; }
-        self.ctrl.lock().buf.slice_mut(0, n * self.ss).copy_from_slice(&buf[..n * self.ss]);
-        self.rw(lba, n, true)
-    }
-    fn flush(&mut self) -> bool {
         let mut g = self.ctrl.lock();
-        let mut c = [0u32; 16];
-        c[0] = 0x00; c[1] = self.nsid;
-        matches!(g.io.submit(c, 8000), Some((0, _)))
+        g.clear_of(self.nsid, lba, n as u64);
+        let k = g.lane();
+        g.lanes[k].buf.slice_mut(0, n * self.ss).copy_from_slice(&buf[..n * self.ss]);
+        g.send(k, self.nsid, 1, lba, n, n * self.ss, true);
+        true
     }
+    fn flush(&mut self) -> bool { self.begin_flush(); self.finish(); !self.failed() }
+    fn begin_flush(&mut self) -> bool {
+        let mut g = self.ctrl.lock();
+        g.finish(); // (a flush is only for the writes that have ended)
+        let k = g.lane();
+        g.send(k, self.nsid, 0, 0, 0, 0, true);
+        true
+    }
+    fn poll(&mut self) -> (bool, bool) {
+        let mut g = self.ctrl.lock();
+        g.reap();
+        let now = |op: u8| g.lanes[1..].iter().any(|l| l.busy && l.op == op);
+        (now(1), now(0))
+    }
+    fn finish(&mut self) { self.ctrl.lock().finish(); }
+    fn failed(&mut self) -> bool { core::mem::take(&mut self.ctrl.lock().failed) }
     fn model(&self) -> String { self.model.clone() }
     fn serial(&self) -> String { self.serial.clone() }
     fn kind(&self) -> &'static str { "NVMe" }

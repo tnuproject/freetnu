@@ -1,0 +1,19 @@
+# The journal of an ext4 disk is empty again when nobody writes, at a remount
+# read-only and at an unmount, also when the disk stays mounted elsewhere.
+# QEMU: -drive file=EXT4.img,format=raw,if=ide,index=1   (a fresh mkfs.ext4)
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND rec() { dd if=/dev/sda bs=1 skip=1120 count=1 2>/dev/null | od -An -tu1 | awk '{print int($1/4)%2}'; }; mkdir -p /a /b; mount /dev/sda /a; echo ST"ART"=$(rec)\n
+WAIT START=0
+SEND echo one > /a/one; sync; echo WR"ITTEN"=$(rec)\n
+WAIT WRITTEN=1
+SEND sleep 20; echo ID"LE"=$(rec)\n
+WAIT IDLE=0
+SEND echo two > /a/two; sync; mount -o remount,ro /a; echo R"O"=$(rec)\n
+WAIT RO=0
+SEND mount -o remount,rw /a; mount --bind /a /b; echo three > /a/three; umount /a; echo UM"OUNT"=$(rec); echo $(cat /b/one /b/two /b/three) EN"D"\n
+WAIT UMOUNT=0
+WAIT one two three END

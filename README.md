@@ -258,7 +258,8 @@ are still simpler than Linux's:
 
 - **One big kernel lock.** All CPUs run programs, but kernel code runs under
   one lock, so system-call-heavy workloads scale less well than on Linux.
-  NVMe, AHCI and VirtIO disk I/O is still synchronous (polled) inside that lock.
+  Writing to NVMe and SATA disks no longer holds the lock; reading, and VirtIO
+  and USB disks, still do.
 - **Suspend.** To RAM (S3) where the firmware has it, else to idle with every
   device in its lowest state (D3). Tested in virtual machines; how much a real
   laptop saves is written to `dmesg` after each sleep (`PM: awake after …`) and
@@ -268,7 +269,8 @@ are still simpler than Linux's:
   met a real card. NVIDIA's drivers load, but no real card has been seen to start,
   and they cannot share pictures with another GPU yet. **Safe graphics** in the
   boot menu does without them.
-- **Disks.** No LUKS, no LVM, no Btrfs or XFS. NTFS is new: it was tested with
+- **Disks.** LUKS and LVM work for data disks, not yet for the system itself, and
+  LVM without mirrors, snapshots and thin volumes. No Btrfs or XFS. NTFS is new: it was tested with
   volumes made by `mkntfs`, not yet with a disk that Windows has used.
 - **Devices.** No headset microphones or file transfer over Bluetooth, no USB audio yet.
 - **Wi-Fi.** WPA3 is missing, and so are the newest Realtek and Qualcomm chips.

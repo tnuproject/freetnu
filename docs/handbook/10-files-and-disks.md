@@ -47,6 +47,33 @@ If programs need more memory than the computer has, add swap space:
     sudo swapon /swapfile
     echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 
+### Encrypted disks
+
+LUKS works with the tools you know from Linux:
+
+    sudo tpkg install cryptsetup e2fsprogs
+    sudo cryptsetup luksFormat /dev/sdX1        # deletes what is on it
+    sudo cryptsetup open /dev/sdX1 private
+    sudo mke2fs -t ext4 /dev/mapper/private
+    sudo mount /dev/mapper/private /mnt
+
+`umount` it and run `sudo cryptsetup close private` to lock it. To have it
+opened at every start, list it in `/etc/crypttab` (`man cryptdisks`); one with a
+password is opened with `sudo cryptdisks start`. The ciphers are AES-XTS and
+AES-CBC. The system itself cannot be on an encrypted disk yet.
+
+### Volumes with LVM
+
+    sudo tpkg install lvm2 e2fsprogs e2fsprogs-extra
+    sudo vgcreate box /dev/sdX1 /dev/sdY1       # deletes what is on them
+    sudo lvcreate -L 200G -n data box
+    sudo mke2fs -t ext4 /dev/box/data
+
+`vgextend`, `lvextend` and `resize2fs` make it larger later (unmount it first).
+Linear and striped volumes work; mirrors, RAID, snapshots and thin volumes do
+not. LVM's volumes are ready after every start. The system itself cannot be on
+one.
+
 `dd` copies whole disks: `sudo dd if=image.iso of=/dev/sdX bs=4M
 status=progress`. It overwrites its target without a question.
 

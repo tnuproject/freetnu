@@ -55,6 +55,9 @@ pub struct Disk {
     /// Directories whose contents could not be read: never rewritten.
     broken: Mutex<BTreeSet<u64>>,
     saved_gen: AtomicU64,
+    /// There are files that have a place on the disk, but no directory names
+    /// them there yet: no commit now without the directories.
+    loose: core::sync::atomic::AtomicBool,
     last_err: AtomicU64,
     sync: Mutex<()>,
     /// Size of `icache` at which it is cleaned up.
@@ -478,6 +481,50 @@ fn sync_changed(fs: &mut dyn DiskFs, what: What, cx: &mut Ctx) -> bool {
     true
 }
 
+/// Before a sync: contents of files that changed, new ones too, for as long as
+/// `until` (uptime in us) allows. Then the sync itself has little to do but
+/// the directories. Returns whether it stopped with work left.
+fn ahead(fs: &mut dyn DiskFs, only: Option<&Arc<Node>>, until: u64, cx: &mut Ctx) -> bool {
+    let id = cx.d.id;
+    let list: Vec<Arc<Node>> = CHANGED.lock().iter().filter(|(v, _)| *v == id).filter_map(|(_, n)| n.upgrade()).collect();
+    let mut some = false;
+    let mut leaf = |fs: &mut dyn DiskFs, n: &Arc<Node>, up: u32, cx: &mut Ctx| {
+        { let g = n.inner.lock(); if g.ver == g.saved_ver && g.disk != 0 || !g.on_disk || g.nlink == 0 { return false; }
+          // (as `What::Node`)
+          if only.is_some_and(|m| !Arc::ptr_eq(m, n)) && matches!(&g.kind, Kind::Shm(o) if o.key() != 0) { return false; } }
+        if some && crate::arch::pit::uptime_us() >= until { return true; }
+        some = true;
+        sync_leaf(fs, n, up, PIECE, cx);
+        n.inner.lock().list();
+        false
+    };
+    let mut dirs: Vec<Arc<Node>> = Vec::new();
+    for n in &list {
+        let (dir, ino) = { let g = n.inner.lock(); (matches!(g.kind, Kind::Dir(_)), g.disk) };
+        // (new files and directories come below, from the directory they are in)
+        if ino == 0 { continue; }
+        if dir { dirs.push(n.clone()); } else if leaf(fs, n, 0, cx) { return true; }
+    }
+    let mut new: BTreeSet<u32> = BTreeSet::new();
+    while let Some(n) = dirs.pop() {
+        let (ino, look) = { let g = n.inner.lock(); (g.disk, g.loaded && g.ver != g.saved_ver && g.on_disk && g.nlink != 0) };
+        if !look || cx.d.broken.lock().contains(&n.ino) { continue; }
+        if !new.insert(ino) { continue; }
+        for (name, c) in vfs::entries(&n) {
+            let Some(c) = disk_child(&n, &name, &c) else { continue };
+            let (dir, disk, mode) = { let g = c.inner.lock(); (matches!(g.kind, Kind::Dir(_)), g.disk, g.mode) };
+            if disk != 0 { continue; }
+            cx.d.loose.store(true, Ordering::Relaxed);
+            if !dir { if leaf(fs, &c, ino, cx) { return true; } continue; }
+            match fs.alloc_inode(S_IFDIR | (mode & 0o7777) as u16, ino) {
+                Ok(k) => { let mut g = c.inner.lock(); g.disk = k; g.saved_ver = 0; g.list(); drop(g); cx.d.icache.lock().insert(k, Arc::downgrade(&c)); dirs.push(c.clone()); }
+                Err(e) => { cx.err = Some(e); return false; }
+            }
+        }
+    }
+    false
+}
+
 /// `sync.check` on the command line: is everything on the disk after a sync?
 /// Looks through the whole tree, as writing back once did.
 fn check(d: &Disk) {
@@ -626,8 +673,16 @@ impl Disk {
     fn name(&self) -> String { self.fs.try_lock().map_or_else(|| String::from("disk"), |f| block::name(f.dev())) }
 
     /// Write every change since the last sync to the disk as one transaction.
-    pub fn sync(&self) -> i64 { self.write(What::All) }
+    pub fn sync(&self) -> i64 { let r = self.write(What::All); if r == 0 { self.finish() } else { r } }
 
+    /// The commit under way, to its end.
+    fn finish(&self) -> i64 {
+        let r = self.fs.lock().finish();
+        if r.is_err() { self.saved_gen.store(0, Ordering::Relaxed); return -5; }
+        0
+    }
+
+    /// Write changes, and begin a commit of them.
     pub fn write(&self, what: What) -> i64 {
         let _l = self.sync.lock();
         let gen = super::persist::GEN.load(Ordering::Relaxed);
@@ -637,8 +692,12 @@ impl Disk {
         if fs.read_only() { return 0; }
         let dev = block::name(fs.dev());
         let mut cx = Ctx { d: self, err: None, files: 0, dirs: 0 };
-        let some = sync_changed(fs, what, &mut cx);
-        if matches!(what, What::Pages(_)) && cx.err.is_none() && fs.pending() < 8 << 20 { return 0; }
+        let mut some = sync_changed(fs, what, &mut cx);
+        if matches!(what, What::Pages(_)) && cx.err.is_none() {
+            if fs.pending() < 8 << 20 { return 0; }
+            if self.loose.load(Ordering::Relaxed) { some |= sync_changed(fs, What::All, &mut cx); }
+        }
+        self.loose.store(false, Ordering::Relaxed);
         // inodes nobody references any more
         let mut gone: Vec<u32> = core::mem::take(&mut *self.free_inos.lock());
         self.orphans.lock().retain(|n| {
@@ -654,7 +713,7 @@ impl Disk {
         for ino in gone { if let Err(e) = fs.free_inode(ino) { cx.err = Some(e); } }
         // the data just written is clean now: make room for the commit if needed
         if (crate::mm::pmm::available() as usize * 4096) < (16 << 20) + fs.pending() / 8 { evict(true, &mut 0); }
-        let res = fs.commit();
+        let res = fs.begin();
         let err = cx.err;
         drop(guard);
         {
@@ -691,6 +750,15 @@ impl Disk {
         n.inner.lock().list();
     }
 
+    /// Write contents of changed files for a few milliseconds; is there more?
+    fn ahead(&self, only: Option<&Arc<Node>>) -> bool {
+        let _l = self.sync.lock();
+        let mut guard = self.fs.lock();
+        if guard.read_only() || self.root.lock().is_none() { return false; }
+        let mut cx = Ctx { d: self, err: None, files: 0, dirs: 0 };
+        ahead(guard.as_mut(), only, crate::arch::pit::uptime_us() + 3000, &mut cx) && cx.err.is_none()
+    }
+
     /// Has anything changed since the last sync?
     pub fn dirty(&self) -> bool { super::persist::GEN.load(Ordering::Relaxed) != self.saved_gen.load(Ordering::Relaxed) }
     pub fn space(&self) -> Space { self.fs.lock().space() }
@@ -698,10 +766,17 @@ impl Disk {
     pub fn describe(&self) -> String { self.fs.lock().describe() }
     pub fn read_only(&self) -> bool { self.fs.lock().read_only() }
 
+    /// Everything in its place on the disk, for whoever reads it next.
+    pub fn settle(&self) {
+        let mut fs = self.fs.lock();
+        if let Err(e) = fs.settle() { crate::klog!("\x1b[31m{}: {}\x1b[0m", block::name(fs.dev()), e); }
+    }
+
     /// The last mount of it is gone.
     pub fn close(&self) {
         DISKS.lock().retain(|d| d.id != self.id);
         *self.root.lock() = None;
+        self.settle();
     }
 }
 
@@ -712,7 +787,7 @@ pub fn open(id: u16, mut fs: Box<dyn DiskFs>) -> Result<(Arc<Disk>, Arc<Node>), 
     let root = node_for(id, &icache, fs.as_mut(), ino)?;
     let d = Arc::new(Disk { id, fs: Mutex::new(fs), root: Mutex::new(Some(root.clone())), icache, orphans: Mutex::new(Vec::new()),
         free_inos: Mutex::new(Vec::new()), hidden: Mutex::new(BTreeMap::new()), broken: Mutex::new(BTreeSet::new()),
-        saved_gen: AtomicU64::new(super::persist::GEN.load(Ordering::Relaxed)), last_err: AtomicU64::new(0), sync: Mutex::new(()), icache_max: core::sync::atomic::AtomicUsize::new(1024) });
+        saved_gen: AtomicU64::new(super::persist::GEN.load(Ordering::Relaxed)), last_err: AtomicU64::new(0), loose: core::sync::atomic::AtomicBool::new(false), sync: Mutex::new(()), icache_max: core::sync::atomic::AtomicUsize::new(1024) });
     DISKS.lock().push(d.clone());
     Ok((d, root))
 }
@@ -725,11 +800,23 @@ pub fn sync() -> i64 {
     r
 }
 
+/// Disks where nothing changes put things in their place (at every sync).
+pub fn idle() {
+    let l: Vec<Arc<Disk>> = DISKS.lock().clone();
+    for d in l { if !d.dirty() { let mut fs = d.fs.lock(); if let Err(e) = fs.idle() { crate::klog!("\x1b[31m{}: {}\x1b[0m", block::name(fs.dev()), e); } } }
+}
+
+/// The computer is about to go off, after the last sync.
+pub fn settle() {
+    let l: Vec<Arc<Disk>> = DISKS.lock().clone();
+    for d in l { d.settle(); }
+}
+
 /// Too much waits in memory. Some of it is written and the program that
 /// writes goes on; all of it at once would hold up everybody.
 pub fn sync_disks() {
     let l: Vec<Arc<Disk>> = DISKS.lock().clone();
-    for d in l { d.write(What::Pages(PIECE)); }
+    for d in l { if !d.ahead(None) || d.fs.lock().pending() >= 8 << 20 { d.write(What::Pages(PIECE)); } }
 }
 
 /// Pages of files written before others get their turn at the kernel (512 KiB).
@@ -743,7 +830,11 @@ pub fn piece(n: Option<&Arc<Node>>) -> bool {
         Some(n) => { let g = n.inner.lock(); (match &g.kind { Kind::Shm(o) if g.on_disk && g.disk != 0 => o.dirty_pages(), _ => 0 }, Some(g.vol)) }
         None => (shm::DIRTY.load(Ordering::Relaxed), None),
     };
-    if dirty <= 2 * PIECE { return false; }
+    // (this file first, if it is a large one)
+    if n.is_none() || dirty <= 2 * PIECE {
+        if disk(vol.unwrap_or(0)).is_some_and(|d| d.ahead(n)) { return true; }
+        if dirty <= 2 * PIECE { return false; }
+    }
     let l: Vec<Arc<Disk>> = DISKS.lock().iter().filter(|d| vol.is_none_or(|v| v == d.id)).cloned().collect();
     match n {
         Some(n) => { for d in l { d.write_part(n); } }
@@ -755,14 +846,51 @@ pub fn piece(n: Option<&Arc<Node>>) -> bool {
 
 /// fsync: this file, or this directory with what is in it.
 pub fn sync_node(n: &Arc<Node>) -> i64 {
-    let vol = {
+    let r = begin_node(n);
+    if r != 0 { return r; }
+    let vol = n.inner.lock().vol;
+    disk(vol).map_or(0, |d| d.finish())
+}
+
+fn begin_node(n: &Arc<Node>) -> i64 {
+    let (vol, clean) = {
         let g = n.inner.lock();
         if !g.on_disk { return 0; }
-        if g.disk != 0 && g.ver == g.saved_ver && !matches!(&g.kind, Kind::Shm(o) if o.has_dirty()) { return 0; }
-        g.vol
+        (g.vol, g.disk != 0 && g.ver == g.saved_ver && !matches!(&g.kind, Kind::Shm(o) if o.has_dirty()))
     };
-    disk(vol).map_or(0, |d| d.write(What::Node(n)))
+    let Some(d) = disk(vol) else { return 0 };
+    if clean {
+        // written, by a sync that is not at its end: where it is on the disk
+        // may be known only in memory. (Never a commit without the
+        // directories: see `loose`.)
+        if d.fs.lock().pending() == 0 { return 0; }
+    }
+    d.write(What::Node(n))
 }
+
+/// Begin to save this file, or everything on the installed root. Ok(0): there
+/// is nothing to wait for; else what `landed` asks for.
+pub fn begin(n: Option<&Arc<Node>>) -> Result<u64, i64> {
+    let vol = n.map_or(0, |n| n.inner.lock().vol);
+    let Some(d) = disk(vol) else { return Ok(0) };
+    let r = match n { Some(n) => begin_node(n), None if d.dirty() => d.write(What::All), None => 0 };
+    if r != 0 { return Err(r); }
+    // (what was written before may be in one that has not ended)
+    let (number, under_way) = d.fs.lock().last();
+    Ok(if under_way { number } else { 0 })
+}
+
+/// Has that commit ended? None: not yet.
+pub fn landed(vol: u16, number: u64) -> Option<i64> {
+    let Some(d) = disk(vol) else { return Some(0) };
+    let r = d.fs.lock().step(number)?;
+    if r.is_err() { d.saved_gen.store(0, Ordering::Relaxed); return Some(-5); }
+    if vol == 0 { trim(); }
+    Some(0)
+}
+
+/// Is the disk still busy with what was written to this file system?
+pub fn busy(vol: u16) -> bool { disk(vol).is_some_and(|d| { let dev = d.fs.lock().dev(); block::busy(dev) }) }
 
 /// msync of a mapped file.
 pub fn sync_object(o: &ShmObj) -> i64 {
@@ -1050,6 +1178,7 @@ fn format_with(dev: usize, img: &[u8]) -> Result<(usize, u64), &'static str> {
     let mut fs = Fs::mount(dev)?;
     let r = populate(&mut fs, img)?;
     fs.commit()?;
+    fs.settle()?;
     Ok(r)
 }
 

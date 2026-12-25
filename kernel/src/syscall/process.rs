@@ -583,6 +583,7 @@ fn sys_reboot(m1: u64, m2: u64, cmd: u64) -> i64 {
     if matches!(cmd, 0x01234567 | 0x4321FEDC | 0xCDEF0123) {
         if crate::fs::persist::ROOTDEV.lock().is_some() { crate::klog!("persist: saving the root filesystem"); }
         let _ = crate::fs::persist::sync(true);
+        crate::fs::diskroot::settle();
         crate::drivers::block::flush_all();
         crate::drivers::console::sync();
     }

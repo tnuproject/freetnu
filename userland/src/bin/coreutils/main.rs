@@ -34,7 +34,7 @@ const UTILS: &[(&str, Util)] = &[
     ("expr", expr), ("false", |_| 1), ("fetch", fetch), ("file", compare::file), ("find", find::main), ("free", free), ("grep", grep),
     ("groups", groups), ("head", head), ("hexdump", compare::hexdump), ("hd", compare::hexdump), ("hostname", hostname), ("id", id), ("kill", kill),
     ("killall", killall), ("less", more), ("ln", copy::ln), ("loadkeys", loadkeys), ("kbdmap", kbdmap), ("tzsetup", tzsetup), ("getfattr", getfattr), ("setfattr", setfattr), ("getfacl", getfacl), ("setfacl", setfacl), ("logname", whoami), ("ls", files::ls),
-    ("lsblk", lsblk), ("pgrep", pgrep), ("pkill", pgrep), ("egrep", grep), ("lspci", lspci), ("mkdir", files::mkdir), ("mktemp", mktemp), ("more", more), ("mount", mount::mount), ("mkswap", swap::mkswap), ("swapon", swap::swapon), ("swapoff", swap::swapoff),
+    ("lsblk", lsblk), ("pgrep", pgrep), ("pkill", pgrep), ("egrep", grep), ("lspci", lspci), ("mkdir", files::mkdir), ("mktemp", mktemp), ("more", more), ("mount", mount::mount), ("mkswap", swap::mkswap), ("swapon", swap::swapon), ("cryptdisks", swap::cryptdisks), ("swapoff", swap::swapoff),
     ("mv", copy::mv), ("nl", compare::nl), ("nproc", extra::nproc), ("printenv", printenv), ("printf", printf),
     ("ps", ps), ("pwd", |_| { println!("{}", sys::getcwd()); 0 }), ("readlink", readlink), ("realpath", realpath),
     ("reset", |_| { print!("\x1bc"); term::cooked(); 0 }), ("rev", rev), ("rm", files::rm), ("rmdir", files::rmdir), ("seq", seq),
@@ -729,6 +729,8 @@ fn fstype(dev: &str) -> String {
     if &b[3..11] == b"EXFAT   " { return String::from("exfat"); }
     if &b[82..87] == b"FAT32" || &b[54..59] == b"FAT16" || &b[54..59] == b"FAT12" { return String::from("vfat"); }
     if &b[4086..4096] == b"SWAPSPACE2" { return String::from("swap"); }
+    if &b[..6] == b"LUKS\xba\xbe" { return String::from("crypto_LUKS"); }
+    if &b[512..520] == b"LABELONE" { return String::from("LVM2_member"); }
     if &b[0..4] == b"FTRI" || &b[0..8] == b"FREETNU\0" { return String::from("tnuroot"); }
     if ni == 8 && &iso[..5] == b"CD001" { return String::from("iso9660"); }
     if le16(510) == 0xAA55 && &b[512..520] == b"EFI PART" { return String::new(); }

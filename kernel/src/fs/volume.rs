@@ -89,7 +89,7 @@ pub fn mount(dev: usize, target: &str, fstype: &str, opts: Opts) -> Result<(Arc<
     let want_ext = matches!(fstype, "ext2" | "ext3" | "ext4");
     let want_ntfs = matches!(fstype, "ntfs" | "ntfs3" | "ntfs-3g");
     if !(want_fat || want_ext || want_ntfs || fstype.is_empty() || fstype == "auto" || fstype == "none") { return Err(-19); }
-    if crate::mm::swap::uses_all(dev) { return Err(-16); }
+    if crate::mm::swap::uses_all(dev) || block::dm::holds(dev) { return Err(-16); }
     if let Some(v) = VOLS.lock().iter().find(|v| v.dev == dev) {
         let (fat, ntfs) = (matches!(v.be, Backend::Fat(_)), v.fstype == "ntfs");
         let ro = opts.ro || matches!(&v.be, Backend::Disk(d) if d.read_only());
@@ -203,7 +203,13 @@ pub fn device_gone(devs: &[usize]) {
 /// disk out now, whoever else still has it mounted.
 pub fn flush(vol: u16) {
     let mut vols = VOLS.lock();
-    if let Some(v) = vols.iter_mut().find(|v| v.id == vol) { write_back(v); }
+    if let Some(v) = vols.iter_mut().find(|v| v.id == vol) { write_back(v); settle(v); }
+}
+
+/// Nothing is left in the journal: any system reads the disk as it is.
+fn settle(v: &Vol) {
+    if v.broken || v.opts.ro { return; }
+    if let Backend::Disk(d) = &v.be { if !d.read_only() { d.settle(); } }
 }
 
 fn write_back(v: &mut Vol) {
@@ -230,6 +236,7 @@ pub fn remount(vol: u16, ro: bool) -> Result<(), i64> {
     if v.opts.ro == ro { return Ok(()); }
     if !ro { if matches!(&v.be, Backend::Disk(d) if d.read_only()) || block::read_only(v.dev) { return Err(-30); } }
     else if let Err(e) = sync_vol(v) { crate::klog!("\x1b[31mremount: {}: {}\x1b[0m", v.target, e); return Err(-5); }
+    if ro { settle(v); }
     v.opts.ro = ro;
     Ok(())
 }
