@@ -75,6 +75,10 @@ pub const FT_UNKNOWN: u8 = 0;
 pub const FT_REG: u8 = 1;
 pub const FT_DIR: u8 = 2;
 pub const FT_SYMLINK: u8 = 7;
+pub const FT_CHR: u8 = 3;
+pub const FT_BLK: u8 = 4;
+pub const FT_FIFO: u8 = 5;
+pub const FT_SOCK: u8 = 6;
 
 const COMPAT_HAS_JOURNAL: u32 = 0x4;
 const COMPAT_SPARSE_SUPER2: u32 = 0x200;
@@ -1217,8 +1221,9 @@ impl Fs {
         let mut i = self.read_inode(ino)?;
         let dir = i.mode() & S_IFMT == S_IFDIR;
         if self.ro { return Err("read-only filesystem"); }
-        let fast_link = i.mode() & S_IFMT == S_IFLNK && self.data_blocks(&i) == 0;
-        if !fast_link { self.truncate(ino, &mut i, 0)?; }
+        // (the target of a short link, or a device's number: no blocks)
+        let bare = i.mode() & S_IFMT == S_IFLNK && self.data_blocks(&i) == 0 || !matches!(i.mode() & S_IFMT, S_IFLNK | S_IFREG | S_IFDIR);
+        if !bare { self.truncate(ino, &mut i, 0)?; }
         self.drop_xattr_block(&mut i)?;
         let mut z = Inode::new(self.isz);
         put32(&mut z.raw, 20, crate::time::now() as u32);
@@ -1334,6 +1339,23 @@ impl Fs {
             let mut d = self.read_file(ino)?; d.truncate(size); d
         };
         Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// The number of a device, major << 20 | minor: a short form where it fits,
+    /// as Linux keeps it.
+    pub fn read_dev(&mut self, ino: u32) -> R<u32> {
+        let i = self.read_inode(ino)?;
+        let (a, b) = (le32(&i.raw, 40), le32(&i.raw, 44));
+        Ok(if a != 0 { (a >> 8 & 0xFF) << 20 | a & 0xFF } else { (b >> 8 & 0xFFF) << 20 | b & 0xFF | (b >> 12 & 0xFFF00) })
+    }
+
+    pub fn write_dev(&mut self, ino: u32, dev: u32) -> R<()> {
+        if self.ro { return Err("read-only filesystem"); }
+        let mut i = self.read_inode(ino)?;
+        let (major, minor) = (dev >> 20, dev & 0xF_FFFF);
+        for b in &mut i.raw[40..100] { *b = 0; }
+        if major < 256 && minor < 256 { put32(&mut i.raw, 40, major << 8 | minor); } else { put32(&mut i.raw, 44, minor & 0xFF | major << 8 | (minor & 0xFFF00) << 12); }
+        self.write_inode(ino, &i)
     }
 
     pub fn write_link(&mut self, ino: u32, target: &str) -> R<()> {
@@ -1679,7 +1701,7 @@ impl Fs {
         }
         for e in out.iter_mut() {
             if e.2 == FT_UNKNOWN || e.2 > 7 {
-                e.2 = match self.read_inode(e.1)?.mode() & S_IFMT { S_IFDIR => FT_DIR, S_IFLNK => FT_SYMLINK, S_IFREG => FT_REG, _ => FT_UNKNOWN };
+                e.2 = match self.read_inode(e.1)?.mode() & S_IFMT { S_IFDIR => FT_DIR, S_IFLNK => FT_SYMLINK, S_IFREG => FT_REG, 0o020000 => FT_CHR, 0o060000 => FT_BLK, 0o010000 => FT_FIFO, 0o140000 => FT_SOCK, _ => FT_UNKNOWN };
             }
         }
         Ok(out)

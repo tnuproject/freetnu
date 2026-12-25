@@ -140,6 +140,7 @@ pub struct Stat {
 pub fn rdev_of(d: Device) -> u64 {
     let (maj, min) = match d {
         Device::Null => (1, 3), Device::Zero => (1, 5), Device::Full => (1, 7), Device::Random => (1, 8), Device::Urandom => (1, 9), Device::Kmsg => (1, 11),
+        Device::Tty => (5, 0), Device::Num(n, _) => ((n >> 20) as u64, (n & 0xF_FFFF) as u64),
         Device::Console => (5, 1), Device::Vt(n) => (4, n as u64 + 1), Device::Fb => (29, 0), Device::Kbd => (10, 150), Device::Tun => (10, 200), Device::Uhid => (10, 239), Device::Rfkill => (10, 242), Device::DmControl => (10, 236),
         Device::Blk(b) => return crate::drivers::block::rdev(b as usize),
         Device::BootFile(_) | Device::Attr(_) => return 0,
@@ -155,7 +156,7 @@ pub fn rdev_of(d: Device) -> u64 {
         Device::PtyM(i) => (128 + (i as u64 >> 8), i as u64 & 0xff),
         Device::Pts(i) => (136 + (i as u64 >> 8), i as u64 & 0xff),
     };
-    (maj << 8) | min
+    (min & 0xff) | maj << 8 | (min & 0xfff00) << 12
 }
 
 pub fn stat_node(n: &Node) -> Stat {
@@ -354,6 +355,13 @@ pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, h
         Err(e) => return e,
     };
     if matches!(node.inner.lock().kind, Kind::Socket(_)) && flags & O_PATH == 0 { return -6; } // ENXIO
+    // a device by its number: perhaps its driver has come since
+    let num = match node.inner.lock().kind { Kind::Dev(Device::Num(n, blk)) if flags & O_PATH == 0 => Some((n, blk)), _ => None };
+    if let Some((n, blk)) = num {
+        let d = Device::numbered(n, blk);
+        if matches!(d, Device::Num(..)) { return -6; }
+        node.inner.lock().kind = Kind::Dev(d);
+    }
     if flags & O_PATH == 0 { let ns = if let Kind::Ns(d) = &node.inner.lock().kind { Some(d.clone()) } else { None }; if let Some(d) = ns { return crate::fs::devfile::install(d, flags & file::O_CLOEXEC); } }
     let is_dir = node.is_dir();
     if flags & O_DIRECTORY != 0 && !is_dir { return ENOTDIR; }
@@ -388,14 +396,14 @@ pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, h
     let dev = if let Kind::Dev(d) = node.inner.lock().kind { Some(d) } else { None };
     let (node, path) = match dev {
         // /dev/tty is the caller's controlling terminal: a pty slave if it has one
-        Some(Device::Console) if path == "/dev/tty" => {
+        Some(Device::Tty) if flags & O_PATH == 0 => {
             let sid = proc::with_current(|p| p.sid);
             let p = match (crate::pty::ctty_of(sid), crate::tty::ctty_of(sid)) {
                 (Some(i), _) => Some(alloc::format!("/dev/pts/{}", i)),
                 (None, Some(v)) => Some(alloc::format!("/dev/tty{}", v + 1)),
                 _ => None,
             };
-            match p.and_then(|p| vfs::lookup(&p, true).ok().map(|n| (n, p))) { Some(x) => x, None if flags & O_PATH == 0 => return -6, None => (node, path) } // ENXIO
+            match p.and_then(|p| vfs::lookup(&p, true).ok().map(|n| (n, p))) { Some(x) => x, None => return -6 } // ENXIO
         }
         Some(Device::Ptmx) if flags & O_PATH == 0 => {
             let i = match crate::pty::alloc(uid) { Ok(i) => i, Err(e) => return e };
@@ -1239,25 +1247,15 @@ fn sys_mknodat(dirfd: i64, p: u64, mode: u32, rdev: u64) -> i64 {
         vfs::S_IFIFO => make(dirfd, p, Kind::Fifo(Arc::new(spin::Mutex::new(file::Pipe::new()))), mode & 0o7777 & !umask()),
         t @ (0o020000 | 0o060000) => {
             if !is_root() { return match upath_at(dirfd, p, false).and_then(|at| at.creatable()) { Ok(_) => EPERM, Err(e) => e }; }
-            let rdev = (rdev & 0xff) | (rdev >> 8 & 0xfff) << 8 | (rdev >> 12 & 0xfff00);
-            if rdev == 0 && t == vfs::S_IFCHR {
+            let n = ((rdev >> 8 & 0xfff) as u32) << 20 | (rdev & 0xff | rdev >> 12 & 0xfff00) as u32;
+            if n == 0 && t == vfs::S_IFCHR {
                 let (uid, gid) = creds();
                 return match upath_at(dirfd, p, false).and_then(|at| at.creatable()).and_then(|(d, n)| vfs::create_in(&d, &n, Kind::File(Vec::new()), 0, uid, gid)) { Ok(n) => { crate::fs::overlay::mark(&n); 0 } Err(e) => e };
             }
-            // the devices are the nodes of /dev: another name for one of them
-            fn find(n: &Arc<vfs::Node>, rdev: u64, blk: bool) -> Option<Device> {
-                let kids: Vec<Arc<vfs::Node>> = match n.inner.lock().kind {
-                    Kind::Dev(d) => return (matches!(d, Device::Blk(_)) == blk && rdev_of(d) == rdev).then_some(d),
-                    Kind::Dir(ref m) => m.values().cloned().collect(),
-                    _ => return None,
-                };
-                kids.iter().find_map(|k| find(k, rdev, blk))
-            }
-            match vfs::lookup("/dev", true).ok().and_then(|n| find(&n, rdev, t == 0o060000)) {
-                Some(d) if !crate::cgroup::may_use(d, 1) => EPERM,
-                Some(d) => make(dirfd, p, Kind::Dev(d), mode & 0o7777 & !umask()),
-                None => match upath_at(dirfd, p, false).and_then(|at| at.creatable()) { Ok(_) => -6, Err(e) => e },
-            }
+            // another name for a device; one nobody drives can have a node too
+            let d = Device::numbered(n, t == 0o060000);
+            if !crate::cgroup::may_use(d, 1) { return EPERM; }
+            make(dirfd, p, Kind::Dev(d), mode & 0o7777 & !umask())
         }
         _ => match upath_at(dirfd, p, false).and_then(|at| at.creatable()) { Ok(_) => EPERM, Err(e) => e },
     }

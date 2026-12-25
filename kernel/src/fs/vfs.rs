@@ -31,6 +31,10 @@ pub enum Device {
     Usb(u16),
     /// cameras, /dev/videoN (drivers::uvc)
     Video(u8),
+    /// /dev/tty: the terminal of whoever opens it
+    Tty,
+    /// a device there is no driver for: major << 20 | minor, block device
+    Num(u32, bool),
     /// /dev/gfxtest (drivers::gfxtest), only with the `gfxtest` boot option
     GfxTest }
 
@@ -166,7 +170,7 @@ impl Node {
         match self.inner.lock().kind {
             Kind::File(_) | Kind::Ns(_) | Kind::Proc(_) | Kind::Shm(_) => S_IFREG,
             Kind::Dir(_) => S_IFDIR,
-            Kind::Dev(Device::Blk(_)) => S_IFBLK,
+            Kind::Dev(Device::Blk(_) | Device::Num(_, true)) => S_IFBLK,
             Kind::Dev(Device::BootFile(_)) | Kind::Dev(Device::Attr(_)) => S_IFREG,
             Kind::Dev(_) => S_IFCHR,
             Kind::Symlink(_) => S_IFLNK,
@@ -506,7 +510,7 @@ pub fn create_in(dir: &Arc<Node>, name: &str, kind: Kind, mode: u32, uid: u32, g
     crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_CREATE | if matches!(node.inner.lock().kind, Kind::Dir(_)) { crate::fs::anonfd::IN_ISDIR } else { 0 });
     if g.on_disk {
         let mut n = node.inner.lock();
-        if matches!(n.kind, Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_)) { n.on_disk = true; }
+        if n.kind.keeps(g.vol) { n.on_disk = true; }
     }
     let default_acl = g.xattrs.iter().find(|(k, _)| k == "system.posix_acl_default").map(|(_, v)| v.clone());
     dir_changed(&mut g);
@@ -701,7 +705,7 @@ pub fn rename_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str) -
     if fvol != tvol { return Err(-18); } // EXDEV: mv copies across volumes
     if tvol != 0 && crate::fs::volume::read_only(tvol) { return Err(-30); }
     let (from_disk, to_disk) = (node.inner.lock().on_disk, tdir.inner.lock().on_disk);
-    let crossing = from_disk != to_disk && matches!(node.inner.lock().kind, Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_));
+    let crossing = from_disk != to_disk && node.inner.lock().kind.keeps(tvol);
     if crossing && from_disk && !crate::fs::diskroot::can_leave(&node) { return Err(-18); }
     if let Some(existing) = get(tdir, tname) {
         if Arc::ptr_eq(&existing, &node) { return Ok(()); }
@@ -861,7 +865,39 @@ pub fn count_nodes(root: &Arc<Node>) -> (usize, u64) {
     (n, bytes)
 }
 
+/// The /dev the kernel fills: programs may see another.
+pub static DEVICES: Mutex<Option<Arc<Node>>> = Mutex::new(None);
+
+impl Kind {
+    /// Does a node of this kind stay on disk `vol`?
+    pub fn keeps(&self, vol: u16) -> bool {
+        match self {
+            Kind::File(_) | Kind::Dir(_) | Kind::Symlink(_) => true,
+            Kind::Fifo(_) | Kind::Socket(_) | Kind::Dev(_) => crate::fs::diskroot::special(vol),
+            _ => false,
+        }
+    }
+}
+
 impl Device {
+    pub fn is_blk(&self) -> bool { matches!(self, Device::Blk(_) | Device::Num(_, true)) }
+    /// major << 20 | minor
+    pub fn number(&self) -> u32 {
+        let r = crate::syscall::fs::rdev_of(*self);
+        ((r >> 8 & 0xFFF) as u32) << 20 | (r & 0xFF | r >> 12 & 0xFFF00) as u32
+    }
+    /// The device with this number: what a node in /dev has it for, if one has.
+    pub fn numbered(n: u32, blk: bool) -> Device {
+        fn find(node: &Arc<Node>, n: u32, blk: bool, deep: u8) -> Option<Device> {
+            let kids: Vec<Arc<Node>> = match &node.inner.try_lock()?.kind {
+                Kind::Dev(d) => return (!matches!(d, Device::Num(..)) && d.is_blk() == blk && d.number() == n).then_some(*d),
+                Kind::Dir(m) if deep < 4 => m.values().cloned().collect(),
+                _ => return None,
+            };
+            kids.iter().find_map(|k| find(k, n, blk, deep + 1))
+        }
+        DEVICES.lock().as_ref().and_then(|d| find(d, n, blk, 0)).unwrap_or(Device::Num(n, blk))
+    }
     /// The virtual terminal behind a console device (/dev/console is tty1).
     pub fn vt(&self) -> Option<usize> {
         match self { Device::Console => Some(0), Device::Vt(n) => Some(*n as usize), _ => None }
