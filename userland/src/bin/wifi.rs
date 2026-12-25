@@ -353,6 +353,7 @@ fn connect_locked(dev: &str, ssid: &str, pass: Option<&str>, save: bool, dhcp: b
     tnu::io::flush();
     let mut ok = false;
     let mut last = String::new();
+    let (mut shaking, mut broke, mut now_in) = (0, 0, String::new());
     // a full scan of both bands, authentication, association and the WPA2
     // handshake take well over 16 s on some adapters
     for _ in 0..90 {
@@ -363,7 +364,12 @@ fn connect_locked(dev: &str, ssid: &str, pass: Option<&str>, save: bool, dhcp: b
             let st = s.state.to_ascii_lowercase();
             // remember the furthest step: after a few timeouts the state falls back to scan
             let rank = |x: &str| match x { "auth" => 1, "assoc" => 2, "handshake" => 3, _ => 0 };
+            // a handshake takes well under a second: one that does not end, or
+            // that broke off twice, will not come to an end with this passphrase
+            if st == "handshake" { shaking += 1; } else if now_in == "handshake" { broke += 1; }
+            now_in = st.clone();
             if rank(&st) >= rank(&last) { last = st; }
+            if shaking >= 22 || broke >= 2 { last = String::from("handshake"); break; }
         }
     }
     println!();
