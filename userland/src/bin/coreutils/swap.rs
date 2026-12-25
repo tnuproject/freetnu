@@ -1,4 +1,4 @@
-//! mkswap, swapon, swapoff
+//! mkswap, swapon, swapoff, cryptdisks
 use crate::files::Args;
 use crate::mount::{device, lines};
 use alloc::format;
@@ -121,5 +121,52 @@ pub fn swapoff(a: &[String]) -> i32 {
         let r = call(168, &d, 0);
         if r < 0 { eprintln!("swapoff: {}: {}", d, why(r, false)); st = 1; } else if o.has('v') { println!("swapoff: {}", d); }
     }
+    st
+}
+
+/// /etc/crypttab (name, device, key file, options) and LVM's volumes. bootd
+/// calls it with -b: then nothing is asked, and a volume that needs a
+/// password waits for `cryptdisks start`.
+pub fn cryptdisks(a: &[String]) -> i32 {
+    const LVM: &str = "/sbin/vgchange";
+    const SETUP: &str = "/sbin/cryptsetup";
+    let o = args!("cryptdisks", "start [name ...]    open what /etc/crypttab names, and LVM's volumes\n       cryptdisks stop [name ...]", a, "b", &[("boot", 'b')]);
+    let there = |n: &str| fs::exists(&format!("/dev/mapper/{}", n));
+    let lvm = || if fs::exists(LVM) { tnu::process::run(&[LVM, "-q", "-q", "-ay"]) } else { 0 };
+    let (what, names) = match o.rest.split_first() { Some((w, n)) if w == "start" || w == "stop" => (w.as_str(), n), _ => { eprintln!("usage: cryptdisks start | stop [name ...]"); return 1; } };
+    let mut st = 0;
+    let tab = fs::read_to_string("/etc/crypttab").unwrap_or_default();
+    let list: Vec<Vec<&str>> = tab.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).filter(|w| w.len() >= 2 && !w[0].starts_with('#')).collect();
+    for n in names { if !list.iter().any(|w| w[0] == n) { eprintln!("cryptdisks: {} is not in /etc/crypttab", n); st = 1; } }
+    if what == "start" && lvm() != 0 { st = 1; }
+    let mut opened = false;
+    for w in &list {
+        let (name, dev, key) = (w[0], w[1], w.get(2).copied().filter(|k| !matches!(*k, "none" | "-")));
+        let opts: Vec<&str> = w.get(3).map_or(Vec::new(), |o| o.split(',').collect());
+        if !names.is_empty() && !names.iter().any(|n| n == name) { continue; }
+        if what == "stop" { if there(name) && tnu::process::run(&[SETUP, "close", name]) != 0 { st = 1; } continue; }
+        if there(name) || names.is_empty() && opts.contains(&"noauto") { continue; }
+        if o.has('b') && key.is_none() { println!("cryptdisks: {} needs its password: sudo cryptdisks start {}", name, name); continue; }
+        if !fs::exists(SETUP) { eprintln!("cryptdisks: the package cryptsetup is not installed"); return 1; }
+        let Some(d) = device(dev) else { if !opts.contains(&"nofail") { eprintln!("cryptdisks: {}: there is no device {}", name, dev); st = 1; } continue };
+        let mut v: Vec<String> = [SETUP, "open"].iter().map(|s| s.to_string()).collect();
+        if let Some(k) = key { v.push(format!("--key-file={}", k)); }
+        let plain = opts.iter().any(|x| matches!(*x, "plain" | "swap"));
+        if plain { v.push(String::from("--type=plain")); v.push(String::from("-q")); }
+        for x in &opts {
+            match x.split_once('=') {
+                Some((k @ ("cipher" | "size" | "hash" | "offset" | "skip" | "sector-size" | "key-slot" | "header"), val)) => v.push(format!("--{}={}", if k == "size" { "key-size" } else { k }, val)),
+                None if matches!(*x, "readonly" | "read-only") => v.push(String::from("--readonly")),
+                _ => {}
+            }
+        }
+        v.push(d); v.push(name.to_string());
+        if tnu::process::run(&v.iter().map(|s| s.as_str()).collect::<Vec<_>>()) != 0 { eprintln!("cryptdisks: {} was not opened", name); st = 1; continue; }
+        // new swap space each time (its key may be a random one)
+        if opts.contains(&"swap") && mkswap(&["mkswap".to_string(), "-f".to_string(), format!("/dev/mapper/{}", name)]) != 0 { st = 1; }
+        opened = true;
+    }
+    // (volumes of LVM in what was opened)
+    if opened && lvm() != 0 { st = 1; }
     st
 }

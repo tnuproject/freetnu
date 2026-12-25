@@ -39,7 +39,7 @@ pub fn dispatch(_tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: 
 
 fn space() -> Result<alloc::sync::Arc<crate::mm::paging::AddressSpace>, i64> { proc::current_space().ok_or(ENOMEM) }
 
-fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i64 {
+pub(super) fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i64 {
     if len == 0 || off & 0xfff != 0 { return EINVAL; }
     let len = match len.checked_add(0xfff) { Some(l) => l & !0xfff, None => return ENOMEM };
     if len > 0x0000_4000_0000_0000 { return ENOMEM; }
@@ -161,12 +161,22 @@ fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off: u64) -> i6
 /// A length rounded up to pages; None if that overflows.
 fn page_len(len: u64) -> Option<u64> { len.checked_add(0xfff).map(|l| l & !0xfff) }
 
-fn sys_munmap(addr: u64, len: u64) -> i64 {
+pub(super) fn sys_munmap(addr: u64, len: u64) -> i64 {
     if addr & 0xfff != 0 || len == 0 { return EINVAL; }
     let Some(len) = page_len(len) else { return EINVAL };
     // the page tables hold the kernel's half too
     if !user_range(addr, len) { return EINVAL; }
-    match space() { Ok(s) => { s.munmap(addr, addr + len); 0 } Err(e) => e }
+    let s = match space() { Ok(s) => s, Err(e) => return e };
+    // (hundreds of megabytes take long: others get their turn in between)
+    let step = (len / 256).max(16 << 20) & !0xfff;
+    let mut at = addr;
+    while at < addr + len {
+        let to = (at + step).min(addr + len);
+        s.munmap(at, to);
+        at = to;
+        if at < addr + len { crate::arch::smp::breathe(); }
+    }
+    0
 }
 
 fn sys_msync(addr: u64, len: u64, flags: u64) -> i64 {

@@ -439,6 +439,17 @@ pub fn split(a: &[String]) -> i32 {
 
 // --------------------------------------------------------------------- grep
 
+/// Is `p` in `b`?
+fn has(b: &[u8], p: &[u8]) -> bool {
+    let Some((&first, rest)) = p.split_first() else { return true };
+    let mut at = 0;
+    while let Some(i) = b[at..].iter().position(|&c| c == first) {
+        at += i + 1;
+        if b[at..].starts_with(rest) { return true; }
+    }
+    false
+}
+
 pub fn grep(a: &[String]) -> i32 {
     // options that take a value and may be written with = or apart
     let mut args = vec![a[0].clone()];
@@ -460,6 +471,8 @@ pub fn grep(a: &[String]) -> i32 {
         let s = match (o.has('x'), o.has('w'), e) { (true, _, true) => format!("^({})$", s), (true, _, _) => format!("^\\({}\\)$", s), (_, true, true) => format!("\\b({})\\b", s), (_, true, _) => format!("\\b\\({}\\)\\b", s), _ => s };
         match tnu::regex::Regex::new(&s, e, o.has('i') || o.has('y')) { Ok(r) => res.push(r), Err(e) => { eprintln!("grep: {}: {}", p, e); return 2; } }
     }
+    // only plain text to look for: no need for the regular expressions
+    let plain = !o.has('i') && !o.has('y') && !o.has('x') && !o.has('w') && pats.iter().all(|p| !p.is_empty() && (fixed || !p.contains(|c| "\\.[]*+?{}()|^$".contains(c))));
     let rec = o.has('r') || o.has('R');
     let (inv, quiet, only) = (o.has('v'), o.has('q'), o.has('o'));
     let max = o.val('m').and_then(|v| v.parse::<usize>().ok()).unwrap_or(usize::MAX);
@@ -480,6 +493,23 @@ pub fn grep(a: &[String]) -> i32 {
         let fd = if f == "-" { 0 } else { sys::open(f, sys::O_RDONLY, 0) };
         if fd < 0 || (fd > 0 && fs::is_dir(f)) { if !o.has('s') { eprintln!("grep: {}: {}", f, if fd < 0 { sys::strerror(fd) } else { "is a directory" }); } if fd > 0 { sys::close(fd as i32); } else { st = 2; } continue; }
         let name = if f == "-" { "(standard input)" } else { f };
+        if plain && !inv && (quiet || o.has('l')) && max > 0 {
+            // is it there at all? (also in a disk that is one long line)
+            let keep = pats.iter().map(|p| p.len()).max().unwrap_or(1) - 1;
+            let (mut buf, mut have, mut hit) = (vec![0u8; keep + (256 << 10)], 0, false);
+            loop {
+                let k = sys::read(fd as i32, &mut buf[have..]);
+                if k <= 0 { break; }
+                have += k as usize;
+                if pats.iter().any(|p| has(&buf[..have], p.as_bytes())) { hit = true; break; }
+                let k = have.min(keep);
+                buf.copy_within(have - k..have, 0);
+                have = k;
+            }
+            if fd > 0 { sys::close(fd as i32); }
+            if hit { if quiet { return 0; } found = true; if o.has('l') { println!("{}", name); } }
+            continue;
+        }
         let mut r = Reader::new(fd as i32);
         let (mut n, mut c, mut left) = (0usize, 0usize, 0usize);
         let mut last = 0; // the last line shown
@@ -487,8 +517,11 @@ pub fn grep(a: &[String]) -> i32 {
         let head = |n: usize, mark: char| { let mut s = String::new(); let paint = |c: &str, t: &str| if color { format!("\x1b[{}m{}\x1b[0m", c, t) } else { t.to_string() }; let m = mark.to_string(); if names { s.push_str(&paint("35", name)); s.push_str(&paint("36", &m)); } if o.has('n') { s.push_str(&paint("32", &format!("{}", n))); s.push_str(&paint("36", &m)); } s };
         while let Some(line) = r.read_line() {
             n += 1;
-            let ch: Vec<char> = line.chars().collect();
-            let hit = res.iter().any(|r| r.matches(&ch)) != inv;
+            let mut hit = plain && pats.iter().any(|p| has(line.as_bytes(), p.as_bytes()));
+            // (a line that is not shown need not be taken apart)
+            let ch: Vec<char> = if plain && !hit { Vec::new() } else { line.chars().collect() };
+            if !plain { hit = res.iter().any(|r| r.matches(&ch)); }
+            let hit = hit != inv;
             if !hit {
                 if left > 0 { left -= 1; println!("{}{}", head(n, '-'), line); last = n; } else if before > 0 { if kept.len() == before { kept.remove(0); } kept.push((n, line)); }
                 continue;

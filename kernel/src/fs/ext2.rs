@@ -40,6 +40,23 @@ pub const ROOT_INO: u32 = 2;
 const JOURNAL_INO: u32 = 8;
 const LPF_INO: u32 = 11;
 const EXT_MAGIC: u16 = 0xEF53;
+/// A commit whose blocks are in the journal, on the way to the disk.
+struct Half {
+    /// The commit block is written too.
+    sealed: bool,
+    /// What the disk has to have for good before it goes on.
+    ticket: u64,
+    first: u32,
+    /// Where the commit block goes.
+    pos: u32,
+    /// The journal was empty.
+    fresh: bool,
+    /// What `home` said before, should it fail.
+    undo: Vec<(u32, Option<u32>)>,
+    /// Blocks it gives back: nobody may have them before it has ended.
+    freed: BTreeSet<u32>,
+}
+
 /// In `Fs::home`: the copy in the journal has its first word blanked.
 const ESCAPED: u32 = 1 << 31;
 const J_MAGIC: u32 = 0xC03B_3998;
@@ -251,6 +268,12 @@ pub struct Fs {
     settle_now: bool,
     last_commit: u64,
     pending_free: Vec<u32>,
+    /// The commit under way; commits are counted: begun, ended, and the last
+    /// one that failed.
+    half: Option<Half>,
+    begun: u64,
+    done: u64,
+    failed: u64,
     journal: Option<Journal>,
     last_dir_group: u32,
     pub label: String,
@@ -404,7 +427,7 @@ impl Fs {
             first_ino: if rev >= 1 { le32(&sb, 84) } else { 11 }, sb, sb_dirty: false,
             csum: all_csum || ro & RO_GDT_CSUM != 0,
             seed: all_csum.then(|| if incompat & INCOMPAT_CSUM_SEED != 0 { 0 } else { crc32c(!0, &uuid) }), touched: BTreeSet::new(), torn, filetype: incompat & INCOMPAT_FILETYPE != 0, uuid,
-            cache: BTreeMap::new(), dirty: BTreeSet::new(), home: BTreeMap::new(), settle_now: false, last_commit: 0, pending_free: Vec::new(), journal: None, last_dir_group: 0, label,
+            cache: BTreeMap::new(), dirty: BTreeSet::new(), home: BTreeMap::new(), settle_now: false, last_commit: 0, pending_free: Vec::new(), half: None, begun: 0, done: 0, failed: 0, journal: None, last_dir_group: 0, label,
             ro: read_only, desc, extents: incompat & INCOMPAT_EXTENTS != 0, last_read: (0, 0),
         };
         if fs.seed.is_some() && incompat & INCOMPAT_CSUM_SEED != 0 { fs.seed = Some(le32(&fs.sb, 0x270)); }
@@ -963,7 +986,8 @@ impl Fs {
         let unit = (self.bs / 512) as i64;
         let (mut exts, tree) = self.ext_list(ino)?;
         let mut changed = false;
-        for &l in ls {
+        let mut at = 0;
+        while let Some(&l) = ls.get(at) {
             let k = exts.partition_point(|e| e.l + e.len <= l);
             if k < exts.len() && exts[k].l <= l {
                 let e = exts[k];
@@ -980,18 +1004,24 @@ impl Fs {
                 goal = p + 1;
                 out.push(p);
             } else {
-                let p = self.alloc_block(goal)?;
-                ino.add_blocks512(unit);
-                goal = p + 1;
+                // (as many as follow, in one go)
+                let most = exts.get(k).map_or(u32::MAX, |e| e.l - l);
+                let mut want = 1;
+                while want < most && ls.get(at + want as usize) == Some(&(l + want)) { want += 1; }
+                let (p, n) = self.alloc_run(goal, want)?;
+                ino.add_blocks512(unit * n as i64);
+                goal = p + n;
                 // extend the previous extent when the block follows it
-                if k > 0 && !exts[k - 1].un && exts[k - 1].l + exts[k - 1].len == l && exts[k - 1].p + exts[k - 1].len == p && exts[k - 1].len < 32768 {
-                    exts[k - 1].len += 1;
+                if k > 0 && !exts[k - 1].un && exts[k - 1].l + exts[k - 1].len == l && exts[k - 1].p + exts[k - 1].len == p && exts[k - 1].len + n <= 32768 {
+                    exts[k - 1].len += n;
                 } else {
-                    exts.insert(k, Ext { l, len: 1, p, un: false });
+                    exts.insert(k, Ext { l, len: n, p, un: false });
                 }
                 changed = true;
-                out.push(p);
+                out.extend(p..p + n);
+                at += n as usize - 1;
             }
+            at += 1;
         }
         if changed { self.ext_store(num, ino, exts, &tree, goal)?; }
         Ok(out)
@@ -1025,7 +1055,10 @@ impl Fs {
         Ok(gd.bb)
     }
 
-    fn alloc_block(&mut self, goal: u32) -> R<u32> {
+    fn alloc_block(&mut self, goal: u32) -> R<u32> { Ok(self.alloc_run(goal, 1)?.0) }
+
+    /// Up to `want` blocks that follow each other: the first and how many.
+    fn alloc_run(&mut self, goal: u32, want: u32) -> R<(u32, u32)> {
         let goal = goal.clamp(self.first_data, self.blocks - 1);
         let g0 = (goal - self.first_data) / self.bpg;
         for k in 0..self.groups {
@@ -1048,17 +1081,27 @@ impl Fs {
                 scan(start, nb).or_else(|| scan(0, start.min(nb)))
             };
             let Some(bit) = found else { continue };
+            // (after a power failure they may belong to a file again)
+            let b = self.first_data + g * self.bpg + bit as u32;
+            let mut want = want.min(32768).min((nb - bit) as u32);
+            if let Some(h) = &self.half {
+                if h.freed.contains(&b) { self.finish()?; }
+                else if let Some(f) = h.freed.range(b..b + want).next() { want = f - b; }
+            }
             let bm = self.get_mut(bmb)?;
-            bm[bit / 8] |= 1 << (bit % 8);
+            let mut n = 0;
+            while n < want && bm[(bit + n as usize) / 8] & 1 << ((bit + n as usize) % 8) == 0 {
+                bm[(bit + n as usize) / 8] |= 1 << ((bit + n as usize) % 8);
+                n += 1;
+            }
             let gd = &mut self.gd[g as usize];
-            gd.free_b -= 1;
+            gd.free_b -= n;
             gd.flags &= !BG_BLOCK_UNINIT;
             self.gd_dirty = true;
-            self.free_blocks -= 1;
-            let b = self.first_data + g * self.bpg + bit as u32;
+            self.free_blocks -= n as u64;
             // a block reused for data must not be rewritten from a stale cached copy
-            if !self.dirty.contains(&b) { self.cache.remove(&b); }
-            return Ok(b);
+            for b in b..b + n { if !self.dirty.contains(&b) { self.cache.remove(&b); } }
+            return Ok((b, n));
         }
         Err("no space left on the filesystem")
     }
@@ -2090,6 +2133,7 @@ impl Fs {
     /// What the journal holds goes to its place, and the journal is empty.
     /// (At the end, when it is full, and when nothing has happened for a while.)
     pub fn settle(&mut self) -> R<()> {
+        self.finish()?;
         self.settle_now = false;
         if self.ro || self.journal.as_ref().is_none_or(|j| j.head == 0) { return Ok(()); }
         // changed again since the last commit: what was committed is in the journal
@@ -2114,14 +2158,19 @@ impl Fs {
 
     /// Nothing changes at the moment: a good time to empty the journal.
     pub fn idle(&mut self) -> R<()> {
-        if self.home.is_empty() || crate::time::now().saturating_sub(self.last_commit) < 5 { return Ok(()); }
+        if self.half.is_some() || self.home.is_empty() || crate::time::now().saturating_sub(self.last_commit) < 5 { return Ok(()); }
         self.settle()
     }
 
     /// Commit every pending metadata change as one journal transaction. It is
     /// added to the ones before; that takes two flushes of the disk's cache.
-    pub fn commit(&mut self) -> R<()> {
+    pub fn commit(&mut self) -> R<()> { self.begin()?; self.finish() }
+
+    /// Begin a commit; `step` goes on with it. Its number is `self.begun`.
+    pub fn begin(&mut self) -> R<()> {
         if self.ro { return Ok(()); }
+        self.finish()?;
+        let freed: BTreeSet<u32> = if self.journal.is_some() { self.pending_free.iter().copied().collect() } else { BTreeSet::new() };
         self.apply_frees()?;
         self.stage_super()?;
         if self.dirty.is_empty() { return if self.settle_now { self.settle() } else { Ok(()) }; }
@@ -2180,22 +2229,11 @@ impl Fs {
             }
             if !run.is_empty() { self.wr(run_start, &run)?; }
             drop(run);
-            self.flush()?;
-            // 3. where to begin, and the commit block
-            if fresh { self.write_jsb(first)?; }
-            let mut c = vec![0u8; bs];
-            putbe32(&mut c, 0, J_MAGIC); putbe32(&mut c, 4, 2); putbe32(&mut c, 8, seq);
-            c[48..56].copy_from_slice(&(crate::time::now()).to_be_bytes());
-            self.wr(self.jblk(pos), &c)?;
-            self.flush()?;
-            let j = self.journal.as_mut().unwrap();
-            j.seq = seq.wrapping_add(1);
-            j.head = pos + 1;
-            let full = j.head > j.maxlen / 3 * 2;
-            self.home.extend(held);
+            let undo = held.iter().map(|&(b, p)| (b, self.home.insert(b, p))).collect();
             self.dirty.clear();
-            self.last_commit = crate::time::now();
-            if self.settle_now || full || self.home.len() > 3000 { self.settle()?; }
+            self.half = Some(Half { sealed: false, ticket: block::ticket(self.dev), first, pos, fresh, undo, freed });
+            self.begun += 1;
+            return Ok(());
         } else {
             if self.journal.is_some() { crate::klog!("ext4: transaction of {} blocks exceeds the journal, writing in place", list.len()); }
             let home: Vec<(u32, &[u8])> = list.iter().map(|b| (*b, self.cache.get(b).map(|v| v.as_slice()).unwrap_or(&[]))).collect();
@@ -2207,6 +2245,66 @@ impl Fs {
         self.trim_cache();
         Ok(())
     }
+
+    /// The commit under way, to its end.
+    pub fn finish(&mut self) -> R<()> {
+        while let Some(h) = &self.half { let ok = block::flush_to(self.dev, h.ticket); self.go_on(ok)?; }
+        Ok(())
+    }
+
+    /// Go on with the commit under way if the disk is ready: has the one with
+    /// this number ended? This does not wait.
+    pub fn step(&mut self, number: u64) -> Option<R<()>> {
+        while let Some(h) = &self.half {
+            if self.done >= number { break; }
+            let Some(ok) = block::landed(self.dev, h.ticket) else { return None };
+            let _ = self.go_on(ok);
+        }
+        Some(if self.failed >= number && number != 0 { Err("the disk did not take it") } else { Ok(()) })
+    }
+
+    /// What was written last is on the disk, or it is not.
+    fn go_on(&mut self, ok: bool) -> R<()> {
+        let Some(mut h) = self.half.take() else { return Ok(()) };
+        let r = if !ok { Err("write error") } else if !h.sealed { self.seal(&h) } else { Ok(()) };
+        if let Err(e) = r {
+            crate::klog!("\x1b[31m{}: commit failed: {}\x1b[0m", block::name(self.dev), e);
+            for (b, old) in h.undo {
+                self.dirty.insert(b);
+                match old { Some(p) => { self.home.insert(b, p); } None => { self.home.remove(&b); } }
+            }
+            self.done = self.begun;
+            self.failed = self.begun;
+            return Err(e);
+        }
+        if !h.sealed {
+            h.sealed = true;
+            h.ticket = block::ticket(self.dev);
+            self.half = Some(h);
+            return Ok(());
+        }
+        let j = self.journal.as_mut().unwrap();
+        j.seq = j.seq.wrapping_add(1);
+        j.head = h.pos + 1;
+        let full = j.head > j.maxlen / 3 * 2;
+        self.last_commit = crate::time::now();
+        self.done = self.begun;
+        if self.settle_now || full || self.home.len() > 3000 { self.settle()?; }
+        self.trim_cache();
+        Ok(())
+    }
+
+    /// Where to begin, and the commit block.
+    fn seal(&mut self, h: &Half) -> R<()> {
+        if h.fresh { self.write_jsb(h.first)?; }
+        let mut c = vec![0u8; self.bs];
+        putbe32(&mut c, 0, J_MAGIC); putbe32(&mut c, 4, 2); putbe32(&mut c, 8, self.journal.as_ref().unwrap().seq);
+        c[48..56].copy_from_slice(&(crate::time::now()).to_be_bytes());
+        self.wr(self.jblk(h.pos), &c)
+    }
+
+    /// The commit begun last, and whether it is under way.
+    pub fn last(&self) -> (u64, bool) { (self.begun, self.half.is_some()) }
 
     /// What people call it: by what it has.
     pub fn kind(&self) -> &'static str {
@@ -2332,7 +2430,7 @@ pub fn mkfs(dev: usize, label: &str) -> R<()> {
     let mut fs = Fs {
         dev, bs, blocks, first_data: 0, bpg, ipg, isz, groups, gdt_blocks: gdtb, gd, gd_dirty: true,
         free_blocks: free_total, free_inodes: inodes, inodes, first_ino: 11, sb, sb_dirty: true, csum: true, seed: None, touched: BTreeSet::new(), torn: false, filetype: true, uuid,
-        cache: BTreeMap::new(), dirty: BTreeSet::new(), home: BTreeMap::new(), settle_now: false, last_commit: 0, pending_free: Vec::new(), journal: None, last_dir_group: 0, label: String::from(label),
+        cache: BTreeMap::new(), dirty: BTreeSet::new(), home: BTreeMap::new(), settle_now: false, last_commit: 0, pending_free: Vec::new(), half: None, begun: 0, done: 0, failed: 0, journal: None, last_dir_group: 0, label: String::from(label),
         ro: false, desc: 32, extents: true, last_read: (0, 0),
     };
     // reserved inodes 1..=11 are in use

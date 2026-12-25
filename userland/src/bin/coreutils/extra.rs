@@ -748,7 +748,12 @@ pub fn probe(d: &str) -> Vec<(&'static str, String)> {
         let l = text(&b[1052..1068]); if !l.is_empty() { tags.push(("LABEL", l)); }
         let h: String = b[1036..1052].iter().map(|x| format!("{:02x}", x)).collect();
         tags.push(("UUID", format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])));
-        tags.push(("TYPE", String::from("swap"))); } else if &b[..6] == b"LUKS\xba\xbe" { tags.push(("TYPE", String::from("crypto_LUKS"))); }
+        tags.push(("TYPE", String::from("swap"))); } else if &b[..6] == b"LUKS\xba\xbe" { tags.push(("UUID", text(&b[168..208]))); tags.push(("TYPE", String::from("crypto_LUKS")));
+    } else if &b[512..520] == b"LABELONE" && &b[536..544] == b"LVM2 001" {
+        let u = text(&b[544..576]);
+        if u.len() == 32 && u.is_ascii() { tags.push(("UUID", format!("{}-{}-{}-{}-{}-{}-{}", &u[..6], &u[6..10], &u[10..14], &u[14..18], &u[18..22], &u[22..26], &u[26..]))); }
+        tags.push(("TYPE", String::from("LVM2_member")));
+    }
     tags
 }
 

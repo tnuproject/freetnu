@@ -701,6 +701,7 @@ impl AddressSpace {
 
 impl Drop for AddressSpace {
     fn drop(&mut self) {
+        crate::syscall::aio::drop_space(self.pml4);
         let l4 = table(self.pml4);
         for i in 0..256 {
             if l4[i] & P == 0 { continue; }

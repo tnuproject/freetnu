@@ -167,6 +167,20 @@ pub fn breathe() {
     bkl_enter();
 }
 
+/// Wait for a device for about `us` microseconds, without the kernel lock if
+/// that is possible: only where `breathe` is allowed.
+pub fn away(us: u64) {
+    let c = this();
+    let out = c.bkl_depth == 1 && c.in_irq == 0;
+    if out { c.bkl_depth = 0; BKL.store(0, Ordering::Release); }
+    let start = crate::arch::pit::uptime_us();
+    while crate::arch::pit::uptime_us().saturating_sub(start) < us {
+        if out && c.flush.load(Ordering::Acquire) != c.flushed.load(Ordering::Relaxed) { flush_local(); }
+        core::hint::spin_loop();
+    }
+    if out { bkl_enter(); }
+}
+
 /// An exception inside the kernel that returns without having taken the lock:
 /// if the interrupted code holds it, balance the `bkl_exit` on the way out.
 pub fn bkl_nest() { let c = this(); if c.bkl_depth > 0 { c.bkl_depth += 1; } }

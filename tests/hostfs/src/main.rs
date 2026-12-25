@@ -178,7 +178,8 @@ fn work(kind: &str, img: usize, seed: u64, rounds: u64) {
             fs.set_meta(d.ino, S_IFDIR | 0o755, 0, 0, 1_700_000_000, 2 + subs).unwrap();
         }
         for i in files.keys() { let m = fs.meta(*i).unwrap(); if m.links == 0 { fs.set_meta(*i, m.mode, 1000, 1000, 1_700_000_000, 1).unwrap(); } }
-        fs.commit().unwrap();
+        // (sometimes it is still under way while the next changes are made)
+        if round % 2 == 0 && round % 9 != 4 { fs.begin().unwrap(); for _ in 0..r.below(6) { let n = fs.last().0; let _ = fs.step(n); } } else { fs.commit().unwrap(); }
         match round % 9 { _ if std::env::var("REMOUNT").is_ok() => {} 4 => {} 8 => fs.settle().unwrap(), _ => kept = Some(fs) }
     }
     if let Some(mut fs) = kept { fs.settle().unwrap(); }

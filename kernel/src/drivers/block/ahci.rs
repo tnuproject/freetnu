@@ -21,6 +21,10 @@ pub struct AhciPort {
     model: String,
     serial: String,
     lba48: bool,
+    /// The slot is taken by a command that nobody waits for: its number, its
+    /// first sector and since when.
+    going: Option<(u8, u64, u64)>,
+    failed: bool,
 }
 
 fn wait(mut f: impl FnMut() -> bool, ms: u64) -> bool {
@@ -103,7 +107,7 @@ impl AhciPort {
         w32(port + 0x18, r32(port + 0x18) | 1);
         // wait for BSY/DRQ to clear
         wait(|| r32(port + 0x20) & 0x88 == 0, 1000);
-        let mut ap = AhciPort { port, hba: port & !0xFFF, clb, _fis: fis, tbl, buf, sectors: 0, ss: 512, model: String::new(), serial: String::new(), lba48: true };
+        let mut ap = AhciPort { port, hba: port & !0xFFF, clb, _fis: fis, tbl, buf, sectors: 0, ss: 512, model: String::new(), serial: String::new(), lba48: true, going: None, failed: false };
         if !ap.cmd(0xEC, 0, 0, 512, false) { return None; }
         let id = ap.buf.slice(0, 512);
         let w = |i: usize| u16::from_le_bytes([id[i * 2], id[i * 2 + 1]]);
@@ -125,6 +129,11 @@ impl AhciPort {
 
     /// Issue one ATA command on slot 0 using the bounce buffer.
     fn cmd(&mut self, op: u8, lba: u64, count: u32, bytes: usize, write: bool) -> bool {
+        self.finish();
+        self.issue(op, lba, count, bytes, write) && { self.end(op, lba, pit::uptime_us()) }
+    }
+
+    fn issue(&mut self, op: u8, lba: u64, count: u32, bytes: usize, write: bool) -> bool {
         unsafe {
             let p = self.port;
             if !wait(|| r32(p + 0x20) & 0x88 == 0, 2000) { return false; }
@@ -148,7 +157,17 @@ impl AhciPort {
             core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
             w32(p + 0x10, 0xFFFF_FFFF);
             w32(p + 0x38, 1);
-            let ok = wait(|| r32(p + 0x38) & 1 == 0 || r32(p + 0x10) & (1 << 30) != 0, 8000);
+            true
+        }
+    }
+
+    fn ended(&self) -> bool { unsafe { r32(self.port + 0x38) & 1 == 0 || r32(self.port + 0x10) & (1 << 30) != 0 } }
+
+    /// Wait for the command given at `since`: did it go well?
+    fn end(&mut self, op: u8, lba: u64, since: u64) -> bool {
+        unsafe {
+            let p = self.port;
+            let ok = wait(|| self.ended(), 8000u64.saturating_sub((pit::uptime_us() - since) / 1000));
             let tfd = r32(p + 0x20);
             if !ok || tfd & 1 != 0 || r32(p + 0x10) & (1 << 30) != 0 {
                 crate::klog!("ahci: command {:#x} lba {} failed (tfd {:#x}, is {:#x}{})", op, lba, tfd, r32(p + 0x10), if ok { "" } else { ", timeout" });
@@ -214,14 +233,31 @@ impl Disk for AhciPort {
         buf[..n * self.ss].copy_from_slice(self.buf.slice(0, n * self.ss));
         true
     }
-    fn write(&mut self, lba: u64, buf: &[u8]) -> bool {
+    fn write(&mut self, lba: u64, buf: &[u8]) -> bool { self.begin_write(lba, buf) && { self.finish(); !self.failed() } }
+    fn begin_write(&mut self, lba: u64, buf: &[u8]) -> bool {
+        self.finish();
         let n = buf.len() / self.ss;
         if n == 0 || lba + n as u64 > self.sectors { return false; }
         self.buf.slice_mut(0, n * self.ss).copy_from_slice(&buf[..n * self.ss]);
         let op = if self.lba48 { 0x35 } else { 0xCA };
-        self.cmd(op, lba, n as u32, n * self.ss, true)
+        if !self.issue(op, lba, n as u32, n * self.ss, true) { return false; }
+        self.going = Some((op, lba, pit::uptime_us()));
+        true
     }
-    fn flush(&mut self) -> bool { self.cmd(if self.lba48 { 0xEA } else { 0xE7 }, 0, 0, 0, false) }
+    fn flush(&mut self) -> bool { self.begin_flush() && { self.finish(); !self.failed() } }
+    fn begin_flush(&mut self) -> bool {
+        self.finish();
+        let op = if self.lba48 { 0xEA } else { 0xE7 };
+        if !self.issue(op, 0, 0, 0, false) { return false; }
+        self.going = Some((op, 0, pit::uptime_us()));
+        true
+    }
+    fn poll(&mut self) -> (bool, bool) {
+        if self.going.is_some_and(|g| self.ended() || pit::uptime_us() - g.2 > 8_000_000) { self.finish(); }
+        self.going.map_or((false, false), |g| (g.0 & 0xF0 != 0xE0, g.0 & 0xF0 == 0xE0))
+    }
+    fn finish(&mut self) { if let Some((op, lba, since)) = self.going.take() { if !self.end(op, lba, since) { self.failed = true; } } }
+    fn failed(&mut self) -> bool { core::mem::take(&mut self.failed) }
     fn model(&self) -> String { self.model.clone() }
     fn serial(&self) -> String { self.serial.clone() }
     fn kind(&self) -> &'static str { "ATA" }
