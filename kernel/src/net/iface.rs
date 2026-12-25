@@ -78,12 +78,13 @@ pub struct Ifnet {
     /// The bridge it is a port of, or 0.
     pub master: u32,
     pub bridge: Option<Box<super::virt::Bridge>>,
+    pub conf: super::conf::Conf,
 }
 
 impl Ifnet {
     pub fn new(name: &str, mac: [u8; 6], mtu: usize, flags: u32, driver: Box<dyn NetDriver>) -> Ifnet {
         let kind = if flags & IFF_LOOPBACK != 0 { IfKind::Loopback } else { IfKind::Ether };
-        Ifnet { index: 0, name: String::from(name), mac, mtu, flags, kind, v4: Vec::new(), v6: Vec::new(), driver, stats: IfStats::default(), rs_sent: 0, rs_next: 0, wlan: None, master: 0, bridge: None }
+        Ifnet { index: 0, name: String::from(name), mac, mtu, flags, kind, v4: Vec::new(), v6: Vec::new(), driver, stats: IfStats::default(), rs_sent: 0, rs_next: 0, wlan: None, master: 0, bridge: None, conf: Default::default() }
     }
 
     pub fn primary4(&self) -> Option<[u8; 4]> { self.v4.first().map(|a| a.addr) }
@@ -126,6 +127,7 @@ impl NetState {
         self.last_index = self.last_index.max(idx);
         ifp.index = idx;
         ifp.driver.set_index(idx);
+        ifp.conf = self.conf_default;
         if ifp.kind != IfKind::Loopback && ifp.kind != IfKind::Tun { ifp.flags |= IFF_BROADCAST | IFF_MULTICAST; }
         self.ifs.push(ifp);
         idx
@@ -149,21 +151,26 @@ impl NetState {
         if up && !was && i.kind == IfKind::Loopback {
             let (no4, no6) = (i.v4.is_empty(), i.v6.is_empty());
             if no4 { self.add_addr4(idx, [127, 0, 0, 1], 8); }
-            if no6 { self.add_addr6(idx, addr::LOOPBACK6, 128, 0); }
+            if no6 && !self.ifp(idx).is_some_and(|i| i.no_v6()) { self.add_addr6(idx, addr::LOOPBACK6, 128, 0); }
             return;
         }
-        if up && !was && i.kind != IfKind::Loopback && i.kind != IfKind::Tun && i.master == 0 {
-            // IPv6 link-local address + router solicitation (SLAAC)
-            let ll = addr::link_local(&i.mac);
-            if !i.v6.iter().any(|a| a.addr == ll) { i.v6.push(super::iface::Addr6 { addr: ll, prefix: 64, flags: 0, valid_until: 0 }); }
-            i.rs_sent = 0; i.rs_next = super::now_ms() + 50;
-            self.routes.add6([0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 64, None, idx, 256);
-        }
+        if up && !was { self.begin_v6(idx); }
+        if up && !was { if let Some((ip, true)) = self.ifp(idx).and_then(|i| Some((i.primary4()?, i.arp_notify()))) { super::ether::announce(self, idx, ip); } }
         if !up {
             self.routes.v4.retain(|r| r.ifindex != idx);
             self.routes.v6.retain(|r| r.ifindex != idx);
             self.arp.entries.retain(|e| e.ifindex != idx);
         }
+    }
+
+    /// IPv6 link-local address + router solicitation (SLAAC)
+    pub fn begin_v6(&mut self, idx: u32) {
+        let Some(i) = self.ifp_mut(idx) else { return };
+        if matches!(i.kind, IfKind::Loopback | IfKind::Tun) || i.master != 0 || i.no_v6() { return; }
+        let ll = addr::link_local(&i.mac);
+        if !i.v6.iter().any(|a| a.addr == ll) { i.v6.push(super::iface::Addr6 { addr: ll, prefix: 64, flags: 0, valid_until: 0 }); }
+        i.rs_sent = 0; i.rs_next = super::now_ms() + 50;
+        self.routes.add6([0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 64, None, idx, 256);
     }
 
     /// The interface's own address, where it was not known at first (or has

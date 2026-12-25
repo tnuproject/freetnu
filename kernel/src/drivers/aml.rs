@@ -57,6 +57,13 @@ pub mod host {
     fn good(a: u64, n: usize) -> bool { a >= 0x400 && a.checked_add(n as u64).is_some_and(|e| e < 1 << 46) }
     pub fn now_us() -> u64 { crate::arch::pit::uptime_us() }
     pub fn stall(us: u64) { let end = now_us() + us; while now_us() < end { core::hint::spin_loop(); } }
+    /// Sleep(ms): for a driver that switches its device on, the others run
+    /// meanwhile (see `eval`: nobody else gets at the interpreter then).
+    pub fn sleep(ms: u64) {
+        #[cfg(target_os = "none")]
+        if crate::drivers::pcipower::gentle() { crate::kthread::ksleep(&super::STATE as *const _ as usize, ms + 1, false); return; }
+        stall(ms * 1000)
+    }
     pub fn mem_read(a: u64, n: usize) -> u64 {
         if !good(a, n) { return 0; }
         let v = virt(a, n);
@@ -130,7 +137,11 @@ fn on_stack<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-pub fn loaded() -> bool { INTERP.lock().is_some() }
+static LOADED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub fn loaded() -> bool { LOADED.load(Ordering::Relaxed) }
+/// A method sleeps: the interpreter is taken, for a moment.
+pub fn busy() -> bool { INTERP.is_locked() }
+const BUSY: &str = "the firmware's code is busy";
 
 // ------------------------------------------------------------------ Embedded Controller
 
@@ -248,6 +259,7 @@ pub fn load() -> Result<usize, String> {
         i.initialize();
     });
     *INTERP.lock() = Some(i);
+    LOADED.store(true, Ordering::Relaxed);
     let n = count_devices();
     crate::klog!("acpi: AML namespace loaded, {} devices, {} ms", n, (host::now_us() - t0) / 1000);
     *STATE.lock() = format!("loaded, {} devices\n", n);
@@ -257,7 +269,7 @@ pub fn load() -> Result<usize, String> {
     Ok(n)
 }
 
-fn count_devices() -> usize { INTERP.lock().as_ref().map_or(0, |i| i.devices().len()) }
+fn count_devices() -> usize { INTERP.try_lock().map_or(0, |g| g.as_ref().map_or(0, |i| i.devices().len())) }
 
 /// EISA id (compressed integer) to text: 0x0A0CD041 -> "PNP0C0A"
 fn eisa(v: u64) -> String {
@@ -292,7 +304,12 @@ static SLOW: Mutex<Vec<(String, u8)>> = Mutex::new(Vec::new());
 /// Evaluate a path (a method is called with `args`).
 pub fn eval(path: &str, args: Vec<WrappedObject>) -> Result<WrappedObject, String> {
     if SLOW.lock().iter().any(|(p, n)| *n >= 2 && p == path) { return Err(String::from("took too long before: not tried again")); }
-    let mut g = INTERP.lock();
+    let mut g = loop {
+        if let Some(g) = INTERP.try_lock() { break g; }
+        #[cfg(target_os = "none")]
+        if crate::drivers::pcipower::gentle() { crate::kthread::ksleep(&STATE as *const _ as usize, 2, false); continue; }
+        return Err(String::from(BUSY));
+    };
     let i = g.as_mut().ok_or("the AML namespace is not loaded")?;
     let args = args.iter().map(|a| Vm::import(a)).collect();
     let r = on_stack(|| i.eval(path, args));
@@ -304,10 +321,13 @@ pub fn eval(path: &str, args: Vec<WrappedObject>) -> Result<WrappedObject, Strin
 }
 
 /// Does the path exist in the namespace?
-pub fn exists(path: &str) -> bool { INTERP.lock().as_ref().is_some_and(|i| i.lookup(path).is_some()) }
+pub fn exists(path: &str) -> bool { INTERP.try_lock().is_some_and(|g| g.as_ref().is_some_and(|i| i.lookup(path).is_some())) }
 
 /// Evaluate if present: Ok(None) when the object does not exist.
 pub fn eval_opt(path: &str, args: Vec<WrappedObject>) -> Result<Option<WrappedObject>, String> {
+    #[cfg(target_os = "none")]
+    while busy() && crate::drivers::pcipower::gentle() { crate::kthread::ksleep(&STATE as *const _ as usize, 2, false); }
+    if busy() { return Err(String::from(BUSY)); }
     if !exists(path) { return Ok(None); }
     eval(path, args).map(Some)
 }
@@ -337,7 +357,7 @@ fn id_of(path: &str) -> Option<String> {
 }
 
 /// The paths of all devices, without asking them anything.
-pub fn device_paths() -> Vec<String> { INTERP.lock().as_ref().map(|i| i.devices().into_iter().map(|d| i.path(d)).collect()).unwrap_or_default() }
+pub fn device_paths() -> Vec<String> { INTERP.try_lock().as_ref().and_then(|g| g.as_ref()).map(|i| i.devices().into_iter().map(|d| i.path(d)).collect()).unwrap_or_default() }
 
 /// A PCI host bridge: PNP0A03 (PCI) or PNP0A08 (PCI Express)?
 pub fn is_pci_root(path: &str) -> bool {

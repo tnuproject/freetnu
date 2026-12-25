@@ -101,10 +101,11 @@ pub fn input(n: &mut NetState, idx: u32, p: &[u8]) {
     let loopback = n.ifp(idx).map(|i| i.kind == super::iface::IfKind::Loopback).unwrap_or(false);
     // From the network nobody may claim to be this host, a group or a
     // loopback address, nor reach services bound to 127.0.0.1 only
-    if !loopback && (src[0] == 127 || dst[0] == 127 || src[0] & 0xf0 == 0xe0 || src == [255; 4] || n.is_local(&IpAddr::V4(src))) { n.stats.ip_bad += 1; return; }
+    if !loopback && (src[0] == 127 || dst[0] == 127 && !super::conf::localnet(n, idx) || src[0] & 0xf0 == 0xe0 || src == [255; 4] || n.is_local(&IpAddr::V4(src))) { n.stats.ip_bad += 1; return; }
     let unconfigured = n.ifp(idx).map(|i| i.v4.is_empty()).unwrap_or(true);
     let ours = n.is_local(&IpAddr::V4(dst)) || n.is_bcast4(idx, &dst) || dst[0] & 0xf0 == 0xe0 || unconfigured || loopback;
-    if !ours && !n.nat.forward { return; }
+    if !loopback && !unconfigured && !super::conf::plausible(n, idx, &src) { n.stats.ip_bad += 1; return; }
+    if !ours && !n.ifp(idx).is_some_and(|i| i.forwards()) { return; }
     let fl = u16::from_be_bytes([p[6], p[7]]);
     let (s, d) = (IpAddr::V4(src), IpAddr::V4(dst));
     let whole: Vec<u8>;

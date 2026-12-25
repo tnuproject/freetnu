@@ -35,7 +35,7 @@ const FILES: [(&str, u16, u32, bool); 15] = [("cgroup.procs", PROCS_, 0o644, tru
     ("cgroup.stat", STAT, 0o444, true), ("cgroup.max.depth", DEPTH, 0o644, true), ("cgroup.max.descendants", DESCENDANTS, 0o644, true), ("cpu.stat", CPU, 0o444, true),
     ("pids.current", PIDS, 0o444, false), ("pids.max", PIDS_MAX, 0o644, false), ("pids.peak", PIDS_PEAK, 0o444, false), ("pids.events", PIDS_EVENTS, 0o444, false)];
 
-struct Group { dir: Arc<Node>, name: String, parent: u16, /** may its children limit? */ gives: bool, most: Option<u32>, peak: u32, refused: u32, /** processor time of the tasks that ended in it */ past_us: u64 }
+struct Group { dir: Arc<Node>, name: String, parent: u16, /** may its children limit? */ gives: bool, most: Option<u32>, peak: u32, refused: u32, /** processor time of the tasks that ended in it */ past_us: u64, /** programs that decide about devices */ devs: Vec<Arc<crate::bpf::Prog>>, multi: bool }
 static GROUPS: Mutex<Vec<Option<Group>>> = Mutex::new(Vec::new());
 /// Is there any group besides the top one? (Most systems never have.)
 static USED: AtomicBool = AtomicBool::new(false);
@@ -53,7 +53,7 @@ fn fill(id: u16, dir: &Arc<Node>, uid: u32, gid: u32) {
 pub fn init() {
     let Ok(dir) = vfs::mkdir_p(TOP, 0o755, 0, 0) else { return };
     fill(0, &dir, 0, 0);
-    GROUPS.lock().push(Some(Group { dir, name: String::new(), parent: 0, gives: true, most: None, peak: 0, refused: 0, past_us: 0 }));
+    GROUPS.lock().push(Some(Group { dir, name: String::new(), parent: 0, gives: true, most: None, peak: 0, refused: 0, past_us: 0, devs: Vec::new(), multi: false }));
 }
 
 /// The group a directory is.
@@ -104,7 +104,7 @@ pub fn make(dir: &Arc<Node>, name: &str, kind: &Kind, uid: u32, gid: u32) -> Opt
     let id = {
         let mut gs = GROUPS.lock();
         let at = match gs.iter().position(|g| g.is_none()) { Some(i) => i, None => { if gs.len() >= MOST { return Some(Err(-11)); } gs.push(None); gs.len() - 1 } };
-        gs[at] = Some(Group { dir: node.clone(), name: name.to_string(), parent, gives: false, most: None, peak: 0, refused: 0, past_us: 0 });
+        gs[at] = Some(Group { dir: node.clone(), name: name.to_string(), parent, gives: false, most: None, peak: 0, refused: 0, past_us: 0, devs: Vec::new(), multi: false });
         at as u16
     };
     USED.store(true, Relaxed);
@@ -137,6 +137,61 @@ fn add_past(id: u16, us: u64) { if id == 0 { PAST_US.fetch_add(us, Relaxed); } e
 
 /// Is `dir` or what is in it part of the tree? (It cannot be renamed.)
 pub fn holds(dir: &Arc<Node>) -> bool { of(dir.ino).is_some() }
+
+// ------------------------------------------------------------ devices
+
+/// Has any group a program that decides about devices?
+static DEVS: AtomicBool = AtomicBool::new(false);
+
+pub fn group_of(dir: &Arc<Node>) -> Option<u16> { of(dir.ino) }
+
+/// `multi`: with others; otherwise instead of the one there. `old`: in its place.
+pub fn attach(id: u16, p: Arc<crate::bpf::Prog>, multi: bool, old: Option<u32>) -> Result<(), i64> {
+    let was = {
+        let mut gs = GROUPS.lock();
+        let Some(Some(g)) = gs.get_mut(id as usize) else { return Err(-19) };
+        if !g.devs.is_empty() && g.multi != multi { return Err(-1); }
+        let was = if let Some(o) = old { let i = g.devs.iter().position(|d| d.id == o).ok_or(-2i64)?; Some(core::mem::replace(&mut g.devs[i], p)) }
+            else if !multi { let w = g.devs.pop(); g.devs.push(p); w }
+            else if g.devs.iter().any(|d| d.id == p.id) { return Err(-22) }
+            else if g.devs.len() >= 64 { return Err(-7) }
+            else { g.devs.push(p); None };
+        g.multi = multi;
+        was
+    };
+    drop(was);
+    DEVS.store(true, Relaxed);
+    Ok(())
+}
+pub fn detach(id: u16, prog: Option<u32>) -> Result<(), i64> {
+    let gone = {
+        let mut gs = GROUPS.lock();
+        let Some(Some(g)) = gs.get_mut(id as usize) else { return Err(-19) };
+        let i = match prog { Some(p) => g.devs.iter().position(|d| d.id == p), None if !g.multi && !g.devs.is_empty() => Some(0), None => return Err(-22) };
+        g.devs.remove(i.ok_or(-2i64)?)
+    };
+    drop(gone);
+    Ok(())
+}
+pub fn attached(id: u16) -> (Vec<u32>, bool) { GROUPS.lock().get(id as usize).and_then(|g| g.as_ref()).map_or((Vec::new(), false), |g| (g.devs.iter().map(|d| d.id).collect(), g.multi)) }
+
+/// May the caller use a device? `access`: 1 make a node, 2 read, 4 write.
+/// Every program of its group and of those above has to agree.
+pub fn may_use(d: Device, access: u32) -> bool {
+    if !DEVS.load(Relaxed) || matches!(d, Device::Attr(_) | Device::BootFile(_)) { return true; }
+    let mut id = proc::with_current(|p| p.cgroup);
+    let mut all = Vec::new();
+    {
+        let gs = GROUPS.lock();
+        loop {
+            let Some(Some(g)) = gs.get(id as usize) else { break };
+            all.extend(g.devs.iter().cloned());
+            if id == 0 { break; }
+            id = g.parent;
+        }
+    }
+    all.iter().all(|p| p.device(matches!(d, Device::Blk(_)), access, crate::syscall::fs::rdev_of(d)))
+}
 
 /// May a task of group `id` have a child? (PROCS is locked.)
 pub fn may_fork(id: u16, procs: &BTreeMap<u32, Process>) -> bool {

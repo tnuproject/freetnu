@@ -45,7 +45,9 @@ fn info(d: &Node) -> Result<Info, i64> { DIRS.lock().get(&d.ino).cloned().ok_or(
 pub fn is_overlay(d: &Node) -> bool { d.inner.lock().vol == OVERLAY }
 
 fn has(n: &Node, attr: &str) -> bool { vfs::ensure_xattrs(n); n.inner.lock().xattrs.iter().any(|x| x.0 == attr) }
-fn is_whiteout(n: &Arc<Node>) -> bool { !n.is_dir() && n.size() == 0 && has(n, WHITEOUT) }
+/// (mode 0: how they are all made, and nothing else is asked about)
+pub fn whiteout_here(n: &Node) -> bool { n.inner.lock().mode == 0 && is_whiteout(n) }
+fn is_whiteout(n: &Node) -> bool { !n.is_dir() && n.size() == 0 && has(n, WHITEOUT) }
 fn set(n: &Node, attr: &str, v: &[u8]) {
     let mut g = n.inner.lock();
     if g.xattrs.iter().any(|x| x.0 == attr) { return; }
@@ -162,6 +164,9 @@ fn whiteout(up: &Arc<Node>, name: &str) -> Result<(), i64> {
     set(&n, WHITEOUT, b"y");
     Ok(())
 }
+/// mknod of the character device 0, 0: how programs that unpack the layers of
+/// a container say that a name is deleted.
+pub fn mark(n: &Node) { set(n, WHITEOUT, b"y"); }
 /// Make room for `name` in the upper directory; true if a whiteout was there.
 fn uncover(up: &Arc<Node>, name: &str) -> Result<bool, i64> {
     match entry(up, name) { Some(n) if is_whiteout(&n) => vfs::unlink_in(up, name, false).map(|_| true), _ => Ok(false) }

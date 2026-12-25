@@ -28,7 +28,19 @@ pub type At = (u8, u8, u8);
 
 fn rd(a: At, r: u8) -> u32 { pci::read32(a.0, a.1, a.2, r) }
 fn wr(a: At, r: u8, v: u32) { pci::write32(a.0, a.1, a.2, r, v) }
-fn pause(ms: u64) { super::net::spin_ms(ms) }
+/// A driver asks, on behalf of a program: the others go on meanwhile. (Not
+/// while the machine goes to sleep or starts: there nobody else may run.)
+static GENTLE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0); // the task
+pub fn gentle() -> bool { let g = GENTLE.load(core::sync::atomic::Ordering::Relaxed); g != 0 && g == crate::proc::current_pid() && crate::kthread::can_sleep() }
+fn pause(ms: u64) {
+    if gentle() { crate::kthread::ksleep(&GENTLE as *const _ as usize, ms + 1, false); } else { super::net::spin_ms(ms) }
+}
+fn gently<R>(f: impl FnOnce() -> R) -> R {
+    GENTLE.store(crate::proc::current_pid(), core::sync::atomic::Ordering::Relaxed);
+    let r = f();
+    GENTLE.store(0, core::sync::atomic::Ordering::Relaxed);
+    r
+}
 fn name(a: At) -> String { format!("{:02x}:{:02x}.{}", a.0, a.1, a.2) }
 
 /// Does somebody answer at this address?
@@ -316,9 +328,9 @@ pub fn report(a: At) -> String {
 // ------------------------------------------------------------------ for driver images
 
 extern "C" fn c_wake(bus: i32, dev: i32, func: i32) -> i32 {
-    match wake((bus as u8, dev as u8, func as u8)) { Ok(()) => 0, Err(e) => { crate::klog!("pci: {}", e); -5 } }
+    match gently(|| wake((bus as u8, dev as u8, func as u8))) { Ok(()) => 0, Err(e) => { crate::klog!("pci: {}", e); -5 } }
 }
-extern "C" fn c_reset(bus: i32, dev: i32, func: i32) -> i32 { reset((bus as u8, dev as u8, func as u8)) as i32 }
+extern "C" fn c_reset(bus: i32, dev: i32, func: i32) -> i32 { gently(|| reset((bus as u8, dev as u8, func as u8))) as i32 }
 
 /// Evaluate a method or object below the ACPI device of a PCI function
 /// (`up`: of the port above it; `child_mask`: of a device below it, by its

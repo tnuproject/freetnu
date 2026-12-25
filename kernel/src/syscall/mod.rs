@@ -1,7 +1,7 @@
 //! System call layer. Numbers and structure layouts follow the Linux x86_64
 //! ABI so that unmodified musl/glibc binaries (Alpine packages, tuxjail)
 //! run; FreeTNU-specific calls live at 500+.
-mod fs;
+pub mod fs;
 mod mem;
 mod mount;
 pub mod net;

@@ -251,6 +251,7 @@ fn addr(n: &Arc<Node>) -> usize { Arc::as_ptr(n) as usize }
 
 pub struct MountNs { pub id: u64, pub owner: UserNsRef, table: Mutex<Table> }
 static NEXT_NS: AtomicU64 = AtomicU64::new(1);
+static ALL: Mutex<Vec<alloc::sync::Weak<MountNs>>> = Mutex::new(Vec::new());
 
 impl Table {
     fn index(&mut self, id: u64, parent: u64, on: &On, add: bool) {
@@ -310,6 +311,17 @@ impl Table {
         v
     }
 
+    /// Take mount `id` with what is on it (`tree`) out of the namespace.
+    fn detach(&mut self, id: u64, tree: Vec<u64>) -> Vec<u16> {
+        let mut vols = Vec::new();
+        for m in tree { if let Some(e) = self.live.remove(&m) { vols.extend(e.mnt.vol()); self.dead.insert(m, (id, e)); } }
+        // the place is free; what was below stays together
+        if let Some((p, on)) = self.dead.get(&id).map(|d| (d.1.parent, d.1.on.clone())) { self.index(id, p, &on, false); }
+        if let Some(d) = self.dead.get_mut(&id) { d.1.on = On::Root; }
+        self.collect();
+        vols
+    }
+
     /// Forget detached trees nobody is in any more.
     fn collect(&mut self) {
         if self.dead.is_empty() { return; }
@@ -366,7 +378,11 @@ pub fn find_below(top: &Arc<Node>, node: &Arc<Node>) -> Option<String> {
 
 impl MountNs {
     fn new(owner: UserNsRef) -> Arc<MountNs> {
-        Arc::new(MountNs { id: NEXT_NS.fetch_add(1, Relaxed), owner, table: Mutex::new(Table::default()) })
+        let ns = Arc::new(MountNs { id: NEXT_NS.fetch_add(1, Relaxed), owner, table: Mutex::new(Table::default()) });
+        let mut all = ALL.lock();
+        all.retain(|w| w.strong_count() != 0);
+        all.push(Arc::downgrade(&ns));
+        ns
     }
 
     /// The mounts of the global tree as a namespace.
@@ -534,12 +550,7 @@ impl MountNs {
         if !detach && (tree.len() > 1 || Arc::strong_count(&e.mnt) > 2) { return Err(EBUSY); }
         drop(e);
         t.unmask(id);
-        let mut vols = Vec::new();
-        for m in tree { if let Some(e) = t.live.remove(&m) { vols.extend(e.mnt.vol()); t.dead.insert(m, (id, e)); } }
-        // the place is free; what was below stays together
-        if let Some((p, on)) = t.dead.get(&id).map(|d| (d.1.parent, d.1.on.clone())) { t.index(id, p, &on, false); }
-        if let Some(d) = t.dead.get_mut(&id) { d.1.on = On::Root; }
-        t.collect();
+        let vols = t.detach(id, tree);
         vfs::mount_changed();
         Ok(vols)
     }
@@ -648,6 +659,43 @@ pub fn walk_from(root: &Pos, start: Pos, path: &str, follow: bool, may_search: W
     walk(root, start, floor, path, follow, may_search)
 }
 
+const EXDEV: i64 = -18;
+// RESOLVE_* of openat2
+pub const NO_XDEV: u32 = 1;
+pub const NO_MAGICLINKS: u32 = 2;
+pub const NO_SYMLINKS: u32 = 4;
+pub const BENEATH: u32 = 8;
+pub const IN_ROOT: u32 = 0x10;
+pub const CACHED: u32 = 0x20;
+
+/// `walk_from` with the rules of openat2: staying below `start` (BENEATH: an
+/// error to leave it, IN_ROOT: it is the root), on one mount, without links.
+pub fn walk_how(root: &Pos, start: Pos, path: &str, follow: bool, may_search: Walker, how: u32) -> Result<Found, i64> {
+    if how & IN_ROOT != 0 {
+        let (own, floor) = (start.clone(), start.chain.len() - 1);
+        return steps(&own, start, floor, path, follow, may_search, how);
+    }
+    let floor = if how & BENEATH != 0 { start.chain.len() - 1 } else { start.floor(root).unwrap_or(start.chain.len() - 1) };
+    steps(root, start, floor, path, follow, may_search, how)
+}
+
+/// A file or directory was deleted: what other namespaces have mounted on it
+/// goes too, as on Linux. (`ip netns del` counts on it: a program started in
+/// another network has a copy of every network's mount, and would keep it.)
+pub fn deleted(dir: &Arc<Node>, name: &str, node: &Arc<Node>, last: bool) {
+    let all: Vec<Arc<MountNs>> = ALL.lock().iter().filter_map(|w| w.upgrade()).collect();
+    for ns in all {
+        let Some(mut t) = ns.table.try_lock() else { continue };
+        let on: Vec<u64> = t.live.values().filter(|e| match &e.on { On::Root => false, On::Node(n) => last && Arc::ptr_eq(n, node), On::Graft { dir: d, name: n, .. } => Arc::ptr_eq(d, dir) && n == name }).map(|e| e.mnt.id).collect();
+        if on.is_empty() { continue; }
+        for id in on { let tree = t.tree(id); t.detach(id, tree); }
+        let d = addr(dir);
+        t.masks.retain(|k, _| k.1 != d || k.2 != name);
+        drop(t);
+        vfs::mount_changed();
+    }
+}
+
 /// Is entry `name` of `dir` a mount of the global tree?
 pub fn is_graft(dir: &Arc<Node>, name: &str) -> bool {
     vfs::graft(dir, name).is_some() || Arc::ptr_eq(dir, &vfs::root()) && statics().iter().any(|s| s.0[1..] == *name)
@@ -656,6 +704,12 @@ pub fn is_graft(dir: &Arc<Node>, name: &str) -> bool {
 /// Follow `path` from `start`, ".." not going above chain index `floor`,
 /// absolute symlinks starting again at `root`.
 pub fn walk(root: &Pos, start: Pos, floor: usize, path: &str, follow: bool, may_search: Walker) -> Result<Found, i64> {
+    steps(root, start, floor, path, follow, may_search, 0)
+}
+
+fn steps(root: &Pos, start: Pos, floor: usize, path: &str, follow: bool, may_search: Walker, how: u32) -> Result<Found, i64> {
+    if how & BENEATH != 0 && path.starts_with('/') { return Err(EXDEV); }
+    if how & NO_XDEV != 0 && path.starts_with('/') && root.last().mnt.id != start.last().mnt.id { return Err(EXDEV); }
     let mut todo: Vec<String> = path.split('/').rev().filter(|c| !c.is_empty() && *c != ".").map(String::from).collect();
     let (mut ns, mut chain, mut floor) = if path.starts_with('/') { (root.ns.clone(), root.chain.clone(), root.chain.len() - 1) } else { (start.ns, start.chain, floor) };
     let mut links = 0;
@@ -664,11 +718,13 @@ pub fn walk(root: &Pos, start: Pos, floor: usize, path: &str, follow: bool, may_
         if !cur.node.is_dir() { return Err(ENOTDIR); }
         if may_search.is_some_and(|f| !f(&cur.node)) { return Err(EACCES); }
         if c == ".." {
+            if chain.len() - 1 <= floor && how & BENEATH != 0 { return Err(EXDEV); }
             if chain.len() - 1 > floor {
                 chain.pop();
                 let i = chain.len() - 1;
                 // the parent may have been mounted over since
                 if let (Some(n), true) = (&ns, i > floor) { chain[i].1 = n.cross(chain[i].1.clone(), None); }
+                if how & NO_XDEV != 0 && chain[i].1.mnt.id != cur.mnt.id { return Err(EXDEV); }
             }
             continue;
         }
@@ -682,7 +738,12 @@ pub fn walk(root: &Pos, start: Pos, floor: usize, path: &str, follow: bool, may_
         let link = match &node.inner.lock().kind { Kind::Symlink(t) => Some(t.clone()), _ => None };
         if let (Some(t), true) = (link, follow || !todo.is_empty()) {
             links += 1;
-            if links > MAX_LINKS { return Err(ELOOP); }
+            if links > MAX_LINKS || how & NO_SYMLINKS != 0 { return Err(ELOOP); }
+            // the links of /proc/PID that are the thing itself
+            if how != 0 && magic(&chain) {
+                if how & NO_MAGICLINKS != 0 { return Err(ELOOP); }
+                if how & (BENEATH | IN_ROOT | NO_XDEV) != 0 { return Err(EXDEV); }
+            }
             if let Some(f) = own_fd(&chain, &c) {
                 let Some(p) = file_pos(&f) else {
                     return if todo.is_empty() { Ok(Found { pos: Pos { ns, chain }, missing: None, file: Some(f) }) } else { Err(ENOTDIR) };
@@ -692,7 +753,15 @@ pub fn walk(root: &Pos, start: Pos, floor: usize, path: &str, follow: bool, may_
                 (ns, chain) = (p.ns, p.chain);
                 continue;
             }
+            if let Some((path, at, node)) = own_exe(&chain, &c) {
+                let p = match at { Some(p) => (*p).clone(), None => Pos { ns: None, chain: alloc::vec![(path, Loc { node, mnt: global_root().mnt })] } };
+                match p.floor(root) { Some(i) => floor = i, None => floor = p.chain.len() - 1 }
+                (ns, chain) = (p.ns, p.chain);
+                continue;
+            }
             if t.is_empty() { return Err(ENOENT); }
+            if t.starts_with('/') && how & BENEATH != 0 { return Err(EXDEV); }
+            if t.starts_with('/') && how & NO_XDEV != 0 && root.last().mnt.id != cur.mnt.id { return Err(EXDEV); }
             if t.starts_with('/') { (ns, chain, floor) = (root.ns.clone(), root.chain.clone(), root.chain.len() - 1); }
             todo.extend(t.split('/').rev().filter(|c| !c.is_empty() && *c != ".").map(String::from));
             continue;
@@ -702,9 +771,35 @@ pub fn walk(root: &Pos, start: Pos, floor: usize, path: &str, follow: bool, may_
             Some(n) => n.cross(l, Some((&cur.node, &c))),
             None => match vfs::graft(&cur.node, &c) { Some(m) => Loc { node: l.node, mnt: m }, None => l },
         };
+        if how & NO_XDEV != 0 && l.mnt.id != cur.mnt.id { return Err(EXDEV); }
         chain.push((c, l));
     }
     Ok(Found { pos: Pos { ns, chain }, missing: None, file: None })
+}
+
+/// Is this a directory of /proc whose links are not followed by their text?
+fn magic(chain: &[(String, Loc)]) -> bool {
+    let proc = vfs::PROC_ROOT_INO.load(Relaxed);
+    chain.iter().position(|(_, l)| l.node.ino == proc).is_some_and(|i| chain.len() - 1 > i)
+}
+
+/// The program of the task `who` (a name in /proc), if the caller may see it:
+/// its path, its place and the file itself.
+pub fn exe_of(who: &str) -> Option<(String, Option<Arc<Pos>>, Arc<Node>)> {
+    use crate::proc;
+    let (uid, me, all) = proc::with_current(|p| (p.uid, p.tgid, p.uid == 0 && p.userns.is_none()));
+    let pid = match who { "self" | "thread-self" => me, w => proc::ns::real(w.parse().ok()?) };
+    let g = proc::PROCS.lock();
+    let p = g.get(&pid)?;
+    if p.tgid != me && !all && (p.uid != uid || p.dumpable == 0) { return None; }
+    Some((p.exe.clone(), p.exe_at.clone(), p.exe_node.clone()?))
+}
+
+/// `name` in /proc/PID: the program.
+fn own_exe(chain: &[(String, Loc)], name: &str) -> Option<(String, Option<Arc<Pos>>, Arc<Node>)> {
+    let n = chain.len();
+    if name != "exe" || n < 2 || chain[n - 2].1.node.ino != vfs::PROC_ROOT_INO.load(Relaxed) { return None; }
+    exe_of(&chain[n - 1].0)
 }
 
 /// `name` in the directory /proc/self/fd: that file.

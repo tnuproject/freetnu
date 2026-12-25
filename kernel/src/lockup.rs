@@ -17,7 +17,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 /// the command line finds what makes a system stutter), and seconds until a
 /// program stuck in a driver is ended. Drivers give up on their hardware by
 /// themselves within less (atombios: 20 s, but that is while they start).
-static ASK: AtomicU64 = AtomicU64::new(8000);
+static ASK: AtomicU64 = AtomicU64::new(1000);
 pub fn init() { if let Some(n) = crate::cmdline_arg("lockup.ms").and_then(|v| v.parse::<u64>().ok()) { ASK.store(n.clamp(5, 8000), Relaxed); } }
 const END: u64 = 12;
 const END_THREAD: u64 = 30;
@@ -87,6 +87,9 @@ impl Watch {
 /// The holder's answer, by a processor that waits. (Without the kernel lock:
 /// nothing here may allocate.)
 fn report(who: usize, ms: u64) {
+    // (enough to know what it was, not so much that the log holds nothing else)
+    static TOLD: AtomicU32 = AtomicU32::new(0);
+    if TOLD.fetch_add(1, Relaxed) >= 100 && ms < 8000 { return; }
     crate::klog!("\x1b[31mlockup: processor {} has kept the kernel busy for {}.{:03} s, for task {}; it is at\x1b[0m", who, ms / 1000, ms % 1000, PID.load(Relaxed));
     for a in &TRACE {
         let a = a.load(Relaxed);

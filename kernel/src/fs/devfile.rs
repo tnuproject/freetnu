@@ -36,6 +36,9 @@ pub trait DevFile: Send + Sync {
     fn ns(&self) -> Option<&crate::proc::ns::NsFile> { None }
     /// A message queue (mq_open).
     fn mqueue(&self) -> Option<&crate::syscall::mq::MqFile> { None }
+    /// A program or a map (bpf).
+    fn bpf_prog(&self) -> Option<Arc<crate::bpf::Prog>> { None }
+    fn bpf_map(&self) -> Option<Arc<crate::bpf::Map>> { None }
     /// Size in bytes if the object has one (lseek SEEK_END, fstat).
     fn size(&self) -> Option<u64> { None }
 }

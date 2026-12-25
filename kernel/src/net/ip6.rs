@@ -145,7 +145,7 @@ fn send_rs(n: &mut NetState, idx: u32) {
 /// Router solicitations after an interface comes up.
 pub fn periodic(n: &mut NetState) {
     let now = super::now_ms();
-    let due: Vec<u32> = n.ifs.iter().filter(|i| !matches!(i.kind, IfKind::Loopback | IfKind::Tun) && i.master == 0 && i.flags & IFF_UP != 0 && i.rs_sent < 3 && now >= i.rs_next
+    let due: Vec<u32> = n.ifs.iter().filter(|i| !matches!(i.kind, IfKind::Loopback | IfKind::Tun) && i.master == 0 && i.flags & IFF_UP != 0 && i.takes_ra() && i.rs_sent < 3 && now >= i.rs_next
         && !i.v6.iter().any(|a| a.flags & IN6_IFF_AUTOCONF != 0)).map(|i| i.index).collect();
     for idx in due {
         if let Some(i) = n.ifp_mut(idx) { i.rs_sent += 1; i.rs_next = now + 4000; }
@@ -160,7 +160,7 @@ pub fn input(n: &mut NetState, idx: u32, p: &[u8]) { input1(n, idx, p, false) }
 /// `whole`: put together from fragments.
 fn input1(n: &mut NetState, idx: u32, p: &[u8], whole: bool) {
     n.stats.ip_in += 1;
-    if p.len() < 40 || p[0] >> 4 != 6 { return; }
+    if p.len() < 40 || p[0] >> 4 != 6 || n.ifp(idx).is_some_and(|i| i.no_v6()) { return; }
     let plen = u16::from_be_bytes([p[4], p[5]]) as usize;
     if 40 + plen > p.len() { return; }
     let mut nh = p[6];
@@ -290,6 +290,7 @@ fn icmp6_input(n: &mut NetState, idx: u32, src: &[u8; 16], dst: &[u8; 16], hops:
 }
 
 fn router_advert(n: &mut NetState, idx: u32, src: &[u8; 16], m: &[u8]) {
+    if !n.ifp(idx).is_some_and(|i| i.takes_ra()) { return; }
     let lifetime = u16::from_be_bytes([m[6], m[7]]) as u64;
     let opts = &m[16..];
     if let Some(mac) = opt_lladdr(opts, 1) { learn(n, idx, *src, mac, true, true); }
@@ -313,7 +314,7 @@ fn router_advert(n: &mut NetState, idx: u32, src: &[u8; 16], m: &[u8]) {
                 let mut prefix: [u8; 16] = o[16..32].try_into().unwrap();
                 if prefix[0] == 0xfe && prefix[1] & 0xc0 == 0x80 { i += len; continue; }
                 if flags & 0x80 != 0 { n.routes.add6(prefix, plen, None, idx, 256); }
-                if flags & 0x40 != 0 && plen == 64 && valid > 0 {
+                if flags & 0x40 != 0 && plen == 64 && valid > 0 && n.ifp(idx).is_some_and(|i| i.autoconf()) {
                     let mac = n.ifp(idx).map(|i| i.mac).unwrap_or([0; 6]);
                     addr::eui64(&mut prefix, &mac);
                     let until = if valid == 0xffff_ffff { 0 } else { now + valid * 1000 };

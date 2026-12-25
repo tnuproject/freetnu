@@ -118,11 +118,12 @@ fn new_mnt(ns: Option<&MountNs>, fst: &str, source: &str, flags: u64, data: &str
             vfs::mkdir_p("/dev/pts", 0o755, 0, 0)?;
             Ok(Mnt::new(vfs::lookup("/dev/pts", true)?, "/", fst, &name("devpts"), mflags))
         }
-        "tmpfs" | "ramfs" => {
+        // (queues have no names here but those mq_open gives them)
+        "tmpfs" | "ramfs" | "mqueue" => {
             let mode = match opt("mode") { Some(m) => u32::from_str_radix(m, 8).map_err(|_| EINVAL)? & 0o7777, None => 0o1777 };
             let (uid, gid) = creds();
             let id = |k: &str, own: u32, g: bool| match opt(k) { Some(v) => v.parse().ok().and_then(|v| real_id(v, g)).ok_or(EINVAL), None => Ok(own) };
-            Ok(Mnt::new(Node::new_dir(mode, id("uid", uid, false)?, id("gid", gid, true)?), "/", fst, &name("tmpfs"), mflags))
+            Ok(Mnt::new(Node::new_dir(mode, id("uid", uid, false)?, id("gid", gid, true)?), "/", fst, &name(if fst == "mqueue" { "mqueue" } else { "tmpfs" }), mflags))
         }
         "overlay" | "overlayfs" => {
             // (only for root: the files of a lower directory are copied as they

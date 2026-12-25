@@ -23,6 +23,7 @@ pub mod ioctl;
 pub mod ip;
 pub mod ip6;
 pub mod nat;
+pub mod conf;
 pub mod netlink;
 pub mod route;
 pub mod socket;
@@ -67,6 +68,10 @@ pub struct NetState {
     told: netlink::Told,
     last_index: u32,
     pub nat: nat::Nat,
+    pub conf_all: conf::Conf,
+    /// groups that may open sockets for ping (net.ipv4.ping_group_range)
+    pub ping_groups: (u32, u32),
+    pub conf_default: conf::Conf,
     /// Interfaces that go to another network when this one is unlocked, and
     /// whether they are to be up there.
     leaving: Vec<(NetNsRef, iface::Ifnet, bool)>,
@@ -123,6 +128,11 @@ pub fn with_in<R>(ns: &NetNsRef, f: impl FnOnce(&mut NetState) -> R) -> R {
 }
 /// ... of the current task.
 pub fn with_mine<R>(f: impl FnOnce(&mut NetState) -> R) -> R { with_in(&mine(), f) }
+
+/// Is the network of the current task in use further up this very stack? (A
+/// name for a socket is looked up with it.) The kernel lock is held, so
+/// nobody else can have it.
+pub fn busy() -> bool { match &mine() { None => NET.try_lock().is_none(), Some(s) => s.state.try_lock().is_none() } }
 
 /// All networks but the first.
 fn spaces() -> Vec<alloc::sync::Arc<NetNs>> { SPACES.lock().iter().filter_map(|w| w.upgrade()).collect() }
@@ -207,7 +217,7 @@ impl NetState {
         ifs: Vec::new(), arp: ether::ArpTable::new(), nd: ip6::NeighborTable::new(), routes: route::Table::new(),
         sockets: BTreeMap::new(), dgrams: BTreeSet::new(), raws: BTreeSet::new(), next_sock: 1, tcp: tcptab::TcpTable::new(),
         ip_id: crate::arch::cpu::rdtsc() as u16, loopq: VecDeque::new(), frags: frag::Reassembly::new(), filter: filter::Filter::new(), icmp_tokens: ICMP_PER_SEC, stats: Stats::default(),
-        dns6: Vec::new(), hostname_hint: String::new(), told: (0, Vec::new()), last_index: 0, nat: nat::Nat::default(), leaving: Vec::new(),
+        dns6: Vec::new(), hostname_hint: String::new(), told: (0, Vec::new()), last_index: 0, nat: nat::Nat::default(), conf_all: Default::default(), ping_groups: (0, i32::MAX as u32), conf_default: Default::default(), leaving: Vec::new(),
     } }
 
     pub fn drain_loopback(&mut self) {
@@ -215,6 +225,7 @@ impl NetState {
         while let Some((idx, pkt)) = self.loopq.pop_front() {
             guard += 1;
             if guard > 10000 { break; }
+            socket::packet_input_ip(self, idx, &pkt, true);
             if pkt.first().map(|b| b >> 4) == Some(6) { ip6::input(self, idx, &pkt); } else { ip::input(self, idx, &pkt); }
         }
     }
@@ -228,6 +239,7 @@ impl NetState {
         }
         match kind {
             Some(iface::IfKind::Loopback | iface::IfKind::Tun) => {
+                socket::packet_input_ip(self, idx, frame, false);
                 if frame.first().map(|b| b >> 4) == Some(6) { ip6::input(self, idx, frame); } else { ip::input(self, idx, frame); }
             }
             Some(iface::IfKind::Wlan) => {

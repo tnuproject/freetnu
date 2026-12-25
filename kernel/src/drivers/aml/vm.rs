@@ -781,7 +781,7 @@ impl Vm {
             0x21 | 0x22 => { // Stall, Sleep
                 *pc += 2;
                 let n = self.number(f, pc)?;
-                if !self.dry { host::stall(if op == 0x21 { n.min(10_000) } else { n.min(2000) * 1000 }); }
+                if !self.dry { if op == 0x21 { host::stall(n.min(10_000)); } else { host::sleep(n.min(2000)); } }
             }
             0x24 | 0x26 | 0x27 => { // Signal, Reset, Release
                 *pc += 2;
