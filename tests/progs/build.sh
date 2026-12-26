@@ -23,6 +23,7 @@ zig cc -target x86_64-linux-musl $cflags "$here/regress.c" -o "$out/bin/regress6
 zig cc -target x86-linux-musl $cflags "$here/regress.c" -o "$out/bin/regress32"
 zig cc -target x86_64-linux-musl $cflags -pthread "$here/posix.c" -o "$out/bin/posix64"
 zig cc -target x86-linux-musl $cflags -pthread "$here/posix.c" -o "$out/bin/posix32"
+zig cc -target x86_64-linux-musl $cflags -pthread "$here/rt.c" -o "$out/bin/rt"
 zig cc -target x86_64-linux-musl $cflags "$here/devmap.c" -o "$out/bin/devmap"
 zig cc -target x86_64-linux-musl $cflags "$here/fwload.c" -o "$out/bin/fwload"
 zig cc -target x86_64-linux-musl $cflags "$here/xetest.c" -o "$out/bin/xetest"

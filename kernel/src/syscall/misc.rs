@@ -15,7 +15,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         142 => match get::<i32>(b) { Ok(prio) => { let pol = match of(a as u32, |p| p.policy) { Ok(p) => p, Err(e) => return Some(e) }; set_policy(a as u32, pol as i32, prio) } Err(e) => e },
         143 => match of(a as u32, |p| p.rtprio as i32) { Ok(v) => ok(put(b, v)), Err(e) => e },
         144 => match get::<i32>(c) { Ok(prio) => set_policy(a as u32, b as i32, prio), Err(e) => e },
-        145 => match of(a as u32, |p| p.policy as i64) { Ok(v) => v, Err(e) => e },
+        145 => match of(a as u32, |p| p.policy as i64 | if p.plain_heirs { 0x4000_0000 } else { 0 }) { Ok(v) => v, Err(e) => e },
         146 | 147 => match a { 1 | 2 => if n == 146 { 99 } else { 1 }, 0 | 3 | 5 => 0, _ => EINVAL },
         148 => match of(a as u32, |_| ()) { Ok(()) => { let ns = crate::sysctl::TIMESLICE.get() as i64 * 1_000_000; ok(put(b, [0i64, ns])) } Err(e) => e },
         153 => if is_root() { 0 } else { EPERM }, // vhangup
@@ -172,14 +172,20 @@ fn may_schedule(pid: u32) -> Result<u32, i64> {
 }
 
 fn set_policy(pid: u32, policy: i32, prio: i32) -> i64 {
-    // SCHED_RESET_ON_FORK is taken and has no effect
+    let plain = policy & 0x4000_0000 != 0; // SCHED_RESET_ON_FORK
     let policy = policy & !0x4000_0000;
     let rt = matches!(policy, 1 | 2);
     if !matches!(policy, 0 | 1 | 2 | 3 | 5) || rt != (1..=99).contains(&prio) || !rt && prio != 0 { return EINVAL; }
     let pid = match may_schedule(pid) { Ok(p) => p, Err(e) => return e };
     let may = proc::with_current(|p| p.capable(cred::CAP_SYS_NICE));
     match proc::PROCS.lock().get_mut(&pid) {
-        Some(p) => { if rt && !may && prio as u64 > p.limits[14].0 { return EPERM; } (p.policy, p.rtprio) = (policy as u8, prio as u8); 0 }
+        Some(p) => {
+            // (without the right to it: what the limit allows, or less than it has)
+            if !may && (rt && prio > p.rtprio as i32 && prio as u64 > p.limits[14].0 || rt && policy as u8 != p.policy && p.limits[14].0 == 0 || p.plain_heirs && !plain) { return EPERM; }
+            (p.policy, p.rtprio, p.plain_heirs) = (policy as u8, prio as u8, plain);
+            if pid == proc::current_pid() { crate::arch::smp::this().hurry = rt; }
+            0
+        }
         None => ESRCH,
     }
 }
@@ -188,15 +194,15 @@ fn sched_setattr(pid: u32, at: u64) -> i64 {
     // struct sched_attr: size, policy, flags (8), nice, priority, ...
     let a: [u32; 6] = match get(at) { Ok(a) => a, Err(e) => return e };
     if a[0] != 0 && a[0] < 48 { return EINVAL; }
-    let r = set_policy(pid, a[1] as i32, a[5] as i32);
+    let r = set_policy(pid, a[1] as i32 | if a[2] & 1 != 0 { 0x4000_0000 } else { 0 }, a[5] as i32);
     if r == 0 && matches!(a[1], 0 | 3) { return setpriority(0, pid, a[4] as i32); }
     r
 }
 
 fn sched_getattr(pid: u32, at: u64, size: u32) -> i64 {
     if size < 48 { return EINVAL; }
-    let (policy, nice, prio) = match of(pid, |p| (p.policy as u32, p.nice as i32, p.rtprio as u32)) { Ok(x) => x, Err(e) => return e };
-    ok(put(at, [48, policy, 0, 0, nice as u32, prio, 0, 0, 0, 0, 0, 0]))
+    let (policy, plain, nice, prio) = match of(pid, |p| (p.policy as u32, p.plain_heirs as u32, p.nice as i32, p.rtprio as u32)) { Ok(x) => x, Err(e) => return e };
+    ok(put(at, [48, policy, plain, 0, nice as u32, prio, 0, 0, 0, 0, 0, 0]))
 }
 
 /// The CPUs there are, one bit each.
