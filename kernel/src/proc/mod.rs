@@ -665,7 +665,8 @@ fn exit_one(procs: &mut BTreeMap<u32, Process>, pid: u32, status: i32, todo: &mu
     }
     // process groups that somebody could still continue
     let mut groups: Vec<u32> = procs.values().filter(|q| q.ppid == tgid && q.tgid != tgid && q.sid == sid && q.pgid != pgid && q.is_leader()).map(|q| q.pgid).collect();
-    groups.push(pgid);
+    // (its own only if it was the one who could: a group that nobody could continue before does not become an orphan now)
+    if procs.get(&ppid).is_some_and(|q| q.pgid != pgid && q.sid == sid) { groups.push(pgid); }
     groups.retain(|g| procs.values().any(|q| q.pgid == *g && q.stop != 0));
     groups.dedup();
     for q in procs.values_mut() {

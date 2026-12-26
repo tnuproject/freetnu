@@ -150,6 +150,9 @@ fn curl(url: &str, out: &str, quiet: bool) -> Result<(), String> {
     }
 }
 
+/// The notes stand on one line of the manifest, with `\n` where a new one begins.
+fn lines(s: &str) -> String { s.replace("\\n", "\n  ") }
+
 struct Remote { manifest: Vec<u8>, sig: String, version: String, codename: String, released: String, notes: String, bundle: String, size: u64, variant: String }
 
 /// Fetch and verify `<Server>/<Channel>.manifest`.
@@ -286,14 +289,14 @@ fn check(boot: bool) -> i32 {
     if let Some(b) = candidates().into_iter().filter(|b| newer(&b.version)).last() {
         if boot { notice(&format!("  * {} {} is available: sudo tnu-update apply", os(), b.version)); return 0; }
         println!("\x1b[1;32mUpdate available:\x1b[0m {} {}{} ({}) — run 'sudo tnu-update apply'", os(), b.version, quoted(&b.codename), b.released);
-        if !boot && !b.notes.is_empty() { println!("  {}", b.notes); }
+        if !boot && !b.notes.is_empty() { println!("  {}", lines(&b.notes)); }
         return 0;
     }
     match remote(true) {
         Ok(r) if wanted(&r) => {
             if boot { notice(&format!("  * {} {} is available ({}): sudo tnu-update apply", os(), r.version, util::human_size(r.size))); return 0; }
             println!("\x1b[1;32mUpdate available:\x1b[0m {} {}{} ({}, {}) — run 'sudo tnu-update apply'", os(), r.version, quoted(&r.codename), r.released, util::human_size(r.size));
-            if !boot && !r.notes.is_empty() { println!("  {}", r.notes); }
+            if !boot && !r.notes.is_empty() { println!("  {}", lines(&r.notes)); }
         }
         Ok(_) => if !boot { println!("System is up to date."); },
         Err(e) => if !boot { println!("System is up to date with the local bundles. Online check: \x1b[33m{}\x1b[0m", e); },
@@ -454,7 +457,7 @@ fn apply(path: Option<&String>, yes: bool) -> i32 {
     };
     println!("\x1b[1m{} system update\x1b[0m  {} → {}{}", os(), cur, b.version, quoted(&b.codename));
     match &b.signed_by { Some(k) => println!("Signed by:     {}", k), None => println!("Signed by:     \x1b[33mnot signed\x1b[0m (local bundle)") }
-    if !b.notes.is_empty() { println!("Release notes: {}", b.notes); }
+    if !b.notes.is_empty() { println!("Release notes:\n  {}", lines(&b.notes)); }
     if !yes {
         print!("Apply this update? [Y/n] "); tnu::io::flush();
         let a = tnu::io::read_line_stdin().unwrap_or_default();
