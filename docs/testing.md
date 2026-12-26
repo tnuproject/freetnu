@@ -119,6 +119,10 @@ conditions for deep sleep (`PNP0D80`). With the package
 `nvidia-firmware` in the guest, `tests/progs/nvtest.c` starts NVIDIA's driver on
 it, which gets as far as the card's BIOS.
 
+`tests/progs/rt.c` checks real-time priorities: who goes first, who may ask for
+them, that they are not handed on, and that programs which never stop do not take
+everything.
+
 `tests/progs/uevent.c` prints the messages about devices that come and go.
 
 `tests/qemu/run.sh ISO SCRIPT [QEMU ARGS]` runs a script and keeps the log in
@@ -159,13 +163,28 @@ QS_PORT=4818 tests/qemu/virtio_test.py install:blk-bios install:blk-uefi
 
 The guest side is `tests/virtio/vtest.c` (static, built with `zig cc`).
 
+## Slow disks and power cuts
+
+`tests/qemu/powercut.py ISO [KIND...]` kills the machine in the middle of
+writing, on a disk slowed down to 20 MB/s (SATA, NVMe, virtio-blk and USB unless
+some are named). Then `e2fsck` looks at the file system, and every file for which
+`fsync` had returned must have its contents.
+
+How long a slow disk makes *other* programs wait is seen with a disk that QEMU
+slows down (`-drive ...,throttling.bps-write=10000000`), a program that wants to
+run every few milliseconds, and `/proc/lock_stat`, which tells who held the
+kernel lock for how long (reading it starts it afresh). Use `ide-hd`, `nvme` or
+`usb-storage`: QEMU's SD host controller writes in the machine's own time, so
+there the whole machine stands still, whatever the kernel does.
+
 ## In the system
 
 - `ktrace NAME` logs every syscall of processes whose name starts with NAME
   to the kernel log; `ktrace NAME:16,257` only those syscall numbers;
   `ktrace off` stops it. Read the result with `dmesg`.
 - `wlansim` on the kernel command line (boot menu: "WiFi test radio") gives
-  `wlan0` with simulated WPA2 and open access points; see `docs/wifi.md`.
+  `wlan0` with simulated open, WPA2 and WPA3 access points; see `docs/wifi.md`
+  and `tests/qemu/wifi.txt`.
 - `/proc/wlandevs`, `/proc/partitions`, `/proc/rootimage`, `/proc/pci` show
   what the drivers found.
 

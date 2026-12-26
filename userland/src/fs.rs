@@ -30,6 +30,13 @@ impl File {
 impl Drop for File { fn drop(&mut self) { sys::close(self.fd); } }
 
 pub fn read(path: &str) -> Result<Vec<u8>, i64> { Ok(File::open(path)?.read_all()) }
+/// The disks or partitions that block device `name` is made of: itself, or for
+/// a mapped one (dm-0) those below it.
+pub fn block_below(name: &str) -> Vec<String> {
+    let l = if name.starts_with("dm-") { read_dir(&alloc::format!("/sys/block/{}/slaves", name)).unwrap_or_default() } else { Vec::new() };
+    if l.is_empty() { return alloc::vec![String::from(name)]; }
+    l.iter().flat_map(|e| block_below(&e.name)).collect()
+}
 pub fn read_to_string(path: &str) -> Result<String, i64> { read(path).map(|v| String::from_utf8_lossy(&v).into_owned()) }
 pub fn write(path: &str, data: &[u8]) -> Result<(), i64> { let f = File::create(path, 0o644)?; if f.write(data) { Ok(()) } else { Err(-5) } }
 pub fn write_mode(path: &str, data: &[u8], mode: u32) -> Result<(), i64> { let f = File::create(path, mode)?; if f.write(data) { Ok(()) } else { Err(-5) } }

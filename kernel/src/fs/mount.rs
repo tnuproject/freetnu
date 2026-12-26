@@ -172,7 +172,11 @@ pub fn global_pos() -> Arc<Pos> { Arc::new(Pos::at(None, global_root())) }
 fn root_source() -> (String, &'static str) {
     let st = super::diskroot::status();
     match st.lines().find_map(|l| l.strip_prefix("device=")).filter(|_| super::diskroot::mounted()) {
-        Some(dev) => (dev.to_string(), super::diskroot::root_type()),
+        Some(dev) => {
+            use crate::drivers::block;
+            let title = block::find(dev).and_then(block::dm::title);
+            (title.map_or(dev.to_string(), |t| alloc::format!("/dev/mapper/{}", t)), super::diskroot::root_type())
+        }
         None => (String::from("rootfs"), "tnuramfs"),
     }
 }
@@ -841,6 +845,11 @@ fn steps(root: &Pos, start: Pos, floor: usize, path: &str, follow: bool, may_sea
                 (ns, chain) = (p.ns, p.chain);
                 continue;
             }
+            if let Some(p) = own_place(&chain, &c)? {
+                match p.floor(root) { Some(i) => floor = i, None => floor = p.chain.len() - 1 }
+                (ns, chain) = (p.ns, p.chain);
+                continue;
+            }
             if t.is_empty() { return Err(ENOENT); }
             if t.starts_with('/') && how & BENEATH != 0 { return Err(EXDEV); }
             if t.starts_with('/') && how & NO_XDEV != 0 && root.last().mnt.id != cur.mnt.id { return Err(EXDEV); }
@@ -893,6 +902,24 @@ fn own_exe(chain: &[(String, Loc)], name: &str) -> Result<Option<Exe>, i64> {
     let n = chain.len();
     if name != "exe" || n < 2 { return Ok(None); }
     match vfs::proc_space(chain[n - 2].1.node.ino) { Some(s) => exe_of(&chain[n - 1].0, s), None => Ok(None) }
+}
+
+/// `root` or `cwd` in /proc/PID: the directory itself, also when the task
+/// lives among other mounts than the caller (its text means nothing then).
+fn own_place(chain: &[(String, Loc)], name: &str) -> Result<Option<Pos>, i64> {
+    if name != "root" && name != "cwd" { return Ok(None); }
+    let Some((who, space)) = chain.len().checked_sub(2).and_then(|i| Some((&chain[i + 1].0, vfs::proc_space(chain[i].1.node.ino)?))) else { return Ok(None) };
+    Ok(match place_of(who, space, name)? { None if name == "root" => Some(Pos::at(None, global_root())), p => p })
+}
+/// The root or working directory of the task `who` in the /proc of `space`,
+/// if it is not that of ordinary tasks and the caller may see it.
+pub fn place_of(who: &str, space: u64, name: &str) -> Result<Option<Pos>, i64> {
+    use crate::proc;
+    let Some(pid) = proc::ns::named(who, space) else { return Ok(None) };
+    let g = proc::PROCS.lock();
+    let (Some(t), Some(me)) = (g.get(&pid), g.get(&proc::current_pid())) else { return Ok(None) };
+    if !proc::cred::may_look(me, t) { return Err(EACCES); }
+    Ok(if name == "root" { t.view.as_ref().map(|v| (*v.root).clone()) } else { t.cwd_at.as_ref().map(|p| (**p).clone()) })
 }
 
 /// `name` in the directory /proc/PID/fd: that file; in /proc/PID/ns: that
@@ -1017,7 +1044,8 @@ pub fn mountinfo(view: Option<&View>, s: &mut String) {
     use core::fmt::Write;
     for r in rows(view) {
         let rw = if r.opts.starts_with("ro") { "ro" } else { "rw" };
-        let _ = writeln!(s, "{} {} 0:{} {} {} {},relatime - {} {} {}", r.id, r.parent, r.id, esc(&r.root), esc(&r.point), r.opts, r.fstype, esc(&r.source), rw);
+        let dev = r.source.strip_prefix("/dev/").and_then(crate::drivers::block::find).map_or(r.id, crate::drivers::block::rdev);
+        let _ = writeln!(s, "{} {} {}:{} {} {} {},relatime - {} {} {}", r.id, r.parent, dev >> 8, dev & 255, esc(&r.root), esc(&r.point), r.opts, r.fstype, esc(&r.source), rw);
     }
 }
 

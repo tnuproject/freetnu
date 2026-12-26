@@ -33,18 +33,38 @@ At boot, `/etc/bootd/scripts/network.sh` runs `wifi auto -q` and then
 
 ## The 802.11 stack
 
-Scanning, association, WPA2 (4-way and group-key handshakes), encryption,
-802.11n/ac/ax rates and aggregation are OpenBSD's net80211(9), and so are the
-drivers below it: both are compiled into the kernel from OpenBSD's sources
+Scanning, association, WPA2 and WPA3, encryption, 802.11n/ac/ax rates and aggregation are OpenBSD's net80211(9), and so are the drivers below it: both are compiled into the kernel from OpenBSD's sources
 (`kernel/compat/bsd`, unchanged but for blocks marked `__FreeTNU__`). What
 OpenBSD's `ifconfig join` does is in `compat/bsd/freetnu/if_wlan.c`, for the
 `wifi` command and the desktop's network manager. Frames enter and leave
 FreeTNU's own network stack as Ethernet frames, so IPv4/IPv6, DHCP, SLAAC and
 sockets work on `wlan0` as on a cable. Every wireless interface is `wlanN`.
 
-Supported: open networks and WPA2-Personal (CCMP), with protected management
-frames. Not yet: WPA3-only networks (a network in WPA2/WPA3 transition mode
-works), WPA2-Enterprise (802.1X/EAP). Refused: WEP, and WPA1/TKIP.
+Supported: open networks, WPA2-Personal and WPA3-Personal (CCMP), with
+protected management frames. Not yet: networks of companies and universities
+that ask for a user name (802.1X/EAP), OWE. Refused: WEP, and WPA1/TKIP.
+
+### WPA3
+
+WPA3 proves to both sides that the other one knows the passphrase without
+sending anything that could be used to guess it (SAE). It is used by itself
+wherever the access point offers it, also in networks that have WPA2 as well.
+
+- The arithmetic on the curve P-256 is in `kernel/src/net/wlan/sae.rs` and in
+  OpenBSD's `net80211/ieee80211_sae.c`. The first takes the same time for every
+  passphrase, and is checked against the examples of IEEE 802.11 before its
+  first use.
+- Both ways to the password element are there: hash to element, and hunting
+  and pecking for access points older than about 2020, which OpenBSD leaves out.
+- Management frames are protected, so nobody can throw a computer out of the
+  network with a forged frame.
+- If SAE comes to nothing twice (not because of the passphrase) in a network
+  that also has WPA2, WPA2 is used.
+
+It needs a driver that can protect management frames: Intel from Wi-Fi 5 on
+(`iwm`, `iwx`) and Qualcomm's Wi-Fi 6 and 7 (`qwx`). With the others,
+`/proc/net/wlan` says `wpa3: not with this driver`; they join networks in
+WPA2/WPA3 mode with WPA2.
 
 ## Hardware: the BSD driver database
 
@@ -107,7 +127,7 @@ that we do not have: `dmesg | grep firmware` names the file, which goes in
 
 ### What has been tested
 
-The whole path (scan, WPA2, a wrong passphrase, DHCP, traffic with aggregated
+The whole path (scan, WPA2, WPA3, a wrong passphrase, DHCP, traffic with aggregated
 frames) runs in every test build on a simulated radio below OpenBSD's
 net80211. **No real wireless card has run these drivers on FreeTNU yet.** If
 yours does not work, please open an issue with `dmesg` and `lspci -nn`; the
@@ -131,15 +151,17 @@ time: it gets an address by itself (`dhclient -w`, the network service).
 Boot the menu entry **"FreeTNU Live (WiFi test radio)"**, or add `wlansim` to
 the kernel command line. It attaches `wlan0`, a simulated radio (like Linux's
 mac80211_hwsim) with a small driver of its own below OpenBSD's net80211, and
-two access points:
+four access points:
 
 | SSID | Channel | Security | Network |
 |---|---|---|---|
 | FreeTNU-WPA2 | 6 | WPA2-PSK/CCMP, passphrase `freetnu-wifi` | 192.168.77.0/24 |
 | FreeTNU-Open | 11 | open | 192.168.78.0/24 |
+| FreeTNU-WPA3 | 1 | WPA3 only, same passphrase: hash to element, asks for a token first, sends forged deauthentications | 192.168.79.0/24 |
+| FreeTNU-Mixed | 3 | WPA2 and WPA3 (hunting and pecking), same passphrase | 192.168.80.0/24 |
 
-Each AP runs a real WPA2 authenticator (4-way handshake, GTK delivery with AES
-key wrap), serves DHCP and answers ARP, ping and UDP echo (port 7):
+Each AP has the other half of SAE and of the 4-way handshake, which shares no
+code with OpenBSD's, serves DHCP and answers ARP, ping and UDP echo (port 7):
 
 ```
 wifi scan
@@ -149,3 +171,5 @@ ping 192.168.77.1
 
 This exercises the whole stack end to end, including the wrong-passphrase path
 (the AP logs a bad MIC and `wifi` reports the failure).
+`tests/qemu/wifi.txt` does all of it. `wlansim=rust` puts our own older station
+(`kernel/src/net/wlan`) in the place of OpenBSD's.

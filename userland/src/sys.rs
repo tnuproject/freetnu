@@ -277,10 +277,25 @@ fn text_call(n: u64) -> alloc::string::String {
 pub fn block_devices() -> alloc::string::String { text_call(507) }
 pub fn persist_status() -> alloc::string::String { text_call(508) }
 /// Write the running system plus `overlay` (a directory) as a root image to `dev`.
-pub fn persist_install(dev: &str, overlay: Option<&str>) -> i64 {
+/// With `pass` the partition is encrypted, and stays open as /dev/mapper/newroot.
+pub fn persist_install(dev: &str, overlay: Option<&str>, pass: Option<&str>) -> i64 {
     let d = cstr(dev);
-    let o = overlay.map(cstr);
-    unsafe { syscall3(506, d.as_ptr() as u64, o.as_ref().map(|v| v.as_ptr() as u64).unwrap_or(0), 0) }
+    let (o, p) = (overlay.map(cstr), pass.map(cstr));
+    let at = |v: &Option<alloc::vec::Vec<u8>>| v.as_ref().map(|v| v.as_ptr() as u64).unwrap_or(0);
+    unsafe { syscall3(506, d.as_ptr() as u64, at(&o), at(&p)) }
+}
+
+/// Close the mapped device `name` (as `dmsetup remove`).
+pub fn unmap(name: &str) -> i64 {
+    let fd = open("/dev/mapper/control", O_RDWR | O_CLOEXEC, 0);
+    if fd < 0 { return fd; }
+    let mut h = [0u8; 312];
+    h[0] = 4; // version of the interface: 4.0.0
+    h[12..16].copy_from_slice(&312u32.to_le_bytes());
+    h[48..48 + name.len()].copy_from_slice(name.as_bytes());
+    let e = ioctl(fd as i32, 0xC138_FD04, h.as_mut_ptr() as u64);
+    close(fd as i32);
+    e
 }
 
 // ---- signals

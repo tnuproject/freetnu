@@ -1,8 +1,8 @@
 //! virtio-scsi: a paravirtual SCSI host adapter (Google Cloud, many
 //! OpenStack clouds, `-device virtio-scsi-pci`). Disks only: the targets are
 //! scanned once at boot and each direct-access logical unit becomes /dev/sdX.
-//! One command at a time on the first request queue, polled, through a
-//! bounce buffer. The control and event queues are not used: no task
+//! One command at a time on the first request queue, through a bounce buffer;
+//! writes and flushes go on while the kernel does something else. The control and event queues are not used: no task
 //! management, and no hot-plug (VIRTIO_SCSI_F_HOTPLUG is not negotiated, so
 //! the device sends no events).
 use super::{addr, Device, RunError, Seg, Virtq, F_ANY_LAYOUT, F_INDIRECT_DESC, VENDOR};
@@ -83,7 +83,12 @@ struct Ctrl {
     sense_size: usize,
     tag: u64,
     dead: bool,
+    /// The write or flush nobody waits for, and the units where one failed.
+    going: Option<Going>,
+    failed: Vec<(u16, u16)>,
 }
+#[derive(Clone, Copy)]
+struct Going { target: u16, lun: u16, cdb: [u8; 16], len: usize, dir: Dir, lba: u64, since: u64 }
 
 pub struct ScsiDisk { ctrl: Arc<Mutex<Ctrl>>, at: String, target: u16, lun: u16, sectors: u64, ss: usize, ro: bool, model: String, serial: String, max_xfer: usize, no_sync: bool }
 
@@ -119,7 +124,7 @@ fn attach(d: &PciDevice) -> Result<(), &'static str> {
     let hdr = Dma::new(4096).ok_or("out of memory")?;
     let buf = Dma::new(XFER).ok_or("out of memory")?;
     crate::klog!("vtscsi {}: {}, queue of {}{}, targets 0-{}", addr(d), dev.transport(), vq.size(), if dev.has(F_INDIRECT_DESC) { ", indirect descriptors" } else { "" }, max_target);
-    let ctrl = Arc::new(Mutex::new(Ctrl { dev, vq, hdr, buf, name: addr(d), cdb_size, sense_size, tag: 0, dead: false }));
+    let ctrl = Arc::new(Mutex::new(Ctrl { dev, vq, hdr, buf, name: addr(d), cdb_size, sense_size, tag: 0, dead: false, going: None, failed: Vec::new() }));
     let mut found = 0;
     for target in 0..=max_target.min(255) {
         let luns = { let mut c = ctrl.lock(); if c.dead { break; } c.report_luns(target, max_lun) };
@@ -140,7 +145,21 @@ impl Ctrl {
     /// Send one command and wait for its response: the SCSI status, the
     /// residual count and the sense triple.
     fn exec(&mut self, target: u16, lun: u16, cdb: &[u8], dir: Dir, ms: u64) -> Result<(u8, u32, (u8, u8, u8)), Fail> {
-        if self.dead { return Err(Fail::Dead); }
+        if !self.hand_in(target, lun, cdb, dir) { return Err(Fail::Dead); }
+        let since = crate::arch::pit::uptime_us();
+        while !self.back(since, ms)? { crate::arch::smp::serve(); core::hint::spin_loop(); }
+        self.verdict()
+    }
+    /// Is the command back? One that never comes back resets the adapter.
+    fn back(&mut self, since: u64, ms: u64) -> Result<bool, Fail> {
+        if self.vq.pop().is_some() { return Ok(true); }
+        let why = if self.vq.broken() { RunError::Broken } else if crate::arch::pit::uptime_us() - since > ms * 1000 { RunError::Timeout } else { return Ok(false) };
+        self.recover(why);
+        Err(Fail::Dead)
+    }
+    /// Give the adapter one command.
+    fn hand_in(&mut self, target: u16, lun: u16, cdb: &[u8], dir: Dir) -> bool {
+        if self.dead { return false; }
         let (req_len, resp_len) = (19 + self.cdb_size, 12 + self.sense_size);
         self.tag += 1;
         let tag = self.tag;
@@ -160,7 +179,13 @@ impl Ctrl {
             Dir::Out(len) => { segs[1] = Seg::out(self.buf.phys, len); segs[2] = Seg::inp(self.hdr.phys + RESP_OFF as u64, resp_len); 3 }
             Dir::In(len) => { segs[1] = Seg::inp(self.hdr.phys + RESP_OFF as u64, resp_len); segs[2] = Seg::inp(self.buf.phys, len); 3 }
         };
-        if let Err(e) = self.vq.run(&segs[..n], ms) { self.recover(e); return Err(Fail::Dead); }
+        if self.vq.add(&segs[..n], 0).is_none() { self.recover(RunError::Rejected); return false; }
+        self.vq.kick();
+        true
+    }
+    /// What the response says.
+    fn verdict(&self) -> Result<(u8, u32, (u8, u8, u8)), Fail> {
+        let resp_len = 12 + self.sense_size;
         let r = self.hdr.slice(RESP_OFF, resp_len);
         let (sense_len, resid, status, response) = (u32::from_le_bytes([r[0], r[1], r[2], r[3]]) as usize, u32::from_le_bytes([r[4], r[5], r[6], r[7]]), r[10], r[11]);
         match response {
@@ -182,6 +207,7 @@ impl Ctrl {
     /// after a reset) is taken and the command repeated, a busy or starting
     /// unit is given time. Returns the residual count.
     fn cmd(&mut self, target: u16, lun: u16, cdb: &[u8], dir: Dir, ms: u64) -> Result<u32, Fail> {
+        self.settle();
         let mut last = Fail::Dead;
         for _ in 0..6 {
             let pause = match self.exec(target, lun, cdb, dir, ms) {
@@ -199,6 +225,30 @@ impl Ctrl {
         }
         Err(last)
     }
+
+    /// Begin a write or a flush (what is written is in the buffer).
+    fn begin(&mut self, target: u16, lun: u16, cdb: [u8; 16], len: usize, dir: Dir, lba: u64) -> bool {
+        if !self.hand_in(target, lun, &cdb[..len], dir) { return false; }
+        self.going = Some(Going { target, lun, cdb, len, dir, lba, since: crate::arch::pit::uptime_us() });
+        true
+    }
+    /// Look at it. True: it is not at its end.
+    fn look(&mut self) -> bool {
+        let Some(g) = self.going else { return false };
+        let r = match self.back(g.since, 2 * IO_MS) { Ok(false) => return true, Ok(true) => self.verdict(), Err(e) => Err(e) };
+        self.going = None;
+        let r = match r {
+            Ok((GOOD, 0, _)) => return false,
+            Err(Fail::Dead) => Err(Fail::Dead),
+            // busy, a unit attention: again, with patience (the buffer still holds what is to be written)
+            _ => self.cmd(g.target, g.lun, &g.cdb[..g.len], g.dir, 2 * IO_MS),
+        };
+        let r = match (r, g.dir) { (Ok(0), _) | (Ok(_), Dir::None) | (Err(Fail::Sense(5, _, _)), Dir::None) => return false, (Ok(_), _) => Fail::Short, (Err(e), _) => e };
+        crate::klog!("vtscsi {} target {} lun {}: {} failed: {}", self.name, g.target, g.lun, if g.dir == Dir::None { String::from("flush") } else { alloc::format!("write at {}", g.lba) }, r);
+        self.failed.push((g.target, g.lun));
+        false
+    }
+    fn settle(&mut self) { while self.look() { crate::arch::smp::serve(); core::hint::spin_loop(); } }
 
     /// After a timeout or a ring fault: reset the adapter and shake hands
     /// again, so that it no longer holds our buffers.
@@ -302,20 +352,9 @@ impl ScsiDisk {
     /// filled and emptied under the adapter's lock, which the disks share.
     fn rw(&mut self, lba: u64, n: usize, out: Option<&[u8]>, inp: Option<&mut [u8]>) -> bool {
         let bytes = n * self.ss;
-        // the 10-byte commands reach 2 TiB of 512-byte blocks; beyond, 16 bytes
-        let mut cdb = [0u8; 16];
-        let len = if lba + n as u64 <= 1 << 32 && n <= 0xFFFF {
-            cdb[0] = if out.is_some() { 0x2A } else { 0x28 };
-            cdb[2..6].copy_from_slice(&(lba as u32).to_be_bytes());
-            cdb[7..9].copy_from_slice(&(n as u16).to_be_bytes());
-            10
-        } else {
-            cdb[0] = if out.is_some() { 0x8A } else { 0x88 };
-            cdb[2..10].copy_from_slice(&lba.to_be_bytes());
-            cdb[10..14].copy_from_slice(&(n as u32).to_be_bytes());
-            16
-        };
+        let (cdb, len) = Self::cdb(lba, n, out.is_some());
         let mut c = self.ctrl.lock();
+        c.settle();
         if let Some(o) = out { c.buf.slice_mut(0, bytes).copy_from_slice(&o[..bytes]); }
         let r = match c.cmd(self.target, self.lun, &cdb[..len], if out.is_some() { Dir::Out(bytes) } else { Dir::In(bytes) }, IO_MS) {
             Ok(0) => Ok(()),
@@ -328,6 +367,23 @@ impl ScsiDisk {
             (Err(e), _) => { crate::klog!("{}: {} of {} blocks at {} failed: {}", self.at, if out.is_some() { "write" } else { "read" }, n, lba, e); false }
         }
     }
+    fn cdb(lba: u64, n: usize, write: bool) -> ([u8; 16], usize) {
+        // the 10-byte commands reach 2 TiB of 512-byte blocks; beyond, 16 bytes
+        let mut cdb = [0u8; 16];
+        let len = if lba + n as u64 <= 1 << 32 && n <= 0xFFFF {
+            cdb[0] = if write { 0x2A } else { 0x28 };
+            cdb[2..6].copy_from_slice(&(lba as u32).to_be_bytes());
+            cdb[7..9].copy_from_slice(&(n as u16).to_be_bytes());
+            10
+        } else {
+            cdb[0] = if write { 0x8A } else { 0x88 };
+            cdb[2..10].copy_from_slice(&lba.to_be_bytes());
+            cdb[10..14].copy_from_slice(&(n as u32).to_be_bytes());
+            16
+        };
+        (cdb, len)
+    }
+    fn fits(&self, lba: u64, bytes: usize) -> bool { let n = bytes / self.ss; n > 0 && n * self.ss <= self.max_xfer && lba.checked_add(n as u64).is_some_and(|e| e <= self.sectors) }
 }
 
 impl Disk for ScsiDisk {
@@ -345,6 +401,55 @@ impl Disk for ScsiDisk {
         let n = buf.len() / self.ss;
         if self.ro || n == 0 || n * self.ss > self.max_xfer || lba.checked_add(n as u64).map_or(true, |e| e > self.sectors) { return false; }
         self.rw(lba, n, Some(buf), None)
+    }
+    fn fetch(&mut self, lba: u64, bytes: usize, sink: &mut dyn FnMut(usize, &[u8])) -> bool {
+        if !self.fits(lba, bytes) { return false; }
+        let (cdb, len) = Self::cdb(lba, bytes / self.ss, false);
+        // (another disk of the adapter may be at work: `read` waits for it)
+        let Some(mut c) = self.ctrl.try_lock() else { return false };
+        if c.going.is_some() || !c.vq.roomy() || !c.hand_in(self.target, self.lun, &cdb[..len], Dir::In(bytes)) { return false; }
+        c.going = Some(Going { target: self.target, lun: self.lun, cdb, len, dir: Dir::In(bytes), lba, since: crate::arch::pit::uptime_us() });
+        let since = crate::arch::pit::uptime_us();
+        while c.vq.pop().is_none() {
+            if c.vq.broken() || crate::arch::pit::uptime_us() - since > IO_MS * 1000 { return false; }
+            crate::arch::smp::serve();
+            core::hint::spin_loop();
+        }
+        c.going = None;
+        if !matches!(c.verdict(), Ok((GOOD, 0, _))) { return false; }
+        sink(0, c.buf.slice(0, bytes));
+        true
+    }
+    fn begin_write(&mut self, lba: u64, buf: &[u8]) -> bool {
+        if self.ro || !self.fits(lba, buf.len()) { return false; }
+        let bytes = buf.len() / self.ss * self.ss;
+        let (cdb, len) = Self::cdb(lba, buf.len() / self.ss, true);
+        let mut c = self.ctrl.lock();
+        c.settle();
+        c.buf.slice_mut(0, bytes).copy_from_slice(&buf[..bytes]);
+        c.begin(self.target, self.lun, cdb, len, Dir::Out(bytes), lba)
+    }
+    fn begin_flush(&mut self) -> bool {
+        let mut c = self.ctrl.lock();
+        if self.ro || self.no_sync { return !c.dead; }
+        c.settle();
+        let mut cdb = [0u8; 16];
+        cdb[0] = 0x35;
+        c.begin(self.target, self.lun, cdb, 10, Dir::None, 0)
+    }
+    fn poll(&mut self) -> (bool, bool) {
+        let mut c = self.ctrl.lock();
+        c.look();
+        let g = c.going.filter(|g| (g.target, g.lun) == (self.target, self.lun));
+        (g.is_some_and(|g| g.dir != Dir::None), g.is_some_and(|g| g.dir == Dir::None))
+    }
+    fn room(&mut self) -> Option<bool> { Some(!self.ctrl.lock().look()) }
+    fn finish(&mut self) { self.ctrl.lock().settle(); }
+    fn failed(&mut self) -> bool {
+        let mut c = self.ctrl.lock();
+        let n = c.failed.len();
+        c.failed.retain(|f| *f != (self.target, self.lun));
+        c.failed.len() != n
     }
     fn flush(&mut self) -> bool {
         if self.ro || self.no_sync { return !self.ctrl.lock().dead; }

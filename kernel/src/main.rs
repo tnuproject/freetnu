@@ -242,6 +242,13 @@ extern "C" fn kmain() -> ! {
     let usb_kbds = crate::drivers::xhci::init();
     klog!("usb: {} HID keyboard(s) attached via native xHCI", usb_kbds);
     if let Some(k) = cmdline_arg("keymap") { if keyboard::set_layout(k) { klog!("input: keymap set to '{}'", k); } }
+    // the others come as a module where a passphrase is asked for early
+    if let Some(m) = limine::MODULES.response() {
+        for f in m.modules() {
+            let d: &'static [u8] = unsafe { core::slice::from_raw_parts(f.address, f.size as usize) };
+            if keyboard::is_table(d) && keyboard::load_table(d) { klog!("input: keymap set to '{}'", keyboard::layout()); }
+        }
+    }
 
     drivers::splash::at(16);
     // ---------------------------------------------------------- filesystems
@@ -276,7 +283,7 @@ extern "C" fn kmain() -> ! {
     drivers::input::register(drivers::input::MOUSE);
     fs::procfs::init();
     let _ = vfs::write_file("/proc/misc", b"200 tun\n236 device-mapper\n239 uhid\n242 rfkill\n", 0o444);
-    let _ = vfs::write_file("/proc/devices", b"Character devices:\n  1 mem\n  4 tty\n  5 /dev/tty\n 10 misc\n 13 input\n 29 fb\n 81 video4linux\n116 alsa\n128 ptm\n136 pts\n189 usb_device\n195 nvidia\n195 nvidiactl\n195 nvidia-modeset\n226 drm\n\nBlock devices:\n  8 sd\n253 device-mapper\n254 virtblk\n259 blkext\n", 0o444);
+    let _ = vfs::write_file("/proc/devices", b"Character devices:\n  1 mem\n  4 tty\n  5 /dev/tty\n 10 misc\n 13 input\n 29 fb\n 81 video4linux\n116 alsa\n128 ptm\n136 pts\n189 usb_device\n195 nvidia\n195 nvidiactl\n195 nvidia-modeset\n226 drm\n\nBlock devices:\n  8 sd\n179 mmc\n253 device-mapper\n254 virtblk\n259 blkext\n", 0o444);
     klog!("procfs: mounted on /proc");
     sysctl::init();
     kmod::init();
@@ -289,6 +296,8 @@ extern "C" fn kmain() -> ! {
     if cmdline_arg("acpi.aml") == Some("1") {
         if let Err(e) = drivers::aml::load() { klog!("\x1b[31macpi: {}\x1b[0m", e); }
     }
+    // how installers tell a computer that was started by UEFI
+    if drivers::efi::available() { let _ = vfs::mkdir_p("/sys/firmware/efi", 0o755, 0, 0); let _ = vfs::write_file("/sys/firmware/efi/fw_platform_size", b"64\n", 0o444); }
     // minimal sysfs: what user-space graphics stacks look for (Xorg fbdevhw)
     if crate::drivers::fbdev::info().is_some() {
         let dev = "/sys/devices/platform/simple-framebuffer.0/graphics/fb0";
@@ -319,7 +328,7 @@ extern "C" fn kmain() -> ! {
     drivers::splash::at(24);
     // ------------------------------------------------------------- storage
     let ndisks = crate::drivers::block::init();
-    klog!("block: {} disk(s) (AHCI SATA, NVMe, VirtIO)", ndisks);
+    klog!("block: {} disk(s) (SATA, NVMe, eMMC, VirtIO)", ndisks);
     crate::drivers::virtio::init();
     if let Some(k) = limine::EXECUTABLE_FILE.response() {
         let f = unsafe { &*k.file };
@@ -330,7 +339,7 @@ extern "C" fn kmain() -> ! {
     let mut why = None;
     let mut root_loaded = false;
     if let Some(spec) = cmdline_arg("root") {
-        match crate::drivers::xhci::wait_for_root(spec) {
+        match crate::drivers::xhci::wait_for_root(spec).map(crate::drivers::block::luks::open_root) {
             Some(b) if crate::fs::ext2::probe(b) => match crate::fs::diskroot::mount_root(b) {
                 Ok((inodes, _)) => { klog!("VFS: mounted root ({}) from /dev/{} ({} inodes in use)", crate::fs::diskroot::root_type(), crate::drivers::block::name(b), inodes); root_loaded = true; }
                 Err(e) => klog!("\x1b[31mVFS: cannot mount root from {}: {}; falling back to the boot image\x1b[0m", spec, e),
@@ -363,11 +372,11 @@ extern "C" fn kmain() -> ! {
         }
     }
     if let Some(m) = limine::MODULES.response() {
-        for (i, f) in m.modules().enumerate() {
+        let other = |f: &&limine::File| { let d = unsafe { core::slice::from_raw_parts(f.address, f.size as usize) }; drivers::splash::is_art(d) || keyboard::is_table(d) };
+        for (i, f) in m.modules().filter(|f| !other(f)).enumerate() {
             if i == 0 { crate::fs::persist::BOOT_FILES.lock()[1] = (f.address as u64, f.size); }
             if root_loaded { found_initrd = true; continue; }
             let raw: &'static [u8] = unsafe { core::slice::from_raw_parts(f.address, f.size as usize) };
-            if drivers::splash::is_art(raw) { continue; }
             let mut data = raw;
             let mut bodies = if i == 0 { Bodies::Lazy } else { Bodies::Copy };
             let mut index = None;
@@ -412,7 +421,7 @@ extern "C" fn kmain() -> ! {
     let init = cmdline_arg("init").unwrap_or("/sbin/bootd");
     klog!("Run {} as init process", init);
     match proc::spawn_init(init, &[init]) {
-        Ok(pid) => { klog!("init: started PID {}", pid); kthread::init(); }
+        Ok(pid) => { klog!("init: started PID {}", pid); kthread::init(); drivers::block::start(); time::refine(); }
         Err(e) => {
             // (also with a quiet boot: this must not end in silence)
             if let Some(r) = cmdline_arg("root").filter(|_| !root_loaded) { panic!("the root filesystem {} was not found, and there is nothing else to start", r); }

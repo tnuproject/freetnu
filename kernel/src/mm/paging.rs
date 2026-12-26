@@ -702,7 +702,7 @@ impl AddressSpace {
     /// Bytes in memory, a page with several users in parts, and in swap.
     pub fn charged(&self) -> (u64, u64) {
         let (mut n, mut away) = (0, 0);
-        self.each(|e| { if *e & P != 0 { if *e & NOFREE == 0 { n += 4096 / (1 + pmm::sharers(*e & ADDR) as u64); } } else if *e & SWP != 0 { away += 4096; } true });
+        self.each(|e| { if *e & P != 0 { if *e & NOFREE == 0 && !pmm::is_data(*e & ADDR) { n += 4096 / (1 + pmm::sharers(*e & ADDR) as u64); } } else if *e & SWP != 0 { away += 4096; } true });
         (n, away)
     }
     /// Resident set size in pages.

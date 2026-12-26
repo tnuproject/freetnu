@@ -227,11 +227,25 @@ static void proc_rewind(void) {   /* procps top keeps these open */
     ms(60); CHECK(pread(f, a, 255, 0) > 0 && strcmp(a, b));
 }
 
+/* a FIFO whose writer was there first and goes: that is the end (runc start) */
+static void fifo_end(void) {
+    char p[64], b[8]; snprintf(p, sizeof p, "/tmp/fifo.%d", getpid());
+    CHECK(!mkfifo(p, 0600));
+    pid_t c = fork();
+    if (!c) { int w = open(p, O_WRONLY); ms(100); _exit(write(w, "0", 1) != 1 || (ms(100), close(w))); }
+    ms(100);
+    int r = open(p, O_RDONLY), e = epoll_create1(0); fcntl(r, F_SETFL, O_NONBLOCK); unlink(p);
+    struct epoll_event v = { EPOLLIN | EPOLLRDHUP | EPOLLET };
+    CHECK(!epoll_ctl(e, EPOLL_CTL_ADD, r, &v));
+    CHECK(epoll_wait(e, &v, 1, 2000) == 1 && read(r, b, 8) == 1 && read(r, b, 8) == -1);
+    CHECK(epoll_wait(e, &v, 1, 2000) == 1 && v.events & EPOLLHUP && read(r, b, 8) == 0);
+}
+
 static const struct { const char *n; void (*f)(void); } T[] = {
     { "level", level }, { "edge_pipe", edge_pipe }, { "edge_eventfd", edge_eventfd }, { "edge_timer", edge_timer },
     { "edge_socket", edge_socket }, { "edge_tcp", edge_tcp }, { "mountinfo", mountinfo }, { "closed", closed },
     { "nested", nested }, { "oneshot", oneshot }, { "added_while_waiting", added_while_waiting }, { "fair", fair },
-    { "timeouts", timeouts }, { "selects", selects }, { "inotify", inotify }, { "proc_rewind", proc_rewind },
+    { "timeouts", timeouts }, { "selects", selects }, { "inotify", inotify }, { "proc_rewind", proc_rewind }, { "fifo_end", fifo_end },
 };
 
 int main(int c, char **v) {

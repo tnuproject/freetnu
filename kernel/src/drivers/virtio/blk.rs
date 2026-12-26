@@ -52,6 +52,9 @@ pub struct VirtioBlk {
     seg: usize,
     max_xfer: usize,
     dead: bool,
+    /// The write (block, blocks) or flush (no blocks) nobody waits for, since when.
+    going: Option<(u64, usize, u64)>,
+    failed: bool,
 }
 
 pub fn probe() {
@@ -79,7 +82,7 @@ fn attach(d: &PciDevice) -> Result<VirtioBlk, &'static str> {
     let vq = start(&mut dev, None)?.ok_or("no request queue")?;
     let hdr = Dma::new(4096).ok_or("out of memory")?;
     let buf = Dma::new(XFER).ok_or("out of memory")?;
-    let mut b = VirtioBlk { dev, vq, hdr, buf, name: addr(d), sectors: 0, ss: 512, ro: false, flush: false, serial: String::new(), seg: XFER, max_xfer: XFER, dead: false };
+    let mut b = VirtioBlk { dev, vq, hdr, buf, name: addr(d), sectors: 0, ss: 512, ro: false, flush: false, serial: String::new(), seg: XFER, max_xfer: XFER, dead: false, going: None, failed: false };
     if let Err(e) = b.configure() { b.dev.fail(); return Err(e); }
     b.serial = b.get_id();
     crate::klog!("vtblk {}: {}, queue of {}{}{}{}{}", b.name, b.dev.transport(), b.vq.size(), if b.dev.has(F_INDIRECT_DESC) { ", indirect descriptors" } else { "" },
@@ -149,13 +152,25 @@ impl VirtioBlk {
     /// One request: header, `len` bytes of the bounce buffer, status byte.
     /// Returns the device's status.
     fn request(&mut self, typ: u32, sector: u64, len: usize, to_device: bool) -> Option<u8> {
+        self.wait();
         if self.dead { return None; }
+        let segs = self.compose(typ, sector, len, to_device);
+        match self.vq.run(&segs, TIMEOUT_MS) {
+            Ok(_) => Some(self.status()),
+            Err(e) => { self.recover(e); None }
+        }
+    }
+    fn status(&self) -> u8 { unsafe { core::ptr::read_volatile(self.hdr.at::<u8>(STATUS_OFF)) } }
+    fn head(&mut self, typ: u32, sector: u64) {
         unsafe {
             *self.hdr.at::<u32>(0) = typ;
             *self.hdr.at::<u32>(4) = 0;
             *self.hdr.at::<u64>(8) = sector;
             *self.hdr.at::<u8>(STATUS_OFF) = 0xFF; // anything but a status the device could mean
         }
+    }
+    fn compose(&mut self, typ: u32, sector: u64, len: usize, to_device: bool) -> Vec<Seg> {
+        self.head(typ, sector);
         let mut segs: Vec<Seg> = Vec::with_capacity(len / self.seg + 3);
         segs.push(Seg::out(self.hdr.phys, 16));
         let mut done = 0;
@@ -165,11 +180,32 @@ impl VirtioBlk {
             done += n;
         }
         segs.push(Seg::inp(self.hdr.phys + STATUS_OFF as u64, 1));
-        match self.vq.run(&segs, TIMEOUT_MS) {
-            Ok(_) => Some(unsafe { core::ptr::read_volatile(self.hdr.at::<u8>(STATUS_OFF)) }),
-            Err(e) => { self.recover(e); None }
-        }
+        segs
     }
+    /// Begin a write of `n` blocks of the buffer, or with 0 a flush.
+    fn begin(&mut self, lba: u64, n: usize) -> bool {
+        let segs = self.compose(if n > 0 { T_OUT } else { T_FLUSH }, lba * (self.ss / 512) as u64, n * self.ss, true);
+        if self.vq.add(&segs, 0).is_none() { return false; }
+        self.vq.kick();
+        self.going = Some((lba, n, crate::arch::pit::uptime_us()));
+        true
+    }
+    /// Look at it. True: it is not at its end.
+    fn look(&mut self) -> bool {
+        let Some((lba, n, since)) = self.going else { return false };
+        let what = if n > 0 { "write" } else { "flush" };
+        if self.vq.pop().is_some() {
+            let s = self.status();
+            if s != S_OK { self.failed = true; crate::klog!("vtblk {}: {} of {} blocks at {} failed (status {})", self.name, what, n, lba, s); }
+        } else if self.vq.broken() || crate::arch::pit::uptime_us() - since > TIMEOUT_MS * 1000 {
+            self.failed = true;
+            self.going = None;
+            self.recover(if self.vq.broken() { RunError::Broken } else { RunError::Timeout });
+        } else { return true; }
+        self.going = None;
+        false
+    }
+    fn wait(&mut self) { while self.look() { crate::arch::smp::serve(); core::hint::spin_loop(); } }
 
     /// VIRTIO_BLK_T_GET_ID: up to 20 bytes, not necessarily terminated.
     fn get_id(&mut self) -> String {
@@ -202,11 +238,48 @@ impl Disk for VirtioBlk {
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> bool {
         let n = buf.len() / self.ss;
         if n == 0 || n * self.ss > self.max_xfer || lba.checked_add(n as u64).map_or(true, |e| e > self.sectors) { return false; }
+        self.wait();
         if !self.rw(lba, n, false) { return false; }
         buf[..n * self.ss].copy_from_slice(self.buf.slice(0, n * self.ss));
         true
     }
+    fn fetch(&mut self, lba: u64, bytes: usize, sink: &mut dyn FnMut(usize, &[u8])) -> bool {
+        let n = bytes / self.ss;
+        if self.dead || self.going.is_some() || n == 0 || bytes > self.seg.min(self.max_xfer) || lba.checked_add(n as u64).map_or(true, |e| e > self.sectors) { return false; }
+        self.head(T_IN, lba * (self.ss / 512) as u64);
+        let segs = [Seg::out(self.hdr.phys, 16), Seg::inp(self.buf.phys, bytes), Seg::inp(self.hdr.phys + STATUS_OFF as u64, 1)];
+        if self.vq.add(&segs, 0).is_none() { return false; }
+        self.vq.kick();
+        self.going = Some((lba, n, crate::arch::pit::uptime_us()));
+        // (what goes wrong is told by the read that follows)
+        while self.vq.pop().is_none() {
+            if self.vq.broken() || crate::arch::pit::uptime_us() - self.going.unwrap().2 > TIMEOUT_MS * 1000 { return false; }
+            crate::arch::smp::serve();
+            core::hint::spin_loop();
+        }
+        self.going = None;
+        if self.status() != S_OK { return false; }
+        sink(0, self.buf.slice(0, bytes));
+        true
+    }
+    fn begin_write(&mut self, lba: u64, buf: &[u8]) -> bool {
+        self.wait();
+        let n = buf.len() / self.ss;
+        if self.dead || self.ro || n == 0 || n * self.ss > self.max_xfer || lba.checked_add(n as u64).map_or(true, |e| e > self.sectors) { return false; }
+        self.buf.slice_mut(0, n * self.ss).copy_from_slice(&buf[..n * self.ss]);
+        self.begin(lba, n)
+    }
+    fn begin_flush(&mut self) -> bool {
+        self.wait();
+        if !self.flush || self.ro || self.dead { return !self.dead; }
+        self.begin(0, 0)
+    }
+    fn poll(&mut self) -> (bool, bool) { if !self.look() { return (false, false); } let write = self.going.is_some_and(|g| g.1 > 0); (write, !write) }
+    fn room(&mut self) -> Option<bool> { Some(!self.look()) }
+    fn finish(&mut self) { self.wait(); }
+    fn failed(&mut self) -> bool { core::mem::take(&mut self.failed) }
     fn write(&mut self, lba: u64, buf: &[u8]) -> bool {
+        self.wait();
         let n = buf.len() / self.ss;
         if self.ro || n == 0 || n * self.ss > self.max_xfer || lba.checked_add(n as u64).map_or(true, |e| e > self.sectors) { return false; }
         self.buf.slice_mut(0, n * self.ss).copy_from_slice(&buf[..n * self.ss]);

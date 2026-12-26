@@ -1,16 +1,19 @@
-//! wlsim — a simulated 802.11 radio with two built-in access points, in the
+//! wlsim — a simulated 802.11 radio with four built-in access points, in the
 //! spirit of Linux's mac80211_hwsim and FreeBSD's wtap(4). It lets the whole
-//! wireless path (scan, auth, assoc, WPA2-PSK 4-way and group handshakes,
+//! wireless path (scan, auth, SAE, assoc, 4-way and group handshakes,
 //! CCMP, DHCP, ARP, ICMP) be exercised on machines or VMs without a radio.
 //!
 //! Enable with the kernel command line option `wlansim`. The radio appears
 //! as `wlan0` with these networks:
 //!   "FreeTNU-WPA2"  channel 6,  WPA2-PSK/CCMP, passphrase "freetnu-wifi"
 //!   "FreeTNU-Open"  channel 11, open
-//! Each AP is a tiny router at 192.168.77.1 / 192.168.78.1 that serves DHCP,
+//!   "FreeTNU-WPA3"  channel 1,  WPA3 only (hash to element, protected management
+//!                   frames, wants a token first; forges deauthentications)
+//!   "FreeTNU-Mixed" channel 3,  WPA2 and WPA3 (hunting and pecking)
+//! Each AP is a tiny router at 192.168.77.1 (78, 79, 80) that serves DHCP,
 //! answers ARP and ping, and echoes UDP on port 7.
 use crate::net::iface::NetDriver;
-use crate::net::wlan::{self, crypto, WlanDriver};
+use crate::net::wlan::{self, crypto, sae::Sae, Akm, WlanDriver};
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -22,9 +25,14 @@ struct Ap {
     ssid: &'static str,
     channel: u8,
     rsn: bool,
+    /// offers SAE; `both`: and WPA2
+    sae: bool,
+    both: bool,
     net: u8, // 192.168.<net>.0/24
     pmk: [u8; 32],
     gtk: [u8; 16],
+    igtk: [u8; 16],
+    ipn: u64,
     sta: Option<Sta>,
     seq: u16,
     last_beacon: u64,
@@ -42,16 +50,21 @@ struct Sta {
     tries: u32,
     /// it said it speaks 802.11n: it gets aggregated frames
     ht: bool,
+    akm: Akm,
+    sae: Option<Sae>,
+    /// when to try what the protection of management frames is for, 0: done
+    forge_at: u64,
 }
 
 pub struct WlSim {
     mac: [u8; 6],
     channel: u8,
-    aps: [Ap; 2],
+    aps: [Ap; 4],
     rx: VecDeque<Vec<u8>>,
 }
 
 const RSN_IE: [u8; 22] = [0x30, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 2, 0, 0];
+const TOKEN: &[u8] = b"wlsim-token-0123";
 /// 802.11n and WMM, as the WPA2 access point announces them.
 fn ht_ies(channel: u8) -> Vec<u8> {
     let mut b = Vec::with_capacity(80);
@@ -72,11 +85,15 @@ pub fn attach() -> (WlSim, [u8; 6]) {
     let mac = [0x02, 0x7e, 0x57, r[0], r[1], r[2]];
     let mut pmk = [0u8; 32];
     crypto::pbkdf2_sha1(PASSPHRASE.as_bytes(), b"FreeTNU-WPA2", 4096, &mut pmk);
-    let mut gtk = [0u8; 16];
-    gtk.copy_from_slice(&r[16..32]);
+    let mut mixed = [0u8; 32];
+    crypto::pbkdf2_sha1(PASSPHRASE.as_bytes(), b"FreeTNU-Mixed", 4096, &mut mixed);
+    let (mut gtk, mut igtk) = ([0u8; 16], [0u8; 16]);
+    gtk.copy_from_slice(&r[16..32]); igtk.copy_from_slice(&r[32..48]);
     let aps = [
-        Ap { bssid: [0x02, 0x7e, 0x57, 0xa0, 0x00, 0x06], ssid: "FreeTNU-WPA2", channel: 6, rsn: true, net: 77, pmk, gtk, sta: None, seq: 0, last_beacon: 0 },
-        Ap { bssid: [0x02, 0x7e, 0x57, 0xa0, 0x00, 0x0b], ssid: "FreeTNU-Open", channel: 11, rsn: false, net: 78, pmk: [0; 32], gtk: [0; 16], sta: None, seq: 0, last_beacon: 0 },
+        Ap { bssid: [0x02, 0x7e, 0x57, 0xa0, 0x00, 0x06], ssid: "FreeTNU-WPA2", channel: 6, rsn: true, sae: false, both: false, net: 77, pmk, gtk, igtk, ipn: 0, sta: None, seq: 0, last_beacon: 0 },
+        Ap { bssid: [0x02, 0x7e, 0x57, 0xa0, 0x00, 0x0b], ssid: "FreeTNU-Open", channel: 11, rsn: false, sae: false, both: false, net: 78, pmk: [0; 32], gtk: [0; 16], igtk, ipn: 0, sta: None, seq: 0, last_beacon: 0 },
+        Ap { bssid: [0x02, 0x7e, 0x57, 0xa0, 0x00, 0x01], ssid: "FreeTNU-WPA3", channel: 1, rsn: true, sae: true, both: false, net: 79, pmk: [0; 32], gtk, igtk, ipn: 0, sta: None, seq: 0, last_beacon: 0 },
+        Ap { bssid: [0x02, 0x7e, 0x57, 0xa0, 0x00, 0x03], ssid: "FreeTNU-Mixed", channel: 3, rsn: true, sae: true, both: true, net: 80, pmk: mixed, gtk, igtk, ipn: 0, sta: None, seq: 0, last_beacon: 0 },
     ];
     (WlSim { mac, channel: 1, aps, rx: VecDeque::new() }, mac)
 }
@@ -127,6 +144,56 @@ impl Ap {
     fn ip(&self) -> [u8; 4] { [192, 168, self.net, 1] }
     fn lease(&self) -> [u8; 4] { [192, 168, self.net, 100] }
 
+    /// The RSN element, and RSNX where hash to element is known.
+    fn ie(&self) -> Vec<u8> {
+        if !self.sae { return RSN_IE.to_vec(); }
+        let mut v = alloc::vec![0x30, 0, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4];
+        if self.both { v.extend_from_slice(&[2, 0, 0x00, 0x0f, 0xac, 2, 0x00, 0x0f, 0xac, 8, 0x80, 0]); } else { v.extend_from_slice(&[1, 0, 0x00, 0x0f, 0xac, 8, 0xc0, 0]); }
+        v.extend_from_slice(&[0, 0, 0x00, 0x0f, 0xac, 6]);
+        v[1] = v.len() as u8 - 2;
+        if !self.both { v.extend_from_slice(&[244, 1, 0x20]); }
+        v
+    }
+
+    /// Authentication with SAE. The answer's body.
+    fn sae_auth(&mut self, sta: &[u8; 6], b: &[u8]) -> Option<Vec<u8>> {
+        let (seq, status, rest) = (b[2], b[4], &b[6..]);
+        if seq == 1 {
+            let h2e = status == 126;
+            if h2e == self.both { return None; } // hunting and pecking there, hash to element here
+            if h2e && !rest.ends_with(TOKEN) { let mut r = alloc::vec![3, 0, 1, 0, 76, 0, 19, 0, 255, TOKEN.len() as u8 + 1, 93]; r.extend_from_slice(TOKEN); return Some(r); }
+            let mut s = Sae::new(PASSPHRASE.as_bytes(), self.ssid.as_bytes(), h2e, &self.bssid, sta, |r| { crate::fs::file::random_bytes(r); })?;
+            if let Err(e) = s.committed(rest) { crate::klog!("wlsim: {}: SAE commit refused: {:?}", self.ssid, e); return None; }
+            let mut r = alloc::vec![3, 0, 1, 0, status, 0];
+            r.extend_from_slice(&s.commit());
+            self.sta = Some(Sta { mac: *sta, state: 0, anonce: [0; 32], replay: 0, ptk: None, pn: 1, resend_at: 0, tries: 0, ht: false, akm: Akm::Sae, sae: Some(s), forge_at: 0 });
+            return Some(r);
+        }
+        let ssid = self.ssid;
+        let st = self.sta.as_mut().filter(|s| s.mac == *sta)?;
+        let s = st.sae.as_mut()?;
+        if !s.confirmed(rest) { crate::klog!("wlsim: {}: SAE confirm refused (wrong passphrase)", ssid); return Some(alloc::vec![3, 0, 2, 0, 15, 0]); }
+        st.state = 1;
+        let mut r = alloc::vec![3, 0, 2, 0, 0, 0];
+        r.extend_from_slice(&s.confirm());
+        Some(r)
+    }
+
+    /// Frames of an attacker, who has no key, and a question of our own.
+    fn forge(&mut self, out: &mut VecDeque<Vec<u8>>) {
+        let (bssid, ssid) = (self.bssid, self.ssid);
+        let Some(s) = self.sta.as_mut() else { return };
+        s.forge_at = 0;
+        let (mac, pn, tk) = (s.mac, s.pn, s.ptk.unwrap()[32..48].try_into().unwrap());
+        s.pn += 1;
+        let mut f = hdr(0x00C0, &mac, &bssid, &bssid, &mut self.seq); f.extend_from_slice(&[7, 0]); out.push_back(f);
+        let mut f = hdr(0x00C0, &[0xff; 6], &bssid, &bssid, &mut self.seq); f.extend_from_slice(&[3, 0]); out.push_back(f);
+        self.ipn += 1;
+        let mut f = hdr(0x00C0, &[0xff; 6], &bssid, &bssid, &mut self.seq); f.extend_from_slice(&[3, 0, 76, 16, 4, 0, self.ipn as u8, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]); out.push_back(f);
+        let mut f = hdr(0x00D0, &mac, &bssid, &bssid, &mut self.seq); wlan::seal(&mut f, &tk, pn, &bssid, &[8, 0, 0x34, 0x12]); out.push_back(f);
+        crate::klog!("wlsim: {}: three forged deauthentications and an SA query sent", ssid);
+    }
+
     fn mgmt_body(&self, probe: bool) -> Vec<u8> {
         let mut b = Vec::with_capacity(64);
         let ts = crate::net::now_ms() * 1000;
@@ -137,7 +204,7 @@ impl Ap {
         b.push(0); b.push(self.ssid.len() as u8); b.extend_from_slice(self.ssid.as_bytes());
         b.extend_from_slice(&[1, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24]);
         b.extend_from_slice(&[3, 1, self.channel]);
-        if self.rsn { b.extend_from_slice(&RSN_IE); b.extend_from_slice(&ht_ies(self.channel)); }
+        if self.rsn { b.extend_from_slice(&self.ie()); b.extend_from_slice(&ht_ies(self.channel)); }
         let _ = probe;
         b
     }
@@ -180,12 +247,12 @@ impl Ap {
         f
     }
 
-    fn eapol_key(&self, info: u16, replay: u64, nonce: &[u8; 32], kd: &[u8], kck: Option<&[u8]>) -> Vec<u8> {
+    fn eapol_key(&self, akm: Akm, info: u16, replay: u64, nonce: &[u8; 32], kd: &[u8], kck: Option<&[u8]>) -> Vec<u8> {
         let mut m = Vec::with_capacity(99 + kd.len());
         m.extend_from_slice(&[2, 3]);
         m.extend_from_slice(&((95 + kd.len()) as u16).to_be_bytes());
         m.push(2);
-        m.extend_from_slice(&info.to_be_bytes());
+        m.extend_from_slice(&(info | akm.version()).to_be_bytes());
         m.extend_from_slice(&16u16.to_be_bytes());
         m.extend_from_slice(&replay.to_be_bytes());
         m.extend_from_slice(nonce);
@@ -193,8 +260,8 @@ impl Ap {
         m.extend_from_slice(&(kd.len() as u16).to_be_bytes());
         m.extend_from_slice(kd);
         if let Some(k) = kck {
-            let mic = crypto::hmac_sha1(k, &[&m]);
-            m[81..97].copy_from_slice(&mic[..16]);
+            let mic = akm.mic(k, &m);
+            m[81..97].copy_from_slice(&mic);
         }
         m
     }
@@ -202,7 +269,7 @@ impl Ap {
     fn msg1(&mut self, out: &mut VecDeque<Vec<u8>>) {
         let Some(mut s) = self.sta.clone() else { return };
         s.replay += 1;
-        let m = self.eapol_key(0x008A, s.replay, &s.anonce, &[], None);
+        let m = self.eapol_key(s.akm, 0x0088, s.replay, &s.anonce, &[], None);
         s.resend_at = crate::net::now_ms() + 1000;
         let mac = s.mac;
         self.sta = Some(s);
@@ -217,23 +284,25 @@ impl Ap {
         let replay = u64::from_be_bytes(p[9..17].try_into().unwrap());
         if replay != s.replay || info & 0x0100 == 0 { return; }
         let snonce: [u8; 32] = p[17..49].try_into().unwrap();
-        let ptk = match s.ptk { Some(k) if s.state == 3 || info & 0x0200 != 0 => k, _ => wlan::derive_ptk(&self.pmk, &self.bssid, &s.mac, &s.anonce, &snonce) };
+        let akm = s.akm;
+        let pmk = s.sae.as_ref().map_or(self.pmk, |s| s.pmk());
+        let ptk = match s.ptk { Some(k) if s.state == 3 || info & 0x0200 != 0 => k, _ => wlan::derive_ptk(akm, &pmk, &self.bssid, &s.mac, &s.anonce, &snonce) };
         let mut z = p.to_vec();
         for b in &mut z[81..97] { *b = 0; }
-        let mic = crypto::hmac_sha1(&ptk[..16], &[&z]);
-        if mic[..16] != p[81..97] { crate::klog!("wlsim: {}: bad EAPOL MIC from station (wrong passphrase)", self.ssid); return; }
+        if akm.mic(&ptk[..16], &z)[..] != p[81..97] { crate::klog!("wlsim: {}: bad EAPOL MIC from station (wrong passphrase)", self.ssid); return; }
         if info & 0x0200 == 0 {
             // message 2/4 → send 3/4 with the RSN IE and the wrapped GTK
             s.ptk = Some(ptk);
             s.replay += 1;
-            let mut kd = RSN_IE.to_vec();
+            let mut kd = self.ie();
             kd.extend_from_slice(&[0xdd, 22, 0x00, 0x0f, 0xac, 0x01, 0x01, 0x00]);
             kd.extend_from_slice(&self.gtk);
+            if self.sae { kd.extend_from_slice(&[0xdd, 28, 0x00, 0x0f, 0xac, 0x09, 4, 0]); kd.extend_from_slice(&self.ipn.to_le_bytes()[..6]); kd.extend_from_slice(&self.igtk); }
             if kd.len() % 8 != 0 { kd.push(0xdd); while kd.len() % 8 != 0 { kd.push(0); } }
             let mut kek = [0u8; 16];
             kek.copy_from_slice(&ptk[16..32]);
             let wrapped = crypto::aes_wrap(&kek, &kd);
-            let m = self.eapol_key(0x13CA, s.replay, &s.anonce, &wrapped, Some(&ptk[..16]));
+            let m = self.eapol_key(akm, 0x13C8, s.replay, &s.anonce, &wrapped, Some(&ptk[..16]));
             s.resend_at = crate::net::now_ms() + 1000;
             let mac = s.mac;
             self.sta = Some(s);
@@ -243,7 +312,8 @@ impl Ap {
             // message 4/4: keys installed on both sides
             s.state = 3;
             s.resend_at = 0;
-            crate::klog!("wlsim: {}: station {} completed the WPA2 4-way handshake", self.ssid, crate::net::addr::fmt_mac(&s.mac));
+            crate::klog!("wlsim: {}: station {} completed the {} 4-way handshake", self.ssid, crate::net::addr::fmt_mac(&s.mac), akm.name());
+            if akm == Akm::Sae && !self.both { s.forge_at = crate::net::now_ms() + 2000; }
             self.sta = Some(s);
         }
     }
@@ -349,10 +419,21 @@ impl WlSim {
                     out.push_back(r);
                 }
             }
-            (0, 11) => { // authentication (open system)
+            (0, 11) => { // authentication
                 if let Some(k) = self.ap_on_channel(Some(&a1)) {
                     let ap = &mut self.aps[k];
-                    ap.sta = Some(Sta { mac: a2, state: 1, anonce: [0; 32], replay: 0, ptk: None, pn: 1, resend_at: 0, tries: 0, ht: false });
+                    if f.len() < 30 { return; }
+                    if ap.sae && f[24] == 3 {
+                        if let Some(b) = ap.sae_auth(&a2, &f[24..]) {
+                            let bssid = ap.bssid;
+                            let mut r = hdr(0x00B0, &a2, &bssid, &bssid, &mut ap.seq);
+                            r.extend_from_slice(&b);
+                            self.rx.push_back(r);
+                        }
+                        return;
+                    }
+                    if f[24] != 0 || ap.sae && !ap.both { return; }
+                    ap.sta = Some(Sta { mac: a2, state: 1, anonce: [0; 32], replay: 0, ptk: None, pn: 1, resend_at: 0, tries: 0, ht: false, akm: Akm::Psk, sae: None, forge_at: 0 });
                     let bssid = ap.bssid;
                     let mut r = hdr(0x00B0, &a2, &bssid, &bssid, &mut ap.seq);
                     r.extend_from_slice(&[0, 0, 2, 0, 0, 0]);
@@ -362,7 +443,7 @@ impl WlSim {
             (0, 0) | (0, 2) => { // (re)association request
                 if let Some(k) = self.ap_on_channel(Some(&a1)) {
                     let ap = &mut self.aps[k];
-                    if ap.sta.as_ref().map(|s| s.mac != a2).unwrap_or(true) { return; }
+                    if ap.sta.as_ref().map(|s| s.mac != a2 || s.state == 0).unwrap_or(true) { return; }
                     let bssid = ap.bssid;
                     let mut r = hdr(if sub == 0 { 0x0010 } else { 0x0030 }, &a2, &bssid, &bssid, &mut ap.seq);
                     r.extend_from_slice(&[0x01, 0x04, 0, 0, 0x01, 0xc0]); // cap, status 0, AID 1
@@ -380,8 +461,26 @@ impl WlSim {
                     } else if let Some(s) = ap.sta.as_mut() { s.state = 3; }
                 }
             }
-            (0, 10) | (0, 12) => { // disassoc / deauth from the station
-                for ap in self.aps.iter_mut() { if ap.bssid == a1 { ap.sta = None; } }
+            (0, 10) | (0, 12) | (0, 13) => { // disassoc / deauth / action from the station
+                let Some(ap) = self.aps.iter_mut().find(|a| a.bssid == a1) else { return };
+                let Some(s) = ap.sta.as_mut().filter(|s| s.mac == a2) else { return };
+                let sealed = s.akm == Akm::Sae && s.state == 3;
+                let body = if fc & 0x4000 != 0 && s.ptk.is_some() && f.len() > 40 {
+                    let c = &f[24..32];
+                    let pn = c[0] as u64 | (c[1] as u64) << 8 | (c[4] as u64) << 16 | (c[5] as u64) << 24;
+                    let (nonce, aad) = wlan::ccmp_nonce_aad(f, 24, false, 0, &a2, pn);
+                    let Some(p) = crypto::ccm_decrypt(s.ptk.unwrap()[32..48].try_into().unwrap(), &nonce, &aad, &f[32..]) else { crate::klog!("wlsim: {}: management frame cannot be decrypted", ap.ssid); return };
+                    p
+                } else if sealed { crate::klog!("wlsim: {}: unprotected management frame from the station", ap.ssid); return } else { f[24..].to_vec() };
+                if sub != 13 { crate::klog!("wlsim: {}: the station leaves{}", ap.ssid, if sealed { ", protected" } else { "" }); ap.sta = None; return; }
+                if body.len() < 4 || body[0] != 8 { return; }
+                if body[1] == 1 { crate::klog!("wlsim: {}: the station answered the SA query {:02x}{:02x}", ap.ssid, body[3], body[2]); return; }
+                let (tk, pn, bssid) = (s.ptk.unwrap()[32..48].try_into().unwrap(), s.pn, ap.bssid);
+                s.pn += 1;
+                let mut r = hdr(0x00D0, &a2, &bssid, &bssid, &mut ap.seq);
+                wlan::seal(&mut r, &tk, pn, &bssid, &[8, 1, body[2], body[3]]);
+                crate::klog!("wlsim: {}: the station asked whether it is still known: yes", ap.ssid);
+                out.push_back(r);
             }
             (2, _) if fc & 0x0300 == 0x0100 => { // ToDS data
                 let Some(k) = self.aps.iter().position(|a| a.bssid == a1) else { return };
@@ -441,6 +540,7 @@ impl WlSim {
                 b.extend_from_slice(&ap.mgmt_body(false));
                 out.push_back(b);
             }
+            if ap.sta.as_ref().is_some_and(|s| s.forge_at != 0 && now >= s.forge_at) { ap.forge(&mut out); }
             // retransmit a lost handshake message
             let resend = ap.sta.as_ref().map(|s| s.state == 2 && s.resend_at != 0 && now >= s.resend_at).unwrap_or(false);
             if resend {
@@ -460,7 +560,7 @@ impl NetDriver for WlSim {
         if self.rx.is_empty() { self.tick(); }
         self.rx.pop_front()
     }
-    fn describe(&self) -> String { String::from("wlsim simulated 802.11 radio (test APs FreeTNU-WPA2, FreeTNU-Open)") }
+    fn describe(&self) -> String { String::from("wlsim simulated 802.11 radio (test APs FreeTNU-WPA2, -WPA3, -Mixed, -Open)") }
     fn wlan(&mut self) -> Option<&mut dyn WlanDriver> { Some(self) }
     fn speed_mbps(&self) -> u32 { 54 }
 }

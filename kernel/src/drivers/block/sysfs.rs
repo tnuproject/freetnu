@@ -1,6 +1,6 @@
 //! /sys/block, /sys/class/block and /sys/dev/block: what LVM, lsblk and
 //! others look up about disks, partitions and mapped devices.
-use super::{BLKS, DISKS, dm};
+use super::{BLKS, dm};
 use crate::fs::vfs::{self, Kind};
 use alloc::format;
 use alloc::string::String;
@@ -26,7 +26,7 @@ pub fn disk(d: usize) {
     let all: Vec<One> = BLKS.lock().iter().enumerate().filter(|(_, b)| b.disk == d)
         .map(|(i, b)| One { b: i, name: b.name.clone(), major: b.major, minor: b.minor, part: b.part, start: b.start, size: b.count, label: b.label.clone() }).collect();
     let Some(whole) = all.iter().find(|b| b.part == 0) else { return };
-    let (ss, model, kind, ro, max) = { let g = DISKS.lock(); let e = &g[d].dev; (e.sector_size() as u64, e.model(), e.kind(), e.read_only(), e.max_xfer()) };
+    let (ss, model, kind, ro, max) = { let d = super::disk(d); let e = &d.e.lock().dev; (e.sector_size() as u64, e.model(), e.kind(), e.read_only(), e.max_xfer()) };
     let top = format!("{}/{}", BASE, whole.name);
     // a removed disk's name may be another one's by now
     let taken = BLKS.lock().iter().any(|b| b.name == whole.name && b.disk != d && b.count != 0);
@@ -71,7 +71,7 @@ pub fn disk(d: usize) {
     }
     link(format!("/sys/block/{}", whole.name), format!("../devices/virtual/block/{}", whole.name));
     dir(&format!("{}/slaves", top));
-    for (n, v) in [("range", "16"), ("ext_range", "256"), ("hidden", "0"), ("capability", "0"), ("removable", if kind == "USB" { "1" } else { "0" })] { text(format!("{}/{}", top, n), v); }
+    for (n, v) in [("range", "16"), ("ext_range", "256"), ("hidden", "0"), ("capability", "0"), ("removable", if matches!(kind, "USB" | "SD") { "1" } else { "0" })] { text(format!("{}/{}", top, n), v); }
     let q = format!("{}/queue", top);
     dir(&q);
     let (s, kb) = (format!("{}", ss), format!("{}", max / 1024));

@@ -246,8 +246,9 @@ fn enable_power_button() {
     }
 }
 
-/// Called often from process context: a power button press asks init
-/// (bootd) for an orderly poweroff.
+/// Is there a power button of the fixed kind?
+pub fn power_button() -> bool { PWRBTN.load(Relaxed) }
+
 /// s2idle: was the power button pressed? (clears it; no shutdown)
 pub fn take_power_button() -> bool {
     if !PWRBTN.load(Relaxed) { return false; }
@@ -271,11 +272,20 @@ pub fn woke() {
     unsafe { if reg_read(evt, 16) & PWR != 0 { reg_write(evt, 16, PWR); } }
 }
 
+/// Called often from process context. A desktop that listens to the buttons is
+/// told of a press, as the ACPI button driver of Linux does it, and decides;
+/// where nobody listens, or nobody has heard it for a while, init (bootd) is
+/// asked for an orderly poweroff.
 pub fn poll_power_button() {
     if !PWRBTN.load(Relaxed) { return; }
     let now = crate::arch::pit::ticks();
     if now.wrapping_sub(LAST_POLL.load(Relaxed)) < 100 { return; }
     LAST_POLL.store(now, Relaxed);
+    let told = TOLD.load(Relaxed);
+    if told != 0 {
+        if !super::input::available(super::input::BUTTONS) { TOLD.store(0, Relaxed); }
+        else if crate::arch::pit::uptime_ms() - told > 5000 { TOLD.store(0, Relaxed); return power_off("nobody answers the power button"); }
+    }
     let evt = PM1A_EVT.get();
     unsafe {
         if reg_read(evt, 16) & (1 << 8) == 0 { return; }
@@ -284,8 +294,20 @@ pub fn poll_power_button() {
     // the press that woke the machine up is not one to turn it off
     let woke = WOKE.load(Relaxed);
     if woke != 0 && crate::arch::pit::uptime_ms() - woke < 2000 { return; }
+    if super::input::listened(super::input::BUTTONS) {
+        super::input::button(super::input::KEY_POWER);
+        TOLD.store(crate::arch::pit::uptime_ms().max(1), Relaxed);
+        return;
+    }
+    power_off("power button pressed");
+}
+
+/// When the last press was handed on (uptime in ms); 0: it was read.
+static TOLD: AtomicU64 = AtomicU64::new(0);
+
+fn power_off(why: &str) {
     if PWRBTN_PRESSED.swap(true, Relaxed) { return; }
-    crate::klog!("ACPI: power button pressed, shutting down");
+    crate::klog!("ACPI: {}, shutting down", why);
     if let Ok(n) = crate::fs::vfs::lookup("/run/bootd/control", true) {
         let mut g = n.inner.lock();
         if let crate::fs::vfs::Kind::File(d) = &mut g.kind { d.extend_from_slice(b"poweroff\n"); }

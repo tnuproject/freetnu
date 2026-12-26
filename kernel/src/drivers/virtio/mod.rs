@@ -505,11 +505,12 @@ impl Virtq {
             }
             self.ind_busy = true;
         } else {
-            let ids: Vec<u16> = (0..need).filter_map(|_| self.free.pop()).collect();
+            // (no heap: `Disk::fetch`)
             for (k, s) in segs.iter().enumerate() {
-                let nx = ids.get(k + 1).copied();
-                self.set_desc(&self.mem, ids[k] as usize, s, nx);
-                self.next[ids[k] as usize] = nx.unwrap_or(0);
+                let id = self.free.pop()?;
+                let nx = (k + 1 < need).then(|| self.free.last().copied()).flatten();
+                self.set_desc(&self.mem, id as usize, s, nx);
+                self.next[id as usize] = nx.unwrap_or(0);
             }
         }
         self.live[head as usize] = Some(Live { token, ndesc: need as u16, wlen, indirect });
@@ -567,6 +568,9 @@ impl Virtq {
         self.overclaimed = len > l.wlen;
         Some((l.token, len.min(l.wlen)))
     }
+
+    /// Is nothing under way?
+    pub fn roomy(&self) -> bool { self.in_flight == 0 && !self.broken }
 
     /// Did the device claim more bytes for the chain last popped than its
     /// writable buffers hold?

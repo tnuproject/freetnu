@@ -221,7 +221,7 @@ fn room(want: usize, own: bool) -> usize {
     static NOT_BEFORE: AtomicU64 = AtomicU64::new(0);
     let (total, used) = stats();
     // (a disk at work means that this is the middle of reading or writing one)
-    if total == 0 || used + 1 >= total || block::DISKS.is_locked() || block::BLKS.is_locked() || BUFFER.is_locked() || AREAS.is_locked() { return 0; }
+    if total == 0 || used + 1 >= total || block::at_work() || BUFFER.is_locked() || AREAS.is_locked() { return 0; }
     let now = crate::arch::pit::uptime_us();
     if now < NOT_BEFORE.load(Relaxed) { return 0; }
     let mine = crate::arch::cpu::read_cr3() & ADDR;

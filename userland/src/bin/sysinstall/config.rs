@@ -10,6 +10,8 @@ pub struct Config {
     /// a device, or `preview`: only the configuration, written to /mnt/target
     pub disk: String,
     pub bios: bool,
+    /// the passphrase of an encrypted root partition; empty: not encrypted
+    pub passphrase: String,
     pub keymap: String,
     pub xkb_layout: String,
     pub xkb_variant: String,
@@ -57,7 +59,7 @@ pub fn has_firewall() -> bool { tnu::process::find_in_path("tnufw").is_some() }
 impl Config {
     pub fn new() -> Config {
         Config {
-            disk: String::new(), bios: true, keymap: sys::get_keymap(), xkb_layout: String::new(), xkb_variant: String::new(), xkb_options: String::new(),
+            disk: String::new(), bios: true, passphrase: String::new(), keymap: sys::get_keymap(), xkb_layout: String::new(), xkb_variant: String::new(), xkb_options: String::new(),
             lang: String::from("en_US.UTF-8"), timezone: String::from("UTC"), hostname: String::from("freetnu"),
             user: String::new(), fullname: String::new(), user_password: String::new(), no_password: false, admin: true, root_password: String::new(), autologin: false,
             profile: String::from("keep"), roles: None, apps: Vec::new(),
@@ -83,11 +85,12 @@ pub fn parse(text: &str) -> Result<Config, String> {
         let Some((k, v)) = l.split_once('=') else { return Err(bad(String::from("not a `key=value` line"))) };
         if k != "ssh_key" { if seen.contains(&k) { return Err(bad(format!("{} is set twice", k))); } seen.push(k); }
         let s = String::from(v);
-        let may_be_empty = matches!(k, "xkb_layout" | "xkb_variant" | "xkb_options" | "root_password" | "fullname" | "apps" | "roles" | "net_gw" | "net_dns" | "gpu_driver" | "user_password");
+        let may_be_empty = matches!(k, "xkb_layout" | "xkb_variant" | "xkb_options" | "root_password" | "fullname" | "apps" | "roles" | "net_gw" | "net_dns" | "gpu_driver" | "user_password" | "encrypt_password");
         if v.is_empty() && !may_be_empty { return Err(bad(format!("{} is empty", k))); }
         match k {
             "disk" => c.disk = s,
             "boot" => c.bios = match v { "both" => true, "uefi" => false, _ => return Err(bad(format!("boot={}: must be both or uefi", v))) },
+            "encrypt_password" => c.passphrase = s,
             "keymap" => c.keymap = s,
             "xkb_layout" => c.xkb_layout = s,
             "xkb_variant" => c.xkb_variant = s,
@@ -276,6 +279,7 @@ impl Config {
         if self.user_password.is_empty() && !self.no_password { return Err(format!("user_password is missing: {} needs a password", self.user)); }
         password("user_password", &self.user_password)?;
         password("root_password", &self.root_password)?;
+        password("encrypt_password", &self.passphrase)?;
         if !self.admin && self.root_password.is_empty() { return Err(format!("nobody could administer this system: set a root password or make {} an administrator", self.user)); }
         if self.profile != "keep" { self.profile = String::from(setup::profile_id(&self.profile)); }
         if self.profile != "keep" && !setup::items(Kind::Profile).iter().any(|p| p.id == self.profile) { return Err(format!("unknown profile '{}' (keep, minimal, server or desktop)", self.profile)); }

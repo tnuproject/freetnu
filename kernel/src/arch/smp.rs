@@ -72,6 +72,10 @@ pub struct PerCpu {
     /// for a disk says so in `wants` and gives up
     pub lazy: bool,
     pub wants: bool,
+    /// a task of real time runs here: it does not queue for the kernel lock
+    pub hurry: bool,
+    /// the control group of the task that runs (0: the top one, or none)
+    pub group: u16,
 }
 const _: () = assert!(core::mem::offset_of!(PerCpu, bsd_curproc) == 120);
 
@@ -79,7 +83,7 @@ const fn blank() -> PerCpu {
     PerCpu {
         kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), slice_start: AtomicU32::new(0), slice_us: 0, slice_len: 10,
         cr3: AtomicU64::new(0), flush: AtomicU32::new(0), flushed: AtomicU32::new(0), empty: AtomicBool::new(false), park: AtomicBool::new(false), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
-        idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0), timer_irqs: AtomicU64::new(0), calls: AtomicU64::new(0), why: 0, since: 0, lazy: false, wants: false,
+        idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0), timer_irqs: AtomicU64::new(0), calls: AtomicU64::new(0), why: 0, since: 0, lazy: false, wants: false, hurry: false, group: 0,
         tickless_since: AtomicU64::new(0), ldt_want: AtomicU64::new(0), in_irq: 0, bsd_curproc: 0, bkl_turn: AtomicU32::new(0),
     }
 }
@@ -94,6 +98,15 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 static SERVED: AtomicU32 = AtomicU32::new(0);
 /// Who holds it: processor + 1 (for lockup.rs).
 static OWNER: AtomicU32 = AtomicU32::new(0);
+/// Those that do not queue: tasks of real time (the desktop, sound) and the
+/// interrupts of devices. With a dozen processors full of programs the queue
+/// is so long that a picture made of a hundred system calls comes too late.
+/// How many of them wait, whether the lock is handed to one of them now (its
+/// number in the queue stays with whoever had it), and how often in a row that
+/// was so: after eight the queue has its turn.
+static HURRY: AtomicU32 = AtomicU32::new(0);
+static GRANT: AtomicBool = AtomicBool::new(false);
+static ROW: AtomicU32 = AtomicU32::new(0);
 /// The kernel has panicked: no lock any more.
 static BROKEN: AtomicBool = AtomicBool::new(false);
 
@@ -142,11 +155,15 @@ pub fn init_bsp() {
 /// Take the kernel lock (nested entries only count). While waiting, TLB
 /// shootdowns addressed to this CPU are served, or the holder would wait
 /// for us forever.
-pub fn bkl_enter() {
+pub fn bkl_enter() { bkl_enter_for(this().hurry) }
+/// `hurry`: before those that queue.
+pub fn bkl_enter_for(hurry: bool) {
     let c = this();
     if c.bkl_depth > 0 { c.bkl_depth += 1; return; }
-    let me = NEXT.fetch_add(1, Ordering::Relaxed);
-    if SERVED.load(Ordering::Acquire) != me { bkl_wait(c, me); }
+    if hurry { if !free_now() { bkl_wait_first(c); } } else {
+        let me = NEXT.fetch_add(1, Ordering::Relaxed);
+        if SERVED.load(Ordering::Acquire) != me { bkl_wait(c, me); }
+    }
     OWNER.store(c.id as u32 + 1, Ordering::Relaxed);
     c.bkl_turn.store(c.bkl_turn.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
     c.bkl_depth = 1;
@@ -163,7 +180,44 @@ fn bkl_free(c: &mut PerCpu) {
         h.0 += 1; h.1 += t; if t > h.2 { h.2 = t; }
     }
     OWNER.store(0, Ordering::Relaxed);
+    if HURRY.load(Ordering::Acquire) != 0 {
+        let n = ROW.load(Ordering::Relaxed);
+        if n < 8 { ROW.store(n + 1, Ordering::Relaxed); GRANT.store(true, Ordering::Release); return; }
+    }
+    ROW.store(0, Ordering::Relaxed);
     SERVED.store(SERVED.load(Ordering::Relaxed).wrapping_add(1), Ordering::Release);
+}
+
+/// The lock is free and nobody queues: take the next number, which is served.
+#[inline]
+fn free_now() -> bool {
+    let s = SERVED.load(Ordering::Acquire);
+    NEXT.load(Ordering::Relaxed) == s && NEXT.compare_exchange(s, s.wrapping_add(1), Ordering::Acquire, Ordering::Relaxed).is_ok()
+}
+
+/// Wait for the kernel lock before those that queue: until whoever has it
+/// lets it go.
+#[inline(never)]
+fn bkl_wait_first(c: &PerCpu) {
+    let mut watch = crate::lockup::Watch::new();
+    let mut n = 0u32;
+    let t0 = cpu::rdtsc();
+    WAITING.fetch_add(1, Ordering::Relaxed);
+    HURRY.fetch_add(1, Ordering::AcqRel);
+    while !BROKEN.load(Ordering::Relaxed) {
+        if GRANT.load(Ordering::Relaxed) && GRANT.compare_exchange(true, false, Ordering::Acquire, Ordering::Relaxed).is_ok() { break; }
+        if free_now() { break; }
+        if c.flush.load(Ordering::Acquire) != c.flushed.load(Ordering::Relaxed) { flush_local(); }
+        core::hint::spin_loop();
+        n = n.wrapping_add(1);
+        if n & 0xfff == 0 { watch.look(OWNER.load(Ordering::Relaxed)); }
+    }
+    HURRY.fetch_sub(1, Ordering::AcqRel);
+    WAITING.fetch_sub(1, Ordering::Relaxed);
+    let t = cpu::rdtsc().wrapping_sub(t0);
+    FIRST_N.fetch_add(1, Ordering::Relaxed);
+    FIRST.fetch_add(t, Ordering::Relaxed);
+    FIRST_LONGEST.fetch_max(t, Ordering::Relaxed);
 }
 
 /// What the kernel lock was held for: how often, how long altogether and at
@@ -175,6 +229,10 @@ static mut HELD: [(u64, u64, u64); HELD_FOR] = [(0, 0, 0); HELD_FOR];
 static WAITED: AtomicU64 = AtomicU64::new(0);
 static WAITED_N: AtomicU64 = AtomicU64::new(0);
 static LONGEST: AtomicU64 = AtomicU64::new(0);
+/// The same for those that do not queue.
+static FIRST: AtomicU64 = AtomicU64::new(0);
+static FIRST_N: AtomicU64 = AtomicU64::new(0);
+static FIRST_LONGEST: AtomicU64 = AtomicU64::new(0);
 pub const fn why_call(n: u64) -> u16 { if n < 1024 { n as u16 } else { 1023 } }
 pub const fn why_trap(v: u64) -> u16 { 1024 + (v & 255) as u16 }
 
@@ -182,7 +240,7 @@ pub fn lock_stat() -> alloc::string::String {
     use core::fmt::Write;
     let khz = crate::arch::pit::tsc_khz().max(1); let us = |t: u64| t as u128 * 1000 / khz as u128;
     let mut s = alloc::string::String::new();
-    let _ = writeln!(s, "uptime_us {}\nwaits {}\nwaited_us {}\nlongest_wait_us {}\n# what           times      total_us   longest_us", crate::arch::pit::uptime_us(), WAITED_N.load(Ordering::Relaxed), us(WAITED.load(Ordering::Relaxed)), us(LONGEST.swap(0, Ordering::Relaxed)));
+    let _ = writeln!(s, "uptime_us {}\nwaits {}\nwaited_us {}\nlongest_wait_us {}\nfirst_waits {}\nfirst_waited_us {}\nfirst_longest_us {}\n# what           times      total_us   longest_us", crate::arch::pit::uptime_us(), WAITED_N.load(Ordering::Relaxed), us(WAITED.load(Ordering::Relaxed)), us(LONGEST.swap(0, Ordering::Relaxed)), FIRST_N.load(Ordering::Relaxed), us(FIRST.load(Ordering::Relaxed)), us(FIRST_LONGEST.swap(0, Ordering::Relaxed)));
     // (the longest: since this was read the last time)
     let mut l: alloc::vec::Vec<(usize, (u64, u64, u64))> = (0..HELD_FOR).map(|i| (i, unsafe { let h = &mut (*(&raw mut HELD))[i]; let was = *h; h.2 = 0; was })).filter(|h| h.1.0 > 0).collect();
     l.sort_by_key(|h| core::cmp::Reverse(h.1.1));

@@ -79,6 +79,8 @@ pub struct NetState {
     /// Interfaces that go to another network when this one is unlocked, and
     /// whether they are to be up there.
     leaving: Vec<(NetNsRef, iface::Ifnet, bool)>,
+    /// Interfaces (of this or of other networks) on top of one of ours.
+    uppers: Vec<alloc::sync::Arc<virt::Upper>>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -221,7 +223,7 @@ impl NetState {
         ifs: Vec::new(), arp: ether::ArpTable::new(), nd: ip6::NeighborTable::new(), routes: route::Table::new(),
         sockets: BTreeMap::new(), dgrams: BTreeSet::new(), raws: BTreeSet::new(), next_sock: 1, tcp: tcptab::TcpTable::new(),
         ip_id: crate::arch::cpu::rdtsc() as u16, loopq: VecDeque::new(), frags: frag::Reassembly::new(), filter: filter::Filter::new(), icmp_tokens: ICMP_PER_SEC, stats: Stats::default(),
-        dns6: Vec::new(), hostname_hint: String::new(), told: (0, Vec::new()), last_index: 0, nat: nat::Nat::default(), nft: nft::Nft::new(), ct: Default::default(), conf_all: Default::default(), ping_groups: (0, i32::MAX as u32), conf_default: Default::default(), leaving: Vec::new(),
+        dns6: Vec::new(), hostname_hint: String::new(), told: (0, Vec::new()), uppers: Vec::new(), last_index: 0, nat: nat::Nat::default(), nft: nft::Nft::new(), ct: Default::default(), conf_all: Default::default(), ping_groups: (0, i32::MAX as u32), conf_default: Default::default(), leaving: Vec::new(),
     } }
 
     pub fn drain_loopback(&mut self) {
@@ -239,6 +241,7 @@ impl NetState {
     pub fn input(&mut self, idx: u32, frame: &[u8]) {
         crate::proc::tell(crate::proc::thing::NET);
         let (kind, master) = match self.ifp(idx) { Some(i) => (Some(i.kind), i.master), None => return };
+        if !self.uppers.is_empty() && kind == Some(iface::IfKind::Ether) && self.for_upper(idx, frame) { return; }
         if master != 0 {
             if frame.len() >= 14 { socket::packet_input(self, idx, frame, u16::from_be_bytes([frame[12], frame[13]])); }
             return self.bridge_input(master, idx, frame);
@@ -249,7 +252,7 @@ impl NetState {
                 if frame.first().map(|b| b >> 4) == Some(6) { ip6::input(self, idx, frame, None); } else { ip::input(self, idx, frame, None); }
             }
             Some(iface::IfKind::Wlan) => {
-                for eth in wlan::to_ether(self, idx, frame) { ether::input(self, idx, &eth); }
+                for eth in wlan::to_ether(self, idx, frame) { if self.uppers.is_empty() || !self.for_upper(idx, &eth) { ether::input(self, idx, &eth); } }
             }
             Some(_) => ether::input(self, idx, frame),
             None => {}

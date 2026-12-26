@@ -173,7 +173,7 @@ pub fn automount(dev: usize) {
             // (not mounted: dropping it ends the volume)
             let mnt = super::mount::Mnt::volume(root, held, name, &source, super::mount::NOSUID | super::mount::NODEV);
             if super::vfs::mount_node(&target, mnt).is_ok() {
-                crate::klog!("usb: {} mounted on {} (safely remove with: umount {})", source, target, target);
+                crate::klog!("disk: {} mounted on {} (safely remove with: umount {})", source, target, target);
             }
         }
         Err(_) => { let _ = super::vfs::unlink(&target, true); }
@@ -194,7 +194,7 @@ pub fn device_gone(devs: &[usize]) {
     let targets: Vec<String> = super::vfs::MOUNTS.lock().iter().rev().filter(|m| m.mnt.vol().is_some_and(|v| gone.contains(&v))).map(|m| m.target.clone()).collect();
     for t in targets {
         let _ = super::vfs::umount(&t);
-        crate::klog!("usb: {} detached (device removed)", t);
+        crate::klog!("disk: {} detached (device removed)", t);
         if t.starts_with("/media/") { let _ = super::vfs::unlink(&t, true); }
     }
 }
@@ -223,7 +223,71 @@ fn write_back(v: &mut Vol) {
     }
 }
 
-/// sync(2) and the periodic flush.
+/// sync(2), for whoever may sleep: what changed goes to the disks in pieces,
+/// and is waited for while others use the kernel.
+pub fn sync_gently() {
+    let t0 = crate::arch::pit::uptime_ms();
+    // (somebody may be adding all the time: the rest at once, then)
+    while crate::arch::pit::uptime_ms() - t0 < 10_000 && (super::diskroot::fed() || super::diskroot::piece(None)) { block::nap(); }
+    let l: Vec<(u16, Arc<super::diskroot::Disk>)> = VOLS.lock().iter().filter(|v| !v.broken && !v.opts.ro).filter_map(|v| match &v.be { Backend::Disk(d) if d.dirty() => Some((v.id, d.clone())), _ => None }).collect();
+    for (id, d) in l {
+        if d.write(super::diskroot::What::All) != 0 { continue; } // (`write_back` tries again, and tells)
+        if let Some(n) = d.under_way() { while super::diskroot::landed(id, n).is_none() { block::nap(); } }
+    }
+    // FAT: the contents of files first, a little at a time
+    let l: Vec<(u16, usize)> = VOLS.lock().iter().filter(|v| !v.broken && !v.opts.ro && matches!(v.be, Backend::Fat(_))).map(|v| (v.id, v.dev)).collect();
+    for (id, dev) in l { contents(id, dev); }
+    block::rest();
+    sync_all();
+    block::rest();
+}
+
+/// fsync of a file on such a disk.
+pub fn flush_gently(vol: u16) {
+    if let Some(dev) = VOLS.lock().iter().find(|v| v.id == vol && !v.broken && !v.opts.ro && matches!(v.be, Backend::Fat(_))).map(|v| v.dev) { contents(vol, dev); block::rest(); }
+    flush(vol);
+}
+
+/// Write what is new in the files of a FAT volume, in pieces, with others at
+/// the kernel in between. The directories come afterwards.
+fn contents(vol: u16, dev: usize) {
+    const STEP: usize = 512 << 10;
+    let root = match VOLS.lock().iter().find(|v| v.id == vol) { Some(v) => v.root.clone(), None => return };
+    let (mut todo, mut files) = (vec![root], Vec::new());
+    while let Some(n) = todo.pop() {
+        let (dir, new) = { let g = n.inner.lock(); (matches!(g.kind, Kind::Dir(_)) && g.loaded, matches!(g.kind, Kind::File(_)) && g.vol == vol && g.loaded && g.dirty_from != CLEAN) };
+        if dir { todo.extend(super::vfs::entries(&n).into_iter().map(|e| e.1)); } else if new { files.push(n); }
+    }
+    let mut some = 0;
+    for n in files {
+        loop {
+            while block::busy(dev) { block::nap(); }
+            let mut vols = VOLS.lock();
+            let Some(v) = vols.iter_mut().find(|v| v.id == vol && !v.broken && !v.opts.ro) else { return };
+            let Backend::Fat(f) = &mut v.be else { return };
+            let mut g = n.inner.lock();
+            // (gone meanwhile, or written by somebody else)
+            if g.vol != vol || !g.loaded || g.nlink == 0 || g.dirty_from == CLEAN { break; }
+            let (disk, from) = (g.disk, if g.disk == 0 { 0 } else { g.dirty_from.min(g.disk_size as usize) });
+            let Kind::File(data) = &g.kind else { break };
+            let len = data.len();
+            let step = STEP.max(f.cs);
+            let to = (from / step + 1) * step;
+            // (what goes wrong is told by the sync that comes)
+            let Ok(start) = f.write_some(disk, data, from, to.min(len)) else { return };
+            g.disk = start;
+            g.disk_size = if to >= len { len as u64 } else { g.disk_size.max(to as u64) };
+            g.dirty_from = if to >= len { CLEAN } else { to };
+            if start != 0 { v.seen.insert(start); }
+            drop(g); drop(vols);
+            some += to.min(len) - from.min(len);
+            if some >= STEP { some = 0; block::nap(); }
+            if to >= len { break; }
+        }
+    }
+}
+
+/// The same at once: for the kernel itself.
 pub fn sync_all() {
     let Some(mut vols) = VOLS.try_lock() else { return };
     for v in vols.iter_mut() { write_back(v); }
@@ -319,7 +383,7 @@ pub fn load(node: &Node) {
         g.loaded = true;
     } else if size >= 1 << 20 {
         drop(vols);
-        let obj = Arc::new(crate::mm::shm::ShmObj::paged(page_in, (vol as u64) << 40 | disk as u64, size));
+        let obj = Arc::new(crate::mm::shm::ShmObj::paged(page_in, (vol as u64) << 40 | disk as u64, size).placed(place));
         crate::fs::diskroot::register(&obj);
         let mut g = node.inner.lock();
         g.kind = Kind::Shm(obj);
@@ -351,6 +415,14 @@ fn page_in(key: u64, idx: u64, buf: &mut [u8]) -> bool {
     };
     if let Err(e) = r { crate::klog!("\x1b[31mvolume: read error on /dev/{}: {}\x1b[0m", block::name(v.dev), e); }
     r.is_ok()
+}
+
+/// Where its pages are on the disk.
+fn place(key: u64, idx: u64, n: usize) -> Option<(usize, Vec<(usize, u64, usize)>)> {
+    let mut vols = VOLS.lock();
+    let v = vols.iter_mut().find(|v| v.id == (key >> 40) as u16)?;
+    let Backend::Fat(f) = &mut v.be else { return None };
+    Some((v.dev, f.where_is((key & 0xff_ffff_ffff) as u32, idx, n * 4096)))
 }
 
 /// A large file on a FAT volume is about to change: those are written whole,
@@ -654,23 +726,32 @@ impl Fat {
     /// Pages `idx..` of the file starting at cluster `start` (page cache).
     fn read_pages(&mut self, start: u32, idx: u64, buf: &mut [u8]) -> R<()> {
         buf.fill(0);
+        for (at, off, k) in self.where_is(start, idx, buf.len()) {
+            if block::read(self.dev, off, &mut buf[at..at + k]) != k as i64 { return Err("I/O error"); }
+        }
+        Ok(())
+    }
+    /// The places of `len` bytes from page `idx` on: (byte of these, byte of
+    /// the device, how many), neighbouring clusters together.
+    fn where_is(&mut self, start: u32, idx: u64, len: usize) -> Vec<(usize, u64, usize)> {
+        let mut out = Vec::new();
         if self.chain_cache.as_ref().map_or(true, |c| c.0 != start) { self.chain_cache = Some((start, self.chain(start))); }
         let ch = &self.chain_cache.as_ref().unwrap().1;
         let mut pos = 0usize;
         let mut off = idx * 4096;
-        while pos < buf.len() {
+        while pos < len {
             let ci = (off / self.cs as u64) as usize;
             let Some(&c) = ch.get(ci) else { break };
             let within = (off % self.cs as u64) as usize;
             // consecutive clusters in one read
             let mut n = 1;
-            while ci + n < ch.len() && ch[ci + n] == c + n as u32 && n * self.cs - within < buf.len() - pos { n += 1; }
-            let k = (n * self.cs - within).min(buf.len() - pos);
-            if block::read(self.dev, self.off(c) + within as u64, &mut buf[pos..pos + k]) != k as i64 { return Err("I/O error"); }
+            while ci + n < ch.len() && ch[ci + n] == c + n as u32 && n * self.cs - within < len - pos { n += 1; }
+            let k = (n * self.cs - within).min(len - pos);
+            out.push((pos, self.off(c) + within as u64, k));
             pos += k;
             off += k as u64;
         }
-        Ok(())
+        out
     }
 
     fn read_chain(&self, start: u32, len: usize) -> R<Vec<u8>> {
@@ -703,7 +784,9 @@ impl Fat {
 
     /// Write `data` as the contents of the chain starting at `start` (0 = new),
     /// rewriting from byte `from`. Returns the (possibly new) start cluster.
-    fn write_chain(&mut self, start: u32, data: &[u8], from: usize) -> R<u32> {
+    fn write_chain(&mut self, start: u32, data: &[u8], from: usize) -> R<u32> { self.write_some(start, data, from, data.len()) }
+    /// As `write_chain`, but only up to byte `to`; the clusters of the rest are taken.
+    fn write_some(&mut self, start: u32, data: &[u8], from: usize, to: usize) -> R<u32> {
         let need = (data.len() + self.cs - 1) / self.cs;
         let mut ch = if start != 0 { self.chain(start) } else { Vec::new() };
         if need == 0 { if start != 0 { self.free_chain(start); } return Ok(0); }
@@ -725,16 +808,17 @@ impl Fat {
             ch.push(c);
         }
         // clusters before `from` are unchanged unless they are new
-        let first = (from / self.cs).min(old_len).min(need);
+        let (first, end) = ((from / self.cs).min(old_len).min(need), to.div_ceil(self.cs).min(need));
         let mut buf = Vec::new();
-        for (c, n) in Fat::runs(&ch[first..]) {
-            let idx = ch.iter().position(|&x| x == c).unwrap_or(0);
+        let mut idx = first;
+        for (c, n) in Fat::runs(&ch[first..end.max(first)]) {
             let s = idx * self.cs;
             let e = ((idx + n) * self.cs).min(data.len());
             buf.clear();
             buf.extend_from_slice(&data[s..e]);
             buf.resize(n * self.cs, 0);
             if block::write(self.dev, self.off(c), &buf) != buf.len() as i64 { return Err("I/O error"); }
+            idx += n;
         }
         Ok(ch[0])
     }

@@ -153,6 +153,10 @@ pub fn free_reserve(f: u64) {
 }
 /// Is in the free list. (Pages above the counters' reach are not watched.)
 const FREE: u32 = 1 << 31;
+/// Set in the counter of a page that a file or a shared object has, where a
+/// control group is charged for that: who maps it is not charged again.
+const DATA: u32 = 1 << 30;
+const USERS: u32 = DATA - 1;
 /// Mark a page free or in use: was it free?
 fn set_free(f: u64, free: bool) -> bool {
     if f >= COUNTED { return false; }
@@ -213,12 +217,17 @@ pub fn share(f: u64) {
 /// How many more than one use `f`.
 pub fn sharers(f: u64) -> u32 {
     if f >= COUNTED { return FAR.lock().get(&f).map_or(0, |n| *n as u32); }
-    count(f, false).map_or(0, |c| c.load(Ordering::Acquire) & !FREE)
+    count(f, false).map_or(0, |c| c.load(Ordering::Acquire) & USERS)
 }
 pub fn is_shared(f: u64) -> bool {
     if f >= COUNTED { return FAR.lock().contains_key(&f); }
-    count(f, false).is_some_and(|c| c.load(Ordering::Acquire) & !FREE != 0)
+    count(f, false).is_some_and(|c| c.load(Ordering::Acquire) & USERS != 0)
 }
+pub fn set_data(f: u64, on: bool) {
+    if f >= COUNTED { return; }
+    if let Some(c) = count(f, on) { if on { c.fetch_or(DATA, Ordering::AcqRel); } else { c.fetch_and(!DATA, Ordering::AcqRel); } }
+}
+pub fn is_data(f: u64) -> bool { f < COUNTED && count(f, false).is_some_and(|c| c.load(Ordering::Acquire) & DATA != 0) }
 /// One reference less: false if `f` had no extra one.
 fn unshare(f: u64) -> bool {
     if f >= COUNTED {
@@ -228,7 +237,7 @@ fn unshare(f: u64) -> bool {
         if *n == 0 { s.remove(&f); }
         return true;
     }
-    count(f, false).is_some_and(|c| c.try_update(Ordering::AcqRel, Ordering::Acquire, |n| if n & !FREE == 0 { None } else { Some(n - 1) }).is_ok())
+    count(f, false).is_some_and(|c| c.try_update(Ordering::AcqRel, Ordering::Acquire, |n| if n & USERS == 0 { None } else { Some(n - 1) }).is_ok())
 }
 
 /// Contiguous frames for device DMA come from a pool reserved at boot: on a

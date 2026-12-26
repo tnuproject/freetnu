@@ -206,7 +206,10 @@ fn sec_flags(sec: &str) -> (u32, u32, u32) {
         "open" | "" => (0, 0, 0),
         "WEP" => (1, 0, 0),
         "WPA" => (1, 0x2 | 0x20 | 0x100, 0),
-        "WPA3" | "SAE" => (1, 0, 0x8 | 0x80 | 0x400),
+        "WPA3" => (1, 0, 0x8 | 0x80 | 0x400),              // SAE, CCMP
+        "WPA2/WPA3" => (1, 0, 0x8 | 0x80 | 0x100 | 0x400), // both
+        "WPA2-EAP" | "other" => (1, 0, 0x8 | 0x80 | 0x200),  // 802.1X
+        "OWE" => (0, 0, 0x8 | 0x80 | 0x800),
         _ => (1, 0, 0x8 | 0x80 | 0x100), // WPA2-PSK, CCMP
     }
 }
@@ -257,7 +260,8 @@ fn refresh(st: &mut St) {
             }
             let mut ids = Vec::new();
             for (bssid, ch, rssi, sec, ssid) in seen {
-                let sec = if sec.starts_with("WPA2") { String::from("WPA2") } else { sec };
+                // ("WPA2-PSK (CCMP)": of the network we are on, if the last scan missed it)
+                let sec = if sec.starts_with("WPA2-PSK") { String::from("WPA2") } else if sec.starts_with("WPA3-") { String::from("WPA3") } else { sec };
                 match st.aps.iter_mut().find(|a| a.bssid.eq_ignore_ascii_case(&bssid)) {
                     Some(a) => { a.ch = ch; a.rssi = rssi; a.sec = sec; if !ssid.is_empty() { a.ssid = ssid; } a.seen = now; ids.push(a.id); }
                     None => { st.next_ap += 1; st.aps.push(Ap { id: st.next_ap, bssid, ssid, ch, rssi, sec, seen: now }); ids.push(st.next_ap); }
@@ -372,7 +376,9 @@ fn conn_settings(st: &St, c: &Conn, secrets: bool) -> Val {
             if secured { w.push(("security", s("802-11-wireless-security"))); }
             g.push(("802-11-wireless", w));
             if secured {
-                let mut sec = vec![("key-mgmt", s("wpa-psk")), ("auth-alg", s("open")), ("psk-flags", Val::U(0))];
+                // (a network with both is one with WPA2 for who asks: the kernel takes the better one)
+                let sae = { let mut l = st.aps.iter().filter(|a| a.ssid == c.ssid).peekable(); l.peek().is_some() && l.all(|a| a.sec == "WPA3") };
+                let mut sec = vec![("key-mgmt", s(if sae { "sae" } else { "wpa-psk" })), ("auth-alg", s("open")), ("psk-flags", Val::U(0))];
                 if secrets && !c.psk.is_empty() { sec.push(("psk", s(&c.psk))); }
                 g.push(("802-11-wireless-security", sec));
             }

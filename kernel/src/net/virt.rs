@@ -1,6 +1,7 @@
 //! Interfaces without a device: pairs of virtual cables between two networks
-//! (`veth`), switches (`bridge`), `dummy`, and /dev/net/tun, whose other end
-//! is a program. Containers and VPNs are made of these.
+//! (`veth`), switches (`bridge`), `dummy`, /dev/net/tun, whose other end
+//! is a program, and interfaces on top of another one (`vlan`, `macvlan`,
+//! `vxlan`). Containers and VPNs are made of these.
 //!
 //! What is sent waits in the queue of the other end and is taken from there
 //! with no other network locked: at the next system call, or at the next tick
@@ -127,6 +128,7 @@ impl NetState {
     /// gone go too.
     pub fn pump(&mut self) {
         let list: Vec<u32> = self.ifs.iter().filter(|i| i.driver.virt().is_some()).map(|i| i.index).collect();
+        self.carry_uppers();
         for idx in list {
             for _ in 0..QUEUE {
                 let Some(i) = self.ifp_mut(idx) else { break };
@@ -142,6 +144,7 @@ impl NetState {
     pub fn remove(&mut self, idx: u32) -> Option<Ifnet> {
         self.set_up(idx, false);
         for i in self.ifs.iter_mut() { if i.master == idx { i.master = 0; } }
+        self.uppers.retain(|u| u.link != idx);
         let at = self.ifs.iter().position(|i| i.index == idx)?;
         WORK.store(true, Relaxed);
         Some(self.ifs.remove(at))
@@ -170,6 +173,219 @@ pub fn service() {
     }
     super::sysfs::sync_if_changed();
     crate::proc::event();
+}
+
+// ------------------------------------------------------------ on top of another
+
+/// An interface on top of another one (`link`, 0: whichever leads there), as
+/// the network of the lower one sees it. The upper one is one end of a cable
+/// and may be in another network; the other end is here.
+pub struct Upper { pub link: u32, on: On, near: Arc<End>, far: Arc<End>, mac: Mutex<[u8; 6]> }
+pub enum On {
+    /// 802.1Q: a number of 12 bits, and which kind of tag
+    Vlan(u16, [u8; 2]),
+    /// addresses of their own on the same cable; true: they reach each other
+    Macvlan(bool, u32),
+    /// RFC 7348: Ethernet in UDP
+    Vxlan(Mutex<Far>),
+}
+/// Where the machines of a VXLAN are.
+pub struct Far {
+    pub vni: u32, pub port: u16, pub local: super::addr::IpAddr, pub ttl: u8, pub learn: bool,
+    /// whom to ask about addresses nobody knows, and groups
+    pub all: Vec<super::addr::IpAddr>,
+    /// who is where, until when (0: always)
+    pub at: BTreeMap<[u8; 6], (super::addr::IpAddr, u64)>,
+}
+impl Drop for Upper { fn drop(&mut self) { self.near.close(); } }
+
+/// Its driver.
+struct Stacked { cable: Cable, up: Arc<Upper> }
+impl NetDriver for Stacked {
+    fn transmit(&mut self, f: &[u8]) -> bool { self.cable.transmit(f) }
+    fn receive(&mut self) -> Option<Vec<u8>> { self.cable.receive() }
+    fn link_up(&self) -> bool { self.cable.link_up() }
+    fn describe(&self) -> String { String::from("on top of another interface") }
+    fn speed_mbps(&self) -> u32 { 10000 }
+    fn set_up(&mut self, up: bool) { self.cable.set_up(up) }
+    fn virt(&self) -> Option<&'static str> { Some(self.cable.kind) }
+    fn gone(&self) -> bool { self.cable.gone() }
+    fn peer(&self) -> u32 { self.up.link }
+    fn address(&mut self, mac: [u8; 6]) { *self.up.mac.lock() = mac; }
+    fn far(&self) -> Option<&Mutex<Far>> { if let On::Vxlan(f) = &self.up.on { Some(f) } else { None } }
+    fn made_of(&self) -> Option<Vec<u8>> {
+        use super::{addr::IpAddr, netlink::attr};
+        let mut d = Vec::new();
+        match &self.up.on {
+            On::Vlan(id, tag) => { attr(&mut d, 1, &id.to_le_bytes()); attr(&mut d, 5, tag); attr(&mut d, 2, &[1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]); }
+            On::Macvlan(_, mode) => attr(&mut d, 1, &mode.to_le_bytes()),
+            On::Vxlan(f) => {
+                let f = f.lock();
+                attr(&mut d, 1, &f.vni.to_le_bytes());
+                if let Some(a) = f.all.first() { match a { IpAddr::V4(a) => attr(&mut d, 2, a), IpAddr::V6(a) => attr(&mut d, 16, a) } }
+                if self.up.link != 0 { attr(&mut d, 3, &self.up.link.to_le_bytes()); }
+                if !f.local.is_unspecified() { match &f.local { IpAddr::V4(a) => attr(&mut d, 4, a), IpAddr::V6(a) => attr(&mut d, 17, a) } }
+                attr(&mut d, 5, &[f.ttl]); attr(&mut d, 7, &[f.learn as u8]); attr(&mut d, 15, &f.port.to_be_bytes());
+            }
+        }
+        Some(d)
+    }
+}
+
+impl NetState {
+    /// Put an interface on top of `link`; it still has to be attached.
+    pub fn stack(&mut self, name: &str, link: u32, kind: &'static str, on: On) -> Result<Ifnet, i64> {
+        let (mac, mtu) = match self.ifp(link) { Some(i) => (i.mac, i.mtu), None if link == 0 => ([0; 6], 1500), None => return Err(-19) };
+        if self.ifp(link).is_some_and(|i| matches!(i.kind, super::iface::IfKind::Loopback | super::iface::IfKind::Tun)) { return Err(-22); }
+        let same = |u: &Upper| match (&u.on, &on) {
+            (On::Vlan(a, t), On::Vlan(b, s)) => u.link == link && (a, t) == (b, s),
+            (On::Vxlan(a), On::Vxlan(b)) => { let (a, b) = (a.lock(), b.lock()); (a.vni, a.port) == (b.vni, b.port) }
+            _ => false,
+        };
+        if self.uppers.iter().any(|u| same(u)) { return Err(-17); }
+        let (mac, mtu) = match on { On::Vlan(..) => (mac, mtu), On::Macvlan(..) => (random_mac(), mtu), On::Vxlan(_) => (random_mac(), mtu - 50) };
+        if let (On::Macvlan(..), Some(i)) = (&on, self.ifp_mut(link)) { i.driver.set_promisc(true); }
+        if let On::Vxlan(f) = &on {
+            // tell the switches that the group is wanted here (IGMPv2, MLD is not spoken)
+            let g = f.lock().all.first().copied();
+            if let Some(super::addr::IpAddr::V4(g)) = g.filter(|g| g.is_multicast()) {
+                let mut m = [0x16, 0, 0, 0, g[0], g[1], g[2], g[3]];
+                let c = super::checksum(&m); m[2..4].copy_from_slice(&c.to_be_bytes());
+                let _ = super::ip::output(self, None, g, 2, &m, super::ip::OutOpts { ttl: 1, ifindex: link, ..Default::default() });
+            }
+        }
+        let (near, far) = (End::new(), End::new());
+        let up = Arc::new(Upper { link, on, near: near.clone(), far: far.clone(), mac: Mutex::new(mac) });
+        self.uppers.push(up.clone());
+        self.carry_uppers();
+        Ok(Ifnet::new(name, mac, mtu, 0, Box::new(Stacked { cable: Cable { me: far, other: near, kind }, up })))
+    }
+
+    /// What the upper interfaces send goes out by the lower ones.
+    fn carry_uppers(&mut self) {
+        // (one whose interface was taken away)
+        self.uppers.retain(|u| !u.far.gone.load(Relaxed));
+        for k in 0..self.uppers.len() {
+            let u = self.uppers[k].clone();
+            u.near.up.store(u.link == 0 || self.ifp(u.link).is_some_and(super::sysfs::running), Relaxed);
+            for _ in 0..QUEUE {
+                let Some(f) = u.near.q.lock().pop_front() else { break };
+                if f.len() >= 14 { self.send_over(&u, &f); }
+            }
+        }
+    }
+
+    fn send_over(&mut self, u: &Arc<Upper>, f: &[u8]) {
+        let dst: [u8; 6] = f[..6].try_into().unwrap();
+        match &u.on {
+            On::Vlan(id, tag) => {
+                let mut t = Vec::with_capacity(f.len() + 4);
+                t.extend_from_slice(&f[..12]);
+                t.extend_from_slice(tag);
+                t.extend_from_slice(&id.to_be_bytes());
+                t.extend_from_slice(&f[12..]);
+                self.if_output(u.link, &t);
+            }
+            On::Macvlan(friends, _) => {
+                if *friends {
+                    for o in self.uppers.iter().filter(|o| o.link == u.link && !Arc::ptr_eq(o, u) && matches!(o.on, On::Macvlan(true, _))) {
+                        if dst[0] & 1 != 0 { o.far.push(f); } else if *o.mac.lock() == dst { o.far.push(f); return; }
+                    }
+                }
+                self.if_output(u.link, f);
+            }
+            On::Vxlan(far) => {
+                let (to, src, port, ttl, d) = {
+                    let g = far.lock();
+                    let known = g.at.get(&dst).filter(|x| x.1 == 0 || x.1 > super::now_ms()).map(|x| x.0);
+                    let mut d = Vec::with_capacity(8 + f.len());
+                    d.extend_from_slice(&[8, 0, 0, 0]);
+                    d.extend_from_slice(&(g.vni << 8).to_be_bytes());
+                    d.extend_from_slice(f);
+                    (match known { Some(a) => alloc::vec![a], None => g.all.clone() }, g.local, g.port, g.ttl, d)
+                };
+                // (the port tells routers which packets belong together)
+                let mix = f[..12].iter().fold(0u16, |a, b| a.rotate_left(5) ^ *b as u16);
+                for ip in to {
+                    let from = super::addr::SockAddr { ip: if src.is_unspecified() && ip.is_v6() { super::addr::IpAddr::V6([0; 16]) } else { src }, port: 0xc000 | mix & 0x3fff };
+                    let _ = super::udp::output(self, &from, &super::addr::SockAddr { ip, port }, &d, if ttl == 0 && !ip.is_multicast() { 64 } else { ttl }, if ip.is_multicast() { u.link } else { 0 });
+                }
+            }
+        }
+    }
+
+    /// A frame came in by `idx`: is it for an interface on top of it alone?
+    pub fn for_upper(&mut self, idx: u32, f: &[u8]) -> bool {
+        if f.len() < 14 { return false; }
+        if f.len() >= 18 && matches!(f[12..14], [0x81, 0] | [0x88, 0xa8]) {
+            let id = u16::from_be_bytes([f[14], f[15]]) & 0xfff;
+            let mut t = Vec::with_capacity(f.len() - 4);
+            t.extend_from_slice(&f[..12]);
+            t.extend_from_slice(&f[16..]);
+            // (number 0: no VLAN, only a priority)
+            if id == 0 { self.input(idx, &t); return true; }
+            let u = self.uppers.iter().find(|u| u.link == idx && matches!(u.on, On::Vlan(i, tag) if i == id && tag[..] == f[12..14]));
+            return u.is_some_and(|u| { u.far.push(&t); true });
+        }
+        for u in self.uppers.iter().filter(|u| u.link == idx && matches!(u.on, On::Macvlan(..))) {
+            if f[0] & 1 != 0 { u.far.push(f); } else if u.mac.lock()[..] == f[..6] { u.far.push(f); return true; }
+        }
+        false
+    }
+
+    /// A datagram for `port`: is it one of a VXLAN?
+    pub fn vxlan_input(&mut self, port: u16, src: &super::addr::IpAddr, d: &[u8]) -> bool {
+        let mut mine = false;
+        for u in &self.uppers {
+            let On::Vxlan(far) = &u.on else { continue };
+            let mut g = far.lock();
+            if g.port != port { continue; }
+            mine = true;
+            if d.len() < 8 + 14 || d[0] & 8 == 0 || u32::from_be_bytes([d[4], d[5], d[6], d[7]]) >> 8 != g.vni { continue; }
+            let who: [u8; 6] = d[14..20].try_into().unwrap();
+            if g.learn && who[0] & 1 == 0 && g.at.get(&who).is_none_or(|x| x.1 != 0) {
+                if g.at.len() >= SEEN_MAX { g.at.retain(|_, x| x.1 == 0); }
+                g.at.insert(who, (src.unmap(), super::now_ms() + AGE_MS));
+            }
+            u.far.push(&d[8..]);
+            break;
+        }
+        mine
+    }
+
+    /// `bridge fdb`: who is where, on a VXLAN or behind a port of a bridge.
+    pub fn fdb(&mut self, idx: u32, mac: [u8; 6], ip: Option<super::addr::IpAddr>, add: bool, more: bool) -> Result<(), i64> {
+        let i = self.ifp_mut(idx).ok_or(-19i64)?;
+        let master = i.master;
+        if let Some(f) = i.driver.far() {
+            let mut f = f.lock();
+            let ip = ip.map(|a| a.unmap());
+            if mac == [0; 6] {
+                let Some(ip) = ip else { return Err(-22) };
+                let had = f.all.contains(&ip);
+                if add && !had { if !more && f.all.len() == 1 && f.all[0].is_multicast() { f.all.clear(); } f.all.push(ip); }
+                if !add { f.all.retain(|a| *a != ip); }
+                return if add == had { Err(if add { -17 } else { -2 }) } else { Ok(()) };
+            }
+            if !add { return f.at.remove(&mac).map(|_| ()).ok_or(-2); }
+            f.at.insert(mac, (ip.ok_or(-22i64)?, 0));
+            return Ok(());
+        }
+        // (a port's own address is known without this)
+        let b = if master != 0 { master } else { idx };
+        let Some(b) = self.ifp_mut(b).and_then(|i| i.bridge.as_mut()) else { return Err(-95) };
+        if add { b.seen.insert(mac, (idx, u64::MAX)); Ok(()) } else { b.seen.remove(&mac).map(|_| ()).ok_or(-2) }
+    }
+    /// All of it: (interface, its bridge, address, where, for good).
+    pub fn fdb_all(&self) -> Vec<(u32, u32, [u8; 6], Option<super::addr::IpAddr>, bool)> {
+        let mut v = Vec::new();
+        for i in &self.ifs {
+            if let Some(f) = i.driver.far() { let f = f.lock(); v.extend(f.all.iter().map(|a| (i.index, 0, [0; 6], Some(*a), true))); v.extend(f.at.iter().map(|(m, x)| (i.index, 0, *m, Some(x.0), x.1 == 0))); }
+            if let Some(b) = &i.bridge { v.extend(b.seen.iter().map(|(m, x)| (x.0, i.index, *m, None, x.1 == u64::MAX))); }
+            if i.master != 0 { v.push((i.index, i.master, i.mac, None, true)); }
+        }
+        v
+    }
 }
 
 // ------------------------------------------------------------ /dev/net/tun

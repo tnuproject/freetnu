@@ -42,6 +42,7 @@ pub fn set_layout(name: &str) -> bool {
     true
 }
 
+pub fn is_table(b: &[u8]) -> bool { b.starts_with(b"TKM1") }
 /// Install a compiled keymap ("TKM1" table).
 pub fn load_table(b: &[u8]) -> bool {
     let rd = |o: usize| -> Option<u32> { b.get(o..o + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]])) };

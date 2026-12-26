@@ -22,6 +22,8 @@ static ART: Once<Art> = Once::new();
 /// The start is on the screen (until a program takes the display).
 static ON: AtomicBool = AtomicBool::new(false);
 static LOCKED: AtomicBool = AtomicBool::new(false);
+/// A passphrase is being asked for: the field is there instead of the line.
+static ASKING: AtomicBool = AtomicBool::new(false);
 /// Where the line should be and where it is drawn, in 1/65536 of its length.
 static GOAL: AtomicU32 = AtomicU32::new(0);
 static AT: AtomicU32 = AtomicU32::new(0);
@@ -50,7 +52,7 @@ pub fn init() {
 }
 
 /// Whether the text consoles stay off the screen.
-pub fn hides() -> bool { ON.load(Relaxed) || LOCKED.load(Relaxed) }
+pub fn hides() -> bool { ON.load(Relaxed) || ASKING.load(Relaxed) || LOCKED.load(Relaxed) }
 /// Whether the text consoles cannot be switched to.
 pub fn locked() -> bool { LOCKED.load(Relaxed) }
 /// Whether the machine is one whose user is not shown technical text.
@@ -115,6 +117,57 @@ fn paint_with(bar: bool) {
         }
     }
     if bar { line(a, AT.load(Relaxed) as usize, true); }
+}
+
+/// A padlock and a field with `dots` dots, `aside` pixels to the right of its
+/// place; None: the line again.
+pub fn field(dots: Option<usize>, aside: i32) {
+    let (Some(a), Some((fb, w, h, stride, col))) = (ART.get(), screen()) else { return };
+    // everything in units: the height of the line
+    let u = a.bh.max(3);
+    let (fw, fh, lh) = (48 * u, 8 * u, 13 * u);
+    // (a little lower than the line: the lock is above it)
+    let mid = h / 2 + a.gap + 4 * u;
+    let (top, high) = (mid.saturating_sub(lh), lh + fh + u);
+    if top + high > h || fw + 8 * u > w { return; }
+    let left = (w - fw) / 2;
+    let clear = |x0: usize, x1: usize| for y in top..top + high { for x in x0..x1 { unsafe { fb.add(y * stride + x).write_volatile(0); } } };
+    let Some(dots) = dots else {
+        if ASKING.swap(false, SeqCst) { clear(left - 4 * u, left + fw + 4 * u); LAST.store(crate::arch::pit::uptime_ms(), Relaxed); line(a, AT.load(Relaxed) as usize, true); ON.store(true, SeqCst); }
+        return;
+    };
+    ON.store(false, SeqCst);
+    ASKING.store(true, SeqCst);
+    // in 1/16 pixel from the middle of the lock's bottom and of the field
+    let s = 16 * u as i64;
+    let round = |x: i64, y: i64, hw: i64, hh: i64, r: i64| { let (dx, dy) = ((x.abs() - hw + r).max(0), (y.abs() - hh + r).max(0)); dx * dx + dy * dy <= r * r };
+    let lock = |x: i64, y: i64| {
+        let (up, d2) = (-y, x * x + (y + 7 * s) * (y + 7 * s));
+        let (big, small) = (s * 9 / 4, s * 5 / 4);
+        let bow = if up > 7 * s { d2 <= big * big && d2 >= small * small } else { up > 5 * s && x.abs() <= big && x.abs() >= small };
+        bow || round(x, y + s * 11 / 4, s * 7 / 2, s * 11 / 4, s)
+    };
+    let show = dots.min(14) as i64;
+    let paint = |x: i64, y: i64| -> [u8; 3] {
+        // (the lock stands over the field; y counts from the field's middle)
+        if lock(x, y + 6 * s) { return [235; 3]; }
+        if !round(x, y, 24 * s, 4 * s, 4 * s) { return [0; 3]; }
+        let k = (x + show * s * 3 / 2).div_euclid(3 * s);
+        let cx = k * 3 * s + s * 3 / 2 - show * s * 3 / 2;
+        if k >= 0 && k < show && (x - cx) * (x - cx) + y * y <= s * s { return [235; 3]; }
+        a.track
+    };
+    let (cx, cy) = (w as i64 / 2 + aside as i64, (mid + fh / 2) as i64);
+    for y in top..top + high {
+        for x in left - 4 * u..left + fw + 4 * u {
+            let mut c = [0u32; 3];
+            for sy in 0..4 { for sx in 0..4 {
+                let p = paint((x as i64 - cx) * 16 + sx * 4 + 2, (y as i64 - cy) * 16 + sy * 4 + 2);
+                for i in 0..3 { c[i] += p[i] as u32; }
+            } }
+            unsafe { fb.add(y * stride + x).write_volatile(col([c[0] / 16, c[1] / 16, c[2] / 16])); }
+        }
+    }
 }
 
 /// How much of a pixel (0 to 16) at (x, y) a line with round ends covers that

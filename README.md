@@ -38,7 +38,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 | 📶 **Networking** | BSD-style TCP/IP stack (IPv4/IPv6, TCP with congestion control, DHCP, DNS, SNTP). OpenBSD's wireless stack with its 22 PCI and the USB Wi-Fi drivers, and all its PCI Ethernet drivers. NetworkManager D-Bus API for Plasma. |
 | 🔊 **Sound** | Intel HD Audio driver with a native ALSA interface: playback, microphone/line-in capture, controls, timers, headphone-jack switching. PipeWire, WirePlumber and `plasma-pa` on the desktop. |
 | 💻 **Laptops** | Battery percentage, time left and health, charge limit and power profiles (ASUS), sleep and lid settings in Plasma ([guide](docs/laptops.md)). ACPI AML interpreter: AC, lid, power button, Fn hotkeys, keyboard backlight. I2C HID precision touchpads (multitouch through libinput). Panel backlight for both LCD and OLED. |
-| 💾 **Storage** | NVMe, AHCI/SATA, USB mass storage (including behind hubs) and VirtIO disks. Journaled ext3/ext4 root filesystem with extents, a page cache, extended attributes and POSIX ACLs. USB sticks and external disks are mounted automatically. |
+| 💾 **Storage** | NVMe, AHCI/SATA, eMMC and SD cards, USB mass storage (including behind hubs) and VirtIO disks. Journaled ext3/ext4 root filesystem with extents, a page cache, extended attributes and POSIX ACLs. USB sticks and external disks are mounted automatically. |
 | ⚙️ **SMP** | All CPUs run programs in parallel; USB and network interrupts arrive through PCI MSI/MSI-X. |
 | 📦 **Packages and updates** | `tpkg` with Ed25519-signed repositories ([universev2](https://github.com/tnuproject/universev2), 1380+ packages: Visual Studio Code (VSCodium), GCC, Rust/Cargo, OpenJDK 21/25, VLC, mpv, Prism Launcher, a PaperMC server, nginx, Apache, MariaDB, PostgreSQL, Redis, OpenSSH…). Signed OTA updates with snapshots and rollback (`tnu-update`, `tnusnap`). `.tpkg` files and AppImages open with a double click or as `./NAME`. |
 
@@ -66,7 +66,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
    sudo wifi scan
    sudo wifi connect "MyNetwork"     # asks for the passphrase, remembered for autoconnect
    ```
-5. **Install to a disk** (NVMe, SATA, or a virtual machine's VirtIO disk). The installer creates a GPT, an ESP and
+5. **Install to a disk** (NVMe, SATA, eMMC, or a virtual machine's VirtIO disk). The installer creates a GPT, an ESP and
    an ext4-extent root partition (with the ext3 journal).
    ```bash
    sudo sysinstall
@@ -107,7 +107,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 | **Firmware** | BIOS and UEFI (Limine). ACPI: poweroff, reboot, AML namespace, EC queries. |
 | **Graphics** | Native resolution through the firmware framebuffer, drawn by the CPU (Mesa llvmpipe/lavapipe). The kde-desktop edition also has the Intel (i915), Radeon and AMDGPU kernel drivers, from OpenBSD's port of Linux's: they are **new and not tested on real hardware yet**. If one hangs, or nobody logs in after its first start, the next boot leaves it off; *Safe graphics* in the boot menu does too. For NVIDIA GPUs from Turing (GTX 16, RTX 20) on there are NVIDIA's open kernel modules, installed by invidio together with NVIDIA's libraries: they load and look for the card in a simulation, and have **never run on a real one**; drawing on the laptop's panel through them (PRIME) is not there yet. See [invidio](https://github.com/tnuproject/invidio). |
 | **Backlight** | Intel PCH PWM (LCD) and eDP AUX DPCD (OLED). ACPI `_BCM` and brightness hotkeys. |
-| **Storage** | NVMe, AHCI (SATA SSD/HDD), USB mass storage (bulk-only SCSI), virtio-blk and virtio-scsi disks. GPT and MBR partitions. |
+| **Storage** | NVMe, AHCI (SATA SSD/HDD), eMMC (up to HS200) and SD card readers on PCI, USB mass storage (bulk-only SCSI), virtio-blk and virtio-scsi disks. GPT and MBR partitions. |
 | **Filesystems** | ext3/ext4 root (JBD2 journal, extents, htree directories, page cache for large files, xattrs and POSIX ACLs). FAT12/16/32 and exFAT volumes read-write with long names; ext2/ext3/ext4 and NTFS volumes (USB disks, other partitions) read-write. Swap on partitions and files. |
 | **USB** | xHCI (USB 2/3, MSI-X), hubs at any depth, HID boot keyboards and mice, mass storage, hot-plug. Every other device is reachable from user space through usbfs (`/dev/bus/usb`, libusb): fingerprint readers (libfprint/fprintd), `lsusb`, pyusb… |
 | **USB audio** | Headsets, microphones, speakers and converters (USB audio class 1 and 2), each as a sound card of its own, with their volume buttons. Tested with a simulated device, not with real ones yet. |
@@ -115,12 +115,12 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 | **Sound** | Intel HD Audio codecs: speakers, headphones, line and microphone jacks. The microphones in the lid of Intel laptops (Cannon Lake to Raptor Lake), which are behind the audio DSP: the kernel loads the Sound Open Firmware (package `sof-firmware`, in kde-desktop) and takes their sound. The DSP part is tested against a simulated one, not on a real laptop yet. |
 | **Webcams** | USB cameras (UVC 1.0 to 1.5: YUYV, NV12, MJPEG, H.264, infrared) as `/dev/video*` with the V4L2 interface. Tested with a simulated camera and Firefox, not with a real one yet. |
 | **Input** | PS/2 keyboard and mouse, USB HID, I2C HID touchpads (Windows Precision → Linux multitouch). All FreeBSD console keymaps (`keymap=`, chosen in the installer). |
-| **Wi-Fi** | OpenBSD's drivers: Intel (iwx, iwm, iwn, wpi…), Realtek (rtwn, urtwn…), Atheros (athn, ath), Ralink and MediaTek (ral, run, mwx), Broadcom (bwfm) and more, PCI and USB. WPA2-PSK. Only Intel AX201 has been used on a real computer so far. Not covered: recent Realtek chips (rtw88/rtw89), ath10k and later. |
+| **Wi-Fi** | OpenBSD's drivers: Intel (iwx, iwm, iwn, wpi…), Realtek (rtwn, urtwn…), Atheros (athn, ath), Ralink and MediaTek (ral, run, mwx), Broadcom (bwfm) and more, PCI and USB. WPA2 and WPA3 (which cards: below). Only Intel AX201 has been used on a real computer so far. Not covered: recent Realtek chips (rtw88/rtw89), ath10k and later. |
 | **Ethernet** | All PCI Ethernet drivers of OpenBSD (Intel, Realtek, Broadcom, Marvell, Aquantia…), 30 USB adapters' drivers, virtio-net. |
 | **Virtual machines** | KVM/QEMU guests with VirtIO devices only: virtio-blk, virtio-scsi, virtio-net, virtio-rng, on the VirtIO 1.x and the legacy PCI transport ([details and limits](docs/virtual-machines.md)). |
-| **Audio** | Intel HD Audio (Realtek/Conexant/… codecs, speaker/headphone jack switching, analog microphone and line-in capture), exposed through ALSA (`/dev/snd/*`). DSP-attached digital microphones (SOF) are not supported. |
+| **Audio** | Intel HD Audio (Realtek/Conexant/… codecs, speaker/headphone jack switching, analog microphone and line-in capture), exposed through ALSA (`/dev/snd/*`). Digital microphones behind Intel's audio DSP: see **Sound**. |
 | **Laptop** | Batteries and AC (`/sys/class/power_supply`), charge limit, `platform_profile`, lid switch, power and sleep buttons, ASUS WMI hotkeys, keyboard backlight (`/sys/class/leds`). |
-| **Power** | Suspend-to-idle (`/sys/power/state`, Sleep in Plasma): tasks frozen, panel off, idle CPUs without a tick; wakes on a key, the touchpad, the power button or the lid. Intel HWP frequency scaling with energy/performance preferences (`/sys/devices/system/cpu/cpufreq`); Power-saver / Balanced / Performance profiles in Plasma (power-profiles-daemon API). No S3. |
+| **Power** | Suspend-to-idle (`/sys/power/state`, Sleep in Plasma): tasks frozen, panel off, idle CPUs without a tick; wakes on a key, the touchpad, the power button or the lid. Intel HWP frequency scaling with energy/performance preferences (`/sys/devices/system/cpu/cpufreq`); Power-saver / Balanced / Performance profiles in Plasma (power-profiles-daemon API). S3 where the firmware has it. |
 
 The reference machine is an ASUS Vivobook (Intel Tiger Lake + NVIDIA RTX 3050,
 AX201 Wi-Fi, OLED panel). The full system is tested in QEMU on every change.
@@ -162,7 +162,7 @@ flowchart TB
 | `tnu-update` | Signed OTA system updates from GitHub releases, with rollback and history |
 | `tnusnap` | System snapshots, backups and rollback |
 | `man`, `apropos` | A manual page for every command, file format and concept of the system |
-| `sysinstall` | Text menus and [unattended installation](docs/install.md) on NVMe, SATA, USB and VirtIO disks |
+| `sysinstall` | Text menus and [unattended installation](docs/install.md) on NVMe, SATA, eMMC, USB and VirtIO disks |
 | `wifi` | `scan`, `connect`, `status`, saved networks, autoconnect at boot |
 | `invidio` | (package, preinstalled on kde-desktop) GPU report, driver choice (`drivers`, `setup`, `check`), Mesa/Vulkan install, backlight, discrete GPU power |
 | `tuxjail` | Linux subsystems (Alpine, Ubuntu), with `export` of their programs to the main system |
@@ -190,7 +190,8 @@ sudo mount -t vfat -o uid=1000 /dev/sdb1 /mnt   # manual mount (FAT read-write, 
 | `init=/bin/tsh` | Rescue shell |
 | `noxhci` | Skip the native USB driver (safe mode) |
 | `gfx=safe` | Load no GPU driver: the display stays on the firmware framebuffer with software rendering (`nomodeset` means the same) |
-| `nodisk` | Skip the disk drivers (AHCI, NVMe, VirtIO) |
+| `nodisk` | Skip the disk drivers (AHCI, NVMe, eMMC, VirtIO) |
+| `mmc=hs`, `mmc=slow`, `mmc=off` | eMMC and SD: never HS200, below 26 MHz, not at all |
 | `acpi.aml=0` | Do not run the ACPI AML interpreter |
 | `noautomount` | Do not mount USB sticks automatically |
 | `snd.debug=1` | Log every ALSA ioctl (see `dmesg -E`) |
@@ -259,8 +260,7 @@ are still simpler than Linux's:
 
 - **One big kernel lock.** All CPUs run programs, but kernel code runs under
   one lock, so system-call-heavy workloads scale less well than on Linux.
-  Writing to NVMe and SATA disks no longer holds the lock; reading, and VirtIO
-  and USB disks, still do.
+  The contents of files are read from disks and written to them without it.
 - **Suspend.** To RAM (S3) where the firmware has it, else to idle with every
   device in its lowest state (D3). Tested in virtual machines; how much a real
   laptop saves is written to `dmesg` after each sleep (`PM: awake after …`) and
@@ -270,16 +270,17 @@ are still simpler than Linux's:
   met a real card. NVIDIA's drivers load, but no real card has been seen to start,
   and they cannot share pictures with another GPU yet. **Safe graphics** in the
   boot menu does without them.
-- **Disks.** LUKS and LVM work for data disks, not yet for the system itself, and
-  LVM without mirrors, snapshots and thin volumes. No Btrfs or XFS. NTFS is new: it was tested with
+- **Disks.** The system can be on an encrypted disk (LUKS), not on LVM, and LVM is
+  without mirrors, snapshots and thin volumes. No Btrfs or XFS. NTFS is new: it was tested with
   volumes made by `mkntfs`, not yet with a disk that Windows has used.
 - **Devices.** No headset microphones or file transfer over Bluetooth. USB audio
   is new and has not met a real headset yet.
-- **Wi-Fi.** WPA3 is missing, and so are the newest Realtek and Qualcomm chips.
+- **Wi-Fi.** The newest Realtek and Qualcomm chips have no driver. WPA3 works with
+  Intel's cards from Wi-Fi 5 on and Qualcomm's Wi-Fi 6 and 7, not with the others;
+  it was tested with a simulated radio only.
 - **Containers.** Podman runs, pulls and builds containers, for the administrator
-  and for ordinary users. Limits of processor time and memory work for the
-  administrator's only, there is no limit for disk traffic, and file data in memory
-  is not counted. Docker has not been tried. No VLANs or VXLAN between machines.
+  and for ordinary users, with limits of memory, processors, processes and disk
+  traffic. Docker works for the administrator; Kubernetes has not been tried.
 - **Untested hardware paths.** These are tested in QEMU and only partly on the
   reference laptop: HDA codecs other than QEMU's, touchpads, and other vendors'
   ACPI quirks. Please report problems with the file that `sudo tnu-report`

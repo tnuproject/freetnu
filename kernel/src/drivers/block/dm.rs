@@ -127,6 +127,47 @@ pub fn read(b: usize, off: u64, buf: &mut [u8]) -> i64 {
     }).map_or_else(|e| e, |_| len as i64)
 }
 
+/// As `block::read_unlocked`, for devices with one target on one other: an
+/// encrypted disk decrypts here, while the others use the kernel.
+pub fn read_unlocked(b: usize, runs: &[(usize, u64, usize)], before: &mut dyn FnMut(), sink: &mut dyn FnMut(usize, &[u8])) -> bool {
+    let Some(Some(t)) = live(b) else { return false };
+    let [g] = &t.targets[..] else { return false };
+    if runs.iter().any(|r| r.1 + r.2 as u64 > g.len * 512) { return false; }
+    let on = |start: u64| runs.iter().map(|r| (r.0, r.1 + start * 512, r.2)).collect::<Vec<_>>();
+    match &g.kind {
+        Kind::Linear(d, s) => super::read_unlocked(*d, &on(*s), before, sink),
+        Kind::Crypt(c) => {
+            let u = c.unit;
+            if runs.iter().any(|r| r.1 % u as u64 != 0 || r.2 % u != 0) { return false; }
+            // (no memory can be had while the kernel is left)
+            let mut buf = vec![0u8; 64 << 10];
+            // the run we are in, what of it has gone on, and what waits in
+            // `buf` for the rest of its unit
+            let (mut run, mut gone, mut have, mut bad) = (0, 0, 0, false);
+            let ok = super::read_unlocked(c.dev, &on(c.start), before, &mut |mut at, mut d| {
+                while !d.is_empty() && !bad {
+                    let Some(&(to, off, len)) = runs.get(run) else { bad = true; return };
+                    if at != to + gone + have { bad = true; return; }
+                    let n = d.len().min(buf.len() - have).min(len - gone - have);
+                    buf[have..have + n].copy_from_slice(&d[..n]);
+                    (at, d, have) = (at + n, &d[n..], have + n);
+                    let whole = have / u * u;
+                    if whole > 0 {
+                        c.run(off + gone as u64, &mut buf[..whole], true);
+                        sink(to + gone, &buf[..whole]);
+                        buf.copy_within(whole..have, 0);
+                        gone += whole;
+                        have -= whole;
+                    }
+                    if gone == len { (run, gone) = (run + 1, 0); }
+                }
+            });
+            ok && !bad && run == runs.len()
+        }
+        _ => false,
+    }
+}
+
 pub fn write(b: usize, off: u64, data: &[u8]) -> i64 {
     let Some(Some(t)) = live(b) else { return ENXIO };
     if t.ro { return -1; }
@@ -248,13 +289,33 @@ fn device(s: &str) -> R<usize> {
     }
     match crate::fs::vfs::lookup(s, true)?.inner.lock().kind { crate::fs::vfs::Kind::Dev(crate::fs::vfs::Device::Blk(b)) => Ok(b as usize), _ => Err(-15) }
 }
-fn number(b: usize) -> String { let r = super::rdev(b); format!("{}:{}", r >> 8, r & 0xff) }
+pub fn number(b: usize) -> String { let r = super::rdev(b); format!("{}:{}", r >> 8, r & 0xff) }
 fn num(s: Option<&str>) -> R<u64> { s.and_then(|s| s.parse().ok()).ok_or(EINVAL) }
 
 /// `what` is `len` sectors from `start` on: is there so much?
 fn fits(b: usize, start: u64, len: u64) -> R<()> {
     let have = super::size(b) / 512;
     if start.checked_add(len).is_none_or(|e| e > have) { crate::klog!("dm: {} is too small ({} sectors)", super::name(b), have); return Err(EINVAL); }
+    Ok(())
+}
+
+/// The key of the data and that of the tweak or the IVs; whether it is XTS.
+fn keys(cipher: &str, raw: &[u8]) -> Option<(Aes, Option<Aes>, bool)> {
+    let hw = core::arch::x86_64::__cpuid(1).ecx & 1 << 25 != 0;
+    Some(match cipher {
+        "aes-xts-plain64" | "aes-xts-plain" | "capi:xts(aes)-plain64" if matches!(raw.len(), 32 | 64) => {
+            let (a, b) = raw.split_at(raw.len() / 2);
+            (Aes::new(a, hw)?, Some(Aes::new(b, hw)?), true)
+        }
+        "aes-cbc-essiv:sha256" => (Aes::new(raw, hw)?, Some(Aes::new(&aes::sha256(raw), hw)?), false),
+        "aes-cbc-plain64" | "aes-cbc-plain" => (Aes::new(raw, hw)?, None, false),
+        _ => return None,
+    })
+}
+/// Encrypt or decrypt what is no device: sectors of 512 bytes from number 0 on.
+pub fn crypt(cipher: &str, key: &[u8], data: &mut [u8], dec: bool) -> R<()> {
+    let (d, second, xts) = keys(cipher, key).ok_or(-2i64)?;
+    Crypt { dev: 0, start: 0, data: d, second, xts, iv_offset: 0, unit: 512, large_iv: false }.run(0, data, dec);
     Ok(())
 }
 
@@ -298,18 +359,7 @@ fn target(name: &str, params: &str, start: u64, len: u64) -> R<Target> {
             }
             if len % (unit as u64 / 512) != 0 { return Err(EINVAL); }
             let mut raw = unhex(key)?;
-            let hw = core::arch::x86_64::__cpuid(1).ecx & 1 << 25 != 0;
-            let made = (|| {
-                Some(match cipher {
-                    "aes-xts-plain64" | "aes-xts-plain" | "capi:xts(aes)-plain64" if matches!(raw.len(), 32 | 64) => {
-                        let (a, b) = raw.split_at(raw.len() / 2);
-                        (Aes::new(a, hw)?, Some(Aes::new(b, hw)?), true)
-                    }
-                    "aes-cbc-essiv:sha256" => (Aes::new(&raw, hw)?, Some(Aes::new(&aes::sha256(&raw), hw)?), false),
-                    "aes-cbc-plain64" | "aes-cbc-plain" => (Aes::new(&raw, hw)?, None, false),
-                    _ => return None,
-                })
-            })();
+            let made = keys(cipher, &raw);
             wipe(&mut raw);
             let Some((data, second, xts)) = made else { crate::klog!("dm: crypt: {} with this key is not supported", cipher); return Err(-2) };
             let shown = format!("{} {} {} {} {}{}", cipher, key, iv_offset, number(dev), s, if n > 0 { format!(" {}{}", n, opts) } else { String::new() });
@@ -507,6 +557,23 @@ fn create(h: &[u8], flags: u32) -> R<u32> {
     Ok(minor)
 }
 
+/// A device with one target of `len` sectors, for the kernel itself.
+pub fn map(name: &str, uuid: &str, len: u64, kind: &str, params: &str) -> R<usize> {
+    if name.len() > 127 || uuid.len() > 128 { return Err(EINVAL); }
+    let t = Table { targets: vec![target(kind, params, 0, len)?], ro: false };
+    let mut h = [0u8; HEAD];
+    h[48..48 + name.len()].copy_from_slice(name.as_bytes());
+    h[176..176 + uuid.len()].copy_from_slice(uuid.as_bytes());
+    let m = create(&h, 0)?;
+    if let Some(d) = DEVS.lock().iter_mut().find(|d| d.minor == m) { d.next = Some(t); }
+    suspend(m, false)?;
+    let blk = DEVS.lock().iter().find(|d| d.minor == m).map(|d| d.blk).ok_or(ENXIO)?;
+    let _ = crate::fs::vfs::create(&format!("/dev/mapper/{}", name), crate::fs::vfs::Kind::Symlink(format!("../{}", super::name(blk))), 0o777, 0, 0);
+    Ok(blk)
+}
+/// The name in /dev/mapper of block device `b`.
+pub fn title(b: usize) -> Option<String> { DEVS.lock().iter().find(|d| d.blk == b).map(|d| d.name.clone()) }
+
 fn remove(minor: u32) -> R<()> {
     let blk = DEVS.lock().iter().find(|d| d.minor == minor).map(|d| d.blk).ok_or(ENXIO)?;
     if used(blk) > 0 { return Err(-16); }
@@ -516,6 +583,9 @@ fn remove(minor: u32) -> R<()> {
     if let Some(t) = &d.live { for b in t.below() { super::sysfs::hold(b, &format!("dm-{}", minor), false); } }
     resize(minor, 0, 512);
     super::present(blk, false);
+    // (the link that `map` made; dmsetup and cryptsetup look after theirs)
+    let link = format!("/dev/mapper/{}", d.name);
+    if crate::fs::vfs::lookup(&link, false).is_ok_and(|n| matches!(n.inner.lock().kind, crate::fs::vfs::Kind::Symlink(_))) { let _ = crate::fs::vfs::unlink(&link, false); }
     drop(d);
     Ok(())
 }
@@ -537,7 +607,7 @@ fn resize(minor: u32, sectors: u64, ss: usize) {
     let (s, blk) = (SECTORS.lock()[minor as usize].clone(), BLKS.lock()[minor as usize]);
     s.0.store(sectors * 512 / ss as u64, Ordering::Relaxed);
     s.1.store(ss, Ordering::Relaxed);
-    super::resize(blk, sectors * 512 / ss as u64);
+    super::resize(blk, sectors * 512 / ss as u64, ss);
 }
 
 /// Say in /sys what it is on.

@@ -59,6 +59,9 @@ impl Layout {
     fn part(&self, name: &str) -> &Part { self.parts.iter().find(|p| p.name == name).unwrap() }
 }
 
+/// Must the kernel get the keymap from the boot loader? (It has two of its own.)
+fn early_keymap(c: &Config) -> bool { !c.passphrase.is_empty() && !matches!(c.keymap.as_str(), "us" | "it") }
+
 fn err(what: &str, e: i64) -> String { format!("{}: {}", what, sys::strerror(e)) }
 
 /// Boot files: named, found and readable before anything is written.
@@ -84,8 +87,16 @@ fn boot_files(c: &Config, d: &Disk) -> Result<Boot, String> {
     let initrd = sys::stat("/boot/initrd.tar").map(|s| s.size).unwrap_or(0);
     let recovery = initrd > 0 && initrd < u32::MAX as u64 && esp_mib(size + initrd) <= (d.bytes >> 20) / 8;
     if recovery { tree.add_copy("boot/initrd.tar", "/boot/initrd.tar")?; }
+    // the passphrase is typed before the system can load a keymap
+    if early_keymap(c) {
+        let text = tnu::kbd::path_of(&c.keymap).and_then(|p| fs::read_to_string(&p).ok()).ok_or_else(|| format!("{}: this keymap cannot be read", c.keymap))?;
+        tree.add("boot/keymap.tkm", tnu::kbd::compile(&c.keymap, &text)?);
+    }
     Ok(Boot { tree, bios: c.bios, recovery })
 }
+
+/// An encrypted root partition while it is being filled.
+const NEWROOT: &str = "newroot";
 
 /// 300 MiB, or more when the recovery image is large (the desktop edition's is ~900 MiB).
 fn esp_mib(bytes: u64) -> u64 { 300u64.max((bytes >> 20) * 11 / 10 + 96) }
@@ -113,11 +124,12 @@ fn limine_conf(c: &Config, root: &str, recovery: bool) -> String {
     let entry = |title: &str, root: &str, more: &str, module: &str| format!("\n/{}\n    protocol: limine\n    path: boot():/boot/freetnu\n{}    cmdline: {}init=/sbin/bootd keymap={}{}\n", title, module, root, c.keymap, more);
     let mut t = String::from("timeout: 3\ninterface_branding: FreeTNU Boot Manager\ninterface_branding_colour: 6\nterm_background: 000000\nterm_foreground: c0caf5\n");
     let r = format!("root=PARTUUID={} ", root);
-    t.push_str(&entry("FreeTNU", &r, " quiet", ""));
-    t.push_str(&entry("FreeTNU (verbose boot)", &r, "", ""));
-    t.push_str(&entry("FreeTNU (safe mode: no native USB, no ACPI platform drivers)", &r, " noxhci", ""));
+    let km = if early_keymap(c) { "    module_path: boot():/boot/keymap.tkm\n" } else { "" };
+    t.push_str(&entry("FreeTNU", &r, " quiet", km));
+    t.push_str(&entry("FreeTNU (verbose boot)", &r, "", km));
+    t.push_str(&entry("FreeTNU (safe mode: no native USB, no ACPI platform drivers)", &r, " noxhci", km));
     // a GPU driver that leaves the screen black must not lock anybody out
-    t.push_str(&entry("FreeTNU (safe graphics: no GPU driver)", &r, " gfx=safe", ""));
+    t.push_str(&entry("FreeTNU (safe graphics: no GPU driver)", &r, " gfx=safe", km));
     if recovery { t.push_str(&entry("FreeTNU recovery (original system image, changes are not saved)", "", "", "    module_path: boot():/boot/initrd.tar\n")); }
     t
 }
@@ -134,7 +146,9 @@ pub fn check(c: &mut Config) -> Result<Target, String> {
 }
 
 pub fn install(c: &mut Config, r: &Report, config_file: Option<&str>) -> Result<Done, String> {
+    let _ = sys::unmap(NEWROOT);
     let res = run(c, r, config_file);
+    if !c.passphrase.is_empty() { sys::sync(); let _ = sys::unmap(NEWROOT); }
     if let Err(e) = &res { r.note(&format!("error: {}", e)); }
     r.save();
     // password hashes and host keys
@@ -197,12 +211,13 @@ fn write(c: &Config, r: &Report, d: &Disk, l: &Layout, b: Boot, fd: i32) -> Resu
     let e = sys::ioctl(fd, 0x125F, 0); // BLKRRPART
     if e < 0 { return Err(format!("re-reading the partition table failed: {}", sys::strerror(e))); }
 
-    r.step(40, "Creating the root filesystem and copying the system");
-    let e = sys::persist_install(&format!("PARTUUID={}", root_id), Some(OVERLAY));
+    let secret = Some(c.passphrase.as_str()).filter(|p| !p.is_empty());
+    r.step(40, if secret.is_some() { "Encrypting the root partition and copying the system" } else { "Creating the root filesystem and copying the system" });
+    let e = sys::persist_install(&format!("PARTUUID={}", root_id), Some(OVERLAY), secret);
     if e < 0 { return Err(format!("creating the root filesystem failed: {} (see: dmesg)", sys::strerror(e))); }
     r.step(75, "Flushing disk caches");
     diskfmt::flush(fd)?;
-    superblock(fd, root, ss)?;
+    superblock(c, fd, root, ss)?;
 
     r.step(78, "Formatting the EFI System Partition (FAT32) and installing Limine");
     // write_fat32 takes the tree apart: keep one to compare with
@@ -219,15 +234,19 @@ fn write(c: &Config, r: &Report, d: &Disk, l: &Layout, b: Boot, fd: i32) -> Resu
     }
 
     r.step(91, "Finishing the installation");
-    verify(fd, d, l, &expect, b.bios).map_err(|e| format!("the check of the written disk failed: {}", e))?;
+    verify(c, fd, d, l, &expect, b.bios).map_err(|e| format!("the check of the written disk failed: {}", e))?;
     r.step(100, &format!("Done: root on {} (PARTUUID {})", d.dev, root_id));
-    let _ = c;
     Ok(())
 }
 
 /// A clean ext file system of the right size?
-fn superblock(fd: i32, p: &Part, ss: u64) -> Result<(), String> {
-    let s = diskfmt::pread(fd, p.start * ss, 4096)?;
+fn superblock(c: &Config, fd: i32, p: &Part, ss: u64) -> Result<(), String> {
+    let s = if c.passphrase.is_empty() { diskfmt::pread(fd, p.start * ss, 4096)? } else {
+        if &diskfmt::pread(fd, p.start * ss, 4096)?[..6] != b"LUKS\xba\xbe" { return Err(String::from("the root partition is not encrypted")); }
+        let dev = format!("/dev/mapper/{}", NEWROOT);
+        let f = fs::File::open(&dev).map_err(|e| err(&dev, e))?;
+        diskfmt::pread(f.fd, 0, 4096)?
+    };
     let s = &s[1024..2048];
     let w = |o: usize| u32::from_le_bytes(s[o..o + 4].try_into().unwrap());
     if s[56..58] != [0x53, 0xEF] { return Err(String::from("there is no file system on the root partition")); }
@@ -239,7 +258,7 @@ fn superblock(fd: i32, p: &Part, ss: u64) -> Result<(), String> {
 }
 
 /// Read everything back that the machine needs to start.
-fn verify(fd: i32, d: &Disk, l: &Layout, esp: &FatNode, bios: bool) -> Result<(), String> {
+fn verify(c: &Config, fd: i32, d: &Disk, l: &Layout, esp: &FatNode, bios: bool) -> Result<(), String> {
     let ss = d.ss;
     diskfmt::verify_gpt(fd, ss, l.total, &l.parts)?;
     diskfmt::verify_fat32(fd, l.part("ESP").start * ss, esp).map_err(|e| format!("EFI System Partition: {}", e))?;
@@ -248,15 +267,16 @@ fn verify(fd: i32, d: &Disk, l: &Layout, esp: &FatNode, bios: bool) -> Result<()
         if zero(&diskfmt::pread(fd, 0, ss as usize)?[..440]) || zero(&diskfmt::pread(fd, l.part("BIOS boot").start * ss, 4096)?) { return Err(String::from("the BIOS boot loader is not on the disk")); }
     }
     let root = l.part("FreeTNU");
-    superblock(fd, root, ss)?;
-    contents(&diskfmt::guid_fmt(&root.guid))
+    superblock(c, fd, root, ss)?;
+    contents(&diskfmt::guid_fmt(&root.guid), !c.passphrase.is_empty())
 }
 
 /// Mount the new root read-only and compare what was put there.
-fn contents(uuid: &str) -> Result<(), String> {
+fn contents(uuid: &str, mapped: bool) -> Result<(), String> {
     let text = sys::block_devices();
     let dev = text.lines().map(|l| l.split('\t').collect::<Vec<_>>()).find(|f| f.len() > 5 && f[3] == "part" && f[5].eq_ignore_ascii_case(uuid)).map(|f| format!("/dev/{}", f[0]))
         .ok_or("the root partition is not in the partition table of the kernel")?;
+    let dev = if mapped { format!("/dev/mapper/{}", NEWROOT) } else { dev };
     let at = format!("{}/root", WORK);
     fs::mkdir_p(&at, 0o700).map_err(|e| err(&at, e))?;
     let e = sys::mount_data(&dev, &at, "ext4", sys::MS_RDONLY, "ro");

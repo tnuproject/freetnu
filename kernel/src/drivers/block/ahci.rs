@@ -273,6 +273,7 @@ impl Disk for AhciPort {
         if self.going.is_some_and(|g| self.ended() || pit::uptime_us() - g.2 > 8_000_000) { self.finish(); }
         self.going.map_or((false, false), |g| (g.0 & 0xF0 != 0xE0, g.0 & 0xF0 == 0xE0))
     }
+    fn room(&mut self) -> Option<bool> { Some(self.poll() == (false, false)) }
     fn finish(&mut self) { if let Some((op, lba, since)) = self.going.take() { if !self.end(op, lba, since) { self.failed = true; } } }
     fn failed(&mut self) -> bool { self.tell(); core::mem::take(&mut self.failed) }
     fn model(&self) -> String { self.model.clone() }

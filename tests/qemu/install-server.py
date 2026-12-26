@@ -7,11 +7,11 @@ usage: tests/qemu/install-server.py [--iso FILE] [--minimal-iso FILE] SUITE...
 Suites (default: all, about 15 minutes one after the other):
   options   the command line: what is unknown gives the usage and status 2
   refuse    what must be refused leaves the disk as it was, bit for bit
-  server[:sata|virtio|scsi|nvme|usb]
+  server[:sata|virtio|scsi|nvme|usb|mmc]
             unattended server installation; UEFI and BIOS boot; accounts, ssh
             from this machine with a throwaway key, nginx, firewall, fsck
   powercut  QEMU killed at several moments: the disk never looks installed
-  menus[:sata|virtio|scsi|nvme|usb]
+  menus[:sata|virtio|scsi|nvme|usb|mmc]
             the text menus from the first to the last page on an 80x25 serial
             terminal, with wrong answers, back and Ctrl-C; then as `server`
   screen    the menus on the framebuffer console, typed on the PC keyboard;
@@ -81,12 +81,12 @@ def conf(pub, **kw):
     c.update(kw)
     return "# test\n" + "".join(f"{k}={v}\n" for k, v in c.items() if v is not None)
 
-BUS = {"sata": ["ide-hd,bus=ide.0"], "virtio": ["virtio-blk-pci"], "scsi": ["virtio-scsi-pci,id=s", "scsi-hd,bus=s.0"], "nvme": ["nvme,serial=N1"], "usb": ["qemu-xhci", "usb-storage"]}
+BUS = {"sata": ["ide-hd,bus=ide.0"], "virtio": ["virtio-blk-pci"], "scsi": ["virtio-scsi-pci,id=s", "scsi-hd,bus=s.0"], "nvme": ["nvme,serial=N1"], "usb": ["qemu-xhci", "usb-storage"], "mmc": ["sdhci-pci,sd-spec-version=3", "emmc"]}
 # the disk to install on, and the one with the files
-DEV = {"sata": ("/dev/sda", "/dev/sdb"), "virtio": ("/dev/vda", "/dev/sda"), "scsi": ("/dev/sdb", "/dev/sda"), "nvme": ("/dev/nvme0n1", "/dev/sda"), "usb": ("/dev/sdb", "/dev/sda")}
+DEV = {"sata": ("/dev/sda", "/dev/sdb"), "virtio": ("/dev/vda", "/dev/sda"), "scsi": ("/dev/sdb", "/dev/sda"), "nvme": ("/dev/nvme0n1", "/dev/sda"), "usb": ("/dev/sdb", "/dev/sda"), "mmc": ("/dev/mmcblk0", "/dev/sda")}
 def drives(hd, extra=None, bus="sata"):
     *ctl, dev = BUS[bus]
-    a = ["-drive", f"file={hd},format=raw,if=none,id=hd"] + [x for c in ctl for x in ("-device", c)] + ["-device", f"{dev},drive=hd,bootindex=1"]
+    a = ["-drive", f"file={hd},format=raw,if=none,id=hd"] + [x for c in ctl for x in ("-device", c)] + ["-device", f"{dev},drive=hd" + (",bootindex=1" if bus != "mmc" else "")]
     return a + (["-drive", f"file={extra},format=raw,if=ide,index=1"] if extra else [])
 
 def live(name, hd, extra, nic=("-nic", "user,model=e1000e"), mem="2G", bus="sata", more=()):
@@ -232,7 +232,8 @@ def server(bus="sata", menus=False):
     else: liveid = ""
     fsck(hd, "after the installation")
     ids = []
-    for uefi in (True, False):
+    # (the UEFI firmware of QEMU has no driver for eMMC: BIOS twice)
+    for uefi in (True, False) if bus != "mmc" else (False, False):
         what = "UEFI" if uefi else "BIOS"
         print(f"-- {what}", flush=True)
         vm = boot(f"server-{what.lower()}", hd, uefi, bus=bus)
@@ -362,6 +363,7 @@ def menus(bus="sata"):
         shown = page("Use this disk?", CR)
         check(("ext2" in shown) == (bus == "usb"), "what is on the disk now", shown)
         page("new GPT partition table", CR)
+        page("all your files be encrypted?", CR)             # no
         page("Network of the installed system", "j", CR)
         page("Address and prefix", CLEAR, "10.0.2.255/24", CR)
         page("broadcast address", CR)                        # refused, with the reason

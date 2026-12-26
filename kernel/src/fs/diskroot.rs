@@ -40,6 +40,9 @@ static PAGED: Mutex<Vec<Weak<ShmObj>>> = Mutex::new(Vec::new());
 pub struct Disk {
     /// `Inner::vol` of its nodes: 0 is the installed root
     pub id: u16,
+    /// the block device it is on, and its number
+    dev: usize,
+    num: u64,
     special: bool,
     fs: Mutex<Box<dyn DiskFs>>,
     root: Mutex<Option<Arc<Node>>>,
@@ -271,6 +274,9 @@ pub fn writeback_needed() -> bool {
     shm::DIRTY.load(Ordering::Relaxed) as u64 * 4096 > crate::sysctl::DIRTY_BYTES.get()
 }
 
+/// Whoever writes is let in more slowly than this, and still.
+fn far_too_much() -> bool { shm::DIRTY.load(Ordering::Relaxed) as u64 * 4096 > crate::sysctl::DIRTY_BYTES.get().saturating_mul(2) }
+
 /// Drop up to `max` clean, unmapped cached pages, least recently used
 /// files first. Returns the pages freed.
 pub fn reclaim_pages(max: usize) -> usize {
@@ -286,6 +292,28 @@ pub fn reclaim_pages(max: usize) -> usize {
     }
     freed
 }
+
+/// The same for what these control groups pay for. `hard`: what has changed is
+/// written first (nothing is held).
+pub fn reclaim_of(who: &[Arc<crate::cgroup::Data>], max: usize, hard: bool) -> usize {
+    let mut objs: Vec<(u64, Arc<ShmObj>)> = PAGED.lock().iter().filter_map(|w| w.upgrade()).filter(|o| o.paid_by(who)).map(|o| (o.resident().1, o)).collect();
+    objs.sort_by_key(|(u, _)| *u);
+    let mut freed = 0;
+    for (_, o) in objs {
+        if freed >= max { break; }
+        if hard && o.has_dirty() { sync_object(&o); }
+        freed += o.evict(max - freed);
+    }
+    freed
+}
+
+/// The device a file is on.
+pub fn device_of(n: &Node) -> Option<usize> {
+    let vol = { let g = n.inner.lock(); if !g.on_disk { return None; } g.vol };
+    disk(vol).map(|d| d.dev)
+}
+/// The number of the device a file is on (st_dev), if it is on one.
+pub fn number_of(vol: u16) -> Option<u64> { disk(vol).map(|d| d.num) }
 
 /// Is there less than twice what `short` asks for?
 fn tight() -> bool { let (total, free) = crate::mm::pmm::stats(); free < total / 16 + (32 << 8) }
@@ -742,6 +770,9 @@ impl Disk {
     /// Write every change since the last sync to the disk as one transaction.
     pub fn sync(&self) -> i64 { let r = self.write(What::All); if r == 0 { self.finish() } else { r } }
 
+    /// The number of the commit that is under way.
+    pub fn under_way(&self) -> Option<u64> { let (number, on) = self.fs.lock().last(); on.then_some(number) }
+
     /// The commit under way, to its end.
     fn finish(&self) -> i64 {
         let r = self.fs.lock().finish();
@@ -873,7 +904,8 @@ pub fn open(id: u16, mut fs: Box<dyn DiskFs>) -> Result<(Arc<Disk>, Arc<Node>), 
     let icache = Mutex::new(BTreeMap::new());
     let ino = fs.root();
     let root = node_for(id, &icache, fs.as_mut(), ino)?;
-    let d = Arc::new(Disk { id, special: fs.special(), fs: Mutex::new(fs), root: Mutex::new(Some(root.clone())), icache, orphans: Mutex::new(Vec::new()),
+    let dev = fs.dev();
+    let d = Arc::new(Disk { id, dev, num: block::rdev(dev), special: fs.special(), fs: Mutex::new(fs), root: Mutex::new(Some(root.clone())), icache, orphans: Mutex::new(Vec::new()),
         free_inos: Mutex::new(Vec::new()), hidden: Mutex::new(BTreeMap::new()), broken: Mutex::new(BTreeSet::new()),
         saved_gen: AtomicU64::new(super::persist::GEN.load(Ordering::Relaxed)), last_err: AtomicU64::new(0), loose: core::sync::atomic::AtomicBool::new(false), up: Mutex::new(BTreeMap::new()), sync: Mutex::new(()), icache_max: core::sync::atomic::AtomicUsize::new(1024) });
     DISKS.lock().push(d.clone());
@@ -921,7 +953,11 @@ pub fn settle() {
 /// writes goes on; all of it at once would hold up everybody.
 pub fn sync_disks() {
     let l: Vec<Arc<Disk>> = DISKS.lock().clone();
-    for d in l { if !d.ahead(None) || d.fs.lock().pending() >= 8 << 20 { d.write(What::Pages(PIECE)); } }
+    for d in l {
+        // (it has enough to do; unless there is far too much already)
+        if block::busy(d.fs.lock().dev()) && !far_too_much() { continue; }
+        if !d.ahead(None) || d.fs.lock().pending() >= 8 << 20 { d.write(What::Pages(PIECE)); }
+    }
 }
 
 /// Pages of files written before others get their turn at the kernel (512 KiB).
@@ -937,7 +973,8 @@ pub fn piece(n: Option<&Arc<Node>>) -> bool {
     };
     // (this file first, if it is a large one)
     if n.is_none() || dirty <= 2 * PIECE {
-        if disk(vol.unwrap_or(0)).is_some_and(|d| d.ahead(n)) { return true; }
+        let l: Vec<Arc<Disk>> = DISKS.lock().iter().filter(|d| vol.is_none_or(|v| v == d.id)).cloned().collect();
+        if l.iter().any(|d| d.ahead(n)) { return true; }
         if dirty <= 2 * PIECE { return false; }
     }
     let l: Vec<Arc<Disk>> = DISKS.lock().iter().filter(|d| vol.is_none_or(|v| v == d.id)).cloned().collect();
@@ -981,8 +1018,7 @@ pub fn begin(n: Option<&Arc<Node>>) -> Result<u64, i64> {
     let r = match n { Some(n) => begin_node(n), None if d.dirty() => d.write(What::All), None => 0 };
     if r != 0 { return Err(r); }
     // (what was written before may be in one that has not ended)
-    let (number, under_way) = d.fs.lock().last();
-    Ok(if under_way { number } else { 0 })
+    Ok(d.under_way().unwrap_or(0))
 }
 
 /// Has that commit ended? None: not yet.
@@ -996,6 +1032,9 @@ pub fn landed(vol: u16, number: u64) -> Option<i64> {
 
 /// Is the disk still busy with what was written to this file system?
 pub fn busy(vol: u16) -> bool { disk(vol).is_some_and(|d| { let dev = d.fs.lock().dev(); block::busy(dev) }) }
+
+/// Has a disk with a file system enough to do for now?
+pub fn fed() -> bool { let l: Vec<Arc<Disk>> = DISKS.lock().clone(); l.iter().any(|d| { let dev = d.fs.lock().dev(); block::busy(dev) }) }
 
 /// msync of a mapped file.
 pub fn sync_object(o: &ShmObj) -> i64 {

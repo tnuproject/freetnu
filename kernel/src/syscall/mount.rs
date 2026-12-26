@@ -148,6 +148,13 @@ fn new_mnt(ns: Option<&MountNs>, fst: &str, source: &str, flags: u64, data: &str
             if by.is_some() && upper.as_ref().is_some_and(|u| { let (o, g) = { let g = u.inner.lock(); (g.uid, g.gid) }; let (uid, gid) = creds(); !vfs::access(u, uid, gid, 2) && !proc::with_current(|p| p.inode_capable(o, g, crate::proc::cred::CAP_DAC_OVERRIDE)) }) { return Err(EACCES); }
             // whiteouts are extended attributes
             if upper.as_ref().is_some_and(|u| { let g = u.inner.lock(); !g.on_disk && !matches!(g.vol, 0 | crate::fs::overlay::OVERLAY) }) { crate::klog!("overlay: the upper directory must be on a Linux file system or a tmpfs"); return Err(EINVAL); }
+            // nothing here needs a place to work in, but Docker looks for the
+            // directory that Linux makes there
+            if let (true, Some(w)) = (upper.is_some(), opt("workdir")) {
+                let w = dir(w)?;
+                let (uid, gid) = creds();
+                match vfs::create_in(&w, "work", Kind::Dir(Default::default()), 0, uid, gid) { Ok(_) | Err(-17) => {} Err(e) => return Err(e) }
+            }
             let ro = if upper.is_none() { mount::RO } else { 0 };
             Ok(Mnt::new(crate::fs::overlay::new(lowers, upper, by)?, "/", "overlay", &name("overlay"), mflags | ro))
         }

@@ -45,12 +45,12 @@ notice.
 
 ## What is missing
 
-- Docker has not been tried ([Podman](09-servers.md) works);
+- Kubernetes and Docker without root have not been tried ([Podman and Docker](09-servers.md) work);
 - modules for the Linux kernel: VirtualBox as host, ZFS, DKMS;
 - KVM: FreeTNU runs in virtual machines, not as their host;
 - eBPF beyond filters for sockets and control groups, and perf;
-- the system itself on LUKS or LVM (other disks can be), and LVM's mirrors,
-  snapshots and thin volumes;
+- the system itself on LVM (on LUKS it can be), and LVM's mirrors, snapshots
+  and thin volumes;
 - printers.
 
 The [list of known limitations](https://github.com/tnuproject/freetnu#status-and-known-limitations)

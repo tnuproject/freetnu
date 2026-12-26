@@ -69,7 +69,18 @@ podman ps
 podman build -t mine .
 ```
 
-`--memory` and `--cpus` limit the administrator's containers; for those of other
-users they do nothing yet. The rules of `nftables` and `iptables` are those of
+`--memory`, `--cpus`, `--pids-limit` and `--device-write-bps` limit a container,
+the administrator's and everybody else's. What files it keeps in memory counts
+too, and goes first when it has too much.
+
+Docker works as well, for the administrator:
+
+```
+sudo tpkg install docker
+sudo bootctl enable docker
+sudo docker run --rm alpine:3.21 echo hello
+```
+
+The rules of `nftables` and `iptables` are those of
 Linux; the ones you add last until the next start. The firewall of
 FreeTNU itself is [`tnufw`](06-networking.md).

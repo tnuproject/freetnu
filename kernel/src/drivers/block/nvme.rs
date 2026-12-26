@@ -339,6 +339,7 @@ impl Disk for NvmeNs {
         let now = |op: u8| g.lanes[1..].iter().any(|l| l.busy && l.op == op);
         (now(1), now(0))
     }
+    fn room(&mut self) -> Option<bool> { let mut g = self.ctrl.lock(); g.reap(); Some(g.lanes[1..].iter().any(|l| !l.busy)) }
     fn finish(&mut self) { self.ctrl.lock().finish(); }
     fn failed(&mut self) -> bool {
         let mut g = self.ctrl.lock();

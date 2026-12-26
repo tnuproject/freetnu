@@ -160,6 +160,8 @@ fn tmpfiles() {
             "d" => { let _ = fs::mkdir_p(f[1], mode); sys::chmod(f[1], mode); sys::chown(f[1], uid, gid); }
             "f" => { if !fs::exists(f[1]) { let _ = fs::write(f[1], b""); } sys::chmod(f[1], mode); sys::chown(f[1], uid, gid); }
             "R" => { chown_r(f[1], uid, gid); }
+            // w PATH - - - WORDS...: write them there
+            "w" => { let _ = fs::write(f[1], f[5..].join(" ").as_bytes()); }
             _ => {}
         }
     }

@@ -11,7 +11,7 @@
 //! cpu.stat, those of the controller `pids`, and those of `cpu`, `cpuset` and
 //! `memory` with cgroup.freeze (limits.rs).
 pub mod limits;
-pub use limits::{charge, cpus, held, over, page, ran, share, until};
+pub use limits::{charge, cpus, data, held, io, over, page, pay, ran, share, until, Data};
 use crate::fs::vfs::{self, Device, Kind, Node};
 use crate::proc::{self, ns, Process, State, PROCS};
 use alloc::collections::BTreeMap;
@@ -38,7 +38,7 @@ const FILES: [(&str, u16, u32, bool); 15] = [("cgroup.procs", PROCS_, 0o644, tru
     ("cgroup.stat", STAT, 0o444, true), ("cgroup.max.depth", DEPTH, 0o644, true), ("cgroup.max.descendants", DESCENDANTS, 0o644, true), ("cpu.stat", CPU, 0o444, true),
     ("pids.current", PIDS, 0o444, false), ("pids.max", PIDS_MAX, 0o644, false), ("pids.peak", PIDS_PEAK, 0o444, false), ("pids.events", PIDS_EVENTS, 0o444, false)];
 
-struct Group { dir: Arc<Node>, name: String, parent: u16, /** the controllers its children have */ gives: u8, most: Option<u32>, peak: u32, refused: u32, /** processor time of the tasks that ended in it */ past_us: u64, /** programs that decide about devices */ devs: Vec<Arc<crate::bpf::Prog>>, multi: bool, l: limits::Limits }
+struct Group { dir: Arc<Node>, name: String, parent: u16, /** the controllers its children have */ gives: u8, most: Option<u32>, peak: u32, refused: u32, /** processor time of the tasks that ended in it */ past_us: u64, /** programs that decide about devices */ devs: Vec<Arc<crate::bpf::Prog>>, multi: bool, l: limits::Limits, /** file data and shared memory it pays for */ data: Arc<Data> }
 static GROUPS: Mutex<Vec<Option<Group>>> = Mutex::new(Vec::new());
 /// Is there any group besides the top one? (Most systems never have.)
 static USED: AtomicBool = AtomicBool::new(false);
@@ -56,7 +56,7 @@ fn fill(id: u16, dir: &Arc<Node>, uid: u32, gid: u32) {
 pub fn init() {
     let Ok(dir) = vfs::mkdir_p(TOP, 0o755, 0, 0) else { return };
     fill(0, &dir, 0, 0);
-    GROUPS.lock().push(Some(Group { dir, name: String::new(), parent: 0, gives: 0xf, most: None, peak: 0, refused: 0, past_us: 0, devs: Vec::new(), multi: false, l: limits::Limits::new() }));
+    GROUPS.lock().push(Some(Group { dir, name: String::new(), parent: 0, gives: limits::ALL, most: None, peak: 0, refused: 0, past_us: 0, devs: Vec::new(), multi: false, l: limits::Limits::new(), data: Default::default() }));
 }
 
 /// The group a directory is.
@@ -103,11 +103,13 @@ pub fn make(dir: &Arc<Node>, name: &str, kind: &Kind, uid: u32, gid: u32) -> Opt
     if !matches!(kind, Kind::Dir(_)) { return Some(Err(-13)); }
     if name.contains('\n') { return Some(Err(-22)); }
     if let Kind::Dir(m) = &dir.inner.lock().kind { if m.contains_key(name) { return Some(Err(-17)); } }
+    // (there are only so many for everybody)
+    if uid != 0 && GROUPS.lock().iter().flatten().filter(|g| g.dir.inner.lock().uid == uid).count() >= MOST / 4 { return Some(Err(-11)); }
     let node = Node::new_dir(0o755, uid, gid);
     let id = {
         let mut gs = GROUPS.lock();
         let at = match gs.iter().position(|g| g.is_none()) { Some(i) => i, None => { if gs.len() >= MOST { return Some(Err(-11)); } gs.push(None); gs.len() - 1 } };
-        gs[at] = Some(Group { dir: node.clone(), name: name.to_string(), parent, gives: 0, most: None, peak: 0, refused: 0, past_us: 0, devs: Vec::new(), multi: false, l: limits::Limits::new() });
+        gs[at] = Some(Group { dir: node.clone(), name: name.to_string(), parent, gives: 0, most: None, peak: 0, refused: 0, past_us: 0, devs: Vec::new(), multi: false, l: limits::Limits::new(), data: Default::default() });
         limits::apply(&gs);
         at as u16
     };
@@ -128,7 +130,11 @@ pub fn remove(dir: &Arc<Node>, name: &str, want_dir: bool) -> Option<Result<(), 
     if GROUPS.lock().iter().enumerate().any(|(i, g)| i != 0 && g.as_ref().is_some_and(|g| g.parent == id)) || PROCS.lock().values().any(|p| p.cgroup == id && !matches!(p.state, State::Zombie(_))) { return Some(Err(-16)); }
     let g = { let mut gs = GROUPS.lock(); let g = gs[id as usize].take(); limits::apply(&gs); g };
     // what it used counts for the group above
-    if let Some(g) = g { add_past(g.parent, g.past_us); }
+    if let Some(g) = g {
+        add_past(g.parent, g.past_us);
+        let above = if g.parent == 0 { None } else { GROUPS.lock().get(g.parent as usize).and_then(|p| p.as_ref()).map(|p| p.data.clone()) };
+        g.data.move_to(above);
+    }
     // the dead it had stay nowhere
     for p in PROCS.lock().values_mut() { if p.cgroup == id { p.cgroup = 0; } }
     if let Kind::Dir(m) = &mut node.inner.lock().kind { m.clear(); }
@@ -252,7 +258,7 @@ pub fn attr_read(at: u16) -> String {
             for p in pids { let _ = writeln!(s, "{}", ns::show(p)); }
         }
         // what the group above lets it use
-        CONTROLLERS => { let gs = GROUPS.lock(); let up = gs.get(id as usize).and_then(|g| g.as_ref()).map_or(0, |g| g.parent); s.push_str(&limits::names(if id == 0 { 0xf } else { gs[up as usize].as_ref().map_or(0, |g| g.gives) })); s.push('\n'); }
+        CONTROLLERS => { let gs = GROUPS.lock(); let up = gs.get(id as usize).and_then(|g| g.as_ref()).map_or(0, |g| g.parent); s.push_str(&limits::names(if id == 0 { limits::ALL } else { gs[up as usize].as_ref().map_or(0, |g| g.gives) })); s.push('\n'); }
         SUBTREE => { s.push_str(&limits::names(GROUPS.lock().get(id as usize).and_then(|g| g.as_ref()).map_or(0, |g| g.gives))); s.push('\n'); }
         EVENTS => { let i = inside(id); let any = PROCS.lock().values().any(|p| !matches!(p.state, State::Zombie(_)) && i.get(p.cgroup as usize) == Some(&true)); let _ = write!(s, "populated {}\nfrozen {}\n", any as u8, limits::frozen(id) as u8); }
         TYPE => s.push_str("domain\n"),
@@ -289,14 +295,16 @@ pub fn attr_write(at: u16, data: &[u8]) -> i64 {
             let Some((tgid, from, owner, kernel)) = procs.get(&pid).filter(|p| !matches!(p.state, State::Zombie(_))).map(|p| (p.tgid, p.cgroup, p.uid, p.kthread)) else { return -3 };
             if kernel { return -22; }
             // somebody else moves only their own, between groups given to them
+            // or out of the top one, which limits nothing
             if uid != 0 {
                 let mine = |g: u16| GROUPS.lock().get(g as usize).is_some_and(|x| x.as_ref().is_some_and(|x| x.dir.inner.lock().uid == uid));
-                if owner != uid || !mine(id) || !mine(from) { return -13; }
+                if owner != uid || !mine(id) || from != 0 && !mine(from) { return -13; }
             }
             let was = GROUPS.lock().get(id as usize).is_some_and(|_| !procs.values().any(|p| p.cgroup == id && !matches!(p.state, State::Zombie(_))));
             for p in procs.values_mut().filter(|p| p.tgid == tgid) { p.cgroup = id; proc::runq::mark(p.pid); }
             emptied(from, &procs);
             drop(procs);
+            if tgid == me { crate::arch::smp::this().group = id; }
             if was && id != 0 { changed(&to); }
             done
         }
@@ -310,7 +318,7 @@ pub fn attr_write(at: u16, data: &[u8]) -> i64 {
             let mut gs = GROUPS.lock();
             // (only what it has itself)
             let up = gs.get(id as usize).and_then(|g| g.as_ref()).map_or(0, |g| g.parent);
-            let has = if id == 0 { 0xf } else { gs[up as usize].as_ref().map_or(0, |g| g.gives) };
+            let has = if id == 0 { limits::ALL } else { gs[up as usize].as_ref().map_or(0, |g| g.gives) };
             if on & !has != 0 { return -2; }
             if let Some(Some(g)) = gs.get_mut(id as usize) { g.gives = g.gives & !off | on; }
             done

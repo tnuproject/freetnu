@@ -60,6 +60,8 @@ const BTNS: [u16; 5] = [BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, 0x113, 0x114];
 fn ix(d: usize) -> usize { if d < NDEV { d } else { 0 } }
 pub fn open(d: usize) { OPEN[ix(d)].fetch_add(1, Ordering::Relaxed); }
 pub fn close(d: usize) { if OPEN[ix(d)].fetch_sub(1, Ordering::Relaxed) == 1 { DEVS[ix(d)].lock().q.clear(); } }
+/// Does anybody have this device open?
+pub fn listened(d: usize) -> bool { OPEN[ix(d)].load(Ordering::Relaxed) > 0 }
 /// A program reads the keyboard through evdev (X server): keep keys out of the tty
 /// while the console is in graphics mode.
 pub fn kbd_grabbed() -> bool { OPEN[KBD].load(Ordering::Relaxed) > 0 && crate::drivers::console::graphics() }
@@ -187,8 +189,16 @@ pub fn tablet(x: i32, y: i32, wheel: i32, hwheel: i32, buttons: u8) {
     syn(TABLET);
 }
 
-/// A key press and release on the ACPI button device (power, hotkeys).
+/// A key press and release on the ACPI button device (power, hotkeys). One press
+/// of the power button can come twice: as a fixed event, and from its device.
 pub fn button(key: u16) {
+    static LAST: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    if key == KEY_POWER {
+        let now = crate::arch::pit::uptime_ms().max(1);
+        let was = LAST.load(Ordering::Relaxed);
+        if was != 0 && now - was < 300 { return; }
+        LAST.store(now, Ordering::Relaxed);
+    }
     for v in [1, 0] {
         key_state(BUTTONS, key, v == 0);
         push(BUTTONS, EV_KEY, key, v);

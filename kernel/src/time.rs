@@ -2,6 +2,25 @@ use core::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 /// Wall-clock time at uptime 0, in microseconds since the epoch.
 static BOOT_US: AtomicU64 = AtomicU64::new(0);
 pub fn init() { BOOT_US.store(crate::drivers::rtc::unix_time() * 1_000_000, Ordering::Relaxed); crate::vdso::update(); }
+/// The CMOS clock counts whole seconds: read at any moment it is up to one
+/// behind, and a time server would set the clock back or forth by that much
+/// while programs run. When its next second begins is seen here, soon after the
+/// start; the clock only moves forward.
+pub fn refine() {
+    crate::kthread::spawn("rtc", || {
+        static ME: u8 = 0;
+        let was = BOOT_US.load(Ordering::Relaxed);
+        let first = crate::drivers::rtc::unix_time();
+        for _ in 0..600 {
+            crate::kthread::ksleep(&ME as *const u8 as usize, 2, false);
+            let t = crate::drivers::rtc::unix_time();
+            if t == first { continue; }
+            let late = (t * 1_000_000).saturating_sub(now_us());
+            if t == first + 1 && late < 1_000_000 && BOOT_US.load(Ordering::Relaxed) == was { shift_us(late as i64); }
+            return;
+        }
+    });
+}
 pub fn boot_time() -> u64 { BOOT_US.load(Ordering::Relaxed) / 1_000_000 }
 /// Seconds since the epoch.
 pub fn now() -> u64 { now_us() / 1_000_000 }

@@ -60,7 +60,21 @@ LUKS works with the tools you know from Linux:
 `umount` it and run `sudo cryptsetup close private` to lock it. To have it
 opened at every start, list it in `/etc/crypttab` (`man cryptdisks`); one with a
 password is opened with `sudo cryptdisks start`. The ciphers are AES-XTS and
-AES-CBC. The system itself cannot be on an encrypted disk yet.
+AES-CBC.
+
+**The system itself** is encrypted if you choose so when you install it: the
+installer asks under *Encryption*. The kernel then asks for the passphrase at
+every start, with the keyboard layout you chose. Only the boot partition, with
+the kernel on it, stays readable. A forgotten passphrase cannot be replaced; a
+second one is a good idea:
+
+    lsblk                                       # the partition above /dev/dm-0
+    sudo cryptsetup luksAddKey /dev/nvme0n1p3
+    sudo cryptsetup luksChangeKey /dev/nvme0n1p3    # to change one
+    sudo cryptsetup luksHeaderBackup /dev/nvme0n1p3 --header-backup-file FILE
+
+Keep the backup of the header somewhere else: without the header, too, nothing
+can be read.
 
 ### Volumes with LVM
 

@@ -142,7 +142,9 @@ pub fn new_file(kind: FileKind, flags: u32, path: &str) -> FileRef {
     Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path: String::from(path), at: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None, fifo: None }))
 }
 
-/// Open the FIFO `node`; the number is how often its other side was opened.
+/// Open the FIFO `node`; the number is how often its other side was opened
+/// before (somebody who is there already counts as new: when they go, that is
+/// the end).
 pub fn open_fifo(node: &Arc<Node>, p: PipeRef, path: String, flags: u32) -> (FileRef, u64) {
     let acc = flags & O_ACCMODE;
     let (r, w) = (acc != O_WRONLY, acc != O_RDONLY);
@@ -151,7 +153,7 @@ pub fn open_fifo(node: &Arc<Node>, p: PipeRef, path: String, flags: u32) -> (Fil
         if g.readers + g.writers == 0 { g.buf.clear(); }
         g.readers += r as usize; g.writers += w as usize;
         g.opened[0] += r as u64; g.opened[1] += w as u64;
-        g.opened[r as usize]
+        g.opened[r as usize].wrapping_sub((r && g.writers > 0) as u64)
     };
     let f = new_file(if r && w { FileKind::PipeBoth(p) } else if r { FileKind::PipeRead(p) } else { FileKind::PipeWrite(p) }, flags, &path);
     f.lock().fifo = Some((node.clone(), other));
@@ -407,6 +409,12 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
 pub fn write(f: &FileRef, data: &[u8]) -> Io {
     let r = write_file(f, data);
     if !matches!(r, Io::Done(n) if n == data.len() as i64) { f.lock().wr_seq += 1; }
+    // the disk writes it later, but it is this program that wants it written
+    if let Io::Done(n) = r {
+        if n > 0 && crate::arch::smp::this().group != 0 {
+            if let Some(d) = node_of(f).and_then(|n| super::diskroot::device_of(&n)) { crate::cgroup::io(d, true, n as u64); }
+        }
+    }
     r
 }
 
