@@ -141,6 +141,11 @@ The last entry installs a preview into
 without touching a disk.
 .It Partitioning
 With or without the partition and boot loader for BIOS.
+.It Encryption
+Whether the partition with the system is encrypted (LUKS2), and its
+passphrase, asked twice.
+The kernel asks for it at every start.
+Without it nothing on the partition can be read.
 .It Root password
 Asked twice.
 An empty password leaves root without a password.

@@ -209,7 +209,9 @@ fn download(r: &Remote) -> Result<String, String> {
 /// The disk holding the persistent root and its ESP: (disk device, sector size, ESP first LBA, ESP sectors).
 fn find_esp() -> Option<(String, u64, u64, u64)> {
     let st = sys::persist_status();
-    let root = st.lines().find_map(|l| l.strip_prefix("device=/dev/"))?.to_string();
+    let root = st.lines().find_map(|l| l.strip_prefix("device=/dev/"))?;
+    // (an encrypted system is on a mapped device)
+    let root = fs::block_below(root).into_iter().next()?;
     let devs = sys::block_devices();
     let (disk, ss) = devs.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f.len() >= 4 && f[3] != "part" && root.starts_with(f[0]))
         .max_by_key(|f| f[0].len()).map(|f| (f[0].to_string(), f[2].parse::<u64>().unwrap_or(512)))?;

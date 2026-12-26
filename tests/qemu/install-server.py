@@ -363,6 +363,7 @@ def menus(bus="sata"):
         shown = page("Use this disk?", CR)
         check(("ext2" in shown) == (bus == "usb"), "what is on the disk now", shown)
         page("new GPT partition table", CR)
+        page("all your files be encrypted?", CR)             # no
         page("Network of the installed system", "j", CR)
         page("Address and prefix", CLEAR, "10.0.2.255/24", CR)
         page("broadcast address", CR)                        # refused, with the reason

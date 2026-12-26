@@ -74,14 +74,15 @@ Exit status 0 ok, 1 failure, 2 usage. Shared code: `userland/src/setup.rs`
 stdout; failure prints `@error MESSAGE` and exits 1. FILE must be owned by root
 and not accessible by others. A line is split at its first `=` and the rest is the
 value, unchanged: no trimming, quotes or trailing comments (passwords contain
-all of these). `xkb_variant`, `xkb_options`, `root_password` and `apps` may be
-empty. Names are validated before the disk is touched. sysinstall reads FILE,
+all of these). `xkb_variant`, `xkb_options`, `root_password`, `encrypt_password` and `apps`
+may be empty. Names are validated before the disk is touched. sysinstall reads FILE,
 deletes it when it is below /run, and ignores SIGPIPE under `--progress`: a
 front end that dies must not leave a half-written disk or a password behind.
 stdout may be a regular file: flush after every line.
 
     disk=/dev/sda               required (or `preview`)
     boot=both|uefi              default both
+    encrypt_password=...        root partition on LUKS2, opened with this; empty: not
     keymap=it                   console keymap (tnu::kbd)
     xkb_layout=it  xkb_variant= desktop keyboard; comma lists for more than one
                                 layout (`us,ru` and `,phonetic`)

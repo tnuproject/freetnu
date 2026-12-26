@@ -172,7 +172,11 @@ pub fn global_pos() -> Arc<Pos> { Arc::new(Pos::at(None, global_root())) }
 fn root_source() -> (String, &'static str) {
     let st = super::diskroot::status();
     match st.lines().find_map(|l| l.strip_prefix("device=")).filter(|_| super::diskroot::mounted()) {
-        Some(dev) => (dev.to_string(), super::diskroot::root_type()),
+        Some(dev) => {
+            use crate::drivers::block;
+            let title = block::find(dev).and_then(block::dm::title);
+            (title.map_or(dev.to_string(), |t| alloc::format!("/dev/mapper/{}", t)), super::diskroot::root_type())
+        }
         None => (String::from("rootfs"), "tnuramfs"),
     }
 }

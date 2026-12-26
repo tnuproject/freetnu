@@ -58,12 +58,18 @@ pub fn all(desktop: bool) -> Vec<Disk> {
     let text = sys::block_devices();
     let rows: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f.len() >= 5).collect();
     let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
-    let root = sys::persist_status().lines().find_map(|l| l.strip_prefix("device=").map(String::from)).unwrap_or_default();
+    let root = sys::persist_status().lines().find_map(|l| l.strip_prefix("device=/dev/").map(String::from)).unwrap_or_default();
+    let root: Vec<String> = fs::block_below(&root).into_iter().map(|d| format!("/dev/{}", d)).collect();
+    // encrypted and logical volumes that are open, with what they are on
+    let mapped: Vec<(String, Vec<String>)> = rows.iter().filter(|f| f[3] == "dm").map(|f| {
+        let title = fs::read_to_string(&format!("/sys/block/{}/dm/name", f[0])).unwrap_or_default();
+        (format!("/dev/mapper/{}", title.trim()), fs::block_below(f[0]).into_iter().map(|d| format!("/dev/{}", d)).collect())
+    }).collect();
     // /dev/sda, /dev/sda1, /dev/nvme0n1p2
     let of = |disk: &str, dev: &str| dev.strip_prefix("/dev/").and_then(|d| d.strip_prefix(disk)).is_some_and(|r| r.is_empty() || r.trim_start_matches('p').bytes().all(|c| c.is_ascii_digit()));
     let live = fs::exists(setup::LIVE);
     let mut v = Vec::new();
-    for f in rows.iter().filter(|f| f[3] != "part") {
+    for f in rows.iter().filter(|f| f[3] != "part" && f[3] != "dm") {
         let dev = format!("/dev/{}", f[0]);
         let bytes: u64 = f[1].parse().unwrap_or(0);
         let mut parts = Vec::new();
@@ -87,9 +93,11 @@ pub fn all(desktop: bool) -> Vec<Disk> {
             parts.push(format!("{} {}", t, util::human_size(p[1].parse().unwrap_or(0))));
         }
         let mounts: Vec<(String, String)> = mounts.lines().filter_map(|l| { let mut w = l.split_whitespace(); Some((String::from(w.next()?), unescape(w.next()?))) }).filter(|(s, _)| of(f[0], s)).collect();
-        let reason = if of(f[0], &root) { Some(String::from("FreeTNU is running from this disk")) }
+        let open_on = mapped.iter().find(|(_, on)| on.iter().any(|d| of(f[0], d)));
+        let reason = if root.iter().any(|r| of(f[0], r)) { Some(String::from("FreeTNU is running from this disk")) }
             else if live && medium { Some(String::from("The live system is running from this disk")) }
             else if let Some((_, at)) = mounts.first() { Some(plain(&format!("This disk is in use: it is mounted on {}", at))) }
+            else if let Some((n, _)) = open_on { Some(plain(&format!("This disk is in use: {} is open", n))) }
             else if readonly { Some(String::from("This disk is read-only")) }
             else if bytes < MIN { Some(String::from("Too small: FreeTNU needs at least 2 GiB")) }
             else if desktop && bytes < MIN_DESKTOP { Some(String::from("Too small: the desktop needs at least 8 GiB")) }

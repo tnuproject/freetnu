@@ -2435,7 +2435,7 @@ pub fn report() -> String {
 /// keeps the whole platform awake. With `keys` (s2idle) a controller with a
 /// keyboard goes on, so that a key wakes the machine.
 pub fn suspend(keys: bool) {
-    let sizes: Vec<(u64, usize)> = crate::drivers::block::disks().iter().map(|d| (d.sectors, d.ss)).collect();
+    let sizes: Vec<(u64, usize)> = crate::drivers::block::disks().iter().map(|d| (d.sectors, d.ss())).collect();
     let mut hcs = HCS.lock();
     let mut kept = KEPT.lock();
     kept.clear();

@@ -14,7 +14,7 @@ enum Go { Next, Back, Stay, To(Page), Quit(i32) }
 use Go::*;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Page { Welcome, Profile, Language, Keyboard, Disk, Boot, Network, Hostname, Zone, User, Root, Ssh, Roles, Apps, Graphics, Firewall, Extras, Summary }
+enum Page { Welcome, Profile, Language, Keyboard, Disk, Boot, Encrypt, Network, Hostname, Zone, User, Root, Ssh, Roles, Apps, Graphics, Firewall, Extras, Summary }
 
 struct Ui { t: Tui, c: Config, live: State, pk: Pkgs, title: String, ver: String, lang_set: bool }
 
@@ -65,7 +65,7 @@ impl Page {
     fn name(self) -> &'static str {
         use Page::*;
         match self {
-            Welcome => "Start again", Profile => "System", Language => "Language", Keyboard => "Keyboard", Disk => "Disk", Boot => "Partitions and boot", Network => "Network", Hostname => "Host name",
+            Welcome => "Start again", Profile => "System", Language => "Language", Keyboard => "Keyboard", Disk => "Disk", Boot => "Partitions and boot", Encrypt => "Encryption", Network => "Network", Hostname => "Host name",
             Zone => "Time zone", User => "User", Root => "root", Ssh => "Remote access (SSH)", Roles => "Server roles", Apps => "Applications", Graphics => "Graphics", Firewall => "Firewall", Extras => "Updates and extras", Summary => "Summary",
         }
     }
@@ -76,7 +76,7 @@ impl Ui {
     fn pages(&self) -> Vec<Page> {
         use Page::*;
         let mut v = vec![Welcome, Profile, Language, Keyboard, Disk];
-        if !self.c.preview() { v.push(Boot); }
+        if !self.c.preview() { v.extend([Boot, Encrypt]); }
         v.extend([Network, Hostname, Zone, User, Root]);
         match self.c.profile.as_str() { "server" => v.extend([Ssh, Roles]), "desktop" => { v.push(Apps); if self.graphics_rows().len() > 1 { v.push(Graphics); } } _ => v.push(Ssh) }
         if config::has_firewall() { v.push(Firewall); }
@@ -87,7 +87,7 @@ impl Ui {
     fn show(&mut self, p: Page) -> Go {
         match p {
             Page::Welcome => self.welcome(), Page::Profile => self.profile(), Page::Language => self.language(), Page::Keyboard => self.keyboard(),
-            Page::Disk => self.disk(), Page::Boot => self.boot(), Page::Network => self.network(), Page::Hostname => self.hostname(), Page::Zone => self.zone(),
+            Page::Disk => self.disk(), Page::Boot => self.boot(), Page::Encrypt => self.encrypt(), Page::Network => self.network(), Page::Hostname => self.hostname(), Page::Zone => self.zone(),
             Page::User => self.user(), Page::Root => self.root(), Page::Ssh => self.ssh(), Page::Roles => self.roles(), Page::Apps => self.apps(),
             Page::Graphics => self.graphics(), Page::Firewall => self.firewall(), Page::Extras => self.extras(), Page::Summary => self.summary(),
         }
@@ -209,6 +209,22 @@ impl Ui {
         let items = [pair("UEFI and BIOS", "starts on every PC, also if the disk moves to another one"), pair("UEFI only", "without the 1 MiB partition for BIOS boot")];
         match self.t.menu("Partitions and boot", &format!("{} gets a new GPT partition table: a boot partition (FAT32, 300 MiB or more) and FreeTNU's root partition with the rest.", self.c.disk), &items, !self.c.bios as usize) {
             Some(i) => { self.c.bios = i == 0; Next } None => Back,
+        }
+    }
+
+    fn encrypt(&mut self) -> Go {
+        let items = [pair("Not encrypted", "who has the disk can read it"), pair("Encrypted", "a passphrase is asked for at every start (LUKS2)")];
+        match self.t.menu("Encryption", "Should the system and all your files be encrypted? Without the passphrase nobody can read them, not even you: there is no way back if it is forgotten.", &items, !self.c.passphrase.is_empty() as usize) {
+            None => Back,
+            Some(0) => { self.c.passphrase.clear(); Next }
+            Some(_) => {
+                if !self.c.passphrase.is_empty() {
+                    match self.msg("Encryption", "The passphrase is set.", &["Keep it", "Change it", "Back"]) { Some(0) => return Next, Some(1) => {} _ => return Stay }
+                }
+                let Some(p) = self.password("Encryption", "the disk", "", false) else { return Stay };
+                self.c.passphrase = p;
+                Next
+            }
         }
     }
 
@@ -538,6 +554,7 @@ impl Ui {
             (None, "Install now", String::new()),
             (Some(Page::Disk), "Disk", if c.preview() { String::from("preview in /mnt/target") } else { format!("{}, WILL BE ERASED", c.disk) }),
             (Some(if c.preview() { Page::Summary } else { Page::Boot }), "Boot", String::from(if c.bios { "UEFI and BIOS" } else { "UEFI" })),
+            (Some(if c.preview() { Page::Summary } else { Page::Encrypt }), "Encryption", String::from(if c.passphrase.is_empty() { "none" } else { "LUKS2, with a passphrase" })),
             (Some(Page::Profile), "System", t.want.profile.clone()),
             (Some(Page::Language), "Language", c.lang.clone()),
             (Some(Page::Keyboard), "Keyboard", c.keymap.clone()),

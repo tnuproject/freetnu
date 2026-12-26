@@ -745,7 +745,10 @@ fn lsblk(a: &[String]) -> i32 {
         let rm = usb_disks.iter().any(|d| f[0].starts_with(d.as_str()));
         let fst = if sys::geteuid() == 0 { fstype(&format!("/dev/{}", f[0])) } else { String::new() };
         let label = if part { f[4].clone() } else { format!("{} {}", f[3], f[4]).trim().to_string() };
-        println!("{:<12} {:>8} {:>2} {:<5} {:<7} {:<24} {}", name, size(f[1].parse().unwrap_or(0)), rm as u8, if part { "part" } else { "disk" }, fst, label, mp_of(&f[0]));
+        println!("{:<12} {:>8} {:>2} {:<5} {:<7} {:<24} {}", name, size(f[1].parse().unwrap_or(0)), rm as u8, if part { "part" } else if f[3] == "dm" {
+            let id = fs::read_to_string(&format!("/sys/block/{}/dm/uuid", f[0])).unwrap_or_default();
+            if id.starts_with("CRYPT-") { "crypt" } else if id.starts_with("LVM-") { "lvm" } else { "dm" }
+        } else { "disk" }, fst, label, mp_of(&f[0]));
     }
     0
 }

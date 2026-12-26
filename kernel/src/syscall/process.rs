@@ -112,7 +112,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         503 => match uslice_mut(a, b as usize) { Ok(s) => { let l = crate::drivers::keyboard::layout(); let l = l.as_bytes(); let k = l.len().min(s.len()); s[..k].copy_from_slice(&l[..k]); k as i64 } Err(e) => e },
         504 => match uslice(a, b as usize) { Ok(s) => { if let Ok(t) = core::str::from_utf8(s) { crate::klog!("{}", t.trim_end()); } 0 } Err(e) => e },
         505 => sys_sysinfo_tnu(a),
-        506 => sys_persist_install(a, b),
+        506 => sys_persist_install(a, b, c),
         507 => text_out(a, b, crate::drivers::block::describe_all()),
         508 => text_out(a, b, crate::fs::persist::status()),
         509 => {
@@ -1090,12 +1090,20 @@ fn sys_keymap(p: u64, len: u64) -> i64 {
     if crate::drivers::keyboard::set_layout(name.trim()) { 0 } else { EINVAL }
 }
 
-/// FreeTNU 506: write the running system (+ overlay dir) as a root image to a block device.
-fn sys_persist_install(dev: u64, overlay: u64) -> i64 {
+/// FreeTNU 506: write the running system (+ overlay dir) as a root image to a
+/// block device. With a passphrase the partition is encrypted first; it stays
+/// open as /dev/mapper/newroot.
+fn sys_persist_install(dev: u64, overlay: u64, pass: u64) -> i64 {
     if !is_root() { return EPERM; }
     let dev = match ustr(dev) { Ok(s) => s, Err(e) => return e };
     let ov = if overlay == 0 { None } else { match ustr(overlay) { Ok(s) => Some(s), Err(e) => return e } };
-    let Some(b) = crate::drivers::block::find(&dev) else { return -19 };
+    let Some(mut b) = crate::drivers::block::find(&dev) else { return -19 };
+    if pass != 0 {
+        let p = match ustr(pass) { Ok(s) => crate::drivers::block::luks::Secret(String::from(s).into_bytes()), Err(e) => return e };
+        if p.0.is_empty() || p.0.len() > 512 { return EINVAL; }
+        if crate::fs::volume::in_use(b) || crate::drivers::block::dm::holds(b) { return -16; }
+        b = match crate::drivers::block::luks::format(b, &p.0, "newroot") { Ok(b) => b, Err(e) => { crate::klog!("luks: {}: {}", dev, e); return -5; } };
+    }
     crate::fs::persist::install(b, ov.as_deref())
 }
 

@@ -270,8 +270,8 @@ are still simpler than Linux's:
   met a real card. NVIDIA's drivers load, but no real card has been seen to start,
   and they cannot share pictures with another GPU yet. **Safe graphics** in the
   boot menu does without them.
-- **Disks.** LUKS and LVM work for data disks, not yet for the system itself, and
-  LVM without mirrors, snapshots and thin volumes. No Btrfs or XFS. NTFS is new: it was tested with
+- **Disks.** The system can be on an encrypted disk (LUKS), not on LVM, and LVM is
+  without mirrors, snapshots and thin volumes. No Btrfs or XFS. NTFS is new: it was tested with
   volumes made by `mkntfs`, not yet with a disk that Windows has used.
 - **Devices.** No headset microphones or file transfer over Bluetooth. USB audio
   is new and has not met a real headset yet.

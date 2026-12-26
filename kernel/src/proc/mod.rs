@@ -353,9 +353,9 @@ pub fn sanitize_fpu(f: &mut Fpu) {
 pub fn fxsave_current(f: &mut Fpu) { fxsave(f); }
 pub fn fxrstor_from(f: &Fpu) { fxrstor(f); }
 
-/// Enable SSE for user mode (the kernel itself is soft-float and never
-/// touches vector registers) and capture a clean initial FPU image.
-pub fn fpu_init() {
+/// The registers of SSE, which the AES instructions use. (An encrypted root is
+/// opened before there are programs.)
+pub fn sse_on() {
     unsafe {
         let mut cr0 = crate::arch::cpu::read_cr0();
         cr0 &= !(1 << 2); // EM
@@ -363,6 +363,14 @@ pub fn fpu_init() {
         cr0 &= !(1 << 3); // TS
         crate::arch::cpu::write_cr0(cr0);
         crate::arch::cpu::write_cr4(crate::arch::cpu::read_cr4() | (1 << 9) | (1 << 10)); // OSFXSR, OSXMMEXCPT
+    }
+}
+
+/// Enable SSE for user mode (the kernel itself is soft-float and never
+/// touches vector registers) and capture a clean initial FPU image.
+pub fn fpu_init() {
+    sse_on();
+    unsafe {
         // XSAVE: AVX/AVX2 (and AVX-512) for user programs, llvmpipe above all
         let c1 = crate::arch::cpu::cpuid(1, 0);
         if c1.ecx & (1 << 26) != 0 && crate::arch::cpu::cpuid(0, 0).eax >= 0xD {

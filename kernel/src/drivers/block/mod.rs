@@ -8,7 +8,10 @@
 //! devices (dm.rs) are put together from these.
 pub mod aes;
 pub mod ahci;
+mod ask;
 pub mod dm;
+mod kdf;
+pub mod luks;
 pub mod mmc;
 pub mod nvme;
 pub mod sysfs;
@@ -20,7 +23,7 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use alloc::format;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use spin::Mutex;
 
 pub trait Disk: Send {
@@ -173,8 +176,9 @@ impl DiskEntry {
 
 /// A disk: what never changes, and the rest under a lock of its own, so that a
 /// slow one holds up nobody who works with another.
-pub struct Slot { pub ss: usize, pub sectors: u64, pub ro: bool, pub e: Mutex<DiskEntry> }
+pub struct Slot { ss: AtomicUsize, pub sectors: u64, pub ro: bool, pub e: Mutex<DiskEntry> }
 static DISKS: Mutex<Vec<Arc<Slot>>> = Mutex::new(Vec::new());
+impl Slot { pub fn ss(&self) -> usize { self.ss.load(Ordering::Relaxed) } }
 pub fn disk(d: usize) -> Arc<Slot> { DISKS.lock()[d].clone() }
 pub fn disks() -> Vec<Arc<Slot>> { DISKS.lock().clone() }
 /// Is some disk being read or written at this moment?
@@ -225,7 +229,7 @@ pub fn register_as(dev: Box<dyn Disk>, naming: Naming) -> usize {
     let idx = disks.len();
     let sectors = dev.sectors();
     let (ss, ro) = (dev.sector_size(), dev.read_only());
-    disks.push(Arc::new(Slot { ss, sectors, ro, e: Mutex::new(DiskEntry { dev, name: name.clone(), major, minor_base, wrote: 1, safe: 0, flushing: None, lost: 0, line: VecDeque::new(), bytes: 0, want: 0 }) }));
+    disks.push(Arc::new(Slot { ss: AtomicUsize::new(ss), sectors, ro, e: Mutex::new(DiskEntry { dev, name: name.clone(), major, minor_base, wrote: 1, safe: 0, flushing: None, lost: 0, line: VecDeque::new(), bytes: 0, want: 0 }) }));
     drop(disks);
     let b = add_blk(BlockDev { name, disk: idx, start: 0, count: sectors, part: 0, major, minor: minor_base, label: String::new(), uuid: String::new(), type_guid: String::new() });
     sysfs::disk(idx);
@@ -239,7 +243,11 @@ fn present(b: usize, there: bool) {
     if there { let _ = crate::fs::vfs::create(&path, crate::fs::vfs::Kind::Dev(crate::fs::vfs::Device::Blk(b as u16)), 0o660, 0, 6); }
     show(b);
 }
-fn resize(b: usize, sectors: u64) { if let Some(x) = BLKS.lock().get_mut(b) { x.count = sectors; } }
+/// Only for mapped devices: their table decides.
+fn resize(b: usize, sectors: u64, ss: usize) {
+    let mut g = BLKS.lock();
+    if let Some(x) = g.get_mut(b) { x.count = sectors; disk(x.disk).ss.store(ss, Ordering::Relaxed); }
+}
 /// Write its entry in /sys/block anew.
 fn show(b: usize) { let d = BLKS.lock().get(b).map(|x| x.disk); if let Some(d) = d { sysfs::disk(d); } }
 
@@ -318,7 +326,7 @@ pub fn scan_partitions(d: usize) {
     let (dname, major, minor_base, ss, total) = {
         let d = disk(d);
         let e = d.e.lock();
-        (e.name.clone(), e.major, e.minor_base, d.ss, d.sectors)
+        (e.name.clone(), e.major, e.minor_base, d.ss(), d.sectors)
     };
     let sep = if dname.as_bytes().last().map_or(false, |c| c.is_ascii_digit()) { "p" } else { "" };
     let mut sec = vec![0u8; ss];
@@ -389,7 +397,7 @@ pub fn scan_partitions(d: usize) {
 fn disk_read(d: usize, lba: u64, buf: &mut [u8]) -> bool {
     let d = disk(d);
     let e = &mut d.e.lock();
-    let ss = d.ss;
+    let ss = d.ss();
     let mx = e.dev.max_xfer().max(ss);
     // (what waits to be written there goes first; the rest waits for the read)
     if let Some(k) = e.waits(lba, (buf.len() / ss) as u64) { for _ in 0..=k { e.next(); } }
@@ -405,7 +413,7 @@ fn disk_read(d: usize, lba: u64, buf: &mut [u8]) -> bool {
 fn disk_write(d: usize, lba: u64, buf: &[u8]) -> bool {
     let d = disk(d);
     let e = &mut d.e.lock();
-    let ss = d.ss;
+    let ss = d.ss();
     let mx = e.dev.max_xfer().max(ss);
     let mut done = 0;
     while done < buf.len() {
@@ -455,7 +463,7 @@ pub fn info(b: usize) -> Option<Info> {
     let blks = BLKS.lock();
     let x = blks.get(b)?;
     if x.count == 0 { return None; }
-    let ss = disk(x.disk).ss;
+    let ss = disk(x.disk).ss();
     Some(Info { disk: x.disk, start: x.start, count: x.count, ss })
 }
 
@@ -498,7 +506,7 @@ pub fn read(b: usize, off: u64, buf: &mut [u8]) -> i64 {
 /// holds nothing). `before` runs first, `sink` gets the data. False: some of it
 /// could not be had like this.
 pub fn read_unlocked(b: usize, runs: &[(usize, u64, usize)], before: &mut dyn FnMut(), sink: &mut dyn FnMut(usize, &[u8])) -> bool {
-    if dm::is(b) { return false; }
+    if dm::is(b) { return dm::read_unlocked(b, runs, before, sink); }
     let Some(i) = info(b) else { return false };
     let ss = i.ss as u64;
     if runs.iter().any(|r| r.1 % ss != 0 || r.2 as u64 % ss != 0 || r.1 + r.2 as u64 > i.count * ss) { return false; }
@@ -654,7 +662,7 @@ pub fn proc_partitions() -> String {
     let blks = BLKS.lock();
     let disks = disks();
     for b in blks.iter().filter(|b| b.count != 0) {
-        let ss = disks[b.disk].ss as u64;
+        let ss = disks[b.disk].ss() as u64;
         s.push_str(&format!("{:5} {:5} {:10} {}\n", b.major, b.minor, b.count * ss / 1024, b.name));
     }
     s
@@ -675,7 +683,7 @@ pub fn describe_all() -> String {
     let disks = disks();
     for b in blks.iter().filter(|b| b.count != 0) {
         let e = disks[b.disk].e.lock();
-        let ss = disks[b.disk].ss as u64;
+        let ss = disks[b.disk].ss() as u64;
         s.push_str(&format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", b.name, b.count * ss, ss, if b.part == 0 { e.dev.kind() } else { "part" },
             if b.part == 0 { e.dev.model() } else { b.label.clone() }, b.uuid, b.type_guid,
             if b.part == 0 { e.dev.serial() } else { String::new() }));

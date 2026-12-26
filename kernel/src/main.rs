@@ -242,6 +242,13 @@ extern "C" fn kmain() -> ! {
     let usb_kbds = crate::drivers::xhci::init();
     klog!("usb: {} HID keyboard(s) attached via native xHCI", usb_kbds);
     if let Some(k) = cmdline_arg("keymap") { if keyboard::set_layout(k) { klog!("input: keymap set to '{}'", k); } }
+    // the others come as a module where a passphrase is asked for early
+    if let Some(m) = limine::MODULES.response() {
+        for f in m.modules() {
+            let d: &'static [u8] = unsafe { core::slice::from_raw_parts(f.address, f.size as usize) };
+            if keyboard::is_table(d) && keyboard::load_table(d) { klog!("input: keymap set to '{}'", keyboard::layout()); }
+        }
+    }
 
     drivers::splash::at(16);
     // ---------------------------------------------------------- filesystems
@@ -330,7 +337,7 @@ extern "C" fn kmain() -> ! {
     let mut why = None;
     let mut root_loaded = false;
     if let Some(spec) = cmdline_arg("root") {
-        match crate::drivers::xhci::wait_for_root(spec) {
+        match crate::drivers::xhci::wait_for_root(spec).map(crate::drivers::block::luks::open_root) {
             Some(b) if crate::fs::ext2::probe(b) => match crate::fs::diskroot::mount_root(b) {
                 Ok((inodes, _)) => { klog!("VFS: mounted root ({}) from /dev/{} ({} inodes in use)", crate::fs::diskroot::root_type(), crate::drivers::block::name(b), inodes); root_loaded = true; }
                 Err(e) => klog!("\x1b[31mVFS: cannot mount root from {}: {}; falling back to the boot image\x1b[0m", spec, e),
@@ -363,11 +370,11 @@ extern "C" fn kmain() -> ! {
         }
     }
     if let Some(m) = limine::MODULES.response() {
-        for (i, f) in m.modules().enumerate() {
+        let other = |f: &&limine::File| { let d = unsafe { core::slice::from_raw_parts(f.address, f.size as usize) }; drivers::splash::is_art(d) || keyboard::is_table(d) };
+        for (i, f) in m.modules().filter(|f| !other(f)).enumerate() {
             if i == 0 { crate::fs::persist::BOOT_FILES.lock()[1] = (f.address as u64, f.size); }
             if root_loaded { found_initrd = true; continue; }
             let raw: &'static [u8] = unsafe { core::slice::from_raw_parts(f.address, f.size as usize) };
-            if drivers::splash::is_art(raw) { continue; }
             let mut data = raw;
             let mut bodies = if i == 0 { Bodies::Lazy } else { Bodies::Copy };
             let mut index = None;

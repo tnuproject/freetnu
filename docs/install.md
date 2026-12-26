@@ -60,6 +60,7 @@ ssh_password=no
 | `roles` | what a server does, separated by commas | those of the profile |
 | `apps` | programs in addition to the desktop's | none |
 | `boot` | `both`, `uefi` | `both` |
+| `encrypt_password` | the passphrase of the encrypted system (LUKS2), asked for at every start | not encrypted |
 | `keymap` | console keyboard, as in `kbdmap` | the current one |
 | `xkb_layout`, `xkb_variant`, `xkb_options` | keyboard of desktops | from `keymap` |
 | `lang`, `timezone`, `hostname` | | `en_US.UTF-8`, `UTC`, `freetnu` |
