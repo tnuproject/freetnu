@@ -71,7 +71,7 @@ pub fn disk(d: usize) {
     }
     link(format!("/sys/block/{}", whole.name), format!("../devices/virtual/block/{}", whole.name));
     dir(&format!("{}/slaves", top));
-    for (n, v) in [("range", "16"), ("ext_range", "256"), ("hidden", "0"), ("capability", "0"), ("removable", if kind == "USB" { "1" } else { "0" })] { text(format!("{}/{}", top, n), v); }
+    for (n, v) in [("range", "16"), ("ext_range", "256"), ("hidden", "0"), ("capability", "0"), ("removable", if matches!(kind, "USB" | "SD") { "1" } else { "0" })] { text(format!("{}/{}", top, n), v); }
     let q = format!("{}/queue", top);
     dir(&q);
     let (s, kb) = (format!("{}", ss), format!("{}", max / 1024));

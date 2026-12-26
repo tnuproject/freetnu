@@ -276,7 +276,7 @@ extern "C" fn kmain() -> ! {
     drivers::input::register(drivers::input::MOUSE);
     fs::procfs::init();
     let _ = vfs::write_file("/proc/misc", b"200 tun\n236 device-mapper\n239 uhid\n242 rfkill\n", 0o444);
-    let _ = vfs::write_file("/proc/devices", b"Character devices:\n  1 mem\n  4 tty\n  5 /dev/tty\n 10 misc\n 13 input\n 29 fb\n 81 video4linux\n116 alsa\n128 ptm\n136 pts\n189 usb_device\n195 nvidia\n195 nvidiactl\n195 nvidia-modeset\n226 drm\n\nBlock devices:\n  8 sd\n253 device-mapper\n254 virtblk\n259 blkext\n", 0o444);
+    let _ = vfs::write_file("/proc/devices", b"Character devices:\n  1 mem\n  4 tty\n  5 /dev/tty\n 10 misc\n 13 input\n 29 fb\n 81 video4linux\n116 alsa\n128 ptm\n136 pts\n189 usb_device\n195 nvidia\n195 nvidiactl\n195 nvidia-modeset\n226 drm\n\nBlock devices:\n  8 sd\n179 mmc\n253 device-mapper\n254 virtblk\n259 blkext\n", 0o444);
     klog!("procfs: mounted on /proc");
     sysctl::init();
     kmod::init();
@@ -319,7 +319,7 @@ extern "C" fn kmain() -> ! {
     drivers::splash::at(24);
     // ------------------------------------------------------------- storage
     let ndisks = crate::drivers::block::init();
-    klog!("block: {} disk(s) (AHCI SATA, NVMe, VirtIO)", ndisks);
+    klog!("block: {} disk(s) (SATA, NVMe, eMMC, VirtIO)", ndisks);
     crate::drivers::virtio::init();
     if let Some(k) = limine::EXECUTABLE_FILE.response() {
         let f = unsafe { &*k.file };

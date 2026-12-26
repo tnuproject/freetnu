@@ -1,12 +1,14 @@
-//! Block device layer: whole disks from the AHCI (SATA SSD/HDD), NVMe, USB
-//! and VirtIO (virtio-blk, virtio-scsi) drivers plus their GPT/MBR
-//! partitions, exposed as /dev/sdX[N], /dev/nvmeXnY[pN] and /dev/vdX[N].
+//! Block device layer: whole disks from the AHCI (SATA SSD/HDD), NVMe, SDHCI
+//! (eMMC and SD cards), USB and VirtIO (virtio-blk, virtio-scsi) drivers plus
+//! their GPT/MBR partitions, exposed as /dev/sdX[N], /dev/nvmeXnY[pN],
+//! /dev/mmcblkX[pN] and /dev/vdX[N].
 //! Reads are synchronous and polled; writes and flushes go on in the
 //! background on AHCI and NVMe. Mapped devices (dm.rs) are put together from
 //! these.
 pub mod aes;
 pub mod ahci;
 pub mod dm;
+pub mod mmc;
 pub mod nvme;
 pub mod sysfs;
 
@@ -105,6 +107,7 @@ pub fn init() -> usize {
     if crate::cmdline_arg("nodisk").is_some() { crate::klog!("block: disk drivers disabled by 'nodisk'"); return 0; }
     ahci::probe();
     nvme::probe();
+    mmc::probe();
     crate::drivers::virtio::probe_disks();
     let n = DISKS.lock().len();
     for i in 0..n { scan_partitions(i); }
@@ -115,11 +118,13 @@ pub fn suspend() { for d in DISKS.lock().iter_mut() { d.dev.suspend(); } }
 pub fn resume(lost: bool) { for d in DISKS.lock().iter_mut() { d.dev.resume(lost); } }
 
 /// How a disk is named and numbered, as Linux does it: sdX (major 8, 16
-/// minors a disk), nvmeXn1 (major 259, 64 minors here) and, for virtio-blk,
+/// minors a disk), nvmeXn1 (major 259, 64 minors here), mmcblkX (major 179, 64
+/// minors here) and, for virtio-blk,
 /// vdX (16 minors a disk). Linux gives virtio-blk whatever dynamic major is
 /// free, most often 254 or 252; FreeTNU always uses 254.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Naming { Sd, Nvme, Vd, /// a mapped device, by its number
+pub enum Naming { Sd, Nvme, Vd, /// eMMC and SD cards
+    Mmc, /// a mapped device, by its number
     Dm(u32) }
 
 pub fn register(dev: Box<dyn Disk>, nvme: bool) { register_as(dev, if nvme { Naming::Nvme } else { Naming::Sd }); }
@@ -132,10 +137,10 @@ pub fn register_as(dev: Box<dyn Disk>, naming: Naming) -> usize {
     let live: Vec<String> = { let blks = BLKS.lock(); disks.iter().enumerate().filter(|(i, _)| blks.iter().any(|b| b.disk == *i && b.part == 0 && b.count != 0)).map(|(_, d)| d.name.clone()).collect() };
     // sda..sdz, sdaa..sdzz (the same letters after "vd")
     let letters = |p: &str, k: usize| { let mut s = String::from(p); if k >= 26 { s.push((b'a' + ((k / 26 - 1) % 26) as u8) as char); } s.push((b'a' + (k % 26) as u8) as char); s };
-    let unit = |k: usize| match naming { Naming::Nvme => format!("nvme{}n1", k), Naming::Sd => letters("sd", k), Naming::Vd => letters("vd", k), Naming::Dm(_) => format!("dm-{}", k) };
+    let unit = |k: usize| match naming { Naming::Nvme => format!("nvme{}n1", k), Naming::Mmc => format!("mmcblk{}", k), Naming::Sd => letters("sd", k), Naming::Vd => letters("vd", k), Naming::Dm(_) => format!("dm-{}", k) };
     let k = if let Naming::Dm(k) = naming { k as usize } else { (0..).find(|&k| !live.contains(&unit(k))).unwrap_or(0) };
     let name = unit(k);
-    let (major, minor_base) = match naming { Naming::Nvme => (259, k as u32 * 64), Naming::Sd => (8, k as u32 * 16), Naming::Vd => (254, k as u32 * 16), Naming::Dm(k) => (dm::MAJOR, k) };
+    let (major, minor_base) = match naming { Naming::Nvme => (259, k as u32 * 64), Naming::Mmc => (179, k as u32 * 64), Naming::Sd => (8, k as u32 * 16), Naming::Vd => (254, k as u32 * 16), Naming::Dm(k) => (dm::MAJOR, k) };
     let sz = dev.sectors() * dev.sector_size() as u64;
     if !matches!(naming, Naming::Dm(_)) { crate::klog!("{}: {} {} [{} sectors of {} bytes, {}]", name, dev.kind(), dev.model(), dev.sectors(), dev.sector_size(), human(sz)); }
     let idx = disks.len();
@@ -284,7 +289,7 @@ pub fn scan_partitions(d: usize) {
         if cnt == 0 || start >= total { continue; }
         let cnt = cnt.min(total - start);
         let num = i as u32 + 1;
-        let max_parts = if major == 259 { 63 } else { 15 };
+        let max_parts = if matches!(major, 179 | 259) { 63 } else { 15 };
         if num > max_parts { break; }
         add_blk(BlockDev { name: format!("{}{}{}", dname, sep, num), disk: d, start, count: cnt, part: num, major, minor: minor_base + num, label, uuid, type_guid: ty });
         found += 1;
