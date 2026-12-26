@@ -232,8 +232,8 @@ def server(bus="sata", menus=False):
     else: liveid = ""
     fsck(hd, "after the installation")
     ids = []
-    # (the UEFI firmware of QEMU has no driver for eMMC)
-    for uefi in (True, False) if bus != "mmc" else (False,):
+    # (the UEFI firmware of QEMU has no driver for eMMC: BIOS twice)
+    for uefi in (True, False) if bus != "mmc" else (False, False):
         what = "UEFI" if uefi else "BIOS"
         print(f"-- {what}", flush=True)
         vm = boot(f"server-{what.lower()}", hd, uefi, bus=bus)
