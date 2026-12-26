@@ -161,13 +161,16 @@ impl VirtioBlk {
         }
     }
     fn status(&self) -> u8 { unsafe { core::ptr::read_volatile(self.hdr.at::<u8>(STATUS_OFF)) } }
-    fn compose(&mut self, typ: u32, sector: u64, len: usize, to_device: bool) -> Vec<Seg> {
+    fn head(&mut self, typ: u32, sector: u64) {
         unsafe {
             *self.hdr.at::<u32>(0) = typ;
             *self.hdr.at::<u32>(4) = 0;
             *self.hdr.at::<u64>(8) = sector;
             *self.hdr.at::<u8>(STATUS_OFF) = 0xFF; // anything but a status the device could mean
         }
+    }
+    fn compose(&mut self, typ: u32, sector: u64, len: usize, to_device: bool) -> Vec<Seg> {
+        self.head(typ, sector);
         let mut segs: Vec<Seg> = Vec::with_capacity(len / self.seg + 3);
         segs.push(Seg::out(self.hdr.phys, 16));
         let mut done = 0;
@@ -238,6 +241,25 @@ impl Disk for VirtioBlk {
         self.wait();
         if !self.rw(lba, n, false) { return false; }
         buf[..n * self.ss].copy_from_slice(self.buf.slice(0, n * self.ss));
+        true
+    }
+    fn fetch(&mut self, lba: u64, bytes: usize, sink: &mut dyn FnMut(usize, &[u8])) -> bool {
+        let n = bytes / self.ss;
+        if self.dead || self.going.is_some() || n == 0 || bytes > self.seg.min(self.max_xfer) || lba.checked_add(n as u64).map_or(true, |e| e > self.sectors) { return false; }
+        self.head(T_IN, lba * (self.ss / 512) as u64);
+        let segs = [Seg::out(self.hdr.phys, 16), Seg::inp(self.buf.phys, bytes), Seg::inp(self.hdr.phys + STATUS_OFF as u64, 1)];
+        if self.vq.add(&segs, 0).is_none() { return false; }
+        self.vq.kick();
+        self.going = Some((lba, n, crate::arch::pit::uptime_us()));
+        // (what goes wrong is told by the read that follows)
+        while self.vq.pop().is_none() {
+            if self.vq.broken() || crate::arch::pit::uptime_us() - self.going.unwrap().2 > TIMEOUT_MS * 1000 { return false; }
+            crate::arch::smp::serve();
+            core::hint::spin_loop();
+        }
+        self.going = None;
+        if self.status() != S_OK { return false; }
+        sink(0, self.buf.slice(0, bytes));
         true
     }
     fn begin_write(&mut self, lba: u64, buf: &[u8]) -> bool {

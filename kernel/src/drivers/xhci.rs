@@ -168,9 +168,9 @@ pub struct Way { pub ep: u8, pub iso: bool,
 struct Msc { id: u32, disk: Option<usize>, slot: u8, iface: u8, in_dci: u8, out_dci: u8, in_addr: u8, out_addr: u8, in_ring: Ring, out_ring: Ring, data: u64, cmd: u64, tag: u32, gone: bool, luns: u8, serial: String,
     /// The command that goes on by itself.
     job: Option<Job> }
-/// A command (a write or a flush) nobody waits for: its stages follow each
-/// other as the controller reports them.
-struct Job { stage: Stage, len: usize, since: u64 }
+/// A command that goes on without anybody holding the controller: its stages
+/// follow each other as the controller reports them.
+struct Job { stage: Stage, len: usize, since: u64, read: bool }
 #[derive(Clone, Copy, PartialEq)]
 enum Stage { Command, Data, Status, Done(bool) }
 
@@ -1202,25 +1202,33 @@ impl Hc {
         (slot, dci)
     }
 
-    /// Begin a command that writes `len` bytes of the buffer, or none.
-    fn begin(&mut self, mi: usize, lun: u8, cdb: &[u8], len: usize) {
-        self.wrap(mi, lun, cdb, false, len);
-        self.mscs[mi].job = Some(Job { stage: Stage::Command, len, since: pit::uptime_us() });
+    /// Begin a command that moves `len` bytes of the buffer, or none.
+    fn begin(&mut self, mi: usize, lun: u8, cdb: &[u8], read: bool, len: usize) {
+        self.wrap(mi, lun, cdb, read, len);
+        self.mscs[mi].job = Some(Job { stage: Stage::Command, len, since: pit::uptime_us(), read });
         self.send(mi, false, self.mscs[mi].cmd, 31);
     }
     fn job_event(&mut self, slot: u8, dci: u8, t: Trb) -> bool {
         let Some(mi) = self.mscs.iter().position(|m| m.slot == slot && (m.in_dci == dci || m.out_dci == dci) && m.job.is_some()) else { return false };
         let m = &self.mscs[mi];
-        let (code, stage, len, cmd, data, input) = (t[2] >> 24, m.job.as_ref().unwrap().stage, m.job.as_ref().unwrap().len, m.cmd, m.data, m.in_dci == dci);
+        let j = m.job.as_ref().unwrap();
+        let (code, stage, len, read, cmd, data, input) = (t[2] >> 24, j.stage, j.len, j.read, m.cmd, m.data, m.in_dci == dci);
         let next = match stage {
-            Stage::Command if code == 1 && !input && len > 0 => { self.send(mi, false, data, len); Stage::Data }
-            Stage::Command | Stage::Data if code == 1 && !input => { self.send(mi, true, cmd + 64, 13); Stage::Status }
+            Stage::Command if code == 1 && !input && len > 0 => { self.send(mi, read, data, len); Stage::Data }
+            Stage::Command | Stage::Data if code == 1 && input == (read && stage == Stage::Data) => { self.send(mi, true, cmd + 64, 13); Stage::Status }
             Stage::Status if matches!(code, 1 | 13) && input => Stage::Done(self.answer(mi)),
             Stage::Done(ok) => Stage::Done(ok),
             _ => Stage::Done(false),
         };
         self.mscs[mi].job.as_mut().unwrap().stage = next;
         true
+    }
+    /// Take the event that is next, if it is one of this device's job.
+    fn own_event(&mut self, mi: usize) -> bool {
+        let t = unsafe { read_volatile(phys_to_virt(self.ev_phys + (self.ev_idx * 16) as u64) as *const Trb) };
+        let (m, dci) = (&self.mscs[mi], (t[3] >> 16 & 0x1F) as u8);
+        if t[3] & 1 != self.ev_cycle || (t[3] >> 10) & 0x3F != EV_TRANSFER || (t[3] >> 24) as u8 != m.slot || dci != m.in_dci && dci != m.out_dci { return false; }
+        self.next_event().is_some_and(|t| self.job_event((t[3] >> 24) as u8, dci, t))
     }
     /// The status the device sent: is it for our command, and good?
     fn answer(&self, mi: usize) -> bool {
@@ -1360,7 +1368,7 @@ fn disks(mount: bool) {
         match info {
             Some((lun, sectors, bs, model, serial, big)) => {
                 crate::drivers::block::register(Box::new(UsbDisk { hc, id, lun, sectors, bs, model, serial, big, going: None, failed: false, no_cache: false }), false);
-                let n = crate::drivers::block::DISKS.lock().len();
+                let n = crate::drivers::block::disks().len();
                 crate::drivers::block::scan_partitions(n - 1);
                 if let Some(h) = HCS.lock().get_mut(hc) { if let Some(m) = h.mscs.iter_mut().find(|m| m.id == id && !m.gone) { m.disk = Some(n - 1); } }
                 // still there? (it may have been pulled while we were busy)
@@ -1475,6 +1483,40 @@ impl crate::drivers::block::Disk for UsbDisk {
     fn sectors(&self) -> u64 { self.sectors }
     fn max_xfer(&self) -> usize { MSC_BUF }
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> bool { self.rw(lba, buf.as_mut_ptr(), buf.len(), false) }
+    /// The controller is free for others while the device works; what it reports
+    /// about them is left for those who have the kernel lock.
+    fn fetch(&mut self, lba: u64, bytes: usize, sink: &mut dyn FnMut(usize, &[u8])) -> bool {
+        let (n, id) = (bytes / self.bs, self.id);
+        if self.going.is_some() || n == 0 || bytes > MSC_BUF || lba + n as u64 > self.sectors { return false; }
+        let (c, l) = self.cdb(false, lba, n);
+        let mut begun = false;
+        let since = pit::uptime_us();
+        loop {
+            if let Some(mut hcs) = HCS.try_lock() {
+                let Some(h) = hcs.get_mut(self.hc) else { return false };
+                let Some(mi) = h.mscs.iter().position(|m| m.id == id && !m.gone) else { return false };
+                if !begun { h.begin(mi, self.lun, &c[..l], true, bytes); begun = true; }
+                while h.own_event(mi) {}
+                match h.mscs[mi].job.as_ref().map(|j| j.stage) {
+                    Some(Stage::Done(ok)) => {
+                        h.mscs[mi].job = None;
+                        if !ok { return false; }
+                        break;
+                    }
+                    Some(_) if pit::uptime_us() - since < 10_000_000 => {}
+                    // (`read` clears it up and tries again)
+                    _ => { h.mscs[mi].job = None; return false; }
+                }
+            }
+            crate::arch::smp::serve();
+            core::hint::spin_loop();
+        }
+        // (nobody else uses the buffer: the disk is ours)
+        let data = { let Some(hcs) = HCS.try_lock() else { return false }; hcs.get(self.hc).and_then(|h| h.mscs.iter().find(|m| m.id == id && !m.gone)).map(|m| m.data) };
+        let Some(data) = data else { return false };
+        sink(0, unsafe { core::slice::from_raw_parts(phys_to_virt(data), bytes) });
+        true
+    }
     fn write(&mut self, lba: u64, buf: &[u8]) -> bool { self.rw(lba, buf.as_ptr() as *mut u8, buf.len(), true) }
     fn flush(&mut self) -> bool { self.wait(); self.no_cache || self.empty() }
     fn begin_write(&mut self, lba: u64, buf: &[u8]) -> bool {
@@ -1486,7 +1528,7 @@ impl crate::drivers::block::Disk for UsbDisk {
         let Some(h) = hcs.get_mut(self.hc) else { return false };
         let Some(mi) = h.mscs.iter().position(|m| m.id == self.id && !m.gone) else { return false };
         unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), phys_to_virt(h.mscs[mi].data), n * self.bs); }
-        h.begin(mi, self.lun, &c[..l], n * self.bs);
+        h.begin(mi, self.lun, &c[..l], false, n * self.bs);
         self.going = Some((lba, n * self.bs));
         true
     }
@@ -1496,7 +1538,7 @@ impl crate::drivers::block::Disk for UsbDisk {
         let mut hcs = HCS.lock();
         let Some(h) = hcs.get_mut(self.hc) else { return false };
         let Some(mi) = h.mscs.iter().position(|m| m.id == self.id && !m.gone) else { return false };
-        h.begin(mi, self.lun, &[0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0);
+        h.begin(mi, self.lun, &[0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0], false, 0);
         self.going = Some((0, 0));
         true
     }
@@ -2393,7 +2435,7 @@ pub fn report() -> String {
 /// keeps the whole platform awake. With `keys` (s2idle) a controller with a
 /// keyboard goes on, so that a key wakes the machine.
 pub fn suspend(keys: bool) {
-    let sizes: Vec<(u64, usize)> = crate::drivers::block::DISKS.lock().iter().map(|d| (d.dev.sectors(), d.dev.sector_size())).collect();
+    let sizes: Vec<(u64, usize)> = crate::drivers::block::disks().iter().map(|d| (d.sectors, d.ss)).collect();
     let mut hcs = HCS.lock();
     let mut kept = KEPT.lock();
     kept.clear();

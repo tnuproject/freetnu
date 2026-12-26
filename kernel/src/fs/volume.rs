@@ -383,7 +383,7 @@ pub fn load(node: &Node) {
         g.loaded = true;
     } else if size >= 1 << 20 {
         drop(vols);
-        let obj = Arc::new(crate::mm::shm::ShmObj::paged(page_in, (vol as u64) << 40 | disk as u64, size));
+        let obj = Arc::new(crate::mm::shm::ShmObj::paged(page_in, (vol as u64) << 40 | disk as u64, size).placed(place));
         crate::fs::diskroot::register(&obj);
         let mut g = node.inner.lock();
         g.kind = Kind::Shm(obj);
@@ -415,6 +415,14 @@ fn page_in(key: u64, idx: u64, buf: &mut [u8]) -> bool {
     };
     if let Err(e) = r { crate::klog!("\x1b[31mvolume: read error on /dev/{}: {}\x1b[0m", block::name(v.dev), e); }
     r.is_ok()
+}
+
+/// Where its pages are on the disk.
+fn place(key: u64, idx: u64, n: usize) -> Option<(usize, Vec<(usize, u64, usize)>)> {
+    let mut vols = VOLS.lock();
+    let v = vols.iter_mut().find(|v| v.id == (key >> 40) as u16)?;
+    let Backend::Fat(f) = &mut v.be else { return None };
+    Some((v.dev, f.where_is((key & 0xff_ffff_ffff) as u32, idx, n * 4096)))
 }
 
 /// A large file on a FAT volume is about to change: those are written whole,
@@ -718,23 +726,32 @@ impl Fat {
     /// Pages `idx..` of the file starting at cluster `start` (page cache).
     fn read_pages(&mut self, start: u32, idx: u64, buf: &mut [u8]) -> R<()> {
         buf.fill(0);
+        for (at, off, k) in self.where_is(start, idx, buf.len()) {
+            if block::read(self.dev, off, &mut buf[at..at + k]) != k as i64 { return Err("I/O error"); }
+        }
+        Ok(())
+    }
+    /// The places of `len` bytes from page `idx` on: (byte of these, byte of
+    /// the device, how many), neighbouring clusters together.
+    fn where_is(&mut self, start: u32, idx: u64, len: usize) -> Vec<(usize, u64, usize)> {
+        let mut out = Vec::new();
         if self.chain_cache.as_ref().map_or(true, |c| c.0 != start) { self.chain_cache = Some((start, self.chain(start))); }
         let ch = &self.chain_cache.as_ref().unwrap().1;
         let mut pos = 0usize;
         let mut off = idx * 4096;
-        while pos < buf.len() {
+        while pos < len {
             let ci = (off / self.cs as u64) as usize;
             let Some(&c) = ch.get(ci) else { break };
             let within = (off % self.cs as u64) as usize;
             // consecutive clusters in one read
             let mut n = 1;
-            while ci + n < ch.len() && ch[ci + n] == c + n as u32 && n * self.cs - within < buf.len() - pos { n += 1; }
-            let k = (n * self.cs - within).min(buf.len() - pos);
-            if block::read(self.dev, self.off(c) + within as u64, &mut buf[pos..pos + k]) != k as i64 { return Err("I/O error"); }
+            while ci + n < ch.len() && ch[ci + n] == c + n as u32 && n * self.cs - within < len - pos { n += 1; }
+            let k = (n * self.cs - within).min(len - pos);
+            out.push((pos, self.off(c) + within as u64, k));
             pos += k;
             off += k as u64;
         }
-        Ok(())
+        out
     }
 
     fn read_chain(&self, start: u32, len: usize) -> R<Vec<u8>> {

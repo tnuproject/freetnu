@@ -3,7 +3,7 @@
 made slow and says which are safe; the machine is killed in the middle; then
 the disk is checked: once the journal is replayed e2fsck finds nothing wrong,
 and every file that was said to be safe holds what it should.
-KIND: ide-hd, nvme, virtio-blk-pci, usb-storage (all: the default). Needs e2fsprogs, zig and
+KIND: ide-hd, nvme, virtio-blk-pci, scsi-hd (virtio-scsi), usb-storage (all: the default). Needs e2fsprogs, zig and
 tests/progs/build.sh. QEMU: the emulator; BPS: bytes a second the disk writes."""
 import os, random, subprocess, sys, tempfile, threading, time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -12,7 +12,7 @@ HERE = {}
 
 def machine(iso, img, kind, secs):
     """Boots, writes, and is killed `secs` after the first file was safe. Returns what was said."""
-    dev = {"nvme": ["-device", "nvme,serial=x,drive=e"], "usb-storage": ["-device", "qemu-xhci", "-device", "usb-storage,drive=e"]}.get(kind, ["-device", kind + ",drive=e"])
+    dev = {"nvme": ["-device", "nvme,serial=x,drive=e"], "usb-storage": ["-device", "qemu-xhci", "-device", "usb-storage,drive=e"], "scsi-hd": ["-device", "virtio-scsi-pci", "-device", "scsi-hd,drive=e"]}.get(kind, ["-device", kind + ",drive=e"])
     node = {"nvme": "nvme0n1", "virtio-blk-pci": "vda"}.get(kind, "sda")
     q = subprocess.Popen([os.environ.get("QEMU", "qemu-system-x86_64"), "-M", "q35", "-m", "1G", "-smp", "4", "-cpu", "max", "-display", "none", "-monitor", "none", "-serial", "stdio", "-nic", "none", "-cdrom", iso, "-boot", "d",
         "-drive", f"file={img},format=raw,if=none,id=e,throttling.bps-write={os.environ.get('BPS', '20000000')}", *dev], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -56,7 +56,7 @@ def one(iso, kind, out):
 
 def main():
     if len(sys.argv) < 2: sys.exit(__doc__)
-    kinds = sys.argv[2:] or ["ide-hd", "nvme", "virtio-blk-pci", "usb-storage"]; out = {}
+    kinds = sys.argv[2:] or ["ide-hd", "nvme", "virtio-blk-pci", "scsi-hd", "usb-storage"]; out = {}
     HERE["check"] = tempfile.mkdtemp(prefix="powercut.") + "/check"; subprocess.run(["zig", "cc", "-O2", ROOT + "/tests/progs/powercut.c", "-o", HERE["check"]], check=True)
     l = [threading.Thread(target=one, args=(sys.argv[1], k, out)) for k in kinds]
     for t in l: t.start()

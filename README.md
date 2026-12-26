@@ -260,8 +260,7 @@ are still simpler than Linux's:
 
 - **One big kernel lock.** All CPUs run programs, but kernel code runs under
   one lock, so system-call-heavy workloads scale less well than on Linux.
-  Writing to a disk of any kind (NVMe, SATA, eMMC, USB, virtio-blk) does not hold
-  the lock; reading still does in part, and so do virtio-scsi disks.
+  The contents of files are read from disks and written to them without it.
 - **Suspend.** To RAM (S3) where the firmware has it, else to idle with every
   device in its lowest state (D3). Tested in virtual machines; how much a real
   laptop saves is written to `dmesg` after each sleep (`PM: awake after …`) and
