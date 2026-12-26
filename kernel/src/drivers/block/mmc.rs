@@ -530,6 +530,7 @@ impl Disk for MmcDisk {
         true
     }
     fn poll(&mut self) -> (bool, bool) { let mut g = self.host.lock(); let on = g.look(); let op = g.run.map(|r| r.op); (on && op == Some(Op::Write), on && op == Some(Op::Flush)) }
+    fn room(&mut self) -> Option<bool> { Some(!self.host.lock().look()) }
     fn finish(&mut self) { self.host.lock().finish(); }
     fn failed(&mut self) -> bool { let mut g = self.host.lock(); g.tell(); core::mem::take(&mut g.failed) }
     fn suspend(&mut self) { self.host.lock().stop(); }

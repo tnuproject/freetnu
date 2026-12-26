@@ -3,8 +3,9 @@
 //! their GPT/MBR partitions, exposed as /dev/sdX[N], /dev/nvmeXnY[pN],
 //! /dev/mmcblkX[pN] and /dev/vdX[N].
 //! Reads are synchronous and polled; writes and flushes go on in the
-//! background on AHCI and NVMe. Mapped devices (dm.rs) are put together from
-//! these.
+//! background on AHCI, NVMe and SDHCI, and what the disk has no room for waits in
+//! a line of its own (`DiskEntry::line`). Mapped devices (dm.rs) are put
+//! together from these.
 pub mod aes;
 pub mod ahci;
 pub mod dm;
@@ -13,10 +14,12 @@ pub mod nvme;
 pub mod sysfs;
 
 use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use alloc::format;
+use core::sync::atomic::{AtomicBool, Ordering};
 use spin::Mutex;
 
 pub trait Disk: Send {
@@ -37,6 +40,9 @@ pub trait Disk: Send {
     /// waits for the ones before that concern the same sectors.
     fn begin_write(&mut self, lba: u64, buf: &[u8]) -> bool { self.write(lba, buf) }
     fn begin_flush(&mut self) -> bool { self.flush() }
+    /// Could a write begin now without waiting for another? None: this driver
+    /// waits for each one, there is nothing to put off.
+    fn room(&mut self) -> Option<bool> { None }
     /// Look once: are writes, is a flush under way?
     fn poll(&mut self) -> (bool, bool) { (false, false) }
     /// Wait for all of it.
@@ -75,9 +81,21 @@ pub struct DiskEntry {
     /// are on the disk for good. The flush under way is for the first
     /// `flushing`. Of the first `lost` one failed.
     wrote: u64, safe: u64, flushing: Option<u64>, lost: u64,
-    /// Since when a flush waits for writes to end (uptime in us).
-    since: u64,
+    /// Writes the disk had no room for yet, in order, and their bytes. The
+    /// kernel would stand still if whoever writes waited for a slow disk; so
+    /// they are copied, and the thread "disk" hands them over.
+    line: VecDeque<Late>, bytes: usize,
+    /// A flush is wanted for this many writes: no others begin before it does.
+    want: u64,
 }
+/// Writes number `first` to `last`, of sectors that follow each other.
+struct Late { lba: u64, data: Vec<u8>, first: u64, last: u64 }
+
+/// Bytes that may wait at a disk, and how many keep it busy: more is not
+/// written ahead of time, or whoever needs a file saved would wait for all of
+/// it.
+const LINE: usize = 16 << 20;
+const FED: usize = 1 << 20;
 
 impl DiskEntry {
     /// Take note of what has ended. Are writes under way?
@@ -85,8 +103,61 @@ impl DiskEntry {
         let (writes, flush) = self.dev.poll();
         if self.dev.failed() { self.lost = self.wrote; }
         if !flush { if let Some(n) = self.flushing.take() { if n > self.lost { self.safe = self.safe.max(n); } } }
-        writes
+        if self.line.is_empty() && self.want == 0 { return writes; }
+        self.pump();
+        !self.line.is_empty() || self.dev.poll().0
     }
+    /// So many writes were handed to the disk.
+    fn begun(&self) -> u64 { self.line.front().map_or(self.wrote, |x| x.first - 1) }
+    /// Hand over what the disk has room for, and begin the flush that is
+    /// wanted once the writes before it have ended.
+    fn pump(&mut self) {
+        loop {
+            if self.want != 0 && self.begun() >= self.want {
+                if self.flushing.is_some() || self.dev.poll().0 { return; }
+                self.want = 0;
+                self.flushing = Some(self.begun());
+                if !self.dev.begin_flush() { self.flushing = None; self.lost = self.wrote; }
+            }
+            if self.line.is_empty() || self.dev.room() == Some(false) { return; }
+            self.next();
+        }
+    }
+    /// The first in the line begins; it waits if it has to.
+    fn next(&mut self) {
+        let Some(x) = self.line.pop_front() else { return };
+        self.bytes -= x.data.len();
+        if !self.dev.begin_write(x.lba, &x.data) { self.lost = self.wrote; }
+    }
+    /// One more write, of at most `max_xfer`.
+    fn write(&mut self, lba: u64, buf: &[u8]) -> bool {
+        self.wrote += 1;
+        if !self.line.is_empty() { self.pump(); }
+        let Some(room) = self.dev.room() else { return self.dev.begin_write(lba, buf) };
+        if room && self.line.is_empty() && self.want == 0 { return self.dev.begin_write(lba, buf); }
+        let ss = self.dev.sector_size();
+        if lba + (buf.len() / ss) as u64 > self.dev.sectors() || self.dev.read_only() { return false; }
+        let most = if crate::mm::pmm::short() { FED } else { LINE };
+        while self.bytes + buf.len() > most && !self.line.is_empty() { self.next(); }
+        self.bytes += buf.len();
+        let max = self.dev.max_xfer();
+        match self.line.back_mut() {
+            Some(x) if x.lba + (x.data.len() / ss) as u64 == lba && x.data.len() + buf.len() <= max => { x.data.extend_from_slice(buf); x.last = self.wrote; }
+            _ => {
+                let mut data = Vec::with_capacity(if buf.len() < max && buf.len() >= max / 8 { max } else { buf.len() });
+                data.extend_from_slice(buf);
+                self.line.push_back(Late { lba, data, first: self.wrote, last: self.wrote });
+            }
+        }
+        true
+    }
+    /// Is something in the line for these sectors? The last such.
+    fn waits(&self, lba: u64, sectors: u64) -> Option<usize> {
+        let ss = self.dev.sector_size();
+        self.line.iter().rposition(|x| x.lba < lba + sectors && lba < x.lba + (x.data.len() / ss) as u64)
+    }
+    /// All of the line begins.
+    fn drain(&mut self) { while !self.line.is_empty() { self.next(); } }
     /// Are the first `n` writes safe? None: not yet.
     fn landed(&mut self, n: u64) -> Option<bool> {
         if self.safe >= n { return Some(true); }
@@ -114,7 +185,7 @@ pub fn init() -> usize {
     n
 }
 
-pub fn suspend() { for d in DISKS.lock().iter_mut() { d.dev.suspend(); } }
+pub fn suspend() { for d in DISKS.lock().iter_mut() { d.drain(); d.dev.suspend(); } }
 pub fn resume(lost: bool) { for d in DISKS.lock().iter_mut() { d.dev.resume(lost); } }
 
 /// How a disk is named and numbered, as Linux does it: sdX (major 8, 16
@@ -145,7 +216,7 @@ pub fn register_as(dev: Box<dyn Disk>, naming: Naming) -> usize {
     if !matches!(naming, Naming::Dm(_)) { crate::klog!("{}: {} {} [{} sectors of {} bytes, {}]", name, dev.kind(), dev.model(), dev.sectors(), dev.sector_size(), human(sz)); }
     let idx = disks.len();
     let sectors = dev.sectors();
-    disks.push(DiskEntry { dev, name: name.clone(), major, minor_base, wrote: 1, safe: 0, flushing: None, lost: 0, since: 0 });
+    disks.push(DiskEntry { dev, name: name.clone(), major, minor_base, wrote: 1, safe: 0, flushing: None, lost: 0, line: VecDeque::new(), bytes: 0, want: 0 });
     drop(disks);
     let b = add_blk(BlockDev { name, disk: idx, start: 0, count: sectors, part: 0, major, minor: minor_base, label: String::new(), uuid: String::new(), type_guid: String::new() });
     sysfs::disk(idx);
@@ -178,7 +249,11 @@ pub fn remove_disk(d: usize) {
     }
     drop(blks);
     sysfs::disk(d);
-    if let Some(e) = DISKS.lock().get(d) { crate::klog!("{}: removed", e.name); }
+    if let Some(e) = DISKS.lock().get_mut(d) {
+        if !e.line.is_empty() { e.line.clear(); e.bytes = 0; e.lost = e.wrote; }
+        e.want = 0;
+        crate::klog!("{}: removed", e.name);
+    }
 }
 
 /// Partition nodes (block indices) of disk `d`, or the whole disk when it has none.
@@ -303,6 +378,8 @@ fn disk_read(d: usize, lba: u64, buf: &mut [u8]) -> bool {
     let e = &mut disks[d];
     let ss = e.dev.sector_size();
     let mx = e.dev.max_xfer().max(ss);
+    // (what waits to be written there goes first; the rest waits for the read)
+    if let Some(k) = e.waits(lba, (buf.len() / ss) as u64) { for _ in 0..=k { e.next(); } }
     let mut done = 0;
     while done < buf.len() {
         let n = (buf.len() - done).min(mx);
@@ -320,11 +397,40 @@ fn disk_write(d: usize, lba: u64, buf: &[u8]) -> bool {
     let mut done = 0;
     while done < buf.len() {
         let n = (buf.len() - done).min(mx);
-        e.wrote += 1;
-        if !e.dev.begin_write(lba + (done / ss) as u64, &buf[done..done + n]) { return false; }
+        if !e.write(lba + (done / ss) as u64, &buf[done..done + n]) { return false; }
         done += n;
     }
+    if !e.line.is_empty() { WAITING.store(true, Ordering::Relaxed); crate::kthread::kwakeup(&WAITING as *const _ as usize); }
     true
+}
+
+/// Something is in the line of a disk.
+static WAITING: AtomicBool = AtomicBool::new(false);
+
+/// The threads: one that looks for new cards, and one that hands disks what
+/// waits for them.
+pub fn start() {
+    mmc::watch();
+    crate::kthread::spawn("disk", || loop {
+        let me = &WAITING as *const _ as usize;
+        if !WAITING.swap(false, Ordering::Relaxed) { crate::kthread::ksleep(me, 0, false); }
+        // A fast disk is ready again within microseconds: a thread that
+        // slept after each write would hold it up. A slow one is left alone.
+        let mut since = crate::arch::pit::uptime_us();
+        loop {
+            let (mut more, mut moved) = (false, false);
+            for d in DISKS.lock().iter_mut().filter(|d| !d.line.is_empty() || d.want != 0) {
+                let n = d.line.len();
+                d.look();
+                moved |= d.line.len() != n;
+                more |= !d.line.is_empty() || d.want != 0;
+            }
+            if !more { break; }
+            let now = crate::arch::pit::uptime_us();
+            if moved { since = now; }
+            if now - since < 300 { crate::arch::smp::away(20); } else { crate::kthread::ksleep(me, 1, false); }
+        }
+    });
 }
 
 pub struct Info { pub disk: usize, pub start: u64, pub count: u64, pub ss: usize }
@@ -388,6 +494,7 @@ pub fn read_unlocked(b: usize, runs: &[(usize, u64, usize)], before: &mut dyn Fn
         };
         let e = &mut disks[i.disk];
         let mx = e.dev.max_xfer().max(i.ss);
+        if runs.iter().any(|r| e.waits(i.start + r.1 / ss, r.2 as u64 / ss).is_some()) { return false; }
         for &(at, off, len) in runs {
             let mut done = 0;
             while done < len {
@@ -449,15 +556,12 @@ fn flush_disk(e: &mut DiskEntry, n: u64) -> bool {
     loop {
         e.look();
         if let Some(r) = e.landed(n) { return r; }
-        if e.flushing.is_none() { begin_flush(e); }
+        if e.flushing.is_none() {
+            while e.begun() < n { e.next(); }
+            e.want = n;
+        }
         e.dev.finish();
     }
-}
-
-fn begin_flush(e: &mut DiskEntry) {
-    e.since = 0;
-    e.flushing = Some(e.wrote);
-    if !e.dev.begin_flush() { e.flushing = None; e.lost = e.wrote; }
 }
 
 pub fn flush_all() { for d in DISKS.lock().iter_mut() { let n = d.wrote; flush_disk(d, n); } }
@@ -470,21 +574,33 @@ pub fn ticket(b: usize) -> u64 { if dm::is(b) { return dm::ticket(b); } info(b).
 pub fn landed(b: usize, ticket: u64) -> Option<bool> {
     if dm::is(b) { return dm::landed(b, ticket); }
     let Some(i) = info(b) else { return Some(false) };
-    let e = &mut DISKS.lock()[i.disk];
-    let writes = e.look();
+    safe(&mut DISKS.lock()[i.disk], ticket)
+}
+fn safe(e: &mut DiskEntry, ticket: u64) -> Option<bool> {
+    e.look();
     if let Some(r) = e.landed(ticket) { return Some(r); }
-    if e.flushing.is_none() {
-        // the flush would hold the kernel up until they end; but others may
-        // have something to write all the time
-        let now = crate::arch::pit::uptime_us();
-        if e.since == 0 { e.since = now.max(1); }
-        if !writes || now - e.since.min(now) > 20_000 { begin_flush(e); e.look(); return e.landed(ticket); }
-    }
+    // (one under way may be for less; the next one is for all that ask)
+    if e.flushing.is_none_or(|n| n < ticket) { e.want = e.want.max(ticket); e.look(); e.look(); return e.landed(ticket); }
     None
 }
 
-/// Is the disk still at work on what was written?
-pub fn busy(b: usize) -> bool { if dm::is(b) { return dm::busy(b); } info(b).is_some_and(|i| DISKS.lock()[i.disk].look()) }
+/// For whoever may sleep: everything written until now is safe on every disk
+/// when this returns.
+pub fn rest() {
+    let l: Vec<(usize, u64)> = DISKS.lock().iter().enumerate().filter(|(_, d)| d.safe.max(d.lost) < d.wrote).map(|(i, d)| (i, d.wrote)).collect();
+    for (i, n) in l { while DISKS.lock().get_mut(i).is_some_and(|e| safe(e, n).is_none()) { nap(); } }
+}
+/// `flush`, for whoever may sleep.
+pub fn settle(b: usize) -> bool {
+    if !crate::kthread::can_sleep() { return flush(b); }
+    let n = ticket(b);
+    loop { if let Some(r) = landed(b, n) { return r; } nap(); }
+}
+/// A millisecond for the others.
+pub fn nap() { static ME: u8 = 0; crate::kthread::ksleep(&ME as *const u8 as usize, 1, false); }
+
+/// Has the disk enough to do with what was written?
+pub fn busy(b: usize) -> bool { if dm::is(b) { return dm::busy(b); } info(b).is_some_and(|i| { let e = &mut DISKS.lock()[i.disk]; e.look() && e.bytes >= FED }) }
 
 pub fn rdev(b: usize) -> u64 {
     let blks = BLKS.lock();

@@ -153,7 +153,6 @@ pub fn probe() {
     let _ = vfs::mkdir_p("/proc/bus/input", 0o555, 0, 0);
     file("/proc/bus/input/devices", 393, 0o444);
     super::touchpad::init();
-    super::block::mmc::watch();
 }
 
 /// The HID-over-I2C devices of the namespace and whether the firmware says

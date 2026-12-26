@@ -483,11 +483,11 @@ fn sys_write(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64) -> i64 { in_turns(
 /// So much waits to be written that the program has to wait for the disk; the
 /// others do not.
 fn not_too_fast() {
-    if !crate::fs::diskroot::writeback_needed() { return; }
-    for _ in 0..100 { if !crate::fs::diskroot::busy(0) { break; } crate::arch::smp::away(50); }
+    if !crate::fs::diskroot::writeback_needed() || !crate::kthread::can_sleep() || !proc::with_current(|p| matches!(p.state, proc::State::Running) && p.kill.is_none()) { return; }
+    for _ in 0..200 { if !crate::fs::diskroot::fed() { break; } crate::drivers::block::nap(); }
 }
 
-pub(super) fn sys_pread(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, off: i64, write: bool) -> i64 { in_turns(fd, len, |at, n| pread_piece(tf, fd, buf.wrapping_add(at), n, off.saturating_add(at as i64), write)) }
+pub(super) fn sys_pread(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, off: i64, write: bool) -> i64 { in_turns(fd, len, |at, n| { let r = pread_piece(tf, fd, buf.wrapping_add(at), n, off.saturating_add(at as i64), write); if write { not_too_fast(); } r }) }
 
 /// What a read from `off` (None: where the file is) will want of the disk
 /// comes first, while the other processors use the kernel. Nothing is held.
@@ -814,11 +814,9 @@ fn save(tf: &mut TrapFrame, n: Option<&alloc::sync::Arc<vfs::Node>>) -> Option<i
 }
 
 fn sys_sync(tf: &mut TrapFrame) -> i64 {
+    if proc::with_current(|p| p.saving.0 != 1) && crate::kthread::can_sleep() { crate::fs::volume::sync_gently(); }
     if crate::fs::diskroot::mounted() {
-        if proc::with_current(|p| p.saving.0 != 1) {
-            crate::fs::volume::sync_all();
-            crate::fs::diskroot::idle();
-        }
+        if proc::with_current(|p| p.saving.0 != 1) { crate::fs::diskroot::idle(); }
         return save(tf, None).unwrap_or(0);
     }
     crate::fs::persist::sync(false)
@@ -827,10 +825,10 @@ fn sys_sync(tf: &mut TrapFrame) -> i64 {
 fn sys_fsync(tf: &mut TrapFrame, f: &file::FileRef) -> i64 {
     let Some(n) = file::node_of(f) else { return EINVAL }; // a pipe, a socket
     let (vol, on_disk, blk) = { let g = n.inner.lock(); (g.vol, g.on_disk, match &g.kind { Kind::Dev(vfs::Device::Blk(b)) => Some(*b as usize), _ => None }) };
-    if let Some(b) = blk { return if crate::drivers::block::flush(b) { 0 } else { -5 }; }
+    if let Some(b) = blk { return if crate::drivers::block::settle(b) { 0 } else { -5 }; }
     if on_disk { return save(tf, Some(&n)).unwrap_or(0); }
     if vol == crate::fs::overlay::OVERLAY { return crate::fs::persist::sync(false); }
-    if vol != 0 { crate::fs::volume::flush(vol); }
+    if vol != 0 { if crate::kthread::can_sleep() { crate::fs::volume::flush_gently(vol); } else { crate::fs::volume::flush(vol); } }
     0
 }
 

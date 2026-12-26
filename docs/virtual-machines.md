@@ -115,9 +115,10 @@ disk boots whether it is attached as virtio-blk, virtio-scsi, SATA or NVMe.
 
 ## Known limits
 
-- **Polled, one request at a time.** As with NVMe and AHCI, disk I/O waits
-  for the device inside the kernel lock; there are no VirtIO interrupts
-  (MSI-X) and no multiqueue. Throughput is far below Linux's on the same host.
+- **Polled, one request at a time.** Reads wait for the device; what is
+  written to virtio-blk waits in a line of its own while programs go on, as on
+  NVMe and SATA (virtio-scsi: not yet). There are no VirtIO interrupts (MSI-X)
+  and no multiqueue. Throughput is far below Linux's on the same host.
 - **No hot-plug.** Disks and network cards present at boot are used; a disk
   attached to a running machine (or resized) is seen after a reboot.
 - **No discard** (`fstrim`), no write-zeroes: thin-provisioned images do not

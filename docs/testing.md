@@ -163,6 +163,20 @@ QS_PORT=4818 tests/qemu/virtio_test.py install:blk-bios install:blk-uefi
 
 The guest side is `tests/virtio/vtest.c` (static, built with `zig cc`).
 
+## Slow disks and power cuts
+
+`tests/qemu/powercut.py ISO [KIND...]` kills the machine in the middle of
+writing, on a disk slowed down to 20 MB/s (SATA, NVMe, virtio-blk and USB unless
+some are named). Then `e2fsck` looks at the file system, and every file for which
+`fsync` had returned must have its contents.
+
+How long a slow disk makes *other* programs wait is seen with a disk that QEMU
+slows down (`-drive ...,throttling.bps-write=10000000`), a program that wants to
+run every few milliseconds, and `/proc/lock_stat`, which tells who held the
+kernel lock for how long (reading it starts it afresh). Use `ide-hd`, `nvme` or
+`usb-storage`: QEMU's SD host controller writes in the machine's own time, so
+there the whole machine stands still, whatever the kernel does.
+
 ## In the system
 
 - `ktrace NAME` logs every syscall of processes whose name starts with NAME

@@ -412,7 +412,7 @@ extern "C" fn kmain() -> ! {
     let init = cmdline_arg("init").unwrap_or("/sbin/bootd");
     klog!("Run {} as init process", init);
     match proc::spawn_init(init, &[init]) {
-        Ok(pid) => { klog!("init: started PID {}", pid); kthread::init(); }
+        Ok(pid) => { klog!("init: started PID {}", pid); kthread::init(); drivers::block::start(); time::refine(); }
         Err(e) => {
             // (also with a quiet boot: this must not end in silence)
             if let Some(r) = cmdline_arg("root").filter(|_| !root_loaded) { panic!("the root filesystem {} was not found, and there is nothing else to start", r); }

@@ -45,7 +45,11 @@ drops the index (the directory stays valid; `e2fsck -D` rebuilds it).
   Contents of changed files are written before that, a few milliseconds at a
   time. A program that waits (`fsync`, `sync`) waits for the disk without the
   kernel lock: the commit goes on in steps (journal, flush, commit block,
-  flush), and other programs run meanwhile. Blocks that a commit gives back
+  flush), and other programs run meanwhile. What a disk is given stands in a
+  line of up to 16 MiB for each disk (`drivers/block/mod.rs`), which a thread of
+  the kernel empties; a read looks there first, and a flush keeps its place, so
+  the order that the journal needs is the order on the disk. A program that
+  writes more than a slow disk takes is the one that waits. Blocks that a commit gives back
   are used again only after it has ended.
 * **Copy-on-write file data (files below 1 MiB).** Changed data blocks go
   to newly allocated blocks; the old blocks are freed only when the
