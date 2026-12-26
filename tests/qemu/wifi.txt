@@ -1,0 +1,25 @@
+# The simulated radio (docs/wifi.md): WPA3, WPA2 and WPA3, WPA2, open; a wrong
+# passphrase on each, which must be noticed at once where it is compared.
+#   FREETNU_CMDLINE=wlansim tools/mkiso.sh build/wlansim.iso && QS_PORT=4850 tests/qemu/run.sh build/wlansim.iso tests/qemu/wifi.txt -nic none
+# (wlansim=rust: our own older station instead of OpenBSD's)
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND join() { wifi connect "$1" $2 --no-save >/tmp/w 2>&1; sleep 3; wifi status > /tmp/s; grep -q "security $4" /tmp/s && ping -c 2 192.168.$3.1 | grep -q " 0% packet loss" && echo "$1: O""K"; }\n
+SEND join FreeTNU-WPA3 freetnu-wifi 79 WPA3-SAE\n
+WAIT FreeTNU-WPA3: OK
+SEND join FreeTNU-Mixed freetnu-wifi 80 WPA3-SAE\n
+WAIT FreeTNU-Mixed: OK
+SEND join FreeTNU-WPA2 freetnu-wifi 77 WPA2-PSK\n
+WAIT FreeTNU-WPA2: OK
+SEND join FreeTNU-Open "" 78 open\n
+WAIT FreeTNU-Open: OK
+SEND for n in WPA3 Mixed WPA2; do a=$(date +%s); wifi connect FreeTNU-$n not-this-one --no-save 2>&1 | grep -q "wrong passphrase" && echo "$n refu""sed: $(($(date +%s)-a)) s"; done; echo E"ND"\n
+WAIT WPA3 refused:
+WAIT Mixed refused:
+WAIT WPA2 refused:
+WAIT END
+SEND dmesg | grep -c "the station answered the SA query"; dmesg | grep -i "self-test"; poweroff\n
+SLEEP 2

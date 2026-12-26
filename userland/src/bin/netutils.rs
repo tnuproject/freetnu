@@ -485,7 +485,7 @@ fn dhclient(a: &[String]) -> i32 {
     for ifname in &ifs {
         let Some(info) = net::ifinfo(ifname) else { eprintln!("dhclient: {}: no such interface", ifname); continue };
         net::set_flags(ifname, 1, 0);
-        // wireless: no DHCP before the association and WPA2 handshake are done
+        // wireless: no DHCP before the association and the handshake are done
         // (the replies could not get through, and the error would mislead)
         let wl = net::text_ioctl(0x89F2, ifname, &[]).ok();
         let wl_down = wl.as_ref().map_or(false, |s| s.lines().any(|l| l.starts_with("state: ")) && !s.lines().any(|l| l == "state: Run"));

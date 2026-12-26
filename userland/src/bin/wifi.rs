@@ -26,7 +26,7 @@ const SIOCSWLANLEAVE: u64 = 0x89F3;
 
 struct Net { bssid: String, ch: u32, rssi: i32, sec: String, ssid: String }
 
-struct Status { driver: String, state: String, ssid: String, bssid: String, channel: String, security: String, signal: String, scan: Vec<Net>, rx: String }
+struct Status { driver: String, state: String, ssid: String, bssid: String, channel: String, security: String, signal: String, scan: Vec<Net>, rx: String, refused: u32, /* why the card cannot do WPA3 */ wpa3: String }
 
 fn main() -> i32 {
     let args = tnu::env::args();
@@ -115,7 +115,7 @@ fn get(dev: &str) -> Result<Status, i64> {
         Some(t) => { net::text_ioctl(SIOCGWLAN, dev, b"scan")?; t } // the ioctl still reports a missing device
         None => net::text_ioctl(SIOCGWLAN, dev, b"scan")?,
     };
-    let mut s = Status { rx: String::new(), driver: String::new(), state: String::new(), ssid: String::new(), bssid: String::new(), channel: String::new(), security: String::new(), signal: String::new(), scan: Vec::new() };
+    let mut s = Status { rx: String::new(), driver: String::new(), state: String::new(), ssid: String::new(), bssid: String::new(), channel: String::new(), security: String::new(), signal: String::new(), scan: Vec::new(), refused: 0, wpa3: String::new() };
     let mut in_scan = false;
     for l in t.lines() {
         if in_scan {
@@ -131,7 +131,7 @@ fn get(dev: &str) -> Result<Status, i64> {
         if l.starts_with("scan results") { in_scan = true; continue; }
         if let Some((k, v)) = l.split_once(": ") {
             let v = v.trim().to_string();
-            match k { "driver" => s.driver = v, "state" => s.state = v, "ssid" => s.ssid = v, "bssid" => s.bssid = v, "channel" => s.channel = v, "security" => s.security = v, "signal" => s.signal = v, "rx" => s.rx = v, _ => {} }
+            match k { "driver" => s.driver = v, "state" => s.state = v, "ssid" => s.ssid = v, "bssid" => s.bssid = v, "channel" => s.channel = v, "security" => s.security = v, "signal" => s.signal = v, "rx" => s.rx = v, "refused" => s.refused = v.parse().unwrap_or(0), "wpa3" => s.wpa3 = v, _ => {} }
         }
     }
     s.scan.sort_by(|a, b| b.rssi.cmp(&a.rssi));
@@ -163,7 +163,7 @@ fn status(dev: &str) -> i32 {
             }
         }
     } else {
-        let st = match s.state.to_ascii_lowercase().as_str() { "scan" => "searching", "auth" => "authenticating", "assoc" => "associating", "handshake" => "WPA2 handshake", _ => "not connected" };
+        let st = match s.state.to_ascii_lowercase().as_str() { "scan" => "searching", "auth" => "authenticating", "assoc" => "associating", "handshake" => "handshake", _ => "not connected" };
         println!("  {}{}", st, if s.ssid.is_empty() { String::new() } else { format!(" ({})", s.ssid) });
         println!("  'wifi scan' lists networks, 'wifi connect <ssid>' joins one");
     }
@@ -344,7 +344,14 @@ fn connect_locked(dev: &str, ssid: &str, pass: Option<&str>, save: bool, dhcp: b
         }
     }
     let pass = pass.unwrap_or_default();
-    if !pass.is_empty() && (pass.len() < 8 || pass.len() > 64) { eprintln!("wifi: a WPA2 passphrase is 8-63 characters (or 64 hex digits)"); return 1; }
+    if let Ok(s) = get(dev) {
+        let mut l = s.scan.iter().filter(|n| n.ssid == ssid).peekable();
+        if !s.wpa3.is_empty() && l.peek().is_some() && l.all(|n| n.sec == "WPA3") {
+            eprintln!("wifi: '{}' only takes WPA3, which the driver of this card cannot do yet (a network set to WPA2/WPA3 works)", ssid);
+            return 1;
+        }
+    }
+    if !pass.is_empty() && (pass.len() < 8 || pass.len() > 64) { eprintln!("wifi: a passphrase is 8-63 characters (or 64 hex digits)"); return 1; }
     let mut d = Vec::new();
     d.extend_from_slice(ssid.as_bytes()); d.push(0); d.extend_from_slice(pass.as_bytes()); d.push(0);
     drop_addr(dev); // the old network's lease is not valid on the new one
@@ -354,13 +361,15 @@ fn connect_locked(dev: &str, ssid: &str, pass: Option<&str>, save: bool, dhcp: b
     let mut ok = false;
     let mut last = String::new();
     let (mut shaking, mut broke, mut now_in) = (0, 0, String::new());
-    // a full scan of both bands, authentication, association and the WPA2
+    // a full scan of both bands, authentication, association and the
     // handshake take well over 16 s on some adapters
     for _ in 0..90 {
         sys::sleep_ms(400);
         print!("."); tnu::io::flush();
         if let Ok(s) = get(dev) {
             if connected(&s) { ok = true; break; }
+            // the kernel has it from the network itself (once SAE has compared it, or twice without)
+            if s.refused >= 2 { last = String::from("refused"); break; }
             let st = s.state.to_ascii_lowercase();
             // remember the furthest step: after a few timeouts the state falls back to scan
             let rank = |x: &str| match x { "auth" => 1, "assoc" => 2, "handshake" => 3, _ => 0 };
@@ -376,7 +385,8 @@ fn connect_locked(dev: &str, ssid: &str, pass: Option<&str>, save: bool, dhcp: b
     if !ok {
         let why = match last.as_str() {
             "scan" => "network not found: out of range, or on a channel this adapter does not scan",
-            "handshake" => "WPA2 handshake failed: wrong passphrase?",
+            "refused" => "wrong passphrase",
+            "handshake" => "the handshake failed: wrong passphrase?",
             "auth" => "the access point did not answer the authentication",
             "assoc" => "the access point did not answer the association",
             _ => if pass.is_empty() { "no answer from the access point" } else { "wrong passphrase or no answer" },
@@ -434,7 +444,7 @@ fn saved() -> i32 {
     let n = saved_networks();
     if n.is_empty() { println!("No saved networks."); return 0; }
     println!("Saved networks (autoconnect {}):", if auto_enabled() { "on" } else { "off" });
-    for (k, p) in n { println!("  {:<32} {}", k, if p.is_empty() { "open" } else { "WPA2-PSK" }); }
+    for (k, p) in n { println!("  {:<32} {}", k, if p.is_empty() { "open" } else { "passphrase" }); }
     0
 }
 

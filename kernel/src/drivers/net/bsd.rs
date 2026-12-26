@@ -3,7 +3,7 @@
 //!
 //! Received frames come from the C side's softnet thread and go straight
 //! into the stack; the poll of the timer tick finds nothing here.
-use crate::net::{self, iface::{IfKind, Ifnet, NetDriver}, wlan::{Bss, State, Station, Vap}};
+use crate::net::{self, iface::{IfKind, Ifnet, NetDriver}, wlan::{Akm, Bss, Rsn, Seen, State, Station, Vap}};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -26,7 +26,7 @@ extern "C" {
     // compat/bsd/freetnu/if_wlan.c
     fn freetnu_wlan_state(fi: usize, n: *mut Node) -> c_int;
     fn freetnu_wlan_nodes(fi: usize, n: *mut Node, max: c_int) -> c_int;
-    fn freetnu_wlan_join(fi: usize, ssid: *const u8, len: usize, psk: *const u8);
+    fn freetnu_wlan_join(fi: usize, ssid: *const u8, len: usize, psk: *const u8, pt: *const u8, pass: *const u8, plen: usize);
     fn freetnu_wlan_leave(fi: usize);
     fn freetnu_wlan_count(fi: usize, i: c_int, name: *mut *const c_char, v: *mut u32) -> c_int;
     fn freetnu_wlan_scan(fi: usize) -> c_int;
@@ -38,29 +38,37 @@ struct Bsd { fi: usize, name: String, link: bool, wlan: bool }
 /// struct freetnu_wlan_node
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Node { bssid: [u8; 6], ssid_len: u8, ssid: [u8; 32], channel: u8, dbm: i8, rsn: u8, privacy: u8, pad: u8, intval: u16 }
-const NO_NODE: Node = Node { bssid: [0; 6], ssid_len: 0, ssid: [0; 32], channel: 0, dbm: 0, rsn: 0, privacy: 0, pad: 0, intval: 0 };
+struct Node { bssid: [u8; 6], ssid_len: u8, ssid: [u8; 32], channel: u8, dbm: i8, rsn: u8, privacy: u8, akm: u8, refused: u8, mfp: u8, intval: u16 }
+const NO_NODE: Node = Node { bssid: [0; 6], ssid_len: 0, ssid: [0; 32], channel: 0, dbm: 0, rsn: 0, privacy: 0, akm: 0, refused: 0, mfp: 0, intval: 0 };
 
 impl Node {
     fn bss(&self) -> Bss {
         let ssid = String::from_utf8_lossy(&self.ssid[..(self.ssid_len as usize).min(32)]).into_owned();
-        let other = if self.rsn & 2 != 0 { "" } else if self.rsn & 4 != 0 { "WPA3" } else if self.rsn & 1 != 0 { "WPA" } else { "" };
-        Bss { bssid: self.bssid, ssid, channel: self.channel, rssi: self.dbm, rsn: self.rsn & 2 != 0, other, privacy: self.privacy != 0, seen: net::now_ms(), beacon_int: self.intval }
+        let has = |bit: u8| self.rsn & bit != 0;
+        let other = if has(2 | 4) { "" } else if has(8) { "WPA2-EAP" } else if has(16) { "other" } else if has(1) { "WPA" } else { "" };
+        let sec = Rsn { psk: has(2), sae: has(4), eap: has(8), ..Rsn::default() };
+        Bss { bssid: self.bssid, ssid, channel: self.channel, rssi: self.dbm, rsn: has(2 | 4), other, privacy: self.privacy != 0, seen: net::now_ms(), beacon_int: self.intval, sec, ie: Vec::new(), rsnx: Vec::new() }
     }
 }
 
 impl Station for Bsd {
-    fn state(&self) -> (State, Option<Bss>) {
+    fn state(&self) -> Seen {
         let mut n = NO_NODE;
         let st = match unsafe { freetnu_wlan_state(self.fi, &mut n) } { 1 => State::Scan, 2 => State::Auth, 3 => State::Assoc, 4 => State::Run, 5 => State::Handshake, _ => State::Init };
-        (st, if n.intval != 0 { Some(n.bss()) } else { None })
+        let akm = match n.akm { 4 => Akm::Sae, 6 => Akm::Psk256, 2 => Akm::Psk, _ => Akm::Open };
+        Seen { state: st, bss: if n.intval != 0 { Some(n.bss()) } else { None }, akm, refused: n.refused as u32, wpa3: n.mfp != 0 }
     }
     fn nodes(&self) -> Vec<Bss> {
         let mut v = alloc::vec![NO_NODE; 128];
         let k = unsafe { freetnu_wlan_nodes(self.fi, v.as_mut_ptr(), v.len() as c_int) };
         v[..k.clamp(0, 128) as usize].iter().map(|n| n.bss()).collect()
     }
-    fn join(&mut self, ssid: &str, psk: Option<&[u8; 32]>) { unsafe { freetnu_wlan_join(self.fi, ssid.as_ptr(), ssid.len(), psk.map_or(core::ptr::null(), |p| p.as_ptr())) } }
+    fn join(&mut self, ssid: &str, psk: Option<&[u8; 32]>, pass: Option<&str>) {
+        let null = core::ptr::null();
+        let pass = pass.unwrap_or("");
+        let pt = if pass.is_empty() { None } else { net::wlan::sae::pt(pass.as_bytes(), ssid.as_bytes()) };
+        unsafe { freetnu_wlan_join(self.fi, ssid.as_ptr(), ssid.len(), psk.map_or(null, |p| p.as_ptr()), pt.as_ref().map_or(null, |p| p.as_ptr()), pass.as_ptr(), pass.len()) }
+    }
     fn leave(&mut self) { unsafe { freetnu_wlan_leave(self.fi) } }
     fn counters(&self) -> String {
         let mut s = String::new();

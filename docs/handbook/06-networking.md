@@ -23,9 +23,9 @@ On the desktop, click on the network in the panel. In a terminal:
 | `sudo wifi forget "NAME"` | delete a saved one |
 | `wifi hw` | which card, which driver, and what is wrong |
 
-Open networks and WPA2 with a password work, and networks in WPA2/WPA3 mixed
-mode. Networks with WPA3 only and those of companies and universities that ask
-for a user name (802.1X) do not work yet.
+Open networks and those with a password work, with WPA2 and with WPA3 (which
+some cards cannot do yet: `wifi` says so). Networks of companies and
+universities that ask for a user name (802.1X) do not work yet.
 
 Phones that share their connection over USB work like a network card.
 

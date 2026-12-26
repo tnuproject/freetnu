@@ -260,6 +260,38 @@ pub fn ccm_decrypt(key: &[u8; 16], nonce: &[u8; 13], aad: &[u8], data: &[u8]) ->
     Some(msg)
 }
 
+pub fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] { crate::drivers::block::aes::sha256(&parts.concat()) }
+
+pub fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    let mut k = [0u8; 64];
+    if key.len() > 64 { k[..32].copy_from_slice(&sha256_parts(&[key])); } else { k[..key.len()].copy_from_slice(key); }
+    let (mut i, mut o) = ([0x36u8; 64], [0x5cu8; 64]);
+    for n in 0..64 { i[n] ^= k[n]; o[n] ^= k[n]; }
+    sha256_parts(&[&o, &sha256_parts(&[&i, &parts.concat()])])
+}
+
+/// KDF-Hash-Length of 802.11-2020 12.7.1.7.2, with SHA-256.
+pub fn kdf_sha256(key: &[u8], label: &[u8], context: &[u8], out: &mut [u8]) {
+    let bits = (out.len() as u16 * 8).to_le_bytes();
+    for (n, c) in out.chunks_mut(32).enumerate() { c.copy_from_slice(&hmac_sha256(key, &[&(n as u16 + 1).to_le_bytes(), label, context, &bits])[..c.len()]); }
+}
+
+/// AES-128-CMAC (RFC 4493).
+pub fn cmac(key: &[u8; 16], parts: &[&[u8]]) -> [u8; 16] {
+    let aes = Aes128::new(key);
+    let twice = |b: [u8; 16]| { let v = u128::from_be_bytes(b); (v << 1 ^ if v >> 127 == 1 { 0x87 } else { 0 }).to_be_bytes() };
+    let mut k = [0u8; 16];
+    aes.encrypt(&mut k);
+    k = twice(k);
+    let mut m = parts.concat();
+    if m.is_empty() || m.len() % 16 != 0 { k = twice(k); m.push(0x80); while m.len() % 16 != 0 { m.push(0); } }
+    let last = m.len() - 16;
+    for n in 0..16 { m[last + n] ^= k[n]; }
+    let mut t = [0u8; 16];
+    for c in m.chunks(16) { for n in 0..16 { t[n] ^= c[n]; } aes.encrypt(&mut t); }
+    t
+}
+
 /// Known-answer self test (FIPS-197 and RFC 3394 vectors), run at boot.
 pub fn selftest() -> bool {
     let key: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
@@ -272,5 +304,10 @@ pub fn selftest() -> bool {
     let wrapped = [0x1F, 0xA6, 0x8B, 0x0A, 0x81, 0x12, 0xB4, 0x47, 0xAE, 0xF3, 0x4B, 0xD8, 0xFB, 0x5A, 0x7B, 0x82, 0x9D, 0x3E, 0x86, 0x23, 0x71, 0xD2, 0xCF, 0xE5];
     let ok3 = aes_unwrap(&key, &wrapped).map(|k| k == [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]).unwrap_or(false);
     let ok4 = sha1(b"abc")[..4] == [0xa9, 0x99, 0x3e, 0x36];
-    ok1 && ok2 && ok3 && ok4
+    // RFC 4493 (examples 1 and 3), RFC 4231 (test case 2)
+    let k = 0x2b7e151628aed2a6abf7158809cf4f3cu128.to_be_bytes();
+    let m = [0x6bc1bee22e409f96e93d7e117393172au128, 0xae2d8a571e03ac9c9eb76fac45af8e51, 0x30c81c46a35ce411e5fbc1191a0a52ef].map(|v| v.to_be_bytes()).concat();
+    let ok5 = u128::from_be_bytes(cmac(&k, &[])) == 0xbb1d6929e95937287fa37d129b756746 && u128::from_be_bytes(cmac(&k, &[&m[..7], &m[7..40]])) == 0xdfa66747de9ae63030ca32611497c827;
+    let ok6 = hmac_sha256(b"Jefe", &[b"what do ya want ", b"for nothing?"])[..8] == [0x5b, 0xdc, 0xc1, 0x46, 0xbf, 0x60, 0x75, 0x4e];
+    ok1 && ok2 && ok3 && ok4 && ok5 && ok6
 }

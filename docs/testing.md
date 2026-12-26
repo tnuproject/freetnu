@@ -169,7 +169,8 @@ The guest side is `tests/virtio/vtest.c` (static, built with `zig cc`).
   to the kernel log; `ktrace NAME:16,257` only those syscall numbers;
   `ktrace off` stops it. Read the result with `dmesg`.
 - `wlansim` on the kernel command line (boot menu: "WiFi test radio") gives
-  `wlan0` with simulated WPA2 and open access points; see `docs/wifi.md`.
+  `wlan0` with simulated open, WPA2 and WPA3 access points; see `docs/wifi.md`
+  and `tests/qemu/wifi.txt`.
 - `/proc/wlandevs`, `/proc/partitions`, `/proc/rootimage`, `/proc/pci` show
   what the drivers found.
 

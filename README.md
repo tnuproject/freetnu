@@ -276,7 +276,9 @@ are still simpler than Linux's:
   volumes made by `mkntfs`, not yet with a disk that Windows has used.
 - **Devices.** No headset microphones or file transfer over Bluetooth. USB audio
   is new and has not met a real headset yet.
-- **Wi-Fi.** WPA3 is missing, and so are the newest Realtek and Qualcomm chips.
+- **Wi-Fi.** The newest Realtek and Qualcomm chips have no driver. WPA3 works with
+  Intel's cards from Wi-Fi 5 on and Qualcomm's Wi-Fi 6 and 7, not with the others;
+  it was tested with a simulated radio only.
 - **Containers.** Podman runs, pulls and builds containers, for the administrator
   and for ordinary users. Limits of processor time and memory work for the
   administrator's only, there is no limit for disk traffic, and file data in memory
