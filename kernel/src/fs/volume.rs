@@ -173,7 +173,7 @@ pub fn automount(dev: usize) {
             // (not mounted: dropping it ends the volume)
             let mnt = super::mount::Mnt::volume(root, held, name, &source, super::mount::NOSUID | super::mount::NODEV);
             if super::vfs::mount_node(&target, mnt).is_ok() {
-                crate::klog!("usb: {} mounted on {} (safely remove with: umount {})", source, target, target);
+                crate::klog!("disk: {} mounted on {} (safely remove with: umount {})", source, target, target);
             }
         }
         Err(_) => { let _ = super::vfs::unlink(&target, true); }
@@ -194,7 +194,7 @@ pub fn device_gone(devs: &[usize]) {
     let targets: Vec<String> = super::vfs::MOUNTS.lock().iter().rev().filter(|m| m.mnt.vol().is_some_and(|v| gone.contains(&v))).map(|m| m.target.clone()).collect();
     for t in targets {
         let _ = super::vfs::umount(&t);
-        crate::klog!("usb: {} detached (device removed)", t);
+        crate::klog!("disk: {} detached (device removed)", t);
         if t.starts_with("/media/") { let _ = super::vfs::unlink(&t, true); }
     }
 }

@@ -81,5 +81,7 @@ of Qualcomm (QCA6174, QCA9377). A small USB adapter is the way out.
 
 ## Disks
 
-NVMe, SATA (AHCI), USB and VirtIO. Not RAID modes of the firmware, not SD card
-readers on PCI.
+NVMe, SATA (AHCI), eMMC, USB and VirtIO, and SD cards in readers on PCI. eMMC is
+the soldered storage of small laptops and mini PCs (`/dev/mmcblk0`), up to
+HS200. If it makes trouble, start with `mmc=hs` or `mmc=slow`. Not RAID modes of
+the firmware.

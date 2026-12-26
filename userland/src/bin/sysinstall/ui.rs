@@ -179,7 +179,7 @@ impl Ui {
         let mut items: Vec<(String, String)> = ds.iter().map(|d| (d.dev.clone(), format!("{:>7}  {} {}{}", util::human_size(d.bytes), d.kind, d.model, if d.reason.is_some() { "  (not usable)" } else { "" }))).collect();
         items.push(pair("Look again", "after a disk was connected"));
         items.push(pair("No disk", "preview: write the configuration to /mnt/target only"));
-        let text = if ds.is_empty() { "No disk was found. FreeTNU can be installed on NVMe, SATA (AHCI), USB and VirtIO disks. If the disk of this computer is missing, set the SATA mode to AHCI in the firmware setup and switch off RAID, Intel RST and VMD." } else { "Disk to install on. Everything on it will be erased." };
+        let text = if ds.is_empty() { "No disk was found. FreeTNU can be installed on NVMe, SATA (AHCI), eMMC, SD, USB and VirtIO disks. If the disk of this computer is missing, set the SATA mode to AHCI in the firmware setup and switch off RAID, Intel RST and VMD." } else { "Disk to install on. Everything on it will be erased." };
         // the first one that can be used, or the one that was chosen before
         let cur = if self.c.preview() { ds.len() + 1 } else { ds.iter().position(|d| d.dev == self.c.disk).or_else(|| ds.iter().position(|d| d.reason.is_none())).unwrap_or(0) };
         let Some(i) = self.t.menu("Disk", text, &items, cur) else { return Back };

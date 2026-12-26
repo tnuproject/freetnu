@@ -38,7 +38,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 | 📶 **Networking** | BSD-style TCP/IP stack (IPv4/IPv6, TCP with congestion control, DHCP, DNS, SNTP). OpenBSD's wireless stack with its 22 PCI and the USB Wi-Fi drivers, and all its PCI Ethernet drivers. NetworkManager D-Bus API for Plasma. |
 | 🔊 **Sound** | Intel HD Audio driver with a native ALSA interface: playback, microphone/line-in capture, controls, timers, headphone-jack switching. PipeWire, WirePlumber and `plasma-pa` on the desktop. |
 | 💻 **Laptops** | Battery percentage, time left and health, charge limit and power profiles (ASUS), sleep and lid settings in Plasma ([guide](docs/laptops.md)). ACPI AML interpreter: AC, lid, power button, Fn hotkeys, keyboard backlight. I2C HID precision touchpads (multitouch through libinput). Panel backlight for both LCD and OLED. |
-| 💾 **Storage** | NVMe, AHCI/SATA, USB mass storage (including behind hubs) and VirtIO disks. Journaled ext3/ext4 root filesystem with extents, a page cache, extended attributes and POSIX ACLs. USB sticks and external disks are mounted automatically. |
+| 💾 **Storage** | NVMe, AHCI/SATA, eMMC and SD cards, USB mass storage (including behind hubs) and VirtIO disks. Journaled ext3/ext4 root filesystem with extents, a page cache, extended attributes and POSIX ACLs. USB sticks and external disks are mounted automatically. |
 | ⚙️ **SMP** | All CPUs run programs in parallel; USB and network interrupts arrive through PCI MSI/MSI-X. |
 | 📦 **Packages and updates** | `tpkg` with Ed25519-signed repositories ([universev2](https://github.com/tnuproject/universev2), 1380+ packages: Visual Studio Code (VSCodium), GCC, Rust/Cargo, OpenJDK 21/25, VLC, mpv, Prism Launcher, a PaperMC server, nginx, Apache, MariaDB, PostgreSQL, Redis, OpenSSH…). Signed OTA updates with snapshots and rollback (`tnu-update`, `tnusnap`). `.tpkg` files and AppImages open with a double click or as `./NAME`. |
 
@@ -66,7 +66,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
    sudo wifi scan
    sudo wifi connect "MyNetwork"     # asks for the passphrase, remembered for autoconnect
    ```
-5. **Install to a disk** (NVMe, SATA, or a virtual machine's VirtIO disk). The installer creates a GPT, an ESP and
+5. **Install to a disk** (NVMe, SATA, eMMC, or a virtual machine's VirtIO disk). The installer creates a GPT, an ESP and
    an ext4-extent root partition (with the ext3 journal).
    ```bash
    sudo sysinstall
@@ -107,7 +107,7 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 | **Firmware** | BIOS and UEFI (Limine). ACPI: poweroff, reboot, AML namespace, EC queries. |
 | **Graphics** | Native resolution through the firmware framebuffer, drawn by the CPU (Mesa llvmpipe/lavapipe). The kde-desktop edition also has the Intel (i915), Radeon and AMDGPU kernel drivers, from OpenBSD's port of Linux's: they are **new and not tested on real hardware yet**. If one hangs, or nobody logs in after its first start, the next boot leaves it off; *Safe graphics* in the boot menu does too. For NVIDIA GPUs from Turing (GTX 16, RTX 20) on there are NVIDIA's open kernel modules, installed by invidio together with NVIDIA's libraries: they load and look for the card in a simulation, and have **never run on a real one**; drawing on the laptop's panel through them (PRIME) is not there yet. See [invidio](https://github.com/tnuproject/invidio). |
 | **Backlight** | Intel PCH PWM (LCD) and eDP AUX DPCD (OLED). ACPI `_BCM` and brightness hotkeys. |
-| **Storage** | NVMe, AHCI (SATA SSD/HDD), USB mass storage (bulk-only SCSI), virtio-blk and virtio-scsi disks. GPT and MBR partitions. |
+| **Storage** | NVMe, AHCI (SATA SSD/HDD), eMMC (up to HS200) and SD card readers on PCI, USB mass storage (bulk-only SCSI), virtio-blk and virtio-scsi disks. GPT and MBR partitions. |
 | **Filesystems** | ext3/ext4 root (JBD2 journal, extents, htree directories, page cache for large files, xattrs and POSIX ACLs). FAT12/16/32 and exFAT volumes read-write with long names; ext2/ext3/ext4 and NTFS volumes (USB disks, other partitions) read-write. Swap on partitions and files. |
 | **USB** | xHCI (USB 2/3, MSI-X), hubs at any depth, HID boot keyboards and mice, mass storage, hot-plug. Every other device is reachable from user space through usbfs (`/dev/bus/usb`, libusb): fingerprint readers (libfprint/fprintd), `lsusb`, pyusb… |
 | **USB audio** | Headsets, microphones, speakers and converters (USB audio class 1 and 2), each as a sound card of its own, with their volume buttons. Tested with a simulated device, not with real ones yet. |
@@ -162,7 +162,7 @@ flowchart TB
 | `tnu-update` | Signed OTA system updates from GitHub releases, with rollback and history |
 | `tnusnap` | System snapshots, backups and rollback |
 | `man`, `apropos` | A manual page for every command, file format and concept of the system |
-| `sysinstall` | Text menus and [unattended installation](docs/install.md) on NVMe, SATA, USB and VirtIO disks |
+| `sysinstall` | Text menus and [unattended installation](docs/install.md) on NVMe, SATA, eMMC, USB and VirtIO disks |
 | `wifi` | `scan`, `connect`, `status`, saved networks, autoconnect at boot |
 | `invidio` | (package, preinstalled on kde-desktop) GPU report, driver choice (`drivers`, `setup`, `check`), Mesa/Vulkan install, backlight, discrete GPU power |
 | `tuxjail` | Linux subsystems (Alpine, Ubuntu), with `export` of their programs to the main system |
@@ -190,7 +190,8 @@ sudo mount -t vfat -o uid=1000 /dev/sdb1 /mnt   # manual mount (FAT read-write, 
 | `init=/bin/tsh` | Rescue shell |
 | `noxhci` | Skip the native USB driver (safe mode) |
 | `gfx=safe` | Load no GPU driver: the display stays on the firmware framebuffer with software rendering (`nomodeset` means the same) |
-| `nodisk` | Skip the disk drivers (AHCI, NVMe, VirtIO) |
+| `nodisk` | Skip the disk drivers (AHCI, NVMe, eMMC, VirtIO) |
+| `mmc=hs`, `mmc=slow`, `mmc=off` | eMMC and SD: never HS200, below 26 MHz, not at all |
 | `acpi.aml=0` | Do not run the ACPI AML interpreter |
 | `noautomount` | Do not mount USB sticks automatically |
 | `snd.debug=1` | Log every ALSA ioctl (see `dmesg -E`) |

@@ -289,7 +289,17 @@ Do not convert a root partition in the format of FreeTNU 0.2 to ext3.
 Leave the frequency of the processor to the firmware
 .Pq no Intel HWP .
 .It Cm nodisk
-Do not start the AHCI and NVMe drivers.
+Do not start the AHCI, NVMe and eMMC drivers.
+.It Cm mmc Ns = Ns Cm hs | slow | off
+How fast eMMC storage and SD cards may go:
+.Cm hs
+never uses HS200,
+.Cm slow
+stays below 26 MHz,
+.Cm off
+leaves the controllers alone.
+Without it the driver finds the fastest speed that works, and steps down by
+itself after transfer errors.
 .It Cm nomouse
 Do not enable the PS/2 mouse port.
 .It Cm nomsi
