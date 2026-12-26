@@ -279,9 +279,8 @@ are still simpler than Linux's:
   Intel's cards from Wi-Fi 5 on and Qualcomm's Wi-Fi 6 and 7, not with the others;
   it was tested with a simulated radio only.
 - **Containers.** Podman runs, pulls and builds containers, for the administrator
-  and for ordinary users. Limits of processor time and memory work for the
-  administrator's only, there is no limit for disk traffic, and file data in memory
-  is not counted. Docker has not been tried.
+  and for ordinary users, with limits of memory, processors, processes and disk
+  traffic. Docker works for the administrator; Kubernetes has not been tried.
 - **Untested hardware paths.** These are tested in QEMU and only partly on the
   reference laptop: HDA codecs other than QEMU's, touchpads, and other vendors'
   ACPI quirks. Please report problems with the file that `sudo tnu-report`
