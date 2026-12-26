@@ -105,15 +105,23 @@ pub fn resolve_at(dirfd: i64, path: &str, follow: bool) -> Result<At, i64> {
         }
     }
     if follow && view.is_none() { if let Some(at) = exe_link(&virt)? { return Ok(at); } }
-    // a descriptor from a namespace, by its name in /proc: an ordinary task
-    // cannot follow that link by its text
-    let (start, path) = match virt.strip_prefix("/proc/self/fd/").map(|r| r.split_once('/').unwrap_or((r, ""))) {
+    // the root or the working directory of a task that has a place of its own,
+    // and a descriptor from a namespace, by their names in /proc: an ordinary
+    // task cannot follow those links by their text
+    let place = match virt.strip_prefix("/proc/").and_then(|r| r.split_once('/')) {
+        Some((who, rest)) if view.is_none() && start.is_none() => {
+            let (name, rest) = rest.split_once('/').unwrap_or((rest, ""));
+            if (name == "root" || name == "cwd") && (follow || !rest.is_empty() || path.ends_with('/')) { mount::place_of(who, 0, name)?.map(|p| (Some(p), String::from(if rest.is_empty() { "." } else { rest }))) } else { None }
+        }
+        _ => None,
+    };
+    let (start, path) = if let Some(p) = place { p } else { match virt.strip_prefix("/proc/self/fd/").map(|r| r.split_once('/').unwrap_or((r, ""))) {
         Some((n, rest)) if view.is_none() && (follow || !rest.is_empty()) => match n.parse().ok().and_then(|n| get_fd(n).ok()).filter(|f| f.lock().at.is_some()) {
             Some(f) => (mount::file_pos(&f), String::from(rest)),
             None => (start, String::from(path)),
         },
         _ => (start, String::from(path)),
-    };
+    } };
     let path = path.as_str();
     let dotted = matches!(path.trim_end_matches('/').rsplit('/').next(), Some("." | ".."));
     if view.is_none() && start.is_none() && !vfs::restricted() {
