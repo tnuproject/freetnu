@@ -120,6 +120,7 @@ fn link_body(i: &Ifnet, counters: bool) -> Vec<u8> {
         let mut info = Vec::new();
         let mut z = k.as_bytes().to_vec(); z.push(0);
         attr(&mut info, 1, &z);
+        if let Some(d) = i.driver.made_of() { attr(&mut info, 2, &d); }
         if i.master != 0 { attr(&mut info, 4, b"bridge\0"); }
         attr(&mut b, 18, &info);
     }
@@ -419,6 +420,18 @@ fn get(n: &mut NetState, ty: u16, flags: u16, b: &[u8], out: &mut Vec<(u16, Vec<
             }
             out.push((NEWROUTE, r));
         }
+        GETNEIGH if fam == 7 => {
+            for (idx, master, mac, ip, always) in n.fdb_all() {
+                let mut x = alloc::vec![7u8, 0, 0, 0];
+                x.extend_from_slice(&idx.to_le_bytes());
+                x.extend_from_slice(&(if always { 0x80u16 } else { 2 }).to_le_bytes()); // permanent, reachable
+                x.extend_from_slice(&[if ip.is_some() { 2 } else { 4 }, 0]); // self, master
+                attr(&mut x, 2, &mac);
+                match ip { Some(super::addr::IpAddr::V4(a)) => attr(&mut x, 1, &a), Some(super::addr::IpAddr::V6(a)) => attr(&mut x, 1, &a), None => {} }
+                if master != 0 { attr32(&mut x, 9, master); }
+                out.push((NEWNEIGH, x));
+            }
+        }
         GETNEIGH => { let only = get32(b, 4); for x in neighbours(n, fam) { if only == 0 || get32(&x, 4) == only { out.push((NEWNEIGH, x)); } } }
         GETRULE => {
             // the rules every system starts with: local, main, default
@@ -494,6 +507,31 @@ fn create(n: &mut NetState, b: &[u8], to: &Named) -> Result<(), i64> {
             let second = match name(n, &pb[16..]) { Ok(s) => s, Err(e) => { n.remove(one); return Err(e); } };
             let two = n.attach(new(&second, y));
             made(n, two, pb, to).and_then(|_| made(n, one, b, to)).inspect_err(|_| { n.remove(one); n.remove(two); })
+        }
+        "vlan" | "macvlan" | "vxlan" => {
+            use super::addr::IpAddr;
+            let d = find(info, 2).unwrap_or(&[]);
+            let be16 = |ty| find(d, ty).and_then(|v| v.get(..2)).map(|v| u16::from_be_bytes([v[0], v[1]]));
+            let ip = |v4, v6| match (find(d, v4).map(<[u8; 4]>::try_from), find(d, v6).map(<[u8; 16]>::try_from)) { (Some(Ok(a)), _) => Some(IpAddr::V4(a)), (_, Some(Ok(a))) => Some(IpAddr::V6(a)), _ => None };
+            let byte = |ty, or| find(d, ty).and_then(|v| v.first().copied()).unwrap_or(or);
+            let (link, kind, on) = match kind {
+                "vlan" => {
+                    let id = find(d, 1).and_then(|v| v.get(..2)).map(|v| u16::from_le_bytes([v[0], v[1]])).filter(|i| (1..4095).contains(i)).ok_or(EINVAL)?;
+                    let tag = be16(5).unwrap_or(0x8100);
+                    if !matches!(tag, 0x8100 | 0x88a8) { return Err(EINVAL); }
+                    (find32(a, 5).filter(|l| *l != 0).ok_or(EINVAL)?, "vlan", virt::On::Vlan(id, tag.to_be_bytes()))
+                }
+                "macvlan" => { let mode = find32(d, 1).unwrap_or(2); (find32(a, 5).filter(|l| *l != 0).ok_or(EINVAL)?, "macvlan", virt::On::Macvlan(mode == 4, mode)) }
+                _ => {
+                    let vni = find32(d, 1).filter(|v| *v < 1 << 24).ok_or(EINVAL)?;
+                    let far = virt::Far { vni, port: be16(15).filter(|p| *p != 0).unwrap_or(8472), local: ip(4, 17).unwrap_or(IpAddr::V4([0; 4])), ttl: byte(5, 0), learn: byte(7, 1) != 0,
+                        all: ip(2, 16).filter(|a| !a.is_unspecified()).into_iter().collect(), at: Default::default() };
+                    (find32(d, 3).unwrap_or(0), "vxlan", virt::On::Vxlan(spin::Mutex::new(far)))
+                }
+            };
+            let i = n.stack(&first, link, kind, on)?;
+            let idx = n.attach(i);
+            made(n, idx, b, to)
         }
         _ => Err(EOPNOTSUPP),
     }
@@ -639,6 +677,11 @@ fn set(n: &mut NetState, ty: u16, flags: u16, b: &[u8], to: &Named) -> Result<()
             let (fam, idx) = (b[0], get32(b, 4));
             n.ifp(idx).ok_or(ENODEV)?;
             let a = b.get(12..).ok_or(EINVAL)?;
+            if fam == 7 {
+                let mac: [u8; 6] = find(a, 2).ok_or(EINVAL)?.try_into().map_err(|_| EINVAL)?;
+                let ip = match find(a, 1) { Some(x) if x.len() == 4 => Some(super::addr::IpAddr::V4(v4(x)?)), Some(x) => Some(super::addr::IpAddr::V6(v6(x)?)), None => None };
+                return n.fdb(idx, mac, ip, ty == NEWNEIGH, flags & 0x800 != 0);
+            }
             if fam != 2 { return Err(EOPNOTSUPP); }
             let ip = v4(find(a, 1).ok_or(EINVAL)?)?;
             let had = n.arp.entries.iter().any(|e| e.ifindex == idx && e.ip == ip);

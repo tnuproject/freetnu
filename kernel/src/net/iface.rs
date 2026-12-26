@@ -45,6 +45,12 @@ pub trait NetDriver: Send {
     fn gone(&self) -> bool { false }
     /// The number of the interface at the other end.
     fn peer(&self) -> u32 { 0 }
+    /// What it is made of (IFLA_INFO_DATA).
+    fn made_of(&self) -> Option<Vec<u8>> { None }
+    /// The address it uses, for one that shares a cable with others.
+    fn address(&mut self, _mac: [u8; 6]) {}
+    /// Where a VXLAN sends what is for whom.
+    fn far(&self) -> Option<&spin::Mutex<super::virt::Far>> { None }
     fn set_index(&mut self, _index: u32) {}
 }
 
@@ -183,6 +189,7 @@ impl NetState {
         if i.mac == mac { return false; }
         let (old, new) = (addr::link_local(&i.mac), addr::link_local(&mac));
         i.mac = mac;
+        i.driver.address(mac);
         if i.driver.virt().is_none() { crate::klog!("{}: ether {}", i.name, addr::fmt_mac(&mac)); }
         for a in i.v6.iter_mut().filter(|a| a.addr == old) { a.addr = new; }
         if i.flags & IFF_UP != 0 { i.rs_sent = 0; i.rs_next = super::now_ms() + 50; }

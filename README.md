@@ -281,7 +281,7 @@ are still simpler than Linux's:
 - **Containers.** Podman runs, pulls and builds containers, for the administrator
   and for ordinary users. Limits of processor time and memory work for the
   administrator's only, there is no limit for disk traffic, and file data in memory
-  is not counted. Docker has not been tried. No VLANs or VXLAN between machines.
+  is not counted. Docker has not been tried.
 - **Untested hardware paths.** These are tested in QEMU and only partly on the
   reference laptop: HDA codecs other than QEMU's, touchpads, and other vendors'
   ACPI quirks. Please report problems with the file that `sudo tnu-report`

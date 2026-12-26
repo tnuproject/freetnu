@@ -16,6 +16,7 @@ pub fn input(n: &mut NetState, idx: u32, src: &IpAddr, dst: &IpAddr, seg: &[u8],
     if (ck != 0 || src.is_v6()) && pseudo_checksum(src, dst, 17, seg) != 0 { return; }
     let data = &seg[8..];
     let mcast = dst.is_multicast() || dst.is_broadcast() || matches!(dst, IpAddr::V4(d) if n.is_bcast4(idx, d));
+    if n.vxlan_input(dport, src, data) { return; }
     // candidate sockets, scored by specificity
     let mut best: Option<(usize, u32)> = None;
     let mut all = Vec::new();
