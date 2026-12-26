@@ -140,7 +140,7 @@ pub fn probe() {
             }
         }
     }
-    if f.lid.is_some() || !f.buttons.is_empty() || f.atk.is_some() || !f.video.is_empty() {
+    if f.lid.is_some() || !f.buttons.is_empty() || f.atk.is_some() || !f.video.is_empty() || super::acpi::power_button() {
         input::register(input::BUTTONS);
         if let Some(l) = &f.lid { if let Some(v) = aml::eval_int(&format!("{}._LID", l)) { input::switch(input::SW_LID, v == 0); } }
     }
