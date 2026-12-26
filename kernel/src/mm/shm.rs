@@ -15,7 +15,9 @@
 //! use are in memory, so a file can be much larger than RAM.
 use super::{phys_to_virt, pmm, PAGE_SIZE};
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
+use crate::cgroup::Data;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use spin::Mutex;
 
@@ -72,7 +74,23 @@ struct Pager {
     next: u64,
 }
 
-struct Inner { frames: BTreeMap<u64, u64>, size: u64, pager: Option<Pager> }
+struct Inner { frames: BTreeMap<u64, u64>, size: u64, pager: Option<Pager>, bill: Bill }
+
+/// The control group that pays for the pages (the first that had one of them
+/// brought), and for how many.
+struct Bill { who: Option<Arc<Data>>, n: u64 }
+impl Bill {
+    fn came(&mut self, f: u64, paged: bool) {
+        if self.who.is_none() { self.who = crate::cgroup::data(); }
+        if let Some(w) = &self.who { pmm::set_data(f, true); self.n += 1; w.add(paged, 1); }
+    }
+    fn went(&mut self, paged: bool, n: usize) {
+        let n = (n as u64).min(self.n);
+        if let Some(w) = &self.who { self.n -= n; w.add(paged, -(n as i64)); }
+    }
+}
+impl Bill { /** pages of a file on a disk now, or no more */ fn moved(&self, paged: bool) { if let Some(w) = &self.who { w.add(!paged, -(self.n as i64)); w.add(paged, self.n as i64); } } }
+fn let_go(f: u64) { pmm::set_data(f, false); pmm::free(f); }
 
 impl Inner {
     fn set_dirty(&mut self, idx: u64) {
@@ -92,7 +110,7 @@ enum For {
 }
 
 impl ShmObj {
-    pub fn new(size: u64) -> ShmObj { ShmObj { seals: core::sync::atomic::AtomicU32::new(NO_SEALS), inner: Mutex::new(Inner { frames: BTreeMap::new(), size, pager: None }) } }
+    pub fn new(size: u64) -> ShmObj { ShmObj { seals: core::sync::atomic::AtomicU32::new(NO_SEALS), inner: Mutex::new(Inner { frames: BTreeMap::new(), size, pager: None, bill: Bill { who: None, n: 0 } }) } }
 
     pub fn from_bytes(data: &[u8]) -> Option<ShmObj> {
         let o = ShmObj::new(0);
@@ -187,7 +205,7 @@ impl ShmObj {
             })
         };
         let mut g = self.inner.lock();
-        let Inner { frames, pager, .. } = &mut *g;
+        let Inner { frames, pager, bill, .. } = &mut *g;
         let same = ok && pager.as_ref().is_some_and(|p| p.key == key && p.turn == turn && p.disk_valid == valid);
         if !same { for f in fresh { pmm::free(f); } return false; }
         let p = pager.as_mut().unwrap();
@@ -200,6 +218,7 @@ impl ShmObj {
             let v = valid.saturating_sub(i * PAGE_SIZE).min(PAGE_SIZE) as usize;
             if v < PAGE_SIZE as usize { unsafe { core::ptr::write_bytes(phys_to_virt(f).add(v), 0, PAGE_SIZE as usize - v); } }
             frames.insert(i, f);
+            bill.came(f, true);
             CACHED.fetch_add(1, Ordering::Relaxed);
         }
         true
@@ -231,10 +250,11 @@ impl ShmObj {
     /// first use. `None` when memory is exhausted or the read fails.
     fn frame_locked(g: &mut Inner, idx: u64, why: For, around: bool) -> Option<u64> {
         if let Some(&f) = g.frames.get(&idx) { return Some(f); }
-        let Inner { frames, size, pager } = g;
+        let Inner { frames, size, pager, bill } = g;
         let Some(p) = pager else {
             let f = Self::new_frame(why)?;
             frames.insert(idx, f);
+            bill.came(f, false);
             return Some(f);
         };
         p.used = crate::arch::pit::uptime_ms();
@@ -242,6 +262,7 @@ impl ShmObj {
         if p.key == 0 || start >= p.disk_valid {
             let f = Self::new_frame(why)?;
             frames.insert(idx, f);
+            bill.came(f, true);
             CACHED.fetch_add(1, Ordering::Relaxed);
             return Some(f);
         }
@@ -269,6 +290,7 @@ impl ShmObj {
             let valid = p.disk_valid.saturating_sub(s).min(PAGE_SIZE) as usize;
             pg[valid..].fill(0);
             frames.insert(from + k, f);
+            bill.came(f, true);
             CACHED.fetch_add(1, Ordering::Relaxed);
         }
         Some(first)
@@ -384,9 +406,11 @@ impl ShmObj {
         let keep = (size + PAGE_SIZE - 1) / PAGE_SIZE;
         if size < g.size {
             let gone: Vec<u64> = g.frames.range(keep..).map(|(&i, _)| i).collect();
+            let paged = g.pager.is_some();
+            g.bill.went(paged, gone.len());
             for i in gone {
                 let f = g.frames.remove(&i).unwrap();
-                pmm::free(f);
+                let_go(f);
                 if let Some(p) = &mut g.pager {
                     CACHED.fetch_sub(1, Ordering::Relaxed);
                     if p.dirty.remove(&i) && !p.local { DIRTY.fetch_sub(1, Ordering::Relaxed); }
@@ -480,13 +504,17 @@ impl ShmObj {
                 from = i + 1;
                 if !p.dirty.contains(&i) && !pmm::is_shared(f) { gone[k] = i; k += 1; }
             }
-            for i in &gone[..k] { if let Some(f) = g.frames.remove(i) { pmm::free(f); } }
+            for i in &gone[..k] { if let Some(f) = g.frames.remove(i) { let_go(f); } }
             n += k;
             if k < gone.len() { break; }
         }
         CACHED.fetch_sub(n, Ordering::Relaxed);
+        g.bill.went(true, n);
         n
     }
+
+    /// Does one of these pay for it?
+    pub fn paid_by(&self, who: &[Arc<Data>]) -> bool { self.inner.try_lock().is_some_and(|g| g.bill.who.as_ref().is_some_and(|w| w.now().is_some_and(|w| who.iter().any(|x| Arc::ptr_eq(x, &w))))) }
 
     /// Bytes of the object in memory, and when it was last used.
     pub fn resident(&self) -> (usize, u64) {
@@ -503,6 +531,7 @@ impl ShmObj {
         for i in 0..pages { if Self::frame_locked(&mut g, i, For::Data, false).is_none() { return false; } }
         let p = g.pager.take().unwrap();
         CACHED.fetch_sub(g.frames.len(), Ordering::Relaxed);
+        g.bill.moved(false);
         if !p.local { DIRTY.fetch_sub(p.dirty.len(), Ordering::Relaxed); }
         true
     }
@@ -514,6 +543,7 @@ impl ShmObj {
         if g.pager.is_some() { return; }
         let dirty: BTreeSet<u64> = g.frames.keys().copied().collect();
         CACHED.fetch_add(g.frames.len(), Ordering::Relaxed);
+        g.bill.moved(true);
         DIRTY.fetch_add(dirty.len(), Ordering::Relaxed);
         g.pager = Some(Pager { load, place: Some(place), turn: 0, key: 0, dirty, disk_valid: 0, size_dirty: true, local: false, used: crate::arch::pit::uptime_ms(), next: 0 });
     }
@@ -522,7 +552,8 @@ impl ShmObj {
 impl Drop for ShmObj {
     fn drop(&mut self) {
         let g = self.inner.get_mut();
-        for &f in g.frames.values() { pmm::free(f); }
+        g.bill.went(g.pager.is_some(), usize::MAX);
+        for &f in g.frames.values() { let_go(f); }
         if let Some(p) = &g.pager {
             CACHED.fetch_sub(g.frames.len(), Ordering::Relaxed);
             if !p.local { DIRTY.fetch_sub(p.dirty.len(), Ordering::Relaxed); }

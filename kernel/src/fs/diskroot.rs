@@ -40,6 +40,9 @@ static PAGED: Mutex<Vec<Weak<ShmObj>>> = Mutex::new(Vec::new());
 pub struct Disk {
     /// `Inner::vol` of its nodes: 0 is the installed root
     pub id: u16,
+    /// the block device it is on, and its number
+    dev: usize,
+    num: u64,
     special: bool,
     fs: Mutex<Box<dyn DiskFs>>,
     root: Mutex<Option<Arc<Node>>>,
@@ -289,6 +292,28 @@ pub fn reclaim_pages(max: usize) -> usize {
     }
     freed
 }
+
+/// The same for what these control groups pay for. `hard`: what has changed is
+/// written first (nothing is held).
+pub fn reclaim_of(who: &[Arc<crate::cgroup::Data>], max: usize, hard: bool) -> usize {
+    let mut objs: Vec<(u64, Arc<ShmObj>)> = PAGED.lock().iter().filter_map(|w| w.upgrade()).filter(|o| o.paid_by(who)).map(|o| (o.resident().1, o)).collect();
+    objs.sort_by_key(|(u, _)| *u);
+    let mut freed = 0;
+    for (_, o) in objs {
+        if freed >= max { break; }
+        if hard && o.has_dirty() { sync_object(&o); }
+        freed += o.evict(max - freed);
+    }
+    freed
+}
+
+/// The device a file is on.
+pub fn device_of(n: &Node) -> Option<usize> {
+    let vol = { let g = n.inner.lock(); if !g.on_disk { return None; } g.vol };
+    disk(vol).map(|d| d.dev)
+}
+/// The number of the device a file is on (st_dev), if it is on one.
+pub fn number_of(vol: u16) -> Option<u64> { disk(vol).map(|d| d.num) }
 
 /// Is there less than twice what `short` asks for?
 fn tight() -> bool { let (total, free) = crate::mm::pmm::stats(); free < total / 16 + (32 << 8) }
@@ -879,7 +904,8 @@ pub fn open(id: u16, mut fs: Box<dyn DiskFs>) -> Result<(Arc<Disk>, Arc<Node>), 
     let icache = Mutex::new(BTreeMap::new());
     let ino = fs.root();
     let root = node_for(id, &icache, fs.as_mut(), ino)?;
-    let d = Arc::new(Disk { id, special: fs.special(), fs: Mutex::new(fs), root: Mutex::new(Some(root.clone())), icache, orphans: Mutex::new(Vec::new()),
+    let dev = fs.dev();
+    let d = Arc::new(Disk { id, dev, num: block::rdev(dev), special: fs.special(), fs: Mutex::new(fs), root: Mutex::new(Some(root.clone())), icache, orphans: Mutex::new(Vec::new()),
         free_inos: Mutex::new(Vec::new()), hidden: Mutex::new(BTreeMap::new()), broken: Mutex::new(BTreeSet::new()),
         saved_gen: AtomicU64::new(super::persist::GEN.load(Ordering::Relaxed)), last_err: AtomicU64::new(0), loose: core::sync::atomic::AtomicBool::new(false), up: Mutex::new(BTreeMap::new()), sync: Mutex::new(()), icache_max: core::sync::atomic::AtomicUsize::new(1024) });
     DISKS.lock().push(d.clone());

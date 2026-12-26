@@ -247,7 +247,10 @@ fn show(b: usize) { let d = BLKS.lock().get(b).map(|x| x.disk); if let Some(d) =
 pub fn rotates(b: usize) -> bool { !dm::is(b) && info(b).is_some_and(|i| disk(i.disk).e.lock().dev.model().contains(" rpm)")) }
 
 /// The block device with this number.
-fn by_number(major: u32, minor: u32) -> Option<usize> { BLKS.lock().iter().position(|b| b.major == major && b.minor == minor && b.count != 0) }
+/// The disk that `b` is a part of.
+pub fn whole(b: usize) -> usize { let l = BLKS.lock(); let Some(d) = l.get(b).map(|x| x.disk) else { return b }; if dm::is(b) { return b; } l.iter().position(|x| x.disk == d && x.part == 0).unwrap_or(b) }
+
+pub fn by_number(major: u32, minor: u32) -> Option<usize> { BLKS.lock().iter().position(|b| b.major == major && b.minor == minor && b.count != 0) }
 
 /// A disk went away (USB unplug): drop its device nodes; I/O to it fails.
 pub fn remove_disk(d: usize) {
@@ -471,6 +474,7 @@ pub fn read(b: usize, off: u64, buf: &mut [u8]) -> i64 {
     let ss = i.ss as u64;
     let chunk = 256 * 1024usize;
     let mut done = 0usize;
+    crate::cgroup::io(b, false, len as u64);
     while done < len {
         let pos = off + done as u64;
         let lba = pos / ss;
@@ -499,6 +503,7 @@ pub fn read_unlocked(b: usize, runs: &[(usize, u64, usize)], before: &mut dyn Fn
     let ss = i.ss as u64;
     if runs.iter().any(|r| r.1 % ss != 0 || r.2 as u64 % ss != 0 || r.1 + r.2 as u64 > i.count * ss) { return false; }
     let d = disk(i.disk);
+    crate::cgroup::io(b, false, runs.iter().map(|r| r.2 as u64).sum());
     crate::arch::smp::unlocked(|| {
         before();
         // (for each piece anew: somebody with the kernel lock may wait for it)

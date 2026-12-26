@@ -74,6 +74,8 @@ pub struct PerCpu {
     pub wants: bool,
     /// a task of real time runs here: it does not queue for the kernel lock
     pub hurry: bool,
+    /// the control group of the task that runs (0: the top one, or none)
+    pub group: u16,
 }
 const _: () = assert!(core::mem::offset_of!(PerCpu, bsd_curproc) == 120);
 
@@ -81,7 +83,7 @@ const fn blank() -> PerCpu {
     PerCpu {
         kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), slice_start: AtomicU32::new(0), slice_us: 0, slice_len: 10,
         cr3: AtomicU64::new(0), flush: AtomicU32::new(0), flushed: AtomicU32::new(0), empty: AtomicBool::new(false), park: AtomicBool::new(false), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
-        idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0), timer_irqs: AtomicU64::new(0), calls: AtomicU64::new(0), why: 0, since: 0, lazy: false, wants: false, hurry: false,
+        idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0), timer_irqs: AtomicU64::new(0), calls: AtomicU64::new(0), why: 0, since: 0, lazy: false, wants: false, hurry: false, group: 0,
         tickless_since: AtomicU64::new(0), ldt_want: AtomicU64::new(0), in_irq: 0, bsd_curproc: 0, bkl_turn: AtomicU32::new(0),
     }
 }

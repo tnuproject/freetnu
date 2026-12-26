@@ -1383,6 +1383,7 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
         // nothing to run: this CPU's idle context, in the kernel address space
         c.current.store(0, Ordering::Release);
         c.hurry = false;
+        c.group = 0;
         c.bsd_curproc = 0;
         let k = paging::kernel_pml4();
         if crate::arch::cpu::read_cr3() & !0xfff != k { unsafe { crate::arch::cpu::write_cr3(k); } }
@@ -1401,6 +1402,7 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
     p.home = me;
     c.slice_len = slice(p);
     c.hurry = level(p) > 0;
+    c.group = p.cgroup;
     crate::arch::smp::go_busy();
     c.current.store(next, Ordering::Release);
     c.bsd_curproc = p.bsd.ptr();

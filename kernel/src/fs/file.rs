@@ -407,6 +407,12 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
 pub fn write(f: &FileRef, data: &[u8]) -> Io {
     let r = write_file(f, data);
     if !matches!(r, Io::Done(n) if n == data.len() as i64) { f.lock().wr_seq += 1; }
+    // the disk writes it later, but it is this program that wants it written
+    if let Io::Done(n) = r {
+        if n > 0 && crate::arch::smp::this().group != 0 {
+            if let Some(d) = node_of(f).and_then(|n| super::diskroot::device_of(&n)) { crate::cgroup::io(d, true, n as u64); }
+        }
+    }
     r
 }
 
