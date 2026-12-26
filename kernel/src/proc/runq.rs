@@ -25,6 +25,8 @@ pub struct Runq {
     on: Vec<u32>,
     /// those of them that can run now, sorted by pid
     pub ready: Vec<u32>,
+    /// those of them that go before all others (`level`)
+    pub first: Vec<u32>,
     /// by counter: who waits for the objects behind it
     waiters: Vec<Vec<u32>>,
     timed: Vec<u32>,
@@ -40,7 +42,7 @@ pub struct Runq {
 }
 
 /// Taken after PROCS.
-pub static RUNQ: Mutex<Runq> = Mutex::new(Runq { on: Vec::new(), ready: Vec::new(), waiters: Vec::new(), timed: Vec::new(), asleep: Vec::new(), until: BTreeSet::new(), events: 0, ticks: 0, full: 0, swept: 0, late: 0, last_late: String::new() });
+pub static RUNQ: Mutex<Runq> = Mutex::new(Runq { on: Vec::new(), ready: Vec::new(), first: Vec::new(), waiters: Vec::new(), timed: Vec::new(), asleep: Vec::new(), until: BTreeSet::new(), events: 0, ticks: 0, full: 0, swept: 0, late: 0, last_late: String::new() });
 static MARKS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 static DIRTY: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 static FULL: AtomicBool = AtomicBool::new(false);
@@ -113,11 +115,13 @@ impl Runq {
         // asleep until the machine wakes up (which marks everybody)
         if crate::drivers::power::frozen() {
             self.ready = procs.values().filter(|p| super::ready(p, procs)).map(|p| p.pid).collect();
+            self.first.clear();
             FULL.store(true, Relaxed);
             return;
         }
         let on = core::mem::take(&mut self.on);
         self.ready.clear();
+        self.first.clear();
         for pid in on { if self.look(pid, procs) { self.on.push(pid); } }
         let known = self.ready.len();
         // (nothing it knows of moved: ask its files all the same)
@@ -139,7 +143,7 @@ impl Runq {
     /// Is `pid` still a candidate? One that can run goes to `ready`.
     fn look(&mut self, pid: u32, procs: &Procs) -> bool {
         let Some(p) = procs.get(&pid) else { return false };
-        if super::ready(p, procs) { self.ready.push(pid); return true; }
+        if super::ready(p, procs) { self.ready.push(pid); if super::level(p) > 0 { self.first.push(pid); } return true; }
         // its control group has used up its time (a frozen one is marked when
         // it goes on): look again then, at what it waits for too
         if crate::cgroup::held(p) {
@@ -186,6 +190,7 @@ impl Runq {
     pub fn take(&mut self, pid: u32) {
         if let Ok(i) = self.on.binary_search(&pid) { self.on.remove(i); }
         if let Ok(i) = self.ready.binary_search(&pid) { self.ready.remove(i); }
+        self.first.retain(|p| *p != pid);
     }
 
     pub fn debug(&self) -> String {

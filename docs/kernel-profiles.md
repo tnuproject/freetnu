@@ -42,6 +42,25 @@ Nothing else depends on the profile. In particular the console and the
 framebuffer do no work while nothing is drawn, so a server gains nothing from
 switching them off.
 
+## Real time
+
+A task with `SCHED_FIFO` or `SCHED_RR` (`chrt -r 10 PROGRAM`, or what a desktop
+and a sound server ask for themselves) goes before every ordinary one: it takes
+the processor as soon as it has something to do, the higher priority first, and
+does not queue for the kernel's lock either. Interrupts of devices do not queue
+for it either. All such tasks together get 95 % of the time of the processors,
+so that one that never stops leaves the others something. `SCHED_RESET_ON_FORK`
+works as on Linux: what the task starts is ordinary again. Without
+`CAP_SYS_NICE` the limit `RLIMIT_RTPRIO` (`ulimit -r`) says how high one may go.
+
+Sixteen busy programs beside a desktop that draws an animation, in QEMU with six
+emulated CPUs: 12 pictures a second with ordinary priority, the longest pause
+158 ms; 53 a second with `SCHED_RR`, the longest pause 29 ms (55 and 25 ms with
+nothing else running).
+
+`/proc/lock_stat` shows how long the kernel's lock was held for what, and how
+long processors waited for it: in the queue, and (`first_`) before it.
+
 ## Other settings
 
 | Name | Default | Effect |

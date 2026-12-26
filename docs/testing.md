@@ -119,6 +119,10 @@ conditions for deep sleep (`PNP0D80`). With the package
 `nvidia-firmware` in the guest, `tests/progs/nvtest.c` starts NVIDIA's driver on
 it, which gets as far as the card's BIOS.
 
+`tests/progs/rt.c` checks real-time priorities: who goes first, who may ask for
+them, that they are not handed on, and that programs which never stop do not take
+everything.
+
 `tests/progs/uevent.c` prints the messages about devices that come and go.
 
 `tests/qemu/run.sh ISO SCRIPT [QEMU ARGS]` runs a script and keeps the log in
