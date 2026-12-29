@@ -12,7 +12,9 @@ LIMINE_TAG := v9.6.7-binary
 # reads, Ventoy without UEFI). An installed system that starts by UEFI needs nothing of the other.
 # On ARM the other one stays: the new one asks for revision 6 of its protocol there.
 LIMINE_NEW := v12.12.0
-LIMINE_SUM := 112c67884dcd7c9d3c2305fa039776915ac1bd7d3eb971cb3e744ebb9218ad30
+# Built from its source with boot/limine.patch: a line that fills while the files are read, and larger
+# reads from a CD or DVD. (Needs clang, lld, llvm, nasm and mtools.)
+LIMINE_SUM := 5c33bcdccdf7bba02cd0be2d9621bb7db09187a0d9ed988d3babed6715ccb49d
 KERNEL    := kernel/target/x86_64-unknown-none/release/freetnu
 QEMU_ARGS := -M q35 -m $(QEMU_MEM) -cdrom $(ISO) -serial stdio -no-reboot \
              -device qemu-xhci -device usb-kbd
@@ -25,12 +27,17 @@ third_party/limine/limine:
 	git clone https://github.com/limine-bootloader/limine --branch=$(LIMINE_TAG) --depth=1 third_party/limine
 	$(MAKE) -C third_party/limine
 
-third_party/limine/new/limine: third_party/limine/limine
-	mkdir -p third_party/limine/new
-	curl -fsSL --retry 5 -o third_party/limine/new.tar.xz https://github.com/limine-bootloader/limine/releases/download/$(LIMINE_NEW)/limine-binary.tar.xz
-	python3 -c 'import hashlib,sys; sys.exit(hashlib.sha256(open("third_party/limine/new.tar.xz","rb").read()).hexdigest() != "$(LIMINE_SUM)")'
-	tar xf third_party/limine/new.tar.xz -C third_party/limine/new --strip-components=1
-	$(MAKE) -C third_party/limine/new
+third_party/limine/new/limine: third_party/limine/limine boot/limine.patch
+	rm -rf third_party/limine/src && mkdir -p third_party/limine/src third_party/limine/new
+	curl -fsSL --retry 5 -o third_party/limine/src.tar.xz https://github.com/limine-bootloader/limine/releases/download/$(LIMINE_NEW)/limine-$(LIMINE_NEW:v%=%).tar.xz
+	python3 -c 'import hashlib,sys; sys.exit(hashlib.sha256(open("third_party/limine/src.tar.xz","rb").read()).hexdigest() != "$(LIMINE_SUM)")'
+	tar xf third_party/limine/src.tar.xz -C third_party/limine/src --strip-components=1
+	patch -d third_party/limine/src -p1 < boot/limine.patch
+	cd third_party/limine/src && ./configure --enable-bios --enable-bios-cd --enable-uefi-x86-64 --enable-uefi-ia32 --enable-uefi-cd \
+		TOOLCHAIN_FOR_TARGET=llvm- CC_FOR_TARGET=clang LD_FOR_TARGET=ld.lld >/dev/null
+	$(MAKE) -C third_party/limine/src >/dev/null
+	cp third_party/limine/src/COPYING third_party/limine/new/LICENSE
+	cp third_party/limine/src/bin/* third_party/limine/new/
 	touch $@
 
 limine: third_party/limine/new/limine

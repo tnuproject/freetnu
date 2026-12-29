@@ -63,7 +63,9 @@ def start(a):
          "-no-reboot", "-boot", o["--boot"], "-serial", f"tcp:127.0.0.1:{PORT},server=on,wait=off,logfile={BASE}.log",
          "-monitor", f"tcp:127.0.0.1:{PORT+1},server=on,wait=off", "-qmp", f"unix:{BASE}.qmp,server=on,wait=off", "-device", "qemu-xhci", *tablet,
          "-netdev", "user,id=n0", "-device", "e1000e,netdev=n0"]
-    if iso != "none": q += ["-cdrom", iso]
+    # a real drive (/dev/sr0): as "-cdrom" QEMU asks it for its state at every read, which takes longer than the reading
+    if iso.startswith("/dev/"): q += ["-blockdev", f"driver=raw,node-name=cd,read-only=on,cache.direct=on,file.driver=host_device,file.filename={iso},file.cache.direct=on", "-device", "ide-cd,drive=cd,bus=ide.2"]
+    elif iso != "none": q += ["-cdrom", iso]
     if o["--disk"]: q += ["-drive", f"file={o['--disk']},if=none,id=d0", "-device", "ide-hd,drive=d0,bus=ide.0,serial=TESTDISK1"]
     if uefi:
         code = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(shutil.which("qemu-system-x86_64")))), "share/qemu/edk2-x86_64-code.fd")

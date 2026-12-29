@@ -1,0 +1,256 @@
+Changes to Limine 12.12.0 for the images FreeTNU and astraOS make (Makefile, target `limine`):
+- the option loading_bar: a line that fills while the kernel and its modules are read
+- a CD or DVD is read in the largest pieces the firmware takes
+
+--- orig/common/drivers/disk.s2.c
++++ limine-12.12.0/common/drivers/disk.s2.c
+@@ -19,6 +19,9 @@
+ 
+ #define DEFAULT_FASTEST_XFER_SIZE 64
+ #define MAX_FASTEST_XFER_SIZE 512
++// A disc is read a megabyte at a time where the firmware takes it
++// (probe_xfer_size): each request costs a drive far more than its length does.
++#define OPTICAL_XFER_SIZE 512
+ 
+ #if defined(BIOS)
+ 
+@@ -122,6 +125,18 @@
+     return fastest_size;
+ }
+ 
++// For a disc the largest request that works: timing them says nothing, as the
++// first one waits for the drive to spin up and the others come from its buffer.
++static size_t largest_xfer_size(struct volume *volume) {
++    size_t size = XFER_BUF_SIZE / volume->sector_size;
++
++    while (size > 1 && disk_read_sectors(volume, NULL, 0, size) != DISK_SUCCESS) {
++        size /= 2;
++    }
++
++    return size;
++}
++
+ int disk_read_sectors(struct volume *volume, void *buf, uint64_t block, size_t count) {
+     struct dap dap = {0};
+ 
+@@ -310,7 +325,8 @@
+             block->index = hdd_indices++;
+         }
+ 
+-        block->fastest_xfer_size = fastest_xfer_size(block);
++        block->fastest_xfer_size = block->is_optical && block->sector_size == 2048
++                                 ? largest_xfer_size(block) : fastest_xfer_size(block);
+ 
+         if (gpt_get_guid(&block->guid, block)) {
+             block->guid_valid = true;
+@@ -989,7 +1005,9 @@
+ 
+         // UEFI 2.11 13.9: the granularity is what transfers should be a
+         // multiple of, not a transfer size.
+-        if (granularity == 0) {
++        if (is_optical && block->sector_size == 2048) {
++            block->fastest_xfer_size = OPTICAL_XFER_SIZE;
++        } else if (granularity == 0) {
+             block->fastest_xfer_size = DEFAULT_FASTEST_XFER_SIZE;
+         } else if (granularity > MAX_FASTEST_XFER_SIZE) {
+             block->fastest_xfer_size = MAX_FASTEST_XFER_SIZE;
+--- orig/common/lib/part.h
++++ limine-12.12.0/common/lib/part.h
+@@ -97,6 +97,9 @@
+ struct volume *volume_get_by_bios_drive(int drive);
+ #endif
+ 
++// Told of all that volume_read() has read, piece by piece (lib/progress.c).
++extern void (*volume_read_hook)(uint64_t bytes);
++
+ bool volume_read(struct volume *part, void *buffer, uint64_t loc, uint64_t count);
+ 
+ #define volume_iterate_parts(_VOLUME_, _BODY_) do {   \
+--- orig/common/lib/part.s2.c
++++ limine-12.12.0/common/lib/part.s2.c
+@@ -75,6 +75,8 @@
+     return true;
+ }
+ 
++void (*volume_read_hook)(uint64_t bytes) = NULL;
++
+ bool volume_read(struct volume *volume, void *buffer, uint64_t loc, uint64_t count) {
+     if (volume->pxe) {
+         panic(false, "Attempted volume_read() on pxe");
+@@ -109,6 +111,9 @@
+ 
+         memcpy(buffer + progress, &volume->cache[offset], chunk);
+         progress += chunk;
++        if (volume_read_hook != NULL) {
++            volume_read_hook(chunk);
++        }
+     }
+ 
+     return true;
+--- orig/common/lib/progress.c
++++ limine-12.12.0/common/lib/progress.c
+@@ -0,0 +1,118 @@
++#include <stdint.h>
++#include <stddef.h>
++#include <stdbool.h>
++#include <lib/progress.h>
++#include <lib/config.h>
++#include <lib/part.h>
++#include <lib/misc.h>
++#include <lib/libc.h>
++#include <lib/fb.h>
++#include <flanterm_backends/fb.h>
++
++static uint64_t total, done;
++static uint32_t gap, width, height, track, fill, drawn;
++
++static void put(struct fb_info *fb, uint64_t x, uint64_t y, uint32_t rgb) {
++    uint64_t w = fb->framebuffer_width, h = fb->framebuffer_height, px, py;
++
++    switch (fb->upright_rotation) {
++        case FLANTERM_FB_ROTATE_90:  px = w - 1 - y; py = x;         break;
++        case FLANTERM_FB_ROTATE_180: px = w - 1 - x; py = h - 1 - y; break;
++        case FLANTERM_FB_ROTATE_270: px = y;         py = h - 1 - x; break;
++        default:                     px = x;         py = y;         break;
++    }
++
++    uint32_t v = ((rgb >> 16) & 0xff) << fb->red_mask_shift
++               | ((rgb >> 8) & 0xff) << fb->green_mask_shift
++               | (rgb & 0xff) << fb->blue_mask_shift;
++    *(volatile uint32_t *)(uintptr_t)(fb->framebuffer_addr + py * fb->framebuffer_pitch + px * 4) = v;
++}
++
++// Its ends are round, as those of the kernel's line that follows it.
++static bool inside(uint32_t x, uint32_t y) {
++    uint32_t end = MIN(x, width - 1 - x);
++    if (end >= height / 2) {
++        return true;
++    }
++    int32_t dx = (int32_t)(2 * end + 1) - (int32_t)height;
++    int32_t dy = (int32_t)(2 * y + 1) - (int32_t)height;
++    return dx * dx + dy * dy <= (int32_t)(height * height);
++}
++
++static void draw(uint32_t from, uint32_t to, uint32_t rgb) {
++    for (size_t i = 0; i < fb_fbs_count; i++) {
++        struct fb_info *fb = &fb_fbs[i];
++
++        if (fb->framebuffer_bpp != 32 || fb->red_mask_size != 8
++         || fb->green_mask_size != 8 || fb->blue_mask_size != 8) {
++            continue;
++        }
++
++        uint64_t bytes = fb->framebuffer_pitch * fb->framebuffer_height;
++        if (fb->framebuffer_addr == 0 || fb->framebuffer_addr + bytes > UINTPTR_MAX) {
++            continue;
++        }
++
++        bool turned = fb->upright_rotation == FLANTERM_FB_ROTATE_90
++                   || fb->upright_rotation == FLANTERM_FB_ROTATE_270;
++        uint64_t w = turned ? fb->framebuffer_height : fb->framebuffer_width;
++        uint64_t h = turned ? fb->framebuffer_width : fb->framebuffer_height;
++
++        if (width > w || h / 2 + gap + height > h) {
++            continue;
++        }
++
++        for (uint32_t y = 0; y < height; y++) {
++            for (uint32_t x = from; x < to; x++) {
++                if (!inside(x, y)) {
++                    continue;
++                }
++                put(fb, (w - width) / 2 + x, h / 2 + gap + y, rgb);
++            }
++        }
++
++        fb_flush((volatile void *)(uintptr_t)fb->framebuffer_addr, (size_t)bytes);
++    }
++}
++
++static void progress_add(uint64_t bytes) {
++    done += bytes;
++    uint32_t to = done >= total ? width : (uint32_t)(done * width / total);
++    if (to > drawn) {
++        draw(drawn, to, fill);
++        drawn = to;
++    }
++}
++
++void progress_begin(void) {
++    progress_end();
++
++    const char *s = config_get_value(NULL, 0, "LOADING_BAR");
++    if (s == NULL) {
++        return;
++    }
++
++    uint64_t v[6];
++    for (size_t i = 0; i < 6; i++) {
++        const char *end;
++        v[i] = strtoui(s, &end, i < 4 ? 10 : 16);
++        if (end == s || *end != (i < 5 ? ';' : '\0')) {
++            return;
++        }
++        s = end + 1;
++    }
++
++    if (v[0] == 0 || v[1] > 4096 || v[2] == 0 || v[2] > 4096 || v[3] == 0 || v[3] > 64) {
++        return;
++    }
++
++    total = v[0]; gap = v[1]; width = v[2]; height = v[3]; track = v[4]; fill = v[5];
++    done = 0;
++    drawn = 0;
++    draw(0, width, track);
++    volume_read_hook = progress_add;
++}
++
++void progress_end(void) {
++    volume_read_hook = NULL;
++}
+--- orig/common/lib/progress.h
++++ limine-12.12.0/common/lib/progress.h
+@@ -0,0 +1,14 @@
++#ifndef LIB__PROGRESS_H
++#define LIB__PROGRESS_H
++
++#include <stdint.h>
++
++// The line that fills while the executable and its modules are read (global
++// option loading_bar, set by who makes the image):
++//   loading_bar: BYTES;GAP;WIDTH;HEIGHT;TRACK;FILL
++// BYTES is what will be read in all, GAP the distance in pixels of the line's
++// top from the middle of the screen, TRACK and FILL are colours (RRGGBB).
++void progress_begin(void);
++void progress_end(void);
++
++#endif
+--- orig/common/protos/limine.c
++++ limine-12.12.0/common/protos/limine.c
+@@ -16,6 +16,7 @@
+ #include <lib/fdt.h>
+ #include <libfdt.h>
+ #include <lib/uri.h>
++#include <lib/progress.h>
+ #include <lib/tpm.h>
+ #include <sys/smp.h>
+ #include <sys/cpu.h>
+@@ -609,6 +610,9 @@
+     }
+ #endif
+ 
++    // (before the path: config_get_value() returns the same buffer each time)
++    progress_begin();
++
+     char *kernel_path = config_get_value(config, 0, "PATH");
+     if (kernel_path == NULL) {
+         kernel_path = config_get_value(config, 0, "KERNEL_PATH");
+@@ -1582,6 +1586,8 @@
+         parse_resolution(&req_width, &req_height, &req_bpp, resolution);
+     }
+ 
++    progress_end();
++
+     struct fb_info *fbs;
+     size_t fbs_count;
+ 

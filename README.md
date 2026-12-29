@@ -239,7 +239,7 @@ sudo mount -t vfat -o uid=1000 /dev/sdb1 /mnt   # manual mount (FAT read-write, 
 Requirements (macOS/Homebrew or Linux):
 
 - Rust stable with the `x86_64-unknown-none` target
-- `qemu`, `xorriso`, `python3`, `git`, `make`, and `clang` (18 or later) for the C drivers
+- `qemu`, `xorriso`, `python3`, `git`, `make`, `clang` (18 or later) for the C drivers, and `lld`, `llvm`, `nasm` and `mtools` for the boot loader
 - `zig`, used as a cross C compiler for a few helper tools
 
 ```bash
