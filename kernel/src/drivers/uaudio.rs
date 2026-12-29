@@ -439,7 +439,7 @@ fn found(uid: u32, bus: u8, num: u8, desc: &[u8]) {
         ring[c] = Some((o, f));
     }
     let mut g = CARDS.lock();
-    let Some(n) = (1..sound::MAX_CARDS as u8).find(|n| !g.iter().any(|c| c.n == *n)) else { crate::klog!("usb audio: {}: too many sound cards", name); return };
+    let Some(n) = sound::take_number() else { crate::klog!("usb audio: {}: too many sound cards", name); return };
     // ALSA's short name: letters and digits of the last word, one of a kind
     let mut id: String = name.split_whitespace().last().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).take(13).collect();
     if id.is_empty() || id.starts_with(|c: char| c.is_ascii_digit()) { id = String::from("Device"); }
@@ -454,58 +454,16 @@ fn found(uid: u32, bus: u8, num: u8, desc: &[u8]) {
     g.push(Card { n, dev, pcm: [sound::pcm_new(n, 0), sound::pcm_new(n, 1)] });
 }
 
-/// /dev/snd/…CnD0… and what PipeWire's search for cards reads
+/// Its files, with what udev's rules would say of it
 fn files(n: u8, d: &mut Dev) {
-    use crate::fs::vfs::{self, Device, Kind};
-    let file = |p: &str, t: &str| { let _ = vfs::unlink(p, false); let _ = vfs::create(p, Kind::File(Vec::from(t.as_bytes())), 0o444, 0, 0); };
-    let mut links = Vec::new();
-    let mut link = |p: String, t: &str| { let _ = vfs::unlink(&p, false); let _ = vfs::create(&p, Kind::Symlink(String::from(t)), 0o777, 0, 0); links.push(p); };
-    let k = sound::number(n);
-    let card = format!("{}/sound/card{}", d.dir, k);
-    for p in ["/dev/snd", "/sys/class/sound", "/sys/dev/char", "/proc/asound", card.as_str()] { let _ = vfs::mkdir_p(p, 0o755, 0, 0); }
-    if vfs::lookup("/proc/asound/cards", true).is_err() { let _ = vfs::create("/proc/asound/cards", Kind::Dev(Device::Attr(396)), 0o444, 0, 0); }
-    file(&format!("{}/number", card), &format!("{}\n", k));
-    file(&format!("{}/id", card), &format!("{}\n", d.id));
+    use crate::fs::vfs::{self, Kind};
     let word = |s: &str| -> String { s.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect() };
     let serial = format!("{}_{}", word(if d.maker.is_empty() { "USB" } else { &d.maker }), word(&d.name));
     let ue = format!("SOUND_INITIALIZED=1\nID_BUS=usb\nID_VENDOR_ID={:04x}\nID_MODEL_ID={:04x}\nID_VENDOR={}\nID_MODEL={}\nID_SERIAL={}\nID_ID=usb-{}-{:02}\nID_PATH={}\n{}",
         d.ids.0, d.ids.1, word(&d.maker), word(&d.name), serial, serial, d.ac, d.dir.rsplit('/').next().unwrap_or(""),
         if d.line[0].is_some() && d.line[1].is_some() { "SOUND_FORM_FACTOR=headset\n" } else if d.line[1].is_some() { "SOUND_FORM_FACTOR=microphone\n" } else { "" });
-    file(&format!("{}/uevent", card), &ue);
-    link(format!("{}/subsystem", card), "/sys/class/sound");
-    link(format!("{}/device", card), "../..");
-    link(format!("/sys/class/sound/card{}", k), &card);
-    // (there is no device node of a card, but libudev-zero lists what is here)
-    link(format!("/sys/dev/char/116:card{}", k), &card);
-    let (mut news, mut nodes) = (Vec::new(), Vec::new());
-    for (name, dev, there) in [(format!("controlC{}", k), 0u8, true), (format!("pcmC{}D0p", k), 1, d.line[0].is_some()), (format!("pcmC{}D0c", k), 3, d.line[1].is_some())] {
-        if !there { continue; }
-        let (dev, at) = (n << 4 | dev, format!("{}/{}", card, name));
-        let minor = sound::minor(dev);
-        let _ = vfs::mkdir_p(&at, 0o755, 0, 0);
-        let u = format!("MAJOR=116\nMINOR={}\nDEVNAME=snd/{}\n", minor, name);
-        file(&format!("{}/dev", at), &format!("116:{}\n", minor));
-        file(&format!("{}/uevent", at), &u);
-        link(format!("{}/subsystem", at), "/sys/class/sound");
-        link(format!("{}/device", at), "..");
-        link(format!("/sys/class/sound/{}", name), &at);
-        link(format!("/sys/dev/char/116:{}", minor), &at);
-        let node = format!("/dev/snd/{}", name);
-        let _ = vfs::unlink(&node, false);
-        let _ = vfs::create(&node, Kind::Dev(Device::Snd(dev)), 0o660, 0, 18);
-        nodes.push(node);
-        news.push((at, u));
-    }
-    let _ = vfs::mkdir_p(&format!("/proc/asound/card{}", k), 0o555, 0, 0);
-    file(&format!("/proc/asound/card{}/id", k), &format!("{}\n", d.id));
-    file(&format!("/proc/asound/card{}/usbid", k), &format!("{:04x}:{:04x}\n", d.ids.0, d.ids.1));
-    links.append(&mut nodes);
-    links.push(format!("/proc/asound/card{}", k));
-    // first what the card consists of, then the card
-    for (at, u) in &news { crate::net::uevent("add", at, "sound", u); }
-    crate::net::uevent("add", &card, "sound", &ue);
-    crate::net::uevent("change", &card, "sound", &ue);
-    d.links = links;
+    d.links = sound::publish(n, &d.dir, &d.id, &ue, [d.line[0].is_some(), d.line[1].is_some()]);
+    let _ = vfs::create(&format!("/proc/asound/card{}/usbid", sound::number(n)), Kind::File(format!("{:04x}:{:04x}\n", d.ids.0, d.ids.1).into_bytes()), 0o444, 0, 0);
 }
 
 /// Devices plugged in or out, and streams nobody wants any more (from a system call).
@@ -521,12 +479,9 @@ pub fn service() {
         FLOWS.lock().retain(|f| f.uid != uid);
         let Some(mut c) = ({ let mut g = CARDS.lock(); let k = g.iter().position(|c| c.dev.uid == uid); k.map(|k| g.remove(k)) }) else { continue };
         for p in &mut c.pcm { sound::unplugged(p); }
-        sound::forget_controls(c.n);
         let k = sound::number(c.n);
-        let card = format!("{}/sound/card{}", c.dev.dir, k);
-        for l in c.dev.links.iter().rev() { super::usbsysfs::rmtree(l); }
+        sound::retract(c.n, &c.dev.dir, &c.dev.links);
         super::usbsysfs::rmtree(&format!("{}/sound", c.dev.dir));
-        crate::net::uevent("remove", &card, "sound", "");
         crate::klog!("usb audio: {} (card {}) is gone", c.dev.name, k);
         crate::proc::event();
     }

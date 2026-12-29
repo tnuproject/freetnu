@@ -299,6 +299,8 @@ pub fn load() -> Result<usize, String> {
     crate::drivers::xhci::again();
     crate::drivers::gpu::remember();
     crate::drivers::laptop::probe();
+    crate::drivers::thermal::zones();
+    if crate::guard::run("digital microphones", crate::drivers::acp::init).is_none() { crate::drivers::sound::let_go(); }
     Ok(n)
 }
 
@@ -390,6 +392,9 @@ pub fn id_of(path: &str) -> Option<String> {
 
 /// The paths of all devices, without asking them anything.
 pub fn device_paths() -> Vec<String> { turn(); INTERP.try_lock().as_ref().and_then(|g| g.as_ref()).map(|i| i.devices().into_iter().map(|d| i.path(d)).collect()).unwrap_or_default() }
+
+/// The paths of the thermal zones.
+pub fn zone_paths() -> Vec<String> { turn(); INTERP.try_lock().as_ref().and_then(|g| g.as_ref()).map(|i| i.zones().into_iter().map(|d| i.path(d)).collect()).unwrap_or_default() }
 
 /// A PCI host bridge: PNP0A03 (PCI) or PNP0A08 (PCI Express)?
 pub fn is_pci_root(path: &str) -> bool {

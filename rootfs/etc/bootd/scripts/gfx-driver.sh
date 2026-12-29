@@ -20,6 +20,8 @@
 #
 # amdgpu and radeon have not been seen at work on a real card: the kernel starts
 # them where /etc/gfx.conf says so (amdgpu=on), or gfx=amdgpu on its command line.
+# Radeon HD 5450 to 8350 (Cedar) are tried without being asked for; radeon=off
+# in that file leaves them alone.
 L=/proc/sys/kernel/kmod_load
 test -e $L || exit 0
 test -e /lib/modules/freetnu/modules.pci || exit 0

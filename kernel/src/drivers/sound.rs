@@ -19,7 +19,9 @@
 //!
 //! Diagnostics: /proc/asound/cards, /proc/driver/sound
 use super::pci::{self, PciDevice};
+use super::pcipower;
 use crate::mm::{phys_to_virt, pmm, shm::ShmObj};
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -42,8 +44,8 @@ pub const RING: usize = RING_PAGES * 4096;
 const TAG: u32 = 1;
 const TAG_IN: u32 = 2;
 
-struct Hda {
-    base: usize, pci: PciDevice,
+pub struct Hda {
+    pub base: usize, pub pci: PciDevice,
     corb: u64, rirb: u64, rirb_rp: u16, immediate: bool,
     codec: u8, out_sd: usize, in_sd: usize,
     /// set up and in use: commands do not wait long any more
@@ -51,13 +53,111 @@ struct Hda {
     /// capture: the ADC and its input pin (adc 0 = no capture path)
     adc: u16, in_pin: u16, in_kind: &'static str,
     /// the microphones behind Intel's DSP, and whether capture uses them now
-    sof: Option<Mutex<super::sof::Sof>>, dmic: bool,
+    /// digital microphones, and whether they are what is recorded now
+    mics: Option<Mutex<Box<dyn Mics + Send>>>, dmic: bool,
     cbdl: u64, cring: alloc::sync::Arc<ShmObj>, cring_phys: Vec<u64>,
     /// the configured output paths: (pin, is headphone, path nodes from the pin to the DAC)
     outs: Vec<(u16, bool, Vec<u16>)>, dacs: Vec<u16>, hp_pins: Vec<u16>, spk_pins: Vec<u16>,
     fmt: u16, rate: u32,
     bdl: u64, ring: alloc::sync::Arc<ShmObj>, ring_phys: Vec<u64>,
-    vendor: u32, log: String, hp_in: bool,
+    vendor: u32, pub log: String, hp_in: bool,
+    /// line outs, which fall silent like loudspeakers when headphones are there
+    line_pins: Vec<u16>,
+    /// the widgets of the codec, and what its amplifiers for inputs and outputs can do
+    kinds: Vec<(u16, u32, u32)>, caps: (u32, u32),
+    /// output streams the controller has
+    pub outputs: usize,
+    /// it reaches the memory below 4 GiB only, as far as one knows
+    pub low: bool,
+    /// codecs of displays (HDMI, DisplayPort) on the same link: address, vendor and device
+    pub displays: Vec<(u8, u32)>,
+}
+
+/// A page that a controller can reach.
+fn page_for(low: bool) -> Option<u64> {
+    if !low { return pmm::alloc_zeroed(); }
+    let p = pmm::low_alloc(1, 1)?;
+    unsafe { core::ptr::write_bytes(phys_to_virt(p), 0, 4096); }
+    Some(p)
+}
+
+/// The sound of a stream: a ring that programs map, and the list of its pages for the controller.
+pub struct Ring { pub obj: alloc::sync::Arc<ShmObj>, pub pages: Vec<u64>, pub list: u64 }
+impl Ring {
+    pub fn new(low: bool) -> Option<Ring> {
+        let obj = alloc::sync::Arc::new(if low { ShmObj::fixed(pmm::low_alloc(RING_PAGES, 1)?, RING_PAGES) } else { ShmObj::new(RING as u64) });
+        let mut pages = Vec::new();
+        for i in 0..RING_PAGES { pages.push(obj.frame(i)?); }
+        Some(Ring { obj, pages, list: page_for(low)? })
+    }
+}
+
+/// One stream of a controller: `sd` is where its registers begin.
+#[derive(Clone, Copy)]
+pub struct Stream { pub base: usize, pub sd: usize, pub tag: u8 }
+impl Stream {
+    fn r8(&self, o: usize) -> u8 { unsafe { crate::arch::cpu::mmio_read((self.base + self.sd + o) as *const u8) } }
+    fn w8(&self, o: usize, v: u8) { unsafe { crate::arch::cpu::mmio_write((self.base + self.sd + o) as *mut u8, v) } }
+    fn w16(&self, o: usize, v: u16) { unsafe { crate::arch::cpu::mmio_write((self.base + self.sd + o) as *mut u16, v) } }
+    fn w32(&self, o: usize, v: u32) { unsafe { crate::arch::cpu::mmio_write((self.base + self.sd + o) as *mut u32, v) } }
+    fn until(&self, bit: u8, on: bool) {
+        let end = crate::arch::pit::uptime_us() + 10_000;
+        while (self.r8(SD_CTL) & bit != 0) != on && crate::arch::pit::uptime_us() < end { core::hint::spin_loop(); }
+    }
+    fn reset(&self) {
+        self.w8(SD_CTL, self.r8(SD_CTL) & !2);
+        self.until(2, false);
+        self.w8(SD_CTL, self.r8(SD_CTL) | 1);
+        self.until(1, true);
+        crate::drivers::net::spin_ms(1);
+        self.w8(SD_CTL, self.r8(SD_CTL) & !1);
+        self.until(1, false);
+        self.w8(SD_STS, 0x1C);
+    }
+
+    /// Program it for a cyclic buffer of `bytes` (a multiple of 128) at the
+    /// start of the ring: one descriptor per page, at least two.
+    pub fn setup(&self, pages: &[u64], list: u64, bytes: usize, fmt: u16) {
+        self.reset();
+        let mut ents: Vec<(u64, u32)> = Vec::new();
+        let mut off = 0;
+        while off < bytes {
+            let n = (4096 - off % 4096).min(bytes - off);
+            ents.push((pages[off / 4096] + (off % 4096) as u64, n as u32));
+            off += n;
+        }
+        if ents.len() == 1 {
+            let (a, n) = ents[0];
+            let half = (n / 2) & !127;
+            ents = alloc::vec![(a, half), (a + half as u64, n - half)];
+        }
+        let bdl = phys_to_virt(list) as *mut u32;
+        for (i, (a, n)) in ents.iter().enumerate() {
+            unsafe {
+                core::ptr::write_volatile(bdl.add(i * 4), *a as u32);
+                core::ptr::write_volatile(bdl.add(i * 4 + 1), (*a >> 32) as u32);
+                core::ptr::write_volatile(bdl.add(i * 4 + 2), *n);
+                core::ptr::write_volatile(bdl.add(i * 4 + 3), 0);
+            }
+        }
+        self.w32(SD_BDPL, list as u32);
+        self.w32(SD_BDPU, (list >> 32) as u32);
+        self.w32(SD_CBL, bytes as u32);
+        self.w16(SD_LVI, (ents.len() - 1) as u16);
+        self.w16(SD_FMT, fmt);
+        // stream tag in bits 23:20 of SD_CTL
+        self.w8(SD_CTL + 2, (self.r8(SD_CTL + 2) & 0x0F) | self.tag << 4);
+        unsafe { crate::arch::cpu::mmio_write((self.base + SSYNC) as *mut u32, 0u32); }
+    }
+    /// For good: the controller lets go of the ring.
+    pub fn stop(&self) { self.run(false); self.reset(); }
+    pub fn run(&self, on: bool) { let v = self.r8(SD_CTL); self.w8(SD_CTL, if on { v | 2 } else { v & !2 }); }
+    pub fn at(&self) -> usize { unsafe { crate::arch::cpu::mmio_read((self.base + self.sd + SD_LPIB) as *const u32) as usize } }
+}
+
+/// A command for a codec
+fn word(codec: u8, nid: u16, verb: u32, payload: u32) -> u32 {
+    (codec as u32) << 28 | (nid as u32 & 0x7F) << 20 | if verb > 0xF { (verb & 0xFFF) << 8 | (payload & 0xFF) } else { (verb & 0xF) << 16 | (payload & 0xFFFF) }
 }
 
 impl Hda {
@@ -102,7 +202,7 @@ impl Hda {
 
     fn rings(&mut self) -> bool {
         if self.corb == 0 {
-            let (Some(corb), Some(rirb)) = (pmm::alloc_zeroed(), pmm::alloc_zeroed()) else { return false };
+            let (Some(corb), Some(rirb)) = (page_for(self.low), page_for(self.low)) else { return false };
             self.corb = corb; self.rirb = rirb;
         }
         let (corb, rirb) = (self.corb, self.rirb);
@@ -133,7 +233,7 @@ impl Hda {
 
     /// Send one verb and wait for its response.
     fn cmd(&mut self, nid: u16, verb: u32, payload: u32) -> Option<u32> {
-        let v = (self.codec as u32) << 28 | (nid as u32 & 0x7F) << 20 | if verb > 0xF { (verb & 0xFFF) << 8 | (payload & 0xFF) } else { (verb & 0xF) << 16 | (payload & 0xFFFF) };
+        let v = word(self.codec, nid, verb, payload);
         for again in 0..3 {
             if self.immediate { break; }
             let wp = (self.r16(CORBWP) as usize + 1) % 256;
@@ -145,7 +245,9 @@ impl Hda {
                 while self.rirb_rp != hw {
                     self.rirb_rp = (self.rirb_rp + 1) % 256;
                     let e = unsafe { core::ptr::read_volatile((phys_to_virt(self.rirb) as *const u64).add(self.rirb_rp as usize)) };
-                    if (e >> 32) & 0x10 == 0 { self.w8(RIRBSTS, 5); return Some(e as u32); } // skip unsolicited responses
+                    self.w8(RIRBSTS, 5);
+                    // (skip what nobody asked for, and what another codec says too late)
+                    if (e >> 32) & 0x1F == self.codec as u64 { return Some(e as u32); }
                 }
                 if crate::arch::pit::uptime_us() > end { break; }
                 core::hint::spin_loop();
@@ -155,6 +257,10 @@ impl Hda {
             if self.up && again > 0 { return None; }
             if again == 2 || !self.rings() { self.immediate = true; }
         }
+        self.at_once(v)
+    }
+
+    fn at_once(&mut self, v: u32) -> Option<u32> {
         if !self.wait(|h| h.r16(ICIS) & 1 == 0, 10_000) { return None; }
         self.w16(ICIS, 2);
         self.w32(ICOI, v);
@@ -163,20 +269,71 @@ impl Hda {
         Some(self.r32(ICII))
     }
 
+    /// `cmd` for the codec of a display. It may be without power, for the graphics
+    /// card switches it: no answer is no fault then, and the command rings, which the
+    /// loudspeakers need too, stay as they are.
+    pub fn ask(&mut self, codec: u8, nid: u16, verb: u32, payload: u32) -> Option<u32> {
+        let v = word(codec, nid, verb, payload);
+        if self.immediate { return self.at_once(v); }
+        self.rirb_rp = self.r16(RIRBWP) & 0xFF;
+        self.w8(RIRBSTS, 5);
+        let wp = (self.r16(CORBWP) as usize + 1) % 256;
+        unsafe { core::ptr::write_volatile((phys_to_virt(self.corb) as *mut u32).add(wp), v); }
+        self.w16(CORBWP, wp as u16);
+        let end = crate::arch::pit::uptime_us() + 5_000;
+        loop {
+            let hw = self.r16(RIRBWP) & 0xFF;
+            while self.rirb_rp != hw {
+                self.rirb_rp = (self.rirb_rp + 1) % 256;
+                let e = unsafe { core::ptr::read_volatile((phys_to_virt(self.rirb) as *const u64).add(self.rirb_rp as usize)) };
+                self.w8(RIRBSTS, 5);
+                if (e >> 32) & 0x1F == codec as u64 { return Some(e as u32); }
+            }
+            if crate::arch::pit::uptime_us() > end { return None; }
+            core::hint::spin_loop();
+        }
+    }
+
+    /// Up again after a sleep, for one that has the codecs of displays only. Which are
+    /// there may be known only now.
+    pub fn link_up(&mut self) -> bool {
+        power_up(&self.pci);
+        let Some(all) = (0..4u64).find_map(|t| self.reset(t * t * 5).filter(|c| *c != 0)) else { return false };
+        for c in (0..15u8).filter(|c| all >> c & 1 != 0) {
+            let vid = self.ask(c, 0, 0xF00, 0).unwrap_or(0);
+            if for_display(vid) && !self.displays.contains(&(c, vid)) { self.displays.push((c, vid)); }
+        }
+        true
+    }
+    /// The link runs (its registers are gone while the device has no power).
+    pub fn linked(&self) -> bool { let g = self.r32(GCTL); g != u32::MAX && g & 1 != 0 }
+    /// Output stream `k` of the controller.
+    pub fn output(&self, k: usize) -> Stream { Stream { base: self.base, sd: self.out_sd + 0x20 * k, tag: k as u8 + 1 } }
+    /// Haswell and Broadwell: the clock of the link is that of the display engine by n, times m.
+    pub fn divide(&self, m: u16, n: u16) { self.w16(0x100C, m); self.w16(0x1010, n); }
+    pub fn link_down(&mut self) {
+        self.w8(CORBCTL, 0); self.w8(RIRBCTL, 0);
+        self.w32(GCTL, self.r32(GCTL) & !1);
+        super::gpu::set_power(&self.pci, 3);
+    }
+
     fn param(&mut self, nid: u16, p: u32) -> u32 { self.cmd(nid, 0xF00, p).unwrap_or(0) }
 }
 
 // ------------------------------------------------------------------ codec
 
-fn conns(h: &mut Hda, nid: u16) -> Vec<u16> {
-    let l = h.param(nid, 0x0E);
+fn conns(h: &mut Hda, nid: u16) -> Vec<u16> { connections(|verb, p| h.cmd(nid, verb, p).unwrap_or(0)) }
+
+/// What a widget can take its sound from. `ask`: a verb for it.
+pub fn connections(mut ask: impl FnMut(u32, u32) -> u32) -> Vec<u16> {
+    let l = ask(0xF00, 0x0E);
     let long = l & 0x80 != 0;
     let n = (l & 0x7F) as usize;
     let mut out: Vec<u16> = Vec::new();
     let per = if long { 2 } else { 4 };
     let mut i = 0;
     while i < n {
-        let r = h.cmd(nid, 0xF02, i as u32).unwrap_or(0);
+        let r = ask(0xF02, i as u32);
         for k in 0..per {
             if i + k >= n { break; }
             let e = if long { (r >> (16 * k)) & 0xFFFF } else { (r >> (8 * k)) & 0xFF };
@@ -299,7 +456,7 @@ fn setup_codec(h: &mut Hda) -> Result<(), String> {
         let pcap = h.param(pin, 0x0C);
         if pcap & (1 << 16) != 0 { let _ = h.cmd(pin, 0x70C, 2); } // EAPD
         if !h.dacs.contains(&dac) { h.dacs.push(dac); }
-        if hp && presence { h.hp_pins.push(pin); } else if dev == 1 { h.spk_pins.push(pin); }
+        if hp && presence { h.hp_pins.push(pin); } else if dev == 1 { h.spk_pins.push(pin); } else if dev == 0 { h.line_pins.push(pin); }
         let _ = writeln!(h.log, "{} pin {:#x} -> DAC {:#x} via {:x?}", match dev { 1 => "speaker", 2 => "headphone", _ => "line out" }, pin, dac, path);
         h.outs.push((pin, hp, path));
     }
@@ -308,28 +465,42 @@ fn setup_codec(h: &mut Hda) -> Result<(), String> {
         let _ = h.cmd(d, 0x706, TAG << 4);
         let _ = h.cmd(d, 0x2, h.fmt as u32);
     }
-    setup_capture(h, &kinds, afg_in_cap, afg_out_cap);
+    (h.kinds, h.caps) = (kinds, (afg_in_cap, afg_out_cap));
+    setup_capture(h);
     Ok(())
 }
 
-/// Capture: input pins (internal mic first, then mic jacks, then line in),
-/// a path from an ADC through selectors/mixers to the pin, mic bias on.
-fn setup_capture(h: &mut Hda, kinds: &[(u16, u32, u32)], afg_in_cap: u32, afg_out_cap: u32) {
-    let kind_of = |n: u16| kinds.iter().find(|k| k.0 == n).map(|k| k.1);
-    let mut pins: Vec<(u16, u32, u32)> = Vec::new(); // (nid, rank, dev)
-    for &(nid, kind, _) in kinds {
+/// The inputs of the codec, the one to record from first: a microphone that is
+/// plugged in, then what is plugged into line in, then the internal microphone,
+/// then jacks of which one cannot tell. (pin, rank)
+fn inputs(h: &mut Hda) -> Vec<(u16, u32)> {
+    let mut pins: Vec<(u16, u32)> = Vec::new();
+    for (nid, kind, _) in h.kinds.clone() {
         if kind != 4 { continue; }
         let cfg = h.cmd(nid, 0xF1C, 0).unwrap_or(0);
         let (conn, dev, loc) = ((cfg >> 30) & 3, (cfg >> 20) & 0xF, (cfg >> 24) & 0x3F);
         let pcap = h.param(nid, 0x0C);
         if conn == 1 || pcap & 0x20 == 0 { continue; }
         let internal = conn == 2 || loc & 0x30 == 0x10;
-        let rank = match (dev, internal) { (0xA, true) => 0, (0xA, false) => 1, (0x8, _) => 2, _ => continue };
-        pins.push((nid, rank, dev));
+        // (bit 8 of the configuration: the jack cannot tell, whatever the pin says)
+        let there = !internal && pcap & 4 != 0 && cfg & 0x100 == 0 && h.cmd(nid, 0xF09, 0).unwrap_or(0) & 0x8000_0000 != 0;
+        pins.push((nid, match (dev, internal) { (0xA, false) if there => 0, (0x8, _) if there => 1, (0xA, true) => 2, (0xA, false) => 3, (0x8, _) => 4, _ => continue }));
     }
     pins.sort_by_key(|p| p.1);
+    pins
+}
+
+/// Capture: a path from an ADC through selectors and mixers to the best input
+/// that has one, mic bias on.
+fn setup_capture(h: &mut Hda) {
+    let kinds = h.kinds.clone();
+    let (afg_in_cap, afg_out_cap) = h.caps;
+    let kind_of = |n: u16| kinds.iter().find(|k| k.0 == n).map(|k| k.1);
+    let pins = inputs(h);
+    // (it may have recorded from another one before)
+    if h.adc != 0 { let a = h.adc; let _ = h.cmd(a, 0x706, 0); }
     let adcs: Vec<u16> = kinds.iter().filter(|k| k.1 == 1).map(|k| k.0).collect();
-    for &(pin, rank, _) in &pins {
+    for &(pin, rank) in &pins {
         for &adc in &adcs {
             // breadth-first from the ADC along its connection lists to the pin
             let mut prev: Vec<(u16, u16)> = alloc::vec![(adc, 0)];
@@ -363,13 +534,14 @@ fn setup_capture(h: &mut Hda, kinds: &[(u16, u32, u32)], afg_in_cap: u32, afg_ou
             }
             // the pin: input enabled, mic bias 80% where it has one
             let pcap = h.param(pin, 0x0C);
-            let vref = if rank < 2 && pcap & (1 << 10) != 0 { 4 } else if rank < 2 && pcap & (1 << 9) != 0 { 2 } else { 0 };
+            let mic = matches!(rank, 0 | 2 | 3);
+            let vref = if mic && pcap & (1 << 10) != 0 { 4 } else if mic && pcap & (1 << 9) != 0 { 2 } else { 0 };
             let _ = h.cmd(pin, 0x707, 0x20 | vref);
             if h.param(pin, 0x09) & 2 != 0 { amp(h, pin, false, 0, afg_in_cap); }
             let _ = h.cmd(adc, 0x706, TAG_IN << 4);
             let _ = h.cmd(adc, 0x2, h.fmt as u32);
             h.adc = adc; h.in_pin = pin;
-            h.in_kind = match rank { 0 => "internal microphone", 1 => "microphone jack", _ => "line in" };
+            h.in_kind = match rank { 2 => "internal microphone", 0 | 3 => "microphone jack", _ => "line in" };
             let _ = writeln!(h.log, "capture: {} pin {:#x} -> ADC {:#x} via {:x?}", h.in_kind, pin, adc, path);
             return;
         }
@@ -377,82 +549,37 @@ fn setup_capture(h: &mut Hda, kinds: &[(u16, u32, u32)], afg_in_cap: u32, afg_ou
     let _ = writeln!(h.log, "capture: no input path ({} input pins, {} ADCs)", pins.len(), adcs.len());
 }
 
-/// Headphones in: speakers off (checked a few times a second while playing)
+/// Headphones in: loudspeakers off, the built-in ones and those at the line outs
+/// of a desktop computer (checked a few times a second while playing)
 fn jack_check(h: &mut Hda) {
-    if h.hp_pins.is_empty() || h.spk_pins.is_empty() { return; }
+    if h.hp_pins.is_empty() || h.spk_pins.is_empty() && h.line_pins.is_empty() { return; }
     let mut present = false;
     for p in h.hp_pins.clone() { if h.cmd(p, 0xF09, 0).unwrap_or(0) & 0x8000_0000 != 0 { present = true; } }
     if present == h.hp_in { return; }
     h.hp_in = present;
-    for p in h.spk_pins.clone() { mute_pin(h, p, false, !present); }
+    for p in h.spk_pins.iter().chain(&h.line_pins).copied().collect::<Vec<_>>() { mute_pin(h, p, false, !present); }
 }
 
 // ------------------------------------------------------------------ stream
 
 impl Hda {
-    /// a register of the playback (c = 0) or capture (c = 1) stream
-    fn sdc(&self, c: usize, o: usize) -> usize { if c == 1 { self.in_sd + o } else { self.out_sd + o } }
+    /// the playback (c = 0) or capture (c = 1) stream
+    fn stream(&self, c: usize) -> Stream { Stream { base: self.base, sd: if c == 1 { self.in_sd } else { self.out_sd }, tag: if c == 1 { TAG_IN } else { TAG } as u8 } }
     fn rphys(&self, c: usize) -> &Vec<u64> { if c == 1 { &self.cring_phys } else { &self.ring_phys } }
+    fn stream_setup(&self, c: usize, bytes: usize) { self.stream(c).setup(self.rphys(c), if c == 1 { self.cbdl } else { self.bdl }, bytes, self.fmt); }
 
-    fn stream_reset(&self, c: usize) {
-        let ctl = self.sdc(c, SD_CTL);
-        self.w8(ctl, self.r8(ctl) & !2);
-        self.wait(|h| h.r8(ctl) & 2 == 0, 10_000);
-        self.w8(ctl, self.r8(ctl) | 1);
-        self.wait(|h| h.r8(ctl) & 1 != 0, 10_000);
-        crate::drivers::net::spin_ms(1);
-        self.w8(ctl, self.r8(ctl) & !1);
-        self.wait(|h| h.r8(ctl) & 1 == 0, 10_000);
-        self.w8(self.sdc(c, SD_STS), 0x1C);
-    }
-
-    /// Program the stream for a cyclic buffer of `bytes` (a multiple of 128)
-    /// at the start of the ring: one descriptor per page, at least two.
-    fn stream_setup(&self, c: usize, bytes: usize) {
-        self.stream_reset(c);
-        let mut ents: Vec<(u64, u32)> = Vec::new();
-        let mut off = 0;
-        while off < bytes {
-            let n = (4096 - off % 4096).min(bytes - off);
-            ents.push((self.rphys(c)[off / 4096] + (off % 4096) as u64, n as u32));
-            off += n;
-        }
-        if ents.len() == 1 {
-            let (a, n) = ents[0];
-            let half = (n / 2) & !127;
-            ents = alloc::vec![(a, half), (a + half as u64, n - half)];
-        }
-        let bdl_phys = if c == 1 { self.cbdl } else { self.bdl };
-        let bdl = phys_to_virt(bdl_phys) as *mut u32;
-        for (i, (a, n)) in ents.iter().enumerate() {
-            unsafe {
-                core::ptr::write_volatile(bdl.add(i * 4), *a as u32);
-                core::ptr::write_volatile(bdl.add(i * 4 + 1), (*a >> 32) as u32);
-                core::ptr::write_volatile(bdl.add(i * 4 + 2), *n);
-                core::ptr::write_volatile(bdl.add(i * 4 + 3), 0);
-            }
-        }
-        self.w32(self.sdc(c, SD_BDPL), bdl_phys as u32);
-        self.w32(self.sdc(c, SD_BDPU), (bdl_phys >> 32) as u32);
-        self.w32(self.sdc(c, SD_CBL), bytes as u32);
-        self.w16(self.sdc(c, SD_LVI), (ents.len() - 1) as u16);
-        self.w16(self.sdc(c, SD_FMT), self.fmt);
-        // stream tag in bits 23:20 of SD_CTL
-        let b2 = self.sdc(c, SD_CTL) + 2;
-        self.w8(b2, (self.r8(b2) & 0x0F) | ((if c == 1 { TAG_IN } else { TAG }) as u8) << 4);
-        self.w32(SSYNC, 0);
-    }
-
-    fn has_capture(&self) -> bool { self.adc != 0 || self.sof.is_some() }
-    fn capture_kind(&self) -> &'static str { if self.dmic || (self.adc == 0 && self.sof.is_some()) { "digital microphones" } else if self.adc != 0 { self.in_kind } else { "none" } }
+    fn has_capture(&self) -> bool { self.adc != 0 || self.mics.is_some() }
+    fn capture_kind(&self) -> &'static str { if self.dmic || (self.adc == 0 && self.mics.is_some()) { "digital microphones" } else if self.adc != 0 { self.in_kind } else { "none" } }
 
     /// Choose the source of a recording and program it: the digital
     /// microphones, unless there is a microphone in the headset jack (or the
     /// DSP does not work and the codec has some input).
     fn capture_setup(&mut self, bytes: usize) -> bool {
         self.dmic = false;
+        // (something may have been plugged in since the last recording)
+        if self.adc != 0 && inputs(self).first().is_some_and(|p| p.0 != self.in_pin) { setup_capture(self); }
         let jack = self.adc != 0 && self.in_kind == "microphone jack" && { let p = self.in_pin; self.cmd(p, 0xF09, 0).unwrap_or(0) & 0x8000_0000 != 0 };
-        if !jack { if let Some(s) = &self.sof { if s.lock().prepare() { self.dmic = true; return true; } } }
+        if !jack { if let Some(s) = &self.mics { if s.lock().prepare() { self.dmic = true; return true; } } }
         if self.adc == 0 { return false; }
         self.stream_setup(1, bytes);
         true
@@ -460,14 +587,52 @@ impl Hda {
 
     fn run(&self, c: usize, on: bool) {
         if c == 1 && self.dmic {
-            if let Some(s) = &self.sof { if on { s.lock().start() } else { s.lock().stop(100_000) } }
+            if let Some(s) = &self.mics { if on { s.lock().start() } else { s.lock().stop(100_000) } }
             return;
         }
-        let v = self.r8(self.sdc(c, SD_CTL));
-        self.w8(self.sdc(c, SD_CTL), if on { v | 2 } else { v & !2 });
+        self.stream(c).run(on);
     }
 
-    fn lpib(&self, c: usize) -> usize { self.r32(self.sdc(c, SD_LPIB)) as usize }
+    fn lpib(&self, c: usize) -> usize { self.stream(c).at() }
+}
+
+/// Digital microphones that are not at the codec but have a way of their own to the
+/// memory: Intel's (sof.rs) and AMD's (acp.rs). The first card's recordings have them.
+pub trait Mics {
+    /// Ready to start. False: they do not work now.
+    fn prepare(&mut self) -> bool;
+    fn start(&mut self);
+    /// `us`: how long it may take
+    fn stop(&mut self, us: u64);
+    /// Nobody records any more.
+    fn release(&mut self) {}
+    /// The computer sleeps: it is all to be done again afterwards.
+    fn forget(&mut self);
+    /// Running, but nothing has come for half a second
+    fn stalled(&self) -> bool;
+    /// Forget what was recorded up to now.
+    fn skip(&mut self);
+    /// Hand every new frame to `out`, as two 16-bit samples.
+    fn pull(&mut self, out: &mut dyn FnMut(u64, u32)) -> u64;
+    /// for /proc/driver/sound
+    fn says(&self) -> String;
+}
+
+/// Microphones found after the card (the firmware's tables are read later). False: there
+/// is no card, or it has some already.
+pub fn microphones(m: Box<dyn Mics + Send>) -> bool {
+    let done = first(|h| {
+        if h.mics.is_some() { return false; }
+        if !h.has_capture() {
+            let Some(r) = Ring::new(h.low) else { return false };
+            (h.cring, h.cring_phys, h.cbdl) = (r.obj, r.pages, r.list);
+        }
+        h.mics = Some(Mutex::new(m));
+        true
+    }) == Some(true);
+    // (the files of a recording may not have been there)
+    if done { files(); crate::proc::event(); }
+    done
 }
 
 /// What the ALSA side needs of a sound card: this one's or a USB device's
@@ -489,8 +654,10 @@ pub trait Back {
     /// frames taken out of the ring and not heard yet
     fn lag(&self, _c: usize) -> u64 { 0 }
     /// digital microphones, which bring their sound another way
-    fn dsp(&self) -> Option<&Mutex<super::sof::Sof>> { None }
+    fn dsp(&self) -> Option<&Mutex<Box<dyn Mics + Send>>> { None }
     fn look(&mut self) {}
+    /// What programs map, for a card in cards.rs.
+    fn ring(&self, _c: usize) -> Option<alloc::sync::Arc<ShmObj>> { None }
 
     /// Copy out of the capture buffer from byte `off`, wrapping at `size`
     fn ring_read(&self, off: usize, size: usize, out: &mut [u8]) {
@@ -535,7 +702,8 @@ impl Back for Hda {
     fn at(&self, c: usize) -> usize { self.lpib(c) }
     fn ready(&mut self, c: usize, bytes: usize) -> bool { if c == 1 { self.capture_setup(bytes) } else { self.stream_setup(c, bytes); true } }
     fn page(&self, c: usize, page: usize) -> *mut u8 { phys_to_virt(self.rphys(c)[page]) }
-    fn dsp(&self) -> Option<&Mutex<super::sof::Sof>> { if self.dmic { self.sof.as_ref() } else { None } }
+    fn dsp(&self) -> Option<&Mutex<Box<dyn Mics + Send>>> { if self.dmic { self.mics.as_ref() } else { None } }
+    fn release(&mut self, c: usize) { if c == 1 && self.dmic { if let Some(m) = &self.mics { m.lock().release(); } } }
     fn look(&mut self) { jack_check(self) }
 }
 
@@ -588,7 +756,7 @@ pub fn update(h: &dyn Back, p: &mut Pcm) {
     if p.state != ST_RUNNING && p.state != ST_DRAINING { return; }
     if let Some(s) = h.dsp().filter(|_| p.c == 1) {
         let (hw, buffer) = (p.hw, p.buffer);
-        let frames = s.lock().pull(|i, v| {
+        let frames = s.lock().pull(&mut |i, v| {
             let at = (((hw + i) % buffer) * FRAME) as usize;
             unsafe { core::ptr::write_volatile(h.page(1, at / 4096).add(at % 4096) as *mut u32, v); }
         });
@@ -631,6 +799,8 @@ pub fn update(h: &dyn Back, p: &mut Pcm) {
 pub fn free() {
     PRESENT.store(false, Ordering::Release);
     unsafe { HDA.force_unlock(); PCM.force_unlock(); CAP.force_unlock(); REPORT.force_unlock(); }
+    super::uaudio::let_go();
+    super::cards::let_go();
 }
 
 /// After the failure of a program (guard.rs).
@@ -642,6 +812,7 @@ pub fn let_go() {
 
 pub fn tick() {
     super::uaudio::tick();
+    super::cards::tick();
     if !PRESENT.load(Ordering::Relaxed) { return; }
     let Some(h) = HDA.try_lock() else { return };
     let Some(h) = h.as_ref() else { return };
@@ -651,6 +822,8 @@ pub fn tick() {
 
 impl Pcm {
     pub fn in_use(&self) -> bool { self.state != ST_OPEN }
+    /// For /proc/driver/sound
+    pub fn says(&self) -> String { format!("state {} hw {} appl {} buffer {} period {}", self.state, self.hw, self.appl, self.buffer, self.period) }
     pub fn used_by(&self, key: usize) -> bool { self.users.contains(&key) }
 }
 /// Before the computer sleeps: as after an underrun, which programs know how to go on from.
@@ -660,7 +833,9 @@ pub fn halt(h: &dyn Back, p: &mut Pcm) { if p.state == ST_RUNNING { stop(h, p, S
 pub fn unplugged(p: &mut Pcm) { p.state = ST_XRUN; p.users.clear(); }
 
 fn start(h: &dyn Back, p: &mut Pcm) {
-    p.last_lpib = h.at(p.c) % (p.buffer * FRAME) as usize;
+    // (from the beginning; what the hardware says before it runs may be where the last
+    // stream has ended)
+    p.last_lpib = 0;
     p.trigger_us = crate::time::now_us();
     h.run(p.c, true);
     p.state = ST_RUNNING;
@@ -1153,6 +1328,8 @@ pub fn ioctl(dev: u8, key: usize, req: u64, arg: u64, nonblock: bool, append: bo
     let mut data = Data::default();
     let r = loop {
         let r = match (dev, magic) {
+            (16.., 0x55) if dev & 15 == 0 && super::cards::is(card) => Ioctl::Done(super::cards::control(card, key, nr, &mut b, arg)),
+            (16.., 0x41) if dev & 15 != 0 && super::cards::is(card) => super::cards::pcm(card, dev & 15, key, nr, &mut b, &mut data, nonblock, append),
             (16.., 0x55) if dev & 15 == 0 => Ioctl::Done(super::uaudio::control(card, key, nr, &mut b, arg)),
             (16.., 0x41) if dev & 15 != 0 => super::uaudio::pcm(card, dev & 15, key, nr, &mut b, &mut data, nonblock, append),
             (0, 0x55) => Ioctl::Done(control(key, nr, &mut b, arg)),
@@ -1185,7 +1362,7 @@ pub fn ioctl(dev: u8, key: usize, req: u64, arg: u64, nonblock: bool, append: bo
 pub fn poll(dev: u8, key: usize) -> u16 {
     if dev & 15 == 0 { return control_poll(dev >> 4, key); }
     if dev == 2 { return timer_poll(key); }
-    if dev >= 16 { return super::uaudio::poll(dev >> 4, dev & 15); }
+    if dev >= 16 { return super::cards::poll(dev >> 4, dev & 15).unwrap_or_else(|| super::uaudio::poll(dev >> 4, dev & 15)); }
     let (Some(h), Some(mut p)) = (HDA.try_lock(), pcm_of(dev).try_lock()) else { return 0 };
     if let Some(h) = h.as_ref() { update(h, &mut p); }
     ready(&p)
@@ -1206,12 +1383,12 @@ pub fn ready(p: &Pcm) -> u16 {
 pub fn close(dev: u8, key: usize) {
     if dev == 2 { TIMERS.lock().remove(&key); return; }
     if dev & 15 == 0 { ctls(dev >> 4).lock().subs.remove(&key); return; }
-    if dev >= 16 { return super::uaudio::close(dev >> 4, dev & 15, key); }
+    if dev >= 16 { if !super::cards::close(dev >> 4, dev & 15, key) { super::uaudio::close(dev >> 4, dev & 15, key); } return; }
     if dev != 1 && dev != 3 { return; }
-    let hg = HDA.lock();
+    let mut hg = HDA.lock();
     let mut p = pcm_of(dev).lock();
     if left(&mut p, key) {
-        if let Some(h) = hg.as_ref() { h.run(p.c, false); }
+        if let Some(h) = hg.as_mut() { h.run(p.c, false); Back::release(h, p.c); }
         let play = p.c == 0;
         drop(p);
         if play { timer_pcm_stop(); }
@@ -1231,7 +1408,7 @@ pub fn left(p: &mut Pcm, key: usize) -> bool {
 /// (0x80000000, 0x81000000) are not offered: alsa-lib then uses SYNC_PTR.
 /// Only for a file that uses the stream: the ring holds what others play and record.
 pub fn mmap_obj(dev: u8, key: usize, off: u64) -> Option<alloc::sync::Arc<ShmObj>> {
-    if dev >= 16 { return if off == 0 { super::uaudio::ring(dev >> 4, dev & 15, key) } else { None }; }
+    if dev >= 16 { return if off != 0 { None } else if super::cards::is(dev >> 4) { super::cards::ring(dev >> 4, dev & 15, key) } else { super::uaudio::ring(dev >> 4, dev & 15, key) }; }
     if (dev != 1 && dev != 3) || off != 0 || !pcm_of(dev).lock().used_by(key) { return None; }
     HDA.lock().as_ref().map(|h| if dev == 3 { h.cring.clone() } else { h.ring.clone() })
 }
@@ -1254,6 +1431,14 @@ static CTLS: [Mutex<Ctls>; MAX_CARDS] = [const { Mutex::new(Ctls { elems: Vec::n
 fn ctls(card: u8) -> &'static Mutex<Ctls> { &CTLS[card as usize % MAX_CARDS] }
 /// The card is gone, and what programs added to it.
 pub fn forget_controls(card: u8) { let mut c = ctls(card).lock(); c.elems.clear(); }
+
+/// Which numbers are taken (bit 0: the built-in card's, always).
+static NUMBERS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
+/// A number for a card beside the built-in one.
+pub fn take_number() -> Option<u8> {
+    (1..MAX_CARDS as u8).find(|n| NUMBERS.fetch_or(1 << n, Ordering::AcqRel) & 1 << n == 0)
+}
+pub fn give_number(n: u8) { NUMBERS.fetch_and(!(1 << n), Ordering::AcqRel); }
 
 const T_BOOLEAN: i32 = 1; const T_INTEGER: i32 = 2; const T_ENUMERATED: i32 = 3; const T_BYTES: i32 = 4; const T_INTEGER64: i32 = 6;
 const EV_VALUE: u32 = 1; const EV_INFO: u32 = 2; const EV_ADD: u32 = 4; const EV_REMOVE: u32 = !0;
@@ -1600,6 +1785,8 @@ fn clock_bits(d: &PciDevice) -> bool {
     d.vendor == 0x8086 && !matches!(d.device >> 8, 0x1c | 0x1d | 0x1e | 0x8c | 0x8d | 0x9c | 0x24..=0x29 | 0x3a | 0x3b | 0x0a | 0x0c | 0x0d | 0x0f | 0x16 | 0x22 | 0x08 | 0x81)
 }
 
+fn at(d: &PciDevice) -> pcipower::At { (d.bus, d.dev, d.func) }
+
 /// The controller in D0 and allowed to read memory. Returns the state it was in.
 fn power_up(d: &PciDevice) -> u32 {
     let rd = |o: u8| pci::read32(d.bus, d.dev, d.func, o);
@@ -1616,9 +1803,22 @@ fn power_up(d: &PciDevice) -> u32 {
         // TCSEL = TC0; snooped DMA (Intel PCH: DEVC NOSNOOP off)
         wr(0x44, rd(0x44) & !7);
         wr(0x78, rd(0x78) & !(1 << 11));
+    } else {
+        // Others read past the caches of the processor, where the sound still is, until
+        // they are told otherwise: AMD's chipsets (and ATI's before them), NVIDIA's
+        match (d.vendor, d.bus) {
+            (0x1022, _) | (0x1002, 0) => wr(0x40, rd(0x40) & !(7 << 16) | 2 << 16),
+            (0x10DE, _) => { wr(0x4C, rd(0x4C) | 0x0F_01_01); }
+            _ => {}
+        }
+        // the sound of a graphics card: may not mark its reads as not to be snooped
+        if let Some(c) = pcipower::cap(at(d), 0x10) { wr(c + 8, rd(c + 8) & 0xFFFF & !(1 << 11)); }
     }
     was as u32
 }
+
+/// A codec of Intel, NVIDIA or ATI/AMD: those are in graphics cards.
+fn for_display(vid: u32) -> bool { matches!(vid >> 16, 0x8086 | 0x10DE | 0x1002) }
 
 /// Reset the link and set up the codec that has the speakers.
 fn bring_up(h: &mut Hda) -> Result<(), String> {
@@ -1649,17 +1849,35 @@ fn bring_up(h: &mut Hda) -> Result<(), String> {
                 continue 'tries;
             }
             // HDMI/DisplayPort codecs (Intel 8086:28xx, NVIDIA, AMD/ATI): not for the speakers
-            let vendor = vid >> 16;
-            if vendor == 0x8086 || vendor == 0x10DE || vendor == 0x1002 { let _ = writeln!(h.log, "codec {} [{:08x}]: HDMI/DP, skipped", c, vid); continue; }
+            if for_display(vid) {
+                let _ = writeln!(h.log, "codec {} [{:08x}]: HDMI/DisplayPort", c, vid);
+                if !h.displays.contains(&(c, vid)) { h.displays.push((c, vid)); }
+                continue;
+            }
             match setup_codec(h) {
-                Ok(()) => { let _ = writeln!(h.log, "codec {} [{:08x}]: {} outputs, {} Hz", c, vid, h.outs.len(), h.rate); last.clear(); break; }
-                Err(e) => { let _ = writeln!(h.log, "codec {}: {}", c, e); last = e; h.outs.clear(); h.dacs.clear(); h.hp_pins.clear(); h.spk_pins.clear(); h.adc = 0; }
+                Ok(()) => {
+                    let _ = writeln!(h.log, "codec {} [{:08x}]: {} outputs, {} Hz", c, vid, h.outs.len(), h.rate);
+                    last.clear();
+                    // (that of the displays may come after it: Intel's has address 2)
+                    for k in (c + 1..15).filter(|k| codecs & !bad & (1 << k) != 0) {
+                        let vid = h.ask(k, 0, 0xF00, 0).unwrap_or(0);
+                        if !for_display(vid) { continue; }
+                        let _ = writeln!(h.log, "codec {} [{:08x}]: HDMI/DisplayPort", k, vid);
+                        if !h.displays.contains(&(k, vid)) { h.displays.push((k, vid)); }
+                    }
+                    break;
+                }
+                Err(e) => { let _ = writeln!(h.log, "codec {}: {}", c, e); last = e; h.outs.clear(); h.dacs.clear(); h.hp_pins.clear(); h.spk_pins.clear(); h.line_pins.clear(); h.adc = 0; }
             }
         }
         if !h.dacs.is_empty() || last.is_empty() { break; }
+        // (what answers for a display is all there is on a graphics card)
+        if !h.displays.is_empty() && t > 1 { break; }
     }
     if let Some(v) = gate { wr(0x48, v); }
     h.up = true;
+    // (Intel's for the displays has no power before there is a picture: hdmi.rs looks again)
+    if h.dacs.is_empty() && (!h.displays.is_empty() || codecs == 0 && d.vendor == 0x8086 && d.bus == 0) { if !last.is_empty() { let _ = writeln!(h.log, "{}", last); } return Ok(()); }
     if h.dacs.is_empty() { return Err(if last.is_empty() { format!("no analog codec (codecs {:#x})", codecs) } else { last }); }
     Ok(())
 }
@@ -1674,23 +1892,31 @@ fn probe(d: PciDevice, log: &mut String) -> Result<Hda, String> {
     let _ = writeln!(log, "{:02x}:{:02x}.{} [{:04x}:{:04x}] class {:02x}{:02x}, D{}, registers at {:#x}", d.bus, d.dev, d.func, d.vendor, d.device, d.class, d.subclass, was, phys);
     if phys == 0 { return Err(String::from("no MMIO BAR")); }
     crate::mm::paging::map_phys(phys, 0x4000, true);
-    let mut h = Hda { base: phys_to_virt(phys) as usize, pci: d, corb: 0, rirb: 0, rirb_rp: 0, immediate: false, codec: 0, up: false, out_sd: 0, in_sd: 0x80, adc: 0, in_pin: 0, in_kind: "", sof: None, dmic: false,
+    let mut h = Hda { base: phys_to_virt(phys) as usize, pci: d, corb: 0, rirb: 0, rirb_rp: 0, immediate: false, codec: 0, up: false, out_sd: 0, in_sd: 0x80, adc: 0, in_pin: 0, in_kind: "", mics: None, dmic: false,
+        line_pins: Vec::new(), kinds: Vec::new(), caps: (0, 0), outputs: 0, low: false, displays: Vec::new(),
         cbdl: 0, cring: alloc::sync::Arc::new(ShmObj::new(RING as u64)), cring_phys: Vec::new(),
         outs: Vec::new(), dacs: Vec::new(), hp_pins: Vec::new(), spk_pins: Vec::new(), fmt: 0x11, rate: 48000, bdl: 0, ring: alloc::sync::Arc::new(ShmObj::new(RING as u64)), ring_phys: Vec::new(),
         vendor: 0, log: String::new(), hp_in: false };
     let gcap = h.r16(GCAP);
-    let (iss, oss) = (((gcap >> 8) & 0xF) as usize, ((gcap >> 12) & 0xF) as usize);
-    if oss == 0 { return Err(format!("no output streams (GCAP {:#x})", gcap)); }
     if gcap == 0xFFFF { return Err(String::from("the controller does not answer")); }
+    let (mut iss, mut oss) = (((gcap >> 8) & 0xF) as usize, ((gcap >> 12) & 0xF) as usize);
+    // ATI's first graphics cards with sound do not say what they have: one output
+    if gcap == 0 && d.vendor == 0x1002 { (iss, oss) = (0, 1); }
+    if oss == 0 { return Err(format!("no output streams (GCAP {:#x})", gcap)); }
     h.out_sd = 0x80 + 0x20 * iss;
+    h.outputs = oss;
+    // (bit 0: 64-bit addresses. Some chipsets say so and cannot: believed are the
+    // makers whose controllers have been seen with a lot of memory)
+    h.low = gcap & 1 == 0 || !matches!(d.vendor, 0x8086 | 0x1022);
     if let Err(e) = bring_up(&mut h) { log.push_str(&h.log); return Err(e); }
-    h.bdl = pmm::alloc_zeroed().ok_or("out of memory")?;
-    for i in 0..RING_PAGES { h.ring_phys.push(h.ring.frame(i).ok_or("out of memory")?); }
+    if h.dacs.is_empty() { return Ok(h); }
+    let r = Ring::new(h.low).ok_or("out of memory")?;
+    (h.ring, h.ring_phys, h.bdl) = (r.obj, r.pages, r.list);
     if iss == 0 && h.adc != 0 { let _ = writeln!(h.log, "capture: the controller has no input stream"); h.adc = 0; }
-    { let mut l = String::new(); h.sof = super::sof::Sof::detect(h.base, d, iss, oss, &mut l).map(Mutex::new); h.log.push_str(&l); }
+    { let mut l = String::new(); h.mics = super::sof::Sof::detect(h.base, d, iss, oss, &mut l).map(|s| Mutex::new(Box::new(s) as Box<dyn Mics + Send>)); h.log.push_str(&l); }
     if h.has_capture() {
-        h.cbdl = pmm::alloc_zeroed().ok_or("out of memory")?;
-        for i in 0..RING_PAGES { h.cring_phys.push(h.cring.frame(i).ok_or("out of memory")?); }
+        let r = Ring::new(h.low).ok_or("out of memory")?;
+        (h.cring, h.cring_phys, h.cbdl) = (r.obj, r.pages, r.list);
     }
     jack_check(&mut h);
     Ok(h)
@@ -1700,28 +1926,47 @@ fn probe(d: PciDevice, log: &mut String) -> Result<Hda, String> {
 /// them again), the codec and the controller go off.
 pub fn suspend() {
     super::uaudio::suspend();
+    super::cards::suspend();
+    super::hdmi::suspend();
     let mut g = HDA.lock();
     let Some(h) = g.as_mut() else { return };
     for m in [&PCM, &CAP] {
         let mut p = m.lock();
         if p.state == ST_RUNNING { stop(h, &mut p, ST_XRUN); } else if p.state == ST_PREPARED { p.state = ST_XRUN; }
     }
-    for p in h.spk_pins.clone() { mute_pin(h, p, false, false); }
-    if let Some(s) = &h.sof { s.lock().forget(); }
+    for p in h.spk_pins.iter().chain(&h.line_pins).copied().collect::<Vec<_>>() { mute_pin(h, p, false, false); }
+    if let Some(s) = &h.mics { s.lock().forget(); }
     h.w8(CORBCTL, 0); h.w8(RIRBCTL, 0);
     h.w32(GCTL, h.r32(GCTL) & !1);
     super::gpu::set_power(&h.pci, 3);
 }
 
 pub fn resume() {
-    let mut g = HDA.lock();
-    let Some(h) = g.as_mut() else { return };
+    if let Some(h) = HDA.lock().as_mut() { again(h); }
+    super::ac97::resume();
+    super::hdmi::resume();
+    crate::proc::event();
+}
+
+/// The controller and its codec from the beginning.
+fn again(h: &mut Hda) {
     power_up(&h.pci);
     h.log.clear();
-    (h.outs, h.dacs, h.hp_pins, h.spk_pins, h.hp_in, h.adc) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), false, 0);
-    if let Err(e) = bring_up(h) { crate::klog!("sound: after the sleep: {}", e); }
+    (h.outs, h.dacs, h.hp_pins, h.spk_pins, h.line_pins, h.hp_in, h.adc) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), false, 0);
+    if let Err(e) = bring_up(h) { crate::klog!("sound: started again: {}", e); }
     jack_check(h);
-    crate::proc::event();
+}
+
+/// Start the link of the first controller again, for a codec that had no power the last
+/// time. False: not now, something is played or recorded.
+pub fn relink() -> bool {
+    let mut g = HDA.lock();
+    let Some(h) = g.as_mut().filter(|h| h.pci.vendor == 0x8086) else { return true };
+    if PCM.lock().in_use() || CAP.lock().in_use() { return false; }
+    crate::klog!("sound: a display is there, but not its codec: starting the link again");
+    if let Some(s) = &h.mics { s.lock().forget(); }
+    again(h);
+    true
 }
 
 pub fn init() {
@@ -1737,14 +1982,17 @@ pub fn init() {
     let _ = crate::fs::vfs::create("/proc/driver/sound", crate::fs::vfs::Kind::Dev(crate::fs::vfs::Device::Attr(397)), 0o444, 0, 0);
     for d in devs {
         match probe(d, &mut log) {
+            Ok(h) if h.dacs.is_empty() || PRESENT.load(Ordering::Relaxed) => {
+                let _ = write!(log, "{}", h.log);
+                crate::klog!("sound: {:04x}:{:04x}: {}", d.vendor, d.device, if !h.dacs.is_empty() { "a second sound chip, not used" } else if h.displays.is_empty() { "nobody on its link yet" } else { "for displays (HDMI, DisplayPort)" });
+                super::hdmi::controller(h);
+            }
             Ok(h) => {
                 crate::klog!("sound: {:04x}:{:04x} codec {:08x}, {} output(s), {} Hz, capture: {}", d.vendor, d.device, h.vendor, h.outs.len(), h.rate, h.capture_kind());
                 let _ = write!(log, "{}", h.log);
                 *HDA.lock() = Some(h);
                 PRESENT.store(true, Ordering::Release);
-                *REPORT.lock() = log;
                 files();
-                return;
             }
             Err(e) => {
                 crate::klog!("sound: {:02x}:{:02x}.{} [{:04x}:{:04x}]: {}", d.bus, d.dev, d.func, d.vendor, d.device, e);
@@ -1753,7 +2001,12 @@ pub fn init() {
         }
     }
     *REPORT.lock() = log;
+    super::ac97::init();
+    super::hdmi::init();
 }
+
+/// Work with the first card's controller, which has the codec of Intel's displays too.
+pub fn first<R>(f: impl FnOnce(&mut Hda) -> R) -> Option<R> { HDA.lock().as_mut().map(f) }
 
 static REPORT: Mutex<String> = Mutex::new(String::new());
 
@@ -1761,7 +2014,7 @@ pub fn report() -> String {
     let mut s = REPORT.lock().clone();
     if let Some(h) = HDA.lock().as_ref() {
         let c = CAP.lock();
-        if let Some(d) = &h.sof { s.push_str(&d.lock().log); }
+        if let Some(d) = &h.mics { s.push_str(&d.lock().says()); }
         if h.has_capture() {
             let _ = writeln!(s, "capture ({}): state {} hw {} appl {} buffer {} lpib {}", h.capture_kind(), c.state, c.hw, c.appl, c.buffer, h.lpib(1));
         }
@@ -1774,6 +2027,8 @@ pub fn report() -> String {
         for k in 0..n { let (nr, v) = p.trace[(p.tn - n + k) % 24]; let _ = write!(s, " {:02x}={}", nr, v); }
         let _ = writeln!(s);
     }
+    s.push_str(&super::cards::report());
+    s.push_str(&super::hdmi::report());
     s.push_str(&super::uaudio::report());
     if s.is_empty() { s.push_str("no sound hardware found\n"); }
     s
@@ -1782,6 +2037,7 @@ pub fn report() -> String {
 pub fn cards() -> String {
     let mut s = String::new();
     if PRESENT.load(Ordering::Relaxed) { let n = card_name(); s = format!(" 0 [PCH            ]: HDA-Intel - {}\n                      {}\n", n, n); }
+    s.push_str(&super::cards::list());
     s.push_str(&super::uaudio::cards());
     if s.is_empty() { s.push_str("--- no soundcards ---\n"); }
     s
@@ -1826,4 +2082,64 @@ fn files() {
     }
     let _ = vfs::mkdir_p("/proc/asound", 0o555, 0, 0);
     let _ = vfs::create("/proc/asound/cards", Kind::Dev(Device::Attr(396)), 0o444, 0, 0);
+}
+
+/// /dev/snd/…CnD0… of a card beside the built-in one, and what PipeWire's search
+/// for cards reads. `dir`: its device in /sys; `props`: what udev's rules would add;
+/// `has`: playback, capture. Returns what `retract` takes away again.
+pub fn publish(n: u8, dir: &str, id: &str, props: &str, has: [bool; 2]) -> Vec<String> {
+    use crate::fs::vfs::{self, Device, Kind};
+    let file = |p: &str, t: &str| { let _ = vfs::unlink(p, false); let _ = vfs::create(p, Kind::File(Vec::from(t.as_bytes())), 0o444, 0, 0); };
+    let mut links = Vec::new();
+    let mut link = |p: String, t: &str| { let _ = vfs::unlink(&p, false); let _ = vfs::create(&p, Kind::Symlink(String::from(t)), 0o777, 0, 0); links.push(p); };
+    let k = number(n);
+    let card = format!("{}/sound/card{}", dir, k);
+    for p in ["/dev/snd", "/sys/class/sound", "/sys/dev/char", "/proc/asound", card.as_str()] { let _ = vfs::mkdir_p(p, 0o755, 0, 0); }
+    if vfs::lookup("/proc/asound/cards", true).is_err() { let _ = vfs::create("/proc/asound/cards", Kind::Dev(Device::Attr(396)), 0o444, 0, 0); }
+    file(&format!("{}/number", card), &format!("{}\n", k));
+    file(&format!("{}/id", card), &format!("{}\n", id));
+    file(&format!("{}/uevent", card), props);
+    link(format!("{}/subsystem", card), "/sys/class/sound");
+    link(format!("{}/device", card), "../..");
+    link(format!("/sys/class/sound/card{}", k), &card);
+    // (there is no device node of a card, but libudev-zero lists what is here)
+    link(format!("/sys/dev/char/116:card{}", k), &card);
+    let (mut news, mut nodes) = (Vec::new(), Vec::new());
+    for (name, dev, there) in [(format!("controlC{}", k), 0u8, true), (format!("pcmC{}D0p", k), 1, has[0]), (format!("pcmC{}D0c", k), 3, has[1])] {
+        if !there { continue; }
+        let (dev, at) = (n << 4 | dev, format!("{}/{}", card, name));
+        let minor = minor(dev);
+        let _ = vfs::mkdir_p(&at, 0o755, 0, 0);
+        let u = format!("MAJOR=116\nMINOR={}\nDEVNAME=snd/{}\n", minor, name);
+        file(&format!("{}/dev", at), &format!("116:{}\n", minor));
+        file(&format!("{}/uevent", at), &u);
+        link(format!("{}/subsystem", at), "/sys/class/sound");
+        link(format!("{}/device", at), "..");
+        link(format!("/sys/class/sound/{}", name), &at);
+        link(format!("/sys/dev/char/116:{}", minor), &at);
+        let node = format!("/dev/snd/{}", name);
+        let _ = vfs::unlink(&node, false);
+        let _ = vfs::create(&node, Kind::Dev(Device::Snd(dev)), 0o660, 0, 18);
+        nodes.push(node);
+        news.push((at, u));
+    }
+    let _ = vfs::mkdir_p(&format!("/proc/asound/card{}", k), 0o555, 0, 0);
+    file(&format!("/proc/asound/card{}/id", k), &format!("{}\n", id));
+    links.append(&mut nodes);
+    links.push(format!("/proc/asound/card{}", k));
+    // first what the card consists of, then the card
+    for (at, u) in &news { crate::net::uevent("add", at, "sound", u); }
+    crate::net::uevent("add", &card, "sound", props);
+    crate::net::uevent("change", &card, "sound", props);
+    links
+}
+
+/// The card is gone: its files too, and its number is free.
+pub fn retract(n: u8, dir: &str, links: &[String]) {
+    forget_controls(n);
+    let card = format!("{}/sound/card{}", dir, number(n));
+    for l in links.iter().rev() { super::usbsysfs::rmtree(l); }
+    super::usbsysfs::rmtree(&card);
+    crate::net::uevent("remove", &card, "sound", "");
+    give_number(n);
 }

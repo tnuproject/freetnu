@@ -122,7 +122,8 @@ run on it, from `bash` and `curl` to KDE Plasma 6 and Firefox.
 | **USB** | xHCI (USB 2/3, MSI-X), and the older EHCI, OHCI and UHCI; hubs at any depth, HID keyboards and mice, mass storage, hot-plug. Serial adapters and modems (FTDI, Prolific, CP210x, CH340, boards with CDC ACM…) as `/dev/ttyUSB0` and `/dev/ttyACM0`. Every other device is reachable from user space through usbfs (`/dev/bus/usb`, libusb): fingerprint readers (libfprint/fprintd), `lsusb`, pyusb… |
 | **USB audio** | Headsets, microphones, speakers and converters (USB audio class 1 and 2), each as a sound card of its own, with their volume buttons. Tested with a simulated device, not with real ones yet. |
 | **Bluetooth** | Keyboards, mice, headphones with their buttons, headsets with a microphone, files to and from a phone (classic and Low Energy, secure pairing, A2DP music and HFP speech at 16 kHz through PipeWire), from KDE or with `bluetooth`. A stack of our own in Rust, `tnu-btd`. Controllers on USB of Intel (Wireless 7260 to BE211), Realtek, MediaTek, Qualcomm, Atheros and Broadcom, and dongles. Tested with simulated controllers and devices, not with real ones yet. |
-| **Sound** | Intel HD Audio codecs: speakers, headphones, line and microphone jacks. The microphones in the lid of Intel laptops (Cannon Lake to Raptor Lake), which are behind the audio DSP: the kernel loads the Sound Open Firmware (package `sof-firmware`, in kde-desktop) and takes their sound. The DSP part is tested against a simulated one, not on a real laptop yet. |
+| **Sound** | Intel HD Audio codecs: speakers, headphones, line and microphone jacks. The microphones in the lid of Intel laptops (Cannon Lake to Raptor Lake), which are behind the audio DSP: the kernel loads the Sound Open Firmware (package `sof-firmware`, in kde-desktop) and takes their sound. The DSP part is tested against a simulated one, not on a real laptop yet. Those of AMD laptops (Ryzen 4000 and later), which need no firmware; AC'97 of old boards; displays with loudspeakers at HDMI and DisplayPort, each as a sound card of its own: all three with simulated devices only. |
+| **Temperatures** | Processors of Intel and AMD, NVMe disks, the thermal zones of ACPI: `/sys/class/hwmon`, `/sys/class/thermal`. |
 | **Printers and scanners** | With the package `printing`: IPP over USB and on the network (AirPrint, IPP Everywhere) without drivers, older ones with CUPS's, scanners with SANE. They set themselves up. Tested with simulated printers, not with real ones yet. |
 | **Webcams** | USB cameras (UVC 1.0 to 1.5: YUYV, NV12, MJPEG, H.264, infrared) as `/dev/video*` with the V4L2 interface. Tested with a simulated camera and Firefox, not with a real one yet. |
 | **Input** | PS/2 keyboard and mouse, USB HID, I2C HID touchpads (Windows Precision → Linux multitouch), touch screens and pens, game controllers (Xbox 360 and One, and those that are ordinary HID devices), `/dev/uinput`. Controllers, pens and touch screens were tried with simulated ones only. All FreeBSD console keymaps (`keymap=`, chosen in the installer). |
@@ -207,6 +208,9 @@ sudo mount -t vfat -o uid=1000 /dev/sdb1 /mnt   # manual mount (FAT read-write, 
 | `acpi.aml=0` | Do not run the ACPI AML interpreter |
 | `noautomount` | Do not mount USB sticks automatically |
 | `snd.debug=1` | Log every ALSA ioctl (see `dmesg -E`) |
+| `snd.display=off` | No sound at HDMI and DisplayPort |
+| `snd.dmic=0` | Never use the microphones of the lid (a number: how many there are, whatever the firmware says) |
+| `sensors=off` | Do not measure temperatures |
 | `xhci_budget=MS` | Boot-time budget for USB enumeration (default 2500 ms) |
 | `vtd=keep` | Leave Intel VT-d as the firmware has it (it is switched off) |
 | `guard=off` | Stop with a page that says why when a driver fails, instead of going on without its device |
@@ -285,14 +289,14 @@ are still simpler than Linux's:
   still has to be measured. No hibernation.
 - **GPU acceleration is experimental.** On the one laptop that has run it, Intel's
   `i915` starts but draws with errors. AMD's drivers start on request only
-  (`amdgpu=on` in `/etc/gfx.conf`): the one report there is, on an Athlon with
+  (`amdgpu=on` in `/etc/gfx.conf`), but for the Cedar chips (Radeon HD 5450 and its relatives): the one report there is, on an Athlon with
   Vega 3, is of a screen that stood still. `xe` and `nouveau` have not met a real card. NVIDIA's drivers load, but no real card has been seen to start,
   and they cannot share pictures with another GPU yet. **Safe graphics** in the
   boot menu does without them.
 - **Disks.** The system can be on an encrypted disk (LUKS), not on LVM, and LVM is
   without mirrors, snapshots and thin volumes. Btrfs and XFS can only be read. NTFS is new: it was tested with
   volumes made by `mkntfs`, not yet with a disk that Windows has used.
-- **Devices.** USB audio, the microphones and buttons of Bluetooth headsets and
+- **Devices.** USB audio, sound at HDMI and DisplayPort, the microphones of laptops, the microphones and buttons of Bluetooth headsets and
   files over Bluetooth are new and have not met a real device yet, nor printing a
   real printer.
 - **Wi-Fi.** Recent Realtek chips, Qualcomm's QCA6174 and QCA9377, Intel's Wi-Fi 7,
@@ -301,7 +305,7 @@ are still simpler than Linux's:
   cards join as Wi-Fi 6 ones. Broadcom's BCM43142, 4352 and 4360 and Marvell's Wi-Fi 5
   have no driver that we may use. WPA3 needs a driver that protects management
   frames (see [docs/wifi.md](docs/wifi.md)); it was tested with a simulated radio only.
-- **Not supported yet:** the microphones of AMD laptops, sound over SoundWire, the MIPI
+- **Not supported yet:** sound over SoundWire, the MIPI
   cameras of the newest Intel laptops, Bluetooth controllers on PCI Express (some
   laptops with Lunar Lake and later) or on a serial line, the PCI Express side of Thunderbolt docks, and
   LTE modems that are not a network adapter by themselves.

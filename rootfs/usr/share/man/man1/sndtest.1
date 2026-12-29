@@ -1,16 +1,21 @@
 .\" FreeTNU manual page. BSD 2-Clause license, see LICENSE in the source tree.
-.Dd December 22, 2026
+.Dd December 29, 2026
 .Dt SNDTEST 1
 .Os
 .Sh NAME
 .Nm sndtest
-.Nd play a test tone on the first sound card
+.Nd play a test tone on a sound card
 .Sh SYNOPSIS
 .Nm
-.Op Ar seconds Op Ar frequency
+.Op Ar seconds Op Ar frequency Op Ar card
+.Nm
+.Fl r
+.Op Ar seconds Op Ar card
 .Sh DESCRIPTION
 .Nm
-plays a sine tone on the first playback device of the first sound card,
+plays a sine tone on the first playback device of the sound card with the number
+.Ar card
+.Pq default 0 , No the first one ,
 .Pa /dev/snd/pcmC0D0p ,
 to check the sound driver and the loudspeakers.
 It talks to the ALSA interface of the kernel directly, without a sound
@@ -23,10 +28,22 @@ and has
 .Ar frequency
 hertz
 .Pq default 440 .
-Both are whole numbers; an argument that is not one is replaced by its
+The numbers of the cards are in
+.Pa /proc/asound/cards ;
+a display with loudspeakers at HDMI or DisplayPort is a card of its own.
+All three are whole numbers; an argument that is not one is replaced by its
 default without a message.
 The tone is played on both channels, as 16-bit stereo at the sample rate
 the device reports, at about a quarter of full scale.
+.Pp
+With
+.Fl r
+it listens to the first recording device of the card instead,
+.Pa /dev/snd/pcmC0D0c ,
+and then says of each side how loud the loudest moment was, in percent of
+what can be recorded, and which tone it has heard.
+A microphone that works is never silent, not even in a quiet room.
+Nothing of the recording is kept.
 .Pp
 Before playing,
 .Nm

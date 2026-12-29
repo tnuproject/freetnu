@@ -191,7 +191,23 @@
 - [x] PS/2 touchpads with fingers: Synaptics, Elantech, ALPS (`ps2pad.rs`)
 
 Next: reports from real cards and pads for all of the above, then
-AMD's microphones, SoundWire, drivers of Hyper-V.
+SoundWire, drivers of Hyper-V.
+
+## Done (after 0.7.0, sound everywhere, temperatures)
+
+- [x] Displays with loudspeakers at HDMI and DisplayPort are sound cards that come
+  and go with them (`hdmi.rs`): codecs of Intel, AMD and NVIDIA
+- [x] Any board's own sound: line outs and front jacks, the microphone that is
+  plugged in is the one that is recorded; controllers that reach 4 GiB only
+- [x] AC'97 of Intel, AMD and nForce (`ac97.rs`)
+- [x] Microphones of AMD laptops, Ryzen 4000 and later, without a firmware (`acp.rs`)
+- [x] Temperatures: processors of Intel and AMD, NVMe disks, ACPI (`thermal.rs`)
+- [x] `radeon` starts by itself for Cedar; Intel's graphics back to Ironlake have
+  names; an NVIDIA chip that no driver here can run is switched off
+- [x] `sndtest` plays at any card and listens (`-r`); `tests/qemu/sound.py`
+
+Next: all of it was tested with simulated devices. Reports from real displays, laptops
+and boards, then SoundWire and the microphones of Meteor Lake and later.
 
 ## Done (0.5.23, a failing driver no longer stops the computer)
 

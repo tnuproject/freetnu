@@ -99,6 +99,14 @@ pub struct Ctrl { admin: Queue, io: Queue, buf: Dma, lanes: alloc::vec::Vec<Lane
     bad: Option<(u8, u64, u64, u32)>, max_xfer: usize, mmio: u64, to_ms: u64, pci: PciDevice, off: bool }
 unsafe impl Send for Ctrl {}
 
+/// The drives, for their temperatures.
+static DRIVES: Mutex<alloc::vec::Vec<(String, Arc<Mutex<Ctrl>>)>> = Mutex::new(alloc::vec::Vec::new());
+
+/// A function for each drive that says how warm it is, in thousandths of a degree.
+pub fn sensors() -> alloc::vec::Vec<(String, Arc<dyn Fn() -> Option<i32> + Send + Sync>)> {
+    DRIVES.lock().iter().map(|(n, c)| { let c = c.clone(); (n.clone(), Arc::new(move || c.lock().temperature()) as Arc<dyn Fn() -> Option<i32> + Send + Sync>) }).collect()
+}
+
 pub struct NvmeNs { ctrl: Arc<Mutex<Ctrl>>, nsid: u32, sectors: u64, ss: usize, model: String, serial: String }
 
 pub fn probe() {
@@ -132,6 +140,16 @@ fn io_queues(admin: &mut Queue, io: &Queue) -> bool {
 }
 
 impl Ctrl {
+    /// From the health log: the "composite" temperature, in kelvins.
+    fn temperature(&mut self) -> Option<i32> {
+        if self.off || self.failed { return None; }
+        let mut c = [0u32; 16];
+        c[0] = 0x02; c[1] = u32::MAX; c[6] = self.buf.phys as u32; c[7] = (self.buf.phys >> 32) as u32; c[10] = 127 << 16 | 2;
+        if !matches!(self.admin.submit(c, 500), Some((0, _))) { return None; }
+        let b = self.buf.slice(0, 4);
+        Some((u16::from_le_bytes([b[1], b[2]]) as i32 - 273) * 1000)
+    }
+
     /// An orderly shutdown (CC.SHN), then D3.
     fn stop(&mut self) {
         if self.off { return; }
@@ -186,6 +204,7 @@ unsafe fn attach(d: &PciDevice) {
     let Some(io) = Queue::new(mmio, 1, dstrd) else { return };
     if !io_queues(&mut admin, &io) { return; }
     let ctrl = Arc::new(Mutex::new(Ctrl { admin, io, buf, lanes, turn: 0, failed: false, bad: None, max_xfer, mmio, to_ms, pci: *d, off: false }));
+    DRIVES.lock().push((model.clone(), ctrl.clone()));
     for nsid in 1..=nn.min(8) {
         let mut g = ctrl.lock();
         let mut c = [0u32; 16];

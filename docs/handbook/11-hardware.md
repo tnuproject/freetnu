@@ -20,9 +20,15 @@ drawn by it, resolutions can be changed, and external screens work.
 | Intel, from the first Core processors to Raptor Lake | `i915` | runs on one laptop |
 | Intel Lunar Lake, Battlemage and later | `xe` | tested with a simulated chip only |
 | AMD, GCN and later | `amdgpu` | on request; one report, of a screen that stood still |
+| ATI Cedar (Radeon HD 5450, 6350, 7350, R5 210) | `radeon` | starts by itself; not tested on a real card |
 | ATI/AMD, older | `radeon` | on request; not tested on a real card |
 | NVIDIA, Turing (GTX 16, RTX 20) and later | `nvidia-open`, `nvidia` | being worked on |
 | NVIDIA, any | `nouveau` | tested with a simulated card only |
+
+A laptop with two graphics chips draws with the one that has the screen, usually
+Intel's. Beside it a NVIDIA chip from before Turing (GeForce MX150 to MX350, GTX 10)
+has no work here: NVIDIA's current driver does not know it any more, so it is
+switched off to save power.
 
 The kernel chooses the driver by itself. `invidio` shows which one runs and
 changes it:
@@ -49,7 +55,8 @@ menu. No driver is loaded then. Repair from there:
 
     sudo invidio setup --driver software
 
-**AMD's drivers start on request.** Nobody has seen them work on a real card yet,
+**AMD's drivers start on request**, but for Cedar, whose simple 3D part is worth a
+try (`radeon=off` in `/etc/gfx.conf` stops it). Nobody has seen them work on a real card yet,
 and the one report there is (an Athlon Gold with Vega 3) is of a desktop that
 stood still. Until that changes the picture of an AMD chip is the firmware's,
 drawn by the processor. Whoever wants to try the driver:
@@ -71,8 +78,44 @@ last picture by itself, `i915.enable_fbc=1` compresses the picture in memory.
 
 Intel HD Audio, in nearly every PC and laptop: loudspeakers, headphones,
 microphones. On the desktop, choose devices with the loudspeaker in the panel.
-Newer laptops have their microphones behind an audio processor that needs the
-package `sof-firmware`, part of the desktop edition.
+
+| Sound | How far it is |
+|---|---|
+| The board's own sound: HD Audio of Intel, AMD, NVIDIA, VIA… with any codec | loudspeakers, headphones, line in and out, microphones; front and back jacks of a desktop computer |
+| Boards from before 2005: AC'97 of Intel, AMD, nForce | tested in virtual machines |
+| Displays at HDMI and DisplayPort | with the graphics drivers for Intel, AMD and NVIDIA; tested with simulated cards |
+| USB headsets and converters | tested with a simulated device |
+| Microphones of Intel laptops, 8th to 14th generation Core | with the package `sof-firmware`, part of the desktop edition; tested with a simulated one |
+| Microphones of AMD laptops, Ryzen 4000 and later | nothing to install; tested with a simulated one |
+
+A **display with loudspeakers** is a sound card of its own, with the name of the
+display. It comes when the display is plugged in and goes with it. The picture has to
+come from the graphics card's driver: with the *safe graphics* of the boot menu there
+is no sound at HDMI.
+
+The jacks of a **desktop computer** are watched: headphones silence the loudspeakers,
+and a recording takes the microphone that is plugged in, then the line input, then
+the microphone of the case.
+
+To hear what works, without a desktop:
+
+    cat /proc/asound/cards          # the sound cards and their numbers
+    sndtest 2 440                   # two seconds of a tone at card 0
+    sndtest 2 440 1                 # at card 1
+    sndtest -r 3                    # listen for three seconds: how loud was it?
+    cat /proc/driver/sound          # all there is to know, for a report
+
+Words for the kernel command line: `snd.display=off` (no sound at displays),
+`snd.dmic=0` (never use the microphones of the lid) and `snd.dmic=2` (use them
+although nothing says that they are there).
+
+S/PDIF, SoundWire and the AC'97 chips of VIA, SiS and ATI have no driver yet.
+
+## Temperatures
+
+The processor (Intel, and AMD from the Phenom on), NVMe disks and what the firmware
+measures are in `/sys/class/hwmon` and `/sys/class/thermal`, where the programs of
+other systems look for them. `sensors=off` on the kernel command line leaves them alone.
 
 ## Printers and scanners
 

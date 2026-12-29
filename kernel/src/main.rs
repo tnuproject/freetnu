@@ -373,6 +373,7 @@ extern "C" fn kmain() -> ! {
     guard::run("VMD", drivers::vmd::probe);
     let ndisks = guard::run("disks", crate::drivers::block::init).unwrap_or(0);
     klog!("block: {} disk(s) (SATA, NVMe, eMMC, VirtIO)", ndisks);
+    guard::run("sensors", drivers::thermal::init);
     guard::run("virtio", crate::drivers::virtio::init);
     if let Some(k) = limine::EXECUTABLE_FILE.response() {
         let f = unsafe { &*k.file };

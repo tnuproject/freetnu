@@ -1,0 +1,14 @@
+QEMU_EDID_AUDIO=1: the displays of QEMU's graphics cards say that they have
+loudspeakers (for hda-testhdmi).
+
+--- a/hw/display/edid-generate.c
++++ b/hw/display/edid-generate.c
+@@ -82,7 +82,7 @@ static void edid_ext_dta(uint8_t *dta)
+     dta[0] = 0x02;
+     dta[1] = 0x03;
+     dta[2] = 0x05;
+-    dta[3] = 0x00;
++    dta[3] = getenv("QEMU_EDID_AUDIO") ? 0x40 : 0x00;
+ 
+     /* video data block */
+     dta[4] = 0x40;

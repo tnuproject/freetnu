@@ -116,6 +116,15 @@ enum For {
 impl ShmObj {
     pub fn new(size: u64) -> ShmObj { ShmObj { seals: core::sync::atomic::AtomicU32::new(NO_SEALS), inner: Mutex::new(Inner { frames: BTreeMap::new(), size, pager: None, bill: Bill { who: None, n: 0 } }) } }
 
+    /// `n` pages in a row that a driver has set aside for a device. They are not
+    /// from the free list, so the object has to stay for good.
+    pub fn fixed(base: u64, n: usize) -> ShmObj {
+        unsafe { core::ptr::write_bytes(phys_to_virt(base), 0, n * PAGE_SIZE as usize); }
+        let o = ShmObj::new(n as u64 * PAGE_SIZE);
+        o.inner.lock().frames.extend((0..n as u64).map(|i| (i, base + i * PAGE_SIZE)));
+        o
+    }
+
     pub fn from_bytes(data: &[u8]) -> Option<ShmObj> {
         let o = ShmObj::new(0);
         if o.write(0, data) != data.len() { return None; }

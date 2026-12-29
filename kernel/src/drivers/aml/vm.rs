@@ -215,11 +215,13 @@ impl Vm {
         if f.method { f.made.push(k); }
         Ok(k)
     }
-    pub fn devices(&self) -> Vec<Id> {
+    pub fn devices(&self) -> Vec<Id> { self.all(|o| matches!(o, Obj::Device)) }
+    pub fn zones(&self) -> Vec<Id> { self.all(|o| matches!(o, Obj::Thermal)) }
+    fn all(&self, is: impl Fn(&Obj) -> bool) -> Vec<Id> {
         let mut v = Vec::new();
         let mut todo = alloc::vec![ROOT];
         while let Some(n) = todo.pop() {
-            if matches!(self.obj(n), Obj::Device) { v.push(n); }
+            if is(self.obj(n)) { v.push(n); }
             todo.extend(self.nodes[n as usize].kids.iter().rev());
         }
         v

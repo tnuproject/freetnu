@@ -19,6 +19,7 @@
 //! How many microphones there are comes from the ACPI table NHLT;
 //! `snd.dmic=N` on the kernel command line overrides it (0: never use them).
 use super::pci::{self, PciDevice};
+use super::sound::Mics;
 use crate::mm::{phys_to_virt, pmm};
 use alloc::format;
 use alloc::string::String;
@@ -457,6 +458,13 @@ impl Sof {
         Ok(())
     }
 
+    /// Where the DMA is, a little behind so that its data has arrived
+    fn pos(&self) -> usize {
+        let d = self.h32(DPIB + 0x20 * self.rx) as usize;
+        let d = if d != 0 { d } else { self.h32(self.sd(self.rx) + SD_LPIB) as usize };
+        d % RING & !63
+    }
+
     fn try_prepare(&mut self) -> Result<(), String> {
         const T: u64 = 500_000;
         if !self.up { self.boot()?; }
@@ -481,8 +489,19 @@ impl Sof {
         Ok(())
     }
 
-    /// Get the microphones ready to start (this boots the DSP the first time)
-    pub fn prepare(&mut self) -> bool {
+}
+
+/// A sample of a microphone without its DC offset (what is below 30 Hz) and `times` as
+/// loud, in 16 bits. `dc`: the offset so far.
+pub fn level(dc: &mut i64, s: i32, times: i64) -> u16 {
+    let x = (s as i64) << 8;
+    *dc += (x - *dc) >> 8;
+    (((x - *dc) * times) >> 24).clamp(-32768, 32767) as i16 as u16
+}
+
+impl Mics for Sof {
+    /// (this boots the DSP the first time)
+    fn prepare(&mut self) -> bool {
         // do not try a broken DSP again at every click of a mixer
         if now() < self.retry_at { return false; }
         let (was, t) = (self.up, now());
@@ -513,7 +532,7 @@ impl Sof {
         }
     }
 
-    pub fn start(&mut self) {
+    fn start(&mut self) {
         if !self.up || self.running { return; }
         self.sd_run(self.rx, true);
         self.running = true;
@@ -522,7 +541,7 @@ impl Sof {
     }
 
     /// (also from the timer: the answer normally takes microseconds)
-    pub fn stop(&mut self, us: u64) {
+    fn stop(&mut self, us: u64) {
         if !self.running { return; }
         self.running = false;
         if self.up { if let Err(e) = self.send("stop", Msg::new(TRIG_STOP).w(ID_HOST), us) { crate::klog!("sound: digital microphones: {}", e); } }
@@ -531,23 +550,15 @@ impl Sof {
     }
 
     /// The DSP lost its state (the machine slept)
-    pub fn forget(&mut self) { self.up = false; self.booted = false; self.running = false; self.retry_at = 0; }
+    fn forget(&mut self) { self.up = false; self.booted = false; self.running = false; self.retry_at = 0; }
 
     /// Running, but nothing has arrived for half a second: the DSP died
-    pub fn stalled(&self) -> bool { self.running && now() > self.moved + 500_000 }
+    fn stalled(&self) -> bool { self.running && now() > self.moved + 500_000 }
 
-    /// Where the DMA is, a little behind so that its data has arrived
-    fn pos(&self) -> usize {
-        let d = self.h32(DPIB + 0x20 * self.rx) as usize;
-        let d = if d != 0 { d } else { self.h32(self.sd(self.rx) + SD_LPIB) as usize };
-        d % RING & !63
-    }
-
-    /// Forget what was recorded up to now
-    pub fn skip(&mut self) { self.rd = self.pos(); self.moved = now(); }
+    fn skip(&mut self) { self.rd = self.pos(); self.moved = now(); }
 
     /// Hand every new frame to `out`, as two 16-bit samples
-    pub fn pull(&mut self, mut out: impl FnMut(u64, u32)) -> u64 {
+    fn pull(&mut self, out: &mut dyn FnMut(u64, u32)) -> u64 {
         let end = self.pos();
         let mut n = 0;
         while self.rd != end {
@@ -555,10 +566,7 @@ impl Sof {
             let s = unsafe { core::ptr::read_volatile(p) };
             let mut f = [0u16; 2];
             for c in 0..2 {
-                // DC follower with a corner at 30 Hz, then x10
-                let x = (s[c] as i64) << 8;
-                self.dc[c] += (x - self.dc[c]) >> 8;
-                f[c] = (((x - self.dc[c]) * 10) >> 24).clamp(-32768, 32767) as i16 as u16;
+                f[c] = level(&mut self.dc[c], s[c], 10);
             }
             if self.mics == 1 { f[1] = f[0]; }
             out(n, f[0] as u32 | (f[1] as u32) << 16);
@@ -568,4 +576,5 @@ impl Sof {
         if n > 0 { self.moved = now(); }
         n
     }
+    fn says(&self) -> String { self.log.clone() }
 }

@@ -66,7 +66,7 @@ fn cap_in(r: impl Fn(u8) -> u32, id: u8) -> Option<u8> {
     None
 }
 /// Where a capability is; also of a device that has no power, if it was seen before.
-fn cap(a: At, id: u8) -> Option<u8> {
+pub fn cap(a: At, id: u8) -> Option<u8> {
     if let Some(s) = SAVED.lock().get(&a) { return cap_in(|r| s[r as usize / 4], id); }
     if present(a) { cap_in(|r| rd(a, r), id) } else { None }
 }

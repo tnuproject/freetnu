@@ -82,6 +82,7 @@ pub fn bind(name: &'static str, d: &PciDevice) {
     drop(b);
     super::gfxsysfs::pci_bound(d, Some(name));
     crate::klog!("gpu: {:02x}:{:02x}.{} bound to {}", d.bus, d.dev, d.func, name);
+    super::hdmi::kick();
 }
 
 /// The driver of `d` is gone (attach failed or the driver was unloaded).
@@ -90,7 +91,7 @@ pub fn unbind(d: &PciDevice) {
     super::gfxsysfs::pci_bound(d, None);
 }
 
-fn bound_driver(d: &PciDevice) -> Option<&'static str> { BOUND.lock().iter().find(|(_, x)| same(x, d)).map(|(n, _)| *n) }
+pub fn bound_driver(d: &PciDevice) -> Option<&'static str> { BOUND.lock().iter().find(|(_, x)| same(x, d)).map(|(n, _)| *n) }
 
 /// Driver names live as long as the kernel; there is one copy of each.
 pub fn static_name(name: &str) -> &'static str {
@@ -134,7 +135,7 @@ pub fn export_symbols() {
 /// own driver.
 fn image_for(d: &PciDevice) -> Option<String> {
     if d.vendor == 0x10DE {
-        let theirs = crate::cmdline_arg("nvidia") != Some("off") && vfs::lookup(&nvidia_dir(), true).is_ok();
+        let theirs = nvidia_runs(d) && crate::cmdline_arg("nvidia") != Some("off") && vfs::lookup(&nvidia_dir(), true).is_ok();
         let asked = vfs::lookup("/lib/firmware/nvidia/tu102", true).is_ok();
         return if theirs || !asked || !crate::kmod::exists("nouveau") { None } else { Some(String::from("nouveau")) };
     }
@@ -148,16 +149,17 @@ fn image_for(d: &PciDevice) -> Option<String> {
 
 /// Drivers that nobody has seen work on a real card yet. The one report there
 /// is of amdgpu (an Athlon with Vega 3) is of a screen that stood still: they
-/// are started where somebody asks for them.
-fn on_request(name: &str) -> bool { matches!(name, "amdgpu" | "radeon") }
+/// are started where somebody asks for them. A card that is to be tried without being
+/// asked for is named here: ATI's Cedar (Radeon HD 5450, 6350, 7350, 8350). If its
+/// picture does not come, the next start goes without the driver (gfx-driver.sh).
+fn on_request(d: &PciDevice, name: &str) -> bool { matches!(name, "amdgpu" | "radeon") && (choice(name) == Some(false) || (d.vendor, d.device) != (0x1002, 0x68F9)) }
 
-/// Whose drivers are to be tried: `NAME=on` in this file.
+/// Whose drivers are to be tried: `NAME=on` in this file, or `NAME=off`.
 const CHOICES: &str = "/etc/gfx.conf";
-fn requested(name: &str) -> bool {
-    crate::kmod::read_config(CHOICES).is_some_and(|b| says_on(core::str::from_utf8(&b).unwrap_or(""), name))
-}
-fn says_on(text: &str, name: &str) -> bool {
-    text.lines().rev().find_map(|l| l.split('#').next()?.split_once('=').filter(|(k, _)| k.trim() == name)).is_some_and(|(_, v)| matches!(v.trim(), "on" | "1" | "yes"))
+fn requested(name: &str) -> bool { choice(name) == Some(true) }
+fn choice(name: &str) -> Option<bool> { says(core::str::from_utf8(&crate::kmod::read_config(CHOICES)?).unwrap_or(""), name) }
+fn says(text: &str, name: &str) -> Option<bool> {
+    text.lines().rev().find_map(|l| l.split('#').next()?.split_once('=').filter(|(k, _)| k.trim() == name)).map(|(_, v)| matches!(v.trim(), "on" | "1" | "yes"))
 }
 
 /// Load the driver image for the GPU of the display, as the command line
@@ -172,6 +174,10 @@ pub fn load_driver() -> Result<(), i64> {
     r
 }
 
+/// NVIDIA's driver is for Turing and later: it left Maxwell, Pascal and Volta (GeForce
+/// 900 and 10, MX100 to MX350) behind with version 590.
+fn nvidia_runs(d: &PciDevice) -> bool { d.vendor == 0x10DE && d.device >= 0x1E00 }
+
 fn nvidia_dir() -> String { format!("/lib/firmware/nvidia/{}", crate::compat::nvidia::VERSION) }
 
 /// The GPU that is not the display's in a laptop with two (Optimus), or an
@@ -180,7 +186,11 @@ fn nvidia_dir() -> String { format!("/lib/firmware/nvidia/{}", crate::compat::nv
 /// is loaded, and the GPU can be powered down.
 fn load_nvidia() {
     if matches!(policy(), Policy::Safe) || crate::cmdline_arg("nvidia") == Some("off") { return; }
-    if !GPUS.lock().iter().any(|g| g.pci.vendor == 0x10DE) { return; }
+    let cards: Vec<PciDevice> = GPUS.lock().iter().map(|g| g.pci).filter(|d| d.vendor == 0x10DE).collect();
+    if cards.is_empty() { return; }
+    // (not woken for nothing: rest_unused switches it off)
+    let cards: Vec<PciDevice> = cards.into_iter().filter(|d| { let ok = nvidia_runs(d); if !ok { crate::klog!("gpu: {:04x}:{:04x} ({}) is too old for NVIDIA's driver {}", d.vendor, d.device, nvidia_family(d.device), crate::compat::nvidia::VERSION); } ok }).collect();
+    if cards.is_empty() { return; }
     if BOUND.lock().iter().any(|(n, _)| *n == "nouveau") { return; }
     let dir = nvidia_dir();
     if vfs::lookup(&dir, true).is_err() {
@@ -189,7 +199,6 @@ fn load_nvidia() {
     }
     if crate::kmod::loaded("nvidia") { return; }
     // it may have been switched off to save energy
-    let cards: Vec<PciDevice> = GPUS.lock().iter().map(|g| g.pci).filter(|d| d.vendor == 0x10DE).collect();
     for d in cards { for f in functions(&d) { if let Err(e) = pcipower::wake(at(&f)) { crate::klog!("gpu: cannot wake the NVIDIA GPU: {}", e); } } }
     // NVIDIA's binary resource manager, where its package is installed; the
     // one built from source otherwise, or with nvidia=open
@@ -207,7 +216,7 @@ fn load_display_driver() -> Result<(), i64> {
         Policy::Auto => {
             let Some(d) = boot_device().or_else(|| GPUS.lock().first().map(|g| g.pci)) else { return Ok(()) };
             match image_for(&d) {
-                Some(n) if on_request(&n) && !requested(&n) => {
+                Some(n) if on_request(&d, &n) && !requested(&n) => {
                     crate::klog!("gpu: {} is there for {:04x}:{:04x} but has not proved itself on real cards: the display stays on the firmware framebuffer ('{}=on' in {} or gfx={} on the kernel command line tries it)", n, d.vendor, d.device, n, CHOICES, n);
                     return Ok(());
                 }
@@ -259,6 +268,13 @@ fn note(s: &str) { let mut n = NOTES.lock(); n.push_str(s); n.push('\n'); }
 
 fn intel_family(id: u16) -> (&'static str, u8) {
     match id {
+        0x0042 | 0x0046 => ("Ironlake (Gen5)", 5),
+        0x0102 | 0x0106 | 0x010A | 0x0112 | 0x0116 | 0x0122 | 0x0126 => ("Sandy Bridge (Gen6)", 6),
+        0x0152 | 0x0156 | 0x015A | 0x0162 | 0x0166 | 0x016A => ("Ivy Bridge (Gen7)", 7),
+        0x0155 | 0x0157 | 0x0F30..=0x0F33 => ("Bay Trail (Gen7)", 7),
+        0x0402..=0x042E | 0x0A02..=0x0A2E | 0x0C02..=0x0C2E | 0x0D02..=0x0D2E => ("Haswell (Gen7.5)", 7),
+        0x1602..=0x163E => ("Broadwell (Gen8)", 8),
+        0x22B0..=0x22B3 => ("Braswell (Gen8)", 8),
         0x1900..=0x19FF => ("Skylake (Gen9)", 9),
         0x5900..=0x59FF | 0x87C0 | 0x87CA => ("Kaby Lake (Gen9.5)", 9),
         0x3E90..=0x3EFF => ("Coffee Lake (Gen9.5)", 9),
@@ -301,6 +317,12 @@ fn nvidia_family(id: u16) -> &'static str {
 // invidio names the chips one by one (data/gpus.tbl)
 fn amd_family(id: u16) -> &'static str {
     match id {
+        0x68E0..=0x68FF => "Cedar (TeraScale 2, Radeon HD 5400 to 8350)",
+        0x68C0..=0x68DF => "Redwood (TeraScale 2)",
+        0x68A0..=0x68BF => "Juniper (TeraScale 2)",
+        0x6880..=0x689F => "Cypress (TeraScale 2)",
+        0x6760..=0x677F => "Caicos (TeraScale 2, Radeon HD 6450 to 8490)",
+        0x6740..=0x675F => "Turks (TeraScale 2)",
         0x15D8 | 0x15DD | 0x15E7 | 0x1636 | 0x1638 | 0x164C => "Raven / Renoir / Cezanne (Vega, integrated)",
         0x15BF | 0x15C8 | 0x164F | 0x1900..=0x190F => "Phoenix / Hawk Point (RDNA3, integrated)",
         0x7310..=0x737F | 0x73A0..=0x73EF | 0x73F1..=0x73FF | 0x7420..=0x743F => "Navi 1x/2x (RDNA, RDNA2)",
@@ -651,7 +673,7 @@ pub fn report() -> String {
     s.push_str(&NOTES.lock());
     // (a driver that could be tried)
     drop(gpus);
-    if let Some(n) = boot_device().and_then(|d| image_for(&d)).filter(|n| on_request(n)) { let _ = writeln!(s, "on-request: {} {}", n, if requested(&n) { "on" } else { "off" }); }
+    if let Some(n) = boot_device().and_then(|d| image_for(&d).filter(|n| on_request(&d, n))) { let _ = writeln!(s, "on-request: {} {}", n, if requested(&n) { "on" } else { "off" }); }
     s
 }
 

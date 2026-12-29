@@ -75,6 +75,22 @@ Behind them is `ippeveprinter`, which macOS and CUPS have. Packages come from th
 network, or with `PRINT_REPO=http://10.0.2.2:4758` from
 `tests/qemu/repo_server.py 4758 universev2/out`.
 
+Sound is `QEMU=... tests/qemu/sound.py build/freetnu.iso`, or with the names of some
+of its cases. What the virtual machine plays is recorded outside of it: the tones must
+have the right pitch and length, without a gap. The board's sound and AC'97 need no
+special QEMU. Displays with loudspeakers need `dev-testhdmi.c`, the codec of a graphics
+card (`vid=` says whose), and `edid-audio.patch`, with which QEMU's display says that it
+has loudspeakers when `QEMU_EDID_AUDIO=1` is set; the microphones of AMD laptops need
+`dev-testacp.c`. Copy both files to `hw/audio/`, name them in its `meson.build` beside
+`hda-codec.c`, and apply the patch. What a real chip would not accept is printed as
+`hdmi: ERROR` and `acp: ERROR`, and fails the case. `snd.display=any` on the kernel
+command line takes any graphics card for the one that a display's codec belongs to, and
+`snd.display=sockets` also believes the codec alone about how many displays there are:
+for these tests only. `SOF_FIRMWARE=.../sof-tgl.ri` and `dev-testsof.c` (below) add the
+microphones behind Intel's DSP, `dev-testaudio.c` in `hw/usb/` a USB headset.
+
+`tests/qemu/sensors.py` reads the temperatures of a simulated thermal zone and an NVMe disk.
+
 The microphones behind Intel's audio DSP have `dev-testsof.c`: copy it to
 `hw/audio/` and include it at the end of `intel-hda.c`. It takes the real
 firmware image, checks every message as the firmware would, and plays a tone on
