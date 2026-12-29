@@ -86,8 +86,9 @@ has loudspeakers when `QEMU_EDID_AUDIO=1` is set; the microphones of AMD laptops
 `hdmi: ERROR` and `acp: ERROR`, and fails the case. `snd.display=any` on the kernel
 command line takes any graphics card for the one that a display's codec belongs to, and
 `snd.display=sockets` also believes the codec alone about how many displays there are:
-for these tests only. `SOF_FIRMWARE=.../sof-tgl.ri` and `dev-testsof.c` (below) add the
-microphones behind Intel's DSP, `dev-testaudio.c` in `hw/usb/` a USB headset.
+for these tests only. `SOF_FIRMWARE=.../lib/firmware/intel` (of the package `sof-firmware`)
+with `dev-testsof.c` and `dev-testace.c` (below) adds the microphones behind Intel's DSPs,
+`dev-testaudio.c` in `hw/usb/` a USB headset.
 
 `tests/qemu/sensors.py` reads the temperatures of a simulated thermal zone and an NVMe disk.
 
@@ -99,6 +100,9 @@ each microphone. Put `sof-tgl.ri` in `build/test/progs/bin` before
 `python3 tests/qemu/nhlt.py nhlt.bin`, and run `tests/qemu/microphones.txt` with
 `-acpitable sig=NHLT,data=nhlt.bin -device intel-hda-dsp,id=h -device
 hda-output,bus=h.0`. `fail=N` and `crash=N` on the device break it on purpose.
+`dev-testace.c`, included after it, is the newer DSP of Meteor Lake (`intel-hda-ace`;
+`chip=0x7728` is Arrow Lake's). Its driver takes the setup of the microphones from the
+table: `nhlt.py nhlt.bin 2 2 4` writes one with setups for two and for four channels.
 
 Touchpads have `dev-testpad.c`, an I²C controller as in Intel's chipsets with a
 Precision Touchpad on it, on which two fingers move. ACPI has to say that it is

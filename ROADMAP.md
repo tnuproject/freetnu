@@ -201,13 +201,14 @@ SoundWire, drivers of Hyper-V.
   plugged in is the one that is recorded; controllers that reach 4 GiB only
 - [x] AC'97 of Intel, AMD and nForce (`ac97.rs`)
 - [x] Microphones of AMD laptops, Ryzen 4000 and later, without a firmware (`acp.rs`)
+- [x] Microphones behind the newer DSP of Intel, Meteor Lake and Arrow Lake (`sof.rs`)
 - [x] Temperatures: processors of Intel and AMD, NVMe disks, ACPI (`thermal.rs`)
 - [x] `radeon` starts by itself for Cedar; Intel's graphics back to Ironlake have
   names; an NVIDIA chip that no driver here can run is switched off
 - [x] `sndtest` plays at any card and listens (`-r`); `tests/qemu/sound.py`
 
 Next: all of it was tested with simulated devices. Reports from real displays, laptops
-and boards, then SoundWire and the microphones of Meteor Lake and later.
+and boards, then SoundWire and the microphones of Lunar Lake and later.
 
 ## Done (0.5.23, a failing driver no longer stops the computer)
 

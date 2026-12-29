@@ -19,11 +19,15 @@ usage: [QEMU=...] tests/qemu/sound.py [ISO] [CASE...]     (all cases: two minute
   mic-no   the coprocessor without microphones
   mic-dead one that does not work
   mic-sof  microphones behind Intel's audio DSP
+  mic-mtl  behind the newer one, Meteor Lake's; two recordings, after a sleep, too
+  mic-arl  Arrow Lake's with four; the DSP does not start at first, and crashes later
+  mic-bare the newer one, and a firmware that does not say how to set them up
   usb      a USB headset
 
 The displays need a QEMU with devices/dev-testhdmi.c and devices/edid-audio.patch,
-the microphones one with devices/dev-testacp.c. mic-sof: devices/dev-testsof.c, and
-SOF_FIRMWARE=.../sof-tgl.ri (package sof-firmware) and mke2fs; usb: devices/dev-testaudio.c.
+the microphones one with devices/dev-testacp.c. mic-sof, -mtl, -arl: devices/dev-testsof.c
+and dev-testace.c, SOF_FIRMWARE=.../lib/firmware/intel (of the package sof-firmware) and
+mke2fs; usb: devices/dev-testaudio.c.
 (docs/testing.md). What was heard is in build/test/sound-CASE-*: the tones must have
 the right pitch and length, without a gap. JOBS=N cases run at the same time (2).
 """
@@ -55,6 +59,11 @@ def intel(vid, more=""): return "-vga none -device bochs-display -device ich9-in
 SET = "MON qom-set /machine/peripheral/tv "
 
 # case: (QEMU's arguments, kernel options, script, what is to be heard: file, [(seconds, Hz)])
+# Intel's DSPs load a firmware, which comes with a disk
+dsp = lambda device: f"-acpitable sig=NHLT,data={{out}}.nhlt -device {device},id=h -device hda-output,bus=h.0,audiodev=a0 -audiodev none,id=a0 -drive file={{out}}.img,format=raw,if=ide"
+FIRMWARE = sh("mkdir -p /mnt/p /lib/firmware; mount /dev/sda /mnt/p; cp -r /mnt/p/intel /lib/firmware/")
+SOF = {"mic-sof": ("sof/sof-tgl.ri", []), "mic-mtl": ("sof-ipc4/mtl/sof-mtl.ri", ["2", "2", "4"]), "mic-arl": ("sof-ipc4/arl/sof-arl.ri", ["4", "4"]),
+       "mic-bare": ("sof-ipc4/mtl/sof-mtl.ri", ["2"])}
 CASES = {
     "board": (BOARD, "", sh("sndtest 2 500") + sh("sndtest 1 1000"), [("board.wav", [(2, 500), (1, 1000)])]),
     "ac97": ("-device AC97,audiodev=a0 -audiodev wav,id=a0,path={out}-board.wav,out.frequency=48000", "", sh("sndtest 2 500") + sh("sndtest 1 1000"), [("board.wav", [(2, 500), (1, 1000)])]),
@@ -83,9 +92,12 @@ CASES = {
     "mic-70": (acp("rev=0x70,mics=1"), "", HEAR + sh("sndtest -r 2"), [("log", LEFT + ["revision 0x70 .heard"])]),
     "mic-no": (acp("rev=0x60,mics=0"), "", HEAR + sh("sndtest -r 1"), [("log", ["silence, so there are none", "left: silence"])]),
     "mic-dead": (acp("rev=0x60,dead=on"), "", HEAR + sh("sndtest -r 1"), [("log", ["no samples come", "left: silence"])]),
-    "mic-sof": ("-acpitable sig=NHLT,data={out}.nhlt -device intel-hda-dsp,id=h -device hda-output,bus=h.0,audiodev=a0 -audiodev none,id=a0 -drive file={out}.img,format=raw,if=ide", "",
-                sh("mkdir -p /mnt/p /lib/firmware/intel/sof; mount /dev/sda /mnt/p; cp /mnt/p/sof-tgl.ri /lib/firmware/intel/sof/") + sh("sndtest -r 2") + sh("sndtest -r 1"),
-                [("log", BOTH + ["digital microphones ready, firmware"])]),
+    "mic-sof": (dsp("intel-hda-dsp"), "", FIRMWARE + sh("sndtest -r 2") + sh("sndtest -r 1"), [("log", BOTH + ["digital microphones ready, firmware"])]),
+    "mic-mtl": (dsp("intel-hda-ace"), "", FIRMWARE + sh("sndtest -r 2") + sh("echo AGAIN; sndtest -r 1")
+                + ["SEND echo +4 > /sys/class/rtc/rtc0/wakealarm; echo freeze > /sys/power/state; echo AWA\"KE\"\\n", "WAIT AWAKE", "SLEEP 2"] + sh("echo AFTER; sndtest -r 1"),
+                [("log", BOTH + ["digital microphones ready, firmware .*interface 4", r"(?s)\nAGAIN.*left: \d+ % of the loudest, 440 Hz.*\nAFTER.*left: \d+ % of the loudest, 440 Hz"])]),
+    "mic-arl": (dsp("intel-hda-ace,chip=0x7728,fail=1,crash=3"), "", FIRMWARE + sh("sndtest -r 2") + sh("sndtest -r 1"), [("log", BOTH + ["digital microphones ready, firmware .*interface 4"])]),
+    "mic-bare": (dsp("intel-hda-ace"), "", FIRMWARE + sh("sndtest 1 440") + sh("cat /proc/driver/sound"), [("log", ["does not say how to set them up"])]),
     "usb": (BOARD + " -device qemu-xhci -device usb-testaudio,out={out}-usb.s24", "", card(1) + sh("sndtest 2 500 1") + sh("sndtest 1 700") + sh("sndtest -r 1 1"),
             [("usb.s24", [(2, 500)]), ("board.wav", [(1, 700)]), ("log", [r"left: \d+ % of the loudest, 500 Hz"])]),
 }
@@ -131,9 +143,12 @@ def run(name, iso, port):
     args = args.replace("{out}", out)
     if "-m " not in args: args += " -m 1G"
     if ".nhlt" in args:
-        subprocess.run([sys.executable, os.path.join(ROOT, "tests/qemu/nhlt.py"), out + ".nhlt"], check=True)
+        firmware, table = SOF[name]
+        subprocess.run([sys.executable, os.path.join(ROOT, "tests/qemu/nhlt.py"), out + ".nhlt"] + table, check=True)
         with tempfile.TemporaryDirectory() as d:
-            shutil.copy(os.environ["SOF_FIRMWARE"], os.path.join(d, "sof-tgl.ri"))
+            to = os.path.join(d, "intel", firmware)
+            os.makedirs(os.path.dirname(to))
+            shutil.copy(os.path.join(os.environ["SOF_FIRMWARE"], firmware), to)
             subprocess.run(["mke2fs", "-q", "-F", "-t", "ext2", "-d", d, out + ".img", "4M"], check=True)
     if ".ssdt" in args: open(out + ".ssdt", "wb").write(ssdt())
     if cmdline:
@@ -165,8 +180,9 @@ def main():
     names = a or list(CASES)
     os.makedirs(OUT, exist_ok=True)
     has = subprocess.run([QEMU, "-device", "help"], capture_output=True, text=True).stdout
-    if "SOF_FIRMWARE" not in os.environ and "mic-sof" in names: print("skipped mic-sof: no SOF_FIRMWARE"); names.remove("mic-sof")
-    for dev in ("hda-testhdmi", "testacp", "intel-hda-dsp", "usb-testaudio"):
+    if "SOF_FIRMWARE" not in os.environ:
+        for c in [c for c in names if c in SOF]: print(f"skipped {c}: no SOF_FIRMWARE"); names.remove(c)
+    for dev in ("hda-testhdmi", "testacp", "intel-hda-dsp", "intel-hda-ace", "usb-testaudio"):
         for c in [c for c in names if dev in CASES[c][0] and dev not in has]: print(f"skipped {c}: this QEMU has no {dev}"); names.remove(c)
     failed = 0
     with ThreadPoolExecutor(int(os.environ.get("JOBS", "2"))) as ex:

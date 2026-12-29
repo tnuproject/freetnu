@@ -86,6 +86,7 @@ microphones. On the desktop, choose devices with the loudspeaker in the panel.
 | Displays at HDMI and DisplayPort | with the graphics drivers for Intel, AMD and NVIDIA; tested with simulated cards |
 | USB headsets and converters | tested with a simulated device |
 | Microphones of Intel laptops, 8th to 14th generation Core | with the package `sof-firmware`, part of the desktop edition; tested with a simulated one |
+| Those of the Core Ultra 100 and 200 (Meteor Lake, Arrow Lake) | the same; not yet of the 200V and 300 (Lunar Lake, Panther Lake) |
 | Microphones of AMD laptops, Ryzen 4000 and later | nothing to install; tested with a simulated one |
 
 A **display with loudspeakers** is a sound card of its own, with the name of the

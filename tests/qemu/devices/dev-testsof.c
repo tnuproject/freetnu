@@ -38,32 +38,42 @@ DECLARE_INSTANCE_CHECKER(HdaDsp, HDADSP, TYPE_HDA_DSP)
 
 static void dsp_off(HdaDsp *s) { s->state = OFF; s->ncomp = s->links = s->msgs = 0; s->complete = s->dai = s->params = s->active = false; timer_del(s->rom); timer_del(s->tick); }
 
-/* the ROM: first ready, then (when the stream runs) the firmware */
-static void dsp_rom(void *op)
+/* The image that the stream with the ROM's tag gives; NULL while there is none */
+static GByteArray *dsp_take(HdaDsp *s)
 {
-    HdaDsp *s = op; IntelHDAState *d = &s->hda;
-    if (s->state == ROM_WAIT) {
-        s->state = ROM_READY; stl_le_p(s->win, 1);
-        timer_mod(s->rom, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 2); return;
-    }
-    if (s->state != ROM_READY) return;
-    int n; IntelHDAStream *st = NULL;
+    IntelHDAState *d = &s->hda; int n; IntelHDAStream *st = NULL;
     for (n = 4; n < 8; n++) if ((d->st[n].ctl & 2) && ((d->st[n].ctl >> 20) & 15) == s->tag) { st = &d->st[n]; break; }
-    if (!st) { timer_mod(s->rom, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 2); return; }
+    if (!st) return NULL;
     if (n - 4 != s->tag - 1) DERR("the ROM's stream has tag %d but is output %d", s->tag, n - 4);
     if (!(s->ppctl & (1u << 30))) DERR("GPROCEN is off");
     if (!(s->ppctl & (1u << n))) DERR("the firmware stream is not decoupled");
     if (!(s->spbctl & (1u << n)) || s->spb[n] != st->cbl) DERR("SPIB %x for %x bytes", s->spb[n], st->cbl);
     if (s->em2 & (1u << 13)) DERR("L1 is allowed while the firmware loads");
-    GChecksum *sum = g_checksum_new(G_CHECKSUM_SHA256); uint32_t total = 0, first = 0;
+    if (st->bentries > 256) DERR("%u pieces", st->bentries);
+    GByteArray *image = g_byte_array_new();
     for (int i = 0; i < st->bentries; i++) {
         g_autofree uint8_t *b = g_malloc(st->bpl[i].len);
         pci_dma_read(&d->pci, st->bpl[i].addr, b, st->bpl[i].len);
-        if (!i) first = ldl_be_p(b);
-        g_checksum_update(sum, b, st->bpl[i].len); total += st->bpl[i].len;
+        g_byte_array_append(image, b, st->bpl[i].len);
     }
-    DLOG("firmware: %u bytes in %u parts, sha256 %s", total, st->bentries, g_checksum_get_string(sum)); g_checksum_free(sum);
-    if (total != st->cbl) DERR("the descriptors give %u bytes, the stream says %u", total, st->cbl);
+    g_autofree char *sum = g_compute_checksum_for_data(G_CHECKSUM_SHA256, image->data, image->len);
+    DLOG("firmware: %u bytes in %u parts, sha256 %s", image->len, st->bentries, sum);
+    if (image->len != st->cbl) DERR("the descriptors give %u bytes, the stream says %u", image->len, st->cbl);
+    return image;
+}
+
+/* the ROM: first ready, then (when the stream runs) the firmware */
+static void dsp_rom(void *op)
+{
+    HdaDsp *s = op;
+    if (s->state == ROM_WAIT) {
+        s->state = ROM_READY; stl_le_p(s->win, 1);
+        timer_mod(s->rom, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 2); return;
+    }
+    if (s->state != ROM_READY) return;
+    GByteArray *image = dsp_take(s);
+    if (!image) { timer_mod(s->rom, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 2); return; }
+    uint32_t first = ldl_be_p(image->data); g_byte_array_free(image, true);
     if (first != 0x24453404 && (first >> 16) != 0x2443 && (first >> 24) != 0x24) { DERR("not a firmware image (%08x)", first); stl_le_p(s->win, 0x8000002b); stl_le_p(s->win + 4, 43); return; }
     if (s->boots++ < s->fail) { DLOG("boot %d fails on purpose", s->boots); stl_le_p(s->win + 4, 44); return; }
     stl_le_p(s->win, 5);
@@ -212,7 +222,7 @@ static void vs_write(void *op, hwaddr a, uint64_t v, unsigned size) { HdaDsp *s 
 #define OPS(n, w) static const MemoryRegionOps n##_ops = { .read = n##_read, .write = w, .endianness = DEVICE_LITTLE_ENDIAN }
 OPS(llch, none_write); OPS(pp, pp_write); OPS(spib, spib_write); OPS(vs, vs_write); OPS(dpib, none_write);
 
-static void dsp_realize(PCIDevice *pci, Error **errp)
+static void dsp_realize_as(PCIDevice *pci, Error **errp, const MemoryRegionOps *ops, uint32_t size, QEMUTimerCB *rom, QEMUTimerCB *tick)
 {
     HdaDsp *s = HDADSP(pci); IntelHDAState *d = &s->hda; Object *o = OBJECT(s);
     intel_hda_realize(pci, errp); if (*errp) return;
@@ -221,12 +231,13 @@ static void dsp_realize(PCIDevice *pci, Error **errp)
     memory_region_init_io(&s->pp, o, &pp_ops, s, "sof-pp", 0x100); memory_region_add_subregion_overlap(&d->container, 0x800, &s->pp, 1);
     memory_region_init_io(&s->vs, o, &vs_ops, s, "sof-vs", 0x20); memory_region_add_subregion_overlap(&d->container, 0x1030, &s->vs, 1);
     memory_region_init_io(&s->dpib, o, &dpib_ops, s, "sof-dpib", 0x100); memory_region_add_subregion_overlap(&d->container, 0x1080, &s->dpib, 1);
-    memory_region_init_io(&s->bar, o, &dsp_ops, s, "sof-dsp", 0x100000);
+    memory_region_init_io(&s->bar, o, ops, s, "sof-dsp", size);
     pci_register_bar(pci, 4, PCI_BASE_ADDRESS_MEM_TYPE_64, &s->bar);
     pci_set_long(pci->wmask + 0x44, 0xff); pci_set_long(pci->wmask + 0x48, 0xffff); pci_set_long(pci->config + 0x48, 0x42);
-    s->rom = timer_new_ms(QEMU_CLOCK_VIRTUAL, dsp_rom, s); s->tick = timer_new_ns(QEMU_CLOCK_VIRTUAL, dsp_tick, s);
+    s->rom = timer_new_ms(QEMU_CLOCK_VIRTUAL, rom, s); s->tick = timer_new_ns(QEMU_CLOCK_VIRTUAL, tick, s);
     s->cs = 0x0f0f; s->em2 = 1u << 13;
 }
+static void dsp_realize(PCIDevice *pci, Error **errp) { dsp_realize_as(pci, errp, &dsp_ops, 0x100000, dsp_rom, dsp_tick); }
 static const Property dsp_props[] = { DEFINE_PROP_INT32("fail", HdaDsp, fail, 0), DEFINE_PROP_INT32("crash", HdaDsp, crash, 0) };
 static void dsp_class_init(ObjectClass *klass, const void *data)
 {
