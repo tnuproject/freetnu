@@ -8,6 +8,7 @@ use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use spin::Mutex;
+use super::held::Held;
 
 pub const S_IFMT: u32 = 0o170000;
 pub const S_IFDIR: u32 = 0o040000;
@@ -165,6 +166,7 @@ static NEXT_VER: AtomicU64 = AtomicU64::new(1);
 impl Inner {
     /// The node this is; None: it ends.
     pub fn me(&self) -> Option<Arc<Node>> { self.me.upgrade() }
+    pub fn me_weak(&self) -> Weak<Node> { self.me.clone() }
     /// File data changed from byte `from` on.
     pub fn mark(&mut self, from: usize) {
         self.ver = NEXT_VER.fetch_add(1, Ordering::Relaxed);
@@ -201,7 +203,7 @@ pub struct Node {
     pub open: [AtomicU32; 2],
     /// What somebody wants to be told of it (fs::notify).
     pub watch: AtomicU32,
-    pub inner: Mutex<Inner>,
+    pub inner: Held<Inner>,
     /// An overlay has shown it, a file of a lower directory: it is changed by
     /// its name in that directory, and by no other way.
     pub lower: AtomicBool,
@@ -247,7 +249,7 @@ impl Node {
             mounts: AtomicBool::new(false),
             top: AtomicBool::new(false),
             ino,
-            inner: Mutex::new(Inner { fl: 0, kind, mode, uid, gid, t: Times::at(stamp()), nlink: 1, ver: NEXT_VER.fetch_add(1, Ordering::Relaxed), dirty_from: 0,
+            inner: Held::new(Inner { fl: 0, kind, mode, uid, gid, t: Times::at(stamp()), nlink: 1, ver: NEXT_VER.fetch_add(1, Ordering::Relaxed), dirty_from: 0,
                 on_disk: false, loaded: true, disk: 0, number: 0, disk_size: 0, saved_ver: 0, img: 0, vol: 0,
                 xattrs: Vec::new(), xa_disk: false, xa_dirty: false, me: me.clone(), listed: false }),
         })
@@ -1159,7 +1161,7 @@ impl Device {
     /// The device with this number: what a node in /dev has it for, if one has.
     pub fn numbered(n: u32, blk: bool) -> Device {
         fn find(node: &Arc<Node>, n: u32, blk: bool, deep: u8) -> Option<Device> {
-            let kids: Vec<Arc<Node>> = match &crate::swift::patient(&node.inner)?.kind {
+            let kids: Vec<Arc<Node>> = match &node.inner.patient()?.kind {
                 Kind::Dev(d) => return (!matches!(d, Device::Num(..)) && d.is_blk() == blk && d.number() == n).then_some(*d),
                 Kind::Dir(m) if deep < 4 => m.values().cloned().collect(),
                 _ => return None,

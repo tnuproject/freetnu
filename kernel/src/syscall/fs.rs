@@ -185,7 +185,7 @@ pub fn stat_now(n: &Node, g: &vfs::Inner, m: &mount::Mnt) -> Option<Stat> {
         Kind::Dir(_) if g.nlink == 0 => 0,
         Kind::Dir(_) if !g.loaded => return None,
         Kind::Dir(d) if d.len() > 4096 => 1,
-        Kind::Dir(d) => { let mut k = 2; for c in d.values() { if core::ptr::eq(Arc::as_ptr(c), n) || matches!(crate::swift::grab(&c.inner)?.kind, Kind::Dir(_)) { k += 1; } } k }
+        Kind::Dir(d) => { let mut k = 2; for c in d.values() { if core::ptr::eq(Arc::as_ptr(c), n) || matches!(crate::swift::hold(&c.inner)?.kind, Kind::Dir(_)) { k += 1; } } k }
         _ => g.nlink as u64,
     };
     let dev = if g.on_disk { crate::fs::diskroot::number_now(g.vol)? } else { m.dev_now()? };

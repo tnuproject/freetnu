@@ -23,8 +23,10 @@ use crate::fs::file::{self, FileKind, FileRef, OpenFile, Pipe};
 use crate::fs::vfs::{Device, Kind, Node};
 use crate::proc::{self, Files, Process, State};
 use core::sync::atomic::{AtomicU32, Ordering::{Relaxed, Release, SeqCst}};
+use crate::fs::held::{Held, HeldGuard};
 use spin::{Mutex, MutexGuard};
 pub mod path;
+mod ways;
 pub mod local;
 pub mod page;
 
@@ -168,12 +170,22 @@ pub fn grab<T: ?Sized>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
     if let Some(g) = m.try_lock() { return Some(g); }
     grab_slowly(m)
 }
+/// The same for a node.
+#[inline]
+pub fn hold<T>(m: &Held<T>) -> Option<HeldGuard<'_, T>> {
+    if let Some(g) = m.try_lock() { return Some(g); }
+    grab_slowly(m)
+}
+/// What can be tried.
+trait Lock { type Guard<'a> where Self: 'a; fn free(&self) -> Option<Self::Guard<'_>>; }
+impl<T: ?Sized> Lock for Mutex<T> { type Guard<'a> = MutexGuard<'a, T> where Self: 'a; #[inline] fn free(&self) -> Option<MutexGuard<'_, T>> { self.try_lock() } }
+impl<T> Lock for Held<T> { type Guard<'a> = HeldGuard<'a, T> where Self: 'a; #[inline] fn free(&self) -> Option<HeldGuard<'_, T>> { self.try_lock() } }
 #[inline(never)]
-fn grab_slowly<T: ?Sized>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+fn grab_slowly<M: Lock + ?Sized>(m: &M) -> Option<M::Guard<'_>> {
     for _ in 0..2000 {
         smp::serve();
         core::hint::spin_loop();
-        if let Some(g) = m.try_lock() { return Some(g); }
+        if let Some(g) = m.free() { return Some(g); }
     }
     None
 }
@@ -434,7 +446,7 @@ fn pread(q: &Quick, fd: u64, to: u64, len: u64, at: i64) -> Option<End> {
 /// How much, and whether that moves the place in the file on.
 fn read_node(n: &Node, at: u64, to: u64, len: u64, flags: u32, mount: u32) -> Option<(usize, bool)> {
     if n.watch.load(Relaxed) != 0 { return None; }
-    let mut g = grab(&n.inner)?;
+    let mut g = hold(&n.inner)?;
     if !g.loaded || crate::fs::fuse::is(g.vol) { return None; }
     let r = match &g.kind {
         Kind::Shm(o) => o.give(at, to, len as usize)?,
@@ -461,7 +473,7 @@ fn write(q: &Quick, fd: u64, from: u64, len: u64) -> Option<End> {
     let g = &mut *g;
     match &g.kind {
         FileKind::Node(n) => {
-            if n.watch.load(Relaxed) != 0 || !matches!(grab(&n.inner)?.kind, Kind::Dev(Device::Null)) || !crate::mm::paging::user_range(from, len) { return None; }
+            if n.watch.load(Relaxed) != 0 || !matches!(hold(&n.inner)?.kind, Kind::Dev(Device::Null)) || !crate::mm::paging::user_range(from, len) { return None; }
             Some(Done(len as i64))
         }
         FileKind::PipeWrite(p) => {
@@ -500,7 +512,7 @@ fn lseek(q: &Quick, fd: u64, to: i64, whence: u32) -> Option<End> {
     if g.busy || g.flags & file::O_PATH != 0 { return None; }
     let size = {
         let FileKind::Node(n) = &g.kind else { return None };
-        let i = grab(&n.inner)?;
+        let i = hold(&n.inner)?;
         if crate::fs::fuse::is(i.vol) { return None; }
         match &i.kind { Kind::File(d) if i.loaded || whence < 2 => d.len() as i64, Kind::Shm(_) if whence < 2 => 0, Kind::Shm(o) => o.try_size()? as i64, _ => return None }
     };
