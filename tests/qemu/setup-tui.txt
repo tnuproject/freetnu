@@ -5,7 +5,7 @@ SEND root\n
 WAIT assword
 SEND freetnu\n
 WAIT #
-SEND echo 'repo universe http://10.0.2.2:4758 stable' > /etc/tpkg/sources.list; tnu-setup; echo TUI"="$?\n
+SEND echo 'repo universe http://10.0.2.2:4758 glibc [trusted]' > /etc/tpkg/sources.list; tnu-setup; echo TUI"="$?\n
 SLEEP 3
 MON screendump build/test/tui-1.ppm
 MON sendkey down

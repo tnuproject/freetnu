@@ -234,7 +234,7 @@ fn useradd(a: &[String]) -> Res<i32> {
     Ok(0)
 }
 
-/// The options of Alpine's (busybox) and Debian's adduser; with a terminal and
+/// The options of BusyBox's and Debian's adduser; with a terminal and
 /// no option against it, it asks for the password.
 fn adduser(a: &[String]) -> Res<i32> {
     const U: &str = "adduser [-SDH] [-h home] [-g comment] [-s shell] [-G group] [-u uid] [-k skel] name\n       adduser name group";

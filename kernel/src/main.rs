@@ -477,7 +477,9 @@ extern "C" fn kmain() -> ! {
     proc::init();
     // a driver knows its place on the bus only once it has attached
     net::sysfs::sync();
-    let init = cmdline_arg("init").unwrap_or("/sbin/bootd");
+    // (its place until 0.8, which is written in the start entry of every
+    // installed system; one that has just been updated has the old one there)
+    let init = match cmdline_arg("init") { None | Some("/sbin/bootd") if vfs::lookup("/usr/bin/bootd", true).is_ok() => "/usr/bin/bootd", i => i.unwrap_or("/sbin/bootd") };
     klog!("Run {} as init process", init);
     match proc::spawn_init(init, &[init]) {
         Ok(pid) => { klog!("init: started PID {}", pid); laststop::test(); fs::medium::up(); kthread::init(); drivers::block::start(); time::refine(); laststop::start(); }

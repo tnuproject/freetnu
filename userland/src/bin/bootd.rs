@@ -529,6 +529,7 @@ fn main() -> i32 {
     let pretty = os.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|s| s.trim_matches('"').to_string()).unwrap_or(String::from("FreeTNU"));
     println!("\n\x1b[1mbootd 0.2.0\x1b[0m running in system mode. Welcome to \x1b[1;96m{}\x1b[0m!\n", pretty);
 
+    if tnu::merge::run() { status(OK, "Brought /bin, /sbin and /usr/sbin together in /usr/bin."); }
     tmpfiles();
     for d in [proto::REQUESTS, proto::REPLIES] { let _ = fs::mkdir_p(d, 0o700); }
     status(OK, "Created volatile files and directories.");

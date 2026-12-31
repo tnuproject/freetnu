@@ -130,5 +130,5 @@ read the same ones. The format is in
 - `NAME.setup` next to a role is run with `add` before its services start and
   with `remove` after they stop.
 
-`tools/check_editions.py` checks the files against the repository and Alpine's
+`tools/check_editions.py` checks the files against the repository and CachyOS'
 index and lists the packages still to be ported; `--fix-sizes` updates `size=`.

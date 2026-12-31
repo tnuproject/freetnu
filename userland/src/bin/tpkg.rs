@@ -329,6 +329,7 @@ fn install_archive(path: &str, origin: &str) -> Result<Pkg, String> {
     if is_installed(&p.name) { remove_files_except(&p.name, false, &mine)?; }
     let mut files = Vec::new();
     let mut conf = String::new();
+    let one = root.is_empty() && tnu::merge::done();
     let mut post = h.post;
     let mut buf = vec![0u8; 1 << 18];
     let mut r = tnu::inflate::Reader::open(path).map_err(String::from)?;
@@ -337,7 +338,9 @@ fn install_archive(path: &str, origin: &str) -> Result<Pkg, String> {
         if e.path == "TPKG/postinst" { post = Some(t.whole().map_err(String::from)?); continue; }
         let Some(rel) = e.path.strip_prefix("files/") else { continue };
         if rel.is_empty() { continue; }
-        let dest = format!("{}/{}", root, rel.trim_end_matches('/'));
+        let named = format!("{}/{}", root, rel.trim_end_matches('/'));
+        // (/bin and /usr/sbin are /usr/bin: one file, one name)
+        let dest = if one { tnu::merge::place(&named) } else { named.clone() };
         match e.kind {
             b'5' => {
                 let new = sys::lstat(&dest).is_err();
@@ -347,10 +350,13 @@ fn install_archive(path: &str, origin: &str) -> Result<Pkg, String> {
             b'2' => {
                 let _ = fs::mkdir_p(&fs::dirname(&dest), 0o755);
                 if sys::lstat(&dest).map(|s| s.is_dir()).unwrap_or(false) { continue; } // keep real directories
-                clear(&dest); sys::symlink(&e.link, &dest); files.push(dest);
+                let Some((dest, text)) = (if one { tnu::merge::link(&named, &e.link) } else { Some((dest, e.link.clone())) }) else { continue };
+                clear(&dest); sys::symlink(&text, &dest); files.push(dest);
             }
             b'1' => {
                 let target = format!("{}/{}", root, e.link.trim_start_matches("./").strip_prefix("files/").unwrap_or(&e.link));
+                let target = if one { tnu::merge::place(&target) } else { target };
+                if target == dest { continue; }
                 let _ = fs::mkdir_p(&fs::dirname(&dest), 0o755);
                 clear(&dest);
                 if sys::link(&target, &dest) < 0 { if let Ok(d) = fs::read(&target) { let _ = fs::write_mode(&dest, &d, e.mode & 0o7777); } }

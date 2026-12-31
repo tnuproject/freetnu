@@ -4,7 +4,7 @@ SEND root\n
 WAIT assword
 SEND freetnu\n
 WAIT #
-SEND echo 'repo universe http://10.0.2.2:4758 stable' > /etc/tpkg/sources.list; tnufw enable; tnu-setup server --roles ssh,web,dns -y > /tmp/o 2>&1; echo ON"="$?; tail -4 /tmp/o; cat /etc/tnufw.conf; tnufw status; sysctl kernel.profile net.core.somaxconn\n
+SEND echo 'repo universe http://10.0.2.2:4758 glibc [trusted]' > /etc/tpkg/sources.list; tnufw enable; tnu-setup server --roles ssh,web,dns -y > /tmp/o 2>&1; echo ON"="$?; tail -4 /tmp/o; cat /etc/tnufw.conf; tnufw status; sysctl kernel.profile net.core.somaxconn\n
 WAIT ON=0
 WAIT 443
 WAIT somaxconn = 4096

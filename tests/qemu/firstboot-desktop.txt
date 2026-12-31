@@ -6,6 +6,6 @@ SEND root\n
 WAIT assword
 SEND tester\n
 WAIT #
-SEND echo 'repo universe http://10.0.2.2:4758 stable' > /etc/tpkg/sources.list; echo 'profile desktop' > /etc/freetnu/firstboot; echo 'app mpv' >> /etc/freetnu/firstboot; bootctl start firstboot; while ! grep 'Setting up kwin' /var/log/firstboot.log; do sleep 1; done; cat /run/motd.d/10-firstboot; echo CUT"-NOW"\n
+SEND echo 'repo universe http://10.0.2.2:4758 glibc [trusted]' > /etc/tpkg/sources.list; echo 'profile desktop' > /etc/freetnu/firstboot; echo 'app mpv' >> /etc/freetnu/firstboot; bootctl start firstboot; while ! grep 'Setting up kwin' /var/log/firstboot.log; do sleep 1; done; cat /run/motd.d/10-firstboot; echo CUT"-NOW"\n
 WAIT CUT-NOW
 MON quit

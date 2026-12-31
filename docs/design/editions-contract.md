@@ -162,7 +162,7 @@ A kernel driver becomes selectable when its name is on the `drivers:` line of
 
 ## 7. Calamares (universev2/recipes/calamares)
 
-Built from the upstream release in an Alpine 3.21 container by GitHub Actions
+Built from the upstream release in an Arch Linux container by GitHub Actions
 (no Python, no KPMcore). View modules: welcome, locale, keyboard, `tnudisk`,
 `tnugpu`, `tnuapps`, users, summary, finished; job module `tnuinstall` writes the
 section 4 file and runs `sysinstall --config FILE --progress`.

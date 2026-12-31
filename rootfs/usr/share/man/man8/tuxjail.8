@@ -98,20 +98,19 @@ else the first in alphabetical order.
 List the distributions that
 .Cm install
 knows:
-.Bl -tag -width alpine-edge -compact
-.It Cm alpine
-Alpine Linux 3.21 (musl, apk).
-.It Cm alpine-edge
-Alpine Linux edge.
+.Bl -tag -width custom -compact
+.It Cm arch
+Arch Linux, whose newest packages come with every update (pacman).
+It is made for x86_64 only.
 .It Cm ubuntu
-Ubuntu 24.04 base (glibc, apt).
+Ubuntu 24.04 base (apt).
 .It Cm custom
 Any root file system archive.
 .El
 .It Cm install Op Ar distribution Op Ar name
 Download the root file system of
 .Ar distribution
-.Pq default Cm alpine
+.Pq default Cm arch , No on ARM Cm ubuntu
 and unpack it as the subsystem
 .Ar name
 .Pq default: the name of the distribution .
@@ -185,19 +184,19 @@ Start a login shell in the subsystem as root.
 .It Cm pkg Ar name Op Ar argument ...
 Run the package manager of the subsystem as root, in its root directory,
 with the arguments:
-.Pa /sbin/apk
-in Alpine,
+.Pa /usr/bin/pacman
+in Arch,
 .Pa /usr/bin/apt-get
 in Ubuntu.
 The first argument
 .Cm install
-is passed to apk as
-.Cm add
+is passed to pacman as
+.Fl S
 and to apt-get as
 .Cm install Fl y ;
 .Cm remove
-is passed to apk as
-.Cm del .
+is passed to pacman as
+.Fl Rs .
 A custom subsystem has no known package manager: use
 .Cm root .
 .It Cm export Ar name Ar command Op Ar host-name
@@ -261,16 +260,19 @@ Without any argument
 does the same.
 .El
 .Ss Where the root file system comes from
-.Bl -tag -width alpine-edge
-.It Cm alpine , alpine-edge
+.Bl -tag -width ubuntu
+.It Cm arch
 The file
-.Pa latest-releases.yaml
+.Pa sha256sums.txt
 of
-.Lk https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64
-.Pq Pa edge No in place of Pa v3.21 No for Cm alpine-edge
+.Lk https://geo.mirror.pkgbuild.com/iso/latest
 names the current
-.Ql alpine-minirootfs
+.Ql archlinux-bootstrap
 archive, which is downloaded from the same directory.
+The program
+.Xr zstd 1
+unpacks it.
+Then pacman gets a mirror and makes its keys.
 .It Cm ubuntu
 The newest
 .Ql ubuntu-base-24.04
@@ -279,12 +281,12 @@ archive for amd64 listed in
 .El
 .Pp
 Downloads are made by curl and follow redirections.
-Neither a checksum nor a signature of the archive is verified: its
-integrity rests on the HTTPS connection alone, and on nothing for an
-.Ql http://
-URL.
+The SHA-256 the distribution names for its archive is compared; it comes
+from the same server, so that integrity rests on the HTTPS connection.
+Nothing is compared for
+.Cm custom .
 .Pp
-The archive is read into memory, uncompressed there and unpacked: files,
+The archive is uncompressed and unpacked: files,
 directories, symbolic links and hard links, with their owners and their
 modes, set-user-ID bits included.
 Device nodes and FIFOs are skipped, since
@@ -470,11 +472,11 @@ executed, and with 1 if the subsystem could not be entered.
 The other commands exit 0 on success and 1 on failure.
 An unknown command prints the summary and exits 1.
 .Sh EXAMPLES
-Install Alpine Linux, then a package in it, and run it:
+Install Arch Linux, then a package in it, and run it:
 .Bd -literal -offset indent
-sudo tuxjail install alpine
-sudo tuxjail pkg alpine install python3
-tuxjail run alpine \-\- python3 \-c 'print(42)'
+sudo tuxjail install arch
+sudo tuxjail pkg arch install python
+tuxjail run arch \-\- python3 \-c 'print(42)'
 .Ed
 .Pp
 A second subsystem with Ubuntu, under the name
@@ -484,9 +486,9 @@ A second subsystem with Ubuntu, under the name
 .Pp
 Make the
 .Ql htop
-of Alpine a command of FreeTNU:
+of Arch a command of FreeTNU:
 .Pp
-.Dl sudo tuxjail export alpine htop
+.Dl sudo tuxjail export arch htop
 .Pp
 A subsystem from a root file system archive on the disk:
 .Pp

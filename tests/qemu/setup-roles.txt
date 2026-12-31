@@ -5,7 +5,7 @@ SEND root\n
 WAIT assword
 SEND freetnu\n
 WAIT #
-SEND echo 'repo universe http://10.0.2.2:4758 stable' > /etc/tpkg/sources.list; tnu-setup role add database postgresql cache dns proxy backup monitoring web -y > /tmp/out 2>&1; echo ADD"="$?; grep -v 'Get:\\|Setting up\\|To start' /tmp/out | tail -40\n
+SEND echo 'repo universe http://10.0.2.2:4758 glibc [trusted]' > /etc/tpkg/sources.list; tnu-setup role add database postgresql cache dns proxy backup monitoring web -y > /tmp/out 2>&1; echo ADD"="$?; grep -v 'Get:\\|Setting up\\|To start' /tmp/out | tail -40\n
 WAIT ADD=0
 SEND sleep 5; echo 'select version(), 6*7;' | mariadb | cat; echo MARIA"="$?\n
 WAIT 42

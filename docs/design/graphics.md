@@ -274,7 +274,7 @@ touched.
 
 ## 5. The user interface
 
-Userspace is Alpine's, built for Linux: the structures are the same (OpenBSD
+Userspace is that of CachyOS, built for Linux: the structures are the same (OpenBSD
 keeps `include/uapi/drm`), three things differ and are translated at the
 door, in Rust (`drivers/drm/entry.rs`), not in the vendored code:
 
@@ -295,7 +295,7 @@ door, in Rust (`drivers/drm/entry.rs`), not in the vendored code:
   call, which FreeTNU does natively.
 
 Nodes: `/dev/dri/card0` (226:0, group video) and `/dev/dri/renderD128`
-(226:128, group render, mode 0666 as on Alpine with seatd), with
+(226:128, group render, mode 0666 as with seatd), with
 `/dev/dri/by-path/pci-0000:BB:DD.F-card` and `-render`. `read` returns
 vblank and page-flip events, `poll` readiness comes from `selwakeup`.
 PRIME file descriptors and sync files are `FileKind::Dev` files: `fstat`
@@ -369,12 +369,10 @@ LIBGL_ALWAYS_SOFTWARE=1 QT_QUICK_BACKEND=software`). Overrides: `invidio use
 software`, and `gfx=safe` (no driver bound, so software). A driver that is
 bound but whose Mesa driver is not installed also selects software.
 
-Packages (Alpine v3.21 names; `universev2/packages.list` has only
-`mesa-dri-gallium mesa-gbm mesa-egl mesa-utils mesa-vulkan-swrast` today):
-`mesa-vulkan-intel`, `mesa-vulkan-ati`, `mesa-va-gallium`,
-`intel-media-driver`, `libva`, `linux-firmware-i915`, `linux-firmware-amdgpu`,
-`linux-firmware-radeon`, later `linux-firmware-nvidia`. `mesa-dri-gallium`
-already contains iris, crocus, radeonsi, r600, r300 and nouveau.
+Packages: `mesa` (iris, crocus, radeonsi, r600, r300, nouveau and llvmpipe),
+`vulkan-intel`, `vulkan-radeon`, `vulkan-nouveau`, `vulkan-virtio`,
+`vulkan-swrast`, `intel-media-driver`, `libva`, and the firmware `i915-firmware`,
+`xe-firmware`, `amdgpu-firmware`, `radeon-firmware`, `nvidia-firmware`.
 
 Firmware: i915 asks for `i915/tgl_dmc_ver2_12.bin` (display power states),
 `i915/tgl_guc_70.bin` and `i915/tgl_huc.bin` on Tiger Lake; without DMC the

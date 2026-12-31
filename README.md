@@ -144,7 +144,7 @@ mode may stay on; disks that are part of a RAID of the firmware's can only be re
 ```mermaid
 flowchart TB
     subgraph User["User space (Linux ABI)"]
-        Apps["Plasma · KWin · SDDM · Firefox · Dolphin · Konsole<br/>PipeWire · bash · curl · Linux binaries (glibc/musl)"]
+        Apps["Plasma · KWin · SDDM · Firefox · Dolphin · Konsole<br/>PipeWire · bash · curl · Linux binaries (glibc)"]
         Base["FreeTNU base: bootd (PID 1) · tsh · coreutils · tpkg · tnu-update<br/>wifi · sysinstall · tnu-logind · tnu-nmd · tnu-upowerd · invidio"]
     end
     subgraph Kernel["FreeTNU kernel (Rust, no_std)"]
@@ -176,7 +176,7 @@ flowchart TB
 | `sysinstall` | Text menus and [unattended installation](docs/install.md) on NVMe, SATA, eMMC, USB and VirtIO disks |
 | `wifi` | `scan`, `connect`, `status`, saved networks, autoconnect at boot |
 | `invidio` | (package, preinstalled on kde-desktop) GPU report, driver choice (`drivers`, `setup`, `check`), Mesa/Vulkan install, backlight, discrete GPU power |
-| `tuxjail` | Linux subsystems (Alpine, Ubuntu), with `export` of their programs to the main system |
+| `tuxjail` | Linux subsystems (Arch, Ubuntu), with `export` of their programs to the main system |
 | network tools | `ifconfig`, `route`, `dhclient`, `ping`/`ping6`, `netstat`, `arp`, `host`, `nc`, `timesync` |
 | `mail` | Local mail and SMTP/IMAP accounts from the shell |
 | desktop services | `tnu-logind` (logind and brightness), `tnu-nmd` (NetworkManager API), `tnu-upowerd` (UPower and power-profiles-daemon APIs), `tnu-udisksd` (UDisks2 API for USB disks) |

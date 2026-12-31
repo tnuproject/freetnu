@@ -1,6 +1,6 @@
 //! tuxjail — Linux subsystem manager for FreeTNU.
 //!
-//! A subsystem is a complete Linux distribution root filesystem (Alpine,
+//! A subsystem is a complete Linux distribution root filesystem (Arch,
 //! Ubuntu, or any rootfs tarball) under /var/lib/tuxjail/<name>. Its
 //! programs are ordinary Linux ELF binaries for this processor that run natively on the
 //! FreeTNU kernel's Linux syscall ABI — no VM, no emulation. Each
@@ -21,13 +21,16 @@ use tnu::{env, fs, process, sys, tar};
 tnu::entry!(main);
 
 const BASE: &str = "/var/lib/tuxjail";
+/// What is installed when nobody says what (Arch Linux is for x86-64 only).
+const DEFAULT: &str = if cfg!(target_arch = "x86_64") { "arch" } else { "ubuntu" };
+const ARCH_MIRROR: &str = "https://geo.mirror.pkgbuild.com";
 const EXPORT_DIR: &str = "/usr/local/bin";
 
 struct Distro { id: &'static str, desc: &'static str, pkg: &'static str, shell: &'static str }
 const DISTROS: &[Distro] = &[
-    Distro { id: "alpine", desc: "Alpine Linux 3.21 (musl, apk) — small and fast, the default", pkg: "apk", shell: "/bin/sh" },
-    Distro { id: "alpine-edge", desc: "Alpine Linux edge (rolling)", pkg: "apk", shell: "/bin/sh" },
-    Distro { id: "ubuntu", desc: "Ubuntu 24.04 LTS base (glibc, apt)", pkg: "apt", shell: "/bin/bash" },
+    #[cfg(target_arch = "x86_64")]
+    Distro { id: "arch", desc: "Arch Linux (rolling, pacman): the packages FreeTNU's own come from, the default", pkg: "pacman", shell: "/bin/bash" },
+    Distro { id: "ubuntu", desc: "Ubuntu 24.04 LTS base (apt)", pkg: "apt", shell: "/bin/bash" },
     Distro { id: "custom", desc: "any Linux rootfs tarball: tuxjail install custom <name> <url|file>", pkg: "", shell: "/bin/sh" },
 ];
 
@@ -82,14 +85,14 @@ fn curl_text(url: &str) -> Result<String, String> {
     r.map_err(|_| String::from("read failed"))
 }
 
-fn rootfs_url(distro: &str) -> Result<String, String> {
+/// Where the root filesystem is, and its SHA-256 if the distribution says it.
+fn rootfs_url(distro: &str) -> Result<(String, Option<String>), String> {
     match distro {
-        "alpine" | "alpine-edge" => {
-            let br = if distro == "alpine" { "v3.21" } else { "edge" };
-            let base = format!("https://dl-cdn.alpinelinux.org/alpine/{}/releases/{}", br, sys::MACHINE);
-            let y = curl_text(&format!("{}/latest-releases.yaml", base))?;
-            let f = y.lines().filter_map(|l| l.trim().strip_prefix("file: ")).find(|f| f.starts_with("alpine-minirootfs-")).ok_or("no minirootfs in release list")?;
-            Ok(format!("{}/{}", base, f.trim()))
+        "arch" => {
+            let base = format!("{}/iso/latest", ARCH_MIRROR);
+            let sums = curl_text(&format!("{}/sha256sums.txt", base))?;
+            let (sum, f) = sums.lines().filter_map(|l| l.split_once("  ")).find(|(_, f)| f.starts_with("archlinux-bootstrap-2") && f.ends_with(".tar.zst")).ok_or("no bootstrap archive in the list")?;
+            Ok((format!("{}/{}", base, f.trim()), Some(String::from(sum))))
         }
         "ubuntu" => {
             let base = "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release";
@@ -100,38 +103,56 @@ fn rootfs_url(distro: &str) -> Result<String, String> {
                 if part.starts_with("ubuntu-base-24.04") && part.ends_with(&end) && (part.len(), part) > (best.len(), best.as_str()) { best = String::from(part); }
             }
             if best.is_empty() { return Err(String::from("no ubuntu-base tarball found")); }
-            Ok(format!("{}/{}", base, best))
+            let sum = curl_text(&format!("{}/SHA256SUMS", base))?.lines().find(|l| l.ends_with(&best)).and_then(|l| l.split_whitespace().next()).map(String::from);
+            Ok((format!("{}/{}", base, best), sum))
         }
         _ => Err(format!("unknown distribution '{}' (see: tuxjail available)", distro)),
     }
 }
 
-fn decompress(path: &str) -> Result<Vec<u8>, String> {
+/// An unpacked archive: in memory, or a file that is looked at a piece at a time
+/// (Arch's is half a gigabyte).
+enum Tar { Mem(Vec<u8>), File(u64, usize) }
+impl Tar {
+    fn bytes(&self) -> &[u8] { match self { Tar::Mem(v) => v, Tar::File(p, n) => unsafe { core::slice::from_raw_parts(*p as *const u8, *n) } } }
+    fn file(path: &str) -> Result<Tar, String> {
+        let n = sys::stat(path).map(|s| s.size as usize).unwrap_or(0);
+        let fd = sys::open(path, sys::O_RDONLY, 0);
+        let p = if fd >= 0 && n > 0 { unsafe { sys::syscall6(9, 0, n as u64, 1, 2, fd as u64, 0) } } else { fd.min(-22) };
+        if fd >= 0 { sys::close(fd as i32); }
+        if p < 0 { Err(format!("{}: {}", path, sys::strerror(p))) } else { Ok(Tar::File(p as u64, n)) }
+    }
+}
+
+fn decompress(path: &str) -> Result<Tar, String> {
     let data = fs::read(path).map_err(|e| format!("{}: {}", path, sys::strerror(e)))?;
-    if tnu::inflate::is_gzip(&data) { return tnu::inflate::gunzip(&data).map_err(String::from); }
+    if tnu::inflate::is_gzip(&data) { return tnu::inflate::gunzip(&data).map(Tar::Mem).map_err(String::from); }
     let tool = if data.starts_with(&[0xfd, b'7', b'z', b'X', b'Z']) { Some(("xz", "xz")) } else if data.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) { Some(("zstd", "zstd")) } else { None };
     if let Some((bin, pkg)) = tool {
         let exe = process::find_in_path(bin).ok_or(format!("{} archive: install the decompressor first (tpkg install {})", bin, pkg))?;
         let out = format!("{}.tar", path);
         let sh = format!("{} -dc '{}' > '{}'", exe, path, out);
         if process::run(&["/bin/tsh", "-c", &sh]) != 0 { return Err(format!("{} failed", bin)); }
-        let r = fs::read(&out).map_err(|e| String::from(sys::strerror(e)));
+        let r = Tar::file(&out);
         sys::unlink(&out);
         return r;
     }
-    Ok(data)
+    Ok(Tar::Mem(data))
 }
 
 fn unpack(tarball: &[u8], root: &str) -> usize {
     let mut n = 0usize;
     let mut links: Vec<(String, String)> = Vec::new();
     tar::each(tarball, |e| {
-        if e.path.starts_with('/') || e.path.split('/').any(|c| c == "..") { return; }
-        let dest = format!("{}/{}", root, e.path.trim_end_matches('/'));
+        // (Arch's has everything below root.x86_64)
+        let bare = |p: &str| String::from(p.strip_prefix("root.x86_64/").unwrap_or(p));
+        let path = bare(&e.path);
+        if path.starts_with('/') || path.split('/').any(|c| c == "..") { return; }
+        let dest = format!("{}/{}", root, path.trim_end_matches('/'));
         match e.kind {
             b'5' => { let _ = fs::mkdir_p(&dest, 0o755); sys::chmod(&dest, e.mode & 0o7777); sys::chown(&dest, e.uid, e.gid); }
             b'2' => { let _ = fs::mkdir_p(&fs::dirname(&dest), 0o755); sys::unlink(&dest); sys::symlink(&e.link, &dest); sys::lchown(&dest, e.uid, e.gid); }
-            b'1' => links.push((dest, format!("{}/{}", root, e.link.trim_start_matches("./")))),
+            b'1' => links.push((dest, format!("{}/{}", root, bare(e.link.trim_start_matches("./"))))),
             b'0' | b'7' => {
                 let _ = fs::mkdir_p(&fs::dirname(&dest), 0o755);
                 if sys::lstat(&dest).map(|s| s.is_link()).unwrap_or(false) { sys::unlink(&dest); }
@@ -280,13 +301,13 @@ fn conf_get_after_chroot() -> Option<String> {
 
 fn install(args: &[String]) -> i32 {
     if !is_root() { return die("installing a subsystem requires root (sudo tuxjail install ...)"); }
-    let distro = args.first().cloned().unwrap_or(String::from("alpine"));
+    let distro = args.first().cloned().unwrap_or(String::from(DEFAULT));
     let name = args.get(1).cloned().unwrap_or(distro.clone());
     if !valid_name(&name) { return die("invalid name (letters, digits, - and _ only)"); }
     if fs::exists(&conf_of(&name)) { return die(&format!("'{}' already exists (tuxjail remove {} first)", name, name)); }
     let Some(d) = DISTROS.iter().find(|d| d.id == distro) else { return die(&format!("unknown distribution '{}' (tuxjail available)", distro)) };
-    let src = if distro == "custom" {
-        match args.get(2) { Some(s) => s.clone(), None => return die("usage: tuxjail install custom <name> <url|/path/to/rootfs.tar[.gz|.xz|.zst]>") }
+    let (src, sum) = if distro == "custom" {
+        match args.get(2) { Some(s) => (s.clone(), None), None => return die("usage: tuxjail install custom <name> <url|/path/to/rootfs.tar[.gz|.xz|.zst]>") }
     } else {
         print!("Resolving {} root filesystem... ", distro); tnu::io::flush();
         match rootfs_url(&distro) { Ok(u) => { println!("ok"); u } Err(e) => { println!(); return die(&e); } }
@@ -297,6 +318,7 @@ fn install(args: &[String]) -> i32 {
         let t = format!("{}/rootfs.download", dir);
         println!("Downloading {}", src);
         if let Err(e) = curl(&src, &t) { let _ = fs::remove_all(&dir); return die(&e); }
+        if sum.is_some_and(|s| s != fs::read(&t).map(|d| tnu::sha256::hex(&d)).unwrap_or_default()) { let _ = fs::remove_all(&dir); return die("the archive is not the one its distribution made (SHA-256)"); }
         t
     } else { src.clone() };
     print!("Unpacking "); tnu::io::flush();
@@ -304,17 +326,32 @@ fn install(args: &[String]) -> i32 {
     if tarball.ends_with(".download") { sys::unlink(&tarball); }
     let root = root_of(&name);
     let _ = fs::mkdir_p(&root, 0o755);
-    let n = unpack(&data, &root);
+    let n = unpack(data.bytes(), &root);
     drop(data);
     println!(" {} entries", n);
     integrate(&name);
+    if d.pkg == "pacman" { pacman(&root); }
     let _ = fs::write(&conf_of(&name), format!("name={}\ndistro={}\npkg={}\nshell={}\nsource={}\ncreated={}\n", name, distro, d.pkg, d.shell, src, tnu::time::now()).as_bytes());
     if default_jail().is_none() || jails().len() == 1 { let _ = fs::write(&format!("{}/default", BASE), name.as_bytes()); }
+    if d.pkg == "pacman" {
+        println!("Making pacman's keys...");
+        let pid = sys::fork();
+        if pid == 0 { sys::exit(exec_in(&name, &["/bin/bash", "-c", "pacman-key --init && pacman-key --populate archlinux && pacman -Sy"].map(String::from), true, Some(String::from("/")))); }
+        if pid < 0 || process::wait(pid as i32) != 0 { eprintln!("tuxjail: the keys are not ready; try again with: sudo tuxjail root {} , then pacman-key --init; pacman-key --populate archlinux", name); }
+    }
     println!("\x1b[32mSubsystem '{}' ({}) is ready.\x1b[0m", name, distro);
     println!("  tuxjail shell {}            open a shell inside it", name);
     println!("  sudo tuxjail pkg {} ...     use its package manager ({})", name, if d.pkg.is_empty() { "native" } else { d.pkg });
     println!("  sudo tuxjail export {} <cmd> make a Linux command available on FreeTNU", name);
     0
+}
+
+/// pacman in a subsystem: a mirror (none is chosen in the archive), and no
+/// looking for the partition the packages go to: in a changed root there is none.
+fn pacman(root: &str) {
+    let _ = fs::write(&format!("{}/etc/pacman.d/mirrorlist", root), format!("# written by tuxjail\nServer = {}/$repo/os/$arch\n", ARCH_MIRROR).as_bytes());
+    let conf = format!("{}/etc/pacman.conf", root);
+    if let Ok(t) = fs::read_to_string(&conf) { let _ = fs::write(&conf, t.replace("\nCheckSpace", "\n#CheckSpace").as_bytes()); }
 }
 
 fn pkg(args: &[String]) -> i32 {
@@ -325,6 +362,7 @@ fn pkg(args: &[String]) -> i32 {
     let mut argv: Vec<String> = match kind.as_str() {
         "apk" => vec![String::from("/sbin/apk")],
         "apt" => vec![String::from("/usr/bin/apt-get")],
+        "pacman" => vec![String::from("/usr/bin/pacman")],
         _ => return die("this subsystem has no known package manager; use: tuxjail run <name> -- <command>"),
     };
     let rest = &args[1..];
@@ -332,6 +370,10 @@ fn pkg(args: &[String]) -> i32 {
     let mapped: Vec<String> = match (kind.as_str(), rest.first().map(|s| s.as_str())) {
         ("apk", Some("install")) => { let mut v = vec![String::from("add")]; v.extend_from_slice(&rest[1..]); v }
         ("apk", Some("remove")) => { let mut v = vec![String::from("del")]; v.extend_from_slice(&rest[1..]); v }
+        ("pacman", Some(v @ ("install" | "remove" | "update" | "upgrade" | "search"))) => {
+            let a: &[&str] = match v { "install" => &["-S", "--needed", "--noconfirm"], "remove" => &["-Rs", "--noconfirm"], "update" => &["-Sy"], "upgrade" => &["-Syu", "--noconfirm"], _ => &["-Ss"] };
+            a.iter().map(|s| String::from(*s)).chain(rest[1..].iter().cloned()).collect()
+        }
         ("apt", Some("install")) => { let mut v = vec![String::from("install"), String::from("-y")]; v.extend_from_slice(&rest[1..]); v }
         _ => rest.to_vec(),
     };
@@ -396,7 +438,7 @@ fn remove(args: &[String]) -> i32 {
 
 fn list() -> i32 {
     let js = jails();
-    if js.is_empty() { println!("No Linux subsystems installed. Try: sudo tuxjail install alpine"); return 0; }
+    if js.is_empty() { println!("No Linux subsystems installed. Try: sudo tuxjail install {}", DEFAULT); return 0; }
     let def = default_jail().unwrap_or_default();
     println!("{:<2}{:<16} {:<12} {:<6} {}", "", "NAME", "DISTRO", "PKG", "EXPORTS");
     for j in js {
@@ -427,7 +469,7 @@ fn status() -> i32 {
 fn usage() -> i32 {
     println!("tuxjail 1.0.1 — Linux subsystem manager for FreeTNU\n");
     println!("  tuxjail available                         distributions that can be installed");
-    println!("  sudo tuxjail install <distro> [name]      install a subsystem (alpine, alpine-edge, ubuntu, custom)");
+    println!("  sudo tuxjail install <distro> [name]      install a subsystem (arch, ubuntu, custom)");
     println!("  tuxjail list                              installed subsystems (* = default)");
     println!("  tuxjail shell [name]                      interactive shell as your user");
     println!("  tuxjail run [name] -- <cmd> [args]        run one Linux command");
@@ -438,8 +480,8 @@ fn usage() -> i32 {
     println!("  sudo tuxjail default <name>               choose the default subsystem");
     println!("  sudo tuxjail remove <name>                delete a subsystem");
     println!("  tuxjail status                            integration status (graphics, sound, input, network)\n");
-    println!("Examples:  sudo tuxjail install alpine && sudo tuxjail pkg alpine install wine xfce4");
-    println!("           sudo tuxjail export alpine wine   →   wine app.exe");
+    println!("Examples:  sudo tuxjail install arch && sudo tuxjail pkg arch install wine xfce4");
+    println!("           sudo tuxjail export arch wine   →   wine app.exe");
     0
 }
 
@@ -454,7 +496,7 @@ fn main() -> i32 {
         "status" => status(),
         "shell" | "enter" | "root" => {
             let name = rest.first().cloned().or_else(default_jail);
-            let Some(name) = name else { return die("no subsystems installed (sudo tuxjail install alpine)") };
+            let Some(name) = name else { return die("no subsystems installed (sudo tuxjail install)") };
             exec_in(&name, &[], cmd == "root", None)
         }
         "run" | "exec" => {

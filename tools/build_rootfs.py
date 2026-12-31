@@ -79,7 +79,7 @@ def desktop_config():
     allow = ("account  required pam_permit.so\npassword required pam_deny.so\n"
              "session  required pam_exec.so quiet /usr/libexec/tnu-session-dirs\n"
              "session  required pam_env.so readenv=0 conffile=/etc/security/freetnu-session.conf\n")
-    # UDisks2 is FreeTNU's tnu-udisksd (started at boot; Alpine's udisksd needs udev)
+    # UDisks2 is FreeTNU's tnu-udisksd (started at boot; the udisksd of others needs udev)
     w("usr/share/dbus-1/system-services/org.freedesktop.UDisks2.service",
       "[D-BUS Service]\nName=org.freedesktop.UDisks2\nExec=/usr/libexec/tnu-udisksd\nUser=root\n")
     w("usr/libexec/tnu-session-dirs", """#!/bin/sh
@@ -273,7 +273,7 @@ if not VERSION:
     except OSError:
         pass
 # file modes that differ from the staging tree (also used by tools/mkota.py)
-SPECIAL_MODES = {"etc/shadow": 0o600, "root": 0o700, "tmp": 0o1777, "var/tmp": 0o1777, "usr/bin/tnu-auth": 0o4755, "usr/sbin/tuxjail": 0o4755, "usr/libexec/mail.local": 0o4755}
+SPECIAL_MODES = {"etc/shadow": 0o600, "root": 0o700, "tmp": 0o1777, "var/tmp": 0o1777, "usr/bin/tnu-auth": 0o4755, "usr/bin/tuxjail": 0o4755, "usr/libexec/mail.local": 0o4755}
 # offline repository on the live medium (works without network)
 OFFLINE_PKGS = ["hello", "cowsay", "fortune", "fortune-data", "tuxjail", "nano"]
 
@@ -283,6 +283,15 @@ COREUTILS = re.findall(r'\("([a-z0-9\[]+)", ', open(os.path.join(ROOT, "userland
 # empty directories of the image (git does not store empty directories)
 EMPTY_DIRS = ["etc/binfmt.d", "mnt", "run", "tmp", "var/log", "var/tmp", "apps/.bin", "usr/share/freetnu", "usr/share/doc/freetnu",
               "var/tpkg/cache", "var/tpkg/lists", "var/tpkg/installed", "var/tnu-update/incoming"]
+
+# one directory for programs and one for libraries, as CachyOS has them
+MERGED = {"bin": "usr/bin", "sbin": "usr/bin", "usr/sbin": "bin", "lib": "usr/lib", "lib64": "usr/lib", "usr/lib64": "lib"}
+
+def place(rel):
+    """Where a file of a package is (userland/src/merge.rs)."""
+    for a in MERGED:
+        if rel == a or rel.startswith(a + "/"): return ("usr/lib" if "lib" in a else "usr/bin") + rel[len(a):]
+    return rel
 
 def install(src, dst, mode=0o755):
     os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -362,8 +371,12 @@ def preinstall(names, idx):
             for ti in t.getmembers():
                 if ti.name == "TPKG/manifest": manifest = t.extractfile(ti).read(); continue
                 if not ti.name.startswith("files/"): continue
-                rel = ti.name[6:].rstrip("/")
-                if not rel: continue
+                named = ti.name[6:].rstrip("/"); rel = place(named)
+                if not named or named in MERGED: continue
+                if ti.issym() and rel != named or ti.issym() and place(os.path.normpath(os.path.join(os.path.dirname(rel), ti.linkname)).lstrip("/")) == rel:
+                    to = place(os.path.normpath(os.path.join("/", os.path.dirname(named), ti.linkname)).lstrip("/"))
+                    if to == rel: continue
+                    ti.linkname = "/" + to
                 dest = os.path.join(STAGE, rel)
                 if ti.uid or ti.gid: OWNERS[rel] = (ti.uid, ti.gid)
                 if fold and twin(rel):
@@ -379,7 +392,7 @@ def preinstall(names, idx):
                 clear(dest, rel); mine.add(rel)
                 if ti.issym(): os.symlink(ti.linkname, dest)
                 elif ti.islnk():
-                    src = os.path.join(STAGE, ti.linkname[6:] if ti.linkname.startswith("files/") else ti.linkname)
+                    src = os.path.join(STAGE, place(ti.linkname[6:] if ti.linkname.startswith("files/") else ti.linkname))
                     if os.path.exists(src): shutil.copyfile(src, dest); os.chmod(dest, ti.mode & 0o7777)
                 elif ti.isfile():
                     open(dest, "wb").write(t.extractfile(ti).read()); os.chmod(dest, ti.mode & 0o7777 | 0o600)
@@ -544,6 +557,8 @@ def shadow_hash(pw):
 def main():
     if os.path.exists(STAGE): shutil.rmtree(STAGE)
     shutil.copytree(os.path.join(ROOT, "rootfs"), STAGE, symlinks=True)
+    for d in ("usr/bin", "usr/lib"): os.makedirs(os.path.join(STAGE, d), exist_ok=True)
+    for a, b in MERGED.items(): os.symlink(b, os.path.join(STAGE, a))
     for d in EMPTY_DIRS: os.makedirs(os.path.join(STAGE, d), exist_ok=True)
     zoneinfo()
     # UTC until the installer or the user chooses: without the file Plasma's
@@ -564,11 +579,7 @@ def main():
     for n in ["poweroff", "reboot", "halt", "shutdown"]: os.symlink("/usr/bin/bootctl", f"{STAGE}/sbin/{n}")
     install("login", f"{STAGE}/sbin/login")
     install("tsh", f"{STAGE}/bin/tsh")
-    # (packages bring the shells into /usr/bin: scripts name them in /bin)
-    os.makedirs(f"{STAGE}/usr/bin", exist_ok=True)
-    os.makedirs(f"{STAGE}/usr/lib", exist_ok=True); os.symlink("lib", f"{STAGE}/usr/lib64")
-    for n in ["sh", "bash"]:
-        os.symlink("../../bin/tsh", f"{STAGE}/usr/bin/{n}"); os.symlink(f"../usr/bin/{n}", f"{STAGE}/bin/{n}")
+    for n in ["sh", "bash"]: os.symlink("tsh", f"{STAGE}/usr/bin/{n}")
     install("coreutils", f"{STAGE}/bin/coreutils")
     for n in COREUTILS: hardlink(f"{STAGE}/bin/coreutils", f"{STAGE}/bin/{n}")
     install("tnu-auth", f"{STAGE}/usr/bin/tnu-auth", 0o4755)
@@ -576,7 +587,6 @@ def main():
     os.makedirs(f"{STAGE}/usr/sbin", exist_ok=True)
     install("accounts", f"{STAGE}/usr/sbin/useradd")
     for n in ["adduser", "usermod", "userdel", "deluser", "groupadd", "addgroup", "groupmod", "groupdel", "delgroup", "gpasswd", "chage", "pwck", "systemd-sysusers"]: hardlink(f"{STAGE}/usr/sbin/useradd", f"{STAGE}/usr/sbin/{n}")
-    hardlink(f"{STAGE}/bin/coreutils", f"{STAGE}/sbin/nologin")
     install("netutils", f"{STAGE}/sbin/netutils")
     for n in ["ifconfig", "route", "dhclient", "arp", "timesync", "ntpdate", "wwan"]: hardlink(f"{STAGE}/sbin/netutils", f"{STAGE}/sbin/{n}")
     for n in ["ping", "ping6", "netstat", "host", "nslookup", "nc", "httpget"]: hardlink(f"{STAGE}/sbin/netutils", f"{STAGE}/bin/{n}")
@@ -637,11 +647,6 @@ def main():
         # caches the package triggers build (GSettings, MIME, fonts...): made on first boot
         os.makedirs(f"{STAGE}/var/tpkg", exist_ok=True)
         open(f"{STAGE}/var/tpkg/triggers-pending", "w").write("all\n")
-    # scripts name commands as /usr/bin/env, /usr/bin/id... (and some as
-    # /bin/...): every base command answers in both, unless a package has its own
-    os.makedirs(f"{STAGE}/usr/bin", exist_ok=True)
-    for n in os.listdir(f"{STAGE}/bin"):
-        if n != "coreutils" and not os.path.lexists(f"{STAGE}/usr/bin/{n}"): os.symlink(f"../../bin/{n}", f"{STAGE}/usr/bin/{n}")
     # SDDM/PAM/session settings: inert until sddm is installed (desktop ISO
     # or desktop-install on any FreeTNU system)
     desktop_config()

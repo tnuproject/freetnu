@@ -47,7 +47,7 @@ FreeTNU unpacks an AppImage the first time and keeps the copy in
 Programs built with glibc run after `sudo tpkg install glibc-runtime`.
 
 For software that wants a whole distribution around it there is *tuxjail*. It
-puts Ubuntu or Alpine into a directory and runs its programs on the FreeTNU
+puts Arch Linux or Ubuntu into a directory and runs its programs on the FreeTNU
 kernel, without a virtual machine:
 
     sudo tpkg install tuxjail
@@ -75,10 +75,10 @@ need a graphics driver, see [Graphics](11-hardware.md#graphics).
 
 | For | Install |
 |---|---|
-| C and C++ | `gcc g++ musl-dev make` |
-| Rust | `rust cargo` |
-| Python | `python3 py3-pip` |
-| Java | `openjdk25-jdk` |
+| C and C++ | `gcc make` |
+| Rust | `rust` |
+| Python | `python python-pip` |
+| Java | `jdk-openjdk` |
 | Editors | `code` (Visual Studio Code without Microsoft's additions), `kate`, `vim`, `nano` |
 | Everything of a set | `sudo tnu-setup app add development` |
 

@@ -6,7 +6,7 @@ SEND root\n
 WAIT assword
 SEND tester\n
 WAIT #
-SEND echo 'repo universe http://10.0.2.2:4758 stable' > /etc/tpkg/sources.list; tnu-setup desktop -y > /tmp/o 2>&1; echo DESK"="$?; tail -15 /tmp/o; bootctl status sddm | cat; tnu-setup status\n
+SEND echo 'repo universe http://10.0.2.2:4758 glibc [trusted]' > /etc/tpkg/sources.list; tnu-setup desktop -y > /tmp/o 2>&1; echo DESK"="$?; tail -15 /tmp/o; bootctl status sddm | cat; tnu-setup status\n
 WAIT DESK=0
 WAIT Profile
 SLEEP 90

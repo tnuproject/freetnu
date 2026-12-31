@@ -41,6 +41,7 @@ pub mod man;
 /// Firewall rule syntax, shared with the kernel's packet filter.
 #[path = "../../kernel/src/net/fwrule.rs"]
 pub mod fwrule;
+pub mod merge;
 mod rt;
 
 pub use alloc::{borrow::ToOwned, boxed::Box, collections, format, string::{String, ToString}, vec, vec::Vec};

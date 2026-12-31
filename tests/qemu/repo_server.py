@@ -3,9 +3,9 @@
 
 usage: tests/qemu/repo_server.py PORT DIR [--fail-after N]
 
-DIR is universev2/out (its index is signed, so tpkg needs no option). In the
+DIR is universev2/out-glibc (its index is signed, so tpkg needs no option). In the
 guest the host is 10.0.2.2:
-    echo 'repo universe http://10.0.2.2:PORT stable' > /etc/tpkg/sources.list
+    echo 'repo universe http://10.0.2.2:PORT glibc' > /etc/tpkg/sources.list
 --fail-after N: after N packages every request fails with 503, as when a
 connection breaks half way, until somebody asks for /repair.
 """

@@ -7,7 +7,7 @@ SEND root\n
 WAIT assword
 SEND freetnu\n
 WAIT #
-SEND echo 'repo universe http://10.0.2.2:4758 stable' > /etc/tpkg/sources.list; sleep 3; tnu-setup status; tnu-setup role add nosuch; echo NOROLE"="$?\n
+SEND echo 'repo universe http://10.0.2.2:4758 glibc [trusted]' > /etc/tpkg/sources.list; sleep 3; tnu-setup status; tnu-setup role add nosuch; echo NOROLE"="$?\n
 WAIT there is no role 'nosuch'
 WAIT NOROLE=1
 SEND tnu-setup server --roles web,web-apache -y; echo CONFLICT"="$?\n

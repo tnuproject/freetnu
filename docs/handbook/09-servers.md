@@ -56,7 +56,7 @@ traffic.
 
 ```
 sudo tpkg install podman
-sudo podman run --rm docker.io/library/alpine:3.21 echo hello
+sudo podman run --rm docker.io/library/debian:stable-slim echo hello
 ```
 
 Podman takes the images that Docker does, and most of its commands. It works
@@ -64,7 +64,7 @@ without `sudo` too: each user has containers of their own, which cannot do more
 than the user can.
 
 ```
-podman run -d -p 8080:80 docker.io/library/nginx:alpine
+podman run -d -p 8080:80 docker.io/library/nginx
 podman ps
 podman build -t mine .
 ```
@@ -78,7 +78,7 @@ Docker works as well, for the administrator:
 ```
 sudo tpkg install docker
 sudo bootctl enable docker
-sudo docker run --rm alpine:3.21 echo hello
+sudo docker run --rm debian:stable-slim echo hello
 ```
 
 The rules of `nftables` and `iptables` are those of

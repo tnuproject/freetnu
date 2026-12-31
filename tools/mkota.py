@@ -47,6 +47,8 @@ EXCLUDE_PREFIXES = ("etc/tpkg/sources", "etc/freetnu/", "etc/sysctl.d/10-profile
 
 
 def excluded(rel):
+    # (links on a system from 0.8 on; bootd makes them on an older one, userland/src/merge.rs)
+    if rel in br.MERGED: return True
     if rel in EXCLUDE_FILES or rel.startswith(EXCLUDE_PREFIXES): return True
     return rel.split("/", 1)[0] in EXCLUDE_DIRS
 
@@ -109,7 +111,7 @@ def build_bundle(version, codename, notes, overlay=None):
         manifest = (f"Version: {version}\nCodename: {codename}\nReleased: {time.strftime('%Y-%m-%d', time.gmtime(now))}\n"
                     f"Architecture: {ARCH}\nNotes: {notes}\n").encode()
         add_bytes("UPDATE/manifest", manifest)
-        add_bytes("UPDATE/post-update", b"/usr/sbin/tnu-update migrate\n", 0o755)
+        add_bytes("UPDATE/post-update", b"/usr/bin/tnu-update migrate\n", 0o755)
 
         if overlay:
             with tarfile.open(overlay) as o:

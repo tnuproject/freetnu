@@ -11,7 +11,7 @@ mkdir -p "$top/build/test"
 pid=""
 if [ -n "${REPO:-}" ]; then
     fail=""; [ "$REPO" = all ] || fail="--fail-after $REPO"
-    python3 "$top/tests/qemu/repo_server.py" "${REPO_PORT:-4758}" "${REPO_DIR:-$top/universev2/out}" $fail 2> "$log.repo" & pid=$!
+    python3 "$top/tests/qemu/repo_server.py" "${REPO_PORT:-4758}" "${REPO_DIR:-$top/universev2/out-glibc}" $fail 2> "$log.repo" & pid=$!
 fi
 python3 "$top/tools/qemu_script.py" "$iso" "$script" --out "$log" --qemu-args "-cpu max $*" 2>/dev/null
 st=$?

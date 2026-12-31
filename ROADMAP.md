@@ -21,7 +21,7 @@
 - [x] NIC drivers: virtio-net, e1000/e1000e, RTL8139, RTL8111/8168/8169
 - [x] WLAN layer (net80211-style, WPA2-PSK/CCMP) — no chip driver yet
 - [x] tpkg over HTTPS with Ed25519-signed indexes; universev2 repository
-- [x] tuxjail Linux subsystems (Alpine, Ubuntu), Linux ABI for musl/glibc
+- [x] tuxjail Linux subsystems (Arch, Ubuntu), Linux ABI for glibc and musl
 - [x] Boot fixes for real hardware: robust TSC calibration, bounded xHCI,
       write-combining framebuffer, black console
 - [x] AHCI and NVMe drivers, GPT/MBR partitions, block device nodes
