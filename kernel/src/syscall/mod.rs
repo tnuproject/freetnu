@@ -352,7 +352,7 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
     }
     // a blocked syscall keeps its registers intact for the restart
     let blocked = proc::with_current(|p| {
-        let b = matches!(p.state, State::Blocked(_));
+        let b = proc::leaves(p);
         if !b && !matches!(p.state, State::Zombie(_)) {
             p.deadline = 0;
             p.rem = 0;

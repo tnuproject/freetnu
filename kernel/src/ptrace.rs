@@ -158,7 +158,7 @@ pub fn filtered(data: u32) -> Option<bool> {
 pub fn leave() {
     if !any() { return; }
     proc::with_current(|p| {
-        if matches!(p.state, State::Blocked(_) | State::Zombie(_)) { return; }
+        if proc::leaves(p) || matches!(p.state, State::Zombie(_)) { return; }
         let Some(t) = p.trace.as_mut() else { return };
         done(t);
     })

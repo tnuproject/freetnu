@@ -1216,6 +1216,11 @@ pub fn rest_of_sleep() -> bool {
     else { let mut b = [0u8; 16]; for i in 0..2 { b[i * 8..i * 8 + 8].copy_from_slice(&t[i].to_le_bytes()); } space.write(at, &b) }
 }
 
+/// Does the running task `p` leave its call to come back to it? (It is not in
+/// `Blocked` any more if somebody woke it in the meantime, without the kernel
+/// lock: futex::wake_now.)
+pub fn leaves(p: &Process) -> bool { matches!(p.state, State::Blocked(_) | State::Ready) }
+
 /// Block the current task; the syscall will be restarted.
 pub fn block_current(tf: &mut TrapFrame, b: Block) {
     tf.again();

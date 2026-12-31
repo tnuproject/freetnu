@@ -306,7 +306,13 @@ static void echo(int rounds) {
 }
 
 // ---- futex: a lock by hand, a ball that goes round; no wake-up may be lost
-static int fx(int *a, int op, int v, struct timespec *t, int bits) { return syscall(SYS_futex, a, op, v, t, 0, bits); }
+static long strange, told_strange;
+static int fx(int *a, int op, int v, struct timespec *t, int bits) {
+    int r = syscall(SYS_futex, a, op, v, t, 0, bits);
+    // (what the C library takes for an error of the kernel, and ends)
+    if ((op & 127) == FUTEX_WAIT && !t && (r > 0 || r < 0 && errno != EAGAIN && errno != EINTR)) { __sync_fetch_and_add(&strange, 1); told_strange = r > 0 ? r : -errno; }
+    return r;
+}
 static int lockword, ball, howmany; static long held; static volatile int rounds_left; static int flag_private;
 static void take(void) { int c = 0; if (__atomic_compare_exchange_n(&lockword, &c, 1, 0, 5, 5)) return; while (__atomic_exchange_n(&lockword, 2, 5)) { struct timespec t = { 20, 0 }; if (fx(&lockword, FUTEX_WAIT | flag_private, 2, &t, 0) < 0 && errno == ETIMEDOUT) { ok(0, "a wake-up of the lock"); return; } } }
 static void give(void) { if (__atomic_exchange_n(&lockword, 0, 5) == 2) fx(&lockword, FUTEX_WAKE | flag_private, 1, 0, 0); }
@@ -337,6 +343,7 @@ static void futexes(double secs) {
     double a = now(); int bad = 0;
     for (int i = 0; i < n && !bad; i++) { __atomic_store_n(s, 2 * i + 1, 5); fx(s, FUTEX_WAKE, 1, 0, 0); while (__atomic_load_n(s, 5) != 2 * i + 2) { struct timespec t = { 20, 0 }; if (fx(s, FUTEX_WAIT, 2 * i + 1, &t, 0) < 0 && errno == ETIMEDOUT) { bad = 1; break; } } }
     ok(!bad, "a wake-up between programs"); if (bad) kill(c, 9); waitpid(c, 0, 0); printf("futex shared: %.0f ns\n", (now() - a) * 1e9 / n);
+    ok(!strange, "what a wait for a word returns"); if (strange) printf("strange: %ld times, %ld\n", strange, told_strange);
 }
 
 

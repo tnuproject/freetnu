@@ -340,7 +340,7 @@ fn sys_recvmmsg(tf: &mut TrapFrame, fd: u64, vec: u64, vlen: u32, flags: u32) ->
     for i in 0..vlen.min(1024) as u64 {
         let r = sys_recvmsg(tf, fd, vec + i * 64, if i == 0 { flags } else { flags | socket::MSG_DONTWAIT });
         if r < 0 { return if i > 0 { i as i64 } else { r }; }
-        if i == 0 && proc::with_current(|p| matches!(p.state, crate::proc::State::Blocked(_))) { return 0; }
+        if i == 0 && proc::with_current(|p| proc::leaves(p)) { return 0; }
         let _ = put(vec + i * 64 + 56, r as u32);
         // (the end of a stream comes once)
         if r == 0 && socket::is_tcp(&match sock_of(fd) { Ok(x) => x.1, Err(_) => return i as i64 + 1 }) { return i as i64 + 1; }
@@ -353,7 +353,7 @@ fn sys_sendmmsg(tf: &mut TrapFrame, fd: u64, vec: u64, vlen: u32, flags: u32) ->
     for i in 0..vlen.min(64) as u64 {
         let r = sys_sendmsg(tf, fd, vec + i * 64, flags);
         if r < 0 { return if sent > 0 { sent } else { r }; }
-        if proc::with_current(|p| matches!(p.state, crate::proc::State::Blocked(_))) { return if sent > 0 { proc::with_current(|p| p.state = crate::proc::State::Running); tf.go_on(); sent } else { 0 }; }
+        if proc::with_current(|p| proc::leaves(p)) { return if sent > 0 { proc::with_current(|p| p.state = crate::proc::State::Running); tf.go_on(); sent } else { 0 }; }
         let _ = put(vec + i * 64 + 56, r as u32);
         sent += 1;
     }

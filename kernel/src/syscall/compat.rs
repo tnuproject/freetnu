@@ -72,7 +72,7 @@ pub fn dispatch(tf: &mut TrapFrame) {
 fn native(tf: &mut TrapFrame, saved: &TrapFrame, n: u64, a: [u64; 6]) -> Ret {
     tf.rax = n; tf.rdi = a[0]; tf.rsi = a[1]; tf.rdx = a[2]; tf.r10 = a[3]; tf.r8 = a[4]; tf.r9 = a[5];
     super::dispatch_inner(tf);
-    let blocked = proc::with_current(|p| matches!(p.state, State::Blocked(_)));
+    let blocked = proc::with_current(|p| proc::leaves(p));
     if blocked { return Ret::Blocked; }
     if tf.rip != saved.rip || tf.cs != saved.cs { return Ret::Replaced; }
     Ret::Val(tf.rax as i64)
