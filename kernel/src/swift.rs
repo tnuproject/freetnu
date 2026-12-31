@@ -27,6 +27,7 @@ use crate::fs::held::{Held, HeldGuard};
 use spin::{Mutex, MutexGuard};
 pub mod path;
 mod ways;
+pub use ways::forget;
 pub mod local;
 pub mod page;
 

@@ -125,24 +125,36 @@ impl PagesOf {
     }
 }
 
+/// Where a file was opened. Those opened by the same path on one processor
+/// share it (swift/ways.rs).
+#[derive(Clone, Default)]
+pub struct Place {
+    pub path: String,
+    /// opened by an ordinary task: the mount it is on (None: that of "/"), and
+    /// for a file of an overlay its directory and name there (`dir`). `path`
+    /// says it too, but others may give that name to something else.
+    pub mnt: Option<Arc<Mnt>>,
+    /// The directory it was opened in, for those who watch that.
+    pub from: Option<Arc<Node>>,
+}
+impl core::ops::Deref for OpenFile { type Target = Place; #[inline] fn deref(&self) -> &Place { &self.spot } }
+impl core::ops::DerefMut for OpenFile { fn deref_mut(&mut self) -> &mut Place { Arc::make_mut(&mut self.spot) } }
+
 pub struct OpenFile {
     pub kind: FileKind,
+    /// `path`, `mnt` and `from` of it
+    pub spot: Arc<Place>,
+    /// an ordinary file or directory: nothing has to be done when it is closed
+    pub plain: bool,
     pub offset: u64,
     /// a directory being listed: the name before `offset`, so that entries that
     /// come and go meanwhile make the listing neither skip nor repeat others
     pub listed: Option<(u64, String)>,
     pub flags: u32,
-    pub path: String,
     /// opened by a task in a mount namespace or a chroot: the place, with
     /// its mount (`path` is then only for display)
     pub at: Option<Arc<super::mount::Pos>>,
-    /// opened by an ordinary task: the mount it is on (None: that of "/"), and
-    /// for a file of an overlay its directory and name there. `path` says it
-    /// too, but others may give that name to something else.
-    pub mnt: Option<Arc<Mnt>>,
     pub dir: Option<(Loc, String)>,
-    /// The directory it was opened in, for those who watch that.
-    pub from: Option<Arc<Node>>,
     /// EPOLLEXCLUSIVE: the last change some set was told of (epoll::take).
     pub claimed: (u64, u64),
     /// What Landlock keeps its users from (landlock::open).
@@ -253,7 +265,7 @@ impl Drop for OpenFile {
 pub fn new_file(kind: FileKind, flags: u32, path: &str) -> FileRef {
     opened(1);
     count(&kind, flags, true);
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path: String::from(path), at: None, mnt: None, dir: None, from: None, claimed: (0, 0), denied: 0, quiet: false, busy: false, told_open: false, owner: None, told: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None, of_space: alloc::sync::Weak::new(), fifo: None }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, spot: Arc::new(Place { path: String::from(path), mnt: None, from: None }), plain: false, at: None, dir: None, claimed: (0, 0), denied: 0, quiet: false, busy: false, told_open: false, owner: None, told: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None, of_space: alloc::sync::Weak::new(), fifo: None }))
 }
 
 /// Open the FIFO `node`; the number is how often its other side was opened
@@ -1058,16 +1070,17 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
     opened(1);
     count(&kind, flags, true);
     let mnt_event = (proc_kind.is_some() && (path.ends_with("/mounts") || path.ends_with("/mountinfo"))).then(super::vfs::mount_event);
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at: None, mnt: None, dir: None, from: None, claimed: (0, 0), denied: 0, quiet: false, busy: false, told_open: false, owner: None, told: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, of_space: proc_kind.and_then(|p| p.private()).map(space_of).unwrap_or_default(), proc_src: proc_kind.filter(|p| !matches!(p, vfs::ProcFile::PidMem(_))).map(|p| (p, space)), fifo: None }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, spot: Arc::new(Place { path, mnt: None, from: None }), plain: false, at: None, dir: None, claimed: (0, 0), denied: 0, quiet: false, busy: false, told_open: false, owner: None, told: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, of_space: proc_kind.and_then(|p| p.private()).map(space_of).unwrap_or_default(), proc_src: proc_kind.filter(|p| !matches!(p, vfs::ProcFile::PidMem(_))).map(|p| (p, space)), fifo: None }))
 }
 
-/// The same for what is just a file or directory, on `mnt` and in `from`:
+/// The same for what is just a file or directory, opened at `spot`:
 /// nothing is locked here (swift::path).
-pub fn plain_open(node: Arc<Node>, path: String, flags: u32, mnt: Option<Arc<Mnt>>, at: Option<Arc<super::mount::Pos>>, from: Option<Arc<Node>>) -> FileRef {
+pub fn plain_open(node: Arc<Node>, spot: Arc<Place>, flags: u32, at: Option<Arc<super::mount::Pos>>) -> FileRef {
+    let plain = at.is_none();
     let kind = FileKind::Node(node);
     opened(1);
     count(&kind, flags, true);
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at, mnt, dir: None, from, claimed: (0, 0), denied: 0, quiet: false, busy: false, told_open: true,
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, spot, plain, at, dir: None, claimed: (0, 0), denied: 0, quiet: false, busy: false, told_open: true,
         owner: None, told: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, fifo: None, proc_src: None, of_space: alloc::sync::Weak::new() }))
 }
 

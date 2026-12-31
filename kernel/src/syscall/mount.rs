@@ -309,6 +309,7 @@ fn umount(tgt: u64, flags: u64) -> Result<Vec<u16>, i64> {
     if flags & !15 != 0 { return Err(EINVAL); }
     if crate::landlock::mounts() { return Err(EPERM); }
     let ns = may_mount()?;
+    crate::swift::forget();
     if flags & MNT_EXPIRE != 0 && flags & (MNT_DETACH | 1) != 0 { return Err(EINVAL); }
     let place = mount::quietly(|| -> Result<Pos, i64> { let at = upath_at(AT_FDCWD, tgt, flags & UMOUNT_NOFOLLOW == 0)?.placed(); at.node()?; at.place() })?;
     let detach = flags & MNT_DETACH != 0;

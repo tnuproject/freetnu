@@ -28,7 +28,7 @@ pub fn root_is(m: &Arc<Mnt>) { ROOT.store(Arc::into_raw(m.clone()) as *mut Mnt, 
 
 /// Where a path begins, if it may be a known way (swift/ways.rs).
 fn beginning(q: &Quick, v: &Own, dirfd: i64, t: &Text) -> *const Node {
-    if v.0.is_some() || t.b[t.len - 1] == b'/' || q.state.load(SeqCst) != KNOWN { core::ptr::null() } else if t.whole { root_node() } else if dirfd == -100 { q.cwd.0 } else { core::ptr::null() }
+    if v.0.is_some() || t.len == 0 || t.b[t.len - 1] == b'/' || q.state.load(SeqCst) != KNOWN { core::ptr::null() } else if t.whole { root_node() } else if dirfd == -100 { q.cwd.0 } else { core::ptr::null() }
 }
 fn root_node() -> *const Node { let r = ROOT.load(Relaxed); if r.is_null() { core::ptr::null() } else { Arc::as_ptr(unsafe { &(*r).node }) } }
 
@@ -108,6 +108,8 @@ fn may(q: &Quick, g: &Inner, want: u32) -> bool {
     let bits = if g.uid == q.fs.0 { g.mode >> 6 } else if g.gid == q.fs.1 || unsafe { &*q.groups }.contains(&g.gid) { g.mode >> 3 } else { g.mode };
     bits & want == want
 }
+/// Everybody may read it.
+fn free(g: &Inner) -> bool { g.mode & 0o444 == 0o444 && !g.xa_disk && g.xattrs.is_empty() }
 /// Nothing but what is in memory, with nothing behind it.
 pub(super) fn ordinary(g: &Inner) -> bool { g.vol < 0xE000 }
 
@@ -169,11 +171,11 @@ fn walk(q: &Quick, v: &Own, dirfd: i64, t: &mut Text, follow: bool, dir: bool) -
     if !from.is_null() {
         let root: &'static Mnt = unsafe { &*ROOT.load(Relaxed) };
         let mut len = t.len;
-        match ways::known(q, t, &mut len, from, follow, root) {
+        match ways::known(q, t, &mut len, from, follow, root, dir) {
             Some(Known::Nothing) => return Some(Err(-2)),
             Some(Known::There(n, g, on, d)) => {
                 let mut s = Spot::at(n, g, on, None)?;
-                if dir { if d.is_null() { return None; } s.dir = Some(unsafe { &*d }.upgrade()?); }
+                if dir { s.dir = Some(d?); }
                 t.steps = 0;
                 return Some(Ok(s));
             }
@@ -183,7 +185,7 @@ fn walk(q: &Quick, v: &Own, dirfd: i64, t: &mut Text, follow: bool, dir: bool) -
         if ways::again(&t.b[..t.len], from, follow) { trail = Some(Trail::new()); was = t.b[..t.len].to_vec(); }
         else if let Some(i) = cut {
             let mut len = i;
-            match ways::known(q, t, &mut len, from, true, root) {
+            match ways::known(q, t, &mut len, from, true, root, false) {
                 Some(Known::Nothing) => return Some(Err(-2)),
                 Some(Known::There(n, g, on, _)) => begin = Some((Spot::at(n, g, on, None)?, len)),
                 None => if ways::again(&t.b[..i], from, true) { trail = Some(Trail::new()); was = t.b[..i].to_vec(); part = Some(t.len - i); }
@@ -300,7 +302,7 @@ pub fn stat(q: &Quick, dirfd: i64, p: u64, out: u64, flags: u64) -> Option<End> 
     let mut t = Text::get(p)?;
     let from = beginning(q, &v, dirfd, &t);
     let way = if from.is_null() { 0 } else { ways::hash(&t.b[..t.len], from, flags & 0x100 == 0) };
-    if way != 0 { if let Some(st) = ways::facts(q, way, &t.b[..t.len], from, flags & 0x100 == 0) { return give_all(out, &owner(q, *st)?).then_some(Done(0)); } }
+    if way != 0 { if let Some(st) = ways::facts(q, way, &t.b[..t.len], from, flags & 0x100 == 0) { return give_all(out, &owner(q, st)?).then_some(Done(0)); } }
     let s = match walk(q, &v, dirfd, &mut t, flags & 0x100 == 0, false)? { Ok(s) => s, Err(e) => return Some(Done(e)) };
     let f = Facts::begin(&s.g);
     let st = crate::syscall::fs::stat_now(s.node, &s.g, &s.mnt)?;
@@ -363,12 +365,20 @@ pub fn open(q: &Quick, dirfd: i64, p: u64, flags: u32) -> Option<End> {
     if flags & !(file::O_CLOEXEC | file::O_NONBLOCK | file::O_DIRECTORY | file::O_NOFOLLOW | file::O_NOCTTY | 0o100000 | 0o400000) != 0 { return None; }
     let v = view(q)?;
     let mut t = Text::get(p)?;
-    let s = match walk(q, &v, dirfd, &mut t, flags & file::O_NOFOLLOW == 0, true)? { Ok(s) => s, Err(e) => return Some(Done(e)) };
+    let (start, follow) = (beginning(q, &v, dirfd, &t), flags & file::O_NOFOLLOW == 0);
+    let known = if start.is_null() { 0 } else { ways::hash(&t.b[..t.len], start, follow) };
+    if known != 0 { if let Some((it, spot, dir)) = ways::opening(q, known, &t.b[..t.len], start, follow) {
+        let told = it.watch.load(Relaxed) != 0 || spot.from.as_ref().is_some_and(|d| d.watch.load(Relaxed) != 0) || crate::fs::notify::wide_any();
+        if told || !dir && flags & file::O_DIRECTORY != 0 { return None; }
+        return number(q, file::plain_open(it, spot, flags & !file::O_CLOEXEC, None), flags);
+    } }
+    let s = match walk(q, &v, dirfd, &mut t, follow, true)? { Ok(s) => s, Err(e) => return Some(Done(e)) };
     let dir = matches!(s.g.kind, Kind::Dir(_));
     if !s.g.loaded || !dir && (flags & file::O_DIRECTORY != 0 || !matches!(s.g.kind, Kind::File(_) | Kind::Shm(_))) || !may(q, &s.g, 4) { return None; }
     // (somebody wants to know, or to be asked)
     if s.node.watch.load(Relaxed) != 0 || s.dir.as_ref().is_some_and(|d| d.watch.load(Relaxed) != 0) || crate::fs::notify::wide_any() { return None; }
     let it = s.g.me()?;
+    let (all, turn) = (free(&s.g), s.node.inner.turn());
     let Spot { node: _, g, mnt, dir: mut from, was: _was, on: _on, way, _by } = s;
     drop(g);
     let mut at = None;
@@ -408,8 +418,12 @@ pub fn open(q: &Quick, dirfd: i64, p: u64, flags: u32) -> Option<End> {
         }
     };
     let mnt = if at.is_none() { Some(mnt.keep()) } else { None };
-    let f = file::plain_open(it, name, flags & !file::O_CLOEXEC, mnt, at, from);
-    // a place in the table
+    let spot = Arc::new(file::Place { path: name, mnt, from });
+    if known != 0 && all { ways::learn_open(known, &it, turn, dir, &spot); }
+    number(q, file::plain_open(it, spot, flags & !file::O_CLOEXEC, at), flags)
+}
+/// The file gets a place in the table.
+fn number(q: &Quick, f: FileRef, flags: u32) -> Option<End> {
     let mut f = Some(f);
     let r = descriptors(q, |t| {
         let fd = t.fds.iter().position(|x| x.is_none()).unwrap_or(t.fds.len());
@@ -438,7 +452,7 @@ pub fn simple(o: &OpenFile) -> bool {
     let FileKind::Node(n) = &o.kind else { return false };
     if o.flags & file::O_PATH != 0 || o.at.is_some() && o.flags & file::O_ACCMODE != file::O_RDONLY || o.told.is_some() || o.owner.is_some() || o.map.is_some() || o.dir.is_some() || o.fifo.is_some() || o.quiet { return false; }
     if n.watch.load(Relaxed) != 0 || o.from.as_ref().is_some_and(|d| d.watch.load(Relaxed) != 0) || crate::fs::notify::wide_any() || crate::fs::locks::maybe(Arc::as_ptr(n) as usize) { return false; }
-    hold(&n.inner).is_some_and(|g| ordinary(&g) && matches!(g.kind, Kind::File(_) | Kind::Shm(_) | Kind::Dir(_)))
+    o.plain || hold(&n.inner).is_some_and(|g| ordinary(&g) && matches!(g.kind, Kind::File(_) | Kind::Shm(_) | Kind::Dir(_)))
 }
 pub fn close(q: &Quick, fd: u64) -> Option<End> {
     let f: FileRef = opened(q, fd)?;

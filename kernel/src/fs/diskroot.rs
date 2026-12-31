@@ -393,6 +393,12 @@ pub fn page_cache() -> (u64, u64) {
 /// `node` lost its last name.
 pub fn orphan(node: &Arc<Node>) {
     let g = node.inner.lock();
+    if matches!(g.kind, Kind::Dir(_)) && Arc::strong_count(node) > 1 { drop(g); crate::swift::forget(); return orphan_(node); }
+    drop(g);
+    orphan_(node)
+}
+fn orphan_(node: &Arc<Node>) {
+    let g = node.inner.lock();
     if !g.on_disk || g.disk == 0 { return; }
     let vol = g.vol;
     drop(g);
@@ -924,6 +930,8 @@ impl Disk {
     fn gone(&self) -> Vec<u32> {
         self.fewer.lock().retain(|n| { let g = n.inner.lock(); g.on_disk && g.nlink != 0 && g.ver != g.saved_ver });
         let mut gone: Vec<u32> = core::mem::take(&mut *self.free_inos.lock());
+        // (who opens one by a known way counts first and looks then: swift/ways.rs)
+        core::sync::atomic::fence(Ordering::SeqCst);
         self.orphans.lock().retain(|n| {
             if Arc::strong_count(n) > 1 { return true; }
             let mut g = n.inner.lock();
