@@ -1,0 +1,9 @@
+#!/bin/sh
+# Process 1 when the disk is started with Linux: what a FreeTNU root offers the tests, and a shell on the serial line.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=dumb
+mount -t proc proc /proc; mount -t sysfs sysfs /sys; mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts /dev/shm /dev/mqueue; mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /dev/shm; mount -t mqueue mqueue /dev/mqueue
+mount -t cgroup2 cgroup2 /sys/fs/cgroup; mount -t tmpfs tmpfs /tmp; mount -t tmpfs tmpfs /run
+hostname linux; ip link set lo up; modprobe loop 2>/dev/null
+echo "LINUX-READY $(uname -r)"
+while :; do setsid -c sh -i </dev/ttyS0 >/dev/ttyS0 2>&1; done

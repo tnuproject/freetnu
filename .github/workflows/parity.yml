@@ -1,0 +1,86 @@
+# FreeTNU beside Linux: the same disk (Ubuntu, the Linux Test Project, programs to
+# time) runs once under each kernel, on real processors. See tests/parity.
+name: parity
+on:
+  push:
+    branches: ["parity/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: { group: "parity-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  disk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - id: c
+        uses: actions/cache@v4
+        with: { path: disk, key: "parity-disk-${{ hashFiles('tests/parity/Dockerfile', 'tests/parity/run.sh', 'tests/parity/bench.*', 'tests/parity/linux-init') }}" }
+      - name: The disk
+        if: steps.c.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p disk/root && docker build -q -t parity tests/parity && docker export "$(docker create parity x)" | sudo tar xf - -C disk/root
+          sudo cp disk/root/boot/vmlinuz-* disk/vmlinuz; sudo chmod 644 disk/vmlinuz; sudo rm -rf disk/root/boot/*; ls disk/root/opt/ltp/runtest | wc -l
+          truncate -s 5G disk/disk.img && sudo mkfs.ext4 -q -F -O ^metadata_csum_seed,^orphan_file -d disk/root disk/disk.img && sudo rm -rf disk/root && sudo chown "$USER" disk/disk.img
+          zstd -q -T0 -3 --rm disk/disk.img && ls -la disk
+      - uses: actions/upload-artifact@v4
+        with: { name: disk, path: disk, retention-days: 3, compression-level: 0 }
+  iso:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, submodules: true }
+      - run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*; sudo apt-get update -q || true; sudo apt-get install -yq --no-install-recommends xorriso clang lld llvm >/dev/null
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: x86_64-unknown-none }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "kernel" }
+      - name: The newest release with this kernel
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          (cd kernel && cargo build --release 2>&1 | tail -3) & gh release download -p '*-x86_64-minimal.iso' -O old.iso & make limine >/dev/null 2>&1; wait
+          tools/iso_swap_kernel.sh old.iso kernel/target/x86_64-unknown-none/release/freetnu new.iso; ls -la new.iso
+      - uses: actions/upload-artifact@v4
+        with: { name: iso, path: new.iso, retention-days: 3, compression-level: 0 }
+  behaviour:
+    needs: [disk, iso]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy: { fail-fast: false, matrix: { shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] } }
+    steps: &run
+      - uses: actions/checkout@v4
+      - run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*; sudo apt-get update -q; sudo apt-get install -yq --no-install-recommends qemu-system-x86 >/dev/null; sudo chmod 666 /dev/kvm
+      - uses: actions/download-artifact@v4
+        with: { name: disk, path: disk }
+      - uses: actions/download-artifact@v4
+        with: { name: iso }
+      - run: zstd -qd --rm disk/disk.img.zst
+      - name: Run
+        env: { SHARD: "${{ matrix.shard }}" }
+        run: |
+          H="python3 tests/parity/host.py"; L="--kernel disk/vmlinuz"; F="--iso new.iso"
+          if [ -n "$SHARD" ]; then
+            $H linux disk/disk.img out $L --shard "$SHARD/10" --smp 2 --mem 3G --port 4700 > out-l.txt 2>&1 & $H freetnu disk/disk.img out $F --shard "$SHARD/10" --smp 2 --mem 3G --port 4710 > out-f.txt 2>&1 & wait; cat out-l.txt out-f.txt
+          else for i in 1 2; do $H linux disk/disk.img out/$i $L --bench --minutes 8; $H freetnu disk/disk.img out/$i $F --bench --minutes 15; done; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "out-${{ matrix.shard || 'speed' }}", path: out, retention-days: 14 }
+  speed:
+    needs: [disk, iso]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy: { matrix: { shard: [""] } }
+    steps: *run
+  report:
+    needs: [behaviour, speed]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: "out-*", path: all }
+      - run: python3 tests/parity/report.py all; head -c 900000 all/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: report, path: all/report.md, retention-days: 30 }

@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Run the tests of tests/parity on FreeTNU or on Linux, in QEMU.
+
+    host.py freetnu|linux DISK OUT [--iso ISO] [--kernel VMLINUZ --initrd I] [--shard K/N] [--only REGEX] [--bench] [--smp 4] [--mem 4G]
+
+A test that stops the system is counted as "crash" (the console is kept), and the
+rest goes on after a new start. The disk is never changed (snapshot).
+"""
+import argparse, json, os, re, socket, subprocess, sys, time
+
+a = argparse.ArgumentParser(); a.add_argument('system'); a.add_argument('disk'); a.add_argument('out')
+a.add_argument('--iso'); a.add_argument('--kernel'); a.add_argument('--initrd'); a.add_argument('--shard', default='1/1'); a.add_argument('--only', default=''); a.add_argument('--bench', action='store_true')
+a.add_argument('--smp', default='4'); a.add_argument('--mem', default='4G'); a.add_argument('--port', type=int, default=4700); a.add_argument('--quiet', type=int, default=150); a.add_argument('--minutes', type=float, default=45); a.add_argument('--first', type=int, default=0); a.add_argument('--last', type=int, default=0); a.add_argument('--verbose', action='store_true')
+o = a.parse_args(); os.makedirs(o.out, exist_ok=True); t_end = time.time() + o.minutes * 60
+kvm = ['-enable-kvm', '-cpu', 'host'] if os.access('/dev/kvm', os.W_OK) else ['-cpu', 'max,-avx2']
+log = open(f'{o.out}/console-{o.system}.txt', 'ab')
+
+class VM:
+    def __init__(s):
+        c = [os.environ.get('QEMU', 'qemu-system-x86_64'), '-M', 'q35', *kvm, '-m', o.mem, '-smp', o.smp, '-display', 'none', '-no-reboot', '-serial', f'tcp:127.0.0.1:{o.port},server=on,wait=on',
+             '-drive', f'file={o.disk},format=raw,if=none,id=d,snapshot=on,cache=unsafe,aio=threads', '-device', 'virtio-blk-pci,drive=d', '-netdev', 'user,id=n', '-device', 'virtio-net-pci,netdev=n']
+        if o.system == 'linux':
+            c += ['-kernel', o.kernel, '-append', 'root=/dev/vda rw console=ttyS0 init=/parity/linux-init mitigations=auto panic=5 quiet']
+            if o.initrd: c += ['-initrd', o.initrd]
+        else: c += ['-cdrom', o.iso, '-boot', 'd']
+        s.q = subprocess.Popen(c, stdin=subprocess.DEVNULL); s.buf = b''
+        for _ in range(200):
+            try: s.s = socket.create_connection(('127.0.0.1', o.port)); break
+            except OSError: time.sleep(0.1)
+        s.s.settimeout(0.5)
+    def more(s):
+        try: d = s.s.recv(65536)
+        except socket.timeout: return s.q.poll() is None
+        except OSError: return False
+        if not d: return False
+        s.buf += d; log.write(d); log.flush(); return True
+    def wait(s, what, t=240):
+        e = time.time() + t; what = what.encode()
+        while time.time() < e:
+            i = s.buf.find(what)
+            if i >= 0: s.buf = s.buf[i + len(what):]; return True
+            if not s.more(): break
+        return False
+    def send(s, t):
+        for ch in t + '\r': s.s.sendall(ch.encode()); time.sleep(0.002)
+    def end(s):
+        s.q.kill(); s.q.wait(); s.s.close()
+
+def start():
+    for _ in range(3):
+        v = VM(); v.t0 = time.time()
+        if o.system == 'linux':
+            if v.wait('LINUX-READY') and v.wait('#'): v.send('mkdir -p /root; cd /'); return v
+        elif v.wait('login:'):
+            v.send('root')
+            if v.wait('assword:', 30):
+                v.send('freetnu')
+                if v.wait('#', 60):
+                    v.send('dmesg -n 1 2>/dev/null; mount -t ext4 /dev/vda /mnt && for d in dev sys; do mount --rbind /$d /mnt/$d; done; mount -t proc proc /mnt/proc; mount -t tmpfs t /mnt/tmp; mount -t tmpfs t /mnt/run; echo MOUNT-"ED"')
+                    if v.wait('MOUNT-ED', 60): v.send('chroot /mnt /bin/bash'); v.send('PS1="# "; echo IN-"SIDE"'); 
+                    if v.wait('IN-SIDE', 60): return v
+        v.end()
+    sys.exit('the system does not start')
+
+if o.bench:
+    v = start(); v.send('bash /parity/bench.sh'); r = {}
+    while time.time() < t_end and v.more():
+        for m in re.finditer(rb'@B (\S+) ([\d.]+) (\S+)\r?\n', v.buf): r[m[1].decode()] = [float(m[2]), m[3].decode()]
+        if b'@END' in v.buf: break
+    v.end(); json.dump(r, open(f'{o.out}/bench-{o.system}.json', 'w'), indent=1); print(len(r), 'numbers'); sys.exit(0)
+
+env = f'ONLY={o.only!r} ' if o.only else ''
+if o.verbose: env += 'V=1 LINES_=40 '
+v = start(); v.send(env + 'bash /parity/run.sh count'); v.wait('@COUNT '); time.sleep(1); v.more(); n = int(re.match(rb'\d+', v.buf)[0])
+k, of = map(int, o.shard.split('/')); at, last = k, n
+if o.first: at, of, last = o.first, 1, o.last or o.first
+res, why = {}, {}
+while at <= last and time.time() < t_end:
+    v.buf = b''; v.send(env + f'STEP={of} bash /parity/run.sh {at} {last}'); now, name, quiet, ended = at, '?', time.time(), False
+    while time.time() < t_end:
+        size = len(v.buf); alive = v.more()
+        while b'\n' in v.buf:
+            l, v.buf = v.buf.split(b'\n', 1); l = l.decode(errors='replace').strip()
+            m = re.search(r'@S (\d+) (\S+)$', l)
+            if m: now, name = int(m[1]), m[2]; quiet = time.time()
+            m = re.search(r'@R (\d+) (\S+) (\w+) (\d+) (\d+) (\d+) (\d+) (\d+)', l)
+            if m: res[m[2]] = [m[3], *map(int, m.groups()[3:])]; now = int(m[1]) + of; name = '?'; quiet = time.time()
+            m = re.search(r'@L (\S+) (.*)', l)
+            if m: why.setdefault(m[1], []).append(m[2])
+            if '@END' in l and 'echo' not in l: ended = True
+        if ended or not alive or time.time() - quiet > o.quiet: break
+    if ended: break
+    if time.time() >= t_end: break
+    if name != '?': res[name] = ['crash', int(time.time() - quiet), 0, 0, 0, 0]; now += of; print('crash:', name, flush=True)
+    log.write(f'\n\n===== stopped at {name} =====\n\n'.encode()); at = now
+    json.dump({'results': res, 'why': why}, open(f'{o.out}/ltp-{o.system}-{k}.json', 'w'), indent=0)
+    v.end(); v = start()
+v.end(); json.dump({'results': res, 'why': why}, open(f'{o.out}/ltp-{o.system}-{k}.json', 'w'), indent=0)
+c = {}
+for r in res.values(): c[r[0]] = c.get(r[0], 0) + 1
+print(c)
