@@ -52,7 +52,7 @@ Packages you installed yourself with `tpkg` are never removed.
 | `php` | PHP-FPM, connected to nginx or Apache | |
 | `database` | MariaDB, on the local socket | |
 | `postgresql` | PostgreSQL 17, local | |
-| `cache` | Redis, local | |
+| `cache` | Valkey (the free Redis), local | |
 | `files` | Samba: home directories and `/srv/share` | 445 |
 | `dns` | Unbound, for the local network | 53 |
 | `proxy` | HAProxy | 8080 |

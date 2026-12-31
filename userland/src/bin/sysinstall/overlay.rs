@@ -215,7 +215,7 @@ fn empty_tree(o: &Out, p: &str) -> Result<(), String> {
 /// No trace of the live medium, the installers or the session they ran in.
 fn leftovers(o: &mut Out, config_file: Option<&str>) -> Result<(), String> {
     o.gone.push(format!("/home/{}", setup::live_user()).into());
-    o.gone.extend([setup::LIVE, "/etc/sddm.conf.d/20-live-autologin.conf", "/usr/sbin/sysinstall",
+    o.gone.extend([setup::LIVE, "/etc/sddm.conf.d/20-live-autologin.conf", "/usr/bin/sysinstall",
         "/var/log", "/var/lib/sddm/state.conf", "/var/lib/sddm/.cache", "/var/lib/sddm/.local",
         "/root/.tsh_history", "/root/.cache", "/root/.local", "/root/.ssh", "/var/lib/power-profiles-daemon", "/var/tpkg/cache",
         "/usr/share/applications/freetnu-installer.desktop", "/usr/share/applications/calamares.desktop",

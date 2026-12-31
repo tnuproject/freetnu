@@ -209,7 +209,7 @@ def installed(vm, what, first):
     check(":$6$" in vm.ok("grep ^anna: /etc/shadow"), "SHA-512 password hash")
     out = vm.ok("ifconfig em0; cat /etc/resolv.conf /etc/hosts; ping -c 1 10.0.2.2; ping -c 1 box"); check("10.0.2.77" in out and out.count("nameserver") == 1, "static network, one name server line", out)
     out = vm.ok("cat /etc/freetnu/profile; ls /etc/freetnu; cat /etc/tnufw.conf /etc/network.conf /etc/tnu-update.conf /etc/locale.conf /etc/xdg/kxkbrc"); check("PROFILE=server" in out and "AutoCheck=no" in out and "LayoutList=it" in out, "settings", out)
-    vm.fails("test -e /etc/freetnu/live", "not a live system"); vm.fails("test -e /usr/sbin/sysinstall", "no installer")
+    vm.fails("test -e /etc/freetnu/live", "not a live system"); vm.fails("test -e /usr/bin/sysinstall", "no installer")
     vm.ok("test ! -e /home/liveuser && ! grep -q liveuser /etc/passwd /etc/group /etc/shadow", "no live user")
     return vm.ok("cat /etc/machine-id; cat /etc/ssh/ssh_host_ed25519_key.pub")
 
@@ -546,9 +546,9 @@ def complete():
         want, size, name = l.split(" ", 2); f = out + name
         if not os.path.isfile(f): lost.append(name)
         elif os.path.getsize(f) != int(size) or f"{fnv(f):016x}" != want: bad.append(name)
-    allowed = {"/usr/sbin/sysinstall"}      # stays behind on purpose
+    allowed = {"/usr/bin/sysinstall"}      # stays behind on purpose
     # written anew by the installer; a package of the server's puts GNU gzip in the place of ours
-    bad = [b for b in bad if b not in ("/usr/share/freetnu/etc.sums", "/bin/gzip", "/bin/gunzip")]
+    bad = [b for b in bad if b not in ("/usr/share/freetnu/etc.sums", "/usr/bin/gzip", "/usr/bin/gunzip")]
     check(len(sums) > 100 and set(lost) <= allowed, f"{len(sums)} files looked for, {len(lost)} left behind", lost[:20])
     check(not bad, "the same content", bad[:20])
     shutil.rmtree(out)

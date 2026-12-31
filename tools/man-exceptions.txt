@@ -5,10 +5,16 @@
 
 nopage tnu-auth the program behind su, sudo, passwd, chpasswd and chsh, never run by this name: see their pages
 nopage tnu-checkpass helper of the display manager, not a command: documented in passwd(1)
+nopage systemctl another name of bootctl, for scripts that call it: bootctl(8)
+nopage systemd-tmpfiles another name of unit-run, for the packages' setup scripts
+nopage systemd-sysusers another name of useradd, for the packages' setup scripts
+nopage unit-run helper of bootd, not a command: starts what a systemd unit says
+nopage tnu-journald service, not a command: takes the messages programs send to the journal
 
 extern cron(8) package cronie
 extern nano(1) package nano, part of every edition
 extern nginx(8) package nginx
 extern ssh(1) package openssh
 extern sshd(8) package openssh
+extern zstd(1) package zstd
 extern curl(1) package curl, part of every edition
