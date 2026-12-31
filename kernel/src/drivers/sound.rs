@@ -972,8 +972,9 @@ pub fn pcm_on(h: &mut dyn Back, p: &mut Pcm, key: usize, nr: u32, b: &mut [u8], 
         0x13 => { // SW_PARAMS
             if !configured { return Done(-77); }
             let bnd = rd_u64(b, 64);
-            // (pointers are added up, so it has to stay far below what fits)
-            if bnd > i64::MAX as u64 / 2 { return Done(-22); }
+            // (pointers are added up, so two of them have to fit. 2^62 itself is what alsa-lib says for every
+            // buffer that is a power of two)
+            if bnd > 1 << 62 { return Done(-22); }
             p.avail_min = rd_u64(b, 16).max(1);
             p.start_th = rd_u64(b, 32);
             p.stop_th = rd_u64(b, 40);
