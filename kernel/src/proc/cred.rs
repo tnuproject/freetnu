@@ -209,6 +209,7 @@ pub fn set_uids(p: &mut Process, r: u32, e: u32, s: u32) -> i64 {
     p.fs_ids = p.fs_ids.map(|(_, g)| (p.uid, g));
     if e != u32::MAX && e != old.1 { p.dumpable = 0; p.pdeath = 0; }
     fix_caps(p, old);
+    crate::syscall::keys::owner(p);
     0
 }
 
@@ -220,6 +221,7 @@ pub fn set_gids(p: &mut Process, r: u32, e: u32, s: u32) -> i64 {
     if e != u32::MAX { p.gid = e; }
     if s != u32::MAX { p.cred.sgid = s; }
     p.fs_ids = p.fs_ids.map(|(u, _)| (u, p.gid));
+    crate::syscall::keys::owner(p);
     0
 }
 
@@ -241,6 +243,7 @@ pub fn set_fs_id(p: &mut Process, to: Option<u32>, group: bool) -> u32 {
         }
     }
     if p.fs_ids == Some((p.uid, p.gid)) { p.fs_ids = None; }
+    crate::syscall::keys::owner(p);
     old
 }
 

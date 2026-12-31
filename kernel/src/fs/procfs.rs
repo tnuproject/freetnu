@@ -11,7 +11,7 @@ pub fn init() {
         ("meminfo", ProcFile::Meminfo), ("uptime", ProcFile::Uptime), ("cpuinfo", ProcFile::Cpuinfo),
         ("version", ProcFile::Version), ("cmdline", ProcFile::Cmdline), ("mounts", ProcFile::Mounts),
         ("pci", ProcFile::Pci), ("wlandevs", ProcFile::WlanDevs), ("loadavg", ProcFile::Loadavg), ("sched_debug", ProcFile::SchedDebug), ("lock_stat", ProcFile::LockStat), ("bootimage", ProcFile::BootImage), ("free_debug", ProcFile::FreeDebug), ("stat", ProcFile::Stat),
-        ("filesystems", ProcFile::Filesystems), ("interrupts", ProcFile::Interrupts), ("swaps", ProcFile::Swaps), ("partitions", ProcFile::Partitions), ("rootimage", ProcFile::RootImage),
+        ("filesystems", ProcFile::Filesystems), ("interrupts", ProcFile::Interrupts), ("swaps", ProcFile::Swaps), ("keys", ProcFile::Keys), ("key-users", ProcFile::KeyUsers), ("partitions", ProcFile::Partitions), ("rootimage", ProcFile::RootImage),
     ] {
         let _ = vfs::create(&format!("/proc/{}", name), Kind::Proc(p), 0o444, 0, 0);
     }
@@ -418,6 +418,8 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
         }
         ProcFile::Partitions => { s.push_str(&crate::drivers::block::proc_partitions()); }
         ProcFile::RootImage => { s.push_str(&crate::fs::persist::status()); }
+        ProcFile::Keys => s.push_str(&crate::syscall::keys::show()),
+        ProcFile::KeyUsers => s.push_str(&crate::syscall::keys::show_users()),
         ProcFile::Swaps => { s.push_str(&crate::mm::swap::report()); }
         ProcFile::NetDev | ProcFile::NetRoute | ProcFile::NetArp | ProcFile::NetTcp | ProcFile::NetUdp | ProcFile::NetTcp6
         | ProcFile::NetUdp6 | ProcFile::NetIfInet6 | ProcFile::NetIpv6Route | ProcFile::NetUnix | ProcFile::NetWireless | ProcFile::NetWlan | ProcFile::NetWwan => {

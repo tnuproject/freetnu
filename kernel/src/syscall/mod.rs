@@ -10,6 +10,7 @@ mod path;
 pub mod process;
 pub mod pidfd;
 pub mod mq;
+pub mod keys;
 mod lock;
 mod misc;
 mod newer;
@@ -317,6 +318,7 @@ fn route(tf: &mut TrapFrame, n: u64, [a, b, c, d, e, f]: [u64; 6]) -> i64 {
         253 | 254 | 255 | 282 | 283 | 286 | 287 | 289 | 294 | 300 | 301 | 319 => anon::dispatch(tf, n, a, b, c, d, e),
         29 | 30 | 31 | 64..=71 | 220 => ipc::dispatch(tf, n, a, b, c, d, e),
         240..=245 => mq::dispatch(tf, n, a, b, c, d, e),
+        248..=250 => keys::dispatch(n, a, b, c, d, e),
         425 => uring::setup(a as u32, b),
         426 => uring::enter(tf, a, b as u32, c as u32, d as u32, e, f),
         427 => uring::register(a, b as u32, c, d as u32),

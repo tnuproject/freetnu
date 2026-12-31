@@ -204,6 +204,8 @@ pub struct Process {
     /// The fsync or sync being done in pieces: of what (0: none), since when
     /// (uptime in ms), and the commit it waits for.
     pub saving: (usize, u64, u64),
+    /// keyrings (keys.rs)
+    pub keys: crate::syscall::keys::Mine,
     /// io_uring
     pub uring: crate::syscall::uring::Mine,
     pub interrupted: bool,
@@ -441,7 +443,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         name: String::from(name), exe: String::new(), cmdline: Vec::new(),
         state: State::Ready, gate: Mutex::new(Gate::default()), kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), view: None, cwd_at: None, exe_at: None, cwd_in: None, exe_in: None,
         umask: 0o022, nofile: (DEF_FDS, 65536), start_ms: pit::uptime_ms(), cpu_us: 0, cpu_rest: 0, child_us: 0, dead_us: 0, own: Used::default(), dead: Used::default(), kids: Used::default(), execed: false, ioprio: 0, ports: None, iopl: 0, no_tsc: false, no_huge: false, fs_ids: None, deadline_job: None, stop: 0, report: 0, done: None, robust: 0, args_at: (0, 0, 0), aux_at: (0, 0), trace: None, fs_group: 0, pidfd: None, nice: 0, policy: 0, rtprio: 0, plain_heirs: false, cpus: !0, persona: 0, limits: LIMITS, seccomp: None, sud: None, deadline: 0, by_clock: 0, waited: false, rem: 0, slack: (50_000, 50_000), opening: None,
-        fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: 0, saving: (0, 0, 0), uring: Default::default(), interrupted: false,
+        fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: 0, saving: (0, 0, 0), keys: Default::default(), uring: Default::default(), interrupted: false,
         autoreap: false, exit_signal: 17, vfork_parent: 0, on_cpu: 0, home: AtomicU32::new(0), vrun: AtomicU64::new(0), woken: AtomicBool::new(false), c32: Compat::default(),
         cred: cred::Cred::root(), userns: None, ns: ns::Set::default(), cgroup: 0, numbers: ns::Numbers::none(), pdeath: 0, dumpable: 1, exec_ns: None, oom_adj: 0, oom_min: 0, subreaper: false,
         kthread: false, kctx: false, kill: None, bsd: crate::compat::bsd::Task::none(),
@@ -569,7 +571,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         start_ms: pit::uptime_ms(), cpu_us: 0, cpu_rest: 0, child_us: 0, dead_us: 0, own: Used::default(), dead: Used::default(), kids: Used::default(), execed: false, ioprio: parent.ioprio, ports: parent.ports.clone(), iopl: parent.iopl, no_tsc: parent.no_tsc, no_huge: parent.no_huge, fs_ids: parent.fs_ids, deadline_job: None, stop: 0, report: 0, done: None, robust: 0, args_at: parent.args_at, aux_at: parent.aux_at, trace: None, fs_group: if flags & CLONE_FS != 0 { parent.fs_group } else { new_fs_group() }, pidfd: None, nice: if parent.plain_heirs { parent.nice.max(0) } else { parent.nice }, policy: if parent.plain_heirs { 0 } else { parent.policy }, rtprio: if parent.plain_heirs { 0 } else { parent.rtprio }, plain_heirs: false, cpus: parent.cpus, persona: parent.persona, limits: parent.limits, seccomp: parent.seccomp.clone(), sud: None, deadline: 0, by_clock: 0, waited: false, rem: 0, slack: (parent.slack.0, parent.slack.0), opening: None,
         fpu, fs_base,
         sig: parent.sig.inherit(share_vm && flags & CLONE_VFORK == 0), clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 },
-        futex_woken: 0, saving: (0, 0, 0), uring: Default::default(), interrupted: false, autoreap: thread,
+        futex_woken: 0, saving: (0, 0, 0), keys: parent.keys.inherit(thread), uring: Default::default(), interrupted: false, autoreap: thread,
         exit_signal: if thread { 0 } else { (flags & 0xff) as u32 },
         vfork_parent: if flags & CLONE_VFORK != 0 { parent.pid } else { 0 },
         on_cpu: 0, home: AtomicU32::new(parent.home.load(Ordering::Relaxed)), vrun: AtomicU64::new(0), woken: AtomicBool::new(false), c32,

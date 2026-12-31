@@ -1184,6 +1184,7 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
         pr.c32 = proc::Compat { on: img.compat, glibc: img.glibc, ..Default::default() };
         pr.sig.exec_reset();
         pr.execed = true;
+        pr.keys.exec();
         pr.no_tsc = false;
         super::uring::leave(pr, false);
         // a private descriptor table, close-on-exec applied

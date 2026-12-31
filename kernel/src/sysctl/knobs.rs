@@ -114,6 +114,12 @@ knobs! {
     TIMER_MIGRATION "kernel/timer_migration" 1, 0, 1;
     NUMA_BALANCING "kernel/numa_balancing" 0, 0, 0;
     KPTR "kernel/kptr_restrict" 1, 0, 2;
+    KEYS "kernel/keys/maxkeys" 200, 0, INT;
+    KEY_BYTES "kernel/keys/maxbytes" 20_000, 0, INT;
+    KEYS_ROOT "kernel/keys/root_maxkeys" 1_000_000, 0, INT;
+    KEY_BYTES_ROOT "kernel/keys/root_maxbytes" 25_000_000, 0, INT;
+    KEYS_GC "kernel/keys/gc_delay" 300, 0, INT;
+    KEYS_STAY "kernel/keys/persistent_keyring_expiry" 259_200, 0, INT;
     PERF_PARANOID "kernel/perf_event_paranoid" 4, -1, 4;
     PERF_MLOCK "kernel/perf_event_mlock_kb" 516, 0, INT;
     PERF_RATE "kernel/perf_event_max_sample_rate" 100_000, 1, INT;
