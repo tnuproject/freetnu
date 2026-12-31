@@ -318,6 +318,8 @@ pub fn current_pid() -> u32 { crate::arch::smp::this().current.load(Ordering::Re
 fn gone(p: &Process) -> bool { matches!(p.state, State::Zombie(_)) && p.on_cpu == 0 }
 /// A live (not exited) process with this pid.
 pub fn exists(pid: u32) -> bool { PROCS.lock().get(&pid).map_or(false, |p| !matches!(p.state, State::Zombie(_))) }
+/// Is this the program of some task?
+pub fn has_program(n: &Arc<crate::fs::vfs::Node>) -> bool { PROCS.lock().values().any(|p| !matches!(p.state, State::Zombie(_)) && p.exe_in.as_ref().is_some_and(|l| Arc::ptr_eq(&l.node, n))) }
 pub fn count() -> usize { PROCS.lock().values().filter(|p| p.pid != 0 && p.is_leader()).count() }
 
 /// Run `f` with the current process.

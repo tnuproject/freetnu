@@ -5,6 +5,7 @@
 use super::diskfs::{Space, R};
 use super::ext2::{Meta, S_IFDIR, S_IFLNK, S_IFREG};
 use super::reader::{Id, Reader, Source};
+use super::vfs::Times;
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
@@ -313,7 +314,7 @@ impl Reader for Udf {
     fn meta(&mut self, id: Id) -> R<Meta> {
         let f = self.file(id)?;
         let size = match f.kind { 4 => 0, 12 => self.read_link(id)?.len() as u64, 6 | 7 | 9 | 10 => 0, _ => f.size };
-        Ok(Meta { mode: f.mode, uid: f.uid, gid: f.gid, size, mtime: f.time, links: f.links, xattr: false })
+        Ok(Meta { mode: f.mode, uid: f.uid, gid: f.gid, size, t: Times::secs(f.time), links: f.links, xattr: false })
     }
 
     fn read_dir(&mut self, id: Id) -> R<Vec<(String, Id, u8)>> {

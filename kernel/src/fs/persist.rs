@@ -184,7 +184,7 @@ fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, ski
         let (sp, tp) = (src.as_str(), tar.as_str());
         if apply_volatile && excluded(sp, skip) {
             // keep the (empty) mount point directories
-            if child.is_dir() && VOLATILE.contains(&sp) { let g = child.inner.lock(); header(out, &alloc::format!("{}/", tp), b'5', g.mode, g.uid, g.gid, 0, g.mtime, ""); }
+            if child.is_dir() && VOLATILE.contains(&sp) { let g = child.inner.lock(); header(out, &alloc::format!("{}/", tp), b'5', g.mode, g.uid, g.gid, 0, g.t.m_secs(), ""); }
             continue;
         }
         if !apply_volatile && skip.iter().any(|p| p == sp) { continue; }
@@ -196,20 +196,20 @@ fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, ski
         }
         match &g.kind {
             Kind::Dir(_) => {
-                header(out, &alloc::format!("{}/", tp), b'5', g.mode, g.uid, g.gid, 0, g.mtime, "");
+                header(out, &alloc::format!("{}/", tp), b'5', g.mode, g.uid, g.gid, 0, g.t.m_secs(), "");
                 drop(g);
                 dirs.push((list(&child), src.len(), tar.len()));
             }
             Kind::File(_) | Kind::Shm(_) => {
                 if g.nlink > 1 {
-                    if let Some(first) = links.get(&child.ino) { header(out, tp, b'1', g.mode, g.uid, g.gid, 0, g.mtime, first); continue; }
+                    if let Some(first) = links.get(&child.ino) { header(out, tp, b'1', g.mode, g.uid, g.gid, 0, g.t.m_secs(), first); continue; }
                     links.insert(child.ino, String::from(tp));
                 }
                 if vfs::in_image(&g) && IMAGE_REFS.load(Ordering::Relaxed) && g.disk_size > 0 {
                     // installer: a reference into the boot image instead of a copy
                     // (the desktop root is 2.4 GB: copying it all into one buffer
                     // needs that much contiguous kernel heap, twice while growing)
-                    header(out, tp, b'I', g.mode, g.uid, g.gid, 16, g.mtime, "");
+                    header(out, tp, b'I', g.mode, g.uid, g.gid, 16, g.t.m_secs(), "");
                     out.extend_from_slice(&(g.img - 1).to_le_bytes());
                     out.extend_from_slice(&g.disk_size.to_le_bytes());
                     pad(out);
@@ -223,11 +223,11 @@ fn walk(out: &mut Vec<u8>, node: &Arc<Node>, src_path: &str, tar_path: &str, ski
                     Kind::File(d) => d,
                     _ => unreachable!(),
                 };
-                header(out, tp, b'0', g.mode, g.uid, g.gid, data.len() as u64, g.mtime, "");
+                header(out, tp, b'0', g.mode, g.uid, g.gid, data.len() as u64, g.t.m_secs(), "");
                 out.extend_from_slice(data);
                 pad(out);
             }
-            Kind::Symlink(t) => header(out, tp, b'2', 0o777, g.uid, g.gid, 0, g.mtime, t),
+            Kind::Symlink(t) => header(out, tp, b'2', 0o777, g.uid, g.gid, 0, g.t.m_secs(), t),
             // not `_`: a new kind of node must not be left out in silence
             Kind::Dev(_) | Kind::Proc(_) | Kind::Socket(_) | Kind::Fifo(_) | Kind::Ns(_) => {}
         }
@@ -474,7 +474,7 @@ fn put_meta(o: &mut Vec<u8>, g: &vfs::Inner) {
     o.extend_from_slice(&g.mode.to_le_bytes());
     o.extend_from_slice(&g.uid.to_le_bytes());
     o.extend_from_slice(&g.gid.to_le_bytes());
-    o.extend_from_slice(&g.mtime.to_le_bytes());
+    o.extend_from_slice(&g.t.m.to_le_bytes());
 }
 
 /// Append the changes since the last save to the journal. None: a full
@@ -614,7 +614,9 @@ fn parent_dirs(path: &str) {
 
 fn set_meta(n: &Arc<Node>, (mode, uid, gid, mtime): (u32, u32, u32, u64)) {
     let mut g = n.inner.lock();
-    g.mode = mode; g.uid = uid; g.gid = gid; g.mtime = mtime;
+    g.mode = mode; g.uid = uid; g.gid = gid;
+    // (journals of versions before 0.8 have seconds)
+    g.t = if mtime < 1 << 40 { vfs::Times::secs(mtime) } else { vfs::Times::at(mtime as i64) };
 }
 
 fn apply(body: &[u8]) -> Option<()> {

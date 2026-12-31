@@ -529,7 +529,7 @@ pub fn load(node: &Node) {
                         g.disk = e.clus;
                         g.disk_size = if e.attr & 0x10 != 0 { 0 } else { e.size };
                         g.loaded = e.attr & 0x10 == 0 && e.size == 0;
-                        g.mtime = e.mtime;
+                        g.t = super::vfs::Times::secs(e.mtime);
                         g.dirty_from = CLEAN;
                         g.saved_ver = g.ver;
                     }
@@ -1402,7 +1402,7 @@ fn sync_node(f: &mut Fat, n: &Arc<Node>, vol: u16, parent: u32, is_root: bool, s
             let me = g.disk;
             seen.insert(me);
             if !g.loaded && !fresh { g.saved_ver = g.ver; return Ok(Synced::Done(changed)); }
-            Ok(Synced::Open(Open { node: n.clone(), kids, next: 0, me, parent, is_root, changed: changed || fresh, any: changed || fresh, mtime: g.mtime }))
+            Ok(Synced::Open(Open { node: n.clone(), kids, next: 0, me, parent, is_root, changed: changed || fresh, any: changed || fresh, mtime: g.t.m_secs() }))
         }
         _ => { g.saved_ver = g.ver; Ok(Synced::Done(false)) }
     }
@@ -1422,7 +1422,7 @@ fn sync_dir(f: &mut Fat, d: &Open, vol: u16) -> R<bool> {
             // exFAT records a directory's length too (whole clusters)
             let size = if !is_dir { kg.disk_size } else if f.is_ex() && kg.disk != 0 { (f.chain(kg.disk).len() * f.cs) as u64 } else { 0 };
             if !f.is_ex() && size > u32::MAX as u64 { return Err("file too large for FAT (4 GiB limit)"); }
-            ents.push((name.clone(), is_dir, kg.disk, size, kg.mtime, kg.mode & 0o222 == 0));
+            ents.push((name.clone(), is_dir, kg.disk, size, kg.t.m_secs(), kg.mode & 0o222 == 0));
         }
         let bytes = match f.ex.as_ref() {
             Some(x) => build_exdir(&ents, if is_root { &x.root_special } else { &[] }, &x.upcase, &x.contig),

@@ -18,6 +18,7 @@ use super::diskfs::{Space, R};
 use super::ext2::{Meta, FT_DIR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use super::lzo;
 use super::reader::{crc32c, xxh64, Id, Reader, Source};
+use super::vfs::{ns_of, Times};
 use crate::drivers::block::kdf;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -419,7 +420,7 @@ impl Reader for Btrfs {
         let size = if matches!(mode & S_IFMT, S_IFREG | S_IFLNK) { le64(&v, 16) } else { 0 };
         let mut any = false;
         self.xattrs(id, &mut |_, _| any = true)?;
-        Ok(Meta { mode, uid: le32(&v, 44), gid: le32(&v, 48), size, mtime: (le64(&v, 136) as i64).max(0) as u64, links: le32(&v, 40).clamp(1, 65000) as u16, xattr: any })
+        Ok(Meta { mode, uid: le32(&v, 44), gid: le32(&v, 48), size, t: { let t = |o: usize| ns_of(le64(&v, o) as i64, le32(&v, o + 8) as i64); Times { a: t(112), c: t(124), m: t(136), b: t(148) } }, links: le32(&v, 40).clamp(1, 65000) as u16, xattr: any })
     }
 
     fn read_dir(&mut self, id: Id) -> R<Vec<(String, Id, u8)>> {

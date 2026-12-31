@@ -28,6 +28,7 @@
 //!
 //! This module only knows the disk format; `fs::diskroot` maps it to VFS
 //! nodes.
+use super::vfs::{ns_of, Times};
 use crate::drivers::block;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
@@ -214,12 +215,20 @@ impl Inode {
     /// large enough for one.
     fn has_extra(&self, o: usize) -> bool { self.raw.len() > 128 && 128 + le16(&self.raw, 128) as usize >= o + 4 }
     pub fn mtime(&self) -> u64 {
-        let hi = if self.has_extra(136) { (le32(&self.raw, 136) & 3) as i64 } else { 0 };
-        (le32(&self.raw, 16) as i32 as i64 + (hi << 32)).max(0) as u64
+        self.time(16, 136).div_euclid(1_000_000_000).max(0) as u64
     }
-    fn set_time(&mut self, at: usize, extra: usize, t: u64) {
-        put32(&mut self.raw, at, t as u32);
-        if self.has_extra(extra) { put32(&mut self.raw, extra, ((t as i64 - t as i32 as i64) >> 32) as u32 & 3); }
+    fn time(&self, at: usize, extra: usize) -> i64 {
+        let x = if self.has_extra(extra) { le32(&self.raw, extra) } else { 0 };
+        ns_of(le32(&self.raw, at) as i32 as i64 + (((x & 3) as i64) << 32), (x >> 2) as i64)
+    }
+    fn set_time(&mut self, at: usize, extra: usize, t: i64) {
+        let (s, ns) = (t.div_euclid(1_000_000_000), t.rem_euclid(1_000_000_000) as u32);
+        put32(&mut self.raw, at, s as u32);
+        if self.has_extra(extra) { put32(&mut self.raw, extra, ((s - s as i32 as i64) >> 32) as u32 & 3 | ns << 2); }
+    }
+    pub fn times(&self) -> Times {
+        let c = self.time(12, 132);
+        Times { m: self.time(16, 136), a: self.time(8, 140), c, b: if self.has_extra(144) && le32(&self.raw, 144) != 0 { self.time(144, 148) } else { 0 } }
     }
     pub fn set_times(&mut self, t: u32) { put32(&mut self.raw, 8, t); put32(&mut self.raw, 12, t); put32(&mut self.raw, 16, t); }
     pub fn links(&self) -> u16 { le16(&self.raw, 26) }
@@ -239,7 +248,7 @@ struct Gd { bb: u32, ib: u32, it: u32, free_b: u32, free_i: u32, dirs: u32, flag
 
 struct Journal { map: Vec<u32>, maxlen: u32, first: u32, seq: u32, /** where the next transaction goes; 0: the journal is empty */ head: u32 }
 
-pub struct Meta { pub mode: u16, pub uid: u32, pub gid: u32, pub size: u64, pub mtime: u64, pub links: u16, pub xattr: bool }
+pub struct Meta { pub mode: u16, pub uid: u32, pub gid: u32, pub size: u64, pub t: Times, pub links: u16, pub xattr: bool }
 
 pub struct Fs {
     pub dev: usize,
@@ -731,7 +740,7 @@ impl Fs {
     pub fn meta(&mut self, ino: u32) -> R<Meta> {
         let i = self.read_inode(ino)?;
         let xattr = Self::file_acl(&i) != 0 || self.ibody(&i).map_or(false, |b| le32(&i.raw, b) == XATTR_MAGIC);
-        Ok(Meta { mode: i.mode(), uid: i.uid(), gid: i.gid(), size: i.size(), mtime: i.mtime(), links: i.links(), xattr })
+        Ok(Meta { mode: i.mode(), uid: i.uid(), gid: i.gid(), size: i.size(), t: i.times(), links: i.links(), xattr })
     }
 
     // ------------------------------------------------------------ block maps
@@ -1313,14 +1322,15 @@ impl Fs {
         Ok(())
     }
 
-    pub fn set_meta(&mut self, ino: u32, mode: u16, uid: u32, gid: u32, mtime: u64, links: u16) -> R<()> {
+    pub fn set_meta(&mut self, ino: u32, mode: u16, uid: u32, gid: u32, t: Times, links: u16) -> R<()> {
         if self.ro { return Err("read-only filesystem"); }
         let mut i = self.read_inode(ino)?;
         i.set_mode(mode);
         i.set_owner(uid, gid);
-        i.set_time(8, 140, mtime);
-        i.set_time(12, 132, crate::time::now());
-        i.set_time(16, 136, mtime);
+        i.set_time(8, 140, t.a);
+        i.set_time(12, 132, t.c);
+        i.set_time(16, 136, t.m);
+        if i.has_extra(144) && le32(&i.raw, 144) == 0 { i.set_time(144, 148, if t.b > 0 { t.b } else { t.c }); }
         // more subdirectories than the field can count: 1 stands for that
         i.set_links(if mode & S_IFMT == S_IFDIR && links >= 65000 { 1 } else { links });
         self.write_inode(ino, &i)

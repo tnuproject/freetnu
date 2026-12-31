@@ -5,7 +5,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use spin::Mutex;
 
 pub const S_IFMT: u32 = 0o170000;
@@ -84,12 +84,25 @@ pub enum Kind {
     Ns(Arc<dyn super::devfile::DevFile>),
 }
 
+/// Times of a file, in nanoseconds since 1970: when its contents changed, when
+/// it was read, when anything about it changed, when it was made.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Times { pub m: i64, pub a: i64, pub c: i64, pub b: i64 }
+pub fn stamp() -> i64 { crate::time::now_ns() as i64 }
+impl Times {
+    /// All of them the same.
+    pub fn at(ns: i64) -> Times { Times { m: ns, a: ns, c: ns, b: ns } }
+    pub fn secs(s: u64) -> Times { Self::at(ns_of(s as i64, 0)) }
+    pub fn m_secs(&self) -> u64 { self.m.div_euclid(1_000_000_000).max(0) as u64 }
+}
+pub fn ns_of(s: i64, ns: i64) -> i64 { s.saturating_mul(1_000_000_000).saturating_add(ns) }
+
 pub struct Inner {
     pub kind: Kind,
     pub mode: u32, // permission bits only
     pub uid: u32,
     pub gid: u32,
-    pub mtime: u64,
+    pub t: Times,
     pub nlink: u32,
     /// Change version (bumped on every content or metadata change) and the
     /// first byte of file data changed since the last save: both drive the
@@ -139,14 +152,23 @@ impl Inner {
         self.ver = NEXT_VER.fetch_add(1, Ordering::Relaxed);
         self.img = 0;
         if from < self.dirty_from { self.dirty_from = from; }
+        self.t.c = stamp();
         crate::fs::persist::touch();
         self.list();
     }
     /// Only metadata (mode, owner, times) changed.
     pub fn mark_meta(&mut self) {
+        self.t.c = stamp();
         self.ver = NEXT_VER.fetch_add(1, Ordering::Relaxed);
         crate::fs::persist::touch();
         self.list();
+    }
+    /// It is read: relatime, as on Linux. The time reaches a disk when
+    /// something else about the file is written.
+    pub fn read_now(&mut self, always: bool) {
+        let t = &mut self.t;
+        if !always && t.a > t.m && t.a > t.c && stamp() - t.a < 86_400_000_000_000 { return; }
+        t.a = stamp();
     }
     /// What is on a disk is written there from a list of what changed.
     pub fn list(&mut self) {
@@ -156,6 +178,8 @@ impl Inner {
 
 pub struct Node {
     pub ino: u64,
+    /// Open files of it: for writing, and all (fs::file counts them).
+    pub open: [AtomicU32; 2],
     pub inner: Mutex<Inner>,
     /// An overlay has shown it, a file of a lower directory: it is changed by
     /// its name in that directory, and by no other way.
@@ -192,10 +216,11 @@ impl Node {
     pub fn new(kind: Kind, mode: u32, uid: u32, gid: u32) -> Arc<Node> { Node::numbered(NEXT_INO.fetch_add(1, Ordering::Relaxed), kind, mode, uid, gid) }
     fn numbered(ino: u64, kind: Kind, mode: u32, uid: u32, gid: u32) -> Arc<Node> {
         Arc::new_cyclic(|me| Node {
+            open: [AtomicU32::new(0), AtomicU32::new(0)],
             lower: AtomicBool::new(false),
             mounts: AtomicBool::new(false),
             ino,
-            inner: Mutex::new(Inner { kind, mode, uid, gid, mtime: crate::time::now(), nlink: 1, ver: NEXT_VER.fetch_add(1, Ordering::Relaxed), dirty_from: 0,
+            inner: Mutex::new(Inner { kind, mode, uid, gid, t: Times::at(stamp()), nlink: 1, ver: NEXT_VER.fetch_add(1, Ordering::Relaxed), dirty_from: 0,
                 on_disk: false, loaded: true, disk: 0, number: 0, disk_size: 0, saved_ver: 0, img: 0, vol: 0,
                 xattrs: Vec::new(), xa_disk: false, xa_dirty: false, me: me.clone(), listed: false }),
         })
@@ -298,7 +323,7 @@ pub fn is_mountpoint(target: &str) -> bool { MOUNTS.lock().iter().any(|m| m.targ
 
 /// MS_REMOUNT | MS_BIND on a mount of the global tree.
 pub fn set_mount_flags(target: &str, flags: u32) -> Result<(), i64> {
-    { let g = MOUNTS.lock(); g.iter().rev().find(|m| m.target == target).ok_or(-22i64)?.mnt.flags.store(flags, Ordering::Relaxed); }
+    { let g = MOUNTS.lock(); let m = &g.iter().rev().find(|m| m.target == target).ok_or(-22i64)?.mnt; m.flags.store(mount::changed(m.flags(), flags), Ordering::Relaxed); }
     mount_changed();
     Ok(())
 }
@@ -402,7 +427,7 @@ pub fn grow(d: &mut Vec<u8>, len: usize) -> bool {
 
 /// A directory's entries changed.
 fn dir_changed(g: &mut Inner) {
-    g.mtime = crate::time::now();
+    g.t.m = stamp();
     g.mark_meta();
 }
 
@@ -490,7 +515,7 @@ pub fn follow(at: Loc, path: &str, follow: bool, search: Search) -> Result<Optio
             // (those in the directory of a task are the thing itself)
             if proc && !top { return Ok(None); }
             links += 1;
-            if links > MAX_LINKS { return Err(-40); } // ELOOP
+            if links > MAX_LINKS || mnt.flags() & mount::NOSYMFOLLOW != 0 { return Err(-40); } // ELOOP
             if to.is_empty() { return Err(-2); }
             if last && search.is_some() && !trusted(&cur, &next) { return Err(-13); }
             if to.starts_with('/') { Loc { node: cur, mnt } = mount::global_root(); proc = false; }
@@ -619,6 +644,7 @@ pub fn create_in(dir: &Arc<Node>, name: &str, kind: Kind, mode: u32, uid: u32, g
     }
     let on_disk = dir.inner.lock().on_disk;
     if kind.keeps(dvol) && !crate::fs::room::one_more(dvol, on_disk, matches!(kind, Kind::Dir(_))) { return Err(-28); }
+    let (mode, gid) = below(dir, &kind, mode, gid);
     let node = Node::new(kind, mode, uid, gid);
     node.inner.lock().vol = dvol;
     let mut g = dir.inner.lock();
@@ -639,6 +665,17 @@ pub fn create_in(dir: &Arc<Node>, name: &str, kind: Kind, mode: u32, uid: u32, g
     drop(g);
     if let Some(def) = default_acl { inherit_acl(&node, &def); }
     Ok(node)
+}
+
+/// In a directory with the set-group-id bit everything belongs to its group, and
+/// directories have the bit too.
+fn below(dir: &Node, kind: &Kind, mode: u32, gid: u32) -> (u32, u32) {
+    let (dm, dg) = { let g = dir.inner.lock(); (g.mode, g.gid) };
+    if dm & 0o2000 == 0 { return (mode, gid); }
+    if matches!(kind, Kind::Dir(_)) { return (mode | 0o2000, dg); }
+    // (nobody makes a program with the rights of a group that is not their own)
+    let foreign = mode & 0o2010 == 0o2010 && crate::proc::current_pid() != 0 && !crate::proc::with_current(|p| p.in_group(dg) || p.capable(crate::proc::cred::CAP_FSETID));
+    (if foreign { mode & !0o2000 } else { mode }, dg)
 }
 
 /// A new node in a directory with a default ACL gets it as its access ACL

@@ -26,6 +26,7 @@
 //! directory it is made in.
 use super::diskfs::{DiskFs, Space, R};
 use super::ext2::{Meta, FT_DIR, FT_REG, FT_SYMLINK, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+use super::vfs::Times;
 use crate::drivers::block;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -65,6 +66,8 @@ fn bytes16(s: &[u16]) -> Vec<u8> { s.iter().flat_map(|c| c.to_le_bytes()).collec
 fn text(s: &[u16]) -> String { char::decode_utf16(s.iter().copied()).map(|c| c.unwrap_or('\u{FFFD}')).collect() }
 /// Windows' clock: tenths of microseconds since 1601.
 fn nt_time(secs: u64) -> u64 { (secs + EPOCH) * 10_000_000 }
+fn unix_time(t: u64) -> i64 { (t as i64 - EPOCH as i64 * 10_000_000).saturating_mul(100) }
+fn nt_ns(t: i64) -> u64 { (t.div_euclid(100) + EPOCH as i64 * 10_000_000).max(0) as u64 }
 
 /// A piece of what lies in clusters: `len` clusters from `lcn` on (HOLE: zeros).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1752,7 +1755,7 @@ impl DiskFs for Ntfs {
         };
         let size = if mode & S_IFMT == S_IFREG { f.get(DATA, &[]).map_or(0, |a| a.size()) } else { 0 };
         let links = if f.is_dir() { 2 } else { f.names().clamp(1, 65000) as u16 };
-        Ok(Meta { mode, uid: self.own.uid, gid: self.own.gid, size, mtime: (le64(s, 8) / 10_000_000).saturating_sub(EPOCH), links, xattr: f.attrs.iter().any(|a| a.typ == DATA && !a.name.is_empty()) })
+        Ok(Meta { mode, uid: self.own.uid, gid: self.own.gid, size, t: Times { b: unix_time(le64(s, 0)), m: unix_time(le64(s, 8)), c: unix_time(le64(s, 16)), a: unix_time(le64(s, 24)) }, links, xattr: f.attrs.iter().any(|a| a.typ == DATA && !a.name.is_empty()) })
     }
 
     fn read_dir(&mut self, ino: u32) -> R<Vec<(String, u32, u8)>> {
@@ -1849,15 +1852,15 @@ impl DiskFs for Ntfs {
         self.drop_record(ino)
     }
 
-    fn set_meta(&mut self, ino: u32, mode: u16, _uid: u32, _gid: u32, mtime: u64, _links: u16) -> R<()> {
+    fn set_meta(&mut self, ino: u32, mode: u16, _uid: u32, _gid: u32, t: Times, _links: u16) -> R<()> {
         self.change()?;
         let mut f = self.load(ino)?;
         let ro = mode & S_IFMT == S_IFREG && mode & 0o222 == 0;
         f.mark(if ro { A_READONLY } else { 0 }, if ro { 0 } else { A_READONLY });
         if let Some(s) = f.std_mut() {
-            // (the clock here has seconds, Windows' has more)
-            if (le64(s, 8) / 10_000_000).saturating_sub(EPOCH) != mtime { put64(s, 8, nt_time(mtime)); }
-            put64(s, 16, nt_time(crate::time::now()));
+            put64(s, 8, nt_ns(t.m));
+            put64(s, 16, nt_ns(t.c));
+            put64(s, 24, nt_ns(t.a));
         }
         self.copies.insert(ino);
         self.store(ino, &mut f)

@@ -40,7 +40,7 @@ fn mount(src: u64, tgt: u64, fstype: u64, flags: u64, data: u64) -> Result<(), i
     let at = upath_at(AT_FDCWD, tgt, true)?.placed();
     let node = at.node()?;
     let mflags = flags as u32 & mount::FLAGS;
-    if flags & MS_REMOUNT != 0 { return remount(ns, at, mflags, flags & MS_BIND != 0); }
+    if flags & MS_REMOUNT != 0 { return remount(ns, at, mflags | flags as u32 & 1 << 21, flags & MS_BIND != 0); }
     if flags & MS_BIND != 0 {
         let from = upath_at(AT_FDCWD, src, true)?;
         // a namespace gets a name, and lives as long as that
@@ -530,13 +530,22 @@ pub fn sys_fsconfig(fd: u64, cmd: u64, key: u64, value: u64, aux: i64) -> i64 {
     })
 }
 
+/// MOUNT_ATTR_* as the flags of a mount.
+const ATTRS: u64 = 0x2000ff;
+fn attrs(a: u64) -> Result<u32, i64> {
+    if a & !ATTRS != 0 { return Err(EINVAL); }
+    let time = match a & 0x70 { 0 => 0, 0x10 => mount::NOATIME, 0x20 => mount::STRICTATIME, _ => return Err(EINVAL) };
+    Ok(a as u32 & 15 | time | if a & 0x80 != 0 { mount::NODIRATIME } else { 0 } | if a & 0x20_0000 != 0 { mount::NOSYMFOLLOW } else { 0 })
+}
+
 pub fn sys_fsmount(fd: u64, flags: u64, attr: u64) -> i64 {
-    if flags & !1 != 0 || attr & !0x2000ff != 0 { return EINVAL; }
+    if flags & !1 != 0 { return EINVAL; }
+    let attr = match attrs(attr) { Ok(a) => a, Err(e) => return e };
     let ns = match may_mount() { Ok(n) => n, Err(e) => return e };
     with_ctx(fd, |c| {
         let m = c.made.take().ok_or(EINVAL)?;
         c.done = true;
-        m.flags.fetch_or(attr as u32 & mount::FLAGS, core::sync::atomic::Ordering::Relaxed);
+        m.flags.fetch_or(attr, core::sync::atomic::Ordering::Relaxed);
         Ok(place_fd(MountNs::detached(m, owner(&ns)), flags & 1 != 0))
     })
 }
@@ -549,12 +558,15 @@ pub fn sys_mount_setattr(dfd: i64, path: u64, flags: u64, attr: u64, size: u64) 
     let one = || -> Result<(), i64> {
         let ns = may_mount()?;
         // (no maps of owners for a mount)
-        if (a[0] | a[1]) & !0x2000ff != 0 { return Err(EINVAL); }
+        // (when a file was read is one choice of three: all of it is taken back, or nothing)
+        let time = a[1] & 0x70;
+        if a[1] & !ATTRS != 0 || time != 0 && time != 0x70 || a[0] & 0x70 != 0 && time == 0 { return Err(EINVAL); }
+        let (set, clear) = (attrs(a[0])?, attrs(a[1] & !0x70)? | if time != 0 { mount::NOATIME | mount::STRICTATIME } else { 0 });
         let at = at_or_fd(dfd, path, flags & AT_EMPTY_PATH != 0, flags & AT_SYMLINK_NOFOLLOW == 0)?;
         at.node()?;
         let p = at.place()?;
         if !p.last().is_mount_root() { return Err(EINVAL); }
-        let (set, clear, all) = (a[0] as u32 & mount::FLAGS, a[1] as u32 & mount::FLAGS, flags & AT_RECURSIVE != 0);
+        let all = flags & AT_RECURSIVE != 0;
         if set | clear == 0 { return Ok(()); }
         if let Some(n) = if is_anon(&p) { p.ns.clone() } else { ns } { return n.setattr(p, set, clear, all); }
         if p.ns.is_some() { return Err(EINVAL); }

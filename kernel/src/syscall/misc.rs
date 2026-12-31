@@ -30,7 +30,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         261 => super::fs::sys_utime(a as i64, b, c, 2),
         275 => super::fs::sys_splice(tf, a, b, c, d, e, f as u32),
         276 => super::fs::sys_tee(tf, a, b, c, d as u32),
-        278 => super::fs::sys_vmsplice(tf, a, b, c),
+        278 => super::fs::sys_vmsplice(tf, a, b, c, d as u32),
         303 | 304 => EOPNOTSUPP, // name_to_handle_at, open_by_handle_at
         305 => if a == 0 { adjtimex(b) } else { EINVAL },
         309 => { if let Err(e) = (if a == 0 { Ok(()) } else { put(a, crate::arch::smp::id() as u32) }).and_then(|_| if b == 0 { Ok(()) } else { put(b, 0u32) }) { return Some(e); } 0 }

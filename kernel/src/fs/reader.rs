@@ -94,7 +94,7 @@ impl DiskFs for ReadOnly {
     fn commit(&mut self) -> R<()> { Ok(()) }
     fn alloc_inode(&mut self, _: u16, _: u32) -> R<u32> { Err(RO) }
     fn free_inode(&mut self, _: u32) -> R<()> { Err(RO) }
-    fn set_meta(&mut self, _: u32, _: u16, _: u32, _: u32, _: u64, _: u16) -> R<()> { Err(RO) }
+    fn set_meta(&mut self, _: u32, _: u16, _: u32, _: u32, _: super::vfs::Times, _: u16) -> R<()> { Err(RO) }
     fn write_file(&mut self, _: u32, _: &[u8], _: usize) -> R<()> { Err(RO) }
     fn write_pages(&mut self, _: u32, _: &[(u64, &[u8])], _: u64) -> R<()> { Err(RO) }
     fn write_link(&mut self, _: u32, _: &str) -> R<()> { Err(RO) }

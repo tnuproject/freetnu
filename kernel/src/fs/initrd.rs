@@ -41,6 +41,8 @@ pub fn load(data: &[u8], bodies: Bodies) -> Stats {
     let whole = image::size();
     let mut long_name: Option<String> = None;
     let mut long_link: Option<String> = None;
+    // (what is put into a directory changes its time: those at the end)
+    let mut dirs: Vec<(alloc::sync::Arc<vfs::Node>, vfs::Times)> = Vec::new();
     while off + 512 <= data.len() {
         let h = &data[off..off + 512];
         if h.iter().all(|&b| b == 0) { break; }
@@ -50,6 +52,8 @@ pub fn load(data: &[u8], bodies: Bodies) -> Stats {
         let mode = octal(&h[100..108]) as u32 & 0o7777;
         let uid = octal(&h[108..116]) as u32;
         let gid = octal(&h[116..124]) as u32;
+        let when = octal(&h[136..148]);
+        let when = (when != 0).then(|| vfs::Times::secs(when));
         let mut name = String::new();
         if &h[257..262] == b"ustar" {
             let prefix = cstr(&h[345..500]);
@@ -70,6 +74,7 @@ pub fn load(data: &[u8], bodies: Bodies) -> Stats {
                 let lazy = bodies != Bodies::Copy && size > 0 && at + 512 + size as u64 <= whole;
                 let kind = Kind::File(if lazy { Vec::new() } else { Vec::from(body) });
                 if let Ok(n) = vfs::create(&path, kind, mode, uid, gid) {
+                    if let Some(t) = when { n.inner.lock().t = t; }
                     if lazy {
                         let mut g = n.inner.lock();
                         g.loaded = false;
@@ -85,6 +90,7 @@ pub fn load(data: &[u8], bodies: Bodies) -> Stats {
                         Ok(n) => { let mut g = n.inner.lock(); g.mode = mode; g.uid = uid; g.gid = gid; }
                         Err(_) => { let _ = vfs::mkdir_p(&path, mode, uid, gid); }
                     }
+                    if let Some(x) = when.and_then(|t| Some((vfs::lookup(&path, true).ok()?, t))) { dirs.push(x); }
                     st.dirs += 1;
                 }
             }
@@ -96,7 +102,7 @@ pub fn load(data: &[u8], bodies: Bodies) -> Stats {
             }
             b'2' => {
                 let target = long_link.take().unwrap_or_else(|| String::from(cstr(&h[157..257])));
-                if vfs::create(&path, Kind::Symlink(target), 0o777, uid, gid).is_ok() { st.links += 1; }
+                if let Ok(n) = vfs::create(&path, Kind::Symlink(target), 0o777, uid, gid) { if let Some(t) = when { n.inner.lock().t = t; } st.links += 1; }
             }
             _ => {} // pax headers etc. are ignored
         }
@@ -104,6 +110,7 @@ pub fn load(data: &[u8], bodies: Bodies) -> Stats {
         off += 512 + if here { padded } else { 0 };
         at += 512 + padded as u64;
     }
+    for (n, t) in dirs { n.inner.lock().t = t; }
     st
 }
 

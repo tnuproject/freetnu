@@ -11,6 +11,7 @@
 use super::diskfs::{Space, R};
 use super::ext2::{Meta, FT_BLK, FT_CHR, FT_DIR, FT_FIFO, FT_REG, FT_SOCK, FT_SYMLINK, FT_UNKNOWN, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use super::reader::{crc32c_on, Id, Reader, Source};
+use super::vfs::{ns_of, Times};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -270,8 +271,8 @@ impl Xfs {
         Ok(v)
     }
 
-    fn time(&self, i: &Inode, o: usize) -> u64 {
-        if i.flags2() & 8 != 0 { (be64(&i.raw, o) / 1_000_000_000).saturating_sub(1 << 31) } else { (be32(&i.raw, o) as i32).max(0) as u64 }
+    fn time(&self, i: &Inode, o: usize) -> i64 {
+        if i.flags2() & 8 != 0 { (be64(&i.raw, o) as i64).saturating_sub(1_000_000_000 << 31) } else { ns_of(be32(&i.raw, o) as i32 as i64, be32(&i.raw, o + 4) as i64) }
     }
 }
 
@@ -284,7 +285,7 @@ impl Reader for Xfs {
         let i = self.inode(id.1)?;
         let links = if i.raw[4] == 1 { be16(&i.raw, 6) as u32 } else { be32(&i.raw, 16) };
         let size = if matches!(i.mode() & S_IFMT, S_IFREG | S_IFLNK) { i.size() } else { 0 };
-        Ok(Meta { mode: i.mode(), uid: be32(&i.raw, 8), gid: be32(&i.raw, 12), size, mtime: self.time(&i, 40), links: links.min(65000) as u16, xattr: i.raw[82] != 0 && (i.format(true) == 1 || i.count(true) != 0) })
+        Ok(Meta { mode: i.mode(), uid: be32(&i.raw, 8), gid: be32(&i.raw, 12), size, t: Times { m: self.time(&i, 40), a: self.time(&i, 32), c: self.time(&i, 48), b: if i.raw.len() >= 176 && self.v5 { self.time(&i, 144) } else { 0 } }, links: links.min(65000) as u16, xattr: i.raw[82] != 0 && (i.format(true) == 1 || i.count(true) != 0) })
     }
 
     fn read_dir(&mut self, id: Id) -> R<Vec<(String, Id, u8)>> {

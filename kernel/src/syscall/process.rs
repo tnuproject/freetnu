@@ -1043,6 +1043,8 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
         break;
     }
     if !elf::is_elf(&prog.head) { return ENOEXEC; }
+    // (what is being written does not run: ETXTBSY)
+    if at.node().is_ok_and(|n| n.open[0].load(core::sync::atomic::Ordering::Relaxed) != 0) { return -26; }
     let Some(space) = AddressSpace::new() else { return ENOMEM };
     // (of the interpreter, for a script)
     let ((setuid, setgid), caps) = match at.node() { Ok(n) => (set_ids(&at, &n), file_caps(&at, &n)), Err(e) => return e };

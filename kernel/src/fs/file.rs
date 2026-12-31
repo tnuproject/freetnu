@@ -17,6 +17,7 @@ pub const O_EXCL: u32 = 0o200;
 pub const O_NOCTTY: u32 = 0o400;
 pub const O_TRUNC: u32 = 0o1000;
 pub const O_APPEND: u32 = 0o2000;
+pub const O_NOATIME: u32 = 0o1000000;
 pub const O_NONBLOCK: u32 = 0o4000;
 // (ARM has these in another order)
 const ARM: bool = cfg!(target_arch = "aarch64");
@@ -130,8 +131,18 @@ impl OpenFile {
 /// Open files in the whole system (/proc/sys/fs/file-nr).
 pub static OPEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
+/// A file is opened or closed: how many have it, and how many of those write.
+fn count(kind: &FileKind, flags: u32, on: bool) {
+    let FileKind::Node(n) = kind else { return };
+    if flags & O_PATH != 0 { return; }
+    for (c, yes) in n.open.iter().zip([flags & O_ACCMODE != O_RDONLY, true]) {
+        if yes { if on { c.fetch_add(1, core::sync::atomic::Ordering::Relaxed); } else { c.fetch_sub(1, core::sync::atomic::Ordering::Relaxed); } }
+    }
+}
+
 impl Drop for OpenFile {
     fn drop(&mut self) {
+        count(&self.kind, self.flags, false);
         OPEN.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
         if let (Some(at), true) = (&self.at, self.writes()) { at.last().mnt.writers.fetch_sub(1, core::sync::atomic::Ordering::Relaxed); }
         // (it only named the pipe or the device, and is not counted there)
@@ -167,6 +178,7 @@ impl Drop for OpenFile {
 
 pub fn new_file(kind: FileKind, flags: u32, path: &str) -> FileRef {
     OPEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    count(&kind, flags, true);
     Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path: String::from(path), at: None, mnt: None, dir: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None, of_space: alloc::sync::Weak::new(), fifo: None }))
 }
 
@@ -275,8 +287,16 @@ pub fn read(f: &FileRef, buf: &mut [u8]) -> Io {
         f.lock().kind = FileKind::Snapshot(text);
     }
     let r = read_file(f, buf);
-    if !matches!(r, Io::Done(0)) { f.lock().rd_seq += 1; }
+    if !matches!(r, Io::Done(0)) { let mut g = f.lock(); g.rd_seq += 1; if let (Io::Done(1..), FileKind::Node(n)) = (&r, &g.kind) { accessed(n, g.flags, g.mount_flags()); } }
     r
+}
+
+/// A file was read: the time of that, unless the mount or the reader does not want it.
+pub fn accessed(n: &Node, flags: u32, mount: u32) {
+    if flags & O_NOATIME != 0 || mount & (mount::RO | mount::NOATIME) != 0 { return; }
+    let mut g = n.inner.lock();
+    match &g.kind { Kind::File(_) | Kind::Shm(_) | Kind::Symlink(_) => {} Kind::Dir(_) if mount & mount::NODIRATIME == 0 => {} _ => return }
+    if !super::fuse::is(g.vol) { g.read_now(mount & mount::STRICTATIME != 0); }
 }
 
 fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
@@ -291,6 +311,7 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
         }
         FileKind::PipeRead(p) | FileKind::PipeBoth(p) => {
             let mut pp = p.lock();
+            if buf.is_empty() { return Io::Done(0); }
             if pp.buf.is_empty() {
                 if pp.writers == 0 { (Io::Done(0), 0) }
                 else { (would_block(flags, crate::proc::Block::PipeRead(p.clone())), 0) }
@@ -584,7 +605,8 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
             let v = u64::from_le_bytes(data[..8].try_into().unwrap());
             if v == u64::MAX { return Io::Done(-22); }
             let mut g = e.lock();
-            g.count = g.count.saturating_add(v);
+            if u64::MAX - g.count <= v { drop(g); drop(of); return would_block(flags, crate::proc::Block::Files(alloc::vec![(f.clone(), POLLOUT)], 0)); }
+            g.count += v;
             g.writes += 1;
             (Io::Done(8), None)
         }
@@ -635,7 +657,7 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
                     if big && crate::fs::diskroot::make_paged(&mut g) {
                         let Kind::Shm(o) = &g.kind else { unreachable!() };
                         let n = o.write(off as u64, data);
-                        g.mtime = crate::time::now();
+                        g.t.m = super::vfs::stamp();
                         g.mark(off);
                         if n == 0 && !data.is_empty() { return Io::Done(-28); }
                         (Io::Done(n as i64), Some((off + n) as u64))
@@ -643,7 +665,7 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
                         let Kind::File(d) = &mut g.kind else { unreachable!() };
                         if !super::vfs::grow(d, off + data.len()) { return Io::Done(-28); }
                         d[off..off + data.len()].copy_from_slice(data);
-                        g.mtime = crate::time::now();
+                        g.t.m = super::vfs::stamp();
                         g.mark(off);
                         (Io::Done(data.len() as i64), Some((off + data.len()) as u64))
                     }
@@ -655,7 +677,7 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
                     let off = if flags & O_APPEND != 0 { d.len() } else { cur };
                     if !super::vfs::grow(d, off + data.len()) { return Io::Done(-28); }
                     d[off..off + data.len()].copy_from_slice(data);
-                    g.mtime = crate::time::now();
+                    g.t.m = super::vfs::stamp();
                     g.mark(off);
                     (Io::Done(data.len() as i64), Some((off + data.len()) as u64))
                 }
@@ -667,7 +689,7 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
                     if room == 0 && !data.is_empty() { return Io::Done(-1); }
                     let data = &data[..room];
                     let n = o.write(off as u64, data);
-                    g.mtime = crate::time::now();
+                    g.t.m = super::vfs::stamp();
                     if n == 0 && !data.is_empty() { return Io::Done(-28); }
                     g.mark(off);
                     (Io::Done(n as i64), Some((off + n) as u64))
@@ -733,7 +755,7 @@ pub fn poll(f: &FileRef) -> u16 {
             if !g.buf.is_empty() { r |= POLLIN; }
             // a FIFO is not at its end before anybody has written to it
             let new = of.fifo.as_ref().is_some_and(|f| f.1 == g.opened[1]);
-            if g.writers == 0 && !new { r |= POLLHUP | POLLIN; }
+            if g.writers == 0 && !new { r |= POLLHUP; }
             r
         }
         FileKind::PipeBoth(p) => { let g = p.lock(); if g.buf.is_empty() { POLLOUT } else if g.buf.len() < g.cap { POLLIN | POLLOUT } else { POLLIN } }
@@ -742,7 +764,7 @@ pub fn poll(f: &FileRef) -> u16 {
             if g.readers == 0 { POLLERR | POLLOUT } else if g.buf.len() < g.cap { POLLOUT } else { 0 }
         }
         FileKind::Socket(s) => { let s = s.clone(); drop(of); crate::net::socket::poll(&s) }
-        FileKind::EventFd(e) => { let c = e.lock().count; POLLOUT | if c > 0 { POLLIN } else { 0 } }
+        FileKind::EventFd(e) => { let c = e.lock().count; (if c < u64::MAX - 1 { POLLOUT } else { 0 }) | if c > 0 { POLLIN } else { 0 } | if c == u64::MAX { POLLERR } else { 0 } }
         FileKind::TimerFd(t) => if t.lock().ready() { POLLIN } else { 0 },
         FileKind::Dev(d) => { let d = d.clone(); drop(of); d.poll() }
         FileKind::SignalFd(s) => { let g = s.lock(); if g.pending & g.mask != 0 { POLLIN } else { 0 } }
@@ -899,6 +921,7 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
         _ => None,
     };
     OPEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    count(&kind, flags, true);
     let mnt_event = (proc_kind.is_some() && (path.ends_with("/mounts") || path.ends_with("/mountinfo"))).then(super::vfs::mount_event);
     Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at: None, mnt: None, dir: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, of_space: proc_kind.and_then(|p| p.private()).map(space_of).unwrap_or_default(), proc_src: proc_kind.filter(|p| !matches!(p, vfs::ProcFile::PidMem(_))).map(|p| (p, space)), fifo: None }))
 }

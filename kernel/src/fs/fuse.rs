@@ -16,7 +16,7 @@
 //! nobody waits any longer.
 use super::devfile::DevFile;
 use super::file::{FileKind, FileRef, O_ACCMODE, O_RDONLY, O_WRONLY, POLLERR, POLLIN};
-use super::vfs::{self, Device, Kind, Node};
+use super::vfs::{self, ns_of, Device, Kind, Node, Times};
 use crate::arch::pit::uptime_ms;
 use crate::kthread::{self, Wake};
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -62,7 +62,7 @@ struct Info {
     listed: u64,
     opens: Vec<Handle>,
     /// size and time of the file that is in memory
-    copy: (u64, u64),
+    copy: (u64, i64),
 }
 
 struct State {
@@ -106,11 +106,11 @@ macro_rules! pack { ($($x:expr),*) => {{ let mut v: Vec<u8> = Vec::new(); $(v.ex
 fn until(secs: u64, nanos: u32) -> u64 { if secs == 0 && nanos == 0 { 0 } else { uptime_ms().saturating_add(secs.saturating_mul(1000)).saturating_add(nanos as u64 / 1_000_000) } }
 fn cstr(s: &str) -> Vec<u8> { let mut v = s.as_bytes().to_vec(); v.push(0); v }
 
-struct Attr { ino: u64, size: u64, mtime: u64, mode: u32, nlink: u32, uid: u32, gid: u32, rdev: u32 }
+struct Attr { ino: u64, size: u64, t: Times, mode: u32, nlink: u32, uid: u32, gid: u32, rdev: u32 }
 impl Attr {
     fn new(b: &[u8]) -> Option<Attr> {
         if b.len() < 88 { return None; }
-        Some(Attr { ino: u64_at(b, 0), size: u64_at(b, 8), mtime: u64_at(b, 32), mode: u32_at(b, 60), nlink: u32_at(b, 64), uid: u32_at(b, 68), gid: u32_at(b, 72), rdev: u32_at(b, 76) })
+        Some(Attr { ino: u64_at(b, 0), size: u64_at(b, 8), t: Times { a: ns_of(u64_at(b, 24) as i64, u32_at(b, 48) as i64), m: ns_of(u64_at(b, 32) as i64, u32_at(b, 52) as i64), c: ns_of(u64_at(b, 40) as i64, u32_at(b, 56) as i64), b: 0 }, mode: u32_at(b, 60), nlink: u32_at(b, 64), uid: u32_at(b, 68), gid: u32_at(b, 72), rdev: u32_at(b, 76) })
     }
 }
 
@@ -186,10 +186,10 @@ impl Conn {
     fn set(&self, n: &Node, a: &Attr) {
         let copy = self.with(n, |i| i.copy);
         let mut g = n.inner.lock();
-        (g.mode, g.uid, g.gid, g.nlink, g.mtime, g.disk_size) = (a.mode & 0o7777, a.uid, a.gid, if a.mode >> 12 == 4 { a.nlink.max(1) } else { a.nlink }, a.mtime, a.size);
+        (g.mode, g.uid, g.gid, g.nlink, g.t, g.disk_size) = (a.mode & 0o7777, a.uid, a.gid, if a.mode >> 12 == 4 { a.nlink.max(1) } else { a.nlink }, a.t, a.size);
         g.number = a.ino;
         // another content than the one in memory (who has that mapped keeps it)
-        if g.loaded && copy != (a.size, a.mtime) && matches!(&g.kind, Kind::Shm(_)) { g.kind = Kind::File(Vec::new()); g.loaded = false; }
+        if g.loaded && copy != (a.size, a.t.m) && matches!(&g.kind, Kind::Shm(_)) { g.kind = Kind::File(Vec::new()); g.loaded = false; }
     }
 
     /// The answer to a question that names something: its node, under that
@@ -203,7 +203,7 @@ impl Conn {
         let known = known.filter(|n| n.type_bits() == t);
         let old = named(dir, name);
         let node = known.or_else(|| old.filter(|n| self.id(n) == 0 && n.type_bits() == t));
-        let changed = node.as_ref().is_none_or(|n| { let g = n.inner.lock(); (g.disk_size, g.mtime) != (a.size, a.mtime) });
+        let changed = node.as_ref().is_none_or(|n| { let g = n.inner.lock(); (g.disk_size, g.t.m) != (a.size, a.t.m) });
         let target = if t == vfs::S_IFLNK && changed { let v = self.ask(READLINK, id, &[])?; Some(String::from_utf8_lossy(&v).trim_end_matches('\0').to_string()) } else { None };
         let node = match node {
             Some(n) => { if let Some(s) = target { n.inner.lock().kind = Kind::Symlink(s); } n }
@@ -250,9 +250,9 @@ impl Conn {
     }
 
     /// Ask for a change of attributes. `v` is what follows the first 8 bytes.
-    fn setattr(&self, n: &Node, valid: u32, size: u64, mtime: u64, mode: u32, uid: u32, gid: u32) -> Result<(), i64> {
-        let (atime, now) = (if valid & 1 << 4 != 0 { mtime } else { 0 }, 0u32);
-        let b = self.ask(SETATTR, self.id(n), &[&pack!(valid, 0u32, 0u64, size, 0u64, atime, mtime, 0u64, now, now, now, mode, 0u32, uid, gid, 0u32)])?;
+    fn setattr(&self, n: &Node, valid: u32, size: u64, (atime, mtime): (i64, i64), mode: u32, uid: u32, gid: u32) -> Result<(), i64> {
+        let (s, ns) = (|t: i64| t.div_euclid(1_000_000_000), |t: i64| t.rem_euclid(1_000_000_000) as u32);
+        let b = self.ask(SETATTR, self.id(n), &[&pack!(valid, 0u32, 0u64, size, 0u64, s(atime), s(mtime), 0u64, ns(atime), ns(mtime), 0u32, mode, 0u32, uid, gid, 0u32)])?;
         let a = Attr::new(b.get(16..).unwrap_or(&[])).ok_or(EIO)?;
         self.with(n, |i| i.attr = until(u64_at(&b, 0), u32_at(&b, 8)));
         self.set(n, &a);
@@ -545,7 +545,7 @@ pub fn open(n: &Arc<Node>, flags: u32) -> Result<(), i64> {
     if made { return Ok(()); }
     let empty = flags & super::file::O_TRUNC != 0 && acc != O_RDONLY;
     let both = empty && c.st.lock().empties;
-    if empty && !both { c.setattr(n, 1 << 3, 0, 0, 0, 0, 0)?; }
+    if empty && !both { c.setattr(n, 1 << 3, 0, (0, 0), 0, 0, 0)?; }
     if both { c.with(n, |i| { i.attr = 0; i.copy = (u64::MAX, 0); }); }
     // O_CREAT, O_EXCL, O_NOCTTY and O_CLOEXEC are not the program's concern
     let fh = match c.ask(OPEN, c.id(n), &[&pack!(flags & !if both { 0o2000700u32 } else { 0o2001700 }, 0u32)]) { Ok(b) => u64_at(&b, 0), Err(ENOSYS) => 0, Err(e) => return Err(e) };
@@ -606,7 +606,7 @@ pub fn write(n: &Arc<Node>, off: Option<u64>, data: &[u8]) -> Result<(u64, usize
 pub fn fill(n: &Node) -> i64 {
     if n.is_dir() { list(n); return 0; }
     fresh(n);
-    let (size, mtime) = { let g = n.inner.lock(); if g.loaded { return 0; } (g.disk_size, g.mtime) };
+    let (size, mtime) = { let g = n.inner.lock(); if g.loaded { return 0; } (g.disk_size, g.t.m) };
     let c = match conn_of(n) { Ok(c) => c, Err(e) => return e };
     if size / 4096 > crate::mm::pmm::stats().1 as u64 / 2 { return -12; }
     let (fh, mine) = match c.handle(n, false) { Ok(h) => h, Err(e) => return e };
@@ -620,15 +620,20 @@ pub fn fill(n: &Node) -> i64 {
     0
 }
 
-pub fn truncate(n: &Node, len: u64) -> i64 { conn_of(n).and_then(|c| c.setattr(n, 1 << 3, len, 0, 0, 0, 0)).err().unwrap_or(0) }
+pub fn truncate(n: &Node, len: u64) -> i64 { conn_of(n).and_then(|c| c.setattr(n, 1 << 3, len, (0, 0), 0, 0, 0)).err().unwrap_or(0) }
 pub fn fallocate(n: &Node, mode: u32, off: u64, len: u64) -> i64 {
     let r = conn_of(n).and_then(|c| { let (fh, mine) = c.handle(n, true)?; let r = c.ask(FALLOCATE, c.id(n), &[&pack!(fh, off, len, mode, 0u32)]); if mine { c.release(c.id(n), fh, O_WRONLY); } c.with(n, |i| { i.attr = 0; i.copy = (u64::MAX, 0); }); r });
     match r { Err(ENOSYS) => -95, Err(e) => e, _ => 0 }
 }
-pub fn chmod(n: &Node, mode: u32) -> i64 { let t = n.type_bits(); conn_of(n).and_then(|c| c.setattr(n, 1, 0, 0, t | mode & 0o7777, 0, 0)).err().unwrap_or(0) }
-pub fn chown(n: &Node, uid: u32, gid: u32) -> i64 { conn_of(n).and_then(|c| c.setattr(n, if uid == u32::MAX { 0 } else { 2 } | if gid == u32::MAX { 0 } else { 4 }, 0, 0, 0, uid, gid)).err().unwrap_or(0) }
+pub fn chmod(n: &Node, mode: u32) -> i64 { let t = n.type_bits(); conn_of(n).and_then(|c| c.setattr(n, 1, 0, (0, 0), t | mode & 0o7777, 0, 0)).err().unwrap_or(0) }
+pub fn chown(n: &Node, uid: u32, gid: u32) -> i64 { conn_of(n).and_then(|c| c.setattr(n, if uid == u32::MAX { 0 } else { 2 } | if gid == u32::MAX { 0 } else { 4 }, 0, (0, 0), 0, uid, gid)).err().unwrap_or(0) }
 /// None: now.
-pub fn utime(n: &Node, t: Option<u64>) -> i64 { conn_of(n).and_then(|c| c.setattr(n, if t.is_some() { 0x30 } else { 0x1b0 }, 0, t.unwrap_or_else(crate::time::now), 0, 0, 0)).err().unwrap_or(0) }
+/// (None: as it is; Err: now)
+pub fn utime(n: &Node, a: Option<Result<i64, ()>>, m: Option<Result<i64, ()>>) -> i64 {
+    let bit = |t: &Option<Result<i64, ()>>, set: u32, now: u32| match t { None => 0, Some(Ok(_)) => set, Some(Err(())) => set | now };
+    let at = |t: Option<Result<i64, ()>>| t.map_or(0, |t| t.unwrap_or_else(|_| super::vfs::stamp()));
+    conn_of(n).and_then(|c| c.setattr(n, bit(&a, 0x10, 0x80) | bit(&m, 0x20, 0x100), 0, (at(a), at(m)), 0, 0, 0)).err().unwrap_or(0)
+}
 
 pub fn fsync(n: &Node, data: bool) -> i64 {
     if n.is_dir() { return 0; }

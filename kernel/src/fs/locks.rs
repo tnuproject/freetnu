@@ -40,14 +40,15 @@ pub fn conflict(file: usize, l: &Lock) -> Option<Lock> {
 /// Give up `l`'s range, whatever kind of lock it holds there.
 pub fn unlock(file: usize, l: &Lock) {
     update(file, |v| {
-        let mut rest = Vec::new();
-        v.retain(|x| {
-            if x.flock != l.flock || x.owner != l.owner || x.start >= l.end || l.start >= x.end { return true; }
-            if x.start < l.start { rest.push(Lock { end: l.start, ..*x }); }
-            if x.end > l.end { rest.push(Lock { start: l.end, ..*x }); }
-            false
-        });
-        v.append(&mut rest);
+        // (what is left stays where it was: they are in order)
+        let mut i = 0;
+        while i < v.len() {
+            let x = v[i];
+            if x.flock != l.flock || x.owner != l.owner || x.start >= l.end || l.start >= x.end { i += 1; continue; }
+            v.remove(i);
+            if x.start < l.start { v.insert(i, Lock { end: l.start, ..x }); i += 1; }
+            if x.end > l.end { v.insert(i, Lock { start: l.end, ..x }); i += 1; }
+        }
     });
     crate::proc::bump(&FREED);
 }
@@ -65,7 +66,10 @@ pub fn lock(file: usize, l: Lock) -> Result<(), Lock> {
             l.end = l.end.max(x.end);
             false
         });
-        v.push(l);
+        // those of one owner stand together, by their place in the file: F_GETLK
+        // tells of the first that is in the way
+        let at = v.iter().position(|x| x.owner == l.owner && !x.flock && x.start > l.start).or_else(|| v.iter().rposition(|x| x.owner == l.owner).map(|i| i + 1)).unwrap_or(v.len());
+        v.insert(at, l);
     });
     Ok(())
 }

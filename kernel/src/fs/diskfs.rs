@@ -4,6 +4,7 @@
 //! nodes, the page cache and writing back are the same for every format
 //! (fs::diskroot).
 use super::ext2;
+use super::vfs::Times;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -40,7 +41,7 @@ pub trait DiskFs: Send {
     fn have(&mut self, _got: Vec<(u64, Vec<u8>)>) {}
     fn alloc_inode(&mut self, mode: u16, parent: u32) -> R<u32>;
     fn free_inode(&mut self, ino: u32) -> R<()>;
-    fn set_meta(&mut self, ino: u32, mode: u16, uid: u32, gid: u32, mtime: u64, links: u16) -> R<()>;
+    fn set_meta(&mut self, ino: u32, mode: u16, uid: u32, gid: u32, t: Times, links: u16) -> R<()>;
     /// All of a file; what is before `from` is there already.
     fn write_file(&mut self, ino: u32, data: &[u8], from: usize) -> R<()>;
     /// Some pages of a file that is `size` bytes long now.
@@ -98,7 +99,7 @@ impl DiskFs for ext2::Fs {
     fn have(&mut self, got: Vec<(u64, Vec<u8>)>) { let bs = self.bs as u64; ext2::Fs::have(self, got.into_iter().map(|(at, d)| ((at / bs) as u32, d)).collect()) }
     fn alloc_inode(&mut self, mode: u16, parent: u32) -> R<u32> { self.alloc_inode(mode, parent) }
     fn free_inode(&mut self, ino: u32) -> R<()> { self.free_inode(ino) }
-    fn set_meta(&mut self, ino: u32, mode: u16, uid: u32, gid: u32, mtime: u64, links: u16) -> R<()> { self.set_meta(ino, mode, uid, gid, mtime, links) }
+    fn set_meta(&mut self, ino: u32, mode: u16, uid: u32, gid: u32, t: Times, links: u16) -> R<()> { self.set_meta(ino, mode, uid, gid, t, links) }
     fn write_file(&mut self, ino: u32, data: &[u8], from: usize) -> R<()> { self.write_file(ino, data, from) }
     fn write_pages(&mut self, ino: u32, pages: &[(u64, &[u8])], size: u64) -> R<()> { self.write_pages(ino, pages, size) }
     fn write_link(&mut self, ino: u32, target: &str) -> R<()> { self.write_link(ino, target) }

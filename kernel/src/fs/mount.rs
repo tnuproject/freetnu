@@ -25,7 +25,16 @@ pub const RO: u32 = 1;
 pub const NOSUID: u32 = 2;
 pub const NODEV: u32 = 4;
 pub const NOEXEC: u32 = 8;
-pub const FLAGS: u32 = 15;
+pub const NOSYMFOLLOW: u32 = 0x100;
+pub const NOATIME: u32 = 0x400;
+pub const NODIRATIME: u32 = 0x800;
+pub const STRICTATIME: u32 = 0x100_0000;
+pub const FLAGS: u32 = 15 | NOSYMFOLLOW | NOATIME | NODIRATIME | STRICTATIME;
+/// The flags of a mount changed with MS_REMOUNT: what it says about times stays
+/// when the new ones say nothing.
+pub fn changed(old: u32, new: u32) -> u32 { (new | if new & (ATIME | 1 << 21) == 0 { old & ATIME } else { 0 }) & FLAGS }
+/// The three that say when a file's time of reading changes; none: relatime.
+pub const ATIME: u32 = NOATIME | NODIRATIME | STRICTATIME;
 
 /// Mounts in one namespace, detached ones included.
 const MAX_MOUNTS: usize = 4096;
@@ -645,7 +654,7 @@ impl MountNs {
         if !bind && self.owner.is_some() && !(m.fstype == "tmpfs" && !e.locked && m.lock.load(Relaxed) == 0) { return Err(EPERM); }
         if m.lock.load(Relaxed) & !flags != 0 { return Err(EPERM); }
         if flags & RO != 0 && !m.ro() && m.writers.load(Relaxed) > 0 { return Err(EBUSY); }
-        m.flags.store(flags & FLAGS, Relaxed);
+        m.flags.store(changed(m.flags(), flags), Relaxed);
         vfs::mount_changed();
         Ok(())
     }
@@ -854,7 +863,7 @@ fn steps(root: &Pos, start: Pos, floor: usize, path: &str, follow: bool, may_sea
         let link = match &node.inner.lock().kind { Kind::Symlink(t) => Some(t.clone()), _ => None };
         if let (Some(t), true) = (link, follow || !todo.is_empty()) {
             links += 1;
-            if links > MAX_LINKS || how & NO_SYMLINKS != 0 { return Err(ELOOP); }
+            if links > MAX_LINKS || how & NO_SYMLINKS != 0 || cur.mnt.flags() & NOSYMFOLLOW != 0 { return Err(ELOOP); }
             // the links of /proc/PID that are the thing itself
             if how != 0 && magic(&chain) {
                 if how & NO_MAGICLINKS != 0 { return Err(ELOOP); }
@@ -1029,7 +1038,8 @@ fn opts(f: u32, vol: Option<u16>) -> String {
     // a volume has options of its own (uid, masks)
     let (ro, more) = vol.map_or((false, String::new()), super::volume::mount_opts);
     let mut s = String::from(if ro || f & RO != 0 { "ro" } else { "rw" });
-    for (b, n) in [(NOSUID, ",nosuid"), (NODEV, ",nodev"), (NOEXEC, ",noexec")] { if f & b != 0 { s.push_str(n); } }
+    for (b, n) in [(NOSUID, ",nosuid"), (NODEV, ",nodev"), (NOEXEC, ",noexec"), (NOATIME, ",noatime"), (NODIRATIME, ",nodiratime"), (NOSYMFOLLOW, ",nosymfollow")] { if f & b != 0 { s.push_str(n); } }
+    if f & (NOATIME | STRICTATIME) == 0 { s.push_str(",relatime"); }
     s.push_str(&more);
     s
 }
@@ -1103,7 +1113,7 @@ fn esc(s: &str) -> String {
 
 pub fn proc_mounts(view: Option<&View>, s: &mut String) {
     use core::fmt::Write;
-    for r in rows(view) { let _ = writeln!(s, "{} {} {} {},relatime 0 0", esc(&r.source), esc(&r.point), r.fstype, r.opts); }
+    for r in rows(view) { let _ = writeln!(s, "{} {} {} {} 0 0", esc(&r.source), esc(&r.point), r.fstype, r.opts); }
 }
 
 pub fn mountinfo(view: Option<&View>, s: &mut String) {
@@ -1111,7 +1121,7 @@ pub fn mountinfo(view: Option<&View>, s: &mut String) {
     for r in rows(view) {
         let rw = if r.opts.starts_with("ro") { "ro" } else { "rw" };
         let dev = r.source.strip_prefix("/dev/").and_then(crate::drivers::block::find).map_or(r.id, crate::drivers::block::rdev);
-        let _ = writeln!(s, "{} {} {}:{} {} {} {},relatime - {} {} {}", r.id, r.parent, crate::drivers::block::split(dev).0, crate::drivers::block::split(dev).1, esc(&r.root), esc(&r.point), r.opts, r.fstype, esc(&r.source), rw);
+        let _ = writeln!(s, "{} {} {}:{} {} {} {} - {} {} {}", r.id, r.parent, crate::drivers::block::split(dev).0, crate::drivers::block::split(dev).1, esc(&r.root), esc(&r.point), r.opts, r.fstype, esc(&r.source), rw);
     }
 }
 

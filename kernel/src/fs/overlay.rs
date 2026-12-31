@@ -74,10 +74,10 @@ fn set(n: &Node, attr: &str, v: &[u8]) {
 /// Mode, owner, time and attributes of `from`, but for the overlay's own.
 fn dress(from: &Node, to: &Node) {
     vfs::ensure_xattrs(from);
-    let (mode, uid, gid, mtime, xa) = { let g = from.inner.lock(); (g.mode, g.uid, g.gid, g.mtime, g.xattrs.clone()) };
+    let (mode, uid, gid, t, xa) = { let g = from.inner.lock(); (g.mode, g.uid, g.gid, g.t, g.xattrs.clone()) };
     let mut g = to.inner.lock();
     let own: Vec<_> = g.xattrs.iter().filter(|x| ours(&x.0)).cloned().collect();
-    (g.mode, g.uid, g.gid, g.mtime) = (mode, uid, gid, mtime);
+    (g.mode, g.uid, g.gid, g.t) = (mode, uid, gid, t);
     g.xattrs = xa.into_iter().filter(|x| !ours(&x.0)).chain(own).collect();
     g.xa_dirty = true;
     g.mark_meta();
@@ -197,7 +197,7 @@ fn put(d: &Arc<Node>, name: &str, n: Option<Arc<Node>>) {
     let old = {
         let mut g = d.inner.lock();
         let old = match &mut g.kind { Kind::Dir(m) => match n { Some(n) => m.insert(name.to_string(), n), None => m.remove(name) }, _ => None };
-        g.mtime = crate::time::now();
+        g.t.m = vfs::stamp();
         g.mark_meta();
         old
     };

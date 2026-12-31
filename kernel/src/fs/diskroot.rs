@@ -119,7 +119,7 @@ fn node_for(id: u16, cache: &Mutex<BTreeMap<u32, Weak<Node>>>, fs: &mut dyn Disk
     let n = Node::new(kind, (m.mode & 0o7777) as u32, m.uid, m.gid);
     {
         let mut g = n.inner.lock();
-        g.mtime = m.mtime;
+        g.t = m.t;
         g.nlink = m.links as u32;
         g.vol = id;
         g.disk = ino;
@@ -688,7 +688,7 @@ fn sync_dir(fs: &mut dyn DiskFs, d: Open, parent: u32, cx: &mut Ctx) {
             // metadata only (chmod/chown/utime on a directory never listed)
             let g = node.inner.lock();
             let links = fs.meta(ino).map(|m| m.links).unwrap_or(2);
-            if let Err(e) = fs.set_meta(ino, S_IFDIR | (g.mode & 0o7777) as u16, g.uid, g.gid, g.mtime, links) { cx.err = Some(e); return; }
+            if let Err(e) = fs.set_meta(ino, S_IFDIR | (g.mode & 0o7777) as u16, g.uid, g.gid, g.t, links) { cx.err = Some(e); return; }
             drop(g);
             let mut g = node.inner.lock();
             sync_xattrs(fs, &mut g, cx);
@@ -701,9 +701,9 @@ fn sync_dir(fs: &mut dyn DiskFs, d: Open, parent: u32, cx: &mut Ctx) {
     }
     if let Err(e) = fs.write_dir(ino, parent, &entries) { cx.err = Some(e); return; }
     let g = node.inner.lock();
-    let (mode, uid, gid, mtime, ver) = (g.mode, g.uid, g.gid, g.mtime, g.ver);
+    let (mode, uid, gid, t, ver) = (g.mode, g.uid, g.gid, g.t, g.ver);
     drop(g);
-    if let Err(e) = fs.set_meta(ino, S_IFDIR | (mode & 0o7777) as u16, uid, gid, mtime, 2 + subdirs) { cx.err = Some(e); return; }
+    if let Err(e) = fs.set_meta(ino, S_IFDIR | (mode & 0o7777) as u16, uid, gid, t, 2 + subdirs) { cx.err = Some(e); return; }
     let mut g = node.inner.lock();
     sync_xattrs(fs, &mut g, cx);
     g.saved_ver = ver;
@@ -753,7 +753,7 @@ fn sync_leaf(fs: &mut dyn DiskFs, c: &Arc<Node>, parent: u32, max: usize, cx: &m
     };
     if let Err(e) = res { cx.err = Some(e); return; }
     let links = g.nlink.clamp(1, 65000) as u16;
-    if let Err(e) = fs.set_meta(ino, tbits | perm, g.uid, g.gid, g.mtime, links) { cx.err = Some(e); return; }
+    if let Err(e) = fs.set_meta(ino, tbits | perm, g.uid, g.gid, g.t, links) { cx.err = Some(e); return; }
     sync_xattrs(fs, &mut g, cx);
     if whole { g.saved_ver = g.ver; }
     cx.files += 1;
@@ -1254,7 +1254,7 @@ impl Pop {
         let (p, name) = vfs::split_parent(path);
         let pi = self.dir_of(fs, &p, now)?;
         let i = fs.alloc_inode(S_IFDIR | 0o755, pi)?;
-        fs.set_meta(i, S_IFDIR | 0o755, 0, 0, now, 2)?;
+        fs.set_meta(i, S_IFDIR | 0o755, 0, 0, vfs::Times::secs(now), 2)?;
         self.ino.insert(String::from(path), i);
         self.kids.entry(pi).or_default().insert(name, (i, FT_DIR));
         self.kids.entry(i).or_default();
@@ -1305,7 +1305,7 @@ fn populate(fs: &mut Fs, img: &[u8]) -> ext2::R<(usize, u64)> {
         let mode = (octal(&h[100..108]) as u32 & 0o7777) as u16;
         let uid = octal(&h[108..116]) as u32;
         let gid = octal(&h[116..124]) as u32;
-        let mtime = octal(&h[136..148]);
+        let t = vfs::Times::secs(octal(&h[136..148]));
         let mut name = String::new();
         if &h[257..262] == b"ustar" { let pre = cstr(&h[345..500]); if !pre.is_empty() { name.push_str(&pre); name.push('/'); } }
         name.push_str(&cstr(&h[0..100]));
@@ -1319,7 +1319,7 @@ fn populate(fs: &mut Fs, img: &[u8]) -> ext2::R<(usize, u64)> {
             _ => {}
         }
         if path == "/" {
-            if typ == b'5' { fs.set_meta(ext2::ROOT_INO, S_IFDIR | mode, uid, gid, mtime, 2)?; }
+            if typ == b'5' { fs.set_meta(ext2::ROOT_INO, S_IFDIR | mode, uid, gid, t, 2)?; }
             continue;
         }
         let (parent, leaf) = vfs::split_parent(&path);
@@ -1327,11 +1327,11 @@ fn populate(fs: &mut Fs, img: &[u8]) -> ext2::R<(usize, u64)> {
         match typ {
             b'5' => {
                 match p.ino.get(&path).copied() {
-                    Some(i) if p.kids.contains_key(&i) => { fs.set_meta(i, S_IFDIR | mode, uid, gid, mtime, 2)?; }
+                    Some(i) if p.kids.contains_key(&i) => { fs.set_meta(i, S_IFDIR | mode, uid, gid, t, 2)?; }
                     _ => {
                         p.drop_entry(fs, &path)?;
                         let i = fs.alloc_inode(S_IFDIR | mode, pi)?;
-                        fs.set_meta(i, S_IFDIR | mode, uid, gid, mtime, 2)?;
+                        fs.set_meta(i, S_IFDIR | mode, uid, gid, t, 2)?;
                         p.ino.insert(path.clone(), i);
                         p.kids.entry(pi).or_default().insert(leaf, (i, FT_DIR));
                         p.kids.entry(i).or_default();
@@ -1359,7 +1359,7 @@ fn populate(fs: &mut Fs, img: &[u8]) -> ext2::R<(usize, u64)> {
                     files += 1;
                     bytes += len;
                 }
-                fs.set_meta(i, tb | perm, uid, gid, mtime, 1)?;
+                fs.set_meta(i, tb | perm, uid, gid, t, 1)?;
                 p.ino.insert(path.clone(), i);
                 p.links.insert(i, 1);
                 p.kids.entry(pi).or_default().insert(leaf, (i, ft));
@@ -1372,7 +1372,7 @@ fn populate(fs: &mut Fs, img: &[u8]) -> ext2::R<(usize, u64)> {
                 let l = p.links.get(&ti).copied().unwrap_or(1) + 1;
                 p.links.insert(ti, l);
                 let m = fs.meta(ti)?;
-                fs.set_meta(ti, m.mode, m.uid, m.gid, m.mtime, l)?;
+                fs.set_meta(ti, m.mode, m.uid, m.gid, m.t, l)?;
                 p.ino.insert(path.clone(), ti);
                 let ft = ft_of(m.mode);
                 p.kids.entry(pi).or_default().insert(leaf, (ti, ft));
@@ -1390,7 +1390,7 @@ fn populate(fs: &mut Fs, img: &[u8]) -> ext2::R<(usize, u64)> {
         let subdirs = entries.iter().filter(|e| e.2 == FT_DIR).count() as u16;
         fs.write_dir(d, parent, &entries)?;
         let m = fs.meta(d)?;
-        fs.set_meta(d, m.mode, m.uid, m.gid, m.mtime, 2 + subdirs)?;
+        fs.set_meta(d, m.mode, m.uid, m.gid, m.t, 2 + subdirs)?;
     }
     Ok((files, bytes))
 }

@@ -50,7 +50,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         // sync, syncfs, fsync, fdatasync: commit the changes to the root journal
         162 | 306 => sys_sync(tf),
         74 | 75 => match get_fd(a) { Ok(f) => sys_fsync(tf, &f), Err(e) => e },
-        187 | 221 | 277 => 0, // readahead, fadvise, sync_file_range
+        187 | 221 | 277 => sys_advise(n, a, b as i64, c as i64, d),
         76 => sys_truncate(a, b as i64),
         77 => sys_ftruncate(a, b as i64),
         78 => sys_getdents(a, b, c, false),
@@ -90,7 +90,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
             let node = match at.node() { Ok(n) => n, Err(e) => return e };
             if n == 167 { crate::mm::swap::on(&node, &at.path, b as u32) } else { crate::mm::swap::off(&node) }
         }
-        213 => sys_epoll_create(0),
+        213 => if a as i32 <= 0 { EINVAL } else { sys_epoll_create(0) },
         217 => sys_getdents(a, b, c, true),
         232 => sys_epoll_wait(tf, a, b, c as i32, ms_ns(d as i32 as i64)),
         233 => sys_epoll_ctl(a, b as u32, c, d),
@@ -126,8 +126,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         // preadv, pwritev and their v2 forms (-1: the file's own position)
         295 => sys_prwv(tf, a, b, c, d as i64, false),
         296 => sys_prwv(tf, a, b, c, d as i64, true),
-        327 => if d as i64 == -1 { sys_readv(tf, a, b, c, -1) } else { sys_prwv(tf, a, b, c, d as i64, false) },
-        328 => if d as i64 == -1 { sys_writev(tf, a, b, c, -1) } else { sys_prwv(tf, a, b, c, d as i64, true) },
+        327 | 328 => sys_prwv2(tf, n == 328, a, b, c, d as i64, f as u32),
         316 => sys_renameat(a as i64, b, c as i64, d, e as u32),
         332 => sys_statx(a as i64, b, c as u32, d as u32, e),
         326 => sys_copy_file_range(a, b, c, d, e, f),
@@ -151,6 +150,14 @@ pub struct Stat {
 pub struct Stat {
     dev: u64, ino: u64, mode: u32, nlink: u32, uid: u32, gid: u32, rdev: u64, _pad0: u64, size: i64, blksize: i32, _pad1: i32, blocks: i64,
     atime: i64, atime_ns: i64, mtime: i64, mtime_ns: i64, ctime: i64, ctime_ns: i64, _unused: [u32; 2],
+}
+
+impl Stat {
+    fn times(mut self, t: &vfs::Times) -> Stat {
+        let two = |t: i64| (t.div_euclid(1_000_000_000), t.rem_euclid(1_000_000_000));
+        ((self.atime, self.atime_ns), (self.mtime, self.mtime_ns), (self.ctime, self.ctime_ns)) = (two(t.a), two(t.m), two(t.c));
+        self
+    }
 }
 
 pub fn rdev_of(d: Device) -> u64 {
@@ -191,7 +198,7 @@ pub fn stat_node(n: &Node) -> Stat {
     let g = n.inner.lock();
     if let Kind::Ns(d) = &g.kind { 
         // (a message queue: what stat(2) says of it is its own)
-        let mine = Stat { ino: n.ino, dev: 26, nlink: 1, mode: vfs::S_IFREG | g.mode, uid: g.uid, gid: g.gid, size: 80, blksize: 4096, ..Default::default() };
+        let mine = Stat { ino: n.ino, dev: 26, nlink: 1, mode: vfs::S_IFREG | g.mode, uid: g.uid, gid: g.gid, size: 80, blksize: 4096, ..Default::default() }.times(&g.t);
         let d = d.clone();
         drop(g);
         return stat_ns(&*d).unwrap_or(mine);
@@ -208,8 +215,8 @@ pub fn stat_node(n: &Node) -> Stat {
     let dev = if matches!(g.kind, Kind::Proc(_)) { 3 } else if fuse::is(g.vol) { let m = (g.vol & 0xfff) as u64 + 64; m & 0xff | (m & 0xfff00) << 12 } else if g.on_disk { crate::fs::diskroot::number_of(g.vol).unwrap_or(1) } else { 1 };
     Stat {
         dev, ino: n.number(&g), nlink: nlink as _, mode: tb | g.mode, uid, gid, rdev, size: size as i64, blksize: 4096,
-        blocks: ((size + 511) / 512) as i64, atime: g.mtime as i64, mtime: g.mtime as i64, ctime: g.mtime as i64, ..Default::default()
-    }
+        blocks: ((size + 511) / 512) as i64, ..Default::default()
+    }.times(&g.t)
 }
 
 fn stat_ns(d: &dyn crate::fs::devfile::DevFile) -> Option<Stat> {
@@ -245,35 +252,47 @@ fn sys_fstat(fd: u64, out: u64) -> i64 {
     match put(out, stat_file(&f)) { Ok(()) => 0, Err(e) => e }
 }
 
-fn stat_at(dirfd: i64, p: u64, flags: u64) -> Result<Stat, i64> {
+fn stat_at(dirfd: i64, p: u64, flags: u64) -> Result<Stat, i64> { stat_more(dirfd, p, flags).map(|x| x.0) }
+/// And what only statx tells: the node, and the number of its mount.
+fn stat_more(dirfd: i64, p: u64, flags: u64) -> Result<(Stat, Option<Arc<Node>>, Arc<mount::Mnt>), i64> {
+    let of = |f: &FileRef| (stat_file(f), file::node_of(f), f.lock().mount().cloned().unwrap_or_else(|| mount::global_root().mnt));
+    let on = |at: &At| at.mnt().cloned().unwrap_or_else(|| mount::global_root().mnt);
     // statx takes no name at all with AT_EMPTY_PATH
     let s = if p == 0 && flags & AT_EMPTY_PATH != 0 { String::new() } else { ustr(p)? };
     if s.is_empty() {
         if flags & AT_EMPTY_PATH == 0 { return Err(ENOENT); }
-        if dirfd != AT_FDCWD { return Ok(stat_file(&get_fd_path(dirfd as u64)?)); }
-        return Ok(stat_node(&*resolve_at(AT_FDCWD, ".", true)?.node()?));
+        if dirfd != AT_FDCWD { return Ok(of(&get_fd_path(dirfd as u64)?)); }
+        let at = resolve_at(AT_FDCWD, ".", true)?;
+        let n = at.node()?;
+        return Ok((stat_node(&n), Some(n), on(&at)));
     }
     let at = vfs::patient(|| resolve_at(dirfd, &s, flags & AT_SYMLINK_NOFOLLOW == 0))?;
-    if let Some(f) = &at.file { return Ok(stat_file(f)); }
-    Ok(stat_node(&*at.node()?))
+    if let Some(f) = &at.file { return Ok(of(f)); }
+    let n = at.node()?;
+    Ok((stat_node(&n), Some(n), on(&at)))
 }
 
 fn sys_fstatat(dirfd: i64, p: u64, out: u64, flags: u64) -> i64 {
+    if flags as u32 & !0x7900 != 0 { return EINVAL; }
     match stat_at(dirfd, p, flags).and_then(|s| put(out, s)) { Ok(()) => 0, Err(e) => e }
 }
 
 /// The same facts in a structure of fixed size (256 bytes) that says which of
-/// them it holds: no time of birth, which no file system here keeps.
+/// them it holds.
 fn sys_statx(dirfd: i64, p: u64, flags: u32, mask: u32, out: u64) -> i64 {
     // NOFOLLOW, NO_AUTOMOUNT, EMPTY_PATH, and how fresh the answer must be
     if flags & !0x7900 != 0 || flags & 0x6000 == 0x6000 || mask & 1 << 31 != 0 { return EINVAL; }
-    let s = match stat_at(dirfd, p, flags as u64) { Ok(s) => s, Err(e) => return e };
+    let (s, node, mnt) = match stat_more(dirfd, p, flags as u64) { Ok(s) => s, Err(e) => return e };
+    let made = node.as_ref().map_or(0, |n| n.inner.lock().t.b);
     let two = |d: u64| [(d >> 8 & 0xfff) as u32 | (d >> 32) as u32 & !0xfff, (d & 0xff) as u32 | (d >> 12) as u32 & !0xff];
     let mut x = [0u32; 64];
     let mut long = |at: usize, v: u64| { x[at] = v as u32; x[at + 1] = (v >> 32) as u32; };
     long(8, s.ino); long(10, s.size as u64); long(12, s.blocks as u64);
-    for (at, t, ns) in [(16, s.atime, s.atime_ns), (24, s.ctime, s.ctime_ns), (28, s.mtime, s.mtime_ns)] { long(at, t as u64); long(at + 2, ns as u64); }
-    x[0] = 0x7ff; x[1] = s.blksize as u32; x[4] = s.nlink as u32; x[5] = s.uid; x[6] = s.gid; x[7] = s.mode;
+    for (at, t, ns) in [(16, s.atime, s.atime_ns), (24, s.ctime, s.ctime_ns), (28, s.mtime, s.mtime_ns), (20, made.div_euclid(1_000_000_000), made.rem_euclid(1_000_000_000))] { long(at, t as u64); long(at + 2, ns as u64); }
+    long(36, mnt.id);
+    if node.is_some_and(|n| Arc::ptr_eq(&n, &mnt.node)) { x[2] |= 0x2000; } // STATX_ATTR_MOUNT_ROOT
+    x[14] = 0x2000;
+    x[0] = 0x17ff | if made != 0 { 0x800 } else { 0 }; x[1] = s.blksize as u32; x[4] = s.nlink as u32; x[5] = s.uid; x[6] = s.gid; x[7] = s.mode;
     x[32..34].copy_from_slice(&two(s.rdev)); x[34..36].copy_from_slice(&two(s.dev));
     match put(out, x) { Ok(()) => 0, Err(e) => e }
 }
@@ -290,6 +309,12 @@ pub(super) fn space_of_dev(dev: u64) -> Option<(u64, u64)> {
         return Some((crate::mm::pmm::stats().1 as u64 * 4, 0));
     }
     None
+}
+
+/// The flags of a mount in the numbers of statfs(2).
+fn st_flags(f: u32) -> i64 {
+    (f & 15 | 0x20 | if f & mount::NOATIME != 0 { 0x400 } else { 0 } | if f & mount::NODIRATIME != 0 { 0x800 } else { 0 }
+        | if f & (mount::NOATIME | mount::STRICTATIME) == 0 { 0x1000 } else { 0 } | if f & mount::NOSYMFOLLOW != 0 { 0x2000 } else { 0 }) as i64
 }
 
 fn sys_statfs(path: Option<u64>, fd: Option<u64>, out: u64) -> i64 {
@@ -317,7 +342,7 @@ fn sys_statfs(path: Option<u64>, fd: Option<u64>, out: u64) -> i64 {
     let procfs = node.as_ref().map(|n| matches!(n.inner.lock().kind, Kind::Proc(_)) || vfs::proc_space(n.ino).is_some()).unwrap_or(false);
     if let Some(n) = node.as_ref().filter(|n| fuse::holds(n)) {
         let r = match fuse::statfs(n) { Ok(r) => r, Err(e) => return e };
-        let s = [fuse::MAGIC, r[5], r[0], r[1], r[2], r[3], r[4], 0, r[6], r[5], mflags as i64 | 0x20, 0, 0, 0, 0];
+        let s = [fuse::MAGIC, r[5], r[0], r[1], r[2], r[3], r[4], 0, r[6], r[5], st_flags(mflags), 0, 0, 0, 0];
         return match put(out, s) { Ok(()) => 0, Err(e) => e };
     }
     let (total, free) = crate::mm::pmm::stats();
@@ -328,7 +353,7 @@ fn sys_statfs(path: Option<u64>, fd: Option<u64>, out: u64) -> i64 {
     // files take memory, not entries of a table: no count to give, as btrfs
     s[5] = 0; s[6] = 0;
     s[8] = 255; s[9] = 4096;
-    s[10] = mflags as i64 | 0x20; // ST_RDONLY, ST_NOSUID...: as the mount flags; ST_VALID
+    s[10] = st_flags(mflags); // ST_RDONLY, ST_NOSUID...: as the mount flags; ST_VALID
     if pseudo != 0 && !procfs { s[0] = pseudo; }
     if pseudo != 0 || procfs { s[2] = 0; s[3] = 0; s[4] = 0; return match put(out, s) { Ok(()) => 0, Err(e) => e }; }
     let vol = node.as_ref().map(|n| n.inner.lock().vol).unwrap_or(0);
@@ -396,6 +421,7 @@ pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, h
     let mut node = match at.node() {
         Ok(n) => {
             if flags & O_CREAT != 0 && flags & O_EXCL != 0 { return EEXIST; }
+            if flags & O_CREAT != 0 && flags & O_PATH == 0 && n.is_dir() { return EISDIR; }
             if !follow && matches!(n.inner.lock().kind, Kind::Symlink(_)) && flags & O_PATH == 0 { return if flags & O_DIRECTORY != 0 { ENOTDIR } else { -40 }; }
             n
         }
@@ -438,6 +464,9 @@ pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, h
         if !device && (acc != O_RDONLY || flags & O_TRUNC != 0) { if let Err(e) = at.check_rw() { return e; } }
         let want = match acc { O_RDONLY => 4, O_WRONLY => 2, _ => 6 };
         if !created && !vfs::access(&node, uid, gid, want) { return EACCES; }
+        if flags & file::O_NOATIME != 0 && !created { let (o, g) = { let n = node.inner.lock(); (n.uid, n.gid) }; if !owner_or(o, g, CAP_FOWNER) { return EPERM; } }
+        // (a program that runs is not changed: ETXTBSY)
+        if acc != O_RDONLY && !device && !created && node.inner.lock().mode & 0o111 != 0 && proc::has_program(&node) { return -26; }
         if !created && !device && acc != O_RDONLY { node = match at.node_w(flags & O_TRUNC != 0) { Ok(n) => n, Err(e) => return e }; }
         // (the kernel writes to its swap files by itself: ETXTBSY)
         if acc != O_RDONLY && crate::mm::swap::is_area(&node) { return -26; }
@@ -446,10 +475,11 @@ pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, h
             if matches!(node.inner.lock().kind, Kind::File(_) | Kind::Shm(_)) { opened = Some(node.clone()); }
         }
         if flags & O_TRUNC != 0 && acc != O_RDONLY && !told {
+            if !created { if let Kind::Shm(o) = &node.inner.lock().kind { if o.sealed(crate::mm::shm::SEAL_WRITE) || o.size() > 0 && o.sealed(crate::mm::shm::SEAL_SHRINK) { return EPERM; } } }
             let mut g = node.inner.lock();
-            if let Kind::File(d) = &mut g.kind { d.clear(); g.loaded = true; g.mtime = crate::time::now(); g.mark(0); }
+            if let Kind::File(d) = &mut g.kind { d.clear(); g.loaded = true; g.t.m = vfs::stamp(); g.mark(0); }
             if g.vol != 0 && !g.on_disk && matches!(&g.kind, Kind::Shm(o) if o.is_paged()) { g.kind = Kind::File(Vec::new()); g.dirty_from = crate::fs::vfs::CLEAN; g.mark(0); }
-            if let Kind::Shm(o) = &g.kind { o.truncate(0); g.mtime = crate::time::now(); g.mark(0); }
+            if let Kind::Shm(o) = &g.kind { o.truncate(0); g.t.m = vfs::stamp(); g.mark(0); }
         }
         // (it may be read, and nothing is held: the others go on until it is there)
         if !created && !told { crate::fs::diskroot::bring(&node); }
@@ -642,7 +672,7 @@ fn seekable(f: &FileRef) -> bool {
 fn pread_piece(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, off: i64, write: bool) -> i64 {
     if off < 0 { return EINVAL; }
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
-    if !seekable(&f) { return ESPIPE; }
+    if !seekable(&f) { return if file::node_of(&f).is_some_and(|n| n.is_dir()) { if write { EBADF } else { EISDIR } } else { ESPIPE }; }
     if !file::may(&f, write) { return EBADF; }
     if write { patience(&f); } else { bring(&f, Some(off as u64), len); }
     if let Some(n) = fuse::of(&f) { return told_io(&n, &f, buf, len, Some(off as u64), write).map_or_else(|e| e, |r| r.1); }
@@ -707,6 +737,43 @@ fn sys_prwv(tf: &mut TrapFrame, fd: u64, iov: u64, cnt: u64, off: i64, write: bo
         if (r as u64) < len { break; }
     }
     total
+}
+
+/// preadv2, pwritev2: a place (-1: the file's own) and RWF_* flags.
+fn sys_prwv2(tf: &mut TrapFrame, write: bool, fd: u64, iov: u64, cnt: u64, off: i64, flags: u32) -> i64 {
+    const DSYNC: u32 = 2; const SYNC: u32 = 4; const NOWAIT: u32 = 8; const APPEND: u32 = 0x10; const NOAPPEND: u32 = 0x20;
+    // (HIPRI and DONTCACHE are advice)
+    if flags & !(1 | DSYNC | SYNC | NOWAIT | APPEND | NOAPPEND | 0x80) != 0 || flags & (APPEND | NOAPPEND) == APPEND | NOAPPEND { return ENOTSUP; }
+    if off < -1 { return EINVAL; }
+    let f = match get_fd_for(fd, write) { Ok(f) => f, Err(e) => return e };
+    let was = f.lock().flags;
+    let now = was & !if flags & NOAPPEND != 0 { O_APPEND } else { 0 } | if flags & APPEND != 0 { O_APPEND } else { 0 } | if flags & NOWAIT != 0 { O_NONBLOCK } else { 0 };
+    f.lock().flags = now;
+    let r = match (off == -1, write) { (true, false) => sys_readv(tf, fd, iov, cnt, -1), (true, true) => sys_writev(tf, fd, iov, cnt, -1), (false, w) => sys_prwv(tf, fd, iov, cnt, off, w) };
+    f.lock().flags = was;
+    if write && r > 0 && flags & (DSYNC | SYNC) != 0 {
+        if let Some(n) = file::node_of(&f) { if n.inner.lock().on_disk { let _ = crate::fs::diskroot::sync_node(&n); } }
+    }
+    r
+}
+
+/// readahead, fadvise64, sync_file_range: advice, which can still be wrong.
+fn sys_advise(n: u64, fd: u64, off: i64, len: i64, what: u64) -> i64 {
+    let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
+    let kind = file::node_of(&f).map(|n| match &n.inner.lock().kind { Kind::File(_) | Kind::Shm(_) => 1, Kind::Dev(Device::Blk(_)) => 2, Kind::Dir(_) => 3, _ => 4 }).unwrap_or(0);
+    match n {
+        187 => if !file::may(&f, false) { EBADF } else if matches!(kind, 1 | 2) { bring(&f, Some(off.max(0) as u64), len as u64 & 0xff_ffff); 0 } else { EINVAL },
+        221 => {
+            if kind == 0 { return ESPIPE; }
+            if len < 0 || what > 5 { return EINVAL; }
+            if what == 3 && kind == 1 && file::may(&f, false) { bring(&f, Some(off.max(0) as u64), if len == 0 { 1 << 20 } else { len as u64 }.min(1 << 20)); }
+            0
+        }
+        _ => {
+            if what as u32 & !7 != 0 || off < 0 || len < 0 || off.checked_add(len).is_none() { return EINVAL; }
+            if matches!(kind, 1 | 2 | 3) { 0 } else { ESPIPE }
+        }
+    }
 }
 
 fn gathered(f: &FileRef) -> bool { file::node_of(f).is_some_and(|n| matches!(n.inner.lock().kind, Kind::File(_) | Kind::Shm(_))) }
@@ -859,6 +926,7 @@ pub fn sys_splice(tf: &mut TrapFrame, inp: u64, inoff: u64, out: u64, outoff: u6
     if let (Some(a), Some(b)) = (&pi, &po) { if Arc::ptr_eq(a, b) { return EINVAL; } }
     if !file::may(&fi, false) || !file::may(&fo, true) { return EBADF; }
     let ao = fo.lock().flags;
+    if po.is_none() && ao & O_APPEND != 0 { return EINVAL; }
     if file::poll(&fo) & (POLLOUT | 0x18) == 0 {
         if flags & 2 != 0 || ao & O_NONBLOCK != 0 { return EAGAIN; }
         proc::block_current(tf, Block::Files(vec![(fo, POLLOUT)], 0));
@@ -904,8 +972,10 @@ pub fn sys_tee(tf: &mut TrapFrame, inp: u64, out: u64, len: u64, flags: u32) -> 
     n as i64
 }
 
-pub fn sys_vmsplice(tf: &mut TrapFrame, fd: u64, iov: u64, n: u64) -> i64 {
+pub fn sys_vmsplice(tf: &mut TrapFrame, fd: u64, iov: u64, n: u64, flags: u32) -> i64 {
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
+    if flags & !15 != 0 { return EINVAL; }
+    if flags & 2 != 0 && file::poll(&f) & (POLLIN | POLLOUT | POLLHUP | POLLERR) == 0 && file::poll(&f) == 0 { return EAGAIN; }
     let reads = match &f.lock().kind { FileKind::PipeRead(_) => true, FileKind::PipeWrite(_) | FileKind::PipeBoth(_) => false, _ => return EBADF };
     if reads { sys_readv(tf, fd, iov, n, -1) } else { sys_writev(tf, fd, iov, n, -1) }
 }
@@ -990,6 +1060,7 @@ fn sys_sync(tf: &mut TrapFrame) -> i64 {
 
 fn sys_fsync(tf: &mut TrapFrame, f: &file::FileRef) -> i64 {
     let Some(n) = file::node_of(f) else { return EINVAL }; // a pipe, a socket
+    if matches!(&n.inner.lock().kind, Kind::Dev(d) if !matches!(d, vfs::Device::Blk(_))) { return EINVAL; }
     let (vol, on_disk, blk) = { let g = n.inner.lock(); (g.vol, g.on_disk, match &g.kind { Kind::Dev(vfs::Device::Blk(b)) => Some(*b as usize), _ => None }) };
     if let Some(b) = blk { return if crate::drivers::block::settle(b) { 0 } else { -5 }; }
     if fuse::is(vol) { return fuse::fsync(&n, false); }
@@ -1007,6 +1078,7 @@ fn sys_truncate(p: u64, len: i64) -> i64 {
     if let Err(e) = at.check_rw() { return e; }
     let (uid, gid) = creds();
     if !vfs::access(&n, uid, gid, 2) { return EACCES; }
+    if proc::has_program(&n) { return -26; }
     match at.node_w(len == 0) { Ok(n) => truncate_node(&n, len), Err(e) => e }
 }
 
@@ -1024,9 +1096,9 @@ fn truncate_node(n: &Node, len: i64) -> i64 {
     let mut g = n.inner.lock();
     if !crate::fs::volume::unpage(&mut g) { return -12; }
     match &mut g.kind {
-        Kind::File(d) => { let from = d.len().min(len as usize); if !vfs::grow(d, len as usize) { return -28; } d.truncate(len as usize); g.mtime = crate::time::now(); g.mark(from); 0 }
+        Kind::File(d) => { let from = d.len().min(len as usize); if !vfs::grow(d, len as usize) { return -28; } d.truncate(len as usize); g.t.m = vfs::stamp(); g.mark(from); 0 }
         Kind::Shm(o) if len as u64 != o.size() && o.sealed(if (len as u64) < o.size() { crate::mm::shm::SEAL_SHRINK } else { crate::mm::shm::SEAL_GROW }) => EPERM,
-        Kind::Shm(o) => { o.truncate(len as u64); g.mtime = crate::time::now(); g.mark(len as usize); 0 }
+        Kind::Shm(o) => { o.truncate(len as u64); g.t.m = vfs::stamp(); g.mark(len as usize); 0 }
         Kind::Dir(_) => EISDIR,
         _ => EINVAL,
     }
@@ -1049,9 +1121,9 @@ fn sys_fallocate(fd: u64, mode: u32, off: i64, len: i64) -> i64 {
         let mut g = n.inner.lock();
         let g = &mut *g;
         match &mut g.kind {
-            Kind::File(d) => { let (a, b) = ((off as usize).min(d.len()), (off.saturating_add(len) as usize).min(d.len())); d[a..b].fill(0); g.mtime = crate::time::now(); g.mark(a); }
+            Kind::File(d) => { let (a, b) = ((off as usize).min(d.len()), (off.saturating_add(len) as usize).min(d.len())); d[a..b].fill(0); g.t.m = vfs::stamp(); g.mark(a); }
             Kind::Shm(o) if o.sealed(crate::mm::shm::SEAL_WRITE | crate::mm::shm::SEAL_FUTURE_WRITE) => return EPERM,
-            Kind::Shm(o) => { if !o.zero(off as u64, len as u64) { return -5; } g.mtime = crate::time::now(); g.mark(off as usize); }
+            Kind::Shm(o) => { if !o.zero(off as u64, len as u64) { return -5; } g.t.m = vfs::stamp(); g.mark(off as usize); }
             Kind::Dir(_) => return EISDIR,
             _ => return -19,
         }
@@ -1114,6 +1186,9 @@ fn sys_fcntl(tf: &mut TrapFrame, fd: u64, cmd: u32, arg: u64) -> i64 {
         3 => f.lock().flags as i64,
         4 => {
             let mut g = f.lock();
+            if arg as u32 & file::O_NOATIME != 0 && g.flags & file::O_NOATIME == 0 {
+                if let FileKind::Node(n) = &g.kind { let (o, w) = { let n = n.inner.lock(); (n.uid, n.gid) }; if !owner_or(o, w, CAP_FOWNER) { return EPERM; } }
+            }
             let keep = O_ACCMODE | O_PATH | O_DIRECTORY;
             g.flags = (g.flags & keep) | (arg as u32 & (O_NONBLOCK | O_APPEND | file::O_DIRECT | 0o1000000));
             0
@@ -1220,7 +1295,7 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
         // inotify, or it never drains the queue and spins at 100% CPU)
         let g = f.lock();
         let n: Option<usize> = match &g.kind {
-            FileKind::PipeRead(p) | FileKind::PipeBoth(p) => Some(p.lock().buf.len()),
+            FileKind::PipeRead(p) | FileKind::PipeWrite(p) | FileKind::PipeBoth(p) => Some(p.lock().buf.len()),
             FileKind::Inotify(i) => Some(i.lock().queue.len()),
             FileKind::EventFd(_) | FileKind::TimerFd(_) => Some(8),
             FileKind::Snapshot(v) => Some(v.len().saturating_sub(g.offset as usize)),
@@ -1494,7 +1569,7 @@ fn make(dirfd: i64, p: u64, kind: Kind, mode: u32) -> i64 {
     match upath_at(dirfd, p, false).and_then(|at| at.creatable()).and_then(|(d, n)| vfs::create_in(&d, &n, kind, mode, uid, gid)) { Ok(_) => 0, Err(e) => e }
 }
 
-fn sys_mkdirat(dirfd: i64, p: u64, mode: u32) -> i64 { make(dirfd, p, Kind::Dir(BTreeMap::new()), mode & 0o7777 & !umask()) }
+fn sys_mkdirat(dirfd: i64, p: u64, mode: u32) -> i64 { make(dirfd, p, Kind::Dir(BTreeMap::new()), mode & 0o1777 & !umask()) }
 
 fn sys_mknodat(dirfd: i64, p: u64, mode: u32, rdev: u64) -> i64 {
     match mode & vfs::S_IFMT {
@@ -1512,12 +1587,17 @@ fn sys_mknodat(dirfd: i64, p: u64, mode: u32, rdev: u64) -> i64 {
             if !crate::cgroup::may_use(d, 1) { return EPERM; }
             make(dirfd, p, Kind::Dev(d), mode & 0o7777 & !umask())
         }
-        _ => match upath_at(dirfd, p, false).and_then(|at| at.creatable()) { Ok(_) => EPERM, Err(e) => e },
+        0o140000 => make(dirfd, p, Kind::Socket(usize::MAX), mode & 0o7777 & !umask()),
+        vfs::S_IFDIR => EPERM,
+        _ => EINVAL,
     }
 }
 
 fn sys_unlinkat(dirfd: i64, p: u64, flags: u64) -> i64 {
     if flags as u32 as u64 & !AT_REMOVEDIR != 0 { return EINVAL; }
+    if flags & AT_REMOVEDIR != 0 {
+        match ustr(p).as_deref().map(|s| s.trim_end_matches('/').rsplit('/').next().unwrap_or("")) { Ok(".") => return EINVAL, Ok("..") => return -39, _ => {} } // ENOTEMPTY
+    }
     match upath_at(dirfd, p, false).and_then(|at| at.removable()).and_then(|(d, n)| vfs::unlink_in(&d, &n, flags & AT_REMOVEDIR != 0)) { Ok(()) => 0, Err(e) => e }
 }
 
@@ -1564,6 +1644,7 @@ fn sys_symlinkat(t: u64, dirfd: i64, l: u64) -> i64 {
 fn sys_readlinkat(dirfd: i64, p: u64, buf: u64, len: u64) -> i64 {
     // without a name: the link that `dirfd` is (O_PATH | O_NOFOLLOW)
     let empty = matches!(ustr(p), Ok(s) if s.is_empty());
+    if empty && dirfd == AT_FDCWD { return ENOENT; }
     let n = if empty {
         match get_fd_path(dirfd as u64) { Ok(f) => match &f.lock().kind { FileKind::Node(n) => n.clone(), _ => return ENOENT }, Err(e) => return e }
     } else { match vfs::patient(|| upath_at(dirfd, p, false)).and_then(|a| a.node()) { Ok(n) => n, Err(e) => return e } };
@@ -1571,6 +1652,7 @@ fn sys_readlinkat(dirfd: i64, p: u64, buf: u64, len: u64) -> i64 {
     // only links of /proc/PID can be empty: not for the caller, or a task of the
     // kernel, which runs no file
     if t.is_empty() { return if capable(crate::proc::cred::CAP_SYS_PTRACE) { ENOENT } else { EACCES }; }
+    if len as i32 <= 0 { return EINVAL; }
     let k = t.len().min(len as usize);
     match put_bytes(buf, &t.as_bytes()[..k]) { Ok(()) => k as i64, Err(e) => e }
 }
@@ -1780,7 +1862,7 @@ fn chown_node(n: &Node, uid: u32, gid: u32) -> i64 {
     let (ok, own, keep) = proc::with_current(|p| {
         let (over, mine) = (p.inode_capable(ouid, ogid, CAP_CHOWN), p.uid == ouid);
         // the owner may give it to a group it is in
-        (over || (uid == u32::MAX || mine && uid == ouid) && (gid == u32::MAX || mine && (gid == ogid || p.in_group(gid))), over || mine, p.capable(CAP_FSETID))
+        (over || (uid == u32::MAX || mine && uid == ouid) && (gid == u32::MAX || mine && (gid == ogid || p.in_group(gid))), over || mine, p.in_group(ogid) || p.inode_capable(ouid, ogid, CAP_FSETID))
     });
     if !ok { return EPERM; }
     // nobody else's file loses its set-user-id bit by a call that changes nothing
@@ -1789,7 +1871,8 @@ fn chown_node(n: &Node, uid: u32, gid: u32) -> i64 {
     let mut g = n.inner.lock();
     if uid != u32::MAX { g.uid = uid; }
     if gid != u32::MAX { g.gid = gid; }
-    if !keep && !matches!(g.kind, Kind::Dir(_)) { g.mode &= !0o6000; }
+    // (the group's bit without its right to execute once meant something else)
+    if !matches!(g.kind, Kind::Dir(_)) { g.mode &= if g.mode & 0o010 != 0 || !keep { !0o6000 } else { !0o4000 }; }
     g.mark_meta();
     drop(g);
     vfs::written(n);
@@ -1797,6 +1880,7 @@ fn chown_node(n: &Node, uid: u32, gid: u32) -> i64 {
 }
 
 fn sys_fchownat(dirfd: i64, p: u64, uid: u32, gid: u32, flags: u64) -> i64 {
+    if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 { return EINVAL; }
     let s = match ustr(p) { Ok(s) => s, Err(e) => return e };
     if s.is_empty() { return if flags & AT_EMPTY_PATH == 0 { ENOENT } else if dirfd == AT_FDCWD { change(resolve_at(dirfd, ".", true), |n| chown_node(n, uid, gid)) } else { get_fd_path(dirfd as u64).map_or_else(|e| e, |f| fchange_at(f, |n| chown_node(n, uid, gid))) }; }
     change(resolve_at(dirfd, &s, flags & AT_SYMLINK_NOFOLLOW == 0), |n| chown_node(n, uid, gid))
@@ -1826,40 +1910,52 @@ fn sys_faccessat(dirfd: i64, p: u64, mode: u32, flags: u64) -> i64 {
     0
 }
 
-/// Set the modification time; None: to now, which writing allows too.
-fn set_mtime(n: &Node, t: Option<u64>) -> i64 {
+/// The times of reading and writing: as it is (None), now (Err), or a time.
+type When = Option<Result<i64, ()>>;
+fn set_times(n: &Node, a: When, m: When) -> i64 {
     let (ouid, ogid) = { let g = n.inner.lock(); (g.uid, g.gid) };
     if !owner_or(ouid, ogid, CAP_FOWNER) {
-        if t.is_some() { return EPERM; }
+        // (who may write may say that it was now)
+        if (a, m) != (Some(Err(())), Some(Err(()))) { return EPERM; }
         let (uid, gid) = creds();
         if !vfs::access(n, uid, gid, 2) { return EACCES; }
     }
-    if fuse::holds(n) { return fuse::utime(n, t); }
+    if fuse::holds(n) { return fuse::utime(n, a, m); }
+    let now = vfs::stamp();
     let mut g = n.inner.lock();
-    g.mtime = t.unwrap_or_else(crate::time::now);
+    if let Some(a) = a { g.t.a = a.unwrap_or(now); }
+    if let Some(m) = m { g.t.m = m.unwrap_or(now); }
     g.mark_meta();
     0
 }
+const NOW: When = Some(Err(()));
 
+/// `kind` 1: two times in seconds (utime), 2: with microseconds (utimes).
 pub fn sys_utime(dirfd: i64, p: u64, times: u64, kind: u32) -> i64 {
-    let t = if times == 0 { None } else {
-        match if kind == 1 { get::<[i64; 2]>(times).map(|x| x[1]) } else { get::<[i64; 4]>(times).map(|x| x[2]) } { Ok(t) => Some(t as u64), Err(e) => return e }
-    };
-    change(upath_at(dirfd, p, true), |n| set_mtime(n, t))
-}
-
-fn sys_utimensat(dirfd: i64, p: u64, times: u64, flags: u64) -> i64 {
-    let t = if times == 0 { None } else {
+    let (a, m) = if times == 0 { (NOW, NOW) } else if kind == 1 {
+        match get::<[i64; 2]>(times) { Ok(t) => (Some(Ok(vfs::ns_of(t[0], 0))), Some(Ok(vfs::ns_of(t[1], 0)))), Err(e) => return e }
+    } else {
         match get::<[i64; 4]>(times) {
-            Ok(x) => {
-                if x[3] == (1 << 30) - 2 { return 0; } // UTIME_OMIT for mtime
-                if x[3] == (1 << 30) - 1 { None } else { Some(x[2] as u64) }
-            }
+            Ok(t) if !(0..1_000_000).contains(&t[1]) || !(0..1_000_000).contains(&t[3]) => return EINVAL,
+            Ok(t) => (Some(Ok(vfs::ns_of(t[0], t[1] * 1000))), Some(Ok(vfs::ns_of(t[2], t[3] * 1000)))),
             Err(e) => return e,
         }
     };
-    if p == 0 { return fchange(dirfd as u64, |n| set_mtime(n, t)); }
-    change(upath_at(dirfd, p, flags & AT_SYMLINK_NOFOLLOW == 0), |n| set_mtime(n, t))
+    change(upath_at(dirfd, p, true), |n| set_times(n, a, m))
+}
+
+fn sys_utimensat(dirfd: i64, p: u64, times: u64, flags: u64) -> i64 {
+    let when = |t: [i64; 2]| match t[1] { 0x3fff_ffff => Ok(NOW), 0x3fff_fffe => Ok(None), 0..=999_999_999 => Ok(Some(Ok(vfs::ns_of(t[0], t[1])))), _ => Err(EINVAL) };
+    let (a, m) = if times == 0 { (NOW, NOW) } else {
+        match get::<[i64; 4]>(times).and_then(|x| Ok((when([x[0], x[1]])?, when([x[2], x[3]])?))) { Ok((None, None)) => return 0, Ok(x) => x, Err(e) => return e }
+    };
+    if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 { return EINVAL; }
+    if p == 0 {
+        if dirfd == AT_FDCWD { return EFAULT; }
+        return if flags != 0 { EINVAL } else { fchange(dirfd as u64, |n| set_times(n, a, m)) };
+    }
+    if flags & AT_EMPTY_PATH != 0 && matches!(ustr(p), Ok(s) if s.is_empty()) && dirfd != AT_FDCWD { return get_fd_path(dirfd as u64).map_or_else(|e| e, |f| fchange_at(f, |n| set_times(n, a, m))); }
+    change(upath_at(dirfd, p, flags & AT_SYMLINK_NOFOLLOW == 0), |n| set_times(n, a, m))
 }
 
 // ------------------------------------------------------------ poll / select / epoll / eventfd
