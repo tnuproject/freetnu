@@ -51,7 +51,8 @@ fn table() -> Vec<Vec<String>> {
     let st = fs::read_to_string("/run/bootd/status").unwrap_or_default();
     let mut v: Vec<Vec<String>> = st.lines().map(|l| l.split('\t').map(String::from).collect::<Vec<_>>()).filter(|f| f.len() >= 7).collect();
     // bootd forgets the units of removed packages a little later
-    let names = bootd::unit_names("");
+    let mut names = bootd::unit_names("");
+    names.extend(tnu::units::names(""));
     v.retain(|f| f[2] != "0" || names.contains(&f[0]));
     for n in names {
         let en = if bootd::is_enabled("", &n) { "enabled" } else { "disabled" };
@@ -78,7 +79,8 @@ fn not_found(n: &str) -> i32 { eprintln!("bootctl: unit {} not found (bootctl li
 fn status(n: &str) -> i32 {
     let Some(f) = table().into_iter().find(|f| f[0] == n || bootd::short(&f[0]) == n) else { return not_found(n) };
     println!("\x1b[1m● {}.service\x1b[0m - {}", f[0], f[6]);
-    println!("     Loaded: {}/{}.service; {}", bootd::UNITS, f[0], f[5]);
+    let own = format!("{}/{}.service", bootd::UNITS, f[0]);
+    println!("     Loaded: {}; {}", if fs::exists(&own) { own } else { tnu::units::find("", &f[0], "service").unwrap_or(own) }, f[5]);
     println!("     Active: {}{}\x1b[0m{}", color(&f[1]), f[1], if f[2] != "0" { format!(" (pid {})", f[2]) } else { String::new() });
     println!("  Last exit: {}   Restarts: {}", f[4], f[3]);
     let log = format!("{}/{}.log", bootd::LOGS, f[0]);
@@ -152,6 +154,16 @@ fn main() -> i32 {
     let args = tnu::env::args();
     let name = fs::basename(&args[0]).to_string();
     // poweroff / reboot / halt symlinks
+    // systemctl, as the instructions of most programs say it: the same words here
+    let args: Vec<String> = if name != "systemctl" { args } else {
+        if args.get(1).map(String::as_str) == Some("daemon-reload") { return 0; } // bootd reads a unit again whenever it starts it
+        if args.iter().any(|a| a == "--user") { eprintln!("systemctl: FreeTNU has no services of users, only bootd's (bootctl list)"); return 1; }
+        let quiet = args.iter().any(|a| a == "-q" || a == "--quiet");
+        let v: Vec<String> = args.into_iter().filter(|a| !matches!(a.as_str(), "-q" | "--quiet" | "--no-pager" | "--system" | "-l" | "--full" | "--no-block" | "-f" | "--force"))
+            .map(|a| match a.as_str() { "list-units" | "list-unit-files" => String::from("list"), "reload-or-restart" | "try-restart" | "force-reload" => String::from("restart"), _ => a }).collect();
+        if quiet { let null = sys::open("/dev/null", sys::O_WRONLY, 0); if null >= 0 { sys::dup2(null as i32, 1); } }
+        v
+    };
     if matches!(name.as_str(), "poweroff" | "reboot" | "halt" | "shutdown") {
         let cmd = if name == "shutdown" { if args.iter().any(|a| a == "-r") { "reboot" } else { "poweroff" } } else { name.as_str() };
         return power(cmd);

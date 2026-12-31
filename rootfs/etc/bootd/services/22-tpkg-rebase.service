@@ -1,0 +1,5 @@
+[Service]
+Description=Packages that change places (tpkg upgrade)
+Type=oneshot
+Exec=/usr/bin/tpkg rebase
+TimeoutStart=60m

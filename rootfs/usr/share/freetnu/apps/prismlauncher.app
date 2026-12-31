@@ -1,7 +1,7 @@
 # Desktop application: prismlauncher (format: docs/design/editions-contract.md, section 1)
 name=Prism Launcher
 description=Minecraft launcher with several instances and mods (Java included)
-packages=prismlauncher openjdk21-jre
+packages=prismlauncher jre21-openjdk
 default=no
 size=119
 order=70

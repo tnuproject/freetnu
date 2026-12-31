@@ -4,7 +4,7 @@
 # git repository (dists/<suite>/Packages + Packages.sig) and the packages are
 # GitHub Release assets; tpkg verifies the Ed25519 signature with the keys in
 # /etc/tpkg/keys and the SHA-256 of every package.
-repo universe https://github.com/tnuproject/universev2 stable
+repo universe https://github.com/tnuproject/universev2 glibc
 
 # Offline packages shipped on the live medium.
 repo local file:///var/tpkg/repo stable [trusted]

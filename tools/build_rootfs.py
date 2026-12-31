@@ -18,7 +18,7 @@ BIN = os.path.join(ROOT, f"userland/target/{ARCH}-unknown-none/release")
 STAGE = os.path.join(ROOT, "build/rootfs" + SUFFIX)
 OUT = os.path.join(ROOT, f"build/initrd{SUFFIX}.tar")
 UNIVERSE = os.path.join(ROOT, "universev2")
-UNIVERSE_OUT = os.path.join(UNIVERSE, "out" + SUFFIX)
+UNIVERSE_OUT = os.path.join(UNIVERSE, "out-glibc" + SUFFIX)
 DATA = os.path.join(ROOT, "rootfs/usr/share/freetnu")
 
 def data_items(kind):
@@ -109,7 +109,7 @@ exit 0
     for name, text in pam.items():
         w(f"usr/share/freetnu/pam.d/{name}", text)
         w(f"etc/pam.d/{name}", text)
-    gfx = "KWIN_COMPOSE=Q LIBGL_ALWAYS_SOFTWARE=1 XCURSOR_THEME=breeze_cursors QT_QUICK_BACKEND=software"
+    gfx = "KWIN_COMPOSE=O2 LIBGL_ALWAYS_SOFTWARE=1 XCURSOR_THEME=breeze_cursors QT_QUICK_BACKEND=software"
     w("usr/libexec/freetnu-wayland-session", """#!/bin/sh
 # SDDM SessionCommand: the session gets FreeTNU's graphics settings before
 # anything (KWin, D-Bus activated services) starts
@@ -275,7 +275,7 @@ if not VERSION:
 # file modes that differ from the staging tree (also used by tools/mkota.py)
 SPECIAL_MODES = {"etc/shadow": 0o600, "root": 0o700, "tmp": 0o1777, "var/tmp": 0o1777, "usr/bin/tnu-auth": 0o4755, "usr/sbin/tuxjail": 0o4755, "usr/libexec/mail.local": 0o4755}
 # offline repository on the live medium (works without network)
-OFFLINE_PKGS = ["hello", "cowsay", "fortune", "fortune-data", "tuxjail", "nano", "ncurses-libs"]
+OFFLINE_PKGS = ["hello", "cowsay", "fortune", "fortune-data", "tuxjail", "nano"]
 
 # every name src/bin/coreutils/main.rs answers to
 COREUTILS = re.findall(r'\("([a-z0-9\[]+)", ', open(os.path.join(ROOT, "userland/src/bin/coreutils/main.rs")).read())
@@ -329,8 +329,23 @@ def closure(names, idx):
         todo += [d.strip().split()[0] for d in idx[n].get("Depends", "").split(",") if d.strip()]
     return seen
 
+# What a Mac's file system cannot keep: owners, and names that differ in capital
+# letters only (terminfo has a/ and A/). Both go straight into the image.
+OWNERS, TWINS = {}, []
+
 def preinstall(names, idx):
     """Unpack universev2 packages into the live root and register them with tpkg."""
+    cases = {}  # a path in small letters -> as it was written first
+    def twin(rel):
+        parts = rel.split("/")
+        for i in range(1, len(parts) + 1):
+            p = "/".join(parts[:i])
+            if cases.setdefault(p.lower(), p) != p: return True
+        return False
+    for d, ds, fs in os.walk(STAGE):
+        for f in ds + fs:
+            p = os.path.relpath(os.path.join(d, f), STAGE); cases[p.lower()] = p
+    fold = os.path.exists(STAGE.upper()) if STAGE != STAGE.upper() else False
     mine = set()  # files of packages; what else they replace is kept, as tpkg does (tpkg.rs, BASE)
     def clear(dest, rel):
         if not os.path.lexists(dest) or os.path.isdir(dest) and not os.path.islink(dest): return
@@ -350,7 +365,16 @@ def preinstall(names, idx):
                 rel = ti.name[6:].rstrip("/")
                 if not rel: continue
                 dest = os.path.join(STAGE, rel)
-                if ti.isdir(): os.makedirs(dest, exist_ok=True); continue
+                if ti.uid or ti.gid: OWNERS[rel] = (ti.uid, ti.gid)
+                if fold and twin(rel):
+                    data_ = t.extractfile(ti).read() if ti.isfile() else None
+                    if not ti.islnk(): TWINS.append((rel, ti, data_)); files += [] if ti.isdir() else ["/" + rel]
+                    continue
+                if ti.isdir():
+                    new = not os.path.isdir(dest)
+                    os.makedirs(dest, exist_ok=True)
+                    if new and ti.mode & 0o7777 != 0o755: SPECIAL_MODES[rel] = ti.mode & 0o7777
+                    continue
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
                 clear(dest, rel); mine.add(rel)
                 if ti.issym(): os.symlink(ti.linkname, dest)
@@ -358,9 +382,9 @@ def preinstall(names, idx):
                     src = os.path.join(STAGE, ti.linkname[6:] if ti.linkname.startswith("files/") else ti.linkname)
                     if os.path.exists(src): shutil.copyfile(src, dest); os.chmod(dest, ti.mode & 0o7777)
                 elif ti.isfile():
-                    open(dest, "wb").write(t.extractfile(ti).read()); os.chmod(dest, ti.mode & 0o7777)
+                    open(dest, "wb").write(t.extractfile(ti).read()); os.chmod(dest, ti.mode & 0o7777 | 0o600)
                     # an ordinary user's chmod may drop these two bits silently (macOS)
-                    if ti.mode & 0o6000: SPECIAL_MODES[rel] = ti.mode & 0o7777
+                    if ti.mode & 0o6000 or ti.mode & 0o600 != 0o600: SPECIAL_MODES[rel] = ti.mode & 0o7777
                 files.append("/" + rel)
         db = os.path.join(STAGE, "var/tpkg/installed", n)
         os.makedirs(db, exist_ok=True)
@@ -419,22 +443,6 @@ def edition_config(idx):
             f"# profile {PROFILE['id']}: written by tnu-setup, replaced when the profile changes\n"
             "# (your own settings: /etc/sysctl.conf or another file in this directory)\n" + "\n".join(PROFILE["sysctl"]) + "\n")
     if not SERVER or not idx: return
-    sys.path.insert(0, os.path.join(UNIVERSE, "tools"))
-    try:
-        import build as ubuild  # universev2/tools/build.py: SERVICES (daemon users)
-    except ImportError:
-        sys.exit("server edition: universev2/tools/build.py is missing (run make universe)")
-    users = []
-    for n in closure(SERVER_PKGS, idx):
-        sv = ubuild.SERVICES.get(n)
-        if sv and sv[2]: users.append(sv)
-    for _, user, uid, home, _ in users:
-        shell = "/bin/sh" if user == "postgres" else "/bin/false"
-        for f, line in [("etc/group", f"{user}:x:{uid}:"), ("etc/passwd", f"{user}:x:{uid}:{uid}:{user}:{home}:{shell}")]:
-            p = os.path.join(STAGE, f)
-            if not any(l.startswith(user + ":") for l in open(p).read().splitlines()):
-                open(p, "a").write(line + "\n")
-        SERVER_SHADOW.append(f"{user}:!:0:0:99999:7:::")
     os.makedirs(os.path.join(STAGE, "etc/bootd/enabled"), exist_ok=True)
     for sv in PROFILE["services"] + [x for r in roles for x in r["services"]]:
         open(os.path.join(STAGE, "etc/bootd/enabled", sv), "w").close()
@@ -442,8 +450,6 @@ def edition_config(idx):
     os.makedirs(os.path.join(STAGE, "etc/cron.d"), exist_ok=True)
     for d in ("hourly", "daily", "weekly", "monthly"): os.makedirs(os.path.join(STAGE, "etc/periodic", d), exist_ok=True)
     shutil.copyfile(os.path.join(DATA, "conf/cron-periodic"), os.path.join(STAGE, "etc/cron.d/freetnu-periodic"))
-
-SERVER_SHADOW = []
 
 def stamp_version():
     """Write the release version into os-release and motd."""
@@ -552,17 +558,24 @@ def main():
     os.symlink("apps", os.path.join(STAGE, "Applications"))
     install("bootd", f"{STAGE}/sbin/bootd")
     install("bootctl", f"{STAGE}/usr/bin/bootctl")
+    hardlink(f"{STAGE}/usr/bin/bootctl", f"{STAGE}/usr/bin/systemctl")
+    install("unit-run", f"{STAGE}/usr/libexec/unit-run")
+    hardlink(f"{STAGE}/usr/libexec/unit-run", f"{STAGE}/usr/bin/systemd-tmpfiles")
     for n in ["poweroff", "reboot", "halt", "shutdown"]: os.symlink("/usr/bin/bootctl", f"{STAGE}/sbin/{n}")
     install("login", f"{STAGE}/sbin/login")
     install("tsh", f"{STAGE}/bin/tsh")
-    for n in ["sh", "bash"]: os.symlink("tsh", f"{STAGE}/bin/{n}")
+    # (packages bring the shells into /usr/bin: scripts name them in /bin)
+    os.makedirs(f"{STAGE}/usr/bin", exist_ok=True)
+    os.makedirs(f"{STAGE}/usr/lib", exist_ok=True); os.symlink("lib", f"{STAGE}/usr/lib64")
+    for n in ["sh", "bash"]:
+        os.symlink("../../bin/tsh", f"{STAGE}/usr/bin/{n}"); os.symlink(f"../usr/bin/{n}", f"{STAGE}/bin/{n}")
     install("coreutils", f"{STAGE}/bin/coreutils")
     for n in COREUTILS: hardlink(f"{STAGE}/bin/coreutils", f"{STAGE}/bin/{n}")
     install("tnu-auth", f"{STAGE}/usr/bin/tnu-auth", 0o4755)
     for n in ["su", "sudo", "passwd", "chpasswd", "chsh", "pkexec"]: hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/bin/{n}")
     os.makedirs(f"{STAGE}/usr/sbin", exist_ok=True)
     install("accounts", f"{STAGE}/usr/sbin/useradd")
-    for n in ["adduser", "usermod", "userdel", "deluser", "groupadd", "addgroup", "groupmod", "groupdel", "delgroup", "gpasswd", "chage", "pwck"]: hardlink(f"{STAGE}/usr/sbin/useradd", f"{STAGE}/usr/sbin/{n}")
+    for n in ["adduser", "usermod", "userdel", "deluser", "groupadd", "addgroup", "groupmod", "groupdel", "delgroup", "gpasswd", "chage", "pwck", "systemd-sysusers"]: hardlink(f"{STAGE}/usr/sbin/useradd", f"{STAGE}/usr/sbin/{n}")
     hardlink(f"{STAGE}/bin/coreutils", f"{STAGE}/sbin/nologin")
     install("netutils", f"{STAGE}/sbin/netutils")
     for n in ["ifconfig", "route", "dhclient", "arp", "timesync", "ntpdate", "wwan"]: hardlink(f"{STAGE}/sbin/netutils", f"{STAGE}/sbin/{n}")
@@ -584,6 +597,7 @@ def main():
     install("tnu-logind", f"{STAGE}/usr/libexec/tnu-logind")
     install("tnu-nmd", f"{STAGE}/usr/libexec/tnu-nmd")
     install("tnu-upowerd", f"{STAGE}/usr/libexec/tnu-upowerd")
+    install("tnu-journald", f"{STAGE}/usr/libexec/tnu-journald")
     install("tnu-polkitd", f"{STAGE}/usr/libexec/tnu-polkitd")
     os.makedirs(f"{STAGE}/usr/lib/polkit-1", exist_ok=True)
     hardlink(f"{STAGE}/usr/bin/tnu-auth", f"{STAGE}/usr/lib/polkit-1/polkit-agent-helper-1")
@@ -620,9 +634,6 @@ def main():
         for n in uniq(BASE_PKGS + (DESKTOP_PKGS + LIVE_DESKTOP_PKGS if DESKTOP else []) + (SERVER_PKGS if SERVER else [])):
             if n not in idx: print(f"  warning: {n} is not in universev2 yet: left out of this image")
         preinstall(BASE_PKGS + (DESKTOP_PKGS + LIVE_DESKTOP_PKGS if DESKTOP else []) + (SERVER_PKGS if SERVER else []), idx)
-        # what nginx' install script does (none runs here): the welcome page
-        site, own = f"{STAGE}/usr/share/nginx/http-default_server.conf", f"{STAGE}/etc/nginx/http.d"
-        if os.path.exists(site) and not os.listdir(own): shutil.copy(site, f"{own}/default.conf")
         # caches the package triggers build (GSettings, MIME, fonts...): made on first boot
         os.makedirs(f"{STAGE}/var/tpkg", exist_ok=True)
         open(f"{STAGE}/var/tpkg/triggers-pending", "w").write("all\n")
@@ -635,16 +646,15 @@ def main():
     # or desktop-install on any FreeTNU system)
     desktop_config()
     edition_config(idx)
-    if SERVER_SHADOW: open(f"{STAGE}/etc/shadow", "a").write("\n".join(SERVER_SHADOW) + "\n")
     os.makedirs(f"{STAGE}/etc/tpkg/keys", exist_ok=True)
     pub = os.path.join(UNIVERSE, "keys/universev2.pub")
     if os.path.exists(pub): shutil.copyfile(pub, f"{STAGE}/etc/tpkg/keys/universev2.pub")
     if not PC:
         # the packages for this processor
         p = f"{STAGE}/etc/tpkg/sources.list"
-        t = open(p).read(); line = "https://github.com/tnuproject/universev2 stable\n"
+        t = open(p).read(); line = "https://github.com/tnuproject/universev2 glibc\n"
         assert line in t
-        open(p, "w").write(t.replace(line, line.replace(" stable", " stable" + SUFFIX)))
+        open(p, "w").write(t.replace(line, line.replace(" glibc", " glibc" + SUFFIX)))
     stamp_version()
     open(f"{STAGE}/usr/share/freetnu/ota-edition", "w").write(f"{EDITION} {VERSION}\n")
     # what /etc looks like before anybody changes it (tnu-update.rs, ETC_SUMS)
@@ -660,11 +670,15 @@ def main():
         ti.uid = ti.gid = 0; ti.uname = ti.gname = "root"
         if rel == "home/liveuser" or rel.startswith("home/liveuser/"):
             ti.uid = ti.gid = 1000; ti.uname = ti.gname = "liveuser"
+        if rel in OWNERS: ti.uid, ti.gid = OWNERS[rel]; ti.uname = ti.gname = ""
         if rel in special: ti.mode = special[rel]
         ti.mtime = int(time.time())
         return ti
     with tarfile.open(OUT, "w", format=tarfile.USTAR_FORMAT) as t:
         t.add(STAGE, arcname=".", filter=filt)
+        for rel, ti, data in TWINS:
+            ti.name, ti.pax_headers = "./" + rel, {}
+            t.addfile(filt(ti), io.BytesIO(data) if data is not None else None)
     print(f"initrd: {OUT} ({os.path.getsize(OUT) // 1024} KiB)")
 
 if __name__ == "__main__":

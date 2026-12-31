@@ -572,7 +572,7 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                         let n = crate::drivers::xhci::usbfs_read(u, uid, off as u64, buf);
                         (Io::Done(n), n.max(0) as usize)
                     }
-                    Device::Tun | Device::Fuse | Device::Uhid | Device::Hidraw(_) | Device::Uinput | Device::Latency | Device::TtyUsb(..) | Device::Rfkill | Device::DmControl | Device::LoopControl | Device::Snd(_) | Device::Video(_) | Device::Tty | Device::Num(..) => (Io::Done(-22), 0),
+                    Device::Tun | Device::Fuse | Device::Uhid | Device::Hidraw(_) | Device::Uinput | Device::Udmabuf | Device::Latency | Device::TtyUsb(..) | Device::Rfkill | Device::DmControl | Device::LoopControl | Device::Snd(_) | Device::Video(_) | Device::Tty | Device::Num(..) => (Io::Done(-22), 0),
                     Device::Efi(id) => {
                         drop(g);
                         match crate::drivers::efi::read(id) {

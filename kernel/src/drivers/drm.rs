@@ -156,13 +156,53 @@ fn let_go(obj: Arc<ShmObj>) {
 
 /// A dumb buffer as a descriptor, for another open file or another program: it
 /// can be mapped and imported. Not a file of shared memory, whose size and
-/// contents every holder could change with ftruncate and write.
-struct DmaBuf(Arc<ShmObj>);
+/// contents every holder could change with ftruncate and write. One made of a
+/// part of a program's memory (/dev/udmabuf) is `len` bytes from `off`.
+struct DmaBuf { obj: Arc<ShmObj>, off: u64, len: u64 }
+impl DmaBuf {
+    fn whole(obj: Arc<ShmObj>) -> DmaBuf { let len = obj.size(); DmaBuf { obj, off: 0, len } }
+}
+
+/// /dev/udmabuf: memory of a program (memfd_create) as a buffer for pictures.
+/// Programs that draw with the processor hand their windows over with it, KWin
+/// draws its own that way when there is no graphics card.
+struct Udmabuf;
+pub fn udmabuf(flags: u32) -> i64 { devfile::install(Arc::new(Udmabuf), flags) }
+
+impl DevFile for Udmabuf {
+    fn label(&self) -> String { String::from("/dev/udmabuf") }
+    fn poll(&self) -> u16 { POLLIN | POLLOUT }
+    fn waits(&self) -> bool { false }
+    fn ioctl(&self, req: u64, arg: u64) -> i64 {
+        // struct udmabuf_create { u32 memfd; u32 flags; u64 offset; u64 size; };
+        // struct udmabuf_create_list { u32 flags; u32 count; struct udmabuf_create_item { u32 memfd; u32 pad; u64 offset; u64 size; } list[]; }
+        let (flags, fd, off, len) = match req {
+            0x4018_7542 => match crate::syscall::get::<[u64; 3]>(arg) { Ok([a, off, len]) => ((a >> 32) as u32, a as u32, off, len), Err(e) => return e },
+            0x4008_7543 => {
+                let Ok(head) = crate::syscall::get::<u64>(arg) else { return -14 };
+                // (pieces of several memories in one buffer: nobody asks for them)
+                if head >> 32 != 1 { return -22; }
+                match crate::syscall::get::<[u64; 3]>(arg + 8) { Ok([a, off, len]) => (head as u32, a as u32, off, len), Err(e) => return e }
+            }
+            _ => return -25,
+        };
+        if flags & !1 != 0 || off % PAGE_SIZE != 0 || len == 0 || len % PAGE_SIZE != 0 { return -22; }
+        let f = match crate::syscall::get_fd(fd as u64) { Ok(f) => f, Err(e) => return e };
+        let Some(n) = crate::fs::file::node_of(&f) else { return -77 };
+        let obj = match &n.inner.lock().kind { crate::fs::vfs::Kind::Shm(o) => o.clone(), _ => return -77 }; // EBADFD
+        // only a memfd that can no longer shrink, and may be written
+        if !obj.sealed(crate::mm::shm::SEAL_SHRINK) || obj.sealed(crate::mm::shm::SEAL_WRITE) { return -22; }
+        if off.checked_add(len).is_none_or(|end| end > crate::mm::align_up(obj.size(), PAGE_SIZE)) { return -22; }
+        if len >> 20 > 64 { return -22; } // (Linux' own limit)
+        if !obj.fill(off, len) { return -12; }
+        devfile::install(Arc::new(DmaBuf { obj, off, len }), O_RDWR | if flags & 1 != 0 { O_CLOEXEC } else { 0 })
+    }
+}
 
 impl DevFile for DmaBuf {
     fn label(&self) -> String { String::from("/dmabuf:") }
     fn any(&self) -> Option<&dyn core::any::Any> { Some(self) }
-    fn size(&self) -> Option<u64> { Some(self.0.size()) }
+    fn size(&self) -> Option<u64> { Some(self.len) }
     /// No fences here: nobody has to wait for the picture (KWin asks).
     fn poll(&self) -> u16 { POLLIN | POLLOUT }
     fn stamp(&self) -> Option<u64> { Some(self as *const _ as u64) }
@@ -174,11 +214,15 @@ impl DevFile for DmaBuf {
             _ => -25,
         }
     }
-    fn mmap(&self, off: u64, len: u64, _prot: u32, shared: bool) -> Result<Backing, i64> { part(&self.0, off, len, shared) }
+    fn mmap(&self, off: u64, len: u64, _prot: u32, shared: bool) -> Result<Backing, i64> {
+        let size = crate::mm::align_up(self.len, PAGE_SIZE);
+        if len > size || off > size - len { return Err(-22); }
+        part(&self.obj, self.off + off, len, shared)
+    }
 }
 impl Drop for DmaBuf {
     // (whoever closes it may have something locked)
-    fn drop(&mut self) { let o = self.0.clone(); crate::kthread::WORK.queue(move || let_go(o)); }
+    fn drop(&mut self) { let o = self.obj.clone(); crate::kthread::WORK.queue(move || let_go(o)); }
 }
 
 /// [offset, offset + len) of a buffer for a program's memory: no more of it
@@ -593,14 +637,14 @@ impl Card {
         if b.len() < 12 { return -22; }
         if nr == 0x2d {
             let Some(obj) = self.my.lock().handles.get(&r32(b, 0)).cloned() else { return -2 };
-            let fd = devfile::install(Arc::new(DmaBuf(obj)), O_RDWR | r32(b, 4) & O_CLOEXEC);
+            let fd = devfile::install(Arc::new(DmaBuf::whole(obj)), O_RDWR | r32(b, 4) & O_CLOEXEC);
             if fd < 0 { return fd; }
             w32(b, 8, fd as u32);
         } else {
             let fd = r32(b, 8) as i32;
             if fd < 0 { return -9; }
             // (shared memory of other kinds is no buffer: the program may only read it)
-            let Some(obj) = devfile::get(fd as u64).and_then(|d| Some(d.any()?.downcast_ref::<DmaBuf>()?.0.clone())) else { return if crate::syscall::get_fd(fd as u64).is_ok() { -22 } else { -9 } };
+            let Some(obj) = devfile::get(fd as u64).and_then(|d| d.any()?.downcast_ref::<DmaBuf>().filter(|d| d.off == 0).map(|d| d.obj.clone())) else { return if crate::syscall::get_fd(fd as u64).is_ok() { -22 } else { -9 } };
             let found = self.my.lock().handles.iter().find(|(_, d)| Arc::ptr_eq(d, &obj)).map(|(h, _)| *h);
             match found.map_or_else(|| self.new_handle(obj), Ok) { Ok(h) => w32(b, 0, h), Err(e) => return e }
         }

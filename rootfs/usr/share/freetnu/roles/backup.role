@@ -1,8 +1,8 @@
 # Server role: backup (format: docs/design/editions-contract.md, section 1)
 name=Backup (restic, BorgBackup)
 description=Encrypted, deduplicated backup every night with restic to a disk, an SFTP server or S3; BorgBackup is included for existing repositories
-packages=restic borgbackup cronie
-services=crond
+packages=restic borg cronie
+services=cronie
 default=no
 size=22
 order=90

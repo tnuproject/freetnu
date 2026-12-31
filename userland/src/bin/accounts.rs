@@ -1,5 +1,6 @@
 //! Accounts and groups: useradd, adduser, usermod, userdel, deluser, groupadd,
-//! addgroup, groupmod, groupdel, delgroup, gpasswd, chage, pwck.
+//! addgroup, groupmod, groupdel, delgroup, gpasswd, chage, pwck,
+//! systemd-sysusers (the accounts packages need, sysusers.d).
 //!
 //! The four files are changed under one lock, and each is replaced whole.
 #![no_std]
@@ -25,7 +26,7 @@ fn main() -> i32 {
         "userdel" | "deluser" => userdel(&a[1..], me == "deluser"),
         "groupadd" | "addgroup" => groupadd(&a[1..], me == "addgroup"), "groupmod" => groupmod(&a[1..]),
         "groupdel" | "delgroup" => groupdel(&a[1..], me == "delgroup"),
-        "gpasswd" => gpasswd(&a[1..]), "chage" => chage(&a[1..]), "pwck" => pwck(),
+        "gpasswd" => gpasswd(&a[1..]), "chage" => chage(&a[1..]), "pwck" => pwck(), "systemd-sysusers" => sysusers(&a[1..]),
         x => Err(format!("unknown name {}", x)),
     };
     match r { Ok(c) => c, Err(e) => { eprintln!("{}: {}", me, e); 1 } }
@@ -490,6 +491,49 @@ fn chage(a: &[String]) -> Res<i32> {
     }
     for (c, i) in [('d', 2), ('m', 3), ('M', 4), ('W', 5), ('I', 6), ('E', 7)] { if let Some(v) = o.val(c) { let v = day(v)?; db.shadow(&name)[i] = v; } }
     db.save()?;
+    Ok(0)
+}
+
+/// What sysusers.d says: users and groups of daemons, made where they are missing.
+fn sysusers(a: &[String]) -> Res<i32> {
+    let mut files: Vec<(String, String)> = Vec::new();
+    for d in ["/etc/sysusers.d", "/run/sysusers.d", "/usr/local/lib/sysusers.d", "/usr/lib/sysusers.d"] {
+        for e in fs::read_dir(d).unwrap_or_default() { if e.name.ends_with(".conf") && !files.iter().any(|f| f.0 == e.name) { files.push((e.name.clone(), format!("{}/{}", d, e.name))); } }
+    }
+    for f in a.iter().filter(|f| !f.starts_with('-')) { let n = fs::basename(f).to_string(); files.retain(|x| x.0 != n); files.push((n, f.clone())); }
+    files.sort();
+    let lines: Vec<Vec<String>> = files.iter().flat_map(|f| fs::read_to_string(&f.1).unwrap_or_default().lines().map(tnu::units::split).filter(|w| w.len() > 1 && !w[0].starts_with('#')).collect::<Vec<_>>()).collect();
+    let field = |w: &[String], i: usize| w.get(i).map(|s| s.as_str()).filter(|s| *s != "-" && !s.is_empty()).map(String::from);
+    let mut db = Db::open()?;
+    let was = (db.passwd.len(), db.group.len());
+    let mut joined = false;
+    // the groups first: users name them
+    for w in lines.iter().filter(|w| w[0].starts_with('g')) {
+        if db.gid(&w[1]).is_ok() { continue; }
+        good_name(&w[1])?;
+        let g = match field(w, 2).and_then(|n| n.parse().ok()).filter(|g| !db.gid_used(*g)) { Some(g) => g, None => db.free(true, false)? };
+        db.add_group(&w[1], g);
+    }
+    for w in lines.iter().filter(|w| w[0].starts_with('u')) {
+        let n = &w[1];
+        if db.has_user(n) { continue; }
+        good_name(n)?;
+        let ids = field(w, 2).unwrap_or_default();
+        let (u, g) = ids.split_once(':').unwrap_or((&ids, ""));
+        let uid = match u.parse().ok().filter(|u| !db.uid_used(*u)) { Some(u) => u, None => db.free(true, true)? };
+        let gid = if !g.is_empty() { db.gid(g)? } else if let Ok(g) = db.gid(n) { g } else { let g = if db.gid_used(uid) { db.free(true, false)? } else { uid }; db.add_group(n, g); g };
+        let (gecos, home, shell) = (field(w, 3).unwrap_or_default(), field(w, 4).unwrap_or_else(|| String::from("/")), field(w, 5).unwrap_or_else(|| String::from("/usr/bin/nologin")));
+        good_field("the comment", &gecos)?; good_field("the home directory", &home)?; good_field("the shell", &shell)?;
+        db.passwd.push([n, "x", &format!("{}", uid), &format!("{}", gid), &gecos, &home, &shell].map(String::from).to_vec());
+        db.shadow(n)[1] = String::from("!*");
+    }
+    for w in lines.iter().filter(|w| w[0].starts_with('m') && w.len() > 2) {
+        if !db.has_user(&w[1]) { continue; }
+        if db.gid(&w[2]).is_err() { good_name(&w[2])?; let g = db.free(true, false)?; db.add_group(&w[2], g); }
+        if db.group.iter().any(|r| r[0] == w[2] && r.get(3).is_some_and(|m| m.split(',').any(|x| *x == w[1]))) { continue; }
+        db.join(&w[1], &[w[2].clone()])?; joined = true;
+    }
+    if joined || was != (db.passwd.len(), db.group.len()) { db.save()?; }
     Ok(0)
 }
 

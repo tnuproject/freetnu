@@ -17,7 +17,7 @@ const STATE: &str = "/var/tpkg";
 const SOURCES: &str = "/etc/tpkg/sources.list";
 
 #[derive(Clone, Default, Debug)]
-struct Pkg { name: String, version: String, kind: String, arch: String, depends: Vec<String>, desc: String, size: u64, disk: u64, sha256: String, filename: String, repo: String, app_name: String, section: String }
+struct Pkg { name: String, version: String, kind: String, arch: String, depends: Vec<String>, desc: String, size: u64, disk: u64, sha256: String, filename: String, repo: String, app_name: String, section: String, /** what it is made from (alpine/..., cachyos/...) */ origin: String, /** names of packages whose place it takes */ replaces: Vec<String> }
 
 fn parse_stanzas(text: &str) -> Vec<Pkg> {
     let mut out = Vec::new();
@@ -30,7 +30,7 @@ fn parse_stanzas(text: &str) -> Vec<Pkg> {
                 "Package" => p.name = v, "Version" => p.version = v, "Type" => p.kind = v, "Architecture" => p.arch = v,
                 "Depends" => p.depends = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
                 "Description" => p.desc = v, "Size" => p.size = v.parse().unwrap_or(0), "Installed-Size" => p.disk = v.parse::<u64>().unwrap_or(0) << 10, "SHA256" => p.sha256 = v,
-                "Filename" => p.filename = v, "App-Name" => p.app_name = v, "Section" => p.section = v, _ => {}
+                "Filename" => p.filename = v, "Origin" => p.origin = v, "Replaces" => p.replaces = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(), "App-Name" => p.app_name = v, "Section" => p.section = v, _ => {}
             }
         }
         if !p.name.is_empty() { out.push(p); }
@@ -63,6 +63,9 @@ fn installed() -> BTreeMap<String, Pkg> {
     }
     m
 }
+
+/// Names packages had before, and those they have now (openssh-server: openssh).
+fn renamed(av: &BTreeMap<String, Pkg>) -> BTreeMap<String, String> { av.values().flat_map(|p| p.replaces.iter().map(move |r| (r.clone(), p.name.clone()))).collect() }
 
 /// Is this one installed? Asked for every package of a transaction, so without
 /// reading the whole database: with hundreds of packages that took minutes.
@@ -240,7 +243,11 @@ fn resolve(names: &[String], av: &BTreeMap<String, Pkg>, inst: &BTreeMap<String,
         if order.iter().any(|p| p.name == n) { return Ok(()); }
         if !explicit && inst.contains_key(n) { return Ok(()); }
         if stack.iter().any(|s| s == n) { return Ok(()); }
-        let p = av.get(n).ok_or_else(|| format!("unable to locate package {}", n))?;
+        let p = match av.get(n) { Some(p) => p, None => {
+            // by the name it had before
+            let new = av.values().find(|p| p.replaces.iter().any(|r| r == n)).ok_or_else(|| format!("unable to locate package {}", n))?;
+            return visit(&new.name, av, inst, order, stack, explicit);
+        } };
         stack.push(n.to_string());
         for d in &p.depends { visit(d, av, inst, order, stack, false)?; }
         stack.pop();
@@ -249,6 +256,26 @@ fn resolve(names: &[String], av: &BTreeMap<String, Pkg>, inst: &BTreeMap<String,
     }
     for n in names { visit(n, av, inst, &mut order, &mut Vec::new(), true)?; }
     Ok(order)
+}
+
+/// Libraries change what they offer from one version to the next, and the
+/// packages of a repository are made for each other: whatever the new ones
+/// need becomes as new as they are, and so does whoever uses what changes.
+fn together(plan: &mut Vec<Pkg>, av: &BTreeMap<String, Pkg>, inst: &BTreeMap<String, Pkg>) {
+    let newer = |n: &str| -> Option<Pkg> { let (a, i) = (av.get(n)?, inst.get(n)?); if vercmp(&a.version, &i.version) == core::cmp::Ordering::Greater { Some(a.clone()) } else { None } };
+    let mut have: tnu::collections::BTreeSet<String> = plan.iter().map(|p| p.name.clone()).collect();
+    loop {
+        let mut more: Vec<Pkg> = Vec::new();
+        for p in plan.iter() { for d in &p.depends { if !have.contains(d) { if let Some(n) = newer(d) { have.insert(n.name.clone()); more.push(n); } } } }
+        for i in inst.values() {
+            if have.contains(&i.name) || !i.depends.iter().any(|d| plan.iter().any(|p| p.name == *d && inst.contains_key(d) && newer(d).is_some())) { continue; }
+            if let Some(n) = newer(&i.name) { have.insert(n.name.clone()); more.push(n); }
+        }
+        if more.is_empty() { break; }
+        // what they need that is not there yet
+        let names: Vec<String> = more.iter().map(|p| p.name.clone()).collect();
+        for p in resolve(&names, av, inst).unwrap_or_default() { if have.insert(p.name.clone()) || names.contains(&p.name) { plan.push(p); } }
+    }
 }
 
 /// What is known of a package before its first file: the manifest and the
@@ -291,7 +318,7 @@ fn unpack(t: &mut tar::Stream, dest: &str, mode: u32, buf: &mut [u8], hash: bool
 
 fn install_archive(path: &str, origin: &str) -> Result<Pkg, String> {
     let mut h = head(path, false)?;
-    if is_installed(&h.pkg.name) { h = head(path, true)?; }
+    if is_installed(&h.pkg.name) || fs::exists(KEPT) { h = head(path, true)?; }
     let p = h.pkg;
     if !p.arch.is_empty() && p.arch != sys::MACHINE && p.arch != "all" { return Err(format!("{}: architecture {} not supported", p.name, p.arch)); }
     let app_dir = format!("/apps/{}", if p.app_name.is_empty() { cap(&p.name) } else { p.app_name.clone() });
@@ -312,7 +339,11 @@ fn install_archive(path: &str, origin: &str) -> Result<Pkg, String> {
         if rel.is_empty() { continue; }
         let dest = format!("{}/{}", root, rel.trim_end_matches('/'));
         match e.kind {
-            b'5' => { let _ = fs::mkdir_p(&dest, 0o755); }
+            b'5' => {
+                let new = sys::lstat(&dest).is_err();
+                let _ = fs::mkdir_p(&dest, 0o755);
+                if new && (e.uid != 0 || e.gid != 0 || e.mode & 0o7777 != 0o755) { sys::lchown(&dest, e.uid, e.gid); sys::chmod(&dest, e.mode & 0o7777); }
+            }
             b'2' => {
                 let _ = fs::mkdir_p(&fs::dirname(&dest), 0o755);
                 if sys::lstat(&dest).map(|s| s.is_dir()).unwrap_or(false) { continue; } // keep real directories
@@ -335,6 +366,8 @@ fn install_archive(path: &str, origin: &str) -> Result<Pkg, String> {
                 let to = if keep { println!("  {}: changed on this system, kept (new version: {}.tpkg-new)", dest, dest); format!("{}.tpkg-new", dest) } else { clear(&dest); dest.clone() };
                 let sum = unpack(&mut t, &to, e.mode & 0o7777, &mut buf, is_conf(&dest))?;
                 if is_conf(&dest) { conf.push_str(&format!("{}  {}\n", sum, dest)); }
+                // (what a daemon's user has to own; first this, chown takes set-user-id away)
+                if e.uid != 0 || e.gid != 0 { sys::lchown(&to, e.uid, e.gid); }
                 sys::chmod(&to, e.mode & 0o7777);
                 if !keep && !e.caps.is_empty() { sys::setxattr(&dest, "security.capability", &e.caps, 0, true); }
                 files.push(dest);
@@ -376,7 +409,8 @@ fn is_conf(path: &str) -> bool { path.starts_with("/etc/") && !path.starts_with(
 /// The checksums at install time are in installed/NAME/conffiles; without a
 /// record (installed by an older tpkg) every difference counts as an edit.
 fn edited_conf(name: &str, new: &[(String, String)]) -> Vec<String> {
-    if !is_installed(name) { return Vec::new(); }
+    let kept = fs::read_to_string(KEPT).unwrap_or_default();
+    if !is_installed(name) { return if kept.is_empty() { Vec::new() } else { new.iter().filter(|(f, _)| kept.lines().any(|k| k == f)).map(|(f, _)| f.clone()).collect() }; }
     let rec = fs::read_to_string(&format!("{}/installed/{}/conffiles", STATE, name)).unwrap_or_default();
     new.iter().filter_map(|(dest, sum)| {
         if sys::lstat(dest).map(|s| !s.is_file()).unwrap_or(true) { return None; }
@@ -385,6 +419,15 @@ fn edited_conf(name: &str, new: &[(String, String)]) -> Vec<String> {
         if now == *sum || shipped == Some(now.as_str()) { None } else { Some(dest.clone()) }
     }).collect()
 }
+
+/// Those of an installed package somebody has changed.
+fn changed_conf(name: &str) -> Vec<String> {
+    fs::read_to_string(&format!("{}/installed/{}/conffiles", STATE, name)).unwrap_or_default().lines().filter_map(|l| l.split_once("  "))
+        .filter(|(h, f)| sys::lstat(f).is_ok_and(|s| s.is_file()) && fs::read(f).is_ok_and(|d| tnu::sha256::hex(&d) != *h)).map(|(_, f)| String::from(f)).collect()
+}
+/// Settings that outlived their package (tpkg rebase): the next one that brings
+/// such a file finds it changed.
+const KEPT: &str = "/var/tpkg/rebase-kept";
 
 /// A configuration file as its package installed it (false when it was edited,
 /// is missing or belongs to no package).
@@ -437,14 +480,18 @@ fn auto_snapshot(what: &str) {
 
 // ------------------------------------------------------------------ triggers
 //
-// Caches Alpine rebuilds with apk triggers after packages change: GSettings
-// schemas (GTK, GLib programs abort without them), the MIME database (KDE
-// file types), fonts, GDK pixbuf loaders, GIO modules, desktop files.
+// What has to be made anew after packages change: the users of daemons and
+// their directories, the loader's list of libraries, GSettings schemas (GTK,
+// GLib programs abort without them), the MIME database (KDE file types),
+// fonts, GDK pixbuf loaders, GIO modules, desktop files.
 const TRIGGERS: &[(&str, &[&str])] = &[
+    ("/usr/lib/sysusers.d/", &["systemd-sysusers"]),
+    ("/usr/lib/tmpfiles.d/", &["systemd-tmpfiles", "--create"]),
+    ("/usr/lib/lib", &["ldconfig"]),
     ("/usr/share/glib-2.0/schemas/", &["glib-compile-schemas", "/usr/share/glib-2.0/schemas"]),
     ("/usr/share/mime/packages/", &["update-mime-database", "/usr/share/mime"]),
     ("/usr/share/fonts/", &["fc-cache", "-s"]),
-    ("/usr/lib/gdk-pixbuf-2.0/", &["gdk-pixbuf-query-loaders", "--update-cache"]),
+    ("/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/", &["gdk-pixbuf-query-loaders", "--update-cache"]),
     ("/usr/lib/gio/modules/", &["gio-querymodules", "/usr/lib/gio/modules"]),
     ("/usr/share/applications/", &["update-desktop-database", "-q", "/usr/share/applications"]),
 ];
@@ -485,8 +532,8 @@ fn run_trigger_set(set: u32) {
     // files (many minutes for a desktop); once at the end is as safe
     let mut vars = env::vars();
     vars.push(String::from("PKGSYSTEM_ENABLE_FSYNC=0"));
-    for (i, (_, cmd)) in TRIGGERS.iter().enumerate() {
-        if set & (1 << i) == 0 { continue; }
+    for (i, (prefix, cmd)) in TRIGGERS.iter().enumerate() {
+        if set & (1 << i) == 0 || !fs::is_dir(&prefix[..prefix.rfind('/').unwrap_or(0)]) { continue; }
         let Some(bin) = tnu::process::find_in_path(cmd[0]) else { continue };
         println!("Processing triggers: {}", cmd.join(" "));
         progress_text(&format!("updating the caches ({})", cmd[0]));
@@ -602,6 +649,8 @@ fn install_inner(names: &[String], yes: bool, reinstall: bool, only_download: bo
         if !inst.contains_key(n) && !repo.iter().any(|r| r == n) && !heads.iter().any(|h| h.name == n) { repo.push(String::from(n)); }
     }
     let plan = match resolve(&repo, &av, &if reinstall { BTreeMap::new() } else { inst.clone() }) { Ok(p) => p, Err(e) => { eprintln!("E: {}", e); return 100; } };
+    let mut plan = plan;
+    if !repo.is_empty() { together(&mut plan, &av, &inst); }
     let plan: Vec<Pkg> = plan.into_iter().filter(|p| (reinstall && names.contains(&p.name)) || inst.get(&p.name).map_or(true, |i| vercmp(&p.version, &i.version) == core::cmp::Ordering::Greater)).collect();
     if plan.is_empty() && local.is_empty() { for n in &repo { if let Some(i) = inst.get(n) { println!("{} is already the newest version ({}).", n, i.version); } } return 0; }
     if !plan.is_empty() {
@@ -650,10 +699,20 @@ fn install_inner(names: &[String], yes: bool, reinstall: bool, only_download: bo
         }
         if local.is_none() && !keep { sys::unlink(&src); }
     }
+    for p in plan.iter().filter(|p| asked.contains(&p.name.as_str()) && !inst.contains_key(&p.name)) { services_of(&p.name); }
     for f in local.drain(..) {
         match install_archive(&f, "local") { Ok(q) => println!("Setting up {} ({}) from {}", q.name, q.version, f), Err(e) => { eprintln!("E: {}: {}", f, e); return 100; } }
     }
     0
+}
+
+/// A service of a package starts only when somebody wants it to: this is how.
+fn services_of(name: &str) {
+    let files = fs::read_to_string(&format!("{}/installed/{}/files", STATE, name)).unwrap_or_default();
+    let v: Vec<&str> = files.lines().filter_map(|f| f.strip_prefix("/usr/lib/systemd/system/").or(f.strip_prefix("/etc/bootd/services/"))?.strip_suffix(".service")).filter(|n| !n.contains('/') && !n.contains('@'))
+        .filter(|n| tnu::units::read("", n, "service").map_or(true, |u| u.has("Install", "WantedBy"))).map(|n| tnu::bootd::short(n)).collect();
+    if v.len() == 1 { println!("To start it now and at every start: sudo bootctl enable --now {}", v[0]); }
+    else if !v.is_empty() { println!("Services of {} (sudo bootctl enable --now NAME starts one): {}", name, v.join(" ")); }
 }
 
 /// A file of the base system that a package replaces waits here, and comes back
@@ -805,6 +864,7 @@ fn main() -> i32 {
     match cmd.as_str() {
         "update" => update(),
         "upgrade" | "full-upgrade" | "dist-upgrade" => {
+            if !rebase::old(&installed()).is_empty() && available().contains_key("glibc") { return rebase::prepare(yes, only_download); }
             let ups = upgradable();
             if ups.is_empty() { println!("0 upgraded, 0 newly installed, 0 to remove."); return 0; }
             for (i, n) in &ups { println!("  {} {} → {}", i.name, i.version, n.version); }
@@ -815,6 +875,7 @@ fn main() -> i32 {
         "open" => match rest.first() { Some(f) => open(f), None => { eprintln!("usage: tpkg open <file.tpkg>"); 2 } },
         "reinstall" => install(rest, yes, true, only_download),
         "triggers" => all_triggers(),
+        "rebase" => rebase::finish(),
         // for setup scripts: is FILE exactly what its package installed?
         "pristine" => match rest.first() { Some(f) => if pristine(f) { 0 } else { 1 }, None => { eprintln!("usage: tpkg pristine <file>"); 2 } },
         "remove" | "purge" | "uninstall" => remove(rest, yes),
@@ -863,6 +924,132 @@ fn main() -> i32 {
         "rebuild-index" => { let n = installed().len(); if !quiet { println!("{} packages installed", n); } 0 }
         _ => { eprintln!("E: invalid operation {}", cmd); usage(); 1 }
     }
+}
+
+/// From one distribution's packages to another's. Until FreeTNU 0.7 they came
+/// from Alpine Linux (musl), since 0.8 from CachyOS (glibc): libraries of the
+/// two have the same names, so all of them change places in one go. FreeTNU's
+/// own programs, tpkg among them, need neither.
+///
+/// First everything new is fetched and verified. What is to be done is written
+/// down (PLAN), and when somebody is at the desktop, whose programs would lose
+/// their libraries under their hands, it waits for the next start. A computer
+/// that is switched off in the middle goes on where it was.
+mod rebase {
+    use super::*;
+    const PLAN: &str = "/var/tpkg/rebase";
+
+    /// The installed packages of the distribution before.
+    pub fn old(inst: &BTreeMap<String, Pkg>) -> Vec<&Pkg> { inst.values().filter(|p| p.origin.starts_with("alpine/")).collect() }
+
+    pub fn prepare(yes: bool, only_download: bool) -> i32 {
+        if !need_root() { return 1; }
+        let (av, inst) = (available(), installed());
+        let new = renamed(&av);
+        let old = old(&inst);
+        // asked for: what somebody named, or what nothing else needs. The rest
+        // comes back by itself where it is needed
+        let needed: tnu::collections::BTreeSet<&str> = inst.values().flat_map(|p| p.depends.iter().map(|d| d.as_str())).collect();
+        let (mut want, mut lost): (Vec<String>, Vec<&str>) = (Vec::new(), Vec::new());
+        for p in &old {
+            let name = new.get(&p.name).cloned().or_else(|| av.get(&p.name).filter(|a| !a.origin.starts_with("alpine/")).map(|a| a.name.clone()));
+            let listed = new.contains_key(&p.name);
+            let dep = needed.contains(p.name.as_str()) || fs::exists(&auto_mark(&p.name));
+            match name { Some(n) if listed || !dep => if !want.contains(&n) { want.push(n) }, None if !dep => lost.push(&p.name), _ => {} }
+        }
+        // what stays may be there in a newer version, with other needs
+        for p in inst.values().filter(|p| !p.origin.starts_with("alpine/")) { if av.contains_key(&p.name) && !want.contains(&p.name) { want.push(p.name.clone()); } }
+        if !want.iter().any(|w| w == "glibc") { want.insert(0, String::from("glibc")); }
+        let stay: BTreeMap<String, Pkg> = inst.iter().filter(|(_, p)| !p.origin.starts_with("alpine/")).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let plan: Vec<Pkg> = match resolve(&want, &av, &stay) { Ok(p) => p, Err(e) => { eprintln!("E: {}", e); return 100; } }.into_iter()
+            .filter(|p| stay.get(&p.name).map_or(true, |i| vercmp(&p.version, &i.version) == core::cmp::Ordering::Greater)).collect();
+        println!("The packages of FreeTNU come from another distribution now: CachyOS, with the C\nlibrary most programs are made for (glibc), in place of Alpine Linux (musl).\n");
+        println!("  {} packages go, {} take their place.", old.len(), plan.len());
+        if !lost.is_empty() { println!("  Not there any more: {}", lost.join(", ")); }
+        println!("  Your files and the settings you changed stay.\n");
+        let total: u64 = plan.iter().map(|p| p.size).sum();
+        println!("Need to get {} of archives.", util::human_size(total));
+        let gone: u64 = old.iter().map(|p| p.disk).sum();
+        let need = (total + plan.iter().map(|p| p.disk).sum::<u64>()).saturating_sub(gone / 2);
+        if let Ok((bs, _, free)) = sys::statfs(STATE) { if bs * free < need { eprintln!("E: not enough free space: {} needed, {} free", util::human_size(need), util::human_size(bs * free)); return 100; } }
+        if !confirm(yes, "Do you want to continue?") { println!("Abort."); return 1; }
+        if let Err(e) = get(&plan) { eprintln!("\x1b[31mE:\x1b[0m {}", e); return 100; }
+        if only_download { return 0; }
+        // three columns: - NAME, or + NAME and whether it was asked for, then its archive
+        let mut t = String::new();
+        for p in &old { t.push_str(&format!("- {}\n", p.name)); }
+        for p in &plan { t.push_str(&format!("+ {} {} {} {} {}\n", p.name, if want.contains(&p.name) { "asked" } else { "auto" }, p.sha256, cache_path(p), p.repo)); }
+        t.push_str("end\n");
+        if let Err(e) = tnu::bootd::put(PLAN, t.as_bytes(), 0o600) { eprintln!("E: {}: {}", PLAN, sys::strerror(e)); return 100; }
+        sys::sync();
+        if tnu::bootd::state("sddm").is_some_and(|(s, _)| s == "running") {
+            println!("\nEverything is there. The packages change places at the \x1b[1mnext start\x1b[0m, before the\ndesktop comes up; it takes a few minutes. Restart when it suits you.");
+            return 0;
+        }
+        finish()
+    }
+
+    fn get(plan: &[Pkg]) -> Result<(), String> {
+        let srcs: BTreeMap<String, Source> = sources().into_iter().map(|s| (s.name.clone(), s)).collect();
+        let mut urls = Vec::new();
+        for p in plan { urls.push(package_url(srcs.get(&p.repo).ok_or_else(|| format!("{}: repository '{}' is no longer configured", p.name, p.repo))?, &p.filename)); }
+        prefetch(plan, &urls);
+        for (i, (p, url)) in plan.iter().zip(&urls).enumerate() {
+            progress("downloading", i + 1, plan.len(), &p.name);
+            // (also what lies on this computer goes through the cache: one place to go on from)
+            match url.strip_prefix("file://") { Some(f) => if !verified(p, &cache_path(p)) { fs::copy_file(f, &cache_path(p)).map_err(|e| format!("{}: {}", f, sys::strerror(e)))?; }, None => download(p, url)? }
+        }
+        Ok(())
+    }
+
+    /// The second half; at the start of the system too (tpkg rebase).
+    pub fn finish() -> i32 {
+        if !need_root() { return 1; }
+        let Ok(t) = fs::read_to_string(PLAN) else { return 0 };
+        if !t.ends_with("end\n") { sys::unlink(PLAN); return 0; }
+        let lines: Vec<Vec<&str>> = t.lines().map(|l| l.split(' ').collect()).collect();
+        // nothing goes before all that comes is there
+        for l in lines.iter().filter(|l| l[0] == "+" && l.len() == 6) {
+            if is_installed(l[1]) && fs::exists(&done(l[1])) { continue; }
+            if !verified(&Pkg { sha256: String::from(l[3]), ..Pkg::default() }, l[4]) { eprintln!("E: {} is missing or damaged; nothing was changed. Run: tpkg upgrade", l[4]); sys::unlink(PLAN); return 100; }
+        }
+        let (gone, new): (Vec<&Vec<&str>>, Vec<&Vec<&str>>) = (lines.iter().filter(|l| l[0] == "-").collect(), lines.iter().filter(|l| l[0] == "+").collect());
+        if new.iter().all(|l| !fs::exists(&done(l[1]))) { auto_snapshot("rebase"); }
+        let all = gone.len() + new.len();
+        for (i, l) in gone.iter().enumerate() {
+            // (one of the new ones may have the name already)
+            let db = format!("{}/installed/{}", STATE, l[1]);
+            if !manifest_origin(&db).starts_with("alpine/") { continue; }
+            print!("\r\x1b[KRemoving {} of {}: {}", i + 1, gone.len(), l[1]); tnu::io::flush();
+            far(i * 30 / all.max(1));
+            // configuration somebody changed stays where it is
+            let mine = changed_conf(l[1]);
+            for f in &mine { println!("\r\x1b[K  {}: changed on this system, kept", f); let _ = fs::append(KEPT, format!("{}\n", f).as_bytes()); }
+            let _ = remove_files_except(l[1], false, &mine);
+            let _ = fs::remove_all(&db);
+        }
+        for (i, l) in new.iter().enumerate() {
+            if fs::exists(&done(l[1])) { continue; }
+            print!("\r\x1b[KInstalling {} of {}: {}", i + 1, new.len(), l[1]); tnu::io::flush();
+            far(30 + i * 70 / new.len().max(1));
+            match install_archive(l[4], l[5]) {
+                Ok(_) => { if l[2] == "auto" { let _ = fs::write(&auto_mark(l[1]), b""); } let _ = fs::write(&done(l[1]), b""); }
+                Err(e) => { eprintln!("\n\x1b[31mE:\x1b[0m {} (it goes on at the next start, or with: tpkg rebase)", e); return 100; }
+            }
+        }
+        println!("\r\x1b[K{} packages are in place.", new.len());
+        // services by the names they have now
+        for (a, b) in SERVICES { for d in ["enabled", "disabled"] { let p = format!("/etc/bootd/{}/{}", d, a); if fs::exists(&p) { sys::unlink(&p); let _ = fs::write(&format!("/etc/bootd/{}/{}", d, b), b""); } } }
+        run_trigger_set(u32::MAX);
+        for l in &new { sys::unlink(&done(l[1])); sys::unlink(l[4]); }
+        sys::unlink(PLAN); sys::unlink(KEPT);
+        sys::sync();
+        0
+    }
+    const SERVICES: [(&str, &str); 11] = [("apache2", "httpd"), ("smbd", "smb"), ("redis", "valkey"), ("crond", "cronie"), ("cupsd", "cups"), ("node-exporter", "prometheus-node-exporter"), ("php-fpm83", "php-fpm"), ("avahi", "avahi-daemon"), ("ftpd", "vsftpd"), ("docker-engine", "docker"), ("postgresql17", "postgresql")];
+    fn done(name: &str) -> String { format!("{}/installed/{}/rebased", STATE, name) }
+    fn far(percent: usize) { let _ = fs::write("/proc/sys/kernel/splash", format!("{}", percent).as_bytes()); }
+    fn manifest_origin(db: &str) -> String { parse_stanzas(&fs::read_to_string(&format!("{}/manifest", db)).unwrap_or_default()).into_iter().next().map(|p| p.origin).unwrap_or_default() }
 }
 
 /// tpkg mirror [DIR]: copy the whole universe repository (signed index and

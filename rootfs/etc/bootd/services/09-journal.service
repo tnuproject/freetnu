@@ -1,0 +1,5 @@
+[Service]
+Description=Journal and system log (tnu-journald)
+Type=simple
+Restart=always
+Exec=/usr/libexec/tnu-journald

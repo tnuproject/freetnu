@@ -1,7 +1,7 @@
 # Server role: database (format: docs/design/editions-contract.md, section 1)
 name=Database (MariaDB)
 description=MySQL-compatible SQL server for applications on this machine; the data directory is created at the first start
-packages=mariadb mariadb-client
+packages=mariadb mariadb-clients
 services=mariadb
 default=no
 size=65

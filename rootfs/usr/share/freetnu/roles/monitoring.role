@@ -2,7 +2,7 @@
 name=Monitoring (Prometheus node exporter)
 description=Publishes processor, memory, disk and network figures of this machine for a Prometheus server
 packages=prometheus-node-exporter
-services=node-exporter
+services=prometheus-node-exporter
 ports=9100/tcp
 default=no
 size=6

@@ -106,6 +106,7 @@ fn name(p: u64) -> Result<String, i64> {
 fn open(at: u64, flags: u32, mode: u32, attr: u64) -> i64 {
     let name = match name(at) { Ok(n) => n, Err(e) => return e };
     let (uid, gid) = creds();
+    if !super::fd_room() { return EMFILE; }
     let q = {
         let dir = root();
         let mut g = dir.inner.lock();

@@ -139,6 +139,7 @@ pub fn dynamic(name: &str, space: u64) -> Option<alloc::sync::Arc<Node>> {
         add("environ", Kind::Proc(ProcFile::PidEnviron(pid)), 0o400);
         add("mem", Kind::Proc(ProcFile::PidMem(pid)), 0o600);
         add("auxv", Kind::Proc(ProcFile::PidAuxv(pid)), 0o400);
+        add("pagemap", Kind::Proc(ProcFile::PidPages(pid)), 0o400);
         add("smaps", Kind::Proc(ProcFile::PidSmaps(pid, false)), 0o400);
         add("smaps_rollup", Kind::Proc(ProcFile::PidSmaps(pid, true)), 0o400);
         add("mounts", Kind::Proc(ProcFile::PidMounts(pid)), 0o444);

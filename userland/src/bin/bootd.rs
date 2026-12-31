@@ -6,6 +6,9 @@
 //! (tnu::bootd). Nothing in the main loop waits for a process: a daemon that
 //! ignores SIGTERM must not stop init from doing its other work.
 //!
+//! The services of packages have units of systemd, which bootd starts too
+//! (tnu::units); they come after its own.
+//!
 //! Unit keys: Description, Exec, Type=simple|oneshot, Restart, User, Enabled,
 //! Foreground, Tty, TimeoutStart (oneshot, default 300 s), TimeoutStop
 //! (default 10 s, then SIGKILL), ReloadSignal (default HUP), LogMax (4M).
@@ -96,13 +99,23 @@ fn load_keymap(k: &str) {
 }
 
 fn load_unit(name: &str) -> Option<Unit> {
-    let mut text = fs::read_to_string(&format!("{}/{}.service", proto::UNITS, name)).ok()?;
+    let mut text = proto::unit_text("", name)?;
     // settings of the administrator (and of FreeTNU for the units of packages):
     // an update of the package replaces the unit, not this
     if let Ok(t) = fs::read_to_string(&format!("/etc/bootd/override/{}", proto::short(name))) { text.push('\n'); text.push_str(&t); }
     let mut u = parse_unit(name, &text);
     u.enabled = proto::is_enabled("", name);
     Some(u)
+}
+
+/// A service of a package, behind those it needs (docker: containerd), which are
+/// started with it.
+fn pull(units: &mut Vec<Unit>, name: &str, deep: u32) {
+    if deep > 8 || units.iter().any(|u| u.name == name) { return; }
+    let Some(mut u) = load_unit(name) else { return };
+    if deep > 0 { u.enabled = true; }
+    for n in tnu::units::read("", name, "service").map(|u| u.needs()).unwrap_or_default() { if n != name { pull(units, &n, deep + 1); } }
+    if !units.iter().any(|u| u.name == name) { units.push(u); }
 }
 
 /// "90", "90s", "5m" in milliseconds
@@ -419,8 +432,11 @@ fn command(units: &mut Vec<Unit>, waits: &mut Vec<Wait>, id: &str, line: &str) {
     };
     if !units.iter().any(|u| u.name == name) {
         // installed after boot (tpkg install nginx ...)
-        let Some(u) = load_unit(&name) else { return reply(id, 1, &format!("{}: cannot read the unit file", name)) };
-        units.push(u);
+        if load_unit(&name).is_none() { return reply(id, 1, &format!("{}: cannot read the unit file", name)); }
+        let had = units.len();
+        pull(units, &name, 0);
+        // what it needs runs before it
+        if matches!(cmd, "start" | "restart") { for u in units[had..].iter_mut().filter(|u| u.name != name) { start(u); } }
         units.sort_by(|a, b| a.name.cmp(&b.name));
     }
     let Some(u) = units.iter_mut().find(|u| u.name == name) else { return };
@@ -552,6 +568,7 @@ fn main() -> i32 {
 
     let mut units: Vec<Unit> = Vec::new();
     for n in proto::unit_names("") { if let Some(u) = load_unit(&n) { units.push(u); } }
+    for n in proto::wanted("") { pull(&mut units, &n, 0); }
     rotate_logs(&units);
     status(INFO, &format!("Loaded {} service units.", units.len()));
 

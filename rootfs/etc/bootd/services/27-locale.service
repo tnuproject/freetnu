@@ -1,0 +1,5 @@
+[Service]
+Description=Languages of programs (locales of the C library)
+Type=simple
+Restart=no
+Exec=/bin/tsh /etc/bootd/scripts/locale.sh

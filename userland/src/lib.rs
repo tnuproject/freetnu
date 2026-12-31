@@ -29,6 +29,7 @@ pub mod sudoers;
 pub mod polkit;
 pub mod kbd;
 pub mod bootd;
+pub mod units;
 pub mod setup;
 pub mod regex;
 pub mod posix;

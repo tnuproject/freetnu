@@ -230,6 +230,8 @@ pub fn create(domain: u16, stype: u32, proto: u32, c: &Creds) -> Result<SocketRe
         (Domain::Inet | Domain::Inet6, SOCK_RAW) => { if !crate::syscall::net::net_capable(crate::proc::cred::CAP_NET_RAW) { return Err(-1); } }
         (Domain::Unix, SOCK_STREAM | SOCK_DGRAM | SOCK_SEQPACKET) if proto <= 1 => {}
         (Domain::Packet, SOCK_RAW | SOCK_DGRAM) => { if !crate::syscall::net::net_capable(crate::proc::cred::CAP_NET_RAW) { return Err(-1); } }
+        // (no audit in this kernel: PAM goes on without it when it is told so)
+        (Domain::Netlink, SOCK_RAW | SOCK_DGRAM) if proto == 9 || proto > 22 => return Err(EPROTONOSUPPORT),
         (Domain::Netlink, SOCK_RAW | SOCK_DGRAM) => {}
         (Domain::Inet | Domain::Inet6 | Domain::Unix, SOCK_STREAM | SOCK_DGRAM) | (Domain::Unix, SOCK_SEQPACKET) => return Err(EPROTONOSUPPORT),
         _ => return Err(-94), // ESOCKTNOSUPPORT

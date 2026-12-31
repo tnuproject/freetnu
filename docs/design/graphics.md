@@ -364,7 +364,7 @@ kernel's drivers (`drivers: simpledrm i915`) and each GPU's `driver=`;
 registry entries `i915`, `amdgpu`, `radeon` name the kernel driver; when the
 kernel reports it bound to the boot display the environment is empty (KWin
 composites with OpenGL through GBM/EGL, Mesa picks iris/radeonsi by PCI id),
-otherwise it is today's software set (`KWIN_COMPOSE=Q
+otherwise it is today's software set (`KWIN_COMPOSE=O2
 LIBGL_ALWAYS_SOFTWARE=1 QT_QUICK_BACKEND=software`). Overrides: `invidio use
 software`, and `gfx=safe` (no driver bound, so software). A driver that is
 bound but whose Mesa driver is not installed also selects software.

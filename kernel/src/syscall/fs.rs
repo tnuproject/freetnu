@@ -202,7 +202,7 @@ pub fn rdev_of(d: Device) -> u64 {
     let (maj, min) = match d {
         Device::Null => (1, 3), Device::Zero => (1, 5), Device::Full => (1, 7), Device::Random => (1, 8), Device::Urandom => (1, 9), Device::Kmsg => (1, 11),
         Device::Tty => (5, 0), Device::Num(n, _) => ((n >> 20) as u64, (n & 0xF_FFFF) as u64),
-        Device::Console => (5, 1), Device::Vt(n) => (4, n as u64 + 1), Device::Fb => (29, 0), Device::Kbd => (10, 150), Device::Tun => (10, 200), Device::Fuse => (10, 229), Device::Uhid => (10, 239), Device::Uinput => (10, 223), Device::Latency => (10, 259), Device::Hidraw(n) => (crate::drivers::hidraw::MAJOR as u64, n as u64), Device::TtyUsb(acm, n) => (if acm { 166 } else { 188 }, n as u64), Device::Rfkill => (10, 242), Device::DmControl => (10, 236), Device::LoopControl => (10, 237),
+        Device::Console => (5, 1), Device::Vt(n) => (4, n as u64 + 1), Device::Fb => (29, 0), Device::Kbd => (10, 150), Device::Tun => (10, 200), Device::Fuse => (10, 229), Device::Uhid => (10, 239), Device::Uinput => (10, 223), Device::Udmabuf => (10, 125), Device::Latency => (10, 259), Device::Hidraw(n) => (crate::drivers::hidraw::MAJOR as u64, n as u64), Device::TtyUsb(acm, n) => (if acm { 166 } else { 188 }, n as u64), Device::Rfkill => (10, 242), Device::DmControl => (10, 236), Device::LoopControl => (10, 237),
         Device::Blk(b) => return crate::drivers::block::rdev(b as usize),
         Device::BootFile(_) | Device::Attr(_) | Device::Efi(_) => return 0,
         Device::Snd(d) => (116, crate::drivers::sound::minor(d) as u64),
@@ -732,6 +732,9 @@ pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, h
     if let Some(Device::Latency) = dev {
         if flags & O_PATH == 0 { return crate::drivers::latency::open(flags & !(O_CREAT | O_EXCL | O_TRUNC)); }
     }
+    if let Some(Device::Udmabuf) = dev {
+        if flags & O_PATH == 0 { return crate::drivers::drm::udmabuf(flags & !(O_CREAT | O_EXCL | O_TRUNC)); }
+    }
     if let Some(Device::Uinput) = dev {
         if flags & O_PATH == 0 { return crate::drivers::evdev::uinput(flags & !(O_CREAT | O_EXCL | O_TRUNC)); }
     }
@@ -978,7 +981,7 @@ fn flagged(write: bool, fd: u64, off: i64, flags: u32, go: impl FnOnce() -> i64)
     if flags & !(1 | DSYNC | SYNC | NOWAIT | APPEND | NOAPPEND | 0x80) != 0 || flags & (APPEND | NOAPPEND) == APPEND | NOAPPEND { return ENOTSUP; }
     if off < -1 { return EINVAL; }
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
-    if off != -1 && !seekable(&f) { return ESPIPE; }
+    if off != -1 && !seekable(&f) && !file::node_of(&f).is_some_and(|n| n.is_dir()) { return ESPIPE; }
     if !file::may(&f, write) { return EBADF; }
     let was = f.lock().flags;
     let now = was & !if flags & NOAPPEND != 0 { O_APPEND } else { 0 } | if flags & APPEND != 0 { O_APPEND } else { 0 } | if flags & NOWAIT != 0 { O_NONBLOCK } else { 0 };

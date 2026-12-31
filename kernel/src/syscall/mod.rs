@@ -174,6 +174,14 @@ pub fn get_fd_path(fd: u64) -> Result<FileRef, i64> {
     proc::with_current(|p| uring::lent_file(&p.uring.lent, fd)).ok_or(EBADF)
 }
 
+/// Is there room for one more descriptor? (Asked before something is made that
+/// would stay behind without one.)
+pub fn fd_room() -> bool {
+    let (files, max) = proc::with_current(|p| (p.files.clone(), p.nofile.0));
+    let g = files.lock();
+    (0..max).any(|i| g.fds.get(i).is_none_or(|f| f.is_none()))
+}
+
 pub fn alloc_fd_from(f: FileRef, cloexec: bool, min: usize) -> i64 {
     let (files, max) = proc::with_current(|p| (p.files.clone(), p.nofile.0));
     let mut g = files.lock();

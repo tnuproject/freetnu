@@ -7,8 +7,8 @@ universev2 (used by CI and by anyone who only wants to build the ISO).
 It reads the signed index from a universev2 checkout in ./universev2 (or
 clones it), checks the Ed25519 signature, and downloads the .tpkg release
 assets for the packages every edition preinstalls, the offline ones (all of them with --all)
-into universev2/out/, where tools/build_rootfs.py expects them.
-FREETNU_ARCH=aarch64 fetches those for 64-bit ARM, into universev2/out-aarch64/.
+into universev2/out-glibc/, where tools/build_rootfs.py expects them.
+FREETNU_ARCH=aarch64 fetches those for 64-bit ARM, into universev2/out-glibc-aarch64/.
 """
 import hashlib, os, shutil, subprocess, sys, urllib.request
 
@@ -26,7 +26,7 @@ OUT = br.UNIVERSE_OUT
 def main():
     if not os.path.isdir(os.path.join(UNI, "dists")):
         subprocess.run(["git", "clone", "--depth", "1", REPO, UNI], check=True)
-    idx_path = os.path.join(UNI, f"dists/stable{br.SUFFIX}/Packages")
+    idx_path = os.path.join(UNI, f"dists/glibc{br.SUFFIX}/Packages")
     text = open(idx_path, "rb").read()
     sig = bytes.fromhex(open(idx_path + ".sig").read().split()[0])
     pub = bytes.fromhex(open(os.path.join(UNI, "keys/universev2.pub")).read().split()[0])

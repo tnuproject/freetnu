@@ -8,11 +8,36 @@ pub fn human_size(b: u64) -> String {
     if i == 0 { alloc::format!("{}{}", b, U[0]) } else if v < 10.0 { alloc::format!("{:.1}{}", v, U[i]) } else { alloc::format!("{:.0}{}", v, U[i]) }
 }
 
-/// Compare package versions number by number (1.10 > 1.9; letters are ignored).
+/// Compare package versions as pacman does: EPOCH:VERSION-RELEASE, piece by
+/// piece, numbers as numbers (1.10 > 1.9) and letters below them (1.0rc1 < 1.0).
 pub fn vercmp(a: &str, b: &str) -> core::cmp::Ordering {
-    let num = |x: &str| -> u64 { let d: String = x.chars().filter(|c| c.is_ascii_digit()).collect(); d.parse().unwrap_or(0) };
-    let split = |v: &str| -> alloc::vec::Vec<u64> { v.split(|c| c == '.' || c == '-' || c == '_').map(num).collect() };
-    split(a).cmp(&split(b))
+    use core::cmp::Ordering::*;
+    let epoch = |v: &str| -> (u64, String) { match v.split_once(':') { Some((e, r)) if e.bytes().all(|c| c.is_ascii_digit()) => (e.parse().unwrap_or(0), r.into()), _ => (0, v.into()) } };
+    let ((ea, a), (eb, b)) = (epoch(a), epoch(b));
+    let parts = |v: &str| -> (String, Option<String>) { match v.rsplit_once('-') { Some((v, r)) => (v.into(), Some(r.into())), None => (v.into(), None) } };
+    let ((va, ra), (vb, rb)) = (parts(&a), parts(&b));
+    ea.cmp(&eb).then_with(|| pieces(&va, &vb)).then_with(|| match (ra, rb) { (Some(x), Some(y)) => pieces(&x, &y), _ => Equal })
+}
+fn pieces(a: &str, b: &str) -> core::cmp::Ordering {
+    use core::cmp::Ordering::*;
+    let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
+    loop {
+        let gap = |s: &[u8]| s.iter().take_while(|c| !c.is_ascii_alphanumeric()).count();
+        let (ga, gb) = (gap(a), gap(b));
+        a = &a[ga..]; b = &b[gb..];
+        if a.is_empty() || b.is_empty() { break; }
+        if ga != gb { return ga.cmp(&gb); }
+        let digits = a[0].is_ascii_digit();
+        let run = |s: &[u8]| s.iter().take_while(|c| if digits { c.is_ascii_digit() } else { c.is_ascii_alphabetic() }).count();
+        let (na, nb) = (run(a), run(b));
+        if nb == 0 { return if digits { Greater } else { Less }; }
+        let (mut x, mut y) = (&a[..na], &b[..nb]);
+        if digits { while x.first() == Some(&b'0') { x = &x[1..]; } while y.first() == Some(&b'0') { y = &y[1..]; } if x.len() != y.len() { return x.len().cmp(&y.len()); } }
+        match x.cmp(y) { Equal => {} o => return o }
+        a = &a[na..]; b = &b[nb..];
+    }
+    // what goes on with letters is the older one (1.0 is newer than 1.0rc1)
+    match (a.first(), b.first()) { (None, None) => Equal, (None, Some(c)) => if c.is_ascii_alphabetic() { Greater } else { Less }, (Some(c), _) => if c.is_ascii_alphabetic() { Less } else { Greater } }
 }
 
 pub fn mode_string(mode: u32) -> String {

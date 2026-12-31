@@ -316,7 +316,11 @@ pub fn sys_ptrace(req: u64, pid: u32, addr: u64, data: u64) -> i64 {
         if p.tgid == me || p.tgid == 0 || p.kthread || p.trace.is_some() || matches!(p.state, State::Zombie(_)) { return EPERM; }
         let seize = req == 0x4206;
         p.trace = Some(Trace::new(me, if seize { data as u32 } else { 0 }, seize));
-        if !seize { signal::send_info(&mut procs, pid, Info::new(SIGSTOP, signal::SI_USER)); }
+        if !seize && p.stop != 0 && p.on_cpu == 0 {
+            // it stands still already, and belongs to its tracer from now on
+            halt(&mut procs, pid, status(SIGSTOP, 0), Stop::Signal, 0, Info::new(SIGSTOP, signal::SI_USER));
+            if let Some(p) = procs.get_mut(&pid) { p.stop = 0; }
+        } else if !seize { signal::send_info(&mut procs, pid, Info::new(SIGSTOP, signal::SI_USER)); }
         return 0;
     }
     let ns = view();

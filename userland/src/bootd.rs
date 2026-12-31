@@ -32,11 +32,27 @@ pub fn find_unit(root: &str, arg: &str) -> Option<String> {
     if arg.is_empty() || arg.contains('/') { return None; }
     let names = unit_names(root);
     names.iter().find(|n| *n == arg).or_else(|| names.iter().find(|n| short(n) == arg)).cloned()
+        // a service of a package, by systemd's unit of it (nginx.service)
+        .or_else(|| crate::units::find(root, arg, "service").map(|_| arg.to_string()))
+}
+
+/// What a unit file says, bootd's own or systemd's in its words.
+pub fn unit_text(root: &str, name: &str) -> Option<String> {
+    fs::read_to_string(&format!("{}{}/{}.service", root, UNITS, name)).ok().or_else(|| crate::units::native(root, name))
+}
+
+/// The services of packages somebody wants at the start.
+pub fn wanted(root: &str) -> Vec<String> {
+    let own = unit_names(root);
+    let mut v: Vec<String> = fs::read_dir(&format!("{}/etc/bootd/enabled", root)).unwrap_or_default().into_iter().map(|e| e.name)
+        .filter(|n| !own.iter().any(|o| o == n || short(o) == n) && crate::units::find(root, n, "service").is_some()).collect();
+    v.sort();
+    v
 }
 
 /// One `Key=value` of a unit file.
 pub fn unit_key(root: &str, name: &str, key: &str) -> Option<String> {
-    let text = fs::read_to_string(&format!("{}{}/{}.service", root, UNITS, name)).ok()?;
+    let text = unit_text(root, name)?;
     text.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim() == key).last().map(|(_, v)| v.trim().to_string())
 }
 

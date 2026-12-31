@@ -1,8 +1,8 @@
 # Server role: files (format: docs/design/editions-contract.md, section 1)
 name=File sharing (Samba)
 description=Folders for Windows, macOS and Linux computers in the local network: the home directories and /srv/share
-packages=samba-server samba-common-tools
-services=smbd
+packages=samba
+services=smb
 ports=445/tcp
 default=no
 size=16

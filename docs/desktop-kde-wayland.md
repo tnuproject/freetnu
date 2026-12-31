@@ -45,7 +45,7 @@ the packages).
 |---|---|
 | Display | `/dev/dri/card0`: a KMS driver over the boot framebuffer (dumb buffers, page flips, PRIME export/import) |
 | Display | with a driver for the graphics chip, that driver's `/dev/dri/card0`; KWin and programs then draw with it through Mesa |
-| Without one | KWin with QPainter compositing (`KWIN_COMPOSE=Q`), Mesa llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`), QtQuick's software renderer. `invidio boot` decides which |
+| Without one | KWin with OpenGL compositing on the processor (`KWIN_COMPOSE=O2`), Mesa llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`), QtQuick's software renderer. `invidio boot` decides which |
 | Seat, devices | `tnu-logind`: the subset of `org.freedesktop.login1` that KWin and SDDM use (TakeControl, TakeDevice, sessions, seats, power off and reboot) |
 | D-Bus | `dbus-daemon --system`, started by bootd |
 | Power | `tnu-upowerd`: UPower and power-profiles-daemon |

@@ -1,15 +1,13 @@
 # tnu-setup runs this as root: `add` (again at every change) or `remove`
 [ "$1" = "remove" ] && exit 0
-C=/usr/share/freetnu/conf
-mkdir -p /var/www/localhost/htdocs /var/log/apache2 || exit 1
-[ -e /etc/apache2/conf.d/freetnu.conf ] || cp $C/apache-freetnu.conf /etc/apache2/conf.d/freetnu.conf || exit 1
-# ssl.conf wants a certificate at the start: one signed by itself, until
-# certbot gets a real one
-if [ ! -s /etc/ssl/apache2/server.pem ]; then
-    mkdir -p /etc/ssl/apache2 || exit 1
-    touch /etc/ssl/apache2/server.key && chmod 600 /etc/ssl/apache2/server.key || exit 1
-    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=$(hostname)" -keyout /etc/ssl/apache2/server.key -out /etc/ssl/apache2/server.pem 2> /var/log/apache2/certificate.log || exit 1
+mkdir -p /etc/httpd/conf.d /srv/http /var/log/httpd || exit 1
+grep -q 'conf.d/\*.conf' /etc/httpd/conf/httpd.conf || printf '\nIncludeOptional conf.d/*.conf\n' >> /etc/httpd/conf/httpd.conf
+[ -e /etc/httpd/conf.d/freetnu.conf ] || cp /usr/share/freetnu/conf/apache-freetnu.conf /etc/httpd/conf.d/freetnu.conf || exit 1
+# TLS wants a certificate at the start: one signed by itself, until certbot
+# gets a real one
+if [ ! -s /etc/httpd/conf/server.crt ]; then
+    touch /etc/httpd/conf/server.key && chmod 600 /etc/httpd/conf/server.key || exit 1
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=$(hostname)" -keyout /etc/httpd/conf/server.key -out /etc/httpd/conf/server.crt 2> /var/log/httpd/certificate.log || exit 1
 fi
-tpkg pristine /etc/logrotate.d/apache2 && cp $C/logrotate-apache2 /etc/logrotate.d/apache2
-bootctl is-active apache2 >/dev/null 2>&1 && bootctl reload apache2
+bootctl is-active httpd >/dev/null 2>&1 && bootctl reload httpd
 exit 0
