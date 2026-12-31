@@ -267,7 +267,7 @@ pub fn dispatch(tf: &mut TrapFrame) {
         tf.set_ret(r as u64);
     } else {
         match crate::seccomp::check(tf.nr_seen() as u32, crate::seccomp::ARCH_64, tf.rip, tf.args_seen()) {
-            None => dispatch_inner(tf),
+            None => { dispatch_inner(tf); if crate::fs::owner::WATCHED.load(core::sync::atomic::Ordering::Relaxed) != 0 { crate::fs::owner::look(); } }
             Some(r) => tf.set_ret(r as u64),
         }
     }
@@ -291,7 +291,7 @@ fn descriptors(n: u64) -> u32 {
         // mq_*, inotify, the *at family
         | 242..=245 | 254 | 255 | 257..=263 | 267..=269 | 280 | 281 | 285..=289
         // vmsplice, sync_file_range, preadv, pwritev, accept4..., syncfs, setns
-        | 277 | 278 | 295 | 296 | 299 | 300 | 301 | 303 | 306..=308
+        | 277 | 278 | 295 | 296 | 299 | 301 | 303 | 304 | 306..=308
         // execveat, preadv2, pwritev2, statx, pidfd_send_signal, close_range, openat2...
         | 322 | 426 | 427 | 327 | 328 | 332 | 424 | 428 | 431..=434 | 437..=440 | 441 | 442 | 448 | 451 | 452 | 463..=466 => 1,
         9 => 1 << 4,                            // mmap
@@ -312,7 +312,7 @@ fn route(tf: &mut TrapFrame, n: u64, [a, b, c, d, e, f]: [u64; 6]) -> i64 {
         | 268 | 269 | 270 | 271 | 277 | 280 | 281 | 284 | 285 | 290 | 291 | 292 | 293 | 295 | 296 | 306 | 316 | 326 | 327 | 328 | 332 | 333 | 428..=433 | 439 | 441 | 442 => fs::dispatch(tf, n, a, b, c, d, e, f),
         9 | 10 | 11 | 12 | 25 | 26 | 27 | 28 | 149 | 150 | 151 | 152 => mem::dispatch(tf, n, a, b, c, d, e, f),
         41..=55 | 288 | 299 | 307 => net::dispatch(tf, n, a, b, c, d, e, f),
-        253 | 254 | 255 | 282 | 283 | 286 | 287 | 289 | 294 | 319 => anon::dispatch(tf, n, a, b, c, d),
+        253 | 254 | 255 | 282 | 283 | 286 | 287 | 289 | 294 | 300 | 301 | 319 => anon::dispatch(tf, n, a, b, c, d, e),
         29 | 30 | 31 | 64..=71 | 220 => ipc::dispatch(tf, n, a, b, c, d, e),
         240..=245 => mq::dispatch(tf, n, a, b, c, d, e),
         425 => uring::setup(a as u32, b),

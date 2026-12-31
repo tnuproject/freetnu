@@ -258,7 +258,7 @@ impl Reader for Iso {
         // (what is a directory is decided by the entry, whatever the mode says)
         let mode = if e.dir { mode & !S_IFMT | S_IFDIR } else if mode & S_IFMT == S_IFDIR { mode & !S_IFMT | S_IFREG } else { mode };
         let size = match mode & S_IFMT { S_IFREG => self.pieces(id)?.1, S_IFLNK => e.rock.link.len() as u64, _ => 0 };
-        Ok(Meta { mode, uid, gid, size, t: Times::secs(e.time), links: links.clamp(1, 65000) as u16, xattr: false })
+        Ok(Meta { mode, uid, gid, size, t: Times::secs(e.time), links: links.clamp(1, 65000) as u16, xattr: false, fl: 0 })
     }
 
     fn read_dir(&mut self, id: Id) -> R<Vec<(String, Id, u8)>> {

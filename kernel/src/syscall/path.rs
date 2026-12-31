@@ -174,6 +174,7 @@ impl At {
     pub fn node_w(&mut self, empty: bool) -> Result<Arc<Node>, i64> {
         let n = self.node()?;
         self.check_rw()?;
+        vfs::fixed(&n, vfs::FL_IMMUTABLE)?;
         let Some(m) = self.mnt().filter(|m| m.is_overlay()) else { return Ok(n) };
         // (a file mounted by itself is an entry of no directory here)
         let entry = if Arc::ptr_eq(&n, &m.node) { None } else { match &self.pos {
@@ -213,6 +214,7 @@ impl At {
     /// `f` was opened here.
     pub fn opened(self, f: &FileRef) {
         let mut g = f.lock();
+        g.from = match &self.pos { Some((p, _)) => p.chain.len().checked_sub(2).map(|i| p.chain[i].1.node.clone()), None => self.dir.as_ref().map(|d| d.0.node.clone()) };
         if let Some((p, _)) = self.pos { return g.place(Arc::new(p)); }
         g.dir = self.dir.filter(|_| self.mnt.as_ref().is_some_and(|m| m.is_overlay()));
         g.mnt = self.mnt;
@@ -230,7 +232,7 @@ impl At {
     }
 
     /// The directory it is an entry of, and its name there.
-    fn entry(&self) -> Result<(Arc<Node>, String), i64> {
+    pub fn entry(&self) -> Result<(Arc<Node>, String), i64> {
         match &self.pos {
             None => {
                 let (dir, name) = self.dir.as_ref().filter(|_| !self.dotted || self.node.is_none()).ok_or(EBUSY)?;
@@ -251,6 +253,7 @@ impl At {
         let (dir, name) = self.entry()?;
         if !dir.is_dir() { return Err(ENOTDIR); }
         self.check_rw()?;
+        vfs::fixed(&dir, vfs::FL_IMMUTABLE)?;
         writable(&dir)?;
         Ok((dir, name))
     }
@@ -261,7 +264,9 @@ impl At {
         let (dir, name) = self.entry()?;
         if self.mnt().is_some_and(|m| Arc::ptr_eq(&node, &m.node)) || mount::is_graft(&dir, &name) { return Err(EBUSY); }
         self.check_rw()?;
+        vfs::fixed(&dir, vfs::FL_IMMUTABLE | vfs::FL_APPEND)?;
         writable(&dir)?;
+        vfs::fixed(&node, vfs::FL_IMMUTABLE | vfs::FL_APPEND)?;
         // in a sticky directory (/tmp) only one's own
         let (mode, duid) = { let g = dir.inner.lock(); (g.mode, g.uid) };
         if mode & 0o1000 != 0 {

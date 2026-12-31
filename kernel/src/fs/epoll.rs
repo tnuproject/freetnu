@@ -152,7 +152,11 @@ fn sink(f: &FileRef, n: u32) {
 /// Regular files and directories are always ready; Linux refuses them and
 /// event loops rely on that to fall back to plain reads.
 fn pollable(f: &FileRef) -> bool {
-    match &f.lock().kind {
+    let g = f.lock();
+    match &g.kind {
+        FileKind::Dev(d) => d.waits(),
+        // (what has no text but the one of a task cannot get another one)
+        FileKind::Snapshot(_) => g.mnt_event.is_some() || !g.path.starts_with("/proc/") || g.path.starts_with("/proc/sys/") || g.path.starts_with("/proc/pressure/") || matches!(&g.path[..], "/proc/swaps" | "/proc/kmsg" | "/proc/mdstat" | "/proc/bus/input/devices"),
         FileKind::Node(n) => !matches!(n.inner.lock().kind, Kind::File(_) | Kind::Shm(_) | Kind::Dir(_) | Kind::Dev(Device::Null | Device::Zero | Device::Full | Device::Blk(_))),
         _ => true,
     }

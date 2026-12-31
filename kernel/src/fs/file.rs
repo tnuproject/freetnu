@@ -53,8 +53,12 @@ pub struct Pipe {
     pub own: (u32, u32, u32),
     /// how much it takes (F_SETPIPE_SZ)
     pub cap: usize,
+    /// How often something came into it, and how often there was room again
+    /// after it was full (edge-triggered epoll).
+    pub came: u64,
+    pub room: u64,
 }
-impl Pipe { pub fn new() -> Pipe { Pipe { buf: VecDeque::new(), readers: 0, writers: 0, opened: [0; 2], own: (0, 0, 0o600), cap: PIPE_CAP } } }
+impl Pipe { pub fn new() -> Pipe { Pipe { buf: VecDeque::new(), readers: 0, writers: 0, opened: [0; 2], own: (0, 0, 0o600), cap: PIPE_CAP, came: 0, room: 0 } } }
 
 pub type PipeRef = Arc<Mutex<Pipe>>;
 
@@ -74,7 +78,7 @@ pub enum FileKind {
     Epoll(super::epoll::EpollRef),
     TimerFd(Arc<Mutex<super::anonfd::TimerFd>>),
     SignalFd(Arc<Mutex<super::anonfd::SigFd>>),
-    Inotify(Arc<Mutex<super::anonfd::Inotify>>),
+    Inotify(super::notify::GroupRef),
     /// a driver's object: dma-buf, sync_file (fs::devfile)
     Dev(Arc<dyn super::devfile::DevFile>),
     /// /proc/PID/mem: what the program was when this was opened. Weak: an
@@ -98,6 +102,15 @@ pub struct OpenFile {
     /// too, but others may give that name to something else.
     pub mnt: Option<Arc<Mnt>>,
     pub dir: Option<(Loc, String)>,
+    /// The directory it was opened in, for those who watch that.
+    pub from: Option<Arc<Node>>,
+    /// Opened by fanotify: nobody is told what is done with it.
+    pub quiet: bool,
+    /// Its opening was told, and so its end will be.
+    pub told_open: bool,
+    /// Who gets a signal about it, and the marks of F_NOTIFY.
+    pub owner: Option<alloc::boxed::Box<super::owner::Owner>>,
+    pub told: Option<super::notify::GroupRef>,
     /// uid_map, gid_map, setgroups: written with the opener's rights
     pub map: Option<alloc::boxed::Box<crate::proc::cred::MapFile>>,
     /// Edge-triggered epoll: reads that took data or found none, and writes
@@ -143,6 +156,12 @@ fn count(kind: &FileKind, flags: u32, on: bool) {
 impl Drop for OpenFile {
     fn drop(&mut self) {
         count(&self.kind, self.flags, false);
+        if let Some(w) = self.what() { if self.told_open { super::notify::file(if self.writes() { super::notify::CLOSE_WRITE } else { super::notify::CLOSE_NOWRITE }, w); } }
+        if let FileKind::Node(n) = &self.kind {
+            let w = n.watch.load(core::sync::atomic::Ordering::Relaxed);
+            if w & super::notify::LEASED != 0 { super::owner::closed(); }
+            if w != 0 && self.flags & O_PATH == 0 { super::notify::ended(n); }
+        }
         OPEN.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
         if let (Some(at), true) = (&self.at, self.writes()) { at.last().mnt.writers.fetch_sub(1, core::sync::atomic::Ordering::Relaxed); }
         // (it only named the pipe or the device, and is not counted there)
@@ -179,7 +198,7 @@ impl Drop for OpenFile {
 pub fn new_file(kind: FileKind, flags: u32, path: &str) -> FileRef {
     OPEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     count(&kind, flags, true);
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path: String::from(path), at: None, mnt: None, dir: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None, of_space: alloc::sync::Weak::new(), fifo: None }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path: String::from(path), at: None, mnt: None, dir: None, from: None, quiet: false, told_open: false, owner: None, told: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None, of_space: alloc::sync::Weak::new(), fifo: None }))
 }
 
 /// Open the FIFO `node`; the number is how often its other side was opened
@@ -229,7 +248,10 @@ pub fn reopen_pipe(p: PipeRef, fifo: Option<(Arc<Node>, u64)>, flags: u32) -> Fi
 
 pub fn new_pipe() -> (FileRef, FileRef) {
     let (uid, gid) = crate::proc::with_current(|p| (p.uid, p.gid));
-    let p = Arc::new(Mutex::new(Pipe { readers: 1, writers: 1, own: (uid, gid, 0o600), ..Pipe::new() }));
+    // (not more than an ordinary user may ask for)
+    let most = crate::sysctl::knobs::PIPE_MAX.get().max(4096) as usize;
+    let cap = if most < PIPE_CAP && !crate::proc::cred::capable(crate::proc::cred::CAP_SYS_RESOURCE) { most } else { PIPE_CAP };
+    let p = Arc::new(Mutex::new(Pipe { readers: 1, writers: 1, own: (uid, gid, 0o600), cap, ..Pipe::new() }));
     let r = new_file(FileKind::PipeRead(p.clone()), O_RDONLY, "pipe:");
     let w = new_file(FileKind::PipeWrite(p), O_WRONLY, "pipe:");
     (r, w)
@@ -269,6 +291,8 @@ pub fn may(f: &FileRef, write: bool) -> bool {
 /// that forgets to ask changes nothing.)
 pub fn read(f: &FileRef, buf: &mut [u8]) -> Io {
     if !may(f, false) { return Io::Done(-9); }
+    let asked = super::notify::Kept::new(super::notify::ACCESS_PERM, &f.lock());
+    if let Some(Err(b)) = asked.map(|k| super::notify::permission(super::notify::ACCESS_PERM, k.what())) { return b.map_or(Io::Done(-1), Io::Block); }
     if let Some(n) = super::fuse::of(f) {
         // (it sleeps until the data is there: the place it goes to is looked at anew)
         let (at, off) = ((buf.as_mut_ptr() as u64, buf.len()), f.lock().offset);
@@ -287,7 +311,12 @@ pub fn read(f: &FileRef, buf: &mut [u8]) -> Io {
         f.lock().kind = FileKind::Snapshot(text);
     }
     let r = read_file(f, buf);
-    if !matches!(r, Io::Done(0)) { let mut g = f.lock(); g.rd_seq += 1; if let (Io::Done(1..), FileKind::Node(n)) = (&r, &g.kind) { accessed(n, g.flags, g.mount_flags()); } }
+    let mut seen = None;
+    if !matches!(r, Io::Done(0)) { let mut g = f.lock(); g.rd_seq += 1; if let Io::Done(1..) = &r {
+        if let FileKind::Node(n) = &g.kind { accessed(n, g.flags, g.mount_flags()); }
+        seen = super::notify::Kept::new(super::notify::ACCESS, &g);
+    } }
+    if let Some(k) = seen { super::notify::file(super::notify::ACCESS, k.what()); }
     r
 }
 
@@ -317,7 +346,13 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                 else { (would_block(flags, crate::proc::Block::PipeRead(p.clone())), 0) }
             } else {
                 let n = buf.len().min(pp.buf.len());
-                for (i, c) in pp.buf.drain(..n).enumerate() { buf[i] = c; }
+                let full = pp.buf.len() >= pp.cap;
+                let (a, b) = pp.buf.as_slices();
+                let k = n.min(a.len());
+                buf[..k].copy_from_slice(&a[..k]);
+                buf[k..n].copy_from_slice(&b[..n - k]);
+                if n == pp.buf.len() { pp.buf.clear(); } else { pp.buf.drain(..n); }
+                if full && pp.buf.len() < pp.cap { pp.room += 1; }
                 (Io::Done(n as i64), 0)
             }
         }
@@ -388,19 +423,8 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
             (Io::Done(128), 0)
         }
         FileKind::Inotify(i) => {
-            let mut g = i.lock();
-            if g.queue.is_empty() { drop(g); drop(of); return would_block(flags, crate::proc::Block::Files(alloc::vec![(f.clone(), POLLIN)], 0)); }
-            // whole events only
-            let mut n = 0;
-            while n + 16 <= g.queue.len() {
-                let len = u32::from_le_bytes(g.queue[n + 12..n + 16].try_into().unwrap()) as usize;
-                if n + 16 + len > buf.len() { break; }
-                n += 16 + len;
-            }
-            if n == 0 { return Io::Done(-22); }
-            buf[..n].copy_from_slice(&g.queue[..n]);
-            g.queue.drain(..n);
-            (Io::Done(n as i64), 0)
+            if i.lock().is_empty() { drop(of); return would_block(flags, crate::proc::Block::Files(alloc::vec![(f.clone(), POLLIN)], 0)); }
+            (Io::Done(super::notify::read_inotify(i, buf)), 0)
         }
         FileKind::EventFd(e) => {
             if buf.len() < 8 { return Io::Done(-22); }
@@ -537,6 +561,7 @@ pub fn write(f: &FileRef, data: &[u8]) -> Io {
     if !matches!(r, Io::Done(n) if n == data.len() as i64) { f.lock().wr_seq += 1; }
     // the disk writes it later, but it is this program that wants it written
     if let Io::Done(n) = r {
+        if n > 0 { super::notify::of(super::notify::MODIFY, f); }
         if n > 0 && crate::arch::smp::this().group != 0 {
             if let Some(d) = node_of(f).and_then(|n| super::diskroot::device_of(&n)) { crate::cgroup::io(d, true, n as u64); }
         }
@@ -591,6 +616,7 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
                 else {
                     let n = if flags & O_NONBLOCK != 0 { space.min(data.len()) } else { data.len() };
                     pp.buf.extend(&data[..n]);
+                    pp.came += 1;
                     (Io::Done(n as i64), None)
                 }
             }
@@ -768,7 +794,7 @@ pub fn poll(f: &FileRef) -> u16 {
         FileKind::TimerFd(t) => if t.lock().ready() { POLLIN } else { 0 },
         FileKind::Dev(d) => { let d = d.clone(); drop(of); d.poll() }
         FileKind::SignalFd(s) => { let g = s.lock(); if g.pending & g.mask != 0 { POLLIN } else { 0 } }
-        FileKind::Inotify(i) => if i.lock().queue.is_empty() { 0 } else { POLLIN },
+        FileKind::Inotify(i) => if i.lock().is_empty() { 0 } else { POLLIN },
         FileKind::Epoll(e) => {
             let e = e.clone();
             drop(of);
@@ -876,15 +902,15 @@ pub fn edge(f: &FileRef) -> (u64, u64) {
     let of = f.lock();
     let (rd, wr) = (of.rd_seq, of.wr_seq);
     let (i, o) = match &of.kind {
-        FileKind::PipeRead(p) => { let g = p.lock(); (fold(&[g.buf.len() as u64, (g.writers == 0) as u64]), 0) }
-        FileKind::PipeWrite(p) => (0, (p.lock().readers == 0) as u64),
-        FileKind::PipeBoth(p) => (p.lock().buf.len() as u64, 0),
+        FileKind::PipeRead(p) => { let g = p.lock(); return (fold(&[g.came, (g.writers == 0) as u64]), 0) }
+        FileKind::PipeWrite(p) => { let g = p.lock(); return (0, fold(&[g.room, (g.readers == 0) as u64])) }
+        FileKind::PipeBoth(p) => { let g = p.lock(); return (g.came, g.room) }
         FileKind::Socket(s) => { let s = s.clone(); drop(of); crate::net::socket::edge(&s) }
         FileKind::EventFd(e) => (e.lock().writes, 0),
         FileKind::TimerFd(t) => (t.lock().edge(), 0),
         FileKind::Dev(d) => { let d = d.clone(); drop(of); (d.edge(), 0) }
         FileKind::SignalFd(s) => (s.lock().pending, 0),
-        FileKind::Inotify(i) => (i.lock().queue.len() as u64, 0),
+        FileKind::Inotify(i) => (i.lock().count(), 0),
         FileKind::Epoll(e) => { let e = e.clone(); drop(of); let v = e.lock().edge(); (v, 0) }
         FileKind::Snapshot(_) => (if of.mnt_event.is_some() { super::vfs::mount_event() } else { 0 }, 0),
         FileKind::Node(_) | FileKind::Mem(_) => (0, 0),
@@ -923,7 +949,7 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
     OPEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     count(&kind, flags, true);
     let mnt_event = (proc_kind.is_some() && (path.ends_with("/mounts") || path.ends_with("/mountinfo"))).then(super::vfs::mount_event);
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at: None, mnt: None, dir: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, of_space: proc_kind.and_then(|p| p.private()).map(space_of).unwrap_or_default(), proc_src: proc_kind.filter(|p| !matches!(p, vfs::ProcFile::PidMem(_))).map(|p| (p, space)), fifo: None }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at: None, mnt: None, dir: None, from: None, quiet: false, told_open: false, owner: None, told: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, of_space: proc_kind.and_then(|p| p.private()).map(space_of).unwrap_or_default(), proc_src: proc_kind.filter(|p| !matches!(p, vfs::ProcFile::PidMem(_))).map(|p| (p, space)), fifo: None }))
 }
 
 pub fn is_tty(f: &FileRef) -> bool {

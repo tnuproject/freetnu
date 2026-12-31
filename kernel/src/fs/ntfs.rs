@@ -1755,7 +1755,7 @@ impl DiskFs for Ntfs {
         };
         let size = if mode & S_IFMT == S_IFREG { f.get(DATA, &[]).map_or(0, |a| a.size()) } else { 0 };
         let links = if f.is_dir() { 2 } else { f.names().clamp(1, 65000) as u16 };
-        Ok(Meta { mode, uid: self.own.uid, gid: self.own.gid, size, t: Times { b: unix_time(le64(s, 0)), m: unix_time(le64(s, 8)), c: unix_time(le64(s, 16)), a: unix_time(le64(s, 24)) }, links, xattr: f.attrs.iter().any(|a| a.typ == DATA && !a.name.is_empty()) })
+        Ok(Meta { mode, uid: self.own.uid, gid: self.own.gid, size, t: Times { b: unix_time(le64(s, 0)), m: unix_time(le64(s, 8)), c: unix_time(le64(s, 16)), a: unix_time(le64(s, 24)) }, links, xattr: f.attrs.iter().any(|a| a.typ == DATA && !a.name.is_empty()), fl: 0 })
     }
 
     fn read_dir(&mut self, ino: u32) -> R<Vec<(String, u32, u8)>> {

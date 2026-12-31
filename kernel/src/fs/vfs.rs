@@ -1,6 +1,7 @@
 //! In-memory VFS (the live system's root filesystem). Nodes are reference
 //! counted so hard links are simply the same node in several directories.
 use super::mount::{self, Loc, Mnt};
+use super::notify;
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::sync::{Arc, Weak};
@@ -136,11 +137,23 @@ pub struct Inner {
     pub xattrs: Vec<(String, Vec<u8>)>,
     pub xa_disk: bool,
     pub xa_dirty: bool,
+    /// chattr: FS_*_FL (`fixed`), and FL_NEW when the disk has others.
+    pub fl: u32,
     /// The node this is, and whether it stands in the list of changed nodes
     /// (fs::diskroot::changed).
     me: Weak<Node>,
     pub listed: bool,
 }
+
+pub const FL_IMMUTABLE: u32 = 0x10;
+pub const FL_APPEND: u32 = 0x20;
+pub const FL_NOATIME: u32 = 0x80;
+/// What programs may set (the others describe how it lies on the disk).
+pub const FL_USER: u32 = 0x3_c0ff;
+pub const FL_NEW: u32 = 1 << 31;
+
+/// Nothing of it may be changed (`FL_IMMUTABLE`), or only added (`FL_APPEND`).
+pub fn fixed(n: &Node, how: u32) -> Result<(), i64> { if n.inner.lock().fl & how != 0 { Err(-1) } else { Ok(()) } }
 
 /// `dirty_from` value of a node whose data is saved.
 pub const CLEAN: usize = usize::MAX;
@@ -180,6 +193,8 @@ pub struct Node {
     pub ino: u64,
     /// Open files of it: for writing, and all (fs::file counts them).
     pub open: [AtomicU32; 2],
+    /// What somebody wants to be told of it (fs::notify).
+    pub watch: AtomicU32,
     pub inner: Mutex<Inner>,
     /// An overlay has shown it, a file of a lower directory: it is changed by
     /// its name in that directory, and by no other way.
@@ -216,11 +231,11 @@ impl Node {
     pub fn new(kind: Kind, mode: u32, uid: u32, gid: u32) -> Arc<Node> { Node::numbered(NEXT_INO.fetch_add(1, Ordering::Relaxed), kind, mode, uid, gid) }
     fn numbered(ino: u64, kind: Kind, mode: u32, uid: u32, gid: u32) -> Arc<Node> {
         Arc::new_cyclic(|me| Node {
-            open: [AtomicU32::new(0), AtomicU32::new(0)],
+            open: [AtomicU32::new(0), AtomicU32::new(0)], watch: AtomicU32::new(0),
             lower: AtomicBool::new(false),
             mounts: AtomicBool::new(false),
             ino,
-            inner: Mutex::new(Inner { kind, mode, uid, gid, t: Times::at(stamp()), nlink: 1, ver: NEXT_VER.fetch_add(1, Ordering::Relaxed), dirty_from: 0,
+            inner: Mutex::new(Inner { fl: 0, kind, mode, uid, gid, t: Times::at(stamp()), nlink: 1, ver: NEXT_VER.fetch_add(1, Ordering::Relaxed), dirty_from: 0,
                 on_disk: false, loaded: true, disk: 0, number: 0, disk_size: 0, saved_ver: 0, img: 0, vol: 0,
                 xattrs: Vec::new(), xa_disk: false, xa_dirty: false, me: me.clone(), listed: false }),
         })
@@ -538,6 +553,7 @@ pub fn follow(at: Loc, path: &str, follow: bool, search: Search) -> Result<Optio
 /// can make files (/tmp) only its own links and those of the directory's owner:
 /// others put them there to have files changed that they cannot change.
 pub fn trusted(dir: &Node, link: &Node) -> bool {
+    if crate::sysctl::knobs::PROTECTED_SYMLINKS.get() == 0 { return true; }
     let owner = { let g = dir.inner.lock(); if g.mode & 0o1002 != 0o1002 { return true; } g.uid };
     let by = link.inner.lock().uid;
     by == owner || by == crate::proc::with_current(|p| p.uid)
@@ -627,7 +643,7 @@ pub fn create_in(dir: &Arc<Node>, name: &str, kind: Kind, mode: u32, uid: u32, g
     if let Some(r) = crate::cgroup::make(dir, name, &kind, uid, gid) { return r; }
     if let Some(r) = crate::drivers::efi::make(dir, name, &kind) { return r; }
     if let Some(r) = crate::syscall::mq::make(dir, name, &kind, mode, uid, gid) { return r; }
-    if super::fuse::holds(dir) { return super::fuse::create(dir, name, kind, mode).inspect(|n| crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_CREATE | if n.is_dir() { crate::fs::anonfd::IN_ISDIR } else { 0 })); }
+    if super::fuse::holds(dir) { return super::fuse::create(dir, name, kind, mode).inspect(|n| notify::entry(notify::CREATE, dir, name, n, 0)); }
     ensure_dir(dir);
     let kind = match kind {
         Kind::File(d) if dir.ino == SHM_DIR_INO.load(Ordering::Relaxed) => match crate::mm::shm::ShmObj::from_bytes(&d) {
@@ -637,7 +653,7 @@ pub fn create_in(dir: &Arc<Node>, name: &str, kind: Kind, mode: u32, uid: u32, g
         k => k,
     };
     let dvol = dir.inner.lock().vol;
-    if dvol == super::overlay::OVERLAY { return super::overlay::create(dir, name, kind, mode, uid, gid).inspect(|n| crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_CREATE | if n.is_dir() { crate::fs::anonfd::IN_ISDIR } else { 0 })); }
+    if dvol == super::overlay::OVERLAY { return super::overlay::create(dir, name, kind, mode, uid, gid).inspect(|n| notify::entry(notify::CREATE, dir, name, n, 0)); }
     if dvol != 0 {
         if crate::fs::volume::read_only(dvol) { return Err(-30); } // EROFS
         if !crate::fs::volume::allows(dvol, &kind) { return Err(-1); } // EPERM: FAT has no symlinks or device nodes
@@ -655,7 +671,6 @@ pub fn create_in(dir: &Arc<Node>, name: &str, kind: Kind, mode: u32, uid: u32, g
         }
         _ => return Err(-20),
     }
-    crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_CREATE | if matches!(node.inner.lock().kind, Kind::Dir(_)) { crate::fs::anonfd::IN_ISDIR } else { 0 });
     if g.on_disk {
         let mut n = node.inner.lock();
         if n.kind.keeps(g.vol) { n.on_disk = true; }
@@ -664,6 +679,7 @@ pub fn create_in(dir: &Arc<Node>, name: &str, kind: Kind, mode: u32, uid: u32, g
     dir_changed(&mut g);
     drop(g);
     if let Some(def) = default_acl { inherit_acl(&node, &def); }
+    notify::entry(notify::CREATE, dir, name, &node, 0);
     Ok(node)
 }
 
@@ -795,13 +811,18 @@ pub fn link(abs: &str, node: Arc<Node>) -> Result<(), i64> {
     link_in(&dir, &name, node)
 }
 
+fn linked(dir: &Arc<Node>, name: &str, node: &Arc<Node>) {
+    notify::itself(notify::ATTRIB, node);
+    notify::entry(notify::CREATE, dir, name, node, 0);
+}
+
 pub fn link_in(dir: &Arc<Node>, name: &str, node: Arc<Node>) -> Result<(), i64> {
     crate::fs::persist::touch();
     if name.is_empty() { return Err(-17); }
     if name.len() > 255 { return Err(-36); }
-    if super::fuse::holds(dir) { return super::fuse::link(dir, name, &node); }
+    if super::fuse::holds(dir) { return super::fuse::link(dir, name, &node).inspect(|_| linked(dir, name, &node)); }
     ensure_dir(dir);
-    if dir.inner.lock().vol == super::overlay::OVERLAY { return super::overlay::link(dir, name, node); }
+    if dir.inner.lock().vol == super::overlay::OVERLAY { return super::overlay::link(dir, name, node.clone()).inspect(|_| linked(dir, name, &node)); }
     let mut g = dir.inner.lock();
     if g.on_disk != node.inner.lock().on_disk || g.vol != node.inner.lock().vol { return Err(-18); } // EXDEV
     if g.vol != 0 && !g.on_disk { return Err(-1); } // FAT has no hard links
@@ -809,11 +830,13 @@ pub fn link_in(dir: &Arc<Node>, name: &str, node: Arc<Node>) -> Result<(), i64> 
         Kind::Dir(m) => {
             if m.contains_key(name) { return Err(-17); }
             { let mut n = node.inner.lock(); n.nlink += 1; n.mark_meta(); }
-            m.insert(name.to_string(), node);
+            m.insert(name.to_string(), node.clone());
         }
         _ => return Err(-20),
     }
     dir_changed(&mut g);
+    drop(g);
+    linked(dir, name, &node);
     Ok(())
 }
 
@@ -822,14 +845,25 @@ pub fn unlink(abs: &str, want_dir: bool) -> Result<(), i64> {
     unlink_in(&dir, &name, want_dir)
 }
 
-pub fn unlink_in(dir: &Arc<Node>, name: &str, want_dir: bool) -> Result<(), i64> {
+/// What a directory has under a name (that it knows of).
+fn kid(dir: &Arc<Node>, name: &str) -> Option<Arc<Node>> { match &dir.inner.lock().kind { Kind::Dir(m) => m.get(name).cloned(), _ => None } }
+fn gone_from(dir: &Arc<Node>, name: &str, node: Option<&Arc<Node>>) {
+    let Some(n) = node else { return };
+    if !n.is_dir() { notify::itself(notify::ATTRIB, n); }
+    notify::ended(n);
+    notify::entry(notify::DELETE, dir, name, n, 0);
+}
+
+pub fn unlink_in(dir: &Arc<Node>, name: &str, want_dir: bool) -> Result<(), i64> { unlink_as(dir, name, want_dir, true) }
+/// (`told`: those who watch hear of it)
+fn unlink_as(dir: &Arc<Node>, name: &str, want_dir: bool, told: bool) -> Result<(), i64> {
     crate::fs::persist::touch();
     if name.is_empty() { return Err(-16); } // EBUSY (root)
     if let Some(r) = crate::cgroup::remove(dir, name, want_dir) { return r; }
     if let Some(r) = crate::drivers::efi::remove(dir, name, want_dir) { return r; }
-    if super::fuse::holds(dir) { return super::fuse::unlink(dir, name, want_dir).inspect(|_| crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_DELETE | if want_dir { crate::fs::anonfd::IN_ISDIR } else { 0 })); }
+    if super::fuse::holds(dir) { let n = kid(dir, name); return super::fuse::unlink(dir, name, want_dir).inspect(|_| gone_from(dir, name, n.as_ref())); }
     ensure_dir(dir);
-    if dir.inner.lock().vol == super::overlay::OVERLAY { return super::overlay::unlink(dir, name, want_dir).inspect(|_| crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_DELETE | if want_dir { crate::fs::anonfd::IN_ISDIR } else { 0 })); }
+    if dir.inner.lock().vol == super::overlay::OVERLAY { let n = kid(dir, name); return super::overlay::unlink(dir, name, want_dir).inspect(|_| gone_from(dir, name, n.as_ref())); }
     { let v = dir.inner.lock().vol; if v != 0 && crate::fs::volume::read_only(v) { return Err(-30); } }
     let node = match &dir.inner.lock().kind { Kind::Dir(m) => m.get(name).cloned().ok_or(-2i64)?, _ => return Err(-20) };
     if crate::mm::swap::is_area(&node) { return Err(-1); }
@@ -849,7 +883,6 @@ pub fn unlink_in(dir: &Arc<Node>, name: &str, want_dir: bool) -> Result<(), i64>
     m.remove(name);
     dir_changed(&mut g);
     drop(g);
-    crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_DELETE | if want_dir { crate::fs::anonfd::IN_ISDIR } else { 0 });
     let gone = {
         let mut ni = node.inner.lock();
         ni.nlink = if want_dir { 0 } else { ni.nlink.saturating_sub(1) };
@@ -858,6 +891,7 @@ pub fn unlink_in(dir: &Arc<Node>, name: &str, want_dir: bool) -> Result<(), i64>
     };
     if gone { crate::fs::diskroot::orphan(&node); }
     super::mount::deleted(dir, name, &node, gone);
+    if told { gone_from(dir, name, Some(&node)); }
     Ok(())
 }
 
@@ -868,18 +902,14 @@ pub fn rename_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str) -
     if tname.len() > 255 { return Err(-36); }
     if !tdir.is_dir() { return Err(-20); }
     if super::fuse::holds(fdir) || super::fuse::holds(tdir) {
-        return super::fuse::rename(fdir, fname, tdir, tname).inspect(|_| {
-            crate::fs::anonfd::notify(fdir.ino, fname, crate::fs::anonfd::IN_MOVED_FROM);
-            crate::fs::anonfd::notify(tdir.ino, tname, crate::fs::anonfd::IN_MOVED_TO);
-        });
+        let was = (kid(fdir, fname), kid(tdir, tname));
+        return super::fuse::rename(fdir, fname, tdir, tname).inspect(|_| if let Some(n) = &was.0 { notify::moved((fdir, fname), (tdir, tname), n, was.1.as_ref()); });
     }
     ensure_dir(fdir);
     ensure_dir(tdir);
     if fdir.inner.lock().vol == super::overlay::OVERLAY || tdir.inner.lock().vol == super::overlay::OVERLAY {
-        return super::overlay::rename(fdir, fname, tdir, tname).inspect(|_| {
-            crate::fs::anonfd::notify(fdir.ino, fname, crate::fs::anonfd::IN_MOVED_FROM);
-            crate::fs::anonfd::notify(tdir.ino, tname, crate::fs::anonfd::IN_MOVED_TO);
-        });
+        let was = (kid(fdir, fname), kid(tdir, tname));
+        return super::overlay::rename(fdir, fname, tdir, tname).inspect(|_| if let Some(n) = &was.0 { notify::moved((fdir, fname), (tdir, tname), n, was.1.as_ref()); });
     }
     let get = |d: &Arc<Node>, n: &str| match &d.inner.lock().kind { Kind::Dir(m) => m.get(n).cloned(), _ => None };
     let node = get(fdir, fname).ok_or(-2i64)?;
@@ -894,19 +924,20 @@ pub fn rename_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str) -
     // left out, it is in the directory until the next start and then gone)
     let crossing = from_disk != to_disk && { let g = node.inner.lock(); matches!(g.kind, Kind::Shm(_)) || g.kind.keeps(tvol) };
     if crossing && from_disk && !crate::fs::diskroot::can_leave(&node) { return Err(-18); }
+    let mut gone = None;
     if let Some(existing) = get(tdir, tname) {
         if Arc::ptr_eq(&existing, &node) { return Ok(()); }
         // a directory replaces only an empty directory
         match (node.is_dir(), existing.is_dir()) { (false, true) => return Err(-21), (true, false) => return Err(-20), _ => {} }
-        unlink_in(tdir, tname, existing.is_dir())?;
+        unlink_as(tdir, tname, existing.is_dir(), false)?;
+        gone = Some(existing);
     }
     { let mut g = fdir.inner.lock(); if let Kind::Dir(m) = &mut g.kind { m.remove(fname); } dir_changed(&mut g); }
     { let mut g = tdir.inner.lock(); if let Kind::Dir(m) = &mut g.kind { m.insert(tname.to_string(), node.clone()); } dir_changed(&mut g); }
-    crate::fs::anonfd::notify(fdir.ino, fname, crate::fs::anonfd::IN_MOVED_FROM);
-    crate::fs::anonfd::notify(tdir.ino, tname, crate::fs::anonfd::IN_MOVED_TO);
     // a moved directory's ".." changes
     node.inner.lock().mark_meta();
     if crossing { crate::fs::diskroot::convert(&node, to_disk); }
+    notify::moved((fdir, fname), (tdir, tname), &node, gone.as_ref());
     Ok(())
 }
 
@@ -925,11 +956,9 @@ pub fn exchange_in(fdir: &Arc<Node>, fname: &str, tdir: &Arc<Node>, tname: &str)
     if of(&a).0 != of(&b).0 || of(fdir) != of(tdir) { return Err(-18); }
     if of(fdir).0 != 0 && !of(fdir).1 { return Err(-22); }
     for (d, name, n) in [(fdir, fname, &b), (tdir, tname, &a)] { let mut g = d.inner.lock(); if let Kind::Dir(m) = &mut g.kind { m.insert(name.to_string(), n.clone()); } dir_changed(&mut g); }
-    for (d, name) in [(fdir, fname), (tdir, tname)] {
-        crate::fs::anonfd::notify(d.ino, name, crate::fs::anonfd::IN_MOVED_FROM);
-        crate::fs::anonfd::notify(d.ino, name, crate::fs::anonfd::IN_MOVED_TO);
-    }
     a.inner.lock().mark_meta(); b.inner.lock().mark_meta();
+    notify::moved((fdir, fname), (tdir, tname), &a, None);
+    notify::moved((tdir, tname), (fdir, fname), &b, None);
     Ok(())
 }
 

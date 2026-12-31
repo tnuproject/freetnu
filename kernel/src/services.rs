@@ -19,6 +19,8 @@ pub const DEVICES: u32 = 8;
 pub const ENDS: u32 = 16;
 /// Work of the file systems that can wait (diskroot::tend).
 const TEND: u32 = 64;
+/// Files with O_ASYNC became ready, perhaps (fs::owner).
+const SIGNALS: u32 = 256;
 /// Caches shrink, for a task that has no time for it (diskroot::relieve).
 const ROOM: u32 = 128;
 /// always for the thread
@@ -59,6 +61,7 @@ pub fn tick() {
     let now = crate::arch::pit::uptime_ms();
     if now < NEXT.load(Relaxed) { return; }
     NEXT.store(now + 16, Relaxed);
+    if crate::fs::owner::WATCHED.load(Relaxed) != 0 { ask(SIGNALS); }
     ask(DEVICES | if crate::fs::ext2::TEND.load(Relaxed) { TEND } else { 0 });
     // (the embedded controller of a laptop, the lid, what the firmware has to say)
     if crate::drivers::laptop::due(now) { crate::drivers::laptop::look(); }
@@ -66,6 +69,7 @@ pub fn tick() {
 
 #[cold]
 fn jobs(w: u32) {
+    if w & SIGNALS != 0 { crate::fs::owner::look(); }
     if w & HANGUPS != 0 { crate::pty::deliver_pending(); }
     if w & DEVICES != 0 {
         crate::drivers::acpi::poll_power_button();

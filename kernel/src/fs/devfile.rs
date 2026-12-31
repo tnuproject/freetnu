@@ -17,6 +17,8 @@ pub trait DevFile: Send + Sync {
     fn write(&self, _data: &[u8]) -> i64 { -22 }
     /// POLL* bits that are true now.
     fn poll(&self) -> u16 { 0 }
+    /// May it be in a set of epoll? (Not what has nothing to wait for.)
+    fn waits(&self) -> bool { true }
     /// A number that changes when something new can be read (edge-triggered
     /// epoll); files whose readiness never goes back may leave it at 0.
     fn edge(&self) -> u64 { self.poll() as u64 }

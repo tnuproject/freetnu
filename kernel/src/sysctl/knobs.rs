@@ -43,6 +43,9 @@ knobs! {
     INOTIFY_INSTANCES "fs/inotify/max_user_instances" 1024, 0, INT;
     INOTIFY_WATCHES "fs/inotify/max_user_watches" 524_288, 0, INT;
     INOTIFY_EVENTS "fs/inotify/max_queued_events" 16384, 0, INT;
+    FANOTIFY_GROUPS "fs/fanotify/max_user_groups" 128, 0, INT;
+    FANOTIFY_MARKS "fs/fanotify/max_user_marks" 65536, 0, INT;
+    FANOTIFY_EVENTS "fs/fanotify/max_queued_events" 16384, 0, INT;
     // System V
     SHMMAX "kernel/shmmax" i64::MAX - (1 << 24), 0, LONG;
     SHMALL "kernel/shmall" i64::MAX - (1 << 24), 0, LONG;

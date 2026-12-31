@@ -248,7 +248,7 @@ struct Gd { bb: u32, ib: u32, it: u32, free_b: u32, free_i: u32, dirs: u32, flag
 
 struct Journal { map: Vec<u32>, maxlen: u32, first: u32, seq: u32, /** where the next transaction goes; 0: the journal is empty */ head: u32 }
 
-pub struct Meta { pub mode: u16, pub uid: u32, pub gid: u32, pub size: u64, pub t: Times, pub links: u16, pub xattr: bool }
+pub struct Meta { pub mode: u16, pub uid: u32, pub gid: u32, pub size: u64, pub t: Times, pub links: u16, pub xattr: bool, /** chattr */ pub fl: u32 }
 
 pub struct Fs {
     pub dev: usize,
@@ -740,7 +740,7 @@ impl Fs {
     pub fn meta(&mut self, ino: u32) -> R<Meta> {
         let i = self.read_inode(ino)?;
         let xattr = Self::file_acl(&i) != 0 || self.ibody(&i).map_or(false, |b| le32(&i.raw, b) == XATTR_MAGIC);
-        Ok(Meta { mode: i.mode(), uid: i.uid(), gid: i.gid(), size: i.size(), t: i.times(), links: i.links(), xattr })
+        Ok(Meta { mode: i.mode(), uid: i.uid(), gid: i.gid(), size: i.size(), t: i.times(), links: i.links(), xattr, fl: i.flags() & super::vfs::FL_USER })
     }
 
     // ------------------------------------------------------------ block maps
@@ -1320,6 +1320,29 @@ impl Fs {
             self.gd_dirty = true;
         }
         Ok(())
+    }
+
+    pub fn set_fl(&mut self, ino: u32, fl: u32) -> R<()> {
+        if self.ro { return Err("read-only filesystem"); }
+        let mut i = self.read_inode(ino)?;
+        i.set_flags(i.flags() & !super::vfs::FL_USER | fl & super::vfs::FL_USER);
+        self.write_inode(ino, &i)
+    }
+
+    /// The pieces a file lies in, from byte `at` to `end`.
+    pub fn places(&mut self, ino: u32, at: u64, end: u64, max: usize) -> R<Vec<(u64, u64, u64, u32)>> {
+        let i = self.read_inode(ino)?;
+        let bs = self.bs as u64;
+        let mut out: Vec<(u64, u64, u64, u32)> = Vec::new();
+        for l in at / bs..end.min(i.size()).div_ceil(bs) {
+            let b = self.bmap(&i, l as u32)? as u64 * bs;
+            if b == 0 { continue; }
+            match out.last_mut() {
+                Some(x) if x.0 + x.2 == l * bs && x.1 + x.2 == b => x.2 += bs,
+                _ => { if out.len() == max { break; } out.push((l * bs, b, bs, 0)); }
+            }
+        }
+        Ok(out)
     }
 
     pub fn set_meta(&mut self, ino: u32, mode: u16, uid: u32, gid: u32, t: Times, links: u16) -> R<()> {

@@ -89,6 +89,7 @@ zig cc -target x86_64-linux-musl $cflags -pthread "$here/deadmem.c" -o "$out/bin
 zig cc -target x86_64-linux-musl $cflags -pthread "$here/shutrd.c" -o "$out/bin/shutrd"
 zig cc -target x86_64-linux-musl $cflags "$here/loop.c" -o "$out/bin/loop"
 zig cc -target x86_64-linux-musl $cflags "$here/files.c" -o "$out/bin/files"
+zig cc -target x86_64-linux-musl $cflags "$here/notify.c" -o "$out/bin/notify"
 zig cc -target x86_64-linux-musl $cflags "$here/limits.c" -o "$out/bin/limits"
 # driver images for tests/qemu/kmod.txt, linked for the kernel built last
 cp "$here/rtlimit.sh" "$out/bin/"

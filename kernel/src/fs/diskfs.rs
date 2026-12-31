@@ -42,6 +42,12 @@ pub trait DiskFs: Send {
     fn alloc_inode(&mut self, mode: u16, parent: u32) -> R<u32>;
     fn free_inode(&mut self, ino: u32) -> R<()>;
     fn set_meta(&mut self, ino: u32, mode: u16, uid: u32, gid: u32, t: Times, links: u16) -> R<()>;
+    /// The attributes of chattr, if this file system has them.
+    fn set_flags(&mut self, _ino: u32, _fl: u32) -> R<()> { Ok(()) }
+    fn has_flags(&self) -> bool { false }
+    /// Where the blocks of a file from `at` on are: (byte in the file, on the
+    /// disk, length, how: 0x800 not written yet), `max` pieces.
+    fn places(&mut self, _ino: u32, _at: u64, _end: u64, _max: usize) -> R<Vec<(u64, u64, u64, u32)>> { Err("not here") }
     /// All of a file; what is before `from` is there already.
     fn write_file(&mut self, ino: u32, data: &[u8], from: usize) -> R<()>;
     /// Some pages of a file that is `size` bytes long now.
@@ -100,6 +106,9 @@ impl DiskFs for ext2::Fs {
     fn alloc_inode(&mut self, mode: u16, parent: u32) -> R<u32> { self.alloc_inode(mode, parent) }
     fn free_inode(&mut self, ino: u32) -> R<()> { self.free_inode(ino) }
     fn set_meta(&mut self, ino: u32, mode: u16, uid: u32, gid: u32, t: Times, links: u16) -> R<()> { self.set_meta(ino, mode, uid, gid, t, links) }
+    fn set_flags(&mut self, ino: u32, fl: u32) -> R<()> { self.set_fl(ino, fl) }
+    fn has_flags(&self) -> bool { true }
+    fn places(&mut self, ino: u32, at: u64, end: u64, max: usize) -> R<Vec<(u64, u64, u64, u32)>> { self.places(ino, at, end, max) }
     fn write_file(&mut self, ino: u32, data: &[u8], from: usize) -> R<()> { self.write_file(ino, data, from) }
     fn write_pages(&mut self, ino: u32, pages: &[(u64, &[u8])], size: u64) -> R<()> { self.write_pages(ino, pages, size) }
     fn write_link(&mut self, ino: u32, target: &str) -> R<()> { self.write_link(ino, target) }

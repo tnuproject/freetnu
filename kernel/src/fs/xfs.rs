@@ -285,7 +285,7 @@ impl Reader for Xfs {
         let i = self.inode(id.1)?;
         let links = if i.raw[4] == 1 { be16(&i.raw, 6) as u32 } else { be32(&i.raw, 16) };
         let size = if matches!(i.mode() & S_IFMT, S_IFREG | S_IFLNK) { i.size() } else { 0 };
-        Ok(Meta { mode: i.mode(), uid: be32(&i.raw, 8), gid: be32(&i.raw, 12), size, t: Times { m: self.time(&i, 40), a: self.time(&i, 32), c: self.time(&i, 48), b: if i.raw.len() >= 176 && self.v5 { self.time(&i, 144) } else { 0 } }, links: links.min(65000) as u16, xattr: i.raw[82] != 0 && (i.format(true) == 1 || i.count(true) != 0) })
+        Ok(Meta { mode: i.mode(), uid: be32(&i.raw, 8), gid: be32(&i.raw, 12), size, t: Times { m: self.time(&i, 40), a: self.time(&i, 32), c: self.time(&i, 48), b: if i.raw.len() >= 176 && self.v5 { self.time(&i, 144) } else { 0 } }, links: links.min(65000) as u16, xattr: i.raw[82] != 0 && (i.format(true) == 1 || i.count(true) != 0), fl: 0 })
     }
 
     fn read_dir(&mut self, id: Id) -> R<Vec<(String, Id, u8)>> {

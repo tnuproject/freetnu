@@ -261,6 +261,7 @@ pub fn mount(dev: usize, target: &str, fstype: &str, opts: Opts) -> Result<(Arc<
     let opts = Opts { ro, ..opts };
     crate::klog!("mount: {} on {} type {} ({}{})", block::name(dev), target, name, if ro { "ro" } else { "rw" }, if label.is_empty() { String::new() } else { format!(", {}", label) });
     let held = Volume::new(id);
+    BLOCKS[id as usize % 64].store(match &be { Backend::Fat(f) => f.cs as u32, Backend::Disk(d) => d.space().bs as u32 }, core::sync::atomic::Ordering::Relaxed);
     VOLS.lock().push(Vol { id, dev, target: target.to_string(), opts, root: root.clone(), be, seen: BTreeSet::new(), broken: false, fstype: name, more, held: Arc::downgrade(&held) });
     Ok((root, name, held))
 }
@@ -274,6 +275,7 @@ pub fn umount(vol: u16) {
     let Some(i) = vols.iter().position(|v| v.id == vol) else { return };
     let mut v = vols.remove(i);
     drop(vols);
+    super::notify::unmounted(|n| n.inner.lock().vol == vol);
     if let Err(e) = sync_vol(&mut v) { crate::klog!("\x1b[31mumount: {}: {}\x1b[0m", v.target, e); }
     if let Backend::Disk(d) = &v.be { d.close(); }
     super::room::forget(vol);
@@ -496,6 +498,13 @@ pub fn statfs(vol: u16) -> Option<(i64, u64, u64, u64, u64, u64)> {
         Backend::Fat(f) => Some((if f.is_ex() { 0x2011_BAB0 } else { 0x4d44 }, f.cs as u64, f.clusters as u64, f.free as u64, 0, 0)),
         Backend::Disk(d) => { let x = d.space(); Some((d.magic(), x.bs, x.blocks, x.free, x.inodes, x.free_inodes)) }
     }
+}
+
+static BLOCKS: [core::sync::atomic::AtomicU32; 64] = [const { core::sync::atomic::AtomicU32::new(4096) }; 64];
+/// The size that suits reads and writes best (st_blksize).
+pub fn block_size(vol: u16) -> i64 {
+    if vol >= super::overlay::OVERLAY || super::fuse::is(vol) { return 4096; }
+    BLOCKS[vol as usize % 64].load(core::sync::atomic::Ordering::Relaxed).max(512) as i64
 }
 
 /// The largest file it can hold.

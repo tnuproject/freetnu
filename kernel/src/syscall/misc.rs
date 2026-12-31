@@ -31,7 +31,8 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         275 => super::fs::sys_splice(tf, a, b, c, d, e, f as u32),
         276 => super::fs::sys_tee(tf, a, b, c, d as u32),
         278 => super::fs::sys_vmsplice(tf, a, b, c, d as u32),
-        303 | 304 => EOPNOTSUPP, // name_to_handle_at, open_by_handle_at
+        303 => crate::fs::handle::sys_name(a as i32 as i64, b, c, d, e as u32),
+        304 => crate::fs::handle::sys_open(a as i32 as i64, b, c as u32),
         305 => if a == 0 { adjtimex(b) } else { EINVAL },
         309 => { if let Err(e) = (if a == 0 { Ok(()) } else { put(a, crate::arch::smp::id() as u32) }).and_then(|_| if b == 0 { Ok(()) } else { put(b, 0u32) }) { return Some(e); } 0 }
         310 | 311 => process_vm(a as u32, b, c, d, e, f, n == 311),
@@ -46,7 +47,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         436 => close_range(a, b, c as u32),
         437 => openat2(tf, a as i64, b, c, d),
         438 => super::pidfd::sys_getfd(a, b, c as u32),
-        452 => if d & !AT_SYMLINK_NOFOLLOW != 0 { EINVAL } else if d != 0 { fchmod_link(a as i64, b, c as u32) } else { super::fs::sys_fchmodat(a as i64, b, c as u32) },
+        452 => if d & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 { EINVAL } else if d & AT_EMPTY_PATH != 0 && ustr(b).is_ok_and(|s| s.is_empty()) { super::fs::chmod_fd(a, c as u32) } else if d & AT_SYMLINK_NOFOLLOW != 0 { fchmod_link(a as i64, b, c as u32) } else { super::fs::sys_fchmodat(a as i64, b, c as u32) },
         _ => return None,
     })
 }

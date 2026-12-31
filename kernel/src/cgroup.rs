@@ -116,7 +116,7 @@ pub fn make(dir: &Arc<Node>, name: &str, kind: &Kind, uid: u32, gid: u32) -> Opt
     USED.store(true, Relaxed);
     fill(id, &node, uid, gid);
     if let Kind::Dir(m) = &mut dir.inner.lock().kind { m.insert(name.to_string(), node.clone()); }
-    crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_CREATE | crate::fs::anonfd::IN_ISDIR);
+    crate::fs::notify::entry(crate::fs::notify::CREATE, dir, name, &node, 0);
     Some(Ok(node))
 }
 
@@ -140,7 +140,8 @@ pub fn remove(dir: &Arc<Node>, name: &str, want_dir: bool) -> Option<Result<(), 
     if let Kind::Dir(m) = &mut node.inner.lock().kind { m.clear(); }
     node.inner.lock().nlink = 0;
     if let Kind::Dir(m) = &mut dir.inner.lock().kind { m.remove(name); }
-    crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_DELETE | crate::fs::anonfd::IN_ISDIR);
+    crate::fs::notify::ended(&node);
+    crate::fs::notify::entry(crate::fs::notify::DELETE, dir, name, &node, 0);
     Some(Ok(()))
 }
 fn add_past(id: u16, us: u64) { if id == 0 { PAST_US.fetch_add(us, Relaxed); } else if let Some(Some(g)) = GROUPS.lock().get_mut(id as usize) { g.past_us += us; } }
@@ -244,9 +245,8 @@ fn emptied(id: u16, procs: &BTreeMap<u32, Process>) {
     }
 }
 fn changed(dir: &Arc<Node>) {
-    crate::fs::anonfd::notify(dir.ino, "cgroup.events", crate::fs::anonfd::IN_MODIFY);
     let file = match &dir.inner.lock().kind { Kind::Dir(m) => m.get("cgroup.events").cloned(), _ => None };
-    if let Some(f) = file { crate::fs::anonfd::notify(f.ino, "", crate::fs::anonfd::IN_MODIFY); }
+    if let Some(f) = file { crate::fs::notify::attributes(&f, Some(dir), "cgroup.events", crate::fs::notify::MODIFY); }
 }
 
 pub fn attr_read(at: u16) -> String {

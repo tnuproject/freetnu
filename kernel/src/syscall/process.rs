@@ -1002,9 +1002,12 @@ fn file_caps(at: &At, node: &Arc<vfs::Node>) -> Option<cred::FileCaps> {
 }
 
 fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flags: u64) -> i64 {
+    // (AT_EXECVE_CHECK: only whether it could be started)
+    if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH | 0x10000) != 0 { return EINVAL; }
     let s = match ustr(p) { Ok(s) => s, Err(e) => return e };
     let mut at = match if s.is_empty() && flags & AT_EMPTY_PATH != 0 { get_fd_path(dirfd as u64).and_then(|f| super::path::at_fd(&f)) }
         else if s.is_empty() { Err(ENOENT) } else { resolve_at(dirfd, &s, flags & AT_SYMLINK_NOFOLLOW == 0) } { Ok(a) => a, Err(e) => return e };
+    if flags & AT_SYMLINK_NOFOLLOW != 0 && at.node().is_ok_and(|n| matches!(n.inner.lock().kind, vfs::Kind::Symlink(_))) { return -40; }
     let mut args = match ustr_array(argv) { Ok(a) => a, Err(e) => return e };
     let env = match ustr_array(envp) { Ok(a) => a, Err(e) => return e };
     if args.is_empty() { args.push(at.virt.clone()); }
@@ -1012,6 +1015,7 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
     let mut depth = 0;
     loop {
         let file = match program(&at, true) { Ok(d) => d, Err(e) => return e };
+        if flags & 0x10000 != 0 { return 0; }
         let data = &file.head;
         if data.starts_with(b"#!") {
             if depth >= 4 { return -40; }
@@ -1043,6 +1047,14 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
         break;
     }
     if !elf::is_elf(&prog.head) { return ENOEXEC; }
+    if let Ok(n) = at.node() {
+        use crate::fs::notify;
+        let from = at.entry().ok().map(|e| e.0);
+        if notify::wanted(notify::PERM | notify::OPEN | notify::OPEN_EXEC | notify::ACCESS | notify::CLOSE_NOWRITE, &n, from.as_ref()) {
+            if let Some(r) = super::fs::asked(tf, &at, &n, notify::OPEN_PERM | notify::EXEC_PERM) { return r; }
+            for m in [notify::OPEN | notify::OPEN_EXEC, notify::ACCESS, notify::CLOSE_NOWRITE] { notify::file(m, notify::What { node: &n, from: from.as_ref(), path: &at.path, mnt: at.mnt() }); }
+        }
+    }
     // (what is being written does not run: ETXTBSY)
     if at.node().is_ok_and(|n| n.open[0].load(core::sync::atomic::Ordering::Relaxed) != 0) { return -26; }
     let Some(space) = AddressSpace::new() else { return ENOMEM };

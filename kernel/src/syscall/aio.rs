@@ -77,7 +77,8 @@ fn one(tf: &mut TrapFrame, id: u64, at: u64) -> Result<(), i64> {
         done
     };
     if let Some(c) = ALL.lock().iter_mut().find(|c| c.space == mine() && c.id == id) { c.done.push_back([data, p, r as u64, 0]); proc::bump(&DONE); }
-    if let Some(e) = tell { file::write(&e, &1u64.to_le_bytes()); file::touched(&e); }
+    // (it is told in any case: a counter at its end shows that by POLLERR)
+    if let Some(e) = tell { if let FileKind::EventFd(c) = &e.lock().kind { let mut c = c.lock(); c.count = c.count.saturating_add(1); c.writes += 1; } file::touched(&e); }
     Ok(())
 }
 

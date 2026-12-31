@@ -453,6 +453,7 @@ struct FsCtx(spin::Mutex<Ctx>);
 struct Ctx { fst: String, source: String, opts: Vec<String>, ro: bool, made: Option<Arc<Mnt>>, done: bool, /** fspick: the mount to change */ of: Option<Pos> }
 impl crate::fs::devfile::DevFile for FsCtx {
     fn label(&self) -> String { String::from("anon_inode:[fscontext]") }
+    fn waits(&self) -> bool { false }
     // (messages of the filesystem: they are in the kernel's log)
     fn read(&self, _: &mut [u8]) -> i64 { ENODATA }
     fn any(&self) -> Option<&dyn core::any::Any> { Some(self) }

@@ -12,6 +12,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use spin::Mutex;
 
 pub const CAP_DAC_READ_SEARCH: u32 = 2;
+pub const CAP_LEASE: u32 = 28;
 pub const CAP_CHOWN: u32 = 0;
 pub const CAP_DAC_OVERRIDE: u32 = 1;
 pub const CAP_FOWNER: u32 = 3;
@@ -20,6 +21,7 @@ pub const CAP_KILL: u32 = 5;
 pub const CAP_SETGID: u32 = 6;
 pub const CAP_SETUID: u32 = 7;
 pub const CAP_SETPCAP: u32 = 8;
+pub const CAP_LINUX_IMMUTABLE: u32 = 9;
 pub const CAP_NET_BIND_SERVICE: u32 = 10;
 pub const CAP_NET_ADMIN: u32 = 12;
 pub const CAP_NET_RAW: u32 = 13;
@@ -332,7 +334,7 @@ impl MapFile {
             p.oom_adj = v;
             return data.len() as i64;
         }
-        if self.what == MapKind::DropCaches { if matches!(data.first(), Some(b'1'..=b'7')) { crate::fs::diskroot::reclaim_pages(usize::MAX); } return data.len() as i64; }
+        if self.what == MapKind::DropCaches { if matches!(data.first(), Some(b'1'..=b'7')) { crate::fs::diskroot::reclaim_pages(usize::MAX); crate::fs::notify::evict(); } return data.len() as i64; }
         if self.what == MapKind::FaultTrace { crate::trap::TRACE_FAULTS.store(data.first() == Some(&b'1'), Ordering::Relaxed); return data.len() as i64; }
         if off != 0 || data.len() >= 4096 { return -22; }
         if let MapKind::NetConf(id) = self.what {

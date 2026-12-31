@@ -1,7 +1,5 @@
 //! Anonymous-inode file descriptors used by event loops (wayland-server,
-//! Qt, GLib, systemd-style daemons): timerfd, signalfd and inotify.
-use alloc::collections::BTreeMap;
-use alloc::string::String;
+//! Qt, GLib, systemd-style daemons): timerfd and signalfd.
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use spin::Mutex;
@@ -103,51 +101,4 @@ pub fn signal_sent(tgid: u32, sig: u32) {
 /// Pending signals of thread group `tgid` were discarded (not read).
 pub fn signal_dropped(tgid: u32, bit: u64) {
     for s in SIGFDS.lock().iter().filter_map(|w| w.upgrade()) { let mut g = s.lock(); if g.tgid == tgid { g.pending &= !bit; } }
-}
-
-// ------------------------------------------------------------ inotify
-
-/// Watches are recorded and reported as valid; change events are generated
-/// for files created, deleted, moved or written through the VFS.
-pub struct Inotify { pub watches: BTreeMap<i32, (u64, u32, String)>, pub next_wd: i32, pub queue: Vec<u8> }
-
-static INOTIFIES: Mutex<Vec<Weak<Mutex<Inotify>>>> = Mutex::new(Vec::new());
-
-pub fn register_inotify(i: &Arc<Mutex<Inotify>>) {
-    let mut v = INOTIFIES.lock();
-    v.retain(|w| w.strong_count() > 0);
-    v.push(Arc::downgrade(i));
-}
-
-pub const IN_MODIFY: u32 = 0x2;
-pub const IN_ATTRIB: u32 = 0x4;
-pub const IN_MOVED_FROM: u32 = 0x40;
-pub const IN_MOVED_TO: u32 = 0x80;
-pub const IN_CREATE: u32 = 0x100;
-pub const IN_DELETE: u32 = 0x200;
-pub const IN_ISDIR: u32 = 0x4000_0000;
-
-/// Something changed in directory node `dir_ino` (entry `name`), or the node
-/// `dir_ino` itself when `name` is empty.
-pub fn notify(dir_ino: u64, name: &str, mask: u32) {
-    let Some(v) = INOTIFIES.try_lock() else { return };
-    if v.is_empty() { return; }
-    for w in v.iter() {
-        let Some(i) = w.upgrade() else { continue };
-        let Some(mut g) = i.try_lock() else { continue };
-        let hits: Vec<i32> = g.watches.iter().filter(|(_, (ino, m, _))| *ino == dir_ino && *m & mask & 0xfff != 0).map(|(wd, _)| *wd).collect();
-        if !hits.is_empty() { crate::proc::stamp(crate::proc::stamp_of(Arc::as_ptr(&i) as *const u8 as u64)); }
-        for wd in hits {
-            if g.queue.len() > 64 * 1024 { break; }
-            // struct inotify_event { int wd; u32 mask, cookie, len; char name[len]; }
-            let nl = if name.is_empty() { 0 } else { (name.len() + 1 + 15) & !15 };
-            g.queue.extend_from_slice(&wd.to_le_bytes());
-            g.queue.extend_from_slice(&mask.to_le_bytes());
-            g.queue.extend_from_slice(&0u32.to_le_bytes());
-            g.queue.extend_from_slice(&(nl as u32).to_le_bytes());
-            let start = g.queue.len();
-            g.queue.extend_from_slice(name.as_bytes());
-            g.queue.resize(start + nl, 0);
-        }
-    }
 }

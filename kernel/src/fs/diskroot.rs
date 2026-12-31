@@ -130,6 +130,7 @@ fn node_for(id: u16, cache: &Mutex<BTreeMap<u32, Weak<Node>>>, fs: &mut dyn Disk
         g.dirty_from = CLEAN;
         g.saved_ver = g.ver;
         g.xa_disk = m.xattr;
+        g.fl = m.fl;
     }
     cache.lock().insert(ino, Arc::downgrade(&n));
     Ok(n)
@@ -692,6 +693,7 @@ fn sync_dir(fs: &mut dyn DiskFs, d: Open, parent: u32, cx: &mut Ctx) {
             drop(g);
             let mut g = node.inner.lock();
             sync_xattrs(fs, &mut g, cx);
+            sync_flags(fs, &mut g, cx);
             g.saved_ver = g.ver;
         }
         return;
@@ -706,9 +708,17 @@ fn sync_dir(fs: &mut dyn DiskFs, d: Open, parent: u32, cx: &mut Ctx) {
     if let Err(e) = fs.set_meta(ino, S_IFDIR | (mode & 0o7777) as u16, uid, gid, t, 2 + subdirs) { cx.err = Some(e); return; }
     let mut g = node.inner.lock();
     sync_xattrs(fs, &mut g, cx);
+    sync_flags(fs, &mut g, cx);
     g.saved_ver = ver;
     cx.d.up.lock().remove(&ino);
     cx.dirs += 1;
+}
+
+/// chattr was used on it.
+fn sync_flags(fs: &mut dyn DiskFs, g: &mut vfs::Inner, cx: &mut Ctx) {
+    if g.fl & vfs::FL_NEW == 0 { return; }
+    if let Err(e) = fs.set_flags(g.disk, g.fl) { cx.err = Some(e); return; }
+    g.fl &= !vfs::FL_NEW;
 }
 
 /// `max`: pages of a large file; the rest stays for the next time.
@@ -755,6 +765,7 @@ fn sync_leaf(fs: &mut dyn DiskFs, c: &Arc<Node>, parent: u32, max: usize, cx: &m
     let links = g.nlink.clamp(1, 65000) as u16;
     if let Err(e) = fs.set_meta(ino, tbits | perm, g.uid, g.gid, g.t, links) { cx.err = Some(e); return; }
     sync_xattrs(fs, &mut g, cx);
+    sync_flags(fs, &mut g, cx);
     if whole { g.saved_ver = g.ver; }
     cx.files += 1;
 }
@@ -1137,6 +1148,20 @@ pub fn relieve() {
         if crate::mm::swap::make_room(crate::mm::swap::BATCH, true) < crate::mm::swap::BATCH / 4 || !crate::mm::pmm::short() { break; }
         crate::arch::smp::breathe();
     }
+}
+
+/// Does this file system keep the attributes of chattr?
+pub fn has_flags(vol: u16) -> bool { disk(vol).is_some_and(|d| d.fs.lock().has_flags()) }
+
+/// Where a file lies on its device (FS_IOC_FIEMAP), once it is written.
+pub fn places(node: &Arc<Node>, at: u64, end: u64, max: usize) -> Option<Vec<(u64, u64, u64, u32)>> {
+    let vol = { let g = node.inner.lock(); if !g.on_disk { return None; } g.vol };
+    let d = disk(vol)?;
+    if !d.fs.lock().has_flags() { return None; }
+    if d.sync() != 0 { return None; }
+    let ino = node.inner.lock().disk;
+    let r = d.fs.lock().places(ino, at, end, max);
+    r.ok()
 }
 
 /// Where a file lies on its device, page by page, for swap. It is on the disk

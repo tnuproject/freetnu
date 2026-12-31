@@ -420,7 +420,7 @@ impl Reader for Btrfs {
         let size = if matches!(mode & S_IFMT, S_IFREG | S_IFLNK) { le64(&v, 16) } else { 0 };
         let mut any = false;
         self.xattrs(id, &mut |_, _| any = true)?;
-        Ok(Meta { mode, uid: le32(&v, 44), gid: le32(&v, 48), size, t: { let t = |o: usize| ns_of(le64(&v, o) as i64, le32(&v, o + 8) as i64); Times { a: t(112), c: t(124), m: t(136), b: t(148) } }, links: le32(&v, 40).clamp(1, 65000) as u16, xattr: any })
+        Ok(Meta { mode, uid: le32(&v, 44), gid: le32(&v, 48), size, t: { let t = |o: usize| ns_of(le64(&v, o) as i64, le32(&v, o + 8) as i64); Times { a: t(112), c: t(124), m: t(136), b: t(148) } }, links: le32(&v, 40).clamp(1, 65000) as u16, xattr: any, fl: 0 })
     }
 
     fn read_dir(&mut self, id: Id) -> R<Vec<(String, Id, u8)>> {

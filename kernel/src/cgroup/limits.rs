@@ -317,9 +317,8 @@ fn io_max(l: &mut Limits, t: &str) -> Option<()> {
 }
 
 fn told(dir: &Arc<Node>, name: &str) {
-    crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_MODIFY);
     let file = match &dir.inner.lock().kind { Kind::Dir(m) => m.get(name).cloned(), _ => None };
-    if let Some(f) = file { crate::fs::anonfd::notify(f.ino, "", crate::fs::anonfd::IN_MODIFY); }
+    if let Some(f) = file { crate::fs::notify::attributes(&f, Some(dir), name, crate::fs::notify::MODIFY); }
 }
 
 pub fn frozen(id: u16) -> bool { HOLD[id as usize].load(Relaxed) == !0 }

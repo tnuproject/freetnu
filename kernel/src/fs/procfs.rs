@@ -434,6 +434,8 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
             let (pos, flags) = { let g = f.lock(); (g.offset, g.flags) };
             let ino = super::file::node_of(&f).map_or(0, |n| n.number(&n.inner.lock()));
             let _ = write!(s, "pos:\t{}\nflags:\t0{:o}\nmnt_id:\t1\nino:\t{}\n", pos, flags, ino);
+            let group = match &f.lock().kind { super::file::FileKind::Inotify(g) => Some(g.clone()), super::file::FileKind::Dev(d) => d.any().and_then(|a| a.downcast_ref::<super::notify::Fan>()).map(|f| f.0.clone()), _ => None };
+            if let Some(g) = group { super::notify::show(&g, &mut s); }
             if let Ok((p, _)) = crate::syscall::pidfd::of(&f) {
                 let n = crate::proc::ns::show(p);
                 let n = if crate::proc::PROCS.lock().contains_key(&p) { n as i64 } else { -1 };
