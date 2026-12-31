@@ -20,6 +20,7 @@ zig cc -target x86_64-linux-musl $cflags "$here/stacklayout.c" -o "$out/bin/stac
 zig cc -target x86-linux-musl $cflags "$here/stacklayout.c" -o "$out/bin/stacklayout32"
 zig cc -target x86_64-linux-musl $cflags "$here/aio.c" -o "$out/bin/aio"
 zig cc -target x86_64-linux-musl $cflags "$here/newer.c" -o "$out/bin/newer"
+zig cc -target x86_64-linux-musl $cflags "$here/alsa.c" -o "$out/bin/alsa"
 zig cc -target x86_64-linux-musl $cflags "$here/epoll.c" -o "$out/bin/epoll"
 zig cc -target x86_64-linux-musl $cflags "$here/inputdev.c" -o "$out/bin/inputdev"
 zig cc -target x86-linux-musl $cflags "$here/inputdev.c" -o "$out/bin/inputdev32"

@@ -491,6 +491,8 @@ pub trait Back {
     /// digital microphones, which bring their sound another way
     fn dsp(&self) -> Option<&Mutex<super::sof::Sof>> { None }
     fn look(&mut self) {}
+    /// periods and buffers are multiples of so many frames
+    fn grain(&self) -> u64 { 1 }
 
     /// Copy out of the capture buffer from byte `off`, wrapping at `size`
     fn ring_read(&self, off: usize, size: usize, out: &mut [u8]) {
@@ -537,6 +539,8 @@ impl Back for Hda {
     fn page(&self, c: usize, page: usize) -> *mut u8 { phys_to_virt(self.rphys(c)[page]) }
     fn dsp(&self) -> Option<&Mutex<super::sof::Sof>> { if self.dmic { self.sof.as_ref() } else { None } }
     fn look(&mut self) { jack_check(self) }
+    // (128 bytes; Intel's chips take any size, as Linux knows)
+    fn grain(&self) -> u64 { if self.pci.vendor == 0x8086 { 1 } else { 32 } }
 }
 
 // ------------------------------------------------------------------ PCM state (ALSA)
@@ -554,12 +558,14 @@ pub struct Pcm {
     hw: u64, appl: u64, last_lpib: usize, trigger_us: u64, jack_at: u64, mmap: bool,
     /// the open files using the substream (several only with O_APPEND, as dmix opens it)
     users: Vec<usize>,
+    /// a transfer that waits for the rest: whose, its buffer, its frames, how many are done
+    part: (usize, u64, u64, u64),
     trace: [(u8, i16); 24], tn: usize,
 }
 
 static HDA: Mutex<Option<Hda>> = Mutex::new(None);
 pub const fn pcm_new(card: u8, c: usize) -> Pcm { Pcm { c, card, state: ST_OPEN, owner: 0, buffer: 0, period: 0, boundary: 1, avail_min: 1, start_th: 1, stop_th: 0,
-    hw: 0, appl: 0, last_lpib: 0, trigger_us: 0, jack_at: 0, mmap: false, users: Vec::new(), trace: [(0, 0); 24], tn: 0 } }
+    hw: 0, appl: 0, last_lpib: 0, trigger_us: 0, jack_at: 0, mmap: false, users: Vec::new(), part: (0, 0, 0, 0), trace: [(0, 0); 24], tn: 0 } }
 static PCM: Mutex<Pcm> = Mutex::new(pcm_new(0, 0));
 static CAP: Mutex<Pcm> = Mutex::new(pcm_new(0, 1));
 /// the substream of a sound device (1 playback, 3 capture)
@@ -569,6 +575,20 @@ static PRESENT: AtomicBool = AtomicBool::new(false);
 static DEBUG: AtomicBool = AtomicBool::new(false);
 
 const FRAME: u64 = 4; // 16-bit stereo
+
+impl Pcm {
+    /// How much of this transfer is done already: it goes on after a wait, or
+    /// after a signal when the program asks for the same once more.
+    fn begun(&mut self, key: usize, buf: u64, frames: u64) -> u64 {
+        let t = core::mem::take(&mut self.part);
+        if (t.0, t.1, t.2) == (key, buf, frames) { t.3.min(frames) } else { 0 }
+    }
+}
+/// The end of a transfer: what was done counts, an error only if that is nothing.
+fn ended(b: &mut [u8], done: u64, err: i64) -> Ioctl {
+    wr_u64(b, 0, done);
+    Ioctl::Done(if done > 0 { 0 } else { err })
+}
 
 /// frames the application may write (playback) or read (capture)
 fn avail(p: &Pcm) -> u64 {
@@ -660,7 +680,9 @@ pub fn halt(h: &dyn Back, p: &mut Pcm) { if p.state == ST_RUNNING { stop(h, p, S
 pub fn unplugged(p: &mut Pcm) { p.state = ST_XRUN; p.users.clear(); }
 
 fn start(h: &dyn Back, p: &mut Pcm) {
-    p.last_lpib = h.at(p.c) % (p.buffer * FRAME) as usize;
+    // (what was prepared begins at the start of its ring. The register may still say where the last
+    // sound ended: some chips set it back only now)
+    p.last_lpib = 0;
     p.trigger_us = crate::time::now_us();
     h.run(p.c, true);
     p.state = ST_RUNNING;
@@ -733,7 +755,7 @@ const ACCESS_MMAP_INTERLEAVED: u32 = 1 << 0;
 const ACCESS_RW_INTERLEAVED: u32 = 1 << 3;
 
 /// Refine a struct snd_pcm_hw_params in place against what the hardware can do.
-fn refine(b: &mut [u8], rate: u64) -> i64 {
+fn refine(b: &mut [u8], rate: u64, grain: u64) -> i64 {
     if b.len() < 544 { return -22; }
     // masks: access (interleaved, mmap or read/write), format (S16_LE), subformat (standard)
     for (k, allowed) in [(0usize, ACCESS_MMAP_INTERLEAVED | ACCESS_RW_INTERLEAVED), (1, 1 << 2), (2, 1)] {
@@ -760,9 +782,8 @@ fn refine(b: &mut [u8], rate: u64) -> i64 {
     v[P_TICK_TIME] = Iv { min: 0, max: 0 };
     for _ in 0..16 {
         let old = v;
-        // DMA buffers and periods in multiples of 128 bytes (32 frames), as Linux's HDA driver
-        v[P_PERIOD_SIZE] = step(v[P_PERIOD_SIZE], 32);
-        v[P_BUFFER_SIZE] = step(v[P_BUFFER_SIZE], 32);
+        v[P_PERIOD_SIZE] = step(v[P_PERIOD_SIZE], grain);
+        v[P_BUFFER_SIZE] = step(v[P_BUFFER_SIZE], grain);
         v[P_PERIOD_SIZE] = isect(v[P_PERIOD_SIZE], idiv(v[P_PERIOD_BYTES], fix(FRAME)));
         v[P_PERIOD_BYTES] = isect(v[P_PERIOD_BYTES], mul(v[P_PERIOD_SIZE], fix(FRAME)));
         v[P_BUFFER_SIZE] = isect(v[P_BUFFER_SIZE], idiv(v[P_BUFFER_BYTES], fix(FRAME)));
@@ -803,8 +824,8 @@ fn refine(b: &mut [u8], rate: u64) -> i64 {
 
 /// HW_PARAMS: refine, then pick one value for every parameter (as the kernel's
 /// snd_pcm_hw_params_choose: the smallest, buffer sizes the largest).
-fn choose(b: &mut [u8], rate: u64) -> i64 {
-    let r = refine(b, rate);
+fn choose(b: &mut [u8], rate: u64, grain: u64) -> i64 {
+    let r = refine(b, rate, grain);
     if r < 0 { return r; }
     // access: read/write when allowed (the first set bit otherwise)
     let m = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
@@ -815,7 +836,7 @@ fn choose(b: &mut [u8], rate: u64) -> i64 {
         let (v, _) = get_iv(b, i);
         let x = if last { v.max } else { v.min };
         put_iv(b, i, Iv { min: x, max: x }, true);
-        let r = refine(b, rate);
+        let r = refine(b, rate, grain);
         if r < 0 { return r; }
     }
     let (ps, _) = get_iv(b, P_PERIOD_SIZE);
@@ -867,7 +888,7 @@ pub enum Ioctl { Done(i64), Block(u64) }
 /// touched while nothing is locked, for that may wait for a disk: a write that
 /// finds room asks for so many bytes with `want` and is called again with them.
 #[derive(Default)]
-pub struct Data { bytes: Vec<u8>, want: usize }
+pub struct Data { bytes: Vec<u8>, want: usize, skip: usize }
 
 /// The size of the structure that a request works with, as far as it is used
 /// here; a program that says less gets no answer. (PAUSE has no structure.)
@@ -946,15 +967,15 @@ pub fn pcm_on(h: &mut dyn Back, p: &mut Pcm, key: usize, nr: u32, b: &mut [u8], 
         0x00 => { wr_u32(b, 0, 0x0002_0010); Done(0) } // PVERSION
         0x01 => { let (name, id) = h.title(); pcm_info(b, p.card, c as u32, id, &if p.card == 0 { format!("{} Analog", name) } else { name }); Done(0) }
         0x02 | 0x03 | 0x04 => Done(0), // TSTAMP, TTSTAMP, USER_PVERSION
-        0x10 => Done(refine(b, rate)),
+        0x10 => Done(refine(b, rate, h.grain())),
         0x11 => { // HW_PARAMS
-            let r = choose(b, rate);
+            let r = choose(b, rate, h.grain());
             if r < 0 { return Done(r); }
             if p.state == ST_RUNNING || p.state == ST_PAUSED || p.state == ST_DRAINING { stop(h, p, ST_SETUP); }
             p.period = get_iv(b, P_PERIOD_SIZE).0.min;
             p.buffer = get_iv(b, P_BUFFER_SIZE).0.min;
             p.mmap = rd_u32(b, 4) & ACCESS_MMAP_INTERLEAVED != 0;
-            p.boundary = { let mut x = p.buffer; while x * 2 <= (i64::MAX as u64) / 2 - p.buffer { x *= 2; } x };
+            p.boundary = { let mut x = p.buffer; while x <= (i64::MAX as u64 - p.buffer) / 2 { x *= 2; } x };
             p.avail_min = p.period; p.start_th = 1; p.stop_th = p.buffer;
             p.hw = 0; p.appl = 0;
             p.owner = key;
@@ -972,13 +993,12 @@ pub fn pcm_on(h: &mut dyn Back, p: &mut Pcm, key: usize, nr: u32, b: &mut [u8], 
         0x13 => { // SW_PARAMS
             if !configured { return Done(-77); }
             let bnd = rd_u64(b, 64);
-            // (pointers are added up, so two of them have to fit. 2^62 itself is what alsa-lib says for every
-            // buffer that is a power of two)
-            if bnd > 1 << 62 { return Done(-22); }
             p.avail_min = rd_u64(b, 16).max(1);
             p.start_th = rd_u64(b, 32);
             p.stop_th = rd_u64(b, 40);
-            if bnd >= p.buffer && bnd % p.buffer == 0 {
+            // (what it says is only another one's for a 32-bit program, whose pointers are short; two
+            // of them and a buffer have to fit)
+            if bnd >= p.buffer && bnd % p.buffer == 0 && bnd <= i64::MAX as u64 - p.buffer {
                 p.hw %= bnd; p.appl %= bnd; p.boundary = bnd;
             } else { wr_u64(b, 64, p.boundary); }
             Done(0)
@@ -1030,7 +1050,7 @@ pub fn pcm_on(h: &mut dyn Back, p: &mut Pcm, key: usize, nr: u32, b: &mut [u8], 
             if p.state == ST_RUNNING || p.state == ST_DRAINING || p.state == ST_PAUSED { h.run(c, false); }
             if !h.ready(c, (p.buffer * FRAME) as usize) { p.state = ST_SETUP; return Done(-5); }
             if c == 0 { h.ring_zero(0, (p.buffer * FRAME) as usize, RING); }
-            p.hw = 0; p.appl = 0; p.last_lpib = 0;
+            p.hw = 0; p.appl = 0; p.last_lpib = 0; p.part = (0, 0, 0, 0);
             p.state = ST_PREPARED;
             Done(0)
         }
@@ -1088,8 +1108,10 @@ pub fn pcm_on(h: &mut dyn Back, p: &mut Pcm, key: usize, nr: u32, b: &mut [u8], 
         0x47 => Done(-38), // RESUME: not supported (as many drivers)
         0x48 => { if p.state == ST_RUNNING { stop(h, p, ST_XRUN); } Done(0) } // XRUN
         0x51 if c == 1 => { // READI_FRAMES { result, buf, frames }
+            let (frames, buf) = (rd_u64(b, 16), rd_u64(b, 8));
+            let done = p.begun(key, buf, frames);
             match p.state {
-                ST_XRUN => return Done(-32),
+                ST_XRUN => return ended(b, done, -32),
                 ST_PREPARED => {
                     // as Linux: a read on a prepared capture stream starts it
                     start(h, p);
@@ -1097,43 +1119,45 @@ pub fn pcm_on(h: &mut dyn Back, p: &mut Pcm, key: usize, nr: u32, b: &mut [u8], 
                 ST_RUNNING | ST_PAUSED => {}
                 _ => return Done(-77),
             }
-            if overrun(p) && p.stop_th < p.boundary { stop(h, p, ST_XRUN); return Done(-32); }
-            let frames = rd_u64(b, 16);
-            let n = frames.min(avail(p)).min(p.buffer);
+            if overrun(p) && p.stop_th < p.boundary { stop(h, p, ST_XRUN); return ended(b, done, -32); }
+            let n = (frames - done).min(avail(p)).min(p.buffer);
             if n == 0 {
-                if frames == 0 { wr_u64(b, 0, 0); return Done(0); }
-                if nonblock { return Done(-11); }
+                if frames == 0 || nonblock { return ended(b, done, if frames == 0 { 0 } else { -11 }); }
+                p.part = (key, buf, frames, done);
                 return Ioctl::Block(crate::proc::soon(5));
             }
+            data.skip = (done * FRAME) as usize;
             data.bytes = alloc::vec![0u8; (n * FRAME) as usize];
             let size = (p.buffer * FRAME) as usize;
             h.ring_read(((p.appl % p.buffer) * FRAME) as usize, size, &mut data.bytes);
             p.appl = (p.appl + n) % p.boundary;
-            wr_u64(b, 0, n);
-            Done(0)
+            if done + n < frames && !nonblock { p.part = (key, buf, frames, done + n); return Ioctl::Block(crate::proc::soon(5)); }
+            ended(b, done + n, 0)
         }
         0x50 if c == 0 => { // WRITEI_FRAMES { result, buf, frames }
+            // (all of it, however long that takes: programs count on that)
+            let (frames, buf) = (rd_u64(b, 16), rd_u64(b, 8));
+            let done = p.begun(key, buf, frames);
             match p.state {
-                ST_XRUN => return Done(-32),
+                ST_XRUN => return ended(b, done, -32),
                 ST_PREPARED | ST_RUNNING | ST_PAUSED => {}
                 _ => return Done(-77),
             }
-            let frames = rd_u64(b, 16);
-            let n = frames.min(avail(p)).min(p.buffer);
+            let n = (frames - done).min(avail(p)).min(p.buffer);
             if n == 0 {
-                if frames == 0 { wr_u64(b, 0, 0); return Done(0); }
-                if nonblock { return Done(-11); }
+                if frames == 0 || nonblock { return ended(b, done, if frames == 0 { 0 } else { -11 }); }
+                p.part = (key, buf, frames, done);
                 return Ioctl::Block(0);
             }
-            if data.bytes.is_empty() { data.want = (n * FRAME) as usize; return Done(0); }
+            if data.bytes.is_empty() { (data.want, data.skip) = ((n * FRAME) as usize, (done * FRAME) as usize); p.part = (key, buf, frames, done); return Done(0); }
             // (another thread may have written in the meantime)
             let n = n.min(data.bytes.len() as u64 / FRAME);
             let size = (p.buffer * FRAME) as usize;
             h.ring_write(((p.appl % p.buffer) * FRAME) as usize, size, &data.bytes[..(n * FRAME) as usize]);
             p.appl = (p.appl + n) % p.boundary;
-            wr_u64(b, 0, n);
             if p.state == ST_PREPARED && queued(p) >= p.start_th.max(1).min(p.buffer) { start(h, p); }
-            Done(0)
+            if done + n < frames && !nonblock { p.part = (key, buf, frames, done + n); return Ioctl::Block(0); }
+            ended(b, done + n, 0)
         }
         0x60 | 0x61 => Done(-22), // LINK, UNLINK
         _ => Done(-25),
@@ -1162,9 +1186,9 @@ pub fn ioctl(dev: u8, key: usize, req: u64, arg: u64, nonblock: bool, append: bo
             _ => Ioctl::Done(-25),
         };
         if data.want == 0 { break r; }
-        data = match crate::syscall::uslice(rd_u64(&b, 8), data.want) { Ok(s) => Data { bytes: s.to_vec(), want: 0 }, Err(e) => return Ioctl::Done(e) };
+        data = match crate::syscall::uslice(rd_u64(&b, 8).wrapping_add(data.skip as u64), data.want) { Ok(s) => Data { bytes: s.to_vec(), want: 0, skip: 0 }, Err(e) => return Ioctl::Done(e) };
     };
-    if magic == 0x41 && nr == 0x51 && !data.bytes.is_empty() { if let Err(e) = crate::syscall::put_bytes(rd_u64(&b, 8), &data.bytes) { return Ioctl::Done(e); } }
+    if magic == 0x41 && nr == 0x51 && !data.bytes.is_empty() { if let Err(e) = crate::syscall::put_bytes(rd_u64(&b, 8).wrapping_add(data.skip as u64), &data.bytes) { return Ioctl::Done(e); } }
     if DEBUG.load(Ordering::Relaxed) { crate::klog!("sound: -> {}", match r { Ioctl::Done(v) => v, Ioctl::Block(_) => 1000 }); }
     if dev == 1 || dev == 3 {
         // the last ioctls, for /proc/driver/sound (blocked ones as 1000)
