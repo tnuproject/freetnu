@@ -24,6 +24,8 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         448 => process_mrelease(a, b as u32),
         450 => if a & 0xfff != 0 || d != 0 || c != 0 { EINVAL } else { 0 }, // set_mempolicy_home_node: one node
         451 => cachestat(a, b, c, d as u32),
+        457 => super::mount::sys_statmount(a, b, c, d),
+        458 => super::mount::sys_listmount(a, b, c, d),
         462 => mseal(a, b, c),
         463 => match words::<2>(e, f, 16) { Ok([val, rest]) => xattr_at(a as i64, b, c as u32, true, |n| super::fs::xattr_set(n, d, val, rest & 0xffff_ffff, rest >> 32)), Err(e) => e },
         464 => match words::<2>(e, f, 16) { Ok([_, rest]) if rest >> 32 != 0 => EINVAL, Ok([val, size]) => xattr_at(a as i64, b, c as u32, false, |n| super::fs::xattr_get(n, d, val, size)), Err(e) => e },
@@ -160,9 +162,13 @@ fn remap_file_pages(addr: u64, len: u64, prot: u64, page: u64) -> i64 {
     if !crate::mm::paging::user_range(addr, len) || sp.is_sealed(addr, addr + len) { return EINVAL; }
     let Some(m) = sp.find_vma(addr) else { return EINVAL };
     let Backing::Shm { obj, shared: true, .. } = &m.backing else { return EINVAL };
-    if m.end < addr + len { return EINVAL; }
+    // (it may be in pieces since the last time: all of them of this file)
+    let mut at = m.end;
+    while at < addr + len {
+        match sp.find_vma(at) { Some(n) if n.prot == m.prot && matches!(&n.backing, Backing::Shm { obj: o, shared: true, .. } if Arc::ptr_eq(o, obj)) => at = n.end, _ => return EINVAL }
+    }
     let Some(offset) = page.checked_mul(4096) else { return EINVAL };
-    let new = crate::mm::paging::Vma { start: addr, end: addr + len, prot: m.prot, backing: Backing::Shm { obj: obj.clone(), offset, shared: true }, name: m.name };
+    let new = crate::mm::paging::Vma { start: addr, end: addr + len, prot: m.prot, backing: Backing::Shm { obj: obj.clone(), offset, shared: true }, name: m.name, marks: 0 };
     sp.munmap(addr, addr + len);
     sp.add_vma(new);
     0

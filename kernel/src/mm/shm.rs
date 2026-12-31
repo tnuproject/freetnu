@@ -172,6 +172,9 @@ impl ShmObj {
         (g.frames.range(from..=to).count() as u64, g.pager.as_ref().map_or(0, |p| p.dirty.range(from..=to).count() as u64))
     }
 
+    /// Is page `idx` past the end?
+    pub fn ends(&self, idx: usize) -> bool { idx as u64 * PAGE_SIZE >= self.inner.lock().size.max(PAGE_SIZE) }
+
     /// The first page of from..=to that is not in memory.
     pub fn missing(&self, from: u64, to: u64) -> Option<u64> {
         let g = self.inner.lock();

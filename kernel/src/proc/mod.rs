@@ -126,6 +126,26 @@ pub struct Process {
     /// of its children that were waited for, and of its threads that ended
     pub child_us: u64,
     pub dead_us: u64,
+    /// what else was counted: its own, of its threads that ended, of its
+    /// children that were waited for
+    pub own: Used,
+    pub dead: Used,
+    pub kids: Used,
+    /// it has run a program of its own (setpgid)
+    pub execed: bool,
+    /// what ioprio_set said
+    pub ioprio: u16,
+    /// ports it may use (ioperm: a bit that is 0; iopl 3: all)
+    pub ports: Option<Arc<Vec<u8>>>,
+    pub iopl: u8,
+    /// RDTSC is a fault (PR_SET_TSC)
+    pub no_tsc: bool,
+    /// PR_SET_THP_DISABLE
+    pub no_huge: bool,
+    /// setfsuid, setfsgid: who it is for files, if not the effective ids
+    pub fs_ids: Option<(u32, u32)>,
+    /// SCHED_DEADLINE: runtime, deadline, period (ns), and since when
+    pub deadline_job: Option<[u64; 4]>,
     /// Stopped by this signal (0: not); a sleep inside the kernel goes on
     /// until the task is back at the system call boundary.
     pub stop: u8,
@@ -231,6 +251,55 @@ pub struct Process {
     pub kill: Option<i32>,
 }
 
+/// What a task has used, besides its processor time as a whole.
+#[derive(Clone, Copy, Default)]
+pub struct Used {
+    /// inside the kernel, in cycles of the time stamp counter
+    pub sys: u64,
+    /// pages that were not mapped, and those that came from a disk
+    pub minor: u64, pub major: u64,
+    /// how often it waited, and how often another one had its turn
+    pub gave: u64, pub lost: u64,
+    /// the most memory it had (KiB)
+    pub rss_kb: u64,
+}
+impl Used {
+    pub fn add(&mut self, o: &Used) {
+        self.sys += o.sys; self.minor += o.minor; self.major += o.major; self.gave += o.gave; self.lost += o.lost;
+        self.rss_kb = self.rss_kb.max(o.rss_kb);
+    }
+    /// The part of `us` that was spent in the kernel.
+    pub fn sys_us(&self, us: u64) -> u64 { ((self.sys as u128 * 1000 / pit::tsc_khz().max(1) as u128) as u64).min(us) }
+}
+
+/// What this processor has counted for the task on it goes to its account.
+fn settle(p: &mut Process) {
+    let c = crate::arch::smp::this();
+    if c.sys_from != 0 { let now = crate::arch::cpu::rdtsc(); c.sys += now.saturating_sub(c.sys_from); c.sys_from = now; }
+    let n = core::mem::take(&mut c.sys);
+    c.sys_all.store(c.sys_all.load(Ordering::Relaxed) + n, Ordering::Relaxed);
+    p.own.sys += n;
+    p.own.minor += core::mem::take(&mut c.minor);
+    p.own.major += core::mem::take(&mut c.major);
+}
+
+/// Processor time (µs) and the rest, of the thread (`who` 1), its process (0)
+/// or the children that were waited for (-1).
+pub fn used(who: i32) -> (u64, Used) {
+    let mut procs = PROCS.lock();
+    let Some(p) = procs.get_mut(&current_pid()) else { return (0, Used::default()) };
+    settle(p);
+    let peak = p.space.as_ref().map_or(0, |s| s.rss_peak() * 4);
+    let tgid = p.tgid;
+    if who == 1 { let mut u = p.own; u.rss_kb = peak; return (p.used() / 1000, u); }
+    let l = procs.get(&tgid);
+    if who == -1 { return l.map_or((0, Used::default()), |l| (l.child_us, l.kids)); }
+    let mut u = l.map_or(Used::default(), |l| l.dead);
+    for p in procs.values().filter(|p| p.tgid == tgid && !gone(p)) { u.add(&p.own); }
+    u.rss_kb = u.rss_kb.max(peak);
+    (cpu_of(&procs, tgid) / 1000, u)
+}
+
 impl Process {
     /// Processor time it has had (ns), up to now.
     pub fn used(&self) -> u64 {
@@ -311,11 +380,27 @@ pub use runq::{mark, stamp};
 
 pub static PROCS: Mutex<BTreeMap<u32, Process>> = Mutex::new(BTreeMap::new());
 static NEXT_PID: AtomicU32 = AtomicU32::new(1);
+/// The number of a new task: the next one that is nobody's, not that of a
+/// group or a session either; from 300 on again after the largest.
+fn fresh_pid(procs: &BTreeMap<u32, Process>) -> u32 {
+    static AGAIN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    let most = crate::sysctl::knobs::PID_MAX.get() as u32;
+    let mut k = NEXT_PID.load(Ordering::Relaxed);
+    for _ in 0..most {
+        if k >= most { k = 300; AGAIN.store(true, Ordering::Relaxed); }
+        if !AGAIN.load(Ordering::Relaxed) || !procs.contains_key(&k) && !procs.values().any(|p| p.pgid == k || p.sid == k || p.tgid == k) { break; }
+        k += 1;
+    }
+    NEXT_PID.store(k + 1, Ordering::Relaxed);
+    k
+}
 
 pub fn current_pid() -> u32 { crate::arch::smp::this().current.load(Ordering::Relaxed) }
 
 /// Dead and off every CPU: its stack and address space can go.
 fn gone(p: &Process) -> bool { matches!(p.state, State::Zombie(_)) && p.on_cpu == 0 }
+/// It ended and nobody waits for it: only its stack is still to be freed.
+pub fn no_more(p: &Process) -> bool { matches!(p.state, State::Zombie(_)) && p.autoreap }
 /// A live (not exited) process with this pid.
 pub fn exists(pid: u32) -> bool { PROCS.lock().get(&pid).map_or(false, |p| !matches!(p.state, State::Zombie(_))) }
 /// Is this the program of some task?
@@ -355,7 +440,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         pid, tgid: pid, ppid: 0, pgid: pid, sid: pid, uid: 0, ruid: 0, suid: 0, gid: 0, rgid: 0, groups: Vec::new(),
         name: String::from(name), exe: String::new(), cmdline: Vec::new(),
         state: State::Ready, gate: Mutex::new(Gate::default()), kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), view: None, cwd_at: None, exe_at: None, cwd_in: None, exe_in: None,
-        umask: 0o022, nofile: (DEF_FDS, 65536), start_ms: pit::uptime_ms(), cpu_us: 0, cpu_rest: 0, child_us: 0, dead_us: 0, stop: 0, report: 0, done: None, robust: 0, args_at: (0, 0, 0), aux_at: (0, 0), trace: None, fs_group: 0, pidfd: None, nice: 0, policy: 0, rtprio: 0, plain_heirs: false, cpus: !0, persona: 0, limits: LIMITS, seccomp: None, sud: None, deadline: 0, by_clock: 0, waited: false, rem: 0, slack: (50_000, 50_000), opening: None,
+        umask: 0o022, nofile: (DEF_FDS, 65536), start_ms: pit::uptime_ms(), cpu_us: 0, cpu_rest: 0, child_us: 0, dead_us: 0, own: Used::default(), dead: Used::default(), kids: Used::default(), execed: false, ioprio: 0, ports: None, iopl: 0, no_tsc: false, no_huge: false, fs_ids: None, deadline_job: None, stop: 0, report: 0, done: None, robust: 0, args_at: (0, 0, 0), aux_at: (0, 0), trace: None, fs_group: 0, pidfd: None, nice: 0, policy: 0, rtprio: 0, plain_heirs: false, cpus: !0, persona: 0, limits: LIMITS, seccomp: None, sud: None, deadline: 0, by_clock: 0, waited: false, rem: 0, slack: (50_000, 50_000), opening: None,
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: 0, saving: (0, 0, 0), uring: Default::default(), interrupted: false,
         autoreap: false, exit_signal: 17, vfork_parent: 0, on_cpu: 0, home: AtomicU32::new(0), vrun: AtomicU64::new(0), woken: AtomicBool::new(false), c32: Compat::default(),
         cred: cred::Cred::root(), userns: None, ns: ns::Set::default(), cgroup: 0, numbers: ns::Numbers::none(), pdeath: 0, dumpable: 1, exec_ns: None, oom_adj: 0, oom_min: 0, subreaper: false,
@@ -386,7 +471,7 @@ pub fn spawn_init(path: &str, args: &[&str]) -> Result<u32, i64> {
     let envp = vec![String::from("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin"), String::from("HOME=/root"), String::from("TERM=linux")];
     let cr = elf::Creds { uid: 0, euid: 0, gid: 0, egid: 0, secure: false };
     let img = elf::load(&space, &data, &argv, &envp, path, &cr, &read)?;
-    let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
+    let pid = fresh_pid(&PROCS.lock());
     let mut kstack = new_kstack();
     let tf = TrapFrame::user(img.entry, img.rsp, img.compat);
     let frame = push_frame(&mut kstack, &tf);
@@ -407,7 +492,7 @@ pub fn spawn_init(path: &str, args: &[&str]) -> Result<u32, i64> {
 /// A kernel thread, ready to run. `frame(top)` is its first frame, given the
 /// top of its new stack (see kthread::spawn).
 pub fn new_kthread(name: &str, frame: impl FnOnce(u64) -> TrapFrame) -> u32 {
-    let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
+    let pid = fresh_pid(&PROCS.lock());
     let mut kstack = new_kstack();
     let top = (kstack.as_ptr() as u64 + kstack.len() as u64) & !0xF;
     let at = push_frame(&mut kstack, &frame(top));
@@ -455,7 +540,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
     let space = if share_vm { parent.space.clone() } else {
         match parent.space.as_ref().and_then(|s| s.clone_user()) { Some(s) => Some(Arc::new(s)), None => return -12 }
     };
-    let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
+    let pid = fresh_pid(&procs);
     let numbers = match ns::Numbers::give(birth.clone(), pid) { Ok(n) => n, Err(e) => return e };
     let (known, own) = (ns::inner(&parent.ns.pid, pid), ns::inner(&birth, pid));
     let mut kstack = new_kstack();
@@ -481,7 +566,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         state: State::Ready, gate: Mutex::new(Gate::default()), kstack, frame, space,
         files: if flags & CLONE_FILES != 0 { parent.files.clone() } else { parent.files.lock().duplicate() },
         cwd: parent.cwd.clone(), view: parent.view.clone(), cwd_at: parent.cwd_at.clone(), exe_at: parent.exe_at.clone(), cwd_in: parent.cwd_in.clone(), exe_in: parent.exe_in.clone(), umask: parent.umask, nofile: parent.nofile,
-        start_ms: pit::uptime_ms(), cpu_us: 0, cpu_rest: 0, child_us: 0, dead_us: 0, stop: 0, report: 0, done: None, robust: 0, args_at: parent.args_at, aux_at: parent.aux_at, trace: None, fs_group: if flags & CLONE_FS != 0 { parent.fs_group } else { new_fs_group() }, pidfd: None, nice: if parent.plain_heirs { parent.nice.max(0) } else { parent.nice }, policy: if parent.plain_heirs { 0 } else { parent.policy }, rtprio: if parent.plain_heirs { 0 } else { parent.rtprio }, plain_heirs: false, cpus: parent.cpus, persona: parent.persona, limits: parent.limits, seccomp: parent.seccomp.clone(), sud: None, deadline: 0, by_clock: 0, waited: false, rem: 0, slack: (parent.slack.0, parent.slack.0), opening: None,
+        start_ms: pit::uptime_ms(), cpu_us: 0, cpu_rest: 0, child_us: 0, dead_us: 0, own: Used::default(), dead: Used::default(), kids: Used::default(), execed: false, ioprio: parent.ioprio, ports: parent.ports.clone(), iopl: parent.iopl, no_tsc: parent.no_tsc, no_huge: parent.no_huge, fs_ids: parent.fs_ids, deadline_job: None, stop: 0, report: 0, done: None, robust: 0, args_at: parent.args_at, aux_at: parent.aux_at, trace: None, fs_group: if flags & CLONE_FS != 0 { parent.fs_group } else { new_fs_group() }, pidfd: None, nice: if parent.plain_heirs { parent.nice.max(0) } else { parent.nice }, policy: if parent.plain_heirs { 0 } else { parent.policy }, rtprio: if parent.plain_heirs { 0 } else { parent.rtprio }, plain_heirs: false, cpus: parent.cpus, persona: parent.persona, limits: parent.limits, seccomp: parent.seccomp.clone(), sud: None, deadline: 0, by_clock: 0, waited: false, rem: 0, slack: (parent.slack.0, parent.slack.0), opening: None,
         fpu, fs_base,
         sig: parent.sig.inherit(share_vm && flags & CLONE_VFORK == 0), clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 },
         futex_woken: 0, saving: (0, 0, 0), uring: Default::default(), interrupted: false, autoreap: thread,
@@ -564,12 +649,15 @@ fn exit_one(procs: &mut BTreeMap<u32, Process>, pid: u32, status: i32, todo: &mu
     p.view = None; p.cwd_at = None; p.exe_at = None; p.cwd_in = None; p.exe_in = None;
     let (tgid, ppid, leader, exit_signal, vfork_parent) = (p.tgid, p.ppid, p.pid == p.tgid, p.exit_signal, p.vfork_parent);
     let (pgid, sid, uid, us, group) = (p.pgid, p.sid, p.uid, p.cpu_us, p.cgroup);
+    if pid == current_pid() { settle(p); }
+    if let Some(s) = &p.space { p.own.rss_kb = s.rss_peak() * 4; }
+    let own = p.own;
     crate::cgroup::left(group, us, procs);
     thread_end(procs, pid);
     if vfork_parent != 0 { wake_vfork_locked(procs, pid); }
     // its tracer waits for a thread as well
     if !leader && procs.get(&pid).map_or(0, crate::ptrace::tracer) != 0 { if let Some(p) = procs.get_mut(&pid) { p.autoreap = false; } event(); }
-    if !leader { if let Some(l) = procs.get_mut(&tgid) { l.dead_us += us; } return; }
+    if !leader { if let Some(l) = procs.get_mut(&tgid) { l.dead_us += us; l.dead.add(&own); } return; }
     for q in crate::ptrace::tracer_gone(procs, tgid) { todo.push((q, signal::Info::new(signal::SIGKILL, signal::SI_KERNEL))); }
     let by = procs.get(&tgid).map_or(0, crate::ptrace::tracer);
     if by != 0 && by != ppid { todo.push((by, signal::Info::child(SIGCHLD, tgid, uid, status, us / 1000))); }
@@ -783,7 +871,7 @@ fn news(p: &Process, me: u32, options: u32, procs: &BTreeMap<u32, Process>) -> O
 
 /// A child that was waited for: number, wait status, real uid, CPU time (µs).
 /// (`pid` as the caller knows it: a reaped task has no numbers any more)
-pub struct Waited { pub pid: u32, pub status: i32, pub uid: u32, pub us: u64 }
+pub struct Waited { pub pid: u32, pub status: i32, pub uid: u32, pub us: u64, pub used: Used }
 
 /// wait4 semantics: Some if a child ended (it is reaped), stopped or went
 /// on, Err(-ECHILD) if there is nothing to wait for, Ok(None) would block.
@@ -794,7 +882,7 @@ pub fn try_wait(target: i64, options: u32) -> Result<Option<Waited>, i64> {
     let mut found = None;
     for p in procs.values().filter(|p| waited(p, me, pgid, target)) {
         has_child = true;
-        if let Some(status) = news(p, me, options, &procs) { found = Some(Waited { pid: p.pid, status, uid: p.ruid, us: p.cpu_us + p.dead_us }); break; }
+        if let Some(status) = news(p, me, options, &procs) { found = Some(Waited { pid: p.pid, status, uid: p.ruid, us: p.cpu_us + p.dead_us, used: { let mut u = p.own; u.add(&p.dead); u } }); break; }
     }
     let Some(mut w) = found else { return if has_child { Ok(None) } else { Err(-10) } };
     let pid = w.pid;
@@ -809,9 +897,9 @@ pub fn try_wait(target: i64, options: u32) -> Result<Option<Waited>, i64> {
     let alive = procs.get_mut(&pid).is_some_and(|p| { p.report = 0; !matches!(p.state, State::Zombie(_)) });
     if !alive {
         let threads: Vec<u32> = procs.values().filter(|t| t.tgid == pid).map(|t| t.pid).collect();
-        let below = procs.get(&pid).map_or(0, |p| p.child_us);
+        let (below, kids) = procs.get(&pid).map_or((0, Used::default()), |p| (p.child_us, p.kids));
         for t in threads { if t != current_pid() { procs.remove(&t); } }
-        if let Some(l) = procs.get_mut(&me) { l.child_us += w.us + below; }
+        if let Some(l) = procs.get_mut(&me) { l.child_us += w.us + below; l.kids.add(&w.used); l.kids.add(&kids); }
     }
     Ok(Some(w))
 }
@@ -1096,7 +1184,7 @@ fn ready(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
 /// 0: ordinary. All of them together get 95% of the time of the processors; a
 /// program that never stops cannot take the rest from the others.
 fn level(p: &Process) -> u8 {
-    if p.rtprio == 0 || !matches!(p.policy, 1 | 2) { return 0; }
+    if p.rtprio == 0 || !matches!(p.policy, 1 | 2 | 6) { return 0; }
     if FAST_US.load(Ordering::Relaxed) > 950_000 * crate::arch::smp::count() as u64 && pit::uptime_us() / 1_000_000 == FAST_SECOND.load(Ordering::Relaxed) { 0 } else { p.rtprio }
 }
 /// What they had of this second.
@@ -1160,7 +1248,7 @@ pub fn needs_resched() -> bool {
     // next one has its turn after a time slice (SCHED_RR), or if this one says so
     if !q.first.is_empty() {
         let top = q.first.iter().filter_map(|pid| procs.get(pid)).filter(|r| allowed(r, me)).map(level).max().unwrap_or(0);
-        if top > mine || top != 0 && top == mine && (c.yielded || p.policy == 2 && now.saturating_sub(c.ran_from) >= fair::slice()) { return true; }
+        if top > mine || top != 0 && top == mine && (c.yielded || p.policy == 2 && now.saturating_sub(c.ran_from) >= crate::sysctl::knobs::RR_SLICE.get().max(1) as u64 * 1_000_000) { return true; }
     }
     let gives = core::mem::take(&mut c.yielded) && q.waits(me);
     if gives && mine == 0 { c.yielded = true; return true; }
@@ -1223,9 +1311,10 @@ pub fn lead(procs: &mut BTreeMap<u32, Process>, pid: u32) -> u32 {
         core::mem::swap(&mut me.report, &mut first.report);
         // (its numbers are those of the first thread now)
         core::mem::swap(&mut me.numbers, &mut first.numbers);
-        (me.start_ms, me.child_us, me.ppid) = (first.start_ms, first.child_us, first.ppid);
+        (me.start_ms, me.child_us, me.kids, me.ppid) = (first.start_ms, first.child_us, first.kids, first.ppid);
         me.autoreap = core::mem::replace(&mut first.autoreap, true);
         me.dead_us += first.dead_us;
+        me.dead.add(&first.dead);
         first.dead_us = 0;
         first.pid = pid;
         first.done = None;
@@ -1267,7 +1356,9 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
         p.cpu_rest = (ns % 1000) as u32;
         crate::cgroup::ran(p.cgroup, ran);
         if p.rtprio != 0 { fast_ran(ran); }
-        if matches!(p.state, State::Running) { p.state = State::Ready; let l = &mut p.gate.get_mut().listed; (l.waits, l.since) = (true, begun); }
+        settle(p);
+        c.sys_from = 0;
+        if !matches!(p.state, State::Running) { p.own.gave += 1; } else { p.state = State::Ready; let l = &mut p.gate.get_mut().listed; (l.waits, l.since) = (true, begun); }
         fxsave(&mut p.fpu);
         // 64-bit programs can load selectors too (Wine running 32-bit code).
         // Loading one replaced the base arch_prctl had set (as on Linux)
@@ -1338,6 +1429,7 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
         q.begin(me, p, since, now);
     }
     q.survey(&procs, now);
+    if cur != 0 && cur != next { if let Some(p) = procs.get_mut(&cur).filter(|p| matches!(p.state, State::Ready)) { p.own.lost += 1; } }
     // the one that had to go: perhaps another processor has nothing to do
     if let Some(p) = procs.get(&cur).filter(|p| cur != next && q.ready.binary_search(&p.pid).is_ok()) { q.offer(p, now); }
     drop(q);
@@ -1367,7 +1459,10 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
     gdt::load_fs(p.c32.fs, p.fs_base);
     gdt::load_gs(p.c32.gs, p.c32.gs_base);
     gdt::load_ds_es(p.c32.ds, p.c32.es);
+    crate::arch::cpu::allow_tsc(!p.no_tsc);
     let f = p.frame as *mut TrapFrame;
+    // (in the middle of a call: its time in the kernel goes on)
+    c.sys_from = if p.kthread || unsafe { (*f).from_user() } { 0 } else { crate::arch::cpu::rdtsc() };
     drop(procs);
     f
 }

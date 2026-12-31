@@ -89,7 +89,7 @@ impl Numbers {
             let mut out = n.out.lock();
             let mut k = n.last.load(Ordering::Relaxed);
             loop {
-                k = if k >= 0x3f_ffff { 300 } else { k + 1 };
+                k = if k + 1 >= crate::sysctl::knobs::PID_MAX.get() as u32 { 300 } else { k + 1 };
                 if !out.contains_key(&k) { break; }
             }
             n.last.store(k, Ordering::Relaxed);
@@ -266,6 +266,9 @@ pub fn numbers(p: &Process, reader: &PidNsRef, real: u32) -> Vec<u32> {
 
 /// An open /proc/PID/ns/NAME.
 pub enum NsFile { Pid(PidNsRef), Uts(Option<Arc<Uts>>), Ipc(Option<Arc<Mark>>), Cgroup(Option<Arc<Mark>>), User(UserNsRef), Mnt(Option<Arc<crate::fs::mount::View>>), Net(NetNsRef) }
+
+/// The number of the namespace of mounts a task is in.
+pub fn ids_of_mounts(p: &mut Process) -> u64 { ids(p)[0].1 }
 
 /// (name, number) of every namespace of a task, for /proc/PID/ns.
 pub fn ids(p: &Process) -> [(&'static str, u64); 8] {

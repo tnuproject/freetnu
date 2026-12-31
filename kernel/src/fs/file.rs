@@ -312,6 +312,8 @@ pub fn read(f: &FileRef, buf: &mut [u8]) -> Io {
     }
     let r = read_file(f, buf);
     let mut seen = None;
+    // (looking and finding the end is reading, too)
+    if let (Io::Done(0), false) = (&r, buf.is_empty()) { let g = f.lock(); if let FileKind::Node(n) = &g.kind { accessed(n, g.flags, g.mount_flags()); } }
     if !matches!(r, Io::Done(0)) { let mut g = f.lock(); g.rd_seq += 1; if let Io::Done(1..) = &r {
         if let FileKind::Node(n) = &g.kind { accessed(n, g.flags, g.mount_flags()); }
         seen = super::notify::Kept::new(super::notify::ACCESS, &g);

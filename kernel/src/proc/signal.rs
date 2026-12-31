@@ -94,6 +94,8 @@ pub struct SigState {
     pub fault_addr: u64,
     /// mask to go back to after a wait with another one (`wait_with`)
     pub saved_mask: Option<u64>,
+    /// what sigtimedwait waits for: it is for the call, not for a handler
+    pub awaited: u64,
 }
 
 #[derive(PartialEq)]
@@ -109,13 +111,13 @@ fn default_action(sig: u32) -> Default {
 }
 
 impl SigState {
-    pub fn new() -> Self { SigState { actions: [SigAction::default(); 65], mask: 0, pending: 0, queue: Vec::new(), alt_sp: 0, alt_size: 0, alt_flags: 2, fault_addr: 0, saved_mask: None } }
+    pub fn new() -> Self { SigState { actions: [SigAction::default(); 65], mask: 0, pending: 0, queue: Vec::new(), alt_sp: 0, alt_size: 0, alt_flags: 2, fault_addr: 0, saved_mask: None, awaited: 0 } }
     /// fork/clone: handlers and mask are inherited, pending signals are not.
     /// The alternate stack is not either by one that runs in the same memory
     /// at the same time (`beside`): two handlers would write over each other.
     pub fn inherit(&self, beside: bool) -> Self {
         let mut s = self.clone();
-        s.pending = 0; s.queue.clear();
+        s.pending = 0; s.queue.clear(); s.awaited = 0;
         if beside { s.alt_sp = 0; s.alt_size = 0; s.alt_flags = 2; }
         s
     }
@@ -342,7 +344,7 @@ pub fn bad_frame() {
 /// to user mode. Called at the very end of trap handling. False: the task
 /// ended or stopped, another one has to run.
 pub fn deliver(tf: &mut TrapFrame) -> bool {
-    let (space, frame) = match next(tf) { Next::Go => return true, Next::Stay => return false, Next::Handler(s, f) => (s, f) };
+    let (space, frame, was) = match next(tf) { Next::Go => return true, Next::Stay => return false, Next::Handler(s, f, w) => (s, f, w) };
     // The process table is no longer locked: the stack may be in memory that
     // has to be fetched, from the disk or by the driver of a device. Nobody
     // else touches this task meanwhile, but it can be told to end.
@@ -352,6 +354,12 @@ pub fn deliver(tf: &mut TrapFrame) -> bool {
     if there && !super::kill_pending() { return true; }
     super::deferred_exit();
     if there { return false; }
+    // no place for the frame: SIGSEGV instead, if the program has a handler
+    if was.1 != SIGSEGV {
+        *tf = was.0;
+        super::with_current(|p| (p.sig.mask, p.sig.saved_mask) = (was.2, was.3));
+        if fault_signal(SIGSEGV, 0, SI_KERNEL) { return deliver(tf); }
+    }
     let mut procs = PROCS.lock();
     let pid = super::current_pid();
     let Some(p) = procs.get(&pid) else { return false };
@@ -371,7 +379,8 @@ enum Next {
     /// not back to it: it ended or stopped
     Stay,
     /// into a handler, when its frame is on the stack
-    Handler(alloc::sync::Arc<crate::mm::paging::AddressSpace>, Frame),
+    /// (and what was before, with the signal, if there is no place for it)
+    Handler(alloc::sync::Arc<crate::mm::paging::AddressSpace>, Frame, alloc::boxed::Box<(TrapFrame, u32, u64, Option<u64>)>),
 }
 
 /// What the pending signals of the current task lead to. For a handler `tf`
@@ -390,7 +399,7 @@ fn next(tf: &mut TrapFrame) -> Next {
         }
         let Some(p) = procs.get_mut(&pid) else { return Next::Go };
         let injected = crate::ptrace::injected(p);
-        let d = p.sig.deliverable();
+        let d = p.sig.deliverable() & !p.sig.awaited;
         if d == 0 && injected.is_none() { return Next::Go; }
         // what the thread did itself comes first
         const SYNC: u64 = 1 << 3 | 1 << 4 | 1 << 6 | 1 << 7 | 1 << 10 | 1 << 30;
@@ -451,21 +460,24 @@ fn next(tf: &mut TrapFrame) -> Next {
             let in_suspend = p.sig.saved_mask.is_some();
             // signal(7): waits that never restart, whatever the handler asks for
             // (poll, select, nanosleep, epoll, sigtimedwait, semop, msgrcv, msgsnd)
-            let never = timed || if p.c32.on { matches!(tf.nr(), 142 | 162 | 168 | 177 | 256 | 267 | 308 | 309 | 319 | 407 | 413 | 414 | 421) }
-                else { matches!(tf.nr(), 7 | 23 | 35 | 65 | 69 | 70 | 128 | 220 | 230 | 232 | 270 | 271 | 281 | 441) };
+            let never = timed || if p.c32.on { matches!(tf.nr(), 29 | 142 | 162 | 168 | 177 | 256 | 267 | 308 | 309 | 319 | 407 | 413 | 414 | 421) }
+                else { matches!(tf.nr(), 7 | 23 | 34 | 35 | 65 | 69 | 70 | 128 | 220 | 230 | 232 | 270 | 271 | 281 | 441) };
             // (io_uring_enter: what it submitted counts, not that it could not wait)
             let sent = p.uring.entered.take().filter(|_| tf.nr() == 426).map(|n| n as u64);
             if sent.is_some() || act.flags & SA_RESTART == 0 || in_suspend || never { tf.go_on(); tf.set_ret(sent.filter(|n| *n != 0).unwrap_or((-4i64) as u64)); } // EINTR
         }
         let Some(space) = p.space.clone() else { return Next::Go };
+        p.sig.awaited = 0;
+        let was = alloc::boxed::Box::new((*tf, sig, p.sig.mask, p.sig.saved_mask));
         // (none: there is no such place)
         let frame = crate::arch::user::build(p, tf, &space, sig, act, &info);
         p.sig.mask |= act.mask;
         if act.flags & SA_NODEFER == 0 { p.sig.mask |= 1u64 << (sig - 1); }
         p.sig.mask &= !UNMASKABLE;
-        if act.flags & SA_RESETHAND != 0 { p.sig.actions[sig as usize] = SigAction::default(); }
+        if act.flags & SA_RESETHAND != 0 { p.sig.actions[sig as usize].handler = SIG_DFL; }
         p.sig.fault_addr = 0;
-        return Next::Handler(space, frame);
+        if p.sig.alt_flags & AUTODISARM != 0 { p.sig.alt_sp = 0; p.sig.alt_size = 0; p.sig.alt_flags = 2; }
+        return Next::Handler(space, frame, was);
     }
 }
 const UNMASKABLE: u64 = 1 << (SIGKILL - 1) | 1 << (SIGSTOP - 1);
@@ -475,8 +487,25 @@ const UNMASKABLE: u64 = 1 << (SIGKILL - 1) | 1 << (SIGSTOP - 1);
 /// that one already?
 pub fn stack_for(p: &Process, tf: &TrapFrame, act: SigAction, red_zone: u64) -> (u64, bool) {
     let sp = tf.rsp;
-    let on_alt = p.sig.alt_size != 0 && sp >= p.sig.alt_sp && sp < p.sig.alt_sp + p.sig.alt_size;
+    let on_alt = p.sig.alt_size != 0 && p.sig.alt_flags & AUTODISARM == 0 && sp >= p.sig.alt_sp && sp < p.sig.alt_sp + p.sig.alt_size;
     if act.flags & SA_ONSTACK != 0 && p.sig.alt_size != 0 && p.sig.alt_flags & 2 == 0 && !on_alt { (p.sig.alt_sp + p.sig.alt_size, on_alt) } else { (sp.wrapping_sub(red_zone), on_alt) }
+}
+
+/// SS_AUTODISARM of sigaltstack: the stack is given back when a handler starts.
+pub const AUTODISARM: u32 = 1 << 31;
+/// ... and the other stack is the one its frame names.
+pub fn alt_back(sp: u64, flags: u32, size: u64) {
+    if !matches!(flags & !AUTODISARM, 0 | 1 | 2) || flags & 2 == 0 && size < 2048 { return; }
+    super::with_current(|p| if flags & 2 != 0 { (p.sig.alt_sp, p.sig.alt_size, p.sig.alt_flags) = (0, 0, 2); } else { (p.sig.alt_sp, p.sig.alt_size, p.sig.alt_flags) = (sp, size, flags & AUTODISARM); });
+}
+
+/// May one more signal with a value wait for `pid`? (RLIMIT_SIGPENDING counts
+/// those of its user. An ordinary one, and those of kill, always may: at worst
+/// nobody knows who sent it.)
+pub fn room(procs: &BTreeMap<u32, Process>, pid: u32, i: &Info) -> bool {
+    if i.sig < 32 || i.code == SI_USER || i.code == SI_KERNEL { return true; }
+    let Some(p) = procs.get(&pid) else { return true };
+    p.sig.queue.len() < QUEUE_MAX && procs.values().filter(|q| q.ruid == p.ruid).map(|q| q.sig.queue.len() as u64).sum::<u64>() < p.limits[11].0
 }
 
 /// A handler has returned: what was blocked before is again.

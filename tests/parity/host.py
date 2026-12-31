@@ -59,8 +59,9 @@ def start():
                     v.send('dmesg -n 1 2>/dev/null; mount -t ext4 /dev/vda /mnt && for d in dev sys; do mount --rbind /$d /mnt/$d; done; mount -t proc proc /mnt/proc; mount -t tmpfs t /mnt/tmp; mount -t tmpfs t /mnt/run; echo MOUNT-"ED"')
                     if v.wait('MOUNT-ED', 60):
                         # (the disk becomes the root of a namespace of its own, as it is with Linux: in a chroot some calls are refused by both)
-                        v.send('L="/mnt/lib64/ld-linux-x86-64.so.2 --library-path /mnt/usr/lib/x86_64-linux-gnu"; $L /mnt/usr/bin/unshare -m $L /mnt/usr/bin/bash')
-                        v.send('cd /mnt; mkdir -p .old; $L /mnt/usr/sbin/pivot_root . .old; exec $L /mnt/usr/sbin/chroot . /bin/bash'); v.send('umount -l /.old; PS1="# "; echo IN-"SIDE"')
+                        v.send('export L="/mnt/lib64/ld-linux-x86-64.so.2 --library-path /mnt/usr/lib/x86_64-linux-gnu"; $L /mnt/usr/bin/unshare -m $L /mnt/usr/bin/bash -c "cd /mnt; mkdir -p .old; $L /mnt/usr/sbin/pivot_root . .old; echo PIVOT-ED; exec /bin/bash"')
+                        v.wait('\nPIVOT-ED', 60); v.wait('#', 30)
+                        v.send('cd /; umount -l /.old; PS1="# "; echo IN-"SIDE"')
                     if v.wait('IN-SIDE', 60): return v
         v.end()
     sys.exit('the system does not start')

@@ -65,6 +65,7 @@ knobs! {
     TAINTED "kernel/tainted" 0, 0, LONG;
     RT_PERIOD "kernel/sched_rt_period_us" 1_000_000, 1, INT;
     RT_RUNTIME "kernel/sched_rt_runtime_us" 950_000, -1, INT;
+    PID_MAX "kernel/pid_max" 4194304, 301, 4194304;
     RR_SLICE "kernel/sched_rr_timeslice_ms" 100, -1, INT;
     DMESG_RESTRICT "kernel/dmesg_restrict" 0, 0, 1;
     USERNS "kernel/unprivileged_userns_clone" 1, 0, 1;

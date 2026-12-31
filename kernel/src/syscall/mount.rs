@@ -12,10 +12,14 @@ const MS_MOVE: u64 = 8192;
 const MS_REC: u64 = 16384;
 /// MS_UNBINDABLE, MS_PRIVATE, MS_SLAVE, MS_SHARED
 const MS_PROPAGATION: u64 = 0xF << 17;
-const MS_SHARED: u64 = 1 << 20;
+const MS_SILENT: u64 = 1 << 15;
+fn how(flags: u64) -> Result<mount::How, i64> {
+    Ok(match flags { 0x2_0000 => mount::How::Unbindable, 0x4_0000 => mount::How::Private, 0x8_0000 => mount::How::Slave, 0x10_0000 => mount::How::Shared, _ => return Err(EINVAL) })
+}
 const MNT_DETACH: u64 = 2;
 const MNT_EXPIRE: u64 = 4;
 const UMOUNT_NOFOLLOW: u64 = 8;
+const EOVERFLOW: i64 = -75;
 const ELOOP: i64 = -40;
 
 /// May the caller change the mounts it sees? The namespace is the result:
@@ -55,11 +59,13 @@ fn mount(src: u64, tgt: u64, fstype: u64, flags: u64, data: u64) -> Result<(), i
         return bind(ns, from, at, flags & MS_REC != 0);
     }
     if flags & MS_PROPAGATION != 0 {
-        // nothing propagates between namespaces here: that is private (or
-        // slave). `shared` is taken and does nothing: who asks for it (ip
-        // netns, container programs) looks at the mounts from one namespace.
-        if flags & MS_SHARED != 0 && !at.place()?.last().is_mount_root() { return Err(EINVAL); }
-        return Ok(());
+        let how = how(flags & !(MS_REC | MS_SILENT))?;
+        let p = at.place()?;
+        if !p.last().is_mount_root() { return Err(EINVAL); }
+        return match if is_anon(&p) { p.ns.clone() } else { ns } {
+            Some(ns) => ns.propagation(p, how, flags & MS_REC != 0),
+            None => mount::global_propagation(&global_at(&p)?, how, flags & MS_REC != 0),
+        };
     }
     if flags & MS_MOVE != 0 {
         let from = upath_at(AT_FDCWD, src, true)?;
@@ -81,12 +87,12 @@ fn mount(src: u64, tgt: u64, fstype: u64, flags: u64, data: u64) -> Result<(), i
 /// Where to mount something.
 fn target(at: At) -> Result<Pos, i64> {
     let p = at.place()?;
-    if p.ephemeral() { Err(EINVAL) } else { Ok(p) }
+    if p.ephemeral() { Err(ENOENT) } else { Ok(p) }
 }
 
 /// The canonical path of a place in the initial namespace.
-fn global(at: At) -> Result<String, i64> {
-    let p = target(at)?;
+fn global(at: At) -> Result<String, i64> { global_at(&target(at)?) }
+fn global_at(p: &Pos) -> Result<String, i64> {
     if p.ns.is_some() { return Err(EINVAL); }
     // (its name is gone, or another's by now)
     if !p.whole() { return Err(ENOENT); }
@@ -184,6 +190,7 @@ fn new_mnt(ns: Option<&MountNs>, fst: &str, source: &str, flags: u64, data: &str
         // a block device: FAT or ext2/3 volume
         _ => {
             if !is_root() { return Err(EPERM); }
+            if fst.is_empty() || source.is_empty() { return Err(EINVAL); }
             let dev = resolve_at(AT_FDCWD, source, true)?;
             if dev.flags() & mount::NODEV != 0 { return Err(EACCES); }
             let dev = match dev.node()?.inner.lock().kind { Kind::Dev(Device::Blk(b)) => b as usize, _ => return Err(-15) }; // ENOTBLK
@@ -204,7 +211,7 @@ fn bind(ns: Option<Arc<MountNs>>, from: At, at: At, recurse: bool) -> Result<(),
 /// What is at a place of the global tree, to be mounted once more.
 fn again(from: At) -> Result<Arc<Mnt>, i64> {
     let p = from.place()?;
-    if p.ns.is_some() { return Err(EINVAL); }
+    if p.ns.is_some() || p.last().mnt.unbindable.load(core::sync::atomic::Ordering::Relaxed) { return Err(EINVAL); }
     if !p.whole() { return Err(ENOENT); }
     // the global tree shows mounts below the source anyway. Its mount gives
     // the flags and, for a volume, keeps that mounted
@@ -230,10 +237,10 @@ fn move_global(from: At, at: At) -> Result<(), i64> {
 fn remount(ns: Option<Arc<MountNs>>, at: At, flags: u32, bind: bool) -> Result<(), i64> {
     let ro = flags & mount::RO != 0;
     // the options of a volume are its own, for all its mounts
-    let of_volume = |m: &Mnt| match m.vol() { Some(v) if !bind => { if !is_root() { return Err(EPERM); } volume::remount(v, ro)?; vfs::mount_changed(); Ok(true) } _ => Ok(false) };
+    let of_volume = |m: &Mnt| match m.vol() { Some(v) if !bind => { if !is_root() { return Err(EPERM); } if ro && !m.ro() && vol_writers(v) { return Err(EBUSY); } volume::remount(v, ro)?; vfs::mount_changed(); Ok(()) } _ => Ok(()) };
     if let Some(ns) = ns {
         let p = at.place()?;
-        if p.ns.as_ref().is_some_and(|n| Arc::ptr_eq(n, &ns)) && of_volume(&p.last().mnt)? { return Ok(()); }
+        if p.ns.as_ref().is_some_and(|n| Arc::ptr_eq(n, &ns)) { of_volume(&p.last().mnt)?; }
         return ns.remount(p, flags, bind);
     }
     let target = global(at)?;
@@ -242,9 +249,19 @@ fn remount(ns: Option<Arc<MountNs>>, at: At, flags: u32, bind: bool) -> Result<(
         let known = target == "/" || mount::statics().iter().any(|s| s.0 == target);
         return Err(if !known { EINVAL } else if ro { EBUSY } else { return Ok(()) });
     };
-    if of_volume(&m)? { return Ok(()); }
+    of_volume(&m)?;
     if ro && !m.ro() && has_writers(&target, m.id) { return Err(EBUSY); }
     vfs::set_mount_flags(&target, flags)
+}
+
+/// Does any task have a file of volume `vol` open for writing?
+fn vol_writers(vol: u16) -> bool {
+    use crate::fs::file::{FileKind, O_ACCMODE, O_PATH, O_RDONLY};
+    let all: Vec<proc::FilesRef> = proc::PROCS.lock().values().map(|p| p.files.clone()).collect();
+    all.iter().any(|t| t.lock().fds.iter().flatten().any(|f| {
+        let g = f.lock();
+        g.flags & O_ACCMODE != O_RDONLY && g.flags & O_PATH == 0 && matches!(&g.kind, FileKind::Node(n) if { let n = n.inner.lock(); n.vol == vol && !matches!(n.kind, Kind::Dev(_)) })
+    }))
 }
 
 /// Does any task have a file of mount `id` or below `target` open for writing?
@@ -288,13 +305,16 @@ fn in_use(target: &str) -> bool {
 fn umount(tgt: u64, flags: u64) -> Result<Vec<u16>, i64> {
     if flags & !15 != 0 { return Err(EINVAL); }
     let ns = may_mount()?;
-    // expiry is not implemented
-    if flags & MNT_EXPIRE != 0 { return Err(EINVAL); }
-    let at = upath_at(AT_FDCWD, tgt, flags & UMOUNT_NOFOLLOW == 0)?.placed();
-    at.node()?;
+    if flags & MNT_EXPIRE != 0 && flags & (MNT_DETACH | 1) != 0 { return Err(EINVAL); }
+    let place = mount::quietly(|| -> Result<Pos, i64> { let at = upath_at(AT_FDCWD, tgt, flags & UMOUNT_NOFOLLOW == 0)?.placed(); at.node()?; at.place() })?;
     let detach = flags & MNT_DETACH != 0;
-    if let Some(ns) = ns { return ns.umount(at.place()?, detach); }
-    let target = global(at)?;
+    // MNT_EXPIRE: the first time it is only marked, and it goes the next time
+    // if nobody has come through since
+    if flags & MNT_EXPIRE != 0 && place.last().is_mount_root() && place.last().mnt.used.swap(false, core::sync::atomic::Ordering::Relaxed) { return Err(EAGAIN); }
+    if let Some(ns) = ns { return ns.umount(place, detach); }
+    if place.ephemeral() { return Err(EINVAL); }
+    let target = global_at(&place)?;
+    drop(place);
     if !vfs::is_mountpoint(&target) {
         return Err(if target == "/" || mount::statics().iter().any(|s| s.0 == target) { EBUSY } else { EINVAL });
     }
@@ -408,8 +428,9 @@ pub fn sys_open_tree(dfd: i64, path: u64, flags: u64) -> i64 {
 }
 
 pub fn sys_move_mount(fdfd: i64, fpath: u64, tdfd: i64, tpath: u64, flags: u64) -> i64 {
-    // F_SYMLINKS, F_AUTOMOUNTS, F_EMPTY_PATH, T_SYMLINKS, T_AUTOMOUNTS, T_EMPTY_PATH
-    if flags & !0x77 != 0 { return EINVAL; }
+    // F_SYMLINKS, F_AUTOMOUNTS, F_EMPTY_PATH, T_SYMLINKS, T_AUTOMOUNTS,
+    // T_EMPTY_PATH, SET_GROUP, BENEATH
+    if flags & !0x377 != 0 || flags & 0x300 == 0x300 { return EINVAL; }
     let one = || -> Result<(), i64> {
         let ns = may_mount()?;
         let from = at_or_fd(fdfd, fpath, flags & 4 != 0, flags & 1 != 0)?;
@@ -417,6 +438,9 @@ pub fn sys_move_mount(fdfd: i64, fpath: u64, tdfd: i64, tpath: u64, flags: u64) 
         let to = at_or_fd(tdfd, tpath, flags & 0x40 != 0, flags & 0x10 != 0)?;
         to.node()?;
         let p = from.place()?;
+        if flags & 0x100 != 0 { return mount::same_group(p.last(), to.place()?.last()); }
+        let under = flags & 0x200 != 0;
+        if under && (ns.is_none() || !is_anon(&p)) { return Err(EINVAL); }
         let Some(tree) = p.ns.clone().filter(|n| n.anon) else {
             let Some(ns) = ns else { return move_global(at_or_fd(fdfd, fpath, flags & 4 != 0, flags & 1 != 0)?, to) };
             return ns.move_mount(p, &target(to)?);
@@ -424,7 +448,7 @@ pub fn sys_move_mount(fdfd: i64, fpath: u64, tdfd: i64, tpath: u64, flags: u64) 
         // only the whole tree
         if p.chain.len() != 1 { return Err(EINVAL); }
         let now = match ns {
-            Some(ns) => ns.adopt(&tree, &target(to)?)?,
+            Some(ns) => ns.adopt(&tree, &target(to)?, under)?,
             None => {
                 let on = target(to)?;
                 if on.ns.is_some() { return Err(EINVAL); }
@@ -487,6 +511,18 @@ pub fn sys_fspick(dfd: i64, path: u64, flags: u64) -> i64 {
 }
 
 pub fn sys_fsconfig(fd: u64, cmd: u64, key: u64, value: u64, aux: i64) -> i64 {
+    if (fd as i32) < 0 { return EINVAL; }
+    let aux = aux as i32 as i64;
+    // FLAG, STRING, BINARY, PATH, PATH_EMPTY, FD, CREATE, RECONFIGURE, CREATE_EXCL
+    if !match cmd {
+        0 => key != 0 && value == 0 && aux == 0,
+        1 => key != 0 && value != 0 && aux == 0,
+        2 => key != 0 && value != 0 && aux > 0 && aux <= 1 << 20,
+        3 | 4 => key != 0 && value != 0 && (aux == AT_FDCWD || aux >= 0),
+        5 => key != 0 && value == 0 && aux >= 0,
+        6..=8 => key == 0 && value == 0 && aux == 0,
+        _ => return EOPNOTSUPP,
+    } { return EINVAL; }
     with_ctx(fd, |c| {
         let k = opt_str(key)?;
         match cmd {
@@ -525,7 +561,8 @@ pub fn sys_fsconfig(fd: u64, cmd: u64, key: u64, value: u64, aux: i64) -> i64 {
                 let of = if is_anon(&p) { p.ns.clone() } else { ns };
                 of.ok_or(EINVAL)?.remount(p, flags, false)?;
             }
-            _ => return Err(-95),
+            // (no filesystem here takes raw bytes)
+            _ => return Err(EINVAL),
         }
         Ok(0)
     })
@@ -561,6 +598,7 @@ pub fn sys_mount_setattr(dfd: i64, path: u64, flags: u64, attr: u64, size: u64) 
         // (no maps of owners for a mount)
         // (when a file was read is one choice of three: all of it is taken back, or nothing)
         let time = a[1] & 0x70;
+        let prop = if a[2] == 0 { None } else { Some(how(a[2])?) };
         if a[1] & !ATTRS != 0 || time != 0 && time != 0x70 || a[0] & 0x70 != 0 && time == 0 { return Err(EINVAL); }
         let (set, clear) = (attrs(a[0])?, attrs(a[1] & !0x70)? | if time != 0 { mount::NOATIME | mount::STRICTATIME } else { 0 });
         let at = at_or_fd(dfd, path, flags & AT_EMPTY_PATH != 0, flags & AT_SYMLINK_NOFOLLOW == 0)?;
@@ -568,11 +606,15 @@ pub fn sys_mount_setattr(dfd: i64, path: u64, flags: u64, attr: u64, size: u64) 
         let p = at.place()?;
         if !p.last().is_mount_root() { return Err(EINVAL); }
         let all = flags & AT_RECURSIVE != 0;
-        if set | clear == 0 { return Ok(()); }
-        if let Some(n) = if is_anon(&p) { p.ns.clone() } else { ns } { return n.setattr(p, set, clear, all); }
+        if set | clear == 0 && prop.is_none() { return Ok(()); }
+        if let Some(n) = if is_anon(&p) { p.ns.clone() } else { ns } {
+            if set | clear != 0 { n.setattr(p.clone(), set, clear, all)?; }
+            return prop.map_or(Ok(()), |h| n.propagation(p, h, all));
+        }
         if p.ns.is_some() { return Err(EINVAL); }
         let top = p.global_path();
         if !p.whole() { return Err(ENOENT); }
+        if let Some(h) = prop { mount::global_propagation(&top, h, all)?; if set | clear == 0 { return Ok(()); } }
         let on: Vec<(String, u64, u32)> = vfs::MOUNTS.lock().iter().filter(|m| m.target == top || all && mount::beneath(&m.target, &top).is_some()).map(|m| (m.target.clone(), m.mnt.id, m.mnt.flags() & !clear | set)).collect();
         // the filesystems made at boot stay as they are
         if on.is_empty() { return if set & mount::RO != 0 { Err(EBUSY) } else { Ok(()) }; }
@@ -580,4 +622,118 @@ pub fn sys_mount_setattr(dfd: i64, path: u64, flags: u64, attr: u64, size: u64) 
         Ok(())
     };
     one().err().unwrap_or(0)
+}
+
+// ------------------------------------------------------------ mounts by number
+
+/// struct mnt_id_req: which mount, and what of it.
+fn request(at: u64) -> Result<(u64, u64), i64> {
+    let size: u32 = get(at)?;
+    if size < 24 { return Err(EINVAL); }
+    if size > 4096 { return Err(E2BIG); }
+    let [head, id, param]: [u64; 3] = get(at)?;
+    let ns = if size >= 32 { get::<u64>(at + 24)? } else { 0 };
+    for k in 32..size as u64 { if get::<u8>(at + k)? != 0 { return Err(E2BIG); } }
+    // (a namespace by its descriptor or number: only the caller's own)
+    let fd = (head >> 32) as i32;
+    if fd != 0 { get_fd(fd as u64)?; return Err(EINVAL); }
+    if ns != 0 && ns != own_ns() { return Err(ENOENT); }
+    if id <= mount::UNIQUE { return Err(EINVAL); }
+    Ok((id, param))
+}
+fn own_ns() -> u64 { proc::with_current(proc::ns::ids_of_mounts) }
+
+/// listmount(2): the numbers of the mounts below one, from a number on.
+pub fn sys_listmount(req: u64, out: u64, room: u64, flags: u64) -> i64 {
+    // LISTMOUNT_REVERSE
+    if flags & !1 != 0 { return EINVAL; }
+    if room > 1_000_000 { return EOVERFLOW; }
+    let (id, after) = match request(req) { Ok(r) => r, Err(e) => return e };
+    if after != 0 && after <= mount::UNIQUE { return EINVAL; }
+    let view = proc::with_current(|p| p.view.clone());
+    let rows = mount::rows(view.as_deref());
+    let mut ids: Vec<u64> = if id == u64::MAX { rows.iter().map(|r| r.id).collect() } else {
+        let id = id - mount::UNIQUE;
+        if !rows.iter().any(|r| r.id == id) { return if mount::there(view.as_deref(), id) { EPERM } else { ENOENT }; }
+        let up: alloc::collections::BTreeMap<u64, u64> = rows.iter().map(|r| (r.id, r.parent)).collect();
+        let under = |mut k: u64| { for _ in 0..rows.len() { match up.get(&k) { Some(&p) if p == id => return true, Some(&p) if p != k => k = p, _ => return false } } false };
+        rows.iter().map(|r| r.id).filter(|k| *k != id && under(*k)).collect()
+    };
+    ids.sort_unstable();
+    if flags & 1 != 0 { ids.reverse(); }
+    let from = after.wrapping_sub(mount::UNIQUE);
+    let ids: Vec<u8> = ids.into_iter().filter(|k| after == 0 || if flags & 1 != 0 { *k < from } else { *k > from }).take(room as usize).flat_map(|k| (k + mount::UNIQUE).to_le_bytes()).collect();
+    match put_bytes(out, &ids) { Ok(()) => ids.len() as i64 / 8, Err(e) => e }
+}
+
+/// statmount(2): struct statmount, then the texts it tells the places of.
+pub fn sys_statmount(req: u64, out: u64, size: u64, flags: u64) -> i64 { statmount(req, out, size, flags).err().unwrap_or(0) }
+fn statmount(req: u64, out: u64, size: u64, flags: u64) -> Result<(), i64> {
+    const HEAD: usize = 512;
+    if flags != 0 { return Err(EINVAL); }
+    let (id, want) = request(req)?;
+    if id == u64::MAX { return Err(ENOENT); }
+    let id = id - mount::UNIQUE;
+    let view = proc::with_current(|p| p.view.clone());
+    let rows = mount::rows(view.as_deref());
+    let Some(r) = rows.iter().find(|r| r.id == id) else { return Err(if mount::there(view.as_deref(), id) { EPERM } else { ENOENT }) };
+    let m = r.mnt.as_ref().ok_or(ENOENT)?;
+    let mut b = alloc::vec![0u8; HEAD];
+    let mut text: Vec<u8> = Vec::new();
+    let mut mask = 0u64;
+    let mut w4 = |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    let w8 = |b: &mut Vec<u8>, at: usize, v: u64| b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+    // SB_BASIC: the device, the kind, read-only or not
+    if want & 1 != 0 {
+        let dev = crate::drivers::block::split(super::fs::dev_of(&m.node));
+        w4(&mut b, 16, dev.0 as u32); w4(&mut b, 20, dev.1 as u32);
+        w8(&mut b, 24, super::fs::statfs_node(Some(&m.node), m.flags(), kind_of(&m.fstype))?[0] as u64);
+        w4(&mut b, 32, (r.opts.starts_with("ro") && (m.vol().is_none_or(|v| volume::mount_opts(v).0))) as u32);
+        mask |= 1;
+    }
+    // MNT_BASIC: its numbers, flags and who it shares with
+    if want & 2 != 0 {
+        w8(&mut b, 40, id + mount::UNIQUE); w8(&mut b, 48, r.parent + mount::UNIQUE);
+        w4(&mut b, 56, id as u32); w4(&mut b, 60, r.parent as u32);
+        let f = m.flags();
+        let mut a = (f & 15) as u64;
+        for (bit, v) in [(mount::NOATIME, 0x10), (mount::STRICTATIME, 0x20), (mount::NODIRATIME, 0x80), (mount::NOSYMFOLLOW, 0x20_0000)] { if f & bit != 0 { a |= v; } }
+        w8(&mut b, 64, a);
+        let mut p = 0;
+        if m.group() != 0 { p |= 0x10_0000; }
+        if m.master() != 0 { p |= 0x8_0000; }
+        if m.unbindable.load(core::sync::atomic::Ordering::Relaxed) { p |= 0x2_0000; }
+        w8(&mut b, 72, if p == 0 { 0x4_0000 } else { p });
+        w8(&mut b, 80, m.group()); w8(&mut b, 88, m.master());
+        mask |= 2;
+    }
+    // PROPAGATE_FROM: the nearest group it listens to that the caller sees
+    if want & 4 != 0 {
+        let seen = |g: u64| rows.iter().any(|r| r.mnt.as_ref().is_some_and(|m| m.group() == g));
+        if m.master() != 0 && seen(m.master()) { w8(&mut b, 96, m.master()); }
+        mask |= 4;
+    }
+    let (kind, sub) = r.fstype.split_once('.').map_or((r.fstype.as_str(), ""), |x| x);
+    // MNT_ROOT, MNT_POINT, FS_TYPE, MNT_OPTS, FS_SUBTYPE, SB_SOURCE
+    let own = r.opts.split(',').filter(|o| o.contains('=')).collect::<Vec<_>>().join(",");
+    for (bit, at, s) in [(0x20u64, 36, kind), (8, 104, r.root.as_str()), (0x10, 108, r.point.as_str()), (0x80, 4, own.as_str()), (0x100, 120, sub), (0x200, 124, r.source.as_str())] {
+        // (what there is nothing of is not said to be there)
+        if want & bit == 0 || s.is_empty() { continue; }
+        w4(&mut b, at, text.len() as u32);
+        text.extend_from_slice(s.as_bytes());
+        text.push(0);
+        mask |= bit;
+    }
+    if want & 0x40 != 0 { w8(&mut b, 112, own_ns()); mask |= 0x40; }
+    if want & 0x1000 != 0 { w8(&mut b, 144, 0x13ff); mask |= 0x1000; }
+    w8(&mut b, 8, mask);
+    if !text.is_empty() && size < (HEAD + text.len()) as u64 { return Err(EOVERFLOW); }
+    w4(&mut b, 0, (HEAD + text.len()) as u32);
+    b.truncate(HEAD.min(size as usize));
+    b.extend_from_slice(&text);
+    put_bytes(out, &b)
+}
+/// What statfs says of the kernel's own trees.
+fn kind_of(fst: &str) -> i64 {
+    match fst { "proc" => 0x9fa0, "sysfs" => 0x6265_6572, "devtmpfs" => 0x1373, "efivarfs" => crate::drivers::efi::MAGIC, "nsfs" => 0x6e73_6673, _ => 0 }
 }

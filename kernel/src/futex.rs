@@ -32,6 +32,14 @@ pub fn key(space: &AddressSpace, addr: u64, private: bool) -> Key {
 
 fn my_key(addr: u64, private: bool) -> Key { proc::current_space().map_or((0, addr), |s| key(&s, addr, private)) }
 
+/// The same for a call that does not read the word itself: a shared one has to
+/// be there.
+fn word(addr: u64, private: bool) -> Result<Key, i64> {
+    if addr >= crate::mm::paging::USER_TOP { return Err(EFAULT); }
+    if !private && !proc::current_space().and_then(|s| s.find_vma(addr)).is_some_and(|v| v.prot & 1 != 0) { return Err(EFAULT); }
+    Ok(my_key(addr, private))
+}
+
 /// Who waits for each word, in the order they came. A task is in here as long
 /// as its state is Block::Futex (`sleep`, `leave`, `wake_locked`). Taken with
 /// the process table locked, or alone; nothing is locked under it.
@@ -130,14 +138,14 @@ pub fn sys_futex(tf: &mut TrapFrame, uaddr: u64, op: u32, val: u32, timeout: u64
             }
             sleep(tf, vec![(my_key(uaddr, private), bits)], ns)
         }
-        1 => wake(my_key(uaddr, private), val, u32::MAX),
-        10 => if val3 == 0 { EINVAL } else { wake(my_key(uaddr, private), val, val3) },
+        1 => match word(uaddr, private) { Ok(k) => wake(k, val, u32::MAX), Err(e) => e },
+        10 => if val3 == 0 { EINVAL } else { match word(uaddr, private) { Ok(k) => wake(k, val, val3), Err(e) => e } },
         // FUTEX_REQUEUE, FUTEX_CMP_REQUEUE: some wake up, others wait for
         // another word from now on
         3 | 4 => {
             if uaddr2 & 3 != 0 || (val as i32) < 0 || (timeout as i32) < 0 { return EINVAL; }
             if cmd == 4 { match get::<u32>(uaddr) { Ok(v) if v != val3 => return EAGAIN, Err(e) => return e, _ => {} } }
-            let (from, to) = (my_key(uaddr, private), my_key(uaddr2, private));
+            let (from, to) = match (word(uaddr, private), word(uaddr2, private)) { (Ok(a), Ok(b)) => (a, b), (Err(e), _) | (_, Err(e)) => return e };
             let mut procs = PROCS.lock();
             let n = wake_locked(&mut procs, from, val, u32::MAX);
             (n + move_locked(&mut procs, from, to, timeout as u32)) as i64
@@ -246,7 +254,7 @@ pub fn sys_futex_requeue(list: u64, flags: u32, n: i32, to: i32) -> i64 {
 
 /// futex_waitv: the first of up to 128 words that somebody wakes.
 pub fn sys_futex_waitv(tf: &mut TrapFrame, list: u64, n: u64, flags: u32, timeout: u64, clock: u32) -> i64 {
-    if n == 0 || n > 128 || flags != 0 || timeout != 0 && clock > 1 { return EINVAL; }
+    if n == 0 || n > 128 || flags != 0 || list == 0 || timeout != 0 && clock > 1 { return EINVAL; }
     let (w, first) = proc::with_current(|p| (core::mem::take(&mut p.futex_woken), p.deadline == 0));
     if w != 0 { return w as i64 - 1; }
     let mut entries = [(0u64, false); 128];

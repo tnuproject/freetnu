@@ -4,7 +4,7 @@ use super::{phys_to_virt, pmm, PAGE_SIZE};
 use super::pte::{Pte, Table};
 use spin::Mutex;
 use crate::arch::cpu;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 pub const P: u64 = 1;
 pub const W: u64 = 2;
@@ -308,6 +308,10 @@ pub fn user_range(start: u64, len: u64) -> bool { start.checked_add(len).map_or(
 /// with no locks held ends the largest program (proc::kill_largest): the next
 /// system call (diskroot::relieve), or the page fault itself.
 static OUT_OF_MEMORY: AtomicBool = AtomicBool::new(false);
+/// The last fault that came to nothing was within a mapping, and there is
+/// nothing behind it (the end of the file, the device's refusal): SIGBUS.
+pub fn take_nothing() -> bool { core::mem::take(&mut crate::arch::smp::this().nothing) }
+fn nothing() -> bool { let c = crate::arch::smp::this(); c.nothing = !c.wants; false }
 pub fn take_out_of_memory() -> bool { OUT_OF_MEMORY.load(Ordering::Relaxed) && OUT_OF_MEMORY.swap(false, Ordering::Relaxed) }
 
 /// A system call could not copy for want of memory (its answer would be
@@ -412,7 +416,15 @@ pub fn map_name(b: &Backing) -> Option<alloc::string::String> {
 }
 
 #[derive(Clone)]
-pub struct Vma { pub start: u64, pub end: u64, pub prot: u32, pub backing: Backing, pub name: &'static str }
+pub struct Vma { pub start: u64, pub end: u64, pub prot: u32, pub backing: Backing, pub name: &'static str, /** NOFORK ... */ pub marks: u8 }
+/// Not in a child (MADV_DONTFORK); empty in a child (WIPEONFORK); not in a
+/// core dump (DONTDUMP); a stack that grows downwards (MAP_GROWSDOWN).
+pub const NOFORK: u8 = 1;
+pub const WIPE: u8 = 2;
+pub const NODUMP: u8 = 4;
+pub const GROWS: u8 = 8;
+/// What such a stack keeps free below it.
+pub const GUARD_GAP: u64 = 256 * PAGE_SIZE;
 
 /// Pages of a mapping: in memory, anonymous, in swap; private clean and dirty,
 /// shared clean and dirty; the bytes when users of a page share it out.
@@ -438,6 +450,10 @@ pub struct AddressSpace {
     pub size_peak: AtomicU64,
     /// ranges whose mappings can be neither taken away nor changed (mseal)
     pub sealed: spin::Mutex<alloc::vec::Vec<(u64, u64)>>,
+    /// how large a stack that grows may get (RLIMIT_STACK)
+    pub stack_max: AtomicU64,
+    /// what of membarrier it registered for
+    pub barriers: AtomicU32,
     /// the LDT (modify_ldt): fixed size, so its address never changes
     /// while a CPU has it loaded
     pub ldt: spin::Mutex<Option<alloc::boxed::Box<[u64]>>>,
@@ -482,7 +498,7 @@ impl AddressSpace {
             lock_new: core::sync::atomic::AtomicBool::new(false),
             rss_peak: AtomicU64::new(0),
             size_peak: AtomicU64::new(0),
-            sealed: spin::Mutex::new(alloc::vec::Vec::new()),
+            sealed: spin::Mutex::new(alloc::vec::Vec::new()), stack_max: AtomicU64::new(8 << 20), barriers: AtomicU32::new(0),
             ldt: spin::Mutex::new(None),
             rss_pages: AtomicU64::new(0),
             swap_pages: AtomicU64::new(0),
@@ -671,7 +687,8 @@ impl AddressSpace {
     /// the access. Returns false for a genuine fault (SIGSEGV).
     pub fn fault(&self, addr: u64, write: bool) -> bool {
         let page = addr & !0xfff;
-        let Some(m) = self.find_vma(addr) else { return false };
+        crate::arch::smp::this().nothing = false;
+        let Some(m) = self.find_vma(addr).or_else(|| self.stretch(page)) else { return false };
         if m.prot == 0 || (write && m.prot & PROT_WRITE == 0) { return false; }
         if let Backing::Dev { obj, .. } = &m.backing {
             // the pager alone decides what is mapped and how: a page it
@@ -681,7 +698,8 @@ impl AddressSpace {
             return match obj.fault(self, &m, addr, write) {
                 super::devmap::Fault::Done => ok(write),
                 super::devmap::Fault::Retry => true,
-                super::devmap::Fault::Bus | super::devmap::Fault::Oom => false,
+                super::devmap::Fault::Bus => nothing(),
+                super::devmap::Fault::Oom => false,
             };
         }
         if let Some(pte) = walk(self.pml4, page, false, false) {
@@ -738,6 +756,7 @@ impl AddressSpace {
                 self.map_page(page, f, flags) && { if write { self.ahead(&m, page, flags); } true }
             }
             Backing::File { node, offset } => {
+                if matches!(&node.inner.lock().kind, crate::fs::vfs::Kind::File(d) if offset + (page - m.start) >= (d.len() as u64).max(1)) { return nothing(); }
                 let Some(f) = user_frame(true) else { return false };
                 let foff = offset + (page - m.start);
                 {
@@ -763,7 +782,7 @@ impl AddressSpace {
             Backing::Shm { obj, offset, shared } => {
                 let idx = ((offset + (page - m.start)) / PAGE_SIZE) as usize;
                 if *shared {
-                    let Some(f) = obj.map_frame(idx, m.prot & 2 != 0) else { return false };
+                    let Some(f) = obj.map_frame(idx, m.prot & 2 != 0) else { return if obj.ends(idx) { nothing() } else { false } };
                     // (a page of a file that can be written counts as changed)
                     self.map_page(page, f, flags | SHM) && { if m.prot & 2 == 0 || !obj.is_paged() { self.around(&m, page, idx, obj, flags | SHM); } true }
                 } else if let (false, Some(f)) = (write, obj.map_frame(idx, false)) {
@@ -772,6 +791,7 @@ impl AddressSpace {
                     // write makes the copy
                     self.map_page(page, f, (flags & !W) | COW) && { self.around(&m, page, idx, obj, (flags & !W) | COW); true }
                 } else {
+                    if obj.ends(idx) { return nothing(); }
                     let Some(f) = user_frame(true) else { return false };
                     if !obj.copy_page(idx, f) { pmm::free(f); return false; }
                     self.map_page(page, f, flags)
@@ -779,6 +799,17 @@ impl AddressSpace {
             }
             Backing::Dev { .. } => false, // handled above
         }
+    }
+
+    /// Below a mapping that grows downwards (MAP_GROWSDOWN): it does, if there
+    /// is room and it may be so large.
+    fn stretch(&self, page: u64) -> Option<Vma> {
+        let mut v = self.vmas.lock();
+        let next = v.iter_from(page).next()?.clone();
+        if next.marks & GROWS == 0 || next.end - page > self.stack_max.load(Ordering::Relaxed) { return None; }
+        if v.before(page).is_some_and(|m| m.marks & GROWS == 0 && m.prot != 0 && page < m.end + GUARD_GAP) { return None; }
+        v.lower(next.start, page);
+        v.at(page).cloned()
     }
 
     /// A page of a file was mapped: its neighbours that are in memory too, so
@@ -928,6 +959,11 @@ impl AddressSpace {
         }
         new.rss_pages.store(rss, Ordering::Relaxed);
         new.swap_pages.store(swp, Ordering::Relaxed);
+        new.stack_max.store(self.stack_max.load(Ordering::Relaxed), Ordering::Relaxed);
+        new.barriers.store(self.barriers.load(Ordering::Relaxed), Ordering::Relaxed);
+        // what a child does not get, or gets empty
+        let less: alloc::vec::Vec<(u64, u64, u8)> = new.vmas.lock().iter().filter(|m| m.marks & (NOFORK | WIPE) != 0).map(|m| (m.start, m.end, m.marks)).collect();
+        for (s, e, marks) in less { new.unmap_pages(s, e - s); if marks & NOFORK != 0 { new.vmas.lock().cut(s, e); } }
         // the parent's PTEs lost their write bit: flush its TLB
         if cpu::read_cr3() & ADDR == self.pml4 { unsafe { cpu::write_cr3(cpu::read_cr3()); } }
         crate::arch::smp::flush_tlb_others(self.pml4);
@@ -984,6 +1020,17 @@ impl AddressSpace {
             u.kinds[(others != 0) as usize * 2 + !data as usize] += 1;
         }
         u
+    }
+    /// A page as /proc/PID/pagemap tells of it: in memory or in swap, of a file
+    /// or shared, only here; and the frame for who may know.
+    pub fn page_info(&self, va: u64, frames: bool) -> u64 {
+        if va >= USER_TOP { return 0; }
+        let mut e = match walk(self.pml4, va, false, false) { Some(e) => e.get(), None => return 0 };
+        if e & P == 0 { return if e & SWP != 0 { 1 << 62 } else { 0 }; }
+        let alone = e & NOFREE == 0 && pmm::sharers(e & ADDR) == 0;
+        let of_file = e & SHM != 0 || e & NOFREE == 0 && pmm::is_data(e & ADDR);
+        e = if frames { (e & ADDR) >> 12 } else { 0 };
+        1 << 63 | 1 << 55 | (of_file as u64) << 61 | (alone as u64) << 56 | e
     }
     /// Resident set size in pages.
     pub fn rss(&self) -> u64 { self.rss_pages.load(Ordering::Relaxed) }

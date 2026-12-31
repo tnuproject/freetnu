@@ -23,7 +23,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         53 => sys_socketpair(a as u16, b as u32, c as u32, d),
         54 => with_sock(a, |s| match uslice(d, (e as usize).min(256)) { Ok(v) => socket::setsockopt(&s, b as i32, c as i32, v), Err(e) => e }),
         55 => with_sock(a, |s| match socket::getsockopt(&s, b as i32, c as i32) { Ok(v) => write_opt(&v, d, e), Err(e) => e }),
-        299 => sys_recvmmsg(tf, a, b, c as u32, d as u32),
+        299 => match timespec_ns(e) { Ok(_) => sys_recvmmsg(tf, a, b, c as u32, d as u32), Err(e) => e },
         307 => sys_sendmmsg(tf, a, b, c as u32, d as u32),
         _ => ENOSYS,
     }
@@ -60,7 +60,7 @@ fn new_sock_fd(s: SocketRef, flags: u32) -> i64 {
 }
 
 /// The network code asks for uid 0: what a capability gives.
-pub(super) fn net_uid(cap: u32) -> u32 { if net_capable(cap) { 0 } else { creds().0.max(1) } }
+pub(super) fn net_uid(cap: u32) -> u32 { if net_capable(cap) { 0 } else { effective().0.max(1) } }
 
 /// A capability over the network the caller is in.
 pub fn net_capable(cap: u32) -> bool { proc::with_current(|p| match &p.ns.net { Some(n) => p.ns_capable(&n.owner, cap), None => p.capable(cap) }) }
@@ -69,7 +69,7 @@ pub fn admin_of(ns: &crate::net::NetNsRef) -> bool { use crate::proc::cred::CAP_
 /// May the caller change the network?
 pub fn net_admin() -> bool { net_capable(crate::proc::cred::CAP_NET_ADMIN) }
 
-fn sock_creds() -> socket::Creds { let (uid, gid) = creds(); socket::Creds { uid, gid, pid: proc::with_current(|p| p.tgid) } }
+fn sock_creds() -> socket::Creds { let (uid, gid) = effective(); socket::Creds { uid, gid, pid: proc::with_current(|p| p.tgid) } }
 
 fn sys_socket(domain: u16, ty: u32, proto: u32) -> i64 {
     match socket::create(domain, ty, proto, &sock_creds()) { Ok(s) => new_sock_fd(s, ty), Err(e) => e }

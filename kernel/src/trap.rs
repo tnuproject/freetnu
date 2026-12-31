@@ -43,6 +43,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         ap_tick();
         return frame;
     }
+    if tf.from_user() { crate::arch::smp::this().sys_from = cpu::rdtsc(); }
     // (what a device has to say is short, and somebody waits for it)
     // (and a task of real time waits for a processor that is called for it)
     let rush = v == 0xF1 && crate::arch::smp::this().rush.swap(false, Ordering::Relaxed);
@@ -73,24 +74,29 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                     // nothing would be done for it, again and again)
                     let data = tf.error & 16 != 0 && !proc::runs(addr);
                     let write = tf.error & 2 != 0;
+                    let mut hard = false;
                     let mut ok = !data && crate::mm::paging::waiting(|| { let c = crate::arch::smp::this(); c.lazy = true; let r = proc::handle_fault(addr, write); c.lazy = false; r });
                     // it has to come from the disk: the others go on meanwhile
                     if !ok && core::mem::take(&mut crate::arch::smp::this().wants) {
+                        hard = true;
                         proc::bring(addr);
                         if proc::current_dead() { return finish(frame); }
                         ok = crate::mm::paging::waiting(|| proc::handle_fault(addr, write));
                     }
-                    if ok { crate::cgroup::charge(); return finish(frame); }
+                    if ok { let c = crate::arch::smp::this(); if hard { c.major += 1; } else { c.minor += 1; } crate::cgroup::charge(); return finish(frame); }
                     // no memory left for it: the largest program goes, and
                     // this one tries again (or dies with it). The others run
                     // first: one of them has to end and give its memory back
                     if !data && crate::mm::paging::take_out_of_memory() && proc::kill_largest() { proc::give_way(); return finish(frame); }
                 }
-                let sig = match v { 14 | 13 | 12 | 11 => 11, 0 | 16 | 19 => 8, 6 => 4, 3 | 1 => 5, 17 => 7, _ => 11 };
+                #[cfg(target_arch = "x86_64")]
+                if v == 13 && crate::arch::ports::carry_out(tf) { return finish(frame); }
+                let sig = match v { 14 if !(tf.error & 16 != 0) && crate::mm::paging::take_nothing() => 7, 14 | 13 | 12 | 11 => 11, 0 | 16 | 19 => 8, 6 => 4, 3 | 1 => 5, 17 => 7, _ => 11 };
                 let addr = if v == 14 { cpu::read_cr2() } else { tf.rip };
                 // SEGV_MAPERR: nothing there; SEGV_ACCERR: no such right.
                 // A general protection fault has no address: the user sees 0.
-                let (seen, code) = if sig != 11 { (addr, 1) } else if v != 14 { (0, proc::signal::SI_KERNEL) } else { (addr, if proc::mapped(addr) { 2 } else { 1 }) };
+                // BUS_ADRERR: the mapping is longer than what is behind it
+                let (seen, code) = if sig == 7 && v == 14 { (addr, 2) } else if sig != 11 { (addr, 1) } else if v != 14 { (0, proc::signal::SI_KERNEL) } else { (addr, if proc::mapped(addr) { 2 } else { 1 }) };
                 if proc::signal::fault_signal(sig, seen, code) { if TRACE_FAULTS.load(Ordering::Relaxed) { report_fault(tf, sig, addr, false); } } else {
                     report_fault(tf, sig, addr, true);
                     let pid = proc::current_pid();
@@ -177,6 +183,7 @@ fn finish(frame: *mut TrapFrame) -> *mut TrapFrame {
     // switched at the outermost level, where the lock is held exactly once
     // and the switch can hand it over
     if crate::arch::smp::this().bkl_depth != 1 { return frame; }
+    { let c = crate::arch::smp::this(); if c.sys_from != 0 && unsafe { (*frame).from_user() } { c.sys += cpu::rdtsc().saturating_sub(c.sys_from); c.sys_from = 0; } }
     if unsafe { (*frame).from_user() } { proc::deferred_exit(); crate::mm::paging::call_undertaker(); crate::services::after(); if crate::syscall::uring::any() { crate::hardening::stac(); crate::syscall::uring::work(); crate::hardening::clac(); } }
     if proc::needs_resched() { switch_from(frame) } else { deliver_at(frame) }
 }

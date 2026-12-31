@@ -28,6 +28,7 @@ pub const CAP_NET_RAW: u32 = 13;
 pub const CAP_IPC_OWNER: u32 = 15;
 pub const CAP_SYS_CHROOT: u32 = 18;
 pub const CAP_SYS_PTRACE: u32 = 19;
+pub const CAP_SYS_RAWIO: u32 = 17;
 pub const CAP_SYS_ADMIN: u32 = 21;
 pub const CAP_SYS_BOOT: u32 = 22;
 pub const CAP_SYS_NICE: u32 = 23;
@@ -81,7 +82,7 @@ pub struct UserNs {
 
 pub const OVERFLOW_ID: u32 = 65534;
 /// Nesting limit, as on Linux: id translation walks up the parents.
-const MAX_LEVEL: u32 = 32;
+const MAX_LEVEL: u32 = 33;
 const MAX_EXTENTS: usize = 340;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 /// Namespaces alive: while there are none, ids need no translation.
@@ -205,6 +206,7 @@ pub fn set_uids(p: &mut Process, r: u32, e: u32, s: u32) -> i64 {
     if r != u32::MAX { p.ruid = r; }
     if e != u32::MAX { p.uid = e; }
     if s != u32::MAX { p.suid = s; }
+    p.fs_ids = p.fs_ids.map(|(_, g)| (p.uid, g));
     if e != u32::MAX && e != old.1 { p.dumpable = 0; p.pdeath = 0; }
     fix_caps(p, old);
     0
@@ -217,7 +219,29 @@ pub fn set_gids(p: &mut Process, r: u32, e: u32, s: u32) -> i64 {
     if r != u32::MAX { p.rgid = r; }
     if e != u32::MAX { p.gid = e; }
     if s != u32::MAX { p.cred.sgid = s; }
+    p.fs_ids = p.fs_ids.map(|(u, _)| (u, p.gid));
     0
+}
+
+/// setfsuid, setfsgid (a real id; None: there is no such one): the id that was.
+pub fn set_fs_id(p: &mut Process, to: Option<u32>, group: bool) -> u32 {
+    // CHOWN, DAC_OVERRIDE, DAC_READ_SEARCH, FOWNER, FSETID, LINUX_IMMUTABLE, MKNOD, MAC_OVERRIDE
+    const FILES: u64 = 0x1f | 1 << 9 | 1 << 27 | 1 << 32;
+    let (u, g) = p.fs_ids.unwrap_or((p.uid, p.gid));
+    let old = if group { g } else { u };
+    let Some(to) = to else { return old };
+    if group {
+        if [p.rgid, p.gid, p.cred.sgid, g].contains(&to) || p.cred.has(CAP_SETGID) { p.fs_ids = Some((u, to)); }
+    } else if [p.ruid, p.uid, p.suid, u].contains(&to) || p.cred.has(CAP_SETUID) {
+        p.fs_ids = Some((to, g));
+        let root = p.ns_root();
+        if p.cred.secure & SECURE_NO_SETUID_FIXUP == 0 {
+            if Some(u) == root && Some(to) != root { p.cred.eff &= !FILES; }
+            if Some(u) != root && Some(to) == root { p.cred.eff |= p.cred.perm & FILES; }
+        }
+    }
+    if p.fs_ids == Some((p.uid, p.gid)) { p.fs_ids = None; }
+    old
 }
 
 /// Capabilities a file gives who runs it (the attribute security.capability).
@@ -263,6 +287,7 @@ pub fn exec(p: &mut Process, suid: Option<u32>, sgid: Option<u32>, file: Option<
     let changed = uid != p.uid || gid != p.gid;
     p.uid = uid; p.suid = uid;
     p.gid = gid; p.cred.sgid = gid;
+    p.fs_ids = None;
     let root = if p.cred.secure & SECURE_NOROOT == 0 { p.ns_root() } else { None };
     let c = &mut p.cred;
     if changed || file.is_some() { c.amb = 0; }

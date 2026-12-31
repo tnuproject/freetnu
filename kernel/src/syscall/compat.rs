@@ -101,7 +101,7 @@ impl Scratch {
         if s != 0 { return Ok(Scratch { base: s, off: 0 }); }
         let sp = proc::current_space().ok_or(EFAULT)?;
         let a = sp.find_free_in(SCRATCH_LEN, 0x1_0000_0000, crate::mm::paging::MMAP_TOP).ok_or(ENOMEM)?;
-        sp.add_vma(Vma { start: a, end: a + SCRATCH_LEN, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "compat" });
+        sp.add_vma(Vma { start: a, end: a + SCRATCH_LEN, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "compat", marks: 0 });
         proc::with_current(|p| p.c32.scratch = a);
         Ok(Scratch { base: a, off: 0 })
     }

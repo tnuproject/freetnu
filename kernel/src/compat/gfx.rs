@@ -185,7 +185,7 @@ extern "C" fn user_map(uobj: *mut c_void, off: u64, len: u64, prot: c_int, wc: c
     let len = crate::mm::align_up(len, 4096);
     let Some(sp) = crate::proc::current_space() else { return 0 };
     let Some(start) = sp.find_free(len) else { return 0 };
-    sp.add_vma(Vma { start, end: start + len, prot: prot as u32, backing: Backing::Dev { obj: Arc::new(Object { uobj: uobj as usize, offset: off, len, wc: wc != 0 }), offset: off }, name: "dev" });
+    sp.add_vma(Vma { start, end: start + len, prot: prot as u32, backing: Backing::Dev { obj: Arc::new(Object { uobj: uobj as usize, offset: off, len, wc: wc != 0 }), offset: off }, name: "dev", marks: 0 });
     start
 }
 

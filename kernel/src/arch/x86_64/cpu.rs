@@ -38,6 +38,13 @@ pub fn msr_fault(rip: u64) -> Option<u64> { (rip == msr_try_read_at as *const ()
 #[inline] pub fn read_cr0() -> u64 { let v: u64; unsafe { asm!("mov {}, cr0", out(reg) v, options(nomem, nostack)); } v }
 #[inline] pub unsafe fn write_cr0(v: u64) { asm!("mov cr0, {}", in(reg) v, options(nostack)); }
 #[inline] pub fn read_cr4() -> u64 { let v: u64; unsafe { asm!("mov {}, cr4", out(reg) v, options(nomem, nostack)); } v }
+/// May the program that runs next read the time stamp counter?
+#[inline] pub fn allow_tsc(yes: bool) {
+    let c = super::smp::this();
+    if c.no_tsc != yes { return; }
+    c.no_tsc = !yes;
+    unsafe { write_cr4(read_cr4() & !(1 << 2) | if yes { 0 } else { 1 << 2 }); }
+}
 #[inline] pub unsafe fn write_cr4(v: u64) { asm!("mov cr4, {}", in(reg) v, options(nostack)); }
 #[inline] pub unsafe fn invlpg(addr: u64) { asm!("invlpg [{}]", in(reg) addr, options(nostack)); }
 

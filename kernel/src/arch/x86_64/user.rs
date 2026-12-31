@@ -123,6 +123,7 @@ pub fn sigreturn(tf: &mut TrapFrame) -> i64 {
             proc::fxrstor_from(&f);
         }
     }
+    crate::proc::signal::alt_back(r(16), r(24) as u32, r(32));
     let mask = r(296);
     unblock(mask);
     tf.rax as i64

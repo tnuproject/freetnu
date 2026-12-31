@@ -13,8 +13,8 @@ pub fn dispatch(_tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: 
         283 => timerfd_create(a as u32, b as u32),
         286 => timerfd_settime(a, b as u32, c, d),
         287 => timerfd_gettime(a, b),
-        282 => signalfd(a as i64, b, c as usize, 0),
-        289 => signalfd(a as i64, b, c as usize, d as u32),
+        282 => signalfd(a as i32 as i64, b, c as usize, 0),
+        289 => signalfd(a as i32 as i64, b, c as usize, d as u32),
         253 => inotify_init(0),
         294 => inotify_init(a as u32),
         254 => inotify_add_watch(a, b, c as u32),
@@ -104,7 +104,7 @@ fn signalfd(fd: i64, mask_ptr: u64, size: usize, flags: u32) -> i64 {
     if size != 8 || flags & !(O_NONBLOCK | O_CLOEXEC) != 0 { return EINVAL; }
     let mask: u64 = match get(mask_ptr) { Ok(m) => m, Err(e) => return e };
     let mask = mask & !((1 << 8) | (1 << 18)); // SIGKILL, SIGSTOP cannot be caught
-    if fd >= 0 {
+    if fd != -1 {
         let f = match get_fd(fd as u64) { Ok(f) => f, Err(e) => return e };
         let g = f.lock();
         return match &g.kind { FileKind::SignalFd(s) => { s.lock().mask = mask; fd } _ => EINVAL };

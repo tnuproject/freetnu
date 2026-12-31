@@ -14,6 +14,9 @@ pub enum Clock { Uptime, Wall, /// of the process
 /// timer_create, from 0.
 pub const ITIMER: i32 = -1;
 
+/// RLIMIT_CPU: `value` is the hard limit in seconds.
+const LIMIT: i32 = ITIMER - 3;
+
 pub struct Timer {
     pub tgid: u32,
     pub id: i32,
@@ -63,6 +66,15 @@ pub fn create(mut t: Timer) -> i64 {
     id as i64
 }
 
+/// RLIMIT_CPU of a process is `soft` now: SIGXCPU then, and every second after
+/// that; SIGKILL at `hard`.
+pub fn cpu_limit(tgid: u32, soft: u64, hard: u64) {
+    delete(tgid, LIMIT);
+    if soft == u64::MAX && hard == u64::MAX { return; }
+    create(Timer { tgid, id: LIMIT, clock: Clock::Cpu, sig: 24, tid: 0, value: hard, next: 0, by: Clock::Cpu, interval: 0, missed: 0, overrun: 0 });
+    set(tgid, LIMIT, soft.min(hard).clamp(1, u64::MAX / 4_000_000_000) * 1_000_000_000, 1_000_000_000, true);
+}
+
 pub fn delete(tgid: u32, id: i32) -> bool {
     let mut g = TIMERS.lock();
     let n = g.len();
@@ -110,6 +122,8 @@ pub fn tick() {
     let wall = crate::time::now_ns();
     let cpus = crate::arch::smp::count() as u64;
     let mut next = u64::MAX;
+    // (a process that ends forgets its timers: not while they are looked at)
+    let mut kills = Vec::new();
     for t in g.iter_mut() {
         if t.next == 0 { continue; }
         let now = match t.by {
@@ -121,7 +135,8 @@ pub fn tick() {
             let times = if t.interval == 0 { t.next = 0; 1 } else { let n = 1 + (now - t.next) / t.interval; t.next += n * t.interval; n };
             let to = if t.tid != 0 { t.tid } else { signal::receiver(&procs, t.tgid, t.sig) };
             if t.sig != 0 && procs.get(&to).is_some_and(|p| !matches!(p.state, State::Zombie(_))) {
-                if t.id < 0 { signal::send_info(&mut procs, to, signal::Info::new(t.sig, signal::SI_KERNEL)); }
+                if t.sig == signal::SIGKILL || t.id == LIMIT && now / 1_000_000_000 >= t.value { kills.push(to); }
+                else if t.id < 0 { signal::send_info(&mut procs, to, signal::Info::new(t.sig, signal::SI_KERNEL)); }
                 else if procs.get(&to).is_some_and(|p| told(p, t)) { t.missed += times; }
                 else {
                     t.overrun = (t.missed + times - 1).min(i32::MAX as u64) as i32;
@@ -140,6 +155,8 @@ pub fn tick() {
     }
     OWNER.store(crate::arch::smp::id(), Ordering::Relaxed);
     NEXT.store(next, Ordering::Relaxed);
-    drop((g, procs));
+    drop(g);
+    for to in kills { signal::send_info(&mut procs, to, signal::Info::new(signal::SIGKILL, signal::SI_KERNEL)); }
+    drop(procs);
     super::alarm::rearm(false);
 }

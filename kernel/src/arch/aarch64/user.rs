@@ -99,6 +99,7 @@ pub fn sigreturn(tf: &mut TrapFrame) -> i64 {
         }
         i += len;
     }
+    crate::proc::signal::alt_back(long(&b, INFO + 16), word(&b, INFO + 24), long(&b, INFO + 32));
     unblock(long(&b, MASK));
     tf.x[0] as i64
 }

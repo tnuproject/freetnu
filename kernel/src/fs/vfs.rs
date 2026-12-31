@@ -318,7 +318,8 @@ pub fn mount_node(target: &str, mnt: Arc<Mnt>) -> Result<(), i64> {
         old
     };
     dir.mounts.store(true, Ordering::Relaxed);
-    MOUNTS.lock().push(Mount { target: target.to_string(), mnt, original, dir, name });
+    MOUNTS.lock().push(Mount { target: target.to_string(), mnt: mnt.clone(), original, dir, name });
+    mount::joined(target, &mnt);
     mount_changed();
     Ok(())
 }

@@ -348,12 +348,14 @@ fn sys_statx(dirfd: i64, p: u64, flags: u32, mask: u32, out: u64) -> i64 {
     let mut long = |at: usize, v: u64| { x[at] = v as u32; x[at + 1] = (v >> 32) as u32; };
     long(8, s.ino); long(10, s.size as u64); long(12, s.blocks as u64);
     for (at, t, ns) in [(16, s.atime, s.atime_ns), (24, s.ctime, s.ctime_ns), (28, s.mtime, s.mtime_ns), (20, made.div_euclid(1_000_000_000), made.rem_euclid(1_000_000_000))] { long(at, t as u64); long(at + 2, ns as u64); }
-    long(36, mnt.id);
+    // (STATX_MNT_ID_UNIQUE: the one that is never given again)
+    let once = mask & 0x4000 != 0;
+    long(36, if once { mnt.id + mount::UNIQUE } else { mnt.id });
     if node.is_some_and(|n| Arc::ptr_eq(&n, &mnt.node)) { x[2] |= 0x2000; } // STATX_ATTR_MOUNT_ROOT
     // (compressed 4, fixed 0x10, only added to 0x20, not dumped 0x40, enciphered 0x800)
     x[2] |= fl & 0x70;
     x[14] = 0x2000 | if keeps { 0x874 } else { 0 };
-    x[0] = 0x17ff | if made != 0 { 0x800 } else { 0 }; x[1] = s.blksize as u32; x[4] = s.nlink as u32; x[5] = s.uid; x[6] = s.gid; x[7] = s.mode;
+    x[0] = 0x7ff | if once { 0x4000 } else { 0x1000 } | if made != 0 { 0x800 } else { 0 }; x[1] = s.blksize as u32; x[4] = s.nlink as u32; x[5] = s.uid; x[6] = s.gid; x[7] = s.mode;
     x[32..34].copy_from_slice(&two(s.rdev)); x[34..36].copy_from_slice(&two(s.dev));
     match put(out, x) { Ok(()) => 0, Err(e) => e }
 }
@@ -400,15 +402,20 @@ fn sys_statfs(path: Option<u64>, fd: Option<u64>, out: u64) -> i64 {
     let space = node.as_ref().is_some_and(|n| matches!(n.inner.lock().kind, Kind::Ns(_)))
         || node.is_none() && fd.and_then(|fd| get_fd_path(fd).ok()).is_some_and(|f| matches!(&f.lock().kind, FileKind::Dev(d) if d.ns().is_some()));
     let pseudo = if space { 0x6e73_6673 } else { pseudo };
-    let procfs = node.as_ref().map(|n| matches!(n.inner.lock().kind, Kind::Proc(_)) || vfs::proc_space(n.ino).is_some()).unwrap_or(false);
-    if let Some(n) = node.as_ref().filter(|n| fuse::holds(n)) {
-        let r = match fuse::statfs(n) { Ok(r) => r, Err(e) => return e };
+    match statfs_node(node.as_ref(), mflags, pseudo).and_then(|s| put(out, s)) { Ok(()) => 0, Err(e) => e }
+}
+
+/// struct statfs of what is at `node`. `pseudo`: the number of the kernel's own tree it is in.
+pub(super) fn statfs_node(node: Option<&Arc<Node>>, mflags: u32, pseudo: i64) -> Result<[i64; 15], i64> {
+    let procfs = node.map(|n| matches!(n.inner.lock().kind, Kind::Proc(_)) || vfs::proc_space(n.ino).is_some()).unwrap_or(false);
+    if let Some(n) = node.filter(|n| fuse::holds(n)) {
+        let r = match fuse::statfs(n) { Ok(r) => r, Err(e) => return Err(e) };
         let s = [fuse::MAGIC, r[5], r[0], r[1], r[2], r[3], r[4], 0, r[6], r[5], st_flags(mflags), 0, 0, 0, 0];
-        return match put(out, s) { Ok(()) => 0, Err(e) => e };
+        return Ok(s);
     }
     let (total, free) = crate::mm::pmm::stats();
     let mut s = [0i64; 15];
-    if let Some(n) = &node { let f = crate::fs::handle::fsid(n); s[7] = (f[0] as u64 | (f[1] as u64) << 32) as i64; }
+    if let Some(n) = node { let f = crate::fs::handle::fsid(n); s[7] = (f[0] as u64 | (f[1] as u64) << 32) as i64; }
     s[0] = if procfs { 0x9fa0 } else { 0x01021994 }; // PROC_SUPER_MAGIC / TMPFS_MAGIC
     s[1] = 4096;
     s[2] = total as i64; s[3] = free as i64; s[4] = free as i64;
@@ -417,9 +424,9 @@ fn sys_statfs(path: Option<u64>, fd: Option<u64>, out: u64) -> i64 {
     s[8] = 255; s[9] = 4096;
     s[10] = st_flags(mflags); // ST_RDONLY, ST_NOSUID...: as the mount flags; ST_VALID
     if pseudo != 0 && !procfs { s[0] = pseudo; }
-    if pseudo != 0 || procfs { s[2] = 0; s[3] = 0; s[4] = 0; return match put(out, s) { Ok(()) => 0, Err(e) => e }; }
-    let vol = node.as_ref().map(|n| n.inner.lock().vol).unwrap_or(0);
-    if vol == crate::fs::overlay::OVERLAY { s[0] = 0x794c7630; return match put(out, s) { Ok(()) => 0, Err(e) => e }; }
+    if pseudo != 0 || procfs { s[2] = 0; s[3] = 0; s[4] = 0; return Ok(s); }
+    let vol = node.map(|n| n.inner.lock().vol).unwrap_or(0);
+    if vol == crate::fs::overlay::OVERLAY { s[0] = 0x794c7630; return Ok(s); }
     if vol != 0 {
         if let Some((magic, bs, blocks, freeb, inodes, freei)) = crate::fs::volume::statfs(vol) {
             s[0] = magic; s[1] = bs as i64; s[9] = bs as i64;
@@ -427,9 +434,9 @@ fn sys_statfs(path: Option<u64>, fd: Option<u64>, out: u64) -> i64 {
             s[5] = inodes as i64; s[6] = freei as i64;
             if crate::fs::volume::read_only(vol) { s[10] |= 1; }
         }
-        return match put(out, s) { Ok(()) => 0, Err(e) => e };
+        return Ok(s);
     }
-    let on_disk = node.as_ref().map(|n| n.inner.lock().on_disk).unwrap_or(false);
+    let on_disk = node.map(|n| n.inner.lock().on_disk).unwrap_or(false);
     if on_disk {
         if let Some(crate::fs::diskfs::Space { bs, blocks, free: freeb, inodes, free_inodes: freei }) = crate::fs::diskroot::statfs() {
             s[0] = 0xEF53; // EXT2/3/4_SUPER_MAGIC
@@ -438,7 +445,7 @@ fn sys_statfs(path: Option<u64>, fd: Option<u64>, out: u64) -> i64 {
             s[5] = inodes as i64; s[6] = freei as i64;
         }
     }
-    match put(out, s) { Ok(()) => 0, Err(e) => e }
+    Ok(s)
 }
 
 // ------------------------------------------------------------ open / read / write
@@ -1716,7 +1723,8 @@ fn sys_getdents(fd: u64, buf: u64, len: u64, is64: bool) -> i64 {
     if let (true, Some(Some(ns))) = (go, space.map(proc::ns::by_id)) {
         // the tasks, after the entries that are always there: numbered by pid
         let base = end.max(1 << 20);
-        if idx < base && put(base, 1_000_000, 10, "self") { idx = base; }
+        if idx < base - 1 && put(base - 1, 1_000_000, 10, "self") { idx = base - 1; }
+        if idx == base - 1 && put(base, 1_000_001, 10, "thread-self") { idx = base; }
         if idx >= base {
             let from = (idx - base) as u32;
             let mut pids: Vec<u32> = { let g = proc::PROCS.lock();
@@ -1880,7 +1888,11 @@ const XATTR_REPLACE: u64 = 2;
 /// The node a *xattr call names: path (following symlinks or not) or fd.
 fn xattr_node(kind: u64, a: u64, write: bool) -> Result<Arc<Node>, i64> {
     match kind {
-        2 => { let f = get_fd(a)?; if write { let n = fd_node_w(&f)?; vfs::fixed(&n, vfs::FL_APPEND)?; return Ok(n); } file::node_of(&f).ok_or(EBADF) }
+        2 => { let f = get_fd(a)?; if write { let n = fd_node_w(&f)?; vfs::fixed(&n, vfs::FL_APPEND)?; return Ok(n); }
+            if let Some(n) = file::node_of(&f) { return Ok(n); }
+            if let Some(n) = f.lock().fifo.as_ref() { return Ok(n.0.clone()); }
+            // (a pipe, a socket: nothing of the kind a file has)
+            Ok(Node::new(Kind::Symlink(String::new()), 0o777, 0, 0)) }
         k => { let mut at = upath_at(AT_FDCWD, a, k == 0)?; if write { let n = at.node_w(false)?; vfs::fixed(&n, vfs::FL_APPEND)?; Ok(n) } else { at.node() } }
     }
 }

@@ -43,6 +43,17 @@ impl Vmas {
         self.map.range(first..end.max(first)).map(|(_, m)| m)
     }
 
+    /// Those from `at` on, and the last one before it.
+    pub fn iter_from(&self, at: u64) -> impl Iterator<Item = &Vma> { self.map.range(at..).map(|(_, m)| m) }
+    pub fn before(&self, at: u64) -> Option<&Vma> { self.map.range(..at).next_back().map(|(_, m)| m) }
+    /// The mapping that begins at `start` begins at `at` now, below.
+    pub fn lower(&mut self, start: u64, at: u64) { if let Some(mut m) = self.map.remove(&start) { m.start = at; self.put(m); } }
+    /// Give [start, end) marks, or take them.
+    pub fn mark(&mut self, start: u64, end: u64, set: u8, clear: u8) {
+        self.each(start, end, |mut m| { m.marks = m.marks & !clear | set; Some(m) });
+        self.merge(start, end);
+    }
+
     /// The one that ends at `end`.
     pub fn ending_at(&mut self, end: u64) -> Option<&mut Vma> { self.map.range_mut(..end).next_back().map(|(_, m)| m).filter(|m| m.end == end) }
 
@@ -71,7 +82,7 @@ impl Vmas {
         while at <= end {
             let Some((&k, next)) = self.map.range(at + 1..).next() else { return };
             let a = &self.map[&at];
-            if a.end == next.start && a.prot == next.prot && a.name == next.name && matches!((&a.backing, &next.backing), (Backing::Anon, Backing::Anon)) {
+            if a.end == next.start && a.prot == next.prot && a.name == next.name && a.marks == next.marks && matches!((&a.backing, &next.backing), (Backing::Anon, Backing::Anon)) {
                 let e = next.end;
                 self.map.remove(&k);
                 if let Some(a) = self.map.get_mut(&at) { a.end = e; }
@@ -119,7 +130,7 @@ impl Vmas {
             let free = t.saturating_sub(m.end);
             if free >= len { break; }
             gap = gap.max(free);
-            t = t.min(m.start);
+            t = t.min(if m.marks & super::paging::GROWS != 0 { m.start.saturating_sub(super::paging::GUARD_GAP) } else { m.start });
             if t < bottom + len { return None; }
         }
         self.seen = Seen { top, above: t, gap };
@@ -149,14 +160,14 @@ pub fn selftest() -> bool {
             2 => {
                 let free = want[a..a + n].iter().all(|p| *p == 0);
                 if v.over(s, e).next().is_none() != free { return false; }
-                if free { v.add(Vma { start: s, end: e, prot, backing: Backing::Phys { base: s, end: u64::MAX }, name: "" }); want[a..a + n].fill(prot as u8); }
+                if free { v.add(Vma { start: s, end: e, prot, backing: Backing::Phys { base: s, end: u64::MAX }, name: "", marks: 0 }); want[a..a + n].fill(prot as u8); }
             }
             _ => {
                 let best = (0..=N - n).rev().find(|i| want[*i..i + n].iter().all(|p| *p == 0));
                 let got = v.room((n as u64) << 12, 0, (N as u64) << 12);
                 if got != best.map(|i| (i as u64) << 12) { return false; }
                 if let Some(s) = got {
-                    v.add(Vma { start: s, end: s + ((n as u64) << 12), prot, backing: Backing::Anon, name: "" });
+                    v.add(Vma { start: s, end: s + ((n as u64) << 12), prot, backing: Backing::Anon, name: "", marks: 0 });
                     want[(s >> 12) as usize..][..n].fill(prot as u8);
                 }
             }

@@ -145,7 +145,9 @@ pub fn put_bytes(ptr: u64, b: &[u8]) -> Result<(), i64> { uslice_mut(ptr, b.len(
 
 // ------------------------------------------------------------ common helpers
 
-pub fn creds() -> (u32, u32) { proc::with_current(|p| (p.uid, p.gid)) }
+pub fn creds() -> (u32, u32) { proc::with_current(|p| p.fs_ids.unwrap_or((p.uid, p.gid))) }
+/// The effective ids, also after setfsuid.
+pub fn effective() -> (u32, u32) { proc::with_current(|p| (p.uid, p.gid)) }
 /// The administrator of the system: not "root" of a user namespace.
 pub fn is_root() -> bool { capable(CAP_SYS_ADMIN) }
 

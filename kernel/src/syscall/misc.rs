@@ -12,21 +12,26 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         135 => proc::with_current(|p| { let old = p.persona; if a as u32 != u32::MAX { p.persona = a as u32; } old as i64 }),
         140 => getpriority(a as u32, b as u32),
         141 => setpriority(a as u32, b as u32, c as i32),
+        142 | 143 if b == 0 || (a as i32) < 0 => EINVAL,
+        144 if c == 0 || (a as i32) < 0 => EINVAL,
+        145 | 148 if (a as i32) < 0 => EINVAL,
         142 => match get::<i32>(b) { Ok(prio) => { let pol = match of(a as u32, |p| p.policy) { Ok(p) => p, Err(e) => return Some(e) }; set_policy(a as u32, pol as i32, prio) } Err(e) => e },
-        143 => match of(a as u32, |p| p.rtprio as i32) { Ok(v) => ok(put(b, v)), Err(e) => e },
+        143 => match of(a as u32, |p| if p.policy == 6 { 0 } else { p.rtprio as i32 }) { Ok(v) => ok(put(b, v)), Err(e) => e },
         144 => match get::<i32>(c) { Ok(prio) => set_policy(a as u32, b as i32, prio), Err(e) => e },
         145 => match of(a as u32, |p| p.policy as i64 | if p.plain_heirs { 0x4000_0000 } else { 0 }) { Ok(v) => v, Err(e) => e },
-        146 | 147 => match a { 1 | 2 => if n == 146 { 99 } else { 1 }, 0 | 3 | 5 => 0, _ => EINVAL },
-        148 => match of(a as u32, |_| ()) { Ok(()) => { let ns = crate::sysctl::TIMESLICE.get() as i64 * 1_000_000; ok(put(b, [0i64, ns])) } Err(e) => e },
+        146 | 147 => match a { 1 | 2 => if n == 146 { 99 } else { 1 }, 0 | 3 | 5 | 6 => 0, _ => EINVAL },
+        // (0: one of SCHED_FIFO goes on until it stops)
+        148 => match of(a as u32, |p| p.policy) { Ok(policy) => { let ns = match policy { 1 | 6 => 0, 2 => crate::sysctl::knobs::RR_SLICE.get().max(1) as i64 * 1_000_000, _ => crate::sysctl::TIMESLICE.get() as i64 * 1_000_000 }; ok(put(b, [0i64, ns])) } Err(e) => e },
         153 => if is_root() { 0 } else { EPERM }, // vhangup
         159 => adjtimex(a),
-        172 | 173 => EPERM, // iopl, ioperm: programs do not touch ports
+        172 => iopl(a as u32),
+        173 => ioperm(a, b, c != 0),
         203 => setaffinity(a as u32, b, c),
         204 => getaffinity(a as u32, b, c),
         237 | 238 => 0, // mbind, set_mempolicy: one memory node
         239 => { if a != 0 { if let Err(e) = put(a, 0i32) { return Some(e); } } if b != 0 && c > 0 { let k = (c as usize).div_ceil(64) * 8; match uslice_mut(b, k.min(128)) { Ok(s) => s.fill(0), Err(e) => return Some(e) } } 0 }
-        251 => { if c >> 13 > 3 { EINVAL } else { 0 } } // ioprio_set: every request is served in turn
-        252 => match of(if a == 1 { b as u32 } else { 0 }, |_| ()) { Ok(()) => 0, Err(e) => e },
+        251 => ioprio(a as u32, b as u32, Some(c as u32)),
+        252 => ioprio(a as u32, b as u32, None),
         261 => super::fs::sys_utime(a as i64, b, c, 2),
         275 => super::fs::sys_splice(tf, a, b, c, d, e, f as u32),
         276 => super::fs::sys_tee(tf, a, b, c, d as u32),
@@ -37,8 +42,8 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         309 => { if let Err(e) = (if a == 0 { Ok(()) } else { put(a, crate::arch::smp::id() as u32) }).and_then(|_| if b == 0 { Ok(()) } else { put(b, 0u32) }) { return Some(e); } 0 }
         310 | 311 => process_vm(a as u32, b, c, d, e, f, n == 311),
         312 => kcmp(a as u32, b as u32, c as u32, d, e),
-        314 => sched_setattr(a as u32, b),
-        315 => sched_getattr(a as u32, b, c as u32),
+        314 => if b == 0 || (a as i32) < 0 || c as u32 != 0 { EINVAL } else { sched_setattr(a as u32, b) },
+        315 => if b == 0 || (a as i32) < 0 || d as u32 != 0 { EINVAL } else { sched_getattr(a as u32, b, c as u32) },
         321 => crate::bpf::sys_bpf(a as u32, b, c),
         324 => membarrier(a as i32, b as u32),
         325 => if c & !1 != 0 { EINVAL } else { super::mem::sys_mlock(149, a, b, c as u32) },
@@ -107,7 +112,10 @@ fn kcmp(p1: u32, p2: u32, what: u32, x: u64, y: u64) -> i64 {
         0 => match (file(a, x), file(b, y)) { (Ok(l), Ok(r)) => (l, r), _ => return EBADF },
         1 => (a.space.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize), b.space.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize)),
         2 => (Arc::as_ptr(&a.files) as usize, Arc::as_ptr(&b.files) as usize),
-        3..=6 => (a.tgid as usize, b.tgid as usize),
+        3 => (a.fs_group as usize, b.fs_group as usize),
+        4 => (a.tgid as usize, b.tgid as usize),
+        // (requests to disks and semaphores to undo: neither has a list of its own)
+        5 | 6 => (0, 0),
         _ => return EINVAL,
     };
     match l.cmp(&r) { core::cmp::Ordering::Equal => 0, core::cmp::Ordering::Less => 1, core::cmp::Ordering::Greater => 2 }
@@ -185,7 +193,7 @@ fn set_policy(pid: u32, policy: i32, prio: i32) -> i64 {
         Some(p) => {
             // (without the right to it: what the limit allows, or less than it has)
             if !may && (rt && prio > p.rtprio as i32 && prio as u64 > p.limits[14].0 || rt && policy as u8 != p.policy && p.limits[14].0 == 0 || p.plain_heirs && !plain) { return EPERM; }
-            (p.policy, p.rtprio, p.plain_heirs) = (policy as u8, prio as u8, plain);
+            (p.policy, p.rtprio, p.plain_heirs, p.deadline_job) = (policy as u8, prio as u8, plain, None);
             if pid == proc::current_pid() { crate::arch::smp::this().hurry = rt; }
             0
         }
@@ -194,18 +202,116 @@ fn set_policy(pid: u32, policy: i32, prio: i32) -> i64 {
 }
 
 fn sched_setattr(pid: u32, at: u64) -> i64 {
-    // struct sched_attr: size, policy, flags (8), nice, priority, ...
-    let a: [u32; 6] = match get(at) { Ok(a) => a, Err(e) => return e };
-    if a[0] != 0 && a[0] < 48 { return EINVAL; }
-    let r = set_policy(pid, a[1] as i32 | if a[2] & 1 != 0 { 0x4000_0000 } else { 0 }, a[5] as i32);
-    if r == 0 && matches!(a[1], 0 | 3) { return setpriority(0, pid, a[4] as i32); }
+    // struct sched_attr: size, policy, flags (8), nice, priority, runtime,
+    // deadline, period (8 each), utilization (version 1)
+    const NEWEST: u32 = 56;
+    let size = match get::<u32>(at) { Ok(0) => 48, Ok(n) => n, Err(e) => return e };
+    if !(48..=4096).contains(&size) { let _ = put(at, NEWEST); return E2BIG; }
+    let mut b = [0u8; NEWEST as usize];
+    match uslice(at, size as usize) {
+        Ok(s) => { if s.iter().skip(b.len()).any(|&x| x != 0) { let _ = put(at, NEWEST); return E2BIG; } let k = s.len().min(b.len()); b[..k].copy_from_slice(&s[..k]); }
+        Err(e) => return e,
+    }
+    let w = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+    let l = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+    let (policy, flags, nice, prio) = (w(4), l(8), w(16) as i32, w(20) as i32);
+    if flags & !0x7f != 0 { return EINVAL; }
+    let heirs = if flags & 1 != 0 { 0x4000_0000 } else { 0 };
+    // KEEP_POLICY, KEEP_PARAMS
+    let (was, had) = match of(pid, |p| (p.policy as u32, p.rtprio as i32)) { Ok(x) => x, Err(e) => return e };
+    let policy = if flags & 8 != 0 { was } else { policy };
+    let prio = if flags & 0x10 != 0 && matches!(policy, 1 | 2) { had } else { prio };
+    if policy == 6 {
+        if flags & 0x10 != 0 { return 0; }
+        return deadline(pid, l(24), l(32), l(40), heirs != 0);
+    }
+    let r = set_policy(pid, policy as i32 | heirs, prio);
+    if r == 0 && matches!(policy, 0 | 3) && flags & 0x10 == 0 { return setpriority(0, pid, nice); }
     r
 }
 
+/// SCHED_DEADLINE: `run` ns of work within `dead` ns, once in every `period`.
+/// It goes before every other task; what it asks for has to be there (95 % of
+/// the processors for all of them), and sched_yield ends its turn.
+fn deadline(pid: u32, run: u64, dead: u64, period: u64, plain: bool) -> i64 {
+    let period = if period == 0 { dead } else { period };
+    if dead == 0 || run < 1024 || (run | dead | period) >> 63 != 0 || period < dead || dead < run || !(100_000..=(1 << 22) * 1000).contains(&period) { return EINVAL; }
+    let pid = match may_schedule(pid) { Ok(p) => p, Err(e) => return e };
+    if !proc::with_current(|p| p.capable(cred::CAP_SYS_NICE)) { return EPERM; }
+    let mut g = proc::PROCS.lock();
+    let share = |r: u64, p: u64| (r as u128 * 1_000_000 / p as u128) as u64;
+    let others: u64 = g.values().filter(|p| p.pid != pid).filter_map(|p| p.deadline_job).map(|j| share(j[0], j[2])).sum();
+    if others + share(run, period) > 950_000 * crate::arch::smp::count() as u64 { return EBUSY; }
+    let Some(p) = g.get_mut(&pid) else { return ESRCH };
+    (p.policy, p.rtprio, p.plain_heirs, p.deadline_job) = (6, 100, plain, Some([run, dead, period, crate::arch::pit::uptime_ns()]));
+    if pid == proc::current_pid() { crate::arch::smp::this().hurry = true; }
+    0
+}
+
 fn sched_getattr(pid: u32, at: u64, size: u32) -> i64 {
-    if size < 48 { return EINVAL; }
-    let (policy, plain, nice, prio) = match of(pid, |p| (p.policy as u32, p.plain_heirs as u32, p.nice as i32, p.rtprio as u32)) { Ok(x) => x, Err(e) => return e };
-    ok(put(at, [48, policy, plain, 0, nice as u32, prio, 0, 0, 0, 0, 0, 0]))
+    if !(48..=4096).contains(&size) { return EINVAL; }
+    let (policy, plain, nice, prio, job) = match of(pid, |p| (p.policy as u32, p.plain_heirs as u32, p.nice as i32, if p.policy == 6 { 0 } else { p.rtprio as u32 }, p.deadline_job)) { Ok(x) => x, Err(e) => return e };
+    let [run, dead, period, _] = job.unwrap_or_default();
+    let size = size.min(56);
+    let v = [size as u64 | (policy as u64) << 32, plain as u64, nice as u32 as u64 | (prio as u64) << 32, run, dead, period, 1024 << 32];
+    let mut b = [0u8; 56];
+    for (o, w) in b.chunks_exact_mut(8).zip(v) { o.copy_from_slice(&w.to_le_bytes()); }
+    ok(put_bytes(at, &b[..size as usize]))
+}
+
+/// ioprio_get, ioprio_set (`to`): class and level for requests to disks, of a
+/// thread, a process group or a user. (Every request is served in turn: they
+/// are only kept.)
+fn ioprio(which: u32, who: u32, to: Option<u32>) -> i64 {
+    if let Some(v) = to {
+        let (class, level) = (v as u16 >> 13, v & 7);
+        match class {
+            0 if v & 0x1fff != 0 => return EINVAL,
+            0 | 3 => {}
+            1 | 2 if v >> 3 & 0x3ff == 0 || level <= 7 => {}
+            _ => return EINVAL,
+        }
+        if class == 1 && !capable(CAP_SYS_ADMIN) && !capable(cred::CAP_SYS_NICE) { return EPERM; }
+    }
+    let (me, pgid, uid) = proc::with_current(|p| (p.pid, p.pgid, p.ruid));
+    let who = if who != 0 { who } else { match which { 1 => me, 2 => pgid, _ => uid } };
+    let may = proc::with_current(|p| p.capable(cred::CAP_SYS_NICE));
+    let mine = proc::with_current(|p| p.uid);
+    let mut g = proc::PROCS.lock();
+    let (mut found, mut best) = (false, 0u16);
+    for p in g.values_mut().filter(|p| !matches!(p.state, State::Zombie(_)) && match which { 1 => p.pid == who, 2 => p.pgid == who, 3 => p.ruid == who, _ => false }) {
+        found = true;
+        match to {
+            Some(v) => { if !may && p.ruid != mine && p.ruid != uid { return EPERM; } p.ioprio = v as u16; }
+            // (none of its own counts as best effort, level 4)
+            None => { let n = |v: u16| if v >> 13 == 0 { 2 << 13 | 4 } else { v }; best = if best == 0 { p.ioprio } else if n(p.ioprio) < n(best) { p.ioprio } else { best }; }
+        }
+    }
+    if !(1..=3).contains(&which) { return EINVAL; }
+    if !found { return ESRCH; }
+    if to.is_some() { 0 } else { best as i64 }
+}
+
+/// iopl, ioperm: ports of the PC for a program with the right to them. The
+/// processor still refuses the instruction, and the kernel carries it out
+/// (arch::ports).
+fn iopl(level: u32) -> i64 {
+    if !cfg!(target_arch = "x86_64") { return ENOSYS; }
+    if level > 3 { return EINVAL; }
+    if level as u8 > proc::with_current(|p| p.iopl) && !capable(cred::CAP_SYS_RAWIO) { return EPERM; }
+    proc::with_current(|p| p.iopl = level as u8);
+    0
+}
+fn ioperm(from: u64, n: u64, on: bool) -> i64 {
+    if !cfg!(target_arch = "x86_64") { return ENOSYS; }
+    if n == 0 || from.checked_add(n).is_none_or(|e| e > 65536) { return EINVAL; }
+    if on && !capable(cred::CAP_SYS_RAWIO) { return EPERM; }
+    proc::with_current(|p| {
+        if !on && p.ports.is_none() { return; }
+        let map = Arc::make_mut(p.ports.get_or_insert_with(|| Arc::new(vec![0xff; 8192])));
+        for i in from as usize..(from + n) as usize { if on { map[i / 8] &= !(1 << (i % 8)); } else { map[i / 8] |= 1 << (i % 8); } }
+    });
+    0
 }
 
 /// The CPUs there are, one bit each.
@@ -231,10 +337,14 @@ fn getaffinity(pid: u32, len: u64, at: u64) -> i64 {
 /// interrupt is one.
 fn membarrier(cmd: i32, flags: u32) -> i64 {
     if flags != 0 { return EINVAL; }
+    let Some(sp) = proc::current_space() else { return EINVAL };
     match cmd {
-        0 => 1 | 2 | 4 | 8 | 16,        // QUERY: the ones below
-        4 | 16 => 0,                    // registering is not needed
-        1 | 2 | 8 => { core::sync::atomic::fence(Ordering::SeqCst); crate::arch::smp::flush_tlb_kernel(); core::sync::atomic::fence(Ordering::SeqCst); 0 }
+        0 => 1 | 2 | 4 | 8 | 16 | 32 | 64 | 512, // QUERY: the ones below
+        512 => sp.barriers.load(Ordering::Relaxed) as i64, // GET_REGISTRATIONS
+        4 | 16 | 64 => { sp.barriers.fetch_or(cmd as u32, Ordering::Relaxed); 0 }
+        // (within the program: it has to say before that it will)
+        8 | 32 if sp.barriers.load(Ordering::Relaxed) & (cmd as u32) << 1 == 0 => EPERM,
+        1 | 2 | 8 | 32 => { core::sync::atomic::fence(Ordering::SeqCst); crate::arch::smp::flush_tlb_kernel(); core::sync::atomic::fence(Ordering::SeqCst); 0 }
         _ => EINVAL,
     }
 }

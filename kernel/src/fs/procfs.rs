@@ -36,7 +36,6 @@ pub fn init() {
     let _ = vfs::mkdir_p("/proc/sys/kernel", 0o555, 0, 0);
     let _ = vfs::write_file("/proc/sys/kernel/ostype", b"FreeTNU\n", 0o444);
     let _ = vfs::create("/proc/sys/kernel/osrelease", Kind::Proc(ProcFile::Release), 0o444, 0, 0);
-    let _ = vfs::write_file("/proc/sys/kernel/pid_max", b"4194304\n", 0o444);
     // bubblewrap and the Steam Runtime read these
     let _ = vfs::write_file("/proc/sys/kernel/overflowuid", b"65534\n", 0o444);
     let _ = vfs::write_file("/proc/sys/kernel/overflowgid", b"65534\n", 0o444);
@@ -86,8 +85,15 @@ pub fn dynamic(name: &str, space: u64) -> Option<alloc::sync::Arc<Node>> {
     let me = ns::by_id(space)?;
     let procs = crate::proc::PROCS.lock();
     let pid = match name {
-        "thread-self" => current_pid(),
-        "self" => procs.get(&current_pid()).map(|p| p.tgid)?,
+        // (links to the directory of the one who looks, by its number here)
+        "self" | "thread-self" => {
+            let t = current_pid();
+            let (k, own) = (ns::inner(&me, procs.get(&t)?.tgid), ns::inner(&me, t));
+            if k == 0 { return None; }
+            let l = Node::new(Kind::Symlink(if name == "self" { alloc::format!("{}", k) } else { alloc::format!("{}/task/{}", k, own) }), 0o777, 0, 0);
+            l.inner.lock().disk_size = space;
+            return Some(l);
+        }
         n => { let k: u32 = n.parse().ok()?; let pid = ns::outer(&me, k)?; procs.get(&pid)?; pid }
     };
     let p = procs.get(&pid).filter(|p| ns::visible(&me, p))?;
@@ -381,10 +387,17 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
             // USER_HZ = 100: timer ticks are 1 ms
             use core::sync::atomic::Ordering::Relaxed;
             let n = crate::arch::smp::count();
-            let per: alloc::vec::Vec<(u64, u64)> = (0..n).map(|i| { let c = crate::arch::smp::cpu(i); (c.busy_ticks.load(Relaxed) / 10, crate::arch::smp::idle_ticks(i) / 10) }).collect();
-            let (tb, ti) = per.iter().fold((0, 0), |a, x| (a.0 + x.0, a.1 + x.1));
-            let _ = writeln!(s, "cpu  {} 0 0 {} 0 0 0 0 0 0", tb, ti);
-            for (i, (b, id)) in per.iter().enumerate() { let _ = writeln!(s, "cpu{} {} 0 0 {} 0 0 0 0 0 0", i, b, id); }
+            let khz = crate::arch::pit::tsc_khz().max(1);
+            // programs, the kernel, nothing to do
+            let per: alloc::vec::Vec<[u64; 3]> = (0..n).map(|i| {
+                let c = crate::arch::smp::cpu(i);
+                let busy = c.busy_ticks.load(Relaxed) / 10;
+                let sys = (c.sys_all.load(Relaxed) / khz / 10).min(busy);
+                [busy - sys, sys, crate::arch::smp::idle_ticks(i) / 10]
+            }).collect();
+            let t = per.iter().fold([0; 3], |a, x| [a[0] + x[0], a[1] + x[1], a[2] + x[2]]);
+            let _ = writeln!(s, "cpu  {} 0 {} {} 0 0 0 0 0 0", t[0], t[1], t[2]);
+            for (i, p) in per.iter().enumerate() { let _ = writeln!(s, "cpu{} {} 0 {} {} 0 0 0 0 0 0", i, p[0], p[1], p[2]); }
             let running = (0..n).filter(|&i| crate::arch::smp::cpu(i).current.load(Relaxed) != 0).count().max(1);
             let _ = writeln!(s, "btime {}\nprocesses {}\nprocs_running {}\nprocs_blocked 0", crate::time::boot_time(), crate::proc::count(), running);
         }
@@ -474,9 +487,13 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
                         let (tty, fg) = if pr.sid == 0 { (0, -1) } else if let Some((n, fg)) = crate::tty::of_session(pr.sid) { (4 << 8 | n as u32 + 1, fg as i64) }
                             else if let Some((i, fg)) = crate::pty::of_session(pr.sid) { (136 << 8 | i as u32, fg as i64) } else { (0, -1) };
                         let threads = procs.values().filter(|t| t.tgid == pr.tgid).count();
+                        let mut used = pr.own;
+                        used.add(&pr.dead);
+                        let us = pr.cpu_us + pr.dead_us;
+                        let (sys, ksys) = (used.sys_us(us), pr.kids.sys_us(pr.child_us));
                         let prio = if pr.rtprio != 0 { -1 - pr.rtprio as i64 } else { 20 + pr.nice as i64 };
-                        let _ = writeln!(s, "{} ({}) {} {} {} {} {} {} 0 0 0 0 0 {} 0 {} 0 {} {} {} 0 {} {} {} 18446744073709551615 0 0 0 0 0 {} {} 0 0 0 0 0 17 {} {} {} 0 0 0 0 0 0 0 0 0 0 0",
-                            num(pid), comm(&pr.name), state_of(pr), num(pr.ppid), num(pr.pgid), num(pr.sid), tty, if fg > 0 { num(fg as u32) as i64 } else { fg }, (pr.cpu_us + pr.dead_us) / 10_000, pr.child_us / 10_000, prio, pr.nice, threads, pr.start_ms / 10,
+                        let _ = writeln!(s, "{} ({}) {} {} {} {} {} {} 0 {} {} {} {} {} {} {} {} {} {} {} 0 {} {} {} 18446744073709551615 0 0 0 0 0 {} {} 0 0 0 0 0 17 {} {} {} 0 0 0 0 0 0 0 0 0 0 0",
+                            num(pid), comm(&pr.name), state_of(pr), num(pr.ppid), num(pr.pgid), num(pr.sid), tty, if fg > 0 { num(fg as u32) as i64 } else { fg }, used.minor, pr.kids.minor, used.major, pr.kids.major, (us - sys) / 10_000, sys / 10_000, (pr.child_us - ksys) / 10_000, ksys / 10_000, prio, pr.nice, threads, pr.start_ms / 10,
                             vsize(pr), pr.mem_kb() / 4, pr.sig.pending & 0x7fff_ffff, pr.sig.mask & 0x7fff_ffff, pr.home.load(core::sync::atomic::Ordering::Relaxed), pr.rtprio, pr.policy);
                     }
                     ProcFile::PidComm(_) => { let _ = writeln!(s, "{}", comm(&pr.name)); }
@@ -535,6 +552,16 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
         }
     }
     s.into_bytes()
+}
+
+/// The task a directory /proc/PID is about.
+pub fn pid_of(n: &alloc::sync::Arc<vfs::Node>) -> Option<u32> {
+    let g = n.inner.lock();
+    let Kind::Dir(m) = &g.kind else { return None };
+    let stat = m.get("stat")?.clone();
+    drop(g);
+    let g = stat.inner.lock();
+    if let Kind::Proc(ProcFile::PidStat(p)) = &g.kind { Some(*p) } else { None }
 }
 
 /// The view of a task that still has one: a dead task has left its mount

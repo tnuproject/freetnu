@@ -59,13 +59,28 @@ pub struct Mnt {
     pub lock: AtomicU32,
     /// files open for writing: they keep it from becoming read-only
     pub writers: AtomicU32,
+    /// what is mounted on one of a group appears on all of them (MS_SHARED)
+    pub group: AtomicU64,
+    /// ... and what happens in this group here too, not the other way (MS_SLAVE)
+    pub master: AtomicU64,
+    /// not to be mounted once more (MS_UNBINDABLE)
+    pub unbindable: AtomicBool,
+    /// somebody came through here since umount2(MNT_EXPIRE) asked
+    pub used: AtomicBool,
     /// the volume it is of: unmounted when the last mount of it goes
     vol: Option<Arc<Volume>>,
 }
+static NEXT_GROUP: AtomicU64 = AtomicU64::new(1);
+/// The walk of umount itself is nobody's use of a mount.
+static QUIET: AtomicBool = AtomicBool::new(false);
+pub fn quietly<T>(f: impl FnOnce() -> T) -> T { QUIET.store(true, Relaxed); let r = f(); QUIET.store(false, Relaxed); r }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(32);
 /// mountinfo ids of the global root and the filesystems made at boot
 pub const ROOT_ID: u64 = 20;
+/// What the numbers of statx, statmount and listmount begin after: they are
+/// not to be taken for those of mountinfo.
+pub const UNIQUE: u64 = 1 << 31;
 
 impl Mnt {
     pub fn new(node: Arc<Node>, root: &str, fstype: &str, source: &str, flags: u32) -> Arc<Mnt> {
@@ -73,7 +88,7 @@ impl Mnt {
     }
     fn with(id: u64, node: Arc<Node>, root: &str, fstype: &str, source: &str, flags: u32, lock: u32, vol: Option<Arc<Volume>>) -> Arc<Mnt> {
         Arc::new(Mnt { id, node, root: root.to_string(), fstype: fstype.to_string(), source: source.to_string(), flags: AtomicU32::new(flags),
-            lock: AtomicU32::new(lock), writers: AtomicU32::new(0), vol })
+            lock: AtomicU32::new(lock), writers: AtomicU32::new(0), group: AtomicU64::new(0), master: AtomicU64::new(0), unbindable: AtomicBool::new(false), used: AtomicBool::new(true), vol })
     }
     /// A volume from fs::volume.
     pub fn volume(root: Arc<Node>, vol: Arc<Volume>, fstype: &str, source: &str, flags: u32) -> Arc<Mnt> {
@@ -82,8 +97,21 @@ impl Mnt {
     pub fn vol(&self) -> Option<u16> { self.vol.as_ref().map(|v| v.0) }
     /// The same thing mounted again (bind, new namespace), from `node` on.
     pub fn again(&self, node: Arc<Node>, root: &str) -> Arc<Mnt> {
-        Self::with(NEXT_ID.fetch_add(1, Relaxed), node, root, &self.fstype, &self.source, self.flags(), self.lock.load(Relaxed), self.vol.clone())
+        let m = Self::with(NEXT_ID.fetch_add(1, Relaxed), node, root, &self.fstype, &self.source, self.flags(), self.lock.load(Relaxed), self.vol.clone());
+        m.group.store(self.group(), Relaxed);
+        m.master.store(self.master(), Relaxed);
+        m.unbindable.store(self.unbindable.load(Relaxed), Relaxed);
+        m
     }
+    pub fn group(&self) -> u64 { self.group.load(Relaxed) }
+    pub fn master(&self) -> u64 { self.master.load(Relaxed) }
+    /// It is in a group from now on, alone if it was in none.
+    pub fn share(&self) {
+        if self.group() == 0 { self.group.store(NEXT_GROUP.fetch_add(1, Relaxed), Relaxed); }
+        self.unbindable.store(false, Relaxed);
+    }
+    /// A copy for who may not change the original: it hears, and is not heard.
+    fn listen(&self) { if self.group() != 0 { self.master.store(self.group.swap(0, Relaxed), Relaxed); } }
     pub fn flags(&self) -> u32 { self.flags.load(Relaxed) }
     pub fn ro(&self) -> bool { self.flags() & RO != 0 }
     pub fn is_overlay(&self) -> bool { self.fstype == "overlay" }
@@ -336,7 +364,17 @@ impl Table {
             }
         }
         while let Some(e) = self.on_node.get(&(l.mnt.id, addr(&l.node))).and_then(|&id| self.mount(id)) { l = Loc::root_of(&e.mnt); }
+        if !QUIET.load(Relaxed) && !l.mnt.used.load(Relaxed) { l.mnt.used.store(true, Relaxed); }
         l
+    }
+
+    /// The mount whose place is `on` in mount `parent`.
+    fn on(&self, parent: u64, on: &On) -> Option<u64> {
+        match on {
+            On::Root => None,
+            On::Node(n) => self.on_node.get(&(parent, addr(n))).copied(),
+            On::Graft { dir, name, .. } => self.on_name.get(&(parent, addr(dir), name.clone())).copied(),
+        }
     }
 
     /// The mounts on mount `id`.
@@ -483,7 +521,7 @@ impl MountNs {
     /// Is this mount one of ours (and not detached)?
     pub fn holds(&self, id: u64) -> bool { self.table.lock().live.contains_key(&id) }
 
-    fn attach(&self, on: &Pos, mut new: Vec<Entry>) -> Result<(), i64> {
+    fn attach(&self, on: &Pos, mut new: Vec<Entry>, masks: Vec<Mask>) -> Result<(), i64> {
         let mut t = self.table.lock();
         t.collect();
         if t.live.len() + t.dead.len() + new.len() > MAX_MOUNTS { return Err(ENOSPC); }
@@ -497,23 +535,58 @@ impl MountNs {
         new[0].parent = top.mnt.id;
         new[0].rel = if top.same(on.last()) { rel } else { String::new() };
         new[0].on = On::Node(top.node);
-        for e in new { t.insert(e); }
+        let shared = top.mnt.group() != 0;
+        if shared {
+            if new[0].mnt.unbindable.load(Relaxed) { return Err(EINVAL); }
+            for e in &new { e.mnt.share(); }
+        }
+        for e in &new { t.insert(e.clone()); }
+        for m in &masks { t.mask(m.clone()); }
+        drop(t);
+        if shared { self.spread(&top.mnt, new, masks); }
         vfs::mount_changed();
         Ok(())
     }
 
+    /// `new` was mounted on `on`, which shares what happens to it: the same on
+    /// every mount of its group, and on those that listen to it.
+    fn spread(&self, on: &Arc<Mnt>, new: Vec<Entry>, masks: Vec<Mask>) {
+        let steps = hearers(on, &new[0].rel, &new);
+        let mut trees = alloc::vec![(new, masks)];
+        for s in steps {
+            let (old, hidden) = &trees[s.from];
+            let mut ids: BTreeMap<u64, u64> = BTreeMap::new();
+            let mut copy: Vec<Entry> = Vec::new();
+            let foreign = !same_ns(&s.ns.owner, &self.owner);
+            for (i, e) in old.iter().enumerate() {
+                let mnt = e.mnt.again(e.mnt.node.clone(), &e.mnt.root);
+                if s.slave { mnt.listen(); if s.group != 0 { mnt.share(); } }
+                if foreign { mnt.lock.fetch_or(mnt.flags(), Relaxed); }
+                ids.insert(e.mnt.id, mnt.id);
+                copy.push(Entry { parent: if i == 0 { s.mnt } else { ids.get(&e.parent).copied().unwrap_or(s.mnt) }, on: e.on.clone(), rel: if i == 0 { s.rel.clone() } else { e.rel.clone() }, locked: i > 0 && (e.locked || foreign), mnt });
+            }
+            let hidden: Vec<Mask> = hidden.iter().filter_map(|m| Some(Mask { parent: *ids.get(&m.parent)?, ..m.clone() })).collect();
+            let mut t = s.ns.table.lock();
+            if t.live.contains_key(&s.mnt) && t.live.len() + t.dead.len() + copy.len() <= MAX_MOUNTS {
+                // what is there already stays on top
+                if let Some(q) = t.on(s.mnt, &copy[0].on) { t.unmask(q); t.relocate(q, copy[0].mnt.id, On::Node(copy[0].mnt.node.clone()), String::new()); }
+                for e in &copy { t.insert(e.clone()); }
+                for m in &hidden { t.mask(m.clone()); }
+            }
+            drop(t);
+            trees.push((copy, hidden));
+        }
+    }
+
     /// Mount something new (a private tmpfs, a view of /proc, a volume).
     pub fn mount(&self, on: &Pos, mnt: Arc<Mnt>) -> Result<(), i64> {
-        self.attach(on, alloc::vec![Entry { mnt, parent: 0, on: On::Root, rel: String::new(), locked: false }])
+        self.attach(on, alloc::vec![Entry { mnt, parent: 0, on: On::Root, rel: String::new(), locked: false }], Vec::new())
     }
 
     /// mount --bind, --rbind
     pub fn bind(&self, src: &Pos, on: &Pos, recurse: bool) -> Result<(), i64> {
         let (new, masks) = self.pick(src, recurse)?;
-        self.attach(on, new)?;
-        let mut t = self.table.lock();
-        for m in masks { t.mask(m); }
-        Ok(())
+        self.attach(on, new, masks)
     }
 
     /// open_tree(OPEN_TREE_CLONE): a copy of what is at `src`, mounted nowhere.
@@ -551,7 +624,7 @@ impl MountNs {
     /// It is mounted somewhere now.
     pub fn emptied(&self) { *self.table.lock() = Table::default(); }
     /// move_mount: such a tree is mounted here. Returns its new place.
-    pub fn adopt(self: &Arc<Self>, from: &MountNs, on: &Pos) -> Result<Pos, i64> {
+    pub fn adopt(self: &Arc<Self>, from: &MountNs, on: &Pos, beneath: bool) -> Result<Pos, i64> {
         let (mut all, masks) = {
             let t = from.table.lock();
             let Some(top) = t.live.values().find(|e| matches!(e.on, On::Root)) else { return Err(EINVAL) };
@@ -560,15 +633,43 @@ impl MountNs {
         let top = Loc::root_of(&all[0].mnt);
         // who has less rights than who made it cannot take it apart
         if !same_ns(&from.owner, &self.owner) { for (i, e) in all.iter_mut().enumerate() { e.locked = i > 0; e.mnt.lock.fetch_or(e.mnt.flags(), Relaxed); } }
-        self.attach(on, all)?;
-        let mut t = self.table.lock();
-        for m in masks { t.mask(m); }
-        drop(t);
+        if beneath { self.slip(on, all, masks)?; } else { self.attach(on, all, masks)?; }
         from.emptied();
         let mut chain = on.chain.clone();
         if let Some(l) = chain.last_mut() { l.1 = top; }
         Ok(Pos { ns: Some(self.clone()), chain })
     }
+    /// MOVE_MOUNT_BENEATH: under the mount `on` is the top of. Who unmounts
+    /// that sees the new one.
+    fn slip(&self, on: &Pos, mut new: Vec<Entry>, masks: Vec<Mask>) -> Result<(), i64> {
+        let mut t = self.table.lock();
+        t.collect();
+        let e = self.topmost(&t, on.clone())?;
+        if matches!(e.on, On::Root) || e.locked { return Err(EINVAL); }
+        if t.live.len() + t.dead.len() + new.len() > MAX_MOUNTS { return Err(ENOSPC); }
+        if e.mnt.node.is_dir() != new[0].mnt.node.is_dir() { return Err(ENOTDIR); }
+        // (with others that hear of it there would be two answers)
+        if t.live.get(&e.parent).is_none_or(|p| p.mnt.group() != 0) { return Err(EINVAL); }
+        (new[0].parent, new[0].on, new[0].rel) = (e.parent, e.on.clone(), e.rel.clone());
+        t.relocate(e.mnt.id, new[0].mnt.id, On::Node(new[0].mnt.node.clone()), String::new());
+        for e in new { t.insert(e); }
+        for m in masks { t.mask(m); }
+        vfs::mount_changed();
+        Ok(())
+    }
+
+    /// The mount at `at`, and with `all` those on it: how they hear of others.
+    pub fn propagation(&self, at: Pos, how: How, all: bool) -> Result<(), i64> {
+        let on: Vec<Arc<Mnt>> = {
+            let t = self.table.lock();
+            let e = self.topmost(&t, at)?;
+            if all { t.tree(e.mnt.id) } else { alloc::vec![e.mnt.id] }.iter().filter_map(|i| t.live.get(i)).map(|e| e.mnt.clone()).collect()
+        };
+        for m in on { become_(&m, how); }
+        vfs::mount_changed();
+        Ok(())
+    }
+
     /// mount_setattr: flags of a mount, and with `all` of those on it.
     pub fn setattr(&self, at: Pos, set: u32, clear: u32, all: bool) -> Result<(), i64> {
         let t = self.table.lock();
@@ -590,7 +691,7 @@ impl MountNs {
         let mut masks: Vec<Mask> = Vec::new();
         let new = {
             let t = self.table.lock();
-            if !t.live.contains_key(&l.mnt.id) { return Err(EINVAL); }
+            if !t.live.contains_key(&l.mnt.id) || l.mnt.unbindable.load(Relaxed) { return Err(EINVAL); }
             let path = vfs::normalize("/", &format!("{}{}", l.mnt.root, src.in_mount()));
             let mut new = alloc::vec![Entry { mnt: l.mnt.again(l.node.clone(), &path), parent: 0, on: On::Root, rel: String::new(), locked: false }];
             let id = new[0].mnt.id;
@@ -600,6 +701,8 @@ impl MountNs {
                 if recurse {
                     for x in t.tree(e.mnt.id) {
                         let Some(o) = t.live.get(&x) else { continue };
+                        // (one that is not to be mounted again stays out, and what is on it)
+                        if o.mnt.unbindable.load(Relaxed) || x != e.mnt.id && !ids.contains_key(&o.parent) { continue; }
                         // each once more, but not without end
                         if t.live.len() + new.len() > MAX_MOUNTS { return Err(ENOSPC); }
                         let m = o.mnt.again(o.mnt.node.clone(), &o.mnt.root);
@@ -635,11 +738,23 @@ impl MountNs {
         let top = t.cross(on.last().clone(), None);
         let id = e.mnt.id;
         if !t.live.contains_key(&top.mnt.id) { return Err(EINVAL); }
-        if t.tree(id).contains(&top.mnt.id) { return Err(ELOOP); }
+        let tree = t.tree(id);
+        if tree.contains(&top.mnt.id) { return Err(ELOOP); }
         if top.node.is_dir() != e.mnt.node.is_dir() { return Err(ENOTDIR); }
+        // it would have to leave the other mounts of the group as well
+        if t.live.get(&e.parent).is_some_and(|p| p.mnt.group() != 0) { return Err(EINVAL); }
+        let shared = top.mnt.group() != 0;
+        if shared && tree.iter().filter_map(|i| t.live.get(i)).any(|e| e.mnt.unbindable.load(Relaxed)) { return Err(EINVAL); }
         let rel = if top.same(on.last()) { on.in_mount() } else { String::new() };
         t.unmask(id);
         t.relocate(id, top.mnt.id, On::Node(top.node), rel);
+        if shared {
+            let new: Vec<Entry> = tree.iter().filter_map(|i| t.live.get(i).cloned()).collect();
+            let masks = t.masks.values().filter(|m| tree.contains(&m.parent)).cloned().collect();
+            for e in &new { e.mnt.share(); }
+            drop(t);
+            self.spread(&top.mnt, new, masks);
+        }
         vfs::mount_changed();
         Ok(())
     }
@@ -668,9 +783,35 @@ impl MountNs {
         let tree = t.tree(id);
         // (the table and `e`)
         if !detach && (tree.len() > 1 || Arc::strong_count(&e.mnt) > 2) { return Err(EBUSY); }
+        let (on, rel) = (e.on.clone(), e.rel.clone());
+        let parent = t.live.get(&e.parent).map(|p| p.mnt.clone()).filter(|p| p.group() != 0);
         drop(e);
+        // the same place in the mounts that hear of it (not if more is mounted there)
+        let mut others = Vec::new();
+        if let Some(p) = &parent {
+            drop(t);
+            for s in hearers(p, &rel, &[]) {
+                let g = s.ns.table.lock();
+                let Some(q) = g.on(s.mnt, &on).filter(|&q| detach || g.children(q).is_empty()) else { continue };
+                if !detach && g.live.get(&q).is_some_and(|e| Arc::strong_count(&e.mnt) > 1) { return Err(EBUSY); }
+                drop(g);
+                others.push((s.ns, q));
+            }
+            t = self.table.lock();
+        }
+        let left: Vec<Arc<Mnt>> = tree.iter().filter_map(|i| t.live.get(i)).filter(|e| e.mnt.group() != 0).map(|e| e.mnt.clone()).collect();
         t.unmask(id);
-        let vols = t.detach(id, tree);
+        let mut vols = t.detach(id, tree);
+        drop(t);
+        let mut left = left;
+        for (ns, q) in others {
+            let mut g = ns.table.lock();
+            let tree = g.tree(q);
+            left.extend(tree.iter().filter_map(|i| g.live.get(i)).filter(|e| e.mnt.group() != 0).map(|e| e.mnt.clone()));
+            g.unmask(q);
+            vols.extend(g.detach(q, tree));
+        }
+        for m in left { abandon(&m); }
         vfs::mount_changed();
         Ok(vols)
     }
@@ -686,6 +827,8 @@ impl MountNs {
         if !r.is_mount_root() || !n.is_mount_root() || ne.locked || matches!(ne.on, On::Root) { return Err(EINVAL); }
         // put_old at or below new_root, and new_root below the root
         if old.floor(new).is_none() || new.floor(root).is_none() || !t.tree(n.mnt.id).contains(&o.mnt.id) || !t.tree(r.mnt.id).contains(&n.mnt.id) { return Err(EINVAL); }
+        // none of the three may have to tell others
+        if [r.mnt.id, re.parent, ne.parent].iter().any(|i| t.live.get(i).is_some_and(|e| e.mnt.group() != 0)) { return Err(EINVAL); }
         let rel = if o.same(old.last()) { old.in_mount() } else { String::new() };
         t.unmask(n.mnt.id);
         // the new one leaves its place first, then takes that of the old
@@ -708,6 +851,109 @@ impl MountNs {
     }
 }
 
+// ------------------------------------------------------------ who hears of a mount
+
+/// MS_SHARED, MS_SLAVE, MS_PRIVATE, MS_UNBINDABLE
+#[derive(Clone, Copy, PartialEq)]
+pub enum How { Shared, Slave, Private, Unbindable }
+
+/// Every mount there is, but those of trees mounted nowhere.
+fn everyone() -> Vec<(Option<Arc<MountNs>>, Arc<Mnt>)> {
+    let all: Vec<Arc<MountNs>> = ALL.lock().iter().filter_map(|w| w.upgrade()).filter(|n| !n.anon).collect();
+    let mut v: Vec<(Option<Arc<MountNs>>, Arc<Mnt>)> = alloc::vec![(None, global_root().mnt)];
+    v.extend(BOOT.lock().iter().map(|b| (None, b.2.clone())));
+    v.extend(vfs::MOUNTS.lock().iter().map(|m| (None, m.mnt.clone())));
+    for ns in all { let t = ns.table.lock(); v.extend(t.live.values().map(|e| (Some(ns.clone()), e.mnt.clone()))); }
+    v
+}
+
+/// One mount that hears of something: where, and from whom (`from`: 0 the
+/// mount it happened on, n the one of step n - 1).
+struct Hearer { ns: Arc<MountNs>, mnt: u64, group: u64, rel: String, from: usize, slave: bool }
+
+/// Who hears of what happens at `rel` in mount `on`, one after the other: its
+/// group first, then who listens to that, with the groups those are in.
+/// (Those of `new` are being mounted now: they do not hear of themselves.)
+fn hearers(on: &Arc<Mnt>, rel: &str, new: &[Entry]) -> Vec<Hearer> {
+    if on.group() == 0 { return Vec::new(); }
+    let full = vfs::normalize("/", &format!("{}{}", on.root, rel));
+    // (the global tree shows its own mounts everywhere: it needs no telling)
+    let all: Vec<(Arc<MountNs>, Arc<Mnt>, String)> = everyone().into_iter().filter_map(|(ns, m)| {
+        if m.id == on.id || m.group() == 0 && m.master() == 0 || new.iter().any(|e| e.mnt.id == m.id) { return None; }
+        let rel = beneath(&full, &m.root)?.to_string();
+        Some((ns?, m, rel))
+    }).collect();
+    let mut steps = Vec::new();
+    let mut told = BTreeSet::new();
+    let mut groups = BTreeSet::new();
+    groups.insert(on.group());
+    let mut todo = alloc::collections::VecDeque::new();
+    todo.push_back((on.group(), 0));
+    while let Some((g, from)) = todo.pop_front() {
+        for (ns, m, rel) in all.iter().filter(|x| x.1.group() == g) {
+            if told.insert(m.id) { steps.push(Hearer { ns: ns.clone(), mnt: m.id, group: g, rel: rel.clone(), from, slave: false }); }
+        }
+        for (ns, m, rel) in all.iter().filter(|x| x.1.master() == g) {
+            // (the first of a group; the others hear it from that one)
+            if told.contains(&m.id) || m.group() != 0 && !groups.insert(m.group()) { continue; }
+            told.insert(m.id);
+            steps.push(Hearer { ns: ns.clone(), mnt: m.id, group: m.group(), rel: rel.clone(), from, slave: true });
+            if m.group() != 0 { todo.push_back((m.group(), steps.len())); }
+        }
+    }
+    steps
+}
+
+/// `m` is not in its group any more. The last one of it leaves who listened
+/// to it to the group it listened to itself.
+fn abandon(m: &Arc<Mnt>) -> bool {
+    let g = m.group.swap(0, Relaxed);
+    if g == 0 { return false; }
+    let all = everyone();
+    if all.iter().any(|x| x.1.group() == g) { return true; }
+    for x in all.iter().filter(|x| x.1.master() == g) { x.1.master.store(m.master(), Relaxed); }
+    false
+}
+
+fn become_(m: &Arc<Mnt>, how: How) {
+    match how {
+        How::Shared => m.share(),
+        How::Slave => { let g = m.group(); if abandon(m) { m.master.store(g, Relaxed); } }
+        How::Private | How::Unbindable => { abandon(m); m.master.store(0, Relaxed); m.unbindable.store(how == How::Unbindable, Relaxed); }
+    }
+}
+
+/// The same for the mount of the global tree at `path`, and with `all` those
+/// below it.
+pub fn global_propagation(path: &str, how: How, all: bool) -> Result<(), i64> {
+    let mut on: Vec<(String, Arc<Mnt>)> = alloc::vec![(String::from("/"), global_root().mnt)];
+    on.extend(statics().into_iter().enumerate().filter_map(|(i, s)| Some((s.0.to_string(), boot_mount(ROOT_ID + 1 + i as u64)?))));
+    on.extend(vfs::MOUNTS.lock().iter().map(|m| (m.target.clone(), m.mnt.clone())));
+    if !on.iter().any(|m| m.0 == path) { return Err(EINVAL); }
+    for (_, m) in on.iter().filter(|m| m.0 == path || all && beneath(&m.0, path).is_some()) { become_(m, how); }
+    vfs::mount_changed();
+    Ok(())
+}
+fn boot_mount(id: u64) -> Option<Arc<Mnt>> { BOOT.lock().iter().find(|b| b.2.id == id).map(|b| b.2.clone()) }
+
+/// A mount of the global tree at `target`: shared if what it is on is.
+pub fn joined(target: &str, mnt: &Arc<Mnt>) {
+    let up = vfs::MOUNTS.lock().iter().filter(|m| m.mnt.id != mnt.id && beneath(target, &m.target).is_some()).max_by_key(|m| m.target.len()).map(|m| m.mnt.clone());
+    let up = up.or_else(|| statics().into_iter().enumerate().filter(|(_, s)| beneath(target, s.0).is_some()).max_by_key(|(_, s)| s.0.len()).and_then(|(i, _)| boot_mount(ROOT_ID + 1 + i as u64)));
+    if up.unwrap_or_else(|| global_root().mnt).group() != 0 { mnt.share(); }
+}
+
+/// MOVE_MOUNT_SET_GROUP: `to`, which is in none, hears and is heard as `from`.
+pub fn same_group(from: &Loc, to: &Loc) -> Result<(), i64> {
+    if !from.is_mount_root() || !to.is_mount_root() { return Err(EINVAL); }
+    let (f, t) = (&from.mnt, &to.mnt);
+    if f.group() == 0 && f.master() == 0 || t.group() != 0 || t.master() != 0 || f.fstype != t.fstype || f.source != t.source || beneath(&t.root, &f.root).is_none() { return Err(EINVAL); }
+    t.group.store(f.group(), Relaxed);
+    t.master.store(f.master(), Relaxed);
+    vfs::mount_changed();
+    Ok(())
+}
+
 // ------------------------------------------------------------ views
 
 /// unshare(CLONE_NEWNS), clone: the view and working directory of a task
@@ -716,7 +962,7 @@ pub fn unshare(view: Option<&View>, cwd: (&str, Option<&Loc>), cwd_at: Option<&A
     if let Some(ns) = view.and_then(|v| v.ns.as_ref()) {
         let v = view.unwrap();
         let (new, map) = ns.copy(owner.clone());
-        if !same_ns(&ns.owner, &owner) { new.lock_all(); }
+        if !same_ns(&ns.owner, &owner) { new.lock_all(); for m in map.values() { m.listen(); } }
         let moved = |p: &Pos| -> Option<Arc<Pos>> {
             if !p.ns.as_ref().is_some_and(|n| Arc::ptr_eq(n, ns)) { return None; }
             // only from the last mount on: above it can be detached ones
@@ -733,7 +979,7 @@ pub fn unshare(view: Option<&View>, cwd: (&str, Option<&Loc>), cwd_at: Option<&A
         return Ok((Arc::new(View { ns: Some(new), root, jail: v.jail }), cwd));
     }
     let new = MountNs::from_global(owner.clone());
-    if owner.is_some() { new.lock_all(); }
+    if owner.is_some() { new.lock_all(); for e in new.table.lock().live.values() { e.mnt.listen(); } }
     let first = new.table.lock().live.values().find(|e| matches!(e.on, On::Root)).map(|e| Loc::root_of(&e.mnt)).ok_or(EINVAL)?;
     let top = Pos::at(Some(new.clone()), first);
     // the same places by path, if they are still there
@@ -1032,7 +1278,15 @@ fn moved(text: &str, node: &Arc<Node>) -> Option<String> {
 
 // ------------------------------------------------------------ /proc/mounts, mountinfo
 
-pub struct Row { pub id: u64, pub parent: u64, pub root: String, pub point: String, pub fstype: String, pub source: String, pub opts: String }
+pub struct Row { pub id: u64, pub parent: u64, pub root: String, pub point: String, pub fstype: String, pub source: String, pub opts: String, /** the fields of mountinfo before the dash */ pub more: String, pub mnt: Option<Arc<Mnt>> }
+
+fn more(m: &Mnt) -> String {
+    let mut s = String::new();
+    if m.group() != 0 { s = format!("shared:{} ", m.group()); }
+    if m.master() != 0 { s = format!("{}master:{} ", s, m.master()); }
+    if m.unbindable.load(Relaxed) { s.push_str("unbindable "); }
+    s
+}
 
 fn opts(f: u32, vol: Option<u16>) -> String {
     // a volume has options of its own (uid, masks)
@@ -1046,7 +1300,7 @@ fn opts(f: u32, vol: Option<u16>) -> String {
 
 /// The mounts a task with this view sees, with paths from its root.
 pub fn rows(view: Option<&View>) -> Vec<Row> {
-    let row = |m: &Mnt, parent: u64, point: String| Row { id: m.id, parent, root: m.root.clone(), point, fstype: m.fstype.clone(), source: m.source.clone(), opts: opts(m.flags(), m.vol()) };
+    let row = |m: &Arc<Mnt>, parent: u64, point: String| Row { mnt: Some(m.clone()), id: m.id, parent, root: m.root.clone(), point, fstype: m.fstype.clone(), source: m.source.clone(), opts: opts(m.flags(), m.vol()), more: more(m) };
     let Some(v) = view else { return global_rows() };
     let base = v.root.in_mount();
     let top = v.root.last().mnt.id;
@@ -1091,16 +1345,22 @@ pub fn rows(view: Option<&View>) -> Vec<Row> {
 
 fn global_rows() -> Vec<Row> {
     let (src, fst) = root_source();
-    let mut out = alloc::vec![Row { id: ROOT_ID, parent: 1, root: String::from("/"), point: String::from("/"), fstype: fst.to_string(), source: src, opts: opts(0, None) }];
-    let mut add = |id: u64, root: &str, point: &str, fst: &str, src: &str, opts: String| {
+    let mut out = alloc::vec![Row { mnt: Some(global_root().mnt), id: ROOT_ID, parent: 1, root: String::from("/"), point: String::from("/"), fstype: fst.to_string(), source: src, opts: opts(0, None), more: more(&global_root().mnt) }];
+    let mut add = |id: u64, root: &str, point: &str, fst: &str, src: &str, opts: String, mnt: Option<Arc<Mnt>>| {
+        let more = mnt.as_ref().map_or(String::new(), |m| more(m));
         let parent = out.iter().rev().filter(|r| beneath(point, &r.point).is_some()).max_by_key(|r| r.point.len()).map_or(ROOT_ID, |r| r.id);
-        out.push(Row { id, parent, root: root.to_string(), point: point.to_string(), fstype: fst.to_string(), source: src.to_string(), opts });
+        out.push(Row { id, parent, root: root.to_string(), point: point.to_string(), fstype: fst.to_string(), source: src.to_string(), opts, more, mnt });
     };
-    for (i, (t, fst, src, f)) in statics().into_iter().enumerate() { add(ROOT_ID + 1 + i as u64, "/", t, fst, src, opts(f, None)); }
+    for (i, (t, fst, src, f)) in statics().into_iter().enumerate() { add(ROOT_ID + 1 + i as u64, "/", t, fst, src, opts(f, None), boot_mount(ROOT_ID + 1 + i as u64)); }
     for m in vfs::MOUNTS.lock().iter() {
-        add(m.mnt.id, &m.mnt.root, &m.target, &m.mnt.fstype, &m.mnt.source, opts(m.mnt.flags(), m.mnt.vol()));
+        add(m.mnt.id, &m.mnt.root, &m.target, &m.mnt.fstype, &m.mnt.source, opts(m.mnt.flags(), m.mnt.vol()), Some(m.mnt.clone()));
     }
     out
+}
+
+/// Is there a mount with this number in the namespace, seen from this root or not?
+pub fn there(view: Option<&View>, id: u64) -> bool {
+    match view.and_then(|v| v.ns.as_ref()) { Some(ns) => ns.table.lock().live.contains_key(&id), None => global_rows().iter().any(|r| r.id == id) }
 }
 
 /// Blanks and backslashes in a field, as the kernel writes them.
@@ -1121,7 +1381,7 @@ pub fn mountinfo(view: Option<&View>, s: &mut String) {
     for r in rows(view) {
         let rw = if r.opts.starts_with("ro") { "ro" } else { "rw" };
         let dev = r.source.strip_prefix("/dev/").and_then(crate::drivers::block::find).map_or(r.id, crate::drivers::block::rdev);
-        let _ = writeln!(s, "{} {} {}:{} {} {} {} - {} {} {}", r.id, r.parent, crate::drivers::block::split(dev).0, crate::drivers::block::split(dev).1, esc(&r.root), esc(&r.point), r.opts, r.fstype, esc(&r.source), rw);
+        let _ = writeln!(s, "{} {} {}:{} {} {} {} {}- {} {} {}", r.id, r.parent, crate::drivers::block::split(dev).0, crate::drivers::block::split(dev).1, esc(&r.root), esc(&r.point), r.opts, r.more, r.fstype, esc(&r.source), rw);
     }
 }
 

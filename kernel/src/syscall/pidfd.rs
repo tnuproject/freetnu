@@ -46,6 +46,8 @@ pub fn of(f: &FileRef) -> Result<(u32, bool), i64> {
 pub(super) fn alive(fd: u64) -> Result<u32, i64> {
     let f = get_fd(fd)?;
     let g = f.lock();
+    // (a directory /proc/PID does as well)
+    if let FileKind::Node(n) = &g.kind { return crate::fs::procfs::pid_of(n).ok_or(EBADF).and_then(|p| if proc::exists(p) { Ok(p) } else { Err(ESRCH) }); }
     let FileKind::Dev(d) = &g.kind else { return Err(EBADF) };
     let p = d.pidfd().ok_or(EBADF)?;
     let same = proc::PROCS.lock().get(&p.pid).is_some_and(|q| q.pidfd.as_ref().is_some_and(|x| core::ptr::eq(&**x, p)));
@@ -53,7 +55,8 @@ pub(super) fn alive(fd: u64) -> Result<u32, i64> {
 }
 
 pub fn sys_send_signal(fd: u64, sig: u32, info: u64, flags: u32) -> i64 {
-    if flags != 0 || sig > 64 { return EINVAL; }
+    // PIDFD_SIGNAL_THREAD, THREAD_GROUP, PROCESS_GROUP: one of them, or none
+    if !matches!(flags, 0 | 1 | 2 | 4) || sig > 64 { return EINVAL; }
     let pid = match alive(fd) { Ok(p) => p, Err(e) => return e };
     let (me, uid) = proc::with_current(|p| (p.tgid, p.ruid));
     let mut i = signal::Info::from(sig, signal::SI_USER, me, uid, 0);
@@ -66,7 +69,13 @@ pub fn sys_send_signal(fd: u64, sig: u32, info: u64, flags: u32) -> i64 {
     }
     let mut procs = proc::PROCS.lock();
     match (procs.get(&proc::current_pid()), procs.get(&pid)) { (Some(m), Some(t)) if cred::may_signal(m, t, sig) => {} (_, None) => return ESRCH, _ => return EPERM }
-    if sig != 0 && !proc::ns::shielded(&procs, pid, sig) { signal::send_group(&mut procs, pid, i); }
+    if flags == 4 {
+        let all: Vec<u32> = { let g = procs.get(&pid).map_or(0, |p| p.pgid); procs.values().filter(|q| q.pgid == g && q.is_leader() && q.pid != 0).map(|q| q.pid).collect() };
+        for t in all { if sig != 0 && !proc::ns::shielded(&procs, t, sig) && procs.get(&proc::current_pid()).zip(procs.get(&t)).is_some_and(|(m, t)| cred::may_signal(m, t, sig)) { signal::send_group(&mut procs, t, i); } }
+        return 0;
+    }
+    if sig != 0 && !signal::room(&procs, pid, &i) { return EAGAIN; }
+    if sig != 0 && !proc::ns::shielded(&procs, pid, sig) { if flags == 1 { signal::send_info(&mut procs, pid, i); } else { let t = procs.get(&pid).map_or(pid, |p| p.tgid); signal::send_group(&mut procs, t, i); } }
     0
 }
 

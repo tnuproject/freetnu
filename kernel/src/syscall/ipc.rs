@@ -318,7 +318,7 @@ fn shmat(id: i32, addr: u64, flags: u64) -> i64 {
         match sp.find_free(len) { Some(a) => a, None => return ENOMEM }
     };
     let prot = if flags & SHM_RDONLY != 0 { 1 } else { 3 };
-    sp.add_vma(Vma { start, end: start + len, prot, backing: Backing::Shm { obj, offset: 0, shared: true }, name: if prot & 2 != 0 { "SYSV" } else { "shared-ro" } });
+    sp.add_vma(Vma { start, end: start + len, prot, backing: Backing::Shm { obj, offset: 0, shared: true }, name: if prot & 2 != 0 { "SYSV" } else { "shared-ro" }, marks: 0 });
     let mut all = IPC.lock();
     let g = own(&mut all);
     if let Some(s) = g.segs.get_mut(&id) { s.nattch += 1; s.atime = now(); s.lpid = w.tgid; }

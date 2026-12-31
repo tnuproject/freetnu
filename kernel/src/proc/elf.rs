@@ -75,8 +75,8 @@ impl Prog {
             let split = (filled + 0xfff) & !0xfff;
             // (a segment can begin in the last page of the one before)
             space.munmap(start, end);
-            space.add_vma(Vma { start, end: split, prot, backing: Backing::Shm { obj: o.clone(), offset: off as u64 & !0xfff, shared: false }, name: "elf" });
-            if end > split { space.add_vma(Vma { start: split, end, prot, backing: Backing::Anon, name: "elf" }); }
+            space.add_vma(Vma { start, end: split, prot, backing: Backing::Shm { obj: o.clone(), offset: off as u64 & !0xfff, shared: false }, name: "elf", marks: 0 });
+            if end > split { space.add_vma(Vma { start: split, end, prot, backing: Backing::Anon, name: "elf", marks: 0 }); }
             // the rest of the last page is not the file's
             if tail && !space.write(filled, &ZEROES[..(split - filled) as usize]) { return Err(-14); }
             return Ok(());
@@ -91,7 +91,7 @@ impl Prog {
         for at in (0..filesz).step_by(1 << 20) {
             if !space.write(vaddr + at as u64, &self.bytes(off + at, (filesz - at).min(1 << 20))?) { return Err(-14); }
         }
-        space.add_vma(Vma { start, end, prot, backing: Backing::Anon, name: "elf" });
+        space.add_vma(Vma { start, end, prot, backing: Backing::Anon, name: "elf", marks: 0 });
         if prot & PROT_WRITE == 0 { space.mprotect(start, end, prot); }
         Ok(())
     }
@@ -197,14 +197,14 @@ pub fn load(space: &AddressSpace, f: &Prog, argv: &[String], envp: &[String], ex
     let vdso = space.find_free(8192).ok_or(-12i64)?;
     for (i, (name, prot)) in [("vvar", PROT_READ), ("vdso", PROT_READ | PROT_EXEC)].into_iter().enumerate() {
         let at = vdso + i as u64 * 4096;
-        space.add_vma(Vma { start: at, end: at + 4096, prot, backing: Backing::Shm { obj: crate::vdso::pages().clone(), offset: i as u64 * 4096, shared: false }, name });
+        space.add_vma(Vma { start: at, end: at + 4096, prot, backing: Backing::Shm { obj: crate::vdso::pages().clone(), offset: i as u64 * 4096, shared: false }, name, marks: 0 });
     }
 
     // stack: demand paged, the top 64 KiB populated now
     // (32 MiB at the end stay free: macOS programs want pages at 0x7fffffe00000)
     let stack_top = USER_STACK_TOP - (32 << 20) - slide(random, 22);
     let stack_base = stack_top - USER_STACK_SIZE;
-    space.add_vma(Vma { start: stack_base, end: stack_top, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "stack" });
+    space.add_vma(Vma { start: stack_base, end: stack_top, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "stack", marks: 0 });
     if !space.map_user(stack_top - 0x10000, 0x10000, crate::mm::paging::prot_flags(PROT_READ | PROT_WRITE)) { return Err(-12); }
     let mut sp = stack_top;
     let push_bytes = |b: &[u8], sp: &mut u64| -> u64 {
@@ -342,7 +342,7 @@ fn load32(space: &AddressSpace, f: &Prog, argv: &[String], envp: &[String], exec
         at_base = li.base;
     }
     let top = STACK_TOP32;
-    space.add_vma(Vma { start: top - USER_STACK_SIZE, end: top, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "stack" });
+    space.add_vma(Vma { start: top - USER_STACK_SIZE, end: top, prot: PROT_READ | PROT_WRITE, backing: Backing::Anon, name: "stack", marks: 0 });
     if !space.map_user(top - 0x10000, 0x10000, crate::mm::paging::prot_flags(PROT_READ | PROT_WRITE)) { return Err(-12); }
     let mut sp = top;
     let push_bytes = |b: &[u8], sp: &mut u64| -> u64 { *sp -= b.len() as u64; space.write(*sp, b); *sp };
