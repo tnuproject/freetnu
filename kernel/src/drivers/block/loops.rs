@@ -45,7 +45,7 @@ impl Disk for Face {
 /// The first eight, as Linux has them from the start.
 pub fn init() { for n in 0..8 { add(n); } }
 
-fn add(n: u32) -> i64 {
+pub fn add(n: u32) -> i64 {
     if n >= MOST { return EINVAL; }
     let old = LOOPS.lock().iter_mut().find(|l| l.n == n).map(|l| (l.blk, core::mem::take(&mut l.gone)));
     match old {

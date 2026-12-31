@@ -116,6 +116,18 @@ pub fn set(tgid: u32, id: i32, first: u64, interval: u64, abs: bool) -> bool {
 /// The signal of a timer is delivered: how often it ran out since it was sent.
 fn told(p: &Process, t: &Timer) -> bool { p.sig.queue.iter().any(|q| q.code == signal::SI_TIMER && q.f[0] as u32 as i32 == t.id && q.sig == t.sig) }
 
+/// A signal of a timer is taken: how often it ran out more than once until now
+/// is what the program is told from here on.
+pub fn taken(tgid: u32, i: &mut signal::Info) {
+    if i.code != signal::SI_TIMER { return; }
+    let id = i.f[0] as u32 as i32;
+    if let Some(t) = TIMERS.lock().iter_mut().find(|t| t.tgid == tgid && t.id == id) {
+        let n = ((i.f[0] >> 32) + core::mem::take(&mut t.missed)).min(i32::MAX as u64);
+        t.overrun = n as i32;
+        i.f[0] = id as u32 as u64 | n << 32;
+    }
+}
+
 /// When this processor's timer has to interrupt for one of them (uptime).
 pub fn due_here() -> u64 { if OWNER.load(Ordering::Relaxed) == crate::arch::smp::id() { NEXT.load(Ordering::Relaxed) } else { u64::MAX } }
 
@@ -145,9 +157,9 @@ pub fn tick() {
                 else if t.id < 0 { signal::send_info(&mut procs, to, signal::Info::new(t.sig, signal::SI_KERNEL)); }
                 else if procs.get(&to).is_some_and(|p| told(p, t)) { t.missed += times; }
                 else {
-                    t.overrun = (t.missed + times - 1).min(i32::MAX as u64) as i32;
+                    let over = (t.missed + times - 1).min(i32::MAX as u64);
                     t.missed = 0;
-                    signal::send_info(&mut procs, to, signal::Info { sig: t.sig, errno: 0, code: signal::SI_TIMER, f: [t.id as u32 as u64 | (t.overrun as u64) << 32, t.value, 0, 0] });
+                    signal::send_info(&mut procs, to, signal::Info { sig: t.sig, errno: 0, code: signal::SI_TIMER, f: [t.id as u32 as u64 | over << 32, t.value, 0, 0] });
                 }
             }
         }

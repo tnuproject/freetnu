@@ -35,6 +35,7 @@ pub const CAP_SYS_NICE: u32 = 23;
 pub const CAP_SYS_RESOURCE: u32 = 24;
 pub const CAP_SYS_TIME: u32 = 25;
 pub const CAP_SYSLOG: u32 = 34;
+pub const CAP_SYS_MODULE: u32 = 16;
 pub const CAP_LAST: u32 = 40;
 pub const CAP_ALL: u64 = (1 << (CAP_LAST + 1)) - 1;
 
@@ -329,7 +330,7 @@ pub fn may_signal(me: &Process, t: &Process, sig: u32) -> bool {
 /// passed to a more privileged program must not gain its rights.
 pub struct MapFile { pub what: MapKind, ns: UserNsRef, cred: Cred, uid: u32, gid: u32, opener: UserNsRef }
 #[derive(Clone, Copy, PartialEq)]
-pub enum MapKind { /** timens_offsets */ Times(u32), /** coredump_filter */ Dump(u32), Uid, Gid, Setgroups, /** the name of a thread */ Comm(u32), /** oom_score_adj, oom_adj */ OomAdj(u32, bool), /** log faults that programs handle */ FaultTrace, /** give back the memory of the page cache */ DropCaches, /** a setting of an interface */ NetConf(u32) }
+pub enum MapKind { /** timens_offsets */ Times(u32), /** coredump_filter */ Dump(u32), Uid, Gid, Setgroups, /** the name of a thread */ Comm(u32), /** oom_score_adj, oom_adj */ OomAdj(u32, bool), /** log faults that programs handle */ FaultTrace, /** give back the memory of the page cache */ DropCaches, /** a setting of an interface */ NetConf(u32), /** the number of the last process */ LastPid }
 
 impl MapFile {
     pub fn open(what: MapKind, pid: u32) -> Option<MapFile> {
@@ -376,6 +377,12 @@ impl MapFile {
         if let MapKind::Times(pid) = self.what {
             let r = match core::str::from_utf8(data) { Ok(t) => super::ns::set_offsets(pid, t, |u| self.can(u, CAP_SYS_TIME)), Err(_) => -22 };
             return if r < 0 { r } else { data.len() as i64 };
+        }
+        if self.what == MapKind::LastPid {
+            if !self.can(&with_current(|p| p.userns.clone()), CAP_SYS_ADMIN) { return -1; }
+            let Some(v) = core::str::from_utf8(data).ok().and_then(|t| t.trim_matches(|c: char| c.is_whitespace() || c == '\0').parse::<u32>().ok()).filter(|v| *v as i64 <= crate::sysctl::knobs::PID_MAX.get()) else { return -22 };
+            super::set_last_pid(v);
+            return data.len() as i64;
         }
         if let MapKind::NetConf(id) = self.what {
             let r = match core::str::from_utf8(data) { Ok(t) => crate::net::conf::write(id, t), Err(_) => -22 };

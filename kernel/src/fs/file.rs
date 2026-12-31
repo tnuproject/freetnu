@@ -17,6 +17,8 @@ pub const O_EXCL: u32 = 0o200;
 pub const O_NOCTTY: u32 = 0o400;
 pub const O_TRUNC: u32 = 0o1000;
 pub const O_APPEND: u32 = 0o2000;
+/// (with O_DIRECTORY: O_TMPFILE)
+pub const O_NAMELESS: u32 = 0o20000000;
 pub const O_NOATIME: u32 = 0o1000000;
 pub const O_NONBLOCK: u32 = 0o4000;
 // (ARM has these in another order)
@@ -58,7 +60,10 @@ pub struct Pipe {
     pub came: u64,
     pub room: u64,
 }
-impl Pipe { pub fn new() -> Pipe { Pipe { buf: VecDeque::new(), readers: 0, writers: 0, opened: [0; 2], own: (0, 0, 0o600), cap: PIPE_CAP, came: 0, room: 0 } } }
+impl Pipe { pub fn new() -> Pipe { Pipe { buf: VecDeque::new(), readers: 0, writers: 0, opened: [0; 2], own: (0, 0, 0o600), cap: PIPE_CAP, came: 0, room: 0 } }
+    /// Is there room for a page: what poll() calls ready for writing?
+    pub fn roomy(&self) -> bool { self.cap.saturating_sub(self.buf.len()) >= PIPE_BUF.min(self.cap) }
+}
 
 pub type PipeRef = Arc<Mutex<Pipe>>;
 
@@ -84,6 +89,41 @@ pub enum FileKind {
     /// /proc/PID/mem: what the program was when this was opened. Weak: an
     /// open file does not keep a program's memory after its end.
     Mem(alloc::sync::Weak<crate::mm::paging::AddressSpace>),
+    /// /proc/PID/pagemap, kpageflags, kpagecount: a word for each page
+    Pages(PagesOf),
+}
+
+#[derive(Clone)]
+pub enum PagesOf { /** the second: with the numbers of the frames */ Space(alloc::sync::Weak<crate::mm::paging::AddressSpace>, bool), Flags, Count }
+impl PagesOf {
+    /// The words from `at` on; how many there are.
+    fn words(&self, at: u64, out: &mut [u64]) -> usize {
+        use crate::mm::{paging, pmm};
+        match self {
+            PagesOf::Space(s, frames) => {
+                let Some(s) = s.upgrade() else { return 0 };
+                let n = (out.len() as u64).min((paging::USER_TOP >> 12).saturating_sub(at)) as usize;
+                for (i, w) in out[..n].iter_mut().enumerate() { *w = s.page_info((at + i as u64) << 12, *frames); }
+                n
+            }
+            _ => {
+                let ram = pmm::ram();
+                let n = (out.len() as u64).min((ram.iter().map(|r| r.1).max().unwrap_or(0) >> 12).saturating_sub(at)) as usize;
+                let written = if matches!(self, PagesOf::Flags) { crate::proc::current_space().map(|s| s.written()).unwrap_or_default() } else { Default::default() };
+                for (i, w) in out[..n].iter_mut().enumerate() {
+                    let f = (at + i as u64) << 12;
+                    let (known, data, users) = (ram.iter().any(|r| f >= r.0 && f < r.1), pmm::is_data(f), pmm::sharers(f) as u64);
+                    *w = match self {
+                        PagesOf::Count => users,
+                        // NOPAGE; UPTODATE, DIRTY, LRU, MMAP
+                        _ if !known => 1 << 20,
+                        _ => (data as u64) * (1 << 3 | 1 << 5) | (written.contains(&(f >> 12)) as u64) << 4 | ((users != 0) as u64) << 11,
+                    };
+                }
+                n
+            }
+        }
+    }
 }
 
 pub struct OpenFile {
@@ -104,6 +144,8 @@ pub struct OpenFile {
     pub dir: Option<(Loc, String)>,
     /// The directory it was opened in, for those who watch that.
     pub from: Option<Arc<Node>>,
+    /// EPOLLEXCLUSIVE: the last change some set was told of (epoll::take).
+    pub claimed: (u64, u64),
     /// What Landlock keeps its users from (landlock::open).
     pub denied: u32,
     /// Opened by fanotify: nobody is told what is done with it.
@@ -200,7 +242,7 @@ impl Drop for OpenFile {
 pub fn new_file(kind: FileKind, flags: u32, path: &str) -> FileRef {
     OPEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     count(&kind, flags, true);
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path: String::from(path), at: None, mnt: None, dir: None, from: None, denied: 0, quiet: false, told_open: false, owner: None, told: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None, of_space: alloc::sync::Weak::new(), fifo: None }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path: String::from(path), at: None, mnt: None, dir: None, from: None, claimed: (0, 0), denied: 0, quiet: false, told_open: false, owner: None, told: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None, of_space: alloc::sync::Weak::new(), fifo: None }))
 }
 
 /// Open the FIFO `node`; the number is how often its other side was opened
@@ -350,17 +392,27 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                 else { (would_block(flags, crate::proc::Block::PipeRead(p.clone())), 0) }
             } else {
                 let n = buf.len().min(pp.buf.len());
-                let full = pp.buf.len() >= pp.cap;
+                let full = !pp.roomy();
                 let (a, b) = pp.buf.as_slices();
                 let k = n.min(a.len());
                 buf[..k].copy_from_slice(&a[..k]);
                 buf[k..n].copy_from_slice(&b[..n - k]);
                 if n == pp.buf.len() { pp.buf.clear(); } else { pp.buf.drain(..n); }
-                if full && pp.buf.len() < pp.cap { pp.room += 1; }
+                if full && pp.roomy() { pp.room += 1; }
                 (Io::Done(n as i64), 0)
             }
         }
         FileKind::PipeWrite(_) | FileKind::Epoll(_) => (Io::Done(-9), 0),
+        FileKind::Pages(p) => {
+            if off % 8 != 0 || buf.len() % 8 != 0 { return Io::Done(-22); }
+            let p = p.clone();
+            drop(of);
+            let mut w = alloc::vec![0u64; (buf.len() / 8).min(8192)];
+            let n = p.words(off as u64 / 8, &mut w);
+            for (b, w) in buf.chunks_exact_mut(8).zip(&w[..n]) { b.copy_from_slice(&w.to_le_bytes()); }
+            f.lock().offset += n as u64 * 8;
+            return Io::Done(n as i64 * 8);
+        }
         FileKind::Mem(m) => {
             let m = m.clone();
             drop(of); // a page of the program may come from a disk
@@ -587,7 +639,7 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
     let cur = of.offset as usize;
     let (io, newoff) = match &of.kind {
         FileKind::Snapshot(_) => match &of.map { Some(m) => (Io::Done(m.write(of.offset, data)), None), None => (Io::Done(-9), None) },
-        FileKind::PipeRead(_) | FileKind::Epoll(_) | FileKind::SignalFd(_) | FileKind::Inotify(_) => (Io::Done(-9), None),
+        FileKind::PipeRead(_) | FileKind::Pages(_) | FileKind::Epoll(_) | FileKind::SignalFd(_) | FileKind::Inotify(_) => (Io::Done(-9), None),
         FileKind::TimerFd(_) => (Io::Done(-22), None),
         FileKind::Mem(m) => {
             let m = m.clone();
@@ -675,7 +727,7 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
             // a file in memory that grows large goes on in pages: one block
             // would be copied whole each time it has to be larger
             if g.vol == 0 && !g.on_disk && !data.is_empty() {
-                let pages = match &g.kind { Kind::File(d) if d.len() >= 1 << 20 && cur.max(if flags & O_APPEND != 0 { d.len() } else { 0 }) + data.len() > d.capacity() => crate::mm::shm::ShmObj::from_bytes(d), _ => None };
+                let pages = match &g.kind { Kind::File(d) if d.len() >= 1 << 20 && cur.max(if flags & O_APPEND != 0 { d.len() } else { 0 }) + data.len() > d.capacity() || flags & O_APPEND == 0 && cur > d.len() + (1 << 20) => crate::mm::shm::ShmObj::from_bytes(d), _ => None };
                 if let Some(o) = pages { g.kind = Kind::Shm(alloc::sync::Arc::new(o)); }
             }
             match &mut g.kind {
@@ -779,6 +831,7 @@ pub fn poll(f: &FileRef) -> u16 {
             None => POLLIN | POLLOUT,
         },
         FileKind::Mem(_) => POLLIN | POLLOUT,
+        FileKind::Pages(_) => POLLIN,
         FileKind::PipeRead(p) => {
             let g = p.lock();
             let mut r = 0;
@@ -788,10 +841,10 @@ pub fn poll(f: &FileRef) -> u16 {
             if g.writers == 0 && !new { r |= POLLHUP; }
             r
         }
-        FileKind::PipeBoth(p) => { let g = p.lock(); if g.buf.is_empty() { POLLOUT } else if g.buf.len() < g.cap { POLLIN | POLLOUT } else { POLLIN } }
+        FileKind::PipeBoth(p) => { let g = p.lock(); if g.buf.is_empty() { POLLOUT } else if g.roomy() { POLLIN | POLLOUT } else { POLLIN } }
         FileKind::PipeWrite(p) => {
             let g = p.lock();
-            if g.readers == 0 { POLLERR | POLLOUT } else if g.buf.len() < g.cap { POLLOUT } else { 0 }
+            if g.readers == 0 { POLLERR | POLLOUT } else if g.roomy() { POLLOUT } else { 0 }
         }
         FileKind::Socket(s) => { let s = s.clone(); drop(of); crate::net::socket::poll(&s) }
         FileKind::EventFd(e) => { let c = e.lock().count; (if c < u64::MAX - 1 { POLLOUT } else { 0 }) | if c > 0 { POLLIN } else { 0 } | if c == u64::MAX { POLLERR } else { 0 } }
@@ -917,7 +970,7 @@ pub fn edge(f: &FileRef) -> (u64, u64) {
         FileKind::Inotify(i) => (i.lock().count(), 0),
         FileKind::Epoll(e) => { let e = e.clone(); drop(of); let v = e.lock().edge(); (v, 0) }
         FileKind::Snapshot(_) => (if of.mnt_event.is_some() { super::vfs::mount_event() } else { 0 }, 0),
-        FileKind::Node(_) | FileKind::Mem(_) => (0, 0),
+        FileKind::Node(_) | FileKind::Mem(_) | FileKind::Pages(_) => (0, 0),
     };
     (fold(&[i, rd]), fold(&[o, wr]))
 }
@@ -934,6 +987,9 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
     if let Some(Device::Input(i)) = dev { crate::drivers::input::open(i as usize); }
     let kind = match proc_kind {
         Some(vfs::ProcFile::PidMem(p)) => FileKind::Mem(space_of(p)),
+        Some(vfs::ProcFile::PidPages(p)) => FileKind::Pages(PagesOf::Space(space_of(p), crate::proc::cred::capable(crate::proc::cred::CAP_SYS_ADMIN))),
+        Some(vfs::ProcFile::PageFlags) => FileKind::Pages(PagesOf::Flags),
+        Some(vfs::ProcFile::PageCount) => FileKind::Pages(PagesOf::Count),
         Some(p) => FileKind::Snapshot(super::procfs::generate(p, space)),
         None => FileKind::Node(node),
     };
@@ -946,6 +1002,7 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
         Some(vfs::ProcFile::PidComm(p)) => MapFile::open(MapKind::Comm(p), p),
         Some(vfs::ProcFile::PidOomAdj(p)) => MapFile::open(MapKind::OomAdj(p, false), p),
         Some(vfs::ProcFile::PidOomOld(p)) => MapFile::open(MapKind::OomAdj(p, true), p),
+        Some(vfs::ProcFile::LastPid) => MapFile::open(MapKind::LastPid, crate::proc::current_pid()),
         Some(vfs::ProcFile::NetConf(id)) => MapFile::open(MapKind::NetConf(id), crate::proc::current_pid()),
         Some(vfs::ProcFile::PidDump(p)) => MapFile::open(MapKind::Dump(p), p),
         Some(vfs::ProcFile::PidTimes(p)) => MapFile::open(MapKind::Times(p), p),
@@ -955,7 +1012,7 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
     OPEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     count(&kind, flags, true);
     let mnt_event = (proc_kind.is_some() && (path.ends_with("/mounts") || path.ends_with("/mountinfo"))).then(super::vfs::mount_event);
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at: None, mnt: None, dir: None, from: None, denied: 0, quiet: false, told_open: false, owner: None, told: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, of_space: proc_kind.and_then(|p| p.private()).map(space_of).unwrap_or_default(), proc_src: proc_kind.filter(|p| !matches!(p, vfs::ProcFile::PidMem(_))).map(|p| (p, space)), fifo: None }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at: None, mnt: None, dir: None, from: None, claimed: (0, 0), denied: 0, quiet: false, told_open: false, owner: None, told: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, of_space: proc_kind.and_then(|p| p.private()).map(space_of).unwrap_or_default(), proc_src: proc_kind.filter(|p| !matches!(p, vfs::ProcFile::PidMem(_))).map(|p| (p, space)), fifo: None }))
 }
 
 pub fn is_tty(f: &FileRef) -> bool {
@@ -981,7 +1038,7 @@ pub fn describe(f: &FileRef) -> String {
     let g = f.lock();
     match &g.kind {
         FileKind::Node(n) => if g.path.is_empty() { alloc::format!("anon_inode:[{}]", n.ino) } else { g.path.clone() },
-        FileKind::Snapshot(_) | FileKind::Mem(_) => g.path.clone(),
+        FileKind::Snapshot(_) | FileKind::Mem(_) | FileKind::Pages(_) => g.path.clone(),
         FileKind::PipeRead(p) | FileKind::PipeWrite(p) | FileKind::PipeBoth(p) => if g.fifo.is_some() { g.path.clone() } else { pipe_name(p) },
         FileKind::Socket(s) => alloc::format!("socket:[{}]", Arc::as_ptr(s) as usize & 0xffffff),
         FileKind::EventFd(_) => String::from("anon_inode:[eventfd]"),

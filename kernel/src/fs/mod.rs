@@ -18,6 +18,7 @@ pub mod ext2;
 pub mod diskfs;
 pub mod ntfs;
 pub mod btrfs;
+pub mod config;
 pub mod lzo;
 pub mod reader;
 pub mod xfs;

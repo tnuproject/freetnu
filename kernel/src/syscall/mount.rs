@@ -75,6 +75,7 @@ fn mount(src: u64, tgt: u64, fstype: u64, flags: u64, data: u64) -> Result<(), i
         return ns.move_mount(from.place()?, &target(at)?);
     }
     if !node.is_dir() { return Err(ENOTDIR); }
+    if fstype == 0 { return Err(EINVAL); }
     let (fst, source, data) = (opt_str(fstype)?, opt_str(src)?, opt_str(data)?);
     let mnt = new_mnt(ns.as_deref(), &fst, &source, flags, &data, &at.path)?;
     // the same volume over itself
@@ -184,14 +185,15 @@ fn new_mnt(ns: Option<&MountNs>, fst: &str, source: &str, flags: u64, data: &str
             if ns.is_some() { return Err(EPERM); }
             Ok(Mnt::new(crate::drivers::efi::dir().ok_or(ENODEV)?, "/", fst, &name("efivarfs"), mflags))
         }
-        "cgroup" | "securityfs" | "debugfs" => {
+        "securityfs" => { if ns.is_some() { return Err(EPERM); } vfs::mkdir_p("/sys/kernel/security", 0o755, 0, 0)?; Ok(Mnt::new(vfs::lookup("/sys/kernel/security", true)?, "/", fst, &name("securityfs"), mflags)) }
+        "cgroup" | "debugfs" => {
             if ns.is_some() { return Err(ENODEV); }
             Ok(Mnt::new(Node::new_dir(0o755, 0, 0), "/", fst, &name("none"), mflags))
         }
         // a block device: FAT or ext2/3 volume
         _ => {
             if !is_root() { return Err(EPERM); }
-            if fst.is_empty() || source.is_empty() { return Err(EINVAL); }
+            if source.is_empty() { return Err(EINVAL); }
             let dev = resolve_at(AT_FDCWD, source, true)?;
             if dev.flags() & mount::NODEV != 0 { return Err(EACCES); }
             let dev = match dev.node()?.inner.lock().kind { Kind::Dev(Device::Blk(b)) => b as usize, _ => return Err(-15) }; // ENOTBLK
@@ -371,12 +373,12 @@ pub fn sys_chroot(path: u64) -> i64 {
     let mut v = View { ns, root: Arc::new(pos), jail: true };
     v.jail = mount::chrooted(&v);
     let view = if v.ns.is_none() && !v.jail { None } else { Some(Arc::new(v)) };
+    // (the working directory stays where it is: programs go to the new "/" themselves)
+    let (cwd, at, here) = proc::with_current(|p| (p.cwd.clone(), p.cwd_at.clone(), p.cwd_in.clone()));
+    let at = at.or_else(|| view.as_ref().map(|_| Arc::new(mount::place(&cwd, &here.unwrap_or_else(mount::global_root)))));
     proc::with_fs(|p| {
-        let view = view.clone();
-        p.cwd_at = view.as_ref().map(|v| v.root.clone());
-        p.cwd = String::from("/");
-        p.cwd_in = None;
-        p.view = view;
+        if at.is_some() { p.cwd_at = at.clone(); p.cwd_in = None; }
+        p.view = view.clone();
     });
     0
 }

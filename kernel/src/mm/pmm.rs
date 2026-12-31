@@ -90,6 +90,10 @@ pub fn check_free() -> alloc::string::String {
     o
 }
 
+/// The physical ranges that were given to it (0, 0: none).
+static RAM: Mutex<[(u64, u64); MAX_REGIONS]> = Mutex::new([(0, 0); MAX_REGIONS]);
+pub fn ram() -> [(u64, u64); MAX_REGIONS] { *RAM.lock() }
+
 /// Add a physical range (must be mapped in the HHDM) to the allocator.
 pub fn add_region(base: u64, len: u64) {
     // (on a PC there is a gap below 4 GiB; elsewhere memory may go through)
@@ -97,6 +101,7 @@ pub fn add_region(base: u64, len: u64) {
     if base < LIMIT && base + len > LIMIT { add_region(base, LIMIT - base); return add_region(LIMIT, base + len - LIMIT); }
     let start = super::align_up(base, PAGE_SIZE);
     let mut end = super::align_down(base + len, PAGE_SIZE);
+    if end > start { let mut r = RAM.lock(); if let Some(x) = r.iter_mut().find(|x| x.1 == 0) { *x = (start, end); } }
     // the first large region below 4 GiB gives the DMA pool its frames
     {
         let mut d = DMA.lock();

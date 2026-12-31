@@ -804,6 +804,7 @@ fn publish_sysfs() {
     use crate::fs::vfs::{self, Kind};
     let n = count();
     let range = if n > 1 { alloc::format!("0-{}\n", n - 1) } else { alloc::string::String::from("0\n") };
+    crate::syscall::numa::processors(n);
     let base = "/sys/devices/system/cpu";
     let _ = vfs::mkdir_p(base, 0o755, 0, 0);
     for f in ["online", "possible", "present"] {

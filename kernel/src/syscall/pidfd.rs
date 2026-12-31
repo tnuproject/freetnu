@@ -47,7 +47,14 @@ pub(super) fn alive(fd: u64) -> Result<u32, i64> {
     let f = get_fd(fd)?;
     let g = f.lock();
     // (a directory /proc/PID does as well)
-    if let FileKind::Node(n) = &g.kind { return crate::fs::procfs::pid_of(n).ok_or(EBADF).and_then(|p| if proc::exists(p) { Ok(p) } else { Err(ESRCH) }); }
+    if let FileKind::Node(n) = &g.kind { 
+        let n = n.clone();
+        drop(g);
+        let p = crate::fs::procfs::pid_of(&n).ok_or(EBADF)?;
+        // (and still that of the same process, not of one that got its number)
+        let now = crate::fs::vfs::lookup(&alloc::format!("/proc/{}", p), true).is_ok_and(|m| Arc::ptr_eq(&m, &n));
+        return if now && proc::exists(p) { Ok(p) } else { Err(ESRCH) };
+    }
     let FileKind::Dev(d) = &g.kind else { return Err(EBADF) };
     let p = d.pidfd().ok_or(EBADF)?;
     let same = proc::PROCS.lock().get(&p.pid).is_some_and(|q| q.pidfd.as_ref().is_some_and(|x| core::ptr::eq(&**x, p)));

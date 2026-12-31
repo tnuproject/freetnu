@@ -159,6 +159,7 @@ pub struct Stat {
 }
 
 impl Stat {
+    pub fn id(&self) -> (u64, u64) { (self.dev, self.ino) }
     fn times(mut self, t: &vfs::Times) -> Stat {
         let two = |t: i64| (t.div_euclid(1_000_000_000), t.rem_euclid(1_000_000_000));
         ((self.atime, self.atime_ns), (self.mtime, self.mtime_ns), (self.ctime, self.ctime_ns)) = (two(t.a), two(t.m), two(t.c));
@@ -224,7 +225,8 @@ pub fn stat_node(n: &Node) -> Stat {
     let dev = if matches!(g.kind, Kind::Proc(_)) { 3 } else if fuse::is(g.vol) { let m = (g.vol & 0xfff) as u64 + 64; m & 0xff | (m & 0xfff00) << 12 } else if g.on_disk { crate::fs::diskroot::number_of(g.vol).unwrap_or(1) } else { 1 };
     Stat {
         dev, ino: n.number(&g), nlink: nlink as _, mode: tb | g.mode, uid, gid, rdev, size: size as i64, blksize: if g.vol != 0 { crate::fs::volume::block_size(g.vol) } else { 4096 },
-        blocks: ((size + 511) / 512) as i64, ..Default::default()
+        // (of a file in memory: the pages there are)
+        blocks: match &g.kind { Kind::Shm(o) if g.vol == 0 && !g.on_disk => o.resident() as i64 * 8, _ => ((size + 511) / 512) as i64 }, ..Default::default()
     }.times(&g.t)
 }
 
@@ -348,6 +350,7 @@ fn sys_statx(dirfd: i64, p: u64, flags: u32, mask: u32, out: u64) -> i64 {
     let (s, node, mnt) = match stat_more(dirfd, p, flags as u64) { Ok(s) => s, Err(e) => return e };
     let (made, fl) = node.as_ref().map_or((0, 0), |n| { let g = n.inner.lock(); (g.t.b, g.fl) });
     let keeps = node.as_ref().is_some_and(|n| keeps_attrs(n));
+    let file = node.clone();
     let two = |d: u64| [(d >> 8 & 0xfff) as u32 | (d >> 32) as u32 & !0xfff, (d & 0xff) as u32 | (d >> 12) as u32 & !0xff];
     let mut x = [0u32; 64];
     let mut long = |at: usize, v: u64| { x[at] = v as u32; x[at + 1] = (v >> 32) as u32; };
@@ -362,7 +365,15 @@ fn sys_statx(dirfd: i64, p: u64, flags: u32, mask: u32, out: u64) -> i64 {
     x[14] = 0x2000 | if keeps { 0x874 } else { 0 };
     x[0] = 0x7ff | if once { 0x4000 } else { 0x1000 } | if made != 0 { 0x800 } else { 0 }; x[1] = s.blksize as u32; x[4] = s.nlink as u32; x[5] = s.uid; x[6] = s.gid; x[7] = s.mode;
     x[32..34].copy_from_slice(&two(s.rdev)); x[34..36].copy_from_slice(&two(s.dev));
+    // (STATX_DIOALIGN: what O_DIRECT is to be aligned to)
+    if mask & 0x2000 != 0 { if let Some(n) = &file { if let Some(ss) = direct(n) { x[0] |= 0x2000; x[38] = crate::drivers::block::DMA_ALIGN; x[39] = ss; } } }
     match put(out, x) { Ok(()) => 0, Err(e) => e }
+}
+
+/// The sectors below a file or a disk.
+fn direct(n: &Arc<Node>) -> Option<u32> {
+    let b = match n.inner.lock().kind { Kind::Dev(Device::Blk(b)) => Some(b as usize), Kind::File(_) | Kind::Shm(_) => None, _ => return None };
+    crate::drivers::block::info(b.or_else(|| crate::fs::diskroot::device_of(n))?).map(|i| i.ss as u32)
 }
 
 /// Free blocks (of 1024 bytes) and inodes of the filesystem with this device number.
@@ -517,6 +528,19 @@ pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, h
     }
     // the creator gets the access it asked for, whatever the new mode
     let mut created = false;
+    // a file that has no name (yet)
+    let flags = if flags & file::O_NAMELESS != 0 && flags & O_PATH == 0 {
+        if flags & O_CREAT != 0 || flags & O_DIRECTORY == 0 || flags & O_ACCMODE == O_RDONLY { return EINVAL; }
+        let d = match at.node() { Ok(d) => d, Err(e) => return e };
+        if !d.is_dir() { return ENOTDIR; }
+        if let Err(e) = at.check_rw() { return e; }
+        if ["/sys", "/proc", "/dev/pts", "/dev/mqueue"].iter().any(|d| mount::beneath(&at.path, d).is_some()) { return -95; }
+        if !vfs::access(&d, uid, gid, 3) { return EACCES; }
+        let n = match vfs::nameless(&d, masked(&d, mode & 0o7777), uid, gid, flags & O_EXCL == 0) { Ok(n) => n, Err(e) => return e };
+        at.nameless(n);
+        created = true;
+        flags & !(file::O_NAMELESS | O_DIRECTORY | O_EXCL)
+    } else { flags };
     let mut node = match at.node() {
         Ok(n) => {
             if flags & O_CREAT != 0 && flags & O_EXCL != 0 { return EEXIST; }
@@ -566,7 +590,10 @@ pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, h
     // a device by its number: perhaps its driver has come since
     let num = match node.inner.lock().kind { Kind::Dev(Device::Num(n, blk)) if flags & O_PATH == 0 => Some((n, blk)), _ => None };
     if let Some((n, blk)) = num {
-        let d = Device::numbered(n, blk);
+        if at.flags() & mount::NODEV != 0 { return EACCES; }
+        let mut d = Device::numbered(n, blk);
+        // (a loop device is made when somebody wants it)
+        if matches!(d, Device::Num(..)) && blk && n >> 20 == crate::drivers::block::loops::MAJOR { crate::drivers::block::loops::add(n & 0xfffff); d = Device::numbered(n, blk); }
         if matches!(d, Device::Num(..)) { return -6; }
         node.inner.lock().kind = Kind::Dev(d);
     }
@@ -1059,6 +1086,7 @@ fn sys_copy_file_range(inp: u64, inoff: u64, out: u64, outoff: u64, len: u64, fl
     let regular = |n: &Node| matches!(n.inner.lock().kind, Kind::File(_) | Kind::Shm(_));
     if !regular(&ni) || !regular(&no) { return EINVAL; }
     if !file::may(&fi, false) || !file::may(&fo, true) || fo.lock().flags & O_APPEND != 0 { return EBADF; }
+    if vfs::fixed(&no, vfs::FL_IMMUTABLE).is_err() { return EPERM; }
     if crate::mm::swap::is_area(&ni) || crate::mm::swap::is_area(&no) { return -26; }
     let place = |f: &FileRef, p: u64| if p == 0 { Ok(f.lock().offset) } else { get::<i64>(p).and_then(|o| if o < 0 { Err(EINVAL) } else { Ok(o as u64) }) };
     let (mut from, mut to) = match (place(&fi, inoff), place(&fo, outoff)) { (Ok(a), Ok(b)) => (a, b), (Err(e), _) | (_, Err(e)) => return e };
@@ -1178,7 +1206,18 @@ fn sys_lseek(fd: u64, off: i64, whence: u32) -> i64 {
     }
     let size = match size { Ok(s) => s, Err(e) => return e };
     let new = match whence { 0 => off, 1 => match (g.offset as i64).checked_add(off) { Some(o) => o, None => return EINVAL }, 2 => match size.checked_add(off) { Some(o) => o, None => return EINVAL },
-        3 => if off >= 0 && off < size { off } else { return -6 }, 4 => if off >= 0 && off < size { size } else { return -6 }, _ => return EINVAL };
+        // (where something is, where nothing is)
+        3 | 4 if off < 0 || off >= size => return -6,
+        3 | 4 => match &g.kind {
+            FileKind::Node(n) if told.is_none() => { vfs::ensure(n); match &n.inner.lock().kind {
+                Kind::File(d) => match (off as usize / 4096..d.len().div_ceil(4096)).find(|i| d[i * 4096..(i * 4096 + 4096).min(d.len())].iter().all(|b| *b == 0) == (whence == 4)) {
+                    Some(i) => (i as i64 * 4096).max(off), None if whence == 4 => size, None => return -6 },
+                Kind::Shm(o) => match o.next(off as u64, whence == 4) { Some(p) => p as i64, None if whence == 4 => size, None => return -6 },
+                _ => if whence == 3 { off } else { size },
+            } }
+            _ => if whence == 3 { off } else { size },
+        },
+        _ => return EINVAL };
     if new < 0 { return EINVAL; }
     g.offset = new as u64;
     new
@@ -1269,6 +1308,8 @@ fn truncate_node(n: &Node, len: i64) -> i64 {
     if len > size && vol != 0 && !holes { match crate::fs::room::grow(n, None, (len - size) as u64) { Ok(l) if l == (len - size) as u64 => {} Ok(_) => return -28, Err(e) => return e } }
     let mut g = n.inner.lock();
     if !crate::fs::volume::unpage(&mut g) { return -12; }
+    // (a large hole takes no memory in pages)
+    if vol == 0 && !holes && len > size + (1 << 20) { if let Some(o) = match &g.kind { Kind::File(d) => crate::mm::shm::ShmObj::from_bytes(d), _ => None } { g.kind = Kind::Shm(Arc::new(o)); } }
     match &mut g.kind {
         Kind::File(d) => { let from = d.len().min(len as usize); if !vfs::grow(d, len as usize) { return -28; } d.truncate(len as usize); g.t.m = vfs::stamp(); g.mark(from); 0 }
         Kind::Shm(o) if len as u64 != o.size() && o.sealed(if (len as u64) < o.size() { crate::mm::shm::SEAL_SHRINK } else { crate::mm::shm::SEAL_GROW }) => EPERM,
@@ -1293,9 +1334,13 @@ fn allocate(fd: u64, mode: u32, off: i64, len: i64) -> i64 {
     if fuse::holds(&n) { return fuse::fallocate(&n, mode, off as u64, len as u64); }
     if vfs::fixed(&n, vfs::FL_IMMUTABLE | if mode & !1 != 0 { vfs::FL_APPEND } else { 0 }).is_err() { return EPERM; }
     if crate::mm::swap::is_area(&n) { return -26; }
-    // 1 keep the size, 2 punch a hole (only with 1), 0x10 zero the range;
-    // collapse, insert, unshare: EOPNOTSUPP
-    if mode & !0x13 != 0 || mode & 3 == 2 || mode & 0x12 == 0x12 { return -95; }
+    // 1 keep the size, 2 punch a hole (only with 1), 8 take the range out, 0x10
+    // zero it, 0x20 put one in, 0x40 let nobody share it (nobody does)
+    let mode = mode & !0x40;
+    if mode & !0x3b != 0 || mode & 3 == 2 || mode & 0x12 == 0x12 { return -95; }
+    if mode & 0x28 != 0 && mode & (mode - 1) != 0 { return EINVAL; }
+    if mode & 0x3a != 0 { vfs::ensure(&n); in_pages(&n); }
+    if mode & 0x28 != 0 { return shift(&n, off as u64, len as u64, mode == 8); }
     if mode & 0x12 != 0 {
         vfs::ensure(&n);
         let mut g = n.inner.lock();
@@ -1303,7 +1348,7 @@ fn allocate(fd: u64, mode: u32, off: i64, len: i64) -> i64 {
         match &mut g.kind {
             Kind::File(d) => { let (a, b) = ((off as usize).min(d.len()), (off.saturating_add(len) as usize).min(d.len())); d[a..b].fill(0); g.t.m = vfs::stamp(); g.mark(a); }
             Kind::Shm(o) if o.sealed(crate::mm::shm::SEAL_WRITE | crate::mm::shm::SEAL_FUTURE_WRITE) => return EPERM,
-            Kind::Shm(o) => { if !o.zero(off as u64, len as u64) { return -5; } g.t.m = vfs::stamp(); g.mark(off as usize); }
+            Kind::Shm(o) => { if !o.zero(off as u64, len as u64) || mode & 0x10 != 0 && !o.is_paged() && !o.fill(off as u64, len as u64) { return -5; } g.t.m = vfs::stamp(); g.mark(off as usize); }
             Kind::Dir(_) => return EISDIR,
             _ => return -19,
         }
@@ -1313,6 +1358,42 @@ fn allocate(fd: u64, mode: u32, off: i64, len: i64) -> i64 {
     let cur = match &n.inner.lock().kind { Kind::File(d) => d.len() as i64, Kind::Shm(o) => o.size() as i64, Kind::Dir(_) => return EISDIR, _ => return -19 };
     if end <= cur { return 0; }
     match crate::fs::room::grow(&n, None, (end - cur) as u64) { Ok(l) if l == (end - cur) as u64 => truncate_node(&n, end), Ok(_) => -28, Err(e) => e }
+}
+
+/// A file in memory whose room is counted: in pages, not in one piece.
+fn in_pages(n: &Arc<Node>) {
+    let mut g = n.inner.lock();
+    if g.vol != 0 || g.on_disk { return; }
+    if let Some(o) = match &g.kind { Kind::File(d) => crate::mm::shm::ShmObj::from_bytes(d), _ => None } { g.kind = Kind::Shm(Arc::new(o)); }
+}
+
+/// fallocate: what is behind [off, off + len) moves there (`out`), or gives
+/// room for as much at `off`.
+fn shift(n: &Arc<Node>, off: u64, len: u64, out: bool) -> i64 {
+    let size = n.size();
+    if off % 4096 != 0 || len % 4096 != 0 || off + if out { len } else { 0 } >= size { return EINVAL; }
+    let o = {
+        let mut g = n.inner.lock();
+        if let Kind::File(d) = &mut g.kind {
+            if out { d.drain(off as usize..(off + len) as usize); } else { d.splice(off as usize..off as usize, core::iter::repeat_n(0, len as usize)); }
+            g.t.m = vfs::stamp();
+            g.mark(off as usize);
+            return 0;
+        }
+        match &g.kind { Kind::Shm(o) => o.clone(), Kind::Dir(_) => return EISDIR, _ => return -19 }
+    };
+    if o.sealed(crate::mm::shm::SEAL_WRITE | crate::mm::shm::SEAL_FUTURE_WRITE | if out { crate::mm::shm::SEAL_SHRINK } else { crate::mm::shm::SEAL_GROW }) { return EPERM; }
+    if !out { let r = truncate_node(n, (size + len) as i64); if r < 0 { return r; } }
+    let mut b = vec![0u8; 4096];
+    let (count, first) = ((size - if out { off + len } else { off }).div_ceil(4096), off / 4096);
+    for i in 0..count {
+        let (from, to) = if out { ((first + i) * 4096 + len, (first + i) * 4096) } else { ((first + count - 1 - i) * 4096, (first + count - 1 - i) * 4096 + len) };
+        b.fill(0);
+        let k = o.read(from, &mut b);
+        if b.iter().all(|x| *x == 0) { if !o.zero(to, 4096) { return -5; } } else if o.write(to, &b[..k]) < k { return -28; }
+        if i % 32 == 31 { if ending() { return EINTR; } crate::arch::smp::breathe(); }
+    }
+    if out { truncate_node(n, (size - len) as i64) } else { if !o.zero(off, len) { return -5; } let mut g = n.inner.lock(); g.t.m = vfs::stamp(); g.mark(off as usize); 0 }
 }
 
 fn sys_ftruncate(fd: u64, len: i64) -> i64 {
@@ -1695,6 +1776,7 @@ fn pty_ioctl(tf: &mut TrapFrame, i: u16, master: bool, req: u32, arg: u64) -> i6
         0x540B => { pty::flush(i, arg != 1, arg != 0); Ok(0) }                     // TCFLSH
         0x540E => { let (sid, pg) = proc::with_current(|p| (p.sid, p.pgid)); pty::set_ctty(i, sid, pg); Ok(0) } // TIOCSCTTY
         0x5422 => { pty::clear_ctty(i); Ok(0) }                                    // TIOCNOTTY
+        0x5437 => if proc::cred::capable(proc::cred::CAP_SYS_ADMIN) { pty::hang_up(i); Ok(0) } else { Err(EPERM) } // TIOCVHANGUP
         0x5429 => { let s = pty::sid(i); if s == 0 { Err(ENOTTY) } else { put(arg, proc::ns::show(s) as i32).map(|_| 0) } } // TIOCGSID
         0x5409 | 0x540A | 0x5425 | 0x5427 | 0x5428 | 0x5420 | 0x5421 => Ok(0),   // TCSBRK, TCXONC, TCSBRKP, TIOCPKT, FIONBIO...
         0x8004_5430 if master => put(arg, i as u32).map(|_| 0),                    // TIOCGPTN
@@ -1875,7 +1957,7 @@ fn sys_linkat(od: i64, a: u64, nd: i64, b: u64, flags: u64) -> i64 {
         if n.is_dir() { return Err(EPERM); }
         if !from.same_mount(&to, true) { return Err(EXDEV); }
         // a deleted file (through /proc/self/fd) stays deleted
-        if n.inner.lock().nlink == 0 { return Err(ENOENT); }
+        if { let g = n.inner.lock(); g.nlink == 0 && g.fl & vfs::FL_NAMELESS == 0 } { return Err(ENOENT); }
         landlock::refer(&from, &to, true, false)?;
         let n = from.node_w(false)?;
         vfs::fixed(&n, vfs::FL_APPEND)?;
@@ -1967,8 +2049,8 @@ fn xattr_allowed(n: &Node, name: &str, write: bool) -> Result<(), i64> {
     if { let g = n.inner.lock(); !g.on_disk && !fuse::is(g.vol) && !matches!(g.vol, 0 | crate::fs::overlay::OVERLAY) } { return Err(ENOTSUP); }
     if name.starts_with("user.") {
         let g = n.inner.lock();
-        // user attributes only on regular files and directories
-        if !matches!(g.kind, Kind::File(_) | Kind::Shm(_) | Kind::Dir(_)) { return Err(if write { EPERM } else { ENODATA }); }
+        // user attributes only on regular files, directories and sockets
+        if !matches!(g.kind, Kind::File(_) | Kind::Shm(_) | Kind::Dir(_) | Kind::Socket(_)) { return Err(if write { EPERM } else { ENODATA }); }
         drop(g);
         if !vfs::access(n, uid, gid, if write { 2 } else { 4 }) { return Err(EACCES); }
         Ok(())
@@ -1994,6 +2076,7 @@ fn xattr_allowed(n: &Node, name: &str, write: bool) -> Result<(), i64> {
 
 fn sys_setxattr(kind: u64, a: u64, name: u64, val: u64, size: u64, flags: u64) -> i64 { match xattr_node(kind, a, true) { Ok(n) => { let r = xattr_set(n.clone(), name, val, size, flags); if r == 0 { notify::itself(notify::ATTRIB, &n); } r } Err(e) => e } }
 pub(super) fn xattr_set(n: Arc<Node>, name: u64, val: u64, size: u64, flags: u64) -> i64 {
+    if flags as u32 as u64 & !(XATTR_CREATE | XATTR_REPLACE) != 0 { return EINVAL; }
     let name = match ustr(name) { Ok(s) => s, Err(e) => return e };
     if name.is_empty() || name.len() > 255 { return ERANGE; }
     if size > 65536 { return E2BIG; }

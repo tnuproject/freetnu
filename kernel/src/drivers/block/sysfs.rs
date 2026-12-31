@@ -55,7 +55,7 @@ pub fn disk(d: usize) {
         text(format!("{}/alignment_offset", p), "0");
         text(format!("{}/discard_alignment", p), "0");
         text(format!("{}/inflight", p), "       0        0");
-        text(format!("{}/stat", p), "       0        0        0        0        0        0        0        0        0        0        0        0        0        0        0        0        0");
+        let _ = vfs::create(&format!("{}/stat", p), Kind::Proc(vfs::ProcFile::BlkStat(b.b as u32)), 0o444, 0, 0);
         let mut e = format!("MAJOR={}\nMINOR={}\nDEVNAME={}\nDEVTYPE={}", b.major, b.minor, b.name, if b.part == 0 { "disk" } else { "partition" });
         if b.part != 0 {
             text(format!("{}/partition", p), &format!("{}", b.part));
@@ -76,7 +76,7 @@ pub fn disk(d: usize) {
     dir(&q);
     let (s, kb) = (format!("{}", ss), format!("{}", max / 1024));
     for (n, v) in [("logical_block_size", &*s), ("physical_block_size", &*s), ("hw_sector_size", &*s), ("minimum_io_size", &*s), ("optimal_io_size", "0"),
-        ("rotational", if model.contains(" rpm)") { "1" } else { "0" }), ("max_sectors_kb", &*kb), ("max_hw_sectors_kb", &*kb), ("read_ahead_kb", "128"), ("nr_requests", "64"),
+        ("dma_alignment", &*format!("{}", super::DMA_ALIGN - 1)), ("rotational", if model.contains(" rpm)") { "1" } else { "0" }), ("max_sectors_kb", &*kb), ("max_hw_sectors_kb", &*kb), ("read_ahead_kb", "128"), ("nr_requests", "64"),
         ("scheduler", "none"), ("discard_granularity", "0"), ("discard_max_bytes", "0"), ("discard_zeroes_data", "0"), ("zoned", "none"), ("dax", "0"), ("write_cache", "write back"), ("fua", "0")] {
         text(format!("{}/{}", q, n), v);
     }

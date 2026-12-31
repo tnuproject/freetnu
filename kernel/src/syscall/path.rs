@@ -169,6 +169,13 @@ impl At {
         }
         self.node = Some(node);
     }
+    /// open(O_TMPFILE) made it in this directory.
+    pub fn nameless(&mut self, node: Arc<Node>) {
+        let name = alloc::format!("#{}", node.ino);
+        self.path = alloc::format!("{}/{}", self.path.trim_end_matches('/'), name);
+        if let Some((p, None)) = &mut self.pos { let mnt = p.last().mnt.clone(); p.chain.push((name, Loc { node: node.clone(), mnt })); }
+        self.node = Some(node);
+    }
     /// The node, to change it: of an overlay, the one in its upper directory.
     /// `empty`: what is in it is not needed.
     pub fn node_w(&mut self, empty: bool) -> Result<Arc<Node>, i64> {

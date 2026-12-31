@@ -61,15 +61,19 @@ pub fn sys_open(mfd: i64, handle: u64, flags: u32) -> i64 {
     let (size, t) = match get::<[u32; 2]>(handle) { Ok(h) => (h[0], h[1] as i32), Err(e) => return e };
     if size == 0 || size > 128 || t < 0 { return EINVAL; }
     let h = match uslice(handle + 8, size as usize) { Ok(h) => h.to_vec(), Err(e) => return e };
+    let mut of_fs = None;
     let mnt = if mfd == -100 { None } else {
         let f = match crate::syscall::get_fd_path(mfd as u64) { Ok(f) => f, Err(e) => return e };
         let m = f.lock().mount().cloned();
+        of_fs = file::node_of(&f).map(|n| crate::syscall::fs::dev_of(&n));
         m
     };
     let t = t & 0xffff;
     if !matches!(t, 1 | 0xfe) || size != 8 { return ESTALE; }
     let id = u64::from_le_bytes(h[..8].try_into().unwrap());
     let Some((n, path)) = KNOWN.lock().get(&id).and_then(|(w, p)| Some((w.upgrade()?, p.clone()))) else { return ESTALE };
+    // (the descriptor says on which filesystem it is)
+    if of_fs.is_some_and(|d| d != crate::syscall::fs::dev_of(&n)) { return ESTALE; }
     // (gone from its last directory, and nobody has it open)
     if n.inner.lock().nlink == 0 && n.open[1].load(core::sync::atomic::Ordering::Relaxed) == 0 { return ESTALE; }
     crate::syscall::fs::open_found(n, mnt, path, flags)

@@ -33,6 +33,7 @@ impl Prog {
     pub fn of(node: &crate::fs::vfs::Node, path: &str) -> Result<Prog, i64> {
         use crate::fs::vfs::Kind;
         crate::fs::vfs::ensure(node);
+        let id = crate::syscall::fs::stat_node(node).id();
         let mut g = node.inner.lock();
         if !g.loaded { return Err(-5); }
         // a large file in memory: from now on by pages, as mmap does it
@@ -49,7 +50,7 @@ impl Prog {
             Kind::Shm(o) => {
                 let mut head = alloc::vec![0u8; (o.size() as usize).min(4096)];
                 if o.read(0, &mut head) != head.len() { return Err(-5); }
-                crate::mm::paging::name_map(o, path);
+                crate::mm::paging::name_map(o, path, id);
                 Ok(Prog { head, size: o.size() as usize, obj: Some(o.clone()) })
             }
             _ => Err(-13),

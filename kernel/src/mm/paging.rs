@@ -397,22 +397,25 @@ pub enum Backing {
 /// /proc/<pid>/maps. The weak pointer keeps the address from being used again
 /// while its name is here; the names of files that are gone are dropped when
 /// there are twice as many as were left the last time.
-static MAP_NAMES: spin::Mutex<(alloc::collections::BTreeMap<usize, (alloc::sync::Weak<dyn core::any::Any + Send + Sync>, alloc::string::String)>, usize)> = spin::Mutex::new((alloc::collections::BTreeMap::new(), 0));
-pub fn name_map<T: core::any::Any + Send + Sync>(node: &alloc::sync::Arc<T>, path: &str) {
+static MAP_NAMES: spin::Mutex<(alloc::collections::BTreeMap<usize, (alloc::sync::Weak<dyn core::any::Any + Send + Sync>, alloc::string::String, (u64, u64))>, usize)> = spin::Mutex::new((alloc::collections::BTreeMap::new(), 0));
+/// (`id`: device and inode number)
+pub fn name_map<T: core::any::Any + Send + Sync>(node: &alloc::sync::Arc<T>, path: &str, id: (u64, u64)) {
     let mut g = MAP_NAMES.lock();
     let (names, left) = &mut *g;
     match names.get_mut(&(alloc::sync::Arc::as_ptr(node) as usize)) {
-        Some(n) => { if n.1 != path { n.1 = path.into(); } return; }
-        None => { names.insert(alloc::sync::Arc::as_ptr(node) as usize, (alloc::sync::Arc::downgrade(node) as _, path.into())); }
+        Some(n) => { if n.1 != path { n.1 = path.into(); } n.2 = id; return; }
+        None => { names.insert(alloc::sync::Arc::as_ptr(node) as usize, (alloc::sync::Arc::downgrade(node) as _, path.into(), id)); }
     }
     if names.len() > 1024.max(*left * 2) {
         names.retain(|_, n| n.0.strong_count() != 0);
         *left = names.len();
     }
 }
-pub fn map_name(b: &Backing) -> Option<alloc::string::String> {
+pub fn map_name(b: &Backing) -> Option<alloc::string::String> { map_file(b).map(|f| f.0) }
+/// The same with its device and inode number.
+pub fn map_file(b: &Backing) -> Option<(alloc::string::String, (u64, u64))> {
     let key = match b { Backing::File { node, .. } => alloc::sync::Arc::as_ptr(node) as usize, Backing::Shm { obj, .. } => alloc::sync::Arc::as_ptr(obj) as usize, _ => return None };
-    MAP_NAMES.lock().0.get(&key).map(|n| n.1.clone())
+    MAP_NAMES.lock().0.get(&key).map(|n| (n.1.clone(), n.2))
 }
 
 #[derive(Clone)]
@@ -454,6 +457,11 @@ pub struct AddressSpace {
     pub stack_max: AtomicU64,
     /// what of membarrier it registered for
     pub barriers: AtomicU32,
+    /// has mappings whose pages may be merged; every new one is such (ksm.rs)
+    pub merges: core::sync::atomic::AtomicBool,
+    pub merge_new: core::sync::atomic::AtomicBool,
+    /// where the pages of parts of it are to be (mbind)
+    pub nodes: spin::Mutex<alloc::vec::Vec<(u64, u64, crate::syscall::numa::Policy)>>,
     /// the LDT (modify_ldt): fixed size, so its address never changes
     /// while a CPU has it loaded
     pub ldt: spin::Mutex<Option<alloc::boxed::Box<[u64]>>>,
@@ -498,7 +506,7 @@ impl AddressSpace {
             lock_new: core::sync::atomic::AtomicBool::new(false),
             rss_peak: AtomicU64::new(0),
             size_peak: AtomicU64::new(0),
-            sealed: spin::Mutex::new(alloc::vec::Vec::new()), stack_max: AtomicU64::new(8 << 20), barriers: AtomicU32::new(0),
+            sealed: spin::Mutex::new(alloc::vec::Vec::new()), stack_max: AtomicU64::new(8 << 20), barriers: AtomicU32::new(0), merges: Default::default(), merge_new: Default::default(), nodes: Default::default(),
             ldt: spin::Mutex::new(None),
             rss_pages: AtomicU64::new(0),
             swap_pages: AtomicU64::new(0),
@@ -636,6 +644,7 @@ impl AddressSpace {
     pub fn munmap(&self, start: u64, end: u64) {
         self.vmas.lock().cut(start, end);
         if !self.locked.lock().is_empty() { self.lock(start, end, false); }
+        { let mut n = self.nodes.lock(); if !n.is_empty() { *n = n.iter().flat_map(|r| [(r.0, r.1.min(start), r.2), (r.0.max(end), r.1, r.2)]).filter(|r| r.0 < r.1).collect(); } }
         self.unmap_pages(start, end - start);
     }
 
@@ -961,6 +970,8 @@ impl AddressSpace {
         new.swap_pages.store(swp, Ordering::Relaxed);
         new.stack_max.store(self.stack_max.load(Ordering::Relaxed), Ordering::Relaxed);
         new.barriers.store(self.barriers.load(Ordering::Relaxed), Ordering::Relaxed);
+        for (a, b) in [(&new.merges, &self.merges), (&new.merge_new, &self.merge_new)] { a.store(b.load(Ordering::Relaxed), Ordering::Relaxed); }
+        *new.nodes.lock() = self.nodes.lock().clone();
         // what a child does not get, or gets empty
         let less: alloc::vec::Vec<(u64, u64, u8)> = new.vmas.lock().iter().filter(|m| m.marks & (NOFORK | WIPE) != 0).map(|m| (m.start, m.end, m.marks)).collect();
         for (s, e, marks) in less { new.unmap_pages(s, e - s); if marks & NOFORK != 0 { new.vmas.lock().cut(s, e); } }
@@ -1032,6 +1043,12 @@ impl AddressSpace {
         e = if frames { (e & ADDR) >> 12 } else { 0 };
         1 << 63 | 1 << 55 | (of_file as u64) << 61 | (alone as u64) << 56 | e
     }
+    /// The frames of shared files that were written to since they were last
+    /// stored (/proc/kpageflags).
+    pub fn written(&self) -> alloc::collections::BTreeSet<u64> {
+        let v: alloc::vec::Vec<_> = self.vmas.lock().iter().filter_map(|m| if let Backing::Shm { obj, shared: true, .. } = &m.backing { Some(obj.clone()) } else { None }).collect();
+        v.iter().flat_map(|o| o.dirty_frames()).map(|f| f >> 12).collect()
+    }
     /// Resident set size in pages.
     pub fn rss(&self) -> u64 { self.rss_pages.load(Ordering::Relaxed) }
     /// The most there were.
@@ -1054,6 +1071,8 @@ impl AddressSpace {
     /// Must the page at `va` stay in memory?
     pub fn is_locked(&self, va: u64) -> bool { self.locked.lock().iter().any(|r| va >= r.0 && va < r.1) }
 
+    /// The entry of a page, where there is a table for it.
+    pub fn pte(&self, va: u64) -> Option<&'static mut Pte> { walk(self.pml4, va, false, false) }
     /// Processors forget what they know of this space.
     pub fn flush(&self) {
         if cpu::read_cr3() & ADDR == self.pml4 { unsafe { cpu::write_cr3(cpu::read_cr3()); } }

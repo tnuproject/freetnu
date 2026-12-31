@@ -33,13 +33,13 @@ pub fn root() -> Arc<Node> {
 }
 /// A file made in such a directory is a queue.
 pub fn make(dir: &Arc<Node>, name: &str, kind: &Kind, mode: u32, uid: u32, gid: u32) -> Option<Result<Arc<Node>, i64>> {
-    if !ROOTS.lock().values().any(|r| r.ino == dir.ino) { return None; }
+    if !ROOTS.lock().values().any(|r| r.ino == dir.ino) { return GONE.lock().iter().any(|g| g.strong_count() > 0 && core::ptr::eq(g.as_ptr(), Arc::as_ptr(dir))).then_some(Err(EACCES)); }
     if !matches!(kind, Kind::File(_)) { return Some(Err(EPERM)); }
     let (max, size) = usual();
     let mut g = dir.inner.lock();
     let Kind::Dir(m) = &mut g.kind else { return None };
     if m.contains_key(name) { return Some(Err(EEXIST)); }
-    if m.len() as i64 >= knobs::MQ_QUEUES.get() { return Some(Err(ENOSPC)); }
+    if m.len() as i64 >= knobs::MQ_QUEUES.get() && !proc::with_current(|p| p.capable(cred::CAP_SYS_RESOURCE)) { return Some(Err(ENOSPC)); }
     let n = Node::new(Kind::Ns(Arc::new(MqFile { q: Arc::new(Mutex::new(Queue { msgs: Vec::new(), max, size, notify: None })) })), mode & 0o777, uid, gid);
     m.insert(String::from(name), n.clone());
     Some(Ok(n))
@@ -47,7 +47,15 @@ pub fn make(dir: &Arc<Node>, name: &str, kind: &Kind, mode: u32, uid: u32, gid: 
 /// The size of a queue nobody gave one.
 fn usual() -> (i64, i64) { (knobs::MQ_MSGS_DEFAULT.get().min(knobs::MQ_MSGS.get()), knobs::MQ_SIZE_DEFAULT.get().min(knobs::MQ_SIZE.get())) }
 /// Nobody is in that namespace any more.
-pub fn forget(ns: u64) { ROOTS.lock().remove(&ns); }
+pub fn forget(ns: u64) {
+    let Some(r) = ROOTS.lock().remove(&ns) else { return };
+    let mut g = GONE.lock();
+    g.retain(|w| w.strong_count() > 0);
+    g.push(Arc::downgrade(&r));
+}
+/// Directories still mounted somewhere whose namespace has ended: nothing new
+/// is made in them.
+static GONE: Mutex<Vec<alloc::sync::Weak<Node>>> = Mutex::new(Vec::new());
 /// Moves with every message sent or taken.
 static MOVED: AtomicU64 = AtomicU64::new(0);
 
@@ -115,7 +123,7 @@ fn open(at: u64, flags: u32, mode: u32, attr: u64) -> i64 {
                 let (max, size) = if attr == 0 { usual() } else { match get::<[i64; 4]>(attr) { Ok(a) => (a[1], a[2]), Err(e) => return e } };
                 let (most, s) = if proc::with_current(|p| p.capable(cred::CAP_SYS_RESOURCE)) { (HARD_MSGS, HARD_SIZE) } else { (knobs::MQ_MSGS.get(), knobs::MQ_SIZE.get()) };
                 if max <= 0 || size <= 0 || max > most || size > s { return EINVAL; }
-                if m.len() as i64 >= knobs::MQ_QUEUES.get() { return ENOSPC; }
+                if m.len() as i64 >= knobs::MQ_QUEUES.get() && !proc::with_current(|p| p.capable(cred::CAP_SYS_RESOURCE)) { return ENOSPC; }
                 let mode = mode & 0o777 & !proc::with_current(|p| p.umask);
                 let q = Arc::new(Mutex::new(Queue { msgs: Vec::new(), max, size, notify: None }));
                 m.insert(name, Node::new(Kind::Ns(Arc::new(MqFile { q: q.clone() })), mode, uid, gid));

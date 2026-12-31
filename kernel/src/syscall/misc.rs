@@ -28,8 +28,9 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         173 => ioperm(a, b, c != 0),
         203 => setaffinity(a as u32, b, c),
         204 => getaffinity(a as u32, b, c),
-        237 | 238 => 0, // mbind, set_mempolicy: one memory node
-        239 => { if a != 0 { if let Err(e) = put(a, 0i32) { return Some(e); } } if b != 0 && c > 0 { let k = (c as usize).div_ceil(64) * 8; match uslice_mut(b, k.min(128)) { Ok(s) => s.fill(0), Err(e) => return Some(e) } } 0 }
+        237 => super::numa::mbind(a, b, c as u32, d, e, f as u32),
+        238 => super::numa::set(a as u32, b, c),
+        239 => super::numa::get_policy(a, b, c, d, e as u32),
         251 => ioprio(a as u32, b as u32, Some(c as u32)),
         252 => ioprio(a as u32, b as u32, None),
         261 => super::fs::sys_utime(a as i64, b, c, 2),

@@ -27,7 +27,7 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use alloc::format;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicBool, AtomicUsize, Ordering};
 use spin::Mutex;
 
 pub trait Disk: Send {
@@ -625,7 +625,8 @@ fn guarded(b: usize) -> bool { SET.lock().get(&b).is_some_and(|s| s.0) }
 pub fn read_only(b: usize) -> bool { if guarded(b) { return true; } if loops::is(b) { return loops::read_only(b); } if dm::is(b) { return dm::read_only(b); } info(b).map_or(false, |i| disk(i.disk).ro) }
 
 /// Byte-granular read; returns bytes read or -errno.
-pub fn read(b: usize, off: u64, buf: &mut [u8]) -> i64 {
+pub fn read(b: usize, off: u64, buf: &mut [u8]) -> i64 { let t0 = crate::arch::pit::uptime_us(); let r = read_of(b, off, buf); if r > 0 { counted(b, false, r as u64, t0); } r }
+fn read_of(b: usize, off: u64, buf: &mut [u8]) -> i64 {
     if dm::is(b) { return dm::read(b, off, buf); }
     if loops::is(b) { return loops::read(b, off, buf); }
     let Some(i) = info(b) else { return -6 };
@@ -665,8 +666,10 @@ pub fn read_unlocked(b: usize, runs: &[(usize, u64, usize)], before: &mut dyn Fn
     let ss = i.ss as u64;
     if runs.iter().any(|r| r.1 % ss != 0 || r.2 as u64 % ss != 0 || r.1 + r.2 as u64 > i.count * ss) { return false; }
     let d = disk(i.disk);
-    crate::cgroup::io(b, false, runs.iter().map(|r| r.2 as u64).sum());
-    crate::arch::smp::unlocked(|| {
+    let all = runs.iter().map(|r| r.2 as u64).sum();
+    crate::cgroup::io(b, false, all);
+    let t0 = crate::arch::pit::uptime_us();
+    let r = crate::arch::smp::unlocked(|| {
         before();
         // (for each piece anew: somebody with the kernel lock may wait for it)
         let hold = || loop {
@@ -687,11 +690,14 @@ pub fn read_unlocked(b: usize, runs: &[(usize, u64, usize)], before: &mut dyn Fn
             }
         }
         true
-    })
+    });
+    if r { counted(b, false, all, t0); }
+    r
 }
 
 /// Byte-granular write (read-modify-write at the edges).
-pub fn write(b: usize, off: u64, data: &[u8]) -> i64 {
+pub fn write(b: usize, off: u64, data: &[u8]) -> i64 { let t0 = crate::arch::pit::uptime_us(); let r = write_of(b, off, data); if r > 0 { counted(b, true, r as u64, t0); } r }
+fn write_of(b: usize, off: u64, data: &[u8]) -> i64 {
     if guarded(b) { return -1; }
     if dm::is(b) { return dm::write(b, off, data); }
     if loops::is(b) { return loops::write(b, off, data); }
@@ -727,6 +733,7 @@ pub fn write(b: usize, off: u64, data: &[u8]) -> i64 {
 }
 
 pub fn flush(b: usize) -> bool {
+    if let Some(c) = DONE.get(b) { c[6].fetch_add(1, Ordering::Relaxed); }
     if dm::is(b) { return dm::flush(b); }
     if loops::is(b) { return loops::flush(b); }
     let Some(i) = info(b) else { return false };
@@ -817,6 +824,32 @@ pub fn find(spec: &str) -> Option<usize> {
 pub fn name(b: usize) -> String { BLKS.lock().get(b).map(|x| x.name.clone()).unwrap_or_default() }
 
 /// /proc/partitions
+/// What a program's buffer for O_DIRECT is to be aligned to (queue/dma_alignment + 1).
+pub const DMA_ALIGN: u32 = 512;
+
+/// Reads, sectors read, their time; writes, sectors written, their time (microseconds); flushes.
+static DONE: [[AtomicU64; 7]; 256] = [const { [const { AtomicU64::new(0) }; 7] }; 256];
+/// `n` bytes went from or to `b` since `t0`.
+fn counted(b: usize, write: bool, n: u64, t0: u64) {
+    let t = crate::arch::pit::uptime_us().saturating_sub(t0);
+    let at = if write { 3 } else { 0 };
+    let one = |b: usize| if let Some(c) = DONE.get(b) { for (i, v) in [1, n.div_ceil(512), t].into_iter().enumerate() { c[at + i].fetch_add(v, Ordering::Relaxed); } };
+    one(b);
+    let w = whole(b);
+    if w != b { one(w); }
+}
+/// The numbers of /sys/block/X/stat.
+pub fn stat_line(b: usize) -> String {
+    let c = |i: usize| DONE.get(b).map_or(0, |c| c[i].load(Ordering::Relaxed));
+    let ms = |i: usize| c(i).div_ceil(1000);
+    format!("{:8} {:8} {:8} {:8} {:8} {:8} {:8} {:8} {:8} {:8} {:8} {:8} {:8} {:8} {:8} {:8} {:8}", c(0), 0, c(1), ms(2), c(3), 0, c(4), ms(5), 0, (c(2) + c(5)).div_ceil(1000), ms(2) + ms(5), 0, 0, 0, 0, c(6), 0)
+}
+/// /proc/diskstats
+pub fn proc_stats() -> String {
+    let all: Vec<(usize, u32, u32, String)> = BLKS.lock().iter().enumerate().filter(|(_, b)| b.count != 0).map(|(i, b)| (i, b.major, b.minor, b.name.clone())).collect();
+    all.into_iter().map(|(i, a, b, n)| format!("{:4} {:7} {} {}\n", a, b, n, stat_line(i).split_whitespace().collect::<Vec<_>>().join(" "))).collect()
+}
+
 pub fn proc_partitions() -> String {
     let mut s = String::from("major minor  #blocks  name\n\n");
     let blks = BLKS.lock();

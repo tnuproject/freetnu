@@ -285,7 +285,7 @@ pub fn take_group(tgid: u32, sig: u32) -> (Info, bool) {
     let mut info = None;
     let mut more = false;
     for p in procs.values_mut().filter(|p| p.tgid == tgid) {
-        if info.is_none() && p.sig.pending & bit != 0 { info = Some(p.sig.take(sig)); }
+        if info.is_none() && p.sig.pending & bit != 0 { let mut i = p.sig.take(sig); super::timers::taken(tgid, &mut i); info = Some(i); }
         more |= p.sig.pending & bit != 0;
     }
     (info.unwrap_or(Info::new(sig, SI_USER)), more)
@@ -350,8 +350,9 @@ pub fn deliver(tf: &mut TrapFrame) -> bool {
     // has to be fetched, from the disk or by the driver of a device. Nobody
     // else touches this task meanwhile, but it can be told to end.
     let there = !frame.is_empty() && frame.iter().all(|(at, b)| space.write(*at, b));
-    // fresh FPU state for the handler
-    super::fxrstor_from(&super::fresh_fpu());
+    // fresh FPU state for the handler (without its frame the program's own
+    // stays: it is still to be saved)
+    if there { super::fxrstor_from(&super::fresh_fpu()); }
     if there && !super::kill_pending() { return true; }
     super::deferred_exit();
     if there { return false; }
@@ -408,7 +409,8 @@ fn next(tf: &mut TrapFrame) -> Next {
         let info = match injected {
             Some(i) => i,
             None => {
-                let i = p.sig.take(sig);
+                let mut i = p.sig.take(sig);
+                super::timers::taken(p.tgid, &mut i);
                 if crate::ptrace::any() && crate::ptrace::signalled(&mut procs, pid, i) {
                     if let Some(p) = procs.get_mut(&pid) { p.interrupted = interrupted; }
                     tf.step(false);

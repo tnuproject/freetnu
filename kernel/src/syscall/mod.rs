@@ -14,6 +14,7 @@ pub mod keys;
 mod lock;
 mod misc;
 mod newer;
+pub mod numa;
 pub mod aio;
 pub mod uring;
 pub mod anon;

@@ -46,8 +46,9 @@ pub enum Device {
     GfxTest }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ProcFile { Meminfo, Uptime, Cpuinfo, Version, Release, Cmdline, Mounts, Pci, Loadavg, SchedDebug, LockStat, BootImage, FreeDebug, Stat, Filesystems,
-    Keys, KeyUsers, NetDev, NetRoute, NetArp, NetTcp, NetUdp, NetTcp6, NetUdp6, NetIfInet6, NetIpv6Route, NetUnix, NetWireless, NetWlan, NetWwan, Gpu, Modules, AcpiDevices, SysvShm, SysvSem, Interrupts, Swaps, Partitions, RootImage, WlanDevs,
+pub enum ProcFile {
+    /** pagemap */ PidPages(u32), /** kpageflags, kpagecount */ PageFlags, PageCount, Meminfo, Uptime, Cpuinfo, Version, Release, Cmdline, Mounts, Pci, Loadavg, SchedDebug, LockStat, BootImage, FreeDebug, Stat, Filesystems,
+    Keys, KeyUsers, NetDev, NetRoute, NetArp, NetTcp, NetUdp, NetTcp6, NetUdp6, NetIfInet6, NetIpv6Route, NetUnix, NetWireless, NetWlan, NetWwan, Gpu, Modules, AcpiDevices, SysvShm, SysvSem, Interrupts, Swaps, Partitions, DiskStats, BlkStat(u32), Kallsyms, LastPid, Ksm(u8), NodeInfo, RootImage, WlanDevs,
     PidStat(u32), PidStatus(u32), PidCmdline(u32), PidComm(u32), PidMaps(u32), PidEnviron(u32), PidStack(u32), PidMounts(u32),
     /** timens_offsets */ PidTimes(u32), /** coredump_filter */ PidDump(u32), PidMountinfo(u32), SysvMsg, Locks, PidLimits(u32), PidOom(u32), PidCgroup(u32), PidStatm(u32), PidChildren(u32), PidIo(u32), PidAuxZero(u32), /** how readily the memory killer takes it (-1000 never, 1000 first), the old scale */ PidOomAdj(u32), PidOomOld(u32), PidFdInfo(u32, u32), PidUidMap(u32), PidGidMap(u32), PidSetgroups(u32), /** a program's memory; the place in the file is the address */ PidMem(u32), PidAuxv(u32), /** what is in memory of each mapping; of all together */ PidSmaps(u32, bool),
     /// an attribute of /sys/class/net/<interface index>
@@ -62,7 +63,7 @@ impl ProcFile {
     /// things are in it, its files): the task.
     pub fn private(self) -> Option<u32> {
         match self {
-            ProcFile::PidMem(p) | ProcFile::PidMaps(p) | ProcFile::PidSmaps(p, _) | ProcFile::PidEnviron(p) | ProcFile::PidAuxv(p) | ProcFile::PidIo(p) | ProcFile::PidStack(p) | ProcFile::PidFdInfo(p, _) => Some(p),
+            ProcFile::PidMem(p) | ProcFile::PidPages(p) | ProcFile::PidMaps(p) | ProcFile::PidSmaps(p, _) | ProcFile::PidEnviron(p) | ProcFile::PidAuxv(p) | ProcFile::PidIo(p) | ProcFile::PidStack(p) | ProcFile::PidFdInfo(p, _) => Some(p),
             _ => None,
         }
     }
@@ -151,6 +152,8 @@ pub const FL_NOATIME: u32 = 0x80;
 /// What programs may set (the others describe how it lies on the disk).
 pub const FL_USER: u32 = 0x3_c0ff;
 pub const FL_NEW: u32 = 1 << 31;
+/// Made without a name (O_TMPFILE); it may get one.
+pub const FL_NAMELESS: u32 = 1 << 30;
 
 /// Nothing of it may be changed (`FL_IMMUTABLE`), or only added (`FL_APPEND`).
 pub fn fixed(n: &Node, how: u32) -> Result<(), i64> { if n.inner.lock().fl & how != 0 { Err(-1) } else { Ok(()) } }
@@ -684,6 +687,28 @@ pub fn create_in(dir: &Arc<Node>, name: &str, kind: Kind, mode: u32, uid: u32, g
     Ok(node)
 }
 
+/// A file on the filesystem of `dir` that has no name (O_TMPFILE). `link`: it
+/// may get one later.
+pub fn nameless(dir: &Arc<Node>, mode: u32, uid: u32, gid: u32, link: bool) -> Result<Arc<Node>, i64> {
+    let (vol, on_disk) = { let g = dir.inner.lock(); (g.vol, g.on_disk) };
+    if super::fuse::holds(dir) || crate::cgroup::holds(dir) || crate::drivers::efi::holds(dir) || vol == super::overlay::OVERLAY || vol != 0 && !on_disk { return Err(-95); }
+    if vol != 0 && crate::fs::volume::read_only(vol) { return Err(-30); }
+    let kind = if dir.ino == SHM_DIR_INO.load(Ordering::Relaxed) { Kind::Shm(Arc::new(crate::mm::shm::ShmObj::new(0))) } else { Kind::File(Vec::new()) };
+    if kind.keeps(vol) && !crate::fs::room::one_more(vol, on_disk, false) { return Err(-28); }
+    let (mode, gid) = below(dir, &kind, mode, gid);
+    let node = Node::new(kind, mode, uid, gid);
+    {
+        let mut g = node.inner.lock();
+        g.vol = vol;
+        g.on_disk = on_disk && g.kind.keeps(vol);
+        g.nlink = 0;
+        if link { g.fl |= FL_NAMELESS; }
+    }
+    let acl = dir.inner.lock().xattrs.iter().find(|(k, _)| k == "system.posix_acl_default").map(|(_, v)| v.clone());
+    if let Some(def) = acl { inherit_acl(&node, &def); }
+    Ok(node)
+}
+
 /// In a directory with the set-group-id bit everything belongs to its group, and
 /// directories have the bit too.
 fn below(dir: &Node, kind: &Kind, mode: u32, gid: u32) -> (u32, u32) {
@@ -830,7 +855,7 @@ pub fn link_in(dir: &Arc<Node>, name: &str, node: Arc<Node>) -> Result<(), i64> 
     match &mut g.kind {
         Kind::Dir(m) => {
             if m.contains_key(name) { return Err(-17); }
-            { let mut n = node.inner.lock(); n.nlink += 1; n.mark_meta(); }
+            { let mut n = node.inner.lock(); n.nlink += 1; n.fl &= !FL_NAMELESS; n.mark_meta(); }
             m.insert(name.to_string(), node.clone());
         }
         _ => return Err(-20),

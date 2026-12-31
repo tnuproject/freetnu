@@ -336,6 +336,8 @@ fn room(want: usize, own: bool) -> usize {
 const EPERM: i64 = -1; const EINTR: i64 = -4; const EBUSY: i64 = -16; const EINVAL: i64 = -22; const ENOMEM: i64 = -12;
 
 pub fn on(node: &Arc<Node>, path: &str, flags: u32) -> i64 {
+    // PRIO_MASK, PREFER, DISCARD, DISCARD_ONCE, DISCARD_PAGES
+    if flags & !0x7ffff != 0 { return EINVAL; }
     if !crate::proc::cred::capable(21) { return EPERM; }
     let blk = match &node.inner.lock().kind { Kind::Dev(Device::Blk(b)) => Some(*b as usize), Kind::File(_) | Kind::Shm(_) => None, _ => return EINVAL };
     let (dev, all) = match blk {

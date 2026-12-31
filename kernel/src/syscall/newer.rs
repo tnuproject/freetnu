@@ -13,6 +13,8 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         216 => remap_file_pages(a, b, c, d),
         219 => EINTR, // restart_syscall: nothing was interrupted that goes on
         256 => migrate_pages(a as u32, b, c, d),
+        175 | 313 => no_module(n == 313, a),
+        176 => delete_module(a),
         279 => move_pages(a as u32, b, c, d, e, f as u32),
         // memory protection keys: no processor's are used, so there is none to
         // give, and only the key "none" can be asked for
@@ -25,6 +27,9 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         445 => crate::landlock::sys_add_rule(a, b as u32, c, d as u32),
         446 => crate::landlock::sys_restrict_self(a as i32, b as u32),
         448 => process_mrelease(a, b as u32),
+        459 => lsm_get(a as u32, b, c, d as u32),
+        460 => if a == 0 || d != 0 { EINVAL } else { -95 },
+        461 => lsm_list(a, b, c as u32),
         450 => if a & 0xfff != 0 || d != 0 || c != 0 { EINVAL } else { 0 }, // set_mempolicy_home_node: one node
         451 => cachestat(a, b, c, d as u32),
         457 => super::mount::sys_statmount(a, b, c, d),
@@ -60,6 +65,7 @@ fn clone3(tf: &mut TrapFrame, args: u64, size: u64) -> i64 {
     let [flags, pidfd, child, parent, sig, stack, stack_size, tls, set_tid, set_tids, group] = match words::<11>(args, size, 64) { Ok(w) => w, Err(e) => return e };
     if flags & !(0xffff_ffff | CLEAR_SIGHAND | INTO_CGROUP) != 0 || flags & (0x7f | DETACHED) != 0 || sig > 64 { return EINVAL; }
     if flags & CLEAR_SIGHAND != 0 && flags & proc::CLONE_SIGHAND != 0 { return EINVAL; }
+    if flags & proc::CLONE_SIGHAND != 0 && flags & proc::CLONE_VM == 0 { return EINVAL; }
     if flags & (proc::CLONE_THREAD | proc::CLONE_PARENT) != 0 && sig != 0 { return EINVAL; }
     if (stack == 0) != (stack_size == 0) || stack != 0 && !crate::mm::paging::user_range(stack, stack_size) { return EINVAL; }
     // numbers of the caller's choice (for programs that bring others back)
@@ -127,15 +133,15 @@ fn cachestat(fd: u64, range: u64, out: u64, flags: u32) -> i64 {
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
     let [off, len]: [u64; 2] = match get(range) { Ok(r) => r, Err(e) => return e };
     if flags != 0 { return EINVAL; }
-    let Some(node) = crate::fs::file::node_of(&f) else { return EOPNOTSUPP };
+    // (what is no file has nothing in memory)
+    let Some(node) = crate::fs::file::node_of(&f) else { return put(out, [0u64; 5]).err().unwrap_or(0) };
     let g = node.inner.lock();
     let mut st = [0u64; 5]; // in memory, changed, on its way to the disk, evicted, evicted lately
     let (from, to) = (off / 4096, if len == 0 { u64::MAX } else { off.saturating_add(len - 1) / 4096 });
     match &g.kind {
         Kind::Shm(o) => { let (a, b) = o.present(from, to); st[0] = a; st[1] = b; }
         Kind::File(d) if g.loaded || !g.on_disk => { let pages = (d.len() as u64).div_ceil(4096); st[0] = pages.min(to.saturating_add(1)).saturating_sub(from); }
-        Kind::File(_) => {}
-        _ => return EOPNOTSUPP,
+        _ => {}
     }
     drop(g);
     match put(out, st) { Ok(()) => 0, Err(e) => e }
@@ -187,12 +193,7 @@ fn other(pid: u32) -> Result<Arc<crate::mm::paging::AddressSpace>, i64> {
 
 fn migrate_pages(pid: u32, most: u64, old: u64, new: u64) -> i64 {
     if let Err(e) = other(pid) { return e; }
-    if most == 0 || most > 4096 * 8 { return EINVAL; }
-    let bytes = (most as usize).div_ceil(64) * 8;
-    let (_, new) = match (uslice(old, bytes), uslice(new, bytes)) { (Ok(a), Ok(b)) => (a, b), (Err(e), _) | (_, Err(e)) => return e };
-    // (there is one node, the first)
-    if new[0] & 1 == 0 || new[0] & !1 != 0 || new[1..].iter().any(|&b| b != 0) { return if capable(CAP_SYS_ADMIN) { EINVAL } else { EPERM }; }
-    0
+    super::numa::migrate(most, old, new)
 }
 
 fn move_pages(pid: u32, n: u64, pages: u64, nodes: u64, status: u64, flags: u32) -> i64 {
@@ -238,4 +239,39 @@ fn sysfs(what: i32, a: u64, b: u64) -> i64 {
         3 => all.count() as i64,
         _ => EINVAL,
     }
+}
+
+/// init_module, finit_module: a module of Linux is no driver here, and the
+/// kernel fetches its own by itself.
+fn no_module(file: bool, a: u64) -> i64 {
+    if !crate::proc::cred::capable(crate::proc::cred::CAP_SYS_MODULE) { return EPERM; }
+    if file { if let Err(e) = super::get_fd(a) { return e; } }
+    -8
+}
+
+/// delete_module: drivers stay once they are there.
+fn delete_module(name: u64) -> i64 {
+    if !crate::proc::cred::capable(crate::proc::cred::CAP_SYS_MODULE) { return EPERM; }
+    match super::ustr(name) { Ok(s) if crate::kmod::loaded(&s) => -16, Ok(_) | Err(-36) => -2, Err(e) => e }
+}
+
+/// The security modules by their numbers (LSM_ID_*): capabilities, Landlock.
+const LSMS: [u64; 2] = [100, 110];
+fn lsm_list(ids: u64, size: u64, flags: u32) -> i64 {
+    if flags != 0 { return EINVAL; }
+    let have = match super::get::<u32>(size) { Ok(s) => s as usize, Err(e) => return e };
+    let all = core::mem::size_of_val(&LSMS);
+    if let Err(e) = super::put(size, all as u32) { return e; }
+    if have < all { return -7; }
+    match super::put(ids, LSMS) { Ok(()) => LSMS.len() as i64, Err(e) => e }
+}
+/// (neither has a name for a process, as SELinux or AppArmor)
+fn lsm_get(attr: u32, ctx: u64, size: u64, flags: u32) -> i64 {
+    if attr == 0 || size == 0 { return EINVAL; }
+    if let Err(e) = super::get::<u32>(size) { return e; }
+    if flags != 0 {
+        if ctx == 0 || flags != 1 { return EINVAL; }
+        match super::get::<u64>(ctx) { Ok(0) => return EINVAL, Ok(_) => {} Err(e) => return e }
+    }
+    match super::put(size, 0u32) { Ok(()) => -95, Err(e) => e }
 }

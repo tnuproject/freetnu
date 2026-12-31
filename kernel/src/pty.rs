@@ -78,6 +78,15 @@ pub fn master_close(i: u16) {
     release_if_unused(i);
 }
 
+/// TIOCVHANGUP: its session is told that the terminal is gone, and has it no more.
+pub fn hang_up(i: u16) {
+    if let Some((fg, sid)) = with(i, |p| (p.fg, p.sid)) {
+        HANGUPS.lock().extend([fg, sid].into_iter().filter(|g| *g > 1));
+        crate::services::ask(crate::services::HANGUPS);
+    }
+    clear_ctty(i);
+}
+
 static HANGUPS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 /// Send queued SIGHUPs (called from syscall entry, with no locks held).

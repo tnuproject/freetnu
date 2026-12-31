@@ -183,6 +183,8 @@ pub struct Process {
     pub seccomp: Option<Arc<crate::seccomp::Filter>>,
     /// what it gave up (landlock)
     pub land: crate::landlock::DomainRef,
+    /// where new pages are to be (set_mempolicy)
+    pub nodes: crate::syscall::numa::Policy,
     pub sud: Option<crate::seccomp::Sud>,
     /// when the wait of the system call it is in is over (uptime in ns, 0:
     /// never), also while that is made again
@@ -389,10 +391,15 @@ pub use runq::{mark, stamp};
 
 pub static PROCS: Mutex<BTreeMap<u32, Process>> = Mutex::new(BTreeMap::new());
 static NEXT_PID: AtomicU32 = AtomicU32::new(1);
+static AGAIN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// /proc/sys/kernel/ns_last_pid: the number that was given last, and another one in its place.
+pub fn last_pid() -> u32 { let ns = with_current(|p| p.ns.pid.clone()); ns.map_or_else(|| NEXT_PID.load(Ordering::Relaxed).saturating_sub(1), |n| n.last_given()) }
+pub fn set_last_pid(v: u32) {
+    match with_current(|p| p.ns.pid.clone()) { Some(n) => n.set_last(v), None => { AGAIN.store(true, Ordering::Relaxed); NEXT_PID.store(v + 1, Ordering::Relaxed); } }
+}
 /// The number of a new task: the next one that is nobody's, not that of a
 /// group or a session either; from 300 on again after the largest.
 fn fresh_pid(procs: &BTreeMap<u32, Process>) -> u32 {
-    static AGAIN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
     let most = crate::sysctl::knobs::PID_MAX.get() as u32;
     let mut k = NEXT_PID.load(Ordering::Relaxed);
     for _ in 0..most {
@@ -402,6 +409,14 @@ fn fresh_pid(procs: &BTreeMap<u32, Process>) -> u32 {
     }
     NEXT_PID.store(k + 1, Ordering::Relaxed);
     k
+}
+
+/// Every address space there is, once.
+pub fn spaces() -> Vec<Arc<crate::mm::paging::AddressSpace>> {
+    let mut v: Vec<Arc<crate::mm::paging::AddressSpace>> = PROCS.lock().values().filter_map(|p| p.space.clone()).collect();
+    v.sort_by_key(|s| Arc::as_ptr(s) as usize);
+    v.dedup_by(|a, b| Arc::ptr_eq(a, b));
+    v
 }
 
 pub fn current_pid() -> u32 { crate::arch::smp::this().current.load(Ordering::Relaxed) }
@@ -449,7 +464,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         pid, tgid: pid, ppid: 0, pgid: pid, sid: pid, uid: 0, ruid: 0, suid: 0, gid: 0, rgid: 0, groups: Vec::new(),
         name: String::from(name), exe: String::new(), cmdline: Vec::new(),
         state: State::Ready, gate: Mutex::new(Gate::default()), kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), view: None, cwd_at: None, exe_at: None, cwd_in: None, exe_in: None,
-        umask: 0o022, nofile: (DEF_FDS, 65536), start_ms: pit::uptime_ms(), cpu_us: 0, cpu_rest: 0, child_us: 0, dead_us: 0, own: Used::default(), dead: Used::default(), kids: Used::default(), execed: false, ioprio: 0, ports: None, iopl: 0, dbg: None, no_tsc: false, no_huge: false, fs_ids: None, deadline_job: None, stop: 0, report: 0, done: None, robust: 0, args_at: (0, 0, 0), aux_at: (0, 0), trace: None, fs_group: 0, pidfd: None, nice: 0, policy: 0, rtprio: 0, plain_heirs: false, cpus: !0, persona: 0, limits: LIMITS, seccomp: None, land: None, sud: None, deadline: 0, by_clock: 0, waited: false, rem: 0, slack: (50_000, 50_000), opening: None,
+        umask: 0o022, nofile: (DEF_FDS, 65536), start_ms: pit::uptime_ms(), cpu_us: 0, cpu_rest: 0, child_us: 0, dead_us: 0, own: Used::default(), dead: Used::default(), kids: Used::default(), execed: false, ioprio: 0, ports: None, iopl: 0, dbg: None, no_tsc: false, no_huge: false, fs_ids: None, deadline_job: None, stop: 0, report: 0, done: None, robust: 0, args_at: (0, 0, 0), aux_at: (0, 0), trace: None, fs_group: 0, pidfd: None, nice: 0, policy: 0, rtprio: 0, plain_heirs: false, cpus: !0, persona: 0, limits: LIMITS, seccomp: None, land: None, nodes: Default::default(), sud: None, deadline: 0, by_clock: 0, waited: false, rem: 0, slack: (50_000, 50_000), opening: None,
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: 0, saving: (0, 0, 0), keys: Default::default(), uring: Default::default(), interrupted: false,
         autoreap: false, exit_signal: 17, vfork_parent: 0, on_cpu: 0, home: AtomicU32::new(0), vrun: AtomicU64::new(0), woken: AtomicBool::new(false), c32: Compat::default(),
         cred: cred::Cred::root(), userns: None, ns: ns::Set::default(), cgroup: 0, numbers: ns::Numbers::none(), pdeath: 0, dumpable: 1, dump_filter: coredump::FILTER, exec_ns: None, oom_adj: 0, oom_min: 0, subreaper: false,
@@ -587,7 +602,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         state: State::Ready, gate: Mutex::new(Gate::default()), kstack, frame, space,
         files: if flags & CLONE_FILES != 0 { parent.files.clone() } else { parent.files.lock().duplicate() },
         cwd: parent.cwd.clone(), view: parent.view.clone(), cwd_at: parent.cwd_at.clone(), exe_at: parent.exe_at.clone(), cwd_in: parent.cwd_in.clone(), exe_in: parent.exe_in.clone(), umask: parent.umask, nofile: parent.nofile,
-        start_ms: pit::uptime_ms(), cpu_us: 0, cpu_rest: 0, child_us: 0, dead_us: 0, own: Used::default(), dead: Used::default(), kids: Used::default(), execed: false, ioprio: parent.ioprio, ports: parent.ports.clone(), iopl: parent.iopl, no_tsc: parent.no_tsc, no_huge: parent.no_huge, fs_ids: parent.fs_ids, deadline_job: None, stop: 0, report: 0, done: None, robust: 0, args_at: parent.args_at, aux_at: parent.aux_at, trace: None, fs_group: if flags & CLONE_FS != 0 { parent.fs_group } else { new_fs_group() }, pidfd: None, nice: if parent.plain_heirs { parent.nice.max(0) } else { parent.nice }, policy: if parent.plain_heirs { 0 } else { parent.policy }, rtprio: if parent.plain_heirs { 0 } else { parent.rtprio }, plain_heirs: false, cpus: parent.cpus, persona: parent.persona, limits: parent.limits, seccomp: parent.seccomp.clone(), land: parent.land.clone(), sud: None, deadline: 0, by_clock: 0, waited: false, rem: 0, slack: (parent.slack.0, parent.slack.0), opening: None,
+        start_ms: pit::uptime_ms(), cpu_us: 0, cpu_rest: 0, child_us: 0, dead_us: 0, own: Used::default(), dead: Used::default(), kids: Used::default(), execed: false, ioprio: parent.ioprio, ports: parent.ports.clone(), iopl: parent.iopl, no_tsc: parent.no_tsc, no_huge: parent.no_huge, fs_ids: parent.fs_ids, deadline_job: None, stop: 0, report: 0, done: None, robust: 0, args_at: parent.args_at, aux_at: parent.aux_at, trace: None, fs_group: if flags & CLONE_FS != 0 { parent.fs_group } else { new_fs_group() }, pidfd: None, nice: if parent.plain_heirs { parent.nice.max(0) } else { parent.nice }, policy: if parent.plain_heirs { 0 } else { parent.policy }, rtprio: if parent.plain_heirs { 0 } else { parent.rtprio }, plain_heirs: false, cpus: parent.cpus, persona: parent.persona, limits: parent.limits, seccomp: parent.seccomp.clone(), land: parent.land.clone(), nodes: parent.nodes, sud: None, deadline: 0, by_clock: 0, waited: false, rem: 0, slack: (parent.slack.0, parent.slack.0), opening: None,
         fpu, fs_base, dbg: None,
         sig: parent.sig.inherit(share_vm && flags & CLONE_VFORK == 0), clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 },
         futex_woken: 0, saving: (0, 0, 0), keys: parent.keys.inherit(thread), uring: Default::default(), interrupted: false, autoreap: thread,

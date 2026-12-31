@@ -212,7 +212,9 @@ fn sys_sigtimedwait(tf: &mut TrapFrame, set: u64, info: u64, ts: u64) -> i64 {
     let take = |p: &mut proc::Process, m: u64| {
         p.sig.awaited = 0;
         if m == 0 { return None; }
-        Some(p.sig.take(m.trailing_zeros() + 1))
+        let mut i = p.sig.take(m.trailing_zeros() + 1);
+        timers::taken(p.tgid, &mut i);
+        Some(i)
     };
     let (mut hit, pid, tgid) = proc::with_current(|p| { let m = p.sig.pending & s; (take(p, m), p.pid, p.tgid) });
     if hit.is_none() && pid != tgid {
@@ -487,14 +489,14 @@ fn zone(z: Option<[i32; 2]>) -> i64 {
     0
 }
 
-/// The processor time (µs) behind the clock of another process or thread
+/// The processor time (ns) behind the clock of another process or thread
 /// (clock_getcpuclockid): ~pid << 3 | 4 for a thread | which.
 fn cpu_clock(c: i32) -> Option<u64> {
     if c & 3 == 3 { return None; }
     let (pid, thread) = (proc::ns::real(!c as u32 >> 3), c & 4 != 0);
-    if pid == 0 { return Some(if thread { proc::with_current(|p| p.cpu_us) } else { proc::cpu_time(tgid()).0 }); }
-    if thread { return proc::PROCS.lock().get(&pid).map(|p| p.cpu_us); }
-    proc::exists(pid).then(|| proc::cpu_time(pid).0)
+    if pid == 0 { return Some(if thread { proc::with_current(|p| p.used()) } else { proc::cpu_ns(tgid()) }); }
+    if thread { return proc::PROCS.lock().get(&pid).map(|p| p.used()); }
+    proc::exists(pid).then(|| proc::cpu_ns(pid))
 }
 
 fn sys_clock_gettime(clk: u64, out: u64) -> i64 {
@@ -505,13 +507,13 @@ fn sys_clock_gettime(clk: u64, out: u64) -> i64 {
         _ => None,
     };
     if let Some(ns) = ns { return match put(out, [(ns / 1_000_000_000) as i64, (ns % 1_000_000_000) as i64]) { Ok(()) => 0, Err(e) => e }; }
-    let us = match clk {
-        2 => proc::cpu_time(tgid()).0,
-        3 => proc::with_current(|p| p.cpu_us),
-        c if (c as i32) < 0 => match cpu_clock(c as i32) { Some(us) => us, None => return EINVAL },
+    let ns = match clk {
+        2 => proc::cpu_ns(tgid()),
+        3 => proc::with_current(|p| p.used()),
+        c if (c as i32) < 0 => match cpu_clock(c as i32) { Some(ns) => ns, None => return EINVAL },
         _ => return EINVAL,
     };
-    match put(out, [(us / 1_000_000) as i64, ((us % 1_000_000) * 1000) as i64]) { Ok(()) => 0, Err(e) => e }
+    match put(out, [(ns / 1_000_000_000) as i64, (ns % 1_000_000_000) as i64]) { Ok(()) => 0, Err(e) => e }
 }
 
 fn sys_times(out: u64) -> i64 {
@@ -737,6 +739,19 @@ fn sys_reboot(m1: u64, m2: u64, cmd: u64) -> i64 {
 
 fn sys_prctl(opt: u64, a: u64, b: u64, c: u64, d: u64) -> i64 {
     match opt {
+        // PR_SET_MEMORY_MERGE, PR_GET_MEMORY_MERGE: all memory of its own, now and later
+        67 | 68 => {
+            if b | c | d != 0 || opt == 68 && a != 0 { return EINVAL; }
+            let Some(sp) = proc::current_space() else { return EINVAL };
+            use core::sync::atomic::Ordering::Relaxed;
+            if opt == 68 { return sp.merge_new.load(Relaxed) as i64; }
+            let on = a != 0;
+            sp.merge_new.store(on, Relaxed);
+            let all: Vec<(u64, u64)> = sp.vmas.lock().iter().filter(|m| matches!(m.backing, crate::mm::paging::Backing::Anon)).map(|m| (m.start, m.end)).collect();
+            for (s, e) in all { sp.vmas.lock().mark(s, e, if on { crate::mm::ksm::MERGE } else { 0 }, if on { 0 } else { crate::mm::ksm::MERGE }); if !on { crate::mm::ksm::part(&sp, s, e); } }
+            if on { sp.merges.store(true, Relaxed); }
+            return 0;
+        }
         21 => return proc::with_current(|p| if p.seccomp.is_some() { 2 } else { 0 }),
         22 => return match a { 1 => crate::seccomp::sys_seccomp(0, 0, 0, false), 2 => crate::seccomp::sys_seccomp(1, 0, b, false), _ => EINVAL },
         59 => return crate::seccomp::sys_sud(a, b, c, d),

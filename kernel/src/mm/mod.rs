@@ -8,6 +8,7 @@ pub mod contig;
 pub mod kva;
 pub mod vmas;
 pub mod swap;
+pub mod ksm;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 

@@ -141,6 +141,8 @@ pub fn uuid() -> String {
 pub fn init() {
     // (boot_id: one for as long as the machine runs; uuid: a new one each time)
     let _ = vfs::mkdir_p("/proc/sys/kernel/random", 0o555, 0, 0);
+    let _ = vfs::mkdir_p("/sys/kernel/security", 0o755, 0, 0);
+    let _ = vfs::write_file("/sys/kernel/security/lsm", b"capability,landlock", 0o444);
     let _ = vfs::write_file("/proc/sys/kernel/random/boot_id", uuid().as_bytes(), 0o444);
     for n in ["entropy_avail", "poolsize"] { let _ = vfs::write_file(&format!("/proc/sys/kernel/random/{}", n), b"256\n", 0o444); }
     if let Ok(d) = vfs::lookup("/proc/sys", true) { fix(&d, &mut FIXED.lock()); }
@@ -149,7 +151,7 @@ pub fn init() {
         if vfs::create(path, Kind::Dev(Device::Attr(id)), mode, 0, 0).is_err() { crate::klog!("sysctl: cannot create {}", path); }
     };
     for (i, v) in VARS.iter().enumerate() { file(&format!("/proc/sys/{}", v.0), 2000 + i as u16, 0o644); }
-    let knob = |path: &str, id: u16| { let path = format!("/proc/sys/{}", path); if let Some((d, _)) = path.rsplit_once('/') { let _ = vfs::mkdir_p(d, 0o555, 0, 0); } file(&path, id, 0o644); };
+    let knob = |path: &str, id: u16| { let path = if path.starts_with('/') { String::from(path) } else { format!("/proc/sys/{}", path) }; if let Some((d, _)) = path.rsplit_once('/') { let _ = vfs::mkdir_p(d, 0o555, 0, 0); } file(&path, id, 0o644); };
     knobs::MIN_FREE.set((ram() >> 20).clamp(16, 1024) as i64 * 64);
     for (i, k) in knobs::ALL.iter().enumerate() { knob(k.path, KNOB_ID + i as u16); }
     for (i, t) in knobs::TEXTS.iter().enumerate() { TEXTS.lock().push(String::from(t.1)); knob(t.0, TEXT_ID + i as u16); }
@@ -229,7 +231,7 @@ pub fn attr_write(id: u16, data: &[u8]) -> i64 {
             (Some(k), Some(v)) if core::ptr::eq(*k, &knobs::RT_RUNTIME) && v > knobs::RT_PERIOD.get() || core::ptr::eq(*k, &knobs::RT_PERIOD) && v < knobs::RT_RUNTIME.get() => { let _ = k; false }
             // (nothing or less: as it was at first)
             (Some(k), Some(v)) if core::ptr::eq(*k, &knobs::RR_SLICE) && v <= 0 => { k.set(100); true }
-            (Some(k), Some(v)) if v >= k.min && v <= k.max => { k.set(if core::ptr::eq(*k, &knobs::TAINTED) { k.get() | v } else { v }); true }
+            (Some(k), Some(v)) if v >= k.min && v <= k.max => { k.set(if core::ptr::eq(*k, &knobs::TAINTED) { k.get() | v } else { v }); if core::ptr::eq(*k, &knobs::KSM_RUN) { crate::mm::ksm::asked(); } true }
             _ => false,
         },
         TEXT_ID..HOST_ID => { if s.len() > 255 { return EINVAL; } if let Some(t) = TEXTS.lock().get_mut((id - TEXT_ID) as usize) { *t = String::from(s); } true }

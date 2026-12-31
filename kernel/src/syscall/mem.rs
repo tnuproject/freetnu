@@ -164,9 +164,10 @@ pub(super) fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off:
                     }
                 }
                 let k = if k == 0 && matches!(node.inner.lock().kind, Kind::Shm(_)) { 5 } else { k };
+                let id = if matches!(k, 0 | 5) { super::fs::stat_node(node).id() } else { (0, 0) };
                 match k {
                     0 => {
-                        crate::mm::paging::name_map(node, &g.path);
+                        crate::mm::paging::name_map(node, &g.path, id);
                         Backing::File { node: node.clone(), offset: off }
                     }
                     5 => {
@@ -175,7 +176,7 @@ pub(super) fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off:
                             if prot & PROT_WRITE != 0 { return EPERM; }
                             name = read_only; // and mprotect may not make it so
                         }
-                        crate::mm::paging::name_map(o, &g.path);
+                        crate::mm::paging::name_map(o, &g.path, id);
                         Backing::Shm { obj: o.clone(), offset: off, shared: flags & MAP_SHARED != 0 }
                     }
                     1 => match crate::drivers::fbdev::info() {
@@ -237,7 +238,8 @@ pub(super) fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off:
     } else {
         match sp.find_free(len) { Some(a) => a, None => return ENOMEM }
     };
-    sp.add_vma(Vma { start, end: start + len, prot, backing, name, marks: if flags & MAP_GROWSDOWN != 0 { crate::mm::paging::GROWS } else { 0 } });
+    let merge = if sp.merge_new.load(core::sync::atomic::Ordering::Relaxed) && matches!(backing, Backing::Anon) { crate::mm::ksm::MERGE } else { 0 };
+    sp.add_vma(Vma { start, end: start + len, prot, backing, name, marks: if flags & MAP_GROWSDOWN != 0 { crate::mm::paging::GROWS } else { 0 } | merge });
     if lock { sp.lock(start, start + len, true); }
     if (lock || flags & MAP_POPULATE != 0) && prot != 0 {
         let mut p = start;
@@ -346,7 +348,7 @@ pub(super) fn advise(sp: &alloc::sync::Arc<crate::mm::paging::AddressSpace>, add
         // normal, random, sequential, willneed; free, remove, dontfork,
         // dofork, (un)mergeable, (no)hugepage, dontdump, dodump; cold,
         // pageout, populate, dontneed of locked pages; guards are not there
-        0..=4 | 8..=11 | 14..=18 | 19..=25 => {}
+        0..=4 | 8..=18 | 19..=25 => {}
         _ => return EINVAL,
     }
     if addr & 0xfff != 0 { return EINVAL; }
@@ -363,6 +365,8 @@ pub(super) fn advise(sp: &alloc::sync::Arc<crate::mm::paging::AddressSpace>, add
     match advice {
         10 => sp.vmas.lock().mark(addr, end, NOFORK, 0),
         11 => sp.vmas.lock().mark(addr, end, 0, NOFORK),
+        12 => { sp.vmas.lock().mark(addr, end, crate::mm::ksm::MERGE, 0); sp.merges.store(true, core::sync::atomic::Ordering::Relaxed); }
+        13 => { sp.vmas.lock().mark(addr, end, 0, crate::mm::ksm::MERGE); crate::mm::ksm::part(sp, addr, end); }
         16 => sp.vmas.lock().mark(addr, end, NODUMP, 0),
         17 => sp.vmas.lock().mark(addr, end, 0, NODUMP),
         18 => {

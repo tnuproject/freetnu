@@ -64,6 +64,9 @@ pub fn proc_root() -> Result<Arc<crate::fs::vfs::Node>, i64> {
 }
 
 impl PidNs {
+    /// /proc/sys/kernel/ns_last_pid
+    pub fn last_given(&self) -> u32 { self.last.load(Ordering::Relaxed) }
+    pub fn set_last(&self, v: u32) { self.last.store(v, Ordering::Relaxed) }
     pub fn new(parent: PidNsRef, owner: UserNsRef) -> Result<Arc<PidNs>, i64> {
         let level = parent.as_ref().map_or(1, |p| p.level + 1);
         if level > MAX_LEVEL { return Err(-28); }

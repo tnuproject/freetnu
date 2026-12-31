@@ -11,7 +11,7 @@ pub fn init() {
         ("meminfo", ProcFile::Meminfo), ("uptime", ProcFile::Uptime), ("cpuinfo", ProcFile::Cpuinfo),
         ("version", ProcFile::Version), ("cmdline", ProcFile::Cmdline), ("mounts", ProcFile::Mounts),
         ("pci", ProcFile::Pci), ("wlandevs", ProcFile::WlanDevs), ("loadavg", ProcFile::Loadavg), ("sched_debug", ProcFile::SchedDebug), ("lock_stat", ProcFile::LockStat), ("bootimage", ProcFile::BootImage), ("free_debug", ProcFile::FreeDebug), ("stat", ProcFile::Stat),
-        ("filesystems", ProcFile::Filesystems), ("interrupts", ProcFile::Interrupts), ("swaps", ProcFile::Swaps), ("keys", ProcFile::Keys), ("key-users", ProcFile::KeyUsers), ("partitions", ProcFile::Partitions), ("rootimage", ProcFile::RootImage),
+        ("filesystems", ProcFile::Filesystems), ("interrupts", ProcFile::Interrupts), ("swaps", ProcFile::Swaps), ("keys", ProcFile::Keys), ("key-users", ProcFile::KeyUsers), ("diskstats", ProcFile::DiskStats), ("kallsyms", ProcFile::Kallsyms), ("partitions", ProcFile::Partitions), ("rootimage", ProcFile::RootImage),
     ] {
         let _ = vfs::create(&format!("/proc/{}", name), Kind::Proc(p), 0o444, 0, 0);
     }
@@ -34,6 +34,11 @@ pub fn init() {
     let _ = vfs::create("/proc/locks", Kind::Proc(ProcFile::Locks), 0o444, 0, 0);
     let _ = vfs::mkdir_p("/proc/sys/fs/mqueue", 0o555, 0, 0);
     let _ = vfs::mkdir_p("/proc/sys/kernel", 0o555, 0, 0);
+    let _ = vfs::mkdir_p("/sys/kernel/mm/ksm", 0o755, 0, 0);
+    for (i, n) in crate::mm::ksm::TOLD.iter().enumerate() { let _ = vfs::create(&format!("/sys/kernel/mm/ksm/{}", n), Kind::Proc(ProcFile::Ksm(i as u8)), 0o444, 0, 0); }
+    crate::syscall::numa::publish();
+    let _ = vfs::write_file("/proc/config.gz", &super::config::file(), 0o444);
+    let _ = vfs::create("/proc/sys/kernel/ns_last_pid", Kind::Proc(ProcFile::LastPid), 0o644, 0, 0);
     let _ = vfs::write_file("/proc/sys/kernel/ostype", b"FreeTNU\n", 0o444);
     let _ = vfs::create("/proc/sys/kernel/osrelease", Kind::Proc(ProcFile::Release), 0o444, 0, 0);
     // bubblewrap and the Steam Runtime read these
@@ -54,6 +59,8 @@ pub fn init() {
     let _ = vfs::write_file("/proc/sys/fs/file-max", b"9223372036854775807\n", 0o444);
     let _ = vfs::mkdir_p("/proc/sys/user", 0o555, 0, 0);
     let _ = vfs::mkdir_p("/proc/sys/vm", 0o555, 0, 0);
+    let _ = vfs::create("/proc/kpageflags", Kind::Proc(ProcFile::PageFlags), 0o400, 0, 0);
+    let _ = vfs::create("/proc/kpagecount", Kind::Proc(ProcFile::PageCount), 0o400, 0, 0);
     let _ = vfs::create("/proc/sys/vm/drop_caches", Kind::Proc(ProcFile::DropCaches), 0o200, 0, 0);
     let _ = vfs::mkdir_p("/proc/sys/debug", 0o555, 0, 0);
     let _ = vfs::create("/proc/sys/debug/exception-trace", Kind::Proc(ProcFile::FaultTrace), 0o644, 0, 0);
@@ -420,6 +427,19 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
             line("RES", "Rescheduling interrupts", &|c| c.calls.load(core::sync::atomic::Ordering::Relaxed));
             crate::drivers::irq::report(&mut s);
         }
+        ProcFile::Ksm(i) => { let _ = writeln!(s, "{}", crate::mm::ksm::told(i)); }
+        ProcFile::NodeInfo => { s.push_str(&crate::syscall::numa::meminfo()); }
+        ProcFile::LastPid => { let _ = writeln!(s, "{}", crate::proc::last_pid()); }
+        ProcFile::DiskStats => { s.push_str(&crate::drivers::block::proc_stats()); }
+        ProcFile::BlkStat(b) => { s.push_str(&crate::drivers::block::stat_line(b as usize)); s.push('\n'); }
+        // (where the kernel is: only for those who may know)
+        ProcFile::Kallsyms => {
+            let may = crate::proc::cred::capable(crate::proc::cred::CAP_SYSLOG);
+            let mut all: Vec<(u64, &str)> = crate::ksyms::all().collect();
+            all.sort_unstable();
+            s.reserve(all.len() * 40);
+            for (a, n) in all { let _ = writeln!(s, "{:016x} T {}", if may { a } else { 0 }, n); }
+        }
         ProcFile::Partitions => { s.push_str(&crate::drivers::block::proc_partitions()); }
         ProcFile::RootImage => { s.push_str(&crate::fs::persist::status()); }
         ProcFile::Keys => s.push_str(&crate::syscall::keys::show()),
@@ -431,7 +451,7 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
         }
         ProcFile::NetAttr(i, a) => s.push_str(&crate::net::sysfs::read(i, a).unwrap_or_default()),
         ProcFile::PidStatus(pid) => pid_status(pid, &me, &mut s),
-        ProcFile::PidMem(_) => {} // not text (FileKind::Mem)
+        ProcFile::PidMem(_) | ProcFile::PidPages(_) | ProcFile::PageFlags | ProcFile::PageCount => {} // not text (FileKind::Mem, Pages)
         ProcFile::PidAuxv(pid) => {
             let Some((space, (at, n))) = crate::proc::PROCS.lock().get(&pid).and_then(|p| Some((p.space.clone()?, p.aux_at))) else { return Vec::new() };
             let mut b = alloc::vec![0u8; n as usize];
@@ -452,7 +472,8 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
             let Some(f) = files.and_then(|f| f.lock().fds.get(fd as usize).cloned().flatten()) else { return Vec::new() };
             let (pos, flags) = { let g = f.lock(); (g.offset, g.flags) };
             let ino = super::file::node_of(&f).map_or(0, |n| n.number(&n.inner.lock()));
-            let _ = write!(s, "pos:\t{}\nflags:\t0{:o}\nmnt_id:\t1\nino:\t{}\n", pos, flags, ino);
+            let mnt = f.lock().mount().map(|m| m.id).unwrap_or_else(|| super::mount::global_root().mnt.id);
+            let _ = write!(s, "pos:\t{}\nflags:\t0{:o}\nmnt_id:\t{}\nino:\t{}\n", pos, flags, mnt, ino);
             let group = match &f.lock().kind { super::file::FileKind::Inotify(g) => Some(g.clone()), super::file::FileKind::Dev(d) => d.any().and_then(|a| a.downcast_ref::<super::notify::Fan>()).map(|f| f.0.clone()), _ => None };
             if let Some(g) = group { super::notify::show(&g, &mut s); }
             if let Ok((p, _)) = crate::syscall::pidfd::of(&f) {

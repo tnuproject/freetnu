@@ -253,6 +253,8 @@ impl ShmObj {
     pub fn key(&self) -> u64 { self.inner.lock().pager.as_ref().map_or(0, |p| p.key) }
 
     pub fn size(&self) -> u64 { self.inner.lock().size }
+    /// Pages of it that are in memory.
+    pub fn resident(&self) -> usize { self.inner.lock().frames.len() }
 
     /// (memory is short: other files' clean pages go first)
     fn new_frame(why: For) -> Option<u64> {
@@ -400,6 +402,30 @@ impl ShmObj {
         done
     }
 
+    /// The first place from `off` on that has something in it, or (`hole`) that
+    /// has nothing: zeros take no room, whoever wrote them. None: there is none.
+    pub fn next(&self, off: u64, hole: bool) -> Option<u64> {
+        let g = self.inner.lock();
+        if off >= g.size { return None; }
+        let end = g.size.div_ceil(PAGE_SIZE);
+        // (what is not in memory and may be on the disk counts as something)
+        let known = g.pager.as_ref().map_or(0, |p| if p.key != 0 { p.disk_valid.div_ceil(PAGE_SIZE) } else { 0 });
+        let mut i = off / PAGE_SIZE;
+        let found = |p: u64| Some((p * PAGE_SIZE).max(off).min(g.size));
+        for (&k, &f) in g.frames.range(i..end) {
+            if hole { if i.max(known) < k { return found(i.max(known)); } } else if i < k.min(known) { return found(i); }
+            let empty = unsafe { core::slice::from_raw_parts(phys_to_virt(f) as *const u64, PAGE_SIZE as usize / 8) }.iter().all(|w| *w == 0);
+            if empty == hole { return found(k); }
+            i = k + 1;
+        }
+        if hole { found(i.max(known)) } else if i < known.min(end) { found(i) } else { None }
+    }
+    /// Every page of [off, off + len) is there, with zeros where there was nothing.
+    pub fn fill(&self, off: u64, len: u64) -> bool {
+        let mut g = self.inner.lock();
+        (off / PAGE_SIZE..off.saturating_add(len).min(g.size).div_ceil(PAGE_SIZE)).all(|i| Self::frame_locked(&mut g, i, For::Data, false).is_some())
+    }
+
     /// Zero `len` bytes at `off` (a punched hole), for everybody who maps them.
     pub fn zero(&self, off: u64, len: u64) -> bool {
         let mut g = self.inner.lock();
@@ -411,7 +437,12 @@ impl ShmObj {
             let k = (PAGE_SIZE - po).min(end - pos);
             // a page nobody has used is zero already, unless the disk has it
             let f = if g.pager.is_some() { let Some(f) = Self::frame_locked(&mut g, idx, For::Data, false) else { return false }; Some(f) } else { g.frames.get(&idx).copied() };
-            if let Some(f) = f {
+            // (a whole page only the file has goes back)
+            if let Some(f) = f.filter(|f| k == PAGE_SIZE && g.pager.is_none() && !pmm::is_shared(*f)) {
+                g.frames.remove(&idx);
+                g.bill.went(false, 1);
+                let_go(f);
+            } else if let Some(f) = f {
                 unsafe { core::ptr::write_bytes(phys_to_virt(f).add(po as usize), 0, k as usize); }
                 g.set_dirty(idx);
             }
@@ -479,6 +510,7 @@ impl ShmObj {
 
     // ------------------------------------------------------------ page cache
 
+    pub fn dirty_frames(&self) -> alloc::vec::Vec<u64> { let g = self.inner.lock(); g.pager.as_ref().map_or(alloc::vec::Vec::new(), |p| p.dirty.iter().filter_map(|i| g.frames.get(i).copied()).collect()) }
     pub fn dirty_pages(&self) -> usize { self.inner.lock().pager.as_ref().map_or(0, |p| p.dirty.len()) }
 
     pub fn has_dirty(&self) -> bool {

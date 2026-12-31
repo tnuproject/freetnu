@@ -78,6 +78,15 @@ knobs! {
     MAX_CGNS "user/max_cgroup_namespaces" 15000, 0, INT;
     MAX_TIMENS "user/max_time_namespaces" 15000, 0, INT;
     FIRST_PORT "net/ipv4/ip_unprivileged_port_start" 1024, 0, 65535;
+    // pages with the same content (mm/ksm.rs)
+    KSM_RUN "/sys/kernel/mm/ksm/run" 0, 0, 2;
+    KSM_PAGES "/sys/kernel/mm/ksm/pages_to_scan" 100, 0, 1 << 32;
+    KSM_MS "/sys/kernel/mm/ksm/sleep_millisecs" 20, 0, 1 << 32;
+    KSM_MAX "/sys/kernel/mm/ksm/max_page_sharing" 256, 2, INT;
+    KSM_NODES "/sys/kernel/mm/ksm/merge_across_nodes" 1, 0, 1;
+    KSM_SMART "/sys/kernel/mm/ksm/smart_scan" 1, 0, 1;
+    KSM_ZERO "/sys/kernel/mm/ksm/use_zero_pages" 0, 0, 1;
+    KSM_PRUNE "/sys/kernel/mm/ksm/stable_node_chains_prune_millisecs" 2000, 0, INT;
     // advice
     SWAPPINESS "vm/swappiness" 60, 0, 200;
     DIRTY_RATIO "vm/dirty_ratio" 20, 0, 100;

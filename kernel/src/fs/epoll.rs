@@ -18,6 +18,7 @@ use spin::Mutex;
 
 pub const EPOLLONESHOT: u32 = 1 << 30;
 pub const EPOLLET: u32 = 1 << 31;
+const EPOLLEXCLUSIVE: u32 = 1 << 28;
 /// Readiness bits of `events`; the rest are flags. None left: disarmed.
 const EV_BITS: u32 = 0x3fff;
 /// How deep epoll sets may be nested (Linux: EP_MAX_NESTS).
@@ -32,6 +33,9 @@ struct Item {
     /// EPOLLET: bits already reported, and the edges at that time.
     seen: u16,
     edge: (u64, u64),
+    /// EPOLLEXCLUSIVE with it: the edges when it came here. Of what comes later
+    /// one set is told, not all.
+    born: (u64, u64),
 }
 
 /// `above`: how many sets it is nested in, at the most there ever were.
@@ -51,6 +55,7 @@ pub fn fold(v: &[u64]) -> u64 {
 }
 
 impl Item {
+    fn exclusive(&self) -> bool { self.events & (EPOLLET | EPOLLEXCLUSIVE) == EPOLLET | EPOLLEXCLUSIVE }
     /// Readiness bits to report now (0 = nothing), without consuming them.
     fn check(&mut self, f: &FileRef) -> (u16, (u64, u64)) {
         let want = (self.events & EV_BITS) as u16;
@@ -61,6 +66,7 @@ impl Item {
         if r == 0 { return (0, (0, 0)); }
         let e = file::edge(f);
         let (i, o) = (r & !POLLOUT, r & POLLOUT);
+        if self.exclusive() && e != self.born && f.lock().claimed == e { return (0, e); }
         let new = r & !self.seen != 0 || (i != 0 && e.0 != self.edge.0) || (o != 0 && e.1 != self.edge.1);
         (if new { r } else { 0 }, e)
     }
@@ -110,6 +116,11 @@ impl Epoll {
             let Some(f) = i.file.upgrade() else { continue };
             let (r, e) = i.check(&f);
             if r == 0 { continue; }
+            if i.exclusive() {
+                let mut g = f.lock();
+                if g.claimed == e && e != i.born { continue; }
+                g.claimed = e;
+            }
             i.seen = r;
             i.edge = e;
             if i.events & EPOLLONESHOT != 0 { i.events &= !EV_BITS; }
@@ -183,7 +194,12 @@ pub fn ctl(ep: &EpollRef, op: u32, fd: i32, f: &FileRef, events: u32, data: u64)
     let key = (fd, Arc::as_ptr(f) as usize);
     let mut g = ep.lock();
     g.purge();
-    let item = Item { file: Arc::downgrade(f), events: events | (POLLERR | POLLHUP) as u32, data, seen: 0, edge: (0, 0) };
+    if events & EPOLLEXCLUSIVE != 0 {
+        if op != 1 || events & !(0x1d | EPOLLET | EPOLLEXCLUSIVE | 1 << 29) != 0 || matches!(f.lock().kind, FileKind::Epoll(_)) { return -22; }
+    }
+    let born = if events & EPOLLEXCLUSIVE != 0 { file::edge(f) } else { (0, 0) };
+    if op == 3 && g.items.get(&key).is_some_and(|i| i.events & EPOLLEXCLUSIVE != 0) { return -22; }
+    let item = Item { born, file: Arc::downgrade(f), events: events | (POLLERR | POLLHUP) as u32, data, seen: 0, edge: (0, 0) };
     match op {
         1 => {
             if g.items.contains_key(&key) { return -17; }
