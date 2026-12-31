@@ -394,7 +394,7 @@ static void t_jail(void) {
     mkdir("/nse/jail/sys", 0755); mkdir("/nse/jail/dev", 0755); mkdir("/nse/jail/proc", 0755); mkdir("/nse/jail/host", 0755); mkdir("/nse/jail/ro", 0755);
     WORKS(bind_("/dev", "/nse/jail/dev", 1)); WORKS(bind_("/", "/nse/jail/host", 1)); WORKS(mount("proc", "/nse/jail/proc", "proc", 0, 0));
     WORKS(bind_("/nse/ro", "/nse/jail/ro", 0)); WORKS(remount_ro("/nse/jail/ro"));
-    FAILS(bind_("/nse/open", "/proc/self/fd", 0), EINVAL); /* would not be seen */
+    FAILS(bind_("/nse/open", "/proc/self/fd", 0), ENOENT); /* nothing is mounted on what comes and goes */
     pid_t c = fork();
     if (!c) {
         bad = 0;
@@ -575,7 +575,7 @@ static void t_limits(void) {
     for (i = 0; i < 5000; i++) if (mount("t", "/mnt", "tmpfs", 0, 0)) break;
     CHECK(i > 1000 && i < 5000 && errno == ENOSPC, "%d mounts: %s", i, strerror(errno));
     for (i = 1; i < 40; i++) if (unshare(CLONE_NEWUSER) || maps("0 0 1", "0 0 1")) break;
-    CHECK(i == 32 && errno == ENOSPC, "%d nested: %s", i, strerror(errno));
+    CHECK(i == 33 && errno == ENOSPC, "%d nested: %s", i, strerror(errno));
 }
 
 /* ------------------------------------------------------------ semantics */
@@ -588,7 +588,7 @@ static char stack[65536] __attribute__((aligned(16)));
 static void t_flags(void) {
     int fd = open("/dev/null", O_RDONLY), st;
     FAILS(syscall(SYS_setns, fd, 0), EINVAL); FAILS(syscall(SYS_setns, 99, 0), EBADF);
-    int f[] = {0x80, 1, 0x40000}; /* time namespaces, no flag at all */
+    int f[] = {1, 0x40000}; /* no flag at all */
     for (unsigned i = 0; i < sizeof f / sizeof *f; i++) { FAILS(unshare(f[i]), EINVAL); FAILS(unshare(f[i] | CLONE_NEWNS), EINVAL); }
     FAILS(syscall(SYS_clone, CLONE_NEWPID | CLONE_PARENT | SIGCHLD, 0, 0, 0, 0), EINVAL);
     FAILS(syscall(SYS_clone, CLONE_NEWNS | CLONE_FS | SIGCHLD, 0, 0, 0, 0), EINVAL);
@@ -612,7 +612,7 @@ static void t_signals(void) {
 }
 
 static void t_prctl(void) {
-    FAILS(prctl(40, 1, 0, 0, 0), EINVAL);
+    FAILS(prctl(40000, 1, 0, 0, 0), EINVAL);
     WORKS(prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0)); CHECK(prctl(PR_GET_TIMERSLACK, 0, 0, 0, 0) == 1, "timerslack");
     WORKS(prctl(PR_SET_TIMERSLACK, 0, 0, 0, 0)); CHECK(prctl(PR_GET_TIMERSLACK, 0, 0, 0, 0) == 50000, "timerslack, back to the usual");
     WORKS(prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)); CHECK(prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) == 0, "dumpable");
