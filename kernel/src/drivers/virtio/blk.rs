@@ -1,5 +1,7 @@
 //! virtio-blk: the paravirtual disk of KVM/QEMU and most clouds (/dev/vdX,
-//! Linux's names). One request at a time through a bounce buffer, polled.
+//! Linux's names). Every request goes through a buffer of ours, and the end of
+//! it is looked for, not told: one that somebody waits for, and beside it as
+//! many writes as there are lanes.
 //! A request that the device never answers ends in a reset and a fresh
 //! handshake: the device then no longer holds our buffers, and later I/O
 //! can work again.
@@ -31,19 +33,30 @@ const T_DISCARD: u32 = 11;
 
 const S_OK: u8 = 0;
 const S_UNSUPP: u8 = 2;
+/// Anything but a status the device could mean: it gave none.
+const NONE: u8 = 0xFF;
 
 /// Bounce buffer: what the block layer passes down in one call.
 const XFER: usize = 256 * 1024;
 /// A host can be slow (a cold image, a busy storage back end), but not this slow.
 const TIMEOUT_MS: u64 = 30_000;
-/// The status byte's place in the header page, clear of the 16-byte header.
+/// The status byte's place, clear of the 16-byte header; and the room both have
+/// in the page of the headers, for each lane.
 const STATUS_OFF: usize = 64;
+const HEAD: usize = 128;
+/// Requests under way at the same time. The first lane is for those somebody
+/// waits for, the others are for writes and flushes nobody does.
+const LANES: usize = 9;
+
+/// A request: its buffer; block, number of blocks (0: a flush) and since when it
+/// is under way; how the last one ended.
+struct Lane { buf: Dma, going: Option<(u64, usize, u64)>, status: u8 }
 
 pub struct VirtioBlk {
     dev: Device,
     vq: Virtq,
     hdr: Dma,
-    buf: Dma,
+    lanes: Vec<Lane>,
     name: String,
     sectors: u64,
     ss: usize,
@@ -56,9 +69,9 @@ pub struct VirtioBlk {
     seg: usize,
     max_xfer: usize,
     dead: bool,
-    /// The write (block, blocks) or flush (no blocks) nobody waits for, since when.
-    going: Option<(u64, usize, u64)>,
     failed: bool,
+    /// Of what failed the last, to be told: block, blocks, status.
+    bad: Option<(u64, usize, u8)>,
 }
 
 pub fn probe() {
@@ -85,8 +98,12 @@ fn attach(d: &PciDevice) -> Result<VirtioBlk, &'static str> {
     let mut dev = Device::open(d)?;
     let vq = start(&mut dev, None)?.ok_or("no request queue")?;
     let hdr = Dma::new(4096).ok_or("out of memory")?;
-    let buf = Dma::new(XFER).ok_or("out of memory")?;
-    let mut b = VirtioBlk { dev, vq, hdr, buf, name: addr(d), sectors: 0, ss: 512, ro: false, flush: false, trim: 0, serial: String::new(), seg: XFER, max_xfer: XFER, dead: false, going: None, failed: false };
+    let mut lanes = Vec::new();
+    // (a small machine gets by with two)
+    let most = if crate::mm::pmm::stats().0 < 256 << 8 { 2 } else { LANES };
+    while lanes.len() < most { let Some(buf) = Dma::new(XFER) else { break }; lanes.push(Lane { buf, going: None, status: 0 }); }
+    if lanes.len() < 2 { return Err("out of memory"); }
+    let mut b = VirtioBlk { dev, vq, hdr, lanes, name: addr(d), sectors: 0, ss: 512, ro: false, flush: false, trim: 0, serial: String::new(), seg: XFER, max_xfer: XFER, dead: false, failed: false, bad: None };
     if let Err(e) = b.configure() { b.dev.fail(); return Err(e); }
     b.serial = b.get_id();
     crate::klog!("vtblk {}: {}, queue of {}{}{}{}{}", b.name, b.dev.transport(), b.vq.size(), if b.dev.has(F_INDIRECT_DESC) { ", indirect descriptors" } else { "" },
@@ -141,6 +158,14 @@ impl VirtioBlk {
             if self.dev.needs_reset() { " (the device asks for a reset)" } else { "" });
         self.again();
     }
+    /// What was under way does not end any more.
+    fn lose(&mut self) {
+        for (k, l) in self.lanes.iter_mut().enumerate() {
+            let Some((lba, n, _)) = l.going.take() else { continue };
+            l.status = NONE;
+            if k > 0 { (self.failed, self.bad) = (true, Some((lba, n, NONE))); }
+        }
+    }
 
     /// Reset, shake hands again.
     fn again(&mut self) {
@@ -152,71 +177,98 @@ impl VirtioBlk {
             Ok(()) => {}
             Err(e) => { self.dead = true; self.dev.fail(); crate::klog!("vtblk {}: reset failed ({}); I/O is stopped", self.name, e); }
         }
+        self.lose();
     }
 
-    /// One request: header, `len` bytes of the bounce buffer, status byte.
-    /// Returns the device's status.
+    /// One request somebody waits for: header, `len` bytes of the first buffer,
+    /// status byte. Returns the device's status.
     fn request(&mut self, typ: u32, sector: u64, len: usize, to_device: bool) -> Option<u8> {
-        self.wait();
-        if self.dead { return None; }
-        let segs = self.compose(typ, sector, len, to_device);
-        match self.vq.run(&segs, TIMEOUT_MS) {
-            Ok(_) => Some(self.status()),
-            Err(e) => { self.recover(e); None }
-        }
+        if self.dead || !self.begin(0, typ, sector, len, to_device, (0, 0)) { return None; }
+        self.wait(0);
+        Some(self.lanes[0].status).filter(|s| *s != NONE)
     }
-    fn status(&self) -> u8 { unsafe { core::ptr::read_volatile(self.hdr.at::<u8>(STATUS_OFF)) } }
-    fn head(&mut self, typ: u32, sector: u64) {
+    /// Offer it to the device, in a lane with nothing under way.
+    fn begin(&mut self, k: usize, typ: u32, sector: u64, len: usize, to_device: bool, what: (u64, usize)) -> bool {
+        let at = k * HEAD;
         unsafe {
-            *self.hdr.at::<u32>(0) = typ;
-            *self.hdr.at::<u32>(4) = 0;
-            *self.hdr.at::<u64>(8) = sector;
-            *self.hdr.at::<u8>(STATUS_OFF) = 0xFF; // anything but a status the device could mean
+            *self.hdr.at::<u32>(at) = typ;
+            *self.hdr.at::<u32>(at + 4) = 0;
+            *self.hdr.at::<u64>(at + 8) = sector;
+            *self.hdr.at::<u8>(at + STATUS_OFF) = NONE;
         }
-    }
-    fn compose(&mut self, typ: u32, sector: u64, len: usize, to_device: bool) -> Vec<Seg> {
-        self.head(typ, sector);
-        let mut segs: Vec<Seg> = Vec::with_capacity(len / self.seg + 3);
-        segs.push(Seg::out(self.hdr.phys, 16));
-        let mut done = 0;
-        while done < len {
-            let n = (len - done).min(self.seg);
-            segs.push(Seg { addr: self.buf.phys + done as u64, len: n as u32, write: !to_device });
-            done += n;
+        let (h, e, b) = (Seg::out(self.hdr.phys + at as u64, 16), Seg::inp(self.hdr.phys + (at + STATUS_OFF) as u64, 1), self.lanes[k].buf.phys);
+        let data = |o: usize, n: usize| Seg { addr: b + o as u64, len: n as u32, write: !to_device };
+        loop {
+            // (most have one piece, or none: without the heap, `fetch`)
+            let ok = if len == 0 { self.vq.add(&[h, e], k as u32) } else if len <= self.seg { self.vq.add(&[h, data(0, len), e], k as u32) } else {
+                let mut segs: Vec<Seg> = Vec::with_capacity(len / self.seg + 3);
+                segs.push(h);
+                segs.extend((0..len).step_by(self.seg).map(|o| data(o, (len - o).min(self.seg))));
+                segs.push(e);
+                self.vq.add(&segs, k as u32)
+            };
+            if ok.is_some() { break; }
+            // no room in the queue: what is under way makes some
+            let Some(j) = self.lanes.iter().position(|l| l.going.is_some()) else { self.recover(RunError::Rejected); return false };
+            self.wait(j);
+            if self.dead { return false; }
         }
-        segs.push(Seg::inp(self.hdr.phys + STATUS_OFF as u64, 1));
-        segs
-    }
-    /// Begin a write of `n` blocks of the buffer, or with 0 a flush.
-    fn begin(&mut self, lba: u64, n: usize) -> bool {
-        let segs = self.compose(if n > 0 { T_OUT } else { T_FLUSH }, lba * (self.ss / 512) as u64, n * self.ss, true);
-        if self.vq.add(&segs, 0).is_none() { return false; }
         self.vq.kick();
-        self.going = Some((lba, n, crate::arch::pit::uptime_us()));
+        self.lanes[k].going = Some((what.0, what.1, crate::arch::pit::uptime_us()));
         true
     }
-    /// Look at it. True: it is not at its end.
-    fn look(&mut self) -> bool {
-        let Some((lba, n, since)) = self.going else { return false };
-        let what = if n > 0 { "write" } else { "flush" };
-        if self.vq.pop().is_some() {
-            let s = self.status();
-            if s != S_OK { self.failed = true; crate::klog!("vtblk {}: {} of {} blocks at {} failed (status {})", self.name, what, n, lba, s); }
-        } else if self.vq.broken() || crate::arch::pit::uptime_us() - since > TIMEOUT_MS * 1000 {
-            self.failed = true;
-            self.going = None;
-            self.recover(if self.vq.broken() { RunError::Broken } else { RunError::Timeout });
-        } else { return true; }
-        self.going = None;
-        false
+    /// Take note of what has ended. (No heap and no log as long as nothing
+    /// is wrong with the device.)
+    fn reap(&mut self) {
+        while let Some((k, _)) = self.vq.pop() {
+            let k = k as usize;
+            let s = unsafe { core::ptr::read_volatile(self.hdr.at::<u8>(k * HEAD + STATUS_OFF)) };
+            let l = &mut self.lanes[k];
+            l.status = s;
+            if let Some((lba, n, _)) = l.going.take() { if k > 0 && s != S_OK { (self.failed, self.bad) = (true, Some((lba, n, s))); } }
+        }
     }
-    fn wait(&mut self) { while self.look() { crate::arch::smp::serve(); core::hint::spin_loop(); } }
+    /// Is one of them under way for longer than any takes, or the queue broken?
+    fn stuck(&self) -> Option<RunError> {
+        if self.vq.broken() { return Some(RunError::Broken); }
+        let now = crate::arch::pit::uptime_us();
+        self.lanes.iter().any(|l| l.going.is_some_and(|g| now.saturating_sub(g.2) > TIMEOUT_MS * 1000)).then_some(RunError::Timeout)
+    }
+    /// The same, and see to it that it has an end.
+    fn look(&mut self) {
+        if self.lanes.iter().all(|l| l.going.is_none()) { return; }
+        self.reap();
+        if self.lanes.iter().any(|l| l.going.is_some()) { if let Some(e) = self.stuck() { self.recover(e); } }
+    }
+    fn wait(&mut self, k: usize) {
+        loop {
+            self.look();
+            if self.lanes[k].going.is_none() { return; }
+            crate::arch::smp::serve();
+            core::hint::spin_loop();
+        }
+    }
+    fn wait_all(&mut self) { for k in 0..self.lanes.len() { self.wait(k); } }
+    /// A write under way that concerns these blocks. (The device does what is
+    /// under way in any order.)
+    fn over(&self, lba: u64, n: usize) -> Option<usize> { self.lanes[1..].iter().position(|l| l.going.is_some_and(|g| g.0 < lba + n as u64 && lba < g.0 + g.1 as u64)).map(|k| k + 1) }
+    fn clear_of(&mut self, lba: u64, n: usize) { while let Some(k) = self.over(lba, n) { self.wait(k); } }
+    /// A lane for something nobody waits for; if all are taken, the one that
+    /// is under way the longest has to end.
+    fn lane(&mut self) -> usize {
+        self.look();
+        if let Some(k) = self.lanes[1..].iter().position(|l| l.going.is_none()) { return k + 1; }
+        let k = (1..self.lanes.len()).min_by_key(|&k| self.lanes[k].going.map_or(0, |g| g.2)).unwrap_or(1);
+        self.wait(k);
+        k
+    }
+    fn fits(&self, lba: u64, n: usize) -> bool { n > 0 && n * self.ss <= self.max_xfer && lba.checked_add(n as u64).is_some_and(|e| e <= self.sectors) }
 
     /// VIRTIO_BLK_T_GET_ID: up to 20 bytes, not necessarily terminated.
     fn get_id(&mut self) -> String {
-        self.buf.slice_mut(0, 20).fill(0);
+        self.lanes[0].buf.slice_mut(0, 20).fill(0);
         match self.request(T_GET_ID, 0, 20, false) {
-            Some(S_OK) => { let id = self.buf.slice(0, 20); ident(id[..id.iter().position(|&c| c == 0).unwrap_or(20)].iter().map(|b| *b as char)) }
+            Some(S_OK) => { let id = self.lanes[0].buf.slice(0, 20); ident(id[..id.iter().position(|&c| c == 0).unwrap_or(20)].iter().map(|b| *b as char)) }
             _ => String::new(),
         }
     }
@@ -242,60 +294,72 @@ impl Disk for VirtioBlk {
     fn max_xfer(&self) -> usize { self.max_xfer }
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> bool {
         let n = buf.len() / self.ss;
-        if n == 0 || n * self.ss > self.max_xfer || lba.checked_add(n as u64).map_or(true, |e| e > self.sectors) { return false; }
-        self.wait();
+        if !self.fits(lba, n) { return false; }
+        self.clear_of(lba, n);
         if !self.rw(lba, n, false) { return false; }
-        buf[..n * self.ss].copy_from_slice(self.buf.slice(0, n * self.ss));
+        buf[..n * self.ss].copy_from_slice(self.lanes[0].buf.slice(0, n * self.ss));
         true
     }
     fn fetch(&mut self, lba: u64, bytes: usize, sink: &mut dyn FnMut(usize, &[u8])) -> bool {
         let n = bytes / self.ss;
-        if self.dead || self.going.is_some() || n == 0 || bytes > self.seg.min(self.max_xfer) || lba.checked_add(n as u64).map_or(true, |e| e > self.sectors) { return false; }
-        self.head(T_IN, lba * (self.ss / 512) as u64);
-        let segs = [Seg::out(self.hdr.phys, 16), Seg::inp(self.buf.phys, bytes), Seg::inp(self.hdr.phys + STATUS_OFF as u64, 1)];
-        if self.vq.add(&segs, 0).is_none() { return false; }
-        self.vq.kick();
-        self.going = Some((lba, n, crate::arch::pit::uptime_us()));
+        if self.dead || self.vq.broken() || bytes > self.seg || !self.fits(lba, n) { return false; }
+        self.reap();
+        // (a write to these blocks is under way: `read` waits for it. And it
+        // makes the room in the queue that a long chain may have taken.)
+        if self.over(lba, n).is_some() || self.vq.room() < 3 { return false; }
+        if !self.begin(0, T_IN, lba * (self.ss / 512) as u64, bytes, false, (lba, n)) { return false; }
         // (what goes wrong is told by the read that follows)
-        while self.vq.pop().is_none() {
-            if self.vq.broken() || crate::arch::pit::uptime_us() - self.going.unwrap().2 > TIMEOUT_MS * 1000 { return false; }
+        loop {
+            self.reap();
+            if self.lanes[0].going.is_none() { break; }
+            if self.stuck().is_some() { return false; }
             crate::arch::smp::serve();
             core::hint::spin_loop();
         }
-        self.going = None;
-        if self.status() != S_OK { return false; }
-        sink(0, self.buf.slice(0, bytes));
+        if self.lanes[0].status != S_OK { return false; }
+        sink(0, self.lanes[0].buf.slice(0, bytes));
         true
     }
     fn begin_write(&mut self, lba: u64, buf: &[u8]) -> bool {
-        self.wait();
         let n = buf.len() / self.ss;
-        if self.dead || self.ro || n == 0 || n * self.ss > self.max_xfer || lba.checked_add(n as u64).map_or(true, |e| e > self.sectors) { return false; }
-        self.buf.slice_mut(0, n * self.ss).copy_from_slice(&buf[..n * self.ss]);
-        self.begin(lba, n)
+        if self.dead || self.ro || !self.fits(lba, n) { return false; }
+        self.clear_of(lba, n);
+        let k = self.lane();
+        if self.dead { return false; }
+        self.lanes[k].buf.slice_mut(0, n * self.ss).copy_from_slice(&buf[..n * self.ss]);
+        self.begin(k, T_OUT, lba * (self.ss / 512) as u64, n * self.ss, true, (lba, n))
     }
     fn begin_flush(&mut self) -> bool {
-        self.wait();
+        // (a flush is only for the writes that have ended)
+        self.wait_all();
         if !self.flush || self.ro || self.dead { return !self.dead; }
-        self.begin(0, 0)
+        let k = self.lane();
+        self.begin(k, T_FLUSH, 0, 0, true, (0, 0))
     }
-    fn poll(&mut self) -> (bool, bool) { if !self.look() { return (false, false); } let write = self.going.is_some_and(|g| g.1 > 0); (write, !write) }
-    fn room(&mut self) -> Option<bool> { Some(!self.look()) }
-    fn finish(&mut self) { self.wait(); }
-    fn failed(&mut self) -> bool { core::mem::take(&mut self.failed) }
+    fn poll(&mut self) -> (bool, bool) {
+        self.look();
+        let now = |flush: bool| self.lanes[1..].iter().any(|l| l.going.is_some_and(|g| (g.1 == 0) == flush));
+        (now(false), now(true))
+    }
+    fn room(&mut self) -> Option<bool> { self.look(); Some(self.lanes[1..].iter().any(|l| l.going.is_none())) }
+    fn finish(&mut self) { self.wait_all(); }
+    fn failed(&mut self) -> bool {
+        if let Some((lba, n, s)) = self.bad.take() { crate::klog!("vtblk {}: {} of {} blocks at {} failed (status {})", self.name, if n > 0 { "write" } else { "flush" }, n, lba, s); }
+        core::mem::take(&mut self.failed)
+    }
     fn write(&mut self, lba: u64, buf: &[u8]) -> bool {
-        self.wait();
         let n = buf.len() / self.ss;
-        if self.ro || n == 0 || n * self.ss > self.max_xfer || lba.checked_add(n as u64).map_or(true, |e| e > self.sectors) { return false; }
-        self.buf.slice_mut(0, n * self.ss).copy_from_slice(&buf[..n * self.ss]);
+        if self.ro || !self.fits(lba, n) { return false; }
+        self.clear_of(lba, n);
+        self.lanes[0].buf.slice_mut(0, n * self.ss).copy_from_slice(&buf[..n * self.ss]);
         self.rw(lba, n, true)
     }
     fn discard_max(&self) -> u64 { self.trim }
     fn discard(&mut self, lba: u64, n: u64) -> bool {
         if n == 0 || n > self.trim || lba + n > self.sectors { return false; }
-        self.wait();
+        self.wait_all();
         let per = (self.ss / 512) as u64;
-        let b = self.buf.slice_mut(0, 16);
+        let b = self.lanes[0].buf.slice_mut(0, 16);
         b[..8].copy_from_slice(&(lba * per).to_le_bytes());
         b[8..12].copy_from_slice(&((n * per) as u32).to_le_bytes());
         b[12..].fill(0);
@@ -303,6 +367,7 @@ impl Disk for VirtioBlk {
     }
     fn flush(&mut self) -> bool {
         // without the feature the device has no volatile cache to flush
+        self.wait_all();
         if !self.flush || self.ro { return !self.dead; }
         match self.request(T_FLUSH, 0, 0, false) {
             Some(S_OK) => true,

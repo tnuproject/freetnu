@@ -574,6 +574,9 @@ impl Virtq {
         Some((l.token, len.min(l.wlen)))
     }
 
+    /// Buffers it could still take, without the indirect table.
+    pub fn room(&self) -> usize { self.free.len() }
+
     /// Is nothing under way?
     pub fn roomy(&self) -> bool { self.in_flight == 0 && !self.broken }
 
