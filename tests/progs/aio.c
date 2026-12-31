@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <linux/aio_abi.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/eventfd.h>
@@ -14,6 +15,9 @@
 static int bad;
 #define T(name, cond) do { int ok_ = (cond); printf("%s: %s\n", name, ok_ ? "ok" : "FAILED"); if (!ok_) { printf("   errno %d\n", errno); bad = 1; } } while (0)
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+static aio_context_t ends;
+static volatile int got, err;
+static void *waits(void *a) { struct io_event ev[4]; got = syscall(SYS_io_getevents, ends, (long)a, 4, ev, 0); err = errno; return 0; }
 int main(void) {
     aio_context_t c = 0;
     T("setup", syscall(SYS_io_setup, 4, &c) == 0 && c != 0);
@@ -40,7 +44,7 @@ int main(void) {
     pipe(p);
     struct iocb x = {.aio_lio_opcode = IOCB_CMD_PREAD, .aio_fildes = p[0], .aio_buf = (long)r, .aio_nbytes = 1};
     struct iocb *lx[] = {&x};
-    T("not for pipes", syscall(SYS_io_submit, c, 1, lx) == -1 && errno == EINVAL);
+    (void)!write(p[1], "x", 1); T("a pipe that has something", syscall(SYS_io_submit, c, 1, lx) == 1 && syscall(SYS_io_getevents, c, 1, 8, ev, 0) == 1 && ev[0].res == 1);
     struct iocb y = {.aio_lio_opcode = IOCB_CMD_PREAD, .aio_fildes = 99, .aio_buf = (long)r, .aio_nbytes = 1};
     struct iocb *ly[] = {&r1, &y};
     T("the first of two", syscall(SYS_io_submit, c, 2, ly) == 1);
@@ -50,6 +54,11 @@ int main(void) {
     int st; wait(&st);
     T("a child has none of it", st == 0);
     T("destroy", syscall(SYS_io_destroy, c) == 0 && syscall(SYS_io_destroy, c) == -1);
+    // a thread waits in there: a database ends it by destroying the context
+    pthread_t th; ends = 0; got = 7; syscall(SYS_io_setup, 4, &ends); pthread_create(&th, 0, waits, (void *)1L); usleep(100000);
+    T("waits", got == 7); syscall(SYS_io_destroy, ends); pthread_join(th, 0); T("the end wakes who waits", got == -1 && err == EINVAL);
+    ends = 0; got = 7; syscall(SYS_io_setup, 4, &ends); pthread_create(&th, 0, waits, (void *)2L); usleep(100000);
+    struct iocb *l1[] = {&r1}; syscall(SYS_io_submit, ends, 1, l1); usleep(100000); T("one is not two", got == 7); syscall(SYS_io_submit, ends, 1, l1); pthread_join(th, 0); T("two are", got == 2);
     unlink("/tmp/aio.tmp");
     printf("aio: exit %d\n", bad);
     return bad;

@@ -77,7 +77,7 @@ vm = start("3-new")
 try:
     o = vm.ok("ls -ld /bin /sbin /lib /lib64 /usr/sbin /usr/lib64; test ! -e /var/tpkg/merging", "started"); check(o.count(" -> ") == 6, "one directory for programs, one for libraries", o)
     mine(vm, "new system, old packages")
-    vm.run("bootctl stop mariadb; sleep 2"); rc, o = vm.run("sh /usr/libexec/freetnu/rebase-data before mariadb; ls -d /var/lib/mysql*", 300); check(rc == 0 and "begins afresh" in o and "mysql.unfinished" in o, "a MariaDB that never came up is put aside", o[-900:])
+    vm.run("bootctl stop mariadb; sleep 2", 120); rc, o = vm.run("sh /usr/libexec/freetnu/rebase-data before mariadb; ls -d /var/lib/mysql*", 300); check(rc == 0 and "begins afresh" in o and "mysql.unfinished" in o, "a MariaDB that never came up is put aside", o[-900:])
     vm.ok("bootctl start mariadb; for i in $(seq 1 120); do mariadb -e \"select 1\" >/dev/null 2>&1 && break; sleep 2; done; mariadb -e \"create database shop; create table shop.t(id int, n text); insert into shop.t values (1,'uno'),(2,'due')\"", "a database with rows, by the old package", 300)
     vm.run("rm -f /tmp/x; mariadb-admin status"); check("mela" in vm.run("su postgres -c \"psql -c 'select * from fruit'\"", 60)[1], "PostgreSQL's rows, still by the old package"); check("answer" in vm.run("redis-cli -a geheim get k42")[1], "the key, still by the old package")
     vm.run(f"echo 'repo universe http://10.0.2.2:{PORT + 6} glibc [trusted]' > /etc/tpkg/sources.list")

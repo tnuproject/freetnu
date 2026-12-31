@@ -5,14 +5,13 @@ use super::*;
 use crate::fs::file::{self, FileKind};
 use crate::proc::Block;
 use alloc::collections::VecDeque;
-use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 struct Ctx { space: u64, id: u64, max: usize, done: VecDeque<[u64; 4]>, /// IOCB_CMD_POLL: waits for its file
-    polls: Vec<Poll> }
+    polls: Vec<Poll>, /// rung when something is done, and at the end: for those in io_getevents
+    bell: FileRef }
 struct Poll { data: u64, at: u64, f: FileRef, want: u16, tell: Option<FileRef> }
 static ALL: Mutex<Vec<Ctx>> = Mutex::new(Vec::new());
-/// Some request is done.
-static DONE: AtomicU64 = AtomicU64::new(0);
+fn ring(bell: &FileRef, on: bool) { if let FileKind::EventFd(c) = &bell.lock().kind { c.lock().count = on as u64; } if on { file::touched(bell); } }
 
 /// The page tables tell address spaces apart.
 fn mine() -> u64 { proc::current_space().map_or(0, |s| s.pml4) }
@@ -33,8 +32,9 @@ pub fn cancel(id: u64, at: u64, _out: u64) -> i64 {
     let Some(k) = c.polls.iter().position(|p| p.at == at) else { return EINVAL };
     let p = c.polls.swap_remove(k);
     c.done.push_back([p.data, p.at, -125i64 as u64, 0]); // ECANCELED
+    let bell = c.bell.clone();
     drop(g);
-    proc::bump(&DONE);
+    ring(&bell, true);
     -115 // EINPROGRESS
 }
 
@@ -50,9 +50,10 @@ fn look(id: u64) {
         let Some(k) = c.polls.iter().position(|p| p.at == at) else { continue };
         let p = c.polls.swap_remove(k);
         c.done.push_back([p.data, p.at, r as u64, 0]);
+        let bell = c.bell.clone();
         drop(g);
         told(p.tell);
-        proc::bump(&DONE);
+        ring(&bell, true);
     }
 }
 /// (it is told in any case: a counter at its end shows that by POLLERR)
@@ -70,7 +71,8 @@ pub fn setup(nr: u64, out: u64) -> i64 {
     // without a system call (they cannot: the page is all zeros)
     let id = super::mem::sys_mmap(0, 4096, 1, 0x22, -1, 0);
     if id < 0 { return id; }
-    ALL.lock().push(Ctx { space: mine(), id: id as u64, max: nr as usize, done: VecDeque::new(), polls: Vec::new() });
+    let bell = file::new_file(FileKind::EventFd(alloc::sync::Arc::new(Mutex::new(file::EventFd { count: 0, semaphore: false, writes: 0 }))), file::O_RDWR, "anon_inode:[aio]");
+    ALL.lock().push(Ctx { space: mine(), id: id as u64, max: nr as usize, done: VecDeque::new(), polls: Vec::new(), bell });
     match put_bytes(out, &id.to_le_bytes()) { Ok(()) => 0, Err(e) => { destroy(id as u64); e } }
 }
 
@@ -79,6 +81,8 @@ pub fn destroy(id: u64) -> i64 {
     let Some(k) = g.iter().position(|c| c.space == mine() && c.id == id) else { return EINVAL };
     let gone = g.swap_remove(k);
     drop(g);
+    // (who waits for results in another thread hears that there will be none)
+    ring(&gone.bell, true);
     drop(gone); // (closes files)
     super::mem::sys_munmap(id, 4096);
     0
@@ -143,7 +147,8 @@ fn one(tf: &mut TrapFrame, id: u64, at: u64, later: bool) -> Result<bool, i64> {
         }
         done
     };
-    if let Some(c) = ALL.lock().iter_mut().find(|c| c.space == mine() && c.id == id) { c.done.push_back([data, p, r as u64, 0]); proc::bump(&DONE); }
+    let bell = ALL.lock().iter_mut().find(|c| c.space == mine() && c.id == id).map(|c| { c.done.push_back([data, p, r as u64, 0]); c.bell.clone() });
+    if let Some(b) = bell { ring(&b, true); }
     told(tell);
     Ok(true)
 }
@@ -151,20 +156,30 @@ fn one(tf: &mut TrapFrame, id: u64, at: u64, later: bool) -> Result<bool, i64> {
 pub fn getevents(tf: &mut TrapFrame, id: u64, min: i64, max: i64, out: u64, timeout: u64) -> i64 {
     if min < 0 || max < 0 || min > max { return EINVAL; }
     look(id);
-    let mut files = Vec::new();
+    let ns = match timespec_ns(timeout) { Ok(ns) => ns, Err(e) => return e };
+    let find = |g: &mut Vec<Ctx>| g.iter().position(|c| c.space == mine() && c.id == id);
+    let there = { let mut g = ALL.lock(); let Some(k) = find(&mut g) else { return EINVAL }; g[k].done.len() as i64 };
+    // fewer than asked for: until others submit, or a file is ready
+    if there < min { if let Ok(dl) = wait_deadline(ns) {
+        let mut g = ALL.lock();
+        let Some(k) = find(&mut g) else { return EINVAL };
+        if (g[k].done.len() as i64) < min {
+            ring(&g[k].bell, false);
+            let mut files: Vec<_> = g[k].polls.iter().map(|p| (p.f.clone(), p.want)).collect(); files.push((g[k].bell.clone(), file::POLLIN));
+            drop(g);
+            proc::block_current(tf, Block::Files(files, dl));
+            return 0;
+        }
+    } }
     let l: Vec<[u64; 4]> = {
         let mut g = ALL.lock();
-        let Some(c) = g.iter_mut().find(|c| c.space == mine() && c.id == id) else { return EINVAL };
-        // (nothing is under way: waiting for more makes sense only when
-        // another thread submits)
-        if c.done.is_empty() { files = c.polls.iter().map(|p| (p.f.clone(), p.want)).collect(); Vec::new() } else { let n = c.done.len().min(max as usize); c.done.drain(..n).collect() }
+        let Some(k) = find(&mut g) else { return EINVAL };
+        let n = g[k].done.len().min(max as usize); g[k].done.drain(..n).collect()
     };
     for (i, e) in l.iter().enumerate() {
         let mut b = [0u8; 32];
         for k in 0..4 { b[k * 8..k * 8 + 8].copy_from_slice(&e[k].to_le_bytes()); }
         if let Err(e) = put_bytes(out + i as u64 * 32, &b) { return e; }
     }
-    if !l.is_empty() || min == 0 { return l.len() as i64; }
-    let ns = match timespec_ns(timeout) { Ok(ns) => ns, Err(e) => return e };
-    match wait_deadline(ns) { Ok(dl) if !files.is_empty() => { proc::block_current(tf, Block::Files(files, dl)); 0 } Ok(dl) => { proc::block_current(tf, Block::Seq(&DONE, DONE.load(Relaxed), dl)); 0 } Err(()) => 0 }
+    l.len() as i64
 }
