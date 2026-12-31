@@ -56,7 +56,7 @@ pub fn parse_sockaddr(b: &[u8]) -> Result<SockAddr, i64> {
     let fam = u16::from_le_bytes([b[0], b[1]]);
     match fam {
         AF_INET => {
-            if b.len() < 8 { return Err(-22); }
+            if b.len() < 16 { return Err(-22); }
             Ok(SockAddr { ip: IpAddr::V4([b[4], b[5], b[6], b[7]]), port: u16::from_be_bytes([b[2], b[3]]) })
         }
         AF_INET6 => {

@@ -11,6 +11,7 @@
 //! tgid, gettid() the task id, like Linux.
 pub mod elf;
 pub mod cred;
+pub mod coredump;
 pub mod ns;
 pub mod signal;
 pub mod timers;
@@ -140,6 +141,8 @@ pub struct Process {
     pub iopl: u8,
     /// RDTSC is a fault (PR_SET_TSC)
     pub no_tsc: bool,
+    /// debug registers its tracer set
+    pub dbg: Option<Box<[u64; 8]>>,
     /// PR_SET_THP_DISABLE
     pub no_huge: bool,
     /// setfsuid, setfsgid: who it is for files, if not the effective ids
@@ -234,6 +237,8 @@ pub struct Process {
     /// prctl: signal when the parent dies, dumpable, adopter of orphans
     pub pdeath: u32,
     pub dumpable: u32,
+    /// what of its memory a core dump has (/proc/PID/coredump_filter)
+    pub dump_filter: u32,
     /// the user namespace the program was started in
     pub exec_ns: cred::UserNsRef,
     /// /proc/PID/oom_score_adj, and the least value it may get back to
@@ -442,10 +447,10 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         pid, tgid: pid, ppid: 0, pgid: pid, sid: pid, uid: 0, ruid: 0, suid: 0, gid: 0, rgid: 0, groups: Vec::new(),
         name: String::from(name), exe: String::new(), cmdline: Vec::new(),
         state: State::Ready, gate: Mutex::new(Gate::default()), kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), view: None, cwd_at: None, exe_at: None, cwd_in: None, exe_in: None,
-        umask: 0o022, nofile: (DEF_FDS, 65536), start_ms: pit::uptime_ms(), cpu_us: 0, cpu_rest: 0, child_us: 0, dead_us: 0, own: Used::default(), dead: Used::default(), kids: Used::default(), execed: false, ioprio: 0, ports: None, iopl: 0, no_tsc: false, no_huge: false, fs_ids: None, deadline_job: None, stop: 0, report: 0, done: None, robust: 0, args_at: (0, 0, 0), aux_at: (0, 0), trace: None, fs_group: 0, pidfd: None, nice: 0, policy: 0, rtprio: 0, plain_heirs: false, cpus: !0, persona: 0, limits: LIMITS, seccomp: None, sud: None, deadline: 0, by_clock: 0, waited: false, rem: 0, slack: (50_000, 50_000), opening: None,
+        umask: 0o022, nofile: (DEF_FDS, 65536), start_ms: pit::uptime_ms(), cpu_us: 0, cpu_rest: 0, child_us: 0, dead_us: 0, own: Used::default(), dead: Used::default(), kids: Used::default(), execed: false, ioprio: 0, ports: None, iopl: 0, dbg: None, no_tsc: false, no_huge: false, fs_ids: None, deadline_job: None, stop: 0, report: 0, done: None, robust: 0, args_at: (0, 0, 0), aux_at: (0, 0), trace: None, fs_group: 0, pidfd: None, nice: 0, policy: 0, rtprio: 0, plain_heirs: false, cpus: !0, persona: 0, limits: LIMITS, seccomp: None, sud: None, deadline: 0, by_clock: 0, waited: false, rem: 0, slack: (50_000, 50_000), opening: None,
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: 0, saving: (0, 0, 0), keys: Default::default(), uring: Default::default(), interrupted: false,
         autoreap: false, exit_signal: 17, vfork_parent: 0, on_cpu: 0, home: AtomicU32::new(0), vrun: AtomicU64::new(0), woken: AtomicBool::new(false), c32: Compat::default(),
-        cred: cred::Cred::root(), userns: None, ns: ns::Set::default(), cgroup: 0, numbers: ns::Numbers::none(), pdeath: 0, dumpable: 1, exec_ns: None, oom_adj: 0, oom_min: 0, subreaper: false,
+        cred: cred::Cred::root(), userns: None, ns: ns::Set::default(), cgroup: 0, numbers: ns::Numbers::none(), pdeath: 0, dumpable: 1, dump_filter: coredump::FILTER, exec_ns: None, oom_adj: 0, oom_min: 0, subreaper: false,
         kthread: false, kctx: false, kill: None, bsd: crate::compat::bsd::Task::none(),
     }
 }
@@ -466,6 +471,17 @@ pub fn init() {
 /// Spawn the first user process (PID 1) from a path in the VFS.
 pub fn spawn_init(path: &str, args: &[&str]) -> Result<u32, i64> {
     crate::fs::mount::boot();
+    start(path, args, None)
+}
+
+/// A program the kernel itself wants to run, as root and outside of every
+/// namespace, with `input` to read from. Nobody waits for it.
+pub fn helper(path: &str, args: &[&str], input: Option<crate::fs::file::FileRef>) -> Result<u32, i64> {
+    let null = || crate::fs::vfs::lookup("/dev/null", true).map(|n| crate::fs::file::open_node(n, String::from("/dev/null"), 2)).unwrap_or_else(|_| crate::fs::file::console());
+    start(path, args, Some(input.unwrap_or_else(null)))
+}
+
+fn start(path: &str, args: &[&str], input: Option<crate::fs::file::FileRef>) -> Result<u32, i64> {
     let read = |p: &str| crate::fs::vfs::lookup(p, true).map_err(|_| -2i64).and_then(|n| elf::Prog::of(&n, p));
     let data = read(path)?;
     let space = AddressSpace::new().ok_or(-12i64)?;
@@ -480,7 +496,8 @@ pub fn spawn_init(path: &str, args: &[&str]) -> Result<u32, i64> {
     let con = crate::fs::file::console();
     let mut p = blank(pid, path.rsplit('/').next().unwrap_or(path), kstack, frame);
     p.space = Some(Arc::new(space));
-    p.files = Arc::new(Mutex::new(Files { fds: vec![Some(con.clone()), Some(con.clone()), Some(con)], cloexec: vec![false; 3] }));
+    if input.is_some() { p.autoreap = true; p.exit_signal = 0; }
+    p.files = Arc::new(Mutex::new(Files { fds: vec![Some(input.unwrap_or_else(|| con.clone())), Some(con.clone()), Some(con)], cloexec: vec![false; 3] }));
     p.args_at = img.args;
     p.aux_at = img.aux;
     p.c32.on = img.compat; p.c32.glibc = img.glibc;
@@ -569,17 +586,18 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         files: if flags & CLONE_FILES != 0 { parent.files.clone() } else { parent.files.lock().duplicate() },
         cwd: parent.cwd.clone(), view: parent.view.clone(), cwd_at: parent.cwd_at.clone(), exe_at: parent.exe_at.clone(), cwd_in: parent.cwd_in.clone(), exe_in: parent.exe_in.clone(), umask: parent.umask, nofile: parent.nofile,
         start_ms: pit::uptime_ms(), cpu_us: 0, cpu_rest: 0, child_us: 0, dead_us: 0, own: Used::default(), dead: Used::default(), kids: Used::default(), execed: false, ioprio: parent.ioprio, ports: parent.ports.clone(), iopl: parent.iopl, no_tsc: parent.no_tsc, no_huge: parent.no_huge, fs_ids: parent.fs_ids, deadline_job: None, stop: 0, report: 0, done: None, robust: 0, args_at: parent.args_at, aux_at: parent.aux_at, trace: None, fs_group: if flags & CLONE_FS != 0 { parent.fs_group } else { new_fs_group() }, pidfd: None, nice: if parent.plain_heirs { parent.nice.max(0) } else { parent.nice }, policy: if parent.plain_heirs { 0 } else { parent.policy }, rtprio: if parent.plain_heirs { 0 } else { parent.rtprio }, plain_heirs: false, cpus: parent.cpus, persona: parent.persona, limits: parent.limits, seccomp: parent.seccomp.clone(), sud: None, deadline: 0, by_clock: 0, waited: false, rem: 0, slack: (parent.slack.0, parent.slack.0), opening: None,
-        fpu, fs_base,
+        fpu, fs_base, dbg: None,
         sig: parent.sig.inherit(share_vm && flags & CLONE_VFORK == 0), clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 },
         futex_woken: 0, saving: (0, 0, 0), keys: parent.keys.inherit(thread), uring: Default::default(), interrupted: false, autoreap: thread,
         exit_signal: if thread { 0 } else { (flags & 0xff) as u32 },
         vfork_parent: if flags & CLONE_VFORK != 0 { parent.pid } else { 0 },
         on_cpu: 0, home: AtomicU32::new(parent.home.load(Ordering::Relaxed)), vrun: AtomicU64::new(0), woken: AtomicBool::new(false), c32,
-        cred: parent.cred, userns: parent.userns.clone(), ns: parent.ns.clone(), cgroup: parent.cgroup, numbers, pdeath: 0, dumpable: parent.dumpable, exec_ns: parent.exec_ns.clone(), oom_adj: parent.oom_adj, oom_min: parent.oom_min, subreaper: thread && parent.subreaper,
+        cred: parent.cred, userns: parent.userns.clone(), ns: parent.ns.clone(), cgroup: parent.cgroup, numbers, pdeath: 0, dumpable: parent.dumpable, dump_filter: parent.dump_filter, exec_ns: parent.exec_ns.clone(), oom_adj: parent.oom_adj, oom_min: parent.oom_min, subreaper: thread && parent.subreaper,
         kthread: false, kctx: false, kill: None, bsd: crate::compat::bsd::Task::none(),
     };
     if let Some(s) = spaces { s.enter(&mut child); }
     (child.ns.pid, child.ns.kids) = (birth, None);
+    if !share_vm && child.ns.time_born() { if let Some(s) = &child.space { crate::vdso::suit(s, child.ns.time.is_some()); } }
     let child_space = child.space.clone();
     let parent_space = parent.space.clone();
     let parent_tgid = parent.tgid;
@@ -1157,13 +1175,13 @@ fn runnable(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
 
 /// A signal has ended the sleep of the current task: tell it how much was left
 /// (nanosleep). On its way back to the program, no lock held.
-pub fn rest_of_sleep() {
+pub fn rest_of_sleep() -> bool {
     let (at, dl, space, narrow) = with_current(|p| (core::mem::take(&mut p.rem), p.deadline, p.space.clone(), p.c32.on));
-    let (Some(space), true) = (space, at != 0 && dl != 0) else { return };
+    let (Some(space), true) = (space, at != 0 && dl != 0) else { return true };
     let left = dl.saturating_sub(pit::uptime_ns());
     let t = [left / 1_000_000_000, left % 1_000_000_000];
-    if narrow && at >> 63 != 0 { let mut b = [0u8; 8]; for i in 0..2 { b[i * 4..i * 4 + 4].copy_from_slice(&(t[i].min(i32::MAX as u64) as u32).to_le_bytes()); } space.write(at << 1 >> 1, &b); }
-    else { let mut b = [0u8; 16]; for i in 0..2 { b[i * 8..i * 8 + 8].copy_from_slice(&t[i].to_le_bytes()); } space.write(at, &b); }
+    if narrow && at >> 63 != 0 { let mut b = [0u8; 8]; for i in 0..2 { b[i * 4..i * 4 + 4].copy_from_slice(&(t[i].min(i32::MAX as u64) as u32).to_le_bytes()); } space.write(at << 1 >> 1, &b) }
+    else { let mut b = [0u8; 16]; for i in 0..2 { b[i * 8..i * 8 + 8].copy_from_slice(&t[i].to_le_bytes()); } space.write(at, &b) }
 }
 
 /// Block the current task; the syscall will be restarted.
@@ -1462,6 +1480,7 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
     gdt::load_gs(p.c32.gs, p.c32.gs_base);
     gdt::load_ds_es(p.c32.ds, p.c32.es);
     crate::arch::cpu::allow_tsc(!p.no_tsc);
+    crate::arch::cpu::set_debug(p.dbg.as_deref());
     let f = p.frame as *mut TrapFrame;
     // (in the middle of a call: its time in the kernel goes on)
     c.sys_from = if p.kthread || unsafe { (*f).from_user() } { 0 } else { crate::arch::cpu::rdtsc() };

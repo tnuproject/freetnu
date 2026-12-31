@@ -21,6 +21,8 @@ pub struct Timer {
     pub tgid: u32,
     pub id: i32,
     pub clock: Clock,
+    /// CLOCK_BOOTTIME, not CLOCK_MONOTONIC
+    pub boot: bool,
     /// 0: none (SIGEV_NONE)
     pub sig: u32,
     /// the thread that gets it, 0: the process
@@ -71,7 +73,7 @@ pub fn create(mut t: Timer) -> i64 {
 pub fn cpu_limit(tgid: u32, soft: u64, hard: u64) {
     delete(tgid, LIMIT);
     if soft == u64::MAX && hard == u64::MAX { return; }
-    create(Timer { tgid, id: LIMIT, clock: Clock::Cpu, sig: 24, tid: 0, value: hard, next: 0, by: Clock::Cpu, interval: 0, missed: 0, overrun: 0 });
+    create(Timer { tgid, id: LIMIT, clock: Clock::Cpu, boot: false, sig: 24, tid: 0, value: hard, next: 0, by: Clock::Cpu, interval: 0, missed: 0, overrun: 0 });
     set(tgid, LIMIT, soft.min(hard).clamp(1, u64::MAX / 4_000_000_000) * 1_000_000_000, 1_000_000_000, true);
 }
 
@@ -103,6 +105,8 @@ pub fn get(tgid: u32, id: i32) -> Option<(u64, u64)> {
 pub fn set(tgid: u32, id: i32, first: u64, interval: u64, abs: bool) -> bool {
     let Some(clock) = TIMERS.lock().iter().find(|t| t.tgid == tgid && t.id == id).map(|t| t.clock) else { return false };
     let by = if !abs && clock == Clock::Wall { Clock::Uptime } else { clock };
+    let boot = with(tgid, id, |t| t.boot).unwrap_or(false);
+    let first = if first != 0 && abs && by == Clock::Uptime { super::ns::time_real(first, boot).saturating_sub(if boot { crate::time::slept_us() * 1000 } else { 0 }).max(1) } else { first };
     let at = if first == 0 { 0 } else if abs { first } else { now(by, tgid) + first };
     with(tgid, id, |t| { t.next = at; t.by = by; t.interval = interval; t.missed = 0; });
     true

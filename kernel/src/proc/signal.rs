@@ -332,12 +332,13 @@ pub fn fault_signal(sig: u32, addr: u64, code: i32) -> bool {
 /// handler if it has one, else the end of the process.
 pub fn bad_frame() {
     if fault_signal(SIGSEGV, 0, SI_KERNEL) { return; }
+    let dumped = super::coredump::dump(&Info { sig: SIGSEGV, errno: 0, code: SI_KERNEL, f: [0; 4] });
     let mut procs = PROCS.lock();
     let pid = super::current_pid();
     let Some(p) = procs.get(&pid) else { return };
     let tgid = p.tgid;
     crate::klog!("{}[{}]: bad frame in sigreturn - killed", p.name, pid);
-    exit_group_locked(&mut procs, tgid, SIGSEGV as i32 | 0x80);
+    exit_group_locked(&mut procs, tgid, SIGSEGV as i32 | (dumped as i32) << 7);
 }
 
 /// Deliver one pending signal to the current task if it is about to return
@@ -437,7 +438,8 @@ fn next(tf: &mut TrapFrame) -> Next {
                     if sig == SIGSEGV || d == Default::Core && sig != 3 && sig != 6 {
                         crate::klog!("{}[{}]: terminated by signal {}", name, pid, sig);
                     }
-                    let st = sig as i32 | if d == Default::Core { 0x80 } else { 0 };
+                    let mut st = sig as i32;
+                    if d == Default::Core { drop(procs); if super::coredump::dump(&info) { st |= 0x80; } procs = PROCS.lock(); }
                     exit_group_locked(&mut procs, tgid, st);
                     return Next::Stay;
                 }

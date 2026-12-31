@@ -336,7 +336,8 @@ fn request_key(ty: u64, desc: u64, info: u64, dest: i32) -> Result<i64, i64> {
         Err(EAGAIN) => {
             // nobody to ask (/sbin/request-key): that there is none is remembered for a minute
             let d = match dest { Some(d) => d, None => usual_dest()? }; let (uid, gid) = creds();
-            let k = Key::make(kind, &desc, uid, gid, (VIEW | SEARCH | LINK | SETATTR) << POS | VIEW << USR, Data::None, false)?;
+            let perm = (VIEW | SEARCH | LINK | SETATTR | if kind.reads() { READ } else { 0 } | if kind == Type::Ring || kind.updates() { WRITE } else { 0 }) << POS | VIEW << USR;
+            let k = Key::make(kind, &desc, uid, gid, perm, Data::None, false)?;
             { let mut i = k.inner.lock(); i.no = ENOKEY; i.end = now() + 60_000; } d.link(&k)?; Err(ENOKEY)
         }
         Err(e) => Err(e),

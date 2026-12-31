@@ -5,6 +5,7 @@ use crate::fs::file::{self, EventFd, FileKind, O_ACCMODE, O_APPEND, O_CLOEXEC, O
 use super::path::{at_fd, fd_check_rw, set_cwd};
 use super::process::wait_mask;
 use crate::fs::{fuse, mount, notify};
+use crate::tty;
 use core::sync::atomic::Ordering::Relaxed;
 use crate::fs::vfs::{Device, Kind, Node};
 use crate::proc::cred::{self, real_id, CAP_CHOWN, CAP_DAC_OVERRIDE, CAP_FOWNER, CAP_FSETID};
@@ -34,9 +35,12 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         207 => super::aio::destroy(a),
         208 => super::aio::getevents(tf, a, b as i64, c as i64, d, e),
         209 => super::aio::submit(tf, a, b as i64, c),
-        210 => EINVAL, // io_cancel: what was submitted is done already
-        // (the signal mask is not looked at: this does not wait for signals)
-        333 => super::aio::getevents(tf, a, b as i64, c as i64, d, e),
+        210 => super::aio::cancel(a, b, c),
+        333 => {
+            let [mask, size]: [u64; 2] = if f == 0 { [0; 2] } else { match get(f) { Ok(x) => x, Err(e) => return e } };
+            if let Err(e) = wait_mask(mask, size) { return e; }
+            super::aio::getevents(tf, a, b as i64, c as i64, d, e)
+        }
         18 => sys_pread(tf, a, b, c, d as i64, true),
         19 => sys_readv(tf, a, b, c, -1),
         20 => sys_writev(tf, a, b, c, -1),
@@ -885,6 +889,15 @@ fn sys_prwv(tf: &mut TrapFrame, fd: u64, iov: u64, cnt: u64, off: i64, write: bo
 
 /// preadv2, pwritev2: a place (-1: the file's own) and RWF_* flags.
 fn sys_prwv2(tf: &mut TrapFrame, write: bool, fd: u64, iov: u64, cnt: u64, off: i64, flags: u32) -> i64 {
+    flagged(write, fd, off, flags, || match (off == -1, write) { (true, false) => sys_readv(tf, fd, iov, cnt, -1), (true, true) => sys_writev(tf, fd, iov, cnt, -1), (false, w) => sys_prwv(tf, fd, iov, cnt, off, w) })
+}
+/// The same with one piece, or with a list (aio.rs).
+pub(super) fn sys_prw2(tf: &mut TrapFrame, write: bool, fd: u64, (at, len): (u64, u64), list: bool, off: i64, flags: u32) -> i64 {
+    if list { return sys_prwv2(tf, write, fd, at, len, off, flags); }
+    flagged(write, fd, off, flags, || match (off == -1, write) { (true, false) => sys_read(tf, fd, at, len), (true, true) => sys_write(tf, fd, at, len), (false, w) => sys_pread(tf, fd, at, len, off, w) })
+}
+/// Read or write under RWF_*.
+fn flagged(write: bool, fd: u64, off: i64, flags: u32, go: impl FnOnce() -> i64) -> i64 {
     const DSYNC: u32 = 2; const SYNC: u32 = 4; const NOWAIT: u32 = 8; const APPEND: u32 = 0x10; const NOAPPEND: u32 = 0x20;
     // (HIPRI and DONTCACHE are advice)
     if flags & !(1 | DSYNC | SYNC | NOWAIT | APPEND | NOAPPEND | 0x80) != 0 || flags & (APPEND | NOAPPEND) == APPEND | NOAPPEND { return ENOTSUP; }
@@ -895,7 +908,7 @@ fn sys_prwv2(tf: &mut TrapFrame, write: bool, fd: u64, iov: u64, cnt: u64, off: 
     let was = f.lock().flags;
     let now = was & !if flags & NOAPPEND != 0 { O_APPEND } else { 0 } | if flags & APPEND != 0 { O_APPEND } else { 0 } | if flags & NOWAIT != 0 { O_NONBLOCK } else { 0 };
     f.lock().flags = now;
-    let r = match (off == -1, write) { (true, false) => sys_readv(tf, fd, iov, cnt, -1), (true, true) => sys_writev(tf, fd, iov, cnt, -1), (false, w) => sys_prwv(tf, fd, iov, cnt, off, w) };
+    let r = go();
     f.lock().flags = was;
     if write && r > 0 && flags & (DSYNC | SYNC) != 0 {
         if let Some(n) = file::node_of(&f) { if n.inner.lock().on_disk { let _ = crate::fs::diskroot::sync_node(&n); } }
@@ -1208,7 +1221,7 @@ fn sys_sync(tf: &mut TrapFrame) -> i64 {
     crate::fs::persist::sync(false)
 }
 
-fn sys_fsync(tf: &mut TrapFrame, f: &file::FileRef) -> i64 {
+pub(super) fn sys_fsync(tf: &mut TrapFrame, f: &file::FileRef) -> i64 {
     let Some(n) = file::node_of(f) else { return EINVAL }; // a pipe, a socket
     if matches!(&n.inner.lock().kind, Kind::Dev(d) if !matches!(d, vfs::Device::Blk(_))) { return EINVAL; }
     let (vol, on_disk, blk) = { let g = n.inner.lock(); (g.vol, g.on_disk, match &g.kind { Kind::Dev(vfs::Device::Blk(b)) => Some(*b as usize), _ => None }) };
@@ -1449,6 +1462,8 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
     if let Some(s) = sock {
         if req == 0x541B { return match put(arg, crate::net::socket::pending_bytes(&s) as i32) { Ok(()) => 0, Err(e) => e }; }
         if req == 0x5411 { return match put(arg, crate::net::socket::unsent_bytes(&s) as i32) { Ok(()) => 0, Err(e) => e }; }
+        // SIOCATMARK: of streams only
+        if req == 0x8905 { return if crate::net::socket::is_stream(&s) { put(arg, 0i32).map_or_else(|e| e, |_| 0) } else { ENOTTY }; }
         if req == 0x8912 { // SIOCGIFCONF
             let conf: [u64; 2] = match get(arg) { Ok(c) => c, Err(e) => return e };
             let len = conf[0] as i32 as usize;
@@ -1595,15 +1610,25 @@ fn bg(tf: &mut TrapFrame, sid: u32, fg: u32) -> Result<(), i64> {
     }
 }
 
+/// TCGETA, TCGETS2.
+fn put_termios(t: tty::Termios, req: u32, arg: u64) -> Result<i64, i64> {
+    if req == 0x5405 { put_bytes(arg, &tty::old_form(&t)) } else { put(arg, tty::with_speed(&t)) }.map(|_| 0)
+}
+/// TCSETA, TCSETAW, TCSETAF and TCSETS2, ..: what is to be set; the last of them drops the input.
+fn get_termios(was: tty::Termios, req: u32, arg: u64) -> Result<(tty::Termios, bool), i64> {
+    if req < 0x5409 { get::<[u8; 18]>(arg).map(|b| (tty::from_old(was, &b), req == 0x5408)) } else { get::<[u32; 11]>(arg).map(|b| (tty::from_speed(&b), req == 0x402c_542d)) }
+}
+
 fn tty_ioctl(tf: &mut TrapFrame, n: usize, req: u32, arg: u64) -> i64 {
-    use crate::tty;
     let r = match req {
+        0x5405 | 0x802c_542a => put_termios(tty::termios(n), req, arg),
+        0x5406..=0x5408 | 0x402c_542b..=0x402c_542d => bg(tf, tty::sid_of(n), tty::fg(n)).and_then(|_| get_termios(tty::termios(n), req, arg)).map(|(t, f)| { tty::set_termios(n, t, f); 0 }),
         0x5401 => { let t = tty::termios(n); put(arg, t).map(|_| 0) }
         0x5402 | 0x5403 | 0x5404 => bg(tf, tty::sid_of(n), tty::fg(n)).and_then(|_| get::<tty::Termios>(arg)).map(|t| { tty::set_termios(n, t, req == 0x5404); 0 }),
         0x540F => put(arg, proc::ns::show(tty::fg(n)) as i32).map(|_| 0),
         0x5410 => bg(tf, tty::sid_of(n), tty::fg(n)).and_then(|_| get::<i32>(arg)).and_then(|g| if g <= 0 { Err(EINVAL) } else { tty::set_fg(n, proc::ns::real(g as u32)); Ok(0) }),
-        0x5413 => { let (rows, cols) = tty::winsize(n); put(arg, [rows, cols, 0u16, 0u16]).map(|_| 0) }
-        0x5414 => get::<[u16; 4]>(arg).map(|w| { tty::set_winsize(n, w[0], w[1]); 0 }),
+        0x5413 => { let ((rows, cols), (x, y)) = (tty::winsize(n), tty::pixels(n)); put(arg, [rows, cols, x, y]).map(|_| 0) }
+        0x5414 => get::<[u16; 4]>(arg).map(|w| { tty::set_winsize(n, w[0], w[1]); tty::set_pixels(n, w[2], w[3]); 0 }),
         0x541B => put(arg, tty::available(n) as i32).map(|_| 0),
         0x540B => { if arg != 1 { tty::flush_input(n); } Ok(0) } // TCFLSH
         0x540E => { let (sid, pg) = proc::with_current(|p| (p.sid, p.pgid)); tty::set_ctty(n, sid, pg); Ok(0) } // TIOCSCTTY
@@ -1635,12 +1660,14 @@ fn tty_ioctl(tf: &mut TrapFrame, n: usize, req: u32, arg: u64) -> i64 {
 fn pty_ioctl(tf: &mut TrapFrame, i: u16, master: bool, req: u32, arg: u64) -> i64 {
     use crate::pty;
     let r = match req {
+        0x5405 | 0x802c_542a => put_termios(pty::termios(i), req, arg),
+        0x5406..=0x5408 | 0x402c_542b..=0x402c_542d => (if master { Ok(()) } else { bg(tf, pty::sid(i), pty::fg(i)) }).and_then(|_| get_termios(pty::termios(i), req, arg)).map(|(t, f)| { pty::set_termios(i, t, f); 0 }),
         0x5401 => put(arg, pty::termios(i)).map(|_| 0),
         0x5402 | 0x5403 | 0x5404 => (if master { Ok(()) } else { bg(tf, pty::sid(i), pty::fg(i)) }).and_then(|_| get::<crate::tty::Termios>(arg)).map(|t| { pty::set_termios(i, t, req == 0x5404); 0 }),
         0x540F => put(arg, proc::ns::show(pty::fg(i)) as i32).map(|_| 0),                        // TIOCGPGRP
         0x5410 => (if master { Ok(()) } else { bg(tf, pty::sid(i), pty::fg(i)) }).and_then(|_| get::<i32>(arg)).and_then(|g| if g <= 0 { Err(EINVAL) } else { pty::set_fg(i, proc::ns::real(g as u32)); Ok(0) }),       // TIOCSPGRP
-        0x5413 => { let (r, c) = pty::winsize(i); put(arg, [r, c, 0u16, 0u16]).map(|_| 0) }
-        0x5414 => get::<[u16; 4]>(arg).map(|w| { pty::set_winsize(i, w[0], w[1]); 0 }),
+        0x5413 => { let ((r, c), (x, y)) = (pty::winsize(i), pty::pixels(i)); put(arg, [r, c, x, y]).map(|_| 0) }
+        0x5414 => get::<[u16; 4]>(arg).map(|w| { pty::set_pixels(i, w[2], w[3]); pty::set_winsize(i, w[0], w[1]); 0 }),
         0x541B => put(arg, pty::input_pending(i, master) as i32).map(|_| 0),      // FIONREAD
         0x540B => { pty::flush(i, arg != 1, arg != 0); Ok(0) }                     // TCFLSH
         0x540E => { let (sid, pg) = proc::with_current(|p| (p.sid, p.pgid)); pty::set_ctty(i, sid, pg); Ok(0) } // TIOCSCTTY

@@ -55,7 +55,7 @@ fn clone3(tf: &mut TrapFrame, args: u64, size: u64) -> i64 {
     const CLEAR_SIGHAND: u64 = 1 << 32;
     const INTO_CGROUP: u64 = 1 << 33;
     let [flags, pidfd, child, parent, sig, stack, stack_size, tls, set_tid, set_tids, group] = match words::<11>(args, size, 64) { Ok(w) => w, Err(e) => return e };
-    if flags & !(0xffff_ffff | CLEAR_SIGHAND | INTO_CGROUP) != 0 || flags & (0xff | DETACHED) != 0 || sig > 64 { return EINVAL; }
+    if flags & !(0xffff_ffff | CLEAR_SIGHAND | INTO_CGROUP) != 0 || flags & (0x7f | DETACHED) != 0 || sig > 64 { return EINVAL; }
     if flags & CLEAR_SIGHAND != 0 && flags & proc::CLONE_SIGHAND != 0 { return EINVAL; }
     if flags & (proc::CLONE_THREAD | proc::CLONE_PARENT) != 0 && sig != 0 { return EINVAL; }
     if (stack == 0) != (stack_size == 0) || stack != 0 && !crate::mm::paging::user_range(stack, stack_size) { return EINVAL; }
@@ -69,7 +69,7 @@ fn clone3(tf: &mut TrapFrame, args: u64, size: u64) -> i64 {
         match node.as_ref().and_then(crate::cgroup::group_of) { Some(id) => Some(id), None => return EBADF }
     } else { None };
     if let Some(id) = into { let r = crate::cgroup::may_enter(id); if r < 0 { return r; } }
-    let r = super::process::clone_with(tf, flags & 0xffff_ffff & !PIDFD | sig, if stack != 0 { stack + stack_size } else { 0 }, parent, child, tls, if flags & PIDFD != 0 { pidfd } else { 0 });
+    let r = super::process::clone_with(tf, flags & 0xffff_ff00 & !PIDFD | if flags & proc::ns::NEWTIME_USER != 0 { proc::ns::NEWTIME } else { 0 } | sig, if stack != 0 { stack + stack_size } else { 0 }, parent, child, tls, if flags & PIDFD != 0 { pidfd } else { 0 });
     if r > 0 && (into.is_some() || flags & CLEAR_SIGHAND != 0) {
         let mut procs = proc::PROCS.lock();
         if let Some(p) = procs.get_mut(&(r as u32)) {

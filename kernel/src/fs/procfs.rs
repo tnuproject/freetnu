@@ -133,6 +133,8 @@ pub fn dynamic(name: &str, space: u64) -> Option<alloc::sync::Arc<Node>> {
         add("smaps_rollup", Kind::Proc(ProcFile::PidSmaps(pid, true)), 0o400);
         add("mounts", Kind::Proc(ProcFile::PidMounts(pid)), 0o444);
         add("mountinfo", Kind::Proc(ProcFile::PidMountinfo(pid)), 0o444);
+        add("coredump_filter", Kind::Proc(ProcFile::PidDump(pid)), 0o644);
+        add("timens_offsets", Kind::Proc(ProcFile::PidTimes(pid)), 0o644);
         add("uid_map", Kind::Proc(ProcFile::PidUidMap(pid)), 0o644);
         add("gid_map", Kind::Proc(ProcFile::PidGidMap(pid)), 0o644);
         add("setgroups", Kind::Proc(ProcFile::PidSetgroups(pid)), 0o644);
@@ -160,7 +162,7 @@ pub fn dynamic(name: &str, space: u64) -> Option<alloc::sync::Arc<Node>> {
 fn ns_dir(spaces: impl IntoIterator<Item = (&'static str, u64)>, uid: u32, gid: u32) -> alloc::sync::Arc<Node> {
     let ns = Node::new_dir(0o511, uid, gid);
     if let Kind::Dir(nm) = &mut ns.inner.lock().kind {
-        for (n, id) in spaces { nm.insert(String::from(n), Node::new(Kind::Symlink(format!("{}:[{}]", if n == "pid_for_children" { "pid" } else { n }, id)), 0o777, uid, gid)); }
+        for (n, id) in spaces { nm.insert(String::from(n), Node::new(Kind::Symlink(format!("{}:[{}]", n.trim_end_matches("_for_children"), id)), 0o777, uid, gid)); }
     }
     ns
 }
@@ -340,7 +342,7 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
             let _ = writeln!(s, "KernelHeapUsed:{:>9} kB", hu / 1024);
         }
         ProcFile::Uptime => {
-            let us = crate::arch::pit::uptime_us();
+            let us = crate::arch::pit::uptime_us().saturating_add_signed(crate::proc::ns::time_off(true) / 1000);
             let idle: u64 = (0..crate::arch::smp::count()).map(crate::arch::smp::idle_ticks).sum();
             let _ = writeln!(s, "{}.{:02} {}.{:02}", us / 1_000_000, (us / 10_000) % 100, idle / 1000, idle / 10 % 100);
         }
@@ -377,6 +379,8 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
         ProcFile::PidMounts(pid) => if let Some(v) = view_of(pid) { super::mount::proc_mounts(v.as_deref(), &mut s) },
         ProcFile::Mounts => if let Some(v) = view_of(crate::proc::current_pid()) { super::mount::proc_mounts(v.as_deref(), &mut s) },
         ProcFile::PidStack(pid) => stacks(pid, &mut s),
+        ProcFile::PidDump(pid) => { let v = crate::proc::PROCS.lock().get(&pid).map_or(0, |p| p.dump_filter); let _ = writeln!(s, "{:08x}", v); }
+        ProcFile::PidTimes(pid) => crate::proc::ns::show_offsets(pid, &mut s),
         ProcFile::PidUidMap(pid) => crate::proc::cred::show_map(pid, false, &mut s),
         ProcFile::PidGidMap(pid) => crate::proc::cred::show_map(pid, true, &mut s),
         ProcFile::PidSetgroups(pid) => {

@@ -84,7 +84,7 @@ fn timerfd_settime(fd: u64, flags: u32, new: u64, old: u64) -> i64 {
     g.cancelled = false;
     g.next = if value == 0 { 0 } else if g.abs {
         // the value is on the timer's clock
-        let clock_now = match g.clock { 1 => crate::time::now_ns(), 2 => now + crate::time::slept_us() * 1000, _ => now };
+        let clock_now = match g.clock { 1 => crate::time::now_ns(), 2 => (now + crate::time::slept_us() * 1000).saturating_add_signed(proc::ns::time_off(true)), _ => now.saturating_add_signed(proc::ns::time_off(false)) };
         // (a time that is over: how often it has run out since counts)
         if value >= clock_now { now + (value - clock_now) } else { now.saturating_sub(clock_now - value).max(1) }
     } else { now + value };

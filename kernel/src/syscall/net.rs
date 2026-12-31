@@ -17,12 +17,13 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         46 => sys_sendmsg(tf, a, b, c as u32),
         47 => sys_recvmsg(tf, a, b, c as u32),
         48 => with_sock(a, |s| socket::shutdown(&s, b as u32)),
-        49 => with_sock(a, |s| match uslice(b, (c as usize).min(128)) { Ok(sa) => socket::bind(&s, sa, net_uid(CAP_NET_BIND_SERVICE)), Err(e) => e }),
+        49 => with_sock(a, |s| match addr_arg(b, c) { Ok(sa) => socket::bind(&s, &sa, net_uid(CAP_NET_BIND_SERVICE)), Err(e) => e }),
         50 => with_sock(a, |s| socket::listen(&s, b as i32)),
         51 | 52 => with_sock(a, |s| match socket::sockname(&s, n == 52) { Ok(v) => write_addr(&v, b, c), Err(e) => e }),
         53 => sys_socketpair(a as u16, b as u32, c as u32, d),
-        54 => with_sock(a, |s| match uslice(d, (e as usize).min(256)) { Ok(v) => socket::setsockopt(&s, b as i32, c as i32, v), Err(e) => e }),
-        55 => with_sock(a, |s| match socket::getsockopt(&s, b as i32, c as i32) { Ok(v) => write_opt(&v, d, e), Err(e) => e }),
+        54 if (e as i32) < 0 => EINVAL,
+        54 => with_sock(a, |s| match uslice(d, (e as u32 as usize).min(256)) { Ok(v) => socket::setsockopt(&s, b as i32, c as i32, v), Err(e) => e }),
+        55 => with_sock(a, |s| match get::<i32>(e) { Ok(l) if l < 0 => EINVAL, Ok(_) => match socket::getsockopt(&s, b as i32, c as i32) { Ok(v) => write_opt(&v, d, e), Err(e) => e }, Err(e) => e }),
         299 => match timespec_ns(e) { Ok(_) => sys_recvmmsg(tf, a, b, c as u32, d as u32), Err(e) => e },
         307 => sys_sendmmsg(tf, a, b, c as u32, d as u32),
         _ => ENOSYS,
@@ -39,11 +40,17 @@ fn with_sock(fd: u64, op: impl FnOnce(SocketRef) -> i64) -> i64 {
     match sock_of(fd) { Ok((_, s)) => op(s), Err(e) => e }
 }
 
+/// The address a program gives.
+fn addr_arg(ptr: u64, len: u64) -> Result<alloc::vec::Vec<u8>, i64> {
+    if len as u32 > 128 { return Err(EINVAL); }
+    uslice(ptr, len as u32 as usize).map(|v| v.to_vec())
+}
+
 fn write_addr(v: &[u8], ptr: u64, lenp: u64) -> i64 {
-    if ptr == 0 || lenp == 0 { return 0; }
-    let len: u32 = match get(lenp) { Ok(l) => l, Err(e) => return e };
+    let len: i32 = match get(lenp) { Ok(l) => l, Err(e) => return e };
+    if len < 0 { return EINVAL; }
     let k = v.len().min(len as usize);
-    if let Err(e) = put_bytes(ptr, &v[..k]) { return e; }
+    if k > 0 { if let Err(e) = put_bytes(ptr, &v[..k]) { return e; } }
     match put(lenp, v.len() as u32) { Ok(()) => 0, Err(e) => e }
 }
 
@@ -75,10 +82,14 @@ fn sys_socket(domain: u16, ty: u32, proto: u32) -> i64 {
     match socket::create(domain, ty, proto, &sock_creds()) { Ok(s) => new_sock_fd(s, ty), Err(e) => e }
 }
 
-fn sys_socketpair(domain: u16, ty: u32, _proto: u32, out: u64) -> i64 {
-    if domain != crate::net::addr::AF_UNIX { return -97; }
+fn sys_socketpair(domain: u16, ty: u32, proto: u32, out: u64) -> i64 {
+    if ty & !0xf & !(SOCK_NONBLOCK | SOCK_CLOEXEC) != 0 { return EINVAL; }
     if let Err(e) = check(out, 8, true) { return e; }
     let c = sock_creds();
+    // (what cannot be made at all says so first)
+    if let Err(e) = socket::create(domain, ty, proto, &c) { return e; }
+    if domain != crate::net::addr::AF_UNIX { return EOPNOTSUPP; }
+    let ty = if ty & 0xf == 3 { ty & !0xf | 2 } else { ty };
     let (a, b) = crate::net::with(|n| crate::net::unix::socketpair(n, ty & 0xf, c.uid, c.pid, c.gid));
     let fa = new_sock_fd(Arc::new(SockHandle { id: a, netlink: false, ns: None }), ty);
     if fa < 0 { return fa; }
@@ -92,7 +103,7 @@ fn nonblock(f: &FileRef) -> bool { f.lock().flags & O_NONBLOCK != 0 }
 
 fn sys_connect(tf: &mut TrapFrame, fd: u64, sa: u64, len: u64) -> i64 {
     let (f, s) = match sock_of(fd) { Ok(x) => x, Err(e) => return e };
-    let addr = match uslice(sa, (len as usize).min(128)) { Ok(v) => v.to_vec(), Err(e) => return e };
+    let addr = match addr_arg(sa, len) { Ok(v) => v, Err(e) => return e };
     let nb = nonblock(&f);
     match socket::connect(&s, &addr, nb) {
         Io::Done(r) => r,
@@ -112,7 +123,7 @@ fn sys_accept(tf: &mut TrapFrame, fd: u64, sa: u64, lenp: u64, flags: u32) -> i6
     match r {
         Ok(Some((ns, peer))) => {
             let nfd = new_sock_fd(ns, flags);
-            if nfd >= 0 && sa != 0 { let _ = write_addr(&peer, sa, lenp); }
+            if nfd >= 0 && sa != 0 { let r = write_addr(&peer, sa, lenp); if r < 0 { close_fd(nfd as u64); return r; } }
             nfd
         }
         Ok(None) => {
@@ -127,7 +138,7 @@ fn sys_accept(tf: &mut TrapFrame, fd: u64, sa: u64, lenp: u64, flags: u32) -> i6
 fn sys_sendto(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, flags: u32, to: u64, tolen: u64) -> i64 {
     let (f, s) = match sock_of(fd) { Ok(x) => x, Err(e) => return e };
     let data = match uslice(buf, len.min(1 << 24) as usize) { Ok(v) => v, Err(e) => return e };
-    let dst = if to != 0 { match uslice(to, (tolen as usize).min(128)) { Ok(v) => Some(v.to_vec()), Err(e) => return e } } else { None };
+    let dst = if to != 0 { match addr_arg(to, tolen) { Ok(v) => Some(v), Err(e) => return e } } else { None };
     let nb = nonblock(&f);
     let r = io_result(tf, socket::send(&s, &f, data, dst.as_deref(), flags, nb, alloc::vec::Vec::new(), None, None));
     if r == EPIPE && flags & socket::MSG_NOSIGNAL == 0 { crate::proc::signal::send(proc::current_pid(), 13); }
@@ -145,7 +156,7 @@ fn sys_recvfrom(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, flags: u32, fro
     let block_ok = flags & socket::MSG_DONTWAIT == 0 && !nb;
     match socket::recv_n(&s, &f, out, len, flags, nb) {
         Ok(r) => {
-            if from != 0 { if let Some(a) = &r.from { let _ = write_addr(a, from, fromlen); } }
+            if from != 0 { let e = write_addr(r.from.as_deref().unwrap_or(&[]), from, fromlen); if e < 0 { return e; } }
             drop(r.fds);
             r.n
         }
@@ -162,6 +173,8 @@ fn sys_sendmsg(tf: &mut TrapFrame, fd: u64, msg: u64, flags: u32) -> i64 {
     let (f, s) = match sock_of(fd) { Ok(x) => x, Err(e) => return e };
     let m = match read_msghdr(msg) { Ok(m) => m, Err(e) => return e };
     let (name, namelen, iov, iovlen, control, controllen) = (m[0], m[1] as u32, m[2], m[3], m[4], m[5]);
+    if iovlen > 1024 { return crate::net::ip::EMSGSIZE; }
+    if name != 0 && (namelen as i32) < 0 { return EINVAL; }
     // (a stream takes a part, a datagram is never that long)
     let data = match super::fs::iovecs(iov, iovlen).and_then(|v| super::fs::gather(&v)) {
         Ok((_, false)) if !socket::is_stream(&s) => return crate::net::ip::EMSGSIZE,
@@ -222,12 +235,14 @@ fn sys_recvmsg(tf: &mut TrapFrame, fd: u64, msg: u64, flags: u32) -> i64 {
     let (f, s) = match sock_of(fd) { Ok(x) => x, Err(e) => return e };
     let m = match read_msghdr(msg) { Ok(m) => m, Err(e) => return e };
     let (name, namelen, iov, iovlen, control, controllen) = (m[0], m[1] as u32, m[2], m[3], m[4], m[5]);
-    if iovlen > 1024 { return EINVAL; }
+    if iovlen > 1024 { return crate::net::ip::EMSGSIZE; }
+    if name != 0 && (namelen as i32) < 0 { return EINVAL; }
     let mut vecs = alloc::vec::Vec::new();
     let mut total = 0usize;
     for i in 0..iovlen {
         let v: [u64; 2] = match get(iov + i * 16) { Ok(v) => v, Err(e) => return e };
-        total += v[1] as usize;
+        if (v[1] as i64) < 0 { return EINVAL; }
+        total = total.saturating_add(v[1] as usize);
         vecs.push(v);
     }
     let mut buf = alloc::vec![0u8; socket::room(&s, total.min(1 << 24), flags)];

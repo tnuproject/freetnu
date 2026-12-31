@@ -107,6 +107,9 @@ fn run(p: &[Insn], d: &Data) -> u32 {
     KILL_PROCESS
 }
 
+/// The tracer is asked first: the call is made again.
+pub const HOLD: i64 = i64::MIN;
+
 /// Ask the filters of the current task about call `nr`. None: go ahead;
 /// Some: it does not happen, and this is its result.
 pub fn check(nr: u32, arch: u32, ip: u64, args: [u64; 6]) -> Option<i64> {
@@ -115,7 +118,7 @@ pub fn check(nr: u32, arch: u32, ip: u64, args: [u64; 6]) -> Option<i64> {
     d[0] = nr; d[1] = arch; d[2] = ip as u32; d[3] = (ip >> 32) as u32;
     for (i, a) in args.iter().enumerate() { d[4 + 2 * i] = *a as u32; d[5 + 2 * i] = (*a >> 32) as u32; }
     let mut verdict = ALLOW;
-    let mut log = false;
+    let (mut log, mut strict) = (false, false);
     let mut at = Some(&f);
     while let Some(x) = at {
         let r = if x.strict {
@@ -123,7 +126,7 @@ pub fn check(nr: u32, arch: u32, ip: u64, args: [u64; 6]) -> Option<i64> {
             if ok { ALLOW } else { KILL_THREAD }
         } else { run(&x.prog, &d) };
         // the strictest wins (as a signed number the smallest), the newest filter first
-        if ((r & ACTION) as i32) < (verdict & ACTION) as i32 { verdict = r; log = x.log; }
+        if ((r & ACTION) as i32) < (verdict & ACTION) as i32 { verdict = r; log = x.log; strict = x.strict; }
         at = x.prev.as_ref();
     }
     let data = (verdict & 0xffff) as i32;
@@ -139,14 +142,15 @@ pub fn check(nr: u32, arch: u32, ip: u64, args: [u64; 6]) -> Option<i64> {
             signal::force(signal::Info { sig: signal::SIGSYS, errno: data, code: 1, f: [ip, nr as u64 | (arch as u64) << 32, 0, 0] });
             Some(if cfg!(target_arch = "aarch64") { args[0] as i64 } else { nr as i64 })
         }
-        // nobody traces
-        TRACE => Some(ENOSYS),
+        TRACE => match crate::ptrace::filtered(data as u32) { Some(true) => Some(HOLD), Some(false) => None, None => Some(ENOSYS) },
         a => {
             say("not allowed: killed");
             let (pid, tgid) = proc::with_current(|p| (p.pid, p.tgid));
+            let alone = proc::PROCS.lock().values().filter(|p| p.tgid == tgid && !matches!(p.state, State::Zombie(_))).count() == 1;
+            // (the strict mode kills like kill -9)
+            let dumped = !strict && (a != KILL_THREAD || alone) && proc::coredump::dump(&signal::Info { sig: signal::SIGSYS, errno: data, code: 1, f: [ip, nr as u64 | (arch as u64) << 32, 0, 0] });
+            let status = if strict { signal::SIGKILL as i32 } else { signal::SIGSYS as i32 | (dumped as i32) << 7 };
             let mut procs = proc::PROCS.lock();
-            let status = signal::SIGSYS as i32 | 0x80;
-            let alone = procs.values().filter(|p| p.tgid == tgid && !matches!(p.state, State::Zombie(_))).count() == 1;
             if a == KILL_THREAD && !alone && pid != tgid { proc::exit_locked(&mut procs, pid, status); } else { proc::exit_group_locked(&mut procs, tgid, status); }
             Some(0)
         }
@@ -240,8 +244,9 @@ pub fn check_sud(nr: u32, arch: u32, ip: u64, args: [u64; 6]) -> Option<i64> {
             Ok(1) => {}           // SYSCALL_DISPATCH_FILTER_BLOCK
             _ => {
                 let tgid = proc::with_current(|p| p.tgid);
+                let dumped = proc::coredump::dump(&signal::Info::new(signal::SIGSEGV, signal::SI_KERNEL));
                 let mut procs = proc::PROCS.lock();
-                proc::exit_group_locked(&mut procs, tgid, signal::SIGSEGV as i32 | 0x80);
+                proc::exit_group_locked(&mut procs, tgid, signal::SIGSEGV as i32 | (dumped as i32) << 7);
                 return Some(0);
             }
         }

@@ -328,7 +328,7 @@ pub fn may_signal(me: &Process, t: &Process, sig: u32) -> bool {
 /// passed to a more privileged program must not gain its rights.
 pub struct MapFile { pub what: MapKind, ns: UserNsRef, cred: Cred, uid: u32, gid: u32, opener: UserNsRef }
 #[derive(Clone, Copy, PartialEq)]
-pub enum MapKind { Uid, Gid, Setgroups, /** the name of a thread */ Comm(u32), /** oom_score_adj, oom_adj */ OomAdj(u32, bool), /** log faults that programs handle */ FaultTrace, /** give back the memory of the page cache */ DropCaches, /** a setting of an interface */ NetConf(u32) }
+pub enum MapKind { /** timens_offsets */ Times(u32), /** coredump_filter */ Dump(u32), Uid, Gid, Setgroups, /** the name of a thread */ Comm(u32), /** oom_score_adj, oom_adj */ OomAdj(u32, bool), /** log faults that programs handle */ FaultTrace, /** give back the memory of the page cache */ DropCaches, /** a setting of an interface */ NetConf(u32) }
 
 impl MapFile {
     pub fn open(what: MapKind, pid: u32) -> Option<MapFile> {
@@ -365,6 +365,17 @@ impl MapFile {
         if self.what == MapKind::DropCaches { if matches!(data.first(), Some(b'1'..=b'7')) { crate::fs::diskroot::reclaim_pages(usize::MAX); crate::fs::notify::evict(); } return data.len() as i64; }
         if self.what == MapKind::FaultTrace { crate::trap::TRACE_FAULTS.store(data.first() == Some(&b'1'), Ordering::Relaxed); return data.len() as i64; }
         if off != 0 || data.len() >= 4096 { return -22; }
+        if let MapKind::Dump(pid) = self.what {
+            let Some(v) = core::str::from_utf8(data).ok().map(|t| t.trim_matches(|c: char| c.is_whitespace() || c == '\0')).and_then(|t| match t.strip_prefix("0x").or(t.strip_prefix("0X")) { Some(h) => u32::from_str_radix(h, 16).ok(), None if t.len() > 1 && t.starts_with('0') => u32::from_str_radix(t, 8).ok(), None => t.parse().ok() }) else { return -22 };
+            let mut g = super::PROCS.lock();
+            let Some(tgid) = g.get(&pid).map(|p| p.tgid) else { return -3 };
+            for p in g.values_mut().filter(|p| p.tgid == tgid) { p.dump_filter = v & 0x1ff; }
+            return data.len() as i64;
+        }
+        if let MapKind::Times(pid) = self.what {
+            let r = match core::str::from_utf8(data) { Ok(t) => super::ns::set_offsets(pid, t, |u| self.can(u, CAP_SYS_TIME)), Err(_) => -22 };
+            return if r < 0 { r } else { data.len() as i64 };
+        }
         if let MapKind::NetConf(id) = self.what {
             let r = match core::str::from_utf8(data) { Ok(t) => crate::net::conf::write(id, t), Err(_) => -22 };
             return if r < 0 { r } else { data.len() as i64 };

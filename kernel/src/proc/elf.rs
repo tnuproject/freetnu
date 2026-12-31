@@ -195,9 +195,10 @@ pub fn load(space: &AddressSpace, f: &Prog, argv: &[String], envp: &[String], ex
 
     // the clock (vdso.rs)
     let vdso = space.find_free(8192).ok_or(-12i64)?;
+    let own = super::with_current(|p| p.ns.time.is_some());
     for (i, (name, prot)) in [("vvar", PROT_READ), ("vdso", PROT_READ | PROT_EXEC)].into_iter().enumerate() {
         let at = vdso + i as u64 * 4096;
-        space.add_vma(Vma { start: at, end: at + 4096, prot, backing: Backing::Shm { obj: crate::vdso::pages().clone(), offset: i as u64 * 4096, shared: false }, name, marks: 0 });
+        space.add_vma(Vma { start: at, end: at + 4096, prot, backing: Backing::Shm { obj: if own && i == 0 { crate::vdso::plain() } else { crate::vdso::pages() }.clone(), offset: i as u64 * 4096, shared: false }, name, marks: 0 });
     }
 
     // stack: demand paged, the top 64 KiB populated now

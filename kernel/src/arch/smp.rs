@@ -70,6 +70,8 @@ pub struct PerCpu {
     pub major: u64,
     /// RDTSC is a fault for the program here
     pub no_tsc: bool,
+    /// the debug registers hold something
+    pub debug: bool,
     /// a signal ended a nanosleep of the task here, that wants to know how
     /// much was left
     pub rem: bool,
@@ -112,7 +114,7 @@ const _: () = assert!(core::mem::offset_of!(PerCpu, bsd_curproc) == 120);
 
 const fn blank() -> PerCpu {
     PerCpu {
-        kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), rush: AtomicBool::new(false), ran_from: 0, sys_from: 0, sys: 0, sys_all: AtomicU64::new(0), minor: 0, major: 0, no_tsc: false, rem: false, cut: AtomicU64::new(0), yielded: false, called: AtomicU64::new(0), core: 0, cache: 0, small: false, kthread: false, fresh: false,
+        debug: false, kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), rush: AtomicBool::new(false), ran_from: 0, sys_from: 0, sys: 0, sys_all: AtomicU64::new(0), minor: 0, major: 0, no_tsc: false, rem: false, cut: AtomicU64::new(0), yielded: false, called: AtomicU64::new(0), core: 0, cache: 0, small: false, kthread: false, fresh: false,
         cr3: AtomicU64::new(0), flush: AtomicU32::new(0), flushed: AtomicU32::new(0), empty: AtomicBool::new(false), park: AtomicBool::new(false), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
         idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0), timer_irqs: AtomicU64::new(0), calls: AtomicU64::new(0), why: 0, since: 0, lazy: false, wants: false, nothing: false, hurry: false, group: 0,
         tickless_since: AtomicU64::new(0), ldt_want: AtomicU64::new(0), in_irq: 0, bsd_curproc: 0, bkl_turn: AtomicU32::new(0),

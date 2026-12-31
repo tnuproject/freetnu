@@ -28,7 +28,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         61 => sys_wait4(tf, a as i32 as i64, b, c, d),
         62 => sys_kill(a as i32 as i64, b as u32),
         63 => sys_uname(a, b == 0x55_4E54_4652), // (FreeTNU's own programs say who they are)
-        96 => sys_gettimeofday(a),
+        96 => sys_gettimeofday(a, b),
         97 => sys_prlimit(0, a as u32, 0, b),
         98 => sys_getrusage(a as i32, b),
         99 => sys_sysinfo_linux(a),
@@ -87,9 +87,19 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         202 => crate::futex::sys_futex(tf, a, b as u32, c as u32, d, e, _f as u32),
         218 => { proc::with_current(|p| p.clear_tid = a); proc::current_pid() as i64 }
         228 => sys_clock_gettime(a, b),
-        164 => if a == 0 && b != 0 { sys_zone(b) } else { sys_settime(a, 1000) }, // settimeofday (timeval, timezone)
-        227 => if a == 0 { sys_settime(b, 1) } else { EINVAL }, // clock_settime(CLOCK_REALTIME)
-        229 => { if b != 0 { let _ = put(b, [0i64, 1]); } 0 }
+        164 => sys_settimeofday(a, b),
+        227 => match a as i32 {
+            0 => match get::<[i64; 2]>(b) { Ok(t) => settime(t, None), Err(e) => e },
+            // (the clocks of processes are, and nobody may set them)
+            c if c < 0 => if c & 3 == 3 { EINVAL } else { EPERM },
+            _ => EINVAL,
+        },
+        229 => {
+            // clock_getres. The coarse clocks tick
+            let ns = match a as i32 { 0..=4 | 7..=9 | 11 => 1i64, 5 | 6 => 4_000_000, c if c < 0 && c & 3 != 3 => if cpu_clock(c).is_some() { 1 } else { return EINVAL }, _ => return EINVAL };
+            if b != 0 { if let Err(e) = put(b, [0i64, ns]) { return e; } }
+            0
+        }
         230 => sys_nanosleep(tf, c, d, b & 1 != 0, a),
         231 => { proc::exit_current((a & 0xff) as i32); 0 }
         234 => if a as i32 <= 0 || b as i32 <= 0 { EINVAL } else { sys_tgkill(a as u32, b as u32, c as u32) },
@@ -342,6 +352,7 @@ fn put_itimer(at: u64, first: u64, every: u64, unit: u64) -> i64 {
 }
 
 fn sys_timer_create(clock: u64, ev: u64, out: u64) -> i64 {
+    let boot = matches!(clock as i32, 7 | 9);
     let clock = match clock as i32 { 0 | 8 | 11 => timers::Clock::Wall, 1 | 7 | 9 | 4 | 6 => timers::Clock::Uptime, 2 | 3 => timers::Clock::Cpu, c if c < 0 => timers::Clock::Cpu, _ => return EINVAL };
     // struct sigevent: value, signal, how, thread
     let (value, sig, tid) = if ev == 0 { (u64::MAX, 14, 0) } else {
@@ -358,7 +369,7 @@ fn sys_timer_create(clock: u64, ev: u64, out: u64) -> i64 {
     let me = tgid();
     let tid = if tid != 0 { proc::ns::real(tid) } else { 0 };
     if tid != 0 && proc::PROCS.lock().get(&tid).map(|p| p.tgid) != Some(me) { return EINVAL; }
-    let id = timers::create(timers::Timer { tgid: me, id: 0, clock, sig, tid, value, next: 0, by: clock, interval: 0, missed: 0, overrun: 0 });
+    let id = timers::create(timers::Timer { tgid: me, id: 0, clock, boot, sig, tid, value, next: 0, by: clock, interval: 0, missed: 0, overrun: 0 });
     if id < 0 { return id; }
     match put(out, id as i32) { Ok(()) => 0, Err(e) => { timers::delete(me, id as i32); e } }
 }
@@ -379,7 +390,7 @@ fn itimer(which: u32, new: Option<(u64, u64)>) -> (u64, u64) {
     if let Some((first, every)) = new {
         if first == 0 { timers::delete(me, id); return old; }
         let (clock, sig) = match which { 0 => (timers::Clock::Uptime, 14), 1 => (timers::Clock::Cpu, 26), _ => (timers::Clock::Cpu, 27) };
-        if timers::with(me, id, |_| ()).is_none() { timers::create(timers::Timer { tgid: me, id, clock, sig, tid: 0, value: 0, next: 0, by: clock, interval: 0, missed: 0, overrun: 0 }); }
+        if timers::with(me, id, |_| ()).is_none() { timers::create(timers::Timer { tgid: me, id, clock, boot: false, sig, tid: 0, value: 0, next: 0, by: clock, interval: 0, missed: 0, overrun: 0 }); }
         timers::set(me, id, first, every, false);
     }
     old
@@ -393,15 +404,14 @@ fn sys_nanosleep(tf: &mut TrapFrame, req: u64, rem: u64, abs: bool, clk: u64) ->
     let begun = proc::with_current(|p| p.deadline != 0);
     let mut ns = 0;
     if !begun {
-        let slept = crate::time::slept_us() as i64 * 1000;
         ns = match (abs, clk) {
             // (processor time: not to sleep by)
-            (_, 2 | 4..=6) => return EOPNOTSUPP,
-            (_, 3 | 10 | 12..) => return EINVAL,
+            (_, 2..=6) => return EOPNOTSUPP,
+            (_, 10 | 12..) => return EINVAL,
             (false, _) => match timespec_ns(req) { Ok(n) => n, Err(e) => return e },
             // the wall clock, TAI and the like; the clock that goes on while the machine sleeps
             (true, 0 | 8 | 11) => match until_ns(req, true) { Ok(n) => n, Err(e) => return e },
-            (true, _) => match until_ns(req, false) { Ok(n) => if matches!(clk, 7 | 9) { proc::with_current(|p| p.by_clock = 2); (n - slept).max(0) } else { n }, Err(e) => return e },
+            (true, _) => match until_clock(req, if matches!(clk, 7 | 9) { 2 } else { 0 }) { Ok(n) => n, Err(e) => return e },
         };
         if ns < 0 { return EFAULT; }
         if ns == 0 { return 0; }
@@ -432,53 +442,72 @@ fn sys_setitimer(which: u32, new: u64, old: u64) -> i64 {
     0
 }
 
-fn sys_gettimeofday(tv: u64) -> i64 {
-    if tv == 0 { return 0; }
-    let us = crate::time::now_us();
-    match put(tv, [(us / 1_000_000) as i64, (us % 1_000_000) as i64]) { Ok(()) => 0, Err(e) => e }
-}
+/// The zone settimeofday was told: minutes west of Greenwich, kind of DST.
+static ZONE: [core::sync::atomic::AtomicI32; 2] = [const { core::sync::atomic::AtomicI32::new(0) }; 2];
 
-/// settimeofday (timeval, second field in µs: unit 1000) and
-/// clock_settime (timespec, second field in ns: unit 1).
-fn sys_settime(ptr: u64, sub_per_us: u64) -> i64 {
-    if ptr == 0 { return 0; }
-    if !capable(CAP_SYS_TIME) { return EPERM; }
-    let t: [i64; 2] = match get(ptr) { Ok(t) => t, Err(e) => return e };
-    if t[0] < 0 || t[1] < 0 { return EINVAL; }
-    let frac_us = if sub_per_us == 1000 { t[1] as u64 } else { t[1] as u64 / 1000 };
-    crate::time::set_us(t[0] as u64 * 1_000_000 + frac_us);
+fn sys_gettimeofday(tv: u64, tz: u64) -> i64 {
+    let us = crate::time::now_us();
+    if tv != 0 { if let Err(e) = put(tv, [(us / 1_000_000) as i64, (us % 1_000_000) as i64]) { return e; } }
+    if tz != 0 { if let Err(e) = put(tz, [0, 1].map(|i: usize| ZONE[i].load(core::sync::atomic::Ordering::Relaxed))) { return e; } }
     0
 }
 
-/// settimeofday with a zone alone (minutes west of Greenwich): that of the
-/// CMOS clock, as Linux takes it.
-fn sys_zone(ptr: u64) -> i64 {
+fn sys_settimeofday(tv: u64, tz: u64) -> i64 {
+    let mut t = None;
+    if tv != 0 {
+        let v: [i64; 2] = match get(tv) { Ok(v) => v, Err(e) => return e };
+        if !(0..=1_000_000).contains(&v[1]) { return EINVAL; }
+        t = Some([v[0], v[1] * 1000]);
+    }
+    let z = if tz != 0 { match get::<[i32; 2]>(tz) { Ok(z) => Some(z), Err(e) => return e } } else { None };
+    match t { Some(t) => settime(t, z), None => zone(z) }
+}
+
+/// Set the wall clock (seconds, ns), and a zone with it.
+fn settime(t: [i64; 2], z: Option<[i32; 2]>) -> i64 {
+    // (up to the year 2262; the machine did not start before 1970)
+    if t[0] < 0 || !(0..1_000_000_000).contains(&t[1]) || t[0] > 9_223_372_036 - 30 * 365 * 86400 { return EINVAL; }
     if !capable(CAP_SYS_TIME) { return EPERM; }
-    let z: [i32; 2] = match get(ptr) { Ok(z) => z, Err(e) => return e };
+    let us = t[0] as u64 * 1_000_000 + t[1] as u64 / 1000;
+    if us < crate::arch::pit::uptime_us() { return EINVAL; }
+    let r = zone(z);
+    if r < 0 { return r; }
+    crate::time::set_us(us);
+    0
+}
+
+/// The zone (minutes west of Greenwich) is that of the CMOS clock, as Linux takes it.
+fn zone(z: Option<[i32; 2]>) -> i64 {
+    if !capable(CAP_SYS_TIME) { return EPERM; }
+    let Some(z) = z else { return 0 };
     if !(-15 * 60..=15 * 60).contains(&z[0]) { return EINVAL; }
+    for i in 0..2 { ZONE[i].store(z[i], core::sync::atomic::Ordering::Relaxed); }
     crate::time::zone(z[0] as i64 * -60);
     0
+}
+
+/// The processor time (µs) behind the clock of another process or thread
+/// (clock_getcpuclockid): ~pid << 3 | 4 for a thread | which.
+fn cpu_clock(c: i32) -> Option<u64> {
+    if c & 3 == 3 { return None; }
+    let (pid, thread) = (proc::ns::real(!c as u32 >> 3), c & 4 != 0);
+    if pid == 0 { return Some(if thread { proc::with_current(|p| p.cpu_us) } else { proc::cpu_time(tgid()).0 }); }
+    if thread { return proc::PROCS.lock().get(&pid).map(|p| p.cpu_us); }
+    proc::exists(pid).then(|| proc::cpu_time(pid).0)
 }
 
 fn sys_clock_gettime(clk: u64, out: u64) -> i64 {
     let ns = match clk {
         0 | 5 | 8 | 11 => Some(crate::time::now_ns()),
-        1 | 4 | 6 => Some(crate::arch::pit::uptime_ns()),
-        7 | 9 => Some(crate::arch::pit::uptime_ns() + crate::time::slept_us() * 1000),
+        1 | 4 | 6 => Some(crate::arch::pit::uptime_ns().saturating_add_signed(proc::ns::time_off(false))),
+        7 | 9 => Some((crate::arch::pit::uptime_ns() + crate::time::slept_us() * 1000).saturating_add_signed(proc::ns::time_off(true))),
         _ => None,
     };
     if let Some(ns) = ns { return match put(out, [(ns / 1_000_000_000) as i64, (ns % 1_000_000_000) as i64]) { Ok(()) => 0, Err(e) => e }; }
     let us = match clk {
         2 => proc::cpu_time(tgid()).0,
         3 => proc::with_current(|p| p.cpu_us),
-        // the CPU clock of another process or thread (clock_getcpuclockid):
-        // ~pid << 3 | 4 for a thread | 2
-        c if (c as i32) < 0 => {
-            let (pid, thread) = (proc::ns::real(!(c as i32) as u32 >> 3), c & 4 != 0);
-            if pid == 0 { if thread { proc::with_current(|p| p.cpu_us) } else { proc::cpu_time(tgid()).0 } }
-            else if thread { match proc::PROCS.lock().get(&pid) { Some(p) => p.cpu_us, None => return EINVAL } }
-            else if proc::exists(pid) { proc::cpu_time(pid).0 } else { return EINVAL }
-        }
+        c if (c as i32) < 0 => match cpu_clock(c as i32) { Some(us) => us, None => return EINVAL },
         _ => return EINVAL,
     };
     match put(out, [(us / 1_000_000) as i64, ((us % 1_000_000) * 1000) as i64]) { Ok(()) => 0, Err(e) => e }
@@ -550,7 +579,7 @@ fn sys_sysinfo_linux(out: u64) -> i64 {
     let (total, free) = crate::mm::pmm::stats();
     let mut b = [0u8; 112];
     let w = |b: &mut [u8], o: usize, v: u64| b[o..o + 8].copy_from_slice(&v.to_le_bytes());
-    w(&mut b, 0, crate::arch::pit::uptime_ms() / 1000);
+    w(&mut b, 0, (crate::arch::pit::uptime_ms() + crate::time::slept_us() / 1000).saturating_add_signed(proc::ns::time_off(true) / 1_000_000) / 1000);
     for (i, l) in proc::LOAD.iter().enumerate() { w(&mut b, 8 + 8 * i, l.load(core::sync::atomic::Ordering::Relaxed) << 5); } // 16 bits of fraction
     w(&mut b, 32, total * 4096);
     w(&mut b, 40, free * 4096);
@@ -821,6 +850,8 @@ fn sys_capset(hdr: u64, data: u64) -> i64 {
 // ------------------------------------------------------------ identity
 
 fn sys_unshare(flags: u64) -> i64 {
+    if flags & proc::ns::NEWTIME != 0 { return EINVAL; }
+    let flags = if flags & proc::ns::NEWTIME_USER != 0 { flags & !proc::ns::NEWTIME_USER | proc::ns::NEWTIME } else { flags };
     // CLONE_THREAD, CLONE_SIGHAND, CLONE_VM: nothing to do for one thread;
     // CLONE_FS: this thread gets a working directory of its own
     const SAME: u64 = proc::CLONE_THREAD | proc::CLONE_SIGHAND | proc::CLONE_VM;

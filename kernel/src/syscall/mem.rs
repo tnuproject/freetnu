@@ -69,7 +69,7 @@ fn in_pieces(start: u64, end: u64, pages: u64, mut one: impl FnMut(u64, u64) -> 
 
 /// Mappings one program can have (vm.max_map_count), as distributions of Linux
 /// set it today: what the kernel keeps of each is memory too.
-fn too_many(sp: &crate::mm::paging::AddressSpace) -> bool { sp.vmas.lock().len() as i64 >= crate::sysctl::knobs::MAX_MAPS.get() }
+fn too_many(sp: &crate::mm::paging::AddressSpace) -> bool { sp.vmas.lock().len() as i64 > crate::sysctl::knobs::MAX_MAPS.get() }
 
 /// What all programs together may count on (vm.overcommit_memory 2), in bytes.
 pub fn commit_limit() -> u64 {
@@ -104,7 +104,9 @@ pub(super) fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off:
     if len == 0 { return EINVAL; }
     // shared, private, shared and every flag has to be known, private and may
     // be forgotten (MAP_DROPPABLE: it need not be)
-    let flags = match flags & 15 { 1 | 2 => flags, 8 => flags & !15 | 2, 3 => if flags & !0x1f_ffff != 0 || flags & 0x8_0000 != 0 { return EOPNOTSUPP } else { flags }, _ => return EINVAL };
+    // (every flag there is, LEGACY_MAP_MASK and MAP_FIXED_NOREPLACE)
+    const KNOWN: u64 = 0xfc17_f9f3;
+    let flags = match flags & 15 { 1 | 2 => flags, 8 => flags & !15 | 2, 3 => if flags & !KNOWN != 0 { return EOPNOTSUPP } else { flags }, _ => return EINVAL };
     if flags & MAP_GROWSDOWN != 0 && flags & (MAP_ANON | MAP_SHARED) != MAP_ANON { return EINVAL; }
     let len = match len.checked_add(0xfff) { Some(l) => l & !0xfff, None => return ENOMEM };
     if len > 0x0000_4000_0000_0000 { return ENOMEM; }
@@ -415,6 +417,11 @@ fn sys_mprotect(addr: u64, len: u64, prot: u32) -> i64 {
     if sp.is_sealed(addr, addr + len) { return EPERM; }
     if too_many(&sp) { return ENOMEM; }
     if prot & (PROT_WRITE | PROT_EXEC) != 0 && sp.vmas.lock().over(addr, addr + len).any(|m| prot & PROT_WRITE != 0 && m.name.starts_with("shared-ro") || prot & PROT_EXEC != 0 && m.name.ends_with("-nx")) { return EACCES; }
+    // memory that becomes the program's own has to be there (vm.overcommit_memory)
+    if prot & PROT_WRITE != 0 && crate::sysctl::knobs::OVERCOMMIT.get() != 1 {
+        let more: u64 = sp.vmas.lock().over(addr, addr + len).filter(|m| m.prot & PROT_WRITE == 0 && matches!(m.backing, Backing::Anon | Backing::File { .. } | Backing::Shm { shared: false, .. })).map(|m| m.end.min(addr + len) - m.start.max(addr)).sum();
+        if more != 0 && !promised(more) { return ENOMEM; }
+    }
     // grow the heap VMA's tail case: mprotect on unmapped memory is ENOMEM
     if sp.mprotect(addr, addr + len, prot & 7) { 0 } else { ENOMEM }
 }
@@ -443,6 +450,7 @@ fn sys_mremap(old: u64, old_len: u64, new_len: u64, flags: u64, new_addr: u64) -
     if old_len == 0 || vma.end < old + old_len { return -14; }
     let mut nv = vma.tail(old);
     if new_len > old_len {
+        if counts(&vma) && !promised(new_len - old_len) { return ENOMEM; }
         match &nv.backing {
             // a device gave these pages and no more
             Backing::Phys { .. } | Backing::Dev { .. } => return -14,
@@ -474,7 +482,7 @@ fn sys_brk(addr: u64) -> i64 {
     if addr < start || addr > start + (1 << 36) || !user_range(addr, 0x1000) || sp.compat.load(Relaxed) && addr > 0xffff_0000 { return cur as i64; }
     let (old_end, new_end) = (cur.next_multiple_of(0x1000), addr.next_multiple_of(0x1000));
     if new_end > old_end {
-        if !sp.range_free(old_end, new_end) { return cur as i64; }
+        if !sp.range_free(old_end, new_end) || !promised(new_end - old_end) || new_end - start > proc::with_current(|p| p.limits[2].0) { return cur as i64; }
         let mut v = sp.vmas.lock();
         match v.ending_at(old_end).filter(|m| m.name == "heap" && m.prot == PROT_READ | PROT_WRITE).map(|m| m.start) {
             Some(h) => v.grow(h, new_end),

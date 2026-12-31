@@ -92,6 +92,9 @@ pub struct TcpCb {
     pub sndcap: usize, pub rcvcap: usize,
     pub fin_pending: bool, pub fin_sent: bool, pub rcv_fin: bool,
     pub nodelay: bool, pub keepalive: bool, pub acknow: bool, pub ws_ok: bool,
+    /// TCP_CORK; what is written with MSG_MORE; until when a small segment is
+    /// held back for it
+    pub cork: bool, pub more: bool, pub t_cork: u64,
     pub orphan: bool,
     pub error: i64,
     pub listener: Option<usize>,
@@ -130,7 +133,7 @@ impl TcpCb {
             srtt: 0, rttvar: 0, rto: RTO_INIT, rtt_seq: 0, rtt_t: 0,
             t_rexmt: 0, t_persist: 0, t_delack: 0, t_2msl: 0, t_keep: if o.keepalive { now + o.keep.idle() } else { 0 }, rxtshift: 0, keep_probes: 0,
             sndbuf: VecDeque::new(), rcvbuf: VecDeque::new(), ooo: BTreeMap::new(), sndcap: cap(o.sndcap), rcvcap: cap(o.rcvcap).min(MAX_RCVBUF),
-            fin_pending: false, fin_sent: false, rcv_fin: false, nodelay: o.nodelay, keepalive: o.keepalive, acknow: false, ws_ok: false,
+            cork: false, more: false, t_cork: 0, fin_pending: false, fin_sent: false, rcv_fin: false, nodelay: o.nodelay, keepalive: o.keepalive, acknow: false, ws_ok: false,
             orphan: false, error: 0, listener: None, last_rcv: now, persist: 0, probes: 0, t_challenge: 0, t_shrink: 0, sched: 0, keep: o.keep,
         }
     }
@@ -145,12 +148,12 @@ impl TcpCb {
 
     /// The earliest timer that is set (0: none).
     pub fn next_timer(&self) -> u64 {
-        [self.t_rexmt, self.t_persist, self.t_delack, self.t_2msl, self.t_keep, self.t_shrink].into_iter().filter(|t| *t != 0).min().unwrap_or(0)
+        [self.t_rexmt, self.t_persist, self.t_delack, self.t_2msl, self.t_keep, self.t_shrink, self.t_cork].into_iter().filter(|t| *t != 0).min().unwrap_or(0)
     }
 
     /// The connection is over: no more timers, no more buffers.
     fn finish(&mut self) {
-        self.t_rexmt = 0; self.t_persist = 0; self.t_delack = 0; self.t_2msl = 0; self.t_keep = 0; self.t_shrink = 0;
+        self.t_rexmt = 0; self.t_persist = 0; self.t_delack = 0; self.t_2msl = 0; self.t_keep = 0; self.t_shrink = 0; self.t_cork = 0;
         self.sndbuf = VecDeque::new();
         self.ooo = BTreeMap::new();
     }
@@ -275,7 +278,11 @@ fn output1(n: &mut NetState, id: usize) {
             // (what was sent before goes again whatever its size: held back here,
             // a lost small segment would never be repeated)
             let again = lt(cb.snd_nxt, cb.snd_max);
+            let held = (cb.cork || cb.more) && !cb.fin_pending;
             if !((idle || cb.nodelay) && all || half || again) { len = 0; }
+            else if held && !again { len = 0; if cb.t_cork == 0 { cb.t_cork = now + 200; } }
+        } else if len == avail { cb.t_cork = 0; }
+        else {
         }
         let data_end = cb.data_end();
         let fin_due = cb.fin_pending && off + len == cb.sndbuf.len()
@@ -330,7 +337,7 @@ pub fn listen(n: &mut NetState, id: usize, local: SockAddr, o: Options) {
 }
 
 /// Queue data for sending. Returns bytes accepted, or -EAGAIN when full.
-pub fn send(n: &mut NetState, id: usize, data: &[u8]) -> i64 {
+pub fn send(n: &mut NetState, id: usize, data: &[u8], more: bool) -> i64 {
     let Some(cb) = n.tcp.get_mut(&id) else { return EPIPE };
     if cb.error != 0 { return cb.error; }
     if cb.fin_pending || !matches!(cb.state, TcpState::Established | TcpState::CloseWait | TcpState::SynSent | TcpState::SynReceived) { return EPIPE; }
@@ -338,6 +345,7 @@ pub fn send(n: &mut NetState, id: usize, data: &[u8]) -> i64 {
     if space == 0 { return -11; }
     let k = space.min(data.len());
     cb.sndbuf.extend(&data[..k]);
+    cb.more = more;
     output(n, id);
     k as i64
 }
@@ -941,6 +949,14 @@ fn run_timers(n: &mut NetState, id: usize, now: u64) {
         if cb.rcvbuf.is_empty() { cb.rcvbuf = VecDeque::new(); }
     }
     if cb.t_delack != 0 && now >= cb.t_delack { cb.t_delack = 0; cb.acknow = true; output(n, id); }
+    let Some(cb) = n.tcp.get_mut(&id) else { return };
+    if cb.t_cork != 0 && now >= cb.t_cork {
+        // held back long enough: out with it
+        cb.t_cork = 0;
+        let kept = core::mem::take(&mut cb.cork); cb.more = false;
+        output(n, id);
+        if let Some(cb) = n.tcp.get_mut(&id) { cb.cork = kept; }
+    }
     let Some(cb) = n.tcp.get_mut(&id) else { return };
     if cb.t_rexmt != 0 && now >= cb.t_rexmt {
         if cb.state.synchronized() && cb.snd_wnd == 0 && !cb.sndbuf.is_empty() {

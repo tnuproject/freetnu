@@ -6,7 +6,7 @@ pub mod mem;
 mod mount;
 pub mod net;
 pub use net::{admin_of, net_admin};
-mod path;
+pub mod path;
 pub mod process;
 pub mod pidfd;
 pub mod mq;
@@ -252,11 +252,15 @@ pub fn timespec_ns(ptr: u64) -> Result<i64, i64> {
 }
 /// ns until the absolute time at `ptr`, by the wall clock or the uptime. Such a
 /// wait by the wall clock ends sooner or later when that is set (time::moved).
-pub fn until_ns(ptr: u64, wall: bool) -> Result<i64, i64> {
+pub fn until_ns(ptr: u64, wall: bool) -> Result<i64, i64> { until_clock(ptr, wall as u8) }
+/// The same by clock 0: uptime, 1: wall, 2: with the time the machine slept.
+pub fn until_clock(ptr: u64, clock: u8) -> Result<i64, i64> {
     let at = timespec_ns(ptr)?;
     if at < 0 { return Ok(-1); }
-    proc::with_current(|p| p.by_clock = wall as u8);
-    Ok((at - if wall { crate::time::now_ns() } else { crate::arch::pit::uptime_ns() } as i64).max(0))
+    proc::with_current(|p| p.by_clock = clock);
+    let up = || crate::arch::pit::uptime_ns() as i64;
+    let now = match clock { 1 => crate::time::now_ns() as i64, 2 => up() + crate::time::slept_us() as i64 * 1000 + proc::ns::time_off(true), _ => up() + proc::ns::time_off(false) };
+    Ok(at.saturating_sub(now).max(0))
 }
 
 // ------------------------------------------------------------ dispatcher
@@ -271,6 +275,7 @@ pub fn dispatch(tf: &mut TrapFrame) {
     } else {
         match crate::seccomp::check(tf.nr_seen() as u32, crate::seccomp::ARCH_64, tf.rip, tf.args_seen()) {
             None => { dispatch_inner(tf); if crate::fs::owner::WATCHED.load(core::sync::atomic::Ordering::Relaxed) != 0 { crate::fs::owner::look(); } }
+            Some(crate::seccomp::HOLD) => tf.again(),
             Some(r) => tf.set_ret(r as u64),
         }
     }

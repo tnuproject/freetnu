@@ -19,7 +19,7 @@ const EPERM: i64 = -1; const ESRCH: i64 = -3; const EIO: i64 = -5; const EFAULT:
 const SIGTRAP: u32 = 5;
 const SIGSTOP: u32 = 19;
 /// events, in the third byte of the wait status
-const FORK: u32 = 1; const VFORK: u32 = 2; const CLONE: u32 = 3; const EXEC: u32 = 4; const VFORK_DONE: u32 = 5; const EVENT_STOP: u32 = 128;
+const FORK: u32 = 1; const VFORK: u32 = 2; const CLONE: u32 = 3; const EXEC: u32 = 4; const VFORK_DONE: u32 = 5; const SECCOMP: u32 = 7; const EVENT_STOP: u32 = 128;
 const O_SYSGOOD: u32 = 1; const O_EXITKILL: u32 = 1 << 20;
 const O_ALL: u32 = 0x3000ff;
 
@@ -38,6 +38,8 @@ pub struct Trace {
     how: How,
     /// inside a call whose entry was reported
     entered: bool,
+    /// a filter has asked the tracer about the call that is made now
+    asked: bool,
     /// wait status of the stop it is in
     pub stopped: Option<i32>,
     /// the tracer has waited for that
@@ -62,7 +64,7 @@ fn status(sig: u32, event: u32) -> i32 { (0x7f | sig << 8 | event << 16) as i32 
 impl Trace {
     fn new(by: u32, opts: u32, seized: bool) -> Box<Trace> {
         TRACED.fetch_add(1, Ordering::Relaxed);
-        Box::new(Trace { by, opts, seized, how: How::Go, entered: false, stopped: None, told: false, listening: false, kind: Stop::Event, msg: 0, info: Info::new(SIGTRAP, 0), inject: None, queue: VecDeque::new() })
+        Box::new(Trace { by, opts, seized, how: How::Go, entered: false, asked: false, stopped: None, told: false, listening: false, kind: Stop::Event, msg: 0, info: Info::new(SIGTRAP, 0), inject: None, queue: VecDeque::new() })
     }
     fn push(&mut self, sig: u32, event: u32, kind: Stop, msg: u64) {
         let mut i = Info::new(sig, if event != 0 { (event << 8 | SIGTRAP) as i32 } else { SIGTRAP as i32 });
@@ -131,12 +133,25 @@ pub fn enter(tf: &mut TrapFrame) -> bool {
     if !any() { return false; }
     proc::with_current(|p| {
         let Some(t) = p.trace.as_mut() else { return false };
+        // (a filter stopped it here before: its beginning is over)
+        if t.asked { t.entered = t.how == How::Calls; return false; }
         if t.how != How::Calls || t.entered { return false; }
         t.entered = true;
         let s = t.calls_sig();
         t.push(s, 0, Stop::Entry, 0);
         tf.again();
         true
+    })
+}
+/// A filter leaves the call to the tracer (PTRACE_O_TRACESECCOMP). True: it
+/// stops first; false: it was asked, go on. None: nobody to ask.
+pub fn filtered(data: u32) -> Option<bool> {
+    proc::with_current(|p| {
+        let t = p.trace.as_mut().filter(|t| t.opts & 1 << SECCOMP != 0)?;
+        if core::mem::take(&mut t.asked) { return Some(false); }
+        t.asked = true;
+        t.push(SIGTRAP, SECCOMP, Stop::Entry, data as u64);
+        Some(true)
     })
 }
 /// The call is over, unless it sleeps.
@@ -149,6 +164,7 @@ pub fn leave() {
     })
 }
 fn done(t: &mut Trace) {
+    t.asked = false;
     let entered = core::mem::replace(&mut t.entered, false);
     if t.how == How::Calls && entered { let s = t.calls_sig(); t.push(s, 0, Stop::Exit(false), 0); }
     else if t.how == How::Step { t.push(SIGTRAP, 0, Stop::Signal, 0); }
@@ -216,7 +232,7 @@ pub fn again(p: &Process) -> Option<i64> {
 use crate::arch::user::{self, fpu_out, regs_of, set_regs, Regs};
 
 /// The registers have been set, the call that was about to be made (again) is not made.
-pub fn no_call(p: &mut Process) { p.interrupted = false; if let Some(t) = p.trace.as_mut() { if t.kind == Stop::Exit(true) { t.kind = Stop::Exit(false); } } }
+pub fn no_call(p: &mut Process) { p.interrupted = false; if let Some(t) = p.trace.as_mut() { t.asked = false; if t.kind == Stop::Exit(true) { t.kind = Stop::Exit(false); } } }
 /// Is it stopped where a call begins?
 pub fn at_entry(p: &Process) -> bool { p.trace.as_ref().is_some_and(|t| t.kind == Stop::Entry) }
 
@@ -250,6 +266,9 @@ fn call_info(p: &Process, size: u64, at: u64) -> i64 {
         Some(Stop::Exit(_)) => { w(24, ret); (2, 33) }
         _ => (0, 24),
     };
+    // stopped by a filter: PTRACE_SYSCALL_INFO_SECCOMP, with what it said
+    let told = p.trace.as_ref().filter(|t| t.stopped.is_some_and(|s| s >> 16 == SECCOMP as i32)).map(|t| t.msg as u32);
+    let (op, n) = if let Some(m) = told { b[80..84].copy_from_slice(&m.to_le_bytes()); (3, 84) } else { (op, n) };
     if op == 2 { b[32] = (ret as i64 >= -4095 && (ret as i64) < 0) as u8; }
     b[0] = op;
     match put_bytes(at, &b[..(n as u64).min(size) as usize]) { Ok(()) => n, Err(e) => e }
@@ -262,7 +281,7 @@ fn call_info(p: &Process, size: u64, at: u64) -> i64 {
 pub fn poke(space: &crate::mm::paging::AddressSpace, at: u64, data: &[u8]) -> bool {
     if space.write(at, data) { return true; }
     use crate::mm::paging::Backing;
-    let end = at + data.len() as u64;
+    let Some(end) = at.checked_add(data.len() as u64) else { return false };
     let mut page = at & !0xfff;
     while page < end {
         let vma = space.vmas.lock().at(page).map(|m| (m.prot, matches!(m.backing, Backing::Anon | Backing::File { .. } | Backing::Shm { shared: false, .. })));
@@ -279,6 +298,9 @@ pub fn poke(space: &crate::mm::paging::AddressSpace, at: u64, data: &[u8]) -> bo
     true
 }
 
+/// A debug register in struct user.
+fn debug_word(addr: u64) -> Option<usize> { (848..912).contains(&addr).then(|| (addr as usize - 848) / 8) }
+
 pub fn sys_ptrace(req: u64, pid: u32, addr: u64, data: u64) -> i64 {
     let me = proc::with_current(|p| p.tgid);
     if req == 0 {
@@ -291,7 +313,7 @@ pub fn sys_ptrace(req: u64, pid: u32, addr: u64, data: u64) -> i64 {
         if let Err(e) = crate::syscall::pidfd::may_look(pid) { return e; }
         let mut procs = PROCS.lock();
         let Some(p) = procs.get_mut(&pid) else { return ESRCH };
-        if p.tgid == me || p.tgid <= 1 || p.kthread || p.trace.is_some() || matches!(p.state, State::Zombie(_)) { return EPERM; }
+        if p.tgid == me || p.tgid == 0 || p.kthread || p.trace.is_some() || matches!(p.state, State::Zombie(_)) { return EPERM; }
         let seize = req == 0x4206;
         p.trace = Some(Trace::new(me, if seize { data as u32 } else { 0 }, seize));
         if !seize { signal::send_info(&mut procs, pid, Info::new(SIGSTOP, signal::SI_USER)); }
@@ -320,10 +342,17 @@ pub fn sys_ptrace(req: u64, pid: u32, addr: u64, data: u64) -> i64 {
         // memory; the C library passes a place for the word
         1 | 2 => { drop(procs); let mut b = [0u8; 8]; if space.read(addr, &mut b) { ok(put_bytes(data, &b)) } else { EIO } }
         4 | 5 => { drop(procs); if poke(&space, addr, &data.to_le_bytes()) { 0 } else { EIO } }
-        3 => { if addr & 7 != 0 || addr > 920 { return EIO; } let v = regs_of(p).get(addr as usize / 8).copied().unwrap_or(0); ok(put(data, v)) }
+        3 => { if addr & 7 != 0 || addr > 920 { return EIO; } let v = regs_of(p).get(addr as usize / 8).copied().unwrap_or_else(|| debug_word(addr).and_then(|i| p.dbg.as_ref().map(|d| if i == 6 { d[6] ^ 0xffff_0ff0 } else { d[i] })).unwrap_or(0)); ok(put(data, v)) }
         6 => {
             if addr & 7 != 0 || addr > 920 { return EIO; }
-            // (no debug registers to set)
+            if let Some(i) = debug_word(addr) {
+                let mut d = p.dbg.as_deref().copied().unwrap_or([0; 8]);
+                d[i] = data;
+                if !cfg!(target_arch = "x86_64") || i == 4 || i == 5 { return if data == 0 { 0 } else { EIO }; }
+                if !crate::arch::cpu::debug_ok(&d) { return EINVAL; }
+                p.dbg = if d.iter().all(|v| *v == 0) { None } else { Some(Box::new(d)) };
+                return 0;
+            }
             let mut r = regs_of(p);
             match r.get_mut(addr as usize / 8) { Some(x) => { *x = data; set_regs(p, &r) } None => if data == 0 { 0 } else { EINVAL } }
         }

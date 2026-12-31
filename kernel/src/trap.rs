@@ -93,16 +93,25 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                 if v == 13 && crate::arch::ports::carry_out(tf) { return finish(frame); }
                 let sig = match v { 14 if !(tf.error & 16 != 0) && crate::mm::paging::take_nothing() => 7, 14 | 13 | 12 | 11 => 11, 0 | 16 | 19 => 8, 6 => 4, 3 | 1 => 5, 17 => 7, _ => 11 };
                 let addr = if v == 14 { cpu::read_cr2() } else { tf.rip };
+                // a place that is watched, or one step
+                let cause = if v == 1 { cpu::debug_cause() } else { 0 };
+                if v == 1 { proc::with_current(|p| if let Some(d) = p.dbg.as_mut() {
+                    d[6] = cause;
+                    // (the instruction stopped before it ran: past it now)
+                    #[cfg(target_arch = "x86_64")]
+                    if (0..4).any(|i| cause >> i & 1 != 0 && d[7] >> (16 + 4 * i) & 3 == 0) { tf.rflags |= 1 << 16; }
+                }); }
                 // SEGV_MAPERR: nothing there; SEGV_ACCERR: no such right.
                 // A general protection fault has no address: the user sees 0.
                 // BUS_ADRERR: the mapping is longer than what is behind it
-                let (seen, code) = if sig == 7 && v == 14 { (addr, 2) } else if sig != 11 { (addr, 1) } else if v != 14 { (0, proc::signal::SI_KERNEL) } else { (addr, if proc::mapped(addr) { 2 } else { 1 }) };
+                let (seen, code) = if sig == 7 && v == 14 { (addr, 2) } else if v == 1 { (addr, if cause & 15 != 0 { 4 } else { 2 }) } else if v == 3 && cfg!(target_arch = "x86_64") { (0, proc::signal::SI_KERNEL) } else if sig != 11 { (addr, 1) } else if v != 14 { (0, proc::signal::SI_KERNEL) } else { (addr, if proc::mapped(addr) { 2 } else { 1 }) };
                 if proc::signal::fault_signal(sig, seen, code) { if TRACE_FAULTS.load(Ordering::Relaxed) { report_fault(tf, sig, addr, false); } } else {
                     report_fault(tf, sig, addr, true);
                     let pid = proc::current_pid();
+                    let dumped = proc::coredump::dump(&proc::signal::Info { sig, errno: 0, code, f: [seen, 0, 0, 0] });
                     let mut procs = proc::PROCS.lock();
                     let tgid = procs.get(&pid).map(|p| p.tgid).unwrap_or(pid);
-                    proc::exit_group_locked(&mut procs, tgid, sig as i32 | 0x80);
+                    proc::exit_group_locked(&mut procs, tgid, sig as i32 | (dumped as i32) << 7);
                 }
             } else if let (13, Some(to)) = (v, cpu::msr_fault(tf.rip)) {
                 // it was asked whether the processor has this register
@@ -194,7 +203,7 @@ fn deliver_at(f: *mut TrapFrame) -> *mut TrapFrame {
     let tf = unsafe { &mut *f };
     let rem = core::mem::take(&mut crate::arch::smp::this().rem);
     if !tf.from_user() { return f; }
-    if rem { proc::rest_of_sleep(); }
+    if rem && !proc::rest_of_sleep() { tf.set_ret(-14i64 as u64); } // (nowhere to say it)
     // (a signal ended or stopped it: the next one)
     if proc::signal::deliver(tf) { f } else { switch_from(f) }
 }

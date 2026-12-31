@@ -156,6 +156,9 @@ pub fn read_cr4() -> u64 { 0 }
 /// The system counter: the same on every processor, at the rate of
 /// CNTFRQ_EL0 (24 MHz to 1 GHz).
 #[inline] pub fn allow_tsc(_: bool) {}
+#[inline] pub fn set_debug(_: Option<&[u64; 8]>) {}
+pub fn debug_cause() -> u64 { 0 }
+pub fn debug_ok(_: &[u64; 8]) -> bool { false }
 #[inline] pub fn rdtsc() -> u64 {
     let v: u64;
     unsafe { asm!("isb", "mrs {}, cntvct_el0", out(reg) v, options(nomem, nostack, preserves_flags)); }

@@ -174,6 +174,8 @@ pub fn ctty_of(sid: u32) -> Option<u16> {
 pub fn termios(i: u16) -> Termios { with(i, |p| p.ld.t).unwrap_or(Termios::default()) }
 pub fn set_termios(i: u16, t: Termios, flush: bool) { with(i, |p| p.ld.set_termios(t, flush)); }
 pub fn flush(i: u16, input: bool, output: bool) { with(i, |p| { if input { p.ld.flush(); } if output { p.out.clear(); } }); }
+pub fn pixels(i: u16) -> (u16, u16) { with(i, |p| p.ld.pixels).unwrap_or((0, 0)) }
+pub fn set_pixels(i: u16, x: u16, y: u16) { with(i, |p| p.ld.pixels = (x, y)); }
 pub fn winsize(i: u16) -> (u16, u16) { with(i, |p| p.ld.winsize.unwrap_or((24, 80))).unwrap_or((24, 80)) }
 pub fn set_winsize(i: u16, rows: u16, cols: u16) {
     let fg = with(i, |p| {

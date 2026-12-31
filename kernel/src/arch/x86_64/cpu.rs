@@ -38,6 +38,38 @@ pub fn msr_fault(rip: u64) -> Option<u64> { (rip == msr_try_read_at as *const ()
 #[inline] pub fn read_cr0() -> u64 { let v: u64; unsafe { asm!("mov {}, cr0", out(reg) v, options(nomem, nostack)); } v }
 #[inline] pub unsafe fn write_cr0(v: u64) { asm!("mov cr0, {}", in(reg) v, options(nostack)); }
 #[inline] pub fn read_cr4() -> u64 { let v: u64; unsafe { asm!("mov {}, cr4", out(reg) v, options(nomem, nostack)); } v }
+/// The debug registers of the program that runs next (0-3 places, 7 what is
+/// watched there); most have none.
+#[inline] pub fn set_debug(d: Option<&[u64; 8]>) {
+    let c = super::smp::this();
+    if d.is_none() && !c.debug { return; }
+    unsafe {
+        asm!("mov dr7, {}", in(reg) 0x400u64, options(nomem, nostack));
+        c.debug = d.is_some();
+        if let Some(d) = d {
+            asm!("mov dr0, {}", "mov dr1, {}", "mov dr2, {}", "mov dr3, {}", in(reg) d[0], in(reg) d[1], in(reg) d[2], in(reg) d[3], options(nomem, nostack));
+            asm!("mov dr7, {}", in(reg) d[7] | 0x400, options(nomem, nostack));
+        }
+    }
+}
+/// Why the debug exception came: bits 0-3 which place, 14 a single step.
+pub fn debug_cause() -> u64 {
+    let v: u64;
+    unsafe { asm!("mov {}, dr6", out(reg) v, options(nomem, nostack)); asm!("mov dr6, {}", in(reg) 0xffff_0ff0u64, options(nomem, nostack)); }
+    v ^ 0xffff_0ff0
+}
+/// May a program have this as its debug register `i`?
+pub fn debug_ok(d: &[u64; 8]) -> bool {
+    if d[7] >> 32 != 0 { return false; }
+    (0..4).all(|i| {
+        if d[i] >= crate::mm::paging::USER_TOP { return false; }
+        if d[7] >> (2 * i) & 3 == 0 { return true; }
+        // what: 0 execute, 1 write, 2 a port, 3 read or write; how long - 1
+        let (what, len) = (d[7] >> (16 + 4 * i) & 3, d[7] >> (18 + 4 * i) & 3);
+        match what { 0 => len == 0, 2 => false, _ => d[i] & [0, 1, 7, 3][len as usize] == 0 }
+    })
+}
+
 /// May the program that runs next read the time stamp counter?
 #[inline] pub fn allow_tsc(yes: bool) {
     let c = super::smp::this();

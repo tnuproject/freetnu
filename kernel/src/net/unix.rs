@@ -43,7 +43,10 @@ fn resolve(path: &str, follow: bool) -> Result<crate::syscall::At, i64> { crate:
 
 pub fn bind(n: &mut NetState, id: usize, sa: &[u8]) -> i64 {
     // no name at all: an abstract one of the kernel's choice
+    let taken = n.sockets.get(&id).is_some_and(|s| s.bound);
+    if taken && sa.len() == 2 { return 0; }
     let path = if sa.len() == 2 { alloc::format!("@{:05x}", id & 0xfffff) } else { match parse_path(sa) { Ok(p) => p, Err(e) => return e } };
+    if taken { return EINVAL; }
     if path.starts_with('@') {
         if n.sockets.values().any(|s| s.domain == Domain::Unix && s.unix_path.as_deref() == Some(path.as_str())) { return EADDRINUSE; }
     } else {
@@ -67,19 +70,28 @@ pub fn listen(n: &mut NetState, id: usize, backlog: i32) -> i64 {
     0
 }
 
-fn find_bound(n: &NetState, path: &str) -> Result<usize, i64> {
-    if !path.starts_with('@') {
+fn find_bound(n: &NetState, path: &str, stype: u32) -> Result<usize, i64> {
+    let id = if !path.starts_with('@') {
         let node = resolve(path, true).and_then(|a| a.node())?;
-        if let crate::fs::vfs::Kind::Socket(id) = node.inner.lock().kind { if n.sockets.contains_key(&id) { return Ok(id); } }
-        return Err(ECONNREFUSED); // no socket, or whose owner is gone
-    }
-    n.sockets.iter().find(|(_, s)| s.domain == Domain::Unix && s.unix_path.as_deref() == Some(path)).map(|(k, _)| *k).ok_or(ECONNREFUSED)
+        let (uid, gid) = crate::syscall::creds();
+        if !crate::fs::vfs::access(&node, uid, gid, 2) { return Err(-13); }
+        let kind = match node.inner.lock().kind { crate::fs::vfs::Kind::Socket(id) => Some(id), _ => None };
+        kind.filter(|id| n.sockets.contains_key(id)).ok_or(ECONNREFUSED)? // no socket, or whose owner is gone
+    } else { n.sockets.iter().find(|(_, s)| s.domain == Domain::Unix && s.unix_path.as_deref() == Some(path)).map(|(k, _)| *k).ok_or(ECONNREFUSED)? };
+    if n.sockets.get(&id).is_some_and(|s| s.stype != stype) { return Err(-91); } // EPROTOTYPE
+    Ok(id)
 }
 
 pub fn connect(n: &mut NetState, id: usize, sa: &[u8]) -> Result<i64, i64> {
-    let path = parse_path(sa)?;
-    let target = find_bound(n, &path)?;
     let (stype, uid, pid, gid) = { let s = n.sockets.get(&id).ok_or(-9i64)?; (s.stype, s.uid, s.pid, s.gid) };
+    if stype == SOCK_DGRAM && sa.len() >= 2 && sa[..2] == [0, 0] {
+        // AF_UNSPEC: no longer connected
+        let so = n.sockets.get_mut(&id).unwrap();
+        so.peer = None; so.connected = false; so.state = SoState::Idle;
+        return Ok(0);
+    }
+    let path = parse_path(sa)?;
+    let target = find_bound(n, &path, stype)?;
     if stype == SOCK_DGRAM {
         let so = n.sockets.get_mut(&id).unwrap();
         so.peer = Some(target);
@@ -127,7 +139,7 @@ pub fn send(n: &mut NetState, id: usize, data: &[u8], to: Option<&[u8]>, fds: Ve
     let stype = so.stype;
     let from = so.unix_path.clone();
     let target = match to {
-        Some(t) if t.len() > 2 && stype == SOCK_DGRAM => { let p = parse_path(t)?; find_bound(n, &p)? }
+        Some(t) if t.len() > 2 && stype == SOCK_DGRAM => { let p = parse_path(t)?; find_bound(n, &p, stype)? }
         _ => match so.peer { Some(p) => p, None => return Err(match (so.peer_closed, stype == SOCK_DGRAM) { (true, true) => ECONNREFUSED, (true, false) => EPIPE, _ => ENOTCONN }) },
     };
     crate::proc::stamp(stamp_of(target));

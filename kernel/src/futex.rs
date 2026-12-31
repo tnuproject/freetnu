@@ -36,7 +36,12 @@ fn my_key(addr: u64, private: bool) -> Key { proc::current_space().map_or((0, ad
 /// be there.
 fn word(addr: u64, private: bool) -> Result<Key, i64> {
     if addr >= crate::mm::paging::USER_TOP { return Err(EFAULT); }
-    if !private && !proc::current_space().and_then(|s| s.find_vma(addr)).is_some_and(|v| v.prot & 1 != 0) { return Err(EFAULT); }
+    if !private {
+        let Some(s) = proc::current_space() else { return Err(EFAULT) };
+        if !s.find_vma(addr).is_some_and(|v| v.prot & 1 != 0) { return Err(EFAULT); }
+        // (a file can have become shorter than its mapping)
+        if s.page_there(addr, false).is_none() && !s.bring_in(addr, false) { return Err(EFAULT); }
+    }
     Ok(my_key(addr, private))
 }
 

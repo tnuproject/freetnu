@@ -85,6 +85,21 @@ pub fn pages() -> &'static Arc<ShmObj> {
     })
 }
 
+/// [vvar] of a task whose clocks are its own (a time namespace): there is
+/// nothing in it, so the functions ask the kernel.
+pub fn plain() -> &'static Arc<ShmObj> {
+    static PLAIN: spin::Once<Arc<ShmObj>> = spin::Once::new();
+    PLAIN.call_once(|| Arc::new(ShmObj::from_bytes(&alloc::vec![0u8; 4096]).expect("vdso")))
+}
+
+/// Give a program the page that suits its clocks.
+pub fn suit(space: &crate::mm::paging::AddressSpace, own: bool) {
+    let Some(mut m) = space.vmas.lock().iter().find(|m| m.name == "vvar").cloned() else { return };
+    m.backing = crate::mm::paging::Backing::Shm { obj: if own { plain() } else { pages() }.clone(), offset: 0, shared: false };
+    space.munmap(m.start, m.end);
+    space.add_vma(m);
+}
+
 /// The clock was set, or goes on after a pause: tell the programs.
 pub fn update() {
     let Some(seq) = var(SEQ) else { return };

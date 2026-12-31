@@ -38,7 +38,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         278 => super::fs::sys_vmsplice(tf, a, b, c, d as u32),
         303 => crate::fs::handle::sys_name(a as i32 as i64, b, c, d, e as u32),
         304 => crate::fs::handle::sys_open(a as i32 as i64, b, c as u32),
-        305 => if a == 0 { adjtimex(b) } else { EINVAL },
+        305 => match a as i32 { 0 => adjtimex(b), 1 | 4..=9 | 11 => EOPNOTSUPP, 2 | 3 => EOPNOTSUPP, _ => EINVAL },
         309 => { if let Err(e) = (if a == 0 { Ok(()) } else { put(a, crate::arch::smp::id() as u32) }).and_then(|_| if b == 0 { Ok(()) } else { put(b, 0u32) }) { return Some(e); } 0 }
         310 | 311 => process_vm(a as u32, b, c, d, e, f, n == 311),
         312 => kcmp(a as u32, b as u32, c as u32, d, e),
@@ -354,12 +354,23 @@ fn membarrier(cmd: i32, flags: u32) -> i64 {
 /// What ntpd and chrony told the clock and may ask back: frequency, maximal
 /// and estimated error, status, time constant, TAI offset.
 static NTP: [AtomicI64; 6] = [const { AtomicI64::new(0) }; 6];
+/// µs a tick of 1/100 s lasts: 1 more is 100 ppm more.
+static TICK: AtomicI64 = AtomicI64::new(10_000);
 
 fn adjtimex(at: u64) -> i64 {
     let mut b: [u8; 208] = match get(at) { Ok(b) => b, Err(e) => return e };
     let modes = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
     let long = |b: &[u8; 208], o: usize| i64::from_le_bytes(b[o..o + 8].try_into().unwrap());
-    if modes != 0 && modes != 0xa001 && !cred::capable(cred::CAP_SYS_TIME) { return EPERM; }
+    if modes & 0x8000 != 0 {
+        // ADJ_ADJTIME: a single shift, with ADJ_OFFSET; ADJ_OFFSET_READONLY only asks
+        if modes & 1 == 0 { return EINVAL; }
+        if modes & 0x2000 == 0 && !cred::capable(cred::CAP_SYS_TIME) { return EPERM; }
+    } else {
+        if modes != 0 && !cred::capable(cred::CAP_SYS_TIME) { return EPERM; }
+        if modes & 0x4000 != 0 && !(9_000..=11_000).contains(&long(&b, 88)) { return EINVAL; } // ADJ_TICK
+        if modes & 0x100 != 0 && !(0..if modes & 0x2000 != 0 { 1_000_000_000 } else { 1_000_000 }).contains(&long(&b, 80)) { return EINVAL; } // ADJ_SETOFFSET
+        if modes & 2 != 0 && long(&b, 16).unsigned_abs() > i64::MAX as u64 / (1000 * 65536 / 1000) { return EINVAL; }
+    }
     let nano = modes & 0x2000 != 0 || NTP[3].load(Ordering::Relaxed) & 0x2000 != 0;
     let mut step = 0i64; // µs
     if modes & 0x8000 != 0 { step = long(&b, 8); } // adjtime(3)
@@ -368,7 +379,9 @@ fn adjtimex(at: u64) -> i64 {
     if step != 0 && modes != 0xa001 { crate::time::shift_us(step); }
     if modes & 0x8000 == 0 {
         // ppm with 16 bits of fraction, at most 500
-        if modes & 2 != 0 { let f = long(&b, 16).clamp(-32_768_000, 32_768_000); NTP[0].store(f, Ordering::Relaxed); crate::time::set_freq(f); }
+        if modes & 2 != 0 { let f = long(&b, 16).clamp(-32_768_000, 32_768_000); NTP[0].store(f, Ordering::Relaxed); }
+        if modes & 0x4000 != 0 { TICK.store(long(&b, 88), Ordering::Relaxed); }
+        if modes & 0x4002 != 0 { crate::time::set_freq(NTP[0].load(Ordering::Relaxed) + ((TICK.load(Ordering::Relaxed) - 10_000) * 100 << 16)); }
         for (bit, i, o) in [(4, 1, 24), (8, 2, 32), (32, 4, 48)] { if modes & bit != 0 { NTP[i].store(long(&b, o), Ordering::Relaxed); } }
         if modes & 16 != 0 { NTP[3].store(i32::from_le_bytes([b[40], b[41], b[42], b[43]]) as i64 & 0x20ff | NTP[3].load(Ordering::Relaxed) & 0x2000, Ordering::Relaxed); }
         if modes & 0x2000 != 0 { NTP[3].fetch_or(0x2000, Ordering::Relaxed); }
@@ -379,7 +392,7 @@ fn adjtimex(at: u64) -> i64 {
     let us = crate::time::now_us();
     let n = |i: usize| NTP[i].load(Ordering::Relaxed);
     for (o, v) in [(8, 0), (16, n(0)), (24, n(1)), (32, n(2)), (40, n(3)), (48, n(4)), (56, 1), (64, 32_768_000), (72, (us / 1_000_000) as i64),
-        (80, (us % 1_000_000) as i64 * if nano { 1000 } else { 1 }), (88, 10_000)] { b[o..o + 8].copy_from_slice(&v.to_le_bytes()); }
+        (80, (us % 1_000_000) as i64 * if nano { 1000 } else { 1 }), (88, TICK.load(Ordering::Relaxed))] { b[o..o + 8].copy_from_slice(&v.to_le_bytes()); }
     b[160..164].copy_from_slice(&(n(5) as i32).to_le_bytes());
     match put(at, b) { Ok(()) => if n(3) & 0x40 != 0 { 5 } else { 0 }, Err(e) => e } // TIME_ERROR while unsynchronised
 }

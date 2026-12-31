@@ -226,6 +226,9 @@ pub fn attr_write(id: u16, data: &[u8]) -> i64 {
         CONNS_ID | CONN_COUNT_ID => return EPERM,
         KNOB_ID..FIXED_ID => match (knobs::ALL.get((id - KNOB_ID) as usize), number(s)) {
             // (what is tainted stays so)
+            (Some(k), Some(v)) if core::ptr::eq(*k, &knobs::RT_RUNTIME) && v > knobs::RT_PERIOD.get() || core::ptr::eq(*k, &knobs::RT_PERIOD) && v < knobs::RT_RUNTIME.get() => { let _ = k; false }
+            // (nothing or less: as it was at first)
+            (Some(k), Some(v)) if core::ptr::eq(*k, &knobs::RR_SLICE) && v <= 0 => { k.set(100); true }
             (Some(k), Some(v)) if v >= k.min && v <= k.max => { k.set(if core::ptr::eq(*k, &knobs::TAINTED) { k.get() | v } else { v }); true }
             _ => false,
         },

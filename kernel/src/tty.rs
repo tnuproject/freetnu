@@ -58,10 +58,45 @@ pub struct Ldisc {
     ready: VecDeque<u8>,
     eof: usize,
     pub winsize: Option<(u16, u16)>,
+    /// the same in pixels, as a program told it
+    pub pixels: (u16, u16),
+}
+
+/// The old struct termio (TCGETA): halves of the words, eight characters.
+pub fn old_form(t: &Termios) -> [u8; 18] {
+    let mut b = [0u8; 18];
+    for (i, w) in [t.iflag, t.oflag, t.cflag, t.lflag].into_iter().enumerate() { b[i * 2..i * 2 + 2].copy_from_slice(&(w as u16).to_le_bytes()); }
+    b[8] = t.line; b[9..17].copy_from_slice(&t.cc[..8]);
+    b
+}
+pub fn from_old(mut t: Termios, b: &[u8; 18]) -> Termios {
+    let w = |i: usize, was: u32| was & 0xffff_0000 | u16::from_le_bytes([b[i * 2], b[i * 2 + 1]]) as u32;
+    (t.iflag, t.oflag, t.cflag, t.lflag) = (w(0, t.iflag), w(1, t.oflag), w(2, t.cflag), w(3, t.lflag));
+    t.line = b[8]; t.cc[..8].copy_from_slice(&b[9..17]);
+    t
+}
+const SPEEDS: [u32; 16] = [0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600, 19200, 38400];
+const FAST: [u32; 15] = [57600, 115200, 230400, 460800, 500000, 576000, 921600, 1000000, 1152000, 1500000, 2000000, 2500000, 3000000, 3500000, 4000000];
+/// struct termios2 (TCGETS2): with the speeds as numbers.
+pub fn with_speed(t: &Termios) -> [u32; 11] {
+    let mut b = [0u32; 11];
+    b[..9].copy_from_slice(unsafe { &*(t as *const Termios as *const [u32; 9]) });
+    let c = t.cflag & 0o10017;
+    let v = if c & 0o10000 == 0 { SPEEDS[c as usize & 15] } else { FAST.get((c as usize & 15).wrapping_sub(1)).copied().unwrap_or(38400) };
+    b[9] = v; b[10] = v;
+    b
+}
+pub fn from_speed(b: &[u32; 11]) -> Termios {
+    let mut t = unsafe { *(b.as_ptr() as *const Termios) };
+    if t.cflag & 0o10017 == 0o10000 { // BOTHER: the number counts
+        let code = SPEEDS.iter().position(|s| *s == b[10]).map(|i| i as u32).or_else(|| FAST.iter().position(|s| *s == b[10]).map(|i| i as u32 + 1 | 0o10000)).unwrap_or(15);
+        t.cflag = t.cflag & !0o10017 | code;
+    }
+    t
 }
 
 impl Ldisc {
-    pub const fn new() -> Self { Ldisc { t: Termios::default(), line: Vec::new(), ready: VecDeque::new(), eof: 0, winsize: None } }
+    pub const fn new() -> Self { Ldisc { t: Termios::default(), line: Vec::new(), ready: VecDeque::new(), eof: 0, winsize: None, pixels: (0, 0) } }
 
     pub fn set_termios(&mut self, n: Termios, flush: bool) {
         // switching from canonical to raw: hand the partial line over
@@ -199,6 +234,8 @@ pub fn resized() {
         if pg > 1 { crate::proc::signal_group(pg, 28); }
     }
 }
+pub fn pixels(n: usize) -> (u16, u16) { vt(n).lock().ld.pixels }
+pub fn set_pixels(n: usize, x: u16, y: u16) { vt(n).lock().ld.pixels = (x, y); }
 pub fn set_winsize(n: usize, rows: u16, cols: u16) { vt(n).lock().ld.winsize = Some((rows, cols)); }
 
 /// The VT that is session `sid`'s controlling terminal.
