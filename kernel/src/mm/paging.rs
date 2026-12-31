@@ -57,11 +57,13 @@ fn walk(pml4: u64, virt: u64, create: bool, user: bool) -> Option<&'static mut P
         let e = &mut t[i as usize];
         if *e & P == 0 {
             if !create { return None; }
+            // (perhaps another thread makes the same one without the kernel
+            // lock: then its is taken)
             let f = pmm::alloc_reserve_zeroed()?;
-            e.set(f | P | W | if user { U } else { 0 });
+            if !e.fill(f | P | W | if user { U } else { 0 }) { pmm::free_reserve(f); }
         } else if *e & PS != 0 {
             return None;
-        } else if user {
+        } else if user && *e & U == 0 {
             *e |= U;
         }
         t = table(*e & ADDR);
@@ -565,6 +567,29 @@ impl AddressSpace {
         }
     }
 
+    /// The page `f` for a place that had none, with `flags | P`. If it has one
+    /// now, from another thread without the kernel lock (swift/page.rs), that
+    /// one is the page, and `f` goes back. None: there is no table for it, or
+    /// (`now`: without the kernel lock) somebody is changing the entry.
+    pub fn fill(&self, virt: u64, f: u64, flags: u64, now: bool) -> Option<()> {
+        let new = (f & ADDR) | flags | P;
+        match walk(self.pml4, virt, true, true) {
+            Some(e) => {
+                if e.fill(new) { self.account_pte(0, new); }
+                else if !now && *e & (P | SWP) == 0 { self.set_pte(e, new); }
+                else { if flags & NOFREE == 0 { pmm::free(f & ADDR); } if *e & P == 0 { return None; } }
+                Some(())
+            }
+            None => { if flags & NOFREE == 0 { pmm::free(f & ADDR); } None }
+        }
+    }
+    /// Which of the `n` pages from `from` on (in one table) have no entry, as
+    /// bits; None: there is no table yet, and no memory for one.
+    pub fn empty(&self, from: u64, n: usize) -> Option<u32> {
+        let e = walk(self.pml4, from, true, true)? as *const Pte;
+        Some((0..n).fold(0, |b, i| b | ((unsafe { (*e.add(i)).get() } == 0) as u32) << i))
+    }
+
     /// Map fresh zeroed user pages covering [virt, virt+len) right away.
     pub fn map_user(&self, virt: u64, len: u64, flags: u64) -> bool {
         let start = super::align_down(virt, PAGE_SIZE);
@@ -614,6 +639,7 @@ impl AddressSpace {
     /// range at `to` has none yet. False if there is no memory for its tables;
     /// then nothing has moved.
     pub fn move_pages(&self, from: u64, to: u64, len: u64) -> bool {
+        let mut gone = alloc::vec::Vec::new();
         let used = |v: u64| walk(self.pml4, v, false, false).is_some_and(|e| *e & (P | (1 << 10) | SWP) != 0);
         let mut v = from;
         while v < from + len {
@@ -629,7 +655,12 @@ impl AddressSpace {
                     unsafe { cpu::invlpg(v); }
                     // device pages: the pager enters them again at the new place
                     if old & DEV != 0 { super::devmap::forget(self.pml4, v, old & ADDR); }
-                    else if let Some(n) = walk(self.pml4, to + (v - from), false, false) { self.set_pte(n, old); }
+                    else if let Some(n) = walk(self.pml4, to + (v - from), false, false) {
+                        // (somebody was there already: nobody told him that he may)
+                        let was = n.get();
+                        self.set_pte(n, old);
+                        if was & (P | NOFREE) == P { gone.push(was & ADDR); }
+                    }
                 }
             }
             v = next_page(self.pml4, v);
@@ -637,6 +668,7 @@ impl AddressSpace {
         self.nodes.lock().shift(from, len, to);
         if self.trapped.load(Ordering::Relaxed) { self.traps.lock().shift(from, len, to); }
         crate::arch::smp::flush_tlb_others(self.pml4);
+        for f in gone { pmm::free(f); }
         true
     }
 
@@ -776,7 +808,7 @@ impl AddressSpace {
             }
             Backing::Anon => {
                 let Some(f) = user_frame(true) else { return false };
-                self.map_page(page, f, flags) && { if write { self.ahead(&m, page, flags); } true }
+                self.fill(page, f, flags, false).is_some() && { if write { self.ahead(&m, page, flags); } true }
             }
             Backing::File { node, offset } => {
                 if matches!(&node.inner.lock().kind, crate::fs::vfs::Kind::File(d) if offset + (page - m.start) >= (d.len() as u64).max(1)) { return nothing(); }
@@ -800,24 +832,24 @@ impl AddressSpace {
                         _ => {}
                     }
                 }
-                self.map_page(page, f, flags)
+                self.fill(page, f, flags, false).is_some()
             }
             Backing::Shm { obj, offset, shared } => {
                 let idx = ((offset + (page - m.start)) / PAGE_SIZE) as usize;
                 if *shared {
                     let Some(f) = obj.map_frame(idx, m.prot & 2 != 0) else { return if obj.ends(idx) { nothing() } else { false } };
                     // (a page of a file that can be written counts as changed)
-                    self.map_page(page, f, flags | SHM) && { if m.prot & 2 == 0 || !obj.is_paged() { self.around(&m, page, idx, obj, flags | SHM); } true }
+                    self.fill(page, f, flags | SHM, false).is_some() && { if m.prot & 2 == 0 || !obj.is_paged() { self.around(&m, page, idx, obj, flags | SHM); } true }
                 } else if let (false, Some(f)) = (write, obj.map_frame(idx, false)) {
                     // private, only read so far: the object's own page, so what
                     // others write to it is seen (Wine relies on it); the first
                     // write makes the copy
-                    self.map_page(page, f, (flags & !W) | COW) && { self.around(&m, page, idx, obj, (flags & !W) | COW); true }
+                    self.fill(page, f, (flags & !W) | COW, false).is_some() && { self.around(&m, page, idx, obj, (flags & !W) | COW); true }
                 } else {
                     if obj.ends(idx) { return nothing(); }
                     let Some(f) = user_frame(true) else { return false };
                     if !obj.copy_page(idx, f) { pmm::free(f); return false; }
-                    self.map_page(page, f, flags)
+                    self.fill(page, f, flags, false).is_some()
                 }
             }
             Backing::Dev { .. } => false, // handled above
@@ -850,13 +882,14 @@ impl AddressSpace {
         obj.near(idx as u64 - (page - from) / PAGE_SIZE, &mut near[..n]);
         for (p, &f) in ptes.iter_mut().zip(&near[..n]) {
             if f == 0 { continue; }
-            if *p == 0 { self.set_pte(p, (f & ADDR) | flags | P); } else { pmm::free(f); }
+            let new = (f & ADDR) | flags | P;
+            if p.fill(new) { self.account_pte(0, new); } else { pmm::free(f); }
         }
     }
 
     /// Fresh memory is written from the bottom upwards: when the pages before
     /// this one are there, the next ones will be wanted as well.
-    fn ahead(&self, m: &Vma, page: u64, flags: u64) {
+    pub fn ahead(&self, m: &Vma, page: u64, flags: u64) {
         let there = |back: u64| page >= m.start + back * PAGE_SIZE && walk(self.pml4, page - back * PAGE_SIZE, false, false).is_some_and(|p| *p & P != 0);
         let n: u64 = if !there(1) { return } else if there(8) && there(4) { 16 } else { 4 };
         if pmm::short() { return; }
@@ -866,8 +899,9 @@ impl AddressSpace {
             let Some(p) = walk(self.pml4, v, false, false) else { return };
             if *p != 0 { return; }
             let Some(f) = pmm::alloc_zeroed() else { return };
+            if !p.fill(f | flags | P) { return pmm::free(f); }
+            self.account_pte(0, f | flags | P);
             crate::cgroup::page();
-            self.set_pte(p, f | flags | P);
             v += PAGE_SIZE;
         }
     }

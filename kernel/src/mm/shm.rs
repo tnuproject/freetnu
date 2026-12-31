@@ -265,6 +265,24 @@ impl ShmObj {
         for (&i, &f) in g.frames.range(idx..end) { pmm::share(f); out[(i - idx) as usize] = f; }
     }
 
+    /// The same without the kernel lock, of those that are in `want`. None:
+    /// the one at `me` is not in memory, or it would count as changed (`write`).
+    pub fn near_now(&self, idx: u64, out: &mut [u64], me: usize, want: u32, write: bool) -> Option<()> {
+        let g = crate::swift::grab(&self.inner)?;
+        if write && g.pager.is_some() || !g.frames.contains_key(&(idx + me as u64)) || (idx + me as u64) * PAGE_SIZE >= g.size.max(PAGE_SIZE) { return None; }
+        let end = (idx + out.len() as u64).min(g.size.max(PAGE_SIZE).div_ceil(PAGE_SIZE));
+        for (&i, &f) in g.frames.range(idx..end) { let k = (i - idx) as usize; if want >> k & 1 != 0 { pmm::share(f); out[k] = f; } }
+        Some(())
+    }
+    /// `copy_page` without it, if the page is in memory.
+    pub fn copy_now(&self, idx: u64, to: u64) -> Option<()> {
+        let g = crate::swift::grab(&self.inner)?;
+        if idx * PAGE_SIZE >= g.size.max(PAGE_SIZE) { return None; }
+        let f = *g.frames.get(&idx)?;
+        unsafe { core::ptr::copy_nonoverlapping(phys_to_virt(f), phys_to_virt(to), PAGE_SIZE as usize); }
+        Some(())
+    }
+
     pub fn sealed(&self, what: u32) -> bool { let s = self.seals.load(Ordering::Relaxed); s & NO_SEALS == 0 && s & what != 0 }
     pub fn is_paged(&self) -> bool { self.inner.lock().pager.is_some() }
     pub fn is_local(&self) -> bool { self.inner.lock().pager.as_ref().is_some_and(|p| p.local) }

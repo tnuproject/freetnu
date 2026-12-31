@@ -148,6 +148,8 @@ pub fn over(id: u16, us: u64) -> bool {
     false
 }
 
+/// Is there a group whose memory is counted?
+pub fn watches_memory() -> bool { MEMORY.load(Relaxed) }
 /// A page went to the program that runs.
 pub fn page() { if MEMORY.load(Relaxed) { PAGES.fetch_add(1, Relaxed); } }
 

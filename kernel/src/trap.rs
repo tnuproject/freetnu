@@ -31,6 +31,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     if v == 0xF1 { crate::arch::smp::this().calls.fetch_add(1, Ordering::Relaxed); }
     // a call without the kernel lock met a page that is not there
     if (v == 14 || v == 13) && !tf.from_user() && crate::swift::fault(tf) { crate::arch::smp::bkl_nest(); return frame; }
+    // a page that is missing, and at hand
+    if v == 14 && tf.from_user() && tf.error & 1 == 0 && crate::swift::page::page(tf) { return frame; }
     // the kernel loaded a selector of the user's that is not (or no longer)
     // valid: it becomes null. Before the lock, because a CPU does this while
     // another one, holding the lock, waits for it (LDT changes)

@@ -8,6 +8,7 @@
 //! An entry that is not present holds whatever the kernel put into it (a place
 //! in swap, a link of the heap's lists), on every processor.
 use core::ops::{BitAnd, BitAndAssign, BitOrAssign};
+use core::sync::atomic::{AtomicU64, Ordering::{AcqRel, Relaxed}};
 
 #[repr(transparent)]
 #[derive(Clone, Copy)]
@@ -21,6 +22,14 @@ impl Pte {
     #[inline(always)] pub fn set(&mut self, v: u64) { self.0 = v; }
     /// The page counts as not used until the processor says otherwise.
     #[inline(always)] pub fn unused(&mut self) { self.0 &= !super::paging::A; }
+}
+
+impl Pte {
+    /// Written if it is empty; false: it is not. (Also by those without the
+    /// kernel lock, swift/page.rs.)
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub fn fill(&mut self, v: u64) -> bool { unsafe { AtomicU64::from_ptr(&mut self.0) }.compare_exchange(0, v, AcqRel, Relaxed).is_ok() }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -80,9 +89,10 @@ mod arm {
             if v & (P | U | NX | PCD) == P | U && (old & VALID == 0 || old & (FRAME | UXN) != new & (FRAME | UXN)) { crate::arch::cpu::sync_code(v & FRAME); }
             unsafe {
                 // Another frame at once is not allowed: in between the entry
-                // has to be seen empty by everybody
+                // has to be seen empty by everybody. (Not quite: into an empty
+                // one another processor would put a page, `fill`)
                 if old & new & VALID != 0 && (old ^ new) & (FRAME | 7 << 2 | PAGE) != 0 {
-                    core::ptr::write_volatile(&mut self.0, 0);
+                    core::ptr::write_volatile(&mut self.0, 1 << 10);
                     crate::arch::cpu::flush_everywhere();
                 }
                 core::ptr::write_volatile(&mut self.0, new);
@@ -90,11 +100,20 @@ mod arm {
             }
         }
 
-        pub fn unused(&mut self) { if self.0 & VALID != 0 { self.0 &= !USED; } }
+        pub fn fill(&mut self, v: u64) -> bool {
+            // (what is to be run was written through another address)
+            if v & (U | NX | PCD) == U { crate::arch::cpu::sync_code(v & FRAME); }
+            let ok = unsafe { super::AtomicU64::from_ptr(&mut self.0) }.compare_exchange(0, Self::made(v), super::AcqRel, super::Relaxed).is_ok();
+            unsafe { asm!("dsb ishst", "isb", options(nostack, preserves_flags)); }
+            ok
+        }
+
+        pub fn unused(&mut self) { if self.0 & VALID != 0 { unsafe { super::AtomicU64::from_ptr(&mut self.0) }.fetch_and(!USED, super::Relaxed); } }
         /// The processor asks before the first access to a page marked `unused`.
         pub fn used(&mut self) -> bool {
-            if self.0 & (VALID | USED) != VALID { return false; }
-            self.0 |= USED;
+            // (without the kernel lock: it may be about to change)
+            let v = unsafe { core::ptr::read_volatile(&self.0) };
+            if v & (VALID | USED) != VALID || unsafe { super::AtomicU64::from_ptr(&mut self.0) }.compare_exchange(v, v | USED, super::AcqRel, super::Relaxed).is_err() { return false; }
             unsafe { asm!("dsb ishst", "isb", options(nostack, preserves_flags)); }
             true
         }

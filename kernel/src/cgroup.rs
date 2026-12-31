@@ -11,7 +11,7 @@
 //! cpu.stat, those of the controller `pids`, and those of `cpu`, `cpuset` and
 //! `memory` with cgroup.freeze (limits.rs).
 pub mod limits;
-pub use limits::{charge, cpus, data, held, io, over, page, pay, ran, share, until, Data};
+pub use limits::{charge, cpus, data, held, io, over, page, pay, ran, share, until, watches_memory, Data};
 use crate::fs::vfs::{self, Device, Kind, Node};
 use crate::proc::{self, ns, Process, State, PROCS};
 use alloc::collections::BTreeMap;

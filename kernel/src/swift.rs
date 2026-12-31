@@ -26,6 +26,7 @@ use core::sync::atomic::{AtomicU32, Ordering::{Relaxed, Release, SeqCst}};
 use spin::{Mutex, MutexGuard};
 pub mod path;
 pub mod local;
+pub mod page;
 
 /// What is known of the task that runs here.
 pub struct Quick {
@@ -52,9 +53,11 @@ pub struct Quick {
     /// calls made here, and those that took the long way after all
     made: u64,
     gave_up: u64,
+    /// pages given (swift/page.rs)
+    pages: u64,
 }
 impl Quick {
-    pub const fn new() -> Quick { Quick { state: AtomicU32::new(UNKNOWN), ids: false, clock: false, numbers: [0; 8], files: core::ptr::null(), space: core::ptr::null(), tree: false, cwd: (core::ptr::null(), core::ptr::null(), ""), fs: (0, 0), groups: &[], same: false, dac: false, nofile: 0, inside: false, made: 0, gave_up: 0 } }
+    pub const fn new() -> Quick { Quick { state: AtomicU32::new(UNKNOWN), ids: false, clock: false, numbers: [0; 8], files: core::ptr::null(), space: core::ptr::null(), tree: false, cwd: (core::ptr::null(), core::ptr::null(), ""), fs: (0, 0), groups: &[], same: false, dac: false, nofile: 0, inside: false, made: 0, gave_up: 0, pages: 0 } }
 }
 
 /// Nothing is known; nothing yet, somebody is about to ask; it takes the long
@@ -139,9 +142,9 @@ pub fn after(n: u64) {
 /// /proc/lock_stat
 pub fn report(s: &mut alloc::string::String) {
     use core::fmt::Write;
-    let (mut made, mut not) = (0, 0);
-    for i in 0..smp::count() { let q = &smp::cpu(i).quick; made += q.made; not += q.gave_up; }
-    let _ = writeln!(s, "swift_calls {}\nswift_gave_up {}", made, not);
+    let (mut made, mut not, mut pages) = (0, 0, 0);
+    for i in 0..smp::count() { let q = &smp::cpu(i).quick; made += q.made; not += q.gave_up; pages += q.pages; }
+    let _ = writeln!(s, "swift_calls {}\nswift_gave_up {}\nswift_pages {}", made, not, pages);
 }
 
 // ------------------------------------------------------------ what it holds

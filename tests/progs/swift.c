@@ -420,6 +420,48 @@ static void many(double secs, uint32_t flags) {
     printf("epoll %x: %ld %ld %ld %ld in %ld waits\n", flags, got[0], got[1], got[2], got[3], waits); fflush(stdout); close(e); close(last);
 }
 
+
+// ---- pages given to several at once: what each wrote is there, whoever got
+// the page; also while they are taken away, protected, copied by fork
+#define PG 256
+static unsigned char *land; static pthread_barrier_t gate; static int mapfd, sort;
+static void *steps(void *x) {
+    int me = (int)(long)x;
+    for (;;) {
+        pthread_barrier_wait(&gate); if (stop) return 0;
+        for (int i = 0; i < PG; i++) { int k = me & 1 ? PG - 1 - i : i; volatile int *w = (int *)(land + k * 4096L) + 16 + me; if (sort == 2 && !(me & 2)) { ok(((unsigned char *)land)[k * 4096L + 8] == (unsigned char)k, "a page of a file"); } *w = me * 1000 + k; }
+        pthread_barrier_wait(&gate);
+    }
+}
+static void pages(double secs) {
+    char b[4096]; mapfd = open("/tmp/swift-m", O_RDWR | O_CREAT | O_TRUNC, 0600); for (int i = 0; i < PG; i++) { memset(b, i, sizeof b); write(mapfd, b, 4096); }
+    pthread_t t[4]; stop = 0; pthread_barrier_init(&gate, 0, 5); for (long i = 0; i < 4; i++) pthread_create(&t[i], 0, steps, (void *)i);
+    double end = now() + secs; long n = 0;
+    while (now() < end) {
+        sort = n % 4; land = mmap(0, PG * 4096L, 3, sort == 0 || sort == 3 ? MAP_PRIVATE | MAP_ANONYMOUS : sort == 1 ? MAP_SHARED | MAP_ANONYMOUS : MAP_PRIVATE, sort == 2 ? mapfd : -1, 0);
+        if (land == MAP_FAILED) { ok(0, "mmap"); break; }
+        pthread_barrier_wait(&gate);
+        if (sort == 3) { pid_t c = fork(); if (!c) { for (int k = 0; k < PG; k++) for (int m = 0; m < 4; m++) { int w = ((int *)(land + k * 4096L))[16 + m]; if (w && w != m * 1000 + k) _exit(1); } _exit(0); } int st; waitpid(c, &st, 0); ok(st == 0, "what a child sees"); }
+        pthread_barrier_wait(&gate);
+        for (int k = 0; k < PG; k++) for (int m = 0; m < 4; m++) if (((int *)(land + k * 4096L))[16 + m] != m * 1000 + k) { ok(0, "what was written into a new page"); printf("sort %d page %d of %d\n", sort, k, m); k = PG; break; }
+        if (sort == 2) for (int k = 0; k < PG; k++) if (land[k * 4096L + 4000] != (unsigned char)k) { ok(0, "the rest of a page of a file"); break; }
+        munmap(land, PG * 4096L); n++;
+    }
+    // taken away and given again, all the time: zeros or what was written, never anything else
+    land = mmap(0, PG * 4096L, 3, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); sort = 0; long m = 0; end = now() + secs / 2;
+    while (now() < end) {
+        pthread_barrier_wait(&gate);
+        for (int k = 0; k < 6; k++) { int a = rnd() % (PG - 32), l = 1 + rnd() % 32; if (k & 1) madvise(land + a * 4096L, l * 4096L, MADV_DONTNEED); else { mprotect(land + a * 4096L, l * 4096L, PROT_READ | PROT_WRITE | PROT_EXEC); mprotect(land + a * 4096L, l * 4096L, PROT_READ | PROT_WRITE); } }
+        pthread_barrier_wait(&gate); m++;
+        for (int k = 0; k < PG; k++) for (int j = 0; j < 1024; j++) { int w = ((int *)(land + k * 4096L))[j]; if (w && !(j >= 16 && j < 20 && w == (j - 16) * 1000 + k)) { ok(0, "something strange in a page"); k = PG; break; } }
+    }
+    stop = 1; pthread_barrier_wait(&gate); for (int i = 0; i < 4; i++) pthread_join(t[i], 0); munmap(land, PG * 4096L);
+    // no right, no page
+    unsigned char *r = mmap(0, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); pid_t c = fork(); if (!c) { signal(SIGSEGV, SIG_DFL); r[0] = 1; _exit(0); } int st; waitpid(c, &st, 0); ok(WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV, "a write where only reading is allowed");
+    r = mmap(0, 8 * 4096, 3, MAP_SHARED, mapfd, PG * 4096L); c = fork(); if (!c) { signal(SIGBUS, SIG_DFL); r[4096] = 1; _exit(0); } waitpid(c, &st, 0); ok(WIFSIGNALED(st) && WTERMSIG(st) == SIGBUS, "a page behind the end of a file");
+    close(mapfd); printf("pages: %ld and %ld rounds\n", n, m);
+}
+
 int main(int n, char **v) {
     double secs = n > 1 ? atof(v[1]) : 1; int rounds = secs * 2000;
     printf("swift: "); const char *names[] = { "getppid", "read-1", "pipe-write-read", "pread-4K", "pipe-64K" };
@@ -434,6 +476,7 @@ int main(int n, char **v) {
     ends(secs * 40); printf("ends\n");
     futexes(secs); printf("futexes\n"); fflush(stdout);
     sockets(secs); printf("sockets\n"); fflush(stdout); echo(secs * 4000);
+    pages(secs * 2); fflush(stdout);
     waits(secs); many(secs, 0); many(secs, EPOLLET); many(secs, EPOLLET | EPOLLONESHOT); many(secs, EPOLLONESHOT);
     printf("swift: %d wrong\n", wrong);
     return wrong != 0;
