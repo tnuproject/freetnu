@@ -12,6 +12,7 @@ use super::tcptab::{tuple, TimeWait, Tuple, MSL2};
 use super::{pseudo_checksum, NetState};
 use crate::sysctl;
 use alloc::collections::{BTreeMap, VecDeque};
+use crate::fs::ring::Ring;
 use alloc::vec::Vec;
 
 const FIN: u8 = 0x01;
@@ -87,7 +88,7 @@ pub struct TcpCb {
     pub t_rexmt: u64, pub t_persist: u64, pub t_delack: u64, pub t_2msl: u64, pub t_keep: u64,
     pub rxtshift: u32, pub keep_probes: u32,
     pub sndbuf: VecDeque<u8>,
-    pub rcvbuf: VecDeque<u8>,
+    pub rcvbuf: Ring,
     pub ooo: BTreeMap<u32, Vec<u8>>,
     pub sndcap: usize, pub rcvcap: usize,
     pub fin_pending: bool, pub fin_sent: bool, pub rcv_fin: bool,
@@ -105,6 +106,9 @@ pub struct TcpCb {
     /// time this connection is queued at (tcptab::TcpTable::kick)
     pub sched: u64,
     pub keep: Keep,
+    /// the socket at the other end, when it is one of this machine (0: not
+    /// looked for yet, FAR: it is not)
+    pub twin: usize,
 }
 
 /// Keepalive settings of a socket: 0 = the system's (net.ipv4.tcp_keepalive_*).
@@ -132,9 +136,9 @@ impl TcpCb {
             cwnd: 0, ssthresh: 0x7fff_ffff, dupacks: 0, recover: iss, in_recovery: false,
             srtt: 0, rttvar: 0, rto: RTO_INIT, rtt_seq: 0, rtt_t: 0,
             t_rexmt: 0, t_persist: 0, t_delack: 0, t_2msl: 0, t_keep: if o.keepalive { now + o.keep.idle() } else { 0 }, rxtshift: 0, keep_probes: 0,
-            sndbuf: VecDeque::new(), rcvbuf: VecDeque::new(), ooo: BTreeMap::new(), sndcap: cap(o.sndcap), rcvcap: cap(o.rcvcap).min(MAX_RCVBUF),
+            sndbuf: VecDeque::new(), rcvbuf: Ring::new(), ooo: BTreeMap::new(), sndcap: cap(o.sndcap), rcvcap: cap(o.rcvcap).min(MAX_RCVBUF),
             cork: false, more: false, t_cork: 0, fin_pending: false, fin_sent: false, rcv_fin: false, nodelay: o.nodelay, keepalive: o.keepalive, acknow: false, ws_ok: false,
-            orphan: false, error: 0, listener: None, last_rcv: now, persist: 0, probes: 0, t_challenge: 0, t_shrink: 0, sched: 0, keep: o.keep,
+            orphan: false, error: 0, listener: None, last_rcv: now, persist: 0, probes: 0, t_challenge: 0, t_shrink: 0, sched: 0, keep: o.keep, twin: 0,
         }
     }
 
@@ -226,6 +230,7 @@ fn send_ack(n: &mut NetState, id: usize) {
 
 /// tcp_output: send whatever the windows allow.
 pub fn output(n: &mut NetState, id: usize) {
+    if let Some(to) = friend(n, id) { push(n, id, to); }
     output1(n, id);
     n.tcp.kick(id);
 }
@@ -344,11 +349,152 @@ pub fn send(n: &mut NetState, id: usize, data: &[u8], more: bool, whole: bool) -
     if cb.fin_pending || !matches!(cb.state, TcpState::Established | TcpState::CloseWait | TcpState::SynSent | TcpState::SynReceived) { return EPIPE; }
     let space = cb.sndcap.saturating_sub(cb.sndbuf.len());
     if space == 0 { return -11; }
+    let mut direct = 0;
+    if cb.sndbuf.is_empty() && !more && !cb.cork {
+        cb.more = false;
+        if let Some(to) = friend(n, id) {
+            let p = n.tcp.get_mut(&to).unwrap();
+            let k = data.len().min(p.rcv_wnd() as usize);
+            crate::proc::stamp(super::unix::stamp_of(to));
+            if k > 0 && p.rcvbuf.extend(&data[..k]) { credit(n, id, to, k); direct = k; }
+            if direct == data.len() { return direct as i64; }
+        }
+    }
+    let data = &data[direct..];
+    let cb = n.tcp.get_mut(&id).unwrap();
     let k = if whole { data.len() } else { space.min(data.len()) };
     cb.sndbuf.extend(&data[..k]);
     cb.more = more;
     output(n, id);
-    k as i64
+    (direct + k) as i64
+}
+
+// ------------------------------------------------------ inside this machine
+
+/// Bytes for a socket of this same machine need no packets, unless somebody
+/// looks at those: they are put where it reads them, and both ends count as if
+/// a segment had come and had been answered.
+const FAR: usize = usize::MAX;
+
+/// The socket at the other end, if it is here.
+fn twin(n: &mut NetState, id: usize) -> Option<usize> {
+    let cb = n.tcp.get(&id)?;
+    if cb.twin == FAR { return None; }
+    if cb.twin != 0 { return Some(cb.twin); }
+    if !matches!(cb.state, TcpState::Established | TcpState::CloseWait | TcpState::FinWait1 | TcpState::FinWait2) { return None; }
+    let t = n.tcp.conn(&(cb.remote.port, cb.local.port, cb.remote.ip.unmap(), cb.local.ip.unmap())).filter(|t| *t != id);
+    n.tcp.get_mut(&id)?.twin = t.unwrap_or(FAR);
+    t
+}
+
+/// ... and it can be handed the bytes now: nothing is under way to it, and
+/// nobody wants to see packets or to decide about them.
+fn friend(n: &mut NetState, id: usize) -> Option<usize> {
+    let cb = n.tcp.get(&id)?;
+    if cb.twin == FAR || cb.fin_sent || cb.error != 0 || cb.snd_una != cb.snd_max || cb.snd_nxt != cb.snd_una
+        || !matches!(cb.state, TcpState::Established | TcpState::CloseWait | TcpState::FinWait1 | TcpState::LastAck) { return None; }
+    let to = twin(n, id)?;
+    let (cb, p) = (n.tcp.get(&id)?, n.tcp.get(&to)?);
+    if p.local.port != cb.remote.port || p.remote.port != cb.local.port || p.rcv_nxt != cb.snd_nxt || p.rcv_fin || p.orphan || p.error != 0 || !p.ooo.is_empty()
+        || !matches!(p.state, TcpState::Established | TcpState::FinWait1 | TcpState::FinWait2) { return None; }
+    if super::ct::active(n) || n.sockets.get(&to).is_none_or(|s| s.filter.is_some()) { return None; }
+    let lo = n.ifs.iter().find(|i| i.kind == super::iface::IfKind::Loopback && i.flags & super::iface::IFF_UP != 0)?.index;
+    // (a capture on another interface does not see them anyway)
+    let elsewhere = |s: &super::socket::Socket| s.domain == super::socket::Domain::Packet && s.pkt_ifindex != 0 && s.pkt_ifindex != lo;
+    if n.raws.iter().any(|r| !n.sockets.get(r).is_some_and(elsewhere)) { return None; }
+    Some(to)
+}
+
+/// `k` bytes went from `id` into the buffer of its friend `to`.
+fn credit(n: &mut NetState, id: usize, to: usize, k: usize) {
+    let now = super::now_ms();
+    let p = n.tcp.get_mut(&to).unwrap();
+    p.rcv_nxt = p.rcv_nxt.wrapping_add(k as u32);
+    p.last_rcv = now; p.keep_probes = 0; p.probes = 0;
+    if p.keepalive { p.t_keep = now + p.keep.idle(); }
+    let cb = n.tcp.get_mut(&id).unwrap();
+    cb.snd_nxt = cb.snd_nxt.wrapping_add(k as u32);
+    (cb.snd_una, cb.snd_max) = (cb.snd_nxt, cb.snd_nxt);
+    (cb.t_rexmt, cb.rxtshift, cb.rtt_t, cb.dupacks) = (0, 0, 0, 0);
+    cb.last_rcv = now; cb.keep_probes = 0; cb.probes = 0;
+    if cb.keepalive { cb.t_keep = now + cb.keep.idle(); }
+    n.stats.tcp_out += 1; n.stats.tcp_in += 1; n.stats.ip_out += 1; n.stats.ip_in += 1;
+    if let Some(i) = n.ifs.iter_mut().find(|i| i.kind == super::iface::IfKind::Loopback) {
+        i.stats.opackets += 1; i.stats.ipackets += 1; i.stats.obytes += k as u64 + 40; i.stats.ibytes += k as u64 + 40;
+    }
+    window(n, id, to);
+}
+
+/// What `to` has room for is known to `id` at once.
+fn window(n: &mut NetState, id: usize, to: usize) {
+    let p = n.tcp.get_mut(&to).unwrap();
+    p.rcv_adv = p.rcv_nxt.wrapping_add(p.rcv_wnd());
+    let (win, ack) = (p.win_field() as u32, p.rcv_nxt);
+    let cb = n.tcp.get_mut(&id).unwrap();
+    cb.snd_wnd = win << cb.snd_scale;
+    cb.max_sndwnd = cb.max_sndwnd.max(cb.snd_wnd);
+    cb.snd_wl2 = ack;
+    if win > 0 { cb.t_persist = 0; }
+}
+
+/// What `id` still holds goes to its friend, as far as there is room.
+fn push(n: &mut NetState, id: usize, to: usize) -> bool {
+    let room = n.tcp.get(&to).map_or(0, |p| p.rcv_wnd() as usize);
+    let cb = n.tcp.get_mut(&id).unwrap();
+    let mut k = cb.sndbuf.len().min(room);
+    // (TCP_CORK, MSG_MORE: what fills no segment waits for more)
+    if (cb.cork || cb.more) && !cb.fin_pending { k -= k % cb.mss.max(1) as usize; }
+    if k == 0 { return false; }
+    let mut q = core::mem::take(&mut cb.sndbuf);
+    crate::proc::stamp(super::unix::stamp_of(to));
+    let p = n.tcp.get_mut(&to).unwrap();
+    let (a, b) = q.as_slices();
+    let i = k.min(a.len());
+    let ok = p.rcvbuf.reserve(k) && p.rcvbuf.extend(&a[..i]) && p.rcvbuf.extend(&b[..k - i]);
+    if ok { q.drain(..k); }
+    let cb = n.tcp.get_mut(&id).unwrap();
+    if q.is_empty() && q.capacity() > SHRINK_MIN { cb.t_shrink = super::now_ms() + SHRINK_MS; }
+    cb.sndbuf = q;
+    if ok { credit(n, id, to, k); n.tcp.kick(id); for s in [id, to] { crate::proc::stamp(super::unix::stamp_of(s)); } }
+    ok
+}
+
+/// `to` has read: there is room for what `id` holds.
+fn room(n: &mut NetState, id: usize, to: usize) {
+    if !push(n, id, to) { window(n, id, to); }
+}
+
+/// `len` bytes that `f` writes, for the lane (swift/local.rs): how many went,
+/// and to whom. None, and nothing has changed: the long way.
+pub fn quick_send(n: &mut NetState, id: usize, len: usize, nonblock: bool, f: impl FnMut(*mut u8, usize, usize) -> bool) -> Option<(usize, usize)> {
+    let cb = n.tcp.get(&id)?;
+    if len == 0 || cb.fin_pending || cb.cork || cb.more || !cb.sndbuf.is_empty() { return None; }
+    let to = friend(n, id)?;
+    let p = n.tcp.get_mut(&to)?;
+    let room = p.rcv_wnd() as usize;
+    if room == 0 { return None; }
+    let k = if nonblock { room.min(len) } else { len };
+    if !p.rcvbuf.reserve(k) || !p.rcvbuf.fill(k, f) { return None; }
+    credit(n, id, to, k);
+    Some((k, to))
+}
+
+/// The same for reading: `f` takes them. Err: there is nothing yet.
+pub fn quick_recv(n: &mut NetState, id: usize, len: usize, f: impl FnOnce((&[u8], &[u8]), usize) -> bool) -> Option<Result<(usize, usize), ()>> {
+    let cb = n.tcp.get(&id)?;
+    if cb.error != 0 { return None; }
+    if cb.rcvbuf.is_empty() { return (!cb.rcv_fin && matches!(cb.state, TcpState::Established | TcpState::FinWait1 | TcpState::FinWait2)).then_some(Err(())); }
+    if len == 0 { return None; }
+    let from = twin(n, id)?;
+    if friend(n, from)? != id || n.tcp.get(&from)?.fin_pending { return None; }
+    let cb = n.tcp.get_mut(&id)?;
+    let k = len.min(cb.rcvbuf.len());
+    if !f(cb.rcvbuf.as_slices(), k) { return None; }
+    cb.rcvbuf.drop_front(k);
+    let shrink = cb.rcvbuf.is_empty() && cb.rcvbuf.capacity() > SHRINK_MIN;
+    if shrink { cb.t_shrink = super::now_ms() + SHRINK_MS; n.tcp.kick(id); }
+    room(n, from, id);
+    Some(Ok((k, from)))
 }
 
 /// recv(MSG_WAITALL) of `k` bytes: does it have to wait? Then there will be
@@ -382,8 +528,9 @@ pub fn recv(n: &mut NetState, id: usize, buf: &mut [u8], len: usize, peek: Optio
         buf[i..m].copy_from_slice(&y[..m - i]);
     }
     if peek.is_none() {
-        cb.rcvbuf.drain(..k);
+        cb.rcvbuf.drop_front(k);
         if cb.rcvbuf.is_empty() && cb.rcvbuf.capacity() > SHRINK_MIN { cb.t_shrink = super::now_ms() + SHRINK_MS; }
+        if let Some(a) = twin(n, id) { if friend(n, a) == Some(id) { room(n, a, id); if n.tcp.get(&a).is_some_and(|c| c.fin_pending) { output(n, a); } } }
         // window opened noticeably: tell the peer
         output(n, id);
     }
@@ -779,7 +926,8 @@ fn finish_ack(n: &mut NetState, id: usize, s: &Seg, win: u32, now: u64) {
         if data.len() < s.data.len() { cb.acknow = true; }
         if !data.is_empty() {
             if seq == cb.rcv_nxt {
-                cb.rcvbuf.extend(data);
+                // (no memory: as if it had been lost on the way)
+                if !cb.rcvbuf.extend(data) { return; }
                 cb.rcv_nxt = cb.rcv_nxt.wrapping_add(data.len() as u32);
                 // pull in contiguous out-of-order segments
                 // (the lowest in sequence space: the numbers may wrap)
@@ -787,7 +935,7 @@ fn finish_ack(n: &mut NetState, id: usize, s: &Seg, win: u32, now: u64) {
                     if gt(k, cb.rcv_nxt) { break; }
                     let v = cb.ooo.remove(&k).unwrap();
                     let skip = cb.rcv_nxt.wrapping_sub(k) as usize;
-                    if skip < v.len() { cb.rcvbuf.extend(&v[skip..]); cb.rcv_nxt = cb.rcv_nxt.wrapping_add((v.len() - skip) as u32); }
+                    if skip < v.len() { if !cb.rcvbuf.extend(&v[skip..]) { break; } cb.rcv_nxt = cb.rcv_nxt.wrapping_add((v.len() - skip) as u32); }
                 }
                 if !cb.ooo.is_empty() || cb.t_delack != 0 || s.flags & PSH != 0 && data.len() < cb.mss as usize / 2 { cb.acknow = true; }
                 else { cb.t_delack = now + DELACK_MS; }
@@ -947,7 +1095,7 @@ fn run_timers(n: &mut NetState, id: usize, now: u64) {
         // keep-alive connection would hold its largest response
         cb.t_shrink = 0;
         if cb.sndbuf.is_empty() { cb.sndbuf = VecDeque::new(); }
-        if cb.rcvbuf.is_empty() { cb.rcvbuf = VecDeque::new(); }
+        if cb.rcvbuf.is_empty() { cb.rcvbuf = Ring::new(); }
     }
     if cb.t_delack != 0 && now >= cb.t_delack { cb.t_delack = 0; cb.acknow = true; output(n, id); }
     let Some(cb) = n.tcp.get_mut(&id) else { return };
@@ -992,14 +1140,18 @@ fn run_timers(n: &mut NetState, id: usize, now: u64) {
         return;
     }
     if cb.t_persist != 0 && now >= cb.t_persist {
+        let near = friend(n, id).is_some();
+        let cb = n.tcp.get_mut(&id).unwrap();
         if cb.snd_wnd != 0 || cb.sndbuf.is_empty() { cb.t_persist = 0; output(n, id); return; }
         // zero window probe: one byte, further and further apart. A peer that
         // answers may keep its window closed as long as it likes; one that
         // does not is gone, and nobody waits for an orphan
         if cb.probes >= MAX_RXT || cb.orphan && cb.persist >= MAX_ORPHAN_RXT { let o = cb.orphan; if o { abort(n, id); } else { drop_conn(n, id, ETIMEDOUT); } return; }
         cb.persist += 1;
-        cb.probes += 1;
         cb.t_persist = now + (cb.rto.max(500) << cb.persist.min(7)).min(RTO_MAX);
+        // (one of this machine is there, and says itself when it has room)
+        if near { return; }
+        cb.probes += 1;
         let b = [cb.sndbuf[0]];
         // the byte counts as sent: a peer that has room again acknowledges it
         if cb.snd_max == cb.snd_una { cb.snd_max = cb.snd_una.wrapping_add(1); }

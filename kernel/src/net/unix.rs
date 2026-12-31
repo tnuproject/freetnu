@@ -302,7 +302,7 @@ pub fn stamp_of(id: usize) -> u16 { crate::proc::stamp_of((id as u64) << 1 | 1) 
 pub fn stamps(s: &super::socket::SocketRef, on: &mut Vec<u16>) -> bool {
     s.with(|n| {
         let Some(so) = n.sockets.get(&s.id) else { return false };
-        if so.domain != Domain::Unix { on.push(crate::proc::stamp_of(crate::proc::thing::NET)); return true; }
+        if so.domain != Domain::Unix { on.push(crate::proc::stamp_of(crate::proc::thing::NET)); if so.stype == SOCK_STREAM { on.push(stamp_of(s.id)); } return true; }
         on.push(stamp_of(s.id));
         if let Some(peer) = so.peer { on.push(stamp_of(peer)); }
         true

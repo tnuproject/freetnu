@@ -3,7 +3,7 @@
 //! time. Descriptors that come along, names, credentials: the long way.
 use super::{fetch, file, give, give_all, grab, Done, End, Late, Quick};
 use crate::fs::file::{FileKind, OpenFile, O_NONBLOCK};
-use crate::net::{socket::*, unix, NetState};
+use crate::net::{socket::*, tcp, unix, NetState};
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering::Relaxed;
 
@@ -58,7 +58,11 @@ pub fn send(q: &Quick, g: &mut OpenFile, p: Parts, flags: u32) -> Option<End> {
     let quick = g.flags & O_NONBLOCK != 0 || flags & MSG_DONTWAIT != 0;
     let (r, to) = with(s, |n| {
         let so = n.sockets.get(&s.id)?;
-        if so.domain != Domain::Unix || so.shut_wr { return None; }
+        if so.shut_wr { return None; }
+        if matches!(so.domain, Domain::Inet | Domain::Inet6) && so.stype == SOCK_STREAM && so.state == SoState::Connected {
+            return tcp::quick_send(n, s.id, len, quick, |b, at, n| gather(b, p, at, n)).map(|(k, to)| (k as i64, to));
+        }
+        if so.domain != Domain::Unix { return None; }
         let (to, stype) = (so.peer?, so.stype);
         let from = if stype == SOCK_STREAM { None } else { so.unix_path.clone() };
         let peer = n.sockets.get_mut(&to)?;
@@ -95,26 +99,34 @@ pub fn recv(g: &mut OpenFile, p: Parts, flags: u32, msg: Option<(u64, bool)>) ->
         Some((_, true)) if named => false,
         Some((m, name)) => (!name || give_all(m + 8, &0u32)) && give_all(m + 40, &0u64) && give_all(m + 48, &0u32),
     };
-    let r = with(s, |n| {
+    let (r, whom) = with(s, |n| {
         let so = n.sockets.get_mut(&s.id)?;
+        if matches!(so.domain, Domain::Inet | Domain::Inet6) && so.stype == SOCK_STREAM {
+            if so.state != SoState::Connected || so.want != 0 || so.error != 0 || so.shut_rd || so.peek_off.is_some() || !head(false) { return None; }
+            return match tcp::quick_recv(n, s.id, len, |b, k| scatter(p, b, k))? { Ok((k, from)) => Some((k as i64, from)), Err(()) => quick.then_some((-11, 0)) };
+        }
         if so.domain != Domain::Unix || so.state == SoState::Listening || so.want != 0 || so.passcred || !so.unix_fds.is_empty() { return None; }
-        let none = |so: &Socket| if so.error != 0 { None } else if so.peer_closed || so.shut_rd { (so.stype == SOCK_STREAM && head(false)).then_some(0) } else if so.peer.is_some() && quick { Some(-11) } else { None };
+        let none = |so: &Socket| if so.error != 0 { None } else if so.peer_closed || so.shut_rd { (so.stype == SOCK_STREAM && head(false)).then_some((0, s.id)) } else if so.peer.is_some() && quick { Some((-11, 0)) } else { None };
         if so.stype == SOCK_STREAM {
             if so.stream.is_empty() { return none(so); }
             let k = len.min(so.stream.len());
             if k == 0 || !scatter(p, so.stream.as_slices(), k) || !head(false) { return None; }
             unix::took(so, k);
-            return Some(k as i64);
+            return Some((k as i64, s.id));
         }
         let Some(d) = so.rq.front() else { return none(so) };
         if d.data.len() > len || !d.fds.is_empty() || !scatter(p, (&d.data, &[]), d.data.len()) || !head(d.unix.as_ref().is_some_and(|u| u.0.is_some())) { return None; }
         let k = d.data.len();
         so.rq.pop_front();
         so.rq_bytes = so.rq_bytes.saturating_sub(k);
-        Some(k as i64)
+        Some((k as i64, s.id))
     })?;
     g.rd_seq += 1;
-    Some(if r < 0 { Done(r) } else { told(r, s.id) })
+    Some(if r < 0 { Done(r) } else {
+        // (what the other end still held came in at once: somebody else may wait for it here)
+        let more = whom != s.id && crate::proc::stamp(unix::stamp_of(s.id));
+        match told(r, whom) { Done(r) if more => Late(r), e => e }
+    })
 }
 
 /// The pieces in a msghdr, or of readv and writev; how many.

@@ -10,6 +10,8 @@ impl Ring {
     pub fn len(&self) -> usize { self.len }
     pub fn is_empty(&self) -> bool { self.len == 0 }
     pub fn clear(&mut self) { (self.at, self.len) = (0, 0); }
+    /// What it has for memory now.
+    pub fn capacity(&self) -> usize { self.mem.capacity() }
     /// How much more goes in without more memory.
     pub fn spare(&self) -> usize { self.mem.capacity() - self.len }
 
