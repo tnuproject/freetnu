@@ -500,7 +500,17 @@ fn start(name: &str, parsed: &Parsed, base: u64, pages: u64, bias: u64) -> Resul
         if let Some(i) = IMAGES.lock().iter_mut().find(|i| i.name == name) { i.state = State::Failed(r); }
         return Err(Refusal(if r < 0 && r > -4096 { r as i64 } else { -5 }, format!("its start failed with {}", r)));
     }
+    announce(name);
     Ok(())
+}
+
+/// /sys/module/NAME/initstate, as Linux has it for every module. NVIDIA's
+/// libraries look there first: without it their EGL finds no GPU at all.
+fn announce(name: &str) {
+    use crate::fs::vfs;
+    let dir = format!("/sys/module/{}", name.replace('-', "_"));
+    let _ = vfs::mkdir_p(&dir, 0o555, 0, 0);
+    let _ = vfs::write_file(&format!("{}/initstate", dir), b"live\n", 0o444);
 }
 
 // ---------------------------------------------------------------- objects of others
