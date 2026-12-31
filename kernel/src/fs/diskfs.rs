@@ -53,6 +53,9 @@ pub trait DiskFs: Send {
     /// Some pages of a file that is `size` bytes long now.
     /// (A page without data is a hole, where `holes` says so.)
     fn write_pages(&mut self, ino: u32, pages: &[(u64, &[u8])], size: u64) -> R<()>;
+    /// The same for pages that are on the disk already, in a file whose size and
+    /// places are too: only their contents. False: it is not such a file.
+    fn overwrite(&mut self, _ino: u32, _pages: &[(u64, &[u8])], _size: u64) -> R<bool> { Ok(false) }
     fn holes(&self) -> bool { false }
     /// The room a file takes, in 512 bytes, if this file system tells.
     fn takes(&mut self, _ino: u32) -> Option<u64> { None }
@@ -120,6 +123,7 @@ impl DiskFs for ext2::Fs {
     fn places(&mut self, ino: u32, at: u64, end: u64, max: usize) -> R<Vec<(u64, u64, u64, u32)>> { self.places(ino, at, end, max) }
     fn write_file(&mut self, ino: u32, data: &[u8], from: usize) -> R<()> { self.write_file(ino, data, from) }
     fn write_pages(&mut self, ino: u32, pages: &[(u64, &[u8])], size: u64) -> R<()> { self.write_pages(ino, pages, size) }
+    fn overwrite(&mut self, ino: u32, pages: &[(u64, &[u8])], size: u64) -> R<bool> { self.overwrite(ino, pages, size) }
     fn holes(&self) -> bool { true }
     fn unused(&mut self, n: u32, least: u64) -> R<Option<Vec<(u64, u64)>>> { ext2::Fs::unused(self, n, least) }
     fn takes(&mut self, ino: u32) -> Option<u64> { ext2::Fs::takes(self, ino) }

@@ -306,6 +306,9 @@ pub struct Fs {
     begun: u64,
     done: u64,
     failed: u64,
+    /// Files whose size or place on the disk has changed since the last commit
+    /// began.
+    fresh: BTreeSet<u32>,
     journal: Option<Journal>,
     last_dir_group: u32,
     pub label: String,
@@ -520,7 +523,7 @@ impl Fs {
             first_ino: if rev >= 1 { le32(&sb, 84) } else { 11 }, sb, sb_dirty: false,
             csum: all_csum || ro & RO_GDT_CSUM != 0,
             seed: all_csum.then(|| if incompat & INCOMPAT_CSUM_SEED != 0 { 0 } else { crc32c(!0, &uuid) }), touched: BTreeSet::new(), torn, filetype: incompat & INCOMPAT_FILETYPE != 0, uuid,
-            cache: BTreeMap::new(), out: 0, stale: BTreeSet::new(), stay: false, need: u32::MAX, dirty: BTreeSet::new(), home: BTreeMap::new(), moved: BTreeSet::new(), moving: false, tail: None, settle_now: false, last_commit: 0, pending_free: Vec::new(), half: None, begun: 0, done: 0, failed: 0, journal: None, last_dir_group: 0, label,
+            cache: BTreeMap::new(), out: 0, stale: BTreeSet::new(), stay: false, need: u32::MAX, dirty: BTreeSet::new(), home: BTreeMap::new(), moved: BTreeSet::new(), moving: false, tail: None, settle_now: false, last_commit: 0, pending_free: Vec::new(), half: None, begun: 0, done: 0, failed: 0, fresh: BTreeSet::new(), journal: None, last_dir_group: 0, label,
             ro: read_only, desc, extents: incompat & INCOMPAT_EXTENTS != 0, last_read: (0, 0),
         };
         if fs.seed.is_some() && incompat & INCOMPAT_CSUM_SEED != 0 { fs.seed = Some(le32(&fs.sb, 0x270)); }
@@ -690,7 +693,12 @@ impl Fs {
             put16(&mut raw, 124, c as u16);
             if hi { put16(&mut raw, 130, (c >> 16) as u16); }
         }
-        self.get_mut(b)?[o..o + isz].copy_from_slice(&raw);
+        let old = &mut self.get_mut(b)?[o..o + isz];
+        // (kind, size, links, blocks and flags, the map; not the times)
+        let shape = [0..2, 4..8, 26..36, 40..100, 108..112, 116..118];
+        let new = shape.into_iter().any(|r| old[r.clone()] != raw[r]);
+        old.copy_from_slice(&raw);
+        if new { self.fresh.insert(ino); }
         Ok(())
     }
 
@@ -1129,7 +1137,7 @@ impl Fs {
             }
             at += 1;
         }
-        if changed { self.ext_store(num, ino, exts, &tree, goal)?; }
+        if changed { self.fresh.insert(num); self.ext_store(num, ino, exts, &tree, goal)?; }
         Ok(out)
     }
 
@@ -1435,6 +1443,7 @@ impl Fs {
 
     /// Holes where the blocks `ls` (in order) of a file with extents were.
     fn punch(&mut self, num: u32, ino: &mut Inode, ls: &[u32]) -> R<()> {
+        self.fresh.insert(num);
         let mut runs: Vec<(u32, u32)> = Vec::new();
         for &l in ls { match runs.last_mut() { Some(r) if r.1 == l => r.1 += 1, _ => runs.push((l, l + 1)) } }
         let (exts, tree) = self.ext_list(ino)?;
@@ -1653,6 +1662,35 @@ impl Fs {
     /// blocks are written directly (ordered mode); the block map or extent
     /// tree and the inode go into the next transaction.
     /// A page without data is a hole.
+    /// New contents for parts of a file the last commit knows already: nothing
+    /// but these pages has to get to the disk for them to be found again.
+    /// False: it is not like that, and nothing is written.
+    pub fn overwrite(&mut self, ino: u32, pages: &[(u64, &[u8])], size: u64) -> R<bool> {
+        if self.ro || self.half.is_some() || self.fresh.contains(&ino) || self.failed != 0 && self.failed == self.done { return Ok(false); }
+        let i = self.read_inode(ino)?;
+        if i.size() != size || Self::is_inline(&i) { return Ok(false); }
+        let per = PAGE / self.bs;
+        if per == 0 { return Ok(false); }
+        let nb = size.div_ceil(self.bs as u64);
+        let exts = if is_ext(&i) { self.ext_list(&i)?.0 } else { Vec::new() };
+        let mut to: Vec<(u32, &[u8])> = Vec::with_capacity(pages.len() * per);
+        for &(idx, data) in pages {
+            if data.is_empty() { return Ok(false); }
+            for k in 0..per {
+                let l = idx * per as u64 + k as u64;
+                if l >= nb { break; }
+                let l = l as u32;
+                let p = if !is_ext(&i) { self.bmap(&i, l)? } else {
+                    exts.get(exts.partition_point(|e| e.l + e.len <= l)).filter(|e| e.l <= l && !e.un).map_or(0, |e| e.p + (l - e.l))
+                };
+                if p == 0 { return Ok(false); }
+                to.push((p, &data[k * self.bs..(k + 1) * self.bs]));
+            }
+        }
+        self.write_runs(&to)?;
+        Ok(true)
+    }
+
     pub fn write_pages(&mut self, ino: u32, pages: &[(u64, &[u8])], size: u64) -> R<()> {
         static NOTHING: [u8; 65536] = [0; 65536];
         if self.ro { return Err("read-only filesystem"); }
@@ -2545,6 +2583,7 @@ impl Fs {
             for (b, _) in &held { self.moved.remove(b); }
             self.tail = None;
             self.dirty.clear();
+            self.fresh.clear();
             self.half = Some(Half { sealed: false, ticket: block::ticket(self.dev), first, pos, fresh, undo, freed });
             self.begun += 1;
             return Ok(());
@@ -2556,6 +2595,7 @@ impl Fs {
             self.flush()?;
         }
         self.dirty.clear();
+        self.fresh.clear();
         self.trim_cache();
         Ok(())
     }
@@ -2744,7 +2784,7 @@ pub fn mkfs(dev: usize, label: &str) -> R<()> {
     let mut fs = Fs {
         dev, bs, blocks, first_data: 0, bpg, ipg, isz, groups, gdt_blocks: gdtb, gd, gd_dirty: true,
         free_blocks: free_total, free_inodes: inodes, inodes, first_ino: 11, sb, sb_dirty: true, csum: true, seed: None, touched: BTreeSet::new(), torn: false, filetype: true, uuid,
-        cache: BTreeMap::new(), out: 0, stale: BTreeSet::new(), stay: false, need: u32::MAX, dirty: BTreeSet::new(), home: BTreeMap::new(), moved: BTreeSet::new(), moving: false, tail: None, settle_now: false, last_commit: 0, pending_free: Vec::new(), half: None, begun: 0, done: 0, failed: 0, journal: None, last_dir_group: 0, label: String::from(label),
+        cache: BTreeMap::new(), out: 0, stale: BTreeSet::new(), stay: false, need: u32::MAX, dirty: BTreeSet::new(), home: BTreeMap::new(), moved: BTreeSet::new(), moving: false, tail: None, settle_now: false, last_commit: 0, pending_free: Vec::new(), half: None, begun: 0, done: 0, failed: 0, fresh: BTreeSet::new(), journal: None, last_dir_group: 0, label: String::from(label),
         ro: false, desc: 32, extents: true, last_read: (0, 0),
     };
     // reserved inodes 1..=11 are in use

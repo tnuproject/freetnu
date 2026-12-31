@@ -55,7 +55,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         73 => super::lock::sys_flock(tf, a, b as u32),
         // sync, syncfs, fsync, fdatasync: commit the changes to the root journal
         162 | 306 => sys_sync(tf),
-        74 | 75 => match get_fd(a) { Ok(f) => sys_fsync(tf, &f), Err(e) => e },
+        74 | 75 => match get_fd(a) { Ok(f) => sys_fsync(tf, &f, n == 75), Err(e) => e },
         187 | 221 | 277 => sys_advise(n, a, b as i64, c as i64, d),
         76 => sys_truncate(tf, a, b as i64),
         77 => sys_ftruncate(a, b as i64),
@@ -1275,7 +1275,7 @@ fn sys_lseek(fd: u64, off: i64, whence: u32) -> i64 {
 /// pieces: the call comes back until all is done (`Process::saving` remembers
 /// what for). One that has gone on for ten seconds writes the rest at once:
 /// another program may be adding all the time.
-fn save(tf: &mut TrapFrame, n: Option<&alloc::sync::Arc<vfs::Node>>) -> Option<i64> {
+fn save(tf: &mut TrapFrame, n: Option<&alloc::sync::Arc<vfs::Node>>, data: bool) -> Option<i64> {
     use crate::fs::diskroot;
     let key = n.map_or(1, |n| alloc::sync::Arc::as_ptr(n) as usize);
     let vol = n.map_or(0, |n| n.inner.lock().vol);
@@ -1283,7 +1283,12 @@ fn save(tf: &mut TrapFrame, n: Option<&alloc::sync::Arc<vfs::Node>>) -> Option<i
     let now = (t0 / 1000).max(1);
     let (since, mut number) = proc::with_current(|p| { if p.saving.0 != key { p.saving = (key, now, 0); } (p.saving.1, p.saving.2) });
     let r = loop {
-        let wait = if number != 0 {
+        // (the number of a commit, or what the disk calls these pages)
+        const PAGES: u64 = 1 << 63;
+        if data && number == 0 { if let Some(t) = n.and_then(diskroot::contents) { number = t | PAGES; proc::with_current(|p| p.saving.2 = number); } }
+        let wait = if number & PAGES != 0 {
+            match diskroot::settled(vol, number & !PAGES) { Some(ok) => break if ok { 0 } else { -5 }, None => true }
+        } else if number != 0 {
             match diskroot::landed(vol, number) { Some(r) => break r, None => true }
         } else if diskroot::busy(vol) { true }
         else if now - since.min(now) < 10_000 && diskroot::piece(n) { false }
@@ -1296,7 +1301,8 @@ fn save(tf: &mut TrapFrame, n: Option<&alloc::sync::Arc<vfs::Node>>) -> Option<i
         if wait && crate::arch::pit::uptime_us() - t0 < 300 { crate::arch::smp::away(20); continue; }
         // (after a piece this program stands back for a moment: it would have
         // the kernel again before the others)
-        proc::block_current(tf, proc::Block::Until(crate::arch::pit::uptime_ns() + 500_000));
+        let pause = if wait && now.saturating_sub(since) < 4 { 100_000 } else { 500_000 };
+        proc::block_current(tf, proc::Block::Until(crate::arch::pit::uptime_ns() + pause));
         return None;
     };
     proc::with_current(|p| p.saving = (0, 0, 0));
@@ -1307,18 +1313,18 @@ fn sys_sync(tf: &mut TrapFrame) -> i64 {
     if proc::with_current(|p| p.saving.0 != 1) && crate::kthread::can_sleep() { crate::fs::volume::sync_gently(); }
     if crate::fs::diskroot::mounted() {
         if proc::with_current(|p| p.saving.0 != 1) { crate::fs::diskroot::idle(); }
-        return save(tf, None).unwrap_or(0);
+        return save(tf, None, false).unwrap_or(0);
     }
     crate::fs::persist::sync(false)
 }
 
-pub(super) fn sys_fsync(tf: &mut TrapFrame, f: &file::FileRef) -> i64 {
+pub(super) fn sys_fsync(tf: &mut TrapFrame, f: &file::FileRef, data: bool) -> i64 {
     let Some(n) = file::node_of(f) else { return EINVAL }; // a pipe, a socket
     if matches!(&n.inner.lock().kind, Kind::Dev(d) if !matches!(d, vfs::Device::Blk(_))) { return EINVAL; }
     let (vol, on_disk, blk) = { let g = n.inner.lock(); (g.vol, g.on_disk, match &g.kind { Kind::Dev(vfs::Device::Blk(b)) => Some(*b as usize), _ => None }) };
     if let Some(b) = blk { return if crate::drivers::block::settle(b) { 0 } else { -5 }; }
     if fuse::is(vol) { return fuse::fsync(&n, false); }
-    if on_disk { return save(tf, Some(&n)).unwrap_or(0); }
+    if on_disk { return save(tf, Some(&n), data).unwrap_or(0); }
     if vol == crate::fs::overlay::OVERLAY { return crate::fs::persist::sync(false); }
     if vol != 0 { return if crate::kthread::can_sleep() { crate::fs::volume::flush_gently(vol) } else { crate::fs::volume::flush(vol) }; }
     0

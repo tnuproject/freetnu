@@ -129,7 +129,7 @@ fn one(tf: &mut TrapFrame, id: u64, at: u64, later: bool) -> Result<bool, i64> {
             return Ok(false);
         }
     }
-    let r = if op == 2 || op == 3 { super::fs::sys_fsync(tf, &f) } else if !places || rw != 0 {
+    let r = if op == 2 || op == 3 { super::fs::sys_fsync(tf, &f, op == 3) } else if !places || rw != 0 {
         // (what is no file never sleeps here: it was ready a moment ago)
         let (off, rw) = if places { (off, rw) } else { (-1, rw | 8) };
         super::fs::sys_prw2(tf, write, fd, (buf, len), op > 1, off, rw)

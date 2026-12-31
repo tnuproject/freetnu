@@ -1098,6 +1098,48 @@ fn begin_node(n: &Arc<Node>) -> i64 {
     d.write(What::Node(n))
 }
 
+/// fdatasync of a file that is where it was and as long as it was: its changed
+/// pages go to the disk and no commit is needed (the times wait for the next
+/// one, as on Linux). Some(ticket): `settled` tells when they are there. None:
+/// this file needs more than that.
+pub fn contents(n: &Arc<Node>) -> Option<u64> {
+    let (vol, on_disk) = { let g = n.inner.lock(); (g.vol, g.on_disk && g.disk != 0) };
+    if !on_disk { return None; }
+    let d = disk(vol)?;
+    let _l = d.sync.lock();
+    if d.loose.load(Ordering::Relaxed) { return None; }
+    let mut fs = d.fs.lock();
+    let mut g = n.inner.lock();
+    let (ino, size) = (g.disk, g.disk_size);
+    match &g.kind {
+        Kind::Shm(o) => {
+            let o = o.clone();
+            if o.size() != size || o.dirty_pages() > 256 { return None; }
+            if !o.has_dirty() { if !fs.overwrite(ino, &[], size).ok()? { return None; } } else {
+                o.flush(page_key(d.id, ino), usize::MAX, &mut |put| match put {
+                    crate::mm::shm::Put::Pages(p, s) if s == size && fs.overwrite(ino, p, size)? => Ok(()),
+                    _ => Err("not in its place"),
+                }).ok()?;
+            }
+        }
+        Kind::File(b) if g.loaded && b.len() as u64 == size && size != 0 => {
+            if g.dirty_from == CLEAN || g.dirty_from >= b.len() { if !fs.overwrite(ino, &[], size).ok()? { return None; } } else {
+                let first = g.dirty_from / 4096;
+                if b.len() - first * 4096 > 1 << 20 { return None; }
+                let mut tail = b[first * 4096..].to_vec();
+                tail.resize(tail.len().next_multiple_of(4096), 0);
+                let pages: Vec<(u64, &[u8])> = tail.chunks(4096).enumerate().map(|(i, c)| ((first + i) as u64, c)).collect();
+                if !fs.overwrite(ino, &pages, size).ok()? { return None; }
+                g.dirty_from = CLEAN;
+            }
+        }
+        _ => return None,
+    }
+    Some(block::ticket(fs.dev()))
+}
+/// Is what was written until that ticket safe? None: not yet.
+pub fn settled(vol: u16, ticket: u64) -> Option<bool> { let d = disk(vol)?; block::landed(d.dev, ticket) }
+
 /// Begin to save this file, or everything on the installed root. Ok(0): there
 /// is nothing to wait for; else what `landed` asks for.
 pub fn begin(n: Option<&Arc<Node>>) -> Result<u64, i64> {
