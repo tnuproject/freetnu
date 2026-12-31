@@ -25,6 +25,7 @@ use crate::proc::{self, Files, Process, State};
 use core::sync::atomic::{AtomicU32, Ordering::{Relaxed, Release, SeqCst}};
 use spin::{Mutex, MutexGuard};
 pub mod path;
+pub mod local;
 
 /// What is known of the task that runs here.
 pub struct Quick {
@@ -35,6 +36,7 @@ pub struct Quick {
     clock: bool,
     numbers: [u32; 8],
     files: *const Mutex<Files>,
+    space: *const crate::mm::paging::AddressSpace,
     /// its files are those of the machine, by names (not in a chroot, a mount
     /// namespace or under Landlock); its working directory, and the path of it
     tree: bool,
@@ -52,7 +54,7 @@ pub struct Quick {
     gave_up: u64,
 }
 impl Quick {
-    pub const fn new() -> Quick { Quick { state: AtomicU32::new(UNKNOWN), ids: false, clock: false, numbers: [0; 8], files: core::ptr::null(), tree: false, cwd: (core::ptr::null(), core::ptr::null(), ""), fs: (0, 0), groups: &[], same: false, dac: false, nofile: 0, inside: false, made: 0, gave_up: 0 } }
+    pub const fn new() -> Quick { Quick { state: AtomicU32::new(UNKNOWN), ids: false, clock: false, numbers: [0; 8], files: core::ptr::null(), space: core::ptr::null(), tree: false, cwd: (core::ptr::null(), core::ptr::null(), ""), fs: (0, 0), groups: &[], same: false, dac: false, nofile: 0, inside: false, made: 0, gave_up: 0 } }
 }
 
 /// Nothing is known; nothing yet, somebody is about to ask; it takes the long
@@ -83,6 +85,7 @@ pub fn learn(q: &mut Quick, p: &Process) -> u32 {
     q.clock = p.ns.time.is_none();
     q.numbers = [p.tgid, p.pid, p.ppid, p.pgid, p.ruid, p.rgid, p.uid, p.gid];
     q.files = alloc::sync::Arc::as_ptr(&p.files);
+    q.space = p.space.as_ref().map_or(core::ptr::null(), |s| alloc::sync::Arc::as_ptr(s));
     q.tree = p.view.is_none() && p.cwd_at.is_none() && p.land.is_none();
     q.cwd = path::place(p.cwd_in.as_ref(), &p.cwd);
     q.fs = p.fs_ids.unwrap_or((p.uid, p.gid));
@@ -220,7 +223,7 @@ pub extern "C" fn syscall_swift(tf: &mut TrapFrame) -> u32 {
     let c = smp::this();
     let q = &mut c.quick;
     let n = tf.nr();
-    if !matches!(n, 0..=6 | 8 | 17 | 21 | 39 | 72 | 89 | 96 | 102 | 104 | 107 | 108 | 110 | 111 | 186 | 201 | 228 | 257 | 262 | 267 | 269 | 309 | 332) { return 0; }
+    if !matches!(n, 0..=6 | 8 | 17 | 19..=21 | 39 | 44..=47 | 72 | 89 | 96 | 102 | 104 | 107 | 108 | 110 | 111 | 186 | 201 | 202 | 228 | 257 | 262 | 267 | 269 | 309 | 332) { return 0; }
     if q.state.load(Relaxed) != KNOWN && !ask(q) { return 0; }
     crate::mm::heap::cpu_sync(c.id as usize);
     // (the time of one in sixteen counts for all)
@@ -238,7 +241,7 @@ pub extern "C" fn syscall_swift(tf: &mut TrapFrame) -> u32 {
 }
 
 #[inline]
-fn call(q: &Quick, n: u64, [a, b, c, d, e, _]: [u64; 6]) -> Option<End> {
+fn call(q: &Quick, n: u64, [a, b, c, d, e, f]: [u64; 6]) -> Option<End> {
     const HERE: i64 = -100;
     let at = a as i32 as i64;
     match n {
@@ -257,6 +260,11 @@ fn call(q: &Quick, n: u64, [a, b, c, d, e, _]: [u64; 6]) -> Option<End> {
         72 => path::fcntl(q, a, b as u32, c),
         0 => read(q, a, b, c),
         1 => write(q, a, b, c),
+        202 => futex(q, a, b as u32, c as u32, f as u32),
+        19 | 20 => local::vector(q, a, b, c, n == 20),
+        44 => if e == 0 { local::plain(q, a, b, c, d as u32, true) } else { None },
+        45 => if e == 0 { local::plain(q, a, b, c, d as u32, false) } else { None },
+        46 | 47 => local::message(q, a, b, c as u32, n == 46),
         8 => lseek(q, a, b as i64, c as u32),
         17 => pread(q, a, b, c, d as i64),
         39 | 102 | 104 | 107 | 108 | 110 | 111 | 186 => {
@@ -280,6 +288,26 @@ fn call(q: &Quick, n: u64, [a, b, c, d, e, _]: [u64; 6]) -> Option<End> {
     }
 }
 
+/// To wake those who wait for a word, most often nobody; to wait for one that
+/// is not any more what it should be.
+fn futex(q: &Quick, at: u64, op: u32, val: u32, bits: u32) -> Option<End> {
+    let mut now = 0u32;
+    // (the word is there)
+    if at & 3 != 0 || !fetch(&mut now as *mut u32 as *mut u8, at, 4) { return None; }
+    let cmd = op & 127;
+    let bits = if cmd < 9 { u32::MAX } else { bits };
+    if bits == 0 { return None; }
+    match cmd {
+        0 | 9 => (now != val).then_some(Done(-11)),
+        1 | 10 => {
+            if q.space.is_null() || q.state.load(SeqCst) != KNOWN { return None; }
+            let k = crate::futex::key_now(unsafe { &*q.space }, at, op & 128 != 0)?;
+            Some(match crate::futex::wake_now(k, val, bits)? { 0 => Done(0), n => Late(n as i64) })
+        }
+        _ => None,
+    }
+}
+
 /// May such a file be read or written here? Nobody wants to be told of it, and
 /// its position is its own.
 fn plain(g: &OpenFile, write: bool) -> bool {
@@ -296,6 +324,7 @@ fn read(q: &Quick, fd: u64, to: u64, len: u64) -> Option<End> {
     let f = file(q, fd)?;
     let mut g = grab(&f)?;
     if !matches!(g.kind, FileKind::EventFd(_)) && !plain(&g, false) { return None; }
+    if let FileKind::Socket(_) = &g.kind { return local::recv(&mut g, &[[to, len]], 0, None); }
     let g = &mut *g;
     let (r, end) = match &g.kind {
         FileKind::Node(n) => {
@@ -377,6 +406,7 @@ fn write(q: &Quick, fd: u64, from: u64, len: u64) -> Option<End> {
     let f = file(q, fd)?;
     let mut g = grab(&f)?;
     if !matches!(g.kind, FileKind::EventFd(_)) && !plain(&g, true) { return None; }
+    if let FileKind::Socket(_) = &g.kind { return local::send(q, &mut g, &[[from, len]], 0); }
     let g = &mut *g;
     match &g.kind {
         FileKind::Node(n) => {

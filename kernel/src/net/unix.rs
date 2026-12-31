@@ -134,7 +134,9 @@ pub fn socketpair(n: &mut NetState, stype: u32, uid: u32, pid: u32, gid: u32) ->
     (a, b)
 }
 
-pub fn send(n: &mut NetState, id: usize, data: &[u8], to: Option<&[u8]>, fds: Vec<FileRef>, cred: Cred) -> Result<i64, i64> {
+/// `whole`: who writes waits, and does so for all of it: once there is room it
+/// is taken at one go, as with pipes (fs/file.rs).
+pub fn send(n: &mut NetState, id: usize, data: &[u8], to: Option<&[u8]>, fds: Vec<FileRef>, cred: Cred, whole: bool) -> Result<i64, i64> {
     let so = n.sockets.get(&id).ok_or(-9i64)?;
     if so.shut_wr { return Err(EPIPE); }
     let stype = so.stype;
@@ -147,26 +149,41 @@ pub fn send(n: &mut NetState, id: usize, data: &[u8], to: Option<&[u8]>, fds: Ve
     let Some(peer) = n.sockets.get_mut(&target) else { return Err(if stype == SOCK_DGRAM { ECONNREFUSED } else { EPIPE }) };
     if peer.shut_rd || peer.peer_closed && stype != SOCK_DGRAM { return Err(EPIPE); }
     if stype == SOCK_STREAM {
-        let space = STREAM_CAP.max(peer.want).saturating_sub(peer.stream.len());
+        let space = room(peer);
         if space == 0 { return Err(EAGAIN); }
-        let k = space.min(data.len());
+        let k = if whole { data.len() } else { space.min(data.len()) };
         let at = peer.stream_read + peer.stream.len() as u64;
-        peer.stream.extend(&data[..k]);
+        if !peer.stream.extend(&data[..k]) { return Err(-105); } // ENOBUFS
         // (they travel with bytes: without any, nothing is sent)
         if !fds.is_empty() && k > 0 { peer.unix_fds.push_back((at, at + k as u64, fds)); }
-        if k > 0 {
-            let end = at + k as u64;
-            match peer.unix_creds.back_mut() { Some(l) if l.1 == cred => l.0 = end, _ => peer.unix_creds.push_back((end, cred)) }
-        }
+        if k > 0 { came(peer, k, cred); }
         Ok(k as i64)
     } else {
         if data.len() > peer.rcvbuf { return Err(-90); } // EMSGSIZE
         // (the last one may go over: poll says "room" by the same measure)
         if peer.rq_bytes >= peer.rcvbuf { return Err(EAGAIN); }
-        peer.rq_bytes += data.len();
-        peer.rq.push_back(Datagram { from: SockAddr::any4(), data: data.to_vec(), fds, ifindex: 0, ttl: 0, dst: super::IpAddr::V4([0; 4]), at: crate::time::now_ns(), unix: Some((from, cred)) });
+        message(peer, data.to_vec(), from, fds, cred);
         Ok(data.len() as i64)
     }
+}
+
+/// How much goes into the stream of `so` now.
+pub fn room(so: &super::socket::Socket) -> usize { STREAM_CAP.max(so.want).saturating_sub(so.stream.len()) }
+/// The last `k` bytes in its stream are of `cred`.
+pub fn came(so: &mut super::socket::Socket, k: usize, cred: Cred) {
+    let end = so.stream_read + so.stream.len() as u64;
+    match so.unix_creds.back_mut() { Some(l) if l.1 == cred && k > 0 => l.0 = end, _ => so.unix_creds.push_back((end, cred)) }
+}
+/// The first `k` bytes of it were read.
+pub fn took(so: &mut super::socket::Socket, k: usize) {
+    so.looked(k, false);
+    so.stream.drop_front(k);
+    so.stream_read += k as u64;
+    while so.unix_creds.front().is_some_and(|c| c.0 <= so.stream_read) { so.unix_creds.pop_front(); }
+}
+pub fn message(so: &mut super::socket::Socket, data: Vec<u8>, from: Option<String>, fds: Vec<FileRef>, cred: Cred) {
+    so.rq_bytes += data.len();
+    so.rq.push_back(Datagram { from: SockAddr::any4(), data, fds, ifindex: 0, ttl: 0, dst: super::IpAddr::V4([0; 4]), at: crate::time::now_ns(), unix: Some((from, cred)) });
 }
 
 pub fn recv(n: &mut NetState, id: usize, buf: &mut [u8], flags: u32) -> Result<RecvResult, i64> {
@@ -192,13 +209,13 @@ pub fn recv(n: &mut NetState, id: usize, buf: &mut [u8], flags: u32) -> Result<R
         // and one call never mixes the bytes of two senders, if it is to tell
         let cred = if so.passcred { so.unix_creds.front().copied() } else { None };
         if let Some((end, _)) = cred.filter(|_| skip == 0) { k = k.min((end - so.stream_read) as usize); }
-        for (i, b) in so.stream.iter().skip(skip).take(k).enumerate() { buf[i] = *b; }
-        so.looked(k, peek);
+        let (a, b) = so.stream.as_slices();
+        let first = k.min(a.len().saturating_sub(skip));
+        buf[..first].copy_from_slice(&a[skip.min(a.len())..][..first]);
+        buf[first..k].copy_from_slice(&b[skip.saturating_sub(a.len())..][..k - first]);
         let mut fds = Vec::new();
-        if !peek {
-            so.stream.drain(..k);
-            so.stream_read += k as u64;
-            while so.unix_creds.front().is_some_and(|c| c.0 <= so.stream_read) { so.unix_creds.pop_front(); }
+        if peek { so.looked(k, true); } else {
+            took(so, k);
             if with_fds { fds = so.unix_fds.pop_front().map(|f| f.2).unwrap_or_default(); }
         }
         return Ok(RecvResult { n: k as i64, from: None, fds, truncated: false, pktinfo: None, hops: None, cred: cred.map(|c| c.1), more: Vec::new() });
@@ -215,7 +232,7 @@ pub fn recv(n: &mut NetState, id: usize, buf: &mut [u8], flags: u32) -> Result<R
     let k = data.len().min(buf.len());
     buf[..k].copy_from_slice(&data[..k]);
     let total = data.len();
-    Ok(RecvResult { n: if flags & super::socket::MSG_TRUNC != 0 { total as i64 } else { k as i64 }, from: Some(sockaddr(path)), fds: d.fds, truncated: k < total, pktinfo: None, hops: None, cred: so.passcred.then_some(cred), more: super::socket::stamp(so, d.at).into_iter().collect() })
+    Ok(RecvResult { n: if flags & super::socket::MSG_TRUNC != 0 { total as i64 } else { k as i64 }, from: Some(path.map_or(Vec::new(), |p| sockaddr(Some(p)))), fds: d.fds, truncated: k < total, pktinfo: None, hops: None, cred: so.passcred.then_some(cred), more: super::socket::stamp(so, d.at).into_iter().collect() })
 }
 
 pub fn poll(n: &NetState, id: usize) -> u16 {
@@ -276,7 +293,7 @@ pub fn close(n: &mut NetState, id: usize, accept: Vec<usize>) {
     }
 }
 
-fn stamp_of(id: usize) -> u16 { crate::proc::stamp_of((id as u64) << 1 | 1) }
+pub fn stamp_of(id: usize) -> u16 { crate::proc::stamp_of((id as u64) << 1 | 1) }
 
 /// The counters (proc::STAMPS) of a local socket: its own and its peer's (a
 /// writer waits for room there). `connect` and `send` tell the socket they

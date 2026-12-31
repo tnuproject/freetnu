@@ -30,6 +30,14 @@ pub fn key(space: &AddressSpace, addr: u64, private: bool) -> Key {
     (space.pml4, addr)
 }
 
+/// The same without the kernel lock.
+pub fn key_now(space: &AddressSpace, addr: u64, private: bool) -> Option<Key> {
+    if private { return Some((space.pml4, addr)); }
+    let v = crate::swift::grab(&space.vmas)?;
+    let v = v.at(addr)?;
+    Some(if let Backing::Shm { obj, offset, shared: true } = &v.backing { (Arc::as_ptr(obj) as *const u8 as u64 | 1, offset + (addr - v.start)) } else { (space.pml4, addr) })
+}
+
 fn my_key(addr: u64, private: bool) -> Key { proc::current_space().map_or((0, addr), |s| key(&s, addr, private)) }
 
 /// The same for a call that does not read the word itself: a shared one has to
@@ -113,11 +121,26 @@ fn waiters(key: Key) -> usize {
     QUEUES.lock().get(&key).map_or(0, |l| l.iter().filter(|p| **p != me).count())
 }
 
-/// Sleep on these words, at most `ns` (< 0: for ever).
-fn sleep(tf: &mut TrapFrame, on: Vec<(Key, u32)>, ns: i64) -> i64 {
+/// Wake up to `n` from without the kernel lock (swift.rs). None: somebody is just
+/// about to sleep here.
+pub fn wake_now(key: Key, n: u32, bits: u32) -> Option<u32> {
+    use crate::swift::grab;
+    // (whoever is not in the list yet looks at the word once more: `sleep`)
+    core::sync::atomic::fence(SeqCst);
+    if !grab(&QUEUES)?.contains_key(&key) { return Some(0); }
+    let mut procs = grab(&PROCS)?;
+    if grab(&QUEUES)?.get(&key).is_some_and(|l| l.iter().any(|p| !procs.get(p).is_some_and(|p| matches!(p.state, State::Blocked(Block::Futex(..)))))) { return None; }
+    Some(wake_locked(&mut procs, key, n, bits))
+}
+
+/// Sleep on these words, at most `ns` (< 0: for ever). `still`: they are as they
+/// have to be; asked when all who change them see that somebody waits.
+fn sleep(tf: &mut TrapFrame, on: Vec<(Key, u32)>, ns: i64, still: impl Fn() -> bool) -> i64 {
     let dl = match wait_deadline(ns) { Ok(d) => d, Err(()) => return ETIMEDOUT };
     let me = proc::current_pid();
     { let mut q = QUEUES.lock(); for (k, _) in &on { enter(&mut q, me, *k); } }
+    core::sync::atomic::fence(SeqCst);
+    if !still() { let mut q = QUEUES.lock(); for (k, _) in &on { remove(&mut q, me, *k); } return EAGAIN; }
     proc::block_current(tf, Block::Futex(on, dl));
     0
 }
@@ -136,12 +159,13 @@ pub fn sys_futex(tf: &mut TrapFrame, uaddr: u64, op: u32, val: u32, timeout: u64
             let bits = if cmd == 9 { val3 } else { u32::MAX };
             if bits == 0 { return EINVAL; }
             let mut ns = -1;
-            if proc::with_current(|p| p.deadline == 0) {
+            let first = proc::with_current(|p| p.deadline == 0);
+            if first {
                 let cur: u32 = match get(uaddr) { Ok(v) => v, Err(e) => return e };
                 if cur != val { return EAGAIN; }
                 ns = match if cmd == 9 { until_ns(timeout, op & 256 != 0) } else { timespec_ns(timeout) } { Ok(ns) => ns, Err(e) => return e };
             }
-            sleep(tf, vec![(my_key(uaddr, private), bits)], ns)
+            sleep(tf, vec![(my_key(uaddr, private), bits)], ns, || !first || get::<u32>(uaddr) == Ok(val))
         }
         1 => match word(uaddr, private) { Ok(k) => wake(k, val, u32::MAX), Err(e) => e },
         10 => if val3 == 0 { EINVAL } else { match word(uaddr, private) { Ok(k) => wake(k, val, val3), Err(e) => e } },
@@ -218,7 +242,7 @@ fn lock_pi(tf: &mut TrapFrame, uaddr: u64, private: bool, timeout: u64, cmd: u32
     // absolute timeout: CLOCK_REALTIME for LOCK_PI, CLOCK_MONOTONIC for LOCK_PI2 (unless asked)
     let mut ns = -1;
     if proc::with_current(|p| p.deadline == 0) { ns = match until_ns(timeout, cmd == 6 || clock_rt) { Ok(ns) => ns, Err(e) => return e }; }
-    sleep(tf, vec![(k, u32::MAX)], ns)
+    sleep(tf, vec![(k, u32::MAX)], ns, || true)
 }
 
 /// The word that the calls of "futex2" name: 32 bits wide (the kernel has no
@@ -239,11 +263,12 @@ pub fn sys_futex_wait(tf: &mut TrapFrame, addr: u64, val: u64, bits: u64, how: u
     let k = match word2(addr, how as u64) { Ok(k) => k, Err(e) => return e };
     if woken() != 0 { return 0; }
     let mut ns = -1;
-    if proc::with_current(|p| p.deadline == 0) {
+    let first = proc::with_current(|p| p.deadline == 0);
+    if first {
         match get::<u32>(addr) { Ok(v) if v as u64 != val => return EAGAIN, Err(e) => return e, _ => {} }
         ns = match until_ns(timeout, clock == 0) { Ok(ns) => ns, Err(e) => return e };
     }
-    sleep(tf, vec![(k, bits as u32)], ns)
+    sleep(tf, vec![(k, bits as u32)], ns, || !first || get::<u32>(addr) == Ok(val as u32))
 }
 
 /// futex_requeue(2): `list` has the two words, the first with its value.
@@ -262,7 +287,7 @@ pub fn sys_futex_waitv(tf: &mut TrapFrame, list: u64, n: u64, flags: u32, timeou
     if n == 0 || n > 128 || flags != 0 || list == 0 || timeout != 0 && clock > 1 { return EINVAL; }
     let (w, first) = proc::with_current(|p| (core::mem::take(&mut p.futex_woken), p.deadline == 0));
     if w != 0 { return w as i64 - 1; }
-    let mut entries = [(0u64, false); 128];
+    let mut entries = [(0u64, false, 0u32); 128];
     let count = n as usize;
     for i in 0..count {
         let [val, addr, how]: [u64; 3] = match get(list + 24 * i as u64) { Ok(x) => x, Err(e) => return e };
@@ -270,16 +295,16 @@ pub fn sys_futex_waitv(tf: &mut TrapFrame, list: u64, n: u64, flags: u32, timeou
         if how & !0x80 != 2 || addr & 3 != 0 { return EINVAL; }
         let cur: u32 = match get(addr) { Ok(v) => v, Err(e) => return e };
         if first && cur != val as u32 { return EAGAIN; }
-        entries[i] = (addr, how & 0x80 != 0);
+        entries[i] = (addr, how & 0x80 != 0, val as u32);
     }
     let ns = if first { match until_ns(timeout, clock == 0) { Ok(ns) => ns, Err(e) => return e } } else { -1 };
     let space = proc::current_space();
     let mut on = Vec::with_capacity(count);
-    for &(addr, private) in &entries[..count] {
+    for &(addr, private, _) in &entries[..count] {
         let k = space.as_ref().map_or((0, addr), |s| key(s, addr, private));
         on.push((k, u32::MAX));
     }
-    sleep(tf, on, ns)
+    sleep(tf, on, ns, || !first || entries[..count].iter().all(|e| get::<u32>(e.0) == Ok(e.2)))
 }
 
 /// What a thread leaves in its memory when it ends: the locks it still holds

@@ -104,7 +104,7 @@ pub struct Socket {
     // AF_UNIX
     pub unix_path: Option<String>,
     pub peer: Option<usize>,
-    pub stream: VecDeque<u8>,
+    pub stream: crate::fs::ring::Ring,
     /// Descriptors under way in `stream`, with where their message starts and
     /// ends, counted like `stream_read`: all bytes ever read from it.
     pub unix_fds: VecDeque<(u64, u64, Vec<FileRef>)>,
@@ -174,7 +174,7 @@ impl NetState {
             uid, pid: 0, gid: 0, rq: VecDeque::new(), rq_bytes: 0, rcvbuf: 212_992, sndbuf: 212_992, accept_q: VecDeque::new(), backlog: 0,
             listen_parent: None, reuseaddr: false, reuseport: false, broadcast: false, bind_dev: 0, v6only: false, nodelay: false, own: (false, false), cork: None, kept: Vec::new(), keepalive: false, keep: tcp::Keep::default(), tcp_bufs: (0, 0), ttl: 0,
             hdrincl: false, shut_rd: false, shut_wr: false, pending_connect: false, rcvtimeo: 0, sndtimeo: 0, linger: None, pktinfo: false, tell_ttl: false, errs: Default::default(), pkt: Default::default(), mc: super::mcast::Mcast::new(),
-            unix_path: None, peer: None, stream: VecDeque::new(), unix_fds: VecDeque::new(), stream_read: 0, unix_creds: VecDeque::new(), passcred: false, peer_cred: (0, 0, 0), peer_closed: false, peer_was: None,
+            unix_path: None, peer: None, stream: Default::default(), unix_fds: VecDeque::new(), stream_read: 0, unix_creds: VecDeque::new(), passcred: false, peer_cred: (0, 0, 0), peer_closed: false, peer_was: None,
             peek_off: None, lowat: 1, want: 0, land: crate::landlock::mine(), pkt_proto: 0, pkt_ifindex: 0, nl_reply: VecDeque::new(), nl_port: 0, nl_groups: 0, mode: 0o777, filter: None,
         });
         match (domain, stype) {
@@ -747,12 +747,13 @@ pub fn send(s: &SocketRef, f: &FileRef, data: &[u8], to: Option<&[u8]>, flags: u
     let cred = cred.unwrap_or_else(|| crate::proc::with_current(|p| (p.tgid, p.uid, p.gid)));
     let admin = s.netlink && crate::syscall::admin_of(&s.ns);
     let who = if s.netlink { crate::proc::with_current(|p| p.name.clone()) } else { Default::default() };
+    let whole = !nonblock && flags & MSG_DONTWAIT == 0;
     let named = if admin { super::netlink::named(data) } else { Vec::new() };
     let res = s.with(|n| -> Result<i64, i64> {
         let Some(so) = n.sockets.get(&s.id) else { return Err(-9) };
         if flags & MSG_OOB != 0 && so.stype != SOCK_STREAM { return Err(EOPNOTSUPP); }
         match so.domain {
-            Domain::Unix => return super::unix::send(n, s.id, data, to, fds, cred),
+            Domain::Unix => return super::unix::send(n, s.id, data, to, fds, cred, whole),
             Domain::Packet => {
                 let Some(l) = super::packet::to_send(n, s.id) else { return packet_send(n, s.id, data, to) };
                 let mut sum = 0;
@@ -766,7 +767,7 @@ pub fn send(s: &SocketRef, f: &FileRef, data: &[u8], to: Option<&[u8]>, flags: u
         if so.stype == SOCK_STREAM {
             if so.state == SoState::Connecting { return Err(EAGAIN); }
             if !n.tcp.contains_key(&s.id) { return Err(tcp::EPIPE); }
-            let r = tcp::send(n, s.id, data, flags & MSG_MORE != 0);
+            let r = tcp::send(n, s.id, data, flags & MSG_MORE != 0, whole);
             return if r < 0 { Err(r) } else { Ok(r) };
         }
         let dst = match to {

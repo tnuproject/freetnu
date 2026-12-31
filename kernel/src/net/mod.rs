@@ -114,6 +114,7 @@ pub type NetNsRef = Option<alloc::sync::Arc<NetNs>>;
 static SPACES: Mutex<Vec<alloc::sync::Weak<NetNs>>> = Mutex::new(Vec::new());
 
 impl NetNs {
+    pub fn state(&self) -> &Mutex<NetState> { &self.state }
     pub fn new(id: u64, owner: crate::proc::cred::UserNsRef) -> alloc::sync::Arc<NetNs> {
         let mut n = NetState::empty();
         // (down, and without its address, until somebody asks)

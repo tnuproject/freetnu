@@ -21,6 +21,11 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/uio.h>
+#include <linux/futex.h>
+#include <stddef.h>
 static int wrong;
 static void ok(int c, const char *what) { if (!c) { wrong++; printf("WRONG %s (errno %d %s)\n", what, errno, strerror(errno)); fflush(stdout); } }
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
@@ -212,6 +217,127 @@ static double each(int what, int n) {
     t = (now() - t) / n * 1e9; close(p[0]); close(p[1]); close(z); close(f); return t;
 }
 
+
+// ---- local sockets: bytes and messages in both ways, with and without what
+// goes the long way (descriptors, names, credentials)
+static long lsend(int f, struct iovec *v, int n, int fd) {
+    char c[CMSG_SPACE(4)] = { 0 };
+    struct msghdr m = { .msg_iov = v, .msg_iovlen = n };
+    if (fd >= 0) { m.msg_control = c; m.msg_controllen = sizeof c; struct cmsghdr *h = CMSG_FIRSTHDR(&m); h->cmsg_level = SOL_SOCKET; h->cmsg_type = SCM_RIGHTS; h->cmsg_len = CMSG_LEN(4); memcpy(CMSG_DATA(h), &fd, 4); }
+    return sendmsg(f, &m, MSG_NOSIGNAL);
+}
+struct talk { int f; long n; int fds; };
+static void *talks(void *x) {
+    struct talk *t = x; static __thread unsigned char b[70000]; long at = 0; int k = 0;
+    while (at < t->n) {
+        int n = 1 + rnd() % (rnd() % 8 ? 300 : 69000); if (n > t->n - at) n = t->n - at;
+        for (int i = 0; i < n; i++) b[i] = (at + i) * 7 >> 3;
+        struct iovec v[3] = { { b, n / 3 }, { b + n / 3, 0 }, { b + n / 3, n - n / 3 } };
+        long r; int how = rnd() % 4, fd = t->fds && k++ % 37 == 0;
+        if (fd) r = lsend(t->f, v, 3, 1); else if (how == 0) r = write(t->f, b, n); else if (how == 1) r = send(t->f, b, n, MSG_NOSIGNAL); else if (how == 2) r = writev(t->f, v, 3); else r = lsend(t->f, v, 3, -1);
+        if (r != n) { ok(0, "all of a write to a local socket"); printf("%ld of %d, way %d\n", r, n, how); break; }
+        at += r;
+    }
+    shutdown(t->f, SHUT_WR); return (void *)at;
+}
+static void hears(int f, long want, int fds) {
+    static unsigned char b[80000]; long at = 0; int got = 0;
+    for (;;) {
+        int n = 1 + rnd() % (rnd() % 8 ? 500 : 80000), how = rnd() % 4; long r; char c[CMSG_SPACE(16)];
+        struct iovec v[2] = { { b, n / 2 }, { b + n / 2, n - n / 2 } };
+        struct msghdr m = { .msg_iov = v, .msg_iovlen = 2, .msg_control = c, .msg_controllen = sizeof c, .msg_flags = 77 };
+        if (fds) how = 3;
+        if (how == 0) r = read(f, b, n); else if (how == 1) r = recv(f, b, n, 0); else if (how == 2) r = readv(f, v, 2); else {
+            r = recvmsg(f, &m, 0);
+            if (m.msg_flags) { ok(0, "flags of a message"); break; }
+            for (struct cmsghdr *h = CMSG_FIRSTHDR(&m); r > 0 && h; h = CMSG_NXTHDR(&m, h)) { int d; memcpy(&d, CMSG_DATA(h), 4); got++; ok(fcntl(d, F_GETFD) == 0, "a descriptor that came"); close(d); }
+        }
+        if (r <= 0) { ok(r == 0, "end of a local socket"); break; }
+        for (int i = 0; i < r; i++) if (b[i] != (unsigned char)((at + i) * 7 >> 3)) { ok(0, "bytes of a local socket"); return; }
+        at += r;
+    }
+    ok(at == want, "how much came"); if (fds) ok(got > 0, "descriptors came");
+}
+static void sockets(double secs) {
+    for (int fds = 0; fds < 2; fds++) for (int turn = 0; turn < 3; turn++) {
+        int p[2]; ok(!socketpair(AF_UNIX, SOCK_STREAM, 0, p), "socketpair");
+        struct talk t = { p[0], secs * 8000000, fds }; pthread_t th; pthread_create(&th, 0, talks, &t);
+        hears(p[1], t.n, fds); pthread_join(th, 0); close(p[0]); close(p[1]);
+    }
+    char b[300] = "abcdefgh", c[300]; int p[2];
+    // one large piece, taken whole though nobody reads yet
+    signal(SIGPIPE, SIG_IGN);
+    for (int type = 1; type < 6; type++) {
+        if (type == 3 || type == 4) continue;
+        ok(!socketpair(AF_UNIX, type, 0, p), "socketpair");
+        ok(recv(p[0], c, 9, MSG_DONTWAIT) == -1 && errno == EAGAIN, "nothing there");
+        ok(write(p[1], b, 8) == 8 && send(p[1], b, 3, 0) == 3, "two writes");
+        struct pollfd q = { p[0], POLLIN | POLLOUT, 0 }; ok(poll(&q, 1, 0) == 1 && q.revents == (POLLIN | POLLOUT), "poll");
+        ok(recv(p[0], c, 5, MSG_PEEK) == 5, "a look");
+        if (type == SOCK_STREAM) ok(read(p[0], c, 300) == 11 && !memcmp(c, "abcdefghabc", 11), "both at once");
+        else { ok(recv(p[0], c, 5, MSG_TRUNC) == 8, "its whole length"); ok(read(p[0], c, 300) == 3 && !memcmp(c, "abc", 3), "one by one"); }
+        // names and flags
+        struct sockaddr_un a; memset(&a, 9, sizeof a); struct iovec v = { c, 4 }; struct msghdr m = { .msg_name = &a, .msg_namelen = sizeof a, .msg_iov = &v, .msg_iovlen = 1, .msg_control = c + 100, .msg_controllen = 100, .msg_flags = 5 };
+        write(p[1], b, 8); ok(recvmsg(p[0], &m, 0) == 4, "a message cut");
+        ok(m.msg_flags == (type == SOCK_STREAM ? 0 : MSG_TRUNC) && m.msg_controllen == 0, "what is said of it"); if (type != SOCK_DGRAM) ok(m.msg_namelen == 0, "no name");
+        if (type == SOCK_STREAM) read(p[0], c, 300);
+        // who sent it
+        int one = 1; setsockopt(p[0], SOL_SOCKET, SO_PASSCRED, &one, 4); write(p[1], b, 8);
+        m.msg_controllen = 100; ok(recvmsg(p[0], &m, 0) == 4 && m.msg_controllen >= CMSG_LEN(12), "with credentials");
+        if (m.msg_controllen >= CMSG_LEN(12)) { struct cmsghdr *h = CMSG_FIRSTHDR(&m); struct { int pid, uid, gid; } u; memcpy(&u, CMSG_DATA(h), 12); ok(u.pid == getpid() && u.uid == (int)getuid() && u.gid == (int)getgid(), "whose"); }
+        one = 0; setsockopt(p[0], SOL_SOCKET, SO_PASSCRED, &one, 4); recv(p[0], c, 300, MSG_DONTWAIT);
+        // full
+        fcntl(p[1], F_SETFL, O_NONBLOCK); long n = 0, r; while ((r = write(p[1], b, 300)) > 0) n += r; ok(r == -1 && errno == EAGAIN && n > 50000, "full");
+        q = (struct pollfd){ p[1], POLLOUT, 0 }; ok(poll(&q, 1, 0) == 0, "no room"); long g = 0; while ((r = recv(p[0], c, 300, MSG_DONTWAIT)) > 0) g += r; ok(g == n, "all of it back"); ok(poll(&q, 1, 0) == 1, "room again");
+        // the end
+        write(p[1], b, 8); close(p[1]); ok(read(p[0], c, 300) == 8, "what was sent before the end");
+        if (type != SOCK_DGRAM) { ok(read(p[0], c, 300) == 0 && read(p[0], c, 300) == 0, "the end"); ok(write(p[0], b, 1) == -1 && errno == EPIPE, "nobody hears"); }
+        else ok(write(p[0], b, 1) == -1 && errno == ECONNREFUSED, "nobody hears");
+        close(p[0]);
+    }
+}
+static void *answers(void *x) { int f = (int)(long)x; char b[64]; long r; while ((r = read(f, b, 64)) > 0) if (write(f, b, r) != r) break; return 0; }
+static void echo(int rounds) {
+    int p[2]; socketpair(AF_UNIX, SOCK_STREAM, 0, p); pthread_t t; pthread_create(&t, 0, answers, (void *)(long)p[1]);
+    char b[64]; double a = now(); int i;
+    for (i = 0; i < rounds; i++) { int v = i, w = -1; if (write(p[0], &v, 4) != 4 || read(p[0], b, 64) != 4) break; memcpy(&w, b, 4); if (w != i) break; }
+    ok(i == rounds, "an echo"); printf("echo %.0f ns\n", (now() - a) * 1e9 / rounds); close(p[0]); shutdown(p[1], SHUT_RDWR); pthread_join(t, 0); close(p[1]);
+}
+
+// ---- futex: a lock by hand, a ball that goes round; no wake-up may be lost
+static int fx(int *a, int op, int v, struct timespec *t, int bits) { return syscall(SYS_futex, a, op, v, t, 0, bits); }
+static int lockword, ball, howmany; static long held; static volatile int rounds_left; static int flag_private;
+static void take(void) { int c = 0; if (__atomic_compare_exchange_n(&lockword, &c, 1, 0, 5, 5)) return; while (__atomic_exchange_n(&lockword, 2, 5)) { struct timespec t = { 20, 0 }; if (fx(&lockword, FUTEX_WAIT | flag_private, 2, &t, 0) < 0 && errno == ETIMEDOUT) { ok(0, "a wake-up of the lock"); return; } } }
+static void give(void) { if (__atomic_exchange_n(&lockword, 0, 5) == 2) fx(&lockword, FUTEX_WAKE | flag_private, 1, 0, 0); }
+static void *locks(void *x) { for (long i = 0; i < (long)x; i++) { take(); held++; give(); } return 0; }
+static void *plays(void *x) {
+    int me = (int)(long)x;
+    for (;;) {
+        int b = __atomic_load_n(&ball, 5); if (b < 0) return 0;
+        if (b % howmany == me) { __atomic_store_n(&ball, rounds_left-- > 0 ? b + 1 : -1, 5); fx(&ball, FUTEX_WAKE_BITSET | flag_private, 1 << 30, 0, me & 1 ? -1 : 0xffff); continue; }
+        struct timespec t = { 20, 0 }; int r = me & 1 ? fx(&ball, FUTEX_WAIT | flag_private, b, &t, 0) : fx(&ball, FUTEX_WAIT_BITSET | flag_private, b, 0, 1 << (me & 15));
+        if (r < 0 && errno == ETIMEDOUT) { ok(0, "a wake-up of the ball"); __atomic_store_n(&ball, -1, 5); fx(&ball, FUTEX_WAKE | flag_private, 99, 0, 0); return 0; }
+    }
+}
+static void futexes(double secs) {
+    int w = 5; ok(fx(&w, FUTEX_WAKE, 1, 0, 0) == 0, "nobody waits"); ok(fx(&w, FUTEX_WAIT, 4, 0, 0) == -1 && errno == EAGAIN, "not that value");
+    ok(fx(&w, FUTEX_WAIT_BITSET, 5, 0, 0) == -1 && errno == EINVAL, "no bits"); ok(syscall(SYS_futex, 8, FUTEX_WAKE, 1, 0, 0, 0) == -1 && errno == EFAULT, "no memory");
+    ok(syscall(SYS_futex, (char *)&w + 1, FUTEX_WAKE, 1, 0, 0, 0) == -1 && errno == EINVAL, "not at a word");
+    for (int f = 0; f < 2; f++) {
+        flag_private = f ? 128 : 0; pthread_t t[6]; double a = now(); long n = secs * 60000;
+        held = 0; lockword = 0; for (int i = 0; i < 6; i++) pthread_create(&t[i], 0, locks, (void *)n); for (int i = 0; i < 6; i++) pthread_join(t[i], 0);
+        ok(held == 6 * n, "a lock of six"); double l = now() - a; a = now();
+        for (howmany = 2; howmany < 6; howmany++) { ball = 0; rounds_left = secs * 4000; for (long i = 0; i < howmany; i++) pthread_create(&t[i], 0, plays, (void *)i); for (int i = 0; i < howmany; i++) pthread_join(t[i], 0); }
+        printf("futex%s: lock %.0f ns, ball %.0f ns\n", f ? " private" : "", l * 1e9 / (6 * n), (now() - a) * 1e9 / (secs * 16000)); fflush(stdout);
+    }
+    // between programs
+    int *s = mmap(0, 4096, 3, MAP_SHARED | MAP_ANONYMOUS, -1, 0); int n = secs * 6000; pid_t c = fork();
+    if (!c) { for (int i = 0; i < n; i++) { while (__atomic_load_n(s, 5) != 2 * i + 1) fx(s, FUTEX_WAIT, 2 * i, 0, 0); __atomic_store_n(s, 2 * i + 2, 5); fx(s, FUTEX_WAKE, 1, 0, 0); } _exit(0); }
+    double a = now(); int bad = 0;
+    for (int i = 0; i < n && !bad; i++) { __atomic_store_n(s, 2 * i + 1, 5); fx(s, FUTEX_WAKE, 1, 0, 0); while (__atomic_load_n(s, 5) != 2 * i + 2) { struct timespec t = { 20, 0 }; if (fx(s, FUTEX_WAIT, 2 * i + 1, &t, 0) < 0 && errno == ETIMEDOUT) { bad = 1; break; } } }
+    ok(!bad, "a wake-up between programs"); if (bad) kill(c, 9); waitpid(c, 0, 0); printf("futex shared: %.0f ns\n", (now() - a) * 1e9 / n);
+}
+
 int main(int n, char **v) {
     double secs = n > 1 ? atof(v[1]) : 1; int rounds = secs * 2000;
     printf("swift: "); const char *names[] = { "getppid", "read-1", "pipe-write-read", "pread-4K", "pipe-64K" };
@@ -224,6 +350,8 @@ int main(int n, char **v) {
     signals(); fflush(stdout);
     threads(secs); printf("threads\n"); fflush(stdout);
     ends(secs * 40); printf("ends\n");
+    futexes(secs); printf("futexes\n"); fflush(stdout);
+    sockets(secs); printf("sockets\n"); fflush(stdout); echo(secs * 4000);
     printf("swift: %d wrong\n", wrong);
     return wrong != 0;
 }

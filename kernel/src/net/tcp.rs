@@ -337,13 +337,14 @@ pub fn listen(n: &mut NetState, id: usize, local: SockAddr, o: Options) {
 }
 
 /// Queue data for sending. Returns bytes accepted, or -EAGAIN when full.
-pub fn send(n: &mut NetState, id: usize, data: &[u8], more: bool) -> i64 {
+/// (`whole`: see unix.rs.)
+pub fn send(n: &mut NetState, id: usize, data: &[u8], more: bool, whole: bool) -> i64 {
     let Some(cb) = n.tcp.get_mut(&id) else { return EPIPE };
     if cb.error != 0 { return cb.error; }
     if cb.fin_pending || !matches!(cb.state, TcpState::Established | TcpState::CloseWait | TcpState::SynSent | TcpState::SynReceived) { return EPIPE; }
     let space = cb.sndcap.saturating_sub(cb.sndbuf.len());
     if space == 0 { return -11; }
-    let k = space.min(data.len());
+    let k = if whole { data.len() } else { space.min(data.len()) };
     cb.sndbuf.extend(&data[..k]);
     cb.more = more;
     output(n, id);
