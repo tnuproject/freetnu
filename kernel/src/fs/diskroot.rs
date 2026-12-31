@@ -883,6 +883,8 @@ impl Disk {
         }
         self.loose.store(false, Ordering::Relaxed);
         let gone = self.gone();
+        let open: Vec<u32> = self.orphans.lock().iter().filter_map(|n| { let g = n.inner.lock(); (g.nlink == 0 && g.disk != 0).then_some(g.disk) }).collect();
+        if let Err(e) = fs.deleted(&open) { cx.err = Some(e); }
         if !some && gone.is_empty() && fs.pending() == 0 {
             if matches!(what, What::All) { self.saved_gen.store(gen, Ordering::Relaxed); }
             return 0;
@@ -1031,10 +1033,20 @@ pub fn tend() {
     if !more { super::ext2::TEND.store(false, Ordering::Relaxed); }
 }
 
-/// The computer is about to go off, after the last sync.
+/// The computer is about to go off, after the last sync. Nobody runs any more
+/// who could use a file without a name.
 pub fn settle() {
     let l: Vec<Arc<Disk>> = DISKS.lock().clone();
-    for d in l { d.settle(); }
+    for d in l {
+        let open: Vec<Arc<Node>> = core::mem::take(&mut *d.orphans.lock());
+        let mut some = false;
+        for n in open {
+            let mut g = n.inner.lock();
+            if g.nlink == 0 && g.disk != 0 { d.icache.lock().remove(&g.disk); d.free_inos.lock().push(g.disk); g.disk = 0; g.on_disk = false; some = true; }
+        }
+        if some { d.sync(); }
+        d.settle();
+    }
 }
 
 /// Too much waits in memory. Some of it is written and the program that

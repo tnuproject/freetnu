@@ -129,7 +129,8 @@ def partitions(hd):
         if any(x[:16]): a, b = struct.unpack_from("<QQ", x, 32); r.append((x[56:].decode("utf-16-le").rstrip("\0"), a * 512, (b + 1 - a) * 512))
     return r
 
-def fsck(hd, what):
+def fsck(hd, what, lost=False):
+    """`lost`: files that were deleted while a program had them open may lie there (FreeTNU 0.7 left them when the power went)"""
     p = [x for x in partitions(hd) if x[0] == "FreeTNU"]
     if not p: check(False, f"{what}: root partition"); return
     part = f"{OUT}/install-root.img"
@@ -141,7 +142,8 @@ def fsck(hd, what):
             else: o.seek(len(b), 1)      # sparse
         o.truncate(p[0][2])
     r = subprocess.run([f"{E2FS}/e2fsck", "-fn", part], capture_output=True, text=True)
-    check(r.returncode == 0, f"{what}: e2fsck -fn is clean", r.stdout[-600:] + r.stderr[-300:])
+    left = re.sub(r"Unattached inode \d+\nConnect to /lost\+found\? no\n", "", r.stdout) if lost else r.stdout
+    check(r.returncode == 0 or lost and "? no" not in left, f"{what}: e2fsck -fn is clean", r.stdout[-600:] + r.stderr[-300:])
     os.unlink(part)
 
 def bootable(hd):

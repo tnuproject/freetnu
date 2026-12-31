@@ -309,6 +309,9 @@ pub struct Fs {
     /// Files whose size or place on the disk has changed since the last commit
     /// began.
     fresh: BTreeSet<u32>,
+    /// Files without a name that programs still have open, as the list through
+    /// the inodes has them.
+    listed: Vec<u32>,
     journal: Option<Journal>,
     last_dir_group: u32,
     pub label: String,
@@ -523,7 +526,7 @@ impl Fs {
             first_ino: if rev >= 1 { le32(&sb, 84) } else { 11 }, sb, sb_dirty: false,
             csum: all_csum || ro & RO_GDT_CSUM != 0,
             seed: all_csum.then(|| if incompat & INCOMPAT_CSUM_SEED != 0 { 0 } else { crc32c(!0, &uuid) }), touched: BTreeSet::new(), torn, filetype: incompat & INCOMPAT_FILETYPE != 0, uuid,
-            cache: BTreeMap::new(), out: 0, stale: BTreeSet::new(), stay: false, need: u32::MAX, dirty: BTreeSet::new(), home: BTreeMap::new(), moved: BTreeSet::new(), moving: false, tail: None, settle_now: false, last_commit: 0, pending_free: Vec::new(), half: None, begun: 0, done: 0, failed: 0, fresh: BTreeSet::new(), journal: None, last_dir_group: 0, label,
+            cache: BTreeMap::new(), out: 0, stale: BTreeSet::new(), stay: false, need: u32::MAX, dirty: BTreeSet::new(), home: BTreeMap::new(), moved: BTreeSet::new(), moving: false, tail: None, settle_now: false, last_commit: 0, pending_free: Vec::new(), half: None, begun: 0, done: 0, failed: 0, fresh: BTreeSet::new(), listed: Vec::new(), journal: None, last_dir_group: 0, label,
             ro: read_only, desc, extents: incompat & INCOMPAT_EXTENTS != 0, last_read: (0, 0),
         };
         if fs.seed.is_some() && incompat & INCOMPAT_CSUM_SEED != 0 { fs.seed = Some(le32(&fs.sb, 0x270)); }
@@ -1342,6 +1345,7 @@ impl Fs {
         let mut i = self.read_inode(ino)?;
         let dir = i.mode() & S_IFMT == S_IFDIR;
         if self.ro { return Err("read-only filesystem"); }
+        if self.listed.contains(&ino) { let rest: Vec<u32> = self.listed.iter().copied().filter(|i| *i != ino).collect(); self.deleted(&rest)?; }
         // (the target of a short link, or a device's number: no blocks)
         let bare = i.mode() & S_IFMT == S_IFLNK && self.data_blocks(&i) == 0 || !matches!(i.mode() & S_IFMT, S_IFLNK | S_IFREG | S_IFDIR);
         if !bare { self.truncate(ino, &mut i, 0)?; }
@@ -2252,6 +2256,31 @@ impl Fs {
         Ok(())
     }
 
+    /// These have no name any more, and are in use: if the power fails, the next
+    /// mount (here or on Linux) has to find them. The list goes from the
+    /// superblock through the inodes.
+    pub fn deleted(&mut self, open: &[u32]) -> R<()> {
+        if self.ro || (open.is_empty() && self.listed.is_empty()) { return Ok(()); }
+        let want: BTreeSet<u32> = open.iter().copied().collect();
+        let was: BTreeSet<u32> = self.listed.iter().copied().collect();
+        if want == was { return Ok(()); }
+        let mut next = BTreeMap::new();
+        for (k, i) in self.listed.iter().enumerate() { next.insert(*i, self.listed.get(k + 1).copied().unwrap_or(0)); }
+        let list: Vec<u32> = want.difference(&was).copied().chain(self.listed.iter().copied().filter(|i| want.contains(i))).collect();
+        for (k, &i) in list.iter().enumerate() {
+            let n = list.get(k + 1).copied().unwrap_or(0);
+            if next.get(&i) == Some(&n) { continue; }
+            let mut x = self.read_inode(i)?;
+            x.set_links(0);
+            put32(&mut x.raw, 20, n);
+            self.write_inode(i, &x)?;
+        }
+        put32(&mut self.sb, 0xE8, list.first().copied().unwrap_or(0));
+        self.sb_dirty = true;
+        self.listed = list;
+        Ok(())
+    }
+
     fn finish_delete(&mut self, ino: u32) -> R<()> {
         let mut i = self.read_inode(ino)?;
         if i.mode() == 0 { return Ok(()); }
@@ -2784,7 +2813,7 @@ pub fn mkfs(dev: usize, label: &str) -> R<()> {
     let mut fs = Fs {
         dev, bs, blocks, first_data: 0, bpg, ipg, isz, groups, gdt_blocks: gdtb, gd, gd_dirty: true,
         free_blocks: free_total, free_inodes: inodes, inodes, first_ino: 11, sb, sb_dirty: true, csum: true, seed: None, touched: BTreeSet::new(), torn: false, filetype: true, uuid,
-        cache: BTreeMap::new(), out: 0, stale: BTreeSet::new(), stay: false, need: u32::MAX, dirty: BTreeSet::new(), home: BTreeMap::new(), moved: BTreeSet::new(), moving: false, tail: None, settle_now: false, last_commit: 0, pending_free: Vec::new(), half: None, begun: 0, done: 0, failed: 0, fresh: BTreeSet::new(), journal: None, last_dir_group: 0, label: String::from(label),
+        cache: BTreeMap::new(), out: 0, stale: BTreeSet::new(), stay: false, need: u32::MAX, dirty: BTreeSet::new(), home: BTreeMap::new(), moved: BTreeSet::new(), moving: false, tail: None, settle_now: false, last_commit: 0, pending_free: Vec::new(), half: None, begun: 0, done: 0, failed: 0, fresh: BTreeSet::new(), listed: Vec::new(), journal: None, last_dir_group: 0, label: String::from(label),
         ro: false, desc: 32, extents: true, last_read: (0, 0),
     };
     // reserved inodes 1..=11 are in use

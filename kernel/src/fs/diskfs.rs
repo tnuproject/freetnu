@@ -41,6 +41,8 @@ pub trait DiskFs: Send {
     fn have(&mut self, _got: Vec<(u64, Vec<u8>)>) {}
     fn alloc_inode(&mut self, mode: u16, parent: u32) -> R<u32>;
     fn free_inode(&mut self, ino: u32) -> R<()>;
+    /// All files without a name that are still in use, for the next mount.
+    fn deleted(&mut self, _open: &[u32]) -> R<()> { Ok(()) }
     fn set_meta(&mut self, ino: u32, mode: u16, uid: u32, gid: u32, t: Times, links: u16) -> R<()>;
     /// The attributes of chattr, if this file system has them.
     fn set_flags(&mut self, _ino: u32, _fl: u32) -> R<()> { Ok(()) }
@@ -117,6 +119,7 @@ impl DiskFs for ext2::Fs {
     fn have(&mut self, got: Vec<(u64, Vec<u8>)>) { let bs = self.bs as u64; ext2::Fs::have(self, got.into_iter().map(|(at, d)| ((at / bs) as u32, d)).collect()) }
     fn alloc_inode(&mut self, mode: u16, parent: u32) -> R<u32> { self.alloc_inode(mode, parent) }
     fn free_inode(&mut self, ino: u32) -> R<()> { self.free_inode(ino) }
+    fn deleted(&mut self, open: &[u32]) -> R<()> { self.deleted(open) }
     fn set_meta(&mut self, ino: u32, mode: u16, uid: u32, gid: u32, t: Times, links: u16) -> R<()> { self.set_meta(ino, mode, uid, gid, t, links) }
     fn set_flags(&mut self, ino: u32, fl: u32) -> R<()> { self.set_fl(ino, fl) }
     fn has_flags(&self) -> bool { true }

@@ -23,7 +23,9 @@ chmod 711 $KEEP
 
 # a database server of our own, that nobody reaches from outside
 maria_up() {
-    rm -f $RUN/my.sock $KEEP/mariadb.log
+    rm -f $RUN/my.sock
+    # (it opens this as its own user, who may not make files here)
+    : > $KEEP/mariadb.log; chown mysql $KEEP/mariadb.log
     /usr/bin/mariadbd --user=mysql --datadir=/var/lib/mysql --skip-networking --socket=$RUN/my.sock --pid-file=$RUN/my.pid --log-error=$KEEP/mariadb.log "$@" &
     maria=$!
     i=0
