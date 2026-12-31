@@ -1237,6 +1237,27 @@ impl Fs {
         Ok(())
     }
 
+    /// Runs of free blocks in group `g`, for TRIM. What is free here is free on
+    /// the disk as well: after a power failure no file has it again.
+    pub fn unused(&mut self, g: u32, least: u64) -> R<Option<Vec<(u64, u64)>>> {
+        if self.ro { return Err("read-only filesystem"); }
+        if g >= self.groups { return Ok(None); }
+        if self.half.is_some() { self.finish()?; }
+        let mut out = Vec::new();
+        if self.gd[g as usize].free_b == 0 { return Ok(Some(out)); }
+        let bmb = self.block_bitmap(g)?;
+        let (nb, bs, start) = (self.group_blocks(g) as usize, self.bs as u64, self.first_data as u64 + g as u64 * self.bpg as u64);
+        let bm = self.get(bmb)?;
+        let mut i = 0;
+        while i < nb {
+            if bm[i / 8] & 1 << (i % 8) != 0 { i += 1; continue; }
+            let from = i;
+            while i < nb && bm[i / 8] & 1 << (i % 8) == 0 { i += 1; }
+            if (i - from) as u64 * bs >= least { out.push(((start + from as u64) * bs, (i - from) as u64 * bs)); }
+        }
+        Ok(Some(out))
+    }
+
     fn inode_bitmap(&mut self, g: u32) -> R<u32> {
         let gd = self.gd[g as usize];
         if self.csum && gd.flags & BG_INODE_UNINIT != 0 && !self.dirty.contains(&gd.ib) {
@@ -1357,6 +1378,33 @@ impl Fs {
         // more subdirectories than the field can count: 1 stands for that
         i.set_links(if mode & S_IFMT == S_IFDIR && links >= 65000 { 1 } else { links });
         self.write_inode(ino, &i)
+    }
+
+    pub fn takes(&mut self, ino: u32) -> Option<u64> { self.read_inode(ino).ok().map(|i| i.blocks512()) }
+
+    /// Holes where the blocks `ls` (in order) of a file with extents were.
+    fn punch(&mut self, num: u32, ino: &mut Inode, ls: &[u32]) -> R<()> {
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for &l in ls { match runs.last_mut() { Some(r) if r.1 == l => r.1 += 1, _ => runs.push((l, l + 1)) } }
+        let (exts, tree) = self.ext_list(ino)?;
+        let mut out: Vec<Ext> = Vec::with_capacity(exts.len() + runs.len());
+        let mut freed = 0i64;
+        for e in exts {
+            let (mut l, end) = (e.l, e.l + e.len);
+            let first = runs.partition_point(|r| r.1 <= l);
+            for &(a, b) in runs[first..].iter().take_while(|r| r.0 < end) {
+                let (a, b) = (a.max(l), b.min(end));
+                if a > l { out.push(Ext { l, len: a - l, p: e.p + (l - e.l), un: e.un }); }
+                for k in a..b { self.free_block(e.p + (k - e.l)); }
+                freed += (b - a) as i64;
+                l = b;
+            }
+            if l < end { out.push(Ext { l, len: end - l, p: e.p + (l - e.l), un: e.un }); }
+        }
+        if freed == 0 { return Ok(()); }
+        ino.add_blocks512(-freed * (self.bs / 512) as i64);
+        let goal = self.goal_for(num);
+        self.ext_store(num, ino, out, &tree, goal)
     }
 
     fn goal_for(&self, ino: u32) -> u32 {
@@ -1553,7 +1601,9 @@ impl Fs {
     /// and set its size (shrinking frees the blocks past the end). Data
     /// blocks are written directly (ordered mode); the block map or extent
     /// tree and the inode go into the next transaction.
+    /// A page without data is a hole.
     pub fn write_pages(&mut self, ino: u32, pages: &[(u64, &[u8])], size: u64) -> R<()> {
+        static NOTHING: [u8; 65536] = [0; 65536];
         if self.ro { return Err("read-only filesystem"); }
         let mut i = self.read_inode(ino)?;
         if Self::is_inline(&i) {
@@ -1569,14 +1619,21 @@ impl Fs {
         if nb < old_nb { self.truncate(ino, &mut i, nb as u32)?; }
         let mut ls: Vec<u32> = Vec::with_capacity(pages.len() * per);
         let mut src: Vec<&[u8]> = Vec::with_capacity(pages.len() * per);
+        let mut holes: Vec<u32> = Vec::new();
         for &(idx, data) in pages {
             for k in 0..per {
                 let l = idx * per as u64 + k as u64;
                 if l >= nb { break; }
+                if data.is_empty() {
+                    // (in a file of the old kind the place stays, with zeros)
+                    if is_ext(&i) { holes.push(l as u32); } else if self.bmap(&i, l as u32)? != 0 { ls.push(l as u32); src.push(&NOTHING[..bs]); }
+                    continue;
+                }
                 ls.push(l as u32);
                 src.push(&data[k * bs..(k + 1) * bs]);
             }
         }
+        if !holes.is_empty() { self.punch(ino, &mut i, &holes)?; }
         let goal = match ls.first() {
             Some(&l) if l > 0 => match self.bmap(&i, l - 1)? { 0 => self.goal_for(ino), p => p + 1 },
             _ => self.goal_for(ino),

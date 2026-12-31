@@ -25,6 +25,7 @@ pub struct AhciPort {
     model: String,
     serial: String,
     lba48: bool,
+    trim: bool,
     /// it takes packets; and wants to be told which way the data go
     cd: bool,
     way: bool,
@@ -127,7 +128,7 @@ impl AhciPort {
     /// The port `port`, stopped, with memory of its own, and with power for what is on it. The memory lies
     /// below 4 GiB: many of the older controllers reach no further, and some of those that say they do.
     unsafe fn new(hba: u64, port: u64, cap: u32) -> Option<AhciPort> {
-        let mut ap = AhciPort { port, hba, cap, clb: Dma::low(1024)?, fis: Dma::low(256)?, tbl: Dma::low(256)?, buf: Dma::low(XFER)?, sectors: 0, ss: 512, model: String::new(), serial: String::new(), lba48: true, cd: false, way: false, going: None, failed: false, bad: None, reset: false, busy: false, raid: "" };
+        let mut ap = AhciPort { port, hba, cap, clb: Dma::low(1024)?, fis: Dma::low(256)?, tbl: Dma::low(256)?, buf: Dma::low(XFER)?, sectors: 0, ss: 512, model: String::new(), serial: String::new(), lba48: true, trim: false, cd: false, way: false, going: None, failed: false, bad: None, reset: false, busy: false, raid: "" };
         if !ap.stop() { crate::klog!("ahci: port {} does not stop (command {:#x})", ap.number(), r32(port + 0x18)); return None; }
         ap.memory();
         ap.power();
@@ -243,6 +244,7 @@ impl AhciPort {
             if words >= 256 { self.ss = words * 2; }
         }
         if self.sectors == 0 { return false; }
+        self.trim = w(169) & 1 != 0 && self.ss == 512 && self.lba48;
         if w(217) == 1 { self.model.push_str(" (SSD)"); } else if w(217) > 1 { self.model.push_str(&alloc::format!(" ({} rpm)", w(217))); }
         true
     }
@@ -452,6 +454,21 @@ impl Disk for AhciPort {
         if !self.issue(op, lba, n as u32, n * self.ss, true) { return false; }
         self.going = Some((op, lba, pit::uptime_us()));
         true
+    }
+    // DATA SET MANAGEMENT, TRIM: a sector of 64 ranges
+    fn discard_max(&self) -> u64 { if self.trim { 64 * 0xffff } else { 0 } }
+    fn discard(&mut self, lba: u64, n: u64) -> bool {
+        if !self.trim || n == 0 || n > self.discard_max() || lba + n > self.sectors { return false; }
+        self.finish();
+        let list = self.buf.slice_mut(0, 512);
+        for (i, e) in list.chunks_exact_mut(8).enumerate() {
+            let from = i as u64 * 0xffff;
+            let k = n.saturating_sub(from).min(0xffff);
+            e.copy_from_slice(&if k == 0 { 0 } else { lba + from | k << 48 }.to_le_bytes());
+        }
+        let ok = self.issue_with(6, 1, 0, 1, 512, true) && self.end(6, lba, pit::uptime_us());
+        self.tell();
+        ok
     }
     fn flush(&mut self) -> bool { self.begin_flush() && { self.finish(); !self.failed() } }
     fn begin_flush(&mut self) -> bool {

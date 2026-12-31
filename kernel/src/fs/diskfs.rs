@@ -51,7 +51,11 @@ pub trait DiskFs: Send {
     /// All of a file; what is before `from` is there already.
     fn write_file(&mut self, ino: u32, data: &[u8], from: usize) -> R<()>;
     /// Some pages of a file that is `size` bytes long now.
+    /// (A page without data is a hole, where `holes` says so.)
     fn write_pages(&mut self, ino: u32, pages: &[(u64, &[u8])], size: u64) -> R<()>;
+    fn holes(&self) -> bool { false }
+    /// The room a file takes, in 512 bytes, if this file system tells.
+    fn takes(&mut self, _ino: u32) -> Option<u64> { None }
     fn write_link(&mut self, ino: u32, target: &str) -> R<()>;
     /// Pipes, sockets and devices have a place here (devices: major << 20 | minor).
     fn special(&self) -> bool { false }
@@ -79,6 +83,9 @@ pub trait DiskFs: Send {
     fn tend(&mut self) -> R<bool> { Ok(false) }
     /// Use that many blocks of a device that got longer.
     fn grow(&mut self, _blocks: u64) -> R<()> { Err("this file system cannot change its size while it is in use") }
+    /// Pieces of at least `least` bytes of its `n`th part nobody uses, on the
+    /// device: (byte, length). None: there is no such part.
+    fn unused(&mut self, _n: u32, _least: u64) -> R<Option<Vec<(u64, u64)>>> { Err("not here") }
     /// The last use of it: everything in its place.
     fn settle(&mut self) -> R<()> { Ok(()) }
     /// Bytes of metadata waiting for that.
@@ -111,6 +118,9 @@ impl DiskFs for ext2::Fs {
     fn places(&mut self, ino: u32, at: u64, end: u64, max: usize) -> R<Vec<(u64, u64, u64, u32)>> { self.places(ino, at, end, max) }
     fn write_file(&mut self, ino: u32, data: &[u8], from: usize) -> R<()> { self.write_file(ino, data, from) }
     fn write_pages(&mut self, ino: u32, pages: &[(u64, &[u8])], size: u64) -> R<()> { self.write_pages(ino, pages, size) }
+    fn holes(&self) -> bool { true }
+    fn unused(&mut self, n: u32, least: u64) -> R<Option<Vec<(u64, u64)>>> { ext2::Fs::unused(self, n, least) }
+    fn takes(&mut self, ino: u32) -> Option<u64> { ext2::Fs::takes(self, ino) }
     fn write_link(&mut self, ino: u32, target: &str) -> R<()> { self.write_link(ino, target) }
     fn special(&self) -> bool { true }
     fn read_dev(&mut self, ino: u32) -> R<u32> { ext2::Fs::read_dev(self, ino) }

@@ -116,10 +116,13 @@ pub fn dynamic(name: &str, space: u64) -> Option<alloc::sync::Arc<Node>> {
         [show(&p.exe, p.exe_at.as_deref()), show(&p.cwd, p.cwd_at.as_deref()), match &p.view { Some(v) => show("/", Some(&v.root)), None => String::from("/") }]
     };
     let spaces = ns::ids(p);
+    let began = p.start_ms;
     drop(procs);
     let dir = Node::new_dir(0o555, uid, gid);
     {
         let mut g = dir.inner.lock();
+        // (which process of this number it is)
+        g.disk_size = began;
         let Kind::Dir(m) = &mut g.kind else { return None };
         let mut add = |n: &str, k: Kind, mode: u32| { let n2 = Node::new(k, mode, uid, gid); n2.inner.lock().disk_size = space; m.insert(String::from(n), n2); };
         // (a dead task is nowhere)
@@ -582,13 +585,15 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
 }
 
 /// The task a directory /proc/PID is about.
-pub fn pid_of(n: &alloc::sync::Arc<vfs::Node>) -> Option<u32> {
+/// The process whose directory this is, and since when it runs.
+pub fn pid_of(n: &alloc::sync::Arc<vfs::Node>) -> Option<(u32, u64)> {
     let g = n.inner.lock();
+    let began = g.disk_size;
     let Kind::Dir(m) = &g.kind else { return None };
     let stat = m.get("stat")?.clone();
     drop(g);
     let g = stat.inner.lock();
-    if let Kind::Proc(ProcFile::PidStat(p)) = &g.kind { Some(*p) } else { None }
+    if let Kind::Proc(ProcFile::PidStat(p)) = &g.kind { Some((*p, began)) } else { None }
 }
 
 /// The view of a task that still has one: a dead task has left its mount

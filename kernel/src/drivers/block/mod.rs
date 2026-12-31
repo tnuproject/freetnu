@@ -48,6 +48,10 @@ pub trait Disk: Send {
     /// waits for the ones before that concern the same sectors.
     fn begin_write(&mut self, lba: u64, buf: &[u8]) -> bool { self.write(lba, buf) }
     fn begin_flush(&mut self) -> bool { self.flush() }
+    /// The sectors hold nothing anybody wants any more (TRIM): `discard_max`
+    /// of them at a time, 0 where the device does not know that.
+    fn discard_max(&self) -> u64 { 0 }
+    fn discard(&mut self, _lba: u64, _n: u64) -> bool { false }
     /// Could a write begin now without waiting for another? None: this driver
     /// waits for each one, there is nothing to put off.
     fn room(&mut self) -> Option<bool> { None }
@@ -756,6 +760,39 @@ fn flush_disk(e: &mut DiskEntry, n: u64) -> bool {
         }
         e.dev.finish();
     }
+}
+
+/// How much can be given back at a time (bytes; 0: the device cannot).
+pub fn discard_max(b: usize) -> u64 {
+    if loops::is(b) { return if loops::discards(b) { 0xffff_fe00 } else { 0 }; }
+    if dm::is(b) { return 0; }
+    info(b).map_or(0, |i| { let d = disk(i.disk); let e = d.e.lock(); if e.dev.read_only() { 0 } else { e.dev.discard_max().saturating_mul(i.ss as u64).min(1 << 40) } })
+}
+
+/// Nobody wants [off, off + len) any more (BLKDISCARD, FITRIM).
+pub fn discard(b: usize, off: u64, len: u64) -> i64 {
+    if guarded(b) { return -1; }
+    let most = discard_max(b);
+    if most == 0 { return -95; }
+    let Some(i) = info(b) else { return -6 };
+    let ss = i.ss as u64;
+    if off % ss != 0 || len % ss != 0 || off.checked_add(len).is_none_or(|e| e > size(b)) { return -22; }
+    if loops::is(b) { return loops::discard(b, off, len); }
+    let mut at = off;
+    while at < off + len {
+        let n = (off + len - at).min(most);
+        {
+            let d = disk(i.disk);
+            let e = &mut d.e.lock();
+            // (what was to be written there before comes before)
+            let t = e.wrote;
+            flush_disk(e, t);
+            if !e.dev.discard(i.start + at / ss, n / ss) { return -5; }
+        }
+        at += n;
+        crate::arch::smp::breathe();
+    }
+    0
 }
 
 pub fn flush_all() { for d in disks() { let mut d = d.e.lock(); let n = d.wrote; flush_disk(&mut d, n); } }

@@ -9,6 +9,7 @@ pub mod kva;
 pub mod vmas;
 pub mod swap;
 pub mod ksm;
+pub mod ranges;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 

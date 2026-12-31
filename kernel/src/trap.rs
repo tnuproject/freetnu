@@ -104,7 +104,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                 // SEGV_MAPERR: nothing there; SEGV_ACCERR: no such right.
                 // A general protection fault has no address: the user sees 0.
                 // BUS_ADRERR: the mapping is longer than what is behind it
-                let (seen, code) = if sig == 7 && v == 14 { (addr, 2) } else if v == 1 { (addr, if cause & 15 != 0 { 4 } else { 2 }) } else if v == 3 && cfg!(target_arch = "x86_64") { (0, proc::signal::SI_KERNEL) } else if sig != 11 { (addr, 1) } else if v != 14 { (0, proc::signal::SI_KERNEL) } else { (addr, if proc::mapped(addr) { 2 } else { 1 }) };
+                let (seen, code) = if sig == 7 && v == 14 { (addr, if crate::mm::paging::take_broken() { 4 } else { 2 }) } else if v == 1 { (addr, if cause & 15 != 0 { 4 } else { 2 }) } else if v == 3 && cfg!(target_arch = "x86_64") { (0, proc::signal::SI_KERNEL) } else if sig != 11 { (addr, 1) } else if v != 14 { (0, proc::signal::SI_KERNEL) } else { (addr, if proc::mapped(addr) { 2 } else { 1 }) };
                 if proc::signal::fault_signal(sig, seen, code) { if TRACE_FAULTS.load(Ordering::Relaxed) { report_fault(tf, sig, addr, false); } } else {
                     report_fault(tf, sig, addr, true);
                     let pid = proc::current_pid();

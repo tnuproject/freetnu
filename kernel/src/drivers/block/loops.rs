@@ -125,6 +125,14 @@ pub fn write(b: usize, off: u64, data: &[u8]) -> i64 {
     len as i64
 }
 
+/// Can the file below have holes?
+pub fn discards(b: usize) -> bool { place(b).is_some_and(|(f, _, _)| f.flags & RO == 0 && match f.blk { Some(d) => super::discard_max(d) != 0, None => crate::syscall::fs::holey(&f.node) }) }
+pub fn discard(b: usize, off: u64, len: u64) -> i64 {
+    let Some((f, start, _)) = place(b) else { return ENXIO };
+    let from = f.offset + start + off;
+    match f.blk { Some(d) => super::discard(d, from, len), None => crate::syscall::fs::punch(&f.node, from, len) }
+}
+
 pub fn flush(b: usize) -> bool {
     let Some((f, _, _)) = place(b) else { return true };
     if f.flags & RO != 0 { return true; }

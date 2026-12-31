@@ -171,9 +171,11 @@ pub fn load(node: &Node) {
         }
         g.loaded = true;
     } else if node.inner.lock().disk_size >= PAGED_MIN {
+        let room = fs.takes(ino);
         drop(guard);
         let size = node.inner.lock().disk_size;
         let obj = Arc::new(ShmObj::paged(page_in, page_key(vol, ino), size).placed(place));
+        obj.set_stored(room);
         register(&obj);
         let mut g = node.inner.lock();
         g.kind = Kind::Shm(obj);
@@ -754,8 +756,13 @@ fn sync_leaf(fs: &mut dyn DiskFs, c: &Arc<Node>, parent: u32, max: usize, cx: &m
         Kind::Shm(o) => {
             if new || o.has_dirty() {
                 let o = o.clone();
-                let r = o.flush(page_key(cx.d.id, ino), max, &mut |pages, size| fs.write_pages(ino, pages, size));
-                if r.is_ok() { g.disk_size = o.size(); }
+                static ZERO: [u8; 4096] = [0; 4096];
+                let r = o.flush(page_key(cx.d.id, ino), max, &mut |pages, size| {
+                    if fs.holes() || pages.iter().all(|p| !p.1.is_empty()) { return fs.write_pages(ino, pages, size); }
+                    let full: Vec<(u64, &[u8])> = pages.iter().map(|p| if p.1.is_empty() { (p.0, &ZERO[..]) } else { *p }).collect();
+                    fs.write_pages(ino, &full, size)
+                });
+                if r.is_ok() { g.disk_size = o.size(); o.set_stored(fs.takes(ino)); }
                 r.map(|all| whole = all)
             } else { Ok(()) }
         }
@@ -1186,6 +1193,34 @@ pub fn grow(vol: u16, blocks: u64) -> i64 {
         Ok(()) => 0,
         Err(e) => { crate::klog!("{}: cannot grow: {}", block::name(d.dev), e); if e.contains("read-only") { -30 } else if e.contains("only grow") { -22 } else if e.contains("cannot change") { -95 } else { -5 } }
     }
+}
+
+/// Tell the device which parts of [from, to) no file uses (FITRIM): how many
+/// bytes that were.
+pub fn give_back(vol: u16, from: u64, to: u64, least: u64) -> i64 {
+    let Some(d) = disk(vol) else { return -25 };
+    let (size, dev, group) = { let mut f = d.fs.lock(); if f.read_only() { return -30; } if !f.holes() { return -95; } let s = f.space(); (s.blocks * s.bs, f.dev(), s.bs * s.bs * 8) };
+    if block::discard_max(dev) == 0 { return -95; }
+    if from >= size || least > group { return -22; }
+    if d.sync() != 0 { return -5; }
+    let mut done = 0;
+    for n in (from / group) as u32.. {
+        // (what is free now stays so until the device has been told)
+        let mut f = d.fs.lock();
+        let list = match f.unused(n, least) { Ok(Some(l)) => l, Ok(None) => break, Err(_) => return -5 };
+        for (at, len) in list {
+            let (a, b) = (at.max(from), (at + len).min(to));
+            if a >= b { continue; }
+            let r = block::discard(dev, a, b - a);
+            if r < 0 { return r; }
+            done += b - a;
+        }
+        drop(f);
+        if crate::proc::kill_pending() { return -4; }
+        crate::arch::smp::breathe();
+        if (n as u64 + 1).saturating_mul(group) >= to { break; }
+    }
+    done as i64
 }
 
 /// Is a file system mounted from `dev`?

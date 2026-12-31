@@ -1,0 +1,9 @@
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d; dmesg -n 1; ls /dev/vd* /dev/nvme*n1 /dev/sd?; cp /mnt/d/holes /tmp; /tmp/holes /dev/nvme0n1 /dev/vda /dev/sdb /dev/loop3; echo D"ONE" $?\n
+WAIT DONE
+SEND poweroff\n
+SLEEP 5

@@ -99,7 +99,7 @@ pub struct Ctrl { admin: Queue, io: Queue, buf: Dma, lanes: alloc::vec::Vec<Lane
     bad: Option<(u8, u64, u64, u32)>, max_xfer: usize, mmio: u64, to_ms: u64, pci: PciDevice, off: bool }
 unsafe impl Send for Ctrl {}
 
-pub struct NvmeNs { ctrl: Arc<Mutex<Ctrl>>, nsid: u32, sectors: u64, ss: usize, model: String, serial: String }
+pub struct NvmeNs { ctrl: Arc<Mutex<Ctrl>>, nsid: u32, trim: bool, sectors: u64, ss: usize, model: String, serial: String }
 
 pub fn probe() {
     let devs: alloc::vec::Vec<PciDevice> = pci::DEVICES.lock().iter().filter(|d| d.class == 0x01 && d.subclass == 0x08 && d.prog_if == 0x02).cloned().collect();
@@ -179,6 +179,7 @@ unsafe fn attach(d: &PciDevice) {
     let model = String::from(core::str::from_utf8(&id[24..64]).unwrap_or("NVMe").trim());
     let serial = super::ident(id[4..24].iter().map(|b| *b as char));
     let mdts = id[77];
+    let trim = id[520] & 4 != 0;
     let nn = u32::from_le_bytes(id[516..520].try_into().unwrap());
     let max_xfer = if mdts == 0 { XFER } else { (4096usize << mdts).min(XFER) };
     crate::klog!("nvme {:02x}:{:02x}.{}: {} (NVMe {}.{}), {} namespace(s)", d.bus, d.dev, d.func, model, vs >> 16, (vs >> 8) & 0xFF, nn);
@@ -199,7 +200,7 @@ unsafe fn attach(d: &PciDevice) {
         let ms = u16::from_le_bytes([ns[128 + fmt * 4], ns[128 + fmt * 4 + 1]]);
         if !(9..=12).contains(&lbads) || ms != 0 { crate::klog!("nvme: namespace {} uses an unsupported LBA format", nsid); continue; }
         drop(g);
-        register(Box::new(NvmeNs { ctrl: ctrl.clone(), nsid, sectors: nsze, ss: 1 << lbads, model: model.clone(), serial: serial.clone() }), true);
+        register(Box::new(NvmeNs { ctrl: ctrl.clone(), nsid, sectors: nsze, trim, ss: 1 << lbads, model: model.clone(), serial: serial.clone() }), true);
     }
 }
 
@@ -272,6 +273,25 @@ impl Ctrl {
         let cid = l.cid;
         self.io.push(c, cid);
     }
+    /// DATASET MANAGEMENT, "deallocate", for one range.
+    fn deallocate(&mut self, nsid: u32, lba: u64, n: u64) -> bool {
+        self.clear_of(nsid, lba, n);
+        let k = self.lane();
+        self.turn += 1;
+        let l = &mut self.lanes[k];
+        let r = l.buf.slice_mut(0, 16);
+        r[..4].fill(0);
+        r[4..8].copy_from_slice(&(n as u32).to_le_bytes());
+        r[8..].copy_from_slice(&lba.to_le_bytes());
+        let mut c = [0u32; 16];
+        (c[0], c[1], c[6], c[7], c[10], c[11]) = (9, nsid, l.buf.phys as u32, (l.buf.phys >> 32) as u32, 0, 4);
+        l.cid = (l.cid.wrapping_add(8) & !7) | k as u16;
+        (l.busy, l.later, l.op, l.nsid, l.lba, l.n, l.at) = (true, false, 9, nsid, lba, n, self.turn);
+        let cid = l.cid;
+        self.io.push(c, cid);
+        self.wait(k);
+        self.lanes[k].status == 0
+    }
     fn finish(&mut self) { for k in 1..LANES { if self.lanes[k].busy { self.wait(k); } } }
 }
 
@@ -323,6 +343,8 @@ impl Disk for NvmeNs {
         g.send(k, self.nsid, 1, lba, n, n * self.ss, true);
         true
     }
+    fn discard_max(&self) -> u64 { if self.trim { 1 << 31 } else { 0 } }
+    fn discard(&mut self, lba: u64, n: u64) -> bool { self.trim && n > 0 && lba + n <= self.sectors && self.ctrl.lock().deallocate(self.nsid, lba, n) }
     fn flush(&mut self) -> bool { self.begin_flush(); self.finish(); !self.failed() }
     fn begin_flush(&mut self) -> bool {
         let mut g = self.ctrl.lock();

@@ -50,10 +50,9 @@ pub(super) fn alive(fd: u64) -> Result<u32, i64> {
     if let FileKind::Node(n) = &g.kind { 
         let n = n.clone();
         drop(g);
-        let p = crate::fs::procfs::pid_of(&n).ok_or(EBADF)?;
-        // (and still that of the same process, not of one that got its number)
-        let now = crate::fs::vfs::lookup(&alloc::format!("/proc/{}", p), true).is_ok_and(|m| Arc::ptr_eq(&m, &n));
-        return if now && proc::exists(p) { Ok(p) } else { Err(ESRCH) };
+        let (p, began) = crate::fs::procfs::pid_of(&n).ok_or(EBADF)?;
+        // (still that process, not one that got its number)
+        return if proc::PROCS.lock().get(&p).is_some_and(|q| q.start_ms == began) { Ok(p) } else { Err(ESRCH) };
     }
     let FileKind::Dev(d) = &g.kind else { return Err(EBADF) };
     let p = d.pidfd().ok_or(EBADF)?;

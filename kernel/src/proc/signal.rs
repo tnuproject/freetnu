@@ -323,7 +323,8 @@ pub fn fault_signal(sig: u32, addr: u64, code: i32) -> bool {
     p.sig.pending |= 1u64 << (sig - 1);
     // `code`: SEGV_MAPERR, SEGV_ACCERR or SI_KERNEL (a general protection fault has
     // no address); BUS_ADRALN, FPE_INTDIV, ILL_ILLOPC: all 1
-    p.sig.queue.push(Info { sig, errno: 0, code: if sig == 5 && crate::ptrace::stepping(p) { 2 } else { code }, f: [addr, 0, 0, 0] });
+    // (broken memory: how much of it, a page)
+    p.sig.queue.push(Info { sig, errno: 0, code: if sig == 5 && crate::ptrace::stepping(p) { 2 } else { code }, f: [addr, if sig == 7 && code == 4 { 12 } else { 0 }, 0, 0] });
     p.sig.fault_addr = addr;
     true
 }

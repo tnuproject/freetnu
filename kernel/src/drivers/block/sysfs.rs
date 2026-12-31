@@ -74,10 +74,11 @@ pub fn disk(d: usize) {
     for (n, v) in [("range", "16"), ("ext_range", "256"), ("hidden", "0"), ("capability", "0"), ("removable", if matches!(kind, "USB" | "SD" | "CD") { "1" } else { "0" })] { text(format!("{}/{}", top, n), v); }
     let q = format!("{}/queue", top);
     dir(&q);
+    let trim = super::discard_max(whole.b);
     let (s, kb) = (format!("{}", ss), format!("{}", max / 1024));
     for (n, v) in [("logical_block_size", &*s), ("physical_block_size", &*s), ("hw_sector_size", &*s), ("minimum_io_size", &*s), ("optimal_io_size", "0"),
         ("dma_alignment", &*format!("{}", super::DMA_ALIGN - 1)), ("rotational", if model.contains(" rpm)") { "1" } else { "0" }), ("max_sectors_kb", &*kb), ("max_hw_sectors_kb", &*kb), ("read_ahead_kb", "128"), ("nr_requests", "64"),
-        ("scheduler", "none"), ("discard_granularity", "0"), ("discard_max_bytes", "0"), ("discard_zeroes_data", "0"), ("zoned", "none"), ("dax", "0"), ("write_cache", "write back"), ("fua", "0")] {
+        ("scheduler", "none"), ("discard_granularity", if trim != 0 { &*s } else { "0" }), ("discard_max_bytes", &*format!("{}", trim)), ("discard_max_hw_bytes", &*format!("{}", trim)), ("discard_zeroes_data", "0"), ("zoned", "none"), ("dax", "0"), ("write_cache", "write back"), ("fua", "0")] {
         text(format!("{}/{}", q, n), v);
     }
     if is_dm {

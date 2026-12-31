@@ -18,14 +18,16 @@ const F_RO: u64 = 1 << 5;
 const F_BLK_SIZE: u64 = 1 << 6;
 const F_FLUSH: u64 = 1 << 9;
 const F_TOPOLOGY: u64 = 1 << 10;
-/// Discard, write-zeroes, multiqueue and the cache mode switch are left out:
+const F_DISCARD: u64 = 1 << 13;
+/// Write-zeroes, multiqueue and the cache mode switch are left out:
 /// nothing above this driver would use them.
-const WANT: u64 = F_SIZE_MAX | F_SEG_MAX | F_RO | F_BLK_SIZE | F_FLUSH | F_TOPOLOGY | F_INDIRECT_DESC | F_ANY_LAYOUT;
+const WANT: u64 = F_SIZE_MAX | F_SEG_MAX | F_RO | F_BLK_SIZE | F_FLUSH | F_TOPOLOGY | F_INDIRECT_DESC | F_ANY_LAYOUT | F_DISCARD;
 
 const T_IN: u32 = 0;
 const T_OUT: u32 = 1;
 const T_FLUSH: u32 = 4;
 const T_GET_ID: u32 = 8;
+const T_DISCARD: u32 = 11;
 
 const S_OK: u8 = 0;
 const S_UNSUPP: u8 = 2;
@@ -47,6 +49,8 @@ pub struct VirtioBlk {
     ss: usize,
     ro: bool,
     flush: bool,
+    /// how many blocks can be given back at a time
+    trim: u64,
     serial: String,
     /// largest data buffer of one descriptor, and of one request
     seg: usize,
@@ -82,7 +86,7 @@ fn attach(d: &PciDevice) -> Result<VirtioBlk, &'static str> {
     let vq = start(&mut dev, None)?.ok_or("no request queue")?;
     let hdr = Dma::new(4096).ok_or("out of memory")?;
     let buf = Dma::new(XFER).ok_or("out of memory")?;
-    let mut b = VirtioBlk { dev, vq, hdr, buf, name: addr(d), sectors: 0, ss: 512, ro: false, flush: false, serial: String::new(), seg: XFER, max_xfer: XFER, dead: false, going: None, failed: false };
+    let mut b = VirtioBlk { dev, vq, hdr, buf, name: addr(d), sectors: 0, ss: 512, ro: false, flush: false, trim: 0, serial: String::new(), seg: XFER, max_xfer: XFER, dead: false, going: None, failed: false };
     if let Err(e) = b.configure() { b.dev.fail(); return Err(e); }
     b.serial = b.get_id();
     crate::klog!("vtblk {}: {}, queue of {}{}{}{}{}", b.name, b.dev.transport(), b.vq.size(), if b.dev.has(F_INDIRECT_DESC) { ", indirect descriptors" } else { "" },
@@ -104,6 +108,7 @@ impl VirtioBlk {
         if self.sectors == 0 || cap > u64::MAX / 512 { return Err("the device reports no usable capacity"); }
         self.ro = self.dev.has(F_RO);
         self.flush = self.dev.has(F_FLUSH);
+        self.trim = if self.dev.has(F_DISCARD) && !self.ro { self.dev.cfg32(36).unwrap_or(0) as u64 / per } else { 0 };
         // a data buffer may be at most size_max bytes, a request at most
         // seg_max of them, and the whole chain (header and status too) must
         // fit the queue
@@ -284,6 +289,17 @@ impl Disk for VirtioBlk {
         if self.ro || n == 0 || n * self.ss > self.max_xfer || lba.checked_add(n as u64).map_or(true, |e| e > self.sectors) { return false; }
         self.buf.slice_mut(0, n * self.ss).copy_from_slice(&buf[..n * self.ss]);
         self.rw(lba, n, true)
+    }
+    fn discard_max(&self) -> u64 { self.trim }
+    fn discard(&mut self, lba: u64, n: u64) -> bool {
+        if n == 0 || n > self.trim || lba + n > self.sectors { return false; }
+        self.wait();
+        let per = (self.ss / 512) as u64;
+        let b = self.buf.slice_mut(0, 16);
+        b[..8].copy_from_slice(&(lba * per).to_le_bytes());
+        b[8..12].copy_from_slice(&((n * per) as u32).to_le_bytes());
+        b[12..].fill(0);
+        self.request(T_DISCARD, 0, 16, true) == Some(S_OK)
     }
     fn flush(&mut self) -> bool {
         // without the feature the device has no volatile cache to flush

@@ -226,7 +226,7 @@ pub fn stat_node(n: &Node) -> Stat {
     Stat {
         dev, ino: n.number(&g), nlink: nlink as _, mode: tb | g.mode, uid, gid, rdev, size: size as i64, blksize: if g.vol != 0 { crate::fs::volume::block_size(g.vol) } else { 4096 },
         // (of a file in memory: the pages there are)
-        blocks: match &g.kind { Kind::Shm(o) if g.vol == 0 && !g.on_disk => o.resident() as i64 * 8, _ => ((size + 511) / 512) as i64 }, ..Default::default()
+        blocks: match &g.kind { Kind::Shm(o) => o.room() as i64, Kind::File(_) if g.on_disk => size.div_ceil(4096) as i64 * 8, _ => ((size + 511) / 512) as i64 }, ..Default::default()
     }.times(&g.t)
 }
 
@@ -1342,28 +1342,40 @@ fn allocate(fd: u64, mode: u32, off: i64, len: i64) -> i64 {
     if mode & 0x3a != 0 { vfs::ensure(&n); in_pages(&n); }
     if mode & 0x28 != 0 { return shift(&n, off as u64, len as u64, mode == 8); }
     if mode & 0x12 != 0 {
-        vfs::ensure(&n);
-        let mut g = n.inner.lock();
-        let g = &mut *g;
-        match &mut g.kind {
-            Kind::File(d) => { let (a, b) = ((off as usize).min(d.len()), (off.saturating_add(len) as usize).min(d.len())); d[a..b].fill(0); g.t.m = vfs::stamp(); g.mark(a); }
-            Kind::Shm(o) if o.sealed(crate::mm::shm::SEAL_WRITE | crate::mm::shm::SEAL_FUTURE_WRITE) => return EPERM,
-            Kind::Shm(o) => { if !o.zero(off as u64, len as u64) || mode & 0x10 != 0 && !o.is_paged() && !o.fill(off as u64, len as u64) { return -5; } g.t.m = vfs::stamp(); g.mark(off as usize); }
-            Kind::Dir(_) => return EISDIR,
-            _ => return -19,
-        }
+        let r = clear(&n, off as u64, len as u64, mode & 0x10 != 0);
+        if r < 0 { return r; }
     }
-    if mode & 1 != 0 { return 0; }
     let end = off.saturating_add(len);
+    if mode & 2 == 0 { if let Kind::Shm(o) = &n.inner.lock().kind { o.promise(off as u64, end as u64); } }
+    if mode & 1 != 0 { return 0; }
     let cur = match &n.inner.lock().kind { Kind::File(d) => d.len() as i64, Kind::Shm(o) => o.size() as i64, Kind::Dir(_) => return EISDIR, _ => return -19 };
     if end <= cur { return 0; }
     match crate::fs::room::grow(&n, None, (end - cur) as u64) { Ok(l) if l == (end - cur) as u64 => truncate_node(&n, end), Ok(_) => -28, Err(e) => e }
 }
 
-/// A file in memory whose room is counted: in pages, not in one piece.
+/// Nothing but zeros in [off, off + len), and (`!room`) no room taken by them.
+fn clear(n: &Arc<Node>, off: u64, len: u64, room: bool) -> i64 {
+    let mut g = n.inner.lock();
+    let g = &mut *g;
+    match &mut g.kind {
+        Kind::File(d) => { let (a, b) = ((off as usize).min(d.len()), (off.saturating_add(len) as usize).min(d.len())); d[a..b].fill(0); g.t.m = vfs::stamp(); g.mark(a); }
+        Kind::Shm(o) if o.sealed(crate::mm::shm::SEAL_WRITE | crate::mm::shm::SEAL_FUTURE_WRITE) => return EPERM,
+        Kind::Shm(o) => { if !o.zero(off, len) || room && !o.is_paged() && !o.fill(off, len) { return EIO; } g.t.m = vfs::stamp(); g.mark(off as usize); }
+        Kind::Dir(_) => return EISDIR,
+        _ => return -19,
+    }
+    0
+}
+/// Can a file have holes that take no room (for a loop device)?
+pub fn holey(n: &Arc<Node>) -> bool { let g = n.inner.lock(); matches!(g.kind, Kind::File(_) | Kind::Shm(_)) && (!g.on_disk || crate::fs::diskroot::has_flags(g.vol)) }
+/// A hole in a file.
+pub fn punch(n: &Arc<Node>, off: u64, len: u64) -> i64 { vfs::ensure(n); in_pages(n); clear(n, off, len, false) }
+
+/// A file whose room is counted: in pages, not in one piece.
 fn in_pages(n: &Arc<Node>) {
     let mut g = n.inner.lock();
-    if g.vol != 0 || g.on_disk { return; }
+    if g.on_disk { if crate::fs::diskroot::has_flags(g.vol) { crate::fs::diskroot::make_paged(&mut g); } return; }
+    if g.vol != 0 { return; }
     if let Some(o) = match &g.kind { Kind::File(d) => crate::mm::shm::ShmObj::from_bytes(d), _ => None } { g.kind = Kind::Shm(Arc::new(o)); }
 }
 
@@ -1538,6 +1550,16 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
         0xc020_660b => return fiemap(&f, arg),
         // FICLONE, FICLONERANGE: blocks belong to one file only here
         0x4004_9409 | 0x4020_940d if file::node_of(&f).is_some_and(|n| matches!(n.inner.lock().kind, Kind::File(_) | Kind::Shm(_))) => return EOPNOTSUPP,
+        0xc018_5879 => { // FITRIM: from, length, least
+            if !capable(crate::proc::cred::CAP_SYS_ADMIN) { return EPERM; }
+            let [from, len, least] = match get::<[u64; 3]>(arg) { Ok(v) => v, Err(e) => return e };
+            let Some(n) = file::node_of(&f) else { return ENOTTY };
+            let vol = { let g = n.inner.lock(); if !g.on_disk { return ENOTTY; } g.vol };
+            if len < 512 { return EINVAL; }
+            let r = crate::fs::diskroot::give_back(vol, from, from.saturating_add(len), least);
+            if r < 0 { return r; }
+            return match put(arg + 8, r as u64) { Ok(()) => 0, Err(e) => e };
+        }
         0x4008_6610 => { // EXT4_IOC_RESIZE_FS: the file system this file is on
             if !is_root() { return EPERM; }
             let to = match get::<u64>(arg) { Ok(v) => v, Err(e) => return e };
@@ -1678,6 +1700,24 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
                 0x1267 => put(arg, 256u16),                  // BLKSECTGET
                 0x1262 | 0x1264 => { if !is_root() { return EACCES; } crate::drivers::block::set_ahead(b, arg); Ok(()) } // BLKRASET, BLKFRASET
                 0x125D => { if !is_root() { return EACCES; } match get::<i32>(arg) { Ok(v) => { crate::drivers::block::protect(b, v != 0); Ok(()) } Err(e) => Err(e) } } // BLKROSET
+                // BLKDISCARD, BLKSECDISCARD, BLKZEROOUT: start and length
+                0x1277 | 0x127D | 0x127F => {
+                    if !file::may(&f, true) { return EBADF; }
+                    let [at, len]: [u64; 2] = match get(arg) { Ok(v) => v, Err(e) => return e };
+                    if req == 0x127D { return EOPNOTSUPP; }
+                    if at % 512 != 0 || len % 512 != 0 || len == 0 || at.checked_add(len).is_none_or(|e| e > sz) { return EINVAL; }
+                    if req == 0x1277 { return crate::drivers::block::discard(b, at, len); }
+                    let zero = vec![0u8; 256 << 10];
+                    let mut k = 0;
+                    while k < len {
+                        let r = crate::drivers::block::write(b, at + k, &zero[..(len - k).min(256 << 10) as usize]);
+                        if r <= 0 { return if r < 0 { r } else { EIO }; }
+                        k += r as u64;
+                        if ending() { return EINTR; }
+                        crate::arch::smp::breathe();
+                    }
+                    Ok(())
+                }
                 0x125E => put(arg, crate::drivers::block::read_only(b) as i32), // BLKROGET
                 0x5309 => return crate::drivers::block::cd::eject(b), // CDROMEJECT
                 0x1261 => { crate::drivers::block::flush(b); Ok(()) } // BLKFLSBUF

@@ -304,6 +304,11 @@ pub const USER_TOP: u64 = 0x0000_7fff_ffff_f000;
 /// Is [start, start + len) inside the user half?
 pub fn user_range(start: u64, len: u64) -> bool { start.checked_add(len).map_or(false, |e| e <= USER_TOP) }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Trap { Guard, Broken }
+/// Was it memory that is broken (BUS_MCEERR_AR)?
+pub fn take_broken() -> bool { core::mem::take(&mut crate::arch::smp::this().broken) }
+
 /// A program touched memory and there was none left for it. Whoever sees this
 /// with no locks held ends the largest program (proc::kill_largest): the next
 /// system call (diskroot::relieve), or the page fault itself.
@@ -461,7 +466,10 @@ pub struct AddressSpace {
     pub merges: core::sync::atomic::AtomicBool,
     pub merge_new: core::sync::atomic::AtomicBool,
     /// where the pages of parts of it are to be (mbind)
-    pub nodes: spin::Mutex<alloc::vec::Vec<(u64, u64, crate::syscall::numa::Policy)>>,
+    pub nodes: spin::Mutex<super::ranges::Ranges<crate::syscall::numa::Policy>>,
+    /// pages nobody may touch: guards (madvise), and those whose memory is said to be broken
+    pub traps: spin::Mutex<super::ranges::Ranges<Trap>>,
+    pub trapped: core::sync::atomic::AtomicBool,
     /// the LDT (modify_ldt): fixed size, so its address never changes
     /// while a CPU has it loaded
     pub ldt: spin::Mutex<Option<alloc::boxed::Box<[u64]>>>,
@@ -506,7 +514,7 @@ impl AddressSpace {
             lock_new: core::sync::atomic::AtomicBool::new(false),
             rss_peak: AtomicU64::new(0),
             size_peak: AtomicU64::new(0),
-            sealed: spin::Mutex::new(alloc::vec::Vec::new()), stack_max: AtomicU64::new(8 << 20), barriers: AtomicU32::new(0), merges: Default::default(), merge_new: Default::default(), nodes: Default::default(),
+            sealed: spin::Mutex::new(alloc::vec::Vec::new()), stack_max: AtomicU64::new(8 << 20), barriers: AtomicU32::new(0), merges: Default::default(), merge_new: Default::default(), nodes: Default::default(), traps: Default::default(), trapped: Default::default(),
             ldt: spin::Mutex::new(None),
             rss_pages: AtomicU64::new(0),
             swap_pages: AtomicU64::new(0),
@@ -626,6 +634,8 @@ impl AddressSpace {
             }
             v = next_page(self.pml4, v);
         }
+        self.nodes.lock().shift(from, len, to);
+        if self.trapped.load(Ordering::Relaxed) { self.traps.lock().shift(from, len, to); }
         crate::arch::smp::flush_tlb_others(self.pml4);
         true
     }
@@ -644,7 +654,8 @@ impl AddressSpace {
     pub fn munmap(&self, start: u64, end: u64) {
         self.vmas.lock().cut(start, end);
         if !self.locked.lock().is_empty() { self.lock(start, end, false); }
-        { let mut n = self.nodes.lock(); if !n.is_empty() { *n = n.iter().flat_map(|r| [(r.0, r.1.min(start), r.2), (r.0.max(end), r.1, r.2)]).filter(|r| r.0 < r.1).collect(); } }
+        self.nodes.lock().cut(start, end, |_| true);
+        if self.trapped.load(Ordering::Relaxed) { self.traps.lock().cut(start, end, |_| true); }
         self.unmap_pages(start, end - start);
     }
 
@@ -699,6 +710,9 @@ impl AddressSpace {
         crate::arch::smp::this().nothing = false;
         let Some(m) = self.find_vma(addr).or_else(|| self.stretch(page)) else { return false };
         if m.prot == 0 || (write && m.prot & PROT_WRITE == 0) { return false; }
+        if self.trapped.load(Ordering::Relaxed) {
+            match self.traps.lock().at(page) { Some(Trap::Guard) => return false, Some(Trap::Broken) => { nothing(); crate::arch::smp::this().broken = true; return false; } None => {} }
+        }
         if let Backing::Dev { obj, .. } = &m.backing {
             // the pager alone decides what is mapped and how: a page it
             // mapped read-only stays so until it says otherwise
@@ -972,6 +986,7 @@ impl AddressSpace {
         new.barriers.store(self.barriers.load(Ordering::Relaxed), Ordering::Relaxed);
         for (a, b) in [(&new.merges, &self.merges), (&new.merge_new, &self.merge_new)] { a.store(b.load(Ordering::Relaxed), Ordering::Relaxed); }
         *new.nodes.lock() = self.nodes.lock().clone();
+        if self.trapped.load(Ordering::Relaxed) { *new.traps.lock() = self.traps.lock().clone(); new.trapped.store(true, Ordering::Relaxed); }
         // what a child does not get, or gets empty
         let less: alloc::vec::Vec<(u64, u64, u8)> = new.vmas.lock().iter().filter(|m| m.marks & (NOFORK | WIPE) != 0).map(|m| (m.start, m.end, m.marks)).collect();
         for (s, e, marks) in less { new.unmap_pages(s, e - s); if marks & NOFORK != 0 { new.vmas.lock().cut(s, e); } }

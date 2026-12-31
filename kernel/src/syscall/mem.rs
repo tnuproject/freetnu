@@ -348,7 +348,9 @@ pub(super) fn advise(sp: &alloc::sync::Arc<crate::mm::paging::AddressSpace>, add
         // normal, random, sequential, willneed; free, remove, dontfork,
         // dofork, (un)mergeable, (no)hugepage, dontdump, dodump; cold,
         // pageout, populate, dontneed of locked pages; guards are not there
-        0..=4 | 8..=18 | 19..=25 => {}
+        0..=4 | 8..=25 | 102 | 103 => {}
+        // broken memory, for tests
+        100 | 101 => if !super::capable(crate::proc::cred::CAP_SYS_ADMIN) { return super::EPERM; }
         _ => return EINVAL,
     }
     if addr & 0xfff != 0 { return EINVAL; }
@@ -367,6 +369,21 @@ pub(super) fn advise(sp: &alloc::sync::Arc<crate::mm::paging::AddressSpace>, add
         11 => sp.vmas.lock().mark(addr, end, 0, NOFORK),
         12 => { sp.vmas.lock().mark(addr, end, crate::mm::ksm::MERGE, 0); sp.merges.store(true, core::sync::atomic::Ordering::Relaxed); }
         13 => { sp.vmas.lock().mark(addr, end, 0, crate::mm::ksm::MERGE); crate::mm::ksm::part(sp, addr, end); }
+        // guard pages: nothing is there, and nobody may touch them
+        102 => {
+            if sp.vmas.lock().over(addr, end).any(|m| matches!(m.backing, Backing::Phys { .. } | Backing::Dev { .. })) { return EINVAL; }
+            sp.unmap_pages(addr, end - addr);
+            sp.traps.lock().set(addr, end, crate::mm::paging::Trap::Guard);
+            sp.trapped.store(true, core::sync::atomic::Ordering::Relaxed);
+        }
+        103 => sp.traps.lock().cut(addr, end, |t| t == crate::mm::paging::Trap::Guard),
+        100 => {
+            sp.unmap_pages(addr, end - addr);
+            sp.traps.lock().set(addr, end, crate::mm::paging::Trap::Broken);
+            sp.trapped.store(true, core::sync::atomic::Ordering::Relaxed);
+        }
+        // (its pages move elsewhere: they are as good as before)
+        101 => {}
         16 => sp.vmas.lock().mark(addr, end, NODUMP, 0),
         17 => sp.vmas.lock().mark(addr, end, 0, NODUMP),
         18 => {

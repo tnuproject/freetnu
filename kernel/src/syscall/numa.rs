@@ -56,10 +56,7 @@ pub(super) fn mbind(start: u64, len: u64, mode: u32, nodes: u64, most: u64, flag
     let Some(sp) = proc::current_space() else { return EFAULT };
     if !super::mem::covered(&sp, start, end) { return EFAULT; }
     let mut v = sp.nodes.lock();
-    let mut all: Vec<(u64, u64, Policy)> = v.iter().flat_map(|r| [(r.0, r.1.min(start), r.2), (r.0.max(end), r.1, r.2)]).filter(|r| r.0 < r.1).collect();
-    if p != Policy::default() { all.push((start, end, p)); }
-    all.sort_unstable_by_key(|r| r.0);
-    *v = all;
+    if p == Policy::default() { v.cut(start, end, |_| true); } else { v.set(start, end, p); }
     0
 }
 
@@ -71,7 +68,7 @@ pub(super) fn get_policy(out: u64, nodes: u64, most: u64, addr: u64, flags: u32)
         let p = if flags & 2 != 0 {
             let Some(sp) = proc::current_space() else { return EFAULT };
             if sp.find_vma(addr).is_none() { return EFAULT; }
-            let p = sp.nodes.lock().iter().find(|r| addr >= r.0 && addr < r.1).map(|r| r.2);
+            let p = sp.nodes.lock().at(addr);
             if flags & 1 != 0 { let _ = sp.fault(addr, false); }
             p.unwrap_or_default()
         } else { own };
