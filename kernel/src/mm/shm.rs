@@ -49,7 +49,7 @@ pub const NO_SEALS: u32 = 1 << 31;
 
 pub struct ShmObj {
     pub seals: core::sync::atomic::AtomicU32,
-    inner: Mutex<Inner>,
+    inner: crate::fs::held::Held<Inner>,
 }
 
 struct Pager {
@@ -128,7 +128,7 @@ enum For {
 }
 
 impl ShmObj {
-    pub fn new(size: u64) -> ShmObj { ShmObj { seals: core::sync::atomic::AtomicU32::new(NO_SEALS), inner: Mutex::new(Inner { frames: BTreeMap::new(), size, pager: None, bill: Bill { who: None, n: 0 } }) } }
+    pub fn new(size: u64) -> ShmObj { ShmObj { seals: core::sync::atomic::AtomicU32::new(NO_SEALS), inner: crate::fs::held::Held::new(Inner { frames: BTreeMap::new(), size, pager: None, bill: Bill { who: None, n: 0 } }) } }
 
     pub fn from_bytes(data: &[u8]) -> Option<ShmObj> {
         let o = ShmObj::new(0);
@@ -268,7 +268,7 @@ impl ShmObj {
     /// The same without the kernel lock, of those that are in `want`. None:
     /// the one at `me` is not in memory, or it would count as changed (`write`).
     pub fn near_now(&self, idx: u64, out: &mut [u64], me: usize, want: u32, write: bool) -> Option<()> {
-        let g = crate::swift::grab(&self.inner)?;
+        let g = crate::swift::hold(&self.inner)?;
         if write && g.pager.is_some() || !g.frames.contains_key(&(idx + me as u64)) || (idx + me as u64) * PAGE_SIZE >= g.size.max(PAGE_SIZE) { return None; }
         let end = (idx + out.len() as u64).min(g.size.max(PAGE_SIZE).div_ceil(PAGE_SIZE));
         for (&i, &f) in g.frames.range(idx..end) { let k = (i - idx) as usize; if want >> k & 1 != 0 { pmm::share(f); out[k] = f; } }
@@ -276,7 +276,7 @@ impl ShmObj {
     }
     /// `copy_page` without it, if the page is in memory.
     pub fn copy_now(&self, idx: u64, to: u64) -> Option<()> {
-        let g = crate::swift::grab(&self.inner)?;
+        let g = crate::swift::hold(&self.inner)?;
         if idx * PAGE_SIZE >= g.size.max(PAGE_SIZE) { return None; }
         let f = *g.frames.get(&idx)?;
         unsafe { core::ptr::copy_nonoverlapping(phys_to_virt(f), phys_to_virt(to), PAGE_SIZE as usize); }
@@ -301,7 +301,9 @@ impl ShmObj {
     /// will be when all is written.
     pub fn room(&self) -> u64 { ShmObj::room_of(&self.inner.lock()) }
     /// Its size and room, if nobody has it locked for longer.
-    pub fn facts_now(&self) -> Option<(u64, u64)> { crate::swift::grab(&self.inner).map(|g| (g.size, ShmObj::room_of(&g))) }
+    /// How often it was changed (fs::held).
+    #[inline] pub fn turn(&self) -> u64 { self.inner.turn() }
+    pub fn facts_now(&self) -> Option<(u64, u64)> { crate::swift::hold(&self.inner).map(|g| (g.size, ShmObj::room_of(&g))) }
     fn room_of(g: &Inner) -> u64 {
         let all = g.size.div_ceil(PAGE_SIZE);
         let Some(p) = &g.pager else { return g.frames.len() as u64 * 8 };
@@ -437,7 +439,7 @@ impl ShmObj {
     /// `read` for a call that holds nothing and waits for nothing (swift.rs), to
     /// the program's memory. None: a page is not here, or not there.
     pub fn give(&self, off: u64, to: u64, len: usize) -> Option<usize> {
-        let g = crate::swift::grab(&self.inner)?;
+        let g = crate::swift::hold(&self.inner)?;
         if off >= g.size { return Some(0); }
         let n = (len as u64).min(g.size - off) as usize;
         let mut done = 0;
@@ -451,7 +453,7 @@ impl ShmObj {
         }
         Some(n)
     }
-    pub fn try_size(&self) -> Option<u64> { crate::swift::grab(&self.inner).map(|g| g.size) }
+    pub fn try_size(&self) -> Option<u64> { crate::swift::hold(&self.inner).map(|g| g.size) }
 
     /// Write at `off`, growing the object. Returns the bytes written (less
     /// than asked only when memory runs out).

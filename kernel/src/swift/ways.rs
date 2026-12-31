@@ -16,9 +16,11 @@ use super::{hold, Quick};
 use crate::arch::smp;
 use crate::fs::held::HeldGuard;
 use crate::fs::mount::Mnt;
-use crate::fs::vfs::{self, Inner, Node};
+use crate::fs::vfs::{self, Inner, Kind, Node};
+use crate::mm::shm::ShmObj;
+use crate::syscall::fs::Stat;
 use alloc::boxed::Box;
-use alloc::sync::Weak;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
@@ -61,10 +63,21 @@ struct Way {
     to: Option<(Weak<Node>, Option<Weak<Mnt>>)>,
     /// the same without links, if there are any on it
     real: Option<Box<[u8]>>,
+    /// what stat(2) says of it
+    facts: Option<Facts>,
 }
 impl Way {
     fn stands(&self) -> bool { self.steps.iter().all(|s| unsafe { &*s.0.as_ptr() }.inner.turn() == s.1) && self.mounts == vfs::mount_event() }
 }
+
+/// What stat(2) says, as long as nobody has changed the node or its contents.
+pub struct Facts { at: u64, of: Option<(Weak<ShmObj>, u64)>, st: Stat }
+impl Facts {
+    pub fn begin(g: &Inner) -> Option<(Weak<ShmObj>, u64)> { match &g.kind { Kind::Shm(o) => Some((Arc::downgrade(o), o.turn())), _ => None } }
+}
+pub trait Ending { fn end(self, n: &Node, st: Stat) -> Facts; }
+/// (with the node still locked)
+impl Ending for Option<(Weak<ShmObj>, u64)> { fn end(self, n: &Node, st: Stat) -> Facts { Facts { at: n.inner.turn(), of: self, st } } }
 
 /// What a processor knows. Used by itself only, with interrupts off.
 pub struct Ways { of: Vec<Option<Box<Way>>>, /** what was asked for once */ once: Vec<u32>, stale: u32 }
@@ -77,7 +90,7 @@ fn mine() -> &'static mut Ways {
     w.get_or_insert_with(|| { let mut of = Vec::with_capacity(WAYS); of.resize_with(WAYS, || None); Box::new(Ways { of, once: alloc::vec![0; WAYS], stale: 0 }) })
 }
 
-fn hash(path: &[u8], from: *const Node, follow: bool) -> u64 {
+pub fn hash(path: &[u8], from: *const Node, follow: bool) -> u64 {
     const K: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut h = (from as u64 >> 4 ^ follow as u64).wrapping_mul(K);
     let mut c = path.chunks_exact(8);
@@ -120,6 +133,18 @@ pub fn known(q: &Quick, t: &mut Text, len: &mut usize, from: *const Node, follow
     Some(Known::There(n, g, on, dir))
 }
 
+/// What is known of what is at the end of a known way.
+pub fn facts(q: &Quick, h: u64, path: &[u8], from: *const Node, follow: bool) -> Option<&'static Stat> {
+    let w = mine().of[place(h)].as_deref()?;
+    let (f, to) = (w.facts.as_ref()?, w.to.as_ref()?);
+    if w.hash != h || w.from != from || w.follow != follow || *w.path != *path { return None; }
+    if w.who != ALL && !q.dac && w.who != q.fs.0 as u64 { return None; }
+    (unsafe { &*to.0.as_ptr() }.inner.turn() == f.at && f.of.as_ref().is_none_or(|o| unsafe { &*o.0.as_ptr() }.turn() == o.1) && w.stands()).then_some(&f.st)
+}
+pub fn learn(h: u64, n: *const Node, f: Facts) {
+    if let Some(w) = mine().of[place(h)].as_deref_mut() { if w.hash == h && w.to.as_ref().is_some_and(|t| t.0.as_ptr() == n) { w.facts = Some(f); } }
+}
+
 /// Is it worth keeping: was it asked for before?
 pub fn again(path: &[u8], from: *const Node, follow: bool) -> bool {
     let h = hash(path, from, follow);
@@ -134,6 +159,6 @@ pub fn again(path: &[u8], from: *const Node, follow: bool) -> bool {
 pub fn keep(path: &[u8], from: *const Node, follow: bool, trail: Trail, to: Option<(Weak<Node>, Option<Weak<Mnt>>)>, real: Option<&[u8]>) {
     if !trail.good || trail.steps.is_empty() { return; }
     let h = hash(path, from, follow);
-    let w = Way { hash: h, path: path.into(), from, follow, who: trail.who, mounts: trail.mounts, steps: trail.steps, to, real: real.map(|r| r.into()) };
+    let w = Way { hash: h, path: path.into(), from, follow, who: trail.who, mounts: trail.mounts, steps: trail.steps, to, real: real.map(|r| r.into()), facts: None };
     let _old = mine().of[place(h)].replace(Box::new(w));
 }

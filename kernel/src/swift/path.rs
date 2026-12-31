@@ -19,13 +19,17 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicPtr, Ordering::{Relaxed, SeqCst}};
 use crate::fs::held::HeldGuard;
-use super::ways::{self, Known, Trail};
+use super::ways::{self, Ending, Facts, Known, Trail};
 
 /// Where the paths of ordinary tasks begin. (It changes once at boot; the old
 /// one stays.)
 static ROOT: AtomicPtr<Mnt> = AtomicPtr::new(core::ptr::null_mut());
 pub fn root_is(m: &Arc<Mnt>) { ROOT.store(Arc::into_raw(m.clone()) as *mut Mnt, SeqCst); }
 
+/// Where a path begins, if it may be a known way (swift/ways.rs).
+fn beginning(q: &Quick, v: &Own, dirfd: i64, t: &Text) -> *const Node {
+    if v.0.is_some() || t.b[t.len - 1] == b'/' || q.state.load(SeqCst) != KNOWN { core::ptr::null() } else if t.whole { root_node() } else if dirfd == -100 { q.cwd.0 } else { core::ptr::null() }
+}
 fn root_node() -> *const Node { let r = ROOT.load(Relaxed); if r.is_null() { core::ptr::null() } else { Arc::as_ptr(unsafe { &(*r).node }) } }
 
 /// Where a task is, as it is known here.
@@ -157,7 +161,7 @@ fn walk(q: &Quick, v: &Own, dirfd: i64, t: &mut Text, follow: bool, dir: bool) -
     let space = v.0.as_ref().and_then(|v| v.ns.as_deref());
     let mut links = 0;
     // a way that is known, or one to the directory it is in
-    let from: *const Node = if v.0.is_some() || t.b[t.len - 1] == b'/' || q.state.load(SeqCst) != KNOWN { core::ptr::null() } else if t.whole { root_node() } else if dirfd == -100 { q.cwd.0 } else { core::ptr::null() };
+    let from = beginning(q, v, dirfd, t);
     let mut begin: Option<(Spot, usize)> = None;
     // (what is to be kept of this one: the path as it was, and the length of the part)
     let (mut trail, mut was, mut part): (Option<Trail>, Vec<u8>, Option<usize>) = (None, Vec::new(), None);
@@ -294,9 +298,15 @@ pub fn stat(q: &Quick, dirfd: i64, p: u64, out: u64, flags: u64) -> Option<End> 
     if flags as u32 & !0x100 != 0 { return if flags as u32 & !0x1100 == 0 { fstat(q, dirfd as u64, p, out) } else { None }; }
     let v = view(q)?;
     let mut t = Text::get(p)?;
+    let from = beginning(q, &v, dirfd, &t);
+    let way = if from.is_null() { 0 } else { ways::hash(&t.b[..t.len], from, flags & 0x100 == 0) };
+    if way != 0 { if let Some(st) = ways::facts(q, way, &t.b[..t.len], from, flags & 0x100 == 0) { return give_all(out, &owner(q, *st)?).then_some(Done(0)); } }
     let s = match walk(q, &v, dirfd, &mut t, flags & 0x100 == 0, false)? { Ok(s) => s, Err(e) => return Some(Done(e)) };
+    let f = Facts::begin(&s.g);
     let st = crate::syscall::fs::stat_now(s.node, &s.g, &s.mnt)?;
+    let (f, n) = (f.end(s.node, st), s.node as *const Node);
     drop(s);
+    if way != 0 { ways::learn(way, n, f); }
     give_all(out, &owner(q, st)?).then_some(Done(0))
 }
 /// `name`: that of newfstatat with AT_EMPTY_PATH, which has to be none (0: fstat)
