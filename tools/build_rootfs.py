@@ -419,7 +419,9 @@ def build_repo():
               " tools/fetch_universe.py, or build it): offline repository is empty")
         return idx
     entries = []
+    base = set(closure(BASE_PKGS, idx))  # (installed already, on the medium and on the disk)
     for n in closure(OFFLINE_PKGS, idx):
+        if n in base: continue
         m = dict(idx[n])
         src = os.path.join(UNIVERSE_OUT, m["Filename"])
         os.makedirs(os.path.join(repo, os.path.dirname(m["Filename"])), exist_ok=True)

@@ -1020,7 +1020,15 @@ mod rebase {
             if !verified(&Pkg { sha256: String::from(l[3]), ..Pkg::default() }, l[4]) { eprintln!("E: {} is missing or damaged; nothing was changed. Run: tpkg upgrade", l[4]); sys::unlink(PLAN); return 100; }
         }
         let (gone, new): (Vec<&Vec<&str>>, Vec<&Vec<&str>>) = (lines.iter().filter(|l| l[0] == "-").collect(), lines.iter().filter(|l| l[0] == "+").collect());
-        if new.iter().all(|l| !fs::exists(&done(l[1]))) { auto_snapshot("rebase"); }
+        let names: Vec<&str> = gone.iter().map(|l| l[1]).collect();
+        // servers end in order while all of the old is there, and what a newer
+        // version cannot read is written out for it
+        if !fs::exists(SAVED) {
+            let running = stop(&names);
+            if data("before", &names) == 3 { start(&running); sys::unlink(PLAN); return 100; }
+            auto_snapshot("rebase");
+            let _ = fs::write(SAVED, format!("{}\n", running.join(" ")).as_bytes());
+        }
         let all = gone.len() + new.len();
         for (i, l) in gone.iter().enumerate() {
             // (one of the new ones may have the name already)
@@ -1047,11 +1055,39 @@ mod rebase {
         // services by the names they have now
         for (a, b) in SERVICES { for d in ["enabled", "disabled"] { let p = format!("/etc/bootd/{}/{}", d, a); if fs::exists(&p) { sys::unlink(&p); let _ = fs::write(&format!("/etc/bootd/{}/{}", d, b), b""); } } }
         run_trigger_set(u32::MAX);
+        data("after", &names);
         for l in &new { sys::unlink(&done(l[1])); sys::unlink(l[4]); }
-        sys::unlink(PLAN); sys::unlink(KEPT);
+        let running = fs::read_to_string(SAVED).unwrap_or_default();
+        sys::unlink(PLAN); sys::unlink(KEPT); sys::unlink(SAVED);
         sys::sync();
+        start(&running.split_whitespace().map(|s| SERVICES.iter().find(|n| n.0 == s).map_or(s, |n| n.1).to_string()).collect::<Vec<String>>());
         0
     }
+    /// It is done as soon as this is there; the servers that ran before.
+    const SAVED: &str = "/var/tpkg/rebase.saved";
+    fn data(when: &str, names: &[&str]) -> i32 {
+        let mut a = Vec::from(["/usr/libexec/freetnu/rebase-data", when]);
+        a.extend(names);
+        println!("\r\x1b[KData of the servers:");
+        tnu::process::run(&a)
+    }
+    /// Servers of these packages that run now, and run no more. Not the one
+    /// somebody may be connected through. (At the start of the system none
+    /// runs yet, and bootd would not answer.)
+    fn stop(names: &[&str]) -> Vec<String> {
+        let mut v = Vec::new();
+        for n in names {
+            for f in fs::read_to_string(&format!("{}/installed/{}/files", STATE, n)).unwrap_or_default().lines() {
+                let Some(u) = f.strip_prefix("/etc/bootd/services/").and_then(|u| u.strip_suffix(".service")) else { continue };
+                let u = tnu::bootd::short(u);
+                if u == "sshd" || !tnu::bootd::state(u).is_some_and(|s| s.0 == "running") { continue; }
+                println!("\r\x1b[KStopping {}", u);
+                if tnu::bootd::request(&format!("stop {}", u)).is_ok() { v.push(String::from(u)); }
+            }
+        }
+        v
+    }
+    fn start(l: &[String]) { for u in l { if let Err(e) = tnu::bootd::request(&format!("start {}", u)) { eprintln!("W: {}: {}", u, e.1); } } }
     const SERVICES: [(&str, &str); 11] = [("apache2", "httpd"), ("smbd", "smb"), ("redis", "valkey"), ("crond", "cronie"), ("cupsd", "cups"), ("node-exporter", "prometheus-node-exporter"), ("php-fpm83", "php-fpm"), ("avahi", "avahi-daemon"), ("ftpd", "vsftpd"), ("docker-engine", "docker"), ("postgresql17", "postgresql")];
     fn done(name: &str) -> String { format!("{}/installed/{}/rebased", STATE, name) }
     fn far(percent: usize) { let _ = fs::write("/proc/sys/kernel/splash", format!("{}", percent).as_bytes()); }

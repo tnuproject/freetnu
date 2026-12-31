@@ -308,6 +308,9 @@ fn exited(u: &mut Unit, code: i32) {
     u.state = St::Waiting;
 }
 
+/// What `tpkg upgrade` has written down for the next start (22-tpkg-rebase).
+const REBASE: &str = "/var/tpkg/rebase";
+
 /// Deadlines: restarts that are due, stops and oneshot jobs that take too long.
 fn timers(units: &mut [Unit]) -> bool {
     let now = sys::clock_monotonic_ms();
@@ -574,9 +577,21 @@ fn main() -> i32 {
     status(INFO, &format!("Loaded {} service units.", units.len()));
 
     let (all, mut done) = (units.iter().filter(|u| u.enabled && !u.foreground).count().max(1), 0);
-    for u in units.iter_mut() {
+    let mut at = 0;
+    let mut moving = fs::exists(REBASE);
+    while at < units.len() {
+        // (the packages have changed places: other units are there now)
+        if moving && !fs::exists(REBASE) {
+            moving = false;
+            units.truncate(at);
+            for n in proto::unit_names("") { if !units.iter().any(|u| u.name == n) { if let Some(u) = load_unit(&n) { units.push(u); } } }
+            for n in proto::wanted("") { pull(&mut units, &n, 0); }
+            if at >= units.len() { break; }
+        }
+        let u = &mut units[at];
+        at += 1;
         if !u.enabled || u.foreground { continue; }
-        far(50 + 46 * done / all);
+        far(50 + 46 * done / all.max(done));
         done += 1;
         if u.kind == Kind::Oneshot {
             start(u);

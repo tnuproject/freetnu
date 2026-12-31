@@ -1,0 +1,155 @@
+#!/usr/bin/tsh
+# rebase-data before|after OLD-PACKAGE...
+#
+# When the packages of the system come from another distribution (tpkg upgrade,
+# see tpkg(8)), servers look for their data in other places, and some are a
+# newer version that cannot read what the old one wrote. `tpkg` calls this
+# before the first old package goes and after the last new one is there. The
+# servers do not run then. What fails before leaves everything as it was.
+#
+# Nothing of the old data is deleted: what is not needed any more is named at
+# the end.
+KEEP=/var/lib/tnu-rebase
+RUN=$KEEP/run
+what=$1
+shift
+OLD=" $* "
+had() { case "$OLD" in *" $1 "*) return 0 ;; esac; return 1; }
+say() { echo "  $*"; }
+no() { echo "E: $*"; echo "   Nothing was changed. To go on without its data: touch $KEEP/skip-$server"; exit 3; }
+
+mkdir -p $KEEP
+chmod 711 $KEEP
+
+# a database server of our own, that nobody reaches from outside
+maria_up() {
+    rm -f $RUN/my.sock $KEEP/mariadb.log
+    /usr/bin/mariadbd --user=mysql --datadir=/var/lib/mysql --skip-networking --socket=$RUN/my.sock --pid-file=$RUN/my.pid --log-error=$KEEP/mariadb.log "$@" &
+    maria=$!
+    i=0
+    while [ $i -lt 600 ]; do
+        grep -q 'ready for connections' $KEEP/mariadb.log 2>/dev/null && return 0
+        kill -0 $maria 2>/dev/null || return 1
+        sleep 0.5
+        i=$((i + 1))
+    done
+    return 1
+}
+maria_down() { kill $maria 2>/dev/null; wait $maria; }
+
+pg_up() { su postgres -c "$BIN/pg_ctl -D $1 -l $RUN/postgres.log -w -t 600 -o \"-c listen_addresses= -c unix_socket_directories=$RUN\" start" > /dev/null; }
+pg_down() { su postgres -c "$BIN/pg_ctl -D $1 -w -t 600 -m fast stop" > /dev/null; }
+
+before_mariadb() {
+    server=mariadb
+    [ -d /var/lib/mysql/mysql ] && [ -x /usr/bin/mariadbd ] || return 0
+    say "MariaDB: everything is written to its tables"
+    # (the new version takes over what was closed in order)
+    if maria_up --innodb-fast-shutdown=0; then maria_down; return 0; fi
+    # FreeTNU 0.7 let MariaDB take its log for permanent memory: it was never
+    # written in order, and the very first start did not end. If nobody has a
+    # database there yet, the new version begins afresh.
+    if ! kill -0 $maria 2>/dev/null && [ -z "$(ls -A /var/lib/mysql | while read f; do [ -d "/var/lib/mysql/$f" ] && echo "$f"; done | grep -v '^\(mysql\|sys\|performance_schema\|test\|#.*\)$')" ]; then
+        old=/var/lib/mysql.unfinished; [ -e $old ] && old=$old.$$
+        mv /var/lib/mysql $old; mkdir /var/lib/mysql; chown mysql:mysql /var/lib/mysql; chmod 750 /var/lib/mysql
+        say "MariaDB: it was never set up to the end and holds no database: the new version begins afresh (the old files: $old)"
+        return 0
+    fi
+    kill $maria 2>/dev/null; tail -5 $KEEP/mariadb.log; no "MariaDB does not start with its data in /var/lib/mysql"
+}
+after_mariadb() {
+    [ -d /var/lib/mysql/mysql ] && [ -x /usr/bin/mariadbd ] || return 0
+    chown -R mysql /var/lib/mysql
+    if maria_up; then
+        /usr/bin/mariadb-upgrade --socket=$RUN/my.sock --user=root > $KEEP/mariadb-upgrade.log 2>&1 && say "MariaDB: the tables are those of the new version" || say "MariaDB runs with your data; its own tables wait for: mariadb-upgrade --user=root --password"
+        maria_down
+    else
+        say "MariaDB does not start with its data (it is unchanged, in /var/lib/mysql):"; tail -5 $KEEP/mariadb.log
+    fi
+}
+
+PG=/var/lib/postgresql/17/data
+[ -f $PG/PG_VERSION ] || [ ! -f /var/lib/postgresql/data/PG_VERSION ] || PG=/var/lib/postgresql/data
+# (the old package had its programs in a directory of their own)
+BIN=/usr/bin
+before_postgresql() {
+    server=postgresql
+    [ -x /usr/libexec/postgresql17/pg_dumpall ] && BIN=/usr/libexec/postgresql17
+    [ -f $PG/PG_VERSION ] && [ -x $BIN/pg_dumpall ] || return 0
+    used=$(du -sk $PG | cut -f1)
+    free=$(df -k /var/lib | tail -1 | awk '{print $4}')
+    [ $free -gt $((used * 2)) ] || no "PostgreSQL: not enough free space to carry its data over ($((used * 2 / 1024)) MB needed)"
+    say "PostgreSQL: the databases are written out for the new version"
+    chown postgres $RUN
+    pg_up $PG || { tail -5 $RUN/postgres.log; no "PostgreSQL does not start with its data in $PG"; }
+    su postgres -c "$BIN/pg_dumpall -h $RUN -f $RUN/all.sql"; r=$?
+    pg_down $PG
+    [ $r -eq 0 ] && tail -5 $RUN/all.sql | grep -q 'cluster dump complete' || no "PostgreSQL: the databases could not be written out"
+    mv $RUN/all.sql $KEEP/postgresql.sql
+}
+after_postgresql() {
+    [ -s $KEEP/postgresql.sql ] && [ -x /usr/bin/initdb ] || return 0
+    new=/var/lib/postgres/data
+    if [ -f $new/PG_VERSION ]; then say "PostgreSQL: $new is there already; the old databases are in $KEEP/postgresql.sql"; return 0; fi
+    mkdir -p $new; chown -R postgres:postgres /var/lib/postgres; chmod 700 $new
+    chown postgres $RUN; chown postgres $KEEP/postgresql.sql
+    su postgres -c "/usr/bin/initdb -D $new --locale=C.UTF-8 --encoding=UTF8 --auth-local=peer --auth-host=scram-sha-256" > $KEEP/postgresql.log 2>&1 || { say "PostgreSQL: no new cluster could be made; the old databases are in $KEEP/postgresql.sql"; tail -3 $KEEP/postgresql.log; return 0; }
+    if pg_up $new; then
+        su postgres -c "/usr/bin/psql -q -h $RUN -d postgres -f $KEEP/postgresql.sql" >> $KEEP/postgresql.log 2>&1
+        # (the user postgres is there in every cluster; anything else counts)
+        if grep 'ERROR:' $KEEP/postgresql.log | grep -v 'role "postgres" already exists' | grep -q .; then say "PostgreSQL: some of the databases were not taken over, see $KEEP/postgresql.log"; else say "PostgreSQL: the databases are in the new version"; fi
+        pg_down $new
+    else
+        say "PostgreSQL does not start; the old databases are in $KEEP/postgresql.sql"
+    fi
+    # who may come in, and the settings
+    for f in pg_hba.conf pg_ident.conf postgresql.auto.conf; do [ -f $PG/$f ] && cp -p $PG/$f $new/$f && chown postgres:postgres $new/$f; done
+    grep -v '^[[:space:]]*#' $PG/postgresql.conf | grep '=' | grep -v '^[[:space:]]*\(data_directory\|hba_file\|ident_file\|external_pid_file\|unix_socket_directories\|dynamic_shared_memory_type\|lc_[a-z]*\|default_text_search_config\|include[a-z_]*\)' > $new/from-17.conf
+    chown postgres:postgres $new/from-17.conf
+    echo "include_if_exists = 'from-17.conf'" >> $new/postgresql.conf
+    say "PostgreSQL: the data of version 17 is still in $PG; delete it when all is well"
+}
+
+after_redis() {
+    [ -d /var/lib/valkey ] || return 0
+    if [ ! -e /var/lib/valkey/dump.rdb ] && [ ! -e /var/lib/valkey/appendonlydir ]; then
+        for f in dump.rdb appendonlydir appendonly.aof; do [ -e /var/lib/redis/$f ] && cp -a /var/lib/redis/$f /var/lib/valkey/ && say "Valkey (Redis until now): $f was taken over; the old one is in /var/lib/redis"; done
+        chown -R valkey:valkey /var/lib/valkey
+    fi
+    # a password or a limit somebody has set must not be lost
+    if [ -f /etc/redis.conf ] && [ -f /etc/valkey/valkey.conf ] && [ ! -e /etc/valkey/from-redis.conf ]; then
+        grep -i '^[[:space:]]*\(bind\|port\|protected-mode\|requirepass\|masterauth\|masteruser\|user\|maxmemory[a-z-]*\|maxclients\|databases\|save\|append[a-z]*\|timeout\|tcp-[a-z]*\|replicaof\|notify-keyspace-events\|rename-command\)[[:space:]]' /etc/redis.conf > /etc/valkey/from-redis.conf
+        chown valkey:valkey /etc/valkey/from-redis.conf; chmod 640 /etc/valkey/from-redis.conf
+        echo "include /etc/valkey/from-redis.conf" >> /etc/valkey/valkey.conf
+        say "Valkey: the settings of /etc/redis.conf count (/etc/valkey/from-redis.conf)"
+    fi
+}
+
+# pages somebody put where the old servers looked for them
+after_pages() {
+    old=/var/www/localhost/htdocs
+    [ -d $old ] && [ -n "$(ls -A $old)" ] || return 0
+    if [ -d /srv/http ] && [ ! -L /srv/http ] && [ -z "$(ls -A /srv/http)" ]; then rmdir /srv/http && ln -s $old /srv/http && say "Web server: /srv/http, where it looks now, is your $old"; fi
+}
+
+skip() { [ -e $KEEP/skip-$1 ] && say "$1: left as it is ($KEEP/skip-$1)"; }
+
+rm -rf $RUN
+mkdir -p $RUN
+case $what in
+before)
+    had mariadb && { skip mariadb || { chown mysql $RUN; before_mariadb; }; }
+    had postgresql17 && { skip postgresql || before_postgresql; }
+    ;;
+after)
+    had mariadb && { skip mariadb || { chown mysql $RUN; after_mariadb; }; }
+    had postgresql17 && { skip postgresql || after_postgresql; }
+    had redis && after_redis
+    { had apache2 || had lighttpd; } && after_pages
+    had apache2 && say "Apache: its settings are in /etc/httpd/conf now; yours are still in /etc/apache2"
+    had php83-fpm && say "PHP: its settings are in /etc/php now; yours are still in /etc/php83"
+    had bind && say "BIND: its settings are in /etc/named.conf now; yours are still in /etc/bind"
+    ;;
+esac
+rm -rf $RUN
+exit 0

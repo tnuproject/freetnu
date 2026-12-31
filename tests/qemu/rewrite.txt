@@ -1,0 +1,13 @@
+# A log that is written again and again, as databases do (tests/progs/rewrite.c)
+# needs a disk with ext4: -drive file=ext.img,format=raw,if=virtio
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d /mnt/e; mount /dev/sda /mnt/d; mount /dev/vda /mnt/e; echo M"NT"\n
+WAIT MNT
+SEND /mnt/d/rewrite /mnt/e 12; echo A"ONE" $?\n
+WAIT AONE
+SEND poweroff\n
+SLEEP 6

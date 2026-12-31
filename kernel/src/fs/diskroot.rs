@@ -50,6 +50,10 @@ pub struct Disk {
     icache: Mutex<BTreeMap<u32, Weak<Node>>>,
     /// Unlinked nodes whose inode is freed once nobody holds them open.
     orphans: Mutex<Vec<Arc<Node>>>,
+    /// Files that lost one of their names and have others: until the disk
+    /// knows how many are left. (The directories the others are in may never
+    /// have been read, and then nothing else holds the node.)
+    fewer: Mutex<Vec<Arc<Node>>>,
     /// Inodes to free at the next sync (subtrees moved off the disk).
     free_inos: Mutex<Vec<u32>>,
     /// Entries of on-disk directories that are of no known type, by directory
@@ -393,6 +397,15 @@ pub fn orphan(node: &Arc<Node>) {
     let vol = g.vol;
     drop(g);
     if let Some(d) = disk(vol) { d.orphans.lock().push(node.clone()); }
+}
+
+/// One name of `node` is gone, not the last one.
+pub fn one_less(node: &Arc<Node>) {
+    let g = node.inner.lock();
+    if !g.on_disk || g.disk == 0 { return; }
+    let vol = g.vol;
+    drop(g);
+    if let Some(d) = disk(vol) { d.fewer.lock().push(node.clone()); }
 }
 
 /// A subtree moved between the installed root and a RAM directory.
@@ -907,6 +920,7 @@ impl Disk {
 
     /// Inodes nobody references any more.
     fn gone(&self) -> Vec<u32> {
+        self.fewer.lock().retain(|n| { let g = n.inner.lock(); g.on_disk && g.nlink != 0 && g.ver != g.saved_ver });
         let mut gone: Vec<u32> = core::mem::take(&mut *self.free_inos.lock());
         self.orphans.lock().retain(|n| {
             if Arc::strong_count(n) > 1 { return true; }
@@ -978,7 +992,7 @@ pub fn open(id: u16, mut fs: Box<dyn DiskFs>) -> Result<(Arc<Disk>, Arc<Node>), 
     let ino = fs.root();
     let root = node_for(id, &icache, fs.as_mut(), ino)?;
     let dev = fs.dev();
-    let d = Arc::new(Disk { id, dev, num: block::rdev(dev), special: fs.special(), fs: Mutex::new(fs), root: Mutex::new(Some(root.clone())), icache, orphans: Mutex::new(Vec::new()),
+    let d = Arc::new(Disk { id, dev, num: block::rdev(dev), special: fs.special(), fs: Mutex::new(fs), root: Mutex::new(Some(root.clone())), icache, orphans: Mutex::new(Vec::new()), fewer: Mutex::new(Vec::new()),
         free_inos: Mutex::new(Vec::new()), hidden: Mutex::new(BTreeMap::new()), broken: Mutex::new(BTreeSet::new()),
         saved_gen: AtomicU64::new(super::persist::GEN.load(Ordering::Relaxed)), last_err: AtomicU64::new(0), loose: core::sync::atomic::AtomicBool::new(false), up: Mutex::new(BTreeMap::new()), sync: Mutex::new(()), icache_max: core::sync::atomic::AtomicUsize::new(1024) });
     if d.num >> 48 == 0 { NUMBERS[id as usize % 64].store((id as u64) << 48 | d.num, Ordering::Relaxed); }

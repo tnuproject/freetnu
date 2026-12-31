@@ -24,9 +24,9 @@ OUT="${1:-$BUILD/FreeTNU-${VERSION:-dev}-$ARCH-${EDITION:-minimal}.iso}"
 rm -rf "$ISO_ROOT"
 mkdir -p "$ISO_ROOT/boot/limine" "$ISO_ROOT/EFI/BOOT"
 cp "$KERNEL" "$ISO_ROOT/boot/freetnu"
-# large roots (the desktop edition) are gzip-compressed: the kernel unpacks
+# large roots (all but the smallest) are gzip-compressed: the kernel unpacks
 # them at boot, and the ISO stays under GitHub's 2 GiB limit for release files
-if [ "$(wc -c < "$INITRD")" -gt 536870912 ] || [ "${FREETNU_GZIP:-}" = 1 ]; then
+if [ "$(wc -c < "$INITRD")" -gt 268435456 ] || [ "${FREETNU_GZIP:-}" = 1 ]; then
     python3 "$ROOT/tools/pgzip.py" "$INITRD" "$ISO_ROOT/boot/initrd.tar"
 else
     cp "$INITRD" "$ISO_ROOT/boot/initrd.tar"

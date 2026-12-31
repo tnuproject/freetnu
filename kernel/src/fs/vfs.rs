@@ -929,7 +929,7 @@ fn unlink_as(dir: &Arc<Node>, name: &str, want_dir: bool, told: bool) -> Result<
         ni.mark_meta();
         ni.nlink == 0
     };
-    if gone { crate::fs::diskroot::orphan(&node); }
+    if gone { crate::fs::diskroot::orphan(&node); } else if !want_dir { crate::fs::diskroot::one_less(&node); }
     super::mount::deleted(dir, name, &node, gone);
     if told { gone_from(dir, name, Some(&node)); }
     Ok(())
