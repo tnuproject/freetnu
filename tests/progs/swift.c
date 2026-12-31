@@ -26,6 +26,7 @@
 #include <sys/uio.h>
 #include <linux/futex.h>
 #include <stddef.h>
+#include <sys/timerfd.h>
 static int wrong;
 static void ok(int c, const char *what) { if (!c) { wrong++; printf("WRONG %s (errno %d %s)\n", what, errno, strerror(errno)); fflush(stdout); } }
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
@@ -338,6 +339,87 @@ static void futexes(double secs) {
     ok(!bad, "a wake-up between programs"); if (bad) kill(c, 9); waitpid(c, 0, 0); printf("futex shared: %.0f ns\n", (now() - a) * 1e9 / n);
 }
 
+
+// ---- epoll and poll: what they say, against the same question asked the long
+// way (with a signal mask); then bytes from many to one, none may be lost
+#define N 14
+static int rd[N], wr[N]; static uint32_t how[N];
+static int slowly(int f, int ev) { struct pollfd p = { f, ev, 0 }; struct timespec z = { 0, 0 }; sigset_t m; sigprocmask(0, 0, &m); int r = ppoll(&p, 1, &z, &m); return r > 0 ? p.revents : 0; }
+static int cmpev(const void *a, const void *b) { return ((struct epoll_event *)a)->data.fd - ((struct epoll_event *)b)->data.fd; }
+static void makes(int i) {
+    int p[2];
+    switch (i % 5) {
+        case 0: pipe2(p, O_NONBLOCK); rd[i] = p[0]; wr[i] = p[1]; break;
+        case 1: rd[i] = wr[i] = eventfd(0, EFD_NONBLOCK); break;
+        case 2: socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, p); rd[i] = p[0]; wr[i] = p[1]; break;
+        case 3: socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0, p); rd[i] = p[0]; wr[i] = p[1]; break;
+        case 4: rd[i] = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK); wr[i] = -1; break;
+    }
+}
+static void ends_of(int i) { close(rd[i]); if (wr[i] >= 0 && wr[i] != rd[i]) close(wr[i]); }
+static void waits(double secs) {
+    int a = epoll_create1(0), b = epoll_create1(0), l = epoll_create1(0); long steps = 0, told = 0; double t0 = now();
+    for (int i = 0; i < N; i++) {
+        makes(i); how[i] = (EPOLLIN | (i & 1 ? EPOLLOUT : 0) | (i % 3 == 0 ? EPOLLRDHUP : 0)) | EPOLLET;
+        struct epoll_event e = { how[i], { .fd = i } }; epoll_ctl(a, EPOLL_CTL_ADD, rd[i], &e); epoll_ctl(b, EPOLL_CTL_ADD, rd[i], &e);
+        e.events &= ~EPOLLET; epoll_ctl(l, EPOLL_CTL_ADD, rd[i], &e);
+    }
+    sigset_t m; sigprocmask(0, 0, &m); char buf[4096];
+    while (now() - t0 < secs * 2 && !wrong) {
+        for (int k = rnd() % 4; k >= 0; k--) {
+            int i = rnd() % N; uint64_t one = 1;
+            switch (rnd() % 7) {
+                case 0: case 1: if (wr[i] >= 0) write(wr[i], &one, 8); else { struct itimerspec t = { { 0, rnd() % 3 ? 0 : 300000 }, { 0, 1 + rnd() % 500000 } }; timerfd_settime(rd[i], 0, &t, 0); } break;
+                case 2: case 3: read(rd[i], buf, 8); break;
+                case 4: while (read(rd[i], buf, 4096) > 0) if (i % 5 == 4) break; break;
+                case 5: if (i % 5 != 1 && wr[i] >= 0 && rnd() % 4 == 0) { if (i % 5 == 0) for (int n = 0; n < 20 && write(wr[i], buf, 4096) > 0; n++); else for (int n = 0; n < 90 && write(rd[i], buf, 4096) > 0; n++); } break;
+                case 6: if (rnd() % 20 == 0) { // another file, perhaps by the same number
+                    ends_of(i); makes(i); struct epoll_event e = { how[i], { .fd = i } }; ok(!epoll_ctl(a, EPOLL_CTL_ADD, rd[i], &e) && !epoll_ctl(b, EPOLL_CTL_ADD, rd[i], &e), "a new file in the set"); e.events &= ~EPOLLET; epoll_ctl(l, EPOLL_CTL_ADD, rd[i], &e); }
+                    else if (rnd() % 8 == 0 && i % 5 == 2) shutdown(wr[i], SHUT_WR); break;
+            }
+        }
+        struct epoll_event x[N], y[N]; memset(x, 0, sizeof x); memset(y, 0, sizeof y);
+        // (a timer may run out between two questions: those are asked again)
+        int was[N], is[N]; for (int i = 0; i < N; i++) was[i] = slowly(rd[i], how[i] & 0x201f);
+        int nl = epoll_wait(l, y, N, 0); struct pollfd p[N]; for (int i = 0; i < N; i++) p[i] = (struct pollfd){ rd[i], how[i] & 0x201f, 0x7777 }; int np = poll(p, N, 0);
+        for (int i = 0; i < N; i++) is[i] = slowly(rd[i], how[i] & 0x201f);
+        int calm = !memcmp(was, is, sizeof was), n = 0; for (int i = 0; i < N; i++) n += is[i] != 0;
+        if (calm) {
+            ok(nl == n, "how many are ready"); ok(np == n, "how many poll says"); qsort(y, nl > 0 ? nl : 0, sizeof *y, cmpev);
+            for (int i = 0, k = 0; i < N; i++) { ok(p[i].revents == is[i], "what poll says of one"); if (is[i]) { ok(k < nl && y[k].data.fd == i && (int)y[k].events == is[i], "what epoll says of one"); k++; } }
+        }
+        if (wrong) { printf("ready %d, epoll %d, poll %d\n", n, nl, np); for (int i = 0; i < N; i++) printf(" %d(%d):%x/%x", i, i % 5, is[i], p[i].revents); printf("\n"); break; }
+        int na = epoll_wait(a, x, N, 0), nb = epoll_pwait(b, y, N, 0, &m); qsort(x, na, sizeof *x, cmpev); qsort(y, nb, sizeof *y, cmpev);
+        for (int i = 0, j = 0; i < na || j < nb;) {
+            if (i < na && j < nb && x[i].data.fd == y[j].data.fd) { if (x[i].data.fd % 5 != 4 && x[i].events != y[j].events) { ok(0, "an edge, two ways"); printf("%d: %x %x\n", x[i].data.fd, x[i].events, y[j].events); } i++; j++; continue; }
+            int f = j >= nb || i < na && x[i].data.fd < y[j].data.fd ? x[i++].data.fd : y[j++].data.fd;
+            if (f % 5 != 4) { ok(0, "an edge told by one of two"); printf("%d of kind %d\n", f, f % 5); }
+        }
+        steps++; told += na;
+    }
+    printf("epoll: %ld steps, %ld edges\n", steps, told); for (int i = 0; i < N; i++) ends_of(i); close(a); close(b); close(l);
+}
+static long sent[8]; static volatile int gone;
+static void *sends(void *x) { int i = (int)(long)x; uint64_t one = 1; long n = 0; while (!stop) { if (write(wr[i], &one, 8) == 8) n++; else sched_yield(); if (rnd() % 64 == 0) { struct timespec t = { 0, rnd() % 200000 }; nanosleep(&t, 0); } } sent[i] = n; __atomic_add_fetch(&gone, 1, 5); int k = eventfd(0, 0); close(k); return 0; }
+static void many(double secs, uint32_t flags) {
+    int e = epoll_create1(0), last = eventfd(0, EFD_NONBLOCK); pthread_t t[8]; long got[8] = { 0 }, waits = 0; stop = 0; gone = 0;
+    for (int i = 0; i < 4; i++) { makes(i); struct epoll_event v = { EPOLLIN | flags, { .fd = i } }; epoll_ctl(e, EPOLL_CTL_ADD, rd[i], &v); }
+    struct epoll_event v = { EPOLLIN, { .fd = 99 } }; epoll_ctl(e, EPOLL_CTL_ADD, last, &v);
+    for (int i = 0; i < 4; i++) pthread_create(&t[i], 0, sends, (void *)(long)i);
+    double end = now() + secs; int over = 0;
+    while (!over) {
+        if (now() > end && !stop) { stop = 1; for (int i = 0; i < 4; i++) pthread_join(t[i], 0); uint64_t one = 1; write(last, &one, 8); }
+        struct epoll_event x[8]; int n = epoll_wait(e, x, 8, 20000); waits++; if (n <= 0) { ok(0, "a wake-up of epoll"); break; }
+        for (int k = 0; k < n; k++) {
+            int i = x[k].data.fd; if (i == 99) { over = n == 1; continue; }
+            uint64_t b[64]; long r; while ((r = read(rd[i], b, sizeof b)) > 0) { got[i] += i == 1 ? (long)b[0] : r / 8; if (!(flags & EPOLLET)) break; }
+            if (flags & EPOLLONESHOT) { struct epoll_event v = { EPOLLIN | flags, { .fd = i } }; epoll_ctl(e, EPOLL_CTL_MOD, rd[i], &v); }
+        }
+    }
+    for (int i = 0; i < 4; i++) { if (got[i] != sent[i]) { ok(0, "all that was sent"); printf("%d: %ld of %ld\n", i, got[i], sent[i]); } ends_of(i); }
+    printf("epoll %x: %ld %ld %ld %ld in %ld waits\n", flags, got[0], got[1], got[2], got[3], waits); fflush(stdout); close(e); close(last);
+}
+
 int main(int n, char **v) {
     double secs = n > 1 ? atof(v[1]) : 1; int rounds = secs * 2000;
     printf("swift: "); const char *names[] = { "getppid", "read-1", "pipe-write-read", "pread-4K", "pipe-64K" };
@@ -352,6 +434,7 @@ int main(int n, char **v) {
     ends(secs * 40); printf("ends\n");
     futexes(secs); printf("futexes\n"); fflush(stdout);
     sockets(secs); printf("sockets\n"); fflush(stdout); echo(secs * 4000);
+    waits(secs); many(secs, 0); many(secs, EPOLLET); many(secs, EPOLLET | EPOLLONESHOT); many(secs, EPOLLONESHOT);
     printf("swift: %d wrong\n", wrong);
     return wrong != 0;
 }

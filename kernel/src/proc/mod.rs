@@ -1034,6 +1034,9 @@ pub fn stamp_of(object: u64) -> u16 { (object.wrapping_mul(0x9E37_79B9_7F4A_7C15
 pub struct Gate { pub on: Vec<u16>, pub timed: bool, /// a timer runs out (uptime ns)
     pub until: u64, events: u64, ticks: u64, sum: u32, pub listed: runq::Listed }
 
+/// Where the counters `on` stand, and the one for all.
+pub fn stand(on: &[u16]) -> (u32, u64) { (on.iter().fold(0, |a, i| a.wrapping_add(STAMPS[*i as usize & 1023].load(Ordering::SeqCst))), EVENTS.load(Ordering::SeqCst)) }
+
 impl Gate {
     pub fn forget(&mut self) { self.events = 0; }
     /// Something it depends on moved since then.

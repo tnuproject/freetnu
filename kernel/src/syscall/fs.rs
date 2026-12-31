@@ -2487,7 +2487,7 @@ fn epoll_of(fd: u64) -> Result<crate::fs::epoll::EpollRef, i64> {
 }
 
 /// struct epoll_event: without padding on x86_64 alone.
-const EVENT: usize = if cfg!(target_arch = "x86_64") { 12 } else { 16 };
+pub const EVENT: usize = if cfg!(target_arch = "x86_64") { 12 } else { 16 };
 
 fn sys_epoll_ctl(epfd: u64, op: u32, fd: u64, ev: u64) -> i64 {
     let ep = match epoll_of(epfd) { Ok(e) => e, Err(e) => return e };

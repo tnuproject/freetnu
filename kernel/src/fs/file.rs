@@ -940,6 +940,40 @@ pub fn depends(f: &FileRef, g: &mut crate::proc::Gate) {
     if !stamps(f, false, &mut g.on) { g.timed = true; }
 }
 
+/// What the readiness of `f` depends on, if that is little: at most two
+/// counters, and until when it holds (uptime ns; 0: for ever).
+pub fn still(f: &FileRef) -> Option<([u16; 2], u8, u64)> {
+    let (d, t) = match &f.lock().kind { FileKind::Epoll(_) => return None, FileKind::Dev(d) => (Some(d.clone()), 0), FileKind::TimerFd(t) => (None, t.lock().deadline()), _ => (None, 0) };
+    let mut on = Vec::new();
+    if !stamps(f, false, &mut on) || on.len() > 2 { return None; }
+    let mut a = [0; 2];
+    a[..on.len()].copy_from_slice(&on);
+    Some((a, on.len() as u8, d.map_or(t, |d| d.until())))
+}
+
+/// `poll` and `edge` without the kernel lock, of what is most often waited for
+/// (swift.rs).
+pub fn poll_now(f: &FileRef) -> Option<(u16, (u64, u64))> {
+    use super::epoll::fold;
+    use crate::swift::grab;
+    let of = grab(f)?;
+    let (r, (i, o)) = match &of.kind {
+        FileKind::PipeRead(p) => {
+            let g = grab(p)?;
+            let new = of.fifo.as_ref().is_some_and(|f| f.1 == g.opened[1]);
+            return Some(((if g.buf.is_empty() { 0 } else { POLLIN }) | if g.writers == 0 && !new { POLLHUP } else { 0 }, (fold(&[g.came, (g.writers == 0) as u64]), 0)));
+        }
+        FileKind::PipeWrite(p) => { let g = grab(p)?; return Some((if g.readers == 0 { POLLERR | POLLOUT } else if g.roomy() { POLLOUT } else { 0 }, (0, fold(&[g.room, (g.readers == 0) as u64])))); }
+        FileKind::EventFd(e) => { let g = grab(e)?; let c = g.count; ((if c < u64::MAX - 1 { POLLOUT } else { 0 }) | if c > 0 { POLLIN } else { 0 } | if c == u64::MAX { POLLERR } else { 0 }, (g.writes, 0)) }
+        FileKind::TimerFd(t) => { let g = grab(t)?; (if g.ready() { POLLIN } else { 0 }, (g.edge(), 0)) }
+        FileKind::SignalFd(s) => { let g = grab(s)?; (if g.pending & g.mask != 0 { POLLIN } else { 0 }, (g.pending, 0)) }
+        FileKind::Inotify(i) => { let g = grab(i)?; (if g.is_empty() { 0 } else { POLLIN }, (g.count(), 0)) }
+        FileKind::Socket(s) => crate::net::socket::poll_now(s)?,
+        _ => return None,
+    };
+    Some((r, (fold(&[i, of.rd_seq]), fold(&[o, of.wr_seq]))))
+}
+
 /// `f` is about to be read, written or closed: false if it cannot be told
 /// who that concerns.
 pub fn touched(f: &FileRef) -> bool {

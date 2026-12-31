@@ -3,7 +3,7 @@
 //! time. Descriptors that come along, names, credentials: the long way.
 use super::{fetch, file, give, give_all, grab, Done, End, Late, Quick};
 use crate::fs::file::{FileKind, OpenFile, O_NONBLOCK};
-use crate::net::{self, socket::*, unix, NetState};
+use crate::net::{socket::*, unix, NetState};
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering::Relaxed;
 
@@ -15,7 +15,7 @@ const MOST: u64 = 1 << 20;
 /// With the sockets of the network this one is in.
 fn with<R>(s: &SockHandle, f: impl FnOnce(&mut NetState) -> Option<R>) -> Option<R> {
     if s.netlink { return None; }
-    match &s.ns { None => f(grab(&net::NET)?.as_mut()?), Some(n) => f(&mut *grab(n.state())?) }
+    s.now(f)
 }
 /// Somebody may wait for the socket: something came, or there is room.
 fn told(r: i64, id: usize) -> End { if crate::proc::stamp(unix::stamp_of(id)) || crate::syscall::uring::any() { Late(r) } else { Done(r) } }

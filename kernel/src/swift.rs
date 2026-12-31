@@ -223,7 +223,7 @@ pub extern "C" fn syscall_swift(tf: &mut TrapFrame) -> u32 {
     let c = smp::this();
     let q = &mut c.quick;
     let n = tf.nr();
-    if !matches!(n, 0..=6 | 8 | 17 | 19..=21 | 39 | 44..=47 | 72 | 89 | 96 | 102 | 104 | 107 | 108 | 110 | 111 | 186 | 201 | 202 | 228 | 257 | 262 | 267 | 269 | 309 | 332) { return 0; }
+    if !matches!(n, 0..=8 | 17 | 19..=21 | 39 | 44..=47 | 72 | 89 | 96 | 102 | 104 | 107 | 108 | 110 | 111 | 186 | 201 | 202 | 228 | 232 | 257 | 262 | 267 | 269 | 271 | 281 | 309 | 332) { return 0; }
     if q.state.load(Relaxed) != KNOWN && !ask(q) { return 0; }
     crate::mm::heap::cpu_sync(c.id as usize);
     // (the time of one in sixteen counts for all)
@@ -265,6 +265,10 @@ fn call(q: &Quick, n: u64, [a, b, c, d, e, f]: [u64; 6]) -> Option<End> {
         44 => if e == 0 { local::plain(q, a, b, c, d as u32, true) } else { None },
         45 => if e == 0 { local::plain(q, a, b, c, d as u32, false) } else { None },
         46 | 47 => local::message(q, a, b, c as u32, n == 46),
+        7 => poll(q, a, b, c as i32 == 0),
+        271 => if d == 0 && c != 0 { let mut t = [1u64; 2]; if !fetch(t.as_mut_ptr() as *mut u8, c, 16) { return None; } poll(q, a, b, t == [0, 0]) } else if d == 0 { poll(q, a, b, false) } else { None },
+        232 => epoll(q, a, b, c as i32, d as i32 == 0),
+        281 => if e == 0 { epoll(q, a, b, c as i32, d as i32 == 0) } else { None },
         8 => lseek(q, a, b as i64, c as u32),
         17 => pread(q, a, b, c, d as i64),
         39 | 102 | 104 | 107 | 108 | 110 | 111 | 186 => {
@@ -286,6 +290,38 @@ fn call(q: &Quick, n: u64, [a, b, c, d, e, f]: [u64; 6]) -> Option<End> {
         309 => { let id = smp::id() as u32; ((a == 0 || give_all(a, &id)) && (b == 0 || give_all(b, &0u32))).then_some(Done(0)) }
         _ => None,
     }
+}
+
+/// poll(2): `at_once`, or something is there already.
+fn poll(q: &Quick, at: u64, n: u64, at_once: bool) -> Option<End> {
+    const MANY: usize = 32;
+    let mut v = [[0u16; 4]; MANY];
+    let n = n as usize;
+    if n > MANY || !fetch(v.as_mut_ptr() as *mut u8, at, n * 8) { return None; }
+    let mut hit = 0;
+    for e in &mut v[..n] {
+        let fd = (e[0] as u32 | (e[1] as u32) << 16) as i32;
+        e[3] = 0;
+        if fd < 0 { continue; }
+        let f = file(q, fd as u64)?;
+        e[3] = file::poll_now(&f)?.0 & (e[2] | file::POLLERR | file::POLLHUP);
+        hit += (e[3] != 0) as i64;
+    }
+    ((hit > 0 || at_once) && give(at, v.as_ptr() as *const u8, n * 8)).then_some(Done(hit))
+}
+fn epoll(q: &Quick, fd: u64, to: u64, max: i32, at_once: bool) -> Option<End> {
+    use crate::syscall::fs::EVENT;
+    if max <= 0 { return None; }
+    let ep = { let f = file(q, fd)?; let g = grab(&f)?; let FileKind::Epoll(e) = &g.kind else { return None }; e.clone() };
+    let mut kept = alloc::vec::Vec::new();
+    let mut set = grab(&ep)?;
+    let n = set.take_now(max as usize, &mut kept, |i, r, data| {
+        let mut b = [0u8; EVENT];
+        b[..4].copy_from_slice(&r.to_le_bytes());
+        b[EVENT - 8..].copy_from_slice(&data.to_le_bytes());
+        give(to + (i * EVENT) as u64, b.as_ptr(), EVENT)
+    })?;
+    (n > 0 || at_once).then_some(Done(n as i64))
 }
 
 /// To wake those who wait for a word, most often nobody; to wait for one that

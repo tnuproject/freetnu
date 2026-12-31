@@ -194,6 +194,11 @@ impl NetState {
 pub struct SockHandle { pub id: usize, pub netlink: bool, pub ns: super::NetNsRef }
 impl SockHandle {
     pub fn with<R>(&self, f: impl FnOnce(&mut NetState) -> R) -> R { super::with_in(&self.ns, f) }
+    /// The same without the kernel lock (swift.rs).
+    pub fn now<R>(&self, f: impl FnOnce(&mut NetState) -> Option<R>) -> Option<R> {
+        use crate::swift::grab;
+        match &self.ns { None => f(grab(&super::NET)?.as_mut()?), Some(n) => f(&mut *grab(n.state())?) }
+    }
     /// How long a program waits at most to read or to write (ms; 0: as long as it takes).
     pub fn timeout(&self, write: bool) -> u64 { self.with(|n| n.sockets.get(&self.id).map_or(0, |s| if write { s.sndtimeo } else { s.rcvtimeo })) }
 }
@@ -844,8 +849,12 @@ pub fn write(s: &SocketRef, f: &FileRef, data: &[u8], oflags: u32) -> Io {
     send(s, f, data, None, 0, oflags & crate::fs::file::O_NONBLOCK != 0, Vec::new(), None, None)
 }
 
+/// `poll` and `edge` without the kernel lock.
+pub fn poll_now(s: &SockHandle) -> Option<(u16, (u64, u64))> {
+    s.now(|n| if n.sockets.get(&s.id)?.domain == Domain::Packet { None } else { Some((poll_in(n, s), edge_in(n, s))) })
+}
 pub fn poll(s: &SocketRef) -> u16 { s.with(|n| poll_in(n, s)) }
-fn poll_in(n: &NetState, s: &SocketRef) -> u16 {
+fn poll_in(n: &NetState, s: &SockHandle) -> u16 {
     let Some(so) = n.sockets.get(&s.id) else { return POLLHUP };
     let mut r = 0;
     if so.error != 0 || !so.errs.is_empty() { r |= POLLERR; }
@@ -892,7 +901,7 @@ pub(super) fn ends(rd: bool, wr: bool) -> u16 {
 /// What changes when something arrives or the connection changes state, for
 /// edge-triggered epoll (reader, writer).
 pub fn edge(s: &SocketRef) -> (u64, u64) { s.with(|n| edge_in(n, s)) }
-fn edge_in(n: &NetState, s: &SocketRef) -> (u64, u64) {
+fn edge_in(n: &NetState, s: &SockHandle) -> (u64, u64) {
     use crate::fs::epoll::fold;
     let Some(so) = n.sockets.get(&s.id) else { return (0, 0) };
     let state = so.state as u64;

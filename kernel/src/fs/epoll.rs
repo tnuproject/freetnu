@@ -14,6 +14,7 @@ use super::vfs::{Device, Kind};
 use alloc::collections::BTreeMap;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+use core::ops::Bound;
 use spin::Mutex;
 
 pub const EPOLLONESHOT: u32 = 1 << 30;
@@ -36,10 +37,24 @@ struct Item {
     /// EPOLLEXCLUSIVE with it: the edges when it came here. Of what comes later
     /// one set is told, not all.
     born: (u64, u64),
+    idle: Idle,
+}
+
+/// There was nothing to tell of the file, and there is not until one of these
+/// counters moves (proc::stamp) or a time comes.
+#[derive(Clone, Copy, Default)]
+struct Idle { known: bool, n: u8, on: [u16; 2], stood: (u32, u64), until: u64 }
+impl Idle {
+    fn of(f: &FileRef) -> Idle {
+        match file::still(f) { Some((on, n, until)) => Idle { known: true, n, on, stood: crate::proc::stand(&on[..n as usize]), until }, None => Idle::default() }
+    }
+    #[inline]
+    fn still(&self) -> bool { self.known && self.stood == crate::proc::stand(&self.on[..self.n as usize]) && (self.until == 0 || crate::arch::pit::uptime_ns() < self.until) }
 }
 
 /// `above`: how many sets it is nested in, at the most there ever were.
-pub struct Epoll { items: BTreeMap<Key, Item>, last: Key, above: u32 }
+/// `large`: with so many items some may be of files that are gone.
+pub struct Epoll { items: BTreeMap<Key, Item>, last: Key, above: u32, large: usize }
 pub type EpollRef = Arc<Mutex<Epoll>>;
 
 /// Is there such a file in the epoll set `f`?
@@ -55,16 +70,35 @@ pub fn fold(v: &[u64]) -> u64 {
 }
 
 impl Item {
+    /// The program has been told.
+    fn told(&mut self, r: u16, e: (u64, u64)) {
+        (self.seen, self.edge) = (r, e);
+        if self.events & EPOLLONESHOT != 0 { self.events &= !EV_BITS; }
+    }
     fn exclusive(&self) -> bool { self.events & (EPOLLET | EPOLLEXCLUSIVE) == EPOLLET | EPOLLEXCLUSIVE }
     /// Readiness bits to report now (0 = nothing), without consuming them.
     fn check(&mut self, f: &FileRef) -> (u16, (u64, u64)) {
-        let want = (self.events & EV_BITS) as u16;
-        if want == 0 { return (0, (0, 0)); }
-        let r = file::poll(f) & want;
+        let r = self.look(f);
+        if r.0 != 0 { return r; }
+        // nothing: so it stays until it is told. (What is announced after this
+        // is not in `idle`, what came before is seen by the second look.)
+        let idle = Idle::of(f);
+        if !idle.known { return r; }
+        let r = self.look(f);
+        if r.0 == 0 { self.idle = idle; }
+        r
+    }
+    fn look(&mut self, f: &FileRef) -> (u16, (u64, u64)) {
+        if self.events & EV_BITS == 0 { return (0, (0, 0)); }
+        let r = file::poll(f);
+        self.judge(f, r, || file::edge(f))
+    }
+    fn judge(&mut self, f: &FileRef, r: u16, edge: impl FnOnce() -> (u64, u64)) -> (u16, (u64, u64)) {
+        let r = r & (self.events & EV_BITS) as u16;
         if self.events & EPOLLET == 0 { return (r, (0, 0)); }
         self.seen &= r; // a bit that went away counts as new when it comes back
         if r == 0 { return (0, (0, 0)); }
-        let e = file::edge(f);
+        let e = edge();
         let (i, o) = (r & !POLLOUT, r & POLLOUT);
         if self.exclusive() && e != self.born && f.lock().claimed == e { return (0, e); }
         let new = r & !self.seen != 0 || (i != 0 && e.0 != self.edge.0) || (o != 0 && e.1 != self.edge.1);
@@ -73,13 +107,13 @@ impl Item {
 }
 
 impl Epoll {
-    pub fn new() -> EpollRef { Arc::new(Mutex::new(Epoll { items: BTreeMap::new(), last: (-1, 0), above: 0 })) }
+    pub fn new() -> EpollRef { Arc::new(Mutex::new(Epoll { items: BTreeMap::new(), last: (-1, 0), above: 0, large: 64 })) }
 
-    fn purge(&mut self) { self.items.retain(|_, i| i.file.strong_count() > 0); }
+    fn purge(&mut self) { self.items.retain(|_, i| i.file.strong_count() > 0); self.large = 64.max(self.items.len() * 2); }
 
     /// Is there anything epoll_wait would return?
     pub fn ready(&mut self) -> bool {
-        self.items.values_mut().any(|i| match i.file.upgrade() { Some(f) => i.check(&f).0 != 0, None => false })
+        self.items.values_mut().any(|i| !i.idle.still() && match i.file.upgrade() { Some(f) => i.check(&f).0 != 0, None => false })
     }
 
     /// For /proc/PID/stack: descriptor, events asked, ready now, edge state.
@@ -98,7 +132,7 @@ impl Epoll {
         let mut h = 0u64;
         for (k, i) in self.items.iter_mut() {
             let Some(f) = i.file.upgrade() else { continue };
-            if i.check(&f).0 != 0 { let e = file::edge(&f); h = fold(&[h, k.0 as u64, e.0, e.1]); }
+            if !i.idle.still() && i.check(&f).0 != 0 { let e = file::edge(&f); h = fold(&[h, k.0 as u64, e.0, e.1]); }
         }
         h
     }
@@ -106,31 +140,58 @@ impl Epoll {
     /// Take up to `max` events as (events, data). The scan starts after the
     /// last one reported, so a busy descriptor cannot starve the others.
     pub fn take(&mut self, max: usize) -> Vec<(u32, u64)> {
-        self.purge();
-        let last = self.last;
-        let keys: Vec<Key> = self.items.keys().filter(|k| **k > last).chain(self.items.keys().filter(|k| **k <= last)).copied().collect();
-        let mut out = Vec::new();
-        for k in keys {
-            if out.len() >= max { break; }
-            let Some(i) = self.items.get_mut(&k) else { continue };
-            let Some(f) = i.file.upgrade() else { continue };
-            let (r, e) = i.check(&f);
-            if r == 0 { continue; }
-            if i.exclusive() {
-                let mut g = f.lock();
-                if g.claimed == e && e != i.born { continue; }
-                g.claimed = e;
+        let (mut out, mut gone, mut at) = (Vec::new(), false, self.last);
+        'all: for side in sides(self.last) {
+            for (k, i) in self.items.range_mut(side) {
+                if out.len() >= max { break 'all; }
+                if i.idle.still() { continue; }
+                let Some(f) = i.file.upgrade() else { gone = true; continue };
+                let (r, e) = i.check(&f);
+                if r == 0 { continue; }
+                if i.exclusive() {
+                    let mut g = f.lock();
+                    if g.claimed == e && e != i.born { continue; }
+                    g.claimed = e;
+                }
+                i.told(r, e);
+                file::poll_ack(&f, r);
+                out.push((r as u32, i.data));
+                at = *k;
             }
-            i.seen = r;
-            i.edge = e;
-            if i.events & EPOLLONESHOT != 0 { i.events &= !EV_BITS; }
-            file::poll_ack(&f, r);
-            out.push((r as u32, i.data));
-            self.last = k;
         }
+        self.last = at;
+        if gone { self.purge(); }
         out
     }
+
+    /// The same without the kernel lock (swift.rs): `put` hands over one event
+    /// and says whether it could. None: it is not known what there is. The
+    /// files looked at go to `kept`, to be let go when nothing is locked.
+    pub fn take_now(&mut self, max: usize, kept: &mut Vec<FileRef>, mut put: impl FnMut(usize, u32, u64) -> bool) -> Option<usize> {
+        let (mut n, mut asked, mut sure, mut at) = (0, 0, true, self.last);
+        'all: for side in sides(self.last) {
+            for (k, i) in self.items.range_mut(side) {
+                if n >= max { break 'all; }
+                if i.idle.still() { continue; }
+                let Some(f) = i.file.upgrade() else { self.large = 0; continue };
+                kept.push(f);
+                let now = if i.exclusive() || asked >= 32 { None } else { file::poll_now(&kept[kept.len() - 1]) };
+                let Some((r, e)) = now else { sure = false; break 'all; };
+                asked += 1;
+                let (r, e) = i.judge(&kept[kept.len() - 1], r, || e);
+                if r == 0 { continue; }
+                if !put(n, r as u32, i.data) { sure = false; break 'all; }
+                i.told(r, e);
+                n += 1;
+                at = *k;
+            }
+        }
+        self.last = at;
+        (sure || n > 0).then_some(n)
+    }
 }
+/// First those after the last one reported, then the others.
+fn sides(last: Key) -> [(Bound<Key>, Bound<Key>); 2] { [(Bound::Excluded(last), Bound::Unbounded), (Bound::Unbounded, Bound::Included(last))] }
 
 /// Does the epoll set in `f` contain `target`, directly or not? Too deep a
 /// nesting counts as a loop.
@@ -176,7 +237,13 @@ fn pollable(f: &FileRef) -> bool {
 /// A task sleeps on the set: everything in it, and the set itself.
 pub fn depends(ep: &EpollRef, g: &mut crate::proc::Gate) {
     g.on.push(crate::proc::stamp_of(Arc::as_ptr(ep) as *const u8 as u64));
-    let all: Vec<FileRef> = ep.lock().items.values().filter_map(|i| i.file.upgrade()).collect();
+    let mut all: Vec<FileRef> = Vec::new();
+    for i in ep.lock().items.values() {
+        let d = &i.idle;
+        if !d.still() { all.extend(i.file.upgrade()); continue; }
+        g.on.extend_from_slice(&d.on[..d.n as usize]);
+        if d.until != 0 && (g.until == 0 || d.until < g.until) { g.until = d.until; }
+    }
     for f in &all { file::depends(f, g); }
 }
 
@@ -193,13 +260,13 @@ pub fn ctl(ep: &EpollRef, op: u32, fd: i32, f: &FileRef, events: u32, data: u64)
     }
     let key = (fd, Arc::as_ptr(f) as usize);
     let mut g = ep.lock();
-    g.purge();
+    if g.items.len() >= g.large { g.purge(); }
     if events & EPOLLEXCLUSIVE != 0 {
         if op != 1 || events & !(0x1d | EPOLLET | EPOLLEXCLUSIVE | 1 << 29) != 0 || matches!(f.lock().kind, FileKind::Epoll(_)) { return -22; }
     }
     let born = if events & EPOLLEXCLUSIVE != 0 { file::edge(f) } else { (0, 0) };
     if op == 3 && g.items.get(&key).is_some_and(|i| i.events & EPOLLEXCLUSIVE != 0) { return -22; }
-    let item = Item { born, file: Arc::downgrade(f), events: events | (POLLERR | POLLHUP) as u32, data, seen: 0, edge: (0, 0) };
+    let item = Item { born, file: Arc::downgrade(f), events: events | (POLLERR | POLLHUP) as u32, data, seen: 0, edge: (0, 0), idle: Idle::default() };
     match op {
         1 => {
             if g.items.contains_key(&key) { return -17; }
