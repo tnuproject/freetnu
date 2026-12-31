@@ -13,6 +13,7 @@ pub mod ide;
 mod ask;
 pub mod dm;
 pub mod kdf;
+pub mod loops;
 pub mod luks;
 pub mod mmc;
 pub mod nvme;
@@ -221,6 +222,7 @@ pub fn init() -> usize {
     let n = DISKS.lock().len();
     for i in 0..n { crate::guard::run("partitions", || scan_partitions(i)); }
     crate::guard::run("CD drive", cd::probe);
+    loops::init();
     n
 }
 
@@ -238,7 +240,8 @@ pub fn resume(lost: bool) { for d in disks() { d.e.lock().dev.resume(lost); } cd
 pub enum Naming { Sd, Nvme, Vd, /// eMMC and SD cards
     Mmc, /// CDs and DVDs
     Sr, /// a mapped device, by its number
-    Dm(u32) }
+    Dm(u32), /// a file as a device, by its number
+    Loop(u32) }
 
 pub fn register(dev: Box<dyn Disk>, nvme: bool) { register_as(dev, if nvme { Naming::Nvme } else { Naming::Sd }); }
 
@@ -273,15 +276,15 @@ pub fn register_as(mut dev: Box<dyn Disk>, naming: Naming) -> usize {
     let live: Vec<String> = { let blks = BLKS.lock(); blks.iter().filter(|b| b.part == 0 && b.count != 0).map(|b| b.name.clone()).collect() };
     // sda..sdz, sdaa..sdzz (the same letters after "vd")
     let letters = |p: &str, k: usize| { let mut s = String::from(p); if k >= 26 { s.push((b'a' + ((k / 26 - 1) % 26) as u8) as char); } s.push((b'a' + (k % 26) as u8) as char); s };
-    let unit = |k: usize| match naming { Naming::Nvme => format!("nvme{}n1", k), Naming::Mmc => format!("mmcblk{}", k), Naming::Sr => format!("sr{}", k), Naming::Sd => letters("sd", k), Naming::Vd => letters("vd", k), Naming::Dm(_) => format!("dm-{}", k) };
-    let k = if let Naming::Dm(k) = naming { k as usize } else { (0..).find(|&k| !live.contains(&unit(k))).unwrap_or(0) };
+    let unit = |k: usize| match naming { Naming::Nvme => format!("nvme{}n1", k), Naming::Mmc => format!("mmcblk{}", k), Naming::Sr => format!("sr{}", k), Naming::Sd => letters("sd", k), Naming::Vd => letters("vd", k), Naming::Dm(_) => format!("dm-{}", k), Naming::Loop(_) => format!("loop{}", k) };
+    let k = if let Naming::Dm(k) | Naming::Loop(k) = naming { k as usize } else { (0..).find(|&k| !live.contains(&unit(k))).unwrap_or(0) };
     let name = unit(k);
-    let (major, minor_base) = match naming { Naming::Nvme => (259, k as u32 * 64), Naming::Mmc => (179, k as u32 * 64), Naming::Sr => (11, k as u32), Naming::Sd => (8, k as u32 * 16), Naming::Vd => (254, k as u32 * 16), Naming::Dm(k) => (dm::MAJOR, k) };
+    let (major, minor_base) = match naming { Naming::Nvme => (259, k as u32 * 64), Naming::Mmc => (179, k as u32 * 64), Naming::Sr => (11, k as u32), Naming::Sd => (8, k as u32 * 16), Naming::Vd => (254, k as u32 * 16), Naming::Dm(k) => (dm::MAJOR, k), Naming::Loop(k) => (loops::MAJOR, k) };
     let sz = dev.sectors().wrapping_mul(dev.sector_size() as u64);
-    if !matches!(naming, Naming::Dm(_)) { crate::klog!("{}: {} {} [{} sectors of {} bytes, {}]", name, dev.kind(), dev.model(), dev.sectors(), dev.sector_size(), human(sz)); }
+    if !matches!(naming, Naming::Dm(_) | Naming::Loop(_)) { crate::klog!("{}: {} {} [{} sectors of {} bytes, {}]", name, dev.kind(), dev.model(), dev.sectors(), dev.sector_size(), human(sz)); }
     let idx = disks.len();
     // One with blocks that nothing here can work with (or none) has its name, and nothing in it.
-    let fits = matches!(naming, Naming::Dm(_)) || dev.sector_size().is_power_of_two() && (512..=4096).contains(&dev.sector_size()) && dev.sectors().checked_mul(dev.sector_size() as u64).is_some();
+    let fits = matches!(naming, Naming::Dm(_) | Naming::Loop(_)) || dev.sector_size().is_power_of_two() && (512..=4096).contains(&dev.sector_size()) && dev.sectors().checked_mul(dev.sector_size() as u64).is_some();
     if !fits { crate::klog!("{}: blocks of {} bytes: it cannot be used", name, dev.sector_size()); }
     let sectors = if fits { dev.sectors() } else { 0 };
     match raid {
@@ -305,7 +308,7 @@ fn present(b: usize, there: bool) {
     if there { let _ = crate::fs::vfs::create(&path, crate::fs::vfs::Kind::Dev(crate::fs::vfs::Device::Blk(b as u16)), 0o660, 0, 6); }
     show(b);
 }
-/// Only for mapped devices: their table decides.
+/// Only for mapped devices and files as devices: what is below decides.
 fn resize(b: usize, sectors: u64, ss: usize) {
     let mut g = BLKS.lock();
     if let Some(x) = g.get_mut(b) { x.count = sectors; disk(x.disk).ss.store(ss, Ordering::Relaxed); }
@@ -320,7 +323,7 @@ pub fn rotates(b: usize) -> bool { !dm::is(b) && info(b).is_some_and(|i| disk(i.
 /// The disk that `b` is a part of.
 pub fn whole(b: usize) -> usize { let l = BLKS.lock(); let Some(d) = l.get(b).map(|x| x.disk) else { return b }; if dm::is(b) { return b; } l.iter().position(|x| x.disk == d && x.part == 0).unwrap_or(b) }
 
-pub fn by_number(major: u32, minor: u32) -> Option<usize> { BLKS.lock().iter().position(|b| b.major == major && b.minor == minor && b.count != 0) }
+pub fn by_number(major: u32, minor: u32) -> Option<usize> { BLKS.lock().iter().position(|b| b.major == major && b.minor == minor && (b.count != 0 || b.major == loops::MAJOR)) }
 
 /// A disk went away (USB unplug): drop its device nodes; I/O to it fails.
 pub fn remove_disk(d: usize) {
@@ -408,7 +411,7 @@ fn set_partitions(d: usize, new: Vec<BlockDev>, gone: bool) -> i64 {
 pub fn partition(b: usize, op: i32, num: u32, start: u64, len: u64) -> i64 {
     let Some((d, name, major, minor_base)) = ({ let blks = BLKS.lock(); blks.get(b).filter(|x| x.part == 0 && x.major != 11 && x.count != 0).map(|x| (x.disk, x.name.clone(), x.major, x.minor)) }) else { return -22 };
     if dm::is(b) { return -22; }
-    let (ss, total) = { let k = disk(d); (k.ss() as u64, k.sectors) };
+    let (ss, total) = { let k = disk(d); (k.ss() as u64, whole_len(d, k.sectors)) };
     let copy = |x: &BlockDev| BlockDev { name: x.name.clone(), disk: x.disk, start: x.start, count: x.count, part: x.part, major: x.major, minor: x.minor, label: x.label.clone(), uuid: x.uuid.clone(), type_guid: x.type_guid.clone() };
     let mut all: Vec<BlockDev> = BLKS.lock().iter().filter(|x| x.disk == d && x.part != 0 && x.count != 0).map(copy).collect();
     let at = all.iter().position(|x| x.part == num);
@@ -420,7 +423,7 @@ pub fn partition(b: usize, op: i32, num: u32, start: u64, len: u64) -> i64 {
             if num == 0 || num > max_parts(major) { return -22; }
             if start == 0 || !free(&all) { return -16; }
             let sep = if name.ends_with(|c: char| c.is_ascii_digit()) { "p" } else { "" };
-            all.push(BlockDev { name: format!("{}{}{}", name, sep, num), disk: d, start, count: len, part: num, major, minor: minor_base + num, label: String::new(), uuid: String::new(), type_guid: String::new() });
+            all.push(BlockDev { name: format!("{}{}{}", name, sep, num), disk: d, start, count: len, part: num, major: part_number(major, minor_base, num).0, minor: part_number(major, minor_base, num).1, label: String::new(), uuid: String::new(), type_guid: String::new() });
         }
         (1, Some(_)) => return -16,
         (2, Some(i)) => { all.remove(i); }
@@ -430,6 +433,10 @@ pub fn partition(b: usize, op: i32, num: u32, start: u64, len: u64) -> i64 {
     }
     set_partitions(d, all, false)
 }
+
+/// Major and minor number of partition `num`. (A file as a device has one number, as on Linux;
+/// its partitions get theirs elsewhere.)
+fn part_number(major: u32, minor: u32, num: u32) -> (u32, u32) { if major == loops::MAJOR { (259, 0x4000 + minor * 16 + num) } else { (major, minor + num) } }
 
 fn max_parts(major: u32) -> u32 { if matches!(major, 179 | 259) { 63 } else { 15 } }
 
@@ -444,6 +451,7 @@ fn read_partitions(d: usize, gone: bool) -> i64 {
         let e = d.e.lock();
         (e.name.clone(), e.major, e.minor_base, d.ss(), d.sectors)
     };
+    let total = whole_len(d, total);
     if total < 2 || ss < 512 { return set_partitions(d, Vec::new(), gone); }
     let sep = if dname.as_bytes().last().map_or(false, |c| c.is_ascii_digit()) { "p" } else { "" };
     let mut sec = vec![0u8; ss];
@@ -503,7 +511,7 @@ fn read_partitions(d: usize, gone: bool) -> i64 {
         let cnt = cnt.min(total - start);
         let num = i as u32 + 1;
         if num > max_parts(major) { break; }
-        new.push(BlockDev { name: format!("{}{}{}", dname, sep, num), disk: d, start, count: cnt, part: num, major, minor: minor_base + num, label, uuid, type_guid: ty });
+        new.push(BlockDev { name: format!("{}{}{}", dname, sep, num), disk: d, start, count: cnt, part: num, major: part_number(major, minor_base, num).0, minor: part_number(major, minor_base, num).1, label, uuid, type_guid: ty });
     }
     let found = new.len();
     let r = set_partitions(d, new, gone);
@@ -511,7 +519,14 @@ fn read_partitions(d: usize, gone: bool) -> i64 {
     r
 }
 
+/// How long the whole disk is now; `known` for those that never change.
+fn whole_len(d: usize, known: u64) -> u64 { if loops::of_disk(d) { BLKS.lock().iter().find(|b| b.disk == d && b.part == 0).map_or(0, |b| b.count) } else { known } }
+
 fn disk_read(d: usize, lba: u64, buf: &mut [u8]) -> bool {
+    if loops::of_disk(d) {
+        let b = BLKS.lock().iter().position(|b| b.disk == d && b.part == 0);
+        return b.is_some_and(|b| loops::read(b, lba * disk(d).ss() as u64, buf) == buf.len() as i64);
+    }
     let d = disk(d);
     let e = &mut d.e.lock();
     let ss = d.ss();
@@ -599,11 +614,12 @@ pub fn claimed(b: usize) -> bool {
 pub fn size(b: usize) -> u64 { info(b).map(|i| i.count * i.ss as u64).unwrap_or(0) }
 
 /// Does the disk behind `b` refuse writes (BLKROGET)?
-pub fn read_only(b: usize) -> bool { if dm::is(b) { return dm::read_only(b); } info(b).map_or(false, |i| disk(i.disk).ro) }
+pub fn read_only(b: usize) -> bool { if loops::is(b) { return loops::read_only(b); } if dm::is(b) { return dm::read_only(b); } info(b).map_or(false, |i| disk(i.disk).ro) }
 
 /// Byte-granular read; returns bytes read or -errno.
 pub fn read(b: usize, off: u64, buf: &mut [u8]) -> i64 {
     if dm::is(b) { return dm::read(b, off, buf); }
+    if loops::is(b) { return loops::read(b, off, buf); }
     let Some(i) = info(b) else { return -6 };
     let total = i.count * i.ss as u64;
     if off >= total { return 0; }
@@ -636,6 +652,7 @@ pub fn read(b: usize, off: u64, buf: &mut [u8]) -> i64 {
 /// could not be had like this.
 pub fn read_unlocked(b: usize, runs: &[(usize, u64, usize)], before: &mut dyn FnMut(), sink: &mut dyn FnMut(usize, &[u8])) -> bool {
     if dm::is(b) { return dm::read_unlocked(b, runs, before, sink); }
+    if loops::is(b) { return false; }
     let Some(i) = info(b) else { return false };
     let ss = i.ss as u64;
     if runs.iter().any(|r| r.1 % ss != 0 || r.2 as u64 % ss != 0 || r.1 + r.2 as u64 > i.count * ss) { return false; }
@@ -668,6 +685,7 @@ pub fn read_unlocked(b: usize, runs: &[(usize, u64, usize)], before: &mut dyn Fn
 /// Byte-granular write (read-modify-write at the edges).
 pub fn write(b: usize, off: u64, data: &[u8]) -> i64 {
     if dm::is(b) { return dm::write(b, off, data); }
+    if loops::is(b) { return loops::write(b, off, data); }
     let Some(i) = info(b) else { return -6 };
     if disk(i.disk).ro { return -1; } // EPERM, as Linux answers a write to a read-only disk
     let total = i.count * i.ss as u64;
@@ -701,6 +719,7 @@ pub fn write(b: usize, off: u64, data: &[u8]) -> i64 {
 
 pub fn flush(b: usize) -> bool {
     if dm::is(b) { return dm::flush(b); }
+    if loops::is(b) { return loops::flush(b); }
     let Some(i) = info(b) else { return false };
     let d = disk(i.disk);
     let e = &mut d.e.lock();
@@ -709,7 +728,7 @@ pub fn flush(b: usize) -> bool {
 }
 
 /// What was written before `ticket` is safe when this returns true.
-pub fn flush_to(b: usize, ticket: u64) -> bool { if dm::is(b) { return dm::flush_to(b, ticket); } info(b).is_some_and(|i| flush_disk(&mut disk(i.disk).e.lock(), ticket)) }
+pub fn flush_to(b: usize, ticket: u64) -> bool { if loops::is(b) { return loops::flush(b); } if dm::is(b) { return dm::flush_to(b, ticket); } info(b).is_some_and(|i| flush_disk(&mut disk(i.disk).e.lock(), ticket)) }
 
 fn flush_disk(e: &mut DiskEntry, n: u64) -> bool {
     loop {
@@ -726,12 +745,13 @@ fn flush_disk(e: &mut DiskEntry, n: u64) -> bool {
 pub fn flush_all() { for d in disks() { let mut d = d.e.lock(); let n = d.wrote; flush_disk(&mut d, n); } }
 
 /// What was written to this disk until now, for `landed`.
-pub fn ticket(b: usize) -> u64 { if dm::is(b) { return dm::ticket(b); } info(b).map_or(0, |i| disk(i.disk).e.lock().wrote) }
+pub fn ticket(b: usize) -> u64 { if loops::is(b) { return 0; } if dm::is(b) { return dm::ticket(b); } info(b).map_or(0, |i| disk(i.disk).e.lock().wrote) }
 
 /// Is it there for good? None: not yet, ask again (this never waits long, and
 /// begins the flush that is needed).
 pub fn landed(b: usize, ticket: u64) -> Option<bool> {
     if dm::is(b) { return dm::landed(b, ticket); }
+    if loops::is(b) { return Some(loops::flush(b)); }
     let Some(i) = info(b) else { return Some(false) };
     let d = disk(i.disk);
     let r = d.e.try_lock().and_then(|mut e| safe(&mut e, ticket));
@@ -761,11 +781,13 @@ pub fn settle(b: usize) -> bool {
 pub fn nap() { static ME: u8 = 0; crate::kthread::ksleep(&ME as *const u8 as usize, 1, false); }
 
 /// Has the disk enough to do with what was written?
-pub fn busy(b: usize) -> bool { if dm::is(b) { return dm::busy(b); } info(b).is_some_and(|i| disk(i.disk).e.try_lock().is_none_or(|mut e| e.look() && e.bytes >= FED)) }
+pub fn busy(b: usize) -> bool { if loops::is(b) { return false; } if dm::is(b) { return dm::busy(b); } info(b).is_some_and(|i| disk(i.disk).e.try_lock().is_none_or(|mut e| e.look() && e.bytes >= FED)) }
 
+/// Its number as stat shows it, and that apart: the same way as Linux packs them.
+pub fn split(r: u64) -> (u64, u64) { (r >> 8 & 0xfff, r & 0xff | r >> 12 & 0xfff00) }
 pub fn rdev(b: usize) -> u64 {
     let blks = BLKS.lock();
-    blks.get(b).map(|x| ((x.major as u64) << 8) | x.minor as u64).unwrap_or(0)
+    blks.get(b).map(|x| (x.major as u64) << 8 | x.minor as u64 & 0xff | (x.minor as u64 & !0xff) << 12).unwrap_or(0)
 }
 
 pub fn rescan(b: usize) -> i64 {

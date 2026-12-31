@@ -1,0 +1,13 @@
+# Files as block devices (tests/progs/loop.c)
+# tests/progs/build.sh; QS_PORT=4702 tests/qemu/run.sh build/freetnu.iso tests/qemu/loop.txt -smp 4 -drive file=build/test/progs/progs.img,format=raw,if=ide,index=1
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d; echo M"NT"\n
+WAIT MNT
+SEND /mnt/d/loop; echo A"ONE" $?\n
+WAIT AONE
+SEND poweroff\n
+SLEEP 3

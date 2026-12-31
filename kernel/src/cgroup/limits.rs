@@ -376,9 +376,9 @@ pub fn read(id: u16, file: u16, s: &mut String) {
     let l = &g.l;
     match file {
         FREEZE => { let _ = writeln!(s, "{}", l.frozen as u8); }
-        IO_STAT => for (d, i) in &l.io { let _ = writeln!(s, "{}:{} rbytes={} wbytes={} rios={} wios={} dbytes=0 dios=0", d >> 8, d & 255, i.bytes[0], i.bytes[1], i.times[0], i.times[1]); },
+        IO_STAT => for (d, i) in &l.io { let _ = writeln!(s, "{}:{} rbytes={} wbytes={} rios={} wios={} dbytes=0 dios=0", crate::drivers::block::split(*d).0, crate::drivers::block::split(*d).1, i.bytes[0], i.bytes[1], i.times[0], i.times[1]); },
         IO_MAX => for (d, i) in l.io.iter().filter(|i| i.1.limited()) {
-            let _ = write!(s, "{}:{}", d >> 8, d & 255);
+            let _ = write!(s, "{}:{}", crate::drivers::block::split(*d).0, crate::drivers::block::split(*d).1);
             for (k, v) in [("rbps", i.bps[0]), ("wbps", i.bps[1]), ("riops", i.iops[0]), ("wiops", i.iops[1])] { let _ = if v == 0 { write!(s, " {}=max", k) } else { write!(s, " {}={}", k, v) }; }
             s.push('\n');
         },

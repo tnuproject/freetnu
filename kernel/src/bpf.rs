@@ -317,8 +317,9 @@ impl Prog {
     pub fn device(&self, block: bool, access: u32, rdev: u64) -> bool {
         let mut c = [0u8; 12];
         c[0..4].copy_from_slice(&(access << 16 | if block { 1 } else { 2 }).to_le_bytes());
-        c[4..8].copy_from_slice(&((rdev >> 8) as u32).to_le_bytes());
-        c[8..12].copy_from_slice(&(rdev as u32 & 0xff).to_le_bytes());
+        let (major, minor) = crate::drivers::block::split(rdev);
+        c[4..8].copy_from_slice(&(major as u32).to_le_bytes());
+        c[8..12].copy_from_slice(&(minor as u32).to_le_bytes());
         self.run(&mut c, false, &[]) != 0
     }
 }

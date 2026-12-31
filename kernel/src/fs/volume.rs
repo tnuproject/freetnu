@@ -278,6 +278,7 @@ pub fn umount(vol: u16) {
     if let Backend::Disk(d) = &v.be { d.close(); }
     super::room::forget(vol);
     block::flush(v.dev);
+    block::loops::idle(v.dev);
 }
 
 /// A USB disk was plugged in: mount a FAT or ext volume on /media/<label>.

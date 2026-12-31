@@ -149,6 +149,8 @@ impl Drop for OpenFile {
                     Some(Device::Video(n)) => crate::drivers::uvc::close(n, self as *const OpenFile as usize),
                     Some(Device::PtyM(i)) => crate::pty::master_close(i),
                     Some(Device::Pts(i)) => crate::pty::slave_close(i),
+                    // (its own files are opened by the kernel itself, for each piece)
+                    Some(Device::Blk(b)) => crate::drivers::block::loops::closed(b as usize),
                     _ => {}
                 }
             }
@@ -457,7 +459,7 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                         let n = crate::drivers::xhci::usbfs_read(u, uid, off as u64, buf);
                         (Io::Done(n), n.max(0) as usize)
                     }
-                    Device::Tun | Device::Fuse | Device::Uhid | Device::Hidraw(_) | Device::Uinput | Device::Latency | Device::TtyUsb(..) | Device::Rfkill | Device::DmControl | Device::Snd(_) | Device::Video(_) | Device::Tty | Device::Num(..) => (Io::Done(-22), 0),
+                    Device::Tun | Device::Fuse | Device::Uhid | Device::Hidraw(_) | Device::Uinput | Device::Latency | Device::TtyUsb(..) | Device::Rfkill | Device::DmControl | Device::LoopControl | Device::Snd(_) | Device::Video(_) | Device::Tty | Device::Num(..) => (Io::Done(-22), 0),
                     Device::Efi(id) => {
                         drop(g);
                         match crate::drivers::efi::read(id) {

@@ -1,6 +1,6 @@
 //! /sys/block, /sys/class/block and /sys/dev/block: what LVM, lsblk and
 //! others look up about disks, partitions and mapped devices.
-use super::{BLKS, dm};
+use super::{BLKS, dm, loops};
 use crate::fs::vfs::{self, Kind};
 use alloc::format;
 use alloc::string::String;
@@ -31,7 +31,7 @@ pub fn disk(d: usize) {
     // a removed disk's name may be another one's by now
     let taken = BLKS.lock().iter().any(|b| b.name == whole.name && b.disk != d && b.count != 0);
     let is_dm = dm::is(whole.b);
-    let there = if is_dm { dm::names(whole.minor).is_some() } else { whole.size != 0 };
+    let there = if is_dm { dm::names(whole.minor).is_some() } else { whole.size != 0 || loops::there(whole.b) };
     if taken && !there { return; }
     // (who is on it stays known when its partitions are read again)
     let held: Vec<(String, Vec<String>)> = all.iter().filter_map(|b| {
@@ -51,7 +51,7 @@ pub fn disk(d: usize) {
         dir(&format!("{}/holders", p));
         text(format!("{}/dev", p), &format!("{}:{}", b.major, b.minor));
         text(format!("{}/size", p), &format!("{}", b.size * ss / 512));
-        text(format!("{}/ro", p), if ro || is_dm && dm::read_only(b.b) { "1" } else { "0" });
+        text(format!("{}/ro", p), if ro || is_dm && dm::read_only(b.b) || loops::read_only(whole.b) { "1" } else { "0" });
         text(format!("{}/alignment_offset", p), "0");
         text(format!("{}/discard_alignment", p), "0");
         text(format!("{}/inflight", p), "       0        0");
@@ -86,6 +86,13 @@ pub fn disk(d: usize) {
         text(format!("{}/dm/name", top), &name);
         text(format!("{}/dm/uuid", top), &uuid);
         text(format!("{}/dm/suspended", top), if suspended { "1" } else { "0" });
+    } else if loops::there(whole.b) {
+        // (losetup looks here for the files)
+        if let Some((path, offset, limit, flags)) = loops::shown(whole.b) {
+            let on = |f: u32| if flags & f != 0 { "1" } else { "0" };
+            dir(&format!("{}/loop", top));
+            for (n, v) in [("backing_file", &*path), ("offset", &*format!("{}", offset)), ("sizelimit", &*format!("{}", limit)), ("autoclear", on(4)), ("partscan", on(8)), ("dio", on(16))] { text(format!("{}/loop/{}", top, n), v); }
+        }
     } else {
         dir(&format!("{}/device", top));
         text(format!("{}/device/model", top), &model);

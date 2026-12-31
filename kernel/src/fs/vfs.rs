@@ -21,7 +21,8 @@ pub enum Device {
     /// virtual terminal tty1..tty6 (0-based)
     Vt(u8), Console, Null, Zero, Random, Urandom, Kmsg, Fb, Kbd, Full, Tun, Fuse, Uhid, Uinput, Latency, Rfkill, /// USB serial: ttyACM or ttyUSB, and its number
     TtyUsb(bool, u8), /// /dev/mapper/control (drivers::block::dm)
-    DmControl, Blk(u16), BootFile(u8), Input(u8), Ptmx, PtyM(u16), Pts(u16), Dri, Card(u8),
+    DmControl, /// /dev/loop-control (drivers::block::loops)
+    LoopControl, Blk(u16), BootFile(u8), Input(u8), Ptmx, PtyM(u16), Pts(u16), Dri, Card(u8),
     /// NVIDIA's driver: 255 /dev/nvidiactl, 254 /dev/nvidia-modeset, n /dev/nvidiaN
     Nvidia(u8),
     /// a sysfs-style attribute file (text read and written whole): drivers::gpu

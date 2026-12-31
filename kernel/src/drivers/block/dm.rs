@@ -289,7 +289,7 @@ fn device(s: &str) -> R<usize> {
     }
     match crate::fs::vfs::lookup(s, true)?.inner.lock().kind { crate::fs::vfs::Kind::Dev(crate::fs::vfs::Device::Blk(b)) => Ok(b as usize), _ => Err(-15) }
 }
-pub fn number(b: usize) -> String { let r = super::rdev(b); format!("{}:{}", r >> 8, r & 0xff) }
+pub fn number(b: usize) -> String { let r = super::rdev(b); format!("{}:{}", super::split(r).0, super::split(r).1) }
 fn num(s: Option<&str>) -> R<u64> { s.and_then(|s| s.parse().ok()).ok_or(EINVAL) }
 
 /// `what` is `len` sectors from `start` on: is there so much?
@@ -456,7 +456,7 @@ fn control(cmd: u32, arg: u64) -> R<()> {
             drop(g);
             let mut o = vec![0u8; 8 + l.len() * 8];
             p32(&mut o, 0, l.len() as u32);
-            for (i, b) in l.iter().enumerate() { let r = super::rdev(*b); p64(&mut o, 8 + i * 8, (r & 0xff) | (r >> 8) << 8); }
+            for (i, b) in l.iter().enumerate() { let r = super::rdev(*b); p64(&mut o, 8 + i * 8, r); }
             Some(o)
         }
         12 => { let m = find(&buf)?; show(&mut buf, m, &mut flags)?; Some(status(m, flags)?) }

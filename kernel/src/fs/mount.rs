@@ -1111,7 +1111,7 @@ pub fn mountinfo(view: Option<&View>, s: &mut String) {
     for r in rows(view) {
         let rw = if r.opts.starts_with("ro") { "ro" } else { "rw" };
         let dev = r.source.strip_prefix("/dev/").and_then(crate::drivers::block::find).map_or(r.id, crate::drivers::block::rdev);
-        let _ = writeln!(s, "{} {} {}:{} {} {} {},relatime - {} {} {}", r.id, r.parent, dev >> 8, dev & 255, esc(&r.root), esc(&r.point), r.opts, r.fstype, esc(&r.source), rw);
+        let _ = writeln!(s, "{} {} {}:{} {} {} {},relatime - {} {} {}", r.id, r.parent, crate::drivers::block::split(dev).0, crate::drivers::block::split(dev).1, esc(&r.root), esc(&r.point), r.opts, r.fstype, esc(&r.source), rw);
     }
 }
 

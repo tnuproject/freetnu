@@ -87,6 +87,7 @@ zig cc -target x86_64-linux-musl $cflags "$here/eapap.c" -o "$out/bin/eapap"
 zig cc -target x86_64-linux-musl $cflags -pthread "$here/dnslost.c" -o "$out/bin/dnslost"
 zig cc -target x86_64-linux-musl $cflags -pthread "$here/deadmem.c" -o "$out/bin/deadmem"
 zig cc -target x86_64-linux-musl $cflags -pthread "$here/shutrd.c" -o "$out/bin/shutrd"
+zig cc -target x86_64-linux-musl $cflags "$here/loop.c" -o "$out/bin/loop"
 # driver images for tests/qemu/kmod.txt, linked for the kernel built last
 cp "$here/rtlimit.sh" "$out/bin/"
 sh "$here/../kmod/build.sh" "$out" > /dev/null

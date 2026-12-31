@@ -157,7 +157,7 @@ pub fn rdev_of(d: Device) -> u64 {
     let (maj, min) = match d {
         Device::Null => (1, 3), Device::Zero => (1, 5), Device::Full => (1, 7), Device::Random => (1, 8), Device::Urandom => (1, 9), Device::Kmsg => (1, 11),
         Device::Tty => (5, 0), Device::Num(n, _) => ((n >> 20) as u64, (n & 0xF_FFFF) as u64),
-        Device::Console => (5, 1), Device::Vt(n) => (4, n as u64 + 1), Device::Fb => (29, 0), Device::Kbd => (10, 150), Device::Tun => (10, 200), Device::Fuse => (10, 229), Device::Uhid => (10, 239), Device::Uinput => (10, 223), Device::Latency => (10, 259), Device::Hidraw(n) => (crate::drivers::hidraw::MAJOR as u64, n as u64), Device::TtyUsb(acm, n) => (if acm { 166 } else { 188 }, n as u64), Device::Rfkill => (10, 242), Device::DmControl => (10, 236),
+        Device::Console => (5, 1), Device::Vt(n) => (4, n as u64 + 1), Device::Fb => (29, 0), Device::Kbd => (10, 150), Device::Tun => (10, 200), Device::Fuse => (10, 229), Device::Uhid => (10, 239), Device::Uinput => (10, 223), Device::Latency => (10, 259), Device::Hidraw(n) => (crate::drivers::hidraw::MAJOR as u64, n as u64), Device::TtyUsb(acm, n) => (if acm { 166 } else { 188 }, n as u64), Device::Rfkill => (10, 242), Device::DmControl => (10, 236), Device::LoopControl => (10, 237),
         Device::Blk(b) => return crate::drivers::block::rdev(b as usize),
         Device::BootFile(_) | Device::Attr(_) | Device::Efi(_) => return 0,
         Device::Snd(d) => (116, crate::drivers::sound::minor(d) as u64),
@@ -175,6 +175,8 @@ pub fn rdev_of(d: Device) -> u64 {
     (min & 0xff) | maj << 8 | (min & 0xfff00) << 12
 }
 
+/// Device, number and, of a device, which one it is.
+pub fn numbers(n: &Node) -> (u64, u64, u64) { let s = stat_node(n); (s.dev, s.ino, s.rdev) }
 pub fn stat_node(n: &Node) -> Stat {
     if fuse::holds(n) { fuse::fresh(n); }
     let tb = if crate::fs::overlay::whiteout_here(n) { vfs::S_IFCHR } else { n.type_bits() };
@@ -516,6 +518,7 @@ pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, h
     let of = match node.inner.lock().kind { Kind::Proc(p) if flags & O_PATH == 0 => p.private(), _ => None };
     if let Some(Err(e)) = of.map(super::pidfd::may_look) { return if e == EPERM { EACCES } else { e }; }
     let f = file::open_node(node, path, flags & !(O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC));
+    if let (Some(Device::Blk(b)), 0) = (dev, flags & O_PATH) { crate::drivers::block::loops::opened(b as usize); }
     at.opened(&f);
     alloc_fd(f, flags & O_CLOEXEC != 0)
 }
@@ -1250,9 +1253,11 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
             }
             None => ENOTTY,
         },
+        Some(Device::LoopControl) => crate::drivers::block::loops::control(req, arg),
         Some(Device::DmControl) => { if !is_root() { return EPERM; } crate::drivers::block::dm::ioctl(req, arg) }
         Some(Device::Blk(b)) => {
             let b = b as usize;
+            if let Some(r) = crate::drivers::block::loops::ioctl(b, &f, req, arg) { return r; }
             let ss = crate::drivers::block::info(b).map(|i| i.ss).unwrap_or(512);
             let sz = crate::drivers::block::size(b);
             let r = match req {
