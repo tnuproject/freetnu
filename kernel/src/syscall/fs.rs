@@ -224,7 +224,7 @@ pub fn stat_node(n: &Node) -> Stat {
     let rdev = if let Kind::Dev(d) = g.kind { rdev_of(d) } else { 0 };
     let dev = if matches!(g.kind, Kind::Proc(_)) { 3 } else if fuse::is(g.vol) { let m = (g.vol & 0xfff) as u64 + 64; m & 0xff | (m & 0xfff00) << 12 } else if g.on_disk { crate::fs::diskroot::number_of(g.vol).unwrap_or(1) } else { 1 };
     Stat {
-        dev, ino: n.number(&g), nlink: nlink as _, mode: tb | g.mode, uid, gid, rdev, size: size as i64, blksize: if g.vol != 0 { crate::fs::volume::block_size(g.vol) } else { 4096 },
+        dev, ino: n.number(&g), nlink: nlink as _, mode: tb | g.mode, uid, gid, rdev, size: size as i64, blksize: if g.vol != 0 { crate::fs::volume::block_size(g.vol) as _ } else { 4096 },
         // (of a file in memory: the pages there are)
         blocks: match &g.kind { Kind::Shm(o) => o.room() as i64, Kind::File(_) if g.on_disk => size.div_ceil(4096) as i64 * 8, _ => ((size + 511) / 512) as i64 }, ..Default::default()
     }.times(&g.t)
@@ -289,6 +289,10 @@ fn stat_ns(d: &dyn crate::fs::devfile::DevFile) -> Option<Stat> {
     Some(Stat { dev: 4, ino, nlink: 1, mode: vfs::S_IFREG | 0o444, blksize: 4096, ..Default::default() })
 }
 
+impl Stat {
+    /// What is in memory has the device number of what is mounted there.
+    fn on(&mut self, m: &mount::Mnt) { if matches!(self.dev, 1 | 3) { self.dev = m.dev(); } }
+}
 fn stat_file(f: &FileRef) -> Stat {
     if let Some(n) = file::node_of(f) { return stat_node(&n); }
     let fifo = f.lock().fifo.as_ref().map(|x| x.0.clone());
@@ -314,13 +318,15 @@ fn stat_file(f: &FileRef) -> Stat {
 
 fn sys_fstat(fd: u64, out: u64) -> i64 {
     let f = match get_fd_path(fd) { Ok(f) => f, Err(e) => return e };
-    match put(out, stat_file(&f)) { Ok(()) => 0, Err(e) => e }
+    let mut s = stat_file(&f);
+    if let Some(m) = f.lock().mount() { s.on(m); }
+    match put(out, s) { Ok(()) => 0, Err(e) => e }
 }
 
 fn stat_at(dirfd: i64, p: u64, flags: u64) -> Result<Stat, i64> { stat_more(dirfd, p, flags).map(|x| x.0) }
 /// And what only statx tells: the node, and the number of its mount.
 fn stat_more(dirfd: i64, p: u64, flags: u64) -> Result<(Stat, Option<Arc<Node>>, Arc<mount::Mnt>), i64> {
-    let of = |f: &FileRef| (stat_file(f), file::node_of(f), f.lock().mount().cloned().unwrap_or_else(|| mount::global_root().mnt));
+    let of = |f: &FileRef| { let m = f.lock().mount().cloned().unwrap_or_else(|| mount::global_root().mnt); let mut s = stat_file(f); s.on(&m); (s, file::node_of(f), m) };
     let on = |at: &At| at.mnt().cloned().unwrap_or_else(|| mount::global_root().mnt);
     // statx takes no name at all with AT_EMPTY_PATH
     let s = if p == 0 && flags & AT_EMPTY_PATH != 0 { String::new() } else { ustr(p)? };
@@ -329,12 +335,16 @@ fn stat_more(dirfd: i64, p: u64, flags: u64) -> Result<(Stat, Option<Arc<Node>>,
         if dirfd != AT_FDCWD { return Ok(of(&get_fd_path(dirfd as u64)?)); }
         let at = resolve_at(AT_FDCWD, ".", true)?;
         let n = at.node()?;
-        return Ok((stat_node(&n), Some(n), on(&at)));
+        let (mut s, m) = (stat_node(&n), on(&at));
+        s.on(&m);
+        return Ok((s, Some(n), m));
     }
     let at = vfs::patient(|| resolve_at(dirfd, &s, flags & AT_SYMLINK_NOFOLLOW == 0))?;
     if let Some(f) = &at.file { return Ok(of(f)); }
     let n = at.node()?;
-    Ok((stat_node(&n), Some(n), on(&at)))
+    let (mut s, m) = (stat_node(&n), on(&at));
+    s.on(&m);
+    Ok((s, Some(n), m))
 }
 
 fn sys_fstatat(dirfd: i64, p: u64, out: u64, flags: u64) -> i64 {
@@ -1209,10 +1219,10 @@ fn sys_lseek(fd: u64, off: i64, whence: u32) -> i64 {
         // (where something is, where nothing is)
         3 | 4 if off < 0 || off >= size => return -6,
         3 | 4 => match &g.kind {
-            FileKind::Node(n) if told.is_none() => { vfs::ensure(n); match &n.inner.lock().kind {
+            FileKind::Node(n) if told.is_none() => { vfs::ensure(n); let there = crate::fs::diskroot::written(n, off as u64); match &n.inner.lock().kind {
                 Kind::File(d) => match (off as usize / 4096..d.len().div_ceil(4096)).find(|i| d[i * 4096..(i * 4096 + 4096).min(d.len())].iter().all(|b| *b == 0) == (whence == 4)) {
                     Some(i) => (i as i64 * 4096).max(off), None if whence == 4 => size, None => return -6 },
-                Kind::Shm(o) => match o.next(off as u64, whence == 4) { Some(p) => p as i64, None if whence == 4 => size, None => return -6 },
+                Kind::Shm(o) => match o.next_of(off as u64, whence == 4, there.as_deref()) { Some(p) => p as i64, None if whence == 4 => size, None => return -6 },
                 _ => if whence == 3 { off } else { size },
             } }
             _ => if whence == 3 { off } else { size },
@@ -1309,6 +1319,7 @@ fn truncate_node(n: &Node, len: i64) -> i64 {
     let mut g = n.inner.lock();
     if !crate::fs::volume::unpage(&mut g) { return -12; }
     // (a large hole takes no memory in pages)
+    if holes && len >= size + 4096 && crate::fs::diskroot::has_flags(vol) { crate::fs::diskroot::make_paged(&mut g); }
     if vol == 0 && !holes && len > size + (1 << 20) { if let Some(o) = match &g.kind { Kind::File(d) => crate::mm::shm::ShmObj::from_bytes(d), _ => None } { g.kind = Kind::Shm(Arc::new(o)); } }
     match &mut g.kind {
         Kind::File(d) => { let from = d.len().min(len as usize); if !vfs::grow(d, len as usize) { return -28; } d.truncate(len as usize); g.t.m = vfs::stamp(); g.mark(from); 0 }
@@ -1339,18 +1350,19 @@ fn allocate(fd: u64, mode: u32, off: i64, len: i64) -> i64 {
     let mode = mode & !0x40;
     if mode & !0x3b != 0 || mode & 3 == 2 || mode & 0x12 == 0x12 { return -95; }
     if mode & 0x28 != 0 && mode & (mode - 1) != 0 { return EINVAL; }
-    if mode & 0x3a != 0 { vfs::ensure(&n); in_pages(&n); }
+    if mode & 0x3a != 0 || len >= 4096 && { let g = n.inner.lock(); g.on_disk && crate::fs::diskroot::has_flags(g.vol) } { vfs::ensure(&n); in_pages(&n); }
     if mode & 0x28 != 0 { return shift(&n, off as u64, len as u64, mode == 8); }
     if mode & 0x12 != 0 {
         let r = clear(&n, off as u64, len as u64, mode & 0x10 != 0);
         if r < 0 { return r; }
     }
     let end = off.saturating_add(len);
-    if mode & 2 == 0 { if let Kind::Shm(o) = &n.inner.lock().kind { o.promise(off as u64, end as u64); } }
+    let promise = || { let mut g = n.inner.lock(); if let Kind::Shm(o) = &g.kind { o.promise(off as u64, end as u64); g.mark(off as usize); } };
+    if mode & 2 == 0 { promise(); }
     if mode & 1 != 0 { return 0; }
     let cur = match &n.inner.lock().kind { Kind::File(d) => d.len() as i64, Kind::Shm(o) => o.size() as i64, Kind::Dir(_) => return EISDIR, _ => return -19 };
     if end <= cur { return 0; }
-    match crate::fs::room::grow(&n, None, (end - cur) as u64) { Ok(l) if l == (end - cur) as u64 => truncate_node(&n, end), Ok(_) => -28, Err(e) => e }
+    match crate::fs::room::grow(&n, None, (end - cur) as u64) { Ok(l) if l == (end - cur) as u64 => { let r = truncate_node(&n, end); if r == 0 { promise(); } r } Ok(_) => -28, Err(e) => e }
 }
 
 /// Nothing but zeros in [off, off + len), and (`!room`) no room taken by them.

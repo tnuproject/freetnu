@@ -31,7 +31,7 @@ impl NeighborTable {
 }
 
 #[derive(Clone, Copy, Default)]
-pub struct OutOpts6 { pub hops: u8, pub ifindex: u32, pub quiet: bool }
+pub struct OutOpts6 { pub hops: u8, pub ifindex: u32, pub quiet: bool, pub tos: u8, pub df: bool }
 
 fn scoped(a: &[u8; 16]) -> bool { (a[0] == 0xfe && a[1] & 0xc0 == 0x80) || (a[0] == 0xff && a[1] & 0x0f <= 2) }
 
@@ -63,8 +63,9 @@ pub fn output(n: &mut NetState, src: Option<[u8; 16]>, dst: [u8; 16], nh: u8, pa
     let (idx, nexthop) = route(n, &dst, o.ifindex)?;
     let src = match src { Some(s) if s != addr::UNSPEC6 => s, _ => source_for(n, &dst, o.ifindex).unwrap_or(addr::UNSPEC6) };
     if payload.len() > 65535 { return Err(super::ip::EMSGSIZE); }
+    if o.df && payload.len() + 40 > n.ifp(idx).map_or(1500, |i| i.mtu) { return Err(super::ip::EMSGSIZE); }
     let mut pkt = Vec::with_capacity(40 + payload.len());
-    pkt.extend_from_slice(&[0x60, 0, 0, 0]);
+    pkt.extend_from_slice(&[0x60 | o.tos >> 4, o.tos << 4, 0, 0]);
     pkt.extend_from_slice(&(payload.len() as u16).to_be_bytes());
     pkt.push(nh);
     pkt.push(if o.hops != 0 { o.hops } else if dst[0] == 0xff { 1 } else { 64 });
@@ -160,7 +161,7 @@ fn icmp6_send(n: &mut NetState, idx: u32, src: Option<[u8; 16]>, dst: [u8; 16], 
     let c = pseudo_checksum(&IpAddr::V6(s), &IpAddr::V6(dst), 58, &m);
     m[2..4].copy_from_slice(&c.to_be_bytes());
     n.stats.icmp_out += 1;
-    let _ = output(n, Some(s), dst, 58, &m, OutOpts6 { hops, ifindex: idx, quiet: false });
+    let _ = output(n, Some(s), dst, 58, &m, OutOpts6 { hops, ifindex: idx, quiet: false, tos: 0, df: false });
 }
 
 fn send_ns(n: &mut NetState, idx: u32, target: [u8; 16]) {
@@ -325,20 +326,18 @@ fn icmp6_input(n: &mut NetState, idx: u32, src: &[u8; 16], dst: &[u8; 16], hops:
             if let Some(mac) = opt_lladdr(&m[24..], 2) { learn(n, idx, target, mac, router, false); }
         }
         134 if hops == 255 && m.len() >= 16 && src[0] == 0xfe => router_advert(n, idx, src, m),
-        1 | 2 | 3 if m.len() >= 8 + 40 + 8 => {
+        1..=4 if m.len() >= 8 + 40 + 8 => {
             let inner = &m[8..];
             let inh = inner[6];
             let idst: [u8; 16] = inner[24..40].try_into().unwrap();
             let sport = u16::from_be_bytes([inner[40], inner[41]]);
             let dport = u16::from_be_bytes([inner[42], inner[43]]);
-            let err = match (m[0], m[1]) { (1, 4) => -111, (2, _) => super::ip::EMSGSIZE, (1, _) => super::ip::EHOSTUNREACH, _ => -110 };
             let isrc: [u8; 16] = inner[8..24].try_into().unwrap();
             if (m[0], inh) == (2, 6) {
                 let seq = u32::from_be_bytes([inner[44], inner[45], inner[46], inner[47]]);
                 super::tcp::path_mtu(n, &(sport, dport, IpAddr::V6(isrc), IpAddr::V6(idst)), seq, u32::from_be_bytes([m[4], m[5], m[6], m[7]]));
             }
-            super::socket::icmp_error(n, inh, &IpAddr::V6(isrc), &IpAddr::V6(idst), sport, dport, err, m[0] == 1 && m[1] == 4);
-            super::socket::ping_error(n, &IpAddr::V6(*src), m);
+            super::errq::input(n, &super::errq::Icmp { who: IpAddr::V6(*src), ty: m[0], code: m[1], info: u32::from_be_bytes([m[4], m[5], m[6], m[7]]), ttl: hops, idx, proto: inh, src: IpAddr::V6(isrc), dst: IpAddr::V6(idst), inner, head: 40 });
         }
         _ => {}
     }

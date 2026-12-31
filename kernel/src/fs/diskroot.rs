@@ -757,7 +757,11 @@ fn sync_leaf(fs: &mut dyn DiskFs, c: &Arc<Node>, parent: u32, max: usize, cx: &m
             if new || o.has_dirty() {
                 let o = o.clone();
                 static ZERO: [u8; 4096] = [0; 4096];
-                let r = o.flush(page_key(cx.d.id, ino), max, &mut |pages, size| {
+                let r = o.flush(page_key(cx.d.id, ino), max, &mut |put| {
+                    let (pages, size) = match put {
+                        crate::mm::shm::Put::Pages(p, s) => (p, s),
+                        crate::mm::shm::Put::Room(a, b) => return if fs.holes() { fs.reserve(ino, a, b) } else { Ok(()) },
+                    };
                     if fs.holes() || pages.iter().all(|p| !p.1.is_empty()) { return fs.write_pages(ino, pages, size); }
                     let full: Vec<(u64, &[u8])> = pages.iter().map(|p| if p.1.is_empty() { (p.0, &ZERO[..]) } else { *p }).collect();
                     fs.write_pages(ino, &full, size)
@@ -1171,6 +1175,12 @@ pub fn places(node: &Arc<Node>, at: u64, end: u64, max: usize) -> Option<Vec<(u6
     r.ok()
 }
 
+/// The parts of a file the disk has something for, from `from` on.
+pub fn written(node: &Arc<Node>, from: u64) -> Option<Vec<(u64, u64)>> {
+    let (vol, ino, size) = { let g = node.inner.lock(); if !g.on_disk || g.disk == 0 || !matches!(g.kind, Kind::Shm(_)) { return None; } (g.vol, g.disk, g.disk_size) };
+    let l = disk(vol)?.fs.lock().places(ino, from, size.max(from + 1), usize::MAX).ok()?;
+    Some(l.into_iter().filter(|p| p.3 & 0x800 == 0).map(|p| (p.0, p.0 + p.2)).collect())
+}
 /// Where a file lies on its device, page by page, for swap. It is on the disk
 /// then, and whole.
 pub fn extents(node: &Arc<Node>) -> Result<(usize, Vec<crate::mm::swap::Extent>), &'static str> {

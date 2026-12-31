@@ -302,9 +302,7 @@ impl Table {
         let mut v: Vec<Expr> = Vec::new();
         for (_, e) in each(list) {
             if v.len() >= 128 { return Err(-75); }
-            let mut e = self.expr(e, self.family == 10)?;
-            // rules made for Linux call the loopback `lo`; so does `meta iifname` here
-            if let (Op::Cmp { reg: r, data, .. }, Some(Op::Meta { key: 6 | 7, reg: m })) = (&mut e.op, v.last().map(|e| &e.op)) { if r == m && data.starts_with(b"lo0\0") { data[2] = 0; } }
+            let e = self.expr(e, self.family == 10)?;
             v.push(e);
         }
         Ok(v)

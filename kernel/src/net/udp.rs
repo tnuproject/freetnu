@@ -62,13 +62,14 @@ fn deliver(n: &mut NetState, idx: u32, src: &IpAddr, dst: &IpAddr, sport: u16, d
     if targets.is_empty() { return false; }
     for id in targets {
         if let Some(so) = n.sockets.get_mut(&id) {
-            so.queue(Datagram { from: SockAddr { ip: *src, port: sport }, data: data.to_vec(), fds: Vec::new(), ifindex: idx, ttl, dst: *dst, unix: None });
+            so.queue(Datagram { from: SockAddr { ip: *src, port: sport }, data: data.to_vec(), fds: Vec::new(), ifindex: idx, ttl, dst: *dst, at: 0, unix: None });
         }
     }
     true
 }
 
-pub fn output(n: &mut NetState, src: &SockAddr, dst: &SockAddr, data: &[u8], ttl: u8, ifindex: u32) -> Result<usize, i64> {
+pub fn output(n: &mut NetState, src: &SockAddr, dst: &SockAddr, data: &[u8], how: (u8, u8, bool), ifindex: u32) -> Result<usize, i64> {
+    let (ttl, tos, df) = how;
     if data.len() > 65507 { return Err(super::ip::EMSGSIZE); }
     let dip = dst.ip.unmap();
     let sip = match src.ip.unmap() {
@@ -91,8 +92,8 @@ pub fn output(n: &mut NetState, src: &SockAddr, dst: &SockAddr, data: &[u8], ttl
     n.stats.udp_out += 1;
     if !dip.is_loopback() && !dip.is_broadcast() { n.filter.udp_sent(src.port, dip, dst.port); }
     match (sip, dip) {
-        (IpAddr::V4(s), IpAddr::V4(d)) => super::ip::output(n, Some(s), d, 17, &seg, super::ip::OutOpts { ttl, ifindex, ..Default::default() })?,
-        (IpAddr::V6(s), IpAddr::V6(d)) => super::ip6::output(n, Some(s), d, 17, &seg, super::ip6::OutOpts6 { hops: ttl, ifindex, quiet: false })?,
+        (IpAddr::V4(s), IpAddr::V4(d)) => super::ip::output(n, Some(s), d, 17, &seg, super::ip::OutOpts { ttl, tos, df, ifindex, ..Default::default() })?,
+        (IpAddr::V6(s), IpAddr::V6(d)) => super::ip6::output(n, Some(s), d, 17, &seg, super::ip6::OutOpts6 { hops: ttl, ifindex, quiet: false, tos, df })?,
         _ => return Err(-97),
     }
     Ok(data.len())

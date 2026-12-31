@@ -367,6 +367,11 @@ pub fn on(node: &Arc<Node>, path: &str, flags: u32) -> i64 {
     let mut lost = 1;
     for b in bad { if map[b as usize] == 0 { map[b as usize] = u16::MAX; lost += 1; } }
     { let mut b = BUFFER.lock(); if b.is_empty() { b.resize(BATCH * PAGE_SIZE as usize, 0); } }
+    // SWAP_FLAG_DISCARD, unless only pages given up one by one are meant: the
+    // disk may forget all but the header
+    if flags & 0x10000 != 0 && (flags & 0x40000 == 0 || flags & 0x20000 != 0) && block::discard_max(dev) > 0 {
+        for x in &all { let skip = (x.first == 0) as u64; block::discard(dev, x.at + skip * PAGE_SIZE, (x.pages as u64 - skip) * PAGE_SIZE); }
+    }
     let mut g = AREAS.lock();
     let i = match g.iter().position(|a| a.is_none()) { Some(i) => i, None if g.len() < MAX_AREAS => { g.push(None); g.len() - 1 } None => return EPERM };
     // without a wish of its own every area comes after those before it

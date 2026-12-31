@@ -8,6 +8,7 @@ impl<T> Default for Ranges<T> { fn default() -> Self { Ranges(Vec::new()) } }
 
 impl<T: Copy + PartialEq> Ranges<T> {
     pub fn is_empty(&self) -> bool { self.0.is_empty() }
+    pub fn all(&self) -> &[(u64, u64, T)] { &self.0 }
     pub fn at(&self, a: u64) -> Option<T> { let i = self.0.partition_point(|r| r.1 <= a); self.0.get(i).filter(|r| r.0 <= a).map(|r| r.2) }
     /// Nothing particular in [start, end) any more, of what `which` says.
     pub fn cut(&mut self, start: u64, end: u64, which: impl Fn(T) -> bool) {

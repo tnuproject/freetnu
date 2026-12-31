@@ -730,12 +730,15 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
                 let pages = match &g.kind { Kind::File(d) if d.len() >= 1 << 20 && cur.max(if flags & O_APPEND != 0 { d.len() } else { 0 }) + data.len() > d.capacity() || flags & O_APPEND == 0 && cur > d.len() + (1 << 20) => crate::mm::shm::ShmObj::from_bytes(d), _ => None };
                 if let Some(o) = pages { g.kind = Kind::Shm(alloc::sync::Arc::new(o)); }
             }
+            let sparse = g.on_disk && crate::fs::diskroot::has_flags(g.vol);
             match &mut g.kind {
                 Kind::File(d) => {
-                    let off = if flags & O_APPEND != 0 { d.len() } else { cur };
+                    let had = d.len();
+                    let off = if flags & O_APPEND != 0 { had } else { cur };
                     // large files on a disk go to the page cache
                     // instead of one block of kernel memory
-                    let big = g.on_disk && (off + data.len()) as u64 >= crate::fs::diskroot::PAGED_MIN;
+                    // (and so do those with holes, which take no room there)
+                    let big = g.on_disk && ((off + data.len()) as u64 >= crate::fs::diskroot::PAGED_MIN || sparse && off >= had + 4096);
                     if big && crate::fs::diskroot::make_paged(&mut g) {
                         let Kind::Shm(o) = &g.kind else { unreachable!() };
                         let n = o.write(off as u64, data);

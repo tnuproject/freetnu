@@ -120,7 +120,7 @@ fn report(n: &mut NetState, g: &IpAddr, idx: u32) {
             let mut m = alloc::vec![131u8, 0, 0, 0, 0, 0, 0, 0]; m.extend_from_slice(&g);
             let c = super::pseudo_checksum(&IpAddr::V6(src), &IpAddr::V6(g), 58, &m); m[2..4].copy_from_slice(&c.to_be_bytes());
             let mut p = alloc::vec![58u8, 0, 5, 2, 0, 0, 1, 0]; p.extend_from_slice(&m);
-            let _ = ip6::output(n, Some(src), g, 0, &p, ip6::OutOpts6 { hops: 1, ifindex: idx, quiet: true });
+            let _ = ip6::output(n, Some(src), g, 0, &p, ip6::OutOpts6 { hops: 1, ifindex: idx, quiet: true, ..Default::default() });
         }
         _ => {}
     }

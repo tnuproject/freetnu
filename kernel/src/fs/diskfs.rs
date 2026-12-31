@@ -56,6 +56,8 @@ pub trait DiskFs: Send {
     fn holes(&self) -> bool { false }
     /// The room a file takes, in 512 bytes, if this file system tells.
     fn takes(&mut self, _ino: u32) -> Option<u64> { None }
+    /// Room for the bytes [from, to) of a file, zeros where nothing is yet.
+    fn reserve(&mut self, _ino: u32, _from: u64, _to: u64) -> R<()> { Ok(()) }
     fn write_link(&mut self, ino: u32, target: &str) -> R<()>;
     /// Pipes, sockets and devices have a place here (devices: major << 20 | minor).
     fn special(&self) -> bool { false }
@@ -121,6 +123,7 @@ impl DiskFs for ext2::Fs {
     fn holes(&self) -> bool { true }
     fn unused(&mut self, n: u32, least: u64) -> R<Option<Vec<(u64, u64)>>> { ext2::Fs::unused(self, n, least) }
     fn takes(&mut self, ino: u32) -> Option<u64> { ext2::Fs::takes(self, ino) }
+    fn reserve(&mut self, ino: u32, from: u64, to: u64) -> R<()> { ext2::Fs::reserve(self, ino, from, to) }
     fn write_link(&mut self, ino: u32, target: &str) -> R<()> { self.write_link(ino, target) }
     fn special(&self) -> bool { true }
     fn read_dev(&mut self, ino: u32) -> R<u32> { ext2::Fs::read_dev(self, ino) }

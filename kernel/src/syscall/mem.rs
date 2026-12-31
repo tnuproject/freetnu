@@ -207,6 +207,11 @@ pub(super) fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off:
                 }
             }
             FileKind::Snapshot(_) => return -19,
+            // the ring of a packet socket
+            FileKind::Socket(s) => {
+                if off != 0 || flags & MAP_SHARED == 0 { return EINVAL; }
+                match crate::net::socket::ring(s, len) { Some(obj) => Backing::Shm { obj, offset: 0, shared: true }, None => return EINVAL }
+            }
             FileKind::Dev(d) => {
                 if prot & PROT_WRITE != 0 && !writes { return EACCES; }
                 name = if !writes { read_only } else if nx { "dev-nx" } else { "dev" };

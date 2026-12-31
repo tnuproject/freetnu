@@ -164,7 +164,7 @@ pub fn send(n: &mut NetState, id: usize, data: &[u8], to: Option<&[u8]>, fds: Ve
         // (the last one may go over: poll says "room" by the same measure)
         if peer.rq_bytes >= peer.rcvbuf { return Err(EAGAIN); }
         peer.rq_bytes += data.len();
-        peer.rq.push_back(Datagram { from: SockAddr::any4(), data: data.to_vec(), fds, ifindex: 0, ttl: 0, dst: super::IpAddr::V4([0; 4]), unix: Some((from, cred)) });
+        peer.rq.push_back(Datagram { from: SockAddr::any4(), data: data.to_vec(), fds, ifindex: 0, ttl: 0, dst: super::IpAddr::V4([0; 4]), at: crate::time::now_ns(), unix: Some((from, cred)) });
         Ok(data.len() as i64)
     }
 }
@@ -176,7 +176,7 @@ pub fn recv(n: &mut NetState, id: usize, buf: &mut [u8], flags: u32) -> Result<R
     if so.stype == SOCK_STREAM {
         if so.stream.is_empty() {
             if so.error != 0 { return Err(core::mem::take(&mut so.error)); }
-            if so.peer_closed || so.shut_rd { return Ok(RecvResult { n: 0, from: None, fds: Vec::new(), truncated: false, pktinfo: None, hops: None, cred: None }); }
+            if so.peer_closed || so.shut_rd { return Ok(RecvResult { n: 0, from: None, fds: Vec::new(), truncated: false, pktinfo: None, hops: None, cred: None, more: Vec::new() }); }
             if so.peer.is_none() { return Err(ENOTCONN); }
             return Err(EAGAIN);
         }
@@ -201,12 +201,12 @@ pub fn recv(n: &mut NetState, id: usize, buf: &mut [u8], flags: u32) -> Result<R
             while so.unix_creds.front().is_some_and(|c| c.0 <= so.stream_read) { so.unix_creds.pop_front(); }
             if with_fds { fds = so.unix_fds.pop_front().map(|f| f.2).unwrap_or_default(); }
         }
-        return Ok(RecvResult { n: k as i64, from: None, fds, truncated: false, pktinfo: None, hops: None, cred: cred.map(|c| c.1) });
+        return Ok(RecvResult { n: k as i64, from: None, fds, truncated: false, pktinfo: None, hops: None, cred: cred.map(|c| c.1), more: Vec::new() });
     }
-    let Some(d) = (if peek { so.rq.front().map(|d| Datagram { from: d.from, data: d.data.clone(), fds: Vec::new(), ifindex: d.ifindex, ttl: 0, dst: d.dst, unix: d.unix.clone() }) } else { so.rq.pop_front() }) else {
+    let Some(d) = (if peek { so.rq.front().map(|d| Datagram { from: d.from, data: d.data.clone(), fds: Vec::new(), ifindex: d.ifindex, ttl: 0, dst: d.dst, at: d.at, unix: d.unix.clone() }) } else { so.rq.pop_front() }) else {
         if so.error != 0 { return Err(core::mem::take(&mut so.error)); }
         if so.stype != SOCK_DGRAM && so.peer.is_none() && !so.peer_closed { return Err(ENOTCONN); }
-        if (so.peer_closed || so.shut_rd) && so.stype != SOCK_DGRAM { return Ok(RecvResult { n: 0, from: None, fds: Vec::new(), truncated: false, pktinfo: None, hops: None, cred: None }); }
+        if (so.peer_closed || so.shut_rd) && so.stype != SOCK_DGRAM { return Ok(RecvResult { n: 0, from: None, fds: Vec::new(), truncated: false, pktinfo: None, hops: None, cred: None, more: Vec::new() }); }
         return Err(EAGAIN);
     };
     if !peek { so.rq_bytes = so.rq_bytes.saturating_sub(d.data.len()); }
@@ -215,7 +215,7 @@ pub fn recv(n: &mut NetState, id: usize, buf: &mut [u8], flags: u32) -> Result<R
     let k = data.len().min(buf.len());
     buf[..k].copy_from_slice(&data[..k]);
     let total = data.len();
-    Ok(RecvResult { n: if flags & super::socket::MSG_TRUNC != 0 { total as i64 } else { k as i64 }, from: Some(sockaddr(path)), fds: d.fds, truncated: k < total, pktinfo: None, hops: None, cred: so.passcred.then_some(cred) })
+    Ok(RecvResult { n: if flags & super::socket::MSG_TRUNC != 0 { total as i64 } else { k as i64 }, from: Some(sockaddr(path)), fds: d.fds, truncated: k < total, pktinfo: None, hops: None, cred: so.passcred.then_some(cred), more: super::socket::stamp(so, d.at).into_iter().collect() })
 }
 
 pub fn poll(n: &NetState, id: usize) -> u16 {

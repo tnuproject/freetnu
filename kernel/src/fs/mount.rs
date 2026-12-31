@@ -49,6 +49,8 @@ const EINVAL: i64 = -22; const ENOSPC: i64 = -28; const EROFS: i64 = -30; const 
 /// elsewhere, with flags of its own.
 pub struct Mnt {
     pub id: u64,
+    /// the first mount of the same file system: its number is that of the device
+    sb: AtomicU64,
     pub node: Arc<Node>,
     /// path of `node` in its filesystem (mountinfo)
     pub root: String,
@@ -87,7 +89,7 @@ impl Mnt {
         Self::with(NEXT_ID.fetch_add(1, Relaxed), node, root, fstype, source, flags, 0, None)
     }
     fn with(id: u64, node: Arc<Node>, root: &str, fstype: &str, source: &str, flags: u32, lock: u32, vol: Option<Arc<Volume>>) -> Arc<Mnt> {
-        Arc::new(Mnt { id, node, root: root.to_string(), fstype: fstype.to_string(), source: source.to_string(), flags: AtomicU32::new(flags),
+        Arc::new(Mnt { id, sb: AtomicU64::new(id), node, root: root.to_string(), fstype: fstype.to_string(), source: source.to_string(), flags: AtomicU32::new(flags),
             lock: AtomicU32::new(lock), writers: AtomicU32::new(0), group: AtomicU64::new(0), master: AtomicU64::new(0), unbindable: AtomicBool::new(false), used: AtomicBool::new(true), vol })
     }
     /// A volume from fs::volume.
@@ -98,10 +100,17 @@ impl Mnt {
     /// The same thing mounted again (bind, new namespace), from `node` on.
     pub fn again(&self, node: Arc<Node>, root: &str) -> Arc<Mnt> {
         let m = Self::with(NEXT_ID.fetch_add(1, Relaxed), node, root, &self.fstype, &self.source, self.flags(), self.lock.load(Relaxed), self.vol.clone());
+        m.sb.store(self.sb.load(Relaxed), Relaxed);
         m.group.store(self.group(), Relaxed);
         m.master.store(self.master(), Relaxed);
         m.unbindable.store(self.unbindable.load(Relaxed), Relaxed);
         m
+    }
+    /// The device number (st_dev) of what is in it: the disk's, or one with major 0.
+    pub fn dev(&self) -> u64 {
+        if let Some(b) = self.source.strip_prefix("/dev/").and_then(crate::drivers::block::find) { return crate::drivers::block::rdev(b); }
+        let n = self.sb.load(Relaxed);
+        n & 0xff | (n & 0xfff00) << 12
     }
     pub fn group(&self) -> u64 { self.group.load(Relaxed) }
     pub fn master(&self) -> u64 { self.master.load(Relaxed) }
@@ -1380,7 +1389,7 @@ pub fn mountinfo(view: Option<&View>, s: &mut String) {
     use core::fmt::Write;
     for r in rows(view) {
         let rw = if r.opts.starts_with("ro") { "ro" } else { "rw" };
-        let dev = r.source.strip_prefix("/dev/").and_then(crate::drivers::block::find).map_or(r.id, crate::drivers::block::rdev);
+        let dev = match &r.mnt { Some(m) => m.dev(), None => r.source.strip_prefix("/dev/").and_then(crate::drivers::block::find).map_or(r.id, crate::drivers::block::rdev) };
         let _ = writeln!(s, "{} {} {}:{} {} {} {} {}- {} {} {}", r.id, r.parent, crate::drivers::block::split(dev).0, crate::drivers::block::split(dev).1, esc(&r.root), esc(&r.point), r.opts, r.more, r.fstype, esc(&r.source), rw);
     }
 }

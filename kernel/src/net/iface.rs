@@ -126,7 +126,7 @@ impl Ifnet {
     }
 }
 
-/// lo0
+/// lo
 pub struct Loopback;
 impl NetDriver for Loopback {
     fn transmit(&mut self, _frame: &[u8]) -> bool { true } // handled by the stack's loop queue
@@ -296,7 +296,10 @@ impl NetState {
     }
 
     /// Hand a link-layer frame to the driver.
-    pub fn if_output(&mut self, idx: u32, frame: &[u8]) -> bool {
+    pub fn if_output(&mut self, idx: u32, frame: &[u8]) -> bool { self.if_output_of(idx, frame, 0) }
+    /// The same, sent by the packet socket `id`.
+    pub fn if_output_of(&mut self, idx: u32, frame: &[u8], id: usize) -> bool {
+        if !self.raws.is_empty() && self.ifp(idx).is_some_and(|i| i.flags & IFF_UP != 0 && matches!(i.kind, IfKind::Ether | IfKind::Wlan)) { super::socket::packet_output(self, idx, frame, id); }
         let Some(i) = self.ifp_mut(idx) else { return false };
         if i.flags & IFF_UP == 0 { i.stats.odrops += 1; return false; }
         if i.bridge.is_some() {

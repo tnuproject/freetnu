@@ -308,7 +308,7 @@ impl NetState {
                 let mix = f[..12].iter().fold(0u16, |a, b| a.rotate_left(5) ^ *b as u16);
                 for ip in to {
                     let from = super::addr::SockAddr { ip: if src.is_unspecified() && ip.is_v6() { super::addr::IpAddr::V6([0; 16]) } else { src }, port: 0xc000 | mix & 0x3fff };
-                    let _ = super::udp::output(self, &from, &super::addr::SockAddr { ip, port }, &d, if ttl == 0 && !ip.is_multicast() { 64 } else { ttl }, if ip.is_multicast() { u.link } else { 0 });
+                    let _ = super::udp::output(self, &from, &super::addr::SockAddr { ip, port }, &d, (if ttl == 0 && !ip.is_multicast() { 64 } else { ttl }, 0, false), if ip.is_multicast() { u.link } else { 0 });
                 }
             }
         }

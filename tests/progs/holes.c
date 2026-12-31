@@ -18,6 +18,7 @@
 #include <linux/fiemap.h>
 #include <linux/fs.h>
 #include <linux/loop.h>
+#include <sys/swap.h>
 
 static int bad, all;
 static void ok(int c, const char *what, long v) { all++; if (!c) { bad++; printf("NOT %s (%ld, errno %d)\n", what, v, errno); } }
@@ -58,6 +59,25 @@ static void files(const char *dir) {
   unlink(p);
 }
 
+// room asked for and not used: zeros, one piece, good for swap
+static void reserved(const char *dir) {
+  char p[200]; sprintf(p, "%s/swap", dir);
+  int fd = open(p, O_CREAT | O_TRUNC | O_RDWR, 0600); long size = 16 << 20;
+  ok(fallocate(fd, 0, 0, size) == 0, "fallocate", size); long b = blocks(fd);
+  ok(b >= size / 512 && b <= size / 512 + 64, "its room is counted", b);
+  drop(fd); ok(labs(blocks(fd) - b) <= 64, "and taken", blocks(fd));
+  ok(pread(fd, got, 65536, 5 << 20) == 65536 && zero(got, 65536), "zeros", 0);
+  for (int i = 0; i < 64; i++) pwrite(fd, buf, 4096, i * 8192L); // (written ones between)
+  drop(fd); int good = 1; for (int i = 0; i < 64; i++) good &= pread(fd, got, 8192, i * 8192L) == 8192 && !memcmp(got, buf, 4096) && zero(got + 4096, 4096);
+  ok(good, "written and not", 0); ok(labs(blocks(fd) - b) <= 64, "the room is the same", blocks(fd));
+  unsigned h[1024] = { 0 }; h[256] = 1; h[257] = size / 4096 - 1; memcpy((char *)h + 4086, "SWAPSPACE2", 10); pwrite(fd, h, 4096, 0);
+  ok(swapon(p, 0) == 0, "swapon", 0); if (bad) { FILE *f = popen("dmesg | grep swap | tail -3", "r"); char l[300]; while (fgets(l, 300, f)) printf("%s", l); pclose(f); } ok(swapoff(p) == 0, "swapoff", 0);
+  ok(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 1 << 20, 1 << 20) == 0, "punched", 0); drop(fd);
+  ok(labs(blocks(fd) - (b - 2048)) <= 64, "less room", blocks(fd)); ok(swapon(p, 0) == -1 && errno == EINVAL, "no swap with holes", 0);
+  ok(fallocate(fd, 0, 1 << 20, 1 << 20) == 0, "room again", 0); drop(fd); ok(labs(blocks(fd) - b) <= 64, "taken again", blocks(fd)); ok(swapon(p, 0) == 0 && swapoff(p) == 0, "swap again", 0);
+  close(fd); unlink(p);
+}
+
 static void trim(const char *dev, const char *dir) {
   char p[200]; sprintf(p, "%s/gone", dir);
   int fd = open(p, O_CREAT | O_RDWR, 0644); memset(buf, 'T', sizeof buf);
@@ -95,7 +115,7 @@ int main(int c, char **v) {
     char name[16] = "holes"; ok(ioctl(fd, 0x40104601, name) == 0, "mkfs", 0); close(fd);
     mkdir("/tmp/h", 0755);
     ok(mount(v[i], "/tmp/h", "ext4", 0, 0) == 0, "mount", 0);
-    files("/tmp/h"); trim(v[i], "/tmp/h");
+    files("/tmp/h"); reserved("/tmp/h"); trim(v[i], "/tmp/h");
     ok(umount("/tmp/h") == 0, "umount", 0);
     ok(mount(v[i], "/tmp/h", "ext4", 0, 0) == 0 && umount("/tmp/h") == 0, "mount again", 0);
     printf("%s: %s\n", v[i], bad == before ? "well" : "NOT well");

@@ -24,9 +24,11 @@ pub mod ip;
 pub mod ip6;
 pub mod nat;
 pub mod conf;
+pub mod errq;
 pub mod ct;
 pub mod mcast;
 pub mod netlink;
+pub mod packet;
 pub mod nl80211;
 pub mod nft;
 pub mod route;
@@ -154,6 +156,7 @@ fn poll_spaces(t: u64) {
     for s in &live {
         let Some(mut n) = s.state.try_lock() else { continue };
         tcp::timers(&mut n);
+        if !n.raws.is_empty() { packet::tick(&mut n); }
         if t % 1000 == 0 { n.frags.expire(now_ms()); n.icmp_tokens = ICMP_PER_SEC; n.arp.expire(); n.nd.expire(); n.ct.expire(); }
         if t % 50 == 0 && netlink::notify(&mut n) { virt::WORK.store(true, core::sync::atomic::Ordering::Relaxed); }
         n.drain_loopback();
@@ -177,7 +180,7 @@ fn pump_spaces() -> bool {
 pub fn init() {
     *NET.lock() = Some(NetState::empty());
     with(|n| {
-        let lo = n.attach(iface::Ifnet::new("lo0", [0; 6], 65536, iface::IFF_LOOPBACK, alloc::boxed::Box::new(iface::Loopback)));
+        let lo = n.attach(iface::Ifnet::new("lo", [0; 6], 65536, iface::IFF_LOOPBACK, alloc::boxed::Box::new(iface::Loopback)));
         n.add_addr4(lo, [127, 0, 0, 1], 8);
         n.add_addr6(lo, addr::LOOPBACK6, 128, 0);
         n.set_up(lo, true);
@@ -214,7 +217,7 @@ pub fn poll() {
         n.ifs[i].driver.poll_link();
         if t % 100 == 0 { n.watch_link(i); }
     }
-    if t % 10 == 0 { tcp::timers(n); }
+    if t % 10 == 0 { tcp::timers(n); if !n.raws.is_empty() { packet::tick(n); } }
     let air = t % 100 == 0 && { wlan::periodic(n); nl80211::notify(n) };
     if t % 1000 == 0 { n.arp.expire(); n.nd.expire(); n.ct.expire(); n.frags.expire(now_ms()); n.icmp_tokens = ICMP_PER_SEC; ip6::periodic(n); }
     if t % 10_000 == 0 { n.filter.expire(); }
@@ -268,7 +271,7 @@ impl NetState {
     pub fn ifp(&self, idx: u32) -> Option<&iface::Ifnet> { self.ifs.iter().find(|i| i.index == idx) }
     pub fn ifp_mut(&mut self, idx: u32) -> Option<&mut iface::Ifnet> { self.ifs.iter_mut().find(|i| i.index == idx) }
     /// (`lo` is what Linux programs call the loopback)
-    pub fn ifindex(&self, name: &str) -> Option<u32> { self.ifs.iter().find(|i| i.name == name || name == "lo" && i.kind == iface::IfKind::Loopback).map(|i| i.index) }
+    pub fn ifindex(&self, name: &str) -> Option<u32> { self.ifs.iter().find(|i| i.name == name || name == "lo0" && i.kind == iface::IfKind::Loopback).map(|i| i.index) }
 
     /// An ephemeral port (net.ipv4.ip_local_port_range), starting at a random
     /// one: predictable ports help to forge DNS answers. For a TCP connection

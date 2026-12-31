@@ -327,7 +327,7 @@ fn mapping(s: &mut String, v: &crate::mm::paging::Vma, exe: &str) {
 fn in_memory(s: &mut String, u: &crate::mm::paging::Usage) {
     let k = &u.kinds;
     for (name, kb) in [("Rss", u.pages * 4), ("Pss", u.parts / 1024), ("Pss_Dirty", if u.pages == 0 { 0 } else { u.parts / 1024 * u.anon / u.pages }), ("Shared_Clean", k[2] * 4), ("Shared_Dirty", k[3] * 4), ("Private_Clean", k[0] * 4), ("Private_Dirty", k[1] * 4),
-        ("Referenced", u.pages * 4), ("Anonymous", u.anon * 4), ("KSM", 0), ("LazyFree", 0), ("AnonHugePages", 0), ("ShmemPmdMapped", 0), ("FilePmdMapped", 0), ("Shared_Hugetlb", 0), ("Private_Hugetlb", 0), ("Swap", u.swapped * 4), ("SwapPss", u.swapped * 4), ("Locked", 0)] {
+        ("Referenced", u.pages * 4), ("Anonymous", u.anon * 4), ("KSM", 0), ("LazyFree", 0), ("AnonHugePages", 0), ("ShmemPmdMapped", 0), ("FilePmdMapped", 0), ("Shared_Hugetlb", 0), ("Private_Hugetlb", 0), ("Swap", u.swapped * 4), ("SwapPss", u.swapped * 4)] {
         let _ = writeln!(s, "{}:{:>w$} kB", name, kb, w = 23 - name.len());
     }
 }

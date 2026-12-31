@@ -40,7 +40,8 @@ pub enum Domain { Inet, Inet6, Unix, Packet, Netlink }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SoState { Idle, Listening, Connecting, Connected, Closed }
 
-pub struct Datagram { pub from: SockAddr, pub data: Vec<u8>, pub fds: Vec<FileRef>, pub ifindex: u32, pub ttl: u8, pub dst: IpAddr,
+pub struct Datagram { pub from: SockAddr, pub data: Vec<u8>, pub fds: Vec<FileRef>, pub ifindex: u32, pub ttl: u8, pub dst: IpAddr, /// when it came (ns)
+    pub at: u64,
     /// a local socket's: the name of the sender's, and who sent it
     pub unix: Option<(Option<String>, Cred)> }
 
@@ -95,6 +96,10 @@ pub struct Socket {
     pub pktinfo: bool,
     /// IP_RECVTTL, IPV6_RECVHOPLIMIT
     pub tell_ttl: bool,
+    /// what ICMP said (IP_RECVERR)
+    pub errs: super::errq::Queue,
+    /// of AF_PACKET
+    pub pkt: alloc::boxed::Box<super::packet::Opts>,
     pub mc: super::mcast::Mcast,
     // AF_UNIX
     pub unix_path: Option<String>,
@@ -151,7 +156,7 @@ impl Socket {
         let cost = d.data.len() + DGRAM_COST;
         if !self.rq.is_empty() && self.rq_bytes + cost > self.rcvbuf { return; }
         self.rq_bytes += cost;
-        self.rq.push_back(d);
+        self.rq.push_back(Datagram { at: crate::time::now_ns(), ..d });
         crate::proc::tell(crate::proc::thing::NET);
     }
 }
@@ -168,12 +173,16 @@ impl NetState {
             domain, stype, proto, state: SoState::Idle, local, remote: local, bound: false, connected: false, picked: false, error: 0, refs: 0,
             uid, pid: 0, gid: 0, rq: VecDeque::new(), rq_bytes: 0, rcvbuf: 212_992, sndbuf: 212_992, accept_q: VecDeque::new(), backlog: 0,
             listen_parent: None, reuseaddr: false, reuseport: false, broadcast: false, bind_dev: 0, v6only: false, nodelay: false, own: (false, false), cork: None, kept: Vec::new(), keepalive: false, keep: tcp::Keep::default(), tcp_bufs: (0, 0), ttl: 0,
-            hdrincl: false, shut_rd: false, shut_wr: false, pending_connect: false, rcvtimeo: 0, sndtimeo: 0, linger: None, pktinfo: false, tell_ttl: false, mc: super::mcast::Mcast::new(),
+            hdrincl: false, shut_rd: false, shut_wr: false, pending_connect: false, rcvtimeo: 0, sndtimeo: 0, linger: None, pktinfo: false, tell_ttl: false, errs: Default::default(), pkt: Default::default(), mc: super::mcast::Mcast::new(),
             unix_path: None, peer: None, stream: VecDeque::new(), unix_fds: VecDeque::new(), stream_read: 0, unix_creds: VecDeque::new(), passcred: false, peer_cred: (0, 0, 0), peer_closed: false, peer_was: None,
             peek_off: None, lowat: 1, want: 0, land: crate::landlock::mine(), pkt_proto: 0, pkt_ifindex: 0, nl_reply: VecDeque::new(), nl_port: 0, nl_groups: 0, mode: 0o777, filter: None,
         });
         match (domain, stype) {
-            (Domain::Packet, _) | (Domain::Inet | Domain::Inet6, SOCK_RAW) => { self.raws.insert(id); }
+            (Domain::Packet, _) | (Domain::Inet | Domain::Inet6, SOCK_RAW) => {
+                self.raws.insert(id);
+                // (IPPROTO_RAW: headers are the program's from the start)
+                if domain == Domain::Inet && proto == 255 { if let Some(s) = self.sockets.get_mut(&id) { s.hdrincl = true; } }
+            }
             (Domain::Inet | Domain::Inet6, SOCK_DGRAM) => { self.dgrams.insert(id); }
             _ => {}
         }
@@ -258,6 +267,8 @@ fn close(n: &mut NetState, id: usize) -> Vec<FileRef> {
     let Some(so) = n.sockets.get_mut(&id) else { return out };
     so.refs = so.refs.saturating_sub(1);
     if so.refs > 0 { return out; }
+    if so.domain == Domain::Packet { super::packet::closing(n, id); }
+    let Some(so) = n.sockets.get_mut(&id) else { return out };
     let domain = so.domain;
     let stype = so.stype;
     let reset = so.linger == Some(0);
@@ -597,7 +608,17 @@ pub const MSG_ERRQUEUE: u32 = 0x2000;
 pub const MSG_MORE: u32 = 0x8000;
 
 pub struct RecvResult { pub n: i64, pub from: Option<Vec<u8>>, pub fds: Vec<FileRef>, pub truncated: bool, /// where it came in, whom it was sent to, and this host's address there
-    pub pktinfo: Option<(u32, IpAddr, IpAddr)>, pub hops: Option<(bool, u8)>, pub cred: Option<Cred> }
+    pub pktinfo: Option<(u32, IpAddr, IpAddr)>, pub hops: Option<(bool, u8)>, pub cred: Option<Cred>,
+    /// other control messages: level, type, contents
+    pub more: Vec<(i32, i32, Vec<u8>)> }
+
+/// SCM_TIMESTAMP, SCM_TIMESTAMPNS: when it came, if the program wants to know.
+pub fn stamp(so: &Socket, at: u64) -> Option<(i32, i32, Vec<u8>)> {
+    let on = |o: i32| so.kept.iter().any(|k| k.0 == 1 && k.1 == o && k.2 != 0);
+    let ty = [35, 64, 29, 63].into_iter().find(|o| on(*o))?;
+    let part = at % 1_000_000_000 / if matches!(ty, 29 | 63) { 1000 } else { 1 };
+    Some((1, ty, [(at / 1_000_000_000).to_le_bytes(), part.to_le_bytes()].concat()))
+}
 
 /// Most that MSG_WAITALL waits for in one piece.
 const MAX_WANT: usize = 64 << 20;
@@ -622,8 +643,8 @@ pub fn recv(s: &SocketRef, f: &FileRef, buf: &mut [u8], flags: u32, nonblock: bo
 pub fn recv_n(s: &SocketRef, f: &FileRef, buf: &mut [u8], len: usize, flags: u32, nonblock: bool) -> Result<RecvResult, Io> {
     let wait = |f: &FileRef, ev: u16| Err(Io::Block(crate::proc::Block::Files(alloc::vec![(f.clone(), ev)], 0)));
     let all = flags & (MSG_WAITALL | MSG_PEEK | MSG_DONTWAIT) == MSG_WAITALL && !nonblock;
-    // the queue of errors is empty; nobody waits for it
-    if flags & MSG_ERRQUEUE != 0 && !s.with(|n| n.sockets.get(&s.id).is_none_or(|so| so.domain == Domain::Unix)) { return Err(Io::Done(EAGAIN)); }
+    // the queue of errors: nobody waits for it
+    if flags & MSG_ERRQUEUE != 0 && !s.with(|n| n.sockets.get(&s.id).is_none_or(|so| so.domain == Domain::Unix)) { return super::errq::recv(s, buf, flags).map_err(Io::Done); }
     let res = s.with(|n| -> Result<RecvResult, i64> {
         let Some(so) = n.sockets.get_mut(&s.id) else { return Err(-9) };
         let peek = flags & MSG_PEEK != 0;
@@ -640,7 +661,7 @@ pub fn recv_n(s: &SocketRef, f: &FileRef, buf: &mut [u8], len: usize, flags: u32
                 buf[..k].copy_from_slice(&msg[..k]);
                 let mut from = alloc::vec![0u8; 12]; from[0] = 16;
                 if so.proto == super::netlink::KOBJECT_UEVENT { from[8..12].copy_from_slice(&super::netlink::uevent_group(&msg).to_le_bytes()); }
-                return Ok(RecvResult { n: if flags & MSG_TRUNC != 0 { msg.len() as i64 } else { k as i64 }, from: Some(from), fds: Vec::new(), truncated: k < msg.len(), pktinfo: None, hops: None, cred: so.passcred.then_some((0, 0, 0)) });
+                return Ok(RecvResult { n: if flags & MSG_TRUNC != 0 { msg.len() as i64 } else { k as i64 }, from: Some(from), fds: Vec::new(), truncated: k < msg.len(), pktinfo: None, hops: None, cred: so.passcred.then_some((0, 0, 0)), more: Vec::new() });
             }
             _ => {}
         }
@@ -652,7 +673,7 @@ pub fn recv_n(s: &SocketRef, f: &FileRef, buf: &mut [u8], len: usize, flags: u32
             if !n.tcp.contains_key(&s.id) {
                 let e = so.error; so.error = 0;
                 if so.state == SoState::Idle && !shut { return Err(ENOTCONN); }
-                return if e != 0 { Err(e) } else { Ok(RecvResult { n: 0, from: None, fds: Vec::new(), truncated: false, pktinfo: None, hops: None, cred: None }) };
+                return if e != 0 { Err(e) } else { Ok(RecvResult { n: 0, from: None, fds: Vec::new(), truncated: false, pktinfo: None, hops: None, cred: None, more: Vec::new() }) };
             }
             let from = if peek { Some(so.peek_off.unwrap_or(0)) } else { None };
             so.want = 0;
@@ -662,31 +683,37 @@ pub fn recv_n(s: &SocketRef, f: &FileRef, buf: &mut [u8], len: usize, flags: u32
             let r = if r == EAGAIN { 0 } else { r };
             if r > 0 { if let Some(so) = n.sockets.get_mut(&s.id) { so.looked(r as usize, peek); } }
             if r < 0 { if let Some(cb) = n.tcp.get_mut(&s.id) { if cb.error == r { cb.error = 0; } } if let Some(so) = n.sockets.get_mut(&s.id) { so.error = 0; } return Err(r); }
-            return Ok(RecvResult { n: r, from: None, fds: Vec::new(), truncated: false, pktinfo: None, hops: None, cred: None });
+            return Ok(RecvResult { n: r, from: None, fds: Vec::new(), truncated: false, pktinfo: None, hops: None, cred: None, more: Vec::new() });
         }
         // datagram sockets
         if so.error != 0 { let e = so.error; so.error = 0; return Err(e); }
         let v6 = want_v6(so);
         let is_pkt = so.domain == Domain::Packet;
-        let Some(d) = (if peek { None } else { so.rq.pop_front() }).or_else(|| if peek { so.rq.front().map(|d| Datagram { from: d.from, data: d.data.clone(), fds: Vec::new(), ifindex: d.ifindex, ttl: d.ttl, dst: d.dst, unix: None }) } else { None }) else {
+        let Some(d) = (if peek { None } else { so.rq.pop_front() }).or_else(|| if peek { so.rq.front().map(|d| Datagram { from: d.from, data: d.data.clone(), fds: Vec::new(), ifindex: d.ifindex, ttl: d.ttl, dst: d.dst, at: d.at, unix: None }) } else { None }) else {
             return Err(EAGAIN);
         };
         if !peek { so.rq_bytes = so.rq_bytes.saturating_sub(d.data.len() + DGRAM_COST); }
         let k = d.data.len().min(buf.len());
         buf[..k].copy_from_slice(&d.data[..k]);
         let from = if is_pkt {
-            let mut b = alloc::vec![0u8; 20];
-            b[0..2].copy_from_slice(&AF_PACKET.to_le_bytes());
-            b[2..4].copy_from_slice(&d.from.port.to_be_bytes());
-            b[4..8].copy_from_slice(&d.ifindex.to_le_bytes());
-            b[10] = 6;
-            if let IpAddr::V6(m) = d.from.ip { b[12..18].copy_from_slice(&m[..6]); }
-            b
+            let IpAddr::V6(m) = d.from.ip else { return Err(EINVAL) };
+            super::packet::sll(n, d.ifindex, d.from.port, d.ttl, m[..6].try_into().unwrap()).to_vec()
         } else { on_link(addr::encode_sockaddr(&d.from, v6), d.ifindex) };
         let own = match d.dst { IpAddr::V4(a) if d.dst.is_multicast() || d.dst.is_broadcast() || n.is_bcast4(d.ifindex, &a) => n.ifp(d.ifindex).and_then(|i| i.v4.first()).map_or(IpAddr::V4([0; 4]), |a| IpAddr::V4(a.addr)), a => a };
         let Some(so) = n.sockets.get(&s.id) else { return Err(-9) };
         let n_ret = if flags & MSG_TRUNC != 0 { d.data.len() } else { k };
-        Ok(RecvResult { n: n_ret as i64, from: Some(from), fds: d.fds, truncated: k < d.data.len(), pktinfo: if so.pktinfo && !is_pkt { Some((d.ifindex, d.dst, own)) } else { None }, hops: (so.tell_ttl && !is_pkt).then_some((d.dst.is_v6(), d.ttl)), cred: None })
+        let mut more: Vec<_> = stamp(so, d.at).into_iter().collect();
+        // PACKET_AUXDATA: status, length, how much of it is here, where it begins
+        if let (true, IpAddr::V4(whole)) = (is_pkt && so.pkt.auxdata, d.dst) {
+            let mut b = [0u8; 20];
+            b[0] = 1;
+            b[4..8].copy_from_slice(&whole);
+            b[8..12].copy_from_slice(&(d.data.len() as u32).to_le_bytes());
+            b[14] = if so.stype == SOCK_RAW { 14 } else { 0 };
+            b[8..12].copy_from_slice(&((d.data.len() - if so.pkt.vnet { 10 } else { 0 }) as u32).to_le_bytes());
+            more.push((263, 8, b.to_vec()));
+        }
+        Ok(RecvResult { n: n_ret as i64, from: Some(from), fds: d.fds, truncated: k < d.data.len(), pktinfo: if so.pktinfo && !is_pkt { Some((d.ifindex, d.dst, own)) } else { None }, hops: (so.tell_ttl && !is_pkt).then_some((d.dst.is_v6(), d.ttl)), cred: None, more })
     });
     // edge-triggered epoll: data was taken, or there was none left
     let took = match &res { Ok(r) => flags & MSG_PEEK == 0 && (r.n != 0 || r.from.is_some()), Err(_) => true };
@@ -696,7 +723,7 @@ pub fn recv_n(s: &SocketRef, f: &FileRef, buf: &mut [u8], len: usize, flags: u32
         Err(EMORE) => wait(f, crate::fs::file::POLL_ALL),
         // (nothing comes any more after shutdown(SHUT_RD): threads are woken with that)
         Err(EAGAIN) if !nonblock && flags & MSG_DONTWAIT == 0 => if s.with(|n| n.sockets.get(&s.id).is_some_and(|so| so.shut_rd)) {
-            Ok(RecvResult { n: 0, from: None, fds: Vec::new(), truncated: false, pktinfo: None, hops: None, cred: None })
+            Ok(RecvResult { n: 0, from: None, fds: Vec::new(), truncated: false, pktinfo: None, hops: None, cred: None, more: Vec::new() })
         } else { wait(f, POLLIN) },
         Err(e) => Err(Io::Done(e)),
     }
@@ -726,7 +753,12 @@ pub fn send(s: &SocketRef, f: &FileRef, data: &[u8], to: Option<&[u8]>, flags: u
         if flags & MSG_OOB != 0 && so.stype != SOCK_STREAM { return Err(EOPNOTSUPP); }
         match so.domain {
             Domain::Unix => return super::unix::send(n, s.id, data, to, fds, cred),
-            Domain::Packet => return packet_send(n, s.id, data, to),
+            Domain::Packet => {
+                let Some(l) = super::packet::to_send(n, s.id) else { return packet_send(n, s.id, data, to) };
+                let mut sum = 0;
+                for d in l { sum += packet_send(n, s.id, &d, to)?; }
+                return Ok(sum);
+            }
             Domain::Netlink => return super::netlink_request(n, s.id, data, admin, &named, (cred.0 as u32, &who)),
             _ => {}
         }
@@ -757,8 +789,11 @@ pub fn send(s: &SocketRef, f: &FileRef, data: &[u8], to: Option<&[u8]>, flags: u
         }
         let from = way.map(|w| w.1.unmap()).filter(|a| !a.is_unspecified());
         if from.is_some_and(|a| !a.is_loopback() && !n.is_local(&a)) { return Err(EINVAL); }
+        let (df, tos) = manner(so, dip.is_v6());
         if stype == SOCK_RAW || (stype == SOCK_DGRAM && (proto == 1 || proto == 58)) {
-            return raw_send(n, s.id, dip, data, stype, proto, ttl, dev, hdrincl);
+            let r = raw_send(n, s.id, dip, data, stype, proto, (ttl, tos, df), dev, hdrincl);
+            if r == Err(super::ip::EMSGSIZE) { too_large(n, s.id, &dst, dev, data); }
+            return r;
         }
         autobind(n, s.id, None)?;
         let so = n.sockets.get_mut(&s.id).unwrap();
@@ -776,7 +811,11 @@ pub fn send(s: &SocketRef, f: &FileRef, data: &[u8], to: Option<&[u8]>, flags: u
         let mut local = so.local;
         if let Some(a) = from { local.ip = a; }
         // (to a group with a ttl of 0: for this host only)
-        if !group || ttl != 0 { udp::output(n, &local, &SockAddr { ip: dip, port: dst.port }, data, ttl, dev)?; }
+        if !group || ttl != 0 {
+            let r = udp::output(n, &local, &SockAddr { ip: dip, port: dst.port }, data, (ttl, tos, df), dev);
+            if r == Err(super::ip::EMSGSIZE) { too_large(n, s.id, &dst, dev, data); }
+            r?;
+        }
         if echo { udp::echo(n, &local, &dip, dst.port, data, dev, ttl); }
         Ok(asked as i64)
     });
@@ -808,9 +847,10 @@ pub fn poll(s: &SocketRef) -> u16 { s.with(|n| poll_in(n, s)) }
 fn poll_in(n: &NetState, s: &SocketRef) -> u16 {
     let Some(so) = n.sockets.get(&s.id) else { return POLLHUP };
     let mut r = 0;
-    if so.error != 0 { r |= POLLERR; }
+    if so.error != 0 || !so.errs.is_empty() { r |= POLLERR; }
     match so.domain {
         Domain::Unix => return super::unix::poll(n, s.id),
+        Domain::Packet if so.pkt.has_ring() => return r | POLLOUT | if so.pkt.ready() { POLLIN } else { 0 },
         Domain::Netlink => return POLLOUT | if so.nl_reply.is_empty() { 0 } else { POLLIN },
         _ => {}
     }
@@ -910,6 +950,7 @@ pub fn setsockopt(s: &SocketRef, level: i32, opt: i32, v: &[u8]) -> i64 {
             if name.is_empty() { Some(0) } else { n.ifindex(name) }
         } else { Some(0) };
         if let Some(r) = super::mcast::set(n, s.id, level, opt, v, iv) { return r; }
+        if level == 263 && n.sockets.get(&s.id).is_some_and(|so| so.domain == Domain::Packet) { return super::packet::setsockopt(n, s.id, opt, v); }
         let Some(so) = n.sockets.get_mut(&s.id) else { return -9 };
         if so.domain == Domain::Unix && level != 1 { return EOPNOTSUPP; }
         if default_of(so, level, opt).is_some() { so.kept.retain(|k| (k.0, k.1) != (level, opt)); so.kept.push((level, opt, iv)); }
@@ -956,7 +997,7 @@ pub fn setsockopt(s: &SocketRef, level: i32, opt: i32, v: &[u8]) -> i64 {
             // UDP_CORK, taken away: what was collected goes
             (17, 1) => if iv == 0 { if let Some((dst, data)) = so.cork.take() {
                 let (local, ttl, dev) = (so.local, so.ttl, so.bind_dev);
-                if let Err(e) = udp::output(n, &local, &SockAddr { ip: dst.ip.unmap(), port: dst.port }, &data, ttl, dev) { return e; }
+                if let Err(e) = udp::output(n, &local, &SockAddr { ip: dst.ip.unmap(), port: dst.port }, &data, (ttl, 0, false), dev) { return e; }
             } }
             (17, _) => {}
             // IPV6_ADDRFORM: a connection to a mapped address becomes one of the old kind
@@ -992,7 +1033,7 @@ pub fn setsockopt(s: &SocketRef, level: i32, opt: i32, v: &[u8]) -> i64 {
             (41, 16) => so.ttl = iv.clamp(0, 255) as u8,
             (41, 49) => so.pktinfo = iv != 0,
             (41, _) => {}
-            (58, _) | (255, _) | (263, _) | (270, _) => {}
+            (58, _) | (255, _) | (270, _) => {}
             _ => return ENOPROTOOPT,
         }
         0
@@ -1035,10 +1076,12 @@ fn takes(so: &Socket, level: i32, opt: i32) -> bool {
     }
 }
 
-pub fn getsockopt(s: &SocketRef, level: i32, opt: i32) -> Result<Vec<u8>, i64> {
+/// `asked`: what the program put where the answer goes
+pub fn getsockopt(s: &SocketRef, level: i32, opt: i32, asked: Option<i32>) -> Result<Vec<u8>, i64> {
     if (level, opt) == (1, 28) { return sockname(s, true); } // SO_PEERNAME
     s.with(|n| {
         if let Some(v) = super::mcast::get(n, s.id, level, opt) { return Ok(v); }
+        if level == 263 && n.sockets.get(&s.id).is_some_and(|so| so.domain == Domain::Packet) { return super::packet::getsockopt(n, s.id, opt, asked); }
         let so = n.sockets.get_mut(&s.id).ok_or(-9i64)?;
         let i = |v: i32| Ok(v.to_le_bytes().to_vec());
         if so.domain == Domain::Unix && level != 1 { return Err(EOPNOTSUPP); }
@@ -1120,8 +1163,22 @@ pub fn getsockopt(s: &SocketRef, level: i32, opt: i32) -> Result<Vec<u8>, i64> {
 
 // ------------------------------------------------------------ raw / ping / packet
 
-fn raw_send(n: &mut NetState, id: usize, dst: IpAddr, data: &[u8], stype: u32, proto: u32, ttl: u8, dev: u32, hdrincl: bool) -> Result<i64, i64> {
+/// IP_MTU_DISCOVER (never in pieces), IP_TOS; IPV6_MTU_DISCOVER, IPV6_TCLASS.
+fn manner(so: &Socket, v6: bool) -> (bool, u8) {
+    if so.kept.is_empty() { return (false, 0); }
+    let of = |l: i32, o: i32| so.kept.iter().find(|k| (k.0, k.1) == (l, o)).map_or(0, |k| k.2);
+    if v6 { (of(41, 23) >= 2, of(41, 67).max(0) as u8) } else { (matches!(of(0, 10), 2 | 3), of(0, 1) as u8) }
+}
+fn too_large(n: &mut NetState, id: usize, dst: &SockAddr, dev: u32, data: &[u8]) {
+    let dev = match dst.ip.unmap() { _ if dev != 0 => dev, IpAddr::V4(d) => super::ip::route(n, &d, 0).map_or(0, |r| r.0), IpAddr::V6(d) => super::ip6::route(n, &d, 0).map_or(0, |r| r.0) };
+    let mtu = n.ifp(dev).map_or(1500, |i| i.mtu as u32);
+    if let Some(so) = n.sockets.get_mut(&id) { super::errq::too_large(so, dst, mtu, data); }
+}
+
+/// `how`: time to live, type of service, not in pieces
+fn raw_send(n: &mut NetState, id: usize, dst: IpAddr, data: &[u8], stype: u32, proto: u32, how: (u8, u8, bool), dev: u32, hdrincl: bool) -> Result<i64, i64> {
     let ping = stype == SOCK_DGRAM;
+    let (ttl, tos, df) = how;
     let mut msg = data.to_vec();
     if ping {
         if msg.len() < 8 { return Err(EINVAL); }
@@ -1133,15 +1190,13 @@ fn raw_send(n: &mut NetState, id: usize, dst: IpAddr, data: &[u8], stype: u32, p
         IpAddr::V4(d) => {
             if hdrincl && stype == SOCK_RAW {
                 if msg.len() < 20 { return Err(EINVAL); }
-                let src: [u8; 4] = msg[12..16].try_into().unwrap();
-                let p = msg[9];
                 let hl = ((msg[0] & 0xf) as usize) * 4;
                 if hl < 20 || hl > msg.len() { return Err(EINVAL); }
-                super::ip::output(n, Some(src), d, p, &msg[hl..], super::ip::OutOpts { ttl: msg[8], ifindex: dev, ..Default::default() })?;
+                super::ip::output_whole(n, d, msg, hl, dev)?;
                 return Ok(data.len() as i64);
             }
             if proto == 1 { msg[2] = 0; msg[3] = 0; let c = super::checksum(&msg); msg[2..4].copy_from_slice(&c.to_be_bytes()); }
-            super::ip::output(n, None, d, proto as u8, &msg, super::ip::OutOpts { ttl, ifindex: dev, ..Default::default() })?;
+            super::ip::output(n, None, d, proto as u8, &msg, super::ip::OutOpts { ttl, tos, df, ifindex: dev, ..Default::default() })?;
         }
         IpAddr::V6(d) => {
             let src = super::ip6::source_for(n, &d, dev).ok_or(super::ip::ENETUNREACH)?;
@@ -1150,7 +1205,7 @@ fn raw_send(n: &mut NetState, id: usize, dst: IpAddr, data: &[u8], stype: u32, p
                 let c = super::pseudo_checksum(&IpAddr::V6(src), &IpAddr::V6(d), 58, &msg);
                 msg[2..4].copy_from_slice(&c.to_be_bytes());
             }
-            super::ip6::output(n, Some(src), d, proto as u8, &msg, super::ip6::OutOpts6 { hops: ttl, ifindex: dev, quiet: false })?;
+            super::ip6::output(n, Some(src), d, proto as u8, &msg, super::ip6::OutOpts6 { hops: ttl, ifindex: dev, quiet: false, tos, df })?;
         }
     }
     n.stats.icmp_out += 1;
@@ -1168,7 +1223,7 @@ pub fn raw_input(n: &mut NetState, idx: u32, src: &IpAddr, dst: &IpAddr, proto: 
         let mut data = if v6 { payload } else { whole };
         if let Some(f) = &so.filter { match f.keep(data, if v6 { 0x86dd } else { 0x800 }, 0) { 0 => continue, k => data = &data[..k.min(data.len())] } }
         let data = data.to_vec();
-        so.queue(Datagram { from: SockAddr { ip: *src, port: 0 }, data, fds: Vec::new(), ifindex: idx, ttl, dst: *dst, unix: None });
+        so.queue(Datagram { from: SockAddr { ip: *src, port: 0 }, data, fds: Vec::new(), ifindex: idx, ttl, dst: *dst, at: 0, unix: None });
     }
 }
 
@@ -1178,33 +1233,7 @@ pub fn ping_input(n: &mut NetState, idx: u32, src: &IpAddr, dst: &IpAddr, ttl: u
     for sid in n.dgrams.iter() {
         let Some(so) = n.sockets.get_mut(sid) else { continue };
         if so.local.port != id || !((so.proto == 1 && !v6) || (so.proto == 58 && v6)) { continue; }
-        so.queue(Datagram { from: SockAddr { ip: *src, port: 0 }, data: msg.to_vec(), fds: Vec::new(), ifindex: idx, ttl, dst: *dst, unix: None });
-    }
-}
-
-pub fn ping_error(_n: &mut NetState, _src: &IpAddr, _msg: &[u8]) {}
-
-/// ICMP error concerning one of our transport connections.
-pub fn icmp_error(n: &mut NetState, proto: u8, src: &IpAddr, dst: &IpAddr, sport: u16, dport: u16, err: i64, hard: bool) {
-    match proto {
-        17 => {
-            for id in n.dgrams.iter() {
-                let Some(so) = n.sockets.get_mut(id) else { continue };
-                if so.connected && so.local.port == sport && so.remote.port == dport && so.remote.ip.unmap() == *dst {
-                    so.error = err;
-                }
-            }
-        }
-        6 => {
-            if let Some(id) = n.tcp.conn(&(sport, dport, *src, *dst)) {
-                let st = n.tcp.get(&id).map(|c| c.state);
-                if hard && st == Some(tcp::TcpState::SynSent) {
-                    tcp::drop_conn(n, id, err);
-                    n.tcp.remove(&id);
-                }
-            }
-        }
-        _ => {}
+        so.queue(Datagram { from: SockAddr { ip: *src, port: 0 }, data: msg.to_vec(), fds: Vec::new(), ifindex: idx, ttl, dst: *dst, at: 0, unix: None });
     }
 }
 
@@ -1219,22 +1248,44 @@ pub fn packet_input_ip(n: &mut NetState, idx: u32, p: &[u8], header: bool) {
     packet_input_from(n, idx, &f, etype, if header { 0 } else { 14 });
 }
 
+/// What mmap of a packet socket shows: its ring.
+pub fn ring(s: &SocketRef, len: u64) -> Option<Arc<crate::mm::shm::ShmObj>> { s.with(|n| n.sockets.get(&s.id).and_then(|so| so.pkt.mapped(len))) }
+
 /// Deliver a link-layer frame to AF_PACKET sockets.
 pub fn packet_input(n: &mut NetState, idx: u32, frame: &[u8], etype: u16) { packet_input_from(n, idx, frame, etype, 0) }
 
 /// `skip`: what a raw socket does not get of the frame
-fn packet_input_from(n: &mut NetState, idx: u32, frame: &[u8], etype: u16, skip: usize) {
+fn packet_input_from(n: &mut NetState, idx: u32, frame: &[u8], etype: u16, skip: usize) { packet_seen(n, idx, frame, etype, skip, None, 0) }
+
+/// A frame that goes out, for those who watch. `but`: the socket that sends it.
+pub fn packet_output(n: &mut NetState, idx: u32, frame: &[u8], but: usize) {
+    if frame.len() >= 14 { packet_seen(n, idx, frame, u16::from_be_bytes([frame[12], frame[13]]), 0, Some(super::packet::OUTGOING), but); }
+}
+
+fn packet_seen(n: &mut NetState, idx: u32, frame: &[u8], etype: u16, skip: usize, kind: Option<u8>, but: usize) {
+    if n.raws.is_empty() { return; }
+    let kind = kind.unwrap_or_else(|| super::packet::kind_of(n, idx, &frame[..6]));
+    let sll = super::packet::sll(n, idx, etype, kind, frame[6..12].try_into().unwrap());
     let mut src6 = [0u8; 16];
     src6[..6].copy_from_slice(&frame[6..12]);
-    for id in n.raws.iter() {
-        let Some(so) = n.sockets.get_mut(id) else { continue };
+    let NetState { raws, sockets, .. } = n;
+    for id in raws.iter() {
+        let Some(so) = sockets.get_mut(id) else { continue };
         if so.domain != Domain::Packet { continue; }
         if so.pkt_proto != 0x0003 && so.pkt_proto != etype { continue; }
         if so.pkt_ifindex != 0 && so.pkt_ifindex != idx { continue; }
-        let mut data = if so.stype == SOCK_RAW { &frame[skip..] } else { &frame[14..] };
+        // (what goes out is for those only that want all there is)
+        if kind == super::packet::OUTGOING && so.pkt_proto != 3 || !so.pkt.wants(kind) || but == *id { continue; }
+        let raw = so.stype == SOCK_RAW;
+        let mut data = if raw { &frame[skip..] } else { &frame[14..] };
+        let whole = data.len() as u32;
         if let Some(f) = &so.filter { match f.keep(data, etype, idx) { 0 => continue, k => data = &data[..k.min(data.len())] } }
-        let data = data.to_vec();
-        so.queue(Datagram { from: SockAddr { ip: IpAddr::V6(src6), port: etype }, data, fds: Vec::new(), ifindex: idx, ttl: 0, dst: IpAddr::V4([0; 4]), unix: None });
+        if so.pkt.has_ring() { so.pkt.take(raw, 14 - skip as u32, data, whole, &sll); continue; }
+        let (data, before) = (if so.pkt.vnet { [&[0u8; 10][..], data].concat() } else { data.to_vec() }, so.rq.len());
+        // (kept as time to live and destination: which kind it is, how long it was)
+        so.queue(Datagram { from: SockAddr { ip: IpAddr::V6(src6), port: etype }, data, fds: Vec::new(), ifindex: idx, ttl: kind, dst: IpAddr::V4(whole.to_le_bytes()), at: 0, unix: None });
+        let took = so.rq.len() > before;
+        so.pkt.counts(took);
     }
 }
 
@@ -1250,6 +1301,8 @@ fn packet_send(n: &mut NetState, id: usize, data: &[u8], to: Option<&[u8]>) -> R
         }
     }
     if idx == 0 { return Err(-6); } // ENXIO
-    if stype == SOCK_RAW { if n.if_output(idx, data) { Ok(data.len() as i64) } else { Err(-100) } }
+    // (a header of a virtio card in front that asks for nothing)
+    let (data, front) = if so.pkt.vnet { if data.len() < 10 || data[1] != 0 { return Err(EINVAL); } (&data[10..], 10) } else { (data, 0) };
+    if stype == SOCK_RAW { if n.if_output_of(idx, data, id) { Ok((data.len() + front) as i64) } else { Err(-100) } }
     else if super::ether::output_raw(n, idx, dmac, proto, data) { Ok(data.len() as i64) } else { Err(-100) }
 }

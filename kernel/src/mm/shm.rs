@@ -73,7 +73,7 @@ struct Pager {
     /// Room it takes on the disk, in 512 bytes, if that is known; and the
     /// range somebody asked room for (fallocate).
     stored: Option<u64>,
-    promised: (u64, u64),
+    promised: super::ranges::Ranges<()>,
     /// a file of the boot image: what is changed stays in memory, nothing
     /// waits to be written
     local: bool,
@@ -84,6 +84,10 @@ struct Pager {
     /// Nothing of it could be dropped: not looked for again before this time.
     bare: u64,
 }
+
+/// What `flush` hands on: changed pages (one without data is a hole) and the
+/// size, or a part of the file that has to have room on the disk.
+pub enum Put<'a> { Pages(&'a [(u64, &'a [u8])], u64), Room(u64, u64) }
 
 struct Inner { frames: BTreeMap<u64, u64>, size: u64, pager: Option<Pager>, bill: Bill }
 
@@ -135,7 +139,7 @@ impl ShmObj {
     /// A file of `size` bytes on disk whose pages `load` reads on demand.
     pub fn paged(load: PageIn, key: u64, size: u64) -> ShmObj {
         let o = ShmObj::new(size);
-        o.inner.lock().pager = Some(Pager { load, place: None, turn: 0, key, dirty: BTreeSet::new(), disk_valid: size, size_dirty: false, cut: u64::MAX, gone: BTreeSet::new(), stored: None, promised: (0, 0), local: false, used: crate::arch::pit::uptime_ms(), next: 0, bare: 0 });
+        o.inner.lock().pager = Some(Pager { load, place: None, turn: 0, key, dirty: BTreeSet::new(), disk_valid: size, size_dirty: false, cut: u64::MAX, gone: BTreeSet::new(), stored: None, promised: Default::default(), local: false, used: crate::arch::pit::uptime_ms(), next: 0, bare: 0 });
         o
     }
 
@@ -273,7 +277,7 @@ impl ShmObj {
     pub fn set_stored(&self, n: Option<u64>) { if let Some(p) = &mut self.inner.lock().pager { p.stored = n; } }
     /// Somebody asked for room for this range.
     pub fn promise(&self, from: u64, to: u64) {
-        if let Some(p) = &mut self.inner.lock().pager { p.promised = if p.promised.1 <= p.promised.0 { (from, to) } else { (p.promised.0.min(from), p.promised.1.max(to)) }; }
+        if let Some(p) = &mut self.inner.lock().pager { if from < to { p.promised.set(from, to, ()); } }
     }
     /// The room a file on a disk takes, in 512 bytes: what is there, and what
     /// will be when all is written.
@@ -284,7 +288,7 @@ impl ShmObj {
         let most = all.saturating_sub(p.gone.len() as u64) * 8;
         let Some(n) = p.stored else { return most };
         let (new, back) = (p.dirty.len() as u64 - p.gone.len() as u64, p.gone.range(..p.disk_valid.div_ceil(PAGE_SIZE)).count() as u64);
-        (n + new * 8 + (p.promised.1.saturating_sub(p.promised.0)).div_ceil(512)).saturating_sub(back * 8).min(most)
+        (n + new * 8 + p.promised.all().iter().map(|r| r.1 - r.0).sum::<u64>().div_ceil(512)).saturating_sub(back * 8).min(most)
     }
 
     /// (memory is short: other files' clean pages go first)
@@ -435,9 +439,25 @@ impl ShmObj {
 
     /// The first place from `off` on that has something in it, or (`hole`) that
     /// has nothing: zeros take no room, whoever wrote them. None: there is none.
-    pub fn next(&self, off: u64, hole: bool) -> Option<u64> {
+    pub fn next(&self, off: u64, hole: bool) -> Option<u64> { self.next_of(off, hole, None) }
+    /// The same for a file on a disk, `there`: what the disk has of it (from,
+    /// to), in order.
+    pub fn next_of(&self, off: u64, hole: bool, there: Option<&[(u64, u64)]>) -> Option<u64> {
         let g = self.inner.lock();
         if off >= g.size { return None; }
+        if let (Some(p), Some(l)) = (g.pager.as_ref(), there) {
+            let end = g.size.div_ceil(PAGE_SIZE);
+            let mut k = 0;
+            for i in off / PAGE_SIZE..end {
+                while l.get(k).is_some_and(|r| r.1 <= i * PAGE_SIZE) { k += 1; }
+                let something = match g.frames.get(&i) {
+                    Some(&f) if p.dirty.contains(&i) => unsafe { core::slice::from_raw_parts(phys_to_virt(f) as *const u64, PAGE_SIZE as usize / 8) }.iter().any(|w| *w != 0),
+                    _ => i * PAGE_SIZE < p.disk_valid && !p.gone.contains(&i) && l.get(k).is_some_and(|r| r.0 < (i + 1) * PAGE_SIZE),
+                };
+                if something != hole { return Some((i * PAGE_SIZE).max(off)); }
+            }
+            return if hole { Some(g.size) } else { None };
+        }
         let end = g.size.div_ceil(PAGE_SIZE);
         // (what is not in memory and may be on the disk counts as something)
         let known = g.pager.as_ref().map_or(0, |p| if p.key != 0 { p.disk_valid.div_ceil(PAGE_SIZE) } else { 0 });
@@ -460,6 +480,7 @@ impl ShmObj {
     /// Zero `len` bytes at `off` (a punched hole), for everybody who maps them.
     pub fn zero(&self, off: u64, len: u64) -> bool {
         let mut g = self.inner.lock();
+        if let Some(p) = &mut g.pager { p.promised.cut(off, off.saturating_add(len), |_| true); }
         let end = off.saturating_add(len).min(g.size);
         let mut pos = off;
         while pos < end {
@@ -538,7 +559,7 @@ impl ShmObj {
         if let Some(p) = &mut g.pager {
             p.turn += 1;
             if size < p.disk_valid { p.disk_valid = size; }
-            if size < old { p.cut = p.cut.min(size); p.promised.1 = p.promised.1.min(size); }
+            if size < old { p.cut = p.cut.min(size); p.promised.cut(size, u64::MAX, |_| true); }
             if size != old { p.size_dirty = true; }
         }
         g.size = size;
@@ -574,14 +595,14 @@ impl ShmObj {
 
     pub fn has_dirty(&self) -> bool {
         let g = self.inner.lock();
-        g.pager.as_ref().map_or(false, |p| !p.dirty.is_empty() || p.size_dirty || p.key == 0)
+        g.pager.as_ref().map_or(false, |p| !p.dirty.is_empty() || p.size_dirty || p.key == 0 || p.promised.all().first().is_some_and(|r| r.0 < g.size))
     }
 
     /// Write the dirty pages back: `out(key, pages, size)` gets each dirty
     /// page (index and contents) and the size; on success the pages are
     /// clean and `key` is the file from now on.
     /// At most `max` pages; true if that was all.
-    pub fn flush(&self, key: u64, max: usize, out: &mut dyn FnMut(&[(u64, &[u8])], u64) -> Result<(), &'static str>) -> Result<bool, &'static str> {
+    pub fn flush(&self, key: u64, max: usize, out: &mut dyn FnMut(Put) -> Result<(), &'static str>) -> Result<bool, &'static str> {
         let mut g = self.inner.lock();
         let size = g.size;
         let Some(p) = &g.pager else { return Ok(true) };
@@ -597,8 +618,16 @@ impl ShmObj {
                 list.push((i, if hole && d.iter().all(|b| *b == 0) { &[] } else { d }));
             } else if hole { list.push((i, &[])); }
         }
-        if p.cut < size && p.key != 0 { out(&[], p.cut)?; }
-        out(&list, size)?;
+        if p.cut < size && p.key != 0 { out(Put::Pages(&[], p.cut))?; }
+        // (first what goes, then the room that is asked for, then the rest)
+        let room: Vec<(u64, u64)> = p.promised.all().iter().map(|r| (r.0, r.1.min(size))).filter(|r| r.0 < r.1).collect();
+        if !room.is_empty() {
+            let holes: Vec<(u64, &[u8])> = list.iter().filter(|p| p.1.is_empty()).copied().collect();
+            out(Put::Pages(&holes, size))?;
+            list.retain(|p| !p.1.is_empty());
+            for (a, b) in &room { out(Put::Room(*a, *b))?; }
+        }
+        out(Put::Pages(&list, size))?;
         drop(list);
         let p = g.pager.as_mut().unwrap();
         if part {
@@ -610,6 +639,7 @@ impl ShmObj {
             p.gone.clear();
         }
         p.cut = u64::MAX;
+        for (a, b) in room { p.promised.cut(a, b, |_| true); }
         p.turn += 1;
         p.key = key;
         p.disk_valid = size;
@@ -678,7 +708,7 @@ impl ShmObj {
         CACHED.fetch_add(g.frames.len(), Ordering::Relaxed);
         g.bill.moved(true);
         DIRTY.fetch_add(dirty.len(), Ordering::Relaxed);
-        g.pager = Some(Pager { load, place: Some(place), turn: 0, key: 0, dirty, disk_valid: 0, size_dirty: true, cut: u64::MAX, gone: BTreeSet::new(), stored: Some(0), promised: (0, 0), local: false, used: crate::arch::pit::uptime_ms(), next: 0, bare: 0 });
+        g.pager = Some(Pager { load, place: Some(place), turn: 0, key: 0, dirty, disk_valid: 0, size_dirty: true, cut: u64::MAX, gone: BTreeSet::new(), stored: Some(0), promised: Default::default(), local: false, used: crate::arch::pit::uptime_ms(), next: 0, bare: 0 });
     }
 }
 

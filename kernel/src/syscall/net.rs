@@ -23,7 +23,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         53 => sys_socketpair(a as u16, b as u32, c as u32, d),
         54 if (e as i32) < 0 => EINVAL,
         54 => with_sock(a, |s| match uslice(d, (e as u32 as usize).min(256)) { Ok(v) => socket::setsockopt(&s, b as i32, c as i32, v), Err(e) => e }),
-        55 => with_sock(a, |s| match get::<i32>(e) { Ok(l) if l < 0 => EINVAL, Ok(_) => match socket::getsockopt(&s, b as i32, c as i32) { Ok(v) => write_opt(&v, d, e), Err(e) => e }, Err(e) => e }),
+        55 => with_sock(a, |s| match get::<i32>(e) { Ok(l) if l < 0 => EINVAL, Ok(_) => match socket::getsockopt(&s, b as i32, c as i32, get::<i32>(d).ok()) { Ok(v) => write_opt(&v, d, e), Err(e) => e }, Err(e) => e }),
         299 => match timespec_ns(e) { Ok(_) => sys_recvmmsg(tf, a, b, c as u32, d as u32), Err(e) => e },
         307 => sys_sendmmsg(tf, a, b, c as u32, d as u32),
         _ => ENOSYS,
@@ -273,7 +273,7 @@ fn sys_recvmsg(tf: &mut TrapFrame, fd: u64, msg: u64, flags: u32) -> i64 {
     }
     // control messages, as far as there is room for them
     let mut cused = 0u64;
-    let mut mflags = if r.truncated { socket::MSG_TRUNC } else { 0 };
+    let mut mflags = if r.truncated { socket::MSG_TRUNC } else { 0 } | flags & socket::MSG_ERRQUEUE;
     let mut tell = |level: i32, ty: i32, data: &[u8]| {
         let room = if control == 0 { 0 } else { controllen.saturating_sub(cused) };
         if room < 16 + data.len() as u64 { mflags |= socket::MSG_CTRUNC; return; }
@@ -297,6 +297,7 @@ fn sys_recvmsg(tf: &mut TrapFrame, fd: u64, msg: u64, flags: u32) -> i64 {
             (crate::net::IpAddr::V6(a), _) => tell(41, 50, &[&a[..], &idx.to_le_bytes()].concat()),
         }
     }
+    for (l, t, d) in &r.more { tell(*l, *t, d); }
     // IP_TTL, IPV6_HOPLIMIT
     if let Some((v6, h)) = r.hops { let (l, t) = if v6 { (41, 52) } else { (0, 2) }; tell(l, t, &(h as i32).to_le_bytes()); }
     // SCM_RIGHTS: passed descriptors. Only those the caller can be told about

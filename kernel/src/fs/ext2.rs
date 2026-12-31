@@ -771,10 +771,18 @@ impl Fs {
         let k = (4096 / self.bs) as u32;
         if k == 0 { return Err("blocks larger than a page"); }
         let mut out: Vec<crate::mm::swap::Extent> = Vec::new();
+        // (blocks nobody has written yet are as good as others)
+        let list = if is_ext(&i) { self.ext_list(&i)?.0 } else { Vec::new() };
+        let mut near = 0;
+        let mut whole = |me: &mut Self, l: u32| -> R<u32> {
+            if list.is_empty() { return me.bmap(&i, l); }
+            while near < list.len() && list[near].l + list[near].len <= l { near += 1; }
+            Ok(list.get(near).filter(|e| e.l <= l).map_or(0, |e| e.p + (l - e.l)))
+        };
         for p in 0..(i.size() / 4096).min(u32::MAX as u64 / k as u64) as u32 {
-            let b = self.bmap(&i, p * k)?;
+            let b = whole(self, p * k)?;
             if b == 0 { return Err("the file has holes"); }
-            for j in 1..k { if self.bmap(&i, p * k + j)? != b + j { return Err("the file is in too many pieces"); } }
+            for j in 1..k { if whole(self, p * k + j)? != b + j { return Err("the file is in too many pieces"); } }
             let at = b as u64 * self.bs as u64;
             match out.last_mut() {
                 Some(x) if x.at + x.pages as u64 * 4096 == at => x.pages += 1,
@@ -1086,7 +1094,12 @@ impl Fs {
                 let e = exts[k];
                 let off = l - e.l;
                 let p = e.p + off;
-                if e.un {
+                if e.un && off == 0 && k > 0 && !exts[k - 1].un && exts[k - 1].l + exts[k - 1].len == l && exts[k - 1].p + exts[k - 1].len == p && exts[k - 1].len < 32768 {
+                    // (one after the other: what is written grows)
+                    exts[k - 1].len += 1;
+                    if e.len == 1 { exts.remove(k); } else { exts[k] = Ext { l: l + 1, len: e.len - 1, p: p + 1, un: true }; }
+                    changed = true;
+                } else if e.un {
                     let mut rep = Vec::with_capacity(3);
                     if off > 0 { rep.push(Ext { len: off, ..e }); }
                     rep.push(Ext { l, len: 1, p, un: false });
@@ -1381,6 +1394,44 @@ impl Fs {
     }
 
     pub fn takes(&mut self, ino: u32) -> Option<u64> { self.read_inode(ino).ok().map(|i| i.blocks512()) }
+
+    /// Room for the bytes [from, to): where nothing is yet, blocks that read as
+    /// zeros. (A file of the old kind has no such blocks: they are written.)
+    pub fn reserve(&mut self, num: u32, from: u64, to: u64) -> R<()> {
+        if self.ro { return Err("read-only filesystem"); }
+        let mut i = self.read_inode(num)?;
+        self.uninline(num, &mut i)?;
+        let bs = self.bs as u64;
+        let (first, end) = ((from / bs) as u32, to.div_ceil(bs).min(u32::MAX as u64) as u32);
+        let mut goal = match first { 0 => 0, l => self.bmap(&i, l - 1)? + 1 };
+        if goal <= 1 { goal = self.goal_for(num); }
+        if !is_ext(&i) {
+            let none = vec![0u8; self.bs];
+            for l in first..end { if self.bmap(&i, l)? == 0 { let b = self.bmap_alloc(&mut i, l, goal)?; self.wr(b, &none)?; goal = b + 1; } }
+            return self.write_inode(num, &i);
+        }
+        if i.raw[40..42] != EXT_MAGIC_TREE.to_le_bytes() { ext_root_init(&mut i); }
+        let unit = (self.bs / 512) as i64;
+        let (exts, tree) = self.ext_list(&i)?;
+        let mut out: Vec<Ext> = Vec::with_capacity(exts.len() + 8);
+        let (mut l, mut old) = (first, exts.into_iter().peekable());
+        while l < end {
+            // (what is there already, up to the next gap)
+            if let Some(e) = old.next_if(|e| e.l <= l) { l = l.max(e.l + e.len); out.push(e); continue; }
+            let most = old.peek().map_or(end, |e| e.l.min(end)) - l;
+            let (p, n) = self.alloc_run(goal, most.min(32767))?;
+            i.add_blocks512(unit * n as i64);
+            goal = p + n;
+            match out.last_mut() {
+                Some(e) if e.un && e.l + e.len == l && e.p + e.len == p && e.len + n <= 32767 => e.len += n,
+                _ => out.push(Ext { l, len: n, p, un: true }),
+            }
+            l += n;
+        }
+        out.extend(old);
+        self.ext_store(num, &mut i, out, &tree, goal)?;
+        self.write_inode(num, &i)
+    }
 
     /// Holes where the blocks `ls` (in order) of a file with extents were.
     fn punch(&mut self, num: u32, ino: &mut Inode, ls: &[u32]) -> R<()> {

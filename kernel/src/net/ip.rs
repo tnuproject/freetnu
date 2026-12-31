@@ -78,6 +78,26 @@ pub fn output(n: &mut NetState, src: Option<[u8; 4]>, dst: [u8; 4], proto: u8, p
     send(n, k.oif, hop, k.d, k.ct)
 }
 
+/// A packet whose header a program made (IP_HDRINCL): the length, the sum, and
+/// what it left empty of source and number are the kernel's.
+pub fn output_whole(n: &mut NetState, dst: [u8; 4], mut pkt: Vec<u8>, hl: usize, ifindex: u32) -> Result<(), i64> {
+    if pkt.len() > 65535 { return Err(EMSGSIZE); }
+    let (idx, hop) = route(n, &dst, ifindex)?;
+    if pkt.len() > n.ifp(idx).map_or(1500, |i| i.mtu) { return Err(EMSGSIZE); }
+    let len = pkt.len() as u16;
+    pkt[2..4].copy_from_slice(&len.to_be_bytes());
+    if pkt[4..6] == [0, 0] { n.ip_id = n.ip_id.wrapping_add(1); pkt[4..6].copy_from_slice(&n.ip_id.to_be_bytes()); }
+    if pkt[12..16] == [0; 4] { let s = source_for(n, &dst, ifindex).unwrap_or([0; 4]); pkt[12..16].copy_from_slice(&s); }
+    pkt[10..12].copy_from_slice(&[0, 0]);
+    let c = checksum(&pkt[..hl]);
+    pkt[10..12].copy_from_slice(&c.to_be_bytes());
+    if !ct::active(n) { return send(n, idx, hop, pkt, None); }
+    let mut k = Pkt::new(pkt, 0, None);
+    k.oif = idx;
+    if !ct::run(n, ct::OUT, &mut k) || !ct::run(n, ct::POST, &mut k) { return Err(EPERM); }
+    send(n, k.oif, hop, k.d, k.ct)
+}
+
 /// A whole packet on its way out, in pieces if it has to be.
 fn send(n: &mut NetState, idx: u32, nexthop: [u8; 4], pkt: Vec<u8>, seen: Option<Seen>) -> Result<(), i64> {
     let Some((mtu, kind)) = n.ifp(idx).map(|i| (i.mtu, i.kind)) else { return Err(ENETUNREACH) };
@@ -138,7 +158,7 @@ pub fn refuse(n: &mut NetState, idx: u32, p: &[u8], ty: u8, code: u8, mtu: u16) 
     let own = if n.is_local(&IpAddr::V4(dst)) { dst } else { match n.ifp(idx).and_then(|i| i.primary4()).or_else(|| source_for(n, &to, 0)) { Some(a) => a, None => return } };
     let mut m = alloc::vec![ty, code, 0, 0, 0, 0];
     m.extend_from_slice(&mtu.to_be_bytes());
-    m.extend_from_slice(&p[..(hl + 8).min(p.len())]);
+    m.extend_from_slice(&p[..p.len().min(548)]);
     let c = checksum(&m);
     m[2..4].copy_from_slice(&c.to_be_bytes());
     n.stats.icmp_out += 1;
@@ -228,7 +248,7 @@ fn icmp_input(n: &mut NetState, idx: u32, src: &[u8; 4], dst: &[u8; 4], m: &[u8]
             let _ = output(n, Some(*dst), *src, PROTO_ICMP, &r, OutOpts::default());
         }
         0 => super::socket::ping_input(n, idx, &IpAddr::V4(*src), &IpAddr::V4(*dst), iph[8], u16::from_be_bytes([m[4], m[5]]), m),
-        3 | 11 => {
+        3 | 11 | 12 => {
             // error about a packet we sent: inner IP header + 8 bytes
             if m.len() < 8 + 20 + 8 { return; }
             let inner = &m[8..];
@@ -239,9 +259,7 @@ fn icmp_input(n: &mut NetState, idx: u32, src: &[u8; 4], dst: &[u8; 4], m: &[u8]
             let idst: [u8; 4] = inner[16..20].try_into().unwrap();
             let sport = u16::from_be_bytes([inner[ihl], inner[ihl + 1]]);
             let dport = u16::from_be_bytes([inner[ihl + 2], inner[ihl + 3]]);
-            let err = match (m[0], m[1]) { (3, 3) | (3, 2) => -111, (3, 4) => EMSGSIZE, (3, _) => EHOSTUNREACH, _ => -110 };
-            super::socket::icmp_error(n, iproto, &IpAddr::V4(isrc), &IpAddr::V4(idst), sport, dport, err, m[0] == 3 && (m[1] == 2 || m[1] == 3));
-            super::socket::ping_error(n, &IpAddr::V4(*src), m);
+            super::errq::input(n, &super::errq::Icmp { who: IpAddr::V4(*src), ty: m[0], code: m[1], info: u16::from_be_bytes([m[6], m[7]]) as u32, ttl: iph[8], idx, proto: iproto, src: IpAddr::V4(isrc), dst: IpAddr::V4(idst), inner, head: ihl });
         }
         _ => {}
     }
@@ -254,7 +272,9 @@ pub fn port_unreachable(n: &mut NetState, orig: &[u8]) {
     let dst: [u8; 4] = orig[16..20].try_into().unwrap();
     if dst[0] & 0xf0 == 0xe0 || dst == [255; 4] || !n.icmp_allowed() { return; }
     let hl = ((orig[0] & 0xf) as usize) * 4;
-    let take = (hl + 8).min(orig.len());
+    // (as much of it as fits in what every host takes, as RFC 1812 wants)
+    let take = orig.len().min(548);
+    let _ = hl;
     let mut m = alloc::vec![3u8, 3, 0, 0, 0, 0, 0, 0];
     m.extend_from_slice(&orig[..take]);
     let c = checksum(&m);
