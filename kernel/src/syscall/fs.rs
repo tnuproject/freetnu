@@ -371,7 +371,7 @@ fn sys_statx(dirfd: i64, p: u64, flags: u32, mask: u32, out: u64) -> i64 {
     long(36, if once { mnt.id + mount::UNIQUE } else { mnt.id });
     if node.is_some_and(|n| Arc::ptr_eq(&n, &mnt.node)) { x[2] |= 0x2000; } // STATX_ATTR_MOUNT_ROOT
     // (compressed 4, fixed 0x10, only added to 0x20, not dumped 0x40, enciphered 0x800)
-    x[2] |= fl & 0x70;
+    x[2] |= fl & 0x74;
     x[14] = 0x2000 | if keeps { 0x874 } else { 0 };
     x[0] = 0x7ff | if once { 0x4000 } else { 0x1000 } | if made != 0 { 0x800 } else { 0 }; x[1] = s.blksize as u32; x[4] = s.nlink as u32; x[5] = s.uid; x[6] = s.gid; x[7] = s.mode;
     x[32..34].copy_from_slice(&two(s.rdev)); x[34..36].copy_from_slice(&two(s.dev));
@@ -390,8 +390,11 @@ fn direct(n: &Arc<Node>) -> Option<u32> {
 pub(super) fn space_of_dev(dev: u64) -> Option<(u64, u64)> {
     let view = proc::with_current(|p| p.view.clone());
     for r in crate::fs::mount::rows(view.as_deref()) {
-        let Ok(n) = resolve_at(AT_FDCWD, &r.point, true).and_then(|a| a.node()) else { continue };
-        if stat_node(&n).dev != dev { continue; }
+        let Ok(at) = resolve_at(AT_FDCWD, &r.point, true) else { continue };
+        let Ok(n) = at.node() else { continue };
+        let mut s = stat_node(&n);
+        if let Some(m) = at.mnt() { s.on(m); }
+        if s.dev != dev { continue; }
         let (vol, on_disk) = { let g = n.inner.lock(); (g.vol, g.on_disk) };
         if vol != 0 { if let Some((_, bs, _, free, _, left)) = crate::fs::volume::statfs(vol) { return Some((free as u64 * bs as u64 / 1024, left as u64)); } }
         else if on_disk { if let Some(s) = crate::fs::diskroot::statfs() { return Some((s.free as u64 * s.bs as u64 / 1024, s.free_inodes as u64)); } }
