@@ -289,7 +289,7 @@ fn descriptors(n: u64) -> u32 {
         // readahead, f*xattr, getdents64, fadvise64, epoll_wait
         | 187 | 190 | 193 | 196 | 199 | 217 | 221 | 232
         // mq_*, inotify, the *at family
-        | 241..=245 | 254 | 255 | 257..=263 | 267..=269 | 280 | 281 | 285..=289
+        | 242..=245 | 254 | 255 | 257..=263 | 267..=269 | 280 | 281 | 285..=289
         // vmsplice, sync_file_range, preadv, pwritev, accept4..., syncfs, setns
         | 277 | 278 | 295 | 296 | 299 | 300 | 301 | 303 | 306..=308
         // execveat, preadv2, pwritev2, statx, pidfd_send_signal, close_range, openat2...

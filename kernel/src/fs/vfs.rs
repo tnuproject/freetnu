@@ -601,6 +601,7 @@ pub fn create_in(dir: &Arc<Node>, name: &str, kind: Kind, mode: u32, uid: u32, g
     if name.len() > 255 { return Err(-36); }
     if let Some(r) = crate::cgroup::make(dir, name, &kind, uid, gid) { return r; }
     if let Some(r) = crate::drivers::efi::make(dir, name, &kind) { return r; }
+    if let Some(r) = crate::syscall::mq::make(dir, name, &kind, mode, uid, gid) { return r; }
     if super::fuse::holds(dir) { return super::fuse::create(dir, name, kind, mode).inspect(|n| crate::fs::anonfd::notify(dir.ino, name, crate::fs::anonfd::IN_CREATE | if n.is_dir() { crate::fs::anonfd::IN_ISDIR } else { 0 })); }
     ensure_dir(dir);
     let kind = match kind {
@@ -909,6 +910,7 @@ pub fn access(node: &Node, uid: u32, gid: u32, want: u32) -> bool {
     // only what the mode denies needs a capability
     let (ouid, ogid, attr) = { let g = node.inner.lock(); (g.uid, g.gid, match g.kind { Kind::Dev(Device::Attr(i)) => Some(i), _ => None }) };
     if want & 1 == 0 && attr.is_some_and(crate::sysctl::of_network) && crate::syscall::net_admin() { return true; }
+    if want & 1 == 0 && attr.is_some_and(crate::sysctl::of_names) && crate::syscall::process::may_name() { return true; }
     // (the kernel's own work at boot has no task)
     let over = if crate::proc::current_pid() == 0 { uid == 0 } else {
         // (to read everything and search every directory there is another one)

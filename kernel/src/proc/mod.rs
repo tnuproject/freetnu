@@ -1025,7 +1025,7 @@ pub fn block_over(b: &Block) -> bool {
     match b {
         Block::Tty(n) => crate::tty::has_input(*n as usize),
         Block::PipeRead(pp) => { let g = pp.lock(); !g.buf.is_empty() || g.writers == 0 }
-        Block::PipeWrite(pp) => { let g = pp.lock(); g.buf.len() < crate::fs::file::PIPE_CAP || g.readers == 0 }
+        Block::PipeWrite(pp) => { let g = pp.lock(); g.buf.len() < g.cap || g.readers == 0 }
         Block::Fifo(pp, side, seen) => pp.lock().opened[*side] != *seen,
         Block::Until(t) => over(*t),
         Block::Files(fs, dl) => over(*dl) || fs.iter().any(|(f, ev)| crate::fs::file::poll(f) & (if *ev & crate::fs::file::POLL_EXACT != 0 { *ev & !crate::fs::file::POLL_EXACT } else { *ev | 0x18 }) != 0),

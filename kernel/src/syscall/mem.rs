@@ -10,6 +10,8 @@ const MAP_ANON: u64 = 0x20;
 const MAP_POPULATE: u64 = 0x8000;
 const MAP_32BIT: u64 = 0x40;
 const MAP_FIXED_NOREPLACE: u64 = 0x100000;
+const MAP_NORESERVE: u64 = 0x4000;
+const MAP_LOCKED: u64 = 0x2000;
 
 pub fn dispatch(_tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 {
     match n {
@@ -20,7 +22,7 @@ pub fn dispatch(_tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: 
         25 => sys_mremap(a, b, c, d, e),
         26 => sys_msync(a, b, c as u32 as u64),
         28 => sys_madvise(a, b, c as i32),
-        149..=152 => sys_mlock(n, a, b),
+        149..=152 => sys_mlock(n, a, b, 0),
         27 => { // mincore: ENOMEM for any page outside a mapping (Mesa and
             // others use it to tell pointers from small integers), else resident
             if a & 0xfff != 0 { return EINVAL; }
@@ -54,8 +56,32 @@ fn in_pieces(start: u64, end: u64, pages: u64, mut one: impl FnMut(u64, u64) -> 
 
 /// Mappings one program can have (vm.max_map_count), as distributions of Linux
 /// set it today: what the kernel keeps of each is memory too.
-pub const MOST_MAPS: usize = 1 << 20;
-fn too_many(sp: &crate::mm::paging::AddressSpace) -> bool { sp.vmas.lock().len() >= MOST_MAPS }
+fn too_many(sp: &crate::mm::paging::AddressSpace) -> bool { sp.vmas.lock().len() as i64 >= crate::sysctl::knobs::MAX_MAPS.get() }
+
+/// What all programs together may count on (vm.overcommit_memory 2), in bytes.
+pub fn commit_limit() -> u64 {
+    use crate::sysctl::knobs::{OVERCOMMIT_KBYTES, OVERCOMMIT_RATIO};
+    let k = OVERCOMMIT_KBYTES.get() as u64;
+    let ram = crate::mm::pmm::stats().0 * 4096;
+    (if k != 0 { k.saturating_mul(1024) } else { ram / 100 * OVERCOMMIT_RATIO.get() as u64 }) + crate::mm::swap::stats().0 * 4096
+}
+/// Is it memory that has to come from somewhere when it is written?
+fn counts(m: &Vma) -> bool { m.prot & PROT_WRITE != 0 && !matches!(m.backing, Backing::Phys { .. } | Backing::Shm { shared: true, .. } | Backing::Dev { .. }) }
+/// What they count on now.
+pub fn committed() -> u64 {
+    let mut seen = Vec::new();
+    for p in proc::PROCS.lock().values() { if let Some(s) = &p.space { if !seen.iter().any(|x| alloc::sync::Arc::ptr_eq(x, s)) { seen.push(s.clone()); } } }
+    seen.iter().map(|s| s.vmas.lock().iter().filter(|m| counts(m)).map(|m| m.end - m.start).sum::<u64>()).sum()
+}
+/// May `more` bytes be promised (vm.overcommit_memory)?
+pub fn promised(more: u64) -> bool {
+    match crate::sysctl::knobs::OVERCOMMIT.get() {
+        1 => true,
+        // never what could not be there with nothing else
+        0 => more <= (crate::mm::pmm::stats().0 + crate::mm::swap::stats().0) * 4096,
+        _ => committed().saturating_add(more) <= commit_limit(),
+    }
+}
 
 fn space() -> Result<alloc::sync::Arc<crate::mm::paging::AddressSpace>, i64> { proc::current_space().ok_or(ENOMEM) }
 
@@ -167,6 +193,13 @@ pub(super) fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off:
             _ => return -19,
         }
     };
+    if prot & PROT_WRITE != 0 && matches!(backing, Backing::Anon | Backing::File { .. } | Backing::Shm { shared: false, .. }) && (flags & MAP_NORESERVE == 0 || crate::sysctl::knobs::OVERCOMMIT.get() == 2) && !promised(len) { return ENOMEM; }
+    let lock = flags & MAP_LOCKED != 0 || sp.lock_new.load(core::sync::atomic::Ordering::Relaxed);
+    if lock {
+        let (most, free) = may_lock();
+        if !free && most == 0 && flags & MAP_LOCKED != 0 { return EPERM; }
+        if !free && sp.locked_bytes(0, u64::MAX) + len > most { return EAGAIN; }
+    }
     let fixed = flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0;
     let start = if fixed {
         if addr & 0xfff != 0 || addr < 0x1000 || !user_range(addr, len) { return EINVAL; }
@@ -184,9 +217,10 @@ pub(super) fn sys_mmap(addr: u64, len: u64, prot: u32, flags: u64, fd: i64, off:
         match sp.find_free(len) { Some(a) => a, None => return ENOMEM }
     };
     sp.add_vma(Vma { start, end: start + len, prot, backing, name });
-    if flags & MAP_POPULATE != 0 && prot != 0 {
+    if lock { sp.lock(start, start + len, true); }
+    if (lock || flags & MAP_POPULATE != 0) && prot != 0 {
         let mut p = start;
-        while p < start + len.min(64 << 20) { sp.fault(p, prot & PROT_WRITE != 0); p += 0x1000; }
+        while p < start + if lock { len } else { len.min(64 << 20) } { if !sp.fault(p, prot & PROT_WRITE != 0) && lock { break; } p += 0x1000; }
     }
     start as i64
 }
@@ -238,25 +272,47 @@ pub(super) fn covered(sp: &crate::mm::paging::AddressSpace, start: u64, end: u64
     at >= end
 }
 
-/// mlock, munlock, mlockall, munlockall: what does not go to swap.
-pub fn sys_mlock(n: u64, a: u64, len: u64) -> i64 {
+/// What may still be locked: RLIMIT_MEMLOCK, and whether it does not count.
+fn may_lock() -> (u64, bool) { proc::with_current(|p| (p.limits[8].0, p.capable(CAP_IPC_LOCK))) }
+const CAP_IPC_LOCK: u32 = 14;
+
+/// Bring [from, to) into memory, as far as it can be had.
+fn populate(sp: &crate::mm::paging::AddressSpace, from: u64, to: u64) {
+    let parts: Vec<(u64, u64, bool)> = sp.vmas.lock().over(from, to).filter(|m| m.prot & 7 != 0).map(|m| (m.start.max(from), m.end.min(to), m.prot & PROT_WRITE != 0 && !matches!(m.backing, Backing::Shm { shared: true, .. }))).collect();
+    for (a, b, w) in parts { in_pieces(a, b, 256, |a, b| { for p in (a..b).step_by(0x1000) { if !sp.fault(p, w) { return Err(-14); } } Ok(()) }); }
+}
+
+/// mlock, munlock, mlockall, munlockall, mlock2: what does not go to swap.
+pub fn sys_mlock(n: u64, a: u64, len: u64, flags: u32) -> i64 {
     let sp = match space() { Ok(s) => s, Err(e) => return e };
-    let mut l = sp.locked.lock();
-    let (from, to) = (a & !0xfff, (a.saturating_add(len)).saturating_add(0xfff) & !0xfff);
+    let (most, free) = may_lock();
     match n {
-        151 => { l.clear(); l.push((0, u64::MAX)); }
-        152 => l.clear(),
-        _ if from >= to => {}
+        151 => { // MCL_CURRENT 1, MCL_FUTURE 2, MCL_ONFAULT 4
+            let f = a as u32;
+            if f == 0 || f & !7 != 0 || f == 4 { return EINVAL; }
+            if !free && most == 0 { return EPERM; }
+            let all: Vec<(u64, u64)> = sp.vmas.lock().iter().map(|m| (m.start, m.end)).collect();
+            if f & 1 != 0 && !free && all.iter().map(|r| r.1 - r.0).sum::<u64>() > most { return ENOMEM; }
+            sp.lock_new.store(f & 2 != 0, core::sync::atomic::Ordering::Relaxed);
+            if f & 1 != 0 {
+                for r in &all { sp.lock(r.0, r.1, true); }
+                if f & 4 == 0 { for r in all { populate(&sp, r.0, r.1); } }
+            }
+            0
+        }
+        152 => { sp.lock_new.store(false, core::sync::atomic::Ordering::Relaxed); sp.locked.lock().clear(); 0 }
         _ => {
-            let mut v: Vec<(u64, u64)> = l.iter().flat_map(|r| [(r.0, r.1.min(from)), (r.0.max(to), r.1)]).filter(|r| r.0 < r.1).collect();
-            if n == 149 { v.push((from, to)); }
-            // (touching neighbours become one, or many small locks would add up)
-            v.sort_unstable();
-            l.clear();
-            for r in v { match l.last_mut() { Some(p) if p.1 >= r.0 => p.1 = p.1.max(r.1), _ => l.push(r) } }
+            if n == 149 && !free && most == 0 { return EPERM; }
+            let from = a & !0xfff;
+            let Some(to) = page_len(len.saturating_add(a & 0xfff)).and_then(|l| from.checked_add(l)) else { return EINVAL };
+            if from == to { return 0; }
+            if n == 149 && !free && sp.locked_bytes(0, u64::MAX) - sp.locked_bytes(from, to) + (to - from) > most { return ENOMEM; }
+            if !user_range(from, to - from) || !covered(&sp, from, to) { return ENOMEM; }
+            sp.lock(from, to, n == 149);
+            if n == 149 && flags & 1 == 0 { populate(&sp, from, to); } // MLOCK_ONFAULT
+            0
         }
     }
-    0
 }
 
 fn sys_madvise(addr: u64, len: u64, advice: i32) -> i64 { match space() { Ok(sp) => advise(&sp, addr, len, advice), Err(e) => e } }

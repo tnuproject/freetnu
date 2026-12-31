@@ -33,7 +33,6 @@ pub fn init() {
     let _ = vfs::create("/proc/sysvipc/msg", Kind::Proc(ProcFile::SysvMsg), 0o444, 0, 0);
     let _ = vfs::create("/proc/locks", Kind::Proc(ProcFile::Locks), 0o444, 0, 0);
     let _ = vfs::mkdir_p("/proc/sys/fs/mqueue", 0o555, 0, 0);
-    for (n, v) in [("queues_max", "256\n"), ("msg_max", "10\n"), ("msgsize_max", "8192\n"), ("msg_default", "10\n"), ("msgsize_default", "8192\n")] { let _ = vfs::write_file(&format!("/proc/sys/fs/mqueue/{}", n), v.as_bytes(), 0o444); }
     let _ = vfs::mkdir_p("/proc/sys/kernel", 0o555, 0, 0);
     let _ = vfs::write_file("/proc/sys/kernel/ostype", b"FreeTNU\n", 0o444);
     let _ = vfs::create("/proc/sys/kernel/osrelease", Kind::Proc(ProcFile::Release), 0o444, 0, 0);
@@ -43,20 +42,23 @@ pub fn init() {
     let _ = vfs::write_file("/proc/sys/kernel/overflowgid", b"65534\n", 0o444);
     let _ = vfs::write_file("/proc/sys/kernel/cap_last_cap", b"40\n", 0o444);
     let _ = vfs::mkdir_p("/proc/sys/fs", 0o555, 0, 0);
-    let _ = vfs::write_file("/proc/sys/fs/nr_open", format!("{}\n", crate::proc::MAX_FDS).as_bytes(), 0o444);
+    let _ = vfs::write_file("/proc/sys/kernel/ngroups_max", b"65536\n", 0o444);
+    let _ = vfs::write_file("/proc/sys/kernel/version", format!("{}\n", crate::BUILD).as_bytes(), 0o444);
+    let _ = vfs::write_file("/proc/sys/fs/aio-nr", b"0\n", 0o444);
+    let _ = vfs::write_file("/proc/sys/fs/overflowuid", b"65534\n", 0o444);
+    let _ = vfs::write_file("/proc/sys/fs/overflowgid", b"65534\n", 0o444);
+    let _ = vfs::mkdir_p("/proc/sys/kernel/seccomp", 0o555, 0, 0);
+    let _ = vfs::write_file("/proc/sys/kernel/seccomp/actions_avail", b"kill_process kill_thread trap errno user_notif trace log allow\n", 0o444);
+    let _ = vfs::mkdir_p("/proc/sys/net/ipv4", 0o555, 0, 0);
+    let _ = vfs::write_file("/proc/sys/net/ipv4/tcp_available_congestion_control", b"reno\n", 0o444);
+    let _ = vfs::write_file("/proc/sys/net/ipv4/tcp_congestion_control", b"reno\n", 0o444);
     let _ = vfs::write_file("/proc/sys/fs/file-max", b"9223372036854775807\n", 0o444);
-    let _ = vfs::write_file("/proc/sys/kernel/unprivileged_userns_clone", b"1\n", 0o444);
     let _ = vfs::mkdir_p("/proc/sys/user", 0o555, 0, 0);
-    let _ = vfs::write_file("/proc/sys/user/max_user_namespaces", b"15000\n", 0o444);
-    let _ = vfs::write_file("/proc/sys/user/max_mnt_namespaces", b"15000\n", 0o444);
     let _ = vfs::mkdir_p("/proc/sys/vm", 0o555, 0, 0);
-    let _ = vfs::write_file("/proc/sys/vm/overcommit_memory", b"0\n", 0o444);
-    let _ = vfs::write_file("/proc/sys/vm/max_map_count", format!("{}\n", crate::syscall::mem::MOST_MAPS).as_bytes(), 0o444);
     let _ = vfs::create("/proc/sys/vm/drop_caches", Kind::Proc(ProcFile::DropCaches), 0o200, 0, 0);
     let _ = vfs::mkdir_p("/proc/sys/debug", 0o555, 0, 0);
     let _ = vfs::create("/proc/sys/debug/exception-trace", Kind::Proc(ProcFile::FaultTrace), 0o644, 0, 0);
     let _ = vfs::mkdir_p("/proc/sys/fs/inotify", 0o555, 0, 0);
-    for (n, v) in [("max_user_watches", "524288\n"), ("max_user_instances", "1024\n"), ("max_queued_events", "16384\n")] { let _ = vfs::write_file(&format!("/proc/sys/fs/inotify/{}", n), v.as_bytes(), 0o444); }
     let _ = vfs::mkdir_p("/proc/sys/net/ipv4", 0o555, 0, 0);
     for (i, d) in ["/proc/sys/net/ipv4/conf", "/proc/sys/net/ipv6/conf"].iter().enumerate() { if let Ok(n) = vfs::mkdir_p(d, 0o555, 0, 0) { CONF[i].store(n.ino, core::sync::atomic::Ordering::Relaxed); } }
     if let Ok(n) = vfs::lookup("/proc", true) { vfs::PROC_ROOT_INO.store(n.ino, core::sync::atomic::Ordering::Relaxed); }
@@ -327,6 +329,7 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
             let _ = writeln!(s, "Cached:       {:>10} kB", cached / 1024);
             let _ = writeln!(s, "Dirty:        {:>10} kB", dirty / 1024);
             let _ = writeln!(s, "SwapCached:   {:>10} kB\nSwapTotal:    {:>10} kB\nSwapFree:     {:>10} kB\nShmem:        {:>10} kB\nSReclaimable: {:>10} kB", 0, crate::mm::swap::stats().0 * 4, (crate::mm::swap::stats().0.saturating_sub(crate::mm::swap::stats().1)) * 4, 0, 0);
+            let _ = writeln!(s, "CommitLimit:  {:>10} kB\nCommitted_AS: {:>10} kB", crate::syscall::mem::commit_limit() / 1024, crate::syscall::mem::committed() / 1024);
             let _ = writeln!(s, "KernelHeap:   {:>10} kB", hs / 1024);
             let _ = writeln!(s, "KernelHeapUsed:{:>9} kB", hu / 1024);
         }
@@ -491,7 +494,8 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
                             mapping(&mut s, v, &pr.exe);
                             let _ = writeln!(s, "Size: {:>18} kB\nKernelPageSize: {:>8} kB\nMMUPageSize: {:>11} kB", (v.end - v.start) / 1024, 4, 4);
                             in_memory(&mut s, &u);
-                            let _ = writeln!(s, "THPeligible: {:>11}\nVmFlags:{}{}{}{}", 0, if v.prot & 1 != 0 { " rd" } else { "" }, if v.prot & 2 != 0 { " wr" } else { "" }, if v.prot & 4 != 0 { " ex" } else { "" }, " mr mw me");
+                            let locked = sp.locked_bytes(v.start, v.end);
+                            let _ = writeln!(s, "Locked: {:>16} kB\nTHPeligible: {:>11}\nVmFlags:{}{}{}{}{}", if locked == 0 { 0 } else { u.parts / 1024 }, 0, if v.prot & 1 != 0 { " rd" } else { "" }, if v.prot & 2 != 0 { " wr" } else { "" }, if v.prot & 4 != 0 { " ex" } else { "" }, " mr mw me", if locked != 0 { " lo" } else { "" });
                         }
                         if all {
                             let _ = writeln!(s, "{:012x}-{:012x} ---p 00000000 00:00 0          [rollup]", from, to);
@@ -537,6 +541,22 @@ fn view_of(pid: u32) -> Option<Option<alloc::sync::Arc<super::mount::View>>> {
     crate::proc::PROCS.lock().get(&pid).filter(|p| !matches!(p.state, crate::proc::State::Zombie(_))).map(|p| p.view.clone())
 }
 
+/// The lines about memory in /proc/PID/status.
+fn memory(s: &mut String, sp: &crate::mm::paging::AddressSpace, exe: &str) {
+    let (mut size, mut data, mut stack, mut code, mut libs) = (0, 0, 0, 0, 0);
+    for m in sp.vmas.lock().iter() {
+        let n = (m.end - m.start) / 1024;
+        size += n;
+        let own = crate::mm::paging::map_name(&m.backing).is_none_or(|f| f == exe);
+        if m.name == "stack" { stack += n; } else if m.prot & 4 != 0 { if own { code += n; } else { libs += n; } } else if m.prot & 2 != 0 && !matches!(m.backing, crate::mm::paging::Backing::Shm { shared: true, .. }) { data += n; }
+    }
+    let peak = sp.size_peak.fetch_max(size, core::sync::atomic::Ordering::Relaxed).max(size);
+    let (rss, swapped) = sp.pages();
+    for (name, kb) in [("VmPeak", peak), ("VmSize", size), ("VmLck", sp.locked_bytes(0, u64::MAX) / 1024), ("VmPin", 0), ("VmHWM", sp.rss_peak() * 4), ("VmRSS", rss * 4), ("VmData", data), ("VmStk", stack), ("VmExe", code), ("VmLib", libs), ("VmPTE", rss * 8 / 1024 + 12), ("VmSwap", swapped * 4)] {
+        let _ = writeln!(s, "{}:\t{:>8} kB", name, kb);
+    }
+}
+
 fn pid_status(pid: u32, me: &crate::proc::ns::PidNsRef, s: &mut String) {
     let procs = crate::proc::PROCS.lock();
     let Some(p) = procs.get(&pid) else { return };
@@ -557,8 +577,10 @@ fn pid_status(pid: u32, me: &crate::proc::ns::PidNsRef, s: &mut String) {
     s.push_str("\nGroups:\t");
     for g in &p.groups { let _ = write!(s, "{} ", id(*g, true)); }
     let set = |handler: fn(u64) -> bool| (1..65).filter(|&i| handler(p.sig.actions[i].handler)).fold(0u64, |m, i| m | 1 << (i - 1));
-    let _ = write!(s, "\nVmSize:\t{} kB\nVmRSS:\t{} kB\nThreads:\t{}\nSigPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{:016x}\nSigCgt:\t{:016x}\n",
-        vsize(p) / 1024, p.mem_kb(), threads, p.sig.pending, p.sig.mask, set(|h| h == 1), set(|h| h > 1));
+    s.push('\n');
+    if let Some(sp) = &p.space { memory(s, sp, &p.exe); }
+    let _ = write!(s, "Threads:\t{}\nSigPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{:016x}\nSigCgt:\t{:016x}\n",
+        threads, p.sig.pending, p.sig.mask, set(|h| h == 1), set(|h| h > 1));
     let c = &p.cred;
     for (name, v) in [("CapInh", c.inh), ("CapPrm", c.perm), ("CapEff", c.eff), ("CapBnd", c.bset), ("CapAmb", c.amb)] { let _ = writeln!(s, "{}:\t{:016x}", name, v); }
     let cpus = crate::cgroup::cpus(p) & if crate::arch::smp::count() >= 64 { !0 } else { (1u64 << crate::arch::smp::count()) - 1 };

@@ -1,9 +1,11 @@
 //! Tunables under /proc/sys and the kernel profile that sets several of them
-//! at once. Every writable file here changes what the kernel does; the others
-//! (fs/procfs.rs creates them) refuse writes, also from root.
+//! at once. What can be written changes what the kernel does, but for the advice
+//! at the end of sysctl/knobs.rs; the others (fs/procfs.rs creates them) refuse
+//! writes, also from root.
 //!
 //! The files are `Device::Attr` nodes 2000-2099 (drivers/mod.rs hands reads
 //! and writes over), and so is /proc/net/filter (net/filter.rs).
+pub mod knobs;
 use crate::fs::vfs::{self, Device, Kind};
 use alloc::format;
 use alloc::string::String;
@@ -59,8 +61,19 @@ static VARS: [(&str, &Var, u64, u64); 10] = [
     ("kernel/randomize_va_space", &RANDOMIZE, 0, 2),
     ("kernel/io_uring_disabled", &IO_URING_DISABLED, 0, 2),
 ];
-/// Values that never change: 2010.. to 2089.
-const FIXED_ID: u16 = 2010;
+/// Values that never change: 2400.. to 2499.
+const FIXED_ID: u16 = 2400;
+const FIXED_END: u16 = 2500;
+/// The numbers of knobs.rs, its texts, and names of the caller's namespace.
+const KNOB_ID: u16 = 2200;
+const TEXT_ID: u16 = 2500;
+const HOST_ID: u16 = 2600;
+const DOMAIN_ID: u16 = 2601;
+const PRINTK_ID: u16 = 2602;
+const FILE_NR_ID: u16 = 2603;
+static TEXTS: spin::Mutex<Vec<String>> = spin::Mutex::new(Vec::new());
+/// Where a core goes (nowhere yet), as it was written.
+pub fn text(path: &str) -> String { knobs::TEXTS.iter().position(|t| t.0 == path).and_then(|i| TEXTS.lock().get(i).cloned()).unwrap_or_default() }
 static FIXED: spin::Mutex<Vec<String>> = spin::Mutex::new(Vec::new());
 const PROFILE_ID: u16 = 2090;
 const PORTS_ID: u16 = 2091;
@@ -107,7 +120,7 @@ fn fix(dir: &Arc<vfs::Node>, fixed: &mut Vec<String>) {
         if n.is_dir() { fix(n, fixed); continue; }
         let mut f = n.inner.lock();
         let text = match &f.kind { Kind::File(d) => String::from_utf8_lossy(d).into_owned(), _ => continue };
-        if FIXED_ID as usize + fixed.len() >= PROFILE_ID as usize { return; }
+        if FIXED_ID as usize + fixed.len() >= FIXED_END as usize { crate::klog!("sysctl: too many files that never change"); return; }
         f.kind = Kind::Dev(Device::Attr(FIXED_ID + fixed.len() as u16));
         fixed.push(text);
     }
@@ -136,6 +149,12 @@ pub fn init() {
         if vfs::create(path, Kind::Dev(Device::Attr(id)), mode, 0, 0).is_err() { crate::klog!("sysctl: cannot create {}", path); }
     };
     for (i, v) in VARS.iter().enumerate() { file(&format!("/proc/sys/{}", v.0), 2000 + i as u16, 0o644); }
+    let knob = |path: &str, id: u16| { let path = format!("/proc/sys/{}", path); if let Some((d, _)) = path.rsplit_once('/') { let _ = vfs::mkdir_p(d, 0o555, 0, 0); } file(&path, id, 0o644); };
+    knobs::MIN_FREE.set((ram() >> 20).clamp(16, 1024) as i64 * 64);
+    for (i, k) in knobs::ALL.iter().enumerate() { knob(k.path, KNOB_ID + i as u16); }
+    for (i, t) in knobs::TEXTS.iter().enumerate() { TEXTS.lock().push(String::from(t.1)); knob(t.0, TEXT_ID + i as u16); }
+    knob("kernel/hostname", HOST_ID); knob("kernel/domainname", DOMAIN_ID); knob("kernel/printk", PRINTK_ID);
+    file("/proc/sys/fs/file-nr", FILE_NR_ID, 0o444);
     file("/proc/sys/kernel/profile", PROFILE_ID, 0o644);
     file("/proc/sys/kernel/splash", 2101, 0o644);
     file("/proc/sys/kernel/careful", 2105, 0o644);
@@ -171,26 +190,51 @@ pub fn attr_read(id: u16) -> String {
         CONN_MAX_ID => format!("{}\n", crate::net::ct::MAX.load(Ordering::Relaxed)),
         FORWARD_ID => format!("{}\n", crate::net::conf::read(crate::net::conf::id(false, 0, crate::net::conf::ALL)).unwrap_or(0)),
         KTEST_ID => crate::kthread_test::read(),
-        FIXED_ID..PROFILE_ID => FIXED.lock().get((id - FIXED_ID) as usize).cloned().unwrap_or_default(),
+        FIXED_ID..FIXED_END => FIXED.lock().get((id - FIXED_ID) as usize).cloned().unwrap_or_default(),
+        KNOB_ID..FIXED_ID => knobs::ALL.get((id - KNOB_ID) as usize).map(|k| format!("{}\n", k.get())).unwrap_or_default(),
+        HOST_ID | DOMAIN_ID => format!("{}\n", { let s = crate::syscall::process::name_of(id == DOMAIN_ID); if s.is_empty() { String::from("(none)") } else { s } }),
+        PRINTK_ID => { let q = crate::log::QUIET.load(Ordering::Relaxed); format!("{}\t4\t1\t7\n", if q { 1 } else { crate::log::LEVEL.load(Ordering::Relaxed) }) }
+        FILE_NR_ID => format!("{}\t0\t9223372036854775807\n", crate::fs::file::OPEN.load(Ordering::Relaxed)),
+        TEXT_ID..HOST_ID => TEXTS.lock().get((id - TEXT_ID) as usize).map(|s| format!("{}\n", s)).unwrap_or_default(),
         _ => VARS.get((id - 2000) as usize).map(|v| format!("{}\n", v.1.get())).unwrap_or_default(),
     }
 }
 
+/// Decimal, or as C writes hexadecimal and octal.
+fn number(s: &str) -> Option<i64> {
+    let (neg, d) = match s.strip_prefix('-') { Some(d) => (true, d), None => (false, s) };
+    let v = if let Some(h) = d.strip_prefix("0x") { i64::from_str_radix(h, 16) } else if d.len() > 1 && d.starts_with('0') { i64::from_str_radix(d, 8) } else { d.parse() }.ok()?;
+    if s.contains('+') { None } else { Some(if neg { -v } else { v }) }
+}
+
 /// Settings each network namespace has of its own: who runs it may change them.
 pub fn of_network(id: u16) -> bool { matches!(id, FORWARD_ID | PING_ID) }
+/// The same for the names of the machine.
+pub fn of_names(id: u16) -> bool { matches!(id, HOST_ID | DOMAIN_ID) }
 
 pub fn attr_write(id: u16, data: &[u8]) -> i64 {
     if id == FILTER_ID { return crate::net::filter::replace(data); }
     if id == NAT_ID { return crate::net::nat::replace(data); }
     if id == KTEST_ID { return crate::kthread_test::write(data); }
-    if (FIXED_ID..PROFILE_ID).contains(&id) { return EPERM; }
+    if (FIXED_ID..FIXED_END).contains(&id) || id == FILE_NR_ID { return EPERM; }
     let Ok(s) = core::str::from_utf8(data) else { return EINVAL };
-    let s = s.trim();
+    let s = s.trim_matches(|c: char| c.is_ascii_whitespace() || c == '\0');
     if of_network(id) && !crate::syscall::net_admin() { return EPERM; }
     let ok = match id {
         PROFILE_ID => set_profile(s),
         CONN_MAX_ID => match s.parse::<usize>() { Ok(v @ 64..=4_194_304) => { crate::net::ct::MAX.store(v, Ordering::Relaxed); true } _ => false },
         CONNS_ID | CONN_COUNT_ID => return EPERM,
+        KNOB_ID..FIXED_ID => match (knobs::ALL.get((id - KNOB_ID) as usize), number(s)) {
+            // (what is tainted stays so)
+            (Some(k), Some(v)) if v >= k.min && v <= k.max => { k.set(if core::ptr::eq(*k, &knobs::TAINTED) { k.get() | v } else { v }); true }
+            _ => false,
+        },
+        TEXT_ID..HOST_ID => { if s.len() > 255 { return EINVAL; } if let Some(t) = TEXTS.lock().get_mut((id - TEXT_ID) as usize) { *t = String::from(s); } true }
+        HOST_ID | DOMAIN_ID => { let r = crate::syscall::process::set_name(id == DOMAIN_ID, &s[..s.len().min(64)]); if r < 0 { return r; } true }
+        PRINTK_ID => match s.split_whitespace().next().and_then(number) {
+            Some(v @ 0..=15) => { crate::log::QUIET.store(v <= 1, Ordering::Relaxed); crate::log::LEVEL.store(v as u8, Ordering::Relaxed); true }
+            _ => false,
+        },
         FORWARD_ID => match s { "0" | "1" => { crate::net::with_mine(|n| crate::net::conf::set_forward(n, s == "1")); true } _ => false },
         PING_ID => {
             // (the wrong way round: nobody)

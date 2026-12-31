@@ -8,6 +8,8 @@ use spin::Mutex;
 const DMESG_CAP: usize = 128 * 1024;
 static DMESG: Mutex<VecDeque<u8>> = Mutex::new(VecDeque::new());
 pub static QUIET: AtomicBool = AtomicBool::new(false);
+/// What was asked for with `dmesg -n`; the messages here have no levels.
+pub static LEVEL: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(7);
 /// Bytes since the start, and how many of them were read with `unread`.
 static TOTAL: AtomicU64 = AtomicU64::new(0);
 static READ: AtomicU64 = AtomicU64::new(0);

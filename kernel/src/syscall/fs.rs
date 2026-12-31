@@ -189,7 +189,13 @@ pub fn stat_node(n: &Node) -> Stat {
     let kids: Option<Vec<Arc<Node>>> = match &n.inner.lock().kind { Kind::Dir(m) if m.len() <= 4096 => Some(m.values().cloned().collect()), _ => None };
     let subdirs = kids.map(|k| k.iter().filter(|c| c.type_bits() == vfs::S_IFDIR).count() as u64);
     let g = n.inner.lock();
-    if let Kind::Ns(d) = &g.kind { let d = d.clone(); drop(g); return stat_ns(&*d).unwrap_or_default(); }
+    if let Kind::Ns(d) = &g.kind { 
+        // (a message queue: what stat(2) says of it is its own)
+        let mine = Stat { ino: n.ino, dev: 26, nlink: 1, mode: vfs::S_IFREG | g.mode, uid: g.uid, gid: g.gid, size: 80, blksize: 4096, ..Default::default() };
+        let d = d.clone();
+        drop(g);
+        return stat_ns(&*d).unwrap_or(mine);
+    }
     // a directory: its name, its "." and the ".." of each directory in it
     // (Chromium counts threads by the links of /proc/self/task). Of a very
     // large one this is not counted: 1, "unknown", as btrfs says of all
@@ -412,7 +418,12 @@ pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, h
         if matches!(d, Device::Num(..)) { return -6; }
         node.inner.lock().kind = Kind::Dev(d);
     }
-    if flags & O_PATH == 0 { let ns = if let Kind::Ns(d) = &node.inner.lock().kind { Some(d.clone()) } else { None }; if let Some(d) = ns { return crate::fs::devfile::install(d, flags & file::O_CLOEXEC); } }
+    if flags & O_PATH == 0 { let ns = if let Kind::Ns(d) = &node.inner.lock().kind { Some(d.clone()) } else { None }; if let Some(d) = ns {
+        if d.mqueue().is_none() { return crate::fs::devfile::install(d, flags & file::O_CLOEXEC); }
+        let want = match flags & O_ACCMODE { O_RDONLY => 4, O_WRONLY => 2, _ => 6 };
+        if !created && !vfs::access(&node, uid, gid, want) { return EACCES; }
+        return crate::fs::devfile::install(d, flags & (O_ACCMODE | O_NONBLOCK | file::O_CLOEXEC));
+    } }
     let is_dir = node.is_dir();
     if flags & O_DIRECTORY != 0 && !is_dir { return ENOTDIR; }
     let acc = flags & O_ACCMODE;
@@ -854,8 +865,8 @@ pub fn sys_splice(tf: &mut TrapFrame, inp: u64, inoff: u64, out: u64, outoff: u6
         return 0;
     }
     if let Some(p) = &po { if p.lock().readers == 0 { return sigpipe(EPIPE); } }
-    let room = po.as_ref().map_or(usize::MAX, |p| file::PIPE_CAP.saturating_sub(p.lock().buf.len()));
-    let mut buf = vec![0u8; (len as usize).min(file::PIPE_CAP).min(room.max(1))];
+    let room = po.as_ref().map_or(usize::MAX, |p| { let g = p.lock(); g.cap.saturating_sub(g.buf.len()) });
+    let mut buf = vec![0u8; (len as usize).min(1 << 20).min(room.max(1))];
     let at = if inoff != 0 { match get::<i64>(inoff) { Ok(o) if o >= 0 => Some(o as u64), Ok(_) => return EINVAL, Err(e) => return e } } else { None };
     let to = if outoff != 0 { match get::<i64>(outoff) { Ok(o) if o >= 0 => Some(o as u64), Ok(_) => return EINVAL, Err(e) => return e } } else { None };
     if flags & 2 != 0 && pi.as_ref().is_some_and(|p| { let g = p.lock(); g.buf.is_empty() && g.writers > 0 }) { return EAGAIN; }
@@ -887,7 +898,7 @@ pub fn sys_tee(tf: &mut TrapFrame, inp: u64, out: u64, len: u64, flags: u32) -> 
     if data.is_empty() { return wait(tf, Block::PipeRead(pi)); }
     let mut g = po.lock();
     if g.readers == 0 { drop(g); return sigpipe(EPIPE); }
-    let n = data.len().min(file::PIPE_CAP.saturating_sub(g.buf.len()));
+    let n = data.len().min(g.cap.saturating_sub(g.buf.len()));
     if n == 0 { drop(g); return wait(tf, Block::PipeWrite(po)); }
     g.buf.extend(&data[..n]);
     n as i64
@@ -1076,10 +1087,10 @@ fn sys_pipe(out: u64, flags: u32) -> i64 {
 }
 
 fn sys_dup3(old: u64, new: u64, flags: u32, dup2: bool) -> i64 {
-    if flags & !O_CLOEXEC != 0 { return EINVAL; }
+    if flags & !O_CLOEXEC != 0 || old == new && !dup2 { return EINVAL; }
     let f = match get_fd_path(old) { Ok(f) => f, Err(e) => return e };
     if new as usize >= proc::with_current(|p| p.nofile.0) { return EBADF; }
-    if old == new { return if dup2 { new as i64 } else { EINVAL }; }
+    if old == new { return new as i64; }
     let files = proc::with_current(|p| p.files.clone());
     let prev = {
         let mut g = files.lock();
@@ -1110,7 +1121,19 @@ fn sys_fcntl(tf: &mut TrapFrame, fd: u64, cmd: u32, arg: u64) -> i64 {
         5 | 6 | 7 | 36 | 37 | 38 => super::lock::fcntl(tf, &f, cmd, arg),
         8 | 9 | 10 | 11 => 0,
         1024 | 1025 => 0, // F_SETLEASE/F_GETLEASE
-        1031 | 1032 => file::PIPE_CAP as i64,
+        1031 | 1032 => { // F_SETPIPE_SZ, F_GETPIPE_SZ
+            let (FileKind::PipeRead(p) | FileKind::PipeWrite(p) | FileKind::PipeBoth(p)) = f.lock().kind.clone() else { return EBADF };
+            let mut g = p.lock();
+            if cmd == 1031 {
+                let want = arg as u32 as usize;
+                if want == 0 || want > 1 << 31 { return EINVAL; }
+                let size = want.max(4096).next_power_of_two();
+                if size as i64 > crate::sysctl::knobs::PIPE_MAX.get() && size > g.cap && !capable(cred::CAP_SYS_RESOURCE) { return EPERM; }
+                if size < g.buf.len() { return EBUSY; }
+                g.cap = size;
+            }
+            g.cap as i64
+        }
         // F_ADD_SEALS, F_GET_SEALS: of memfds only
         1033 | 1034 => {
             let Some(n) = file::node_of(&f) else { return EINVAL };

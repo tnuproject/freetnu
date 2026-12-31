@@ -236,7 +236,6 @@ fn holders(e: u64, at: u64, me: usize, all: &[Arc<AddressSpace>], skip: Option<u
 fn scan(all: &[Arc<AddressSpace>], me: usize, skip: Option<usize>, va: &mut u64, want: usize) -> usize {
     let sp = &*all[me];
     let locked = sp.locked.lock().clone();
-    if locked.iter().any(|r| *r == (0, u64::MAX)) { *va = super::paging::USER_TOP; return 0; }
     let l4 = table(sp.pml4);
     let mut out = 0;
     let mut cleared = false;

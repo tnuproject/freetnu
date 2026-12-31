@@ -429,8 +429,13 @@ pub struct AddressSpace {
     /// the heap of brk(2): where it starts, where it ends. Of the address
     /// space, not of a task: every thread moves the same end
     pub brk: [AtomicU64; 2],
-    /// ranges that stay in memory (mlock); all of it: (0, u64::MAX)
+    /// ranges that stay in memory (mlock), in order; and does every new
+    /// mapping (mlockall)?
     pub locked: spin::Mutex<alloc::vec::Vec<(u64, u64)>>,
+    pub lock_new: core::sync::atomic::AtomicBool,
+    /// the most pages that were in memory at once, and the largest it was
+    rss_peak: AtomicU64,
+    pub size_peak: AtomicU64,
     /// ranges whose mappings can be neither taken away nor changed (mseal)
     pub sealed: spin::Mutex<alloc::vec::Vec<(u64, u64)>>,
     /// the LDT (modify_ldt): fixed size, so its address never changes
@@ -474,6 +479,9 @@ impl AddressSpace {
             mmap_top: AtomicU64::new(MMAP_TOP),
             brk: [AtomicU64::new(0), AtomicU64::new(0)],
             locked: spin::Mutex::new(alloc::vec::Vec::new()),
+            lock_new: core::sync::atomic::AtomicBool::new(false),
+            rss_peak: AtomicU64::new(0),
+            size_peak: AtomicU64::new(0),
             sealed: spin::Mutex::new(alloc::vec::Vec::new()),
             ldt: spin::Mutex::new(None),
             rss_pages: AtomicU64::new(0),
@@ -487,7 +495,8 @@ impl AddressSpace {
         let was_rss = is_rss(old);
         let now_rss = is_rss(new);
         if !was_rss && now_rss {
-            self.rss_pages.fetch_add(1, Ordering::Relaxed);
+            let n = self.rss_pages.fetch_add(1, Ordering::Relaxed) + 1;
+            if n > self.rss_peak.load(Ordering::Relaxed) { self.rss_peak.store(n, Ordering::Relaxed); }
         } else if was_rss && !now_rss {
             let _ = self.rss_pages.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(v.saturating_sub(1)));
         }
@@ -610,6 +619,7 @@ impl AddressSpace {
     /// the pages.
     pub fn munmap(&self, start: u64, end: u64) {
         self.vmas.lock().cut(start, end);
+        if !self.locked.lock().is_empty() { self.lock(start, end, false); }
         self.unmap_pages(start, end - start);
     }
 
@@ -977,10 +987,24 @@ impl AddressSpace {
     }
     /// Resident set size in pages.
     pub fn rss(&self) -> u64 { self.rss_pages.load(Ordering::Relaxed) }
+    /// The most there were.
+    pub fn rss_peak(&self) -> u64 { self.rss_peak.load(Ordering::Relaxed).max(self.rss()) }
 
-    /// Must the page at `va` stay in memory?
+    /// [from, to) stays in memory from now on, or no longer has to.
+    pub fn lock(&self, from: u64, to: u64, on: bool) {
+        let mut l = self.locked.lock();
+        let mut v: alloc::vec::Vec<(u64, u64)> = l.iter().flat_map(|r| [(r.0, r.1.min(from)), (r.0.max(to), r.1)]).filter(|r| r.0 < r.1).collect();
+        if on { v.push((from, to)); }
+        // (touching neighbours become one, or many small locks would add up)
+        v.sort_unstable();
+        l.clear();
+        for r in v { match l.last_mut() { Some(p) if p.1 >= r.0 => p.1 = p.1.max(r.1), _ => l.push(r) } }
+    }
+    pub fn locked_bytes(&self, from: u64, to: u64) -> u64 { self.locked.lock().iter().map(|r| r.1.min(to).saturating_sub(r.0.max(from))).sum() }
+
     /// Is part of [from, to) sealed?
     pub fn is_sealed(&self, from: u64, to: u64) -> bool { self.sealed.lock().iter().any(|r| r.0 < to && r.1 > from) }
+    /// Must the page at `va` stay in memory?
     pub fn is_locked(&self, va: u64) -> bool { self.locked.lock().iter().any(|r| va >= r.0 && va < r.1) }
 
     /// Processors forget what they know of this space.

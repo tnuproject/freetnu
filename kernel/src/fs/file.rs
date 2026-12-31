@@ -50,8 +50,10 @@ pub struct Pipe {
     pub opened: [u64; 2],
     /// uid, gid and mode of one without a name
     pub own: (u32, u32, u32),
+    /// how much it takes (F_SETPIPE_SZ)
+    pub cap: usize,
 }
-impl Pipe { pub fn new() -> Pipe { Pipe { buf: VecDeque::new(), readers: 0, writers: 0, opened: [0; 2], own: (0, 0, 0o600) } } }
+impl Pipe { pub fn new() -> Pipe { Pipe { buf: VecDeque::new(), readers: 0, writers: 0, opened: [0; 2], own: (0, 0, 0o600), cap: PIPE_CAP } } }
 
 pub type PipeRef = Arc<Mutex<Pipe>>;
 
@@ -125,8 +127,12 @@ impl OpenFile {
     }
 }
 
+/// Open files in the whole system (/proc/sys/fs/file-nr).
+pub static OPEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
 impl Drop for OpenFile {
     fn drop(&mut self) {
+        OPEN.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
         if let (Some(at), true) = (&self.at, self.writes()) { at.last().mnt.writers.fetch_sub(1, core::sync::atomic::Ordering::Relaxed); }
         // (it only named the pipe or the device, and is not counted there)
         if self.flags & O_PATH != 0 { return; }
@@ -160,6 +166,7 @@ impl Drop for OpenFile {
 }
 
 pub fn new_file(kind: FileKind, flags: u32, path: &str) -> FileRef {
+    OPEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path: String::from(path), at: None, mnt: None, dir: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None, of_space: alloc::sync::Weak::new(), fifo: None }))
 }
 
@@ -551,7 +558,7 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
             let mut pp = p.lock();
             if pp.readers == 0 { (Io::Done(-32), None) }
             else {
-                let space = PIPE_CAP.saturating_sub(pp.buf.len());
+                let space = pp.cap.saturating_sub(pp.buf.len());
                 if space == 0 { (would_block(flags, crate::proc::Block::PipeWrite(p.clone())), None) }
                 // A blocking write returns when all of it is written: once there
                 // is room it is taken whole (the buffer goes over its nominal
@@ -729,10 +736,10 @@ pub fn poll(f: &FileRef) -> u16 {
             if g.writers == 0 && !new { r |= POLLHUP | POLLIN; }
             r
         }
-        FileKind::PipeBoth(p) => { let g = p.lock(); if g.buf.is_empty() { POLLOUT } else if g.buf.len() < PIPE_CAP { POLLIN | POLLOUT } else { POLLIN } }
+        FileKind::PipeBoth(p) => { let g = p.lock(); if g.buf.is_empty() { POLLOUT } else if g.buf.len() < g.cap { POLLIN | POLLOUT } else { POLLIN } }
         FileKind::PipeWrite(p) => {
             let g = p.lock();
-            if g.readers == 0 { POLLERR | POLLOUT } else if g.buf.len() < PIPE_CAP { POLLOUT } else { 0 }
+            if g.readers == 0 { POLLERR | POLLOUT } else if g.buf.len() < g.cap { POLLOUT } else { 0 }
         }
         FileKind::Socket(s) => { let s = s.clone(); drop(of); crate::net::socket::poll(&s) }
         FileKind::EventFd(e) => { let c = e.lock().count; POLLOUT | if c > 0 { POLLIN } else { 0 } }
@@ -891,6 +898,7 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
         Some(vfs::ProcFile::PidSetgroups(p)) => MapFile::open(MapKind::Setgroups, p),
         _ => None,
     };
+    OPEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let mnt_event = (proc_kind.is_some() && (path.ends_with("/mounts") || path.ends_with("/mountinfo"))).then(super::vfs::mount_event);
     Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at: None, mnt: None, dir: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, of_space: proc_kind.and_then(|p| p.private()).map(space_of).unwrap_or_default(), proc_src: proc_kind.filter(|p| !matches!(p, vfs::ProcFile::PidMem(_))).map(|p| (p, space)), fifo: None }))
 }

@@ -176,7 +176,7 @@ impl NetState {
 /// Handle stored in the open file: the socket id.
 pub struct SockHandle { pub id: usize, pub netlink: bool, pub ns: super::NetNsRef }
 impl SockHandle {
-    pub(super) fn with<R>(&self, f: impl FnOnce(&mut NetState) -> R) -> R { super::with_in(&self.ns, f) }
+    pub fn with<R>(&self, f: impl FnOnce(&mut NetState) -> R) -> R { super::with_in(&self.ns, f) }
     /// How long a program waits at most to read or to write (ms; 0: as long as it takes).
     pub fn timeout(&self, write: bool) -> u64 { self.with(|n| n.sockets.get(&self.id).map_or(0, |s| if write { s.sndtimeo } else { s.rcvtimeo })) }
 }

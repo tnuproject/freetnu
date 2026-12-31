@@ -5,6 +5,7 @@
 //! programs through a shared segment and a semaphore), X11's MIT-SHM, Qt and
 //! PulseAudio clients. Segments are shared memory objects (mm::shm), so an
 //! attached segment is a MAP_SHARED mapping of the same frames in every process.
+use crate::sysctl::knobs::{self, Knob};
 use super::*;
 use crate::mm::paging::{Backing, Vma};
 use crate::mm::shm::ShmObj;
@@ -21,7 +22,14 @@ const SHM_LOCK: u64 = 11; const SHM_UNLOCK: u64 = 12; const SHM_STAT: u64 = 13; 
 const GETPID: u64 = 11; const GETVAL: u64 = 12; const GETALL: u64 = 13; const GETNCNT: u64 = 14; const GETZCNT: u64 = 15;
 const SETVAL: u64 = 16; const SETALL: u64 = 17; const SEM_STAT: u64 = 18; const SEM_INFO: u64 = 19;
 const SEM_UNDO: i16 = 0x1000;
-const SHMMAX: u64 = 1 << 32; const SEMMSL: usize = 32000; const SEMOPM: usize = 500; const SEMVMX: i32 = 32767;
+const SEMVMX: i32 = 32767;
+const SHM_STAT_ANY: u64 = 15; const SEM_STAT_ANY: u64 = 20; const MSG_STAT_ANY: u64 = 13;
+/// /proc/sys/kernel/sem: semaphores in a set, in all, operations in a call, sets.
+fn sem_limits() -> [u64; 4] {
+    let mut l = [32000, 1_024_000_000, 500, 32000];
+    for (i, w) in crate::sysctl::text("kernel/sem").split_ascii_whitespace().take(4).enumerate() { if let Ok(v) = w.parse() { l[i] = v; } }
+    l
+}
 
 #[derive(Clone)]
 struct Perm { key: i32, uid: u32, gid: u32, cuid: u32, cgid: u32, mode: u32, seq: u16 }
@@ -34,7 +42,6 @@ struct SemSet { perm: Perm, sems: Vec<Sem>, otime: u64, ctime: u64 }
 
 /// A message queue: (type, sender's bytes) in the order they came.
 struct Msgs { perm: Perm, list: Vec<(i64, Vec<u8>)>, bytes: u64, max: u64, stime: u64, rtime: u64, ctime: u64, lspid: u32, lrpid: u32 }
-const MSGMAX: u64 = 8192; const MSGMNB: u64 = 16384; const MSGMNI: usize = 32000;
 /// Moves whenever a message comes, goes, or a queue is removed.
 static MOVED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
@@ -46,6 +53,8 @@ struct Ipc {
     att: BTreeMap<(u32, u64), (i32, u64)>,
     /// SEM_UNDO adjustments: (tgid, semid, semnum) -> adjustment
     undo: BTreeMap<(u32, i32, u16), i32>,
+    /// who waits for a semaphore, and for zero? (task -> set, number)
+    wait: BTreeMap<u32, (i32, u16, bool)>,
     seq: u16,
 }
 
@@ -54,16 +63,16 @@ static IPC: Mutex<BTreeMap<u64, Ipc>> = Mutex::new(BTreeMap::new());
 
 /// The caller's. Those of namespaces nobody is in any more go here.
 fn own(all: &mut BTreeMap<u64, Ipc>) -> &mut Ipc {
-    for n in core::mem::take(&mut *proc::ns::ENDED.lock()) { all.remove(&n); }
+    for n in core::mem::take(&mut *proc::ns::ENDED.lock()) { all.remove(&n); super::mq::forget(n); }
     let n = proc::with_current(|p| p.ns.ipc.as_ref().map_or(0, |i| i.id));
-    all.entry(n).or_insert_with(|| Ipc { msgs: BTreeMap::new(), segs: BTreeMap::new(), sets: BTreeMap::new(), att: BTreeMap::new(), undo: BTreeMap::new(), seq: 0 })
+    all.entry(n).or_insert_with(|| Ipc { msgs: BTreeMap::new(), segs: BTreeMap::new(), sets: BTreeMap::new(), att: BTreeMap::new(), undo: BTreeMap::new(), wait: BTreeMap::new(), seq: 0 })
 }
 
 fn now() -> u64 { crate::time::now_us() / 1_000_000 }
 
 struct Who { tgid: u32, uid: u32, gid: u32, groups: Vec<u32>, /// CAP_IPC_OWNER, CAP_SYS_ADMIN
-    all: bool, admin: bool }
-fn who() -> Who { proc::with_current(|p| Who { tgid: p.tgid, uid: p.uid, gid: p.gid, groups: p.groups.clone(), all: p.capable(proc::cred::CAP_IPC_OWNER), admin: p.capable(proc::cred::CAP_SYS_ADMIN) }) }
+    all: bool, admin: bool, lock: bool }
+fn who() -> Who { proc::with_current(|p| Who { tgid: p.tgid, uid: p.uid, gid: p.gid, groups: p.groups.clone(), all: p.capable(proc::cred::CAP_IPC_OWNER), admin: p.capable(proc::cred::CAP_SYS_ADMIN), lock: p.capable(14) }) }
 
 /// read (4) / write (2) permission on an object
 fn allowed(p: &Perm, w: &Who, want: u32) -> bool {
@@ -75,10 +84,13 @@ fn allowed(p: &Perm, w: &Who, want: u32) -> bool {
 fn owner(p: &Perm, w: &Who) -> bool { w.admin || w.uid == p.uid || w.uid == p.cuid }
 
 /// a fresh id (never reused soon: stale ids of removed objects fail with EINVAL)
-fn new_id(g: &mut Ipc, used: impl Fn(i32) -> bool) -> Option<i32> {
+/// `next`: the one that was asked for in /proc/sys/kernel, for a single time.
+fn new_id(seq: &mut u16, next: &Knob, used: impl Fn(i32) -> bool) -> Option<i32> {
+    let want = next.take(-1);
+    if want >= 0 && !used(want as i32) { *seq = want as u16; return Some(want as i32); }
     for _ in 0..65536 {
-        g.seq = g.seq.wrapping_add(1);
-        let id = g.seq as i32;
+        *seq = seq.wrapping_add(1);
+        let id = *seq as i32;
         if !used(id) { return Some(id); }
     }
     None
@@ -141,17 +153,16 @@ fn msgget(key: i32, flags: u64) -> i64 {
         }
         if flags & IPC_CREAT == 0 { return ENOENT; }
     }
-    if g.msgs.len() >= MSGMNI { return ENOSPC; }
-    let used: Vec<i32> = g.msgs.keys().copied().collect();
-    let Some(id) = new_id(g, |i| used.contains(&i)) else { return ENOSPC };
+    if g.msgs.len() as i64 >= knobs::MSGMNI.get() { return ENOSPC; }
+    let Some(id) = new_id(&mut g.seq, &knobs::MSG_NEXT, |i| g.msgs.contains_key(&i)) else { return ENOSPC };
     let perm = Perm { key, uid: w.uid, gid: w.gid, cuid: w.uid, cgid: w.gid, mode: (flags & 0o777) as u32, seq: g.seq };
-    g.msgs.insert(id, Msgs { perm, list: Vec::new(), bytes: 0, max: MSGMNB, stime: 0, rtime: 0, ctime: now(), lspid: 0, lrpid: 0 });
+    g.msgs.insert(id, Msgs { perm, list: Vec::new(), bytes: 0, max: knobs::MSGMNB.get() as u64, stime: 0, rtime: 0, ctime: now(), lspid: 0, lrpid: 0 });
     id as i64
 }
 
 fn msgsnd(tf: &mut TrapFrame, id: i32, at: u64, len: u64, flags: u64) -> i64 {
     let kind = match get::<i64>(at) { Ok(k) => k, Err(e) => return e };
-    if kind < 1 || len > MSGMAX { return EINVAL; }
+    if kind < 1 || len > knobs::MSGMAX.get() as u64 || id < 0 { return EINVAL; }
     let data = match uslice(at + 8, len as usize) { Ok(b) => b.to_vec(), Err(e) => return e };
     let w = who();
     let mut all = IPC.lock();
@@ -171,13 +182,15 @@ fn msgsnd(tf: &mut TrapFrame, id: i32, at: u64, len: u64, flags: u64) -> i64 {
 
 fn msgrcv(tf: &mut TrapFrame, id: i32, at: u64, len: u64, want: i64, flags: u64) -> i64 {
     const NOERROR: u64 = 0o10000; const EXCEPT: u64 = 0o20000; const COPY: u64 = 0o40000;
-    if (len as i64) < 0 || flags & COPY != 0 { return EINVAL; }
+    if (len as i64) < 0 || flags & COPY != 0 && (flags & EXCEPT != 0 || flags & IPC_NOWAIT as u64 == 0) { return EINVAL; }
     let w = who();
     let mut all = IPC.lock();
     let g = own(&mut all);
     let Some(q) = g.msgs.get_mut(&id) else { return gone() };
     if !allowed(&q.perm, &w, 4) { return EACCES; }
     let i = match want {
+        // (the number of the message, which stays where it is)
+        k if flags & COPY != 0 => usize::try_from(k).ok().filter(|&k| k < q.list.len()),
         0 => (!q.list.is_empty()).then_some(0),
         t if t > 0 => q.list.iter().position(|m| (m.0 == t) != (flags & EXCEPT != 0)),
         // the lowest type up to this
@@ -188,6 +201,7 @@ fn msgrcv(tf: &mut TrapFrame, id: i32, at: u64, len: u64, want: i64, flags: u64)
     if size > len && flags & NOERROR == 0 { return E2BIG; }
     let n = size.min(len) as usize;
     if let Err(e) = put(at, q.list[i].0).and_then(|_| put_bytes(at + 8, &q.list[i].1[..n])) { return e; }
+    if flags & COPY != 0 { return n as i64; }
     q.list.remove(i);
     q.bytes -= size; q.rtime = now(); q.lrpid = w.tgid;
     drop(g);
@@ -202,25 +216,26 @@ fn msgctl(id: i32, cmd: u64, buf: u64) -> i64 {
     let g = own(&mut all);
     if cmd == IPC_INFO || cmd == 12 { // MSG_INFO
         let (n, bytes) = (g.msgs.values().map(|q| q.list.len()).sum::<usize>(), g.msgs.values().map(|q| q.bytes).sum::<u64>());
+        let (most, room, sets) = (knobs::MSGMAX.get(), knobs::MSGMNB.get(), knobs::MSGMNI.get());
         // struct msginfo: msgpool msgmap msgmax msgmnb msgmni msgssz msgtql msgseg
-        let v = if cmd == 12 { [g.msgs.len() as i32, n as i32, MSGMAX as i32, MSGMNB as i32, MSGMNI as i32, 16, bytes as i32, 0xffff] } else { [MSGMNI as i32 * 16, MSGMNB as i32, MSGMAX as i32, MSGMNB as i32, MSGMNI as i32, 16, MSGMNB as i32, 0xffff] };
-        return match put(buf, v) { Ok(()) => g.msgs.keys().max().copied().unwrap_or(0) as i64, Err(e) => e };
+        let v = if cmd == 12 { [g.msgs.len() as i32, n as i32, most as i32, room as i32, sets as i32, 16, bytes as i32, 0xffff] } else { [sets as i32 * 16, room as i32, most as i32, room as i32, sets as i32, 16, room as i32, 0xffff] };
+        return match put(buf, v) { Ok(()) => g.msgs.len().max(1) as i64 - 1, Err(e) => e };
     }
-    let id = if cmd == 11 { match g.msgs.keys().nth(id.max(0) as usize) { Some(&k) => k, None => return EINVAL } } else { id }; // MSG_STAT
+    let id = if matches!(cmd, 11 | MSG_STAT_ANY) { match g.msgs.keys().nth(id.max(0) as usize) { Some(&k) => k, None => return EINVAL } } else { id }; // MSG_STAT
     let Some(q) = g.msgs.get_mut(&id) else { return EINVAL };
     match cmd {
-        IPC_STAT | 11 => {
-            if !allowed(&q.perm, &w, 4) { return EACCES; }
+        IPC_STAT | 11 | MSG_STAT_ANY => {
+            if cmd != MSG_STAT_ANY && !allowed(&q.perm, &w, 4) { return EACCES; }
             let mut b = [0u8; 120];
             perm_bytes(&mut b, &q.perm);
             for (o, v) in [(48, q.stime), (56, q.rtime), (64, q.ctime), (72, q.bytes), (80, q.list.len() as u64), (88, q.max), (96, proc::ns::show(q.lspid) as u64 | (proc::ns::show(q.lrpid) as u64) << 32)] { b[o..o + 8].copy_from_slice(&v.to_le_bytes()); }
-            match put_bytes(buf, &b) { Ok(()) => if cmd == 11 { id as i64 } else { 0 }, Err(e) => e }
+            match put_bytes(buf, &b) { Ok(()) => if cmd != IPC_STAT { id as i64 } else { 0 }, Err(e) => e }
         }
         IPC_SET => {
             if !owner(&q.perm, &w) { return EPERM; }
             let b = match uslice(buf, 120) { Ok(b) => b.to_vec(), Err(e) => return e };
             let max = u64::from_le_bytes(b[88..96].try_into().unwrap());
-            if max > MSGMNB && !w.admin { return EPERM; }
+            if max > knobs::MSGMNB.get() as u64 && !w.admin { return EPERM; }
             perm_set(&mut q.perm, &b);
             q.max = max; q.ctime = now();
             drop(g);
@@ -266,9 +281,11 @@ fn shmget(key: i32, size: u64, flags: u64) -> i64 {
         }
         if flags & IPC_CREAT == 0 { return ENOENT; }
     }
-    if size == 0 || size > SHMMAX { return EINVAL; }
-    let used: Vec<i32> = g.segs.keys().copied().collect();
-    let Some(id) = new_id(g, |i| used.contains(&i)) else { return ENOSPC };
+    if size == 0 || size > knobs::SHMMAX.get() as u64 { return EINVAL; }
+    let pages: u64 = g.segs.values().map(|s| s.size.div_ceil(4096)).sum();
+    if g.segs.len() as i64 >= knobs::SHMMNI.get() || pages + size.div_ceil(4096) > knobs::SHMALL.get() as u64 { return ENOSPC; }
+    if !super::mem::promised(size) { return ENOMEM; }
+    let Some(id) = new_id(&mut g.seq, &knobs::SHM_NEXT, |i| g.segs.contains_key(&i)) else { return ENOSPC };
     let seq = g.seq;
     let size_pages = (size + 0xfff) & !0xfff;
     let perm = Perm { key, uid: w.uid, gid: w.gid, cuid: w.uid, cgid: w.gid, mode: (flags & 0o777) as u32, seq };
@@ -337,7 +354,7 @@ fn shmctl(id: i32, cmd: u64, _unused: u64, buf: u64) -> i64 {
             // struct shminfo64 / shm_info: limits and usage, enough for ipcs
             let mut b = [0u8; 80];
             if cmd == IPC_INFO {
-                for (i, v) in [SHMMAX, 1, 4096, 4096, SHMMAX / 4096].iter().enumerate() { b[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes()); }
+                for (i, v) in [knobs::SHMMAX.get() as u64, 1, knobs::SHMMNI.get() as u64, knobs::SHMMNI.get() as u64, knobs::SHMALL.get() as u64].iter().enumerate() { b[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes()); }
             } else {
                 b[0..4].copy_from_slice(&(g.segs.len() as i32).to_le_bytes());
                 let total: u64 = g.segs.values().map(|s| (s.size + 0xfff) / 4096).sum();
@@ -348,16 +365,16 @@ fn shmctl(id: i32, cmd: u64, _unused: u64, buf: u64) -> i64 {
             // whatever the caller keeps behind it
             let len = if cmd == IPC_INFO { 72 } else { 48 };
             if buf != 0 { if let Err(e) = put_bytes(buf, &b[..len]) { return e; } }
-            return g.segs.keys().max().copied().unwrap_or(0) as i64;
+            return g.segs.len().max(1) as i64 - 1;
         }
         _ => {}
     }
     // SHM_STAT takes an index into the table
-    let id = if cmd == SHM_STAT { match g.segs.keys().nth(id.max(0) as usize) { Some(&k) => k, None => return EINVAL } } else { id };
+    let id = if matches!(cmd, SHM_STAT | SHM_STAT_ANY) { match g.segs.keys().nth(id.max(0) as usize) { Some(&k) => k, None => return EINVAL } } else { id };
     let Some(s) = g.segs.get_mut(&id) else { return EINVAL };
     match cmd {
-        IPC_STAT | SHM_STAT => {
-            if !allowed(&s.perm, &w, 4) { return EACCES; }
+        IPC_STAT | SHM_STAT | SHM_STAT_ANY => {
+            if cmd != SHM_STAT_ANY && !allowed(&s.perm, &w, 4) { return EACCES; }
             let mut b = [0u8; 112];
             perm_bytes(&mut b, &s.perm);
             b[48..56].copy_from_slice(&s.size.to_le_bytes());
@@ -368,7 +385,7 @@ fn shmctl(id: i32, cmd: u64, _unused: u64, buf: u64) -> i64 {
             b[84..88].copy_from_slice(&proc::ns::show(s.lpid).to_le_bytes());
             b[88..96].copy_from_slice(&s.nattch.to_le_bytes());
             if let Err(e) = put_bytes(buf, &b) { return e; }
-            if cmd == SHM_STAT { id as i64 } else { 0 }
+            if cmd != IPC_STAT { id as i64 } else { 0 }
         }
         IPC_SET => {
             if !owner(&s.perm, &w) { return EPERM; }
@@ -386,7 +403,11 @@ fn shmctl(id: i32, cmd: u64, _unused: u64, buf: u64) -> i64 {
             if s.nattch == 0 { g.segs.remove(&id); }
             0
         }
-        SHM_LOCK | SHM_UNLOCK => 0,
+        SHM_LOCK | SHM_UNLOCK => {
+            if !w.lock && w.uid != s.perm.uid && w.uid != s.perm.cuid { return EPERM; }
+            if cmd == SHM_LOCK { s.perm.mode |= 0o2000; } else { s.perm.mode &= !0o2000; }
+            0
+        }
         _ => EINVAL,
     }
 }
@@ -407,9 +428,10 @@ fn semget(key: i32, nsems: i64, flags: u64) -> i64 {
         }
         if flags & IPC_CREAT == 0 { return ENOENT; }
     }
-    if nsems <= 0 || nsems as usize > SEMMSL { return EINVAL; }
-    let used: Vec<i32> = g.sets.keys().copied().collect();
-    let Some(id) = new_id(g, |i| used.contains(&i)) else { return ENOSPC };
+    let most = sem_limits();
+    if nsems <= 0 || nsems as u64 > most[0] { return EINVAL; }
+    if g.sets.len() as u64 >= most[3] || g.sets.values().map(|s| s.sems.len() as u64).sum::<u64>() + nsems as u64 > most[1] { return ENOSPC; }
+    let Some(id) = new_id(&mut g.seq, &knobs::SEM_NEXT, |i| g.sets.contains_key(&i)) else { return ENOSPC };
     let seq = g.seq;
     let perm = Perm { key, uid: w.uid, gid: w.gid, cuid: w.uid, cgid: w.gid, mode: (flags & 0o777) as u32, seq };
     let sems = (0..nsems).map(|_| Sem { val: 0, pid: 0 }).collect();
@@ -419,7 +441,8 @@ fn semget(key: i32, nsems: i64, flags: u64) -> i64 {
 
 /// semop/semtimedop: all operations at once, or none (sleeping until they can)
 fn semop(tf: &mut TrapFrame, id: i32, sops: u64, nsops: usize, timeout: u64) -> i64 {
-    if nsops == 0 || nsops > SEMOPM { return if nsops == 0 { EINVAL } else { E2BIG }; }
+    if nsops == 0 || id < 0 { return EINVAL; }
+    if nsops as u64 > sem_limits()[2] { return E2BIG; }
     let raw = match uslice(sops, nsops * 6) { Ok(b) => b.to_vec(), Err(e) => return e };
     let ops: Vec<(u16, i16, i16)> = raw.chunks(6).map(|c| (u16::from_le_bytes([c[0], c[1]]), i16::from_le_bytes([c[2], c[3]]), i16::from_le_bytes([c[4], c[5]]))).collect();
     let limit = match timespec_ns(timeout) { Ok(ns) => ns, Err(e) => return e };
@@ -427,6 +450,8 @@ fn semop(tf: &mut TrapFrame, id: i32, sops: u64, nsops: usize, timeout: u64) -> 
     {
         let mut all = IPC.lock();
         let g = own(&mut all);
+        let me = proc::current_pid();
+        g.wait.remove(&me);
         let Some(set) = g.sets.get_mut(&id) else { return gone() };
         let write = ops.iter().any(|o| o.1 != 0);
         if !allowed(&set.perm, &w, if write { 2 } else { 4 }) { return EACCES; }
@@ -440,9 +465,9 @@ fn semop(tf: &mut TrapFrame, id: i32, sops: u64, nsops: usize, timeout: u64) -> 
                 if *v + op as i32 > SEMVMX { return ERANGE; }
                 *v += op as i32;
             } else if op < 0 {
-                if *v + (op as i32) < 0 { block = Some(flg); break; }
+                if *v + (op as i32) < 0 { block = Some((flg, num, false)); break; }
                 *v += op as i32;
-            } else if *v != 0 { block = Some(flg); break; }
+            } else if *v != 0 { block = Some((flg, num, true)); break; }
         }
         match block {
             None => {
@@ -459,8 +484,8 @@ fn semop(tf: &mut TrapFrame, id: i32, sops: u64, nsops: usize, timeout: u64) -> 
                 }
                 return 0;
             }
-            Some(flg) if flg & IPC_NOWAIT != 0 => return EAGAIN,
-            Some(_) => {}
+            Some((flg, ..)) if flg & IPC_NOWAIT != 0 => return EAGAIN,
+            Some((_, num, zero)) => { g.wait.insert(me, (id, num, zero)); }
         }
     }
     // wait, then try again (the syscall restarts); semtimedop gives up at its timeout
@@ -478,19 +503,25 @@ fn semctl(id: i32, num: usize, cmd: u64, arg: u64) -> i64 {
     if cmd == IPC_INFO || cmd == SEM_INFO {
         // struct seminfo: semmap semmni semmns semmnu semmsl semopm semume semusz semvmx semaem
         let used: usize = g.sets.values().map(|s| s.sems.len()).sum();
-        let v: [i32; 10] = [32000, 32000, 1 << 30, 32000, SEMMSL as i32, SEMOPM as i32, 500,
+        let l = sem_limits().map(|v| v.min(i32::MAX as u64) as i32);
+        let v: [i32; 10] = [l[1], l[3], l[1], l[1], l[0], l[2], 500,
             if cmd == SEM_INFO { g.sets.len() as i32 } else { 20 }, SEMVMX, if cmd == SEM_INFO { used as i32 } else { 32767 }];
         let mut b = [0u8; 40];
         for (i, x) in v.iter().enumerate() { b[i * 4..i * 4 + 4].copy_from_slice(&x.to_le_bytes()); }
         if arg != 0 { if let Err(e) = put_bytes(arg, &b) { return e; } }
-        return g.sets.keys().max().copied().unwrap_or(0) as i64;
+        return g.sets.len().max(1) as i64 - 1;
     }
-    let id = if cmd == SEM_STAT { match g.sets.keys().nth(id.max(0) as usize) { Some(&k) => k, None => return EINVAL } } else { id };
+    let id = if matches!(cmd, SEM_STAT | SEM_STAT_ANY) { match g.sets.keys().nth(id.max(0) as usize) { Some(&k) => k, None => return EINVAL } } else { id };
+    let waits = if matches!(cmd, GETNCNT | GETZCNT) {
+        // (one that was woken by a signal has not told)
+        let there = proc::PROCS.lock();
+        g.wait.iter().filter(|(p, v)| v.0 == id && v.1 as usize == num && v.2 == (cmd == GETZCNT) && there.get(p).is_some_and(|p| matches!(&p.state, proc::State::Blocked(proc::Block::Seq(at, ..)) if core::ptr::eq(*at, &SEMS)))).count()
+    } else { 0 };
     let Some(set) = g.sets.get_mut(&id) else { return EINVAL };
     let n = set.sems.len();
     match cmd {
-        IPC_STAT | SEM_STAT => {
-            if !allowed(&set.perm, &w, 4) { return EACCES; }
+        IPC_STAT | SEM_STAT | SEM_STAT_ANY => {
+            if cmd != SEM_STAT_ANY && !allowed(&set.perm, &w, 4) { return EACCES; }
             let mut b = [0u8; 104];
             perm_bytes(&mut b, &set.perm);
             b[48..56].copy_from_slice(&set.otime.to_le_bytes());
@@ -499,7 +530,7 @@ fn semctl(id: i32, num: usize, cmd: u64, arg: u64) -> i64 {
             b[ctime..ctime + 8].copy_from_slice(&set.ctime.to_le_bytes());
             b[sems..sems + 8].copy_from_slice(&(n as u64).to_le_bytes());
             if let Err(e) = put_bytes(arg, &b[..len]) { return e; }
-            if cmd == SEM_STAT { id as i64 } else { 0 }
+            if cmd != IPC_STAT { id as i64 } else { 0 }
         }
         IPC_SET => {
             if !owner(&set.perm, &w) { return EPERM; }
@@ -518,7 +549,7 @@ fn semctl(id: i32, num: usize, cmd: u64, arg: u64) -> i64 {
         GETVAL | GETPID | GETNCNT | GETZCNT => {
             if num >= n { return EINVAL; }
             if !allowed(&set.perm, &w, 4) { return EACCES; }
-            match cmd { GETVAL => set.sems[num].val as i64, GETPID => proc::ns::show(set.sems[num].pid) as i64, _ => 0 }
+            match cmd { GETVAL => set.sems[num].val as i64, GETPID => proc::ns::show(set.sems[num].pid) as i64, _ => waits as i64 }
         }
         GETALL => {
             if !allowed(&set.perm, &w, 4) { return EACCES; }

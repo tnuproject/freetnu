@@ -3,7 +3,7 @@ use super::*;
 use crate::mm::paging::{AddressSpace, USER_TOP};
 use crate::fs::mount;
 use crate::proc::cred::{self, CAP_SETGID, CAP_SETUID, CAP_SYSLOG, CAP_SYS_BOOT, CAP_SYS_TIME};
-use crate::proc::{elf, signal, timers, Block, MAX_FDS};
+use crate::proc::{elf, signal, timers, Block};
 use alloc::sync::Arc;
 use alloc::vec;
 
@@ -503,7 +503,7 @@ fn sys_prlimit(pid: u32, res: u32, new: u64, old: u64) -> i64 {
     let tgid = p.tgid;
     if let Some([soft, hard]) = want {
         if soft > hard { return EINVAL; }
-        if hard > was.1 && !raise || res == 7 && hard > MAX_FDS as u64 { return EPERM; }
+        if hard > was.1 && !raise || res == 7 && hard > crate::sysctl::knobs::NR_OPEN.get() as u64 { return EPERM; }
         for p in procs.values_mut().filter(|p| p.tgid == tgid) { if res == 7 { p.nofile = (soft as usize, hard as usize); } else { p.limits[res as usize] = (soft, hard); } }
     }
     drop(procs);
@@ -606,6 +606,10 @@ fn sys_uname(out: u64, own: bool) -> i64 {
 /// console off (6) / on (7) / set the console level (8, 1..=8).
 fn sys_syslog(action: i32, buf: u64, len: i64) -> i64 {
     use core::sync::atomic::Ordering::Relaxed;
+    let len = len as i32 as i64;
+    if matches!(action, 2..=4) { if !capable(CAP_SYSLOG) && (action != 3 || crate::sysctl::knobs::DMESG_RESTRICT.get() != 0) { return EPERM; } if buf == 0 || len < 0 { return EINVAL; } if len == 0 { return 0; } }
+    if matches!(action, 0 | 1) && !capable(CAP_SYSLOG) { return EPERM; }
+    if action == 8 && !(1..=8).contains(&len) && capable(CAP_SYSLOG) { return EINVAL; }
     match action {
         0 | 1 => 0,
         2 if !capable(CAP_SYSLOG) => EPERM,
@@ -617,8 +621,10 @@ fn sys_syslog(action: i32, buf: u64, len: i64) -> i64 {
             if !capable(CAP_SYSLOG) { return EPERM; }
             let on = match action { 6 => false, 7 => true, _ => len > 1 };
             crate::log::QUIET.store(!on, Relaxed);
+            if action == 8 { crate::log::LEVEL.store(len as u8, Relaxed); }
             0
         }
+        9 if !capable(CAP_SYSLOG) => EPERM,
         9 => crate::log::unread_len() as i64,
         10 => 128 * 1024,
         _ => EINVAL,
@@ -626,15 +632,22 @@ fn sys_syslog(action: i32, buf: u64, len: i64) -> i64 {
 }
 
 fn sys_setname(domain: bool, p: u64, len: u64) -> i64 {
-    let (uts, may) = proc::with_current(|p| (p.ns.uts.clone(), p.ns_capable(&p.ns.uts.as_ref().and_then(|u| u.owner.clone()), CAP_SYS_ADMIN)));
-    if !may { return EPERM; }
+    if !may_name() { return EPERM; }
     if len > 64 { return EINVAL; }
     let s = match uslice(p, len as usize) { Ok(s) => s, Err(e) => return e };
-    match core::str::from_utf8(s) { Ok(h) => {
-            let m = match (&uts, domain) { (Some(u), false) => &u.host, (Some(u), true) => &u.domain, (None, false) => &HOSTNAME, _ => &DOMAINNAME };
-            *m.lock() = String::from(h);
-            0
-        } Err(_) => EINVAL }
+    match core::str::from_utf8(s) { Ok(h) => set_name(domain, h), Err(_) => EINVAL }
+}
+/// May the caller name the machine (its namespace)?
+pub fn may_name() -> bool { proc::with_current(|p| p.ns_capable(&p.ns.uts.as_ref().and_then(|u| u.owner.clone()), CAP_SYS_ADMIN)) }
+pub fn name_of(domain: bool) -> String {
+    match (proc::with_current(|p| p.ns.uts.clone()), domain) { (Some(u), false) => u.host.lock().clone(), (Some(u), true) => u.domain.lock().clone(), (None, false) => HOSTNAME.lock().clone(), _ => DOMAINNAME.lock().clone() }
+}
+pub fn set_name(domain: bool, name: &str) -> i64 {
+    if !may_name() { return EPERM; }
+    let uts = proc::with_current(|p| p.ns.uts.clone());
+    let m = match (&uts, domain) { (Some(u), false) => &u.host, (Some(u), true) => &u.domain, (None, false) => &HOSTNAME, _ => &DOMAINNAME };
+    *m.lock() = String::from(name);
+    0
 }
 
 fn sys_reboot(m1: u64, m2: u64, cmd: u64) -> i64 {
