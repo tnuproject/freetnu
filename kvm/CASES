@@ -1,0 +1,6 @@
+[{"name": "apart1", "mem": "10G", "smp": "4", "options": "tsc.skew=420 tsc.sync=off"},
+ {"name": "apart2", "mem": "10G", "smp": "4", "options": "tsc.skew=420 tsc.sync=off"},
+ {"name": "aligned", "mem": "10G", "smp": "4", "options": "tsc.skew=420"},
+ {"name": "7g", "mem": "7G", "smp": "4", "options": ""},
+ {"name": "4g", "mem": "4G", "smp": "4", "options": ""},
+ {"name": "16cpus", "mem": "10G", "smp": "16", "options": ""}]
