@@ -455,6 +455,8 @@ fn next(tf: &mut TrapFrame) -> Next {
             // anew: futex, sockets with a timeout)
             let timed = p.deadline != 0 && !(if p.c32.on { matches!(tf.nr(), 279 | 280 | 418 | 419) } else { matches!(tf.nr(), 242 | 243) });
             p.deadline = 0;
+            // (the rest of a sleep had nowhere to go: EFAULT)
+            let ends = if p.rem == u64::MAX { -14i64 } else { -4 };
             p.rem = 0;
             p.by_clock = 0;
             p.waited = false;
@@ -466,7 +468,7 @@ fn next(tf: &mut TrapFrame) -> Next {
                 else { matches!(tf.nr(), 7 | 23 | 34 | 35 | 65 | 69 | 70 | 128 | 220 | 230 | 232 | 270 | 271 | 281 | 441) };
             // (io_uring_enter: what it submitted counts, not that it could not wait)
             let sent = p.uring.entered.take().filter(|_| tf.nr() == 426).map(|n| n as u64);
-            if sent.is_some() || act.flags & SA_RESTART == 0 || in_suspend || never { tf.go_on(); tf.set_ret(sent.filter(|n| *n != 0).unwrap_or((-4i64) as u64)); } // EINTR
+            if sent.is_some() || act.flags & SA_RESTART == 0 || in_suspend || never { tf.go_on(); tf.set_ret(sent.filter(|n| *n != 0).unwrap_or(ends as u64)); } // EINTR
         }
         let Some(space) = p.space.clone() else { return Next::Go };
         p.sig.awaited = 0;

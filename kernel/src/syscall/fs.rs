@@ -1,4 +1,5 @@
 //! File and filesystem system calls.
+use crate::landlock;
 use super::*;
 use crate::fs::file::{self, EventFd, FileKind, O_ACCMODE, O_APPEND, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW,
     O_NONBLOCK, O_PATH, O_RDONLY, O_TRUNC, O_WRONLY, POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLPRI};
@@ -527,7 +528,7 @@ pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, h
             // the files of /sys and /proc are the kernel's: programs look whether one is
             // there by opening it, and must not make it that way
             if at.pos_none() && ["/sys", "/proc"].iter().any(|d| mount::beneath(&at.path, d).is_some()) && !["/sys/fs", "/sys/firmware/efi", "/sys/kernel/debug"].iter().any(|d| mount::beneath(&at.path, d).is_some()) { return EACCES; }
-            let n = match at.creatable().and_then(|(d, n)| vfs::create_in(&d, &n, Kind::File(Vec::new()), masked(&d, mode & 0o7777), uid, gid)) { Ok(n) => n, Err(e) => return e };
+            let n = match at.creatable().and_then(|x| landlock::entry(&at, landlock::MAKE_REG).map(|_| x)).and_then(|(d, n)| vfs::create_in(&d, &n, Kind::File(Vec::new()), masked(&d, mode & 0o7777), uid, gid)) { Ok(n) => n, Err(e) => return e };
             created = true;
             at.created(n.clone());
             n
@@ -580,6 +581,7 @@ pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, h
     let acc = flags & O_ACCMODE;
     let path = at.path.clone();
     let mut opened = None;
+    let mut denied = 0;
     if flags & O_PATH == 0 {
         if is_dir && acc != O_RDONLY { return EISDIR; }
         let device = matches!(node.inner.lock().kind, Kind::Dev(d) if !matches!(d, Device::Attr(_) | Device::BootFile(_) | Device::Efi(_)));
@@ -590,6 +592,7 @@ pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, h
         let want = match acc { O_RDONLY => 4, O_WRONLY => 2, _ => 6 };
         if !created && !vfs::access(&node, uid, gid, want) { return EACCES; }
         if flags & file::O_NOATIME != 0 && !created { let (o, g) = { let n = node.inner.lock(); (n.uid, n.gid) }; if !owner_or(o, g, CAP_FOWNER) { return EPERM; } }
+        denied = match landlock::open(&at, flags, is_dir, device, created) { Ok(d) => d, Err(e) => return e };
         // (a program that runs is not changed: ETXTBSY)
         if acc != O_RDONLY && !device && !created && node.inner.lock().mode & 0o111 != 0 && proc::has_program(&node) { return -26; }
         if !created && !device && acc != O_RDONLY { node = match at.node_w(flags & O_TRUNC != 0) { Ok(n) => n, Err(e) => return e }; }
@@ -636,7 +639,8 @@ pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, h
         _ => (node, path),
     };
     if let Some(n) = { let k = node.inner.lock(); if let Kind::Dev(d) = k.kind { d.vt() } else { None } } {
-        if flags & O_PATH == 0 { crate::tty::open(n, flags & 0o400 != 0); }
+        // (/dev/console and /dev/tty0 never become the terminal of a session)
+        if flags & O_PATH == 0 { crate::tty::open(n, flags & 0o400 != 0 || matches!(path.as_str(), "/dev/console" | "/dev/tty0")); }
     }
     if let Kind::Dev(Device::Pts(i)) = node.inner.lock().kind {
         if flags & O_PATH == 0 && !crate::pty::slave_open(i, flags & 0o400 != 0) { return -5; } // EIO: locked or no master
@@ -686,6 +690,7 @@ pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, h
     let f = file::open_node(node, path, flags & !(O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC));
     if let (Some(Device::Blk(b)), 0) = (dev, flags & O_PATH) { crate::drivers::block::loops::opened(b as usize); }
     at.opened(&f);
+    f.lock().denied = denied;
     if flags & O_TRUNC != 0 && acc != O_RDONLY && !created { notify::of(notify::MODIFY, &f); }
     told_open(&f, notify::OPEN);
     if flags & O_ASYNC != 0 { f.lock().flags &= !O_ASYNC; }
@@ -1241,6 +1246,7 @@ fn sys_truncate(tf: &mut TrapFrame, p: u64, len: i64) -> i64 {
     if let Err(e) = at.check_rw() { return e; }
     let (uid, gid) = creds();
     if !vfs::access(&n, uid, gid, 2) { return EACCES; }
+    if let Err(e) = landlock::file(&at, landlock::TRUNCATE) { return e; }
     if proc::has_program(&n) { return -26; }
     if vfs::fixed(&n, vfs::FL_APPEND).is_err() { return EPERM; }
     if n.watch.load(Relaxed) & notify::LEASED != 0 { match crate::fs::owner::before(&n, true, true) { Ok(()) => {} Err(None) => return EAGAIN, Err(Some(b)) => { proc::block_current(tf, b); return 0; } } }
@@ -1312,6 +1318,7 @@ fn allocate(fd: u64, mode: u32, off: i64, len: i64) -> i64 {
 fn sys_ftruncate(fd: u64, len: i64) -> i64 {
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
     if !file::may(&f, true) { return EINVAL; }
+    if f.lock().denied & landlock::TRUNCATE != 0 { return EACCES; }
     match file::node_of(&f) { Some(n) if crate::mm::swap::is_area(&n) => -26, Some(n) if vfs::fixed(&n, vfs::FL_APPEND).is_err() => EPERM, Some(n) => { let r = truncate_node(&n, len); if r == 0 { notify::of(notify::MODIFY, &f); } r } None => EINVAL }
 }
 
@@ -1421,6 +1428,7 @@ fn sys_fcntl(tf: &mut TrapFrame, fd: u64, cmd: u32, arg: u64) -> i64 {
 
 fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
     let f = match get_fd(fd) { Ok(f) => f, Err(e) => return e };
+    if f.lock().denied & landlock::IOCTL_DEV != 0 && !landlock::common(req) { return EACCES; }
     // generic
     match req {
         0x5421 => { // FIONBIO
@@ -1547,6 +1555,20 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
                 crate::drivers::xhci::UIoctl::Block(dl) => { proc::block_current(tf, proc::Block::Files(alloc::vec![(f.clone(), 1)], dl)); 0 }
             }
         }
+        Some(Device::Random | Device::Urandom) => match req {
+            0x8004_5200 => put(arg, 256i32).map_or_else(|e| e, |_| 0), // RNDGETENTCNT
+            // RNDADDTOENTCNT, RNDADDENTROPY, RNDZAPENTCNT, RNDCLEARPOOL, RNDRESEEDCRNG
+            0x4004_5201 | 0x4008_5203 | 0x5204 | 0x5206 | 0x5207 => {
+                if !is_root() { return EPERM; }
+                if req == 0x4008_5203 {
+                    let [bits, len]: [i32; 2] = match get(arg) { Ok(v) => v, Err(e) => return e };
+                    if bits < 0 || len < 0 { return EINVAL; }
+                    match uslice(arg + 8, len.min(4096) as usize) { Ok(b) => { let _ = file::add_entropy(b); } Err(e) => return e }
+                }
+                0
+            }
+            _ => EINVAL,
+        },
         Some(Device::Kbd) => match req { 0x4B44 => { let _ = put(arg, 0i32); 0 } 0x4B45 => 0, _ => ENOTTY },
         Some(Device::Input(i)) => match crate::drivers::input::ioctl(i as usize, req as u64, super::get::<u32>(arg).unwrap_or(0)) {
             Some((out, r)) => {
@@ -1571,9 +1593,10 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
                 0x127E => put(arg, crate::drivers::block::rotates(b) as u16), // BLKROTATIONAL
                 0x1278 => put(arg, ss as u32),               // BLKIOMIN
                 0x1279 | 0x127A | 0x127C => put(arg, 0u32),  // BLKIOOPT, BLKALIGNOFF, BLKDISCARDZEROES
-                0x1263 | 0x1265 => put(arg, 256u64),         // BLKRAGET, BLKFRAGET: 128 KiB
+                0x1263 | 0x1265 => put(arg, crate::drivers::block::ahead(b)), // BLKRAGET, BLKFRAGET
                 0x1267 => put(arg, 256u16),                  // BLKSECTGET
-                0x1262 | 0x1264 => Ok(()),                   // BLKRASET, BLKFRASET
+                0x1262 | 0x1264 => { if !is_root() { return EACCES; } crate::drivers::block::set_ahead(b, arg); Ok(()) } // BLKRASET, BLKFRASET
+                0x125D => { if !is_root() { return EACCES; } match get::<i32>(arg) { Ok(v) => { crate::drivers::block::protect(b, v != 0); Ok(()) } Err(e) => Err(e) } } // BLKROSET
                 0x125E => put(arg, crate::drivers::block::read_only(b) as i32), // BLKROGET
                 0x5309 => return crate::drivers::block::cd::eject(b), // CDROMEJECT
                 0x1261 => { crate::drivers::block::flush(b); Ok(()) } // BLKFLSBUF
@@ -1783,10 +1806,11 @@ fn sys_chdir(p: u64) -> i64 { match vfs::patient(|| upath_at(AT_FDCWD, p, true))
 
 fn sys_fchdir(fd: u64) -> i64 { match get_fd_path(fd).and_then(|f| at_fd(&f)) { Ok(at) => set_cwd(at), Err(e) => e } }
 
+fn making(k: &Kind) -> u32 { match k { Kind::Dir(_) => landlock::MAKE_DIR, Kind::Symlink(_) => landlock::MAKE_SYM, Kind::Fifo(_) => landlock::MAKE_FIFO, Kind::Socket(_) => landlock::MAKE_SOCK, Kind::Dev(d) if d.is_blk() => landlock::MAKE_BLOCK, Kind::Dev(_) => landlock::MAKE_CHAR, _ => landlock::MAKE_REG } }
 /// Create something at a path that must not exist.
 fn make(dirfd: i64, p: u64, kind: Kind, mode: u32) -> i64 {
     let (uid, gid) = creds();
-    match upath_at(dirfd, p, false).and_then(|at| at.creatable()).and_then(|(d, n)| { let mode = if matches!(kind, Kind::Symlink(_)) { mode } else { masked(&d, mode) }; vfs::create_in(&d, &n, kind, mode, uid, gid) }) { Ok(_) => 0, Err(e) => e }
+    match upath_at(dirfd, p, false).and_then(|at| { let x = at.creatable()?; landlock::entry(&at, making(&kind))?; Ok(x) }).and_then(|(d, n)| { let mode = if matches!(kind, Kind::Symlink(_)) { mode } else { masked(&d, mode) }; vfs::create_in(&d, &n, kind, mode, uid, gid) }) { Ok(_) => 0, Err(e) => e }
 }
 
 fn sys_mkdirat(dirfd: i64, p: u64, mode: u32) -> i64 { make(dirfd, p, Kind::Dir(BTreeMap::new()), mode & 0o1777) }
@@ -1800,7 +1824,7 @@ fn sys_mknodat(dirfd: i64, p: u64, mode: u32, rdev: u64) -> i64 {
             if !is_root() && (n != 0 || t != vfs::S_IFCHR) { return match upath_at(dirfd, p, false).and_then(|at| at.creatable()) { Ok(_) => EPERM, Err(e) => e }; }
             if n == 0 && t == vfs::S_IFCHR {
                 let (uid, gid) = creds();
-                return match upath_at(dirfd, p, false).and_then(|at| at.creatable()).and_then(|(d, n)| vfs::create_in(&d, &n, Kind::File(Vec::new()), 0, uid, gid)) { Ok(n) => { crate::fs::overlay::mark(&n); 0 } Err(e) => e };
+                return match upath_at(dirfd, p, false).and_then(|at| { let x = at.creatable()?; landlock::entry(&at, landlock::MAKE_CHAR)?; Ok(x) }).and_then(|(d, n)| vfs::create_in(&d, &n, Kind::File(Vec::new()), 0, uid, gid)) { Ok(n) => { crate::fs::overlay::mark(&n); 0 } Err(e) => e };
             }
             // another name for a device; one nobody drives can have a node too
             let d = Device::numbered(n, t == 0o060000);
@@ -1818,7 +1842,7 @@ fn sys_unlinkat(dirfd: i64, p: u64, flags: u64) -> i64 {
     if flags & AT_REMOVEDIR != 0 {
         match ustr(p).as_deref().map(|s| s.trim_end_matches('/').rsplit('/').next().unwrap_or("")) { Ok(".") => return EINVAL, Ok("..") => return -39, _ => {} } // ENOTEMPTY
     }
-    match upath_at(dirfd, p, false).and_then(|at| at.removable()).and_then(|(d, n)| vfs::unlink_in(&d, &n, flags & AT_REMOVEDIR != 0)) { Ok(()) => 0, Err(e) => e }
+    match upath_at(dirfd, p, false).and_then(|at| { let x = at.removable()?; landlock::entry(&at, landlock::removing(flags & AT_REMOVEDIR != 0))?; Ok(x) }).and_then(|(d, n)| vfs::unlink_in(&d, &n, flags & AT_REMOVEDIR != 0)) { Ok(()) => 0, Err(e) => e }
 }
 
 fn sys_renameat(od: i64, a: u64, nd: i64, b: u64, flags: u32) -> i64 {
@@ -1829,9 +1853,10 @@ fn sys_renameat(od: i64, a: u64, nd: i64, b: u64, flags: u32) -> i64 {
         let to = upath_at(nd, b, false)?;
         if !from.same_mount(&to, false) { return Err(EXDEV); }
         let (fd, fname) = from.removable()?;
-        if flags & 2 != 0 { let (td, tname) = to.removable()?; return vfs::exchange_in(&fd, &fname, &td, &tname); }
+        if flags & 2 != 0 { let (td, tname) = to.removable()?; landlock::refer(&from, &to, false, true)?; return vfs::exchange_in(&fd, &fname, &td, &tname); }
         if flags & 1 != 0 && to.exists() { return Err(EEXIST); }
         let (td, tname) = if to.exists() { to.removable()? } else { to.creatable()? };
+        landlock::refer(&from, &to, false, false)?;
         vfs::rename_in(&fd, &fname, &td, &tname)
     };
     rename().err().unwrap_or(0)
@@ -1851,6 +1876,7 @@ fn sys_linkat(od: i64, a: u64, nd: i64, b: u64, flags: u64) -> i64 {
         if !from.same_mount(&to, true) { return Err(EXDEV); }
         // a deleted file (through /proc/self/fd) stays deleted
         if n.inner.lock().nlink == 0 { return Err(ENOENT); }
+        landlock::refer(&from, &to, true, false)?;
         let n = from.node_w(false)?;
         vfs::fixed(&n, vfs::FL_APPEND)?;
         // (one more name for a program with its owner's rights would keep it after an update)

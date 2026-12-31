@@ -8,7 +8,8 @@ use spin::Mutex;
 /// What a timer measures.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Clock { Uptime, Wall, /// of the process
-    Cpu }
+    Cpu, /// of one thread
+    Task(u32) }
 
 /// setitimer(2): REAL, VIRTUAL, PROF. Others have the numbers of
 /// timer_create, from 0.
@@ -47,7 +48,7 @@ static OWNER: AtomicUsize = AtomicUsize::new(0);
 const MAX: usize = 1024;
 
 pub fn now(clock: Clock, tgid: u32) -> u64 {
-    match clock { Clock::Uptime => pit::uptime_ns(), Clock::Wall => crate::time::now_ns(), Clock::Cpu => super::cpu_ns(tgid) }
+    match clock { Clock::Uptime => pit::uptime_ns(), Clock::Wall => crate::time::now_ns(), Clock::Cpu => super::cpu_ns(tgid), Clock::Task(t) => PROCS.lock().get(&t).map_or(0, |p| p.used()) }
 }
 
 /// A timer changed, or the wall clock did: look at them all, now or with the
@@ -134,6 +135,7 @@ pub fn tick() {
             Clock::Uptime => up,
             Clock::Wall => wall,
             Clock::Cpu => super::cpu_of(&procs, t.tgid),
+            Clock::Task(p) => procs.get(&p).map_or(0, |p| p.used()),
         };
         if now >= t.next {
             let times = if t.interval == 0 { t.next = 0; 1 } else { let n = 1 + (now - t.next) / t.interval; t.next += n * t.interval; n };
@@ -154,7 +156,7 @@ pub fn tick() {
             // before it a second look. Processor time passes as fast as there
             // are processors, or not at all)
             let left = t.next - now;
-            next = next.min(match t.by { Clock::Uptime => t.next, Clock::Wall => up + if left > 10_000_000 { left - left / 1000 } else { left }, Clock::Cpu => up + (left / cpus).max(1_000_000) });
+            next = next.min(match t.by { Clock::Uptime => t.next, Clock::Wall => up + if left > 10_000_000 { left - left / 1000 } else { left }, Clock::Cpu => up + (left / cpus).max(1_000_000), Clock::Task(_) => up + left.max(1_000_000) });
         }
     }
     OWNER.store(crate::arch::smp::id(), Ordering::Relaxed);

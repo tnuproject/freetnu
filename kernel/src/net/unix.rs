@@ -52,7 +52,7 @@ pub fn bind(n: &mut NetState, id: usize, sa: &[u8]) -> i64 {
     } else {
         let (uid, gid, mode) = n.sockets.get(&id).map(|s| (s.uid, s.gid, s.mode)).unwrap_or((0, 0, 0o777));
         let mode = mode & !crate::proc::with_current(|p| p.umask);
-        let made = resolve(&path, false).and_then(|at| at.creatable()).and_then(|(d, name)| crate::fs::vfs::create_in(&d, &name, crate::fs::vfs::Kind::Socket(id), mode, uid, gid));
+        let made = resolve(&path, false).and_then(|at| { let x = at.creatable()?; crate::landlock::entry(&at, crate::landlock::MAKE_SOCK)?; Ok(x) }).and_then(|(d, name)| crate::fs::vfs::create_in(&d, &name, crate::fs::vfs::Kind::Socket(id), mode, uid, gid));
         if let Err(e) = made { return if e == -17 { EADDRINUSE } else { e }; }
     }
     let Some(so) = n.sockets.get_mut(&id) else { return -9 };
@@ -78,6 +78,7 @@ fn find_bound(n: &NetState, path: &str, stype: u32) -> Result<usize, i64> {
         let kind = match node.inner.lock().kind { crate::fs::vfs::Kind::Socket(id) => Some(id), _ => None };
         kind.filter(|id| n.sockets.contains_key(id)).ok_or(ECONNREFUSED)? // no socket, or whose owner is gone
     } else { n.sockets.iter().find(|(_, s)| s.domain == Domain::Unix && s.unix_path.as_deref() == Some(path)).map(|(k, _)| *k).ok_or(ECONNREFUSED)? };
+    if path.starts_with('@') && n.sockets.get(&id).is_some_and(|s| crate::landlock::outside(&crate::landlock::mine(), &s.land, crate::landlock::ABSTRACT)) { return Err(-1); }
     if n.sockets.get(&id).is_some_and(|s| s.stype != stype) { return Err(-91); } // EPROTOTYPE
     Ok(id)
 }

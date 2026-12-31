@@ -104,6 +104,8 @@ pub struct OpenFile {
     pub dir: Option<(Loc, String)>,
     /// The directory it was opened in, for those who watch that.
     pub from: Option<Arc<Node>>,
+    /// What Landlock keeps its users from (landlock::open).
+    pub denied: u32,
     /// Opened by fanotify: nobody is told what is done with it.
     pub quiet: bool,
     /// Its opening was told, and so its end will be.
@@ -198,7 +200,7 @@ impl Drop for OpenFile {
 pub fn new_file(kind: FileKind, flags: u32, path: &str) -> FileRef {
     OPEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     count(&kind, flags, true);
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path: String::from(path), at: None, mnt: None, dir: None, from: None, quiet: false, told_open: false, owner: None, told: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None, of_space: alloc::sync::Weak::new(), fifo: None }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path: String::from(path), at: None, mnt: None, dir: None, from: None, denied: 0, quiet: false, told_open: false, owner: None, told: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None, of_space: alloc::sync::Weak::new(), fifo: None }))
 }
 
 /// Open the FIFO `node`; the number is how often its other side was opened
@@ -953,7 +955,7 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
     OPEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     count(&kind, flags, true);
     let mnt_event = (proc_kind.is_some() && (path.ends_with("/mounts") || path.ends_with("/mountinfo"))).then(super::vfs::mount_event);
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at: None, mnt: None, dir: None, from: None, quiet: false, told_open: false, owner: None, told: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, of_space: proc_kind.and_then(|p| p.private()).map(space_of).unwrap_or_default(), proc_src: proc_kind.filter(|p| !matches!(p, vfs::ProcFile::PidMem(_))).map(|p| (p, space)), fifo: None }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at: None, mnt: None, dir: None, from: None, denied: 0, quiet: false, told_open: false, owner: None, told: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, of_space: proc_kind.and_then(|p| p.private()).map(space_of).unwrap_or_default(), proc_src: proc_kind.filter(|p| !matches!(p, vfs::ProcFile::PidMem(_))).map(|p| (p, space)), fifo: None }))
 }
 
 pub fn is_tty(f: &FileRef) -> bool {

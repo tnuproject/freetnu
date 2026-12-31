@@ -231,6 +231,19 @@ impl At {
         Ok(match self.pos { Some((p, _)) => p, None => mount::place(&self.path, &l) })
     }
 
+    /// The place, or that of the directory it is an entry of. None: it is in no
+    /// directory at all.
+    pub fn above(&self, own: bool) -> Option<Pos> {
+        if self.file.is_some() { return None; }
+        if let Some((p, missing)) = &self.pos {
+            let mut p = p.clone();
+            if !own && missing.is_none() && p.chain.len() > 1 { p.chain.pop(); }
+            return Some(p);
+        }
+        if own && self.node.is_some() { return Some(mount::place(&self.path, &self.loc()?)); }
+        let up = self.path.trim_end_matches('/').rsplit_once('/').map_or("/", |x| if x.0.is_empty() { "/" } else { x.0 });
+        Some(mount::place(up, &self.dir.as_ref()?.0))
+    }
     /// The directory it is an entry of, and its name there.
     pub fn entry(&self) -> Result<(Arc<Node>, String), i64> {
         match &self.pos {

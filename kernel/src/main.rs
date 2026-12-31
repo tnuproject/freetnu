@@ -28,7 +28,7 @@ mod rng;
 mod binfmt;
 mod bpf;
 mod ptrace;
-mod seccomp; mod lockup; pub mod guard; mod laststop;
+mod seccomp; mod landlock; mod lockup; pub mod guard; mod laststop;
 pub mod cgroup;
 pub mod sysctl;
 pub mod kmod;

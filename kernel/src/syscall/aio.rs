@@ -62,7 +62,9 @@ fn told(tell: Option<FileRef>) {
 
 pub fn setup(nr: u64, out: u64) -> i64 {
     let old: u64 = match uslice(out, 8) { Ok(b) => u64::from_le_bytes(b.try_into().unwrap()), Err(e) => return e };
-    if old != 0 || nr == 0 || nr > 0x10000 { return EINVAL; }
+    if old != 0 || nr as u32 == 0 || nr as u32 > 0x80_0000 { return EINVAL; }
+    let nr = nr as u32 as u64;
+    if nr + ALL.lock().iter().map(|c| c.max as u64).sum::<u64>() > crate::sysctl::knobs::AIO_MAX.get().max(0) as u64 { return EAGAIN; }
     if ALL.lock().iter().filter(|c| c.space == mine()).count() >= 1024 { return EAGAIN; }
     // the number is an address: libaio looks there whether results can be read
     // without a system call (they cannot: the page is all zeros)

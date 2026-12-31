@@ -114,6 +114,8 @@ pub struct Socket {
     pub peer_was: Option<Option<String>>,
     // AF_PACKET
     pub pkt_proto: u16,
+    /// what its maker had given up (landlock)
+    pub land: crate::landlock::DomainRef,
     pub pkt_ifindex: u32,
     // AF_NETLINK
     pub nl_reply: VecDeque<Vec<u8>>,
@@ -168,7 +170,7 @@ impl NetState {
             listen_parent: None, reuseaddr: false, reuseport: false, broadcast: false, bind_dev: 0, v6only: false, nodelay: false, own: (false, false), cork: None, kept: Vec::new(), keepalive: false, keep: tcp::Keep::default(), tcp_bufs: (0, 0), ttl: 0,
             hdrincl: false, shut_rd: false, shut_wr: false, pending_connect: false, rcvtimeo: 0, sndtimeo: 0, linger: None, pktinfo: false, tell_ttl: false, mc: super::mcast::Mcast::new(),
             unix_path: None, peer: None, stream: VecDeque::new(), unix_fds: VecDeque::new(), stream_read: 0, unix_creds: VecDeque::new(), passcred: false, peer_cred: (0, 0, 0), peer_closed: false, peer_was: None,
-            peek_off: None, lowat: 1, want: 0, pkt_proto: 0, pkt_ifindex: 0, nl_reply: VecDeque::new(), nl_port: 0, nl_groups: 0, mode: 0o777, filter: None,
+            peek_off: None, lowat: 1, want: 0, land: crate::landlock::mine(), pkt_proto: 0, pkt_ifindex: 0, nl_reply: VecDeque::new(), nl_port: 0, nl_groups: 0, mode: 0o777, filter: None,
         });
         match (domain, stype) {
             (Domain::Packet, _) | (Domain::Inet | Domain::Inet6, SOCK_RAW) => { self.raws.insert(id); }
@@ -358,6 +360,7 @@ pub fn bind(s: &SocketRef, sa: &[u8], uid: u32) -> i64 {
             }
             _ => {}
         }
+        if so.stype == SOCK_STREAM { if let Err(e) = crate::landlock::port(sa, so.domain != Domain::Inet, crate::landlock::BIND_TCP) { return e; } }
         if so.bound { return EINVAL; }
         let expect = if so.domain == Domain::Inet { AF_INET } else { AF_INET6 };
         if fam != expect && !(so.domain == Domain::Inet6 && fam == AF_INET) { return EAFNOSUPPORT; }
@@ -405,6 +408,7 @@ pub fn connect(s: &SocketRef, sa: &[u8], nonblock: bool) -> Io {
             _ => {}
         }
         let stype = so.stype;
+        if stype == SOCK_STREAM { crate::landlock::port(sa, so.domain != Domain::Inet, crate::landlock::CONNECT_TCP)?; }
         if stype == SOCK_STREAM && sa.len() >= 2 && sa[..2] == [0, 0] { dissolve(n, s.id); return Ok(Some(0)); }
         if stype == SOCK_STREAM {
             match so.state {

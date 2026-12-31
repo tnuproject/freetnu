@@ -203,7 +203,7 @@ fn deliver_at(f: *mut TrapFrame) -> *mut TrapFrame {
     let tf = unsafe { &mut *f };
     let rem = core::mem::take(&mut crate::arch::smp::this().rem);
     if !tf.from_user() { return f; }
-    if rem && !proc::rest_of_sleep() { tf.set_ret(-14i64 as u64); } // (nowhere to say it)
+    if rem && !proc::rest_of_sleep() { proc::with_current(|p| p.rem = u64::MAX); } // (nowhere to say it)
     // (a signal ended or stopped it: the next one)
     if proc::signal::deliver(tf) { f } else { switch_from(f) }
 }

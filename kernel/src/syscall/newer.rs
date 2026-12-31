@@ -21,6 +21,9 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
         331 => EINVAL,
         435 => clone3(tf, a, b),
         440 => process_madvise(a, b, c, d as i32, e as u32),
+        444 => crate::landlock::sys_create_ruleset(a, b, c as u32),
+        445 => crate::landlock::sys_add_rule(a, b as u32, c, d as u32),
+        446 => crate::landlock::sys_restrict_self(a as i32, b as u32),
         448 => process_mrelease(a, b as u32),
         450 => if a & 0xfff != 0 || d != 0 || c != 0 { EINVAL } else { 0 }, // set_mempolicy_home_node: one node
         451 => cachestat(a, b, c, d as u32),

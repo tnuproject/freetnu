@@ -353,13 +353,13 @@ fn put_itimer(at: u64, first: u64, every: u64, unit: u64) -> i64 {
 
 fn sys_timer_create(clock: u64, ev: u64, out: u64) -> i64 {
     let boot = matches!(clock as i32, 7 | 9);
-    let clock = match clock as i32 { 0 | 8 | 11 => timers::Clock::Wall, 1 | 7 | 9 | 4 | 6 => timers::Clock::Uptime, 2 | 3 => timers::Clock::Cpu, c if c < 0 => timers::Clock::Cpu, _ => return EINVAL };
+    let clock = match clock as i32 { 0 | 8 | 11 => timers::Clock::Wall, 1 | 7 | 9 | 4 | 6 => timers::Clock::Uptime, 2 => timers::Clock::Cpu, 3 => timers::Clock::Task(proc::current_pid()), c if c < 0 && c & 7 == 6 => { let n = !c as u32 >> 3; let t = if n == 0 { proc::current_pid() } else { proc::ns::real(n) }; if proc::PROCS.lock().get(&t).is_none_or(|p| p.tgid != tgid()) { return EINVAL; } timers::Clock::Task(t) } c if c < 0 => timers::Clock::Cpu, _ => return EINVAL };
     // struct sigevent: value, signal, how, thread
     let (value, sig, tid) = if ev == 0 { (u64::MAX, 14, 0) } else {
         let (value, [sig, how, tid]) = match get::<u64>(ev).and_then(|v| Ok((v, get::<[i32; 3]>(ev + 8)?))) { Ok(x) => x, Err(e) => return e };
         match how {
             1 => (value, 0, 0),
-            0 | 4 if sig >= 1 && sig <= 64 => {
+            0 | 2 | 4 if sig >= 1 && sig <= 64 => {
                 if how == 4 && tid <= 0 { return EINVAL; }
                 (value, sig as u32, if how == 4 { tid as u32 } else { 0 })
             }
@@ -376,6 +376,7 @@ fn sys_timer_create(clock: u64, ev: u64, out: u64) -> i64 {
 
 fn sys_timer_settime(id: i32, flags: u32, new: u64, old: u64) -> i64 {
     let me = tgid();
+    if new == 0 { return EINVAL; }
     let (first, every) = match get_itimer(new, 1) { Ok(x) => x, Err(e) => return e };
     let Some(was) = timers::get(me, id).filter(|_| id >= 0) else { return EINVAL };
     if old != 0 { let r = put_itimer(old, was.0, was.1, 1); if r < 0 { return r; } }
@@ -579,7 +580,8 @@ fn sys_sysinfo_linux(out: u64) -> i64 {
     let (total, free) = crate::mm::pmm::stats();
     let mut b = [0u8; 112];
     let w = |b: &mut [u8], o: usize, v: u64| b[o..o + 8].copy_from_slice(&v.to_le_bytes());
-    w(&mut b, 0, (crate::arch::pit::uptime_ms() + crate::time::slept_us() / 1000).saturating_add_signed(proc::ns::time_off(true) / 1_000_000) / 1000);
+    // (a second that has begun counts)
+    w(&mut b, 0, (crate::arch::pit::uptime_ms() + crate::time::slept_us() / 1000).saturating_add_signed(proc::ns::time_off(true) / 1_000_000).div_ceil(1000));
     for (i, l) in proc::LOAD.iter().enumerate() { w(&mut b, 8 + 8 * i, l.load(core::sync::atomic::Ordering::Relaxed) << 5); } // 16 bits of fraction
     w(&mut b, 32, total * 4096);
     w(&mut b, 40, free * 4096);
@@ -1075,6 +1077,7 @@ fn program(at: &At, calm: bool) -> Result<elf::Prog, i64> {
     let node = at.node()?;
     let (uid, gid) = creds();
     if node.is_dir() || at.flags() & mount::NOEXEC != 0 || !vfs::access(&node, uid, gid, 1) { return Err(EACCES); }
+    crate::landlock::file(at, crate::landlock::EXECUTE | crate::landlock::READ_FILE)?;
     if calm {
         crate::fs::diskroot::bring(&node);
         let o = match &node.inner.lock().kind { vfs::Kind::Shm(o) => Some(o.clone()), _ => None };

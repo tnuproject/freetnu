@@ -40,6 +40,7 @@ pub fn sys_mount(src: u64, tgt: u64, fstype: u64, flags: u64, data: u64) -> i64 
 }
 
 fn mount(src: u64, tgt: u64, fstype: u64, flags: u64, data: u64) -> Result<(), i64> {
+    if crate::landlock::mounts() { return Err(EPERM); }
     let ns = may_mount()?;
     let at = upath_at(AT_FDCWD, tgt, true)?.placed();
     let node = at.node()?;
@@ -304,6 +305,7 @@ fn in_use(target: &str) -> bool {
 /// Returns the volumes that were unmounted.
 fn umount(tgt: u64, flags: u64) -> Result<Vec<u16>, i64> {
     if flags & !15 != 0 { return Err(EINVAL); }
+    if crate::landlock::mounts() { return Err(EPERM); }
     let ns = may_mount()?;
     if flags & MNT_EXPIRE != 0 && flags & (MNT_DETACH | 1) != 0 { return Err(EINVAL); }
     let place = mount::quietly(|| -> Result<Pos, i64> { let at = upath_at(AT_FDCWD, tgt, flags & UMOUNT_NOFOLLOW == 0)?.placed(); at.node()?; at.place() })?;
@@ -335,6 +337,7 @@ fn umount(tgt: u64, flags: u64) -> Result<Vec<u16>, i64> {
 pub fn sys_pivot_root(new_root: u64, put_old: u64) -> i64 { pivot_root(new_root, put_old).err().unwrap_or(0) }
 
 fn pivot_root(new_root: u64, put_old: u64) -> Result<(), i64> {
+    if crate::landlock::mounts() { return Err(EPERM); }
     let Some(ns) = may_mount()? else { return Err(EINVAL) };
     let new = upath_at(AT_FDCWD, new_root, true)?;
     let old = upath_at(AT_FDCWD, put_old, true)?;
@@ -432,6 +435,7 @@ pub fn sys_move_mount(fdfd: i64, fpath: u64, tdfd: i64, tpath: u64, flags: u64) 
     // T_EMPTY_PATH, SET_GROUP, BENEATH
     if flags & !0x377 != 0 || flags & 0x300 == 0x300 { return EINVAL; }
     let one = || -> Result<(), i64> {
+        if crate::landlock::mounts() { return Err(EPERM); }
         let ns = may_mount()?;
         let from = at_or_fd(fdfd, fpath, flags & 4 != 0, flags & 1 != 0)?;
         from.node()?;

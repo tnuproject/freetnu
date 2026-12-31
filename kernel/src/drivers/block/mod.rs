@@ -613,8 +613,16 @@ pub fn claimed(b: usize) -> bool {
 
 pub fn size(b: usize) -> u64 { info(b).map(|i| i.count * i.ss as u64).unwrap_or(0) }
 
+/// What programs set for a disk or a partition: not to be written to
+/// (BLKROSET), and how many sectors are read ahead (BLKRASET).
+static SET: Mutex<alloc::collections::BTreeMap<usize, (bool, u64)>> = Mutex::new(alloc::collections::BTreeMap::new());
+pub fn protect(b: usize, on: bool) { SET.lock().entry(b).or_insert((false, 256)).0 = on; }
+pub fn set_ahead(b: usize, n: u64) { SET.lock().entry(b).or_insert((false, 256)).1 = n / 8 * 8; }
+pub fn ahead(b: usize) -> u64 { SET.lock().get(&b).map_or(256, |s| s.1) }
+fn guarded(b: usize) -> bool { SET.lock().get(&b).is_some_and(|s| s.0) }
+
 /// Does the disk behind `b` refuse writes (BLKROGET)?
-pub fn read_only(b: usize) -> bool { if loops::is(b) { return loops::read_only(b); } if dm::is(b) { return dm::read_only(b); } info(b).map_or(false, |i| disk(i.disk).ro) }
+pub fn read_only(b: usize) -> bool { if guarded(b) { return true; } if loops::is(b) { return loops::read_only(b); } if dm::is(b) { return dm::read_only(b); } info(b).map_or(false, |i| disk(i.disk).ro) }
 
 /// Byte-granular read; returns bytes read or -errno.
 pub fn read(b: usize, off: u64, buf: &mut [u8]) -> i64 {
@@ -684,6 +692,7 @@ pub fn read_unlocked(b: usize, runs: &[(usize, u64, usize)], before: &mut dyn Fn
 
 /// Byte-granular write (read-modify-write at the edges).
 pub fn write(b: usize, off: u64, data: &[u8]) -> i64 {
+    if guarded(b) { return -1; }
     if dm::is(b) { return dm::write(b, off, data); }
     if loops::is(b) { return loops::write(b, off, data); }
     let Some(i) = info(b) else { return -6 };

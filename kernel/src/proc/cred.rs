@@ -311,6 +311,7 @@ pub fn owner_of_hidden(p: &Process) -> (u32, u32) { (ns_out(&p.exec_ns, 0, false
 /// May `me` look into `t` (its memory, its files): ptrace's rule.
 pub fn may_look(me: &Process, t: &Process) -> bool {
     if me.tgid == t.tgid { return true; }
+    if !crate::landlock::may_trace(&me.land, &t.land) { return false; }
     let same = me.uid == t.uid && me.uid == t.ruid && me.uid == t.suid && me.gid == t.gid && me.gid == t.rgid && me.gid == t.cred.sgid;
     let cap = me.ns_capable(&t.userns, CAP_SYS_PTRACE);
     (cap || same && same_ns(&me.userns, &t.userns) && t.cred.perm & !me.cred.perm == 0) && (t.dumpable == 1 || me.ns_capable(&t.exec_ns, CAP_SYS_PTRACE))
@@ -318,8 +319,8 @@ pub fn may_look(me: &Process, t: &Process) -> bool {
 
 /// May `me` signal `t`?
 pub fn may_signal(me: &Process, t: &Process, sig: u32) -> bool {
-    me.tgid == t.tgid || me.uid == t.suid || me.uid == t.ruid || me.ruid == t.suid || me.ruid == t.ruid
-        || me.ns_capable(&t.userns, CAP_KILL) || sig == 18 && me.sid == t.sid
+    me.tgid == t.tgid || (me.uid == t.suid || me.uid == t.ruid || me.ruid == t.suid || me.ruid == t.ruid
+        || me.ns_capable(&t.userns, CAP_KILL) || sig == 18 && me.sid == t.sid) && !crate::landlock::outside(&me.land, &t.land, crate::landlock::SIGNAL)
 }
 
 // ------------------------------------------------------------ uid_map, gid_map, setgroups
