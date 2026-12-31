@@ -229,7 +229,7 @@ def server(bus="sata", menus=False):
             check(PW not in vm.run("cat /var/log/sysinstall.log")[1], "no password in the log")
             check(vm.run(f"sysinstall --list --tsv | grep '^{DEV[bus][0]}'")[1] == vm.run(f"sysinstall --list --tsv | grep '^{DEV[bus][0]}'")[1], "--list is stable after an installation")
             print(vm.run("sysinstall --list --tsv")[1])
-            vm.type("poweroff"); vm.wait("Power-Off", 60)
+            vm.off("poweroff", 60)
         finally: vm.kill()
     else: liveid = ""
     fsck(hd, "after the installation")
@@ -262,7 +262,7 @@ def server(bus="sata", menus=False):
                 if vm.run("test -e /etc/freetnu/firstboot")[0]: break
                 time.sleep(3)
             out = vm.run("cat /etc/freetnu/profile; tnufw status; ls /etc/freetnu")[1]; check("ROLES=ssh web" in out or "web" in out.split("ROLES=")[1].split("\n")[0], "role recorded", out); check("firstboot" not in out.split("\n")[-1], "nothing left to do", out)
-            vm.type("poweroff"); vm.wait("Power-Off", 90)
+            vm.off("poweroff", 90)
         finally: vm.kill()
         fsck(hd, f"after the {what} boot")
     check(ids[0] == ids[1], "machine-id and host key stay the same", ids)
@@ -421,7 +421,7 @@ def menus(bus="sata"):
         check("ssh anna@10.0.2.77" in out and "SHA256:" in out and "http://10.0.2.77/" in out, "result page: address, ssh, host key, web", s.text())
         for k in (TAB, TAB, CR): vm.s.sendall(k.encode()); time.sleep(0.4)
         rc, _ = vm.done(30); check(rc == 0, "exit status")
-        vm.type("poweroff"); vm.wait("Power-Off", 60)
+        vm.off("poweroff", 60)
     finally: vm.kill()
     server(bus, menus=True)
 
@@ -484,7 +484,7 @@ def screen():
         page("Remove the installation medium", limit=400); shot("result"); send(TAB); send(TAB); send(CR)
         rc, _ = vm.done(30); check(rc == 0, "installed from the framebuffer console")
         shot("after")
-        vm.type("poweroff"); vm.wait("Power-Off", 60)
+        vm.off("poweroff", 60)
     finally: mon.close(); vm.kill()
     fsck(hd, "after the installation")
 
@@ -517,7 +517,7 @@ def minimal():
                 out = page("Remove the installation medium", limit=400); print(s.text())
                 check(("first boot" in out) == (what != "minimal"), "the result says what is left to the first boot", out)
                 for k in (TAB, TAB, CR): vm.s.sendall(k.encode()); time.sleep(0.4)
-                check(vm.done(30)[0] == 0, "exit status"); vm.type("poweroff"); vm.wait("Power-Off", 60)
+                check(vm.done(30)[0] == 0, "exit status"); vm.off("poweroff", 60)
             finally: vm.kill()
             fsck(hd, what)
             vm = VM(f"minimal-{what}-boot", PORT, drives(hd) + [*nic, "-smp", "2"], iso=False, mem="1G")
@@ -525,7 +525,7 @@ def minimal():
                 login(vm, USER, PW); out = vm.ok("cat /etc/freetnu/profile; cat /etc/freetnu/firstboot 2>/dev/null; true", f"{what}: boots, logged in"); print(out)
                 want = {"server": ["profile server", "role ssh", "role web"], "desktop": ["profile desktop"], "minimal": ["PROFILE=minimal"]}[what]
                 check(all(w in out for w in want) and (what != "minimal" or "\nprofile" not in out), "the first boot knows what to complete", out)
-                vm.type("sudo poweroff"); vm.wait("assword", 20); vm.type(PW); vm.wait("Power-Off", 90)
+                vm.type("sudo poweroff"); vm.wait("assword", 20); vm.off(PW, 90)
             finally: vm.kill()
             fsck(hd, f"{what}, after the first boot")
     finally: net_test.ISO = ISO

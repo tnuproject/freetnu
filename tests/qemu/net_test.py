@@ -87,6 +87,11 @@ class VM:
             else: print("        " + l)
         if rc and "FAIL" not in out: check(False, f"nettest {args}", (rc, out))
         return out
+    def off(self, line="poweroff", limit=120):
+        """Turned off by the system itself: it has some to write after the last message."""
+        self.type(line); self.wait("Power-Off", limit)
+        try: self.q.wait(60)
+        except subprocess.TimeoutExpired: check(False, "the computer goes off")
     def kill(self):
         self.log.close(); self.q.terminate()
         try: self.q.wait(5)

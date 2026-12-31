@@ -22,6 +22,13 @@ REPO = os.environ.get("REPO_DIR", "universev2/out-glibc")
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *x): pass
+    def do_GET(self):
+        # (what is not here is in the releases)
+        f = self.translate_path(self.path)
+        if f.endswith(".tpkg") and not os.path.exists(f):
+            os.makedirs(os.path.dirname(f), exist_ok=True); t = f"{f}.{threading.get_ident()}"
+            if subprocess.run(["curl", "-fsSL", "--retry", "4", "-o", t, "https://github.com/tnuproject/universev2/releases/download" + self.path]).returncode == 0: os.replace(t, f)
+        super().do_GET()
 def serve(d, port):
     h = http.server.ThreadingHTTPServer(("127.0.0.1", port), functools.partial(Quiet, directory=d)); threading.Thread(target=h.serve_forever, daemon=True).start()
 serve(os.path.dirname(BUNDLE), PORT + 5); serve(REPO, PORT + 6)
@@ -47,7 +54,7 @@ img = ins.files({"c": ins.conf(pub, disk=ins.DEV["virtio"][0], net="dhcp", net_a
 vm = ins.live("1-install", hd, img, bus="virtio")
 try:
     rc, out = ins.install(vm, "c"); check(rc == 0, "the old version is installed", out[-600:])
-    vm.type("poweroff"); vm.wait("Power-Off", 60)
+    vm.off("poweroff", 60)
 finally: vm.kill()
 
 vm = start("2-old")
@@ -69,7 +76,7 @@ try:
     b = os.path.basename(BUNDLE)
     vm.ok(f"curl -sSf -o /root/{b} http://10.0.2.2:{PORT + 5}/{b}", "the bundle is there", 300)
     rc, out = vm.run(f"tnu-update apply -y /root/{b}", 900); check(rc == 0, "the update is applied by the old program", out[-900:]); print(out[-700:])
-    vm.type("sync; poweroff"); vm.wait("Power-Off", 120)
+    vm.off("sync; poweroff", 120)
 finally: vm.kill()
 ins.fsck(hd, "after the update", lost=True)
 
@@ -84,7 +91,7 @@ try:
     vm.run(f"echo 'repo universe http://10.0.2.2:{PORT + 6} glibc [trusted]' > /etc/tpkg/sources.list")
     print(vm.run("tpkg update 2>&1 | tail -3", 120)[1][-400:])
     rc, out = vm.run("tpkg upgrade -y 2>&1", 1800); check(rc == 0, "the packages change to the new base", out[-1500:]); print(out[:900], "\n...\n", out[-1200:])
-    vm.type("sync; poweroff"); vm.wait("Power-Off", 120)
+    vm.off("sync; poweroff", 120)
 finally: vm.kill()
 ins.fsck(hd, "after the packages")
 
@@ -108,11 +115,11 @@ finally: vm.kill()
 ins.fsck(hd, "after the power cut")
 vm = start("5-cut")
 try:
-    vm.run("for i in $(seq 90); do mariadb -e 'select 1' > /dev/null 2>&1 && break; sleep 2; done", 240); o = vm.run("mariadb -N -e 'select count(*) from shop.t where id > 100'", 90)[1]; got = int((re.findall(r"^(\d+)\r?$", o, re.M) or [0])[-1])
+    vm.run("for i in $(seq 90); do mariadb -e 'select 1' > /dev/null 2>&1 && break; sleep 2; done", 240); o = vm.run("mariadb -N -e 'select count(*) from shop.t where id > 100' | cat", 90)[1]; got = int((re.findall(r"^(\d+)\r?$", o, re.M) or [0])[-1])
     check(n > 3 and got >= n, f"{n} rows were confirmed before the power cut, {got} are there", vm.run("bootctl logs mariadb -n 12")[1][-1500:])
     # and somebody wants the old system again
     rc, o = vm.run("tnu-update rollback 2>&1", 900); check(rc == 0 and "Rollback complete" in o, "back to the system before the update", o[-1500:]); print(o[-700:])
-    vm.type("sync; poweroff"); vm.wait("Power-Off", 120)
+    vm.off("sync; poweroff", 120)
 finally: vm.kill()
 ins.fsck(hd, "after going back")
 vm = start("6-back")
@@ -123,7 +130,7 @@ try:
     vm.ok("python3 -c 'import ssl, sqlite3; print(ssl.OPENSSL_VERSION)'; git --version; bash -c 'echo $BASH_VERSION'; tpkg verify 2>&1 | tail -3", "its programs run", 120)
     check("200" in vm.run("curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/")[1], "its nginx answers", vm.run("bootctl status nginx; nginx -t")[1][-900:])
     check("mela" in vm.run("su postgres -c \"/usr/libexec/postgresql17/psql -c 'select * from fruit'\"", 60)[1], "its PostgreSQL has the rows", vm.run("bootctl status postgresql; ls -la /var/lib/postgresql/17 /var/lib/postgresql/17/data | head -40")[1][-1500:])
-    vm.type("sync; poweroff"); vm.wait("Power-Off", 120)
+    vm.off("sync; poweroff", 120)
 finally: vm.kill()
 if "--keep" not in a: os.unlink(hd)
 print(f"\n{len(fails)} failed" if fails else "\nall passed")

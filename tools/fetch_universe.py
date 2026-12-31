@@ -2,11 +2,12 @@
 """Download the universev2 packages the live image needs, without building
 universev2 (used by CI and by anyone who only wants to build the ISO).
 
-    python3 tools/fetch_universe.py [--all]
+    python3 tools/fetch_universe.py [--all | --edition minimal|server|kde-desktop]
 
 It reads the signed index from a universev2 checkout in ./universev2 (or
 clones it), checks the Ed25519 signature, and downloads the .tpkg release
-assets for the packages every edition preinstalls, the offline ones (all of them with --all)
+assets for the packages every edition preinstalls, the offline ones (all of them with --all,
+those of one edition with --edition)
 into universev2/out-glibc/, where tools/build_rootfs.py expects them.
 FREETNU_ARCH=aarch64 fetches those for 64-bit ARM, into universev2/out-glibc-aarch64/.
 """
@@ -34,7 +35,9 @@ def main():
         sys.exit("fetch_universe: index signature verification FAILED")
     idx = br.parse_index(text.decode())
     # every edition's preinstalled packages (minimal, server, kde-desktop)
-    names = list(idx) if "--all" in sys.argv else br.closure(br.BASE_PKGS + br.OFFLINE_PKGS + br.SERVER_PKGS + br.DESKTOP_PKGS + br.LIVE_DESKTOP_PKGS, idx)
+    one = sys.argv[sys.argv.index("--edition") + 1] if "--edition" in sys.argv else None
+    more = {"minimal": [], "server": br.SERVER_PKGS, "kde-desktop": br.DESKTOP_PKGS + br.LIVE_DESKTOP_PKGS}
+    names = list(idx) if "--all" in sys.argv else br.closure(br.BASE_PKGS + br.OFFLINE_PKGS + (more[one] if one else sum(more.values(), [])), idx)
     # (names the index does not have are skipped: applications still to be ported)
     os.makedirs(OUT, exist_ok=True)
     shutil.copyfile(idx_path, os.path.join(OUT, "Packages"))

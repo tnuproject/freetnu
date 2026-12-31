@@ -188,7 +188,13 @@ impl OpenFile {
 }
 
 /// Open files in the whole system (/proc/sys/fs/file-nr).
-pub static OPEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+#[repr(align(128))]
+struct Here(core::sync::atomic::AtomicI64);
+static OPEN: [Here; crate::arch::smp::MAX_CPUS] = [const { Here(core::sync::atomic::AtomicI64::new(0)) }; crate::arch::smp::MAX_CPUS];
+/// (each processor counts for itself: one may be opened here and closed there)
+#[inline]
+fn opened(n: i64) { OPEN[crate::arch::smp::id()].0.fetch_add(n, core::sync::atomic::Ordering::Relaxed); }
+pub fn open_files() -> i64 { OPEN.iter().map(|o| o.0.load(core::sync::atomic::Ordering::Relaxed)).sum::<i64>().max(0) }
 
 /// A file is opened or closed: how many have it, and how many of those write.
 fn count(kind: &FileKind, flags: u32, on: bool) {
@@ -203,7 +209,7 @@ impl Drop for OpenFile {
     fn drop(&mut self) {
         count(&self.kind, self.flags, false);
         let quick = crate::swift::inside();
-        if quick && crate::swift::path::simple(self) { OPEN.fetch_sub(1, core::sync::atomic::Ordering::Relaxed); return; }
+        if quick && crate::swift::path::simple(self) { opened(-1); return; }
         let _k = if quick { crate::swift::path::kernel() } else { None };
         if let Some(w) = self.what() { if self.told_open { super::notify::file(if self.writes() { super::notify::CLOSE_WRITE } else { super::notify::CLOSE_NOWRITE }, w); } }
         if let FileKind::Node(n) = &self.kind {
@@ -211,7 +217,7 @@ impl Drop for OpenFile {
             if w & super::notify::LEASED != 0 { super::owner::closed(); }
             if w != 0 && self.flags & O_PATH == 0 { super::notify::ended(n); }
         }
-        OPEN.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
+        opened(-1);
         if let (Some(at), true) = (&self.at, self.writes()) { at.last().mnt.writers.fetch_sub(1, core::sync::atomic::Ordering::Relaxed); }
         // (it only named the pipe or the device, and is not counted there)
         if self.flags & O_PATH != 0 { return; }
@@ -245,7 +251,7 @@ impl Drop for OpenFile {
 }
 
 pub fn new_file(kind: FileKind, flags: u32, path: &str) -> FileRef {
-    OPEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    opened(1);
     count(&kind, flags, true);
     Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path: String::from(path), at: None, mnt: None, dir: None, from: None, claimed: (0, 0), denied: 0, quiet: false, busy: false, told_open: false, owner: None, told: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None, of_space: alloc::sync::Weak::new(), fifo: None }))
 }
@@ -1049,7 +1055,7 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
         Some(vfs::ProcFile::PidSetgroups(p)) => MapFile::open(MapKind::Setgroups, p),
         _ => None,
     };
-    OPEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    opened(1);
     count(&kind, flags, true);
     let mnt_event = (proc_kind.is_some() && (path.ends_with("/mounts") || path.ends_with("/mountinfo"))).then(super::vfs::mount_event);
     Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at: None, mnt: None, dir: None, from: None, claimed: (0, 0), denied: 0, quiet: false, busy: false, told_open: false, owner: None, told: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, of_space: proc_kind.and_then(|p| p.private()).map(space_of).unwrap_or_default(), proc_src: proc_kind.filter(|p| !matches!(p, vfs::ProcFile::PidMem(_))).map(|p| (p, space)), fifo: None }))
@@ -1059,7 +1065,7 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
 /// nothing is locked here (swift::path).
 pub fn plain_open(node: Arc<Node>, path: String, flags: u32, mnt: Option<Arc<Mnt>>, at: Option<Arc<super::mount::Pos>>, from: Option<Arc<Node>>) -> FileRef {
     let kind = FileKind::Node(node);
-    OPEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    opened(1);
     count(&kind, flags, true);
     Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at, mnt, dir: None, from, claimed: (0, 0), denied: 0, quiet: false, busy: false, told_open: true,
         owner: None, told: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, fifo: None, proc_src: None, of_space: alloc::sync::Weak::new() }))

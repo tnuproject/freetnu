@@ -199,7 +199,7 @@ pub fn attr_read(id: u16) -> String {
         KNOB_ID..FIXED_ID => knobs::ALL.get((id - KNOB_ID) as usize).map(|k| format!("{}\n", k.get())).unwrap_or_default(),
         HOST_ID | DOMAIN_ID => format!("{}\n", { let s = crate::syscall::process::name_of(id == DOMAIN_ID); if s.is_empty() { String::from("(none)") } else { s } }),
         PRINTK_ID => { let q = crate::log::QUIET.load(Ordering::Relaxed); format!("{}\t4\t1\t7\n", if q { 1 } else { crate::log::LEVEL.load(Ordering::Relaxed) }) }
-        FILE_NR_ID => format!("{}\t0\t9223372036854775807\n", crate::fs::file::OPEN.load(Ordering::Relaxed)),
+        FILE_NR_ID => format!("{}\t0\t9223372036854775807\n", crate::fs::file::open_files()),
         TEXT_ID..HOST_ID => TEXTS.lock().get((id - TEXT_ID) as usize).map(|s| format!("{}\n", s)).unwrap_or_default(),
         _ => VARS.get((id - 2000) as usize).map(|v| format!("{}\n", v.1.get())).unwrap_or_default(),
     }

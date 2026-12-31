@@ -1,0 +1,7 @@
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /m; mount /dev/sda /m; /m/aio; echo AI"O"END\n
+WAIT AIOEND

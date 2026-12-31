@@ -361,6 +361,70 @@ fn locked<R>(f: impl FnOnce(&mut Heap) -> R) -> R {
     r
 }
 
+// ------------------------------------------------ what a processor has by it
+
+/// A few free slots of every size for each processor: most of what is taken was
+/// given back a moment ago by the same one, and the lock of the heap is one for
+/// all of them. A free slot holds the address of the next.
+#[repr(align(128))]
+struct Hand { head: [*mut u8; CLASSES], n: [u8; CLASSES] }
+struct Hands(core::cell::UnsafeCell<[Hand; crate::arch::smp::MAX_CPUS]>);
+unsafe impl Sync for Hands {}
+static HANDS: Hands = Hands(core::cell::UnsafeCell::new([const { Hand { head: [null_mut(); CLASSES], n: [0; CLASSES] } }; crate::arch::smp::MAX_CPUS]));
+
+/// So many are fetched and given back at a time; twice that are kept.
+const fn few(c: usize) -> u8 { let n = if c < SIZES.len() { SIZES[c] } else { ALIGNED[c - SIZES.len()] }; if n <= 256 { 16 } else if n <= 1024 { 8 } else { 4 } }
+
+/// (with interrupts off)
+#[inline]
+unsafe fn hand() -> &'static mut Hand { &mut (*HANDS.0.get())[crate::arch::smp::id()] }
+
+#[inline]
+unsafe fn take(c: usize) -> *mut u8 {
+    if !crate::arch::smp::started() { return locked(|h| h.small_alloc(c)); }
+    let on = crate::arch::cpu::irq_save();
+    let h = hand();
+    let mut p = h.head[c];
+    if p.is_null() { p = fetch(h, c); } else { h.head[c] = *(p as *const *mut u8); h.n[c] -= 1; }
+    crate::arch::cpu::irq_restore(on);
+    p
+}
+#[inline(never)]
+unsafe fn fetch(h: &mut Hand, c: usize) -> *mut u8 {
+    let mut g = HEAP.lock();
+    let p = g.small_alloc(c);
+    if p.is_null() { return p; }
+    while h.n[c] < few(c) - 1 {
+        let q = g.small_alloc(c);
+        if q.is_null() { break; }
+        *(q as *mut *mut u8) = h.head[c];
+        h.head[c] = q; h.n[c] += 1;
+    }
+    p
+}
+
+#[inline]
+unsafe fn give(p: *mut u8, c: usize) {
+    if !crate::arch::smp::started() { return locked(|h| h.small_free(p, c)); }
+    let on = crate::arch::cpu::irq_save();
+    let h = hand();
+    if h.head[c] == p { panic!("heap: {:p} is free already", p); }
+    if h.n[c] >= 2 * few(c) { back(h, c, few(c)); }
+    *(p as *mut *mut u8) = h.head[c];
+    h.head[c] = p; h.n[c] += 1;
+    crate::arch::cpu::irq_restore(on);
+}
+#[inline(never)]
+unsafe fn back(h: &mut Hand, c: usize, n: u8) {
+    let mut g = HEAP.lock();
+    for _ in 0..n {
+        let p = h.head[c];
+        if p.is_null() { break; }
+        h.head[c] = *(p as *const *mut u8); h.n[c] -= 1;
+        g.small_free(p, c);
+    }
+}
+
 /// The computer is about to stop, and what it says needs a little memory: from now on
 /// it comes from here, whatever state the heap is in and whoever holds its lock.
 pub fn spare() { SPARE_ON.store(true, Ordering::Release); }
@@ -381,7 +445,7 @@ fn from_spare(l: &Layout) -> *mut u8 {
 unsafe impl GlobalAlloc for Kheap {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         if SPARE_ON.load(Ordering::Relaxed) { return from_spare(&l); }
-        if let Some(c) = small_class(&l) { return locked(|h| h.small_alloc(c)); }
+        if let Some(c) = small_class(&l) { return take(c); }
         if l.size() <= PAGE && l.align() <= PAGE {
             return match pmm::alloc_reserve() { Some(f) => { locked(|h| h.pages += 1); phys_to_virt(f) } None => null_mut() };
         }
@@ -390,7 +454,7 @@ unsafe impl GlobalAlloc for Kheap {
 
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         if SPARE_ON.load(Ordering::Relaxed) { return; }
-        if let Some(c) = small_class(&l) { return locked(|h| h.small_free(p, c)); }
+        if let Some(c) = small_class(&l) { return give(p, c); }
         if l.size() <= PAGE && l.align() <= PAGE {
             locked(|h| h.pages -= 1);
             return pmm::free_reserve(p as u64 - super::hhdm());
