@@ -2,7 +2,6 @@
 //! devices. Generic read/write/poll paths.
 use super::mount::{self, Loc, Mnt};
 use super::vfs::{self, Device, Kind, Node};
-use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -46,7 +45,7 @@ pub const PIPE_CAP: usize = 64 * 1024;
 pub const PIPE_BUF: usize = 4096;
 
 pub struct Pipe {
-    pub buf: VecDeque<u8>,
+    pub buf: super::ring::Ring,
     pub readers: usize,
     pub writers: usize,
     /// How often a FIFO was opened for reading and for writing.
@@ -60,7 +59,7 @@ pub struct Pipe {
     pub came: u64,
     pub room: u64,
 }
-impl Pipe { pub fn new() -> Pipe { Pipe { buf: VecDeque::new(), readers: 0, writers: 0, opened: [0; 2], own: (0, 0, 0o600), cap: PIPE_CAP, came: 0, room: 0 } }
+impl Pipe { pub fn new() -> Pipe { Pipe { buf: super::ring::Ring::new(), readers: 0, writers: 0, opened: [0; 2], own: (0, 0, 0o600), cap: PIPE_CAP, came: 0, room: 0 } }
     /// Is there room for a page: what poll() calls ready for writing?
     pub fn roomy(&self) -> bool { self.cap.saturating_sub(self.buf.len()) >= PIPE_BUF.min(self.cap) }
 }
@@ -150,6 +149,8 @@ pub struct OpenFile {
     pub denied: u32,
     /// Opened by fanotify: nobody is told what is done with it.
     pub quiet: bool,
+    /// a call reads or writes it somewhere else: `offset` is not its own now
+    pub busy: bool,
     /// Its opening was told, and so its end will be.
     pub told_open: bool,
     /// Who gets a signal about it, and the marks of F_NOTIFY.
@@ -200,6 +201,9 @@ fn count(kind: &FileKind, flags: u32, on: bool) {
 impl Drop for OpenFile {
     fn drop(&mut self) {
         count(&self.kind, self.flags, false);
+        let quick = crate::swift::inside();
+        if quick && crate::swift::path::simple(self) { OPEN.fetch_sub(1, core::sync::atomic::Ordering::Relaxed); return; }
+        let _k = if quick { crate::swift::path::kernel() } else { None };
         if let Some(w) = self.what() { if self.told_open { super::notify::file(if self.writes() { super::notify::CLOSE_WRITE } else { super::notify::CLOSE_NOWRITE }, w); } }
         if let FileKind::Node(n) = &self.kind {
             let w = n.watch.load(core::sync::atomic::Ordering::Relaxed);
@@ -242,7 +246,7 @@ impl Drop for OpenFile {
 pub fn new_file(kind: FileKind, flags: u32, path: &str) -> FileRef {
     OPEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     count(&kind, flags, true);
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path: String::from(path), at: None, mnt: None, dir: None, from: None, claimed: (0, 0), denied: 0, quiet: false, told_open: false, owner: None, told: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None, of_space: alloc::sync::Weak::new(), fifo: None }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path: String::from(path), at: None, mnt: None, dir: None, from: None, claimed: (0, 0), denied: 0, quiet: false, busy: false, told_open: false, owner: None, told: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, proc_src: None, of_space: alloc::sync::Weak::new(), fifo: None }))
 }
 
 /// Open the FIFO `node`; the number is how often its other side was opened
@@ -397,7 +401,7 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                 let k = n.min(a.len());
                 buf[..k].copy_from_slice(&a[..k]);
                 buf[k..n].copy_from_slice(&b[..n - k]);
-                if n == pp.buf.len() { pp.buf.clear(); } else { pp.buf.drain(..n); }
+                pp.buf.drop_front(n);
                 if full && pp.roomy() { pp.room += 1; }
                 (Io::Done(n as i64), 0)
             }
@@ -671,9 +675,7 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
                 else if flags & O_NONBLOCK != 0 && data.len() <= PIPE_BUF && space < data.len() { (Io::Done(-11), None) }
                 else {
                     let n = if flags & O_NONBLOCK != 0 { space.min(data.len()) } else { data.len() };
-                    pp.buf.extend(&data[..n]);
-                    pp.came += 1;
-                    (Io::Done(n as i64), None)
+                    if pp.buf.extend(&data[..n]) { pp.came += 1; (Io::Done(n as i64), None) } else { (Io::Done(-12), None) }
                 }
             }
         }
@@ -943,7 +945,7 @@ pub fn depends(f: &FileRef, g: &mut crate::proc::Gate) {
 pub fn touched(f: &FileRef) -> bool {
     let mut on = Vec::new();
     let known = stamps(f, true, &mut on);
-    on.into_iter().for_each(crate::proc::stamp);
+    on.into_iter().for_each(|i| { crate::proc::stamp(i); });
     known
 }
 
@@ -1015,7 +1017,17 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
     OPEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     count(&kind, flags, true);
     let mnt_event = (proc_kind.is_some() && (path.ends_with("/mounts") || path.ends_with("/mountinfo"))).then(super::vfs::mount_event);
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at: None, mnt: None, dir: None, from: None, claimed: (0, 0), denied: 0, quiet: false, told_open: false, owner: None, told: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, of_space: proc_kind.and_then(|p| p.private()).map(space_of).unwrap_or_default(), proc_src: proc_kind.filter(|p| !matches!(p, vfs::ProcFile::PidMem(_))).map(|p| (p, space)), fifo: None }))
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at: None, mnt: None, dir: None, from: None, claimed: (0, 0), denied: 0, quiet: false, busy: false, told_open: false, owner: None, told: None, map: map.map(alloc::boxed::Box::new), rd_seq: 0, wr_seq: 0, mnt_event, of_space: proc_kind.and_then(|p| p.private()).map(space_of).unwrap_or_default(), proc_src: proc_kind.filter(|p| !matches!(p, vfs::ProcFile::PidMem(_))).map(|p| (p, space)), fifo: None }))
+}
+
+/// The same for what is just a file or directory, on `mnt` and in `from`:
+/// nothing is locked here (swift::path).
+pub fn plain_open(node: Arc<Node>, path: String, flags: u32, mnt: Arc<Mnt>, from: Option<Arc<Node>>) -> FileRef {
+    let kind = FileKind::Node(node);
+    OPEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    count(&kind, flags, true);
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at: None, mnt: Some(mnt), dir: None, from, claimed: (0, 0), denied: 0, quiet: false, busy: false, told_open: true,
+        owner: None, told: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, fifo: None, proc_src: None, of_space: alloc::sync::Weak::new() }))
 }
 
 pub fn is_tty(f: &FileRef) -> bool {

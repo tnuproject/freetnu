@@ -167,6 +167,33 @@ impl Stat {
     }
 }
 
+/// The same with the node locked as `g`, on mount `m`, and nothing else done for
+/// it. None: that is not enough (swift::path has seen to it that the file is no
+/// special one).
+pub fn stat_now(n: &Node, g: &vfs::Inner, m: &mount::Mnt) -> Option<Stat> {
+    if g.mode == 0 { return None; }
+    let (tb, size, blocks, rdev) = match &g.kind {
+        Kind::File(d) => { let s = if g.loaded { d.len() as u64 } else { g.disk_size }; (vfs::S_IFREG, s, if g.on_disk { s.div_ceil(4096) * 8 } else { s.div_ceil(512) }, 0) }
+        Kind::Shm(o) => { let (s, r) = o.facts_now()?; (vfs::S_IFREG, s, r, 0) }
+        Kind::Dir(d) => (vfs::S_IFDIR, d.len() as u64, (d.len() as u64).div_ceil(512), 0),
+        Kind::Symlink(t) => (vfs::S_IFLNK, t.len() as u64, (t.len() as u64).div_ceil(512), 0),
+        Kind::Dev(d @ (Device::Null | Device::Zero | Device::Full | Device::Random | Device::Urandom | Device::Tty)) => (vfs::S_IFCHR, 0, 0, rdev_of(*d)),
+        _ => return None,
+    };
+    let nlink = match &g.kind {
+        Kind::Dir(_) if g.nlink == 0 => 0,
+        Kind::Dir(_) if !g.loaded => return None,
+        Kind::Dir(d) if d.len() > 4096 => 1,
+        Kind::Dir(d) => { let mut k = 2; for c in d.values() { if core::ptr::eq(Arc::as_ptr(c), n) || matches!(crate::swift::grab(&c.inner)?.kind, Kind::Dir(_)) { k += 1; } } k }
+        _ => g.nlink as u64,
+    };
+    let dev = if g.on_disk { crate::fs::diskroot::number_now(g.vol)? } else { m.dev_now()? };
+    Some(Stat {
+        dev, ino: n.number(g), nlink: nlink as _, mode: tb | g.mode, uid: g.uid, gid: g.gid, rdev, size: size as i64,
+        blksize: if g.vol != 0 { crate::fs::volume::block_size(g.vol) as _ } else { 4096 }, blocks: blocks as i64, ..Default::default()
+    }.times(&g.t))
+}
+
 /// The number of the filesystem a file is on.
 pub fn dev_of(n: &Node) -> u64 { stat_node(n).dev }
 
@@ -360,7 +387,15 @@ fn sys_statx(dirfd: i64, p: u64, flags: u32, mask: u32, out: u64) -> i64 {
     let (s, node, mnt) = match stat_more(dirfd, p, flags as u64) { Ok(s) => s, Err(e) => return e };
     let (made, fl) = node.as_ref().map_or((0, 0), |n| { let g = n.inner.lock(); (g.t.b, g.fl) });
     let keeps = node.as_ref().is_some_and(|n| keeps_attrs(n));
-    let file = node.clone();
+    let top = node.as_ref().is_some_and(|n| Arc::ptr_eq(n, &mnt.node));
+    let mut x = statx_words(&s, made, fl, keeps, &mnt, top, mask);
+    // (STATX_DIOALIGN: what O_DIRECT is to be aligned to)
+    if mask & 0x2000 != 0 { if let Some(n) = &node { if let Some(ss) = direct(n) { x[0] |= 0x2000; x[38] = crate::drivers::block::DMA_ALIGN; x[39] = ss; } } }
+    match put(out, x) { Ok(()) => 0, Err(e) => e }
+}
+/// `made`: when; `keeps`: it can have the attributes `fl` of chattr; `top`: it
+/// is what is mounted there.
+pub fn statx_words(s: &Stat, made: i64, fl: u32, keeps: bool, mnt: &mount::Mnt, top: bool, mask: u32) -> [u32; 64] {
     let two = |d: u64| [(d >> 8 & 0xfff) as u32 | (d >> 32) as u32 & !0xfff, (d & 0xff) as u32 | (d >> 12) as u32 & !0xff];
     let mut x = [0u32; 64];
     let mut long = |at: usize, v: u64| { x[at] = v as u32; x[at + 1] = (v >> 32) as u32; };
@@ -369,15 +404,13 @@ fn sys_statx(dirfd: i64, p: u64, flags: u32, mask: u32, out: u64) -> i64 {
     // (STATX_MNT_ID_UNIQUE: the one that is never given again)
     let once = mask & 0x4000 != 0;
     long(36, if once { mnt.id + mount::UNIQUE } else { mnt.id });
-    if node.is_some_and(|n| Arc::ptr_eq(&n, &mnt.node)) { x[2] |= 0x2000; } // STATX_ATTR_MOUNT_ROOT
+    if top { x[2] |= 0x2000; } // STATX_ATTR_MOUNT_ROOT
     // (compressed 4, fixed 0x10, only added to 0x20, not dumped 0x40, enciphered 0x800)
     x[2] |= fl & 0x74;
     x[14] = 0x2000 | if keeps { 0x874 } else { 0 };
     x[0] = 0x7ff | if once { 0x4000 } else { 0x1000 } | if made != 0 { 0x800 } else { 0 }; x[1] = s.blksize as u32; x[4] = s.nlink as u32; x[5] = s.uid; x[6] = s.gid; x[7] = s.mode;
     x[32..34].copy_from_slice(&two(s.rdev)); x[34..36].copy_from_slice(&two(s.dev));
-    // (STATX_DIOALIGN: what O_DIRECT is to be aligned to)
-    if mask & 0x2000 != 0 { if let Some(n) = &file { if let Some(ss) = direct(n) { x[0] |= 0x2000; x[38] = crate::drivers::block::DMA_ALIGN; x[39] = ss; } } }
-    match put(out, x) { Ok(()) => 0, Err(e) => e }
+    x
 }
 
 /// The sectors below a file or a disk.
@@ -619,7 +652,8 @@ pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, h
     let is_dir = node.is_dir();
     if flags & O_DIRECTORY != 0 && !is_dir { return ENOTDIR; }
     let acc = flags & O_ACCMODE;
-    let path = at.path.clone();
+    // (a file is known by its own name, not by that of a link to it)
+    let path = if at.pos_none() && !at.mnt().is_some_and(|m| m.is_proc()) { at.settled() } else { at.path.clone() };
     let mut opened = None;
     let mut denied = 0;
     if flags & O_PATH == 0 {
@@ -869,18 +903,13 @@ fn pread_piece(tf: &mut TrapFrame, fd: u64, buf: u64, len: u64, off: i64, write:
     if !file::may(&f, write) { return EBADF; }
     if write { patience(&f); } else { bring(&f, Some(off as u64), len); }
     if let Some(n) = fuse::of(&f) { return told_io(&n, &f, buf, len, Some(off as u64), write).map_or_else(|e| e, |r| r.1); }
-    let saved = f.lock().offset;
-    f.lock().offset = off as u64;
     // (a file opened with O_APPEND is written at its end: Linux does so here
     // too, against POSIX, and programs know it)
-    let r = if write {
-        match uslice(buf, len.min(1 << 24) as usize) { Ok(s) => io_result(tf, file::write(&f, s)), Err(e) => e }
+    at_offset(&f, off as u64, |f| if write {
+        match uslice(buf, len.min(1 << 24) as usize) { Ok(s) => io_result(tf, file::write(f, s)), Err(e) => e }
     } else {
-        match uslice_mut(buf, len.min(1 << 24) as usize) { Ok(s) => io_result(tf, file::read(&f, s)), Err(e) => e }
-    };
-    let mut g = f.lock();
-    g.offset = saved;
-    r
+        match uslice_mut(buf, len.min(1 << 24) as usize) { Ok(s) => io_result(tf, file::read(f, s)), Err(e) => e }
+    }).0
 }
 
 /// All of them together are no longer than one read or write can be.
@@ -1068,26 +1097,27 @@ fn sys_sendfile(tf: &mut TrapFrame, out: u64, inp: u64, offp: u64, count: u64) -
     let saved = fi.lock().offset;
     if offp != 0 {
         if !seekable(&fi) { return ESPIPE; }
-        match get::<i64>(offp) { Ok(o) if o < 0 => return EINVAL, Ok(o) => fi.lock().offset = o as u64, Err(e) => return e }
+        match get::<i64>(offp) { Ok(o) if o < 0 => return EINVAL, Ok(o) => { let mut g = fi.lock(); (g.offset, g.busy) = (o as u64, true); } Err(e) => return e }
     }
+    let home = || if offp != 0 { let mut g = fi.lock(); (g.offset, g.busy) = (saved, false); };
     let n = match file::read(&fi, &mut buf) {
-        Io::Done(n) if n < 0 => { if offp != 0 { fi.lock().offset = saved; } return n; }
+        Io::Done(n) if n < 0 => { home(); return n; }
         Io::Done(n) => n as usize,
-        Io::Block(b) => { if offp != 0 { fi.lock().offset = saved; } proc::block_current(tf, b); return 0; }
+        Io::Block(b) => { home(); proc::block_current(tf, b); return 0; }
     };
     let w = match file::write(&fo, &buf[..n]) { Io::Done(w) => w, Io::Block(_) => 0 };
-    let w = if w < 0 { if offp != 0 { fi.lock().offset = saved; } return sigpipe(w); } else { w as usize };
+    let w = if w < 0 { home(); return sigpipe(w); } else { w as usize };
     if w < n && seekable(&fi) { fi.lock().offset -= (n - w) as u64; }
-    if offp != 0 { let end = fi.lock().offset; let _ = put(offp, end as i64); fi.lock().offset = saved; }
+    if offp != 0 { let end = fi.lock().offset; let _ = put(offp, end as i64); home(); }
     crate::cgroup::pay();
     w as i64
 }
 
 /// Read from or write to an open file at `at`, its own position untouched.
 fn at_offset<R>(f: &FileRef, at: u64, io: impl FnOnce(&FileRef) -> R) -> (R, u64) {
-    let saved = core::mem::replace(&mut f.lock().offset, at);
+    let saved = { let mut g = f.lock(); g.busy = true; core::mem::replace(&mut g.offset, at) };
     let r = io(f);
-    let end = core::mem::replace(&mut f.lock().offset, saved);
+    let end = { let mut g = f.lock(); g.busy = false; core::mem::replace(&mut g.offset, saved) };
     (r, end)
 }
 
@@ -1154,7 +1184,7 @@ pub fn sys_splice(tf: &mut TrapFrame, inp: u64, inoff: u64, out: u64, outoff: u6
     // what was not taken goes back
     let took = w.max(0) as usize;
     if took < n {
-        if let Some(p) = &pi { let mut g = p.lock(); for b in buf[took..n].iter().rev() { g.buf.push_front(*b); } }
+        if let Some(p) = &pi { let mut g = p.lock(); g.buf.put_back(&buf[took..n]); }
         else if at.is_none() && seekable(&fi) { fi.lock().offset -= (n - took) as u64; }
     }
     if w < 0 { return sigpipe(w); }
@@ -1170,14 +1200,14 @@ pub fn sys_tee(tf: &mut TrapFrame, inp: u64, out: u64, len: u64, flags: u32) -> 
     let (FileKind::PipeRead(pi) | FileKind::PipeBoth(pi)) = fi.lock().kind.clone() else { return EINVAL };
     let (FileKind::PipeWrite(po) | FileKind::PipeBoth(po)) = fo.lock().kind.clone() else { return EINVAL };
     if Arc::ptr_eq(&pi, &po) { return EINVAL; }
-    let data: Vec<u8> = { let g = pi.lock(); if g.buf.is_empty() && g.writers == 0 { return 0; } g.buf.iter().take(len as usize).copied().collect() };
+    let data: Vec<u8> = { let g = pi.lock(); if g.buf.is_empty() && g.writers == 0 { return 0; } g.buf.peek((len as usize).min(g.buf.len())) };
     let wait = |tf: &mut TrapFrame, b| { if flags & 2 != 0 { return EAGAIN; } proc::block_current(tf, b); 0 };
     if data.is_empty() { return wait(tf, Block::PipeRead(pi)); }
     let mut g = po.lock();
     if g.readers == 0 { drop(g); return sigpipe(EPIPE); }
     let n = data.len().min(g.cap.saturating_sub(g.buf.len()));
     if n == 0 { drop(g); return wait(tf, Block::PipeWrite(po)); }
-    g.buf.extend(&data[..n]);
+    if !g.buf.extend(&data[..n]) { return ENOMEM; }
     n as i64
 }
 

@@ -21,7 +21,35 @@ global_asm!(
     "push rcx",
     "push 0",
     "push 0x80",
-    "jmp trap_common_gs",
+    "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
+    "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
+    // first without the kernel lock (swift.rs)
+    "mov rdi, rsp",
+    "call syscall_swift",
+    "cmp eax, 1",
+    "jb trap_pushed",
+    "mov rdi, rsp",
+    "ja trap_late",
+    // Done. SYSRET instead of IRETQ, which takes much longer: RCX and R11 are
+    // the address and the flags. It would fault in ring 0 on an address that
+    // is none, and does not know the flags of a debugger (TF, RF)
+    "mov rcx, [rsp + 136]",
+    "mov r11, [rsp + 152]",
+    "mov rax, rcx",
+    "shr rax, 47",
+    "jnz trap_return",
+    "test r11d, 0x10100",
+    "jnz trap_return",
+    "mov r10, [rsp + 40]",
+    "mov r9, [rsp + 48]",
+    "mov r8, [rsp + 56]",
+    "mov rdi, [rsp + 72]",
+    "mov rsi, [rsp + 80]",
+    "mov rdx, [rsp + 88]",
+    "mov rax, [rsp + 112]",
+    "mov rsp, [rsp + 160]",
+    "swapgs",
+    "sysretq",
 );
 
 // SYSCALL from compatibility mode (AMD only; Intel raises #UD): same frame

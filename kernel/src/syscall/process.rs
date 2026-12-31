@@ -134,6 +134,7 @@ pub fn dispatch(tf: &mut TrapFrame, n: u64, a: u64, b: u64, c: u64, d: u64, e: u
             if !is_root() { return EPERM; }
             let s = if a == 0 { String::new() } else { match ustr(a) { Ok(s) => s, Err(e) => return e } };
             super::TRACING.store(!s.is_empty(), core::sync::atomic::Ordering::Relaxed);
+            crate::swift::doubt_all();
             *super::TRACE_COMM.lock() = s;
             0
         }

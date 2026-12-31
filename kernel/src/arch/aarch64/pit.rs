@@ -32,6 +32,7 @@ pub fn uptime_ns() -> u64 {
     let n = rdtsc().wrapping_sub(BOOT.load(Ordering::Relaxed));
     ((n as u128 * NS_PER.load(Ordering::Relaxed) as u128) >> 32) as u64
 }
+pub fn uptime_rough() -> u64 { uptime_ns() }
 pub fn uptime_us() -> u64 { uptime_ns() / 1000 }
 pub fn uptime_ms() -> u64 { uptime_us() / 1000 }
 pub fn udelay(us: u64) { let t = uptime_us(); while uptime_us() - t < us { core::hint::spin_loop(); } }

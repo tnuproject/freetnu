@@ -99,6 +99,11 @@ pub fn tsc_mhz() -> u64 { tsc_khz() / 1000 }
 /// Nanoseconds since boot, TSC based (falls back to the tick counter). Never
 /// less than what somebody was told before, on whatever processor: the
 /// counters agree to within some 100 ns only (arch::tsc).
+pub fn uptime_rough() -> u64 {
+    if tsc_khz() <= 1000 { return ticks() * (1_000_000_000 / HZ); }
+    let cycles = (super::tsc::now().wrapping_sub(TSC_BOOT.load(Ordering::Relaxed)) as i64).max(0);
+    ((cycles as u128 * NS_PER.load(Ordering::Relaxed) as u128) >> 32) as u64
+}
 pub fn uptime_ns() -> u64 {
     let per = NS_PER.load(Ordering::Relaxed);
     if tsc_khz() <= 1000 { return ticks() * (1_000_000_000 / HZ); }

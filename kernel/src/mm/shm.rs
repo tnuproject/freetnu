@@ -281,8 +281,10 @@ impl ShmObj {
     }
     /// The room a file on a disk takes, in 512 bytes: what is there, and what
     /// will be when all is written.
-    pub fn room(&self) -> u64 {
-        let g = self.inner.lock();
+    pub fn room(&self) -> u64 { ShmObj::room_of(&self.inner.lock()) }
+    /// Its size and room, if nobody has it locked for longer.
+    pub fn facts_now(&self) -> Option<(u64, u64)> { crate::swift::grab(&self.inner).map(|g| (g.size, ShmObj::room_of(&g))) }
+    fn room_of(g: &Inner) -> u64 {
         let all = g.size.div_ceil(PAGE_SIZE);
         let Some(p) = &g.pager else { return g.frames.len() as u64 * 8 };
         let most = all.saturating_sub(p.gone.len() as u64) * 8;
@@ -413,6 +415,25 @@ impl ShmObj {
         }
         done
     }
+
+    /// `read` for a call that holds nothing and waits for nothing (swift.rs), to
+    /// the program's memory. None: a page is not here, or not there.
+    pub fn give(&self, off: u64, to: u64, len: usize) -> Option<usize> {
+        let g = crate::swift::grab(&self.inner)?;
+        if off >= g.size { return Some(0); }
+        let n = (len as u64).min(g.size - off) as usize;
+        let mut done = 0;
+        while done < n {
+            let pos = off + done as u64;
+            let po = (pos % PAGE_SIZE) as usize;
+            let k = (PAGE_SIZE as usize - po).min(n - done);
+            let f = *g.frames.get(&(pos / PAGE_SIZE))?;
+            if !crate::swift::give(to + done as u64, unsafe { phys_to_virt(f).add(po) }, k) { return None; }
+            done += k;
+        }
+        Some(n)
+    }
+    pub fn try_size(&self) -> Option<u64> { crate::swift::grab(&self.inner).map(|g| g.size) }
 
     /// Write at `off`, growing the object. Returns the bytes written (less
     /// than asked only when memory runs out).

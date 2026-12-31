@@ -135,7 +135,7 @@ pub fn due_here() -> u64 { if OWNER.load(Ordering::Relaxed) == crate::arch::smp:
 pub fn tick() {
     let up = pit::uptime_ns();
     if up < NEXT.load(Ordering::Relaxed) { return; }
-    let (Some(mut g), Some(mut procs)) = (TIMERS.try_lock(), PROCS.try_lock()) else { return };
+    let (Some(mut g), Some(mut procs)) = (TIMERS.try_lock(), crate::swift::patient(&PROCS)) else { return };
     let wall = crate::time::now_ns();
     let cpus = crate::arch::smp::count() as u64;
     let mut next = u64::MAX;

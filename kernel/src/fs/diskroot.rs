@@ -363,7 +363,10 @@ pub fn device_of(n: &Node) -> Option<usize> {
     disk(vol).map(|d| d.dev)
 }
 /// The number of the device a file is on (st_dev), if it is on one.
-pub fn number_of(vol: u16) -> Option<u64> { disk(vol).map(|d| d.num) }
+pub fn number_of(vol: u16) -> Option<u64> { number_now(vol).or_else(|| disk(vol).map(|d| d.num)) }
+/// The numbers of the last ones, each with the disk's `id` above it.
+static NUMBERS: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
+pub fn number_now(vol: u16) -> Option<u64> { let n = NUMBERS[vol as usize % 64].load(Ordering::Relaxed); (n != 0 && n >> 48 == vol as u64).then_some(n & (1 << 48) - 1) }
 
 /// Is there less than twice what `short` asks for?
 fn tight() -> bool { let (total, free) = crate::mm::pmm::stats(); free < total / 16 + (32 << 8) }
@@ -978,6 +981,7 @@ pub fn open(id: u16, mut fs: Box<dyn DiskFs>) -> Result<(Arc<Disk>, Arc<Node>), 
     let d = Arc::new(Disk { id, dev, num: block::rdev(dev), special: fs.special(), fs: Mutex::new(fs), root: Mutex::new(Some(root.clone())), icache, orphans: Mutex::new(Vec::new()),
         free_inos: Mutex::new(Vec::new()), hidden: Mutex::new(BTreeMap::new()), broken: Mutex::new(BTreeSet::new()),
         saved_gen: AtomicU64::new(super::persist::GEN.load(Ordering::Relaxed)), last_err: AtomicU64::new(0), loose: core::sync::atomic::AtomicBool::new(false), up: Mutex::new(BTreeMap::new()), sync: Mutex::new(()), icache_max: core::sync::atomic::AtomicUsize::new(1024) });
+    if d.num >> 48 == 0 { NUMBERS[id as usize % 64].store((id as u64) << 48 | d.num, Ordering::Relaxed); }
     DISKS.lock().push(d.clone());
     Ok((d, root))
 }

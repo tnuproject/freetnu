@@ -21,6 +21,7 @@ pub mod syscall;
 pub mod time;
 pub mod vdso;
 pub mod trap;
+pub mod swift;
 mod futex;
 pub mod services;
 mod hardening;
@@ -196,6 +197,7 @@ extern "C" fn kmain() -> ! {
     // ------------------------------------------------------------------ CPU
     let mut vb = [0u8; 12]; let mut bb = [0u8; 48];
     klog!("CPU: {} ({})", cpu::brand_string(&mut bb), cpu::vendor(&mut vb));
+    swift::init();
     let smap = crate::hardening::enable_smap();
     lockup::init();
     // KASLR: the kernel is a PIE that Limine loads at a random base

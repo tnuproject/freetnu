@@ -4,6 +4,7 @@
 //! What a PC has and these do not (ports, the 8259 and 8254, segments, MSRs)
 //! is here as something that finds nothing, so that drivers which look for it
 //! need no conditions of their own.
+mod copy;
 pub mod cpu;
 pub mod fpu;
 pub mod gdt;

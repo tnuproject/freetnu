@@ -93,7 +93,7 @@ pub fn signal_sent(tgid: u32, sig: u32) {
     let Some(v) = SIGFDS.try_lock() else { return };
     for w in v.iter() {
         if let Some(s) = w.upgrade() {
-            if let Some(mut g) = s.try_lock() { if g.tgid == tgid && g.mask & bit != 0 { g.pending |= bit; crate::proc::event(); } }
+            if let Some(mut g) = crate::swift::patient(&s) { if g.tgid == tgid && g.mask & bit != 0 { g.pending |= bit; crate::proc::event(); } }
         }
     }
 }

@@ -112,6 +112,8 @@ impl Mnt {
         let n = self.sb.load(Relaxed);
         n & 0xff | (n & 0xfff00) << 12
     }
+    /// The same, when nobody has to be asked.
+    pub fn dev_now(&self) -> Option<u64> { if self.source.starts_with("/dev/") { return None; } let n = self.sb.load(Relaxed); Some(n & 0xff | (n & 0xfff00) << 12) }
     pub fn group(&self) -> u64 { self.group.load(Relaxed) }
     pub fn master(&self) -> u64 { self.master.load(Relaxed) }
     /// It is in a group from now on, alone if it was in none.
@@ -217,6 +219,7 @@ pub fn global_root() -> Loc {
     if !g.as_ref().is_some_and(|m| Arc::ptr_eq(&m.node, &node)) {
         let (src, fst) = root_source();
         *g = Some(Mnt::with(ROOT_ID, node, "/", fst, &src, 0, 0, None));
+        crate::swift::path::root_is(g.as_ref().unwrap());
     }
     Loc::root_of(g.as_ref().unwrap())
 }
@@ -262,6 +265,7 @@ pub fn boot() {
         let (dir, name) = vfs::split_parent(t);
         let (Ok(dir), Ok(node)) = (vfs::lookup(&dir, true), vfs::lookup(t, true)) else { continue };
         dir.mounts.store(true, Relaxed);
+        node.top.store(true, Relaxed);
         v.push((dir, name, Mnt::with(ROOT_ID + 1 + i as u64, node, "/", fst, src, f, 0, None)));
     }
     *BOOT.lock() = v;
@@ -272,6 +276,14 @@ pub fn over(dir: &Arc<Node>, name: &str) -> Option<Arc<Mnt>> {
     // (nearly every directory has nothing mounted in it)
     if !dir.mounts.load(Relaxed) { return None; }
     vfs::graft(dir, name).or_else(|| BOOT.lock().iter().find(|b| Arc::ptr_eq(&b.0, dir) && b.1 == name).map(|b| b.2.clone()))
+}
+
+/// The same without the kernel lock. None: it cannot be told now.
+pub fn over_now(dir: &Node, name: &str) -> Option<Option<Arc<Mnt>>> {
+    use crate::swift::grab;
+    let is = |d: &Arc<Node>| core::ptr::eq(Arc::as_ptr(d), dir);
+    if let Some(m) = grab(&vfs::MOUNTS)?.iter().rev().find(|m| m.at(dir, name)) { return Some(Some(m.mnt.clone())); }
+    Some(grab(&BOOT)?.iter().find(|b| is(&b.0) && b.1 == name).map(|b| b.2.clone()))
 }
 
 // ------------------------------------------------------------ namespaces

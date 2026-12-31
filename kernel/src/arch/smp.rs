@@ -111,12 +111,16 @@ pub struct PerCpu {
     pub hurry: bool,
     /// the control group of the task that runs (0: the top one, or none)
     pub group: u16,
+    /// what calls without the kernel lock know of the task here (swift.rs), and
+    /// how often such a call changed what somebody may wait for
+    pub quick: crate::swift::Quick,
+    pub stamps: AtomicU32,
 }
 const _: () = assert!(core::mem::offset_of!(PerCpu, bsd_curproc) == 120);
 
 const fn blank() -> PerCpu {
     PerCpu {
-        debug: false, kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), rush: AtomicBool::new(false), ran_from: 0, sys_from: 0, sys: 0, sys_all: AtomicU64::new(0), minor: 0, major: 0, no_tsc: false, rem: false, cut: AtomicU64::new(0), yielded: false, called: AtomicU64::new(0), core: 0, cache: 0, small: false, kthread: false, fresh: false,
+        quick: crate::swift::Quick::new(), stamps: AtomicU32::new(0), debug: false, kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), rush: AtomicBool::new(false), ran_from: 0, sys_from: 0, sys: 0, sys_all: AtomicU64::new(0), minor: 0, major: 0, no_tsc: false, rem: false, cut: AtomicU64::new(0), yielded: false, called: AtomicU64::new(0), core: 0, cache: 0, small: false, kthread: false, fresh: false,
         cr3: AtomicU64::new(0), flush: AtomicU32::new(0), flushed: AtomicU32::new(0), empty: AtomicBool::new(false), park: AtomicBool::new(false), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
         idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0), timer_irqs: AtomicU64::new(0), calls: AtomicU64::new(0), why: 0, since: 0, lazy: false, wants: false, nothing: false, broken: false, hurry: false, group: 0,
         tickless_since: AtomicU64::new(0), ldt_want: AtomicU64::new(0), in_irq: 0, bsd_curproc: 0, bkl_turn: AtomicU32::new(0),
@@ -268,6 +272,7 @@ pub fn lock_stat() -> alloc::string::String {
     let khz = crate::arch::pit::tsc_khz().max(1); let us = |t: u64| t as u128 * 1000 / khz as u128;
     let mut s = alloc::string::String::new();
     let _ = writeln!(s, "uptime_us {}\nwaits {}\nwaited_us {}\nlongest_wait_us {}\nfirst_waits {}\nfirst_waited_us {}\nfirst_longest_us {}\n# what           times      total_us   longest_us", crate::arch::pit::uptime_us(), WAITED_N.load(Ordering::Relaxed), us(WAITED.load(Ordering::Relaxed)), us(LONGEST.swap(0, Ordering::Relaxed)), FIRST_N.load(Ordering::Relaxed), us(FIRST.load(Ordering::Relaxed)), us(FIRST_LONGEST.swap(0, Ordering::Relaxed)));
+    crate::swift::report(&mut s);
     // (the longest: since this was read the last time)
     let mut l: alloc::vec::Vec<(usize, (u64, u64, u64))> = (0..HELD_FOR).map(|i| (i, unsafe { let h = &mut (*(&raw mut HELD))[i]; let was = *h; h.2 = 0; was })).filter(|h| h.1.0 > 0).collect();
     l.sort_by_key(|h| core::cmp::Reverse(h.1.1));
@@ -436,6 +441,18 @@ pub fn flush_tlb_others(pml4: u64) {
         any = true;
     }
     if any { wait_flushed(&sent); }
+}
+
+/// Processor `i` answers: what it was in the middle of without the kernel lock
+/// (swift.rs) is over.
+pub fn ask(i: usize) {
+    let c = cpu(i);
+    if !started() || i == id() || !c.online.load(Ordering::Acquire) { return; }
+    c.flush.fetch_add(1, Ordering::SeqCst);
+    super::lapic::send_ipi(c.lapic_id, IPI_TLB);
+    let mut sent = [false; MAX_CPUS];
+    sent[i] = true;
+    wait_flushed(&sent);
 }
 
 /// After removing kernel mappings: every CPU drops its TLB entries.

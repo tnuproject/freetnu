@@ -29,6 +29,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         }
     }
     if v == 0xF1 { crate::arch::smp::this().calls.fetch_add(1, Ordering::Relaxed); }
+    // a call without the kernel lock met a page that is not there
+    if (v == 14 || v == 13) && !tf.from_user() && crate::swift::fault(tf) { crate::arch::smp::bkl_nest(); return frame; }
     // the kernel loaded a selector of the user's that is not (or no longer)
     // valid: it becomes null. Before the lock, because a CPU does this while
     // another one, holding the lock, waits for it (LDT changes)
@@ -171,7 +173,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         0x80 => {
             // the entry stubs say which instruction it was: 0 SYSCALL (64-bit
             // code only), 1 SYSCALL from 32-bit code, 2 int 0x80
-            if tf.error != 0 { crate::syscall::compat::dispatch(tf); } else { crate::syscall::dispatch(tf); }
+            if tf.error != 0 { crate::syscall::compat::dispatch(tf); crate::swift::doubt(); } else { let n = tf.nr(); crate::syscall::dispatch(tf); crate::swift::after(n); }
         }
         _ => {}
     }
@@ -195,6 +197,17 @@ fn finish(frame: *mut TrapFrame) -> *mut TrapFrame {
     { let c = crate::arch::smp::this(); if c.sys_from != 0 && unsafe { (*frame).from_user() } { c.sys += cpu::rdtsc().saturating_sub(c.sys_from); c.sys_from = 0; } }
     if unsafe { (*frame).from_user() } { proc::deferred_exit(); crate::mm::paging::call_undertaker(); crate::services::after(); if crate::syscall::uring::any() { crate::hardening::stac(); crate::syscall::uring::work(); crate::hardening::clac(); } }
     if proc::needs_resched() { switch_from(frame) } else { deliver_at(frame) }
+}
+
+/// A call that was done without the kernel lock changed what somebody waits
+/// for: the scheduler looks.
+#[no_mangle]
+pub extern "C" fn swift_late(frame: *mut TrapFrame) -> *mut TrapFrame {
+    let c = crate::arch::smp::this();
+    c.sys_from = cpu::rdtsc();
+    crate::arch::smp::bkl_enter_for(c.hurry);
+    c.why = crate::arch::smp::why_call(1);
+    finish(frame)
 }
 
 /// What the current task has to do on its way back to the program, on its own

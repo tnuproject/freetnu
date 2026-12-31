@@ -126,6 +126,7 @@ static GROUPS: Mutex<Vec<Weak<Mutex<Group>>>> = Mutex::new(Vec::new());
 static TARGETS: Mutex<BTreeMap<On, Vec<(Weak<Mutex<Group>>, i32)>>> = Mutex::new(BTreeMap::new());
 /// What marks of mounts and filesystems ask for, all together.
 static WIDE: AtomicU32 = AtomicU32::new(0);
+pub fn wide_any() -> bool { WIDE.load(Relaxed) != 0 }
 static COOKIE: AtomicU32 = AtomicU32::new(0);
 pub fn cookie() -> u32 { COOKIE.fetch_add(1, Relaxed).wrapping_add(1).max(1) }
 
@@ -479,7 +480,7 @@ fn fan_event(g: &GroupRef, marks: &[(i32, Rel)], mask: u32, w: &What, entry: Opt
 fn who(flags: u32) -> u32 {
     let pid = crate::proc::current_pid();
     // (told of from a place that has the table of tasks: then the number of the thread)
-    if flags & REPORT_TID != 0 { pid } else { crate::proc::PROCS.try_lock().and_then(|g| g.get(&pid).map(|p| p.tgid)).unwrap_or(pid) }
+    if flags & REPORT_TID != 0 { pid } else { crate::swift::patient(&crate::proc::PROCS).and_then(|g| g.get(&pid).map(|p| p.tgid)).unwrap_or(pid) }
 }
 
 // ------------------------------------------------------------ asking first

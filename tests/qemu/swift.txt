@@ -1,0 +1,10 @@
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d; dmesg -n 1; cp /mnt/d/swift /tmp; /tmp/swift 0.5; echo D"ONE" $?; grep swift /proc/lock_stat; dmesg | grep -ciE "oops|corrupt"\n
+WAIT DONE
+SLEEP 2
+SEND poweroff\n
+SLEEP 4

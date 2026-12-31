@@ -277,6 +277,10 @@ fn told(f: &mut TrapFrame) -> bool {
 #[no_mangle]
 extern "C" fn trap_dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     let f = unsafe { &mut *frame };
+    // a system call: first without the kernel lock
+    if f.vector == 0 && f.esr >> 26 & 0x3f == 0x15 && f.from_user() {
+        match crate::swift::syscall_swift(f) { 0 => {} 1 => return frame, _ => return crate::trap::swift_late(frame) }
+    }
     match f.vector {
         0 => {
             if matches!(f.esr >> 26 & 0x3f, 0 | 0x18) && f.from_user() && told(f) { return frame; }

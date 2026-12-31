@@ -163,6 +163,8 @@ pub const CLEAN: usize = usize::MAX;
 static NEXT_VER: AtomicU64 = AtomicU64::new(1);
 
 impl Inner {
+    /// The node this is; None: it ends.
+    pub fn me(&self) -> Option<Arc<Node>> { self.me.upgrade() }
     /// File data changed from byte `from` on.
     pub fn mark(&mut self, from: usize) {
         self.ver = NEXT_VER.fetch_add(1, Ordering::Relaxed);
@@ -183,7 +185,8 @@ impl Inner {
     /// something else about the file is written.
     pub fn read_now(&mut self, always: bool) {
         let t = &mut self.t;
-        if !always && t.a > t.m && t.a > t.c && stamp() - t.a < 86_400_000_000_000 { return; }
+        // (a rough look at the clock is enough for a day)
+        if !always && t.a > t.m && t.a > t.c && crate::time::rough_ns() as i64 - (t.a as i64) < 86_400_000_000_000 { return; }
         t.a = stamp();
     }
     /// What is on a disk is written there from a list of what changed.
@@ -204,6 +207,8 @@ pub struct Node {
     pub lower: AtomicBool,
     /// Something is mounted at one of its entries, or was.
     pub mounts: AtomicBool,
+    /// It is what is seen where something is mounted, or was.
+    pub top: AtomicBool,
 }
 
 /// (above the numbers of inodes on disks, `Inner::number`; 32-bit programs can
@@ -219,13 +224,16 @@ impl Drop for Node {
     /// A tree goes from a list, not by recursion: a program can nest
     /// directories deeper than the kernel stack is.
     fn drop(&mut self) {
+        crate::swift::path::left(self);
+        let _k = crate::swift::path::kernel();
         gone(self.inner.get_mut().vol, self.ino);
-        let Kind::Dir(m) = &mut self.inner.get_mut().kind else { return };
-        let mut todo: Vec<Arc<Node>> = core::mem::take(m).into_values().collect();
+        let mut todo: Vec<Arc<Node>> = match core::mem::replace(&mut self.inner.get_mut().kind, Kind::File(Vec::new())) { Kind::Dir(m) => m.into_values().collect(), _ => return };
         while let Some(n) = todo.pop() {
-            let Some(mut n) = Arc::into_inner(n) else { continue };
-            gone(n.inner.get_mut().vol, n.ino);
-            if let Kind::Dir(m) = &mut n.inner.get_mut().kind { todo.extend(core::mem::take(m).into_values()); }
+            // (the last one of it: what is in it goes from here)
+            if Arc::strong_count(&n) != 1 { continue; }
+            crate::swift::path::left(&n);
+            let mut g = n.inner.lock();
+            if let Kind::Dir(m) = &mut g.kind { todo.extend(core::mem::take(m).into_values()); }
         }
     }
 }
@@ -237,6 +245,7 @@ impl Node {
             open: [AtomicU32::new(0), AtomicU32::new(0)], watch: AtomicU32::new(0),
             lower: AtomicBool::new(false),
             mounts: AtomicBool::new(false),
+            top: AtomicBool::new(false),
             ino,
             inner: Mutex::new(Inner { fl: 0, kind, mode, uid, gid, t: Times::at(stamp()), nlink: 1, ver: NEXT_VER.fetch_add(1, Ordering::Relaxed), dirty_from: 0,
                 on_disk: false, loaded: true, disk: 0, number: 0, disk_size: 0, saved_ver: 0, img: 0, vol: 0,
@@ -295,6 +304,7 @@ pub fn proc_space(ino: u64) -> Option<u64> {
 /// A mount of the global tree. `mnt.node` replaces `original` in the tree:
 /// it is entry `name` of `dir`.
 pub struct Mount { pub target: String, pub mnt: Arc<Mnt>, pub original: Arc<Node>, dir: Arc<Node>, name: String }
+impl Mount { pub fn at(&self, dir: &Node, name: &str) -> bool { core::ptr::eq(Arc::as_ptr(&self.dir), dir) && self.name == name } }
 pub static MOUNTS: Mutex<Vec<Mount>> = Mutex::new(Vec::new());
 
 /// Counts changes of the mount table (poll on /proc/mounts and mountinfo).
@@ -309,6 +319,8 @@ pub fn mount_node(target: &str, mnt: Arc<Mnt>) -> Result<(), i64> {
     if name.is_empty() { return Err(-16); }
     let dir = lookup(&parent, true)?;
     ensure_dir(&dir);
+    // (both change at once for those who come by: swift::path)
+    let mut mounts = MOUNTS.lock();
     let original = {
         let mut g = dir.inner.lock();
         let Kind::Dir(m) = &mut g.kind else { return Err(-20) };
@@ -317,11 +329,13 @@ pub fn mount_node(target: &str, mnt: Arc<Mnt>) -> Result<(), i64> {
         // on both sides)
         let is_dir = |n: &Arc<Node>| Arc::ptr_eq(&dir, n) || n.is_dir();
         if is_dir(&old) != is_dir(&node) { return Err(-20); }
+        node.top.store(true, Ordering::Relaxed);
+        dir.mounts.store(true, Ordering::Relaxed);
         m.insert(name.clone(), node);
         old
     };
-    dir.mounts.store(true, Ordering::Relaxed);
-    MOUNTS.lock().push(Mount { target: target.to_string(), mnt: mnt.clone(), original, dir, name });
+    mounts.push(Mount { target: target.to_string(), mnt: mnt.clone(), original, dir, name });
+    drop(mounts);
     mount::joined(target, &mnt);
     mount_changed();
     Ok(())
@@ -332,9 +346,9 @@ pub fn umount(target: &str) -> Result<Arc<Mnt>, i64> {
     let mut mounts = MOUNTS.lock();
     let idx = mounts.iter().rposition(|m| m.target == target).ok_or(-22i64)?;
     let m = mounts.remove(idx);
+    if let Kind::Dir(map) = &mut m.dir.inner.lock().kind { map.insert(m.name.clone(), m.original.clone()); }
     drop(mounts);
     mount_changed();
-    if let Kind::Dir(map) = &mut m.dir.inner.lock().kind { map.insert(m.name.clone(), m.original.clone()); }
     Ok(m.mnt)
 }
 
@@ -1144,7 +1158,7 @@ impl Device {
     /// The device with this number: what a node in /dev has it for, if one has.
     pub fn numbered(n: u32, blk: bool) -> Device {
         fn find(node: &Arc<Node>, n: u32, blk: bool, deep: u8) -> Option<Device> {
-            let kids: Vec<Arc<Node>> = match &node.inner.try_lock()?.kind {
+            let kids: Vec<Arc<Node>> = match &crate::swift::patient(&node.inner)?.kind {
                 Kind::Dev(d) => return (!matches!(d, Device::Num(..)) && d.is_blk() == blk && d.number() == n).then_some(*d),
                 Kind::Dir(m) if deep < 4 => m.values().cloned().collect(),
                 _ => return None,

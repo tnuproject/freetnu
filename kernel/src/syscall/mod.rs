@@ -365,6 +365,7 @@ pub(super) fn dispatch_inner(tf: &mut TrapFrame) {
                 // a timeout of 0), and its handler restores the old mask
                 if r == 0 && p.sig.acts() { r = EINTR; } else { p.sig.mask = old; p.sig.saved_mask = None; }
             }
+            crate::swift::waited(p);
         }
         b
     });

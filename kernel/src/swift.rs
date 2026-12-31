@@ -1,0 +1,430 @@
+//! System calls without the kernel lock.
+//!
+//! The calls programs make most do little: a number, a few bytes out of the
+//! page cache or through a pipe. For these the way through `trap::dispatch`,
+//! with the kernel lock, the table of the tasks and the scheduler, is many
+//! times the work itself, and one processor at a time can go it. So each such
+//! call is tried here first. What this may do is little:
+//!
+//!  * it waits for nobody: a lock that is not free after a moment, a page of
+//!    the program that is not there, anything out of the ordinary, and it
+//!    gives up. It has changed nothing then, and the call takes the long way;
+//!  * what it has to know of the task stands in the block of the processor
+//!    (`Quick`), written when the task gets the processor (`learn`). Who
+//!    changes any of that says so: `doubt`, `doubt_all`, `ends`;
+//!  * interrupts stay off. Another processor that takes pages away from the
+//!    program waits for an answer of this one (smp::flush_tlb_others), so they
+//!    are not given to others while something is copied. `grab` answers;
+//!  * whoever sleeps until a pipe has something for it is woken by the long
+//!    way back: the call ends as `Late` (runq::stamp says whether somebody does).
+use crate::arch::idt::TrapFrame;
+use crate::arch::{cpu, smp};
+use crate::fs::file::{self, FileKind, FileRef, OpenFile, Pipe};
+use crate::fs::vfs::{Device, Kind, Node};
+use crate::proc::{self, Files, Process, State};
+use core::sync::atomic::{AtomicU32, Ordering::{Relaxed, Release, SeqCst}};
+use spin::{Mutex, MutexGuard};
+pub mod path;
+
+/// What is known of the task that runs here.
+pub struct Quick {
+    state: AtomicU32,
+    /// which of the calls are for it: its numbers are what it sees, its clock
+    /// is that of the machine
+    ids: bool,
+    clock: bool,
+    numbers: [u32; 8],
+    files: *const Mutex<Files>,
+    /// its files are those of the machine, by names (not in a chroot, a mount
+    /// namespace or under Landlock); its working directory, and the path of it
+    tree: bool,
+    cwd: (*const Node, *const crate::fs::mount::Mnt, *const str),
+    /// with whose rights; those also for access(2); all may be read and searched
+    fs: (u32, u32),
+    groups: *const [u32],
+    same: bool,
+    dac: bool,
+    nofile: usize,
+    /// in such a call now
+    inside: bool,
+    /// calls made here, and those that took the long way after all
+    made: u64,
+    gave_up: u64,
+}
+impl Quick {
+    pub const fn new() -> Quick { Quick { state: AtomicU32::new(UNKNOWN), ids: false, clock: false, numbers: [0; 8], files: core::ptr::null(), tree: false, cwd: (core::ptr::null(), core::ptr::null(), ""), fs: (0, 0), groups: &[], same: false, dac: false, nofile: 0, inside: false, made: 0, gave_up: 0 } }
+}
+
+/// Nothing is known; nothing yet, somebody is about to ask; it takes the long
+/// way, always or now; all is known.
+const UNKNOWN: u32 = 0;
+const ASKING: u32 = 1;
+const NEVER: u32 = 2;
+const NOT_NOW: u32 = 3;
+const KNOWN: u32 = 4;
+
+/// The end of such a call.
+pub enum End { /** with this result */ Done(i64), /** and somebody waits for what it did */ Late(i64) }
+use End::*;
+
+/// Off with `noswift` on the command line.
+static OFF: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub fn init() { if crate::cmdline_arg("noswift").is_some() { OFF.store(true, Relaxed); doubt_all(); } }
+
+// ------------------------------------------------------------ the task
+
+/// Task `p` runs here from now on (or is asked about).
+pub fn learn(q: &mut Quick, p: &Process) -> u32 {
+    if OFF.load(Relaxed) || crate::syscall::TRACING.load(Relaxed) || p.kthread || p.trace.is_some() || p.seccomp.is_some() || p.sud.is_some() { return NEVER; }
+    // (in the middle of a call that waits, or a signal came in the middle of
+    // it: `dispatch_inner` puts these back)
+    if !matches!(p.state, State::Running) || p.kill.is_some() || p.stop != 0 || p.deadline != 0 || p.rem != 0 || p.waited || p.opening.is_some() || p.sig.saved_mask.is_some() || p.uring.waiting() { return NOT_NOW; }
+    q.ids = p.ns.pid.is_none() && p.userns.is_none();
+    q.clock = p.ns.time.is_none();
+    q.numbers = [p.tgid, p.pid, p.ppid, p.pgid, p.ruid, p.rgid, p.uid, p.gid];
+    q.files = alloc::sync::Arc::as_ptr(&p.files);
+    q.tree = p.view.is_none() && p.cwd_at.is_none() && p.land.is_none();
+    q.cwd = path::place(p.cwd_in.as_ref(), &p.cwd);
+    q.fs = p.fs_ids.unwrap_or((p.uid, p.gid));
+    q.groups = &p.groups[..];
+    q.same = p.fs_ids.is_none() && p.ruid == p.uid && p.rgid == p.gid;
+    q.dac = p.userns.is_none() && p.cred.has(crate::proc::cred::CAP_DAC_OVERRIDE);
+    q.nofile = p.nofile.0;
+    KNOWN
+}
+pub fn starts(p: &Process) { let q = &mut smp::this().quick; let s = learn(q, p); q.state.store(s, Release); }
+
+/// The call it waited in is over: it is the time for others again.
+pub fn waited(p: &Process) { if smp::this().quick.state.load(Relaxed) == NOT_NOW { starts(p); } }
+
+fn ask(q: &mut Quick) -> bool {
+    if q.state.load(Relaxed) == NEVER { return false; }
+    q.state.store(ASKING, SeqCst);
+    let s = match grab(&proc::PROCS) { Some(l) => l.get(&proc::current_pid()).map_or(UNKNOWN, |p| learn(q, p)), None => UNKNOWN };
+    // (somebody had doubts meanwhile)
+    q.state.compare_exchange(ASKING, s, SeqCst, Relaxed).is_ok() && s == KNOWN
+}
+
+/// The task here is about to be, or has been, changed in what `learn` knows.
+pub fn doubt() { smp::this().quick.state.store(UNKNOWN, SeqCst); }
+/// Any task may have been.
+pub fn doubt_all() { for i in 0..smp::MAX_CPUS { smp::cpu(i).quick.state.store(UNKNOWN, SeqCst); } }
+/// Task `p` ends, perhaps while it runs elsewhere, in the middle of such a
+/// call: that is over when this returns, and there will be no other.
+pub fn ends(p: &Process) {
+    let Some(i) = (p.on_cpu as usize).checked_sub(1) else { return };
+    smp::cpu(i).quick.state.store(UNKNOWN, SeqCst);
+    if i != smp::id() { smp::ask(i); }
+}
+
+/// Is this in the middle of such a call, without the kernel lock?
+#[inline]
+pub fn inside() -> bool { smp::this().quick.inside }
+
+/// Call `n` has gone the long way: is what `learn` knows still so?
+pub fn after(n: u64) {
+    let q = &smp::this().quick;
+    // read to brk, sigaction to access, pipe to madvise, dup, nanosleep,
+    // getpid to recvmsg, getdents to rmdir (not chdir), link to readlink ...
+    let same = matches!(n, 0..=14 | 16..=30 | 32..=55 | 61 | 62 | 72..=79 | 82..=94 | 96..=100 | 102 | 104 | 107 | 108 | 110 | 111 | 131 | 137 | 138 | 162 | 186 | 187 | 200..=202 | 217 | 221 | 228..=230
+        | 232..=235 | 247 | 254 | 255 | 257 | 258 | 260 | 262 | 263 | 265..=271 | 280 | 281 | 284..=293 | 295 | 296 | 299 | 307 | 309 | 316 | 318 | 319 | 326 | 332 | 334 | 435 | 437 | 439 | 441 | 449);
+    if !same || q.state.load(Relaxed) == NOT_NOW { q.state.store(UNKNOWN, SeqCst); }
+    // what reaches others: setpgid, ptrace, prlimit, seccomp
+    if matches!(n, 101 | 103 | 109 | 302 | 317) { doubt_all(); }
+}
+
+/// /proc/lock_stat
+pub fn report(s: &mut alloc::string::String) {
+    use core::fmt::Write;
+    let (mut made, mut not) = (0, 0);
+    for i in 0..smp::count() { let q = &smp::cpu(i).quick; made += q.made; not += q.gave_up; }
+    let _ = writeln!(s, "swift_calls {}\nswift_gave_up {}", made, not);
+}
+
+// ------------------------------------------------------------ what it holds
+
+/// The lock, if it is free in a moment. Whoever has it may be waiting for this
+/// processor (TLB): that is answered.
+#[inline]
+pub fn grab<T: ?Sized>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    if let Some(g) = m.try_lock() { return Some(g); }
+    grab_slowly(m)
+}
+#[inline(never)]
+fn grab_slowly<T: ?Sized>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    for _ in 0..2000 {
+        smp::serve();
+        core::hint::spin_loop();
+        if let Some(g) = m.try_lock() { return Some(g); }
+    }
+    None
+}
+
+/// For those with the kernel lock who take a lock that is not free for one they
+/// have themselves: it may be a call here that has it, for a moment.
+pub fn patient<T: ?Sized>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    for _ in 0..if smp::count() > 1 { 20_000 } else { 1 } { if let Some(g) = m.try_lock() { return Some(g); } core::hint::spin_loop(); }
+    None
+}
+
+/// The open file behind a descriptor.
+#[inline]
+fn file(q: &Quick, fd: u64) -> Option<FileRef> {
+    for _ in 0..2000 {
+        // (the table is there as long as nobody has doubts, and nobody else
+        // got an answer of this processor since: `ends`)
+        if q.state.load(SeqCst) != KNOWN { return None; }
+        if let Some(t) = unsafe { &*q.files }.try_lock() { return t.fds.get(fd as u32 as usize)?.clone(); }
+        smp::serve();
+        core::hint::spin_loop();
+    }
+    None
+}
+
+extern "C" {
+    fn swift_copy(to: *mut u8, from: *const u8, n: usize) -> usize;
+    fn swift_zero(to: *mut u8, n: usize) -> usize;
+    fn swift_end();
+}
+/// Did the copy meet a page that is not there? It ends there.
+#[inline]
+pub fn fault(tf: &mut TrapFrame) -> bool {
+    let (from, to) = (swift_copy as *const () as usize as u64, swift_end as *const () as usize as u64);
+    if tf.rip < from || tf.rip >= to { return false; }
+    tf.rip = to;
+    true
+}
+fn user<R>(f: impl FnOnce() -> R) -> R { crate::hardening::stac(); let r = f(); crate::hardening::clac(); r }
+/// To the program; false: not all of it could be written.
+#[inline]
+pub fn give(to: u64, from: *const u8, n: usize) -> bool { crate::mm::paging::user_range(to, n as u64) && user(|| unsafe { swift_copy(to as *mut u8, from, n) }) == 0 }
+/// From the program.
+#[inline]
+pub fn fetch(to: *mut u8, from: u64, n: usize) -> bool { crate::mm::paging::user_range(from, n as u64) && user(|| unsafe { swift_copy(to, from as *const u8, n) }) == 0 }
+fn blank(to: u64, n: usize) -> bool { crate::mm::paging::user_range(to, n as u64) && user(|| unsafe { swift_zero(to as *mut u8, n) }) == 0 }
+fn give_all<T: Copy>(to: u64, v: &T) -> bool { give(to, v as *const T as *const u8, core::mem::size_of::<T>()) }
+
+/// Something happened to the pipe or counter at `at`: does anybody wait for it?
+fn changed(r: i64, at: *const u8) -> End {
+    let c = smp::this();
+    c.stamps.store(c.stamps.load(Relaxed).wrapping_add(1), SeqCst);
+    if proc::runq::stamp(proc::stamp_of(at as u64)) || crate::syscall::uring::any() { Late(r) } else { Done(r) }
+}
+
+// ------------------------------------------------------------ the calls
+
+/// 0: it has to take the long way. 1: done, back to the program. 2: done, but
+/// the scheduler has to look (`trap::late`).
+#[no_mangle]
+pub extern "C" fn syscall_swift(tf: &mut TrapFrame) -> u32 {
+    let c = smp::this();
+    let q = &mut c.quick;
+    let n = tf.nr();
+    if !matches!(n, 0..=6 | 8 | 17 | 21 | 39 | 72 | 89 | 96 | 102 | 104 | 107 | 108 | 110 | 111 | 186 | 201 | 228 | 257 | 262 | 267 | 269 | 309 | 332) { return 0; }
+    if q.state.load(Relaxed) != KNOWN && !ask(q) { return 0; }
+    crate::mm::heap::cpu_sync(c.id as usize);
+    // (the time of one in sixteen counts for all)
+    q.made += 1;
+    let from = if q.made & 15 == 0 { cpu::rdtsc() } else { 0 };
+    q.inside = true;
+    let r = call(q, n, tf.args());
+    q.inside = false;
+    if from != 0 { c.sys += cpu::rdtsc().saturating_sub(from) * 16; }
+    match r {
+        Some(Done(r)) => { tf.set_ret(r as u64); 1 }
+        Some(Late(r)) => { tf.set_ret(r as u64); 2 }
+        None => { q.gave_up += 1; 0 }
+    }
+}
+
+#[inline]
+fn call(q: &Quick, n: u64, [a, b, c, d, e, _]: [u64; 6]) -> Option<End> {
+    const HERE: i64 = -100;
+    let at = a as i32 as i64;
+    match n {
+        2 => path::open(q, HERE, a, b as u32),
+        257 => path::open(q, at, b, c as u32),
+        3 => path::close(q, a),
+        4 => path::stat(q, HERE, a, b, 0),
+        6 => path::stat(q, HERE, a, b, 0x100),
+        262 => path::stat(q, at, b, c, d),
+        5 => path::fstat(q, a, 0, b),
+        332 => path::statx(q, at, b, c as u32, d as u32, e),
+        21 => path::access(q, HERE, a, b as u32),
+        269 => path::access(q, at, b, c as u32),
+        89 => path::readlink(q, HERE, a, b, c),
+        267 => path::readlink(q, at, b, c, d),
+        72 => path::fcntl(q, a, b as u32, c),
+        0 => read(q, a, b, c),
+        1 => write(q, a, b, c),
+        8 => lseek(q, a, b as i64, c as u32),
+        17 => pread(q, a, b, c, d as i64),
+        39 | 102 | 104 | 107 | 108 | 110 | 111 | 186 => {
+            if !q.ids { return None; }
+            Some(Done(q.numbers[match n { 39 => 0, 186 => 1, 110 => 2, 111 => 3, 102 => 4, 104 => 5, 107 => 6, _ => 7 }] as i64))
+        }
+        228 => {
+            if !q.clock { return None; }
+            let ns = match a {
+                0 | 5 | 8 | 11 => crate::time::now_ns(),
+                1 | 4 | 6 => crate::arch::pit::uptime_ns(),
+                7 | 9 => crate::arch::pit::uptime_ns() + crate::time::slept_us() * 1000,
+                _ => return None,
+            };
+            give_all(b, &[ns / 1_000_000_000, ns % 1_000_000_000]).then_some(Done(0))
+        }
+        96 => { let us = crate::time::now_us(); (b == 0 && give_all(a, &[us / 1_000_000, us % 1_000_000])).then_some(Done(0)) }
+        201 => { let t = crate::time::now(); (a == 0 || give_all(a, &t)).then_some(Done(t as i64)) }
+        309 => { let id = smp::id() as u32; ((a == 0 || give_all(a, &id)) && (b == 0 || give_all(b, &0u32))).then_some(Done(0)) }
+        _ => None,
+    }
+}
+
+/// May such a file be read or written here? Nobody wants to be told of it, and
+/// its position is its own.
+fn plain(g: &OpenFile, write: bool) -> bool {
+    let way = g.flags & file::O_ACCMODE;
+    way != 3 && way != (if write { file::O_RDONLY } else { file::O_WRONLY }) && g.flags & (file::O_PATH | file::O_DIRECT) == 0 && !g.busy && !crate::fs::notify::wide_any()
+        && crate::fs::owner::WATCHED.load(Relaxed) == 0
+        && g.fifo.as_ref().is_none_or(|f| f.0.watch.load(Relaxed) == 0) && g.from.as_ref().is_none_or(|d| d.watch.load(Relaxed) == 0)
+}
+/// Not more at once: interrupts are off.
+const MOST: u64 = 1 << 20;
+
+fn read(q: &Quick, fd: u64, to: u64, len: u64) -> Option<End> {
+    if len > MOST { return None; }
+    let f = file(q, fd)?;
+    let mut g = grab(&f)?;
+    if !matches!(g.kind, FileKind::EventFd(_)) && !plain(&g, false) { return None; }
+    let g = &mut *g;
+    let (r, end) = match &g.kind {
+        FileKind::Node(n) => {
+            let (r, data) = read_node(n, g.offset, to, len, g.flags, g.mount_flags())?;
+            if data { g.offset += r as u64; }
+            (r as i64, Done(r as i64))
+        }
+        FileKind::PipeRead(p) => {
+            if len == 0 { return Some(Done(0)); }
+            let mut pp = grab(p)?;
+            if pp.buf.is_empty() {
+                if pp.writers == 0 { (0, Done(0)) } else if g.flags & file::O_NONBLOCK != 0 { (-11, Done(-11)) } else { return None }
+            } else {
+                let n = (len as usize).min(pp.buf.len());
+                let (a, b) = pp.buf.as_slices();
+                let k = n.min(a.len());
+                if !give(to, a.as_ptr(), k) || n > k && !give(to + k as u64, b.as_ptr(), n - k) { return None; }
+                let full = !pp.roomy();
+                pp.buf.drop_front(n);
+                if full && pp.roomy() { pp.room += 1; }
+                drop(pp);
+                // (who writes waits only when it was nearly full)
+                (n as i64, if full { changed(n as i64, address(p)) } else { Done(n as i64) })
+            }
+        }
+        FileKind::EventFd(e) => {
+            if len < 8 || g.busy || crate::fs::owner::WATCHED.load(Relaxed) != 0 { return None; }
+            let mut v = grab(e)?;
+            if v.count == 0 { if g.flags & file::O_NONBLOCK != 0 { (-11, Done(-11)) } else { return None } } else {
+                let n = if v.semaphore { 1 } else { v.count };
+                if !give_all(to, &n) { return None; }
+                v.count -= n;
+                drop(v);
+                (8, changed(8, alloc::sync::Arc::as_ptr(e) as *const u8))
+            }
+        }
+        _ => return None,
+    };
+    if r != 0 { g.rd_seq += 1; }
+    Some(end)
+}
+fn address(p: &alloc::sync::Arc<Mutex<Pipe>>) -> *const u8 { alloc::sync::Arc::as_ptr(p) as *const u8 }
+
+fn pread(q: &Quick, fd: u64, to: u64, len: u64, at: i64) -> Option<End> {
+    if len > MOST || at < 0 { return None; }
+    let f = file(q, fd)?;
+    // (what kind of file it is does not change, so the lock can go)
+    let (n, flags, mount) = { let g = grab(&f)?; if !plain(&g, false) { return None; } let FileKind::Node(n) = &g.kind else { return None }; (n as *const alloc::sync::Arc<Node>, g.flags, g.mount_flags()) };
+    let n = unsafe { &*n };
+    let (r, true) = read_node(n, at as u64, to, len, flags, mount)? else { return None };
+    let r = r as i64;
+    if r != 0 { grab(&f)?.rd_seq += 1; }
+    Some(Done(r))
+}
+
+/// How much, and whether that moves the place in the file on.
+fn read_node(n: &Node, at: u64, to: u64, len: u64, flags: u32, mount: u32) -> Option<(usize, bool)> {
+    if n.watch.load(Relaxed) != 0 { return None; }
+    let mut g = grab(&n.inner)?;
+    if !g.loaded || crate::fs::fuse::is(g.vol) { return None; }
+    let r = match &g.kind {
+        Kind::Shm(o) => o.give(at, to, len as usize)?,
+        Kind::File(d) => {
+            let n = (len as usize).min(d.len().saturating_sub(at.min(d.len() as u64) as usize));
+            if n > 0 && !give(to, d[at as usize..].as_ptr(), n) { return None; }
+            n
+        }
+        Kind::Dev(Device::Null) => return Some((0, false)),
+        Kind::Dev(Device::Zero) => return blank(to, len as usize).then_some((len as usize, false)),
+        _ => return None,
+    };
+    use crate::fs::mount::{NOATIME, RO, STRICTATIME};
+    if len > 0 && flags & file::O_NOATIME == 0 && mount & (RO | NOATIME) == 0 { g.read_now(mount & STRICTATIME != 0); }
+    Some((r, true))
+}
+
+fn write(q: &Quick, fd: u64, from: u64, len: u64) -> Option<End> {
+    if len > MOST { return None; }
+    let f = file(q, fd)?;
+    let mut g = grab(&f)?;
+    if !matches!(g.kind, FileKind::EventFd(_)) && !plain(&g, true) { return None; }
+    let g = &mut *g;
+    match &g.kind {
+        FileKind::Node(n) => {
+            if n.watch.load(Relaxed) != 0 || !matches!(grab(&n.inner)?.kind, Kind::Dev(Device::Null)) || !crate::mm::paging::user_range(from, len) { return None; }
+            Some(Done(len as i64))
+        }
+        FileKind::PipeWrite(p) => {
+            let mut pp = grab(p)?;
+            // (SIGPIPE; to wait for room)
+            if pp.readers == 0 || len == 0 { return None; }
+            let space = pp.cap.saturating_sub(pp.buf.len());
+            let quick = g.flags & file::O_NONBLOCK != 0;
+            let n = if quick { space.min(len as usize) } else { len as usize };
+            if space == 0 && !quick { return None; }
+            if space == 0 || quick && len as usize <= file::PIPE_BUF && space < len as usize { g.wr_seq += 1; return Some(Done(-11)); }
+            if !pp.buf.reserve(n) || !pp.buf.fill(n, |to, at, n| fetch(to, from + at as u64, n)) { return None; }
+            pp.came += 1;
+            drop(pp);
+            if n < len as usize { g.wr_seq += 1; }
+            Some(changed(n as i64, address(p)))
+        }
+        FileKind::EventFd(e) => {
+            let mut v = 0u64;
+            if len < 8 || g.busy || crate::fs::owner::WATCHED.load(Relaxed) != 0 || !fetch(&mut v as *mut u64 as *mut u8, from, 8) || v == u64::MAX { return None; }
+            let mut w = grab(e)?;
+            if u64::MAX - w.count <= v { return None; }
+            w.count += v;
+            w.writes += 1;
+            drop(w);
+            if len != 8 { g.wr_seq += 1; }
+            Some(changed(8, alloc::sync::Arc::as_ptr(e) as *const u8))
+        }
+        _ => None,
+    }
+}
+
+fn lseek(q: &Quick, fd: u64, to: i64, whence: u32) -> Option<End> {
+    let f = file(q, fd)?;
+    let mut g = grab(&f)?;
+    if g.busy || g.flags & file::O_PATH != 0 { return None; }
+    let size = {
+        let FileKind::Node(n) = &g.kind else { return None };
+        let i = grab(&n.inner)?;
+        if crate::fs::fuse::is(i.vol) { return None; }
+        match &i.kind { Kind::File(d) if i.loaded || whence < 2 => d.len() as i64, Kind::Shm(_) if whence < 2 => 0, Kind::Shm(o) => o.try_size()? as i64, _ => return None }
+    };
+    let new = match whence { 0 => to, 1 => (g.offset as i64).checked_add(to)?, 2 => size.checked_add(to)?, _ => return None };
+    if new < 0 { return None; }
+    g.offset = new as u64;
+    Some(Done(new))
+}

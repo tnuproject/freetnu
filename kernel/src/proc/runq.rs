@@ -17,7 +17,7 @@ use crate::arch::smp;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::{AcqRel, Relaxed}};
+use core::sync::atomic::{AtomicBool, AtomicU64, fence, Ordering::{AcqRel, Relaxed, SeqCst}};
 use spin::Mutex;
 
 pub(super) type Procs = BTreeMap<u32, Process>;
@@ -56,6 +56,10 @@ pub struct Runq {
 pub static RUNQ: Mutex<Runq> = Mutex::new(Runq { on: Vec::new(), ready: Vec::new(), first: Vec::new(), waiters: Vec::new(), timed: Vec::new(), asleep: Vec::new(), until: Vec::new(), lanes: Vec::new(), waited: Waited::new(), sent: (0, 0), events: 0, ticks: 0, full: 0, swept: 0, late: 0, last_late: String::new(), missed: 0 });
 static MARKS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 static DIRTY: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+/// Counters somebody may be parked on. A change that finds nobody costs no
+/// more than the look here; so whoever parks sets this first, and looks at the
+/// counter once more then.
+static HAS: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 static FULL: AtomicBool = AtomicBool::new(false);
 /// Something was announced since the last look.
 static MOVED: AtomicBool = AtomicBool::new(false);
@@ -65,12 +69,16 @@ static MOVED: AtomicBool = AtomicBool::new(false);
 pub fn mark(pid: u32) { MARKS.lock().push(pid); MOVED.store(true, Relaxed); }
 /// Anybody may (a debugger let tasks go, the machine woke up).
 pub fn mark_all() { FULL.store(true, Relaxed); MOVED.store(true, Relaxed); }
-/// The object behind counter `i` (proc::stamp_of) changed.
-pub fn stamp(i: u16) {
+/// The object behind counter `i` (proc::stamp_of) changed. True: somebody
+/// waits for it.
+pub fn stamp(i: u16) -> bool {
     let i = i as usize & 1023;
-    STAMPS[i].fetch_add(1, Relaxed);
+    STAMPS[i].fetch_add(1, SeqCst);
+    fence(SeqCst);
+    if HAS[i / 64].load(SeqCst) >> (i % 64) & 1 == 0 { return false; }
     DIRTY[i / 64].fetch_or(1 << (i % 64), Relaxed);
-    MOVED.store(true, Relaxed);
+    MOVED.store(true, SeqCst);
+    true
 }
 pub fn moved() { MOVED.store(true, Relaxed); }
 pub fn pending() -> bool { MOVED.load(Relaxed) }
@@ -125,6 +133,7 @@ impl Runq {
             for (w, d) in DIRTY.iter().enumerate() {
                 if d.load(Relaxed) == 0 { continue; }
                 let mut b = d.swap(0, AcqRel);
+                HAS[w].fetch_and(!b, SeqCst);
                 while b != 0 { let i = b.trailing_zeros() as usize; b &= b - 1; self.on.append(&mut self.waiters[w * 64 + i]); }
             }
             let (events, ticks) = (EVENTS.load(Relaxed), TICKS.load(Relaxed));
@@ -182,7 +191,13 @@ impl Runq {
 
     /// Is `pid` still a candidate? One that can run goes to `ready`.
     fn look(&mut self, pid: u32, procs: &Procs) -> bool {
-        let Some(p) = procs.get(&pid) else { return false };
+        for _ in 0..4 { if let Some(r) = self.look_once(pid, procs) { return r; } }
+        moved();
+        true
+    }
+    /// None: what it waits for changed while it was put away.
+    fn look_once(&mut self, pid: u32, procs: &Procs) -> Option<bool> {
+        let Some(p) = procs.get(&pid) else { return Some(false) };
         if super::ready(p, procs) {
             let new = {
                 let mut g = p.gate.lock();
@@ -197,7 +212,7 @@ impl Runq {
             }
             self.ready.push(pid);
             if super::level(p) > 0 { self.first.push(pid); }
-            return true;
+            return Some(true);
         }
         if core::mem::replace(&mut p.gate.lock().listed.waits, false) {
             if let Some(h) = (p.home.load(Relaxed) as usize).checked_sub(1) {
@@ -208,30 +223,39 @@ impl Runq {
         // it goes on): look again then, at what it waits for too
         if crate::cgroup::held(p) {
             if let Some(t) = crate::cgroup::until(p) { self.deadline(pid, &mut p.gate.lock().listed, Some((t, t))); }
-            return false;
+            return Some(false);
         }
         // (a stopped one is marked when it goes on; one that runs comes back
         // here when it stops running)
-        match &p.state { State::Blocked(b) if p.on_cpu == 0 => self.park(p, b), _ => false }
+        match &p.state { State::Blocked(b) if p.on_cpu == 0 => self.park(p, b), _ => Some(false) }
     }
 
-    fn park(&mut self, p: &Process, b: &Block) -> bool {
+    /// `p` waits at the counter.
+    fn wait_at(&mut self, i: u16, pid: u32) {
+        let i = i as usize & 1023;
+        let w = &mut self.waiters[i];
+        if !w.contains(&pid) { w.push(pid); }
+        HAS[i / 64].fetch_or(1 << (i % 64), SeqCst);
+    }
+    fn park(&mut self, p: &Process, b: &Block) -> Option<bool> {
         // (what its io_uring waits for is asked every time)
-        if p.uring.waiting() { return true; }
+        if p.uring.waiting() { return Some(true); }
         let mut g = p.gate.lock();
         let g = &mut *g;
         let until = match b {
             Block::Until(t) => (*t, 0),
             Block::Futex(_, dl) | Block::Sleep(dl, _) | Block::Signal(_, dl) => (*dl, 0),
-            Block::Seq(s, _, dl) => { let w = &mut self.waiters[super::stamp_of(*s as *const _ as u64) as usize & 1023]; if !w.contains(&p.pid) { w.push(p.pid); } (*dl, 0) }
+            Block::Seq(s, _, dl) => { self.wait_at(super::stamp_of(*s as *const _ as u64), p.pid); (*dl, 0) }
             Block::Forever => (0, 0),
             // rare, and nobody tells: these are asked every time
-            Block::Fifo(..) => return true,
+            Block::Fifo(..) => return Some(true),
             _ => {
                 if !g.listed.asleep { g.listed.asleep = true; self.asleep.push(p.pid); }
                 let dl = match b { Block::Files(_, dl) | Block::Epoll(_, dl) => *dl, _ => 0 };
                 if matches!(b, Block::Child(..) | Block::Vfork(_)) { (0, 0) } else {
-                    for i in &g.on { let w = &mut self.waiters[*i as usize & 1023]; if !w.contains(&p.pid) { w.push(p.pid); } }
+                    for i in &g.on { self.wait_at(*i, p.pid); }
+                    fence(SeqCst);
+                    if g.moved() { return None; }
                     if g.timed && !g.listed.timed { g.listed.timed = true; self.timed.push(p.pid); }
                     (dl, g.until)
                 }
@@ -245,7 +269,7 @@ impl Runq {
             (dl, u) => { let last = dl + alarm::slack(p, dl, crate::arch::pit::uptime_ns(), matches!(b, Block::Files(..) | Block::Epoll(..))); Some(if u == 0 { (last, dl) } else { (last.min(u), dl.min(u)) }) }
         };
         self.deadline(p.pid, &mut g.listed, at);
-        false
+        Some(false)
     }
 
     /// The task left the processor (or was never listed): a candidate.

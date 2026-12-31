@@ -306,7 +306,7 @@ fn room(want: usize, own: bool) -> usize {
     if now < NOT_BEFORE.load(Relaxed) { return 0; }
     let mine = crate::arch::cpu::read_cr3() & ADDR;
     let spaces: Vec<Arc<AddressSpace>> = {
-        let Some(procs) = crate::proc::PROCS.try_lock() else { return 0 };
+        let Some(procs) = crate::swift::patient(&crate::proc::PROCS) else { return 0 };
         let mut v: Vec<Arc<AddressSpace>> = procs.values().filter(|p| p.pid == p.tgid).filter_map(|p| p.space.clone()).collect();
         v.sort_by_key(|s| s.pml4);
         v.dedup_by_key(|s| s.pml4);

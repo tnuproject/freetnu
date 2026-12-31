@@ -140,7 +140,7 @@ pub fn forget() { if let Some((s, _)) = mine(false) { s.top.store(0, Relaxed); s
 /// A lock that nothing works without is held by the work that failed.
 fn stuck(program: bool) -> Option<&'static str> {
     if crate::mm::locked() { return Some("memory"); }
-    if crate::proc::PROCS.is_locked() { return Some("tasks"); }
+    if crate::swift::patient(&crate::proc::PROCS).is_none() { return Some("tasks"); }
     if crate::log::locked() { return Some("the log"); }
     if program && (crate::drivers::block::at_work() || crate::fs::diskroot::at_work()) { return Some("a disk"); }
     None

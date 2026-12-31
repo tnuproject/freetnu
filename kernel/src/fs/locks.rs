@@ -17,12 +17,20 @@ pub struct Lock { pub owner: Owner, pub flock: bool, pub excl: bool, /// bytes s
 static LOCKS: Mutex<BTreeMap<usize, Vec<Lock>>> = Mutex::new(BTreeMap::new());
 /// Locks there are: most closed files have none.
 static COUNT: AtomicUsize = AtomicUsize::new(0);
+/// Which files have some, or had since there were none at all: a bit for many.
+static WHERE: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+fn bit(file: usize) -> (&'static AtomicU64, u64) { let h = (file as u64 >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54; (&WHERE[(h >> 6) as usize], 1 << (h & 63)) }
+/// Can there be a lock on the file?
+pub fn maybe(file: usize) -> bool { let (w, b) = bit(file); COUNT.load(Ordering::Relaxed) != 0 && w.load(Ordering::Relaxed) & b != 0 }
 /// Moves whenever a lock is given up.
 static FREED: AtomicU64 = AtomicU64::new(0);
 /// Processes that wait, and the one each waits for.
 static WAITS: Mutex<BTreeMap<u32, u32>> = Mutex::new(BTreeMap::new());
 
 fn update(file: usize, f: impl FnOnce(&mut Vec<Lock>)) {
+    let (w, b) = bit(file);
+    if COUNT.load(Ordering::Relaxed) == 0 { for w in &WHERE { w.store(0, Ordering::Relaxed); } }
+    w.fetch_or(b, Ordering::SeqCst);
     let mut g = LOCKS.lock();
     let v = g.entry(file).or_default();
     let n = v.len();

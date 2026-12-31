@@ -29,6 +29,8 @@ pub fn boot_time() -> u64 { BOOT_US.load(Ordering::Relaxed) / 1_000_000 }
 /// Seconds since the epoch.
 pub fn now() -> u64 { now_us() / 1_000_000 }
 pub fn now_us() -> u64 { now_ns() / 1000 }
+/// The same without asking what others were told: it may be a little behind.
+pub fn rough_ns() -> u64 { BOOT_US.load(Ordering::Relaxed) * 1000 + crate::arch::pit::uptime_rough() }
 pub fn now_ns() -> u64 {
     let up = crate::arch::pit::uptime_ns();
     let f = FREQ.load(Ordering::Relaxed);

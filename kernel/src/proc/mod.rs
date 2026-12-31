@@ -681,6 +681,8 @@ fn exit_one(procs: &mut BTreeMap<u32, Process>, pid: u32, status: i32, todo: &mu
     // whoever waits for it, or for a file it had
     event();
     runq::died();
+    // (it may use them at this moment, without the kernel lock)
+    crate::swift::ends(p);
     p.files = Files::new();
     // a mount it was in is free now, not when somebody waits for it
     p.view = None; p.cwd_at = None; p.exe_at = None; p.cwd_in = None; p.exe_in = None;
@@ -737,6 +739,7 @@ fn exit_one(procs: &mut BTreeMap<u32, Process>, pid: u32, status: i32, todo: &mu
     for q in procs.values_mut() {
         if q.ppid != tgid || q.tgid == tgid { continue; }
         q.ppid = heir;
+        crate::swift::doubt_all();
         // the signal it was cloned with was for its parent, not for init
         if q.is_leader() && !others.contains(&q.pid) { q.exit_signal = SIGCHLD; }
         if q.pdeath != 0 { todo.push((q.pid, signal::Info::from(q.pdeath, signal::SI_USER, tgid, uid, 0))); }
@@ -1033,6 +1036,8 @@ pub struct Gate { pub on: Vec<u16>, pub timed: bool, /// a timer runs out (uptim
 
 impl Gate {
     pub fn forget(&mut self) { self.events = 0; }
+    /// Something it depends on moved since then.
+    fn moved(&self) -> bool { self.sum != self.sum() }
     fn sum(&self) -> u32 { self.on.iter().fold(0, |a, i| a.wrapping_add(STAMPS[*i as usize & 1023].load(Ordering::Relaxed))) }
     /// Nothing moved since the last look (`events` 0: there was none).
     fn still(&self) -> bool {
@@ -1103,6 +1108,7 @@ fn condition_met(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
     let (events, ticks) = (EVENTS.load(Ordering::Relaxed), TICKS.load(Ordering::Relaxed));
     let why = if g.events == 0 { 3 } else if g.events != events { 0 } else if g.timed && g.ticks != ticks { 1 } else { 2 };
     LOOKS[why].fetch_add(1, Ordering::Relaxed);
+    let before = moves();
     if look(p, procs) { g.events = 0; LOOKS[4].fetch_add(1, Ordering::Relaxed); return true; }
     g.on.clear();
     g.timed = false;
@@ -1115,14 +1121,19 @@ fn condition_met(p: &Process, procs: &BTreeMap<u32, Process>) -> bool {
         _ => g.timed = true,
     }
     (g.events, g.ticks, g.sum) = (events, ticks, g.sum());
+    if moves() != before && look(p, procs) { g.events = 0; return true; }
     false
 }
+/// How often something was changed without the kernel lock (swift.rs), perhaps
+/// between a look and the note of what it depends on.
+fn moves() -> u32 { (0..crate::arch::smp::count()).fold(0, |n, i| n.wrapping_add(crate::arch::smp::cpu(i).stamps.load(Ordering::SeqCst))) }
 
 /// The same for others that wait (an entry of an io_uring): `look`, unless
 /// nothing in the gate moved since the last time; then `deps` fills it anew.
-pub fn gate_check(g: &mut Gate, look: impl FnOnce() -> bool, deps: impl FnOnce(&mut Gate)) -> bool {
+pub fn gate_check(g: &mut Gate, look: impl Fn() -> bool, deps: impl FnOnce(&mut Gate)) -> bool {
     if g.events != 0 && g.still() { return false; }
     let (events, ticks) = (EVENTS.load(Ordering::Relaxed), TICKS.load(Ordering::Relaxed));
+    let before = moves();
     if look() { g.events = 0; return true; }
     g.on.clear();
     g.timed = false;
@@ -1131,6 +1142,7 @@ pub fn gate_check(g: &mut Gate, look: impl FnOnce() -> bool, deps: impl FnOnce(&
     g.on.sort_unstable();
     g.on.dedup();
     (g.events, g.ticks, g.sum) = (events, ticks, g.sum());
+    if moves() != before && look() { g.events = 0; return true; }
     false
 }
 /// What `b` depends on.
@@ -1302,7 +1314,7 @@ pub fn tick() {
     // CPUs in tickless idle do not look for work themselves: wake one when
     // something became runnable (a sleep ended, a file got ready)
     if crate::arch::smp::tickless_cpus() > 0 {
-        if let Some(procs) = PROCS.try_lock() {
+        if let Some(procs) = crate::swift::patient(&PROCS) {
             let mut q = runq::RUNQ.lock();
             q.refresh(&procs);
             q.rescue(&procs, pit::uptime_ns());
@@ -1326,7 +1338,7 @@ fn load_tick() {
     static NEXT: AtomicU64 = AtomicU64::new(5000);
     let now = pit::uptime_ms();
     if now < NEXT.load(Ordering::Relaxed) { return; }
-    let Some(procs) = PROCS.try_lock() else { return };
+    let Some(procs) = crate::swift::patient(&PROCS) else { return };
     let running = |p: &Process| matches!(p.state, State::Running) && !p.kthread && p.pid != 0;
     let n = (procs.values().filter(|p| running(p)).count() + runq::RUNQ.lock().ready.iter().filter(|pid| procs.get(pid).is_some_and(|p| !p.kthread)).count()) as u64;
     drop(procs);
@@ -1451,6 +1463,7 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
         c.kthread = false;
         c.group = 0;
         c.bsd_curproc = 0;
+        crate::swift::doubt();
         let k = paging::kernel_pml4();
         if crate::arch::cpu::read_cr3() & !0xfff != k { unsafe { crate::arch::cpu::write_cr3(k); } }
         c.cr3.store(k, Ordering::Release);
@@ -1501,6 +1514,7 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
     let f = p.frame as *mut TrapFrame;
     // (in the middle of a call: its time in the kernel goes on)
     c.sys_from = if p.kthread || unsafe { (*f).from_user() } { 0 } else { crate::arch::cpu::rdtsc() };
+    crate::swift::starts(p);
     drop(procs);
     f
 }
@@ -1563,7 +1577,7 @@ pub fn runs(addr: u64) -> bool {
 
 pub fn handle_fault(addr: u64, write: bool) -> bool {
     if addr >= 0x0000_8000_0000_0000 { return false; }
-    match PROCS.try_lock() {
+    match crate::swift::patient(&PROCS) {
         Some(procs) => {
             let space = procs.get(&current_pid()).and_then(|p| p.space.clone());
             drop(procs);
@@ -1624,7 +1638,8 @@ pub fn list(out: &mut [ProcInfo]) -> usize {
 pub fn with_fs(f: impl Fn(&mut Process)) {
     let mut procs = PROCS.lock();
     let Some(group) = procs.get(&current_pid()).map(|p| p.fs_group) else { return };
-    for p in procs.values_mut().filter(|p| p.fs_group == group && !matches!(p.state, State::Zombie(_))) { f(p); }
+    // (`ends`: nobody looks at the old directory any more)
+    for p in procs.values_mut().filter(|p| p.fs_group == group && !matches!(p.state, State::Zombie(_))) { crate::swift::ends(p); f(p); }
 }
 static FS_GROUP: AtomicU32 = AtomicU32::new(1);
 fn new_fs_group() -> u32 { FS_GROUP.fetch_add(1, Ordering::Relaxed) }

@@ -87,7 +87,7 @@ fn send(o: Owner, fd: i32, why: usize) {
         i
     };
     // (something may have happened where the table of tasks is in use)
-    let Some(mut g) = proc::PROCS.try_lock() else { LATER.lock().push((o, fd, why)); WATCHED.fetch_add(1, Relaxed); return };
+    let Some(mut g) = crate::swift::patient(&proc::PROCS) else { LATER.lock().push((o, fd, why)); WATCHED.fetch_add(1, Relaxed); return };
     let may = |p: &proc::Process| o.euid == 0 || o.euid == p.ruid || o.euid == p.suid || o.uid == p.ruid || o.uid == p.suid;
     let to: Vec<u32> = g.values().filter(|p| may(p) && match o.kind { 0 => p.pid == o.who, 1 => p.tgid == o.who && p.is_leader(), _ => p.pgid == o.who && p.is_leader() }).map(|p| p.pid).collect();
     for pid in to { if o.kind == 0 { proc::signal::send_info(&mut g, pid, info.clone()); } else { proc::signal::send_group(&mut g, pid, info.clone()); } }

@@ -301,7 +301,7 @@ fn in_use(target: &str) -> bool {
     };
     // a file whose lock is taken belongs to a call that is waiting on it: in use
     // or not, it is left out rather than waited for
-    files.iter().any(|t| t.try_lock().is_some_and(|t| t.fds.iter().flatten().any(|f| f.try_lock().is_some_and(|f| under(&f.path) || on(f.mnt.as_ref())))))
+    files.iter().any(|t| crate::swift::patient(t).is_some_and(|t| t.fds.iter().flatten().any(|f| crate::swift::patient(f).is_some_and(|f| under(&f.path) || on(f.mnt.as_ref())))))
 }
 
 /// Returns the volumes that were unmounted.
