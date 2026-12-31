@@ -339,6 +339,22 @@ pub fn attr_write(at: u16, data: &[u8]) -> i64 {
     }
 }
 
+/// May the caller start a task right in this group (CLONE_INTO_CGROUP)?
+pub fn may_enter(id: u16) -> i64 {
+    let (uid, from) = proc::with_current(|p| (p.uid, p.cgroup));
+    let gs = GROUPS.lock();
+    let mine = |g: u16| gs.get(g as usize).is_some_and(|x| x.as_ref().is_some_and(|x| x.dir.inner.lock().uid == uid));
+    if gs.get(id as usize).is_none_or(|g| g.is_none()) { return -19; }
+    if uid != 0 && (!mine(id) || from != 0 && !mine(from)) { return -13; }
+    0
+}
+/// A task was started in it: if it is the only one, that is news.
+pub fn entered(id: u16) {
+    let n = PROCS.lock().values().filter(|p| p.cgroup == id && !matches!(p.state, State::Zombie(_))).count();
+    let dir = match GROUPS.lock().get(id as usize) { Some(Some(g)) if id != 0 && n == 1 => g.dir.clone(), _ => return };
+    changed(&dir);
+}
+
 /// Everybody in it and below ends.
 fn end_all(id: u16) {
     let i = inside(id);

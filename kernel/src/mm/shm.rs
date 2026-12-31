@@ -165,6 +165,13 @@ impl ShmObj {
         (from, to - from)
     }
 
+    /// Pages of from..=to in memory, and how many of them wait to be written.
+    pub fn present(&self, from: u64, to: u64) -> (u64, u64) {
+        let g = self.inner.lock();
+        if from > to { return (0, 0); }
+        (g.frames.range(from..=to).count() as u64, g.pager.as_ref().map_or(0, |p| p.dirty.range(from..=to).count() as u64))
+    }
+
     /// The first page of from..=to that is not in memory.
     pub fn missing(&self, from: u64, to: u64) -> Option<u64> {
         let g = self.inner.lock();

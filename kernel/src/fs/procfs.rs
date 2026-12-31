@@ -385,7 +385,7 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
             let running = (0..n).filter(|&i| crate::arch::smp::cpu(i).current.load(Relaxed) != 0).count().max(1);
             let _ = writeln!(s, "btime {}\nprocesses {}\nprocs_running {}\nprocs_blocked 0", crate::time::boot_time(), crate::proc::count(), running);
         }
-        ProcFile::Filesystems => { let _ = write!(s, "nodev\ttnuramfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\tsysfs\nnodev\tcgroup2\nnodev\ttmpfs\nnodev\tdevpts\nnodev\tmqueue\nnodev\toverlay\nnodev\tfuse\nnodev\tefivarfs\n\text3\n\text2\n\text4\n\tvfat\n\tmsdos\n\texfat\n\tntfs3\n\txfs\n\tbtrfs\n\tiso9660\n\tudf\n\ttnufs\n"); }
+        ProcFile::Filesystems => s.push_str(filesystems()),
         ProcFile::Interrupts => {
             let n = crate::arch::smp::count();
             s.push_str("     ");
@@ -564,3 +564,6 @@ fn pid_status(pid: u32, me: &crate::proc::ns::PidNsRef, s: &mut String) {
     let cpus = crate::cgroup::cpus(p) & if crate::arch::smp::count() >= 64 { !0 } else { (1u64 << crate::arch::smp::count()) - 1 };
     let _ = writeln!(s, "NoNewPrivs:\t{}\nSeccomp:\t{}\nCpus_allowed:\t{:x}", c.no_new_privs as u32, if p.seccomp.is_some() { 2 } else { 0 }, cpus);
 }
+
+/// /proc/filesystems
+pub fn filesystems() -> &'static str { "nodev\ttnuramfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\tsysfs\nnodev\tcgroup2\nnodev\ttmpfs\nnodev\tdevpts\nnodev\tmqueue\nnodev\toverlay\nnodev\tfuse\nnodev\tefivarfs\n\text3\n\text2\n\text4\n\tvfat\n\tmsdos\n\texfat\n\tntfs3\n\txfs\n\tbtrfs\n\tiso9660\n\tudf\n\ttnufs\n" }

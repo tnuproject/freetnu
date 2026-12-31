@@ -431,6 +431,8 @@ pub struct AddressSpace {
     pub brk: [AtomicU64; 2],
     /// ranges that stay in memory (mlock); all of it: (0, u64::MAX)
     pub locked: spin::Mutex<alloc::vec::Vec<(u64, u64)>>,
+    /// ranges whose mappings can be neither taken away nor changed (mseal)
+    pub sealed: spin::Mutex<alloc::vec::Vec<(u64, u64)>>,
     /// the LDT (modify_ldt): fixed size, so its address never changes
     /// while a CPU has it loaded
     pub ldt: spin::Mutex<Option<alloc::boxed::Box<[u64]>>>,
@@ -472,6 +474,7 @@ impl AddressSpace {
             mmap_top: AtomicU64::new(MMAP_TOP),
             brk: [AtomicU64::new(0), AtomicU64::new(0)],
             locked: spin::Mutex::new(alloc::vec::Vec::new()),
+            sealed: spin::Mutex::new(alloc::vec::Vec::new()),
             ldt: spin::Mutex::new(None),
             rss_pages: AtomicU64::new(0),
             swap_pages: AtomicU64::new(0),
@@ -875,6 +878,7 @@ impl AddressSpace {
         new.compat.store(self.compat.load(core::sync::atomic::Ordering::Relaxed), core::sync::atomic::Ordering::Relaxed);
         *new.vmas.lock() = self.vmas.lock().clone();
         *new.ldt.lock() = self.ldt.lock().clone();
+        *new.sealed.lock() = self.sealed.lock().clone();
         let l4 = table(self.pml4);
         let (mut rss, mut swp) = (0u64, 0u64);
         for i in 0..256 {
@@ -975,6 +979,8 @@ impl AddressSpace {
     pub fn rss(&self) -> u64 { self.rss_pages.load(Ordering::Relaxed) }
 
     /// Must the page at `va` stay in memory?
+    /// Is part of [from, to) sealed?
+    pub fn is_sealed(&self, from: u64, to: u64) -> bool { self.sealed.lock().iter().any(|r| r.0 < to && r.1 > from) }
     pub fn is_locked(&self, va: u64) -> bool { self.locked.lock().iter().any(|r| va >= r.0 && va < r.1) }
 
     /// Processors forget what they know of this space.

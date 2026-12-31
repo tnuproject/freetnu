@@ -132,8 +132,10 @@ impl SigState {
         self.queue.retain(|q| bits & 1u64 << (q.sig - 1) == 0);
     }
     /// execve: caught signals are reset to default, ignored stay ignored.
+    /// What has a handler does the usual again; what is ignored stays so.
+    pub fn forget_handlers(&mut self) { for a in self.actions.iter_mut() { if a.handler != SIG_IGN { *a = SigAction::default(); } } }
     pub fn exec_reset(&mut self) {
-        for a in self.actions.iter_mut() { if a.handler != SIG_IGN { *a = SigAction::default(); } }
+        self.forget_handlers();
         self.alt_sp = 0; self.alt_size = 0; self.alt_flags = 2;
     }
     pub fn deliverable(&self) -> u64 {

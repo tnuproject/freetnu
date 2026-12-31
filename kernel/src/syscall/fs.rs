@@ -270,6 +270,20 @@ fn sys_statx(dirfd: i64, p: u64, flags: u32, mask: u32, out: u64) -> i64 {
     match put(out, x) { Ok(()) => 0, Err(e) => e }
 }
 
+/// Free blocks (of 1024 bytes) and inodes of the filesystem with this device number.
+pub(super) fn space_of_dev(dev: u64) -> Option<(u64, u64)> {
+    let view = proc::with_current(|p| p.view.clone());
+    for r in crate::fs::mount::rows(view.as_deref()) {
+        let Ok(n) = resolve_at(AT_FDCWD, &r.point, true).and_then(|a| a.node()) else { continue };
+        if stat_node(&n).dev != dev { continue; }
+        let (vol, on_disk) = { let g = n.inner.lock(); (g.vol, g.on_disk) };
+        if vol != 0 { if let Some((_, bs, _, free, _, left)) = crate::fs::volume::statfs(vol) { return Some((free as u64 * bs as u64 / 1024, left as u64)); } }
+        else if on_disk { if let Some(s) = crate::fs::diskroot::statfs() { return Some((s.free as u64 * s.bs as u64 / 1024, s.free_inodes as u64)); } }
+        return Some((crate::mm::pmm::stats().1 as u64 * 4, 0));
+    }
+    None
+}
+
 fn sys_statfs(path: Option<u64>, fd: Option<u64>, out: u64) -> i64 {
     // the kernel's own trees have no size
     let magic = |p: &str| -> i64 {
@@ -1608,8 +1622,8 @@ fn xattr_allowed(n: &Node, name: &str, write: bool) -> Result<(), i64> {
     }
 }
 
-fn sys_setxattr(kind: u64, a: u64, name: u64, val: u64, size: u64, flags: u64) -> i64 {
-    let n = match xattr_node(kind, a, true) { Ok(n) => n, Err(e) => return e };
+fn sys_setxattr(kind: u64, a: u64, name: u64, val: u64, size: u64, flags: u64) -> i64 { match xattr_node(kind, a, true) { Ok(n) => xattr_set(n, name, val, size, flags), Err(e) => e } }
+pub(super) fn xattr_set(n: Arc<Node>, name: u64, val: u64, size: u64, flags: u64) -> i64 {
     let name = match ustr(name) { Ok(s) => s, Err(e) => return e };
     if name.is_empty() || name.len() > 255 { return ERANGE; }
     if size > 65536 { return E2BIG; }
@@ -1641,8 +1655,8 @@ fn sys_setxattr(kind: u64, a: u64, name: u64, val: u64, size: u64, flags: u64) -
     0
 }
 
-fn sys_getxattr(kind: u64, a: u64, name: u64, val: u64, size: u64) -> i64 {
-    let n = match xattr_node(kind, a, false) { Ok(n) => n, Err(e) => return e };
+fn sys_getxattr(kind: u64, a: u64, name: u64, val: u64, size: u64) -> i64 { match xattr_node(kind, a, false) { Ok(n) => xattr_get(n, name, val, size), Err(e) => e } }
+pub(super) fn xattr_get(n: Arc<Node>, name: u64, val: u64, size: u64) -> i64 {
     let name = match ustr(name) { Ok(s) => s, Err(e) => return e };
     if let Err(e) = xattr_allowed(&n, &name, false) { return e; }
     vfs::ensure_xattrs(&n);
@@ -1654,8 +1668,8 @@ fn sys_getxattr(kind: u64, a: u64, name: u64, val: u64, size: u64) -> i64 {
     match put_bytes(val, &v) { Ok(()) => v.len() as i64, Err(e) => e }
 }
 
-fn sys_listxattr(kind: u64, a: u64, list: u64, size: u64) -> i64 {
-    let n = match xattr_node(kind, a, false) { Ok(n) => n, Err(e) => return e };
+fn sys_listxattr(kind: u64, a: u64, list: u64, size: u64) -> i64 { match xattr_node(kind, a, false) { Ok(n) => xattr_list(n, list, size), Err(e) => e } }
+pub(super) fn xattr_list(n: Arc<Node>, list: u64, size: u64) -> i64 {
     if fuse::holds(&n) {
         let v = match fuse::getxattr(&n, None) { Ok(v) => v, Err(-95) => Vec::new(), Err(e) => return e };
         if size == 0 { return v.len() as i64; }
@@ -1676,8 +1690,8 @@ fn sys_listxattr(kind: u64, a: u64, list: u64, size: u64) -> i64 {
     match put_bytes(list, &out) { Ok(()) => out.len() as i64, Err(e) => e }
 }
 
-fn sys_removexattr(kind: u64, a: u64, name: u64) -> i64 {
-    let n = match xattr_node(kind, a, true) { Ok(n) => n, Err(e) => return e };
+fn sys_removexattr(kind: u64, a: u64, name: u64) -> i64 { match xattr_node(kind, a, true) { Ok(n) => xattr_remove(n, name), Err(e) => e } }
+pub(super) fn xattr_remove(n: Arc<Node>, name: u64) -> i64 {
     let name = match ustr(name) { Ok(s) => s, Err(e) => return e };
     if let Err(e) = xattr_allowed(&n, &name, true) { return e; }
     if fuse::holds(&n) { return fuse::removexattr(&n, &name); }

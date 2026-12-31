@@ -881,8 +881,15 @@ fn sys_clone(tf: &mut TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, t
     const PIDFD: u64 = 0x1000;
     if flags & PIDFD != 0 && flags & (proc::CLONE_PARENT_SETTID | proc::CLONE_THREAD) != 0 { return EINVAL; }
     if flags & PIDFD != 0 { if let Err(e) = check(ptid, 4, true) { return e; } }
-    let r = proc::clone(tf, flags & !PIDFD, stack, ptid, ctid, tls);
-    if r > 0 && flags & PIDFD != 0 { let _ = put(ptid, super::pidfd::open(r as u32, false) as i32); }
+    clone_with(tf, flags & !PIDFD, stack, ptid, ctid, tls, if flags & PIDFD != 0 { ptid } else { 0 })
+}
+
+/// `pidfd`: where a descriptor of the child goes (0: nowhere).
+pub(super) fn clone_with(tf: &mut TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64, pidfd: u64) -> i64 {
+    if flags & proc::CLONE_SETTLS != 0 && tls >= USER_TOP { return EPERM; }
+    if pidfd != 0 && flags & proc::CLONE_THREAD != 0 { return EINVAL; }
+    let r = proc::clone(tf, flags, stack, ptid, ctid, tls);
+    if r > 0 && pidfd != 0 { let _ = put(pidfd, super::pidfd::open(r as u32, false) as i32); }
     if r > 0 && flags & proc::CLONE_VFORK != 0 {
         // parent sleeps until the child execs or exits (no syscall restart)
         tf.set_ret(proc::ns::show(r as u32) as u64);

@@ -43,7 +43,7 @@ pub fn of(f: &FileRef) -> Result<(u32, bool), i64> {
 }
 
 /// The number, if it still is that process (it may have been waited for).
-fn alive(fd: u64) -> Result<u32, i64> {
+pub(super) fn alive(fd: u64) -> Result<u32, i64> {
     let f = get_fd(fd)?;
     let g = f.lock();
     let FileKind::Dev(d) = &g.kind else { return Err(EBADF) };

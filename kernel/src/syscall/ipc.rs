@@ -293,6 +293,7 @@ fn shmat(id: i32, addr: u64, flags: u64) -> i64 {
         if !crate::mm::paging::user_range(addr, len) { return EINVAL; }
         if !sp.range_free(addr, addr + len) {
             if flags & SHM_REMAP == 0 { return EINVAL; }
+            if sp.is_sealed(addr, addr + len) { return EPERM; }
             sp.munmap(addr, addr + len);
         }
         addr

@@ -12,6 +12,7 @@ pub mod pidfd;
 pub mod mq;
 mod lock;
 mod misc;
+mod newer;
 pub mod aio;
 pub mod uring;
 pub mod anon;
@@ -292,7 +293,7 @@ fn descriptors(n: u64) -> u32 {
         // vmsplice, sync_file_range, preadv, pwritev, accept4..., syncfs, setns
         | 277 | 278 | 295 | 296 | 299 | 300 | 301 | 303 | 306..=308
         // execveat, preadv2, pwritev2, statx, pidfd_send_signal, close_range, openat2...
-        | 322 | 426 | 427 | 327 | 328 | 332 | 424 | 428 | 431..=434 | 437..=439 | 441 | 442 | 452 => 1,
+        | 322 | 426 | 427 | 327 | 328 | 332 | 424 | 428 | 431..=434 | 437..=440 | 441 | 442 | 448 | 451 | 452 | 463..=466 => 1,
         9 => 1 << 4,                            // mmap
         33 | 40 | 276 | 292 => 3,               // dup2, sendfile, tee, dup3
         // epoll_ctl, renameat, linkat, splice, renameat2, copy_file_range
@@ -317,7 +318,7 @@ fn route(tf: &mut TrapFrame, n: u64, [a, b, c, d, e, f]: [u64; 6]) -> i64 {
         425 => uring::setup(a as u32, b),
         426 => uring::enter(tf, a, b as u32, c as u32, d as u32, e, f),
         427 => uring::register(a, b as u32, c, d as u32),
-        _ => match misc::dispatch(tf, n, a, b, c, d, e, f) { Some(r) => r, None => process::dispatch(tf, n, a, b, c, d, e, f) },
+        _ => match misc::dispatch(tf, n, a, b, c, d, e, f) { Some(r) => r, None => match newer::dispatch(tf, n, a, b, c, d, e, f) { Some(r) => r, None => process::dispatch(tf, n, a, b, c, d, e, f) } },
     }
 }
 
