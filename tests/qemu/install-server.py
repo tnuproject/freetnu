@@ -133,18 +133,11 @@ def fsck(hd, what, lost=False):
     """`lost`: files that were deleted while a program had them open may lie there (FreeTNU 0.7 left them when the power went)"""
     p = [x for x in partitions(hd) if x[0] == "FreeTNU"]
     if not p: check(False, f"{what}: root partition"); return
-    part = f"{OUT}/install-root.img"
-    with open(hd, "rb") as f, open(part, "wb") as o:
-        f.seek(p[0][1]); left = p[0][2]
-        while left:
-            b = f.read(min(left, 1 << 22)); left -= len(b)
-            if any(b): o.write(b)
-            else: o.seek(len(b), 1)      # sparse
-        o.truncate(p[0][2])
+    # (no copy: it is as large as the disk)
+    part = f"{hd}?offset={p[0][1]}"
     r = subprocess.run([f"{E2FS}/e2fsck", "-fn", part], capture_output=True, text=True)
     left = re.sub(r"Unattached inode \d+\nConnect to /lost\+found\? no\n", "", r.stdout) if lost else r.stdout
     check(r.returncode == 0 or lost and "? no" not in left, f"{what}: e2fsck -fn is clean", r.stdout[-600:] + r.stderr[-300:])
-    os.unlink(part)
 
 def bootable(hd):
     """Would a firmware find something to start?"""
