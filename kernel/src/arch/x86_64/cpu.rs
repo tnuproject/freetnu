@@ -189,6 +189,9 @@ pub fn has_nx() -> bool { unsafe { rdmsr(0xC000_0080) & 1 << 11 != 0 } }
 #[inline(always)] pub fn frame_pointer() -> u64 { let v: u64; unsafe { asm!("mov {}, rbp", out(reg) v, options(nomem, nostack)); } v }
 /// All caches to memory.
 pub fn flush_caches() { unsafe { asm!("wbinvd", options(nostack)); } }
+/// As if another processor had called this one (smp::IPI_RESCHED). There is
+/// nothing for the local APIC to end then, which it ignores.
+pub fn call_self(_: u32) { unsafe { asm!("int 0xF1"); } }
 /// Interrupts on and sleep until one comes, with none lost in between.
 #[inline] pub fn sti_hlt() { unsafe { asm!("sti", "hlt", options(nostack)); } }
 /// Sleep as deep as `hint` says until `line` is written to or, with `irqs`, an

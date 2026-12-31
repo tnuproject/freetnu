@@ -435,6 +435,14 @@ pub fn nap_over() {
     n.usual.store(if us < u { (us + u) / 2 } else { u + (us - u) / 8 }, Relaxed);
 }
 
+/// So long (in microseconds) an idle processor stays awake before it sleeps.
+/// In a virtual machine to sleep means to leave it, and to wake up takes the
+/// host as long as this.
+fn watch() -> u32 {
+    static W: spin::Once<u32> = spin::Once::new();
+    *W.call_once(|| crate::cmdline_arg("idle.watch").and_then(|v| v.parse().ok()).unwrap_or(if crate::arch::cpu::cpuid(1, 0).ecx & 1 << 31 != 0 { 150 } else { 30 }))
+}
+
 /// A processor has nothing to do: wait for an interrupt. Interrupts are on
 /// afterwards.
 pub fn rest() {
@@ -447,6 +455,10 @@ pub fn rest() {
         choose(states(), usual, super::latency::limit())
     };
     n.since.store(crate::arch::pit::uptime_us().max(1), Relaxed);
+    // (only while its sleeps are that short as a rule: this costs energy)
+    if n.usual.load(Relaxed) < watch() && !waiting() && crate::arch::smp::count() > 1 {
+        if crate::arch::smp::watch(watch() as u64 * 1000) { return nap_over(); }
+    }
     match hint {
         Some(hint) => crate::arch::cpu::nap(n as *const Nap as *const u8, hint, true),
         None => crate::arch::cpu::sti_hlt(),

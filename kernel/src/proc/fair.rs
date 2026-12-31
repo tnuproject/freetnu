@@ -143,7 +143,7 @@ impl Runq {
         let was = c.called.load(Relaxed);
         if was != 0 && was + LOST >= now { return; }
         self.waited.called += 1;
-        smp::call(i);
+        smp::nudge(i);
     }
     /// The processor for `p`, and whether that has to be told.
     fn choose(&self, p: &Process, from: usize, lv: u8, w: u64, woken: bool, ahead: i64, now: u64) -> (usize, bool) {

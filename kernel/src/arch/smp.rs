@@ -81,6 +81,8 @@ pub struct PerCpu {
     pub yielded: bool,
     /// when it was called to work and has not looked yet, 0: it was not
     pub called: AtomicU64,
+    /// it has nothing to do and watches `called`: no interrupt is needed
+    pub watches: AtomicBool,
     /// numbers of the core it is part of and of the cache it uses with others,
     /// and whether it is one of the small ones
     pub core: u32,
@@ -120,7 +122,7 @@ const _: () = assert!(core::mem::offset_of!(PerCpu, bsd_curproc) == 120);
 
 const fn blank() -> PerCpu {
     PerCpu {
-        quick: crate::swift::Quick::new(), stamps: AtomicU32::new(0), debug: false, kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), rush: AtomicBool::new(false), ran_from: 0, sys_from: 0, sys: 0, sys_all: AtomicU64::new(0), minor: 0, major: 0, no_tsc: false, rem: false, cut: AtomicU64::new(0), yielded: false, called: AtomicU64::new(0), core: 0, cache: 0, small: false, kthread: false, fresh: false,
+        quick: crate::swift::Quick::new(), stamps: AtomicU32::new(0), debug: false, kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), rush: AtomicBool::new(false), ran_from: 0, sys_from: 0, sys: 0, sys_all: AtomicU64::new(0), minor: 0, major: 0, no_tsc: false, rem: false, cut: AtomicU64::new(0), yielded: false, called: AtomicU64::new(0), watches: AtomicBool::new(false), core: 0, cache: 0, small: false, kthread: false, fresh: false,
         cr3: AtomicU64::new(0), flush: AtomicU32::new(0), flushed: AtomicU32::new(0), empty: AtomicBool::new(false), park: AtomicBool::new(false), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
         idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0), timer_irqs: AtomicU64::new(0), calls: AtomicU64::new(0), why: 0, since: 0, lazy: false, wants: false, nothing: false, broken: false, hurry: false, group: 0,
         tickless_since: AtomicU64::new(0), ldt_want: AtomicU64::new(0), in_irq: 0, bsd_curproc: 0, bkl_turn: AtomicU32::new(0),
@@ -513,6 +515,32 @@ pub fn call(i: usize) {
     c.called.store(super::pit::uptime_ns().max(1), Ordering::Relaxed);
     super::lapic::send_ipi(c.lapic_id, IPI_RESCHED);
 }
+/// The same, for who holds the run queue: a processor that watches sees it.
+/// (It looks at the queue with that lock, so nothing is missed in between.)
+pub fn nudge(i: usize) {
+    let c = cpu(i);
+    if started() && c.online.load(Ordering::Acquire) && c.watches.load(Ordering::SeqCst) {
+        c.called.store(super::pit::uptime_ns().max(1), Ordering::SeqCst);
+        if c.watches.load(Ordering::SeqCst) { return; }
+    }
+    call(i)
+}
+/// This idle processor watches for `ns` whether it is called, awake: to fall
+/// asleep and to be woken by an interrupt takes longer than many a wait, in a
+/// virtual machine above all. Interrupts are off before and after. False:
+/// nobody called.
+pub fn watch(ns: u64) -> bool {
+    let c = this();
+    c.watches.store(true, Ordering::SeqCst);
+    cpu::sti();
+    let end = super::pit::uptime_ns() + ns;
+    while c.called.load(Ordering::Acquire) == 0 && super::pit::uptime_ns() < end { for _ in 0..16 { core::hint::spin_loop(); } }
+    cpu::cli();
+    c.watches.store(false, Ordering::SeqCst);
+    if c.called.load(Ordering::SeqCst) == 0 { return false; }
+    cpu::call_self(c.lapic_id);
+    true
+}
 /// Two threads of one core?
 pub fn same_core(i: usize, j: usize) -> bool { cpu(i).core == cpu(j).core }
 /// Do they share a cache?
@@ -784,6 +812,7 @@ pub fn go_idle() {
 /// the time it slept as idle time.
 pub fn go_busy() {
     let c = this();
+    c.watches.store(false, Ordering::SeqCst);
     crate::drivers::power::nap_over();
     crate::drivers::power::hurry();
     let since = c.tickless_since.swap(0, Ordering::AcqRel);

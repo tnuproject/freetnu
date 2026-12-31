@@ -345,6 +345,9 @@ pub fn flush_caches() { mb(); }
 pub fn disarm() { sysreg!(write "mdscr_el1", 0); }
 /// Interrupts on and sleep until one comes, with none lost in between: one
 /// that waits ends the sleep though it is masked.
+/// As if another processor had called this one: that comes with the next
+/// interrupt taken.
+pub fn call_self(id: u32) { super::lapic::send_ipi(id, 0xF1); sti(); unsafe { asm!("isb"); } }
 #[inline] pub fn sti_hlt() { hlt(); sti(); }
 pub fn nap(_: *const u8, _: u32, irqs: bool) { hlt(); if irqs { sti(); } }
 /// Ask the firmware, or the host of a virtual machine (SMCCC).
