@@ -69,7 +69,6 @@ knobs! {
     RR_SLICE "kernel/sched_rr_timeslice_ms" 100, -INT, INT;
     DMESG_RESTRICT "kernel/dmesg_restrict" 0, 0, 1;
     USERNS "kernel/unprivileged_userns_clone" 1, 0, 1;
-    MAX_USERNS "user/max_user_namespaces" 15000, 0, INT;
     MAX_MNTNS "user/max_mnt_namespaces" 15000, 0, INT;
     MAX_PIDNS "user/max_pid_namespaces" 15000, 0, INT;
     MAX_NETNS "user/max_net_namespaces" 15000, 0, INT;

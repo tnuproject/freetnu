@@ -1017,6 +1017,7 @@ pub fn access(node: &Node, uid: u32, gid: u32, want: u32) -> bool {
     let (ouid, ogid, attr) = { let g = node.inner.lock(); (g.uid, g.gid, match g.kind { Kind::Dev(Device::Attr(i)) => Some(i), _ => None }) };
     if want & 1 == 0 && attr.is_some_and(crate::sysctl::of_network) && crate::syscall::net_admin() { return true; }
     if want & 1 == 0 && attr.is_some_and(crate::sysctl::of_names) && crate::syscall::process::may_name() { return true; }
+    if want & 1 == 0 && attr == Some(crate::sysctl::MAX_USERNS_ID) && crate::proc::cred::may_limit() { return true; }
     // (the kernel's own work at boot has no task)
     let over = if crate::proc::current_pid() == 0 { uid == 0 } else {
         // (to read everything and search every directory there is another one)

@@ -178,6 +178,7 @@ impl OpenFile {
     fn writes(&self) -> bool { self.flags & O_ACCMODE != O_RDONLY && self.flags & O_PATH == 0 }
     /// The mount it was opened on; None: that of the initial root.
     pub fn mount(&self) -> Option<&Arc<Mnt>> { self.at.as_ref().map(|a| &a.last().mnt).or(self.mnt.as_ref()) }
+    pub fn mount_id(&self) -> u64 { self.mount().map_or(super::mount::ROOT_ID, |m| m.id) }
     pub fn mount_flags(&self) -> u32 { self.mount().map_or(0, |m| m.flags()) }
     /// Remember where a confined task opened this.
     pub fn place(&mut self, at: Arc<super::mount::Pos>) {

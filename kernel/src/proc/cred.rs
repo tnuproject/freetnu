@@ -79,6 +79,9 @@ pub struct UserNs {
     pub uid_map: Mutex<Vec<(u32, u32, u32)>>,
     pub gid_map: Mutex<Vec<(u32, u32, u32)>>,
     pub setgroups_deny: AtomicBool,
+    /// user namespaces below this one, and how many there may be
+    below: AtomicU32,
+    max_below: AtomicU32,
 }
 
 pub const OVERFLOW_ID: u32 = 65534;
@@ -86,10 +89,46 @@ pub const OVERFLOW_ID: u32 = 65534;
 const MAX_LEVEL: u32 = 33;
 const MAX_EXTENTS: usize = 340;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+/// How many there may be altogether (user.max_user_namespaces).
+static MAX_LIVE: AtomicU32 = AtomicU32::new(15000);
 /// Namespaces alive: while there are none, ids need no translation.
 static LIVE: AtomicU32 = AtomicU32::new(0);
 
-impl Drop for UserNs { fn drop(&mut self) { LIVE.fetch_sub(1, Ordering::Relaxed); } }
+impl Drop for UserNs { fn drop(&mut self) { leave(&self.parent, None); } }
+
+/// One more namespace below `ns`: it counts in all those above it too, and
+/// each has a limit of its own.
+fn count(ns: &UserNsRef) -> Result<(), i64> {
+    let mut at = ns;
+    while let Some(n) = at {
+        if n.below.fetch_add(1, Ordering::Relaxed) >= n.max_below.load(Ordering::Relaxed) { n.below.fetch_sub(1, Ordering::Relaxed); leave(ns, Some(n)); return Err(-28); } // ENOSPC
+        at = &n.parent;
+    }
+    if LIVE.fetch_add(1, Ordering::Relaxed) >= MAX_LIVE.load(Ordering::Relaxed) { leave(ns, None); return Err(-28); }
+    Ok(())
+}
+/// One less, up to `end` (None: all the way).
+fn leave(ns: &UserNsRef, end: Option<&Arc<UserNs>>) {
+    let mut at = ns;
+    while let Some(n) = at {
+        if end.is_some_and(|e| Arc::ptr_eq(e, n)) { return; }
+        n.below.fetch_sub(1, Ordering::Relaxed);
+        at = &n.parent;
+    }
+    LIVE.fetch_sub(1, Ordering::Relaxed);
+}
+
+/// /proc/sys/user/max_user_namespaces is about the reader's own namespace.
+pub fn max_userns() -> u32 { with_current(|p| p.userns.as_ref().map_or(MAX_LIVE.load(Ordering::Relaxed), |n| n.max_below.load(Ordering::Relaxed))) }
+/// Who runs a namespace may limit it: bubblewrap allows one more, enters
+/// that, and what is in it can neither make another nor change the limit.
+pub fn may_limit() -> bool { with_current(|p| p.cred.has(CAP_SYS_RESOURCE)) }
+pub fn set_max_userns(data: &[u8]) -> i64 {
+    if !may_limit() { return -1; }
+    let Some(v) = core::str::from_utf8(data).ok().and_then(|s| s.trim().parse::<u32>().ok()).filter(|v| *v <= i32::MAX as u32) else { return -22 };
+    with_current(|p| p.userns.as_ref().map_or(&MAX_LIVE, |n| &n.max_below).store(v, Ordering::Relaxed));
+    data.len() as i64
+}
 
 fn find(m: &[(u32, u32, u32)], id: u32, inner: bool) -> Option<u32> {
     m.iter().find_map(|&(i, o, n)| {
@@ -107,9 +146,9 @@ impl UserNs {
         if let Some(p) = &parent { if p.id_in(uid, false).is_none() || p.id_in(gid, true).is_none() { return Err(-1); } }
         // what its parent gave up it does not get back
         let deny = parent.as_ref().is_some_and(|p| p.setgroups_deny.load(Ordering::Relaxed));
-        LIVE.fetch_add(1, Ordering::Relaxed);
+        count(&parent)?;
         Ok(Arc::new(UserNs { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), parent, owner: uid, group: gid, level,
-            uid_map: Mutex::new(Vec::new()), gid_map: Mutex::new(Vec::new()), setgroups_deny: AtomicBool::new(deny) }))
+            uid_map: Mutex::new(Vec::new()), gid_map: Mutex::new(Vec::new()), setgroups_deny: AtomicBool::new(deny), below: AtomicU32::new(0), max_below: AtomicU32::new(i32::MAX as u32) }))
     }
     fn map(&self, gid: bool) -> &Mutex<Vec<(u32, u32, u32)>> { if gid { &self.gid_map } else { &self.uid_map } }
     /// real id -> id inside this namespace

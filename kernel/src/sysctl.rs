@@ -85,6 +85,8 @@ const PING_ID: u16 = 2096;
 const CONNS_ID: u16 = 2097;
 const CONN_COUNT_ID: u16 = 2098;
 const CONN_MAX_ID: u16 = 2099;
+/// proc/cred.rs: user namespaces there may be below the caller's
+pub const MAX_USERNS_ID: u16 = 2106;
 /// kthread_test.rs: the self-test of kernel threads and sleeps
 const KTEST_ID: u16 = 2093;
 
@@ -161,6 +163,7 @@ pub fn init() {
     file("/proc/sys/kernel/splash", 2101, 0o644);
     file("/proc/sys/kernel/careful", 2105, 0o644);
     file("/proc/sys/kernel/random/uuid", 2102, 0o444);
+    file("/proc/sys/user/max_user_namespaces", MAX_USERNS_ID, 0o644);
     file("/proc/sys/net/ipv4/ip_local_port_range", PORTS_ID, 0o644);
     // the rules tell an intruder what is worth trying: root only
     file("/proc/net/filter", FILTER_ID, 0o600);
