@@ -117,6 +117,15 @@ impl UserNs {
         let v = match &self.parent { Some(p) => p.id_in(real, gid)?, None => real };
         find(&self.map(gid).lock(), v, false)
     }
+    /// The same without the kernel lock (swift/path.rs); None: not now.
+    pub fn show_now(&self, real: u32, gid: bool) -> Option<u32> {
+        let (mut v, mut up, mut at) = (real, [core::ptr::null::<UserNs>(); MAX_LEVEL as usize + 1], Some(self));
+        let mut n = 0;
+        while let Some(u) = at { *up.get_mut(n)? = u; n += 1; at = u.parent.as_deref(); }
+        // (from the outermost inwards; each keeps the one it is in)
+        for u in up[..n].iter().rev() { match find(&crate::swift::grab(unsafe { &**u }.map(gid))?, v, false) { Some(x) => v = x, None => return Some(OVERFLOW_ID) } }
+        Some(v)
+    }
     /// id inside this namespace -> real id
     pub fn id_out(&self, inner: u32, gid: bool) -> Option<u32> {
         let v = find(&self.map(gid).lock(), inner, true)?;

@@ -1056,11 +1056,11 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
 
 /// The same for what is just a file or directory, on `mnt` and in `from`:
 /// nothing is locked here (swift::path).
-pub fn plain_open(node: Arc<Node>, path: String, flags: u32, mnt: Arc<Mnt>, from: Option<Arc<Node>>) -> FileRef {
+pub fn plain_open(node: Arc<Node>, path: String, flags: u32, mnt: Option<Arc<Mnt>>, at: Option<Arc<super::mount::Pos>>, from: Option<Arc<Node>>) -> FileRef {
     let kind = FileKind::Node(node);
     OPEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     count(&kind, flags, true);
-    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at: None, mnt: Some(mnt), dir: None, from, claimed: (0, 0), denied: 0, quiet: false, busy: false, told_open: true,
+    Arc::new(Mutex::new(OpenFile { kind, offset: 0, listed: None, flags, path, at, mnt, dir: None, from, claimed: (0, 0), denied: 0, quiet: false, busy: false, told_open: true,
         owner: None, told: None, map: None, rd_seq: 0, wr_seq: 0, mnt_event: None, fifo: None, proc_src: None, of_space: alloc::sync::Weak::new() }))
 }
 

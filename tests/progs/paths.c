@@ -9,6 +9,7 @@
 #include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/prctl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
@@ -150,9 +151,35 @@ static void rest(void) {
     put("/tmp/sw/gone", "still", 0644); b = open("/tmp/sw/gone", O_RDONLY); unlink("/tmp/sw/gone"); memset(x, 0, 8); ok(read(b, x, 5) == 5 && !strcmp(x, "still"), "read what has no name"); struct stat q; ok(!fstat(b, &q) && q.st_nlink == 0, "no name left"); ok(!close(b) && close(b) && errno == EBADF, "closed once");
     ok(open((char *)8, O_RDONLY) < 0 && errno == EFAULT, "EFAULT"); ok(syscall(SYS_newfstatat, AT_FDCWD, "/", (void *)8, 0) && errno == EFAULT, "EFAULT for the answer");
 }
+// ---- all of it once more with mounts of its own: one on a file, one that is
+// gone here and not elsewhere, one on another; with another root; with ids of its own
+static void speed(const char *who) { struct stat s; double t = now(); for (int i = 0; i < 20000; i++) stat("/tmp/sw/d/e/f", &s); double u = now(); for (int i = 0; i < 20000; i++) close(open("/tmp/sw/d/e/f", O_RDONLY)); double w = now(); printf("%s: stat %.0f ns, open and close %.0f ns\n", who, (u - t) / 2e-5, (w - u) / 2e-5); fflush(stdout); }
+static void own(void) {
+    ok(!unshare(CLONE_NEWNS), "unshare"); mount(0, "/", 0, MS_REC | MS_PRIVATE, 0); struct stat s, t;
+    ok(!umount("/tmp/sw/b"), "gone here"); ok(stat("/tmp/sw/b/f", &s) && errno == ENOENT, "what was below");
+    ok(!mount("/tmp/sw/x/f", "/tmp/sw/g", 0, MS_BIND, 0), "a file on a file"); ok(!stat("/tmp/sw/g", &s) && !stat("/tmp/sw/x/f", &t) && s.st_ino == t.st_ino && s.st_size == 1, "the file on it");
+    ok(!mount("/usr/lib", "/tmp/sw/r", 0, MS_BIND, 0), "bind"); ok(!mount("/tmp/sw/d", "/tmp/sw/r", 0, MS_BIND, 0), "bind on it"); ok(!stat("/tmp/sw/r/e/f", &s) && s.st_size == 3, "the upper one");
+    ok(!mount("t", "/tmp/sw/m/n", "tmpfs", 0, ""), "on another"); put("/tmp/sw/m/n/deep", "deep", 0644);
+}
+static void owned(void) { own(); look("own mounts"); same(AT_FDCWD, "/tmp/sw/r/e/f", "own"); same(AT_FDCWD, "/tmp/sw/m/n/deep", "own"); same(AT_FDCWD, "/tmp/sw/m/n/../in", "own"); same(AT_FDCWD, "/tmp/sw/b/f", "own"); speed("own mounts"); umount("/tmp/sw/r"); umount("/tmp/sw/g"); look("own mounts, two less"); churn(0.7); }
+static void owned_user(void) { own(); user(); }
+static void apart(void) {
+    ok(!unshare(CLONE_NEWNS), "unshare"); mount(0, "/", 0, MS_REC | MS_PRIVATE, 0); mkdir("/tmp/sw/c", 0755); ok(!mount("/", "/tmp/sw/c", 0, MS_BIND | MS_REC, 0), "the root once more"); mkdir("/tmp/sw/c/tmp/old-root", 0755);
+    int back = open("/", O_RDONLY | O_DIRECTORY);
+    ok(!syscall(SYS_pivot_root, "/tmp/sw/c", "/tmp/sw/c/tmp/old-root"), "pivot_root"); ok(!chdir("/"), "chdir"); same(back, "etc/passwd", "from outside"); same(back, "tmp/sw/d", "from outside");
+    ok(!umount2("/tmp/old-root", MNT_DETACH), "umount"); rmdir("/tmp/old-root"); look("another root"); speed("another root"); close(back); alone();
+}
+static void mapped(void) {
+    int in[2], out[2]; pipe(in); pipe(out); setgroups(0, 0); setgid(1000); setuid(1000); prctl(PR_SET_DUMPABLE, 1); ok(!unshare(CLONE_NEWUSER | CLONE_NEWNS), "ids of its own");
+    int f = open("/proc/self/setgroups", O_WRONLY); write(f, "deny", 4); close(f); f = open("/proc/self/uid_map", O_WRONLY); ok(write(f, "0 1000 1", 8) == 8, "uid_map"); close(f); f = open("/proc/self/gid_map", O_WRONLY); ok(write(f, "0 1000 1", 8) == 8, "gid_map"); close(f);
+    ok(getuid() == 0, "root of its own"); mount(0, "/", 0, MS_REC | MS_PRIVATE, 0); ok(!mount("t", "/tmp/sw/b", "tmpfs", 0, ""), "a mount of its own"); put("/tmp/sw/b/own", "own", 0600); look("ids of its own"); same(AT_FDCWD, "/tmp/sw/b/own", "ids"); same(AT_FDCWD, "/tmp/sw/mine", "ids"); speed("ids of its own");
+}
+static void jailed(void) { ok(!chroot("/tmp/sw/etc/.."), "chroot"); ok(!chroot("/") , "chroot again"); same(AT_FDCWD, "/", "jailed"); }
+
 int main(int n, char **v) {
     double secs = n > 1 ? atof(v[1]) : 2; tree();
-    look("root"); printf("root\n"); fflush(stdout); others(user); others(alone); others(real); printf("others\n"); fflush(stdout); others(jail); others(space); printf("spaces\n"); fflush(stdout);
+    look("root"); printf("root\n"); fflush(stdout); others(user); others(alone); others(real); printf("others\n"); fflush(stdout); others(jail); others(space); others(jailed); printf("spaces\n"); fflush(stdout);
+    others(owned); others(owned_user); others(apart); others(mapped); printf("own mounts\n"); fflush(stdout);
     rest(); printf("rest\n"); fflush(stdout); churn(secs); look("root again");
     struct stat s; double t = now(); for (int i = 0; i < 20000; i++) stat("/tmp/sw/d/e/f", &s); double u = now(); for (int i = 0; i < 20000; i++) close(open("/tmp/sw/d/e/f", O_RDONLY)); double w = now();
     printf("stat %.0f ns, open and close %.0f ns\n", (u - t) / 2e-5, (w - u) / 2e-5);

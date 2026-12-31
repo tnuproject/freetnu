@@ -159,6 +159,7 @@ pub struct Stat {
 }
 
 impl Stat {
+    pub fn owner(&mut self) -> (&mut u32, &mut u32) { (&mut self.uid, &mut self.gid) }
     pub fn id(&self) -> (u64, u64) { (self.dev, self.ino) }
     fn times(mut self, t: &vfs::Times) -> Stat {
         let two = |t: i64| (t.div_euclid(1_000_000_000), t.rem_euclid(1_000_000_000));

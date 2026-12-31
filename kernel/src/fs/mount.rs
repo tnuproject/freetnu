@@ -169,6 +169,8 @@ fn same_mnt_ns(a: &Option<Arc<MountNs>>, b: &Option<Arc<MountNs>>) -> bool {
 }
 
 impl Pos {
+    /// Is it among the mounts of `ns`?
+    pub fn of(&self, ns: Option<&Arc<MountNs>>) -> bool { match (&self.ns, ns) { (None, None) => true, (Some(a), Some(b)) => Arc::ptr_eq(a, b), _ => false } }
     fn at(ns: Option<Arc<MountNs>>, loc: Loc) -> Pos { Pos { ns, chain: alloc::vec![(String::new(), loc)] } }
     /// A place of the global tree with nothing known above it.
     pub fn alone(path: &str, loc: Loc) -> Pos { Pos { ns: None, chain: alloc::vec![(String::from(path), loc)] } }
@@ -286,6 +288,29 @@ pub fn over_now(dir: &Node, name: &str) -> Option<Option<Arc<Mnt>>> {
     Some(grab(&BOOT)?.iter().find(|b| is(&b.0) && b.1 == name).map(|b| b.2.clone()))
 }
 
+impl MountNs {
+    /// The same in this namespace (`Table::cross`), for `node`, reached on `mnt`
+    /// as `name` in `dir`: the place, if it is another one. A node or directory
+    /// where that may be is marked (`top`, `mounts`).
+    pub fn over_now(&self, dir: &Node, name: &str, node: &Arc<Node>, mnt: impl Fn() -> Arc<Mnt>) -> Option<Option<Loc>> {
+        let t = crate::swift::grab(&self.table)?;
+        let mut l: Option<Loc> = None;
+        if dir.mounts.load(Relaxed) {
+            let m = mnt();
+            let k = (m.id, dir as *const Node as usize, String::from(name));
+            if let Some(e) = t.on_name.get(&k).and_then(|&id| t.mount(id)) { l = Some(Loc::root_of(&e.mnt)); }
+            else if let Some(x) = t.masks.get(&k) { l = Some(Loc { node: x.under.clone(), mnt: m }); }
+            else if let Some(x) = crate::swift::grab(&vfs::MOUNTS)?.iter().rev().find(|x| x.at(dir, name)) { l = Some(Loc { node: node.clone(), mnt: x.mnt.clone() }); }
+        }
+        loop {
+            let k = match &l { Some(l) => (l.mnt.id, addr(&l.node)), None => (mnt().id, addr(node)) };
+            match t.on_node.get(&k).and_then(|&id| t.mount(id)) { Some(e) => l = Some(Loc::root_of(&e.mnt)), None => break }
+        }
+        if let Some(l) = &l { if !QUIET.load(Relaxed) && !l.mnt.used.load(Relaxed) { l.mnt.used.store(true, Relaxed); } }
+        Some(l)
+    }
+}
+
 // ------------------------------------------------------------ namespaces
 
 /// How a mount is found from its parent.
@@ -347,8 +372,8 @@ impl Table {
     fn index(&mut self, id: u64, parent: u64, on: &On, add: bool) {
         match on {
             On::Root => {}
-            On::Node(n) => { let k = (parent, addr(n)); if add { self.on_node.insert(k, id); } else { self.on_node.remove(&k); } }
-            On::Graft { dir, name, .. } => { let k = (parent, addr(dir), name.clone()); if add { self.on_name.insert(k, id); } else { self.on_name.remove(&k); } }
+            On::Node(n) => { let k = (parent, addr(n)); if add { n.top.store(true, Relaxed); self.on_node.insert(k, id); } else { self.on_node.remove(&k); } }
+            On::Graft { dir, name, .. } => { let k = (parent, addr(dir), name.clone()); if add { dir.mounts.store(true, Relaxed); self.on_name.insert(k, id); } else { self.on_name.remove(&k); } }
         }
     }
     fn insert(&mut self, e: Entry) {
@@ -362,7 +387,7 @@ impl Table {
         e.parent = parent; e.on = on; e.rel = rel;
         self.insert(e);
     }
-    fn mask(&mut self, m: Mask) { self.masks.insert((m.parent, addr(&m.dir), m.name.clone()), m); }
+    fn mask(&mut self, m: Mask) { m.dir.mounts.store(true, Relaxed); self.masks.insert((m.parent, addr(&m.dir), m.name.clone()), m); }
     /// A graft leaves its place: its name shows what it covered.
     fn unmask(&mut self, id: u64) {
         let Some(e) = self.live.get(&id) else { return };
@@ -1077,7 +1102,7 @@ pub fn walk_how(root: &Pos, start: Pos, path: &str, follow: bool, may_search: Wa
 pub fn deleted(dir: &Arc<Node>, name: &str, node: &Arc<Node>, last: bool) {
     let all: Vec<Arc<MountNs>> = ALL.lock().iter().filter_map(|w| w.upgrade()).collect();
     for ns in all {
-        let Some(mut t) = ns.table.try_lock() else { continue };
+        let Some(mut t) = crate::swift::patient(&ns.table) else { continue };
         let on: Vec<u64> = t.live.values().filter(|e| match &e.on { On::Root => false, On::Node(n) => last && Arc::ptr_eq(n, node), On::Graft { dir: d, name: n, .. } => Arc::ptr_eq(d, dir) && n == name }).map(|e| e.mnt.id).collect();
         if on.is_empty() { continue; }
         for id in on { let tree = t.tree(id); t.detach(id, tree); }

@@ -12,10 +12,11 @@
 use super::{fetch, file as opened, give, give_all, grab, inside, End, End::Done, Quick, KNOWN};
 use crate::arch::smp;
 use crate::fs::file::{self, FileKind, FileRef, OpenFile};
-use crate::fs::mount::{self, Mnt};
+use crate::fs::mount::{self, Loc, Mnt, Pos, View};
 use crate::fs::vfs::{self, Inner, Kind, Node};
 use alloc::string::String;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicPtr, Ordering::{Relaxed, SeqCst}};
 use spin::MutexGuard;
 
@@ -49,17 +50,19 @@ pub enum On { Root(&'static Mnt), Own(Arc<Mnt>) }
 impl core::ops::Deref for On { type Target = Mnt; fn deref(&self) -> &Mnt { match self { On::Root(m) => m, On::Own(m) => m } } }
 impl On {
     fn keep(self) -> Arc<Mnt> { match self { On::Own(m) => m, On::Root(m) => unsafe { Arc::increment_strong_count(m); Arc::from_raw(m) } } }
+    fn arc(&self) -> Arc<Mnt> { match self { On::Own(m) => m.clone(), On::Root(m) => unsafe { Arc::increment_strong_count(*m); Arc::from_raw(*m) } } }
     fn of(m: &Arc<Mnt>) -> On { let r = ROOT.load(Relaxed); if Arc::as_ptr(m) == r { On::Root(unsafe { &*r }) } else { On::Own(m.clone()) } }
 }
 
 const LONGEST: usize = 384;
 const DEEPEST: usize = 40;
 /// `whole`: from the root on.
-struct Text { b: [u8; LONGEST], len: usize, whole: bool }
+/// (`names`: where they begin, after the walk.)
+struct Text { b: [u8; LONGEST], len: usize, whole: bool, names: [u16; DEEPEST], steps: usize }
 impl Text {
     /// The name a program gives; None: too long, not there, not in UTF-8.
     fn get(from: u64) -> Option<Text> {
-        let mut t = Text { b: [0; LONGEST], len: 0, whole: false };
+        let mut t = Text { b: [0; LONGEST], len: 0, whole: false, names: [0; DEEPEST], steps: 0 };
         while t.len < LONGEST {
             let at = from + t.len as u64;
             let k = (64 - (at & 63) as usize).min(LONGEST - t.len);
@@ -84,8 +87,9 @@ impl Text {
 /// What a path leads to, and nobody else changes it now.
 /// (In this order it is let go: what may be the last of its kind when nothing
 /// is locked any more.)
-struct Spot { node: &'static Node, g: MutexGuard<'static, Inner>, mnt: On, dir: Option<Arc<Node>>, was: alloc::vec::Vec<On>, _by: Option<FileRef> }
-impl Spot { fn at(node: &'static Node, g: MutexGuard<'static, Inner>, mnt: On, by: Option<FileRef>) -> Option<Spot> { Some(Spot { node, g, mnt, dir: None, was: alloc::vec::Vec::new(), _by: by }) } }
+/// `way`: every step, if that was asked for, in a view of its own.
+struct Spot { node: &'static Node, g: MutexGuard<'static, Inner>, mnt: On, dir: Option<Arc<Node>>, was: Vec<On>, on: Vec<Arc<Node>>, way: Vec<Loc>, _by: Option<FileRef> }
+impl Spot { fn at(node: &'static Node, g: MutexGuard<'static, Inner>, mnt: On, by: Option<FileRef>) -> Option<Spot> { Some(Spot { node, g, mnt, dir: None, was: Vec::new(), on: Vec::new(), way: Vec::new(), _by: by }) } }
 
 /// May the task do this (4 read, 1 search or run) with the node? false: it is
 /// not as simple as that, or it may not.
@@ -98,11 +102,21 @@ fn may(q: &Quick, g: &Inner, want: u32) -> bool {
 /// Nothing but what is in memory, with nothing behind it.
 fn ordinary(g: &Inner) -> bool { g.vol < 0xE000 }
 
+/// What a task with a root or mounts of its own sees. It keeps that until its
+/// call is over: declared before what is locked on the way. None: not now.
+struct Own(Option<Arc<View>>);
+fn view(q: &Quick) -> Option<Own> {
+    if q.view.is_null() { return Some(Own(None)); }
+    if q.state.load(SeqCst) != KNOWN { return None; }
+    Some(Own(Some(unsafe { Arc::increment_strong_count(q.view); Arc::from_raw(q.view) })))
+}
+
 /// The node a path begins at.
-fn start(q: &Quick, dirfd: i64, t: &Text) -> Option<Spot> {
+fn start(q: &Quick, v: &Own, dirfd: i64, t: &Text) -> Option<Spot> {
     let root = ROOT.load(Relaxed);
     if root.is_null() { return None; }
     let root: &'static Mnt = unsafe { &*root };
+    if let (true, Some(v)) = (t.whole, &v.0) { let l = v.root.last(); let n: &'static Node = unsafe { &*Arc::as_ptr(&l.node) }; return Spot::at(n, grab(&n.inner)?, On::of(&l.mnt), None); }
     if t.whole { let n: &'static Node = unsafe { &*Arc::as_ptr(&root.node) }; return Spot::at(n, grab(&n.inner)?, On::Root(root), None); }
     if dirfd == -100 {
         if q.cwd.0.is_null() { return None; }
@@ -123,20 +137,22 @@ fn start(q: &Quick, dirfd: i64, t: &Text) -> Option<Spot> {
     let (n, g, m) = {
         let o = grab(&f)?;
         let FileKind::Node(n) = &o.kind else { return None };
-        if o.at.is_some() || o.mnt.as_ref().is_some_and(|m| m.is_proc()) { return None; }
+        let mnt = match (&v.0, &o.at) { (None, None) => o.mnt.as_ref(), (Some(v), Some(at)) if at.of(v.ns.as_ref()) => Some(&at.last().mnt), _ => return None };
+        if mnt.is_some_and(|m| m.is_proc()) { return None; }
         let n: &'static Node = unsafe { &*Arc::as_ptr(n) };
-        (n, grab(&n.inner)?, match &o.mnt { Some(m) => On::of(m), None => On::Root(root) })
+        (n, grab(&n.inner)?, match mnt { Some(m) => On::of(m), None => On::Root(root) })
     };
     Spot::at(n, g, m, Some(f))
 }
 
 /// Go along the path. Err: what the call returns. `dir`: also in which
 /// directory it is.
-fn walk(q: &Quick, dirfd: i64, t: &mut Text, follow: bool, dir: bool) -> Option<Result<Spot, i64>> {
+fn walk(q: &Quick, v: &Own, dirfd: i64, t: &mut Text, follow: bool, dir: bool) -> Option<Result<Spot, i64>> {
     if !q.tree || t.len == 0 { return None; }
+    let space = v.0.as_ref().and_then(|v| v.ns.as_deref());
     let mut links = 0;
     'again: loop {
-        let mut s = start(q, dirfd, t)?;
+        let mut s = start(q, v, dirfd, t)?;
         let (mut pos, mut deep, mut names) = (0, 0, [0u16; DEEPEST]);
         loop {
             while pos < t.len && t.b[pos] == b'/' { pos += 1; }
@@ -156,10 +172,10 @@ fn walk(q: &Quick, dirfd: i64, t: &mut Text, follow: bool, dir: bool) -> Option<
                 }
             }
             if !s.g.loaded { return None; }
-            let Some(next) = m.get(unsafe { core::str::from_utf8_unchecked(&t.b[pos..end]) }) else { return Some(Err(-2)) };
-            let next: &'static Node = unsafe { &*Arc::as_ptr(next) };
+            let Some(it) = m.get(unsafe { core::str::from_utf8_unchecked(&t.b[pos..end]) }) else { return Some(Err(-2)) };
+            let mut next: &'static Node = unsafe { &*Arc::as_ptr(it) };
             if core::ptr::eq(next, s.node) { return None; }
-            let ng = grab(&next.inner)?;
+            let mut ng = grab(&next.inner)?;
             let last = t.b[end..t.len].iter().all(|c| *c == b'/');
             if let Kind::Symlink(to) = &ng.kind {
                 if follow || !last {
@@ -173,7 +189,23 @@ fn walk(q: &Quick, dirfd: i64, t: &mut Text, follow: bool, dir: bool) -> Option<
                 }
                 if end != t.len { return None; }
             }
-            if next.top.load(Relaxed) && s.node.mounts.load(Relaxed) {
+            if let Some(space) = space {
+                if next.top.load(Relaxed) || s.node.mounts.load(Relaxed) {
+                    if let Some(l) = space.over_now(s.node, unsafe { core::str::from_utf8_unchecked(&t.b[pos..end]) }, it, || s.mnt.arc())? {
+                        if l.mnt.is_proc() || l.mnt.is_overlay() { s.on.push(l.node); s.was.push(On::Own(l.mnt)); return None; }
+                        let was = core::mem::replace(&mut s.mnt, On::of(&l.mnt));
+                        if let On::Own(_) = was { s.was.push(was); }
+                        if !core::ptr::eq(Arc::as_ptr(&l.node), next) {
+                            let n: &'static Node = unsafe { &*Arc::as_ptr(&l.node) };
+                            // (locked before it is let go: see above; the place may be one that is gone since)
+                            s.on.push(l.node);
+                            s.was.push(On::Own(l.mnt));
+                            if core::ptr::eq(n, s.node) { return None; }
+                            (next, ng) = (n, grab(&n.inner)?);
+                        }
+                    }
+                }
+            } else if next.top.load(Relaxed) && s.node.mounts.load(Relaxed) {
                 if let Some(m) = mount::over_now(s.node, unsafe { core::str::from_utf8_unchecked(&t.b[pos..end]) })? {
                     let was = core::mem::replace(&mut s.mnt, On::of(&m));
                     if let On::Own(_) = was { s.was.push(was); }
@@ -181,25 +213,40 @@ fn walk(q: &Quick, dirfd: i64, t: &mut Text, follow: bool, dir: bool) -> Option<
                 }
             }
             if last && dir { s.dir = Some(s.g.me()?); }
+            if dir && v.0.is_some() { let l = Loc { node: ng.me()?, mnt: s.mnt.arc() }; s.way.push(l); }
             if deep == DEEPEST { return None; }
             names[deep] = pos as u16;
             deep += 1;
             (s.node, s.g) = (next, ng);
             pos = end;
         }
+        t.steps = deep;
+        t.names = names;
         if !ordinary(&s.g) || t.b[t.len - 1] == b'/' && !matches!(s.g.kind, Kind::Dir(_)) { return None; }
         return Some(Ok(s));
     }
 }
 
+/// The owner, as the task sees him.
+fn owner(q: &Quick, mut s: crate::syscall::fs::Stat) -> Option<crate::syscall::fs::Stat> {
+    if q.whose.is_null() { return Some(s); }
+    if q.state.load(SeqCst) != KNOWN { return None; }
+    let u = unsafe { Arc::increment_strong_count(q.whose); Arc::from_raw(q.whose) };
+    let o = s.owner();
+    let shown = (u.show_now(*o.0, false)?, u.show_now(*o.1, true)?);
+    (*o.0, *o.1) = shown;
+    Some(s)
+}
+
 /// stat, lstat, newfstatat
 pub fn stat(q: &Quick, dirfd: i64, p: u64, out: u64, flags: u64) -> Option<End> {
     if flags as u32 & !0x100 != 0 { return if flags as u32 & !0x1100 == 0 { fstat(q, dirfd as u64, p, out) } else { None }; }
+    let v = view(q)?;
     let mut t = Text::get(p)?;
-    let s = match walk(q, dirfd, &mut t, flags & 0x100 == 0, false)? { Ok(s) => s, Err(e) => return Some(Done(e)) };
+    let s = match walk(q, &v, dirfd, &mut t, flags & 0x100 == 0, false)? { Ok(s) => s, Err(e) => return Some(Done(e)) };
     let st = crate::syscall::fs::stat_now(s.node, &s.g, &s.mnt)?;
     drop(s);
-    give_all(out, &st).then_some(Done(0))
+    give_all(out, &owner(q, st)?).then_some(Done(0))
 }
 /// `name`: that of newfstatat with AT_EMPTY_PATH, which has to be none (0: fstat)
 pub fn fstat(q: &Quick, fd: u64, name: u64, out: u64) -> Option<End> {
@@ -208,21 +255,21 @@ pub fn fstat(q: &Quick, fd: u64, name: u64, out: u64) -> Option<End> {
     let st = (|| {
         let g = grab(&f)?;
         let FileKind::Node(n) = &g.kind else { return None };
-        if g.at.is_some() { return None; }
         let root = ROOT.load(Relaxed);
-        let m: &Mnt = match &g.mnt { Some(m) => m, None if root.is_null() => return None, None => unsafe { &*root } };
+        let m: &Mnt = match g.mount() { Some(m) => m, None if root.is_null() => return None, None => unsafe { &*root } };
         let i = grab(&n.inner)?;
         if !ordinary(&i) { return None; }
         crate::syscall::fs::stat_now(n, &i, m)
     })();
     drop(f);
-    give_all(out, &st?).then_some(Done(0))
+    give_all(out, &owner(q, st?)?).then_some(Done(0))
 }
 pub fn statx(q: &Quick, dirfd: i64, p: u64, flags: u32, mask: u32, out: u64) -> Option<End> {
     if flags & !0x6900 != 0 || flags & 0x6000 == 0x6000 || mask & (1 << 31 | 0x2000) != 0 { return None; }
+    let v = view(q)?;
     let mut t = Text::get(p)?;
-    let s = match walk(q, dirfd, &mut t, flags & 0x100 == 0, false)? { Ok(s) => s, Err(e) => return Some(Done(e)) };
-    let st = crate::syscall::fs::stat_now(s.node, &s.g, &s.mnt)?;
+    let s = match walk(q, &v, dirfd, &mut t, flags & 0x100 == 0, false)? { Ok(s) => s, Err(e) => return Some(Done(e)) };
+    let st = owner(q, crate::syscall::fs::stat_now(s.node, &s.g, &s.mnt)?)?;
     let keeps = matches!(s.g.kind, Kind::File(_) | Kind::Shm(_) | Kind::Dir(_));
     if keeps && s.g.vol != 0 { return None; }
     let x = crate::syscall::fs::statx_words(&st, s.g.t.b, s.g.fl, keeps, &s.mnt, core::ptr::eq(Arc::as_ptr(&s.mnt.node), s.node), mask);
@@ -233,14 +280,16 @@ pub fn statx(q: &Quick, dirfd: i64, p: u64, flags: u32, mask: u32, out: u64) -> 
 pub fn access(q: &Quick, dirfd: i64, p: u64, mode: u32) -> Option<End> {
     // (asked with the real ids)
     if mode & !5 != 0 || !q.same { return None; }
+    let v = view(q)?;
     let mut t = Text::get(p)?;
-    let s = match walk(q, dirfd, &mut t, true, false)? { Ok(s) => s, Err(e) => return Some(Done(e)) };
+    let s = match walk(q, &v, dirfd, &mut t, true, false)? { Ok(s) => s, Err(e) => return Some(Done(e)) };
     if mode & 1 != 0 && s.mnt.flags() & mount::NOEXEC != 0 || mode != 0 && !may(q, &s.g, mode) { return None; }
     Some(Done(0))
 }
 pub fn readlink(q: &Quick, dirfd: i64, p: u64, to: u64, len: u64) -> Option<End> {
+    let v = view(q)?;
     let mut t = Text::get(p)?;
-    let s = match walk(q, dirfd, &mut t, false, false)? { Ok(s) => s, Err(e) => return Some(Done(e)) };
+    let s = match walk(q, &v, dirfd, &mut t, false, false)? { Ok(s) => s, Err(e) => return Some(Done(e)) };
     let Kind::Symlink(l) = &s.g.kind else { return matches!(s.g.kind, Kind::File(_) | Kind::Shm(_) | Kind::Dir(_)).then_some(Done(-22)) };
     if l.is_empty() || len as i32 <= 0 { return None; }
     let k = l.len().min(len as usize);
@@ -251,16 +300,40 @@ pub fn readlink(q: &Quick, dirfd: i64, p: u64, to: u64, len: u64) -> Option<End>
 pub fn open(q: &Quick, dirfd: i64, p: u64, flags: u32) -> Option<End> {
     // (and O_LARGEFILE)
     if flags & !(file::O_CLOEXEC | file::O_NONBLOCK | file::O_DIRECTORY | file::O_NOFOLLOW | file::O_NOCTTY | 0o100000 | 0o400000) != 0 { return None; }
+    let v = view(q)?;
     let mut t = Text::get(p)?;
-    let s = match walk(q, dirfd, &mut t, flags & file::O_NOFOLLOW == 0, true)? { Ok(s) => s, Err(e) => return Some(Done(e)) };
+    let s = match walk(q, &v, dirfd, &mut t, flags & file::O_NOFOLLOW == 0, true)? { Ok(s) => s, Err(e) => return Some(Done(e)) };
     let dir = matches!(s.g.kind, Kind::Dir(_));
     if !s.g.loaded || !dir && (flags & file::O_DIRECTORY != 0 || !matches!(s.g.kind, Kind::File(_) | Kind::Shm(_))) || !may(q, &s.g, 4) { return None; }
     // (somebody wants to know, or to be asked)
     if s.node.watch.load(Relaxed) != 0 || s.dir.as_ref().is_some_and(|d| d.watch.load(Relaxed) != 0) || crate::fs::notify::wide_any() { return None; }
     let it = s.g.me()?;
-    let Spot { node: _, g, mnt, dir: from, was: _was, _by } = s;
+    let Spot { node: _, g, mnt, dir: mut from, was: _was, on: _on, way, _by } = s;
     drop(g);
-    let name = {
+    let mut at = None;
+    let name = if let Some(v) = &v.0 {
+        // (the way there, by every directory: `Pos`)
+        let base: Arc<Pos> = if t.whole { v.root.clone() } else if dirfd == -100 {
+            if q.state.load(SeqCst) != KNOWN || q.way.is_null() { return None; }
+            unsafe { Arc::increment_strong_count(q.way); Arc::from_raw(q.way) }
+        } else {
+            let f = opened(q, dirfd as u64)?;
+            let r = grab(&f).map(|g| g.at.clone());
+            drop(f);
+            r??
+        };
+        let mut pos = Pos { ns: v.ns.clone(), chain: Vec::with_capacity(base.chain.len() + way.len()) };
+        pos.chain.extend(base.chain.iter().cloned());
+        if way.len() != t.steps { return None; }
+        for (l, from) in way.into_iter().zip(t.names) {
+            let s = &t.text()[from as usize..];
+            pos.chain.push((String::from(&s[..s.find('/').unwrap_or(s.len())]), l));
+        }
+        if from.is_none() { from = pos.chain.len().checked_sub(2).map(|i| pos.chain[i].1.node.clone()); }
+        let name = mount::show_path("", Some(&pos), Some(v));
+        at = Some(Arc::new(pos));
+        name
+    } else {
         // (with no links in it)
         let name = t.text();
         if t.whole { vfs::normalize("", name) } else if dirfd == -100 {
@@ -273,7 +346,8 @@ pub fn open(q: &Quick, dirfd: i64, p: u64, flags: u32) -> Option<End> {
             r?
         }
     };
-    let f = file::plain_open(it, name, flags & !file::O_CLOEXEC, mnt.keep(), from);
+    let mnt = if at.is_none() { Some(mnt.keep()) } else { None };
+    let f = file::plain_open(it, name, flags & !file::O_CLOEXEC, mnt, at, from);
     // a place in the table
     let mut f = Some(f);
     let r = descriptors(q, |t| {
@@ -301,7 +375,7 @@ fn descriptors<R>(q: &Quick, f: impl FnOnce(&mut crate::proc::Files) -> R) -> Op
 /// A file whose end is nothing but that.
 pub fn simple(o: &OpenFile) -> bool {
     let FileKind::Node(n) = &o.kind else { return false };
-    if o.flags & file::O_PATH != 0 || o.at.is_some() || o.told.is_some() || o.owner.is_some() || o.map.is_some() || o.dir.is_some() || o.fifo.is_some() || o.quiet { return false; }
+    if o.flags & file::O_PATH != 0 || o.at.is_some() && o.flags & file::O_ACCMODE != file::O_RDONLY || o.told.is_some() || o.owner.is_some() || o.map.is_some() || o.dir.is_some() || o.fifo.is_some() || o.quiet { return false; }
     if n.watch.load(Relaxed) != 0 || o.from.as_ref().is_some_and(|d| d.watch.load(Relaxed) != 0) || crate::fs::notify::wide_any() || crate::fs::locks::maybe(Arc::as_ptr(n) as usize) { return false; }
     grab(&n.inner).is_some_and(|g| ordinary(&g) && matches!(g.kind, Kind::File(_) | Kind::Shm(_) | Kind::Dir(_)))
 }

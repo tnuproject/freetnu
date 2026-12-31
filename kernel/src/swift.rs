@@ -38,15 +38,20 @@ pub struct Quick {
     numbers: [u32; 8],
     files: *const Mutex<Files>,
     space: *const crate::mm::paging::AddressSpace,
-    /// its files are those of the machine, by names (not in a chroot, a mount
-    /// namespace or under Landlock); its working directory, and the path of it
+    /// files by names are for it (not under Landlock); its root and mounts, if
+    /// they are not those of the machine; its working directory, the path of it,
+    /// and the way there if it has a root of its own
     tree: bool,
+    view: *const crate::fs::mount::View,
+    way: *const crate::fs::mount::Pos,
     cwd: (*const Node, *const crate::fs::mount::Mnt, *const str),
     /// with whose rights; those also for access(2); all may be read and searched
     fs: (u32, u32),
     groups: *const [u32],
     same: bool,
     dac: bool,
+    /// whose ids it is shown
+    whose: *const crate::proc::cred::UserNs,
     nofile: usize,
     /// in such a call now
     inside: bool,
@@ -57,7 +62,7 @@ pub struct Quick {
     pages: u64,
 }
 impl Quick {
-    pub const fn new() -> Quick { Quick { state: AtomicU32::new(UNKNOWN), ids: false, clock: false, numbers: [0; 8], files: core::ptr::null(), space: core::ptr::null(), tree: false, cwd: (core::ptr::null(), core::ptr::null(), ""), fs: (0, 0), groups: &[], same: false, dac: false, nofile: 0, inside: false, made: 0, gave_up: 0, pages: 0 } }
+    pub const fn new() -> Quick { Quick { state: AtomicU32::new(UNKNOWN), ids: false, clock: false, numbers: [0; 8], files: core::ptr::null(), space: core::ptr::null(), tree: false, view: core::ptr::null(), way: core::ptr::null(), whose: core::ptr::null(), cwd: (core::ptr::null(), core::ptr::null(), ""), fs: (0, 0), groups: &[], same: false, dac: false, nofile: 0, inside: false, made: 0, gave_up: 0, pages: 0 } }
 }
 
 /// Nothing is known; nothing yet, somebody is about to ask; it takes the long
@@ -89,12 +94,19 @@ pub fn learn(q: &mut Quick, p: &Process) -> u32 {
     q.numbers = [p.tgid, p.pid, p.ppid, p.pgid, p.ruid, p.rgid, p.uid, p.gid];
     q.files = alloc::sync::Arc::as_ptr(&p.files);
     q.space = p.space.as_ref().map_or(core::ptr::null(), |s| alloc::sync::Arc::as_ptr(s));
-    q.tree = p.view.is_none() && p.cwd_at.is_none() && p.land.is_none();
-    q.cwd = path::place(p.cwd_in.as_ref(), &p.cwd);
+    q.tree = p.land.is_none();
+    q.view = p.view.as_ref().map_or(core::ptr::null(), |v| alloc::sync::Arc::as_ptr(v));
+    q.way = p.cwd_at.as_ref().map_or(core::ptr::null(), |c| alloc::sync::Arc::as_ptr(c));
+    q.cwd = match (&p.view, &p.cwd_at) {
+        (None, None) => path::place(p.cwd_in.as_ref(), &p.cwd),
+        (Some(v), Some(c)) if c.of(v.ns.as_ref()) && !c.last().mnt.is_proc() => (alloc::sync::Arc::as_ptr(&c.last().node), alloc::sync::Arc::as_ptr(&c.last().mnt), ""),
+        _ => (core::ptr::null(), core::ptr::null(), ""),
+    };
     q.fs = p.fs_ids.unwrap_or((p.uid, p.gid));
     q.groups = &p.groups[..];
     q.same = p.fs_ids.is_none() && p.ruid == p.uid && p.rgid == p.gid;
     q.dac = p.userns.is_none() && p.cred.has(crate::proc::cred::CAP_DAC_OVERRIDE);
+    q.whose = p.userns.as_ref().map_or(core::ptr::null(), |u| alloc::sync::Arc::as_ptr(u));
     q.nofile = p.nofile.0;
     KNOWN
 }

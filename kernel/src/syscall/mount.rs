@@ -352,6 +352,8 @@ fn pivot_root(new_root: u64, put_old: u64) -> Result<(), i64> {
     for p in proc::PROCS.lock().values_mut() {
         let Some(v) = p.view.clone() else { continue };
         if !v.ns.as_ref().is_some_and(|n| Arc::ptr_eq(n, &ns)) { continue; }
+        // (nobody is on his way from there any more)
+        crate::swift::ends(p);
         if mount::is_at(&v.root, &from) { p.view = Some(Arc::new(View { ns: v.ns.clone(), root: top.clone(), jail: v.jail })); }
         if p.cwd_at.as_ref().is_some_and(|c| mount::is_at(c, &from)) { p.cwd_at = Some(top.clone()); }
     }
