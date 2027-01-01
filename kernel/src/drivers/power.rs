@@ -158,6 +158,8 @@ fn publish() {
     file("/sys/class/rtc/rtc0/wakealarm", A_ALARM, 0o644);
     file("/sys/class/rtc/rtc0/since_epoch", A_EPOCH, 0o444);
     file("/sys/class/rtc/rtc0/name", A_RTCNAME, 0o444);
+    let _ = vfs::create("/sys/class/rtc/rtc0/dev", vfs::Kind::File(b"249:0\n".to_vec()), 0o444, 0, 0);
+    let _ = vfs::create("/sys/class/rtc/rtc0/uevent", vfs::Kind::File(b"MAJOR=249\nMINOR=0\nDEVNAME=rtc0\n".to_vec()), 0o644, 0, 0);
     if mode() == Kind2::None { return; }
     let d = "/sys/devices/system/cpu/cpufreq/policy0";
     let _ = vfs::mkdir_p(d, 0o755, 0, 0);

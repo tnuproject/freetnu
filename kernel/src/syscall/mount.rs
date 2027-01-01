@@ -566,7 +566,12 @@ pub fn sys_fsconfig(fd: u64, cmd: u64, key: u64, value: u64, aux: i64) -> i64 {
                 let Some(p) = c.of.clone() else { return if c.done { Ok(0) } else { Err(EINVAL) } };
                 let flags = p.last().mnt.flags() & !mount::RO | c.ro as u32;
                 let ns = may_mount()?;
-                if !is_anon(&p) && ns.is_none() { return Ok(vfs::set_mount_flags(&p.global_path(), flags).err().unwrap_or(0)); }
+                if !is_anon(&p) && ns.is_none() {
+                    let top = p.global_path();
+                    // the root and the filesystems made at boot stay as they are
+                    if !vfs::MOUNTS.lock().iter().any(|m| m.target == top) { return if c.ro { Err(EBUSY) } else { Ok(0) }; }
+                    return Ok(vfs::set_mount_flags(&top, flags).err().unwrap_or(0));
+                }
                 let of = if is_anon(&p) { p.ns.clone() } else { ns };
                 of.ok_or(EINVAL)?.remount(p, flags, false)?;
             }

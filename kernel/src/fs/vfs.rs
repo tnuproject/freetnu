@@ -21,7 +21,7 @@ pub const S_IFBLK: u32 = 0o060000;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Device {
     /// virtual terminal tty1..tty6 (0-based)
-    Vt(u8), Console, Null, Zero, Random, Urandom, Kmsg, Fb, Kbd, Full, Tun, Fuse, Uhid, Uinput, Udmabuf, Latency, Rfkill, /// USB serial: ttyACM or ttyUSB, and its number
+    Vt(u8), Console, Null, Zero, Random, Urandom, Kmsg, Fb, Kbd, Full, Tun, Fuse, Uhid, Uinput, Udmabuf, Latency, Rtc, Rfkill, /// USB serial: ttyACM or ttyUSB, and its number
     TtyUsb(bool, u8), /// /dev/mapper/control (drivers::block::dm)
     DmControl, /// /dev/loop-control (drivers::block::loops)
     LoopControl, Blk(u16), BootFile(u8), Input(u8), Ptmx, PtyM(u16), Pts(u16), Dri, Card(u8),

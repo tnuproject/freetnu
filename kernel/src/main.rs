@@ -319,6 +319,8 @@ extern "C" fn kmain() -> ! {
     let _ = vfs::create("/dev/udmabuf", Kind::Dev(Device::Udmabuf), 0o660, 0, 27);
     let _ = vfs::create("/dev/uinput", Kind::Dev(Device::Uinput), 0o660, 0, 13);
     let _ = vfs::create("/dev/fuse", Kind::Dev(Device::Fuse), 0o666, 0, 0);
+    let _ = vfs::create("/dev/rtc0", Kind::Dev(Device::Rtc), 0o600, 0, 0);
+    let _ = vfs::create("/dev/rtc", Kind::Symlink(String::from("rtc0")), 0o777, 0, 0);
     let _ = vfs::create("/dev/cpu_dma_latency", Kind::Dev(Device::Latency), 0o600, 0, 0);
     // evdev devices and their sysfs (see drivers/input.rs)
     drivers::input::register(drivers::input::KBD);

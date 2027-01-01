@@ -594,7 +594,7 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                         let n = crate::drivers::xhci::usbfs_read(u, uid, off as u64, buf);
                         (Io::Done(n), n.max(0) as usize)
                     }
-                    Device::Tun | Device::Fuse | Device::Uhid | Device::Hidraw(_) | Device::Uinput | Device::Udmabuf | Device::Latency | Device::TtyUsb(..) | Device::Rfkill | Device::DmControl | Device::LoopControl | Device::Snd(_) | Device::Video(_) | Device::Tty | Device::Num(..) => (Io::Done(-22), 0),
+                    Device::Tun | Device::Fuse | Device::Uhid | Device::Hidraw(_) | Device::Uinput | Device::Udmabuf | Device::Latency | Device::Rtc | Device::TtyUsb(..) | Device::Rfkill | Device::DmControl | Device::LoopControl | Device::Snd(_) | Device::Video(_) | Device::Tty | Device::Num(..) => (Io::Done(-22), 0),
                     Device::Efi(id) => {
                         drop(g);
                         match crate::drivers::efi::read(id) {
@@ -821,7 +821,11 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
                 }
                 Kind::Dev(Device::Kmsg) => {
                     drop(g);
-                    if let Ok(s) = core::str::from_utf8(data) { crate::klog!("{}", s.trim_end()); }
+                    if let Ok(s) = core::str::from_utf8(data) {
+                        // (<6>: how important it is; the messages here have no levels)
+                        let s = s.strip_prefix('<').and_then(|r| r.split_once('>')).filter(|(n, _)| !n.is_empty() && n.len() < 5 && n.bytes().all(|c| c.is_ascii_digit())).map_or(s, |(_, t)| t);
+                        crate::klog!("{}", s.trim_end());
+                    }
                     (Io::Done(data.len() as i64), None)
                 }
                 Kind::Dev(Device::Full) => (Io::Done(-28), None),

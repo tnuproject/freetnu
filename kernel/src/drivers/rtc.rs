@@ -113,3 +113,92 @@ pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146097 + doe - 719468
 }
+
+// ------------------------------------------------------------------ /dev/rtc0
+
+/// What programs ask the clock itself through: the time in it, its alarm, and
+/// (with "updates" on) a word at the beginning of each second.
+struct Clock { ticks: core::sync::atomic::AtomicBool, last: AtomicU64, wanted: AtomicU64 }
+/// `struct rtc_time`: seconds, minutes, hours, day, month from 0, year from
+/// 1900, day of the week, of the year, summer time.
+type Fields = [i32; 9];
+fn fields(t: u64) -> Fields {
+    let (days, s) = ((t / 86400) as i64, (t % 86400) as i32);
+    let (y, m, d) = civil_from_days(days);
+    [s % 60, s / 60 % 60, s / 3600, d as i32, m as i32 - 1, y as i32 - 1900, ((days + 4) % 7) as i32, (days - days_from_civil(y, 1, 1)) as i32, 0]
+}
+fn time_of(f: &Fields) -> Option<u64> {
+    let [s, mi, h, d, m, y, ..] = *f;
+    if !(0..60).contains(&s) || !(0..60).contains(&mi) || !(0..24).contains(&h) || !(0..12).contains(&m) || !(70..1100).contains(&y) || d < 1 { return None; }
+    let (y, m) = (y as i64 + 1900, m as i64 + 1);
+    let days = days_from_civil(y, m, d as i64);
+    if civil_from_days(days) != (y, m, d as i64) { return None; }
+    Some((days * 86400 + h as i64 * 3600 + mi as i64 * 60 + s as i64) as u64)
+}
+/// The clock as it is, without what is known of its zone.
+fn there() -> u64 { unix_time().saturating_add_signed(AHEAD.load(Relaxed)) }
+
+impl crate::fs::devfile::DevFile for Clock {
+    fn label(&self) -> alloc::string::String { "/dev/rtc0".into() }
+    fn read(&self, buf: &mut [u8]) -> i64 {
+        if buf.len() < 4 { return -22; }
+        let (now, last) = (unix_time(), self.last.load(Relaxed));
+        if !self.ticks.load(Relaxed) || now <= last { return -11; }
+        self.last.store(now, Relaxed);
+        // how often, and why: an update
+        let v = (now - last).min(0xFF_FFFF) << 8 | 0x90;
+        let n = buf.len().min(8);
+        buf[..n].copy_from_slice(&v.to_ne_bytes()[..n]);
+        n as i64
+    }
+    fn poll(&self) -> u16 { if self.ticks.load(Relaxed) && unix_time() > self.last.load(Relaxed) { 1 } else { 0 } }
+    fn edge(&self) -> u64 { if self.ticks.load(Relaxed) { unix_time() } else { 0 } }
+    fn ioctl(&self, req: u64, arg: u64) -> i64 {
+        use crate::proc::cred::{capable, CAP_SYS_TIME};
+        use crate::syscall::{get, put};
+        let one = || -> Result<(), i64> {
+            match req as u32 {
+                // RTC_RD_TIME, RTC_SET_TIME
+                0x8024_7009 => put(arg, fields(there())),
+                0x4024_700A => {
+                    if !capable(CAP_SYS_TIME) { return Err(-13); }
+                    let t = time_of(&get::<Fields>(arg)?).ok_or(-22i64)?;
+                    set_unix_time(t.saturating_add_signed(-AHEAD.load(Relaxed)));
+                    Ok(())
+                }
+                // RTC_UIE_ON, RTC_UIE_OFF
+                0x7003 => { self.last.store(unix_time(), Relaxed); self.ticks.store(true, Relaxed); Ok(()) }
+                0x7004 => { self.ticks.store(false, Relaxed); Ok(()) }
+                // RTC_AIE_ON, RTC_AIE_OFF, RTC_ALM_SET, RTC_ALM_READ
+                0x7001 => if set_alarm(self.wanted.load(Relaxed)) { Ok(()) } else { Err(-22) },
+                0x7002 => { set_alarm(0); Ok(()) }
+                0x4024_7007 => {
+                    // only the time of day counts: the next time it is so late
+                    let f = get::<Fields>(arg)?;
+                    let now = there();
+                    let s = (f[2].clamp(0, 23) * 3600 + f[1].clamp(0, 59) * 60 + f[0].clamp(0, 59)) as u64;
+                    let t = now - now % 86400 + s;
+                    self.wanted.store((if t <= now { t + 86400 } else { t }).saturating_add_signed(-AHEAD.load(Relaxed)), Relaxed);
+                    Ok(())
+                }
+                0x8024_7008 => put(arg, fields(alarm().max(self.wanted.load(Relaxed)).saturating_add_signed(AHEAD.load(Relaxed)))),
+                // RTC_WKALM_SET, RTC_WKALM_RD: on, gone off, two bytes of nothing, the time
+                0x4028_700F => {
+                    let on = get::<u8>(arg)?;
+                    let t = time_of(&get::<Fields>(arg + 4)?).ok_or(-22i64)?.saturating_add_signed(-AHEAD.load(Relaxed));
+                    self.wanted.store(t, Relaxed);
+                    if set_alarm(if on != 0 { t } else { 0 }) { Ok(()) } else { Err(-22) }
+                }
+                0x8028_7010 => { let a = alarm(); put(arg, [(a > unix_time()) as u8, 0, 0, 0])?; put(arg + 4, fields(a.saturating_add_signed(AHEAD.load(Relaxed)))) }
+                // RTC_VL_READ: its battery has held
+                0x8004_7013 => put(arg, 0u32),
+                _ => Err(-25),
+            }
+        };
+        match one() { Ok(()) => 0, Err(e) => e }
+    }
+}
+pub fn open(flags: u32) -> i64 {
+    use core::sync::atomic::AtomicBool;
+    crate::fs::devfile::install(alloc::sync::Arc::new(Clock { ticks: AtomicBool::new(false), last: AtomicU64::new(0), wanted: AtomicU64::new(0) }), flags)
+}
