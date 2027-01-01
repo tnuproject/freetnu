@@ -62,7 +62,7 @@ What `apply` does:
      to tell: there the file is replaced.)
    - A file that belongs to an installed package stays; the new version goes to
      `/var/tpkg/base`, from where it returns when the package is removed.
-5. On installed systems, writes the new kernel (and recovery image) to the EFI
+5. On installed systems, writes the new kernel to the EFI
    system partition. The previous kernel stays as `boot/freetnu.old`, with a
    "FreeTNU (previous kernel)" entry in the boot menu. A live system skips this step.
 6. Runs the bundle's post-update hook, then `tpkg update && tpkg upgrade`, and
@@ -86,7 +86,7 @@ downloaded by `tnu-update` are also checked against their signed manifest.
 | `UPDATE/post-update` | optional tsh script |
 | `system/...` | files overlaid onto `/` (symlinks and hard links included) |
 | `boot/freetnu` | kernel |
-| `boot/initrd.tar` | recovery image |
+| `boot/initrd.tar` | recovery image (none since 0.8: the recovery entry starts the system as it was installed) |
 
 The bundle of an edition is `freetnu-<version>-<edition>.tnuup`; its manifest,
 `stable-<edition>.manifest`, also has the field `Variant`.
