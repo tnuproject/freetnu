@@ -100,9 +100,8 @@ fn newer(v: &str) -> bool { match vercmp(v, &os_field("VERSION_ID")) { core::cmp
 /// (no memory, no current). It is done again.
 fn unfinished() -> bool {
     if me() != FREETNU || fs::exists(DERIVED) || live() { return false; }
-    let (kernel, cur) = (fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default(), os_field("VERSION_ID"));
-    let Some(k) = kernel.trim().strip_prefix("freetnu-") else { return false };
-    vercmp(k, &cur) == core::cmp::Ordering::Less && !fs::read_to_string(&history()).unwrap_or_default().lines().any(|l| l.split('\t').nth(2) == Some(&cur))
+    let cur = os_field("VERSION_ID");
+    tnu::merge::kernel().is_some_and(|k| vercmp(&k, &cur) == core::cmp::Ordering::Less) && !fs::read_to_string(&history()).unwrap_or_default().lines().any(|l| l.split('\t').nth(2) == Some(&cur))
 }
 
 // ------------------------------------------------------------------ signatures
