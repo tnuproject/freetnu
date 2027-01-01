@@ -4,6 +4,6 @@ description=MySQL-compatible SQL server for applications on this machine; the da
 packages=mariadb mariadb-clients
 services=mariadb
 default=no
-size=65
+size=86
 order=40
 hint=sudo mariadb opens a shell as administrator. It answers on the local socket only: remove skip-networking in /etc/my.cnf.d/mariadb-server.cnf to use TCP

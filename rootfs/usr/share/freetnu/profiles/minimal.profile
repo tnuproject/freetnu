@@ -9,4 +9,4 @@ variant=Minimal
 packages=glibc curl ca-certificates iwx-firmware wifi-firmware bsd-firmware e2fsprogs ntfsprogs
 sysctl=kernel.profile=balanced
 order=30
-size=95
+size=109

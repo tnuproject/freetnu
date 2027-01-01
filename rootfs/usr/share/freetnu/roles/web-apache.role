@@ -6,6 +6,6 @@ services=httpd
 ports=80/tcp 443/tcp
 conflicts=web
 default=no
-size=16
+size=36
 order=25
 hint=pages go to /srv/http, settings to /etc/httpd/conf.d/*.conf (then: sudo bootctl reload httpd)

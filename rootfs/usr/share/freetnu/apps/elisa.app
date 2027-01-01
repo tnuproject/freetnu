@@ -3,5 +3,5 @@ name=Elisa
 description=Music player with a library sorted by album and artist
 packages=elisa
 default=no
-size=24
+size=3
 order=56

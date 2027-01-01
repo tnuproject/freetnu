@@ -4,6 +4,6 @@ description=Encrypted, deduplicated backup every night with restic to a disk, an
 packages=restic borg cronie
 services=cronie
 default=no
-size=22
+size=45
 order=90
 hint=set REPOSITORY in /etc/freetnu/backup.conf, then try it: sudo /usr/libexec/freetnu/backup. Keep a copy of /etc/freetnu/backup.password elsewhere: without it the backups cannot be read

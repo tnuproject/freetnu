@@ -1300,9 +1300,10 @@ fn save(tf: &mut TrapFrame, n: Option<&alloc::sync::Arc<vfs::Node>>, data: bool)
         };
         // a fast disk is ready before another program has run
         if wait && crate::arch::pit::uptime_us() - t0 < 300 { crate::arch::smp::away(20); continue; }
-        // (after a piece this program stands back for a moment: it would have
-        // the kernel again before the others)
-        let pause = if wait && now.saturating_sub(since) < 4 { 100_000 } else { 500_000 };
+        // (after a piece whoever waits for the kernel gets it, in the order they
+        // came; those who wait for this processor get that, from time to time)
+        if !wait && crate::arch::pit::uptime_us() - t0 < 3000 { crate::arch::smp::away(1); continue; }
+        let pause = if !wait { 1000 } else if now.saturating_sub(since) < 4 { 100_000 } else { 500_000 };
         proc::block_current(tf, proc::Block::Until(crate::arch::pit::uptime_ns() + pause));
         return None;
     };

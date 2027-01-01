@@ -3,5 +3,5 @@ name=KolourPaint
 description=Simple painting program
 packages=kolourpaint
 default=no
-size=1
+size=17
 order=54

@@ -3,5 +3,5 @@ name=Firefox
 description=Web browser
 packages=firefox
 base=yes
-size=90
+size=135
 order=10

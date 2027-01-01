@@ -239,6 +239,17 @@ Next for ARM: devices of the platform (USB, SD card and network of a Raspberry
 Pi, with memory the processor's caches do not cover), keyboards and touchpads on
 I2C of Snapdragon laptops, device trees, a desktop; phones after that.
 
+## Done (0.8.0, the base of CachyOS; measured beside Linux)
+
+- [x] glibc and the packages of CachyOS and Arch Linux instead of musl and
+  Alpine's; installed systems change over by themselves, databases included
+- [x] `tests/parity`: the Linux Test Project and a table of speeds under both
+  kernels, on the same machine; 95 % of the tests that pass on Linux pass
+- [x] Calls without the kernel lock (`kernel/src/swift`): files by name, reads,
+  pipes, sockets, futexes, epoll, page faults
+- [x] Landlock, keys, time namespaces, inotify and fanotify, leases, loop
+  devices, holes in files, POSIX message queues as files, AIO
+
 ## Towards 1.0
 
 The goal of 1.0: a kernel comparable to FreeBSD, a real alternative to

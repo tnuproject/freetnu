@@ -681,7 +681,7 @@ def main():
         if rel in special: ti.mode = special[rel]
         ti.mtime = int(time.time())
         return ti
-    with tarfile.open(OUT, "w", format=tarfile.USTAR_FORMAT) as t:
+    with tarfile.open(OUT, "w", format=tarfile.GNU_FORMAT) as t: # (names of any length)
         t.add(STAGE, arcname=".", filter=filt)
         for rel, ti, data in TWINS:
             ti.name, ti.pax_headers = "./" + rel, {}

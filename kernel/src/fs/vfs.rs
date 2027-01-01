@@ -185,11 +185,11 @@ impl Inner {
     }
     /// It is read: relatime, as on Linux. The time reaches a disk when
     /// something else about the file is written.
-    pub fn read_now(&mut self, always: bool) {
-        let t = &mut self.t;
-        // (a rough look at the clock is enough for a day)
-        if !always && t.a > t.m && t.a > t.c && crate::time::rough_ns() as i64 - (t.a as i64) < 86_400_000_000_000 { return; }
-        t.a = stamp();
+    pub fn read_now(&mut self, always: bool) { if self.read_due(always) { self.t.a = stamp(); } }
+    /// (a rough look at the clock is enough for a day)
+    pub fn read_due(&self, always: bool) -> bool {
+        let t = &self.t;
+        always || t.a <= t.m || t.a <= t.c || crate::time::rough_ns() as i64 - (t.a as i64) >= 86_400_000_000_000
     }
     /// What is on a disk is written there from a list of what changed.
     pub fn list(&mut self) {

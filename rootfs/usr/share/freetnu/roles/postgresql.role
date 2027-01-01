@@ -4,6 +4,6 @@ description=SQL server for applications on this machine; the cluster is created 
 packages=postgresql
 services=postgresql
 default=no
-size=13
+size=80
 order=45
 hint=sudo su postgres -c psql opens a shell as administrator. It answers on localhost only; settings and pg_hba.conf are in /var/lib/postgres/data

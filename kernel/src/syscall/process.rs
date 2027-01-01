@@ -173,7 +173,7 @@ fn sys_sigaction(sig: u32, act: u64, old: u64) -> i64 {
     0
 }
 
-const UNBLOCKABLE: u64 = (1 << 8) | (1 << 18);
+pub const UNBLOCKABLE: u64 = (1 << 8) | (1 << 18);
 
 fn sys_sigprocmask(how: u32, set: u64, old: u64) -> i64 {
     let new: Option<u64> = if set != 0 { match get(set) { Ok(v) => Some(v), Err(e) => return e } } else { None };

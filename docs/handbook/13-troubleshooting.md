@@ -59,10 +59,10 @@ is to blame, `sudo invidio setup --driver software` goes without.
 ## A program does not start
 
 Run it in a terminal and read what it says. `not found` for a file that is
-there means that its loader is missing: programs built with glibc need
-`sudo tpkg install glibc-runtime`. `Function not implemented` names something
-the kernel does not have yet: please report it, with the output of
-`ktrace PROGRAM`.
+there means that its loader is missing: programs built for musl (Alpine Linux)
+need theirs, 32-bit ones `sudo tpkg install lib32-glibc`. `Function not
+implemented` names something the kernel does not have yet: please report it,
+with the output of `ktrace PROGRAM`.
 
 ## The computer stopped answering
 

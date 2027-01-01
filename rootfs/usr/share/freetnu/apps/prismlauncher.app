@@ -3,6 +3,6 @@ name=Prism Launcher
 description=Minecraft launcher with several instances and mods (Java included)
 packages=prismlauncher jre21-openjdk
 default=no
-size=119
+size=54
 order=70
 hint=rendering is done by the processor: choose small windows and low settings

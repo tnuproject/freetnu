@@ -97,7 +97,7 @@ What there is, and by hand:
 `http://localhost:631` manages queues and jobs in the browser (user `root`, or
 one of the group `wheel`). On the desktop install `print-manager` for the page in
 System Settings, and `skanlite` or `simple-scan` to scan. Printers whose maker
-only has a closed driver for Linux with glibc do not work.
+only has a closed driver for Linux are not tried.
 
 ## Webcams
 

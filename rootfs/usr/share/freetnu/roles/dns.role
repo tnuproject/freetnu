@@ -5,6 +5,6 @@ packages=unbound
 services=unbound
 ports=53/udp 53/tcp
 default=no
-size=2
+size=35
 order=70
 hint=try it: dig @127.0.0.1 example.org. Who may ask is in /etc/unbound/unbound.conf.d/freetnu.conf

@@ -23,7 +23,7 @@ use crate::fs::file::{self, FileKind, FileRef, OpenFile, Pipe};
 use crate::fs::vfs::{Device, Kind, Node};
 use crate::proc::{self, Files, Process, State};
 use core::sync::atomic::{AtomicU32, Ordering::{Relaxed, Release, SeqCst}};
-use crate::fs::held::{Held, HeldGuard};
+use crate::fs::held::{Held, HeldGuard, SharedGuard};
 use spin::{Mutex, MutexGuard};
 pub mod path;
 mod ways;
@@ -181,6 +181,16 @@ pub fn hold<T>(m: &Held<T>) -> Option<HeldGuard<'_, T>> {
     if let Some(g) = m.try_lock() { return Some(g); }
     grab_slowly(m)
 }
+/// To look at it only, which others do meanwhile.
+#[inline]
+pub fn share<T>(m: &Held<T>) -> Option<SharedGuard<'_, T>> {
+    for _ in 0..2000 {
+        if let Some(g) = m.share() { return Some(g); }
+        smp::serve();
+        core::hint::spin_loop();
+    }
+    None
+}
 /// What can be tried.
 trait Lock { type Guard<'a> where Self: 'a; fn free(&self) -> Option<Self::Guard<'_>>; }
 impl<T: ?Sized> Lock for Mutex<T> { type Guard<'a> = MutexGuard<'a, T> where Self: 'a; #[inline] fn free(&self) -> Option<MutexGuard<'_, T>> { self.try_lock() } }
@@ -255,7 +265,7 @@ pub extern "C" fn syscall_swift(tf: &mut TrapFrame) -> u32 {
     let c = smp::this();
     let q = &mut c.quick;
     let n = tf.nr();
-    if !matches!(n, 0..=8 | 17 | 19..=21 | 39 | 44..=47 | 72 | 89 | 96 | 102 | 104 | 107 | 108 | 110 | 111 | 186 | 201 | 202 | 228 | 232 | 257 | 262 | 267 | 269 | 271 | 281 | 309 | 332) { return 0; }
+    if !matches!(n, 0..=8 | 14 | 17 | 19..=21 | 39 | 44..=47 | 72 | 89 | 96 | 102 | 104 | 107 | 108 | 110 | 111 | 186 | 201 | 202 | 228 | 232 | 257 | 262 | 267 | 269 | 271 | 281 | 309 | 332) { return 0; }
     if q.state.load(Relaxed) != KNOWN && !ask(q) { return 0; }
     crate::mm::heap::cpu_sync(c.id as usize);
     // (the time of one in sixteen counts for all)
@@ -303,6 +313,7 @@ fn call(q: &Quick, n: u64, [a, b, c, d, e, f]: [u64; 6]) -> Option<End> {
         281 => if e == 0 { epoll(q, a, b, c as i32, d as i32 == 0) } else { None },
         8 => lseek(q, a, b as i64, c as u32),
         17 => pread(q, a, b, c, d as i64),
+        14 => if d == 8 { mask(a as u32, b, c) } else { None },
         39 | 102 | 104 | 107 | 108 | 110 | 111 | 186 => {
             if !q.ids { return None; }
             Some(Done(q.numbers[match n { 39 => 0, 186 => 1, 110 => 2, 111 => 3, 102 => 4, 104 => 5, 107 => 6, _ => 7 }] as i64))
@@ -322,6 +333,22 @@ fn call(q: &Quick, n: u64, [a, b, c, d, e, f]: [u64; 6]) -> Option<End> {
         309 => { let id = smp::id() as u32; ((a == 0 || give_all(a, &id)) && (b == 0 || give_all(b, &0u32))).then_some(Done(0)) }
         _ => None,
     }
+}
+
+/// The signals this task does not want now. (Every pthread_create, fork and
+/// raise of the C library asks twice.)
+fn mask(how: u32, set: u64, old: u64) -> Option<End> {
+    let mut s = 0u64;
+    if set != 0 && (how > 2 || !fetch(&mut s as *mut u64 as *mut u8, set, 8)) { return None; }
+    let mut l = grab(&proc::PROCS)?;
+    let me = l.get(&proc::current_pid())?;
+    let was = me.sig.mask;
+    let new = if set == 0 { was } else { (match how { 0 => was | s, 1 => was & !s, _ => s }) & !crate::syscall::process::UNBLOCKABLE };
+    // (one that waits for just this is delivered on the way out of a call)
+    if was & !new != 0 && (me.sig.pending | if me.tgid != me.pid { l.get(&me.tgid).map_or(!0, |l| l.sig.pending) } else { 0 }) & was & !new != 0 { return None; }
+    if old != 0 && !give_all(old, &was) { return None; }
+    if new != was { l.get_mut(&proc::current_pid())?.sig.mask = new; }
+    Some(Done(0))
 }
 
 /// poll(2): `at_once`, or something is there already.
@@ -451,7 +478,9 @@ fn pread(q: &Quick, fd: u64, to: u64, len: u64, at: i64) -> Option<End> {
 /// How much, and whether that moves the place in the file on.
 fn read_node(n: &Node, at: u64, to: u64, len: u64, flags: u32, mount: u32) -> Option<(usize, bool)> {
     if n.watch.load(Relaxed) != 0 { return None; }
-    let mut g = hold(&n.inner)?;
+    use crate::fs::mount::{NOATIME, RO, STRICTATIME};
+    let stamp = len > 0 && flags & file::O_NOATIME == 0 && mount & (RO | NOATIME) == 0;
+    let g = share(&n.inner)?;
     if !g.loaded || crate::fs::fuse::is(g.vol) { return None; }
     let r = match &g.kind {
         Kind::Shm(o) => o.give(at, to, len as usize)?,
@@ -464,8 +493,7 @@ fn read_node(n: &Node, at: u64, to: u64, len: u64, flags: u32, mount: u32) -> Op
         Kind::Dev(Device::Zero) => return blank(to, len as usize).then_some((len as usize, false)),
         _ => return None,
     };
-    use crate::fs::mount::{NOATIME, RO, STRICTATIME};
-    if len > 0 && flags & file::O_NOATIME == 0 && mount & (RO | NOATIME) == 0 { g.read_now(mount & STRICTATIME != 0); }
+    if stamp && g.read_due(mount & STRICTATIME != 0) { drop(g); hold(&n.inner)?.read_now(mount & STRICTATIME != 0); }
     Some((r, true))
 }
 

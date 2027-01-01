@@ -44,7 +44,8 @@ FreeTNU unpacks an AppImage the first time and keeps the copy in
 
 ## Programs for other distributions
 
-Programs built with glibc run after `sudo tpkg install glibc-runtime`.
+The C library is glibc, as on most Linux distributions: programs made for
+those run as they are, if the libraries they ask for are installed.
 
 For software that wants a whole distribution around it there is *tuxjail*. It
 puts Arch Linux or Ubuntu into a directory and runs its programs on the FreeTNU

@@ -3,5 +3,5 @@ name=Kate
 description=Text editor with syntax highlighting, projects and split views
 packages=kate
 base=yes
-size=5
+size=8
 order=12

@@ -3,5 +3,5 @@ name=qBittorrent
 description=BitTorrent client
 packages=qbittorrent
 default=no
-size=11
+size=18
 order=60

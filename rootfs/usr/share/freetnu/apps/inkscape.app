@@ -3,5 +3,5 @@ name=Inkscape
 description=Vector drawings (SVG)
 packages=inkscape
 default=no
-size=25
+size=119
 order=52

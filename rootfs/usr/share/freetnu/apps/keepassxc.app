@@ -3,5 +3,5 @@ name=KeePassXC
 description=Password manager; the encrypted database is a file of yours
 packages=keepassxc
 default=no
-size=8
+size=19
 order=44

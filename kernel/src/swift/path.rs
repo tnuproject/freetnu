@@ -235,6 +235,7 @@ fn walk(q: &Quick, v: &Own, dirfd: i64, t: &mut Text, follow: bool, dir: bool) -
                 w.over(s.node, &s.g, true);
             }
             let Some(it) = m.get(unsafe { core::str::from_utf8_unchecked(&t.b[pos..end]) }) else {
+                if end - pos > 255 { return None; }
                 if let (Some(w), None) = (trail, part) { ways::keep(&was, from, follow, w, None, None); }
                 return Some(Err(-2));
             };

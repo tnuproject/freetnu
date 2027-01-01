@@ -5,6 +5,6 @@ packages=samba
 services=smb
 ports=445/tcp
 default=no
-size=16
+size=63
 order=60
 hint=give each user a password for the shares: sudo smbpasswd -a USER. Shares are defined in /etc/samba/smb.conf

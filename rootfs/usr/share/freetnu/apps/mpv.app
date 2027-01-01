@@ -3,5 +3,5 @@ name=mpv
 description=Small video player for the keyboard and the command line
 packages=mpv
 default=no
-size=11
+size=6
 order=58

@@ -439,15 +439,17 @@ impl ShmObj {
     /// `read` for a call that holds nothing and waits for nothing (swift.rs), to
     /// the program's memory. None: a page is not here, or not there.
     pub fn give(&self, off: u64, to: u64, len: usize) -> Option<usize> {
-        let g = crate::swift::hold(&self.inner)?;
+        let g = crate::swift::share(&self.inner)?;
         if off >= g.size { return Some(0); }
         let n = (len as u64).min(g.size - off) as usize;
         let mut done = 0;
+        let mut pages = g.frames.range(off / PAGE_SIZE..);
         while done < n {
             let pos = off + done as u64;
             let po = (pos % PAGE_SIZE) as usize;
             let k = (PAGE_SIZE as usize - po).min(n - done);
-            let f = *g.frames.get(&(pos / PAGE_SIZE))?;
+            let (&i, &f) = pages.next()?;
+            if i != pos / PAGE_SIZE { return None; }
             if !crate::swift::give(to + done as u64, unsafe { phys_to_virt(f).add(po) }, k) { return None; }
             done += k;
         }
