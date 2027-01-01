@@ -250,7 +250,6 @@ impl Drop for OpenFile {
                 let dev = match n.inner.lock().kind { Kind::Dev(d) => Some(d), _ => None };
                 match dev {
                     Some(Device::Kbd) => crate::drivers::keyboard::raw_close(),
-                    Some(Device::Input(i)) => crate::drivers::input::close(i as usize),
                     Some(Device::Snd(d)) => crate::drivers::sound::close(d, self as *const OpenFile as usize),
                     Some(Device::Usb(u, uid)) => crate::drivers::xhci::usbfs_close(u, uid, self as *const OpenFile as usize),
                     Some(Device::Video(n)) => crate::drivers::uvc::close(n, self as *const OpenFile as usize),
@@ -563,14 +562,7 @@ fn read_file(f: &FileRef, buf: &mut [u8]) -> Io {
                             None => { drop(of); return would_block(flags, crate::proc::Block::Files(alloc::vec![(f.clone(), POLLIN)], 0)); }
                         }
                     }
-                    Device::Ptmx | Device::Dri | Device::Card(_) | Device::Nvidia(_) => (Io::Done(-5), 0),
-                    Device::Input(i) => {
-                        drop(g);
-                        if buf.len() < if crate::proc::with_current(|p| p.c32.on) { 16 } else { 24 } { return Io::Done(-22); }
-                        let n = crate::drivers::input::read(i as usize, buf);
-                        if n == 0 { drop(of); return would_block(flags, crate::proc::Block::Files(alloc::vec![(f.clone(), POLLIN)], 0)); }
-                        (Io::Done(n as i64), 0)
-                    }
+                    Device::Ptmx | Device::Dri | Device::Card(_) | Device::Nvidia(_) | Device::Input(_) => (Io::Done(-5), 0),
                     Device::Kbd => {
                         drop(g);
                         let n = crate::drivers::keyboard::raw_read(buf);
@@ -845,7 +837,6 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
                     (Io::Done(n), if n > 0 { Some(cur as u64 + n as u64) } else { None })
                 }
                 Kind::Dev(Device::BootFile(_)) => (Io::Done(-30), None),
-                Kind::Dev(Device::Input(i)) => { let i = *i as usize; drop(g); (Io::Done(crate::drivers::input::write(i, data)), None) }
                 Kind::Dev(_) => (Io::Done(data.len() as i64), None),
                 Kind::Dir(_) => (Io::Done(-21), None),
                 _ => (Io::Done(-22), None),
@@ -901,7 +892,6 @@ pub fn poll(f: &FileRef) -> u16 {
                 Some(d @ (Device::Console | Device::Vt(_))) => POLLOUT | if crate::tty::has_input(d.vt().unwrap_or(0)) { POLLIN } else { 0 },
                 Some(Device::Kbd) => if crate::drivers::keyboard::raw_available() { POLLIN } else { 0 },
                 Some(Device::Kmsg) => POLLOUT | if of.offset < crate::log::end() { POLLIN } else { 0 },
-                Some(Device::Input(i)) => if crate::drivers::input::available(i as usize) { POLLIN } else { 0 },
                 Some(Device::Snd(d)) => crate::drivers::sound::poll(d, crate::drivers::drm::key_of(&of)),
                 Some(Device::Video(n)) => crate::drivers::uvc::poll(n, crate::drivers::drm::key_of(&of)),
                 Some(Device::Usb(u, uid)) => crate::drivers::xhci::usbfs_poll(u, uid, crate::drivers::drm::key_of(&of)),
@@ -940,7 +930,6 @@ fn stamps(f: &FileRef, moved: bool, on: &mut Vec<u16>) -> bool {
             use crate::proc::thing::*;
             on.push(stamp_of(match *d {
                 Device::Null | Device::Zero => return moved,
-                Device::Input(i) => INPUT + i as u64,
                 d @ (Device::Console | Device::Vt(_)) => TTY + d.vt().unwrap_or(0) as u64,
                 Device::PtyM(i) | Device::Pts(i) => PTY + i as u64,
                 // (the streams go on with the clock)
@@ -1055,7 +1044,6 @@ pub fn open_node(node: Arc<Node>, path: String, flags: u32) -> FileRef {
     let (proc_kind, space) = { let g = node.inner.lock(); (if let Kind::Proc(p) = g.kind { Some(p) } else { None }, g.disk_size) };
     let dev = if let Kind::Dev(d) = node.inner.lock().kind { Some(d) } else { None };
     if dev == Some(Device::Kbd) { crate::drivers::keyboard::raw_open(); }
-    if let Some(Device::Input(i)) = dev { crate::drivers::input::open(i as usize); }
     let kind = match proc_kind {
         Some(vfs::ProcFile::PidMem(p)) => FileKind::Mem(space_of(p)),
         Some(vfs::ProcFile::PidPages(p)) => FileKind::Pages(PagesOf::Space(space_of(p), crate::proc::cred::capable(crate::proc::cred::CAP_SYS_ADMIN))),

@@ -115,6 +115,9 @@ own: `dev-testxpad.c` is one, `-device usb-testxpad,kind=N` with 0 for a wired
 Xbox 360 controller, 1 for the receiver of the wireless ones and 2 for an Xbox
 One; `tests/qemu/xpad.txt` prints what the system gets of it.
 
+`inputdev both` (`tests/qemu/twokeys.txt`) has two programs listen to one
+keyboard: each hears every key, unless one of them wants it alone.
+
 The reports of HID devices as they are (`/dev/hidrawN`) are checked by
 `tests/progs/hidraw.c` (`tests/qemu/hidraw.txt`) with `dev-testhid.c`, which is
 something like a security key: `-device usb-testhid`.

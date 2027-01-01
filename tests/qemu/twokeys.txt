@@ -1,0 +1,18 @@
+# Two programs listen to one keyboard (tests/progs/inputdev.c both)
+# QS_PORT=4690 tools/qemu_script.py ISO tests/qemu/twokeys.txt --out build/test/twokeys.log --qemu-args "-drive file=build/test/progs/progs.img,format=raw,if=ide,index=1"
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d; /mnt/d/inputdev both\n
+WAIT KEYS-NOW
+MON sendkey a
+MON sendkey b
+MON sendkey c
+WAIT KEYS-ALONE
+MON sendkey b
+WAIT BOTH-
+SLEEP 1
+SEND poweroff\n
+SLEEP 2

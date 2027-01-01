@@ -746,7 +746,8 @@ pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, h
         if flags & O_PATH == 0 { return crate::drivers::ttyusb::open(acm, n as usize, node.clone(), flags & !(O_CREAT | O_EXCL | O_TRUNC)); }
     }
     if let Some(Device::Input(n)) = dev {
-        if flags & O_PATH == 0 && n as usize >= crate::drivers::evdev::FIRST { return crate::drivers::evdev::open(n as usize, node.clone(), flags & !(O_CREAT | O_EXCL | O_TRUNC)); }
+        let open = if n as usize >= crate::drivers::evdev::FIRST { crate::drivers::evdev::open } else { crate::drivers::input::open };
+        if flags & O_PATH == 0 { return open(n as usize, node.clone(), flags & !(O_CREAT | O_EXCL | O_TRUNC)); }
     }
     if let Some(Device::Hidraw(n)) = dev {
         if flags & O_PATH == 0 { return crate::drivers::hidraw::open(n as usize, node.clone(), flags & !(O_CREAT | O_EXCL | O_TRUNC)); }
@@ -1733,13 +1734,6 @@ fn sys_ioctl(tf: &mut TrapFrame, fd: u64, req: u32, arg: u64) -> i64 {
             _ => EINVAL,
         },
         Some(Device::Kbd) => match req { 0x4B44 => { let _ = put(arg, 0i32); 0 } 0x4B45 => 0, _ => ENOTTY },
-        Some(Device::Input(i)) => match crate::drivers::input::ioctl(i as usize, req as u64, super::get::<u32>(arg).unwrap_or(0)) {
-            Some((out, r)) => {
-                if r >= 0 && !out.is_empty() && (req >> 30) & 2 != 0 { if let Err(e) = put_bytes(arg, &out) { return e; } }
-                r
-            }
-            None => ENOTTY,
-        },
         Some(Device::LoopControl) => crate::drivers::block::loops::control(req, arg),
         Some(Device::DmControl) => { if !is_root() { return EPERM; } crate::drivers::block::dm::ioctl(req, arg) }
         Some(Device::Blk(b)) => {

@@ -3,6 +3,7 @@
  * tests/qemu/clocks.txt */
 #define _GNU_SOURCE
 #include <pthread.h>
+#include <sys/timex.h>
 #include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -47,6 +48,11 @@ int main(void) {
         printf("%s: %s, at most %lld back on %ld processors\n", names[k], ok ? "ok" : "BAD", (long long)back[k], n);
         bad |= !ok;
     }
+    /* how chrony finds out whether the clock can jump (test_step_offset): a jump, be it by nothing, makes the error the largest */
+    struct timex c = { .modes = MOD_MAXERROR }; int ok = adjtimex(&c) >= 0 && c.maxerror == 0;
+    c.modes = ADJ_SETOFFSET | ADJ_NANO; c.time.tv_sec = 0; c.time.tv_usec = 0;
+    if (adjtimex(&c) < 0 || c.maxerror < 100000 || !(c.status & STA_UNSYNC)) ok = 0;
+    printf("chrony's question: %s\n", ok ? "ok" : "BAD"); bad |= !ok;
     puts(bad ? "CLOCKS-BAD" : "CLOCKS-OK");
     return bad;
 }

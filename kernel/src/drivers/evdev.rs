@@ -56,7 +56,32 @@ impl Spec {
 
 struct Now { down: [u64; 12], abs: Vec<i32>, sw: u64, led: u64, slots: Vec<[i32; 16]>, slot: usize, told: usize, news: bool }
 pub struct Evdev { pub num: usize, pub spec: Spec, now: Mutex<Now>, files: Mutex<Vec<Arc<Client>>>, grab: AtomicUsize, gone: AtomicBool, maker: Option<Arc<Uinput>>, pub(super) ff: Ff }
-struct Client { id: usize, q: Mutex<VecDeque<[u8; 24]>> }
+/// One who has a device open, and the events for it alone.
+pub(super) struct Client { pub id: usize, pub q: Mutex<VecDeque<[u8; 24]>> }
+impl Client {
+    pub fn new() -> Client { Client { id: CLIENTS.fetch_add(1, Ordering::Relaxed), q: Mutex::new(VecDeque::new()) } }
+    pub fn add(&self, e: [u8; 24]) {
+        let mut q = self.q.lock();
+        // (who does not read is told that something is missing)
+        if q.len() >= 1024 { q.clear(); q.push_back(input::event(EV_SYN, 3, 0)); }
+        q.push_back(e);
+    }
+    /// -EAGAIN: nothing now.
+    pub fn read(&self, buf: &mut [u8]) -> i64 {
+        // a 32-bit program's have a time of two 32-bit numbers in front
+        let one = size();
+        if buf.len() < one { return -22; }
+        let mut q = self.q.lock();
+        if q.is_empty() { return -11; }
+        let mut n = 0;
+        for o in buf.chunks_exact_mut(one) {
+            let Some(e) = q.pop_front() else { break };
+            fit(o, &e);
+            n += one;
+        }
+        n as i64
+    }
+}
 
 /// After the failure of a program (guard.rs).
 pub fn let_go() {
@@ -165,10 +190,7 @@ impl Evdev {
         let e = input::event(typ, code, v);
         let only = self.grab.load(Ordering::Relaxed);
         for c in self.files.lock().iter().filter(|c| only == 0 || only == c.id) {
-            let mut q = c.q.lock();
-            // (who does not read is told that something is missing)
-            if q.len() >= 1024 { q.clear(); q.push_back(input::event(EV_SYN, 3, 0)); }
-            q.push_back(e);
+            c.add(e);
         }
         if typ == EV_SYN { crate::proc::tell(self.object()); }
     }
@@ -272,7 +294,7 @@ struct File { dev: Arc<Evdev>, me: Arc<Client>, node: Arc<crate::fs::vfs::Node> 
 
 pub fn open(num: usize, node: Arc<crate::fs::vfs::Node>, flags: u32) -> i64 {
     let Some(dev) = ALL.lock().iter().find(|d| d.num == num).cloned() else { return -19 };
-    let me = Arc::new(Client { id: CLIENTS.fetch_add(1, Ordering::Relaxed), q: Mutex::new(VecDeque::new()) });
+    let me = Arc::new(Client::new());
     dev.files.lock().push(me.clone());
     devfile::install(Arc::new(File { dev, me, node }), flags)
 }
@@ -287,18 +309,7 @@ impl DevFile for File {
     fn label(&self) -> String { format!("/dev/input/event{}", self.dev.num) }
     fn node(&self) -> Option<Arc<crate::fs::vfs::Node>> { Some(self.node.clone()) }
     fn read(&self, buf: &mut [u8]) -> i64 {
-        // a 32-bit program's have a time of two 32-bit numbers in front
-        let one = size();
-        if buf.len() < one { return -22; }
-        let mut q = self.me.q.lock();
-        if q.is_empty() { return if self.dev.gone.load(Ordering::Acquire) { -19 } else { -11 }; }
-        let mut n = 0;
-        for o in buf.chunks_exact_mut(one) {
-            let Some(e) = q.pop_front() else { break };
-            fit(o, &e);
-            n += one;
-        }
-        n as i64
+        match self.me.read(buf) { -11 if self.dev.gone.load(Ordering::Acquire) => -19, n => n }
     }
     /// Lamps and sounds, for the program behind a device that has one; effects, for it or the motors.
     fn write(&self, d: &[u8]) -> i64 {

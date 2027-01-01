@@ -283,7 +283,7 @@ pub fn poll_power_button() {
     LAST_POLL.store(now, Relaxed);
     let told = TOLD.load(Relaxed);
     if told != 0 {
-        if !super::input::available(super::input::BUTTONS) { TOLD.store(0, Relaxed); }
+        if !super::input::unheard(super::input::BUTTONS) { TOLD.store(0, Relaxed); }
         else if crate::arch::pit::uptime_ms() - told > 5000 { TOLD.store(0, Relaxed); return power_off("nobody answers the power button"); }
     }
     let evt = PM1A_EVT.get();

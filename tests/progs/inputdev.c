@@ -3,6 +3,8 @@
  * /dev/uhid, whose reports have to arrive as events, and devices made with
  * /dev/uinput. Run it as root. The uinput part passes on Linux too.
  *   usage: inputdev [watch NAME SECONDS]    (what a device says, as text)
+ *          inputdev both                    (press a, b and c on the keyboard: two programs hear all of it,
+ *                                            then b, with one of them wanting it alone)
  *          inputdev shake NAME              (both motors for half a second, the weak one, then the program ends) */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -389,8 +391,46 @@ static int watch(const char *name, int seconds)
 	return 0;
 }
 
+/* Whoever opens a device hears everything that it says: the session manager listens to the same keyboard
+ * as the desktop. One may ask to be the only one. */
+static void keys(int fd, int n, char *out)
+{
+	struct input_event e;
+	struct pollfd p = { fd, POLLIN, 0 };
+	*out = 0;
+	while (n && poll(&p, 1, 20000) > 0)
+		while (n && read(fd, &e, sizeof e) == sizeof e)
+			if (e.type == EV_KEY && e.value != 2) { out += sprintf(out, "%d=%d ", e.code, e.value); n--; }
+	usleep(50000);
+	while (read(fd, &e, sizeof e) > 0);	/* the end of the last report */
+}
+static int both(void)
+{
+	char a[256], b[256], path[300], *all = "30=1 30=0 48=1 48=0 46=1 46=0 ";
+	int x = find("AT Translated Set 2 keyboard", path), y = open(path, O_RDONLY | O_NONBLOCK), z;
+	ok(x >= 0 && y >= 0, "the keyboard");
+	printf("KEYS-NOW\n"); fflush(stdout);
+	keys(x, 6, a); keys(y, 6, b);
+	ok(!strcmp(a, all), "the first hears %s", a);
+	ok(!strcmp(b, all), "the second hears %s", b);
+	ok(!ioctl(x, EVIOCGRAB, 1), "it may be had alone");
+	ok(ioctl(y, EVIOCGRAB, 1) < 0 && errno == EBUSY, "by one");
+	ok(ioctl(y, EVIOCGRAB, 0) < 0 && errno == EINVAL, "who may give it back");
+	printf("KEYS-ALONE\n"); fflush(stdout);
+	keys(x, 2, a);
+	ok(!strcmp(a, "48=1 48=0 "), "the one hears %s", a);
+	ok(read(y, b, sizeof b) < 0 && errno == EAGAIN, "the other nothing");
+	close(x);
+	ok(!ioctl(y, EVIOCGRAB, 1) && !ioctl(y, EVIOCGRAB, 0), "a closed file lets go");
+	z = open(path, O_RDONLY | O_NONBLOCK);
+	ok(read(z, b, sizeof b) < 0 && errno == EAGAIN, "what was before is not heard");
+	printf("BOTH-%s\n", bad ? "BAD" : "OK");
+	return !!bad;
+}
+
 int main(int argc, char **argv)
 {
+	if (argc == 2 && !strcmp(argv[1], "both")) return both();
 	if (argc == 4 && !strcmp(argv[1], "watch")) return watch(argv[2], atoi(argv[3]));
 	if (argc == 3 && !strcmp(argv[1], "shake")) return shake(argv[2]);
 	controllers(); pens(); screens(); made(); shaking(); played();

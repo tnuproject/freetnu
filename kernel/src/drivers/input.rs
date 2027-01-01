@@ -8,9 +8,11 @@
 //! X11 (xf86-input-evdev or libinput), Wayland compositors (libinput), SDL and
 //! friends work unmodified; sysfs under /sys/class/input describes each one
 //! so libudev(-zero) tags them (ID_INPUT_KEYBOARD, _MOUSE, _SWITCH, _KEY).
-use alloc::collections::VecDeque;
+use super::evdev::Client;
+use crate::fs::devfile;
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use spin::Mutex;
@@ -46,12 +48,18 @@ const BUTTON_KEYS: [u16; 14] = [KEY_POWER, KEY_SLEEP, KEY_PROG1, KEY_BRIGHTNESSD
     KEY_KBDILLUMTOGGLE, KEY_KBDILLUMDOWN, KEY_KBDILLUMUP, KEY_WLAN, KEY_RFKILL, KEY_MICMUTE, KEY_TOUCHPAD_TOGGLE, KEY_CAMERA_ACCESS_TOGGLE];
 pub const SW_LID: u16 = 0;
 
-struct Dev { q: VecDeque<[u8; 24]>, down: [u64; 12], sw: u64 }
-const NEW: Mutex<Dev> = Mutex::new(Dev { q: VecDeque::new(), down: [0; 12], sw: 0 });
+struct Dev { down: [u64; 12], sw: u64 }
+const NEW: Mutex<Dev> = Mutex::new(Dev { down: [0; 12], sw: 0 });
 static DEVS: [Mutex<Dev>; NDEV] = [NEW, NEW, NEW, NEW, NEW];
 #[allow(clippy::declare_interior_mutable_const)]
 const ZERO: AtomicUsize = AtomicUsize::new(0);
 static OPEN: [AtomicUsize; NDEV] = [ZERO; NDEV];
+/// Who has a device open, each with events of its own: the session manager listens to a
+/// keyboard for its power key while the desktop reads what is typed on it.
+const NOBODY: Mutex<Vec<Arc<Client>>> = Mutex::new(Vec::new());
+static READERS: [Mutex<Vec<Arc<Client>>>; NDEV] = [NOBODY; NDEV];
+/// The one who wants a device alone (EVIOCGRAB); 0: nobody.
+static GRAB: [AtomicUsize; NDEV] = [ZERO; NDEV];
 static E0: AtomicBool = AtomicBool::new(false);
 static MOUSE_BTNS: Mutex<u8> = Mutex::new(0);
 /// how many devices hold each button down
@@ -60,20 +68,51 @@ static TABLET_STATE: Mutex<(i32, i32, u8)> = Mutex::new((0, 0, 0));
 const BTNS: [u16; 5] = [BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, 0x113, 0x114];
 
 fn ix(d: usize) -> usize { if d < NDEV { d } else { 0 } }
-pub fn open(d: usize) { OPEN[ix(d)].fetch_add(1, Ordering::Relaxed); }
-pub fn close(d: usize) { if OPEN[ix(d)].fetch_sub(1, Ordering::Relaxed) == 1 { DEVS[ix(d)].lock().q.clear(); } }
+struct File { d: usize, me: Arc<Client>, node: Arc<crate::fs::vfs::Node> }
+pub fn open(d: usize, node: Arc<crate::fs::vfs::Node>, flags: u32) -> i64 {
+    if d >= NDEV { return -19; }
+    let me = Arc::new(Client::new());
+    READERS[d].lock().push(me.clone());
+    OPEN[d].fetch_add(1, Ordering::Relaxed);
+    devfile::install(Arc::new(File { d, me, node }), flags)
+}
+impl Drop for File {
+    fn drop(&mut self) {
+        OPEN[self.d].fetch_sub(1, Ordering::Relaxed);
+        READERS[self.d].lock().retain(|c| c.id != self.me.id);
+        let _ = GRAB[self.d].compare_exchange(self.me.id, 0, Ordering::AcqRel, Ordering::Relaxed);
+    }
+}
+impl devfile::DevFile for File {
+    fn label(&self) -> String { alloc::format!("/dev/input/event{}", self.d) }
+    fn node(&self) -> Option<Arc<crate::fs::vfs::Node>> { Some(self.node.clone()) }
+    fn read(&self, buf: &mut [u8]) -> i64 { self.me.read(buf) }
+    fn write(&self, data: &[u8]) -> i64 { write(self.d, data) }
+    fn poll(&self) -> u16 { !self.me.q.lock().is_empty() as u16 }
+    fn edge(&self) -> u64 { self.me.q.lock().len() as u64 }
+    fn stamp(&self) -> Option<u64> { Some(crate::proc::thing::INPUT + self.d as u64) }
+    fn ioctl(&self, req: u64, arg: u64) -> i64 {
+        if req as u32 == 0x4004_4590 { // EVIOCGRAB
+            let (from, to, no) = if arg == 0 { (self.me.id, 0, -22) } else { (0, self.me.id, -16) };
+            return GRAB[self.d].compare_exchange(from, to, Ordering::AcqRel, Ordering::Relaxed).map_or(no, |_| 0);
+        }
+        let Some((out, r)) = ioctl(self.d, req, crate::syscall::get::<u32>(arg).unwrap_or(0)) else { return -25 };
+        if r >= 0 && !out.is_empty() && req >> 30 & 2 != 0 { if let Err(e) = crate::syscall::put_bytes(arg, &out) { return e; } }
+        r
+    }
+}
 /// Does anybody have this device open?
 pub fn listened(d: usize) -> bool { OPEN[ix(d)].load(Ordering::Relaxed) > 0 }
 /// A program reads the keyboard through evdev (X server): keep keys out of the tty
 /// while the console is in graphics mode.
-pub fn kbd_grabbed() -> bool { OPEN[KBD].load(Ordering::Relaxed) > 0 && crate::drivers::console::graphics() }
+pub fn kbd_grabbed() -> bool { OPEN[KBD].load(Ordering::Relaxed) > 0 && crate::drivers::console::graphics() || GRAB[KBD].load(Ordering::Relaxed) != 0 }
 
 /// A text VT is on screen while a compositor owns another one: its input
 /// devices go quiet (the keyboard types into the text VT instead).
 static PAUSED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub fn pause(on: bool) {
     PAUSED.store(on, Ordering::SeqCst);
-    if on { for d in [KBD, MOUSE, TOUCHPAD, TABLET] { DEVS[d].lock().q.clear(); } }
+    if on { for d in [KBD, MOUSE, TOUCHPAD, TABLET] { for c in READERS[d].lock().iter() { c.q.lock().clear(); } } }
 }
 
 /// The keyboard's lamps as the program that reads it set them: LED_NUML,
@@ -127,10 +166,8 @@ fn push(d: usize, typ: u16, code: u16, value: i32) {
     if OPEN[d].load(Ordering::Relaxed) == 0 { return; }
     if paused() && d != BUTTONS { return; }
     let e = event(typ, code, value);
-    let mut g = DEVS[d].lock();
-    if g.q.len() >= 2048 { g.q.drain(..512); }
-    g.q.push_back(e);
-    drop(g);
+    let only = GRAB[d].load(Ordering::Relaxed);
+    for c in READERS[d].lock().iter().filter(|c| only == 0 || only == c.id) { c.add(e); }
     // (a program is told of what belongs together at once)
     if typ == EV_SYN { crate::proc::tell(crate::proc::thing::INPUT + d as u64); }
 }
@@ -281,24 +318,8 @@ pub fn touch_frame(contacts: &[Option<(i32, i32, i32)>; MT_SLOTS], button: bool,
 pub fn key_down() -> bool { DEVS[KBD].lock().down.iter().any(|w| *w != 0) }
 pub fn lid_closed() -> bool { DEVS[BUTTONS].lock().sw & 1 != 0 }
 
-pub fn available(d: usize) -> bool { !DEVS[ix(d)].lock().q.is_empty() }
-
-/// Events; a 32-bit program's have a time of two 32-bit numbers in front.
-pub fn read(d: usize, buf: &mut [u8]) -> usize {
-    let small = crate::proc::with_current(|p| p.c32.on);
-    let mut g = DEVS[ix(d)].lock();
-    if small {
-        let n = (buf.len() / 16).min(g.q.len());
-        for i in 0..n {
-            let (e, o) = (g.q.pop_front().unwrap(), i * 16);
-            buf[o..o + 4].copy_from_slice(&e[..4]); buf[o + 4..o + 8].copy_from_slice(&e[8..12]); buf[o + 8..o + 16].copy_from_slice(&e[16..24]);
-        }
-        return n * 16;
-    }
-    let n = (buf.len() / 24).min(g.q.len());
-    for i in 0..n { let e = g.q.pop_front().unwrap(); buf[i * 24..i * 24 + 24].copy_from_slice(&e); }
-    n * 24
-}
+/// Has nobody read what came last?
+pub fn unheard(d: usize) -> bool { READERS[ix(d)].lock().iter().all(|c| !c.q.lock().is_empty()) }
 
 fn set_bits(out: &mut [u8], bits: impl Iterator<Item = usize>) { for b in bits { if b / 8 < out.len() { out[b / 8] |= 1 << (b % 8); } } }
 
@@ -515,7 +536,7 @@ pub fn ioctl(d: usize, req: u64, arg0: u32) -> Option<(Vec<u8>, i64)> {
         0x25 => { set_bits(&mut out, x.sw.iter().copied()); size as i64 }
         0x31 => { if d == KBD { set_bits(&mut out, LAMPS.into_iter()); } size as i64 }
         0x20..=0x3f => size as i64,      // other EVIOCGBIT: nothing
-        0x90 | 0x91 | 0xa0 | 0x03..=0x05 => 0, // EVIOCGRAB, EVIOCREVOKE, EVIOCSCLOCKID, EVIOCSREP, keycodes
+        0x91 | 0xa0 | 0x03..=0x05 => 0, // EVIOCREVOKE, EVIOCSCLOCKID, EVIOCSREP, keycodes
         0x40..=0x7f => { // EVIOCGABS
             if !x.abs.contains(&(nr - 0x40)) { return Some((out, -22)); }
             let Some(a) = absinfo(d, nr - 0x40) else { return Some((out, -22)) };

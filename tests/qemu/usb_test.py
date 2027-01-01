@@ -162,6 +162,8 @@ CASES = {
     "iphone": ("iphone", iphone, iphone_ok),
     "stick": ("stick", lambda t: X, ok(r"(?i)rtw")),
     "camera": ("camera", camera, ok("CAMERA-OK")),
+    "twokeys": ("twokeys", lambda t: PROGS, ok("BOTH-OK")),
+    "twokeys-usb": ("twokeys", lambda t: PROGS + X + "-device usb-kbd,bus=x.0 ", ok("BOTH-OK")),
     "inputdev": ("inputdev", lambda t: PROGS, ok("inputdev: all ok", "all ok\n[^F]*inputdev: all ok")),
     **{f"xpad{k}": ("xpad", lambda t, k=k: PROGS + X + f"-device usb-testxpad,kind={k} ", ok(r"FreeTNU Test Controller", "has shaken", *[f"xpad: told {m}" for m in SHAKEN[k]])) for k in range(3)},
     "touchpad": ("touchpad", pad(), pad_ok),

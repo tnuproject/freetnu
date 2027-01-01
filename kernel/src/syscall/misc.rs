@@ -378,6 +378,9 @@ fn adjtimex(at: u64) -> i64 {
     else if modes & 1 != 0 { step = long(&b, 8) / if nano { 1000 } else { 1 }; }
     if modes & 0x100 != 0 && modes & 0x8000 == 0 { step = long(&b, 72) * 1_000_000 + long(&b, 80) / if nano { 1000 } else { 1 }; }
     if step != 0 && modes != 0xa001 { crate::time::shift_us(step); }
+    // after a jump nobody knows how good the time is, until somebody says so (16 s is the most
+    // there is). By this chrony sees that the jump exists; its other way is not in its own filter
+    if modes & 0x100 != 0 && modes & 0x8000 == 0 { NTP[1].store(16_000_000, Ordering::Relaxed); NTP[2].store(16_000_000, Ordering::Relaxed); NTP[3].fetch_or(0x40, Ordering::Relaxed); }
     if modes & 0x8000 == 0 {
         // ppm with 16 bits of fraction, at most 500
         if modes & 2 != 0 { let f = long(&b, 16).clamp(-32_768_000, 32_768_000); NTP[0].store(f, Ordering::Relaxed); }
