@@ -67,6 +67,11 @@ NVIDIA's driver. Every option of Intel's `i915` driver can be given as
 marks on the screens of some laptops: `i915.enable_psr=1` lets the panel show the
 last picture by itself, `i915.enable_fbc=1` compresses the picture in memory.
 
+Two more are for other systems that start with this kernel: with `net=down`
+network cards wait until a program turns them on, as in Linux, and
+`parts=/a/directory` says where the kernel's own modules (`modules/` there) and
+firmware (`firmware/`) lie. `tools/parts.py` packs such a directory.
+
 ## Sound
 
 Intel HD Audio, in nearly every PC and laptop: loudspeakers, headphones,

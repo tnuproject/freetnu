@@ -108,6 +108,8 @@ jobs:
           if [ "${{ steps.ver.outputs.release }}" = "true" ]; then args="--require-signature"; fi
           python3 tools/mkota.py $args \
             --notes "FreeTNU ${{ steps.ver.outputs.version || github.sha }} — https://github.com/${{ github.repository }}/releases"
+          # the kernel for another system (astraOS), with its modules, firmware and licences
+          python3 tools/parts.py
 
       - name: Boot test (QEMU)
         run: |

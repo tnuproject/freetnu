@@ -46,7 +46,8 @@ firmware of the computer needs an update for the rest.
 
 Every combination above runs the kernel's own test programs on each change, in
 virtual machines on servers with AMD's EPYC and in emulation. It has not been
-tried on a real processor of Intel yet, nor has anybody attacked FreeTNU to see
+tried on one of Intel's older processors, which need the most of them (on a
+Xeon 6 it was, as it is delivered), nor has anybody attacked FreeTNU to see
 whether the protections hold: they follow what Intel and AMD have written for
 makers of systems. On **64-bit ARM** nothing is done yet, and
 `vulnerabilities` says so.

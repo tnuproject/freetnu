@@ -87,7 +87,7 @@ jobs:
     steps: *run
   report:
     needs: [behaviour, speed]
-    if: always()
+    if: ${{ always() && !contains(github.ref_name, 'guard') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

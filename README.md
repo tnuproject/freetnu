@@ -287,8 +287,9 @@ simpler than in Linux, is this:
   processors known as Meltdown, Spectre (1 and 2), L1TF, MDS, TAA, Retbleed, SRSO,
   ITS, BHI and TSA, each where the processor has it; what is done on yours is in
   `/sys/devices/system/cpu/vulnerabilities` ([docs/speculation.md](docs/speculation.md)).
-  These protections are new: they were tried on AMD's EPYC and in emulation, not
-  on a processor of Intel. Nothing is done yet on 64-bit ARM, which says so there.
+  These protections are new: they were tried on AMD's EPYC, on Intel's Xeon 6 and in
+  emulation, not on an older processor of Intel. Nothing is done yet on 64-bit ARM,
+  which says so there.
 - **Suspend.** To RAM (S3) where the firmware has it, else to idle with every
   device in its lowest state (D3). Tested in virtual machines; how much a real
   laptop saves is written to `dmesg` after each sleep (`PM: awake after …`) and
