@@ -274,26 +274,29 @@ impl Epoll {
 
     /// The same without the kernel lock (swift.rs): `put` hands over one event
     /// and says whether it could. None: it is not known what there is. The
-    /// files looked at go to `kept`, to be let go when nothing is locked.
+    /// files looked at go to `kept`, to be let go when nothing is locked. All
+    /// that is ready is told, or nothing is: a program may take it that what is
+    /// not among them was not ready (and nobody is told of it before that).
     pub fn take_now(&mut self, max: usize, kept: &mut Vec<FileRef>, mut put: impl FnMut(usize, u32, u64) -> bool) -> Option<usize> {
         // (only with the kernel lock can they be put aside)
         if self.vain >= 32 { self.vain = 0; return None; }
-        let (mut n, mut asked, mut sure, mut at, start) = (0, 0, true, self.last, self.last);
+        const MANY: usize = 32;
+        let (mut n, mut asked, mut sure, start) = (0, 0, true, self.last);
+        let mut found = [((0, 0), 0u16, (0u64, 0u64)); MANY];
         let mut one = |k: Key, i: &mut Item, vain: &mut u32, large: &mut usize| -> bool {
             if n >= max { return false; }
             if i.idle.still() { return true; }
             let Some(f) = i.file.upgrade() else { *large = 0; return true };
             kept.push(f);
             let f = &kept[kept.len() - 1];
-            let now = if i.exclusive() || asked >= 32 { None } else { file::poll_now(f) };
+            let now = if i.exclusive() || asked >= MANY { None } else { file::poll_now(f) };
             let Some((r, e)) = now else { sure = false; return false };
             asked += 1;
             let (r, e) = i.judge(f, r, || e);
             if r == 0 { *vain += 1; return true; }
             if !put(n, r as u32, i.data) { sure = false; return false; }
-            i.told(r, e);
+            found[n] = (k, r, e);
             n += 1;
-            at = k;
             true
         };
         if self.news() {
@@ -305,8 +308,10 @@ impl Epoll {
             self.vain += 1;
             'all: for side in sides(start) { for (k, i) in self.items.range_mut(side) { if !one(*k, i, &mut self.vain, &mut self.large) { break 'all; } } }
         }
-        self.last = at;
-        (sure || n > 0).then_some(n)
+        if !sure { return None; }
+        for (k, r, e) in &found[..n] { if let Some(i) = self.items.get_mut(k) { i.told(*r, *e); } }
+        if n > 0 { self.last = found[n - 1].0; }
+        Some(n)
     }
 }
 /// First those after the last one reported, then the others.
