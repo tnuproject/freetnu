@@ -491,6 +491,20 @@ fn device_groups() {
     let _ = fs::write(DONE, b"");
 }
 
+/// The packages of 0.8 are in another part of the same repository (glibc, where
+/// those for 0.7 are in "stable"). An update leaves the list of repositories
+/// alone, which may have others in it: only this word is exchanged.
+fn repositories() {
+    let dir = "/etc/tpkg/sources.list.d";
+    let mut all = vec![String::from("/etc/tpkg/sources.list")];
+    for e in fs::read_dir(dir).unwrap_or_default() { if e.name.ends_with(".list") { all.push(fs::join(dir, &e.name)); } }
+    for p in all {
+        let Ok(old) = fs::read_to_string(&p) else { continue };
+        let new: String = old.lines().map(|l| format!("{}\n", tnu::setup::repository(l).unwrap_or_else(|| l.to_string()))).collect();
+        if new.trim_end() != old.trim_end() && tnu::bootd::put(&p, new.as_bytes(), 0o644).is_err() { eprintln!("{}: {} could not be changed: \"stable\" has to be \"glibc\" there", me(), p); }
+    }
+}
+
 /// What a system installed by a version before 0.5.1 needs besides new files.
 /// The hook of every update runs this from the new system, because the program
 /// that applies the update is the old one.
@@ -498,6 +512,7 @@ fn migrate() -> i32 {
     if sys::geteuid() != 0 { eprintln!("{}: must be run as root", me()); return 1; }
     if live() { return 0; }
     device_groups();
+    repositories();
     // the old program wrote the live system's texts here: how to know it
     let file = |p: &str| fs::read_to_string(&format!("/{}", p)).ok();
     if !file("etc/issue").is_some_and(|t| t.contains("sysinstall")) { return 0; }

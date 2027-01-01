@@ -673,6 +673,15 @@ pub fn installed_form(path: &str, live: &str) -> Option<String> {
     })
 }
 
+/// A line of the list of repositories that names ours as it was before 0.8:
+/// what it is now.
+pub fn repository(l: &str) -> Option<String> {
+    let f: Vec<&str> = l.split_whitespace().collect();
+    if f.len() < 3 || f[0] != "repo" || f[2].trim_end_matches('/') != "https://github.com/tnuproject/universev2" { return None; }
+    let rest = match f.get(3) { Some(&"stable") => &f[4..], Some(s) if !s.starts_with('[') => return None, _ => &f[3..] };
+    Some(format!("repo {} {} glibc{}{}", f[1], f[2], if rest.is_empty() { "" } else { " " }, rest.join(" ")))
+}
+
 /// The list of shipped files (etc.sums) with the installed forms' checksums.
 pub fn installed_sums(sums: &str, live: impl Fn(&str) -> Option<String>) -> String {
     sums.lines().map(|l| match l.split_once("  ") {

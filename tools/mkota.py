@@ -128,10 +128,11 @@ def build_bundle(version, codename, notes, overlay=None):
                 if m.name.lstrip("./") in LAST: late.append((m, o.extractfile(m).read() if m.isreg() else None))
                 else: t.addfile(m, o.extractfile(m) if m.isreg() else None)
         late.sort(key=lambda x: LAST.index(x[0].name.lstrip("./")))
-        # (a system before 0.8 starts /sbin/bootd until its directories are one
-        # with those of /usr, which the new one sees to: also if the old program
+        # (a system before 0.8 has these elsewhere until its directories are one
+        # with those of /usr, and finds them there first: also if the old program
         # was stopped half way and the old kernel starts once more)
-        add_bytes("system/sbin/bootd", open(os.path.join(STAGE, "usr/bin/bootd"), "rb").read(), 0o755)
+        for p in ("sbin/bootd", "usr/sbin/tnu-update", "usr/sbin/tnusnap"):
+            add_bytes("system/" + p, open(os.path.join(STAGE, "usr/bin", os.path.basename(p)), "rb").read(), 0o755)
         for m, data in late: t.addfile(m, io.BytesIO(data) if data is not None else None)
         add_bytes("boot/freetnu", open(KERNEL, "rb").read(), 0o644)
         # No boot/initrd.tar: the recovery entry starts the system as it was

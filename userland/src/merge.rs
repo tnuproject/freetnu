@@ -73,9 +73,6 @@ impl Merge {
 /// What the packages had before the first directory moved, until all is done.
 const WERE: &str = "/var/tpkg/merging";
 
-/// Bring the directories together. Can stop anywhere and be done again: what
-/// belonged to a package is written down first, and the lists of the packages
-/// are changed last (until then the old names lead to the same files).
 /// The version of the running kernel. Most programs are told 100.8.0-freetnu,
 /// because some take a number below 2.6 for too old; or None.
 pub fn kernel() -> Option<String> {
@@ -86,6 +83,9 @@ pub fn kernel() -> Option<String> {
     Some(format!("{}.{}", a.parse::<u32>().ok()?.checked_sub(100)?, b))
 }
 
+/// Bring the directories together. Can stop anywhere and be done again: what
+/// belonged to a package is written down first, and the lists of the packages
+/// are changed last (until then the old names lead to the same files).
 pub fn run() -> bool {
     // (the kernel of 0.7 counts the names of a file wrong when they move: if
     // the update was stopped before the new one was written, it is finished first)
