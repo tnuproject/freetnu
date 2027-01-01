@@ -443,13 +443,15 @@ impl ShmObj {
         if off >= g.size { return Some(0); }
         let n = (len as u64).min(g.size - off) as usize;
         let mut done = 0;
-        let mut pages = g.frames.range(off / PAGE_SIZE..);
+        let mut pages = g.frames.range(off / PAGE_SIZE..).map(|(&i, &f)| (i, f)).peekable();
         while done < n {
             let pos = off + done as u64;
             let po = (pos % PAGE_SIZE) as usize;
-            let k = (PAGE_SIZE as usize - po).min(n - done);
-            let (&i, &f) = pages.next()?;
+            let mut k = (PAGE_SIZE as usize - po).min(n - done);
+            let (mut i, f) = pages.next()?;
             if i != pos / PAGE_SIZE { return None; }
+            // (pages that lie behind one another in memory go in one piece)
+            while done + k < n && pages.next_if_eq(&(i + 1, f + (po + k) as u64)).is_some() { i += 1; k += (PAGE_SIZE as usize).min(n - done - k); }
             if !crate::swift::give(to + done as u64, unsafe { phys_to_virt(f).add(po) }, k) { return None; }
             done += k;
         }
