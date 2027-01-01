@@ -386,6 +386,11 @@ and
 and
 .Pa /etc/bootd/disabled .
 Every other file of the base system is replaced, except as said above.
+In the list of repositories the update to 0.8 changes one word: our repository
+has the packages for it in
+.Dq glibc ,
+those for 0.7 stay in
+.Dq stable .
 The bundle of an edition also has the files that edition adds.
 .Ss Bundle format
 A bundle is a tar archive, as it is or compressed with
