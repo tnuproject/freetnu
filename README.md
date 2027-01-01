@@ -277,8 +277,10 @@ docs/          documentation and screenshots
 
 1.0 is the first version we call stable: what runs on it goes on running, and an
 update can be taken back. It is not all of Linux. Of the 1,500 programs of the
-Linux Test Project that pass on Linux, 96 % pass here, and what is not there, or
-simpler than in Linux, is this:
+Linux Test Project that pass on Linux 6.8, 96 % pass here. Side by side on the same
+machines it reaches 91 to 97 % of Linux' speed (mean of 51 measurements, none above
+100 %), half of it where threads and processes are started on many CPUs at once.
+What is not there, or simpler than in Linux, is this:
 
 - **One big kernel lock.** All CPUs run programs, but kernel code runs under
   one lock, so system-call-heavy workloads scale less well than on Linux.

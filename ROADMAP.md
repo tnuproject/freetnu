@@ -258,7 +258,7 @@ I2C of Snapdragon laptops, device trees, a desktop; phones after that.
   history of branches (BHI), addresses of programs masked (Spectre 1); told in
   `/sys/devices/system/cpu/vulnerabilities` ([docs/speculation.md](docs/speculation.md))
 - [x] Speed beside Linux, both with their protections and both without
-- [x] Squashfs, read only
+- [x] Squashfs, read only; `/dev/rtc`
 - [x] An end of a pipe waits awake for the other one
 
 ## After 1.0
