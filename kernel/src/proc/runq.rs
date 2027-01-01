@@ -73,12 +73,29 @@ pub fn mark_all() { FULL.store(true, Relaxed); MOVED.store(true, Relaxed); }
 /// waits for it.
 pub fn stamp(i: u16) -> bool {
     let i = i as usize & 1023;
-    STAMPS[i].fetch_add(1, SeqCst);
+    STAMPS[i].at.fetch_add(1, SeqCst);
     fence(SeqCst);
+    if STAMPS[i].watched.load(SeqCst) != 0 { let n = NEWS.0.fetch_add(1, SeqCst); LAST[n as usize % KEPT].store(n << 10 | i as u64, SeqCst); }
     if HAS[i / 64].load(SeqCst) >> (i % 64) & 1 == 0 { return false; }
     DIRTY[i / 64].fetch_or(1 << (i % 64), Relaxed);
     MOVED.store(true, SeqCst);
     true
+}
+/// The counters some epoll set watches, in the order they moved: the last
+/// `KEPT` of them, each with its number.
+const KEPT: usize = 256;
+#[repr(align(64))]
+struct Alone(AtomicU64);
+static NEWS: Alone = Alone(AtomicU64::new(KEPT as u64));
+static LAST: [AtomicU64; KEPT] = [const { AtomicU64::new(0) }; KEPT];
+/// From now on / no longer it is noted when counter `i` moves.
+pub fn watch(i: u16, on: bool) { let w = &STAMPS[i as usize & 1023].watched; if on { w.fetch_add(1, SeqCst); } else { w.fetch_sub(1, SeqCst); } }
+/// Where that stands.
+pub fn news() -> u64 { NEWS.0.load(SeqCst) }
+/// The ones that moved from there to there. False: not all are known any more.
+pub fn since(from: u64, to: u64, mut each: impl FnMut(u16)) -> bool {
+    if to - from > KEPT as u64 / 2 { return false; }
+    (from..to).all(|n| { let v = LAST[n as usize % KEPT].load(SeqCst); let ok = v >> 10 == n << 10 >> 10; if ok { each(v as u16 & 1023); } ok })
 }
 pub fn moved() { MOVED.store(true, Relaxed); }
 pub fn pending() -> bool { MOVED.load(Relaxed) }
@@ -235,7 +252,8 @@ impl Runq {
         let i = i as usize & 1023;
         let w = &mut self.waiters[i];
         if !w.contains(&pid) { w.push(pid); }
-        HAS[i / 64].fetch_or(1 << (i % 64), SeqCst);
+        // (only `refresh` takes it away, and that has this lock too)
+        if HAS[i / 64].load(SeqCst) >> (i % 64) & 1 == 0 { HAS[i / 64].fetch_or(1 << (i % 64), SeqCst); }
     }
     fn park(&mut self, p: &Process, b: &Block) -> Option<bool> {
         // (what its io_uring waits for is asked every time)

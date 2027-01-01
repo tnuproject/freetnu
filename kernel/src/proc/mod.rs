@@ -983,7 +983,12 @@ pub fn vfork_release(pid: u32) { let mut procs = PROCS.lock(); wake_vfork_locked
 ///    devices), every tick and every operation on one of them.
 static EVENTS: AtomicU64 = AtomicU64::new(1);
 static TICKS: AtomicU64 = AtomicU64::new(1);
-static STAMPS: [AtomicU32; 1024] = [const { AtomicU32::new(0) }; 1024];
+static STAMPS: [Count; 1024] = [const { Count { at: AtomicU32::new(0), watched: AtomicU32::new(0) } }; 1024];
+/// Where it stands, and how many epoll sets have idle files that hang on it
+/// (runq::watch).
+struct Count { at: AtomicU32, watched: AtomicU32 }
+/// How many there were.
+pub fn events() -> u64 { EVENTS.load(Ordering::SeqCst) }
 #[inline]
 pub fn event() { EVENTS.fetch_add(1, Ordering::Relaxed); runq::moved(); }
 /// The clock ticked (first CPU).
@@ -1007,7 +1012,7 @@ pub mod thing {
 /// `object` changed: who waits for it looks again.
 pub fn tell(object: u64) { stamp(stamp_of(object)); }
 /// A number that is another one after each `tell` (for edge-triggered epoll).
-pub fn told(object: u64) -> u64 { STAMPS[stamp_of(object) as usize & 1023].load(Ordering::Relaxed) as u64 }
+pub fn told(object: u64) -> u64 { STAMPS[stamp_of(object) as usize & 1023].at.load(Ordering::Relaxed) as u64 }
 
 /// A counter moved that tasks wait for (Block::Seq).
 pub fn bump(c: &'static AtomicU64) { c.fetch_add(1, Ordering::Relaxed); tell(c as *const _ as u64); }
@@ -1035,13 +1040,13 @@ pub struct Gate { pub on: Vec<u16>, pub timed: bool, /// a timer runs out (uptim
     pub until: u64, events: u64, ticks: u64, sum: u32, pub listed: runq::Listed }
 
 /// Where the counters `on` stand, and the one for all.
-pub fn stand(on: &[u16]) -> (u32, u64) { (on.iter().fold(0, |a, i| a.wrapping_add(STAMPS[*i as usize & 1023].load(Ordering::SeqCst))), EVENTS.load(Ordering::SeqCst)) }
+pub fn stand(on: &[u16]) -> (u32, u64) { (on.iter().fold(0, |a, i| a.wrapping_add(STAMPS[*i as usize & 1023].at.load(Ordering::SeqCst))), EVENTS.load(Ordering::SeqCst)) }
 
 impl Gate {
     pub fn forget(&mut self) { self.events = 0; }
     /// Something it depends on moved since then.
     fn moved(&self) -> bool { self.sum != self.sum() }
-    fn sum(&self) -> u32 { self.on.iter().fold(0, |a, i| a.wrapping_add(STAMPS[*i as usize & 1023].load(Ordering::Relaxed))) }
+    fn sum(&self) -> u32 { self.on.iter().fold(0, |a, i| a.wrapping_add(STAMPS[*i as usize & 1023].at.load(Ordering::Relaxed))) }
     /// Nothing moved since the last look (`events` 0: there was none).
     fn still(&self) -> bool {
         self.events == EVENTS.load(Ordering::Relaxed) && (!self.timed || self.ticks == TICKS.load(Ordering::Relaxed)) && self.sum == self.sum()

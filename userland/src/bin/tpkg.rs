@@ -450,8 +450,12 @@ fn remove_files_except(name: &str, verbose: bool, keep: &[String]) -> Result<usi
     let list = fs::read_to_string(&format!("{}/files", db)).map_err(|_| format!("package {} is not installed", name))?;
     let mut n = 0;
     let mut dirs = Vec::new();
+    let base = fs::exists("/var/tpkg/rebase") && rebase::manifest_origin(&db).starts_with("alpine/");
     for f in list.lines().rev() {
         if f.is_empty() || keep.iter().any(|k| k == f) { continue; }
+        // (what an old package has in /var stays where a new base comes in:
+        // snapshots do not hold it, and who goes back needs it)
+        if base && f.starts_with("/var/") { continue; }
         if fs::is_dir(f) && sys::lstat(f).map(|s| !s.is_link()).unwrap_or(false) { dirs.push(f.to_string()); continue; }
         // another package may have the same file
         let others = owned(|m| match m.get_mut(f) { Some(k) if *k > 1 => { *k -= 1; true } _ => { m.remove(f); false } });
@@ -462,7 +466,9 @@ fn remove_files_except(name: &str, verbose: bool, keep: &[String]) -> Result<usi
     }
     // a system from before base files were kept
     if sys::lstat("/bin/sh").is_err() { sys::symlink("tsh", "/bin/sh"); }
-    for d in dirs { let _ = fs::remove_all(&d); }
+    // (an application has its directory to itself; elsewhere one that stands in
+    // the place of a file or a link is somebody's own)
+    for d in dirs { if d.starts_with("/apps/") { let _ = fs::remove_all(&d); } }
     Ok(n)
 }
 
@@ -1091,7 +1097,7 @@ mod rebase {
     const SERVICES: [(&str, &str); 11] = [("apache2", "httpd"), ("smbd", "smb"), ("redis", "valkey"), ("crond", "cronie"), ("cupsd", "cups"), ("node-exporter", "prometheus-node-exporter"), ("php-fpm83", "php-fpm"), ("avahi", "avahi-daemon"), ("ftpd", "vsftpd"), ("docker-engine", "docker"), ("postgresql17", "postgresql")];
     fn done(name: &str) -> String { format!("{}/installed/{}/rebased", STATE, name) }
     fn far(percent: usize) { let _ = fs::write("/proc/sys/kernel/splash", format!("{}", percent).as_bytes()); }
-    fn manifest_origin(db: &str) -> String { parse_stanzas(&fs::read_to_string(&format!("{}/manifest", db)).unwrap_or_default()).into_iter().next().map(|p| p.origin).unwrap_or_default() }
+    pub fn manifest_origin(db: &str) -> String { parse_stanzas(&fs::read_to_string(&format!("{}/manifest", db)).unwrap_or_default()).into_iter().next().map(|p| p.origin).unwrap_or_default() }
 }
 
 /// tpkg mirror [DIR]: copy the whole universe repository (signed index and

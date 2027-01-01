@@ -244,6 +244,11 @@ I2C of Snapdragon laptops, device trees, a desktop; phones after that.
 The goal of 1.0: a kernel comparable to FreeBSD, a real alternative to
 Linux, that runs Steam games through ProtonTNU (a fork of Proton-GE).
 
+- **Before 1.0**: protection against the faults of processors that Linux works
+  around: page tables of its own for the kernel where the processor has Meltdown,
+  and what each one needs against Spectre, MDS, Retbleed and the like; told in
+  `/sys/devices/system/cpu/vulnerabilities`. Until then the speed of both
+  kernels is only compared with Linux's protections off.
 - Next: runtime PM for idle PCI devices; ext4 64bit/metadata_csum write
   support; virtual network interfaces.
 - **0.5.2**: Steam client; **ProtonTNU** (a fork of Proton-GE).

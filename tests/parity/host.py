@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Run the tests of tests/parity on FreeTNU or on Linux, in QEMU.
 
-    host.py freetnu|linux DISK OUT [--iso ISO] [--kernel VMLINUZ --initrd I] [--shard K/N] [--only REGEX] [--bench] [--smp 4] [--mem 4G]
+    host.py freetnu|linux|linux-bare DISK OUT [--iso ISO] [--kernel VMLINUZ --initrd I] [--shard K/N] [--only REGEX] [--bench] [--smp 4] [--mem 4G]
+
+`linux-bare` (only for --bench) is Linux with mitigations=off: FreeTNU has no
+protection against speculative attacks, and what those cost Linux is no merit
+of FreeTNU. Its results are the ones to compare with.
 
 A test that stops the system is counted as "crash" (the console is kept), and the
 rest goes on after a new start. The disk is never changed (snapshot).
@@ -19,8 +23,8 @@ class VM:
     def __init__(s):
         c = [os.environ.get('QEMU', 'qemu-system-x86_64'), '-M', 'q35', *kvm, '-m', o.mem, '-smp', o.smp, '-display', 'none', '-no-reboot', '-serial', f'tcp:127.0.0.1:{o.port},server=on,wait=on',
              '-drive', f'file={o.disk},format=raw,if=none,id=d,snapshot=on,cache=unsafe,aio=threads', '-device', 'virtio-blk-pci,drive=d', '-netdev', 'user,id=n', '-device', 'virtio-net-pci,netdev=n']
-        if o.system == 'linux':
-            c += ['-kernel', o.kernel, '-append', 'root=/dev/vda rw console=ttyS0 init=/parity/linux-init mitigations=auto panic=5 quiet']
+        if o.system != 'freetnu':
+            c += ['-kernel', o.kernel, '-append', f'root=/dev/vda rw console=ttyS0 init=/parity/linux-init mitigations={"off" if o.system == "linux-bare" else "auto"} panic=5 quiet']
             if o.initrd: c += ['-initrd', o.initrd]
         else: c += ['-cdrom', o.iso, '-boot', 'd']
         s.q = subprocess.Popen(c, stdin=subprocess.DEVNULL); s.buf = b''
@@ -49,7 +53,7 @@ class VM:
 def start():
     for _ in range(3):
         v = VM(); v.t0 = time.time()
-        if o.system == 'linux':
+        if o.system != 'freetnu':
             if v.wait('LINUX-READY') and v.wait('#'): v.send('mkdir -p /root; cd /'); return v
         elif v.wait('login:'):
             v.send('root')
@@ -67,7 +71,12 @@ def start():
     sys.exit('the system does not start')
 
 if o.bench:
-    v = start(); v.send('bash /parity/bench.sh'); r = {}
+    v = start(); r = {}
+    cpu = {l.split(':')[0].strip(): l.split(':', 1)[1].strip() for l in open('/proc/cpuinfo') if ':' in l} if os.path.exists('/proc/cpuinfo') else {}
+    about = {'cpu': cpu.get('model name', '?'), 'bugs': cpu.get('bugs', ''), 'kvm': kvm[0] == '-enable-kvm'}
+    if o.system != 'freetnu':
+        v.send('grep -H . /sys/devices/system/cpu/vulnerabilities/*; echo @"V"'); v.wait('\n@V', 30)
+    json.dump(about, open(f'{o.out}/about-{o.system}.json', 'w'), indent=1); v.send('bash /parity/bench.sh')
     while time.time() < t_end and v.more():
         for m in re.finditer(rb'@B (\S+) ([\d.]+) (\S+)\r?\n', v.buf): r[m[1].decode()] = [float(m[2]), m[3].decode()]
         if b'@END' in v.buf: break

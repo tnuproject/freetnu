@@ -279,6 +279,12 @@ are still simpler than Linux's:
 - **One big kernel lock.** All CPUs run programs, but kernel code runs under
   one lock, so system-call-heavy workloads scale less well than on Linux.
   The contents of files are read from disks and written to them without it.
+- **No protection against speculative attacks.** Linux works around the faults of
+  processors known as Meltdown, Spectre, MDS, Retbleed and others; FreeTNU does
+  not yet. On a processor that has them, a program may be able to read memory that
+  is not its own: do not run programs or virtual machines of people you do not
+  trust beside secrets. It also makes system calls look fast: compare speeds only
+  with a Linux started with `mitigations=off`.
 - **Suspend.** To RAM (S3) where the firmware has it, else to idle with every
   device in its lowest state (D3). Tested in virtual machines; how much a real
   laptop saves is written to `dmesg` after each sleep (`PM: awake after …`) and

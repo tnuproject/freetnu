@@ -63,7 +63,7 @@ jobs:
           H="python3 tests/parity/host.py"; L="--kernel disk/vmlinuz"; F="--iso new.iso"
           if [ -n "$SHARD" ]; then
             $H linux disk/disk.img out $L --shard "$SHARD/10" --smp 2 --mem 3G --port 4700 > out-l.txt 2>&1 & $H freetnu disk/disk.img out $F --shard "$SHARD/10" --smp 2 --mem 3G --port 4710 > out-f.txt 2>&1 & wait; cat out-l.txt out-f.txt
-          else for i in 1 2; do $H linux disk/disk.img out/$i $L --bench --minutes 8; $H freetnu disk/disk.img out/$i $F --bench --minutes 15; done; fi
+          else for i in 1 2; do $H linux disk/disk.img out/$i $L --bench --minutes 8; $H linux-bare disk/disk.img out/$i $L --bench --minutes 8; $H freetnu disk/disk.img out/$i $F --bench --minutes 15; done; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "out-${{ matrix.shard || 'speed' }}", path: out, retention-days: 14 }
