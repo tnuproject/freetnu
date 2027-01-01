@@ -665,6 +665,11 @@ fn write_file(f: &FileRef, data: &[u8]) -> Io {
     let flags = of.flags;
     let cur = of.offset as usize;
     let (io, newoff) = match &of.kind {
+        FileKind::Snapshot(_) | FileKind::Node(_) if of.path.ends_with("/uevent") && of.path.starts_with("/sys/") => {
+            let p = of.path.clone();
+            drop(of);
+            return Io::Done(crate::net::uevent_asked(&p, data));
+        }
         FileKind::Snapshot(_) => match &of.map { Some(m) => (Io::Done(m.write(of.offset, data)), None), None => (Io::Done(-9), None) },
         FileKind::PipeRead(_) | FileKind::Pages(_) | FileKind::Epoll(_) | FileKind::SignalFd(_) | FileKind::Inotify(_) => (Io::Done(-9), None),
         FileKind::TimerFd(_) => (Io::Done(-22), None),

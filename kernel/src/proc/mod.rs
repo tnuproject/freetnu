@@ -509,9 +509,25 @@ pub fn helper(path: &str, args: &[&str], input: Option<crate::fs::file::FileRef>
 
 fn start(path: &str, args: &[&str], input: Option<crate::fs::file::FileRef>) -> Result<u32, i64> {
     let read = |p: &str| crate::fs::vfs::lookup(p, true).map_err(|_| -2i64).and_then(|n| elf::Prog::of(&n, p));
-    let data = read(path)?;
+    let (name, mut path) = (path, String::from(path));
+    let mut argv: Vec<String> = args.iter().map(|s| String::from(*s)).collect();
+    let mut data = read(&path)?;
+    // (a script: a first system is often one)
+    for depth in 0.. {
+        let Some((interp, word)) = data.head.strip_prefix(b"#!").map(|l| {
+            let l = l.split(|&c| c == b'\n').next().unwrap_or(l); let l = core::str::from_utf8(&l[..l.len().min(254)]).unwrap_or("").trim();
+            let (i, w) = l.split_once([' ', '\t']).unwrap_or((l, "")); (String::from(i), String::from(w.trim()))
+        }) else { break };
+        if interp.is_empty() { return Err(-8); }
+        if depth == 4 { return Err(-40); }
+        let rest = argv.iter().skip(1).cloned().collect::<Vec<_>>();
+        argv = vec![interp.clone()];
+        if !word.is_empty() { argv.push(word); }
+        argv.push(core::mem::replace(&mut path, interp)); argv.extend(rest);
+        data = read(&path)?;
+    }
+    let path = path.as_str();
     let space = AddressSpace::new().ok_or(-12i64)?;
-    let argv: Vec<String> = args.iter().map(|s| String::from(*s)).collect();
     let envp = vec![String::from("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin"), String::from("HOME=/root"), String::from("TERM=linux")];
     let cr = elf::Creds { uid: 0, euid: 0, gid: 0, egid: 0, secure: false };
     let img = elf::load(&space, &data, &argv, &envp, path, &cr, &read)?;
@@ -520,7 +536,7 @@ fn start(path: &str, args: &[&str], input: Option<crate::fs::file::FileRef>) -> 
     let tf = TrapFrame::user(img.entry, img.rsp, img.compat);
     let frame = push_frame(&mut kstack, &tf);
     let con = crate::fs::file::console();
-    let mut p = blank(pid, path.rsplit('/').next().unwrap_or(path), kstack, frame);
+    let mut p = blank(pid, name.rsplit('/').next().unwrap_or(name), kstack, frame);
     p.space = Some(Arc::new(space));
     if input.is_some() { p.autoreap = true; p.exit_signal = 0; }
     p.files = Arc::new(Mutex::new(Files { fds: vec![Some(input.unwrap_or_else(|| con.clone())), Some(con.clone()), Some(con)], cloexec: vec![false; 3] }));

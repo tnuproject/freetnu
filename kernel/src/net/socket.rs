@@ -664,11 +664,16 @@ pub fn recv_n(s: &SocketRef, f: &FileRef, buf: &mut [u8], len: usize, flags: u32
             }
             Domain::Netlink => {
                 let Some(msg) = (if peek { so.nl_reply.front().cloned() } else { so.nl_reply.pop_front() }) else { return Err(EAGAIN) };
+                let mut from = alloc::vec![0u8; 12]; from[0] = 16;
+                let (mut msg, mut cred) = (&msg[..], (0, 0, 0));
+                if so.proto == super::netlink::KOBJECT_UEVENT {
+                    let (by, m) = super::netlink::sent_by(msg);
+                    from[4..8].copy_from_slice(&by.port.to_le_bytes()); from[8..12].copy_from_slice(&by.group.to_le_bytes());
+                    msg = m; cred = (by.cred.0 as _, by.cred.1 as _, by.cred.2 as _);
+                }
                 let k = msg.len().min(buf.len());
                 buf[..k].copy_from_slice(&msg[..k]);
-                let mut from = alloc::vec![0u8; 12]; from[0] = 16;
-                if so.proto == super::netlink::KOBJECT_UEVENT { from[8..12].copy_from_slice(&super::netlink::uevent_group(&msg).to_le_bytes()); }
-                return Ok(RecvResult { n: if flags & MSG_TRUNC != 0 { msg.len() as i64 } else { k as i64 }, from: Some(from), fds: Vec::new(), truncated: k < msg.len(), pktinfo: None, hops: None, cred: so.passcred.then_some((0, 0, 0)), more: Vec::new() });
+                return Ok(RecvResult { n: if flags & MSG_TRUNC != 0 { msg.len() as i64 } else { k as i64 }, from: Some(from), fds: Vec::new(), truncated: k < msg.len(), pktinfo: None, hops: None, cred: so.passcred.then_some(cred), more: Vec::new() });
             }
             _ => {}
         }
@@ -767,7 +772,7 @@ pub fn send(s: &SocketRef, f: &FileRef, data: &[u8], to: Option<&[u8]>, flags: u
                 for d in l { sum += packet_send(n, s.id, &d, to)?; }
                 return Ok(sum);
             }
-            Domain::Netlink => return super::netlink_request(n, s.id, data, admin, &named, (cred.0 as u32, &who)),
+            Domain::Netlink => return super::netlink_request(n, s.id, data, admin, &named, (cred.0 as u32, &who), to, (cred.0 as u32, cred.1 as u32, cred.2 as u32)),
             _ => {}
         }
         if so.shut_wr { return Err(tcp::EPIPE); }

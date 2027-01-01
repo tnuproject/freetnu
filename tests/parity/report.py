@@ -29,7 +29,7 @@ if bare or asis:
     says = lambda k: {x.split(':', 1)[0]: x.split(':', 1)[1].strip() for x in A.get(k, {}).get('says', [])}; theirs, ours = says('linux'), says('freetnu')
     idle = lambda t: t is None or t in ('Vulnerable', 'Vulnerable: No microcode')
     gaps = [k for k, t in theirs.items() if not idle(t) and idle(ours.get(k))]
-    if theirs: o += ['What they say of it (Linux / FreeTNU): ' + '; '.join(f'{k}: {t} / {ours.get(k, "?")}' for k, t in sorted(theirs.items())), '']
+    if theirs: o += ['What they say of it (Linux / FreeTNU): ' + '; '.join(f'{k}: {t} / {ours.get(k, "Not affected" if ours else "?")}' for k, t in sorted(theirs.items())), '']
     if gaps: o += ['That second figure flatters FreeTNU: on this processor Linux does something against these and FreeTNU does not: ' + ', '.join(gaps) + '.', '']
     o += ['Rows with a star are not in these figures: FreeTNU does not go to the disk for them, as Linux does.', '']
     pc = lambda q: f'{100 * q:.0f} %' if q else '-'

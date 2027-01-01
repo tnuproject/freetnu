@@ -96,7 +96,8 @@ impl Facts {
     }
     fn registers(&self) -> bool { self.intel && self.family == 6 && !self.cap(27) && (self.cap(28) || matches!(self.model, 0x5C | 0x5F | 0x7A | 0x86 | 0x96 | 0x9C | 0x97 | 0x9A | 0xB7 | 0xBA | 0xBF | 0xBE)) }
     /// Of AMD's, the third and fourth Zen: what a load or store had in hand.
-    fn tsa(&self) -> bool { self.amd && self.family == 0x19 && self.c821 & 6 != 6 }
+    // (a virtual machine may go on to one of the affected processors)
+    fn tsa(&self) -> bool { self.amd && (self.family == 0x19 || self.guest && matches!(self.family, 0x17..=0x1A)) && self.c821 & 6 != 6 }
     fn enhanced(&self) -> bool { self.intel && self.cap(1) && self.d7 & 1 << 26 != 0 }
     fn automatic(&self) -> bool { self.a821 & 1 << 8 != 0 }
     /// Returns go by the branch predictor too when the stack for them is empty.
@@ -105,7 +106,7 @@ impl Facts {
             || self.amd && matches!(self.family, 0x15..=0x18) && self.b88 & 1 << 29 == 0
     }
     fn history(&self) -> bool { self.intel && self.family == 6 && !self.plain() && !self.small() && !self.cap(20) && (self.enhanced() || self.d72 & 1 << 4 != 0) }
-    fn rstack(&self) -> bool { self.amd && matches!(self.family, 0x17..=0x1A) && self.a821 & 1 << 29 == 0 && self.family != 0x1A }
+    fn rstack(&self) -> bool { self.amd && matches!(self.family, 0x17..=0x1A) && self.a821 & 1 << 29 == 0 }
     fn bypass(&self) -> bool { !self.plain() && !self.old_small() && !self.cap(4) && self.b88 & 1 << 26 == 0 && (self.intel || self.amd || self.zhaoxin) }
     fn can_bypass(&self) -> bool { self.d7 & 1 << 31 != 0 || self.b88 & 1 << 24 != 0 }
     fn can_ibpb(&self) -> bool { self.d7 & 1 << 26 != 0 || self.b88 & 1 << 12 != 0 }
@@ -144,7 +145,7 @@ pub fn init() {
         Some("plain") => Back::Plain, Some("upper") => Back::Upper, Some("inside") => Back::Inside, Some("alias") => Back::Alias,
         _ if f.off || f.branch == Branch::Open || f.plain() => Back::Plain,
         _ if f.target() => Back::Upper,
-        _ if f.amd && matches!(f.family, 0x17 | 0x18) && (f.retbleed() || f.rstack()) => Back::Inside,
+        _ if f.amd && matches!(f.family, 0x17 | 0x18 | 0x1A) && (f.retbleed() || f.rstack()) => Back::Inside,
         _ if f.amd && f.family == 0x19 && f.rstack() => Back::Alias,
         _ => Back::Plain,
     };

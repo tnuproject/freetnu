@@ -105,7 +105,8 @@ pub fn dynamic(name: &str, space: u64) -> Option<alloc::sync::Arc<Node>> {
     };
     let p = procs.get(&pid).filter(|p| ns::visible(&me, p))?;
     let view = procs.get(&current_pid()).and_then(|c| c.view.clone());
-    let show = |path: &str, at: Option<&super::mount::Pos>| super::mount::show_path(path, at, view.as_deref());
+    // (a program on a volume that has been taken away is still at its place there)
+    let show = |path: &str, at: Option<&super::mount::Pos>| { let s = super::mount::show_path(path, at, view.as_deref()); s.strip_prefix("(unreachable)").map(String::from).unwrap_or(s) };
     // of a task that changed its ids, only root may look at more
     let (uid, gid) = if p.dumpable == 0 && procs.get(&current_pid()).is_some_and(|c| c.tgid != p.tgid) { crate::proc::cred::owner_of_hidden(p) } else { (p.uid, p.gid) };
     let dead = matches!(p.state, crate::proc::State::Zombie(_));

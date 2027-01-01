@@ -279,6 +279,76 @@ pub fn uevent(action: &str, path: &str, subsystem: &str, props: &str) {
     let mut q = UEVENTS.lock();
     if q.len() < QUEUE_MAX { q.push((alloc::format!("{}@{}\0", action, dev), b.into_bytes())); }
 }
+/// Somebody writes an action into the uevent file of a device, `udevadm trigger`
+/// say: the message goes out once more. After the action there may be a UUID
+/// and words KEY=VALUE.
+pub fn asked(path: &str, text: &[u8]) -> i64 {
+    use crate::fs::vfs::{self, Kind};
+    let Ok(t) = core::str::from_utf8(text) else { return EINVAL };
+    let mut w = t.trim_matches(|c: char| c.is_whitespace() || c == '\0').split_whitespace();
+    let Some(action) = w.next().filter(|a| ["add", "remove", "change", "move", "online", "offline", "bind", "unbind"].contains(a)) else { return EINVAL };
+    // (the directory itself, not one of the links that lead there)
+    let mut dir = String::new();
+    let mut left: Vec<String> = path.trim_end_matches("/uevent").split('/').rev().filter(|c| !c.is_empty()).map(String::from).collect();
+    let mut hops = 0;
+    let link = |p: &str| vfs::lookup(p, false).ok().and_then(|n| match &n.inner.lock().kind { Kind::Symlink(t) => Some(t.clone()), _ => None });
+    while let Some(c) = left.pop() {
+        match c.as_str() { "." => continue, ".." => { dir.truncate(dir.rfind('/').unwrap_or(0)); continue; } _ => {} }
+        let p = alloc::format!("{}/{}", dir, c);
+        match link(&p) {
+            Some(t) if hops < 40 => { hops += 1; if t.starts_with('/') { dir.clear(); } left.extend(t.split('/').rev().filter(|c| !c.is_empty()).map(String::from)); }
+            _ => dir = p,
+        }
+    }
+    let is = |p: &str| dir.strip_prefix(p).is_some_and(|r| !r.contains('/'));
+    let sub = match link(&alloc::format!("{}/subsystem", dir)) {
+        Some(t) => String::from(t.rsplit('/').next().unwrap_or("")),
+        None if is("/sys/module/") => String::from("module"),
+        None if is("/sys/bus/") => String::from("bus"),
+        None if dir.starts_with("/sys/bus/") && dir.contains("/drivers/") => String::from("drivers"),
+        // (nobody is told of what belongs nowhere)
+        None => return text.len() as i64,
+    };
+    let mut props = vfs::read_file(path).map(|d| String::from_utf8_lossy(&d).into_owned()).unwrap_or_default();
+    if !props.is_empty() && !props.ends_with('\n') { props.push('\n'); }
+    props.push_str(&alloc::format!("SYNTH_UUID={}\n", w.next().unwrap_or("0")));
+    for a in w.filter(|a| a.contains('=')) { props.push_str(&alloc::format!("SYNTH_ARG_{}\n", a)); }
+    uevent(action, &dir, &sub, &props);
+    text.len() as i64
+}
+
+/// What a program sends to others here: the real udevd passes the messages on
+/// when its rules have run, and hands them to its workers. `to` is a sockaddr_nl.
+/// The sender goes along before the message (MARK, its port, the group, its
+/// process, user and group).
+const MARK: &[u8; 4] = b"\xff\xffPG";
+pub struct Sender { pub port: u32, pub group: u32, pub cred: (u32, u32, u32) }
+/// There is a udevd: the kernel does not play its part any more.
+static UDEVD: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+fn pass_on(n: &mut NetState, id: usize, data: &[u8], to: Option<&[u8]>, admin: bool, cred: (u32, u32, u32)) -> Result<i64, i64> {
+    let Some((port, groups)) = to.filter(|a| a.len() >= 12).map(|a| (get32(a, 4), get32(a, 8))) else { return Ok(data.len() as i64) };
+    if groups != 0 && !admin { return Err(EPERM); }
+    if groups & 2 != 0 && data.starts_with(b"libudev\0") { UDEVD.store(true, core::sync::atomic::Ordering::Relaxed); }
+    let mine = autobind(n, id);
+    let make = |group: u32| { let mut m = Vec::with_capacity(data.len() + 24); m.extend_from_slice(MARK); for v in [mine, group, cred.0, cred.1, cred.2] { m.extend_from_slice(&v.to_le_bytes()); } m.extend_from_slice(data); m };
+    let mut there = port == 0;
+    for (k, s) in n.sockets.iter_mut().filter(|(_, s)| s.domain == super::socket::Domain::Netlink && s.proto == KOBJECT_UEVENT) {
+        let one = port != 0 && s.nl_port == port;
+        there |= one;
+        let group = groups & s.nl_groups as u32;
+        if !one && (group == 0 || *k == id) || s.nl_reply.len() >= QUEUE_MAX { continue; }
+        s.nl_reply.push_back(make(if one { 0 } else { 1 << group.trailing_zeros() }));
+    }
+    if there { Ok(data.len() as i64) } else { Err(-111) }
+}
+
+/// A message and who it is from.
+pub fn sent_by(m: &[u8]) -> (Sender, &[u8]) {
+    if m.len() >= 24 && m.starts_with(MARK) { return (Sender { port: get32(m, 4), group: get32(m, 8), cred: (get32(m, 12), get32(m, 16), get32(m, 20)) }, &m[24..]); }
+    (Sender { port: 0, group: uevent_group(m), cred: (0, 0, 0) }, m)
+}
+
 pub fn uevents_waiting() -> bool { UEVENTS.try_lock().is_some_and(|q| !q.is_empty()) }
 pub fn seqnum() -> u64 { SEQNUM.load(core::sync::atomic::Ordering::Relaxed) }
 
@@ -290,7 +360,7 @@ pub fn send_uevents(n: &mut NetState) -> bool {
         for (head, props) in &all {
             if s.nl_reply.len() >= QUEUE_MAX { break; }
             if s.nl_groups & 5 != 0 { let mut m = Vec::from(head.as_bytes()); m.extend_from_slice(props); s.nl_reply.push_back(m); }
-            if s.nl_groups & 2 != 0 {
+            if s.nl_groups & 2 != 0 && !UDEVD.load(core::sync::atomic::Ordering::Relaxed) {
                 // struct udev_monitor_netlink_header; the hashes are for packet
                 // filters, which nobody runs here: libudev looks again itself
                 let mut m = Vec::from(&b"libudev\0"[..]);
@@ -325,7 +395,8 @@ pub const GENERIC: u32 = 16;
 /// What nftables, iptables and conntrack use.
 pub const NETFILTER: u32 = 12;
 
-pub fn request(n: &mut NetState, id: usize, data: &[u8], admin: bool, to: &Named, who: (u32, &str)) -> Result<i64, i64> {
+pub fn request(n: &mut NetState, id: usize, data: &[u8], admin: bool, to: &Named, who: (u32, &str), dst: Option<&[u8]>, cred: (u32, u32, u32)) -> Result<i64, i64> {
+    if n.sockets.get(&id).is_some_and(|s| s.proto == KOBJECT_UEVENT) { return pass_on(n, id, data, dst, admin, cred); }
     if data.len() < 16 { return Err(EINVAL); }
     let pid = autobind(n, id);
     let proto = n.sockets.get(&id).map_or(0, |s| s.proto);

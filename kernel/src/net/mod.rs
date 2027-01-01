@@ -47,7 +47,7 @@ use alloc::vec::Vec;
 use spin::Mutex;
 
 pub use addr::{IpAddr, SockAddr};
-pub use netlink::{request as netlink_request, uevent};
+pub use netlink::{asked as uevent_asked, request as netlink_request, uevent};
 
 pub struct NetState {
     pub ifs: Vec<iface::Ifnet>,
