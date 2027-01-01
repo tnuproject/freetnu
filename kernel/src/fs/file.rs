@@ -58,8 +58,12 @@ pub struct Pipe {
     /// after it was full (edge-triggered epoll).
     pub came: u64,
     pub room: u64,
+    /// When the reader and the writer were last here (time stamp counter), and
+    /// how often it was worth it to wait for the other one awake (swift::linger).
+    pub last: [u64; 2],
+    pub pace: i8,
 }
-impl Pipe { pub fn new() -> Pipe { Pipe { buf: super::ring::Ring::new(), readers: 0, writers: 0, opened: [0; 2], own: (0, 0, 0o600), cap: PIPE_CAP, came: 0, room: 0 } }
+impl Pipe { pub fn new() -> Pipe { Pipe { buf: super::ring::Ring::new(), readers: 0, writers: 0, opened: [0; 2], own: (0, 0, 0o600), cap: PIPE_CAP, came: 0, room: 0, last: [0; 2], pace: 2 } }
     /// Is there room for a page: what poll() calls ready for writing?
     pub fn roomy(&self) -> bool { self.cap.saturating_sub(self.buf.len()) >= PIPE_BUF.min(self.cap) }
 }

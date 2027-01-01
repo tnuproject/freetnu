@@ -441,6 +441,8 @@ fn read(q: &Quick, fd: u64, to: u64, len: u64) -> Option<End> {
         FileKind::PipeRead(p) => {
             if len == 0 { return Some(Done(0)); }
             let mut pp = grab(p)?;
+            if pp.buf.is_empty() && pp.writers != 0 && g.flags & file::O_NONBLOCK == 0 { pp = linger(p, pp, 1, |p| !p.buf.is_empty())?; }
+            pp.last[0] = cpu::rdtsc();
             if pp.buf.is_empty() {
                 if pp.writers == 0 { (0, Done(0)) } else if g.flags & file::O_NONBLOCK != 0 { (-11, Done(-11)) } else { return None }
             } else {
@@ -508,6 +510,28 @@ fn read_node(n: &Node, at: u64, to: u64, len: u64, flags: u32, mount: u32) -> Op
     Some((r, true))
 }
 
+/// The other end of a pipe is at work on another processor, and will have done
+/// its part in less time than it takes to go to sleep and to be woken: this one
+/// waits for it awake, for twenty microseconds at most, if nothing else wants to
+/// run here. Where that was in vain a few times it is not tried any more, but
+/// now and then.
+fn linger<'a>(p: &'a file::PipeRef, mut g: spin::MutexGuard<'a, file::Pipe>, other: usize, there: impl Fn(&file::Pipe) -> bool) -> Option<spin::MutexGuard<'a, file::Pipe>> {
+    let t0 = cpu::rdtsc();
+    let us = crate::arch::pit::tsc_khz() / 1000;
+    if t0.wrapping_sub(g.last[other]) > 40 * us || proc::runq::pending() || smp::count() < 2 { return Some(g); }
+    if g.pace <= 0 { g.pace -= 1; if g.pace > -32 { return Some(g); } g.pace = 1; }
+    loop {
+        drop(g);
+        for _ in 0..8 { core::hint::spin_loop(); }
+        smp::serve();
+        // (somebody is to run here, or the time is up: to sleep after all)
+        let late = cpu::rdtsc().wrapping_sub(t0) > 20 * us || proc::runq::pending();
+        g = grab(p)?;
+        if there(&g) { g.pace = (g.pace + 1).min(4); return Some(g); }
+        if late || g.readers == 0 || g.writers == 0 { g.pace -= 1; return Some(g); }
+    }
+}
+
 fn write(q: &Quick, fd: u64, from: u64, len: u64) -> Option<End> {
     if len > MOST { return None; }
     let f = file(q, fd)?;
@@ -524,6 +548,8 @@ fn write(q: &Quick, fd: u64, from: u64, len: u64) -> Option<End> {
             let mut pp = grab(p)?;
             // (SIGPIPE; to wait for room)
             if pp.readers == 0 || len == 0 { return None; }
+            if pp.cap <= pp.buf.len() && g.flags & file::O_NONBLOCK == 0 { pp = linger(p, pp, 0, |p| p.cap > p.buf.len())?; }
+            pp.last[1] = cpu::rdtsc();
             let space = pp.cap.saturating_sub(pp.buf.len());
             let quick = g.flags & file::O_NONBLOCK != 0;
             let n = if quick { space.min(len as usize) } else { len as usize };
