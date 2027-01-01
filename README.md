@@ -213,6 +213,7 @@ sudo mount -t vfat -o uid=1000 /dev/sdb1 /mnt   # manual mount (FAT read-write, 
 | `careful=0` | Start the ordinary way although the last start stopped early (it would leave out the graphics driver, sound and deep power saving, or more) |
 | `snd=off`, `nobsd` | No sound; none of the drivers from OpenBSD (most network cards, RAID) |
 | `root=PARTUUID=…` | Mount a specific installed root filesystem |
+| `mitigations=off` | No protections against speculative attacks ([docs/speculation.md](docs/speculation.md)) |
 
 ## Documentation
 
@@ -227,6 +228,7 @@ sudo mount -t vfat -o uid=1000 /dev/sdb1 /mnt   # manual mount (FAT read-write, 
 - [X11](docs/x11.md): Xorg on the framebuffer
 - [Root filesystem](docs/rootfs.md): the on-disk ext3/ext4 root, journaling, page cache, xattrs/ACLs, crash safety
 - [OTA updates and releases](docs/ota.md): bundles, signing, the release workflow
+- [Speculative attacks](docs/speculation.md): Meltdown, Spectre and the like, what is done on your processor
 - [Mail](docs/mail.md): local delivery, SMTP and IMAP
 - [64-bit ARM](docs/arm64.md): virtual machines on a Mac, which computers, what is missing
 - [Virtual machines](docs/virtual-machines.md): VirtIO devices, a QEMU/libvirt machine without emulated hardware, limits
@@ -273,18 +275,20 @@ docs/          documentation and screenshots
 
 ## Status and known limitations
 
-FreeTNU is a young system. Its desktop runs real KDE software, but some parts
-are still simpler than Linux's:
+1.0 is the first version we call stable: what runs on it goes on running, and an
+update can be taken back. It is not all of Linux. Of the 1,500 programs of the
+Linux Test Project that pass on Linux, 96 % pass here, and what is not there, or
+simpler than in Linux, is this:
 
 - **One big kernel lock.** All CPUs run programs, but kernel code runs under
   one lock, so system-call-heavy workloads scale less well than on Linux.
   The contents of files are read from disks and written to them without it.
-- **No protection against speculative attacks.** Linux works around the faults of
-  processors known as Meltdown, Spectre, MDS, Retbleed and others; FreeTNU does
-  not yet. On a processor that has them, a program may be able to read memory that
-  is not its own: do not run programs or virtual machines of people you do not
-  trust beside secrets. It also makes system calls look fast: compare speeds only
-  with a Linux started with `mitigations=off`.
+- **Speculative attacks.** On x86-64 the kernel works around the faults of
+  processors known as Meltdown, Spectre (1 and 2), L1TF, MDS, TAA, Retbleed, SRSO,
+  ITS, BHI and TSA, each where the processor has it; what is done on yours is in
+  `/sys/devices/system/cpu/vulnerabilities` ([docs/speculation.md](docs/speculation.md)).
+  These protections are new: they were tried on AMD's EPYC and in emulation, not
+  on a processor of Intel. Nothing is done yet on 64-bit ARM, which says so there.
 - **Suspend.** To RAM (S3) where the firmware has it, else to idle with every
   device in its lowest state (D3). Tested in virtual machines; how much a real
   laptop saves is written to `dmesg` after each sleep (`PM: awake after …`) and

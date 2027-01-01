@@ -250,16 +250,23 @@ I2C of Snapdragon laptops, device trees, a desktop; phones after that.
 - [x] Landlock, keys, time namespaces, inotify and fanotify, leases, loop
   devices, holes in files, POSIX message queues as files, AIO
 
-## Towards 1.0
+## Done (1.0.0, the first stable version)
+
+- [x] Protections against the faults of processors, on x86-64: page tables of its
+  own for the kernel (Meltdown) with PCID, retpolines and safe returns (Spectre 2,
+  Retbleed, SRSO, ITS), buffers emptied on the way out (MDS, TAA, TSA), the
+  history of branches (BHI), addresses of programs masked (Spectre 1); told in
+  `/sys/devices/system/cpu/vulnerabilities` ([docs/speculation.md](docs/speculation.md))
+- [x] Speed beside Linux, both with their protections and both without
+- [x] Squashfs, read only
+- [x] An end of a pipe waits awake for the other one
+
+## After 1.0
 
 The goal of 1.0: a kernel comparable to FreeBSD, a real alternative to
 Linux, that runs Steam games through ProtonTNU (a fork of Proton-GE).
 
-- **Before 1.0**: protection against the faults of processors that Linux works
-  around: page tables of its own for the kernel where the processor has Meltdown,
-  and what each one needs against Spectre, MDS, Retbleed and the like; told in
-  `/sys/devices/system/cpu/vulnerabilities`. Until then the speed of both
-  kernels is only compared with Linux's protections off.
+- The protections on 64-bit ARM, and on real processors of Intel.
 - Next: runtime PM for idle PCI devices; ext4 64bit/metadata_csum write
   support; virtual network interfaces.
 - **0.5.2**: Steam client; **ProtonTNU** (a fork of Proton-GE).
