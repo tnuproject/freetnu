@@ -115,7 +115,9 @@ impl Facts {
     fn clears(&self) -> bool { self.d7 & 1 << 10 != 0 }
     fn srbds(&self) -> bool { self.intel && self.family == 6 && matches!(self.model, 0x3A | 0x3C | 0x45 | 0x46 | 0x3D | 0x47 | 0x4E | 0x5E) || self.intel && self.family == 6 && (self.model == 0x8E && self.step <= 12 || self.model == 0x9E && self.step <= 13) }
     fn gather(&self) -> bool { self.intel && self.family == 6 && matches!(self.model, 0x55 | 0x4E | 0x5E | 0x8E | 0x9E | 0x66 | 0x7E | 0x6A | 0x6C | 0xA5 | 0xA6 | 0x8C | 0x8D | 0xA7) && !self.cap(26) && cpuid(7, 0).ebx & 1 << 5 != 0 }
-    fn target(&self) -> bool { self.intel && self.family == 6 && (matches!(self.model, 0x7E | 0x6A | 0x6C | 0xA5 | 0xA6 | 0x8C | 0x8D | 0xA7) || self.model == 0x55 && self.step > 5 || self.model == 0x8E && self.step > 11 || self.model == 0x9E && self.step > 12) && self.arch & 1 << 62 == 0 }
+    /// (a machine inside another may be moved to one that has it; those with
+    /// BHI_CTRL never do)
+    fn target(&self) -> bool { self.intel && self.family == 6 && (self.guest && self.d72 & 1 << 4 == 0 || matches!(self.model, 0x7E | 0x6A | 0x6C | 0xA5 | 0xA6 | 0x8C | 0x8D | 0xA7) || self.model == 0x55 && self.step > 5 || self.model == 0x8E && self.step > 11 || self.model == 0x9E && self.step > 12) && self.arch & 1 << 62 == 0 }
 }
 
 /// What a word of the command line says: Some(false) is "off".

@@ -2,6 +2,7 @@
 """How many of the computers' devices does FreeTNU drive, compared with Linux?
 
     tools/parity/devices.py [--data DIR] [--missing N] [--json FILE]
+    tools/parity/devices.py --ids FILE     only the numbers we drive, and by what
 
 Which device is how common comes from the public counts of linux-hardware.org
 (github.com/linuxhw: DevicePopulation for PCI, LsUSB for USB), which of them Linux
@@ -106,8 +107,13 @@ def ours():
     return pci, usb
 
 def main():
-    a = argparse.ArgumentParser(); a.add_argument('--data', default=f'{ROOT}/build/parity'); a.add_argument('--missing', type=int, default=0); a.add_argument('--json'); a.add_argument('--only')
-    o = a.parse_args(); data(o.data)
+    a = argparse.ArgumentParser(); a.add_argument('--data', default=f'{ROOT}/build/parity'); a.add_argument('--missing', type=int, default=0); a.add_argument('--json'); a.add_argument('--only'); a.add_argument('--ids')
+    o = a.parse_args()
+    if o.ids:
+        pci, usb = ours()
+        with open(o.ids, 'w') as f: f.write(''.join(f'{b} {i} {d}\n' for b, l in (('pci', pci), ('usb', usb)) for i, d in sorted(l.items())))
+        return
+    data(o.data)
     pci, usb = ours(); lp, lu = supported(f'{o.data}/lpci.md'), supported(f'{o.data}/lusb.md')
     rows = []
     for kinds, tab, have, linux, bus in ((PCI, table(f'{o.data}/pop.md'), pci, lp, 'pci'), (USB, table(f'{o.data}/lsusb.md'), usb, lu, 'usb')):

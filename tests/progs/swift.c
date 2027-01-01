@@ -471,6 +471,8 @@ static void pages(double secs) {
 
 int main(int n, char **v) {
     double secs = n > 1 ? atof(v[1]) : 1; int rounds = secs * 2000;
+    // (swift 0.2 many 500: only the waits of many, so often)
+    if (n > 3 && !strcmp(v[2], "many")) { for (int i = atoi(v[3]); i > 0 && !wrong; i--) for (int k = 0; k < 4; k++) many(secs, (k & 1 ? EPOLLET : 0) | (k & 2 ? EPOLLONESHOT : 0)); printf("swift: %d wrong\n", wrong); return wrong != 0; }
     printf("swift: "); const char *names[] = { "getppid", "read-1", "pipe-write-read", "pread-4K", "pipe-64K" };
     for (int i = 0; i < 5; i++) printf("%s %.0f ns  ", names[i], each(i, i == 4 ? 2000 : 20000)); printf("\n"); fflush(stdout);
     numbers(); printf("numbers\n"); fflush(stdout);
