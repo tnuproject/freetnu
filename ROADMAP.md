@@ -261,6 +261,16 @@ I2C of Snapdragon laptops, device trees, a desktop; phones after that.
 - [x] Squashfs, read only; `/dev/rtc`
 - [x] An end of a pipe waits awake for the other one
 
+## Done (1.0.1)
+
+- [x] Each program that opens a keyboard, mouse or touchpad has its own queue of
+  events, and can keep the device to itself (`EVIOCGRAB`)
+- [x] Wireless cards take another address; their own stays known; `udev` names
+  them as with Linux
+- [x] What an access point acknowledges shows that it is there: a quiet network is
+  not left any more
+- [x] `termios2`, `TIOCGPTPEER`; `adjtimex` sets the clock
+
 ## After 1.0
 
 The goal of 1.0: a kernel comparable to FreeBSD, a real alternative to
