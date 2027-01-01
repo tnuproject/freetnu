@@ -49,7 +49,11 @@ pub struct ReadOnly { fs: Box<dyn Reader>, dev: usize, main: u64, far: Vec<Id>, 
 const RO: &str = "this file system can only be read";
 
 impl ReadOnly {
-    pub fn new(dev: usize, fs: Box<dyn Reader>) -> ReadOnly { let main = fs.root().0; ReadOnly { fs, dev, main, far: Vec::new(), known: BTreeMap::new() } }
+    pub fn new(dev: usize, fs: Box<dyn Reader>) -> ReadOnly { let r = fs.root();
+        let mut s = ReadOnly { fs, dev, main: r.0, far: Vec::new(), known: BTreeMap::new() };
+        if r.1 >= FAR as u64 { s.number(r); }
+        s
+    }
 
     fn id(&self, ino: u32) -> R<Id> { if ino < FAR { Ok((self.main, ino as u64)) } else { self.far.get((ino - FAR) as usize).copied().ok_or("no such file number") } }
 

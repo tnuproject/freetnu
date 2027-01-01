@@ -15,7 +15,7 @@ use super::ext2;
 use super::mount::Volume;
 use super::ntfs;
 use super::reader::{ReadOnly, Reader, Source};
-use super::{btrfs, iso9660, udf, xfs};
+use super::{btrfs, iso9660, squashfs, udf, xfs};
 use super::vfs::{Kind, Node, CLEAN};
 use crate::drivers::block;
 use crate::drivers::rtc::{civil_from_days, days_from_civil};
@@ -208,13 +208,14 @@ pub fn mount(dev: usize, target: &str, fstype: &str, opts: Opts) -> Result<(Arc<
     let want_xfs = fstype == "xfs";
     let want_btrfs = fstype == "btrfs";
     let want_disc = matches!(fstype, "iso9660" | "udf");
-    if !(want_disc || want_fat || want_ext || want_ntfs || want_xfs || want_btrfs || fstype.is_empty() || fstype == "auto" || fstype == "none") { return Err(-19); }
+    let want_squash = fstype == "squashfs";
+    if !(want_squash || want_disc || want_fat || want_ext || want_ntfs || want_xfs || want_btrfs || fstype.is_empty() || fstype == "auto" || fstype == "none") { return Err(-19); }
     if crate::mm::swap::uses_all(dev) || block::dm::holds(dev) { return Err(-16); }
     if let Some(v) = VOLS.lock().iter().find(|v| v.on(dev) && v.opts.sub == opts.sub) {
         let (fat, ntfs, xfs, btrfs) = (matches!(v.be, Backend::Fat(_)), v.fstype == "ntfs", v.fstype == "xfs", v.fstype == "btrfs");
         let ro = opts.ro || matches!(&v.be, Backend::Disk(d) if d.read_only());
         // as another type, or read-only and writable at once: EBUSY
-        let held = v.held.upgrade().filter(|_| !(want_disc && fstype != v.fstype || want_fat && !fat || want_ext && !v.fstype.starts_with("ext") || want_ntfs && !ntfs || want_xfs && !xfs || want_btrfs && !btrfs) && v.opts.ro == ro).ok_or(-16i64)?;
+        let held = v.held.upgrade().filter(|_| !((want_disc || want_squash) && fstype != v.fstype || want_fat && !fat || want_ext && !v.fstype.starts_with("ext") || want_ntfs && !ntfs || want_xfs && !xfs || want_btrfs && !btrfs) && v.opts.ro == ro).ok_or(-16i64)?;
         return Ok((v.root.clone(), v.fstype, held));
     }
     // a write-protected disk mounts read-only or not at all (EACCES, as mount(2) on Linux)
@@ -225,10 +226,11 @@ pub fn mount(dev: usize, target: &str, fstype: &str, opts: Opts) -> Result<(Arc<
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let fail = |e| { crate::klog!("mount: {}: {}", block::name(dev), e); -22i64 };
     let is_ntfs = ntfs::probe(&head);
-    let any = !(want_disc || want_fat || want_ext || want_ntfs || want_xfs || want_btrfs);
+    let any = !(want_squash || want_disc || want_fat || want_ext || want_ntfs || want_xfs || want_btrfs);
     let mut more = Vec::new();
     // (only read here)
-    let reader: Option<Box<dyn Reader>> = if want_xfs || any && xfs::probe(&head) { Some(Box::new(xfs::Xfs::mount(Box::new(Disks), dev).map_err(fail)?)) }
+    let reader: Option<Box<dyn Reader>> = if want_squash || any && squashfs::probe(&head) { Some(Box::new(squashfs::Squash::mount(Box::new(Disks), dev).map_err(fail)?)) }
+        else if want_xfs || any && xfs::probe(&head) { Some(Box::new(xfs::Xfs::mount(Box::new(Disks), dev).map_err(fail)?)) }
         else if want_btrfs || any && !is_ext && !is_ntfs && btrfs::probe(&Disks, dev) { let f = btrfs::Btrfs::mount(Box::new(Disks), dev, &opts.sub).map_err(fail)?; more = f.disks(); Some(Box::new(f)) }
         else if let Some(t) = if want_disc { Some(fstype) } else if any && !is_ext && !is_ntfs && !fat_like(&head) { disc(dev) } else { None } {
             if t == "udf" { Some(Box::new(udf::Udf::mount(Box::new(Disks), dev).map_err(fail)?)) } else { Some(Box::new(iso9660::Iso::mount(Box::new(Disks), dev, block::cd::session(dev)).map_err(fail)?)) }

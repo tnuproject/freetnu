@@ -652,4 +652,4 @@ fn pid_status(pid: u32, me: &crate::proc::ns::PidNsRef, s: &mut String) {
 }
 
 /// /proc/filesystems
-pub fn filesystems() -> &'static str { "nodev\ttnuramfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\tsysfs\nnodev\tcgroup2\nnodev\ttmpfs\nnodev\tdevpts\nnodev\tmqueue\nnodev\toverlay\nnodev\tfuse\nnodev\tefivarfs\n\text3\n\text2\n\text4\n\tvfat\n\tmsdos\n\texfat\n\tntfs3\n\txfs\n\tbtrfs\n\tiso9660\n\tudf\n\ttnufs\n" }
+pub fn filesystems() -> &'static str { "nodev\ttnuramfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\tsysfs\nnodev\tcgroup2\nnodev\ttmpfs\nnodev\tdevpts\nnodev\tmqueue\nnodev\toverlay\nnodev\tfuse\nnodev\tefivarfs\n\text3\n\text2\n\text4\n\tvfat\n\tmsdos\n\texfat\n\tntfs3\n\txfs\n\tbtrfs\n\tiso9660\n\tsquashfs\n\tudf\n\ttnufs\n" }

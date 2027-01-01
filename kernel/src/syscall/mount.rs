@@ -503,7 +503,7 @@ pub fn sys_fsopen(name: u64, flags: u64) -> i64 {
     if let Err(e) = may_mount() { return e; }
     if flags & !1 != 0 { return EINVAL; }
     let fst = match ustr(name) { Ok(s) => s, Err(e) => return e };
-    if !matches!(fst.as_str(), "proc" | "sysfs" | "devtmpfs" | "devpts" | "tmpfs" | "ramfs" | "mqueue" | "overlay" | "fuse" | "cgroup2" | "efivarfs" | "binfmt_misc" | "ext2" | "ext3" | "ext4" | "vfat" | "msdos" | "exfat" | "ntfs" | "ntfs3" | "xfs" | "btrfs" | "iso9660" | "udf") { return ENODEV; }
+    if !matches!(fst.as_str(), "proc" | "sysfs" | "devtmpfs" | "devpts" | "tmpfs" | "ramfs" | "mqueue" | "overlay" | "fuse" | "cgroup2" | "efivarfs" | "binfmt_misc" | "ext2" | "ext3" | "ext4" | "vfat" | "msdos" | "exfat" | "ntfs" | "ntfs3" | "xfs" | "btrfs" | "iso9660" | "udf" | "squashfs") { return ENODEV; }
     let c = Ctx { fst, source: String::new(), opts: Vec::new(), ro: false, made: None, done: false, of: None };
     crate::fs::devfile::install(Arc::new(FsCtx(spin::Mutex::new(c))), 2 | if flags & 1 != 0 { crate::fs::file::O_CLOEXEC } else { 0 })
 }

@@ -25,6 +25,7 @@ pub mod lzo;
 pub mod reader;
 pub mod xfs;
 pub mod iso9660;
+pub mod squashfs;
 pub mod udf;
 pub mod diskroot;
 pub mod room;
