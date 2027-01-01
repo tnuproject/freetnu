@@ -4,6 +4,9 @@ its packages change to those of the new base during the next start. Plasma has t
 come up before, in between and afterwards, with the files of the user.
 
 usage: tests/qemu/upgrade-desktop.py --iso OLD-KDE-DESKTOP.iso --bundle NEW-kde-desktop.tnuup [--keep]
+                                     [--save DISK | --from DISK]
+
+--save keeps the disk with the old version as it was installed, --from starts with it.
 
 The packages come from universev2/out-glibc of this computer (REPO_DIR).
 Transcripts, pictures and the disk: build/test/updesk-QS_PORT/. About an hour
@@ -61,12 +64,15 @@ def mine(vm, what):
 
 hd = ins.disk("system", "24G")
 img = ins.files({"c": ins.conf(ins.key(), disk=ins.DEV["virtio"][0], net="dhcp", net_addr=None, net_gw=None, net_dns=None, net_dev=None, profile="desktop", roles=None, root_password=ins.PW, ssh_key=None, ssh_password=None, firewall=None)})
-vm = ins.live("1-install", hd, img, bus="virtio", mem="4G", more=("-smp", "6"))
-try:
-    rc, out = ins.install(vm, "c", 3000); check(rc == 0, "the old version is installed", out[-900:])
-    vm.off("poweroff", 300)
-finally: vm.kill()
+if "--from" in a: subprocess.run(["cp", "-c" if sys.platform == "darwin" else "--sparse=always", opt("--from"), hd], check=True)
+else:
+    vm = ins.live("1-install", hd, img, bus="virtio", mem="4G", more=("-smp", "6"))
+    try:
+        rc, out = ins.install(vm, "c", 3000); check(rc == 0, "the old version is installed", out[-900:])
+        vm.off("poweroff", 300)
+    finally: vm.kill()
 if fails: sys.exit(1)
+if "--save" in a: subprocess.run(["cp", "-c" if sys.platform == "darwin" else "--sparse=always", hd, opt("--save")], check=True)
 
 vm = start("2-old")
 try:
@@ -75,14 +81,15 @@ try:
     plasma(vm, "before"); mine(vm, "before")
     b = os.path.basename(BUNDLE)
     vm.ok(f"curl -sSf -o /root/{b} http://10.0.2.2:{PORT + 5}/{b}", "the bundle is there", 600)
-    rc, out = vm.run(f"tnu-update apply -y /root/{b}", 2400); check(rc == 0, "the update is applied by the old program", out[-900:]); print(out[-500:])
+    rc, out = vm.run(f"tnu-update apply -y /root/{b}", 2400); check(rc == 0 and "new kernel written" in out, "the update is applied by the old program", out[-900:]); print(out[-500:])
     vm.off("sync; poweroff", 300)
 finally: vm.kill()
 ins.fsck(hd, "after the update", lost=True)
+if fails: sys.exit(1)
 
 vm = start("3-new")
 try:
-    check("0.8" in vm.run("grep VERSION_ID /etc/os-release")[1], "the new system")
+    v = vm.run("grep VERSION_ID /etc/os-release; cat /proc/sys/kernel/osrelease")[1]; check("freetnu-0.7" not in v and "0.7." not in v, "the new system and the new kernel", v)
     mine(vm, "new system, old packages"); plasma(vm, "new system, old packages")
     vm.ok("grep '^repo universe https://github.com/tnuproject/universev2 glibc$' /etc/tpkg/sources.list", "the packages come from the new part of the repository")
     vm.run(f"echo 'repo universe http://10.0.2.2:{PORT + 6} glibc [trusted]' > /etc/tpkg/sources.list")

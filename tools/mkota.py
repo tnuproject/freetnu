@@ -133,8 +133,12 @@ def build_bundle(version, codename, notes, overlay=None):
         # was stopped half way and the old kernel starts once more)
         for p in ("sbin/bootd", "usr/sbin/tnu-update", "usr/sbin/tnusnap"):
             add_bytes("system/" + p, open(os.path.join(STAGE, "usr/bin", os.path.basename(p)), "rb").read(), 0o755)
+        # Not as boot/freetnu: the program of 0.7 reads the whole startup
+        # partition to change that one file, with the live system that lies
+        # there (1.2 GiB on a desktop), and is killed where memory is short. This
+        # way it finds no kernel, and the new system writes it (tnu-update migrate).
+        add_bytes(f"system/usr/lib/freetnu/kernel-{version}", open(KERNEL, "rb").read(), 0o644)
         for m, data in late: t.addfile(m, io.BytesIO(data) if data is not None else None)
-        add_bytes("boot/freetnu", open(KERNEL, "rb").read(), 0o644)
         # No boot/initrd.tar: the recovery entry starts the system as it was
         # installed, and the program of 0.7 keeps everything in memory several
         # times over (with it, 4 GiB and a desktop were not enough)

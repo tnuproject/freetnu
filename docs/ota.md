@@ -67,6 +67,10 @@ What `apply` does:
 5. On installed systems, writes the new kernel to the EFI
    system partition. The previous kernel stays as `boot/freetnu.old`, with a
    "FreeTNU (previous kernel)" entry in the boot menu. A live system skips this step.
+   Only these files are touched. (The program of 0.7 and before reads the whole
+   partition into memory and writes it anew, which ends it on a desktop with
+   4 GiB: the bundles since 0.8 have their kernel where it does not look, and the
+   hook has the new program write it.)
 6. Runs the bundle's post-update hook, then `tpkg update && tpkg upgrade`, and
    installs packages that are new in this edition. Old downloaded bundles are deleted.
 
@@ -87,8 +91,9 @@ downloaded by `tnu-update` are also checked against their signed manifest.
 | `UPDATE/manifest` | Version, Codename, Released, Notes |
 | `UPDATE/post-update` | optional tsh script |
 | `system/...` | files overlaid onto `/` (symlinks and hard links included) |
-| `boot/freetnu` | kernel |
-| `boot/initrd.tar` | recovery image (none since 0.8: the recovery entry starts the system as it was installed) |
+| `system/usr/lib/freetnu/kernel-<version>` | kernel (`boot/freetnu` before 0.8); it goes from there to the EFI system partition |
+
+The recovery entry of the boot menu starts the system as it was installed.
 
 The bundle of an edition is `freetnu-<version>-<edition>.tnuup`; its manifest,
 `stable-<edition>.manifest`, also has the field `Variant`.
