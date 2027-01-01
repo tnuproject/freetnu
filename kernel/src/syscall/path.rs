@@ -28,7 +28,7 @@ pub struct At {
     /// no symbolic link is in `path`
     real: bool,
     /// ends in "." or ".."
-    dotted: bool,
+    pub dotted: bool,
     /// /proc/PID/fd/N of something that is in no directory: a pipe, a socket
     pub file: Option<FileRef>,
 }
@@ -79,8 +79,11 @@ pub fn upath_how(dirfd: i64, ptr: u64, follow: bool, how: u32) -> Result<At, i64
     };
     let (uid, gid) = creds();
     let search = |n: &Node| vfs::access(n, uid, gid, 1);
-    let found = mount::walk_how(&root, start, &path, follow, Some(&search), how)?;
-    Ok(At::of(path.clone(), &path, found, view.as_deref()))
+    let slash = path.ends_with('/');
+    let found = mount::walk_how(&root, start, &path, follow || slash, Some(&search), how)?;
+    let at = At::of(path.clone(), &path, found, view.as_deref());
+    if (slash || path.ends_with("/.")) && at.no_dir() { return Err(ENOTDIR); }
+    Ok(at)
 }
 
 /// Resolve a user path relative to `dirfd`. Only the last component may be
@@ -93,7 +96,15 @@ pub fn resolve_at(dirfd: i64, path: &str, follow: bool) -> Result<At, i64> {
 /// The same with `may`: which directories the caller may search. The one the
 /// path begins at is asked for too, those above it are not: a task can be where
 /// it could not go, after it gave up its rights or was handed a descriptor.
+/// (`follow` or not, "link/" is what the link leads to.)
 pub fn resolve_by(dirfd: i64, path: &str, follow: bool, may: &dyn Fn(&Node) -> bool) -> Result<At, i64> {
+    let slash = path.ends_with('/');
+    let at = entry_by(dirfd, path, follow || slash, may)?;
+    if (slash || path.ends_with("/.")) && at.no_dir() { return Err(ENOTDIR); }
+    Ok(at)
+}
+
+fn entry_by(dirfd: i64, path: &str, follow: bool, may: &dyn Fn(&Node) -> bool) -> Result<At, i64> {
     let relative = !path.starts_with('/');
     let (view, cwd, cwd_at, cwd_in) = proc::with_current(|p| if relative { (p.view.clone(), p.cwd.clone(), p.cwd_at.clone(), p.cwd_in.clone()) } else { (p.view.clone(), String::new(), None, None) });
     let (base, start, here) = if !relative || dirfd == AT_FDCWD { (cwd, cwd_at.map(|c| (*c).clone()), cwd_in) } else {
@@ -151,7 +162,20 @@ pub fn upath_at(dirfd: i64, ptr: u64, follow: bool) -> Result<At, i64> {
     resolve_at(dirfd, &s, follow)
 }
 
+/// An entry of a directory that is to be made, moved or removed: a link is the
+/// link, also with a slash behind it, and then it is no directory (`new`: it is there).
+pub fn upath_entry(dirfd: i64, ptr: u64, new: bool) -> Result<At, i64> {
+    let s = ustr(ptr)?;
+    if s.is_empty() { return Err(ENOENT); }
+    let (uid, gid) = creds();
+    let at = entry_by(dirfd, &s, false, &|n| vfs::search(n, uid, gid))?;
+    if (!new && s.ends_with('/') || s.ends_with("/.")) && at.no_dir() { return Err(ENOTDIR); }
+    Ok(at)
+}
+
 impl At {
+    /// It is there, and no directory.
+    fn no_dir(&self) -> bool { self.file.is_some() || self.node.as_ref().is_some_and(|n| !n.is_dir()) }
     pub fn node(&self) -> Result<Arc<Node>, i64> { self.node.clone().ok_or(ENOENT) }
     /// /proc/self/fd/N of what is no file on a disk (one in /proc, a device): it
     /// was opened somewhere, and that is what is meant.

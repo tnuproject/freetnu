@@ -1,0 +1,11 @@
+# TCP within the machine (tests/progs/tcpnear.c)
+# tests/progs/build.sh; QS_PORT=4702 tests/qemu/run.sh build/freetnu.iso tests/qemu/tcpnear.txt -smp 4 -drive file=build/test/progs/progs.img,format=raw,if=ide,index=1
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d; cp /mnt/d/tcpnear /tmp; /tmp/tcpnear; echo A"ONE" $?\n
+WAIT AONE
+SEND poweroff\n
+SLEEP 3

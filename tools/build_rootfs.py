@@ -501,13 +501,13 @@ def install_limine():
     if not os.path.exists(tool) and shutil.which("zig"):
         subprocess.run(["zig", "cc", "-target", "x86_64-linux-musl", "-static", "-O2", "-s", "-std=c99", "-D_GNU_SOURCE",
                         os.path.join(lim, "limine.c"), "-o", tool], check=False)
-    if not os.path.exists(tool) and shutil.which("musl-gcc"):  # Linux CI: apt install musl-tools
-        subprocess.run(["musl-gcc", "-static", "-O2", "-s", "-std=c99", "-D_GNU_SOURCE", os.path.join(lim, "limine.c"), "-o", tool], check=False)
+    if not os.path.exists(tool) and sys.platform == "linux" and shutil.which("gcc"):
+        subprocess.run(["gcc", "-static", "-O2", "-s", "-std=c99", "-D_GNU_SOURCE", os.path.join(lim, "limine.c"), "-o", tool], check=False)
     if os.path.exists(tool):
         shutil.copy(tool, os.path.join(dst, "limine"))
         os.chmod(os.path.join(dst, "limine"), 0o755)
     else:
-        print("warning: limine-linux not built (needs zig or musl-gcc): installed disks will boot on UEFI only")
+        print("warning: limine-linux not built (needs zig, or gcc on Linux): installed disks will boot on UEFI only")
 
 def install_terminfo():
     """Compile the `freetnu` terminfo entry (TERM of the console), so ncurses

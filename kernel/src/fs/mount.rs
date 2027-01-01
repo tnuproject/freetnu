@@ -1133,6 +1133,8 @@ fn steps(root: &Pos, start: Pos, floor: usize, path: &str, follow: bool, may_sea
     let mut todo: Vec<String> = path.split('/').rev().filter(|c| !c.is_empty() && *c != ".").map(String::from).collect();
     let (mut ns, mut chain, mut floor) = if path.starts_with('/') { (root.ns.clone(), root.chain.clone(), root.chain.len() - 1) } else { (start.ns, start.chain, floor) };
     let mut links = 0;
+    // ("link/." is what the link leads to)
+    let follow = follow || path.trim_end_matches('/').ends_with("/.");
     while let Some(c) = todo.pop() {
         let cur = chain[chain.len() - 1].1.clone();
         if !cur.node.is_dir() { return Err(ENOTDIR); }

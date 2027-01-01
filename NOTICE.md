@@ -59,7 +59,9 @@ FreeTNU's own code is under the BSD 2-Clause license (see `LICENSE`).
   full notices are in `kernel/src/drivers/net/iwx/LICENSE`.
   The Intel firmware itself is not in this repository: the universev2
   package `iwx-firmware` ships it under Intel's redistribution licence.
-- **universev2 packages** are rebuilt from Alpine Linux packages and upstream
-  sources; each keeps its own license (see the package metadata).
+- **universev2 packages** are rebuilt from the packages of CachyOS and Arch Linux
+  (on 64-bit ARM: Arch Linux ARM) and from upstream sources; each keeps its own
+  license (see the package metadata). The C library is glibc (LGPL-2.1-or-later),
+  from Arch Linux's `glibc` package.
 - Rust crates used by the userland (`spin`, `linked_list_allocator`,
   `miniz_oxide`, `ed25519-dalek`): MIT/Apache-2.0/BSD, see their crates.

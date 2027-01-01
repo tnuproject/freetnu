@@ -564,6 +564,7 @@ pub fn open_how(tf: &mut TrapFrame, dirfd: i64, p: u64, flags: u32, mode: u32, h
     let flags = if flags & O_PATH != 0 { flags & (O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) } else { flags };
     let follow = flags & O_NOFOLLOW == 0;
     let mut at = match vfs::patient(|| super::path::upath_how(dirfd, p, follow, how)) { Ok(x) => x, Err(e) => return e };
+    if flags & O_CREAT != 0 && ustr(p).is_ok_and(|s| s.ends_with('/')) { return EISDIR; }
     let (uid, gid) = creds();
     if let Some(f) = at.file.take() {
         // a pipe can be opened anew by its name in /proc; sockets and the like cannot
@@ -1987,7 +1988,7 @@ fn making(k: &Kind) -> u32 { match k { Kind::Dir(_) => landlock::MAKE_DIR, Kind:
 /// Create something at a path that must not exist.
 fn make(dirfd: i64, p: u64, kind: Kind, mode: u32) -> i64 {
     let (uid, gid) = creds();
-    match upath_at(dirfd, p, false).and_then(|at| { let x = at.creatable()?; landlock::entry(&at, making(&kind))?; Ok(x) }).and_then(|(d, n)| { let mode = if matches!(kind, Kind::Symlink(_)) { mode } else { masked(&d, mode) }; vfs::create_in(&d, &n, kind, mode, uid, gid) }) { Ok(_) => 0, Err(e) => e }
+    match upath_entry(dirfd, p, true).and_then(|at| { let x = at.creatable()?; landlock::entry(&at, making(&kind))?; Ok(x) }).and_then(|(d, n)| { let mode = if matches!(kind, Kind::Symlink(_)) { mode } else { masked(&d, mode) }; vfs::create_in(&d, &n, kind, mode, uid, gid) }) { Ok(_) => 0, Err(e) => e }
 }
 
 fn sys_mkdirat(dirfd: i64, p: u64, mode: u32) -> i64 { make(dirfd, p, Kind::Dir(BTreeMap::new()), mode & 0o1777) }
@@ -1998,10 +1999,10 @@ fn sys_mknodat(dirfd: i64, p: u64, mode: u32, rdev: u64) -> i64 {
         vfs::S_IFIFO => make(dirfd, p, Kind::Fifo(Arc::new(spin::Mutex::new(file::Pipe::new()))), mode & 0o7777),
         t @ (0o020000 | 0o060000) => {
             let n = ((rdev >> 8 & 0xfff) as u32) << 20 | (rdev & 0xff | rdev >> 12 & 0xfff00) as u32;
-            if !is_root() && (n != 0 || t != vfs::S_IFCHR) { return match upath_at(dirfd, p, false).and_then(|at| at.creatable()) { Ok(_) => EPERM, Err(e) => e }; }
+            if !is_root() && (n != 0 || t != vfs::S_IFCHR) { return match upath_entry(dirfd, p, true).and_then(|at| at.creatable()) { Ok(_) => EPERM, Err(e) => e }; }
             if n == 0 && t == vfs::S_IFCHR {
                 let (uid, gid) = creds();
-                return match upath_at(dirfd, p, false).and_then(|at| { let x = at.creatable()?; landlock::entry(&at, landlock::MAKE_CHAR)?; Ok(x) }).and_then(|(d, n)| vfs::create_in(&d, &n, Kind::File(Vec::new()), 0, uid, gid)) { Ok(n) => { crate::fs::overlay::mark(&n); 0 } Err(e) => e };
+                return match upath_entry(dirfd, p, true).and_then(|at| { let x = at.creatable()?; landlock::entry(&at, landlock::MAKE_CHAR)?; Ok(x) }).and_then(|(d, n)| vfs::create_in(&d, &n, Kind::File(Vec::new()), 0, uid, gid)) { Ok(n) => { crate::fs::overlay::mark(&n); 0 } Err(e) => e };
             }
             // another name for a device; one nobody drives can have a node too
             let d = Device::numbered(n, t == 0o060000);
@@ -2019,15 +2020,15 @@ fn sys_unlinkat(dirfd: i64, p: u64, flags: u64) -> i64 {
     if flags & AT_REMOVEDIR != 0 {
         match ustr(p).as_deref().map(|s| s.trim_end_matches('/').rsplit('/').next().unwrap_or("")) { Ok(".") => return EINVAL, Ok("..") => return -39, _ => {} } // ENOTEMPTY
     }
-    match upath_at(dirfd, p, false).and_then(|at| { let x = at.removable()?; landlock::entry(&at, landlock::removing(flags & AT_REMOVEDIR != 0))?; Ok(x) }).and_then(|(d, n)| vfs::unlink_in(&d, &n, flags & AT_REMOVEDIR != 0)) { Ok(()) => 0, Err(e) => e }
+    match upath_entry(dirfd, p, false).and_then(|at| { if at.dotted && flags & AT_REMOVEDIR == 0 { return Err(at.node().map_or_else(|e| e, |_| EISDIR)); } let x = at.removable()?; landlock::entry(&at, landlock::removing(flags & AT_REMOVEDIR != 0))?; Ok(x) }).and_then(|(d, n)| vfs::unlink_in(&d, &n, flags & AT_REMOVEDIR != 0)) { Ok(()) => 0, Err(e) => e }
 }
 
 fn sys_renameat(od: i64, a: u64, nd: i64, b: u64, flags: u32) -> i64 {
     // NOREPLACE or EXCHANGE; RENAME_WHITEOUT is for overlay file systems
     if flags & !3 != 0 || flags == 3 { return EINVAL; }
     let rename = || -> Result<(), i64> {
-        let from = upath_at(od, a, false)?;
-        let to = upath_at(nd, b, false)?;
+        let from = upath_entry(od, a, false)?;
+        let to = upath_entry(nd, b, false)?;
         if !from.same_mount(&to, false) { return Err(EXDEV); }
         let (fd, fname) = from.removable()?;
         if flags & 2 != 0 { let (td, tname) = to.removable()?; landlock::refer(&from, &to, false, true)?; return vfs::exchange_in(&fd, &fname, &td, &tname); }
@@ -2047,7 +2048,7 @@ fn sys_linkat(od: i64, a: u64, nd: i64, b: u64, flags: u64) -> i64 {
         let empty = flags & AT_EMPTY_PATH != 0 && proc::cred::capable(proc::cred::CAP_DAC_READ_SEARCH);
         let mut from = super::mount::at_or_fd(od, a, empty, flags & 0x400 != 0)?;
         let n = from.node()?;
-        let to = upath_at(nd, b, false)?;
+        let to = upath_entry(nd, b, true)?;
         let (dir, name) = to.creatable()?;
         if n.is_dir() { return Err(EPERM); }
         if !from.same_mount(&to, true) { return Err(EXDEV); }

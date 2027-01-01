@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """What tests/qemu/eap.txt needs in the image: wpa_supplicant, iw and hostapd
-(a RADIUS server) from Alpine's packages, eapap (the access point's side,
+(a RADIUS server) from CachyOS's packages, eapap (the access point's side,
 tests/progs/eapap.c), and certificates made now, for this one test.
 
     python3 tests/eap/disk.py build/test/eapdir
@@ -11,17 +11,25 @@ import os, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.join(here, "../..")
 sys.path.insert(0, os.path.join(root, "universev2/tools"))
-import alpine
+import cachyos
 
 out = os.path.abspath(sys.argv[1])
 eap = os.path.join(out, "opt/eap")
 os.makedirs(eap, exist_ok=True)
-index, provides = alpine.load_index()
-for name in alpine.closure(["wpa_supplicant", "hostapd", "iw"], index, provides):
-    pkg = index[name] if isinstance(name, str) else name
-    if pkg.name in ("musl", "busybox", "busybox-binsh"):
+index, provides = cachyos.load_index()
+# (what every image has is there already)
+for name in cachyos.closure(["wpa_supplicant", "hostapd", "iw"], index, provides):
+    if name in ("glibc", "bash", "filesystem", "coreutils", "systemd", "systemd-libs", "iana-etc", "tzdata"):
         continue
-    subprocess.run(["tar", "-xzf", alpine.fetch_apk(pkg), "-C", out, "--exclude", ".*", "--exclude", "usr/share/doc*"], stderr=subprocess.DEVNULL)
+    for m, data in cachyos.members(cachyos.fetch_pkg(index[name]))[0]:
+        if m.name.startswith(("usr/share/doc", "usr/share/man", "usr/share/licenses", "usr/include")): continue
+        to = os.path.join(out, m.name)
+        if not os.path.abspath(to).startswith(out + os.sep): sys.exit(f"{name}: {m.name}")
+        if m.isdir(): os.makedirs(to, exist_ok=True); continue
+        os.makedirs(os.path.dirname(to), exist_ok=True)
+        if os.path.lexists(to): os.remove(to)
+        if m.issym(): os.symlink(m.linkname, to)
+        elif m.isfile(): open(to, "wb").write(data); os.chmod(to, m.mode & 0o755 | 0o400)
 subprocess.run(["zig", "cc", "-target", "x86_64-linux-musl", "-static", "-O2", "-Wall", os.path.join(root, "tests/progs/eapap.c"), "-o", os.path.join(out, "usr/bin/eapap")], check=True)
 
 def ssl(*a):

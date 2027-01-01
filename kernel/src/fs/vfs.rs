@@ -524,6 +524,7 @@ pub fn follow(at: Loc, path: &str, follow: bool, search: Search) -> Result<Optio
     let (mut text, mut pos, mut links) = (alloc::borrow::Cow::Borrowed(path), 0, 0);
     let mut proc = mnt.is_proc();
     let mut dir = None;
+    // ("link/." is what the link leads to)
     loop {
         while text.as_bytes().get(pos) == Some(&b'/') { pos += 1; }
         if pos == text.len() { break; }
@@ -545,7 +546,7 @@ pub fn follow(at: Loc, path: &str, follow: bool, search: Search) -> Result<Optio
             dir = Some((Loc { node: cur, mnt }, String::from(c)));
             return Ok(Some(Trail { at: None, dir, links: links > 0 }));
         };
-        let to = match &next.inner.lock().kind { Kind::Symlink(t) if follow || !last => Some(t.clone()), _ => None };
+        let to = match &next.inner.lock().kind { Kind::Symlink(t) if follow || !last || rest.contains('.') => Some(t.clone()), _ => None };
         if let Some(mut to) = to {
             // (those in the directory of a task are the thing itself)
             if proc && !top { return Ok(None); }

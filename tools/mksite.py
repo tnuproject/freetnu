@@ -27,9 +27,9 @@ def size(rel, edition):
     raise SystemExit(f"mksite: the release has no {edition} image")
 
 def packages():
-    p = os.path.join(ROOT, "universev2/dists/stable/Packages")
+    p = os.path.join(ROOT, "universev2/dists/glibc/Packages")
     if not os.path.exists(p):
-        q = urllib.request.Request("https://raw.githubusercontent.com/tnuproject/universev2/main/dists/stable/Packages", headers={"User-Agent": "curl/8"})
+        q = urllib.request.Request("https://raw.githubusercontent.com/tnuproject/universev2/main/dists/glibc/Packages", headers={"User-Agent": "curl/8"})
         t = urllib.request.urlopen(q, timeout=60).read().decode()
     else: t = open(p, encoding="utf-8").read()
     n = len(re.findall(r"^Package: ", t, re.M))

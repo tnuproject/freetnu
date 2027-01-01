@@ -1,7 +1,7 @@
 #!/bin/sh
 # Run one of these scripts and print the console without colours and redraws.
 #   usage: QS_PORT=4740 tests/qemu/run.sh ISO SCRIPT [QEMU ARGUMENTS]
-# REPO=N serves universev2/out on 127.0.0.1:4758 meanwhile and lets the
+# REPO=N serves universev2/out-glibc on 127.0.0.1:4758 meanwhile and lets the
 # downloads fail after N packages (REPO=all: never).
 set -u
 top="$(cd "$(dirname "$0")/../.." && pwd)"

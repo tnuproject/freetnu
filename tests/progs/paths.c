@@ -176,9 +176,28 @@ static void mapped(void) {
 }
 static void jailed(void) { ok(!chroot("/tmp/sw/etc/.."), "chroot"); ok(!chroot("/") , "chroot again"); same(AT_FDCWD, "/", "jailed"); }
 
+// what Linux says of a link with a slash or a dot behind it
+static void ends(void) {
+    #define SAYS(w, c) ({ errno = 0; long r_ = (c); if (r_ < 0) r_ = -errno; if (r_ != (w)) { char t_[200]; snprintf(t_, 200, "%s: %ld, not %ld", #c, r_, (long)(w)); ok(0, t_); } })
+    struct stat s; char l[64]; int f;
+    system("rm -rf /tmp/en; mkdir -p /tmp/en/dir/in; : > /tmp/en/file"); chdir("/tmp/en"); symlink("dir", "link"); symlink("file", "flink"); symlink("none", "dead");
+    const char *p[] = { "link", "link/", "link/.", "link//", "link/./", "/tmp/en/link", "/tmp/en/link/", "/tmp/en/link/.", "link/../link/", "link/../link" };
+    for (int i = 0; i < 10; i++) {
+        int is = i == 0 || i == 5 || i == 9; char w[80];
+        snprintf(w, 80, "lstat %s", p[i]); ok(!lstat(p[i], &s) && S_ISLNK(s.st_mode) == is, w);
+        SAYS(is ? 3 : -EINVAL, readlink(p[i], l, 64));
+        f = open(p[i], O_RDONLY | O_NOFOLLOW); int e = errno; snprintf(w, 80, "open %s: %d %d", p[i], f, e); ok(is ? f < 0 && e == ELOOP : f >= 0, w); if (f >= 0) close(f);
+    }
+    SAYS(-ENOTDIR, unlink("link/")); SAYS(-EISDIR, unlink("link/.")); SAYS(-ENOTDIR, rmdir("link/")); SAYS(-EINVAL, rmdir("link/.")); SAYS(-ENOTDIR, rename("link/", "new")); SAYS(-EBUSY, rename("link/.", "new"));
+    SAYS(-EEXIST, mkdir("link/", 0755)); SAYS(-EEXIST, mkdir("link/.", 0755)); SAYS(-EEXIST, mkdir("dead/", 0755)); SAYS(-ENOTDIR, lstat("flink/", &s)); SAYS(-ENOENT, lstat("dead/", &s)); SAYS(-ENOTDIR, unlink("flink/"));
+    SAYS(-ENOTDIR, stat("file/", &s)); SAYS(-ENOTDIR, stat("file/.", &s)); SAYS(-ENOTDIR, open("file/", O_RDONLY)); SAYS(-ENOTDIR, access("flink/", F_OK)); SAYS(-EEXIST, mkdir("file/", 0755)); SAYS(-ENOTDIR, mkdir("file/.", 0755)); SAYS(-ENOTDIR, rename("file/", "new")); SAYS(-EISDIR, open("newfile/", O_RDWR | O_CREAT, 0644));
+    SAYS(0, lstat("link", &s)); SAYS(0, lstat("dir/in", &s)); SAYS(0, unlink("link")); SAYS(0, rmdir("dir/in/")); SAYS(0, rename("dir/", "dir2/"));
+    chdir("/"); system("rm -rf /tmp/en");
+}
+
 int main(int n, char **v) {
     double secs = n > 1 ? atof(v[1]) : 2; tree();
-    look("root"); printf("root\n"); fflush(stdout); others(user); others(alone); others(real); printf("others\n"); fflush(stdout); others(jail); others(space); others(jailed); printf("spaces\n"); fflush(stdout);
+    ends(); look("root"); printf("root\n"); fflush(stdout); others(user); others(alone); others(real); printf("others\n"); fflush(stdout); others(jail); others(space); others(jailed); printf("spaces\n"); fflush(stdout);
     others(owned); others(owned_user); others(apart); others(mapped); printf("own mounts\n"); fflush(stdout);
     rest(); printf("rest\n"); fflush(stdout); churn(secs); look("root again");
     struct stat s; double t = now(); for (int i = 0; i < 20000; i++) stat("/tmp/sw/d/e/f", &s); double u = now(); for (int i = 0; i < 20000; i++) close(open("/tmp/sw/d/e/f", O_RDONLY)); double w = now();

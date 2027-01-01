@@ -73,7 +73,7 @@ network that is found by its name, one that speaks IPP over USB, and an old
 laser printer (`tests/qemu/devices/dev-testprn.c`, built into QEMU as above).
 Behind them is `ippeveprinter`, which macOS and CUPS have. Packages come from the
 network, or with `PRINT_REPO=http://10.0.2.2:4758` from
-`tests/qemu/repo_server.py 4758 universev2/out`.
+`tests/qemu/repo_server.py 4758 universev2/out-glibc`.
 
 The microphones behind Intel's audio DSP have `dev-testsof.c`: copy it to
 `hw/audio/` and include it at the end of `intel-hda.c`. It takes the real
@@ -210,7 +210,7 @@ what a real host would not accept as `vgpu: ERROR`.
   and one that stays dead must not keep our memory (`virgltest dead`).
 - `tests/qemu/sleep-often.txt`: ten suspends in a row.
 - Real OpenGL needs a QEMU with virglrenderer (`-device virtio-vga-gl -display
-  egl-headless`) and Mesa in the guest: `tests/qemu/gldisk.py universev2/out OUT.img
+  egl-headless`) and Mesa in the guest: `tests/qemu/gldisk.py universev2/out-glibc OUT.img
   --with build/test/progs/gl` makes a disk with both, on which `glcube` draws and
   looks at what came out. `tests/qemu/vncsee.py` keeps what a viewer sees, with the
   pointer; the monitor's `screendump` cannot.
@@ -310,7 +310,7 @@ else to do, the virtual processors stand still for tenths of a second.
 `tests/progs/uevent.c` prints the messages about devices that come and go.
 
 `tests/qemu/run.sh ISO SCRIPT [QEMU ARGS]` runs a script and keeps the log in
-`build/test`. `REPO=all` serves `universev2/out` to the guest on port 4758;
+`build/test`. `REPO=all` serves `universev2/out-glibc` to the guest on port 4758;
 `REPO=20` breaks the downloads after 20 packages. The first lines of each script
 in `tests/qemu` say how to run it: `bootd` (services), `setup-server`,
 `setup-roles`, `setup-files` (Samba), `setup-offline`, `setup-tui`,

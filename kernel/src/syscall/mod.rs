@@ -1,5 +1,5 @@
 //! System call layer. Numbers and structure layouts follow the Linux x86_64
-//! ABI so that unmodified musl/glibc binaries (Alpine packages, tuxjail)
+//! ABI so that unmodified Linux programs (CachyOS packages, tuxjail)
 //! run; FreeTNU-specific calls live at 500+.
 pub mod fs;
 pub mod mem;
@@ -30,7 +30,7 @@ use crate::proc::{self, State};
 use alloc::string::String;
 use alloc::vec::Vec;
 use spin::Mutex;
-pub use path::{resolve_at, upath_at, At};
+pub use path::{resolve_at, upath_at, upath_entry, At};
 
 pub static HOSTNAME: Mutex<String> = Mutex::new(String::new());
 pub static DOMAINNAME: Mutex<String> = Mutex::new(String::new());

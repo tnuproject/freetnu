@@ -191,7 +191,9 @@ static void mounts(void) {
     at[1] = 0;
     IS("atime needs the mask", syscall(442, AT_FDCWD, "/tmp/mnt", 0, at, sizeof at), -EINVAL);
     umount2("/tmp/mnt", MNT_DETACH);
-    IS("files of the system have their dates", st("/bin/sh").st_mtim.tv_sec < time(0) - 3600 || st("/bin/sh").st_mtim.tv_sec == 0, 1);
+    /* (their own, from before this computer was started: the image may be fresh) */
+    struct timespec up; clock_gettime(CLOCK_BOOTTIME, &up);
+    IS("files of the system have their dates", st("/bin/sh").st_mtim.tv_sec < time(0) - up.tv_sec, 1);
 }
 
 int main(int n, char **v) {
