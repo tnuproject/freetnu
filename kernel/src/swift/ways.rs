@@ -9,13 +9,12 @@
 //! that is still in its directory then stays until it is let go (`path::left`).
 //! The nodes are not held, only their memory is.
 //!
-//! Kept for tasks that see the mounts of the machine; what a task with others
-//! asks is walked.
+//! A task with mounts or a root of its own (`View`) has ways of its own.
 use super::path::{ordinary, On, Text};
 use super::{hold, Quick};
 use crate::arch::smp;
 use crate::fs::held::HeldGuard;
-use crate::fs::mount::Mnt;
+use crate::fs::mount::{Mnt, Pos};
 use crate::fs::vfs::{self, Inner, Kind, Node};
 use crate::mm::shm::ShmObj;
 use crate::syscall::fs::Stat;
@@ -32,6 +31,15 @@ const STEPS: usize = 14;
 /// Anybody may go there; only who may go everywhere; else the user.
 const ALL: u64 = 1 << 40;
 const ROOT: u64 = 1 << 41;
+
+/// Where a way begins: the node, the mount it was reached through (0: that of
+/// the root), and who sees it so (0: who sees the mounts of the machine).
+#[derive(Clone, Copy, PartialEq)]
+pub struct From { pub node: *const Node, pub mnt: u64, pub view: u64 }
+impl From {
+    pub const NONE: From = From { node: core::ptr::null(), mnt: 0, view: 0 };
+    pub fn is_none(&self) -> bool { self.node.is_null() }
+}
 
 /// A way being walked, for `keep`.
 pub struct Trail { steps: Vec<(Weak<Node>, u64)>, who: u64, pub good: bool, mounts: u64 }
@@ -55,7 +63,7 @@ struct Way {
     hash: u64,
     path: Box<[u8]>,
     /// where it begins, and whether a link at its end is followed
-    from: *const Node,
+    from: From,
     follow: bool,
     who: u64,
     mounts: u64,
@@ -96,7 +104,7 @@ static FORGET: [AtomicBool; smp::MAX_CPUS] = [const { AtomicBool::new(false) }; 
 
 /// What a file that is opened again and again would need each time. It holds
 /// the directory and the mount: `forget` when one of those is to go.
-struct Opening { hash: u64, to: Weak<Node>, at: u64, dir: bool, spot: Arc<Place> }
+struct Opening { hash: u64, to: Weak<Node>, at: u64, dir: bool, spot: Arc<Place>, /** the way there, in a view */ pos: Option<Arc<Pos>> }
 
 type Mine = MutexGuard<'static, Option<Box<Ways>>>;
 fn mine() -> Option<Mine> {
@@ -123,9 +131,9 @@ pub fn forget() {
     }
 }
 
-pub fn hash(path: &[u8], from: *const Node, follow: bool) -> u64 {
+pub fn hash(path: &[u8], from: From, follow: bool) -> u64 {
     const K: u64 = 0x9E37_79B9_7F4A_7C15;
-    let mut h = (from as u64 >> 4 ^ follow as u64).wrapping_mul(K);
+    let mut h = (from.node as u64 >> 4 ^ follow as u64 ^ from.mnt << 44 ^ from.view << 52).wrapping_mul(K);
     let mut c = path.chunks_exact(8);
     for w in &mut c { h = (h.rotate_left(23) ^ u64::from_le_bytes(w.try_into().unwrap())).wrapping_mul(K); }
     let mut last = [0u8; 8];
@@ -146,7 +154,7 @@ pub enum Known {
 /// Is `path` (the first `len` bytes of the text) a known way? If it has links
 /// on it, the text becomes the one without. (`len` is that of what stands
 /// there then.)
-pub fn known(q: &Quick, t: &mut Text, len: &mut usize, from: *const Node, follow: bool, root: &'static Mnt, dir: bool) -> Option<Known> {
+pub fn known(q: &Quick, t: &mut Text, len: &mut usize, from: From, follow: bool, root: &'static Mnt, dir: bool) -> Option<Known> {
     let h = hash(&t.b[..*len], from, follow);
     let m = mine()?;
     let w = at(&m).of[place(h)].as_deref()?;
@@ -168,7 +176,7 @@ pub fn known(q: &Quick, t: &mut Text, len: &mut usize, from: *const Node, follow
 }
 
 /// What is known of what is at the end of a known way.
-pub fn facts(q: &Quick, h: u64, path: &[u8], from: *const Node, follow: bool) -> Option<Stat> {
+pub fn facts(q: &Quick, h: u64, path: &[u8], from: From, follow: bool) -> Option<Stat> {
     let m = mine()?;
     let w = at(&m).of[place(h)].as_deref()?;
     let (f, to) = (w.facts.as_ref()?, w.to.as_ref()?);
@@ -183,7 +191,7 @@ pub fn learn(h: u64, n: *const Node, f: Facts) {
 
 /// The file at the end of a known way, to be read by anybody: the node, the
 /// place, is it a directory.
-pub fn opening(q: &Quick, h: u64, path: &[u8], from: *const Node, follow: bool) -> Option<(Arc<Node>, Arc<Place>, bool)> {
+pub fn opening(q: &Quick, h: u64, path: &[u8], from: From, follow: bool) -> Option<(Arc<Node>, Arc<Place>, Option<Arc<Pos>>, bool)> {
     if FORGET[smp::id()].load(Relaxed) { forget_mine(); return None; }
     let m = mine()?;
     let r = {
@@ -197,17 +205,18 @@ pub fn opening(q: &Quick, h: u64, path: &[u8], from: *const Node, follow: bool) 
         // looks the other way round, diskroot::gone)
         fence(SeqCst);
         let ok = n.inner.turn() == o.at && w.stands();
-        (n, ok.then(|| o.spot.clone()), o.dir)
+        (n, ok.then(|| (o.spot.clone(), o.pos.clone())), o.dir)
     };
     // (what may end here ends with nothing locked)
     drop(m);
-    Some((r.0, r.1?, r.2))
+    let (spot, pos) = r.1?;
+    Some((r.0, spot, pos, r.2))
 }
-pub fn learn_open(h: u64, n: &Arc<Node>, turn: u64, dir: bool, spot: &Arc<Place>) {
+pub fn learn_open(h: u64, n: &Arc<Node>, turn: u64, dir: bool, spot: &Arc<Place>, pos: &Option<Arc<Pos>>) {
     let Some(mut m) = mine() else { return };
     let g = m.as_deref_mut().unwrap();
     if !g.of[place(h)].as_ref().is_some_and(|w| w.hash == h) { return; }
-    let old = g.opens[place(h)].replace(Opening { hash: h, to: Arc::downgrade(n), at: turn, dir, spot: spot.clone() });
+    let old = g.opens[place(h)].replace(Opening { hash: h, to: Arc::downgrade(n), at: turn, dir, spot: spot.clone(), pos: pos.clone() });
     drop(m);
     OPENS.store(true, SeqCst);
     drop(old);
@@ -223,7 +232,7 @@ fn forget_mine() {
 }
 
 /// Is it worth keeping: was it asked for before?
-pub fn again(path: &[u8], from: *const Node, follow: bool) -> bool {
+pub fn again(path: &[u8], from: From, follow: bool) -> bool {
     let h = hash(path, from, follow);
     let Some(mut m) = mine() else { return false };
     let m = m.as_deref_mut().unwrap();
@@ -234,7 +243,7 @@ pub fn again(path: &[u8], from: *const Node, follow: bool) -> bool {
 }
 
 /// This is where it led. Nothing is locked now.
-pub fn keep(path: &[u8], from: *const Node, follow: bool, trail: Trail, to: Option<(Weak<Node>, Option<Weak<Mnt>>)>, real: Option<&[u8]>) {
+pub fn keep(path: &[u8], from: From, follow: bool, trail: Trail, to: Option<(Weak<Node>, Option<Weak<Mnt>>)>, real: Option<&[u8]>) {
     if !trail.good || trail.steps.is_empty() { return; }
     let h = hash(path, from, follow);
     let w = Way { hash: h, path: path.into(), from, follow, who: trail.who, mounts: trail.mounts, steps: trail.steps, to, real: real.map(|r| r.into()), facts: None };

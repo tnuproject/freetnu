@@ -162,7 +162,12 @@ pub struct Pos { pub ns: Option<Arc<MountNs>>, pub chain: Vec<(String, Loc)> }
 
 /// What a confined task sees: its mount namespace (None: the initial one)
 /// and its root directory.
-pub struct View { pub ns: Option<Arc<MountNs>>, pub root: Arc<Pos>, pub jail: bool }
+pub struct View { pub ns: Option<Arc<MountNs>>, pub root: Arc<Pos>, pub jail: bool, /// no other has or had it
+    pub id: u64 }
+static NEXT_VIEW: AtomicU64 = AtomicU64::new(1);
+impl View { pub fn new(ns: Option<Arc<MountNs>>, root: Arc<Pos>, jail: bool) -> View { View { ns, root, jail, id: NEXT_VIEW.fetch_add(1, Relaxed) } } }
+/// (places files were opened at are kept: swift/ways.rs)
+impl Drop for View { fn drop(&mut self) { crate::swift::forget(); } }
 
 fn same_mnt_ns(a: &Option<Arc<MountNs>>, b: &Option<Arc<MountNs>>) -> bool {
     match (a, b) { (None, None) => true, (Some(a), Some(b)) => Arc::ptr_eq(a, b), _ => false }
@@ -1022,7 +1027,7 @@ pub fn unshare(view: Option<&View>, cwd: (&str, Option<&Loc>), cwd_at: Option<&A
         };
         let root = moved(&v.root).ok_or(EINVAL)?;
         let cwd = cwd_at.map(|c| moved(c).unwrap_or_else(|| c.clone()));
-        return Ok((Arc::new(View { ns: Some(new), root, jail: v.jail }), cwd));
+        return Ok((Arc::new(View::new(Some(new), root, v.jail)), cwd));
     }
     let new = MountNs::from_global(owner.clone());
     if owner.is_some() { new.lock_all(); for e in new.table.lock().live.values() { e.mnt.listen(); } }
@@ -1041,7 +1046,7 @@ pub fn unshare(view: Option<&View>, cwd: (&str, Option<&Loc>), cwd_at: Option<&A
         find(now.as_deref().unwrap_or(cwd.0), cwd.1.filter(|l| !l.mnt.is_proc()).map(|l| &l.node))
     } };
     let cwd = old.or_else(|| Some(root.clone()));
-    Ok((Arc::new(View { ns: Some(new), root, jail: view.is_some_and(|v| v.jail) }), cwd))
+    Ok((Arc::new(View::new(Some(new), root, view.is_some_and(|v| v.jail))), cwd))
 }
 
 /// Is the task's root something else than its namespace's?

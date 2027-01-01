@@ -355,7 +355,7 @@ fn pivot_root(new_root: u64, put_old: u64) -> Result<(), i64> {
         if !v.ns.as_ref().is_some_and(|n| Arc::ptr_eq(n, &ns)) { continue; }
         // (nobody is on his way from there any more)
         crate::swift::ends(p);
-        if mount::is_at(&v.root, &from) { p.view = Some(Arc::new(View { ns: v.ns.clone(), root: top.clone(), jail: v.jail })); }
+        if mount::is_at(&v.root, &from) { p.view = Some(Arc::new(View::new(v.ns.clone(), top.clone(), v.jail))); }
         if p.cwd_at.as_ref().is_some_and(|c| mount::is_at(c, &from)) { p.cwd_at = Some(top.clone()); }
     }
     Ok(())
@@ -373,7 +373,7 @@ pub fn sys_chroot(path: u64) -> i64 {
     // a directory of another namespace, through a descriptor
     let ns = view.as_ref().and_then(|v| v.ns.clone());
     if !match (&ns, &pos.ns) { (None, None) => true, (Some(a), Some(b)) => Arc::ptr_eq(a, b), _ => false } { return EINVAL; }
-    let mut v = View { ns, root: Arc::new(pos), jail: true };
+    let mut v = View::new(ns, Arc::new(pos), true);
     v.jail = mount::chrooted(&v);
     let view = if v.ns.is_none() && !v.jail { None } else { Some(Arc::new(v)) };
     // (the working directory stays where it is: programs go to the new "/" themselves)

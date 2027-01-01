@@ -19,7 +19,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicPtr, Ordering::{Relaxed, SeqCst}};
 use crate::fs::held::HeldGuard;
-use super::ways::{self, Ending, Facts, Known, Trail};
+use super::ways::{self, Ending, Facts, From, Known, Trail};
 
 /// Where the paths of ordinary tasks begin. (It changes once at boot; the old
 /// one stays.)
@@ -27,8 +27,16 @@ static ROOT: AtomicPtr<Mnt> = AtomicPtr::new(core::ptr::null_mut());
 pub fn root_is(m: &Arc<Mnt>) { ROOT.store(Arc::into_raw(m.clone()) as *mut Mnt, SeqCst); }
 
 /// Where a path begins, if it may be a known way (swift/ways.rs).
-fn beginning(q: &Quick, v: &Own, dirfd: i64, t: &Text) -> *const Node {
-    if v.0.is_some() || t.len == 0 || t.b[t.len - 1] == b'/' || q.state.load(SeqCst) != KNOWN { core::ptr::null() } else if t.whole { root_node() } else if dirfd == -100 { q.cwd.0 } else { core::ptr::null() }
+fn beginning(q: &Quick, dirfd: i64, t: &Text) -> From {
+    if t.len == 0 || t.b[t.len - 1] == b'/' || q.state.load(SeqCst) != KNOWN { return From::NONE; }
+    if !t.whole { return if dirfd == -100 { q.begin.1 } else { From::NONE }; }
+    if q.view.is_null() { From { node: root_node(), mnt: 0, view: 0 } } else { q.begin.0 }
+}
+/// (noted with the kernel lock)
+pub fn begins(v: Option<&View>, cwd: *const Node, mnt: *const Mnt) -> (From, From) {
+    let view = v.map_or(0, |v| v.id);
+    let root = v.map_or(From::NONE, |v| { let l = v.root.last(); From { node: Arc::as_ptr(&l.node), mnt: l.mnt.id, view } });
+    (root, if cwd.is_null() || mnt.is_null() { From::NONE } else { From { node: cwd, mnt: unsafe { &*mnt }.id, view } })
 }
 fn root_node() -> *const Node { let r = ROOT.load(Relaxed); if r.is_null() { core::ptr::null() } else { Arc::as_ptr(unsafe { &(*r).node }) } }
 
@@ -163,15 +171,17 @@ fn walk(q: &Quick, v: &Own, dirfd: i64, t: &mut Text, follow: bool, dir: bool) -
     let space = v.0.as_ref().and_then(|v| v.ns.as_deref());
     let mut links = 0;
     // a way that is known, or one to the directory it is in
-    let from = beginning(q, v, dirfd, t);
+    let from = beginning(q, dirfd, t);
+    // (to open a file in a view every step is wanted)
+    let every = dir && v.0.is_some();
     let mut begin: Option<(Spot, usize)> = None;
     // (what is to be kept of this one: the path as it was, and the length of the part)
     let (mut trail, mut was, mut part): (Option<Trail>, Vec<u8>, Option<usize>) = (None, Vec::new(), None);
     let mut kept = false;
-    if !from.is_null() {
+    if !from.is_none() {
         let root: &'static Mnt = unsafe { &*ROOT.load(Relaxed) };
         let mut len = t.len;
-        match ways::known(q, t, &mut len, from, follow, root, dir) {
+        match if every { None } else { ways::known(q, t, &mut len, from, follow, root, dir) } {
             Some(Known::Nothing) => return Some(Err(-2)),
             Some(Known::There(n, g, on, d)) => {
                 let mut s = Spot::at(n, g, on, None)?;
@@ -183,7 +193,7 @@ fn walk(q: &Quick, v: &Own, dirfd: i64, t: &mut Text, follow: bool, dir: bool) -
         }
         let cut = t.b[..t.len].iter().rposition(|c| *c == b'/').filter(|&i| i > 0 && t.b[i - 1] != b'/' && !matches!(&t.b[i + 1..t.len], b"." | b".."));
         if ways::again(&t.b[..t.len], from, follow) { trail = Some(Trail::new()); was = t.b[..t.len].to_vec(); }
-        else if let Some(i) = cut {
+        else if let (Some(i), false) = (cut, every) {
             let mut len = i;
             match ways::known(q, t, &mut len, from, true, root, false) {
                 Some(Known::Nothing) => return Some(Err(-2)),
@@ -298,11 +308,11 @@ fn owner(q: &Quick, mut s: crate::syscall::fs::Stat) -> Option<crate::syscall::f
 /// stat, lstat, newfstatat
 pub fn stat(q: &Quick, dirfd: i64, p: u64, out: u64, flags: u64) -> Option<End> {
     if flags as u32 & !0x100 != 0 { return if flags as u32 & !0x1100 == 0 { fstat(q, dirfd as u64, p, out) } else { None }; }
-    let v = view(q)?;
     let mut t = Text::get(p)?;
-    let from = beginning(q, &v, dirfd, &t);
-    let way = if from.is_null() { 0 } else { ways::hash(&t.b[..t.len], from, flags & 0x100 == 0) };
+    let from = beginning(q, dirfd, &t);
+    let way = if from.is_none() { 0 } else { ways::hash(&t.b[..t.len], from, flags & 0x100 == 0) };
     if way != 0 { if let Some(st) = ways::facts(q, way, &t.b[..t.len], from, flags & 0x100 == 0) { return give_all(out, &owner(q, st)?).then_some(Done(0)); } }
+    let v = view(q)?;
     let s = match walk(q, &v, dirfd, &mut t, flags & 0x100 == 0, false)? { Ok(s) => s, Err(e) => return Some(Done(e)) };
     let f = Facts::begin(&s.g);
     let st = crate::syscall::fs::stat_now(s.node, &s.g, &s.mnt)?;
@@ -363,15 +373,15 @@ pub fn readlink(q: &Quick, dirfd: i64, p: u64, to: u64, len: u64) -> Option<End>
 pub fn open(q: &Quick, dirfd: i64, p: u64, flags: u32) -> Option<End> {
     // (and O_LARGEFILE)
     if flags & !(file::O_CLOEXEC | file::O_NONBLOCK | file::O_DIRECTORY | file::O_NOFOLLOW | file::O_NOCTTY | 0o100000 | 0o400000) != 0 { return None; }
-    let v = view(q)?;
     let mut t = Text::get(p)?;
-    let (start, follow) = (beginning(q, &v, dirfd, &t), flags & file::O_NOFOLLOW == 0);
-    let known = if start.is_null() { 0 } else { ways::hash(&t.b[..t.len], start, follow) };
-    if known != 0 { if let Some((it, spot, dir)) = ways::opening(q, known, &t.b[..t.len], start, follow) {
+    let (start, follow) = (beginning(q, dirfd, &t), flags & file::O_NOFOLLOW == 0);
+    let known = if start.is_none() { 0 } else { ways::hash(&t.b[..t.len], start, follow) };
+    if known != 0 { if let Some((it, spot, at, dir)) = ways::opening(q, known, &t.b[..t.len], start, follow) {
         let told = it.watch.load(Relaxed) != 0 || spot.from.as_ref().is_some_and(|d| d.watch.load(Relaxed) != 0) || crate::fs::notify::wide_any();
         if told || !dir && flags & file::O_DIRECTORY != 0 { return None; }
-        return number(q, file::plain_open(it, spot, flags & !file::O_CLOEXEC, None), flags);
+        return number(q, file::plain_open(it, spot, flags & !file::O_CLOEXEC, at), flags);
     } }
+    let v = view(q)?;
     let s = match walk(q, &v, dirfd, &mut t, follow, true)? { Ok(s) => s, Err(e) => return Some(Done(e)) };
     let dir = matches!(s.g.kind, Kind::Dir(_));
     if !s.g.loaded || !dir && (flags & file::O_DIRECTORY != 0 || !matches!(s.g.kind, Kind::File(_) | Kind::Shm(_))) || !may(q, &s.g, 4) { return None; }
@@ -419,7 +429,7 @@ pub fn open(q: &Quick, dirfd: i64, p: u64, flags: u32) -> Option<End> {
     };
     let mnt = if at.is_none() { Some(mnt.keep()) } else { None };
     let spot = Arc::new(file::Place { path: name, mnt, from });
-    if known != 0 && all { ways::learn_open(known, &it, turn, dir, &spot); }
+    if known != 0 && all { ways::learn_open(known, &it, turn, dir, &spot, &at); }
     number(q, file::plain_open(it, spot, flags & !file::O_CLOEXEC, at), flags)
 }
 /// The file gets a place in the table.

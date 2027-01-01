@@ -113,7 +113,41 @@ static void rights(void) {
     }
     chmod(D "/a/b", 0755);
 }
+/* Tasks with mounts and roots of their own, on one processor, ask the same path in turn: each sees its own file. */
+static int ask(const char *p, char *o) { int f = open(p, O_RDONLY); struct stat s; if (f < 0) { *o = 0; return stat(p, &s) ? -1 : -2; } int k = read(f, o, 9); o[k < 0 ? 0 : k] = 0; close(f); return stat(p, &s) ? -3 : (int)s.st_size; }
+static void spaces(void) {
+    enum { K = 5 }; int to[K][2], back[2]; pid_t c[K]; char go = 1;
+    if (system("umount " D "/n 2>/dev/null; rm -rf " D "/n " D "/r; mkdir -p " D "/n " D "/r/tmp/wy/n")) {}
+    put(D "/n/x", "out"); put(D "/r/tmp/wy/n/x", "rooted"); if (pipe(back)) {}
+    for (int i = 0; i < K; i++) { if (pipe(to[i])) {} if (!(c[i] = fork())) {
+        char want[16] = "out", o[16]; on(0);
+        if (i == 1 || i == 2) { /* a file system over it that nobody else sees */
+            if (unshare(CLONE_NEWNS) || mount(0, "/", 0, MS_REC | MS_PRIVATE, 0) || mount("t", D "/n", "tmpfs", 0, 0)) { printf("spaces: no namespace (%m)\n"); go = 9; }
+            sprintf(want, "in%d%.*s", i, i, "zz"); put(D "/n/x", want);
+        }
+        if (i == 3) { strcpy(want, "rooted"); if (chroot(D "/r") || chdir("/")) go = 9; }
+        if (i == 4 && unshare(CLONE_NEWNS)) go = 9; /* a copy: the same files */
+        if (write(back[1], &go, 1) < 0) {}
+        for (char x; read(to[i][0], &x, 1) == 1 && x;) {
+            int k = ask(D "/n/x", o); if (chdir(D "/n")) {} int q = k; char u[16]; q = ask("x", u); if (chdir("/")) {}
+            x = k == (int)strlen(want) && !strcmp(o, want) && q == k && !strcmp(u, want) ? 1 : 2;
+            if (x == 2) printf("WRONG spaces: task %d wants %s, sees %s (%d) and %s (%d)\n", i, want, o, k, u, q), fflush(stdout);
+            if (write(back[1], &x, 1) < 0) {}
+        }
+        _exit(0);
+    } }
+    int ok = 1; char x; for (int i = 0; i < K; i++) if (read(back[0], &x, 1) != 1 || x != 1) ok = 0;
+    if (!ok) wrong++, printf("WRONG spaces: not set up\n");
+    for (int r = 0; ok && r < 300; r++) for (int i = 0; i < K; i++) { x = 1; if (write(to[i][1], &x, 1) < 0) {} if (read(back[0], &x, 1) != 1 || x != 1) wrong++; }
+    x = 0; for (int i = 0; i < K; i++) { if (write(to[i][1], &x, 1) < 0) {} waitpid(c[i], 0, 0); }
+    /* what they had mounted is gone with them, and nobody keeps a file system busy */
+    if (mount("t", D "/n", "tmpfs", 0, 0)) wrong++, printf("WRONG spaces: mount %m\n");
+    for (int i = 0; i < 20; i++) { put(D "/n/y", "abc"); if (ask(D "/n/y", &(char[16]){0}[0]) != 3) wrong++; }
+    if (umount(D "/n")) wrong++, printf("WRONG spaces: umount %m\n");
+}
+
 int main(int n, char **v) {
+    if (n > 2 && (unshare(CLONE_NEWNS) || mount(0, "/", 0, MS_REC | MS_PRIVATE, 0))) { printf("no namespace: %m\n"); return 2; }
     int rounds = n > 1 ? atoi(v[1]) : 20; cpus = sysconf(_SC_NPROCESSORS_ONLN);
     if (system("umount " D "/m " D "/a/b 2>/dev/null; rm -rf " D "; mkdir -p " D "/a/b " D "/m")) {}
     put(D "/a/b/f", "one"); symlink("b/f", D "/a/l"); symlink("b", D "/a/ld");
@@ -130,7 +164,7 @@ int main(int n, char **v) {
         put(D "/a/b/f", "one"); symlink("b/f", D "/a/l"); symlink("b", D "/a/ld");
     }
     over = 1; pthread_barrier_wait(&bar); for (int i = 0; i < cpus; i++) pthread_join(t[i], 0);
-    rights();
+    rights(); spaces();
     printf("ways: %d wrong\n", wrong);
     return wrong != 0;
 }

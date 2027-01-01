@@ -48,6 +48,9 @@ pub struct Quick {
     view: *const crate::fs::mount::View,
     way: *const crate::fs::mount::Pos,
     cwd: (*const Node, *const crate::fs::mount::Mnt, *const str),
+    /// where its paths begin, those from the root (only if it has one of its
+    /// own) and the others, as the known ways are told apart
+    begin: (ways::From, ways::From),
     /// with whose rights; those also for access(2); all may be read and searched
     fs: (u32, u32),
     groups: *const [u32],
@@ -65,7 +68,7 @@ pub struct Quick {
     pages: u64,
 }
 impl Quick {
-    pub const fn new() -> Quick { Quick { state: AtomicU32::new(UNKNOWN), ids: false, clock: false, numbers: [0; 8], files: core::ptr::null(), space: core::ptr::null(), tree: false, view: core::ptr::null(), way: core::ptr::null(), whose: core::ptr::null(), cwd: (core::ptr::null(), core::ptr::null(), ""), fs: (0, 0), groups: &[], same: false, dac: false, nofile: 0, inside: false, made: 0, gave_up: 0, pages: 0 } }
+    pub const fn new() -> Quick { Quick { state: AtomicU32::new(UNKNOWN), ids: false, clock: false, numbers: [0; 8], files: core::ptr::null(), space: core::ptr::null(), tree: false, view: core::ptr::null(), way: core::ptr::null(), whose: core::ptr::null(), cwd: (core::ptr::null(), core::ptr::null(), ""), begin: (ways::From::NONE, ways::From::NONE), fs: (0, 0), groups: &[], same: false, dac: false, nofile: 0, inside: false, made: 0, gave_up: 0, pages: 0 } }
 }
 
 /// Nothing is known; nothing yet, somebody is about to ask; it takes the long
@@ -105,6 +108,7 @@ pub fn learn(q: &mut Quick, p: &Process) -> u32 {
         (Some(v), Some(c)) if c.of(v.ns.as_ref()) && !c.last().mnt.is_proc() => (alloc::sync::Arc::as_ptr(&c.last().node), alloc::sync::Arc::as_ptr(&c.last().mnt), ""),
         _ => (core::ptr::null(), core::ptr::null(), ""),
     };
+    q.begin = path::begins(p.view.as_deref(), q.cwd.0, q.cwd.1);
     q.fs = p.fs_ids.unwrap_or((p.uid, p.gid));
     q.groups = &p.groups[..];
     q.same = p.fs_ids.is_none() && p.ruid == p.uid && p.rgid == p.gid;
