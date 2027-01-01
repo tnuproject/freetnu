@@ -56,7 +56,7 @@ def plasma(vm, what):
 
 def mine(vm, what):
     check(vm.run("cd /home/anna && sha256sum -c /root/sums | grep -vc OK$; cd /")[1].strip() == "0", f"{what}: the files of the user are the same")
-    o = vm.run("grep -c MINE /etc/ssh/ssh_config; grep MINE /home/anna/.config/mine.conf; stat -c %U:%a /home/anna/secret; id anna")[1]
+    o = vm.run("grep -c MINE /etc/hosts; grep MINE /home/anna/.config/mine.conf; stat -c %U:%a /home/anna/secret; id anna")[1]
     check("1\nMINE" in o and "anna:600" in o and "wheel" in o, f"{what}: settings, owner, groups", o)
 
 hd = ins.disk("system", "24G")
@@ -71,7 +71,7 @@ if fails: sys.exit(1)
 vm = start("2-old")
 try:
     vm.run("mkdir -p /etc/sddm.conf.d; printf '[Autologin]\\nUser=anna\\nSession=plasma\\n' > /etc/sddm.conf.d/zz-trial.conf; bootctl restart sddm", 120)
-    vm.run("cd /home/anna; mkdir -p .config Documents; for i in $(seq 1 100); do head -c $((i * 997)) /dev/urandom > Documents/file$i; done; echo MINE > .config/mine.conf; echo x > secret; chmod 600 secret; chown -R anna:anna /home/anna; sha256sum Documents/* .config/mine.conf secret > /root/sums; echo '# MINE' >> /etc/ssh/ssh_config; cd /", 120)
+    vm.run("cd /home/anna; mkdir -p .config Documents; for i in $(seq 1 100); do head -c $((i * 997)) /dev/urandom > Documents/file$i; done; echo MINE > .config/mine.conf; echo x > secret; chmod 600 secret; chown -R anna:anna /home/anna; sha256sum Documents/* .config/mine.conf secret > /root/sums; echo '# MINE' >> /etc/hosts; cd /", 120)
     plasma(vm, "before"); mine(vm, "before")
     b = os.path.basename(BUNDLE)
     vm.ok(f"curl -sSf -o /root/{b} http://10.0.2.2:{PORT + 5}/{b}", "the bundle is there", 600)

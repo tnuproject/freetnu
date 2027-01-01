@@ -436,7 +436,7 @@ def options():
         vm.start("sysinstall"); s = Screen(vm, 80, 25); page = pages(vm, s)
         page("before you confirm", TAB, TAB, CR)
         rc, _ = vm.done(20); check(rc == 0, "Exit: status 0", rc)
-        out = vm.run("stty")[1]; check(" icanon" in out and " isig" in out, "the terminal is as before", out)
+        out = vm.run("stty -a")[1]; check({"icanon", "isig", "echo"} <= set(out.split()), "the terminal is as before", out)
         vm.run("sync")
     finally: vm.kill()
     check(sha(hd) == before, "the disk is unchanged, bit for bit")
@@ -494,7 +494,7 @@ def minimal():
                 page("before you confirm the summary", CR)
                 page("What to install", *{"minimal": [], "server": ["s"], "desktop": ["j", "j"]}[what], CR)
                 page("Language of the programs", CR); page("Keyboard layout, used", CR)
-                page("Disk to install on", CR); page("Use this disk?", CR); page("new GPT partition table", CR)
+                page("Disk to install on", CR); page("Use this disk?", CR); page("new GPT partition table", CR); page("Should the system and all your files be encrypted", CR)
                 page("Network of the installed system", CR); page("Name of this computer", CLEAR, "box", CR)
                 page("Select a region", CR); page("Select a zone in", CR)
                 page("User name (lowercase", USER, CR); page("Full name of anna", CR); page("Password for anna", PW, CR); page("The same password", PW, CR)
@@ -536,6 +536,12 @@ def complete():
     sums = subprocess.run([f"{E2FS}/debugfs", "-R", "cat /usr/share/test-sums", f"{hd}?offset={p[1]}"], capture_output=True, text=True).stdout.splitlines()
     out = f"{OUT}/install-tree"; shutil.rmtree(out, ignore_errors=True); os.makedirs(out)
     subprocess.run([f"{E2FS}/debugfs", "-f", "-", f"{hd}?offset={p[1]}"], input="".join(f"rdump /{d} {out}\n" for d in ("usr", "lib", "bin", "sbin")), capture_output=True, text=True)
+    # (a host that takes Pod and pod for the same directory cannot hold both)
+    names = [l.split(" ", 2)[2] for l in sums]; many = {}
+    for n in {d for n in names for d in (os.path.dirname(n), n)}: many[n.lower()] = many.get(n.lower(), 0) + 1
+    os.makedirs(out + "/Aa"); one = os.path.exists(out + "/aA"); os.rmdir(out + "/Aa")
+    both = lambda n: one and (many[n.lower()] > 1 or many[os.path.dirname(n).lower()] > 1)
+    sums = [l for l in sums if not both(l.split(" ", 2)[2])]
     lost, bad = [], []
     for l in sums:
         want, size, name = l.split(" ", 2); f = out + name
@@ -544,7 +550,7 @@ def complete():
     allowed = {"/usr/bin/sysinstall"}      # stays behind on purpose
     # written anew by the installer; a package of the server's puts GNU gzip in the place of ours
     bad = [b for b in bad if b not in ("/usr/share/freetnu/etc.sums", "/usr/bin/gzip", "/usr/bin/gunzip")]
-    check(len(sums) > 100 and set(lost) <= allowed, f"{len(sums)} files looked for, {len(lost)} left behind", lost[:20])
+    check(len(sums) > 100 and set(lost) <= allowed, f"{len(sums)} files looked for, {len(lost)} left behind", sorted({os.path.dirname(l) for l in lost})[:20] + lost[:6])
     check(not bad, "the same content", bad[:20])
     shutil.rmtree(out)
     fsck(hd, "complete")
