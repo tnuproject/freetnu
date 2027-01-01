@@ -6,7 +6,7 @@ channel manifest, plus a versioned copy of the ISO.
 
 Output in build/release/:
     FreeTNU-<ver>-x86_64-<edition>.iso  live/installer ISOs (minimal, server, kde-desktop)
-    freetnu-<ver>.tnuup              OTA bundle, gzip'd ustar (system overlay + kernel + recovery image)
+    freetnu-<ver>.tnuup              OTA bundle, gzip'd ustar (system overlay + kernel)
     freetnu-<ver>.tnuup.sha256
     <channel>.manifest               Version, Bundle, Size, SHA256, Notes...
     <channel>.manifest.sig           Ed25519 signature of the manifest (hex)
@@ -117,8 +117,14 @@ def build_bundle(version, codename, notes, overlay=None):
             with tarfile.open(overlay) as o:
                 for m in o: t.addfile(m, o.extractfile(m) if m.isreg() else None)
         else: add_system(t, now)
+        # (a system before 0.8 starts /sbin/bootd until its directories are one
+        # with those of /usr, which the new one sees to: also if the old program
+        # was stopped half way and the old kernel starts once more)
+        add_bytes("system/sbin/bootd", open(os.path.join(STAGE, "usr/bin/bootd"), "rb").read(), 0o755)
         add_bytes("boot/freetnu", open(KERNEL, "rb").read(), 0o644)
-        add_bytes("boot/initrd.tar", open(INITRD, "rb").read(), 0o644)
+        # No boot/initrd.tar: the recovery entry starts the system as it was
+        # installed, and the program of 0.7 keeps everything in memory several
+        # times over (with it, 4 GiB and a desktop were not enough)
     return gzip.compress(buf.getvalue(), compresslevel=9, mtime=0)
 
 

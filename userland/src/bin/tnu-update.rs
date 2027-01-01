@@ -94,7 +94,16 @@ fn wanted(r: &Remote) -> bool {
 /// For the desktop's settings (tnu-updated): lines `@progress PCT TEXT`.
 fn step(pct: u32, text: &str) { if env::args().iter().any(|a| a == "--progress") { println!("@progress {} {}", pct, text); tnu::io::flush(); } }
 
-fn newer(v: &str) -> bool { vercmp(v, &os_field("VERSION_ID")) == core::cmp::Ordering::Greater }
+fn newer(v: &str) -> bool { match vercmp(v, &os_field("VERSION_ID")) { core::cmp::Ordering::Greater => true, core::cmp::Ordering::Equal => unfinished(), _ => false } }
+/// The files of this version are here, but the computer runs the kernel of an
+/// older one and no update to it has come to its end: it was stopped half way
+/// (no memory, no current). It is done again.
+fn unfinished() -> bool {
+    if me() != FREETNU || fs::exists(DERIVED) || live() { return false; }
+    let (kernel, cur) = (fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default(), os_field("VERSION_ID"));
+    let Some(k) = kernel.trim().strip_prefix("freetnu-") else { return false };
+    vercmp(k, &cur) == core::cmp::Ordering::Less && !fs::read_to_string(&history()).unwrap_or_default().lines().any(|l| l.split('\t').nth(2) == Some(&cur))
+}
 
 // ------------------------------------------------------------------ signatures
 
@@ -543,7 +552,7 @@ fn apply(path: Option<&String>, yes: bool) -> i32 {
         return 1;
     }
     let cur = os_field("VERSION_ID");
-    let b = match path {
+    let mut b = match path {
         Some(p) => match read_bundle(p) { Ok(b) => b, Err(e) => { eprintln!("{}: {}", me(), e); return 1; } },
         None => match candidates().into_iter().filter(|b| newer(&b.version)).last() {
             Some(b) => b,
@@ -558,6 +567,7 @@ fn apply(path: Option<&String>, yes: bool) -> i32 {
         },
     };
     let entries = tar::read(&b.data);
+    b.data = Vec::new(); // (once in memory is enough)
     let inside = |p: &str| entries.iter().find(|e| e.path.strip_prefix("system") == Some(p)).map(|e| String::from_utf8_lossy(&e.data).into_owned());
     // on a system made from FreeTNU a bundle is for the one or for the other
     let derived = fs::exists(DERIVED);

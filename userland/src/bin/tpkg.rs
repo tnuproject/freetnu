@@ -954,8 +954,16 @@ mod rebase {
     /// The installed packages of the distribution before.
     pub fn old(inst: &BTreeMap<String, Pkg>) -> Vec<&Pkg> { inst.values().filter(|p| p.origin.starts_with("alpine/")).collect() }
 
+    /// Programs made with glibc find their loader only where /lib64 is /usr/lib:
+    /// bootd sees to that at the first start of 0.8.
+    fn ready() -> bool {
+        if tnu::merge::done() { return true; }
+        eprintln!("E: the update of the system has not come to its end. Run:  sudo tnu-update apply\n   then restart, and then upgrade the packages. Nothing was changed.");
+        false
+    }
+
     pub fn prepare(yes: bool, only_download: bool) -> i32 {
-        if !need_root() { return 1; }
+        if !need_root() || !ready() { return 1; }
         let (av, inst) = (available(), installed());
         let new = renamed(&av);
         let old = old(&inst);
@@ -1019,6 +1027,7 @@ mod rebase {
         if !need_root() { return 1; }
         let Ok(t) = fs::read_to_string(PLAN) else { return 0 };
         if !t.ends_with("end\n") { sys::unlink(PLAN); return 0; }
+        if !ready() { return 1; }
         let lines: Vec<Vec<&str>> = t.lines().map(|l| l.split(' ').collect()).collect();
         // nothing goes before all that comes is there
         for l in lines.iter().filter(|l| l[0] == "+" && l.len() == 6) {
