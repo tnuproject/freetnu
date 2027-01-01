@@ -4,8 +4,8 @@
 //!   UPDATE/manifest      Version, Codename, Released, Notes
 //!   UPDATE/post-update   optional script run after the overlay is applied
 //!   system/...           files overlaid onto / (binaries, libraries, system configs)
-//!   boot/freetnu         optional new kernel (written to the ESP of installed systems)
-//!   boot/initrd.tar      optional new recovery image (replaces the old one on the ESP)
+//!   system/usr/lib/freetnu/kernel-VERSION   optional new kernel (written to the ESP of
+//!                        installed systems; boot/freetnu in the bundles before 0.8)
 //!
 //! Online updates come from the server in /etc/tnu-update.conf, by default the
 //! GitHub releases of FreeTNU: `<Server>/<Channel>.manifest` names the newest
@@ -100,6 +100,8 @@ fn newer(v: &str) -> bool { match vercmp(v, &os_field("VERSION_ID")) { core::cmp
 /// (no memory, no current). It is done again.
 fn unfinished() -> bool {
     if me() != FREETNU || fs::exists(DERIVED) || live() { return false; }
+    // (its kernel could not be written)
+    if !kernel_files().is_empty() { return true; }
     let cur = os_field("VERSION_ID");
     tnu::merge::kernel().is_some_and(|k| vercmp(&k, &cur) == core::cmp::Ordering::Less) && !fs::read_to_string(&history()).unwrap_or_default().lines().any(|l| l.split('\t').nth(2) == Some(&cur))
 }
@@ -274,26 +276,55 @@ fn find_esp() -> Option<(String, u64, u64, u64)> {
     let ours = tab.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).find(|w| w.len() > 1 && w[1] == "/boot/efi").and_then(|w| w[0].strip_prefix("PARTUUID=").map(|u| u.trim_matches('"').to_string()));
     let mut l = diskfmt::gpt_partitions(fd as i32, ss).unwrap_or_default();
     if let Some(u) = ours { l.retain(|p| p.3.eq_ignore_ascii_case(&u)); } else { l.retain(|p| p.0 == "ESP"); }
-    if l.len() > 1 { l.retain(|p| diskfmt::read_fat32(fd as i32, p.1 * ss).is_ok_and(|t| t.get("boot/freetnu").is_some())); }
+    if l.len() > 1 { l.retain(|p| diskfmt::has_file(fd as i32, p.1 * ss, "boot/freetnu")); }
     sys::close(fd as i32);
     let (_, start, len, _) = l.into_iter().next()?;
     Some((dev, ss, start, len))
 }
 
-/// Rewrite the ESP with `change` applied to its file tree.
-fn edit_esp(change: impl FnOnce(&mut diskfmt::FatNode) -> Result<(), String>) -> Result<bool, String> {
-    let Some((dev, ss, start, len)) = find_esp() else { return Ok(false) };
-    let fd = sys::open(&dev, sys::O_RDWR, 0);
-    if fd < 0 { return Err(format!("{}: {}", dev, sys::strerror(fd))); }
-    let fd = fd as i32;
-    let r = (|| {
-        let mut tree = diskfmt::read_fat32(fd, start * ss)?;
-        change(&mut tree)?;
-        diskfmt::write_fat32(fd, start * ss, start, len, ss, "ESP", tree, time::now())
-    })();
-    sys::close(fd);
+/// The ESP as a directory, for `f`. Only what changes is written, and no more
+/// of it is in memory than that: the live system beside the kernel is over a
+/// GiB on a desktop. (Until 0.7 all of it was read, and the partition made anew.)
+fn with_esp(f: impl FnOnce(&str) -> Result<(), String>) -> Result<bool, String> {
+    let Some((disk, ss, start, _)) = find_esp() else { return Ok(false) };
+    let disk = fs::basename(&disk).to_string();
+    let first = format!("{}", start * ss / 512);
+    let part = fs::read_dir(&format!("/sys/block/{}", disk)).unwrap_or_default().into_iter().map(|e| e.name)
+        .find(|n| n.starts_with(&disk) && fs::read_to_string(&format!("/sys/block/{}/{}/start", disk, n)).is_ok_and(|t| t.trim() == first))
+        .ok_or_else(|| format!("the partition at sector {} of /dev/{} is not known", start, disk))?;
+    let dev = format!("/dev/{}", part);
+    let here = fs::read_to_string("/proc/mounts").unwrap_or_default().lines().map(|l| l.split(' ').collect::<Vec<_>>())
+        .find(|w| w.len() > 3 && w[0] == dev && w[3].split(',').any(|o| o == "rw")).map(|w| w[1].replace("\\040", " "));
+    if let Some(d) = here { let r = f(&d); sys::sync(); return r.map(|_| true); }
+    let d = "/run/tnu-update.esp";
+    let _ = fs::mkdir_p(d, 0o700);
+    let m = sys::mount(&dev, d, "vfat", 2 | 4 | 8);
+    if m < 0 { sys::rmdir(d); return Err(format!("{} cannot be mounted: {}", dev, sys::strerror(m))); }
+    let r = f(d);
     sys::sync();
-    r.map(|_| true)
+    let u = sys::umount_idle(d);
+    sys::rmdir(d);
+    r?;
+    if u < 0 { return Err(format!("{}: {}", dev, sys::strerror(u))); }
+    Ok(true)
+}
+
+/// Write a file, down to the disk, and see that it can be read again.
+fn put(path: &str, data: &[u8]) -> Result<(), String> {
+    let bad = |e: i64| format!("{}: {}", fs::basename(path), sys::strerror(e));
+    let w = fs::File::create(path, 0o644).and_then(|f| if !f.write(data) { Err(-28) } else if sys::fsync(f.fd) < 0 { Err(-5) } else { Ok(()) });
+    let r = match w.and_then(|_| fs::read(path)) { Err(e) => Err(bad(e)), Ok(d) if d != data => Err(format!("{}: what was written is not what is read", fs::basename(path))), Ok(_) => return Ok(()) };
+    sys::unlink(path);
+    r
+}
+
+/// The same beside the file it replaces, which then gives it its name.
+fn replace(path: &str, data: &[u8]) -> Result<(), String> {
+    let new = format!("{}.new", path);
+    put(&new, data)?;
+    let r = sys::rename(&new, path);
+    if r < 0 { sys::unlink(&new); return Err(format!("{}: {}", fs::basename(path), sys::strerror(r))); }
+    Ok(())
 }
 
 /// Add a boot entry for the previous kernel (once) to a limine.conf.
@@ -309,28 +340,56 @@ fn live() -> bool {
     fs::read_to_string("/proc/mounts").unwrap_or_default().lines().filter(|l| l.split_whitespace().nth(1) == Some("/")).last().is_none_or(|l| !l.starts_with("/dev/"))
 }
 
-fn update_boot(kernel: &[u8], initrd: Option<&[u8]>) -> Result<bool, String> {
-    edit_esp(|t| {
-        let old = t.get("boot/freetnu").cloned();
-        if let Some(o) = old {
-            if o.as_slice() == kernel { return Ok(()); }
-            t.add("boot/freetnu.old", o);
+/// The bundle brings its kernel as a file of the system, with its version in the
+/// name, and the new system puts it where it is started from: `migrate` runs
+/// this also when the program that applies the update is an old one.
+const KERNELS: &str = "/usr/lib/freetnu/kernel-";
+
+fn kernel_files() -> Vec<(String, String)> {
+    let (dir, name) = (fs::dirname(KERNELS), fs::basename(KERNELS).to_string());
+    fs::read_dir(&dir).unwrap_or_default().into_iter().filter_map(|e| e.name.strip_prefix(&name).map(|v| (v.to_string(), fs::join(&dir, &e.name)))).collect()
+}
+
+/// None: there was no new kernel.
+fn new_kernel() -> Option<Result<bool, String>> {
+    let l = kernel_files();
+    let (_, path) = l.iter().max_by(|a, b| vercmp(&a.0, &b.0))?;
+    let r = fs::read(path).map_err(|e| format!("{}: {}", path, sys::strerror(e))).and_then(|k| update_boot(&k));
+    if r.is_ok() { for (_, p) in &l { sys::unlink(p); } }
+    Some(r)
+}
+
+fn update_boot(kernel: &[u8]) -> Result<bool, String> {
+    with_esp(|d| {
+        let now = format!("{}/boot/freetnu", d);
+        let (old, new) = (format!("{}.old", now), format!("{}.new", now));
+        if fs::read(&now).is_ok_and(|k| k == kernel) { return Ok(()); }
+        sys::unlink(&new);
+        // (the one before the previous goes only if there is no room for three)
+        let room = sys::statfs(d).map_or(0, |(size, _, free)| size * free);
+        if fs::exists(&now) && room < kernel.len() as u64 + (1 << 20) { sys::unlink(&old); }
+        put(&new, kernel)?;
+        if fs::exists(&now) {
             for c in ["boot/limine/limine.conf", "EFI/BOOT/limine.conf"] {
-                if let Some(text) = t.get(c).map(|d| String::from_utf8_lossy(d).into_owned()) { t.add(c, add_previous_entry(&text).into_bytes()); }
+                let c = format!("{}/{}", d, c);
+                if let Ok(text) = fs::read_to_string(&c) { let n = add_previous_entry(&text); if n != text { replace(&c, n.as_bytes())?; } }
             }
+            sys::unlink(&old);
+            let r = sys::rename(&now, &old);
+            if r < 0 { return Err(format!("the old kernel: {}", sys::strerror(r))); }
         }
-        t.add("boot/freetnu", kernel.to_vec());
-        if let Some(i) = initrd { if t.get("boot/initrd.tar").is_some() { t.add("boot/initrd.tar", i.to_vec()); } }
+        let r = sys::rename(&new, &now);
+        if r < 0 { sys::rename(&old, &now); return Err(format!("the new kernel: {}", sys::strerror(r))); }
         Ok(())
     })
 }
 
 /// Put the previous kernel back (used by rollback).
 fn restore_boot() -> Result<bool, String> {
-    edit_esp(|t| {
-        let Some(old) = t.get("boot/freetnu.old").cloned() else { return Err(String::from("no previous kernel on the ESP")) };
-        t.add("boot/freetnu", old);
-        Ok(())
+    with_esp(|d| {
+        let now = format!("{}/boot/freetnu", d);
+        let old = fs::read(&format!("{}.old", now)).map_err(|_| String::from("no previous kernel on the ESP"))?;
+        replace(&now, &old)
     })
 }
 
@@ -496,7 +555,15 @@ fn device_groups() {
 /// that applies the update is the old one.
 fn migrate() -> i32 {
     if sys::geteuid() != 0 { eprintln!("{}: must be run as root", me()); return 1; }
-    if live() { return 0; }
+    if live() { for (_, p) in kernel_files() { sys::unlink(&p); } return 0; }
+    // (a system made from FreeTNU may have a newer kernel than this one)
+    let runs = tnu::merge::kernel().unwrap_or_default();
+    for (v, p) in kernel_files() { if vercmp(&v, &runs) == core::cmp::Ordering::Less { sys::unlink(&p); } }
+    match new_kernel() {
+        None => {}
+        Some(Ok(_)) => println!("      new kernel written to the EFI system partition (previous one kept as a boot entry): restart the computer to use it"),
+        Some(Err(e)) => { eprintln!("{}: could not write the kernel: {}. The computer goes on with the one it has; 'sudo {} apply' tries again", me(), e, me()); return 1; }
+    }
     device_groups();
     // the old program wrote the live system's texts here: how to know it
     let file = |p: &str| fs::read_to_string(&format!("/{}", p)).ok();
@@ -582,11 +649,13 @@ fn apply(path: Option<&String>, yes: bool) -> i32 {
     let below = entries.iter().find(|e| e.path == "UPDATE/base-release").map(|e| String::from_utf8_lossy(&e.data).into_owned()).or_else(|| inside(BASE));
     let mut skip = BTreeSet::new();
     let mut ahead = false;
+    // (before 0.8 it was not among the files of the system)
+    let kernel = entries.iter().find(|e| e.path == "boot/freetnu" || e.path.strip_prefix("system").is_some_and(|p| p.starts_with(KERNELS)));
     if base() { skip = listed(&fs::read_to_string(DERIVED).unwrap_or_default(), "-"); }
     else if let (true, Some(l), Some(r)) = (derived, &list, &below) {
         let have = release_field(&fs::read_to_string(BASE).unwrap_or_default(), "VERSION_ID");
         ahead = vercmp(&release_field(r, "VERSION_ID"), &have) == core::cmp::Ordering::Less && vercmp(&b.version, &cur) != core::cmp::Ordering::Less;
-        if ahead { skip = listed(l, "="); skip.insert(BASE.trim_start_matches('/').to_string()); println!("FreeTNU {} stays: it is newer than the one in this update", have); }
+        if ahead { skip = listed(l, "="); if let Some(k) = &kernel { skip.insert(k.path.trim_start_matches("system/").to_string()); } skip.insert(BASE.trim_start_matches('/').to_string()); println!("FreeTNU {} stays: it is newer than the one in this update", have); }
     }
     println!("\x1b[1m{} system update\x1b[0m  {} → {}{}", os(), cur, b.version, quoted(&b.codename));
     match &b.signed_by { Some(k) => println!("Signed by:     {}", k), None => println!("Signed by:     \x1b[33mnot signed\x1b[0m (local bundle)") }
@@ -622,18 +691,20 @@ fn apply(path: Option<&String>, yes: bool) -> i32 {
     }
     step(75, "Installing the new kernel");
     println!("[3/5] Updating the kernel");
-    match entries.iter().find(|e| e.path == "boot/freetnu") {
-        None => println!("      no new kernel in this bundle"),
-        Some(_) if ahead => { println!("      the newer one stays"); let _ = fs::mkdir_p(&fs::dirname(KEPT), 0o755); let _ = fs::write(KEPT, format!("{}\n", s.id).as_bytes()); }
-        Some(k) => match update_boot(&k.data, entries.iter().find(|e| e.path == "boot/initrd.tar" && !base()).map(|e| e.data.as_slice())) {
-            Ok(true) => println!("      new kernel written to the EFI system partition (previous one kept as a boot entry)"),
-            Ok(false) => println!("      live system: the new kernel is used by the next ISO, nothing to write"),
-            Err(e) => {
-                eprintln!("{}: could not write the kernel: {} — rolling back to snapshot #{}", me(), e, s.id);
-                let _ = snap::rollback(s.id, |_| {});
-                return 1;
-            }
-        },
+    let written = match &kernel {
+        None => { println!("      no new kernel in this bundle"); Ok(false) }
+        Some(_) if ahead => { println!("      the newer one stays"); let _ = fs::mkdir_p(&fs::dirname(KEPT), 0o755); let _ = fs::write(KEPT, format!("{}\n", s.id).as_bytes()); Ok(false) }
+        Some(k) if k.path == "boot/freetnu" => update_boot(&k.data),
+        Some(_) => new_kernel().unwrap_or(Ok(false)),
+    };
+    match written {
+        Ok(true) => println!("      new kernel written to the EFI system partition (previous one kept as a boot entry)"),
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!("{}: could not write the kernel: {} — rolling back to snapshot #{}", me(), e, s.id);
+            let _ = snap::rollback(s.id, |_| {});
+            return 1;
+        }
     }
     println!("[4/5] Running post-update hooks");
     if let Some(p) = entries.iter().find(|e| e.path == "UPDATE/post-update") {
@@ -655,7 +726,7 @@ fn apply(path: Option<&String>, yes: bool) -> i32 {
     if derived && !base() && list.is_none() { move_out(); }
     sys::sync();
     step(100, "Finished");
-    let reboot = !ahead && entries.iter().any(|e| e.path == "boot/freetnu");
+    let reboot = !ahead && kernel.is_some();
     println!("\n\x1b[1;32mUpdate to {} {} complete.\x1b[0m{} Roll back any time with: sudo {} rollback", os(), b.version,
         if reboot { " Reboot to start the new kernel." } else { "" }, me());
     0

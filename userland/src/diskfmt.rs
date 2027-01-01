@@ -558,6 +558,17 @@ pub fn read_fat32(fd: i32, part_off: u64) -> Result<FatNode, String> {
     f.tree(f.root, 0)
 }
 
+/// Is there a file with this path?
+pub fn has_file(fd: i32, part_off: u64, path: &str) -> bool {
+    let Ok(f) = FatFs::open(fd, part_off) else { return false };
+    let (mut dir, mut file) = (f.root, false);
+    for c in path.split('/').filter(|c| !c.is_empty()) {
+        let Some(e) = f.dir(dir).ok().and_then(|l| l.into_iter().find(|e| e.name.eq_ignore_ascii_case(c))) else { return false };
+        dir = e.cluster; file = !e.dir;
+    }
+    file
+}
+
 /// Is every file of `tree` in the file system at `part_off`, byte for byte?
 pub fn verify_fat32(fd: i32, part_off: u64, tree: &FatNode) -> Result<(), String> {
     let f = FatFs::open(fd, part_off)?;

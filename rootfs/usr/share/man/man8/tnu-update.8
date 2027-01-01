@@ -310,17 +310,18 @@ it, that is written beside it as
 If a file cannot be written the snapshot is restored and the update ends.
 .It
 If the bundle has a kernel,
-.Pa boot/freetnu ,
+.Pa system/usr/lib/freetnu/kernel-VERSION ,
 and the system is installed on a disk, the kernel is written to the EFI
-system partition of that disk.
+system partition of that disk, as
+.Pa boot/freetnu .
 The kernel that was there becomes
 .Pa boot/freetnu.old ,
 and the boot menu gets the entry
 .Dq FreeTNU (previous kernel) ,
 with the command line of the first entry, unless it has one.
-The recovery image
+No other file of the partition is touched; the recovery image
 .Pa boot/initrd.tar
-is replaced by the one of the bundle if the partition has one.
+stays as it was installed.
 On a live system this step does nothing.
 If the partition cannot be written the snapshot is restored and the update
 ends.
@@ -415,10 +416,11 @@ Permission bits are taken from the archive, owners are not.
 Members with a
 .Pa ..
 component are skipped.
+Among them is the kernel, if there is a new one,
+.Pa /usr/lib/freetnu/kernel-VERSION ,
+which goes when it is on the EFI system partition.
 .It Pa boot/freetnu
-Optional kernel.
-.It Pa boot/initrd.tar
-Optional recovery image.
+The kernel in bundles made before 0.8.
 .El
 .Ss Systems made from FreeTNU
 A system that is made from FreeTNU and has a name of its own, such as astraOS,
