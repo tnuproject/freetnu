@@ -309,7 +309,8 @@ pub fn asked(path: &str, text: &[u8]) -> i64 {
         // (nobody is told of what belongs nowhere)
         None => return text.len() as i64,
     };
-    let mut props = vfs::read_file(path).map(|d| String::from_utf8_lossy(&d).into_owned()).unwrap_or_default();
+    let made = vfs::lookup(path, true).ok().and_then(|n| match &n.inner.lock().kind { Kind::Proc(p) => Some(*p), _ => None });
+    let mut props = made.map(|p| crate::fs::procfs::generate(p, 0)).or_else(|| vfs::read_file(path)).map(|d| String::from_utf8_lossy(&d).into_owned()).unwrap_or_default();
     if !props.is_empty() && !props.ends_with('\n') { props.push('\n'); }
     props.push_str(&alloc::format!("SYNTH_UUID={}\n", w.next().unwrap_or("0")));
     for a in w.filter(|a| a.contains('=')) { props.push_str(&alloc::format!("SYNTH_ARG_{}\n", a)); }

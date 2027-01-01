@@ -47,6 +47,11 @@ use alloc::vec::Vec;
 use spin::Mutex;
 
 pub use addr::{IpAddr, SockAddr};
+/// A new card is turned on by the kernel, and finds its IPv6 address itself.
+/// With `net=down` it waits for a program to do so, as in Linux:
+/// NetworkManager takes one that is on already for somebody else's.
+pub fn up_at_once() -> bool { crate::cmdline_arg("net") != Some("down") }
+
 pub use netlink::{asked as uevent_asked, request as netlink_request, uevent};
 
 pub struct NetState {

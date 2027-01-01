@@ -157,7 +157,7 @@ pub extern "C" fn freetnu_net_attach(fi: usize, name: *const c_char, mac: *const
         if modem { ifp.kind = IfKind::Tun; }
         idx = n.attach(ifp);
         if modem { crate::klog!("{}: {}, a modem of the mobile network", name, own); return; }
-        n.set_up(idx, true);
+        if net::up_at_once() { n.set_up(idx, true); }
         crate::klog!("{}: {}ether {}", name, if wlan { alloc::format!("{}, wireless, ", own) } else { String::new() }, if mac == [0; 6] { String::from("address not known yet") } else { net::addr::fmt_mac(&mac) });
     });
     net::sysfs::sync();

@@ -76,7 +76,7 @@ pub fn register_mtu(name_prefix: &str, mac: [u8; 6], drv: Box<dyn NetDriver>, wl
             ifp.wlan = Some(Box::new(crate::net::wlan::Vap::new()));
         }
         let idx = n.attach(ifp);
-        n.set_up(idx, true);
+        if crate::net::up_at_once() { n.set_up(idx, true); }
         let _ = IFF_UP;
     });
     crate::net::sysfs::sync();

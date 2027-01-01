@@ -130,7 +130,7 @@ fn attach_port() {
     crate::net::with(|n| {
         if n.ifs.iter().any(|i| i.name == "ap0") { return; }
         let idx = n.attach(crate::net::iface::Ifnet::new("ap0", EAP_BSSID, 1500, 0, alloc::boxed::Box::new(Port)));
-        n.set_up(idx, true);
+        if crate::net::up_at_once() { n.set_up(idx, true); }
     });
     crate::net::sysfs::sync();
 }

@@ -52,7 +52,7 @@ pub fn sync() {
         let dir = format!("{}/net/{}", parent, name);
         let _ = vfs::mkdir_p(&format!("{}/statistics", dir), 0o755, 0, 0);
         let link = |p: String, to: String| { let _ = vfs::create(&p, Kind::Symlink(to), 0o777, 0, 0); };
-        for (k, a) in ATTRS.iter().enumerate() { let _ = vfs::create(&format!("{}/{}", dir, a), Kind::Proc(ProcFile::NetAttr(idx, k as u8)), 0o444, 0, 0); }
+        for (k, a) in ATTRS.iter().enumerate() { let _ = vfs::create(&format!("{}/{}", dir, a), Kind::Proc(ProcFile::NetAttr(idx, k as u8)), if *a == "uevent" { 0o644 } else { 0o444 }, 0, 0); }
         for (k, c) in COUNTERS.iter().enumerate() { let _ = vfs::create(&format!("{}/statistics/{}", dir, c), Kind::Proc(ProcFile::NetAttr(idx, 100 + k as u8)), 0o444, 0, 0); }
         let up = "../".repeat(dir.matches('/').count() - 1);
         link(format!("{}/subsystem", dir), format!("{}class/net", up));
@@ -102,7 +102,8 @@ pub fn read(idx: u32, attr: u8) -> Option<String> {
             "ifindex" => format!("{}\n", i.index),
             "iflink" => format!("{}\n", if i.driver.peer() != 0 { i.driver.peer() } else { i.index }),
             "mtu" => format!("{}\n", i.mtu),
-            "name_assign_type" => String::from("4\n"),
+            // (udev gives cards other names, unless somebody has done so already: 4)
+            "name_assign_type" => String::from(if super::up_at_once() { "4\n" } else { "1\n" }),
             "operstate" => String::from(if lo { "unknown\n" } else if !up || !running(i) { "down\n" } else { "up\n" }),
             "speed" => if lo || !running(i) { String::from("-1\n") } else { format!("{}\n", i.driver.speed_mbps()) },
             "tx_queue_len" => String::from("1000\n"),
