@@ -81,7 +81,7 @@ if o.bench:
     about = {'cpu': cpu.get('model name', '?'), 'bugs': cpu.get('bugs', ''), 'kvm': kvm[0] == '-enable-kvm'}
     v.buf = b''; v.send('cd /sys/devices/system/cpu/vulnerabilities; grep . *; cd /; echo @"V"'); e = time.time() + 30
     while b'\n@V' not in v.buf and time.time() < e and v.more(): pass
-    about['says'] = re.findall(r'([a-z_0-9]+:(?!Not affected)(?:Mitigation|Vulnerable|KVM).*?)\r?\n', v.buf.decode(errors='replace'))
+    about['says'] = re.findall(r'([a-z_0-9]+:(?!Not affected)(?:Mitigation|Vulnerable|KVM).*?)\r?\n', re.sub(r'\x1b\[[0-9;?]*[a-zA-Z]', '', v.buf.decode(errors='replace')))
     json.dump(about, open(f'{o.out}/about-{o.system}.json', 'w'), indent=1); v.send('bash /parity/bench.sh')
     while time.time() < t_end and v.more():
         for m in re.finditer(rb'@B (\S+) ([\d.]+) (\S+)\r?\n', v.buf): r[m[1].decode()] = [float(m[2]), m[3].decode()]
