@@ -1,0 +1,11 @@
+WAIT login:
+SEND root\n
+WAIT assword:
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /p; mount -t ext2 /dev/sda /p || mount -t ext2 /dev/sdb /p; /p/peer; echo A"DONE"\n
+WAIT ADONE
+SEND /p/peer /dev/tty0; echo B"DONE"\n
+WAIT BDONE
+MON screendump peer.ppm
+SLEEP 2

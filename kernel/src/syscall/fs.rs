@@ -1823,6 +1823,17 @@ fn get_termios(was: tty::Termios, req: u32, arg: u64) -> Result<(tty::Termios, b
     if req < 0x5409 { get::<[u8; 18]>(arg).map(|b| (tty::from_old(was, &b), req == 0x5408)) } else { get::<[u32; 11]>(arg).map(|b| (tty::from_speed(&b), req == 0x402c_542d)) }
 }
 
+/// TIOCGPTPEER: the slave of this master, without its name in /dev/pts.
+fn pty_peer(i: u16, flags: u32) -> i64 {
+    let path = alloc::format!("/dev/pts/{}", i); let r = mount::global_pos();
+    let (node, mnt) = match mount::walk(&r, (*r).clone(), 0, &path, true, None) { Ok(mount::Found { pos, missing: None, file: None }) => (pos.last().node.clone(), pos.last().mnt.clone()), _ => return -5 };
+    if !matches!(node.inner.lock().kind, Kind::Dev(Device::Pts(n)) if n == i) { return -5; }
+    if !crate::pty::slave_open(i, flags & 0o400 != 0) { return -5; } // EIO: locked
+    // (it is on /dev/pts like one that was opened by its name: ttyname looks at that)
+    let f = file::open_node(node, path, flags & (O_ACCMODE | O_NONBLOCK)); f.lock().mnt = Some(mnt);
+    alloc_fd(f, flags & O_CLOEXEC != 0)
+}
+
 fn tty_ioctl(tf: &mut TrapFrame, n: usize, req: u32, arg: u64) -> i64 {
     let r = match req {
         0x5405 | 0x802c_542a => put_termios(tty::termios(n), req, arg),
@@ -1865,6 +1876,7 @@ fn pty_ioctl(tf: &mut TrapFrame, i: u16, master: bool, req: u32, arg: u64) -> i6
     use crate::pty;
     let r = match req {
         0x5405 | 0x802c_542a => put_termios(pty::termios(i), req, arg),
+        0x5441 => if master { Ok(pty_peer(i, arg as u32)) } else { Err(-5) },
         0x5406..=0x5408 | 0x402c_542b..=0x402c_542d => (if master { Ok(()) } else { bg(tf, pty::sid(i), pty::fg(i)) }).and_then(|_| get_termios(pty::termios(i), req, arg)).map(|(t, f)| { pty::set_termios(i, t, f); 0 }),
         0x5401 => put(arg, pty::termios(i)).map(|_| 0),
         0x5402 | 0x5403 | 0x5404 => (if master { Ok(()) } else { bg(tf, pty::sid(i), pty::fg(i)) }).and_then(|_| get::<crate::tty::Termios>(arg)).map(|t| { pty::set_termios(i, t, req == 0x5404); 0 }),
