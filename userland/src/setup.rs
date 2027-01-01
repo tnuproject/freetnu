@@ -673,6 +673,21 @@ pub fn installed_form(path: &str, live: &str) -> Option<String> {
     })
 }
 
+/// The packages of 0.8 are in another part of the same repository (glibc, where
+/// those for 0.7 are in "stable"). An update leaves the list of repositories
+/// alone, which may have others in it: only this word is exchanged, when bootd
+/// has brought the directories together and the new packages can be used.
+pub fn repositories() {
+    let dir = "/etc/tpkg/sources.list.d";
+    let mut all = vec![String::from("/etc/tpkg/sources.list")];
+    for e in fs::read_dir(dir).unwrap_or_default() { if e.name.ends_with(".list") { all.push(fs::join(dir, &e.name)); } }
+    for p in all {
+        let Ok(old) = fs::read_to_string(&p) else { continue };
+        let new: String = old.lines().map(|l| format!("{}\n", repository(l).unwrap_or_else(|| l.to_string()))).collect();
+        if new.trim_end() != old.trim_end() { let _ = crate::bootd::put(&p, new.as_bytes(), 0o644); }
+    }
+}
+
 /// A line of the list of repositories that names ours as it was before 0.8:
 /// what it is now.
 pub fn repository(l: &str) -> Option<String> {

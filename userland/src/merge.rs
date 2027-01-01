@@ -113,6 +113,7 @@ pub fn run() -> bool {
             let new: String = t.lines().map(place).filter(|l| seen.insert(l.clone())).map(|l| l + "\n").collect();
             if new != *t { let _ = crate::bootd::put(p, new.as_bytes(), 0o644); }
         }
+        crate::setup::repositories();
         sys::sync();
         sys::unlink(WERE);
     }
