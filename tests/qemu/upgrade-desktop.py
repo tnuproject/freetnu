@@ -102,7 +102,7 @@ vm = start("4-after")
 try:
     check(vm.run("grep -l '^Origin: alpine/' /var/tpkg/installed/*/manifest | wc -l")[1].strip() == "0", "no package of the old base is left", vm.run("grep -l '^Origin: alpine/' /var/tpkg/installed/*/manifest")[1][:500])
     mine(vm, "new packages"); plasma(vm, "new packages")
-    vm.ok("firefox --version; su anna -c 'dolphin --version; konsole --version'", "programs of the desktop run", 300)
+    vm.ok("firefox --version; export QT_QPA_PLATFORM=offscreen; su anna -c 'dolphin --version && konsole --version'", "programs of the desktop run", 300)
     print(vm.run("tpkg verify 2>&1 | tail -5; bootctl list | grep -i 'fail' | head; df -h / | tail -1", 600)[1])
     vm.off("sync; poweroff", 300)
 finally: vm.kill()
