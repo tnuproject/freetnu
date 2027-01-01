@@ -38,6 +38,8 @@ pub struct Console {
     params: [u16; 8],
     nparams: usize,
     private: bool,
+    /// a CSI sequence that is none of those known here
+    other: bool,
     top: usize,
     bot: usize,
     g0_gfx: bool,
@@ -65,7 +67,7 @@ pub fn init(fb: Framebuffer) {
         fb, cw, cols, rows, cx: 0, cy: 0, saved: (0, 0), fg, bg, bold: false, reverse: false,
         cursor_visible: true, cursor_drawn: false,
         grid: vec![Cell { ch: ' ', fg, bg, bold: false }; cols * rows],
-        state: State::Normal, params: [0; 8], nparams: 0, private: false, utf8_buf: 0, utf8_left: 0,
+        state: State::Normal, params: [0; 8], nparams: 0, private: false, other: false, utf8_buf: 0, utf8_left: 0,
         top: 0, bot: rows - 1, g0_gfx: false, g1_gfx: false, shift_out: false, alt: None,
     };
     let bgc = c.fb.color(bg);
@@ -77,7 +79,7 @@ pub fn init(fb: Framebuffer) {
             fb: c.fb.detached(), cw, cols, rows, cx: 0, cy: 0, saved: (0, 0), fg, bg, bold: false, reverse: false,
             cursor_visible: true, cursor_drawn: false,
             grid: vec![Cell { ch: ' ', fg, bg, bold: false }; cols * rows],
-            state: State::Normal, params: [0; 8], nparams: 0, private: false, utf8_buf: 0, utf8_left: 0,
+            state: State::Normal, params: [0; 8], nparams: 0, private: false, other: false, utf8_buf: 0, utf8_left: 0,
             top: 0, bot: rows - 1, g0_gfx: false, g1_gfx: false, shift_out: false, alt: None,
         };
         o.fb.hidden = true;
@@ -358,15 +360,17 @@ impl Console {
                 if which == b'(' { self.g0_gfx = g; } else { self.g1_gfx = g; }
                 self.state = State::Normal;
             }
-            State::Osc => { if b == 0x07 || b == 0x1B { self.state = State::Normal; } }
+            // (it ends with BEL or ESC \, and that ESC may begin something else)
+            State::Osc => { if b == 0x07 { self.state = State::Normal; } else if b == 0x1B { self.state = State::Esc; } }
             State::Esc => {
                 match b {
                     b'(' | b')' => { self.state = State::Charset(b); }
-                    b']' => { self.state = State::Osc; }
+                    // OSC, and the strings nobody here reads: DCS, SOS, PM, APC
+                    b']' | b'P' | b'X' | b'^' | b'_' => { self.state = State::Osc; }
                     b'M' => { if self.cy == self.top { self.scroll_down(1); } else if self.cy > 0 { self.cy -= 1; } self.state = State::Normal; }
                     b'D' => { self.newline(); self.state = State::Normal; }
                     b'E' => { self.cx = 0; self.newline(); self.state = State::Normal; }
-                    b'[' => { self.state = State::Csi; self.params = [0; 8]; self.nparams = 0; self.private = false; }
+                    b'[' => { self.state = State::Csi; self.params = [0; 8]; self.nparams = 0; self.private = false; self.other = false; }
                     b'c' => { self.reset(); self.clear_all(); self.state = State::Normal; }
                     b'7' => { self.saved = (self.cx, self.cy); self.state = State::Normal; }
                     b'8' => { (self.cx, self.cy) = self.saved; self.state = State::Normal; }
@@ -382,7 +386,11 @@ impl Console {
                     }
                     b';' => { if self.nparams == 0 { self.nparams = 1; } if self.nparams < 8 { self.nparams += 1; } }
                     b'?' => { self.private = true; }
-                    0x40..=0x7E => { self.csi(b); self.state = State::Normal; }
+                    // CSI > 4 ; 1 m, CSI 2 SP q...: not what the last letter says alone
+                    b'<' | b'=' | b'>' | 0x20..=0x2F => { self.other = true; }
+                    // (of those with ? there are only modes here, and CSI ? u asks
+                    // for the keyboard protocol where CSI u moves the cursor)
+                    0x40..=0x7E => { if !self.other && (!self.private || matches!(b, b'h' | b'l' | b'J' | b'K')) { self.csi(b); } self.state = State::Normal; }
                     _ => { self.state = State::Normal; }
                 }
             }
