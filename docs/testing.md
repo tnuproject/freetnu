@@ -269,7 +269,8 @@ frames, `amsdu=5` packs some together and sends them twice, `wide=1` makes the c
 160 MHz wide (`wifi status` then says 1921 Mbit/s), `vectors=0` leaves it one
 interrupt, `irq=0` none. `tests/qemu/iwlfail.txt` checks that the connection comes back by
 itself: with `crash=4000,crashes=3` the firmware fails, with `mute=45` it falls silent, with
-`away=8000` the access point is gone for 12 s. `tests/qemu/iwlsleep.txt` puts the computer to sleep. The firmware itself does not run in it: the
+`away=8000` the access point is gone for 12 s. The simulated access point never
+answers a probe of a joined card: a link on which nothing is said has to hold all the same. `tests/qemu/iwlsleep.txt` puts the computer to sleep. The firmware itself does not run in it: the
 file `iwlwifi-gl-c0-fm-c0-c101.ucode` has to be in `/lib/firmware/intel/iwlwifi`, but what
 answers is the simulator.
 `dev-testrtl.c` is six Realtek cards for `rtw88`: `chip=8812ae`, `8821ae`, `8723be`, `8192ee`,
