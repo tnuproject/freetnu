@@ -125,6 +125,7 @@ fn link_body(i: &Ifnet, counters: bool) -> Vec<u8> {
         attr(&mut b, 18, &info);
     }
     attr(&mut b, 1, &i.mac); // ADDRESS
+    if !lo && i.driver.virt().is_none() && i.own != [0; 6] { attr(&mut b, 54, &i.own); } // PERM_ADDRESS
     attr(&mut b, 2, &if lo { [0u8; 6] } else { [0xff; 6] }); // BROADCAST
     if counters {
         let st = &i.stats;
@@ -217,7 +218,7 @@ fn neighbours(n: &NetState, fam: u8) -> Vec<Vec<u8>> {
 fn state(n: &NetState, groups: u64) -> Vec<(u32, Vec<u8>, Vec<u8>)> {
     let on = |g: u32| groups & 1 << (g - 1) != 0;
     let mut v = Vec::new();
-    for i in &n.ifs {
+    for i in n.ifs.iter().filter(|i| i.shown()) {
         if on(G_LINK) { v.push((G_LINK, i.index.to_le_bytes().to_vec(), link_body(i, false))); }
         if on(G_ADDR4) || on(G_ADDR6) { for (g, b) in addr_bodies(i, 0) { if on(g) { let mut k = b[..2].to_vec(); k.extend_from_slice(&b[4..]); k.truncate(if g == G_ADDR4 { 14 } else { 26 }); v.push((g, k, b)); } } }
     }
@@ -459,8 +460,8 @@ fn get(n: &mut NetState, ty: u16, flags: u16, b: &[u8], out: &mut Vec<(u16, Vec<
     let fam = b.first().copied().unwrap_or(0);
     let _ = F_DUMP_FILTERED;
     match ty {
-        GETLINK if dump => for i in &n.ifs { out.push((NEWLINK, link_body(i, true))); },
-        GETLINK => { let i = link_of(n, b)?; if let Some(i) = n.ifp(i) { out.push((NEWLINK, link_body(i, true))); } }
+        GETLINK if dump => for i in n.ifs.iter().filter(|i| i.shown()) { out.push((NEWLINK, link_body(i, true))); },
+        GETLINK => { let i = link_of(n, b)?; if let Some(i) = n.ifp(i).filter(|i| i.shown()) { out.push((NEWLINK, link_body(i, true))); } }
         GETADDR => {
             let only = get32(b, 4);
             for i in n.ifs.iter().filter(|i| only == 0 || i.index == only) { for (_, a) in addr_bodies(i, fam) { out.push((NEWADDR, a)); } }
@@ -638,8 +639,8 @@ fn change_link(n: &mut NetState, idx: u32, b: &[u8], to: &Named) -> Result<(), i
     if let Some(m) = find(a, 1).filter(|m| m.len() == 6) {
         let m: [u8; 6] = m.try_into().map_err(|_| EINVAL)?;
         if n.ifp(idx).is_some_and(|i| i.mac != m) {
-            if !soft { return Err(EOPNOTSUPP); }
             if m[0] & 1 != 0 || m == [0; 6] { return Err(EADDRNOTAVAIL); }
+            if !soft && !n.ifp_mut(idx).is_some_and(|i| i.driver.set_address(m)) { return Err(EOPNOTSUPP); }
             n.set_mac(idx, m);
         }
     }

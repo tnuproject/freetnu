@@ -588,6 +588,9 @@ pub fn uhid_input(f: i32, r: &[u8]) {
     sys::write(f, &e);
 }
 
+/// There is a controller, and it works: its address. (What Linux shows as /sys/class/bluetooth/hci0.)
+const READY: &str = "/run/tnu-btd.ready";
+
 fn main() -> i32 {
     if tnu::env::args().get(1).is_some_and(|a| a == "--selftest") { let ok = crypto::selftest(); println!("tnu-btd: cryptography {}", if ok { "ok" } else { "WRONG" }); return !ok as i32; }
     if tnu::env::args().get(1).is_some_and(|a| a == "--known") {
@@ -599,6 +602,7 @@ fn main() -> i32 {
     let mut said = String::new();
     let mut ctl = ctl::Ctl::new();
     loop {
+        let _ = fs::remove_all(READY);
         // a controller may come later: a dongle, or the card once its driver is there
         let found = usb::find();
         if found.is_empty() { ctl.nothing("no Bluetooth controller"); hci::poll(&mut [(ctl.fds()[0], 1, 0)], 3000); continue }
@@ -621,6 +625,7 @@ fn main() -> i32 {
         };
         sys::klog(&format!("tnu-btd: controller {} ({:04x}:{:04x}, Bluetooth {}{}): {}", dev::show(&hci.addr), hci.usb.vid, hci.usb.pid,
             match hci.version { 6 => "4.0", 7 => "4.1", 8 => "4.2", 9 => "5.0", 10 => "5.1", 11 => "5.2", 12 => "5.3", 13 => "5.4", v if v < 6 => "3.0 or older", _ => "6" }, if hci.le { ", Low Energy" } else { "" }, what));
+        let _ = fs::write(READY, format!("{}\n", dev::show(&hci.addr)).as_bytes());
         let (on, mut devs) = dev::load();
         let came = dev::come(&mut devs);
         let mut b = Bt { hci, bus: None, on, name: host, conns: Vec::new(), devs, txq: VecDeque::new(), streams: Vec::new(), endpoints: Vec::new(), serial: 0, hfs: Vec::new(), hf_agent: None, remotes: Vec::new(), muxes: Vec::new(), profiles: Vec::new(), progs: Vec::new(), wants: Vec::new(), dirty: true, save: came > 0,

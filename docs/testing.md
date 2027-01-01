@@ -395,6 +395,9 @@ there the whole machine stands still, whatever the kernel does.
   `tests/eap/disk.py` makes the server for it, `tests/qemu/eap.txt` is the test. With `wlanowe` there are
   networks of the kind Enhanced Open (`tests/qemu/owe.txt`), with `wlanroam` two access points of one
   network, the first of which gets weak (`tests/qemu/roam.txt`).
+- `tests/qemu/hwaddr.txt` (with `wlansim`; `tests/progs/hwaddr.c`) gives a wireless card another
+  address, as NetworkManager does, and joins with it. With `net=down` the simulated card knows its own
+  address only after 5 s, and programs see it from then on.
 - `/proc/wlandevs`, `/proc/partitions`, `/proc/rootimage`, `/proc/pci` show
   what the drivers found.
 

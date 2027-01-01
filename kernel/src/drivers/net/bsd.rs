@@ -16,6 +16,7 @@ const LINK: c_int = 3;
 const MBPS: c_int = 4;
 const HARDMTU: c_int = 5;
 const ERROR: c_int = 7;
+const ADDRESS: c_int = 11;
 
 extern "C" {
     fn freetnu_if_transmit(fi: usize, frame: *const u8, len: usize) -> c_int;
@@ -130,6 +131,13 @@ impl NetDriver for Bsd {
     fn pci(&self) -> Option<(u8, u8, u8)> { let at = unsafe { freetnu_if_location(self.fi) }; (at >= 0).then_some(((at >> 16) as u8, (at >> 8) as u8, at as u8)) }
     fn set_up(&mut self, up: bool) { unsafe { freetnu_if_request(self.fi, UP, up as c_long) } }
     fn set_promisc(&mut self, on: bool) { unsafe { freetnu_if_request(self.fi, PROMISC, on as c_long) } }
+    fn set_address(&mut self, mac: [u8; 6]) -> bool {
+        if self.modem { return false; }
+        // (it stops for that, and the driver takes it when it starts again)
+        unsafe { freetnu_if_request(self.fi, ADDRESS, mac.iter().fold(0u64, |n, b| n << 8 | *b as u64) as c_long) }
+        true
+    }
+    fn driver(&self) -> Option<String> { Some(String::from(self.name.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('-'))) }
     fn set_mtu(&mut self, mtu: usize) -> bool {
         // OpenBSD's hard MTU counts the Ethernet header in some drivers: what
         // the driver refuses is logged, and the interface keeps its value

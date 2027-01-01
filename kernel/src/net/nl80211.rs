@@ -289,7 +289,7 @@ pub fn request(n: &mut NetState, ty: u16, dump: bool, m: &[u8], admin: bool, out
     if !admin && !COMMANDS.iter().any(|c| c.0 == cmd && !c.1) { return Err(if COMMANDS.iter().any(|c| c.0 == cmd) { EPERM } else { EOPNOTSUPP }); }
     // the interface, by its number, that of the card, or both in one
     let which = find32(a, A_IFINDEX).or(find32(a, A_WIPHY)).or(find(a, A_WDEV).and_then(|w| w.get(4..8)).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])));
-    let of = |i: &&mut Ifnet| i.wlan.is_some() && which.is_none_or(|w| w == i.index);
+    let of = |i: &&mut Ifnet| i.wlan.is_some() && i.shown() && which.is_none_or(|w| w == i.index);
     let mut say = |b| out.push((FAMILY, b));
     match cmd {
         GET_PROTOCOL_FEATURES => { let mut b = head(cmd); attr32(&mut b, A_PROTOCOL, 0); say(b); return Ok(()); }

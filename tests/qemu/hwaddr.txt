@@ -1,0 +1,15 @@
+# The address of a wireless card (tests/progs/hwaddr.c, on the second disk): taken, shown, used on the air, and given back.
+# Needs `wlansim` among the boot options.
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mount /dev/sda /mnt; /mnt/hwaddr wlan0; echo ONE E"ND"\n
+WAIT ONE END
+SEND /mnt/hwaddr wlan0 stay | tail -1; ip link show wlan0 | tail -1; wifi connect FreeTNU-WPA2 freetnu-wifi --no-save 2>&1 | tail -2; cat /sys/class/net/wlan0/address; wifi status | head -4; echo TWO E"ND"\n
+WAIT TWO END
+SEND wifi disconnect; wifi connect FreeTNU-WPA3 freetnu-wifi --no-save 2>&1 | tail -1; echo THREE E"ND"\n
+WAIT THREE END
+SEND poweroff\n
+SLEEP 2

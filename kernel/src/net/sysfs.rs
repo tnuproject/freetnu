@@ -23,7 +23,7 @@ pub fn running(i: &Ifnet) -> bool { super::ioctl::linux_flags(i) & super::iface:
 /// Make /sys/class/net agree with the interfaces there are. Call it with no
 /// lock of the network held.
 pub fn sync() {
-    let now: Vec<(u32, String, IfKind, bool, String)> = super::with(|n| n.ifs.iter().map(|i| {
+    let now: Vec<(u32, String, IfKind, bool, String)> = super::with(|n| n.ifs.iter().filter(|i| i.shown()).map(|i| {
         // at the PCI function it is, else among the devices without a bus
         let pci = i.driver.pci();
         let parent = match (pci, i.kind) {
@@ -67,14 +67,15 @@ pub fn sync() {
             link(format!("/sys/class/ieee80211/{}", phy), format!("../..{}/ieee80211/{}", &parent["/sys".len()..], phy));
         }
         link(format!("/sys/class/net/{}", name), format!("../..{}", &dir["/sys".len()..]));
-        super::uevent("add", &dir, "net", &format!("INTERFACE={}\nIFINDEX={}", name, idx));
+        // (udev names a card by this: wl..., and not en...)
+        super::uevent("add", &dir, "net", &format!("{}INTERFACE={}\nIFINDEX={}", if kind == IfKind::Wlan { "DEVTYPE=wlan\n" } else { "" }, name, idx));
         shown.push((idx, name, dir));
     }
 }
 
 /// ... if interfaces came or went since.
 pub fn sync_if_changed() {
-    let now: Vec<(u32, String)> = super::with(|n| n.ifs.iter().map(|i| (i.index, i.name.clone())).collect());
+    let now: Vec<(u32, String)> = super::with(|n| n.ifs.iter().filter(|i| i.shown()).map(|i| (i.index, i.name.clone())).collect());
     let same = { let s = SHOWN.lock(); s.len() == now.len() && now.iter().all(|x| s.iter().any(|y| y.0 == x.0 && y.1 == x.1)) };
     if !same { sync(); }
 }
@@ -134,12 +135,12 @@ pub fn ethtool(name: &str, cmd: u32, b: &[u8]) -> Result<Vec<u8>, i64> {
             }
             0x03 => {
                 let mut v = start(196);
-                put(&mut v, 4, i.name.trim_end_matches(|c: char| c.is_ascii_digit())); put(&mut v, 36, env!("CARGO_PKG_VERSION"));
+                put(&mut v, 4, i.driver.driver().as_deref().unwrap_or(i.name.trim_end_matches(|c: char| c.is_ascii_digit()))); put(&mut v, 36, env!("CARGO_PKG_VERSION"));
                 if let Some((b, d, f)) = i.driver.pci() { put(&mut v, 100, &format!("0000:{:02x}:{:02x}.{}", b, d, f)); }
                 v
             }
             0x0a => { let mut v = start(8); v[4] = running(i) as u8; v }
-            0x20 => { let mut v = start(14); v[4] = 6; v[8..14].copy_from_slice(&i.mac); v }
+            0x20 => { let mut v = start(14); v[4] = 6; v[8..14].copy_from_slice(&i.own); v }
             0x4c if !lo => {
                 // first the caller learns how long the mode masks are
                 const WORDS: i8 = 4;

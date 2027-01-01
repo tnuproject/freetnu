@@ -53,6 +53,10 @@ pub trait NetDriver: Send {
     fn made_of(&self) -> Option<Vec<u8>> { None }
     /// The address it uses, for one that shares a cable with others.
     fn address(&mut self, _mac: [u8; 6]) {}
+    /// A card is to have another address than its own. False: this one cannot.
+    fn set_address(&mut self, _mac: [u8; 6]) -> bool { false }
+    /// What its driver is called (`ethtool -i`), if not like the interface.
+    fn driver(&self) -> Option<String> { None }
     /// Where a VXLAN sends what is for whom.
     fn far(&self) -> Option<&spin::Mutex<super::virt::Far>> { None }
     fn set_index(&mut self, _index: u32) {}
@@ -78,6 +82,8 @@ pub struct Ifnet {
     pub index: u32,
     pub name: String,
     pub mac: [u8; 6],
+    /// The one it came with.
+    pub own: [u8; 6],
     pub mtu: usize,
     pub flags: u32,
     pub kind: IfKind,
@@ -99,8 +105,13 @@ pub struct Ifnet {
 impl Ifnet {
     pub fn new(name: &str, mac: [u8; 6], mtu: usize, flags: u32, driver: Box<dyn NetDriver>) -> Ifnet {
         let kind = if flags & IFF_LOOPBACK != 0 { IfKind::Loopback } else { IfKind::Ether };
-        Ifnet { index: 0, name: String::from(name), mac, mtu, flags, kind, v4: Vec::new(), v6: Vec::new(), driver, stats: IfStats::default(), rs_sent: 0, rs_next: 0, wlan: None, master: 0, bridge: None, conf: Default::default(), no_link: None }
+        Ifnet { index: 0, name: String::from(name), mac, own: mac, mtu, flags, kind, v4: Vec::new(), v6: Vec::new(), driver, stats: IfStats::default(), rs_sent: 0, rs_next: 0, wlan: None, master: 0, bridge: None, conf: Default::default(), no_link: None }
     }
+
+    /// Do programs see it? A wireless card that does not know its own address yet is only starting. With
+    /// `net=down` somebody else looks after the network, and takes the address he sees first for the card's:
+    /// for him it comes once that is known, as with Linux.
+    pub fn shown(&self) -> bool { self.wlan.is_none() || self.own != [0; 6] || super::up_at_once() }
 
     pub fn primary4(&self) -> Option<[u8; 4]> { self.v4.first().map(|a| a.addr) }
 
@@ -219,8 +230,10 @@ impl NetState {
         if i.mac == mac { return false; }
         let (old, new) = (addr::link_local(&i.mac), addr::link_local(&mac));
         i.mac = mac;
+        let first = i.own == [0; 6];
+        if first { i.own = mac; }
         i.driver.address(mac);
-        if i.driver.virt().is_none() { crate::klog!("{}: ether {}", i.name, addr::fmt_mac(&mac)); }
+        if first && i.driver.virt().is_none() { crate::klog!("{}: ether {}", i.name, addr::fmt_mac(&mac)); }
         for a in i.v6.iter_mut().filter(|a| a.addr == old) { a.addr = new; }
         if i.flags & IFF_UP != 0 { i.rs_sent = 0; i.rs_next = super::now_ms() + 50; }
         true
