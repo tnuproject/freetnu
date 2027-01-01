@@ -459,6 +459,7 @@ pub fn rest() {
     if n.usual.load(Relaxed) < watch() && !waiting() && crate::arch::smp::count() > 1 {
         if crate::arch::smp::watch(watch() as u64 * 1000) { return nap_over(); }
     }
+    crate::arch::spec::before_sleep();
     match hint {
         Some(hint) => crate::arch::cpu::nap(n as *const Nap as *const u8, hint, true),
         None => crate::arch::cpu::sti_hlt(),

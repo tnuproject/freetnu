@@ -124,7 +124,7 @@ pub fn forget(pml4: u64, va: u64, pa: u64) {
 /// Take frames out of every address space. The next touch faults. Returns
 /// how many mappings there were.
 pub fn revoke_all(frames: impl Iterator<Item = u64>) -> usize {
-    let cur = crate::arch::cpu::read_cr3() & ADDR;
+    let cur = crate::arch::cpu::loaded();
     let mut roots: Vec<u64> = Vec::new();
     let mut n = 0;
     {

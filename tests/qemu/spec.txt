@@ -1,0 +1,15 @@
+# What the processor is subject to, and what the kernel does about it (also with pti=on, mitigations=off)
+# QS_PORT=4702 tests/qemu/run.sh build/freetnu.iso tests/qemu/spec.txt -smp 4 -drive file=build/test/progs/progs.img,format=raw,if=ide,index=1
+WAIT login:
+SEND root\n
+WAIT assword
+SEND freetnu\n
+WAIT #
+SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d; dmesg | grep -E "paging: kernel pages|CPU: (meltdown|spectre|mds|retbleed)|indirect branches"\n
+WAIT #
+SEND grep . /sys/devices/system/cpu/vulnerabilities/*; grep -m1 bugs /proc/cpuinfo\n
+WAIT bugs
+SEND for p in newer posix64 uring notify limits ways paths swift regress; do /mnt/d/$p | tail -1; echo A"ONE" $p $?; done; echo "AL"L\n
+WAIT ALL
+SEND poweroff\n
+SLEEP 3

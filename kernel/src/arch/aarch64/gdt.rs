@@ -13,7 +13,6 @@ pub const TLS_MIN: usize = 12;
 pub fn init() {}
 pub fn init_cpu(_: usize) {}
 pub fn reload(_: usize) {}
-pub fn set_kernel_stack(_: u64) {}
 pub fn set_tls(_: &[u64; 3]) {}
 pub fn set_ldt(_: Option<u64>) {}
 pub fn is_null(_: u16) -> bool { true }

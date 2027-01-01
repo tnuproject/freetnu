@@ -18,8 +18,12 @@ pub type Table = [Pte; 512];
 
 #[cfg(target_arch = "x86_64")]
 impl Pte {
-    #[inline(always)] pub fn get(self) -> u64 { self.0 }
-    #[inline(always)] pub fn set(&mut self, v: u64) { self.0 = v; }
+    // An entry that is not there holds its address turned around: processors up
+    // to 2018 look the address up in their cache before they see that the page
+    // is not there, and a program could read what is at it (L1TF). Turned
+    // around it is where no memory is.
+    #[inline(always)] pub fn get(self) -> u64 { if self.0 & 1 != 0 || self.0 == 0 { self.0 } else { self.0 ^ super::paging::ADDR } }
+    #[inline(always)] pub fn set(&mut self, v: u64) { self.0 = if v & 1 != 0 || v == 0 { v } else { v ^ super::paging::ADDR }; }
     /// The page counts as not used until the processor says otherwise.
     #[inline(always)] pub fn unused(&mut self) { self.0 &= !super::paging::A; }
 }

@@ -36,7 +36,7 @@ third_party/limine/new/limine: third_party/limine/limine
 limine: third_party/limine/new/limine
 
 kernel:
-	cd kernel && cargo build --release
+	sh tools/kx86.sh
 
 userland:
 	cd userland && cargo build --release

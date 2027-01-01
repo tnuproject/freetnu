@@ -167,6 +167,7 @@ fn call<T>(at: u64, f: impl FnOnce(u64) -> T) -> Option<T> {
     INSIDE.store(true, Relaxed);
     let r = crate::guard::run("firmware", || { unsafe { crate::arch::cpu::write_cr3(pml4); } f(g) });
     unsafe { crate::arch::cpu::write_cr3(old); }
+    crate::arch::cpu::flush_kernel(); // (the firmware's own low addresses)
     INSIDE.store(false, Relaxed);
     crate::proc::fxrstor_current(&fpu);
     crate::arch::cpu::irq_restore(on);

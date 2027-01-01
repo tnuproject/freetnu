@@ -1,18 +1,20 @@
 //! SYSCALL fast path. Builds an interrupt-style TrapFrame on the kernel stack
 //! of the current task, so syscalls share the scheduler/return path with IRQs.
 use core::arch::global_asm;
-use super::cpu::{rdmsr, wrmsr};
+use super::{cpu::{rdmsr, wrmsr}, fix};
 
 pub const SYSCALL_VECTOR: u64 = 0x80;
 
-// SWAPGS: in ring 0 GS points at this CPU's `smp::PerCpu`
-// (gs:[0] kernel stack top, gs:[8] user rsp scratch)
+// SWAPGS: in ring 0 GS points at this CPU's page (gate.rs: gs:[0] the kernel
+// stack, gs:[8] one register for a moment). What stands in `fix!` is only there
+// on processors that need it (spec.rs)
 global_asm!(
-    ".section .text",
+    ".section .text.gate, \"ax\"",
     ".global syscall_entry",
     "syscall_entry:",
     "swapgs",
     "mov gs:[8], rsp",
+    fix!("1", "mov rsp, gs:[32]", "mov cr3, rsp"),
     "mov rsp, gs:[0]",
     "push 0x2b",
     "push qword ptr gs:[8]",
@@ -23,6 +25,10 @@ global_asm!(
     "push 0x80",
     "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
     "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
+    fix!("4", "mov ecx, 0x48", "mov eax, gs:[64]", "xor edx, edx", "wrmsr"),
+    // the history of branches: more taken ones than the processor remembers,
+    // in calls within calls (Intel's guidance on Branch History Injection)
+    fix!("5", "mov ecx, 5", "call 21f", "jmp 25f", ".balign 64", "21:", "call 22f", "ret", ".balign 64", "22:", "mov eax, 5", "23:", "jmp 24f", "nop", "24:", "sub eax, 1", "jnz 23b", "sub ecx, 1", "jnz 21b", "ret", "25:", "lfence"),
     // first without the kernel lock (swift.rs)
     "mov rdi, rsp",
     "call syscall_swift",
@@ -40,6 +46,7 @@ global_asm!(
     "jnz trap_return",
     "test r11d, 0x10100",
     "jnz trap_return",
+    fix!("4", "mov r8, rcx", "mov ecx, 0x48", "mov eax, gs:[72]", "xor edx, edx", "wrmsr", "mov rcx, r8"),
     "mov r10, [rsp + 40]",
     "mov r9, [rsp + 48]",
     "mov r8, [rsp + 56]",
@@ -48,6 +55,8 @@ global_asm!(
     "mov rdx, [rsp + 88]",
     "mov rax, [rsp + 112]",
     "mov rsp, [rsp + 160]",
+    fix!("1", "mov gs:[8], rsp", "mov rsp, gs:[40]", "mov cr3, rsp", "mov rsp, gs:[48]", "mov gs:[40], rsp", "mov rsp, gs:[8]"),
+    fix!("3", "verw word ptr [rip + gate_data]"),
     "swapgs",
     "sysretq",
 );
@@ -55,11 +64,12 @@ global_asm!(
 // SYSCALL from compatibility mode (AMD only; Intel raises #UD): same frame
 // with the 32-bit code selector, error code 1 marks the calling convention
 global_asm!(
-    ".section .text",
+    ".section .text.gate, \"ax\"",
     ".global syscall_entry_compat",
     "syscall_entry_compat:",
     "swapgs",
     "mov gs:[8], rsp",
+    fix!("1", "mov rsp, gs:[32]", "mov cr3, rsp"),
     "mov rsp, gs:[0]",
     "push 0x2b",
     "push qword ptr gs:[8]",
@@ -87,4 +97,3 @@ pub fn init() {
     }
 }
 
-pub fn set_kernel_stack(top: u64) { super::smp::this().kstack_top = top; }

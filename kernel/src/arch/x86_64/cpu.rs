@@ -78,7 +78,7 @@ pub fn debug_ok(d: &[u64; 8]) -> bool {
     unsafe { write_cr4(read_cr4() & !(1 << 2) | if yes { 0 } else { 1 << 2 }); }
 }
 #[inline] pub unsafe fn write_cr4(v: u64) { asm!("mov cr4, {}", in(reg) v, options(nostack)); }
-#[inline] pub unsafe fn invlpg(addr: u64) { asm!("invlpg [{}]", in(reg) addr, options(nostack)); }
+pub use super::gate::{changed, flush_kernel, flush_space, invlpg, load_space, loaded, set_curproc, set_own_block};
 
 #[inline] pub fn rdtsc() -> u64 {
     let (lo, hi): (u32, u32);
@@ -207,8 +207,8 @@ pub unsafe fn reset() { let null: [u8; 10] = [0; 10]; asm!("lidt [{}]", "int3", 
 
 /// The block of this processor (smp::PerCpu).
 #[inline(always)] pub fn own_block() -> u64 { let p: u64; unsafe { asm!("mov {}, gs:[24]", out(reg) p, options(nostack, readonly, preserves_flags)); } p }
-/// GS_BASE is the kernel's while in ring 0, KERNEL_GS_BASE the user's (SWAPGS).
-pub unsafe fn set_own_block(p: u64) { wrmsr(0xC000_0101, p); wrmsr(0xC000_0102, 0); }
+/// Number of the microcode that is loaded.
+pub fn microcode() -> u32 { unsafe { wrmsr(0x8B, 0); cpuid(1, 0); (rdmsr(0x8B) >> 32) as u32 } }
 
 /// Control registers, for the other processors.
 #[derive(Clone, Copy)]

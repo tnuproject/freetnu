@@ -738,6 +738,33 @@ fn sys_reboot(m1: u64, m2: u64, cmd: u64) -> i64 {
     }
 }
 
+/// PR_GET_ and PR_SET_SPECULATION_CTRL: what the processor may do ahead of time
+/// for the calling task. 0: loads that overtake stores, 1: indirect branches.
+fn speculation(what: u64, set: Option<u64>) -> i64 {
+    use crate::arch::spec::*;
+    let (bit, good, can, is) = match what { 0 => (NO_BYPASS, BYPASS_FOR_GOOD, by_task().0, subject().0), 1 => (NO_BRANCH, BRANCH_FOR_GOOD, by_task().1, subject().1), _ => return ENODEV };
+    let now = proc::with_current(|p| p.spec);
+    let Some(want) = set else {
+        if !is { return 0; }
+        if !can { return 2; }
+        return 1 | if now & good != 0 { 8 } else if what == 0 && now & BYPASS_UNTIL_EXEC != 0 { 16 } else if now & bit != 0 { 4 } else { 2 };
+    };
+    if what == 0 && !can { return -6; } // ENXIO
+    let new = match want {
+        2 if now & good != 0 => return EPERM,
+        2 => now & !(bit | if what == 0 { BYPASS_UNTIL_EXEC } else { 0 }),
+        4 | 8 if !can => return EPERM,
+        4 => now & !if what == 0 { BYPASS_UNTIL_EXEC } else { 0 } | bit,
+        8 => now | bit | good,
+        16 if what == 0 && now & good != 0 => return EPERM,
+        16 if what == 0 => now | bit | BYPASS_UNTIL_EXEC,
+        _ => return ERANGE,
+    };
+    let space = proc::with_current(|p| { p.spec = new; p.space.as_ref().map(|s| s.pml4) });
+    if let Some(s) = space { switch(s, new); }
+    0
+}
+
 fn sys_prctl(opt: u64, a: u64, b: u64, c: u64, d: u64) -> i64 {
     match opt {
         // PR_SET_MEMORY_MERGE, PR_GET_MEMORY_MERGE: all memory of its own, now and later
@@ -781,6 +808,9 @@ fn sys_prctl(opt: u64, a: u64, b: u64, c: u64, d: u64) -> i64 {
         34 => 2,
         41 => if a <= 1 && b | c | d == 0 { proc::with_current(|p| p.no_huge = a != 0); 0 } else { EINVAL },
         42 => if a | b | c | d == 0 { proc::with_current(|p| p.no_huge) as i64 } else { EINVAL },
+        // GET_SPECULATION_CTRL, SET_SPECULATION_CTRL
+        52 => if b | c | d != 0 { EINVAL } else { speculation(a, None) },
+        53 => if c | d != 0 { EINVAL } else { speculation(a, Some(b)) },
         // GET_TSC, SET_TSC
         25 if cfg!(target_arch = "x86_64") => match put(a, 1 + proc::with_current(|p| p.no_tsc) as i32) { Ok(()) => 0, Err(e) => e },
         26 if cfg!(target_arch = "x86_64") => {
@@ -1236,6 +1266,7 @@ fn sys_execve(tf: &mut TrapFrame, dirfd: i64, p: u64, argv: u64, envp: u64, flag
         pr.execed = true;
         pr.keys.exec();
         pr.no_tsc = false;
+        if pr.spec & crate::arch::spec::BYPASS_UNTIL_EXEC != 0 { pr.spec &= !(crate::arch::spec::BYPASS_UNTIL_EXEC | crate::arch::spec::NO_BYPASS); }
         super::uring::leave(pr, false);
         // a private descriptor table, close-on-exec applied
         let mut files = pr.files.lock().duplicate();

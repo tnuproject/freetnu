@@ -25,7 +25,10 @@ SECTIONS
     /* the loop that unpacks the initramfs starts a page: with an instruction
        across two pages an emulator (QEMU without KVM) runs it ten times slower.
        The functions that compare and copy memory share a page for the same reason */
-    .text : { *(.text .text._start*) . = ALIGN(4096); *(.text.memcmp .text.bcmp .text.*compare_bytes*) *(.text.memcpy .text.memmove .text.memset) . = ALIGN(4096); *(.text.*decompress_fast*) *(.text.*) } :text
+    .text : { __text_start = .;
+        /* what a program's page tables show of the kernel (arch/x86_64/gate.rs) */
+        __gate_start = .; *(.text.gate) . = ALIGN(4096); __gate_end = .;
+        *(.text .text._start*) . = ALIGN(4096); *(.text.memcmp .text.bcmp .text.*compare_bytes*) *(.text.memcpy .text.memmove .text.memset) . = ALIGN(4096); *(.text.*decompress_fast*) *(.text.*) __text_end = .; } :text
 
     . = ALIGN(0x1000);
     .rodata : {
@@ -36,6 +39,11 @@ SECTIONS
         KEEP(*(.ksymtab))
         __ksymtab_end = .;
         KEEP(*(.ksymstr))
+        /* pieces of code not every processor needs (arch/x86_64/spec.rs) */
+        . = ALIGN(8);
+        __fixes_start = .;
+        KEEP(*(.fixes))
+        __fixes_end = .;
     } :rodata
     /* KASLR: the kernel is a PIE; Limine applies these relocations at a random base */
     .rela.dyn : { *(.rela.dyn .rela.*) } :rodata

@@ -50,6 +50,7 @@ pub extern "C" fn freetnu_curproc_alloc(size: usize) -> *mut u8 {
             p.bsd = Task { ptr: m as usize, size };
         }
         c.bsd_curproc = p.bsd.ptr as u64;
+        crate::arch::cpu::set_curproc(c.bsd_curproc);
         p.bsd.ptr as *mut u8
     })
 }

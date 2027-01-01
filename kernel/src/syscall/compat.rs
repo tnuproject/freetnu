@@ -1056,12 +1056,7 @@ pub(super) fn modify_ldt(func: u64, ptr: u64, count: u64) -> i64 {
             };
             let base = {
                 let mut g = space.ldt.lock();
-                if g.is_none() {
-                    let mut t = alloc::vec::Vec::new();
-                    if t.try_reserve_exact(LDT_ENTRIES).is_err() { return ENOMEM; }
-                    t.resize(LDT_ENTRIES, 0u64);
-                    *g = Some(t.into_boxed_slice());
-                }
+                if g.is_none() { *g = crate::mm::paging::Ldt::new(None); }
                 let Some(t) = g.as_mut() else { return ENOMEM };
                 // in one store: other CPUs may be reading the entry right now
                 unsafe { core::ptr::write_volatile(&mut t[e], d); }

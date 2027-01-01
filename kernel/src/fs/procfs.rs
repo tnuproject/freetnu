@@ -382,8 +382,8 @@ pub fn generate(p: ProcFile, space: u64) -> Vec<u8> {
             let n = crate::arch::smp::count();
             for i in 0..n {
                 let apic = crate::arch::smp::cpu(i).lapic_id;
-                let _ = writeln!(s, "processor\t: {}\nvendor_id\t: {}\ncpu family\t: {}\nmodel\t\t: {}\nmodel name\t: {}\nstepping\t: {}", i, vendor, (c1.eax >> 8) & 0xF, ((c1.eax >> 4) & 0xF) | ((c1.eax >> 12) & 0xF0), model, c1.eax & 0xF);
-                let _ = writeln!(s, "cpu MHz\t\t: {}.000\nphysical id\t: 0\nsiblings\t: {}\ncore id\t\t: {}\ncpu cores\t: {}\napicid\t\t: {}\nfpu\t\t: yes\nflags\t\t: {}\n", crate::arch::pit::tsc_mhz(), n, i, n, apic, f);
+                let _ = writeln!(s, "processor\t: {}\nvendor_id\t: {}\ncpu family\t: {}\nmodel\t\t: {}\nmodel name\t: {}\nstepping\t: {}", i, vendor, match (c1.eax >> 8) & 0xF { 15 => 15 + (c1.eax >> 20 & 0xFF), n => n }, ((c1.eax >> 4) & 0xF) | ((c1.eax >> 12) & 0xF0), model, c1.eax & 0xF);
+                let _ = writeln!(s, "cpu MHz\t\t: {}.000\nphysical id\t: 0\nsiblings\t: {}\ncore id\t\t: {}\ncpu cores\t: {}\napicid\t\t: {}\nfpu\t\t: yes\nflags\t\t: {}\nbugs\t\t: {}\n", crate::arch::pit::tsc_mhz(), n, i, n, apic, f, crate::arch::spec::bugs());
             }
         }
         ProcFile::Release => { let _ = writeln!(s, "{}", crate::syscall::process::release(false)); }

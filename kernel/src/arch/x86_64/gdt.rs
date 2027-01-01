@@ -39,15 +39,18 @@ const NCPU: usize = super::smp::MAX_CPUS;
 /// one while a 32-bit program runs reads the second half from the wrong place.
 #[repr(C, align(128))]
 struct Whole<T>(T);
-static mut TSS: [Whole<Tss>; NCPU] = [const { Whole(BLANK_TSS) }; NCPU];
-static mut GDT: [Whole<[u64; NENT]>; NCPU] = [const { Whole([0; NENT]) }; NCPU];
+/// Nothing else in their pages: programs' page tables show them (gate.rs).
+#[repr(C, align(4096))]
+struct Alone<T>(T);
+static mut TSS: Alone<[Whole<Tss>; NCPU]> = Alone([const { Whole(BLANK_TSS) }; NCPU]);
+static mut GDT: Alone<[Whole<[u64; NENT]>; NCPU]> = Alone([const { Whole([0; NENT]) }; NCPU]);
 const _: () = assert!(size_of::<Whole<Tss>>() == 128 && size_of::<Whole<[u64; NENT]>>() == 128);
 
 /// Stacks of the exceptions that cannot trust RSP: double fault, NMI,
 /// machine check, debug (IST 1-4).
 const NIST: usize = 4;
 const IST_SIZE: usize = 16384;
-#[repr(C, align(16))]
+#[repr(C, align(4096))]
 struct Stacks([[u8; IST_SIZE]; NIST]);
 static mut IST_STACKS: Stacks = Stacks([[0; IST_SIZE]; NIST]);
 
@@ -60,22 +63,30 @@ struct Dtr { limit: u16, base: u64 }
 /// The BSP's GDT and TSS (CPU 0).
 pub fn init() { load(0, &raw mut IST_STACKS as u64); }
 
+/// What the processor looks at while a program runs, and when it is
+/// interrupted (gate.rs).
+pub fn places() -> [(u64, u64); 3] {
+    [(&raw const TSS as u64, size_of::<Alone<[Whole<Tss>; NCPU]>>() as u64), (&raw const GDT as u64, size_of::<Alone<[Whole<[u64; NENT]>; NCPU]>>() as u64), (&raw const IST_STACKS as u64, size_of::<Stacks>() as u64)]
+}
+
 /// An application processor: its own GDT, TSS and exception stacks.
 pub fn init_cpu(cpu: usize) {
-    let st = alloc::vec![0u8; NIST * IST_SIZE + 16].leak();
-    load(cpu, (st.as_ptr() as u64 + 15) & !0xF);
+    let st = alloc::vec![0u8; NIST * IST_SIZE + 4096].leak();
+    let at = (st.as_ptr() as u64 + 4095) & !0xFFF;
+    super::gate::show(at, (NIST * IST_SIZE) as u64);
+    load(cpu, at);
 }
 
 /// A processor starts again after suspend to RAM: the tables it had.
 pub fn reload(cpu: usize) {
-    let first = unsafe { (*(&raw const TSS))[cpu].0.ist[0] };
+    let first = unsafe { (*(&raw const TSS)).0[cpu].0.ist[0] };
     load(cpu, first - IST_SIZE as u64);
 }
 
 fn load(cpu: usize, stacks: u64) {
     unsafe {
-        let gdt = &raw mut (*(&raw mut GDT))[cpu].0;
-        let tss = &raw mut (*(&raw mut TSS))[cpu].0;
+        let gdt = &raw mut (*(&raw mut GDT)).0[cpu].0;
+        let tss = &raw mut (*(&raw mut TSS)).0[cpu].0;
         for i in 0..NIST { (*tss).ist[i] = stacks + ((i + 1) * IST_SIZE) as u64; }
         let g = &mut *gdt;
         g[0] = 0;
@@ -117,14 +128,14 @@ fn load(cpu: usize, stacks: u64) {
 /// Set the stack used when an interrupt arrives while in ring 3 (this CPU).
 pub fn set_kernel_stack(top: u64) {
     let c = super::smp::id();
-    unsafe { (*(&raw mut TSS))[c].0.rsp[0] = top; }
+    unsafe { (*(&raw mut TSS)).0[c].0.rsp[0] = top; }
 }
 
 /// Install the TLS descriptors of the task about to run on this CPU.
 pub fn set_tls(desc: &[u64; 3]) {
     let c = super::smp::id();
     unsafe {
-        let g = &mut (*(&raw mut GDT))[c].0;
+        let g = &mut (*(&raw mut GDT)).0[c].0;
         g[TLS_MIN..TLS_MIN + 3].copy_from_slice(desc);
     }
 }
@@ -135,7 +146,7 @@ pub fn set_ldt(table: Option<u64>) {
     // whatever another CPU asked for before is out of date now
     me.ldt_want.store(0, Ordering::Relaxed);
     unsafe {
-        let g = &mut (*(&raw mut GDT))[me.id as usize].0;
+        let g = &mut (*(&raw mut GDT)).0[me.id as usize].0;
         match table {
             Some(base) => {
                 let limit = (LDT_ENTRIES * 8 - 1) as u64;

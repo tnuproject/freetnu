@@ -304,7 +304,7 @@ fn room(want: usize, own: bool) -> usize {
     if total == 0 || used + 1 >= total || block::in_use_here() || BUFFER.is_locked() || AREAS.is_locked() { return 0; }
     let now = crate::arch::pit::uptime_us();
     if now < NOT_BEFORE.load(Relaxed) { return 0; }
-    let mine = crate::arch::cpu::read_cr3() & ADDR;
+    let mine = crate::arch::cpu::loaded();
     let spaces: Vec<Arc<AddressSpace>> = {
         let Some(procs) = crate::swift::patient(&crate::proc::PROCS) else { return 0 };
         let mut v: Vec<Arc<AddressSpace>> = procs.values().filter(|p| p.pid == p.tgid).filter_map(|p| p.space.clone()).collect();

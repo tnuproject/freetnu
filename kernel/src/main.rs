@@ -211,10 +211,14 @@ extern "C" fn kmain() -> ! {
         klog!("clock: system counter at {} kHz ({})", pit::tsc_khz(), pit::tsc_source());
     }
 
+    crate::arch::spec::init();
     gdt::init();
     crate::arch::smp::init_bsp();
+    crate::arch::spec::on_cpu();
     if PC { klog!("gdt: loaded, TSS with dedicated #DF stack (IST1)"); }
     idt::init();
+    crate::arch::spec::tables();
+    crate::arch::spec::say();
     klog!("{}", if PC { "idt: 256 vectors installed" } else { "exceptions: vectors installed" });
     klog!("paging: 4-level, kernel half pre-populated, top table at {:#x}", mm::paging::kernel_pml4());
     if let Some((_, h, p, a)) = fb_info {

@@ -60,6 +60,16 @@ pub fn kernel_root() -> u64 { sysreg!(read "ttbr1_el1") & ROOT }
 }
 /// Every processor forgets the page at `addr` (the hardware tells the others).
 #[inline] pub unsafe fn invlpg(addr: u64) { asm!("dsb ishst", "tlbi vaae1is, {}", "dsb ish", "isb", in(reg) addr >> 12 & 0xfff_ffff_ffff, options(nostack, preserves_flags)); }
+/// (Names as on PCs, gate.rs: there address spaces have numbers.)
+#[inline(always)] pub fn changed(_: u64) {}
+#[inline] pub fn loaded() -> u64 { read_cr3() }
+pub fn flush_space() { unsafe { write_cr3(read_cr3()); } }
+pub fn flush_kernel() { unsafe { write_cr3(read_cr3()); } }
+#[inline] pub fn load_space(t: u64) {
+    if read_cr3() & !0xfff != t { unsafe { write_cr3(t); } }
+    super::smp::this().cr3.store(t, Ordering::Release);
+}
+#[inline(always)] pub fn set_curproc(_: u64) {}
 /// Every processor forgets all pages.
 #[inline] pub fn flush_everywhere() { unsafe { asm!("dsb ishst", "tlbi vmalle1is", "dsb ish", "isb", options(nostack, preserves_flags)); } }
 

@@ -141,6 +141,8 @@ pub struct Process {
     pub iopl: u8,
     /// RDTSC is a fault (PR_SET_TSC)
     pub no_tsc: bool,
+    /// what the processor may not do ahead of time for it (arch spec.rs)
+    pub spec: u8,
     /// debug registers its tracer set
     pub dbg: Option<Box<[u64; 8]>>,
     /// PR_SET_THP_DISABLE
@@ -464,7 +466,7 @@ fn blank(pid: u32, name: &str, kstack: Box<[u8]>, frame: u64) -> Process {
         pid, tgid: pid, ppid: 0, pgid: pid, sid: pid, uid: 0, ruid: 0, suid: 0, gid: 0, rgid: 0, groups: Vec::new(),
         name: String::from(name), exe: String::new(), cmdline: Vec::new(),
         state: State::Ready, gate: Mutex::new(Gate::default()), kstack, frame, space: None, files: Files::new(), cwd: String::from("/"), view: None, cwd_at: None, exe_at: None, cwd_in: None, exe_in: None,
-        umask: 0o022, nofile: (DEF_FDS, 65536), start_ms: pit::uptime_ms(), cpu_us: 0, cpu_rest: 0, child_us: 0, dead_us: 0, own: Used::default(), dead: Used::default(), kids: Used::default(), execed: false, ioprio: 0, ports: None, iopl: 0, dbg: None, no_tsc: false, no_huge: false, fs_ids: None, deadline_job: None, stop: 0, report: 0, done: None, robust: 0, args_at: (0, 0, 0), aux_at: (0, 0), trace: None, fs_group: 0, pidfd: None, nice: 0, policy: 0, rtprio: 0, plain_heirs: false, cpus: !0, persona: 0, limits: LIMITS, seccomp: None, land: None, nodes: Default::default(), sud: None, deadline: 0, by_clock: 0, waited: false, rem: 0, slack: (50_000, 50_000), opening: None,
+        umask: 0o022, nofile: (DEF_FDS, 65536), start_ms: pit::uptime_ms(), cpu_us: 0, cpu_rest: 0, child_us: 0, dead_us: 0, own: Used::default(), dead: Used::default(), kids: Used::default(), execed: false, ioprio: 0, ports: None, iopl: 0, dbg: None, no_tsc: false, spec: 0, no_huge: false, fs_ids: None, deadline_job: None, stop: 0, report: 0, done: None, robust: 0, args_at: (0, 0, 0), aux_at: (0, 0), trace: None, fs_group: 0, pidfd: None, nice: 0, policy: 0, rtprio: 0, plain_heirs: false, cpus: !0, persona: 0, limits: LIMITS, seccomp: None, land: None, nodes: Default::default(), sud: None, deadline: 0, by_clock: 0, waited: false, rem: 0, slack: (50_000, 50_000), opening: None,
         fpu: fresh_fpu(), fs_base: 0, sig: signal::SigState::new(), clear_tid: 0, futex_woken: 0, saving: (0, 0, 0), keys: Default::default(), uring: Default::default(), interrupted: false,
         autoreap: false, exit_signal: 17, vfork_parent: 0, on_cpu: 0, home: AtomicU32::new(0), vrun: AtomicU64::new(0), woken: AtomicBool::new(false), c32: Compat::default(),
         cred: cred::Cred::root(), userns: None, ns: ns::Set::default(), cgroup: 0, numbers: ns::Numbers::none(), pdeath: 0, dumpable: 1, dump_filter: coredump::FILTER, exec_ns: None, oom_adj: 0, oom_min: 0, subreaper: false,
@@ -602,7 +604,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: 
         state: State::Ready, gate: Mutex::new(Gate::default()), kstack, frame, space,
         files: if flags & CLONE_FILES != 0 { parent.files.clone() } else { parent.files.lock().duplicate() },
         cwd: parent.cwd.clone(), view: parent.view.clone(), cwd_at: parent.cwd_at.clone(), exe_at: parent.exe_at.clone(), cwd_in: parent.cwd_in.clone(), exe_in: parent.exe_in.clone(), umask: parent.umask, nofile: parent.nofile,
-        start_ms: pit::uptime_ms(), cpu_us: 0, cpu_rest: 0, child_us: 0, dead_us: 0, own: Used::default(), dead: Used::default(), kids: Used::default(), execed: false, ioprio: parent.ioprio, ports: parent.ports.clone(), iopl: parent.iopl, no_tsc: parent.no_tsc, no_huge: parent.no_huge, fs_ids: parent.fs_ids, deadline_job: None, stop: 0, report: 0, done: None, robust: 0, args_at: parent.args_at, aux_at: parent.aux_at, trace: None, fs_group: if flags & CLONE_FS != 0 { parent.fs_group } else { new_fs_group() }, pidfd: None, nice: if parent.plain_heirs { parent.nice.max(0) } else { parent.nice }, policy: if parent.plain_heirs { 0 } else { parent.policy }, rtprio: if parent.plain_heirs { 0 } else { parent.rtprio }, plain_heirs: false, cpus: parent.cpus, persona: parent.persona, limits: parent.limits, seccomp: parent.seccomp.clone(), land: parent.land.clone(), nodes: parent.nodes, sud: None, deadline: 0, by_clock: 0, waited: false, rem: 0, slack: (parent.slack.0, parent.slack.0), opening: None,
+        start_ms: pit::uptime_ms(), cpu_us: 0, cpu_rest: 0, child_us: 0, dead_us: 0, own: Used::default(), dead: Used::default(), kids: Used::default(), execed: false, ioprio: parent.ioprio, ports: parent.ports.clone(), iopl: parent.iopl, no_tsc: parent.no_tsc, spec: parent.spec, no_huge: parent.no_huge, fs_ids: parent.fs_ids, deadline_job: None, stop: 0, report: 0, done: None, robust: 0, args_at: parent.args_at, aux_at: parent.aux_at, trace: None, fs_group: if flags & CLONE_FS != 0 { parent.fs_group } else { new_fs_group() }, pidfd: None, nice: if parent.plain_heirs { parent.nice.max(0) } else { parent.nice }, policy: if parent.plain_heirs { 0 } else { parent.policy }, rtprio: if parent.plain_heirs { 0 } else { parent.rtprio }, plain_heirs: false, cpus: parent.cpus, persona: parent.persona, limits: parent.limits, seccomp: parent.seccomp.clone(), land: parent.land.clone(), nodes: parent.nodes, sud: None, deadline: 0, by_clock: 0, waited: false, rem: 0, slack: (parent.slack.0, parent.slack.0), opening: None,
         fpu, fs_base, dbg: None,
         sig: parent.sig.inherit(share_vm && flags & CLONE_VFORK == 0), clear_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 },
         futex_woken: 0, saving: (0, 0, 0), keys: parent.keys.inherit(thread), uring: Default::default(), interrupted: false, autoreap: thread,
@@ -1476,10 +1478,10 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
         c.kthread = false;
         c.group = 0;
         c.bsd_curproc = 0;
+        crate::arch::cpu::set_curproc(0);
         crate::swift::doubt();
         let k = paging::kernel_pml4();
-        if crate::arch::cpu::read_cr3() & !0xfff != k { unsafe { crate::arch::cpu::write_cr3(k); } }
-        c.cr3.store(k, Ordering::Release);
+        crate::arch::cpu::load_space(k);
         gdt::set_ldt(None); // the table may be freed while we sleep
         crate::arch::smp::go_idle();
         alarm::rearm(true);
@@ -1509,12 +1511,12 @@ pub fn schedule(frame: *mut TrapFrame) -> *mut TrapFrame {
     alarm::rearm(false);
     c.current.store(next, Ordering::Release);
     c.bsd_curproc = p.bsd.ptr();
+    crate::arch::cpu::set_curproc(c.bsd_curproc);
     let top = p.kstack_top();
-    gdt::set_kernel_stack(top);
-    syscall_entry::set_kernel_stack(top);
+    crate::arch::gate::set_kernel_stack(top);
     let cr3 = match &p.space { Some(s) => s.pml4, None => paging::kernel_pml4() };
-    if crate::arch::cpu::read_cr3() & !0xfff != cr3 { unsafe { crate::arch::cpu::write_cr3(cr3); } }
-    c.cr3.store(cr3, Ordering::Release);
+    crate::arch::cpu::load_space(cr3);
+    crate::arch::spec::switch(cr3, p.spec);
     fxrstor(&p.fpu);
     gdt::set_tls(&p.c32.tls);
     gdt::set_ldt(p.space.as_ref().and_then(|s| s.ldt.lock().as_ref().map(|t| t.as_ptr() as u64)));

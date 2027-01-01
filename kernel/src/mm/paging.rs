@@ -31,6 +31,24 @@ static KERNEL_PML4: AtomicU64 = AtomicU64::new(0);
 
 pub fn kernel_pml4() -> u64 { KERNEL_PML4.load(Ordering::Relaxed) }
 pub fn nx() -> u64 { if NX_ON.load(Ordering::Relaxed) { NX } else { 0 } }
+/// (G) The same in every address space: the kernel's pages, where programs
+/// cannot get at them through what the processor remembers (arch gate.rs).
+static GLOBAL: AtomicU64 = AtomicU64::new(0);
+pub fn global() -> u64 { GLOBAL.load(Ordering::Relaxed) }
+/// From now on; and the pages that are there.
+#[cfg(target_arch = "x86_64")]
+pub fn set_global() {
+    const G: u64 = 1 << 8;
+    GLOBAL.store(G, Ordering::SeqCst);
+    fn down(t: u64, level: u32) {
+        for e in table(t).iter_mut() {
+            if *e & P == 0 { continue; }
+            if level == 1 || level < 4 && *e & PS != 0 { *e |= G; } else { down(*e & ADDR, level - 1); }
+        }
+    }
+    for i in KERNEL_HALF as usize..512 { let e = table(kernel_pml4())[i]; if e & P != 0 { down(e & ADDR, 3); } }
+    cpu::flush_kernel();
+}
 
 #[inline] pub(super) fn table(phys: u64) -> &'static mut Table { unsafe { &mut *(phys_to_virt(phys) as *mut Table) } }
 
@@ -53,7 +71,7 @@ pub fn init() {
 fn walk(pml4: u64, virt: u64, create: bool, user: bool) -> Option<&'static mut Pte> {
     let idx = [(virt >> 39) & 511, (virt >> 30) & 511, (virt >> 21) & 511];
     let mut t = table(pml4);
-    for &i in &idx {
+    for (at, &i) in idx.iter().enumerate() {
         let e = &mut t[i as usize];
         if *e & P == 0 {
             if !create { return None; }
@@ -61,10 +79,12 @@ fn walk(pml4: u64, virt: u64, create: bool, user: bool) -> Option<&'static mut P
             // lock: then its is taken)
             let f = pmm::alloc_reserve_zeroed()?;
             if !e.fill(f | P | W | if user { U } else { 0 }) { pmm::free_reserve(f); }
+            if at == 0 { crate::arch::gate::twin_sync(pml4, i as usize); }
         } else if *e & PS != 0 {
             return None;
         } else if user && *e & U == 0 {
             *e |= U;
+            if at == 0 { crate::arch::gate::twin_sync(pml4, i as usize); }
         }
         t = table(*e & ADDR);
     }
@@ -103,7 +123,7 @@ pub fn map(pml4: u64, virt: u64, phys: u64, flags: u64) -> bool {
     match walk(pml4, virt, true, flags & U != 0) {
         Some(pte) => {
             let old = pte.get();
-            pte.set((phys & ADDR) | flags | P);
+            pte.set((phys & ADDR) | flags | P | if virt >= KERNEL_BASE { global() } else { 0 });
             unsafe { cpu::invlpg(virt); }
             // replacing a live mapping: other CPUs may still cache it
             if old & P != 0 && virt < 0x0000_8000_0000_0000 { crate::arch::smp::flush_tlb_others(pml4); }
@@ -198,8 +218,8 @@ pub fn map_kernel_range(va: u64, pa: u64, len: u64, flags: u64, cache: u64) -> b
     if len == 0 { return true; }
     if (va | pa | len) & (PAGE_SIZE - 1) != 0 { return false; }
     let pml4 = kernel_pml4();
-    let large_flags = flags | large_cache_bits(cache) | PS | P;
-    let small_flags = flags | cache | P;
+    let large_flags = flags | large_cache_bits(cache) | PS | P | global();
+    let small_flags = flags | cache | P | global();
     let use_1g = has_1g_pages();
     let mut off = 0u64;
     let mut replaced = false;
@@ -474,7 +494,7 @@ pub struct AddressSpace {
     pub trapped: core::sync::atomic::AtomicBool,
     /// the LDT (modify_ldt): fixed size, so its address never changes
     /// while a CPU has it loaded
-    pub ldt: spin::Mutex<Option<alloc::boxed::Box<[u64]>>>,
+    pub ldt: spin::Mutex<Option<Ldt>>,
     /// Resident (present, non-NOFREE) user pages, maintained O(1) on PTE transitions.
     rss_pages: AtomicU64,
     /// Swapped-out (non-present, SWP) user pages, maintained O(1) on PTE transitions.
@@ -499,6 +519,24 @@ pub const MMAP_BOTTOM: u64 = 0x0000_1000_0000_0000;
 pub const MMAP_TOP32: u64 = 0xf7e0_0000;
 pub const MMAP_BOTTOM32: u64 = 0x1000_0000;
 
+/// Descriptors of a program's own (modify_ldt). The processor looks at them
+/// while the program runs.
+pub struct Ldt(alloc::boxed::Box<[u64]>);
+impl Ldt {
+    pub fn new(from: Option<&[u64]>) -> Option<Ldt> {
+        let n = crate::arch::gdt::LDT_ENTRIES;
+        let mut t = alloc::vec::Vec::new();
+        t.try_reserve_exact(n).ok()?;
+        match from { Some(f) => t.extend_from_slice(f), None => t.resize(n, 0u64) }
+        let t = Ldt(t.into_boxed_slice());
+        #[cfg(target_arch = "x86_64")] crate::arch::gate::show(t.0.as_ptr() as u64, n as u64 * 8);
+        Some(t)
+    }
+}
+impl Drop for Ldt { fn drop(&mut self) { #[cfg(target_arch = "x86_64")] crate::arch::gate::hide(self.0.as_ptr() as u64, self.0.len() as u64 * 8); } }
+impl core::ops::Deref for Ldt { type Target = [u64]; fn deref(&self) -> &[u64] { &self.0 } }
+impl core::ops::DerefMut for Ldt { fn deref_mut(&mut self) -> &mut [u64] { &mut self.0 } }
+
 impl AddressSpace {
     pub fn new() -> Option<Self> {
         let f = pmm::alloc_zeroed()?;
@@ -506,6 +544,9 @@ impl AddressSpace {
             let k = table(kernel_pml4());
             table(f)[256..512].copy_from_slice(&k[256..512]);
         }
+        // (a top table that had this page before is not meant any more)
+        cpu::changed(f);
+        if !crate::arch::gate::twin_new(f) { pmm::free(f); return None; }
         Some(Self {
             pml4: f,
             vmas: spin::Mutex::new(super::vmas::Vmas::new()),
@@ -975,7 +1016,7 @@ impl AddressSpace {
         for i in 0..2 { new.brk[i].store(self.brk[i].load(Ordering::Relaxed), Ordering::Relaxed); }
         new.compat.store(self.compat.load(core::sync::atomic::Ordering::Relaxed), core::sync::atomic::Ordering::Relaxed);
         *new.vmas.lock() = self.vmas.lock().clone();
-        *new.ldt.lock() = self.ldt.lock().clone();
+        *new.ldt.lock() = match self.ldt.lock().as_ref() { Some(t) => Some(Ldt::new(Some(t))?), None => None };
         *new.sealed.lock() = self.sealed.lock().clone();
         let l4 = table(self.pml4);
         let (mut rss, mut swp) = (0u64, 0u64);
@@ -1025,7 +1066,7 @@ impl AddressSpace {
         let less: alloc::vec::Vec<(u64, u64, u8)> = new.vmas.lock().iter().filter(|m| m.marks & (NOFORK | WIPE) != 0).map(|m| (m.start, m.end, m.marks)).collect();
         for (s, e, marks) in less { new.unmap_pages(s, e - s); if marks & NOFORK != 0 { new.vmas.lock().cut(s, e); } }
         // the parent's PTEs lost their write bit: flush its TLB
-        if cpu::read_cr3() & ADDR == self.pml4 { unsafe { cpu::write_cr3(cpu::read_cr3()); } }
+        if cpu::loaded() == self.pml4 { cpu::flush_space(); }
         crate::arch::smp::flush_tlb_others(self.pml4);
         Some(new)
     }
@@ -1124,7 +1165,7 @@ impl AddressSpace {
     pub fn pte(&self, va: u64) -> Option<&'static mut Pte> { walk(self.pml4, va, false, false) }
     /// Processors forget what they know of this space.
     pub fn flush(&self) {
-        if cpu::read_cr3() & ADDR == self.pml4 { unsafe { cpu::write_cr3(cpu::read_cr3()); } }
+        if cpu::loaded() == self.pml4 { cpu::flush_space(); }
         crate::arch::smp::flush_tlb_others(self.pml4);
     }
 
@@ -1152,8 +1193,7 @@ impl AddressSpace {
     }
 
     pub fn activate(&self) {
-        unsafe { cpu::write_cr3(self.pml4); }
-        crate::arch::smp::this().cr3.store(self.pml4, core::sync::atomic::Ordering::Release);
+        cpu::load_space(self.pml4);
     }
 }
 
@@ -1236,6 +1276,7 @@ fn tear_down(pml4: u64, some: &mut u32) -> bool {
         l4[i].set(0);
         pmm::free(l3p);
     }
+    crate::arch::gate::twin_drop(pml4);
     pmm::free(pml4);
     true
 }
@@ -1315,4 +1356,4 @@ pub fn vmap_alloc(pages: u64) -> Option<u64> {
 /// A page that was marked as unused is used again (a processor that sets the
 /// mark itself never asks). False: that was not it.
 #[cfg(target_arch = "aarch64")]
-pub fn touched(virt: u64) -> bool { walk(cpu::read_cr3() & ADDR, virt, false, false).is_some_and(|e| e.used()) }
+pub fn touched(virt: u64) -> bool { walk(cpu::loaded(), virt, false, false).is_some_and(|e| e.used()) }

@@ -116,7 +116,7 @@ static CPU_GEN: [AtomicU64; crate::arch::smp::MAX_CPUS] = [const { AtomicU64::ne
 pub fn cpu_sync(id: usize) {
     let g = GEN.load(Ordering::Acquire);
     if CPU_GEN[id].load(Ordering::Relaxed) == g { return; }
-    unsafe { crate::arch::cpu::write_cr3(crate::arch::cpu::read_cr3()); }
+    crate::arch::cpu::flush_kernel();
     CPU_GEN[id].store(g, Ordering::Release);
 }
 
@@ -259,7 +259,7 @@ impl Heap {
     fn fill(&mut self, va: u64, from: usize, to: usize) -> bool {
         // a large request may not take what is kept for small ones
         if to - from > 16 && pmm::for_block(to) < (to - from) as u64 { return false; }
-        let nx = paging::nx();
+        let nx = paging::nx() | paging::global();
         for i in from..to {
             let f = pmm::alloc_reserve();
             let e = if f.is_some() { paging::kernel_pte_create(va + i as u64 * PAGE_SIZE) } else { None };

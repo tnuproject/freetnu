@@ -7,6 +7,7 @@
 mod copy;
 pub mod cpu;
 pub mod fpu;
+pub mod gate;
 pub mod gdt;
 pub mod gic;
 pub mod idt;
@@ -15,6 +16,7 @@ pub mod lapic;
 pub mod nr;
 pub mod pic;
 pub mod pit;
+pub mod spec;
 pub mod start;
 pub mod syscall_entry;
 pub mod tables;

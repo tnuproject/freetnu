@@ -34,13 +34,13 @@ jobs:
         with: { fetch-depth: 0, submodules: true }
       - run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*; sudo apt-get update -q || true; sudo apt-get install -yq --no-install-recommends xorriso clang lld llvm >/dev/null
       - uses: dtolnay/rust-toolchain@stable
-        with: { targets: x86_64-unknown-none }
+        with: { targets: x86_64-unknown-none, components: rust-src }
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: "kernel" }
       - name: The newest release with this kernel
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          (cd kernel && cargo build --release 2>&1 | tail -3) & gh release download -p '*-x86_64-minimal.iso' -O old.iso & make limine >/dev/null 2>&1; wait
+          (sh tools/kx86.sh 2>&1 | tail -3) & gh release download -p '*-x86_64-minimal.iso' -O old.iso & make limine >/dev/null 2>&1; wait
           tools/iso_swap_kernel.sh old.iso kernel/target/x86_64-unknown-none/release/freetnu new.iso; ls -la new.iso
       - uses: actions/upload-artifact@v4
         with: { name: iso, path: new.iso, retention-days: 3, compression-level: 0 }
@@ -63,10 +63,21 @@ jobs:
           H="python3 tests/parity/host.py"; L="--kernel disk/vmlinuz"; F="--iso new.iso"
           if [ -n "$SHARD" ]; then
             $H linux disk/disk.img out $L --shard "$SHARD/10" --smp 2 --mem 3G --port 4700 > out-l.txt 2>&1 & $H freetnu disk/disk.img out $F --shard "$SHARD/10" --smp 2 --mem 3G --port 4710 > out-f.txt 2>&1 & wait; cat out-l.txt out-f.txt
-          else for i in 1 2; do $H linux disk/disk.img out/$i $L --bench --minutes 8; $H linux-bare disk/disk.img out/$i $L --bench --minutes 8; $H freetnu disk/disk.img out/$i $F --bench --minutes 15; done; fi
+          else for i in 1 2; do $H linux disk/disk.img out/$i $L --bench --minutes 8; $H linux-bare disk/disk.img out/$i $L --bench --minutes 8; $H freetnu-bare disk/disk.img out/$i $F --bench --minutes 10; $H freetnu disk/disk.img out/$i $F --bench --minutes 10; done; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "out-${{ matrix.shard || 'speed' }}", path: out, retention-days: 14 }
+  # every protection that this processor does not need too: does the system run with them?
+  guard:
+    needs: [iso]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*; sudo apt-get update -q; sudo apt-get install -yq --no-install-recommends qemu-system-x86 >/dev/null; sudo chmod 666 /dev/kvm
+      - uses: actions/download-artifact@v4
+        with: { name: iso }
+      - run: python3 -m venv z && z/bin/pip -q install ziglang && CC="$PWD/z/bin/python3 -m ziglang cc" sh tests/parity/guard.sh new.iso
   speed:
     needs: [disk, iso]
     runs-on: ubuntu-24.04

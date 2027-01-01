@@ -3,6 +3,7 @@
 //! current kernel stack. The Rust dispatcher returns the frame to resume, which
 //! is how the scheduler switches between tasks.
 use core::arch::{asm, global_asm};
+use super::fix;
 use core::mem::size_of;
 use super::gdt::KERNEL_CS;
 
@@ -57,13 +58,21 @@ impl TrapFrame {
 }
 
 global_asm!(
-    ".section .text",
+    ".section .text.gate, \"ax\"",
     ".global trap_common",
     "trap_common:",
-    // from ring 3: switch GS to this CPU's block
+    // from ring 3: switch GS to this CPU's page (gate.rs)
     "test qword ptr [rsp + 24], 3",
     "jz 71f",
     "swapgs",
+    // (not before the processor knows that it was ring 3: Spectre)
+    fix!("2", "lfence"),
+    "72:",
+    // on the program's page tables, and on the stack of that page: to the
+    // kernel's tables, then the seven words to the stack of the task
+    fix!("1", "mov rsp, gs:[32]", "mov cr3, rsp", "mov rsp, gs:[0]",
+        "push qword ptr gs:[1016]", "push qword ptr gs:[1008]", "push qword ptr gs:[1000]", "push qword ptr gs:[992]",
+        "push qword ptr gs:[984]", "push qword ptr gs:[976]", "push qword ptr gs:[968]"),
     ".global trap_common_gs",
     "trap_common_gs:",
     // SMAP: no access to user memory unless a system call allows it
@@ -73,6 +82,7 @@ global_asm!(
     "78:",
     "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
     "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
+    fix!("4", "test byte ptr [rsp + 144], 3", "jz 9f", "mov ecx, 0x48", "mov eax, gs:[64]", "xor edx, edx", "wrmsr", "9:"),
     ".global trap_pushed",
     "trap_pushed:",
     "cld",
@@ -94,11 +104,17 @@ global_asm!(
     "jmp 7b",
     ".global trap_return",
     "trap_return:",
+    fix!("4", "test byte ptr [rsp + 144], 3", "jz 9f", "mov ecx, 0x48", "mov eax, gs:[72]", "xor edx, edx", "wrmsr", "9:"),
     "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
     "add rsp, 16",
     "test qword ptr [rsp + 8], 3",
     "jz 77f",
+    // the five words to the stack of this processor's page, which is there on
+    // the program's page tables too
+    fix!("1", "pop qword ptr gs:[984]", "pop qword ptr gs:[992]", "pop qword ptr gs:[1000]", "pop qword ptr gs:[1008]", "pop qword ptr gs:[1016]",
+        "mov rsp, gs:[40]", "mov cr3, rsp", "mov rsp, gs:[48]", "mov gs:[40], rsp", "mov rsp, gs:[56]"),
+    fix!("3", "verw word ptr [rip + gate_data]"),
     "swapgs",
     // the only instruction that loads user state after the switch to the
     // user's GS: it faults (still in ring 0) if CS or SS names a descriptor
@@ -108,6 +124,9 @@ global_asm!(
     "iretq",
     "77:",
     "iretq",
+    ".balign 2",
+    ".global gate_data",
+    "gate_data: .2byte 0x10",
     // From ring 0: normally GS is right already. If the fault is that of
     // trap_iret_user, though, GS and the registers are the user's: turn it
     // into the same fault from ring 3 (Linux's fixup_bad_iret). The saved RSP
@@ -119,7 +138,7 @@ global_asm!(
     "lea rax, [rip + trap_iret_user]",
     "cmp rax, [rsp + 24]",
     "pop rax",
-    "jne trap_common_gs",
+    "jne 73f",
     "swapgs",
     "mov gs:[8], rax",
     "mov rax, [rsp + 40]",
@@ -127,6 +146,9 @@ global_asm!(
     "pop qword ptr [rax - 8]",
     "lea rsp, [rax - 16]",
     "mov rax, gs:[8]",
+    "jmp 72b",
+    "73:",
+    fix!("2", "lfence"),
     "jmp trap_common_gs",
     // NMI and debug exceptions run on stacks of their own (IST), because
     // they can arrive where RSP or GS is still the user's (the first
@@ -137,6 +159,8 @@ global_asm!(
     "jz trap_paranoid",
     "swapgs",
     "mov gs:[8], rax",
+    fix!("2", "lfence"),
+    fix!("1", "mov rax, gs:[32]", "mov cr3, rax"),
     "mov rax, gs:[0]",
     "pop qword ptr [rax - 56]",
     "pop qword ptr [rax - 48]",
@@ -159,16 +183,21 @@ global_asm!(
     "mov ecx, 0xC0000101",
     "rdmsr",
     "test edx, edx",
-    "js 72f",
+    "js 74f",
     "swapgs",
     "mov ebx, 1",
-    "72:",
+    "74:",
+    fix!("2", "lfence"),
+    fix!("1", "mov r12, cr3", "mov rax, gs:[32]", "mov cr3, rax"),
+    fix!("4", "mov ecx, 0x48", "rdmsr", "mov r13d, eax", "mov eax, gs:[64]", "xor edx, edx", "wrmsr"),
     "mov rdi, rsp",
     "call trap_paranoid_dispatch",
+    fix!("4", "mov ecx, 0x48", "mov eax, r13d", "xor edx, edx", "wrmsr"),
+    fix!("1", "mov cr3, r12"),
     "test ebx, ebx",
-    "jz 73f",
+    "jz 75f",
     "swapgs",
-    "73:",
+    "75:",
     "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
     "add rsp, 16",
@@ -1478,6 +1507,9 @@ pub fn init() {
         load();
     }
 }
+
+/// Where the table is (gate.rs).
+pub fn place() -> (u64, u64) { ((&raw const IDT) as u64, size_of::<Idt>() as u64) }
 
 pub fn load() {
     unsafe {

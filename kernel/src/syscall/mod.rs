@@ -58,7 +58,7 @@ fn cur_space() -> Option<alloc::sync::Arc<crate::mm::paging::AddressSpace>> { pr
 pub fn check(ptr: u64, len: usize, write: bool) -> Result<(), i64> {
     if len == 0 { return Ok(()); }
     if ptr == 0 || ptr.checked_add(len as u64).map_or(true, |e| e > 0x0000_8000_0000_0000) { return if ptr >> 63 != 0 && uring::lent_mem(ptr, len) { Ok(()) } else { Err(EFAULT) }; }
-    let pml4 = crate::arch::cpu::read_cr3() & 0x000f_ffff_ffff_f000;
+    let pml4 = crate::arch::cpu::loaded();
     let mut p = ptr & !0xfff;
     let mut space = None;
     while p < ptr + len as u64 {

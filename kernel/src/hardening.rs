@@ -147,6 +147,6 @@ pub fn wx_audit() -> (u64, u64) {
             }
         }
     }
-    if fixed != 0 { unsafe { cpu::write_cr3(cpu::read_cr3()); } }
+    if fixed != 0 { cpu::flush_kernel(); }
     (fixed, text)
 }

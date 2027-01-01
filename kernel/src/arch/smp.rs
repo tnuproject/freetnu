@@ -56,6 +56,7 @@ pub struct PerCpu {
     /// none yet, or this is the idle context)
     pub bsd_curproc: u64,
     pub flushed: AtomicU32,   // the count this CPU has served
+    pub whole: AtomicBool,    // with the next one: the kernel's pages too
     pub empty: AtomicBool,    // with the next one, write back the caches too
     pub park: AtomicBool,     // with the next one, stop: suspend to RAM
     /// since when the task here runs (uptime in ns), for the accounts (under
@@ -123,7 +124,7 @@ const _: () = assert!(core::mem::offset_of!(PerCpu, bsd_curproc) == 120);
 const fn blank() -> PerCpu {
     PerCpu {
         quick: crate::swift::Quick::new(), stamps: AtomicU32::new(0), debug: false, kstack_top: 0, user_rsp: 0, id: 0, self_ptr: 0, current: AtomicU32::new(0), rush: AtomicBool::new(false), ran_from: 0, sys_from: 0, sys: 0, sys_all: AtomicU64::new(0), minor: 0, major: 0, no_tsc: false, rem: false, cut: AtomicU64::new(0), yielded: false, called: AtomicU64::new(0), watches: AtomicBool::new(false), core: 0, cache: 0, small: false, kthread: false, fresh: false,
-        cr3: AtomicU64::new(0), flush: AtomicU32::new(0), flushed: AtomicU32::new(0), empty: AtomicBool::new(false), park: AtomicBool::new(false), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
+        cr3: AtomicU64::new(0), flush: AtomicU32::new(0), flushed: AtomicU32::new(0), whole: AtomicBool::new(false), empty: AtomicBool::new(false), park: AtomicBool::new(false), online: AtomicBool::new(false), lapic_id: 0, bkl_depth: 0,
         idle_frame: 0, idle_stack_top: 0, busy_ticks: AtomicU64::new(0), idle_ticks: AtomicU64::new(0), timer_irqs: AtomicU64::new(0), calls: AtomicU64::new(0), why: 0, since: 0, lazy: false, wants: false, nothing: false, broken: false, hurry: false, group: 0,
         tickless_since: AtomicU64::new(0), ldt_want: AtomicU64::new(0), in_irq: 0, bsd_curproc: 0, bkl_turn: AtomicU32::new(0),
     }
@@ -164,6 +165,8 @@ pub fn this() -> &'static mut PerCpu {
     unsafe { &mut *(cpu::own_block() as *mut PerCpu) }
 }
 
+/// Is there a block for every processor that runs?
+pub fn ready() -> bool { READY.load(Ordering::Relaxed) }
 #[inline] pub fn id() -> usize { this().id as usize }
 /// CPUs running (1 until the APs are up).
 pub fn count() -> usize { COUNT.load(Ordering::Relaxed) }
@@ -376,15 +379,12 @@ pub unsafe fn bkl_force_release() { BROKEN.store(true, Ordering::SeqCst); OWNER.
 fn flush_local() {
     let c = this();
     let asked = c.flush.load(Ordering::SeqCst);
-    unsafe { cpu::write_cr3(cpu::read_cr3()); }
+    if c.whole.swap(false, Ordering::AcqRel) { cpu::flush_kernel(); } else { cpu::flush_space(); }
     if c.empty.swap(false, Ordering::AcqRel) { cpu::flush_caches(); }
     if c.park.load(Ordering::Acquire) {
         super::lapic::alarm(alarm::NEVER);
-        unsafe {
-            // not on page tables that may go away
-            cpu::write_cr3(crate::mm::paging::kernel_pml4());
-            c.cr3.store(cpu::read_cr3(), Ordering::SeqCst);
-        }
+        // not on page tables that may go away
+        cpu::load_space(crate::mm::paging::kernel_pml4());
         cpu::flush_caches();
         c.park.store(false, Ordering::Release);
         c.flushed.store(asked, Ordering::Release);
@@ -427,6 +427,7 @@ pub fn ipi(vector: u64) -> bool {
 /// After changing the page tables of `pml4`: make every other CPU that runs
 /// it drop its TLB entries, and wait until they have.
 pub fn flush_tlb_others(pml4: u64) {
+    cpu::changed(pml4);
     if !started() { return; }
     // (there are processors that tell each other)
     if cpu::TLB_SHARED { cpu::flush_everywhere(); return; }
@@ -460,6 +461,7 @@ pub fn ask(i: usize) {
 /// After removing kernel mappings: every CPU drops its TLB entries.
 pub fn flush_tlb_kernel() {
     if cpu::TLB_SHARED { cpu::flush_everywhere(); return; }
+    this().whole.store(true, Ordering::Release);
     flush_local();
     if !started() { return; }
     let me = id();
@@ -467,6 +469,7 @@ pub fn flush_tlb_kernel() {
     for i in 0..count() {
         let c = cpu(i);
         if i == me || !c.online.load(Ordering::Acquire) { continue; }
+        c.whole.store(true, Ordering::SeqCst);
         c.flush.fetch_add(1, Ordering::SeqCst);
         super::lapic::send_ipi(c.lapic_id, IPI_TLB);
         sent[i] = true;
@@ -667,7 +670,7 @@ fn start_them() {
     let max = cpu_limit();
     save_modes();
     cpu(0).lapic_id = r.first();
-    cpu(0).cr3.store(cpu::read_cr3(), Ordering::SeqCst);
+    cpu(0).cr3.store(cpu::loaded(), Ordering::SeqCst);
     let n = r.cpu_count as usize;
     let mut next = 1;
     for i in 0..n {
@@ -722,13 +725,14 @@ fn ap_run(idx: usize, first: bool) -> ! {
         if let Some(m) = &*MTRRS.lock() { super::wake::mtrr_restore(m); }
     }
     set_own(c);
+    super::spec::on_cpu();
     super::idt::load();
     super::tsc::align(idx);
     super::syscall_entry::init();
     super::lapic::ap_init();
     alarm::reset();
     find_place(c);
-    c.cr3.store(cpu::read_cr3(), Ordering::SeqCst);
+    c.cr3.store(cpu::loaded(), Ordering::SeqCst);
     c.current.store(0, Ordering::SeqCst);
     c.tickless_since.store(super::pit::uptime_us().max(1), Ordering::SeqCst);
     c.online.store(true, Ordering::Release);
@@ -796,6 +800,7 @@ pub fn bsp_back() {
     super::fpu::on_cpu();
     super::gdt::reload(0);
     set_own(cpu(0));
+    super::spec::on_cpu();
     super::idt::load();
     super::syscall_entry::init();
 }
@@ -859,6 +864,12 @@ fn publish_sysfs() {
         let p = alloc::format!("{}/{}", base, f);
         let _ = vfs::unlink(&p, false);
         let _ = vfs::create(&p, Kind::File(range.clone().into_bytes()), 0o444, 0, 0);
+    }
+    let _ = vfs::mkdir_p(&alloc::format!("{}/vulnerabilities", base), 0o755, 0, 0);
+    for f in super::spec::NAMES {
+        let p = alloc::format!("{}/vulnerabilities/{}", base, f);
+        let _ = vfs::unlink(&p, false);
+        let _ = vfs::create(&p, Kind::File((super::spec::report(f) + "\n").into_bytes()), 0o444, 0, 0);
     }
     for i in 0..n {
         let d = alloc::format!("{}/cpu{}", base, i);
