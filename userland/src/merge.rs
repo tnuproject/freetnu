@@ -73,10 +73,23 @@ impl Merge {
 /// What the packages had before the first directory moved, until all is done.
 const WERE: &str = "/var/tpkg/merging";
 
+/// The version of the running kernel. Most programs are told 100.8.0-freetnu,
+/// because some take a number below 2.6 for too old; or None.
+pub fn kernel() -> Option<String> {
+    let r = fs::read_to_string("/proc/sys/kernel/osrelease").ok()?;
+    let r = r.trim();
+    if let Some(v) = r.strip_prefix("freetnu-") { return Some(String::from(v)); }
+    let (a, b) = r.strip_suffix("-freetnu")?.split_once('.')?;
+    Some(format!("{}.{}", a.parse::<u32>().ok()?.checked_sub(100)?, b))
+}
+
 /// Bring the directories together. Can stop anywhere and be done again: what
 /// belonged to a package is written down first, and the lists of the packages
 /// are changed last (until then the old names lead to the same files).
 pub fn run() -> bool {
+    // (the kernel of 0.7 counts the names of a file wrong when they move: if
+    // the update was stopped before the new one was written, it is finished first)
+    if !done() && !fs::exists(WERE) && kernel().is_some_and(|k| k.starts_with("0.7.")) { return false; }
     if done() && !fs::exists(WERE) { return false; }
     let db = "/var/tpkg/installed";
     let lists: Vec<(String, String)> = fs::read_dir(db).unwrap_or_default().into_iter().filter(|p| !p.name.starts_with('.')).map(|p| format!("{}/{}/files", db, p.name))

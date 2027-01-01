@@ -88,6 +88,7 @@ try:
     # (its own first start does not find its files once /bin is /usr/bin)
     vm.ok("mariadb-install-db --user=mysql --basedir=/usr --datadir=/var/lib/mysql --skip-test-db > /dev/null 2>&1; bootctl start mariadb; for i in $(seq 1 120); do mariadb -e \"select 1\" >/dev/null 2>&1 && break; sleep 2; done; mariadb -e \"create database shop; create table shop.t(id int, n text); insert into shop.t values (1,'uno'),(2,'due')\"", "a database with rows, by the old package", 300)
     vm.run("rm -f /tmp/x; mariadb-admin status"); check("mela" in vm.run("su postgres -c \"psql -c 'select * from fruit'\"", 60)[1], "PostgreSQL's rows, still by the old package"); check("answer" in vm.run("redis-cli -a geheim get k42")[1], "the key, still by the old package")
+    vm.ok("grep '^repo universe https://github.com/tnuproject/universev2 glibc$' /etc/tpkg/sources.list", "the packages come from the new part of the repository")
     vm.run(f"echo 'repo universe http://10.0.2.2:{PORT + 6} glibc [trusted]' > /etc/tpkg/sources.list")
     print(vm.run("tpkg update 2>&1 | tail -3", 120)[1][-400:])
     rc, out = vm.run("tpkg upgrade -y 2>&1", 1800); check(rc == 0, "the packages change to the new base", out[-1500:]); print(out[:900], "\n...\n", out[-1200:])

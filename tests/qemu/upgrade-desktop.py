@@ -84,6 +84,7 @@ vm = start("3-new")
 try:
     check("0.8" in vm.run("grep VERSION_ID /etc/os-release")[1], "the new system")
     mine(vm, "new system, old packages"); plasma(vm, "new system, old packages")
+    vm.ok("grep '^repo universe https://github.com/tnuproject/universev2 glibc$' /etc/tpkg/sources.list", "the packages come from the new part of the repository")
     vm.run(f"echo 'repo universe http://10.0.2.2:{PORT + 6} glibc [trusted]' > /etc/tpkg/sources.list")
     vm.run("tpkg update 2>&1 | tail -3", 120)
     rc, out = vm.run("tpkg upgrade -y 2>&1", 3600); check(rc == 0 and "next start" in out, "the packages are fetched, and wait for the next start", out[-1500:]); print(out[:900])

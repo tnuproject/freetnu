@@ -56,7 +56,8 @@ What `apply` does:
 4. Applies the system overlay: binaries, libraries, `/usr/share`, system
    configs. It never touches `/home`, `/root`, `/var`, accounts (`passwd`,
    `shadow`, `group`), `hostname`, `hosts`, `sudoers`, `fstab`, `resolv.conf`,
-   `wlan.conf`, `tnu-update.conf` or the tpkg sources.
+   `wlan.conf`, `tnu-update.conf` or the tpkg sources (but for one word: the
+   update to 0.8 puts `glibc` for `stable` behind the address of universev2).
    - A file in `/etc` that was changed on this machine stays; a new version is
      written beside it as `FILE.new`. (Systems older than 0.5.1 have no checksums
      to tell: there the file is replaced.)
