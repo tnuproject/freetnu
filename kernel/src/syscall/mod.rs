@@ -77,13 +77,13 @@ pub fn ending() -> bool { proc::with_current(|p| p.kill.is_some() || p.sig.pendi
 pub fn uslice<'a>(ptr: u64, len: usize) -> Result<&'a [u8], i64> {
     check(ptr, len, false)?;
     if len == 0 { return Ok(&[]); }
-    Ok(unsafe { core::slice::from_raw_parts(ptr as *const u8, len) })
+    Ok(unsafe { core::slice::from_raw_parts(crate::mm::paging::from_user(ptr) as *const u8, len) })
 }
 
 pub fn uslice_mut<'a>(ptr: u64, len: usize) -> Result<&'a mut [u8], i64> {
     check(ptr, len, true)?;
     if len == 0 { return Ok(&mut []); }
-    Ok(unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len) })
+    Ok(unsafe { core::slice::from_raw_parts_mut(crate::mm::paging::from_user(ptr) as *mut u8, len) })
 }
 
 pub fn ustr(ptr: u64) -> Result<String, i64> { ustr_max(ptr, 4096, ENAMETOOLONG) }
@@ -170,7 +170,7 @@ pub fn get_fd_for(fd: u64, write: bool) -> Result<FileRef, i64> { get_fd(fd).and
 pub fn get_fd_path(fd: u64) -> Result<FileRef, i64> {
     let files = proc::with_current(|p| p.files.clone());
     let g = files.lock();
-    if let Some(Some(f)) = g.fds.get(fd as usize) { return Ok(f.clone()); }
+    if let Some(f) = g.at(fd as usize) { return Ok(f.clone()); }
     proc::with_current(|p| uring::lent_file(&p.uring.lent, fd)).ok_or(EBADF)
 }
 

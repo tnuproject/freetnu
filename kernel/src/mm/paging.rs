@@ -324,6 +324,14 @@ pub fn map_phys(phys: u64, len: u64, uncached: bool) {
 /// non-canonical address.
 pub const USER_TOP: u64 = 0x0000_7fff_ffff_f000;
 /// Is [start, start + len) inside the user half?
+/// An address that a program gave, looked at already: it is no address of the
+/// kernel either for a processor that reads on before the answer is there.
+/// (But what a ring lent is: syscall::uring::lent_mem.)
+#[inline(always)]
+pub fn from_user(at: u64) -> u64 {
+    if at >> 63 != 0 { crate::arch::spec::settle(); return at; }
+    crate::arch::spec::within(at as usize, 1 << 47) as u64
+}
 pub fn user_range(start: u64, len: u64) -> bool { start.checked_add(len).map_or(false, |e| e <= USER_TOP) }
 
 #[derive(Clone, Copy, PartialEq)]

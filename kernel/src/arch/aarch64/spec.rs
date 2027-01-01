@@ -25,6 +25,10 @@ pub fn within(i: usize, n: usize) -> usize {
     r
 }
 
+/// Nothing that follows begins before everything up to here is certain.
+#[inline(always)]
+pub fn settle() { unsafe { core::arch::asm!("dsb sy", "isb", options(nostack)); } }
+
 pub const NAMES: [&str; 18] = ["gather_data_sampling", "ghostwrite", "indirect_target_selection", "itlb_multihit", "l1tf", "mds", "meltdown", "mmio_stale_data", "reg_file_data_sampling", "retbleed",
     "spec_rstack_overflow", "spec_store_bypass", "spectre_v1", "spectre_v2", "srbds", "tsa", "tsx_async_abort", "vmscape"];
 

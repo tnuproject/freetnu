@@ -219,13 +219,14 @@ fn file(q: &Quick, fd: u64) -> Option<FileRef> {
         // (the table is there as long as nobody has doubts, and nobody else
         // got an answer of this processor since: `ends`)
         if q.state.load(SeqCst) != KNOWN { return None; }
-        if let Some(t) = unsafe { &*q.files }.try_lock() { return t.fds.get(fd as u32 as usize)?.clone(); }
+        if let Some(t) = unsafe { &*q.files }.try_lock() { return t.at(fd as u32 as usize).cloned(); }
         smp::serve();
         core::hint::spin_loop();
     }
     None
 }
 
+use crate::mm::paging::from_user;
 extern "C" {
     fn swift_copy(to: *mut u8, from: *const u8, n: usize) -> usize;
     fn swift_zero(to: *mut u8, n: usize) -> usize;
@@ -242,11 +243,11 @@ pub fn fault(tf: &mut TrapFrame) -> bool {
 fn user<R>(f: impl FnOnce() -> R) -> R { crate::hardening::stac(); let r = f(); crate::hardening::clac(); r }
 /// To the program; false: not all of it could be written.
 #[inline]
-pub fn give(to: u64, from: *const u8, n: usize) -> bool { crate::mm::paging::user_range(to, n as u64) && user(|| unsafe { swift_copy(to as *mut u8, from, n) }) == 0 }
+pub fn give(to: u64, from: *const u8, n: usize) -> bool { crate::mm::paging::user_range(to, n as u64) && user(|| unsafe { swift_copy(from_user(to) as *mut u8, from, n) }) == 0 }
 /// From the program.
 #[inline]
-pub fn fetch(to: *mut u8, from: u64, n: usize) -> bool { crate::mm::paging::user_range(from, n as u64) && user(|| unsafe { swift_copy(to, from as *const u8, n) }) == 0 }
-fn blank(to: u64, n: usize) -> bool { crate::mm::paging::user_range(to, n as u64) && user(|| unsafe { swift_zero(to as *mut u8, n) }) == 0 }
+pub fn fetch(to: *mut u8, from: u64, n: usize) -> bool { crate::mm::paging::user_range(from, n as u64) && user(|| unsafe { swift_copy(to, from_user(from) as *const u8, n) }) == 0 }
+fn blank(to: u64, n: usize) -> bool { crate::mm::paging::user_range(to, n as u64) && user(|| unsafe { swift_zero(from_user(to) as *mut u8, n) }) == 0 }
 fn give_all<T: Copy>(to: u64, v: &T) -> bool { give(to, v as *const T as *const u8, core::mem::size_of::<T>()) }
 
 /// Something happened to the pipe or counter at `at`: does anybody wait for it?

@@ -79,7 +79,9 @@ if o.bench:
     v = start(); r = {}
     cpu = {l.split(':')[0].strip(): l.split(':', 1)[1].strip() for l in open('/proc/cpuinfo') if ':' in l} if os.path.exists('/proc/cpuinfo') else {}
     about = {'cpu': cpu.get('model name', '?'), 'bugs': cpu.get('bugs', ''), 'kvm': kvm[0] == '-enable-kvm'}
-    v.send('cd /sys/devices/system/cpu/vulnerabilities; grep . *; cd /; echo @"V"'); v.more(); time.sleep(2); v.more(); about['says'] = re.findall(r'^([a-z_0-9]+:(?!Not affected).*?)\r?$', v.buf.decode(errors='replace'), re.M); v.wait('\n@V', 30)
+    v.buf = b''; v.send('cd /sys/devices/system/cpu/vulnerabilities; grep . *; cd /; echo @"V"'); e = time.time() + 30
+    while b'\n@V' not in v.buf and time.time() < e and v.more(): pass
+    about['says'] = re.findall(r'([a-z_0-9]+:(?!Not affected)(?:Mitigation|Vulnerable|KVM).*?)\r?\n', v.buf.decode(errors='replace'))
     json.dump(about, open(f'{o.out}/about-{o.system}.json', 'w'), indent=1); v.send('bash /parity/bench.sh')
     while time.time() < t_end and v.more():
         for m in re.finditer(rb'@B (\S+) ([\d.]+) (\S+)\r?\n', v.buf): r[m[1].decode()] = [float(m[2]), m[3].decode()]

@@ -26,7 +26,10 @@ if bare or asis:
     o += ['## Speed', '', 'Processor: ' + (', '.join(cpus) or 'not noted') + (f' (known faults: {"; ".join(bugs)})' if bugs else '') + '. Figures of different runs cannot be compared: the processor is another one each time.', '']
     if bare: o += ['Both with `mitigations=off`: ' + line(bare), '']
     if asis: o += ['Both as they are delivered, with their protections against speculative attacks: ' + line(asis), '']
-    gaps = [x.split(':')[0] for x in A.get('freetnu', {}).get('says', []) if ':Vulnerable' in x and not any(y.startswith(x.split(':')[0] + ':Vulnerable') for y in A.get('linux', {}).get('says', []))]
+    says = lambda k: {x.split(':', 1)[0]: x.split(':', 1)[1].strip() for x in A.get(k, {}).get('says', [])}; theirs, ours = says('linux'), says('freetnu')
+    idle = lambda t: t is None or t in ('Vulnerable', 'Vulnerable: No microcode')
+    gaps = [k for k, t in theirs.items() if not idle(t) and idle(ours.get(k))]
+    if theirs: o += ['What they say of it (Linux / FreeTNU): ' + '; '.join(f'{k}: {t} / {ours.get(k, "?")}' for k, t in sorted(theirs.items())), '']
     if gaps: o += ['That second figure flatters FreeTNU: on this processor Linux does something against these and FreeTNU does not: ' + ', '.join(gaps) + '.', '']
     o += ['Rows with a star are not in these figures: FreeTNU does not go to the disk for them, as Linux does.', '']
     pc = lambda q: f'{100 * q:.0f} %' if q else '-'

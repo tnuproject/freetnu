@@ -80,6 +80,13 @@ pub type FilesRef = Arc<Mutex<Files>>;
 impl Files {
     pub fn new() -> FilesRef { Arc::new(Mutex::new(Files { fds: Vec::new(), cloexec: Vec::new() })) }
     pub fn duplicate(&self) -> FilesRef { Arc::new(Mutex::new(Files { fds: self.fds.clone(), cloexec: self.cloexec.clone() })) }
+    /// The file with this number, which a program said (arch::spec::within).
+    #[inline(always)]
+    pub fn at(&self, fd: usize) -> Option<&FileRef> {
+        let n = self.fds.len();
+        if fd >= n { return None; }
+        self.fds[crate::arch::spec::within(fd, n)].as_ref()
+    }
 }
 
 pub use crate::arch::fpu::*;

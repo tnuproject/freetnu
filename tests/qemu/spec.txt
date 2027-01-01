@@ -9,7 +9,7 @@ SEND mkdir -p /mnt/d; mount /dev/sda /mnt/d; dmesg | grep -E "paging: kernel pag
 WAIT #
 SEND grep . /sys/devices/system/cpu/vulnerabilities/*; grep -m1 bugs /proc/cpuinfo\n
 WAIT bugs
-SEND for p in newer posix64 uring notify limits ways paths swift regress; do /mnt/d/$p | tail -1; echo A"ONE" $p $?; done; echo "AL"L\n
+SEND for p in newer posix64 uring notify limits ways paths swift regress; do /mnt/d/$p > /tmp/o; r=$?; grep WRONG /tmp/o | sort | uniq -c | head -4; tail -1 /tmp/o; echo A"ONE" $p $r; done; echo "AL"L\n
 WAIT ALL
 SEND poweroff\n
 SLEEP 3

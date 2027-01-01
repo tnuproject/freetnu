@@ -153,12 +153,13 @@ pub fn part() {
 /// A processor remembers the translations of the last address spaces it ran,
 /// each with a number of its own (PCID): going back to one of them it finds
 /// them again. `gen` is what the count of changes (GENS) was when it last
-/// looked.
+/// looked. `late`: what its programs see is still to be forgotten, and it went
+/// off the processor before it went back to them.
 const TAGS: usize = 6;
 #[derive(Clone, Copy)]
-struct Tag { pml4: u64, gen: u32 }
+struct Tag { pml4: u64, gen: u32, late: bool }
 struct Tags { t: [Tag; TAGS], now: usize, next: usize }
-static mut KNOWN: [Tags; MAX_CPUS] = [const { Tags { t: [Tag { pml4: 0, gen: 0 }; TAGS], now: 0, next: 0 } }; MAX_CPUS];
+static mut KNOWN: [Tags; MAX_CPUS] = [const { Tags { t: [Tag { pml4: 0, gen: 0, late: false }; TAGS], now: 0, next: 0 } }; MAX_CPUS];
 /// How often something was taken away from an address space (several may share
 /// a count: then one forgets too much).
 static GENS: [core::sync::atomic::AtomicU32; 1024] = [const { core::sync::atomic::AtomicU32::new(0) }; 1024];
@@ -195,7 +196,6 @@ pub fn remember() {
 pub fn load_space(pml4: u64) {
     if loaded() == pml4 { return; }
     let c = super::smp::this();
-    let old = c.cr3.load(Relaxed);
     let g = here();
     if !PCID.load(Relaxed) {
         if apart() { let w = table(pml4)[TWIN].get(); g.kcr3 = pml4; g.ucr3 = w & ADDR; g.ucr3_kept = g.ucr3; }
@@ -206,22 +206,22 @@ pub fn load_space(pml4: u64) {
     // (told first, then asked how often it changed: whoever takes something
     // away counts first and then looks who is told)
     c.cr3.store(pml4, SeqCst);
-    let _ = old;
-    if pml4 == paging::kernel_pml4() { unsafe { cpu::write_cr3(pml4 | KEEP); } g.kcr3 = pml4 | KEEP; return; }
     let k = known(c.id as usize);
+    if apart() && g.ucr3 != 0 && g.ucr3 & KEEP == 0 { k.t[k.now].late = true; g.ucr3 = g.ucr3_kept; }
+    if pml4 == paging::kernel_pml4() { unsafe { cpu::write_cr3(pml4 | KEEP); } g.kcr3 = pml4 | KEEP; return; }
     let n = gen(pml4).load(SeqCst);
     let (i, keep) = match k.t.iter().position(|t| t.pml4 == pml4) {
         Some(i) => (i, k.t[i].gen == n),
         None => { let i = k.next; k.next = (i + 1) % TAGS; (i, false) }
     };
-    k.t[i] = Tag { pml4, gen: n };
+    let late = core::mem::replace(&mut k.t[i], Tag { pml4, gen: n, late: false }).late;
     k.now = i;
     let num = i as u64 + 1;
     if apart() {
         let w = table(pml4)[TWIN].get() & ADDR | num | OURS;
         g.kcr3 = pml4 | num | KEEP;
         g.ucr3_kept = w | KEEP;
-        g.ucr3 = if keep { w | KEEP } else { w };
+        g.ucr3 = if keep && !late { w | KEEP } else { w };
     }
     unsafe { cpu::write_cr3(pml4 | num | if keep { KEEP } else { 0 }); }
 }

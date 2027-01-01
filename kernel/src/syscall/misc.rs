@@ -108,7 +108,7 @@ fn kcmp(p1: u32, p2: u32, what: u32, x: u64, y: u64) -> i64 {
     for p in [p1, p2] { if let Err(e) = super::pidfd::may_look(p) { return e; } }
     let g = proc::PROCS.lock();
     let (Some(a), Some(b)) = (g.get(&p1), g.get(&p2)) else { return ESRCH };
-    let file = |p: &proc::Process, fd: u64| p.files.lock().fds.get(fd as usize).and_then(|f| f.clone()).map(|f| Arc::as_ptr(&f) as *const u8 as usize).ok_or(EBADF);
+    let file = |p: &proc::Process, fd: u64| p.files.lock().at(fd as usize).cloned().map(|f| Arc::as_ptr(&f) as *const u8 as usize).ok_or(EBADF);
     let (l, r) = match what {
         0 => match (file(a, x), file(b, y)) { (Ok(l), Ok(r)) => (l, r), _ => return EBADF },
         1 => (a.space.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize), b.space.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize)),

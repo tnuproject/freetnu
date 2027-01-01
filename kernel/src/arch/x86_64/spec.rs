@@ -43,9 +43,11 @@ struct Facts {
     /// IA32_ARCH_CAPABILITIES, 0: there is none
     arch: u64,
     d7: u32, d72: u32, b88: u32, a821: u32, c821: u32,
+    /// a machine inside another: what its processor can do may not be told
+    guest: bool,
     off: bool, branch: Branch, back: Back, melt: bool,
 }
-static mut FACTS: Facts = Facts { intel: false, amd: false, zhaoxin: false, family: 0, model: 0, step: 0, arch: 0, d7: 0, d72: 0, b88: 0, a821: 0, c821: 0, off: false, branch: Branch::Safe, back: Back::Plain, melt: false };
+static mut FACTS: Facts = Facts { intel: false, amd: false, zhaoxin: false, family: 0, model: 0, step: 0, arch: 0, d7: 0, d72: 0, b88: 0, a821: 0, c821: 0, guest: false, off: false, branch: Branch::Safe, back: Back::Plain, melt: false };
 fn facts() -> &'static Facts { unsafe { &*(&raw const FACTS) } }
 
 const SPEC_CTRL: u32 = 0x48;
@@ -72,7 +74,7 @@ impl Facts {
         let intel = v == "GenuineIntel"; let amd = v == "AuthenticAMD" || v == "HygonGenuine";
         Facts { intel, amd, zhaoxin: v == "CentaurHauls" || v == "  Shanghai  ", family, model, step: a & 15,
             arch: if d7 & 1 << 29 != 0 { unsafe { rdmsr(0x10A) } } else { 0 },
-            d7, d72, b88: if amd { b88 } else { 0 }, a821: if amd { a821 } else { 0 }, c821: if amd { c821 } else { 0 }, off: false, branch: Branch::Safe, back: Back::Plain, melt: false }
+            d7, d72, b88: if amd { b88 } else { 0 }, a821: if amd { a821 } else { 0 }, c821: if amd { c821 } else { 0 }, guest: cpuid(1, 0).ecx & 1 << 31 != 0, off: false, branch: Branch::Safe, back: Back::Plain, melt: false }
     }
     fn cap(&self, bit: u32) -> bool { self.arch & 1 << bit != 0 }
     /// Does nothing ahead of time that could be seen: the first Atoms and what
@@ -149,7 +151,7 @@ pub fn init() {
     let mut k = 0;
     if f.melt { k |= 1 << F_APART; }
     if !f.off && !f.plain() && word("nospectre_v1").is_none() { k |= 1 << F_FENCE; }
-    if !f.off && word("mds") != Some("off") && (f.clears() && (f.mds() || f.taa()) || f.registers() && f.cap(28) || f.tsa() && f.a821 & 1 << 5 != 0) { k |= 1 << F_VERW; }
+    if !f.off && word("mds") != Some("off") && (f.clears() && (f.mds() || f.taa()) || f.registers() && f.cap(28) || f.tsa() && (f.a821 & 1 << 5 != 0 || f.guest)) { k |= 1 << F_VERW; }
     if word("mds") == Some("full") { k |= 1 << F_VERW; }
     if f.branch == Branch::Ibrs { k |= 1 << F_IBRS; }
     if f.branch == Branch::Enhanced && f.history() && f.d72 & 1 << 4 == 0 && word("spectre_bhi") != Some("off") || word("spectre_bhi") == Some("on") { k |= 1 << F_HISTORY; }
@@ -231,6 +233,10 @@ pub fn within(i: usize, n: usize) -> usize {
     unsafe { core::arch::asm!("cmp {i}, {n}", "sbb {m}, {m}", i = in(reg) i, n = in(reg) n, m = out(reg) m, options(nomem, nostack)); }
     i & m
 }
+
+/// Nothing that follows begins before everything up to here is certain.
+#[inline(always)]
+pub fn settle() { unsafe { core::arch::asm!("lfence", options(nostack)); } }
 
 /// The processor does not forget global pages with INVLPG while address
 /// spaces have numbers (Alder Lake and its successors, older microcode).
@@ -386,7 +392,7 @@ pub fn report(name: &str) -> String {
         "tsx_async_abort" => if !f.taa() || f.intel && f.mds() && !f.tsx() { none() } else if !f.off && f.cap(7) { "Mitigation: TSX disabled".into() } else { buffers(true, f.clears()) },
         "mmio_stale_data" => if !f.mmio() { none() } else { buffers(true, f.clears() || f.cap(17)) },
         "reg_file_data_sampling" => if !f.registers() { none() } else if keep(F_VERW) && f.cap(28) { "Mitigation: Clear Register File".into() } else if f.cap(28) { "Vulnerable".into() } else { "Vulnerable: No microcode".into() },
-        "tsa" => if !f.tsa() { none() } else if keep(F_VERW) { format!("Mitigation: Clear CPU buffers{}", smt()) } else if f.a821 & 1 << 5 != 0 { "Vulnerable".into() } else { "Vulnerable: No microcode".into() },
+        "tsa" => if !f.tsa() { none() } else if keep(F_VERW) && f.a821 & 1 << 5 == 0 { "Vulnerable: Clear CPU buffers attempted, no microcode".into() } else if keep(F_VERW) { format!("Mitigation: Clear CPU buffers{}", smt()) } else if f.a821 & 1 << 5 != 0 { "Vulnerable".into() } else { "Vulnerable: No microcode".into() },
         "spectre_v1" => if f.plain() { none() } else if keep(F_FENCE) { "Mitigation: usercopy/swapgs barriers and __user pointer sanitization".into() } else { "Vulnerable: __user pointer sanitization and usercopy barriers only; no swapgs barriers".into() },
         "spectre_v2" => {
             let b = match f.branch {

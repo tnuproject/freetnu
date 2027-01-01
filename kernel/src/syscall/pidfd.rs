@@ -97,6 +97,6 @@ pub fn sys_getfd(fd: u64, target: u64, flags: u32) -> i64 {
     let pid = match alive(fd) { Ok(p) => p, Err(e) => return e };
     if let Err(e) = may_look(pid) { return e; }
     let Some(files) = proc::PROCS.lock().get(&pid).map(|p| p.files.clone()) else { return ESRCH };
-    let f = files.lock().fds.get(target as usize).and_then(|f| f.clone());
+    let f = files.lock().at(target as usize).cloned();
     match f { Some(f) => alloc_fd(f, true), None => EBADF }
 }
