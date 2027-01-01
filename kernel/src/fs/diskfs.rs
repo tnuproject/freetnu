@@ -69,6 +69,9 @@ pub trait DiskFs: Send {
     fn read_dev(&mut self, _ino: u32) -> R<u32> { Ok(0) }
     fn write_dev(&mut self, _ino: u32, _dev: u32) -> R<()> { Err("this file system has no devices") }
     fn write_dir(&mut self, ino: u32, parent: u32, entries: &[(String, u32, u8)]) -> R<()>;
+    /// A directory that was not read has moved into `parent`: its "..", if this
+    /// file system writes that into the directory itself.
+    fn set_parent(&mut self, _ino: u32, _parent: u32) -> R<()> { Ok(()) }
     fn read_xattrs(&mut self, ino: u32) -> R<Vec<(String, Vec<u8>)>>;
     fn write_xattrs(&mut self, ino: u32, list: &[(String, Vec<u8>)]) -> R<()>;
     /// Where the pages of a file are, if the file can be used without the file
@@ -136,6 +139,7 @@ impl DiskFs for ext2::Fs {
     fn read_dev(&mut self, ino: u32) -> R<u32> { ext2::Fs::read_dev(self, ino) }
     fn write_dev(&mut self, ino: u32, dev: u32) -> R<()> { ext2::Fs::write_dev(self, ino, dev) }
     fn write_dir(&mut self, ino: u32, parent: u32, entries: &[(String, u32, u8)]) -> R<()> { self.write_dir(ino, parent, entries) }
+    fn set_parent(&mut self, ino: u32, parent: u32) -> R<()> { self.set_parent(ino, parent) }
     fn read_xattrs(&mut self, ino: u32) -> R<Vec<(String, Vec<u8>)>> { self.read_xattrs(ino) }
     fn write_xattrs(&mut self, ino: u32, list: &[(String, Vec<u8>)]) -> R<()> { self.write_xattrs(ino, list) }
     fn extents(&mut self, ino: u32) -> R<Vec<crate::mm::swap::Extent>> { self.extents(ino) }

@@ -710,7 +710,9 @@ fn sync_dir(fs: &mut dyn DiskFs, d: Open, parent: u32, cx: &mut Ctx) {
     let Open { node, ino, loaded, changed, mut entries, subdirs } = d;
     if !changed || !loaded || cx.d.broken.lock().contains(&node.ino) {
         if changed && !loaded {
-            // metadata only (chmod/chown/utime on a directory never listed)
+            // metadata only (chmod/chown/utime on a directory never listed, or it has moved)
+            if let Err(e) = fs.set_parent(ino, parent) { cx.err = Some(e); return; }
+            cx.d.up.lock().remove(&ino);
             let g = node.inner.lock();
             let links = fs.meta(ino).map(|m| m.links).unwrap_or(2);
             if let Err(e) = fs.set_meta(ino, S_IFDIR | (g.mode & 0o7777) as u16, g.uid, g.gid, g.t, links) { cx.err = Some(e); return; }

@@ -2000,6 +2000,24 @@ impl Fs {
         if p == 0 { Err("directory without \"..\"") } else { Ok(p) }
     }
 
+    /// Directory `ino` has moved into `parent`, and nothing in it has changed.
+    pub fn set_parent(&mut self, ino: u32, parent: u32) -> R<()> {
+        if self.ro { return Err("read-only filesystem"); }
+        // (one that cannot be read stays as it is: no reason to write nothing at all)
+        if !self.parent(ino).is_ok_and(|p| p != parent) { return Ok(()); }
+        let mut i = self.read_inode(ino)?;
+        if Self::is_inline(&i) { i.set_block(0, parent); return self.write_inode(ino, &i); }
+        let b = self.bmap(&i, 0)?;
+        let seed = self.inode_seed(ino, &i);
+        // (the first block of a hashed tree has its checksum elsewhere)
+        let at = if i.flags() & INDEX_FL != 0 { Some(32) } else { None };
+        let mut d = self.get(b)?.clone();
+        put32(&mut d, 12, parent);
+        self.seal_dir(seed, &mut d, at);
+        self.get_mut(b)?.copy_from_slice(&d);
+        Ok(())
+    }
+
     /// Rewrite directory `ino` with `entries` (plus "." and "..").
     pub fn write_dir(&mut self, ino: u32, parent: u32, entries: &[(String, u32, u8)]) -> R<()> {
         if self.ro { return Err("read-only filesystem"); }
