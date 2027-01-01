@@ -5,7 +5,7 @@ set -u; iso=$1; bad=0; dir=$(dirname "$0")/../..; mkdir -p guard/bin
 for p in newer uring notify limits ways paths regress swift; do ${CC:-zig cc} -target x86_64-linux-musl -static -O2 -fno-sanitize=all -pthread "$dir/tests/progs/$p.c" -o guard/bin/$p || exit 1; done
 ${CC:-zig cc} -target x86_64-linux-musl -static -O2 -fno-sanitize=all -pthread "$dir/tests/progs/posix.c" -o guard/bin/posix64 || exit 1
 mke2fs -q -t ext2 -d guard/bin guard/progs.img 64M
-for words in "" "mitigations=off" "pti=on" "pti=on nopcid" "pti=on mds=full spectre_v2=ibrs spectre_bhi=on" "nopcid"; do
+for words in "" "mitigations=off" "pti=on" "pti=on nopcid" "pti=on mds=full spectre_v2=ibrs spectre_bhi=on" "nopcid" "returns=alias" "returns=inside" "returns=upper"; do
   echo "=== $words"; cp "$iso" guard/t.iso
   [ -z "$words" ] || python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import net_test; net_test.with_cmdline(sys.argv[2], sys.argv[2], sys.argv[3])' "$dir/tests/qemu" guard/t.iso "$words"
   QS_WAIT=240 "$dir/tests/qemu/run.sh" guard/t.iso "$dir/tests/qemu/spec.txt" -enable-kvm -cpu host -smp 4 -m 3G -drive file=guard/progs.img,format=raw,if=ide,index=1,snapshot=on > guard/out.txt 2>&1

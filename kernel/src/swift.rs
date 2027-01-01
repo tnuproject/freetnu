@@ -265,7 +265,7 @@ pub extern "C" fn syscall_swift(tf: &mut TrapFrame) -> u32 {
     let c = smp::this();
     let q = &mut c.quick;
     let n = tf.nr();
-    if !matches!(n, 0..=8 | 14 | 17 | 19..=21 | 39 | 44..=47 | 72 | 89 | 96 | 102 | 104 | 107 | 108 | 110 | 111 | 186 | 201 | 202 | 228 | 232 | 257 | 262 | 267 | 269 | 271 | 281 | 309 | 332) { return 0; }
+    if !matches!(n, 0..=8 | 14 | 17 | 19..=21 | 39 | 44..=47 | 72 | 89 | 96 | 102 | 104 | 107 | 108 | 110 | 111 | 186 | 201 | 202 | 228 | 232 | 234 | 257 | 262 | 267 | 269 | 271 | 281 | 309 | 332) { return 0; }
     if q.state.load(Relaxed) != KNOWN && !ask(q) { return 0; }
     crate::mm::heap::cpu_sync(c.id as usize);
     // (the time of one in sixteen counts for all)
@@ -313,6 +313,7 @@ fn call(q: &Quick, n: u64, [a, b, c, d, e, f]: [u64; 6]) -> Option<End> {
         281 => if e == 0 { epoll(q, a, b, c as i32, d as i32 == 0) } else { None },
         8 => lseek(q, a, b as i64, c as u32),
         17 => pread(q, a, b, c, d as i64),
+        234 => tell(q, a as i64, b as i64, c),
         14 => if d == 8 { mask(a as u32, b, c) } else { None },
         39 | 102 | 104 | 107 | 108 | 110 | 111 | 186 => {
             if !q.ids { return None; }
@@ -333,6 +334,15 @@ fn call(q: &Quick, n: u64, [a, b, c, d, e, f]: [u64; 6]) -> Option<End> {
         309 => { let id = smp::id() as u32; ((a == 0 || give_all(a, &id)) && (b == 0 || give_all(b, &0u32))).then_some(Done(0)) }
         _ => None,
     }
+}
+
+/// tgkill(2) of a task to itself (raise) with a signal that it ignores.
+fn tell(q: &Quick, group: i64, task: i64, sig: u64) -> Option<End> {
+    if !q.ids || group != q.numbers[0] as i64 || task != q.numbers[1] as i64 || sig > 64 || sig == 9 || (18..=22).contains(&sig) { return None; }
+    if sig == 0 { return Some(Done(0)); }
+    let l = grab(&proc::PROCS)?;
+    let me = l.get(&proc::current_pid())?;
+    (me.trace.is_none() && me.sig.mask & 1 << (sig - 1) == 0 && proc::signal::action_ignores(sig as u32, me.sig.actions[sig as usize].handler)).then_some(Done(0))
 }
 
 /// The signals this task does not want now. (Every pthread_create, fork and

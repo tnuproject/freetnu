@@ -174,10 +174,10 @@ pub fn set_ldt(table: Option<u64>) {
 // base of each kind, as everywhere else).
 global_asm!(
     ".section .text",
-    ".global seg_load_ds", "seg_load_ds:", "mov ds, edi", "ret",
-    ".global seg_load_es", "seg_load_es:", "mov es, edi", "ret",
-    ".global seg_load_fs", "seg_load_fs:", "mov fs, edi", "ret",
-    ".global seg_load_gs", "seg_load_gs:", "mov gs, edi", "swapgs", "ret",
+    ".global seg_load_ds", "seg_load_ds:", "mov ds, edi", "jmp __x86_return_thunk",
+    ".global seg_load_es", "seg_load_es:", "mov es, edi", "jmp __x86_return_thunk",
+    ".global seg_load_fs", "seg_load_fs:", "mov fs, edi", "jmp __x86_return_thunk",
+    ".global seg_load_gs", "seg_load_gs:", "mov gs, edi", "swapgs", "jmp __x86_return_thunk",
 );
 extern "C" { fn seg_load_ds(sel: u32); fn seg_load_es(sel: u32); fn seg_load_fs(sel: u32); fn seg_load_gs(sel: u32); }
 

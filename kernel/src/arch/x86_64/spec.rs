@@ -22,6 +22,8 @@ const F_VERW: u32 = 3;
 const F_IBRS: u32 = 4;
 /// The history of branches is overwritten on the way in.
 const F_HISTORY: u32 = 5;
+/// What the processor believes of returns is overwritten on the way in.
+const F_UNTRAIN: u32 = 6;
 static KEPT: AtomicU32 = AtomicU32::new(0);
 fn keep(f: u32) -> bool { KEPT.load(Relaxed) & 1 << f != 0 }
 
@@ -29,6 +31,11 @@ fn keep(f: u32) -> bool { KEPT.load(Relaxed) & 1 << f != 0 }
 // would have them (Spectre, variant 2)
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Branch { Safe, Open, Retpoline, Ibrs, Enhanced, Automatic }
+// how its returns are kept from that: as they are; in the upper half of a line
+// (Intel, where the lower one is mixed up with others); or by a return nobody
+// else can have trained (AMD: the first two Zen, and the next two)
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Back { Plain, Upper, Inside, Alias }
 
 #[derive(Clone, Copy)]
 struct Facts {
@@ -36,9 +43,9 @@ struct Facts {
     /// IA32_ARCH_CAPABILITIES, 0: there is none
     arch: u64,
     d7: u32, d72: u32, b88: u32, a821: u32, c821: u32,
-    off: bool, branch: Branch, melt: bool,
+    off: bool, branch: Branch, back: Back, melt: bool,
 }
-static mut FACTS: Facts = Facts { intel: false, amd: false, zhaoxin: false, family: 0, model: 0, step: 0, arch: 0, d7: 0, d72: 0, b88: 0, a821: 0, c821: 0, off: false, branch: Branch::Safe, melt: false };
+static mut FACTS: Facts = Facts { intel: false, amd: false, zhaoxin: false, family: 0, model: 0, step: 0, arch: 0, d7: 0, d72: 0, b88: 0, a821: 0, c821: 0, off: false, branch: Branch::Safe, back: Back::Plain, melt: false };
 fn facts() -> &'static Facts { unsafe { &*(&raw const FACTS) } }
 
 const SPEC_CTRL: u32 = 0x48;
@@ -65,7 +72,7 @@ impl Facts {
         let intel = v == "GenuineIntel"; let amd = v == "AuthenticAMD" || v == "HygonGenuine";
         Facts { intel, amd, zhaoxin: v == "CentaurHauls" || v == "  Shanghai  ", family, model, step: a & 15,
             arch: if d7 & 1 << 29 != 0 { unsafe { rdmsr(0x10A) } } else { 0 },
-            d7, d72, b88: if amd { b88 } else { 0 }, a821: if amd { a821 } else { 0 }, c821: if amd { c821 } else { 0 }, off: false, branch: Branch::Safe, melt: false }
+            d7, d72, b88: if amd { b88 } else { 0 }, a821: if amd { a821 } else { 0 }, c821: if amd { c821 } else { 0 }, off: false, branch: Branch::Safe, back: Back::Plain, melt: false }
     }
     fn cap(&self, bit: u32) -> bool { self.arch & 1 << bit != 0 }
     /// Does nothing ahead of time that could be seen: the first Atoms and what
@@ -130,6 +137,15 @@ pub fn init() {
             _ => Branch::Retpoline,
         }
     };
+    // (by its family: the words are there to try the others)
+    f.back = match word("returns") {
+        Some("plain") => Back::Plain, Some("upper") => Back::Upper, Some("inside") => Back::Inside, Some("alias") => Back::Alias,
+        _ if f.off || f.branch == Branch::Open || f.plain() => Back::Plain,
+        _ if f.target() => Back::Upper,
+        _ if f.amd && matches!(f.family, 0x17 | 0x18) && (f.retbleed() || f.rstack()) => Back::Inside,
+        _ if f.amd && f.family == 0x19 && f.rstack() => Back::Alias,
+        _ => Back::Plain,
+    };
     let mut k = 0;
     if f.melt { k |= 1 << F_APART; }
     if !f.off && !f.plain() && word("nospectre_v1").is_none() { k |= 1 << F_FENCE; }
@@ -137,9 +153,11 @@ pub fn init() {
     if word("mds") == Some("full") { k |= 1 << F_VERW; }
     if f.branch == Branch::Ibrs { k |= 1 << F_IBRS; }
     if f.branch == Branch::Enhanced && f.history() && f.d72 & 1 << 4 == 0 && word("spectre_bhi") != Some("off") || word("spectre_bhi") == Some("on") { k |= 1 << F_HISTORY; }
+    if matches!(f.back, Back::Inside | Back::Alias) { k |= 1 << F_UNTRAIN; }
+    if f.back == Back::Alias && !alias() { f.back = Back::Inside; }
     KEPT.store(k, Relaxed);
     unsafe { FACTS = f; }
-    fix(k, f.branch == Branch::Retpoline);
+    fix(k, f.branch == Branch::Retpoline, f.back);
     on_cpu();
 }
 
@@ -225,7 +243,7 @@ pub fn bad_invlpg() -> bool {
 // -------------------------------------------------------- the code itself
 
 #[repr(C)] struct Fix { at: i32, len: u16, what: u16 }
-extern "C" { static __fixes_start: Fix; static __fixes_end: Fix; static __text_start: u8; static __text_end: u8; fn __x86_indirect_thunk_r11(); }
+extern "C" { static __fixes_start: Fix; static __fixes_end: Fix; static __text_start: u8; static __text_end: u8; fn __x86_indirect_thunk_r11(); fn __x86_return_thunk(); fn gate_upper_r11(); fn gate_inside(); fn gate_inside_untrain(); fn gate_untrain(); }
 
 // An indirect branch without the predictor: the processor is led to go on, in
 // its thoughts, at a place where it does nothing. (Every indirect call and
@@ -234,7 +252,25 @@ core::arch::global_asm!(
     ".section .text.gate, \"ax\"", ".balign 64",
     ".global __x86_indirect_thunk_r11", "__x86_indirect_thunk_r11:",
     "call 2f", "3:", "pause", "lfence", "jmp 3b",
-    ".balign 16", "2:", "mov [rsp], r11", "ret", "int3");
+    ".balign 16", "2:", "mov [rsp], r11", "ret", "int3",
+    // every return of the kernel (-Zfunction-return)
+    ".balign 64", ".skip 32, 0xcc",
+    ".global __x86_return_thunk", "__x86_return_thunk:", "ret", ".skip 15, 0xcc",
+    ".global gate_upper_r11", "gate_upper_r11:", "jmp r11", "int3",
+    // what is done against foreign returns on the way in
+    ".balign 16", ".global gate_untrain", "gate_untrain:", "ret", ".skip 15, 0xcc",
+    // AMD's first two Zen ("Technical Update Regarding Speculative Return Stack
+    // Overflow"): the return at the start of a line is, read from ten bytes
+    // before, the number of a MOV, and no return at all; running it that way
+    // overwrites what the processor believes of it. The return itself always
+    // comes from the CALL before it, whose way back is known
+    ".balign 64", ".skip 62, 0xcc",
+    ".global gate_inside_untrain", "gate_inside_untrain:",
+    ".byte 0x48, 0xb8", // movabs rax, the eight bytes that follow
+    "20:", "lea rsp, [rsp + 8]", "ret", "int3", "int3",
+    "lfence",
+    ".global gate_inside", "gate_inside:",
+    "call 20b", "ud2");
 
 /// As long a piece of nothing as it takes.
 unsafe fn blank(mut at: *mut u8, mut n: usize) {
@@ -246,7 +282,7 @@ unsafe fn blank(mut at: *mut u8, mut n: usize) {
 static CALLS: AtomicU32 = AtomicU32::new(0);
 
 /// The one processor there is, before interrupts.
-fn fix(kept: u32, thunk: bool) {
+fn fix(kept: u32, thunk: bool, back: Back) {
     unsafe {
         let cr0 = cpu::read_cr0();
         cpu::write_cr0(cr0 & !(1 << 16));
@@ -256,22 +292,57 @@ fn fix(kept: u32, thunk: bool) {
             if kept & 1 << f.what == 0 { blank((&raw const f.at as *const u8).offset(f.at as isize) as *mut u8, f.len as usize); }
             p = p.add(1);
         }
-        if !thunk {
-            let to = __x86_indirect_thunk_r11 as *const () as u64;
-            // jmp r11
-            core::ptr::copy_nonoverlapping([0x41u8, 0xff, 0xe3, 0xcc].as_ptr(), to as *mut u8, 4);
-            CALLS.store(direct(&raw const __text_start as u64, &raw const __text_end as u64, to), Relaxed);
+        let (from, to) = (&raw const __text_start as u64, &raw const __text_end as u64);
+        let (thunk_at, back_at) = (__x86_indirect_thunk_r11 as *const () as u64, __x86_return_thunk as *const () as u64);
+        let jump = |at: u64, to: u64| { *(at as *mut u8) = 0xe9; ((at + 1) as *mut i32).write_unaligned(to.wrapping_sub(at + 5) as i32); };
+        match back {
+            Back::Plain | Back::Upper => {}
+            Back::Inside => { jump(back_at, gate_inside as *const () as u64); jump(gate_untrain as *const () as u64, gate_inside_untrain as *const () as u64); }
+            Back::Alias => { let a = ALIAS.load(Relaxed); jump(back_at, a + 32); jump(gate_untrain as *const () as u64, a); }
         }
+        if !thunk {
+            // jmp r11: here, or where it counts as that
+            if back == Back::Upper { jump(thunk_at, gate_upper_r11 as *const () as u64); } else { core::ptr::copy_nonoverlapping([0x41u8, 0xff, 0xe3, 0xcc].as_ptr(), thunk_at as *mut u8, 4); }
+        }
+        CALLS.store(direct(from, to, if thunk || back == Back::Upper { 0 } else { thunk_at }, if back == Back::Plain { back_at } else { 0 }), Relaxed);
         cpu::write_cr0(cr0);
         // (what was read ahead of it is thrown away)
         cpuid(0, 0);
     }
 }
 
+/// AMD's third and fourth Zen mix up branches whose addresses differ in the bits
+/// 2, 8, 14 and 20 alone: two pages of their own, near the kernel, hold the
+/// return and the code that overwrites what is believed of it.
+static ALIAS: AtomicU64 = AtomicU64::new(0);
+fn alias() -> bool {
+    use crate::mm::{paging, pmm};
+    extern "C" { static __kernel_end: u8; }
+    const BITS: u64 = 1 << 2 | 1 << 8 | 1 << 14 | 1 << 20;
+    let a = (&raw const __kernel_end as u64 + 0x3f_ffff) & !0x1f_ffff;
+    let b = a ^ BITS;
+    if b >> 32 != 0xffff_ffff { return false; }
+    let (Some(f), Some(g)) = (pmm::alloc_zeroed(), pmm::alloc_zeroed()) else { return false };
+    unsafe {
+        // (at `a`: nop, lfence, and back as everybody; 32 behind it: the return thunk)
+        let p = crate::mm::phys_to_virt(f) as *mut u8; core::ptr::write_bytes(p, 0xcc, 4096);
+        let q = crate::mm::phys_to_virt(g) as *mut u8; core::ptr::write_bytes(q, 0xcc, 4096);
+        core::ptr::copy_nonoverlapping([0x66u8, 0x90, 0x0f, 0xae, 0xe8, 0xe9, 22, 0, 0, 0].as_ptr(), p, 10);
+        *p.add(32) = 0xe8; (p.add(33) as *mut i32).write_unaligned(b.wrapping_sub(a + 37) as i32); *p.add(37) = 0x0f; *p.add(38) = 0x0b;
+        // lea rsp, [rsp + 8]; ret
+        core::ptr::copy_nonoverlapping([0x48u8, 0x8d, 0x64, 0x24, 8, 0xc3].as_ptr(), q.add((b & 4095) as usize), 6);
+    }
+    let k = paging::kernel_pml4();
+    if !paging::map(k, a, f, 0) || !paging::map(k, b & !4095, g, 0) { return false; }
+    ALIAS.store(a, Relaxed);
+    true
+}
+
 /// Calls and jumps to the thunk become what they stand for: `call r11` and
-/// `jmp r11` in the same five bytes. They are found by where they go: that
+/// `jmp r11` in the same five bytes, and `ret`. They are found by where they go: that
 /// four bytes name the thunk by chance happens once in many billions.
-unsafe fn direct(from: u64, to: u64, thunk: u64) -> u32 {
+unsafe fn direct(from: u64, to: u64, thunk: u64, back: u64) -> u32 {
+    if thunk | back == 0 { return 0; }
     let (mut p, mut n) = (from, 0);
     while p + 5 <= to {
         // eight bytes at once: is there an E8 or E9 among them?
@@ -282,9 +353,13 @@ unsafe fn direct(from: u64, to: u64, thunk: u64) -> u32 {
         p += hit.trailing_zeros() as u64 / 8;
         if p + 5 > to { break; }
         let d = ((p + 1) as *const i32).read_unaligned() as i64;
-        if (p + 5).wrapping_add(d as u64) != thunk { p += 1; continue; }
+        let goal = (p + 5).wrapping_add(d as u64);
         let call = *(p as *const u8) == 0xe8;
-        let b: [u8; 5] = if call { [0x41, 0xff, 0xd3, 0x66, 0x90] } else { [0x41, 0xff, 0xe3, 0xcc, 0xcc] };
+        let b: [u8; 5] = match goal {
+            _ if goal == thunk && thunk != 0 => if call { [0x41, 0xff, 0xd3, 0x66, 0x90] } else { [0x41, 0xff, 0xe3, 0xcc, 0xcc] },
+            _ if goal == back && back != 0 && !call => [0xc3, 0xcc, 0xcc, 0xcc, 0xcc],
+            _ => { p += 1; continue; }
+        };
         core::ptr::copy_nonoverlapping(b.as_ptr(), p as *mut u8, 5);
         n += 1; p += 5;
     }
@@ -326,12 +401,15 @@ pub fn report(name: &str) -> String {
                 if matches!(f.branch, Branch::Retpoline | Branch::Ibrs | Branch::Enhanced) { "; RSB filling" } else { "" },
                 if !f.history() { "" } else if keep(F_HISTORY) { "; BHI: SW loop, KVM: SW loop" } else if f.branch == Branch::Enhanced { "; BHI: BHI_DIS_S" } else if f.branch == Branch::Open { "; BHI: Vulnerable" } else { "; BHI: Retpoline" })
         }
-        "retbleed" => if !f.retbleed() { none() } else if f.amd { "Vulnerable".into() } else { match f.branch { Branch::Ibrs => "Mitigation: IBRS".into(), Branch::Enhanced => "Mitigation: Enhanced IBRS".into(), _ => "Vulnerable".into() } },
-        "spec_rstack_overflow" => if !f.rstack() { none() } else { "Vulnerable".into() },
+        "retbleed" => if !f.retbleed() { none() } else if f.amd { if f.back == Back::Inside { format!("Mitigation: untrained return thunk{}", smt()) } else { "Vulnerable".into() } } else { match f.branch { Branch::Ibrs => "Mitigation: IBRS".into(), Branch::Enhanced => "Mitigation: Enhanced IBRS".into(), _ => "Vulnerable".into() } },
+        "spec_rstack_overflow" => if !f.rstack() { none() } else if f.back == Back::Plain { "Vulnerable".into() }
+            else if f.family == 0x17 && !threads() { "Mitigation: SMT disabled".into() }
+            // (the barrier between programs clears returns too only with newer microcode)
+            else if f.a821 & 1 << 28 == 0 { "Vulnerable: Safe RET, no microcode".into() } else { "Mitigation: Safe RET".into() },
         "spec_store_bypass" => if !f.bypass() { none() } else if by_task().0 { "Mitigation: Speculative Store Bypass disabled via prctl".into() } else { "Vulnerable".into() },
         "srbds" => if !f.srbds() { none() } else if f.d7 & 1 << 9 == 0 { "Vulnerable: No microcode".into() } else if unsafe { rdmsr(0x123) } & 1 != 0 { "Vulnerable".into() } else { "Mitigation: Microcode".into() },
         "gather_data_sampling" => if !f.gather() { none() } else if !f.cap(25) { "Vulnerable: No microcode".into() } else if unsafe { rdmsr(0x123) } & 1 << 4 != 0 { "Vulnerable".into() } else { "Mitigation: Microcode".into() },
-        "indirect_target_selection" => if !f.target() { none() } else { "Vulnerable".into() },
+        "indirect_target_selection" => if !f.target() { none() } else if f.back == Back::Upper { "Mitigation: Aligned branch/return thunks".into() } else { "Vulnerable".into() },
         // (only for guests of virtual machines, which there are none of)
         "itlb_multihit" => if f.intel && f.family == 6 && !f.cap(6) && !f.small() && !f.plain() { "KVM: Mitigation: VMX unsupported".into() } else { none() },
         "vmscape" => none(),
@@ -353,7 +431,7 @@ pub fn say() {
     if SAID.swap(true, Relaxed) { return; }
     for n in ["meltdown", "spectre_v2", "mds", "retbleed"] { let r = report(n); if r != "Not affected" { crate::klog!("CPU: {}: {}", n, r); } }
     let n = CALLS.load(Relaxed);
-    if n != 0 { crate::klog!("CPU: {} indirect branches as they are", n); }
+    if n != 0 { crate::klog!("CPU: {} indirect branches and returns as they are", n); }
 }
 /// The tables programs run on, and numbers for address spaces.
 pub fn tables() { if facts().melt { super::gate::part(); } super::gate::remember(); }

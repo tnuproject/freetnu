@@ -63,10 +63,11 @@ guard_call:
     mov [rdi + 48], rsp
     sub rsp, 8
     mov rdi, rdx
-    call rsi
+    mov r11, rsi
+    call __x86_indirect_thunk_r11
     add rsp, 8
     xor eax, eax
-    ret
+    jmp __x86_return_thunk
 .global guard_leave
 guard_leave:
     mov rbx, [rdi]
@@ -78,7 +79,7 @@ guard_leave:
     mov rsp, [rdi + 48]
     cld
     mov eax, 1
-    ret
+    jmp __x86_return_thunk
 "#);
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(r#"

@@ -26,6 +26,7 @@ global_asm!(
     "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
     "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
     fix!("4", "mov ecx, 0x48", "mov eax, gs:[64]", "xor edx, edx", "wrmsr"),
+    fix!("6", "call gate_untrain"),
     // the history of branches: more taken ones than the processor remembers,
     // in calls within calls (Intel's guidance on Branch History Injection)
     fix!("5", "mov ecx, 5", "call 21f", "jmp 25f", ".balign 64", "21:", "call 22f", "ret", ".balign 64", "22:", "mov eax, 5", "23:", "jmp 24f", "nop", "24:", "sub eax, 1", "jnz 23b", "sub ecx, 1", "jnz 21b", "ret", "25:", "lfence"),

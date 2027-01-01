@@ -64,7 +64,7 @@ mod compat {
     /// __guard_local; hardening.rs seeds it), no common symbols. The target
     /// is OpenBSD's because its headers ask the compiler what it is.
     const PC: &[&str] = &[
-        "--target=x86_64-unknown-openbsd", "-mcmodel=kernel", "-mno-red-zone", "-mno-sse", "-mno-sse2", "-mno-mmx", "-mno-3dnow", "-mno-avx", "-msoft-float", "-fcf-protection=none", "-mretpoline", "-mretpoline-external-thunk",
+        "--target=x86_64-unknown-openbsd", "-mcmodel=kernel", "-mno-red-zone", "-mno-sse", "-mno-sse2", "-mno-mmx", "-mno-3dnow", "-mno-avx", "-msoft-float", "-fcf-protection=none", "-mretpoline", "-mretpoline-external-thunk", "-mfunction-return=thunk-extern",
     ];
     /// 64-bit ARM: any since the first, `char` as on x86 (drivers count on it).
     /// Not OpenBSD's target: clang 18 crashes over its stack canaries for ARM.

@@ -22,9 +22,9 @@ use core::arch::asm;
 // noticed (trap.rs asks `msr_fault`), and the answer is that it failed.
 core::arch::global_asm!(".pushsection .text.msr_try, \"ax\"",
     ".global msr_try_read, msr_try_write, msr_try_read_at, msr_try_write_at, msr_try_no",
-    "msr_try_read:", "mov ecx, edi", "msr_try_read_at: rdmsr", "shl rdx, 32", "or rax, rdx", "mov edx, 1", "ret",
-    "msr_try_write:", "mov ecx, edi", "mov rax, rsi", "mov rdx, rsi", "shr rdx, 32", "msr_try_write_at: wrmsr", "mov edx, 1", "ret",
-    "msr_try_no: xor eax, eax", "xor edx, edx", "ret", ".popsection");
+    "msr_try_read:", "mov ecx, edi", "msr_try_read_at: rdmsr", "shl rdx, 32", "or rax, rdx", "mov edx, 1", "jmp __x86_return_thunk",
+    "msr_try_write:", "mov ecx, edi", "mov rax, rsi", "mov rdx, rsi", "shr rdx, 32", "msr_try_write_at: wrmsr", "mov edx, 1", "jmp __x86_return_thunk",
+    "msr_try_no: xor eax, eax", "xor edx, edx", "jmp __x86_return_thunk", ".popsection");
 #[repr(C)] struct Got(u64, u64);
 extern "C" { fn msr_try_read(msr: u32) -> Got; fn msr_try_write(msr: u32, v: u64) -> Got; fn msr_try_read_at(); fn msr_try_write_at(); fn msr_try_no(); }
 pub fn rdmsr_try(msr: u32) -> Option<u64> { let g = unsafe { msr_try_read(msr) }; (g.1 != 0).then_some(g.0) }

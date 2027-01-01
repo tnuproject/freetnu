@@ -83,6 +83,7 @@ global_asm!(
     "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
     "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
     fix!("4", "test byte ptr [rsp + 144], 3", "jz 9f", "mov ecx, 0x48", "mov eax, gs:[64]", "xor edx, edx", "wrmsr", "9:"),
+    fix!("6", "test byte ptr [rsp + 144], 3", "jz 9f", "call gate_untrain", "9:"),
     ".global trap_pushed",
     "trap_pushed:",
     "cld",
@@ -189,6 +190,7 @@ global_asm!(
     "74:",
     fix!("2", "lfence"),
     fix!("1", "mov r12, cr3", "mov rax, gs:[32]", "mov cr3, rax"),
+    fix!("6", "call gate_untrain"),
     fix!("4", "mov ecx, 0x48", "rdmsr", "mov r13d, eax", "mov eax, gs:[64]", "xor edx, edx", "wrmsr"),
     "mov rdi, rsp",
     "call trap_paranoid_dispatch",
@@ -1569,5 +1571,5 @@ global_asm!(
     "jmp trap_return",
     // resumed, by IRETQ: ring 0, interrupts off, the lock not held
     "2:",
-    "ret",
+    "jmp __x86_return_thunk",
 );
