@@ -32,27 +32,37 @@ img = ins.files({"c": ins.conf(ins.key(), disk=ins.DEV["virtio"][0], net="dhcp",
 vm = ins.live("1-install", hd, img, bus="virtio")
 try: rc, out = ins.install(vm, "c"); check(rc == 0, "the old version is installed", out[-600:]); vm.off("poweroff", 60)
 finally: vm.kill()
+def cut(vm, when, what):
+    """Stops the program when `when` is true, and starts the computer again."""
+    print(vm.run(f"cp /usr/bin/tpkg /root/tpkg.old; (tnu-update apply -y /var/tnu-update/incoming/{b} > /root/out 2>&1 & echo $! > /root/pid); while ! {when}; do :; done; kill -9 $(cat /root/pid); sleep 1; echo; tail -3 /root/out", 900)[1][-300:])
+    vm.off("sync; poweroff", 120)
+state = lambda vm: vm.run("uname -r; grep VERSION_ID /etc/os-release; ls -ld /bin /lib64 2>&1; tnu-update check")[1]
+
 vm = start("2-old")
 try:
     vm.ok(f"mkdir -p /var/tnu-update/incoming; curl -sSf -o /var/tnu-update/incoming/{b} http://10.0.2.2:{PORT + 5}/{b}", "the bundle is there", 300)
-    print(vm.run(f"(tnu-update apply -y /var/tnu-update/incoming/{b} > /root/out 2>&1 & echo $! > /root/pid); for i in $(seq 1 3000); do grep -q '3/5' /root/out && break; sleep 0.1; done; kill -9 $(cat /root/pid); sleep 1; cat /root/out", 900)[1][-500:])
-    vm.off("sync; poweroff", 120)
+    cut(vm, "{ sleep 0.2; ! cmp -s /usr/bin/tpkg /root/tpkg.old; }", "among the files")
 finally: vm.kill()
-ins.fsck(hd, "after it was stopped", lost=True)
-vm = start("3-half")
+ins.fsck(hd, "stopped among the files", lost=True)
+vm = start("3-among")
 try:
-    o = vm.run("uname -r; grep VERSION_ID /etc/os-release; ls -ld /bin /lib64")[1]; print(o); check(f'"{NEW}"' in o or f"={NEW}" in o, "the files are the new ones", o)
-    if f"freetnu-{NEW}" in o: print("  (the kernel was there already)")
-    else:
-        check(o.count(" -> ") == 2, "one directory for programs", o)
-        o = vm.run("tnu-update check")[1]; check("available" in o, "it knows that it is not finished", o)
-        rc, o = vm.run("tnu-update apply -y", 900); check(rc == 0, "it is finished", o[-900:]); print(o[-500:])
+    o = state(vm); print(o); check("freetnu-0.7" in o and f"VERSION_ID={NEW}" not in o, "stopped among the files: it is still the old version", o); check("available" in o, "the update is offered again", o)
+    cut(vm, f"grep -q {NEW} /etc/os-release", "before the kernel")
+finally: vm.kill()
+ins.fsck(hd, "stopped before the kernel", lost=True)
+vm = start("4-before")
+try:
+    o = state(vm); print(o); check(f"VERSION_ID={NEW}" in o, "the files are the new ones", o)
+    check(f"freetnu-{NEW}" not in o, "the old kernel runs: it was stopped before the end", o)
+    check(o.count(" -> ") == 2, "one directory for programs", o); check("available" in o, "it knows that it is not finished", o)
+    rc, o = vm.run("tpkg upgrade -y", 300); print(o[-300:])
+    rc, o = vm.run("tnu-update apply -y", 900); check(rc == 0 and "4/5" in o, "it is finished", o[-900:]); print(o[-500:])
     vm.off("sync; poweroff", 120)
 finally: vm.kill()
 ins.fsck(hd, "after it was finished", lost=True)
-vm = start("4-whole")
+vm = start("5-whole")
 try:
-    o = vm.run("uname -r; tnu-update check; ls -ld /bin /lib64; bootctl list | grep -c failed")[1]; check(f"freetnu-{NEW}" in o and "available" not in o and o.count(" -> ") == 2, "the new kernel and the new system", o)
+    o = state(vm); check(f"freetnu-{NEW}" in o and "available" not in o and o.count(" -> ") == 2, "the new kernel and the new system", o)
     vm.off("sync; poweroff", 120)
 finally: vm.kill()
 os.unlink(hd)

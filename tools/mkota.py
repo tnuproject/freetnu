@@ -101,6 +101,8 @@ def add_system(t, now, skip=()):
             if rel in skip and not excluded(rel): t.add(os.path.join(d, f), arcname=f"system/{rel}", filter=filt0)
 
 
+LAST = ["system/usr/share/freetnu/etc.sums", "system/usr/lib/os-release", "system/etc/os-release"]
+
 def build_bundle(version, codename, notes, overlay=None):
     now = int(time.time())
     buf = io.BytesIO()
@@ -113,14 +115,24 @@ def build_bundle(version, codename, notes, overlay=None):
         add_bytes("UPDATE/manifest", manifest)
         add_bytes("UPDATE/post-update", b"/usr/bin/tnu-update migrate\n", 0o755)
 
-        if overlay:
-            with tarfile.open(overlay) as o:
-                for m in o: t.addfile(m, o.extractfile(m) if m.isreg() else None)
-        else: add_system(t, now)
+        # The files are written in this order. What says which version this is,
+        # and which settings it came with, goes last: an update that is stopped
+        # before that is still the old version, and is done again.
+        late = []
+        if not overlay:
+            b = io.BytesIO()
+            with tarfile.open(fileobj=b, mode="w", format=tarfile.GNU_FORMAT) as s: add_system(s, now)
+            b.seek(0)
+        with (tarfile.open(overlay) if overlay else tarfile.open(fileobj=b)) as o:
+            for m in o:
+                if m.name.lstrip("./") in LAST: late.append((m, o.extractfile(m).read() if m.isreg() else None))
+                else: t.addfile(m, o.extractfile(m) if m.isreg() else None)
+        late.sort(key=lambda x: LAST.index(x[0].name.lstrip("./")))
         # (a system before 0.8 starts /sbin/bootd until its directories are one
         # with those of /usr, which the new one sees to: also if the old program
         # was stopped half way and the old kernel starts once more)
         add_bytes("system/sbin/bootd", open(os.path.join(STAGE, "usr/bin/bootd"), "rb").read(), 0o755)
+        for m, data in late: t.addfile(m, io.BytesIO(data) if data is not None else None)
         add_bytes("boot/freetnu", open(KERNEL, "rb").read(), 0o644)
         # No boot/initrd.tar: the recovery entry starts the system as it was
         # installed, and the program of 0.7 keeps everything in memory several
