@@ -98,6 +98,49 @@ pub fn load() -> (bool, Vec<Dev>) {
     (on, v)
 }
 
+/// Where BlueZ keeps its devices: a system that is started with Linux now and
+/// with this kernel then has one set of mice and headphones, not two.
+const BLUEZ: &str = "/var/lib/bluetooth";
+/// What was paired there since our own file was written is taken over.
+pub fn come(v: &mut Vec<Dev>) -> usize {
+    let (ours, mut n) = (sys::stat(FILE).map_or(0, |s| s.mtime), 0);
+    for c in fs::read_dir(BLUEZ).unwrap_or_default().iter().filter(|c| parse(&c.name).is_some()) {
+        for d in fs::read_dir(&format!("{}/{}", BLUEZ, c.name)).unwrap_or_default() {
+            let (Some(a), f) = (parse(&d.name), format!("{}/{}/{}/info", BLUEZ, c.name, d.name)) else { continue };
+            if sys::stat(&f).map_or(true, |s| s.mtime <= ours && ours != 0) { continue; }
+            for x in of_bluez(a, &fs::read_to_string(&f).unwrap_or_default()) {
+                v.retain(|o| !(o.addr == a && o.kind == x.kind));
+                v.push(x);
+                n += 1;
+            }
+        }
+    }
+    n
+}
+/// One of its files: the device, twice if it is paired with both kinds of radio.
+fn of_bluez(a: Addr, t: &str) -> Vec<Dev> {
+    let get = |part: &str, key: &str| { let mut on = false; t.lines().find_map(|l| { let l = l.trim(); if l.starts_with('[') { on = l[1..].trim_end_matches(']') == part; return None; } if !on { return None; } l.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v.trim().to_string()) }) };
+    let main = |k: &str| get("General", k).unwrap_or_default();
+    let number = |s: String| { let h = s.trim_start_matches("0x"); u32::from_str_radix(h, if h.len() < s.len() { 16 } else { 10 }).unwrap_or(0) };
+    // (the keys of LE lie there as they go to the controller, here as they are written in the specification)
+    let key = |part: &str| get(part, "Key").and_then(|k| <B16>::try_from(unhex(&k)).ok());
+    let turned = |mut k: B16| { k.reverse(); k };
+    let whole = |kind: u8| {
+        let mut d = Dev { name: main("Name"), class: number(main("Class")), appearance: number(main("Appearance")) as u16, bonded: true, trusted: main("Trusted") == "true", blocked: main("Blocked") == "true", ..Dev::new(a, kind) };
+        for u in main("Services").split(';').filter(|u| u.len() == 36) { d.add_uuid(u.to_lowercase()); }
+        let id = |k: &str| get("DeviceID", k).map_or(0, number) as u16;
+        d.ids = (id("Vendor"), id("Product"), id("Version"));
+        d
+    };
+    let mut v = Vec::new();
+    if let Some(k) = key("LinkKey") { v.push(Dev { link_key: Some((k, get("LinkKey", "Type").map_or(4, number) as u8)), ..whole(CLASSIC) }); }
+    if let Some(k) = key("LongTermKey") {
+        let rand = get("LongTermKey", "Rand").and_then(|r| r.parse::<u64>().ok()).unwrap_or(0);
+        v.push(Dev { ltk: Some((turned(k), get("LongTermKey", "EDiv").map_or(0, number) as u16, rand.to_le_bytes())), irk: key("IdentityResolvingKey").map(turned), ..whole(if main("AddressType") == "public" { 0 } else { RANDOM }) });
+    }
+    v
+}
+
 pub fn save(on: bool, devs: &[Dev]) {
     let mut s = format!("power {}\n", if on { "on" } else { "off" });
     for d in devs.iter().filter(|d| d.bonded) {

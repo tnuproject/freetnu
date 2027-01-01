@@ -590,6 +590,11 @@ pub fn uhid_input(f: i32, r: &[u8]) {
 
 fn main() -> i32 {
     if tnu::env::args().get(1).is_some_and(|a| a == "--selftest") { let ok = crypto::selftest(); println!("tnu-btd: cryptography {}", if ok { "ok" } else { "WRONG" }); return !ok as i32; }
+    if tnu::env::args().get(1).is_some_and(|a| a == "--known") {
+        let mut v = dev::load().1; let n = dev::come(&mut v);
+        for d in &v { println!("{} {} \"{}\" class {:x} appearance {:x} {}{}{}{}", dev::show(&d.addr), match d.kind { 2 => "classic", 1 => "random", _ => "public" }, d.name, d.class, d.appearance, d.icon(), if d.link_key.is_some() { " link-key" } else { "" }, if d.ltk.is_some() { " ltk" } else { "" }, if d.irk.is_some() { " irk" } else { "" }); }
+        println!("{} of BlueZ", n); return 0;
+    }
     if !crypto::selftest() { eprintln!("tnu-btd: the cryptography does not work"); return 1; }
     let mut said = String::new();
     let mut ctl = ctl::Ctl::new();
@@ -616,8 +621,9 @@ fn main() -> i32 {
         };
         sys::klog(&format!("tnu-btd: controller {} ({:04x}:{:04x}, Bluetooth {}{}): {}", dev::show(&hci.addr), hci.usb.vid, hci.usb.pid,
             match hci.version { 6 => "4.0", 7 => "4.1", 8 => "4.2", 9 => "5.0", 10 => "5.1", 11 => "5.2", 12 => "5.3", 13 => "5.4", v if v < 6 => "3.0 or older", _ => "6" }, if hci.le { ", Low Energy" } else { "" }, what));
-        let (on, devs) = dev::load();
-        let mut b = Bt { hci, bus: None, on, name: host, conns: Vec::new(), devs, txq: VecDeque::new(), streams: Vec::new(), endpoints: Vec::new(), serial: 0, hfs: Vec::new(), hf_agent: None, remotes: Vec::new(), muxes: Vec::new(), profiles: Vec::new(), progs: Vec::new(), wants: Vec::new(), dirty: true, save: false,
+        let (on, mut devs) = dev::load();
+        let came = dev::come(&mut devs);
+        let mut b = Bt { hci, bus: None, on, name: host, conns: Vec::new(), devs, txq: VecDeque::new(), streams: Vec::new(), endpoints: Vec::new(), serial: 0, hfs: Vec::new(), hf_agent: None, remotes: Vec::new(), muxes: Vec::new(), profiles: Vec::new(), progs: Vec::new(), wants: Vec::new(), dirty: true, save: came > 0,
             scanning: false, inquiry: false, le_scan: 0, phase: 0, scan_owners: Vec::new(), visible: false, visible_until: 0, le_busy: None, agent: None, agents: Vec::new(), pair_by: None, asked: Vec::new(), ctl,
             cache: Default::default(), apps: Vec::new(), bus_try: 0, scan_bus: false, switch: (-1, 0), was_on: true };
         b.switch.0 = sys::open("/dev/rfkill", 2 | 0o4000 | 0o2000000, 0) as i32;

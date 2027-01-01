@@ -630,7 +630,7 @@ pub fn report() -> String {
     s.push_str(if fb { "drivers: simpledrm" } else { "drivers:" });
     let mut names: Vec<&str> = BOUND.lock().iter().map(|(n, _)| *n).collect();
     // (an image that waits for its firmware: invidio installs that)
-    if vfs::lookup("/lib/modules/freetnu/nvidia.kmod", true).is_ok() { names.push("nvidia"); }
+    if crate::kmod::exists("nvidia") { names.push("nvidia"); }
     names.sort(); names.dedup();
     for n in names { if n != "simpledrm" { s.push(' '); s.push_str(n); } }
     s.push('\n');

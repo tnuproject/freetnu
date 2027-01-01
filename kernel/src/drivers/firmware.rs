@@ -88,7 +88,9 @@ pub fn load(name: &str) -> Result<Arc<Vec<u8>>, i64> {
     // "iwx-cc-a0-77" may also be in a directory of the driver's, iwx/
     // (Intel's for Wi-Fi: the collection of files has them in intel/iwlwifi/ now)
     let own = name.split_once('-').filter(|_| !name.contains('/')).map(|(d, _)| alloc::format!("{}{}/{}", if d == "iwlwifi" { "intel/" } else { "" }, d, name));
-    for path in ["/lib/firmware/updates", "/lib/firmware"].iter().flat_map(|d| core::iter::once(name).chain(own.as_deref()).map(move |n| alloc::format!("{}/{}", d, n))) {
+    // (what came with this kernel, where it serves another system, fits it best)
+    let parts = crate::kmod::parts().map(|d| alloc::format!("{}/firmware", d));
+    for path in ["/lib/firmware/updates"].into_iter().chain(parts.as_deref()).chain(["/lib/firmware"]).flat_map(|d| core::iter::once(name).chain(own.as_deref()).map(move |n| alloc::format!("{}/{}", d, n))) {
         // the node must be a regular file reached without leaving the directory
         let Ok(node) = crate::fs::vfs::lookup(&path, true) else { continue };
         if node.is_dir() { continue; }

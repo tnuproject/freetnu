@@ -39,7 +39,12 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 use spin::Mutex;
 
-pub const DIR: &str = "/lib/modules/freetnu";
+const DIR: &str = "/lib/modules/freetnu";
+/// Where the modules and the firmware of this kernel lie when it serves another
+/// system than FreeTNU's: `parts=/a/directory` on the command line, with
+/// `modules` and `firmware` in it.
+pub fn parts() -> Option<&'static str> { crate::cmdline_arg("parts").filter(|d| d.len() > 1 && d.starts_with('/') && !d.split('/').any(|c| c == "..")).map(|d| d.trim_end_matches('/')) }
+pub fn dir() -> String { parts().map_or_else(|| String::from(DIR), |d| format!("{}/modules", d)) }
 /// Largest image file. amdgpu, the biggest driver, is 9 MiB.
 const MAX_FILE: usize = 64 << 20;
 /// Largest object of others: NVIDIA's has 100 MiB.
@@ -439,13 +444,13 @@ fn read_image(name: &str) -> Result<Vec<u8>, Refusal> { read_trusted(&format!("{
 /// A file of the image directory under the same rule (the table that says
 /// which image a PCI device needs is as trusted as the images).
 /// There is an image of this name (whether it can be loaded is another question).
-pub fn exists(name: &str) -> bool { crate::fs::vfs::lookup(&format!("{}/{}.kmod", DIR, name), true).is_ok() }
+pub fn exists(name: &str) -> bool { crate::fs::vfs::lookup(&format!("{}/{}.kmod", dir(), name), true).is_ok() }
 
 pub fn read_table(file: &str) -> Option<Vec<u8>> { read_trusted(file).ok() }
 /// A file of settings about drivers, if there is one and only root can write it.
 pub fn read_config(path: &str) -> Option<Vec<u8>> { read_trusted_at(path, 4096).ok() }
 
-fn read_trusted(file: &str) -> Result<Vec<u8>, Refusal> { read_trusted_at(&format!("{}/{}", DIR, file), MAX_FILE) }
+fn read_trusted(file: &str) -> Result<Vec<u8>, Refusal> { read_trusted_at(&format!("{}/{}", dir(), file), MAX_FILE) }
 
 fn read_trusted_at(path: &str, most: usize) -> Result<Vec<u8>, Refusal> {
     use crate::fs::vfs::{self, Kind};

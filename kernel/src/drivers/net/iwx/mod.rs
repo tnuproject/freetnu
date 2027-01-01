@@ -268,8 +268,8 @@ const PNVM_COMPLETE: u32 = 2;
 fn now_ms() -> u64 { crate::arch::pit::uptime_ms() }
 fn udelay(us: u64) { crate::arch::pit::udelay(us) }
 
-fn fw_paths(name: &str) -> [String; 3] {
-    [format!("/lib/firmware/iwx/{}", name), format!("/usr/lib/firmware/iwx/{}", name), format!("/etc/firmware/{}", name)]
+fn fw_paths(name: &str) -> [String; 4] {
+    [format!("{}/firmware/iwx/{}", crate::kmod::parts().unwrap_or("/lib"), name), format!("/lib/firmware/iwx/{}", name), format!("/usr/lib/firmware/iwx/{}", name), format!("/etc/firmware/{}", name)]
 }
 
 /// Firmware lookup from the timer interrupt: Err(true) while the files are
