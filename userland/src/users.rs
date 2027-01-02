@@ -127,7 +127,31 @@ pub fn check_password(user: &str, pw: &str) -> bool {
     let Some(f) = shadow_field(user) else { return false };
     if f.is_empty() { return true; }
     if f.starts_with('!') || f.starts_with('*') { return false; }
-    matches(&f, pw)
+    if f.starts_with("$6$") || f.starts_with("$tnu$") { matches(&f, pw) } else { pam_knows(user, pw) }
+}
+
+/// An account that comes from another system has its password in that one's way
+/// (Debian and Arch Linux: yescrypt, `$y$`). crypt(3) of the C library knows them
+/// all, and Linux-PAM's helper asks it for us, where it is installed.
+fn pam_knows(user: &str, pw: &str) -> bool {
+    use crate::sys;
+    let Some(p) = ["/usr/bin/unix_chkpwd", "/usr/sbin/unix_chkpwd"].into_iter().find(|p| sys::stat(p).is_ok_and(|s| s.uid == 0 && s.mode & 0o022 == 0)) else { return false };
+    if pw.len() > 511 || pw.contains('\0') { return false; }
+    // (the pipe has room for it, so nobody has to read yet)
+    let Ok((r, w)) = sys::pipe() else { return false };
+    let said = crate::io::write_all(w, pw.as_bytes()) && crate::io::write_all(w, b"\0");
+    sys::close(w);
+    let pid = if said { sys::fork() } else { -1 };
+    if pid == 0 {
+        if r != 0 { sys::dup2(r, 0); sys::close(r); }
+        // it tells anybody but root only about themselves
+        sys::setresuid(0, 0, 0);
+        sys::execve(p, &[p, user, "nonull"], &[]);
+        sys::exit(127);
+    }
+    sys::close(r);
+    let mut st = -1;
+    pid > 0 && sys::wait4(pid as i32, &mut st, 0) == pid && st == 0
 }
 
 /// Why this account may not be used now, from the dates in /etc/shadow.
